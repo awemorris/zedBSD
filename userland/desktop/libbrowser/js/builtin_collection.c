@@ -194,7 +194,7 @@ js_collection_step(
 	struct vm_object *object;
 
 	/* The table, from the entry at the index. */
-	object = (struct vm_object *)vm_value_as_cell(collection);
+	object = vm_object_of(collection);
 	table = (struct collection_table *)vm_value_as_cell(object->internal);
 	while (*index < table->count) {
 		entry = &table->entries[*index];
@@ -260,6 +260,7 @@ collection_weak_visit(
 		entry = &table->entries[index];
 		if (entry->key == VM_VALUE_EMPTY)
 			continue;
+		entry->key = vm_value_newest(entry->key);
 		key = vm_value_as_cell(entry->key);
 		vm_heap_mark_ephemeron(heap, key, entry->value);
 	}
@@ -290,6 +291,7 @@ collection_weak_clear(
 		entry = &table->entries[index];
 		if (entry->key == VM_VALUE_EMPTY)
 			continue;
+		entry->key = vm_value_newest(entry->key);
 		key = vm_value_as_cell(entry->key);
 		marked = vm_heap_is_marked(heap, key);
 		if (marked)
@@ -434,7 +436,7 @@ collection_install_one(
 		return error;
 
 	/* Succeeded: the collection is installed. */
-	*prototype = made;
+	*prototype = vm_object_now(made);
 	return 0;
 }
 
@@ -662,7 +664,7 @@ collection_set(
 	/* A WeakMap's key must be one that can be held weakly. */
 	key = js_argument(args, count, 0);
 	weak_key = collection_weak_key(key);
-	object = (struct vm_object *)vm_value_as_cell(this_value);
+	object = vm_object_of(this_value);
 	if (object->kind == VM_KIND_WEAK_MAP && !weak_key) {
 		status = vm_throw_type_error(realm, "A WeakMap key has to be an object or an unregistered symbol");
 		return status;
@@ -704,7 +706,7 @@ collection_add(
 	/* A WeakSet's value must be one that can be held weakly. */
 	key = js_argument(args, count, 0);
 	weak_key = collection_weak_key(key);
-	object = (struct vm_object *)vm_value_as_cell(this_value);
+	object = vm_object_of(this_value);
 	if (object->kind == VM_KIND_WEAK_SET && !weak_key) {
 		status = vm_throw_type_error(realm, "A WeakSet holds only objects and unregistered symbols");
 		return status;
@@ -972,7 +974,7 @@ collection_iterator(
 		return status;
 
 	/* The family by the kind. */
-	object = (struct vm_object *)vm_value_as_cell(this_value);
+	object = vm_object_of(this_value);
 	family = JS_ITERATOR_MAP;
 	if (object->kind == VM_KIND_SET)
 		family = JS_ITERATOR_SET;
@@ -1003,7 +1005,7 @@ collection_this(
 	*table = NULL;
 	is_object = vm_value_is_object(value);
 	if (is_object) {
-		object = (struct vm_object *)vm_value_as_cell(value);
+		object = vm_object_of(value);
 		if (object->kind >= VM_KIND_MAP && object->kind <= VM_KIND_WEAK_SET && (kinds & (1U << (object->kind - VM_KIND_MAP))) != 0U) {
 			*table = (struct collection_table *)vm_value_as_cell(object->internal);
 			return 0;
@@ -1023,7 +1025,7 @@ collection_bits(
 	struct vm_function *function;
 
 	/* The method's data. */
-	function = (struct vm_function *)vm_value_as_cell(realm->callee);
+	function = vm_function_of(realm->callee);
 
 	/* Reports the bits. */
 	return (uint32_t)vm_value_as_int32(function->data);
@@ -1046,7 +1048,7 @@ collection_define(
 	error = js_builtin_function(realm, name, length, native, NULL, function);
 	if (error != 0)
 		return error;
-	(*function)->data = vm_value_int32((int32_t)bit);
+	vm_function_now(*function)->data = vm_value_int32((int32_t)bit);
 
 	/* The property. */
 	error = js_builtin_value(realm, object, name, vm_value_cell(*function), JS_BUILTIN_METHOD);
@@ -1137,7 +1139,7 @@ collection_hash(
 		if (type != &vm_symbol_type) {
 			is_object = vm_value_is_object(key);
 			if (is_object)
-				bits = vm_object_identity(heap, (struct vm_object *)cell);
+				bits = vm_object_identity(heap, vm_object_of(vm_value_cell(cell)));
 		}
 	}
 
@@ -1161,7 +1163,7 @@ collection_same(
 	int equal;
 
 	/* The same bits. */
-	if (left == right)
+	if (vm_same_object(left, right))
 		return 1;
 
 	/* Two BigInts of the same value. */

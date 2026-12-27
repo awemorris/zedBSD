@@ -492,13 +492,120 @@ vm_write_range(
 	vm_heap_barrier_owner(heap, owner);
 }
 
+/* Reports the object in use for one that may be stale (struct vm_object): itself, or the one that took its place. */
+static PORTABLE_ALWAYS_INLINE struct vm_object *
+vm_object_now(
+	struct vm_object *object)
+{
+	/* A larger object may have been replaced by a larger one in its turn. */
+	while ((object->cell.gc & VM_GC_STALE) != 0U)
+		object = (struct vm_object *)(void *)vm_value_as_cell(object->link.newer);
+
+	/* This one has the object's fields. */
+	return object;
+}
+
+/* Reports the object in use for one that is only read (vm_object_now). */
+static PORTABLE_ALWAYS_INLINE const struct vm_object *
+vm_const_object_now(
+	const struct vm_object *object)
+{
+	/* A larger object may have been replaced by a larger one in its turn. */
+	while ((object->cell.gc & VM_GC_STALE) != 0U)
+		object = (const struct vm_object *)(const void *)vm_value_as_cell(object->link.newer);
+
+	/* This one has the object's fields. */
+	return object;
+}
+
+/* Reports the function in use for one that may be stale. */
+static PORTABLE_ALWAYS_INLINE struct vm_function *
+vm_function_now(
+	struct vm_function *function)
+{
+	/* A function begins with its object. */
+	return (struct vm_function *)(void *)vm_object_now(&function->object);
+}
+
+/* Reports the promise in use for one that may be stale. */
+static PORTABLE_ALWAYS_INLINE struct vm_promise *
+vm_promise_now(
+	struct vm_promise *promise)
+{
+	/* A promise begins with its object. */
+	return (struct vm_promise *)(void *)vm_object_now((struct vm_object *)(void *)promise);
+}
+
+/* Gives an object another prototype, or none (NULL), and tells the collector of it; the object is not stale. */
+static PORTABLE_ALWAYS_INLINE void
+vm_object_put_prototype(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	struct vm_object *prototype)
+{
+	/* The programs of the test of moving see to it that no one asks a stale one. */
+#if VM_GC_TEST_STACK
+	assert((object->cell.gc & VM_GC_STALE) == 0U);
+#endif
+
+	/* None is null. */
+	if (prototype == NULL) {
+		object->link.prototype = VM_VALUE_NULL;
+		return;
+	}
+
+	/* The object is the owner of the slot. */
+	vm_write(heap, object, &object->link.prototype, vm_value_cell(vm_object_now(prototype)));
+}
+
 /* Reports the object of an object's value, good until the next call that may collect. */
 static PORTABLE_ALWAYS_INLINE struct vm_object *
 vm_object_of(
 	vm_value value)
 {
-	/* An object begins with its cell. */
-	return (struct vm_object *)(void *)vm_value_as_cell(value);
+	/* An object begins with its cell, and the value may be that of a stale one. */
+	return vm_object_now((struct vm_object *)(void *)vm_value_as_cell(value));
+}
+
+/* Tells whether a value refers to a stale object, whose value vm_object_fix makes that of the one in use. */
+static PORTABLE_ALWAYS_INLINE int
+vm_value_is_stale(
+	vm_value value)
+{
+	/* Only an object's cell has the bit. */
+	return vm_value_is_cell(value) && (vm_value_as_cell(value)->gc & VM_GC_STALE) != 0U;
+}
+
+/* Reports an object's prototype, or NULL for none; the object is not stale. */
+static PORTABLE_ALWAYS_INLINE struct vm_object *
+vm_object_prototype(
+	const struct vm_object *object)
+{
+	/* The programs of the test of moving see to it that no one asks a stale one. */
+#if VM_GC_TEST_STACK
+	assert((object->cell.gc & VM_GC_STALE) == 0U);
+#endif
+
+	/* The slot has an object's value or null. */
+	if (object->link.prototype == VM_VALUE_NULL)
+		return NULL;
+
+	/* The prototype may have been replaced since. */
+	return vm_object_of(object->link.prototype);
+}
+
+/* Reports the elements of an object that is not stale: element_capacity values. */
+static PORTABLE_ALWAYS_INLINE vm_value *
+vm_object_elements(
+	const struct vm_object *object)
+{
+	/* The programs of the test of moving see to it that no one asks a stale one. */
+#if VM_GC_TEST_STACK
+	assert((object->cell.gc & VM_GC_STALE) == 0U);
+#endif
+
+	/* They end the cell. */
+	return (vm_value *)(uintptr_t)((const unsigned char *)object + object->elements_at);
 }
 
 /*
@@ -512,8 +619,8 @@ static PORTABLE_ALWAYS_INLINE struct vm_function *
 vm_function_of(
 	vm_value value)
 {
-	/* The cell begins the structure. */
-	return (struct vm_function *)(void *)vm_value_as_cell(value);
+	/* The object begins the structure. */
+	return (struct vm_function *)(void *)vm_object_of(value);
 }
 
 /* Reports the promise of a promise's value. */
@@ -521,8 +628,8 @@ static PORTABLE_ALWAYS_INLINE struct vm_promise *
 vm_promise_of(
 	vm_value value)
 {
-	/* The cell begins the structure. */
-	return (struct vm_promise *)(void *)vm_value_as_cell(value);
+	/* The object begins the structure. */
+	return (struct vm_promise *)(void *)vm_object_of(value);
 }
 
 /* Reports the environment of an environment's value. */
@@ -584,8 +691,12 @@ static PORTABLE_ALWAYS_INLINE struct vm_object *
 vm_object_fix(
 	vm_value *slot)
 {
-	/* The slot has the object's address. */
-	return vm_object_of(*slot);
+	struct vm_object *object;
+
+	/* The slot of an object that was replaced has the address of the old cell until then. */
+	object = vm_object_of(*slot);
+	*slot = vm_value_cell(object);
+	return object;
 }
 
 /*
@@ -599,8 +710,33 @@ vm_same_object(
 	vm_value left,
 	vm_value right)
 {
-	/* An object has one address. */
-	return left == right;
+	int left_stale;
+	int right_stale;
+
+	/* The same cell. */
+	if (left == right)
+		return 1;
+
+	/* Two cells are one object only when one of them, at least, is stale. */
+	left_stale = vm_value_is_stale(left);
+	right_stale = vm_value_is_stale(right);
+	if (!left_stale && !right_stale)
+		return 0;
+
+	/* The other is no object, or it is the object that one of them stands for. */
+	if (!vm_value_is_cell(left) || !vm_value_is_cell(right))
+		return 0;
+	return vm_object_of(left) == vm_object_of(right);
+}
+
+/* The same of two objects C code holds by their addresses, each of which may be NULL. */
+static PORTABLE_ALWAYS_INLINE int
+vm_same_object_at(
+	const struct vm_object *left,
+	const struct vm_object *right)
+{
+	/* NULL is the empty value, which is no cell. */
+	return vm_same_object(vm_value_cell(left), vm_value_cell(right));
 }
 
 #endif

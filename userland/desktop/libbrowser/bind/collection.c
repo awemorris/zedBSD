@@ -569,7 +569,7 @@ bind_collection_class_name(
 	if (status != 0)
 		return status;
 	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
-	state->filter = &names->cell;
+	state->filter = &vm_object_now(names)->cell;
 	vm_heap_barrier(realm->heap, &state->cell, names);
 
 	/* Succeeded: the wrapper owns the atoms. */
@@ -1547,7 +1547,7 @@ collection_create(
 		}
 
 		/* The checked owner snapshot supplies the exact relevant interface prototype. */
-		prototype = (struct vm_object *)vm_value_as_cell(snapshot);
+		prototype = vm_object_of(snapshot);
 	} else {
 		/* Parser Documents retain an actual binding owner while their graph is usable. */
 		window = bind_document_window(document);
@@ -1698,7 +1698,7 @@ collection_this(
 	}
 
 	/* Only a genuine native operation table permits internal-cell inspection. */
-	object = (struct vm_object *)vm_value_as_cell(receiver);
+	object = vm_object_of(receiver);
 	if (object->native_operations != &collection_native) {
 		status = bind_throw_illegal(realm);
 		if (status != VM_THROWN)
@@ -1974,11 +1974,11 @@ collection_matches(
 	if (state->kind == COLLECTION_TAG_NAME)
 		return bind_qualified_name_matches((struct dom_element *)node, state->name, (struct vm_string *)state->filter);
 	if (state->kind == COLLECTION_CLASS_NAME) {
-		names = (struct vm_object *)state->filter;
+		names = vm_object_of(vm_value_cell(state->filter));
 		if (names->length == 0)
 			return 0;
 		for (position = 0; position < names->length; position++) {
-			atom = (struct vm_string *)vm_value_as_cell(names->elements[position]);
+			atom = (struct vm_string *)vm_value_as_cell(vm_object_elements(vm_object_now(names))[position]);
 			same = bind_element_has_class((struct dom_element *)node, atom);
 			if (!same)
 				return 0;
@@ -2412,9 +2412,9 @@ bind_legacy_name_visible(
 		return 0;
 
 	/* An own property anywhere on the prototype chain wins over a legacy member name. */
-	for (prototype = object->prototype;
+	for (prototype = vm_object_prototype(vm_object_now(object));
 	     prototype != NULL;
-	     prototype = prototype->prototype) {
+	     prototype = vm_object_prototype(prototype)) {
 		found = vm_object_get_own(heap, prototype, key, &property);
 		if (found < 0)
 			return found;
@@ -2442,7 +2442,7 @@ collection_get_own(
 	int status;
 
 	/* Supported indices take precedence; missing numeric indices never fall through to names. */
-	state = (struct collection_state *)vm_value_as_cell(object->internal);
+	state = (struct collection_state *)vm_value_as_cell(vm_object_now(object)->internal);
 	is_index = bind_legacy_index_key(key, &index);
 	if (is_index) {
 		status = collection_indexed_property(state, index, object, property);
@@ -2569,7 +2569,7 @@ collection_own_keys(
 	int status;
 
 	/* A static list has an index key for each fixed member and no names. */
-	state = (struct collection_state *)vm_value_as_cell(object->internal);
+	state = (struct collection_state *)vm_value_as_cell(vm_object_now(object)->internal);
 	if (state->kind == COLLECTION_STATIC) {
 		list = (struct collection_nodes *)state->filter;
 		for (index = 0; index < list->count; index++) {
@@ -2639,7 +2639,7 @@ collection_define(
 	/* Every canonical numeric index refuses definition, even beyond the current list, but an options collection's. */
 	*handled = 0;
 	*done = 0;
-	state = (struct collection_state *)vm_value_as_cell(object->internal);
+	state = (struct collection_state *)vm_value_as_cell(vm_object_now(object)->internal);
 	is_index = bind_legacy_index_key(key, &index);
 	if (is_index) {
 		*handled = 1;
@@ -2693,7 +2693,7 @@ collection_delete(
 	/* Missing numeric indices succeed, and currently supported numeric indices stay. */
 	*handled = 1;
 	*deleted = 1;
-	state = (struct collection_state *)vm_value_as_cell(object->internal);
+	state = (struct collection_state *)vm_value_as_cell(vm_object_now(object)->internal);
 	is_index = bind_legacy_index_key(key, &index);
 	if (is_index) {
 		node = collection_index(state, index);
@@ -3287,8 +3287,8 @@ collection_radio_cached(
 		dom_node_barrier(root, controls);
 	}
 	controls = form->controls_collection;
-	roots[2] = &controls->cell;
-	controls_state = (struct collection_state *)vm_value_as_cell(controls->internal);
+	roots[2] = &vm_object_now(controls)->cell;
+	controls_state = (struct collection_state *)vm_value_as_cell(vm_object_now(controls)->internal);
 
 	/* Selects or creates the null-prototype map for controls or images. */
 	cache = kind == COLLECTION_RADIO_IMAGES ? controls_state->radio_images_cache : controls_state->radio_cache;
@@ -3312,7 +3312,7 @@ collection_radio_cached(
 	if (status != 0)
 		goto cleanup;
 	if (vm_value_is_object(found)) {
-		*out = (struct vm_object *)vm_value_as_cell(found);
+		*out = vm_object_of(found);
 		goto cleanup;
 	}
 
@@ -3320,7 +3320,7 @@ collection_radio_cached(
 	status = collection_create(NULL, (struct dom_node *)roots[0], kind, (struct vm_string *)roots[1], &wrapper);
 	if (status != 0)
 		goto cleanup;
-	cache = (struct vm_object *)roots[3];
+	cache = vm_object_of(vm_value_cell(roots[3]));
 	status = vm_object_define(heap, cache, vm_value_cell(roots[1]), vm_value_cell(wrapper), VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
@@ -3380,7 +3380,7 @@ collection_named_cached(
 			goto cleanup;
 		}
 	}
-	roots[1] = &(*lists)->cell;
+	roots[1] = &vm_object_now(*lists)->cell;
 
 	/* The list kept for the name, when it is of this document. */
 	found = VM_VALUE_UNDEFINED;
@@ -3388,7 +3388,7 @@ collection_named_cached(
 	if (status != 0)
 		goto cleanup;
 	if (vm_value_is_object(found)) {
-		wrapper = (struct vm_object *)vm_value_as_cell(found);
+		wrapper = vm_object_of(found);
 		state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
 		if (state->root == &document->node) {
 			*out = wrapper;
@@ -3872,7 +3872,7 @@ select_options_state(
 	status = collection_element_list(realm, &select->node, &select->options_collection, COLLECTION_OPTIONS, &collection);
 	if (status != 0)
 		return status;
-	wrapper = (struct vm_object *)vm_value_as_cell(collection);
+	wrapper = vm_object_of(collection);
 
 	/* Succeeded: its state. */
 	*out = (struct collection_state *)vm_value_as_cell(wrapper->internal);
@@ -3895,7 +3895,7 @@ select_get_own(
 	is_index = bind_legacy_index_key(key, &index);
 	if (!is_index)
 		return 0;
-	status = select_options_state(NULL, (struct dom_element *)vm_value_as_cell(object->internal), &state);
+	status = select_options_state(NULL, (struct dom_element *)vm_value_as_cell(vm_object_now(object)->internal), &state);
 	if (status != 0)
 		return -status;
 	status = collection_indexed_property(state, index, object, property);
@@ -3913,7 +3913,7 @@ select_own_keys(
 	int status;
 
 	/* The ordinary keys are appended by the VM afterward. */
-	status = select_options_state(NULL, (struct dom_element *)vm_value_as_cell(object->internal), &state);
+	status = select_options_state(NULL, (struct dom_element *)vm_value_as_cell(vm_object_now(object)->internal), &state);
 	if (status != 0)
 		return status;
 	status = collection_index_keys(heap, state, keys);
@@ -3961,7 +3961,7 @@ select_define(
 			}
 		}
 	}
-	select = (struct dom_node *)vm_value_as_cell(object->internal);
+	select = (struct dom_node *)vm_value_as_cell(vm_object_now(object)->internal);
 	status = collection_option_define(realm, select, index, descriptor, done);
 	return status;
 }
@@ -3989,7 +3989,7 @@ select_delete(
 	if (!is_index)
 		return 0;
 	*handled = 1;
-	status = select_options_state(NULL, (struct dom_element *)vm_value_as_cell(object->internal), &state);
+	status = select_options_state(NULL, (struct dom_element *)vm_value_as_cell(vm_object_now(object)->internal), &state);
 	if (status != 0)
 		return status;
 	node = collection_index(state, index);
@@ -4046,7 +4046,7 @@ form_length(
 	status = vm_native_run(realm, form_elements, receiver, args, count, &collection);
 	if (status != 0)
 		return status;
-	wrapper = (struct vm_object *)vm_value_as_cell(collection);
+	wrapper = vm_object_of(collection);
 	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
 
 	/* Count directly without reading a script-shadowed length or invoking user getters. */
@@ -4875,7 +4875,7 @@ form_get_own(
 	int status;
 
 	/* An index is a member of form.elements, or nothing; it never is a name. */
-	form = (struct dom_element *)vm_value_as_cell(object->internal);
+	form = (struct dom_element *)vm_value_as_cell(vm_object_now(object)->internal);
 	found = bind_legacy_index_key(key, &index);
 	if (found) {
 		/* The list form.elements gave, once there is one, remembers where the last read of it was. */
@@ -4884,7 +4884,7 @@ form_get_own(
 		state.kind = COLLECTION_CONTROLS;
 		controls = &state;
 		if (form->controls_collection != NULL)
-			controls = (struct collection_state *)vm_value_as_cell(form->controls_collection->internal);
+			controls = (struct collection_state *)vm_value_as_cell(vm_object_now(form->controls_collection)->internal);
 		node = collection_index(controls, index);
 		if (node == NULL)
 			return 0;
@@ -4960,7 +4960,7 @@ form_own_keys(
 	int status;
 
 	/* The indices of form.elements. */
-	form = (struct dom_element *)vm_value_as_cell(object->internal);
+	form = (struct dom_element *)vm_value_as_cell(vm_object_now(object)->internal);
 	memset(&state, 0, sizeof(state));
 	state.root = &form->node;
 	state.kind = COLLECTION_CONTROLS;
@@ -5041,7 +5041,7 @@ form_define(
 	/* A supported name is refused even over an own property, the form overriding its members. */
 	if (!vm_value_is_string(key))
 		return 0;
-	form = (struct dom_element *)vm_value_as_cell(object->internal);
+	form = (struct dom_element *)vm_value_as_cell(vm_object_now(object)->internal);
 	supported = form_supported(form, (struct vm_string *)vm_value_as_cell(key));
 	if (supported)
 		*handled = 1;
@@ -5071,7 +5071,7 @@ form_delete(
 	/* A present index stays; an absent one is deleted already. */
 	*handled = 1;
 	*deleted = 1;
-	form = (struct dom_element *)vm_value_as_cell(object->internal);
+	form = (struct dom_element *)vm_value_as_cell(vm_object_now(object)->internal);
 	is_index = bind_legacy_index_key(key, &index);
 	if (is_index) {
 		memset(&state, 0, sizeof(state));
@@ -5167,6 +5167,9 @@ document_named_owner(
 	struct vm_object *object)
 {
 	struct dom_document *document;
+
+	/* The object in use: the caller may have one that was replaced. */
+	object = vm_object_now(object);
 
 	/* The object's document, with a window. */
 	if (!vm_value_is_cell(object->internal))
@@ -5272,7 +5275,7 @@ document_frame_get(
 	*result = VM_VALUE_UNDEFINED;
 	if (!vm_value_is_object(receiver))
 		return 0;
-	object = (struct vm_object *)vm_value_as_cell(receiver);
+	object = vm_object_of(receiver);
 	if (object->native_operations != &bind_document_named_native || !vm_value_is_cell(object->internal))
 		return 0;
 	document = (struct dom_document *)vm_value_as_cell(object->internal);
@@ -5325,6 +5328,9 @@ document_named_order(
 	size_t write;
 	vm_value key;
 	int status;
+
+	/* The object in use: the caller may have one that was replaced. */
+	object = vm_object_now(object);
 
 	/* The shape's keys in the order they were added. */
 	named_end = keys->count;

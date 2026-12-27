@@ -457,7 +457,7 @@ dom_lookup_named_seen(
 		return;
 	document->named_seen = 1;
 	if (document->node.wrapper != NULL && document->named_operations != NULL)
-		document->node.wrapper->native_operations = document->named_operations;
+		vm_object_now(document->node.wrapper)->native_operations = document->named_operations;
 }
 
 /*

@@ -583,7 +583,7 @@ typed_view_of(
 
 	if (!vm_value_is_object(value))
 		return NULL;
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_TYPED_ARRAY)
 		return NULL;
 	return (struct typed_view *)vm_value_as_cell(object->internal);
@@ -598,7 +598,7 @@ typed_buffer_of(
 
 	if (!vm_value_is_object(value))
 		return NULL;
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_ARRAY_BUFFER)
 		return NULL;
 	return (struct typed_buffer *)vm_value_as_cell(object->internal);
@@ -861,7 +861,7 @@ js_typed_bytes(
 		return 1;
 	}
 	if (vm_value_is_object(value)) {
-		object = (struct vm_object *)vm_value_as_cell(value);
+		object = vm_object_of(value);
 		if (object->kind == VM_KIND_DATA_VIEW) {
 			view = (struct typed_view *)vm_value_as_cell(object->internal);
 			*bytes = typed_view_bytes(view);
@@ -898,7 +898,7 @@ typed_get_own(
 	uint32_t index;
 	int error;
 
-	view = (struct typed_view *)vm_value_as_cell(object->internal);
+	view = (struct typed_view *)vm_value_as_cell(vm_object_now(object)->internal);
 	if (!typed_index(view, key, &index))
 		return 0;
 	error = typed_load(view->heap, view->buffer->data + view->offset + (size_t)index * typed_sizes[view->type], (int)view->type, &property->temporary);
@@ -922,7 +922,7 @@ typed_own_keys(
 	int error;
 
 	UNUSED_PARAMETER(heap);
-	view = (struct typed_view *)vm_value_as_cell(object->internal);
+	view = (struct typed_view *)vm_value_as_cell(vm_object_now(object)->internal);
 	for (index = 0; index < typed_view_length(view); index++) {
 		key = vm_value_int32((int32_t)index);
 		error = wb_vector_push(keys, &key);
@@ -957,7 +957,7 @@ typed_define(
 	/* Realm-owned callers perform conversion before entering this immutable heap policy. */
 	*handled = 0;
 	*done = 0;
-	view = (struct typed_view *)vm_value_as_cell(object->internal);
+	view = (struct typed_view *)vm_value_as_cell(vm_object_now(object)->internal);
 	status = typed_numeric_index(view, key, &canonical, &valid, &index);
 	if (status != 0)
 		return status;
@@ -1016,7 +1016,7 @@ typed_delete(
 	uint32_t index;
 
 	UNUSED_PARAMETER(heap);
-	view = (struct typed_view *)vm_value_as_cell(object->internal);
+	view = (struct typed_view *)vm_value_as_cell(vm_object_now(object)->internal);
 	*handled = 0;
 	if (!typed_index(view, key, &index))
 		return 0;
@@ -1112,7 +1112,7 @@ typed_make_view(
 		roots[0] = &realm->cell;
 	roots[1] = NULL;
 	if (prototype != NULL)
-		roots[1] = &prototype->cell;
+		roots[1] = &vm_object_now(prototype)->cell;
 	roots[2] = vm_value_as_cell(buffer_object);
 	roots[3] = NULL;
 	registered = 0;
@@ -1445,7 +1445,7 @@ typed_construct(
 	status = vm_get_method(realm, first, vm_symbol_key(realm, VM_SYMBOL_ITERATOR), &method);
 	if (status != 0)
 		return status;
-	if (method != VM_VALUE_UNDEFINED && !(((struct vm_object *)vm_value_as_cell(first))->flags & VM_OBJECT_ARRAY)) {
+	if (method != VM_VALUE_UNDEFINED && !((vm_object_of(first))->flags & VM_OBJECT_ARRAY)) {
 		status = vm_get(realm, vm_value_cell(realm->global), vm_key_from_ascii(realm->heap, "Array"), &constructor_array);
 		if (status != 0)
 			return status;
@@ -1655,10 +1655,10 @@ typed_species_constructor(
 		return vm_throw_type_error(realm, "object.constructor[Symbol.species] is not a constructor");
 
 	/* The type's own constructor of this realm makes what the default path makes, without the call. */
-	object = (struct vm_object *)vm_value_as_cell(species);
+	object = vm_object_of(species);
 	if (object->kind == VM_KIND_FUNCTION) {
 		function = (struct vm_function *)object;
-		if (function->construct == typed_news[view->type] && function->realm == realm)
+		if (vm_function_now(function)->construct == typed_news[view->type] && function->realm == realm)
 			return 0;
 	}
 	*constructor = species;
@@ -2899,10 +2899,10 @@ buffer_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, 
 		if (constructor != VM_VALUE_UNDEFINED && !vm_value_is_constructor(constructor))
 			return vm_throw_type_error(realm, "object.constructor[Symbol.species] is not a constructor");
 		if (constructor != VM_VALUE_UNDEFINED) {
-			object = (struct vm_object *)vm_value_as_cell(constructor);
+			object = vm_object_of(constructor);
 			if (object->kind == VM_KIND_FUNCTION) {
 				function = (struct vm_function *)object;
-				if (function->construct == buffer_construct && function->realm == realm)
+				if (vm_function_now(function)->construct == buffer_construct && function->realm == realm)
 					constructor = VM_VALUE_UNDEFINED;
 			}
 		}
@@ -3027,7 +3027,7 @@ view_this(
 
 	*view = NULL;
 	if (vm_value_is_object(this_value)) {
-		object = (struct vm_object *)vm_value_as_cell(this_value);
+		object = vm_object_of(this_value);
 		if (object->kind == VM_KIND_DATA_VIEW) {
 			*view = (struct typed_view *)vm_value_as_cell(object->internal);
 			return 0;
@@ -3724,8 +3724,7 @@ js_builtin_install_typed(
 		error = js_builtin_constructor(realm, typed_names[type], 3, typed_calls[type], typed_news[type], prototype, &constructor);
 		if (error != 0)
 			return error;
-		constructor->object.prototype = &base->object;
-		vm_heap_barrier(realm->heap, &constructor->object.cell, &base->object.cell);
+		vm_object_put_prototype(realm->heap, &vm_function_now(constructor)->object, &base->object);
 		error = js_builtin_value(realm, &constructor->object, "BYTES_PER_ELEMENT", vm_value_int32((int32_t)typed_sizes[type]), 0);
 		if (error == 0)
 			error = js_builtin_value(realm, prototype, "BYTES_PER_ELEMENT", vm_value_int32((int32_t)typed_sizes[type]), 0);

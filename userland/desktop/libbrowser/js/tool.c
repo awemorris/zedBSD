@@ -972,7 +972,7 @@ tool_dump_code(
 
 	/* With stubs, each is compiled before the code is written (the function is kept meanwhile). */
 	if (js_lazy_mode() == JS_LAZY_MODE_ALL) {
-		root = &function->object.cell;
+		root = &vm_function_now(function)->object.cell;
 		status = vm_heap_add_root(realm->heap, &root);
 		if (status != 0)
 			return status;

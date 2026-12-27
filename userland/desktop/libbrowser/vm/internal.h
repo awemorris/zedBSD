@@ -461,6 +461,10 @@ struct vm_heap {
 	 * collection), and how many it moved in all.
 	 */
 	int move_stress;
+#if VM_GC_TEST_STACK
+	/* The test of replacing objects (vm_heap_grows_always). */
+	int grow_always;
+#endif
 	size_t move_every;
 	struct wb_vector moved;
 	size_t moved_cells;
@@ -921,26 +925,64 @@ vm_cache_global_plain(
 	return (global->flags & VM_OBJECT_STRINGS_ORDINARY_FIRST) != 0U;
 }
 
-/* Reports where the value of the slot of a number is. */
+/* Whether every object that gets a property or an element is replaced, room or not: a test's, of the programs of the test of moving. */
+#if VM_GC_TEST_STACK
+#define vm_heap_grows_always(heap)	((heap)->grow_always)
+#else
+#define vm_heap_grows_always(heap)	(0)
+#endif
+
+/* What a shape begins with (vm/shape.c): slot_base is where the slots of its objects begin, in bytes from the start of the cell. */
+struct vm_shape_head {
+	struct vm_cell cell;
+	uint32_t slot_base;
+};
+
+/* The shape of the stale objects (vm/shape.c). */
+extern struct vm_shape vm_shape_stale;
+
+/* Reports where the slots of a shape's objects begin. */
+static __inline uint32_t
+vm_shape_slot_base(
+	const struct vm_shape *shape)
+{
+	/* The shape begins with its head. */
+	return ((const struct vm_shape_head *)(const void *)shape)->slot_base;
+}
+
+/* Reports the slots of an object that is not stale; they end where its elements begin. */
+static __inline vm_value *
+vm_object_slots(
+	const struct vm_object *object)
+{
+	/* The shape says where. */
+	return (vm_value *)(uintptr_t)((const unsigned char *)object + vm_shape_slot_base(object->shape));
+}
+
+/* Reports where the value of the slot of a number is in the objects of a shape. */
 static __inline struct vm_slot_at
 vm_slot_at_number(
+	const struct vm_shape *shape,
 	uint32_t slot)
 {
 	struct vm_slot_at at;
+	uint32_t base;
 
-	/* The slots follow one another. */
-	assert(slot <= UINT32_MAX / sizeof(vm_value));
-	at.bytes = slot * (uint32_t)sizeof(vm_value);
+	/* The slots follow one another from where the shape says. */
+	base = vm_shape_slot_base(shape);
+	assert(slot <= (UINT32_MAX - base) / sizeof(vm_value));
+	at.bytes = base + slot * (uint32_t)sizeof(vm_value);
 	return at;
 }
 
-/* Reports the number of the slot at a place. */
+/* Reports the number of the slot at a place in the objects of a shape. */
 static __inline uint32_t
 vm_slot_number(
+	const struct vm_shape *shape,
 	struct vm_slot_at at)
 {
-	/* The slots follow one another. */
-	return at.bytes / (uint32_t)sizeof(vm_value);
+	/* The slots follow one another from where the shape says. */
+	return (at.bytes - vm_shape_slot_base(shape)) / (uint32_t)sizeof(vm_value);
 }
 
 /* Finds the slot at a place in an object, which has room for it. */
@@ -949,8 +991,8 @@ vm_object_slot_at(
 	const struct vm_object *object,
 	struct vm_slot_at at)
 {
-	/* The place is a whole number of values from the first. */
-	return (vm_value *)(void *)((unsigned char *)object->slots + at.bytes);
+	/* The place is in the object's cell. */
+	return (vm_value *)(uintptr_t)((const unsigned char *)object + at.bytes);
 }
 
 /* Tells whether an object has room for the slot at a place. */
@@ -959,8 +1001,8 @@ vm_object_has_slot_at(
 	const struct vm_object *object,
 	struct vm_slot_at at)
 {
-	/* The places end where the room does. */
-	return at.bytes < (uint64_t)object->slot_capacity * sizeof(vm_value);
+	/* The slots end where the elements begin. */
+	return at.bytes < object->elements_at;
 }
 
 /* Finds the slot an inline cache's entry names in the object that holds the property. */

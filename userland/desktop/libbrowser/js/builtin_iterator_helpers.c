@@ -726,13 +726,13 @@ iterator_set_on_receiver(
 		return error;
 	}
 	home = realm->intrinsics[VM_INTRINSIC_ITERATOR_PROTOTYPE];
-	if (this_value == vm_value_cell(home)) {
+	if (vm_same_object(this_value, vm_value_cell(home))) {
 		error = vm_throw_type_error(realm, "Cannot assign to this property of Iterator.prototype");
 		return error;
 	}
 
 	/* Whether the receiver has the key of its own (a Proxy's trap tells). */
-	error = vm_get_own_attributes(realm, (struct vm_object *)vm_value_as_cell(this_value), key, &attributes, &found);
+	error = vm_get_own_attributes(realm, vm_object_of(this_value), key, &attributes, &found);
 	if (error != 0)
 		return error;
 

@@ -1601,7 +1601,7 @@ remote_brand(
 		return 0;
 
 	/* The object's kind. */
-	object = (const struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	switch (object->kind) {
 	case VM_KIND_ERROR:
 		brand = REMOTE_BRAND_ERROR;
@@ -1914,7 +1914,7 @@ bind_remote_tape_read(
 			value = VM_VALUE_UNDEFINED;
 			break;
 		}
-		status = vm_object_define(realm->heap, (struct vm_object *)vm_value_as_cell(*array), vm_value_int32((int32_t)index), value, VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(*array), vm_value_int32((int32_t)index), value, VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			return status;
 	}

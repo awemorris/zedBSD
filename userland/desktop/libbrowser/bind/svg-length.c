@@ -810,7 +810,7 @@ svg_convert_units(
 	number = 0;
 	current = 1;
 	error = svg_length_unit_argument(realm, args[0], &unit);
-	if (error == 0 && object == state->animation)
+	if (error == 0 && vm_same_object_at(object, state->animation))
 		error = bind_throw_dom(realm, "NoModificationAllowedError", "The animated SVG length is read-only.");
 	if (error == 0 && (unit < 1 || unit > SVG_LENGTH_UNIT_LAST))
 		error = bind_throw_dom(realm, "NotSupportedError", "The SVG length unit is not one that can be set.");
@@ -881,7 +881,7 @@ svg_new_value(
 	error = svg_length_unit_argument(realm, args[0], &unit);
 	if (error == 0)
 		error = svg_length_float_argument(realm, args[1], &number);
-	if (error == 0 && object == state->animation)
+	if (error == 0 && vm_same_object_at(object, state->animation))
 		error = bind_throw_dom(realm, "NoModificationAllowedError", "The animated SVG length is read-only.");
 	if (error == 0 && (unit < 1 || unit > SVG_LENGTH_UNIT_LAST))
 		error = bind_throw_dom(realm, "NotSupportedError", "The SVG length unit is not one that can be set.");
@@ -920,10 +920,10 @@ svg_length_this(
 	/* A length's wrapper of the role asked for. */
 	belongs = 0;
 	if (animated) {
-		if (wrapper == state->animated)
+		if (vm_same_object_at(wrapper, state->animated))
 			belongs = 1;
 	} else {
-		if (wrapper == state->base || wrapper == state->animation)
+		if (vm_same_object_at(wrapper, state->base) || vm_same_object_at(wrapper, state->animation))
 			belongs = 1;
 	}
 
@@ -934,7 +934,7 @@ svg_length_this(
 
 	/* Succeeded: the record and the wrapper. */
 	*out = state;
-	*object = wrapper;
+	*object = vm_object_now(wrapper);
 	return 0;
 }
 
@@ -1056,7 +1056,7 @@ svg_length_write(
 		error = svg_length_float_argument(realm, argument, &number);
 
 	/* The animVal length is read-only. */
-	if (error == 0 && object == state->animation)
+	if (error == 0 && vm_same_object_at(object, state->animation))
 		error = bind_throw_dom(realm, "NoModificationAllowedError", "The animated SVG length is read-only.");
 
 	/* A string is one number with its unit; a function is not written this way. */

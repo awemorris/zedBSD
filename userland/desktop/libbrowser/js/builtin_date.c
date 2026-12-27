@@ -402,7 +402,7 @@ js_date_value(
 	is_object = vm_value_is_object(value);
 	if (!is_object)
 		return EINVAL;
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_DATE)
 		return EINVAL;
 
@@ -1232,7 +1232,7 @@ date_this_time(
 	is_object = vm_value_is_object(this_value);
 	object = NULL;
 	if (is_object)
-		object = (struct vm_object *)vm_value_as_cell(this_value);
+		object = vm_object_of(this_value);
 	if (object == NULL || object->kind != VM_KIND_DATE) {
 		error = vm_throw_type_error(realm, "this is not a Date object.");
 		return error;
@@ -1253,7 +1253,7 @@ date_store(
 	struct vm_object *object;
 
 	/* The object's internal value. */
-	object = (struct vm_object *)vm_value_as_cell(this_value);
+	object = vm_object_of(this_value);
 	object->internal = vm_value_double(time);
 
 	/* Succeeded: the time value. */
@@ -1308,7 +1308,7 @@ date_from_value(
 	other = NULL;
 	is_object = vm_value_is_object(value);
 	if (is_object)
-		other = (struct vm_object *)vm_value_as_cell(value);
+		other = vm_object_of(value);
 
 	/* Copies a Date's time value. */
 	if (other != NULL && other->kind == VM_KIND_DATE) {

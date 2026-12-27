@@ -1383,8 +1383,8 @@ window_fire_svg_loads(
 	}
 
 	/* Each hears it, unless a listener before took it or the document away. */
-	for (index = 0; status == 0 && found != NULL && index < found->length && !window->detached && window->document == document; index++) {
-		node = bind_node_of(found->elements[index]);
+	for (index = 0; status == 0 && found != NULL && index < vm_object_now(found)->length && !window->detached && window->document == document; index++) {
+		node = bind_node_of(vm_object_elements(vm_object_now(found))[index]);
 		if (dom_is_connected(node) && node->document == document)
 			status = bind_fire_event(window, node, "load", 0, &canceled);
 	}
@@ -2334,7 +2334,7 @@ window_report_exception(
 	realm->throw_line = saved_line;
 	realm->throw_column = saved_column;
 	memcpy(realm->throw_stack, saved_stack, sizeof(saved_stack));
-	if (saved_throw == exception) {
+	if (vm_same_object(saved_throw, exception)) {
 		realm->throw_value = VM_VALUE_UNDEFINED;
 		realm->throw_source = VM_VALUE_UNDEFINED;
 		realm->throw_line = 0;
@@ -2609,11 +2609,11 @@ window_run_source(
 	}
 	if (status != 0)
 		goto cleanup;
-	roots[1] = &function->object.cell;
+	roots[1] = &vm_function_now(function)->object.cell;
 
 	/* The immutable opaque value is attached before code can create any nested closures. */
-	function->source = metadata;
-	vm_heap_barrier_value(realm->heap, &function->object.cell, metadata);
+	vm_function_now(function)->source = metadata;
+	vm_heap_barrier_value(realm->heap, &vm_function_now(function)->object.cell, metadata);
 
 	/* Classic top-level this remains the real Window global. */
 	status = vm_call(realm, vm_value_cell(function), vm_value_cell(realm->global), NULL, 0, completion);
@@ -2732,7 +2732,7 @@ window_global_get(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
-	if (this_value != VM_VALUE_UNDEFINED && this_value != VM_VALUE_NULL && this_value != vm_value_cell(realm->global)) {
+	if (this_value != VM_VALUE_UNDEFINED && this_value != VM_VALUE_NULL && !vm_same_object(this_value, vm_value_cell(realm->global))) {
 		status = bind_window_of_global(realm, this_value, &window);
 		if (status != 0)
 			return status;
@@ -2759,7 +2759,7 @@ window_global_replace(
 	target = this_value;
 	if (this_value == VM_VALUE_UNDEFINED || this_value == VM_VALUE_NULL) {
 		target = vm_value_cell(realm->global);
-	} else if (this_value != vm_value_cell(realm->global)) {
+	} else if (!vm_same_object(this_value, vm_value_cell(realm->global))) {
 		status = bind_window_of_global(realm, this_value, &window);
 		if (status != 0)
 			return status;
@@ -2903,10 +2903,13 @@ bind_window_of_object(
 	const struct vm_realm *realm;
 	struct bind_window *window;
 
+	/* The object in use: the caller may have one that was replaced. */
+	object = vm_const_object_now(object);
+
 	if (object->native_operations != &window_named_native || !vm_value_is_cell(object->internal))
 		return NULL;
 	realm = (const struct vm_realm *)vm_value_as_cell(object->internal);
-	if (realm->global != object)
+	if (!vm_same_object_at(realm->global, object))
 		return NULL;
 	window = realm->host;
 	if (window == NULL || window->document == NULL || window->document->view != window)
@@ -2976,6 +2979,8 @@ bind_window_install(
 {
 	struct vm_function *constructors[BIND_INTERFACES];
 	struct vm_object *properties;
+	struct vm_object *global;
+	struct vm_object *anchor;
 	size_t name;
 	int index;
 	int error;
@@ -2999,13 +3004,11 @@ bind_window_install(
 	properties = vm_object_create(window->realm->heap, window->prototypes[BIND_EVENT_TARGET]);
 	if (properties == NULL)
 		return ENOMEM;
-	window->prototypes[BIND_WINDOW]->prototype = properties;
-	vm_heap_barrier(window->realm->heap, &window->prototypes[BIND_WINDOW]->cell, properties);
+	vm_object_put_prototype(window->realm->heap, vm_object_now(window->prototypes[BIND_WINDOW]), properties);
 	error = bind_define_tag(window->realm, properties, "WindowProperties");
 	if (error != 0)
 		return error;
-	window->realm->global->prototype = window->prototypes[BIND_WINDOW];
-	vm_heap_barrier(window->realm->heap, &window->realm->global->cell, window->prototypes[BIND_WINDOW]);
+	vm_object_put_prototype(window->realm->heap, vm_object_now(window->realm->global), window->prototypes[BIND_WINDOW]);
 
 	/* Its own properties: window, self, document and the console. */
 	error = window_define_globals(window);
@@ -3020,13 +3023,16 @@ bind_window_install(
 	}
 
 	/* The global object can find its owning realm during live named lookup. */
-	window->realm->global->internal = vm_value_cell(window->realm);
-	vm_heap_barrier(window->realm->heap, &window->realm->global->cell, window->realm);
-	window->realm->anchor->internal = vm_value_cell(window->realm);
-	vm_heap_barrier(window->realm->heap, &window->realm->anchor->cell, window->realm);
-	window->realm->global->native_operations = &window_named_native;
+	global = vm_object_now(window->realm->global);
+	global->internal = vm_value_cell(window->realm);
+	vm_heap_barrier(window->realm->heap, &global->cell, window->realm);
+	anchor = vm_object_now(window->realm->anchor);
+	anchor->internal = vm_value_cell(window->realm);
+	vm_heap_barrier(window->realm->heap, &anchor->cell, window->realm);
+	global->native_operations = &window_named_native;
+
 	/* A string name finds a stored property of the window before it asks the document. */
-	window->realm->global->flags |= VM_OBJECT_STRINGS_ORDINARY_FIRST;
+	global->flags |= VM_OBJECT_STRINGS_ORDINARY_FIRST;
 
 	/* The names the global object holds without the prelude, as values made when a page first uses them, and the order of all of its names. */
 	error = bind_surface_install(window, constructors);
@@ -3069,6 +3075,9 @@ window_named_get_own(
 	int hidden;
 	int status;
 
+	/* The object in use: the caller may have one that was replaced. */
+	object = vm_object_now(object);
+
 	if (vm_value_is_int32(key) && vm_value_as_int32(key) >= 0 && vm_value_is_cell(object->internal)) {
 		realm = (struct vm_realm *)vm_value_as_cell(object->internal);
 		window = bind_window_of(realm);
@@ -3103,7 +3112,7 @@ window_named_get_own(
 		property->attributes = VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
 		return 1;
 	}
-	if (!vm_value_is_string(key) || !vm_value_is_cell(object->internal))
+	if (!vm_value_is_string(key) || !vm_value_is_cell(vm_object_now(object)->internal))
 		return 0;
 	name = (struct vm_string *)vm_value_as_cell(key);
 	if (name->length == 0U)
@@ -3112,7 +3121,7 @@ window_named_get_own(
 	if (found != 0)
 		return found < 0 ? found : 0;
 
-	realm = (struct vm_realm *)vm_value_as_cell(object->internal);
+	realm = (struct vm_realm *)vm_value_as_cell(vm_object_now(object)->internal);
 	window = bind_window_of(realm);
 	if (window == NULL || window->detached || window->document == NULL)
 		return 0;
@@ -3166,8 +3175,11 @@ window_named_hidden(
 	struct vm_property own;
 	int found;
 
+	/* The object in use: the caller may have one that was replaced. */
+	global = vm_const_object_now(global);
+
 	/* Each object above the window, by its stored properties only. */
-	for (holder = global->prototype; holder != NULL; holder = holder->prototype) {
+	for (holder = vm_object_prototype(global); holder != NULL; holder = vm_object_prototype(vm_object_now(holder))) {
 		found = vm_object_get_own_ordinary(holder, key, &own);
 		if (found != 0)
 			return 1;
@@ -3189,6 +3201,9 @@ window_frame_keys(
 	unsigned index;
 	vm_value key;
 	int error;
+
+	/* The object in use: the caller may have one that was replaced. */
+	object = vm_object_now(object);
 
 	UNUSED_PARAMETER(heap);
 	if (!vm_value_is_cell(object->internal))
@@ -3284,11 +3299,14 @@ window_index_delete(
 	struct bind_window *window;
 	uint32_t index;
 
+	/* The object in use: the caller may have one that was replaced. */
+	object = vm_object_now(object);
+
 	UNUSED_PARAMETER(heap);
 	*handled = bind_legacy_index_key(key, &index);
 	if (!*handled)
 		return 0;
-	window = vm_value_is_cell(object->internal) ? bind_window_of((struct vm_realm *)vm_value_as_cell(object->internal)) : NULL;
+	window = vm_value_is_cell(vm_object_now(object)->internal) ? bind_window_of((struct vm_realm *)vm_value_as_cell(vm_object_now(object)->internal)) : NULL;
 	*deleted = window == NULL || index >= bind_window_frame_count(window);
 	return 0;
 }
@@ -3743,8 +3761,7 @@ window_make_interface(
 
 	/* The interface object inherits from its parent's (Object.getPrototypeOf(HTMLElement) is Element). */
 	if (table->parent != BIND_NO_PARENT) {
-		constructor->object.prototype = &constructors[table->parent]->object;
-		vm_heap_barrier(realm->heap, &constructor->object.cell, constructor->object.prototype);
+		vm_object_put_prototype(realm->heap, &vm_function_now(constructor)->object, &constructors[table->parent]->object);
 	}
 
 	/* The constants, on both the interface object and the prototype. */
@@ -3889,7 +3906,7 @@ window_console_write(
 		status = 0;
 		is_object = vm_value_is_object(args[index]);
 		if (is_object) {
-			object = (struct vm_object *)vm_value_as_cell(args[index]);
+			object = vm_object_of(args[index]);
 			if (object->kind == VM_KIND_ERROR) {
 				key = vm_key_from_ascii(realm->heap, "stack");
 				if (key == VM_VALUE_EMPTY)

@@ -66,7 +66,7 @@ js_builtin_install_global(
 	error = vm_object_get(realm->heap, realm->global, key, &value);
 	if (error != 0)
 		return error;
-	number = (struct vm_object *)vm_value_as_cell(value);
+	number = vm_object_of(value);
 
 	/* The functions. */
 	error = global_define_both(realm, number, "parseInt", 2, global_parse_int);
@@ -88,7 +88,7 @@ js_builtin_install_global(
 	error = vm_object_get(realm->heap, realm->global, key, &value);
 	if (error != 0)
 		return error;
-	realm->intrinsics[VM_INTRINSIC_EVAL] = (struct vm_object *)vm_value_as_cell(value);
+	realm->intrinsics[VM_INTRINSIC_EVAL] = vm_object_of(value);
 	realm->direct_eval = global_direct_eval;
 	realm->lazy_compile = js_lazy_compile;
 
@@ -330,7 +330,7 @@ global_evaluate_keep(
 
 	/* The code is also published for the other heaps of the process; failing to is no fault, they compile it themselves. */
 	(void)vm_template_publish(key, function->code);
-	function->source = VM_VALUE_UNDEFINED;
+	vm_function_now(function)->source = VM_VALUE_UNDEFINED;
 	return vm_call(realm, vm_value_cell(function), vm_value_cell(realm->global), NULL, 0, result);
 }
 
@@ -734,6 +734,10 @@ global_run_eval(
 	int kind;
 	int status;
 
+	/* The function in use, if any: the one given may have been replaced. */
+	if (caller != NULL)
+		caller = vm_function_now(caller);
+
 	/* The host may refuse to make code out of a string (a Content-Security-Policy without 'unsafe-eval'). */
 	*result = VM_VALUE_UNDEFINED;
 	if (realm->compile_strings != NULL) {
@@ -786,7 +790,7 @@ global_run_eval(
 
 	/* A direct eval's code sees its caller's scope objects, and is reported as its source. */
 	if (caller != NULL) {
-		function->scope = caller->scope;
+		function->scope = vm_function_now(caller)->scope;
 		vm_heap_barrier_value(realm->heap, &function->object.cell, function->scope);
 	}
 
@@ -794,10 +798,10 @@ global_run_eval(
 	 * The code belongs to the script that is running, marked as made at run time.  When none is known it has no URL and no
 	 * trust, and is no script's: the incumbent is looked for past it, as it is past code a script did not make.
 	 */
-	parent = vm_script_source_of(caller != NULL ? caller->source : vm_running_source(realm));
+	parent = vm_script_source_of(caller != NULL ? vm_function_now(caller)->source : vm_running_source(realm));
 	if (parent == NULL && caller == NULL && realm->caller != NULL && realm->caller != realm)
 		parent = vm_script_source_of(vm_running_source(realm->caller));
-	root = &function->object.cell;
+	root = &vm_function_now(function)->object.cell;
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
 		return status;
@@ -810,8 +814,8 @@ global_run_eval(
 	if (made == NULL)
 		return ENOMEM;
 	js_builtin_source_origin(realm, made);
-	function->source = vm_value_cell(made);
-	vm_heap_barrier(realm->heap, &function->object.cell, &made->cell);
+	vm_function_now(function)->source = vm_value_cell(made);
+	vm_heap_barrier(realm->heap, &vm_function_now(function)->object.cell, &made->cell);
 
 	/* The run. */
 	status = vm_call(realm, vm_value_cell(function), this_value, NULL, 0, result);

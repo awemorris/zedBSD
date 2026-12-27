@@ -564,7 +564,7 @@ bind_canvas_bitmap(
 	/* A canvas without a context has nothing drawn. */
 	if (element->canvas_context == NULL)
 		return NULL;
-	context = (const struct canvas_context *)vm_value_as_cell(element->canvas_context->internal);
+	context = (const struct canvas_context *)vm_value_as_cell(vm_object_now(element->canvas_context)->internal);
 
 	/* A context nobody drew on has no picture. */
 	if (!img_bitmap_drawn(&context->surface.bitmap))
@@ -620,7 +620,7 @@ bind_canvas_offscreen_resized(
 		return;
 
 	/* The picture at the new size; no page shows it. */
-	context = (struct canvas_context *)vm_value_as_cell(offscreen->context->internal);
+	context = (struct canvas_context *)vm_value_as_cell(vm_object_now(offscreen->context)->internal);
 	canvas_sync_size(context, 1, &note);
 	canvas_notify(realm, context, note);
 }
@@ -644,7 +644,7 @@ bind_canvas_offscreen_take(
 	int status;
 
 	/* Read before the taking, which leaves a clean surface. */
-	context = (struct canvas_context *)vm_value_as_cell(offscreen->context->internal);
+	context = (struct canvas_context *)vm_value_as_cell(vm_object_now(offscreen->context)->internal);
 	clean = context->surface.origin_clean;
 	status = canvas_surface_take(&context->surface, taken);
 
@@ -788,7 +788,7 @@ canvas_path_cell_of(
 	is_object = vm_value_is_object(value);
 	if (!is_object)
 		return NULL;
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_PLATFORM)
 		return NULL;
 	is_cell = vm_value_is_cell(object->internal);
@@ -2038,7 +2038,7 @@ canvas_native_reset(
 	element = (struct dom_element *)node;
 	if (element->canvas_context == NULL)
 		return 0;
-	context = (struct canvas_context *)vm_value_as_cell(element->canvas_context->internal);
+	context = (struct canvas_context *)vm_value_as_cell(vm_object_now(element->canvas_context)->internal);
 
 	/* Starts again at the size the attributes give. */
 	canvas_sync_size(context, 1, &note);
@@ -2214,7 +2214,7 @@ canvas_context_of(
 		status = bind_throw_illegal(realm);
 		return status;
 	}
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_PLATFORM) {
 		status = bind_throw_illegal(realm);
 		return status;
@@ -3136,7 +3136,7 @@ canvas_draw_source(
 	}
 	if (element->canvas_context == NULL)
 		return 0;
-	from = (struct canvas_context *)vm_value_as_cell(element->canvas_context->internal);
+	from = (struct canvas_context *)vm_value_as_cell(vm_object_now(element->canvas_context)->internal);
 	if (!from->surface.origin_clean)
 		*flags |= BIND_PICTURE_TAINTED;
 
@@ -3182,7 +3182,7 @@ canvas_draw_offscreen(
 	}
 	if (offscreen->context == NULL)
 		return 0;
-	from = (struct canvas_context *)vm_value_as_cell(offscreen->context->internal);
+	from = (struct canvas_context *)vm_value_as_cell(vm_object_now(offscreen->context)->internal);
 	if (!from->surface.origin_clean)
 		*flags |= BIND_PICTURE_TAINTED;
 
@@ -3247,7 +3247,7 @@ canvas_source_cell_of(
 
 	if (!vm_value_is_object(value))
 		return NULL;
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_PLATFORM || !vm_value_is_cell(object->internal))
 		return NULL;
 	cell = vm_value_as_cell(object->internal);
@@ -3956,7 +3956,7 @@ canvas_native_encode(
 	/* A canvas whose attributes changed starts again first. */
 	context = NULL;
 	if (element->canvas_context != NULL) {
-		context = (struct canvas_context *)vm_value_as_cell(element->canvas_context->internal);
+		context = (struct canvas_context *)vm_value_as_cell(vm_object_now(element->canvas_context)->internal);
 		canvas_sync_size(context, 0, &note);
 		canvas_notify(realm, context, note);
 	}
@@ -4007,7 +4007,7 @@ canvas_encode_offscreen(
 	/* Another origin's picture may not leave the page. */
 	context = NULL;
 	if (offscreen->context != NULL)
-		context = (struct canvas_context *)vm_value_as_cell(offscreen->context->internal);
+		context = (struct canvas_context *)vm_value_as_cell(vm_object_now(offscreen->context)->internal);
 	if (context != NULL && !context->surface.origin_clean) {
 		status = bind_throw_dom(realm, "SecurityError", "Failed to execute 'convertToBlob' on 'OffscreenCanvas': A tainted OffscreenCanvas cannot be exported, as it holds pixels of another origin.");
 		return status;

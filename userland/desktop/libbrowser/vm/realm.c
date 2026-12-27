@@ -857,8 +857,7 @@ realm_fill(
 	if (error != 0)
 		goto cleanup;
 	object = vm_object_of(made);
-	object->prototype = realm->object_prototype;
-	vm_heap_barrier(heap, &object->cell, realm->object_prototype);
+	vm_object_put_prototype(heap, object, realm->object_prototype);
 	realm->function_prototype = object;
 
 	/* Array.prototype: an array whose prototype is Object.prototype. */
@@ -926,6 +925,9 @@ realm_create(
 	struct vm_realm **realm)
 {
 	struct vm_realm *made;
+	struct vm_object *global;
+	struct vm_object *anchor;
+	struct vm_object *prototype;
 	void *memory;
 	vm_value kept;
 	size_t mark;
@@ -1020,9 +1022,12 @@ realm_create(
 
 	/* Saved globals and bare prototype objects retain their child's lifetime. */
 	if (managed) {
-		vm_write(heap, made->global, &made->global->internal, vm_value_cell(made));
-		vm_write(heap, made->anchor, &made->anchor->internal, vm_value_cell(made));
-		vm_write(heap, made->object_prototype, &made->object_prototype->internal, vm_value_cell(made));
+		global = vm_object_now(made->global);
+		vm_write(heap, global, &global->internal, vm_value_cell(made));
+		anchor = vm_object_now(made->anchor);
+		vm_write(heap, anchor, &anchor->internal, vm_value_cell(made));
+		prototype = vm_object_now(made->object_prototype);
+		vm_write(heap, prototype, &prototype->internal, vm_value_cell(made));
 	}
 
 	/* Succeeded: the caller receives a fully initialized realm. */

@@ -33,7 +33,7 @@ static void function_script_source_trace(struct vm_visitor *visitor, struct vm_c
 
 /* The cell type of functions: objects that also hold their realm's objects through the realm's tracer. */
 const struct vm_cell_type vm_function_type = {
-	"function", function_trace, vm_object_finalize, VM_CELL_LAZY_SWEEP
+	"function", function_trace, NULL, VM_CELL_SIZED
 };
 
 /* The cell type of environments: they hold their parent and their slots. */
@@ -91,8 +91,8 @@ vm_function_new_native(
 	vm_pin_local(heap, &made);
 	vm_pin_local(heap, &text);
 
-	/* The cell, whose fields are zero. */
-	function = vm_heap_alloc(heap, &vm_function_type, sizeof(*function));
+	/* The cell, whose other fields are zero. */
+	function = (struct vm_function *)(void *)vm_object_alloc(heap, &vm_function_type, VM_SLOT_BASE(struct vm_function), VM_KIND_FUNCTION);
 	if (function == NULL) {
 		error = ENOMEM;
 		goto cleanup;
@@ -163,8 +163,8 @@ vm_function_new(
 	vm_pin_local(heap, &made);
 	vm_keep(&kept, code);
 
-	/* The cell, whose fields are zero. */
-	function = vm_heap_alloc(heap, &vm_function_type, sizeof(*function));
+	/* The cell, whose other fields are zero. */
+	function = (struct vm_function *)(void *)vm_object_alloc(heap, &vm_function_type, VM_SLOT_BASE(struct vm_function), VM_KIND_FUNCTION);
 	if (function == NULL) {
 		error = ENOMEM;
 		goto cleanup;
@@ -289,8 +289,7 @@ vm_closure_create(
 	/* That prototype may be younger than the closure. */
 	function = vm_function_of(made);
 	if (parent != NULL) {
-		function->object.prototype = parent;
-		vm_heap_barrier(heap, &function->object.cell, parent);
+		vm_object_put_prototype(heap, &function->object, parent);
 	}
 
 cleanup:
@@ -421,7 +420,7 @@ vm_value_is_callable(
 	is_object = vm_value_is_object(value);
 	if (!is_object)
 		return 0;
-	object = (struct vm_object *)cell;
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_PROXY)
 		return 0;
 	proxy = (struct vm_proxy *)object;
@@ -449,12 +448,12 @@ vm_value_is_constructor(
 		return 0;
 
 	/* Proxy Construct classification is immutable and never reads a vm_function layout. */
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind == VM_KIND_PROXY)
 		return ((struct vm_proxy *)object)->constructor;
 
 	/* A code unit that can (but not in a function made a method), or a native constructor. */
-	function = (struct vm_function *)vm_value_as_cell(value);
+	function = vm_function_of(value);
 	if ((function->object.reserved & VM_FUNCTION_METHOD) != 0U)
 		return 0;
 	if (function->code != NULL &&
@@ -487,6 +486,9 @@ vm_function_make_method(
 	size_t mark;
 	int deleted;
 	int error;
+
+	/* The function in use, for the caller may have one that was replaced. */
+	function = vm_function_of(vm_value_cell(function));
 
 	/* Only an ordinary function of the browser's own code (not a class's constructor) changes. */
 	if (function->code == NULL ||
@@ -910,7 +912,7 @@ vm_throw_site(
 	uint32_t *column)
 {
 	/* The place recorded is another exception's, or not known. */
-	if (realm->throw_value != exception)
+	if (!vm_same_object(realm->throw_value, exception))
 		return 0;
 	if (realm->throw_line == 0)
 		return 0;
@@ -927,7 +929,7 @@ vm_throw_stack(
 	const struct vm_realm *realm,
 	vm_value exception)
 {
-	if (realm->throw_value != exception)
+	if (!vm_same_object(realm->throw_value, exception))
 		return "";
 	return realm->throw_stack;
 }
@@ -1048,6 +1050,9 @@ vm_function_debug_value(
 	int found;
 	int is_string;
 
+	/* The function in use, for the caller may have one that was replaced. */
+	function = vm_function_of(vm_value_cell(function));
+
 	/* The name data property, from the nearest object of the chain that has the key (a proxy ends the search). */
 	key = vm_common_key(heap, VM_COMMON_KEY_NAME);
 	holder = &function->object;
@@ -1071,7 +1076,7 @@ vm_function_debug_value(
 				return VM_VALUE_EMPTY;
 			break;
 		}
-		holder = holder->prototype;
+		holder = vm_object_prototype(holder);
 		depth++;
 	}
 
@@ -1677,12 +1682,15 @@ function_trace(
 {
 	struct vm_function *function;
 
-	/* The object's shape, prototype, slots and elements. */
+	/* The object's shape, prototype, slots and elements; a stale one has only the function that took its place. */
 	vm_object_trace(visitor, cell);
+	if ((cell->gc & VM_GC_STALE) != 0U)
+		return;
 
 	/* The code unit it runs, the environment it runs in, and its data. */
 	function = (struct vm_function *)cell;
-	vm_visit_fixed(visitor, function->realm_owner);
+	if ((function->object.reserved & VM_FUNCTION_REALM_CELL) != 0U)
+		vm_visit_fixed(visitor, &function->realm->cell);
 	if (function->code != NULL)
 		vm_visit_fixed(visitor, (struct vm_cell *)function->code);
 	if (function->env != NULL)
@@ -1781,12 +1789,11 @@ function_init(
 	error = vm_object_init(realm->heap, &function->object, VM_SLOT_BASE(struct vm_function), realm->function_prototype);
 	if (error != 0)
 		return error;
-	function->object.kind = VM_KIND_FUNCTION;
 
-	/* The realm, which the function keeps when that is a cell. */
+	/* The realm, which the function keeps when that is a cell; one that is none may be freed before the function. */
 	function->realm = realm;
 	if (realm->managed)
-		function->realm_owner = &realm->cell;
+		function->object.reserved |= VM_FUNCTION_REALM_CELL;
 
 	/* Succeeded: the function has no code, native or property yet. */
 	return 0;
@@ -1865,7 +1872,7 @@ function_define_first(
 	/* A shape remembered takes the property in one step. */
 	shape = heap->first_shapes[which];
 	if (shape != NULL) {
-		error = vm_object_add_shaped(heap, vm_object_of(*object), shape, vm_slot_at_number(slot), *value);
+		error = vm_object_add_shaped(heap, vm_object_of(*object), shape, vm_slot_at_number(shape, slot), *value);
 		if (error != 0)
 			return error;
 		return 0;

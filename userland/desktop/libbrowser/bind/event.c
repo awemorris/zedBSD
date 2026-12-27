@@ -391,7 +391,7 @@ bind_event_of(
 		return NULL;
 
 	/* A platform object whose cell is an event's state. */
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_PLATFORM)
 		return NULL;
 	is_cell = vm_value_is_cell(object->internal);
@@ -418,7 +418,7 @@ event_define_is_trusted(
 
 	/* The wrapper stays alive while its property is added. */
 	heap = window->realm->heap;
-	object_root = &object->cell;
+	object_root = &vm_object_now(object)->cell;
 	status = vm_heap_add_root(heap, &object_root);
 	if (status != 0)
 		return status;
@@ -677,7 +677,11 @@ event_item_is_target(
 	const struct vm_object *targets,
 	uint32_t index)
 {
-	return index == 0 || targets->elements[index] != targets->elements[index - 1U];
+	/* The caller may have an array that was replaced. */
+	targets = vm_const_object_now(targets);
+
+	/* The first item is one, and each that differs from the one before it. */
+	return index == 0 || !vm_same_object(vm_object_elements(targets)[index], vm_object_elements(targets)[index - 1U]);
 }
 
 /* Dispatches an event (bind_dispatch), inside its unit. */
@@ -772,28 +776,28 @@ event_dispatch_run(
 	/* The capture phase, from the top down; the target and a host are at their target. */
 	index = 0;
 	if (status == 0 && !empty)
-		index = path->length;
+		index = vm_object_now(path)->length;
 	for (;
 	     status == 0 && index > 0;
 	     index--) {
 		at_target = event_item_is_target(targets, index - 1U);
-		event->target = targets->elements[index - 1U];
-		event->related = relateds->elements[index - 1U];
+		event->target = vm_object_elements(vm_object_now(targets))[index - 1U];
+		event->related = vm_object_elements(vm_object_now(relateds))[index - 1U];
 		vm_heap_barrier_value(window->realm->heap, &event->cell, event->target);
 		vm_heap_barrier_value(window->realm->heap, &event->cell, event->related);
-		status = event_invoke(window, path->elements[index - 1U], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_CAPTURING, EVENT_INVOKE_CAPTURE);
+		status = event_invoke(window, vm_object_elements(vm_object_now(path))[index - 1U], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_CAPTURING, EVENT_INVOKE_CAPTURE);
 	}
 
 	/* The bubble phase, from the target up: its handler and the others, and for an event that bubbles, those above. */
-	for (index = 0; status == 0 && !empty && index < path->length; index++) {
+	for (index = 0; status == 0 && !empty && index < vm_object_now(path)->length; index++) {
 		at_target = event_item_is_target(targets, index);
 		if (!at_target && !event->bubbles)
 			continue;
-		event->target = targets->elements[index];
-		event->related = relateds->elements[index];
+		event->target = vm_object_elements(vm_object_now(targets))[index];
+		event->related = vm_object_elements(vm_object_now(relateds))[index];
 		vm_heap_barrier_value(window->realm->heap, &event->cell, event->target);
 		vm_heap_barrier_value(window->realm->heap, &event->cell, event->related);
-		status = event_invoke(window, path->elements[index], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_BUBBLING, EVENT_INVOKE_BUBBLE);
+		status = event_invoke(window, vm_object_elements(vm_object_now(path))[index], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_BUBBLING, EVENT_INVOKE_BUBBLE);
 	}
 
 	/* The dispatch is over: no phase, no current target, no path. */
@@ -818,12 +822,12 @@ event_dispatch_run(
 	} else {
 		/* The outermost target decides: the event no longer names a node of a shadow tree it left. */
 		last = 0;
-		for (index = 1; index < path->length; index++) {
+		for (index = 1; index < vm_object_now(path)->length; index++) {
 			if (event_item_is_target(targets, index))
 				last = index;
 		}
-		last_target = bind_node_of(targets->elements[last]);
-		last_related = bind_node_of(relateds->elements[last]);
+		last_target = bind_node_of(vm_object_elements(vm_object_now(targets))[last]);
+		last_related = bind_node_of(vm_object_elements(vm_object_now(relateds))[last]);
 		if ((last_target != NULL && dom_shadow_of(dom_tree_root(last_target)) != NULL) ||
 		    (last_related != NULL && dom_shadow_of(dom_tree_root(last_related)) != NULL)) {
 			event->target = VM_VALUE_NULL;
@@ -869,14 +873,14 @@ bind_listeners_of(
 	global = vm_value_cell(window->realm->global);
 	if (node != NULL) {
 		slot = &node->listeners;
-	} else if (target == global) {
+	} else if (vm_same_object(target, global)) {
 		slot = &window->listeners;
 	}
 
 	/* An EventTarget of its own is a platform object whose cell is the listeners. */
 	is_object = vm_value_is_object(target);
 	if (slot == NULL && is_object) {
-		object = (struct vm_object *)vm_value_as_cell(target);
+		object = vm_object_of(target);
 		is_cell = vm_value_is_cell(object->internal);
 		if (object->kind == VM_KIND_PLATFORM && is_cell) {
 			cell = vm_value_as_cell(object->internal);
@@ -1059,7 +1063,7 @@ bind_listeners_find(
 		listener = &listeners->items[item];
 		if (listener->type != type)
 			continue;
-		if (listener->callback != callback)
+		if (!vm_same_object(listener->callback, callback))
 			continue;
 		if (listener->capture != capture)
 			continue;
@@ -1367,7 +1371,7 @@ bind_default_passive(
 	vm_value target,
 	const struct vm_string *type)
 {
-	if (target == vm_value_cell(window->realm->global))
+	if (vm_same_object(target, vm_value_cell(window->realm->global)))
 		return vm_string_equal_ascii(type, "wheel") || vm_string_equal_ascii(type, "mousewheel") ||
 		    vm_string_equal_ascii(type, "touchstart") || vm_string_equal_ascii(type, "touchmove");
 	return bind_node_default_passive(bind_node_of(target), type);
@@ -1666,14 +1670,13 @@ bind_event_construct_prototype(
 		return status;
 
 	/* A class that extends the interface gets its own prototype (new.target's). */
-	event_object = (struct vm_object *)vm_value_as_cell(*result);
+	event_object = vm_object_of(*result);
 	if (fallback == NULL)
-		fallback = event_object->prototype;
+		fallback = vm_object_prototype(event_object);
 	status = vm_construct_prototype(realm, realm->new_target, fallback, &subclass);
 	if (status != 0)
 		goto cleanup;
-	event_object->prototype = subclass;
-	vm_heap_barrier(realm->heap, &event_object->cell, subclass);
+	vm_object_put_prototype(realm->heap, vm_object_now(event_object), subclass);
 
 	/* The init's flags. */
 	status = bind_get_option(realm, init, "bubbles", &present, &value);
@@ -2299,6 +2302,9 @@ bind_event_target_init(
 {
 	struct vm_cell *listeners;
 
+	/* The object in use: the caller may have one that was replaced. */
+	object = vm_object_now(object);
+
 	/* The empty set of listeners. */
 	listeners = vm_heap_alloc(realm->heap, &listeners_type, sizeof(struct bind_listeners));
 	if (listeners == NULL)
@@ -2337,7 +2343,7 @@ bind_event_target_payload(
 	is_object = vm_value_is_object(value);
 	if (!is_object)
 		return NULL;
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	is_cell = vm_value_is_cell(object->internal);
 	if (object->kind != VM_KIND_PLATFORM || !is_cell)
 		return NULL;
@@ -3112,12 +3118,11 @@ event_construct_error(
 	}
 
 	/* Only after argument conversion does subclass construction consult new.target.prototype. */
-	wrapper = (struct vm_object *)vm_value_as_cell(*result);
-	status = vm_construct_prototype(realm, realm->new_target, wrapper->prototype, &prototype);
+	wrapper = vm_object_of(*result);
+	status = vm_construct_prototype(realm, realm->new_target, vm_object_prototype(vm_object_now(wrapper)), &prototype);
 	if (status != 0)
 		goto cleanup;
-	wrapper->prototype = prototype;
-	vm_heap_barrier(realm->heap, &wrapper->cell, prototype);
+	vm_object_put_prototype(realm->heap, vm_object_now(wrapper), prototype);
 
 cleanup:
 	/* The returned wrapper owns its state; failure releases the same temporary root. */
@@ -4982,7 +4987,7 @@ bind_event_window_value(
 	}
 
 	/* The global object of a live window, found without running a getter. */
-	window = bind_window_of_object((const struct vm_object *)vm_value_as_cell(given));
+	window = bind_window_of_object(vm_object_of(given));
 	if (window == NULL) {
 		error = vm_throw_type_error(realm, "UIEvent view requires an actual Window.");
 		return error;
@@ -5074,9 +5079,11 @@ event_composed_path(
 	if (status != 0)
 		return status;
 	path = event->path;
+	if (path != NULL)
+		path = vm_object_now(path);
 	if (path == NULL || path->length == 0)
 		return js_builtin_array(realm, NULL, 0, result);
-	length = path->length;
+	length = vm_object_now(path)->length;
 	if (length > EVENT_PATH_MAX + 1U)
 		length = EVENT_PATH_MAX + 1U;
 
@@ -5086,7 +5093,7 @@ event_composed_path(
 		bits = event_path_closed(event, index - 1U);
 		if ((bits & EVENT_PATH_CLOSED_ROOT) != 0)
 			start++;
-		if (path->elements[index - 1U] == event->current_target) {
+		if (vm_same_object(vm_object_elements(vm_object_now(path))[index - 1U], event->current_target)) {
 			current = index - 1U;
 			break;
 		}
@@ -5135,7 +5142,7 @@ event_composed_path(
 	for (index = 0; status == 0 && index < length; index++) {
 		if ((keep[index / 8U] & (1U << (index % 8U))) == 0)
 			continue;
-		status = vm_object_define(realm->heap, list, vm_value_int32((int32_t)list->length), path->elements[index], VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, list, vm_value_int32((int32_t)vm_object_now(list)->length), vm_object_elements(vm_object_now(path))[index], VM_PROPERTY_DEFAULT);
 	}
 	vm_heap_remove_root(realm->heap, &list_root);
 	if (status != 0)
@@ -5366,7 +5373,7 @@ event_build_path(
 	is_load = vm_string_equal_ascii(event->type, "load");
 	if (node->type != DOM_DOCUMENT || is_load)
 		return 0;
-	status = vm_object_define(window->realm->heap, path, vm_value_int32((int32_t)path->length), vm_value_cell(window->realm->global), VM_PROPERTY_DEFAULT);
+	status = vm_object_define(window->realm->heap, path, vm_value_int32((int32_t)vm_object_now(path)->length), vm_value_cell(window->realm->global), VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		return status;
 
@@ -5395,13 +5402,16 @@ event_retargets(
 	uint32_t index;
 	int status;
 
+	/* The object in use: the caller may have one that was replaced. */
+	path = vm_const_object_now(path);
+
 	/* An event of a target that is not a node, or of the window's load, is not retargeted. */
 	origin = bind_node_of(target);
 	related = bind_node_of(event->related);
 	global = vm_value_cell(window->realm->global);
 	for (index = 0; index < path->length; index++) {
-		item = bind_node_of(path->elements[index]);
-		if (item == NULL && path->elements[index] == global)
+		item = bind_node_of(vm_object_elements(vm_const_object_now(path))[index]);
+		if (item == NULL && vm_same_object(vm_object_elements(vm_const_object_now(path))[index], global))
 			item = &window->document->node;
 
 		/* The target. */
@@ -5450,16 +5460,18 @@ event_closed_bits(
 	int32_t bits;
 	int status;
 
+	/* The array in use, and no bits yet. */
+	path = vm_const_object_now(path);
 	*closed = NULL;
 	closed_root = NULL;
 	status = 0;
 	for (index = 0; status == 0 && index < path->length; index++) {
 		bits = 0;
-		node = bind_node_of(path->elements[index]);
+		node = bind_node_of(vm_object_elements(vm_const_object_now(path))[index]);
 		shadow = dom_shadow_of(node);
 		if (shadow != NULL && shadow->closed)
 			bits |= EVENT_PATH_CLOSED_ROOT;
-		below = index > 0 ? bind_node_of(path->elements[index - 1U]) : NULL;
+		below = index > 0 ? bind_node_of(vm_object_elements(vm_const_object_now(path))[index - 1U]) : NULL;
 		slot = below != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_SLOT) ? dom_slot_of(below) : NULL;
 		if (slot != NULL && &slot->node == node) {
 			shadow = dom_shadow_of(dom_tree_root(node));
@@ -5472,15 +5484,15 @@ event_closed_bits(
 			status = bind_array_create(window->realm, closed);
 			if (status != 0)
 				break;
-			closed_root = &(*closed)->cell;
+			closed_root = &vm_object_now(*closed)->cell;
 			status = vm_heap_add_root(window->realm->heap, &closed_root);
 			if (status != 0) {
 				closed_root = NULL;
 				break;
 			}
 		}
-		while (status == 0 && (*closed)->length < index)
-			status = vm_object_define(window->realm->heap, *closed, vm_value_int32((int32_t)(*closed)->length), vm_value_int32(0), VM_PROPERTY_DEFAULT);
+		while (status == 0 && vm_object_now(*closed)->length < index)
+			status = vm_object_define(window->realm->heap, *closed, vm_value_int32((int32_t)vm_object_now(*closed)->length), vm_value_int32(0), VM_PROPERTY_DEFAULT);
 		if (status == 0)
 			status = vm_object_define(window->realm->heap, *closed, vm_value_int32((int32_t)index), vm_value_int32(bits), VM_PROPERTY_DEFAULT);
 	}
@@ -5497,9 +5509,9 @@ event_path_closed(
 	const struct bind_event *event,
 	uint32_t index)
 {
-	if (event->path_closed == NULL || index >= event->path_closed->length)
+	if (event->path_closed == NULL || index >= vm_object_now(event->path_closed)->length)
 		return 0;
-	return vm_value_as_int32(event->path_closed->elements[index]);
+	return vm_value_as_int32(vm_object_elements(vm_object_now(event->path_closed))[index]);
 }
 
 /* Recognizes the HTML legacy error handler using actual event and current Window identity. */
@@ -5516,7 +5528,7 @@ event_is_window_error(
 	/* Ordinary listeners, element handlers and other event interfaces keep normal semantics. */
 	global = vm_value_cell(window->realm->global);
 	if (!handler ||
-	    current != global ||
+	    !vm_same_object(current, global) ||
 	    event->interface != BIND_ERROR_EVENT)
 		return 0;
 
@@ -5681,9 +5693,9 @@ event_invoke(
 			continue;
 
 		/* Each is kept as its callback and whether it is a handler. */
-		status = vm_object_define(window->realm->heap, snapshot, vm_value_int32((int32_t)snapshot->length), listener->callback, VM_PROPERTY_DEFAULT);
+		status = vm_object_define(window->realm->heap, snapshot, vm_value_int32((int32_t)vm_object_now(snapshot)->length), listener->callback, VM_PROPERTY_DEFAULT);
 		if (status == 0)
-			status = vm_object_define(window->realm->heap, snapshot, vm_value_int32((int32_t)snapshot->length), vm_value_boolean(listener->handler), VM_PROPERTY_DEFAULT);
+			status = vm_object_define(window->realm->heap, snapshot, vm_value_int32((int32_t)vm_object_now(snapshot)->length), vm_value_boolean(listener->handler), VM_PROPERTY_DEFAULT);
 	}
 
 	/* The copy may have run out of memory. */
@@ -5694,10 +5706,10 @@ event_invoke(
 	capture = 0;
 	if ((kinds & EVENT_INVOKE_CAPTURE) != 0)
 		capture = 1;
-	for (item = 0; item + 1U < snapshot->length && !event->stop_immediate; item += 2U) {
-		callback = snapshot->elements[item];
+	for (item = 0; item + 1U < vm_object_now(snapshot)->length && !event->stop_immediate; item += 2U) {
+		callback = vm_object_elements(vm_object_now(snapshot))[item];
 		handler = 0;
-		if (snapshot->elements[item + 1U] == VM_VALUE_TRUE)
+		if (vm_object_elements(vm_object_now(snapshot))[item + 1U] == VM_VALUE_TRUE)
 			handler = 1;
 
 		/* A listener removed by an earlier one does not run; a once listener is removed before it runs. */
@@ -5788,7 +5800,7 @@ event_listener_window(
 	/* Only an ordinary function knows its realm. */
 	if (!vm_value_is_object(method) || vm_value_as_cell(method)->type != &vm_function_type)
 		return window;
-	function = (struct vm_function *)vm_value_as_cell(method);
+	function = vm_function_of(method);
 	if (function->realm == NULL)
 		return window;
 

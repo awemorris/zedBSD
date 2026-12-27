@@ -295,7 +295,7 @@ abort_contains(
 
 	/* Compares each item. */
 	for (index = 0; index < vector->count; index++) {
-		if (abort_item(vector, index) == cell)
+		if (vm_same_object(vm_value_cell(abort_item(vector, index)), vm_value_cell(cell)))
 			return 1;
 	}
 
@@ -314,10 +314,11 @@ abort_forget_unmarked(
 	size_t kept;
 	int marked;
 
-	/* Moves each marked cell down over the dead ones. */
+	/* Moves each marked cell down over the dead ones; the cell of an object that was replaced stands for the one in use. */
 	items = (struct vm_cell **)vector->items;
 	kept = 0;
 	for (index = 0; index < vector->count; index++) {
+		items[index] = vm_value_as_cell(vm_value_newest(vm_value_cell(items[index])));
 		marked = vm_heap_is_marked(heap, items[index]);
 		if (!marked)
 			continue;
@@ -407,7 +408,7 @@ abort_append(
 	int status;
 
 	/* The next index of the array. */
-	status = vm_object_define(heap, array, vm_value_int32((int32_t)array->length), vm_value_cell(object), VM_PROPERTY_DEFAULT);
+	status = vm_object_define(heap, array, vm_value_int32((int32_t)vm_object_now(array)->length), vm_value_cell(object), VM_PROPERTY_DEFAULT);
 	return status;
 }
 
@@ -442,7 +443,7 @@ abort_signal_init(
 		return ENOMEM;
 
 	/* Initializes the state: not aborted, with no sources, dependents or targets. */
-	state->object = (struct vm_object *)vm_value_as_cell(target);
+	state->object = vm_object_of(target);
 	state->events = listeners;
 	state->reason = VM_VALUE_UNDEFINED;
 	wb_vector_init(&state->targets, sizeof(struct vm_cell *));

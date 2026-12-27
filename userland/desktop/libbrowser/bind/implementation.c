@@ -145,7 +145,7 @@ implementation_of_document(
 		goto cleanup;
 
 	/* Gives the wrapper the receiver Document's own platform prototype. */
-	wrapper = vm_object_create(document->heap, (struct vm_object *)vm_value_as_cell(prototype));
+	wrapper = vm_object_create(document->heap, vm_object_of(prototype));
 	if (wrapper == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -209,7 +209,7 @@ implementation_this(
 	}
 
 	/* Prototype inheritance alone supplies no native state. */
-	wrapper = (struct vm_object *)vm_value_as_cell(this_value);
+	wrapper = vm_object_of(this_value);
 	valid = vm_value_is_cell(wrapper->internal);
 	if (wrapper->kind != VM_KIND_PLATFORM || !valid) {
 		status = bind_throw_illegal(realm);
@@ -285,7 +285,7 @@ implementation_snapshot(
 		goto cleanup;
 
 	/* Lends the completed snapshot to the implementation's traced state. */
-	*snapshot = made;
+	*snapshot = vm_object_now(made);
 
 cleanup:
 	/* The caller roots the returned snapshot before another VM allocation. */

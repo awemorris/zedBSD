@@ -263,7 +263,7 @@ vm_iter_start_method(
 	/* A value iterated by the built-in iteration needs nothing more (a typed array's values validates it first). */
 	builtin = spread_is_builtin(realm, value, method);
 	if (builtin) {
-		if (vm_value_is_object(value) && ((struct vm_object *)vm_value_as_cell(value))->kind == VM_KIND_TYPED_ARRAY &&
+		if (vm_value_is_object(value) && (vm_object_of(value))->kind == VM_KIND_TYPED_ARRAY &&
 		    !realm->typed_length(value, &length)) {
 			status = vm_throw_type_error(realm, "The typed array cannot be iterated, as its ArrayBuffer is detached or has become too small");
 			goto cleanup;
@@ -613,7 +613,7 @@ vm_iter_rest(
 		is_cell = vm_value_is_cell(value);
 		if (is_cell)
 			roots[3] = vm_value_as_cell(value);
-		status = vm_object_define(realm->heap, rest, vm_value_int32((int32_t)rest->length), value, VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, rest, vm_value_int32((int32_t)vm_object_now(rest)->length), value, VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -687,7 +687,7 @@ vm_array_spread(
 	roots[3] = vm_value_as_cell(iterator);
 
 	/* Each value at the end of the array. */
-	target = (struct vm_object *)vm_value_as_cell(array);
+	target = vm_object_of(array);
 	for (;;) {
 		status = vm_iter_next(realm, iterator, &element, &done);
 		if (status != 0)
@@ -698,7 +698,7 @@ vm_array_spread(
 		is_cell = vm_value_is_cell(element);
 		if (is_cell)
 			roots[4] = vm_value_as_cell(element);
-		status = vm_object_define(realm->heap, target, vm_value_int32((int32_t)target->length), element, VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, target, vm_value_int32((int32_t)vm_object_now(target)->length), element, VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -734,7 +734,7 @@ vm_copy_data_properties(
 	int status;
 
 	/* Every property, none excluded. */
-	status = spread_copy(realm, (struct vm_object *)vm_value_as_cell(target), source, VM_VALUE_UNDEFINED);
+	status = spread_copy(realm, vm_object_of(target), source, VM_VALUE_UNDEFINED);
 	if (status != 0)
 		return status;
 
@@ -869,7 +869,7 @@ vm_call_array_from(
 	}
 
 	/* How many arguments; too many is the error a call too deep gives. */
-	list = (struct vm_object *)vm_value_as_cell(array);
+	list = vm_object_of(array);
 	count = list->length;
 	if (count > SPREAD_ARGUMENTS_MAX) {
 		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
@@ -1003,7 +1003,7 @@ spread_length(
 	int status;
 
 	/* An array's length is its own. */
-	object = (struct vm_object *)vm_value_as_cell(source);
+	object = vm_object_of(source);
 	if (object->kind == VM_KIND_ARRAY) {
 		*length = object->length;
 		return 0;
@@ -1056,7 +1056,7 @@ spread_iterable(
 		return 0;
 
 	/* An array, an arguments object or a typed array. */
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind == VM_KIND_ARRAY)
 		return 1;
 	if (object->kind == VM_KIND_ARGUMENTS)
@@ -1106,7 +1106,7 @@ spread_copy(
 	memset(roots, 0, sizeof(roots));
 	if (realm->managed)
 		roots[0] = &realm->cell;
-	roots[1] = &target->cell;
+	roots[1] = &vm_object_now(target)->cell;
 	is_cell = vm_value_is_cell(source);
 	if (is_cell)
 		roots[2] = vm_value_as_cell(source);
@@ -1128,7 +1128,7 @@ spread_copy(
 	status = vm_to_object(realm, source, &source);
 	if (status != 0)
 		goto cleanup;
-	object = (struct vm_object *)vm_value_as_cell(source);
+	object = vm_object_of(source);
 	roots[2] = &object->cell;
 
 	/* Trace even unvisited fresh Symbols before the actual OwnPropertyKeys method returns its list. */
@@ -1252,7 +1252,7 @@ spread_is_excluded(
 		return status;
 
 	/* Each listed key, compared as a property key. */
-	list = (struct vm_object *)vm_value_as_cell(excluded);
+	list = vm_object_of(excluded);
 	for (index = 0; index < list->length; index++) {
 		status = vm_get(realm, excluded, vm_value_int32((int32_t)index), &listed);
 		if (status != 0)
@@ -1314,13 +1314,13 @@ spread_is_builtin(
 		if (builtin == NULL)
 			return 1;
 		expected = vm_value_cell(builtin);
-		if (method == expected)
+		if (vm_same_object(method, expected))
 			return spread_iterators_intact(realm, VM_INTRINSIC_STRING_ITERATOR_PROTOTYPE, VM_INTRINSIC_STRING_ITERATOR_NEXT);
 		return 0;
 	}
 
 	/* A typed array: %TypedArray%.prototype.values, with the array iterators unchanged. */
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind == VM_KIND_TYPED_ARRAY)
 		return spread_typed_is_builtin(realm, method);
 
@@ -1329,7 +1329,7 @@ spread_is_builtin(
 	if (builtin == NULL)
 		return 1;
 	expected = vm_value_cell(builtin);
-	if (method == expected)
+	if (vm_same_object(method, expected))
 		return spread_iterators_intact(realm, VM_INTRINSIC_ARRAY_ITERATOR_PROTOTYPE, VM_INTRINSIC_ARRAY_ITERATOR_NEXT);
 
 	/* A user's iterator. */
@@ -1365,14 +1365,14 @@ spread_iterators_intact(
 	if (key == VM_VALUE_EMPTY)
 		return 0;
 	found = vm_object_get_own(realm->heap, object, key, &property);
-	if (found <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U || *property.value != vm_value_cell(next))
+	if (found <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U || !vm_same_object(*property.value, vm_value_cell(next)))
 		return 0;
 
 	/* No return anywhere they inherit from (a Proxy or a native view would have to be asked). */
 	key = vm_key_from_ascii(realm->heap, "return");
 	if (key == VM_VALUE_EMPTY)
 		return 0;
-	for (; object != NULL; object = object->prototype) {
+	for (; object != NULL; object = vm_object_prototype(vm_object_now(object))) {
 		if (object->kind == VM_KIND_PROXY || object->native_operations != NULL)
 			return 0;
 		found = vm_object_get_own(realm->heap, object, key, &property);
@@ -1398,7 +1398,7 @@ spread_typed_is_builtin(
 	values = realm->intrinsics[VM_INTRINSIC_TYPED_ARRAY_VALUES];
 	if (values == NULL || realm->typed_length == NULL)
 		return 0;
-	if (method != vm_value_cell(values))
+	if (!vm_same_object(method, vm_value_cell(values)))
 		return 0;
 
 	/* The built-in iteration does what the protocol would. */

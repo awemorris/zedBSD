@@ -424,6 +424,11 @@ vm_heap_create(
 	/* A test program that names what goes with that test and not the test itself would test nothing. */
 	if (!created->move_stress)
 		heap_refuse_move();
+
+	/* The test of replacing objects, when the environment asks for it: every property and element added replaces the object. */
+	verify = getenv("VM_GC_GROW");
+	if (verify != NULL && verify[0] != '\0' && strcmp(verify, "0") != 0)
+		created->grow_always = 1;
 #endif
 
 	/* The young cells, which only the environment turns on, over the sizes the embedder sets (vm_heap_set_young): none (not set, or 0), or the blocks of Eden and of each survivor space ("eden,survivor"). */

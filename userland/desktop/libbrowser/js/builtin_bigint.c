@@ -211,7 +211,7 @@ bigint_this(
 	if (*big != NULL)
 		return 0;
 	if (vm_value_is_object(this_value)) {
-		object = (struct vm_object *)vm_value_as_cell(this_value);
+		object = vm_object_of(this_value);
 		if (object->kind == VM_KIND_BIGINT) {
 			*big = vm_value_as_bigint(object->internal);
 			if (*big != NULL)

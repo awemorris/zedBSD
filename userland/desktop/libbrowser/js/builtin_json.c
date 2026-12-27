@@ -1072,7 +1072,7 @@ json_array_inner(
 			return status;
 
 		/* Defines the completed value using its resolved key. */
-		status = vm_object_define(parser->realm->heap, array, vm_value_int32((int32_t)array->length), roots->member, VM_PROPERTY_DEFAULT);
+		status = vm_object_define(parser->realm->heap, array, vm_value_int32((int32_t)vm_object_now(array)->length), roots->member, VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			return status;
 		json_skip_space(parser);
@@ -1408,7 +1408,7 @@ json_enumerable_keys(
 	int status;
 
 	/* The caller's vector tracer retains original and selected names through all descriptor callbacks. */
-	status = vm_own_property_keys(realm, (struct vm_object *)vm_value_as_cell(object), keys);
+	status = vm_own_property_keys(realm, vm_object_of(object), keys);
 	if (status != 0)
 		return status;
 
@@ -1422,7 +1422,7 @@ json_enumerable_keys(
 			continue;
 
 		/* A missing or nonenumerable own property contributes no name to this snapshot. */
-		status = vm_get_own_attributes(realm, (struct vm_object *)vm_value_as_cell(object), key, &attributes, &found);
+		status = vm_get_own_attributes(realm, vm_object_of(object), key, &attributes, &found);
 		if (status != 0)
 			return status;
 		if (!found)
@@ -1527,7 +1527,7 @@ json_internalize_inner(
 	/* An object's (or an array's) members first, each revived, removed when the reviver answers undefined. */
 	is_object = vm_value_is_object(roots->value);
 	if (is_object) {
-		object = (struct vm_object *)vm_value_as_cell(roots->value);
+		object = vm_object_of(roots->value);
 		status = 0;
 
 		/* Classification observes actual Proxy targets without consulting an ordinary brand field. */
@@ -1716,26 +1716,26 @@ json_property_inner(
 	/* A wrapper stands for its primitive. */
 	is_object = vm_value_is_object(roots->value);
 	if (is_object) {
-		object = (struct vm_object *)vm_value_as_cell(roots->value);
+		object = vm_object_of(roots->value);
 		if (object->kind == VM_KIND_NUMBER) {
 			status = vm_to_number(realm, roots->value, &number);
 			if (status != 0)
 				return status;
 			roots->value = vm_value_number(number);
-		} else if (object->kind == VM_KIND_STRING) {
+		} else if (vm_object_now(object)->kind == VM_KIND_STRING) {
 			status = vm_to_string(realm, roots->value, &string);
 			if (status != 0)
 				return status;
 			roots->value = vm_value_cell(string);
-		} else if (object->kind == VM_KIND_BOOLEAN) {
-			roots->value = object->internal;
+		} else if (vm_object_now(object)->kind == VM_KIND_BOOLEAN) {
+			roots->value = vm_object_now(object)->internal;
 		}
 	}
 
 	/* Boxed BigInts expose their stored primitive only after toJSON and replacement. */
 	is_object = vm_value_is_object(roots->value);
 	if (is_object) {
-		object = (struct vm_object *)vm_value_as_cell(roots->value);
+		object = vm_object_of(roots->value);
 		if (object->kind == VM_KIND_BIGINT)
 			roots->value = object->internal;
 	}
@@ -2007,7 +2007,7 @@ json_serialize_object(
 				goto cleanup;
 		}
 	} else {
-		status = vm_own_property_keys(writer->realm, (struct vm_object *)vm_value_as_cell(object), &keys);
+		status = vm_own_property_keys(writer->realm, vm_object_of(object), &keys);
 		if (status != 0)
 			goto cleanup;
 
@@ -2021,7 +2021,7 @@ json_serialize_object(
 				continue;
 
 			/* Symbols never invoke GetOwnProperty during string-key enumeration. */
-			status = vm_get_own_attributes(writer->realm, (struct vm_object *)vm_value_as_cell(object), key, &attributes, &found);
+			status = vm_get_own_attributes(writer->realm, vm_object_of(object), key, &attributes, &found);
 			if (status != 0)
 				goto cleanup;
 			if (!found)
@@ -2228,7 +2228,7 @@ json_enter(
 	/* The objects being written. */
 	for (index = 0; index < writer->stack.count; index++) {
 		entered = *(vm_value *)wb_vector_at(&writer->stack, index);
-		if (entered == object) {
+		if (vm_same_object(entered, object)) {
 			status = vm_throw_type_error(writer->realm, "A circular structure cannot be written as JSON: an object holds itself");
 			if (status != 0)
 				return status;
@@ -2413,7 +2413,7 @@ json_property_list_inner(
 			return status;
 		is_object = vm_value_is_object(roots->value);
 		if (is_object) {
-			object = (struct vm_object *)vm_value_as_cell(roots->value);
+			object = vm_object_of(roots->value);
 			if (object->kind != VM_KIND_STRING && object->kind != VM_KIND_NUMBER)
 				continue;
 		} else {
@@ -2431,8 +2431,8 @@ json_property_list_inner(
 
 		/* Compare only normalized names while retaining the converted string through definition. */
 		duplicate = 0;
-		for (other = 0; other < list->length; other++) {
-			listed = list->elements[other];
+		for (other = 0; other < vm_object_now(list)->length; other++) {
+			listed = vm_object_elements(vm_object_now(list))[other];
 			same = vm_string_equal((struct vm_string *)vm_value_as_cell(listed), string);
 			if (same)
 				duplicate = 1;
@@ -2442,7 +2442,7 @@ json_property_list_inner(
 		if (duplicate)
 			continue;
 		key = vm_value_cell(string);
-		status = vm_object_define(writer->realm->heap, list, vm_value_int32((int32_t)list->length), key, VM_PROPERTY_DEFAULT);
+		status = vm_object_define(writer->realm->heap, list, vm_value_int32((int32_t)vm_object_now(list)->length), key, VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			return status;
 	}
@@ -2474,13 +2474,13 @@ json_space(
 	/* A wrapper stands for its primitive. */
 	is_object = vm_value_is_object(space);
 	if (is_object) {
-		object = (struct vm_object *)vm_value_as_cell(space);
+		object = vm_object_of(space);
 		if (object->kind == VM_KIND_NUMBER) {
 			status = vm_to_number(writer->realm, space, &number);
 			if (status != 0)
 				return status;
 			space = vm_value_number(number);
-		} else if (object->kind == VM_KIND_STRING) {
+		} else if (vm_object_now(object)->kind == VM_KIND_STRING) {
 			status = vm_to_string(writer->realm, space, &string);
 			if (status != 0)
 				return status;

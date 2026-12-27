@@ -142,7 +142,7 @@ static PORTABLE_ALWAYS_INLINE int interpreter_quick(struct interpreter *run, uin
 static PORTABLE_NOINLINE int interpreter_join(struct interpreter *run, const uint32_t *op, vm_value *registers);
 static PORTABLE_NOINLINE int interpreter_intrinsic(struct interpreter *run, const uint32_t *op, vm_value *registers);
 static struct vm_env *interpreter_env_holder(vm_value value, uint32_t hops, uint32_t index);
-static struct vm_object *interpreter_element(vm_value base, vm_value key, uint32_t *index);
+static struct vm_object *interpreter_element(vm_value *base, vm_value key, uint32_t *index);
 static int interpreter_step(struct interpreter *run);
 static PORTABLE_NOINLINE int interpreter_step_js(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static PORTABLE_ALWAYS_INLINE int interpreter_operator_body(struct vm_realm *realm, uint32_t opcode, int two, const uint32_t *words, const vm_value *registers, vm_value *value);
@@ -2054,7 +2054,7 @@ interpreter_quick(
 		}
 
 		/* The read through the instruction's cache, which may call a getter. */
-		status = vm_get_cached(realm, run->code, run->pc, registers[op[2]], key, &run->slots[0]);
+		status = vm_get_cached(realm, run->code, run->pc, &registers[op[2]], key, &run->slots[0]);
 
 		/* The value read goes to its register, unless the read failed. */
 		value = interpreter_take(run, 0U);
@@ -2065,7 +2065,7 @@ interpreter_quick(
 		/* The write through the instruction's cache, which may call a setter. */
 		constants = run->code->constants;
 		strict = interpreter_is_strict(run);
-		status = vm_set_cached(realm, run->code, run->pc, registers[op[1]], constants[op[2]], registers[op[3]], strict);
+		status = vm_set_cached(realm, run->code, run->pc, &registers[op[1]], constants[op[2]], registers[op[3]], strict);
 		return status;
 	case VM_OP_GET_GLOBAL:
 		/* The global's read through the instruction's cache. */
@@ -2085,19 +2085,19 @@ interpreter_quick(
 		return status;
 	case VM_OP_GET_ELEM:
 		/* An element an ordinary object or array has at an index key. */
-		object = interpreter_element(registers[op[2]], registers[op[3]], &index);
+		object = interpreter_element(&registers[op[2]], registers[op[3]], &index);
 		if (object == NULL)
 			return INTERPRETER_SLOW;
-		registers[op[1]] = object->elements[index];
+		registers[op[1]] = vm_object_elements(object)[index];
 		return 0;
 	case VM_OP_PUT_ELEM:
 		/* An element an ordinary object or array has takes the value (an element is always a writable data property). */
-		object = interpreter_element(registers[op[1]], registers[op[2]], &index);
+		object = interpreter_element(&registers[op[1]], registers[op[2]], &index);
 		if (object == NULL)
 			return INTERPRETER_SLOW;
 
 		/* The write with the collector's barrier. */
-		vm_write(realm->heap, object, &object->elements[index], registers[op[3]]);
+		vm_write(realm->heap, object, &vm_object_elements(object)[index], registers[op[3]]);
 		return 0;
 	case VM_OP_CHECK_INIT:
 		/* A binding whose declaration ran goes on; the empty value is the step's ReferenceError. */
@@ -2192,7 +2192,7 @@ interpreter_intrinsic(
 	realm = run->realm;
 	if (!vm_value_is_cell(registers[op[2]]))
 		return INTERPRETER_SLOW;
-	callee = (struct vm_object *)vm_value_as_cell(registers[op[2]]);
+	callee = vm_object_of(registers[op[2]]);
 	argument = VM_VALUE_UNDEFINED;
 	if (op[5] != 0U)
 		argument = registers[op[4]];
@@ -2278,7 +2278,7 @@ interpreter_native(
 	cell = vm_value_as_cell(value);
 	if (cell->type != &vm_function_type)
 		return 0;
-	function = (struct vm_function *)cell;
+	function = vm_function_of(value);
 	return function->native != NULL;
 }
 
@@ -2325,11 +2325,13 @@ interpreter_env_holder(
  * object, with the index, or NULL when the base is no such object (a typed
  * array, arguments and a String object have native operations), the key no
  * non-negative int32, or no element is there (a hole, or beyond the
- * elements).  An element there is always a writable data property.
+ * elements).  An element there is always a writable data property.  The base
+ * is in its register, which gets the object in use when it has one that was
+ * replaced: that one has room for no element, so only then is it looked at.
  */
 static struct vm_object *
 interpreter_element(
-	vm_value base,
+	vm_value *base,
 	vm_value key,
 	uint32_t *index)
 {
@@ -2338,6 +2340,7 @@ interpreter_element(
 	int32_t number;
 	int integer;
 	int is_cell;
+	int stale;
 
 	/* A non-negative int32 key on a cell. */
 	integer = vm_value_is_int32(key);
@@ -2346,12 +2349,13 @@ interpreter_element(
 	number = vm_value_as_int32(key);
 	if (number < 0)
 		return NULL;
-	is_cell = vm_value_is_cell(base);
+	is_cell = vm_value_is_cell(*base);
 	if (!is_cell)
 		return NULL;
 
+again:
 	/* An ordinary object or an array, of the plain kinds and without native operations. */
-	cell = vm_value_as_cell(base);
+	cell = vm_value_as_cell(*base);
 	if (cell->type != &vm_array_type && cell->type != &vm_object_type)
 		return NULL;
 	object = (struct vm_object *)cell;
@@ -2362,9 +2366,14 @@ interpreter_element(
 
 	/* An element there, not a hole. */
 	*index = (uint32_t)number;
-	if (*index >= object->element_capacity)
-		return NULL;
-	if (object->elements[*index] == VM_VALUE_EMPTY)
+	if (*index >= object->element_capacity) {
+		stale = vm_value_is_stale(*base);
+		if (!stale)
+			return NULL;
+		vm_object_fix(base);
+		goto again;
+	}
+	if (vm_object_elements(object)[*index] == VM_VALUE_EMPTY)
 		return NULL;
 
 	/* Succeeded: the object that has it. */
@@ -2865,10 +2874,10 @@ interpreter_property_body(
 		status = vm_array_new(realm->heap, realm->array_prototype, &INTERPRETER_REGISTERS(run)[words[1]]);
 		return status;
 	case VM_OP_GET_PROP:
-		status = vm_get_cached(realm, run->code, run->pc, registers[words[2]], run->code->constants[words[3]], &run->slots[0]);
+		status = vm_get_cached(realm, run->code, run->pc, &registers[words[2]], run->code->constants[words[3]], &run->slots[0]);
 		break;
 	case VM_OP_PUT_PROP:
-		status = vm_set_cached(realm, run->code, run->pc, registers[words[1]], run->code->constants[words[2]], registers[words[3]], strict);
+		status = vm_set_cached(realm, run->code, run->pc, &registers[words[1]], run->code->constants[words[2]], registers[words[3]], strict);
 		return status;
 	case VM_OP_GET_ELEM:
 		/* The base must have properties before the key is converted. */
@@ -2933,25 +2942,23 @@ interpreter_property_body(
 		return status;
 	case VM_OP_SET_PROTO:
 		/* An object or null becomes the literal's prototype; anything else is ignored. */
-		object = (struct vm_object *)vm_value_as_cell(registers[words[1]]);
+		object = vm_object_of(registers[words[1]]);
 		value = registers[words[2]];
 		is_object = vm_value_is_object(value);
-		if (is_object) {
-			object->prototype = (struct vm_object *)vm_value_as_cell(value);
-			vm_heap_barrier_value(realm->heap, &object->cell, value);
-		}
+		if (is_object)
+			vm_object_put_prototype(realm->heap, object, vm_object_of(value));
 		if (value == VM_VALUE_NULL)
-			object->prototype = NULL;
+			vm_object_put_prototype(realm->heap, object, NULL);
 		return 0;
 	case VM_OP_ARRAY_PUSH:
 		/* The value at the array's end. */
-		object = (struct vm_object *)vm_value_as_cell(registers[words[1]]);
+		object = vm_object_of(registers[words[1]]);
 		status = vm_property_put_own(realm->heap, &registers[words[1]], vm_value_int32((int32_t)object->length), &registers[words[2]],
 		    VM_PROPERTY_DEFAULT);
 		return status;
 	case VM_OP_ARRAY_HOLE:
 		/* The array one longer, with nothing at its end. */
-		object = (struct vm_object *)vm_value_as_cell(registers[words[1]]);
+		object = vm_object_of(registers[words[1]]);
 		status = vm_array_set_length(realm->heap, object, object->length + 1U);
 		return status;
 	case VM_OP_FOR_IN_START:
@@ -3092,7 +3099,7 @@ interpreter_find_scope(
 		objects = vm_object_of(run->slots[2]);
 		if (index >= objects->length)
 			break;
-		run->slots[0] = objects->elements[index];
+		run->slots[0] = vm_object_elements(objects)[index];
 		if (vm_value_is_object(run->slots[0]))
 			status = interpreter_has_binding(run, &run->slots[0], key, &has);
 	}
@@ -3273,7 +3280,7 @@ interpreter_scope_body(
 		/* The realm's own eval (another realm's is called as any function). */
 		value = VM_VALUE_FALSE;
 		if (realm->intrinsics[VM_INTRINSIC_EVAL] != NULL &&
-		    registers[words[2]] == vm_value_cell(realm->intrinsics[VM_INTRINSIC_EVAL]))
+		    vm_same_object(registers[words[2]], vm_value_cell(realm->intrinsics[VM_INTRINSIC_EVAL])))
 			value = VM_VALUE_TRUE;
 		registers[words[1]] = value;
 		return 0;
@@ -3592,7 +3599,7 @@ interpreter_call(
 	}
 
 	/* A class's constructor runs only with new. */
-	function = (struct vm_function *)vm_value_as_cell(callee);
+	function = vm_function_of(callee);
 	if (function->code != NULL &&
 	    (function->code->flags & VM_CODE_CLASS) != 0U) {
 		status = vm_throw_class_call(run->realm, function);
@@ -3658,7 +3665,7 @@ interpreter_call_apart(
 	cell = vm_value_as_cell(registers[words[2]]);
 	function = NULL;
 	if (cell->type == &vm_function_type)
-		function = (struct vm_function *)cell;
+		function = vm_function_of(registers[words[2]]);
 	if (function != NULL && function->realm == run->realm)
 		status = vm_generator_call(function->realm, function, registers[words[3]], &registers[words[4]], words[5], &run->slots[0]);
 	else
@@ -3804,7 +3811,7 @@ interpreter_construct(
 	}
 
 	/* The same for a function no frame is pushed for. */
-	function = (struct vm_function *)cell;
+	function = vm_function_of(callee);
 	if (function->realm != run->realm || function->code == NULL) {
 		status = interpreter_construct_apart(run, words, registers);
 		return status;
@@ -3864,7 +3871,7 @@ interpreter_construct_apart(
 	cell = vm_value_as_cell(registers[words[2]]);
 	function = NULL;
 	if (cell->type == &vm_function_type)
-		function = (struct vm_function *)cell;
+		function = vm_function_of(registers[words[2]]);
 	if (function != NULL && function->realm == run->realm)
 		status = vm_construct_native_frame(run->realm, function, &registers[words[4]], words[5], registers[words[3]], &run->slots[0]);
 	else
@@ -4147,7 +4154,7 @@ interpreter_unwind(
 	 * exception coming back out of a nested run keeps the place the inner
 	 * run found.
 	 */
-	if (realm->throw_line == 0 || realm->throw_value != realm->exception) {
+	if (realm->throw_line == 0 || !vm_same_object(realm->throw_value, realm->exception)) {
 		realm->throw_value = realm->exception;
 		realm->throw_line = 0;
 		realm->throw_column = 0;
@@ -4410,7 +4417,7 @@ interpreter_class_body(
 	case VM_OP_SET_HOME:
 		/* Only a bytecode function keeps a home object in its data. */
 		if (vm_value_is_object(registers[words[1]])) {
-			function = (struct vm_function *)vm_value_as_cell(registers[words[1]]);
+			function = vm_function_of(registers[words[1]]);
 			if (function->object.kind == VM_KIND_FUNCTION && function->code != NULL)
 				vm_write(realm->heap, function, &function->data, registers[words[2]]);
 		}
@@ -4500,8 +4507,8 @@ interpreter_super_construct(
 	realm = run->realm;
 	function = interpreter_function(realm, run->base);
 	run->slots[0] = VM_VALUE_NULL;
-	if (function->object.prototype != NULL)
-		run->slots[0] = vm_value_cell(function->object.prototype);
+	if (function->object.link.prototype != VM_VALUE_NULL)
+		run->slots[0] = vm_value_cell(vm_object_prototype(&function->object));
 	is_constructor = vm_value_is_constructor(run->slots[0]);
 	if (!is_constructor) {
 		status = vm_throw_type_error(realm, "Super constructor is not a constructor");
@@ -4648,8 +4655,8 @@ interpreter_function(
 	const struct vm_realm *realm,
 	uint32_t base)
 {
-	/* The header's function slot holds its cell. */
-	return (struct vm_function *)vm_value_as_cell(realm->stack[base + FRAME_FUNCTION]);
+	/* The header's function slot holds its value. */
+	return vm_function_of(realm->stack[base + FRAME_FUNCTION]);
 }
 
 /* Pins the values of a run, which hold values already (the empty value, 0), for the function that enters it from C. */
@@ -4946,7 +4953,7 @@ interpreter_walk_frame(
 	/* The frame of the function skipped to ends the skipping. */
 	realm = walker->realm;
 	if (walker->skipping) {
-		if (vm_value_cell(function) == walker->skip)
+		if (vm_same_object(vm_value_cell(function), walker->skip))
 			walker->skipping = 0;
 		return;
 	}
@@ -4987,7 +4994,7 @@ interpreter_walk_frame(
 	trace = walker->trace;
 	frame = &trace->frames[walker->count];
 	vm_write(realm->heap, trace, &frame->name, name);
-	vm_write(realm->heap, trace, &frame->source, function->source);
+	vm_write(realm->heap, trace, &frame->source, vm_function_now(function)->source);
 	vm_write(realm->heap, trace, &frame->function, vm_value_cell(function));
 	vm_write(realm->heap, trace, &frame->receiver, receiver);
 	frame->line = 0;

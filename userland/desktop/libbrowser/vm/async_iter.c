@@ -335,7 +335,7 @@ vm_async_delegate_start(
 			goto cleanup;
 		record->iterator = made;
 		vm_heap_barrier_value(realm->heap, &record->cell, made);
-		wrapper = (struct vm_object *)vm_value_as_cell(made);
+		wrapper = vm_object_of(made);
 		roots.slots[4] = &wrapper->cell;
 		status = vm_get(realm, made, key, &next);
 		if (status != 0)
@@ -578,7 +578,7 @@ async_record_of(
 	is_object = vm_value_is_object(value);
 	if (!is_object)
 		return NULL;
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	is_cell = vm_value_is_cell(object->internal);
 	if (!is_cell)
 		return NULL;

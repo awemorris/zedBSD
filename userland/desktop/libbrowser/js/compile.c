@@ -1162,8 +1162,8 @@ js_module_instantiate(
 		/* Out of memory: the module fails to link. */
 		if (closure == NULL)
 			return ENOMEM;
-		closure->source = module->function->source;
-		closure->scope = module->function->scope;
+		closure->source = vm_function_now(module->function)->source;
+		closure->scope = vm_function_now(module->function)->scope;
 		vm_heap_barrier_value(module->realm->heap, &closure->object.cell, closure->source);
 		vm_heap_barrier_value(module->realm->heap, &closure->object.cell, closure->scope);
 		vm_env_slots(module->env)[module->functions[index].slot] = vm_value_cell(closure);
@@ -1180,8 +1180,8 @@ js_module_set_source(
 	vm_value source)
 {
 	/* The module body's function makes every function of the module; the hoisted ones are made when the module is linked. */
-	module->function->source = source;
-	vm_heap_barrier_value(module->realm->heap, &module->function->object.cell, source);
+	vm_function_now(module->function)->source = source;
+	vm_heap_barrier_value(module->realm->heap, &vm_function_now(module->function)->object.cell, source);
 }
 
 /* Evaluates a module once, preserving its live bindings for subsequent reads. */
@@ -1719,8 +1719,8 @@ module_namespace_env(
 	}
 	if (status == 0) {
 		table->count = 0;
-		object->internal = vm_value_cell(table);
-		vm_heap_barrier(heap, &object->cell, &table->cell);
+		vm_object_now(object)->internal = vm_value_cell(table);
+		vm_heap_barrier(heap, &vm_object_now(object)->cell, &table->cell);
 	}
 	for (index = 0; index < count && status == 0; index++) {
 		status = module_resolve(module, sorted[index].name, sorted[index].length, &found, &kind);
@@ -1763,8 +1763,8 @@ module_namespace_env(
 		module->namespace_env = NULL;
 		return status;
 	}
-	object->native_operations = &module_namespace_native;
-	object->flags |= VM_OBJECT_NOT_EXTENSIBLE;
+	vm_object_now(object)->native_operations = &module_namespace_native;
+	vm_object_now(object)->flags |= VM_OBJECT_NOT_EXTENSIBLE;
 	*env = module->namespace_env;
 	return 0;
 }
@@ -1828,7 +1828,7 @@ module_namespace_find(
 	const struct module_namespace_table *table;
 	uint32_t index;
 
-	table = (const struct module_namespace_table *)vm_value_as_cell(object->internal);
+	table = (const struct module_namespace_table *)vm_value_as_cell(vm_object_now(object)->internal);
 	for (index = 0; index < table->count; index++) {
 		if (table->entries[index].key == key)
 			return &table->entries[index];
@@ -1875,7 +1875,7 @@ module_namespace_own_keys(
 	int status;
 
 	(void)heap;
-	table = (const struct module_namespace_table *)vm_value_as_cell(object->internal);
+	table = (const struct module_namespace_table *)vm_value_as_cell(vm_object_now(object)->internal);
 	for (index = 0; index < table->count; index++) {
 		status = wb_vector_push(keys, &table->entries[index].key);
 		if (status != 0)
@@ -4385,7 +4385,7 @@ js_module_meta_object(
 	if (!module->has_meta)
 		return 0;
 	value = vm_env_slots(module->env)[module->meta_slot];
-	*meta = (struct vm_object *)vm_value_as_cell(value);
+	*meta = vm_object_of(value);
 	return 0;
 }
 

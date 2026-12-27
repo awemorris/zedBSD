@@ -227,7 +227,7 @@ bind_create_tree_walker(
 		status = vm_object_get(realm->heap, document->binding_prototypes, vm_value_int32(BIND_TREE_WALKER), &snapshot);
 		if (status != 0)
 			return status;
-		prototype = (struct vm_object *)vm_value_as_cell(snapshot);
+		prototype = vm_object_of(snapshot);
 	} else {
 		/* Borrowed methods resolve the actual Document's ordinary binding owner. */
 		window = bind_document_window(document);
@@ -406,7 +406,7 @@ walker_this(
 	}
 
 	/* Ordinary objects inheriting TreeWalker.prototype provide no native state. */
-	wrapper = (struct vm_object *)vm_value_as_cell(this_value);
+	wrapper = vm_object_of(this_value);
 	valid = vm_value_is_cell(wrapper->internal);
 	if (wrapper->kind != VM_KIND_PLATFORM || !valid) {
 		status = bind_throw_illegal(realm);

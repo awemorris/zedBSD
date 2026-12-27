@@ -789,6 +789,9 @@ bind_split_classes(
 	int units_ready;
 	int status;
 
+	/* The object in use: the caller may have one that was replaced. */
+	names = vm_object_now(names);
+
 	/* Keep the destination and each new atom alive until its property owns it. */
 	roots[0] = &names->cell;
 	roots[1] = NULL;
@@ -838,7 +841,7 @@ bind_split_classes(
 			roots[1] = &atom->cell;
 
 			/* The name at the array's end. */
-			status = vm_object_define(realm->heap, names, vm_value_int32((int32_t)names->length), vm_value_cell(atom), VM_PROPERTY_DEFAULT);
+			status = vm_object_define(realm->heap, names, vm_value_int32((int32_t)vm_object_now(names)->length), vm_value_cell(atom), VM_PROPERTY_DEFAULT);
 			if (status != 0)
 				goto cleanup;
 		}

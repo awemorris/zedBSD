@@ -466,6 +466,10 @@ geometry_rect_list_end(
 	uint32_t count,
 	vm_value *result)
 {
+	/* The caller may have an array that was replaced. */
+	list = vm_object_now(list);
+
+	/* The list is the array with the list's own names. */
 	list->reserved = count;
 	list->native_operations = &geometry_rect_list_native;
 	*result = vm_value_cell(list);
@@ -2263,7 +2267,7 @@ geometry_rect_of(
 	}
 
 	/* One the binding made. */
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_PLATFORM) {
 		status = bind_throw_illegal(realm);
 		return status;
@@ -3780,7 +3784,7 @@ geometry_rect_list_of(
 		status = bind_throw_illegal(realm);
 		return status;
 	}
-	object = (struct vm_object *)vm_value_as_cell(this_value);
+	object = vm_object_of(this_value);
 	if (object->kind != VM_KIND_PLATFORM || object->native_operations != &geometry_rect_list_native) {
 		status = bind_throw_illegal(realm);
 		return status;
@@ -3838,7 +3842,7 @@ geometry_rect_list_item(
 		return status;
 
 	/* A place past the end has no rectangle. */
-	if (index >= list->reserved) {
+	if (index >= vm_object_now(list)->reserved) {
 		*result = VM_VALUE_NULL;
 		return 0;
 	}
@@ -3890,7 +3894,7 @@ geometry_rect_list_delete(
 	*handled = 0;
 	*deleted = 1;
 	is_index = bind_legacy_index_key(key, &index);
-	if (is_index && index < object->reserved) {
+	if (is_index && index < vm_object_now(object)->reserved) {
 		*handled = 1;
 		*deleted = 0;
 	}

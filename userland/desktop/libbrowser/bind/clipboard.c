@@ -514,7 +514,7 @@ clipboard_framed(
 		return 1;
 
 	/* A frame whose parents are not all reached is taken for one of another origin. */
-	if (current->parent_global != NULL && current->parent_global != current->realm->global)
+	if (current->parent_global != NULL && !vm_same_object_at(current->parent_global, current->realm->global))
 		return 1;
 	return 0;
 }
