@@ -694,6 +694,13 @@ vkCmdDispatch(
 	if (!active)
 		return;
 
+	/* A native kernel takes vkCmdDispatchNativeZEDBSD alone: the renderer would refuse this at submit and lose the device. */
+	if (command->native_bound.native != VK_FALSE) {
+		writer.error = VK_ERROR_INITIALIZATION_FAILED;
+		command_record_finish(command, &writer);
+		return;
+	}
+
 	/* Preserves argument order with explicit scalar widths and owned handle translation. */
 	vulkan_record_u32(&writer, groupCountX);
 	vulkan_record_u32(&writer, groupCountY);
@@ -724,6 +731,13 @@ vkCmdDispatchIndirect(
 	active = command_record_begin(command, &writer, GPU_OP_CMD_DISPATCH_INDIRECT);
 	if (!active)
 		return;
+
+	/* A native kernel takes vkCmdDispatchNativeZEDBSD alone: the renderer would refuse this at submit and lose the device. */
+	if (command->native_bound.native != VK_FALSE) {
+		writer.error = VK_ERROR_INITIALIZATION_FAILED;
+		command_record_finish(command, &writer);
+		return;
+	}
 
 	/* Preserves argument order with explicit scalar widths and owned handle translation. */
 	vulkan_record_handle(&writer, (uint64_t)buffer);
@@ -1961,6 +1975,9 @@ vkCmdExecuteCommands(
 	VkBool32 active;
 	uint32_t index;
 	uint64_t count;
+
+	/* A secondary may bind another compute pipeline, so no native kernel is known after them. */
+	((struct VkCommandBuffer_T *)commandBuffer)->native_bound.native = VK_FALSE;
 
 	/* A native driver's secondary command buffers are the library's: their records are copied in. */
 	if (command_execute_local(commandBuffer, commandBufferCount, pCommandBuffers))

@@ -891,6 +891,13 @@ vkCmdDispatchBase(
 	if (!active)
 		return;
 
+	/* A native kernel takes vkCmdDispatchNativeZEDBSD alone, as for vkCmdDispatch. */
+	if (command->native_bound.native != VK_FALSE) {
+		writer.error = VK_ERROR_INITIALIZATION_FAILED;
+		command_record_finish(command, &writer);
+		return;
+	}
+
 	/* The base, then the counts. */
 	vulkan_record_u32(&writer, baseGroupX);
 	vulkan_record_u32(&writer, baseGroupY);

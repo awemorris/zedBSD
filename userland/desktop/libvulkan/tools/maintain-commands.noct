@@ -80,7 +80,7 @@ func libraryHook(command) {
     if (command == "vkCmdResetEvent") { return "\n\t/* A native driver's events are the library's: the recording keeps the reset. */\n\tif (command_event_local(commandBuffer, VULKAN_EVENT_RESET, event))\n\t\treturn;\n"; }
     if (command == "vkCmdWaitEvents") { return "\n\t/* A native driver's events are the library's: the recording keeps the waits, with a barrier. */\n\tif (command_wait_local(commandBuffer, eventCount, pEvents, srcStageMask, dstStageMask, memoryBarrierCount, pMemoryBarriers, bufferMemoryBarrierCount, pBufferMemoryBarriers, imageMemoryBarrierCount, pImageMemoryBarriers))\n\t\treturn;\n"; }
     if (command == "vkCmdNextSubpass") { return "\n\t/* A native driver's render pass of several subpasses is one render pass for each: the next is begun. */\n\tif (command_next_subpass_local(commandBuffer))\n\t\treturn;\n"; }
-    if (command == "vkCmdExecuteCommands") { return "\n\t/* A native driver's secondary command buffers are the library's: their records are copied in. */\n\tif (command_execute_local(commandBuffer, commandBufferCount, pCommandBuffers))\n\t\treturn;\n"; }
+    if (command == "vkCmdExecuteCommands") { return "\n\t/* A secondary may bind another compute pipeline, so no native kernel is known after them. */\n\t((struct VkCommandBuffer_T *)commandBuffer)->native_bound.native = VK_FALSE;\n\n\t/* A native driver's secondary command buffers are the library's: their records are copied in. */\n\tif (command_execute_local(commandBuffer, commandBufferCount, pCommandBuffers))\n\t\treturn;\n"; }
     return "";
 }
 
@@ -143,6 +143,10 @@ func main(args) {
         var hook = libraryHook(name);
         if (hook != "") { output = output + hook; hooks = hooks + 1; }
         output = output + "\n\t/* Preserves the first recording failure for vkEndCommandBuffer to report. */\n\tcommand = (struct VkCommandBuffer_T *)commandBuffer;\n\tactive = command_record_begin(command, &writer, " + opName(name) + ");\n\tif (!active)\n\t\treturn;\n";
+        if (name == "vkCmdDispatch" || name == "vkCmdDispatchIndirect") {
+            output = output + "\n\t/* A native kernel takes vkCmdDispatchNativeZEDBSD alone: the renderer would refuse this at submit and lose the device. */\n\tif (command->native_bound.native != VK_FALSE) {\n\t\twriter.error = VK_ERROR_INITIALIZATION_FAILED;\n\t\tcommand_record_finish(command, &writer);\n\t\treturn;\n\t}\n";
+            hooks = hooks + 1;
+        }
         var scalars = false;
         for (j in 1..Array.size(parameters)) {
             var type = types[j]; var member = names[j];
@@ -185,7 +189,7 @@ func main(args) {
         count = count + 1;
     }
     if (count != 44) { System.error("expected forty-four Vulkan 1.0 recording commands, got " + count); }
-    if (hooks != 13) { System.error("expected thirteen hooks (seven swapchain-content, five library, one native kernel), got " + hooks); }
+    if (hooks != 15) { System.error("expected fifteen hooks (seven swapchain-content, five library, three native kernel), got " + hooks); }
     FileUtil.writeText(args[1], output);
     print("maintained forty-four standard recording entry points");
 }
