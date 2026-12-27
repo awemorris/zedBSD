@@ -380,6 +380,8 @@ vm_cover_holds(
  * of C code runs until something begins one above it.
  */
 int m3_passes(const char *name);
+int m3_is_through(vm_native native);
+int m3_lets(const char *name, const struct vm_segment *segment, uint32_t calls);
 static PORTABLE_ALWAYS_INLINE void
 vm_segment_enter(
 	struct vm_agent *agent,
@@ -393,7 +395,7 @@ vm_segment_enter(
 	call->name = name;
 	call->outer = agent->look_top;
 	call->blocked = agent->look_blocked;
-	if (agent->look != 0U && !m3_passes(name))
+	if (agent->look != 0U && !m3_lets(name, agent->segment, agent->calls))
 		agent->look_blocked++;
 	agent->look_top = call;
 	call->segment = agent->segment;

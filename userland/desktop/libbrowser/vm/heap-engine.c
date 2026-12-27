@@ -789,6 +789,31 @@ m3_passes(
 	return seen[index].passes;
 }
 
+/*
+ * Tells whether what is below a call holds nothing a collection moves but in slots: the caller is one of the names, and was reached
+ * the way it was read for.
+ */
+int
+m3_lets(
+	const char *name,
+	const struct vm_segment *segment,
+	uint32_t calls)
+{
+	if (!m3_passes(name))
+		return 0;
+
+	/* From an op of a script's: no native, and no other function that has it assign. */
+	if (strcmp(name, "access_set_receiver") == 0)
+		return segment == NULL && calls > 0U;
+
+	/* From the outside: no script below, so no native that waits for this one. */
+	if (strcmp(name, "window_run_source") == 0 || strcmp(name, "timer_run") == 0)
+		return calls == 0U;
+
+	/* A native that passes the call on. */
+	return segment != NULL && segment->native != NULL && m3_is_through(segment->native);
+}
+
 static struct { const char *name; uint64_t bytes; uint64_t count; } m3_waits[512];
 static void
 m3_report(void)
@@ -806,9 +831,9 @@ m3_wait(const struct vm_segment_call *call, uint64_t bytes)
 	const struct vm_segment_call *before;
 	size_t k;
 
-	if (!told) { told = 1; atexit(m3_report); }
+	if (!told) { told = 1; if (getenv("LOOK_STAT") != NULL) atexit(m3_report); }
 	for (; call != NULL; call = call->outer) {
-		if (m3_passes(call->name))
+		if (m3_lets(call->name, call->segment, call->calls))
 			continue;
 		for (before = call->outer; before != NULL && before->name != call->name; before = before->outer) { }
 		if (before != NULL)
@@ -819,6 +844,7 @@ m3_wait(const struct vm_segment_call *call, uint64_t bytes)
 }
 
 /* Collects at a place of the interpreter's where no C function but a native that passes a call on is running (for measuring). */
+int m3_knob(int which);
 int
 m3_look(
 	struct vm_heap *heap)
@@ -831,6 +857,13 @@ m3_look(
 		return 0;
 	left = (size_t)(space->young + space->config.nursery_bytes - space->head.nursery_next);
 	old = (space->due & (HEAP_DUE_SIZE | HEAP_DUE_FOLLOW)) != 0U || (uint64_t)space->fixed_used + space->tenure_used + space->large_used + space->external_used > space->soft;
+	if (m3_knob(2) != 0) {
+		uint64_t mid = (uint64_t)space->soft / 4U * (uint64_t)m3_knob(2);
+
+		if (mid > space->limit_next)
+			mid = space->limit_next;
+		old = (space->due & HEAP_DUE_FOLLOW) != 0U || (uint64_t)space->fixed_used + space->tenure_used + space->large_used + space->external_used > mid;
+	}
 	if (space->modes.move != 0U) {
 		if (++space->move_count < space->modes.move && !old)
 			return 0;

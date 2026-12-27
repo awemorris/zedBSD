@@ -29,7 +29,7 @@
 #include <string.h>
 extern vm_native m3_through[8];
 vm_native m3_through[8];
-static int m3_is_through(vm_native n) { int i; for (i = 0; i < 8; i++) if (m3_through[i] == n) return 1; return 0; }
+int m3_is_through(vm_native n) { int i; for (i = 0; i < 8; i++) if (m3_through[i] == n) return 1; return 0; }
 
 /* Trace declarations are required by the cell-type initializers below. */
 static void function_trace(struct vm_visitor *visitor, struct vm_cell *cell);

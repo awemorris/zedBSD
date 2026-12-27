@@ -120,6 +120,17 @@
  * wants it looked at closes the nursery.
  */
 static PORTABLE_THREAD_LOCAL int space_forbidden;
+/* For measuring: a number from the environment. */
+int
+m3_knob(int which)
+{
+	static int v[4] = { -1, -1, -1, -1 };
+	static const char *const n[4] = { "TUNE_ADD", "TUNE_NOEARLY", "TUNE_MID", "TUNE_X" };
+	const char *t;
+
+	if (v[which] < 0) { t = getenv(n[which]); v[which] = t == NULL ? 0 : atoi(t); }
+	return v[which];
+}
 PORTABLE_THREAD_LOCAL int gcl_idle;
 
 /* Forward declarations. */
@@ -613,6 +624,8 @@ heap_soft_set(
 
 	/* Twice as much, or the least. */
 	soft = 2U * live;
+	if (m3_knob(0) && soft < live + space->config.old_floor_bytes)
+		soft = live + space->config.old_floor_bytes;
 	if (soft < space->config.old_floor_bytes)
 		soft = space->config.old_floor_bytes;
 
@@ -1692,6 +1705,10 @@ space_early(
 {
 	uint64_t early;
 	uint64_t way;
+
+	/* Work waits, and the middle of a script may collect as well. */
+	if (m3_knob(1) && wait_us == 0)
+		return space->soft;
 
 	/* A collection leaves room to grow, but a size may be too small to say it. */
 	early = space->soft;
