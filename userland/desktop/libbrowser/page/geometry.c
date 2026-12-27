@@ -156,6 +156,8 @@ static void geometry_child_trim(struct page *page);
 static void geometry_child_remove(struct page *page, size_t index);
 static void geometry_child_clear(struct page_child_tree *record);
 static void geometry_child_return(struct page *page, struct geometry_child_lease *lease);
+static const struct layout_tree *geometry_text_tree(struct page *page, struct dom_document *document, struct geometry_child_lease *lease, struct layout_finder *find, double *zoom);
+static const struct layout_box *geometry_lease_lookup(void *context, const struct dom_node *node);
 static const struct layout_box *geometry_lease_box(struct page *page, const struct geometry_child_lease *lease, const struct dom_node *node);
 static int geometry_child_size(const struct bind_window *window, double zoom, int *width, int *height);
 static void geometry_scroll_size(const struct layout_box *first, struct bind_box *box);
@@ -1204,21 +1206,27 @@ page_caret_rect(
 	struct bind_rect *rect)
 {
 	struct page *page;
+	struct geometry_child_lease lease;
 	struct layout_rect caret;
 	struct layout_finder find;
+	const struct layout_tree *tree;
+	double zoom;
+	int found;
 
+	/* In the layout of the node's document, the page's or a frame's. */
 	page = page_of_document(context, node->document);
-	if (node->document != page->document || !geometry_layout(page))
+	tree = geometry_text_tree(page, node->document, &lease, &find, &zoom);
+	if (tree == NULL)
 		return 0;
-	find.lookup = geometry_box_lookup;
-	find.context = page;
-	if (!layout_caret_rect(&page->layout, &find, node, offset, &caret))
+	found = layout_caret_rect(tree, &find, node, offset, &caret);
+	geometry_child_return(page, &lease);
+	if (!found)
 		return 0;
 	rect->x = layout_to_px(caret.x);
 	rect->y = layout_to_px(caret.y);
 	rect->width = 0;
 	rect->height = layout_to_px(caret.height);
-	geometry_rect_unscale(rect, geometry_page_zoom(page));
+	geometry_rect_unscale(rect, zoom);
 	return 1;
 }
 
@@ -1268,17 +1276,16 @@ page_text_rects(
 	struct page *page;
 	struct layout_rect local[64];
 	struct layout_rect *lines;
+	struct geometry_child_lease lease;
 	struct layout_finder find;
 	const struct layout_box *holder;
 	const struct layout_tree *tree;
+	double zoom;
 	size_t found;
 	size_t index;
 
-	/* Only the primary document's text is laid out here. */
 	page = page_of_document(context, node->document);
 	*count = 0;
-	if (node->document != page->document || !geometry_layout(page))
-		return 0;
 
 	/* Room for as many as asked for, on the heap when that is more than a few. */
 	lines = local;
@@ -1287,12 +1294,17 @@ page_text_rects(
 		if (lines == NULL)
 			return 0;
 	}
-	find.lookup = geometry_box_lookup;
-	find.context = page;
-	found = layout_text_rects(&page->layout, &find, node, start, end, lines, max);
 
-	/* A text in skipped content is measured in the layout that has its content made. */
-	if (found == 0 && geometry_skipped(page, node, &holder)) {
+	/* In the layout of the node's document, the page's or a frame's. */
+	found = 0;
+	tree = geometry_text_tree(page, node->document, &lease, &find, &zoom);
+	if (tree != NULL) {
+		found = layout_text_rects(tree, &find, node, start, end, lines, max);
+		geometry_child_return(page, &lease);
+	}
+
+	/* A text in skipped content of the page is measured in the layout that has its content made. */
+	if (found == 0 && tree == &page->layout && geometry_skipped(page, node, &holder)) {
 		tree = geometry_unskipped_tree(page, holder);
 		if (tree != NULL) {
 			find.lookup = geometry_unskipped_lookup;
@@ -1312,7 +1324,7 @@ page_text_rects(
 		rects[index].y = layout_to_px(lines[index].y);
 		rects[index].width = layout_to_px(lines[index].width);
 		rects[index].height = layout_to_px(lines[index].height);
-		geometry_rect_unscale(&rects[index], geometry_page_zoom(page));
+		geometry_rect_unscale(&rects[index], zoom);
 	}
 	*count = found;
 	if (lines != local)
@@ -4385,6 +4397,48 @@ geometry_child_return(
 	}
 	lease->tree = NULL;
 	lease->record = NULL;
+}
+
+/*
+ * Gives the up to date layout a document's carets and text are measured in, how its boxes are found and its zoom: the
+ * page's own, or a frame's, lent until geometry_child_return (to be called for either).  NULL (nothing lent) without one.
+ */
+static const struct layout_tree *
+geometry_text_tree(
+	struct page *page,
+	struct dom_document *document,
+	struct geometry_child_lease *lease,
+	struct layout_finder *find,
+	double *zoom)
+{
+	int width;
+	int height;
+
+	/* A frame's document, while it is the one its window shows. */
+	memset(lease, 0, sizeof(*lease));
+	if (document != page->document) {
+		find->lookup = geometry_lease_lookup;
+		find->context = lease;
+		if (document->view == NULL || bind_window_child_document(document->view) != document ||
+		    !geometry_child_tree(page, document->view, lease, &width, &height, zoom))
+			return NULL;
+		return lease->tree;
+	}
+
+	/* The page's own. */
+	find->lookup = geometry_box_lookup;
+	find->context = page;
+	*zoom = geometry_page_zoom(page);
+	return geometry_layout(page) ? &page->layout : NULL;
+}
+
+/* Finds a node's first box in the lent layout that is the context (a layout_box_lookup). */
+static const struct layout_box *
+geometry_lease_lookup(
+	void *context,
+	const struct dom_node *node)
+{
+	return geometry_lease_box(NULL, context, node);
 }
 
 /*
