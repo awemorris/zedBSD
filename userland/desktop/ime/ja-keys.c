@@ -10,8 +10,10 @@
  *
  * Kana are typed in romaji.  While they are composed, Space, Henkan, Up,
  * Ctrl+Up and Ctrl+Down convert the whole composition; Enter, Down,
- * Ctrl+M and Ctrl+N commit it as it is; Backspace or Ctrl+H takes the last
- * character back and Escape drops it all.  F6 to F10 give the forms; Ctrl+U,
+ * Ctrl+M and Ctrl+N commit it as it is.  Left and Right (Ctrl+K and Ctrl+L)
+ * move the cursor, and Ctrl+Left and Ctrl+Right take it to the start and
+ * the end; Backspace or Ctrl+H deletes the character before it, Delete or
+ * Ctrl+G the one after, and Escape drops it all.  F6 to F10 give the forms; Ctrl+U,
  * I, O and P are F6 to F9, and Ctrl with the key at the place of the US
  * keyboard's [ (the Japanese keyboard's @) is F10.  A letter typed with
  * shift starts a word in letters.
@@ -19,30 +21,39 @@
  * While a conversion is shown, Space, Shift+Space and Ctrl+Down give the next
  * candidate and Up and Ctrl+Up the one before; the window opens the first time
  * another candidate is asked for.  Henkan and Shift+Henkan then turn its
- * pages, as Page Down and Page Up do, and 1 to 9 choose a candidate on the
- * page and commit up to the segment in focus.  Left and Right (Ctrl+K and Ctrl+L) make the segment
- * in focus shorter or longer, after which it and those after it show the
+ * pages, and 1 to 9 choose a candidate on the page and commit up to the
+ * segment in focus.  Left and Right (Ctrl+K and Ctrl+L) make the segment in
+ * focus shorter or longer, after which it and those after it show the
  * characters typed until Space converts them; with shift they move the focus,
  * and Ctrl+Left and Ctrl+Right move it to the first and the last segment.
  * Down and Ctrl+N commit up to the segment in focus and Enter or Ctrl+M all;
  * Backspace and Ctrl+H go back to the kana and Escape drops it all.  A
  * character typed commits and starts anew.
  *
+ * Shift+Down commits the first character, while kana are being typed too.
+ * In a conversion Delete and Ctrl+G delete the first character of the
+ * segment in focus and Shift+Delete the whole segment; Page Down commits its
+ * first character alone and Page Up its last.  A form asked for again goes
+ * on: katakana turns back to hiragana a character at a time from the end,
+ * and the letters go to capitals and to a capital first letter.
+ *
  * The keys of ATOK that have no operation here are swallowed while something
  * is composed, so that they do not reach the application; any other key with
  * Ctrl, Alt or Super commits and goes on.  Modifier keys themselves do
  * nothing.  This file binds keys to the operations of ja-engine.c and
- * nothing else, so that another way of converting replaces it alone.
+ * ja-edit.c and nothing else, so that another way of converting replaces it
+ * alone.
  */
 
 #include "ja.h"
 
 /*
- * The codes Ctrl+Left and Ctrl+Right stand for in the other tables: the first
- * and the last segment.  They are past every evdev code.
+ * The codes Ctrl+Left and Ctrl+Right stand for in the other tables: the
+ * start and the end of a composition, the first and the last segment of a
+ * conversion.  They are past every evdev code.
  */
-#define KEYS_CODE_FOCUS_FIRST	0x10000U
-#define KEYS_CODE_FOCUS_LAST	0x10001U
+#define KEYS_CODE_EDGE_FIRST	0x10000U
+#define KEYS_CODE_EDGE_LAST	0x10001U
 
 /*
  * One key, with the modifiers held, that ATOK uses for something this
@@ -301,11 +312,10 @@ keys_control(
 			code = IME_KEY_ENTER;
 			break;
 		case IME_KEY_LEFT:
-			/* The first segment of a conversion; no operation in a composition. */
-			code = KEYS_CODE_FOCUS_FIRST;
+			code = KEYS_CODE_EDGE_FIRST;
 			break;
 		case IME_KEY_RIGHT:
-			code = KEYS_CODE_FOCUS_LAST;
+			code = KEYS_CODE_EDGE_LAST;
 			break;
 		case IME_KEY_BACKSPACE:
 			/* No operation here: the undo of a commit. */
@@ -466,18 +476,28 @@ keys_converting(
 		ja_core_next_candidate(core, 1);
 		return;
 	case IME_KEY_DOWN:
-		/* Commits up to the segment in focus; with shift, the next candidate. */
+		/* Commits up to the segment in focus; with shift, the first character. */
 		if (shift) {
-			ja_core_next_candidate(core, 1);
+			ja_core_commit_char(core, out);
 		} else {
 			ja_core_commit_focus(core, out);
 		}
 
 		return;
-	case KEYS_CODE_FOCUS_FIRST:
+	case IME_KEY_DELETE:
+		/* The first character of the segment in focus; with shift, the segment.  Held, it acts once. */
+		out->no_repeat = true;
+		if (shift) {
+			ja_core_delete_focus(core);
+		} else {
+			ja_core_delete(core);
+		}
+
+		return;
+	case KEYS_CODE_EDGE_FIRST:
 		ja_core_focus_edge(core, -1);
 		return;
-	case KEYS_CODE_FOCUS_LAST:
+	case KEYS_CODE_EDGE_LAST:
 		ja_core_focus_edge(core, 1);
 		return;
 	case IME_KEY_HENKAN:
@@ -499,10 +519,18 @@ keys_converting(
 		ja_core_next_candidate(core, -1);
 		return;
 	case IME_KEY_PAGE_DOWN:
-		ja_core_next_page(core, 1);
+		/* The first character of the segment alone; with shift, no operation.  Held, it acts once. */
+		out->no_repeat = true;
+		if (!shift)
+			ja_core_commit_edge(core, false, out);
+
 		return;
 	case IME_KEY_PAGE_UP:
-		ja_core_next_page(core, -1);
+		/* The last character of the segment alone; with shift, no operation.  Held, it acts once. */
+		out->no_repeat = true;
+		if (!shift)
+			ja_core_commit_edge(core, true, out);
+
 		return;
 	case IME_KEY_LEFT:
 		/* A shorter segment; with shift, the segment before. */
@@ -604,9 +632,12 @@ keys_composing(
 
 		return;
 	case IME_KEY_DOWN:
-		/* Commits the part up to the focus, which while composing is all of it; with shift, no operation. */
-		if (!shift)
+		/* Commits the part up to the focus, which while composing is all of it; with shift, the first character. */
+		if (shift) {
+			ja_core_commit_char(core, out);
+		} else {
 			ja_core_commit(core, out);
+		}
 
 		return;
 	case IME_KEY_ENTER:
@@ -621,6 +652,29 @@ keys_composing(
 	case IME_KEY_BACKSPACE:
 		ja_core_backspace(core);
 		return;
+	case IME_KEY_DELETE:
+		/* The character after the cursor; with shift, no operation. */
+		if (!shift)
+			ja_core_delete(core);
+
+		return;
+	case IME_KEY_LEFT:
+		/* The cursor; with shift, no operation. */
+		if (!shift)
+			ja_core_move_caret(core, -1);
+
+		return;
+	case IME_KEY_RIGHT:
+		if (!shift)
+			ja_core_move_caret(core, 1);
+
+		return;
+	case KEYS_CODE_EDGE_FIRST:
+		ja_core_caret_edge(core, -1);
+		return;
+	case KEYS_CODE_EDGE_LAST:
+		ja_core_caret_edge(core, 1);
+		return;
 	default:
 		break;
 	}
@@ -632,5 +686,5 @@ keys_composing(
 		return;
 	}
 
-	/* Any other key (the arrows among them) is swallowed while composing. */
+	/* Any other key is swallowed while composing. */
 }

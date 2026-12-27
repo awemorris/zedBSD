@@ -25,6 +25,7 @@ IME_SOURCES := \
 	userland/desktop/ime/ja-inflect.c \
 	userland/desktop/ime/ja-segment.c \
 	userland/desktop/ime/ja-engine.c \
+	userland/desktop/ime/ja-edit.c \
 	userland/desktop/ime/ja-keys.c \
 	userland/desktop/ime/skk-engine.c \
 	userland/desktop/ime/zh-engine.c \
