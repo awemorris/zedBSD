@@ -116,6 +116,9 @@ struct file_io {
 	unsigned internal_flags;
 	unsigned synchronous;
 	unsigned held_position;
+
+	/* The caller holds the position lock and releases it itself. */
+	unsigned position_borrowed;
 	unsigned held_inode_io;
 
 	/*
@@ -402,6 +405,12 @@ file_io_begin_cred(
 	enum file_io_kind kind,
 	off_t offset,
 	unsigned internal_flags,
+	const struct ucred *credential,
+	struct file_io *io);
+
+int
+file_io_begin_held(
+	struct file *file,
 	const struct ucred *credential,
 	struct file_io *io);
 

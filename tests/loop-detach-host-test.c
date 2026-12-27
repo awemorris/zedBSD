@@ -588,6 +588,14 @@ kern_pmem_alloc(
 	return run->paddr != 0 ? 0 : ENOMEM;
 }
 
+int
+kern_pmem_free(
+	struct kern_pmem *run)
+{
+	free((void *)(uintptr_t)run->paddr);
+	return 0;
+}
+
 /* The kernel's stop, which no scenario expects. */
 void
 hal_fatal(

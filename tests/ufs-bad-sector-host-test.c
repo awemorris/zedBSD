@@ -179,6 +179,7 @@
 #include <uapi/snapshot.h>
 #include "kern/vm/object-internal.h"
 #include "volume-host-harness.inc"
+#include "volume-host-vm-resize.inc"
 
 /* The first block of the lines most scenarios write. */
 #define TEST_LINE	800U
@@ -2526,10 +2527,13 @@ scenario_through_slow(void)
 	/*
 	 * Each failing request takes longer than a sync's time for failures, so
 	 * a barrier ends with the second line not tried.  Cutting a file frees
-	 * its block only once the new inode is on the disk.
+	 * its block only once the new inode is on the disk: the new size is
+	 * recorded, so the cut answers success, and the failure is the next
+	 * sync's to report.
 	 */
 	fail_cost = 12000;
-	ANSWER(c->i_op->truncate(c, 0), EIO);
+	ANSWER(c->i_op->truncate(c, 0), 0);
+	ANSWER(mount_sync_all(), EIO);
 	inode_release(a);
 	inode_release(b);
 	inode_release(c);
@@ -2702,7 +2706,7 @@ scenario_claim_truncate(void)
 	volume_claimed = 1;
 
 	/* The bytes past the new end go, and those before it stay. */
-	ANSWER(a->i_op->truncate(a, 5000), 0);
+	ANSWER(vm_resize_truncate(a, 5000), 0);
 	ANSWER(mount_sync_all(), 0);
 	CHECK(image[sector * TEST_SECTOR + 4999] == 0x61);
 	CHECK(image[sector * TEST_SECTOR + 5000] == 0);
@@ -2851,7 +2855,7 @@ scenario_every_write(void)
 /*
  * The block a truncation clears the end of goes bad.  On a volume off the
  * lines the truncation writes it through the buffer cache, as the file's
- * content.
+ * content, from the page the new end falls in to the block's end.
  */
 static void
 scenario_tail_clear(void)
@@ -2863,8 +2867,8 @@ scenario_tail_clear(void)
 	d = small_file("d", 3000, 1);
 	c = small_file("c", 8192, 5);
 	ANSWER(mount_sync_all(), 0);
-	bad(find_value(5), 1);
-	ANSWER(c->i_op->truncate(c, 5000), 0);
+	bad(find_value(5) + 4096U / TEST_SECTOR, 1);
+	ANSWER(vm_resize_truncate(c, 5000), 0);
 	lose_content();
 	ANSWER(fsync_inode(c), EIO);
 	ANSWER(fsync_inode(d), 0);
@@ -3089,7 +3093,7 @@ scenario_stop_barrier(void)
 	}
 	CHECK(stops_said == 0);
 	pass_time(5000);
-	ANSWER(a->i_op->truncate(a, 0), EIO);
+	ANSWER(a->i_op->truncate(a, 0), 0);
 	CHECK(stops_said == 1);
 	CHECK(kern_strcmp(stop_reason_said, "the same write kept failing") == 0);
 	ANSWER(refused_directory("after"), EROFS);

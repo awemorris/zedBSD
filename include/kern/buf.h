@@ -19,6 +19,25 @@
 struct disk;
 struct disk_tries;
 struct io_context;
+struct buf_reserve;
+
+/* The most lines one write past the cache covers: a 64 KiB block that does not begin on a line. */
+#define BUF_DIRECT_LINES	17U
+
+/*
+ * A write past the cache under way, from buf_direct_begin() to
+ * buf_direct_end(): no line of its range is brought into the cache, and the
+ * caller owns the lines the cache holds of it.  The caller holds the room.
+ */
+struct buf_direct {
+	struct buf_direct *next;
+	struct disk *disk;
+	uint64_t first;
+	uint64_t end;
+	struct buf *lines[BUF_DIRECT_LINES];
+	unsigned found;
+	unsigned owned;
+};
 
 enum buf_io_state {
 	BUF_IO_IDLE = 0,
@@ -63,6 +82,11 @@ struct buf {
 	struct buf *b_lru_next;
 	void *b_slab;
 	unsigned b_slab_slot;
+	/*
+	 * The share of its reserve a reserved line belongs to (enum
+	 * buf_reserve_share); here in what would be padding.
+	 */
+	unsigned b_reserve_share;
 	struct buf *b_dirty_previous;
 	struct buf *b_dirty_next;
 	struct buf *b_device_dirty_previous;
@@ -121,7 +145,105 @@ struct buf {
 	 * owner.
 	 */
 	uint32_t b_skipped;
+	/*
+	 * The reserve the line belongs to (b_reserve_share names the share),
+	 * or NULL for an ordinary line.  Set when the reserve is made and
+	 * kept for the life of the line.
+	 */
+	struct buf_reserve *b_reserve;
 };
+
+/* The two shares of a journal's reserved lines. */
+enum buf_reserve_share {
+	BUF_RESERVE_OPERATION,
+	BUF_RESERVE_COMMIT,
+	BUF_RESERVE_SHARES
+};
+
+/*
+ * What a thread may take when memory is refused: the volume's reserve, a
+ * share of it, and whether it took any.  It lives on the stack of the thread
+ * that entered it, from buf_reserve_enter() to buf_reserve_leave().
+ */
+struct buf_reserve_use {
+	struct buf_reserve *reserve;
+	enum buf_reserve_share share;
+	/* The lines taken since the use began. */
+	unsigned taken;
+	/* The thread's use before this one. */
+	struct buf_reserve_use *outer;
+};
+
+/*
+ * Sets aside lines of a disk for a journal: operation and commit lines of
+ * one page each, header and memory.  A thread that entered the reserve takes
+ * one of them when the cache is refused memory for a line it needs now; the
+ * line returns to the reserve as soon as only the cache holds it and it is
+ * clean, unpinned and not being written.  ENOMEM sets aside nothing;
+ * EOPNOTSUPP is a disk whose blocks are larger than a page.
+ */
+int
+buf_reserve_open(
+	struct disk *disk,
+	unsigned operation,
+	unsigned commit,
+	struct buf_reserve **result);
+
+/*
+ * Gives a reserve up.  Lines still in the cache are freed with the reserve
+ * when the last of them returns; the call does not wait.
+ */
+void
+buf_reserve_close(
+	struct buf_reserve *reserve);
+
+/*
+ * Lets the calling thread take lines of a share of the reserve until
+ * buf_reserve_leave(), in place of what it could before; a NULL reserve lets
+ * it take none.
+ */
+void
+buf_reserve_enter(
+	struct buf_reserve_use *use,
+	struct buf_reserve *reserve,
+	enum buf_reserve_share share);
+
+/* Ends a use buf_reserve_enter() began and restores the one before it. */
+void
+buf_reserve_leave(
+	struct buf_reserve_use *use);
+
+/* Reports how many lines of a share are away from the reserve. */
+unsigned
+buf_reserve_busy(
+	struct buf_reserve *reserve,
+	enum buf_reserve_share share);
+
+#ifdef KERN_TEST_CHECKPOINTS
+/* Stops a test build that left an idle reserved line in the cache. */
+void
+buf_reserve_check(
+	struct buf_reserve *reserve);
+#endif
+
+/*
+ * Waiting for lines to return.  The reserve's queue is guarded by the cache
+ * lock: a waiter reads the sequence before it counts what is free, and
+ * buf_reserve_sleep() does not sleep when a line returned or
+ * buf_reserve_wake() was called since.  The sleep also ends at the deadline
+ * in scheduler ticks.  The caller keeps the reserve open while it sleeps.
+ */
+uint64_t
+buf_reserve_sequence(
+	struct buf_reserve *reserve);
+void
+buf_reserve_sleep(
+	struct buf_reserve *reserve,
+	uint64_t observed,
+	uint64_t deadline);
+void
+buf_reserve_wake(
+	struct buf_reserve *reserve);
 
 /* What a volume that goes away leaves in a disk's dirty lines, in bytes. */
 struct buf_left {
@@ -259,6 +381,26 @@ buf_direct_prepare(
 	uint64_t block,
 	uint32_t count,
 	int invalidate);
+
+/*
+ * Readies a range of at most BUF_DIRECT_LINES lines for a write past the
+ * cache and holds it until buf_direct_end(): the lines the cache holds are
+ * written and dropped as buf_direct_prepare() does, and stay owned, and a
+ * line of the range that is not there cannot be brought in meanwhile, so
+ * that no copy of the old bytes can be made and written back over the new
+ * ones.  EBUSY when a journal pins a line, with nothing held.
+ */
+int
+buf_direct_begin(
+	struct disk *disk,
+	uint64_t block,
+	uint32_t count,
+	struct buf_direct *direct);
+
+/* Lets the lines of a write past the cache go, after it wrote. */
+void
+buf_direct_end(
+	struct buf_direct *direct);
 
 /*
  * Registers a function the flusher calls on every interval, before it
