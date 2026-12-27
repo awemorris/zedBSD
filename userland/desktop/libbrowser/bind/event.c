@@ -5631,10 +5631,11 @@ event_closed_bits(
 	struct dom_node *node;
 	struct dom_node *below;
 	struct dom_element *slot;
-	struct vm_cell *closed_root;
 	uint32_t index;
 	int32_t bits;
 	vm_value path_value;
+	vm_value list;
+	struct vm_object *made;
 	size_t mark;
 	int status;
 
@@ -5642,9 +5643,11 @@ event_closed_bits(
 	mark = vm_pin_enter(window->realm->heap);
 	path_value = vm_value_cell(path);
 	vm_pin_argument(window->realm->heap, &path_value);
+	vm_pin_local(window->realm->heap, &list);
 
+	/* No list until an item has a bit. */
 	*closed = NULL;
-	closed_root = NULL;
+	list = VM_VALUE_EMPTY;
 	status = 0;
 	for (index = 0; status == 0 && index < vm_object_of(path_value)->length; index++) {
 		bits = 0;
@@ -5659,28 +5662,23 @@ event_closed_bits(
 			if (shadow != NULL && shadow->closed)
 				bits |= EVENT_PATH_CLOSED_SLOT;
 		}
-		if (bits == 0 && *closed == NULL)
+		if (bits == 0 && list == VM_VALUE_EMPTY)
 			continue;
-		if (*closed == NULL) {
-			status = bind_array_create(window->realm, closed);
+		if (list == VM_VALUE_EMPTY) {
+			status = bind_array_create(window->realm, &made);
 			if (status != 0)
 				break;
-			closed_root = &(*closed)->cell;
-			status = vm_heap_add_root(window->realm->heap, &closed_root);
-			if (status != 0) {
-				closed_root = NULL;
-				break;
-			}
+			list = vm_value_cell(made);
 		}
-		while (status == 0 && (*closed)->length < index)
-			status = vm_object_define(window->realm->heap, *closed, vm_value_int32((int32_t)(*closed)->length), vm_value_int32(0), VM_PROPERTY_DEFAULT);
+		while (status == 0 && vm_object_of(list)->length < index)
+			status = vm_object_define(window->realm->heap, vm_object_of(list), vm_value_int32((int32_t)vm_object_of(list)->length), vm_value_int32(0), VM_PROPERTY_DEFAULT);
 		if (status == 0)
-			status = vm_object_define(window->realm->heap, *closed, vm_value_int32((int32_t)index), vm_value_int32(bits), VM_PROPERTY_DEFAULT);
+			status = vm_object_define(window->realm->heap, vm_object_of(list), vm_value_int32((int32_t)index), vm_value_int32(bits), VM_PROPERTY_DEFAULT);
 	}
-	if (closed_root != NULL)
-		vm_heap_remove_root(window->realm->heap, &closed_root);
-	if (status != 0)
-		*closed = NULL;
+
+	/* The list, where it is now. */
+	if (status == 0 && list != VM_VALUE_EMPTY)
+		*closed = vm_object_of(list);
 
 	/* Gives the slots back. */
 	vm_pin_leave(window->realm->heap, mark);

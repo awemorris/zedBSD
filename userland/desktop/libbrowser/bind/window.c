@@ -342,7 +342,7 @@ static int window_document_base(struct bind_window *window, struct vm_string **b
 static int window_script_muted(struct bind_window *window, const char *url, int disclosure);
 static struct vm_cell *window_exception_cell(vm_value value);
 static int window_report_event(struct bind_window *window, vm_value exception, vm_value source, const struct wb_buffer *message, uint32_t line, uint32_t column, int *canceled);
-static int window_make_interface(struct bind_window *window, int index, struct vm_function **constructors);
+static int window_make_interface(struct bind_window *window, int index, vm_value *constructors);
 static int window_define_globals(struct bind_window *window);
 static int window_make_console(struct bind_window *window);
 static int window_console_write(struct vm_realm *realm, int level, const vm_value *args, unsigned count, vm_value *result);
@@ -3027,49 +3027,56 @@ int
 bind_window_install(
 	struct bind_window *window)
 {
-	struct vm_function *constructors[BIND_INTERFACES];
+	vm_value constructors[BIND_INTERFACES];
 	struct vm_object *properties;
 	size_t name;
+	size_t mark;
 	int index;
 	int error;
 
 	/* The interfaces' prototypes take values made later, so the realm has their maker first. */
 	bind_surface_begin(window->realm);
 
+	/* Keeps the interfaces' objects in slots until the window's own tables are made. */
+	mark = vm_pin_enter(window->realm->heap);
+	for (index = 0; index < BIND_INTERFACES; index++)
+		constructors[index] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, constructors, BIND_INTERFACES);
+
 	/* The interfaces, parents first. */
 	for (index = 0; index < BIND_INTERFACES; index++) {
 		error = window_make_interface(window, index, constructors);
 		if (error != 0)
-			return error;
+			return vm_pin_return(window->realm->heap, mark, error);
 	}
 
 	/* The isTrusted accessor each event has of its own. */
 	error = bind_event_install(window);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* The global object is a Window, whose prototype chain passes through the WindowProperties object. */
 	properties = vm_object_create(window->realm->heap, window->prototypes[BIND_EVENT_TARGET]);
 	if (properties == NULL)
-		return ENOMEM;
+		return vm_pin_return(window->realm->heap, mark, ENOMEM);
 	window->prototypes[BIND_WINDOW]->prototype = properties;
 	vm_heap_barrier(window->realm->heap, &window->prototypes[BIND_WINDOW]->cell, properties);
 	error = bind_define_tag(window->realm, properties, "WindowProperties");
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 	window->realm->global->prototype = window->prototypes[BIND_WINDOW];
 	vm_heap_barrier(window->realm->heap, &window->realm->global->cell, window->prototypes[BIND_WINDOW]);
 
 	/* Its own properties: window, self, document and the console. */
 	error = window_define_globals(window);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* The attributes a page may replace. */
 	for (name = 0; name < sizeof(window_replaceable_names) / sizeof(window_replaceable_names[0]); name++) {
 		error = window_make_replaceable(window->realm, window_replaceable_names[name]);
 		if (error != 0)
-			return error;
+			return vm_pin_return(window->realm->heap, mark, error);
 	}
 
 	/* The global object can find its owning realm during live named lookup. */
@@ -3084,20 +3091,20 @@ bind_window_install(
 	/* The names the global object holds without the prelude, as values made when a page first uses them, and the order of all of its names. */
 	error = bind_surface_install(window, constructors);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* DOMRect inherits from DOMRectReadOnly, which the table made at once. */
 	error = bind_geometry_inherit(window, constructors);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* The crypto object takes the prototype of the interface Crypto, now that the table has made it. */
 	error = bind_subtle_install(window);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* Succeeded: the window is installed. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /*
@@ -3115,98 +3122,110 @@ window_named_get_own(
 	struct vm_realm *realm;
 	struct bind_window *window;
 	struct vm_string *name;
-	struct vm_function *getter;
 	struct vm_function *setter;
+	struct vm_function *made;
 	struct vm_accessor *accessor;
+	vm_value object_value;
+	vm_value getter;
+	size_t mark;
+	int indexed;
 	int found;
 	int hidden;
 	int status;
 
-	if (vm_value_is_int32(key) && vm_value_as_int32(key) >= 0 && vm_value_is_cell(object->internal)) {
-		realm = (struct vm_realm *)vm_value_as_cell(object->internal);
-		window = bind_window_of(realm);
-		if (window == NULL || window->detached || window->document == NULL)
+	/* Only an index and a name can stand for anything of the document. */
+	if (!vm_value_is_cell(object->internal))
+		return 0;
+	indexed = vm_value_is_int32(key) && vm_value_as_int32(key) >= 0;
+	name = NULL;
+	if (!indexed) {
+		if (!vm_value_is_string(key))
+			return 0;
+		name = (struct vm_string *)vm_value_as_cell(key);
+		if (name->length == 0U)
 			return 0;
 
-		/* An index past the frames may be the id or the name of an element: its property is as a name's is. */
-		if ((unsigned)vm_value_as_int32(key) >= bind_window_frame_count(window)) {
-			found = bind_window_named_items(window, key, &property->temporary);
-			if (found <= 0)
-				return found;
-			hidden = window_named_hidden(object, key);
-			if (hidden)
-				return 0;
-			property->holder = object;
-			property->value = &property->temporary;
-			property->attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE;
-			return 1;
-		}
-
-		/* The stack the collector scans keeps the new cells until the caller's property does. */
-		status = js_builtin_function(realm, "", 0, window_frame_get, NULL, &getter);
-		if (status != 0)
-			return -status;
-		getter->data = key;
-		accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), VM_VALUE_UNDEFINED);
-		if (accessor == NULL)
-			return -ENOMEM;
-		property->temporary = vm_value_cell(accessor);
-		property->holder = object;
-		property->value = &property->temporary;
-		property->attributes = VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
-		return 1;
+		/* A stored property of the window comes first. */
+		found = vm_object_get_own_ordinary(object, key, property);
+		if (found != 0)
+			return found < 0 ? found : 0;
 	}
-	if (!vm_value_is_string(key) || !vm_value_is_cell(object->internal))
-		return 0;
-	name = (struct vm_string *)vm_value_as_cell(key);
-	if (name->length == 0U)
-		return 0;
-	found = vm_object_get_own_ordinary(object, key, property);
-	if (found != 0)
-		return found < 0 ? found : 0;
 
+	/* The window, while it shows a document. */
 	realm = (struct vm_realm *)vm_value_as_cell(object->internal);
 	window = bind_window_of(realm);
 	if (window == NULL || window->detached || window->document == NULL)
 		return 0;
 
-	/* A frame of the name comes before an element of it; it is an accessor, for the frame's window may take a context made now. */
-	if (bind_window_frame_named(window, name) != NULL) {
-		hidden = window_named_hidden(object, key);
-		if (hidden)
-			return 0;
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &getter);
+	vm_pin_argument(realm->heap, &key);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(realm->heap, &object_value);
 
-		status = js_builtin_function(realm, "", 0, window_frame_named_get, NULL, &getter);
-		if (status != 0)
-			return -status;
-		getter->data = key;
-		status = js_builtin_function(realm, "", 1, window_global_replace, NULL, &setter);
-		if (status != 0)
-			return -status;
-		setter->data = key;
-		accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), vm_value_cell(setter));
+	/* An index of a frame is an accessor that finds the frame's window (one past the frames may be the id or the name of an element, as a name is). */
+	if (indexed && (unsigned)vm_value_as_int32(key) < bind_window_frame_count(window)) {
+		status = js_builtin_function(realm, "", 0, window_frame_get, NULL, &made);
+		if (status != 0) {
+			status = -status;
+			return vm_pin_return(realm->heap, mark, status);
+		}
+		getter = vm_value_cell(made);
+		made->data = key;
+		accessor = vm_accessor_create(realm->heap, getter, VM_VALUE_UNDEFINED);
 		if (accessor == NULL)
-			return -ENOMEM;
+			return vm_pin_return(realm->heap, mark, -ENOMEM);
 		property->temporary = vm_value_cell(accessor);
-		property->holder = object;
+		property->holder = vm_object_of(object_value);
+		property->value = &property->temporary;
+		property->attributes = VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
+		return vm_pin_return(realm->heap, mark, 1);
+	}
+
+	/* A frame of the name comes before an element of it; it is an accessor, for the frame's window may take a context made now. */
+	if (!indexed && bind_window_frame_named(window, name) != NULL) {
+		hidden = window_named_hidden(vm_object_of(object_value), key);
+		if (hidden)
+			return vm_pin_return(realm->heap, mark, 0);
+
+		/* The two functions, which know the name. */
+		status = js_builtin_function(realm, "", 0, window_frame_named_get, NULL, &made);
+		if (status != 0) {
+			status = -status;
+			return vm_pin_return(realm->heap, mark, status);
+		}
+		getter = vm_value_cell(made);
+		made->data = key;
+		status = js_builtin_function(realm, "", 1, window_global_replace, NULL, &setter);
+		if (status != 0) {
+			status = -status;
+			return vm_pin_return(realm->heap, mark, status);
+		}
+		setter->data = key;
+		accessor = vm_accessor_create(realm->heap, getter, vm_value_cell(setter));
+		if (accessor == NULL)
+			return vm_pin_return(realm->heap, mark, -ENOMEM);
+		property->temporary = vm_value_cell(accessor);
+		property->holder = vm_object_of(object_value);
 		property->value = &property->temporary;
 		property->attributes = VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE;
-		return 1;
+		return vm_pin_return(realm->heap, mark, 1);
 	}
 
 	/* The elements that have the name, as an element or a list of several. */
 	found = bind_window_named_items(window, key, &property->temporary);
 	if (found <= 0)
-		return found;
-	hidden = window_named_hidden(object, key);
+		return vm_pin_return(realm->heap, mark, found);
+	hidden = window_named_hidden(vm_object_of(object_value), key);
 	if (hidden)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* Succeeded: the window holds it as a property a page may write over. */
-	property->holder = object;
+	property->holder = vm_object_of(object_value);
 	property->value = &property->temporary;
 	property->attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE;
-	return 1;
+	return vm_pin_return(realm->heap, mark, 1);
 }
 
 /* Tells whether a prototype of the window has a property of the key; nothing of the page runs. */
@@ -3711,7 +3730,7 @@ static int
 window_make_interface(
 	struct bind_window *window,
 	int index,
-	struct vm_function **constructors)
+	vm_value *constructors)
 {
 	const struct bind_interface *table;
 	const struct bind_attribute *attribute;
@@ -3816,11 +3835,11 @@ window_make_interface(
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 	constructor = vm_value_cell(made);
-	constructors[index] = vm_function_of(constructor);
+	constructors[index] = constructor;
 
 	/* The interface object inherits from its parent's (Object.getPrototypeOf(HTMLElement) is Element). */
 	if (table->parent != BIND_NO_PARENT) {
-		vm_function_of(constructor)->object.prototype = &constructors[table->parent]->object;
+		vm_function_of(constructor)->object.prototype = vm_object_of(constructors[table->parent]);
 		vm_heap_barrier(realm->heap, vm_value_as_cell(constructor), vm_function_of(constructor)->object.prototype);
 	}
 

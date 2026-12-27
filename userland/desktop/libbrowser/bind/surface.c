@@ -64,7 +64,7 @@ static int surface_define_tag(struct vm_realm *realm, struct vm_object *object, 
 static int surface_member_is_static(const struct surface_member *member);
 static int surface_has_member(const struct surface_interface *entry, const char *name);
 static int surface_global_value(struct vm_realm *realm, const char *name, struct vm_object **object);
-static int surface_copy_parents(struct bind_window *window, struct vm_function *const *constructors);
+static int surface_copy_parents(struct bind_window *window, const vm_value *constructors);
 static int surface_make_eager(struct bind_window *window);
 static int surface_order_install(struct bind_window *window);
 
@@ -83,7 +83,7 @@ static int surface_order_install(struct bind_window *window);
 int
 bind_surface_install(
 	struct bind_window *window,
-	struct vm_function *const *constructors)
+	const vm_value *constructors)
 {
 	struct vm_realm *realm;
 	int error;
@@ -562,6 +562,7 @@ surface_make_interface(
 	struct vm_realm *realm;
 	struct vm_object *parent_prototype;
 	struct vm_object *parent_constructor;
+	vm_value parent;
 	vm_value prototype;
 	vm_value constructor;
 	vm_native construct;
@@ -601,10 +602,12 @@ surface_make_interface(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
 	vm_pin_local(window->realm->heap, &constructor);
+	vm_pin_local(window->realm->heap, &parent);
 	vm_pin_local(window->realm->heap, &prototype);
 
 	/* The prototype. */
 	realm = window->realm;
+	parent = vm_value_cell(parent_constructor);
 	prototype = vm_value_cell(vm_object_create(realm->heap, parent_prototype));
 	if (prototype == VM_VALUE_EMPTY)
 		return vm_pin_return(window->realm->heap, mark, ENOMEM);
@@ -643,9 +646,9 @@ surface_make_interface(
 		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* The interface object inherits from its parent's (Object.getPrototypeOf(PerformanceNavigationTiming) is PerformanceResourceTiming). */
-	if (parent_constructor != NULL) {
-		vm_function_of(constructor)->object.prototype = parent_constructor;
-		vm_heap_barrier(realm->heap, vm_value_as_cell(constructor), parent_constructor);
+	if (parent != VM_VALUE_EMPTY) {
+		vm_function_of(constructor)->object.prototype = vm_object_of(parent);
+		vm_heap_barrier_value(realm->heap, vm_value_as_cell(constructor), parent);
 	}
 
 	/* Succeeded: the interface object is made. */
@@ -754,12 +757,11 @@ surface_parents_of(
 		*constructor = window->surface_parents[2 * SURFACE_GLOBAL_COUNT + entry->parent];
 		break;
 	case SURFACE_PARENT_SURFACE:
+		/* Finding the prototype makes the interface object, which the window then keeps. */
 		error = bind_surface_prototype(window, (uint32_t)entry->parent, prototype);
 		if (error != 0)
 			return error;
-		error = bind_surface_object(window, (uint32_t)entry->parent, constructor);
-		if (error != 0)
-			return error;
+		*constructor = window->surface_objects[entry->parent];
 		break;
 	case SURFACE_PARENT_GLOBAL:
 		copied_constructor = window->surface_parents[entry->parent];
@@ -1142,7 +1144,7 @@ surface_global_value(
 static int
 surface_copy_parents(
 	struct bind_window *window,
-	struct vm_function *const *constructors)
+	const vm_value *constructors)
 {
 	struct vm_realm *realm;
 	struct vm_object **parents;
@@ -1183,7 +1185,7 @@ surface_copy_parents(
 		if (surface_interfaces[index].parent_kind != SURFACE_PARENT_BIND)
 			continue;
 		parents[2U * (uint32_t)SURFACE_GLOBAL_COUNT + (uint32_t)surface_interfaces[index].parent] =
-		    &constructors[surface_interfaces[index].parent]->object;
+		    vm_object_of(constructors[surface_interfaces[index].parent]);
 	}
 
 	/* Succeeded: the parents are copied. */

@@ -519,7 +519,7 @@ compile_program_code(
 
 	/* A direct eval's code runs in the environment of its call. */
 	if (site != NULL)
-		env = site->env;
+		env = vm_env_of(site->env);
 
 	/* The program as a function, retaining the module environment when present. */
 	made = vm_closure_create(realm, code, env);

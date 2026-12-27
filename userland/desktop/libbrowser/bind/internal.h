@@ -1620,7 +1620,7 @@ void bind_environment_disconnect(struct bind_window *window);
 
 /* The interfaces made when a page first uses their names (surface.c). */
 /* Puts the table's names on the global object in the observed order, once, after the prelude (0 or ENOMEM). */
-int bind_surface_install(struct bind_window *window, struct vm_function *const *constructors);
+int bind_surface_install(struct bind_window *window, const vm_value *constructors);
 /*
  * The numbers of the values made later of the accessors of bind's tables,
  * above the surface table's: a style property's by its place in the list,
@@ -1784,7 +1784,7 @@ int bind_split_classes(struct vm_realm *realm, const struct vm_string *classes, 
 /* The geometry of elements and the window's scrolling (geometry.c). */
 int bind_geometry_install(struct bind_window *window);
 /* Makes DOMRect inherit from DOMRectReadOnly, which the table has made (geometry.c). */
-int bind_geometry_inherit(struct bind_window *window, struct vm_function *const *constructors);
+int bind_geometry_inherit(struct bind_window *window, const vm_value *constructors);
 /* The members of DOMRectReadOnly the table gives it (geometry.c). */
 int bind_dom_rect_readonly_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_dom_rect_readonly_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

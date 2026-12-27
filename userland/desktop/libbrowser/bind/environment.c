@@ -2321,11 +2321,6 @@ environment_install_structured_clone(
 	struct bind_window *window)
 {
 	struct vm_realm *realm;
-	vm_value detach;
-	struct vm_function *detached;
-	struct vm_function *kind;
-	struct vm_function *copy;
-	struct vm_function *release;
 	vm_value maker;
 	vm_value arguments[5];
 	vm_value function;
@@ -2339,7 +2334,6 @@ environment_install_structured_clone(
 	for (slot = 0; slot < 5U; slot++)
 		arguments[slot] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(window->realm->heap, arguments, 5U);
-	vm_pin_local(window->realm->heap, &detach);
 	vm_pin_local(window->realm->heap, &function);
 	vm_pin_local(window->realm->heap, &maker);
 
@@ -2352,25 +2346,27 @@ environment_install_structured_clone(
 		return vm_pin_return(window->realm->heap, mark, 0);
 	}
 
-	/* The natives it uses. */
+	/* The natives it uses, each in its slot as soon as it is made. */
 	status = js_builtin_function(realm, "detach", 1, environment_clone_detach, NULL, &made);
 	if (status == 0)
-		detach = vm_value_cell(made);
+		arguments[0] = vm_value_cell(made);
 	if (status == 0)
-		status = js_builtin_function(realm, "detached", 1, environment_clone_detached, NULL, &detached);
+		status = js_builtin_function(realm, "detached", 1, environment_clone_detached, NULL, &made);
 	if (status == 0)
-		status = js_builtin_function(realm, "transferKind", 1, environment_clone_transfer_kind, NULL, &kind);
+		arguments[1] = vm_value_cell(made);
 	if (status == 0)
-		status = js_builtin_function(realm, "transferCopy", 1, environment_clone_transfer_copy, NULL, &copy);
+		status = js_builtin_function(realm, "transferKind", 1, environment_clone_transfer_kind, NULL, &made);
 	if (status == 0)
-		status = js_builtin_function(realm, "transferDetach", 1, environment_clone_transfer_detach, NULL, &release);
+		arguments[2] = vm_value_cell(made);
+	if (status == 0)
+		status = js_builtin_function(realm, "transferCopy", 1, environment_clone_transfer_copy, NULL, &made);
+	if (status == 0)
+		arguments[3] = vm_value_cell(made);
+	if (status == 0)
+		status = js_builtin_function(realm, "transferDetach", 1, environment_clone_transfer_detach, NULL, &made);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
-	arguments[0] = detach;
-	arguments[1] = vm_value_cell(detached);
-	arguments[2] = vm_value_cell(kind);
-	arguments[3] = vm_value_cell(copy);
-	arguments[4] = vm_value_cell(release);
+	arguments[4] = vm_value_cell(made);
 
 	/* The function the maker returns. */
 	status = vm_call(realm, maker, VM_VALUE_UNDEFINED, arguments, 5, &function);
@@ -2472,34 +2468,28 @@ environment_instance(
 	struct vm_object **object)
 {
 	struct vm_realm *realm;
-	struct vm_cell *root;
+	vm_value instance;
+	size_t mark;
 	int error;
 
-	/* The wrapper must survive allocating its first global property key. */
+	/* Keeps the instance in a slot until the global object holds it. */
 	realm = window->realm;
-	root = NULL;
-	error = vm_heap_add_root(realm->heap, &root);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &instance);
+
+	/* The ordinary native instance of the interface. */
+	instance = vm_value_cell(vm_object_create(realm->heap, window->prototypes[interface]));
+	if (instance == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+
+	/* The global's property of the name. */
+	error = bind_window_global_value(realm, global, instance, VM_PROPERTY_CONFIGURABLE, replaceable);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
-	/* Register temporary ownership before constructing the ordinary native instance. */
-	*object = vm_object_create(realm->heap, window->prototypes[interface]);
-	if (*object == NULL) {
-		vm_heap_remove_root(realm->heap, &root);
-		return ENOMEM;
-	}
-
-	/* A reentrant collection during global publication cannot orphan the newborn wrapper. */
-	root = &(*object)->cell;
-	error = bind_window_global_value(realm, global, vm_value_cell(*object), VM_PROPERTY_CONFIGURABLE, replaceable);
-	vm_heap_remove_root(realm->heap, &root);
-
-	/* Failed publication leaves environment installation incomplete. */
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the actual global object owns the wrapper before temporary roots end. */
-	return 0;
+	/* Succeeded: the global object holds the instance, which the caller is given where it is now. */
+	*object = vm_object_of(instance);
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
