@@ -8,7 +8,7 @@ CONFIG_RPI4_SERIAL_CONSOLE=y   (Raspberry Pi 4)
 CONFIG_RPI5_SERIAL_CONSOLE=y   (Raspberry Pi 5)
 .fi
 .PP
-The VisionFive 2 and the PowerPC Mac platforms have no option for it.
+The VisionFive 2, Moonphaser SoC v1 and PowerPC Mac platforms have no option for it.
 Their code is always part of the kernel, and what it does is described below.
 The serial console has no device node of its own: it is the serial side of
 .B /dev/console
@@ -134,6 +134,19 @@ the UART.
 When a graphics driver takes the screen over, the console is no longer drawn on
 the screen and the serial line carries on.
 When the device tree names no usable UART, the console is on the screen alone.
+.SS Moonphaser SoC v1 (mp1)
+The line is the 16550 UART of the SoC at physical address 0x10000000.
+The kernel uses the line as the boot ROM set it up, at 115200 baud.
+The platform has no option for it.
+.PP
+The line always carries 8 data bits, no parity and one stop bit.
+A change of the parity, of 7 data bits or of two stop bits through the
+.BR tty (4)
+terminal settings is accepted and reads back, but the line does not change.
+.BR tcsendbreak ()
+puts no break on the line.
+A break that the other end sends, and a byte that arrives with a framing error,
+are not delivered; they are silently discarded.
 .SS PowerPC Mac (macppc32 and macppc64)
 These platforms have no serial console: the kernel has no driver for a serial
 port on them, and the console is the screen and the keyboard.
