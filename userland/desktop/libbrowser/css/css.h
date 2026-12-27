@@ -2984,7 +2984,7 @@ void css_motions_set_shown(struct css_motions *motions, int (*shown)(void *conte
  */
 int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, int pseudo,
     const struct css_style *before, struct css_style *style, int ticked,
-    int starting);
+    int starting, int *started);
 /* Forgets the record of a pseudo-element (CSS_PSEUDO_ELEMENT_*) of an element that has no box: what ran of it ends. */
 void css_motions_forget_pseudo(struct css_motions *motions, const struct dom_element *element, int pseudo);
 /* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */
@@ -3040,6 +3040,8 @@ double css_motions_channel_shorten(const struct css_motions *motions, const stru
 int css_motions_cascade_style(const struct css_motions *motions, const struct dom_element *element, const struct css_style *shown, struct css_style *out);
 /* Forgets the elements a test says are not shown, the transitions and animations they have ended. */
 void css_motions_forget_unshown(struct css_motions *motions, int (*shown)(void *context, const struct dom_element *element), void *context);
+/* Rounds a single-precision animation time in seconds to whole microseconds as milliseconds. */
+double css_animation_ms(float seconds);
 /* Gives an element the clocks of the animations its style asks for (the names of its animation-name in order; NULL for one with no animation to run). */
 int css_motions_animation_names(struct css_motions *motions, struct dom_element *element, int pseudo, const struct vm_string *const *names, int count);
 /* The progress (0 to 1) an element's animation (the index of its name) has by the clock; 0 when it has no effect now. */

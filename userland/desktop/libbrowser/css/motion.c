@@ -3512,7 +3512,8 @@ motion_channel_apply(
 	int eligible,
 	int animated,
 	int ticked,
-	double now)
+	double now,
+	int *started)
 {
 	struct motion_buffer buffer;
 	struct css_shadow base_shadows[CSS_SHADOWS];
@@ -3652,6 +3653,8 @@ motion_channel_apply(
 			snprintf(fresh->timing, sizeof(fresh->timing), "%s", item->timing);
 			motion_run_free(run);
 			channel->run = fresh;
+			if (started != NULL)
+				*started = 1;
 		} else if (run != NULL && ticked && (run->discrete || motion_interpolable(kind, &run->from, &base))) {
 			/*
 			 * A value that only follows an animation's step (an ancestor's font-size, say) starts no transition: the one that
@@ -4134,7 +4137,8 @@ css_motions_apply(
 	const struct css_style *before,
 	struct css_style *style,
 	int ticked,
-	int starting)
+	int starting,
+	int *started)
 {
 	struct motion_record *record;
 	struct motion_item items[MOTION_CHANNELS_ALL];
@@ -4147,6 +4151,9 @@ css_motions_apply(
 	int idle;
 	int kind;
 	int error;
+
+	if (started != NULL)
+		*started = 0;
 
 	record = motion_find_pseudo(motions, element, pseudo);
 	if (record == NULL && style->transition_duration == NULL && style->transition_delay == NULL)
@@ -4193,7 +4200,7 @@ css_motions_apply(
 		animated = record->anim_seen && motion_mask_has(&record->anim_mask, MOTION_DISPLAY);
 		run = record->channel[MOTION_DISPLAY].run;
 		live = run != NULL && (run->pending || now - run->start - run->delay < run->duration);
-		error = motion_channel_apply(motions, &record->channel[MOTION_DISPLAY], &motions->calc_holder, MOTION_DISPLAY, intern, style, &items[MOTION_DISPLAY], eligible, animated, ticked, now);
+		error = motion_channel_apply(motions, &record->channel[MOTION_DISPLAY], &motions->calc_holder, MOTION_DISPLAY, intern, style, &items[MOTION_DISPLAY], eligible, animated, ticked, now, started);
 		motion_note(record, MOTION_DISPLAY, error);
 		if (error != 0)
 			return error;
@@ -4205,8 +4212,11 @@ css_motions_apply(
 	 * Nothing runs in a style of display: none, nor from one (one computed while the element was not displayed that the table did
 	 * not see too); the values it seeds are forgotten below.
 	 */
-	if (record->channel != NULL && (style->display == CSS_DISPLAY_NONE || (before != NULL && before->display == CSS_DISPLAY_NONE)))
+	if (record->channel != NULL && (style->display == CSS_DISPLAY_NONE || (before != NULL && before->display == CSS_DISPLAY_NONE))) {
 		motion_forget(record);
+		if (started != NULL)
+			*started = 0;
+	}
 
 	/* A new zoom of the document scales the values first: one only scaled is no change of it, one changed with it is. */
 	if (record->channel != NULL && record->zoom > 0.0f && style->zoom_base > 0.0f && record->zoom != style->zoom_base)
@@ -4227,7 +4237,7 @@ css_motions_apply(
 		eligible = items[kind].found && items[kind].duration + items[kind].delay > 0.0;
 		run = record->channel[kind].run;
 		live = run != NULL && (run->pending || now - run->start - run->delay < run->duration);
-		error = motion_channel_apply(motions, &record->channel[kind], &motions->calc_holder, kind, intern, style, &items[kind], eligible, animated, ticked, now);
+		error = motion_channel_apply(motions, &record->channel[kind], &motions->calc_holder, kind, intern, style, &items[kind], eligible, animated, ticked, now, started);
 		motion_note(record, kind, error);
 		if (error != 0)
 			return error;
@@ -5321,6 +5331,19 @@ css_motions_animation_names(
 	return 0;
 }
 
+/* Rounds a single-precision animation time in seconds to whole microseconds as milliseconds. */
+double
+css_animation_ms(
+	float seconds)
+{
+	double ms;
+
+	ms = (double)seconds * 1000.0;
+	if (!isfinite(ms))
+		return ms;
+	return floor(ms * 1000.0 + 0.5) / 1000.0;
+}
+
 /*
  * Gives the progress (0 to 1, with the animation's direction) an element's animation (the index of its name) has by the clock: it
  * begins when the style first asks for an animation of the name, and its time stops while it is paused.  The timing functions act
@@ -5338,6 +5361,9 @@ css_motions_animation_progress(
 {
 	struct motion_record *record;
 	struct motion_clock *clock;
+	double delay_ms;
+	double duration_ms;
+	double span_ms;
 	double now;
 	double elapsed;
 	double time;
@@ -5365,8 +5391,10 @@ css_motions_animation_progress(
 		clock->play_override = 0;
 	clock->last_css_paused = animation->paused;
 	paused = clock->play_override == 1 ? 1 : (clock->play_override == 2 ? 0 : animation->paused);
-	clock->delay = (double)animation->delay;
-	clock->duration = (double)animation->duration;
+	delay_ms = css_animation_ms(animation->delay);
+	duration_ms = css_animation_ms(animation->duration);
+	clock->delay = delay_ms / 1000.0;
+	clock->duration = duration_ms / 1000.0;
 	clock->iterations = (double)animation->iterations;
 	clock->forwards = animation->forwards;
 	clock->has_progress = 1;
@@ -5384,12 +5412,13 @@ css_motions_animation_progress(
 		clock->pending = 1;
 	}
 	elapsed = clock->held >= 0.0 ? clock->held : now - clock->start;
-	time = elapsed - (double)animation->delay;
-	duration = (double)animation->duration;
+	time = elapsed - clock->delay;
+	duration = clock->duration;
 	infinite = animation->iterations < 0.0f;
-	span = duration <= 0.0 ? 0.0 : (infinite ? HUGE_VAL : duration * (double)animation->iterations);
+	span_ms = duration_ms <= 0.0 ? 0.0 : (infinite ? HUGE_VAL : duration_ms * (double)animation->iterations);
+	span = infinite && duration_ms > 0.0 ? HUGE_VAL : span_ms / 1000.0;
 	ended = time >= span - MOTION_SLACK;
-	clock->end = clock->start + (double)animation->delay + span;
+	clock->end = infinite && duration_ms > 0.0 ? HUGE_VAL : clock->start + (delay_ms + span_ms) / 1000.0;
 	clock->timed = !paused && !ended;
 
 	/* An event of the animation's start may come a rounding before the end of its delay: it has begun then. */
@@ -5401,7 +5430,7 @@ css_motions_animation_progress(
 	if (clock->begun)
 		clock->change = clock->end - MOTION_SLACK;
 	else
-		clock->change = clock->start + (double)animation->delay - MOTION_SLACK;
+		clock->change = clock->start + clock->delay - MOTION_SLACK;
 
 	/* A still clock shows the time it became still at, whenever the style is computed. */
 	if (clock->timed && clock->still)

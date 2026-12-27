@@ -1152,6 +1152,8 @@ dom_element_remove_attribute_record(
 	element->attribute_count--;
 	if (old_ns == DOM_NS_NONE) {
 		dom_input_range_after_attribute(element, old_name);
+		if (vm_string_equal_ascii(old_name, "style"))
+			element->inline_style_cache = NULL;
 		dom_select_attribute_changed(element, old_name, 1, 0);
 	}
 	node_attribute_changed(element, old_ns, old_name, old_value);

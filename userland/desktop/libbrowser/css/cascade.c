@@ -4253,6 +4253,7 @@ css_engine_commit(
 	int outcome;
 	int paint_only;
 	int ticked;
+	int transition_started;
 	int same;
 	int error;
 	int hidden;
@@ -4284,6 +4285,7 @@ css_engine_commit(
 	 * A running transition of the element's transform, opacity or a length shows its value now in place of the cascade's.  Not when a
 	 * query container's size was not known to this computation: its values are not final and the layout is made again.
 	 */
+	transition_started = 0;
 	if (!cascade_animation_suppressed && engine->motions != NULL && !record->container_missed) {
 		/*
 		 * The style kept before (one moved aside or of the previous engine when none is kept now), which a first
@@ -4309,7 +4311,7 @@ css_engine_commit(
 		if (record->font_inherited > 0.0f)
 			style->font_size = record->font_inherited;
 		error = css_motions_apply(engine->motions, engine->intern, element, CSS_PSEUDO_ELEMENT_NONE, before, style, ticked,
-		    starting != NULL);
+		    starting != NULL, &transition_started);
 		free(starting);
 		if (error != 0)
 			return error;
@@ -4393,6 +4395,10 @@ css_engine_commit(
 					}
 				}
 				*cached->style = *style;
+			} else if (transition_started && !ticked && engine->restyling != NULL) {
+				/* The style shows the same values as before, but a transition has started: the painting side has to run its clock. */
+				calls |= CASCADE_LOG_CALL_RESTYLING;
+				engine->restyling(engine->restyling_context, element, cached->style, style, 0);
 			}
 			cached->contained = engine->compute_contained;
 			cached->contained_reach = record->contained_reach;
@@ -5988,7 +5994,7 @@ css_engine_compute_pseudo(
 		    style->content_kind == CSS_CONTENT_NONE) {
 			css_motions_forget_pseudo(engine->motions, element, pseudo);
 		} else {
-			error = css_motions_apply(engine->motions, engine->intern, element, pseudo, NULL, style, 0, 0);
+			error = css_motions_apply(engine->motions, engine->intern, element, pseudo, NULL, style, 0, 0, NULL);
 			if (error != 0)
 				return error;
 			cascade_style_hold(engine, style);
@@ -26790,14 +26796,18 @@ cascade_animation_in_effect(
 	const struct css_animation *animation)
 {
 	double elapsed;
-	double time;
+	double delay_ms;
+	double duration_ms;
+	double time_ms;
 
 	if (engine->motions == NULL || !css_motions_animation_elapsed(engine->motions, element, index, &elapsed))
 		return 1;
-	time = elapsed - (double)animation->delay;
-	if (time < 0.0)
+	delay_ms = css_animation_ms(animation->delay);
+	duration_ms = css_animation_ms(animation->duration);
+	time_ms = elapsed * 1000.0 - delay_ms;
+	if (time_ms < -0.1)
 		return animation->backwards;
-	if (animation->duration > 0.0f && (animation->iterations < 0.0f || time < (double)animation->duration * (double)animation->iterations))
+	if (duration_ms > 0.0 && (animation->iterations < 0.0f || time_ms < duration_ms * (double)animation->iterations - 0.1))
 		return 1;
 	return animation->forwards;
 }
