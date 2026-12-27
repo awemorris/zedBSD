@@ -226,6 +226,7 @@ static uint32_t submit_result(int error);
 static int create_sync(struct powervr_vk_session *session, enum i915_vk_object_kind kind, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int reset_fences(struct powervr_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int fence_status(struct powervr_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+static int executor_open(struct powervr_vk_session *session);
 static int executor_make(struct powervr_vk_session *session);
 static int map_program_buffer(struct powervr_session *owner, uint64_t bytes, uint64_t address, struct powervr_buffer **result);
 static int build_command_buffer(struct submission *build, const struct powervr_vk_command_buffer *command);
@@ -357,7 +358,7 @@ powervr_vk_executor_free(
 	if ((executor->mapped & MAPPED_PDS) != 0)
 		powervr_gpu_mmu_unmap(&owner->mmu, POWERVR_PDS_HEAP_BASE + QUEUE_PDS_OFFSET, executor->pds->run.size);
 	if (executor->mapped != 0)
-		(void)powervr_command_mmu_flush(render->core);
+		(void)powervr_render_mmu_flush(render);
 
 	mutex_unlock(&render->core->lock);
 
@@ -423,10 +424,11 @@ submit(
 	if (reader->error != 0)
 		return EINVAL;
 
-	/* The render jobs and transfers of earlier submissions that finished give their memory back. */
+	/* The render jobs, transfers and destroyed handles of earlier submissions that finished give their memory back. */
 	reaped = powervr_timing_now();
 	powervr_render_jobs_reap(session->owner->render, session->owner, 0);
 	powervr_transfers_reap(session->owner->render, session->owner);
+	powervr_resources_drain(session->owner, 0);
 	powervr_timing_add(POWERVR_TIMING_REAP, reaped);
 
 	/* The executor's memory, made at the first submission. */
@@ -436,7 +438,7 @@ submit(
 		error = EIO;
 	}
 	if (error == 0 && session->executor == NULL)
-		error = executor_make(session);
+		error = executor_open(session);
 
 	/* The stream of every command buffer's dispatches. */
 	kern_memset(&build, 0, sizeof(build));
@@ -689,8 +691,9 @@ fence_status(
 	if (reader->error != 0)
 		return EINVAL;
 
-	/* Finished render jobs give their memory back. */
+	/* Finished render jobs and destroyed handles give their memory back. */
 	powervr_render_jobs_reap(session->owner->render, session->owner, 0);
+	powervr_resources_drain(session->owner, 0);
 
 	/*
 	 * Signaled once its point is reached; a lost session's work never
@@ -715,6 +718,42 @@ fence_status(
 	drv_i915_wire_reply_u32(reply, result);
 
 	/* Succeeded: the reply carries the status. */
+	return 0;
+}
+
+/*
+ * Makes a session's executor whole or not at all, so that a submission
+ * that finds one can use every part of it.  In quarantine nothing is
+ * taken: what a failure there leaves is kept until the reset.
+ */
+static int
+executor_open(
+	struct powervr_vk_session *session)
+{
+	struct powervr_render *render;
+	unsigned long enabled;
+	unsigned refused;
+	int error;
+
+	/* Whether the core still takes work of the session. */
+	render = session->owner->render;
+	enabled = spin_lock_irqsave(&render->queue_lock);
+
+	refused = render->faulted || session->owner->isolated;
+
+	spin_unlock_irqrestore(&render->queue_lock, enabled);
+
+	if (refused)
+		return EIO;
+
+	/* The executor; one that is not whole is given back. */
+	error = executor_make(session);
+	if (error != 0) {
+		powervr_vk_executor_free(session);
+		return error;
+	}
+
+	/* Succeeded: the session has its executor. */
 	return 0;
 }
 
@@ -766,7 +805,7 @@ executor_make(
 	/* Has the core drop stale table entries before it walks the program mappings. */
 	mutex_lock(&render->core->lock);
 
-	error = powervr_command_mmu_flush(render->core);
+	error = powervr_render_mmu_flush(render);
 
 	mutex_unlock(&render->core->lock);
 	if (error != 0)
@@ -819,6 +858,10 @@ map_program_buffer(
 	mutex_lock(&owner->render->core->lock);
 
 	error = powervr_gpu_mmu_map(&owner->mmu, address, buffer->run.paddr, buffer->run.size, flags);
+	if (error != 0) {
+		/* The core may cache what was written before the failure; a failed flush keeps the buffer. */
+		(void)powervr_render_mmu_flush(owner->render);
+	}
 
 	mutex_unlock(&owner->render->core->lock);
 

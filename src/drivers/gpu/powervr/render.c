@@ -90,7 +90,8 @@ static int resource_make(struct powervr_session *session, struct powervr_buffer 
 static int resource_make_flags(struct powervr_session *session, struct powervr_buffer *buffer, int mappable, int shareable, unsigned extra, struct powervr_resource **result);
 static void resource_unmake(struct powervr_session *session, struct powervr_resource *resource);
 static void resource_release(struct powervr_session *session, struct powervr_resource *resource);
-static void resources_drain(struct powervr_session *session, int force);
+static unsigned handle_busy(struct powervr_session *session, unsigned kind, uint32_t value);
+static void session_retain(struct powervr_render *render, struct powervr_session *session);
 static void resource_log(const char *what, const struct powervr_resource *resource, uint64_t fault);
 static void blob_list(struct powervr_session *session, struct powervr_resource *resource, uint32_t *identifier);
 static int check_image(const struct powervr_buffer *buffer, const struct gpu_image_descriptor *image);
@@ -1038,15 +1039,17 @@ render_close(
 
 	/* Kept for the reset: nothing of it is touched again until then. */
 	if (keep) {
-		mutex_lock(&render->core->lock);
-
-		session->retained = 1;
-		session->next = render->kept_sessions;
-		render->kept_sessions = session;
-
-		mutex_unlock(&render->core->lock);
+		session_retain(render, session);
 		return;
 	}
+
+	/*
+	 * The firmware has cleaned up every context and render target, so it
+	 * uses nothing of the session any more: from here handles go without
+	 * waiting for the session's completion points, whose timelines go
+	 * with the contexts.
+	 */
+	session->closing = 1;
 
 	/* The render jobs' memory, whose work has all ended. */
 	powervr_render_jobs_reap(render, session, 2);
@@ -1056,7 +1059,7 @@ render_close(
 	powervr_transfer_forget(render, session);
 
 	/* The handles whose unmapping waited for the session's work, which has all ended. */
-	resources_drain(session, 1);
+	powervr_resources_drain(session, 1);
 
 	/* The border colour table, which no command reaches any more. */
 	if (session->border_table != NULL)
@@ -1065,9 +1068,32 @@ render_close(
 
 	/* Returns its render targets, its tables and records, then the bookkeeping. */
 	powervr_session_targets_destroy(render, session);
-	resources_drain(session, 1);
-	powervr_session_firmware_destroy(render, session);
+	powervr_resources_drain(session, 1);
+
+	/* Its tables stay, with the bookkeeping, when the core did not drop what it cached of them. */
+	error = powervr_session_firmware_destroy(render, session);
+	if (error != 0) {
+		session_retain(render, session);
+		return;
+	}
+
 	kern_free(session);
+}
+
+/* Lists a closing session with those kept for the reset, which returns what it still holds. */
+static void
+session_retain(
+	struct powervr_render *render,
+	struct powervr_session *session)
+{
+	/* The list is under the core's lock. */
+	mutex_lock(&render->core->lock);
+
+	session->retained = 1;
+	session->next = render->kept_sessions;
+	render->kept_sessions = session;
+
+	mutex_unlock(&render->core->lock);
 }
 
 /* Reports the node's capabilities and limits. */
@@ -1542,7 +1568,7 @@ resource_make(
 	int error;
 
 	/* Handles that waited for work which has since ended are unmapped first. */
-	resources_drain(session, 0);
+	powervr_resources_drain(session, 0);
 
 	/* Maps it with no flag beyond what host access asks for. */
 	error = resource_make_flags(session, buffer, mappable, shareable, 0, result);
@@ -1622,6 +1648,7 @@ resource_make_flags(
 	struct powervr_render *render;
 	struct powervr_resource *resource;
 	unsigned flags;
+	int flush_error;
 	int error;
 
 	/* Refuses one more resource than a session may hold (a kernel object not had). */
@@ -1655,11 +1682,19 @@ resource_make_flags(
 	error = powervr_gpu_space_take(resource->space, buffer->run.size, &resource->address);
 	if (error == 0) {
 		error = powervr_gpu_mmu_map(&session->mmu, resource->address, buffer->run.paddr, buffer->run.size, flags);
-		if (error != 0)
-			(void)powervr_gpu_space_give(resource->space, resource->address);
+		if (error != 0) {
+			/* The core may cache what was written before the failure: the address goes back once flushed. */
+			flush_error = powervr_render_mmu_flush(render);
+			if (flush_error == 0)
+				(void)powervr_gpu_space_give(resource->space, resource->address);
+		}
 	}
-	if (error == 0)
-		error = powervr_command_mmu_flush(render->core);
+	if (error == 0) {
+		/* A mapping the firmware did not flush goes again; its address stays taken. */
+		error = powervr_render_mmu_flush(render);
+		if (error != 0)
+			powervr_gpu_mmu_unmap(&session->mmu, resource->address, buffer->run.size);
+	}
 	if (error == 0) {
 		resource->next_all = session->all;
 		session->all = resource;
@@ -1683,20 +1718,19 @@ resource_make_flags(
 /*
  * Undoes a handle: unmaps it and drops its buffer, unless the core may
  * still reach the session, when the mapping and the buffer both stay.
- * While the session has work in flight the unmapping waits (a
- * compositor may drop a client buffer's import while its last frame
- * still samples it, and the core would read a page that is gone or
- * mapped again): the handle is kept, mapped, on the session's deferred list
- * until a later handle operation of the session finds no work left.
+ * While work sent before may still run (handle_busy) the unmapping waits
+ * (a compositor may drop a client buffer's import while its last frame
+ * still samples it, and the core would read a page that is gone or mapped
+ * again): the handle is kept, mapped, on the session's deferred list with
+ * the point of the session's last work, until a later handle operation or
+ * reap of the session finds that point reached.
  */
 static void
 resource_unmake(
 	struct powervr_session *session,
 	struct powervr_resource *resource)
 {
-	struct powervr_render *render;
 	struct powervr_resource **link;
-	unsigned long enabled;
 	unsigned busy;
 
 	/* A listed blob leaves its session's list. */
@@ -1710,16 +1744,12 @@ resource_unmake(
 	}
 
 	/* Earlier handles whose work has ended go first. */
-	resources_drain(session, 0);
+	powervr_resources_drain(session, 0);
 
-	/* Work in flight may still read it: it waits, mapped, on the deferred list. */
-	render = session->render;
-	enabled = spin_lock_irqsave(&render->queue_lock);
-
-	busy = session->outstanding != 0U || session->pending_count != 0U;
-
-	spin_unlock_irqrestore(&render->queue_lock, enabled);
-
+	/* Work in flight may still read it: it waits, mapped, on the deferred list for the last work's point. */
+	resource->point_kind = session->last_kind;
+	resource->point_value = session->last_value;
+	busy = handle_busy(session, resource->point_kind, resource->point_value);
 	if (busy) {
 		resource->deferred = 1;
 		resource->next_blob = session->deferred;
@@ -1732,40 +1762,112 @@ resource_unmake(
 }
 
 /*
- * Unmaps the session's deferred handles once no work of the session is
- * in flight, or all of them when force is set (the session is going).
+ * Unmaps the session's deferred handles whose completion points were
+ * reached, or all of them when force is set (the session is going).
  */
-static void
-resources_drain(
+void
+powervr_resources_drain(
 	struct powervr_session *session,
 	int force)
 {
-	struct powervr_render *render;
+	struct powervr_resource **link;
 	struct powervr_resource *resource;
-	unsigned long enabled;
 	unsigned busy;
 
-	/* Nothing waits. */
-	if (session->deferred == NULL)
-		return;
+	/* Each one whose point was reached is unmapped and dropped; the others stay. */
+	link = &session->deferred;
+	while (*link != NULL) {
+		resource = *link;
+		busy = handle_busy(session, resource->point_kind, resource->point_value);
+		if (busy && !force) {
+			link = &resource->next_blob;
+			continue;
+		}
 
-	/* Only when the session's work has ended. */
-	render = session->render;
-	enabled = spin_lock_irqsave(&render->queue_lock);
+		*link = resource->next_blob;
+		resource_release(session, resource);
+	}
+}
 
-	busy = session->outstanding != 0U || session->pending_count != 0U;
+/*
+ * Drops the handles a kept session still held mapped, once nothing reaches
+ * them any more: the firmware was restarted with the core powered down, or
+ * the core stopped for good.  Nothing is unmapped, as the tables go with
+ * the session.
+ */
+void
+powervr_resources_discard(
+	struct powervr_session *session)
+{
+	struct powervr_resource *resource;
 
-	spin_unlock_irqrestore(&render->queue_lock, enabled);
-
-	if (busy && !force)
-		return;
-
-	/* Each one unmapped and dropped. */
+	/* Each deferred handle's hold on its buffer, and the handle. */
 	while (session->deferred != NULL) {
 		resource = session->deferred;
 		session->deferred = resource->next_blob;
-		resource_release(session, resource);
+		powervr_buffer_put(session->render, resource->buffer);
+		session->resources--;
+		kern_free(resource);
 	}
+
+	/* The border colour table's handle, which a kept close leaves. */
+	resource = session->border_table;
+	if (resource != NULL) {
+		session->border_table = NULL;
+		powervr_buffer_put(session->render, resource->buffer);
+		session->resources--;
+		kern_free(resource);
+	}
+
+	/* The lists of live handles would name freed ones; nothing reads them again. */
+	session->all = NULL;
+	session->blobs = NULL;
+}
+
+/*
+ * Reports whether the core may still reach a handle destroyed when the
+ * session's last work was a completion point: until that point is reached
+ * (a frame of commands completes its callback when it is decoded, not when
+ * its work ends).  The session's work runs in the order it was sent (one
+ * context in the firmware's order; another context's work after a fence or
+ * a wait for the point before it), so the point covers all the work before
+ * it.  An isolated or abandoned session is always busy: the core may still
+ * reach it (work that ran out of time is in no point), so its handles stay
+ * mapped until a reset.  The point of a lost session, or of any on a
+ * faulted device, is not waited for, as its timeline may never advance;
+ * nor is a closing session's, whose work the firmware has already cleaned
+ * up.
+ */
+static unsigned
+handle_busy(
+	struct powervr_session *session,
+	unsigned kind,
+	uint32_t value)
+{
+	struct powervr_render *render;
+	unsigned long enabled;
+	unsigned busy;
+	int reached;
+
+	/* The flags and the point, read under the queue lock. */
+	render = session->render;
+	enabled = spin_lock_irqsave(&render->queue_lock);
+
+	busy = 0;
+	if (session->isolated || session->abandoned) {
+		busy = 1;
+	} else if (!session->closing &&
+		   !render->faulted &&
+		   !session->lost) {
+		reached = powervr_session_point_reached(session, kind, value);
+		if (!reached)
+			busy = 1;
+	}
+
+	spin_unlock_irqrestore(&render->queue_lock, enabled);
+
+	/* Succeeded: whether something may still be read. */
+	return busy;
 }
 
 /* Unmaps a handle no work reads any more and drops its buffer, unless the device or session is in quarantine. */
@@ -1779,6 +1881,7 @@ resource_release(
 	struct powervr_resource **link;
 	unsigned long enabled;
 	unsigned keep;
+	int error;
 
 	/* Reads whether the device or the session is in quarantine. */
 	render = session->render;
@@ -1809,8 +1912,14 @@ resource_release(
 		space = resource->space;
 		if (space == NULL)
 			space = &session->space;
-		(void)powervr_gpu_space_give(space, resource->address);
-		(void)powervr_command_mmu_flush(render->core);
+
+		/*
+		 * The address goes back only once the core dropped the entries;
+		 * a failed flush arms the quarantine, which keeps the buffer below.
+		 */
+		error = powervr_render_mmu_flush(render);
+		if (error == 0)
+			(void)powervr_gpu_space_give(space, resource->address);
 
 		mutex_unlock(&render->core->lock);
 	}
