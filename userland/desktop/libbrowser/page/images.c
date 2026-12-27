@@ -2707,6 +2707,13 @@ images_load(
 		return error;
 	}
 
+	/* In async mode, the object's document load path performs the single HTTP fetch and hands image bodies back. */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT && page->loader != NULL &&
+	    net_loader_takes(wb_buffer_string(&location))) {
+		wb_buffer_release(&location);
+		return 0;
+	}
+
 	/* The location's image, fetched when it is new. */
 	governed = images_kept_governed(page, element, wb_buffer_string(&location));
 	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
@@ -5492,6 +5499,87 @@ page_object_note_policies(
 	element->object_data = data;
 	dom_node_barrier(&element->node, data);
 	element->object_policies = window->csp_count;
+}
+
+/*
+ * Adopts an already-fetched HTTP response body for an HTML <object> as a
+ * decoded page image so the object's resource is not fetched a second time.
+ * Sets *shown to 1 when the response decoded as a picture.
+ */
+int
+page_images_object_adopt(
+	struct page *page,
+	struct dom_element *element,
+	const char *location,
+	const struct net_response *response,
+	int *shown)
+{
+	struct page_image *image;
+	const struct bind_origin *requester;
+	uint64_t governed;
+	size_t start;
+	size_t end;
+	int mode;
+	int nosniff;
+	int raster;
+	int svg;
+	int error;
+
+	*shown = 0;
+	if (page == NULL || element == NULL || location == NULL || response == NULL || response->body.length == 0)
+		return 0;
+	nosniff = page_policy_nosniff((const char *)response->headers.data, response->headers.length);
+	if (nosniff) {
+		if (page_mime_essence(wb_buffer_string(&response->content_type), response->content_type.length, &start, &end) != 0 ||
+		    end - start < 6U || strncasecmp(wb_buffer_string(&response->content_type) + start, "image/", 6U) != 0)
+			return 0;
+	}
+	raster = img_sniff(response->body.data, response->body.length) != IMG_UNKNOWN;
+	svg = !raster && response->content_type.length >= 13U &&
+	    strncasecmp(wb_buffer_string(&response->content_type), "image/svg+xml", 13U) == 0;
+	if (!raster && !svg)
+		return 0;
+	mode = images_mode(element);
+	requester = images_element_origin(page, element);
+	governed = images_kept_governed(page, element, location);
+	image = images_find(page, location, mode, requester, governed);
+	if (image == NULL) {
+		image = calloc(1, sizeof(*image));
+		if (image == NULL)
+			return ENOMEM;
+		image->location = strdup(location);
+		if (image->location == NULL) {
+			free(image);
+			return ENOMEM;
+		}
+		image->page = page;
+		image->mode = mode;
+		image->governed = governed;
+		image->requester = *requester;
+		image->initiator = "object";
+		error = wb_vector_push(&page->images, &image);
+		if (error != 0) {
+			images_free(image);
+			return error;
+		}
+		image->location_hash = images_index_hash(image->location, image->mode);
+		images_index_add(page, image);
+		images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : location,
+		    response->origin_changes, (const char *)response->headers.data, response->headers.length);
+		error = images_decode(page, image, response->body.data, response->body.length);
+		if (error == ENOMEM)
+			return error;
+		if (error != 0)
+			image->failed = 1;
+		images_note_settled(page, 0);
+	}
+	image->unwatched_use = 1;
+	*shown = !image->failed && !images_on_way(image);
+	if (*shown) {
+		page->images_generation++;
+		dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+	}
+	return 0;
 }
 
 /*

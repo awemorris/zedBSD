@@ -3116,6 +3116,22 @@ frame_load_activate(
 			if (error == ENOTSUP || error == EINVAL) {
 				/* The console is told the type that was decided, not only the declared one, or that none was declared. */
 				if (load->element->tag == DOM_TAG_OBJECT) {
+					int image_shown;
+
+					image_shown = 0;
+					error = page_images_object_adopt(load->page, load->element, wb_buffer_string(&load->requested), &load->response, &image_shown);
+					if (error == ENOMEM)
+						goto release_roots;
+					if (image_shown) {
+						frame_load_drop_handover(load);
+						if (parent != NULL && !parent->detached) {
+							int canceled;
+
+							(void)bind_fire_event(parent, &load->element->node, "load", 0, &canceled);
+						}
+						error = 0;
+						goto release_roots;
+					}
 					nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
 					page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, &choice);
 					error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
