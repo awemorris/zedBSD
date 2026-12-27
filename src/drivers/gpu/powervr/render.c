@@ -90,6 +90,7 @@ static int resource_make(struct powervr_session *session, struct powervr_buffer 
 static int resource_make_flags(struct powervr_session *session, struct powervr_buffer *buffer, int mappable, int shareable, unsigned extra, struct powervr_resource **result);
 static void resource_unmake(struct powervr_session *session, struct powervr_resource *resource);
 static void resource_release(struct powervr_session *session, struct powervr_resource *resource);
+static unsigned session_busy(struct powervr_session *session);
 static void session_retain(struct powervr_render *render, struct powervr_session *session);
 static void resources_drain(struct powervr_session *session, int force);
 static void resource_log(const char *what, const struct powervr_resource *resource, uint64_t fault);
@@ -1043,6 +1044,14 @@ render_close(
 		return;
 	}
 
+	/*
+	 * The firmware has cleaned up every context and render target, so it
+	 * uses nothing of the session any more: from here handles go without
+	 * waiting for the session's completion points, whose timelines go
+	 * with the contexts.
+	 */
+	session->closing = 1;
+
 	/* The render jobs' memory, whose work has all ended. */
 	powervr_render_jobs_reap(render, session, 2);
 
@@ -1705,7 +1714,7 @@ resource_make_flags(
 /*
  * Undoes a handle: unmaps it and drops its buffer, unless the core may
  * still reach the session, when the mapping and the buffer both stay.
- * While the session has work in flight the unmapping waits (a
+ * While the session has work in flight (session_busy) the unmapping waits (a
  * compositor may drop a client buffer's import while its last frame
  * still samples it, and the core would read a page that is gone or
  * mapped again): the handle is kept, mapped, on the session's deferred list
@@ -1716,9 +1725,7 @@ resource_unmake(
 	struct powervr_session *session,
 	struct powervr_resource *resource)
 {
-	struct powervr_render *render;
 	struct powervr_resource **link;
-	unsigned long enabled;
 	unsigned busy;
 
 	/* A listed blob leaves its session's list. */
@@ -1735,13 +1742,7 @@ resource_unmake(
 	resources_drain(session, 0);
 
 	/* Work in flight may still read it: it waits, mapped, on the deferred list. */
-	render = session->render;
-	enabled = spin_lock_irqsave(&render->queue_lock);
-
-	busy = session->outstanding != 0U || session->pending_count != 0U;
-
-	spin_unlock_irqrestore(&render->queue_lock, enabled);
-
+	busy = session_busy(session);
 	if (busy) {
 		resource->deferred = 1;
 		resource->next_blob = session->deferred;
@@ -1762,9 +1763,7 @@ resources_drain(
 	struct powervr_session *session,
 	int force)
 {
-	struct powervr_render *render;
 	struct powervr_resource *resource;
-	unsigned long enabled;
 	unsigned busy;
 
 	/* Nothing waits. */
@@ -1772,13 +1771,7 @@ resources_drain(
 		return;
 
 	/* Only when the session's work has ended. */
-	render = session->render;
-	enabled = spin_lock_irqsave(&render->queue_lock);
-
-	busy = session->outstanding != 0U || session->pending_count != 0U;
-
-	spin_unlock_irqrestore(&render->queue_lock, enabled);
-
+	busy = session_busy(session);
 	if (busy && !force)
 		return;
 
@@ -1788,6 +1781,46 @@ resources_drain(
 		session->deferred = resource->next_blob;
 		resource_release(session, resource);
 	}
+}
+
+/*
+ * Reports whether the core may still be working on what the session sent
+ * it: a callback not delivered, or the last kicked work not yet at its
+ * completion point (a frame of commands completes its callback when it
+ * is decoded, not when its work ends).  The point of a lost or isolated
+ * session, or of any on a faulted device, is not waited for, as its
+ * timeline may never advance; nor is a closing session's, whose work the
+ * firmware has already cleaned up.
+ */
+static unsigned
+session_busy(
+	struct powervr_session *session)
+{
+	struct powervr_render *render;
+	unsigned long enabled;
+	unsigned busy;
+	int reached;
+
+	/* The callbacks and the point, read under the queue lock. */
+	render = session->render;
+	enabled = spin_lock_irqsave(&render->queue_lock);
+
+	busy = 0;
+	if (session->outstanding != 0U || session->pending_count != 0U) {
+		busy = 1;
+	} else if (!session->closing &&
+		   !render->faulted &&
+		   !session->lost &&
+		   !session->isolated) {
+		reached = powervr_session_point_reached(session, session->last_kind, session->last_value);
+		if (!reached)
+			busy = 1;
+	}
+
+	spin_unlock_irqrestore(&render->queue_lock, enabled);
+
+	/* Succeeded: whether something may still be read. */
+	return busy;
 }
 
 /* Unmaps a handle no work reads any more and drops its buffer, unless the device or session is in quarantine. */

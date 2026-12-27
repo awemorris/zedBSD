@@ -382,7 +382,8 @@ struct powervr_job_note {
  * by the first command frame); both change only in the session's own
  * ioctls, which the GPU core serializes; so does deferred, the handles
  * destroyed while work was in flight, still mapped (render.c
- * resource_unmake).  So do targets, the render
+ * resource_unmake).  Closing, set by the session's own close once the
+ * firmware has cleaned it up, ends that wait.  So do targets, the render
  * targets and free lists made by the first render, and abandoned, set
  * once a submission ran out of time while the core may still run it.
  * The program windows' spaces change under the core's lock.
@@ -420,6 +421,7 @@ struct powervr_session {
 	unsigned lost;
 	unsigned isolated;
 	unsigned retained;
+	unsigned closing;
 	struct powervr_resource *blobs;
 	struct powervr_resource *deferred;
 	struct powervr_resource *all;
