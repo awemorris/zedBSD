@@ -131,6 +131,9 @@
 /* The most pixels of layers one picture allocates, summed over all of them. */
 #define SVG_LAYER_PIXELS_MAX	(1UL << 28)
 
+/* The share of them filters may take the picture's layers up to, which keeps the rest for clips (one with no layers left draws nothing). */
+#define SVG_FILTER_PIXELS_MAX	(SVG_LAYER_PIXELS_MAX / 2)
+
 /* The least part of a pixel the shapes painted over a foreignObject's box leave open for the pixel to tell the box's share. */
 #define SVG_COVER_OPEN		0.001f
 
@@ -9909,6 +9912,7 @@ svg_draw_filtered(
 	float rect[4];
 	float next_width;
 	float next_height;
+	unsigned long cost;
 	int viewport;
 	int allowed;
 	int layered;
@@ -9920,9 +9924,10 @@ svg_draw_filtered(
 		filter = NULL;
 	}
 
-	/* The layer the filter is applied to, within the picture's share. */
+	/* The layer the filter is applied to, within the share of the picture's layers filters may take. */
 	layered = 0;
-	if (filter != NULL) {
+	cost = (unsigned long)canvas->width * (unsigned long)canvas->height;
+	if (filter != NULL && cost <= SVG_FILTER_PIXELS_MAX && canvas->run->layer_pixels <= SVG_FILTER_PIXELS_MAX - cost) {
 		allowed = svg_layers_allowed(canvas, 1);
 		if (allowed) {
 			error = canvas->sink->apart(&layer, canvas);
@@ -10290,7 +10295,7 @@ svg_filter_reference(
 	request.flood = svg_filter_flood_of;
 	request.context = &flood;
 	request.pixels = &run->layer_pixels;
-	request.pixels_max = SVG_LAYER_PIXELS_MAX;
+	request.pixels_max = SVG_FILTER_PIXELS_MAX;
 	error = page_svg_filter_apply(&request, image);
 	run->use_styled = styled;
 

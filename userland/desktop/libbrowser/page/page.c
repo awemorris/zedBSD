@@ -8798,7 +8798,7 @@ page_styles_settle(
 	page->retired_css = NULL;
 }
 
-/* Reports whether an SVG element is inside a mask, gradient, pattern (1) or clipPath (2) definition. */
+/* Reports whether an SVG element is inside a mask, gradient, pattern, filter (1) or clipPath (2) definition. */
 static int
 page_svg_paint_def_kind(
 	const struct dom_element *element)
@@ -8823,7 +8823,8 @@ page_svg_paint_def_kind(
 			if (vm_string_equal_ascii(current->local_name, "mask") ||
 			    vm_string_equal_ascii(current->local_name, "linearGradient") ||
 			    vm_string_equal_ascii(current->local_name, "radialGradient") ||
-			    vm_string_equal_ascii(current->local_name, "pattern"))
+			    vm_string_equal_ascii(current->local_name, "pattern") ||
+			    vm_string_equal_ascii(current->local_name, "filter"))
 				return 1;
 		}
 		up = up->parent;
@@ -8840,7 +8841,7 @@ page_svg_paint_def_changed(
 {
 	int kind;
 
-	/* Checks whether the element belongs to a mask, clipPath, gradient, or pattern. */
+	/* Checks whether the element belongs to a mask, clipPath, gradient, pattern, or filter. */
 	if (element->ns != DOM_NS_SVG || element->node.document == NULL)
 		return;
 	kind = page_svg_paint_def_kind(element);

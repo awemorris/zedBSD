@@ -5,7 +5,10 @@
 # path and an opacity, in a scaled viewBox, and a url() that names nothing.
 # Then url() filters of <filter> elements (page-url and page-primitives): the
 # primitives, the region and units, the color spaces, subregions and the cases
-# that draw nothing or draw the element plain.
+# that draw nothing or draw the element plain.  Then page-style: a style sheet's
+# change of a flood color in another svg's <filter>, drawn again; page-budget:
+# a clip path after more filters than a picture's layers allow; and page-merge:
+# a feMerge of too many nodes, which leaves the element plain.
 # The expected colors are the ones Chromium draws.
 # Last line: browser-svg-filter-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-svg-filter-host-test.sh [WORK_DIR]
@@ -459,6 +462,55 @@ if bad:
         print(line)
     sys.exit(1)
 PY
+
+cat > "$work/page-style.html" <<'HTML'
+<!DOCTYPE html>
+<style>body { margin: 0; } svg { position: absolute; } #flood { flood-color: #f00; } .on #flood { flood-color: #080; }</style>
+<body>
+<svg width="0" height="0"><filter id="f"><feFlood id="flood"/></filter></svg>
+<svg width="60" height="60"><rect x="10" y="10" width="40" height="40" fill="#00f" filter="url(#f)"/></svg>
+<script>setTimeout(function () { document.body.className = 'on'; }, 300);</script>
+</body>
+HTML
+
+/usr/bin/python3 - "$work" <<'PY'
+import sys
+
+shadows = ''.join(f'<rect x="{i % 30 * 30}" y="{100 + i // 30 * 30}" width="20" height="20" fill="#080" filter="url(#f)"/>' for i in range(300))
+open(sys.argv[1] + '/page-budget.html', 'w').write(
+    '<!DOCTYPE html><body style="margin:0"><svg width="1000" height="1000"><filter id="f"><feDropShadow stdDeviation="1"/></filter>'
+    + shadows + '<clipPath id="c"><rect width="50" height="50"/></clipPath>'
+    '<rect width="90" height="90" fill="#080" clip-path="url(#c)"/></svg>')
+open(sys.argv[1] + '/page-merge.html', 'w').write(
+    '<!DOCTYPE html><body style="margin:0"><svg width="1000" height="1000"><filter id="f"><feFlood flood-color="#f00"/><feMerge>'
+    + '<feMergeNode/>' * 2001 + '</feMerge></filter><rect width="60" height="60" fill="#080"/>'
+    '<rect width="1000" height="1000" fill="#080" filter="url(#f)"/></svg>')
+PY
+
+# One page's color at 30,30 of a view of 1000 by 1000: green (#080) in each.
+cat > "$work/check-green.py" <<'PY'
+import sys
+
+data = open(sys.argv[1], 'rb').read()
+at = len(data) - 1000 * 1000 * 3 + (30 * 1000 + 30) * 3
+got = tuple(data[at:at + 3])
+if got != (0, 136, 0):
+    print(f'got {got}, expected (0, 136, 0)')
+    sys.exit(1)
+PY
+
+for page in style budget merge; do
+	out="$work/$page.ppm"
+	if ! timeout 60 "$browser" --render --threads --output="$out" --width=1000 --height=1000 --settle-ms=2000 "$work/page-$page.html" >/dev/null 2>&1; then
+		echo "$name: $page render failed"
+		status=1
+		continue
+	fi
+	if ! /usr/bin/python3 "$work/check-green.py" "$out"; then
+		echo "$name: $page mismatch"
+		status=1
+	fi
+done
 
 for mode in render render-gpu; do
 	out="$work/$mode.ppm"

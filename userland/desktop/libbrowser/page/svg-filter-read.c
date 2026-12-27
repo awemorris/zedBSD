@@ -183,6 +183,14 @@ page_svg_filter_apply(
 		linear = filter_is_linear(primitive);
 		out_linear = linear;
 		error = filter_primitive(reader, primitive, linear, &result->image, &out_linear);
+		if (error == ENOBUFS) {
+			/* A merge past the share of pixels: the filter is not applied. */
+			error = 0;
+			given_up = 1;
+			break;
+		}
+
+		/* Any other failure ends the filter. */
 		if (error != 0)
 			break;
 
@@ -1132,7 +1140,7 @@ filter_one(
 	return 0;
 }
 
-/* feMerge: the inputs of its merge nodes, each over the ones before. */
+/* feMerge: the inputs of its merge nodes, each over the ones before; ENOBUFS when they are past the share of pixels. */
 static int
 filter_merge(
 	struct filter_reader *reader,
@@ -1144,6 +1152,7 @@ filter_merge(
 	const struct dom_element *node;
 	const struct vm_string *named;
 	struct svg_filter_image input;
+	unsigned long size;
 	int same;
 	int error;
 
@@ -1153,6 +1162,7 @@ filter_merge(
 		return error;
 
 	/* Each feMergeNode's input, over the ones before. */
+	size = (unsigned long)out->width * (unsigned long)out->height;
 	for (child = primitive->node.first_child; child != NULL; child = child->next) {
 		if (child->type != DOM_ELEMENT)
 			continue;
@@ -1162,6 +1172,13 @@ filter_merge(
 		same = filter_string_is(node->local_name, "feMergeNode");
 		if (!same)
 			continue;
+
+		/* Each node is another picture's work, counted as one. */
+		if (*reader->request->pixels > reader->request->pixels_max - size) {
+			svg_filter_image_free(out);
+			return ENOBUFS;
+		}
+		*reader->request->pixels += size;
 
 		/* The node's input. */
 		named = filter_attribute(node, "in");
