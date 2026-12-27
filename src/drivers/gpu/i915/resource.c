@@ -24,6 +24,7 @@
 #include "ppgtt.h"
 #include "resource.h"
 #include "session.h"
+#include "worker.h"
 #include "vk/vk.h"
 #include "display/overlay.h"
 #include <drivers/kapi/kcrt.h>
@@ -203,6 +204,14 @@ i915_resource_destroy(
 	/* The core only destroys an object it created, so a null object is a bug, not a case. */
 	if (object == NULL)
 		return;
+
+	/*
+	 * Waits until the session's submitted batches have completed, so that
+	 * they run to their end with the object's contents.  Outside the device
+	 * mutex, which other sessions need; the core admits no new submission
+	 * of this open meanwhile.
+	 */
+	drv_i915_worker_batches_wait(device, session);
 
 	/* Unbinds and frees under the device mutex, serialized with the session's submissions. */
 	mutex_lock(&device->mutex);
@@ -606,20 +615,24 @@ i915_share_import(
 	alias->bytes = source->bytes;
 	alias->pages = source->pages;
 
+	/*
+	 * The alias is one more reference that keeps the exported backing alive,
+	 * taken before it is mapped so that a failed map gives it back by the
+	 * alias's destroy (which keeps both when the pages cannot be given back).
+	 */
+	alias->alias_of = source;
+	source->share_refs++;
+
 	/* Makes the backing addressable in the importer's address space. */
 	error = drv_i915_gem_bind_vm(session->vm, alias);
 	if (error != 0) {
 		table_pages = session->vm->page_count;
 		next_va = session->vm->next_va;
+		drv_i915_gem_destroy(&device->gem, alias);
 		mutex_unlock(&device->mutex);
-		kern_free(alias);
 		i915_import_refused("bind", error, source->bytes, table_pages, next_va);
 		return error;
 	}
-
-	/* The alias is one more reference that keeps the exported backing alive. */
-	alias->alias_of = source;
-	source->share_refs++;
 
 	/* Adds the alias to the session's objects under a new slot. */
 	alias->session_next = session->objects;

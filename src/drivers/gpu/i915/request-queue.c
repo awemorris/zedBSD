@@ -19,6 +19,7 @@
 #include <drivers/kapi/kcrt.h>
 
 #include <drivers/gpu/gpu.h>
+#include <drivers/kapi/klog.h>
 #include <drivers/kapi/lock.h>
 #include <drivers/kapi/waitq.h>
 
@@ -132,8 +133,13 @@ drv_i915_request_queue(
 	}
 
 	/* The pending count keeps drain and stop waiting until the completion has run. */
-	if (request->session != NULL)
+	if (request->session != NULL) {
 		request->session->pending_requests++;
+
+		/* A batch also keeps a resource destroy waiting. */
+		if (request->batch != NULL)
+			request->session->batches_pending++;
+	}
 }
 
 /*
@@ -224,6 +230,7 @@ drv_i915_request_complete_list(
 	struct drv_gpu_completion *completion;
 	int error;
 	unsigned freed;
+	unsigned uncounted;
 	unsigned long enabled;
 
 	device = engine->device;
@@ -252,15 +259,30 @@ drv_i915_request_complete_list(
 		if (request->session != NULL && request->session->pending_requests != 0U)
 			request->session->pending_requests--;
 
-		/* A batch object goes back to its session pool for the next submission. */
-		if (request->batch != NULL)
+		/*
+		 * A batch object goes back to its session pool for the next
+		 * submission, and its session stops counting it.
+		 */
+		uncounted = 0U;
+		if (request->batch != NULL) {
 			request->batch->busy = 0U;
+			if (request->session != NULL) {
+				if (request->session->batches_pending != 0U)
+					request->session->batches_pending--;
+				else
+					uncounted = 1U;
+			}
+		}
 
 		request->batch = NULL;
 		request->completion = NULL;
 		request->state = I915_REQUEST_FREE;
 
 		spin_unlock_irqrestore(&device->irq_lock, enabled);
+
+		/* A completion the count never saw is reported, not hidden. */
+		if (uncounted != 0U)
+			kern_logf("i915: engine %u: batch completed with no batch counted\n", engine->index);
 
 		freed++;
 		request = next;

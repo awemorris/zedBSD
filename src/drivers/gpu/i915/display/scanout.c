@@ -80,6 +80,7 @@
 /* The alignments the display asks of a foreign linear render target or sampler surface. */
 #define I915_SCANOUT_IMPORT_ALIGN	64U
 
+static void i915_scanout_clear_panel(struct i915_display *display, struct i915_ppgtt *vm, unsigned i);
 static int i915_scanout_device_query(void *device, void *session, struct gpu_device_info *request);
 static int i915_scanout_constraints(void *device, void *session, struct gpu_scanout_constraints *request);
 static int i915_scanout_capture_constraints(void *device, void *session, struct gpu_scanout_constraints *request);
@@ -438,8 +439,9 @@ drv_i915_lcd_resident_back(
  * or a page address is missing, or the address space's error.
  *
  * XXX: the session address space never reuses a range, so the ranges are
- * only cleared, not given back, when the display goes, and no TLB
- * invalidation is needed for a range nothing names.
+ * only cleared, not given back, when the display goes.  Clearing waits
+ * until no running request can still use an old entry, and each request
+ * starts by invalidating the TLB, so no further invalidation is needed.
  */
 int
 drv_i915_scanout_map_panel(
@@ -453,6 +455,7 @@ drv_i915_scanout_map_panel(
 	uint64_t dma;
 	unsigned i;
 	unsigned page;
+	unsigned mapped;
 	int error;
 
 	device = display->device;
@@ -469,16 +472,25 @@ drv_i915_scanout_map_panel(
 	/* Maps each buffer under the device mutex, which guards the address spaces. */
 	mutex_lock(&device->mutex);
 
-	for (i = 0U; i < 2U; i++) {
+	error = 0;
+	mapped = 0U;
+	for (i = 0U; i < 2U && error == 0; i++) {
 		/* The buffer must be up and backed. */
 		so = drv_i915_lcd_resident_buffer(display, i);
 		if (so == NULL || so->obj == NULL) {
-			mutex_unlock(&device->mutex);
-			return EIO;
+			error = EIO;
+			break;
 		}
 
 		/* Reserves a range as large as the buffer's pages. */
 		error = drv_i915_ppgtt_va_alloc(vm, (uint64_t)so->obj->pages * I915_GT_PAGE_BYTES, &va);
+		if (error != 0)
+			break;
+
+		/* The range is cleared again if anything from here on fails. */
+		window->map_va[i] = va;
+		window->map_pages[i] = so->obj->pages;
+		mapped = i + 1U;
 
 		/* Maps every page uncached, in order. */
 		for (page = 0U; error == 0 && page < so->obj->pages; page++) {
@@ -490,14 +502,17 @@ drv_i915_scanout_map_panel(
 
 			error = drv_i915_ppgtt_insert_uncached(vm, va + (uint64_t)page * I915_GT_PAGE_BYTES, dma, 1U);
 		}
+	}
 
-		if (error != 0) {
-			mutex_unlock(&device->mutex);
-			return error;
+	/* A buffer that could not be mapped goes back to scratch with the ones before it. */
+	if (error != 0) {
+		while (mapped > 0U) {
+			mapped--;
+			i915_scanout_clear_panel(display, vm, mapped);
 		}
 
-		window->map_va[i] = va;
-		window->map_pages[i] = so->obj->pages;
+		mutex_unlock(&device->mutex);
+		return error;
 	}
 
 	/* The address space holds the buffers from here on. */
@@ -538,12 +553,33 @@ drv_i915_scanout_unmap_panel(
 	mutex_lock(&device->mutex);
 
 	for (i = 0U; i < 2U; i++)
-		drv_i915_ppgtt_clear(window->map_vm, window->map_va[i], window->map_pages[i]);
+		i915_scanout_clear_panel(display, window->map_vm, i);
 
 	mutex_unlock(&device->mutex);
 
 	/* No address space holds the buffers from here on. */
 	window->map_vm = NULL;
+}
+
+/*
+ * Points one panel buffer's range back at scratch.  A buffer the engine may
+ * still write is kept for good: its pages and binding are never given back.
+ * The record is read directly, since the buffer's accessor reports none once
+ * the panel is down.
+ */
+static void
+i915_scanout_clear_panel(
+	struct i915_display *display,
+	struct i915_ppgtt *vm,
+	unsigned i)
+{
+	struct i915_present_window *window;
+	int error;
+
+	window = &display->window;
+	error = drv_i915_ppgtt_clear(vm, window->map_va[i], window->map_pages[i]);
+	if (error != 0 && display->resident_buf[i].obj != NULL)
+		display->resident_buf[i].obj->keep = 1;
 }
 
 /* Answers the pairing query: the node renders and displays, with no companion. */

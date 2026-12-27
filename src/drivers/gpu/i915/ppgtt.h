@@ -39,6 +39,7 @@
 #include <drivers/kapi/pmem.h>
 #include <stdint.h>
 
+struct i915_device;
 struct i915_gt_mem;
 struct i915_gt_object;
 
@@ -165,6 +166,21 @@ struct i915_ppgtt {
 	/* Nonzero between a successful create and destroy. */
 	unsigned created;
 
+	/*
+	 * The device whose engines may run this space, asked by
+	 * drv_i915_ppgtt_clear() whether one does; NULL for a space no
+	 * engine runs.
+	 */
+	struct i915_device *device;
+
+	/*
+	 * Nonzero once an engine that ran this space could not be shown to
+	 * have stopped using it: pages taken out of the space are not given
+	 * back until a checked reset.  Under the device's IRQ lock; set once,
+	 * never cleared.
+	 */
+	unsigned held;
+
 	/* A space whose session closed while quarantined waits on the device list for reset. */
 	uint32_t owner;
 	struct i915_ppgtt *next;
@@ -186,6 +202,6 @@ void drv_i915_ppgtt_destroy(struct i915_ppgtt *vm);
 int drv_i915_ppgtt_va_alloc(struct i915_ppgtt *vm, uint64_t bytes, uint64_t *va);
 int drv_i915_ppgtt_insert(struct i915_ppgtt *vm, uint64_t va, uint64_t physical, unsigned pages);
 int drv_i915_ppgtt_insert_uncached(struct i915_ppgtt *vm, uint64_t va, uint64_t physical, unsigned pages);
-void drv_i915_ppgtt_clear(struct i915_ppgtt *vm, uint64_t va, unsigned pages);
+int drv_i915_ppgtt_clear(struct i915_ppgtt *vm, uint64_t va, unsigned pages);
 
 #endif

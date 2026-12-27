@@ -294,6 +294,15 @@ struct i915_worker {
 	/* The request the worker is running on the engine now, or NULL (under the IRQ lock). */
 	struct i915_request *current;
 
+	/*
+	 * The address space the engine runs now, or NULL, and how many runs
+	 * started (under the IRQ lock).  drv_i915_worker_vm_wait() sleeps on
+	 * vm_idle until the run it found has ended.
+	 */
+	struct i915_ppgtt *running_vm;
+	uint32_t running_seq;
+	struct wait_queue vm_idle;
+
 	/* The synchronous batches waiting to run, oldest first. */
 	struct i915_worker_sync *sync_head;
 	struct i915_worker_sync *sync_tail;
@@ -337,8 +346,10 @@ static int i915_worker_emit(struct i915_gt_request *rq, uint64_t batch_va, int h
 static int i915_worker_wait(struct i915_worker *worker, int gt_index, struct i915_gt_request *rq, uint64_t batch_va, uint32_t label);
 static struct i915_worker_context *i915_worker_find(struct i915_worker *worker, const struct i915_context *context);
 static int i915_worker_context_fill(struct i915_device *device, struct i915_worker_context *record, int gt_index, uint32_t sw_id, struct i915_context *context);
-static void i915_worker_render_hung(struct i915_worker *worker, struct i915_worker_context *record, int error);
-static void i915_worker_video_hung(struct i915_worker *worker, struct i915_worker_context *record, int error);
+static void i915_worker_vm_running(struct i915_worker *worker, struct i915_ppgtt *vm);
+static void i915_worker_vm_stopped(struct i915_worker *worker);
+static void i915_worker_render_hung(struct i915_worker *worker, struct i915_context *context, struct i915_worker_context *record, int error);
+static void i915_worker_video_hung(struct i915_worker *worker, struct i915_context *context, struct i915_worker_context *record, int error);
 static int i915_worker_engine_reset(struct i915_worker *worker, int gt_index);
 static void i915_worker_render_reclaim(struct i915_device *device);
 static void i915_worker_context_release(struct i915_device *device, struct i915_worker_context *record);
@@ -399,9 +410,10 @@ drv_i915_worker_create(
 		return ENODEV;
 	}
 
-	/* Prepares the two wait queues. */
+	/* Prepares the wait queues. */
 	waitq_init(&worker->work, "i915 resident");
 	waitq_init(&worker->sync_done, "i915 resident sync");
+	waitq_init(&worker->vm_idle, "i915 resident vm");
 	drv_i915_park_init(&worker->park);
 
 	device->worker = worker;
@@ -425,6 +437,7 @@ drv_i915_worker_serve(
 {
 	struct i915_worker *worker;
 	unsigned cpu;
+	unsigned long irq;
 	int outcome;
 	int error;
 
@@ -487,6 +500,14 @@ drv_i915_worker_serve(
 
 	/* No work is accepted from here on. */
 	worker->serving = 0;
+
+	/* Wakes the waits that end with the service. */
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	waitq_wake_all(&worker->vm_idle);
+	waitq_wake_all(&device->retire_waitq);
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
 
 	/* Succeeded: the service ended. */
 	return 0;
@@ -1085,6 +1106,87 @@ drv_i915_worker_run_sync(
 
 	/* Succeeded: the batch ran to its end. */
 	return 0;
+}
+
+/*
+ * Waits until the engine no longer runs an address space.
+ *
+ * Called after entries of the space were cleared: the wait is for the run
+ * the engine has at the time of the call, if it is of this space.  A run
+ * that starts later translates the cleared range to scratch, so it is not
+ * waited for.  Returns 0, or EIO when the space is held, because the
+ * engine's use of it could not be ended.
+ *
+ * The caller may sleep and holds no IRQ lock.  The worker takes no mutex
+ * while a run is on the engine, so the caller may hold the device mutex.
+ */
+int
+drv_i915_worker_vm_wait(
+	struct i915_device *device,
+	struct i915_ppgtt *vm)
+{
+	struct i915_worker *worker;
+	uint64_t observed;
+	unsigned long irq;
+	uint32_t run;
+	unsigned held;
+
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	/* Sleeps in bounded steps while the run found at entry is this space's. */
+	worker = device->worker;
+	if (worker != NULL) {
+		run = worker->running_seq;
+		while (worker->running_vm == vm && worker->running_seq == run) {
+			observed = waitq_sequence(&worker->vm_idle);
+			(void)waitq_sleep(&worker->vm_idle, &device->irq_lock, observed, clock_ticks() + I915_WORKER_SLEEP_TICKS, 0U);
+		}
+	}
+
+	/* The run that ended may have left the space held. */
+	held = vm->held;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	if (held != 0U)
+		return EIO;
+
+	/* Succeeded: the engine has no run of this space from before the call. */
+	return 0;
+}
+
+/*
+ * Waits until the batches a session submitted have all completed.
+ *
+ * A destroy of an object waits for this first, so that a batch already
+ * submitted runs to its end with the object's contents; markers and
+ * reservations use no object and are not counted.  The wait ends too when
+ * the worker stops serving, which runs no further batch.  The caller may
+ * sleep and holds neither the device mutex nor the IRQ lock.
+ */
+void
+drv_i915_worker_batches_wait(
+	struct i915_device *device,
+	struct i915_session *session)
+{
+	struct i915_worker *worker;
+	uint64_t observed;
+	unsigned long irq;
+
+	/* A device without a worker runs no batch. */
+	worker = device->worker;
+	if (worker == NULL)
+		return;
+
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	/* Sleeps in bounded steps; every completion wakes the retire queue. */
+	while (session->batches_pending != 0U && worker->serving != 0) {
+		observed = waitq_sequence(&device->retire_waitq);
+		(void)waitq_sleep(&device->retire_waitq, &device->irq_lock, observed, clock_ticks() + I915_WORKER_SLEEP_TICKS, 0U);
+	}
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
 }
 
 /*
@@ -1904,7 +2006,10 @@ i915_worker_run(
 	if (error != 0)
 		return error;
 
-	/* Submits the request through the engine's execlists. */
+	/* Marks the context's space as running before the engine can read it. */
+	i915_worker_vm_running(worker, context->vm);
+
+	/* Submits the request through the engine's execlists; a refused one is not loaded. */
 	error = drv_i915_execlists_submit(
 		&device->gt.engines.ge[gt_index],
 		&device->gt.engines.el[gt_index],
@@ -1912,28 +2017,34 @@ i915_worker_run(
 		rq);
 	if (error != 0) {
 		kern_logf("i915: resident shim: execlists_submit rc=%d\n", error);
-		return error;
+	} else {
+		/* The engine is busy with the request from here: RPS follows the busy time. */
+		drv_i915_rps_busy_begin(&device->gt.init.rps);
+
+		/* Waits for the request to end, counting the engine's time to its context. */
+		start = drv_i915_perf_now();
+		error = i915_worker_wait(worker, gt_index, rq, batch_va, label);
+		record->engine_ns += drv_i915_perf_now() - start;
+		record->engine_runs++;
+
+		/* The engine is done with it, whichever way it ended. */
+		drv_i915_rps_busy_end(&device->gt.init.rps);
+
+		/* A request that hung or failed retains its context and has its engine reset. */
+		if (error != 0) {
+			if (context->engine->index == I915_ENGINE_RCS0)
+				i915_worker_render_hung(worker, context, record, error);
+			else if (context->engine->index == I915_ENGINE_VCS0)
+				i915_worker_video_hung(worker, context, record, error);
+		}
 	}
 
-	/* The engine is busy with the request from here: RPS follows the busy time. */
-	drv_i915_rps_busy_begin(&device->gt.init.rps);
-
-	/* Waits for the request to end, counting the engine's time to its context. */
-	start = drv_i915_perf_now();
-	error = i915_worker_wait(worker, gt_index, rq, batch_va, label);
-	record->engine_ns += drv_i915_perf_now() - start;
-	record->engine_runs++;
-
-	/* The engine is done with it, whichever way it ended. */
-	drv_i915_rps_busy_end(&device->gt.init.rps);
-
-	/* A request that hung or failed retains its context and has its engine reset. */
-	if (error != 0) {
-		if (context->engine->index == I915_ENGINE_RCS0)
-			i915_worker_render_hung(worker, record, error);
-		else if (context->engine->index == I915_ENGINE_VCS0)
-			i915_worker_video_hung(worker, record, error);
-	}
+	/*
+	 * The engine no longer runs the space, or the hang handling held it:
+	 * only now are the waits on the space woken.  Every path after the
+	 * mark ends here.
+	 */
+	i915_worker_vm_stopped(worker);
 
 	/* A request that did not end reports why. */
 	if (error != 0)
@@ -2258,17 +2369,52 @@ i915_worker_context_fill(
 	return 0;
 }
 
+/* Records the address space the next run of the engine uses. */
+static void
+i915_worker_vm_running(
+	struct i915_worker *worker,
+	struct i915_ppgtt *vm)
+{
+	struct i915_device *device;
+	unsigned long irq;
+
+	device = worker->device;
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	worker->running_vm = vm;
+	worker->running_seq++;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+}
+
+/* Records that the engine's run ended and wakes the waits on its space. */
+static void
+i915_worker_vm_stopped(
+	struct i915_worker *worker)
+{
+	struct i915_device *device;
+	unsigned long irq;
+
+	device = worker->device;
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	worker->running_vm = NULL;
+	waitq_wake_all(&worker->vm_idle);
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+}
+
 /*
  * Recovers the video engine after a request on it hung or failed.
  *
  * The record is cut from its session context and retained, as the engine
  * may still read its image, ring and batch.  The engine is then reset and
  * resumed, after which the record may be freed and the engine takes the
- * next request.  A reset that fails, or a hang past
- * I915_WORKER_VIDEO_HANG_LIMIT, stops video for good instead: no video
- * context is attached and no video request runs until a checked reset, and
- * the retained records stay until then.  The live count keeps the worker
- * while a record is retained.
+ * next request.  A hang past I915_WORKER_VIDEO_HANG_LIMIT stops video for
+ * good after that reset, and a reset that fails stops it with the records
+ * kept: no video context is attached and no video request runs until a
+ * checked reset.  The live count keeps the worker while a record is
+ * retained.
  */
 /* Resets and resumes one GT engine with nothing running on it. */
 static int
@@ -2297,11 +2443,15 @@ i915_worker_engine_reset(
 /*
  * Handles a failed or timed-out request on one engine: retains the hung
  * context record, dumps the engine registers before reset, resets the engine,
- * and marks the engine dead if the hang limit is reached or the reset fails.
+ * and marks the engine dead if the hang limit is passed or the reset fails.
+ * The reset is made past the limit too, since it is what ends the engine's
+ * use of the request's memory; a reset that fails holds the request's
+ * address space.
  */
 static void
 i915_worker_engine_hung(
 	struct i915_worker *worker,
+	struct i915_context *context,
 	struct i915_worker_context *record,
 	int error,
 	int gt_index,
@@ -2353,29 +2503,18 @@ i915_worker_engine_hung(
 	    &device->gt.mmio,
 	    dump_label);
 
-	/* A stream that hangs the engine again and again stops the engine for good. */
-	if (hang > hang_limit) {
-		irq = spin_lock_irqsave(&device->irq_lock);
-
-		*dead = 1;
-
-		spin_unlock_irqrestore(&device->irq_lock, irq);
-
-		kern_logf("i915: %s: %u hangs; %s engine stopped until a checked reset\n",
-		    engine_name,
-		    hang,
-		    engine_name);
-		return;
-	}
-
-	/* Resets and resumes the engine. */
+	/* Resets and resumes the engine, past the hang limit too. */
 	reset_error = i915_worker_engine_reset(worker, gt_index);
 
-	/* A reset that failed leaves the engine stopped. */
+	/*
+	 * A reset that failed leaves the engine stopped, and the engine may
+	 * still use the request's address space: the space is held.
+	 */
 	if (reset_error != 0) {
 		irq = spin_lock_irqsave(&device->irq_lock);
 
 		*dead = 1;
+		context->vm->held = 1U;
 
 		spin_unlock_irqrestore(&device->irq_lock, irq);
 
@@ -2386,12 +2525,26 @@ i915_worker_engine_hung(
 		return;
 	}
 
-	/* The reset ended the engine's access to the records of this hang and of every earlier one. */
+	/*
+	 * The reset ended the engine's access to the records of this hang and
+	 * of every earlier one.  A stream that hangs the engine again and
+	 * again stops the engine for good.
+	 */
 	irq = spin_lock_irqsave(&device->irq_lock);
 
 	*recovered = hang;
+	if (hang > hang_limit)
+		*dead = 1;
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	if (hang > hang_limit) {
+		kern_logf("i915: %s: %u hangs; %s engine stopped until a checked reset\n",
+		    engine_name,
+		    hang,
+		    engine_name);
+		return;
+	}
 
 	kern_logf("i915: %s: engine reset after hang %u; %s takes work again\n",
 	    engine_name,
@@ -2402,10 +2555,12 @@ i915_worker_engine_hung(
 static void
 i915_worker_render_hung(
 	struct i915_worker *worker,
+	struct i915_context *context,
 	struct i915_worker_context *record,
 	int error)
 {
 	i915_worker_engine_hung(worker,
+	    context,
 	    record,
 	    error,
 	    worker->render_index,
@@ -2420,10 +2575,12 @@ i915_worker_render_hung(
 static void
 i915_worker_video_hung(
 	struct i915_worker *worker,
+	struct i915_context *context,
 	struct i915_worker_context *record,
 	int error)
 {
 	i915_worker_engine_hung(worker,
+	    context,
 	    record,
 	    error,
 	    worker->video_index,
