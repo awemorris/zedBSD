@@ -21,13 +21,22 @@ Converts the whole text.
 Enter, Ctrl+M, Down, Ctrl+N
 Commits the text as it is.
 .TP
+Left, Right, Ctrl+K, Ctrl+L
+Moves the cursor one character. Letters typed are put at the cursor.
+.TP
+Ctrl+Left, Ctrl+Right
+Moves the cursor to the start or the end of the text.
+.TP
 Backspace, Ctrl+H
-Takes the last character back.
+Deletes the character before the cursor.
+.TP
+Delete, Ctrl+G
+Deletes the character after the cursor.
 .TP
 Escape
 Drops the text.
 .PP
-The arrows to the left and right, Delete and Shift+Down do nothing.
+Moving the cursor and deleting after it first end the letters that do not yet make a kana: a lone n becomes a kana, and other letters stay as typed. Shift+Down does nothing.
 .SS While a conversion is shown
 .TP
 Space, Shift+Space, Ctrl+Down, Shift+Down

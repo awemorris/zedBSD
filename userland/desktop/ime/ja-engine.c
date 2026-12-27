@@ -8,8 +8,9 @@
 /*
  * The Japanese engine's state and the operations on it.
  *
- * A composition is a row of characters (kana and literals) with the
- * letters typed that do not yet make a kana.  Converting splits it into
+ * A composition is a row of characters (kana and literals), a cursor among
+ * them, and the letters typed at the cursor that do not yet make a kana.
+ * Characters are typed and deleted at the cursor.  Converting splits it into
  * segments, each with its candidates; the segment in focus can be moved,
  * made longer or shorter, and given another candidate or another form.  A
  * segment whose length was changed, and every one after it, shows the
@@ -71,6 +72,7 @@ static void engine_commit_composition(struct ja_core *core, struct ime_output *o
 static void engine_output_conversion(const struct ja_core *core, struct ime_output *out);
 static size_t engine_segment_text(const struct ja_core *core, const struct ja_segment *segment, char *out);
 static void engine_flush_romaji(struct ja_core *core);
+static void engine_remove_unit(struct ja_core *core, size_t at);
 static void engine_fill_segment(struct ja_core *core, const struct ja_text *text, size_t index, size_t start, size_t end);
 static size_t engine_split_from(struct ja_core *core, const struct ja_text *text, size_t first, size_t start);
 static uint32_t engine_half_mark(uint32_t code);
@@ -389,8 +391,8 @@ ja_core_literal_latched(
 }
 
 /*
- * Takes back the last thing typed: a pending letter, or the last
- * character.  While converting, it ends the conversion instead.
+ * Takes back the last thing typed: a pending letter, or the character
+ * before the cursor.  While converting, it ends the conversion instead.
  */
 void
 ja_core_backspace(
@@ -409,13 +411,81 @@ ja_core_backspace(
 	if (taken)
 		return;
 
-	/* Then the last character. */
-	if (core->unit_count != 0U)
-		core->unit_count--;
+	/* Then the character before the cursor, when there is one. */
+	if (core->caret == 0U)
+		return;
 
-	/* An empty composition types kana again. */
-	if (core->unit_count == 0U)
-		core->literal_latch = false;
+	core->caret--;
+	engine_remove_unit(core, core->caret);
+}
+
+/*
+ * Deletes the character after the cursor.  The pending letters end first,
+ * before the cursor.  A conversion is left as it is.
+ */
+void
+ja_core_delete(
+	struct ja_core *core)
+{
+	/* A conversion has no cursor of its own to delete at. */
+	if (core->converting)
+		return;
+
+	/* The letters waiting become characters before the cursor. */
+	engine_flush_romaji(core);
+
+	/* The character after the cursor, when there is one. */
+	if (core->caret < core->unit_count)
+		engine_remove_unit(core, core->caret);
+}
+
+/*
+ * Moves the cursor of a composition one character back (step below 0) or
+ * forward (above 0), stopping at either end.  The pending letters end
+ * first, so that a lone n becomes a kana where it was typed.
+ */
+void
+ja_core_move_caret(
+	struct ja_core *core,
+	int step)
+{
+	/* A conversion has no cursor. */
+	if (core->converting)
+		return;
+
+	engine_flush_romaji(core);
+
+	/* One character, within the composition. */
+	if (step < 0) {
+		if (core->caret > 0U)
+			core->caret--;
+	} else if (step > 0) {
+		if (core->caret < core->unit_count)
+			core->caret++;
+	}
+}
+
+/*
+ * Moves the cursor of a composition to its start (step below 0) or its end
+ * (above 0), after ending the pending letters.
+ */
+void
+ja_core_caret_edge(
+	struct ja_core *core,
+	int step)
+{
+	/* A conversion has no cursor. */
+	if (core->converting)
+		return;
+
+	engine_flush_romaji(core);
+
+	/* The start or the end. */
+	if (step < 0) {
+		core->caret = 0;
+	} else if (step > 0) {
+		core->caret = core->unit_count;
+	}
 }
 
 /*
@@ -427,6 +497,7 @@ ja_core_clear(
 {
 	/* Back to the resting state. */
 	core->unit_count = 0;
+	core->caret = 0;
 	core->segment_count = 0;
 	core->focus = 0;
 	core->converting = false;
@@ -478,10 +549,11 @@ void
 ja_core_cancel_conversion(
 	struct ja_core *core)
 {
-	/* The characters stay; the segments go. */
+	/* The characters stay, with the cursor after them; the segments go. */
 	core->converting = false;
 	core->segment_count = 0;
 	core->focus = 0;
+	core->caret = core->unit_count;
 }
 
 /*
@@ -858,15 +930,20 @@ ja_core_output(
 		return;
 	}
 
-	/* A composition shows its characters and the pending letters, the cursor after them. */
-	for (i = 0; i < core->unit_count; i++)
+	/* A composition shows the characters before the cursor, the pending letters, then the cursor. */
+	for (i = 0; i < core->caret; i++)
 		out->preedit_length += ja_utf8_encode(core->units[i].code, out->preedit + out->preedit_length);
 
 	memcpy(out->preedit + out->preedit_length, core->romaji.pending, core->romaji.pending_length);
 	out->preedit_length += core->romaji.pending_length;
-	out->preedit[out->preedit_length] = '\0';
 	out->cursor_begin = (int32_t)out->preedit_length;
 	out->cursor_end = (int32_t)out->preedit_length;
+
+	/* Then the characters after it. */
+	for (i = core->caret; i < core->unit_count; i++)
+		out->preedit_length += ja_utf8_encode(core->units[i].code, out->preedit + out->preedit_length);
+
+	out->preedit[out->preedit_length] = '\0';
 
 	/* Something is being composed when the preedit is not empty. */
 	out->composing = false;
@@ -1081,7 +1158,7 @@ ja_core_save(
 }
 
 /*
- * Appends the characters of a romaji step to the composition.
+ * Puts the characters of a romaji step into the composition at the cursor.
  */
 static bool
 engine_append_units(
@@ -1094,9 +1171,14 @@ engine_append_units(
 	if (core->unit_count + result->count > JA_UNITS_MAX)
 		return false;
 
-	/* Copies each character. */
+	/* Opens room at the cursor. */
+	memmove(core->units + core->caret + result->count, core->units + core->caret,
+		(core->unit_count - core->caret) * sizeof(core->units[0]));
+
+	/* Copies each character, and the cursor goes past it. */
 	for (i = 0; i < result->count; i++) {
-		core->units[core->unit_count] = result->units[i];
+		core->units[core->caret] = result->units[i];
+		core->caret++;
 		core->unit_count++;
 	}
 
@@ -1105,7 +1187,7 @@ engine_append_units(
 }
 
 /*
- * Ends the pending letters into the composition.
+ * Ends the pending letters into the composition, at the cursor.
  */
 static void
 engine_flush_romaji(
@@ -1117,6 +1199,23 @@ engine_flush_romaji(
 	result.count = 0;
 	ja_romaji_flush(&core->romaji, &result);
 	(void)engine_append_units(core, &result);
+}
+
+/*
+ * Removes one character of the composition.  An empty composition types
+ * kana again.
+ */
+static void
+engine_remove_unit(
+	struct ja_core *core,
+	size_t at)
+{
+	memmove(core->units + at, core->units + at + 1U, (core->unit_count - at - 1U) * sizeof(core->units[0]));
+	core->unit_count--;
+
+	/* An empty composition types kana again. */
+	if (core->unit_count == 0U)
+		core->literal_latch = false;
 }
 
 /*
@@ -1174,6 +1273,7 @@ engine_drop_front(
 	/* The characters committed leave the composition. */
 	memmove(core->units, core->units + units, (core->unit_count - units) * sizeof(core->units[0]));
 	core->unit_count -= units;
+	core->caret = core->caret > units ? core->caret - units : 0U;
 
 	/* The segments committed leave the conversion. */
 	memmove(core->segments, core->segments + segments, (core->segment_count - segments) * sizeof(core->segments[0]));
@@ -1257,8 +1357,8 @@ engine_half_mark(
 }
 
 /*
- * Tells whether the last thing typed into the composition is a half-width
- * digit, with no letters waiting after it.
+ * Tells whether the character before the cursor is a half-width digit,
+ * with no letters waiting after it.
  */
 static bool
 engine_after_digit(
@@ -1270,12 +1370,12 @@ engine_after_digit(
 	if (core->romaji.pending_length != 0U)
 		return false;
 
-	/* Nothing is composed. */
-	if (core->unit_count == 0U)
+	/* Nothing is before the cursor. */
+	if (core->caret == 0U)
 		return false;
 
 	/* Below 0. */
-	code = core->units[core->unit_count - 1U].code;
+	code = core->units[core->caret - 1U].code;
 	if (code < '0')
 		return false;
 

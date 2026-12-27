@@ -381,6 +381,8 @@ struct ja_model {
 struct ja_core {
 	struct ja_unit units[JA_UNITS_MAX];
 	size_t unit_count;
+	/* Where characters are typed: the index of the character after the cursor, up to unit_count. */
+	size_t caret;
 	struct ja_romaji romaji;
 	bool literal_latch;
 	bool converting;
@@ -489,6 +491,9 @@ bool ja_core_type_literal(struct ja_core *core, char letter);
 void ja_core_latch_literal(struct ja_core *core);
 bool ja_core_literal_latched(const struct ja_core *core);
 void ja_core_backspace(struct ja_core *core);
+void ja_core_delete(struct ja_core *core);
+void ja_core_move_caret(struct ja_core *core, int step);
+void ja_core_caret_edge(struct ja_core *core, int step);
 void ja_core_clear(struct ja_core *core);
 bool ja_core_convert(struct ja_core *core);
 void ja_core_cancel_conversion(struct ja_core *core);

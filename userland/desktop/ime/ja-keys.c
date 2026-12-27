@@ -10,8 +10,10 @@
  *
  * Kana are typed in romaji.  While they are composed, Space, Henkan, Up,
  * Ctrl+Up and Ctrl+Down convert the whole composition; Enter, Down,
- * Ctrl+M and Ctrl+N commit it as it is; Backspace or Ctrl+H takes the last
- * character back and Escape drops it all.  F6 to F10 give the forms; Ctrl+U,
+ * Ctrl+M and Ctrl+N commit it as it is.  Left and Right (Ctrl+K and Ctrl+L)
+ * move the cursor, and Ctrl+Left and Ctrl+Right take it to the start and
+ * the end; Backspace or Ctrl+H deletes the character before it, Delete or
+ * Ctrl+G the one after, and Escape drops it all.  F6 to F10 give the forms; Ctrl+U,
  * I, O and P are F6 to F9, and Ctrl with the key at the place of the US
  * keyboard's [ (the Japanese keyboard's @) is F10.  A letter typed with
  * shift starts a word in letters.
@@ -38,11 +40,12 @@
 #include "ja.h"
 
 /*
- * The codes Ctrl+Left and Ctrl+Right stand for in the other tables: the first
- * and the last segment.  They are past every evdev code.
+ * The codes Ctrl+Left and Ctrl+Right stand for in the other tables: the
+ * start and the end of a composition, the first and the last segment of a
+ * conversion.  They are past every evdev code.
  */
-#define KEYS_CODE_FOCUS_FIRST	0x10000U
-#define KEYS_CODE_FOCUS_LAST	0x10001U
+#define KEYS_CODE_EDGE_FIRST	0x10000U
+#define KEYS_CODE_EDGE_LAST	0x10001U
 
 /*
  * One key, with the modifiers held, that ATOK uses for something this
@@ -300,11 +303,10 @@ keys_control(
 			code = IME_KEY_ENTER;
 			break;
 		case IME_KEY_LEFT:
-			/* The first segment of a conversion; no operation in a composition. */
-			code = KEYS_CODE_FOCUS_FIRST;
+			code = KEYS_CODE_EDGE_FIRST;
 			break;
 		case IME_KEY_RIGHT:
-			code = KEYS_CODE_FOCUS_LAST;
+			code = KEYS_CODE_EDGE_LAST;
 			break;
 		case IME_KEY_BACKSPACE:
 			/* No operation here: the undo of a commit. */
@@ -473,10 +475,10 @@ keys_converting(
 		}
 
 		return;
-	case KEYS_CODE_FOCUS_FIRST:
+	case KEYS_CODE_EDGE_FIRST:
 		ja_core_focus_edge(core, -1);
 		return;
-	case KEYS_CODE_FOCUS_LAST:
+	case KEYS_CODE_EDGE_LAST:
 		ja_core_focus_edge(core, 1);
 		return;
 	case IME_KEY_HENKAN:
@@ -612,6 +614,29 @@ keys_composing(
 	case IME_KEY_BACKSPACE:
 		ja_core_backspace(core);
 		return;
+	case IME_KEY_DELETE:
+		/* The character after the cursor; with shift, no operation. */
+		if (!shift)
+			ja_core_delete(core);
+
+		return;
+	case IME_KEY_LEFT:
+		/* The cursor; with shift, no operation. */
+		if (!shift)
+			ja_core_move_caret(core, -1);
+
+		return;
+	case IME_KEY_RIGHT:
+		if (!shift)
+			ja_core_move_caret(core, 1);
+
+		return;
+	case KEYS_CODE_EDGE_FIRST:
+		ja_core_caret_edge(core, -1);
+		return;
+	case KEYS_CODE_EDGE_LAST:
+		ja_core_caret_edge(core, 1);
+		return;
 	default:
 		break;
 	}
@@ -623,5 +648,5 @@ keys_composing(
 		return;
 	}
 
-	/* Any other key (the arrows among them) is swallowed while composing. */
+	/* Any other key is swallowed while composing. */
 }
