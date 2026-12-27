@@ -206,6 +206,22 @@
 #define DRV_GPU_IR_FENCE_ACQUIRE 4U
 
 /*
+ * The address space of a LOAD_RAW, STORE_RAW or ATOMIC_RAW, as its
+ * `location`: global memory at a device address, the workgroup's shared
+ * memory, or the invocation's private memory.
+ */
+#define DRV_GPU_IR_SPACE_GLOBAL 0U
+#define DRV_GPU_IR_SPACE_SHARED 1U
+#define DRV_GPU_IR_SPACE_PRIVATE 2U
+
+/*
+ * The `immediate` of a LOAD_RAW is its size in bytes (1, 2 or 4) with this
+ * bit added when the load must happen even though nothing reads its value;
+ * the `immediate` of a STORE_RAW is its size in bytes alone.
+ */
+#define DRV_GPU_IR_RAW_VOLATILE 0x100U
+
+/*
  * The most bytes of shared memory a workgroup has (the device reports it as
  * maxComputeSharedMemorySize).
  */
@@ -733,6 +749,54 @@ enum drv_gpu_shader_ir_op {
 	 */
 	DRV_GPU_IR_LOAD_UBO_INDIRECT,
 
+	/*
+	 * The raw memory accesses of a compute kernel that computes its own
+	 * addresses: LOAD_RAW, STORE_RAW and ATOMIC_RAW.  Their operands are
+	 * laid out alike.
+	 *
+	 * `location` is the address space (DRV_GPU_IR_SPACE_*).
+	 *
+	 * src[0] and src[1] are always the address pair.  In the global space
+	 * src[0] is the low word and src[1] the high word of a device address;
+	 * on a device of 32-bit addresses src[1] is a zero ICONST.  In the
+	 * shared and the private space src[0] is the byte offset in the
+	 * workgroup's shared memory or in the invocation's private memory and
+	 * src[1] is a zero ICONST, which a backend does not read.  The address
+	 * is a multiple of the access's size.
+	 *
+	 * The values follow at src[2] and, for a compare and exchange, src[3],
+	 * in every space.  With `component` 1 the access is predicated: one
+	 * more source, the last, is the Boolean of the channels that run it.  A
+	 * channel where it is false touches no memory and faults on no address,
+	 * and its dst is undefined.  So the sources number 2 for a LOAD_RAW, 3
+	 * for a STORE_RAW, 3 for an ATOMIC_RAW (4 for a compare and exchange),
+	 * and one more when predicated, whatever the space.
+	 *
+	 * The accesses happen in the order of the instructions; an acquire or a
+	 * release is a FENCE before or after the access.
+	 */
+
+	/*
+	 * dst = the bytes at the address (the size is in `immediate`, see
+	 * DRV_GPU_IR_RAW_VOLATILE), zero-extended.
+	 */
+	DRV_GPU_IR_LOAD_RAW,
+
+	/*
+	 * The `immediate` bytes at the address = the low bytes of src[2]; no
+	 * byte beside them changes, even while other channels or threads write
+	 * them.
+	 */
+	DRV_GPU_IR_STORE_RAW,
+
+	/*
+	 * dst = the 32-bit word the address held, which the operation
+	 * `immediate` (DRV_GPU_IR_ATOMIC_*) of it and src[2] replaces in one
+	 * indivisible step; a compare and exchange writes src[2] only where the
+	 * word equals src[3].
+	 */
+	DRV_GPU_IR_ATOMIC_RAW,
+
 	/* The number of operations above; it is not an operation of its own. */
 	DRV_GPU_IR_OP_COUNT
 };
@@ -814,7 +878,9 @@ struct drv_gpu_shader_ir_uniform {
 struct drv_gpu_shader_ir_inst {
 	enum drv_gpu_shader_ir_op op;
 	uint32_t dst;
-	uint32_t src[4];
+
+	/* A predicated raw compare and exchange reads the most: an address pair, two values and the predicate. */
+	uint32_t src[5];
 	uint32_t immediate;
 	uint32_t location;
 	uint32_t component;
@@ -929,6 +995,18 @@ struct drv_gpu_shader_ir {
 	 * reject too.
 	 */
 	uint32_t early_fragment_tests;
+
+	/*
+	 * Compute, a kernel given raw addresses: nonzero for the version of the
+	 * argument layout of the device family, by which the backend places the
+	 * push data and takes the workgroup's size when the kernel is
+	 * dispatched (local_size is then not used).  Zero for a shader of the
+	 * graphics API.
+	 */
+	uint32_t native_abi;
+
+	/* The bytes of private memory each invocation takes; zero for none. */
+	uint32_t private_bytes;
 };
 
 #endif /* DRIVERS_GPU_COMPILER_IR_H */
