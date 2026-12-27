@@ -788,11 +788,8 @@ ja_core_apply_form(
 		core->literal_latch = false;
 	}
 
-	/* A segment showing the characters typed gives them up for the form. */
-	segment = &core->segments[core->focus];
-	segment->reading = false;
-
 	/* Writes the segment in the form. */
+	segment = &core->segments[core->focus];
 	length = engine_form_text(core, segment, form, written, sizeof(written));
 	if (length == 0U)
 		return;
@@ -801,6 +798,9 @@ ja_core_apply_form(
 	added = ja_segment_add_candidate(segment, written, length);
 	if (!added)
 		return;
+
+	/* A segment showing the characters typed gives them up for the form. */
+	segment->reading = false;
 
 	for (i = 0; i < segment->candidate_count; i++) {
 		same = ja_bytes_equal(segment->candidates[i], strlen(segment->candidates[i]), written, length);
@@ -1189,8 +1189,9 @@ engine_drop_front(
 }
 
 /*
- * Shows candidates again for the segment in focus and every one after it,
- * each with its first candidate chosen.
+ * Shows candidates again for the segments that show the characters typed,
+ * from the focus on, each with its first candidate chosen.  A segment among
+ * them that was given a form keeps it.
  */
 static void
 engine_unread(
@@ -1198,8 +1199,11 @@ engine_unread(
 {
 	size_t i;
 
-	/* Each one from the focus on. */
+	/* Each one from the focus on that is a reading. */
 	for (i = core->focus; i < core->segment_count; i++) {
+		if (!core->segments[i].reading)
+			continue;
+
 		core->segments[i].reading = false;
 		core->segments[i].selected = 0;
 		core->segments[i].presses = 0;

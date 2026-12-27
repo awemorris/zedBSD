@@ -660,10 +660,20 @@ kwl_ime_key_early(
 		/* 無変換 turns between direct input and Japanese. */
 		if (direct) {
 			ime_select(server, "ja");
-		} else {
-			ime_select(server, "direct");
+			break;
 		}
 
+		/*
+		 * With Shift or Ctrl while Japanese text is composed (or may be,
+		 * an answer being awaited), the input method has it, and does
+		 * nothing with it.
+		 */
+		order = strcmp(ime->language, "ja");
+		if (order == 0 && (ime->composing || ime->watching) &&
+		    (modifiers & (IME_MODIFIER_SHIFT | IME_MODIFIER_CONTROL)) != 0U &&
+		    (modifiers & (IME_MODIFIER_ALT | IME_MODIFIER_META)) == 0U)
+			return 0;
+		ime_select(server, "direct");
 		break;
 	case IME_KEY_HANJA:
 		ime_select(server, "direct");

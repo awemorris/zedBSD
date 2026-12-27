@@ -34,6 +34,7 @@ ime_output_clear(
 	out->candidates_shown = false;
 	out->composing = false;
 	out->pass_key = false;
+	out->no_repeat = false;
 }
 
 /*

@@ -17,10 +17,10 @@
  * shift starts a word in letters.
  *
  * While a conversion is shown, Space, Shift+Space and Ctrl+Down give the next
- * candidate and Up and Ctrl+Up the one before; the window opens at the second
- * one asked for.  Henkan and Shift+Henkan then turn its pages, as Page Down
- * and Page Up do, and 1 to 9 choose a candidate on the page and commit up to
- * the segment in focus.  Left and Right (Ctrl+K and Ctrl+L) make the segment
+ * candidate and Up and Ctrl+Up the one before; the window opens the first time
+ * another candidate is asked for.  Henkan and Shift+Henkan then turn its
+ * pages, as Page Down and Page Up do, and 1 to 9 choose a candidate on the
+ * page and commit up to the segment in focus.  Left and Right (Ctrl+K and Ctrl+L) make the segment
  * in focus shorter or longer, after which it and those after it show the
  * characters typed until Space converts them; with shift they move the focus,
  * and Ctrl+Left and Ctrl+Right move it to the first and the last segment.
@@ -81,6 +81,7 @@ static const struct keys_discarded keys_discarded_table[] = {
 	{ 0, 'j', IME_MOD_CTRL },
 	{ IME_KEY_HENKAN, 0, IME_MOD_CTRL },
 	{ IME_KEY_MUHENKAN, 0, IME_MOD_CTRL },
+	{ IME_KEY_MUHENKAN, 0, IME_MOD_CTRL | IME_MOD_SHIFT },
 	{ 0, 'M', IME_MOD_CTRL | IME_MOD_SHIFT },
 	{ 0, 'R', IME_MOD_CTRL | IME_MOD_SHIFT },
 	{ IME_KEY_PAGE_UP, 0, IME_MOD_CTRL | IME_MOD_SHIFT },
@@ -534,11 +535,16 @@ keys_converting(
 		break;
 	}
 
-	/* A number chooses a candidate on the open window's page and commits up to the segment in focus. */
-	if (key->code >= IME_KEY_1 && key->code <= IME_KEY_9 && !shift) {
-		handled = ja_core_select_on_page(core, key->code - IME_KEY_1);
+	/*
+	 * A number, of the top row or the keypad, chooses a candidate on the
+	 * open window's page and commits up to the segment in focus.  Held,
+	 * it does not go on to choose in the segments after.
+	 */
+	if (key->character >= '1' && key->character <= '9') {
+		handled = ja_core_select_on_page(core, key->character - '1');
 		if (handled) {
 			ja_core_commit_focus(core, out);
+			out->no_repeat = true;
 			return;
 		}
 	}
