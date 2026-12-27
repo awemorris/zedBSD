@@ -5,7 +5,7 @@
 # ASan/UBSan.  Each test links the production sources it checks with a mock
 # behind their operations table; see README.md.
 #
-# Usage: run.sh [test ...]   (default: mmio dma pci rpm pte sync rps memory forget reset)
+# Usage: run.sh [test ...]   (default: mmio dma pci rpm pte sync rps memory forget reset lifetime)
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -18,7 +18,7 @@ work=$(mktemp -d "$repo/build/tmp/i915-contracts.XXXXXX")
 echo "output: $work"
 
 compiler=${CC:-cc}
-tests=${*:-"mmio dma pci rpm pte sync rps memory forget reset"}
+tests=${*:-"mmio dma pci rpm pte sync rps memory forget reset lifetime"}
 
 warnings="-std=gnu11 -Wall -Wextra -Werror -Wdeclaration-after-statement"
 ordinary="-O2"
@@ -56,6 +56,8 @@ sources_for() {
 		echo "$here/forget_contract_test.c $here/host_render.c $driver/vk/vk-forget.c $driver/vk/vk-object.c $driver/vk/vk-descriptor.c $driver/vk/vk-codec.c $driver/vk/vk-reply.c" ;;
 	reset)
 		echo "$here/reset_contract_test.c $here/mock_mmio.c $driver/reset.c $driver/mmio.c $driver/trace.c" ;;
+	lifetime)
+		echo "$here/lifetime_contract_test.c $here/lifetime_host.c $here/lifetime_unreached.c $driver/memory.c $driver/ppgtt.c $driver/worker.c $driver/command.c $driver/request-queue.c $driver/job.c $driver/session.c $driver/resource.c" ;;
 	*)
 		echo "unknown contract test: $1" >&2
 		return 1 ;;
@@ -75,7 +77,8 @@ build() {
 	# The render executor's tests (memory, forget) have the host's heap, locks and log (host_render.c), not the unreached stand-ins.
 	unreached=$here/host_unreached.c
 	# The engine reset test frees the quarantine it releases, so it brings its own stand-ins as well.
-	if [ "$name" = memory ] || [ "$name" = forget ] || [ "$name" = reset ]; then
+	# The lifetime test runs the worker on a thread and keeps real locks of its own.
+	if [ "$name" = memory ] || [ "$name" = forget ] || [ "$name" = reset ] || [ "$name" = lifetime ]; then
 		unreached=
 	fi
 	for source in $sources "$here/contract.c" $unreached; do
@@ -90,7 +93,11 @@ build() {
 		objects="$objects $directory/$base.o"
 	done
 
-	"$compiler" $flags $objects -o "$directory/$name-contract-test"
+	libraries=
+	if [ "$name" = lifetime ]; then
+		libraries=-pthread
+	fi
+	"$compiler" $flags $objects $libraries -o "$directory/$name-contract-test"
 	echo "$directory/$name-contract-test"
 }
 
