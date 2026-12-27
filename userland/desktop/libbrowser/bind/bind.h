@@ -1590,7 +1590,8 @@ int bind_navigation_pending(const struct bind_window *window);
  * entries the document would keep if it were left for a new step now, up to its current one (kept: 0 when it cannot
  * tell), has a document it leaves for a new step drop the entries after that one (leave), and, when it shows the document again at one
  * of its earlier or later entries, has it go there (land: the entry's number among the document's own, from 0; one
- * the document does not have is ignored).
+ * the document does not have is ignored).  A document loaded again is asked whether its current entry restores the
+ * scroll by hand (manual: scrollRestoration 'manual'), and the new one is told so (set_manual).
  */
 void bind_window_set_history(struct bind_window *window, uint32_t before, uint32_t after);
 uint32_t bind_window_history_own(const struct bind_window *window);
@@ -1599,6 +1600,8 @@ int bind_take_history_go(struct bind_window *window);
 int bind_window_history_land(struct bind_window *window, uint32_t entry);
 int bind_window_history_leave(struct bind_window *window);
 uint32_t bind_window_history_kept(struct bind_window *window);
+int bind_window_history_manual(struct bind_window *window);
+int bind_window_history_set_manual(struct bind_window *window);
 int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted);
 /* Runs it as bind_run_script_source does, its text starting on line and in column (1-based) of its document. */
 int bind_run_script_at(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column);

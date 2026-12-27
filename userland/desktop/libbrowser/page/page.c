@@ -2802,6 +2802,8 @@ page_set_device_scale(
 	page->scroll_y *= scale / old;
 	page->scroll_held *= scale / old;
 	page->fragment_y *= scale / old;
+	page->restore_x *= scale / old;
+	page->restore_y *= scale / old;
 	page->reuse_valid = 0;
 	if (page->document != NULL)
 		dom_note_change(&page->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
@@ -2984,6 +2986,10 @@ page_set_scroll(
 	page->scroll_y = y;
 	if (moved)
 		(void)bind_note_scroll(&page->document->node, user);
+
+	/* A person who scrolls before a reload put the old place back keeps the place they chose. */
+	if (moved && user)
+		page->restore_pending = 0;
 }
 
 /*

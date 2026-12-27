@@ -7235,6 +7235,9 @@ page_fire_load_events(
 	double moved;
 	int error;
 
+	/* A reload whose document never reached the old place goes as far toward it as it can, before the load is heard. */
+	(void)page_scroll_restore(page, 1);
+
 	/* The fragment is scrolled to again for the layout as it is now, unless the scroll moved since (by a script or the user). */
 	if (page->fragment_pending) {
 		page->fragment_pending = 0;

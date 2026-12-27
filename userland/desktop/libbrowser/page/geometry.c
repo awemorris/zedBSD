@@ -2492,6 +2492,60 @@ page_custom_style(
 }
 
 /*
+ * Puts the page back at the place a reload left its document at (restore_x,
+ * restore_y), once: as soon as the document reaches that far, or with last
+ * nonzero (at its load) as far toward it as it goes.  A document that restores
+ * the scroll by hand is left alone.  Returns 1 when the page was put there,
+ * and 0 while it waits or when there is nothing to restore.
+ */
+int
+page_scroll_restore(
+	struct page *page,
+	int last)
+{
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	double zoom;
+	int manual;
+	int laid_out;
+
+	/* Nothing waits. */
+	if (!page->restore_pending)
+		return 0;
+
+	/* The document's scripts restore it themselves. */
+	manual = bind_window_history_manual(page->window);
+	if (manual) {
+		page->restore_pending = 0;
+		return 0;
+	}
+
+	/* A page that cannot be laid out has no range to wait for; at its load it gives up. */
+	laid_out = geometry_layout(page);
+	if (!laid_out) {
+		if (last)
+			page->restore_pending = 0;
+		return 0;
+	}
+
+	/* A document still too short is waited for until its load (a pixel of rounding is let pass). */
+	page_scroll_limits(&page->layout, page->viewport_width, page->viewport_height, &low_x, &high_x, &low_y, &high_y);
+	if (!last && (page->restore_y > high_y + 1.0 || page->restore_y < low_y - 1.0))
+		return 0;
+
+	/* The place is put back, over the scroll to the URL's fragment; the scroll is in CSS pixels. */
+	page->restore_pending = 0;
+	page->fragment_pending = 0;
+	zoom = geometry_page_zoom(page);
+	page_scroll_to(page, page->restore_x / zoom, page->restore_y / zoom);
+
+	/* Succeeded: the page is where the reload left it. */
+	return 1;
+}
+
+/*
  * Moves the page's scroll within document bounds for bind_host.scroll_to.
  * The range of each axis runs from the scroll origin: zero up to the overflow, or down to minus the overflow when the
  * root's writing mode and direction start that axis at the far edge.

@@ -1366,6 +1366,11 @@ struct page {
 	 * again (what loaded since may have moved it), unless the scroll moved in between. */
 	int fragment_pending;
 	double fragment_y;
+	/* A reload of the document: the scroll it was left at (device pixels), put back once the document reaches that far,
+	 * or at its load. */
+	int restore_pending;
+	double restore_x;
+	double restore_y;
 	/* Set while the page is laid out for a rendering update (the position options that last fit are remembered then). */
 	int rendering;
 	/* Asks the embedder whether a round of timers should end early (NULL: never), and the settle that must not (while it runs). */
@@ -2165,6 +2170,7 @@ int page_custom_style(void *context, struct dom_element *element, struct css_sty
 void page_box_index_release(struct page *page);
 void page_unskipped_release(struct page *page);
 void page_scroll_to(void *context, double x, double y);
+int page_scroll_restore(struct page *page, int last);
 void page_rendering(void *context);
 int page_layout_current(struct page *page);
 int page_textarea_wrapped_value(void *context, struct dom_element *element, struct wb_units *out, int *wrapped);

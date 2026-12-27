@@ -1066,6 +1066,58 @@ bind_window_history_kept(
 	return kept;
 }
 
+/*
+ * Tells whether the current entry of a window's document restores its scroll by hand (scrollRestoration 'manual'),
+ * through its joint hook as (8); 0 when it cannot tell.
+ */
+int
+bind_window_history_manual(
+	struct bind_window *window)
+{
+	vm_value returned;
+	size_t mark;
+	int status;
+	int manual;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+
+	manual = 0;
+	status = prelude_history_hook(window, 8, 0.0, &returned);
+	if (status == 0)
+		manual = vm_to_boolean(returned);
+
+	/* Gives the slots back. */
+	vm_pin_leave(window->realm->heap, mark);
+
+	return manual;
+}
+
+/*
+ * Has the current entry of a window's document restore its scroll by hand (scrollRestoration 'manual'), through its
+ * joint hook as (9).  An exception the prelude throws is its own.  Returns 0, or ENOMEM.
+ */
+int
+bind_window_history_set_manual(
+	struct bind_window *window)
+{
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+
+	status = prelude_history_hook(window, 9, 0.0, &returned);
+
+	/* Gives the slots back. */
+	vm_pin_leave(window->realm->heap, mark);
+
+	return status;
+}
+
 /* Lets go of what a request for a new window holds. */
 void
 bind_open_request_release(

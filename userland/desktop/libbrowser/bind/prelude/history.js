@@ -1199,7 +1199,8 @@
     // for the length of the joint session history, (3) in the window of a frame of another agent for its history, (4, delta) in a
     // top-level window for a frame's history.go(delta) (held: within this document), (5, number) in a top-level window
     // shown again from the program's history at its entry of that number, (6) in one left for a new step of it, (7) for
-    // the number of its entries up to the current one.
+    // the number of its entries up to the current one, (8) for whether its current entry restores the scroll by hand
+    // (scrollRestoration 'manual'), (9) in a document loaded again for one whose current entry did.
     native.setJointHook(function (op, a, b, c) {
       var e;
       if (op === 3) {
@@ -1225,6 +1226,11 @@
         return;
       }
       if (op === 7) return current + jointDone(true) + 1;
+      if (op === 8) return entries[current].scrollMode === 'manual';
+      if (op === 9) {
+        entries[current].scrollMode = 'manual';
+        return;
+      }
       e = findHandle(a);
       if (e && native.fullyActive()) traverse(function () { return findHandle(a); });
     });
