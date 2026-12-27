@@ -228,6 +228,9 @@ i915_close(
 	/* Releases the batches, the contexts and the address space under the device mutex. */
 	mutex_lock(&device->mutex);
 
+	/* Waits until the engine no longer runs this address space, before anything it uses goes. */
+	held = drv_i915_worker_vm_wait(device, session->vm);
+
 	/*
 	 * The batch pool and the contexts go first.  The hardware context of a
 	 * quarantined session is released like any other: its image is a GT
@@ -235,9 +238,6 @@ i915_close(
 	 */
 	i915_session_batches_destroy(device, session);
 	i915_session_contexts_destroy(device, session);
-
-	/* Waits until the engine no longer runs this address space, whose tables go next. */
-	held = drv_i915_worker_vm_wait(device, session->vm);
 
 	/*
 	 * The tables of a quarantined session, or of one whose engine use could

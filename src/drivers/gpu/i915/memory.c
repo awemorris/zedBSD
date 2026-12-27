@@ -116,12 +116,12 @@ drv_i915_gt_mem_fini(
 			continue;
 
 		/*
-		 * The display could not be shown to have stopped reading a kept
-		 * object, so it is leaked rather than freed under the display.
+		 * The display or the engine could not be shown to have stopped
+		 * using a kept object, so it is leaked rather than freed under it.
 		 */
 		if (object->keep != 0) {
 			gm->kept_objects++;
-			kern_logf("i915: gt memory: object at GGTT 0x%llx (%u pages) NOT released: still owned by the display\n",
+			kern_logf("i915: gt memory: object at GGTT 0x%llx (%u pages) NOT released: it may still be in use\n",
 				  (unsigned long long)object->ggtt_offset,
 				  object->pages);
 			continue;
@@ -609,11 +609,7 @@ drv_i915_gem_bind_vm(
 	if (object->vm != NULL)
 		return EBUSY;
 
-	/* A held space takes nothing new: nothing mapped in it could be given back. */
-	if (vm->held != 0U)
-		return EIO;
-
-	/* Reserves the object's own aligned range; ranges are never reused. */
+	/* Reserves the object's own aligned range; ranges are never reused, and a held space gives none. */
 	error = drv_i915_ppgtt_va_alloc(vm, object->bytes, &va);
 	if (error != 0)
 		return error;

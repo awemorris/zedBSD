@@ -22,6 +22,7 @@
 #include <drivers/kapi/kcrt.h>
 
 #include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
 #include <drivers/kapi/kmem.h>
 #include <drivers/kapi/pmem.h>
 
@@ -554,7 +555,8 @@ drv_i915_ppgtt_destroy(
  *
  * Every range starts on a 2 MiB boundary so later huge-page use stays
  * possible; ranges are never reused within the space.  Returns 0, EINVAL
- * for an empty request, or ENOSPC when the space is exhausted.
+ * for an empty request, EIO for a held space, or ENOSPC when the space is
+ * exhausted.
  */
 int
 drv_i915_ppgtt_va_alloc(
@@ -569,6 +571,10 @@ drv_i915_ppgtt_va_alloc(
 	*va = 0U;
 	if (bytes == 0U)
 		return EINVAL;
+
+	/* A held space takes nothing new: nothing mapped in it could be given back. */
+	if (vm->held != 0U)
+		return EIO;
 
 	/* Refuses a range that does not fit below the top of the space. */
 	rounded = (bytes + I915_PPGTT_VA_ALIGN - 1ULL) & ~(I915_PPGTT_VA_ALIGN - 1ULL);
@@ -685,8 +691,12 @@ drv_i915_ppgtt_clear(
 
 	/* Waits until the engine no longer runs this address space. */
 	error = drv_i915_worker_vm_wait(vm->device, vm);
-	if (error != 0)
+	if (error != 0) {
+		kern_logf("i915: ppgtt: %u pages at 0x%llx are kept: the engine's use of the address space did not end\n",
+			  pages,
+			  (unsigned long long)va);
 		return error;
+	}
 
 	/* Succeeded: no engine can reach the old pages through this space. */
 	return 0;
