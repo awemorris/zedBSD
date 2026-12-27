@@ -639,9 +639,14 @@ kwl_ime_key_early(
 			break;
 		}
 
-		/* From Japanese with nothing composed, 変換 alone goes to direct input; otherwise the input method has it. */
+		/*
+		 * From Japanese with nothing composed, 変換 alone goes to direct
+		 * input; otherwise the input method has it.  While an answer to a
+		 * key sent before is still awaited, what is composed is not known
+		 * yet, so the input method has it then too.
+		 */
 		order = strcmp(ime->language, "ja");
-		if (order != 0 || ime->composing)
+		if (order != 0 || ime->composing || ime->watching)
 			return 0;
 		if ((modifiers & (IME_MODIFIER_SHIFT | IME_MODIFIER_CONTROL | IME_MODIFIER_ALT | IME_MODIFIER_META)) != 0U)
 			return 0;
