@@ -532,7 +532,7 @@ access_get_fill(
 	if (cache == NULL || level > VM_INLINE_CACHE_DEPTH_MAX)
 		return 1;
 	cache->tag = offset + 1U;
-	cache->slot = slot;
+	cache->at = vm_slot_at_number(slot);
 	cache->depth = level;
 	cache->shapes[0] = object->shape;
 	for (index = 1; index <= level; index++) {
@@ -628,7 +628,7 @@ access_get_global_fill(
 	if ((attributes & VM_PROPERTY_ACCESSOR) == 0U && vm_value_is_lazy(object->slots[slot]))
 		return 0;
 	cache->tag = offset + 1U;
-	cache->slot = slot;
+	cache->at = vm_slot_at_number(slot);
 	cache->depth = ACCESS_GET_DEPTH_GLOBAL_OWN;
 	cache->reserved = ACCESS_GET_GLOBAL_DATA;
 	if ((attributes & VM_PROPERTY_ACCESSOR) != 0U)
@@ -868,7 +868,7 @@ vm_set_cached(
 	if ((attributes & (VM_PROPERTY_ACCESSOR | VM_PROPERTY_WRITABLE)) != VM_PROPERTY_WRITABLE)
 		return 0;
 	cache->tag = offset + 1U;
-	cache->slot = slot;
+	cache->at = vm_slot_at_number(slot);
 	cache->depth = 0;
 	cache->shapes[0] = object->shape;
 
@@ -941,7 +941,7 @@ access_global_fill(
 		if (for_write && (attributes & VM_PROPERTY_WRITABLE) == 0U)
 			goto none;
 		cache->tag = offset + 1U;
-		cache->slot = slot;
+		cache->at = vm_slot_at_number(slot);
 		cache->depth = 1U;
 		cache->shapes[0] = lexicals->shape;
 		cache->reserved = 0;
@@ -955,7 +955,7 @@ access_global_fill(
 		if (!for_write && vm_value_is_lazy(global->slots[slot]))
 			return NULL;
 		cache->tag = offset + 1U;
-		cache->slot = slot;
+		cache->at = vm_slot_at_number(slot);
 		cache->depth = 0;
 		cache->shapes[0] = lexicals->shape;
 		cache->shapes[1] = global->shape;
@@ -967,7 +967,7 @@ access_global_fill(
 	if (!for_write && vm_cache_global_plain(global) && vm_shape_find(global->shape, key, &slot, &attributes) &&
 	    (attributes & VM_PROPERTY_ACCESSOR) != 0U) {
 		cache->tag = offset + 1U;
-		cache->slot = slot;
+		cache->at = vm_slot_at_number(slot);
 		cache->depth = ACCESS_GLOBAL_DEPTH_ACCESSOR;
 		cache->shapes[0] = lexicals->shape;
 		cache->shapes[1] = global->shape;
@@ -1314,7 +1314,7 @@ vm_property_set(
 	if (way == ACCESS_SET_ADD) {
 		added = 0;
 		if (after != NULL)
-			added = vm_object_add_in_room(realm->heap, object, after, slot, *value);
+			added = vm_object_add_in_room(realm->heap, object, after, vm_slot_at_number(slot), *value);
 		if (added)
 			return 0;
 
@@ -1795,7 +1795,7 @@ vm_define_data_cached(
 
 	/* An object of the shape the entry was made for (which has no such key): the shape that has it, with the value in the next slot.  No room for the slot is the error of the definition, as the general one would have it.  The key is the instruction's constant, checked when the entry was made. */
 	if (cache->tag == offset + 1U && target->shape == cache->shapes[0]) {
-		status = vm_object_add_shaped(realm->heap, target, cache->shapes[1], cache->slot, value);
+		status = vm_object_add_shaped(realm->heap, target, cache->shapes[1], cache->at, value);
 		return status;
 	}
 
@@ -1824,7 +1824,7 @@ vm_define_data_cached(
 	if (!vm_shape_find(after, key, &index, &attributes) || index != slot || attributes != VM_PROPERTY_DEFAULT)
 		return 0;
 	cache->tag = offset + 1U;
-	cache->slot = slot;
+	cache->at = vm_slot_at_number(slot);
 	cache->depth = 0;
 	cache->reserved = 0;
 	cache->shapes[0] = before;

@@ -25,17 +25,23 @@
 /* The size and alignment of a block of small cells. */
 #define VM_BLOCK_SIZE		(64U * 1024U)
 
-/* The alignment of every cell (the low bits of a boxed pointer are free). */
+/* The alignment of a block's first cell and of a large cell, and the size of the smallest cell. */
 #define VM_CELL_ALIGN		16U
+
+/* The bytes a cell's size counts by (struct vm_cell): every cell is at a multiple of it (the low three bits of a boxed pointer are free). */
+#define VM_CELL_UNIT		8U
 
 /* The most cells a block can hold (all of the smallest size). */
 #define VM_BLOCK_CELLS_MAX	(VM_BLOCK_SIZE / VM_CELL_ALIGN)
 
 /* How many size classes of small cells there are. */
-#define VM_SIZE_CLASSES		29U
+#define VM_SIZE_CLASSES		37U
 
 /* The one-unit strings below this unit are cached as atoms in the heap. */
 #define VM_CHAR_ATOMS		256U
+
+/* The places the slots of an object may begin at, in values: a structure that begins with an object is smaller than this many. */
+#define VM_SHAPE_ROOTS		32U
 
 /* The largest small cell; anything larger gets an allocation of its own. */
 #define VM_SMALL_MAX		4096U
@@ -122,12 +128,12 @@ struct vm_block {
 };
 
 /*
- * A cell a collection moved, until the collection ends: its type is
- * vm_forwarded_type and its second word the cell's new address (every cell
- * has two words).
+ * A cell a collection moved, until the collection ends: its type (which is
+ * written and read as that of a struct vm_cell) is vm_forwarded_type, and in
+ * place of the rest of its header is the cell's new address.
  */
 struct vm_forwarded {
-	struct vm_cell cell;
+	const struct vm_cell_type *type;
 	struct vm_cell *to;
 };
 
@@ -136,6 +142,7 @@ extern const struct vm_cell_type vm_forwarded_type;
 /* The barrier (vm_heap_barrier_card) finds the cards and the clean byte at the block's start without the structure. */
 _Static_assert(offsetof(struct vm_block, cards) == 0, "the cards begin the block");
 _Static_assert(offsetof(struct vm_block, clean) == VM_HEAP_CARDS_CLEAN, "the clean byte follows the cards");
+_Static_assert(sizeof(struct vm_forwarded) <= sizeof(struct vm_cell), "a cell without fields has room for its new address");
 _Static_assert(VM_BLOCK_SIZE == VM_HEAP_BLOCK_MASK + 1U, "the barrier's block mask is the block size");
 _Static_assert((VM_BLOCK_SIZE >> VM_HEAP_CARD_SHIFT) == VM_HEAP_CARDS, "the cards cover the block");
 
@@ -618,11 +625,11 @@ struct vm_heap {
 	struct vm_string *char_atoms[VM_CHAR_ATOMS];
 
 	/*
-	 * The root of the shape tree (no properties), made by the first
-	 * object and a registered root from then on, which keeps every shape
-	 * made from it.
+	 * The roots of the shape trees (no properties), by where the slots of
+	 * their objects begin (VM_SLOT_BASE, in values), made with the heap and
+	 * registered as roots, which keeps every shape made from them.
 	 */
-	struct vm_shape *root_shape;
+	struct vm_shape *root_shapes[VM_SHAPE_ROOTS];
 
 	/*
 	 * The shapes of a new function's first properties (VM_FIRST_*), made
@@ -914,14 +921,56 @@ vm_cache_global_plain(
 	return (global->flags & VM_OBJECT_STRINGS_ORDINARY_FIRST) != 0U;
 }
 
+/* Reports where the value of the slot of a number is. */
+static __inline struct vm_slot_at
+vm_slot_at_number(
+	uint32_t slot)
+{
+	struct vm_slot_at at;
+
+	/* The slots follow one another. */
+	assert(slot <= UINT32_MAX / sizeof(vm_value));
+	at.bytes = slot * (uint32_t)sizeof(vm_value);
+	return at;
+}
+
+/* Reports the number of the slot at a place. */
+static __inline uint32_t
+vm_slot_number(
+	struct vm_slot_at at)
+{
+	/* The slots follow one another. */
+	return at.bytes / (uint32_t)sizeof(vm_value);
+}
+
+/* Finds the slot at a place in an object, which has room for it. */
+static __inline vm_value *
+vm_object_slot_at(
+	const struct vm_object *object,
+	struct vm_slot_at at)
+{
+	/* The place is a whole number of values from the first. */
+	return (vm_value *)(void *)((unsigned char *)object->slots + at.bytes);
+}
+
+/* Tells whether an object has room for the slot at a place. */
+static __inline int
+vm_object_has_slot_at(
+	const struct vm_object *object,
+	struct vm_slot_at at)
+{
+	/* The places end where the room does. */
+	return at.bytes < (uint64_t)object->slot_capacity * sizeof(vm_value);
+}
+
 /* Finds the slot an inline cache's entry names in the object that holds the property. */
 static __inline vm_value *
 vm_cache_slot(
 	const struct vm_object *holder,
 	const struct vm_inline_cache *cache)
 {
-	/* The entry remembers the slot by its number. */
-	return &holder->slots[cache->slot];
+	/* The entry remembers where the slot is. */
+	return vm_object_slot_at(holder, cache->at);
 }
 
 #ifndef VM_SLOT_API

@@ -497,11 +497,19 @@ struct vm_cell_type {
  * The header at the start of every cell.
  *
  * A cell's own structure begins with this header, so a pointer to the
- * structure is a pointer to its cell.
+ * structure is a pointer to its cell.  The collector here writes size and
+ * reads neither it nor gc, which stays zero: they are for the collector that
+ * moves cells (vm/cell.h), whose cells begin with the same 16 bytes.
  */
 struct vm_cell {
 	const struct vm_cell_type *type;
+	/* What the cell takes up, in units of 8 bytes, the header included. */
+	uint32_t size;
+	uint32_t gc;
 };
+
+/* The header is as long as the one of vm/cell.h. */
+_Static_assert(sizeof(void *) != 8U || sizeof(struct vm_cell) == 16U, "the header of a cell is 16 bytes");
 
 /*
  * A string in the heap: Latin-1 (one byte per unit) or UTF-16.
@@ -744,6 +752,23 @@ struct vm_object {
 	/* Optional C property operations expose native live views without stored fake slots. */
 	const struct vm_native_operations *native_operations;
 };
+
+/*
+ * Where in an object's memory a slot's value is: bytes from the start of the
+ * list of its slots.  It is a type of its own, so that it is not taken for a
+ * slot's number, which counts values: only the functions below go from one to
+ * the other.  Two objects of one shape have a slot at the same place.
+ */
+struct vm_slot_at {
+	uint32_t bytes;
+};
+
+/*
+ * Where the slots of an object begin that starts with a type's structure: the
+ * structure's size, in whole values.  Each has a root shape of its own
+ * (vm_shape_root), so that the objects of one shape have the same.
+ */
+#define VM_SLOT_BASE(type)	((uint32_t)((sizeof(type) + sizeof(vm_value) - 1U) / sizeof(vm_value) * sizeof(vm_value)))
 
 /*
  * An accessor property's getter and setter (each a function, or
@@ -1426,7 +1451,7 @@ vm_value vm_common_key_get(struct vm_heap *heap, unsigned which);
 
 /* Objects (object.c). */
 int vm_proxy_revoke(struct vm_realm *realm, vm_value proxy);
-int vm_object_init(struct vm_heap *heap, struct vm_object *object, struct vm_object *prototype);
+int vm_object_init(struct vm_heap *heap, struct vm_object *object, uint32_t slot_base, struct vm_object *prototype);
 struct vm_symbol *vm_symbol_create(struct vm_heap *heap, vm_value description);
 
 /*
@@ -1455,13 +1480,13 @@ int vm_object_order_keys(struct vm_heap *heap, struct vm_object *object, const v
  * object as it was.  It may collect: the caller's pointer to the object is
  * stale after it, and so is the value the caller gave.
  */
-int vm_object_add_shaped(struct vm_heap *heap, struct vm_object *object, struct vm_shape *shape, uint32_t slot, vm_value value);
+int vm_object_add_shaped(struct vm_heap *heap, struct vm_object *object, struct vm_shape *shape, struct vm_slot_at at, vm_value value);
 /*
  * Adds a property by the shape that names it when its slot is there already:
  * 1 when it added it, 0 when it has no room and left the object as it was.
  * It is not a status, and it never collects.
  */
-int vm_object_add_in_room(struct vm_heap *heap, struct vm_object *object, struct vm_shape *shape, uint32_t slot, vm_value value);
+int vm_object_add_in_room(struct vm_heap *heap, struct vm_object *object, struct vm_shape *shape, struct vm_slot_at at, vm_value value);
 /*
  * Adds a named property that the object lacks to an object that takes a new
  * one (the caller makes sure of both), in slots the collector knows.  0, or
@@ -1519,7 +1544,10 @@ uint32_t vm_object_identity(struct vm_heap *heap, struct vm_object *object);
 void vm_object_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
 /* Shapes (shape.c). */
-struct vm_shape *vm_shape_root(struct vm_heap *heap);
+int vm_shape_roots_create(struct vm_heap *heap);
+/* The shape without properties of the objects whose slots begin at a VM_SLOT_BASE, and that of the objects of a shape: made with the heap, so neither fails nor collects. */
+struct vm_shape *vm_shape_root(struct vm_heap *heap, uint32_t slot_base);
+struct vm_shape *vm_shape_root_of(struct vm_heap *heap, const struct vm_shape *shape);
 struct vm_shape *vm_shape_add(struct vm_heap *heap, struct vm_shape *shape, vm_value key, uint32_t attributes);
 int vm_shape_find(struct vm_shape *shape, vm_value key, uint32_t *slot, uint32_t *attributes);
 /* The shape made before from a shape by adding a key with attributes, or NULL; it makes nothing. */

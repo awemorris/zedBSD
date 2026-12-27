@@ -334,7 +334,7 @@ vm_object_new(
 	}
 
 	/* Its empty shape and its prototype, which collects nothing. */
-	error = vm_object_init(heap, object, vm_object_of(parent));
+	error = vm_object_init(heap, object, VM_SLOT_BASE(struct vm_object), vm_object_of(parent));
 	if (error != 0)
 		goto cleanup;
 
@@ -382,7 +382,7 @@ vm_object_new_window(
 	}
 
 	/* Its empty shape and its prototype, which collects nothing. */
-	error = vm_object_init(heap, object, vm_object_of(parent));
+	error = vm_object_init(heap, object, VM_SLOT_BASE(struct vm_object), vm_object_of(parent));
 	if (error != 0)
 		goto cleanup;
 
@@ -431,7 +431,7 @@ vm_array_new(
 	made = vm_value_cell(array);
 
 	/* Its empty shape, its prototype and its kind. */
-	error = vm_object_init(heap, array, vm_object_of(parent));
+	error = vm_object_init(heap, array, VM_SLOT_BASE(struct vm_object), vm_object_of(parent));
 	if (error != 0)
 		goto cleanup;
 	array->flags |= VM_OBJECT_ARRAY;
@@ -513,7 +513,7 @@ vm_proxy_new(
 	proxy->constructor = constructor;
 	proxy->object.kind = VM_KIND_PROXY;
 	proxy->object.internal = VM_VALUE_UNDEFINED;
-	status = vm_object_init(realm->heap, &proxy->object, NULL);
+	status = vm_object_init(realm->heap, &proxy->object, VM_SLOT_BASE(struct vm_proxy), NULL);
 	if (status != 0)
 		goto cleanup;
 
@@ -690,22 +690,17 @@ vm_proxy_revoke(
  * empty shape and its prototype.  It is called right after the cell is
  * allocated, with no allocation between, so the stores need no barrier (the
  * cell is new); it allocates nothing itself, as the heap made the root shape.
+ * slot_base is the VM_SLOT_BASE of the structure the cell was made for.
  */
 int
 vm_object_init(
 	struct vm_heap *heap,
 	struct vm_object *object,
+	uint32_t slot_base,
 	struct vm_object *prototype)
 {
-	struct vm_shape *root;
-
-	/* The root shape: no properties. */
-	root = vm_shape_root(heap);
-	if (root == NULL)
-		return ENOMEM;
-
-	/* The object's layout and prototype; the cell came zeroed, so there are no slots or elements. */
-	object->shape = root;
+	/* The object's layout (no properties, slots that begin after its structure) and prototype; the cell came zeroed, so there are no slots or elements. */
+	object->shape = vm_shape_root(heap, slot_base);
 	object->prototype = prototype;
 	object->native_operations = NULL;
 
@@ -2213,20 +2208,21 @@ object_grow_slots(
 
 /*
  * Adds a property for which the caller has the shape that names it (an
- * object's shape with one more key) and its slot, the count of slots
- * before it.  The room comes first, so a failure changes nothing.
+ * object's shape with one more key) and where its slot is, the one after
+ * the slots before it.  The room comes first, so a failure changes nothing.
  */
 int
 vm_object_add_shaped(
 	struct vm_heap *heap,
 	struct vm_object *object,
 	struct vm_shape *shape,
-	uint32_t slot,
+	struct vm_slot_at at,
 	vm_value value)
 {
 	vm_value owner;
 	vm_value stored;
 	size_t mark;
+	int has_room;
 	int error;
 
 	/*
@@ -2236,13 +2232,14 @@ vm_object_add_shaped(
 	 * need no memory on the usual way: they go in before the call and come out
 	 * after it, before the pins are taken off.
 	 */
-	if (slot >= object->slot_capacity) {
+	has_room = vm_object_has_slot_at(object, at);
+	if (!has_room) {
 		mark = vm_pin_enter(heap);
 		owner = vm_value_cell(object);
 		vm_pin_argument(heap, &owner);
 		stored = value;
 		vm_pin_argument(heap, &stored);
-		error = object_grow_slots(heap, &owner, slot + 1U);
+		error = object_grow_slots(heap, &owner, vm_slot_number(at) + 1U);
 		object = vm_object_of(owner);
 		value = stored;
 		vm_pin_leave(heap, mark);
@@ -2251,7 +2248,7 @@ vm_object_add_shaped(
 	}
 
 	/* The value, then the shape that names it (a shape is never young: no barrier for it). */
-	vm_write(heap, object, &object->slots[slot], value);
+	vm_write(heap, object, vm_object_slot_at(object, at), value);
 	object->shape = shape;
 
 	/* Succeeded: the property is there. */
@@ -2267,15 +2264,18 @@ vm_object_add_in_room(
 	struct vm_heap *heap,
 	struct vm_object *object,
 	struct vm_shape *shape,
-	uint32_t slot,
+	struct vm_slot_at at,
 	vm_value value)
 {
+	int has_room;
+
 	/* The slots have no room: the caller adds the property another way. */
-	if (slot >= object->slot_capacity)
+	has_room = vm_object_has_slot_at(object, at);
+	if (!has_room)
 		return 0;
 
 	/* The value, then the shape that names it (a shape is never young: no barrier for it). */
-	vm_write(heap, object, &object->slots[slot], value);
+	vm_write(heap, object, vm_object_slot_at(object, at), value);
 	object->shape = shape;
 
 	/* Succeeded: the property is there. */
@@ -2418,9 +2418,7 @@ object_reshape(
 
 	/* The new path from the root, each value moving to its new slot (the object, which nothing pins, relies on the making of a shape, which never moves, to move nothing). */
 	error = 0;
-	shape = vm_shape_root(heap);
-	if (shape == NULL)
-		error = ENOMEM;
+	shape = vm_shape_root_of(heap, object->shape);
 	kept = 0;
 	for (index = 0; error == 0 && index < count; index++) {
 		/* The key deleted is left out. */
@@ -2603,9 +2601,7 @@ vm_object_order_keys(
 	vm_shape_keys(object->shape, old_keys, old_slots, old_attributes);
 
 	/* The keys given, each where it is or new; a value is noted by its old slot, or as UINT32_MAX, which is no slot's number, and its place in the fill.  The object, which nothing pins, relies on the making of a shape, which never moves, to move nothing. */
-	shape = vm_shape_root(heap);
-	if (shape == NULL)
-		error = ENOMEM;
+	shape = vm_shape_root_of(heap, object->shape);
 	kept = 0;
 	for (index = 0; error == 0 && index < count; index++) {
 		if (vm_shape_find(object->shape, keys[index], &slot, &found_attributes)) {
@@ -2745,9 +2741,7 @@ vm_object_map_attributes(
 	shape = object->shape;
 	if (changed) {
 		/* The new path from the root (each shape on it lives through its parent's transitions). */
-		shape = vm_shape_root(heap);
-		if (shape == NULL)
-			error = ENOMEM;
+		shape = vm_shape_root_of(heap, shape);
 		for (index = 0; error == 0 && index < count; index++) {
 			shape = vm_shape_add(heap, shape, keys[index], attributes[index]);
 			if (shape == NULL)
