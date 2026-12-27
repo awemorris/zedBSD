@@ -91,8 +91,8 @@ vm_function_new_native(
 	vm_pin_local(heap, &made);
 	vm_pin_local(heap, &text);
 
-	/* The cell, whose other fields are zero. */
-	function = (struct vm_function *)(void *)vm_object_alloc(heap, &vm_function_type, VM_SLOT_BASE(struct vm_function), VM_KIND_FUNCTION, 0U);
+	/* The cell, whose other fields are zero, with room for the length and the name. */
+	function = (struct vm_function *)(void *)vm_object_alloc(heap, &vm_function_type, VM_SLOT_BASE(struct vm_function), VM_KIND_FUNCTION, 2U, 0U);
 	if (function == NULL) {
 		error = ENOMEM;
 		goto cleanup;
@@ -153,6 +153,7 @@ vm_function_new(
 	vm_value name;
 	vm_key key;
 	uint32_t length;
+	uint32_t slots;
 	size_t mark;
 	int error;
 
@@ -163,8 +164,13 @@ vm_function_new(
 	vm_pin_local(heap, &made);
 	vm_keep(&kept, code);
 
+	/* Few functions get other properties than the length, the name and, where they make objects, the prototype. */
+	slots = 2U;
+	if ((code->flags & (VM_CODE_CONSTRUCTOR | VM_CODE_GENERATOR)) != 0U)
+		slots = 3U;
+
 	/* The cell, whose other fields are zero. */
-	function = (struct vm_function *)(void *)vm_object_alloc(heap, &vm_function_type, VM_SLOT_BASE(struct vm_function), VM_KIND_FUNCTION, 0U);
+	function = (struct vm_function *)(void *)vm_object_alloc(heap, &vm_function_type, VM_SLOT_BASE(struct vm_function), VM_KIND_FUNCTION, slots, 0U);
 	if (function == NULL) {
 		error = ENOMEM;
 		goto cleanup;

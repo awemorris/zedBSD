@@ -98,7 +98,7 @@ static const struct vm_cell_type object_proxy_type = {
 	"proxy", object_proxy_trace, NULL, VM_CELL_SIZED
 };
 
-static struct object_room object_first_room(uint32_t kind, uint32_t elements);
+static struct object_room object_first_room(uint32_t kind, uint32_t slots, uint32_t elements);
 static int object_new(struct vm_heap *heap, struct vm_object *prototype, uint32_t kind, uint32_t elements, vm_value *result);
 static size_t object_bytes(uint32_t slot_base, uint32_t slots, uint32_t elements);
 static uint32_t object_slot_capacity(const struct vm_object *object);
@@ -383,7 +383,7 @@ object_new(
 	vm_pin_argument(heap, &parent);
 
 	/* The cell. */
-	object = vm_object_alloc(heap, &vm_object_type, VM_SLOT_BASE(struct vm_object), kind, elements);
+	object = vm_object_alloc(heap, &vm_object_type, VM_SLOT_BASE(struct vm_object), kind, 0U, elements);
 	if (object == NULL) {
 		error = ENOMEM;
 		goto cleanup;
@@ -430,7 +430,7 @@ vm_object_new_window(
 
 	/* The cell, old as the structures that keep a global by address require; with its first slots it is no smaller than a Proxy's. */
 	vm_heap_pretenure_begin(heap);
-	object = vm_object_alloc(heap, &vm_object_type, VM_SLOT_BASE(struct vm_object), VM_KIND_OBJECT, 0U);
+	object = vm_object_alloc(heap, &vm_object_type, VM_SLOT_BASE(struct vm_object), VM_KIND_OBJECT, 0U, 0U);
 	vm_heap_pretenure_end(heap);
 	if (object == NULL) {
 		error = ENOMEM;
@@ -481,7 +481,7 @@ vm_array_new(
 	vm_pin_local(heap, &made);
 
 	/* The cell. */
-	array = vm_object_alloc(heap, &vm_array_type, VM_SLOT_BASE(struct vm_object), VM_KIND_ARRAY, 0U);
+	array = vm_object_alloc(heap, &vm_array_type, VM_SLOT_BASE(struct vm_object), VM_KIND_ARRAY, 0U, 0U);
 	if (array == NULL) {
 		error = ENOMEM;
 		goto cleanup;
@@ -557,7 +557,7 @@ vm_proxy_new(
 	constructor = vm_value_is_constructor(target);
 
 	/* The cell. */
-	proxy = (struct vm_proxy *)(void *)vm_object_alloc(realm->heap, &object_proxy_type, VM_SLOT_BASE(struct vm_proxy), VM_KIND_PROXY, 0U);
+	proxy = (struct vm_proxy *)(void *)vm_object_alloc(realm->heap, &object_proxy_type, VM_SLOT_BASE(struct vm_proxy), VM_KIND_PROXY, 0U, 0U);
 	if (proxy == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -763,9 +763,10 @@ vm_object_init(
 }
 
 /*
- * Allocates an object's cell with the room its kind begins with, and for as
- * many elements as its maker is about to give it: the structure, whose slots
- * begin at slot_base, the slots and the elements, all of them empty.  The
+ * Allocates an object's cell with room for the properties and the elements
+ * its maker is about to give it, each 0 when it does not know of any, or with
+ * the room its kind begins with: the structure, whose slots begin at
+ * slot_base, the slots and the elements, all of them empty.  The
  * kind and the places are set; the layout and the prototype are for
  * vm_object_init.  NULL when there is no memory.
  */
@@ -775,13 +776,14 @@ vm_object_alloc(
 	const struct vm_cell_type *type,
 	uint32_t slot_base,
 	uint32_t kind,
+	uint32_t slots,
 	uint32_t elements)
 {
 	struct object_room room;
 	struct vm_object *object;
 
 	/* The cell comes zeroed, which is empty for every slot and element. */
-	room = object_first_room(kind, elements);
+	room = object_first_room(kind, slots, elements);
 	object = vm_heap_alloc(heap, type, object_bytes(slot_base, room.slots, room.elements));
 	if (object == NULL)
 		return NULL;
@@ -795,13 +797,14 @@ vm_object_alloc(
 
 /*
  * Decides how many slots and elements an object of a kind begins with, whose
- * maker is about to give it elements (0 when it does not know of any).  It
+ * maker is about to give it some (0 when it does not know of any).  It
  * is the only place that does: an object that needs more later is replaced
  * by a larger one (object_more_room).
  */
 static struct object_room
 object_first_room(
 	uint32_t kind,
+	uint32_t slots,
 	uint32_t elements)
 {
 	struct object_room room;
@@ -820,6 +823,10 @@ object_first_room(
 	/* Scripts seldom give a promise or a Proxy a property of its own. */
 	if (kind == VM_KIND_PROMISE || kind == VM_KIND_PROXY)
 		room.slots = 0U;
+
+	/* What its maker knows says more than its kind. */
+	if (slots != 0U)
+		room.slots = slots;
 	return room;
 }
 

@@ -109,7 +109,7 @@ vm_promise_create(
 		prototype = realm->object_prototype;
 
 	/* The cell, an object of the promise kind. */
-	made = (struct vm_promise *)(void *)vm_object_alloc(realm->heap, &vm_promise_type, VM_SLOT_BASE(struct vm_promise), VM_KIND_PROMISE, 0U);
+	made = (struct vm_promise *)(void *)vm_object_alloc(realm->heap, &vm_promise_type, VM_SLOT_BASE(struct vm_promise), VM_KIND_PROMISE, 0U, 0U);
 	if (made == NULL)
 		return ENOMEM;
 	error = vm_object_init(realm->heap, &made->object, VM_SLOT_BASE(struct vm_promise), prototype);
