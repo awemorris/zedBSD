@@ -225,8 +225,10 @@
 enum mp1_ethernet_receive {
 	/* The ring holds no received frame, or the interface is closed. */
 	MP1_ETHERNET_RECEIVE_EMPTY,
+
 	/* A descriptor was taken off the ring, and its frame was thrown away. */
 	MP1_ETHERNET_RECEIVE_DROPPED,
+
 	/* A frame was copied into a packet; its check sequence is still to be checked. */
 	MP1_ETHERNET_RECEIVE_FRAME
 };
@@ -393,12 +395,16 @@ drv_mp1_ethernet_attach(
 	/* The SoC has one MAC, which is brought up once. */
 	if (mp1_ethernet_tried)
 		return EALREADY;
+
+	/* The attempt is the only one, whatever comes of it. */
 	mp1_ethernet_tried = 1;
 
 	/* Finds the MAC; a tree without it, or with it switched off, has none. */
 	error = drv_fdt_find_compatible(fdt, "lumiere,mp1-gmac", DRV_FDT_NO_NODE, &node);
 	if (error != 0)
 		return ENOENT;
+
+	/* A node switched off names no MAC either. */
 	enabled = drv_fdt_node_enabled(fdt, node);
 	if (!enabled)
 		return ENOENT;
@@ -427,6 +433,8 @@ drv_mp1_ethernet_attach(
 		error = ENXIO;
 		goto fail;
 	}
+
+	/* Takes the number from the property's first cell. */
 	device->irq = (unsigned)drv_fdt_cells_value(value, 0, 1U);
 
 	/* Maps the registers as device memory. */
@@ -434,6 +442,8 @@ drv_mp1_ethernet_attach(
 	error = kern_device_map(address, (size_t)size, KERN_DEVICE_UNCACHED, &mapped);
 	if (error != 0)
 		goto fail;
+
+	/* Keeps the mapping for every later access. */
 	device->registers = mapped;
 	device->registers_size = (size_t)size;
 
@@ -491,10 +501,12 @@ drv_mp1_ethernet_attach(
 	if (error != 0)
 		goto fail;
 
-	/* Binds the handler; the flag tells a failed attach to unbind it. */
+	/* Binds the handler, which a failed attach unbinds again. */
 	error = kern_irq_register((int)device->irq, mp1_ethernet_interrupt, device);
 	if (error != 0)
 		goto fail;
+
+	/* Records that the handler reaches the device. */
 	device->irq_registered = true;
 
 	/* Makes the thread that wakes the worker and restarts a stuck MAC, not yet running. */
@@ -584,6 +596,8 @@ build_crc_table(
 				value >>= 1;
 			}
 		}
+
+		/* Records the byte's check sequence. */
 		mp1_ethernet_crc_table[0][byte] = value;
 	}
 
@@ -685,12 +699,18 @@ allocate_memory(
 	error = check_reach(&device->tx_ring);
 	if (error != 0)
 		return error;
+
+	/* Checks the receive ring likewise. */
 	error = check_reach(&device->rx_ring);
 	if (error != 0)
 		return error;
+
+	/* Checks the transmit buffers likewise. */
 	error = check_reach(&device->tx_buffers);
 	if (error != 0)
 		return error;
+
+	/* Checks the receive buffers likewise. */
 	error = check_reach(&device->rx_buffers);
 	if (error != 0)
 		return error;
@@ -878,6 +898,8 @@ abort_service(
 	error = thread_abort_new(device->service_thread);
 	if (error != 0)
 		kern_logf("mp1-ethernet: service thread release failed (%d)\n", error);
+
+	/* Forgets the thread, which no longer exists. */
 	device->service_thread = NULL;
 }
 
@@ -1187,6 +1209,7 @@ mp1_ethernet_open(
 	if (error == 0) {
 		irq = spin_lock_irqsave(&device->lock);
 
+		/* Builds the rings from the heads, then starts the MAC and opens the gate. */
 		error = prepare_rings(device);
 		if (error == 0) {
 			start_running(device);
@@ -1291,6 +1314,7 @@ mp1_ethernet_transmit(
 	errors = 0;
 	irq = spin_lock_irqsave(&device->lock);
 
+	/* Decides whether the ring takes the frame, and why not. */
 	if (!device->opened && device->restarting) {
 		/* A restart closes the ring only for a moment: the frame is dropped, not the interface down. */
 		error = ENOBUFS;
@@ -1374,6 +1398,7 @@ mp1_ethernet_poll(
 	errors = 0;
 	irq = spin_lock_irqsave(&device->lock);
 
+	/* A closed ring is left as it is. */
 	if (device->opened)
 		errors = reclaim_transmitted(device);
 
@@ -1392,8 +1417,11 @@ mp1_ethernet_poll(
 
 		/* Frees a packet that was allocated but holds no frame. */
 		if (outcome == MP1_ETHERNET_RECEIVE_DROPPED) {
+			/* Gives back the packet that was not filled. */
 			if (packet != NULL)
 				packet_buf_free(packet);
+
+			/* The dropped frame counts against the budget all the same. */
 			continue;
 		}
 
@@ -1416,6 +1444,7 @@ mp1_ethernet_poll(
 	if (count < budget) {
 		irq = spin_lock_irqsave(&device->lock);
 
+		/* Only a running interface that needs no restart takes interrupts again. */
 		if (device->opened && !device->needs_restart)
 			write_register(device, MP1_ETHERNET_IRQ_ENABLE, MP1_ETHERNET_IRQ_RUNNING);
 
@@ -1533,6 +1562,7 @@ receive_one(
 	if (head > MP1_ETHERNET_INDEX_MASK) {
 		device->needs_restart = true;
 		device->restart_reason = "the receive head is out of range";
+
 		spin_unlock_irqrestore(&device->lock, irq);
 		return MP1_ETHERNET_RECEIVE_EMPTY;
 	}
@@ -1571,8 +1601,12 @@ receive_one(
 					       length - MP1_ETHERNET_FCS_BYTES,
 					       PACKET_BUF_ALLOC_RECEIVE,
 					       &alloc_error);
+
+		/* Takes room for the frame in the packet, if there is one. */
 		if (*packet != NULL)
 			payload = packet_buf_append(*packet, length - MP1_ETHERNET_FCS_BYTES);
+
+		/* Copies the frame out of the uncached buffer. */
 		if (payload != NULL) {
 			kern_memcpy(payload, buffer, length - MP1_ETHERNET_FCS_BYTES);
 			*check_sequence = (uint32_t)buffer[length - 4U];
@@ -1664,7 +1698,10 @@ mp1_ethernet_interrupt(
 	 */
 	if (pending == 0) {
 		device->empty_interrupts++;
+
 		spin_unlock_irqrestore(&device->lock, enabled);
+
+		/* Completes the claim; there is nothing to wake for. */
 		kern_irq_send_eoi(acknowledge);
 		return;
 	}
@@ -1715,6 +1752,7 @@ restart(
 	window = kern_ms_to_ticks(MP1_ETHERNET_RESTART_WINDOW_MS);
 	irq = spin_lock_irqsave(&device->lock);
 
+	/* Nothing is left to restart when the interface closed or gave up meanwhile. */
 	if (!device->opened || device->dead || !device->needs_restart) {
 		spin_unlock_irqrestore(&device->lock, irq);
 		mutex_unlock(&device->transition);
@@ -1726,6 +1764,8 @@ restart(
 		device->restart_window_tick = now;
 		device->restart_count = 0;
 	}
+
+	/* Takes the reason and closes the gate while the MAC is restarted. */
 	device->restart_count++;
 	count = device->restart_count;
 	reason = device->restart_reason;
@@ -1775,11 +1815,14 @@ restart(
 	/* Builds the rings again from the heads and starts. */
 	irq = spin_lock_irqsave(&device->lock);
 
+	/* Opens the gate again only on rings that could be built. */
 	error = prepare_rings(device);
 	if (error == 0) {
 		start_running(device);
 		device->opened = true;
 	}
+
+	/* The restart is over, whatever came of it. */
 	device->restarting = false;
 
 	spin_unlock_irqrestore(&device->lock, irq);
@@ -1815,10 +1858,14 @@ service_once(
 	errors = 0;
 	irq = spin_lock_irqsave(&device->lock);
 
+	/* Looks at the transmitter only while the interface runs. */
 	opened = device->opened;
 	if (opened) {
+		/* Takes back the sent frames, which is progress. */
 		errors = reclaim_transmitted(device);
 		now = clock_ticks();
+
+		/* Frames that stay unsent for too long mean a stuck transmitter. */
 		if (!device->needs_restart &&
 		    device->tx_producer != device->tx_consumer &&
 		    now - device->tx_progress_tick >= stall) {
@@ -1826,6 +1873,8 @@ service_once(
 			device->restart_reason = "the transmitter stalled";
 		}
 	}
+
+	/* Remembers whether a restart is asked for. */
 	wanted = device->needs_restart;
 
 	spin_unlock_irqrestore(&device->lock, irq);
