@@ -342,7 +342,7 @@ static int window_document_base(struct bind_window *window, struct vm_string **b
 static int window_script_muted(struct bind_window *window, const char *url, int disclosure);
 static struct vm_cell *window_exception_cell(vm_value value);
 static int window_report_event(struct bind_window *window, vm_value exception, vm_value source, const struct wb_buffer *message, uint32_t line, uint32_t column, int *canceled);
-static int window_make_interface(struct bind_window *window, int index, vm_value *constructors);
+static int window_make_interface(struct bind_window *window, int index, const vm_value *constructors);
 static int window_define_globals(struct bind_window *window);
 static int window_make_console(struct bind_window *window);
 static int window_console_write(struct vm_realm *realm, int level, const vm_value *args, unsigned count, vm_value *result);
@@ -3027,7 +3027,8 @@ int
 bind_window_install(
 	struct bind_window *window)
 {
-	vm_value constructors[BIND_INTERFACES];
+	vm_value constructors;
+	struct vm_object *made;
 	struct vm_object *properties;
 	size_t name;
 	size_t mark;
@@ -3037,15 +3038,17 @@ bind_window_install(
 	/* The interfaces' prototypes take values made later, so the realm has their maker first. */
 	bind_surface_begin(window->realm);
 
-	/* Keeps the interfaces' objects in slots until the window's own tables are made. */
+	/* An array, which no script sees, keeps the interface objects by their index until the window's own tables are made. */
 	mark = vm_pin_enter(window->realm->heap);
-	for (index = 0; index < BIND_INTERFACES; index++)
-		constructors[index] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(window->realm->heap, constructors, BIND_INTERFACES);
+	vm_pin_local(window->realm->heap, &constructors);
+	error = bind_array_create(window->realm, &made);
+	if (error != 0)
+		return vm_pin_return(window->realm->heap, mark, error);
+	constructors = vm_value_cell(made);
 
 	/* The interfaces, parents first. */
 	for (index = 0; index < BIND_INTERFACES; index++) {
-		error = window_make_interface(window, index, constructors);
+		error = window_make_interface(window, index, &constructors);
 		if (error != 0)
 			return vm_pin_return(window->realm->heap, mark, error);
 	}
@@ -3089,12 +3092,12 @@ bind_window_install(
 	window->realm->global->flags |= VM_OBJECT_STRINGS_ORDINARY_FIRST;
 
 	/* The names the global object holds without the prelude, as values made when a page first uses them, and the order of all of its names. */
-	error = bind_surface_install(window, constructors);
+	error = bind_surface_install(window, &constructors);
 	if (error != 0)
 		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* DOMRect inherits from DOMRectReadOnly, which the table made at once. */
-	error = bind_geometry_inherit(window, constructors);
+	error = bind_geometry_inherit(window, &constructors);
 	if (error != 0)
 		return vm_pin_return(window->realm->heap, mark, error);
 
@@ -3163,6 +3166,10 @@ window_named_get_own(
 	vm_pin_argument(realm->heap, &key);
 	object_value = vm_value_cell(object);
 	vm_pin_argument(realm->heap, &object_value);
+
+	/* Nothing is found yet: what the look at the stored properties left goes. */
+	property->holder = NULL;
+	property->value = NULL;
 
 	/* An index of a frame is an accessor that finds the frame's window (one past the frames may be the id or the name of an element, as a name is). */
 	if (indexed && (unsigned)vm_value_as_int32(key) < bind_window_frame_count(window)) {
@@ -3730,7 +3737,7 @@ static int
 window_make_interface(
 	struct bind_window *window,
 	int index,
-	vm_value *constructors)
+	const vm_value *constructors)
 {
 	const struct bind_interface *table;
 	const struct bind_attribute *attribute;
@@ -3835,11 +3842,13 @@ window_make_interface(
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 	constructor = vm_value_cell(made);
-	constructors[index] = constructor;
+	error = vm_object_define(realm->heap, vm_object_of(*constructors), vm_value_int32((int32_t)index), constructor, VM_PROPERTY_DEFAULT);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The interface object inherits from its parent's (Object.getPrototypeOf(HTMLElement) is Element). */
 	if (table->parent != BIND_NO_PARENT) {
-		vm_function_of(constructor)->object.prototype = vm_object_of(constructors[table->parent]);
+		vm_function_of(constructor)->object.prototype = vm_object_of(vm_object_of(*constructors)->elements[table->parent]);
 		vm_heap_barrier(realm->heap, vm_value_as_cell(constructor), vm_function_of(constructor)->object.prototype);
 	}
 

@@ -1185,7 +1185,7 @@ surface_copy_parents(
 		if (surface_interfaces[index].parent_kind != SURFACE_PARENT_BIND)
 			continue;
 		parents[2U * (uint32_t)SURFACE_GLOBAL_COUNT + (uint32_t)surface_interfaces[index].parent] =
-		    vm_object_of(constructors[surface_interfaces[index].parent]);
+		    vm_object_of(vm_object_of(*constructors)->elements[surface_interfaces[index].parent]);
 	}
 
 	/* Succeeded: the parents are copied. */

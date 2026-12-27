@@ -336,14 +336,14 @@ bind_geometry_inherit(
 		return vm_pin_return(window->realm->heap, mark, status);
 	if (!done)
 		return vm_pin_return(window->realm->heap, mark, EINVAL);
-	status = vm_set_prototype(realm, vm_object_of(constructors[BIND_DOM_RECT]), vm_object_of(constructor), &done);
+	status = vm_set_prototype(realm, vm_object_of(vm_object_of(*constructors)->elements[BIND_DOM_RECT]), vm_object_of(constructor), &done);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 	if (!done)
 		return vm_pin_return(window->realm->heap, mark, EINVAL);
 
 	/* The static of DOMRect's own. */
-	status = bind_define_operation(realm, vm_object_of(constructors[BIND_DOM_RECT]), "fromRect", 0, geometry_rect_from_rect);
+	status = bind_define_operation(realm, vm_object_of(vm_object_of(*constructors)->elements[BIND_DOM_RECT]), "fromRect", 0, geometry_rect_from_rect);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 

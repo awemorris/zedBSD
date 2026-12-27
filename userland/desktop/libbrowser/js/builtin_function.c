@@ -746,6 +746,7 @@ function_bound_data(
 	unsigned count,
 	vm_value *array)
 {
+	struct vm_pin_vector pin;
 	vm_value *data;
 	size_t total;
 	size_t mark;
@@ -768,7 +769,7 @@ function_bound_data(
 
 	/* The array of them, which are slots until it holds them. */
 	mark = vm_pin_enter(realm->heap);
-	vm_pin_local_values(realm->heap, data, total);
+	vm_pin_vector(realm->heap, &pin, &data, &total);
 	status = js_builtin_array(realm, data, (uint32_t)total, array);
 	vm_pin_leave(realm->heap, mark);
 	free(data);
