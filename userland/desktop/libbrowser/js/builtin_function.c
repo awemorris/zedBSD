@@ -707,7 +707,12 @@ function_bind(
 	roots[2] = vm_value_as_cell(bound);
 	vm_function_of(bound)->data = data_array;
 	vm_function_of(bound)->bound_target = this_value;
-	vm_object_put_prototype(realm->heap, vm_object_of(bound), vm_object_of(prototype));
+	if (prototype != VM_VALUE_EMPTY) {
+		vm_object_put_prototype(realm->heap, vm_object_of(bound), vm_object_of(prototype));
+	} else {
+		/* The target has none, and so has the bound function, which was made with Function.prototype. */
+		vm_object_put_prototype(realm->heap, vm_object_of(bound), NULL);
+	}
 	vm_heap_barrier_value(realm->heap, vm_value_as_cell(bound), data_array);
 	vm_heap_barrier_value(realm->heap, vm_value_as_cell(bound), this_value);
 
