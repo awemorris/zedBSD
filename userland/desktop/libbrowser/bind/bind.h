@@ -1679,8 +1679,8 @@ int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int
  * bind_editing_target gives the StaticRange an edit would reach in *range
  * (left alone when the selection is not the host's; the caller keeps the
  * slot a root), bind_editing_apply makes the edit (with the text of an
- * insert or a paste) and says whether the document changed, and bind_editing_move
- * moves the caret or, with extend, the selection's focus.
+ * insert or a paste) and says whether the document changed, and
+ * bind_editing_move moves the caret or, with extend, the selection's focus.
  */
 int bind_editing_target(struct bind_window *window, struct dom_node *host, int edit, struct vm_cell **range);
 int bind_editing_apply(struct bind_window *window, struct dom_node *host, int edit, const uint16_t *data, size_t length, int *changed);
