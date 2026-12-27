@@ -4063,6 +4063,12 @@ frame_load_inline(
 				return error;
 			return 0;
 		}
+		if (async != NULL) {
+			error = page_script_prepare_external(page, window, script, source, 0);
+			if (error == ENOMEM)
+				return error;
+			return 0;
+		}
 
 		/* The element hears load after the script ran, or error when it could not be fetched; it is rooted for the run, which may remove it. */
 		failed = 0;
