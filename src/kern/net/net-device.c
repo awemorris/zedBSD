@@ -45,6 +45,7 @@ extern void inet_interface_purge_device(struct net_device *)
     __attribute__((weak));
 extern void arp_purge_device(struct net_device *) __attribute__((weak));
 extern void ipv6_purge_device(struct net_device *) __attribute__((weak));
+extern void reassembly_purge_device(struct net_device *) __attribute__((weak));
 extern void route_socket_notify(unsigned, uint64_t, unsigned, unsigned)
     __attribute__((weak));
 
@@ -373,6 +374,8 @@ net_device_gone(
 		arp_purge_device(device);
 	if (ipv6_purge_device != NULL)
 		ipv6_purge_device(device);
+	if (reassembly_purge_device != NULL)
+		reassembly_purge_device(device);
 
 	/*
 	 * Retires every open-derived reference before publishing completion.

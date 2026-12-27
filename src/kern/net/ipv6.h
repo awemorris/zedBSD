@@ -8,7 +8,7 @@
 /*
  * IPv6 inside the network stack: the layer (ipv6.c: the interfaces'
  * addresses and link values, the routes, input and output, the timers),
- * the reassembly of fragments (ipv6-frag.c), ICMPv6 (icmp6.c), neighbor
+ * fragments (ipv6-frag.c, reassembled by reassembly.c), ICMPv6 (icmp6.c), neighbor
  * discovery (nd6.c) and multicast listener reports (mld6.c).  The tables'
  * pure parts are in in6.h.
  */
@@ -340,11 +340,7 @@ int icmp6_send(struct net_device *device, const struct in6_addr *source, const s
 #endif
 
 /* ipv6-frag.c (ipv6_fragment_input consumes the packet unless it returns 0) */
-void ipv6_fragment_init(void);
 int ipv6_fragment_input(struct packet_buf **packet, uint8_t *next_header, size_t *offset, size_t *field);
-void ipv6_fragment_timer_run(uint64_t now_ms);
-uint64_t ipv6_fragment_deadline(void);
-void ipv6_fragment_purge_device(struct net_device *device);
 
 /* icmp6.c (icmp6_error consumes the packet; its l3_offset is the invoking packet's header) */
 void icmp6_init(void);

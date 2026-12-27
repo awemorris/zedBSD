@@ -240,7 +240,8 @@ KERN_SOURCES += \
 	src/kern/net/unix-socket.c \
 	src/kern/net/net-device.c \
 	src/kern/net/checksum.c \
-	src/kern/net/route-socket.c
+	src/kern/net/route-socket.c \
+	src/kern/net/reassembly.c
 KERN_MANPAGES += net
 endif
 
