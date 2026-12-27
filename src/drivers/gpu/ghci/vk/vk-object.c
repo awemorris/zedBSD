@@ -461,6 +461,7 @@ descriptors_unbind(
 		kern_memset(descriptor->texture, 0, sizeof(descriptor->texture));
 		kern_memset(descriptor->buffer, 0, sizeof(descriptor->buffer));
 		descriptor->room = 0U;
+		descriptor->texel_bytes = 0U;
 	}
 }
 

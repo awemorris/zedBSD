@@ -324,8 +324,9 @@ ghci_vk_layout_release(
  * device is none), its push constants, and its dynamic offsets in the
  * pipeline layout's order.  Returns 0, ENOENT
  * when a slot or an entry names a set or a binding that is not bound, a
- * binding of a type the slot or entry does not take, or a descriptor
- * not written, or EINVAL for dynamic offsets that are not the pipeline
+ * binding of a type the slot or entry does not take, a descriptor not
+ * written, or a view of fewer bytes a texel than the entry's programs
+ * address it with, or EINVAL for dynamic offsets that are not the pipeline
  * layout's, are not multiples of 4 or leave nothing of their buffer.
  */
 int
@@ -416,6 +417,10 @@ ghci_vk_layout_tables(
 		error = descriptor_fits(LAYOUT_TABLE_RESOURCE, entry->kind, binding, descriptor);
 		if (error != 0)
 			return error;
+
+		/* The programs compute a texel's address with their format's bytes: the view has at least as many. */
+		if (entry->texel_bytes > descriptor->texel_bytes)
+			return ENOENT;
 
 		/* An image's texture descriptor takes two units, a buffer's descriptor one. */
 		bytes = GHCI_BUFFER_DESC_BYTES;
@@ -1899,6 +1904,8 @@ write_one(
 	uint64_t memory;
 	uint64_t range;
 	uint64_t va;
+	uint32_t texel_bytes;
+	uint32_t block;
 	int error;
 
 	/* The sampler of a sampler or a combined image sampler, unless the layout's is immutable. */
@@ -1911,6 +1918,7 @@ write_one(
 
 	/* What each type takes, and the memory its address is in (none for a sampler). */
 	memory = 0U;
+	texel_bytes = 0U;
 	switch (type) {
 	case VK_DESCRIPTOR_TYPE_SAMPLER:
 		break;
@@ -1929,6 +1937,7 @@ write_one(
 			return EINVAL;
 		kern_memcpy(descriptor->texture, object->as.image_view.single, GHCI_TEXTURE_DESC_BYTES);
 		memory = object->as.image_view.memory;
+		(void)ghci_vk_format_size(object->as.image_view.format, &texel_bytes, &block);
 		break;
 	case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
 	case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
@@ -1936,6 +1945,7 @@ write_one(
 		if (object == NULL || object->device != device || object->as.buffer_view.gone)
 			return EINVAL;
 		memory = object->as.buffer_view.memory;
+		(void)ghci_vk_format_size(object->as.buffer_view.format, &texel_bytes, &block);
 		kern_memcpy(descriptor->texture, object->as.buffer_view.texture, GHCI_TEXTURE_DESC_BYTES);
 		kern_memcpy(descriptor->buffer, object->as.buffer_view.buffer_descriptor, GHCI_BUFFER_DESC_BYTES);
 		if (type == (uint32_t)VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER)
@@ -1977,6 +1987,7 @@ write_one(
 
 	/* Succeeded: the descriptor is written. */
 	descriptor->memory = memory;
+	descriptor->texel_bytes = texel_bytes;
 	descriptor->written = 1U;
 	return 0;
 }

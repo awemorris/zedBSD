@@ -788,7 +788,9 @@ struct ghci_vk_descriptor_pool {
  * unwritten again, its texture and buffer descriptors zero.  An unwritten
  * descriptor is zero (but for a layout's immutable sampler).  room is the
  * bytes from a uniform or storage buffer descriptor's address to its
- * buffer's end, which bounds a dynamic offset.
+ * buffer's end, which bounds a dynamic offset.  texel_bytes is the bytes of
+ * a texel of the view of a storage image, input attachment or texel buffer
+ * descriptor (0 for the others), which bounds the format a program uses.
  */
 struct ghci_vk_descriptor {
 	uint32_t written;
@@ -797,6 +799,7 @@ struct ghci_vk_descriptor {
 	uint8_t sampler[GHCI_SAMPLER_DESC_BYTES];
 	uint8_t buffer[GHCI_BUFFER_DESC_BYTES];
 	uint64_t room;
+	uint32_t texel_bytes;
 };
 
 /* A VkDescriptorSet: its pool, its layout (held), and its descriptors. */

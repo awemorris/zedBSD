@@ -641,6 +641,7 @@ take_entry(
 	resource->binding = uniform->binding;
 	resource->element = uniform->element;
 	resource->offset = bindings->resource_bytes;
+	resource->texel_bytes = 0U;
 	bindings->resource_count++;
 	bindings->resource_bytes += bytes;
 

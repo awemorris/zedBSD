@@ -177,6 +177,7 @@ static const struct gsi1_scale gsi1_snorm_scales[] = {
 };
 
 static const struct gsi1_format *find_format(uint32_t format);
+static void record_texel_bytes(struct gsi1_lowering *lowering, const struct gsi1_binding *binding, const struct gsi1_format *format);
 static int find_scale(const struct gsi1_scale *table, uint32_t count, uint32_t bits, const struct gsi1_scale **scale);
 static int image_address(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, const struct gsi1_binding *binding, const struct gsi1_format *format, uint32_t *address, uint32_t *inside);
 static int attachment_address(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, const struct gsi1_binding *binding, const struct gsi1_format *format, uint32_t *address, uint32_t *inside);
@@ -244,6 +245,9 @@ gsi1_image_lower(
 		error = gsi1_refuse(lowering, ENOTSUP, "a write to an image of a format the compiler does not pack");
 		return error;
 	}
+
+	/* The binding's view must have texels of the format's bytes. */
+	record_texel_bytes(lowering, binding, format);
 
 	/* The texel's address, and whether it is inside. */
 	address = GSI1_NO_OPERAND;
@@ -353,6 +357,9 @@ gsi1_image_texel(
 		return error;
 	}
 
+	/* The binding's view must have texels of the format's bytes. */
+	record_texel_bytes(lowering, binding, format);
+
 	/* The texel's address and whether it is inside. */
 	error = image_address(lowering, instruction, binding, format, address, inside);
 	if (error != 0)
@@ -377,6 +384,31 @@ find_format(
 
 	/* No such format. */
 	return NULL;
+}
+
+/*
+ * Records in the binding's resource table entry the bytes of a texel of the
+ * format the program addresses the view with, keeping the most of them:
+ * the executor binds no view of smaller texels.
+ */
+static void
+record_texel_bytes(
+	struct gsi1_lowering *lowering,
+	const struct gsi1_binding *binding,
+	const struct gsi1_format *format)
+{
+	struct ghci_gsi1_resource *resource;
+	uint32_t index;
+
+	/* The entry at the binding's place in the table. */
+	for (index = 0U; index < lowering->bindings.resource_count; index++) {
+		resource = &lowering->bindings.resource[index];
+		if (resource->offset != binding->entry)
+			continue;
+		if (resource->texel_bytes < format->bytes)
+			resource->texel_bytes = format->bytes;
+		return;
+	}
 }
 
 /* Finds the divisor and reciprocal of a normalized width; EINVAL for one the tables lack. */

@@ -159,7 +159,7 @@
 /*
  * The bytes of the records an indirect draw, an indexed one and a
  * dispatch read (VkDrawIndirectCommand, VkDrawIndexedIndirectCommand and
- * VkDispatchIndirectCommand).  With CAP_INDIRECT_DRAW the device reports
+ * VkDispatchIndirectCommand).  A device that takes indirect draws reports
  * maxDrawIndirectCount 2^32 - 1, so every draw count is within it.
  */
 #define INDIRECT_DRAW_BYTES		16U
