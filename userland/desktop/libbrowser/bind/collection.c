@@ -1477,10 +1477,8 @@ collection_trace(
 
 	/* The name filter and the remembered position are traced so a stale cache never aliases a reused address. */
 	vm_heap_visit(visitor->heap, &state->filter);
-	if (state->radio_cache != NULL)
-		vm_visit_fixed(visitor, &state->radio_cache->cell);
-	if (state->radio_images_cache != NULL)
-		vm_visit_fixed(visitor, &state->radio_images_cache->cell);
+	VM_HEAP_VISIT_FIELD(visitor->heap, state->radio_cache);
+	VM_HEAP_VISIT_FIELD(visitor->heap, state->radio_images_cache);
 	if (state->cache_document != NULL)
 		vm_visit_fixed(visitor, &state->cache_document->node.cell);
 	if (state->cache_node != NULL)
