@@ -1230,7 +1230,7 @@ interpreter_loop(
 	int64_t wide;
 	int32_t whole;
 	uint32_t shifted;
-	uint32_t pc;
+	size_t pc;
 	uint32_t asked;
 	int numbers;
 	int truth;
@@ -1352,7 +1352,8 @@ interpreter_loop(
 				pc += 2U;
 				continue;
 			case VM_OP_JUMP:
-				pc += op[1];
+				/* The offset is signed: a jump back is a negative one, widened with its sign. */
+				pc += (size_t)(int32_t)op[1];
 				continue;
 			case VM_OP_JUMP_IF_TRUE:
 			case VM_OP_JUMP_IF_FALSE:
@@ -1363,7 +1364,7 @@ interpreter_loop(
 				if (op[0] == VM_OP_JUMP_IF_FALSE)
 					truth = !truth;
 				if (truth) {
-					pc += op[2];
+					pc += (size_t)(int32_t)op[2];
 				} else {
 					pc += 3U;
 				}
@@ -1526,7 +1527,7 @@ interpreter_loop(
 					if (op[4] == VM_OP_JUMP_IF_FALSE)
 						truth = !truth;
 					if (truth) {
-						pc += op[6];
+						pc += (size_t)(int32_t)op[6];
 					} else {
 						pc += 3U;
 					}
