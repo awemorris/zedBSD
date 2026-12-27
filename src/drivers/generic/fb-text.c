@@ -15,7 +15,10 @@
  * serial line when that is the console; the kernel's own characters reach
  * it through kernel_putc, which the console publishes once it can show a
  * character, so the hardware layer stops touching the display and the
- * serial line.  While /dev/graphics or a display driver owns the screen
+ * serial line.  Terminal output reaches the serial line as it is
+ * (line_write) and is then drawn on the grid alone (draw), while a
+ * character of the kernel's own gets a carriage return before a newline on
+ * the line.  While /dev/graphics or a display driver owns the screen
  * nothing is drawn and the characters reach only the serial line; when
  * the screen is given back the grid is drawn again over a cleared screen.
  * Once a GPU shows its own image the console leaves the screen until the
@@ -91,6 +94,8 @@ static int text_try_lock(int character);
 static int text_putc_try(int character);
 static int text_end(const struct kern_text_range *ranges, unsigned count);
 static int text_restart(const struct kern_boot_framebuffer *surface);
+static int text_line_write(const char *bytes, size_t length);
+static void text_draw(int character);
 
 /*
  * The console's text operations, registered once at start-up and never
@@ -111,7 +116,9 @@ static const struct kern_text_ops fb_text_ops = {
 	.putc_fatal = text_putc_fatal,
 	.putc_try = text_putc_try,
 	.end = text_end,
-	.restart = text_restart
+	.restart = text_restart,
+	.line_write = text_line_write,
+	.draw = text_draw
 };
 
 /*
@@ -230,7 +237,9 @@ static const uint32_t text_palette[16] = {
 };
 
 static int cells_live_locked(void);
+static void line_putc(int character);
 static void putc_locked(int character);
+static void screen_putc_locked(int character);
 static void newline_locked(void);
 static void scroll_locked(void);
 static void draw_cell_locked(unsigned row, unsigned column);
@@ -357,6 +366,66 @@ text_putc(
 	irq = spin_lock_irqsave(&text_lock);
 
 	putc_locked(character);
+
+	spin_unlock_irqrestore(&text_lock, irq);
+}
+
+/*
+ * Sends terminal output on the serial line as it is, and reports 0: the
+ * grid still has to be drawn.  Before the console takes the kernel's
+ * characters over it sends nothing, because text_draw() then hands each
+ * character to the hardware layer's console, which has the line itself.
+ */
+static int
+text_line_write(
+	const char *bytes,
+	size_t length)
+{
+	unsigned long irq;
+	size_t index;
+	int published;
+
+	/* The hardware layer's console shows the characters until then. */
+	published = __atomic_load_n(&text_published, __ATOMIC_ACQUIRE);
+	if (!published)
+		return 0;
+
+	/* A board without a serial line has nowhere to send them. */
+	if (text_board == NULL || text_board->serial_write == NULL)
+		return 0;
+
+	/* Sends each byte under the lock, as the other writers of the line do. */
+	for (index = 0; index < length; index++) {
+		irq = spin_lock_irqsave(&text_lock);
+
+		text_board->serial_write((unsigned char)bytes[index]);
+
+		spin_unlock_irqrestore(&text_lock, irq);
+	}
+
+	/* Succeeded: the line has the bytes, and the screen is drawn by text_draw(). */
+	return 0;
+}
+
+/* Draws one character of terminal output on the grid, leaving the serial line to text_line_write(). */
+static void
+text_draw(
+	int character)
+{
+	unsigned long irq;
+	int published;
+
+	/* Before the console takes the kernel's characters over, the hardware layer shows them. */
+	published = __atomic_load_n(&text_published, __ATOMIC_ACQUIRE);
+	if (!published) {
+		kern_console_early_putc(character);
+		return;
+	}
+
+	/* Draws the character on the grid. */
+	irq = spin_lock_irqsave(&text_lock);
+
+	screen_putc_locked(character);
 
 	spin_unlock_irqrestore(&text_lock, irq);
 }
@@ -751,8 +820,7 @@ text_putc_try(
 	 */
 	locked = text_try_lock(character);
 	if (locked == TEXT_TRY_SELF) {
-		if (text_board != NULL && text_board->serial_write != NULL)
-			text_board->serial_write(character);
+		line_putc(character);
 		return 0;
 	}
 
@@ -919,9 +987,39 @@ cells_live_locked(
 	return 0;
 }
 
+/*
+ * Sends one character of the kernel's own on the board's serial line, with
+ * a carriage return before a newline; nothing without a line.
+ */
+static void
+line_putc(
+	int character)
+{
+	/* A console whose line is not the console has nothing to send to. */
+	if (text_board == NULL || text_board->serial_write == NULL)
+		return;
+
+	/* A terminal needs the carriage return to start the next line at its left. */
+	if (character == '\n')
+		text_board->serial_write('\r');
+
+	/* The serial line, a teletype, carries every byte, control characters too. */
+	text_board->serial_write(character);
+}
+
 /* Writes one character to the serial line and at the cursor. */
 static void
 putc_locked(
+	int character)
+{
+	/* The line first, then the screen. */
+	line_putc(character);
+	screen_putc_locked(character);
+}
+
+/* Writes one character at the cursor of the grid. */
+static void
+screen_putc_locked(
 	int character)
 {
 	unsigned index;
@@ -930,11 +1028,7 @@ putc_locked(
 	uint8_t stored;
 	int live;
 
-	/* The serial line, a teletype, carries every byte, control characters too. */
-	if (text_board != NULL && text_board->serial_write != NULL)
-		text_board->serial_write(character);
-
-	/* Nothing more without cells that follow the characters. */
+	/* Nothing without cells that follow the characters. */
 	live = cells_live_locked();
 	if (!live)
 		return;

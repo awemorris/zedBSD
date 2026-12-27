@@ -71,6 +71,12 @@ mutate_wrapper() {
 	dir="$WORK/$id/$which"
 	mkdir -p "$dir"
 	cut_function "$src" "$type" "$fn" "$dir/body.inc"
+	# The framebuffer console sends to the line through a function of its own.
+	if [ "$which" = fb ]; then
+		cut_function "$src" "static void" line_putc "$dir/line.inc"
+		cat "$dir/line.inc" "$dir/body.inc" > "$dir/all.inc"
+		cp "$dir/all.inc" "$dir/body.inc"
+	fi
 	cp "$dir/body.inc" "$dir/orig.inc"
 	perl -0pi -e "$expr" "$dir/body.inc"
 	if cmp -s "$dir/orig.inc" "$dir/body.inc"; then
@@ -202,7 +208,7 @@ mutate_wrapper W9 pcat 's/\tif \(character == .\\n.\)\n\t\tkern_io_write_barrier
 # W10: before the console is published, the character is drawn.
 mutate_wrapper W10 fb 's/\tif \(!published\)\n\t\treturn 0;\n//'
 # W11: a processor inside the console does not send the character to the serial line.
-mutate_wrapper W11 fb 's/\t\tif \(text_board != NULL && text_board->serial_write != NULL\)\n\t\t\ttext_board->serial_write\(character\);\n//'
+mutate_wrapper W11 fb 's/\t\tline_putc\(character\);\n//'
 # W12: a processor inside the console takes the lock again as if it had it.
 mutate_wrapper W12 pcat 's/locked != 1/locked == 0/'
 mutate_wrapper W13 pc98 's/locked != 1/locked == 0/'

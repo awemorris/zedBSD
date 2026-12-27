@@ -44,6 +44,12 @@ driver() {
 	    "$root/tests/text-putc-try-host-test.c" -o "$work/$name.bin"
 	"$work/$name.bin"
 	cut_function "$src" "$3" "$4" "$wbody"
+	# The framebuffer console sends to the line through a function of its own.
+	if [ "$2" = TEST_FB ]; then
+		cut_function "$src" "static void" line_putc "$work/$name.line.inc"
+		cat "$work/$name.line.inc" "$wbody" > "$work/$name.wrapper.all.inc"
+		wbody="$work/$name.wrapper.all.inc"
+	fi
 	cc -std=gnu11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
 	    -fno-sanitize-recover=all -D"$2" -DTEXT_PUTC_TRY_BODY="\"$wbody\"" \
 	    "$root/tests/text-putc-try-wrapper-host-test.c" -o "$work/$name.wrapper.bin"

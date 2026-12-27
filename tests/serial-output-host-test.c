@@ -13,7 +13,9 @@
  * function afterwards and never to the hardware layer's console again,
  * that the kernel's character path is published only when nobody else has
  * published one, and that a second or a missing send function changes
- * nothing.
+ * nothing.  It also checks what reaches the line: terminal output goes to
+ * the board's function byte for byte, an escape sequence and a NUL
+ * included, and a newline of the kernel's own gets one carriage return.
  *
  * The console keeps its state in the file, so every case runs in a process
  * of its own, and the case's exit status is the number of checks that
@@ -31,6 +33,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -66,6 +69,9 @@ static unsigned first_count;
 static int second_last = -1;
 static unsigned second_count;
 
+/* Every character the first function received, in order, as far as it holds. */
+static unsigned char first_bytes[64];
+
 /*
  * The number of checks that failed in this process.
  *
@@ -86,6 +92,11 @@ static unsigned test_second_set(void);
 static unsigned test_missing_function(void);
 static unsigned test_fatal_before_set(void);
 static unsigned test_fatal_after_set(void);
+static unsigned test_line_write_before_set(void);
+static unsigned test_line_write_after_set(void);
+static unsigned test_newlines(void);
+static unsigned test_newline_before_set(void);
+static void test_expect_line(const char *expected, size_t length, const char *what);
 static int test_run_case(unsigned (*body)(void), const char *name);
 
 /*
@@ -196,7 +207,11 @@ main(
 	passed += test_run_case(test_missing_function, "a missing function");
 	passed += test_run_case(test_fatal_before_set, "a panic character before a board gives its function");
 	passed += test_run_case(test_fatal_after_set, "a panic character after a board gives its function");
-	cases = 7;
+	passed += test_run_case(test_line_write_before_set, "terminal output before a board gives its function");
+	passed += test_run_case(test_line_write_after_set, "terminal output after a board gives its function");
+	passed += test_run_case(test_newlines, "the kernel's newlines on the line");
+	passed += test_run_case(test_newline_before_set, "a newline before a board gives its function");
+	cases = 11;
 
 	/* Reports a failed case. */
 	if (passed != cases) {
@@ -230,6 +245,8 @@ first_output(
 	int character)
 {
 	/* Remembers what the board's function was asked to write. */
+	if (first_count < sizeof(first_bytes))
+		first_bytes[first_count] = (unsigned char)character;
 	first_last = character;
 	first_count++;
 }
@@ -417,6 +434,110 @@ test_fatal_after_set(
 
 	/* Reports how many checks failed. */
 	return test_failures;
+}
+
+/* Checks that terminal output is not taken before a board gives a function. */
+static unsigned
+test_line_write_before_set(
+	void)
+{
+	int line_only;
+
+	/* The operation exists and reports that the characters take the ordinary path. */
+	test_prepare();
+	test_expect(registered_ops != NULL && registered_ops->line_write != NULL,
+		    "the console has a line_write operation");
+	if (registered_ops == NULL || registered_ops->line_write == NULL)
+		return test_failures;
+	line_only = registered_ops->line_write("x\r\n", 3);
+
+	/* Nothing was sent anywhere. */
+	test_expect(line_only == 0, "line_write reports 0 before the send function");
+	test_expect(early_count == 0U && first_count == 0U, "nothing was sent");
+
+	/* Reports how many checks failed. */
+	return test_failures;
+}
+
+/* Checks that terminal output reaches the board's function as it is. */
+static unsigned
+test_line_write_after_set(
+	void)
+{
+	static const char sent[] = "a\033[1D\r\n\0\nzz";
+	int line_only;
+
+	/* Gives the board's function. */
+	test_prepare();
+	drv_serial_console_set_output(first_output);
+	test_expect(registered_ops != NULL && registered_ops->line_write != NULL,
+		    "the console has a line_write operation");
+	if (registered_ops == NULL || registered_ops->line_write == NULL)
+		return test_failures;
+
+	/* Sends all but the last two bytes: the length, not a NUL, ends the run. */
+	line_only = registered_ops->line_write(sent, sizeof(sent) - 3U);
+
+	/* The line is the whole console and has exactly those bytes. */
+	test_expect(line_only == 1, "line_write reports the line is the whole console");
+	test_expect_line("a\033[1D\r\n\0\n", 9, "the escape sequence, CR LF, NUL and a lone LF are unchanged");
+	test_expect(early_count == 0U, "the hardware layer's console was not called");
+	test_expect(registered_ops->draw == NULL, "a line console has no draw operation");
+
+	/* Reports how many checks failed. */
+	return test_failures;
+}
+
+/* Checks that a newline of the kernel's own, a panic's included, gets one carriage return. */
+static unsigned
+test_newlines(
+	void)
+{
+	/* Gives the board's function and writes through both character operations. */
+	test_prepare();
+	drv_serial_console_set_output(first_output);
+	registered_ops->putc('h');
+	registered_ops->putc('\n');
+	registered_ops->putc_fatal('i');
+	registered_ops->putc_fatal('\n');
+
+	/* Each newline is one carriage return and one line feed. */
+	test_expect_line("h\r\ni\r\n", 6, "each of the kernel's newlines is CR LF");
+
+	/* Reports how many checks failed. */
+	return test_failures;
+}
+
+/* Checks that the hardware layer's console, which adds its own return, gets the bare newline. */
+static unsigned
+test_newline_before_set(
+	void)
+{
+	/* Writes a newline before there is a send function. */
+	test_prepare();
+	registered_ops->putc('\n');
+
+	/* The hardware layer's console got the newline and nothing else. */
+	test_expect(early_count == 1U && early_last == '\n', "the hardware layer's console got only the newline");
+
+	/* Reports how many checks failed. */
+	return test_failures;
+}
+
+/* Checks that the first function received exactly the expected bytes. */
+static void
+test_expect_line(
+	const char *expected,
+	size_t length,
+	const char *what)
+{
+	int same;
+
+	/* The count first, so that the comparison stays inside what was recorded. */
+	same = 0;
+	if (first_count == length && memcmp(first_bytes, expected, length) == 0)
+		same = 1;
+	test_expect(same, what);
 }
 
 /* Runs one case in a process of its own and reports whether it passed. */

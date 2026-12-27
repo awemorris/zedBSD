@@ -224,6 +224,26 @@ struct kern_text_ops {
 	 * before.
 	 */
 	int (*putc_try)(int character);
+
+	/*
+	 * Optionally sends terminal output on the serial line the console
+	 * writes to, exactly as it is: length bytes, a NUL among them being a
+	 * byte like any other and no carriage return added, because the
+	 * terminal's output processing has already applied.  Called in the
+	 * context of putc (interrupts disabled, no sleeping).  Returns 1 when
+	 * the serial line is the whole console, so nothing is left to draw, or
+	 * 0 when there is a screen to draw on (or no serial line); a backend
+	 * that sends bytes here and returns 0 must have draw, or they go out
+	 * a second time through putc.
+	 */
+	int (*line_write)(const char *bytes, size_t length);
+
+	/*
+	 * Optionally draws one character of terminal output as putc does,
+	 * without sending it on the serial line, which line_write already did.
+	 * A backend without it is drawn through putc.
+	 */
+	void (*draw)(int character);
 };
 
 /*
@@ -250,6 +270,16 @@ int kern_text_set_cursor(unsigned row, unsigned column);
 void kern_text_get_cursor(unsigned *row, unsigned *column, int *visible);
 void kern_text_show_cursor(int visible);
 void kern_text_update_cursor(void);
+
+/*
+ * The two halves of terminal output.  kern_text_line_write() sends length
+ * bytes on the console's serial line as they are and returns 1 when that is
+ * the whole console; 0 (also with no display, or a backend without the
+ * operation) means the caller draws the bytes with kern_text_draw(), which
+ * draws one character without sending it on the serial line.
+ */
+int kern_text_line_write(const char *bytes, size_t length);
+void kern_text_draw(int character);
 #endif
 void kern_text_suspend(void);
 void kern_text_resume(void);
