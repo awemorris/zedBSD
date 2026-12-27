@@ -247,6 +247,8 @@ struct cg_target_ops {
 	/* Writes one function's body as assembly text: labels, instructions, the data of jump tables (.p2align, .long), and (C17) the fixed padding bytes of TLS sequences only. */
 	void (*emit_body)(const struct cg_func *func, const struct ir_module *module, struct zc_buf *out);
 	const char *(*register_name)(cg_reg reg, unsigned size);
+	/* Reorders the instructions inside the blocks of an allocated function for the CPU tune names; NULL when the target has no such pass. */
+	void (*schedule)(struct cg_func *func, enum zc_tune tune);
 };
 
 

@@ -103,6 +103,8 @@ cc_SRCS := \
 	riscv64/rv_fp.c \
 	riscv64/rv_isel.c \
 	riscv64/rv_reloc.c \
+	riscv64/rv_sched.c \
+	riscv64/rv_tune.c \
 	i386/i386_abi.c \
 	i386/i386_emit.c \
 	i386/i386_enc.c \
@@ -243,6 +245,8 @@ c89_SRCS := \
 	riscv64/rv_fp.c \
 	riscv64/rv_isel.c \
 	riscv64/rv_reloc.c \
+	riscv64/rv_sched.c \
+	riscv64/rv_tune.c \
 	i386/i386_abi.c \
 	i386/i386_emit.c \
 	i386/i386_enc.c \
@@ -383,6 +387,8 @@ c99_SRCS := \
 	riscv64/rv_fp.c \
 	riscv64/rv_isel.c \
 	riscv64/rv_reloc.c \
+	riscv64/rv_sched.c \
+	riscv64/rv_tune.c \
 	i386/i386_abi.c \
 	i386/i386_emit.c \
 	i386/i386_enc.c \
@@ -523,6 +529,8 @@ c17_SRCS := \
 	riscv64/rv_fp.c \
 	riscv64/rv_isel.c \
 	riscv64/rv_reloc.c \
+	riscv64/rv_sched.c \
+	riscv64/rv_tune.c \
 	i386/i386_abi.c \
 	i386/i386_emit.c \
 	i386/i386_enc.c \
@@ -663,6 +671,8 @@ c11_SRCS := \
 	riscv64/rv_fp.c \
 	riscv64/rv_isel.c \
 	riscv64/rv_reloc.c \
+	riscv64/rv_sched.c \
+	riscv64/rv_tune.c \
 	i386/i386_abi.c \
 	i386/i386_emit.c \
 	i386/i386_enc.c \
@@ -803,6 +813,8 @@ c23_SRCS := \
 	riscv64/rv_fp.c \
 	riscv64/rv_isel.c \
 	riscv64/rv_reloc.c \
+	riscv64/rv_sched.c \
+	riscv64/rv_tune.c \
 	i386/i386_abi.c \
 	i386/i386_emit.c \
 	i386/i386_enc.c \

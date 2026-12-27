@@ -248,7 +248,8 @@ const struct cg_target_ops i386_cg_target_ops = {
 	i386_spill_code,
 	i386_finish_frame,
 	i386_emit_body,
-	i386_register_name
+	i386_register_name,
+	NULL
 };
 
 /*
@@ -264,7 +265,8 @@ const struct cg_target_ops i386_cg_target_ops_pic = {
 	i386_spill_code,
 	i386_finish_frame,
 	i386_emit_body,
-	i386_register_name
+	i386_register_name,
+	NULL
 };
 
 static int i386_is_pair_hard(enum ir_type type);

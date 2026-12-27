@@ -323,6 +323,17 @@ compile_function(
 			failed = 1;
 	}
 
+	/* Orders the instructions of each block for the CPU the module is tuned for, and checks the function again. */
+	if (!failed &&
+	    (machine.passes & IR_PASS_SCHEDULE) != 0 &&
+	    module->tune != ZC_TUNE_NONE &&
+	    ops->schedule != NULL) {
+		ops->schedule(&machine, module->tune);
+		status = cg_verify(&machine, ops, 1, diag);
+		if (status != 0)
+			failed = 1;
+	}
+
 	/* Warns of a frame larger than -Wframe-larger-than= allows, before the function is written; -Werror=frame-larger-than= makes this warning an error. */
 	if (!failed &&
 	    module->has_frame_limit &&

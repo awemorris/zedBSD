@@ -1098,9 +1098,10 @@ The names are
 .BR drop\-extend ,
 .BR place ,
 .BR address ,
-.B fold\-load
+.BR fold\-load ,
+.B loop\-test
 and
-.BR loop\-test ;
+.BR schedule ;
 .B \-O2
 runs
 .B short\-branch
@@ -1115,11 +1116,16 @@ share their part of the stack frame),
 multiplications by powers of two made shifts),
 .B place
 (on riscv64, a conditional branch to the block that follows is inverted, so
-that the block is reached by falling through)
-and
+that the block is reached by falling through),
 .B loop\-test
 (the test of a short loop is copied to the end of the loop, so that a round
-takes one conditional branch);
+takes one conditional branch)
+and
+.B schedule
+(on riscv64, for a CPU whose issue rules
+.B cc
+knows, the instructions inside a block may be put in another order; see
+.BR \-mtune= );
 .B \-Os
 runs these but
 .BR loop\-test ,
@@ -1811,7 +1817,10 @@ For riscv64 the value is one of
 and
 .BR sukuna .
 Any other value is an error.
-The code that is made is the same whatever the CPU.
+The instructions that are used are the same whatever the CPU; the CPU may
+change their order, as
+.B \-mtune=
+says.
 .B sukuna
 does not run compressed instructions: without
 .B \-march=
@@ -1822,7 +1831,22 @@ extension, and a
 that has it is an error.
 .TP
 .BI \-mtune= cpu
-Accepted with any value, and has no effect.
+Accepted with any value.
+For riscv64 it names the CPU that the order of the instructions is chosen
+for, in place of the CPU of
+.BR \-mcpu= .
+Only
+.B sukuna
+has issue rules that
+.B cc
+knows;
+.B \-O2
+and
+.B \-Os
+use them (the
+.B schedule
+pass).
+Any other value, and every value for another target, has no effect.
 .TP
 .B \-m64
 Accepted, with no effect: the target is 64 bit.

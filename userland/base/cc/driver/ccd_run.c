@@ -610,8 +610,9 @@ set_module_options(
 	module->frame_limit = options->frame_limit;
 	module->frame_limit_is_error = options->frame_limit_is_error;
 
-	/* The passes of the level and of -fzcc-pass, and the functions they are limited to. */
+	/* The passes of the level and of -fzcc-pass, the CPU they order for, and the functions they are limited to. */
 	module->passes = options->passes;
+	module->tune = options->tune;
 	module->opt_first = options->opt_first;
 	module->opt_last = options->opt_last;
 	module->opt_list = options->opt_list;
