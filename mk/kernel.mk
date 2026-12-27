@@ -414,6 +414,13 @@ KERN_SOURCES += src/drivers/platform/mp1/mp1-ethernet.c
 KERN_MANPAGES += mp1-ethernet
 endif
 
+# [Moonphaser SoC v1 PCI Express root port driver]
+ifneq ($(filter y,$(CONFIG_DRIVER_MP1_PCIE)),)
+KERN_CPPFLAGS += -DCONFIG_DRIVER_MP1_PCIE=1
+KERN_SOURCES += src/drivers/platform/mp1/mp1-pcie.c
+KERN_MANPAGES += mp1-pcie
+endif
+
 # [PC/AT NE2000-compatible ISA Ethernet driver]
 ifneq ($(filter y,$(CONFIG_DRIVER_NE2000)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_NE2000=1
