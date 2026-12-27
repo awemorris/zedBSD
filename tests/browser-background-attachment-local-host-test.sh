@@ -200,6 +200,31 @@ body { margin: 0; background: #fff; }
 <body><div id="box"><div id="inner"></div></div></body>
 HTML
 
+# A padded scroller with a scroll layer over a local gradient large enough to be painted from its color ramp: the
+# scroll layer stays at the padding box's corner, the gradient covers the scrollable area (with its padding) and
+# moves with it, and neither is painted under the border.
+cat > "$work/mixed_local.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8">
+<style>
+body { margin: 0; background: #fff; }
+#box {
+  width: 100px;
+  height: 100px;
+  padding: 10px;
+  border: 5px solid transparent;
+  overflow: hidden;
+  background-image: linear-gradient(red, red), linear-gradient(135deg, #0f0, #00f);
+  background-size: 20px 20px, auto;
+  background-attachment: scroll, local;
+  background-repeat: no-repeat;
+}
+#inner { width: 200px; height: 600px; }
+</style>
+<body><div id="box"><div id="inner"></div></div>
+<script>var b = document.getElementById('box'); b.scrollLeft = 40; b.scrollTop = 200;</script>
+</body>
+HTML
+
 failed=0
 for mode in single threads; do
 	tflag=""
@@ -212,9 +237,10 @@ for mode in single threads; do
 		for p in rtl_local colrev_local; do
 			timeout 60 "$browser" "$tflag" --render-gpu --settle-ms=300 --width=120 --height=120 --output="$work/${mode}_gpu_${p}.ppm" "$work/${p}.html" >/dev/null 2>&1
 		done
-		for p in border_local border_scroll; do
+		for p in border_local border_scroll mixed_local; do
 			timeout 60 "$browser" "$tflag" --render --settle-ms=300 --width=160 --height=160 --output="$work/${mode}_${p}.ppm" "$work/${p}.html" >/dev/null 2>&1
 		done
+		timeout 60 "$browser" "$tflag" --render-gpu --settle-ms=300 --width=160 --height=160 --output="$work/${mode}_gpu_mixed_local.ppm" "$work/mixed_local.html" >/dev/null 2>&1
 	else
 		timeout 60 "$browser" --run --settle-ms=300 --width=200 --height=200 "$work/computed.html" > "$work/${mode}_computed.out" 2>&1
 		for p in scroll0 scroll60 scroll100 nonscroll_local nonscroll_scroll overflow_clip rtl_local colrev_local; do
@@ -223,9 +249,10 @@ for mode in single threads; do
 		for p in rtl_local colrev_local; do
 			timeout 60 "$browser" --render-gpu --settle-ms=300 --width=120 --height=120 --output="$work/${mode}_gpu_${p}.ppm" "$work/${p}.html" >/dev/null 2>&1
 		done
-		for p in border_local border_scroll; do
+		for p in border_local border_scroll mixed_local; do
 			timeout 60 "$browser" --render --settle-ms=300 --width=160 --height=160 --output="$work/${mode}_${p}.ppm" "$work/${p}.html" >/dev/null 2>&1
 		done
+		timeout 60 "$browser" --render-gpu --settle-ms=300 --width=160 --height=160 --output="$work/${mode}_gpu_mixed_local.ppm" "$work/mixed_local.html" >/dev/null 2>&1
 	fi
 
 	grep -E '^(PASS|FAIL|DONE) ' "$work/${mode}_computed.out" | sed "s/^/[$mode] /"
@@ -316,6 +343,25 @@ for backend, prefix in [("sw", ""), ("gpu", "gpu_")]:
     _, pcol = read_ppm(os.path.join(work, f"{mode}_{prefix}colrev_local.ppm"))
     check_px(f"colrev-local-{backend}-y10-blue", pcol(50, 10), (0, 0, 255))
     check_px(f"colrev-local-{backend}-y90-blue", pcol(50, 90), (0, 0, 255))
+
+# The gradient's line on the scrollable area (220 by 620), which starts 40 left and 200 above the padding box at (5, 5).
+def gradient(x, y):
+    direction = 0.5 ** 0.5
+    line = (220 + 620) * direction
+    t = ((x + 0.5 - (5 - 40) - 110) * direction + (y + 0.5 - (5 - 200) - 310) * direction) / line + 0.5
+    return (0, 255 * (1 - t), 255 * t)
+
+for prefix in ("", "gpu_"):
+    _, pmix = read_ppm(os.path.join(work, f"{mode}_{prefix}mixed_local.ppm"))
+    for x, y in ((2, 60), (60, 2), (127, 60), (60, 127)):
+        check_px(f"mixed-local-{prefix}border-{x}-{y}-white", pmix(x, y), (255, 255, 255))
+    for x, y in ((6, 6), (23, 23)):
+        check_px(f"mixed-local-{prefix}scroll-layer-{x}-{y}-red", pmix(x, y), (255, 0, 0))
+    for x, y in ((6, 40), (40, 6), (60, 60), (123, 6), (6, 123), (123, 123)):
+        got = pmix(x, y)
+        want = gradient(x, y)
+        near = max(abs(g - w) for g, w in zip(got, want)) <= 3
+        check_px(f"mixed-local-{prefix}gradient-{x}-{y}", got if not near else want, want)
 
 sys.exit(0 if ok else 1)
 PY
