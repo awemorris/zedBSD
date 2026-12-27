@@ -825,10 +825,34 @@ vm_call_array(
 	int construct,
 	vm_value *result)
 {
+	int status;
+
+	/* The caller says nothing of what it holds. */
+	status = vm_call_array_from(VM_COVER_NONE, __func__, realm, function, this_value, array, construct, result);
+	return status;
+}
+
+/*
+ * Calls a function with the elements of an array as vm_call_array does, for C
+ * code with a cover or none (vm/gc.h); name is the function that calls.  A
+ * getter of the array's own runs without the cover.
+ */
+int
+vm_call_array_from(
+	struct vm_cover cover,
+	const char *name,
+	struct vm_realm *realm,
+	vm_value function,
+	vm_value this_value,
+	vm_value array,
+	int construct,
+	vm_value *result)
+{
 	struct vm_object *list;
 	struct vm_cell *roots[4];
 	struct spread_call_args held;
 	vm_value *args;
+	size_t mark;
 	uint32_t count;
 	uint32_t index;
 	unsigned registered;
@@ -900,12 +924,17 @@ vm_call_array(
 		held.filled = index + 1U;
 	}
 
-	/* The call, or the construction. */
+	/* The call, or the construction, with the function, its receiver and the list itself pinned. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &function);
+	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_local_values(realm->heap, args, count);
 	if (construct) {
-		status = vm_construct(realm, function, args, count, function, result);
+		status = vm_function_construct_from(cover, name, realm, &function, args, count, &function, result);
 	} else {
-		status = vm_call(realm, function, this_value, args, count, result);
+		status = vm_function_call_from(cover, name, realm, &function, &this_value, args, count, result);
 	}
+	vm_pin_leave(realm->heap, mark);
 
 	/* Release the direct inputs and every argument on all outcomes. */
 cleanup:
@@ -1335,7 +1364,7 @@ spread_iterators_intact(
 	key = vm_key_from_ascii(realm->heap, "next");
 	if (key == VM_VALUE_EMPTY)
 		return 0;
-	found = vm_object_get_own(object, key, &property);
+	found = vm_object_get_own(realm->heap, object, key, &property);
 	if (found <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U || *property.value != vm_value_cell(next))
 		return 0;
 
@@ -1346,7 +1375,7 @@ spread_iterators_intact(
 	for (; object != NULL; object = object->prototype) {
 		if (object->kind == VM_KIND_PROXY || object->native_operations != NULL)
 			return 0;
-		found = vm_object_get_own(object, key, &property);
+		found = vm_object_get_own(realm->heap, object, key, &property);
 		if (found != 0)
 			return 0;
 	}

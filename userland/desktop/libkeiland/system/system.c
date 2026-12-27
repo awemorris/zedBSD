@@ -180,6 +180,7 @@ struct system_account_listener {
 	void (*keys_changed)(void *data, struct wl_proxy *proxy);
 	void (*options)(void *data, struct wl_proxy *proxy, uint32_t key_pin, uint32_t key_touch);
 	void (*methods)(void *data, struct wl_proxy *proxy, uint32_t methods);
+	void (*added)(void *data, struct wl_proxy *proxy, uint32_t request, uint32_t kind, const char *name);
 };
 
 /* The listener of kl_system_sharing_v1's events, in their order. */
@@ -377,6 +378,7 @@ static void system_account_removed(void *data, struct wl_proxy *proxy, uint32_t 
 static void system_account_keys_changed(void *data, struct wl_proxy *proxy);
 static void system_account_options(void *data, struct wl_proxy *proxy, uint32_t key_pin, uint32_t key_touch);
 static void system_account_methods(void *data, struct wl_proxy *proxy, uint32_t methods);
+static void system_account_added(void *data, struct wl_proxy *proxy, uint32_t request, uint32_t kind, const char *name);
 static int system_key_ops(struct kl_system *system);
 static int system_methods_offered(struct kl_system *system);
 static int system_key_secret_valid(const char *secret);
@@ -446,7 +448,8 @@ static const struct system_account_listener system_account_listener = {
 	system_account_removed,
 	system_account_keys_changed,
 	system_account_options,
-	system_account_methods
+	system_account_methods,
+	system_account_added
 };
 
 /* The sharing object's callbacks (ws089-p025). */
@@ -3736,6 +3739,8 @@ kl_system_account_add_key(
 	system->view.refused_request = 0U;
 	system->view.refused_reason[0] = '\0';
 	system->view.touched = 0U;
+	system->view.key_added_kind = 0U;
+	system->view.key_added_name[0] = '\0';
 
 	/* Sent with the application's next flush. */
 	number = system_number(system, request);
@@ -4244,6 +4249,8 @@ kl_system_account_key_pin(
 	system->view.refused_request = 0U;
 	system->view.refused_reason[0] = '\0';
 	system->view.touched = 0U;
+	system->view.key_added_kind = 0U;
+	system->view.key_added_name[0] = '\0';
 
 	/* Sent with the application's next flush (an empty current sets the first PIN). */
 	number = system_number(system, request);
@@ -4443,6 +4450,26 @@ kl_system_account_key_removed(
 
 	/* The count. */
 	return system->view.key_removed;
+}
+
+/* Gives the transport kind (1 usb, 2 nfc) and sanitized product name of the last added key. */
+int
+kl_system_account_key_enrolled(
+	const struct kl_system *system,
+	unsigned *kind,
+	char *name,
+	size_t size)
+{
+	/* None without a system or a reported transport kind. */
+	if (system == NULL || system->view.key_added_kind == 0U)
+		return 0;
+	if (kind != NULL)
+		*kind = system->view.key_added_kind;
+	if (name != NULL && size > 0U)
+		(void)snprintf(name, size, "%s", system->view.key_added_name);
+
+	/* Reported. */
+	return 1;
 }
 
 /*
@@ -5334,6 +5361,28 @@ system_account_methods(
 	system = data;
 	system->view.methods_known = 1U;
 	system->view.methods = methods & KL_SYSTEM_METHODS_ALL;
+}
+
+/* Keeps the transport kind and product name of a newly added key, told before its result. */
+static void
+system_account_added(
+	void *data,
+	struct wl_proxy *proxy,
+	uint32_t request,
+	uint32_t kind,
+	const char *name)
+{
+	struct kl_system *system;
+
+	UNUSED_PARAMETER(proxy);
+	UNUSED_PARAMETER(request);
+
+	/* Keep the reported transport kind and name. */
+	system = data;
+	system->view.key_added_kind = kind;
+	system->view.key_added_name[0] = '\0';
+	if (name != NULL)
+		(void)snprintf(system->view.key_added_name, sizeof(system->view.key_added_name), "%s", name);
 }
 
 /* Keeps an answered request of any object. */

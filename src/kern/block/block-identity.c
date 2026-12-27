@@ -94,11 +94,14 @@ block_identity_resolve(
 	struct disk **result)
 {
 	struct block_identity identity;
+	struct disk *disks[DISK_MAX];
 	struct disk *match;
 	struct disk *candidate;
 	const char *value;
 	unsigned required;
+	unsigned count;
 	unsigned i;
+	unsigned j;
 	int first_error;
 	int content_error;
 	int error;
@@ -143,11 +146,15 @@ block_identity_resolve(
 	if (*value == '\0')
 		return EINVAL;
 
-	/* Scans every disk for the field value. */
-	for (i = 0; i < disk_count(); i++) {
-		candidate = disk_at(i);
-		if (candidate == NULL)
-			continue;
+	/*
+	 * Takes a single-lock snapshot of every live disk before any I/O so
+	 * that a disk detached mid-scan cannot shift later entries past the
+	 * walk.  The registry holds at most DISK_MAX disks, so every live
+	 * disk fits.
+	 */
+	count = disk_snapshot(disks, DISK_MAX);
+	for (i = 0; i < count; i++) {
+		candidate = disks[i];
 
 		/* A partition field needs no header read. */
 		content_error = 0;
@@ -186,6 +193,8 @@ block_identity_resolve(
 			if (match != NULL) {
 				disk_release(candidate);
 				disk_release(match);
+				for (j = i + 1U; j < count; j++)
+					disk_release(disks[j]);
 				return EEXIST;
 			}
 

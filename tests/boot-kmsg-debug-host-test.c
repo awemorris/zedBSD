@@ -213,6 +213,18 @@ test_unknown_name(void)
 	expect(error == 0, "kmsg.debugx=1 is accepted");
 	expect(kern_boot_parameters_unknown_count(&parameters) == 1U, "kmsg.debugx is an unknown name");
 	expect(kern_boot_parameters_value(&parameters, KERN_BOOT_PARAMETER_KMSG_DEBUG) == NULL, "kmsg.debugx is not kmsg.debug");
+
+	/* HAL-owned parameters are recognized and passed over without checking values. */
+	error = parse_line(&parameters, "cpus=1 amd64.nmi-test=5,2 vf2.fb=nocache");
+	expect(error == 0, "cpus, amd64.nmi-test, and vf2.fb are accepted");
+	expect(kern_boot_parameters_unknown_count(&parameters) == 0U, "HAL parameters are not counted as unknown");
+
+	error = parse_line(&parameters, "cpus=1 amd64.nmi-test= vf2.fb= bogus=1");
+	expect(error == 0, "HAL parameters with empty values and a trailing unknown are accepted");
+	expect(kern_boot_parameters_unknown_count(&parameters) == 1U, "only the truly unknown parameter is counted");
+	expect(kern_boot_parameters_unknown_name(&parameters, NULL) != NULL &&
+	    strcmp(kern_boot_parameters_unknown_name(&parameters, NULL), "bogus") == 0,
+	    "first unknown name is bogus, not cpus");
 }
 
 /* The value of a token, found before the line is parsed. */

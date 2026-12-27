@@ -1170,6 +1170,42 @@ disk_at(
 }
 
 /*
+ * Collects referenced pointers to up to capacity live disks in registration
+ * order under a single hold of the registry lock.
+ *
+ * If more than capacity disks are registered, only the first capacity disks
+ * are referenced and placed in out; the rest are left untouched.  Callers
+ * passing an array of DISK_MAX entries always receive every live disk because
+ * the registry holds at most DISK_MAX disks at once.
+ */
+unsigned
+disk_snapshot(
+	struct disk **out,
+	unsigned capacity)
+{
+	struct disk *disk;
+	unsigned count;
+	bool enabled;
+
+	if (out == NULL || capacity == 0U)
+		return 0U;
+
+	count = 0U;
+	enabled = disk_lock();
+
+	for (disk = disk_head;
+	     disk != NULL && count < capacity;
+	     disk = disk->d_next) {
+		refcount_get(&disk->d_refs);
+		out[count++] = disk;
+	}
+
+	disk_unlock(enabled);
+
+	return count;
+}
+
+/*
  * Takes a reference to a registered disk.
  */
 void

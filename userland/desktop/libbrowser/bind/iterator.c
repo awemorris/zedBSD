@@ -150,7 +150,7 @@ bind_create_node_iterator(
 	/* XML Documents retain their relevant realm through the private prototype snapshot. */
 	document = (struct dom_document *)receiver;
 	if (document->binding_prototypes != NULL) {
-		status = vm_object_get(document->binding_prototypes, vm_value_int32(BIND_NODE_ITERATOR), &snapshot);
+		status = vm_object_get(realm->heap, document->binding_prototypes, vm_value_int32(BIND_NODE_ITERATOR), &snapshot);
 		if (status != 0)
 			return status;
 

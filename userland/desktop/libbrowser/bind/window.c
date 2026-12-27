@@ -2797,7 +2797,7 @@ window_make_replaceable(
 	key = vm_key_from_ascii(realm->heap, name);
 	if (key == VM_VALUE_EMPTY)
 		return ENOMEM;
-	found = vm_object_get_own(realm->global, key, &property);
+	found = vm_object_get_own(realm->heap, realm->global, key, &property);
 	if (found < 0)
 		return -found;
 	if (found == 0 || (property.attributes & VM_PROPERTY_ACCESSOR) == 0U)

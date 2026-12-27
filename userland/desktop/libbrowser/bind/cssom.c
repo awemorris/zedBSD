@@ -892,7 +892,7 @@ cssom_make_root(
 	prototype = NULL;
 	status = 0;
 	if (document->binding_prototypes != NULL) {
-		status = vm_object_get(document->binding_prototypes, vm_value_int32(index), &snapshot);
+		status = vm_object_get(heap, document->binding_prototypes, vm_value_int32(index), &snapshot);
 		if (status == 0) {
 			if (snapshot == VM_VALUE_UNDEFINED) {
 				status = EINVAL;

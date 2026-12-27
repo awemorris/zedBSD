@@ -140,7 +140,7 @@ implementation_of_document(
 	state->prototypes = prototypes;
 
 	/* Reads the receiver Document's own DOMImplementation prototype. */
-	status = vm_object_get(prototypes, vm_value_int32(BIND_DOM_IMPLEMENTATION), &prototype);
+	status = vm_object_get(document->heap, prototypes, vm_value_int32(BIND_DOM_IMPLEMENTATION), &prototype);
 	if (status != 0)
 		goto cleanup;
 

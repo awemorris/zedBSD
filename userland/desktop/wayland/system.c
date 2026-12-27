@@ -205,10 +205,11 @@ struct system_network_wait {
 #define SYSTEM_PIN_MIN		4U
 #define SYSTEM_PIN_MAX		6U
 
-/* What the change that waits is (system_state.pin_kind, ws199-p001): a PIN's or a key's change, what the keys are, or a key's own operation. */
+/* What the change that waits is (system_state.pin_kind): a PIN's or a key's change, what the keys are, a key's own operation, or adding a key. */
 #define SYSTEM_PIN_CHANGE	0U
 #define SYSTEM_PIN_KEYINFO	1U
 #define SYSTEM_PIN_KEYOP	2U
+#define SYSTEM_PIN_ADD_KEY	3U
 #define SYSTEM_HOME_MAX		512U
 
 /* A mount or an eject waiting for volumed: the backend's number, and who asked (client, object, request). */
@@ -1191,9 +1192,11 @@ kwl_system_pin_answer(
 	struct kwl_client *client;
 	struct kwl_object *object;
 	struct system_devices_wait *wait;
-	unsigned char payload[64];
+	unsigned char payload[128];
+	char enrolled_name[KL_BACKEND_KEY_NAME];
 	const char *reason;
 	size_t offset;
+	unsigned enrolled_kind;
 	unsigned kind;
 
 	/* Only a change that waits takes it. */
@@ -1223,6 +1226,18 @@ kwl_system_pin_answer(
 			offset = system_put_word(payload, 0U, wait->number);
 			offset = system_put_word(payload, offset, kl_backend_session_key_removed(server->backend));
 			(void)kwl_emit(object->client, object->id, KL_SYSTEM_ACCOUNT_EVENT_REMOVED, payload, offset);
+		}
+
+		/* A key's registration: transport kind and product name when reported by the backend. */
+		if (kind == SYSTEM_PIN_ADD_KEY && error == 0 && object->version >= KL_SYSTEM_SINCE_KEY_ADDED) {
+			enrolled_kind = 0U;
+			enrolled_name[0] = '\0';
+			if (kl_backend_session_key_enrolled(server->backend, &enrolled_kind, enrolled_name, sizeof(enrolled_name))) {
+				offset = system_put_word(payload, 0U, wait->number);
+				offset = system_put_word(payload, offset, enrolled_kind);
+				offset = system_put_string(payload, offset, enrolled_name);
+				(void)kwl_emit(object->client, object->id, KL_SYSTEM_ACCOUNT_EVENT_ADDED, payload, offset);
+			}
 		}
 
 		/* A refusal's word first, then the result. */
@@ -2512,6 +2527,10 @@ system_key_begin(
 	system_state.pin.number = number;
 	system_state.pin_waiting = 1U;
 	system_state.pin_key = 1U;
+	if (opcode == KL_SYSTEM_ACCOUNT_ADD_KEY)
+		system_state.pin_kind = SYSTEM_PIN_ADD_KEY;
+	else
+		system_state.pin_kind = SYSTEM_PIN_CHANGE;
 
 	/* Succeeded: the change is asked. */
 	return 0;

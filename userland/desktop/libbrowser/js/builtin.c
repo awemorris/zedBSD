@@ -199,7 +199,7 @@ builtin_path_value(
 		key = vm_key_from_ascii(realm->heap, step);
 		if (key == VM_VALUE_EMPTY)
 			return ENOMEM;
-		found = vm_object_get_own((struct vm_object *)vm_value_as_cell(*value), key, &property);
+		found = vm_object_get_own(realm->heap, (struct vm_object *)vm_value_as_cell(*value), key, &property);
 		if (found < 0)
 			return vm_lookup_status(found);
 		if (found == 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
@@ -314,8 +314,8 @@ js_builtin_part_value(
 	struct vm_property property;
 	int found;
 
-	/* The element, which the part's array holds as an own data property. */
-	found = vm_object_get_own(part, vm_value_int32((int32_t)index), &property);
+	/* The element, which the part, an ordinary object, holds as an own data property. */
+	found = vm_object_get_own_ordinary(part, vm_value_int32((int32_t)index), &property);
 	if (found < 0)
 		return vm_lookup_status(found);
 	if (found == 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
@@ -358,7 +358,7 @@ builtin_frame_hide(
 		if (key == VM_VALUE_EMPTY)
 			return;
 		/* A global object's value made later is made, so that the function found is the one script sees. */
-		found = vm_object_get_own((struct vm_object *)vm_value_as_cell(value), key, &property);
+		found = vm_object_get_own(realm->heap, (struct vm_object *)vm_value_as_cell(value), key, &property);
 		if (found <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
 			return;
 		value = *property.value;

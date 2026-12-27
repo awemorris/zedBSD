@@ -667,9 +667,9 @@ page_focus_at(
 }
 
 /*
- * Moves the focus to what the mouse's press landed on, as its pointer events found it; the node the listeners took out
- * of the document (or whose document the page no longer shows, as when they took out its iframe), or a press the page
- * did not keep, is looked for again at the point (page_focus_at).
+ * Moves the focus to what the mouse's press landed on, as its pointer events found it; when the listeners took that
+ * node out of the document (or hid the document that showed it), the focus clears instead of moving to another element
+ * that shifted under the point.  A press the page did not keep is looked for at the point (page_focus_at).
  */
 int
 page_focus_pressed(
@@ -682,8 +682,10 @@ page_focus_pressed(
 	page->focus_landed = 0;
 	node = page->pointers[0].pressed;
 	page->pointers[0].pressed = NULL;
-	if (node == NULL || node->document == NULL || !dom_is_connected(node) || !input_shown_document(page, node->document, NULL))
+	if (node == NULL)
 		return page_focus_at(page, pointer);
+	if (node->document == NULL || !dom_is_connected(node) || !input_shown_document(page, node->document, NULL))
+		return input_focus_node(page, NULL, pointer);
 	return input_focus_node(page, node, pointer);
 }
 

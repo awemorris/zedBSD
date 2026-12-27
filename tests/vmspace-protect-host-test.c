@@ -2850,6 +2850,26 @@ run_shared_sync(
 	object_sync_error = 0;
 	error = vmspace_sync(vm, BASE, 6 * PAGE_SIZE, MS_SYNC);
 	CHECK(error == ENOMEM);
+
+	/* Aligned ranges outside the user address space fail with ENOMEM. */
+	error = vmspace_sync(vm, 0, PAGE_SIZE, MS_SYNC);
+	CHECK(error == ENOMEM);
+	error = vmspace_sync(vm, (uintptr_t)1U << 50, PAGE_SIZE, MS_SYNC);
+	CHECK(error == ENOMEM);
+	error = vmspace_sync(vm, BASE, (size_t)1U << 50, MS_SYNC);
+	CHECK(error == ENOMEM);
+
+	/* Misaligned ranges, zero length, and bad flags fail with EINVAL. */
+	error = vmspace_sync(vm, BASE + 1, PAGE_SIZE, MS_SYNC);
+	CHECK(error == EINVAL);
+	error = vmspace_sync(vm, BASE, 0, MS_SYNC);
+	CHECK(error == EINVAL);
+	error = vmspace_sync(vm, BASE, PAGE_SIZE + 1, MS_SYNC);
+	CHECK(error == EINVAL);
+	error = vmspace_sync(vm, BASE, PAGE_SIZE, 0);
+	CHECK(error == EINVAL);
+	error = vmspace_sync(vm, BASE, PAGE_SIZE, MS_ASYNC | MS_SYNC);
+	CHECK(error == EINVAL);
 }
 
 /*

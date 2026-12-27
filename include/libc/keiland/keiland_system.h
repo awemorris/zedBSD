@@ -1490,6 +1490,13 @@ int kl_system_account_replugged(struct kl_system *system, uint32_t *request);
 unsigned kl_system_account_key_removed(const struct kl_system *system);
 
 /*
+ * Gives the transport kind (1 USB, 2 NFC) and sanitized product name of the
+ * last security key added by kl_system_account_add_key (KL_VERSION 128).
+ * Returns 1 when reported, 0 otherwise.
+ */
+int kl_system_account_key_enrolled(const struct kl_system *system, unsigned *kind, char *name, size_t size);
+
+/*
  * Whether the user's security key asks its PIN to sign in (key_pin 1) and its
  * touch to unlock (key_touch 1), as the compositor last told with each
  * enrolled (KL_VERSION 77): 1 when known.  Set with

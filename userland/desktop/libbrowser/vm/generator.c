@@ -63,6 +63,10 @@ static const struct vm_cell_type async_request_type = {
 	"async generator request", async_request_trace, NULL, 0
 };
 
+static int generator_resume(struct vm_cover cover, struct vm_realm *realm, vm_value generator_value, vm_value value, int how, vm_value *result, int *done, int *direct_result, struct vm_realm **result_realm);
+static int generator_resume_run(struct vm_realm *realm, vm_value generator_value, vm_value value, int how, vm_value *result, int *done, int *direct_result, struct vm_realm **result_realm);
+static int generator_continue(struct vm_cover cover, struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how);
+static int generator_continue_run(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how);
 static int async_generator_drain(struct vm_realm *realm, struct vm_generator *generator);
 static int async_generator_settle(struct vm_realm *realm, struct vm_generator *generator, int status, vm_value value, int suspended);
 static int async_generator_complete(struct vm_realm *realm, struct vm_generator *generator, int reject, vm_value value, int done);
@@ -178,6 +182,73 @@ vm_generator_resume(
 	int *direct_result,
 	struct vm_realm **result_realm)
 {
+	int status;
+
+	/* The caller says nothing of what it holds. */
+	status = generator_resume(VM_COVER_NONE, realm, generator_value, value, how, result, done, direct_result, result_realm);
+	return status;
+}
+
+/*
+ * Resumes a generator object as vm_generator_resume does, for C code that
+ * has a cover (vm/gc.h).
+ */
+int
+vm_generator_resume_covered(
+	struct vm_cover cover,
+	struct vm_realm *realm,
+	vm_value generator_value,
+	vm_value value,
+	int how,
+	vm_value *result,
+	int *done,
+	int *direct_result,
+	struct vm_realm **result_realm)
+{
+	int status;
+
+	/* The cover is the caller's. */
+	status = generator_resume(cover, realm, generator_value, value, how, result, done, direct_result, result_realm);
+	return status;
+}
+
+/* Resumes a generator object for C code, counted by the cover for as long as it runs. */
+static int
+generator_resume(
+	struct vm_cover cover,
+	struct vm_realm *realm,
+	vm_value generator_value,
+	vm_value value,
+	int how,
+	vm_value *result,
+	int *done,
+	int *direct_result,
+	struct vm_realm **result_realm)
+{
+	struct vm_segment_call call;
+	struct vm_agent *agent;
+	int status;
+
+	/* The C code that resumes waits meanwhile. */
+	agent = realm->heap->agent;
+	vm_segment_enter(agent, cover, "vm_generator_resume", &call);
+	status = generator_resume_run(realm, generator_value, value, how, result, done, direct_result, result_realm);
+	vm_segment_leave(agent, &call);
+	return status;
+}
+
+/* Resumes a generator object, whatever counted it. */
+static int
+generator_resume_run(
+	struct vm_realm *realm,
+	vm_value generator_value,
+	vm_value value,
+	int how,
+	vm_value *result,
+	int *done,
+	int *direct_result,
+	struct vm_realm **result_realm)
+{
 	struct vm_generator *generator;
 	struct vm_object *object;
 	vm_value yielded;
@@ -260,6 +331,61 @@ vm_generator_resume(
  */
 int
 vm_generator_continue(
+	struct vm_realm *realm,
+	struct vm_generator *generator,
+	vm_value value,
+	int how)
+{
+	int status;
+
+	/* The caller says nothing of what it holds. */
+	status = generator_continue(VM_COVER_NONE, realm, generator, value, how);
+	return status;
+}
+
+/*
+ * Goes on with an async function's run as vm_generator_continue does, for C
+ * code that has a cover (vm/gc.h).
+ */
+int
+vm_generator_continue_covered(
+	struct vm_cover cover,
+	struct vm_realm *realm,
+	struct vm_generator *generator,
+	vm_value value,
+	int how)
+{
+	int status;
+
+	/* The cover is the caller's. */
+	status = generator_continue(cover, realm, generator, value, how);
+	return status;
+}
+
+/* Goes on with an async function's run for C code, counted by the cover for as long as it runs. */
+static int
+generator_continue(
+	struct vm_cover cover,
+	struct vm_realm *realm,
+	struct vm_generator *generator,
+	vm_value value,
+	int how)
+{
+	struct vm_segment_call call;
+	struct vm_agent *agent;
+	int status;
+
+	/* The C code that goes on with it waits meanwhile. */
+	agent = realm->heap->agent;
+	vm_segment_enter(agent, cover, "vm_generator_continue", &call);
+	status = generator_continue_run(realm, generator, value, how);
+	vm_segment_leave(agent, &call);
+	return status;
+}
+
+/* Goes on with an async function's run, whatever counted it. */
+static int
+generator_continue_run(
 	struct vm_realm *realm,
 	struct vm_generator *generator,
 	vm_value value,
@@ -896,7 +1022,9 @@ async_request_trace(
  * Queues a resumption of an async generator (next, return or throw, by
  * how) and gives the promise of its iterator result.  A receiver that is
  * no async generator gives a promise rejected with a TypeError, and does
- * not throw.  Returns 0 or an errno value.
+ * not throw.  The generator's body may run at once; what the C code that asks
+ * holds is not known here, so that counts as a call without a cover (vm/gc.h).
+ * Returns 0 or an errno value.
  */
 int
 vm_async_generator_enqueue(
@@ -906,9 +1034,11 @@ vm_async_generator_enqueue(
 	vm_value value,
 	vm_value *promise)
 {
+	struct vm_segment_call call;
 	struct vm_async_request *request;
 	struct vm_generator *generator;
 	struct vm_object *object;
+	struct vm_agent *agent;
 	struct vm_cell *root;
 	vm_value reason;
 	vm_value made;
@@ -961,9 +1091,12 @@ vm_async_generator_enqueue(
 	generator->queue_last = request;
 	vm_heap_barrier(realm->heap, &generator->cell, request);
 
-	/* A generator that is not running goes on with the queue now. */
+	/* A generator that is not running goes on with the queue now, and the C code that asked waits meanwhile. */
 	if (generator->state != VM_GENERATOR_RUNNING && generator->state != VM_GENERATOR_AWAITING_RETURN) {
+		agent = realm->heap->agent;
+		vm_segment_enter(agent, VM_COVER_NONE, __func__, &call);
 		status = async_generator_drain(realm, generator);
+		vm_segment_leave(agent, &call);
 		if (status != 0)
 			goto cleanup;
 	}

@@ -33,6 +33,24 @@ static int reflection_scalar(struct vm_realm *realm, struct vm_string *text, str
 static int reflection_this(struct vm_realm *realm, vm_value receiver, int tag, struct dom_element **element);
 static int reflection_enum_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const char *const *keywords, vm_value *result);
 static int reflection_parse_ulong(const struct vm_string *text, uint32_t *number);
+static int reflection_set_null_empty(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const vm_value *args, unsigned count);
+
+/* A reflected [LegacyNullToEmptyString] string attribute: null writes the empty string. */
+#define REFLECT_STRING_NULL_EMPTY(linkage, function, tag, attribute) \
+	linkage int function##_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		UNUSED_PARAMETER(args); \
+		UNUSED_PARAMETER(count); \
+		return bind_reflection_get(realm, this_value, tag, attribute, result); \
+	} \
+	linkage int function##_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		int error; \
+		error = reflection_set_null_empty(realm, this_value, tag, attribute, args, count); \
+		if (error == 0) \
+			*result = VM_VALUE_UNDEFINED; \
+		return error; \
+	}
 
 /* A reflected boolean attribute: presence is true, and setting adds the empty attribute or removes it. */
 #define REFLECT_BOOLEAN(linkage, function, tag, attribute) \
@@ -159,7 +177,7 @@ REFLECT_STRING(static, object_height, DOM_TAG_OBJECT, "height")
 REFLECT_STRING(static, object_use_map, DOM_TAG_OBJECT, "usemap")
 REFLECT_STRING(static, object_align, DOM_TAG_OBJECT, "align")
 REFLECT_STRING(static, object_archive, DOM_TAG_OBJECT, "archive")
-REFLECT_STRING(static, object_border, DOM_TAG_OBJECT, "border")
+REFLECT_STRING_NULL_EMPTY(static, object_border, DOM_TAG_OBJECT, "border")
 REFLECT_STRING(static, object_code, DOM_TAG_OBJECT, "code")
 REFLECT_STRING(static, object_code_type, DOM_TAG_OBJECT, "codetype")
 REFLECT_STRING(static, object_standby, DOM_TAG_OBJECT, "standby")
@@ -309,8 +327,8 @@ IFRAME_STRING(width, "width")
 IFRAME_STRING(height, "height")
 IFRAME_STRING(allow, "allow")
 IFRAME_STRING(align, "align")
-IFRAME_STRING(margin_width, "marginwidth")
-IFRAME_STRING(margin_height, "marginheight")
+REFLECT_STRING_NULL_EMPTY(, bind_iframe_margin_width, DOM_TAG_IFRAME, "marginwidth")
+REFLECT_STRING_NULL_EMPTY(, bind_iframe_margin_height, DOM_TAG_IFRAME, "marginheight")
 REFLECT_URL(, bind_iframe_long_desc, DOM_TAG_IFRAME, "longdesc")
 REFLECT_BOOLEAN(, bind_iframe_allow_fullscreen, DOM_TAG_IFRAME, "allowfullscreen")
 
@@ -1131,6 +1149,48 @@ bind_reflection_get(
 		return error;
 
 	/* Succeeded: an absent attribute is represented without creating one. */
+	return 0;
+}
+
+/* Reflects one [LegacyNullToEmptyString] DOMString setter through existing DOM mutation storage. */
+static int
+reflection_set_null_empty(
+	struct vm_realm *realm,
+	vm_value receiver,
+	int tag,
+	const char *name,
+	const vm_value *args,
+	unsigned count)
+{
+	struct dom_element *element;
+	vm_value value;
+	size_t mark;
+	int error;
+
+	/* Rejects a foreign receiver before evaluating the setter argument. */
+	error = reflection_this(realm, receiver, tag, &element);
+	if (error != 0)
+		return error;
+
+	/* Null converts to the empty string per Web IDL [LegacyNullToEmptyString]. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
+	value = js_argument(args, count, 0);
+	if (value == VM_VALUE_NULL) {
+		error = bind_string(realm, "", &value);
+		if (error != 0) {
+			vm_pin_leave(realm->heap, mark);
+			return error;
+		}
+	}
+
+	/* Converts the argument once and writes it. */
+	error = bind_reflection_write(realm, element, name, value);
+	vm_pin_leave(realm->heap, mark);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: both script and content-attribute views see the same value. */
 	return 0;
 }
 

@@ -180,7 +180,7 @@ vm_define_method(
 	/* An accessor's half joins the other half already there. */
 	getter = VM_VALUE_UNDEFINED;
 	setter = VM_VALUE_UNDEFINED;
-	found = vm_object_get_own(object, key, &property);
+	found = vm_object_get_own(realm->heap, object, key, &property);
 	if (found < 0)
 		return vm_lookup_status(found);
 
@@ -260,7 +260,7 @@ vm_set_function_name(
 	name_key = vm_key_from_ascii(realm->heap, "name");
 	if (name_key == VM_VALUE_EMPTY)
 		return ENOMEM;
-	found = vm_object_get_own(object, name_key, &property);
+	found = vm_object_get_own(realm->heap, object, name_key, &property);
 	if (found < 0)
 		return vm_lookup_status(found);
 	if (!found || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)

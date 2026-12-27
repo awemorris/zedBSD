@@ -485,10 +485,14 @@ vm_function_create(
 	struct vm_code *code)
 {
 	vm_value made;
+	size_t mark;
 	int error;
 
-	/* The function, whose name and length come from the code. */
+	/* The function, whose name and length come from the code, is pinned while it is made. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
 	error = vm_function_new(realm, code, &made);
+	vm_pin_leave(realm->heap, mark);
 	if (error != 0)
 		return NULL;
 
@@ -504,10 +508,14 @@ vm_env_create(
 	uint32_t count)
 {
 	vm_value made;
+	size_t mark;
 	int error;
 
-	/* The environment, each slot undefined. */
+	/* The environment, each slot undefined, is pinned while it is made. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &made);
 	error = vm_env_new(heap, parent, count, &made);
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return NULL;
 

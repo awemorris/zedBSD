@@ -88,6 +88,7 @@ static void check(int good, int line, const char *text);
 static void check_text(const char *actual, const char *expected, int line);
 static void test_sudo_card(void);
 static void test_login_card(void);
+static void test_probe_verify(void);
 static void test_job(void);
 static void run_helper(const struct world *given, int fresh_card, int presence, char *answer, size_t answer_size,
     char *events, size_t events_size);
@@ -122,6 +123,7 @@ main(int argc, char **argv)
 	test_login_card();
 	if (!dump) {
 		test_sudo_card();
+		test_probe_verify();
 		test_job();
 	}
 	printf("sudo-passkey-fido2-host-test: %d checks, %d failures\n", checks, failures);
@@ -312,7 +314,7 @@ run_helper(const struct world *given, int fresh_card, int presence, char *answer
 		terminated = 0;
 		memset(delivered, 0, sizeof(delivered));
 		events_pipe = event_pipe[1];
-		fido2_helper(&devices, &job, answer_pipe[1], 79, 79);
+		fido2_helper(&devices, &job, -1, answer_pipe[1], 79, 79);
 		_exit(99);
 	}
 	(void)close(answer_pipe[1]);
@@ -321,6 +323,90 @@ run_helper(const struct world *given, int fresh_card, int presence, char *answer
 	read_all(event_pipe[0], events, events_size);
 	(void)waitpid(child, &status, 0);
 	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+/* Verifies that the helper sends the PIN only to a key whose silent probe the parent accepted. */
+static void
+test_probe_verify(void)
+{
+	static const struct world two_usb = { 2, 1, 0, { { 0, { 0 }, { 0 }, 0, 0, 0 } }, 0 };
+	static struct fido2_devices devices;
+	static struct fido2_job job;
+	static uint8_t credential[1] = { 9 };
+	int answer_pipe[2];
+	int reply_pipe[2];
+	int event_pipe[2];
+	char line[256];
+	char events[256];
+	FILE *reader;
+	pid_t child;
+	int status;
+	int accept_second;
+
+	/* Case 1: first USB key rejected, second accepted; Case 2: both rejected. */
+	for (accept_second = 1; accept_second >= 0; accept_second--) {
+		memset(&devices, 0, sizeof(devices));
+		memset(&job, 0, sizeof(job));
+		job.kind = FIDO2_JOB_ASSERT;
+		job.presence = 1;
+		(void)snprintf(job.pin, sizeof(job.pin), "1234");
+		job.ids[0] = credential;
+		job.id_sizes[0] = sizeof(credential);
+		job.id_count = 1;
+		devices.count = 2;
+		devices.handles[0].descriptor = 50;
+		devices.handles[1].descriptor = 51;
+		if (pipe(answer_pipe) != 0 || pipe(reply_pipe) != 0 || pipe(event_pipe) != 0)
+			exit(2);
+		(void)fflush(stdout);
+		child = fork();
+		if (child == 0) {
+			(void)close(answer_pipe[0]);
+			(void)close(reply_pipe[1]);
+			(void)close(event_pipe[0]);
+			world = &two_usb;
+			now_ms = 0;
+			terminated = 0;
+			memset(delivered, 0, sizeof(delivered));
+			events_pipe = event_pipe[1];
+			fido2_helper(&devices, &job, reply_pipe[0], answer_pipe[1], 79, 79);
+			_exit(99);
+		}
+		(void)close(answer_pipe[1]);
+		(void)close(reply_pipe[0]);
+		(void)close(event_pipe[1]);
+		reader = fdopen(answer_pipe[0], "r");
+		if (reader == NULL)
+			exit(2);
+
+		/* Reject the first key's silent probe, then accept or reject the second. */
+		CHECK(fgets(line, sizeof(line), reader) != NULL);
+		CHECK_TEXT(line, "probe 01 02 03\n");
+		CHECK(write(reply_pipe[1], "no\n", 3) == 3);
+		CHECK(fgets(line, sizeof(line), reader) != NULL);
+		CHECK_TEXT(line, "probe 01 02 04\n");
+		if (accept_second) {
+			CHECK(write(reply_pipe[1], "ok\n", 3) == 3);
+			CHECK(fgets(line, sizeof(line), reader) != NULL);
+			CHECK_TEXT(line, "touch\n");
+			CHECK(fgets(line, sizeof(line), reader) != NULL);
+			CHECK_TEXT(line, "assertion 01 02 04\n");
+		} else {
+			CHECK(write(reply_pipe[1], "no\n", 3) == 3);
+			CHECK(fgets(line, sizeof(line), reader) != NULL);
+			CHECK_TEXT(line, "fail no-key\n");
+		}
+		(void)fclose(reader);
+		(void)close(reply_pipe[1]);
+		read_all(event_pipe[0], events, sizeof(events));
+		(void)waitpid(child, &status, 0);
+		CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+		CHECK(strstr(events, "pin 0@") == NULL);
+		if (accept_second)
+			CHECK(strstr(events, "pin 1@") != NULL);
+		else
+			CHECK(strstr(events, "pin ") == NULL);
+	}
 }
 
 /* The request's words and what they ask of the helper. */
@@ -717,6 +803,8 @@ pk_ctap2_get_assertion(struct pk_device *device, const struct pk_assertion_reque
 	reply->auth_data[0] = 2;
 	reply->auth_data_size = 1;
 	reply->signature[0] = 3;
+	if (card->descriptor < 100 && handle->descriptor > 50)
+		reply->signature[0] = (uint8_t)(3 + (handle->descriptor - 50));
 	reply->signature_size = 1;
 	return 0;
 }
@@ -827,7 +915,11 @@ int
 pk_ctap2_pin_token(struct pk_device *device, const struct pk_info *info, unsigned protocol, const char *pin,
     unsigned permissions, const char *rp_id, uint8_t *token, size_t *token_size)
 {
-	(void)device;
+	struct pk_os_hid *handle;
+
+	handle = device->transport.context;
+	if (handle != NULL && handle->descriptor >= 50 && handle->descriptor < 100)
+		note("pin", (unsigned)(handle->descriptor - 50));
 	(void)info;
 	(void)protocol;
 	(void)pin;

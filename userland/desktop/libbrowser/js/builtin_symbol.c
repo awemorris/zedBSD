@@ -288,7 +288,7 @@ js_builtin_install_tags(
 			return ENOMEM;
 
 		/* Reads only the constructor or namespace's own global binding. */
-		found = vm_object_get_own(realm->global, key, &property);
+		found = vm_object_get_own(realm->heap, realm->global, key, &property);
 		if (found < 0)
 			return vm_lookup_status(found);
 
@@ -337,7 +337,7 @@ js_builtin_install_tags(
 			return ENOMEM;
 
 		/* Reads only the constructor or namespace's own global binding. */
-		found = vm_object_get_own(realm->global, key, &property);
+		found = vm_object_get_own(realm->heap, realm->global, key, &property);
 		if (found < 0)
 			return vm_lookup_status(found);
 
@@ -429,7 +429,7 @@ symbol_for(
 
 	/* A symbol registered already. */
 	registry = realm->intrinsics[VM_INTRINSIC_SYMBOL_REGISTRY];
-	found = vm_object_get_own(registry, key, &property);
+	found = vm_object_get_own(realm->heap, registry, key, &property);
 	if (found < 0)
 		return vm_lookup_status(found);
 

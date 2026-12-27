@@ -206,6 +206,8 @@ struct system_view {
 	unsigned replugged;
 	uint32_t replugged_request;
 	unsigned key_removed;
+	unsigned key_added_kind;
+	char key_added_name[KL_SYSTEM_KEY_NAME_MAX + 1U];
 	unsigned key_options_known;
 	unsigned key_pin;
 	unsigned key_touch;
