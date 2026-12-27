@@ -340,13 +340,19 @@ drv_xe_gfx_query_pool_results(
 	if ((flags & XE_VK_QUERY_RESULT_AVAILABILITY) != 0U)
 		record += width;
 
-	/* Refuses an unknown pool, a range past it, and records that do not fit the reply. */
+	/*
+	 * Refuses an unknown pool, a range past it, and records that do not fit
+	 * the reply.  A stride past the data with a second record is refused
+	 * before the product below, which such a stride would wrap.
+	 */
 	refused = 0;
 	if (pool == NULL) {
 		refused = 1;
 	} else if (first > pool->count || count > pool->count - first) {
 		refused = 1;
 	} else if (bytes > XE_VK_QUERY_REPLY_MAX || stride < record) {
+		refused = 1;
+	} else if (count > 1U && stride > bytes) {
 		refused = 1;
 	} else if (count != 0U && (uint64_t)(count - 1U) * stride + record > bytes) {
 		refused = 1;
