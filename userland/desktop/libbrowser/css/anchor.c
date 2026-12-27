@@ -354,6 +354,7 @@ anchor_atom_read(
 		sum->expr.em = length.em;
 		sum->expr.rem = length.rem;
 		sum->expr.ex = length.ex;
+		sum->expr.ch = length.ch;
 		sum->expr.lh = length.lh;
 		sum->expr.rlh = length.rlh;
 		sum->expr.vw = length.vw;
@@ -732,6 +733,7 @@ anchor_scale(
 	sum->expr.em *= factor;
 	sum->expr.rem *= factor;
 	sum->expr.ex *= factor;
+	sum->expr.ch *= factor;
 	sum->expr.lh *= factor;
 	sum->expr.rlh *= factor;
 	sum->expr.vw *= factor;
@@ -773,6 +775,7 @@ anchor_add(
 	sum->expr.em += sign * other->expr.em;
 	sum->expr.rem += sign * other->expr.rem;
 	sum->expr.ex += sign * other->expr.ex;
+	sum->expr.ch += sign * other->expr.ch;
 	sum->expr.lh += sign * other->expr.lh;
 	sum->expr.rlh += sign * other->expr.rlh;
 	sum->expr.vw += sign * other->expr.vw;
@@ -806,7 +809,7 @@ static int
 anchor_relative(
 	const struct css_anchor_expr *expr)
 {
-	return expr->ex != 0.0f || expr->lh != 0.0f || expr->rlh != 0.0f || expr->vw != 0.0f || expr->vh != 0.0f ||
+	return expr->ex != 0.0f || expr->ch != 0.0f || expr->lh != 0.0f || expr->rlh != 0.0f || expr->vw != 0.0f || expr->vh != 0.0f ||
 	    expr->vi != 0.0f || expr->vb != 0.0f || expr->vmin != 0.0f || expr->vmax != 0.0f ||
 	    expr->cqw != 0.0f || expr->cqh != 0.0f || expr->cqi != 0.0f || expr->cqb != 0.0f ||
 	    expr->cqmin != 0.0f || expr->cqmax != 0.0f;

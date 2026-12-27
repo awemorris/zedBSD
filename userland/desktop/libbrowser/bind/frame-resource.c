@@ -531,6 +531,7 @@ bind_frame_install(
 		host.child_elements_at = parent->host.child_elements_at;
 		host.child_document_size = parent->host.child_document_size;
 		host.child_containers_sync = parent->host.child_containers_sync;
+		host.zero_refresh = parent->host.zero_refresh;
 		host.child_scroll_to = parent->host.child_scroll_to;
 		host.snap_place = parent->host.snap_place;
 		host.scroll_rest = parent->host.scroll_rest;

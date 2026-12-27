@@ -2159,6 +2159,54 @@ layout_round_holds(
 }
 
 /*
+ * Measures the width in pixels of the digit 0 of the font a ch is measured
+ * with, picked as layout_font_of picks the font text is drawn with (the
+ * first family's face, the faces it falls back on, and the face a character
+ * is found in).  Negative when the text cannot tell.
+ */
+float
+layout_zero_width(
+	struct text_system *text,
+	uint32_t scope,
+	const struct css_zero_font *font)
+{
+	const void *families[CSS_FAMILIES_MAX];
+	struct text_font picked;
+	struct text_glyph glyph;
+	int monospace;
+	int index;
+	int error;
+
+	/* The monospace family uses the monospace face. */
+	monospace = 0;
+	if (font->generic_family == CSS_FAMILY_MONOSPACE)
+		monospace = 1;
+	text_select_font(text, monospace, font->size, font->weight, &picked);
+
+	/* A language that chooses the forms of the kanji chooses them here too. */
+	if (font->language != CSS_LANGUAGE_DEFAULT)
+		picked.japanese = font->language == CSS_LANGUAGE_JAPANESE;
+
+	/* The families of the list the page's web fonts have draw before the default face, a generic family (NULL) being it. */
+	if (text_family_count(text) != 0) {
+		for (index = 0; index < font->family_count; index++) {
+			families[index] = font->families[index];
+			if (((font->family_generics >> index) & 1U) != 0)
+				families[index] = NULL;
+		}
+		(void)text_select_families(text, scope, families, (size_t)font->family_count, font->weight, font->italic, &picked, NULL);
+	}
+
+	/* The advance of the 0, in the units layout places it with. */
+	error = text_glyph(text, &picked, 0x30U, 0, &glyph);
+	if (error != 0)
+		return -1.0f;
+
+	/* Succeeded: the width in pixels. */
+	return (float)glyph.advance_units / 64.0f;
+}
+
+/*
  * Sets whether a font selected for a style takes the Japanese forms of the
  * kanji: by the language the style declares, else as the text system chose.
  */

@@ -1725,7 +1725,7 @@ static const struct values_keyword values_units[] = {
 	{ "em", CSS_DUNIT_EM },
 	{ "rem", CSS_DUNIT_REM },
 	{ "ex", CSS_DUNIT_EX },
-	{ "ch", CSS_DUNIT_EX },
+	{ "ch", CSS_DUNIT_CH },
 	{ "rex", CSS_DUNIT_REX },
 	{ "rch", CSS_DUNIT_REX },
 	{ "cap", CSS_DUNIT_CAP },
@@ -16217,6 +16217,9 @@ css_calc_unit(
 	case CSS_DUNIT_EX:
 		sum->ex += number;
 		break;
+	case CSS_DUNIT_CH:
+		sum->ch += number;
+		break;
 	case CSS_DUNIT_REX:
 		sum->rem += number * CSS_FONT_EX_RATIO;
 		break;
@@ -16284,7 +16287,7 @@ static int
 values_calc_sum_has_length(
 	const struct css_calc_sum *sum)
 {
-	if (sum->px != 0.0f || sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f ||
+	if (sum->px != 0.0f || sum->em != 0.0f || sum->ex != 0.0f || sum->ch != 0.0f || sum->rem != 0.0f ||
 	    sum->lh != 0.0f || sum->rlh != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f ||
 	    sum->vi != 0.0f || sum->vb != 0.0f || sum->vmin != 0.0f || sum->vmax != 0.0f ||
 	    sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqi != 0.0f || sum->cqb != 0.0f ||
@@ -16298,7 +16301,7 @@ static int
 values_calc_sum_only_px(
 	const struct css_calc_sum *sum)
 {
-	if (sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f ||
+	if (sum->em != 0.0f || sum->ex != 0.0f || sum->ch != 0.0f || sum->rem != 0.0f ||
 	    sum->lh != 0.0f || sum->rlh != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f ||
 	    sum->vi != 0.0f || sum->vb != 0.0f || sum->vmin != 0.0f || sum->vmax != 0.0f ||
 	    sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqi != 0.0f || sum->cqb != 0.0f ||
@@ -16328,6 +16331,7 @@ values_calc_scale(
 	sum->percent = values_calc_times(sum->percent, factor, &held);
 	sum->em = values_calc_times(sum->em, factor, &held);
 	sum->ex = values_calc_times(sum->ex, factor, &held);
+	sum->ch = values_calc_times(sum->ch, factor, &held);
 	sum->rem = values_calc_times(sum->rem, factor, &held);
 	sum->lh = values_calc_times(sum->lh, factor, &held);
 	sum->rlh = values_calc_times(sum->rlh, factor, &held);
@@ -16501,6 +16505,7 @@ values_calc_add(
 	sum->percent += sign * other->percent;
 	sum->em += sign * other->em;
 	sum->ex += sign * other->ex;
+	sum->ch += sign * other->ch;
 	sum->rem += sign * other->rem;
 	sum->lh += sign * other->lh;
 	sum->rlh += sign * other->rlh;
@@ -24577,6 +24582,7 @@ static const uint16_t values_computed_rgba[] = { 'r', 'g', 'b', 'a' };
 static const uint16_t values_computed_calc[] = { 'c', 'a', 'l', 'c' };
 static const uint16_t values_computed_currentcolor[] = { 'c', 'u', 'r', 'r', 'e', 'n', 't', 'c', 'o', 'l', 'o', 'r' };
 
+static double values_computed_zero(const struct css_custom_metrics *metrics);
 static int values_computed_sum(const struct css_calc_sum *sum, const struct css_custom_metrics *metrics, double *px, double *percent, int *has_percent);
 static int values_computed_pick(const struct css_calc *calc, const struct css_custom_metrics *metrics, double *px);
 
@@ -24611,6 +24617,24 @@ values_computed_round(
 		return value;
 	scale = pow(10.0, (double)(5 - exponent));
 	return floor(value * scale + 0.5) / scale;
+}
+
+/* The CSS pixels of one ch for a computed value: the digit 0 of the element's font, or half an em when none tells it. */
+static double
+values_computed_zero(
+	const struct css_custom_metrics *metrics)
+{
+	float width;
+
+	/* Without an engine there is no font to ask. */
+	if (metrics->engine == NULL)
+		return metrics->font_size * (double)CSS_FONT_EX_RATIO;
+
+	/* The engine measures at the size in device pixels; the value is in CSS pixels. */
+	width = css_engine_zero_width(metrics->engine, metrics->font_size * metrics->zoom);
+
+	/* Succeeded: the width without the zoom. */
+	return (double)(width / metrics->zoom);
 }
 
 /* The pixels a length of a unit (CSS_DUNIT_*) stands for; 0 when the unit is not one the value can be computed with. */
@@ -24656,6 +24680,9 @@ values_computed_unit(
 		return 1;
 	case CSS_DUNIT_EX:
 		*px = number * metrics->font_size * (double)CSS_FONT_EX_RATIO;
+		return 1;
+	case CSS_DUNIT_CH:
+		*px = number * values_computed_zero(metrics);
 		return 1;
 	case CSS_DUNIT_REX:
 		*px = number * metrics->root_font_size * (double)CSS_FONT_EX_RATIO;
@@ -24715,7 +24742,7 @@ values_computed_sum(
 	    sum->cqmin != 0.0f || sum->cqmax != 0.0f)
 		return 0;
 	*px = sum->px;
-	if (sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f || sum->vi != 0.0f ||
+	if (sum->em != 0.0f || sum->ex != 0.0f || sum->ch != 0.0f || sum->rem != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f || sum->vi != 0.0f ||
 	    sum->vb != 0.0f || sum->vmin != 0.0f || sum->vmax != 0.0f) {
 		if (metrics == NULL)
 			return 0;
@@ -24727,6 +24754,10 @@ values_computed_sum(
 		    (double)sum->vi * (metrics->vertical ? metrics->viewport_height : metrics->viewport_width) / 100.0 +
 		    (double)sum->vb * (metrics->vertical ? metrics->viewport_width : metrics->viewport_height) / 100.0 +
 		    (double)sum->vmin * small / 100.0 + (double)sum->vmax * large / 100.0;
+
+		/* Only a sum that has a ch asks the font: a page without one keeps no widths. */
+		if (sum->ch != 0.0f)
+			*px += (double)sum->ch * values_computed_zero(metrics);
 	}
 	*percent = sum->percent;
 	*has_percent = sum->has_percent || sum->percent != 0.0f;
