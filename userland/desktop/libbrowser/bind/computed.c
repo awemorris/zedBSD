@@ -896,7 +896,7 @@ static const struct computed_entry computed_entries[] = {
 };
 
 /* The names of background-attachment, by enum css_background_attachment. */
-static const char *const computed_attachments[] = { "scroll", "fixed" };
+static const char *const computed_attachments[] = { "scroll", "fixed", "local" };
 
 /* The names of background-clip, by the style's number for it. */
 static const char *const computed_clips[] = { "border-box", "padding-box", "content-box", "text" };
@@ -6371,7 +6371,7 @@ computed_background_entry(
 		return error;
 	}
 	if (property == COMPUTED_BACKGROUND_ATTACHMENT)
-		return computed_name(computed_attachments, 2, layer->attachment, out);
+		return computed_name(computed_attachments, 3, layer->attachment, out);
 	if (property == COMPUTED_BACKGROUND_CLIP)
 		return computed_name(computed_clips, 4, layer->clip, out);
 

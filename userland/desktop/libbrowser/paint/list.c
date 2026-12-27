@@ -10672,8 +10672,14 @@ list_background_layer(
 	struct paint_item *item;
 	struct list_shape shape;
 	struct list_area fixed;
+	struct list_area local;
 	struct list_area clipped;
+	struct layout_scroll_extent extent;
 	const struct list_area *positioning;
+	double scroll_x;
+	double scroll_y;
+	layout_unit moved_x;
+	layout_unit moved_y;
 	layout_unit tile_width;
 	layout_unit tile_height;
 	layout_unit start_x;
@@ -10691,6 +10697,8 @@ list_background_layer(
 	int text;
 	int axis;
 	int large;
+	int local_scroll;
+	int clip;
 
 	/* A zero-sized positioning area still places a canvas image. */
 	if (walk->error != 0)
@@ -10698,13 +10706,24 @@ list_background_layer(
 	if (image == NULL && layer->gradient == NULL)
 		return;
 
+	/* A local background on a scroll container moves with its contents and clips to the padding box. */
+	local_scroll = 0;
+	if (layer->attachment == CSS_BACKGROUND_LOCAL &&
+	    box != walk->canvas_box && box->parent != NULL &&
+	    ((box->style->overflow_x != CSS_OVERFLOW_VISIBLE && box->style->overflow_x != CSS_OVERFLOW_CLIP) ||
+	     (box->style->overflow_y != CSS_OVERFLOW_VISIBLE && box->style->overflow_y != CSS_OVERFLOW_CLIP)))
+		local_scroll = 1;
+	clip = layer->clip;
+	if (local_scroll && clip_box != NULL && clip == 0)
+		clip = 1;
+
 	/* The layer's background-clip narrows the painting area of a box: to the padding box, or the content box. */
-	if (clip_box != NULL && (layer->clip == 1 || layer->clip == 2)) {
+	if (clip_box != NULL && (clip == 1 || clip == 2)) {
 		clipped.x = painting->x + clip_box->border[CSS_LEFT];
 		clipped.y = painting->y + clip_box->border[CSS_TOP];
 		clipped.width = painting->width - clip_box->border[CSS_LEFT] - clip_box->border[CSS_RIGHT];
 		clipped.height = painting->height - clip_box->border[CSS_TOP] - clip_box->border[CSS_BOTTOM];
-		if (layer->clip == 2) {
+		if (clip == 2) {
 			clipped.x += clip_box->padding[CSS_LEFT];
 			clipped.y += clip_box->padding[CSS_TOP];
 			clipped.width -= clip_box->padding[CSS_LEFT] + clip_box->padding[CSS_RIGHT];
@@ -10725,6 +10744,26 @@ list_background_layer(
 		fixed.width = walk->viewport_width;
 		fixed.height = walk->viewport_height;
 		positioning = &fixed;
+	} else if (local_scroll) {
+		/*
+		 * A local image moves with the box's scrolled contents and is positioned against its scrollable overflow area.
+		 * Reversed containers expand from the opposite edge, so the origin shifts by the overflow beyond the padding box.
+		 */
+		scroll_x = 0.0;
+		scroll_y = 0.0;
+		(void)layout_scroll_offset(box, &scroll_x, &scroll_y);
+		moved_x = layout_from_px((float)scroll_x);
+		moved_y = layout_from_px((float)scroll_y);
+		layout_scroll_measure(box, moved_x, moved_y, &extent);
+		local.x = box->x + box->border[CSS_LEFT] - moved_x;
+		local.y = box->y + box->border[CSS_TOP] - moved_y;
+		local.width = extent.width;
+		local.height = extent.height;
+		if (extent.flip_x)
+			local.x += box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] - extent.width;
+		if (extent.flip_y)
+			local.y += box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] - extent.height;
+		positioning = &local;
 	}
 
 	/* A gradient has no size of its own: it fills the positioning area, which background-size may change. */
@@ -10815,7 +10854,7 @@ list_background_layer(
 	/* The tiles, inside the painting area (a box's rounded as the area its background-clip leaves is), up to a number no page needs. */
 	rounded = 0;
 	if (box != walk->canvas_box && layer->clip != LIST_CLIP_OPEN)
-		rounded = list_clip_shape(box, clip_box != NULL ? layer->clip : 0, &shape);
+		rounded = list_clip_shape(box, clip_box != NULL ? clip : 0, &shape);
 	at = walk->list->items.count;
 	list_clip_rect(walk, painting);
 	if (rounded && walk->list->items.count > at) {
