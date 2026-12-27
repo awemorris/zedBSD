@@ -635,3 +635,28 @@ failed:
 	free(loaded.data);
 	return NULL;
 }
+
+void __locale_db_fork_lock(void);
+void __locale_db_fork_unlock(void);
+
+/*
+ * Acquires the locale database cache spin lock before fork().
+ */
+void
+__locale_db_fork_lock(
+	void)
+{
+	/* Holds locale_cache_lock across fork() so the child sees a consistent cache. */
+	cache_lock();
+}
+
+/*
+ * Releases the locale database cache spin lock after fork().
+ */
+void
+__locale_db_fork_unlock(
+	void)
+{
+	/* Gives locale_cache_lock back in both parent and child. */
+	cache_unlock();
+}
