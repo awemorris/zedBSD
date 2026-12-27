@@ -6211,13 +6211,15 @@ box_mark_first_line(
  * to pick: its fonts are the default faces.
  *
  * A box taken from the previous tree was done when that tree was built, and
- * stays done while the faces are as they were then (the text system's
- * select_serial is the one the previous tree was prepared under): asking
- * for a face that is not opened changes nothing another box asks for, since
- * a chain is followed past every member that is not open.  When a face was
- * declared, opened or given up since, every box is done again.  The number
- * the tree was prepared under is kept only when the walk itself opened
- * nothing (else the next tree does every box again).
+ * stays done while the declared and failed faces are as they were then (the
+ * text system's prepare_serial is the one the previous tree was prepared
+ * under): asking for a face that is not opened changes nothing another box
+ * asks for, and when a face opens its range's boxes are marked and rebuilt
+ * (so they are prepared again, and may ask for a later member if the file
+ * lacks a glyph).  When a face was declared, given auto-weight or failed
+ * since, every box is done again.  The number the tree was prepared under is
+ * kept only when the walk itself opened nothing (select_serial unchanged,
+ * else the next tree does every box again).
  */
 static void
 box_fonts_prepare(
@@ -6226,20 +6228,22 @@ box_fonts_prepare(
 {
 	struct text_font font;
 	struct layout_box *box;
-	uint64_t serial;
+	uint64_t prepare_serial;
+	uint64_t select_serial;
 	int every;
 	int mine;
 
 	/* Nothing is declared: no family has a composite. */
-	serial = text_select_serial(tree->text);
+	prepare_serial = text_prepare_serial(tree->text);
+	select_serial = text_select_serial(tree->text);
 	if (text_family_count(tree->text) == 0) {
-		tree->font_prepared = serial;
+		tree->font_prepared = prepare_serial;
 		return;
 	}
 
-	/* Every box, unless the previous tree was prepared under the faces there are now. */
+	/* Every box, unless the previous tree was prepared under the declared/failed faces there are now. */
 	every = previous == NULL || previous->text != tree->text || previous->font_scope != tree->font_scope ||
-	    previous->font_prepared != serial;
+	    previous->font_prepared != prepare_serial;
 
 	/*
 	 * Each box the build made, down first, then across, then up to the next of an ancestor.  A box taken from the
@@ -6265,8 +6269,8 @@ box_fonts_prepare(
 		box = box->next;
 	}
 	tree->font_prepared = 0;
-	if (text_select_serial(tree->text) == serial)
-		tree->font_prepared = serial;
+	if (text_select_serial(tree->text) == select_serial)
+		tree->font_prepared = prepare_serial;
 }
 
 /*
