@@ -1991,8 +1991,12 @@ keyboard_panel_button(
 	char place[KWL_SECRET_PLACE];
 	const char *at;
 
-	/* The release of a press the panel took: a key held acts, the close key closes. */
+	/* Only the desktop has a panel. */
 	(void)button;
+	if (server->greeter || server->locked)
+		return 0;
+
+	/* The release of a press the panel took: a key held acts, the close key closes. */
 	if (state == 0) {
 		if (!keyboard.pressing)
 			return 0;

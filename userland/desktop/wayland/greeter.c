@@ -85,6 +85,7 @@
 #include "lock-keypad-draw.h"
 #include "lock-swipe.h"
 #include "text-wrap.h"
+#include "touch.h"
 #include "typed-character.h"
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"
@@ -608,9 +609,15 @@ kwl_lock(
 	kwl_arrange_swap_cancel(server, "lock");
 	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_NONE, "lock");
 
+	/* The on-screen keyboard's panel goes with the desktop it types into. */
+	kwl_keyboard_close(server, "lock");
+
 	/* Succeeded: the lock screen shows, and sessiond knows (a session that crashes now starts again locked). */
 	server->locked = 1U;
 	server->dirty = 1;
+
+	/* The fingers down belong to the desktop: they let go, and go nowhere until they lift. */
+	kwl_touch_cancel(server, "lock");
 	printf("KWL LOCK locked reason=%s user=%s manual=%u\n", reason, greeter_users[0].name, greeter_lock_manual);
 	greeter_lock_tell(server);
 	return 1;
