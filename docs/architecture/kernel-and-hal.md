@@ -233,7 +233,7 @@ A terminal is the object a process reads and writes through the line discipline 
 
 | Backend | Nodes | What is on the other side |
 | --- | --- | --- |
-| **Console** | `/dev/console`, `/dev/ttyv0` to `ttyv3` | The text display and keyboard, and when the platform has one a single serial line that mirrors the console (`serial-console(4)`) |
+| **Console** | `/dev/console`, `/dev/ttyv0` to `ttyv3` | The text display and keyboard, and when the platform has one a single serial line that mirrors the console (`serial-console(4)`). Terminal output reaches the line as the output flags leave it, escape sequences included; only the kernel's own newlines get a carriage return added |
 | **Pseudo-terminal** | `/dev/ptmx`, `/dev/pts/N` | A process that holds the master side |
 | **Serial port** | `/dev/ttyU0` to `/dev/ttyU15` | One UART of a USB serial adapter |
 
