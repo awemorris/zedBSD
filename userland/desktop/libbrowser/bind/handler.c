@@ -149,6 +149,8 @@ bind_define_handlers(
 {
 	unsigned sets;
 	size_t index;
+	vm_value prototype_value;
+	size_t mark;
 	int error;
 
 	/* A prototype takes its interface's sets' accessors at once. */
@@ -163,17 +165,22 @@ bind_define_handlers(
 		return 0;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	prototype_value = vm_value_cell(prototype);
+	vm_pin_argument(window->realm->heap, &prototype_value);
+
 	/* One accessor per type of the window's sets. */
 	for (index = 0; handler_types[index].name != NULL; index++) {
 		if ((handler_types[index].sets & sets) == 0U)
 			continue;
-		error = handler_define(window, prototype, interface, index);
+		error = handler_define(window, vm_object_of(prototype_value), interface, index);
 		if (error != 0)
-			return error;
+			return vm_pin_return(window->realm->heap, mark, error);
 	}
 
 	/* Succeeded: the handlers are defined. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /*
@@ -411,6 +418,7 @@ bind_handler_prepare(
 	vm_value compiled;
 	size_t index;
 	int found;
+	size_t mark;
 	int status;
 
 	/* Scripting disabled: the text stays uncompiled, to be compiled once its element is in a document that runs scripts. */
@@ -426,18 +434,22 @@ bind_handler_prepare(
 	if (!found || listeners->items[index].source == NULL)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &compiled);
+
 	/* Its text compiled (null when it does not compile, which keeps the place). */
 	source = listeners->items[index].source;
 	status = handler_compile(window, bind_node_of(current), type, source, &compiled);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	if (bind_listeners_find_handler(listeners, type, &index) && listeners->items[index].source == source) {
 		listeners->items[index].callback = compiled;
 		listeners->items[index].source = NULL;
 		listeners->items[index].incumbent = NULL;
 		vm_heap_barrier_value(window->realm->heap, &listeners->cell, compiled);
 	}
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /*
@@ -539,6 +551,7 @@ bind_handler_attribute_changed(
 	size_t index;
 	int to_window;
 	int found;
+	size_t mark;
 	int status;
 
 	/* The type, and the target whose handler it is (the window for a body or frameset element's of its events). */
@@ -547,30 +560,35 @@ bind_handler_attribute_changed(
 		return ENOMEM;
 	to_window = (handler_types[type_index].sets & (HANDLER_WINDOW | HANDLER_REFLECT)) != 0U && handler_is_body(element);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(element->node.document->heap);
+	vm_pin_local(element->node.document->heap, &current);
+
 	/* Without an active window: no target for the window's, and the element's own change without one. */
 	if (window == NULL) {
 		if (to_window)
-			return 0;
-		return handler_standalone_changed(element, type, existed);
+			return vm_pin_return(element->node.document->heap, mark, 0);
+		status = handler_standalone_changed(element, type, existed);
+		return vm_pin_return(element->node.document->heap, mark, status);
 	}
 	if (to_window) {
 		current = vm_value_cell(window->realm->global);
 	} else {
 		status = bind_wrap(window, &element->node, &current);
 		if (status != 0)
-			return status;
+			return vm_pin_return(element->node.document->heap, mark, status);
 	}
 
 	/* The attribute's name is made last: nothing allocates between it and its use. */
 	status = handler_attribute_name(window->realm->heap, type, &name);
 	if (status != 0)
-		return status;
+		return vm_pin_return(element->node.document->heap, mark, status);
 
 	/* The handler listener as it was. */
 	found = 0;
 	status = bind_listeners_of(window, current, 0, &listeners);
 	if (status != 0)
-		return status;
+		return vm_pin_return(element->node.document->heap, mark, status);
 	if (listeners != NULL)
 		found = bind_listeners_find_handler(listeners, type, &index);
 	attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
@@ -582,7 +600,7 @@ bind_handler_attribute_changed(
 			listeners->items[index].source = NULL;
 			listeners->items[index].inactive = 1;
 		}
-		return 0;
+		return vm_pin_return(element->node.document->heap, mark, 0);
 	}
 
 	/* A handler with a place keeps it and takes the text. */
@@ -590,7 +608,7 @@ bind_handler_attribute_changed(
 		listeners->items[index].callback = VM_VALUE_NULL;
 		listeners->items[index].source = attribute->value;
 		vm_heap_barrier(window->realm->heap, &listeners->cell, attribute->value);
-		return 0;
+		return vm_pin_return(element->node.document->heap, mark, 0);
 	}
 	if (found)
 		bind_listeners_remove(listeners, index);
@@ -598,11 +616,14 @@ bind_handler_attribute_changed(
 	/* A parsed attribute keeps the place it has had since its element was made (for the window, only the body's). */
 	if (!found && existed && (!to_window || element == handler_body(window))) {
 		status = handler_slot(window, current, type, &listeners, &index, &found);
-		return status;
+		return vm_pin_return(element->node.document->heap, mark, status);
 	}
 
 	/* Otherwise the handler goes at the end. */
-	return handler_append(window, current, type, VM_VALUE_NULL, attribute->value, NULL);
+	status = handler_append(window, current, type, VM_VALUE_NULL, attribute->value, NULL);
+
+	/* Gives the answer back. */
+	return vm_pin_return(element->node.document->heap, mark, status);
 }
 
 /* Follows a change of an element's handler content attribute in a document without an active window. */
@@ -766,6 +787,9 @@ handler_get(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &target);
+
 	/* The target, which must be of the accessor's interface. */
 	*result = VM_VALUE_NULL;
 	window = bind_window_of(realm);
@@ -807,6 +831,9 @@ handler_set(
 	size_t index;
 	int found;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &target);
 
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
@@ -857,25 +884,33 @@ handler_define(
 	struct vm_realm *realm;
 	vm_value accessor;
 	vm_value key;
+	vm_value prototype_value;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &accessor);
+	prototype_value = vm_value_cell(prototype);
+	vm_pin_argument(window->realm->heap, &prototype_value);
 
 	/* The accessor. */
 	realm = window->realm;
 	accessor = VM_VALUE_UNDEFINED;
 	error = handler_make(realm, interface, type_index, &accessor);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* The accessor property, configurable and enumerable as WebIDL's attributes are. */
 	error = handler_name_key(realm->heap, type_index, &key);
 	if (error != 0)
-		return error;
-	error = vm_object_define(realm->heap, prototype, key, accessor, VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE | VM_PROPERTY_ENUMERABLE);
+		return vm_pin_return(window->realm->heap, mark, error);
+	error = vm_object_define(realm->heap, vm_object_of(prototype_value), key, accessor, VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE | VM_PROPERTY_ENUMERABLE);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* Succeeded: the handler's accessor is defined. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /* Makes the accessor of one event handler, whose functions keep the interface and the type's index. */
@@ -886,11 +921,12 @@ handler_make(
 	size_t type_index,
 	vm_value *value)
 {
-	struct vm_function *getter;
+	vm_value getter;
 	struct vm_function *setter;
 	struct vm_accessor *accessor;
 	const char *type;
 	char name[64];
+	size_t mark;
 	vm_value data;
 
 	/* The interface and the type's index, which the accessor's functions keep. */
@@ -899,30 +935,34 @@ handler_make(
 		return ENOMEM;
 	data = vm_value_int32((int32_t)(((unsigned)interface << 8) | (unsigned)type_index));
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &getter);
+
 	/* The getter. */
 	snprintf(name, sizeof(name), "get on%s", type);
 	handler_lower(name);
-	getter = vm_function_create_native(realm, name, 0, handler_get);
-	if (getter == NULL)
-		return ENOMEM;
-	getter->data = data;
+	getter = vm_value_cell(vm_function_create_native(realm, name, 0, handler_get));
+	if (getter == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	vm_function_of(getter)->data = data;
 
 	/* The setter. */
 	snprintf(name, sizeof(name), "set on%s", type);
 	handler_lower(name);
 	setter = vm_function_create_native(realm, name, 1, handler_set);
 	if (setter == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	setter->data = data;
 
 	/* The accessor cell of the two. */
-	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), vm_value_cell(setter));
+	accessor = vm_accessor_create(realm->heap, getter, vm_value_cell(setter));
 	if (accessor == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	*value = vm_value_cell(accessor);
 
 	/* Succeeded: the accessor is made. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Gives the key of the accessor of the type at an index, when the interface's sets have it (the context points to them). */
@@ -1207,6 +1247,7 @@ handler_compile(
 	size_t index;
 	int is_svg;
 	int allowed;
+	size_t mark;
 	int status;
 
 	/* A policy may refuse inline handlers: the handler is then null (reported once, as the caller drops the text). */
@@ -1257,6 +1298,10 @@ handler_compile(
 		how = JS_PARSE_SCOPED;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &metadata);
+
 	/* The function belongs to the document's own script: its errors are the page's to see. */
 	status = bind_inline_source(window, &metadata);
 	if (status == 0) {
@@ -1267,7 +1312,7 @@ handler_compile(
 		if (scope_root != NULL)
 			vm_heap_remove_root(window->realm->heap, &scope_root);
 		wb_units_release(&units);
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	}
 
 	/* The function, or the report of why it does not compile. */
@@ -1307,19 +1352,19 @@ handler_compile(
 		if (status == 0)
 			bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&line));
 		wb_buffer_release(&line);
-		return 0;
+		return vm_pin_return(window->realm->heap, mark, 0);
 	} else if (status == VM_THROWN) {
 		/* An exception while making the function is reported too. */
 		*handler = VM_VALUE_NULL;
 		bind_report_exception(window, window->realm->exception);
 		window->realm->exception = VM_VALUE_UNDEFINED;
-		return 0;
+		return vm_pin_return(window->realm->heap, mark, 0);
 	} else if (status != 0) {
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	}
 
 	/* Succeeded: the handler is compiled. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /* Turns the ASCII capital letters of a handler's name into small ones, in place. */

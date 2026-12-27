@@ -55,85 +55,94 @@ int
 js_builtin_install_symbol(
 	struct vm_realm *realm)
 {
-	struct vm_function *constructor;
+	vm_value constructor;
 	struct vm_function *function;
-	struct vm_object *prototype;
+	vm_value prototype;
 	struct vm_object *registry;
 	vm_value tag;
 	int index;
+	struct vm_function *made;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &constructor);
+	vm_pin_local(realm->heap, &prototype);
+	vm_pin_local(realm->heap, &tag);
+
 	/* The prototype, and the function on the global object (no construct: new Symbol is a TypeError). */
-	prototype = vm_object_create(realm->heap, realm->object_prototype);
-	if (prototype == NULL)
-		return ENOMEM;
+	prototype = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (prototype == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 
 	/* Roots the prototype before constructing its public function. */
-	realm->intrinsics[VM_INTRINSIC_SYMBOL_PROTOTYPE] = prototype;
-	error = js_builtin_constructor(realm, "Symbol", 0, symbol_call, NULL, prototype, &constructor);
+	realm->intrinsics[VM_INTRINSIC_SYMBOL_PROTOTYPE] = vm_object_of(prototype);
+	error = js_builtin_constructor(realm, "Symbol", 0, symbol_call, NULL, vm_object_of(prototype), &made);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
+	constructor = vm_value_cell(made);
 
 	/* The well-known symbols: neither writable, enumerable nor configurable. */
 	for (index = 0; index < (int)VM_SYMBOLS; index++) {
-		error = js_builtin_value(realm, &constructor->object, symbol_names[index], vm_symbol_key(realm, index), 0);
+		error = js_builtin_value(realm, vm_object_of(constructor), symbol_names[index], vm_symbol_key(realm, index), 0);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* The registry and the functions over it. */
 	registry = vm_object_create(realm->heap, NULL);
 	if (registry == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 
 	/* Roots the private registry before publishing methods that use it. */
 	realm->intrinsics[VM_INTRINSIC_SYMBOL_REGISTRY] = registry;
-	error = js_builtin_method(realm, &constructor->object, "for", 1, symbol_for);
+	error = js_builtin_method(realm, vm_object_of(constructor), "for", 1, symbol_for);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Exposes reverse lookup of registered symbols. */
-	error = js_builtin_method(realm, &constructor->object, "keyFor", 1, symbol_key_for);
+	error = js_builtin_method(realm, vm_object_of(constructor), "keyFor", 1, symbol_key_for);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The prototype's methods and description. */
-	error = js_builtin_method(realm, prototype, "toString", 0, symbol_to_string);
+	error = js_builtin_method(realm, vm_object_of(prototype), "toString", 0, symbol_to_string);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Exposes the primitive symbol behind a symbol or wrapper. */
-	error = js_builtin_method(realm, prototype, "valueOf", 0, symbol_value_of);
+	error = js_builtin_method(realm, vm_object_of(prototype), "valueOf", 0, symbol_value_of);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Exposes the optional description through a getter. */
-	error = js_builtin_accessor(realm, prototype, "description", symbol_description, NULL);
+	error = js_builtin_accessor(realm, vm_object_of(prototype), "description", symbol_description, NULL);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Symbol.prototype[Symbol.toPrimitive] (configurable only) is valueOf's twin. */
 	error = js_builtin_function(realm, "[Symbol.toPrimitive]", 1, symbol_value_of, NULL, &function);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Publishes the primitive conversion method with configurable attributes. */
-	error = js_builtin_symbol_value(realm, prototype, VM_SYMBOL_TO_PRIMITIVE, vm_value_cell(function), VM_PROPERTY_CONFIGURABLE);
+	error = js_builtin_symbol_value(realm, vm_object_of(prototype), VM_SYMBOL_TO_PRIMITIVE, vm_value_cell(function), VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Symbol.prototype[Symbol.toStringTag]. */
 	error = js_builtin_string(realm, "Symbol", &tag);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Publishes the configurable prototype tag. */
-	error = js_builtin_symbol_value(realm, prototype, VM_SYMBOL_TO_STRING_TAG, tag, VM_PROPERTY_CONFIGURABLE);
+	error = js_builtin_symbol_value(realm, vm_object_of(prototype), VM_SYMBOL_TO_STRING_TAG, tag, VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: Symbol is installed. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -169,20 +178,28 @@ js_builtin_tag(
 	const char *tag)
 {
 	vm_value text;
+	vm_value object_value;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(realm->heap, &object_value);
+	vm_pin_local(realm->heap, &text);
 
 	/* The name as a string. */
 	error = js_builtin_string(realm, tag, &text);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The property. */
-	error = js_builtin_symbol_value(realm, object, VM_SYMBOL_TO_STRING_TAG, text, VM_PROPERTY_CONFIGURABLE);
+	error = js_builtin_symbol_value(realm, vm_object_of(object_value), VM_SYMBOL_TO_STRING_TAG, text, VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: the tag is defined. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -243,25 +260,32 @@ js_builtin_species(
 {
 	struct vm_function *getter;
 	struct vm_accessor *accessor;
+	vm_value constructor_value;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	constructor_value = vm_value_cell(constructor);
+	vm_pin_argument(realm->heap, &constructor_value);
 
 	/* The getter. */
 	error = js_builtin_function(realm, "get [Symbol.species]", 0, symbol_species, NULL, &getter);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The accessor property (configurable only). */
 	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), VM_VALUE_UNDEFINED);
 	if (accessor == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 
 	/* Publishes the getter as a configurable accessor. */
-	error = js_builtin_symbol_value(realm, constructor, VM_SYMBOL_SPECIES, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
+	error = js_builtin_symbol_value(realm, vm_object_of(constructor_value), VM_SYMBOL_SPECIES, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: the constructor has its species. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -404,7 +428,7 @@ symbol_for(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_object *registry;
+	vm_value registry;
 	struct vm_property property;
 	struct vm_symbol *symbol;
 	struct vm_string *string;
@@ -422,14 +446,18 @@ symbol_for(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &key);
+	vm_pin_local(realm->heap, &registry);
+
 	/* Interns the description as the registry's property key. */
 	status = vm_key_from_string(realm->heap, string, &key);
 	if (status != 0)
 		return status;
 
 	/* A symbol registered already. */
-	registry = realm->intrinsics[VM_INTRINSIC_SYMBOL_REGISTRY];
-	found = vm_object_get_own(realm->heap, registry, key, &property);
+	registry = vm_value_cell(realm->intrinsics[VM_INTRINSIC_SYMBOL_REGISTRY]);
+	found = vm_object_get_own(realm->heap, vm_object_of(registry), key, &property);
 	if (found < 0)
 		return vm_lookup_status(found);
 
@@ -446,7 +474,7 @@ symbol_for(
 
 	/* Marks the new symbol before exposing it through the registry. */
 	symbol->registered = 1;
-	status = vm_object_define(realm->heap, registry, key, vm_value_cell(symbol), VM_PROPERTY_DEFAULT);
+	status = vm_object_define(realm->heap, vm_object_of(registry), key, vm_value_cell(symbol), VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		return status;
 

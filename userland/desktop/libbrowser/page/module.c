@@ -900,6 +900,8 @@ module_meta(
 	struct vm_realm *realm;
 	const char *base;
 	size_t index;
+	vm_value meta_value;
+	size_t mark;
 	int status;
 
 	/* An inline module's base is the document's; any other module is at its URL. */
@@ -914,21 +916,29 @@ module_meta(
 		}
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	meta_value = vm_value_cell(meta);
+	vm_pin_argument(realm->heap, &meta_value);
+
 	/* A local file is named by its path: its URL is a file: one. */
 	text = module_url_string(realm->heap, base);
 	if (text == NULL)
-		return ENOMEM;
-	status = js_builtin_value(realm, meta, "url", vm_value_cell(text), VM_PROPERTY_DEFAULT);
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	status = js_builtin_value(realm, vm_object_of(meta_value), "url", vm_value_cell(text), VM_PROPERTY_DEFAULT);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* The function keeps the URL it resolves against. */
 	resolve = vm_function_create_native(realm, "resolve", 1, module_meta_resolve);
 	if (resolve == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	resolve->data = vm_value_cell(text);
 	vm_heap_barrier(realm->heap, &resolve->object.cell, text);
-	return js_builtin_value(realm, meta, "resolve", vm_value_cell(resolve), VM_PROPERTY_DEFAULT);
+	status = js_builtin_value(realm, vm_object_of(meta_value), "resolve", vm_value_cell(resolve), VM_PROPERTY_DEFAULT);
+
+	/* Gives the answer back. */
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /* import.meta.resolve: resolves a module specifier as an import does (no import map), throwing a TypeError when it names no URL. */

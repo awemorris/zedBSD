@@ -51,6 +51,15 @@ struct spread_iterator {
 	int reserved;
 };
 
+/* Reads a value as the spread_iterator it is, until the next call that may collect. */
+static __inline struct spread_iterator *
+spread_iterator_cast(
+	vm_value value)
+{
+	/* The caller knows the kind; the address is not kept. */
+	return (struct spread_iterator *)(void *)vm_value_as_cell(value);
+}
+
 /* The native argument buffer and the count already returned by indexed getters. */
 struct spread_call_args {
 	vm_value *values;
@@ -96,7 +105,14 @@ vm_async_iter_start(
 	unsigned registered;
 	int is_cell;
 	int is_object;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_argument(realm->heap, &value);
 
 	/* Retain the collectible realm, the value and the method while the methods run. */
 	*iterator = VM_VALUE_UNDEFINED;
@@ -157,6 +173,10 @@ cleanup:
 		registered--;
 		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
+
 	return status;
 }
 
@@ -173,26 +193,37 @@ vm_iter_start(
 	struct vm_cell *value_root;
 	vm_value method;
 	int is_cell;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_argument(realm->heap, &value);
 
 	/* The value's Symbol.iterator method (undefined and null have none), read with the value held. */
 	method = VM_VALUE_UNDEFINED;
-	if (value == VM_VALUE_UNDEFINED || value == VM_VALUE_NULL)
-		return vm_iter_start_method(realm, value, method, iterator);
+	if (value == VM_VALUE_UNDEFINED || value == VM_VALUE_NULL) {
+		status = vm_iter_start_method(realm, value, method, iterator);
+		return vm_pin_return(realm->heap, mark, status);
+	}
 	value_root = NULL;
 	is_cell = vm_value_is_cell(value);
 	if (is_cell)
 		value_root = vm_value_as_cell(value);
 	status = vm_heap_add_root_fast(realm->heap, &value_root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	status = vm_get(realm, value, vm_symbol_key(realm, VM_SYMBOL_ITERATOR), &method);
 	vm_heap_remove_root_fast(realm->heap, &value_root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the iteration with that method. */
-	return vm_iter_start_method(realm, value, method, iterator);
+	status = vm_iter_start_method(realm, value, method, iterator);
+
+	/* Gives the answer back. */
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /*
@@ -217,7 +248,14 @@ vm_iter_start_method(
 	int callable;
 	int is_cell;
 	int is_object;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_argument(realm->heap, &method);
+	vm_pin_argument(realm->heap, &value);
 
 	/* Retain the collectible realm, direct input, method and unpublished state. */
 	roots[0] = NULL;
@@ -318,10 +356,10 @@ cleanup:
 
 	/* A failed iterator construction never publishes its private state. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the caller owns the complete iterator state. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -335,7 +373,7 @@ vm_iter_next(
 	vm_value *value,
 	int *done)
 {
-	struct spread_iterator *state;
+	vm_value state;
 	struct vm_cell *roots[2];
 	struct vm_string *string;
 	uint16_t units[2];
@@ -343,28 +381,33 @@ vm_iter_next(
 	unsigned index;
 	unsigned registered;
 	int is_string;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &state);
+
 	/* An ended iteration stays ended. */
-	state = (struct spread_iterator *)vm_value_as_cell(iterator);
+	state = iterator;
 	*value = VM_VALUE_UNDEFINED;
 	*done = 1;
-	if (state->done)
-		return 0;
+	if (spread_iterator_cast(state)->done)
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* An iteration by the protocol calls the iterator's next. */
-	if (state->protocol) {
-		status = spread_protocol_next(realm, state, value, done);
+	if (spread_iterator_cast(state)->protocol) {
+		status = spread_protocol_next(realm, spread_iterator_cast(state), value, done);
 		if (status != 0)
-			return status;
-		return 0;
+			return vm_pin_return(realm->heap, mark, status);
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/* Direct built-in iterators survive length getters and string allocation. */
 	roots[0] = NULL;
 	if (realm->managed)
 		roots[0] = &realm->cell;
-	roots[1] = &state->cell;
+	roots[1] = vm_value_as_cell(state);
 	registered = 0;
 	for (index = 0; index < 2U; index++) {
 		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
@@ -376,20 +419,20 @@ vm_iter_next(
 	}
 
 	/* A string: the next code point (a surrogate pair together). */
-	is_string = vm_value_is_string(state->source);
+	is_string = vm_value_is_string(spread_iterator_cast(state)->source);
 	if (is_string) {
-		string = (struct vm_string *)vm_value_as_cell(state->source);
-		if (state->index >= string->length) {
-			state->done = 1;
+		string = (struct vm_string *)vm_value_as_cell(spread_iterator_cast(state)->source);
+		if (spread_iterator_cast(state)->index >= string->length) {
+			spread_iterator_cast(state)->done = 1;
 			status = 0;
 			goto cleanup;
 		}
 
 		/* The first unit, and a trailing surrogate that pairs with it. */
-		units[0] = vm_string_at(string, state->index);
+		units[0] = vm_string_at(string, spread_iterator_cast(state)->index);
 		length = 1;
-		if (units[0] >= 0xD800U && units[0] <= 0xDBFFU && state->index + 1U < string->length) {
-			units[1] = vm_string_at(string, state->index + 1U);
+		if (units[0] >= 0xD800U && units[0] <= 0xDBFFU && spread_iterator_cast(state)->index + 1U < string->length) {
+			units[1] = vm_string_at(string, spread_iterator_cast(state)->index + 1U);
 			if (units[1] >= 0xDC00U && units[1] <= 0xDFFFU)
 				length = 2;
 		}
@@ -402,7 +445,7 @@ vm_iter_next(
 		}
 
 		/* Advance past the complete code point after allocation succeeds. */
-		state->index += length;
+		spread_iterator_cast(state)->index += length;
 		*value = vm_value_cell(string);
 		*done = 0;
 		status = 0;
@@ -410,22 +453,22 @@ vm_iter_next(
 	}
 
 	/* An array or an arguments object: the element at the index, while it is below the length. */
-	status = spread_length(realm, state->source, &length);
+	status = spread_length(realm, spread_iterator_cast(state)->source, &length);
 	if (status != 0)
 		goto cleanup;
-	if (state->index >= length) {
-		state->done = 1;
+	if (spread_iterator_cast(state)->index >= length) {
+		spread_iterator_cast(state)->done = 1;
 		status = 0;
 		goto cleanup;
 	}
 
 	/* The element at the index. */
-	status = vm_get(realm, state->source, vm_value_int32((int32_t)state->index), value);
+	status = vm_get(realm, spread_iterator_cast(state)->source, vm_value_int32((int32_t)spread_iterator_cast(state)->index), value);
 	if (status != 0)
 		goto cleanup;
 
 	/* Succeeded: the next value. */
-	state->index++;
+	spread_iterator_cast(state)->index++;
 	*done = 0;
 	status = 0;
 
@@ -438,10 +481,10 @@ cleanup:
 
 	/* Report failure only after the root registry is restored. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the caller observes a value or an exhausted iterator. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -456,7 +499,7 @@ vm_iter_close(
 	vm_value iterator,
 	int quiet)
 {
-	struct spread_iterator *state;
+	vm_value state;
 	struct vm_cell *roots[2];
 	vm_value saved;
 	vm_value method;
@@ -465,14 +508,22 @@ vm_iter_close(
 	unsigned index;
 	unsigned registered;
 	int is_object;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_local(realm->heap, &result);
+	vm_pin_local(realm->heap, &saved);
+	vm_pin_local(realm->heap, &state);
+
 	/* Retain the direct iterator and collectible realm while return runs. */
-	state = (struct spread_iterator *)vm_value_as_cell(iterator);
+	state = iterator;
 	roots[0] = NULL;
 	if (realm->managed)
 		roots[0] = &realm->cell;
-	roots[1] = &state->cell;
+	roots[1] = vm_value_as_cell(state);
 	registered = 0;
 	for (index = 0; index < 2U; index++) {
 		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
@@ -484,14 +535,14 @@ vm_iter_close(
 	}
 
 	/* An iteration that ended, or a built-in one, has nothing to close. */
-	if (state->done || !state->protocol) {
-		state->done = 1;
+	if (spread_iterator_cast(state)->done || !spread_iterator_cast(state)->protocol) {
+		spread_iterator_cast(state)->done = 1;
 		status = 0;
 		goto cleanup;
 	}
 
 	/* Closed from now on, whatever return does. */
-	state->done = 1;
+	spread_iterator_cast(state)->done = 1;
 
 	/* The iterator's return method, and its call when there is one. */
 	saved = realm->exception;
@@ -503,9 +554,9 @@ vm_iter_close(
 	}
 
 	/* Read and invoke the iterator return method with direct ownership held. */
-	status = vm_get_method(realm, state->iterator, key, &method);
+	status = vm_get_method(realm, spread_iterator_cast(state)->iterator, key, &method);
 	if (status == 0 && method != VM_VALUE_UNDEFINED)
-		status = vm_call(realm, method, state->iterator, NULL, 0, &result);
+		status = vm_call(realm, method, spread_iterator_cast(state)->iterator, NULL, 0, &result);
 
 	/* Leaving by an exception: that exception stays, and what return did does not matter. */
 	if (quiet && (status == 0 || status == VM_THROWN)) {
@@ -541,10 +592,10 @@ cleanup:
 
 	/* The caller observes return's error except when quiet preserves its own. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the iterator is closed. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -557,13 +608,14 @@ vm_iter_rest(
 	vm_value iterator,
 	vm_value *array)
 {
-	struct vm_object *rest;
+	vm_value rest;
 	struct vm_cell *roots[4];
 	vm_value value;
 	unsigned index;
 	unsigned registered;
 	int is_cell;
 	int done;
+	size_t mark;
 	int status;
 
 	/* Retain the collectible realm and direct iterator before the first VM allocation. */
@@ -578,6 +630,12 @@ vm_iter_rest(
 	roots[3] = NULL;
 	registered = 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &iterator);
+	vm_pin_local(realm->heap, &rest);
+	vm_pin_local(realm->heap, &value);
+
 	/* Register private publication and element slots before callbacks can invoke collection. */
 	for (index = 0; index < 4U; index++) {
 		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
@@ -589,14 +647,14 @@ vm_iter_rest(
 	}
 
 	/* Allocate the unpublished result while its caller inputs remain precisely owned. */
-	rest = vm_array_create(realm->heap, realm->array_prototype);
-	if (rest == NULL) {
+	rest = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (rest == VM_VALUE_EMPTY) {
 		status = ENOMEM;
 		goto cleanup;
 	}
 
 	/* The callee keeps its complete private array alive until result publication. */
-	roots[2] = &rest->cell;
+	roots[2] = vm_value_as_cell(rest);
 
 	/* Append each real iterator value after its callback has successfully completed. */
 	for (;;) {
@@ -613,13 +671,13 @@ vm_iter_rest(
 		is_cell = vm_value_is_cell(value);
 		if (is_cell)
 			roots[3] = vm_value_as_cell(value);
-		status = vm_object_define(realm->heap, rest, vm_value_int32((int32_t)rest->length), value, VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(rest), vm_value_int32((int32_t)vm_object_of(rest)->length), value, VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
 	}
 
 	/* Publish only the complete result before releasing callee construction ownership. */
-	*array = vm_value_cell(rest);
+	*array = rest;
 
 cleanup:
 	/* Remove only acquired registry pointers before their local slots expire. */
@@ -630,10 +688,10 @@ cleanup:
 
 	/* Propagate a failed iterator step or property publication. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the caller receives the complete precisely retained rest array. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -646,7 +704,7 @@ vm_array_spread(
 	vm_value array,
 	vm_value value)
 {
-	struct vm_object *target;
+	vm_value target;
 	struct vm_cell *roots[5];
 	vm_value iterator;
 	vm_value element;
@@ -654,7 +712,15 @@ vm_array_spread(
 	unsigned registered;
 	int is_cell;
 	int done;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &array);
+	vm_pin_local(realm->heap, &element);
+	vm_pin_local(realm->heap, &iterator);
+	vm_pin_local(realm->heap, &target);
 
 	/* Hold both direct inputs and later iterator/element across user callbacks. */
 	roots[0] = NULL;
@@ -687,7 +753,7 @@ vm_array_spread(
 	roots[3] = vm_value_as_cell(iterator);
 
 	/* Each value at the end of the array. */
-	target = (struct vm_object *)vm_value_as_cell(array);
+	target = array;
 	for (;;) {
 		status = vm_iter_next(realm, iterator, &element, &done);
 		if (status != 0)
@@ -698,7 +764,7 @@ vm_array_spread(
 		is_cell = vm_value_is_cell(element);
 		if (is_cell)
 			roots[4] = vm_value_as_cell(element);
-		status = vm_object_define(realm->heap, target, vm_value_int32((int32_t)target->length), element, VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(target), vm_value_int32((int32_t)vm_object_of(target)->length), element, VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -715,10 +781,10 @@ cleanup:
 
 	/* A failed iterator or property write cannot report complete spread. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the values are appended. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -754,12 +820,19 @@ vm_object_rest(
 	vm_value excluded,
 	vm_value *result)
 {
-	struct vm_object *rest;
+	vm_value rest;
 	struct vm_cell *roots[4];
 	unsigned index;
 	unsigned registered;
 	int is_cell;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &excluded);
+	vm_pin_local(realm->heap, &rest);
+	vm_pin_argument(realm->heap, &source);
 
 	/* A direct native caller need not retain the realm or input cells before the first allocation. */
 	memset(roots, 0, sizeof(roots));
@@ -782,20 +855,20 @@ vm_object_rest(
 	}
 
 	/* The unpublished result acquires its registered slot before any source trap can run. */
-	rest = vm_object_create(realm->heap, realm->object_prototype);
-	if (rest == NULL) {
+	rest = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (rest == VM_VALUE_EMPTY) {
 		status = ENOMEM;
 		goto cleanup;
 	}
 
 	/* Keep the unpublished result alive while exclusions and source accessors run. */
-	roots[3] = &rest->cell;
+	roots[3] = vm_value_as_cell(rest);
 
 	/* Exclusions and source properties follow the shared CopyDataProperties order. */
-	status = spread_copy(realm, rest, source, excluded);
+	status = spread_copy(realm, vm_object_of(rest), source, excluded);
 	if (status != 0)
 		goto cleanup;
-	*result = vm_value_cell(rest);
+	*result = rest;
 
 	/* Both partial registration and abrupt source operations retire exactly their acquired roots. */
 cleanup:
@@ -806,10 +879,10 @@ cleanup:
 
 	/* Preserve abrupt property or root-registration errors after releasing native ownership. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the caller owns the completed object rest value. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -859,6 +932,7 @@ vm_call_array_from(
 	int callable;
 	int is_cell;
 	int tracer_registered;
+	size_t height;
 	int status;
 
 	/* A value that is not a function cannot be called. */
@@ -880,6 +954,12 @@ vm_call_array_from(
 	args = calloc((size_t)count + 1U, sizeof(vm_value));
 	if (args == NULL)
 		return ENOMEM;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	height = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &array);
+	vm_pin_argument(realm->heap, &function);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* Retain direct inputs before indexed getters or the call can collect. */
 	roots[0] = NULL;
@@ -953,10 +1033,10 @@ cleanup:
 
 	/* A getter or invocation error prevents successful publication. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, height, status);
 
 	/* Succeeded: the call's result. */
-	return 0;
+	return vm_pin_return(realm->heap, height, 0);
 }
 
 /* Marks the value an iteration's state iterates. */
@@ -1000,6 +1080,7 @@ spread_length(
 	vm_value key;
 	vm_value value;
 	double number;
+	size_t mark;
 	int status;
 
 	/* An array's length is its own. */
@@ -1016,16 +1097,20 @@ spread_length(
 		return 0;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
+
 	/* An arguments object's is its length property. */
 	key = vm_key_from_ascii(realm->heap, "length");
 	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	status = vm_get(realm, source, key, &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	status = vm_to_number(realm, value, &number);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* A length that is not a whole number within range is cut to one. */
 	*length = 0;
@@ -1033,7 +1118,7 @@ spread_length(
 		*length = (uint32_t)number;
 
 	/* Succeeded: the length. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Tells whether a value has a built-in iteration: an array, an arguments object or a string. */
@@ -1082,7 +1167,7 @@ spread_copy(
 {
 	struct vm_descriptor descriptor;
 	uint32_t attributes;
-	struct vm_object *object;
+	vm_value object;
 	struct vm_cell *roots[5];
 	struct wb_vector keys;
 	vm_value key;
@@ -1095,18 +1180,32 @@ spread_copy(
 	int present;
 	int found;
 	int accepted;
+	vm_value target_value;
+	size_t mark;
 	int status;
 
 	/* Nullish sources have no keys and perform no allocation or target operation. */
 	if (source == VM_VALUE_UNDEFINED || source == VM_VALUE_NULL)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &descriptor.value);
+	vm_pin_argument(realm->heap, &excluded);
+	vm_pin_local(realm->heap, &key);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_argument(realm->heap, &source);
+	target_value = vm_value_cell(target);
+	vm_pin_argument(realm->heap, &target_value);
+	vm_pin_local(realm->heap, &value);
+
 	/* Empty vector storage and initialized slots make every partial acquisition share one cleanup. */
 	wb_vector_init(&keys, sizeof(vm_value));
+	vm_pin_wb_vector(realm->heap, &keys);
 	memset(roots, 0, sizeof(roots));
 	if (realm->managed)
 		roots[0] = &realm->cell;
-	roots[1] = &target->cell;
+	roots[1] = vm_value_as_cell(target_value);
 	is_cell = vm_value_is_cell(source);
 	if (is_cell)
 		roots[2] = vm_value_as_cell(source);
@@ -1128,8 +1227,8 @@ spread_copy(
 	status = vm_to_object(realm, source, &source);
 	if (status != 0)
 		goto cleanup;
-	object = (struct vm_object *)vm_value_as_cell(source);
-	roots[2] = &object->cell;
+	object = source;
+	roots[2] = vm_value_as_cell(object);
 
 	/* Trace even unvisited fresh Symbols before the actual OwnPropertyKeys method returns its list. */
 	status = vm_heap_add_tracer_fast(realm->heap, spread_trace_keys, &keys);
@@ -1138,7 +1237,7 @@ spread_copy(
 
 	/* Cleanup must retire the acquired vector tracer before releasing its storage. */
 	traced = 1;
-	status = vm_own_property_keys(realm, object, &keys);
+	status = vm_own_property_keys(realm, vm_object_of(object), &keys);
 	if (status != 0)
 		goto cleanup;
 
@@ -1154,7 +1253,7 @@ spread_copy(
 			continue;
 
 		/* Only an actual enumerable own property contributes a value at this step. */
-		status = vm_get_own_attributes(realm, object, key, &attributes, &present);
+		status = vm_get_own_attributes(realm, vm_object_of(object), key, &attributes, &present);
 		if (status != 0)
 			goto cleanup;
 		if (!present)
@@ -1176,7 +1275,7 @@ spread_copy(
 		descriptor.has = VM_HAS_VALUE | VM_HAS_WRITABLE | VM_HAS_ENUMERABLE | VM_HAS_CONFIGURABLE;
 		descriptor.attributes = VM_PROPERTY_DEFAULT;
 		descriptor.value = value;
-		status = vm_define_own_property(realm, target, key, &descriptor, &accepted);
+		status = vm_define_own_property(realm, vm_object_of(target_value), key, &descriptor, &accepted);
 		if (status != 0)
 			goto cleanup;
 		if (!accepted) {
@@ -1201,10 +1300,10 @@ cleanup:
 
 	/* Preserve abrupt property or root-registration errors after releasing native ownership. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: each selected own enumerable property has been copied. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Keep every initialized native key entry live across later descriptor, exclusion and value callbacks. */
@@ -1233,11 +1332,12 @@ spread_is_excluded(
 	vm_value key,
 	int *found)
 {
-	struct vm_object *list;
+	vm_value list;
 	struct vm_cell *listed_root;
 	vm_value listed;
 	uint32_t index;
 	int is_cell;
+	size_t mark;
 	int status;
 
 	/* Without a list nothing is excluded. */
@@ -1251,9 +1351,16 @@ spread_is_excluded(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &excluded);
+	vm_pin_argument(realm->heap, &key);
+	vm_pin_local(realm->heap, &list);
+	vm_pin_local(realm->heap, &listed);
+
 	/* Each listed key, compared as a property key. */
-	list = (struct vm_object *)vm_value_as_cell(excluded);
-	for (index = 0; index < list->length; index++) {
+	list = excluded;
+	for (index = 0; index < vm_object_of(list)->length; index++) {
 		status = vm_get(realm, excluded, vm_value_int32((int32_t)index), &listed);
 		if (status != 0)
 			goto cleanup;
@@ -1278,10 +1385,10 @@ cleanup:
 
 	/* A getter or key conversion failure prevents a reliable exclusion answer. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: found reports whether the key was listed. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -1349,37 +1456,43 @@ spread_iterators_intact(
 	unsigned next_index)
 {
 	struct vm_property property;
-	struct vm_object *next;
+	vm_value next;
 	struct vm_object *object;
 	vm_value key;
+	size_t mark;
 	int found;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &next);
+	next = VM_VALUE_EMPTY;
+
 	/* The iterators must exist. */
-	next = realm->intrinsics[next_index];
+	next = vm_value_cell(realm->intrinsics[next_index]);
 	object = realm->intrinsics[prototype_index];
-	if (next == NULL || object == NULL)
-		return 0;
+	if (next == VM_VALUE_EMPTY || object == NULL)
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* Their own next, still the built-in one. */
 	key = vm_key_from_ascii(realm->heap, "next");
 	if (key == VM_VALUE_EMPTY)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	found = vm_object_get_own(realm->heap, object, key, &property);
-	if (found <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U || *property.value != vm_value_cell(next))
-		return 0;
+	if (found <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U || *property.value != next)
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* No return anywhere they inherit from (a Proxy or a native view would have to be asked). */
 	key = vm_key_from_ascii(realm->heap, "return");
 	if (key == VM_VALUE_EMPTY)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	for (; object != NULL; object = object->prototype) {
 		if (object->kind == VM_KIND_PROXY || object->native_operations != NULL)
-			return 0;
+			return vm_pin_return(realm->heap, mark, 0);
 		found = vm_object_get_own(realm->heap, object, key, &property);
 		if (found != 0)
-			return 0;
+			return vm_pin_return(realm->heap, mark, 0);
 	}
-	return 1;
+	return vm_pin_return(realm->heap, mark, 1);
 }
 
 /*
@@ -1424,13 +1537,22 @@ spread_protocol_next(
 	unsigned index;
 	unsigned registered;
 	int is_object;
+	vm_value state_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &flag);
+	vm_pin_local(realm->heap, &result);
+	state_value = vm_value_cell(state);
+	vm_pin_argument(realm->heap, &state_value);
 
 	/* Retain the callable state, its realm and the next result across getters. */
 	roots[0] = NULL;
 	if (realm->managed)
 		roots[0] = &realm->cell;
-	roots[1] = &state->cell;
+	roots[1] = vm_value_as_cell(state_value);
 	roots[2] = NULL;
 	registered = 0;
 	for (index = 0; index < 3U; index++) {
@@ -1443,8 +1565,8 @@ spread_protocol_next(
 	}
 
 	/* The call of next. */
-	state->done = 1;
-	status = vm_call(realm, state->next, state->iterator, NULL, 0, &result);
+	spread_iterator_cast(state_value)->done = 1;
+	status = vm_call(realm, spread_iterator_cast(state_value)->next, spread_iterator_cast(state_value)->iterator, NULL, 0, &result);
 	if (status != 0)
 		goto cleanup;
 	is_object = vm_value_is_object(result);
@@ -1476,7 +1598,7 @@ spread_protocol_next(
 		goto cleanup;
 
 	/* Succeeded: the iteration goes on. */
-	state->done = 0;
+	spread_iterator_cast(state_value)->done = 0;
 
 cleanup:
 	/* Release the temporary result and state after their final callback. */
@@ -1487,8 +1609,8 @@ cleanup:
 
 	/* A callback failure ends the iterator without publishing a new value. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the caller receives either a value or the done flag. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }

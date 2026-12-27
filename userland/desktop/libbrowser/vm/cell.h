@@ -565,6 +565,25 @@ vm_pin_leave(
 	head->pin_count = mark;
 }
 
+/*
+ * Takes off every pin made since vm_pin_enter reported mark, and gives back
+ * the status its caller returns: "return vm_pin_return(heap, mark, status);".
+ * It is for an int alone; a function that gives back anything else calls
+ * vm_pin_leave and returns that.
+ */
+static __inline int
+vm_pin_return(
+	struct vm_heap *heap,
+	size_t mark,
+	int status)
+{
+	/* The caller uses no slot of its own any more. */
+	vm_pin_leave(heap, mark);
+
+	/* What the caller gives back. */
+	return status;
+}
+
 /* Puts an entry on the stack of pins, for the functions that pin something. */
 static __inline void
 vm_pin_push(

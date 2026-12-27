@@ -174,14 +174,25 @@ bind_webauthn_natives(
 {
 	struct vm_function *function;
 	size_t index;
+	vm_value natives_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	natives_value = vm_value_cell(natives);
+	vm_pin_argument(realm->heap, &natives_value);
 
 	status = 0;
 	for (index = 0; status == 0 && index < sizeof(webauthn_natives) / sizeof(webauthn_natives[0]); index++) {
 		status = js_builtin_function(realm, webauthn_natives[index].name, webauthn_natives[index].length, webauthn_natives[index].function, NULL, &function);
 		if (status == 0)
-			status = js_builtin_value(realm, natives, webauthn_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
+			status = js_builtin_value(realm, vm_object_of(natives_value), webauthn_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
 	}
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
+
 	return status;
 }
 
@@ -1060,6 +1071,7 @@ bind_webauthn_complete(
 	vm_value returned;
 	vm_value callback;
 	int status;
+	size_t mark;
 	int error;
 
 	/* A host that answers while it starts the request does not know its number to the engine yet: it is the one starting. */
@@ -1089,6 +1101,12 @@ bind_webauthn_complete(
 		return 0;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &argument);
+	vm_pin_local(window->realm->heap, &callback);
+	vm_pin_local(window->realm->heap, &returned);
+
 	/*
 	 * Else the script's callback, then the microtasks it queued.  The request leaves the list first: the script the
 	 * callback runs may abort it or take its own frame away, which would free a request still listed.  The callback
@@ -1109,6 +1127,10 @@ bind_webauthn_complete(
 	webauthn_pending_release(realm->heap, pending);
 	if (status == 0)
 		status = bind_checkpoint(window);
+
+	/* Gives the slots back. */
+	vm_pin_leave(window->realm->heap, mark);
+
 	return status;
 }
 

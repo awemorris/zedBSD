@@ -153,68 +153,81 @@ js_builtin_install_string(
 	struct vm_realm *realm)
 {
 	const struct string_entry *entry;
-	struct vm_function *constructor;
-	struct vm_function *method;
+	vm_value constructor;
+	vm_value method;
 	struct vm_function *trim;
-	struct vm_object *prototype;
+	vm_value prototype;
 	vm_value empty;
+	struct vm_function *made;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &constructor);
+	vm_pin_local(realm->heap, &empty);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_local(realm->heap, &prototype);
 
 	/* String.prototype: a String object of the empty string. */
 	error = js_builtin_string(realm, "", &empty);
 	if (error != 0)
-		return error;
-	prototype = vm_object_create(realm->heap, realm->object_prototype);
-	if (prototype == NULL)
-		return ENOMEM;
-	prototype->kind = VM_KIND_STRING;
-	prototype->internal = empty;
-	error = js_builtin_value(realm, prototype, "length", vm_value_int32(0), 0);
+		return vm_pin_return(realm->heap, mark, error);
+	prototype = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (prototype == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	vm_object_of(prototype)->kind = VM_KIND_STRING;
+	vm_object_of(prototype)->internal = empty;
+	error = js_builtin_value(realm, vm_object_of(prototype), "length", vm_value_int32(0), 0);
 	if (error != 0)
-		return error;
-	realm->intrinsics[VM_INTRINSIC_STRING_PROTOTYPE] = prototype;
+		return vm_pin_return(realm->heap, mark, error);
+	realm->intrinsics[VM_INTRINSIC_STRING_PROTOTYPE] = vm_object_of(prototype);
 
 	/* The constructor and its functions. */
-	error = js_builtin_constructor(realm, "String", 1, string_call, string_construct, prototype, &constructor);
+	error = js_builtin_constructor(realm, "String", 1, string_call, string_construct, vm_object_of(prototype), &made);
 	if (error == 0)
-		error = js_builtin_method(realm, &constructor->object, "fromCharCode", 1, string_from_char_code);
+		constructor = vm_value_cell(made);
 	if (error == 0)
-		error = js_builtin_method(realm, &constructor->object, "fromCodePoint", 1, string_from_code_point);
+		error = js_builtin_method(realm, vm_object_of(constructor), "fromCharCode", 1, string_from_char_code);
 	if (error == 0)
-		error = js_builtin_method(realm, &constructor->object, "raw", 1, string_raw);
+		error = js_builtin_method(realm, vm_object_of(constructor), "fromCodePoint", 1, string_from_code_point);
+	if (error == 0)
+		error = js_builtin_method(realm, vm_object_of(constructor), "raw", 1, string_raw);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The prototype's methods, and trimStart and trimEnd with their Annex B names (the same functions). */
 	for (entry = string_methods; entry->name != NULL; entry++) {
-		error = js_builtin_function(realm, entry->name, entry->length, entry->native, NULL, &method);
+		error = js_builtin_function(realm, entry->name, entry->length, entry->native, NULL, &made);
 		if (error == 0)
-			error = js_builtin_value(realm, prototype, entry->name, vm_value_cell(method), JS_BUILTIN_METHOD);
+			method = vm_value_cell(made);
+		if (error == 0)
+			error = js_builtin_value(realm, vm_object_of(prototype), entry->name, method, JS_BUILTIN_METHOD);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 
 		/* charAt is one the interpreter finishes itself on a string and an index in it. */
 		if (entry->native == string_char_at)
-			realm->intrinsics[VM_INTRINSIC_STRING_CHAR_AT] = &method->object;
+			realm->intrinsics[VM_INTRINSIC_STRING_CHAR_AT] = vm_object_of(method);
 	}
 
 	/* trimStart and trimLeft, trimEnd and trimRight. */
 	error = js_builtin_function(realm, "trimStart", 0, string_trim_start, NULL, &trim);
 	if (error == 0)
-		error = js_builtin_value(realm, prototype, "trimStart", vm_value_cell(trim), JS_BUILTIN_METHOD);
+		error = js_builtin_value(realm, vm_object_of(prototype), "trimStart", vm_value_cell(trim), JS_BUILTIN_METHOD);
 	if (error == 0)
-		error = js_builtin_value(realm, prototype, "trimLeft", vm_value_cell(trim), JS_BUILTIN_METHOD);
+		error = js_builtin_value(realm, vm_object_of(prototype), "trimLeft", vm_value_cell(trim), JS_BUILTIN_METHOD);
 	if (error == 0)
 		error = js_builtin_function(realm, "trimEnd", 0, string_trim_end, NULL, &trim);
 	if (error == 0)
-		error = js_builtin_value(realm, prototype, "trimEnd", vm_value_cell(trim), JS_BUILTIN_METHOD);
+		error = js_builtin_value(realm, vm_object_of(prototype), "trimEnd", vm_value_cell(trim), JS_BUILTIN_METHOD);
 	if (error == 0)
-		error = js_builtin_value(realm, prototype, "trimRight", vm_value_cell(trim), JS_BUILTIN_METHOD);
+		error = js_builtin_value(realm, vm_object_of(prototype), "trimRight", vm_value_cell(trim), JS_BUILTIN_METHOD);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: String is installed. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* String(value) called: the string ("" without a value; a symbol's description form). */
@@ -271,6 +284,9 @@ string_construct(
 	vm_value string;
 	vm_value wrapped;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &wrapped);
 
 	/* The string, and its wrapper. */
 	vm_pin_local(realm->heap, &string);
@@ -388,6 +404,11 @@ string_raw(
 	int status;
 
 	UNUSED_PARAMETER(this_value);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &cooked);
+	vm_pin_local(realm->heap, &raw);
+	vm_pin_local(realm->heap, &value);
 
 	/* The template's raw strings, as an object with a length. */
 	status = vm_to_object(realm, js_argument(args, count, 0), &cooked);
@@ -1739,6 +1760,10 @@ string_match(
 	int done;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &regexp);
+	vm_pin_argument(realm->heap, &this_value);
+
 	/* An object's Symbol.match does the work. */
 	status = string_delegate(realm, this_value, js_argument(args, count, 0), VM_SYMBOL_MATCH, NULL, 0, &done, result);
 	if (status != 0 || done)
@@ -1785,6 +1810,12 @@ string_match_all(
 		status = vm_throw_type_error(realm, "String.prototype.matchAll called on null or undefined");
 		return status;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &argument);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_local(realm->heap, &regexp);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* An object argument: a regular expression must have g, and its @@matchAll makes the iterator. */
 	regexp = js_argument(args, count, 0);
@@ -1844,6 +1875,10 @@ string_replace(
 	int done;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &replacement);
+	vm_pin_argument(realm->heap, &this_value);
+
 	/* An object's Symbol.replace does the work. */
 	replacement = js_argument(args, count, 1);
 	status = string_delegate(realm, this_value, js_argument(args, count, 0), VM_SYMBOL_REPLACE, &replacement, 1, &done, result);
@@ -1884,6 +1919,11 @@ string_replace_all(
 		status = vm_throw_type_error(realm, "String.prototype.replaceAll called on null or undefined");
 		return status;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &replacement);
+	vm_pin_local(realm->heap, &search);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* A regular expression must have g. */
 	search = js_argument(args, count, 0);
@@ -1929,6 +1969,10 @@ string_search(
 	vm_value regexp;
 	int done;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &regexp);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* An object's Symbol.search does the work. */
 	status = string_delegate(realm, this_value, js_argument(args, count, 0), VM_SYMBOL_SEARCH, NULL, 0, &done, result);
@@ -1978,6 +2022,13 @@ string_split(
 	int present;
 	int done;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &limit_value);
+	vm_pin_local(realm->heap, &list);
+	vm_pin_local(realm->heap, &part);
+	vm_pin_local(realm->heap, &separator_value);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* An object's Symbol.split does the work. */
 	separator_value = js_argument(args, count, 0);
@@ -2092,18 +2143,28 @@ string_replace_text(
 	size_t index;
 	int functional;
 	int present;
+	size_t mark;
+	size_t slot;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	for (slot = 0; slot < 3U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 3U);
+	vm_pin_argument(realm->heap, &replace_value);
+	vm_pin_local(realm->heap, &replaced);
 
 	/* The search string, and the replacement: a function or a string. */
 	status = vm_to_string(realm, search_value, &search);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	functional = vm_value_is_callable(replace_value);
 	replacement = NULL;
 	if (!functional) {
 		status = vm_to_string(realm, replace_value, &replacement);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* Where the search occurs: the first time, or every time (an empty search at each unit and the end). */
@@ -2166,10 +2227,10 @@ string_replace_text(
 	wb_units_release(&out);
 	wb_vector_release(&positions);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the replaced string. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Appends a range of a string's units. */
@@ -2268,6 +2329,7 @@ string_delegate(
 	vm_value method;
 	vm_value arguments[2];
 	int is_object;
+	size_t mark;
 	int status;
 
 	/* this must not be undefined or null. */
@@ -2277,15 +2339,24 @@ string_delegate(
 		return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &argument);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 2U);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_argument(realm->heap, &this_value);
+
 	/* Only an object's method counts. */
 	is_object = vm_value_is_object(argument);
 	if (!is_object)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	status = vm_get_method(realm, argument, vm_symbol_key(realm, which), &method);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (method == VM_VALUE_UNDEFINED)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* The call with this and the extra argument. */
 	arguments[0] = this_value;
@@ -2295,10 +2366,10 @@ string_delegate(
 	*done = 1;
 	status = vm_call(realm, method, argument, arguments, extra_count + 1U, result);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the method's result. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -2316,26 +2387,32 @@ string_invoke(
 	vm_value method;
 	vm_value argument;
 	int callable;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &method);
+	vm_pin_argument(realm->heap, &regexp);
 
 	/* The method. */
 	status = vm_get(realm, regexp, vm_symbol_key(realm, which), &method);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	callable = vm_value_is_callable(method);
 	if (!callable) {
 		status = vm_throw_type_error(realm, "RegExp method is not a function");
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* The call with the string. */
 	argument = vm_value_cell(string);
 	status = vm_call(realm, method, regexp, &argument, 1, result);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the method's result. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Refuses a regular expression whose flags have no g (matchAll and replaceAll need it). */
@@ -2351,25 +2428,30 @@ string_require_global(
 	char message[96];
 	uint32_t index;
 	int global;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &flags);
 
 	/* The flags. */
 	key = vm_key_from_ascii(realm->heap, "flags");
 	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	status = vm_get(realm, regexp, key, &flags);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (flags == VM_VALUE_UNDEFINED || flags == VM_VALUE_NULL) {
 		snprintf(message, sizeof(message), "String.prototype.%s called with a RegExp without flags", method);
 		status = vm_throw_type_error(realm, message);
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* They must have g. */
 	status = vm_to_string(realm, flags, &flags_text);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	global = 0;
 	for (index = 0; index < flags_text->length; index++) {
 		if (vm_string_at(flags_text, index) == 'g')
@@ -2378,9 +2460,9 @@ string_require_global(
 	if (!global) {
 		snprintf(message, sizeof(message), "String.prototype.%s needs a global RegExp, and this one has no g flag", method);
 		status = vm_throw_type_error(realm, message);
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* Succeeded. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }

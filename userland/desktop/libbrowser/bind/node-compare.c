@@ -322,28 +322,33 @@ compare_node_argument(
 {
 	char message[128];
 	vm_value value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 
 	/* The value, which must be there. */
 	status = compare_argument(realm, args, count, operation, &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* null and undefined stand for no node. */
 	*other = NULL;
 	if (value == VM_VALUE_NULL || value == VM_VALUE_UNDEFINED)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* A node, or the error of another kind of value. */
 	*other = bind_node_of(value);
 	if (*other == NULL) {
 		snprintf(message, sizeof(message), "Failed to execute '%s' on 'Node': parameter 1 is not of type 'Node'.", operation);
 		status = vm_throw_type_error(realm, message);
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* Succeeded: the node is found. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Takes the nullable string argument of a lookup: NULL for null, undefined and "". */
@@ -356,27 +361,32 @@ compare_string_argument(
 	struct vm_string **string)
 {
 	vm_value value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 
 	/* The value, which must be there. */
 	status = compare_argument(realm, args, count, operation, &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* null and undefined are no string. */
 	*string = NULL;
 	if (value == VM_VALUE_NULL || value == VM_VALUE_UNDEFINED)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* Any other value is converted, and an empty string stands for null too. */
 	status = bind_to_string(realm, value, string);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if ((*string)->length == 0)
 		*string = NULL;
 
 	/* Succeeded: the string is converted. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Tells whether two namespaces, each as it is held, are the same. */

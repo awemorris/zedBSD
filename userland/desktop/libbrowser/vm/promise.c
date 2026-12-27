@@ -99,6 +99,8 @@ vm_promise_create(
 	vm_value *promise)
 {
 	struct vm_promise *made;
+	vm_value prototype_value;
+	size_t mark;
 	int error;
 
 	/* The prototype the promise gets when none is given. */
@@ -108,13 +110,18 @@ vm_promise_create(
 	if (prototype == NULL)
 		prototype = realm->object_prototype;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	prototype_value = vm_value_cell(prototype);
+	vm_pin_argument(realm->heap, &prototype_value);
+
 	/* The cell, an object of the promise kind. */
 	made = vm_heap_alloc(realm->heap, &vm_promise_type, sizeof(*made));
 	if (made == NULL)
-		return ENOMEM;
-	error = vm_object_init(realm->heap, &made->object, VM_SLOT_BASE(struct vm_promise), prototype);
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	error = vm_object_init(realm->heap, &made->object, VM_SLOT_BASE(struct vm_promise), vm_object_of(prototype_value));
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	made->object.kind = VM_KIND_PROMISE;
 
 	/* Pending, with no reactions yet. */
@@ -125,7 +132,7 @@ vm_promise_create(
 
 	/* Succeeded: the promise. */
 	*promise = vm_value_cell(made);
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -160,19 +167,24 @@ vm_promise_resolving_functions(
 	vm_value *reject)
 {
 	struct promise_record *record;
+	size_t mark;
 	struct vm_function *function;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &promise);
 
 	/* The record the two share. */
 	record = vm_heap_alloc(realm->heap, &promise_record_type, sizeof(*record));
 	if (record == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	record->promise = promise;
 	record->already_resolved = 0;
 
 	/* The resolve function. */
 	function = vm_function_create_native(realm, "", 1, promise_resolve_function);
 	if (function == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	function->data = vm_value_cell(record);
 	vm_heap_barrier(realm->heap, &function->object.cell, record);
 	*resolve = vm_value_cell(function);
@@ -180,13 +192,13 @@ vm_promise_resolving_functions(
 	/* The reject function. */
 	function = vm_function_create_native(realm, "", 1, promise_reject_function);
 	if (function == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	function->data = vm_value_cell(record);
 	vm_heap_barrier(realm->heap, &function->object.cell, record);
 	*reject = vm_value_cell(function);
 
 	/* Succeeded: the pair. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -268,12 +280,22 @@ vm_promise_then(
 {
 	struct vm_promise_job *job;
 	int callable;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &derived);
+	vm_pin_argument(realm->heap, &on_fulfilled);
+	vm_pin_argument(realm->heap, &on_rejected);
+	vm_pin_argument(realm->heap, &promise);
+	vm_pin_argument(realm->heap, &reject);
+	vm_pin_argument(realm->heap, &resolve);
 
 	/* The reaction, with a handler only where one can be called. */
 	job = promise_job_create(realm, VM_JOB_REACTION);
 	if (job == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	callable = vm_value_is_callable(on_fulfilled);
 	if (callable)
 		job->on_fulfilled = on_fulfilled;
@@ -287,10 +309,10 @@ vm_promise_then(
 	/* It waits for the promise, or is queued at once when the promise is settled. */
 	status = promise_add_job(realm, (struct vm_promise *)vm_value_as_cell(promise), job);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the reaction is added. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -309,7 +331,13 @@ vm_promise_coerce(
 	vm_value intrinsic;
 	vm_value key;
 	int is_promise;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &constructor);
+	vm_pin_argument(realm->heap, &value);
 
 	/* A promise whose constructor is Promise is used as it is. */
 	*promise = VM_VALUE_UNDEFINED;
@@ -317,29 +345,29 @@ vm_promise_coerce(
 	if (is_promise) {
 		key = vm_key_from_ascii(realm->heap, "constructor");
 		if (key == VM_VALUE_EMPTY)
-			return ENOMEM;
+			return vm_pin_return(realm->heap, mark, ENOMEM);
 		status = vm_get(realm, value, key, &constructor);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		intrinsic = VM_VALUE_UNDEFINED;
 		if (realm->intrinsics[VM_INTRINSIC_PROMISE] != NULL)
 			intrinsic = vm_value_cell(realm->intrinsics[VM_INTRINSIC_PROMISE]);
 		if (constructor == intrinsic) {
 			*promise = value;
-			return 0;
+			return vm_pin_return(realm->heap, mark, 0);
 		}
 	}
 
 	/* Anything else becomes a new promise resolved with it. */
 	status = vm_promise_create(realm, NULL, promise);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	status = vm_promise_resolve(realm, *promise, value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the promise. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -358,24 +386,32 @@ vm_promise_await(
 {
 	struct vm_promise_job *job;
 	vm_value promise;
+	vm_value generator_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	generator_value = vm_value_cell(generator);
+	vm_pin_argument(realm->heap, &generator_value);
+	vm_pin_local(realm->heap, &promise);
 
 	/* The promise of the value. */
 	status = vm_promise_coerce(realm, value, &promise);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* The job that resumes the run once the promise settles. */
 	job = promise_job_create(realm, kind);
 	if (job == NULL)
-		return ENOMEM;
-	job->generator = generator;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	job->generator = vm_generator_of(generator_value);
 	status = promise_add_job(realm, (struct vm_promise *)vm_value_as_cell(promise), job);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the run waits. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -396,22 +432,29 @@ vm_promise_unwrap_then(
 	int closes)
 {
 	struct vm_promise_job *job;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &derived);
+	vm_pin_argument(realm->heap, &iterator);
+	vm_pin_argument(realm->heap, &promise);
 
 	/* The job, holding what the settlement needs. */
 	job = promise_job_create(realm, VM_JOB_ITER_UNWRAP);
 	if (job == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	job->derived = derived;
 	job->on_fulfilled = iterator;
 	job->done = (uint32_t)done;
 	job->closes = (uint32_t)closes;
 	status = promise_add_job(realm, (struct vm_promise *)vm_value_as_cell(promise), job);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the job waits for the promise. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -587,59 +630,67 @@ promise_resolve_with(
 	vm_value key;
 	int is_object;
 	int callable;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &error_value);
+	vm_pin_argument(realm->heap, &promise);
+	vm_pin_argument(realm->heap, &resolution);
+	vm_pin_local(realm->heap, &then);
 
 	/* A promise resolved with itself can never settle: it is rejected. */
 	if (resolution == promise) {
 		status = vm_error_create(realm, VM_ERROR_TYPE, "A promise cannot be resolved with itself, as that makes a cycle", &error_value);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		status = promise_settle(realm, promise, VM_PROMISE_REJECTED, error_value);
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* A value that is not an object fulfills it. */
 	is_object = vm_value_is_object(resolution);
 	if (!is_object) {
 		status = promise_settle(realm, promise, VM_PROMISE_FULFILLED, resolution);
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* An object's then; reading it may throw, which rejects the promise. */
 	key = vm_key_from_ascii(realm->heap, "then");
 	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	status = vm_get(realm, resolution, key, &then);
 	if (status == VM_THROWN) {
 		reason = realm->exception;
 		realm->exception = VM_VALUE_UNDEFINED;
 		status = promise_settle(realm, promise, VM_PROMISE_REJECTED, reason);
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* What failed goes back to the caller. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* An object without a then to call fulfills it. */
 	callable = vm_value_is_callable(then);
 	if (!callable) {
 		status = promise_settle(realm, promise, VM_PROMISE_FULFILLED, resolution);
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* A thenable: a job calls its then with the promise's resolving functions. */
 	job = promise_job_create(realm, VM_JOB_THENABLE);
 	if (job == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	job->derived = promise;
 	job->on_fulfilled = then;
 	status = vm_enqueue_job(realm, vm_value_cell(job), resolution);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the promise follows the thenable. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -751,6 +802,8 @@ promise_run_reaction(
 	vm_value value;
 	vm_value ignored;
 	int rejects;
+	vm_value job_value;
+	size_t mark;
 	int status;
 
 	/* The handler for the way the promise settled. */
@@ -758,10 +811,18 @@ promise_run_reaction(
 	if (job->rejected)
 		handler = job->on_rejected;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &argument);
+	vm_pin_local(realm->heap, &ignored);
+	job_value = vm_value_cell(job);
+	vm_pin_argument(realm->heap, &job_value);
+	vm_pin_local(realm->heap, &value);
+
 	/* Without one, the value passes on the way it came. */
 	if (handler == VM_VALUE_UNDEFINED) {
 		value = argument;
-		rejects = (int)job->rejected;
+		rejects = (int)vm_promise_job_of(job_value)->rejected;
 	} else {
 		/* The handler's return value resolves, what it throws rejects. */
 		status = vm_call(realm, handler, VM_VALUE_UNDEFINED, &argument, 1, &value);
@@ -771,39 +832,39 @@ promise_run_reaction(
 			realm->exception = VM_VALUE_UNDEFINED;
 			rejects = 1;
 		} else if (status != 0) {
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		}
 	}
 
 	/* No derived promise: nothing more to do. */
-	if (job->derived == VM_VALUE_UNDEFINED)
-		return 0;
+	if (vm_promise_job_of(job_value)->derived == VM_VALUE_UNDEFINED)
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* A promise the engine made is settled directly. */
-	if (job->resolve == VM_VALUE_EMPTY) {
+	if (vm_promise_job_of(job_value)->resolve == VM_VALUE_EMPTY) {
 		if (rejects) {
-			status = vm_promise_reject(realm, job->derived, value);
+			status = vm_promise_reject(realm, vm_promise_job_of(job_value)->derived, value);
 		} else {
-			status = vm_promise_resolve(realm, job->derived, value);
+			status = vm_promise_resolve(realm, vm_promise_job_of(job_value)->derived, value);
 		}
 
 		/* Reports how the settlement went. */
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* Another's promise, through its resolving functions (what they throw is the job's). */
 	if (rejects) {
-		status = vm_call(realm, job->reject, VM_VALUE_UNDEFINED, &value, 1, &ignored);
+		status = vm_call(realm, vm_promise_job_of(job_value)->reject, VM_VALUE_UNDEFINED, &value, 1, &ignored);
 	} else {
-		status = vm_call(realm, job->resolve, VM_VALUE_UNDEFINED, &value, 1, &ignored);
+		status = vm_call(realm, vm_promise_job_of(job_value)->resolve, VM_VALUE_UNDEFINED, &value, 1, &ignored);
 	}
 
 	/* What failed goes back to the caller. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the derived promise has the outcome. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -820,15 +881,28 @@ promise_run_thenable(
 	vm_value functions[2];
 	vm_value reason;
 	vm_value ignored;
+	vm_value job_value;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &argument);
+	functions[0] = VM_VALUE_UNDEFINED;
+	functions[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, functions, 2U);
+	vm_pin_local(realm->heap, &ignored);
+	job_value = vm_value_cell(job);
+	vm_pin_argument(realm->heap, &job_value);
+	vm_pin_local(realm->heap, &reason);
+
 	/* The promise's resolving functions. */
-	status = vm_promise_resolving_functions(realm, job->derived, &functions[0], &functions[1]);
+	status = vm_promise_resolving_functions(realm, vm_promise_job_of(job_value)->derived, &functions[0], &functions[1]);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* then, called on the thenable. */
-	status = vm_call(realm, job->on_fulfilled, argument, functions, 2, &ignored);
+	status = vm_call(realm, vm_promise_job_of(job_value)->on_fulfilled, argument, functions, 2, &ignored);
 	if (status == VM_THROWN) {
 		reason = realm->exception;
 		realm->exception = VM_VALUE_UNDEFINED;
@@ -837,10 +911,10 @@ promise_run_thenable(
 
 	/* What failed goes back to the caller. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the thenable has the promise's functions. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* A promise's resolve function: the first call of the pair resolves the promise with its argument. */

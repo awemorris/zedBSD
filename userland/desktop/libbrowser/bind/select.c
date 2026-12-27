@@ -172,20 +172,25 @@ bind_select_remove(
 	int32_t index;
 	int32_t offset;
 	int cell;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &receiver);
 
 	/* The receiver must be an actual select whichever overload is chosen. */
 	*result = VM_VALUE_UNDEFINED;
 	status = select_this(realm, receiver, DOM_TAG_SELECT, &select);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Overloads are resolved by the argument count alone, so remove(undefined) takes index 0. */
 	if (count == 0) {
 		status = vm_native_run(realm, bind_remove, receiver, args, count, result);
 
 		/* Reports the outcome of the select's own removal. */
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* The select and the argument are kept while valueOf can run script. */
@@ -200,13 +205,13 @@ bind_select_remove(
 		status = vm_heap_add_root(realm->heap, &roots[offset]);
 		if (status != 0) {
 			select_unroot(realm->heap, roots, (unsigned)offset);
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		}
 	}
 	status = vm_to_int32(realm, argument, &index);
 	if (status != 0) {
 		select_unroot(realm->heap, roots, 3);
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* The current list is walked after conversion; an index outside it does nothing. */
@@ -223,7 +228,7 @@ bind_select_remove(
 		select_unroot(realm->heap, roots, 3);
 
 		/* Succeeded: no option has the index, and nothing changes. */
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/* The option leaves its own parent (an optgroup or the select) as remove() would take it. */
@@ -235,10 +240,10 @@ bind_select_remove(
 	}
 	select_unroot(realm->heap, roots, 3);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the option at the index is out of the list. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* A list may not be made longer than this by setting its length or an index past its end. */

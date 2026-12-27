@@ -921,18 +921,26 @@ bind_output_default_value_get(
 	vm_value *result)
 {
 	struct dom_element *element;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &this_value);
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 	status = reflection_this(realm, this_value, DOM_TAG_OUTPUT, &element);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (element->output_default != NULL) {
 		*result = vm_value_cell(&element->output_default->cell);
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
-	return vm_native_run(realm, bind_output_value_get, this_value, args, count, result);
+	status = vm_native_run(realm, bind_output_value_get, this_value, args, count, result);
+
+	/* Gives the answer back. */
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /* Sets an output's default value: its text while it has no saved one, else the saved one (defaultValue). */

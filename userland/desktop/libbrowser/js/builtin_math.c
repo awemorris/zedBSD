@@ -100,89 +100,100 @@ js_builtin_install_math(
 	struct vm_realm *realm)
 {
 	const struct math_entry *entry;
-	struct vm_function *function;
-	struct vm_object *math;
+	vm_value function;
+	vm_value math;
+	struct vm_function *made;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &function);
+	vm_pin_local(realm->heap, &math);
+
 	/* The object, a global. */
-	math = vm_object_create(realm->heap, realm->object_prototype);
-	if (math == NULL)
-		return ENOMEM;
-	error = js_builtin_value(realm, realm->global, "Math", vm_value_cell(math), JS_BUILTIN_METHOD);
+	math = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (math == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	error = js_builtin_value(realm, realm->global, "Math", math, JS_BUILTIN_METHOD);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The constants (read-only, fixed). */
-	error = js_builtin_value(realm, math, "E", vm_value_number(2.718281828459045), 0);
+	error = js_builtin_value(realm, vm_object_of(math), "E", vm_value_number(2.718281828459045), 0);
 	if (error == 0)
-		error = js_builtin_value(realm, math, "LN10", vm_value_number(2.302585092994046), 0);
+		error = js_builtin_value(realm, vm_object_of(math), "LN10", vm_value_number(2.302585092994046), 0);
 	if (error == 0)
-		error = js_builtin_value(realm, math, "LN2", vm_value_number(0.6931471805599453), 0);
+		error = js_builtin_value(realm, vm_object_of(math), "LN2", vm_value_number(0.6931471805599453), 0);
 	if (error == 0)
-		error = js_builtin_value(realm, math, "LOG10E", vm_value_number(0.4342944819032518), 0);
+		error = js_builtin_value(realm, vm_object_of(math), "LOG10E", vm_value_number(0.4342944819032518), 0);
 	if (error == 0)
-		error = js_builtin_value(realm, math, "LOG2E", vm_value_number(1.4426950408889634), 0);
+		error = js_builtin_value(realm, vm_object_of(math), "LOG2E", vm_value_number(1.4426950408889634), 0);
 	if (error == 0)
-		error = js_builtin_value(realm, math, "PI", vm_value_number(3.141592653589793), 0);
+		error = js_builtin_value(realm, vm_object_of(math), "PI", vm_value_number(3.141592653589793), 0);
 	if (error == 0)
-		error = js_builtin_value(realm, math, "SQRT1_2", vm_value_number(0.7071067811865476), 0);
+		error = js_builtin_value(realm, vm_object_of(math), "SQRT1_2", vm_value_number(0.7071067811865476), 0);
 	if (error == 0)
-		error = js_builtin_value(realm, math, "SQRT2", vm_value_number(1.4142135623730951), 0);
+		error = js_builtin_value(realm, vm_object_of(math), "SQRT2", vm_value_number(1.4142135623730951), 0);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The functions of one number: one native code, the C function in its data (an index of the table). */
 	for (entry = math_unaries; entry->name != NULL; entry++) {
-		error = js_builtin_function(realm, entry->name, 1, math_apply_unary, NULL, &function);
+		error = js_builtin_function(realm, entry->name, 1, math_apply_unary, NULL, &made);
 		if (error == 0)
-			error = js_builtin_value(realm, math, entry->name, vm_value_cell(function), JS_BUILTIN_METHOD);
+			function = vm_value_cell(made);
+		if (error == 0)
+			error = js_builtin_value(realm, vm_object_of(math), entry->name, function, JS_BUILTIN_METHOD);
 		if (error != 0)
-			return error;
-		function->data = vm_value_int32((int32_t)(entry - math_unaries));
+			return vm_pin_return(realm->heap, mark, error);
+		vm_function_of(function)->data = vm_value_int32((int32_t)(entry - math_unaries));
 
 		/* Math.floor is one the interpreter finishes itself on a number. */
 		if (entry->function == floor)
-			realm->intrinsics[VM_INTRINSIC_MATH_FLOOR] = &function->object;
+			realm->intrinsics[VM_INTRINSIC_MATH_FLOOR] = vm_object_of(function);
 	}
 
 	/* The others. */
-	error = js_builtin_method(realm, math, "atan2", 2, math_atan2);
+	error = js_builtin_method(realm, vm_object_of(math), "atan2", 2, math_atan2);
 	if (error == 0)
-		error = js_builtin_method(realm, math, "clz32", 1, math_clz32);
+		error = js_builtin_method(realm, vm_object_of(math), "clz32", 1, math_clz32);
 	if (error == 0)
-		error = js_builtin_method(realm, math, "fround", 1, math_fround);
+		error = js_builtin_method(realm, vm_object_of(math), "fround", 1, math_fround);
 	if (error == 0)
-		error = js_builtin_method(realm, math, "f16round", 1, math_f16round);
+		error = js_builtin_method(realm, vm_object_of(math), "f16round", 1, math_f16round);
 	if (error == 0)
-		error = js_builtin_method(realm, math, "hypot", 2, math_hypot);
+		error = js_builtin_method(realm, vm_object_of(math), "hypot", 2, math_hypot);
 	if (error == 0)
-		error = js_builtin_method(realm, math, "imul", 2, math_imul);
+		error = js_builtin_method(realm, vm_object_of(math), "imul", 2, math_imul);
 	if (error == 0)
-		error = js_builtin_method(realm, math, "max", 2, math_max);
+		error = js_builtin_method(realm, vm_object_of(math), "max", 2, math_max);
 	if (error == 0)
-		error = js_builtin_method(realm, math, "min", 2, math_min);
+		error = js_builtin_method(realm, vm_object_of(math), "min", 2, math_min);
 	if (error == 0)
-		error = js_builtin_method(realm, math, "pow", 2, math_pow);
+		error = js_builtin_method(realm, vm_object_of(math), "pow", 2, math_pow);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Math.random, whose native the interpreter calls without a frame: it reads no operand and no callee, throws nothing and runs no script. */
-	error = js_builtin_function(realm, "random", 0, math_random, NULL, &function);
+	error = js_builtin_function(realm, "random", 0, math_random, NULL, &made);
 	if (error == 0)
-		error = js_builtin_value(realm, math, "random", vm_value_cell(function), JS_BUILTIN_METHOD);
+		function = vm_value_cell(made);
+	if (error == 0)
+		error = js_builtin_value(realm, vm_object_of(math), "random", function, JS_BUILTIN_METHOD);
 	if (error != 0)
-		return error;
-	realm->intrinsics[VM_INTRINSIC_MATH_RANDOM] = &function->object;
+		return vm_pin_return(realm->heap, mark, error);
+	realm->intrinsics[VM_INTRINSIC_MATH_RANDOM] = vm_object_of(function);
 
 	/* The rest. */
-	error = js_builtin_method(realm, math, "round", 1, math_round);
+	error = js_builtin_method(realm, vm_object_of(math), "round", 1, math_round);
 	if (error == 0)
-		error = js_builtin_method(realm, math, "sign", 1, math_sign);
+		error = js_builtin_method(realm, vm_object_of(math), "sign", 1, math_sign);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: Math is installed. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*

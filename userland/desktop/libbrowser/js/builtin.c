@@ -102,6 +102,8 @@ builtin_install_lazy(
 	vm_value values[JS_PRIMORDIALS];
 	vm_value array;
 	unsigned index;
+	size_t mark;
+	size_t slot;
 	int error;
 
 	/* The global object, whose names' values the realm's maker makes. */
@@ -115,6 +117,13 @@ builtin_install_lazy(
 	realm->global->flags |= VM_OBJECT_LAZY_SLOTS;
 	realm->lazy_make = js_builtin_lazy_make;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &array);
+	for (slot = 0; slot < JS_PRIMORDIALS; slot++)
+		values[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, values, JS_PRIMORDIALS);
+
 	/* The built-ins found by their names from the global object. */
 	for (index = 0; index < JS_PRIMORDIALS; index++) {
 		values[index] = VM_VALUE_UNDEFINED;
@@ -122,7 +131,7 @@ builtin_install_lazy(
 			continue;
 		error = builtin_path_value(realm, realm->global, builtin_primordial_paths[index], &values[index]);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* The ones that have no name: %IteratorPrototype% and the well-known symbols. */
@@ -140,28 +149,28 @@ builtin_install_lazy(
 	 */
 	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_CALL], &values[JS_PRIMORDIAL_CALL], 1, &values[JS_PRIMORDIAL_CALL_UNCURRIED]);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_PROMISE_REJECT], &values[JS_PRIMORDIAL_PROMISE], 1, &values[JS_PRIMORDIAL_PROMISE_REJECT_BOUND]);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_PROMISE_RESOLVE], &values[JS_PRIMORDIAL_PROMISE], 1, &values[JS_PRIMORDIAL_PROMISE_RESOLVE_BOUND]);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The natives Iterator's helper objects' next and return are, which run the part's when it is made. */
 	error = js_builtin_iterator_helper_natives(realm, &values[JS_PRIMORDIAL_HELPER_NEXT], &values[JS_PRIMORDIAL_HELPER_RETURN]);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Kept in an array no script can reach (undefined until the array is made). */
 	array = VM_VALUE_UNDEFINED;
 	error = js_builtin_array(realm, values, JS_PRIMORDIALS, &array);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	realm->intrinsics[VM_INTRINSIC_PRIMORDIALS] = (struct vm_object *)vm_value_as_cell(array);
 
 	/* Succeeded: the realm makes the language's names at their first read. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -271,12 +280,19 @@ js_builtin_part(
 	vm_value function;
 	vm_value argument;
 	vm_value made;
+	size_t mark;
 	int error;
 
 	/* The values made already. */
 	*part = realm->intrinsics[which];
 	if (*part != NULL)
 		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &argument);
+	vm_pin_local(realm->heap, &function);
+	vm_pin_local(realm->heap, &made);
 
 	/* The code kept for the heap, or compiled now, run over the built-ins the realm was made with. */
 	vm_heap_pretenure_begin(realm->heap);
@@ -287,21 +303,21 @@ js_builtin_part(
 	}
 	vm_heap_pretenure_end(realm->heap);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* A run nested in this one may have made the values first: those are the ones the realm keeps. */
 	*part = realm->intrinsics[which];
 	if (*part != NULL)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* The array of the values, which only the built-ins read. */
 	if (!vm_value_is_object(made))
-		return EINVAL;
+		return vm_pin_return(realm->heap, mark, EINVAL);
 	*part = (struct vm_object *)vm_value_as_cell(made);
 	realm->intrinsics[which] = *part;
 
 	/* Succeeded: the part's values. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Reads a value of a part js_builtin_part gave (an element of its array): 0, or EINVAL when it has none. */
@@ -562,20 +578,27 @@ js_builtin_method(
 	vm_native native)
 {
 	struct vm_function *function;
+	vm_value object_value;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(realm->heap, &object_value);
 
 	/* The function. */
 	error = js_builtin_function(realm, name, length, native, NULL, &function);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The property. */
-	error = js_builtin_value(realm, object, name, vm_value_cell(function), JS_BUILTIN_METHOD);
+	error = js_builtin_value(realm, vm_object_of(object_value), name, vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: the method is defined. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -637,12 +660,15 @@ js_builtin_accessor_flags(
 	vm_native setter,
 	uint32_t attributes)
 {
-	struct vm_function *getter_function;
+	vm_value getter_function;
 	struct vm_function *setter_function;
 	struct vm_accessor *accessor;
 	char accessor_name[80];
 	vm_value setter_value;
 	int printed;
+	struct vm_function *made;
+	vm_value object_value;
+	size_t mark;
 	int error;
 
 	/* The getter, named "get NAME". */
@@ -650,10 +676,17 @@ js_builtin_accessor_flags(
 	if (printed < 0)
 		return EIO;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &getter_function);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(realm->heap, &object_value);
+
 	/* Creates the getter only after its existing bounded name format succeeds. */
-	error = js_builtin_function(realm, accessor_name, 0, getter, NULL, &getter_function);
+	error = js_builtin_function(realm, accessor_name, 0, getter, NULL, &made);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
+	getter_function = vm_value_cell(made);
 
 	/* The setter, named "set NAME", when there is one. */
 	setter_value = VM_VALUE_UNDEFINED;
@@ -661,29 +694,29 @@ js_builtin_accessor_flags(
 		/* Formats the optional setter's existing bounded native name. */
 		printed = snprintf(accessor_name, sizeof(accessor_name), "set %s", name);
 		if (printed < 0)
-			return EIO;
+			return vm_pin_return(realm->heap, mark, EIO);
 
 		/* Creates the setter after its native name is available. */
 		error = js_builtin_function(realm, accessor_name, 1, setter, NULL, &setter_function);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 
 		/* The completed setter value is retained by the following accessor factory. */
 		setter_value = vm_value_cell(setter_function);
 	}
 
 	/* The pair as the property. */
-	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter_function), setter_value);
+	accessor = vm_accessor_create(realm->heap, getter_function, setter_value);
 	if (accessor == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 
 	/* Publishes the completed getter/setter pair under its actual property name. */
-	error = js_builtin_value(realm, object, name, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | attributes);
+	error = js_builtin_value(realm, vm_object_of(object_value), name, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | attributes);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: the accessor is defined. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -728,34 +761,44 @@ js_builtin_constructor(
 	struct vm_object *prototype,
 	struct vm_function **function)
 {
-	struct vm_function *made;
+	vm_value made;
+	struct vm_function *made_function;
+	vm_value prototype_value;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+	prototype_value = vm_value_cell(prototype);
+	vm_pin_argument(realm->heap, &prototype_value);
+
 	/* The function. */
-	error = js_builtin_function(realm, name, length, native, construct, &made);
+	error = js_builtin_function(realm, name, length, native, construct, &made_function);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
+	made = vm_value_cell(made_function);
 
 	/* Its prototype, and the prototype's constructor. */
-	error = js_builtin_value(realm, &made->object, "prototype", vm_value_cell(prototype), 0);
+	error = js_builtin_value(realm, vm_object_of(made), "prototype", prototype_value, 0);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Gives the prototype its reciprocal non-enumerable constructor property. */
-	error = js_builtin_value(realm, prototype, "constructor", vm_value_cell(made), JS_BUILTIN_METHOD);
+	error = js_builtin_value(realm, vm_object_of(prototype_value), "constructor", made, JS_BUILTIN_METHOD);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The global. */
-	error = js_builtin_value(realm, realm->global, name, vm_value_cell(made), JS_BUILTIN_METHOD);
+	error = js_builtin_value(realm, realm->global, name, made, JS_BUILTIN_METHOD);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Publishes the constructor after its prototype and global properties are installed. */
-	*function = made;
+	*function = vm_function_of(made);
 
 	/* Succeeded: the caller receives the installed constructor. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -814,13 +857,14 @@ js_builtin_array(
 	uint32_t count,
 	vm_value *array)
 {
-	struct vm_object *made;
+	vm_value made;
 	struct vm_cell **roots;
 	size_t root_count;
 	size_t root_index;
 	size_t registered;
 	uint32_t index;
 	int error;
+	size_t mark;
 	int is_cell;
 
 	/* Reject missing elements or root-array size overflow before any allocation. */
@@ -850,6 +894,10 @@ js_builtin_array(
 			roots[index] = vm_value_as_cell(values[index]);
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+
 	/* Reserve one last slot for the Array before any VM allocation. */
 	registered = 0;
 	error = 0;
@@ -864,25 +912,25 @@ js_builtin_array(
 	}
 
 	/* The factory's own roots cover construction; this caller then retains its result. */
-	made = vm_array_create(realm->heap, realm->array_prototype);
-	if (made == NULL) {
+	made = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (made == VM_VALUE_EMPTY) {
 		error = ENOMEM;
 		goto cleanup;
 	}
 
 	/* Retains the newly allocated Array through every property installation. */
-	roots[count] = &made->cell;
+	roots[count] = vm_value_as_cell(made);
 
 	/* Assigns every element before the Array can escape to its caller. */
 	for (index = 0; index < count; index++) {
 		/* Each original input value enters its corresponding native indexed property. */
-		error = vm_object_define(realm->heap, made, vm_value_int32((int32_t)index), values[index], VM_PROPERTY_DEFAULT);
+		error = vm_object_define(realm->heap, vm_object_of(made), vm_value_int32((int32_t)index), values[index], VM_PROPERTY_DEFAULT);
 		if (error != 0)
 			goto cleanup;
 	}
 
 	/* Publishes only the fully populated Array. */
-	*array = vm_value_cell(made);
+	*array = made;
 
 cleanup:
 	/* Every registered temporary slot is released, including failed property creation. */
@@ -896,10 +944,10 @@ cleanup:
 
 	/* Propagate the original allocation or element-definition failure. */
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: only the returned Array owns its input values. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -952,29 +1000,34 @@ js_builtin_to_length(
 	vm_value key;
 	vm_value value;
 	double number;
+	size_t mark;
 	int status;
 
 	/* The length property. */
 	*length = 0;
 	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_LENGTH);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
+
 	/* Reads the length. */
 	status = vm_get(realm, object, key, &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* As an integer, below zero as zero and above 2^53 - 1 as 2^53 - 1. */
 	status = js_builtin_integer(realm, value, &number);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (number <= 0.0)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	if (number > 9007199254740991.0)
 		number = 9007199254740991.0;
 
 	/* Succeeded: the length. */
 	*length = (uint64_t)number;
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -991,39 +1044,44 @@ js_builtin_length(
 	vm_value key;
 	vm_value value;
 	double number;
+	size_t mark;
 	int status;
 
 	/* The length property. */
 	*length = 0;
 	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_LENGTH);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
+
 	/* Reads the length. */
 	status = vm_get(realm, object, key, &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* As an integer from 0 up (the engine's lists stop at 2^31). */
 	status = js_builtin_integer(realm, value, &number);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Nonpositive array-like lengths have the existing zero result. */
 	if (number <= 0.0)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* The engine's established list bound remains an explicit range refusal. */
 	if (number > 2147483647.0) {
 		status = vm_throw_range_error(realm, "Invalid array length");
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 
 		/* Succeeded: the bound refusal follows the existing native throw contract. */
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/* Publishes the completed representable array-like length. */
 	*length = (uint32_t)number;
 
 	/* Succeeded: the caller receives the accepted native list length. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }

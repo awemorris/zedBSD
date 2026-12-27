@@ -46,6 +46,7 @@ bind_submit_event(
 	vm_value value;
 	vm_value target;
 	unsigned index;
+	size_t mark;
 	int error;
 
 	/* Continuation is suppressed until an actual event returns uncanceled. */
@@ -73,11 +74,16 @@ bind_submit_event(
 		}
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(form->node.document->heap);
+	vm_pin_local(form->node.document->heap, &target);
+	vm_pin_local(form->node.document->heap, &value);
+
 	/* Preparing an event has no script callbacks, so the guard starts only after preparation succeeds. */
 	error = bind_event_prepare(window, &form->node, BIND_SUBMIT_EVENT, "submit", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE, &value, &target, &event);
 	if (error != 0) {
 		error = submit_release(window->realm->heap, roots, 3U, error);
-		return error;
+		return vm_pin_return(form->node.document->heap, mark, error);
 	}
 
 	/* Roots the event object before constructing its independently traced submitter wrapper. */
@@ -89,7 +95,7 @@ bind_submit_event(
 	}
 	if (error != 0) {
 		error = submit_release(window->realm->heap, roots, 3U, error);
-		return error;
+		return vm_pin_return(form->node.document->heap, mark, error);
 	}
 
 	/* Native state carries the actual submitter while the form rejects nested event attempts. */
@@ -102,10 +108,10 @@ bind_submit_event(
 	/* Releases all original participant slots before reporting this dispatch outcome. */
 	error = submit_release(window->realm->heap, roots, 3U, error);
 	if (error != 0)
-		return error;
+		return vm_pin_return(form->node.document->heap, mark, error);
 
 	/* Succeeded: this native submission dispatch and all temporary roots are finished. */
-	return 0;
+	return vm_pin_return(form->node.document->heap, mark, 0);
 }
 
 /* Converts a SubmitEvent's native dictionary before publishing its newly allocated object. */
@@ -138,6 +144,10 @@ submit_construct(
 		error = vm_throw_type_error(realm, "SubmitEvent requires a type.");
 		return error;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &init);
+	vm_pin_local(realm->heap, &submitter);
 
 	/* Prepares distinct roots for type text, dictionary and final native submitter. */
 	init = js_argument(args, count, 1);
@@ -222,48 +232,54 @@ submit_read_init(
 	struct dom_element *element;
 	vm_value value;
 	int present;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &init);
+	vm_pin_local(realm->heap, &value);
 
 	/* WebIDL booleans do not invoke valueOf or toString on a member's returned object. */
 	error = bind_get_option(realm, init, "bubbles", &present, &value);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	*bubbles = vm_to_boolean(value);
 
 	/* Reads cancellation after bubbles in the required EventInit dictionary order. */
 	error = bind_get_option(realm, init, "cancelable", &present, &value);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	*cancelable = vm_to_boolean(value);
 
 	/* Reads boundary propagation after cancellation without coercing member objects. */
 	error = bind_get_option(realm, init, "composed", &present, &value);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	*composed = vm_to_boolean(value);
 
 	/* An absent, undefined or null submitter initializes the nullable native reference to null. */
 	*submitter = VM_VALUE_NULL;
 	error = bind_get_option(realm, init, "submitter", &present, &value);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Undefined dictionary members are absent; explicit null is the same nullable state. */
 	if (!present || value == VM_VALUE_NULL)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* Prototype forgery and foreign namespace elements cannot satisfy the HTMLElement contract. */
 	node = bind_node_of(value);
 	if (node == NULL || node->type != DOM_ELEMENT) {
 		error = vm_throw_type_error(realm, "SubmitEvent submitter must be an HTMLElement.");
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* Only the native HTML namespace satisfies the converted submitter contract. */
 	element = (struct dom_element *)node;
 	if (element->ns != DOM_NS_HTML) {
 		error = vm_throw_type_error(realm, "SubmitEvent submitter must be an HTMLElement.");
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* The final converted reference remains rooted while the actual event graph is allocated. */
@@ -271,7 +287,7 @@ submit_read_init(
 	roots[2] = vm_value_as_cell(value);
 
 	/* Succeeded: the dictionary's complete native submitter remains retained for allocation. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Reads the submitter only from actual native SubmitEvent state, including cross-realm instances. */

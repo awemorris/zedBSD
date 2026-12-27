@@ -444,18 +444,23 @@ token_list_make(
 	struct bind_window *window;
 	struct dom_element *element;
 	struct vm_object *list;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The element implementing the property's interface. */
 	window = bind_window_of(realm);
 	status = token_list_element_this(realm, this_value, kind, &element);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* The list, which keeps the element's object. */
 	list = vm_object_create(realm->heap, window->prototypes[BIND_DOM_TOKEN_LIST]);
 	if (list == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	list->kind = VM_KIND_PLATFORM;
 	list->reserved = kind;
 	list->internal = this_value;
@@ -463,7 +468,7 @@ token_list_make(
 
 	/* Succeeded: the list. */
 	*result = vm_value_cell(list);
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -554,28 +559,33 @@ bind_dataset(
 	struct bind_window *window;
 	struct dom_element *element;
 	struct vm_object *map;
+	size_t mark;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &this_value);
+
 	/* The element. */
 	window = bind_window_of(realm);
 	status = query_element_this(realm, this_value, &element);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* The map, which keeps the element's object. */
 	map = vm_object_create(realm->heap, window->prototypes[BIND_DOM_STRING_MAP]);
 	if (map == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	map->kind = VM_KIND_PLATFORM;
 	map->internal = this_value;
 	map->native_operations = &string_map_native;
 
 	/* Succeeded: the map. */
 	*result = vm_value_cell(map);
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -1179,8 +1189,8 @@ token_list_read(
 	struct vm_object **tokens)
 {
 	struct dom_attribute *attribute;
-	struct vm_object *words;
-	struct vm_object *unique;
+	vm_value words;
+	vm_value unique;
 	struct vm_cell *roots[2];
 	struct vm_string *attribute_atom;
 	struct vm_string *word;
@@ -1189,7 +1199,14 @@ token_list_read(
 	unsigned registered;
 	unsigned slot;
 	int present;
+	struct vm_object *made;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &unique);
+	vm_pin_local(realm->heap, &words);
 
 	/* The words of the attribute, when there is one. */
 	roots[0] = NULL;
@@ -1203,10 +1220,11 @@ token_list_read(
 	}
 
 	/* The first array retains all parsed words while the unique set is built. */
-	status = bind_array_create(realm, &words);
+	status = bind_array_create(realm, &made);
 	if (status != 0)
 		goto cleanup;
-	roots[0] = &words->cell;
+	words = vm_value_cell(made);
+	roots[0] = vm_value_as_cell(words);
 	attribute_atom = vm_atom_from_ascii(realm->heap, kind->attribute);
 	if (attribute_atom == NULL) {
 		status = ENOMEM;
@@ -1216,30 +1234,31 @@ token_list_read(
 	/* Existing class text supplies the words to split. */
 	attribute = dom_element_find_attribute(element, DOM_NS_NONE, attribute_atom);
 	if (attribute != NULL) {
-		status = bind_split_classes(realm, attribute->value, words);
+		status = bind_split_classes(realm, attribute->value, vm_object_of(words));
 		if (status != 0)
 			goto cleanup;
 	}
 
 	/* The set: each word once, where it first appears. */
-	status = bind_array_create(realm, &unique);
+	status = bind_array_create(realm, &made);
 	if (status != 0)
 		goto cleanup;
-	roots[1] = &unique->cell;
-	for (index = 0; index < words->length; index++) {
-		word = (struct vm_string *)vm_value_as_cell(words->elements[index]);
-		present = token_list_index(unique, word, &found);
+	unique = vm_value_cell(made);
+	roots[1] = vm_value_as_cell(unique);
+	for (index = 0; index < vm_object_of(words)->length; index++) {
+		word = (struct vm_string *)vm_value_as_cell(vm_object_of(words)->elements[index]);
+		present = token_list_index(vm_object_of(unique), word, &found);
 		if (present)
 			continue;
 
 		/* A word not seen before. */
-		status = token_list_append(realm, unique, word);
+		status = token_list_append(realm, vm_object_of(unique), word);
 		if (status != 0)
 			goto cleanup;
 	}
 
 	/* Succeeded: the set. */
-	*tokens = unique;
+	*tokens = vm_object_of(unique);
 
 cleanup:
 	/* The caller receives the completed set after temporary roots end. */
@@ -1247,6 +1266,9 @@ cleanup:
 		registered--;
 		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
 
 	/* Return the parser or allocation result after releasing the roots. */
 	return status;
@@ -1752,24 +1774,30 @@ token_list_add(
 {
 	struct dom_element *element;
 	const struct token_list_kind *kind;
-	struct vm_object *tokens;
-	struct vm_object *added;
+	vm_value tokens;
+	vm_value added;
 	struct vm_cell *added_root;
 	struct vm_string *token;
 	uint32_t index;
 	unsigned argument;
 	int present;
+	struct vm_object *made;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &added);
+	vm_pin_local(realm->heap, &tokens);
 
 	/* The element, and every argument checked before anything changes. */
 	*result = VM_VALUE_UNDEFINED;
 	status = token_list_element(realm, this_value, &element, &kind);
 	if (status != 0)
 		return status;
-	status = bind_array_create(realm, &added);
+	status = bind_array_create(realm, &made);
 	if (status != 0)
 		return status;
-	added_root = &added->cell;
+	added = vm_value_cell(made);
+	added_root = vm_value_as_cell(added);
 	status = vm_heap_add_root(realm->heap, &added_root);
 	if (status != 0)
 		return status;
@@ -1777,29 +1805,30 @@ token_list_add(
 		status = token_list_token(realm, args[argument], &token);
 		if (status != 0)
 			goto cleanup_add;
-		status = token_list_append(realm, added, token);
+		status = token_list_append(realm, vm_object_of(added), token);
 		if (status != 0)
 			goto cleanup_add;
 	}
 
 	/* The set, with each new word at its end. */
-	status = token_list_read(realm, element, kind, &tokens);
+	status = token_list_read(realm, element, kind, &made);
 	if (status != 0)
 		goto cleanup_add;
-	for (index = 0; index < added->length; index++) {
-		token = (struct vm_string *)vm_value_as_cell(added->elements[index]);
-		present = token_list_index(tokens, token, &argument);
+	tokens = vm_value_cell(made);
+	for (index = 0; index < vm_object_of(added)->length; index++) {
+		token = (struct vm_string *)vm_value_as_cell(vm_object_of(added)->elements[index]);
+		present = token_list_index(vm_object_of(tokens), token, &argument);
 		if (present)
 			continue;
 
 		/* A word the set lacks. */
-		status = token_list_append(realm, tokens, token);
+		status = token_list_append(realm, vm_object_of(tokens), token);
 		if (status != 0)
 			goto cleanup_add;
 	}
 
 	/* Succeeded: the attribute holds the set. */
-	status = token_list_write(realm, element, kind, tokens);
+	status = token_list_write(realm, element, kind, vm_object_of(tokens));
 
 cleanup_add:
 	/* Every argument remains reachable until validation and mutation finish. */
@@ -1821,8 +1850,8 @@ token_list_remove(
 	struct dom_element *element;
 	const struct token_list_kind *kind;
 	struct dom_attribute *attribute;
-	struct vm_object *tokens;
-	struct vm_object *removed;
+	vm_value tokens;
+	vm_value removed;
 	struct vm_cell *removed_root;
 	struct vm_cell *tokens_root;
 	struct vm_string *attribute_atom;
@@ -1832,17 +1861,23 @@ token_list_remove(
 	unsigned argument;
 	int present;
 	int status;
+	struct vm_object *made;
 	int tokens_rooted;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &removed);
+	vm_pin_local(realm->heap, &tokens);
 
 	/* The element, and every argument checked before anything changes. */
 	*result = VM_VALUE_UNDEFINED;
 	status = token_list_element(realm, this_value, &element, &kind);
 	if (status != 0)
 		return status;
-	status = bind_array_create(realm, &removed);
+	status = bind_array_create(realm, &made);
 	if (status != 0)
 		return status;
-	removed_root = &removed->cell;
+	removed = vm_value_cell(made);
+	removed_root = vm_value_as_cell(removed);
 	status = vm_heap_add_root(realm->heap, &removed_root);
 	if (status != 0)
 		return status;
@@ -1851,28 +1886,29 @@ token_list_remove(
 		status = token_list_token(realm, args[argument], &token);
 		if (status != 0)
 			goto cleanup_remove;
-		status = token_list_append(realm, removed, token);
+		status = token_list_append(realm, vm_object_of(removed), token);
 		if (status != 0)
 			goto cleanup_remove;
 	}
 
 	/* The set, without each word. */
-	status = token_list_read(realm, element, kind, &tokens);
+	status = token_list_read(realm, element, kind, &made);
 	if (status != 0)
 		goto cleanup_remove;
-	tokens_root = &tokens->cell;
+	tokens = vm_value_cell(made);
+	tokens_root = vm_value_as_cell(tokens);
 	status = vm_heap_add_root(realm->heap, &tokens_root);
 	if (status != 0)
 		goto cleanup_remove;
 	tokens_rooted = 1;
-	for (index = 0; index < removed->length; index++) {
-		token = (struct vm_string *)vm_value_as_cell(removed->elements[index]);
-		present = token_list_index(tokens, token, &found);
+	for (index = 0; index < vm_object_of(removed)->length; index++) {
+		token = (struct vm_string *)vm_value_as_cell(vm_object_of(removed)->elements[index]);
+		present = token_list_index(vm_object_of(tokens), token, &found);
 		if (!present)
 			continue;
 
 		/* A word the set has. */
-		status = token_list_remove_at(realm, tokens, found);
+		status = token_list_remove_at(realm, vm_object_of(tokens), found);
 		if (status != 0)
 			goto cleanup_remove;
 	}
@@ -1886,13 +1922,13 @@ token_list_remove(
 
 	/* Empty absent classes stay absent after removal. */
 	attribute = dom_element_find_attribute(element, DOM_NS_NONE, attribute_atom);
-	if (attribute == NULL && tokens->length == 0) {
+	if (attribute == NULL && vm_object_of(tokens)->length == 0) {
 		status = 0;
 		goto cleanup_remove;
 	}
 
 	/* Succeeded: the attribute holds the set. */
-	status = token_list_write(realm, element, kind, tokens);
+	status = token_list_write(realm, element, kind, vm_object_of(tokens));
 
 cleanup_remove:
 	/* Every argument remains reachable until validation and mutation finish. */
@@ -1919,13 +1955,17 @@ token_list_toggle(
 {
 	struct dom_element *element;
 	const struct token_list_kind *kind;
-	struct vm_object *tokens;
+	vm_value tokens;
 	struct vm_string *token;
 	struct vm_cell *token_root;
 	uint32_t index;
 	int present;
 	int wanted;
+	struct vm_object *made;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &tokens);
 
 	/* The element, the word and the set. */
 	status = token_list_element(realm, this_value, &element, &kind);
@@ -1938,14 +1978,15 @@ token_list_toggle(
 	status = vm_heap_add_root(realm->heap, &token_root);
 	if (status != 0)
 		return status;
-	status = token_list_read(realm, element, kind, &tokens);
+	status = token_list_read(realm, element, kind, &made);
 	if (status != 0) {
 		vm_heap_remove_root(realm->heap, &token_root);
 		return status;
 	}
+	tokens = vm_value_cell(made);
 
 	/* Whether the word is wanted: the force when given, otherwise the opposite of now. */
-	present = token_list_index(tokens, token, &index);
+	present = token_list_index(vm_object_of(tokens), token, &index);
 	wanted = 1;
 	if (present)
 		wanted = 0;
@@ -1961,9 +2002,9 @@ token_list_toggle(
 
 	/* Adds it, or removes it. */
 	if (wanted) {
-		status = token_list_append(realm, tokens, token);
+		status = token_list_append(realm, vm_object_of(tokens), token);
 	} else {
-		status = token_list_remove_at(realm, tokens, index);
+		status = token_list_remove_at(realm, vm_object_of(tokens), index);
 	}
 
 	/* A change that failed. */
@@ -1973,7 +2014,7 @@ token_list_toggle(
 	}
 
 	/* The attribute holds the set. */
-	status = token_list_write(realm, element, kind, tokens);
+	status = token_list_write(realm, element, kind, vm_object_of(tokens));
 	vm_heap_remove_root(realm->heap, &token_root);
 	if (status != 0)
 		return status;
@@ -1998,7 +2039,7 @@ token_list_replace(
 {
 	struct dom_element *element;
 	const struct token_list_kind *kind;
-	struct vm_object *tokens;
+	vm_value tokens;
 	struct vm_string *old_token;
 	struct vm_string *new_token;
 	struct vm_cell *old_root;
@@ -2007,6 +2048,7 @@ token_list_replace(
 	uint32_t new_index;
 	int old_present;
 	int new_present;
+	struct vm_object *made;
 	int status;
 
 	/* The element, both words and the set. */
@@ -2034,16 +2076,20 @@ token_list_replace(
 		return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &tokens);
+
 	/* Read the current set after both conversions can run user code. */
-	status = token_list_read(realm, element, kind, &tokens);
+	status = token_list_read(realm, element, kind, &made);
 	if (status != 0) {
 		vm_heap_remove_root(realm->heap, &new_root);
 		vm_heap_remove_root(realm->heap, &old_root);
 		return status;
 	}
+	tokens = vm_value_cell(made);
 
 	/* A word the set does not have is not replaced. */
-	old_present = token_list_index(tokens, old_token, &old_index);
+	old_present = token_list_index(vm_object_of(tokens), old_token, &old_index);
 	if (!old_present) {
 		*result = VM_VALUE_FALSE;
 		vm_heap_remove_root(realm->heap, &new_root);
@@ -2052,17 +2098,17 @@ token_list_replace(
 	}
 
 	/* The new word takes the old one's place, and leaves any later place it had. */
-	new_present = token_list_index(tokens, new_token, &new_index);
+	new_present = token_list_index(vm_object_of(tokens), new_token, &new_index);
 	if (new_present && new_index < old_index) {
 		/* It was already earlier: the old one just goes. */
-		status = token_list_remove_at(realm, tokens, old_index);
+		status = token_list_remove_at(realm, vm_object_of(tokens), old_index);
 	} else {
 		/* Otherwise it stands where the old one stood. */
-		tokens->elements[old_index] = vm_value_cell(new_token);
-		vm_heap_barrier(realm->heap, &tokens->cell, new_token);
+		vm_object_of(tokens)->elements[old_index] = vm_value_cell(new_token);
+		vm_heap_barrier(realm->heap, vm_value_as_cell(tokens), new_token);
 		status = 0;
 		if (new_present && new_index > old_index)
-			status = token_list_remove_at(realm, tokens, new_index);
+			status = token_list_remove_at(realm, vm_object_of(tokens), new_index);
 	}
 
 	/* A change that failed. */
@@ -2073,7 +2119,7 @@ token_list_replace(
 	}
 
 	/* The attribute holds the set. */
-	status = token_list_write(realm, element, kind, tokens);
+	status = token_list_write(realm, element, kind, vm_object_of(tokens));
 	vm_heap_remove_root(realm->heap, &new_root);
 	vm_heap_remove_root(realm->heap, &old_root);
 	if (status != 0)
