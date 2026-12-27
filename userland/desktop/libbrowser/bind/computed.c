@@ -407,6 +407,8 @@ static const struct vm_native_operations computed_native = {
 	computed_delete,
 	computed_prevent_extensions
 };
+static void computed_join_sides(const char *const sides[4], char *text, size_t size);
+static void computed_join_corners(char corners[4][160], char *text, size_t size);
 static int computed_box_shorthand(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result, int *found);
 static int computed_find(const struct vm_string *name, int *property);
 static int computed_value_of(struct vm_realm *realm, struct dom_element *element, int property, vm_value *result);
@@ -2181,7 +2183,7 @@ computed_trace(
 	VM_HEAP_TRACE_VALUE(visitor->heap, ref->element);
 }
 
-/* A box shorthand a computed declaration reports: its name, whether it is four-sided (4), two-sided (2) or a border (3: width style color), and its longhands. */
+/* A box shorthand a computed declaration reports: its name, whether it is four-sided (4), two-sided (2), a border (3: width style color) or the four corners' radii (5), and its longhands. */
 struct computed_box_shorthand {
 	const char *name;
 	int kind;
@@ -2195,6 +2197,7 @@ static const struct computed_box_shorthand computed_box_shorthands[] = {
 	{ "border-width", 4, { "border-top-width", "border-right-width", "border-bottom-width", "border-left-width" } },
 	{ "border-style", 4, { "border-top-style", "border-right-style", "border-bottom-style", "border-left-style" } },
 	{ "border-color", 4, { "border-top-color", "border-right-color", "border-bottom-color", "border-left-color" } },
+	{ "border-radius", 5, { "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius" } },
 	{ "margin-inline", 2, { "margin-inline-start", "margin-inline-end" } },
 	{ "margin-block", 2, { "margin-block-start", "margin-block-end" } },
 	{ "padding-inline", 2, { "padding-inline-start", "padding-inline-end" } },
@@ -2461,6 +2464,89 @@ computed_value_text(
 	return vm_pin_return(realm->heap, mark, status);
 }
 
+/*
+ * Writes the values of four sides (or corners) in their shortest form: a
+ * value left out is the one opposite, and one for all when all are alike.
+ */
+static void
+computed_join_sides(
+	const char *const sides[4],
+	char *text,
+	size_t size)
+{
+	int opposite;
+	int across;
+	int beside;
+
+	/* Which of them are alike. */
+	opposite = strcmp(sides[0], sides[2]);
+	across = strcmp(sides[1], sides[3]);
+	beside = strcmp(sides[0], sides[1]);
+
+	/* The fewest that say it. */
+	if (across != 0)
+		snprintf(text, size, "%s %s %s %s", sides[0], sides[1], sides[2], sides[3]);
+	else if (opposite != 0)
+		snprintf(text, size, "%s %s %s", sides[0], sides[1], sides[2]);
+	else if (beside != 0)
+		snprintf(text, size, "%s %s", sides[0], sides[1]);
+	else
+		snprintf(text, size, "%s", sides[0]);
+}
+
+/*
+ * Writes the four corners' radii as border-radius does: the horizontal
+ * ones, and after a slash the vertical ones when a corner has its own.
+ * Each corner is one radius, or two with a space between them; the text of
+ * a corner with two is cut there.
+ */
+static void
+computed_join_corners(
+	char corners[4][160],
+	char *text,
+	size_t size)
+{
+	const char *across[4];
+	const char *down[4];
+	char *at;
+	size_t index;
+	size_t length;
+	int depth;
+	int two;
+
+	/* Finds each corner's radii: a space inside a function's parentheses does not part them. */
+	two = 0;
+	for (index = 0; index < 4U; index++) {
+		across[index] = corners[index];
+		down[index] = corners[index];
+		depth = 0;
+		for (at = corners[index]; *at != '\0'; at++) {
+			if (*at == '(')
+				depth++;
+			if (*at == ')')
+				depth--;
+			if (*at == ' ' && depth == 0)
+				break;
+		}
+
+		/* The second radius. */
+		if (*at != '\0') {
+			*at = '\0';
+			down[index] = at + 1;
+			two = 1;
+		}
+	}
+
+	/* The horizontal radii, and the vertical ones when they differ. */
+	computed_join_sides(across, text, size);
+	if (!two)
+		return;
+	length = strlen(text);
+	snprintf(text + length, size - length, " / ");
+	length = strlen(text);
+	computed_join_sides(down, text + length, size - length);
+}
+
 /* Reports a shorthand of the sides of a box (margin, border-width, border-top, border-inline and the like) as its longhands' values put together. */
 static int
 computed_box_shorthand(
@@ -2470,11 +2556,13 @@ computed_box_shorthand(
 	vm_value *result,
 	int *found)
 {
+	const char *sides[4];
 	char value[4][160];
-	char text[700];
+	char text[1400];
 	uint32_t hash;
 	size_t family;
 	size_t index;
+	int kind;
 	int count;
 	int hashed;
 	int status;
@@ -2496,24 +2584,24 @@ computed_box_shorthand(
 		}
 	}
 	if (computed_box_shorthands[family].name != NULL) {
-		count = computed_box_shorthands[family].kind == 4 ? 4 : (computed_box_shorthands[family].kind == 2 ? 2 : 3);
+		kind = computed_box_shorthands[family].kind;
+		count = kind;
+		if (kind == 5)
+			count = 4;
+
+		/* Reads each longhand's text. */
 		for (index = 0; index < (size_t)count; index++) {
 			status = computed_value_text(realm, element, computed_box_shorthands[family].longhands[index], value[index], sizeof(value[index]));
 			if (status != 0)
 				return status;
 		}
 		*found = 1;
-		if (count == 4) {
-			if (strcmp(value[0], value[2]) == 0 && strcmp(value[1], value[3]) == 0) {
-				if (strcmp(value[0], value[1]) == 0)
-					snprintf(text, sizeof(text), "%s", value[0]);
-				else
-					snprintf(text, sizeof(text), "%s %s", value[0], value[1]);
-			} else if (strcmp(value[1], value[3]) == 0) {
-				snprintf(text, sizeof(text), "%s %s %s", value[0], value[1], value[2]);
-			} else {
-				snprintf(text, sizeof(text), "%s %s %s %s", value[0], value[1], value[2], value[3]);
-			}
+		if (kind == 5) {
+			computed_join_corners(value, text, sizeof(text));
+		} else if (kind == 4) {
+			for (index = 0; index < 4U; index++)
+				sides[index] = value[index];
+			computed_join_sides(sides, text, sizeof(text));
 		} else if (count == 2) {
 			if (strcmp(value[0], value[1]) == 0)
 				snprintf(text, sizeof(text), "%s", value[0]);
