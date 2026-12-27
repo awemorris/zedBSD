@@ -1076,6 +1076,7 @@ ghci_cp_fw_start(
 	struct ghci_device *device)
 {
 	uint32_t status;
+	uint32_t version;
 	unsigned waited;
 
 	/* A device without the window has nothing to start. */
@@ -1092,15 +1093,22 @@ ghci_cp_fw_start(
 	/* RUN, and no other bit. */
 	ghci_write(device, GHCI_REG_CPFW_CTRL, GHCI_CP_FW_CTRL_RUN);
 
-	/* Reads CPFW_STATUS every millisecond until the core runs and the firmware has a state, or the time is up. */
+	/*
+	 * Reads CPFW_STATUS every millisecond until the core runs, the
+	 * firmware has a state and it has written its version, or the time
+	 * is up.  The state alone is not enough: a firmware that hangs while
+	 * it sets itself up shows a state, but its version stays 0.
+	 */
 	for (waited = 0U; waited <= GHCI_CP_FW_WAIT_MS; waited++) {
 		status = ghci_read(device, GHCI_REG_CPFW_STATUS);
 		if ((status & GHCI_CP_FW_STATUS_FAULT) != 0U)
 			break;
+		version = ghci_read(device, GHCI_REG_CPFW_VERSION);
 		if ((status & GHCI_CP_FW_STATUS_STOPPED) == 0U &&
-		    ((status >> GHCI_CP_FW_STATUS_STATE_SHIFT) & GHCI_CP_FW_STATUS_STATE_MASK) != 0U) {
+		    ((status >> GHCI_CP_FW_STATUS_STATE_SHIFT) & GHCI_CP_FW_STATUS_STATE_MASK) != 0U &&
+		    version != 0U) {
 			/* Succeeded: the firmware runs, and says which one. */
-			kern_logf("ghci: CP firmware %08x started\n", (unsigned)ghci_read(device, GHCI_REG_CPFW_VERSION));
+			kern_logf("ghci: CP firmware %08x started\n", (unsigned)version);
 			return 0;
 		}
 
@@ -1108,7 +1116,7 @@ ghci_cp_fw_start(
 		ghci_sleep_ms(1U);
 	}
 
-	/* The core faulted or never ran. */
+	/* The core faulted, never ran, or did not finish its start. */
 	log_fw_failure(device, "after RUN", status);
 	return EIO;
 }
