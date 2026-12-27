@@ -765,6 +765,18 @@ environment variable `LIBVULKAN_COMPAT_WSI` can force the choice: `shm` or
 compositor builds for Linux and FreeBSD, where the compositor offers
 `zwp_linux_dmabuf_v1` and a hardware GPU keeps to the DMA-BUF path.
 
+## Text of other scripts
+
+Armenian, Georgian (Mkhedruli, Mtavruli, Asomtavruli and Nuskhuri), Ethiopic,
+Lao and Thaana are drawn with the desktop's Noto Sans of each
+(`keiland-armenian.ttf`, `keiland-georgian.ttf`, `keiland-ethiopic.ttf`,
+`keiland-lao.ttf`, `keiland-thaana.ttf`), looked in after every other font by
+libtruetype's script table. None of them is shaped and GPOS is not read: a
+mark stands where its glyph's outline puts it, so a tone mark over a Lao vowel
+mark overlaps it, and the Lao font stays at 2.002, whose marks are drawn so.
+Thaana runs from the right; in the browser its vowel marks stand at their
+consonant's left edge as the Arabic ones do (libbrowser `paint/list.c`).
+
 ## Text of Indic and Arabic scripts
 
 Devanagari and Bengali text is drawn with the desktop's Noto Sans Devanagari
