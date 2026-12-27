@@ -16,8 +16,9 @@
  * device's recovery thread for it, the GT's receiver thread too, and the
  * thread resets the GT: no new work is taken, the GuC is stopped, the
  * whole GT is reset, every context of the GT fails (the GuC forgot them
- * all) and the GT is set up again as at its start, from the memory
- * attributes to the GuC's load and the golden images it keeps.  A reset
+ * all), the memory kept for the GT goes back (tlb.c), and the GT is set up
+ * again as at its start, from the memory attributes to the GuC's load and
+ * the golden images it keeps.  A reset
  * that fails, or a GT that needs one reset too many in a short time,
  * fails the device: new work is refused and every context fails, and only
  * root's device reset brings it back.
@@ -190,6 +191,62 @@ drv_xe_gt_reset_request(
 	}
 
 	spin_unlock_irqrestore(&recovery->request_lock, enabled);
+}
+
+/*
+ * Drops the reset asked for a GT that was just reset.
+ */
+void
+drv_xe_recovery_settled(
+	struct xe_gt *gt)
+{
+	struct xe_recovery *recovery;
+	unsigned long enabled;
+
+	recovery = &gt->device->recovery;
+
+	/* A recovery that was never prepared holds no ask. */
+	if (recovery->initialized == 0U)
+		return;
+
+	enabled = spin_lock_irqsave(&recovery->request_lock);
+
+	recovery->requested &= ~(1U << gt->index);
+
+	spin_unlock_irqrestore(&recovery->request_lock, enabled);
+}
+
+/*
+ * Resets an awake GT whose GuC was stopped, unless another reset runs.
+ */
+int
+drv_xe_recovery_reset_idle(
+	struct xe_gt *gt)
+{
+	struct xe_recovery *recovery;
+	int taken;
+	int error;
+
+	recovery = &gt->device->recovery;
+
+	/* A recovery that was never prepared has no lock to take. */
+	if (recovery->initialized == 0U)
+		return ENODEV;
+
+	/*
+	 * Never waited for: a reset that holds the lock may itself wait for
+	 * the wake that the sleep asking here holds back.
+	 */
+	taken = mutex_trylock(&recovery->lock);
+	if (taken == 0)
+		return EBUSY;
+
+	error = xe_recovery_full_reset(gt);
+
+	mutex_unlock(&recovery->lock);
+
+	/* Reports how the reset ended. */
+	return error;
 }
 
 /*
@@ -514,11 +571,18 @@ xe_recovery_thread(
 			continue;
 		}
 
-		/* A device that cannot wake has no GT to reset. */
+		/* A device that cannot wake has no GT to reset: it fails, so nothing more is made on it. */
 		if (wake_error != 0) {
 			kern_logf("xe: %s GT: the reset asked for is not run: the device could not be woken: %d\n",
 			    device->gts[index].name,
 			    wake_error);
+
+			mutex_lock(&recovery->lock);
+
+			drv_xe_device_fault(device, EIO);
+			drv_xe_node_report_failure(device, EIO);
+
+			mutex_unlock(&recovery->lock);
 		} else {
 			/* Resets the GT, one reset of the device at a time. */
 			mutex_lock(&recovery->lock);
@@ -608,9 +672,11 @@ xe_recovery_reset_gt(
 	if (error == 0) {
 		error = xe_recovery_full_reset(gt);
 
-		/* The GuC forgot every context: each fails, and the abandoned ones go. */
-		if (error == 0)
+		/* The GuC forgot every context: each fails, the abandoned ones go, and an ask made before is met. */
+		if (error == 0) {
 			drv_xe_submission_fail(gt, EIO, 1U);
+			drv_xe_recovery_settled(gt);
+		}
 
 		/* The memory attributes, then the GuC's whole start, from its WOPCM to its submission. */
 		if (error == 0)

@@ -60,6 +60,7 @@ static void xe_context_memory_error(struct xe_gt *gt, const uint32_t *payload, u
 static void xe_context_report_fault(struct xe_gt *gt, struct xe_engine *engine, uint32_t id, uint32_t type);
 static void xe_context_unlink_locked(struct xe_context *context);
 static void xe_context_wait_awake_locked(struct xe_context *context);
+static void xe_submission_prove(struct xe_gt *gt);
 
 /*
  * Prepares a GT's submission state.
@@ -86,6 +87,9 @@ drv_xe_submission_init(
 	/* TLB invalidations count from 1. */
 	submission->tlb_next = 1U;
 	submission->tlb_done = 0U;
+
+	/* Nothing of a GT that was never started holds a translation. */
+	submission->stopped = 1U;
 
 	submission->initialized = 1U;
 }
@@ -130,6 +134,27 @@ drv_xe_submission_enable(
 
 	/* Succeeded: the GT takes work. */
 	return 0;
+}
+
+/*
+ * Records that a GT's GuC is about to run.
+ */
+void
+drv_xe_submission_starting(
+	struct xe_gt *gt)
+{
+	struct xe_submission *submission;
+	unsigned long enabled;
+
+	submission = &gt->submission;
+
+	/* From here on the GT may hold translations, and a silent GuC before is forgotten. */
+	enabled = spin_lock_irqsave(&submission->state_lock);
+
+	submission->stopped = 0U;
+	submission->tlb_silent = 0U;
+
+	spin_unlock_irqrestore(&submission->state_lock, enabled);
 }
 
 /*
@@ -246,7 +271,7 @@ drv_xe_context_create(
  * (disable_scheduling_deregister(), handle_sched_done(),
  * deregister_exec_queue(), handle_deregister_done(), release_guc_id()).
  */
-void
+int
 drv_xe_context_destroy(
 	struct xe_context *context)
 {
@@ -257,7 +282,9 @@ drv_xe_context_destroy(
 	uint32_t message[2];
 	enum xe_context_state state;
 	unsigned count;
+	const char *name;
 	unsigned long enabled;
+	unsigned id;
 	int error;
 
 	gt = context->engine->gt;
@@ -297,10 +324,12 @@ drv_xe_context_destroy(
 
 	(void)xe_context_wait_state(context, XE_CONTEXT_UNREGISTERED, XE_CONTEXT_DEREGISTERING);
 
-	/* A context the GuC still holds keeps its ID and memory; the next load forgets it. */
+	/* A context the GuC still holds keeps its ID and memory; the next GT reset forgets it. */
 	enabled = spin_lock_irqsave(&submission->state_lock);
 
 	state = context->state;
+	id = context->id;
+	name = context->engine->info->name;
 	count = 0U;
 	if (state == XE_CONTEXT_UNREGISTERED) {
 		count = xe_context_retire_locked(context, finished, errors, XE_CONTEXT_JOBS, ECANCELED);
@@ -308,7 +337,7 @@ drv_xe_context_destroy(
 		(void)drv_xe_context_id_give(submission->id_bitmap, XE_CONTEXT_IDS, context->id);
 		submission->contexts[context->id] = NULL;
 	} else {
-		/* The GT's next reset forgets the context and gives what it keeps back. */
+		/* The GT's next reset forgets the context and gives what it keeps back: not to be read after the lock. */
 		context->abandoned = 1U;
 	}
 
@@ -317,17 +346,20 @@ drv_xe_context_destroy(
 	if (state != XE_CONTEXT_UNREGISTERED) {
 		kern_logf("xe: %s GT: context %u on %s was not taken down by the GuC (state %u); its memory is kept\n",
 		    gt->name,
-		    context->id,
-		    context->engine->info->name,
+		    id,
+		    name,
 		    (unsigned)state);
 		drv_xe_gt_reset_request(gt, "a context the GuC did not take down");
-		return;
+		return EBUSY;
 	}
 
 	/* Finishes what never ran, then gives the memory back. */
 	xe_context_finish(finished, errors, count);
 	drv_xe_object_destroy(gt->device, &context->object);
 	kern_free(context);
+
+	/* Succeeded: nothing of the context is left. */
+	return 0;
 }
 
 /*
@@ -567,6 +599,8 @@ drv_xe_context_submit(
 
 		/* The slot is still the job's unless a retirement took it and gave the user back. */
 		if (context->slots[slot].state == XE_JOB_RUNNING) {
+			/* The ring's tail holds the job, which the engine may still reach. */
+			context->unproven = 1U;
 			context->slots[slot].state = XE_JOB_FREE;
 			context->slots[slot].completion = NULL;
 			drv_xe_rpm_put(&gt->device->rpm);
@@ -886,7 +920,8 @@ drv_xe_submission_block(
 
 /*
  * Fails every context of a GT and finishes its jobs; with forget, the GuC
- * forgot every context (it was reset) and the abandoned ones go.
+ * forgot every context (the whole GT was reset), the abandoned ones go and
+ * so does the memory kept for the GT.
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_submit.c
  * (xe_guc_submit_stop(), guc_exec_queue_stop(): every queue banned and
@@ -936,6 +971,7 @@ drv_xe_submission_fail(
 			if (forget != 0U) {
 				(void)drv_xe_context_transition(context->state, XE_CONTEXT_FORGOTTEN, &next);
 				context->state = next;
+				context->unproven = 0U;
 			}
 
 			if (forget != 0U && context->abandoned != 0U) {
@@ -957,14 +993,12 @@ drv_xe_submission_fail(
 		}
 	}
 
-	/*
-	 * A reset GT answers no TLB invalidation that was waited for; the
-	 * reset itself emptied the TLBs, so the waits end as done.
-	 */
-	enabled = spin_lock_irqsave(&submission->state_lock);
-
+	/* The reset emptied the TLBs: that is recorded before anything waits on it again. */
 	if (forget != 0U)
-		submission->tlb_done = submission->tlb_next - 1U;
+		xe_submission_prove(gt);
+
+	/* Whoever waits on the contexts looks again. */
+	enabled = spin_lock_irqsave(&submission->state_lock);
 
 	waitq_wake_all(&submission->state_queue);
 
@@ -1089,8 +1123,12 @@ drv_xe_context_stop_poll(
 	}
 
 	count = 0U;
-	if (state == XE_CONTEXT_UNREGISTERED || state == XE_CONTEXT_REGISTERED)
+	if (state == XE_CONTEXT_UNREGISTERED || state == XE_CONTEXT_REGISTERED) {
 		count = xe_context_retire_locked(context, finished, errors, XE_CONTEXT_JOBS, context->error);
+
+		/* The GuC turned the scheduling off, so the engine runs nothing of it. */
+		context->unproven = 0U;
+	}
 
 	/* Counts the jobs still running, which a later poll finishes. */
 	running = 0U;
@@ -1428,6 +1466,10 @@ xe_context_retire_locked(
 		if (job->completion != NULL && count >= capacity)
 			continue;
 
+		/* A job ended before its seqno may still run on the engine. */
+		if (drv_xe_seqno_passed(seqno, job->seqno) == 0)
+			context->unproven = 1U;
+
 		/* The newest job done moves the ring's head furthest. */
 		if (drv_xe_seqno_passed(seqno, job->seqno) != 0 &&
 		    (found == 0U || drv_xe_seqno_passed(job->seqno, newest) != 0)) {
@@ -1637,6 +1679,9 @@ xe_context_reset(
 
 		faults = context->memory_errors;
 		count = xe_context_retire_locked(context, finished, errors, XE_CONTEXT_JOBS, EIO);
+
+		/* The GuC reset the engine, so it runs nothing of the context. */
+		context->unproven = 0U;
 	}
 
 	waitq_wake_all(&submission->state_queue);
@@ -1972,12 +2017,14 @@ drv_xe_submission_quiesce(
  */
 void
 drv_xe_submission_forget(
-	struct xe_gt *gt)
+	struct xe_gt *gt,
+	unsigned reset)
 {
 	struct xe_submission *submission;
 	struct xe_context *context;
 	struct xe_context *gone;
 	enum xe_context_state next;
+	unsigned lost;
 	unsigned id;
 	unsigned long enabled;
 
@@ -1989,7 +2036,8 @@ drv_xe_submission_forget(
 
 	/*
 	 * Every context becomes unregistered, keeping its ID, its ring and its
-	 * image; one the owner abandoned goes, as nothing reaches it any more.
+	 * image, or, when nothing showed the engine let it go, lost.  After a
+	 * reset an abandoned one goes, as nothing reaches it any more.
 	 */
 	for (id = 0U; id < XE_CONTEXT_IDS; id++) {
 		gone = NULL;
@@ -1998,14 +2046,30 @@ drv_xe_submission_forget(
 
 		context = submission->contexts[id];
 		if (context != NULL) {
-			(void)drv_xe_context_transition(context->state, XE_CONTEXT_FORGOTTEN, &next);
-			context->state = next;
+			/* Without a reset, a GuC that did not stop may still run any registered context. */
+			lost = 0U;
+			if (reset == 0U && (context->unproven != 0U || context->abandoned != 0U))
+				lost = 1U;
+			if (reset == 0U && gt->guc.loaded != 0U && context->state != XE_CONTEXT_UNREGISTERED)
+				lost = 1U;
 
-			if (context->abandoned != 0U) {
-				xe_context_unlink_locked(context);
-				(void)drv_xe_context_id_give(submission->id_bitmap, XE_CONTEXT_IDS, id);
-				submission->contexts[id] = NULL;
-				gone = context;
+			if (lost != 0U) {
+				context->state = XE_CONTEXT_LOST;
+				if (context->error == 0)
+					context->error = EIO;
+			} else {
+				(void)drv_xe_context_transition(context->state, XE_CONTEXT_FORGOTTEN, &next);
+				context->state = next;
+			}
+
+			if (reset != 0U) {
+				context->unproven = 0U;
+				if (context->abandoned != 0U) {
+					xe_context_unlink_locked(context);
+					(void)drv_xe_context_id_give(submission->id_bitmap, XE_CONTEXT_IDS, id);
+					submission->contexts[id] = NULL;
+					gone = context;
+				}
 			}
 		}
 
@@ -2017,6 +2081,51 @@ drv_xe_submission_forget(
 			kern_free(gone);
 		}
 	}
+
+	/* The reset is recorded once the contexts gave their memory back. */
+	if (reset != 0U)
+		xe_submission_prove(gt);
+}
+
+/*
+ * Reports whether a sleep leaves a GT with work or memory not shown let go.
+ */
+int
+drv_xe_submission_unsettled(
+	struct xe_gt *gt)
+{
+	struct xe_submission *submission;
+	struct xe_context *context;
+	unsigned id;
+	unsigned long enabled;
+	int found;
+
+	submission = &gt->submission;
+
+	/* A GT whose submission was never prepared has neither. */
+	if (submission->initialized == 0U)
+		return 0;
+
+	/* A context whose engine may still run it. */
+	enabled = spin_lock_irqsave(&submission->state_lock);
+
+	found = 0;
+	for (id = 0U; id < XE_CONTEXT_IDS; id++) {
+		context = submission->contexts[id];
+		if (context != NULL && (context->unproven != 0U || context->abandoned != 0U)) {
+			found = 1;
+			break;
+		}
+	}
+
+	spin_unlock_irqrestore(&submission->state_lock, enabled);
+
+	/* Else memory that waits for the GT's reset. */
+	if (found == 0)
+		found = drv_xe_kept_waits(gt->device, gt->index);
+
+	/* Nonzero when a reset is wanted. */
+	return found;
 }
 
 /*
@@ -2042,4 +2151,29 @@ drv_xe_submission_wake(
 	waitq_wake_all(&submission->state_queue);
 
 	spin_unlock_irqrestore(&submission->state_lock, enabled);
+}
+
+/* Records a reset GT: it holds no translation, no invalidation is waited for, and its kept memory goes back. */
+static void
+xe_submission_prove(
+	struct xe_gt *gt)
+{
+	struct xe_submission *submission;
+	unsigned long enabled;
+
+	submission = &gt->submission;
+
+	/* A reset GT answers none of the invalidations sent before, so their waits end as done. */
+	enabled = spin_lock_irqsave(&submission->state_lock);
+
+	submission->tlb_done = submission->tlb_next - 1U;
+	submission->tlb_silent = 0U;
+	submission->stopped = 1U;
+	submission->proofs++;
+	waitq_wake_all(&submission->state_queue);
+
+	spin_unlock_irqrestore(&submission->state_lock, enabled);
+
+	/* The memory that waited for this reset. */
+	drv_xe_kept_release(gt->device);
 }

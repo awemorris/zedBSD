@@ -364,6 +364,10 @@ drv_xe_device_stop(
 		device->bus_master_set = 0U;
 	}
 
+	/* Memory that still waited for a GT reset stays taken: nothing showed that the GT let it go. */
+	if (device->kept != NULL)
+		kern_logf("xe: device 8086:%04x: memory kept for a GT reset is not given back\n", (unsigned)device->product);
+
 	/* Unmaps the GGTT table; its entries and the scratch page they name stay as they are. */
 	drv_xe_ggtt_fini(device);
 

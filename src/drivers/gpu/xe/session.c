@@ -10,11 +10,13 @@
  *
  * Open gives the session its address space and an address space ID no
  * live session has; its contexts are made at their first job.  Close
- * ends the session's display lease, then takes the contexts down (which waits for the GuC to let them go), then
- * the memory, then the address space.  The framework drained the
- * session's callbacks before close, so no job of it still runs unless
- * the GPU stopped answering, and then the context keeps its memory and a
- * memory whose translations could not be proven gone is kept for good.
+ * ends the session's display lease, then takes the contexts down (which
+ * waits for the GuC to let them go), then the memory, then has the GTs drop
+ * every translation of the address space, and then the address space goes.
+ * The framework drained the session's callbacks before close, so no job of
+ * it still runs unless the GPU stopped answering.  A context the GuC does
+ * not let go keeps its memory, and the tables and memory a GT did not drop
+ * the translations of wait for that GT's reset.
  */
 
 #include "session.h"
@@ -33,6 +35,8 @@ static void xe_close(void *opaque, void *private_session);
 static int xe_get_info(void *opaque, void *private_session, struct gpu_info *info);
 static uint32_t xe_address_space_take_locked(struct xe_node *node);
 static void xe_session_unlink_locked(struct xe_node *node, struct xe_session *session);
+static void xe_session_drop_tables(struct xe_session *session, struct xe_gt *gt);
+static void xe_session_free(void *holder);
 
 /*
  * Binds the session operations into the node's table.
@@ -203,8 +207,12 @@ xe_close(
 	struct xe_device *device;
 	struct xe_session *session;
 	struct xe_node *node;
+	struct xe_gt *gt;
+	uint32_t proof;
+	unsigned made;
 	unsigned index;
 	int error;
+	int busy;
 
 	device = opaque;
 	node = device->node;
@@ -213,8 +221,8 @@ xe_close(
 	/*
 	 * The close reaches the GuC, the GGTT and the GPU's translations, and
 	 * ends the display lease, so the device is awake until it is through.
-	 * A device that cannot wake is closed all the same: the memory goes
-	 * back whatever the hardware answers.
+	 * A device that cannot wake is closed all the same: what no GT shows
+	 * to have dropped waits for a reset.
 	 */
 	error = drv_xe_rpm_get(&device->rpm);
 	if (error != 0) {
@@ -234,11 +242,20 @@ xe_close(
 	session->vk = NULL;
 
 	/* The contexts: the GuC lets each go, or a context it no longer answers for keeps its memory. */
+	made = 0U;
 	for (index = 0U; index < XE_SESSION_ENGINES; index++) {
-		if (session->contexts[index] != NULL) {
-			drv_xe_context_destroy(session->contexts[index]);
-			session->contexts[index] = NULL;
-		}
+		if (session->contexts[index] == NULL)
+			continue;
+
+		/* A context the GuC keeps may walk the tables until a reset after this count. */
+		gt = session->contexts[index]->engine->gt;
+		proof = drv_xe_submission_proofs(gt);
+		busy = drv_xe_context_destroy(session->contexts[index]);
+		if (busy != 0)
+			drv_xe_kept_note(device, &session->kept, gt->index, proof);
+
+		session->contexts[index] = NULL;
+		made = 1U;
 	}
 
 	/* The memory the framework did not destroy (the executor's own was destroyed by its close). */
@@ -249,9 +266,17 @@ xe_close(
 
 	mutex_unlock(&session->lock);
 
-	/* The address space; its ID is free again once the session leaves the list. */
-	drv_xe_ppgtt_destroy(&session->ppgtt);
+	/*
+	 * A drop of a range does not show that cached entries of the tables
+	 * went, so every translation of the address space is dropped before the
+	 * tables go.  A session that made no context gave no GT its tables.
+	 */
+	if (made != 0U)
+		xe_session_drop_tables(session, &device->gts[XE_GT_PRIMARY]);
+	if (session->media_translations != 0U)
+		xe_session_drop_tables(session, &device->gts[XE_GT_MEDIA]);
 
+	/* The ID of the address space is free again once the session leaves the list. */
 	mutex_lock(&node->lock);
 	xe_session_unlink_locked(node, session);
 	mutex_unlock(&node->lock);
@@ -260,7 +285,14 @@ xe_close(
 	if (error == 0)
 		drv_xe_rpm_put(&device->rpm);
 
-	kern_free(session);
+	/* The address space goes now, or once each GT that may still walk its tables was reset. */
+	if (session->kept.gts != 0U) {
+		kern_logf("xe: session %u: its address space is kept until the GT is reset\n", session->identifier);
+		drv_xe_keep(device, &session->kept, session, xe_session_free);
+		return;
+	}
+
+	xe_session_free(session);
 }
 
 /* Describes the node to the program. */
@@ -336,4 +368,33 @@ xe_session_unlink_locked(
 			break;
 		}
 	}
+}
+
+/* Has a GT drop every translation of a closing session's address space; notes it for the tables when it does not. */
+static void
+xe_session_drop_tables(
+	struct xe_session *session,
+	struct xe_gt *gt)
+{
+	uint32_t proof;
+	int error;
+
+	/* The count of resets is read first, so a later reset proves the translations gone. */
+	proof = drv_xe_submission_proofs(gt);
+	error = drv_xe_tlb_invalidate_range(gt, session->address_space, 0U, 0U);
+	if (error != 0)
+		drv_xe_kept_note(session->device, &session->kept, gt->index, proof);
+}
+
+/* Gives back a closed session's address space, which no GT reaches any more, and the session. */
+static void
+xe_session_free(
+	void *holder)
+{
+	struct xe_session *session;
+
+	session = holder;
+
+	drv_xe_ppgtt_destroy(&session->ppgtt);
+	kern_free(session);
 }

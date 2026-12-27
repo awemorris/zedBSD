@@ -253,6 +253,9 @@ xe_guc_bring_up(
 
 	/* Lets the GuC interrupt the host, then turns the command transport on. */
 	drv_xe_irq_guc_enable(gt);
+
+	/* The GuC may run the GT's contexts once it can be told of them. */
+	drv_xe_submission_starting(gt);
 	error = drv_xe_ct_enable(gt);
 	if (error != 0)
 		return error;
