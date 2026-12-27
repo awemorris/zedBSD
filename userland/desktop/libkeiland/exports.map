@@ -502,6 +502,7 @@
 		kl_window_popup_menu;
 		kl_window_set_glass;
 		kl_window_set_control_text;
+		kl_window_control_text;
 		kl_window_focus_control;
 		kl_window_accept_tablet;
 		kl_window_maximized;

@@ -45,6 +45,13 @@
 /* How many inputs wait at most (the oldest is dropped past it). */
 #define KEIUI_WINDOW_EVENTS	512U
 
+/*
+ * How many whole texts of field inputs a window keeps (window-declare.c):
+ * slot 0 for the latest KL_WINDOW_CONTROL_TEXT, the others in turn for the
+ * KL_WINDOW_CONTROL_DONE inputs.
+ */
+#define KEIUI_CONTROL_TEXTS	4U
+
 /* How many pastes and how many copies on their way to other programs a window has at most. */
 #define KEIUI_PASTES		8U
 #define KEIUI_SENDINGS		8U
@@ -552,6 +559,19 @@ struct kl_window {
 	struct kl_window_event events[KEIUI_WINDOW_EVENTS];
 	unsigned event_first;
 	unsigned event_count;
+
+	/*
+	 * The whole texts of the field inputs whose own text was cut (KL_VERSION
+	 * 129, window-declare.c, kl_window_control_text): each slot's text and
+	 * the number the input carries in end (0 is no text), the last number
+	 * given and which of the KL_WINDOW_CONTROL_DONE slots is next.
+	 */
+	struct {
+		int32_t number;
+		char *text;
+	} control_texts[KEIUI_CONTROL_TEXTS];
+	int32_t control_text_number;
+	unsigned control_text_next;
 
 	/*
 	 * How the frames are shown, the presenters, and whether a failure of

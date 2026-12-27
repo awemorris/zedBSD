@@ -1204,7 +1204,7 @@ case KL_WINDOW_CONTROL_DONE:
 	(void)kl_window_set_control_text(colours->window, ID_SEARCH, "", NULL);
 ```
 
-`KL_WINDOW_CONTROL_TEXT` carries the text as it is typed, in `input.text`. `KL_WINDOW_CONTROL_DONE` says that editing ended. How it ended is in `input.code`: `KL_TEXT_SUBMITTED` and the other `KL_TEXT_*` values. This program clears the field for the next search.
+`KL_WINDOW_CONTROL_TEXT` carries the text as it is typed, in `input.text`, cut at `KL_WINDOW_TEXT_MAX` bytes; `kl_window_control_text` gives the whole text of the input. `KL_WINDOW_CONTROL_DONE` says that editing ended. How it ended is in `input.code`: `KL_TEXT_SUBMITTED` and the other `KL_TEXT_*` values. This program clears the field for the next search.
 
 ### The rules
 

@@ -195,6 +195,7 @@ extern "C" {
  *      and scripts_tried, so a program that holds one is built again
  * 128: kl_system_account_key_enrolled reports the transport kind and product name of a newly added
  *      security key (<keiland/keiland_system.h>)
+ * 129: the whole text of a field's input, kl_window_control_text (<keiland/keiland_window.h>)
  *
  * The file chooser of KL_VERSION 12 moved to the widgets with KL_VERSION 16:
  * kl_file_chooser_* of <keiland/keiland_file_chooser.h>, made of the
@@ -204,7 +205,7 @@ extern "C" {
  * are kl_settings_* of <keiland/keiland_settings.h>, and desktop.conf is the
  * compositor's own file.
  */
-#define KL_VERSION 128U
+#define KL_VERSION 129U
 
 /*
  * Reports the interface version of the library that was loaded.

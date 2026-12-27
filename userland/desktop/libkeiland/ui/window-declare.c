@@ -28,7 +28,9 @@
 #include <keiland/keiland.h>
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static struct kl_menu_service *declare_service(struct kl_window *window);
@@ -50,6 +52,7 @@ static void declare_control_activated(void *data, struct kl_titlebar *titlebar, 
 static void declare_text_changed(void *data, struct kl_titlebar *titlebar, uint32_t id, const char *text);
 static void declare_text_done(void *data, struct kl_titlebar *titlebar, uint32_t id, const char *text, unsigned how);
 static void declare_text(struct kl_window *window, unsigned kind, uint32_t id, const char *text, unsigned how);
+static void declare_text_keep(struct kl_window *window, struct kl_window_event *event, const char *text);
 
 /* What the window menu tells the window: only the choices. */
 static const struct kl_window_menu_listener declare_menu_listener = {
@@ -259,6 +262,41 @@ kl_window_set_control_text(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Reports the whole text of a field's input (KL_VERSION 129): the input's own
+ * text when it fitted, else the copy kept aside for it.  NULL for another
+ * kind of input, and when the copy is gone (newer ones took its place, or no
+ * memory could be had for it): the input is then to be left alone.
+ */
+const char *
+kl_window_control_text(
+	const struct kl_window *window,
+	const struct kl_window_event *input)
+{
+	unsigned slot;
+
+	/* A window and one of its inputs. */
+	if (window == NULL || input == NULL)
+		return NULL;
+
+	/* Only a field's inputs carry a field's text. */
+	if (input->kind != KL_WINDOW_CONTROL_TEXT && input->kind != KL_WINDOW_CONTROL_DONE)
+		return NULL;
+
+	/* A text that fitted is the input's own. */
+	if (input->end == 0)
+		return input->text;
+
+	/* The copy of the input's number, when it is still held. */
+	for (slot = 0U; slot < KEIUI_CONTROL_TEXTS; slot++) {
+		if (window->control_texts[slot].number == input->end)
+			return window->control_texts[slot].text;
+	}
+
+	/* The text is gone: a number of no slot, or -1 for one never kept. */
+	return NULL;
 }
 
 /*
@@ -1163,7 +1201,7 @@ declare_text_done(
 	declare_text(data, KL_WINDOW_CONTROL_DONE, id, text, how);
 }
 
-/* Queues a field's text among the window's inputs (a full queue drops it; a long text is cut). */
+/* Queues a field's text among the window's inputs (a full queue drops it; a long text is cut in the input and kept whole aside). */
 static void
 declare_text(
 	struct kl_window *window,
@@ -1182,11 +1220,12 @@ declare_text(
 	event->id = (int32_t)id;
 	event->code = how;
 
-	/* Its text, cut at a character's start when it is too long. */
+	/* Its text, cut at a character's start when it is too long, with the whole of it kept for kl_window_control_text. */
 	length = 0U;
 	if (text != NULL)
 		length = strlen(text);
 	if (length >= sizeof(event->text)) {
+		declare_text_keep(window, event, text);
 		length = sizeof(event->text) - 1U;
 		while (length > 0U && ((unsigned char)text[length] & 0xc0U) == 0x80U)
 			length--;
@@ -1194,6 +1233,46 @@ declare_text(
 	if (length != 0U)
 		memcpy(event->text, text, length);
 	event->text[length] = '\0';
+}
+
+/*
+ * Keeps the whole of a long field text aside and marks its input with the
+ * copy's number (-1 when there is no memory for it).  The latest text typed
+ * has a slot of its own; the ends of editing take the other slots in turn.
+ */
+static void
+declare_text_keep(
+	struct kl_window *window,
+	struct kl_window_event *event,
+	const char *text)
+{
+	char *copy;
+	unsigned slot;
+
+	/* The copy; without it the input has no whole text. */
+	copy = strdup(text);
+	if (copy == NULL) {
+		event->end = -1;
+		return;
+	}
+
+	/* The slot: the typed text's, or the next of the ends'. */
+	slot = 0U;
+	if (event->kind == KL_WINDOW_CONTROL_DONE) {
+		slot = 1U + window->control_text_next;
+		window->control_text_next = (window->control_text_next + 1U) % (KEIUI_CONTROL_TEXTS - 1U);
+	}
+
+	/* The input's number, never 0 or negative. */
+	if (window->control_text_number == INT32_MAX)
+		window->control_text_number = 0;
+	window->control_text_number++;
+
+	/* The copy takes the slot's place. */
+	free(window->control_texts[slot].text);
+	window->control_texts[slot].text = copy;
+	window->control_texts[slot].number = window->control_text_number;
+	event->end = window->control_text_number;
 }
 
 /* A drag over the window is over a control of the titlebar (a part of it in detail), or over none (id 0): among the inputs (KL_VERSION 46). */

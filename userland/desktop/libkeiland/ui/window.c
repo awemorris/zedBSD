@@ -425,6 +425,8 @@ void
 kl_window_close(
 	struct kl_window *window)
 {
+	unsigned slot;
+
 	/* No window, nothing to close. */
 	if (window == NULL)
 		return;
@@ -523,6 +525,10 @@ kl_window_close(
 		wl_display_disconnect(window->display);
 	if (window->display != NULL && window->shared)
 		(void)wl_display_flush(window->display);
+
+	/* The whole texts of field inputs kept for kl_window_control_text. */
+	for (slot = 0U; slot < KEIUI_CONTROL_TEXTS; slot++)
+		free(window->control_texts[slot].text);
 	free(window);
 }
 
