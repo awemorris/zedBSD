@@ -194,6 +194,15 @@ struct page_image {
 	struct bind_origin requester;
 	int cors_anonymous;
 	int cors_credentials;
+	/* Whether the decoded picture is an SVG document rather than a raster image. */
+	int svg_document;
+	/* Whether the response's Content-Disposition marks it as an attachment. */
+	int attachment;
+	/* Framing headers (Content-Security-Policy and X-Frame-Options) of the response, or NULL when none came. */
+	char *frame_headers;
+	size_t frame_headers_length;
+	/* Nonzero when copying the response's framing headers ran out of memory. */
+	int frame_headers_oom;
 	/* What its resource entry names as the initiator, and whether the page's own document asked for it (a frame's picture is its frame's). */
 	const char *initiator;
 	int timing_own;
@@ -374,7 +383,9 @@ static int images_type_supported(const char *type);
 static void images_media_env(const struct page *page, const struct dom_document *document, struct css_media_env *env);
 static int images_text_units(const struct vm_string *value, struct wb_units *units);
 static int images_mode(const struct dom_element *element);
-static int images_object_refused(const struct dom_element *element, const char *url, int redirected, int *refused);
+static int images_object_refused(const struct dom_element *element, const char *url, int redirected, int document, int *refused);
+static int images_object_frame_refused(struct page *page, const struct dom_element *element, const struct page_image *image, const char *location, int *refused);
+static void images_frame_headers_record(struct page_image *image, const char *headers, size_t headers_length);
 static int images_policy_url(const char *url, struct wb_buffer *from_path, const char **named);
 static struct bind_window *images_governed_window(const struct page *page, uint64_t governed);
 static int images_judge_reached(const struct page_image *image, struct bind_window *asker, const char *reached, int error);
@@ -395,6 +406,7 @@ static const struct bind_origin *images_document_origin(const struct page *page,
 static struct bind_window *images_document_window(const struct page *page, const struct dom_document *document);
 static const struct bind_origin *images_style_requester(const struct page *page, const struct dom_document *document, const char *location, struct bind_window **window);
 static int images_load(struct page *page, const struct dom_element *element);
+static int images_is_object(const struct dom_element *element);
 static int images_lazy_waits(const struct page *page, const struct dom_element *element, int update);
 static int images_has_source(const struct dom_element *element);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
@@ -735,7 +747,7 @@ page_image_of(
 	 * A script may have a frame's document laid out before the page's next layout, which loads the images of both: an
 	 * <object>'s is loaded here, as a style's picture is (one that cannot be is not found below).
 	 */
-	if (element->node.document != page->document && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OBJECT))
+	if (element->node.document != page->document && images_is_object(element))
 		(void)images_load(page, element);
 
 	/* The image of the element's selected source or data, when it was decoded (not while it is fetched). */
@@ -1019,7 +1031,7 @@ images_collect(
 	if (node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)node;
 		if ((element->ns == DOM_NS_HTML &&
-		    (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_IFRAME)) ||
+		    (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED || element->tag == DOM_TAG_IFRAME)) ||
 		    (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE) ||
 		    (element->ns == DOM_NS_SVG && vm_string_equal_ascii(element->local_name, "use"))) {
 			error = wb_vector_push(&page->images_list, &element);
@@ -1092,8 +1104,8 @@ images_element(
 		}
 	}
 
-	/* An object tries its data as an image independently of an image before it. */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT) {
+	/* An object or embed tries its resource as an image independently of an image before it. */
+	if (images_is_object(element)) {
 		error = images_load(page, element);
 		if (error != 0)
 			return error;
@@ -1295,15 +1307,39 @@ images_document_governed(
 	return bind_csp_governs(window, BIND_CSP_IMG);
 }
 
-/* The same for an element's picture; an HTML <object>'s is judged by object-src (images_object_refused), not by img-src. */
+/* Bit marking a governed key that belongs to an HTML <object> rather than an img-src picture. */
+#define IMAGES_GOVERNED_OBJECT ((uint64_t)1ULL << 63)
+
+/* Tells whether an element is an HTML <object> or <embed> whose resource follows object-src rules. */
+static int
+images_is_object(
+	const struct dom_element *element)
+{
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	if (element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED)
+		return 1;
+
+	return 0;
+}
+
+/* The same for an element's picture; an HTML <object>'s is judged by object-src and frame-src, not by img-src. */
 static uint64_t
 images_element_governed(
 	const struct page *page,
 	const struct dom_element *element)
 {
-	/* An <object>'s data is object-src's. */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT)
+	struct bind_window *window;
+
+	/* An <object>'s data or <embed>'s src under a window policy is kept separate from <img> entries. */
+	if (images_is_object(element)) {
+		window = element->node.document->view;
+		if (element->node.document == page->document)
+			window = page->window;
+		if (window != NULL && !window->detached && window->csp_count != 0)
+			return IMAGES_GOVERNED_OBJECT | window->number;
 		return 0;
+	}
 
 	/* Any other element's is its document's. */
 	return images_document_governed(page, element->node.document);
@@ -2169,15 +2205,19 @@ images_picture(
 	 * An <object>'s data the policies refuse is not shown, even when an <img> of the same URL fetched it; after a
 	 * redirect, neither is the URL reached.
 	 */
-	error = images_object_refused(element, wb_buffer_string(&location), 0, &refused);
+	error = images_object_refused(element, wb_buffer_string(&location), 0, 0, &refused);
 	if (error == 0 && !refused) {
 		/* A URL reached that was not kept is taken as another, which is then not shown under a policy. */
 		moved = 1;
 		if (image->final_url != NULL)
 			moved = strcmp(image->final_url, wb_buffer_string(&location));
 		if (moved != 0)
-			error = images_object_refused(element, image->final_url, 1, &refused);
+			error = images_object_refused(element, image->final_url, 1, 0, &refused);
 	}
+
+	/* An SVG document shown in an <object> is also governed by framing and attachment policies. */
+	if (error == 0 && !refused && image->svg_document)
+		error = images_object_frame_refused(page, element, image, wb_buffer_string(&location), &refused);
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
@@ -2202,17 +2242,18 @@ images_mode(
 }
 
 /*
- * Asks whether the object-src policy of an HTML <object>'s document refuses a URL of its data, which the object shows as
- * a picture.  redirected says the URL is where a redirect ended, and url may be NULL for one that could not be kept.
- * Only the policies the data was judged by are asked (page_object_note_policies), for a policy added later takes nothing
- * back.  Nothing is told: the object's document path says it once.  *refused is 0 for another element's picture, which
- * these policies do not judge.  Returns 0, or ENOMEM.
+ * Asks whether the embedding document's policies refuse a URL of an HTML <object>'s data.  document selects frame-src
+ * (for an SVG document), otherwise object-src.  redirected says the URL is where a redirect ended, and url may be NULL
+ * for one that could not be kept.  Only the policies the data was judged by are asked (page_object_note_policies), for
+ * a policy added later takes nothing back.  Nothing is told: the object's document path says it once.  *refused is 0
+ * for another element's picture, which these policies do not judge.  Returns 0, or ENOMEM.
  */
 static int
 images_object_refused(
 	const struct dom_element *element,
 	const char *url,
 	int redirected,
+	int document,
 	int *refused)
 {
 	struct bind_csp_request request;
@@ -2224,9 +2265,9 @@ images_object_refused(
 	int allowed;
 	int error;
 
-	/* Only an HTML <object> of a window under a policy is judged. */
+	/* Only an HTML <object> or <embed> of a window under a policy is judged. */
 	*refused = 0;
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_OBJECT)
+	if (!images_is_object(element))
 		return 0;
 	window = element->node.document->view;
 	if (window == NULL || window->csp_count == 0)
@@ -2235,7 +2276,7 @@ images_object_refused(
 	/* The policies the data was judged by; all of them for data that never was. */
 	policies = 0;
 	noted = 0;
-	data = dom_attribute_ascii(element, "data");
+	data = dom_attribute_ascii(element, element->tag == DOM_TAG_OBJECT ? "data" : "src");
 	if (data != NULL && element->object_data != NULL)
 		noted = vm_string_equal(data, element->object_data);
 	if (noted) {
@@ -2254,7 +2295,10 @@ images_object_refused(
 	/* The request; a local file's path is named by its file: URL, as for a script. */
 	wb_buffer_init(&from_path);
 	memset(&request, 0, sizeof(request));
-	request.kind = BIND_CSP_OBJECT;
+	if (document)
+		request.kind = BIND_CSP_FRAME;
+	else
+		request.kind = BIND_CSP_OBJECT;
 	request.redirected = redirected;
 	request.quiet = 1;
 	request.policies = policies;
@@ -2271,6 +2315,90 @@ images_object_refused(
 		*refused = 1;
 
 	/* Succeeded: refused says what the policies decided. */
+	return 0;
+}
+
+/*
+ * Checks whether framing or attachment policies forbid an HTML <object> from showing an SVG document image:
+ * Content-Disposition attachment, parent frame-src, and response frame-ancestors or X-Frame-Options.
+ */
+static int
+images_object_frame_refused(
+	struct page *page,
+	const struct dom_element *element,
+	const struct page_image *image,
+	const char *location,
+	int *refused)
+{
+	struct wb_buffer ancestors;
+	struct wb_buffer message;
+	const char *final_url;
+	int moved;
+	int verdict;
+	int error;
+
+	/* Only an HTML <object> or <embed> is subject to framing policies on SVG documents. */
+	*refused = 0;
+	if (!images_is_object(element))
+		return 0;
+
+	/* A response sent as an attachment is not shown in an <object>. */
+	if (image->attachment != 0) {
+		*refused = 1;
+		return 0;
+	}
+
+	/* The embedding document's frame-src governs the requested URL and any redirect target. */
+	error = images_object_refused(element, location, 0, 1, refused);
+	if (error != 0 || *refused)
+		return error;
+	moved = 1;
+	if (image->final_url != NULL)
+		moved = strcmp(image->final_url, location);
+	if (moved != 0) {
+		error = images_object_refused(element, image->final_url, 1, 1, refused);
+		if (error != 0 || *refused)
+			return error;
+	}
+
+	/* Refuses when response framing headers could not be retained. */
+	if (image->frame_headers_oom != 0) {
+		*refused = 1;
+		return 0;
+	}
+
+	/* Skips framing header checks when the response carried neither X-Frame-Options nor CSP. */
+	if (image->frame_headers_length == 0)
+		return 0;
+
+	/* Collects the embedding ancestor origins to evaluate frame-ancestors and X-Frame-Options. */
+	wb_buffer_init(&ancestors);
+	wb_buffer_init(&message);
+	error = page_window_ancestor_origins(page, element->node.document->view, &ancestors);
+	if (error == ENOENT)
+		error = 0;
+
+	/* Evaluates the response's framing headers against the embedding ancestors. */
+	verdict = PAGE_FRAME_ALLOWED;
+	final_url = image->final_url != NULL ? image->final_url : location;
+	if (error == 0) {
+		error = page_frame_policy_check(image->frame_headers,
+						image->frame_headers_length,
+						final_url,
+						strlen(final_url),
+						(const char *)ancestors.data,
+						ancestors.length,
+						&verdict,
+						&message);
+	}
+	wb_buffer_release(&ancestors);
+	wb_buffer_release(&message);
+	if (error != 0)
+		return error;
+	if (verdict != PAGE_FRAME_ALLOWED)
+		*refused = 1;
+
+	/* Succeeded: refused reports whether framing policies blocked the SVG document. */
 	return 0;
 }
 
@@ -2635,6 +2763,8 @@ images_initiator(
 		return "input";
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT)
 		return "object";
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_EMBED)
+		return "embed";
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
 		return "video";
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG)
@@ -2701,7 +2831,7 @@ images_load(
 	 * document path tells the violation).
 	 */
 	page_object_note_policies((struct dom_element *)element);
-	error = images_object_refused(element, wb_buffer_string(&location), 0, &refused);
+	error = images_object_refused(element, wb_buffer_string(&location), 0, 0, &refused);
 	if (error != 0 || refused) {
 		wb_buffer_release(&location);
 		return error;
@@ -2880,6 +3010,7 @@ images_fetch_as(
 	int blob;
 	int given;
 	int same;
+	int object_governed;
 	int error;
 
 	/* A location loaded before, well or not, is not fetched again. */
@@ -2908,7 +3039,8 @@ images_fetch_as(
 	 * not see those the work holds), so it asks quietly and leaves a refused or reported one to be judged again after it.
 	 */
 	refused = 0;
-	if (governed != 0 && !given) {
+	object_governed = (governed & IMAGES_GOVERNED_OBJECT) != 0U;
+	if (governed != 0 && !object_governed && !given) {
 		error = page_image_policy(page, asker, location, NULL, inside, &refused);
 		if (error != 0)
 			return error;
@@ -2960,7 +3092,13 @@ images_fetch_as(
 	/* A governed picture's redirects are asked of the policies before they are followed. */
 	wb_buffer_init(&rules);
 	if (governed != 0 && remote && !refused) {
-		error = bind_csp_hop_rules(asker != NULL ? asker : page->window, BIND_CSP_IMG, &rules);
+		if (object_governed) {
+			error = bind_csp_hop_rules(asker != NULL ? asker : page->window, BIND_CSP_OBJECT, &rules);
+			if (error == 0)
+				error = bind_csp_hop_rules(asker != NULL ? asker : page->window, BIND_CSP_FRAME, &rules);
+		} else {
+			error = bind_csp_hop_rules(asker != NULL ? asker : page->window, BIND_CSP_IMG, &rules);
+		}
 		if (error != 0) {
 			wb_buffer_release(&rules);
 			images_free(image);
@@ -3038,7 +3176,7 @@ images_fetch_as(
 			    response.content_type.length, response.body.length, begun, 0);
 
 		/* A governed picture is judged by where its redirects went, or were stopped. */
-		if (governed != 0 && response.url.length != 0)
+		if (governed != 0 && !object_governed && response.url.length != 0)
 			error = images_judge_reached(image, asker != NULL ? asker : page->window, wb_buffer_string(&response.url), error);
 		if (error == 0 && (response.status < 200 || response.status > 299))
 			error = EINVAL;
@@ -3415,7 +3553,8 @@ images_decode(
 	if (error == ENOTSUP) {
 		error = page_svg_decode(page, bytes, length, &image->bitmap, 0, 0);
 		if (error == 0) {
-			/* The markup stays, for drawing the picture at the size it is shown at. */
+			/* Marks the image as an SVG document and retains its markup for scaled redraws. */
+			image->svg_document = 1;
 			image->markup = malloc(length);
 			if (image->markup != NULL) {
 				memcpy(image->markup, bytes, length);
@@ -3447,6 +3586,7 @@ images_free(
 	if (image->svg_root != NULL)
 		vm_heap_remove_root(image->page->heap, &image->svg_root);
 	free(image->arrived);
+	free(image->frame_headers);
 	free(image->markup);
 	free(image->final_url);
 	free(image->location);
@@ -4056,7 +4196,7 @@ images_arrived(
 		page_resource_timing_request(image->page, image->initiator, image->location, 0, request, 0);
 
 	/* A governed picture whose redirects went elsewhere is judged by where they went, or were stopped. */
-	if (image->governed != 0) {
+	if (image->governed != 0 && (image->governed & IMAGES_GOVERNED_OBJECT) == 0U) {
 		reached = error == EPERM ? net_request_stopped(request) : NULL;
 		if (reached == NULL && response->url.length != 0)
 			reached = wb_buffer_string(&response->url);
@@ -5431,9 +5571,24 @@ page_image_host(
 			state->state = BIND_IMAGE_BROKEN;
 		} else {
 			state->state = BIND_IMAGE_LOADED;
-			/* The size in CSS pixels (the small addition keeps a density that is a rounded ratio from dropping a pixel). */
-			state->width = (int)floorf((float)image->bitmap.width / density + 0.001f);
-			state->height = (int)floorf((float)image->bitmap.height / density + 0.001f);
+			/*
+			 * The size in CSS pixels (the small addition keeps a density that is a rounded ratio from dropping a pixel).
+			 * A vector image with only a viewBox ratio has no intrinsic dimensions, so default object sizing (300x150) applies.
+			 */
+			if (image->bitmap.vector && image->bitmap.view_ratio > 0.0f) {
+				float ratio = image->bitmap.view_ratio;
+
+				if (300.0f / ratio <= 150.0f) {
+					state->width = 300;
+					state->height = (int)floorf(300.0f / ratio + 0.5f);
+				} else {
+					state->width = (int)floorf(150.0f * ratio + 0.5f);
+					state->height = 150;
+				}
+			} else {
+				state->width = (int)floorf((float)img_natural_width(&image->bitmap) / density + 0.001f);
+				state->height = (int)floorf((float)img_natural_height(&image->bitmap) / density + 0.001f);
+			}
 		}
 	}
 	return 0;
@@ -5482,11 +5637,11 @@ page_object_note_policies(
 	struct vm_string *data;
 	int noted;
 
-	/* Only an HTML <object>'s data that a window's policies can judge. */
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_OBJECT)
+	/* Only an HTML <object>'s data or <embed>'s src that a window's policies can judge. */
+	if (!images_is_object(element))
 		return;
 	window = element->node.document->view;
-	data = dom_attribute_ascii(element, "data");
+	data = dom_attribute_ascii(element, element->tag == DOM_TAG_OBJECT ? "data" : "src");
 	if (window == NULL || data == NULL)
 		return;
 
@@ -6066,6 +6221,10 @@ images_origin_record(
 	image->origin_changes = origin_changes;
 	image->cors_anonymous = 0;
 	image->cors_credentials = 0;
+	image->attachment = 0;
+	images_frame_headers_record(image, headers, headers_length);
+	if (headers != NULL && headers_length != 0)
+		image->attachment = page_policy_attachment(headers, headers_length);
 
 	/* Another origin's picture says in its response whether the requester's origin may read it. */
 	if (image->mode == IMAGES_MODE_NONE || headers == NULL)
@@ -6077,6 +6236,41 @@ images_origin_record(
 		image->cors_credentials = page_cors_allows_origin(image->requester.text, headers, headers_length, 1);
 	}
 	wb_buffer_release(&target);
+}
+
+/* Retains the response headers when they carry Content-Security-Policy or X-Frame-Options. */
+static void
+images_frame_headers_record(
+	struct page_image *image,
+	const char *headers,
+	size_t headers_length)
+{
+	const char *csp;
+	const char *xfo;
+	size_t value_length;
+
+	/* Releases any headers stored for an earlier response. */
+	free(image->frame_headers);
+	image->frame_headers = NULL;
+	image->frame_headers_length = 0;
+	image->frame_headers_oom = 0;
+	if (headers == NULL || headers_length == 0)
+		return;
+
+	/* Skips copying when the response carries neither framing header. */
+	csp = images_header_value(headers, headers_length, "Content-Security-Policy", &value_length);
+	xfo = images_header_value(headers, headers_length, "X-Frame-Options", &value_length);
+	if (csp == NULL && xfo == NULL)
+		return;
+
+	/* Copies the response headers for later frame-policy evaluation on <object> SVG documents. */
+	image->frame_headers = malloc(headers_length);
+	if (image->frame_headers == NULL) {
+		image->frame_headers_oom = 1;
+		return;
+	}
+	memcpy(image->frame_headers, headers, headers_length);
+	image->frame_headers_length = headers_length;
 }
 
 /*

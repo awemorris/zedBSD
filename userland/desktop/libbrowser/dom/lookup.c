@@ -104,8 +104,8 @@ lookup_is_embedder(
 	if (element->ns != DOM_NS_HTML)
 		return 0;
 
-	/* An iframe or an object. */
-	return element->tag == DOM_TAG_IFRAME || element->tag == DOM_TAG_OBJECT;
+	/* An iframe, an object or an embed. */
+	return element->tag == DOM_TAG_IFRAME || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED;
 }
 
 /*

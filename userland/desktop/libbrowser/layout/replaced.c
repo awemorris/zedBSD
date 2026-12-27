@@ -141,9 +141,11 @@ layout_replaced_size(
 		has_ratio = 1;
 	}
 
-	/* An <iframe>'s natural size is 300 by 150, and has no ratio. */
+	/* An <iframe> or loaded <object>/<embed> without a decoded image has a natural size of 300 by 150, and no ratio. */
 	if (box->image == NULL && box->node != NULL && box->node->type == DOM_ELEMENT &&
-	    ((const struct dom_element *)box->node)->ns == DOM_NS_HTML && ((const struct dom_element *)box->node)->tag == DOM_TAG_IFRAME) {
+	    ((((const struct dom_element *)box->node)->ns == DOM_NS_HTML &&
+	    ((const struct dom_element *)box->node)->tag == DOM_TAG_IFRAME) ||
+	    layout_element_loaded_object((const struct dom_element *)box->node))) {
 		natural_width = box->natural_width;
 		natural_height = box->natural_height;
 	}
