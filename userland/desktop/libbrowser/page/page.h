@@ -1072,6 +1072,8 @@ struct page {
 	uint32_t reuse_gathered;
 	uint32_t reuse_images_whole;
 	uint32_t reuse_fonts;
+	/* Whole-tree font generation of the last complete layout that reuse may take boxes from. */
+	uint32_t reuse_fonts_whole;
 	uint32_t reuse_visits;
 	uint32_t reuse_transition;
 	uint32_t reuse_transition_frame;
@@ -1164,7 +1166,11 @@ struct page {
 	/* A script opened the document before the page's own end reached DOMContentLoaded: that end runs no more scripts and fires no events (the end of the script-created parse does). */
 	int end_dropped;
 	struct wb_vector fonts;
+	/* Queued faces whose load, failure, drop or expiry awaits selective layout marking. */
+	struct wb_vector fonts_changed;
 	uint32_t fonts_generation;
+	/* Advances only when a web font change requires discarding the whole previous layout tree. */
+	uint32_t fonts_whole_generation;
 	/* How many times a face's text started or stopped hiding (a count), and the count when the display list was last made: only the list is made again. */
 	uint32_t fonts_hidden_generation;
 	uint32_t painted_fonts_hidden;
@@ -1173,6 +1179,8 @@ struct page {
 	/* The last number given to a web font a script declared (document.fonts and FontFace). */
 	uint32_t fonts_script_id;
 	uint32_t laid_out_fonts;
+	/* Whole-tree font generation installed into the last layout. */
+	uint32_t laid_out_fonts_whole;
 	/* A web font was read while a script ran and waits for the page's next turn. */
 	int fonts_held;
 	/* A script asked for a document's set of faces (from then on a face's fetch that begins is noted for it). */
@@ -1713,6 +1721,10 @@ void page_fonts_init(struct page *page);
 int page_fonts_add_sheet(struct page *page, struct dom_document *document, const struct css_sheet *sheet);
 int page_fonts_add_frame(struct page *page, struct dom_document *document, const struct css_engine *engine);
 int page_fonts_install(struct page *page);
+/* Marks live elements affected by queued web font changes using the previous layout tree, returning how many queued entries were processed. */
+size_t page_fonts_mark_changed(struct page *page, const struct layout_tree *tree);
+/* Consumes the first count queued web font changes once a layout succeeds. */
+void page_fonts_changed_consume(struct page *page, size_t count);
 void page_fonts_fetch_wanted(struct page *page);
 int page_fonts_pending(const struct page *page);
 void page_fonts_release_held(struct page *page);

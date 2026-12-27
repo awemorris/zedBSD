@@ -277,6 +277,8 @@ static void fonts_keep(struct page_font *font);
 static int fonts_scope_coming(const struct page *page, uint32_t scope, int quiet_too);
 static int fonts_scope_started(const struct page *page, uint32_t scope);
 static int fonts_announce_window(struct page *page, struct bind_window *window, unsigned depth, int *told);
+static void fonts_queue_changed(struct page *page, struct page_font *font);
+static void fonts_note_changed(struct page *page, struct page_font *font);
 
 /*
  * Starts a page's table of web fonts empty.
@@ -287,10 +289,13 @@ page_fonts_init(
 {
 	/* No font yet. */
 	wb_vector_init(&page->fonts, sizeof(struct page_font *));
+	wb_vector_init(&page->fonts_changed, sizeof(struct page_font *));
 	page->fonts_generation = 0;
+	page->fonts_whole_generation = 0;
 	page->fonts_hidden_generation = 0;
 	page->painted_fonts_hidden = 0;
 	page->laid_out_fonts = 0;
+	page->laid_out_fonts_whole = 0;
 	page->fonts_held = 0;
 	page->fonts_script_id = 0;
 	page->fonts_watched = 0;
@@ -399,7 +404,7 @@ page_fonts_declare(
 	/* The page is laid out again with it (not for a face no text names), and the script gets its number. */
 	font->quiet = quiet;
 	if (!quiet)
-		page->fonts_generation++;
+		fonts_note_changed(page, font);
 	*id = font->script_id;
 
 	/* Succeeded: the face is declared. */
@@ -471,7 +476,7 @@ page_fonts_drop(
 		text_fail_face(&page->text, font->entry);
 
 	/* The next layout picks the family again. */
-	page->fonts_generation++;
+	fonts_note_changed(page, font);
 }
 
 /*
@@ -716,8 +721,10 @@ page_fonts_add_frame(
 	document->font_sheet_count = count;
 
 	/* New faces: the page is laid out again. */
-	if (page->fonts.count != before)
+	if (page->fonts.count != before) {
 		page->fonts_generation++;
+		page->fonts_whole_generation++;
+	}
 	return 0;
 }
 
@@ -742,6 +749,7 @@ page_fonts_install(
 
 	/* The layout that follows has every font that arrived. */
 	page->laid_out_fonts = page->fonts_generation;
+	page->laid_out_fonts_whole = page->fonts_whole_generation;
 
 	/* Succeeded: the fonts that arrived are open. */
 	return 0;
@@ -1132,9 +1140,11 @@ page_fonts_release_held(
 		page->fonts_held = 0;
 		for (index = 0; index < page->fonts.count; index++) {
 			font = *(struct page_font **)wb_vector_at(&page->fonts, index);
-			font->held = 0;
+			if (font->held) {
+				font->held = 0;
+				fonts_note_changed(page, font);
+			}
 		}
-		page->fonts_generation++;
 	}
 
 	/* A font the loader brought waits for no layout either (the faces of a frame not laid out again stay undeclared: its fonts.ready waits for that layout). */
@@ -1246,6 +1256,7 @@ page_fonts_release(
 	}
 
 	/* The table itself. */
+	wb_vector_release(&page->fonts_changed);
 	wb_vector_release(&page->fonts);
 }
 
@@ -1673,8 +1684,10 @@ fonts_settle_followers(
 			portable_atomic_fetch_add(&leader->bytes->refs, 1U, PORTABLE_RELAXED);
 			other->bytes = leader->bytes;
 			other->state = FONTS_ARRIVED;
+			fonts_queue_changed(page, other);
 		} else if (leader->state == FONTS_WANTED || leader->state == FONTS_FAILED) {
 			fonts_next_source(other);
+			fonts_queue_changed(page, other);
 		} else if (other->given_up) {
 			other->state = FONTS_UNUSED;
 		} else {
@@ -1821,7 +1834,7 @@ fonts_start(
 			page->fonts_held = 1;
 			return;
 		}
-		page->fonts_generation++;
+		fonts_note_changed(page, font);
 		return;
 	}
 
@@ -1893,7 +1906,7 @@ fonts_start(
 		wb_buffer_release(&bytes);
 		if (error != 0) {
 			fonts_next_source(font);
-			page->fonts_generation++;
+			fonts_note_changed(page, font);
 		}
 		return;
 	} else if (remote) {
@@ -1974,7 +1987,7 @@ fonts_start(
 	}
 
 	/* The page was laid out before this font was read: it is laid out again. */
-	page->fonts_generation++;
+	fonts_note_changed(page, font);
 }
 
 /* An ASCII upper-case letter as its lower case (a family name is matched ignoring ASCII case). */
@@ -2161,7 +2174,7 @@ fonts_arrived(
 
 	/* The page is laid out again with it (a file the font threads unpack, once it comes in). */
 	if (font->state != FONTS_DECODING)
-		font->page->fonts_generation++;
+		fonts_note_changed(font->page, font);
 }
 
 /*
@@ -2203,7 +2216,7 @@ page_fonts_preload_end(
 	fonts_read(font, (const unsigned char *)entry->bytes.data, entry->bytes.length);
 	wb_buffer_release(&entry->bytes);
 	if (font->state != FONTS_DECODING)
-		font->page->fonts_generation++;
+		fonts_note_changed(font->page, font);
 }
 
 /* Tells whether a face is on its way: its fetch started and it neither came nor failed (nor was given up). */
@@ -2295,7 +2308,7 @@ page_fonts_periods(
 		/* Given up: its text falls to the next family at the next layout, and what comes later is not used (a file that came is not given up while it is unpacked). */
 		if (period == FONTS_FAILURE && font->state != FONTS_DECODING) {
 			font->given_up = 1;
-			page->fonts_generation++;
+			fonts_note_changed(page, font);
 			continue;
 		}
 
@@ -2679,7 +2692,7 @@ page_fonts_take(
 		fonts_job_free(job);
 
 		/* The page is laid out again with it. */
-		page->fonts_generation++;
+		fonts_note_changed(page, font);
 	}
 }
 
@@ -2930,4 +2943,73 @@ fonts_keep(
 		free(old);
 	}
 	wb_static_mutex_unlock(&fonts_kept_lock);
+}
+
+/* Queues a changed face for selective layout marking without advancing fonts_generation (ENOMEM falls back to whole-tree discard). */
+static void
+fonts_queue_changed(
+	struct page *page,
+	struct page_font *font)
+{
+	struct page_font *existing;
+	size_t index;
+
+	if (font == NULL) {
+		page->fonts_whole_generation++;
+		return;
+	}
+	for (index = 0; index < page->fonts_changed.count; index++) {
+		existing = *(struct page_font **)wb_vector_at(&page->fonts_changed, index);
+		if (existing == font)
+			return;
+	}
+	if (wb_vector_push(&page->fonts_changed, &font) != 0)
+		page->fonts_whole_generation++;
+}
+
+/* Advances fonts_generation and queues a changed face for selective layout marking at the next layout. */
+static void
+fonts_note_changed(
+	struct page *page,
+	struct page_font *font)
+{
+	/* Always advances fonts_generation so layout, paint keys, and document.fonts stay notified. */
+	page->fonts_generation++;
+	fonts_queue_changed(page, font);
+}
+
+/* Marks queued web font changes by requesting whole-tree rebuild until selective marking is wired. */
+size_t
+page_fonts_mark_changed(
+	struct page *page,
+	const struct layout_tree *tree)
+{
+	size_t count;
+
+	UNUSED_PARAMETER(tree);
+	count = page->fonts_changed.count;
+	if (count != 0)
+		page->fonts_whole_generation++;
+	return count;
+}
+
+/* Consumes the first count queued web font changes once a layout succeeds, preserving any queued during the layout. */
+void
+page_fonts_changed_consume(
+	struct page *page,
+	size_t count)
+{
+	size_t left;
+
+	if (count == 0 || page->fonts_changed.count == 0)
+		return;
+	if (count >= page->fonts_changed.count) {
+		page->fonts_changed.count = 0;
+		return;
+	}
+	left = page->fonts_changed.count - count;
+	memmove(page->fonts_changed.items,
+	    (char *)page->fonts_changed.items + count * page->fonts_changed.item_size,
+	    left * page->fonts_changed.item_size);
+	page->fonts_changed.count = left;
 }
