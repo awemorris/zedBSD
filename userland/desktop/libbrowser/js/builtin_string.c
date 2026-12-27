@@ -155,7 +155,6 @@ js_builtin_install_string(
 	const struct string_entry *entry;
 	vm_value constructor;
 	vm_value method;
-	struct vm_function *trim;
 	vm_value prototype;
 	vm_value empty;
 	struct vm_function *made;
@@ -212,17 +211,21 @@ js_builtin_install_string(
 	}
 
 	/* trimStart and trimLeft, trimEnd and trimRight. */
-	error = js_builtin_function(realm, "trimStart", 0, string_trim_start, NULL, &trim);
+	error = js_builtin_function(realm, "trimStart", 0, string_trim_start, NULL, &made);
 	if (error == 0)
-		error = js_builtin_value(realm, vm_object_of(prototype), "trimStart", vm_value_cell(trim), JS_BUILTIN_METHOD);
+		method = vm_value_cell(made);
 	if (error == 0)
-		error = js_builtin_value(realm, vm_object_of(prototype), "trimLeft", vm_value_cell(trim), JS_BUILTIN_METHOD);
+		error = js_builtin_value(realm, vm_object_of(prototype), "trimStart", method, JS_BUILTIN_METHOD);
 	if (error == 0)
-		error = js_builtin_function(realm, "trimEnd", 0, string_trim_end, NULL, &trim);
+		error = js_builtin_value(realm, vm_object_of(prototype), "trimLeft", method, JS_BUILTIN_METHOD);
 	if (error == 0)
-		error = js_builtin_value(realm, vm_object_of(prototype), "trimEnd", vm_value_cell(trim), JS_BUILTIN_METHOD);
+		error = js_builtin_function(realm, "trimEnd", 0, string_trim_end, NULL, &made);
 	if (error == 0)
-		error = js_builtin_value(realm, vm_object_of(prototype), "trimRight", vm_value_cell(trim), JS_BUILTIN_METHOD);
+		method = vm_value_cell(made);
+	if (error == 0)
+		error = js_builtin_value(realm, vm_object_of(prototype), "trimEnd", method, JS_BUILTIN_METHOD);
+	if (error == 0)
+		error = js_builtin_value(realm, vm_object_of(prototype), "trimRight", method, JS_BUILTIN_METHOD);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
