@@ -129,6 +129,7 @@ struct fe_options {
 	int header;		/* the unit is a header (-x c-header): its unused static names are not warned about */
 	int freestanding;	/* -ffreestanding: a freestanding environment, where main is an ordinary function (C17 5.1.2.1); 0 by default, a hosted one */
 	unsigned default_visibility;	/* -fvisibility=: the ZC_STV_* of every definition with external linkage that names no visibility; ZC_STV_DEFAULT by default */
+	int no_warn_pragmas;	/* -Wno-pragmas: suppress #pragma pack warnings; 0 by default */
 };
 
 
@@ -625,6 +626,7 @@ struct fe_record {
 	unsigned member_count;
 	const struct fe_member *members;	/* arena, declaration order */
 	int packed;			/* __attribute__((packed)); on an ENUM, its type is narrowed when it is completed */
+	unsigned pack_align;		/* #pragma pack(N) active when the member list closed: 0 for default, else 1, 2, 4, 8 or 16 */
 	unsigned forced_align;		/* __attribute__((aligned(n))) on the tag */
 	int has_const_member;		/* any member (recursively) const: not a modifiable lvalue (6.2.2.1) */
 	int has_flexible_member;	/* the last member is a flexible array */
@@ -1050,6 +1052,15 @@ enum fe_entity_place {
 struct fe_visibility_saved {
 	unsigned visibility;			/* ZC_STV_* */
 	struct fe_visibility_saved *next;	/* the one pushed before; NULL at the first */
+};
+
+/*
+ * One packing alignment saved by #pragma pack(push, ...) (arena).
+ */
+struct fe_pack_saved {
+	const char *id;				/* interned identifier, or NULL when pushed without one */
+	unsigned align;				/* saved pack_align (0 for default) */
+	struct fe_pack_saved *next;		/* the entry pushed before; NULL at the bottom */
 };
 
 /*
@@ -1810,6 +1821,8 @@ struct fe_ctx {
 	struct fe_target pragma_target;	/* what the options pragmas carried out so far ask of the next function */
 	struct fe_target_saved *target_stack;	/* what #pragma GCC push_options saved, the latest first; NULL for none */
 	struct fe_visibility_saved *visibility_stack;	/* what #pragma GCC visibility push gave, the one in force first; NULL for none */
+	unsigned pack_align;		/* #pragma pack(N) in force: 0 for default, else 1, 2, 4, 8 or 16 */
+	struct fe_pack_saved *pack_stack;	/* what #pragma pack(push, ...) saved, the top first; NULL when empty */
 	unsigned nesting;		/* the nesting levels open now (FE_NESTING_MAX at most), counted by fe_nest_enter and fe_nest_enter_at; the IR generator counts its own recursion in it, which is 0 when the parse ends */
 };
 

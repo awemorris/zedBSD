@@ -2283,6 +2283,15 @@ test_decl_anonymous_prefix(void)
 		"struct c { struct { int a; } restrict; int b; }; void f(struct c *p) { p->a = 1; }\n",
 		"struct c { inline struct { int a; }; int b; }; void f(struct c *p) { p->a = 1; }\n",
 		"union c { __inline__ union { int a; }; int b; }; void f(union c *p) { p->a = 1; }\n",
+		"struct c { _Noreturn struct { int a; }; int b; }; void f(struct c *p) { p->a = 1; }\n",
+		"union c { _Noreturn union { int a; }; int b; }; void f(union c *p) { p->a = 1; }\n",
+		"struct c { inline int a; int b; }; void f(struct c *p) { p->a = 1; }\n",
+		"struct c { _Noreturn int a; int b; }; void f(struct c *p) { p->a = 1; }\n",
+		"union c { inline int a; int b; }; void f(union c *p) { p->a = 1; }\n",
+		"union c { _Noreturn int a; int b; }; void f(union c *p) { p->a = 1; }\n",
+		"struct c { inline int (*fp)(void); }; void f(struct c *p) { p->fp = 0; }\n",
+		"struct c { _Noreturn void (*fp)(void); }; void f(struct c *p) { p->fp = 0; }\n",
+		"struct c { _Noreturn int a : 4; int b; }; void f(struct c *p) { p->a = 1; }\n",
 		"struct c { struct { restrict struct { int a; }; }; int b; }; void f(struct c *p) { p->a = 1; }\n"
 	};
 	unsigned long warnings;

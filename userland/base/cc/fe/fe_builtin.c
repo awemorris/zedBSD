@@ -747,6 +747,11 @@ static void read_x86_word(const struct fe_ctx *ctx, const char *word, size_t len
 static void read_arm64_word(const char *word, size_t length, struct fe_target *target);
 static void carry_out_options_pragma(struct fe_ctx *ctx, const struct fe_pragma *pragma);
 static void carry_out_visibility_pragma(struct fe_ctx *ctx, const struct fe_pragma *pragma);
+static int parse_pack_number(const struct pp_token *token, unsigned *value);
+static int check_pack_align(struct fe_ctx *ctx, const struct zc_loc *loc, unsigned value, int warn);
+static int carry_out_pack_push(struct fe_ctx *ctx, const struct fe_pragma *pragma, int warn, unsigned *consumed);
+static int carry_out_pack_pop(struct fe_ctx *ctx, const struct fe_pragma *pragma, int warn, unsigned *consumed);
+static void carry_out_pack_pragma(struct fe_ctx *ctx, const struct fe_pragma *pragma);
 static void target_ask(struct fe_target *target, unsigned lost, unsigned restored);
 static const char *target_lost_word(const struct fe_target *target);
 static int target_word_in(const char *word, size_t length, const char *const *names, size_t count);
@@ -3162,6 +3167,13 @@ carry_out_options_pragma(
 	unsigned count;
 	int different;
 
+	/* #pragma pack keeps its own alignment and stack. */
+	different = strcmp(pragma->name, "pack");
+	if (different == 0) {
+		carry_out_pack_pragma(ctx, pragma);
+		return;
+	}
+
 	/* The word after GCC names the pragma. */
 	name = pragma->tokens[0].spelling;
 
@@ -3209,6 +3221,377 @@ carry_out_options_pragma(
 
 	ctx->pragma_target = ctx->target_stack->target;
 	ctx->target_stack = ctx->target_stack->next;
+}
+
+/*
+ * Parses a decimal integer token of #pragma pack: 1, or 0 if not digits.
+ *
+ * The value is capped above the accepted alignments so a long digit run
+ * cannot overflow unsigned before check_pack_align diagnoses it.
+ */
+static int
+parse_pack_number(
+	const struct pp_token *token,
+	unsigned *value)
+{
+	size_t index;
+	unsigned result;
+	char ch;
+
+	/* Rejects anything other than a non-empty preprocessing number. */
+	if (token->kind != PP_TOKEN_PP_NUMBER || token->length == 0)
+		return 0;
+
+	/* Accumulates decimal digits, capping above the valid pack range. */
+	result = 0;
+	for (index = 0; index < token->length; index++) {
+		ch = token->spelling[index];
+		if (ch < '0' || ch > '9')
+			return 0;
+
+		if (result < 1000)
+			result = result * 10 + (unsigned)(ch - '0');
+	}
+
+	/* Reports the parsed decimal value. */
+	*value = result;
+	return 1;
+}
+
+/*
+ * Tells whether value is an accepted #pragma pack alignment (0, 1, 2, 4, 8
+ * or 16): 1 if valid, or 0 after warning when warn is nonzero.
+ */
+static int
+check_pack_align(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	unsigned value,
+	int warn)
+{
+	/* Accepts zero (reset to default) and powers of two up to 16. */
+	if (value == 0 ||
+	    value == 1 ||
+	    value == 2 ||
+	    value == 4 ||
+	    value == 8 ||
+	    value == 16)
+		return 1;
+
+	/* Warns and rejects any other alignment value. */
+	if (warn != 0)
+		zc_warning(ctx->diag, loc, "alignment must be a small power of two, not %u", value);
+
+	return 0;
+}
+
+/*
+ * Carries out "#pragma pack(push[, id][, N])".
+ *
+ * Returns 1 when the push succeeded (storing the index after ')' in
+ * *consumed), 0 when the alignment was rejected after a warning, or -1
+ * when the tokens after "push" are malformed.
+ */
+static int
+carry_out_pack_push(
+	struct fe_ctx *ctx,
+	const struct fe_pragma *pragma,
+	int warn,
+	unsigned *consumed)
+{
+	const struct pp_token *tokens;
+	struct fe_pack_saved *saved;
+	const char *id;
+	unsigned count;
+	unsigned index;
+	unsigned value;
+	int has_value;
+	int different;
+	int is_number;
+	int valid;
+
+	tokens = pragma->tokens;
+	count = pragma->token_count;
+	id = NULL;
+	has_value = 0;
+	value = 0;
+	index = 2;
+
+	/* Reads the optional identifier and alignment after the comma. */
+	if (index < count) {
+		different = strcmp(tokens[index].spelling, ",");
+		if (different == 0) {
+			index++;
+			if (index >= count)
+				return -1;
+
+			/* A closing parenthesis directly after a comma is malformed. */
+			different = strcmp(tokens[index].spelling, ")");
+			if (different == 0)
+				return -1;
+
+			/* An identifier names the pushed stack entry. */
+			if (tokens[index].kind == PP_TOKEN_IDENTIFIER) {
+				id = tokens[index].spelling;
+				index++;
+				if (index < count) {
+					different = strcmp(tokens[index].spelling, ",");
+					if (different == 0) {
+						index++;
+						if (index >= count)
+							return -1;
+
+						different = strcmp(tokens[index].spelling, ")");
+						if (different == 0)
+							return -1;
+					}
+				}
+			}
+
+			/* A remaining token before ')' must be the new alignment. */
+			if (index < count) {
+				different = strcmp(tokens[index].spelling, ")");
+				if (different != 0) {
+					is_number = parse_pack_number(&tokens[index], &value);
+					if (is_number == 0)
+						return -1;
+
+					has_value = 1;
+					index++;
+				}
+			}
+		}
+	}
+
+	/* Requires the closing parenthesis after the push arguments. */
+	if (index >= count)
+		return -1;
+
+	different = strcmp(tokens[index].spelling, ")");
+	if (different != 0)
+		return -1;
+
+	index++;
+
+	/* Validates the new alignment before modifying the stack. */
+	if (has_value != 0) {
+		valid = check_pack_align(ctx, &pragma->loc, value, warn);
+		if (valid == 0)
+			return 0;
+	}
+
+	/* Pushes the current packing alignment and applies the new one if given. */
+	saved = zc_arena_alloc(&ctx->arena, sizeof(*saved), 8);
+	saved->id = id;
+	saved->align = ctx->pack_align;
+	saved->next = ctx->pack_stack;
+	ctx->pack_stack = saved;
+	if (has_value != 0)
+		ctx->pack_align = value;
+
+	/* Reports the token index after ')' for trailing-junk detection. */
+	*consumed = index;
+	return 1;
+}
+
+/*
+ * Carries out "#pragma pack(pop[, id])".
+ *
+ * Returns 1 when a matching entry was popped (storing the index after ')' in
+ * *consumed), 0 when no matching push existed (after a warning), or -1 when
+ * the tokens after "pop" are malformed.
+ */
+static int
+carry_out_pack_pop(
+	struct fe_ctx *ctx,
+	const struct fe_pragma *pragma,
+	int warn,
+	unsigned *consumed)
+{
+	const struct pp_token *tokens;
+	struct fe_pack_saved *entry;
+	const char *id;
+	unsigned count;
+	unsigned index;
+	int different;
+
+	tokens = pragma->tokens;
+	count = pragma->token_count;
+	id = NULL;
+	index = 2;
+
+	/* Reads the optional stack entry identifier after a comma. */
+	if (index < count) {
+		different = strcmp(tokens[index].spelling, ",");
+		if (different == 0) {
+			index++;
+			if (index >= count || tokens[index].kind != PP_TOKEN_IDENTIFIER)
+				return -1;
+
+			id = tokens[index].spelling;
+			index++;
+		}
+	}
+
+	/* Requires the closing parenthesis after the pop arguments. */
+	if (index >= count)
+		return -1;
+
+	different = strcmp(tokens[index].spelling, ")");
+	if (different != 0)
+		return -1;
+
+	index++;
+
+	/* Locates the top entry, or the nearest entry matching the named identifier. */
+	entry = ctx->pack_stack;
+	if (id != NULL) {
+		while (entry != NULL) {
+			if (entry->id != NULL) {
+				different = strcmp(entry->id, id);
+				if (different == 0)
+					break;
+			}
+
+			entry = entry->next;
+		}
+	}
+
+	/* Leaves the stack and active alignment unchanged on an unmatched pop. */
+	if (entry == NULL) {
+		if (warn != 0)
+			zc_warning(ctx->diag, &pragma->loc, "'#pragma pack(pop)' encountered without matching push - ignored");
+
+		return 0;
+	}
+
+	/* Restores the saved packing alignment and discards entries above it. */
+	ctx->pack_align = entry->align;
+	ctx->pack_stack = entry->next;
+
+	/* Reports the token index after ')' for trailing-junk detection. */
+	*consumed = index;
+	return 1;
+}
+
+/*
+ * Carries out one "#pragma pack(...)" line.
+ *
+ * Supports pack(), pack(N), pack(show), pack(push[, id][, N]) and
+ * pack(pop[, id]).  Invalid alignments, unmatched pops and malformed lines
+ * are ignored with a warning; trailing tokens after ')' are warned about
+ * while keeping the applied change.
+ */
+static void
+carry_out_pack_pragma(
+	struct fe_ctx *ctx,
+	const struct fe_pragma *pragma)
+{
+	const struct pp_token *tokens;
+	unsigned count;
+	unsigned index;
+	unsigned value;
+	unsigned shown;
+	int different;
+	int is_number;
+	int valid;
+	int status;
+	int warn;
+
+	tokens = pragma->tokens;
+	count = pragma->token_count;
+	warn = (ctx->options->no_warn_pragmas == 0);
+
+	/* Every valid form starts with an opening parenthesis. */
+	if (count < 2)
+		goto malformed;
+
+	different = strcmp(tokens[0].spelling, "(");
+	if (different != 0)
+		goto malformed;
+
+	/* Dispatches pack() (reset to default alignment). */
+	different = strcmp(tokens[1].spelling, ")");
+	if (different == 0) {
+		ctx->pack_align = 0;
+		index = 2;
+		goto check_trailing;
+	}
+
+	/* Dispatches pack(show) (report active alignment). */
+	different = strcmp(tokens[1].spelling, "show");
+	if (different == 0) {
+		if (count < 3)
+			goto malformed;
+
+		different = strcmp(tokens[2].spelling, ")");
+		if (different != 0)
+			goto malformed;
+
+		shown = 8;
+		if (ctx->pack_align != 0)
+			shown = ctx->pack_align;
+
+		if (warn != 0)
+			zc_warning(ctx->diag, &pragma->loc, "value of #pragma pack(show) == %u", shown);
+
+		index = 3;
+		goto check_trailing;
+	}
+
+	/* Dispatches pack(push[, id][, N]). */
+	different = strcmp(tokens[1].spelling, "push");
+	if (different == 0) {
+		status = carry_out_pack_push(ctx, pragma, warn, &index);
+		if (status < 0)
+			goto malformed;
+
+		if (status == 0)
+			return;
+
+		goto check_trailing;
+	}
+
+	/* Dispatches pack(pop[, id]). */
+	different = strcmp(tokens[1].spelling, "pop");
+	if (different == 0) {
+		status = carry_out_pack_pop(ctx, pragma, warn, &index);
+		if (status < 0)
+			goto malformed;
+
+		if (status == 0)
+			return;
+
+		goto check_trailing;
+	}
+
+	/* Dispatches pack(N) (set active alignment, or reset for 0). */
+	is_number = parse_pack_number(&tokens[1], &value);
+	if (is_number == 0 || count < 3)
+		goto malformed;
+
+	different = strcmp(tokens[2].spelling, ")");
+	if (different != 0)
+		goto malformed;
+
+	valid = check_pack_align(ctx, &pragma->loc, value, warn);
+	if (valid == 0)
+		return;
+
+	ctx->pack_align = value;
+	index = 3;
+
+check_trailing:
+	/* Warns about extra tokens after ')' while keeping the applied change. */
+	if (index < count && warn != 0)
+		zc_warning(ctx->diag, &tokens[index].loc, "junk at end of '#pragma pack'");
+
+	return;
+
+malformed:
+	/* Reports a malformed #pragma pack line and leaves the state unchanged. */
+	if (warn != 0)
+		zc_warning(ctx->diag, &pragma->loc, "malformed '#pragma pack' - ignored");
 }
 
 /*
