@@ -6,8 +6,9 @@
 # there is one, and nothing with Shift or past the host's ends.  A word stops
 # at what is no text (a picture, a field, what is not edited, a br) and at a
 # block's edge; white space alone that runs into a picture, a field or what is
-# not edited takes it, and before a kept line break it stops.  The page hears
-# input with its inputType.
+# not edited takes it, and before a kept line break it stops.  A word that
+# touches a thing not edited takes it too, in both directions; a picture or a
+# field it does not.  The page hears input with its inputType.
 # Last line: browser-editing-word-delete-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-editing-word-delete-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -52,7 +53,17 @@ var contents = {
 	'markup-br-backward': ['<div>foo bar<br>&nbsp;baz</div>', at(0, 2, 1)],
 	'markup-pre-forward': ['<pre>foo   \nbar baz</pre>', at(0, 0, 3)],
 	'markup-pre-blank': ['<pre>foo  \n\n\nbar</pre>', at(0, 0, 3)],
-	'markup-prewrap': ['<div style="white-space:pre-wrap">foo   \nbar baz</div>', at(0, 0, 3)]
+	'markup-prewrap': ['<div style="white-space:pre-wrap">foo   \nbar baz</div>', at(0, 0, 3)],
+	'markup-chip-touch': ['<div>hello<span contenteditable="false">@john</span>bar</div>', at(0, 2, 3)],
+	'markup-chip-touch-forward': ['<div>bar<span contenteditable="false">@john</span>hello</div>', at(0, 0, 0)],
+	'markup-chip-next-forward': ['<div>hello<span contenteditable="false">@john</span>bar</div>', at(0, 0, 5)],
+	'markup-chip-touch-middle': ['<div>bar<span contenteditable="false">@john</span>hello</div>', at(0, 0, 1)],
+	'markup-chip-touch-inline': ['<div>hello<span contenteditable="false">@john</span><b>ba</b>r</div>', at(0, 3, 1)],
+	'markup-chip-apart': ['<div>hello<span contenteditable="false">@john</span>foo bar</div>', at(0, 2, 7)],
+	'markup-chip-punctuation': ['<div>hello<span contenteditable="false">@john</span>...</div>', at(0, 2, 3)],
+	'markup-img-next-forward': ['<div>hello<img width="9" height="9">bar</div>', at(0, 0, 5)],
+	'markup-input-next-forward': ['<div>hello<input size="3">bar</div>', at(0, 0, 5)],
+	'markup-input-forward': ['<div>bar<input size="3">hello</div>', at(0, 0, 0)]
 };
 // The caret at an offset of a child of a child of the host.
 function at(block, child, offset) {
@@ -167,11 +178,44 @@ cat > "$work/markup-prewrap.expected" <<'TEXT'
 ctrl+Delete [<div style="white-space:pre-wrap">foo\nbar baz</div>] deleteWordForward
 TEXT
 
+cat > "$work/markup-chip-touch.expected" <<'TEXT'
+ctrl+Backspace [<div>hello</div>] deleteWordBackward
+TEXT
+cat > "$work/markup-chip-touch-forward.expected" <<'TEXT'
+ctrl+Delete [<div>hello</div>] deleteWordForward
+TEXT
+cat > "$work/markup-chip-next-forward.expected" <<'TEXT'
+ctrl+Delete [<div>hellobar</div>] deleteWordForward
+TEXT
+cat > "$work/markup-chip-touch-middle.expected" <<'TEXT'
+ctrl+Delete [<div>bhello</div>] deleteWordForward
+TEXT
+cat > "$work/markup-chip-touch-inline.expected" <<'TEXT'
+ctrl+Backspace [<div>hello</div>] deleteWordBackward
+TEXT
+cat > "$work/markup-chip-apart.expected" <<'TEXT'
+ctrl+Backspace [<div>hello<span contenteditable="false">@john</span>foo&nbsp;</div>] deleteWordBackward
+TEXT
+cat > "$work/markup-chip-punctuation.expected" <<'TEXT'
+ctrl+Backspace [<div>hello<span contenteditable="false">@john</span></div>] deleteWordBackward
+TEXT
+cat > "$work/markup-img-next-forward.expected" <<'TEXT'
+ctrl+Delete [<div>hellobar</div>] deleteWordForward
+TEXT
+cat > "$work/markup-input-next-forward.expected" <<'TEXT'
+ctrl+Delete [<div>hellobar</div>] deleteWordForward
+TEXT
+cat > "$work/markup-input-forward.expected" <<'TEXT'
+ctrl+Delete [<div><input size="3">hello</div>] deleteWordForward
+TEXT
+
 # Runs the page from each of its begins with the keys its expected lines name, and compares.
 failed=0
 for label in end lines joined inline japanese number selection start finish shift markup-img markup-input markup-img-forward \
 	markup-img-space markup-chip-space markup-chip-word markup-chip-forward markup-rule markup-fixed-block markup-block-forward \
-	markup-br-forward markup-br-backward markup-pre-forward markup-pre-blank markup-prewrap; do
+	markup-br-forward markup-br-backward markup-pre-forward markup-pre-blank markup-prewrap markup-chip-touch \
+	markup-chip-touch-forward markup-chip-next-forward markup-chip-touch-middle markup-chip-touch-inline markup-chip-apart \
+	markup-chip-punctuation markup-img-next-forward markup-input-next-forward markup-input-forward; do
 	keys=$(sed 's/ .*//' "$work/$label.expected" | paste -sd , -)
 	timeout 60 "$browser" --run --settle-ms=300 --width=480 --height=360 --key="$keys" "$work/test.html?$label" > "$work/$label.out" 2>&1 ||
 		{ echo "FAIL $label (exit)"; failed=1; }
