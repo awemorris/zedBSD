@@ -247,6 +247,8 @@ struct vm_jit_counts {
 	uint64_t opt_looks;		/* budgets run out of units with rows of versions (those of the rest are hot) */
 	uint64_t opt_version;		/* versions placed, without the stress */
 	uint64_t opt_version_stress;	/* and with exits it forced */
+	uint64_t opt_op_direct;		/* typed operations written as machine code in the versions placed */
+	uint64_t opt_op_call;		/* and those left to their C functions */
 	uint64_t opt_enter;		/* entries into versions the dispatcher and the entrance made (in enter too) */
 	uint64_t opt_link;		/* and those a loop's head in the baseline code made by itself, which machine code adds here without marking dirty */
 	uint64_t opt_deopt;		/* exits of operations that would not take their operands */

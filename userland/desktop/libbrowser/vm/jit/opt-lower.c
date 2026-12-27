@@ -68,6 +68,8 @@ struct opt_lower {
 	vm_masm_label leave;		/* the call of vm_jit_leave, with the exit's number in T0 */
 	vm_masm_label bare;		/* the end of every way out, once the slots are back */
 	uint32_t entry;			/* the offset of the entry, past the prologue */
+	uint32_t direct_ops;		/* typed operations written as machine code so far */
+	uint32_t call_ops;		/* and those left to their functions */
 };
 
 static int opt_lower_version(const struct vm_jit_opt_plan *plan, struct vm_jit_opt **made);
@@ -592,8 +594,8 @@ opt_lower_step(
 }
 
 /*
- * Writes a typed operation: its operands into T0 and T1, its function, which
- * writes the node's slot, and the way to its exit when it does not take them.
+ * Writes a typed operation: its operands into T0 and T1, its code or its
+ * function, which writes the node's slot, and the way to its exit when it does not take them.
  */
 static void
 opt_lower_typed(
@@ -870,7 +872,7 @@ opt_lower_target(
 }
 
 /*
- * Writes a list of the plan's writes: every conversion's call into its
+ * Writes a list of the plan's writes: every conversion into its
  * temporary, then every move, each in its order and each as one thing before
  * which an island may come.
  */
@@ -894,7 +896,7 @@ opt_lower_writes(
 		return;
 	}
 
-	/* The conversions, which call functions, before any move. */
+	/* The conversions before any move: they use T2, which is the register that breaks a cycle of moves. */
 	for (index = 0; index < writes->convert_count; index++) {
 		/* A conversion is a typed operation of one operand that never leaves. */
 		convert = wb_vector_at(&lower->plan->converts, writes->first_convert + index);
@@ -943,6 +945,7 @@ opt_lower_operation(
 	m = &lower->bl.masm;
 	is_direct = vm_jit_typed_is_direct(&lower->bl.heap->jit.config, operation);
 	if (is_direct) {
+		lower->direct_ops++;
 		direct = vm_jit_typed_direct_of(operation);
 		direct(&lower->bl, VM_MASM_T2, VM_MASM_T0, VM_MASM_T1, out);
 		if (forced)
@@ -958,6 +961,7 @@ opt_lower_operation(
 		vm_masm_fail(m, EINVAL);
 		return;
 	}
+	lower->call_ops++;
 	if (typed->operands == 1U)
 		vm_masm_mov_imm32(m, VM_MASM_T1, 0);
 	opt_lower_call(lower, operation, slot);
@@ -1224,6 +1228,8 @@ opt_lower_take(
 	made->sites = m->sites;
 	made->site_count = m->site_count;
 	made->far_calls = m->far_calls;
+	made->direct_ops = lower->direct_ops;
+	made->call_ops = lower->call_ops;
 	m->sites = NULL;
 	m->site_count = 0;
 	m->site_capacity = 0;
