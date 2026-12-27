@@ -1306,28 +1306,30 @@ powervr_render_mmu_flush(
 
 	/* Has the firmware drop the cached entries, and waits for it. */
 	error = powervr_command_mmu_flush(render->core);
-	if (error == 0)
-		return 0;
+	if (error != 0) {
+		/* Stops every free and kick at once, and wakes the service for the rest. */
+		enabled = spin_lock_irqsave(&render->queue_lock);
 
-	/* Stops every free and kick at once, and wakes the service for the rest. */
-	enabled = spin_lock_irqsave(&render->queue_lock);
+		first = 0;
+		if (!render->faulted) {
+			first = 1;
+			render->faulted = 1;
+			render->quarantine_due = error;
+			waitq_wake_all(&render->service);
+		}
 
-	first = 0;
-	if (!render->faulted) {
-		first = 1;
-		render->faulted = 1;
-		render->quarantine_due = error;
-		waitq_wake_all(&render->service);
+		spin_unlock_irqrestore(&render->queue_lock, enabled);
+
+		/* Says so the first time. */
+		if (first)
+			kern_logf("powervr: MMU flush failed (%d); nothing is freed until a reset\n", error);
+
+		/* The entries may still be cached. */
+		return error;
 	}
 
-	spin_unlock_irqrestore(&render->queue_lock, enabled);
-
-	/* Says so the first time. */
-	if (first)
-		kern_logf("powervr: MMU flush failed (%d); nothing is freed until a reset\n", error);
-
-	/* The entries may still be cached. */
-	return error;
+	/* Succeeded: the core holds nothing stale of the tables. */
+	return 0;
 }
 
 /*
