@@ -744,6 +744,28 @@ layout_text_rects(
 	struct layout_rect *rects,
 	size_t max)
 {
+	/* Every line of the block is looked at: the caller does not know which of them hold the text. */
+	return layout_text_rects_in(tree, find, node, start, end, rects, max, 0, SIZE_MAX);
+}
+
+/*
+ * Lists those rectangles, looking only at the block's lines [first_line, end_line).
+ *
+ * The range must hold every line that has a piece of the text; a wider one
+ * gives the same rectangles.
+ */
+size_t
+layout_text_rects_in(
+	const struct layout_tree *tree,
+	const struct layout_finder *find,
+	const struct dom_node *node,
+	size_t start,
+	size_t end,
+	struct layout_rect *rects,
+	size_t max,
+	size_t first_line,
+	size_t end_line)
+{
 	const struct layout_box *text_box;
 	const struct layout_box *block;
 	const struct layout_line *line;
@@ -772,7 +794,7 @@ layout_text_rects(
 	if (block == NULL || block->vertical_inline)
 		return 0;
 
-	for (index = 0; index < block->line_count && count < max; index++) {
+	for (index = first_line; index < block->line_count && index < end_line && count < max; index++) {
 		line = &block->lines[index];
 		found = 0;
 		memset(&line_rect, 0, sizeof(line_rect));

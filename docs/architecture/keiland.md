@@ -471,7 +471,9 @@ it, canceling `mousemove` does not.
   where the range starts.
 - **Cost**: without a press held, a move adds no work; a view on its own
   threads merges the moves that wait, so a drag changes the selection once for
-  them.
+  them. The rectangles of selected text are looked for only in the lines that
+  hold each text; the lines of every text are found once for each layout, with
+  the index of its boxes.
 
 ### Typed text in logs
 

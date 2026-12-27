@@ -55,11 +55,16 @@
 
 /*
  * One slot of the page's index of boxes: a node and its first box (an
- * empty slot has no node).
+ * empty slot has no node).  For a text node, first_line and end_line are the
+ * lines [first_line, end_line) of its block that hold pieces of it, filled
+ * in for the page's index only when first asked (page_text_lines); end_line
+ * is 0 when no line holds a piece of it.
  */
 struct page_box_slot {
 	const struct dom_node *node;
 	const struct layout_box *box;
+	uint32_t first_line;
+	uint32_t end_line;
 };
 
 /*
@@ -188,6 +193,7 @@ static int geometry_index(struct page *page);
 static int geometry_index_make(const struct layout_tree *tree, struct page_box_slot **slots, size_t *capacity);
 static size_t geometry_count_boxes(const struct layout_box *box, int depth);
 static void geometry_index_boxes(struct page_box_slot *slots, size_t capacity, const struct layout_box *box, int depth);
+static void geometry_index_lines(struct page_box_slot *slots, size_t capacity, const struct layout_box *box, int depth);
 static size_t geometry_slot_of(const struct page_box_slot *slots, size_t capacity, const struct dom_node *node);
 static int geometry_cascade(struct page *page, struct dom_element *element, struct css_style *style, int *bound);
 static int geometry_computed_style(struct page *page, struct dom_element *element, struct css_style *style);
@@ -1273,6 +1279,8 @@ page_text_rects(
 	const struct layout_tree *tree;
 	size_t found;
 	size_t index;
+	size_t first_line;
+	size_t end_line;
 
 	/* Only the primary document's text is laid out here. */
 	page = page_of_document(context, node->document);
@@ -1289,7 +1297,8 @@ page_text_rects(
 	}
 	find.lookup = geometry_box_lookup;
 	find.context = page;
-	found = layout_text_rects(&page->layout, &find, node, start, end, lines, max);
+	page_text_lines(page, node, &first_line, &end_line);
+	found = layout_text_rects_in(&page->layout, &find, node, start, end, lines, max, first_line, end_line);
 
 	/* A text in skipped content is measured in the layout that has its content made. */
 	if (found == 0 && geometry_skipped(page, node, &holder)) {
@@ -1978,6 +1987,45 @@ page_first_box(
 
 	/* Succeeded: the box, or none. */
 	return box;
+}
+
+/*
+ * Finds the range of its block's lines that hold pieces of a text node, in
+ * the page's layout as it is: [*first, *end), empty when no line holds one.
+ * The whole range [0, SIZE_MAX) is given when there is no memory for the
+ * index.
+ */
+void
+page_text_lines(
+	struct page *page,
+	const struct dom_node *node,
+	size_t *first,
+	size_t *end)
+{
+	size_t slot;
+	int error;
+
+	/* Without an index every line is looked at. */
+	error = geometry_index(page);
+	if (error != 0) {
+		*first = 0;
+		*end = SIZE_MAX;
+		return;
+	}
+
+	/* The lines of every text, found once for this index: one walk over all the lines of the layout. */
+	if (!page->box_index_lined && page->layout.root != NULL) {
+		geometry_index_lines(page->box_index, page->box_index_capacity, page->layout.root, 0);
+		page->box_index_lined = 1;
+	}
+
+	/* A node without a box has an empty slot, whose range is empty. */
+	slot = geometry_slot_of(page->box_index, page->box_index_capacity, node);
+	*first = page->box_index[slot].first_line;
+	*end = page->box_index[slot].end_line;
+
+	/* Succeeded: the caller has the lines to look at. */
+	return;
 }
 
 /*
@@ -2927,10 +2975,11 @@ void
 page_box_index_release(
 	struct page *page)
 {
-	/* The slots. */
+	/* The slots, and with them the lines found for the texts. */
 	free(page->box_index);
 	page->box_index = NULL;
 	page->box_index_capacity = 0;
+	page->box_index_lined = 0;
 
 	/* Succeeded: no native box pointer remains cached. */
 	return;
@@ -5187,6 +5236,69 @@ geometry_index_boxes(
 		geometry_index_boxes(slots, capacity, child, depth + 1);
 
 	/* Succeeded: every eligible descendant has its first-box index entry. */
+	return;
+}
+
+/*
+ * Widens, in the index, the line range of each text node by the lines of a
+ * box and of its descendants that hold its pieces.  A node whose pieces are
+ * in two blocks gets one range over the lines of both.
+ */
+static void
+geometry_index_lines(
+	struct page_box_slot *slots,
+	size_t capacity,
+	const struct layout_box *box,
+	int depth)
+{
+	const struct layout_box *child;
+	const struct layout_line *line;
+	const struct layout_box *piece;
+	const struct dom_node *node;
+	size_t index;
+	size_t item;
+	size_t slot;
+
+	/* Past the depth the layout stops at. */
+	if (depth > LAYOUT_DEPTH_MAX)
+		return;
+
+	/* The pieces of text on the box's lines; a text mostly has several in a row, so its slot is looked up once. */
+	node = NULL;
+	slot = 0;
+	for (index = 0; index < box->line_count; index++) {
+		line = &box->lines[index];
+		for (item = 0; item < line->fragment_count; item++) {
+			/* Only a piece of a text node's data takes part. */
+			piece = line->fragments[item].box;
+			if (piece == NULL || piece->node == NULL || piece->node->type != DOM_TEXT)
+				continue;
+
+			/* Looks the node's slot up when it is not the last one's. */
+			if (piece->node != node) {
+				node = piece->node;
+				slot = geometry_slot_of(slots, capacity, node);
+			}
+
+			/* A node the index has no box of is not asked for. */
+			if (slots[slot].node == NULL)
+				continue;
+
+			/* The first piece starts the range; the others widen it. */
+			if (slots[slot].end_line == 0)
+				slots[slot].first_line = (uint32_t)index;
+			if (index < slots[slot].first_line)
+				slots[slot].first_line = (uint32_t)index;
+			if (slots[slot].end_line < index + 1U)
+				slots[slot].end_line = (uint32_t)(index + 1U);
+		}
+	}
+
+	/* Each child. */
+	for (child = box->first_child; child != NULL; child = child->next)
+		geometry_index_lines(slots, capacity, child, depth + 1);
+
+	/* Succeeded: the ranges cover every line of the descendants. */
 	return;
 }
 
