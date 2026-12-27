@@ -161,9 +161,12 @@ excludes it. The inliner follows the caller's set and the back ends read the
 set of the function they compile. `-O2` adds `short-branch` (the two-byte forms
 of x86_64 jumps, chosen by the assembler, which always uses them for `.s` and
 `.S` files), `push-saves` (x86_64 saves of the preserved registers by push
-and pop, at the places the moves used) and `slot-share` (below); `-Os` adds
-these, `size-inline` (smaller inlining limits) and `no-function-align`
-(functions not padded to 16 bytes). `-O1` runs none of them.
+and pop, at the places the moves used), `slot-share` (below), `const-arith`
+(multiplication and division by constants) and `place` (on riscv64, after the
+frame is laid out, a conditional branch to the following block is inverted so
+that the block is reached by falling through); `-Os` adds these,
+`size-inline` (smaller inlining limits) and `no-function-align` (functions not
+padded to 16 bytes). `-O1` runs none of them.
 `userland/base/cc/tests/opt-bisect.sh` uses the range and the single passes to
 find the file, function and pass that changes a program's behaviour.
 

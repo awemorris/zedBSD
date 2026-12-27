@@ -244,6 +244,62 @@ add_return(
 	inst->op[0] = cg_opd_imm(0, 8);
 }
 
+/* Appends a conditional branch comparing a0 with a1. */
+static void
+add_branch(
+	struct cg_block *block,
+	unsigned cond,
+	uint32_t target)
+{
+	struct cg_inst *inst;
+
+	/* The condition, the two registers compared and the block branched to. */
+	inst = cg_append(block, RV_BCC, 4, NULL);
+	inst->op[0] = cg_opd_imm((int64_t)cond, 8);
+	inst->op[1] = cg_opd_reg(RV_X10, 8);
+	inst->op[2] = cg_opd_reg(RV_X11, 8);
+	inst->op[3] = cg_opd_block(target);
+}
+
+/* Appends a jump. */
+static void
+add_jump(
+	struct cg_block *block,
+	uint32_t target)
+{
+	struct cg_inst *inst;
+
+	/* The only operand is the block jumped to. */
+	inst = cg_append(block, RV_J, 1, NULL);
+	inst->op[0] = cg_opd_block(target);
+}
+
+/* Checks the branch and the jump that end a block. */
+static void
+expect_branch_and_jump(
+	int line,
+	const struct cg_block *block,
+	unsigned cond,
+	uint32_t branch_target,
+	uint32_t jump_target)
+{
+	const struct cg_inst *branch;
+	const struct cg_inst *jump;
+	uint32_t count;
+
+	/* The branch is the one before last and the jump the last. */
+	count = cg_inst_count(block);
+	branch = cg_inst_at(block, count - 2);
+	jump = cg_inst_at(block, count - 1);
+	expect_u64(line, "branch opcode", branch->opcode, RV_BCC);
+	expect_i64(line, "condition", branch->op[0].u.imm, (int64_t)cond);
+	expect_u64(line, "left register", branch->op[1].u.reg, RV_X10);
+	expect_u64(line, "right register", branch->op[2].u.reg, RV_X11);
+	expect_u64(line, "branch target", branch->op[3].u.block, branch_target);
+	expect_u64(line, "jump opcode", jump->opcode, RV_J);
+	expect_u64(line, "jump target", jump->op[0].u.block, jump_target);
+}
+
 /* Appends a load of a0 from a slot at a displacement. */
 static void
 add_slot_load(
@@ -961,6 +1017,107 @@ test_rv_spill_code_gpr_fpr(void)
 	zc_arena_free(&arena);
 }
 
+/* Checks that under the placement pass a branch to the following block is inverted, and that every other shape is kept. */
+static void
+test_rv_frame_fallthrough(void)
+{
+	static const unsigned conditions[6] = { RV_CC_EQ, RV_CC_NE, RV_CC_LT, RV_CC_GE, RV_CC_LTU, RV_CC_GEU };
+	static const unsigned inverses[6] = { RV_CC_NE, RV_CC_EQ, RV_CC_GE, RV_CC_LT, RV_CC_GEU, RV_CC_LTU };
+	struct zc_arena arena;
+	struct cg_func func;
+	struct cg_block *blocks[8];
+	struct cg_block *block;
+	const struct cg_inst *inst;
+	unsigned position;
+	unsigned placed;
+	uint32_t count;
+
+	/*
+	 * Six blocks branch to the following one and jump to block 7, one for each condition; blocks 6 and 7 return.
+	 * With the pass the branch takes the opposite condition to block 7 and the jump goes to the following block, which the writer leaves out.
+	 * Without the pass nothing changes.
+	 */
+	for (placed = 0;
+	     placed < 2;
+	     placed++) {
+		zc_arena_init(&arena, 4096);
+		cg_func_init(&func, &arena, "branches");
+		if (placed != 0)
+			func.passes = IR_PASS_PLACE;
+
+		for (position = 0;
+		     position < 8;
+		     position++)
+			blocks[position] = cg_block_new(&func);
+
+		for (position = 0;
+		     position < 6;
+		     position++) {
+			add_branch(blocks[position], conditions[position], position + 1);
+			add_jump(blocks[position], 7);
+		}
+
+		add_return(blocks[6]);
+		add_return(blocks[7]);
+
+		rv_finish_frame(&func);
+
+		for (position = 0;
+		     position < 6;
+		     position++) {
+			if (placed != 0)
+				expect_branch_and_jump(__LINE__, blocks[position], inverses[position], 7, position + 1);
+			else
+				expect_branch_and_jump(__LINE__, blocks[position], conditions[position], position + 1, 7);
+		}
+
+		cg_func_free(&func);
+		zc_arena_free(&arena);
+	}
+
+	/* Block 0: both ways go to the following block.  Block 1: the branch goes elsewhere and the jump to the following block.  Both are kept. */
+	zc_arena_init(&arena, 4096);
+	cg_func_init(&func, &arena, "kept");
+	func.passes = IR_PASS_PLACE;
+	for (position = 0;
+	     position < 5;
+	     position++)
+		blocks[position] = cg_block_new(&func);
+
+	add_branch(blocks[0], RV_CC_LT, 1);
+	add_jump(blocks[0], 1);
+	add_branch(blocks[1], RV_CC_GE, 4);
+	add_jump(blocks[1], 2);
+
+	/* Block 2 ends in a branch to the following block with no jump, block 3 in a jump with no branch. */
+	add_branch(blocks[2], RV_CC_EQ, 3);
+	add_jump(blocks[3], 4);
+	add_return(blocks[4]);
+
+	rv_finish_frame(&func);
+
+	expect_branch_and_jump(__LINE__, blocks[0], RV_CC_LT, 1, 1);
+	expect_branch_and_jump(__LINE__, blocks[1], RV_CC_GE, 4, 2);
+
+	block = blocks[2];
+	count = cg_inst_count(block);
+	expect_u64(__LINE__, "branch alone count", count, 1);
+	inst = cg_inst_at(block, count - 1);
+	expect_u64(__LINE__, "branch alone opcode", inst->opcode, RV_BCC);
+	expect_i64(__LINE__, "branch alone condition", inst->op[0].u.imm, RV_CC_EQ);
+	expect_u64(__LINE__, "branch alone target", inst->op[3].u.block, 3);
+
+	block = blocks[3];
+	count = cg_inst_count(block);
+	expect_u64(__LINE__, "jump alone count", count, 1);
+	inst = cg_inst_at(block, count - 1);
+	expect_u64(__LINE__, "jump alone opcode", inst->opcode, RV_J);
+	expect_u64(__LINE__, "jump alone target", inst->op[0].u.block, 4);
+
+	cg_func_free(&func);
+	zc_arena_free(&arena);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -980,6 +1137,7 @@ main(void)
 	test_rv_frame_boundary_2064();
 	test_rv_frame_alloca();
 	test_rv_spill_code_gpr_fpr();
+	test_rv_frame_fallthrough();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_rv_frame");

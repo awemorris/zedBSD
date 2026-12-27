@@ -279,6 +279,21 @@ rv_register_name(
 }
 
 /*
+ * Returns the branch condition that holds exactly when cond does not.
+ */
+unsigned
+rv_inverse_condition(
+	unsigned cond)
+{
+	/* Only the conditions the hardware has a branch for have an inverse. */
+	if (cond >= ZC_COUNTOF(rv_branch_names) || rv_branch_names[cond] == NULL)
+		zc_internal_error(__FILE__, __LINE__, "inverse of a condition without a branch");
+
+	/* Succeeded: the condition that branches when cond does not. */
+	return rv_branch_inverse[cond];
+}
+
+/*
  * Returns the bytes the instruction expands to (4 for each machine instruction).
  *
  * A conditional branch counts as one instruction: the lengthening of a branch is decided for a whole function and is not a property of the instruction.
@@ -593,6 +608,7 @@ rv_emit_branch(
 {
 	const struct cg_operand *condition;
 	unsigned cond;
+	unsigned inverse;
 
 	/* The condition is one of the six the hardware has. */
 	condition = rv_operand_checked(inst, 0, CG_OPD_IMM);
@@ -617,7 +633,8 @@ rv_emit_branch(
 	}
 
 	/* A branch beyond reach is the inverted branch over a jump, which reaches a megabyte. */
-	rv_emit_start(rv_branch_names[rv_branch_inverse[cond]], out);
+	inverse = rv_inverse_condition(cond);
+	rv_emit_start(rv_branch_names[inverse], out);
 	rv_emit_operand_list(func, module, inst, 1, 2, out);
 	zc_buf_puts(out, ", .+8\n");
 	rv_emit_start("j", out);

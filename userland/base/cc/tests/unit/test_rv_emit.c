@@ -1313,6 +1313,78 @@ check_backward_branch(
 	fixture_close(&fx);
 }
 
+/*
+ * Lays out the frame of a function of three blocks under the placement pass and checks the text.
+ *
+ * Block 0 branches on equality to block 1 and jumps to block 2; block 1 holds count fillers and returns; block 2 returns.  The frame layout turns the branch into one on inequality to block 2 and drops the jump to block 1.  The branch is lengthened when the text says so, back into the branch on equality over a jump to block 2.
+ */
+static void
+check_placed_branch(
+	const char *name,
+	unsigned count,
+	int lengthened)
+{
+	static const char prologue[] = "\taddi\tsp, sp, -16\n\tsd\tra, 8(sp)\n\tsd\ts0, 0(sp)\n\taddi\ts0, sp, 16\n";
+	static const char epilogue[] = "\taddi\tsp, s0, -16\n\tld\tra, 8(sp)\n\tld\ts0, 0(sp)\n\taddi\tsp, sp, 16\n\tret\n";
+	struct fixture fx;
+	struct cg_block *block;
+	struct zc_buf expected;
+	struct zc_obj obj;
+	const struct zc_obj_section *section;
+	size_t expected_length;
+
+	/* The function. */
+	fixture_open(&fx);
+	fx.func.passes = IR_PASS_PLACE;
+	add4(fx.block, RV_BCC, imm(RV_CC_EQ), reg(RV_A0), reg(TX_A1), cg_opd_block(1));
+	add1(fx.block, RV_J, cg_opd_block(2));
+	block = cg_block_new(&fx.func);
+	add_fillers(block, count);
+	add_return(block);
+	block = cg_block_new(&fx.func);
+	add_return(block);
+	rv_finish_frame(&fx.func);
+
+	/* The text the rules give. */
+	zc_buf_init(&expected);
+	zc_buf_puts(&expected, ".L@F.0:\n");
+	zc_buf_puts(&expected, prologue);
+	if (lengthened)
+		zc_buf_puts(&expected, "\tbeq\ta0, a1, .+8\n\tj\t.L@F.2\n");
+	else
+		zc_buf_puts(&expected, "\tbne\ta0, a1, .L@F.2\n");
+
+	zc_buf_puts(&expected, ".L@F.1:\n");
+	expect_fillers(&expected, count);
+	zc_buf_puts(&expected, epilogue);
+	zc_buf_puts(&expected, ".L@F.2:\n");
+	zc_buf_puts(&expected, epilogue);
+	zc_buf_putc(&expected, 0);
+	expect_buffer(name, &fx, &expected);
+	zc_buf_free(&expected);
+
+	/* The assembler accepts it: the prologue of 4 words, the branch (and its jump), the fillers, and two epilogues of 5 words. */
+	if (assemble_body(name, &fx, &obj)) {
+		section = text_section(&obj);
+		expected_length = 4 * (4 + (size_t)(lengthened ? 2 : 1) + (size_t)count + 5 + 5);
+		CHECK_U64(section->data.length, expected_length);
+		zc_obj_free(&obj);
+	}
+
+	fixture_close(&fx);
+}
+
+/* Checks that the branch distances are counted on the targets the frame layout chose. */
+static void
+test_rv_emit_placed_branch(void)
+{
+	/* A target within reach is one inverted branch. */
+	check_placed_branch("placed near", 10, 0);
+
+	/* A target beyond 4 KB is the branch of the source condition over a jump to the far block. */
+	check_placed_branch("placed far", 1030, 1);
+}
+
 /* Builds a function whose jump over count sequences of sixteen bytes is written to a buffer; the function is left open for the caller. */
 static void
 build_far_jump(
@@ -2520,6 +2592,7 @@ main(void)
 	test_rv_emit_jump_before_instruction();
 	test_rv_emit_fp_rounding();
 	test_rv_emit_long_branch();
+	test_rv_emit_placed_branch();
 	test_rv_emit_c17_forms();
 	test_rv_emit_atomic_subword();
 	test_rv_emit_lengths();
