@@ -122,10 +122,11 @@ done
 flags="-std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
 includes="-I $root/include -I $root/src -I $root -I $lumiere/fw"
 objects=""
-for source in "$root/src/hal/riscv64/fdt.c" "$root/src/drivers/generic/fdt.c" "$lumiere/fw/mp1-bootloader/fdt-fill.c" \
+for source in "$root/src/hal/riscv64/fdt.c" "$root/src/hal/riscv64/bootinfo.c" "$root/src/hal/riscv64/loader.c" \
+	"$root/src/drivers/generic/fdt.c" "$lumiere/fw/mp1-bootloader/fdt-fill.c" \
 	"$lumiere/fw/mp1-common/fdt-walk.c" "$lumiere/fw/mp1-sbi/dtb.c" "$root/tests/mp1-fdt-host-test.c"; do
 	object="$work/$(basename "$(dirname "$source")")-$(basename "$source").o"
-	timeout 300 cc $flags -DRISCV64_SYSTEM_WITHOUT_C $includes -c "$source" -o "$object" || fail "compile $source"
+	timeout 300 cc $flags -DHAL_ARCH_RISCV64 -DRISCV64_SYSTEM_WITHOUT_C $includes -c "$source" -o "$object" || fail "compile $source"
 	objects="$objects $object"
 done
 timeout 300 cc $flags $objects -o "$work/mp1-fdt-host-test" || fail "link"

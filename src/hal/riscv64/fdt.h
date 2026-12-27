@@ -25,6 +25,11 @@
 #define RISCV64_FDT_UART_NS16550A	1U
 #define RISCV64_FDT_UART_DW_APB		2U
 
+/* What the tree says a simple-framebuffer's pixel order is. */
+#define RISCV64_FDT_FB_FORMAT_NONE	0U
+#define RISCV64_FDT_FB_FORMAT_BGRX8888	1U
+#define RISCV64_FDT_FB_FORMAT_RGBX8888	2U
+
 /* The extensions of the boot processor the HAL records for the log. */
 #define RISCV64_FDT_EXT_SSTC		0x1U
 #define RISCV64_FDT_EXT_SVPBMT		0x2U
@@ -125,6 +130,13 @@ struct riscv64_fdt_info {
 
 	uint64_t initrd_start;
 	uint64_t initrd_end;
+
+	uint64_t framebuffer_base;
+	uint64_t framebuffer_size;
+	uint32_t framebuffer_width;
+	uint32_t framebuffer_height;
+	uint32_t framebuffer_stride;
+	unsigned framebuffer_format;
 };
 
 /* StarFive JH7110 STG clock/reset controller (for jh7110-trng clock/reset setup). */

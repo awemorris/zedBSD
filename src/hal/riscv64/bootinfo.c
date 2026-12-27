@@ -73,6 +73,18 @@ static char boot_command_line[KERN_BOOT_PARAMETERS_STORAGE_SIZE];
  */
 static struct riscv64_loader_extras boot_loader_extras;
 
+/* The bytes of one pixel of a simple-framebuffer taken from the device tree. */
+#define BOOTINFO_PIXEL_BYTES	4U
+
+/*
+ * The screen described by a simple-framebuffer node in the device tree,
+ * used when the UEFI loader handoff did not supply a screen.  Filled once
+ * by riscv64_boot_record() on the boot hart and read without a lock after.
+ */
+static enum riscv64_loader_screen boot_fdt_screen;
+static struct riscv64_framebuffer boot_fdt_framebuffer;
+
+static enum riscv64_loader_screen take_fdt_screen(const struct riscv64_fdt_info *info, struct riscv64_framebuffer *framebuffer);
 static void copy_command_line(const struct riscv64_fdt_info *info, uintptr_t fdt_phys);
 static void keep_command_line(const char *line, size_t available);
 static int name_is(const char *name, const char *wanted);
@@ -118,6 +130,11 @@ riscv64_boot_record(
 
 	/* The command line, out of the tree while it is intact. */
 	copy_command_line(info, fdt_phys);
+
+	/* Resets loader extras and checks for a device tree simple-framebuffer. */
+	hal_memset(&boot_loader_extras, 0, sizeof(boot_loader_extras));
+	hal_memset(&boot_fdt_framebuffer, 0, sizeof(boot_fdt_framebuffer));
+	boot_fdt_screen = take_fdt_screen(info, &boot_fdt_framebuffer);
 }
 
 /*
@@ -183,19 +200,24 @@ riscv64_boot_take_loader(
 }
 
 /*
- * Reports the screen the loader handed over, or NULL when there is none
- * the console and the kernel can draw on.
+ * Reports the screen the loader or device tree handed over, or NULL when
+ * there is none the console and the kernel can draw on.
  */
 const struct riscv64_framebuffer *
 riscv64_boot_framebuffer(
 	void)
 {
-	/* Only a screen that passed the checks is reported. */
-	if (boot_loader_extras.screen != RISCV64_LOADER_SCREEN_TAKEN)
-		return NULL;
+	/* The UEFI loader's screen takes precedence when it handed one over. */
+	if (boot_loader_extras.screen == RISCV64_LOADER_SCREEN_TAKEN)
+		return &boot_loader_extras.framebuffer;
 
-	/* Succeeded: the screen taken at boot. */
-	return &boot_loader_extras.framebuffer;
+	/* Fall back to the device tree's simple-framebuffer when the loader handed none. */
+	if (boot_loader_extras.screen == RISCV64_LOADER_SCREEN_NONE &&
+	    boot_fdt_screen == RISCV64_LOADER_SCREEN_TAKEN)
+		return &boot_fdt_framebuffer;
+
+	/* Neither gave a usable screen. */
+	return NULL;
 }
 
 /*
@@ -442,6 +464,59 @@ riscv64_boot_name_is(
 
 	/* Succeeded: the names are the same. */
 	return true;
+}
+
+/*
+ * Validates a simple-framebuffer node recorded from the device tree with
+ * the same geometry and bounds checks as the loader handoff's screen.
+ */
+static enum riscv64_loader_screen
+take_fdt_screen(
+	const struct riscv64_fdt_info *info,
+	struct riscv64_framebuffer *framebuffer)
+{
+	uint64_t needed;
+	uint32_t format;
+
+	/* A tree without an enabled framebuffer node has no screen. */
+	if (info->framebuffer_size == 0)
+		return RISCV64_LOADER_SCREEN_NONE;
+
+	/* Maps the device tree pixel format to the kernel framebuffer code. */
+	if (info->framebuffer_format == RISCV64_FDT_FB_FORMAT_BGRX8888)
+		format = KERN_BOOT_FRAMEBUFFER_BGRX8888;
+	else if (info->framebuffer_format == RISCV64_FDT_FB_FORMAT_RGBX8888)
+		format = KERN_BOOT_FRAMEBUFFER_RGBX8888;
+	else
+		return RISCV64_LOADER_SCREEN_REFUSED;
+
+	/* Refuses an empty screen. */
+	if (info->framebuffer_width == 0 || info->framebuffer_height == 0)
+		return RISCV64_LOADER_SCREEN_REFUSED;
+
+	/* Refuses rows shorter than the width or not whole pixels. */
+	if ((uint64_t)info->framebuffer_stride < (uint64_t)info->framebuffer_width * BOOTINFO_PIXEL_BYTES)
+		return RISCV64_LOADER_SCREEN_REFUSED;
+	if ((info->framebuffer_stride % BOOTINFO_PIXEL_BYTES) != 0)
+		return RISCV64_LOADER_SCREEN_REFUSED;
+
+	/* Refuses memory too small for every row, or that wraps the address space. */
+	needed = (uint64_t)info->framebuffer_stride * info->framebuffer_height;
+	if (info->framebuffer_size < needed)
+		return RISCV64_LOADER_SCREEN_REFUSED;
+	if (info->framebuffer_size > ~0ULL - info->framebuffer_base)
+		return RISCV64_LOADER_SCREEN_REFUSED;
+
+	/* Copies the validated screen geometry. */
+	framebuffer->phys = info->framebuffer_base;
+	framebuffer->size = info->framebuffer_size;
+	framebuffer->width = info->framebuffer_width;
+	framebuffer->height = info->framebuffer_height;
+	framebuffer->pitch = info->framebuffer_stride;
+	framebuffer->format = format;
+
+	/* Succeeded: the screen can be named and drawn on. */
+	return RISCV64_LOADER_SCREEN_TAKEN;
 }
 
 /*
