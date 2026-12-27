@@ -4,6 +4,8 @@
 #   default fonts: monospace, sans-serif, bold declared after the width, calc(), min(), ::before, letter-spacing,
 #     zoom, a registered <length> custom property and font-size (measured in the parent's font);
 #   a column of 80 ch takes exactly 80 characters of a monospace font on one line;
+#   many elements styled on several threads (--run --threads with the styles computed in parallel): every width is
+#     right and no lane writes the engine it shares;
 #   a web font held back for 0.6 s: the lengths are those of the fallback font's 0 first and of the late font's after
 #     it arrives (the element, its ::before and an inherited text-indent), with --run --async and --run --threads;
 #   a web font without a 0 leaves the ch to the 0 of the fallback font (not half an em);
@@ -135,6 +137,29 @@ check('the 81st wraps', document.getElementById('b').getClientRects().length, 2)
 console.log('DONE');
 """)
 
+# Many elements of a few fonts and sizes, which the lanes of the parallel styles meet before the engine has measured.
+RULES_MANY = "span{white-space:nowrap}.w{width:10ch}"
+many = []
+zeros_many = []
+for family in range(3):
+    for size in range(12, 20):
+        many.append(".f%ds%d{font-family:%s;font-size:%dpx}" % (family, size, ("monospace", "sans-serif", "serif")[family], size))
+        zeros_many.append('<div class="f%ds%d"><span id="z%d_%d">0000000000</span></div>' % (family, size, family, size))
+boxes = ['<div class="f%ds%d"><div class="w" data-z="z%d_%d"></div></div>' % (family, size, family, size)
+         for block in range(20) for family in range(3) for size in range(12, 20)]
+page("many.html", RULES_MANY + "".join(many), "".join(zeros_many) + "<section>%s</section>" % "".join(boxes),
+     """
+var bad = 0, boxes = document.querySelectorAll('.w');
+for (var box of boxes) {
+	var zeros = document.getElementById(box.getAttribute('data-z')).getBoundingClientRect().width;
+	if (Math.abs(box.getBoundingClientRect().width - zeros) > 0.02)
+		bad++;
+}
+check('elements measured', boxes.length, 480);
+check('elements not as wide as their zeros', bad, 0);
+console.log('DONE');
+""")
+
 # The web fonts: B is the fallback the lengths start from, F arrives 0.6 s after the page names it.
 FACES = "@font-face{font-family:B;src:url(base.ttf)}"
 LATE = "@font-face{font-family:F;src:url(held.ttf)}"
@@ -223,13 +248,15 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 failed = 0
 
 # Runs a page and reports its checks; with verify the layout is also compared with a whole one.
-def run(label, name, mode, verify=False, want=0):
+def run(label, name, mode, verify=False, want=0, extra=None):
     global failed
     url = "http://127.0.0.1:%d/%s" % (server.server_address[1], name)
     environment = dict(os.environ)
     if verify:
         environment["BROWSER_LAYOUT_CACHE"] = "verify"
         environment["BROWSER_LAYOUT_PARALLEL"] = "verify"
+    if extra:
+        environment.update(extra)
     args = [browser, "--run", "--width=1000", "--height=800", url]
     if mode:
         args.insert(2, mode)
@@ -247,7 +274,7 @@ def run(label, name, mode, verify=False, want=0):
         bad.append("the page did not finish")
     if want and passed + len([line for line in bad if line.startswith("FAIL ")]) != want:
         bad.append("%d checks ran, expected %d" % (passed, want))
-    if verify:
+    if verify or extra:
         bad += [line for line in output.splitlines()
                 if "shared state written" in line or re.match(r"(layout-cache|layout-parallel|frame-cache): .*(mismatch|differs) line=", line)]
     print("%s %s" % ("FAIL" if bad else "ok  ", label))
@@ -257,6 +284,9 @@ def run(label, name, mode, verify=False, want=0):
 
 run("default fonts", "plain.html", None, want=12)
 run("80 ch column", "column.html", None, want=2)
+run("many elements on several threads", "many.html", "--threads", want=2,
+    extra={"BROWSER_LAYOUT_PARALLEL": "on", "BROWSER_LAYOUT_THREADS": "4", "BROWSER_LAYOUT_GRAIN": "0",
+           "BROWSER_LAYOUT_STYLE_GRAIN": "0", "BROWSER_LAYOUT_STYLE_AHEAD": "parallel"})
 for mode in ("--async", "--threads"):
     run("late font %s" % mode, "late.html", mode, want=12)
 run("late font in a srcdoc frame --async", "frame.html", "--async", want=9)
