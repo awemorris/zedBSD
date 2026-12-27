@@ -145,6 +145,14 @@ kwl_clipboard_selected(
 	clipboard_selected_source = source;
 }
 
+/* The history hears the selection's source went: nothing to do here. */
+void
+kwl_clipboard_gone(
+	struct kwl_server *server)
+{
+	(void)server;
+}
+
 int
 main(void)
 {

@@ -185,6 +185,7 @@ int kwl_titlebar_suggestions_box(struct kwl_server *server, struct kwl_overlay_b
 struct kwl_object *kwl_titlebar_field_surface(struct kwl_server *server);
 int kwl_titlebar_field_state(struct kwl_server *server, char *text, size_t size, int32_t *cursor, int32_t *anchor, int32_t *rectangle);
 void kwl_titlebar_field_input(struct kwl_server *server, const char *preedit, int32_t begin, int32_t end, const char *commit, uint32_t before, uint32_t after);
+void kwl_titlebar_field_pasted(struct kwl_server *server, const char *text, size_t length, int error);
 
 /* The tab events kwl_titlebar_send_tab sends. */
 #define KWL_TAB_EVENT_ACTIVATED		0U

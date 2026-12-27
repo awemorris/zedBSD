@@ -49,6 +49,19 @@
  * and Down light one, Enter or a click (a tap) on one puts its text in the
  * field (which the client then hears changed, as typing), and Esc takes
  * the list away before it would end the editing.
+ *
+ * The field copies, cuts and pastes itself: Ctrl+C or Ctrl+Insert,
+ * Ctrl+X or Shift+Delete, and Ctrl+V or Shift+Insert, once per hold.  A
+ * copy or cut makes the selected text the compositor's own selection
+ * (clipboard.c).  A paste takes the selection's text where it is, or waits
+ * for it from the source without stopping the compositor, and replaces the
+ * range selected when it was asked: what is typed meanwhile comes after the
+ * pasted text, and Enter waits for it.  The text is made one line
+ * (field-text.c), and a paste that would make the field longer than it
+ * holds changes nothing.  Ending the field, the selection's change, or its
+ * source going before it has written the text, gives the paste up.  The
+ * field's text is wiped when its editing ends (a pasted text may be
+ * secret).  The log names no text and no length unless asked for.
  */
 
 #include "menu.h"
@@ -56,9 +69,12 @@
 #include "titlebar-policy.h"
 #include "ime.h"
 #include "key-ask.h"
+#include "data.h"
+#include "field-text.h"
 
 #include "userland/desktop/typed-log.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -280,6 +296,19 @@ struct shell_field {
 };
 
 /*
+ * A paste into the field that waits for its text from the selection's source
+ * (clipboard.c): whether one does, whether Enter was pressed meanwhile (so
+ * the field is submitted once the text is in), and the range of the field's
+ * text it replaces, which the edits made meanwhile move.
+ */
+struct shell_paste {
+	unsigned waiting;
+	unsigned submit;
+	size_t start;
+	size_t end;
+};
+
+/*
  * The suggestions of the field with the keyboard (ws127-p010): how many
  * (0: no list shown), the one lit by Up and Down (-1 for none), each one's
  * label and the text it puts in the field, and where the list was last
@@ -339,6 +368,8 @@ struct shell_titlebar {
 	uint32_t repeat_key;
 	uint64_t repeat_next;
 	unsigned repeat_count;
+	struct shell_paste paste;
+	uint32_t clip_key;
 	struct shell_logged logged[SHELL_LOGGED];
 };
 
@@ -396,6 +427,15 @@ static void shell_focus(struct kwl_server *server, struct kwl_object *surface, c
 static void shell_field_done(struct kwl_server *server, uint32_t how);
 static void shell_field_drop(struct kwl_server *server, const char *why);
 static int shell_field_press(struct kwl_server *server, uint32_t key);
+static unsigned shell_field_operation(uint32_t key, uint32_t modifiers);
+static void shell_field_edit(struct kwl_server *server, unsigned operation);
+static int shell_field_copy(struct kwl_server *server);
+static void shell_field_paste(struct kwl_server *server);
+static size_t shell_paste_put(struct kwl_server *server, const char *text, size_t length);
+static void shell_paste_drop(struct kwl_server *server);
+static void shell_paste_follow(size_t start, size_t end, size_t length);
+static void shell_field_log(const char *what, size_t bytes);
+static void shell_wipe(char *bytes, size_t length);
 static void shell_repeat_start(struct kwl_server *server, uint32_t key);
 static void shell_repeat_stop(void);
 static void shell_repeat_fired(void *context, struct kwl_timer *timer);
@@ -795,6 +835,10 @@ kwl_titlebar_key(
 	if (state == 0U && key == shell_titlebar.repeat_key)
 		shell_repeat_stop();
 
+	/* A held clipboard key may be pressed again once released (a virtual keyboard's release comes here only). */
+	if (state == 0U && key == shell_titlebar.clip_key)
+		shell_titlebar.clip_key = 0;
+
 	/* The release of a key the field took is its too. */
 	if (state == 0U) {
 		if (shell_titlebar.eaten_key == 0U || key != shell_titlebar.eaten_key)
@@ -834,6 +878,10 @@ void
 kwl_titlebar_key_released(
 	uint32_t key)
 {
+	/* A held clipboard key may be pressed again once released. */
+	if (key == shell_titlebar.clip_key)
+		shell_titlebar.clip_key = 0;
+
 	/* Only the key being repeated. */
 	if (shell_titlebar.repeat_key == 0U || key != shell_titlebar.repeat_key)
 		return;
@@ -1178,8 +1226,13 @@ kwl_titlebar_forget(
 
 	/* The field on it stops being edited, without telling the client that goes; the input method stops serving it. */
 	if (shell_titlebar.field.surface == object) {
+		shell_paste_drop(server);
 		shell_titlebar.field.surface = NULL;
 		shell_titlebar.field.preedit[0] = '\0';
+		memset(shell_titlebar.field.text, 0, sizeof(shell_titlebar.field.text));
+		shell_titlebar.field.length = 0;
+		shell_titlebar.field.anchor = 0;
+		shell_titlebar.field.cursor = 0;
 		kwl_ime_field_changed(server);
 	}
 
@@ -1344,6 +1397,56 @@ kwl_titlebar_field_input(
 	/* The client and the input method hear a changed text. */
 	if (changed)
 		shell_field_changed(server);
+}
+
+/*
+ * Takes the text a paste into the field waited for (clipboard.c): error 0
+ * with the text, or why there is none.  It goes in only while the field
+ * still has the keyboard; an Enter pressed meanwhile then submits it.
+ */
+void
+kwl_titlebar_field_pasted(
+	struct kwl_server *server,
+	const char *text,
+	size_t length,
+	int error)
+{
+	struct kwl_object *surface;
+	unsigned submit;
+	size_t made;
+
+	/* Only a paste that still waits. */
+	if (shell_titlebar.paste.waiting == 0U)
+		return;
+
+	/* The paste is over, whatever came. */
+	submit = shell_titlebar.paste.submit;
+	shell_titlebar.paste.waiting = 0U;
+	shell_titlebar.paste.submit = 0U;
+
+	/* A text over the clipboard's limit is over the field's too. */
+	if (error == EMSGSIZE) {
+		printf("KWL TITLEBAR paste over limit\n");
+		return;
+	}
+
+	/* No text came. */
+	if (error != 0) {
+		printf("KWL TITLEBAR paste error=%d\n", error);
+		return;
+	}
+
+	/* The keyboard left the field meanwhile (another window, the lock screen, App Home). */
+	surface = kwl_titlebar_field_surface(server);
+	if (surface == NULL) {
+		printf("KWL TITLEBAR paste error=%d\n", ECANCELED);
+		return;
+	}
+
+	/* The text goes in, and the Enter pressed meanwhile submits it. */
+	made = shell_paste_put(server, text, length);
+	if (made != 0U && submit != 0U)
+		shell_field_done(server, KWL_TEXT_SUBMITTED);
 }
 
 /*
@@ -3586,6 +3689,7 @@ shell_field_press(
 	uint32_t modifiers;
 	uint32_t keysym;
 	char character;
+	unsigned operation;
 	int known;
 
 	/* Only a field with the keyboard takes keys; a window that lost the keyboard leaves its field. */
@@ -3602,20 +3706,27 @@ shell_field_press(
 	if ((modifiers & (SEAT_ALT | SEAT_META)) != 0U)
 		return 0;
 
-	/* With Ctrl: select all, and the clipboard's keys (which do nothing here); others go on. */
-	if ((modifiers & SEAT_CTRL) != 0U) {
-		if (key == FIELD_KEY_A) {
-			field->anchor = 0;
-			field->cursor = field->length;
-		} else if (key != FIELD_KEY_C && key != FIELD_KEY_INSERT && key != FIELD_KEY_X && key != FIELD_KEY_V && key != FIELD_KEY_Z) {
-			return 0;
-		}
+	/* A copy, cut or paste key held is done once (a repeat of it, whatever the modifiers now are, does nothing). */
+	if (key == shell_titlebar.clip_key) {
+		shell_titlebar.eaten_key = key;
+		return 1;
+	}
 
+	/* Select all, undo and the clipboard's keys. */
+	operation = shell_field_operation(key, modifiers);
+	if (operation != KWL_EDIT_ACTIONS) {
 		/* The key and its release are the field's. */
 		shell_titlebar.eaten_key = key;
 		server->dirty = 1;
+		shell_field_edit(server, operation);
+		if (operation != KWL_EDIT_SELECT_ALL && operation != KWL_EDIT_UNDO)
+			shell_titlebar.clip_key = key;
 		return 1;
 	}
+
+	/* Other Ctrl keys go on. */
+	if ((modifiers & SEAT_CTRL) != 0U)
+		return 0;
 
 	/*
 	 * Without suggestions, Down ends the field as Tab does and goes on to
@@ -3667,6 +3778,11 @@ shell_field_press(
 		return 1;
 	case FIELD_KEY_ENTER:
 	case FIELD_KEY_KPENTER:
+		/* Enter while a paste waits submits once the text is in. */
+		if (shell_titlebar.paste.waiting != 0U) {
+			shell_titlebar.paste.submit = 1U;
+			return 1;
+		}
 		shell_field_done(server, KWL_TEXT_SUBMITTED);
 		return 1;
 	case FIELD_KEY_TAB:
@@ -3712,6 +3828,330 @@ shell_field_press(
 
 	/* Succeeded: the key moved the cursor. */
 	return 1;
+}
+
+/*
+ * Gives the operation a key asks of the field (KWL_EDIT_*), or
+ * KWL_EDIT_ACTIONS for none: with Ctrl, select all, copy, cut, paste and
+ * undo; with Shift and without Ctrl, Insert to paste and Delete to cut.
+ */
+static unsigned
+shell_field_operation(
+	uint32_t key,
+	uint32_t modifiers)
+{
+	/* The keys held with Ctrl. */
+	if ((modifiers & SEAT_CTRL) != 0U) {
+		switch (key) {
+		case FIELD_KEY_A:
+			return KWL_EDIT_SELECT_ALL;
+		case FIELD_KEY_C:
+		case FIELD_KEY_INSERT:
+			return KWL_EDIT_COPY;
+		case FIELD_KEY_X:
+			return KWL_EDIT_CUT;
+		case FIELD_KEY_V:
+			return KWL_EDIT_PASTE;
+		case FIELD_KEY_Z:
+			return KWL_EDIT_UNDO;
+		default:
+			return KWL_EDIT_ACTIONS;
+		}
+	}
+
+	/* The old keys of the clipboard, with Shift. */
+	if ((modifiers & SEAT_SHIFT) != 0U) {
+		if (key == FIELD_KEY_INSERT)
+			return KWL_EDIT_PASTE;
+		if (key == FIELD_KEY_DELETE)
+			return KWL_EDIT_CUT;
+	}
+
+	/* Succeeded: none. */
+	return KWL_EDIT_ACTIONS;
+}
+
+/*
+ * Carries out an operation of the field with the keyboard.  Nothing is done
+ * while the lock screen, the login screen or App Home takes the keys.  Undo
+ * does nothing (and is kept from the window, whose page it would undo).
+ */
+static void
+shell_field_edit(
+	struct kwl_server *server,
+	unsigned operation)
+{
+	struct shell_field *field;
+	struct kwl_object *surface;
+	size_t selected;
+	int error;
+
+	/* Only while the field has the keyboard. */
+	field = &shell_titlebar.field;
+	surface = kwl_titlebar_field_surface(server);
+	if (surface != field->surface)
+		return;
+
+	/* The bytes selected, for the log. */
+	if (field->cursor > field->anchor) {
+		selected = field->cursor - field->anchor;
+	} else {
+		selected = field->anchor - field->cursor;
+	}
+
+	/* Each operation. */
+	switch (operation) {
+	case KWL_EDIT_SELECT_ALL:
+		field->anchor = 0;
+		field->cursor = field->length;
+		break;
+	case KWL_EDIT_COPY:
+		error = shell_field_copy(server);
+		if (error == 0)
+			shell_field_log("copy", selected);
+		break;
+	case KWL_EDIT_CUT:
+		/* The text goes only once it is on the clipboard. */
+		error = shell_field_copy(server);
+		if (error != 0)
+			break;
+		shell_field_log("cut", selected);
+		shell_field_insert("", 0U);
+		shell_field_changed(server);
+		break;
+	case KWL_EDIT_PASTE:
+		shell_field_paste(server);
+		break;
+	default:
+		break;
+	}
+}
+
+/* Makes the field's selection the clipboard's selection; 0, ENOENT without a selection, or the clipboard's error. */
+static int
+shell_field_copy(
+	struct kwl_server *server)
+{
+	struct shell_field *field;
+	size_t start;
+	size_t end;
+	int error;
+
+	/* The selection's range. */
+	field = &shell_titlebar.field;
+	start = field->anchor;
+	end = field->cursor;
+	if (start > end) {
+		start = field->cursor;
+		end = field->anchor;
+	}
+
+	/* Nothing selected copies nothing. */
+	if (start == end)
+		return ENOENT;
+
+	/* The compositor keeps the text itself. */
+	error = kwl_clipboard_offer_text(server, field->text + start, end - start);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: it is on the clipboard. */
+	return 0;
+}
+
+/*
+ * Pastes the clipboard's text over the selection: at once when it is at
+ * hand, else once the source has written it (kwl_titlebar_field_pasted).
+ * One paste at a time.
+ */
+static void
+shell_field_paste(
+	struct kwl_server *server)
+{
+	struct shell_field *field;
+	const char *text;
+	size_t length;
+	size_t start;
+	size_t end;
+	int error;
+
+	/* A paste that still waits is the only one. */
+	if (shell_titlebar.paste.waiting != 0U)
+		return;
+
+	/* The range the text replaces is the selection now. */
+	field = &shell_titlebar.field;
+	start = field->anchor;
+	end = field->cursor;
+	if (start > end) {
+		start = field->cursor;
+		end = field->anchor;
+	}
+	shell_titlebar.paste.start = start;
+	shell_titlebar.paste.end = end;
+
+	/* The text at hand goes in now. */
+	error = kwl_clipboard_field_start(server, &text, &length);
+	if (error == 0) {
+		(void)shell_paste_put(server, text, length);
+		return;
+	}
+
+	/* The text is being read: the paste waits. */
+	if (error == EINPROGRESS) {
+		shell_titlebar.paste.waiting = 1U;
+		shell_titlebar.paste.submit = 0U;
+		printf("KWL TITLEBAR paste wait\n");
+		return;
+	}
+
+	/* Nothing to paste, or the read did not start. */
+	printf("KWL TITLEBAR paste error=%d\n", error);
+}
+
+/*
+ * Puts a pasted text, made one line, over the paste's range.  Returns the
+ * bytes put in: 0 when there is nothing to put (the selection stays) or the
+ * field would be longer than it holds (nothing changes).
+ */
+static size_t
+shell_paste_put(
+	struct kwl_server *server,
+	const char *text,
+	size_t length)
+{
+	struct shell_field *field;
+	char line[KWL_TITLEBAR_TEXT_MAX];
+	size_t start;
+	size_t end;
+	size_t kept;
+	size_t made;
+	size_t cursor;
+	int error;
+
+	/* The room is what the field holds beside the text the paste keeps. */
+	field = &shell_titlebar.field;
+	start = shell_titlebar.paste.start;
+	end = shell_titlebar.paste.end;
+	kept = field->length - (end - start);
+	error = kwl_field_text_line(line, KWL_TITLEBAR_TEXT_MAX - kept, text, length, &made);
+	if (error != 0) {
+		shell_wipe(line, sizeof(line));
+		printf("KWL TITLEBAR paste over limit\n");
+		return 0U;
+	}
+
+	/* A text of nothing but white and controls changes nothing. */
+	if (made == 0U) {
+		shell_wipe(line, sizeof(line));
+		shell_field_log("paste", 0U);
+		return 0U;
+	}
+
+	/* Where the cursor goes: after the pasted text when it was in the range, else with the text around it. */
+	cursor = field->cursor;
+	if (cursor >= start && cursor <= end) {
+		cursor = start + made;
+	} else if (cursor > end) {
+		cursor = cursor - (end - start) + made;
+	}
+
+	/* The range is replaced. */
+	field->anchor = start;
+	field->cursor = end;
+	shell_field_insert(line, made);
+	field->cursor = cursor;
+	field->anchor = cursor;
+
+	/* The text may be secret: it does not stay on the stack. */
+	shell_wipe(line, sizeof(line));
+
+	/* The client and the input method hear the new text. */
+	shell_field_log("paste", made);
+	shell_field_changed(server);
+	server->dirty = 1;
+
+	/* Succeeded: the bytes put in. */
+	return made;
+}
+
+/* Gives up a paste that waits: its read is closed, and nothing comes of it. */
+static void
+shell_paste_drop(
+	struct kwl_server *server)
+{
+	/* Only a paste that waits. */
+	if (shell_titlebar.paste.waiting == 0U)
+		return;
+
+	/* It and its read go. */
+	shell_titlebar.paste.waiting = 0U;
+	shell_titlebar.paste.submit = 0U;
+	kwl_clipboard_field_cancel(server);
+}
+
+/*
+ * Moves the range a waiting paste replaces through an edit that replaced
+ * [start, end) with length bytes.  The range shrinks to one point: the text
+ * typed meanwhile, or left, is not pasted over.
+ */
+static void
+shell_paste_follow(
+	size_t start,
+	size_t end,
+	size_t length)
+{
+	size_t point;
+
+	/* Only while a paste waits. */
+	if (shell_titlebar.paste.waiting == 0U)
+		return;
+
+	/* A point before the edit stays; one after it moves with the text; one inside goes to its start. */
+	point = shell_titlebar.paste.start;
+	if (point > start) {
+		if (point >= end) {
+			point = point - (end - start) + length;
+		} else {
+			point = start;
+		}
+	}
+
+	/* The range is that point. */
+	shell_titlebar.paste.start = point;
+	shell_titlebar.paste.end = point;
+}
+
+/* Logs a clipboard operation of the field, its bytes only when the texts are asked for. */
+static void
+shell_field_log(
+	const char *what,
+	size_t bytes)
+{
+	int shown;
+
+	/* The length tells something of the text. */
+	shown = typed_log_shown();
+	if (shown) {
+		printf("KWL TITLEBAR %s bytes=%zu\n", what, bytes);
+	} else {
+		printf("KWL TITLEBAR %s\n", what);
+	}
+}
+
+/* Zeroes bytes that held a text. */
+static void
+shell_wipe(
+	char *bytes,
+	size_t length)
+{
+	volatile char *byte;
+	size_t index;
+
+	/* Each byte, through a volatile pointer (not optimized away). */
+	byte = bytes;
+	for (index = 0; index < length; index++)
+		byte[index] = 0;
 }
 
 /*
@@ -3897,7 +4337,8 @@ shell_field_done(
 	struct kwl_object *titlebar;
 	struct kwl_object *surface;
 
-	/* The field, its suggestions and a key it repeats go first (the event may make the client change its controls); the input method stops serving it. */
+	/* A paste that waits, the field, its suggestions and a key it repeats go first (the event may make the client change its controls); the input method stops serving it. */
+	shell_paste_drop(server);
 	shell_repeat_stop();
 	surface = shell_titlebar.field.surface;
 	shell_titlebar.field.surface = NULL;
@@ -3912,6 +4353,12 @@ shell_field_done(
 	(void)shell_mode(surface, &model, &titlebar);
 	if (titlebar != NULL)
 		kwl_titlebar_send_text(titlebar, shell_titlebar.field.id, shell_titlebar.field.text, 1, how);
+
+	/* The client has the text now; it may be secret (a paste), so it does not stay here. */
+	memset(shell_titlebar.field.text, 0, sizeof(shell_titlebar.field.text));
+	shell_titlebar.field.length = 0;
+	shell_titlebar.field.anchor = 0;
+	shell_titlebar.field.cursor = 0;
 }
 
 /*
@@ -3930,8 +4377,9 @@ shell_field_drop(
 	struct kwl_object *surface;
 	uint32_t id;
 
-	/* The field, its suggestions and a key it repeats go. */
+	/* A paste that waits, the field, its suggestions and a key it repeats go. */
 	field = &shell_titlebar.field;
+	shell_paste_drop(server);
 	shell_repeat_stop();
 	surface = field->surface;
 	id = field->id;
@@ -3999,8 +4447,8 @@ shell_field_give(
 
 /*
  * Puts a breadcrumb's new text in the field that edits its path, when the
- * user has changed nothing in it: what was typed or is being composed, and
- * a selection being dragged, stay as they are.
+ * user has changed nothing in it: what was typed or is being composed, a
+ * selection being dragged and a paste that waits stay as they are.
  */
 static void
 shell_field_follow(
@@ -4015,7 +4463,10 @@ shell_field_follow(
 
 	/* Only a breadcrumb's path, not edited yet. */
 	field = &shell_titlebar.field;
-	if (control->role != KWL_CONTROL_BREADCRUMB || shell_titlebar.selecting != 0U || field->preedit[0] != '\0')
+	if (control->role != KWL_CONTROL_BREADCRUMB ||
+	    shell_titlebar.selecting != 0U ||
+	    shell_titlebar.paste.waiting != 0U ||
+	    field->preedit[0] != '\0')
 		return;
 	if (strcmp(field->text, field->given) != 0)
 		return;
@@ -4050,6 +4501,8 @@ shell_field_insert(
 	struct shell_field *field;
 	size_t start;
 	size_t end;
+	size_t at;
+	size_t put;
 
 	/* The selection goes first. */
 	field = &shell_titlebar.field;
@@ -4059,6 +4512,8 @@ shell_field_insert(
 		start = field->cursor;
 		end = field->anchor;
 	}
+	at = start;
+	put = 0U;
 
 	/* The bytes after the selection close up over it. */
 	memmove(field->text + start, field->text + end, field->length - end + 1U);
@@ -4070,11 +4525,15 @@ shell_field_insert(
 		memcpy(field->text + start, text, length);
 		field->length += length;
 		start += length;
+		put = length;
 	}
 
 	/* The cursor after them. */
 	field->cursor = start;
 	field->anchor = start;
+
+	/* A paste that waits keeps its place in the edited text. */
+	shell_paste_follow(at, end, put);
 }
 
 /* Erases the selection, or the character before (forward zero) or after the cursor. */
@@ -4349,6 +4808,9 @@ shell_suggest_apply(
 	size_t length;
 	char room[TYPED_LOG_ROOM];
 	const char *said;
+
+	/* A paste that waits would go into the text chosen: it is given up. */
+	shell_paste_drop(server);
 
 	/* The text, as much as a field holds. */
 	field = &shell_titlebar.field;

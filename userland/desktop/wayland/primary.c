@@ -332,6 +332,13 @@ offer_request(
 	if (descriptor < 0)
 		return EAGAIN;
 
+	/* Nothing of the selection is read while the screen is locked. */
+	if (offer->client->server->locked) {
+		close(descriptor);
+		printf("KWL PRIMARY receive client=%llu mime=%s refused=locked\n", (unsigned long long)offer->client->number, text);
+		return 0;
+	}
+
 	/* An offer whose source has gone has nothing to send; the descriptor is closed (the reader sees its end). */
 	source = offer->data_source;
 	if (source == NULL || source->dead || source->client->fatal) {

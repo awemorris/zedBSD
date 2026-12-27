@@ -37,6 +37,13 @@ void kwl_clipboard_poll(struct kwl_server *server);
 void kwl_clipboard_offer_write(struct kwl_server *server, int descriptor);
 void kwl_clipboard_history_log(struct kwl_server *server);
 
+/* The title bar field's clipboard (clipboard.c): a paste's text (0: at hand; EINPROGRESS: kwl_titlebar_field_pasted later), its read given up, a copy made the selection, the compositor's text wiped, the selection's source gone. */
+int kwl_clipboard_field_start(struct kwl_server *server, const char **text, size_t *length);
+void kwl_clipboard_field_cancel(struct kwl_server *server);
+int kwl_clipboard_offer_text(struct kwl_server *server, const char *text, size_t length);
+void kwl_clipboard_offer_clear(struct kwl_server *server);
+void kwl_clipboard_gone(struct kwl_server *server);
+
 /* The primary selection: zwp_primary_selection_device_manager_v1 and its objects (ws035-p100, primary.c). */
 int kwl_primary_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 void kwl_primary_focus(struct kwl_server *server, struct kwl_object *focus);
