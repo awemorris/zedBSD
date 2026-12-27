@@ -540,11 +540,21 @@ vm_write_range(
 	vm_heap_barrier_owner(heap, owner);
 }
 
-/* Reports the object in use for one that may be stale (struct vm_object): itself, or the one that took its place. */
+/*
+ * Reports the object in use for one that may be stale (struct vm_object):
+ * itself, or the one that took its place.  There is one: NULL is not to be
+ * given to this function nor to those below that report the one in use for an
+ * object, a function or a promise, since they read its header.
+ */
 static PORTABLE_ALWAYS_INLINE struct vm_object *
 vm_object_now(
 	struct vm_object *object)
 {
+#if VM_GC_TEST_STACK
+	/* The programs of the test of moving see to it that there is an object. */
+	assert(object != NULL);
+#endif
+
 	/* A larger object may have been replaced by a larger one in its turn. */
 	while ((object->cell.gc & VM_GC_STALE) != 0U)
 		object = (struct vm_object *)(void *)vm_value_as_cell(object->link.newer);
@@ -558,6 +568,11 @@ static PORTABLE_ALWAYS_INLINE const struct vm_object *
 vm_const_object_now(
 	const struct vm_object *object)
 {
+#if VM_GC_TEST_STACK
+	/* The programs of the test of moving see to it that there is an object. */
+	assert(object != NULL);
+#endif
+
 	/* A larger object may have been replaced by a larger one in its turn. */
 	while ((object->cell.gc & VM_GC_STALE) != 0U)
 		object = (const struct vm_object *)(const void *)vm_value_as_cell(object->link.newer);
@@ -606,11 +621,21 @@ vm_object_put_prototype(
 	vm_write(heap, object, &object->link.prototype, vm_value_cell(vm_object_now(prototype)));
 }
 
-/* Reports the object of an object's value, good until the next call that may collect. */
+/*
+ * Reports the object of an object's value, good until the next call that may
+ * collect.  The value is an object's: the empty value, which stands for no
+ * object in a slot, and null are not to be given to this function nor to
+ * vm_function_of and vm_promise_of, and the caller tells them apart first.
+ */
 static PORTABLE_ALWAYS_INLINE struct vm_object *
 vm_object_of(
 	vm_value value)
 {
+#if VM_GC_TEST_STACK
+	/* The programs of the test of moving see to it that there is an object. */
+	assert(vm_value_is_cell(value));
+#endif
+
 	/* An object begins with its cell, and the value may be that of a stale one. */
 	return vm_object_now((struct vm_object *)(void *)vm_value_as_cell(value));
 }
@@ -799,7 +824,7 @@ vm_same_object(
 	return vm_object_of(left) == vm_object_of(right);
 }
 
-/* The same of two objects C code holds by their addresses, each of which may be NULL. */
+/* The same of two objects C code holds by their addresses, each of which may be NULL, unlike what vm_object_now is given. */
 static PORTABLE_ALWAYS_INLINE int
 vm_same_object_at(
 	const struct vm_object *left,
