@@ -245,6 +245,7 @@ powervr_session_program_map(
 	struct powervr_render *render;
 	struct powervr_gpu_space *space;
 	unsigned flags;
+	int flush_error;
 	int error;
 
 	/* The window, and the attributes of a buffer the processor writes. */
@@ -260,8 +261,12 @@ powervr_session_program_map(
 	error = powervr_gpu_space_take(space, buffer->run.size, address);
 	if (error == 0) {
 		error = powervr_gpu_mmu_map(&session->mmu, *address, buffer->run.paddr, buffer->run.size, flags);
-		if (error != 0)
-			(void)powervr_gpu_space_give(space, *address);
+		if (error != 0) {
+			/* The core may cache what was written before the failure: the place goes back once flushed. */
+			flush_error = powervr_render_mmu_flush(render);
+			if (flush_error == 0)
+				(void)powervr_gpu_space_give(space, *address);
+		}
 	}
 	if (error == 0) {
 		/* A mapping the firmware did not flush goes again; its place stays taken. */

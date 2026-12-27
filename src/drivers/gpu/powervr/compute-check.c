@@ -645,6 +645,10 @@ take_buffer(
 	mutex_lock(&state->render->core->lock);
 
 	error = powervr_gpu_mmu_map(&state->session->mmu, address, buffer->run.paddr, buffer->run.size, flags);
+	if (error != 0) {
+		/* The core may cache what was written before the failure; a failed flush keeps the buffer. */
+		(void)powervr_render_mmu_flush(state->render);
+	}
 
 	mutex_unlock(&state->render->core->lock);
 

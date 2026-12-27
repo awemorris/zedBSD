@@ -1649,6 +1649,7 @@ resource_make_flags(
 	struct powervr_render *render;
 	struct powervr_resource *resource;
 	unsigned flags;
+	int flush_error;
 	int error;
 
 	/* Refuses one more resource than a session may hold (a kernel object not had). */
@@ -1682,8 +1683,12 @@ resource_make_flags(
 	error = powervr_gpu_space_take(resource->space, buffer->run.size, &resource->address);
 	if (error == 0) {
 		error = powervr_gpu_mmu_map(&session->mmu, resource->address, buffer->run.paddr, buffer->run.size, flags);
-		if (error != 0)
-			(void)powervr_gpu_space_give(resource->space, resource->address);
+		if (error != 0) {
+			/* The core may cache what was written before the failure: the address goes back once flushed. */
+			flush_error = powervr_render_mmu_flush(render);
+			if (flush_error == 0)
+				(void)powervr_gpu_space_give(resource->space, resource->address);
+		}
 	}
 	if (error == 0) {
 		/* A mapping the firmware did not flush goes again; its address stays taken. */
