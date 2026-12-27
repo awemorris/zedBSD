@@ -699,16 +699,20 @@ vm_stack_trace_of(
 	return (struct vm_stack_trace *)(void *)vm_value_as_cell(value);
 }
 
-/* Reports the object of a slot that holds one, and leaves in the slot the address it reports. */
+/*
+ * Reports the object of a slot the collector knows that holds one, and
+ * leaves in the slot the address it reports: the same object, so that a
+ * function that only reads its slot may do it, as a collection does.
+ */
 static PORTABLE_ALWAYS_INLINE struct vm_object *
 vm_object_fix(
-	vm_value *slot)
+	const vm_value *slot)
 {
 	struct vm_object *object;
 
 	/* The slot of an object that was replaced has the address of the old cell until then. */
 	object = vm_object_of(*slot);
-	*slot = vm_value_cell(object);
+	*(vm_value *)(uintptr_t)slot = vm_value_cell(object);
 	return object;
 }
 

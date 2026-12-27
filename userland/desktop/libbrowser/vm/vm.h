@@ -1483,8 +1483,8 @@ vm_value vm_common_key_get(struct vm_heap *heap, unsigned which);
 /* Objects (object.c). */
 int vm_proxy_revoke(struct vm_realm *realm, vm_value proxy);
 int vm_object_init(struct vm_heap *heap, struct vm_object *object, uint32_t slot_base, struct vm_object *prototype);
-struct vm_object *vm_object_alloc(struct vm_heap *heap, const struct vm_cell_type *type, uint32_t slot_base, uint32_t kind);
-int vm_object_replace(struct vm_heap *heap, vm_value *slot, uint32_t slots, uint32_t elements);
+struct vm_object *vm_object_alloc(struct vm_heap *heap, const struct vm_cell_type *type, uint32_t slot_base, uint32_t kind, uint32_t elements);
+int vm_object_replace(struct vm_heap *heap, const vm_value *slot, uint32_t slots, uint32_t elements);
 struct vm_symbol *vm_symbol_create(struct vm_heap *heap, vm_value description);
 
 /*

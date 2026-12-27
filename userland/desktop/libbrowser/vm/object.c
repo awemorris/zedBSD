@@ -98,7 +98,8 @@ static const struct vm_cell_type object_proxy_type = {
 	"proxy", object_proxy_trace, NULL, VM_CELL_SIZED
 };
 
-static struct object_room object_first_room(uint32_t kind);
+static struct object_room object_first_room(uint32_t kind, uint32_t elements);
+static int object_new(struct vm_heap *heap, struct vm_object *prototype, uint32_t kind, uint32_t elements, vm_value *result);
 static size_t object_bytes(uint32_t slot_base, uint32_t slots, uint32_t elements);
 static uint32_t object_slot_capacity(const struct vm_object *object);
 static uint32_t object_more_room(uint32_t held, uint32_t wanted);
@@ -329,6 +330,48 @@ vm_object_new(
 	struct vm_object *prototype,
 	vm_value *result)
 {
+	int error;
+
+	/* Nothing is known of what it will hold. */
+	error = object_new(heap, prototype, VM_KIND_OBJECT, 0U, result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller has the object. */
+	return 0;
+}
+
+/*
+ * Makes an arguments object with a prototype and room for the values it is
+ * about to be given, which are holes until then.
+ */
+int
+vm_object_new_arguments(
+	struct vm_heap *heap,
+	struct vm_object *prototype,
+	uint32_t count,
+	vm_value *result)
+{
+	int error;
+
+	/* It is given its values one by one, without being replaced for them. */
+	error = object_new(heap, prototype, VM_KIND_ARGUMENTS, count, result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller has the object. */
+	return 0;
+}
+
+/* Makes an empty object of a kind with a prototype (NULL for none), which is about to be given some elements. */
+static int
+object_new(
+	struct vm_heap *heap,
+	struct vm_object *prototype,
+	uint32_t kind,
+	uint32_t elements,
+	vm_value *result)
+{
 	struct vm_object *object;
 	vm_value parent;
 	size_t mark;
@@ -340,7 +383,7 @@ vm_object_new(
 	vm_pin_argument(heap, &parent);
 
 	/* The cell. */
-	object = vm_object_alloc(heap, &vm_object_type, VM_SLOT_BASE(struct vm_object), VM_KIND_OBJECT);
+	object = vm_object_alloc(heap, &vm_object_type, VM_SLOT_BASE(struct vm_object), kind, elements);
 	if (object == NULL) {
 		error = ENOMEM;
 		goto cleanup;
@@ -387,7 +430,7 @@ vm_object_new_window(
 
 	/* The cell, old as the structures that keep a global by address require; with its first slots it is no smaller than a Proxy's. */
 	vm_heap_pretenure_begin(heap);
-	object = vm_object_alloc(heap, &vm_object_type, VM_SLOT_BASE(struct vm_object), VM_KIND_OBJECT);
+	object = vm_object_alloc(heap, &vm_object_type, VM_SLOT_BASE(struct vm_object), VM_KIND_OBJECT, 0U);
 	vm_heap_pretenure_end(heap);
 	if (object == NULL) {
 		error = ENOMEM;
@@ -438,7 +481,7 @@ vm_array_new(
 	vm_pin_local(heap, &made);
 
 	/* The cell. */
-	array = vm_object_alloc(heap, &vm_array_type, VM_SLOT_BASE(struct vm_object), VM_KIND_ARRAY);
+	array = vm_object_alloc(heap, &vm_array_type, VM_SLOT_BASE(struct vm_object), VM_KIND_ARRAY, 0U);
 	if (array == NULL) {
 		error = ENOMEM;
 		goto cleanup;
@@ -514,7 +557,7 @@ vm_proxy_new(
 	constructor = vm_value_is_constructor(target);
 
 	/* The cell. */
-	proxy = (struct vm_proxy *)(void *)vm_object_alloc(realm->heap, &object_proxy_type, VM_SLOT_BASE(struct vm_proxy), VM_KIND_PROXY);
+	proxy = (struct vm_proxy *)(void *)vm_object_alloc(realm->heap, &object_proxy_type, VM_SLOT_BASE(struct vm_proxy), VM_KIND_PROXY, 0U);
 	if (proxy == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -720,23 +763,25 @@ vm_object_init(
 }
 
 /*
- * Allocates an object's cell with the room its kind begins with: the
- * structure, whose slots begin at slot_base, the slots and the elements, all
- * of them empty.  The kind and the places are set; the layout and the
- * prototype are for vm_object_init.  NULL when there is no memory.
+ * Allocates an object's cell with the room its kind begins with, and for as
+ * many elements as its maker is about to give it: the structure, whose slots
+ * begin at slot_base, the slots and the elements, all of them empty.  The
+ * kind and the places are set; the layout and the prototype are for
+ * vm_object_init.  NULL when there is no memory.
  */
 struct vm_object *
 vm_object_alloc(
 	struct vm_heap *heap,
 	const struct vm_cell_type *type,
 	uint32_t slot_base,
-	uint32_t kind)
+	uint32_t kind,
+	uint32_t elements)
 {
 	struct object_room room;
 	struct vm_object *object;
 
 	/* The cell comes zeroed, which is empty for every slot and element. */
-	room = object_first_room(kind);
+	room = object_first_room(kind, elements);
 	object = vm_heap_alloc(heap, type, object_bytes(slot_base, room.slots, room.elements));
 	if (object == NULL)
 		return NULL;
@@ -749,24 +794,27 @@ vm_object_alloc(
 }
 
 /*
- * Decides how many slots and elements an object of a kind begins with.  It
+ * Decides how many slots and elements an object of a kind begins with, whose
+ * maker is about to give it elements (0 when it does not know of any).  It
  * is the only place that does: an object that needs more later is replaced
  * by a larger one (object_more_room).
  */
 static struct object_room
 object_first_room(
-	uint32_t kind)
+	uint32_t kind,
+	uint32_t elements)
 {
 	struct object_room room;
 
-	/* Most objects get a few named properties, and no elements. */
+	/* Most objects get a few named properties, and no elements but those its maker knows of. */
 	room.slots = OBJECT_ARRAY_MIN;
-	room.elements = 0U;
+	room.elements = elements;
 
 	/* An array has one named property, its length, and at least one element's room, by which its fast paths know that it is not stale. */
 	if (kind == VM_KIND_ARRAY) {
 		room.slots = 1U;
-		room.elements = OBJECT_ARRAY_MIN;
+		if (elements < OBJECT_ARRAY_MIN)
+			room.elements = OBJECT_ARRAY_MIN;
 	}
 
 	/* Scripts seldom give a promise or a Proxy a property of its own. */
@@ -819,20 +867,22 @@ object_slot_capacity(
  * Replaces the object of a slot the collector knows by one with room for
  * more slots or elements (never fewer than it has of either), and writes the
  * new one's value into the slot.  The old cell is stale from then on: what
- * else refers to it finds the new object by it (vm_object_of).
+ * else refers to it finds the new object by it (vm_object_of).  The slot has
+ * the same object as before, so its owner may have given it to be read only.
  *
  * 0, or ENOMEM with the object as it was.  It may collect.
  */
 int
 vm_object_replace(
 	struct vm_heap *heap,
-	vm_value *slot,
+	const vm_value *slot,
 	uint32_t slots,
 	uint32_t elements)
 {
 	struct vm_object *old;
 	struct vm_object *made;
 	struct vm_object *passed;
+	const struct vm_cell_type *type;
 	vm_value next;
 	uint64_t room;
 	uint32_t slot_base;
@@ -840,6 +890,7 @@ vm_object_replace(
 
 	/* The places in a cell are 32-bit numbers, and its size is one the machine can say. */
 	old = vm_object_of(*slot);
+	type = old->cell.type;
 	slot_base = vm_shape_slot_base(old->shape);
 	assert(slots >= object_slot_capacity(old) && elements >= old->element_capacity);
 	if (slots > (UINT32_MAX - slot_base) / (uint32_t)sizeof(vm_value))
@@ -852,7 +903,7 @@ vm_object_replace(
 	young = vm_heap_is_young(heap, old);
 	if (!young)
 		vm_heap_pretenure_begin(heap);
-	made = vm_heap_alloc(heap, old->cell.type, (size_t)room);
+	made = vm_heap_alloc(heap, type, (size_t)room);
 	if (!young)
 		vm_heap_pretenure_end(heap);
 	if (made == NULL)
@@ -907,7 +958,7 @@ vm_object_replace(
 		vm_interpreter_follow(heap, vm_value_cell(old), vm_value_cell(made));
 
 	/* Succeeded: the slot has the object in use. */
-	*slot = vm_value_cell(made);
+	*(vm_value *)(uintptr_t)slot = vm_value_cell(made);
 	return 0;
 }
 
@@ -2402,8 +2453,8 @@ object_grow_slots(
 	VM_HEAP_GROW_POINT(heap, 1, 0U);
 	object = vm_object_of(*owner);
 
-	/* A larger object takes its place; a slot of the collector's is one it may write, whatever its reader calls it. */
-	error = vm_object_replace(heap, (vm_value *)(uintptr_t)owner, capacity, object->element_capacity);
+	/* A larger object takes its place. */
+	error = vm_object_replace(heap, owner, capacity, object->element_capacity);
 	if (error != 0)
 		return error;
 
@@ -2557,8 +2608,8 @@ object_grow_elements(
 	VM_HEAP_GROW_POINT(heap, 1, 0U);
 	object = vm_object_of(*owner);
 
-	/* A larger object takes its place; a slot of the collector's is one it may write, whatever its reader calls it. */
-	error = vm_object_replace(heap, (vm_value *)(uintptr_t)owner, object_slot_capacity(object), capacity);
+	/* A larger object takes its place. */
+	error = vm_object_replace(heap, owner, object_slot_capacity(object), capacity);
 	if (error != 0)
 		return error;
 

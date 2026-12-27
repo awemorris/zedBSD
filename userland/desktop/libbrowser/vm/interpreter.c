@@ -1157,11 +1157,10 @@ interpreter_arguments(
 	mark = vm_pin_enter(heap);
 	vm_pin_local(heap, &value);
 
-	/* The object. */
-	error = vm_object_new(heap, realm->object_prototype, arguments);
+	/* The object, with room for the arguments. */
+	error = vm_object_new_arguments(heap, realm->object_prototype, count, arguments);
 	if (error != 0)
 		goto cleanup;
-	vm_object_of(*arguments)->kind = VM_KIND_ARGUMENTS;
 
 	/* Each argument as an element. */
 	for (index = 0; index < count; index++) {

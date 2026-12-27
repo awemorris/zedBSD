@@ -754,7 +754,7 @@ vm_get_cached(
 	struct vm_realm *realm,
 	struct vm_code *code,
 	uint32_t offset,
-	vm_value *place,
+	const vm_value *place,
 	vm_key key,
 	vm_value *result)
 {
@@ -848,7 +848,7 @@ vm_set_cached(
 	struct vm_realm *realm,
 	struct vm_code *code,
 	uint32_t offset,
-	vm_value *place,
+	const vm_value *place,
 	vm_key key,
 	vm_value value,
 	int strict)

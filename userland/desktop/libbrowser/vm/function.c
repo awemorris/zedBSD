@@ -92,7 +92,7 @@ vm_function_new_native(
 	vm_pin_local(heap, &text);
 
 	/* The cell, whose other fields are zero. */
-	function = (struct vm_function *)(void *)vm_object_alloc(heap, &vm_function_type, VM_SLOT_BASE(struct vm_function), VM_KIND_FUNCTION);
+	function = (struct vm_function *)(void *)vm_object_alloc(heap, &vm_function_type, VM_SLOT_BASE(struct vm_function), VM_KIND_FUNCTION, 0U);
 	if (function == NULL) {
 		error = ENOMEM;
 		goto cleanup;
@@ -164,7 +164,7 @@ vm_function_new(
 	vm_keep(&kept, code);
 
 	/* The cell, whose other fields are zero. */
-	function = (struct vm_function *)(void *)vm_object_alloc(heap, &vm_function_type, VM_SLOT_BASE(struct vm_function), VM_KIND_FUNCTION);
+	function = (struct vm_function *)(void *)vm_object_alloc(heap, &vm_function_type, VM_SLOT_BASE(struct vm_function), VM_KIND_FUNCTION, 0U);
 	if (function == NULL) {
 		error = ENOMEM;
 		goto cleanup;
