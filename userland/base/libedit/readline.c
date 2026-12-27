@@ -484,8 +484,9 @@ next_history(
  *
  * The prompt is written first.  The line comes back without its newline,
  * in memory the caller frees; NULL means the end of the input (Ctrl-D on
- * an empty line, or a read that fails).  A terminal is put in raw mode for
- * the editing and restored before the return.
+ * an empty line, or a read that fails).  With NULL, errno is 0 at the end of
+ * the input and says what went wrong otherwise.  A terminal is put in raw
+ * mode for the editing and restored before the return.
  */
 char *
 readline(
@@ -506,6 +507,7 @@ readline(
 	int attributes_error;
 	int terminal;
 	int partial;
+	int read_error;
 
 	/* No prompt writes nothing. */
 	if (prompt == NULL)
@@ -555,6 +557,7 @@ readline(
 	prompt_drawn();
 
 	/* Each key edits the line until one ends it. */
+	read_error = 0;
 	for (;;) {
 		received = read(STDIN_FILENO, &byte, 1);
 		if (received < 0 && errno == EINTR)
@@ -562,6 +565,8 @@ readline(
 
 		/* The end of the input, or a failed read, ends the line. */
 		if (received <= 0) {
+			if (received < 0)
+				read_error = errno;
 			result = LINE_END;
 			break;
 		}
@@ -612,10 +617,11 @@ readline(
 	if (terminal)
 		(void)tcsetattr(STDIN_FILENO, TCSANOW, &saved);
 
-	/* The end of the input: no line. */
+	/* The end of the input: no line, and why the read failed if it did. */
 	if (result == LINE_END) {
 		free(line);
 		rl_line_buffer = NULL;
+		errno = read_error;
 		return NULL;
 	}
 

@@ -27,6 +27,7 @@
 #include <fcntl.h>
 #include <readline/history.h>
 #include <readline/readline.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -111,6 +112,7 @@ static int source_fill(struct source *source);
 static int fill_file(struct source *source);
 static int fill_line(struct source *source);
 static int fill_terminal(struct source *source);
+static int terminal_take_back(void);
 static void capture_add(int value);
 
 /*
@@ -793,6 +795,8 @@ fill_terminal(
 	size_t length;
 	int filled;
 	int terminal;
+	int error;
+	int taken;
 
 	/* New mail is noticed before the primary prompt. */
 	if (input_prompt == 1 && sh_input_interactive())
@@ -818,9 +822,28 @@ fill_terminal(
 	rl_editing_mode = 1;
 	if (sh_option[SH_OPT_VI])
 		rl_editing_mode = 0;
-	line = readline(prompt);
-	if (line == NULL)
+	for (;;) {
+		errno = 0;
+		line = readline(prompt);
+		if (line != NULL)
+			break;
+
+		/* Ctrl-D and the end of the input leave no error. */
+		error = errno;
+		if (error == 0)
+			return 0;
+
+		/* A shell that lost the terminal to another group asks again. */
+		if (error == EIO) {
+			taken = terminal_take_back();
+			if (taken)
+				continue;
+		}
+
+		/* Any other failure ends the input, and says why. */
+		sh_warn("\nsh: cannot read the terminal: %s", strerror(error));
 		return 0;
+	}
 
 	/* Keeps the line in the histories and the history file, unless it is empty. */
 	if (line[0] != '\0') {
@@ -841,6 +864,53 @@ fill_terminal(
 	free(line);
 
 	/* Succeeded: a line to read. */
+	return 1;
+}
+
+/*
+ * Makes the shell's group the terminal's foreground group again after a read
+ * failed because another group was; returns whether that was the reason and
+ * the terminal is the shell's now.
+ *
+ * Only the group of one of the shell's jobs, or one with no process left, is
+ * replaced: any other, such as the shell that put this one in the
+ * background, keeps the terminal.
+ */
+static int
+terminal_take_back(
+	void)
+{
+	pid_t foreground;
+	pid_t group;
+	int active;
+	int error;
+	int own;
+
+	/* Only a shell with job control had the terminal for its group. */
+	active = sh_job_control_active();
+	if (!active)
+		return 0;
+
+	/* A read that failed in the foreground failed for another reason. */
+	foreground = tcgetpgrp(0);
+	group = getpgrp();
+	if (foreground < 0 || foreground == group)
+		return 0;
+
+	/* A group that is not a job of this shell keeps the terminal while it lives. */
+	own = sh_job_has_group(foreground);
+	if (!own) {
+		error = kill(-foreground, 0);
+		if (error == 0 || errno != ESRCH)
+			return 0;
+	}
+
+	/* SIGTTOU is ignored by an interactive shell, so this is allowed. */
+	error = tcsetpgrp(0, group);
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: the terminal is the shell's. */
 	return 1;
 }
 
