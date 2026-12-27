@@ -373,13 +373,17 @@ powervr_session_firmware_create(
 
 /*
  * Returns a session's firmware records and tables; the firmware no
- * longer uses them.
+ * longer uses them.  When the core did not drop what it cached of the
+ * tables, reports the error and leaves the records and the tables, which
+ * the caller keeps for the reset.
  */
-void
+int
 powervr_session_firmware_destroy(
 	struct powervr_render *render,
 	struct powervr_session *session)
 {
+	int error;
+
 	/* Diagnostics: the session's firmware records go, which the firmware must no longer name. */
 	if (POWERVR_DEBUG)
 		kern_logf("powervr: session context 0x%x memory context 0x%x goes (render lost %u, session lost %u)\n",
@@ -391,20 +395,28 @@ powervr_session_firmware_destroy(
 	powervr_transfer_context_destroy(render, session);
 	powervr_compute_switch_destroy(render, session, 0);
 
-	/* Returns the records, unmapping each from the firmware's processor. */
+	/* Has the core drop anything it cached of the tables before they go. */
 	mutex_lock(&render->core->lock);
 
-	destroy_records(render, session);
-
-	/* Has the core drop anything it cached of the tables before they go. */
+	error = 0;
 	if (session->mmu.catalogue.view != NULL && !render->lost)
-		(void)powervr_command_mmu_flush(render->core);
+		error = powervr_render_mmu_flush(render);
+	if (error != 0) {
+		mutex_unlock(&render->core->lock);
+		return error;
+	}
+
+	/* Returns the records, unmapping each from the firmware's processor. */
+	destroy_records(render, session);
 
 	mutex_unlock(&render->core->lock);
 
 	/* Returns the tables, then the fixed area's pages they named. */
 	powervr_gpu_mmu_fini(&session->mmu);
 	powervr_session_fixed_drop(render, session);
+
+	/* Succeeded: nothing of the session is left to return. */
+	return 0;
 }
 
 /*

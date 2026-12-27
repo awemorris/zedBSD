@@ -90,6 +90,7 @@ static int resource_make(struct powervr_session *session, struct powervr_buffer 
 static int resource_make_flags(struct powervr_session *session, struct powervr_buffer *buffer, int mappable, int shareable, unsigned extra, struct powervr_resource **result);
 static void resource_unmake(struct powervr_session *session, struct powervr_resource *resource);
 static void resource_release(struct powervr_session *session, struct powervr_resource *resource);
+static void session_retain(struct powervr_render *render, struct powervr_session *session);
 static void resources_drain(struct powervr_session *session, int force);
 static void resource_log(const char *what, const struct powervr_resource *resource, uint64_t fault);
 static void blob_list(struct powervr_session *session, struct powervr_resource *resource, uint32_t *identifier);
@@ -1038,13 +1039,7 @@ render_close(
 
 	/* Kept for the reset: nothing of it is touched again until then. */
 	if (keep) {
-		mutex_lock(&render->core->lock);
-
-		session->retained = 1;
-		session->next = render->kept_sessions;
-		render->kept_sessions = session;
-
-		mutex_unlock(&render->core->lock);
+		session_retain(render, session);
 		return;
 	}
 
@@ -1066,8 +1061,31 @@ render_close(
 	/* Returns its render targets, its tables and records, then the bookkeeping. */
 	powervr_session_targets_destroy(render, session);
 	resources_drain(session, 1);
-	powervr_session_firmware_destroy(render, session);
+
+	/* Its tables stay, with the bookkeeping, when the core did not drop what it cached of them. */
+	error = powervr_session_firmware_destroy(render, session);
+	if (error != 0) {
+		session_retain(render, session);
+		return;
+	}
+
 	kern_free(session);
+}
+
+/* Lists a closing session with those kept for the reset, which returns what it still holds. */
+static void
+session_retain(
+	struct powervr_render *render,
+	struct powervr_session *session)
+{
+	/* The list is under the core's lock. */
+	mutex_lock(&render->core->lock);
+
+	session->retained = 1;
+	session->next = render->kept_sessions;
+	render->kept_sessions = session;
+
+	mutex_unlock(&render->core->lock);
 }
 
 /* Reports the node's capabilities and limits. */

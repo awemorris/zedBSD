@@ -776,9 +776,10 @@ int powervr_session_firmware_create(struct powervr_render *render, struct powerv
 
 /*
  * Returns a session's firmware records, tables and fixed area's pages;
- * the firmware no longer uses them.
+ * the firmware no longer uses them.  Reports a failed MMU flush, after
+ * which they all stay for the caller to keep until a reset.
  */
-void powervr_session_firmware_destroy(struct powervr_render *render, struct powervr_session *session);
+int powervr_session_firmware_destroy(struct powervr_render *render, struct powervr_session *session);
 
 /*
  * Returns a kept session's records and tables once the firmware that knew
