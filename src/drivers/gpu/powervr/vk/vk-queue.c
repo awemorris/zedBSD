@@ -226,6 +226,7 @@ static uint32_t submit_result(int error);
 static int create_sync(struct powervr_vk_session *session, enum i915_vk_object_kind kind, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int reset_fences(struct powervr_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int fence_status(struct powervr_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+static int executor_open(struct powervr_vk_session *session);
 static int executor_make(struct powervr_vk_session *session);
 static int map_program_buffer(struct powervr_session *owner, uint64_t bytes, uint64_t address, struct powervr_buffer **result);
 static int build_command_buffer(struct submission *build, const struct powervr_vk_command_buffer *command);
@@ -437,7 +438,7 @@ submit(
 		error = EIO;
 	}
 	if (error == 0 && session->executor == NULL)
-		error = executor_make(session);
+		error = executor_open(session);
 
 	/* The stream of every command buffer's dispatches. */
 	kern_memset(&build, 0, sizeof(build));
@@ -717,6 +718,42 @@ fence_status(
 	drv_i915_wire_reply_u32(reply, result);
 
 	/* Succeeded: the reply carries the status. */
+	return 0;
+}
+
+/*
+ * Makes a session's executor whole or not at all, so that a submission
+ * that finds one can use every part of it.  In quarantine nothing is
+ * taken: what a failure there leaves is kept until the reset.
+ */
+static int
+executor_open(
+	struct powervr_vk_session *session)
+{
+	struct powervr_render *render;
+	unsigned long enabled;
+	unsigned refused;
+	int error;
+
+	/* Whether the core still takes work of the session. */
+	render = session->owner->render;
+	enabled = spin_lock_irqsave(&render->queue_lock);
+
+	refused = render->faulted || session->owner->isolated;
+
+	spin_unlock_irqrestore(&render->queue_lock, enabled);
+
+	if (refused)
+		return EIO;
+
+	/* The executor; one that is not whole is given back. */
+	error = executor_make(session);
+	if (error != 0) {
+		powervr_vk_executor_free(session);
+		return error;
+	}
+
+	/* Succeeded: the session has its executor. */
 	return 0;
 }
 
