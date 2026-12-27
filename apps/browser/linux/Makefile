@@ -214,6 +214,13 @@ $(MIKUSCAPE_LINUX_BUILD)/build-commit: MIKUSCAPE_LINUX_FORCE
 $(MIKUSCAPE_LINUX_ABOUT_OBJECT): $(MIKUSCAPE_LINUX_BUILD)/build-commit
 $(MIKUSCAPE_LINUX_ABOUT_OBJECT): private KEILAND_LINUX_CPPFLAGS += -DSHELL_BUILD_COMMIT=\"$(MIKUSCAPE_LINUX_COMMIT)\"
 
+# The heap the engine's objects were built with (LIBBROWSER_HEAP): all of them are built again for the other one, for their structures differ.
+$(MIKUSCAPE_LINUX_BUILD)/engine-heap: MIKUSCAPE_LINUX_FORCE
+	@mkdir -p $(dir $@)
+	@printf '%s\n' '$(if $(filter new,$(LIBBROWSER_HEAP)),new,old)' > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+$(MIKUSCAPE_LINUX_ENGINE_OBJECTS): $(MIKUSCAPE_LINUX_BUILD)/engine-heap
+
 $(eval $(call KEILAND_LINUX_DATA,share/browser/start.html,$(KEILAND_BROWSER_DIR)/data/start.html))
 $(eval $(call KEILAND_LINUX_DATA,share/browser/about.html,$(KEILAND_BROWSER_DIR)/data/about.html))
 $(eval $(call KEILAND_LINUX_DATA,share/browser/text.html,$(KEILAND_BROWSER_DIR)/data/text.html))

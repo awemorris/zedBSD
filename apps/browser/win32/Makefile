@@ -585,6 +585,13 @@ $(MIKUSCAPE_WIN32_OBJ)/build-commit: FORCE
 	@printf '%s\n' '$(MIKUSCAPE_COMMIT)' > $@.new
 	@if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
 
+# The heap the engine's objects were built with (LIBBROWSER_HEAP): all of them are built again for the other one, for their structures differ.
+$(LIBBROWSER_CORE_OBJECTS): $(MIKUSCAPE_WIN32_OBJ)/engine-heap
+$(MIKUSCAPE_WIN32_OBJ)/engine-heap: FORCE
+	@mkdir -p $(dir $@)
+	@printf '%s\n' '$(if $(filter new,$(LIBBROWSER_HEAP)),new,old)' > $@.new
+	@if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
+
 -include $(MIKUSCAPE_WIN32_LAYER_OBJECTS:.o=.d) $(LIBBROWSER_CORE_OBJECTS:.o=.d) $(LIBMEDIA_CORE_OBJECTS:.o=.d) \
 	$(LIBKEILAND_WIN32_OBJECTS:.o=.d) $(BROWSER_UI_OBJECTS:.o=.d) $(MIKUSCAPE_OBJECTS:.o=.d) \
 	$(WIN32_COMPAT_OBJECTS:.o=.d) $(WIN32_TLS_OBJECTS:.o=.d) \
