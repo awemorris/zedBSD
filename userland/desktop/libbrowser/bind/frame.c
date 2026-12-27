@@ -283,7 +283,7 @@ frame_view_valid(
 	vm_value value,
 	struct bind_window *target)
 {
-	return vm_value_is_object(value) && value != vm_value_cell(target->realm->shown);
+	return vm_value_is_object(value) && !vm_same_object(value, vm_value_cell(target->realm->shown));
 }
 
 /* Throws what a script sees when its window may not be shown the other (in the realm of the script that asked). */
@@ -1842,7 +1842,7 @@ bind_window_of_global(
 	*window = NULL;
 	if (!vm_value_is_object(value))
 		return 0;
-	*window = bind_window_of_object((const struct vm_object *)vm_value_as_cell(value));
+	*window = bind_window_of_object(vm_object_of(value));
 	return 0;
 }
 

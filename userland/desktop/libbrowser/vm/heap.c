@@ -181,12 +181,24 @@
 /*
  * The sizes of the small cells, smallest first.
  *
- * Every size is a multiple of the cell alignment.  The steps widen as the
- * sizes grow so a cell wastes at most about a quarter of its size.
+ * Every size is a multiple of 8, the unit of a cell's size.  The steps
+ * widen as the sizes grow so a cell wastes at most about a quarter of its
+ * size.
  */
 static const uint32_t heap_class_sizes[VM_SIZE_CLASSES] = {
-	16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256,
+	16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128,
+	144, 160, 168, 176, 192, 208, 224, 240, 256,
 	320, 384, 448, 512, 640, 768, 896, 1024, 1280, 1536, 2048, 3072, 4096
+};
+
+/*
+ * The class of a size of up to HEAP_NEAR_UNITS units, by the units it
+ * takes: what the walk over heap_class_sizes finds for it.
+ */
+#define HEAP_NEAR_UNITS		32U
+static const uint8_t heap_near_classes[HEAP_NEAR_UNITS + 1U] = {
+	0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+	15, 15, 16, 16, 17, 18, 19, 19, 20, 20, 21, 21, 22, 22, 23, 23
 };
 
 /* A cell a collection moved, until it ends (struct vm_forwarded): nothing to trace or finalize. */
@@ -194,14 +206,15 @@ const struct vm_cell_type vm_forwarded_type = {
 	"forwarded", NULL, NULL, 0
 };
 
-/* The old place of a cell the test of moving moved, poisoned until the next collection frees it, with the type the cell had. */
+/* The old place of a cell the test of moving moved, poisoned until the next collection frees it, with the type the cell had in place of the rest of its header. */
 static const struct vm_cell_type heap_moved_type = {
 	"moved", NULL, NULL, 0
 };
 struct heap_moved {
-	struct vm_cell cell;
+	const struct vm_cell_type *type;
 	const struct vm_cell_type *was;
 };
+_Static_assert(sizeof(struct heap_moved) <= sizeof(struct vm_cell), "a cell without fields has room for the type it had");
 
 static int heap_size_class(size_t size, unsigned *size_class);
 static int heap_add_block(struct vm_heap *heap, unsigned size_class, unsigned eager);
@@ -369,10 +382,11 @@ vm_heap_create(
 		return error;
 	}
 
-	/* The root shape, made now so that giving a new object its shape never allocates (no collection between an object's allocation and its first stores). */
-	if (vm_shape_root(created) == NULL) {
+	/* The root shapes, made now so that giving a new object its shape never allocates (no collection between an object's allocation and its first stores). */
+	error = vm_shape_roots_create(created);
+	if (error != 0) {
 		vm_heap_destroy(created);
-		return ENOMEM;
+		return error;
 	}
 
 	/* The check of the write barrier, when the environment asks for it: it trusts the cards from the start. */
@@ -412,6 +426,11 @@ vm_heap_create(
 	/* A test program that names what goes with that test and not the test itself would test nothing. */
 	if (!created->move_stress)
 		heap_refuse_move();
+
+	/* The test of replacing objects, when the environment asks for it: every property and element added replaces the object. */
+	verify = getenv("VM_GC_GROW");
+	if (verify != NULL && verify[0] != '\0' && strcmp(verify, "0") != 0)
+		created->grow_always = 1;
 #endif
 
 	/* The young cells, which only the environment turns on, over the sizes the embedder sets (vm_heap_set_young): none (not set, or 0), or the blocks of Eden and of each survivor space ("eden,survivor"). */
@@ -595,6 +614,10 @@ vm_heap_set_stack_base(
 #define HEAP_STALE_BYTES	(256U * 1024U)
 #define HEAP_STALE_CALLS	16U
 
+/* How many times stale objects are met before a collection is due for them: this many at least, and this many for each live cell. */
+#define HEAP_FOLLOWS_LEAST	65536U
+#define HEAP_FOLLOWS_PER_CELL	4U
+
 /*
  * Allocates a cell of size bytes of the given type, cleared to zero.
  *
@@ -653,6 +676,7 @@ vm_heap_alloc(
 
 		/* Succeeded: the large cell has its type (and its card is dirty when it is old among young cells). */
 		cell->type = type;
+		cell->size = (uint32_t)((size + VM_CELL_UNIT - 1U) / VM_CELL_UNIT);
 		heap_card_dirty_new(heap, cell);
 		return cell;
 	}
@@ -694,6 +718,7 @@ vm_heap_alloc(
 	/* Clears the cell and gives it its type. */
 	memset(cell, 0, heap_class_sizes[size_class]);
 	cell->type = type;
+	cell->size = heap_class_sizes[size_class] / VM_CELL_UNIT;
 
 	/* A cell made outside the young cells while there are some starts with a dirty card (no barrier follows its first stores). */
 	heap_card_dirty_new(heap, cell);
@@ -934,6 +959,7 @@ heap_collect_end(
 	heap_collect_at(heap, due);
 	heap->allocated_since = 0;
 	heap->external_since = 0;
+	heap->stale_follows = 0;
 	heap->stack_stale = HEAP_STALE_CALLS;
 	heap->collections++;
 	heap_young_start(heap);
@@ -1004,6 +1030,25 @@ heap_due_bytes(
 
 	/* The count from one collection to the next. */
 	return due;
+}
+
+/*
+ * Counts a read or a write that met a stale object by a value no one has
+ * put right.  A collection puts right all of them, so one is due when as
+ * much was lost to them as it costs, taken to be some of them for each live
+ * cell; the next allocation makes it.
+ */
+void
+vm_heap_followed(
+	struct vm_heap *heap)
+{
+	/* Too few yet to pay for a collection. */
+	heap->stale_follows++;
+	if (heap->stale_follows < HEAP_FOLLOWS_LEAST || heap->stale_follows / HEAP_FOLLOWS_PER_CELL < heap->live_cells)
+		return;
+
+	/* The count starts again at the collection. */
+	heap_collect_at(heap, 1U);
 }
 
 /* Sets how many bytes are allocated from one collection to the next, which the allocations look at as well. */
@@ -2251,8 +2296,14 @@ heap_size_class(
 	if (size > VM_SMALL_MAX)
 		return 0;
 
-	/* Walks the classes from the smallest. */
-	for (index = 0; index < VM_SIZE_CLASSES; index++) {
+	/* Most cells are small enough for the table. */
+	if (size <= HEAP_NEAR_UNITS * VM_CELL_UNIT) {
+		*size_class = heap_near_classes[(size + VM_CELL_UNIT - 1U) / VM_CELL_UNIT];
+		return 1;
+	}
+
+	/* Walks the classes past the table's last. */
+	for (index = heap_near_classes[HEAP_NEAR_UNITS] + 1U; index < VM_SIZE_CLASSES; index++) {
 		/* Stops at the first class big enough. */
 		if (heap_class_sizes[index] >= size) {
 			*size_class = index;
@@ -3798,7 +3849,7 @@ heap_move_marked(
 
 				/* The old place forwards to it and is no longer a live cell. */
 				forwarded = (struct vm_forwarded *)cell;
-				forwarded->cell.type = &vm_forwarded_type;
+				cell->type = &vm_forwarded_type;
 				forwarded->to = to;
 				heap_clear_bit(block->marked, index);
 				block->live--;
@@ -5164,6 +5215,7 @@ heap_alloc_young(
 	/* Cleared, with its type. */
 	memset(cell, 0, block->cell_size);
 	cell->type = type;
+	cell->size = block->cell_size / VM_CELL_UNIT;
 	if (type->finalize != NULL)
 		block->finalizes = 1U;
 	heap->live_bytes += block->cell_size;
@@ -5538,7 +5590,7 @@ heap_minor_evacuate(
 				if (cell->type->finalize != NULL)
 					((struct vm_block *)((uintptr_t)to & ~(uintptr_t)VM_HEAP_BLOCK_MASK))->finalizes = 1U;
 				forwarded = (struct vm_forwarded *)cell;
-				forwarded->cell.type = &vm_forwarded_type;
+				cell->type = &vm_forwarded_type;
 				forwarded->to = to;
 			}
 		}
@@ -5707,7 +5759,7 @@ static void
 heap_poison_free(
 	struct vm_block *block)
 {
-	struct heap_moved *moved;
+	struct vm_cell *cell;
 	uint32_t index;
 	int live;
 
@@ -5716,11 +5768,11 @@ heap_poison_free(
 		live = heap_bit(block->allocated, index);
 		if (live)
 			continue;
-		moved = (struct heap_moved *)(void *)heap_block_cell(block, index);
-		if (moved->cell.type != &heap_moved_type)
-			moved->was = NULL;
-		moved->cell.type = &heap_moved_type;
-		memset((unsigned char *)moved + sizeof(*moved), HEAP_POISON, block->cell_size - sizeof(*moved));
+		cell = (struct vm_cell *)heap_block_cell(block, index);
+		if (cell->type != &heap_moved_type)
+			((struct heap_moved *)cell)->was = NULL;
+		cell->type = &heap_moved_type;
+		memset((unsigned char *)cell + sizeof(*cell), HEAP_POISON, block->cell_size - sizeof(*cell));
 	}
 }
 

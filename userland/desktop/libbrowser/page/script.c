@@ -5328,6 +5328,7 @@ script_walk_inserted(
 		/* Applies an HTML meta element's CSP pragma while the window is live. */
 		is_meta = dom_element_is(candidate, DOM_NS_HTML, DOM_TAG_META);
 		if (is_meta && active_window != NULL) {
+			candidate->flags &= ~(uint32_t)DOM_NODE_META_PENDING;
 			error = bind_csp_meta(active_window, (struct dom_element *)candidate);
 			if (error != 0)
 				goto cleanup;

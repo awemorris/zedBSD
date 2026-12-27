@@ -13,6 +13,7 @@
 #define KEILAND_BROWSER_VM_INTERNAL_H
 
 #include "vm/vm.h"
+#include "vm/bytecode.h"
 #include "vm/jit/jit.h"
 #include "userland/desktop/portable.h"
 
@@ -26,8 +27,17 @@
 /* How many steps of long native functions go between two looks at the request to end the task (a power of two, less one). */
 #define VM_STEPS_MASK		0xFFFU
 
-/* The alignment of every cell (the low bits of a boxed pointer are free). */
+/* The alignment of a block's first cell and of a large cell, and the size of the smallest cell. */
 #define VM_CELL_ALIGN		16U
+
+/* The bytes a cell's size counts by (struct vm_cell): every cell is at a multiple of it (the low three bits of a boxed pointer are free). */
+#define VM_CELL_UNIT		8U
+
+/* The one-unit strings below this unit are cached as atoms in the heap. */
+#define VM_CHAR_ATOMS		256U
+
+/* The places the slots of an object may begin at, in values: a structure that begins with an object is smaller than this many. */
+#define VM_SHAPE_ROOTS		32U
 
 #if !VM_HEAP_NEW
 /* The size and alignment of a block of small cells. */
@@ -37,7 +47,7 @@
 #define VM_BLOCK_CELLS_MAX	(VM_BLOCK_SIZE / VM_CELL_ALIGN)
 
 /* How many size classes of small cells there are. */
-#define VM_SIZE_CLASSES		29U
+#define VM_SIZE_CLASSES		37U
 
 /* The largest small cell; anything larger gets an allocation of its own. */
 #define VM_SMALL_MAX		4096U
@@ -124,12 +134,12 @@ struct vm_block {
 };
 
 /*
- * A cell a collection moved, until the collection ends: its type is
- * vm_forwarded_type and its second word the cell's new address (every cell
- * has two words).
+ * A cell a collection moved, until the collection ends: its type (which is
+ * written and read as that of a struct vm_cell) is vm_forwarded_type, and in
+ * place of the rest of its header is the cell's new address.
  */
 struct vm_forwarded {
-	struct vm_cell cell;
+	const struct vm_cell_type *type;
 	struct vm_cell *to;
 };
 
@@ -138,6 +148,7 @@ extern const struct vm_cell_type vm_forwarded_type;
 /* The barrier (vm_heap_barrier_card) finds the cards and the clean byte at the block's start without the structure. */
 _Static_assert(offsetof(struct vm_block, cards) == 0, "the cards begin the block");
 _Static_assert(offsetof(struct vm_block, clean) == VM_HEAP_CARDS_CLEAN, "the clean byte follows the cards");
+_Static_assert(sizeof(struct vm_forwarded) <= sizeof(struct vm_cell), "a cell without fields has room for its new address");
 _Static_assert(VM_BLOCK_SIZE == VM_HEAP_BLOCK_MASK + 1U, "the barrier's block mask is the block size");
 _Static_assert((VM_BLOCK_SIZE >> VM_HEAP_CARD_SHIFT) == VM_HEAP_CARDS, "the cards cover the block");
 
@@ -479,6 +490,10 @@ struct vm_heap {
 	 * collection), and how many it moved in all.
 	 */
 	int move_stress;
+#if VM_GC_TEST_STACK
+	/* The test of replacing objects (vm_heap_grows_always). */
+	int grow_always;
+#endif
 	size_t move_every;
 	struct wb_vector moved;
 	size_t moved_cells;
@@ -650,11 +665,11 @@ struct vm_heap {
 	struct vm_string *char_atoms[VM_CHAR_ATOMS];
 
 	/*
-	 * The root of the shape tree (no properties), made by the first
-	 * object and a registered root from then on, which keeps every shape
-	 * made from it.
+	 * The roots of the shape trees (no properties), by where the slots of
+	 * their objects begin (VM_SLOT_BASE, in values), made with the heap and
+	 * registered as roots, which keeps every shape made from them.
 	 */
-	struct vm_shape *root_shape;
+	struct vm_shape *root_shapes[VM_SHAPE_ROOTS];
 
 	/*
 	 * The shapes of a new function's first properties (VM_FIRST_*), made
@@ -670,6 +685,9 @@ struct vm_heap {
 
 	/* The steps of long native functions counted (vm_heap_count_step), the heap's thread's alone. */
 	uint32_t steps;
+
+	/* How often a read or a write by an entry met a stale object since the last collection (vm_heap_followed). */
+	size_t stale_follows;
 
 	/* The agent's one microtask queue (struct vm_job), the realms with rejections to report, whether a checkpoint is running, and how often the queue was dropped. */
 	struct wb_vector jobs;
@@ -689,7 +707,10 @@ struct vm_heap {
 	struct vm_realm *incumbent;
 	struct interpreter *incumbent_floor;
 
-	/* How the global variable caches fared since they were last added to the process's counters: hits, misses looked at, misses given up on. */
+	/*
+	 * How the global variable caches fared since they were last added to the process's counters: hits answered by the
+	 * instructions' own functions (machine code's short functions count none), misses looked at, misses given up on.
+	 */
 	uint64_t ic_global_counts[3];
 
 	/* The just-in-time compilers' part: their configuration and mode, the units' states, the code memory and the counts. */
@@ -738,6 +759,9 @@ struct vm_heap {
 	 * whether the place that asks now may free fixed cells.
 	 */
 	int round_only;
+	/* The follows of stale objects that were counted at the last collection of all the cells, and which one that was. */
+	uint64_t follows_before;
+	uint64_t follows_olds;
 	int release;
 
 	/* What the space had counted when the process's counters were last brought up to it. */
@@ -947,6 +971,130 @@ vm_termination_poll(
 	return VM_TERMINATED;
 }
 
+/*
+ * Tells whether an object stores its properties itself: neither a Proxy nor
+ * an object with a native view of its properties answers for them.
+ */
+static __inline int
+vm_cache_plain(
+	const struct vm_object *object)
+{
+	/* The kind and the view are not part of the shape, so they are checked on every use. */
+	if (object->kind == VM_KIND_PROXY || object->native_operations != NULL)
+		return 0;
+
+	/* A slot of a global object may hold a value made later, which only the general read makes. */
+	if ((object->flags & VM_OBJECT_LAZY_SLOTS) != 0U)
+		return 0;
+	return 1;
+}
+
+/*
+ * Tells whether a global object's own stored properties are what a read of
+ * a string name finds: it is not a Proxy, and its native view, if any,
+ * answers a name only when no stored property has it.
+ */
+static __inline int
+vm_cache_global_plain(
+	const struct vm_object *global)
+{
+	if (global->kind == VM_KIND_PROXY)
+		return 0;
+	if (global->native_operations == NULL)
+		return 1;
+	return (global->flags & VM_OBJECT_STRINGS_ORDINARY_FIRST) != 0U;
+}
+
+/* Whether every object that gets a property or an element is replaced, room or not: a test's, of the programs of the test of moving. */
+#if VM_GC_TEST_STACK
+#define vm_heap_grows_always(heap)	((heap)->grow_always)
+#else
+#define vm_heap_grows_always(heap)	(0)
+#endif
+
+/* What a shape begins with (vm/shape.c): slot_base is where the slots of its objects begin, in bytes from the start of the cell. */
+struct vm_shape_head {
+	struct vm_cell cell;
+	uint32_t slot_base;
+};
+
+/* The shape of the stale objects (vm/shape.c). */
+extern struct vm_shape vm_shape_stale;
+
+/* Reports where the slots of a shape's objects begin. */
+static __inline uint32_t
+vm_shape_slot_base(
+	const struct vm_shape *shape)
+{
+	/* The shape begins with its head. */
+	return ((const struct vm_shape_head *)(const void *)shape)->slot_base;
+}
+
+/* Reports the slots of an object that is not stale; they end where its elements begin. */
+static __inline vm_value *
+vm_object_slots(
+	const struct vm_object *object)
+{
+	/* The shape says where. */
+	return (vm_value *)(uintptr_t)((const unsigned char *)object + vm_shape_slot_base(object->shape));
+}
+
+/* Reports where the value of the slot of a number is in the objects of a shape. */
+static __inline struct vm_slot_at
+vm_slot_at_number(
+	const struct vm_shape *shape,
+	uint32_t slot)
+{
+	struct vm_slot_at at;
+	uint32_t base;
+
+	/* The slots follow one another from where the shape says. */
+	base = vm_shape_slot_base(shape);
+	assert(slot <= (UINT32_MAX - base) / sizeof(vm_value));
+	at.bytes = base + slot * (uint32_t)sizeof(vm_value);
+	return at;
+}
+
+/* Reports the number of the slot at a place in the objects of a shape. */
+static __inline uint32_t
+vm_slot_number(
+	const struct vm_shape *shape,
+	struct vm_slot_at at)
+{
+	/* The slots follow one another from where the shape says. */
+	return (at.bytes - vm_shape_slot_base(shape)) / (uint32_t)sizeof(vm_value);
+}
+
+/* Finds the slot at a place in an object, which has room for it. */
+static __inline vm_value *
+vm_object_slot_at(
+	const struct vm_object *object,
+	struct vm_slot_at at)
+{
+	/* The place is in the object's cell. */
+	return (vm_value *)(uintptr_t)((const unsigned char *)object + at.bytes);
+}
+
+/* Tells whether an object has room for the slot at a place. */
+static __inline int
+vm_object_has_slot_at(
+	const struct vm_object *object,
+	struct vm_slot_at at)
+{
+	/* The slots end where the elements begin. */
+	return at.bytes < object->elements_at;
+}
+
+/* Finds the slot an inline cache's entry names in the object that holds the property. */
+static __inline vm_value *
+vm_cache_slot(
+	const struct vm_object *holder,
+	const struct vm_inline_cache *cache)
+{
+	/* The entry remembers where the slot is. */
+	return vm_object_slot_at(holder, cache->at);
+}
+
 #ifndef VM_SLOT_API
 /*
  * The registration calls of the engine's own files, with the common case
@@ -1057,6 +1205,8 @@ int vm_realm_stack_commit(struct vm_realm *realm, uint32_t need);
 int vm_interpret_start(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, struct vm_generator *generator, vm_value *result, int *suspended);
 int vm_interpret_resume(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how, vm_value *result, int *suspended);
 void vm_interpreter_trace_stack(struct vm_heap *heap, struct vm_realm *realm);
+void vm_heap_followed(struct vm_heap *heap);
+void vm_interpreter_follow(struct vm_heap *heap, vm_value old, vm_value newer);
 
 /* Moves a foreign run's pending exception to the realm that entered it (function.c). */
 void vm_transfer_exception(struct vm_realm *caller, struct vm_realm *callee, int status);

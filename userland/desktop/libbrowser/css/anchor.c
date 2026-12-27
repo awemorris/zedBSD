@@ -24,6 +24,7 @@
 #include "css/internal.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -310,6 +311,26 @@ anchor_atom_read(
 	if (token->type == CSS_TOKEN_NUMBER) {
 		sum->is_number = 1;
 		sum->number = (float)token->number;
+		reader->at++;
+		return 0;
+	}
+
+	/* A CSS math constant inside a calculation. */
+	if (token->type == CSS_TOKEN_IDENT) {
+		if (css_ident_equal(token, "e")) {
+			sum->number = 2.71828182845904523536f;
+		} else if (css_ident_equal(token, "pi")) {
+			sum->number = 3.14159265358979323846f;
+		} else if (css_ident_equal(token, "infinity")) {
+			sum->number = INFINITY;
+		} else if (css_ident_equal(token, "-infinity")) {
+			sum->number = -INFINITY;
+		} else if (css_ident_equal(token, "nan")) {
+			sum->number = NAN;
+		} else {
+			return EINVAL;
+		}
+		sum->is_number = 1;
 		reader->at++;
 		return 0;
 	}

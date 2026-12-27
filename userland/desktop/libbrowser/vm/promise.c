@@ -51,7 +51,7 @@ static int promise_reject_function(struct vm_realm *realm, vm_value this_value, 
 
 /* The cell type of promises: objects that also hold their result and their reactions. */
 const struct vm_cell_type vm_promise_type = {
-	"promise", promise_trace, vm_object_finalize, VM_CELL_LAZY_SWEEP
+	"promise", promise_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT
 };
 
 /* The cell type of a promise's jobs: they hold their handlers, the promise they settle and the run they resume. */
@@ -109,13 +109,12 @@ vm_promise_create(
 		prototype = realm->object_prototype;
 
 	/* The cell, an object of the promise kind. */
-	made = vm_heap_alloc(realm->heap, &vm_promise_type, sizeof(*made));
+	made = (struct vm_promise *)(void *)vm_object_alloc(realm->heap, &vm_promise_type, VM_SLOT_BASE(struct vm_promise), VM_KIND_PROMISE);
 	if (made == NULL)
 		return ENOMEM;
-	error = vm_object_init(realm->heap, &made->object, prototype);
+	error = vm_object_init(realm->heap, &made->object, VM_SLOT_BASE(struct vm_promise), prototype);
 	if (error != 0)
 		return error;
-	made->object.kind = VM_KIND_PROMISE;
 
 	/* Pending, with no reactions yet. */
 	made->state = VM_PROMISE_PENDING;
@@ -140,7 +139,7 @@ vm_promise_state(
 	struct vm_promise *object;
 
 	/* The state and the result. */
-	object = (struct vm_promise *)vm_value_as_cell(promise);
+	object = vm_promise_of(promise);
 	*result = object->result;
 
 	/* Reports the state. */
@@ -205,7 +204,7 @@ vm_promise_resolve(
 	int status;
 
 	/* A promise whose resolution is decided keeps it. */
-	object = (struct vm_promise *)vm_value_as_cell(promise);
+	object = vm_promise_of(promise);
 	if (object->resolved)
 		return 0;
 	object->resolved = 1;
@@ -233,7 +232,7 @@ vm_promise_reject(
 	int status;
 
 	/* A promise whose resolution is decided keeps it. */
-	object = (struct vm_promise *)vm_value_as_cell(promise);
+	object = vm_promise_of(promise);
 	if (object->resolved)
 		return 0;
 	object->resolved = 1;
@@ -285,7 +284,7 @@ vm_promise_then(
 	job->reject = reject;
 
 	/* It waits for the promise, or is queued at once when the promise is settled. */
-	status = promise_add_job(realm, (struct vm_promise *)vm_value_as_cell(promise), job);
+	status = promise_add_job(realm, vm_promise_of(promise), job);
 	if (status != 0)
 		return status;
 
@@ -324,7 +323,7 @@ vm_promise_coerce(
 		intrinsic = VM_VALUE_UNDEFINED;
 		if (realm->intrinsics[VM_INTRINSIC_PROMISE] != NULL)
 			intrinsic = vm_value_cell(realm->intrinsics[VM_INTRINSIC_PROMISE]);
-		if (constructor == intrinsic) {
+		if (vm_same_object(constructor, intrinsic)) {
 			*promise = value;
 			return 0;
 		}
@@ -370,7 +369,7 @@ vm_promise_await(
 	if (job == NULL)
 		return ENOMEM;
 	job->generator = generator;
-	status = promise_add_job(realm, (struct vm_promise *)vm_value_as_cell(promise), job);
+	status = promise_add_job(realm, vm_promise_of(promise), job);
 	if (status != 0)
 		return status;
 
@@ -406,7 +405,7 @@ vm_promise_unwrap_then(
 	job->on_fulfilled = iterator;
 	job->done = (uint32_t)done;
 	job->closes = (uint32_t)closes;
-	status = promise_add_job(realm, (struct vm_promise *)vm_value_as_cell(promise), job);
+	status = promise_add_job(realm, vm_promise_of(promise), job);
 	if (status != 0)
 		return status;
 
@@ -490,8 +489,10 @@ promise_trace(
 {
 	struct vm_promise *promise;
 
-	/* The object's shape, prototype, slots and elements. */
+	/* The object's shape, prototype, slots and elements; a stale one has only the promise that took its place. */
 	vm_object_trace(visitor, cell);
+	if ((cell->gc & VM_GC_STALE) != 0U)
+		return;
 
 	/* The value or the reason, and the first reaction (each marks the next) and the last. */
 	promise = (struct vm_promise *)cell;
@@ -590,7 +591,7 @@ promise_resolve_with(
 	int status;
 
 	/* A promise resolved with itself can never settle: it is rejected. */
-	if (resolution == promise) {
+	if (vm_same_object(resolution, promise)) {
 		status = vm_error_create(realm, VM_ERROR_TYPE, "A promise cannot be resolved with itself, as that makes a cycle", &error_value);
 		if (status != 0)
 			return status;
@@ -659,7 +660,7 @@ promise_settle(
 	int status;
 
 	/* A promise settles only once. */
-	object = (struct vm_promise *)vm_value_as_cell(promise);
+	object = vm_promise_of(promise);
 	if (object->state != VM_PROMISE_PENDING)
 		return 0;
 
@@ -678,11 +679,11 @@ promise_settle(
 	}
 
 	/* The list is spent (the queue holds the jobs now). */
-	object->first = NULL;
-	object->last = NULL;
+	vm_promise_now(object)->first = NULL;
+	vm_promise_now(object)->last = NULL;
 
 	/* A rejection nothing handles yet is kept for the checkpoint's report. */
-	if (state == VM_PROMISE_REJECTED && !object->handled) {
+	if (state == VM_PROMISE_REJECTED && !vm_promise_now(object)->handled) {
 		status = vm_jobs_add_rejection(realm, promise);
 		if (status != 0)
 			return status;
@@ -704,6 +705,9 @@ promise_add_job(
 	struct vm_promise_job *job)
 {
 	int status;
+
+	/* The promise in use: the caller may have one that was replaced. */
+	promise = vm_promise_now(promise);
 
 	/* Any reaction handles the promise (its rejection is not reported); the script that adds it is its incumbent. */
 	promise->handled = 1;
@@ -861,7 +865,7 @@ promise_resolve_function(
 
 	/* The pair's record; a later call does nothing. */
 	*result = VM_VALUE_UNDEFINED;
-	function = (struct vm_function *)vm_value_as_cell(realm->callee);
+	function = vm_function_of(realm->callee);
 	record = (struct promise_record *)vm_value_as_cell(function->data);
 	if (record->already_resolved)
 		return 0;
@@ -897,7 +901,7 @@ promise_reject_function(
 
 	/* The pair's record; a later call does nothing. */
 	*result = VM_VALUE_UNDEFINED;
-	function = (struct vm_function *)vm_value_as_cell(realm->callee);
+	function = vm_function_of(realm->callee);
 	record = (struct promise_record *)vm_value_as_cell(function->data);
 	if (record->already_resolved)
 		return 0;

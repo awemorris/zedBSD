@@ -904,7 +904,7 @@ promise_new_capability(
 	intrinsic = VM_VALUE_UNDEFINED;
 	if (realm->intrinsics[VM_INTRINSIC_PROMISE] != NULL)
 		intrinsic = vm_value_cell(realm->intrinsics[VM_INTRINSIC_PROMISE]);
-	if (constructor == intrinsic) {
+	if (vm_same_object(constructor, intrinsic)) {
 		status = vm_promise_create(realm, NULL, &capability->promise);
 		if (status != 0)
 			return status;
@@ -1078,7 +1078,7 @@ promise_resolve_with(
 		status = promise_get(realm, value, "constructor", &value_constructor);
 		if (status != 0)
 			return status;
-		if (value_constructor == constructor) {
+		if (vm_same_object(value_constructor, constructor)) {
 			*result = value;
 			return 0;
 		}
@@ -1338,7 +1338,7 @@ promise_combinator_done(
 	status = vm_error_create(realm, VM_ERROR_PLAIN, "All promises were rejected", &error_value);
 	if (status != 0)
 		return status;
-	error_object = (struct vm_object *)vm_value_as_cell(error_value);
+	error_object = vm_object_of(error_value);
 	status = js_builtin_string(realm, "AggregateError", &name);
 	if (status == 0)
 		status = js_builtin_value(realm, error_object, "name", name, JS_BUILTIN_METHOD);

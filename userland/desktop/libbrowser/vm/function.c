@@ -33,7 +33,7 @@ static void function_script_source_trace(struct vm_visitor *visitor, struct vm_c
 
 /* The cell type of functions: objects that also hold their realm's objects through the realm's tracer. */
 const struct vm_cell_type vm_function_type = {
-	"function", function_trace, vm_object_finalize, VM_CELL_LAZY_SWEEP
+	"function", function_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT
 };
 
 /* The cell type of environments: they hold their parent and their slots. */
@@ -56,6 +56,8 @@ static int function_add_prototype(struct vm_realm *realm, const vm_value *functi
 static int function_add_generator_prototype(struct vm_realm *realm, const vm_value *function);
 static int function_define_first(struct vm_heap *heap, const vm_value *object, unsigned which, uint32_t slot, vm_key key, const vm_value *value, uint32_t attributes);
 static int function_default_prototype(struct vm_realm *realm, vm_value target, vm_value fallback, vm_value *prototype);
+static int function_call(struct vm_realm *realm, const vm_value *callee, const vm_value *this_value, const vm_value *args, unsigned count, vm_value *result);
+static int function_construct(struct vm_realm *realm, const vm_value *constructor, const vm_value *args, unsigned count, const vm_value *new_target, vm_value *result);
 static int function_proxy_invoke(struct vm_realm *realm, vm_value callee, vm_value receiver, const vm_value *args, unsigned count, vm_value new_target, int construct, vm_value *result);
 static int function_run_native(struct vm_realm *realm, vm_native native, const vm_value *callee, const vm_value *this_value, const vm_value *args, unsigned count, const vm_value *new_target, vm_value *result);
 static int function_run_reactions(struct vm_realm *realm, int status, vm_value *result);
@@ -89,8 +91,8 @@ vm_function_new_native(
 	vm_pin_local(heap, &made);
 	vm_pin_local(heap, &text);
 
-	/* The cell, whose fields are zero. */
-	function = vm_heap_alloc(heap, &vm_function_type, sizeof(*function));
+	/* The cell, whose other fields are zero. */
+	function = (struct vm_function *)(void *)vm_object_alloc(heap, &vm_function_type, VM_SLOT_BASE(struct vm_function), VM_KIND_FUNCTION);
 	if (function == NULL) {
 		error = ENOMEM;
 		goto cleanup;
@@ -161,8 +163,8 @@ vm_function_new(
 	vm_pin_local(heap, &made);
 	vm_keep(&kept, code);
 
-	/* The cell, whose fields are zero. */
-	function = vm_heap_alloc(heap, &vm_function_type, sizeof(*function));
+	/* The cell, whose other fields are zero. */
+	function = (struct vm_function *)(void *)vm_object_alloc(heap, &vm_function_type, VM_SLOT_BASE(struct vm_function), VM_KIND_FUNCTION);
 	if (function == NULL) {
 		error = ENOMEM;
 		goto cleanup;
@@ -287,8 +289,7 @@ vm_closure_create(
 	/* That prototype may be younger than the closure. */
 	function = vm_function_of(made);
 	if (parent != NULL) {
-		function->object.prototype = parent;
-		vm_heap_barrier(heap, &function->object.cell, parent);
+		vm_object_put_prototype(heap, &function->object, parent);
 	}
 
 cleanup:
@@ -419,7 +420,7 @@ vm_value_is_callable(
 	is_object = vm_value_is_object(value);
 	if (!is_object)
 		return 0;
-	object = (struct vm_object *)cell;
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_PROXY)
 		return 0;
 	proxy = (struct vm_proxy *)object;
@@ -447,12 +448,12 @@ vm_value_is_constructor(
 		return 0;
 
 	/* Proxy Construct classification is immutable and never reads a vm_function layout. */
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind == VM_KIND_PROXY)
 		return ((struct vm_proxy *)object)->constructor;
 
 	/* A code unit that can (but not in a function made a method), or a native constructor. */
-	function = (struct vm_function *)vm_value_as_cell(value);
+	function = vm_function_of(value);
 	if ((function->object.reserved & VM_FUNCTION_METHOD) != 0U)
 		return 0;
 	if (function->code != NULL &&
@@ -485,6 +486,9 @@ vm_function_make_method(
 	size_t mark;
 	int deleted;
 	int error;
+
+	/* The function in use, for the caller may have one that was replaced. */
+	function = vm_function_of(vm_value_cell(function));
 
 	/* Only an ordinary function of the browser's own code (not a class's constructor) changes. */
 	if (function->code == NULL ||
@@ -626,13 +630,80 @@ vm_construct_this(
 }
 
 /*
- * Calls a function with its receiver and arguments and stores its result; a
- * value that is none is a TypeError of the caller's realm.
+ * Calls a function for C code, which vm_function_call and the same with a
+ * cover come to: the call is counted for as long as it runs, by the cover
+ * (vm/gc.h).  name is the function that calls.
  *
  * Returns 0, VM_THROWN with the realm's exception set, or an errno value.
  */
 int
-vm_function_call(
+vm_function_call_from(
+	struct vm_cover cover,
+	const char *name,
+	struct vm_realm *realm,
+	const vm_value *callee,
+	const vm_value *this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_segment_call call;
+	struct vm_agent *agent;
+	int status;
+
+	/* The C code that calls waits while the function runs. */
+	agent = realm->heap->agent;
+	vm_segment_enter(agent, cover, name, &call);
+	status = function_call(realm, callee, this_value, args, count, result);
+	vm_segment_leave(agent, &call);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has what the function returned. */
+	return 0;
+}
+
+/*
+ * Constructs an object for C code, counted as vm_function_call_from counts a
+ * call.  Returns 0, VM_THROWN or an errno value.
+ */
+int
+vm_function_construct_from(
+	struct vm_cover cover,
+	const char *name,
+	struct vm_realm *realm,
+	const vm_value *constructor,
+	const vm_value *args,
+	unsigned count,
+	const vm_value *new_target,
+	vm_value *result)
+{
+	struct vm_segment_call call;
+	struct vm_agent *agent;
+	int status;
+
+	/* The C code that constructs waits while the constructor runs. */
+	agent = realm->heap->agent;
+	vm_segment_enter(agent, cover, name, &call);
+	status = function_construct(realm, constructor, args, count, new_target, result);
+	vm_segment_leave(agent, &call);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has the constructor's object. */
+	return 0;
+}
+
+/*
+ * Calls a function with its receiver and arguments and stores its result; a
+ * value that is none is a TypeError of the caller's realm.  The call is not
+ * counted here: the engine's own code, which keeps no cell over it, comes
+ * straight here.
+ *
+ * Returns 0, VM_THROWN with the realm's exception set, or an errno value.
+ */
+static int
+function_call(
 	struct vm_realm *realm,
 	const vm_value *callee,
 	const vm_value *this_value,
@@ -722,10 +793,11 @@ cleanup:
  * (usually the constructor itself).
  *
  * Bytecode runs with a new receiver from new.target's prototype; a native
- * makes its own. Returns 0, VM_THROWN or an errno value.
+ * makes its own.  Like function_call, it is not counted here. Returns 0,
+ * VM_THROWN or an errno value.
  */
-int
-vm_function_construct(
+static int
+function_construct(
 	struct vm_realm *realm,
 	const vm_value *constructor,
 	const vm_value *args,
@@ -840,7 +912,7 @@ vm_throw_site(
 	uint32_t *column)
 {
 	/* The place recorded is another exception's, or not known. */
-	if (realm->throw_value != exception)
+	if (!vm_same_object(realm->throw_value, exception))
 		return 0;
 	if (realm->throw_line == 0)
 		return 0;
@@ -857,7 +929,7 @@ vm_throw_stack(
 	const struct vm_realm *realm,
 	vm_value exception)
 {
-	if (realm->throw_value != exception)
+	if (!vm_same_object(realm->throw_value, exception))
 		return "";
 	return realm->throw_stack;
 }
@@ -978,6 +1050,9 @@ vm_function_debug_value(
 	int found;
 	int is_string;
 
+	/* The function in use, for the caller may have one that was replaced. */
+	function = vm_function_of(vm_value_cell(function));
+
 	/* The name data property, from the nearest object of the chain that has the key (a proxy ends the search). */
 	key = vm_common_key(heap, VM_COMMON_KEY_NAME);
 	holder = &function->object;
@@ -1001,7 +1076,7 @@ vm_function_debug_value(
 				return VM_VALUE_EMPTY;
 			break;
 		}
-		holder = holder->prototype;
+		holder = vm_object_prototype(holder);
 		depth++;
 	}
 
@@ -1019,7 +1094,9 @@ vm_function_debug_value(
 
 /*
  * Invokes a Proxy's Call or Construct: the trap of its handler, or, with no
- * trap, its target with the original receiver, arguments and new.target.
+ * trap, its target with the original receiver, arguments and new.target.  It
+ * keeps nothing over them but what is pinned, so they are a part of the call
+ * of the Proxy and are not counted again.
  */
 static int
 function_proxy_invoke(
@@ -1099,9 +1176,9 @@ function_proxy_invoke(
 
 		/* Forwards exactly the original receiver or new.target to the final target operation. */
 		if (construct) {
-			status = vm_function_construct(realm, &callee, args, count, &new_target, result);
+			status = function_construct(realm, &callee, args, count, &new_target, result);
 		} else {
-			status = vm_function_call(realm, &callee, &receiver, args, count, result);
+			status = function_call(realm, &callee, &receiver, args, count, result);
 		}
 		goto cleanup;
 	}
@@ -1130,7 +1207,7 @@ function_proxy_invoke(
 	}
 
 	/* Invokes the trap with its handler and three arguments. */
-	status = vm_function_call(realm, &method, &handler, trap_args, 3, result);
+	status = function_call(realm, &method, &handler, trap_args, 3, result);
 	if (status != 0)
 		goto cleanup;
 
@@ -1244,7 +1321,8 @@ function_default_prototype(
  *
  * The callee, the receiver and new_target are slots none of which is the
  * result's.  The frame keeps all the native was given for as long as it runs
- * (vm_natives_trace).
+ * (vm_natives_trace), and is the stretch of C code whose cover the native may
+ * ask for (vm_cover_native).
  */
 static int
 function_run_native(
@@ -1258,6 +1336,8 @@ function_run_native(
 	vm_value *result)
 {
 	struct vm_native_frame frame;
+	struct vm_segment *outer_segment;
+	struct vm_agent *agent;
 	struct vm_heap *heap;
 	vm_value outer[2];
 	uint64_t queued;
@@ -1285,8 +1365,15 @@ function_run_native(
 	frame.count = count;
 	frame.result = result;
 
-	/* What the realm says of the native that runs already, below the pins of this one. */
+	/* The stretch of C code that begins, which nobody asked a cover of yet. */
 	heap = realm->heap;
+	agent = heap->agent;
+	outer_segment = agent->segment;
+	frame.segment.native = native;
+	frame.segment.number = 0U;
+	agent->segment = &frame.segment;
+
+	/* What the realm says of the native that runs already, below the pins of this one. */
 	queued = heap->reactions_queued;
 	mark = vm_pin_enter(heap);
 	outer[0] = realm->callee;
@@ -1304,15 +1391,22 @@ function_run_native(
 	assert(heap->head.pin_count > mark);
 
 	/* Lets the suspended outer native observe its original invocation again. */
+	agent->segment = outer_segment;
 	heap->native_depth--;
 	realm->natives = frame.outer;
 	realm->callee = outer[0];
 	realm->new_target = outer[1];
 	vm_pin_leave(heap, mark);
 
-	/* The reactions the native left for its end. */
-	if (heap->reactions_queued != queued && heap->reactions != NULL)
+	/* The reactions the native left for its end, a stretch of C code of their own, with a number from the first. */
+	if (heap->reactions_queued != queued && heap->reactions != NULL) {
+		agent->segments++;
+		frame.segment.native = NULL;
+		frame.segment.number = agent->segments;
+		agent->segment = &frame.segment;
 		status = function_run_reactions(realm, status, result);
+		agent->segment = outer_segment;
+	}
 	if (status != 0)
 		return status;
 
@@ -1412,6 +1506,8 @@ vm_natives_trace(
  * does this.  The receiver is pinned here, so that a body it owns is there
  * for as long as the native runs.  The native runs as a part of its caller:
  * callee, new.target and the native frames of the realm stay the caller's.
+ * What the caller holds is not known here, so the call is counted as one
+ * without a cover, and the native may ask for one of its own.
  *
  * Returns what the native returned.
  */
@@ -1424,6 +1520,9 @@ vm_native_run(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_segment_call call;
+	struct vm_segment segment;
+	struct vm_agent *agent;
 	struct vm_heap *heap;
 	size_t mark;
 	int status;
@@ -1433,9 +1532,17 @@ vm_native_run(
 	mark = vm_pin_enter(heap);
 	vm_pin_argument(heap, &this_value);
 
+	/* The caller waits, and a stretch of C code begins. */
+	agent = heap->agent;
+	vm_segment_enter(agent, VM_COVER_NONE, __func__, &call);
+	segment.native = native;
+	segment.number = 0U;
+	agent->segment = &segment;
+
 	/* The native itself, which took off its own pins at most: without the receiver's, the receiver was in no slot meanwhile. */
 	status = native(realm, this_value, args, count, result);
 	assert(heap->head.pin_count > mark);
+	vm_segment_leave(agent, &call);
 
 	/* Its pins, and the receiver's. */
 	vm_pin_leave(heap, mark);
@@ -1575,12 +1682,15 @@ function_trace(
 {
 	struct vm_function *function;
 
-	/* The object's shape, prototype, slots and elements. */
+	/* The object's shape, prototype, slots and elements; a stale one has only the function that took its place. */
 	vm_object_trace(visitor, cell);
+	if ((cell->gc & VM_GC_STALE) != 0U)
+		return;
 
 	/* The code unit it runs, the environment it runs in, and its data. */
 	function = (struct vm_function *)cell;
-	vm_visit_fixed(visitor, function->realm_owner);
+	if ((function->object.reserved & VM_FUNCTION_REALM_CELL) != 0U)
+		vm_visit_fixed(visitor, &function->realm->cell);
 	if (function->code != NULL)
 		vm_visit_fixed(visitor, (struct vm_cell *)function->code);
 	if (function->env != NULL)
@@ -1676,15 +1786,14 @@ function_init(
 	function->scope = VM_VALUE_UNDEFINED;
 
 	/* The empty shape and the prototype. */
-	error = vm_object_init(realm->heap, &function->object, realm->function_prototype);
+	error = vm_object_init(realm->heap, &function->object, VM_SLOT_BASE(struct vm_function), realm->function_prototype);
 	if (error != 0)
 		return error;
-	function->object.kind = VM_KIND_FUNCTION;
 
-	/* The realm, which the function keeps when that is a cell. */
+	/* The realm, which the function keeps when that is a cell; one that is none may be freed before the function. */
 	function->realm = realm;
 	if (realm->managed)
-		function->realm_owner = &realm->cell;
+		function->object.reserved |= VM_FUNCTION_REALM_CELL;
 
 	/* Succeeded: the function has no code, native or property yet. */
 	return 0;
@@ -1751,7 +1860,9 @@ function_define_first(
 	int error;
 
 	/* The shape the object must have now: the root for a first property, else the one before it. */
-	shape = heap->root_shape;
+	shape = vm_shape_root(heap, VM_SLOT_BASE(struct vm_function));
+	if (which == VM_FIRST_CONSTRUCTOR)
+		shape = vm_shape_root(heap, VM_SLOT_BASE(struct vm_object));
 	if (which == VM_FIRST_NAME)
 		shape = heap->first_shapes[VM_FIRST_LENGTH];
 	if (which == VM_FIRST_PROTOTYPE)
@@ -1761,7 +1872,7 @@ function_define_first(
 	/* A shape remembered takes the property in one step. */
 	shape = heap->first_shapes[which];
 	if (shape != NULL) {
-		error = vm_object_add_shaped(heap, vm_object_of(*object), shape, slot, *value);
+		error = vm_object_add_shaped(heap, vm_object_of(*object), shape, vm_slot_at_number(shape, slot), *value);
 		if (error != 0)
 			return error;
 		return 0;

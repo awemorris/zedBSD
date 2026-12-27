@@ -84,6 +84,15 @@
  */
 #define VM_TERMINATED (-3)
 
+struct vm_realm;
+
+/*
+ * A native function: what it does when called, with the this value and
+ * the arguments; it stores its result, and returns 0, VM_THROWN with the
+ * realm's exception set, or an errno value.
+ */
+typedef int (*vm_native)(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
 /*
  * A piece of work lent with a heap to another thread (vm_heap_lend), which
  * runs no script: its outcome, 0 or an errno value.
@@ -95,6 +104,18 @@ typedef int (*vm_lend_work)(void *argument);
  * the work's outcome once it ran, while the calling thread waits.
  */
 typedef int (*vm_lender)(void *context, vm_lend_work work, void *argument);
+
+/*
+ * A stretch of C code: from where a native or a piece of the host's work
+ * begins to where it calls a script or a native.  native is the native it
+ * begins with (NULL for the host's work and for what runs at a native's
+ * end), and number the number it has once something in it asked for a cover
+ * (vm/gc.h), 0 until then.
+ */
+struct vm_segment {
+	vm_native native;
+	uint64_t number;
+};
 
 /*
  * The tasks of the heaps that run on one thread at a time (an agent): the
@@ -121,6 +142,16 @@ typedef int (*vm_lender)(void *context, vm_lend_work work, void *argument);
  * when the running unit began, unit_weak whether it is a phase that gives
  * way to a unit begun in it, unit_resume whether the phase goes on after
  * that unit).  An agent with no hook runs no units.
+ *
+ * What the C code on the stack keeps (vm/gc.h), all of it the running
+ * thread's alone: segment is the stretch of C code that runs now, NULL while
+ * a script does; task_segment is that of the host's piece of work, and
+ * segments the last number a stretch got (no number is given twice).  calls
+ * counts the calls from C code to a script or a native that have not
+ * returned, and uncovered those of them that came without a cover; blocker
+ * is the name of the function that made the first of these.  body_heaps
+ * counts the agent's heaps with fixed cells to let go of.  began_on tells
+ * the thread that began the piece of work, for the check that it ends there.
  */
 typedef void (*vm_unit_hook)(void *context, int64_t length_us, int counted);
 
@@ -137,6 +168,14 @@ struct vm_agent {
 	uint64_t unit_started_ns;
 	uint32_t unit_weak;
 	uint32_t unit_resume;
+	struct vm_segment *segment;
+	struct vm_segment task_segment;
+	uint64_t segments;
+	uint32_t uncovered;
+	uint32_t calls;
+	uint32_t body_heaps;
+	const char *blocker;
+	const void *began_on;
 };
 
 /* What terminate holds while the running task has a deadline and nobody asked it to end: no task has this number. */
@@ -163,18 +202,9 @@ struct vm_agent {
  * A global object whose data properties may hold values made later
  * (VM_VALUE_LAZY_TAG); its internal value is its realm, whose lazy_make
  * makes them.  The code that reads its slots without a lookup (the global
- * caches) checks for them by this flag.  No flag bit of the low 8 is left
- * after it.
+ * caches) checks for them by this flag.
  */
 #define VM_OBJECT_LAZY_SLOTS 0x80U
-/*
- * The flags take the low 8 bits; the high 24 hold the object's identity, a
- * number given the first time something needs one that stays when the
- * object moves (0 until then): a Map or a Set hashes an object key by it,
- * not by its address.  Flags are only ever set and cleared with | and &.
- */
-#define VM_OBJECT_IDENTITY_SHIFT 8U
-
 /* The hints of ToPrimitive: which of valueOf and toString is tried first. */
 #define VM_HINT_DEFAULT 0
 #define VM_HINT_NUMBER 1
@@ -492,12 +522,24 @@ struct vm_cell_type {
  * The header at the start of every cell.
  *
  * A cell's own structure begins with this header, so a pointer to the
- * structure is a pointer to its cell.
+ * structure is a pointer to its cell.  The collector here writes size and
+ * does not read it, and of gc it knows VM_GC_STALE alone: the rest is for the
+ * collector that moves cells (vm/cell.h), whose cells begin with the same 16
+ * bytes.
  */
 struct vm_cell {
 	const struct vm_cell_type *type;
+	/* What the cell takes up, in units of 8 bytes, the header included. */
+	uint32_t size;
+	uint32_t gc;
 };
 #endif
+
+/* The header is as long as the one of vm/cell.h. */
+_Static_assert(sizeof(void *) != 8U || sizeof(struct vm_cell) == 16U, "the header of a cell is 16 bytes");
+
+/* In gc: the cell is an object that a larger one replaced (struct vm_object).  vm/cell.h says the same. */
+#define VM_GC_STALE		0x80U
 
 /*
  * A string in the heap: Latin-1 (one byte per unit) or UTF-16.
@@ -592,9 +634,17 @@ struct vm_weak_type {
 	void (*update)(struct vm_heap *heap, struct vm_cell *cell);
 };
 
+struct vm_cover;
+struct vm_incumbent_saved;
 #if !VM_HEAP_NEW
 /* One pin of a running C function (vm/gc.h). */
 struct vm_pin_entry;
+
+/* An incumbent realm set aside while a callback runs. */
+struct vm_incumbent_saved;
+
+/* The word of C code on the cells it holds (vm/gc.h). */
+struct vm_cover;
 
 /*
  * The ranges the write barrier compares with, at the start of every heap
@@ -612,6 +662,9 @@ struct vm_pin_entry;
  *
  * pins is the stack of the slots the running C functions told the collector
  * of (vm/gc.h): pin_count entries, with room for pin_committed.
+ *
+ * incumbent_saved is what vm_incumbent_enter set aside last, the head of a
+ * chain of all that is set aside now.
  */
 struct vm_heap_head {
 	uintptr_t target_base;
@@ -625,6 +678,7 @@ struct vm_heap_head {
 	struct vm_pin_entry *pins;
 	size_t pin_count;
 	size_t pin_committed;
+	struct vm_incumbent_saved *incumbent_saved;
 };
 
 /*
@@ -701,37 +755,89 @@ struct vm_bigint {
 
 /*
  * An object: its shape (which names its properties and where each one's
- * value is), its prototype (NULL for none), the values of its named
- * properties, and its elements (the values of its index properties with
- * the default attributes, densely, VM_VALUE_EMPTY for a hole).
+ * value is), its prototype, the values of its named properties (slots), and
+ * its elements (the values of its index properties with the default
+ * attributes, densely, VM_VALUE_EMPTY for a hole).
  *
- * The slots and the elements are malloc'd and freed with the cell.  For an
- * array, length is the array's length; for other objects it is one past
+ * All of it is one cell: this structure, the fields of the object's own
+ * type, if any, the slots, and the elements, which begin elements_at bytes
+ * from the cell's start and go on to its end.  The slots begin where the
+ * shape says and end where the elements begin.  So an object that needs more
+ * room is replaced by a larger one (vm_object_replace, vm/object.c), and
+ * the old cell is stale from then on: its shape is no object's, it has room
+ * for no element, and link.newer is the object that took its place.  A value
+ * that refers to a stale object stands for the object in use, and
+ * vm_object_of and vm_object_now report that one; the collector puts it into
+ * the slots it visits.  Of a stale object only the type, kind and a
+ * function's code, realm, native, construct and env may be read.
+ *
+ * link.prototype is an object's value, or VM_VALUE_NULL for none
+ * (vm_object_prototype and vm_object_put_prototype read and write it).  For
+ * an array, length is the array's length; for other objects it is one past
  * the highest element in use.  kind is an enum vm_object_kind, and
  * internal the value a wrapper holds (a Boolean's, Number's or String's
  * primitive, or a platform object's cell: the DOM node or the event it
- * stands for).  reserved means what the kind makes it mean, and is zero
- * for a kind that gives it no meaning: a function's flags (VM_FUNCTION_*),
- * or what a platform object of a list keeps (its kind of list, its count).
- * Every kind of object (functions, the DOM's wrappers, and later Wasm
- * instances) begins with this structure.
+ * stands for).  identity is a number given the first time something needs
+ * one that stays when the object moves (0 until then): a Map or a Set hashes
+ * an object key by it, not by its address.  reserved means what the kind
+ * makes it mean, and is zero for a kind that gives it no meaning: a
+ * function's flags (VM_FUNCTION_*), or what a platform object of a list
+ * keeps (its kind of list, its count).  Every kind of object (functions, the
+ * DOM's wrappers, and later Wasm instances) begins with this structure.
  */
 struct vm_object {
 	struct vm_cell cell;
 	struct vm_shape *shape;
-	struct vm_object *prototype;
-	vm_value *slots;
-	uint32_t slot_capacity;
-	uint32_t flags;
-	vm_value *elements;
-	uint32_t length;
-	uint32_t element_capacity;
-	uint32_t kind;
-	uint32_t reserved;
+	union {
+		vm_value prototype;
+		vm_value newer;
+	} link;
 	vm_value internal;
+	uint32_t elements_at;
+	uint32_t element_capacity;
+	uint32_t length;
+	uint16_t flags;
+	uint16_t kind;
+	uint32_t identity;
+	uint32_t reserved;
 	/* Optional C property operations expose native live views without stored fake slots. */
 	const struct vm_native_operations *native_operations;
 };
+
+/* Reports the value of the object in use for a cell's value that may be a stale object's; that of any other cell is reported as it is. */
+static __inline vm_value
+vm_value_newest(
+	vm_value value)
+{
+	const struct vm_object *object;
+
+	/* Follows the objects that were replaced to the one that was not. */
+	object = (const struct vm_object *)(const void *)vm_value_as_cell(value);
+	while ((object->cell.gc & VM_GC_STALE) != 0U) {
+		value = object->link.newer;
+		object = (const struct vm_object *)(const void *)vm_value_as_cell(value);
+	}
+
+	/* The cell of value has not been replaced. */
+	return value;
+}
+
+/*
+ * Where in an object's memory a slot's value is: bytes from the start of its
+ * cell.  It is a type of its own, so that it is not taken for a
+ * slot's number, which counts values: only the functions below go from one to
+ * the other.  Two objects of one shape have a slot at the same place.
+ */
+struct vm_slot_at {
+	uint32_t bytes;
+};
+
+/*
+ * Where the slots of an object begin that starts with a type's structure: the
+ * structure's size, in whole values.  Each has a root shape of its own
+ * (vm_shape_root), so that the objects of one shape have the same.
+ */
+#define VM_SLOT_BASE(type)	((uint32_t)((sizeof(type) + sizeof(vm_value) - 1U) / sizeof(vm_value) * sizeof(vm_value)))
 
 /*
  * An accessor property's getter and setter (each a function, or
@@ -805,13 +911,6 @@ struct vm_native_operations {
 };
 
 /*
- * A native function: what it does when called, with the this value and
- * the arguments; it stores its result, and returns 0, VM_THROWN with the
- * realm's exception set, or an errno value.
- */
-typedef int (*vm_native)(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-
-/*
  * A function: an object that can be called, with its realm and what runs
  * when it is called: a code unit of bytecode (with the environment of the
  * code it was made in, NULL for none), or a native function.  A native
@@ -823,8 +922,6 @@ typedef int (*vm_native)(struct vm_realm *realm, vm_value this_value, const vm_v
 struct vm_function {
 	struct vm_object object;
 	struct vm_realm *realm;
-	/* Only managed owner cells are traced; raw manual realms may be retired. */
-	struct vm_cell *realm_owner;
 	vm_native native;
 	vm_native construct;
 	struct vm_code *code;
@@ -847,6 +944,9 @@ struct vm_function {
 
 /* A function of the browser's own code made a method (vm_function_make_method): it cannot be used with new. */
 #define VM_FUNCTION_METHOD	0x2U
+
+/* The function's realm is a cell of the heap, which the function keeps. */
+#define VM_FUNCTION_REALM_CELL	0x4U
 
 /* The errors of the script or module are muted: the page is told only "Script error." about them. */
 #define VM_SOURCE_MUTED		0x1U
@@ -897,15 +997,15 @@ struct vm_script_source {
 #define VM_SOURCE_FUNCTION	0x10U
 
 /*
- * One frame of a captured call stack: the function's name (NULL for an
- * anonymous one), the source metadata of the script it is in (undefined
- * when it has none), the function and the this value it was called with
+ * One frame of a captured call stack: the function's name (the empty value
+ * for an anonymous one), the source metadata of the script it is in
+ * (undefined when it has none), the function and the this value it was called with
  * (what the text of the frame names the receiver's type and the property
  * after), the position of the call or construction that is running in it
  * (line 0 when not known), and VM_FRAME_* flags.
  */
 struct vm_stack_frame {
-	struct vm_string *name;
+	vm_value name;
 	vm_value source;
 	vm_value function;
 	vm_value receiver;
@@ -938,6 +1038,8 @@ struct vm_native_frame {
 	const vm_value *args;
 	unsigned count;
 	vm_value *result;
+	/* The stretch of C code the native begins. */
+	struct vm_segment segment;
 };
 
 /* vm_stack_capture: a skip function that is not on the stack keeps every frame (Error.captureStackTrace's own frame, when it was called from C). */
@@ -947,17 +1049,18 @@ struct vm_native_frame {
  * The call stack as it was when an error was made, innermost frame first.
  *
  * An error object keeps it until the error's stack text is first read;
- * then text holds that text and the frames are dropped (count 0).  message
- * is the message the error was made with (empty without one), which heads
- * the text whatever the message is when it is read; it is NULL only in a
- * stack Error.captureStackTrace took of an object that is no error, whose
- * text is written at once with the message the object has then.  The frames' names and
- * source metadata are the cells it keeps alive.
+ * then text holds that text and the frames are dropped (count 0); before, it
+ * is the empty value.  message is the message the error was made with (an
+ * empty string without one), which heads the text whatever the message is
+ * when it is read; it is the empty value only in a stack
+ * Error.captureStackTrace took of an object that is no error, whose text is
+ * written at once with the message the object has then.  The frames' names
+ * and source metadata are the cells it keeps alive.
  */
 struct vm_stack_trace {
 	struct vm_cell cell;
-	struct vm_string *text;
-	struct vm_string *message;
+	vm_value text;
+	vm_value message;
 	uint32_t count;
 	struct vm_stack_frame frames[];
 };
@@ -1421,7 +1524,9 @@ vm_value vm_common_key_get(struct vm_heap *heap, unsigned which);
 
 /* Objects (object.c). */
 int vm_proxy_revoke(struct vm_realm *realm, vm_value proxy);
-int vm_object_init(struct vm_heap *heap, struct vm_object *object, struct vm_object *prototype);
+int vm_object_init(struct vm_heap *heap, struct vm_object *object, uint32_t slot_base, struct vm_object *prototype);
+struct vm_object *vm_object_alloc(struct vm_heap *heap, const struct vm_cell_type *type, uint32_t slot_base, uint32_t kind);
+int vm_object_replace(struct vm_heap *heap, vm_value *slot, uint32_t slots, uint32_t elements);
 struct vm_symbol *vm_symbol_create(struct vm_heap *heap, vm_value description);
 
 /*
@@ -1450,13 +1555,13 @@ int vm_object_order_keys(struct vm_heap *heap, struct vm_object *object, const v
  * object as it was.  It may collect: the caller's pointer to the object is
  * stale after it, and so is the value the caller gave.
  */
-int vm_object_add_shaped(struct vm_heap *heap, struct vm_object *object, struct vm_shape *shape, uint32_t slot, vm_value value);
+int vm_object_add_shaped(struct vm_heap *heap, struct vm_object *object, struct vm_shape *shape, struct vm_slot_at at, vm_value value);
 /*
  * Adds a property by the shape that names it when its slot is there already:
  * 1 when it added it, 0 when it has no room and left the object as it was.
  * It is not a status, and it never collects.
  */
-int vm_object_add_in_room(struct vm_heap *heap, struct vm_object *object, struct vm_shape *shape, uint32_t slot, vm_value value);
+int vm_object_add_in_room(struct vm_heap *heap, struct vm_object *object, struct vm_shape *shape, struct vm_slot_at at, vm_value value);
 /*
  * Adds a named property that the object lacks to an object that takes a new
  * one (the caller makes sure of both), in slots the collector knows.  0, or
@@ -1511,10 +1616,15 @@ int vm_object_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb
 int vm_object_prevent_extensions(struct vm_object *object, int *done);
 void vm_object_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 uint32_t vm_object_identity(struct vm_heap *heap, struct vm_object *object);
-void vm_object_finalize(struct vm_heap *heap, struct vm_cell *cell);
+
+/* Finds the slot of a number (as vm_shape_keys gives them) in an object, good until the next call that may collect. */
+vm_value *vm_object_slot(struct vm_object *object, uint32_t slot);
 
 /* Shapes (shape.c). */
-struct vm_shape *vm_shape_root(struct vm_heap *heap);
+int vm_shape_roots_create(struct vm_heap *heap);
+/* The shape without properties of the objects whose slots begin at a VM_SLOT_BASE, and that of the objects of a shape: made with the heap, so neither fails nor collects. */
+struct vm_shape *vm_shape_root(struct vm_heap *heap, uint32_t slot_base);
+struct vm_shape *vm_shape_root_of(struct vm_heap *heap, const struct vm_shape *shape);
 struct vm_shape *vm_shape_add(struct vm_heap *heap, struct vm_shape *shape, vm_value key, uint32_t attributes);
 int vm_shape_find(struct vm_shape *shape, vm_value key, uint32_t *slot, uint32_t *attributes);
 /* The shape made before from a shape by adding a key with attributes, or NULL; it makes nothing. */
@@ -1552,8 +1662,13 @@ struct vm_realm *vm_incumbent_realm(const struct vm_heap *heap);
 vm_value vm_incumbent_source(const struct vm_heap *heap);
 struct vm_function *vm_incumbent_frame_position(const struct vm_heap *heap, uint32_t *line, uint32_t *column);
 
-/* What vm_incumbent_enter replaced, for vm_incumbent_leave to put back. */
+/*
+ * What vm_incumbent_enter replaced, for vm_incumbent_leave to put back: a
+ * variable of the function that calls both, which does not return between
+ * them, for the heap refers to it (outer is what was set aside before).
+ */
 struct vm_incumbent_saved {
+	struct vm_incumbent_saved *outer;
 	struct vm_realm *incumbent;
 	struct interpreter *floor;
 };
@@ -1567,6 +1682,8 @@ int vm_realm_create(struct vm_heap *heap, struct vm_realm **realm);
 /* Makes a collectible child realm; only the heap destroys its resources. */
 int vm_realm_create_managed(struct vm_heap *heap, struct vm_realm **realm);
 void vm_realm_destroy(struct vm_realm *realm);
+/* Puts right the realm's own references to objects that were replaced since they were stored, which a collection does as well. */
+void vm_realm_follow(struct vm_realm *realm);
 int vm_enqueue_job(struct vm_realm *realm, vm_value callback, vm_value argument);
 int vm_run_jobs(struct vm_realm *realm, vm_job_report report, vm_job_failure failure, void *context);
 size_t vm_jobs_pending(const struct vm_heap *heap);
@@ -1843,6 +1960,10 @@ vm_heap_visit(
 	if ((uintptr_t)*slot - head->reach_base >= head->reach_size)
 		return;
 
+	/* The slot of an object that was replaced refers to the one in use from now on; none is left when the slots are fixed. */
+	if (head->gc_phase != VM_GC_PHASE_FIX)
+		*slot = vm_value_as_cell(vm_value_newest(vm_value_cell(*slot)));
+
 	/* A collection that moves nothing marks the cell, which stays where it is. */
 	if (head->gc_phase == VM_GC_PHASE_NONE) {
 		vm_heap_mark_reached(heap, *slot);
@@ -1871,6 +1992,10 @@ vm_heap_visit_value(
 	head = (const struct vm_heap_head *)(const void *)heap;
 	if ((uintptr_t)*slot - head->reach_base >= head->reach_size)
 		return;
+
+	/* The slot of an object that was replaced refers to the one in use from now on; none is left when the slots are fixed. */
+	if (head->gc_phase != VM_GC_PHASE_FIX)
+		*slot = vm_value_newest(*slot);
 
 	/* A collection that moves nothing marks the cell, which stays where it is. */
 	if (head->gc_phase == VM_GC_PHASE_NONE) {
@@ -1903,7 +2028,8 @@ vm_heap_visit_value(
 /*
  * The mark of a field that refers to one of the script's own cells and is
  * marked by value, which pins the cell: a pointer to a cell's structure
- * (FIELD), a value (VALUE), and a value marked as a word (WORD).  In the
+ * (FIELD, which has the object in use from then on if it was that of a
+ * replaced one), a value (VALUE), and a value marked as a word (WORD).  In the
  * programs of the test of moving (VM_GC_TEST_STACK) it is a visit instead, so
  * that a pin does not hide who else kept the cell's old address, and so it is
  * with the heap of vm/cell.h, where a mark pins nothing.
@@ -1913,7 +2039,13 @@ vm_heap_visit_value(
 #define VM_HEAP_TRACE_VALUE(heap, field)	vm_heap_visit_value((heap), &(field))
 #define VM_HEAP_TRACE_WORD(heap, field)		vm_heap_visit_value((heap), &(field))
 #else
-#define VM_HEAP_TRACE_FIELD(heap, field)	vm_heap_mark((heap), (struct vm_cell *)(void *)(field))
+#define VM_HEAP_TRACE_FIELD(heap, field)					\
+	do {									\
+		struct vm_cell *vm_traced_ = vm_value_as_cell(vm_value_newest(vm_value_cell(field)));	\
+		vm_heap_mark((heap), vm_traced_);				\
+		if (vm_traced_ != (struct vm_cell *)(void *)(field))		\
+			(field) = (void *)vm_traced_;				\
+	} while (0)
 #define VM_HEAP_TRACE_VALUE(heap, field)	vm_heap_mark_value((heap), (field))
 #define VM_HEAP_TRACE_WORD(heap, field)		vm_heap_mark_word((heap), (field))
 #endif
@@ -2013,6 +2145,8 @@ vm_heap_barrier(
 
 /* A call with an array of arguments (spread.c). */
 int vm_call_array(struct vm_realm *realm, vm_value function, vm_value this_value, vm_value array, int construct, vm_value *result);
+/* The same with the cover of the C code that calls (vm/gc.h) and its name. */
+int vm_call_array_from(struct vm_cover cover, const char *name, struct vm_realm *realm, vm_value function, vm_value this_value, vm_value array, int construct, vm_value *result);
 
 /* Promises (promise.c). */
 int vm_promise_create(struct vm_realm *realm, struct vm_object *prototype, vm_value *promise);

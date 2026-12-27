@@ -1973,7 +1973,7 @@ details_toggle_unqueue(
 		if (!timer->own || timer->animation || !vm_value_is_object(timer->callback) ||
 		    vm_value_as_cell(timer->callback)->type != &vm_function_type)
 			continue;
-		function = (const struct vm_function *)vm_value_as_cell(timer->callback);
+		function = vm_function_of(timer->callback);
 		if (function->native != details_toggle_task || function->data != vm_value_cell(element))
 			continue;
 

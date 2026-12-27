@@ -219,7 +219,7 @@ compression_of(
 	}
 
 	/* One the binding made. */
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_PLATFORM) {
 		status = bind_throw_illegal(realm);
 		return status;
@@ -291,8 +291,8 @@ compression_open(
 		compression_close(state);
 		return ENOMEM;
 	}
-	object->kind = VM_KIND_PLATFORM;
-	object->internal = vm_value_cell(state);
+	vm_object_now(object)->kind = VM_KIND_PLATFORM;
+	vm_object_now(object)->internal = vm_value_cell(state);
 
 	/* Succeeded: the handle. */
 	*result = vm_value_cell(object);

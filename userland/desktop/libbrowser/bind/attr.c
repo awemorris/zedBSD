@@ -1100,7 +1100,7 @@ map_this(
 		status = bind_throw_illegal(realm);
 		return status;
 	}
-	object = (struct vm_object *)vm_value_as_cell(this_value);
+	object = vm_object_of(this_value);
 	if (object->native_operations != &map_native) {
 		status = bind_throw_illegal(realm);
 		return status;
@@ -1139,7 +1139,7 @@ map_get_own(
 	int status;
 
 	/* An index takes precedence; a missing one never falls through to the names. */
-	element = (struct dom_element *)vm_value_as_cell(object->internal);
+	element = (struct dom_element *)vm_value_as_cell(vm_object_now(object)->internal);
 	attributes = VM_PROPERTY_CONFIGURABLE;
 	if (bind_legacy_index_key(key, &index)) {
 		if ((size_t)index >= element->attribute_count)
@@ -1161,7 +1161,7 @@ map_get_own(
 			return 0;
 
 		/* A property of the object or its prototypes hides the name. */
-		visible = bind_legacy_name_visible(object, key);
+		visible = bind_legacy_name_visible(element->node.document->heap, object, key);
 		if (visible <= 0)
 			return visible;
 	}
@@ -1198,7 +1198,7 @@ map_own_keys(
 	int status;
 
 	/* The indices come first. */
-	element = (struct dom_element *)vm_value_as_cell(object->internal);
+	element = (struct dom_element *)vm_value_as_cell(vm_object_now(object)->internal);
 	for (index = 0; index < element->attribute_count; index++) {
 		key = vm_value_int32((int32_t)index);
 		status = wb_vector_push(keys, &key);
@@ -1236,7 +1236,7 @@ map_own_keys(
 			return status;
 
 		/* A name that is a property of the object or its prototypes is not listed. */
-		visible = bind_legacy_name_visible(object, key);
+		visible = bind_legacy_name_visible(heap, object, key);
 		if (visible < 0)
 			return -visible;
 		if (!visible)
@@ -1287,7 +1287,7 @@ map_define(
 		return 0;
 
 	/* A name an attribute answers to has no setter. */
-	element = (struct dom_element *)vm_value_as_cell(object->internal);
+	element = (struct dom_element *)vm_value_as_cell(vm_object_now(object)->internal);
 	name = (struct vm_string *)vm_value_as_cell(key);
 	if (dom_element_find_attribute_qualified(element, name,
 	    element->ns == DOM_NS_HTML && element->node.document->content == DOM_CONTENT_HTML) != NULL)
@@ -1316,7 +1316,7 @@ map_delete(
 	/* A missing index deletes; a current one stays. */
 	*handled = 1;
 	*deleted = 1;
-	element = (struct dom_element *)vm_value_as_cell(object->internal);
+	element = (struct dom_element *)vm_value_as_cell(vm_object_now(object)->internal);
 	if (bind_legacy_index_key(key, &index)) {
 		if ((size_t)index < element->attribute_count)
 			*deleted = 0;

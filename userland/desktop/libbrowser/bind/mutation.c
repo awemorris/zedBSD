@@ -413,7 +413,7 @@ bind_mutation_disconnect(
 	kept = 0;
 	for (index = 0; index < agent->pending.count; index++) {
 		observer = (struct mutation_observer *)items[index];
-		if (observer->owner_global != window->realm->anchor) {
+		if (!vm_same_object_at(observer->owner_global, window->realm->anchor)) {
 			items[kept++] = items[index];
 			continue;
 		}
@@ -427,7 +427,7 @@ bind_mutation_disconnect(
 	items = agent->notifying.items;
 	for (index = 0; index < agent->notifying.count; index++) {
 		observer = (struct mutation_observer *)items[index];
-		if (observer->owner_global != window->realm->anchor)
+		if (!vm_same_object_at(observer->owner_global, window->realm->anchor))
 			continue;
 		wb_vector_clear(&observer->records);
 		mutation_purge_core(observer->core, MUTATION_PURGE_TRANSIENT, 0);
@@ -507,8 +507,8 @@ mutation_agent_of(
 
 	/* The top-level window's, when it still has its host. */
 	agent = NULL;
-	if (window->top_global != NULL && vm_value_is_cell(window->top_global->internal)) {
-		top = bind_window_of((struct vm_realm *)vm_value_as_cell(window->top_global->internal));
+	if (window->top_global != NULL && vm_value_is_cell(vm_object_now(window->top_global)->internal)) {
+		top = bind_window_of((struct vm_realm *)vm_value_as_cell(vm_object_now(window->top_global)->internal));
 		if (top != NULL && top != window && top->realm->heap == window->realm->heap)
 			agent = mutation_agent_of(top);
 	}
@@ -573,10 +573,10 @@ bind_mutation_attribute(
 	if (element->custom_state == DOM_CUSTOM_BUILT && window != NULL && !window->detached && window->custom_observer != NULL) {
 		custom = (struct mutation_observer *)window->custom_observer;
 		if (window->custom_names != NULL) {
-			filter = (struct vm_object *)window->custom_names;
+			filter = vm_object_of(vm_value_cell(window->custom_names));
 			allowed = 0;
 			for (position = 0; position < filter->length && !allowed; position++)
-				allowed = vm_string_equal((struct vm_string *)vm_value_as_cell(filter->elements[position]), name);
+				allowed = vm_string_equal((struct vm_string *)vm_value_as_cell(vm_object_elements(filter)[position]), name);
 			if (!allowed)
 				custom = NULL;
 		}
@@ -615,10 +615,10 @@ bind_mutation_attribute(
 			if (registrations[index].filter != NULL) {
 				if (ns != DOM_NS_NONE)
 					continue;
-				filter = (struct vm_object *)registrations[index].filter;
+				filter = vm_object_of(vm_value_cell(registrations[index].filter));
 				allowed = 0;
 				for (position = 0; position < filter->length; position++) {
-					filter_name = (struct vm_string *)vm_value_as_cell(filter->elements[position]);
+					filter_name = (struct vm_string *)vm_value_as_cell(vm_object_elements(filter)[position]);
 					same = vm_string_equal(filter_name, name);
 					if (same) {
 						allowed = 1;
@@ -729,7 +729,7 @@ bind_mutation_custom(
 	if (names != VM_VALUE_NULL && names != VM_VALUE_UNDEFINED) {
 		if (!vm_value_is_object(names))
 			return vm_throw_type_error(realm, "The custom element attribute names are not an array.");
-		source = (struct vm_object *)vm_value_as_cell(names);
+		source = vm_object_of(names);
 		if ((source->flags & VM_OBJECT_ARRAY) == 0)
 			return vm_throw_type_error(realm, "The custom element attribute names are not an array.");
 	}
@@ -755,9 +755,9 @@ bind_mutation_custom(
 			if (status != 0)
 				break;
 			roots[2] = vm_value_as_cell(made);
-			array = (struct vm_object *)roots[2];
-			for (index = 0; index < source->length; index++) {
-				member = index < source->element_capacity ? source->elements[index] : VM_VALUE_EMPTY;
+			array = vm_object_of(vm_value_cell(roots[2]));
+			for (index = 0; index < vm_object_now(source)->length; index++) {
+				member = index < vm_object_now(source)->element_capacity ? vm_object_elements(vm_object_now(source))[index] : VM_VALUE_EMPTY;
 				if (member == VM_VALUE_EMPTY || !vm_value_is_string(member)) {
 					status = vm_throw_type_error(realm, "A custom element attribute name is not a string.");
 					break;
@@ -2070,9 +2070,9 @@ mutation_owner_window(
 	struct vm_realm *realm;
 
 	/* The owner global's payload is the realm of the window the observer was made in. */
-	if (observer->owner_global == NULL || !vm_value_is_cell(observer->owner_global->internal))
+	if (observer->owner_global == NULL || !vm_value_is_cell(vm_object_now(observer->owner_global)->internal))
 		return NULL;
-	realm = (struct vm_realm *)vm_value_as_cell(observer->owner_global->internal);
+	realm = (struct vm_realm *)vm_value_as_cell(vm_object_now(observer->owner_global)->internal);
 
 	/* A window that released its host takes no more records; a detached one still delivers while alive. */
 	window = bind_window_of(realm);
@@ -2098,7 +2098,7 @@ mutation_callback_window(
 	/* Only an ordinary function knows its realm. */
 	if (!vm_value_is_object(observer->callback) || vm_value_as_cell(observer->callback)->type != &vm_function_type)
 		return owner;
-	function = (struct vm_function *)vm_value_as_cell(observer->callback);
+	function = vm_function_of(observer->callback);
 	if (function->realm == NULL)
 		return owner;
 
@@ -2428,7 +2428,7 @@ mutation_record_of(
 		status = bind_throw_illegal(realm);
 		return status;
 	}
-	object = (struct vm_object *)vm_value_as_cell(receiver);
+	object = vm_object_of(receiver);
 	if (object->native_operations != &mutation_record_native || !vm_value_is_cell(object->internal)) {
 		status = bind_throw_illegal(realm);
 		return status;
@@ -2460,7 +2460,7 @@ mutation_observer_of(
 		status = bind_throw_illegal(realm);
 		return status;
 	}
-	object = (struct vm_object *)vm_value_as_cell(receiver);
+	object = vm_object_of(receiver);
 	if (object->native_operations != &mutation_observer_native || !vm_value_is_cell(object->internal)) {
 		status = bind_throw_illegal(realm);
 		return status;
@@ -2525,8 +2525,8 @@ mutation_record_list(
 
 	/* The lists belong to the window the record was made in while it lives, else to that of the changed node. */
 	window = NULL;
-	if (record->global != NULL && vm_value_is_cell(record->global->internal))
-		window = bind_window_of((struct vm_realm *)vm_value_as_cell(record->global->internal));
+	if (record->global != NULL && vm_value_is_cell(vm_object_now(record->global)->internal))
+		window = bind_window_of((struct vm_realm *)vm_value_as_cell(vm_object_now(record->global)->internal));
 	if (window == NULL || window->detached)
 		window = mutation_window_for(realm, record->target);
 	if (window == NULL)
@@ -2542,14 +2542,13 @@ mutation_record_list(
 		return status;
 
 	/* A snapshot takes the prototype of its node's document; a record's list takes that of the record's window. */
-	wrapper = (struct vm_object *)vm_value_as_cell(made);
-	if (wrapper->prototype != window->prototypes[BIND_NODE_LIST]) {
-		wrapper->prototype = window->prototypes[BIND_NODE_LIST];
-		vm_heap_barrier(realm->heap, &wrapper->cell, wrapper->prototype);
+	wrapper = vm_object_of(made);
+	if (!vm_same_object_at(vm_object_prototype(wrapper), window->prototypes[BIND_NODE_LIST])) {
+		vm_object_put_prototype(realm->heap, wrapper, window->prototypes[BIND_NODE_LIST]);
 	}
 
 	/* The record keeps the list from now on. */
-	*slot = (struct vm_object *)vm_value_as_cell(made);
+	*slot = vm_object_of(made);
 	vm_heap_barrier_value(realm->heap, &record->cell, made);
 	*result = made;
 
@@ -3155,10 +3154,9 @@ mutation_observer_take_records(
 	window = bind_window_of(realm);
 	if (window != NULL && !window->detached) {
 		for (index = 0; index < observer->records.count; index++) {
-			wrapper = (struct vm_object *)vm_value_as_cell(((vm_value *)observer->records.items)[index]);
+			wrapper = vm_object_of(((vm_value *)observer->records.items)[index]);
 			record = (struct mutation_record *)vm_value_as_cell(wrapper->internal);
-			wrapper->prototype = window->prototypes[BIND_MUTATION_RECORD];
-			vm_heap_barrier(realm->heap, &wrapper->cell, wrapper->prototype);
+			vm_object_put_prototype(realm->heap, wrapper, window->prototypes[BIND_MUTATION_RECORD]);
 			record->global = realm->anchor;
 			vm_heap_barrier(realm->heap, &record->cell, record->global);
 		}
@@ -3391,13 +3389,13 @@ mutation_filter(
 				roots[3] = &name->cell;
 
 				/* The private array uses the VM's bounded integer-index representation. */
-				if (array->length > INT32_MAX) {
+				if (vm_object_now(array)->length > INT32_MAX) {
 					status = EOVERFLOW;
 					break;
 				}
 
 				/* Store the converted string, not the original mutable member. */
-				status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)array->length), vm_value_cell(name), VM_PROPERTY_DEFAULT);
+				status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)vm_object_now(array)->length), vm_value_cell(name), VM_PROPERTY_DEFAULT);
 				if (status != 0)
 					break;
 			}

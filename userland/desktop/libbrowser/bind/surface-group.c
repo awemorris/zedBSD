@@ -184,7 +184,7 @@ bind_surface_group(
 		return EINVAL;
 
 	/* Kept for the window; the window's trace marks it. */
-	window->surface_groups[group] = (struct vm_object *)vm_value_as_cell(made);
+	window->surface_groups[group] = vm_object_of(made);
 	*object = window->surface_groups[group];
 
 	/* Succeeded: the group is evaluated. */
@@ -548,7 +548,7 @@ surface_group_function(
 		return EINVAL;
 
 	/* The function. */
-	error = surface_group_own(realm, (struct vm_object *)vm_value_as_cell(implementation), name, function);
+	error = surface_group_own(realm, vm_object_of(implementation), name, function);
 	if (error != 0)
 		return error;
 
@@ -575,7 +575,7 @@ surface_group_own(
 		return ENOMEM;
 
 	/* The own property, which a script's literal makes a data property. */
-	found = vm_object_get_own(object, key, &property);
+	found = vm_object_get_own(realm->heap, object, key, &property);
 	if (found < 0) {
 		error = vm_lookup_status(found);
 		return error;
@@ -653,7 +653,7 @@ surface_group_host(
 	}
 
 	/* Succeeded: the host object is made. */
-	*host = made;
+	*host = vm_object_now(made);
 	return 0;
 }
 
@@ -930,7 +930,7 @@ surface_group_tokens_array(
 
 	/* Each token's entries. */
 	for (index = 0; index < count; index++) {
-		error = surface_group_token_fields(realm, source, &tokens[index], (struct vm_object *)vm_value_as_cell(array), (uint32_t)index * 4U);
+		error = surface_group_token_fields(realm, source, &tokens[index], vm_object_of(array), (uint32_t)index * 4U);
 		if (error != 0)
 			return error;
 	}

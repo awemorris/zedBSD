@@ -1405,7 +1405,7 @@ bind_computed_element(
 	is_object = vm_value_is_object(value);
 	if (!is_object)
 		return 0;
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_PLATFORM)
 		return 0;
 
@@ -1933,6 +1933,9 @@ computed_name_at(
 	struct dom_node *node;
 	const char *text;
 
+	/* The object in use: the caller may have one that was replaced. */
+	declaration = vm_const_object_now(declaration);
+
 	/* The list is the same for every element; the element only gives the heap. */
 	if (name != NULL)
 		*name = NULL;
@@ -1962,6 +1965,9 @@ computed_listed(
 	const struct vm_object *declaration)
 {
 	struct computed_ref *ref;
+
+	/* The object in use: the caller may have one that was replaced. */
+	declaration = vm_const_object_now(declaration);
 
 	/* Its element's, or empty for an invalid pseudo-element. */
 	ref = (struct computed_ref *)vm_value_as_cell(declaration->internal);

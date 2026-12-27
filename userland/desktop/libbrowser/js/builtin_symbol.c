@@ -288,7 +288,7 @@ js_builtin_install_tags(
 			return ENOMEM;
 
 		/* Reads only the constructor or namespace's own global binding. */
-		found = vm_object_get_own(realm->global, key, &property);
+		found = vm_object_get_own(realm->heap, realm->global, key, &property);
 		if (found < 0)
 			return vm_lookup_status(found);
 
@@ -297,7 +297,7 @@ js_builtin_install_tags(
 			continue;
 
 		/* Assigns the namespace object its built-in tag. */
-		error = js_builtin_tag(realm, (struct vm_object *)vm_value_as_cell(*property.value), globals[index]);
+		error = js_builtin_tag(realm, vm_object_of(*property.value), globals[index]);
 		if (error != 0)
 			return error;
 	}
@@ -337,7 +337,7 @@ js_builtin_install_tags(
 			return ENOMEM;
 
 		/* Reads only the constructor or namespace's own global binding. */
-		found = vm_object_get_own(realm->global, key, &property);
+		found = vm_object_get_own(realm->heap, realm->global, key, &property);
 		if (found < 0)
 			return vm_lookup_status(found);
 
@@ -346,7 +346,7 @@ js_builtin_install_tags(
 			continue;
 
 		/* Assigns the constructor its default species getter. */
-		error = js_builtin_species(realm, (struct vm_object *)vm_value_as_cell(*property.value));
+		error = js_builtin_species(realm, vm_object_of(*property.value));
 		if (error != 0)
 			return error;
 	}
@@ -429,7 +429,7 @@ symbol_for(
 
 	/* A symbol registered already. */
 	registry = realm->intrinsics[VM_INTRINSIC_SYMBOL_REGISTRY];
-	found = vm_object_get_own(registry, key, &property);
+	found = vm_object_get_own(realm->heap, registry, key, &property);
 	if (found < 0)
 		return vm_lookup_status(found);
 
@@ -614,7 +614,7 @@ symbol_this(
 	/* A Symbol object's symbol. */
 	is_object = vm_value_is_object(value);
 	if (is_object) {
-		object = (struct vm_object *)vm_value_as_cell(value);
+		object = vm_object_of(value);
 		if (object->kind == VM_KIND_SYMBOL) {
 			*symbol = (struct vm_symbol *)vm_value_as_cell(object->internal);
 			return 0;

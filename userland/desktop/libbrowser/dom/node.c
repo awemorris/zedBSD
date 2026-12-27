@@ -1088,13 +1088,22 @@ dom_element_remove_attribute_record(
 		dom_attribute_barrier(&attr->node, &attr->self);
 	}
 
+	/* Preserve a range input's current value before removing min, max, or step. */
+	if (old_ns == DOM_NS_NONE) {
+		error = dom_input_range_before_attribute(element, old_name);
+		if (error != 0)
+			return error;
+	}
+
 	/* Array compaction and select-state updates allocate no VM cells before the hook roots these snapshots. */
 	index = (size_t)(record - element->attributes);
 	after = element->attribute_count - index - 1U;
 	memmove(&element->attributes[index], &element->attributes[index + 1U], after * sizeof(*record));
 	element->attribute_count--;
-	if (old_ns == DOM_NS_NONE)
+	if (old_ns == DOM_NS_NONE) {
+		dom_input_range_after_attribute(element, old_name);
 		dom_select_attribute_changed(element, old_name, 1, 0);
+	}
 	node_attribute_changed(element, old_ns, old_name, old_value);
 
 	/* The retired strings are borrowed only until the hook establishes its temporary roots. */
@@ -1129,10 +1138,17 @@ dom_element_change_attribute(
 	uri = record->namespace_uri;
 	ns = record->ns;
 	old_value = record->value;
+	if (ns == DOM_NS_NONE) {
+		error = dom_input_range_before_attribute(element, name);
+		if (error != 0)
+			return error;
+	}
 	record->value = value;
 	dom_node_barrier(&element->node, value);
-	if (ns == DOM_NS_NONE)
+	if (ns == DOM_NS_NONE) {
+		dom_input_range_after_attribute(element, name);
 		dom_select_attribute_changed(element, name, 1, 1);
+	}
 	node_attribute_changed(element, ns, name, old_value);
 
 	/* The retired value is borrowed only until the hook establishes its temporary roots. */
@@ -1202,6 +1218,14 @@ dom_element_attach_attr(
 
 		/* The record is taken again, since the allocation may have come between. */
 		existing = &element->attributes[index];
+
+		/* Preserve a range input's current value before detaching old or replacing min, max, or step. */
+		if (existing->ns == DOM_NS_NONE) {
+			error = dom_input_range_before_attribute(element, existing->name);
+			if (error != 0)
+				return error;
+		}
+
 		old_value = existing->value;
 		old->self = *existing;
 		old->self.attr = NULL;
@@ -1214,8 +1238,10 @@ dom_element_attach_attr(
 		attr->owner = element;
 		dom_attribute_barrier(&element->node, existing);
 		dom_node_barrier(&attr->node, element);
-		if (existing->ns == DOM_NS_NONE)
+		if (existing->ns == DOM_NS_NONE) {
+			dom_input_range_after_attribute(element, existing->name);
 			dom_select_attribute_changed(element, existing->name, 1, 1);
+		}
 		node_attribute_changed(element, existing->ns, existing->name, old_value);
 		*replaced = old;
 		error = node_attribute_notify(element, existing->name, existing->ns, existing->namespace_uri, old_value);
@@ -1224,6 +1250,13 @@ dom_element_attach_attr(
 
 		/* Succeeded: the new Attr is on the element. */
 		return 0;
+	}
+
+	/* Preserve a range input's current value before adding a new min, max, or step Attr. */
+	if (attr->self.ns == DOM_NS_NONE) {
+		error = dom_input_range_before_attribute(element, attr->self.name);
+		if (error != 0)
+			return error;
 	}
 
 	/* A new attribute is the element's last. */
@@ -1236,6 +1269,8 @@ dom_element_attach_attr(
 	attr->owner = element;
 	dom_attribute_barrier(&element->node, record);
 	dom_node_barrier(&attr->node, element);
+	if (record->ns == DOM_NS_NONE)
+		dom_input_range_after_attribute(element, record->name);
 
 	/* The addition is reported, with no earlier value. */
 	error = node_attribute_notify(element, record->name, record->ns, record->namespace_uri, NULL);
@@ -2341,6 +2376,11 @@ node_set_attribute(
 	struct vm_string *old_value;
 	int error;
 
+	/* Preserve a range input's current value before min, max, or step changes. */
+	error = dom_input_range_before_attribute(element, name);
+	if (error != 0)
+		return error;
+
 	/* Existing attributes lend their retired value until the notification hook roots it. */
 	*committed = 0;
 	old_value = NULL;
@@ -2354,6 +2394,7 @@ node_set_attribute(
 		name = attribute->name;
 		attribute->value = value;
 		dom_node_barrier(&element->node, value);
+		dom_input_range_after_attribute(element, name);
 		dom_select_attribute_changed(element, name, 1, 1);
 		if (vm_string_equal(old_value, value)) {
 			/* The same value again: no style or layout can differ, so only the quiet generation grows. */
@@ -2367,6 +2408,7 @@ node_set_attribute(
 		error = dom_element_add_attribute(element, DOM_NS_NONE, NULL, name, value);
 		if (error != 0)
 			return error;
+		dom_input_range_after_attribute(element, name);
 	}
 
 	/* Publish commit before notifications can fail or reenter the declaration model. */

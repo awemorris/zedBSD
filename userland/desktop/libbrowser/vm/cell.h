@@ -343,6 +343,7 @@ struct vm_heap_head {
 	unsigned char *nursery_next;
 	unsigned char *nursery_end;
 	uint32_t color;
+	struct vm_incumbent_saved *incumbent_saved;
 };
 
 /* The engine's machine code and its own structures count on these places, where an address has 64 bits. */

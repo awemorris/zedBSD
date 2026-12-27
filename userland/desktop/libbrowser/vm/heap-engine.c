@@ -512,13 +512,13 @@ static int
 engine_fill(
 	struct vm_heap *heap)
 {
-	struct vm_shape *root;
+	int error;
 	unsigned index;
 
 	/* The root shape, so that giving a new object its shape never allocates. */
-	root = vm_shape_root(heap);
-	if (root == NULL)
-		return ENOMEM;
+	error = vm_shape_roots_create(heap);
+	if (error != 0)
+		return error;
 
 	/* The atoms of the common keys, which the atom table keeps for the heap's life. */
 	for (index = 0; index < VM_COMMON_KEY_COUNT; index++) {

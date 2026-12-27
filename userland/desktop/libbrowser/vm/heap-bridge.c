@@ -751,4 +751,24 @@ bridge_by_value(
 	abort();
 }
 
+/* Counts a read or a write that met a stale object; the end of the round collects when as much was lost to them as that costs. */
+void
+vm_heap_followed(
+	struct vm_heap *heap)
+{
+	uint64_t met;
+
+	/* The heap counts them, and raises its flag when there were many. */
+	heap->space.counts.follows++;
+	if (heap->follows_olds != heap->space.counts.olds) {
+		heap->follows_olds = heap->space.counts.olds;
+		heap->follows_before = heap->space.counts.follows;
+	}
+
+	/* As many as the older heap waits for: four for each live cell, of which one has 64 bytes about. */
+	met = heap->space.counts.follows - heap->follows_before;
+	if (met >= 65536U && met / 4U >= (heap->space.fixed_used + heap->space.tenure_used) / 64U)
+		heap_due_raise(&heap->space, HEAP_DUE_FOLLOW);
+}
+
 #endif

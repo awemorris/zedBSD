@@ -211,7 +211,7 @@ handler_source(
 	struct dom_element *element;
 
 	/* The window's come from the body element's attributes. */
-	if (current == vm_value_cell(window->realm->global))
+	if (vm_same_object(current, vm_value_cell(window->realm->global)))
 		return handler_body(window);
 
 	/* Otherwise only an HTML, SVG or MathML element's own. */
@@ -239,7 +239,7 @@ handler_applies(
 
 	/* The window's are the window's events. */
 	sets = handler_sets_of(type);
-	if (current == vm_value_cell(window->realm->global))
+	if (vm_same_object(current, vm_value_cell(window->realm->global)))
 		return (sets & (HANDLER_WINDOW | HANDLER_REFLECT)) != 0U;
 
 	/* An element's are of the element's sets, but the body and frameset elements' of the window's events are the window's. */
@@ -375,7 +375,7 @@ handler_scripting(
 	struct dom_node *node;
 
 	/* The window's handlers are of its own document; a target that is not a node has no content attributes. */
-	if (current == vm_value_cell(window->realm->global)) {
+	if (vm_same_object(current, vm_value_cell(window->realm->global))) {
 		view = window->document->view;
 	} else {
 		node = bind_node_of(current);
@@ -709,7 +709,7 @@ handler_target(
 		element = (struct dom_element *)node;
 	switch (interface) {
 	case BIND_WINDOW:
-		branded = *target == vm_value_cell(realm->global);
+		branded = vm_same_object(*target, vm_value_cell(realm->global));
 		break;
 	case BIND_DOCUMENT:
 		branded = node != NULL && node->type == DOM_DOCUMENT;
@@ -1109,7 +1109,7 @@ handler_scope(
 	status = bind_array_create(window->realm, scope);
 	if (status != 0)
 		return status;
-	*root = &(*scope)->cell;
+	*root = &vm_object_now(*scope)->cell;
 	status = vm_heap_add_root(window->realm->heap, root);
 	if (status != 0) {
 		*root = NULL;
@@ -1275,7 +1275,7 @@ handler_compile(
 	vm_heap_remove_root(window->realm->heap, &metadata_root);
 	wb_units_release(&units);
 	if (status == 0 && vm_value_is_callable(*handler)) {
-		function = (struct vm_function *)vm_value_as_cell(*handler);
+		function = vm_function_of(*handler);
 		if (scope != NULL) {
 			function->scope = vm_value_cell(scope);
 			vm_heap_barrier(window->realm->heap, &function->object.cell, scope);

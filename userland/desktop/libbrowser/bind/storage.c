@@ -251,8 +251,8 @@ storage_area_of(
 	}
 
 	/* One of the window's two. */
-	object = (struct vm_object *)vm_value_as_cell(this_value);
-	if (object != window->local_storage && object != window->session_storage) {
+	object = vm_object_of(this_value);
+	if (!vm_same_object_at(object, window->local_storage) && !vm_same_object_at(object, window->session_storage)) {
 		status = bind_throw_illegal(realm);
 		return status;
 	}
@@ -638,6 +638,9 @@ storage_owner(
 {
 	const struct vm_realm *realm;
 
+	/* The object in use: the caller may have one that was replaced. */
+	object = vm_const_object_now(object);
+
 	/* The object keeps its window's realm, which keeps the window while it lives. */
 	realm = (const struct vm_realm *)vm_value_as_cell(object->internal);
 	return realm->host;
@@ -677,6 +680,7 @@ storage_named(
 	struct vm_object *object,
 	vm_value key)
 {
+	const struct vm_realm *realm;
 	uint32_t index;
 	int is_index;
 	int is_string;
@@ -687,8 +691,9 @@ storage_named(
 	if (!is_index && !is_string)
 		return 0;
 
-	/* Succeeded: whether nothing ordinary hides the name. */
-	return bind_legacy_name_visible(object, key);
+	/* Succeeded: whether nothing ordinary hides the name.  The object keeps its realm. */
+	realm = (const struct vm_realm *)vm_value_as_cell(vm_object_now(object)->internal);
+	return bind_legacy_name_visible(realm->heap, object, key);
 }
 
 /* Appends the UTF-16 units of a string or index key (an index is its decimal digits). */
@@ -816,7 +821,7 @@ storage_native_get_own(
 	wb_units_init(&value);
 	status = storage_key_units(key, &name);
 	if (status == 0)
-		status = window->host.storage->get(window->host.context, bind_window_origin(window), (int)object->reserved, name.data, name.length, &value, &found);
+		status = window->host.storage->get(window->host.context, bind_window_origin(window), (int)vm_object_now(object)->reserved, name.data, name.length, &value, &found);
 	if (status == 0 && found)
 		status = bind_units(window->realm, value.data, value.length, &property->temporary);
 	wb_units_release(&name);
@@ -852,6 +857,9 @@ storage_native_own_keys(
 	int named;
 	int status;
 
+	/* The object in use: the caller may have one that was replaced. */
+	object = vm_object_now(object);
+
 	/* No names without storage. */
 	window = storage_window(object);
 	if (window == NULL)
@@ -860,7 +868,7 @@ storage_native_own_keys(
 
 	/* How many items there are. */
 	items = 0;
-	status = window->host.storage->length(window->host.context, origin, (int)object->reserved, &items);
+	status = window->host.storage->length(window->host.context, origin, (int)vm_object_now(object)->reserved, &items);
 	if (status != 0)
 		return status;
 
@@ -868,7 +876,7 @@ storage_native_own_keys(
 	for (index = 0; index < items; index++) {
 		found = 0;
 		wb_units_init(&units);
-		status = window->host.storage->key(window->host.context, origin, (int)object->reserved, index, &units, &found);
+		status = window->host.storage->key(window->host.context, origin, (int)vm_object_now(object)->reserved, index, &units, &found);
 		if (status != 0 || !found) {
 			wb_units_release(&units);
 			if (status != 0)
@@ -933,6 +941,9 @@ storage_native_define(
 	int found;
 	int named;
 	int status;
+
+	/* The object in use: the caller may have one that was replaced. */
+	object = vm_object_now(object);
 
 	/* A hidden name, a symbol, or a window that is gone, is ordinary. */
 	*handled = 0;
@@ -1013,7 +1024,7 @@ storage_native_define(
 	/* The item's old value, or null for a new one. */
 	found = 0;
 	old_value = VM_VALUE_NULL;
-	status = window->host.storage->get(window->host.context, origin, (int)object->reserved, name_units.data, name_units.length, &old_units, &found);
+	status = window->host.storage->get(window->host.context, origin, (int)vm_object_now(object)->reserved, name_units.data, name_units.length, &old_units, &found);
 	if (status == 0 && found)
 		status = bind_units(window->realm, old_units.data, old_units.length, &old_value);
 	if (status != 0)
@@ -1023,7 +1034,7 @@ storage_native_define(
 		roots[1] = vm_value_as_cell(old_value);
 
 	/* The host keeps the new value; one past the quota throws. */
-	status = window->host.storage->set(window->host.context, origin, (int)object->reserved, name_units.data, name_units.length, text_units.data, text_units.length);
+	status = window->host.storage->set(window->host.context, origin, (int)vm_object_now(object)->reserved, name_units.data, name_units.length, text_units.data, text_units.length);
 	if (status == ENOSPC) {
 		status = 0;
 		if (realm != NULL)
@@ -1036,7 +1047,7 @@ storage_native_define(
 
 	/* The other windows hear of it; the heap-level assignment may run no script. */
 	if (realm != NULL)
-		status = storage_tell(window, (int)object->reserved, name, old_value, text);
+		status = storage_tell(window, (int)vm_object_now(object)->reserved, name, old_value, text);
 
 cleanup:
 	/* The value's string and the roots, which go in the opposite order, then the units. */
@@ -1101,7 +1112,7 @@ storage_native_delete(
 	}
 
 	/* A name with no item is ordinary. */
-	area = (int)object->reserved;
+	area = (int)vm_object_now(object)->reserved;
 	old_value = VM_VALUE_NULL;
 	status = storage_item_read(window->realm, area, name, &old_value);
 	if (status == 0 && old_value != VM_VALUE_NULL) {

@@ -11,9 +11,10 @@
  * A shape is the shape before it plus one step: a property's key and
  * attributes, whose value takes the slot numbered by the count of steps
  * before it, or a mark that says a key is deleted.  Objects made the
- * same way walk the same path from the heap's root shape and share every
- * shape on it; the transitions from a shape to the shapes made from it
- * are kept so the path is found again.
+ * same way walk the same path from a root shape of the heap (the one of
+ * their structure, vm_shape_root) and share every shape on it; the
+ * transitions from a shape to the shapes made from it are kept so the path
+ * is found again.
  * Keys are values: an atom, a symbol, or an int32 index.
  *
  * Deleting a key from an object of many slots adds a mark rather than
@@ -120,11 +121,14 @@ struct vm_shape_transition {
  * follows the transition_capacity transitions, or 0 when there is none
  * (few transitions, or no memory for it) and they are gone through; an
  * entry is a transition's index plus one, or 0 when it is free.
+ * The head's slot_base is where the slots of the shape's objects begin
+ * (VM_SLOT_BASE), the same in every shape of one tree.
  * table is the key table the shape shares, or NULL until a lookup makes
  * one (and always NULL below SHAPE_TABLE_MIN properties).
  */
 struct vm_shape {
-	struct vm_cell cell;
+	/* The cell and slot_base, which the inline functions of vm/internal.h read too. */
+	struct vm_shape_head head;
 	struct vm_shape *parent;
 	vm_value key;
 	uint32_t attributes;
@@ -158,6 +162,15 @@ static const struct vm_cell_type shape_type = {
 };
 
 /*
+ * The shape of every stale object (struct vm_object): it names no property,
+ * no object in use has it, and it is of no heap.  So a cached shape is never
+ * a stale object's.  Nobody writes it.
+ */
+struct vm_shape vm_shape_stale = {
+	.head = { .cell = { .type = &shape_type } }
+};
+
+/*
  * Tells whether a cell is a shape.
  */
 int
@@ -169,34 +182,79 @@ vm_cell_is_shape(
 }
 
 /*
- * Reports the heap's root shape (no properties), making it the first time.
+ * Makes a new heap's root shapes (no properties): one for each place where
+ * the slots of its objects begin.
+ */
+int
+vm_shape_roots_create(
+	struct vm_heap *heap)
+{
+	/* The structures an object's cell begins with. */
+	static const uint32_t bases[] = {
+		VM_SLOT_BASE(struct vm_object),
+		VM_SLOT_BASE(struct vm_proxy),
+		VM_SLOT_BASE(struct vm_promise),
+		VM_SLOT_BASE(struct vm_function)
+	};
+	struct vm_shape *root;
+	unsigned index;
+	unsigned place;
+	int error;
+
+	/* The heap keeps them (and through them every shape) as roots. */
+	error = vm_root_add(heap, shape_root_visit, heap, VM_ROOT_FIXED_ONLY);
+	if (error != 0)
+		return error;
+
+	/* Each root: no parent, no key, no properties.  Two structures of one size share it. */
+	for (index = 0; index < sizeof(bases) / sizeof(bases[0]); index++) {
+		place = bases[index] / (unsigned)sizeof(vm_value);
+		assert(place < VM_SHAPE_ROOTS);
+		if (heap->root_shapes[place] != NULL)
+			continue;
+		root = vm_heap_alloc(heap, &shape_type, sizeof(*root));
+		if (root == NULL)
+			return ENOMEM;
+		root->key = VM_VALUE_EMPTY;
+		root->head.slot_base = bases[index];
+		heap->root_shapes[place] = root;
+	}
+
+	/* Succeeded: every object finds its root made. */
+	return 0;
+}
+
+/*
+ * Reports the root shape (no properties) of the objects whose slots begin at
+ * a place (VM_SLOT_BASE).
  */
 struct vm_shape *
 vm_shape_root(
-	struct vm_heap *heap)
+	struct vm_heap *heap,
+	uint32_t slot_base)
 {
 	struct vm_shape *root;
-	int error;
 
-	/* The root made before. */
-	if (heap->root_shape != NULL)
-		return heap->root_shape;
+	/* It was made with the heap. */
+	assert(slot_base / sizeof(vm_value) < VM_SHAPE_ROOTS);
+	root = heap->root_shapes[slot_base / sizeof(vm_value)];
+	assert(root != NULL);
+	return root;
+}
 
-	/* The root: no parent, no key, no properties. */
-	root = vm_heap_alloc(heap, &shape_type, sizeof(*root));
-	if (root == NULL)
-		return NULL;
-	root->key = VM_VALUE_EMPTY;
+/*
+ * Reports the root of the tree a shape is in, from which the path of another
+ * shape for the same object starts.
+ */
+struct vm_shape *
+vm_shape_root_of(
+	struct vm_heap *heap,
+	const struct vm_shape *shape)
+{
+	struct vm_shape *root;
 
-	/* The heap keeps it (and through it every shape) as a root. */
-	heap->root_shape = root;
-	error = vm_root_add(heap, shape_root_visit, heap, VM_ROOT_FIXED_ONLY);
-	if (error != 0) {
-		heap->root_shape = NULL;
-		return NULL;
-	}
-
-	/* Succeeded: the root shape. */
+	/* The one of the objects whose slots begin at the same place. */
+	root = vm_shape_root(heap, shape->head.slot_base);
 	return root;
 }
 
@@ -233,6 +291,7 @@ vm_shape_add(
 	added->key = key;
 	added->attributes = attributes;
 	added->count = shape->count + 1U;
+	added->head.slot_base = shape->head.slot_base;
 
 	/* A mark takes one property away; any other step adds one. */
 	if (attributes == SHAPE_DELETED) {
@@ -258,7 +317,7 @@ vm_shape_add(
 		shape_transition_put(shape, index);
 
 	/* The parent refers to the new shape. */
-	vm_heap_barrier_owner(heap, &shape->cell);
+	vm_heap_barrier_owner(heap, &shape->head.cell);
 
 	/* The new shape takes on the key table its parent ends. */
 	shape_table_extend(shape, added);
@@ -822,17 +881,21 @@ shape_table_extend(
 	added->table = table;
 }
 
-/* Visits a heap's root shape, which every other shape of the heap is reached from. */
+/* Visits a heap's root shapes, which every other shape of the heap is reached from. */
 static void
 shape_root_visit(
 	struct vm_visitor *visitor,
 	void *context)
 {
 	const struct vm_heap *heap;
+	unsigned place;
 
-	/* A shape stays where it is. */
+	/* Each there is; a shape stays where it is. */
 	heap = context;
-	vm_visit_fixed(visitor, heap->root_shape);
+	for (place = 0; place < VM_SHAPE_ROOTS; place++) {
+		if (heap->root_shapes[place] != NULL)
+			vm_visit_fixed(visitor, heap->root_shapes[place]);
+	}
 }
 
 /* Marks a shape's parent, its key and the shapes its transitions lead to. */
@@ -847,12 +910,12 @@ shape_trace(
 	/* The path before it, and the key it adds (an atom or a symbol; neither is ever moved, nor is a shape). */
 	shape = (struct vm_shape *)cell;
 	if (shape->parent != NULL)
-		vm_visit_fixed(visitor, &shape->parent->cell);
+		vm_visit_fixed(visitor, &shape->parent->head.cell);
 	vm_heap_mark_value(visitor->heap, shape->key);
 
 	/* The shapes made from it. */
 	for (index = 0; index < shape->transition_count; index++)
-		vm_visit_fixed(visitor, &shape->transitions[index].shape->cell);
+		vm_visit_fixed(visitor, &shape->transitions[index].shape->head.cell);
 }
 
 /* Frees a dead shape's transition table and its share of the key table. */

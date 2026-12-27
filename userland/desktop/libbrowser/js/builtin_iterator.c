@@ -215,7 +215,7 @@ js_iterator_create_regexp_string(
 	status = js_iterator_create(realm, JS_ITERATOR_REGEXP_STRING, regexp, kind, result);
 	if (status != 0)
 		return status;
-	object = (struct vm_object *)vm_value_as_cell(*result);
+	object = vm_object_of(*result);
 	state = (struct iterator_state *)vm_value_as_cell(object->internal);
 	state->input = vm_value_cell(string);
 	vm_heap_barrier(realm->heap, &state->cell, &string->cell);
@@ -667,7 +667,7 @@ iterator_state_of(
 	*state = NULL;
 	is_object = vm_value_is_object(value);
 	if (is_object) {
-		object = (struct vm_object *)vm_value_as_cell(value);
+		object = vm_object_of(value);
 		if (object->kind == VM_KIND_ITERATOR) {
 			*state = (struct iterator_state *)vm_value_as_cell(object->internal);
 			if ((*state)->family == family)
@@ -710,9 +710,9 @@ iterator_family_prototype(
 		return error;
 
 	/* Succeeded: the prototype, and its next for a caller that keeps it. */
-	*prototype = made;
+	*prototype = vm_object_now(made);
 	if (next_function != NULL)
-		*next_function = function;
+		*next_function = vm_function_now(function);
 	return 0;
 }
 

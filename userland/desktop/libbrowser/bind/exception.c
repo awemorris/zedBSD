@@ -305,7 +305,7 @@ bind_quota_exceeded_construct(
 	status = exception_create(window, prototype, name, message, result);
 	if (status != 0)
 		return status;
-	made = (struct vm_object *)vm_value_as_cell(*result);
+	made = vm_object_of(*result);
 	state = (struct exception_state *)vm_value_as_cell(made->internal);
 	state->is_quota = 1;
 	state->has_quota = has_quota;
@@ -500,7 +500,7 @@ exception_create_named(
 	status = exception_create(window, prototype, name, message, value);
 	if (status != 0)
 		return status;
-	made = (struct vm_object *)vm_value_as_cell(*value);
+	made = vm_object_of(*value);
 	if (quota) {
 		state = (struct exception_state *)vm_value_as_cell(made->internal);
 		state->is_quota = 1;
@@ -549,7 +549,7 @@ exception_define_stack(
 		return 0;
 
 	/* Roots the exception and the new functions across the capture of the frames and the making of the accessor. */
-	roots[0] = &object->cell;
+	roots[0] = &vm_object_now(object)->cell;
 	roots[1] = NULL;
 	roots[2] = NULL;
 	registered = 0;
@@ -572,7 +572,7 @@ exception_define_stack(
 		status = vm_stack_capture(realm, limit, VM_VALUE_UNDEFINED, 0U, &trace);
 		if (status != 0)
 			goto cleanup;
-		object = (struct vm_object *)roots[0];
+		object = vm_object_of(vm_value_cell(roots[0]));
 		state = (struct exception_state *)vm_value_as_cell(object->internal);
 		state->trace = trace;
 		if (trace != NULL)
@@ -671,8 +671,7 @@ exception_stack_get(
 	roots[1] = &err_obj->cell;
 	state = (struct exception_state *)roots[0];
 	err_obj->kind = VM_KIND_ERROR;
-	state->trace->message = state->message;
-	vm_heap_barrier(realm->heap, &state->trace->cell, &state->message->cell);
+	vm_write(realm->heap, state->trace, &state->trace->message, vm_value_cell(state->message));
 	err_obj->internal = vm_value_cell(state->trace);
 	vm_heap_barrier(realm->heap, &err_obj->cell, &state->trace->cell);
 
@@ -800,7 +799,7 @@ exception_state_of(
 	/* A platform object that wraps a DOMException's state. */
 	if (!vm_value_is_object(value))
 		return NULL;
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_PLATFORM || !vm_value_is_cell(object->internal))
 		return NULL;
 	cell = vm_value_as_cell(object->internal);
@@ -914,7 +913,7 @@ exception_error_get(
 	/* The receiver must be a DOMError. */
 	if (!vm_value_is_object(this_value))
 		return bind_throw_illegal(realm);
-	object = (struct vm_object *)vm_value_as_cell(this_value);
+	object = vm_object_of(this_value);
 	if (object->kind != VM_KIND_PLATFORM || !vm_value_is_cell(object->internal))
 		return bind_throw_illegal(realm);
 	cell = vm_value_as_cell(object->internal);
@@ -967,7 +966,7 @@ exception_of(
 	}
 
 	/* One the binding made. */
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_PLATFORM) {
 		status = bind_throw_illegal(realm);
 		return status;

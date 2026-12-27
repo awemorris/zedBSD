@@ -236,7 +236,7 @@ bind_range_points(
 	int actual;
 
 	/* A platform object with a range state of its own. */
-	object = (struct vm_object *)range;
+	object = vm_object_of(vm_value_cell(range));
 	actual = vm_value_is_cell(object->internal);
 	if (object->kind != VM_KIND_PLATFORM || !actual)
 		return 0;
@@ -1799,7 +1799,7 @@ range_create(
 
 	/* XML factory snapshots remain independent of any current Window view. */
 	if (document->binding_prototypes != NULL) {
-		status = vm_object_get(document->binding_prototypes, vm_value_int32(BIND_RANGE), &snapshot);
+		status = vm_object_get(realm->heap, document->binding_prototypes, vm_value_int32(BIND_RANGE), &snapshot);
 		if (status != 0) {
 			range_unroot(realm->heap, roots, 2);
 			return status;
@@ -1812,7 +1812,7 @@ range_create(
 		}
 
 		/* The actual XML factory snapshot owns this concrete native prototype. */
-		prototype = (struct vm_object *)vm_value_as_cell(snapshot);
+		prototype = vm_object_of(snapshot);
 	} else {
 		/* Borrowed factories use the receiver's actual owner before the caller fallback. */
 		window = bind_document_window(document);
@@ -1921,7 +1921,7 @@ range_this(
 	}
 
 	/* Inspect actual platform storage independently of the visible prototype chain. */
-	object = (struct vm_object *)vm_value_as_cell(receiver);
+	object = vm_object_of(receiver);
 	actual = vm_value_is_cell(object->internal);
 	if (object->kind != VM_KIND_PLATFORM || !actual) {
 		status = bind_throw_illegal(realm);
@@ -2389,7 +2389,7 @@ range_clone(
 
 	/* The new wrapper privately owns a distinct initialized native state and weak token. */
 	roots[1] = vm_value_as_cell(cloned);
-	wrapper = (struct vm_object *)roots[1];
+	wrapper = vm_object_of(vm_value_cell(roots[1]));
 	copy = (struct range_state *)vm_value_as_cell(wrapper->internal);
 	status = range_commit(copy, source->start, source->end);
 	if (status != 0) {

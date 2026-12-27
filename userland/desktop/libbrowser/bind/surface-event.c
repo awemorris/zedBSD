@@ -324,15 +324,14 @@ bind_surface_event_attach(
 		return 0;
 
 	/* The prototype, made while the event is kept alive. */
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	event_root = &object->cell;
 	status = vm_heap_add_root(window->realm->heap, &event_root);
 	if (status != 0)
 		return status;
 	status = bind_surface_prototype(window, number, &prototype);
 	if (status == 0) {
-		object->prototype = prototype;
-		vm_heap_barrier(window->realm->heap, &object->cell, prototype);
+		vm_object_put_prototype(window->realm->heap, vm_object_now(object), prototype);
 	}
 	vm_heap_remove_root(window->realm->heap, &event_root);
 	if (status != 0)

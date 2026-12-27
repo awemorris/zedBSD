@@ -937,6 +937,9 @@ token_list_word(
 	int found;
 	int status;
 
+	/* The object in use: the caller may have one that was replaced. */
+	list = vm_const_object_now(list);
+
 	/* No words unless the list is over an element and a known kind. */
 	*count = 0;
 	if (word != NULL)
@@ -1145,7 +1148,7 @@ token_list_element(
 	}
 
 	/* One the binding made. */
-	object = (struct vm_object *)vm_value_as_cell(this_value);
+	object = vm_object_of(this_value);
 	if (object->kind != VM_KIND_PLATFORM) {
 		status = bind_throw_illegal(realm);
 		return status;
@@ -1226,8 +1229,8 @@ token_list_read(
 	if (status != 0)
 		goto cleanup;
 	roots[1] = &unique->cell;
-	for (index = 0; index < words->length; index++) {
-		word = (struct vm_string *)vm_value_as_cell(words->elements[index]);
+	for (index = 0; index < vm_object_now(words)->length; index++) {
+		word = (struct vm_string *)vm_value_as_cell(vm_object_elements(vm_object_now(words))[index]);
 		present = token_list_index(unique, word, &found);
 		if (present)
 			continue;
@@ -1239,7 +1242,7 @@ token_list_read(
 	}
 
 	/* Succeeded: the set. */
-	*tokens = unique;
+	*tokens = vm_object_now(unique);
 
 cleanup:
 	/* The caller receives the completed set after temporary roots end. */
@@ -1271,6 +1274,9 @@ token_list_write(
 	unsigned slot;
 	int status;
 
+	/* The object in use: the caller may have one that was replaced. */
+	tokens = vm_object_now(tokens);
+
 	/* The words joined by single spaces. */
 	roots[0] = &tokens->cell;
 	roots[1] = NULL;
@@ -1286,7 +1292,7 @@ token_list_write(
 	wb_units_init(&units);
 	status = 0;
 	for (index = 0; index < tokens->length && status == 0; index++) {
-		word = (struct vm_string *)vm_value_as_cell(tokens->elements[index]);
+		word = (struct vm_string *)vm_value_as_cell(vm_object_elements(vm_object_now(tokens))[index]);
 		if (index > 0)
 			status = wb_units_append(&units, &space, 1);
 		if (status == 0)
@@ -1346,9 +1352,12 @@ token_list_index(
 	uint32_t at;
 	int same;
 
+	/* The object in use: the caller may have one that was replaced. */
+	tokens = vm_const_object_now(tokens);
+
 	/* Compares each word. */
 	for (at = 0; at < tokens->length; at++) {
-		word = (const struct vm_string *)vm_value_as_cell(tokens->elements[at]);
+		word = (const struct vm_string *)vm_value_as_cell(vm_object_elements(tokens)[at]);
 		same = vm_string_equal(word, token);
 		if (same) {
 			*index = at;
@@ -1370,6 +1379,9 @@ token_list_append(
 	struct vm_cell *roots[2];
 	int status;
 
+	/* The object in use: the caller may have one that was replaced. */
+	tokens = vm_object_now(tokens);
+
 	/* At the end. */
 	roots[0] = &tokens->cell;
 	roots[1] = &token->cell;
@@ -1383,7 +1395,7 @@ token_list_append(
 	}
 
 	/* The target array and word are both protected during property insertion. */
-	status = vm_object_define(realm->heap, tokens, vm_value_int32((int32_t)tokens->length), vm_value_cell(token), VM_PROPERTY_DEFAULT);
+	status = vm_object_define(realm->heap, tokens, vm_value_int32((int32_t)vm_object_now(tokens)->length), vm_value_cell(token), VM_PROPERTY_DEFAULT);
 	vm_heap_remove_root(realm->heap, &roots[1]);
 	vm_heap_remove_root(realm->heap, &roots[0]);
 	if (status != 0)
@@ -1404,16 +1416,19 @@ token_list_remove_at(
 	uint32_t at;
 	int status;
 
+	/* The object in use: the caller may have one that was replaced. */
+	tokens = vm_object_now(tokens);
+
 	/* Each later word one place down. */
 	root = &tokens->cell;
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
 		return status;
 	for (at = index; at + 1U < tokens->length; at++)
-		tokens->elements[at] = tokens->elements[at + 1U];
+		vm_object_elements(tokens)[at] = vm_object_elements(tokens)[at + 1U];
 
 	/* The set is one shorter. */
-	status = vm_array_set_length(realm->heap, tokens, tokens->length - 1U);
+	status = vm_array_set_length(realm->heap, tokens, vm_object_now(tokens)->length - 1U);
 	vm_heap_remove_root(realm->heap, &root);
 	if (status != 0)
 		return status;
@@ -1695,7 +1710,7 @@ token_list_item(
 	}
 
 	/* Succeeded: the word. */
-	*result = tokens->elements[index];
+	*result = vm_object_elements(tokens)[index];
 	return 0;
 }
 
@@ -1786,8 +1801,8 @@ token_list_add(
 	status = token_list_read(realm, element, kind, &tokens);
 	if (status != 0)
 		goto cleanup_add;
-	for (index = 0; index < added->length; index++) {
-		token = (struct vm_string *)vm_value_as_cell(added->elements[index]);
+	for (index = 0; index < vm_object_now(added)->length; index++) {
+		token = (struct vm_string *)vm_value_as_cell(vm_object_elements(vm_object_now(added))[index]);
 		present = token_list_index(tokens, token, &argument);
 		if (present)
 			continue;
@@ -1865,8 +1880,8 @@ token_list_remove(
 	if (status != 0)
 		goto cleanup_remove;
 	tokens_rooted = 1;
-	for (index = 0; index < removed->length; index++) {
-		token = (struct vm_string *)vm_value_as_cell(removed->elements[index]);
+	for (index = 0; index < vm_object_now(removed)->length; index++) {
+		token = (struct vm_string *)vm_value_as_cell(vm_object_elements(vm_object_now(removed))[index]);
 		present = token_list_index(tokens, token, &found);
 		if (!present)
 			continue;
@@ -1886,7 +1901,7 @@ token_list_remove(
 
 	/* Empty absent classes stay absent after removal. */
 	attribute = dom_element_find_attribute(element, DOM_NS_NONE, attribute_atom);
-	if (attribute == NULL && tokens->length == 0) {
+	if (attribute == NULL && vm_object_now(tokens)->length == 0) {
 		status = 0;
 		goto cleanup_remove;
 	}
@@ -2058,8 +2073,8 @@ token_list_replace(
 		status = token_list_remove_at(realm, tokens, old_index);
 	} else {
 		/* Otherwise it stands where the old one stood. */
-		tokens->elements[old_index] = vm_value_cell(new_token);
-		vm_heap_barrier(realm->heap, &tokens->cell, new_token);
+		vm_object_elements(vm_object_now(tokens))[old_index] = vm_value_cell(new_token);
+		vm_heap_barrier(realm->heap, &vm_object_now(tokens)->cell, new_token);
 		status = 0;
 		if (new_present && new_index > old_index)
 			status = token_list_remove_at(realm, tokens, new_index);
@@ -2140,6 +2155,9 @@ string_map_owner(
 	const struct vm_object *map)
 {
 	struct dom_node *node;
+
+	/* The object in use: the caller may have one that was replaced. */
+	map = vm_const_object_now(map);
 
 	/* The map keeps its element's object. */
 	node = bind_node_of(map->internal);

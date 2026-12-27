@@ -1409,10 +1409,7 @@ vm_error_capture(
 	vm_pin_argument(realm->heap, &kept);
 	status = vm_stack_capture(realm, limit, skip, 0U, &trace);
 	if (status == 0) {
-		if (message != VM_VALUE_EMPTY) {
-			trace->message = (struct vm_string *)vm_value_as_cell(message);
-			vm_heap_barrier(realm->heap, &trace->cell, trace->message);
-		}
+		vm_write(realm->heap, trace, &trace->message, message);
 		vm_write(realm->heap, vm_object_of(kept), &vm_object_of(kept)->internal, vm_value_cell(trace));
 	}
 	vm_pin_leave(realm->heap, mark);
@@ -1453,7 +1450,7 @@ vm_error_site(
 	trace = (const struct vm_stack_trace *)cell;
 
 	/* The first frame of a script (a built-in's frame has no position); the frames are gone once the text is written. */
-	if (trace->text != NULL)
+	if (trace->text != VM_VALUE_EMPTY)
 		return 0;
 	for (index = 0; index < trace->count; index++) {
 		frame = &trace->frames[index];

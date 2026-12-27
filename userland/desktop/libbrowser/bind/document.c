@@ -1070,7 +1070,7 @@ bind_elements_from_point(
 		last = node;
 		status = bind_wrap(window, node, &value);
 		if (status == 0)
-			status = vm_object_define(realm->heap, list, vm_value_int32((int32_t)list->length), value, VM_PROPERTY_DEFAULT);
+			status = vm_object_define(realm->heap, list, vm_value_int32((int32_t)vm_object_now(list)->length), value, VM_PROPERTY_DEFAULT);
 	}
 	vm_heap_remove_root(realm->heap, &list_root);
 	wb_vector_release(&hits);

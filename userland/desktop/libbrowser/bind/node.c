@@ -152,9 +152,9 @@ bind_document_window(
 	/* A factory's document has none either; its snapshot keeps, past the prototypes, the anchor of their window. */
 	if (document->binding_prototypes == NULL)
 		return NULL;
-	if (vm_object_get(document->binding_prototypes, vm_value_int32(BIND_INTERFACES), &entry) != 0 || !vm_value_is_object(entry))
+	if (vm_object_get(document->heap, document->binding_prototypes, vm_value_int32(BIND_INTERFACES), &entry) != 0 || !vm_value_is_object(entry))
 		return NULL;
-	global = (struct vm_object *)vm_value_as_cell(entry);
+	global = vm_object_of(entry);
 	if (!vm_value_is_cell(global->internal))
 		return NULL;
 
@@ -203,7 +203,7 @@ bind_interface_prototype(
 
 	/* XML factory nodes use a traced snapshot even through another realm's method. */
 	if (document->binding_prototypes != NULL) {
-		status = vm_object_get(document->binding_prototypes, vm_value_int32(index), &snapshot);
+		status = vm_object_get(document->heap, document->binding_prototypes, vm_value_int32(index), &snapshot);
 		if (status != 0)
 			return status;
 
@@ -212,7 +212,7 @@ bind_interface_prototype(
 			return EINVAL;
 
 		/* The retained owning snapshot supplies this exact native interface prototype. */
-		*prototype = (struct vm_object *)vm_value_as_cell(snapshot);
+		*prototype = vm_object_of(snapshot);
 		return 0;
 	}
 
@@ -294,7 +294,7 @@ bind_wrap(
 	if (index == BIND_HTML_DOCUMENT) {
 		((struct dom_document *)node)->named_operations = &bind_document_named_native;
 		if (((struct dom_document *)node)->named_seen)
-			wrapper->native_operations = &bind_document_named_native;
+			vm_object_now(wrapper)->native_operations = &bind_document_named_native;
 	}
 	node->wrapper = wrapper;
 	dom_node_barrier(node, wrapper);
@@ -324,7 +324,7 @@ node_document_location(
 	int status;
 
 	/* The object stays alive while its property is added. */
-	wrapper_root = &wrapper->cell;
+	wrapper_root = &vm_object_now(wrapper)->cell;
 	status = vm_heap_add_root(heap, &wrapper_root);
 	if (status != 0)
 		return status;
@@ -336,7 +336,7 @@ node_document_location(
 
 	/* The prototype's accessor, as the object's own one that stays. */
 	status = 0;
-	found = vm_object_find(prototype, key, &property);
+	found = vm_object_find(heap, prototype, key, &property);
 	if (found < 0)
 		status = EINVAL;
 	else if (found > 0 && (property.attributes & VM_PROPERTY_ACCESSOR) != 0)
@@ -391,7 +391,7 @@ bind_node_of(
 		return NULL;
 
 	/* A platform object whose cell is a node. */
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_PLATFORM)
 		return NULL;
 	is_cell = vm_value_is_cell(object->internal);
@@ -951,6 +951,9 @@ bind_array_push_node(
 	vm_value wrapper;
 	int error;
 
+	/* The object in use: the caller may have one that was replaced. */
+	array = vm_object_now(array);
+
 	/* The result array survives wrapper construction in its caller's heap. */
 	array_root = &array->cell;
 	error = vm_heap_add_root(window->realm->heap, &array_root);
@@ -974,7 +977,7 @@ bind_array_push_node(
 	}
 
 	/* At the array's end. */
-	error = vm_object_define(window->realm->heap, array, vm_value_int32((int32_t)array->length), wrapper, VM_PROPERTY_DEFAULT);
+	error = vm_object_define(window->realm->heap, array, vm_value_int32((int32_t)vm_object_now(array)->length), wrapper, VM_PROPERTY_DEFAULT);
 
 	/* Each temporary root leaves the heap that owns its cell. */
 	vm_heap_remove_root(node_heap, &wrapper_root);

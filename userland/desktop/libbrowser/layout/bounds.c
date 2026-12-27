@@ -82,6 +82,7 @@ static const struct layout_box *bounds_after(const struct layout_box *box, const
 static int bounds_wbr_between(struct bounds_memo *memo, const struct layout_box *block, const struct layout_line *line, const struct dom_node *node, const struct layout_box *from, const struct layout_box *to, const struct layout_fragment *at, int end, struct layout_rect *rects, size_t max, size_t *count);
 static void bounds_line_end(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
 static void bounds_list(struct layout_rect *rects, size_t max, size_t *count, const struct layout_rect *rect);
+static layout_unit bounds_inside_marker_shift(const struct layout_tree *tree, const struct layout_box *holder, const struct layout_line *line);
 static void bounds_empty_place(struct bounds_memo *memo, const struct layout_box *box, struct layout_rect *rects, size_t max, size_t *count);
 static layout_unit bounds_empty_line_x(const struct layout_box *block);
 static layout_unit bounds_empty_shift(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_box *box);
@@ -377,6 +378,13 @@ bounds_lines(
 			if (box->vertical_inline) {
 				x = left + line->y;
 				y = top + line->left + fragment->x + shift;
+				if (fragment->box != NULL && fragment->box->kind == LAYOUT_REPLACED && fragment->box->node == node) {
+					piece = fragment->box;
+					bounds_add(rect, found, x + piece->margin[CSS_LEFT], y + piece->margin[CSS_TOP],
+					    piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->width + piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT],
+					    piece->border[CSS_TOP] + piece->padding[CSS_TOP] + piece->height + piece->padding[CSS_BOTTOM] + piece->border[CSS_BOTTOM]);
+					continue;
+				}
 				bounds_add(rect, found, x, y, line->height, length);
 				continue;
 			}
@@ -627,6 +635,46 @@ layout_node_line_rects(
 	return count;
 }
 
+/* Reports the inline advance of an inside list marker on line 0 when content follows it in the positive direction. */
+static layout_unit
+bounds_inside_marker_shift(
+	const struct layout_tree *tree,
+	const struct layout_box *holder,
+	const struct layout_line *line)
+{
+	const struct layout_fragment *marker;
+	struct text_glyph glyph;
+	layout_unit gap;
+	size_t index;
+
+	/* Only horizontal LTR or vertical inside markers shift following content forward. */
+	if (holder->marker_length == 0 || !holder->style->list_style_inside)
+		return 0;
+	if (!holder->vertical_inline && holder->physical_style == NULL &&
+	    holder->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	    holder->style->direction == CSS_DIRECTION_RTL)
+		return 0;
+
+	/* Finds the marker fragment belonging to the list item itself. */
+	marker = NULL;
+	for (index = 0; index < line->fragment_count; index++) {
+		if (line->fragments[index].box == holder && line->fragments[index].text == holder->marker) {
+			marker = &line->fragments[index];
+			break;
+		}
+	}
+	if (marker == NULL)
+		return 0;
+
+	/* Includes the space gap placed between the inside marker and following content. */
+	gap = 0;
+	if (tree != NULL && tree->text != NULL && text_glyph(tree->text, &marker->font, 0x20U, 0, &glyph) == 0)
+		gap = glyph.advance_units;
+
+	/* Reports the marker advance plus its trailing space. */
+	return marker->width + gap;
+}
+
 /*
  * Lists the one empty rectangle of an inline box that has nothing on its lines, on the lines of its paragraph (those
  * the forced breaks before and after it end): where the last piece before it in tree order ends, else where the first
@@ -643,7 +691,6 @@ bounds_empty_place(
 	size_t *count)
 {
 	const struct layout_box *holder;
-	const struct layout_box *walk;
 	const struct layout_box *up;
 	const struct layout_line *line;
 	const struct layout_line *at_line;
@@ -658,7 +705,6 @@ bounds_empty_place(
 	layout_unit above;
 	layout_unit left;
 	layout_unit top;
-	layout_unit edge;
 	layout_unit start;
 	size_t first;
 	size_t last;
@@ -733,7 +779,7 @@ bounds_empty_place(
 		else if (last == holder->line_count)
 			last = index;
 	}
-	if (at != NULL && (size_t)(at_line - holder->lines) < first && (first < holder->line_count || !holder->vertical_inline))
+	if (at != NULL && (size_t)(at_line - holder->lines) < first)
 		at = NULL;
 	if (after != NULL && ((size_t)(after_line - holder->lines) < first || (last < holder->line_count && (size_t)(after_line - holder->lines) > last))) {
 		after = NULL;
@@ -752,14 +798,17 @@ bounds_empty_place(
 	memset(&rect, 0, sizeof(rect));
 	if (at == NULL && first < holder->line_count) {
 		line = &holder->lines[first];
+		start = line->left;
+		if (first == 0)
+			start += bounds_inside_marker_shift(memo->tree, holder, line);
 		if (holder->vertical_inline) {
 			rect.x = left + line->y;
-			rect.y = top + line->left;
+			rect.y = top + start;
 			rect.width = line->height;
 			bounds_list(rects, max, count, &rect);
 			return;
 		}
-		rect.x = left + line->left;
+		rect.x = left + start;
 		bounds_put(memo->tree, holder, line, box, &rect, rects, max, count);
 		return;
 	}
@@ -774,18 +823,22 @@ bounds_empty_place(
 		return;
 	}
 
-	/* With no line in a vertical block: the content's top left, past the left floats beside that top. */
+	/* With no vertical line from the forced break before it on: the next empty line's block-start and inline-start corner. */
 	if (at == NULL) {
 		rect.x = left;
-		rect.y = top;
-		for (walk = holder->first_child; walk != NULL; walk = bounds_after(walk, holder, 1)) {
-			if (walk->floating != CSS_FLOAT_LEFT || walk->y - walk->margin[CSS_TOP] > top ||
-			    walk->y + walk->border[CSS_TOP] + walk->padding[CSS_TOP] + walk->height + walk->padding[CSS_BOTTOM] + walk->border[CSS_BOTTOM] + walk->margin[CSS_BOTTOM] <= top)
-				continue;
-			edge = walk->x + walk->border[CSS_LEFT] + walk->padding[CSS_LEFT] + walk->width + walk->padding[CSS_RIGHT] + walk->border[CSS_RIGHT] + walk->margin[CSS_RIGHT];
-			if (edge > rect.x)
-				rect.x = edge;
+		if (holder->line_count != 0) {
+			line = &holder->lines[holder->line_count - 1U];
+			if (holder->style->writing_mode == CSS_WRITING_VERTICAL_RL)
+				rect.x = left + line->y;
+			else
+				rect.x = left + line->y + line->height;
+		} else if (holder->style->writing_mode == CSS_WRITING_VERTICAL_RL) {
+			rect.x = left + holder->width;
 		}
+		rect.y = top;
+		if ((holder->style->direction == CSS_DIRECTION_RTL) !=
+		    (holder->style->writing_mode == CSS_WRITING_VERTICAL_LR && holder->style->writing_sideways != 0))
+			rect.y = top + holder->height;
 		bounds_list(rects, max, count, &rect);
 		return;
 	}
@@ -835,7 +888,9 @@ bounds_empty_place(
 			at = &at_line->fragments[item];
 			right = !rtl;
 		} else {
-			if (end && after_line == at_line && solid && bounds_shared(box, after->box, holder) >= bounds_shared(box, at->box, holder)) {
+			if (end && after_line == at_line && solid &&
+			    !(after->edge == 1 && (after->box->style->direction == CSS_DIRECTION_RTL) != ((after->level & 1) != 0)) &&
+			    bounds_shared(box, after->box, holder) >= bounds_shared(box, at->box, holder)) {
 				at = after;
 				end = 0;
 			}
@@ -1803,6 +1858,12 @@ bounds_line_walk(
 				if (box->vertical_inline) {
 					x = left + line->y;
 					y = top + line->left + fragment->x + shift;
+					if (fragment->box != NULL && fragment->box->kind == LAYOUT_REPLACED && fragment->box->node == node) {
+						bounds_add(&rect, &found, x + fragment->box->margin[CSS_LEFT], y + fragment->box->margin[CSS_TOP],
+						    fragment->box->border[CSS_LEFT] + fragment->box->padding[CSS_LEFT] + fragment->box->width + fragment->box->padding[CSS_RIGHT] + fragment->box->border[CSS_RIGHT],
+						    fragment->box->border[CSS_TOP] + fragment->box->padding[CSS_TOP] + fragment->box->height + fragment->box->padding[CSS_BOTTOM] + fragment->box->border[CSS_BOTTOM]);
+						continue;
+					}
 					bounds_add(&rect, &found, x, y, line->height, length);
 					continue;
 				}

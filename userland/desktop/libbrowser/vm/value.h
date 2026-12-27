@@ -66,7 +66,7 @@ struct vm_cell;
  * A value of the engine: 64 bits, NaN-boxed as in JavaScriptCore.
  *
  * A cell (an object, a string, a symbol) is its pointer, whose top 16 bits
- * are zero and whose low 4 bits are zero (cells are 16-byte aligned).  An
+ * are zero and whose low 3 bits are zero (cells are 8-byte aligned).  An
  * int32 is VM_VALUE_INT32_TAG with the number in the low 32 bits.  A double
  * is its bits plus 2^49, which puts every double (NaN made canonical) above
  * the pointers and below the int32s.  undefined, null, true, false and the

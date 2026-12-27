@@ -96,7 +96,7 @@ js_builtin_install_error(
 	if (found > 0)
 		is_object = vm_value_is_object(*property.value);
 	if (is_object)
-		realm->intrinsics[VM_INTRINSIC_ERROR_TO_STRING] = (struct vm_object *)vm_value_as_cell(*property.value);
+		realm->intrinsics[VM_INTRINSIC_ERROR_TO_STRING] = vm_object_of(*property.value);
 
 	/* Error itself (its data says the kind), and its prototype's name. */
 	error = error_install_kind(realm, VM_ERROR_PLAIN, NULL, &base);
@@ -180,12 +180,11 @@ error_install_kind(
 
 	/* A native error's constructor inherits from Error. */
 	if (base != NULL) {
-		constructor->object.prototype = &base->object;
-		vm_heap_barrier(realm->heap, &constructor->object.cell, &base->object.cell);
+		vm_object_put_prototype(realm->heap, &vm_function_now(constructor)->object, &base->object);
 	}
 
 	/* Succeeded: the kind is installed. */
-	*made = constructor;
+	*made = vm_function_now(constructor);
 	return 0;
 }
 
@@ -419,7 +418,7 @@ error_stack_get(
 	is_object = vm_value_is_object(this_value);
 	if (!is_object)
 		return 0;
-	object = (struct vm_object *)vm_value_as_cell(this_value);
+	object = vm_object_of(this_value);
 	if (object->kind != VM_KIND_ERROR)
 		return 0;
 
@@ -436,17 +435,16 @@ error_stack_get(
 	trace = (struct vm_stack_trace *)vm_value_as_cell(object->internal);
 
 	/* The text, written the first time; the frames are no longer kept after it. */
-	if (trace->text == NULL) {
+	if (trace->text == VM_VALUE_EMPTY) {
 		status = error_stack_format(realm, this_value, trace, &text);
 		if (status != 0)
 			return status;
-		trace->text = text;
-		vm_heap_barrier(realm->heap, &trace->cell, &text->cell);
+		vm_write(realm->heap, trace, &trace->text, vm_value_cell(text));
 		trace->count = 0;
 	}
 
 	/* Succeeded: the text. */
-	*result = vm_value_cell(trace->text);
+	*result = trace->text;
 	return 0;
 }
 
@@ -467,7 +465,7 @@ error_stack_set(
 	is_object = vm_value_is_object(this_value);
 	if (!is_object)
 		return 0;
-	object = (struct vm_object *)vm_value_as_cell(this_value);
+	object = vm_object_of(this_value);
 	if (object->kind != VM_KIND_ERROR)
 		return 0;
 	object->internal = js_argument(args, count, 0);
@@ -499,7 +497,7 @@ error_stack_define(
 	descriptor.value = value;
 
 	/* The definition, which an object may refuse. */
-	status = vm_define_own_property(realm, (struct vm_object *)vm_value_as_cell(target), key, &descriptor, done);
+	status = vm_define_own_property(realm, vm_object_of(target), key, &descriptor, done);
 	if (status != 0)
 		return status;
 
@@ -565,7 +563,7 @@ error_capture_stack_trace(
 			return status;
 
 		/* An error keeps the message it was made with, which heads the text (as V8 heads it). */
-		object = (struct vm_object *)vm_value_as_cell(target);
+		object = vm_object_of(target);
 		is_cell = 0;
 		if (object->kind == VM_KIND_ERROR)
 			is_cell = vm_value_is_cell(object->internal);
@@ -573,8 +571,7 @@ error_capture_stack_trace(
 			cell = vm_value_as_cell(object->internal);
 			if (cell->type == &vm_stack_trace_type) {
 				made = (struct vm_stack_trace *)cell;
-				trace->message = made->message;
-				vm_heap_barrier(realm->heap, &trace->cell, trace->message);
+				vm_write(realm->heap, trace, &trace->message, made->message);
 			}
 		}
 		status = error_stack_format(realm, target, trace, &text);
@@ -649,18 +646,22 @@ error_stack_format(
 	struct vm_string **text)
 {
 	struct wb_units out;
+	struct vm_string *message;
 	vm_value header;
 	uint32_t index;
 	int status;
 
 	/* The first line is what Error.prototype.toString says of the target, with the message an error was made with (it may throw). */
-	status = error_header(realm, target, trace->message, &header);
+	message = NULL;
+	if (trace->message != VM_VALUE_EMPTY)
+		message = (struct vm_string *)vm_value_as_cell(trace->message);
+	status = error_header(realm, target, message, &header);
 	if (status != 0)
 		return status;
 
 	/* A getter of the name or the message may have read the stack, which wrote it: that text stands. */
-	if (trace->text != NULL) {
-		*text = trace->text;
+	if (trace->text != VM_VALUE_EMPTY) {
+		*text = (struct vm_string *)vm_value_as_cell(trace->text);
 		return 0;
 	}
 	wb_units_init(&out);
@@ -935,7 +936,7 @@ error_constructor_name(
 			}
 			break;
 		}
-		holder = holder->prototype;
+		holder = vm_object_prototype(holder);
 		depth++;
 	}
 
@@ -948,7 +949,7 @@ error_constructor_name(
 		has = vm_object_get_own_ordinary(holder, constructor_key, &property);
 		if (has > 0)
 			break;
-		holder = holder->prototype;
+		holder = vm_object_prototype(holder);
 		depth++;
 	}
 	if (holder == NULL || depth >= ERROR_CHAIN_MAX)
@@ -963,7 +964,7 @@ error_constructor_name(
 	cell = vm_value_as_cell(*property.value);
 	if (cell->type != &vm_function_type)
 		return;
-	found = vm_function_debug_name(realm->heap, (struct vm_function *)cell);
+	found = vm_function_debug_name(realm->heap, vm_function_of(vm_value_cell(cell)));
 	if (found != NULL)
 		name->string = found;
 }
@@ -1013,7 +1014,7 @@ error_type_name(
 		return NULL;
 
 	/* A function: its own name, when it has one. */
-	object = (struct vm_object *)vm_value_as_cell(receiver);
+	object = vm_object_of(receiver);
 	if (object->cell.type == &vm_function_type) {
 		found = vm_function_debug_name(realm->heap, (struct vm_function *)object);
 		if (found != NULL) {
@@ -1038,13 +1039,13 @@ error_property_is(
 
 	/* A data property's value. */
 	if ((attributes & VM_PROPERTY_ACCESSOR) == 0U)
-		return *value == function;
+		return vm_same_object(*value, function);
 
 	/* An accessor's functions. */
 	if (!vm_value_is_cell(*value))
 		return 0;
 	accessor = (const struct vm_accessor *)vm_value_as_cell(*value);
-	return accessor->getter == function || accessor->setter == function;
+	return vm_same_object(accessor->getter, function) || vm_same_object(accessor->setter, function);
 }
 
 /* Tells whether a key is a string of the units of a name from an index on. */
@@ -1131,6 +1132,8 @@ error_method_name(
 	attributes = local_attributes;
 	capacity = ERROR_KEYS_LOCAL;
 	holder = object;
+	if (holder != NULL)
+		holder = vm_object_now(holder);
 	depth = 0;
 	while (holder != NULL && depth < ERROR_CHAIN_MAX && holder->kind != VM_KIND_PROXY) {
 		count = vm_shape_count(holder->shape);
@@ -1153,7 +1156,7 @@ error_method_name(
 				is_key = error_key_is(keys[index], own, first);
 				if (is_key) {
 					looking = 0;
-					holds = error_property_is(&holder->slots[slots[index]], attributes[index], function);
+					holds = error_property_is(vm_object_slot(holder, slots[index]), attributes[index], function);
 					if (holds) {
 						name->string = (const struct vm_string *)vm_value_as_cell(keys[index]);
 						free(block);
@@ -1168,14 +1171,14 @@ error_method_name(
 			is_key = vm_value_is_string(keys[index]);
 			if (!is_key)
 				continue;
-			holds = error_property_is(&holder->slots[slots[index]], attributes[index], function);
+			holds = error_property_is(vm_object_slot(holder, slots[index]), attributes[index], function);
 			if (!holds)
 				continue;
 			if (found != NULL)
 				seen = 2;
 			found = (const struct vm_string *)vm_value_as_cell(keys[index]);
 		}
-		holder = holder->prototype;
+		holder = vm_object_prototype(holder);
 		depth++;
 	}
 	free(block);
@@ -1304,13 +1307,15 @@ error_stack_method(
 
 	/* The type, and the property (looked for by the function's own name, not one inferred from an assignment: V8 looks with the name its code has). */
 	object = error_type_name(realm, frame->receiver, &type);
-	own = frame->name;
+	own = NULL;
+	if (frame->name != VM_VALUE_EMPTY)
+		own = (const struct vm_string *)vm_value_as_cell(frame->name);
 	function = NULL;
 	is_cell = vm_value_is_cell(frame->function);
 	if (is_cell) {
 		cell = vm_value_as_cell(frame->function);
 		if (cell->type == &vm_function_type)
-			function = (const struct vm_function *)cell;
+			function = vm_function_of(vm_value_cell(cell));
 	}
 	if (own != NULL && function != NULL && function->code != NULL && own == function->code->inferred_name)
 		own = NULL;
@@ -1383,14 +1388,16 @@ error_stack_frame(
 	script = NULL;
 	if ((frame->flags & VM_FRAME_NATIVE) == 0U)
 		script = vm_script_source_of(frame->source);
-	name.string = frame->name;
+	name.string = NULL;
+	if (frame->name != VM_VALUE_EMPTY)
+		name.string = (const struct vm_string *)vm_value_as_cell(frame->name);
 	name.ascii = NULL;
 	eval_code = 0;
 	if (script != NULL && (script->flags & VM_SOURCE_DYNAMIC) != 0U) {
-		if (frame->name == NULL) {
+		if (name.string == NULL) {
 			name.ascii = "eval";
 			eval_code = 1;
-		} else if ((script->flags & VM_SOURCE_FUNCTION) != 0U && vm_string_equal_ascii(frame->name, "anonymous")) {
+		} else if ((script->flags & VM_SOURCE_FUNCTION) != 0U && vm_string_equal_ascii(name.string, "anonymous")) {
 			name.string = NULL;
 			name.ascii = "eval";
 		}
@@ -1403,7 +1410,7 @@ error_stack_frame(
 	    (frame->flags & VM_FRAME_CONSTRUCT) == 0U &&
 	    receiver != VM_VALUE_UNDEFINED &&
 	    receiver != VM_VALUE_NULL &&
-	    receiver != vm_value_cell(realm->shown))
+	    !vm_same_object(receiver, vm_value_cell(realm->shown)))
 		method = 1;
 
 	/* Nor is a getter's or a setter's, which is named "get NAME" or "set NAME". */
@@ -1494,7 +1501,7 @@ error_throw_type_error_make(
 		return error;
 
 	/* It takes no new property. */
-	function->object.flags |= VM_OBJECT_NOT_EXTENSIBLE;
+	vm_function_now(function)->object.flags |= VM_OBJECT_NOT_EXTENSIBLE;
 	realm->intrinsics[VM_INTRINSIC_THROW_TYPE_ERROR] = &function->object;
 
 	/* Succeeded: %ThrowTypeError% exists. */

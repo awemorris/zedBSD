@@ -722,15 +722,15 @@ scroll_lines_overflow(
 			if (fragment->width <= 0)
 				continue;
 			if (box->vertical_inline) {
-				x0 = origin_x + line->y;
-				y0 = origin_y + line->left + fragment->x;
-				x1 = x0 + line->height;
-				y1 = y0 + fragment->width;
+				x0 = scroll_clamp_unit((int64_t)origin_x + line->y);
+				y0 = scroll_clamp_unit((int64_t)origin_y + line->left + fragment->x);
+				x1 = scroll_clamp_unit((int64_t)x0 + line->height);
+				y1 = scroll_clamp_unit((int64_t)y0 + fragment->width);
 			} else {
-				x0 = origin_x + line->left + fragment->x;
-				y0 = origin_y + line->y;
-				x1 = x0 + fragment->width;
-				y1 = y0 + line->height;
+				x0 = scroll_clamp_unit((int64_t)origin_x + line->left + fragment->x);
+				y0 = scroll_clamp_unit((int64_t)origin_y + line->y);
+				x1 = scroll_clamp_unit((int64_t)x0 + fragment->width);
+				y1 = scroll_clamp_unit((int64_t)y0 + line->height);
 			}
 			if (!unmoved)
 				scroll_widen(x0, y0, x1, y1, left, top, right, bottom);

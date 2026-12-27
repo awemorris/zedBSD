@@ -111,7 +111,7 @@ bind_surface_install(
 		return error;
 
 	/* The global object may hold values made later from now on (the maker is the realm's already). */
-	realm->global->flags |= VM_OBJECT_LAZY_SLOTS;
+	vm_object_now(realm->global)->flags |= VM_OBJECT_LAZY_SLOTS;
 
 	/* Makes the names that are made at once (those of interfaces whose objects the window makes). */
 	error = surface_make_eager(window);
@@ -319,7 +319,7 @@ bind_surface_object(
 
 	/* Keeps it, so that every later use finds it again whatever the page does with the global object's name. */
 	window->surface_objects[number] = made;
-	*object = made;
+	*object = vm_object_now(made);
 
 	/* Succeeded: the object is made. */
 	return 0;
@@ -362,7 +362,7 @@ bind_surface_prototype(
 		return EINVAL;
 	if (!vm_value_is_object(*property.value))
 		return EINVAL;
-	*prototype = (struct vm_object *)vm_value_as_cell(*property.value);
+	*prototype = vm_object_of(*property.value);
 
 	/* Succeeded: the prototype is the interface's. */
 	return 0;
@@ -636,12 +636,11 @@ surface_make_interface(
 
 	/* The interface object inherits from its parent's (Object.getPrototypeOf(PerformanceNavigationTiming) is PerformanceResourceTiming). */
 	if (parent_constructor != NULL) {
-		constructor->object.prototype = parent_constructor;
-		vm_heap_barrier(realm->heap, &constructor->object.cell, parent_constructor);
+		vm_object_put_prototype(realm->heap, &vm_function_now(constructor)->object, parent_constructor);
 	}
 
 	/* Succeeded: the interface object is made. */
-	*object = &constructor->object;
+	*object = &vm_function_now(constructor)->object;
 	return 0;
 }
 
@@ -673,7 +672,7 @@ surface_make_namespace(
 		return error;
 
 	/* Succeeded: the namespace object is made. */
-	*object = namespace_object;
+	*object = vm_object_now(namespace_object);
 	return 0;
 }
 
@@ -897,7 +896,7 @@ surface_define_operation(
 			if (key == VM_VALUE_EMPTY)
 				return ENOMEM;
 			if (vm_object_get_own_ordinary(target, key, &property) > 0 && vm_value_is_object(*property.value))
-				same = (struct vm_object *)vm_value_as_cell(*property.value);
+				same = vm_object_of(*property.value);
 		} else {
 			same = realm->intrinsics[VM_INTRINSIC_ARRAY_VALUES];
 		}
@@ -1006,7 +1005,7 @@ surface_function_data(
 	struct vm_function *made;
 
 	/* The function cell the value holds. */
-	made = (struct vm_function *)vm_value_as_cell(function);
+	made = vm_function_of(function);
 	made->data = vm_value_int32((int32_t)data);
 }
 
@@ -1098,7 +1097,7 @@ surface_global_value(
 		return 0;
 	if (!vm_value_is_object(*property.value))
 		return 0;
-	*object = (struct vm_object *)vm_value_as_cell(*property.value);
+	*object = vm_object_of(*property.value);
 
 	/* Succeeded: the object is found. */
 	return 0;
@@ -1136,7 +1135,7 @@ surface_copy_parents(
 		if (found <= 0 || !vm_value_is_object(*property.value))
 			continue;
 		parents[index] = constructor;
-		parents[(uint32_t)SURFACE_GLOBAL_COUNT + index] = (struct vm_object *)vm_value_as_cell(*property.value);
+		parents[(uint32_t)SURFACE_GLOBAL_COUNT + index] = vm_object_of(*property.value);
 	}
 
 	/*

@@ -610,7 +610,7 @@ reflect_set_prototype_of(
 	/* The object's own [[SetPrototypeOf]]. */
 	prototype = NULL;
 	if (is_object)
-		prototype = (struct vm_object *)vm_value_as_cell(proto);
+		prototype = vm_object_of(proto);
 	status = vm_set_prototype(realm, object, prototype, &done);
 	if (status != 0)
 		return status;
@@ -643,7 +643,7 @@ reflect_target(
 	}
 
 	/* Succeeded: the object. */
-	*object = (struct vm_object *)vm_value_as_cell(target);
+	*object = vm_object_of(target);
 	return 0;
 }
 

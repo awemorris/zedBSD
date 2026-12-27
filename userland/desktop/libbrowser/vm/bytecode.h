@@ -236,7 +236,7 @@ struct vm_position {
  *
  * tag is the instruction's word offset plus one (zero for an unused
  * entry).  A shape names every property of the objects that have it, so
- * an object of the cached shape has the property at slot.  For a read,
+ * an object of the cached shape has the property's value at the place at.  For a read,
  * depth is how far up the prototype chain the property is found: shapes[0]
  * is the receiver's shape and objects[level - 1] and shapes[level] are the
  * prototype and its shape at each level, whose last one holds the value; the
@@ -268,13 +268,13 @@ struct vm_position {
  *
  * A define instruction (define_prop) caches the definition of a new own
  * data property with every attribute: shapes[0] is the object's shape
- * before, shapes[1] its shape after, and slot the new property's slot.
+ * before, shapes[1] its shape after, and at the new property's place.
  */
 #define VM_INLINE_CACHE_DEPTH_MAX	2U
 
 struct vm_inline_cache {
 	uint32_t tag;
-	uint32_t slot;
+	struct vm_slot_at at;
 	uint32_t depth;
 	uint32_t reserved;
 	struct vm_shape *shapes[VM_INLINE_CACHE_DEPTH_MAX + 1U];
@@ -454,8 +454,8 @@ int vm_template_publish(const void *key, struct vm_code *code);
 int vm_template_instantiate(struct vm_heap *heap, const struct vm_template *template, struct vm_code **code);
 
 /* Property reads and writes through an instruction's inline cache (access.c). */
-int vm_get_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value base, vm_value key, vm_value *result);
-int vm_set_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value base, vm_value key, vm_value value, int strict);
+int vm_get_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value *base, vm_value key, vm_value *result);
+int vm_set_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value *base, vm_value key, vm_value value, int strict);
 
 /* Global variable reads and writes through an instruction's inline cache (access.c). */
 int vm_get_global_cached(struct vm_realm *realm, struct vm_code *code, uint32_t offset, vm_value key, int for_typeof, vm_value *result);
@@ -485,10 +485,14 @@ vm_function_create(
 	struct vm_code *code)
 {
 	vm_value made;
+	size_t mark;
 	int error;
 
-	/* The function, whose name and length come from the code. */
+	/* The function, whose name and length come from the code, is pinned while it is made. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
 	error = vm_function_new(realm, code, &made);
+	vm_pin_leave(realm->heap, mark);
 	if (error != 0)
 		return NULL;
 
@@ -504,10 +508,14 @@ vm_env_create(
 	uint32_t count)
 {
 	vm_value made;
+	size_t mark;
 	int error;
 
-	/* The environment, each slot undefined. */
+	/* The environment, each slot undefined, is pinned while it is made. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &made);
 	error = vm_env_new(heap, parent, count, &made);
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return NULL;
 

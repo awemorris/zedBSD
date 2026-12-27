@@ -129,6 +129,7 @@ struct inline_lone {
 	struct layout_box *box;
 	size_t at;
 	int brk;
+	int wbr;
 };
 
 /*
@@ -331,7 +332,7 @@ static const uint16_t inline_space[1] = { 0x20U };
 
 static void inline_collect(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_edge(struct inline_cutter *cutter, struct layout_box *box, int edge);
-static void inline_add_lone(struct inline_cutter *cutter, struct layout_box *box, int brk);
+static void inline_add_lone(struct inline_cutter *cutter, struct layout_box *box, int brk, int wbr);
 static size_t inline_edge_place(const struct inline_cutter *cutter, const struct layout_box *box);
 static int inline_within(const struct layout_box *node, const struct layout_box *box);
 static size_t inline_decoration_hash(const struct layout_box *box);
@@ -366,6 +367,8 @@ static int inline_clone_edges(const struct inline_piece *pieces, size_t at, int 
 static int inline_clone_own(const struct inline_piece *pieces, size_t at, const struct layout_box *node, int edge);
 static int inline_fragment_in(const struct layout_fragment *fragment, const struct layout_box *box);
 static void inline_place_edges(struct layout_line *line, size_t count, int reordered);
+static int inline_bidi_terminator(uint32_t code_point);
+static int inline_fragment_et(const struct layout_fragment *fragment);
 static int inline_bidi_class(uint32_t code_point);
 static const struct layout_box *inline_isolate_of(const struct layout_box *box, int edge, int *depth);
 static int inline_isolates(const struct layout_box *box);
@@ -419,9 +422,11 @@ static layout_unit inline_run_hyphenated(struct layout_tree *tree, const struct 
 static int inline_run_splits(struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_run_fills(const struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_breaks_all(const struct layout_tree *tree, const struct inline_piece *piece);
+static int inline_has_trailing_wbr(const struct wb_vector *lone, size_t at);
 static int inline_is_wbr(const struct layout_box *box);
 static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, struct inline_piece *pieces, size_t count, const struct wb_vector *lone, const struct wb_vector *floats, int clones, int reorders, int isolates);
 static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t begin, size_t start, size_t end, unsigned int cuts, const struct wb_vector *lone, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int clones, int wrapped);
+static int inline_dropped_space(const struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t trim_from);
 static int inline_justify_gap(const struct inline_piece *pieces, size_t index, size_t end);
 static int inline_finish_pieces(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_unseen *unseen, const struct inline_bidi_context *bidi, size_t bidi_start, size_t bidi_end, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int wrapped);
 static int inline_place_floats(struct layout_tree *tree, struct layout_box *box, const struct wb_vector *floats, struct inline_float_walk *walk, size_t upto, layout_unit top);
@@ -1023,6 +1028,7 @@ inline_collect(
 		lone.box = box;
 		lone.at = cutter->pieces.count + (cutter->word != NULL ? 1U : 0U);
 		lone.brk = 0;
+		lone.wbr = 0;
 		error = wb_vector_push(&cutter->floats, &lone);
 		if (error != 0)
 			cutter->error = error;
@@ -1061,7 +1067,7 @@ inline_collect(
 		inline_flush_word(cutter);
 		cutter->box = box;
 		inline_add_piece(cutter, NULL, 0, 0, 0, 1);
-		inline_add_lone(cutter, box, 1);
+		inline_add_lone(cutter, box, 1, 0);
 		cutter->after_space = 1;
 		cutter->previous = 0;
 		cutter->previous_box = NULL;
@@ -1075,6 +1081,7 @@ inline_collect(
 	/* A word break opportunity lets the line break where it is, whatever the white-space. */
 	if (inline_is_wbr(box)) {
 		inline_flush_word(cutter);
+		inline_add_lone(cutter, box, 0, 1);
 		cutter->soft_break = 1;
 		cutter->previous = 0;
 		cutter->open_edge = SIZE_MAX;
@@ -1104,7 +1111,7 @@ inline_collect(
 
 		/* An inline box that added nothing still brings its strut to the line it is on. */
 		if (cutter->pieces.count + (cutter->word != NULL ? 1U : 0U) == mark && cutter->lone.count == lone_mark)
-			inline_add_lone(cutter, box, 0);
+			inline_add_lone(cutter, box, 0, 0);
 	}
 }
 
@@ -1575,13 +1582,15 @@ static void
 inline_add_lone(
 	struct inline_cutter *cutter,
 	struct layout_box *box,
-	int brk)
+	int brk,
+	int wbr)
 {
 	struct inline_lone lone;
 	int error;
 
 	lone.box = box;
 	lone.brk = brk;
+	lone.wbr = wbr;
 	lone.at = cutter->pieces.count + (cutter->word != NULL ? 1U : 0U);
 	if (brk)
 		lone.at = cutter->pieces.count - 1U;
@@ -1765,7 +1774,7 @@ inline_cut_text(
 				continue;
 			}
 			inline_add_piece(cutter, NULL, 0, 0, 0, 1);
-			inline_add_lone(cutter, box, 1);
+			inline_add_lone(cutter, box, 1, 0);
 			inline_piece_units(cutter, box, offset, used);
 			cutter->after_space = 1;
 			cutter->previous = 0;
@@ -2768,6 +2777,25 @@ inline_breaks_all(
 	return inline_breaks_anywhere(tree, piece) && piece->box->style->word_break == CSS_WORD_BREAK_BREAK_ALL;
 }
 
+/* Tells whether a word-break opportunity sits at the given piece position. */
+static int
+inline_has_trailing_wbr(
+	const struct wb_vector *lone,
+	size_t at)
+{
+	const struct inline_lone *notes;
+	size_t index;
+
+	notes = lone->items;
+	for (index = 0; index < lone->count; index++) {
+		if (notes[index].wbr && notes[index].at == at)
+			return 1;
+	}
+
+	/* No word-break opportunity at that position. */
+	return 0;
+}
+
 /* Tells whether a box is a word break opportunity element. */
 static int
 inline_is_wbr(
@@ -3455,6 +3483,22 @@ inline_build_lines(
 		}
 	}
 
+	/* A word-break opportunity alone in a block, or after a trailing forced break, makes an empty line with its strut. */
+	if ((lines.count == 0 || (count != 0 && pieces[count - 1U].forced_break)) &&
+	    inline_has_trailing_wbr(lone, count)) {
+		error = inline_place_floats(tree, box, floats, &walk, floats->count, cursor);
+		if (error != 0) {
+			wb_vector_release(&lines);
+			return error;
+		}
+		inline_room(tree, box, cursor, 0, lines.count == 0, &line_left, &line_width, &line_room);
+		error = inline_finish_line(tree, box, pieces, count, count, count, 0, lone, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 0);
+		if (error != 0) {
+			wb_vector_release(&lines);
+			return error;
+		}
+	}
+
 	/* The floats left (those that waited, and those after the last piece) go below the last line. */
 	error = inline_place_floats(tree, box, floats, &walk, floats->count, cursor);
 	if (error != 0) {
@@ -3637,6 +3681,25 @@ inline_finish_line(
 	return error;
 }
 
+/* Tells whether piece index is a collapsible trailing space dropped at the end of a line, even before closing inline edges. */
+static int
+inline_dropped_space(
+	const struct layout_tree *tree,
+	const struct inline_piece *pieces,
+	size_t index,
+	size_t trim_from)
+{
+	if (index < trim_from)
+		return 0;
+	if (pieces[index].space)
+		return 1;
+	if (pieces[index].hangs && inline_narrowest(tree))
+		return 1;
+
+	/* Not a dropped trailing space. */
+	return 0;
+}
+
 /*
  * Tells whether a justified line grows after a piece: after a space, and
  * after a piece whose last character or whose next piece's first character
@@ -3654,8 +3717,10 @@ inline_justify_gap(
 	size_t length;
 	size_t next;
 
-	/* A space grows (one in a ruby's base between two characters); an edge and a forced break do not. */
-	if (pieces[index].space || (pieces[index].ruby && pieces[index].text == inline_space && index + 1U < end))
+	/* A space grows (including a preserved space before trailing hanging spaces, or a ruby space between characters); an edge and a forced break do not. */
+	if (pieces[index].space ||
+	    (pieces[index].hangs && pieces[index].length == 1 && pieces[index].text != NULL && pieces[index].text[0] == 0x20U) ||
+	    (pieces[index].ruby && pieces[index].text == inline_space && index + 1U < end))
 		return 1;
 	if (pieces[index].edge != 0 || pieces[index].forced_break)
 		return 0;
@@ -3738,6 +3803,7 @@ inline_finish_pieces(
 	size_t gaps;
 	size_t hang_piece;
 	size_t hang_fragment;
+	size_t trim_from;
 	size_t hyphenated;
 	layout_unit share;
 	layout_unit grow;
@@ -3758,18 +3824,25 @@ inline_finish_pieces(
 	int marker_rtl;
 	int error;
 
-	/* Trailing spaces hang past the line and are dropped (preserved ones too where the narrowest width is measured). */
+	/* Trailing spaces hang past the line and are dropped (even before closing inline edges, and preserved ones in narrowest width). */
 	while (end > start && (pieces[end - 1U].space || (pieces[end - 1U].hangs && inline_narrowest(tree))))
 		end--;
+	trim_from = end;
+	while (trim_from > start &&
+	    (pieces[trim_from - 1U].space ||
+	    (pieces[trim_from - 1U].hangs && inline_narrowest(tree)) ||
+	    pieces[trim_from - 1U].edge == 1 ||
+	    pieces[trim_from - 1U].edge == 2))
+		trim_from--;
 
 	/* The strut: the block's own font and line height (the first line's are the ::first-line's). */
 	inline_line_height(tree, first_line && box->first_line_style != NULL ? box->first_line_style : box->style, &above, &below);
 
-	/* Counts the fragments: every piece but the forced breaks. */
+	/* Counts the fragments: every piece but the forced breaks and dropped trailing spaces. */
 	memset(&line, 0, sizeof(line));
 	count = 0;
 	for (index = start; index < end; index++) {
-		if (!pieces[index].forced_break)
+		if (!pieces[index].forced_break && !inline_dropped_space(tree, pieces, index, trim_from))
 			count++;
 	}
 
@@ -3805,8 +3878,8 @@ inline_finish_pieces(
 	if (wrapped)
 		hyphenated = inline_hyphen_piece(pieces, start, end);
 	for (index = start; index < end; index++) {
-		/* A forced break has no fragment. */
-		if (pieces[index].forced_break)
+		/* A forced break or a dropped trailing space before closing edges has no fragment. */
+		if (pieces[index].forced_break || inline_dropped_space(tree, pieces, index, trim_from))
 			continue;
 
 		/* Preserved white space and edges may end the line; anything else ends the run of them. */
@@ -4006,15 +4079,72 @@ inline_finish_pieces(
 	}
 
 	/*
-	 * The preserved white space that ends the line hangs where it does not fit: it reaches no further than the line's
-	 * end, or than the content before it where that overflows, so that it neither overflows nor moves the alignment.
+	 * Measure the preserved white space that ends the line so justification distributes the room left before it,
+	 * and trimming then clamps any hanging white space past the line's end.
 	 */
+	hung = 0;
 	if (hang_fragment != SIZE_MAX) {
-		hung = 0;
 		for (index = hang_fragment; index < piece_count; index++) {
 			if (line.fragments[index].edge == 0)
 				hung += line.fragments[index].width;
 		}
+	}
+
+	/*
+	 * A wrapped line of a justified block fills its room: its spaces and the gaps beside its CJK characters share what
+	 * is left, the first ones a unit more where it does not divide evenly, and what follows each moves along by its
+	 * growth.  The preserved white space that ends the line does not grow.
+	 */
+	gaps = 0;
+	if (wrapped && box->style->text_align == CSS_TEXT_ALIGN_JUSTIFY && !box->vertical_inline && line_width > x - hung) {
+		for (index = start; index < hang_piece; index++) {
+			if (!inline_dropped_space(tree, pieces, index, trim_from))
+				gaps += (size_t)inline_justify_gap(pieces, index, hang_piece);
+		}
+	}
+
+	/* A ruby's annotation narrower than its base spreads its characters over it. */
+	ruby_share = 0;
+	if (box->ruby_spread && line_width > x - hung) {
+		for (index = start; index < hang_piece; index++) {
+			if (!inline_dropped_space(tree, pieces, index, trim_from))
+				gaps += (size_t)inline_justify_gap(pieces, index, hang_piece);
+		}
+		ruby_share = layout_ruby_share(box->style->ruby_align, gaps, line_width - (x - hung), layout_from_px(box->style->font_size));
+		if (ruby_share == 0)
+			gaps = 0;
+	}
+	if (gaps != 0) {
+		room = line_width - (x - hung);
+		if (box->ruby_spread)
+			room = ruby_share * (layout_unit)gaps;
+		share = room / (layout_unit)gaps;
+		room -= share * (layout_unit)gaps;
+		shift = 0;
+		at = 0;
+		for (index = start; index < end && at < piece_count; index++) {
+			if (pieces[index].forced_break || inline_dropped_space(tree, pieces, index, trim_from))
+				continue;
+			line.fragments[at].x += shift;
+			if (index < hang_piece && inline_justify_gap(pieces, index, hang_piece)) {
+				grow = share;
+				if (room > 0) {
+					grow++;
+					room--;
+				}
+				line.fragments[at].width += grow;
+				shift += grow;
+			}
+			at++;
+		}
+		x += shift;
+	}
+
+	/*
+	 * The preserved white space that ends the line hangs where it does not fit: it reaches no further than the line's
+	 * end, or than the content before it where that overflows, so that it neither overflows nor moves the alignment.
+	 */
+	if (hang_fragment != SIZE_MAX) {
 		limit = x - hung;
 		if (limit < line_width)
 			limit = line_width;
@@ -4033,52 +4163,6 @@ inline_finish_pieces(
 				line.fragments[index].x = line.fragments[index - 1U].x + line.fragments[index - 1U].width;
 			x = limit;
 		}
-	}
-
-	/*
-	 * A wrapped line of a justified block fills its room: its spaces and the gaps beside its CJK characters share what
-	 * is left, the first ones a unit more where it does not divide evenly, and what follows each moves along by its
-	 * growth.  The preserved white space that ends the line does not grow.
-	 */
-	gaps = 0;
-	if (wrapped && box->style->text_align == CSS_TEXT_ALIGN_JUSTIFY && !box->vertical_inline && line_width > x) {
-		for (index = start; index < hang_piece; index++)
-			gaps += (size_t)inline_justify_gap(pieces, index, hang_piece);
-	}
-
-	/* A ruby's annotation narrower than its base spreads its characters over it. */
-	ruby_share = 0;
-	if (box->ruby_spread && line_width > x) {
-		for (index = start; index < hang_piece; index++)
-			gaps += (size_t)inline_justify_gap(pieces, index, hang_piece);
-		ruby_share = layout_ruby_share(box->style->ruby_align, gaps, line_width - x, layout_from_px(box->style->font_size));
-		if (ruby_share == 0)
-			gaps = 0;
-	}
-	if (gaps != 0) {
-		room = line_width - x;
-		if (box->ruby_spread)
-			room = ruby_share * (layout_unit)gaps;
-		share = room / (layout_unit)gaps;
-		room -= share * (layout_unit)gaps;
-		shift = 0;
-		at = 0;
-		for (index = start; index < end && at < piece_count; index++) {
-			if (pieces[index].forced_break)
-				continue;
-			line.fragments[at].x += shift;
-			if (index < hang_piece && inline_justify_gap(pieces, index, hang_piece)) {
-				grow = share;
-				if (room > 0) {
-					grow++;
-					room--;
-				}
-				line.fragments[at].width += grow;
-				shift += grow;
-			}
-			at++;
-		}
-		x += shift;
 	}
 
 	/* vertical-align places the pieces, and the line grows to hold them over the strut. */
@@ -5146,6 +5230,58 @@ inline_arabic_letter(uint32_t code_point)
 	    (code_point >= 0x1ED00U && code_point <= 0x1ED4FU) || (code_point >= 0x1EE00U && code_point <= 0x1EEFFU);
 }
 
+/* Tells whether a code point has bidirectional class European Number Terminator (ET). */
+static int
+inline_bidi_terminator(
+	uint32_t code_point)
+{
+	/* ASCII and Latin-1 terminators including currency, degree, and plus-minus. */
+	if (code_point == '#' || code_point == '$' || code_point == '%' ||
+	    code_point == 0xA2U || code_point == 0xA3U || code_point == 0xA4U ||
+	    code_point == 0xA5U || code_point == 0xB0U || code_point == 0xB1U)
+		return 1;
+
+	/* Arabic and regional percent and currency terminators. */
+	if (code_point == 0x0609U || code_point == 0x060AU || code_point == 0x066AU ||
+	    code_point == 0x09F2U || code_point == 0x09F3U || code_point == 0x0AF1U ||
+	    code_point == 0x0BF9U || code_point == 0x0E3FU || code_point == 0x17DBU)
+		return 1;
+
+	/* Per-mille, primes, currency symbols, estimated sign, and compatibility forms. */
+	if ((code_point >= 0x2030U && code_point <= 0x2034U) ||
+	    (code_point >= 0x20A0U && code_point <= 0x20CFU) ||
+	    code_point == 0x212EU || code_point == 0x2212U ||
+	    code_point == 0xFE5FU || code_point == 0xFE69U || code_point == 0xFE6AU ||
+	    code_point == 0xFF03U || code_point == 0xFF04U || code_point == 0xFF05U ||
+	    code_point == 0xFFE0U || code_point == 0xFFE1U || code_point == 0xFFE5U ||
+	    code_point == 0xFFE6U)
+		return 1;
+
+	/* Not a European number terminator. */
+	return 0;
+}
+
+/* Tells whether a text fragment consists solely of European number terminators. */
+static int
+inline_fragment_et(
+	const struct layout_fragment *fragment)
+{
+	uint32_t code_point;
+	size_t offset;
+	size_t used;
+
+	if (fragment->edge != 0 || fragment->text == NULL || fragment->length == 0)
+		return 0;
+	for (offset = 0; offset < fragment->length; offset += used) {
+		used = wb_utf16_decode(fragment->text + offset, fragment->length - offset, &code_point);
+		if (!inline_bidi_terminator(code_point))
+			return 0;
+	}
+
+	/* Every code point in the fragment is a terminator. */
+	return 1;
+}
+
 /* The bidirectional class of a code point; what no range holds is left-to-right. */
 static int
 inline_bidi_class(uint32_t code_point)
@@ -5281,9 +5417,7 @@ inline_cut_class(
 		return class;
 	separator = code_point == ',' || code_point == '.' || code_point == ':' || code_point == '/' || code_point == '+' ||
 	    code_point == '-' || code_point == 0x060CU;
-	terminator = code_point == '#' || code_point == '$' || code_point == '%' || code_point == 0xB0U || code_point == 0xA2U ||
-	    code_point == 0xA3U || code_point == 0xA5U || (code_point >= 0x2030U && code_point <= 0x2034U) ||
-	    (code_point >= 0x20A0U && code_point <= 0x20CFU);
+	terminator = inline_bidi_terminator(code_point);
 	if (!separator && !terminator)
 		return class;
 	if (terminator && before == INLINE_BIDI_NUMBER)
@@ -5765,6 +5899,39 @@ inline_resolve(
 		for (index = from; index < to; index++) {
 			if (depth[index] == d && line->fragments[index].edge == 0)
 				kind[index] = owner->style->direction == CSS_DIRECTION_RTL ? INLINE_BIDI_RIGHT : INLINE_BIDI_LEFT;
+		}
+	}
+
+	/* European number terminators adjacent to European numbers become European numbers (rule W5). */
+	for (index = from; index < to; index = next) {
+		next = index + 1U;
+		if (depth[index] != d || kind[index] != INLINE_BIDI_NEUTRAL || !inline_fragment_et(&line->fragments[index]))
+			continue;
+		while (next < to && depth[next] == d &&
+		    (line->fragments[next].edge != 0 || (kind[next] == INLINE_BIDI_NEUTRAL && inline_fragment_et(&line->fragments[next]))))
+			next++;
+		strong = 0;
+		for (dir = (int)index - 1; dir >= (int)from; dir--) {
+			if (depth[dir] != d || line->fragments[dir].edge != 0)
+				continue;
+			if (kind[dir] == INLINE_BIDI_NUMBER)
+				strong = 1;
+			break;
+		}
+		if (!strong) {
+			for (dir = (int)next; dir < (int)to; dir++) {
+				if (depth[dir] != d || line->fragments[dir].edge != 0)
+					continue;
+				if (kind[dir] == INLINE_BIDI_NUMBER)
+					strong = 1;
+				break;
+			}
+		}
+		if (strong) {
+			for (dir = (int)index; dir < (int)next; dir++) {
+				if (depth[dir] == d && line->fragments[dir].edge == 0)
+					kind[dir] = INLINE_BIDI_NUMBER;
+			}
 		}
 	}
 

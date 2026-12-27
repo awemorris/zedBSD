@@ -150,12 +150,12 @@ bind_create_node_iterator(
 	/* XML Documents retain their relevant realm through the private prototype snapshot. */
 	document = (struct dom_document *)receiver;
 	if (document->binding_prototypes != NULL) {
-		status = vm_object_get(document->binding_prototypes, vm_value_int32(BIND_NODE_ITERATOR), &snapshot);
+		status = vm_object_get(realm->heap, document->binding_prototypes, vm_value_int32(BIND_NODE_ITERATOR), &snapshot);
 		if (status != 0)
 			return status;
 
 		/* Uses the receiver's retained relevant-realm prototype. */
-		prototype = (struct vm_object *)vm_value_as_cell(snapshot);
+		prototype = vm_object_of(snapshot);
 	} else {
 		/* Borrowed methods use the receiver Document owner rather than the root owner. */
 		window = bind_document_window(document);
@@ -380,7 +380,7 @@ iterator_this(
 	}
 
 	/* Fake prototype inheritors and other object kinds have no iterator brand. */
-	wrapper = (struct vm_object *)vm_value_as_cell(this_value);
+	wrapper = vm_object_of(this_value);
 	valid = vm_value_is_cell(wrapper->internal);
 	if (wrapper->kind != VM_KIND_PLATFORM || !valid) {
 		status = bind_throw_illegal(realm);

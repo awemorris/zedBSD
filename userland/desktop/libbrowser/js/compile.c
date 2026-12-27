@@ -980,8 +980,33 @@ js_run_script_source(
 	vm_value *result,
 	struct js_syntax_error *error)
 {
+	int status;
+
+	/* The caller says nothing of what it holds. */
+	status = js_run_script_source_covered(VM_COVER_NONE, realm, source, length, how, metadata, result, error);
+	return status;
+}
+
+/*
+ * Runs a script as js_run_script_source does, for C code that has a cover
+ * (vm/gc.h).
+ */
+int
+js_run_script_source_covered(
+	struct vm_cover cover,
+	struct vm_realm *realm,
+	const uint16_t *source,
+	size_t length,
+	unsigned how,
+	vm_value metadata,
+	vm_value *result,
+	struct js_syntax_error *error)
+{
 	struct js_program program;
 	struct vm_function *function;
+	vm_value callee;
+	vm_value this_value;
+	size_t mark;
 	int status;
 
 	/* The tree. */
@@ -1000,12 +1025,18 @@ js_run_script_source(
 	function->source = metadata;
 	vm_heap_barrier_value(realm->heap, &function->object.cell, metadata);
 
-	/* The run. */
 	/* A module's top-level this is undefined; a classic script receives the global object. */
-	if ((how & JS_PARSE_MODULE) != 0U)
-		status = vm_call(realm, vm_value_cell(function), VM_VALUE_UNDEFINED, NULL, 0, result);
-	else
-		status = vm_call(realm, vm_value_cell(function), vm_value_cell(realm->shown), NULL, 0, result);
+	callee = vm_value_cell(function);
+	this_value = VM_VALUE_UNDEFINED;
+	if ((how & JS_PARSE_MODULE) == 0U)
+		this_value = vm_value_cell(realm->shown);
+
+	/* The run. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &callee);
+	vm_pin_argument(realm->heap, &this_value);
+	status = vm_function_call_covered(cover, realm, &callee, &this_value, NULL, 0, result);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
@@ -1131,8 +1162,8 @@ js_module_instantiate(
 		/* Out of memory: the module fails to link. */
 		if (closure == NULL)
 			return ENOMEM;
-		closure->source = module->function->source;
-		closure->scope = module->function->scope;
+		closure->source = vm_function_now(module->function)->source;
+		closure->scope = vm_function_now(module->function)->scope;
 		vm_heap_barrier_value(module->realm->heap, &closure->object.cell, closure->source);
 		vm_heap_barrier_value(module->realm->heap, &closure->object.cell, closure->scope);
 		vm_env_slots(module->env)[module->functions[index].slot] = vm_value_cell(closure);
@@ -1149,8 +1180,8 @@ js_module_set_source(
 	vm_value source)
 {
 	/* The module body's function makes every function of the module; the hoisted ones are made when the module is linked. */
-	module->function->source = source;
-	vm_heap_barrier_value(module->realm->heap, &module->function->object.cell, source);
+	vm_function_now(module->function)->source = source;
+	vm_heap_barrier_value(module->realm->heap, &vm_function_now(module->function)->object.cell, source);
 }
 
 /* Evaluates a module once, preserving its live bindings for subsequent reads. */
@@ -1158,7 +1189,23 @@ int
 js_module_evaluate(
 	struct js_module *module)
 {
+	int status;
+
+	/* The caller says nothing of what it holds. */
+	status = js_module_evaluate_covered(VM_COVER_NONE, module);
+	return status;
+}
+
+/* Evaluates a module as js_module_evaluate does, for C code that has a cover (vm/gc.h). */
+int
+js_module_evaluate_covered(
+	struct vm_cover cover,
+	struct js_module *module)
+{
+	struct vm_heap *heap;
+	vm_value callee;
 	vm_value completion;
+	size_t mark;
 	size_t index;
 	int status;
 
@@ -1173,7 +1220,15 @@ js_module_evaluate(
 	if (status != 0)
 		return status;
 	module->evaluated = 1;
-	status = vm_call(module->realm, vm_value_cell(module->function), VM_VALUE_UNDEFINED, NULL, 0, &completion);
+
+	/* The run of its body, whose completion nobody reads. */
+	heap = module->realm->heap;
+	mark = vm_pin_enter(heap);
+	callee = vm_value_cell(module->function);
+	vm_pin_argument(heap, &callee);
+	vm_pin_local(heap, &completion);
+	status = vm_function_call_covered(cover, module->realm, &callee, &vm_undefined_slot, NULL, 0, &completion);
+	vm_pin_leave(heap, mark);
 	module->eval_status = status;
 	return status;
 }
@@ -1664,8 +1719,8 @@ module_namespace_env(
 	}
 	if (status == 0) {
 		table->count = 0;
-		object->internal = vm_value_cell(table);
-		vm_heap_barrier(heap, &object->cell, &table->cell);
+		vm_object_now(object)->internal = vm_value_cell(table);
+		vm_heap_barrier(heap, &vm_object_now(object)->cell, &table->cell);
 	}
 	for (index = 0; index < count && status == 0; index++) {
 		status = module_resolve(module, sorted[index].name, sorted[index].length, &found, &kind);
@@ -1708,8 +1763,8 @@ module_namespace_env(
 		module->namespace_env = NULL;
 		return status;
 	}
-	object->native_operations = &module_namespace_native;
-	object->flags |= VM_OBJECT_NOT_EXTENSIBLE;
+	vm_object_now(object)->native_operations = &module_namespace_native;
+	vm_object_now(object)->flags |= VM_OBJECT_NOT_EXTENSIBLE;
 	*env = module->namespace_env;
 	return 0;
 }
@@ -1773,7 +1828,7 @@ module_namespace_find(
 	const struct module_namespace_table *table;
 	uint32_t index;
 
-	table = (const struct module_namespace_table *)vm_value_as_cell(object->internal);
+	table = (const struct module_namespace_table *)vm_value_as_cell(vm_object_now(object)->internal);
 	for (index = 0; index < table->count; index++) {
 		if (table->entries[index].key == key)
 			return &table->entries[index];
@@ -1820,7 +1875,7 @@ module_namespace_own_keys(
 	int status;
 
 	(void)heap;
-	table = (const struct module_namespace_table *)vm_value_as_cell(object->internal);
+	table = (const struct module_namespace_table *)vm_value_as_cell(vm_object_now(object)->internal);
 	for (index = 0; index < table->count; index++) {
 		status = wb_vector_push(keys, &table->entries[index].key);
 		if (status != 0)
@@ -4330,7 +4385,7 @@ js_module_meta_object(
 	if (!module->has_meta)
 		return 0;
 	value = vm_env_slots(module->env)[module->meta_slot];
-	*meta = (struct vm_object *)vm_value_as_cell(value);
+	*meta = vm_object_of(value);
 	return 0;
 }
 

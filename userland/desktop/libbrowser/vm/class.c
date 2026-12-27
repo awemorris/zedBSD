@@ -93,8 +93,8 @@ vm_class_setup(
 		/* The chains. */
 		proto_parent = NULL;
 		if (is_object)
-			proto_parent = (struct vm_object *)vm_value_as_cell(parent_prototype);
-		constructor_parent = (struct vm_object *)vm_value_as_cell(parent);
+			proto_parent = vm_object_of(parent_prototype);
+		constructor_parent = vm_object_of(parent);
 	}
 
 	/* The prototype object, the constructor's home object too (for super in it). */
@@ -103,10 +103,9 @@ vm_class_setup(
 		return ENOMEM;
 
 	/* Retains the new home object through the constructor's native data edge. */
-	function = (struct vm_function *)vm_value_as_cell(constructor);
-	function->object.prototype = constructor_parent;
+	function = vm_function_of(constructor);
+	vm_object_put_prototype(realm->heap, &function->object, constructor_parent);
 	function->data = vm_value_cell(made);
-	vm_heap_barrier(realm->heap, &function->object.cell, constructor_parent);
 	vm_heap_barrier(realm->heap, &function->object.cell, made);
 
 	/* constructor.prototype, fixed. */
@@ -160,14 +159,14 @@ vm_define_method(
 	int status;
 
 	/* The function remembers where it lives (a bytecode method's data is its home object). */
-	method = (struct vm_function *)vm_value_as_cell(function);
+	method = vm_function_of(function);
 	if (method->code != NULL) {
 		method->data = home;
 		vm_heap_barrier_value(realm->heap, &method->object.cell, home);
 	}
 
 	/* A method: a writable, configurable data property. */
-	object = (struct vm_object *)vm_value_as_cell(home);
+	object = vm_object_of(home);
 	if (kind == 0U) {
 		status = vm_object_define(realm->heap, object, key, function, VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
 		if (status != 0)
@@ -180,7 +179,7 @@ vm_define_method(
 	/* An accessor's half joins the other half already there. */
 	getter = VM_VALUE_UNDEFINED;
 	setter = VM_VALUE_UNDEFINED;
-	found = vm_object_get_own(object, key, &property);
+	found = vm_object_get_own(realm->heap, object, key, &property);
 	if (found < 0)
 		return vm_lookup_status(found);
 
@@ -249,7 +248,7 @@ vm_set_function_name(
 	is_object = vm_value_is_object(function);
 	if (!is_object)
 		return 0;
-	object = (struct vm_object *)vm_value_as_cell(function);
+	object = vm_object_of(function);
 	if (object->kind != VM_KIND_FUNCTION)
 		return 0;
 	code = ((struct vm_function *)object)->code;
@@ -260,7 +259,7 @@ vm_set_function_name(
 	name_key = vm_key_from_ascii(realm->heap, "name");
 	if (name_key == VM_VALUE_EMPTY)
 		return ENOMEM;
-	found = vm_object_get_own(object, name_key, &property);
+	found = vm_object_get_own(realm->heap, object, name_key, &property);
 	if (found < 0)
 		return vm_lookup_status(found);
 	if (!found || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
@@ -371,7 +370,7 @@ vm_super_base(
 	*result = VM_VALUE_NULL;
 	if (!vm_value_is_object(home))
 		return vm_throw_error(realm, VM_ERROR_SYNTAX, "'super' has no meaning here");
-	object = ((struct vm_object *)vm_value_as_cell(home))->prototype;
+	object = vm_object_prototype((vm_object_of(home)));
 	if (object != NULL)
 		*result = vm_value_cell(object);
 	return 0;
@@ -418,7 +417,7 @@ vm_put_super(
 	status = vm_to_key(realm, key, &converted);
 	if (status != 0)
 		return status;
-	status = vm_set_receiver(realm, (struct vm_object *)vm_value_as_cell(base), converted, value, this_value, &done);
+	status = vm_set_receiver(realm, vm_object_of(base), converted, value, this_value, &done);
 	if (status != 0)
 		return status;
 	if (!done && strict)
@@ -572,7 +571,7 @@ vm_private_set(
 
 		/* A field takes the value. */
 		*property.value = value;
-		vm_heap_barrier_value(realm->heap, &property.holder->cell, value);
+		vm_heap_barrier_value(realm->heap, &vm_object_now(property.holder)->cell, value);
 
 		/* Succeeded: the ordinary writable private field holds the new value. */
 		return 0;
@@ -628,7 +627,7 @@ vm_private_define(
 	}
 
 	/* A writable member, never enumerable. */
-	status = vm_object_define(realm->heap, (struct vm_object *)vm_value_as_cell(object), key, value, VM_PROPERTY_WRITABLE);
+	status = vm_object_define(realm->heap, vm_object_of(object), key, value, VM_PROPERTY_WRITABLE);
 	if (status != 0)
 		return status;
 
@@ -670,13 +669,13 @@ vm_private_copy(
 	}
 
 	/* The prototype's member. */
-	holder = (struct vm_object *)vm_value_as_cell(source);
+	holder = vm_object_of(source);
 	found = vm_object_get_own_ordinary(holder, key, &property);
 	if (!found)
 		return EINVAL;
 
 	/* The same value (a method, or the accessor pair) and attributes on the instance. */
-	status = vm_object_define(realm->heap, (struct vm_object *)vm_value_as_cell(target), key, *property.value, property.attributes);
+	status = vm_object_define(realm->heap, vm_object_of(target), key, *property.value, property.attributes);
 	if (status != 0)
 		return status;
 
@@ -711,7 +710,7 @@ vm_private_in(
 	}
 
 	/* Its own member. */
-	found = vm_object_get_own_ordinary((struct vm_object *)vm_value_as_cell(object), key, &property);
+	found = vm_object_get_own_ordinary(vm_object_of(object), key, &property);
 
 	/* Publishes ordinary brand presence without searching any prototype. */
 	*result = VM_VALUE_FALSE;
@@ -742,7 +741,7 @@ class_private_find(
 		return 0;
 
 	/* Only the object's own (never its prototypes'). */
-	*found = vm_object_get_own_ordinary((struct vm_object *)vm_value_as_cell(object), key, property);
+	*found = vm_object_get_own_ordinary(vm_object_of(object), key, property);
 
 	/* Succeeded: whether it has it. */
 	return 0;

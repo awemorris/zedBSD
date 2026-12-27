@@ -277,7 +277,7 @@ boolean_this(
 	/* A Boolean object's value. */
 	is_object = vm_value_is_object(this_value);
 	if (is_object) {
-		object = (struct vm_object *)vm_value_as_cell(this_value);
+		object = vm_object_of(this_value);
 		if (object->kind == VM_KIND_BOOLEAN) {
 			*value = object->internal;
 			return 0;
@@ -772,7 +772,7 @@ number_this(
 	/* A Number object's value. */
 	is_object = vm_value_is_object(this_value);
 	if (is_object) {
-		object = (struct vm_object *)vm_value_as_cell(this_value);
+		object = vm_object_of(this_value);
 		if (object->kind == VM_KIND_NUMBER) {
 			*number = vm_value_as_number(object->internal);
 			return 0;
