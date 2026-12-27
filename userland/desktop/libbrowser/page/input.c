@@ -98,6 +98,7 @@ static const struct input_scroll_key input_scroll_keys[] = {
 
 static struct dom_node *input_key_target(struct page *page);
 static int input_scrolls_around(struct page *page);
+static struct dom_node *input_scroll_start(struct page *page);
 static struct dom_element *input_focused(struct page *page);
 static int input_node_in_subtree(const struct dom_node *descendant, const struct dom_node *ancestor);
 static int input_ring_always(const struct dom_element *element);
@@ -531,6 +532,9 @@ input_focus_node(
 	document = page->document;
 	if (node != NULL)
 		document = node->document;
+
+	/* The keys scroll from here while nothing has the focus. */
+	page->scroll_from = node;
 
 	/* Whether the press is on something that is not edited (its element decides). */
 	fixed = 0;
@@ -2685,6 +2689,37 @@ input_scrolls_around(
 }
 
 /*
+ * Finds where a key's scroll starts: the focused element, or the node the person pressed last in the document that has
+ * the focus while it is still drawn there, or else what has the keys (as Chromium does).
+ */
+static struct dom_node *
+input_scroll_start(
+	struct page *page)
+{
+	struct dom_document *document;
+	struct dom_element *focused;
+	struct dom_node *pressed;
+
+	/* What is focused goes before a press. */
+	focused = input_focused(page);
+	if (focused != NULL)
+		return &focused->node;
+
+	/* The press, unless it was in another document or its node left this one. */
+	document = input_focus_document(page);
+	pressed = page->scroll_from;
+	if (pressed == NULL || pressed->document != document || !dom_is_connected(pressed))
+		return input_key_target(page);
+
+	/* One that is not drawn any more is around nothing that scrolls. */
+	if (input_shown(page, pressed) == 0)
+		return input_key_target(page);
+
+	/* Succeeded: the scrollers around what was pressed take the key. */
+	return pressed;
+}
+
+/*
  * Tells whether a key edits what has the keys (contenteditable, or a document
  * in designMode), so that it does not scroll: not where the person pressed
  * something in it that is not edited, and not Page Up or Page Down, which
@@ -2816,7 +2851,7 @@ page_scroll_step(
 		around = input_scrolls_around(page);
 		if (!around)
 			return 0;
-		node = input_key_target(page);
+		node = input_scroll_start(page);
 	}
 	if (node == NULL)
 		return 0;
