@@ -481,8 +481,10 @@ page_fonts_drop(
 	font->state = FONTS_FAILED;
 
 	/* The text system gives up the face it declared for it. */
-	if (page->text_open && font->entry >= 0)
+	if (page->text_open && font->entry >= 0) {
 		text_fail_face(&page->text, font->entry);
+		font->failed_in_text = 1;
+	}
 
 	/* The next layout picks the family again. */
 	fonts_note_changed(page, font);
