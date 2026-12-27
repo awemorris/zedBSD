@@ -34,20 +34,39 @@ struct net_device;
 #define REASSEMBLY_TCP_LARGEST		(PACKET_BUF_STORAGE_SIZE - PACKET_BUF_DEFAULT_HEADROOM)
 
 /*
- * The bounds: the records, the fragments one record keeps, the fragments
- * kept in all, and the jumbo packets among them (half of those the drivers'
- * receive does not keep back).  A 32-bit board's small pool reassembles
- * what two standard packets carry.
+ * The bounds, in all and for one source (the family and the source address,
+ * whatever the device): the records, the fragments one record keeps, the
+ * fragments kept and the jumbo packets among them (half of those the
+ * drivers' receive does not keep back).  A source holds no more than half
+ * of the records and of the fragments (64 fragments at least), so that one
+ * sender cannot keep the others out.  64 fragments carry a 65535-byte
+ * datagram at any common MTU (45 at 1500 bytes).  A build with a small
+ * packet pool keeps at least 64 fragments; one whose pool came out short at
+ * boot keeps the same bounds, and a fragment then fails for want of a
+ * packet.  A 32-bit board's small pool reassembles what two standard
+ * packets carry.
  */
 #if PACKET_BUF_JUMBO_COUNT != 0
-#define REASSEMBLY_RECORDS		16U
-#define REASSEMBLY_PIECES		32U
-#define REASSEMBLY_HELD			128U
+#define REASSEMBLY_RECORDS		64U
+#define REASSEMBLY_RECORDS_SOURCE	32U
+#define REASSEMBLY_PIECES		64U
+#if PACKET_BUF_POOL_COUNT / 16U < 64U
+#define REASSEMBLY_HELD			64U
+#else
+#define REASSEMBLY_HELD			(PACKET_BUF_POOL_COUNT / 16U)
+#endif
+#if REASSEMBLY_HELD / 2U < 64U
+#define REASSEMBLY_HELD_SOURCE		64U
+#else
+#define REASSEMBLY_HELD_SOURCE		(REASSEMBLY_HELD / 2U)
+#endif
 #define REASSEMBLY_HELD_JUMBO		((PACKET_BUF_JUMBO_COUNT - PACKET_BUF_JUMBO_RESERVE) / 2U)
 #else
 #define REASSEMBLY_RECORDS		2U
+#define REASSEMBLY_RECORDS_SOURCE	2U
 #define REASSEMBLY_PIECES		4U
 #define REASSEMBLY_HELD			4U
+#define REASSEMBLY_HELD_SOURCE		4U
 #define REASSEMBLY_HELD_JUMBO		0U
 #endif
 

@@ -30,11 +30,15 @@
  * A datagram is reassembled only as large as one packet holds, and a TCP
  * segment only as large as a standard packet holds, so that fragments
  * cannot make the connections queue jumbo packets.  The records, the
- * fragments a record keeps, the fragments kept in all and the jumbo
- * packets among them are bounded (reassembly.h).  When a bound is reached
- * the oldest record makes way, but not one whose first fragment came less
- * than a second ago: a stream of new datagrams cannot push out one whose
- * fragments are still arriving.
+ * fragments a record keeps, the fragments kept and the jumbo packets among
+ * them are bounded, in all and (but for the jumbo ones) for one source
+ * (reassembly.h).  A source at its own bound pushes out its own records:
+ * its oldest dead one, else its oldest live one however young.  At a bound
+ * on all, the oldest record makes way, a dead one first, but not one whose
+ * first fragment came less than a second ago: a stream of new datagrams
+ * cannot push out one whose fragments are still arriving; failing that the
+ * source's own oldest record makes way, and failing that the fragment that
+ * came is dropped.
  *
  * One lock covers the records.  Nothing is freed, sent or referenced
  * while it is held: what leaves a record is chained and freed after.
@@ -68,8 +72,9 @@
 
 /* What keeping one more fragment is short of. */
 #define REASSEMBLY_SHORT_NONE		0U	/* nothing: there is room */
-#define REASSEMBLY_SHORT_JUMBO		1U	/* a jumbo packet: the jumbo ones kept are at their bound */
-#define REASSEMBLY_SHORT_ANY		2U	/* a fragment: those kept in all are at their bound */
+#define REASSEMBLY_SHORT_SOURCE		1U	/* a fragment: the source's are at their bound */
+#define REASSEMBLY_SHORT_JUMBO		2U	/* a jumbo packet: the jumbo ones kept are at their bound */
+#define REASSEMBLY_SHORT_ANY		3U	/* a fragment: those kept in all are at their bound */
 
 /*
  * One datagram being reassembled, or a dead one whose fragments are thrown
@@ -133,10 +138,11 @@ static unsigned reassembly_held;
 static unsigned reassembly_held_jumbo;
 
 static struct reassembly_record *reassembly_find_locked(const struct reassembly_key *key);
-static struct reassembly_record *reassembly_take_locked(uint64_t now_ms, struct packet_buf **release);
+static struct reassembly_record *reassembly_take_locked(const struct reassembly_key *key, uint64_t now_ms, struct packet_buf **release);
+static int reassembly_same_source(const struct reassembly_key *first, const struct reassembly_key *second);
 static unsigned reassembly_place_locked(struct reassembly_record *record, const struct reassembly_fragment *fragment, uint64_t now_ms, struct packet_buf **release);
 static int reassembly_room_locked(const struct reassembly_record *keep, int jumbo, uint64_t now_ms, struct packet_buf **release);
-static unsigned reassembly_shortage_locked(int jumbo);
+static unsigned reassembly_shortage_locked(const struct reassembly_key *key, int jumbo);
 static struct reassembly_record *reassembly_expired_locked(uint64_t now_ms);
 static void reassembly_kill_locked(struct reassembly_record *record, uint64_t now_ms, struct packet_buf **release);
 static void reassembly_empty_locked(struct reassembly_record *record, struct packet_buf **release);
@@ -199,7 +205,7 @@ reassembly_input(
 
 	/* The first fragment of a datagram starts a record, if one is free or can make way. */
 	if (record == NULL) {
-		record = reassembly_take_locked(now_ms, &release);
+		record = reassembly_take_locked(key, now_ms, &release);
 
 		/* A record taken is filled with the datagram's key and its time. */
 		if (record != NULL) {
@@ -402,31 +408,59 @@ reassembly_find_locked(
 }
 
 /*
- * Takes a free record, emptying one to make way when none is: the oldest
- * dead one, else the oldest live one that is not young.  Its fragments are
- * chained on *release.  Returns NULL when every record is live and young.
+ * Takes a record for a new datagram of key's source, emptying one to make
+ * way when none is free.  A source at its bound of records gives up its
+ * own: its oldest dead one, else its oldest live one, young or not.  Else
+ * the oldest dead record, else the oldest live one that is not young, else
+ * the source's own oldest.  Its fragments are chained on *release.  Returns
+ * NULL when none may make way.
  */
 static struct reassembly_record *
 reassembly_take_locked(
+	const struct reassembly_key *key,
 	uint64_t now_ms,
 	struct packet_buf **release)
 {
 	struct reassembly_record *record;
+	struct reassembly_record *free_record;
 	struct reassembly_record *oldest_dead;
 	struct reassembly_record *oldest_live;
+	struct reassembly_record *own_dead;
+	struct reassembly_record *own_live;
 	unsigned index;
+	unsigned own;
+	int same;
 
-	/* A free record, or the oldest of each kind that may make way. */
+	/* A free record, and the oldest records that may make way: of all, and of this source. */
+	free_record = NULL;
 	oldest_dead = NULL;
 	oldest_live = NULL;
+	own_dead = NULL;
+	own_live = NULL;
+	own = 0U;
 	for (index = 0U; index < REASSEMBLY_RECORDS; index++) {
 		record = &reassembly_records[index];
 
-		/* A free record is taken at once. */
-		if (!record->used)
-			return record;
+		/* The first free record is kept in view. */
+		if (!record->used) {
+			if (free_record == NULL)
+				free_record = record;
+			continue;
+		}
 
-		/* A dead record, or a live one that is not young, may make way; the oldest of each kind is kept in view. */
+		/* The source's own records are counted, and the oldest of each kind kept. */
+		same = reassembly_same_source(&record->key, key);
+		if (same) {
+			own++;
+			if (record->dead) {
+				if (own_dead == NULL || record->arrived_ms < own_dead->arrived_ms)
+					own_dead = record;
+			} else if (own_live == NULL || record->arrived_ms < own_live->arrived_ms) {
+				own_live = record;
+			}
+		}
+
+		/* A dead record, or a live one that is not young, may make way for any source. */
 		if (record->dead) {
 			/* The oldest dead record so far. */
 			if (oldest_dead == NULL || record->arrived_ms < oldest_dead->arrived_ms)
@@ -438,12 +472,25 @@ reassembly_take_locked(
 		}
 	}
 
-	/* A dead record makes way before a live one; a young one never does. */
-	record = oldest_dead;
-	if (record == NULL)
-		record = oldest_live;
+	/* A source at its bound gives up its own record, dead first. */
+	if (own >= REASSEMBLY_RECORDS_SOURCE) {
+		record = own_dead;
+		if (record == NULL)
+			record = own_live;
+	} else {
+		/* A free record is taken at once. */
+		if (free_record != NULL)
+			return free_record;
 
-	/* Every record is live and young: none makes way. */
+		/* A dead record makes way before an old live one, and either before the source's own young one. */
+		record = oldest_dead;
+		if (record == NULL)
+			record = oldest_live;
+		if (record == NULL)
+			record = own_live;
+	}
+
+	/* No record may make way. */
 	if (record == NULL)
 		return NULL;
 
@@ -452,6 +499,27 @@ reassembly_take_locked(
 
 	/* Succeeded: the record made free. */
 	return record;
+}
+
+/* Tells whether two keys are of one source: the same family and source address. */
+static int
+reassembly_same_source(
+	const struct reassembly_key *first,
+	const struct reassembly_key *second)
+{
+	int different;
+
+	/* A datagram of another family is of another source. */
+	if (first->family != second->family)
+		return 0;
+
+	/* The addresses decide. */
+	different = kern_memcmp(first->source, second->source, sizeof(first->source));
+	if (different != 0)
+		return 0;
+
+	/* Succeeded: one source. */
+	return 1;
 }
 
 /*
@@ -657,9 +725,12 @@ reassembly_place_locked(
 }
 
 /*
- * Makes room for one more fragment among those kept in all (and, for a
- * jumbo one, among the jumbo packets), emptying the oldest live records
- * other than keep that are not young.  Returns 1 when there is room.
+ * Makes room for one more fragment of keep's datagram: among its source's,
+ * among the jumbo packets (for a jumbo one) and among all.  A source at its
+ * bound gives up its own oldest records.  Else the oldest live record that
+ * is not young makes way, or failing that the source's own oldest.  Records
+ * that keep nothing of what is short, and keep, are passed over.  Returns 1
+ * when there is room.
  */
 static int
 reassembly_room_locked(
@@ -670,14 +741,18 @@ reassembly_room_locked(
 {
 	struct reassembly_record *record;
 	struct reassembly_record *oldest;
+	struct reassembly_record *own;
+	struct reassembly_record *victim;
 	unsigned index;
 	unsigned shortage;
+	int same;
 
-	/* The oldest other record that may make way and frees what is short, until nothing is. */
-	shortage = reassembly_shortage_locked(jumbo);
+	/* Records make way, one at a time, until nothing is short. */
+	shortage = reassembly_shortage_locked(&keep->key, jumbo);
 	while (shortage != REASSEMBLY_SHORT_NONE) {
-		/* The oldest record that is not this one, not young, and keeps what is short. */
+		/* The oldest record that may make way, of all (not young) and of this source. */
 		oldest = NULL;
+		own = NULL;
 		for (index = 0U; index < REASSEMBLY_RECORDS; index++) {
 			record = &reassembly_records[index];
 
@@ -689,7 +764,12 @@ reassembly_room_locked(
 			if (shortage == REASSEMBLY_SHORT_JUMBO && record->jumbo == 0U)
 				continue;
 
-			/* A young record never makes way. */
+			/* The source's own oldest, young or not. */
+			same = reassembly_same_source(&record->key, &keep->key);
+			if (same && (own == NULL || record->arrived_ms < own->arrived_ms))
+				own = record;
+
+			/* A young record never makes way for another source. */
 			if (now_ms - record->arrived_ms < REASSEMBLY_YOUNG_MS)
 				continue;
 
@@ -698,13 +778,22 @@ reassembly_room_locked(
 				oldest = record;
 		}
 
+		/* A source at its bound gives up its own; else the oldest of all, else the source's own. */
+		if (shortage == REASSEMBLY_SHORT_SOURCE) {
+			victim = own;
+		} else {
+			victim = oldest;
+			if (victim == NULL)
+				victim = own;
+		}
+
 		/* None may make way: no room. */
-		if (oldest == NULL)
+		if (victim == NULL)
 			return 0;
 
 		/* It makes way; what is short is looked at again. */
-		reassembly_empty_locked(oldest, release);
-		shortage = reassembly_shortage_locked(jumbo);
+		reassembly_empty_locked(victim, release);
+		shortage = reassembly_shortage_locked(&keep->key, jumbo);
 	}
 
 	/* Succeeded: room for one more. */
@@ -712,14 +801,36 @@ reassembly_room_locked(
 }
 
 /*
- * Tells what keeping one more fragment (a jumbo one when jumbo is set) is
- * short of: REASSEMBLY_SHORT_NONE, REASSEMBLY_SHORT_JUMBO or
- * REASSEMBLY_SHORT_ANY.
+ * Tells what keeping one more fragment of key's source (a jumbo one when
+ * jumbo is set) is short of: REASSEMBLY_SHORT_NONE,
+ * REASSEMBLY_SHORT_SOURCE, REASSEMBLY_SHORT_JUMBO or REASSEMBLY_SHORT_ANY.
  */
 static unsigned
 reassembly_shortage_locked(
+	const struct reassembly_key *key,
 	int jumbo)
 {
+	unsigned index;
+	unsigned held;
+	int same;
+
+	/* The fragments the source's records keep. */
+	held = 0U;
+	for (index = 0U; index < REASSEMBLY_RECORDS; index++) {
+		/* A free record keeps none. */
+		if (!reassembly_records[index].used)
+			continue;
+
+		/* The source's count among them. */
+		same = reassembly_same_source(&reassembly_records[index].key, key);
+		if (same)
+			held += reassembly_records[index].count;
+	}
+
+	/* The source's fragments are at their bound. */
+	if (held >= REASSEMBLY_HELD_SOURCE)
+		return REASSEMBLY_SHORT_SOURCE;
+
 	/* The jumbo packets kept are at their bound (a board without jumbo packets has a bound of 0). */
 	if (jumbo && reassembly_held_jumbo + 1U > REASSEMBLY_HELD_JUMBO)
 		return REASSEMBLY_SHORT_JUMBO;
