@@ -803,6 +803,7 @@ xe_execute_buffer_image_copy(
 	uint64_t row_pixels;
 	uint64_t image_rows;
 	uint64_t needed;
+	uint64_t row_bytes;
 	uint64_t slice_bytes;
 	uint32_t buffer_format;
 	uint32_t texel_bytes;
@@ -894,8 +895,17 @@ xe_execute_buffer_image_copy(
 	if (image_rows < region->imageExtent.height)
 		return EINVAL;
 
+	/* Refuses more rows, or more slices, than the buffer can hold. */
+	row_bytes = row_pixels * texel_bytes;
+	if (region->imageExtent.height - 1U > buffer->size / row_bytes)
+		return EINVAL;
+	if (slice_count > 1U && image_rows > buffer->size / row_bytes)
+		return EINVAL;
+	slice_bytes = image_rows * row_bytes;
+	if (slice_count > 1U && slice_count - 1U > buffer->size / slice_bytes)
+		return EINVAL;
+
 	/* Refuses a region that runs past the end of the buffer. */
-	slice_bytes = image_rows * row_pixels * texel_bytes;
 	needed = (uint64_t)(slice_count - 1U) * slice_bytes +
 	    ((uint64_t)(region->imageExtent.height - 1U) * row_pixels + region->imageExtent.width) * texel_bytes;
 	if (region->bufferOffset > buffer->size)
