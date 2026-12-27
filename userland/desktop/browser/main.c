@@ -602,8 +602,6 @@ main_run_page(
 		(void)browser_view_pointer_move(page.view, options->click_x[index], options->click_y[index], options->click_modifiers[index]);
 		(void)browser_view_pointer_button(page.view, options->click_x[index], options->click_y[index], BROWSER_BUTTON_PRIMARY, 1, options->click_modifiers[index]);
 		(void)browser_view_pointer_button(page.view, options->click_x[index], options->click_y[index], BROWSER_BUTTON_PRIMARY, 0, options->click_modifiers[index]);
-		if (options->click_count == 1U && options->click_modifiers[0] == 0U)
-			(void)browser_view_wheel(page.view, options->click_x[0], options->click_y[0], 0.0f, 40.0f, 0U);
 		status = main_settle(&page, 0U);
 		if (status != 0) {
 			main_close(&page);
@@ -2026,7 +2024,7 @@ main_parse(
 			continue;
 		}
 
-		/* A click and a turn of the wheel at a place of the view (--run). */
+		/* A click at a place of the view (--run). */
 		value = main_value(argv[index], "--click=");
 		if (value != NULL) {
 			error = main_parse_click(value, options);

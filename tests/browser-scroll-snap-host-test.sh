@@ -637,8 +637,8 @@ expect own-pagedown "AT 576"
 run own-ends feed.html --threads --key=End,q,Home,q
 expect own-ends "AT 4584" "AT 0"
 
-# A key from a field does not scroll the box around it, in a frame too (the --click turns the wheel 40 px there).
-run field field-frame.html --threads --click=10,10 --key=ArrowDown,q
+# A key from a field does not scroll the box around it, in a frame too (the wheel moves the box 40 px first).
+run field field-frame.html --threads --click=10,10 --wheel=10,10,40 --key=ArrowDown,q
 expect field "AT 40"
 
 # The events of one wheel: scroll, the frames of the way to the position, and one scrollend at the end.
