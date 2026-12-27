@@ -191,6 +191,8 @@ struct page_image {
 	char *final_url;
 	/* The redirects of its fetch that changed origin (net_response's origin_changes). */
 	int origin_changes;
+	/* Set when a CORS redirect tainted the request origin to opaque ("null"). */
+	int origin_tainted;
 	struct bind_origin requester;
 	int cors_anonymous;
 	int cors_credentials;
@@ -412,7 +414,7 @@ static int images_has_source(const struct dom_element *element);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
 static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window,
     struct bind_window *asker, uint64_t governed, const char *initiator, struct page_image **loaded);
-static void images_origin_record(struct page_image *image, const char *final_url, int origin_changes, const char *headers, size_t headers_length);
+static void images_origin_record(struct page_image *image, const char *final_url, int origin_changes, int origin_tainted, const char *headers, size_t headers_length);
 static int images_origin_text(const char *url, int *web, struct wb_buffer *origin);
 static void images_svg_paint(struct page *page, const struct dom_element *element, struct text_system *text, struct css_engine *css, const struct css_style *style, struct page_svg_paint *paint);
 static const char *images_header_value(const char *headers, size_t length, const char *name, size_t *value_length);
@@ -2956,7 +2958,7 @@ images_given(
 	int error;
 
 	/* It is of its own location, with no response header to tell more. */
-	images_origin_record(image, image->location, 0, NULL, 0);
+	images_origin_record(image, image->location, 0, 0, NULL, 0);
 
 	/* Its size, from its header, read before a decode thread may take the bytes and free them. */
 	(void)images_probe_size(image, page->given.data, page->given.length);
@@ -3082,6 +3084,8 @@ images_fetch_as(
 	 */
 	with = NULL;
 	memset(&send, 0, sizeof(send));
+	if (mode != IMAGES_MODE_NONE && remote)
+		send.mode = NET_MODE_CORS;
 	if (mode == IMAGES_MODE_ANONYMOUS && remote)
 		send.credentials = bind_origin_owns_url(requester, location) ? NET_CREDENTIALS_SAME_ORIGIN : NET_CREDENTIALS_OMIT;
 	header[0] = '\0';
@@ -3116,7 +3120,7 @@ images_fetch_as(
 	}
 
 	/* A fetch with something of its own to send takes the send. */
-	if (send.headers != NULL || send.credentials != NET_CREDENTIALS_INCLUDE || send.hop_rules != NULL)
+	if (send.headers != NULL || send.credentials != NET_CREDENTIALS_INCLUDE || send.hop_rules != NULL || send.mode != 0)
 		with = &send;
 	if (refused) {
 		image->failed = 1;
@@ -3140,7 +3144,7 @@ images_fetch_as(
 		if (error == 0)
 			error = images_decode(page, image, bytes.data, bytes.length);
 		if (error == 0)
-			images_origin_record(image, image->location, 0, NULL, 0);
+			images_origin_record(image, image->location, 0, 0, NULL, 0);
 		wb_buffer_release(&bytes);
 		if (error != 0)
 			image->failed = 1;
@@ -3186,7 +3190,7 @@ images_fetch_as(
 			error = images_decode(page, image, response.body.data, response.body.length);
 		if (error == 0)
 			images_origin_record(image, response.url.length != 0 ? wb_buffer_string(&response.url) : image->location, response.origin_changes,
-			    (const char *)response.headers.data, response.headers.length);
+			    response.origin_tainted, (const char *)response.headers.data, response.headers.length);
 		net_response_release(&response);
 		if (error != 0)
 			image->failed = 1;
@@ -3203,7 +3207,7 @@ images_fetch_as(
 		if (error == 0)
 			error = images_decode(page, image, bytes.data, bytes.length);
 		if (error == 0)
-			images_origin_record(image, final.length != 0 ? wb_buffer_string(&final) : image->location, 0, NULL, 0);
+			images_origin_record(image, final.length != 0 ? wb_buffer_string(&final) : image->location, 0, 0, NULL, 0);
 		wb_buffer_release(&bytes);
 		wb_buffer_release(&final);
 		if (error != 0)
@@ -4217,7 +4221,7 @@ images_arrived(
 	if (error == 0 && response->body.length != 0) {
 		/* A picture its response does not let the requester read fails now, as its fetch did, and is not decoded. */
 		images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : image->location, response->origin_changes,
-		    (const char *)response->headers.data, response->headers.length);
+		    response->origin_tainted, (const char *)response->headers.data, response->headers.length);
 		images_cors_check(image->page, image);
 		if (image->failed) {
 			images_note_settled(image->page, 0);
@@ -4258,7 +4262,7 @@ images_arrived(
 		error = images_decode(image->page, image, response->body.data, response->body.length);
 	if (error == 0)
 		images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : image->location, response->origin_changes,
-		    (const char *)response->headers.data, response->headers.length);
+		    response->origin_tainted, (const char *)response->headers.data, response->headers.length);
 	if (error != 0)
 		image->failed = 1;
 	else
@@ -5732,7 +5736,7 @@ page_images_object_adopt(
 		image->location_hash = images_index_hash(image->location, image->mode);
 		images_index_add(page, image);
 		images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : location,
-		    response->origin_changes, (const char *)response->headers.data, response->headers.length);
+		    response->origin_changes, response->origin_tainted, (const char *)response->headers.data, response->headers.length);
 		if (raster) {
 			near = 0;
 			near_bytes = 0U;
@@ -6258,6 +6262,7 @@ images_origin_record(
 	struct page_image *image,
 	const char *final_url,
 	int origin_changes,
+	int origin_tainted,
 	const char *headers,
 	size_t headers_length)
 {
@@ -6268,6 +6273,7 @@ images_origin_record(
 	free(image->final_url);
 	image->final_url = strdup(final_url);
 	image->origin_changes = origin_changes;
+	image->origin_tainted = origin_tainted;
 	image->cors_anonymous = 0;
 	image->cors_credentials = 0;
 	image->attachment = 0;
@@ -6281,8 +6287,8 @@ images_origin_record(
 	wb_buffer_init(&target);
 	target_web = 0;
 	if (images_origin_text(final_url, &target_web, &target) == 0 && target_web) {
-		image->cors_anonymous = page_cors_allows_origin(image->requester.text, headers, headers_length, 0);
-		image->cors_credentials = page_cors_allows_origin(image->requester.text, headers, headers_length, 1);
+		image->cors_anonymous = page_cors_allows_origin(origin_tainted ? "null" : image->requester.text, headers, headers_length, 0);
+		image->cors_credentials = page_cors_allows_origin(origin_tainted ? "null" : image->requester.text, headers, headers_length, 1);
 	}
 	wb_buffer_release(&target);
 }

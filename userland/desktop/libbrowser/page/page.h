@@ -138,6 +138,8 @@ struct page_prefetched {
 	struct wb_buffer bytes;
 	/* The redirects of its fetch that changed origin (net_response's origin_changes). */
 	int origin_changes;
+	/* Set when a CORS redirect tainted the request origin to opaque ("null"). */
+	int origin_tainted;
 	/* The CORS mode it was fetched in (a PAGE_CORS_*) and, for a CORS one, the origin its request was made from (NULL for none). */
 	int cors;
 	char *cors_origin;
@@ -1671,7 +1673,7 @@ int page_scan_feed(struct page_scan *scan, const char *base, const unsigned char
 void page_scan_release(struct page_scan *scan);
 /* The CSP of the response a scan reads the document of (frame-policy.c): before the first page_scan_feed. */
 int page_scan_policy(struct page_scan *scan, const char *headers, size_t headers_length, const char *url);
-int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int origin_changes, int preload, int kind, int cors, const char *cors_origin);
+int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int origin_changes, int origin_tainted, int preload, int kind, int cors, const char *cors_origin);
 int page_add_prefetched_pending(struct page *page, const char *location, int kind, int cors, const char *cors_origin, struct page_prefetched **owner, struct net_request **request);
 int page_add_prefetch_coming(struct page *page, const char *location);
 void page_prefetched_require(struct page *page, const char *location, int kind, int cors);
@@ -1680,7 +1682,7 @@ int page_sheet_job_start(const struct wb_buffer *mime, const unsigned char *byte
 void page_sheet_job_drop(struct page_sheet_job *job);
 void page_sheet_jobs_end(struct page *page);
 void page_script_jobs_end(struct page *page);
-void page_prefetched_fill(struct page_prefetched *entry, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int origin_changes);
+void page_prefetched_fill(struct page_prefetched *entry, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int origin_changes, int origin_tainted);
 void page_prefetched_cancel(struct page_prefetched *entry);
 struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
 const struct page_prefetched *page_prefetched_find_cors(const struct page *page, const char *location, int cors, const char *origin);
