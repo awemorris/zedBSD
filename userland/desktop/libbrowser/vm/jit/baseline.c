@@ -33,7 +33,9 @@
  * code to enter goes back.  So every unit's native frame has the same shape
  * (the entry of the first unit is undone by the exit of the last), and the
  * dispatcher's answer (jit_bl_at) has no effect, so that whoever acts on it
- * counts it once.
+ * counts it once.  A call and a return of baseline code are made by short
+ * functions (call.c) that answer with the code to go on in, so that most go
+ * there without asking jit_bl_enter.
  *
  * On a machine with no macro assembler the compiler refuses every unit and
  * the interpreter runs every frame.
@@ -108,6 +110,7 @@ union jit_bl_function {
 	int (VM_JIT_ABI *leave)(struct interpreter *run, struct vm_jit_opt *version, uint32_t exit, const uint64_t *locals);
 	vm_jit_typed_function typed;
 	int (VM_JIT_ABI *property)(struct interpreter *run, vm_value *regs, const struct vm_inline_cache *cache, uint32_t operands);
+	const void *(VM_JIT_ABI *move)(struct interpreter *run, uint64_t *out, const uint32_t *op);
 };
 
 /* TAG added to a double's value takes the offset off, and taken from its bits adds it: the two undo each other. */
@@ -135,6 +138,7 @@ static int jit_bl_ends(uint32_t opcode);
 static uint32_t jit_bl_op_args(const uint32_t *op, uint32_t operands, struct vm_masm_arg *args);
 static void jit_bl_arg_imm(struct vm_masm_arg *arg, uint64_t value);
 static void jit_bl_emit(struct vm_jit_bl *bl);
+static void jit_bl_emit_go(struct vm_jit_bl *bl, vm_masm_label bare);
 static int jit_bl_instruction(struct vm_jit_bl *bl, uint32_t pc);
 static int jit_bl_stressed(const struct vm_jit_bl *bl, uint32_t pc);
 static uint64_t jit_bl_distance(const struct vm_jit_bl *bl);
@@ -1015,6 +1019,9 @@ vm_jit_bl_begin(
 	error = jit_bl_heads(bl);
 	if (error != 0)
 		return error;
+
+	/* A call branches to go from anywhere in the unit, so it is made before the far labels (a large unit on riscv64 needs the long way). */
+	bl->go = vm_masm_label_new(&bl->masm);
 	vm_masm_far_labels(&bl->masm);
 	error = jit_bl_targets(bl);
 	if (error != 0)
@@ -1230,6 +1237,12 @@ vm_jit_bl_callee(
 		break;
 	case VM_JIT_C_PROP_PUT_GLOBAL:
 		function.property = vm_jit_put_global;
+		break;
+	case VM_JIT_C_CALL:
+		function.move = vm_jit_call;
+		break;
+	case VM_JIT_C_RETURN:
+		function.move = vm_jit_return;
 		break;
 	case VM_JIT_C_LEAVE:
 		function.leave = vm_jit_leave;
@@ -1465,6 +1478,36 @@ vm_jit_bl_emit_enter(
 	vm_masm_bind(&bl->masm, stays);
 	vm_masm_mov_imm32(&bl->masm, VM_MASM_RET, 0);
 	vm_masm_jump(&bl->masm, bare);
+
+	/* The optimizing compiler calls CALL's and RETURN's own functions, so its code has no go. */
+	if (!bl->no_fuse)
+		jit_bl_emit_go(bl, bare);
+}
+
+/*
+ * Writes where a call's and a return's short functions lead: their answer is
+ * in RET, a code address to go on in, with the registers and the constant
+ * table in the scratch slots, or a small status.  A status of the run moved
+ * goes on as any other (bl->enter), and any other leaves.
+ */
+static void
+jit_bl_emit_go(
+	struct vm_jit_bl *bl,
+	vm_masm_label bare)
+{
+	struct vm_masm *m;
+	vm_masm_label status;
+
+	/* An address is past every status, whose bits above the low ones are 0 or -1. */
+	m = &bl->masm;
+	status = vm_masm_label_new(m);
+	vm_masm_bind(m, bl->go);
+	vm_masm_sari(m, VM_MASM_T1, VM_MASM_RET, VM_JIT_BL_STATUS_BITS);
+	vm_masm_branch_imm(m, VM_MASM_LES, VM_MASM_T1, 0, status);
+	vm_masm_enter_unit(m);
+	vm_masm_bind(m, status);
+	vm_masm_branch32_imm(m, VM_MASM_EQ, VM_MASM_RET, INTERPRETER_AGAIN, bl->enter);
+	vm_masm_jump(m, bare);
 }
 
 /*
@@ -1601,6 +1644,8 @@ vm_jit_bl_template(
 	case VM_OP_JUMP_IF_TRUE:
 	case VM_OP_JUMP_IF_FALSE:
 	case VM_OP_LOOP_HINT:
+	case VM_OP_CALL:
+	case VM_OP_RETURN:
 		result = vm_jit_bl_control(bl, pc, op);
 		break;
 	case VM_OP_ADD:
