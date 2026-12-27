@@ -489,6 +489,7 @@ engine_create(
 	/* The engine's part; vm_heap_destroy takes it as far as it came. */
 	vm_agent_init(&made->own_agent);
 	made->agent = &made->own_agent;
+	made->agent->look = (unsigned)made->look;
 	wb_vector_init(&made->roots, sizeof(struct vm_cell **));
 	wb_vector_init(&made->tracers, sizeof(struct vm_tracer_entry));
 	wb_vector_init(&made->always, sizeof(struct vm_cell *));
@@ -764,6 +765,59 @@ engine_later_free(
 }
 
 
+
+/* The callers of scripts that hold nothing a collection moves but in slots (LOOK_PASS: more of them, by names with commas). */
+int
+m3_passes(
+	const char *name)
+{
+	static const char *const known[] = { "function_call", "function_apply", "function_bound_call", "prelude_call_as", "window_run_source" };
+	static struct { const char *name; int passes; } seen[256];
+	const char *more = getenv("LOOK_PASS"), *at;
+	size_t index = ((uintptr_t)name >> 2) % 256U, k, n = strlen(name);
+
+	if (seen[index].name == name)
+		return seen[index].passes;
+	seen[index].name = name;
+	seen[index].passes = 0;
+	for (k = 0; k < sizeof(known) / sizeof(known[0]); k++)
+		if (strcmp(name, known[k]) == 0)
+			seen[index].passes = 1;
+	for (at = more; at != NULL && (at = strstr(at, name)) != NULL; at += n)
+		if ((at == more || at[-1] == ',') && (at[n] == ',' || at[n] == 0))
+			seen[index].passes = 1;
+	return seen[index].passes;
+}
+
+static struct { const char *name; uint64_t bytes; uint64_t count; } m3_waits[512];
+static void
+m3_report(void)
+{
+	size_t k;
+
+	for (k = 0; k < 512U; k++)
+		if (m3_waits[k].name != NULL)
+			fprintf(stderr, "LOOKWAIT %.1f MB %llu %s\n", (double)m3_waits[k].bytes / 1e6, (unsigned long long)m3_waits[k].count, m3_waits[k].name);
+}
+static void
+m3_wait(const struct vm_segment_call *call, uint64_t bytes)
+{
+	static int told;
+	const struct vm_segment_call *before;
+	size_t k;
+
+	if (!told) { told = 1; atexit(m3_report); }
+	for (; call != NULL; call = call->outer) {
+		if (m3_passes(call->name))
+			continue;
+		for (before = call->outer; before != NULL && before->name != call->name; before = before->outer) { }
+		if (before != NULL)
+			continue;
+		for (k = ((uintptr_t)call->name >> 2) % 512U; m3_waits[k].name != NULL && m3_waits[k].name != call->name; k = (k + 1U) % 512U) { }
+		m3_waits[k].name = call->name; m3_waits[k].bytes += bytes; m3_waits[k].count++;
+	}
+}
+
 /* Collects at a place of the interpreter's where no C function but a native that passes a call on is running (for measuring). */
 int
 m3_look(
@@ -773,7 +827,7 @@ m3_look(
 	size_t left;
 	int old;
 
-	if (!heap->look || !heap->round_only || heap->blocked != 0U || space->no_gc != 1U || space->collecting || space->lent != 0U || space->closed != 0U || vm_borrower)
+	if (!heap->look || !heap->round_only || space->no_gc != 1U || space->collecting || space->lent != 0U || space->closed != 0U || vm_borrower)
 		return 0;
 	left = (size_t)(space->young + space->config.nursery_bytes - space->head.nursery_next);
 	old = (space->due & (HEAP_DUE_SIZE | HEAP_DUE_FOLLOW)) != 0U || (uint64_t)space->fixed_used + space->tenure_used + space->large_used + space->external_used > space->soft;
@@ -783,6 +837,15 @@ m3_look(
 		space->move_count = 0;
 	} else if (!old && left > space->config.nursery_bytes / 8U) {
 		return 0;
+	}
+	{
+		static uint64_t last;
+		uint64_t now = (uint64_t)space->fixed_used + space->tenure_used + space->large_used, grown = now > last ? now - last : 0U;
+		last = now;
+		if (heap->agent->look_blocked != 0U) {
+			m3_wait(heap->agent->look_top, grown);
+			return 0;
+		}
 	}
 	vm_no_gc_end(heap);
 	heap_collect(space, old, 0);

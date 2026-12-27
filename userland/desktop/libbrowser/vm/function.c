@@ -1393,8 +1393,6 @@ function_run_native(
 	heap->native_depth++;
 	int m3_stop = !heap->round_only && !m3_is_through(native);
 	if (m3_stop) vm_no_gc_begin(heap);
-	int m3_block = heap->look && !m3_is_through(native);
-	if (m3_block) heap->blocked++;
 	status = native(realm, frame.this_value, args, count, result);
 
 	/* The native took off its own pins at most: with fewer left than it was given, a caller's value was in no slot meanwhile. */
@@ -1404,7 +1402,6 @@ function_run_native(
 	agent->segment = outer_segment;
 	heap->native_depth--;
 	if (m3_stop) vm_no_gc_end(heap);
-	if (m3_block) heap->blocked--;
 	realm->natives = frame.outer;
 	realm->callee = outer[0];
 	realm->new_target = outer[1];

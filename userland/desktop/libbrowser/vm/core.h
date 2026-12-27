@@ -163,6 +163,8 @@ int vm_property_read(const vm_value *object, vm_key key, vm_value *value);
  */
 /* Calls a function; a value that is none is a TypeError. */
 int vm_function_call_from(struct vm_cover cover, const char *name, struct vm_realm *realm, const vm_value *callee, const vm_value *this_value, const vm_value *args, unsigned count, vm_value *result);
+#define vm_call(...)	vm_call_named(__func__, __VA_ARGS__)
+#define vm_construct(...)	vm_construct_named(__func__, __VA_ARGS__)
 #define vm_function_call(...)		vm_function_call_from(VM_COVER_NONE, __func__, __VA_ARGS__)
 /* Constructs an object, as new does, for new_target (usually the constructor itself). */
 int vm_function_construct_from(struct vm_cover cover, const char *name, struct vm_realm *realm, const vm_value *constructor, const vm_value *args, unsigned count, const vm_value *new_target, vm_value *result);
@@ -776,7 +778,8 @@ vm_define_own_property(
  * read at each collection, so its memory is neither freed nor moved before.
  */
 static __inline int
-vm_call(
+vm_call_named(
+	const char *name,
 	struct vm_realm *realm,
 	vm_value callee,
 	vm_value this_value,
@@ -795,7 +798,7 @@ vm_call(
 	vm_pin_local_values(realm->heap, inputs, 2U);
 	if (count != 0U)
 		vm_pin_local_values(realm->heap, (vm_value *)args, count);
-	status = vm_function_call(realm, &inputs[0], &inputs[1], args, count, result);
+	status = vm_function_call_from(VM_COVER_NONE, name, realm, &inputs[0], &inputs[1], args, count, result);
 	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
@@ -806,7 +809,8 @@ vm_call(
 
 /* Constructs an object, as new does.  The arguments may be where those of vm_call may, and their memory stays as long. */
 static __inline int
-vm_construct(
+vm_construct_named(
+	const char *name,
 	struct vm_realm *realm,
 	vm_value constructor,
 	const vm_value *args,
@@ -825,7 +829,7 @@ vm_construct(
 	vm_pin_local_values(realm->heap, inputs, 2U);
 	if (count != 0U)
 		vm_pin_local_values(realm->heap, (vm_value *)args, count);
-	status = vm_function_construct(realm, &inputs[0], args, count, &inputs[1], result);
+	status = vm_function_construct_from(VM_COVER_NONE, name, realm, &inputs[0], args, count, &inputs[1], result);
 	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;

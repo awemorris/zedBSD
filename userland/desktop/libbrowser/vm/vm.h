@@ -155,7 +155,11 @@ struct vm_segment {
  */
 typedef void (*vm_unit_hook)(void *context, int64_t length_us, int counted);
 
+struct vm_segment_call;
 struct vm_agent {
+	const struct vm_segment_call *look_top;
+	unsigned look_blocked;
+	unsigned look;
 	uint32_t task;
 	uint32_t terminate;
 	uint32_t reserved;

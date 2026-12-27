@@ -134,6 +134,10 @@ struct vm_cover {
  * (vm_segment_leave); added is what the call itself added to uncovered.
  */
 struct vm_segment_call {
+	/* For measuring: who calls, below whom, and how many callers there were that a collection has to wait for. */
+	const char *name;
+	const struct vm_segment_call *outer;
+	unsigned blocked;
 	struct vm_segment *segment;
 	uint32_t calls;
 	uint32_t uncovered;
@@ -375,6 +379,7 @@ vm_cover_holds(
  * cover it was given, and the name of the function that calls.  No stretch
  * of C code runs until something begins one above it.
  */
+int m3_passes(const char *name);
 static PORTABLE_ALWAYS_INLINE void
 vm_segment_enter(
 	struct vm_agent *agent,
@@ -385,6 +390,12 @@ vm_segment_enter(
 	int holds;
 
 	/* As it is now. */
+	call->name = name;
+	call->outer = agent->look_top;
+	call->blocked = agent->look_blocked;
+	if (agent->look != 0U && !m3_passes(name))
+		agent->look_blocked++;
+	agent->look_top = call;
 	call->segment = agent->segment;
 	call->calls = agent->calls;
 	call->uncovered = agent->uncovered;
@@ -421,6 +432,8 @@ vm_segment_leave(
 	agent->calls = call->calls;
 	agent->uncovered = call->uncovered;
 	agent->segment = call->segment;
+	agent->look_top = call->outer;
+	agent->look_blocked = call->blocked;
 }
 
 #if !VM_HEAP_NEW
