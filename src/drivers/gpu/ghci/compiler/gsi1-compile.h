@@ -144,7 +144,11 @@ struct ghci_gsi1_options {
 	/* A fragment program: the primitive it is compiled for (GHCI_GSI1_PRIMITIVE_*). */
 	uint32_t primitive;
 
-	/* Nonzero when the device was created with robustBufferAccess. */
+	/*
+	 * Nonzero to clamp every access of a storage or uniform buffer to its
+	 * descriptor's range: the device was created with robustBufferAccess,
+	 * or its GPU keeps no session apart.
+	 */
 	uint32_t robust_buffer_access;
 
 	/*

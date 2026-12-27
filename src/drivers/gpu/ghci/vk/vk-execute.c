@@ -2306,7 +2306,7 @@ tables_place(
 		return ENOENT;
 	}
 	if (error != 0) {
-		refuse(exec, EINVAL, "a bind whose dynamic offsets are not its pipeline's");
+		refuse(exec, EINVAL, "a bind whose dynamic offsets are not its pipeline's or leave nothing of a buffer");
 		return EINVAL;
 	}
 

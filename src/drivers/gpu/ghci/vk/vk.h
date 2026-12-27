@@ -785,7 +785,9 @@ struct ghci_vk_descriptor_pool {
  * buffer, and the identity of the VkDeviceMemory their address is in (0
  * for a sampler alone): once that memory is freed the descriptor is
  * unwritten again, its texture and buffer descriptors zero.  An unwritten
- * descriptor is zero (but for a layout's immutable sampler).
+ * descriptor is zero (but for a layout's immutable sampler).  room is the
+ * bytes from a uniform or storage buffer descriptor's address to its
+ * buffer's end, which bounds a dynamic offset.
  */
 struct ghci_vk_descriptor {
 	uint32_t written;
@@ -793,6 +795,7 @@ struct ghci_vk_descriptor {
 	uint8_t texture[GHCI_TEXTURE_DESC_BYTES];
 	uint8_t sampler[GHCI_SAMPLER_DESC_BYTES];
 	uint8_t buffer[GHCI_BUFFER_DESC_BYTES];
+	uint64_t room;
 };
 
 /* A VkDescriptorSet: its pool, its layout (held), and its descriptors. */

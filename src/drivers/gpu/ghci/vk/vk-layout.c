@@ -17,8 +17,10 @@
  * texture descriptors and set 1 the sampler descriptors of the slots the
  * pipeline's programs use, set 2 the pipeline's resource table (a buffer
  * descriptor, or a copy of a texture descriptor, at each entry's offset),
- * and the constant bank the push constants and the dynamic offsets
- * (compiler/gsi1-abi.h).
+ * and the constant bank the push constants (compiler/gsi1-abi.h).  A
+ * dynamic buffer's offset goes into its descriptor in the resource table,
+ * held within the buffer; the bank's words for the offsets, which the
+ * programs add to the address, are zero.
  */
 
 #include <stddef.h>
@@ -111,6 +113,7 @@ static int update_copy(struct ghci_vk_session *session, const VkCopyDescriptorSe
 static int destroy_object(struct ghci_vk_session *session, enum ghci_vk_kind kind, struct i915_wire_reader *reader);
 static struct ghci_vk_descriptor *descriptor_at(struct ghci_vk_set *set, uint32_t binding, uint32_t element, const struct ghci_vk_layout_binding **found);
 static int descriptor_fits(uint32_t table, uint32_t kind, const struct ghci_vk_layout_binding *binding, const struct ghci_vk_descriptor *descriptor);
+static int descriptor_offset(const struct ghci_vk_pipeline *pipeline, const uint32_t *dynamic_offsets, const struct ghci_vk_set *set, const struct ghci_gsi1_resource *entry, const struct ghci_vk_layout_binding *binding, const struct ghci_vk_descriptor *descriptor, uint8_t *table);
 static int kind_types(uint32_t table, uint32_t kind, uint32_t *types);
 static int descriptor_walk(const struct ghci_vk_set_layout *layout, uint32_t *index, uint32_t *element);
 static int layout_binding_of(const struct ghci_vk_set_layout *layout, uint32_t binding, uint32_t *index);
@@ -323,7 +326,7 @@ ghci_vk_layout_release(
  * when a slot or an entry names a set or a binding that is not bound, a
  * binding of a type the slot or entry does not take, or a descriptor
  * not written, or EINVAL for dynamic offsets that are not the pipeline
- * layout's.
+ * layout's or that leave nothing of their buffer.
  */
 int
 ghci_vk_layout_tables(
@@ -424,6 +427,13 @@ ghci_vk_layout_tables(
 			kern_memcpy(&tables->resources[entry->offset], descriptor->texture, bytes);
 		else
 			kern_memcpy(&tables->resources[entry->offset], descriptor->buffer, bytes);
+
+		/* A dynamic buffer's address moves by its offset here, not in the program. */
+		if (binding->type == LAYOUT_DYNAMIC_UNIFORM || binding->type == LAYOUT_DYNAMIC_STORAGE) {
+			error = descriptor_offset(pipeline, dynamic_offsets, bound[entry->set], entry, binding, descriptor, &tables->resources[entry->offset]);
+			if (error != 0)
+				return error;
+		}
 	}
 	tables->resource_bytes = bindings->resource_bytes;
 
@@ -440,9 +450,7 @@ ghci_vk_layout_tables(
 			tables->bank[GSI1_ABI_BANK_PUSH_HIGH + index - GSI1_ABI_PUSH_LOW_WORDS] = word;
 	}
 
-	/* The dynamic offsets from c40, one word each. */
-	for (index = 0U; index < dynamic_count; index++)
-		tables->bank[GSI1_ABI_BANK_DYNAMIC + index] = dynamic_offsets[index];
+	/* The dynamic offsets' words from c40, one each, stay zero: the offsets are in the descriptors. */
 	tables->bank_count = GSI1_ABI_BANK_DYNAMIC + dynamic_count;
 
 	/* Succeeded: the tables and the bank of the draw. */
@@ -1935,7 +1943,10 @@ write_one(
 	default:
 		/* A buffer: its range at its address, the rest of the buffer for VK_WHOLE_SIZE. */
 		object = ghci_vk_object_find(session, GHCI_VK_BUFFER, (uint64_t)(uintptr_t)buffer->buffer);
-		if (object == NULL || object->device != device || object->as.buffer.memory == 0U || buffer->offset > object->as.buffer.size)
+		if (object == NULL || object->device != device || object->as.buffer.memory == 0U)
+			return EINVAL;
+		/* Something of the buffer is bound: a range of no bytes leaves a clamped access nowhere to go. */
+		if (buffer->offset >= object->as.buffer.size || buffer->range == 0U)
 			return EINVAL;
 		memory = object->as.buffer.memory;
 		error = ghci_vk_bound_va(session, object->as.buffer.memory, object->as.buffer.offset + buffer->offset, &va);
@@ -1956,6 +1967,7 @@ write_one(
 		if (type == (uint32_t)VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || type == LAYOUT_DYNAMIC_UNIFORM)
 			desc.flags = LAYOUT_BUFFER_READ_ONLY;
 		(void)ghci_buffer_desc_encode(descriptor->buffer, &desc);
+		descriptor->room = object->as.buffer.size - buffer->offset;
 		break;
 	}
 
@@ -2112,6 +2124,61 @@ descriptor_fits(
 		return ENOENT;
 
 	/* Succeeded: the descriptor fills it. */
+	return 0;
+}
+
+/*
+ * Moves a dynamic buffer's descriptor, copied into the resource table, by
+ * its dynamic offset: the address up by the offset, and the size no more
+ * than what the offset leaves of the buffer.  The offsets are in the order
+ * of the pipeline layout's sets and, within a set, of its dynamic bindings
+ * and their elements.  Returns 0, or EINVAL for a buffer the pipeline has
+ * no offset for, or for an offset that leaves nothing of the buffer.
+ */
+static int
+descriptor_offset(
+	const struct ghci_vk_pipeline *pipeline,
+	const uint32_t *dynamic_offsets,
+	const struct ghci_vk_set *set,
+	const struct ghci_gsi1_resource *entry,
+	const struct ghci_vk_layout_binding *binding,
+	const struct ghci_vk_descriptor *descriptor,
+	uint8_t *table)
+{
+	const struct ghci_vk_layout_binding *each;
+	uint64_t base;
+	uint64_t left;
+	uint32_t bytes;
+	uint32_t offset;
+	uint32_t place;
+
+	/* The buffer's place among the set's dynamic buffers: those of the bindings before its own, then its element. */
+	place = entry->element;
+	for (each = set->layout->bindings; each != binding; each++) {
+		if (each->type == LAYOUT_DYNAMIC_UNIFORM || each->type == LAYOUT_DYNAMIC_STORAGE)
+			place += each->count;
+	}
+
+	/* The set has an offset for it in the pipeline's layout. */
+	if (place >= pipeline->dynamic_sets[entry->set])
+		return EINVAL;
+	offset = dynamic_offsets[pipeline->dynamic_base[entry->set] + place];
+
+	/* Something of the buffer is left past the offset. */
+	if (offset >= descriptor->room)
+		return EINVAL;
+	left = descriptor->room - offset;
+
+	/* The address and the size of the descriptor's words, little-endian as the kernel is. */
+	kern_memcpy(&base, &table[GHCI_BUFFER_BASE], sizeof(base));
+	kern_memcpy(&bytes, &table[GHCI_BUFFER_SIZE], sizeof(bytes));
+	base += offset;
+	if (bytes > left)
+		bytes = (uint32_t)left;
+	kern_memcpy(&table[GHCI_BUFFER_BASE], &base, sizeof(base));
+	kern_memcpy(&table[GHCI_BUFFER_SIZE], &bytes, sizeof(bytes));
+
+	/* Succeeded: the descriptor is at its offset. */
 	return 0;
 }
 
