@@ -7625,8 +7625,12 @@ list_frame(
 	    box->node->type != DOM_ELEMENT || box->width <= 0 || box->height <= 0)
 		return;
 	element = (const struct dom_element *)box->node;
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IFRAME)
+	if (element->ns != DOM_NS_HTML)
 		return;
+	if (element->tag != DOM_TAG_IFRAME) {
+		if (box->image != NULL || !layout_element_loaded_object(element))
+			return;
+	}
 
 	/* A frame that commits apart is one item, found by its number when the list is drawn. */
 	if (walk->source->frame_remote != NULL) {
@@ -10894,14 +10898,23 @@ list_background_size(
 	natural_width = (float)image->width * LAYOUT_UNIT * scale;
 	natural_height = (float)image->height * LAYOUT_UNIT * scale;
 
-	/* A vector picture drawn smaller than its natural size is placed at that size (it is drawn again at the tile's). */
-	if (image->vector && img_natural_width(image) > 0 && img_natural_height(image) > 0) {
+	/* A vector picture with only a viewBox ratio has no intrinsic dimensions, only that ratio. */
+	if (image->vector && image->view_ratio > 0.0f) {
+		natural_width = image->view_ratio;
+		natural_height = 1.0f;
+	} else if (image->vector && img_natural_width(image) > 0 && img_natural_height(image) > 0) {
+		/* A vector picture drawn smaller than its natural size is placed at that size (it is drawn again at the tile's). */
 		natural_width = (float)img_natural_width(image) * LAYOUT_UNIT * scale;
 		natural_height = (float)img_natural_height(image) * LAYOUT_UNIT * scale;
 	}
 
 	/* contain: the largest size that fits; cover: the smallest that covers. */
 	if (layer->size_keyword != CSS_BACKGROUND_SIZE_LENGTHS) {
+		if (image->vector && image->no_ratio) {
+			*width = area->width;
+			*height = area->height;
+			return;
+		}
 		scale = (float)area->width / natural_width;
 		scale_height = (float)area->height / natural_height;
 		if (layer->size_keyword == CSS_BACKGROUND_SIZE_CONTAIN && scale_height < scale)
@@ -10917,6 +10930,20 @@ list_background_size(
 	sizes = layer->size;
 	width_auto = sizes[0].unit != CSS_UNIT_PX && sizes[0].unit != CSS_UNIT_PERCENT;
 	height_auto = sizes[1].unit != CSS_UNIT_PX && sizes[1].unit != CSS_UNIT_PERCENT;
+	if (width_auto && height_auto && image->vector && image->view_ratio > 0.0f) {
+		scale = (float)area->width / natural_width;
+		scale_height = (float)area->height / natural_height;
+		if (scale_height < scale)
+			scale = scale_height;
+		*width = (layout_unit)(natural_width * scale + 0.5f);
+		*height = (layout_unit)(natural_height * scale + 0.5f);
+		return;
+	}
+	if (width_auto && height_auto && image->vector && image->no_ratio) {
+		*width = area->width;
+		*height = area->height;
+		return;
+	}
 	*width = (layout_unit)natural_width;
 	*height = (layout_unit)natural_height;
 	if (!width_auto)
@@ -10930,11 +10957,19 @@ list_background_size(
 	if (*height < 0)
 		*height = 0;
 
-	/* An auto side follows the other through the ratio. */
-	if (width_auto && !height_auto)
-		*width = (layout_unit)((float)*height * natural_width / natural_height);
-	if (height_auto && !width_auto)
-		*height = (layout_unit)((float)*width * natural_height / natural_width);
+	/* An auto side follows the other through the ratio (or takes the area's side when there is none). */
+	if (width_auto && !height_auto) {
+		if (image->vector && image->no_ratio)
+			*width = area->width;
+		else
+			*width = (layout_unit)((float)*height * natural_width / natural_height);
+	}
+	if (height_auto && !width_auto) {
+		if (image->vector && image->no_ratio)
+			*height = area->height;
+		else
+			*height = (layout_unit)((float)*width * natural_height / natural_width);
+	}
 }
 
 /* Resolves a length of the background against a length of its area (a percentage of it, or pixels). */

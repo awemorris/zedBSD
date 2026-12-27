@@ -2459,12 +2459,13 @@ box_root_flow(
 	return 0;
 }
 
-/* Tells whether an element is an <object> whose content loaded: its children stay in the document only. */
+/* Tells whether an element is an <object> or <embed> whose content loaded: its children stay in the document only. */
 int
 layout_element_loaded_object(
 	const struct dom_element *element)
 {
-	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT &&
+	return element->ns == DOM_NS_HTML &&
+	    (element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED) &&
 	    element->child_context != NULL && element->child_load_seen &&
 	    element->child_loaded_epoch == element->child_epoch;
 }
@@ -2631,10 +2632,10 @@ layout_kind_of(
 			kind->kind = LAYOUT_REPLACED;
 	}
 
-	/* An <iframe> is a replaced box of 300 by 150 pixels unless its style says otherwise; the paint list draws its document in its content box. */
+	/* An <iframe> or loaded <object>/<embed> is a replaced box of 300 by 150 pixels unless its style says otherwise; the paint list draws its document in its content box. */
 	kind->is_iframe = element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME;
 	kind->is_loaded_object = layout_element_loaded_object(element);
-	if (kind->is_iframe && !kind->replaced) {
+	if ((kind->is_iframe || kind->is_loaded_object) && !kind->replaced) {
 		kind->replaced = 1;
 		if (kind->kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK)
 			kind->kind = LAYOUT_REPLACED;
@@ -2884,7 +2885,7 @@ box_build_element(
 		if (tree->construct_profile)
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 	}
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT && tree->image_lookup != NULL) {
+	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED) && tree->image_lookup != NULL) {
 		started = 0;
 		if (tree->construct_profile)
 			started = layout_profile_construct_start();
@@ -2994,7 +2995,7 @@ box_build_element(
 			goto done;
 	}
 
-	if (is_iframe && replaced && !is_control) {
+	if ((is_iframe || is_loaded_object) && replaced && !is_control && box->image == NULL) {
 		box->replaced = 1;
 		box->natural_width = layout_from_px(300.0f * box->style->zoom_eff);
 		box->natural_height = layout_from_px(150.0f * box->style->zoom_eff);

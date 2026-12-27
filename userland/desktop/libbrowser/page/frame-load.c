@@ -165,6 +165,7 @@ static int frame_load_start(struct page *page, struct dom_element *element, stru
 static int frame_load_note_policies(struct frame_load *load, const char *location, const struct bind_origin *initiator);
 static int frame_load_send(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator, const struct bind_post *post);
 static int frame_load_blank(const struct vm_string *source);
+static int frame_load_is_object(const struct dom_element *element);
 static int frame_srcdoc_again(struct dom_element *element, const struct bind_origin *initiator);
 static int frame_source_blank(struct dom_element *element, struct vm_string *source, int *blank);
 static int frame_source_script(struct dom_element *element, struct vm_string *source, struct wb_buffer *location, int *script);
@@ -493,8 +494,8 @@ frame_load_asks(
 	if (element->frame_remote != NULL)
 		return 1;
 
-	/* An object with nothing (or only spaces) to load starts no load. */
-	if (element->tag == DOM_TAG_OBJECT && (target == NULL || frame_load_blank(target)))
+	/* An object or embed with nothing (or only spaces) to load starts no load. */
+	if (frame_load_is_object(element) && (target == NULL || frame_load_blank(target)))
 		return 0;
 
 	/* No document to leave. */
@@ -1431,6 +1432,8 @@ frame_load_scan(
 			source = dom_attribute_ascii(element, "srcdoc");
 			if (source == NULL)
 				source = dom_attribute_ascii(element, "src");
+		} else if (element->tag == DOM_TAG_EMBED) {
+			source = dom_attribute_ascii(element, "src");
 		} else {
 			source = dom_attribute_ascii(element, "data");
 		}
@@ -1505,6 +1508,17 @@ frame_load_scan(
 	}
 
 	/* Succeeded: connected changed sources now have native pending records. */
+	return 0;
+}
+
+/* Tells whether an embedder element is an HTML <object> or <embed>. */
+static int
+frame_load_is_object(
+	const struct dom_element *element)
+{
+	if (element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED)
+		return 1;
+
 	return 0;
 }
 
@@ -1696,7 +1710,7 @@ frame_load_send(
 
 		/* Parses the source against the validated native base. */
 		error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
-		if (error == EINVAL && element->tag == DOM_TAG_OBJECT) {
+		if (error == EINVAL && frame_load_is_object(element)) {
 			/* An object hears that its URL is none, in the load's own task (frame_load_object_failed). */
 			malformed = 1;
 			allowed = 1;
@@ -1731,7 +1745,7 @@ frame_load_send(
 		 * The embedding document's policies may refuse the URL: nothing is fetched, and the frame then shows an empty
 		 * document.  An object fails instead, one of another origin too.
 		 */
-		if (allowed || element->tag == DOM_TAG_OBJECT) {
+		if (allowed || frame_load_is_object(element)) {
 			error = frame_load_csp(element, 0, wb_buffer_string(&location), NULL, &permitted);
 			if (error != 0)
 				goto release_urls;
@@ -1811,7 +1825,7 @@ release_urls:
 	/* The response, or what stands for it. */
 	if (blank || script) {
 		load->ready = 1;
-	} else if (malformed || (!permitted && element->tag == DOM_TAG_OBJECT)) {
+	} else if (malformed || (!permitted && frame_load_is_object(element))) {
 		/* Nothing is fetched. */
 		load->error = EINVAL;
 		load->ready = 1;
@@ -2473,7 +2487,7 @@ frame_load_csp(
 
 	/* The embedding window's policies answer. */
 	memset(&request, 0, sizeof(request));
-	request.kind = element->tag == DOM_TAG_OBJECT && !document ? BIND_CSP_OBJECT : BIND_CSP_FRAME;
+	request.kind = frame_load_is_object(element) && !document ? BIND_CSP_OBJECT : BIND_CSP_FRAME;
 	request.url = url;
 	request.asked = asked;
 	request.redirected = asked != NULL;
@@ -2580,7 +2594,7 @@ frame_load_hop_rules(
 	/* The embedding window's policies govern the document. */
 	parent = element->node.document->view;
 	if (parent != NULL && !parent->detached) {
-		if (element->tag == DOM_TAG_OBJECT) {
+		if (frame_load_is_object(element)) {
 			error = bind_csp_hop_rules(parent, BIND_CSP_OBJECT, rules);
 			if (error == 0)
 				error = bind_csp_hop_rules(parent, BIND_CSP_FRAME, rules);
@@ -2664,6 +2678,8 @@ frame_load_current(
 		source = dom_attribute_ascii(element, "srcdoc");
 		if (source == NULL)
 			source = dom_attribute_ascii(element, "src");
+	} else if (element->tag == DOM_TAG_EMBED) {
+		source = dom_attribute_ascii(element, "src");
 	} else {
 		source = dom_attribute_ascii(element, "data");
 	}
@@ -2757,7 +2773,7 @@ frame_load_object_failed(
 	/* An iframe hears no error, nor does an object that went or was given other data since. */
 	parent = load->element->node.document->view;
 	current = frame_load_current(load);
-	if (load->element->tag != DOM_TAG_OBJECT || !current || parent == NULL || parent->detached)
+	if (!frame_load_is_object(load->element) || !current || parent == NULL || parent->detached)
 		return 0;
 
 	/* A page with no loader cannot tell: it asked for no document, and may show the data as an image. */
@@ -2895,7 +2911,7 @@ frame_load_activate(
 		error = frame_load_csp(load->element, 0, wb_buffer_string(&load->stopped), wb_buffer_string(&load->requested), &permitted);
 		if (error != 0)
 			return error;
-		if (permitted && load->element->tag == DOM_TAG_OBJECT) {
+		if (permitted && frame_load_is_object(load->element)) {
 			error = frame_load_csp(load->element, 1, wb_buffer_string(&load->stopped), wb_buffer_string(&load->requested), &permitted);
 			if (error != 0)
 				return error;
@@ -2915,7 +2931,7 @@ frame_load_activate(
 			frame_load_drop_handover(load);
 			return frame_load_object_failed(load);
 		}
-		if (load->element->tag != DOM_TAG_OBJECT) {
+		if (!frame_load_is_object(load->element)) {
 			error = frame_load_refuse(load);
 			if (error != 0)
 				return error;
@@ -2931,7 +2947,7 @@ frame_load_activate(
 		return frame_load_object_failed(load);
 	}
 
-	if (load->element->tag == DOM_TAG_OBJECT && !load->blank &&
+	if (frame_load_is_object(load->element) && !load->blank &&
 	    (load->response.status < 200 || load->response.status > 299))
 		return frame_load_object_failed(load);
 
@@ -2963,7 +2979,7 @@ frame_load_activate(
 			error = frame_load_csp(load->element, 0, wb_buffer_string(&load->response.url), wb_buffer_string(&load->requested), &permitted);
 			if (error != 0)
 				return error;
-			if (!permitted && load->element->tag == DOM_TAG_OBJECT)
+			if (!permitted && frame_load_is_object(load->element))
 				return frame_load_object_failed(load);
 		}
 
@@ -2974,7 +2990,7 @@ frame_load_activate(
 			if (error == 0)
 				framed = 1;
 		}
-		if (framed && load->element->tag == DOM_TAG_OBJECT) {
+		if (framed && frame_load_is_object(load->element)) {
 			error = frame_load_csp(load->element, 1, wb_buffer_string(&load->requested), NULL, &permitted);
 			if (error == 0 && permitted && strcmp(wb_buffer_string(&load->requested), wb_buffer_string(&load->response.url)) != 0)
 				error = frame_load_csp(load->element, 1, wb_buffer_string(&load->response.url), wb_buffer_string(&load->requested), &permitted);
@@ -2992,7 +3008,7 @@ frame_load_activate(
 		}
 
 		/* A 204 or 205 response says there is no document to show: a navigated frame keeps the one it has. */
-		if (load->element->tag != DOM_TAG_OBJECT && (load->response.status == 204 || load->response.status == 205)) {
+		if (!frame_load_is_object(load->element) && (load->response.status == 204 || load->response.status == 205)) {
 			frame_load_drop_handover(load);
 			return 0;
 		}
@@ -3126,7 +3142,7 @@ frame_load_activate(
 			/* Unsupported MIME/ordinary refusal still creates no accessible child. */
 			if (error == ENOTSUP || error == EINVAL) {
 				/* The console is told the type that was decided, not only the declared one, or that none was declared. */
-				if (load->element->tag == DOM_TAG_OBJECT) {
+				if (frame_load_is_object(load->element)) {
 					nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
 					page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, &choice);
 					error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
@@ -3647,7 +3663,7 @@ frame_load_parse(
 	memset(choice, 0, sizeof(*choice));
 	content = DOM_CONTENT_HTML;
 	if (!load->blank && !load->srcdoc) {
-		if (load->element->tag == DOM_TAG_OBJECT) {
+		if (frame_load_is_object(load->element)) {
 			error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
 			if (error != 0)
 				return error;
@@ -5290,7 +5306,7 @@ frame_generation_walk(
 		element = (const struct dom_element *)node;
 		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME)
 			(*iframes)++;
-		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
+		if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_IFRAME || frame_load_is_object(element)) && element->child_context != NULL) {
 			realm = (const struct vm_realm *)element->child_context;
 			window = realm->host;
 			if (window != NULL && !window->detached && window->document != NULL) {
@@ -5328,7 +5344,7 @@ frame_document_sum(
 	if (depth > 64)
 		return 0;
 	for (element = dom_embedder_first(&cursor, document); element != NULL; element = dom_embedder_next(&cursor)) {
-		if (element->tag != DOM_TAG_IFRAME)
+		if (element->tag != DOM_TAG_IFRAME && !frame_load_is_object(element))
 			continue;
 
 		/* The depth the walk would meet it at; one deeper than the walk goes is left out. */
@@ -5343,7 +5359,8 @@ frame_document_sum(
 		}
 		if (at > 64)
 			continue;
-		(*iframes)++;
+		if (element->tag == DOM_TAG_IFRAME)
+			(*iframes)++;
 		if (element->child_context == NULL)
 			continue;
 		realm = (const struct vm_realm *)element->child_context;
