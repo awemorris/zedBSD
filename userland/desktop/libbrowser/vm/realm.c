@@ -1179,9 +1179,12 @@ realm_trace(
 	uint32_t index;
 
 	/*
-	 * The intrinsic objects, where made, by value: they are made old and
-	 * never move, since C structures keep their addresses as well (the test
-	 * of moving moves them all the same, VM_HEAP_TRACE_FIELD).
+	 * The intrinsic objects, where made, by value: they are made old, and a
+	 * collection leaves them where they are, since C structures keep their
+	 * addresses as well (the test of moving moves them all the same).  One
+	 * that got more slots or elements than it had room for is in another
+	 * cell since then, which the field has from here on
+	 * (VM_HEAP_TRACE_FIELD); its old address leads there.
 	 */
 	realm = context;
 	if (realm->object_prototype != NULL)
