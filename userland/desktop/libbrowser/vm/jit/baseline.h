@@ -108,7 +108,9 @@
 #define VM_JIT_C_PROP_GET	(VM_JIT_C_NOTED + VM_JIT_OP_NOTED_COUNT)	/* vm_jit_get_prop (property.h) */
 #define VM_JIT_C_PROP_LENGTH	(VM_JIT_C_PROP_GET + 1U)	/* vm_jit_get_length */
 #define VM_JIT_C_PROP_PUT	(VM_JIT_C_PROP_GET + 2U)	/* vm_jit_put_prop */
-#define VM_JIT_C_LEAVE		(VM_JIT_C_PROP_GET + 3U)	/* vm_jit_leave (opt.h) */
+#define VM_JIT_C_PROP_GET_GLOBAL	(VM_JIT_C_PROP_GET + 3U)	/* vm_jit_get_global */
+#define VM_JIT_C_PROP_PUT_GLOBAL	(VM_JIT_C_PROP_GET + 4U)	/* vm_jit_put_global */
+#define VM_JIT_C_LEAVE		(VM_JIT_C_PROP_GET + 5U)	/* vm_jit_leave (opt.h) */
 #define VM_JIT_C_TYPED		(VM_JIT_C_LEAVE + 1U)	/* the typed operations' functions, in the order of their nodes' ops */
 #define VM_JIT_C_COUNT		(VM_JIT_C_TYPED + (uint32_t)(VM_JIT_IR_OP_COUNT - VM_JIT_IR_CHECK_INT32))
 
