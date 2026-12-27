@@ -556,6 +556,12 @@ i915_native_read_program(
 	if (program->push_bytes > I915_GFX_PUSH_DATA_BYTES)
 		return E2BIG;
 
+	/* Local memory belongs to a program that uses it, and no more than a group has. */
+	if ((program->flags & GPU_NATIVE_PROGRAM_SHARED) == 0U && program->shared_bytes != 0U)
+		return EINVAL;
+	if (program->shared_bytes > I915_NATIVE_MAX_SHARED_BYTES)
+		return E2BIG;
+
 	/* The workgroup the code requires is none (all 0) or one the device takes (all nonzero). */
 	required = 0U;
 	for (index = 0U; index < I915_NATIVE_AXES; index++)

@@ -76,6 +76,11 @@ struct gpu_native_properties {
  * The header at the start of a program blob; the sections follow it.  The
  * blob is what vkCreateNativePipelineZEDBSD takes and
  * GPU_OP_CREATE_NATIVE_PIPELINE carries.
+ *
+ * Besides a reserved field that is not 0, a driver refuses to make a
+ * pipeline of a blob with a flag these records do not define, with
+ * shared_bytes but no GPU_NATIVE_PROGRAM_SHARED, or with push_bytes or
+ * shared_bytes past the device's limits.
  */
 struct gpu_native_program {
 	uint32_t magic;			/* GPU_NATIVE_MAGIC */
