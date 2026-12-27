@@ -6,8 +6,7 @@
  */
 
 /*
- * The Japanese engine's state and the operations on it (plan/ws095/design.md
- * section 7).
+ * The Japanese engine's state and the operations on it.
  *
  * A composition is a row of characters (kana and literals) with the
  * letters typed that do not yet make a kana.  Converting splits it into
@@ -31,7 +30,7 @@
 #define ENGINE_PAGE_SIZE	9U
 
 /* How many times the next candidate is asked for before the window opens. */
-#define ENGINE_PRESSES_WINDOW	2U
+#define ENGINE_PRESSES_WINDOW	1U
 
 /*
  * How many conversions of the whole reading come before the predictions in
@@ -550,6 +549,65 @@ ja_core_select_on_page(
 }
 
 /*
+ * Moves the segment in focus to the first candidate of the window's page
+ * after (step above 0) or before (below 0) the one the chosen candidate is
+ * on, going round the pages.
+ */
+void
+ja_core_next_page(
+	struct ja_core *core,
+	int step)
+{
+	struct ja_segment *segment;
+	size_t pages;
+	size_t page;
+
+	/* Only a conversion has candidates. */
+	if (!core->converting || core->segment_count == 0U)
+		return;
+
+	/* No candidates, no pages. */
+	segment = &core->segments[core->focus];
+	if (segment->candidate_count == 0U || step == 0)
+		return;
+
+	/* The pages of the list, and the one the chosen candidate is on. */
+	pages = (segment->candidate_count + ENGINE_PAGE_SIZE - 1U) / ENGINE_PAGE_SIZE;
+	page = segment->selected / ENGINE_PAGE_SIZE;
+
+	/* One page on or back; past either end it goes round. */
+	if (step > 0) {
+		page = (page + 1U) % pages;
+	} else {
+		page = (page + pages - 1U) % pages;
+	}
+
+	segment->selected = page * ENGINE_PAGE_SIZE;
+
+	/* Each move counts towards opening the window. */
+	segment->presses++;
+}
+
+/*
+ * Tells whether the window of the segment in focus is open.
+ */
+bool
+ja_core_window_open(
+	const struct ja_core *core)
+{
+	/* Only a conversion has a window. */
+	if (!core->converting || core->segment_count == 0U)
+		return false;
+
+	/* It opens once the next candidate has been asked for often enough. */
+	if (core->segments[core->focus].presses < ENGINE_PRESSES_WINDOW)
+		return false;
+
+	/* Open. */
+	return true;
+}
+
+/*
  * Moves the focus to the segment before or after.
  */
 void
@@ -857,7 +915,7 @@ engine_output_conversion(
 	out->candidate_count = segment->candidate_count;
 	out->candidate_selected = segment->selected;
 
-	/* The window opens once the next candidate has been asked for twice. */
+	/* The window opens once the next candidate has been asked for. */
 	if (segment->presses >= ENGINE_PRESSES_WINDOW)
 		out->candidates_shown = true;
 

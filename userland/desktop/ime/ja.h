@@ -6,7 +6,7 @@
  */
 
 /*
- * The parts of the Japanese engine (plan/ws095/design.md section 7).
+ * The parts of the Japanese engine.
  *
  * ja-romaji.c turns typed letters into kana; ja-kana.c knows the kana
  * (katakana, half width, rows and consonants); ja-dict.c reads the SKK
@@ -491,6 +491,8 @@ bool ja_core_convert(struct ja_core *core);
 void ja_core_cancel_conversion(struct ja_core *core);
 void ja_core_next_candidate(struct ja_core *core, int step);
 bool ja_core_select_on_page(struct ja_core *core, size_t index);
+void ja_core_next_page(struct ja_core *core, int step);
+bool ja_core_window_open(const struct ja_core *core);
 void ja_core_move_focus(struct ja_core *core, int step);
 void ja_core_resize_focus(struct ja_core *core, int step);
 void ja_core_apply_form(struct ja_core *core, enum ja_form form);
