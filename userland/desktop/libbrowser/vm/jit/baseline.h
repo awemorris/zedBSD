@@ -205,6 +205,9 @@ struct vm_jit_bl {
 	uint32_t loop_capacity;
 	vm_masm_label exit;		/* leaves with RET as the status */
 	vm_masm_label exit_step;	/* leaves to the step */
+#if JSB_LEAF == 3
+	vm_masm_label go;
+#endif
 	vm_masm_label enter;		/* goes on in another unit's code after the run moved */
 	vm_masm_label exit_ret;		/* the next island's branch to exit (VM_MASM_NO_LABEL while none goes there) */
 	uint32_t exit_ret_at;		/* the offset when exit_ret was made: no branch to it is earlier */

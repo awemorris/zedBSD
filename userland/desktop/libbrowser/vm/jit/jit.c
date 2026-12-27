@@ -24,6 +24,7 @@
 #include "vm/jit/opt.h"
 #include "vm/jit/typed.h"
 #include "vm/jit/masm.h"
+#include "vm/interpreter-run.h"
 #include "vm/bytecode.h"
 #include "vm/internal.h"
 #include "base/os-system.h"
@@ -120,6 +121,29 @@ jsb_write(void)
 	fprintf(stderr, "JSB call");
 	for (i = 0; i < 8; i++)
 		fprintf(stderr, " %llu", (unsigned long long)jsb_call[i]);
+	for (unsigned t = 0; t < 2U; t++)
+		for (unsigned c = 0; c < 5U; c++) {
+			fprintf(stderr, " | w%u.%u", t, c);
+			for (i = 0; i < 8; i++)
+				fprintf(stderr, " %llu", (unsigned long long)jsb_ic2[t][c][i]);
+		}
+	for (unsigned t = 0; t < 4U; t++) {
+		fprintf(stderr, " | ic%u", t);
+		for (i = 0; i < 32; i++)
+			fprintf(stderr, " %llu", (unsigned long long)jsb_ic[t][i]);
+	}
+	fprintf(stderr, " | at %lld epoch %llu why", (long long)now.tv_sec, (unsigned long long)jsb_epoch);
+	for (i = 0; i < 8; i++)
+		fprintf(stderr, " %llu", (unsigned long long)jsb_epoch_why[i]);
+	fprintf(stderr, " | sim");
+	for (i = 0; i < 12; i++)
+		fprintf(stderr, " %llu", (unsigned long long)jsb_sim[i / 4U][i % 4U]);
+	for (unsigned t = 0; t < 3U; t++) {
+		extern uint64_t jsb_ic3[4][32];
+		fprintf(stderr, " | why%u", t);
+		for (i = 0; i < 32; i++)
+			fprintf(stderr, " %llu", (unsigned long long)jsb_ic3[t][i]);
+	}
 	fprintf(stderr, " | refuse");
 	for (i = 0; i < 16; i++)
 		fprintf(stderr, " %llu", (unsigned long long)jsb_refuse[i]);
@@ -1097,6 +1121,9 @@ jit_heap_configure(
 	if (weight > VM_JIT_WEIGHT_MAX)
 		weight = VM_JIT_WEIGHT_MAX;
 	jit->call_weight = (int32_t)weight;
+#if JSB_LEAF == 3
+	{ uint32_t n; (void)vm_jit_op(VM_OP_CALL, &jit->jsb_op_call, &n); (void)vm_jit_op(VM_OP_RETURN, &jit->jsb_op_return, &n); }
+#endif
 
 	/* The stress's entries count from its seed. */
 	jit->stress_count = config->stress_seed;

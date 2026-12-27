@@ -2963,6 +2963,7 @@ interpreter_property_body(
 		value = registers[words[2]];
 		is_object = vm_value_is_object(value);
 		if (is_object) {
+			JSB(jsb_changed(object, 3U));
 			object->prototype = (struct vm_object *)vm_value_as_cell(value);
 			vm_heap_barrier_value(realm->heap, &object->cell, value);
 		}

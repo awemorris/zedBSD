@@ -34,6 +34,7 @@
 
 #include "vm/bytecode.h"
 #include "vm/internal.h"
+#include "vm/jit/count.h"
 #include "base/stats.h"
 
 #include <errno.h>
@@ -439,6 +440,180 @@ access_cache_plain(
 	return 1;
 }
 
+#ifdef JSB_COUNT
+uint64_t jsb_ic[4][32];
+uint64_t jsb_ic3[4][32];
+uint64_t jsb_ic2[2][5][8];	/* by what the entry was when the unit was compiled (none compiled, empty, depth 0, 1, 2) and what it is now */
+
+/* The kind of a receiver's cell: object 0, function 1, array 2, another 3. */
+static unsigned
+jsb_type(const struct vm_object *object)
+{
+	return object->cell.type == &vm_object_type ? 0U : object->cell.type == &vm_function_type ? 1U : object->cell.type == &vm_array_type ? 2U : 3U;
+}
+
+/* Tells why a plain check fails: 0 plain, 1 not. */
+static int
+jsb_ic_get(struct vm_heap *heap, const struct vm_inline_cache *cache, uint32_t offset, vm_value base, const struct vm_object *object)
+{
+	unsigned type = jsb_type(object);
+	unsigned depth;
+
+	(void)heap;
+	if (cache != NULL && cache->depth != 3U)
+		jsb_ic2[0][(cache->reserved >> 8) % 5U][cache->tag != offset + 1U ? 4U : object->shape != cache->shapes[0] ? 5U : !vm_value_is_object(base) ? 6U : cache->depth]++;
+	if (cache == NULL)
+		return (int)jsb_ic[0][31]++;
+	if (cache->tag == 0U)
+		return (int)jsb_ic[0][16]++;		/* first */
+	if (cache->tag != offset + 1U)
+		return (int)jsb_ic[0][17]++;		/* another's */
+	if (object->shape != cache->shapes[0])
+		return (int)jsb_ic[0][18]++;		/* another shape */
+	if (!vm_value_is_object(base))
+		return (int)jsb_ic[0][19]++;		/* a string's */
+	depth = cache->depth;
+	if (depth == 3U)
+		return (int)jsb_ic[0][20]++;		/* a global object's own */
+	if (!access_cache_plain(object))
+		return (int)jsb_ic[0][21]++;
+	return (int)jsb_ic[0][depth * 4U + type]++;	/* 0-3 depth 0, 4-7 depth 1, 8-11 depth 2 */
+}
+
+/* Why a write or a read missed, from the base slot: a write is 0 not plain, 1 an index, 2 own data, 3 own other, 4 a new property from the shape the last one was from, 5 from another shape. */
+uint64_t jsb_sim[3][4];	/* an entry of a new property, an absent one, a getter: answered, missed by the generation alone, by another shape or prototype, not to be made */
+static struct jsb_entry { const void *cache; uint32_t offset; unsigned kind; const void *shape; const void *prototype; uint64_t epoch; } jsb_entries[1U << 20];
+
+static void
+jsb_simulate(unsigned kind, const void *cache, uint32_t offset, const struct vm_object *object)
+{
+	struct jsb_entry *entry = &jsb_entries[(((uintptr_t)cache >> 3) * 31U + offset) * 11400714819323198485ULL >> 44];
+
+	if (entry->cache == cache && entry->offset == offset && entry->kind == kind && entry->shape == object->shape && entry->prototype == object->prototype) {
+		jsb_sim[kind][entry->epoch == jsb_epoch ? 0 : 1]++;
+	} else {
+		jsb_sim[kind][2]++;
+	}
+	entry->cache = cache;
+	entry->offset = offset;
+	entry->kind = kind;
+	entry->shape = object->shape;
+	entry->prototype = object->prototype;
+	entry->epoch = jsb_epoch;
+	jsb_mark_chain(object->prototype);
+}
+
+static uint32_t jsb_last[65536];
+
+static void
+jsb_why_put(uint64_t *to, const void *cache, uint32_t offset, const struct vm_object *object, vm_key key)
+{
+	uint32_t slot, attributes, index, at, now;
+
+	if (!access_cache_plain(object) || object->kind == VM_KIND_TYPED_ARRAY || (object->flags & VM_OBJECT_ARRAY) != 0U) {
+		to[0]++;
+		return;
+	}
+	if (vm_value_is_array_index(key, &index)) {
+		to[1]++;
+		return;
+	}
+	if (vm_shape_find(object->shape, key, &slot, &attributes)) {
+		to[(attributes & (VM_PROPERTY_ACCESSOR | VM_PROPERTY_WRITABLE)) == VM_PROPERTY_WRITABLE ? 2U : 3U]++;
+		return;
+	}
+	at = (uint32_t)((((uintptr_t)cache >> 3) * 31U + offset) * 2654435761U) >> 16;
+	now = (uint32_t)((uintptr_t)object->shape >> 3);
+	to[jsb_last[at] == now ? 4U : 5U]++;
+	{
+		const struct vm_object *holder;
+		unsigned length = 0, blocked = 0;
+
+		for (holder = object->prototype; holder != NULL; holder = holder->prototype) {
+			length++;
+			if (!access_cache_plain(holder) || holder->kind == VM_KIND_TYPED_ARRAY) { blocked = 1; break; }
+			if (vm_shape_find(holder->shape, key, &slot, &attributes)) { blocked = (attributes & (VM_PROPERTY_ACCESSOR | VM_PROPERTY_WRITABLE)) == VM_PROPERTY_WRITABLE ? 2U : 3U; break; }
+		}
+		if ((object->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U) blocked = 1;
+		if (jsb_last[at] == now)
+			jsb_ic3[0][blocked * 8U + (length > 7U ? 7U : length)]++;
+		if (blocked == 1U || blocked == 3U)
+			jsb_sim[0][3]++;
+		else
+			jsb_simulate(0, cache, offset, object);
+	}
+	jsb_last[at] = now;
+}
+
+/* A read is 0 not plain on the way, 1 an index, 2 data at depth 0 to 2, 3 data deeper, 4 an accessor, 5 absent. */
+static void
+jsb_why_get(uint64_t *to, const void *cache, uint32_t offset, const struct vm_object *object, vm_key key)
+{
+	uint32_t slot, attributes, index, depth;
+	const struct vm_object *receiver = object;
+
+	if (vm_value_is_array_index(key, &index)) {
+		to[1]++;
+		return;
+	}
+	for (depth = 0; object != NULL; depth++, object = object->prototype) {
+		if (!access_cache_plain(object)) {
+			to[0]++;
+			return;
+		}
+		if (vm_shape_find(object->shape, key, &slot, &attributes)) {
+			to[(attributes & VM_PROPERTY_ACCESSOR) != 0U ? 4U : depth <= 2U ? 2U : 3U]++;
+			if ((attributes & VM_PROPERTY_ACCESSOR) != 0U && !vm_value_is_lazy(object->slots[slot]) && object->slots[slot] != VM_VALUE_EMPTY) {
+				const struct vm_accessor *pair = (const struct vm_accessor *)vm_value_as_cell(object->slots[slot]);
+				unsigned kind = 2U;
+
+				if (vm_value_is_object(pair->getter)) {
+					const struct vm_function *getter = (const struct vm_function *)vm_value_as_cell(pair->getter);
+					kind = getter->object.kind == VM_KIND_FUNCTION && getter->code != NULL ? 0U : 1U;
+				}
+				jsb_ic3[1][kind * 8U + (depth > 7U ? 7U : depth)]++;
+				jsb_simulate(2, cache, offset, receiver);
+			}
+			return;
+		}
+	}
+	to[5]++;
+	jsb_ic3[2][depth > 7U ? 7U : depth]++;
+	jsb_simulate(1, cache, offset, receiver);
+}
+
+static int
+jsb_ic_put(const struct vm_inline_cache *cache, uint32_t offset, const struct vm_object *object)
+{
+	if (cache == NULL)
+		return (int)jsb_ic[1][31]++;
+	jsb_ic2[1][(cache->reserved >> 8) % 5U][cache->tag != offset + 1U ? 4U : object->shape != cache->shapes[0] ? 5U : 0U]++;
+	if (cache->tag == 0U)
+		return (int)jsb_ic[1][16]++;
+	if (cache->tag != offset + 1U)
+		return (int)jsb_ic[1][17]++;
+	if (object->shape != cache->shapes[0])
+		return (int)jsb_ic[1][18]++;
+	if (!access_cache_plain(object) || (object->flags & VM_OBJECT_ARRAY) != 0U)
+		return (int)jsb_ic[1][21]++;
+	return (int)jsb_ic[1][jsb_type(object)]++;
+}
+
+static int
+jsb_ic_global(const struct vm_realm *realm, const struct vm_inline_cache *cache, uint32_t offset)
+{
+	if (cache->tag != offset + 1U)
+		return (int)jsb_ic[2][16]++;
+	if (cache->depth == 2U)
+		return (int)jsb_ic[2][17]++;		/* gave up or failed */
+	if (realm->lexicals->shape != cache->shapes[0])
+		return (int)jsb_ic[2][18]++;
+	if (cache->depth != 1U && realm->global->shape != cache->shapes[1])
+		return (int)jsb_ic[2][19]++;
+	return (int)jsb_ic[2][cache->depth]++;		/* 1 lexical, 0 data, 3 accessor */
+}
+#endif
+
 /*
  * Tells whether a global object's own stored properties are what a read of
  * a string name finds: it is not a Proxy, and its native view, if any,
@@ -780,6 +955,11 @@ vm_get_cached(
 		object = (struct vm_object *)vm_value_as_cell(base);
 	}
 	cache = vm_code_cache(code, offset);
+	JSB(jsb_ic_get(realm->heap, cache, offset, base, object));
+#ifdef JSB_COUNT
+	if (cache != NULL && (cache->tag == 0U || (cache->tag == offset + 1U && object->shape != cache->shapes[0])))
+		jsb_why_get(cache->tag == 0U ? &jsb_ic[2][22] : &jsb_ic[3][22], cache, offset, object, key);
+#endif
 
 	/* The receiver of the shape the entry was made for. */
 	if (cache != NULL && cache->tag == offset + 1U && object->shape == cache->shapes[0]) {
@@ -853,6 +1033,11 @@ vm_set_cached(
 	}
 	object = (struct vm_object *)vm_value_as_cell(base);
 	cache = vm_code_cache(code, offset);
+	JSB(jsb_ic_put(cache, offset, object));
+#ifdef JSB_COUNT
+	if (cache != NULL && (cache->tag == 0U || (cache->tag == offset + 1U && object->shape != cache->shapes[0])))
+		jsb_why_put(cache->tag == 0U ? &jsb_ic[3][16] : &jsb_ic[1][22], cache, offset, object, key);
+#endif
 
 	/*
 	 * The receiver of the shape the entry was made for.  An array's
@@ -1074,6 +1259,7 @@ vm_get_global_cached(
 		status = vm_get_global(realm, key, for_typeof, result);
 		return status;
 	}
+	JSB(jsb_ic_global(realm, cache, offset));
 	heap = realm->heap;
 	lexicals = realm->lexicals;
 	global = realm->global;
@@ -6008,6 +6194,7 @@ access_set_prototype(
 	}
 
 	/* Succeeded: the ordinary object now uses its accepted prototype. */
+	JSB(jsb_changed(object, 3U));
 	object->prototype = prototype;
 	vm_heap_barrier(heap, &object->cell, prototype);
 	return 1;
@@ -6485,3 +6672,159 @@ cleanup:
 	/* Succeeded: the caller's list has the complete appended key sequence. */
 	return 0;
 }
+
+#ifdef JSB_LEAF
+#include "vm/jit/jit.h"
+#include "vm/jit/abi.h"
+#include "vm/interpreter-run.h"
+#include "vm/bytecode.h"
+int VM_JIT_ABI jsb_quick_get(struct interpreter *run, vm_value *regs, const struct vm_inline_cache *cache, uint32_t packed);
+int VM_JIT_ABI jsb_quick_set(struct interpreter *run, vm_value *regs, const struct vm_inline_cache *cache, uint32_t packed);
+int VM_JIT_ABI jsb_quick_global(struct interpreter *run, vm_value *regs, const struct vm_inline_cache *cache, uint32_t dst);
+typedef int (VM_JIT_ABI *jsb_op3)(struct interpreter *run, int32_t a, int32_t b, int32_t c);
+typedef int (VM_JIT_ABI *jsb_op2)(struct interpreter *run, int32_t a, int32_t b);
+
+/* The instruction the general way. */
+static __attribute__((noinline)) int
+jsb_quick_slow(struct interpreter *run, vm_value *regs)
+{
+	struct vm_code *code = run->code;
+	const uint32_t *op = &code->words[run->pc];
+	vm_value value;
+	int status;
+
+	if (op[0] == VM_OP_PUT_PROP)
+		return vm_set_cached(run->realm, code, run->pc, regs[op[1]], code->constants[op[2]], regs[op[3]], (code->flags & VM_CODE_STRICT) != 0U);
+	value = VM_VALUE_UNDEFINED;
+	if (op[0] == VM_OP_GET_PROP) {
+		status = vm_get_cached(run->realm, code, run->pc, regs[op[2]], code->constants[op[3]], &value);
+	} else {
+		status = vm_get_global_cached(run->realm, code, run->pc, code->constants[op[2]], op[0] == VM_OP_GET_GLOBAL_TYPEOF, &value);
+	}
+	if (status == 0)
+		regs[op[1]] = value;
+	return status;
+}
+
+/* A value that is a cell but no string. */
+static inline struct vm_object *
+jsb_quick_object(vm_value value)
+{
+	if (value == VM_VALUE_EMPTY || (value & (VM_VALUE_INT32_TAG | VM_VALUE_OTHER_TAG)) != 0U)
+		return NULL;
+	return (struct vm_object *)(uintptr_t)value;
+}
+
+/* The types that are objects, asked after the shape was the entry's. */
+static inline int
+jsb_quick_is_object(const struct vm_object *object)
+{
+	const struct vm_cell_type *type = object->cell.type;
+
+	return type == &vm_object_type || type == &vm_array_type || type == &vm_function_type || type == &vm_promise_type;
+}
+
+int VM_JIT_ABI
+jsb_quick_get(struct interpreter *run, vm_value *regs, const struct vm_inline_cache *cache, uint32_t packed)
+{
+	struct vm_object *holder = jsb_quick_object(regs[packed >> 16]);
+	uint32_t level;
+
+	if (holder == NULL || cache->tag != run->pc + 1U || holder->shape != cache->shapes[0] || !jsb_quick_is_object(holder) || !access_cache_plain(holder))
+		return jsb_quick_slow(run, regs);
+	if (cache->depth != 0U) {
+		if (cache->depth > VM_INLINE_CACHE_DEPTH_MAX)
+			return jsb_quick_slow(run, regs);
+		level = 0;
+		do {
+			holder = holder->prototype;
+			if (holder != cache->objects[level])
+				return jsb_quick_slow(run, regs);
+			level++;
+			if (holder->shape != cache->shapes[level] || !access_cache_plain(holder))
+				return jsb_quick_slow(run, regs);
+		} while (level < cache->depth);
+	}
+	regs[packed & 0xffffU] = holder->slots[cache->slot];
+	return 0;
+}
+
+int VM_JIT_ABI
+jsb_quick_set(struct interpreter *run, vm_value *regs, const struct vm_inline_cache *cache, uint32_t packed)
+{
+	struct vm_object *object = jsb_quick_object(regs[packed & 0xffffU]);
+	vm_value value = regs[packed >> 16];
+
+	if (object == NULL || cache->tag != run->pc + 1U || object->shape != cache->shapes[0] || !jsb_quick_is_object(object) || !access_cache_plain(object) ||
+	    object->kind == VM_KIND_TYPED_ARRAY || (object->flags & VM_OBJECT_ARRAY) != 0U)
+		return jsb_quick_slow(run, regs);
+	object->slots[cache->slot] = value;
+	vm_heap_barrier_value(run->realm->heap, &object->cell, value);
+	return 0;
+}
+
+int VM_JIT_ABI
+jsb_quick_global(struct interpreter *run, vm_value *regs, const struct vm_inline_cache *cache, uint32_t dst)
+{
+	struct vm_object *lexicals = run->realm->lexicals;
+	struct vm_object *global = run->realm->global;
+	vm_value value;
+
+	if (cache->tag != run->pc + 1U || lexicals->shape != cache->shapes[0])
+		return jsb_quick_slow(run, regs);
+	if (cache->depth == 1U) {
+		value = lexicals->slots[cache->slot];
+		if (value == VM_VALUE_EMPTY)
+			return jsb_quick_slow(run, regs);
+	} else {
+		if (cache->depth != 0U || global->shape != cache->shapes[1] || !access_global_plain(global))
+			return jsb_quick_slow(run, regs);
+		value = global->slots[cache->slot];
+		if (vm_value_is_lazy(value))
+			return jsb_quick_slow(run, regs);
+	}
+	regs[dst] = value;
+	return 0;
+}
+vm_value VM_JIT_ABI jsb_leaf_get(const struct vm_inline_cache *cache, struct vm_cell *cell, uint32_t tag);
+int VM_JIT_ABI jsb_leaf_set(struct vm_heap *heap, const struct vm_inline_cache *cache, struct vm_cell *cell, vm_value value);
+
+/* The value the entry tells of, or the empty value. */
+vm_value VM_JIT_ABI
+jsb_leaf_get(const struct vm_inline_cache *cache, struct vm_cell *cell, uint32_t tag)
+{
+	struct vm_object *holder = (struct vm_object *)cell;
+	uint32_t level;
+
+	if (cache->tag != tag || cell->type == &vm_string_type || holder->shape != cache->shapes[0] || !access_cache_plain(holder))
+		return VM_VALUE_EMPTY;
+	if (cache->depth == 0U)
+		return holder->slots[cache->slot];
+	if (cache->depth > VM_INLINE_CACHE_DEPTH_MAX)
+		return VM_VALUE_EMPTY;
+	level = 0;
+	do {
+		holder = holder->prototype;
+		if (holder != cache->objects[level])
+			return VM_VALUE_EMPTY;
+		level++;
+		if (holder->shape != cache->shapes[level] || !access_cache_plain(holder))
+			return VM_VALUE_EMPTY;
+	} while (level < cache->depth);
+	return holder->slots[cache->slot];
+}
+
+/* Whether it was stored. */
+int VM_JIT_ABI
+jsb_leaf_set(struct vm_heap *heap, const struct vm_inline_cache *cache, struct vm_cell *cell, vm_value value)
+{
+	struct vm_object *object = (struct vm_object *)cell;
+
+	if (cell->type == &vm_string_type || object->shape != cache->shapes[0] || !access_cache_plain(object) ||
+	    object->kind == VM_KIND_TYPED_ARRAY || (object->flags & VM_OBJECT_ARRAY) != 0U)
+		return 0;
+	object->slots[cache->slot] = value;
+	vm_heap_barrier_value(heap, cell, value);
+	return 1;
+}
+#endif

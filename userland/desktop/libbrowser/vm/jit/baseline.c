@@ -107,7 +107,217 @@ union jit_bl_function {
 	void (VM_JIT_ABI *tally)(struct interpreter *run);
 	int (VM_JIT_ABI *leave)(struct interpreter *run, struct vm_jit_opt *version, uint32_t exit, const uint64_t *locals);
 	vm_jit_typed_function typed;
+#ifdef JSB_LEAF
+	vm_value (VM_JIT_ABI *get)(const struct vm_inline_cache *cache, struct vm_cell *cell, uint32_t tag);
+	const void *(VM_JIT_ABI *go)(struct interpreter *run, uint64_t *out, const uint32_t *op);
+	int (VM_JIT_ABI *quick)(struct interpreter *run, vm_value *regs, const struct vm_inline_cache *cache, uint32_t packed);
+	int (VM_JIT_ABI *set)(struct vm_heap *heap, const struct vm_inline_cache *cache, struct vm_cell *cell, vm_value value);
+#endif
 };
+#ifdef JSB_LEAF
+#define JSB_C_GET	VM_JIT_C_BARRIER
+#define JSB_C_SET	(VM_JIT_C_COUNT)
+#define JSB_C_QUICK	(VM_JIT_C_COUNT + 1U)
+int VM_JIT_ABI jsb_quick_get(struct interpreter *run, vm_value *regs, const struct vm_inline_cache *cache, uint32_t packed);
+int VM_JIT_ABI jsb_quick_set(struct interpreter *run, vm_value *regs, const struct vm_inline_cache *cache, uint32_t packed);
+int VM_JIT_ABI jsb_quick_global(struct interpreter *run, vm_value *regs, const struct vm_inline_cache *cache, uint32_t dst);
+vm_value VM_JIT_ABI jsb_leaf_get(const struct vm_inline_cache *cache, struct vm_cell *cell, uint32_t tag);
+int VM_JIT_ABI jsb_leaf_set(struct vm_heap *heap, const struct vm_inline_cache *cache, struct vm_cell *cell, vm_value value);
+
+#if JSB_LEAF == 3
+/* A call or a return the short functions leave to the instruction's own function, whose status is the answer. */
+static __attribute__((noinline)) const void *
+jsb_slow_call(struct interpreter *run, const uint32_t *op)
+{
+	union { vm_jit_function any; int (VM_JIT_ABI *f5)(struct interpreter *, uint32_t, uint64_t, uint64_t); } function;
+	int status;
+
+	function.any = run->realm->heap->jit.jsb_op_call;
+	status = function.f5(run, op[1], op[2] | (uint64_t)op[3] << 32, op[4] | (uint64_t)op[5] << 32);
+	return (const void *)(intptr_t)status;
+}
+
+static __attribute__((noinline)) const void *
+jsb_slow_return(struct interpreter *run, const uint32_t *op)
+{
+	union { vm_jit_function any; int (VM_JIT_ABI *f1)(struct interpreter *, uint32_t); } function;
+	int status;
+
+	function.any = run->realm->heap->jit.jsb_op_return;
+	status = function.f1(run, op[1]);
+	return (const void *)(intptr_t)status;
+}
+
+static const void *VM_JIT_ABI
+jsb_call(struct interpreter *run, uint64_t *out, const uint32_t *op)
+{
+	struct vm_realm *realm = run->realm;
+	struct vm_heap *heap = realm->heap;
+	vm_value *stack = realm->stack;
+	vm_value *regs = &stack[run->base + FRAME_HEADER];
+	vm_value callee = regs[op[2]];
+	const struct vm_jit_code *state;
+	const vm_value *args;
+	struct vm_function *function;
+	struct vm_code *code;
+	vm_value *frame;
+	vm_value *end;
+	vm_value *last;
+	uint32_t base, budget;
+
+	if (callee == VM_VALUE_EMPTY || (callee & (VM_VALUE_INT32_TAG | VM_VALUE_OTHER_TAG)) != 0U)
+		return jsb_slow_call(run, op);
+	function = (struct vm_function *)(uintptr_t)callee;
+	if (((struct vm_cell *)function)->type != &vm_function_type || function->code == NULL || function->realm != realm)
+		return jsb_slow_call(run, op);
+	code = function->code;
+	state = code->jit;
+	if (state == NULL || state->ready_call != heap->jit.region.generation)
+		return jsb_slow_call(run, op);
+	if (portable_atomic_load(&heap->agent->terminate, PORTABLE_RELAXED) != 0U || code->jit_budget < heap->jit.call_weight)
+		return jsb_slow_call(run, op);
+	base = realm->stack_top;
+	budget = code->register_count;
+	if (FRAME_HEADER + budget > realm->stack_committed - base || FRAME_HEADER + budget > realm->stack_capacity - base)
+		return jsb_slow_call(run, op);
+	code->jit_budget -= heap->jit.call_weight;
+	realm->stack_top = base + FRAME_HEADER + budget;
+	frame = &stack[base];
+	frame[FRAME_CALLER] = FRAME_WORD_TAG | (run->base + 1U);
+	frame[FRAME_RETURN] = FRAME_WORD_TAG | (run->pc + 6U);
+	frame[FRAME_FUNCTION] = callee;
+	frame[FRAME_RESULT] = FRAME_WORD_TAG | op[1];
+	frame[FRAME_THIS] = regs[op[3]];
+	frame[FRAME_ARGC] = FRAME_WORD_TAG | op[5];
+	frame[FRAME_NEW_TARGET] = VM_VALUE_UNDEFINED;
+	frame += FRAME_HEADER;
+	run->base = base;
+	run->code = code;
+	run->pc = 0;
+	out[0] = (uint64_t)(uintptr_t)frame;
+	args = &regs[op[4]];
+	end = frame + budget;
+	last = frame + (op[5] < code->parameter_count ? op[5] : code->parameter_count);
+#pragma clang loop vectorize(disable) unroll(disable)
+	while (frame < last)
+		*frame++ = *args++;
+#pragma clang loop vectorize(disable) unroll(disable)
+	while (frame < end)
+		*frame++ = VM_VALUE_UNDEFINED;
+	if (state->versions != NULL && state->versions->called != NULL) {
+		out[1] = (uint64_t)(uintptr_t)state->versions->called->consts;
+		return state->versions->called->target;
+	}
+	out[1] = (uint64_t)(uintptr_t)state->ready_consts;
+	return (const unsigned char *)state->ready_code + (state->ready_map[0] >> VM_JIT_PC_SHIFT);
+}
+
+static const void *VM_JIT_ABI
+jsb_return(struct interpreter *run, uint64_t *out, const uint32_t *op)
+{
+	struct vm_realm *realm = run->realm;
+	vm_value *frame = &realm->stack[run->base];
+	uint32_t caller = (uint32_t)frame[FRAME_CALLER];
+	uint64_t slot = frame[FRAME_RESULT];
+	uint32_t pc = (uint32_t)frame[FRAME_RETURN];
+	const struct vm_jit_code *state;
+	struct vm_code *code;
+	vm_value *back;
+	uint32_t entry;
+
+	if (caller == 0U || (slot & FRAME_CONSTRUCT) != 0U)
+		return jsb_slow_return(run, op);
+	back = &realm->stack[caller - 1U];
+	code = ((struct vm_function *)(uintptr_t)back[FRAME_FUNCTION])->code;
+	state = code->jit;
+	if (state == NULL || state->ready != realm->heap->jit.region.generation)
+		return jsb_slow_return(run, op);
+	entry = state->ready_map[pc];
+	if (entry == 0U || (entry & VM_JIT_PC_STEP) != 0U)
+		return jsb_slow_return(run, op);
+	realm->stack_top = run->base;
+	run->base = caller - 1U;
+	run->code = code;
+	run->pc = pc;
+	back += FRAME_HEADER;
+	back[(uint32_t)slot] = frame[FRAME_HEADER + op[1]];
+	out[0] = (uint64_t)(uintptr_t)back;
+	out[1] = (uint64_t)(uintptr_t)state->ready_consts;
+	return (const unsigned char *)state->ready_code + (entry >> VM_JIT_PC_SHIFT);
+}
+
+/* The site of a call or a return. */
+static int
+jsb_go(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op)
+{
+	struct vm_masm_arg args[3];
+
+	memset(args, 0, sizeof(args));
+	vm_jit_bl_set_pc(bl, pc);
+	args[0].kind = VM_MASM_ARG_REG; args[0].reg = VM_MASM_RUN;
+	args[1].kind = VM_MASM_ARG_SCRATCH; args[1].value = 0;
+	args[2].kind = VM_MASM_ARG_IMM; args[2].value = (int64_t)(intptr_t)&bl->code->words[pc];
+	vm_jit_bl_helper_plain(bl, VM_JIT_C_COUNT + (op[0] == VM_OP_CALL ? 5U : 6U), 3U, args);
+	if (op[0] == VM_OP_CALL)
+		vm_masm_branch_imm(&bl->masm, VM_MASM_NE, VM_MASM_RET, 0, bl->go);
+	else
+		vm_masm_jump(&bl->masm, bl->go);
+	return VM_JIT_BL_DONE;
+}
+#endif
+
+/* The site of a leaf: GET_PROP and PUT_PROP. */
+static int
+jsb_leaf(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op)
+{
+	struct vm_inline_cache *cache = vm_code_cache(bl->code, pc);
+	struct vm_masm_arg args[4];
+	struct vm_masm *m = &bl->masm;
+	vm_masm_label slow;
+
+	if (cache == NULL)
+		return VM_JIT_BL_STEP;
+#if JSB_LEAF >= 2
+	uint32_t first = op[1], second = op[0] == VM_OP_GET_PROP ? op[2] : op[0] == VM_OP_PUT_PROP ? op[3] : 0U;
+	if (first > 0xffffU || second > 0xffffU)
+		return VM_JIT_BL_STEP;
+	memset(args, 0, sizeof(args));
+	args[0].kind = VM_MASM_ARG_REG; args[0].reg = VM_MASM_RUN;
+	args[1].kind = VM_MASM_ARG_REG; args[1].reg = VM_MASM_REGS;
+	args[2].kind = VM_MASM_ARG_IMM; args[2].value = (int64_t)(intptr_t)cache;
+	args[3].kind = VM_MASM_ARG_IMM; args[3].value = (int64_t)(first | second << 16);
+	(void)slow; (void)m;
+	vm_jit_bl_helper(bl, pc, JSB_C_QUICK + (op[0] == VM_OP_GET_PROP ? 0U : op[0] == VM_OP_PUT_PROP ? 1U : 2U), 4U, args);
+	return VM_JIT_BL_DONE;
+#endif
+	slow = vm_jit_bl_slow(bl, pc);
+	memset(args, 0, sizeof(args));
+	if (op[0] == VM_OP_GET_PROP) {
+		vm_jit_bl_load(bl, VM_MASM_T1, op[2]);
+		vm_jit_bl_is_cell(bl, VM_MASM_T1, VM_MASM_T2, slow);
+		args[0].kind = VM_MASM_ARG_IMM; args[0].value = (int64_t)(intptr_t)cache;
+		args[1].kind = VM_MASM_ARG_REG; args[1].reg = VM_MASM_T1;
+		args[2].kind = VM_MASM_ARG_IMM; args[2].value = pc + 1U;
+		vm_jit_bl_helper_plain(bl, JSB_C_GET, 3U, args);
+		vm_masm_branch_imm(m, VM_MASM_EQ, VM_MASM_RET, 0, slow);
+		vm_jit_bl_store(bl, VM_MASM_RET, op[1]);
+		return VM_JIT_BL_DONE;
+	}
+	vm_jit_bl_load(bl, VM_MASM_T1, op[1]);
+	vm_jit_bl_is_cell(bl, VM_MASM_T1, VM_MASM_T2, slow);
+	vm_masm_mov_imm(m, VM_MASM_T3, (int64_t)(uintptr_t)cache);
+	vm_masm_load32u(m, VM_MASM_T4, VM_MASM_T3, (int32_t)offsetof(struct vm_inline_cache, tag));
+	vm_masm_branch32_imm(m, VM_MASM_NE, VM_MASM_T4, (int32_t)pc + 1, slow);
+	vm_jit_bl_load(bl, VM_MASM_T2, op[3]);
+	args[0].kind = VM_MASM_ARG_IMM; args[0].value = (int64_t)(intptr_t)bl->heap;
+	args[1].kind = VM_MASM_ARG_REG; args[1].reg = VM_MASM_T3;
+	args[2].kind = VM_MASM_ARG_REG; args[2].reg = VM_MASM_T1;
+	args[3].kind = VM_MASM_ARG_REG; args[3].reg = VM_MASM_T2;
+	vm_jit_bl_helper_plain(bl, JSB_C_SET, 4U, args);
+	vm_masm_branch32_imm(m, VM_MASM_EQ, VM_MASM_RET, 0, slow);
+	return VM_JIT_BL_DONE;
+}
+#endif
 
 /* TAG added to a double's value takes the offset off, and taken from its bits adds it: the two undo each other. */
 _Static_assert(VM_VALUE_INT32_TAG + VM_VALUE_DOUBLE_OFFSET == 0, "the doubles' offset is the int32s' tag, negated");
@@ -796,6 +1006,20 @@ jit_bl_entered(
 		jit->counts.opt_enter++;
 	} else {
 		run->code->jit->baseline->sealed = 1;
+#if JSB_LEAF == 3
+		if (jit->config.stress_exit == 0U && run->code->jit->ready != run->code->jit->generation) {
+			struct vm_jit_code *state = run->code->jit;
+			uint32_t entry = state->baseline->pcmap[0];
+
+			state->ready = state->generation;
+			state->ready_code = state->baseline->code;
+			state->ready_consts = state->baseline->consts;
+			state->ready_map = state->baseline->pcmap;
+			state->ready_call = 0;
+			if ((run->code->flags & (VM_CODE_CLASS | VM_CODE_LAZY | VM_CODE_ARGUMENTS | VM_CODE_RAW | VM_CODE_GENERATOR | VM_CODE_ASYNC)) == 0U && entry != 0U && (entry & VM_JIT_PC_STEP) == 0U)
+				state->ready_call = state->generation;
+		}
+#endif
 	}
 	jit->counts.enter++;
 	jit->counts.dirty = 1;
@@ -980,6 +1204,9 @@ vm_jit_bl_begin(
 	error = jit_bl_heads(bl);
 	if (error != 0)
 		return error;
+#if JSB_LEAF == 3
+	bl->go = vm_masm_label_new(&bl->masm);
+#endif
 	vm_masm_far_labels(&bl->masm);
 	error = jit_bl_targets(bl);
 	if (error != 0)
@@ -1169,6 +1396,31 @@ vm_jit_bl_callee(
 	/* Each function by its number, in the member of its type. */
 	function.any = NULL;
 	switch (number) {
+#ifdef JSB_LEAF
+	case JSB_C_GET:
+		function.get = jsb_leaf_get;
+		break;
+#if JSB_LEAF == 3
+	case VM_JIT_C_COUNT + 5U:
+		function.go = jsb_call;
+		break;
+	case VM_JIT_C_COUNT + 6U:
+		function.go = jsb_return;
+		break;
+#endif
+	case JSB_C_QUICK:
+		function.quick = jsb_quick_get;
+		break;
+	case JSB_C_QUICK + 1U:
+		function.quick = jsb_quick_set;
+		break;
+	case JSB_C_QUICK + 2U:
+		function.quick = jsb_quick_global;
+		break;
+	case JSB_C_SET:
+		function.set = jsb_leaf_set;
+		break;
+#endif
 	case VM_JIT_C_TRUTH:
 		function.truth = JIT_BL_TO_BOOLEAN;
 		break;
@@ -1415,6 +1667,19 @@ vm_jit_bl_emit_enter(
 	vm_masm_bind(&bl->masm, stays);
 	vm_masm_mov_imm32(&bl->masm, VM_MASM_RET, 0);
 	vm_masm_jump(&bl->masm, bare);
+#if JSB_LEAF == 3
+	/* A call's or a return's answer: the code to go on in, or a status, which is small. */
+	if (slots == 0U) {
+		stays = vm_masm_label_new(&bl->masm);
+		vm_masm_bind(&bl->masm, bl->go);
+		vm_masm_sari(&bl->masm, VM_MASM_T1, VM_MASM_RET, 12U);
+		vm_masm_branch_imm(&bl->masm, VM_MASM_LES, VM_MASM_T1, 0, stays);
+		vm_masm_enter_unit(&bl->masm);
+		vm_masm_bind(&bl->masm, stays);
+		vm_masm_branch32_imm(&bl->masm, VM_MASM_EQ, VM_MASM_RET, INTERPRETER_AGAIN, bl->enter);
+		vm_masm_jump(&bl->masm, bare);
+	}
+#endif
 }
 
 /*
@@ -1439,6 +1704,16 @@ jit_bl_instruction(
 	/* Its head, which every instruction is entered at. */
 	vm_masm_bind(&bl->masm, bl->heads[pc]);
 	start = vm_masm_offset(&bl->masm);
+
+#ifdef JSB_COUNT
+	if (bl->words[pc] == VM_OP_GET_PROP || bl->words[pc] == VM_OP_PUT_PROP) {
+		struct vm_inline_cache *cache = vm_code_cache(bl->code, pc);
+		if (cache != NULL && cache->depth != 3U) {
+			cache->reserved = (cache->tag != pc + 1U ? 1U : 2U + cache->depth) << 8;
+			jsb_ic[3][(bl->words[pc] == VM_OP_PUT_PROP ? 8U : 0U) + (cache->reserved >> 8)]++;
+		}
+	}
+#endif
 
 	/* Its template, but where the stress wants an exit. */
 	result = VM_JIT_BL_STEP;
@@ -1580,6 +1855,22 @@ vm_jit_bl_template(
 	case VM_OP_IS_NULLISH:
 		result = vm_jit_bl_number(bl, pc, op);
 		break;
+#if JSB_LEAF == 3
+	case VM_OP_CALL:
+	case VM_OP_RETURN:
+		result = jsb_go(bl, pc, op);
+		break;
+#endif
+#ifdef JSB_LEAF
+	case VM_OP_GET_PROP:
+	case VM_OP_PUT_PROP:
+#if JSB_LEAF >= 2
+	case VM_OP_GET_GLOBAL:
+	case VM_OP_GET_GLOBAL_TYPEOF:
+#endif
+		result = jsb_leaf(bl, pc, op);
+		break;
+#endif
 	default:
 		result = VM_JIT_BL_STEP;
 		break;
@@ -1911,6 +2202,10 @@ jit_bl_install(
 	/* The unit's state, of the region's generation (what is left of an old one goes). */
 	vm_jit_baseline_free(state->baseline);
 	state->baseline = baseline;
+#if JSB_LEAF == 3
+	state->ready = 0;
+	state->ready_call = 0;
+#endif
 	state->tier = VM_JIT_TIER_BASELINE;
 	state->generation = jit->region.generation;
 	state->code_bytes = size;

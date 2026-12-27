@@ -29,6 +29,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "vm/jit/abi.h"
 
 struct interpreter;
 struct vm_heap;
@@ -192,6 +193,11 @@ struct vm_jit_code {
 	struct vm_jit_baseline *baseline;	/* the baseline compiler's */
 	struct vm_jit_feedback *feedback;	/* the type feedback's */
 	struct vm_jit_versions *versions;	/* the optimizing compiler's */
+	uint32_t ready;
+	uint32_t ready_call;
+	const void *ready_code;
+	const uint64_t *ready_consts;
+	const uint32_t *ready_map;
 	struct vm_jit_ir_dead *dead;		/* the dead registers of its loops' heads (BROWSER_JIT_IR_ONLY=2) */
 };
 
@@ -300,6 +306,8 @@ struct vm_jit_region {
 /* The heap's part (struct vm_heap's jit). */
 struct vm_jit_heap {
 	struct vm_jit_config config;
+	void (VM_JIT_ABI *jsb_op_call)(void);
+	void (VM_JIT_ABI *jsb_op_return)(void);
 	uint32_t mode;			/* the mode in effect: config.mode, 0 when unsupported, measuring or disabled */
 	int32_t call_weight;		/* what a function's entry takes from a budget (= config.loop_weight) */
 	int32_t initial_budget;		/* a new code unit's budget */

@@ -47,6 +47,49 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "vm/jit/count.h"
+#ifdef JSB_COUNT
+/* The objects some entry's chain went by, and the generation their changes make. */
+#define JSB_SEEN (1U << 20)
+static const struct vm_object *jsb_seen[JSB_SEEN];
+uint64_t jsb_epoch;
+uint64_t jsb_epoch_why[8];	/* added, deleted, attributes, prototype, lazy; the marked objects */
+
+static unsigned
+jsb_seen_at(const struct vm_object *object)
+{
+	unsigned at = (unsigned)(((uintptr_t)object >> 4) * 11400714819323198485ULL >> 44);
+
+	while (jsb_seen[at] != NULL && jsb_seen[at] != object)
+		at = (at + 1U) & (JSB_SEEN - 1U);
+	return at;
+}
+
+void
+jsb_mark_chain(const struct vm_object *object)
+{
+	unsigned at;
+
+	for (; object != NULL; object = object->prototype) {
+		at = jsb_seen_at(object);
+		if (jsb_seen[at] == NULL && jsb_epoch_why[7] < JSB_SEEN / 2U) {
+			jsb_seen[at] = object;
+			jsb_epoch_why[7]++;
+		}
+	}
+}
+
+int
+jsb_changed(const struct vm_object *object, unsigned why)
+{
+	if (jsb_seen[jsb_seen_at(object)] == NULL)
+		return 0;
+	jsb_epoch++;
+	jsb_epoch_why[why]++;
+	return 1;
+}
+#endif
+
 /* The fewest slots or elements an object's arrays are made for. */
 #define OBJECT_ARRAY_MIN	4U
 
@@ -2251,6 +2294,7 @@ vm_object_add_shaped(
 
 	/* The value, then the shape that names it (a shape is never young: no barrier for it). */
 	vm_write(heap, object, &object->slots[slot], value);
+	JSB(jsb_changed(object, 0U));
 	object->shape = shape;
 
 	/* Succeeded: the property is there. */
@@ -2275,6 +2319,7 @@ vm_object_add_in_room(
 
 	/* The value, then the shape that names it (a shape is never young: no barrier for it). */
 	vm_write(heap, object, &object->slots[slot], value);
+	JSB(jsb_changed(object, 0U));
 	object->shape = shape;
 
 	/* Succeeded: the property is there. */
@@ -2317,6 +2362,7 @@ vm_object_add_named(
 	/* The value, then the shape that names it (the value may be newer than the object, which the allocation may have kept; a shape is never young). */
 	owner = vm_object_of(*object);
 	vm_write(heap, owner, &owner->slots[slot], *value);
+	JSB(jsb_changed(owner, 0U));
 	owner->shape = shape;
 
 	/* Succeeded: the property is there. */
@@ -2460,6 +2506,7 @@ object_reshape(
 	object->slot_capacity = count + 1U;
 	for (index = kept; index < object->slot_capacity; index++)
 		object->slots[index] = VM_VALUE_EMPTY;
+	JSB(jsb_changed(object, change != VM_VALUE_EMPTY ? 2U : 1U));
 	object->shape = shape;
 
 	/* Succeeded: the object has its new layout. */
@@ -2483,6 +2530,7 @@ object_mark_deleted(
 
 	/* The value goes with the shape that names it, with nothing made in between (no cell is stored: no barrier). */
 	object->slots[slot] = VM_VALUE_UNDEFINED;
+	JSB(jsb_changed(object, 1U));
 	object->shape = shape;
 
 	/* Succeeded: the property is gone. */
@@ -2663,6 +2711,7 @@ vm_object_order_keys(
 		free(object->slots);
 		object->slots = slots;
 		object->slot_capacity = kept + 1U;
+		JSB(jsb_changed(object, 4U));
 		object->shape = shape;
 
 		/* The values were copied in bulk: the owner is remembered if it is old and may refer to a young cell. */
@@ -2762,6 +2811,7 @@ vm_object_map_attributes(
 		return error;
 
 	/* Succeeded: the object has its new attributes (a shape is never young: no barrier for it). */
+	JSB(jsb_changed(object, 2U));
 	object->shape = shape;
 	return 0;
 }
@@ -2822,6 +2872,7 @@ vm_object_add_lazy_accessors(
 	/* The values (no cells, so no barrier), then the shape that names them. */
 	if (layout->count != 0U)
 		memcpy(&object->slots[base], layout->values, layout->count * sizeof(layout->values[0]));
+	JSB(jsb_changed(object, 4U));
 	object->shape = layout->to;
 
 	/* The realm that makes them. */
