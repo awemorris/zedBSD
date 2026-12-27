@@ -292,6 +292,13 @@ compare_image(
 	else if (first->waiting != second->waiting)
 		return "image.waiting";
 
+	/* A gradient's ramp is read by its geometry, which its texels do not tell: only the serial names both. */
+	if (first->ramp.kind != IMG_RAMP_NONE || second->ramp.kind != IMG_RAMP_NONE) {
+		if (first->serial != second->serial)
+			return "image.serial";
+		return NULL;
+	}
+
 	/* A live picture drawn again keeps its lineage and takes another serial: both are to be the same. */
 	if (live) {
 		if (first->lineage != second->lineage)

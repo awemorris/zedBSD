@@ -141,6 +141,7 @@ struct paint_gpu {
 	 */
 	VkPipeline shadow_pipeline;
 	VkPipeline tile_pipeline;
+	VkPipeline gradient_pipeline;
 	VkDescriptorPool descriptor_pool;
 	VkDescriptorSet set;
 	VkSampler sampler;

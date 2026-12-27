@@ -34,6 +34,7 @@
 #define GPU_KIND_UP_GLYPH	4.0f
 #define GPU_KIND_ROUND_RECT	5.0f
 #define GPU_KIND_SHADOW		6.0f
+#define GPU_KIND_RAMP		7.0f
 
 /*
  * What the detail word of a packed item adds to its kind: that a glyph
@@ -45,6 +46,14 @@
 #define GPU_DETAIL_OTHER	8.0f
 #define GPU_DETAIL_NEAREST	16.0f
 #define GPU_DETAIL_SIGMA_STEPS	64.0f
+
+/*
+ * What the detail word of a gradient's ramp adds to its kind (GPU_KIND_RAMP):
+ * GPU_DETAIL_RAMP_KIND for each of the ramp kinds past the first (IMG_RAMP_*),
+ * and GPU_DETAIL_RAMP_REPEAT for a repeating one.  Its own shader reads them.
+ */
+#define GPU_DETAIL_RAMP_KIND	8.0f
+#define GPU_DETAIL_RAMP_REPEAT	32.0f
 
 /*
  * One instance: the exact rectangle in pixels (left, top, right, bottom),
@@ -67,6 +76,11 @@
  * in shape, and the image's size in texels and its texels to a pixel in
  * texels.  An image's texels z and w are the size in texels of the texture of its own that it is read
  * from (0 when it is in the atlas).
+ *
+ * A gradient's ramp (kind GPU_KIND_RAMP) keeps in source what places it (the pixel of the point's origin and what a
+ * pixel adds to it), in texels the factor and bias that give its place along the ramp and the size of its texture, in
+ * shape its place in the atlas, its rows and its turn, and in the first two of atlas its ramp kind and whether it
+ * repeats; its color's alpha is the item's.
  */
 struct gpu_instance {
 	float rect[4];
@@ -320,6 +334,18 @@ gpu_instance_tiled(
 	return 1;
 }
 
+/* Whether an instance is a gradient's ramp, which a shader of its own draws. */
+static inline int
+gpu_instance_ramp(
+	const struct gpu_instance *instance)
+{
+	if (instance->atlas[2] != GPU_KIND_RAMP)
+		return 0;
+
+	/* Succeeded: a ramp. */
+	return 1;
+}
+
 /* Whether an instance is a glyph the short way draws: upright, not filled with an image, with no rounded clip. */
 static inline int
 gpu_instance_glyph_plain(
@@ -403,6 +429,9 @@ gpu_item_pack(
 			detail += GPU_DETAIL_NEAREST;
 		item->shape[0] = floorf(instance->atlas[0]);
 		item->shape[1] = floorf(instance->atlas[1]);
+	} else if (kind == GPU_KIND_RAMP) {
+		/* A ramp's kind and folding go in its detail; its first atlas words are no texel's place. */
+		detail = kind + GPU_DETAIL_RAMP_KIND * (instance->atlas[0] - 1.0f) + GPU_DETAIL_RAMP_REPEAT * instance->atlas[1];
 	}
 
 	/* A blurred shadow's detail is its deviation and its flag of being inset, which its own shader reads. */

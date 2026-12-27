@@ -10,6 +10,10 @@
  * css-images-4) into a bitmap the size of its tile: each pixel takes the color at its
  * centre's place along the gradient (the line, the distance from the center, or the
  * angle around it), mixed between the two stops around it with premultiplied alpha.
+ *
+ * A large tile is not drawn: its colors are sampled into a ramp (struct img_ramp) with
+ * the geometry that gives each pixel its place in it, and the renderers color only the
+ * pixels they draw (paint_gradient_ramp_render).
  */
 
 #include "paint/paint.h"
@@ -32,6 +36,18 @@
 /* The farthest a stop's place is held at either way, in lengths of the gradient line. */
 #define GRADIENT_PLACE_MAX 1.0e30f
 
+/* The intervals of one row of a ramp: its last texel is the next row's first. */
+#define GRADIENT_RAMP_ROW (IMG_RAMP_WIDTH - 1)
+
+/* A ramp whose stops span fewer pixels than this is a step at their one place: nothing between them can be seen. */
+#define GRADIENT_RAMP_SPAN_MIN (1.0f / 256.0f)
+
+/* The farthest a ramp's geometry is held at either way, so that the renderers' products stay numbers. */
+#define GRADIENT_RAMP_REACH 1.0e9f
+
+/* The radians in a turn, for a conic ramp's length around its center. */
+#define GRADIENT_RADIANS_PER_TURN 6.283185307179586f
+
 static uint64_t gradient_serial(const uint32_t *pixels, int width, int height);
 static void gradient_fill_linear(const struct css_gradient *gradient, const uint32_t *ramp, int width, int height, struct img_bitmap *bitmap);
 static void gradient_fill_radial(const struct css_gradient *gradient, const uint32_t *ramp, int width, int height, struct img_bitmap *bitmap);
@@ -41,6 +57,11 @@ static void gradient_radial_radii(const struct css_gradient *gradient, int width
 static void gradient_positions(const struct css_gradient *gradient, float line, float *at);
 static uint32_t gradient_ramp_color(const uint32_t *ramp, float share);
 static uint32_t gradient_color(const struct css_gradient *gradient, const uint32_t *ramp, const float *at, float t);
+static void gradient_line(const struct css_gradient *gradient, int width, int height, float *direction_x, float *direction_y, float *line);
+static int gradient_radii_sized(float radius_x, float radius_y);
+static int gradient_ramp_geometry(const struct css_gradient *gradient, int width, int height, struct img_ramp *place, float *at, float *unit, float *offset);
+static float gradient_ramp_held(float value);
+static uint64_t gradient_ramp_serial(uint64_t serial, const struct img_ramp *place);
 
 /*
  * Fills a bitmap of width by height pixels (its pixels in the arena) with the gradient.
@@ -99,6 +120,265 @@ paint_gradient_render(
 
 	/* Succeeded: the bitmap is drawn. */
 	return 0;
+}
+
+/*
+ * Fills a bitmap with the color ramp of a gradient painted on a tile of width by height pixels, and the geometry
+ * that reads it (bitmap->ramp): IMG_RAMP_WIDTH texels by as many rows (up to IMG_RAMP_ROWS_MAX) as give each pixel
+ * between the first and the last stop a texel, its pixels in the arena.  Every field of the bitmap but its size,
+ * pixels, serial and ramp is left as it is (the caller zeroes it).  Returns 0, EINVAL for a gradient or a size that
+ * is not painted so, or ENOMEM.
+ */
+int
+paint_gradient_ramp_render(
+	struct wb_arena *arena,
+	const struct css_gradient *gradient,
+	int width,
+	int height,
+	struct img_bitmap *bitmap)
+{
+	struct css_gradient plain;
+	struct css_gradient single;
+	struct img_ramp *place;
+	const uint32_t *mixed;
+	float at[CSS_GRADIENT_STOPS];
+	float unit;
+	float offset;
+	float from;
+	float to;
+	float range;
+	float span;
+	float t;
+	uint32_t color;
+	size_t count;
+	int intervals;
+	int sized;
+	int step;
+	int rows;
+	int row;
+	int index;
+	int x;
+	int error;
+
+	/* Only the three kinds are ramps; the transition hints are not honored: the color stops alone. */
+	if (gradient->kind != CSS_GRADIENT_LINEAR && gradient->kind != CSS_GRADIENT_RADIAL && gradient->kind != CSS_GRADIENT_CONIC)
+		return EINVAL;
+	css_gradient_color_stops(gradient, &plain);
+	gradient = &plain;
+	if (gradient->count == 0)
+		return EINVAL;
+	if (width <= 0 || height <= 0)
+		return EINVAL;
+
+	/* The colors between the stops when they are mixed in a space other than sRGB. */
+	error = css_gradient_ramp(gradient, arena, &mixed);
+	if (error != 0)
+		return error;
+
+	/* How a pixel's place becomes a t, where the stops are, and what a unit of t is in pixels. */
+	place = &bitmap->ramp;
+	sized = gradient_ramp_geometry(gradient, width, height, place, at, &unit, &offset);
+
+	/* A radial gradient without a size is its last color everywhere: one row of it, read at any place. */
+	from = 0.0f;
+	to = 1.0f;
+	step = 0;
+	rows = 1;
+	place->repeating = 0;
+	place->factor = 0.0f;
+	place->bias = 1.0f;
+	if (sized) {
+		from = at[0];
+		to = at[gradient->count - 1U];
+		range = to - from;
+		span = range * unit;
+		place->repeating = gradient->repeating != 0;
+
+		/*
+		 * Stops at one place are a step a pixel wide at it, the first color before and the last after (a
+		 * repeating one is no other); else there are rows enough for a texel to each pixel of the span.
+		 */
+		if (!(span >= GRADIENT_RAMP_SPAN_MIN)) {
+			step = 1;
+			from -= 0.5f / unit;
+			range = 1.0f / unit;
+			place->repeating = 0;
+		} else if (span >= (float)(GRADIENT_RAMP_ROW * IMG_RAMP_ROWS_MAX)) {
+			rows = IMG_RAMP_ROWS_MAX;
+		} else {
+			rows = (int)ceilf(span / (float)GRADIENT_RAMP_ROW);
+			if (rows < 1)
+				rows = 1;
+		}
+		place->factor = 1.0f / range;
+		place->bias = fminf(fmaxf((offset - from) * place->factor, -GRADIENT_PLACE_MAX), GRADIENT_PLACE_MAX);
+	}
+	place->rows = rows;
+
+	/* The pixels. */
+	count = (size_t)IMG_RAMP_WIDTH * (size_t)rows;
+	bitmap->pixels = wb_arena_alloc(arena, count * sizeof(uint32_t));
+	if (bitmap->pixels == NULL)
+		return ENOMEM;
+	bitmap->width = IMG_RAMP_WIDTH;
+	bitmap->height = rows;
+
+	/* A color of the span does not fold over, a repeating gradient's neither: the renderer folds the place. */
+	single = *gradient;
+	single.repeating = 0;
+	intervals = rows * GRADIENT_RAMP_ROW;
+	for (row = 0; row < rows; row++) {
+		for (x = 0; x < IMG_RAMP_WIDTH; x++) {
+			index = row * GRADIENT_RAMP_ROW + x;
+			if (!sized) {
+				color = gradient->stops[gradient->count - 1U].color;
+			} else if (step) {
+				color = gradient->stops[0].color;
+				if (index > intervals / 2)
+					color = gradient->stops[gradient->count - 1U].color;
+			} else {
+				t = to;
+				if (index != intervals)
+					t = from + (to - from) * (float)index / (float)intervals;
+				color = gradient_color(&single, mixed, at, t);
+			}
+			bitmap->pixels[(size_t)row * IMG_RAMP_WIDTH + (size_t)x] = color;
+		}
+	}
+
+	/* The serial names the ramp's colors and the geometry that reads them. */
+	bitmap->serial = gradient_ramp_serial(gradient_serial(bitmap->pixels, IMG_RAMP_WIDTH, rows), place);
+
+	/* The pixels drawn are counted. */
+	wb_stats_add(WB_STAT_PAINT_GRADIENT_PIXELS, (int64_t)count);
+
+	/* Succeeded: the ramp is made. */
+	return 0;
+}
+
+/*
+ * Gives a ramp's geometry from a gradient on a tile of width by height pixels: its kind, origin, scale and turn (the
+ * rest is cleared), where the stops are (at), how many pixels a unit of t is (unit), and what is added to t before
+ * its place along the stops is taken (offset).  Returns 0 for a radial gradient whose ending shape has no size (the
+ * stops' places are then not found).
+ */
+static int
+gradient_ramp_geometry(
+	const struct css_gradient *gradient,
+	int width,
+	int height,
+	struct img_ramp *place,
+	float *at,
+	float *unit,
+	float *offset)
+{
+	float direction_x;
+	float direction_y;
+	float line;
+	float center_x;
+	float center_y;
+	float radius_x;
+	float radius_y;
+	float far_x;
+	float far_y;
+	float angle;
+	int sized;
+
+	/* Nothing but what the kind sets. */
+	memset(place, 0, sizeof(*place));
+	*offset = 0.0f;
+	*unit = 1.0f;
+
+	if (gradient->kind == CSS_GRADIENT_LINEAR) {
+		/* A linear gradient: the distance along the line from the box's middle, half the line added. */
+		gradient_line(gradient, width, height, &direction_x, &direction_y, &line);
+		gradient_positions(gradient, line, at);
+		place->kind = IMG_RAMP_LINEAR;
+		place->origin[0] = 0.5f;
+		place->origin[1] = 0.5f;
+		place->scale[0] = direction_x * (float)width / line;
+		place->scale[1] = direction_y * (float)height / line;
+		*offset = 0.5f;
+		*unit = line;
+	} else if (gradient->kind == CSS_GRADIENT_RADIAL) {
+		/* A radial one: the distance from the center, in the ending shape's radii. */
+		gradient_center(gradient, width, height, &center_x, &center_y);
+		gradient_radial_radii(gradient, width, height, center_x, center_y, &radius_x, &radius_y);
+		sized = gradient_radii_sized(radius_x, radius_y);
+		place->kind = IMG_RAMP_RADIAL;
+		if (!sized)
+			return 0;
+		gradient_positions(gradient, radius_x, at);
+		place->origin[0] = gradient_ramp_held(center_x / (float)width);
+		place->origin[1] = gradient_ramp_held(center_y / (float)height);
+		place->scale[0] = gradient_ramp_held((float)width / radius_x);
+		place->scale[1] = gradient_ramp_held((float)height / radius_y);
+		*unit = fmaxf(radius_x, radius_y);
+	} else {
+		/* A conic one: the turns around the center, clockwise from the top. */
+		gradient_center(gradient, width, height, &center_x, &center_y);
+		gradient_positions(gradient, 1.0f, at);
+		place->kind = IMG_RAMP_CONIC;
+		place->origin[0] = gradient_ramp_held(center_x / (float)width);
+		place->origin[1] = gradient_ramp_held(center_y / (float)height);
+		place->scale[0] = (float)width;
+		place->scale[1] = (float)height;
+		angle = fmodf(gradient->angle, 360.0f);
+		if (isfinite(angle))
+			place->turn = angle / 360.0f;
+
+		/* A turn is longest at the farthest corner. */
+		far_x = fmaxf(fabsf(center_x), fabsf((float)width - center_x));
+		far_y = fmaxf(fabsf(center_y), fabsf((float)height - center_y));
+		*unit = GRADIENT_RADIANS_PER_TURN * sqrtf(far_x * far_x + far_y * far_y);
+	}
+
+	/* The length of a unit, held to a number of pixels (a span of more takes the most rows in any case). */
+	if (!(*unit >= 1.0f))
+		*unit = 1.0f;
+	if (!(*unit <= GRADIENT_RAMP_REACH))
+		*unit = GRADIENT_RAMP_REACH;
+
+	/* Succeeded: the geometry is found. */
+	return 1;
+}
+
+/* Holds a value of a ramp's geometry within GRADIENT_RAMP_REACH either way (not a number: the near end). */
+static float
+gradient_ramp_held(
+	float value)
+{
+	return fminf(fmaxf(value, -GRADIENT_RAMP_REACH), GRADIENT_RAMP_REACH);
+}
+
+/* Mixes a ramp's geometry into the serial of its colors: the same colors read another way are another picture. */
+static uint64_t
+gradient_ramp_serial(
+	uint64_t serial,
+	const struct img_ramp *place)
+{
+	float values[9];
+	uint32_t word;
+	size_t index;
+
+	/* The geometry's words. */
+	values[0] = (float)place->kind;
+	values[1] = (float)place->repeating;
+	values[2] = place->origin[0];
+	values[3] = place->origin[1];
+	values[4] = place->scale[0];
+	values[5] = place->scale[1];
+	values[6] = place->factor;
+	values[7] = place->bias;
+	values[8] = place->turn;
+	for (index = 0; index < sizeof(values) / sizeof(values[0]); index++) {
+		memcpy(&word, &values[index], sizeof(word));
+		serial ^= word;
+		serial *= 0x100000001b3ULL;
+	}
+
+	/* Succeeded: the serial, with its highest bit as the colors' serial has. */
+	return serial | 1ULL << 63;
 }
 
 /*
@@ -175,40 +455,13 @@ gradient_fill_linear(
 	float at[CSS_GRADIENT_STOPS];
 	float direction_x;
 	float direction_y;
-	float norm;
-	float radians;
 	float line;
 	float t;
 	int x;
 	int y;
 
-	/* The direction of the gradient line, pointing where the color goes to 100%. */
-	if (gradient->corner == 0) {
-		radians = gradient->angle * GRADIENT_RADIANS_PER_DEGREE;
-		direction_x = sinf(radians);
-		direction_y = -cosf(radians);
-	} else if ((gradient->corner & (CSS_GRADIENT_TOP | CSS_GRADIENT_BOTTOM)) == 0) {
-		direction_x = (gradient->corner & CSS_GRADIENT_RIGHT) != 0 ? 1.0f : -1.0f;
-		direction_y = 0.0f;
-	} else if ((gradient->corner & (CSS_GRADIENT_LEFT | CSS_GRADIENT_RIGHT)) == 0) {
-		direction_x = 0.0f;
-		direction_y = (gradient->corner & CSS_GRADIENT_BOTTOM) != 0 ? 1.0f : -1.0f;
-	} else if (gradient->legacy) {
-		/* A -webkit- one's corner: the line runs from the corner across the box to it. */
-		norm = sqrtf((float)width * (float)width + (float)height * (float)height);
-		direction_x = ((gradient->corner & CSS_GRADIENT_RIGHT) != 0 ? 1.0f : -1.0f) * (float)width / norm;
-		direction_y = ((gradient->corner & CSS_GRADIENT_BOTTOM) != 0 ? 1.0f : -1.0f) * (float)height / norm;
-	} else {
-		/* A corner: the 50% line passes through the other two corners. */
-		norm = sqrtf((float)width * (float)width + (float)height * (float)height);
-		direction_x = ((gradient->corner & CSS_GRADIENT_RIGHT) != 0 ? 1.0f : -1.0f) * (float)height / norm;
-		direction_y = ((gradient->corner & CSS_GRADIENT_BOTTOM) != 0 ? 1.0f : -1.0f) * (float)width / norm;
-	}
-
-	/* The line's length: the extent of the box along it. */
-	line = fabsf((float)width * direction_x) + fabsf((float)height * direction_y);
-	if (line <= 0.0f)
-		line = 1.0f;
+	/* The line, and the stops along it. */
+	gradient_line(gradient, width, height, &direction_x, &direction_y, &line);
 	gradient_positions(gradient, line, at);
 
 	/* Each pixel's centre. */
@@ -218,6 +471,48 @@ gradient_fill_linear(
 			bitmap->pixels[(size_t)y * (size_t)width + (size_t)x] = gradient_color(gradient, ramp, at, t);
 		}
 	}
+}
+
+/* Gives the direction of a linear gradient's line on a box of width by height pixels, and the line's length. */
+static void
+gradient_line(
+	const struct css_gradient *gradient,
+	int width,
+	int height,
+	float *direction_x,
+	float *direction_y,
+	float *line)
+{
+	float norm;
+	float radians;
+
+	/* The direction of the gradient line, pointing where the color goes to 100%. */
+	if (gradient->corner == 0) {
+		radians = gradient->angle * GRADIENT_RADIANS_PER_DEGREE;
+		*direction_x = sinf(radians);
+		*direction_y = -cosf(radians);
+	} else if ((gradient->corner & (CSS_GRADIENT_TOP | CSS_GRADIENT_BOTTOM)) == 0) {
+		*direction_x = (gradient->corner & CSS_GRADIENT_RIGHT) != 0 ? 1.0f : -1.0f;
+		*direction_y = 0.0f;
+	} else if ((gradient->corner & (CSS_GRADIENT_LEFT | CSS_GRADIENT_RIGHT)) == 0) {
+		*direction_x = 0.0f;
+		*direction_y = (gradient->corner & CSS_GRADIENT_BOTTOM) != 0 ? 1.0f : -1.0f;
+	} else if (gradient->legacy) {
+		/* A -webkit- one's corner: the line runs from the corner across the box to it. */
+		norm = sqrtf((float)width * (float)width + (float)height * (float)height);
+		*direction_x = ((gradient->corner & CSS_GRADIENT_RIGHT) != 0 ? 1.0f : -1.0f) * (float)width / norm;
+		*direction_y = ((gradient->corner & CSS_GRADIENT_BOTTOM) != 0 ? 1.0f : -1.0f) * (float)height / norm;
+	} else {
+		/* A corner: the 50% line passes through the other two corners. */
+		norm = sqrtf((float)width * (float)width + (float)height * (float)height);
+		*direction_x = ((gradient->corner & CSS_GRADIENT_RIGHT) != 0 ? 1.0f : -1.0f) * (float)height / norm;
+		*direction_y = ((gradient->corner & CSS_GRADIENT_BOTTOM) != 0 ? 1.0f : -1.0f) * (float)width / norm;
+	}
+
+	/* The line's length: the extent of the box along it. */
+	*line = fabsf((float)width * *direction_x) + fabsf((float)height * *direction_y);
+	if (*line <= 0.0f)
+		*line = 1.0f;
 }
 
 /* Fills the bitmap with a radial gradient: a pixel's place is its distance from the center, as a share of the ending shape's radius. */
@@ -237,6 +532,7 @@ gradient_fill_radial(
 	float delta_x;
 	float delta_y;
 	float t;
+	int sized;
 	int x;
 	int y;
 
@@ -245,7 +541,8 @@ gradient_fill_radial(
 	gradient_radial_radii(gradient, width, height, center_x, center_y, &radius_x, &radius_y);
 
 	/* An ending shape with no size, or with one that cannot be measured against, is all its last color. */
-	if (!(radius_x >= GRADIENT_RADIUS_MIN && radius_y >= GRADIENT_RADIUS_MIN) || !isfinite(radius_x) || !isfinite(radius_y)) {
+	sized = gradient_radii_sized(radius_x, radius_y);
+	if (!sized) {
 		for (y = 0; y < height; y++) {
 			for (x = 0; x < width; x++)
 				bitmap->pixels[(size_t)y * (size_t)width + (size_t)x] = gradient->stops[gradient->count - 1U].color;
@@ -265,6 +562,20 @@ gradient_fill_radial(
 			bitmap->pixels[(size_t)y * (size_t)width + (size_t)x] = gradient_color(gradient, ramp, at, t);
 		}
 	}
+}
+
+/* Tells whether a radial gradient's ending shape has a size its distances can be measured against. */
+static int
+gradient_radii_sized(
+	float radius_x,
+	float radius_y)
+{
+	/* Both radii long enough, and numbers. */
+	if (!(radius_x >= GRADIENT_RADIUS_MIN && radius_y >= GRADIENT_RADIUS_MIN) || !isfinite(radius_x) || !isfinite(radius_y))
+		return 0;
+
+	/* Succeeded: it has a size. */
+	return 1;
 }
 
 /* Fills the bitmap with a conic gradient: a pixel's place is its angle around the center, clockwise from the top. */

@@ -46,6 +46,9 @@
 /* The farthest a drop shadow's offset grows a group's rectangle, in pixels (a farther one is off any screen). */
 #define SOFTWARE_SHIFT_MAX	16384.0f
 
+/* The turns in a radian, for a conic ramp's place (as the gradient shader's). */
+#define SOFTWARE_TURNS_PER_RADIAN	0.15915494309189535f
+
 /*
  * The drawings of the groups inside a group, by the index of each group's first item.  A group's color and coverage do
  * not depend on what it is drawn over, so the two passes of the outer group (over black and over white) share one
@@ -114,6 +117,9 @@ static int software_text(struct paint_bitmap *bitmap, struct text_system *text, 
 static int software_glyph_pixel(const struct paint_item *item, const struct text_glyph *glyph, size_t at, float *coverage, uint32_t *color);
 static void software_image(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static void software_image_run(struct paint_bitmap *bitmap, int y, int from, int to, const uint32_t *texels, uint32_t fade);
+static void software_image_pixel(struct paint_bitmap *bitmap, const struct paint_item *item, const struct paint_clip *clip, int x, int y, uint32_t texel, float coverage_x, float coverage_y, float plain_from, float plain_to);
+static void software_ramp(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
+static float software_ramp_u(const struct img_ramp *ramp, float x, float y);
 static void software_texel_axis(float place, int size, struct software_texel_axis *axis);
 static uint32_t software_bilinear(const uint32_t *row0, const uint32_t *row1, const struct software_texel_axis *across, const struct software_texel_axis *down);
 static void software_video(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, struct paint_video_state *video);
@@ -3711,7 +3717,6 @@ software_image(
 	float bottom;
 	float coverage_x;
 	float coverage_y;
-	float coverage;
 	float plain_from;
 	float plain_to;
 	double area_low_x;
@@ -3750,6 +3755,12 @@ software_image(
 	image = item->image;
 	if (!img_bitmap_drawn(image))
 		return;
+
+	/* A gradient's ramp is not stretched over the item: each pixel finds its own place in it. */
+	if (image->ramp.kind != IMG_RAMP_NONE) {
+		software_ramp(bitmap, item, scroll_y, clip);
+		return;
+	}
 	if (image->record != NULL || image->drawn != NULL) {
 		error = canvas_shown(image, &shown);
 		if (error != 0)
@@ -3966,19 +3977,7 @@ software_image(
 					software_texel_axis(((float)x + 0.5f - origin_x) * sample_scale_x, sample_w, &across);
 				texel = software_bilinear(row0, row1, place, &down);
 			}
-			if (item->tint)
-				texel = (item->color & 0x00ffffffU) | (texel & 0xff000000U);
-			if (fade != 255U)
-				texel = (texel & 0x00ffffffU) | ((((texel >> 24) * fade + 127U) / 255U) << 24);
-			if (!((float)x + 0.5f >= plain_from && (float)x + 0.5f < plain_to))
-				coverage_x *= software_clip_within(clip, x, y, coverage_x * coverage_y);
-
-			/* An opaque texel over the whole pixel takes its place, as software_blend would leave it. */
-			coverage = coverage_x * coverage_y;
-			if (coverage >= 1.0f && texel >> 24 == 255U)
-				bitmap->pixels[(size_t)y * (size_t)bitmap->width + (size_t)x] = texel;
-			else
-				software_blend(bitmap, x, y, texel, coverage, 0);
+			software_image_pixel(bitmap, item, clip, x, y, texel, coverage_x, coverage_y, plain_from, plain_to);
 		}
 	}
 	free(columns);
@@ -3986,6 +3985,185 @@ software_image(
 		free(xspans);
 	if (area_row != stack_area_row)
 		free(area_row);
+}
+
+/*
+ * Lays an image's color for a pixel over the bitmap: its color replaced by the item's for a mask, its alpha scaled by
+ * the item's (the opacity it is drawn with), weighed by the share of the pixel's square the item covers (coverage_x by
+ * coverage_y) and the rounded clips leave of it (a row's centres from plain_from to plain_to are reached by none).
+ */
+static void
+software_image_pixel(
+	struct paint_bitmap *bitmap,
+	const struct paint_item *item,
+	const struct paint_clip *clip,
+	int x,
+	int y,
+	uint32_t texel,
+	float coverage_x,
+	float coverage_y,
+	float plain_from,
+	float plain_to)
+{
+	float coverage;
+	uint32_t fade;
+
+	/* The mask's color and the item's alpha. */
+	if (item->tint)
+		texel = (item->color & 0x00ffffffU) | (texel & 0xff000000U);
+	fade = item->color >> 24;
+	if (fade != 255U)
+		texel = (texel & 0x00ffffffU) | ((((texel >> 24) * fade + 127U) / 255U) << 24);
+	if (!((float)x + 0.5f >= plain_from && (float)x + 0.5f < plain_to))
+		coverage_x *= software_clip_within(clip, x, y, coverage_x * coverage_y);
+
+	/* An opaque texel over the whole pixel takes its place, as software_blend would leave it. */
+	coverage = coverage_x * coverage_y;
+	if (coverage >= 1.0f && texel >> 24 == 255U)
+		bitmap->pixels[(size_t)y * (size_t)bitmap->width + (size_t)x] = texel;
+	else
+		software_blend(bitmap, x, y, texel, coverage, 0);
+}
+
+/*
+ * Draws a gradient's ramp item: each pixel it touches inside the clip takes the ramp's color at its centre's place,
+ * mixed between the two texels around it, covering the pixel as an image item does.  The GPU's gradient shader finds
+ * the places in the same single-precision steps.  Only the pixels drawn are colored, whatever the item's size.
+ */
+static void
+software_ramp(
+	struct paint_bitmap *bitmap,
+	const struct paint_item *item,
+	layout_unit scroll_y,
+	const struct paint_clip *clip)
+{
+	const struct img_bitmap *image;
+	const uint32_t *texels;
+	struct software_texel_axis across;
+	struct software_texel_axis down;
+	float place[4];
+	float origin_x;
+	float origin_y;
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float coverage_x;
+	float coverage_y;
+	float plain_from;
+	float plain_to;
+	float position;
+	float point_x;
+	float point_y;
+	float u;
+	uint32_t texel;
+	int first_x;
+	int last_x;
+	int first_y;
+	int last_y;
+	int row;
+	int x;
+	int y;
+
+	/* The item's whole pixels, as an image's, and what places the ramp on them. */
+	image = item->image;
+	origin_x = floorf(layout_to_px(item->x) + 0.5f);
+	origin_y = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
+	right = floorf(layout_to_px(item->x + item->width) + 0.5f);
+	bottom = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+	if (right <= origin_x || bottom <= origin_y)
+		return;
+	img_ramp_place(&image->ramp, origin_x, origin_y, right - origin_x, bottom - origin_y, place);
+
+	/* Cut to the clip, and the pixels touched within the bitmap. */
+	left = origin_x;
+	top = origin_y;
+	if (left < clip->left)
+		left = clip->left;
+	if (top < clip->top)
+		top = clip->top;
+	if (right > clip->right)
+		right = clip->right;
+	if (bottom > clip->bottom)
+		bottom = clip->bottom;
+	if (right <= left || bottom <= top)
+		return;
+	first_x = (int)floorf(left);
+	last_x = (int)ceilf(right);
+	first_y = (int)floorf(top);
+	last_y = (int)ceilf(bottom);
+	if (first_x < 0)
+		first_x = 0;
+	if (first_y < 0)
+		first_y = 0;
+	if (last_x > bitmap->width)
+		last_x = bitmap->width;
+	if (last_y > bitmap->height)
+		last_y = bitmap->height;
+
+	/* A row of the ramp is read along itself alone. */
+	down.first = 0;
+	down.second = 0;
+	down.weight = 0;
+	for (y = first_y; y < last_y; y++) {
+		coverage_y = software_overlap(top, bottom, y);
+		software_clip_plain(clip, y, &plain_from, &plain_to);
+		point_y = ((float)y + 0.5f - place[1]) * place[3];
+		for (x = first_x; x < last_x; x++) {
+			coverage_x = software_overlap(left, right, x);
+			point_x = ((float)x + 0.5f - place[0]) * place[2];
+			u = software_ramp_u(&image->ramp, point_x, point_y);
+
+			/* The row the place is in and the texels of it around the place. */
+			position = u * (float)image->ramp.rows * (float)(IMG_RAMP_WIDTH - 1);
+			row = (int)floorf(position / (float)(IMG_RAMP_WIDTH - 1));
+			if (row > image->ramp.rows - 1)
+				row = image->ramp.rows - 1;
+			software_texel_axis(position - (float)row * (float)(IMG_RAMP_WIDTH - 1) + 0.5f, IMG_RAMP_WIDTH, &across);
+			texels = image->pixels + (size_t)row * IMG_RAMP_WIDTH;
+			texel = software_bilinear(texels, texels, &across, &down);
+			software_image_pixel(bitmap, item, clip, x, y, texel, coverage_x, coverage_y, plain_from, plain_to);
+		}
+	}
+}
+
+/* Where along its ramp (0 to 1) a point of a gradient is read, from the point p of struct img_ramp. */
+static float
+software_ramp_u(
+	const struct img_ramp *ramp,
+	float x,
+	float y)
+{
+	float t;
+	float u;
+
+	/* Along the line, from the center, or around it (the center itself at the top). */
+	t = x + y;
+	if (ramp->kind == IMG_RAMP_RADIAL) {
+		t = sqrtf(x * x + y * y);
+	} else if (ramp->kind == IMG_RAMP_CONIC) {
+		t = 0.0f;
+		if (x != 0.0f || y != 0.0f)
+			t = atan2f(x, -y) * SOFTWARE_TURNS_PER_RADIAN;
+		t -= ramp->turn;
+		t -= floorf(t);
+	}
+
+	/* The place between the first and the last stop, folded over or held within them. */
+	u = t * ramp->factor + ramp->bias;
+	if (ramp->repeating)
+		u -= floorf(u);
+
+	/* A place that is not a number takes the last color. */
+	if (isnan(u))
+		return 1.0f;
+	if (u < 0.0f)
+		return 0.0f;
+	if (u > 1.0f)
+		return 1.0f;
+
+	/* Succeeded: the place. */
+	return u;
 }
 
 /*

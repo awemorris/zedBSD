@@ -904,6 +904,7 @@ int paint_add_unclip(struct paint_list *list, uint32_t pin);
 int paint_around_begin(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *box, int own, struct paint_around *around);
 int paint_around_end(struct paint_list *list, struct paint_around *around, uint32_t pin);
 int paint_gradient_render(struct wb_arena *arena, const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);
+int paint_gradient_ramp_render(struct wb_arena *arena, const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);
 int paint_gradient_axis(const struct css_gradient *gradient);
 int paint_dump(const struct paint_list *list, struct wb_buffer *out);
 void paint_clips_init(struct paint_clips *clips, int width, int height);
