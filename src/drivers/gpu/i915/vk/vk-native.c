@@ -567,9 +567,15 @@ i915_native_read_program(
 	for (index = 0U; index < I915_NATIVE_AXES; index++)
 		required |= program->required_local_size[index];
 	if (required != 0U) {
+		for (index = 0U; index < I915_NATIVE_AXES; index++) {
+			if (program->required_local_size[index] == 0U)
+				return EINVAL;
+		}
+
+		/* With no side 0, only a limit of the device can refuse the group. */
 		error = i915_native_check_size(program->required_local_size);
 		if (error != 0)
-			return error;
+			return E2BIG;
 	}
 
 	/* Succeeded: the header can be trusted to size what is made of it. */
@@ -765,9 +771,13 @@ i915_native_check_dispatch(
 		}
 	}
 
-	/* Refuses local memory for a program that uses none, or less or more of it than a program that does takes. */
+	/*
+	 * Refuses local memory for a program that uses none, and none, less
+	 * than the fixed part or more than a group has for one that does.
+	 */
 	if ((pipeline->native.flags & GPU_NATIVE_PROGRAM_SHARED) != 0U) {
-		if (record->shared_bytes < pipeline->native.shared_bytes ||
+		if (record->shared_bytes == 0U ||
+		    record->shared_bytes < pipeline->native.shared_bytes ||
 		    record->shared_bytes > I915_NATIVE_MAX_SHARED_BYTES) {
 			kern_logf("i915: vk: native dispatch refused: %u bytes of local memory\n", record->shared_bytes);
 			return EINVAL;
@@ -893,7 +903,11 @@ i915_native_run(
 	if (error != 0)
 		return error;
 
-	/* The program may have written any memory of the session, which a later copy of uniform data must not miss. */
+	/*
+	 * Marked as after an ordinary dispatch that may write storage: the next
+	 * CPU copy of uniform data ends the open batch before it.  This
+	 * dispatch's own writes are already done.
+	 */
 	work->transfer_pending = 1;
 
 	/* Succeeded: the dispatch has run. */

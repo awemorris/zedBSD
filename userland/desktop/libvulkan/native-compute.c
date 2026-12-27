@@ -434,9 +434,9 @@ native_dispatch_check(
 		}
 	}
 
-	/* Local memory is given only to a program that uses it, at least its fixed part. */
+	/* Local memory is given only to a program that uses it: some, and at least its fixed part. */
 	if ((facts->flags & GPU_NATIVE_PROGRAM_SHARED) != 0U) {
-		if (dispatch->sharedBytes < facts->shared_bytes || dispatch->sharedBytes > limits->max_shared_bytes)
+		if (dispatch->sharedBytes == 0U || dispatch->sharedBytes < facts->shared_bytes || dispatch->sharedBytes > limits->max_shared_bytes)
 			return VK_ERROR_INITIALIZATION_FAILED;
 	} else {
 		if (dispatch->sharedBytes != 0U)

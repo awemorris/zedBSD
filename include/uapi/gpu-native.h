@@ -105,7 +105,7 @@ struct gpu_native_program {
 struct gpu_native_dispatch {
 	uint32_t local_size[3];
 	uint32_t groups[3];
-	uint32_t shared_bytes;		/* the group's local memory, the fixed part included */
+	uint32_t shared_bytes;		/* the group's local memory, the fixed part included; not 0 exactly with _SHARED */
 	uint32_t reserved;
 };
 
