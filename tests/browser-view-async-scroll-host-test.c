@@ -729,6 +729,60 @@ page_fixed_flex(FILE *file)
 	bands(file, &next, BANDS);
 }
 
+/* Sticky boxes in a fixed one whose parent hides what is outside it: the viewport holds the fixed box, so the parent is not what they stick to. */
+static void
+page_hidden_fixed_sticky(FILE *file)
+{
+	int next;
+
+	next = 0;
+	fprintf(file, "<div style=\"overflow:hidden;height:300px;background:#eeeeee\">"
+	    "<div style=\"position:fixed;top:0;left:0;width:60px;height:100%%;background:#123456\">"
+	    "<div style=\"position:sticky;top:20px;margin-top:20px;height:40px;background:#ff8800\"></div>"
+	    "<div style=\"height:60px\"></div><div style=\"position:sticky;bottom:0;height:30px;background:#8800ff\"></div></div></div>");
+	bands(file, &next, 114);
+}
+
+/* A sticky box in a fixed one that a transformed ancestor holds: both scroll with the page, and the sticky one sticks to the viewport. */
+static void
+page_transform_fixed_sticky(FILE *file)
+{
+	int next;
+
+	next = 0;
+	fprintf(file, "<div style=\"transform:translateX(10px)\"><div style=\"position:fixed;top:0;width:300px;height:900px;background:#00aa55\">"
+	    "<div style=\"position:sticky;top:0;height:40px;background:#ff8800\"></div></div></div>");
+	bands(file, &next, BANDS);
+}
+
+/* A sticky box in a scroller that is in a fixed box: it sticks to the scroller, which the page's scroll does not move. */
+static void
+page_fixed_scroller_sticky(FILE *file)
+{
+	int next;
+
+	next = 0;
+	fprintf(file, "<div style=\"position:fixed;top:0;left:0;width:600px;height:200px;background:#123456\">"
+	    "<div id=\"scroller\" style=\"overflow:auto;margin-top:20px;height:150px\"><div style=\"height:600px\">"
+	    "<div style=\"height:50px\"></div><div style=\"position:sticky;top:10px;height:30px;background:#ff8800\"></div></div></div></div>"
+	    "<script>document.getElementById(\"scroller\").scrollTop = 200;</script>");
+	bands(file, &next, BANDS);
+}
+
+/* A sticky box in one with overflow: clip, which does not scroll: it sticks to the viewport. */
+static void
+page_sticky_overflow_clip(FILE *file)
+{
+	int next;
+
+	next = 0;
+	bands(file, &next, 6);
+	fprintf(file, "<div style=\"overflow-x:clip;height:1200px\"><div style=\"position:sticky;top:10px;height:80px;background:#00ff00\"></div>");
+	bands(file, &next, 22);
+	fprintf(file, "</div>");
+	bands(file, &next, 90);
+}
+
 /* The page a frame shows: a fixed header of its own over bands. */
 static void
 page_frame_inside(FILE *file)
@@ -805,6 +859,14 @@ static const struct page_case cases[] = {
 	    { NAN, 0.0, 900.0, NAN, 0, 0 } } },
 	{ "f16-fixed-flex", page_fixed_flex, 0xff8800, EXPECT_ASYNC, 0, 0, 0, 1, {
 	    { NAN, 0.0, 900.0, NAN, 0, 0 } } },
+	{ "f17-hidden-fixed-sticky", page_hidden_fixed_sticky, 0xff8800, EXPECT_ASYNC, 0, 0, 0, 2, {
+	    { NAN, 0.0, 900.0, NAN, 0, 0 }, { NAN, 900.0, 150.0, NAN, 0x8800ff, 0x8800ff } } },
+	{ "f18-transform-fixed-sticky", page_transform_fixed_sticky, 0xff8800, EXPECT_ASYNC, 0, 0, 0, 2, {
+	    { NAN, 0.0, 300.0, NAN, 0, 0 }, { NAN, 300.0, 700.0, NAN, 0, 0 } } },
+	{ "f19-fixed-scroller-sticky", page_fixed_scroller_sticky, 0xff8800, EXPECT_ASYNC, 0, 0, 0, 1, {
+	    { NAN, 0.0, 900.0, NAN, 0, 0 } } },
+	{ "f20-sticky-overflow-clip", page_sticky_overflow_clip, 0x00ff00, EXPECT_ASYNC, 0, 0, 0, 2, {
+	    { NAN, 0.0, 400.0, NAN, 0, 0 }, { NAN, 400.0, 1000.0, NAN, 0, 0 } } },
 };
 
 /* Gives the view the picture of a drawing held up by a key: when the view's thread has already caught up, once more with a key that holds it twice as long.  Returns 1 when the drawing went ahead of the view's thread. */
