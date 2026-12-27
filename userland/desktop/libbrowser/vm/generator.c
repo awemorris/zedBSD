@@ -212,7 +212,7 @@ vm_generator_resume_covered(
 	return status;
 }
 
-/* Resumes a generator object for C code, counted by the cover for as long as it runs. */
+/* Resumes a generator object for C code, counted by the cover for as long as it runs (inlined, with the run too, for one C frame). */
 static PORTABLE_ALWAYS_INLINE int
 generator_resume(
 	struct vm_cover cover,
@@ -362,7 +362,7 @@ vm_generator_continue_covered(
 	return status;
 }
 
-/* Goes on with an async function's run for C code, counted by the cover for as long as it runs. */
+/* Goes on with an async function's run for C code, counted by the cover for as long as it runs (inlined, with the run too, for one C frame). */
 static PORTABLE_ALWAYS_INLINE int
 generator_continue(
 	struct vm_cover cover,

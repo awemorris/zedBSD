@@ -696,7 +696,7 @@ vm_function_construct_from(
  * Calls a function with its receiver and arguments and stores its result; a
  * value that is none is a TypeError of the caller's realm.  The call is not
  * counted here: the engine's own code, which keeps no cell over it, comes
- * straight here.
+ * straight here.  It is inlined, so that a counted call has one C frame.
  *
  * Returns 0, VM_THROWN with the realm's exception set, or an errno value.
  */
@@ -791,8 +791,8 @@ cleanup:
  * (usually the constructor itself).
  *
  * Bytecode runs with a new receiver from new.target's prototype; a native
- * makes its own.  Like function_call, it is not counted here. Returns 0,
- * VM_THROWN or an errno value.
+ * makes its own.  Like function_call, it is not counted here, and it is
+ * inlined.  Returns 0, VM_THROWN or an errno value.
  */
 static PORTABLE_ALWAYS_INLINE int
 function_construct(
