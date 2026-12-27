@@ -6,11 +6,13 @@
  */
 
 /*
- * Unit tests of constant integer division and remainder strength reduction.
+ * Unit tests of constant integer division, remainder and multiplication
+ * strength reduction.
  *
  * Builds IR functions with division and remainder by constant divisors, runs
  * ir_divide_function or ir_opt_run, verifies the resulting IR, and executes
- * it in the IR interpreter against C's own / and % operators.
+ * it in the IR interpreter against C's own / and % operators.  A product
+ * with a power of two is checked by the shift it becomes.
  */
 
 #include <stdint.h>
@@ -58,6 +60,7 @@ static void test_mulh_roundtrip_and_verify(const struct zc_target *target);
 static void test_mulh64_edges(const struct zc_target *target);
 static void test_preserved_and_levels(const struct zc_target *target, uint64_t *rng);
 static void test_targets(uint64_t *rng);
+static void test_multiply_pow2(const struct zc_target *target);
 
 /*
  * Runs all constant-division strength-reduction unit tests.
@@ -89,6 +92,7 @@ main(void)
 	test_mulh64_edges(target);
 	test_preserved_and_levels(target, &rng);
 	test_targets(&rng);
+	test_multiply_pow2(target);
 
 	/* Reports the overall test result. */
 	return check_report("test_ir_divide");
@@ -1655,5 +1659,89 @@ test_targets(
 		cases[10].op = IR_UDIV; cases[10].type = IR_I64; cases[10].divisor = 10U; cases[10].in_place = 0; cases[10].expect_rewritten = rows[idx].has_mulh;
 		cases[11].op = IR_UREM; cases[11].type = IR_I64; cases[11].divisor = 10U; cases[11].in_place = 0; cases[11].expect_rewritten = rows[idx].has_mulh;
 		run_batch(target, cases, 12U, IR_PASS_CONST_ARITH, 0, rng);
+	}
+}
+
+/* Verifies that a product with every power of two becomes one shift by its exponent, and that no other factor is touched. */
+static void
+test_multiply_pow2(
+	const struct zc_target *target)
+{
+	static const enum ir_type types[] = { IR_I8, IR_I16, IR_I32, IR_I64 };
+	struct zc_diag diag;
+	struct ir_module module;
+	struct ir_builder builder;
+	struct ir_func *func;
+	struct ir_block *block;
+	struct ir_inst *inst;
+	uint64_t factor;
+	uint64_t exponent;
+	uint32_t sym;
+	ir_vreg param;
+	ir_vreg res;
+	size_t idx;
+	unsigned width;
+	unsigned shift;
+	unsigned changed;
+	int offset;
+
+	/* Tries 2^shift - 1, 2^shift and 2^shift + 1 for every shift below the width of every type. */
+	for (idx = 0; idx < ZC_COUNTOF(types); idx++) {
+		width = ir_type_size(types[idx]) * 8U;
+		for (shift = 2; shift < width; shift++) {
+			for (offset = -1; offset <= 1; offset++) {
+				factor = ((uint64_t)1 << shift) + (uint64_t)(int64_t)offset;
+				zc_diag_init(&diag, "test_ir_divide", stderr);
+				ir_module_init(&module, target, &diag);
+				sym = ir_symbol_get(&module, "product", IR_SYM_FUNCTION);
+				func = ir_func_new(&module, sym, types[idx], NULL, 0);
+				func->passes = IR_PASS_CONST_ARITH;
+				(void)ir_param_add(func, types[idx], NULL);
+				param = ir_param_at(func, 0)->vreg;
+				block = ir_block_new(func);
+				ir_builder_init(&builder, &module, func);
+				ir_builder_set_block(&builder, block);
+				res = ir_emit_binary(&builder, IR_MUL, types[idx], ir_opd_vreg(param), ir_opd_imm(factor));
+				ir_emit_ret(&builder, ir_opd_vreg(res));
+
+				changed = ir_divide_function(&module, func);
+				inst = ir_inst_at(block, 0);
+				CHECK_U64(ir_inst_count(block), 2U);
+				CHECK_U64(inst->result, res);
+				CHECK_I64(ir_verify(&module, &diag), 0);
+				if (offset == 0) {
+					exponent = inst->a[1].u.imm;
+					CHECK_U64(changed, 1U);
+					CHECK_I64((int64_t)inst->op, (int64_t)IR_SHL);
+					CHECK_U64(exponent, shift);
+				} else {
+					CHECK_U64(changed, 0U);
+					CHECK_I64((int64_t)inst->op, (int64_t)IR_MUL);
+				}
+
+				ir_module_free(&module);
+			}
+		}
+	}
+
+	/* The smallest signed value, sign-extended into the immediate, is a power of two at the width; without the pass the product stays. */
+	for (shift = 0; shift < 2U; shift++) {
+		zc_diag_init(&diag, "test_ir_divide", stderr);
+		ir_module_init(&module, target, &diag);
+		module.passes = ir_passes_for((int)shift + 1, 0);
+		sym = ir_symbol_get(&module, "smallest", IR_SYM_FUNCTION);
+		func = ir_func_new(&module, sym, IR_I32, NULL, 0);
+		(void)ir_param_add(func, IR_I32, NULL);
+		param = ir_param_at(func, 0)->vreg;
+		block = ir_block_new(func);
+		ir_builder_init(&builder, &module, func);
+		ir_builder_set_block(&builder, block);
+		res = ir_emit_binary(&builder, IR_MUL, IR_I32, ir_opd_imm((uint64_t)0 - ((uint64_t)1 << 31)), ir_opd_vreg(param));
+		ir_emit_ret(&builder, ir_opd_vreg(res));
+		ir_opt_run(&module, (int)shift + 1);
+		CHECK_U64(count_op_type(func, IR_SHL, IR_I32), shift);
+		CHECK_U64(count_op_type(func, IR_MUL, IR_I32), 1U - shift);
+		CHECK_I64(ir_verify(&module, &diag), 0);
+		ir_module_free(&module);
 	}
 }

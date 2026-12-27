@@ -1487,8 +1487,8 @@ void ir_opt_function(const struct ir_module *module, struct ir_func *func);
 
 /*
  * Rewrites integer divisions and remainders by constant divisors in func
- * into shifts, masks and multiplication; returns the number of instructions
- * replaced.
+ * into shifts, masks and multiplication, and products with a constant power
+ * of two into shifts; returns the number of instructions replaced.
  */
 unsigned ir_divide_function(const struct ir_module *module, struct ir_func *func);
 
