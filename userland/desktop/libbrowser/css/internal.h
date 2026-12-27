@@ -1517,8 +1517,7 @@ struct css_sheet {
 	size_t attr_name_count;
 	/*
 	 * Whether the sheet writes a counter or a quote (counter-reset, counter-increment, counter-set, counter(), counters() or
-	 * a quote word): the boxes of such a page are numbered in the order of the document, which a box taken from an earlier
-	 * tree would not pass through.
+	 * a quote word): such a sheet counts as one that reaches past its tree (css_sheet_wide).
 	 */
 	int orders_content;
 	/*

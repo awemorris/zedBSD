@@ -74,7 +74,7 @@ tree that goes or comes has one of these, the engine is made again:
 | `@layer` in the sheet itself | Its layers have places in the engine's list. |
 | `@position-try` | The last one wins. |
 | `@import` | A sheet that comes later needs a new engine. |
-| counters or quotes | They decide whether an earlier box can be reused. |
+| counters or quotes | Such a sheet counts as one that reaches past its tree. Layout reuse is decided box by box: a box whose own part reads or sets a counter or a quote is built again, the others are taken. |
 | a `<link>` element in the tree | Its sheet may not be there yet, or never come. |
 
 It is also made again when the order of the sheets that reach past their trees

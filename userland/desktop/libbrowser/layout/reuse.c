@@ -15,6 +15,12 @@
  * tree, with all it holds, is put under its new parent as it is.  The new tree
  * then owns the memory of the previous one (its arena), as the boxes lie in it.
  *
+ * A box taken does not pass through the counters and quotes of the walk that
+ * builds the tree.  So each box keeps whether its own part read or set a
+ * counter or a quote (ordered), and such a box is built again; the others are
+ * taken on a page with counters too.  The box's own counter properties are set
+ * again when it is taken, so they alone do not mark it.
+ *
  * Such a block is laid out again where its place or the sizes it is given
  * changed.  A block that starts a formatting context of its own is laid out
  * from its containing block's width and height alone: given the same ones
@@ -130,10 +136,6 @@ layout_reuse_open(
 		return 0;
 	bytes = wb_arena_bytes(&previous->arena);
 	if (previous->reuse_age >= REUSE_AGE_MAX || bytes > REUSE_BYTES_MAX)
-		return 0;
-
-	/* A subtree taken does not pass through the counters and quotes of the walk, which would then number what follows wrongly. */
-	if (previous->ordered_content)
 		return 0;
 	if (previous->reuse_age != 0 && bytes > previous->reuse_base * 2U + slack)
 		return 0;
@@ -1002,6 +1004,10 @@ layout_reuse_take(
 		return NULL;
 	box = entry->box;
 	if (box->fragmented || box->continuation)
+		return NULL;
+
+	/* A subtree taken does not pass through the counters and quotes of the walk, which would then number what follows wrongly. */
+	if (box->ordered)
 		return NULL;
 
 	/* A ruby's annotation is one only in its ruby's lines, and no box is taken there. */
