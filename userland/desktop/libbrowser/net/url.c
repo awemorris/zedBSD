@@ -320,6 +320,17 @@ net_url_default_port(
 	return -1;
 }
 
+/* Tells whether url includes a non-empty username or password (URL standard includes credentials). */
+int
+net_url_includes_credentials(
+	const struct net_url *url)
+{
+	if (url == NULL)
+		return 0;
+	return (url->username != NULL && url->username[0] != '\0') ||
+	    (url->password != NULL && url->password[0] != '\0');
+}
+
 /*
  * Writes a URL's serialization (its href), without the fragment when
  * asked.
@@ -337,9 +348,7 @@ net_url_serialize(
 	error = wb_buffer_printf(out, "%s:", url->scheme);
 
 	/* The authority, when there is a host: // and the credentials. */
-	credentials = 0;
-	if (url->username[0] != '\0' || url->password[0] != '\0')
-		credentials = 1;
+	credentials = net_url_includes_credentials(url);
 	if (error == 0 && url->host != NULL)
 		error = wb_buffer_append_string(out, "//");
 	if (error == 0 && url->host != NULL && credentials)

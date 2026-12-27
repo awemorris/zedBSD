@@ -393,6 +393,8 @@ int net_url_default_port(const char *scheme);
 int net_url_serialize(const struct net_url *url, int exclude_fragment, struct wb_buffer *out);
 int net_url_component(const struct net_url *url, int part, struct wb_buffer *out);
 int net_url_same_origin(const struct net_url *a, const struct net_url *b);
+/* Tells whether url includes a non-empty username or password (URL standard includes credentials). */
+int net_url_includes_credentials(const struct net_url *url);
 int net_url_rewritable(const struct net_url *document, const struct net_url *target);
 int net_url_file_path(const struct net_url *url, struct wb_buffer *out);
 int net_url_from_file_path(const char *path, struct wb_buffer *out);
@@ -480,6 +482,8 @@ int net_http_header_origin_null(const char *headers, char **out);
 int net_cors_allows_origin(const char *origin, const char *headers, size_t length, int credentials);
 /* Tells whether a CORS redirect response from url may be followed. */
 int net_http_cors_redirect_allowed(const struct net_url *url, const char *req_headers, int origin_changes, int origin_tainted, int credentials, const char *resp_headers, size_t resp_headers_length);
+/* Tells whether a CORS redirect from current to next is refused because next includes credentials. */
+int net_http_cors_redirect_credentials_refused(const struct net_url *current, const struct net_url *next, const char *req_headers, int origin_changes, int origin_tainted);
 int net_http_referrer_policy_header(const char *headers, size_t length);
 void net_response_release(struct net_response *response);
 

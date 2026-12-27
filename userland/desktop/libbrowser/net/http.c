@@ -1824,6 +1824,33 @@ net_http_cors_redirect_allowed(
 	return allowed;
 }
 
+/* Tells whether a CORS redirect from current to next is refused because next includes credentials. */
+int
+net_http_cors_redirect_credentials_refused(
+	const struct net_url *current,
+	const struct net_url *next,
+	const char *req_headers,
+	int origin_changes,
+	int origin_tainted)
+{
+	int cors_tainted;
+
+	/* Fetch HTTP-redirect fetch: only location URLs that include credentials can be rejected here. */
+	if (!net_url_includes_credentials(next))
+		return 0;
+
+	/* Response tainting is "cors" once a cross-origin hop or taint has occurred. */
+	cors_tainted = origin_changes > 0 || origin_tainted ||
+	    !net_http_header_origin_same(current, req_headers);
+	if (cors_tainted)
+		return 1;
+
+	/* Mode "cors" with credentials in locationURL whose origin differs from request's origin. */
+	if (!net_http_header_origin_same(next, req_headers))
+		return 1;
+	return 0;
+}
+
 /* Fetches a URL and follows its redirects, asking check (with rules; NULL for none) of each next one. */
 static int
 http_follow(
@@ -1921,6 +1948,15 @@ http_follow(
 		error = net_url_parse(wb_buffer_string(&location), location.length, &url, &next);
 		if (error != 0)
 			break;
+
+		/* Fetch HTTP-redirect fetch: reject credentials in Location for cross-origin or CORS-tainted CORS fetches. */
+		if (current != NULL && current->mode == NET_MODE_CORS &&
+		    net_http_cors_redirect_credentials_refused(&url, &next, current->headers,
+		    response->origin_changes, response->origin_tainted)) {
+			net_url_release(&next);
+			error = EACCES;
+			break;
+		}
 
 		/* It is asked of the rules before anything goes to it; a refused one ends the fetch. */
 		if (check != NULL && rules != NULL && check(rules, &next)) {
