@@ -73,7 +73,7 @@ vm_jit_typed_direct_of(
 		break;
 	}
 #else
-	(void)op;
+	UNUSED_PARAMETER(op);
 #endif
 
 	/* None. */
@@ -179,7 +179,7 @@ typed_direct_lt_int32(
 	vm_masm_label out)
 {
 	/* It never leaves. */
-	(void)out;
+	UNUSED_PARAMETER(out);
 	typed_direct_compare(bl, VM_MASM_LTS, to, left, right);
 }
 
@@ -193,7 +193,7 @@ typed_direct_le_int32(
 	vm_masm_label out)
 {
 	/* It never leaves. */
-	(void)out;
+	UNUSED_PARAMETER(out);
 	typed_direct_compare(bl, VM_MASM_LES, to, left, right);
 }
 
@@ -207,7 +207,7 @@ typed_direct_eq_int32(
 	vm_masm_label out)
 {
 	/* It never leaves. */
-	(void)out;
+	UNUSED_PARAMETER(out);
 	typed_direct_compare(bl, VM_MASM_EQ, to, left, right);
 }
 
@@ -243,7 +243,7 @@ typed_direct_not_bool(
 {
 	/* 0 and 1 change places; no reader looks at the high bits of a BOOL. */
 	UNUSED_PARAMETER(right);
-	(void)out;
+	UNUSED_PARAMETER(out);
 	vm_masm_xori(&bl->masm, to, left, 1);
 }
 
@@ -258,7 +258,7 @@ typed_direct_box_int32(
 {
 	/* The tag above the number. */
 	UNUSED_PARAMETER(right);
-	(void)out;
+	UNUSED_PARAMETER(out);
 	vm_jit_bl_box_int32(bl, to, left);
 }
 
@@ -275,7 +275,7 @@ typed_direct_box_bool(
 
 	/* The truth alone, then FALSE added: TRUE is the next one. */
 	UNUSED_PARAMETER(right);
-	(void)out;
+	UNUSED_PARAMETER(out);
 	m = &bl->masm;
 	vm_masm_zext32(m, to, left);
 	vm_masm_addi(m, to, to, (int32_t)VM_VALUE_FALSE);

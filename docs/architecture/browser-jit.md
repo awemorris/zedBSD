@@ -713,7 +713,9 @@ through the link.
 The counters `js.jit.opt.*` say what the versions did (`js.jit.opt.bytes` is
 the machine code of every version placed, `js.jit.opt.held.bytes` that of the
 versions held now, those given up and not yet freed among them;
-`js.jit.opt.link.count` the entries a loop head made by itself, which
+`js.jit.opt.op.direct.count` and `js.jit.opt.op.call.count` the typed
+operations of the versions placed that are machine code and that call their C
+functions; `js.jit.opt.link.count` the entries a loop head made by itself, which
 `js.jit.opt.enter.count` and `js.jit.enter.count` include, so that a return to a
 linked loop head adds 2 to `js.jit.enter.count`: the baseline code's entry and
 the version's); with them,
