@@ -34,6 +34,11 @@
  * surface of no role placed by its attach offset; and a source's writes
  * to a reader that went away end with EPIPE, not the program.
  *
+ * KL_VERSION 130: a copy offers every type it was given, each under its own
+ * name, and a paste asks for any type the selection offers.  The window
+ * keeps its items beside the text and sends each by its name; a copy without
+ * a text offers no text type.  The primary selection has text alone.
+ *
  * KL_VERSION 123: kl_window_copy_items copies by type and tells whether it
  * did; kl_window_paste_start reads a selection without waiting for its
  * owner: the pipe is read in the window's dispatches (at most
@@ -114,6 +119,9 @@
  */
 #define CLIPBOARD_SENDING_BYTES_PER_MS	16U
 
+/* The longest type name a source offers, in bytes (the compositor takes no longer). */
+#define CLIPBOARD_TYPE_MAX	255U
+
 static void clipboard_offer(void *data, struct wl_data_device *device, struct wl_data_offer *offer);
 static void clipboard_enter(void *data, struct wl_data_device *device, uint32_t serial, struct wl_surface *surface, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *offer);
 static void clipboard_leave(void *data, struct wl_data_device *device);
@@ -146,9 +154,15 @@ static void clipboard_icon_draw(uint32_t *out, int width, int height, const stru
 static uint32_t clipboard_icon_edge(uint32_t pixel);
 static void clipboard_icon_free(struct kl_window *window);
 static void clipboard_source_offer(struct kl_window *window, struct wl_data_source *source, int secret);
+static int clipboard_type_offered(const char *type);
+static const struct keiui_copy_item *clipboard_copy_find(const struct keiui_copy_item *copies, unsigned count, const char *type);
+static int clipboard_copy_add(struct keiui_copy_item *copies, unsigned *count, const struct kl_drag_data *item);
+static void clipboard_copies_free(struct keiui_copy_item *copies, unsigned *count);
+static int clipboard_type_listed(char *const *types, unsigned count, const char *type);
+static void clipboard_types_free(char **types, unsigned *count);
 static unsigned clipboard_paste_find(const struct kl_window *window, int32_t number);
-static int clipboard_paste_own(const struct kl_window *window, struct keiui_paste *paste, unsigned selection);
-static int clipboard_paste_receive(struct kl_window *window, struct keiui_paste *paste, unsigned selection);
+static int clipboard_paste_own(const struct kl_window *window, struct keiui_paste *paste, unsigned selection, const char *type);
+static int clipboard_paste_receive(struct kl_window *window, struct keiui_paste *paste, unsigned selection, const char *type);
 static int clipboard_paste_pipe(int *pipes);
 static void clipboard_paste_read(struct keiui_paste *paste);
 static int clipboard_paste_grow(struct keiui_paste *paste);
@@ -261,6 +275,9 @@ kl_window_copy(
 	free(window->clipboard);
 	window->clipboard = copy;
 	window->clipboard_length = length;
+
+	/* The items of the last copy go: this one is a text alone. */
+	clipboard_copies_free(window->copies, &window->copy_count);
 	data = clipboard_device(window);
 	if (data == NULL)
 		return;
@@ -340,6 +357,10 @@ kl_window_can_paste(
 	if (owner != NULL && owner->clipboard_length != 0U)
 		return 1;
 
+	/* The program's own copy without a text: the offer the window still holds may be an older one. */
+	if (owner != NULL && owner->clipboard == NULL)
+		return 0;
+
 	/* Another program's offer of text. */
 	if (data != NULL && data->offer != NULL && data->offer_text)
 		return 1;
@@ -350,12 +371,14 @@ kl_window_can_paste(
 
 /*
  * Makes items the clipboard and tells whether it did (KL_VERSION 123): the
- * first "text/plain" item is offered, the others are left out.  A copy
- * that fails leaves the last one.  A KL_COPY_SECRET copy is also offered as
- * the password managers' hint, so that a clipboard's history does not keep
- * it.
+ * first "text/plain" item is offered as the text, and each other item under
+ * its own type (KL_VERSION 130), the first of two of a type.  A type that is
+ * empty or too long, the UTF-8 text's own name and the secret copy's hint,
+ * and the items past KEIUI_COPY_ITEMS are left out.  A copy that fails
+ * leaves the last one.  A KL_COPY_SECRET copy is also offered as the
+ * password managers' hint, so that a clipboard's history does not keep it.
  *
- * Returns 0, EINVAL, ENOMEM, or ENOTSUP without a text item.
+ * Returns 0, EINVAL, ENOMEM, or ENOTSUP without an item to offer.
  */
 int
 kl_window_copy_items(
@@ -365,17 +388,23 @@ kl_window_copy_items(
 	unsigned flags)
 {
 	const struct kl_drag_data *text;
+	const struct keiui_copy_item *held;
+	struct keiui_copy_item others[KEIUI_COPY_ITEMS];
 	struct keiui_data_device *device;
 	struct wl_data_source *source;
+	unsigned other_count;
+	size_t text_length;
 	size_t index;
 	char *copy;
+	int offered;
+	int error;
 	int same;
 
 	/* A window, some items, and only the flags known. */
 	if (window == NULL || items == NULL || count == 0U || (flags & ~KL_COPY_SECRET) != 0U)
 		return EINVAL;
 
-	/* Every item has a type and its data; the first text item is the one offered. */
+	/* Every item has a type and its data; the first text item is the text offered. */
 	text = NULL;
 	for (index = 0; index < count; index++) {
 		if (items[index].type == NULL)
@@ -389,21 +418,53 @@ kl_window_copy_items(
 			text = &items[index];
 	}
 
+	/* The window's copies of the items beside the text, before anything of the last copy goes. */
+	other_count = 0U;
+	for (index = 0; index < count; index++) {
+		offered = clipboard_type_offered(items[index].type);
+		if (!offered)
+			continue;
+
+		/* The first of a type counts, and there is room for a few. */
+		held = clipboard_copy_find(others, other_count, items[index].type);
+		if (held != NULL)
+			continue;
+		if (other_count == KEIUI_COPY_ITEMS)
+			continue;
+
+		/* The type and its bytes. */
+		error = clipboard_copy_add(others, &other_count, &items[index]);
+		if (error != 0) {
+			clipboard_copies_free(others, &other_count);
+			return error;
+		}
+	}
+
 	/* Nothing that can be offered. */
-	if (text == NULL)
+	if (text == NULL && other_count == 0U)
 		return ENOTSUP;
 
-	/* A length that leaves no room for the NUL after the copy. */
-	if (text->length == SIZE_MAX)
-		return ENOMEM;
+	/* The window's copy of the text, which a copy without one has not. */
+	copy = NULL;
+	text_length = 0U;
+	if (text != NULL) {
+		/* A length that leaves no room for the NUL after the copy. */
+		if (text->length == SIZE_MAX) {
+			clipboard_copies_free(others, &other_count);
+			return ENOMEM;
+		}
 
-	/* The window's copy of the text. */
-	copy = malloc(text->length + 1U);
-	if (copy == NULL)
-		return ENOMEM;
-	if (text->length != 0U)
-		memcpy(copy, text->data, text->length);
-	copy[text->length] = '\0';
+		/* The bytes, and a NUL after them. */
+		copy = malloc(text->length + 1U);
+		if (copy == NULL) {
+			clipboard_copies_free(others, &other_count);
+			return ENOMEM;
+		}
+		if (text->length != 0U)
+			memcpy(copy, text->data, text->length);
+		copy[text->length] = '\0';
+		text_length = text->length;
+	}
 
 	/* The new source before anything goes, so that a failure leaves the last copy. */
 	source = NULL;
@@ -412,14 +473,18 @@ kl_window_copy_items(
 		source = wl_data_device_manager_create_data_source(window->data_manager);
 		if (source == NULL) {
 			free(copy);
+			clipboard_copies_free(others, &other_count);
 			return ENOMEM;
 		}
 	}
 
-	/* The text in place of the last one. */
+	/* The text and the items in place of the last ones. */
 	free(window->clipboard);
 	window->clipboard = copy;
-	window->clipboard_length = text->length;
+	window->clipboard_length = text_length;
+	clipboard_copies_free(window->copies, &window->copy_count);
+	memcpy(window->copies, others, sizeof(others[0]) * other_count);
+	window->copy_count = other_count;
 
 	/* Without the compositor's clipboard the window's own copy is all there is. */
 	if (source == NULL)
@@ -434,19 +499,20 @@ kl_window_copy_items(
 	clipboard_copy_only(window);
 	(void)wl_display_flush(window->display);
 
-	/* Succeeded: the compositor was given the text. */
+	/* Succeeded: the compositor was given the items. */
 	return 0;
 }
 
 /*
  * Starts a paste of a selection (KL_SELECTION_*) of at most limit bytes
- * (KL_VERSION 123) and gives its number; only "text/plain" is had.  The
+ * (KL_VERSION 123) and gives its number; the clipboard is asked for any type
+ * (KL_VERSION 130), the primary selection for "text/plain" only.  The
  * window's own selection is copied at once, another program's is asked for
  * through a pipe; either way the end comes as a KL_WINDOW_PASTE input from
  * a later dispatch.
  *
- * Returns 0, EINVAL, ENOTSUP, ENOENT when the selection has no text, or
- * ENOMEM (too many pastes under way, no memory or no pipe).
+ * Returns 0, EINVAL, ENOTSUP, ENOENT when the selection has nothing of the
+ * type, or ENOMEM (too many pastes under way, no memory or no pipe).
  */
 int
 kl_window_paste_start(
@@ -466,11 +532,11 @@ kl_window_paste_start(
 	if (window == NULL || type == NULL || number == NULL || limit == 0U)
 		return EINVAL;
 
-	/* Only plain text is had, from the two selections. */
-	same = strcmp(type, CLIPBOARD_TYPE_PLAIN);
-	if (same != 0)
-		return ENOTSUP;
+	/* The two selections; only the clipboard has a type beside plain text. */
 	if (selection != KL_SELECTION_CLIPBOARD && selection != KL_SELECTION_PRIMARY)
+		return ENOTSUP;
+	same = strcmp(type, CLIPBOARD_TYPE_PLAIN);
+	if (selection == KL_SELECTION_PRIMARY && same != 0)
 		return ENOTSUP;
 
 	/* A free place among the pastes. */
@@ -489,12 +555,12 @@ kl_window_paste_start(
 	paste->fd = -1;
 	paste->limit = limit;
 
-	/* The window's own text directly (asking itself would wait on itself), another program's through a pipe. */
+	/* The window's own data directly (asking itself would wait on itself), another program's through a pipe. */
 	own = kl_window_selection_own(window, selection);
 	if (own)
-		error = clipboard_paste_own(window, paste, selection);
+		error = clipboard_paste_own(window, paste, selection, type);
 	else
-		error = clipboard_paste_receive(window, paste, selection);
+		error = clipboard_paste_receive(window, paste, selection, type);
 	if (error != 0)
 		return error;
 
@@ -1312,6 +1378,7 @@ keiui_clipboard_close(
 	window->drag_source = NULL;
 	clipboard_drag_free(window);
 	clipboard_icon_free(window);
+	clipboard_copies_free(window->copies, &window->copy_count);
 	if (window->data_source != NULL)
 		wl_data_source_destroy(window->data_source);
 	if (window->data == &window->own_data)
@@ -1337,6 +1404,10 @@ keiui_clipboard_device_close(
 	if (data->device != NULL)
 		wl_data_device_release(data->device);
 
+	/* The names of the types heard. */
+	clipboard_types_free(data->offer_types, &data->offer_type_count);
+	clipboard_types_free(data->pending_types, &data->pending_type_count);
+
 	/* Nothing is held. */
 	memset(data, 0, sizeof(*data));
 }
@@ -1357,6 +1428,7 @@ clipboard_offer(
 	record->pending_uris = 0;
 	record->pending_image = 0;
 	record->pending_utf8 = 0;
+	clipboard_types_free(record->pending_types, &record->pending_type_count);
 	(void)wl_data_offer_add_listener(offer, &offer_listener, record);
 }
 
@@ -1531,10 +1603,12 @@ clipboard_selection(
 	struct kl_window_event *event;
 	struct keiui_data_device *record;
 	struct kl_window *window;
+	struct wl_data_offer *previous;
 
 	/* The last offer goes. */
 	(void)device;
 	record = data;
+	previous = record->offer;
 	if (record->offer != NULL && record->offer != offer)
 		wl_data_offer_destroy(record->offer);
 
@@ -1547,6 +1621,16 @@ clipboard_selection(
 		record->offer_utf8 = record->pending_utf8;
 	}
 
+	/* A new offer's type names move to the selection, which a later offer of a drag does not touch. */
+	if (offer != previous) {
+		clipboard_types_free(record->offer_types, &record->offer_type_count);
+		if (offer != NULL) {
+			memcpy(record->offer_types, record->pending_types, sizeof(record->pending_types[0]) * record->pending_type_count);
+			record->offer_type_count = record->pending_type_count;
+			record->pending_type_count = 0U;
+		}
+	}
+
 	/* Each window's input. */
 	for (window = clipboard_next(record, NULL); window != NULL; window = clipboard_next(record, window)) {
 		event = keiui_window_push(window, KL_WINDOW_SELECTION);
@@ -1557,7 +1641,7 @@ clipboard_selection(
 	}
 }
 
-/* Notes a type of the offer being described: either text type, file names, or a picture. */
+/* Notes a type of the offer being described: its name, and whether it is either text type, file names, or a picture. */
 static void
 clipboard_type(
 	void *data,
@@ -1569,10 +1653,20 @@ clipboard_type(
 	int plain;
 	int uris;
 	int png;
+	char *name;
 
-	/* The UTF-8 text type, or plain text. */
+	/* The name, for a paste by type; past the room, or without memory, it is left out. */
 	(void)offer;
 	record = data;
+	if (record->pending_type_count < KEIUI_OFFER_TYPES) {
+		name = strdup(mime_type);
+		if (name != NULL) {
+			record->pending_types[record->pending_type_count] = name;
+			record->pending_type_count++;
+		}
+	}
+
+	/* The UTF-8 text type, or plain text. */
 	utf8 = strcmp(mime_type, CLIPBOARD_TYPE_UTF8);
 	plain = strcmp(mime_type, CLIPBOARD_TYPE_PLAIN);
 	if (utf8 == 0 || plain == 0)
@@ -1642,7 +1736,7 @@ clipboard_target(
 	(void)mime_type;
 }
 
-/* Writes the window's data of a type (the drag's, or the copied text) into the descriptor another client reads, and closes it. */
+/* Writes the window's data of a type (the drag's, the copied text or an item beside it) into the descriptor another client reads, and closes it. */
 static void
 clipboard_send(
 	void *data,
@@ -1650,16 +1744,32 @@ clipboard_send(
 	const char *mime_type,
 	int32_t fd)
 {
+	const struct keiui_copy_item *item;
 	struct kl_window *window;
 	const char *text;
 	size_t length;
+	int plain;
+	int utf8;
 	int own;
 	int secret;
 
-	/* The drag's data of the type (nothing of another), or the copied text whatever the text type. */
+	/* The copied item of the type (nothing of a type not offered), the text for either of its names. */
 	window = data;
-	text = window->clipboard;
-	length = window->clipboard_length;
+	text = NULL;
+	length = 0;
+	item = clipboard_copy_find(window->copies, window->copy_count, mime_type);
+	if (item != NULL) {
+		text = item->data;
+		length = item->length;
+	}
+
+	/* The two names of the text. */
+	plain = strcmp(mime_type, CLIPBOARD_TYPE_PLAIN);
+	utf8 = strcmp(mime_type, CLIPBOARD_TYPE_UTF8);
+	if (plain == 0 || utf8 == 0) {
+		text = window->clipboard;
+		length = window->clipboard_length;
+	}
 
 	/* The hint of a secret copy is a word of its own, never the text. */
 	secret = strcmp(mime_type, CLIPBOARD_TYPE_SECRET);
@@ -2248,19 +2358,179 @@ clipboard_drag_owner(
 	return NULL;
 }
 
-/* Offers the two text types on a source of the window's (and the hint of a secret one) and hears its events. */
+/* Offers the window's copy on a source of its own (the two text types with a text, each item's type, the hint of a secret one) and hears its events. */
 static void
 clipboard_source_offer(
 	struct kl_window *window,
 	struct wl_data_source *source,
 	int secret)
 {
+	unsigned index;
+
 	/* The events, then the types. */
 	(void)wl_data_source_add_listener(source, &source_listener, window);
-	wl_data_source_offer(source, CLIPBOARD_TYPE_UTF8);
-	wl_data_source_offer(source, CLIPBOARD_TYPE_PLAIN);
+	if (window->clipboard != NULL) {
+		wl_data_source_offer(source, CLIPBOARD_TYPE_UTF8);
+		wl_data_source_offer(source, CLIPBOARD_TYPE_PLAIN);
+	}
+
+	/* The items beside the text, each under its own name. */
+	for (index = 0; index < window->copy_count; index++)
+		wl_data_source_offer(source, window->copies[index].type);
+
+	/* The hint a password manager reads. */
 	if (secret)
 		wl_data_source_offer(source, CLIPBOARD_TYPE_SECRET);
+}
+
+/* Tells whether a type of a copy's item is offered beside the text (1), or not (0): not the text's own names, the secret's hint, nor a name a source cannot have. */
+static int
+clipboard_type_offered(
+	const char *type)
+{
+	size_t length;
+	int same;
+
+	/* An empty name, or one too long for a source. */
+	length = strlen(type);
+	if (length == 0U || length > CLIPBOARD_TYPE_MAX)
+		return 0;
+
+	/* The text is offered from the window's text, not as an item. */
+	same = strcmp(type, CLIPBOARD_TYPE_PLAIN);
+	if (same == 0)
+		return 0;
+	same = strcmp(type, CLIPBOARD_TYPE_UTF8);
+	if (same == 0)
+		return 0;
+
+	/* The hint is the secret flag's alone. */
+	same = strcmp(type, CLIPBOARD_TYPE_SECRET);
+	if (same == 0)
+		return 0;
+
+	/* Succeeded: an item of this type is offered. */
+	return 1;
+}
+
+/* Finds the copy of a type among some copies; NULL for none. */
+static const struct keiui_copy_item *
+clipboard_copy_find(
+	const struct keiui_copy_item *copies,
+	unsigned count,
+	const char *type)
+{
+	unsigned index;
+	int same;
+
+	/* Each copy's type. */
+	for (index = 0; index < count; index++) {
+		same = strcmp(copies[index].type, type);
+		if (same == 0)
+			return &copies[index];
+	}
+
+	/* None of the type. */
+	return NULL;
+}
+
+/* Adds a copy of an item's type and bytes after the others (there is room); ENOMEM. */
+static int
+clipboard_copy_add(
+	struct keiui_copy_item *copies,
+	unsigned *count,
+	const struct kl_drag_data *item)
+{
+	char *type;
+	char *data;
+
+	/* A length that leaves no room for the byte after the copy. */
+	if (item->length == SIZE_MAX)
+		return ENOMEM;
+
+	/* The type's name. */
+	type = strdup(item->type);
+	if (type == NULL)
+		return ENOMEM;
+
+	/* The bytes, of which there may be none. */
+	data = malloc(item->length + 1U);
+	if (data == NULL) {
+		free(type);
+		return ENOMEM;
+	}
+	if (item->length != 0U)
+		memcpy(data, item->data, item->length);
+	data[item->length] = '\0';
+
+	/* The next place holds them. */
+	copies[*count].type = type;
+	copies[*count].data = data;
+	copies[*count].length = item->length;
+	(*count)++;
+
+	/* Succeeded: the item is copied. */
+	return 0;
+}
+
+/* Frees some copies and leaves none. */
+static void
+clipboard_copies_free(
+	struct keiui_copy_item *copies,
+	unsigned *count)
+{
+	unsigned index;
+
+	/* Each copy's type and bytes. */
+	for (index = 0; index < *count; index++) {
+		free(copies[index].type);
+		free(copies[index].data);
+		copies[index].type = NULL;
+		copies[index].data = NULL;
+		copies[index].length = 0;
+	}
+
+	/* None is held. */
+	*count = 0U;
+}
+
+/* Tells whether an offer's type names hold a type (1), or not (0). */
+static int
+clipboard_type_listed(
+	char *const *types,
+	unsigned count,
+	const char *type)
+{
+	unsigned index;
+	int same;
+
+	/* Each name heard. */
+	for (index = 0; index < count; index++) {
+		same = strcmp(types[index], type);
+		if (same == 0)
+			return 1;
+	}
+
+	/* Not one of them. */
+	return 0;
+}
+
+/* Frees an offer's type names and leaves none. */
+static void
+clipboard_types_free(
+	char **types,
+	unsigned *count)
+{
+	unsigned index;
+
+	/* Each name. */
+	for (index = 0; index < *count; index++) {
+		free(types[index]);
+		types[index] = NULL;
+	}
+
+	/* None is held. */
+	*count = 0U;
 }
 
 /* Finds the paste of a number; KEIUI_PASTES for none. */
@@ -2284,18 +2554,21 @@ clipboard_paste_find(
 }
 
 /*
- * Takes the window's own selection as a paste's data (too long: EFBIG, told
- * with the paste's end); ENOENT when there is none, ENOMEM.
+ * Takes the window's own selection of a type as a paste's data (too long:
+ * EFBIG, told with the paste's end); ENOENT when there is none, ENOMEM.
  */
 static int
 clipboard_paste_own(
 	const struct kl_window *window,
 	struct keiui_paste *paste,
-	unsigned selection)
+	unsigned selection,
+	const char *type)
 {
+	const struct keiui_copy_item *item;
 	const char *text;
 	size_t length;
 	char *copy;
+	int plain;
 
 	/* The selection's text. */
 	text = window->clipboard;
@@ -2303,6 +2576,18 @@ clipboard_paste_own(
 	if (selection == KL_SELECTION_PRIMARY) {
 		text = window->primary_text;
 		length = window->primary_length;
+	}
+
+	/* Another type of the clipboard is an item beside the text. */
+	plain = strcmp(type, CLIPBOARD_TYPE_PLAIN);
+	if (plain != 0) {
+		text = NULL;
+		length = 0;
+		item = clipboard_copy_find(window->copies, window->copy_count, type);
+		if (item != NULL) {
+			text = item->data;
+			length = item->length;
+		}
 	}
 
 	/* Nothing was copied or selected. */
@@ -2328,27 +2613,40 @@ clipboard_paste_own(
 	return 0;
 }
 
-/* Asks another program for its selection's text through a pipe, read by later dispatches; ENOENT, ENOMEM. */
+/* Asks another program for its selection's data of a type through a pipe, read by later dispatches; ENOENT, ENOMEM. */
 static int
 clipboard_paste_receive(
 	struct kl_window *window,
 	struct keiui_paste *paste,
-	unsigned selection)
+	unsigned selection,
+	const char *type)
 {
 	const struct keiui_data_device *data;
-	const char *type;
+	const char *mime;
 	uint64_t now;
 	int pipes[2];
+	int listed;
+	int plain;
 	int error;
 
-	/* The offer must have text. */
+	/* The offer must have text, or the type asked for. */
 	data = clipboard_device(window);
+	plain = strcmp(type, CLIPBOARD_TYPE_PLAIN);
 	if (selection == KL_SELECTION_PRIMARY) {
 		if (window->primary_offer == NULL || !window->primary_offer_text)
 			return ENOENT;
 	} else {
-		if (data == NULL || data->offer == NULL || !data->offer_text)
+		if (data == NULL || data->offer == NULL)
 			return ENOENT;
+		if (plain == 0 && !data->offer_text)
+			return ENOENT;
+
+		/* A type beside the text is asked for by its name. */
+		if (plain != 0) {
+			listed = clipboard_type_listed(data->offer_types, data->offer_type_count, type);
+			if (!listed)
+				return ENOENT;
+		}
 	}
 
 	/* The pipe, whose reading end does not block. */
@@ -2356,16 +2654,16 @@ clipboard_paste_receive(
 	if (error != 0)
 		return error;
 
-	/* The UTF-8 type where the owner has it, else plain text; its writing end goes to the owner. */
-	type = CLIPBOARD_TYPE_PLAIN;
+	/* The UTF-8 type where the owner has it for text, else the type asked for; its writing end goes to the owner. */
+	mime = type;
 	if (selection == KL_SELECTION_PRIMARY) {
 		if (window->primary_offer_utf8)
-			type = CLIPBOARD_TYPE_UTF8;
-		zwp_primary_selection_offer_v1_receive(window->primary_offer, type, pipes[1]);
+			mime = CLIPBOARD_TYPE_UTF8;
+		zwp_primary_selection_offer_v1_receive(window->primary_offer, mime, pipes[1]);
 	} else {
-		if (data->offer_utf8)
-			type = CLIPBOARD_TYPE_UTF8;
-		wl_data_offer_receive(data->offer, type, pipes[1]);
+		if (plain == 0 && data->offer_utf8)
+			mime = CLIPBOARD_TYPE_UTF8;
+		wl_data_offer_receive(data->offer, mime, pipes[1]);
 	}
 
 	/* The writing end is the owner's now. */

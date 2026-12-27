@@ -262,19 +262,26 @@ the comment in [keiland_window.h](../../include/libc/keiland/keiland_window.h):
 
 - `kl_window_copy_items` makes items of a type the clipboard and returns
   whether it did; a copy that fails leaves the last one (on Windows, a failure
-  after the clipboard was emptied leaves it empty). Only `text/plain` is
-  offered. `KL_COPY_SECRET` asks the clipboard's history not to keep the
-  copy, where the system can be asked: on Wayland the source also offers the
-  password managers' type `x-kde-passwordManagerHint` (whose data is the word
-  `secret`, never the text), which Keiland's history honours and other
-  compositors pass over; the Windows layer marks the copy, and fails it where
-  it cannot; the Android layer does not ask yet.
-- `kl_window_paste_start` gives the paste a number. Its end is a
-  `KL_WINDOW_PASTE` input (the number and 0 or an `errno` value) that a later
-  dispatch queues, never the call itself, and that is kept until the input
-  queue has room. `kl_window_paste_data` lends the bytes until
-  `kl_window_paste_end`, which also gives up a paste under way and takes its
-  input out of the queue.
+  after the clipboard was emptied leaves it empty). On Wayland every item is
+  offered under its own type (`KL_VERSION` 130): the first `text/plain` is the
+  text (offered as `text/plain;charset=utf-8` and `text/plain`, which
+  `kl_window_paste` and the drag's text use), and up to eight other types
+  beside it; a copy may have no text. A type that is empty or longer than 255
+  bytes, `text/plain;charset=utf-8` and the secret hint's name are left out.
+  Windows and Android offer `text/plain` only. `KL_COPY_SECRET` asks the
+  clipboard's history not to keep the copy, where the system can be asked: on
+  Wayland the source also offers the password managers' type
+  `x-kde-passwordManagerHint` (whose data is the word `secret`, never the
+  text), which Keiland's history honours and other compositors pass over; the
+  Windows layer marks the copy, and fails it where it cannot; the Android
+  layer does not ask yet.
+- `kl_window_paste_start` gives the paste a number; on Wayland the clipboard
+  is asked for any type it offers, by name (the primary selection, and Windows
+  and Android, for `text/plain` only). Its end is a `KL_WINDOW_PASTE` input
+  (the number and 0 or an `errno` value) that a later dispatch queues, never
+  the call itself, and that is kept until the input queue has room.
+  `kl_window_paste_data` lends the bytes until `kl_window_paste_end`, which
+  also gives up a paste under way and takes its input out of the queue.
 - The data comes whole or not at all: longer than the caller's limit is
   `EFBIG`; an owner that sends nothing for a second, or takes longer than
   ten, is `ETIMEDOUT` (on Windows a paste has one second from its start). A

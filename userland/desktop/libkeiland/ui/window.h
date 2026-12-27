@@ -56,6 +56,10 @@
 #define KEIUI_PASTES		8U
 #define KEIUI_SENDINGS		8U
 
+/* The most items beside the text a copy offers, and the most types of an offer remembered (as many as the compositor takes of a source). */
+#define KEIUI_COPY_ITEMS	8U
+#define KEIUI_OFFER_TYPES	32U
+
 /* The most fingers followed on the program's other surfaces. */
 #define KEIUI_WINDOW_FOREIGN	10U
 
@@ -164,15 +168,27 @@ struct keiui_outputs {
 };
 
 /*
+ * One item beside the text of a copy the window holds while it is the
+ * selection (clipboard.c): its type and its bytes, each the window's own
+ * memory, freed by the next copy or the window's close.
+ */
+struct keiui_copy_item {
+	char *type;
+	char *data;
+	size_t length;
+};
+
+/*
  * The data device the selection and the drags come through (clipboard.c):
  * one for all the windows of an application, and one of its own for a
  * window without one, so that a connection has a single device (a
  * compositor may let a source be read from one of them only).  It holds
  * the device, the selection's offer and whether it has text (and the UTF-8
- * type), the types heard of the offer being described, the window a drag is
- * over (NULL for none), and who it belongs to: the application or the
- * window, the other NULL.  It lives until the application or the window
- * closes; a zeroed record has no device.
+ * type) with the names of all its types, the types heard of the offer being
+ * described (kept apart, for a drag's offer may come before the selection's
+ * types are done with), the window a drag is over (NULL for none), and who
+ * it belongs to: the application or the window, the other NULL.  It lives
+ * until the application or the window closes; a zeroed record has no device.
  */
 struct keiui_data_device {
 	struct wl_data_device *device;
@@ -183,6 +199,10 @@ struct keiui_data_device {
 	int pending_uris;
 	int pending_image;
 	int pending_utf8;
+	char *pending_types[KEIUI_OFFER_TYPES];
+	unsigned pending_type_count;
+	char *offer_types[KEIUI_OFFER_TYPES];
+	unsigned offer_type_count;
 	struct kl_window *over;
 	struct kl_app *app;
 	struct kl_window *window;
@@ -588,8 +608,9 @@ struct kl_window {
 	 * The clipboard (clipboard.c): the data device manager, the record of
 	 * the data device the window uses (the application's, or own_data for
 	 * a window without one; NULL for a window that shares nothing), the
-	 * window's source while its text is the selection, and the window's own
-	 * copied text (which the source sends).
+	 * window's source while its copy is the selection, the window's own
+	 * copied text (NULL for a copy without one) and the items beside it
+	 * (which the source sends).
 	 */
 	struct wl_data_device_manager *data_manager;
 	struct keiui_data_device *data;
@@ -597,6 +618,8 @@ struct kl_window {
 	struct wl_data_source *data_source;
 	char *clipboard;
 	size_t clipboard_length;
+	struct keiui_copy_item copies[KEIUI_COPY_ITEMS];
+	unsigned copy_count;
 
 	/*
 	 * The clipboard by type (KL_VERSION 123, clipboard.c): the pastes under
