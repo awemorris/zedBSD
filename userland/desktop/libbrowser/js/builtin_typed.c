@@ -929,29 +929,35 @@ typed_get_own(
 	struct vm_property *property)
 {
 	struct typed_view *view;
+	struct vm_heap *heap;
+	const unsigned char *source;
 	uint32_t index;
 	vm_value object_value;
 	size_t mark;
 	int error;
 
+	/* Only an index of the view's is an element. */
 	view = (struct typed_view *)vm_value_as_cell(vm_object_now(object)->internal);
 	if (!typed_index(view, key, &index))
 		return 0;
 
 	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(view->heap);
+	heap = view->heap;
+	mark = vm_pin_enter(heap);
 	object_value = vm_value_cell(object);
-	vm_pin_argument(view->heap, &object_value);
+	vm_pin_argument(heap, &object_value);
 
-	error = typed_load(view->heap, view->buffer->data + view->offset + (size_t)index * typed_sizes[view->type], (int)view->type, &property->temporary);
+	/* The element's value, which is read before a cell for it is made. */
+	source = view->buffer->data + view->offset + (size_t)index * typed_sizes[view->type];
+	error = typed_load(heap, source, (int)view->type, &property->temporary);
 	if (error != 0) {
 		error = -error;
-		return vm_pin_return(view->heap, mark, error);
+		return vm_pin_return(heap, mark, error);
 	}
 	property->holder = vm_object_of(object_value);
 	property->value = &property->temporary;
 	property->attributes = VM_PROPERTY_DEFAULT;
-	return vm_pin_return(view->heap, mark, 1);
+	return vm_pin_return(heap, mark, 1);
 }
 
 static int
@@ -1151,15 +1157,17 @@ typed_make_view(
 {
 	struct typed_view *view;
 	struct vm_object *object;
-	struct vm_cell *roots[4];
+	struct vm_cell *roots[3];
 	unsigned index;
 	unsigned registered;
 	vm_value prototype_value;
+	vm_value view_value;
 	size_t mark;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &view_value);
 	vm_pin_argument(realm->heap, &buffer_object);
 	prototype_value = vm_value_cell(prototype);
 	vm_pin_argument(realm->heap, &prototype_value);
@@ -1173,9 +1181,8 @@ typed_make_view(
 	if (prototype_value != VM_VALUE_EMPTY)
 		roots[1] = &vm_object_now(vm_object_of(prototype_value))->cell;
 	roots[2] = vm_value_as_cell(buffer_object);
-	roots[3] = NULL;
 	registered = 0;
-	for (index = 0; index < 4U; index++) {
+	for (index = 0; index < 3U; index++) {
 		status = vm_heap_add_root(realm->heap, &roots[index]);
 		if (status != 0)
 			goto cleanup;
@@ -1190,7 +1197,7 @@ typed_make_view(
 	}
 
 	/* Keep the view and its backing object live while allocating the final wrapper. */
-	roots[3] = &view->cell;
+	view_value = vm_value_cell(view);
 	view->buffer_object = buffer_object;
 	view->buffer = typed_buffer_of(buffer_object);
 	view->offset = offset;
@@ -1205,7 +1212,7 @@ typed_make_view(
 	}
 
 	/* Native storage metadata is immutable and independent of user-modifiable prototype properties. */
-	object->internal = vm_value_cell(view);
+	object->internal = view_value;
 	if (data_view) {
 		object->kind = VM_KIND_DATA_VIEW;
 	} else {
