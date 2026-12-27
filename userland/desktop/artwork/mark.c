@@ -254,8 +254,11 @@ kl_mark_raster_layers(
 	/* Each pixel: every layer's weight summed over its samples. */
 	for (row = 0; row < pixels; row++) {
 		for (column = 0; column < pixels; column++) {
+			/* Nothing summed yet. */
 			for (layer = 0; layer < KL_MARK_LAYERS; layer++)
 				sums[layer] = 0.0f;
+
+			/* Every sample, measured once for all of them. */
 			for (sy = 0; sy < MARK_SAMPLES; sy++) {
 				for (sx = 0; sx < MARK_SAMPLES; sx++) {
 					x = ((float)column + ((float)sx + 0.5f) / MARK_SAMPLES - middle) / unit;
@@ -610,6 +613,8 @@ mark_measure(
 	point->squared = x * x + y * y;
 	if (point->squared > MARK_REACH_SQUARED)
 		return;
+
+	/* The point is within reach. */
 	point->reached = 1;
 	point->y = y;
 

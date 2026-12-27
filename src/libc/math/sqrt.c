@@ -11,13 +11,13 @@
  * Where the processor has floating-point registers, its square root
  * instruction gives the result (BUG-109): IEEE 754 requires it to be
  * correctly rounded, so it is the same result, only faster.  amd64 uses
- * SQRTSD and SQRTSS, arm64 FSQRT, riscv64 FSQRT.D and FSQRT.S.  Elsewhere (i386 without SSE, the
- * kernels' soft-float objects, sparc64, m68k) and wherever the compiler is
- * told not to use those registers, the significand is square-rooted in
- * integers, one result bit per step, the way square roots are taken by
- * hand in base two.  Fifty-five bits of root are produced, and a nonzero
- * final remainder becomes a sticky bit, so the one rounding at the end is
- * correct.
+ * SQRTSD and SQRTSS, arm64 FSQRT, riscv64 FSQRT.D and FSQRT.S.  Elsewhere
+ * (i386 without SSE, the kernels' soft-float objects, sparc64, m68k) and
+ * wherever the compiler is told not to use those registers, the significand
+ * is square-rooted in integers, one result bit per step, the way square
+ * roots are taken by hand in base two.  Fifty-five bits of root are
+ * produced, and a nonzero final remainder becomes a sticky bit, so the one
+ * rounding at the end is correct.
  */
 
 #include <fenv.h>

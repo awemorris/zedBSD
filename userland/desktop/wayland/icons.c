@@ -1274,8 +1274,12 @@ icon_tile_place(
 	/* The band. */
 	along = (x + ((float)pixels - y)) / (2.0f * (float)pixels);
 	band = (unsigned)(along * (float)ICON_TILE_BANDS);
+
+	/* The first band is one colour. */
 	if (band == 0U)
 		return 0;
+
+	/* So is the last one. */
 	if (band >= ICON_TILE_BANDS - 1U)
 		return 4;
 
@@ -1283,6 +1287,8 @@ icon_tile_place(
 	stripe = fabsf(along - ICON_TILE_STRIPE);
 	if (stripe < ICON_TILE_STRIPE_HALF)
 		return 2;
+
+	/* Before the stripe. */
 	if (along < ICON_TILE_STRIPE)
 		return 1;
 

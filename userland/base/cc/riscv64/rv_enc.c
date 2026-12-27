@@ -370,6 +370,8 @@ static const struct rv_form rv_forms[] = {
 	{ "fsub.d", RV_FMT_R_RM, 0x53, 0x7, 0x05, 0xFF, 4, { RV_FO_FD, RV_FO_FS1, RV_FO_FS2, RV_FO_RM }, 0xFF },
 	{ "fmul.d", RV_FMT_R_RM, 0x53, 0x7, 0x09, 0xFF, 4, { RV_FO_FD, RV_FO_FS1, RV_FO_FS2, RV_FO_RM }, 0xFF },
 	{ "fdiv.d", RV_FMT_R_RM, 0x53, 0x7, 0x0D, 0xFF, 4, { RV_FO_FD, RV_FO_FS1, RV_FO_FS2, RV_FO_RM }, 0xFF },
+	{ "fsqrt.s", RV_FMT_R_UNARY, 0x53, 0x7, 0x2C, 0x00, 3, { RV_FO_FD, RV_FO_FS1, RV_FO_RM, 0 }, 0xFF },
+	{ "fsqrt.d", RV_FMT_R_UNARY, 0x53, 0x7, 0x2D, 0x00, 3, { RV_FO_FD, RV_FO_FS1, RV_FO_RM, 0 }, 0xFF },
 
 	/*
 	 * Sign injection and comparison (funct3 selects the operation).
