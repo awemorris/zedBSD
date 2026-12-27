@@ -210,6 +210,10 @@ CONFIG_DRIVER_MP1_SDIO            ?= n
 #  - Depends: CONFIG_KERN_NET_ETHERNET
 CONFIG_DRIVER_MP1_ETHERNET        ?= n
 
+# [Moonphaser SoC v1 PCI Express root port driver]
+#  - Depends: CONFIG_DRIVER_PCI
+CONFIG_DRIVER_MP1_PCIE            ?= n
+
 # [PC/AT NE2000-compatible ISA Ethernet driver]
 #  - Depends: CONFIG_KERN_NET
 #  - Depends: CONFIG_KERN_NET_ETHERNET
