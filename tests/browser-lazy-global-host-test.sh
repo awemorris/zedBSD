@@ -5,13 +5,16 @@
 # whose link command names them: the library itself shows only the browser_
 # calls) and runs it, from the top of the tree.  Temporary files go under
 # TMPDIR, or build/tmp.  Last line: PASS or FAIL.
+# MIKUSCAPE_LINUX_BUILD names another build of it, and MIKUSCAPE_LINUX_SANITIZE
+# the sanitizers that build has (as for the make command).
 #   sh tests/browser-lazy-global-host-test.sh [BUILD_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 cd "$(dirname -- "$0")/.."
 out=${1:-${TMPDIR:-build/tmp}/browser-lazy-global}
-build=build/browser-linux
+build=${MIKUSCAPE_LINUX_BUILD:-build/browser-linux}
 library=$build/lib/libbrowser.so
+sanitize=${MIKUSCAPE_LINUX_SANITIZE:+-fsanitize=$MIKUSCAPE_LINUX_SANITIZE}
 mkdir -p "$out"
 [ -f "$library" ] || { echo "FAIL (no $library: build the Linux browser first)"; exit 1; }
 
@@ -29,7 +32,7 @@ for word in $link; do
 done
 
 # shellcheck disable=SC2086
-${CC:-cc} -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
+${CC:-cc} -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $sanitize \
     -I. -Iapps/keiland/include -I$build/include -Iuserland/desktop/libbrowser \
     tests/browser-lazy-global-host-test.c $objects $libraries -o "$out/test" ||
 	{ echo "FAIL (build)"; exit 1; }

@@ -68,6 +68,65 @@ check_pure(void)
 	}
 	free(out);
 
+	/* Direct CORS response header checks. */
+	if (net_cors_allows_origin("http://127.0.0.1:8080", "Access-Control-Allow-Origin: *\r\n", 32U, 0) != 1)
+		goto fail;
+	if (net_cors_allows_origin("http://127.0.0.1:8080", "Access-Control-Allow-Origin: *\r\n", 32U, 1) != 0)
+		goto fail;
+	if (net_cors_allows_origin("http://127.0.0.1:8080",
+	    "Access-Control-Allow-Origin: http://127.0.0.1:8080\r\nAccess-Control-Allow-Credentials: true\r\n", 93U, 1) != 1)
+		goto fail;
+	if (net_cors_allows_origin("http://127.0.0.1:8080",
+	    "Access-Control-Allow-Origin: http://127.0.0.1:8080\r\n", 52U, 1) != 0)
+		goto fail;
+	if (net_cors_allows_origin("null", "Access-Control-Allow-Origin: null\r\n", 35U, 0) != 1)
+		goto fail;
+	if (net_cors_allows_origin("null", "Access-Control-Allow-Origin: http://127.0.0.1:8080\r\n", 52U, 0) != 0)
+		goto fail;
+
+	/* Intermediate-hop CORS redirect checks. */
+	/* Same-origin initial hop needs no ACAO. */
+	if (net_http_cors_redirect_allowed(&u, "Origin: http://127.0.0.1:8080\r\n", 0, 0,
+	    NET_CREDENTIALS_OMIT, "", 0U) != 1)
+		goto fail;
+	/* Cross-origin initial hop (Origin != url) requires ACAO. */
+	if (net_http_cors_redirect_allowed(&u, "Origin: http://127.0.0.1:9090\r\n", 0, 0,
+	    NET_CREDENTIALS_OMIT, "", 0U) != 0)
+		goto fail;
+	if (net_http_cors_redirect_allowed(&u, "Origin: http://127.0.0.1:9090\r\n", 0, 0,
+	    NET_CREDENTIALS_OMIT, "Access-Control-Allow-Origin: http://127.0.0.1:9090\r\n", 52U) != 1)
+		goto fail;
+	/* Missing Origin header (e.g. file: page) checks against "null". */
+	if (net_http_cors_redirect_allowed(&u, NULL, 0, 0, NET_CREDENTIALS_OMIT, "", 0U) != 0)
+		goto fail;
+	if (net_http_cors_redirect_allowed(&u, NULL, 0, 0, NET_CREDENTIALS_OMIT,
+	    "Access-Control-Allow-Origin: *\r\n", 32U) != 1)
+		goto fail;
+	if (net_http_cors_redirect_allowed(&u, NULL, 0, 0, NET_CREDENTIALS_OMIT,
+	    "Access-Control-Allow-Origin: null\r\n", 35U) != 1)
+		goto fail;
+	if (net_http_cors_redirect_allowed(&u, NULL, 0, 0, NET_CREDENTIALS_OMIT,
+	    "Access-Control-Allow-Origin: http://127.0.0.1:8080\r\n", 52U) != 0)
+		goto fail;
+	/* Tainted hop checks against "null", rejecting fixed page origin. */
+	if (net_http_cors_redirect_allowed(&u, "Origin: http://127.0.0.1:8080\r\n", 2, 1,
+	    NET_CREDENTIALS_OMIT, "Access-Control-Allow-Origin: http://127.0.0.1:8080\r\n", 52U) != 0)
+		goto fail;
+	if (net_http_cors_redirect_allowed(&u, "Origin: http://127.0.0.1:8080\r\n", 2, 1,
+	    NET_CREDENTIALS_OMIT, "Access-Control-Allow-Origin: null\r\n", 35U) != 1)
+		goto fail;
+	/* Credentialed hop rejects "*" and missing ACAC: true. */
+	if (net_http_cors_redirect_allowed(&u, "Origin: http://127.0.0.1:9090\r\n", 0, 0,
+	    NET_CREDENTIALS_INCLUDE, "Access-Control-Allow-Origin: *\r\n", 32U) != 0)
+		goto fail;
+	if (net_http_cors_redirect_allowed(&u, "Origin: http://127.0.0.1:9090\r\n", 0, 0,
+	    NET_CREDENTIALS_INCLUDE, "Access-Control-Allow-Origin: http://127.0.0.1:9090\r\n", 52U) != 0)
+		goto fail;
+	if (net_http_cors_redirect_allowed(&u, "Origin: http://127.0.0.1:9090\r\n", 0, 0,
+	    NET_CREDENTIALS_INCLUDE,
+	    "Access-Control-Allow-Origin: http://127.0.0.1:9090\r\nAccess-Control-Allow-Credentials: true\r\n", 93U) != 1)
+		goto fail;
+
 	net_url_release(&u);
 	return 0;
 
