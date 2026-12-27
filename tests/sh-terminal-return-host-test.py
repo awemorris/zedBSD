@@ -138,6 +138,21 @@ mark = session.send(b"echo second-$((40+2))\n")
 report("terminal taken by a background command", session.wait_for(b"second-42", mark, 5.0), session)
 session.close()
 
+# A shell put in the background leaves the terminal to the shell that put it there.
+session = Session()
+mark = session.send(b"PS1='inner> ' " + shell.encode() + b" -i\n")
+session.wait_for(b"inner> ", mark)
+mark = session.send(b"kill -STOP $$\n")
+session.wait_for(b"ready> ", mark)
+session.send(b"bg\n")
+time.sleep(1.0)
+mark = session.send(b"echo second-$((40+2))\n")
+passed = session.wait_for(b"second-42", mark, 5.0)
+mark = session.send(b"echo third-$((40+2))\n")
+passed = session.wait_for(b"third-42", mark, 5.0) and passed
+report("a shell in the background does not take the terminal", passed, session)
+session.close()
+
 # A read that fails ends the shell, which says why.
 if os.path.exists("fails"):
     os.rename("fails", "fails.old")

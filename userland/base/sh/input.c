@@ -27,6 +27,7 @@
 #include <fcntl.h>
 #include <readline/history.h>
 #include <readline/readline.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -870,6 +871,10 @@ fill_terminal(
  * Makes the shell's group the terminal's foreground group again after a read
  * failed because another group was; returns whether that was the reason and
  * the terminal is the shell's now.
+ *
+ * Only the group of one of the shell's jobs, or one with no process left, is
+ * replaced: any other, such as the shell that put this one in the
+ * background, keeps the terminal.
  */
 static int
 terminal_take_back(
@@ -879,6 +884,7 @@ terminal_take_back(
 	pid_t group;
 	int active;
 	int error;
+	int own;
 
 	/* Only a shell with job control had the terminal for its group. */
 	active = sh_job_control_active();
@@ -890,6 +896,14 @@ terminal_take_back(
 	group = getpgrp();
 	if (foreground < 0 || foreground == group)
 		return 0;
+
+	/* A group that is not a job of this shell keeps the terminal while it lives. */
+	own = sh_job_has_group(foreground);
+	if (!own) {
+		error = kill(-foreground, 0);
+		if (error == 0 || errno != ESRCH)
+			return 0;
+	}
 
 	/* SIGTTOU is ignored by an interactive shell, so this is allowed. */
 	error = tcsetpgrp(0, group);

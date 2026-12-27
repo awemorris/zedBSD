@@ -167,6 +167,25 @@ sh_job_control_active(
 }
 
 /*
+ * Reports whether a process group is one of the shell's jobs.
+ */
+int
+sh_job_has_group(
+	pid_t group)
+{
+	struct job *job;
+
+	/* The job whose group it is. */
+	for (job = job_table; job != NULL; job = job->next) {
+		if (job->group == group)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
+}
+
+/*
  * Makes a job, not yet in the table.
  */
 void *
