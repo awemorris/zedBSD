@@ -16,14 +16,17 @@
  * keyboard's [ (the Japanese keyboard's @) is F10.  A letter typed with
  * shift starts a word in letters.
  *
- * While a conversion is shown, Space, Shift+Space, Down and Ctrl+Down give
- * the next candidate and Up and Ctrl+Up the one before; the window opens at
- * the second one asked for.  Henkan and Shift+Henkan then turn its pages,
- * as Page Down and Page Up do, and 1 to 9 choose a candidate on the page.
- * Left and Right (Ctrl+K and Ctrl+L) make the segment in focus shorter or
- * longer; with shift they move the focus.  Enter or Ctrl+M commits it all,
- * and Escape, Backspace and Ctrl+H go back to the kana.  A character typed
- * commits and starts anew.
+ * While a conversion is shown, Space, Shift+Space and Ctrl+Down give the next
+ * candidate and Up and Ctrl+Up the one before; the window opens at the second
+ * one asked for.  Henkan and Shift+Henkan then turn its pages, as Page Down
+ * and Page Up do, and 1 to 9 choose a candidate on the page and commit up to
+ * the segment in focus.  Left and Right (Ctrl+K and Ctrl+L) make the segment
+ * in focus shorter or longer, after which it and those after it show the
+ * characters typed until Space converts them; with shift they move the focus,
+ * and Ctrl+Left and Ctrl+Right move it to the first and the last segment.
+ * Down and Ctrl+N commit up to the segment in focus and Enter or Ctrl+M all;
+ * Escape, Backspace and Ctrl+H go back to the kana.  A character typed commits
+ * and starts anew.
  *
  * The keys of ATOK that have no operation here are swallowed while something
  * is composed, so that they do not reach the application; any other key with
@@ -33,6 +36,13 @@
  */
 
 #include "ja.h"
+
+/*
+ * The codes Ctrl+Left and Ctrl+Right stand for in the other tables: the first
+ * and the last segment.  They are past every evdev code.
+ */
+#define KEYS_CODE_FOCUS_FIRST	0x10000U
+#define KEYS_CODE_FOCUS_LAST	0x10001U
 
 /*
  * One key, with the modifiers held, that ATOK uses for something this
@@ -84,7 +94,7 @@ static const struct keys_discarded keys_discarded_table[] = {
 
 static void keys_type(struct ja_core *core, const struct ime_key *key, struct ime_output *out);
 static bool keys_modifier(uint32_t code);
-static bool keys_control(const struct ja_core *core, const struct ime_key *key, struct ime_key *stands_for);
+static bool keys_control(const struct ime_key *key, struct ime_key *stands_for);
 static bool keys_unused(const struct ime_key *key);
 static bool keys_is_printable(const struct ime_key *key);
 static bool keys_is_upper(uint32_t character);
@@ -125,7 +135,7 @@ ja_keys_handle(
 
 	/* Ctrl alone with one of its keys acts as the key it stands for. */
 	if (composing && held == IME_MOD_CTRL) {
-		taken = keys_control(core, key, &stands_for);
+		taken = keys_control(key, &stands_for);
 		if (taken) {
 			/* A combination that stands for nothing is swallowed. */
 			if (stands_for.code == 0U)
@@ -235,7 +245,6 @@ keys_modifier(
  */
 static bool
 keys_control(
-	const struct ja_core *core,
 	const struct ime_key *key,
 	struct ime_key *stands_for)
 {
@@ -250,11 +259,7 @@ keys_control(
 		code = IME_KEY_ENTER;
 		break;
 	case 'n':
-		/* Down, which commits a composition; in a conversion it has no operation yet. */
 		code = IME_KEY_DOWN;
-		if (core->converting)
-			code = 0;
-
 		break;
 	case 'g':
 		code = IME_KEY_DELETE;
@@ -295,9 +300,14 @@ keys_control(
 			code = IME_KEY_ENTER;
 			break;
 		case IME_KEY_LEFT:
+			/* The first segment of a conversion; no operation in a composition. */
+			code = KEYS_CODE_FOCUS_FIRST;
+			break;
 		case IME_KEY_RIGHT:
+			code = KEYS_CODE_FOCUS_LAST;
+			break;
 		case IME_KEY_BACKSPACE:
-			/* Keys with no operation here: the caret's ends, the undo of a commit. */
+			/* No operation here: the undo of a commit. */
 			code = 0;
 			break;
 		default:
@@ -451,9 +461,23 @@ keys_converting(
 	/* The keys of a conversion. */
 	switch (key->code) {
 	case IME_KEY_SPACE:
-	case IME_KEY_DOWN:
 		/* The next candidate, with shift too. */
 		ja_core_next_candidate(core, 1);
+		return;
+	case IME_KEY_DOWN:
+		/* Commits up to the segment in focus; with shift, the next candidate. */
+		if (shift) {
+			ja_core_next_candidate(core, 1);
+		} else {
+			ja_core_commit_focus(core, out);
+		}
+
+		return;
+	case KEYS_CODE_FOCUS_FIRST:
+		ja_core_focus_edge(core, -1);
+		return;
+	case KEYS_CODE_FOCUS_LAST:
+		ja_core_focus_edge(core, 1);
 		return;
 	case IME_KEY_HENKAN:
 		/* Forward, or back with shift. */
@@ -510,11 +534,13 @@ keys_converting(
 		break;
 	}
 
-	/* A number chooses a candidate on the open window's page. */
+	/* A number chooses a candidate on the open window's page and commits up to the segment in focus. */
 	if (key->code >= IME_KEY_1 && key->code <= IME_KEY_9 && !shift) {
 		handled = ja_core_select_on_page(core, key->code - IME_KEY_1);
-		if (handled)
+		if (handled) {
+			ja_core_commit_focus(core, out);
 			return;
+		}
 	}
 
 	/* An open window swallows 0, which would ask ATOK for another list of candidates. */

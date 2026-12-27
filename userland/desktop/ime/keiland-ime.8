@@ -30,8 +30,8 @@ Drops the text.
 The arrows to the left and right, Delete and Shift+Down do nothing.
 .SS While a conversion is shown
 .TP
-Space, Shift+Space, Down, Ctrl+Down
-Chooses the next candidate. The candidate window opens at the second one asked for.
+Space, Shift+Space, Ctrl+Down, Shift+Down
+Chooses the next candidate. The candidate window opens at the second one asked for. After the length of the segment in focus was changed, it converts that segment and those after it instead.
 .TP
 Up, Ctrl+Up
 Chooses the candidate before.
@@ -43,16 +43,22 @@ Page Down, Page Up
 Shows the next page of candidates, or the page before.
 .TP
 1 to 9
-Chooses a candidate on the window's page. While the window is open, 0 does nothing.
+Chooses a candidate on the window's page and commits the text up to the segment in focus. While the window is open, 0 does nothing.
 .TP
 Left, Ctrl+K
-Makes the segment in focus one character shorter.
+Makes the segment in focus one character shorter. It and the segments after it then show the characters typed, until converted again.
 .TP
 Right, Ctrl+L
-Makes it one character longer.
+Makes it one character longer, with the same effect.
 .TP
 Shift+Left, Shift+Right
 Moves the focus to the segment before or after.
+.TP
+Ctrl+Left, Ctrl+Right
+Moves the focus to the first or the last segment.
+.TP
+Down, Ctrl+N
+Commits the text up to the segment in focus; the rest stays converted.
 .TP
 Enter, Ctrl+M
 Commits the whole text.
