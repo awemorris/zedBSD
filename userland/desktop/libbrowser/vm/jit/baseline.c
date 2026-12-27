@@ -1189,6 +1189,12 @@ vm_jit_bl_callee(
 	case VM_JIT_C_PROP_PUT:
 		function.property = vm_jit_put_prop;
 		break;
+	case VM_JIT_C_PROP_GET_GLOBAL:
+		function.property = vm_jit_get_global;
+		break;
+	case VM_JIT_C_PROP_PUT_GLOBAL:
+		function.property = vm_jit_put_global;
+		break;
 	case VM_JIT_C_LEAVE:
 		function.leave = vm_jit_leave;
 		break;
@@ -1590,6 +1596,9 @@ vm_jit_bl_template(
 		break;
 	case VM_OP_GET_PROP:
 	case VM_OP_PUT_PROP:
+	case VM_OP_GET_GLOBAL:
+	case VM_OP_GET_GLOBAL_TYPEOF:
+	case VM_OP_PUT_GLOBAL:
 		result = vm_jit_bl_property(bl, pc, op);
 		break;
 	default:

@@ -657,7 +657,10 @@ struct vm_heap {
 	struct vm_realm *incumbent;
 	struct interpreter *incumbent_floor;
 
-	/* How the global variable caches fared since they were last added to the process's counters: hits, misses looked at, misses given up on. */
+	/*
+	 * How the global variable caches fared since they were last added to the process's counters: hits answered by the
+	 * instructions' own functions (machine code's short functions count none), misses looked at, misses given up on.
+	 */
 	uint64_t ic_global_counts[3];
 
 	/* The just-in-time compilers' part: their configuration and mode, the units' states, the code memory and the counts. */
