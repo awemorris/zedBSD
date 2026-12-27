@@ -925,6 +925,12 @@ vm_object_replace(
 	made->element_capacity = elements;
 	memcpy(vm_object_elements(made), vm_object_elements(old), (size_t)old->element_capacity * sizeof(vm_value));
 
+#if VM_GC_TEST_STACK
+	/* The old slots and elements are none of the object's any more, which a test that replaces every object shows to who still uses them. */
+	if (vm_heap_grows_always(heap))
+		vm_heap_fill_stale(heap, &old->cell, vm_object_slots(old), (size_t)object_slot_capacity(old) + old->element_capacity);
+#endif
+
 	/* The old cell stands for the new one; no shape or element of it is found any more. */
 	old->shape = &vm_shape_stale;
 	old->element_capacity = 0U;
@@ -932,7 +938,7 @@ vm_object_replace(
 	old->cell.gc |= VM_GC_STALE;
 
 #if VM_GC_TEST_STACK
-	/* The rest of it is none of the object's any more, which a test that replaces every object shows to who still reads it. */
+	/* Nor are the fields. */
 	if (vm_heap_grows_always(heap)) {
 		old->internal = VM_VALUE_EMPTY;
 		old->length = OBJECT_STALE_FILL;
@@ -944,6 +950,9 @@ vm_object_replace(
 			((struct vm_function *)old)->data = VM_VALUE_EMPTY;
 			((struct vm_function *)old)->source = VM_VALUE_EMPTY;
 			((struct vm_function *)old)->bound_target = VM_VALUE_EMPTY;
+		} else if (old->cell.type == &object_proxy_type) {
+			((struct vm_proxy *)old)->target = VM_VALUE_EMPTY;
+			((struct vm_proxy *)old)->handler = VM_VALUE_EMPTY;
 		}
 	}
 #endif

@@ -323,6 +323,16 @@ struct vm_test_stack {
 	const void *base;
 	const void *thread;
 };
+
+/* The most replaced objects the test of replacing objects fills between two looks at them. */
+#define VM_TEST_STALES		256U
+
+/* What was filled of a replaced object: the cell, its slots and elements, and how many values they are. */
+struct vm_test_stale {
+	const struct vm_cell *cell;
+	const vm_value *words;
+	size_t count;
+};
 #endif
 
 struct vm_heap {
@@ -724,6 +734,10 @@ struct vm_heap {
 	unsigned test_making_fixed;
 	unsigned test_stack_count;
 	struct vm_test_stack test_stacks[VM_TEST_STACKS];
+
+	/* The objects the test of replacing objects filled since it last looked at them (vm_heap_fill_stale), and how many there are. */
+	struct vm_test_stale test_stales[VM_TEST_STALES];
+	unsigned test_stale_count;
 #endif
 };
 
@@ -931,6 +945,7 @@ vm_cache_global_plain(
 /* Whether every object that gets a property or an element is replaced, room or not: a test's, of the programs of the test of moving. */
 #if VM_GC_TEST_STACK
 #define vm_heap_grows_always(heap)	((heap)->grow_always)
+void vm_heap_fill_stale(struct vm_heap *heap, const struct vm_cell *cell, vm_value *words, size_t count);
 #else
 #define vm_heap_grows_always(heap)	(0)
 #endif
