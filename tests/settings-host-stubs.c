@@ -347,6 +347,7 @@ HOST_WEAK int kl_system_account_add_key(struct kl_system *s, const char *p, cons
 HOST_WEAK int kl_system_account_administer(struct kl_system *s, const char *p, const char *op, uint32_t *r) { (void)s; (void)p; (void)op; (void)r; return ENOTSUP; }
 HOST_WEAK int kl_system_account_enrolled(const struct kl_system *s, unsigned *pin, unsigned *keys) { (void)s; if (pin) *pin = 0; if (keys) *keys = 0; return 0; }
 HOST_WEAK int kl_system_account_key_cancel(struct kl_system *s) { (void)s; return 0; }
+HOST_WEAK int kl_system_account_key_enrolled(const struct kl_system *s, unsigned *kind, char *name, size_t size) { (void)s; if (kind) *kind = 0U; if (name && size > 0) name[0] = '\0'; return 0; }
 HOST_WEAK int kl_system_account_key_info(struct kl_system *s, uint32_t *r) { (void)s; (void)r; return ENOTSUP; }
 HOST_WEAK int kl_system_account_key_info_get(const struct kl_system *s, struct kl_system_key_info *info) { (void)s; if (info) memset(info, 0, sizeof(*info)); return ENOTSUP; }
 HOST_WEAK int kl_system_account_key_options(const struct kl_system *s, unsigned *kp, unsigned *kt) { (void)s; if (kp) *kp = 0; if (kt) *kt = 0; return 0; }

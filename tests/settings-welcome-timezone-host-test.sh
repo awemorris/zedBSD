@@ -10,7 +10,7 @@
 set -u
 cd "$(dirname -- "$0")/.."
 top="$(pwd -P)"
-base="${1:-$top/build/tmp/welcome-timezone}"
+base="${1:-$top/build/tmp/settings-welcome-timezone-host}"
 mkdir -p "$base" || { echo "FAIL mkdir"; echo "settings-welcome-timezone-host-test: FAIL"; exit 1; }
 out="$(mktemp -d "$base/run-XXXXXX")"
 status=0
