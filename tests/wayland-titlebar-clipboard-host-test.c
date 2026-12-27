@@ -1052,6 +1052,23 @@ test_lock(void)
 	length = test_receive(offer, received, sizeof(received));
 	test_check(length == 0U, "log out: an old offer reads nothing");
 
+	/* While locked, a client that gets the keyboard reads nothing; after the unlock the same offer reads it. */
+	test_reset();
+	test_field("MARKlocked");
+	test_cursor(0, 10);
+	test_key(FIELD_KEY_C, SEAT_CTRL);
+	kwl_clipboard_history_clear(&test_server, "lock");
+	test_server.locked = 1U;
+	test_server.focus = &test_app_surface;
+	test_server.selection_client = 0U;
+	kwl_data_focus(&test_server, &test_app_surface);
+	offer = test_last_offer(&test_app_client);
+	length = test_receive(offer, received, sizeof(received));
+	test_check(offer != NULL && length == 0U, "locked: a new focus reads nothing of the copy");
+	test_server.locked = 0U;
+	length = test_receive(offer, received, sizeof(received));
+	test_check(length == 10U && memcmp(received, "MARKlocked", 10) == 0, "unlocked: the same offer reads the copy");
+
 	/* A stale compositor text (another selection since) goes with the lock. */
 	test_reset();
 	test_field("staleMARK");
