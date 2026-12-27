@@ -106,6 +106,7 @@ builtin_install_lazy(
 	struct vm_object *global;
 	struct vm_object *anchor;
 	vm_value array;
+	vm_value bound;
 	unsigned index;
 	size_t mark;
 	size_t slot;
@@ -127,6 +128,7 @@ builtin_install_lazy(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &bound);
 	for (slot = 0; slot < JS_PRIMORDIALS; slot++)
 		values[slot] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(realm->heap, values, JS_PRIMORDIALS);
@@ -154,15 +156,18 @@ builtin_install_lazy(
 	 * a function with a this and arguments), and Promise's reject and resolve
 	 * bound to Promise.
 	 */
-	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_CALL], &values[JS_PRIMORDIAL_CALL], 1, &values[JS_PRIMORDIAL_CALL_UNCURRIED]);
+	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_CALL], &values[JS_PRIMORDIAL_CALL], 1, &bound);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
-	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_PROMISE_REJECT], &values[JS_PRIMORDIAL_PROMISE], 1, &values[JS_PRIMORDIAL_PROMISE_REJECT_BOUND]);
+	values[JS_PRIMORDIAL_CALL_UNCURRIED] = bound;
+	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_PROMISE_REJECT], &values[JS_PRIMORDIAL_PROMISE], 1, &bound);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
-	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_PROMISE_RESOLVE], &values[JS_PRIMORDIAL_PROMISE], 1, &values[JS_PRIMORDIAL_PROMISE_RESOLVE_BOUND]);
+	values[JS_PRIMORDIAL_PROMISE_REJECT_BOUND] = bound;
+	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_PROMISE_RESOLVE], &values[JS_PRIMORDIAL_PROMISE], 1, &bound);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
+	values[JS_PRIMORDIAL_PROMISE_RESOLVE_BOUND] = bound;
 
 	/* The natives Iterator's helper objects' next and return are, which run the part's when it is made. */
 	error = js_builtin_iterator_helper_natives(realm, &values[JS_PRIMORDIAL_HELPER_NEXT], &values[JS_PRIMORDIAL_HELPER_RETURN]);
