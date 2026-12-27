@@ -7748,8 +7748,10 @@ view_show_page(
 			memmove(view->history_posted, view->history_posted + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history_posted[0]));
 			memmove(view->history_entries, view->history_entries + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history_entries[0]));
 			memmove(view->history_left, view->history_left + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history_left[0]));
-			/* The last record moved down with the others: what it held is the one below's now. */
+
+			/* The last record has moved down, so what is left in its place must not release what it held. */
 			memset(&view->history_left[VIEW_HISTORY_MAX - 1U], 0, sizeof(view->history_left[0]));
+
 			view->history_count--;
 			for (index = view->kept_count; index > 0; index--) {
 				if (view->kept[index - 1U].index == 0)
