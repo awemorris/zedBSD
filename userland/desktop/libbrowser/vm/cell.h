@@ -219,9 +219,11 @@ struct vm_weak_span {
  * to the ephemerons after the visit alone.  Where the table has no other slot,
  * visit is a function that does nothing.
  *
- * span reports where the ephemerons are, all of them in the table's own cell;
- * one with an empty key is none, and its value is not looked at.  A key is a
- * cell, as a rule; one that is not never dies.
+ * span reports where the ephemerons are, all of them in the table's own cell,
+ * or, for a type that the heap never moves, in memory outside the heap that
+ * the table has as long as it lives and leaves where it is while a collection
+ * runs; one with an empty key is none, and its value is not looked at.  A key
+ * is a cell, as a rule; one that is not never dies.
  * weed is called each time the collector found keys dead, which it may more
  * than once for one allocation, when their places, died of them this time,
  * have VM_VALUE_EMPTY for the key and the value.  It may move the others

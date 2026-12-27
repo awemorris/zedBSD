@@ -1644,12 +1644,13 @@ verify_ephemerons(
 	}
 }
 
-/* Tells whether the ephemerons a table says it has are in its cell, all of them. */
+/* Tells whether the ephemerons a table says it has are in its cell, all of them, or may be elsewhere. */
 static int
 verify_span(
 	const struct vm_cell *cell,
 	const struct vm_weak_span *span)
 {
+	uintptr_t first;
 	size_t bytes;
 	size_t offset;
 	size_t room;
@@ -1658,9 +1659,14 @@ verify_span(
 	if (span->count == 0U)
 		return 1;
 
-	/* The first is past the header; one before the cell has an offset larger than any cell. */
+	/* One that is never moved may have them elsewhere, in memory the heap knows nothing of. */
+	first = (uintptr_t)span->first;
 	bytes = (size_t)cell->size * 8U;
-	offset = (size_t)((uintptr_t)span->first - (uintptr_t)cell);
+	if ((cell->gc & VM_GC_FIXED) != 0U && first - (uintptr_t)cell >= bytes)
+		return first != 0U && first % sizeof(vm_value) == 0U && span->stride >= 2U;
+
+	/* The first is past the header; one before the cell has an offset larger than any cell. */
+	offset = (size_t)(first - (uintptr_t)cell);
 	if (offset < sizeof(*cell) || offset > bytes || span->stride < 2U)
 		return 0;
 

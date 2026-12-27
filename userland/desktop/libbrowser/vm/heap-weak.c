@@ -21,11 +21,13 @@
  * key by then is dead.
  *
  * Ephemerons that hold one another in a row, in the worst order, take one look
- * for each of them.  A collection therefore looks at all of them twice, which
- * is enough as a rule, and then lists those that still wait under the address
- * of their key.  From there on a cell that is reached has what waits for it
- * moved to the ephemerons whose value is next (heap_index_reached), and every
- * one is looked at once.  Without memory for the list the looks go on.
+ * for each of them.  A collection therefore looks at all of them twice at most,
+ * which is enough as a rule, and then lists those that still wait under the
+ * address of their key.  One look is enough when it leaves none that waits and
+ * leads to no further table.  From the list on, a cell that is reached has what
+ * waits for it moved to the ephemerons whose value is next
+ * (heap_index_reached), and every one is looked at once.  Without memory for
+ * the list the looks go on.
  *
  * All of this is the same for a copy and for a marking, but for what it is
  * that tells whether a cell has been reached (weak_find), and for what visits
@@ -113,7 +115,7 @@ _Static_assert(sizeof(struct heap_index) % 8U == 0U, "the places follow the reco
 /* Forward declarations. */
 static void weak_bring(struct vm_visitor *visitor);
 static int weak_round(struct vm_visitor *visitor);
-static int weak_round_table(struct vm_visitor *visitor, struct vm_cell *table);
+static int weak_round_table(struct vm_visitor *visitor, struct vm_cell *table, int *waits);
 static void weak_drain(struct vm_visitor *visitor);
 static enum weak_state weak_state_of(const struct heap_space *space, const vm_value *entry, struct vm_cell **key);
 static int weak_find(const struct heap_space *space, vm_value value, vm_value *now);
@@ -427,20 +429,26 @@ weak_bring(
 	} while (any);
 }
 
-/* Looks at all the ephemerons once, and visits the values whose key has been reached, with all they lead to; tells whether there was one. */
+/* Looks at all the ephemerons once, and visits the values whose key has been reached, with all they lead to; tells whether another look may find more. */
 static int
 weak_round(
 	struct vm_visitor *visitor)
 {
 	const struct vm_weak_table *head;
+	struct heap_space *space;
+	struct vm_cell *first;
 	struct vm_cell *table;
 	int found;
+	int waits;
 	int any;
 
 	/* The tables that are reached meanwhile are linked before these, and are the next round's. */
+	space = heap_space_of(visitor->heap);
+	first = space->weak_tables;
+	waits = 0;
 	any = 0;
-	for (table = heap_space_of(visitor->heap)->weak_tables; table != NULL; table = head->next_weak) {
-		found = weak_round_table(visitor, table);
+	for (table = first; table != NULL; table = head->next_weak) {
+		found = weak_round_table(visitor, table, &waits);
 		if (found)
 			any = 1;
 
@@ -449,14 +457,19 @@ weak_round(
 	}
 
 	/* When there was none every ephemeron was looked at with what is reached in the end. */
-	return any;
+	if (!any)
+		return 0;
+
+	/* What it led to matters to those that were seen to wait, and to the tables that nobody has looked at yet. */
+	return waits || space->weak_tables != first;
 }
 
-/* Does so for one table. */
+/* Does so for one table, and tells whether it had one whose key has been reached; waits is set when it had one that waits for its key. */
 static int
 weak_round_table(
 	struct vm_visitor *visitor,
-	struct vm_cell *table)
+	struct vm_cell *table,
+	int *waits)
 {
 	struct heap_space *space;
 	struct vm_weak_span span;
@@ -473,6 +486,8 @@ weak_round_table(
 	for (index = 0; index < span.count; index++) {
 		entry = &span.first[index * span.stride];
 		state = weak_state_of(space, entry, &key);
+		if (state == WEAK_WAITS)
+			*waits = 1;
 		if (state != WEAK_READY)
 			continue;
 

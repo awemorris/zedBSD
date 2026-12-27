@@ -608,8 +608,8 @@ void heap_mark_drain(struct vm_visitor *visitor);
  * (heap_weak_reached), and asks for the ephemerons of all of them after the
  * last other cell was visited: a copy by heap_weak_copied, which also puts a
  * table that is not young and refers to a young cell in the remember set
- * again, and a marking by heap_weak_marked, once or twice, and then by
- * heap_weak_settle.
+ * again, and a marking by heap_weak_marked, again each time the user or the
+ * fixed cells that are kept led to more, and then by heap_weak_settle.
  *
  * The tables that were reached are linked from weak_tables, which is empty
  * whenever no collection runs: heap_weak_copied leaves it so, and so does

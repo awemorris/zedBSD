@@ -22,7 +22,8 @@
  * and the heap lets it mark an entry's value only once the entry's key is
  * reached some other way (an ephemeron), then drops the entries whose keys
  * were not.  They have no walks, so nothing holds their tables in place and
- * the collector may compact one.
+ * the collector may compact one.  The heap of vm/cell.h knows such tables of
+ * itself: it is told where the entries are, and tells how many have died.
  *
  * Not in this pass: Map.groupBy and the Set methods of ES2025 (union and the
  * others).
@@ -32,6 +33,7 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -60,6 +62,10 @@ struct collection_entry {
  */
 struct collection_table {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	/* The collector's, in a weak collection's table (struct vm_weak_table). */
+	struct vm_cell *next_weak;
+#endif
 	struct collection_entry *entries;
 	uint32_t *buckets;
 	uint32_t count;
@@ -70,11 +76,24 @@ struct collection_table {
 	uint32_t reserved;
 };
 
+#if VM_HEAP_NEW
+/* An entry as the collector sees it: its key, its value after that, and the next one a whole number of values further on. */
+_Static_assert(offsetof(struct collection_table, next_weak) == offsetof(struct vm_weak_table, next_weak), "the table begins as one with ephemerons does");
+_Static_assert(offsetof(struct collection_entry, value) == offsetof(struct collection_entry, key) + sizeof(vm_value), "the value follows the key");
+_Static_assert(sizeof(struct collection_entry) % sizeof(vm_value) == 0U, "the entries are a whole number of values apart");
+#endif
+
 static void collection_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void collection_weak_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if VM_HEAP_NEW
+static void collection_weak_span(struct vm_cell *cell, struct vm_weak_span *span);
+static void collection_weak_weed(struct vm_cell *cell, size_t died);
+#else
 static void collection_weak_visit(struct vm_heap *heap, struct vm_cell *cell);
 static void collection_weak_clear(struct vm_heap *heap, struct vm_cell *cell);
 static void collection_weak_update(struct vm_heap *heap, struct vm_cell *cell);
+#endif
+static void collection_weak_pack(struct collection_table *table);
 static void collection_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int collection_install_one(struct vm_realm *realm, const char *name, uint32_t kind, struct vm_object **prototype);
 static int collection_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -116,6 +135,17 @@ static const struct vm_cell_type collection_type = {
 	"collection", collection_trace, collection_finalize, VM_CELL_LAZY_SWEEP
 };
 
+#if VM_HEAP_NEW
+/* What the heap asks of a weak collection's table: where the entries are, and to drop those it has emptied. */
+static const struct vm_weak_table_type collection_weak_part = {
+	collection_weak_span, collection_weak_weed
+};
+
+/* The cell type of a weak collection's table: it has nothing but the entries, which the heap comes to after all else. */
+static const struct vm_cell_type collection_weak_type = {
+	"weak collection", collection_weak_trace, collection_finalize, VM_CELL_LAZY_SWEEP, NULL, NULL, &collection_weak_part
+};
+#else
 /* The cell type of a weak collection's table: it marks nothing itself, and the heap settles it after the strong marks. */
 static const struct vm_cell_type collection_weak_type = {
 	"weak collection", collection_weak_trace, collection_finalize, VM_CELL_LAZY_SWEEP
@@ -125,6 +155,7 @@ static const struct vm_cell_type collection_weak_type = {
 static const struct vm_weak_type collection_weak_part = {
 	collection_weak_visit, collection_weak_clear, collection_weak_update
 };
+#endif
 
 /* The methods of each collection's prototype (the kinds whose this they take are the bits). */
 struct collection_method {
@@ -233,6 +264,54 @@ collection_trace(
 	}
 }
 
+#if VM_HEAP_NEW
+/* Visits nothing: a weak table has no slot but those of its entries. */
+static void
+collection_weak_trace(
+	struct vm_visitor *visitor,
+	struct vm_cell *cell)
+{
+	UNUSED_PARAMETER(visitor);
+	UNUSED_PARAMETER(cell);
+}
+
+/* Tells the heap where the entries are; a removed one has the empty value for its key. */
+static void
+collection_weak_span(
+	struct vm_cell *cell,
+	struct vm_weak_span *span)
+{
+	struct collection_table *table;
+
+	/* A table that never had an entry has no memory for them. */
+	table = (struct collection_table *)cell;
+	span->first = NULL;
+	if (table->entries != NULL)
+		span->first = &table->entries[0].key;
+
+	/* All that were used. */
+	span->stride = sizeof(struct collection_entry) / sizeof(vm_value);
+	span->count = table->count;
+}
+
+/* Drops the entries that the heap has emptied, died of them. */
+static void
+collection_weak_weed(
+	struct vm_cell *cell,
+	size_t died)
+{
+	struct collection_table *table;
+
+	/* A weak table has no walks (no iterator or forEach), so nothing holds its entries in place. */
+	table = (struct collection_table *)cell;
+	assert(table->holds == 0 && died <= table->size);
+	table->size -= (uint32_t)died;
+	collection_weak_pack(table);
+
+	/* What is left is what the program has in it. */
+	assert(table->count == table->size);
+}
+#else
 /* Hands a weak table to the heap, which visits it once the strong marks are done. */
 static void
 collection_weak_trace(
@@ -275,8 +354,6 @@ collection_weak_clear(
 	struct collection_entry *entry;
 	struct vm_cell *key;
 	uint32_t index;
-	uint32_t bucket;
-	uint32_t to;
 	int marked;
 	int removed;
 
@@ -304,24 +381,8 @@ collection_weak_clear(
 	if (!removed)
 		return;
 
-	/* Moves the live entries up over the empty ones. */
-	to = 0;
-	for (index = 0; index < table->count; index++) {
-		if (table->entries[index].key == VM_VALUE_EMPTY)
-			continue;
-		table->entries[to] = table->entries[index];
-		to++;
-	}
-	table->count = to;
-
-	/* Chains the entries again in the buckets the table has (no allocation). */
-	for (index = 0; index < table->bucket_count; index++)
-		table->buckets[index] = COLLECTION_NONE;
-	for (index = 0; index < table->count; index++) {
-		bucket = table->entries[index].hash & (table->bucket_count - 1U);
-		table->entries[index].chain = table->buckets[bucket];
-		table->buckets[bucket] = index;
-	}
+	/* The others move up. */
+	collection_weak_pack(table);
 }
 
 /*
@@ -342,6 +403,36 @@ collection_weak_update(
 	for (index = 0; index < table->count; index++) {
 		vm_heap_visit_value(heap, &table->entries[index].key);
 		vm_heap_visit_value(heap, &table->entries[index].value);
+	}
+}
+#endif
+
+/* Moves the entries of a weak table that are left up over the empty ones, and chains them again. */
+static void
+collection_weak_pack(
+	struct collection_table *table)
+{
+	uint32_t index;
+	uint32_t bucket;
+	uint32_t to;
+
+	/* Moves the live entries up over the empty ones. */
+	to = 0;
+	for (index = 0; index < table->count; index++) {
+		if (table->entries[index].key == VM_VALUE_EMPTY)
+			continue;
+		table->entries[to] = table->entries[index];
+		to++;
+	}
+	table->count = to;
+
+	/* Chains the entries again in the buckets the table has (no allocation). */
+	for (index = 0; index < table->bucket_count; index++)
+		table->buckets[index] = COLLECTION_NONE;
+	for (index = 0; index < table->count; index++) {
+		bucket = table->entries[index].hash & (table->bucket_count - 1U);
+		table->entries[index].chain = table->buckets[bucket];
+		table->buckets[bucket] = index;
 	}
 }
 
