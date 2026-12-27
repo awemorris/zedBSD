@@ -38,8 +38,14 @@ static const struct socket_family_ops *families[SOCKET_FAMILY_MAX];
 static atomic_uint_t socket_count;
 static struct spinlock socket_registry_lock;
 
+/* The jumbo packets queued on all the sockets that are not streams together (socket_jumbo_take). */
+static atomic_uint_t socket_datagram_jumbo;
+
 static void socket_wake_queue(struct socket *socket, struct wait_queue *queue);
 static unsigned socket_datagram_packet_limit(const struct socket *socket);
+static unsigned socket_jumbo_limit(void);
+static int socket_jumbo_take(unsigned limit);
+static void socket_jumbo_give(unsigned count);
 
 /*
  * Initializes the family registry and the socket count.
@@ -50,6 +56,7 @@ socket_core_init(
 {
 	kern_memset(families, 0, sizeof(families));
 	atomic_store_release(&socket_count, 0);
+	atomic_store_release(&socket_datagram_jumbo, 0);
 	spin_init(&socket_registry_lock, LOCK_RANK_SOCKET_REGISTRY,
 	    "socket registry");
 }
@@ -639,6 +646,7 @@ socket_release(
 	struct packet_buf *packet;
 	struct packet_buf *packets;
 	unsigned long irq;
+	unsigned jumbo;
 
 	/* Only the last reference destroys. */
 	if (socket == NULL || !refcount_put(&socket->refs))
@@ -654,6 +662,8 @@ socket_release(
 	socket->receive_head = NULL;
 	socket->receive_tail = NULL;
 	socket->receive_packets = 0;
+	jumbo = socket->receive_jumbo;
+	socket->receive_jumbo = 0;
 	socket->receive_bytes = 0;
 	waitq_wake_all(&socket->receive_waitq);
 	waitq_wake_all(&socket->receive_space_waitq);
@@ -662,6 +672,10 @@ socket_release(
 	waitq_wake_all(&socket->accept_waitq);
 
 	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* The jumbo packets the queue held no longer count against the other sockets. */
+	if (socket->type != SOCK_STREAM)
+		socket_jumbo_give(jumbo);
 
 	/* The polls following the socket look again. */
 	poll_notify_object(socket);
@@ -708,7 +722,10 @@ socket_enqueue_packet(
 	struct packet_buf *packet)
 {
 	unsigned long irq;
+	unsigned limit;
 	int jumbo;
+	int shared;
+	int taken;
 	int error;
 
 	/* Rejects a missing socket or packet. */
@@ -716,6 +733,17 @@ socket_enqueue_packet(
 		packet_buf_free(packet);
 		return EINVAL;
 	}
+
+	/*
+	 * A jumbo packet for a socket that is not a stream counts against all
+	 * of them; the bound is read before the socket lock, as the pool has
+	 * its own.
+	 */
+	jumbo = packet->capacity > PACKET_BUF_STORAGE_SIZE;
+	shared = jumbo && socket->type != SOCK_STREAM;
+	limit = 0;
+	if (shared)
+		limit = socket_jumbo_limit();
 
 	/* Drops the packet when the socket is closed or the queue is full. */
 	irq = spin_lock_irqsave(&socket->lock);
@@ -726,7 +754,6 @@ socket_enqueue_packet(
 	 * jumbo packets every interface's receive needs (TCP's queue is
 	 * bounded by its window instead).
 	 */
-	jumbo = packet->capacity > PACKET_BUF_STORAGE_SIZE;
 	if (socket->lifecycle != SOCKET_OPEN ||
 	    (socket->receive_packet_limit != 0 &&
 	    socket->receive_packets >= socket->receive_packet_limit) ||
@@ -740,6 +767,20 @@ socket_enqueue_packet(
 		spin_unlock_irqrestore(&socket->lock, irq);
 		packet_buf_free(packet);
 		return error;
+	}
+
+	/*
+	 * And no more than the jumbo packets all of them may hold, checked and
+	 * counted in one step, so that sockets left unread cannot take the
+	 * reserve of the drivers' receive.  Nothing below fails.
+	 */
+	if (shared) {
+		taken = socket_jumbo_take(limit);
+		if (!taken) {
+			spin_unlock_irqrestore(&socket->lock, irq);
+			packet_buf_free(packet);
+			return ENOBUFS;
+		}
 	}
 
 	/* Appends the packet and wakes one receiver. */
@@ -1077,8 +1118,13 @@ socket_requeue_packet_front(
 		socket->receive_tail = packet;
 	socket->receive_packets++;
 	socket->receive_bytes += packet->length;
-	if (packet->capacity > PACKET_BUF_STORAGE_SIZE)
+	if (packet->capacity > PACKET_BUF_STORAGE_SIZE) {
 		socket->receive_jumbo++;
+
+		/* Counted back without the bound: the packet was just taken from this queue. */
+		if (socket->type != SOCK_STREAM)
+			(void)atomic_raw_fetch_add_relaxed(&socket_datagram_jumbo.value, 1U);
+	}
 	waitq_wake_one(&socket->receive_waitq);
 
 	spin_unlock_irqrestore(&socket->lock, irq);
@@ -1171,8 +1217,11 @@ socket_dequeue_packet(
 		socket->receive_packets--;
 	if (socket->receive_bytes >= (*result)->length)
 		socket->receive_bytes -= (*result)->length;
-	if ((*result)->capacity > PACKET_BUF_STORAGE_SIZE && socket->receive_jumbo != 0)
+	if ((*result)->capacity > PACKET_BUF_STORAGE_SIZE && socket->receive_jumbo != 0) {
 		socket->receive_jumbo--;
+		if (socket->type != SOCK_STREAM)
+			socket_jumbo_give(1U);
+	}
 	waitq_wake_all(&socket->receive_space_waitq);
 
 	spin_unlock_irqrestore(&socket->lock, irq);
@@ -1390,4 +1439,58 @@ socket_datagram_packet_limit(
 
 	/* The datagrams the queue holds. */
 	return (unsigned)packets;
+}
+
+/*
+ * Reports how many jumbo packets the sockets that are not streams may hold
+ * together: those the pool got at boot, less the drivers' reserve.
+ */
+static unsigned
+socket_jumbo_limit(
+	void)
+{
+	struct packet_buf_pool_usage usage;
+
+	/* A pool that came out short may have no more than the reserve. */
+	packet_buf_pool_usage(&usage);
+	if (usage.jumbo_total <= usage.jumbo_reserve)
+		return 0;
+
+	/* Succeeded: the jumbo packets beyond the reserve. */
+	return usage.jumbo_total - usage.jumbo_reserve;
+}
+
+/*
+ * Counts one more jumbo packet against that bound; returns 0 when the bound
+ * is reached.
+ */
+static int
+socket_jumbo_take(
+	unsigned limit)
+{
+	unsigned count;
+	unsigned expected;
+	int exchanged;
+
+	/* Another CPU that counts in between makes the exchange fail and the check run again. */
+	for (;;) {
+		count = atomic_load_acquire(&socket_datagram_jumbo);
+		if (count >= limit)
+			return 0;
+		expected = count;
+		exchanged = atomic_compare_exchange(&socket_datagram_jumbo, &expected, count + 1U);
+		if (exchanged)
+			break;
+	}
+
+	/* Succeeded: the packet is counted. */
+	return 1;
+}
+
+/* Gives back count of the jumbo packets counted by socket_jumbo_take. */
+static void
+socket_jumbo_give(
+	unsigned count)
+{
+	(void)atomic_raw_fetch_add_relaxed(&socket_datagram_jumbo.value, 0U - count);
 }

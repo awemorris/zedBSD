@@ -1640,7 +1640,10 @@ the frames of a device, TCP's segments and the gathering of a stream's receive
 queue.  A UDP socket takes up to 65535 bytes there (IPv4 carries 65507 of
 data), an AF_UNIX datagram a standard packet, and the other families one
 frame.  The 32-bit machines keep to the standard packet.  A datagram socket
-keeps at most eight jumbo packets queued (`SOCKET_RECEIVE_JUMBO_MAX`).
+keeps at most eight jumbo packets queued (`SOCKET_RECEIVE_JUMBO_MAX`), and
+all the sockets that are not streams together no more than the jumbo packets
+the pool got less the eight kept for the drivers' receive; a datagram past
+either bound is dropped.
 
 Limits of sending:
 

@@ -46,7 +46,11 @@
  * socket holds as many as its SO_RCVBUF fills, but never fewer than this.
  */
 #define SOCKET_RECEIVE_MESSAGES_MAX 8U
-/* The jumbo packets a datagram socket's receive queue holds at most. */
+/*
+ * The jumbo packets a datagram socket's receive queue holds at most; all
+ * such queues together leave the drivers' reserve (PACKET_BUF_JUMBO_RESERVE)
+ * of the jumbo packets free.
+ */
 #define SOCKET_RECEIVE_JUMBO_MAX 8U
 #define SOCKET_BUFFER_DEFAULT (64U * 1024U)
 #define SOCKET_BUFFER_MIN 2048U
@@ -166,7 +170,9 @@ struct socket {
 	unsigned receive_packets;
 	/*
 	 * The jumbo packets among them (socket_enqueue_packet keeps a datagram
-	 * socket's to SOCKET_RECEIVE_JUMBO_MAX); guarded by the lock.
+	 * socket's to SOCKET_RECEIVE_JUMBO_MAX, and all such sockets' together
+	 * to the pool's jumbo packets less the drivers' reserve); guarded by
+	 * the lock.
 	 */
 	unsigned receive_jumbo;
 	size_t receive_bytes;
