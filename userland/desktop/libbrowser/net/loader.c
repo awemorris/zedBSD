@@ -3361,6 +3361,16 @@ loader_finish(
 		return ELOOP;
 	}
 
+	/* A CORS fetch must pass a CORS check on every cross-origin redirect response before following it. */
+	if (request->mode == NET_MODE_CORS &&
+	    !net_http_cors_redirect_allowed(&request->url, request->headers,
+	    request->response.origin_changes, request->response.origin_tainted,
+	    request->credentials, wb_buffer_string(&request->response.headers),
+	    request->response.headers.length)) {
+		wb_buffer_release(&location);
+		return EACCES;
+	}
+
 	/* The next URL, resolved against this one, which must be http or https. */
 	error = net_url_parse(wb_buffer_string(&location), location.length, &request->url, &next);
 	wb_buffer_release(&location);

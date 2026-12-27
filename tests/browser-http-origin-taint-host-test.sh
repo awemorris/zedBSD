@@ -63,11 +63,13 @@ def make_handler(role):
             if role == 'B' and self.path == '/hop1':
                 self.send_response(307)
                 self.send_header('Location', 'http://127.0.0.1:%d/hop2' % ports['C'])
+                self.send_header('Access-Control-Allow-Origin', '*')
                 self.end_headers()
                 return
             if role == 'C' and self.path == '/hop2':
                 self.send_response(303)
                 self.send_header('Location', 'http://127.0.0.1:%d/final' % ports['C'])
+                self.send_header('Access-Control-Allow-Origin', '*')
                 self.end_headers()
                 return
             self.send_response(404)
