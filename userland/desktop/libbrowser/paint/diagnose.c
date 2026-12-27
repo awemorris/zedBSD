@@ -566,7 +566,7 @@ diagnose_count(
 			/* A range's instances by their kinds. */
 			if (kind == GPU_KIND_RECT || kind == GPU_KIND_ROUND_RECT || kind == GPU_KIND_SHADOW) {
 				rect += area;
-			} else if (kind == GPU_KIND_IMAGE) {
+			} else if (kind == GPU_KIND_IMAGE || kind == GPU_KIND_RAMP) {
 				image += area;
 			} else {
 				glyph += area;
@@ -627,7 +627,7 @@ diagnose_instance_kind(
 
 	/* Everything but the rectangles and shadows is an image or a glyph. */
 	kind = instance->atlas[2];
-	if (kind == GPU_KIND_IMAGE)
+	if (kind == GPU_KIND_IMAGE || kind == GPU_KIND_RAMP)
 		return DIAGNOSE_IMAGE;
 	if (kind == GPU_KIND_SHADOW)
 		return DIAGNOSE_SHADOW;

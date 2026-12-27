@@ -107,6 +107,9 @@
 /* The pixels of the bitmap a gradient's tile is drawn in when it has more than a bitmap may (IMG_PIXELS_MAX), stretched over the tile. */
 #define LIST_LARGE_GRADIENT_PIXELS	(2.0f * 1024.0f * 1024.0f)
 
+/* A gradient's tile of this many pixels or more is painted from a color ramp; a smaller one is drawn whole. */
+#define LIST_RAMP_GRADIENT_PIXELS	(128 * 128)
+
 /* How near a slice's edge comes to a whole texel to be taken as on it. */
 #define LIST_BORDER_IMAGE_SLACK	0.01f
 
@@ -612,6 +615,9 @@ static void list_background_layer(struct list_walk *walk, const struct layout_bo
 static int list_mask_solid(const struct layout_box *box);
 static void list_mask(struct list_walk *walk, const struct layout_box *box);
 static const struct img_bitmap *list_gradient(struct list_walk *walk, const struct css_gradient *gradient, layout_unit width, layout_unit height, int axis);
+static const struct img_bitmap *list_gradient_ramp(struct list_walk *walk, const struct css_gradient *gradient, layout_unit width, layout_unit height);
+static int list_gradient_large(layout_unit width, layout_unit height);
+static int list_gradient_side(layout_unit length);
 static void list_background_size(const struct layout_box *box, const struct css_background_layer *layer, const struct img_bitmap *image, int gradient, const struct list_area *area, layout_unit *width, layout_unit *height);
 static layout_unit list_background_length(const struct css_length *length, layout_unit whole);
 static layout_unit list_background_offset(const struct css_length *position, layout_unit room);
@@ -10682,6 +10688,9 @@ list_background_layer(
 	int repeat_y;
 	int gradient;
 	int rounded;
+	int text;
+	int axis;
+	int large;
 
 	/* A zero-sized positioning area still places a canvas image. */
 	if (walk->error != 0)
@@ -10736,9 +10745,23 @@ list_background_layer(
 	if (tile_width <= 0 || tile_height <= 0)
 		return;
 
-	/* The gradient is drawn at the tile's size (one pixel across the axis its color does not change along), stretched over the tile. */
+	/* Whether the layer is cut to the glyphs of the box's text (or, the canvas's, of the page's), which its tiles then fill. */
+	text = (clip_box != NULL || box == walk->canvas_box) && layer->clip == 3 && walk->fill_owner != NULL;
+
+	/*
+	 * The gradient is drawn at the tile's size (one pixel across the axis its color does not change along), stretched
+	 * over the tile.  A large one that changes along both axes is painted from its color ramp instead, unless text is
+	 * filled with it or it is a mask (the item's color replaces its own), which take a bitmap of the tile.
+	 */
 	if (gradient) {
-		image = list_gradient(walk, layer->gradient, tile_width, tile_height, paint_gradient_axis(layer->gradient));
+		axis = paint_gradient_axis(layer->gradient);
+		large = 0;
+		if (!text && tint == 0U && axis == 0)
+			large = list_gradient_large(tile_width, tile_height);
+		if (large)
+			image = list_gradient_ramp(walk, layer->gradient, tile_width, tile_height);
+		else
+			image = list_gradient(walk, layer->gradient, tile_width, tile_height, axis);
 		if (image == NULL)
 			return;
 	}
@@ -10764,7 +10787,7 @@ list_background_layer(
 	}
 
 	/* Cut to text, the tiles fill the glyphs of the box's text inside the painting area (and the tile on an axis that does not repeat); the canvas's, those of the page. */
-	if ((clip_box != NULL || box == walk->canvas_box) && layer->clip == 3 && walk->fill_owner != NULL) {
+	if (text) {
 		text_fill = list_fill_add(walk, box);
 		if (text_fill == NULL)
 			return;
@@ -10844,11 +10867,9 @@ list_gradient(
 	int error;
 
 	/* The tile's size in pixels. */
-	pixel_width = (int)(layout_to_px(width) + 0.5f);
-	pixel_height = (int)(layout_to_px(height) + 0.5f);
-	if (pixel_width < 1)
-		pixel_width = 1;
-	if (pixel_height < 1 || axis == PAINT_GRADIENT_ALONG_X)
+	pixel_width = list_gradient_side(width);
+	pixel_height = list_gradient_side(height);
+	if (axis == PAINT_GRADIENT_ALONG_X)
 		pixel_height = 1;
 	if (axis == PAINT_GRADIENT_ALONG_Y)
 		pixel_width = 1;
@@ -10878,6 +10899,77 @@ list_gradient(
 
 	/* Succeeded: the gradient's bitmap. */
 	return bitmap;
+}
+
+/*
+ * Makes the color ramp of a gradient on a tile of the size given (rounded to whole pixels, at least one), kept with
+ * the list; NULL when it cannot be.  Its image item covers the tile, and the renderers color its pixels from the ramp.
+ */
+static const struct img_bitmap *
+list_gradient_ramp(
+	struct list_walk *walk,
+	const struct css_gradient *gradient,
+	layout_unit width,
+	layout_unit height)
+{
+	struct img_bitmap *bitmap;
+	int pixel_width;
+	int pixel_height;
+	int error;
+
+	/* The tile's size in pixels. */
+	pixel_width = list_gradient_side(width);
+	pixel_height = list_gradient_side(height);
+
+	/* The bitmap record and the ramp's pixels last as long as the list. */
+	bitmap = wb_arena_alloc(&walk->list->arena, sizeof(*bitmap));
+	if (bitmap == NULL) {
+		walk->error = ENOMEM;
+		return NULL;
+	}
+	memset(bitmap, 0, sizeof(*bitmap));
+	error = paint_gradient_ramp_render(&walk->list->arena, gradient, pixel_width, pixel_height, bitmap);
+	if (error != 0) {
+		if (error == ENOMEM)
+			walk->error = error;
+		return NULL;
+	}
+
+	/* Succeeded: the gradient's ramp. */
+	return bitmap;
+}
+
+/* Tells whether a gradient's tile of a size is large enough to be painted from a color ramp. */
+static int
+list_gradient_large(
+	layout_unit width,
+	layout_unit height)
+{
+	int64_t pixels;
+
+	/* Its whole pixels. */
+	pixels = (int64_t)list_gradient_side(width) * (int64_t)list_gradient_side(height);
+	if (pixels < LIST_RAMP_GRADIENT_PIXELS)
+		return 0;
+
+	/* Succeeded: a large one. */
+	return 1;
+}
+
+/* A side of a gradient's tile in whole pixels, at least one. */
+static int
+list_gradient_side(
+	layout_unit length)
+{
+	int pixels;
+
+	/* Rounded to the nearest. */
+	pixels = (int)(layout_to_px(length) + 0.5f);
+	if (pixels < 1)
+		pixels = 1;
+
+	/* Succeeded: the side. */
+	return pixels;
 }
 
 /*

@@ -118,6 +118,7 @@
 #define GPU_WAY_GLYPH		5
 #define GPU_WAY_IMAGE		6
 #define GPU_WAY_SKIP		7
+#define GPU_WAY_GRADIENT	8
 
 /* The fewest glyphs one after another that start a run of the short way (fewer are not worth two changes of pipeline). */
 #define GPU_GLYPH_RUN_MIN	4U
@@ -352,6 +353,7 @@ static int gpu_slots_grow(struct paint_gpu *gpu);
 static uint32_t gpu_step(float across, float down);
 static uint32_t gpu_texture_step(const struct paint_gpu *gpu, const struct paint_item *item, const int *rect, float across, float down);
 static int gpu_image_stepped(const struct paint_gpu *gpu, const struct img_bitmap *image);
+static int gpu_ramp_instance(struct paint_gpu *gpu, const struct paint_item *item, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip, struct gpu_instance *out, size_t *texture);
 static void gpu_whole_part(const struct paint_gpu *gpu, const struct img_bitmap *image, uint32_t step, struct paint_gpu_image *part);
 static uint32_t gpu_middle(uint32_t first, uint32_t step, uint32_t end);
 static void gpu_part_range(float texels, uint32_t step, uint32_t atlas_size, float *first, float *last);
@@ -1323,6 +1325,8 @@ paint_gpu_close(
 			vkDestroyPipeline(gpu->device, gpu->shadow_pipeline, NULL);
 		if (gpu->tile_pipeline != VK_NULL_HANDLE)
 			vkDestroyPipeline(gpu->device, gpu->tile_pipeline, NULL);
+		if (gpu->gradient_pipeline != VK_NULL_HANDLE)
+			vkDestroyPipeline(gpu->device, gpu->gradient_pipeline, NULL);
 		if (gpu->layout != VK_NULL_HANDLE)
 			vkDestroyPipelineLayout(gpu->device, gpu->layout, NULL);
 		if (gpu->descriptor_pool != VK_NULL_HANDLE)
@@ -2167,6 +2171,11 @@ gpu_pipeline(
 
 	/* The shader of the glyphs that show an image, without which they could not be drawn. */
 	error = gpu_item_pipeline(gpu, paint_display_vert, sizeof(paint_display_vert), paint_tile_frag, sizeof(paint_tile_frag), GPU_BLEND_OVER, &gpu->tile_pipeline);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* The shader of the gradients' ramps, without which they could not be drawn. */
+	error = gpu_item_pipeline(gpu, paint_display_vert, sizeof(paint_display_vert), paint_gradient_frag, sizeof(paint_gradient_frag), GPU_BLEND_OVER, &gpu->gradient_pipeline);
 	if (error != VK_SUCCESS)
 		return error;
 
@@ -5674,6 +5683,12 @@ gpu_image_instance(
 	if (!drawn)
 		return GPU_IMAGE_NONE;
 
+	/* A gradient's ramp is read by its geometry, not stretched over the item. */
+	if (item->image->ramp.kind != IMG_RAMP_NONE) {
+		drawn = gpu_ramp_instance(gpu, item, scroll_y, extent, clip, out, texture);
+		return drawn;
+	}
+
 	/* The texels stretched over the item: the whole image, or the rectangle of it the item names. */
 	texel_x = 0U;
 	texel_y = 0U;
@@ -5792,6 +5807,85 @@ gpu_image_instance(
 	instance.atlas[0] = (float)atlas_x;
 	instance.atlas[1] = (float)atlas_y;
 	gpu_image_finish(&instance, item, clip);
+	*out = instance;
+	return GPU_IMAGE_ATLAS;
+}
+
+/*
+ * Makes the instance of a gradient's ramp item, as gpu_image_instance does an image's: the item's rectangle cut to the
+ * clip, what places the ramp on its uncut whole pixels, and the ramp's texels, whole in a texture of their own when it
+ * is large enough for one and as they are in the atlas else.  GPU_IMAGE_NONE when it draws nothing or does not fit.
+ */
+static int
+gpu_ramp_instance(
+	struct paint_gpu *gpu,
+	const struct paint_item *item,
+	layout_unit scroll_y,
+	VkExtent2D extent,
+	const struct paint_clip *clip,
+	struct gpu_instance *out,
+	size_t *texture)
+{
+	const struct img_bitmap *image;
+	struct gpu_instance instance;
+	struct gpu_image_box box;
+	uint32_t atlas_x;
+	uint32_t atlas_y;
+	uint32_t texture_width;
+	uint32_t texture_height;
+	uint32_t held;
+	float width;
+	float height;
+	int rect[4];
+	int visible;
+	int wanted;
+	int textured;
+	int placed;
+
+	/* Where the item is drawn; one outside its clip or the target draws nothing. */
+	image = item->image;
+	visible = gpu_image_box(item, scroll_y, extent, clip, image->width, image->height, &box);
+	if (!visible)
+		return GPU_IMAGE_NONE;
+
+	/* The instance's rectangle, and what places the ramp on the uncut one, as the CPU renderer measures it. */
+	memset(&instance, 0, sizeof(instance));
+	memcpy(instance.rect, box.rect, sizeof(instance.rect));
+	width = floorf(layout_to_px(item->x + item->width) + 0.5f) - box.source[0];
+	height = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f) - box.source[1];
+	img_ramp_place(&image->ramp, box.source[0], box.source[1], width, height, instance.source);
+	instance.texels[0] = image->ramp.factor;
+	instance.texels[1] = image->ramp.bias;
+	instance.shape[2] = (float)image->ramp.rows;
+	instance.shape[3] = image->ramp.turn;
+	instance.atlas[0] = (float)image->ramp.kind;
+	instance.atlas[1] = image->ramp.repeating ? 1.0f : 0.0f;
+	instance.atlas[2] = GPU_KIND_RAMP;
+	instance.color[3] = (float)(item->color >> 24) / 255.0f;
+	gpu_round(&instance, clip);
+
+	/* The ramp's texels, never shrunk (its shader reads them by their places): a texture of their own, else the atlas. */
+	rect[0] = 0;
+	rect[1] = 0;
+	rect[2] = image->width;
+	rect[3] = image->height;
+	textured = 0;
+	held = 1U;
+	wanted = texture_wanted(gpu, image, rect, 1U);
+	if (wanted)
+		textured = texture_take(gpu, image, rect, 1U, 1, texture, &held);
+	if (textured) {
+		texture_size(gpu, *texture, &texture_width, &texture_height);
+		instance.texels[2] = (float)texture_width;
+		instance.texels[3] = (float)texture_height;
+		*out = instance;
+		return GPU_IMAGE_TEXTURE;
+	}
+	placed = gpu_place_image(gpu, image, &atlas_x, &atlas_y);
+	if (!placed)
+		return GPU_IMAGE_NONE;
+	instance.shape[0] = (float)atlas_x;
+	instance.shape[1] = (float)atlas_y;
 	*out = instance;
 	return GPU_IMAGE_ATLAS;
 }
@@ -6566,6 +6660,7 @@ gpu_commands_run(
 {
 	const struct paint_gpu_command *command;
 	VkDescriptorSet set;
+	VkPipeline pipeline;
 	struct gpu_image_pieces pieces;
 	unsigned switches;
 	size_t index;
@@ -6610,8 +6705,9 @@ gpu_commands_run(
 			} else {
 				switched = 0;
 				way = gpu_range_way(gpu, command->first, command->first + command->count, GPU_WAY_LONG, switches);
-				if (way == GPU_WAY_IMAGE) {
-					vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->image_pipeline);
+				if (way == GPU_WAY_IMAGE || way == GPU_WAY_GRADIENT) {
+					pipeline = gpu_way_pipeline(gpu, way);
+					vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 					switches++;
 					switched = 1;
 				}
@@ -6829,6 +6925,8 @@ gpu_way_pipeline(
 		return gpu->shadow_pipeline;
 	case GPU_WAY_TILE:
 		return gpu->tile_pipeline;
+	case GPU_WAY_GRADIENT:
+		return gpu->gradient_pipeline;
 	case GPU_WAY_GLYPH:
 		return gpu->glyph_pipeline;
 	case GPU_WAY_IMAGE:
@@ -6859,6 +6957,7 @@ gpu_range_way(
 	int skipped;
 	int blurred;
 	int tiled;
+	int ramped;
 	int plain;
 	int glyph;
 	int image;
@@ -6875,8 +6974,8 @@ gpu_range_way(
 	}
 
 	/*
-	 * A blurred shadow and a glyph that shows an image have shaders of their own, which the long one does not stand
-	 * in for, whatever the mode or the count of changes.
+	 * A blurred shadow, a glyph that shows an image and a gradient's ramp have shaders of their own, which the long one
+	 * does not stand in for, whatever the mode or the count of changes.
 	 */
 	blurred = gpu_instance_blurred(instance);
 	if (blurred)
@@ -6884,6 +6983,9 @@ gpu_range_way(
 	tiled = gpu_instance_tiled(instance);
 	if (tiled)
 		return GPU_WAY_TILE;
+	ramped = gpu_instance_ramp(instance);
+	if (ramped)
+		return GPU_WAY_GRADIENT;
 
 	/* Everything else takes the long shader in the measuring mode and the check's second drawing. */
 	if (gpu->draw_mode == PAINT_DRAW_LONG || gpu->long_only)
