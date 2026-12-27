@@ -37,6 +37,12 @@
 /* The scheme put before the location's text when it is a file's path (a URL keeps its own). */
 #define TITLEBAR_FILE_SCHEME	"file://"
 
+/* The mark that ends a URL shown cut: an ellipsis (U+2026) in UTF-8. */
+#define TITLEBAR_ELLIPSIS	"\xe2\x80\xa6"
+
+/* What the location's field says while it is empty. */
+#define TITLEBAR_PLACEHOLDER	"URL or file path"
+
 /* The controls, in their order: ID, role, priority, group, label and action. */
 static const struct kl_control_entry titlebar_controls[] = {
 	{ SHELL_CONTROL_BACK, KL_CONTROL_BACK, KL_PRIORITY_PRIMARY, 0U, "Back", SHELL_TITLEBAR_ACTION + SHELL_CONTROL_BACK },
@@ -50,6 +56,9 @@ static const struct kl_control_entry titlebar_controls[] = {
 
 static void titlebar_queue(struct shell_titlebar *titlebar, int kind, uint32_t id, uint32_t detail, const char *text);
 static int titlebar_state(struct shell_titlebar *titlebar, int can_back, int can_forward, const char *path);
+static int titlebar_location(const char *path, char **url);
+static int titlebar_show_url(struct shell_titlebar *titlebar, const char *url);
+static char *titlebar_cut(const char *url, size_t most);
 static size_t titlebar_scheme_length(const char *location);
 static unsigned titlebar_box_value(const struct shell_titlebar *titlebar);
 static int titlebar_is_system_path(const char *location, int *share);
@@ -270,6 +279,10 @@ shell_titlebar_post(
 			return;
 		}
 
+		/* The cut URL left as it was shown opens nothing: it is not the page's URL. */
+		if (titlebar->cut != NULL && strcmp(text, titlebar->cut) == 0)
+			return;
+
 		/* The event with the text. */
 		titlebar_queue(titlebar, SHELL_TITLEBAR_DONE, (uint32_t)event->id, event->code, text);
 	}
@@ -287,6 +300,9 @@ shell_titlebar_close(
 	/* The texts of the events not taken. */
 	for (index = 0U; index < titlebar->event_count; index++)
 		free(titlebar->events[index].text);
+
+	/* The cut URL the field was given. */
+	free(titlebar->cut);
 
 	/* The controls go with the window; nothing is left here. */
 	memset(titlebar, 0, sizeof(*titlebar));
@@ -334,8 +350,8 @@ titlebar_state(
 	const char *path)
 {
 	const char *parts[TITLEBAR_PARTS];
-	char copy[SHELL_TITLEBAR_TEXT];
-	char url[SHELL_TITLEBAR_TEXT + 8U];
+	char copy[SHELL_TITLEBAR_PARTS_TEXT];
+	char *url;
 	size_t scheme_length;
 	size_t count;
 	size_t index;
@@ -346,13 +362,15 @@ titlebar_state(
 	char *next;
 	int error;
 
+	/* The URL the field edits, whole. */
+	error = titlebar_location(path, &url);
+	if (error != 0)
+		return error;
+
 	/*
-	 * A location with a scheme (https:, about:, file:) is a URL, edited as
-	 * it is; any other is a file's path, edited as a file: URL (BUG-206: an
-	 * https: page's URL got file:// before it).  A Windows path (a drive's,
-	 * "Z:\x", or a network share's) is also a file's path, shown as the
-	 * URL it opens as: file:///Z:/x, with the separators turned
-	 * (file://host/x for a share).
+	 * The parts are made from a copy of the location cut to what parts
+	 * take: a Windows path with its separators turned, and a URL's scheme
+	 * left out.
 	 */
 	snprintf(copy, sizeof(copy), "%s", path);
 	if (titlebar_is_system_path(path, &share)) {
@@ -361,18 +379,8 @@ titlebar_state(
 			if (copy[index] == '\\')
 				copy[index] = '/';
 		}
-		if (share)
-			snprintf(url, sizeof(url), "file:%s", copy);
-		else
-			snprintf(url, sizeof(url), "%s/%s", TITLEBAR_FILE_SCHEME, copy);
 	} else {
-		/* A page with no location yet (a new tab's) has none to show, not a scheme alone. */
 		scheme_length = titlebar_scheme_length(path);
-		if (scheme_length != 0U || path[0] == '\0') {
-			snprintf(url, sizeof(url), "%s", path);
-		} else {
-			snprintf(url, sizeof(url), "%s%s", TITLEBAR_FILE_SCHEME, path);
-		}
 	}
 
 	/* The parts after the scheme, between the slashes (the first ones give way when there are too many): a URL's host, then its path's. */
@@ -417,7 +425,8 @@ titlebar_state(
 	if (error == 0)
 		error = kl_window_set_control_parts(titlebar->kui, SHELL_CONTROL_LOCATION, parts, count);
 	if (error == 0)
-		error = kl_window_set_control_text(titlebar->kui, SHELL_CONTROL_LOCATION, url, "URL or file path");
+		error = titlebar_show_url(titlebar, url);
+	free(url);
 	if (error != 0)
 		return error;
 
@@ -432,6 +441,143 @@ titlebar_state(
 
 	/* Succeeded: the titlebar shows the state. */
 	return 0;
+}
+
+/*
+ * Gives in *url the URL the location's field edits, whole; the caller frees
+ * it.  A location with a scheme (https:, about:, file:) is a URL, edited as
+ * it is; any other is a file's path, edited as a file: URL (an https:
+ * page's URL takes no file:// before it).  A Windows path (a drive's,
+ * "Z:\x", or a network share's) is also a file's path, shown as the URL it
+ * opens as: file:///Z:/x, with the separators turned (file://host/x for a
+ * share).  A page with no location yet (a new tab's) has none to show, not
+ * a scheme alone.  Returns 0 or ENOMEM.
+ */
+static int
+titlebar_location(
+	const char *path,
+	char **url)
+{
+	size_t size;
+	size_t index;
+	char *whole;
+	int share;
+	int system_path;
+
+	/* Room for the location, the scheme and a slash. */
+	size = strlen(path) + sizeof(TITLEBAR_FILE_SCHEME) + 1U;
+	whole = malloc(size);
+	if (whole == NULL)
+		return ENOMEM;
+
+	/* The URL the location is edited as. */
+	system_path = titlebar_is_system_path(path, &share);
+	if (system_path && share) {
+		snprintf(whole, size, "file:%s", path);
+	} else if (system_path) {
+		snprintf(whole, size, "%s/%s", TITLEBAR_FILE_SCHEME, path);
+	} else if (path[0] == '\0' || titlebar_scheme_length(path) != 0U) {
+		snprintf(whole, size, "%s", path);
+	} else {
+		snprintf(whole, size, "%s%s", TITLEBAR_FILE_SCHEME, path);
+	}
+
+	/* A Windows path's separators are turned. */
+	for (index = 0; system_path && whole[index] != '\0'; index++) {
+		if (whole[index] == '\\')
+			whole[index] = '/';
+	}
+
+	/* Succeeded: the URL, whole. */
+	*url = whole;
+	return 0;
+}
+
+/*
+ * Shows the location's URL in its field.  A URL the field does not take
+ * whole (longer than SHELL_TITLEBAR_TEXT holds, or than
+ * SHELL_TITLEBAR_TEXT_OLD holds with an older compositor) is shown cut at a
+ * character, ending in an ellipsis, and that text is kept in cut, so that
+ * an editing that did not change it opens nothing.  Returns 0 or an errno
+ * value.
+ */
+static int
+titlebar_show_url(
+	struct shell_titlebar *titlebar,
+	const char *url)
+{
+	size_t length;
+	size_t most;
+	char *shown;
+	int error;
+
+	/* Nothing is shown cut yet. */
+	free(titlebar->cut);
+	titlebar->cut = NULL;
+
+	/* A URL the field takes is shown whole. */
+	length = strlen(url);
+	error = E2BIG;
+	if (length < SHELL_TITLEBAR_TEXT)
+		error = kl_window_set_control_text(titlebar->kui, SHELL_CONTROL_LOCATION, url, TITLEBAR_PLACEHOLDER);
+	if (error != E2BIG || length < SHELL_TITLEBAR_TEXT_OLD)
+		return error;
+
+	/* Else it is cut to the field's length, or to an older compositor's when the whole URL was within the field's. */
+	most = SHELL_TITLEBAR_TEXT - 1U;
+	if (length <= most)
+		most = SHELL_TITLEBAR_TEXT_OLD - 1U;
+	shown = titlebar_cut(url, most);
+	if (shown == NULL)
+		return ENOMEM;
+	error = kl_window_set_control_text(titlebar->kui, SHELL_CONTROL_LOCATION, shown, TITLEBAR_PLACEHOLDER);
+
+	/* An older compositor refused the field's length too: cut to its own. */
+	if (error == E2BIG && most >= SHELL_TITLEBAR_TEXT_OLD) {
+		free(shown);
+		shown = titlebar_cut(url, SHELL_TITLEBAR_TEXT_OLD - 1U);
+		if (shown == NULL)
+			return ENOMEM;
+		error = kl_window_set_control_text(titlebar->kui, SHELL_CONTROL_LOCATION, shown, TITLEBAR_PLACEHOLDER);
+	}
+
+	/* A refused text is not kept. */
+	if (error != 0) {
+		free(shown);
+		return error;
+	}
+
+	/* Succeeded: the field shows the cut text. */
+	titlebar->cut = shown;
+	return 0;
+}
+
+/*
+ * A URL longer than most bytes cut to most bytes: cut at a character, with
+ * an ellipsis at the end.  The caller frees it; NULL without memory.
+ */
+static char *
+titlebar_cut(
+	const char *url,
+	size_t most)
+{
+	size_t kept;
+	char *cut;
+
+	/* The bytes kept, with room left for the ellipsis, ending between characters. */
+	kept = most - (sizeof(TITLEBAR_ELLIPSIS) - 1U);
+	while (kept > 0U && ((unsigned char)url[kept] & 0xc0U) == 0x80U)
+		kept--;
+
+	/* The text and its mark. */
+	cut = malloc(kept + sizeof(TITLEBAR_ELLIPSIS));
+	if (cut == NULL)
+		return NULL;
+	memcpy(cut, url, kept);
+	memcpy(cut + kept, TITLEBAR_ELLIPSIS, sizeof(TITLEBAR_ELLIPSIS));
+
+	/* Succeeded: the caller's. */
+	return cut;
 }
 
 /* The location's value: always a box, with the load under way when there is one. */

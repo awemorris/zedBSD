@@ -37,12 +37,18 @@
 #define TITLEBAR_VERSION_BOXED	5U
 #define TITLEBAR_VERSION_RELOAD	6U
 #define TITLEBAR_VERSION_PROGRESS	7U
+#define TITLEBAR_VERSION_TEXT	8U
 
 /* The compositor's bounds of one titlebar (plan/ws070/titlebar-design.md section 2.2). */
 #define TITLEBAR_CONTROLS_MAX	64U
 #define TITLEBAR_TABS_MAX	128U
 #define TITLEBAR_SEGMENTS_MAX	32U
-#define TITLEBAR_TEXT_MAX	1023U
+/* The most bytes of a field's text from version 8 on, and of every other string (and of a field's text before). */
+#define TITLEBAR_TEXT_MAX	8191U
+#define TITLEBAR_LABEL_MAX	1023U
+
+/* The most bytes a set_suggestions array holds, so that the request stays one message. */
+#define TITLEBAR_SUGGESTIONS_BYTES	65516U
 #define TITLEBAR_ROLE_LAST	16U
 #define TITLEBAR_PRIORITY_LAST	2U
 #define TITLEBAR_MODE_LAST	3U
@@ -87,7 +93,8 @@ static void titlebar_overflow(void *data, struct kl_titlebar_v1 *proxy);
 static void titlebar_drop_target(void *data, struct kl_titlebar_v1 *proxy, uint32_t id, uint32_t detail);
 static struct titlebar_entry *titlebar_control(struct kl_titlebar *titlebar, uint32_t id);
 static int titlebar_tab(const struct kl_titlebar *titlebar, uint32_t id);
-static int titlebar_text_ok(const char *text);
+static int titlebar_fits(const char *text, size_t most);
+static size_t titlebar_text_max(const struct kl_titlebar *titlebar);
 
 /* The titlebar's events, handed on to the application's listener. */
 static const struct kl_titlebar_v1_listener titlebar_listener = {
@@ -287,7 +294,7 @@ kl_titlebar_add_control(
 		return EEXIST;
 
 	/* Room for it, and a label not too long. */
-	fits = titlebar_text_ok(label);
+	fits = titlebar_fits(label, TITLEBAR_LABEL_MAX);
 	if (titlebar->control_count == TITLEBAR_CONTROLS_MAX || fits == 0)
 		return E2BIG;
 
@@ -351,7 +358,7 @@ kl_titlebar_set_control_label(
 		return ENOENT;
 
 	/* A label not too long. */
-	fits = titlebar_text_ok(label);
+	fits = titlebar_fits(label, TITLEBAR_LABEL_MAX);
 	if (fits == 0)
 		return E2BIG;
 
@@ -468,9 +475,9 @@ kl_titlebar_set_control_text(
 	if (placeholder == NULL)
 		placeholder = "";
 
-	/* Texts not too long. */
-	text_fits = titlebar_text_ok(text);
-	placeholder_fits = titlebar_text_ok(placeholder);
+	/* Texts not too long: the field's as long as the compositor takes it. */
+	text_fits = titlebar_fits(text, titlebar_text_max(titlebar));
+	placeholder_fits = titlebar_fits(placeholder, TITLEBAR_LABEL_MAX);
 	if (text_fits == 0 || placeholder_fits == 0)
 		return E2BIG;
 
@@ -511,7 +518,7 @@ kl_titlebar_set_breadcrumb(
 	for (index = 0; index < count; index++) {
 		if (segments[index] == NULL)
 			return EINVAL;
-		fits = titlebar_text_ok(segments[index]);
+		fits = titlebar_fits(segments[index], TITLEBAR_LABEL_MAX);
 		if (fits == 0)
 			return E2BIG;
 	}
@@ -560,7 +567,7 @@ kl_titlebar_add_tab(
 		return EEXIST;
 
 	/* Room for it, and a title not too long. */
-	fits = titlebar_text_ok(title);
+	fits = titlebar_fits(title, TITLEBAR_LABEL_MAX);
 	if (titlebar->tab_count == TITLEBAR_TABS_MAX || fits == 0)
 		return E2BIG;
 
@@ -624,7 +631,7 @@ kl_titlebar_set_tab(
 		return ENOENT;
 
 	/* A title not too long. */
-	fits = titlebar_text_ok(title);
+	fits = titlebar_fits(title, TITLEBAR_LABEL_MAX);
 	if (fits == 0)
 		return E2BIG;
 
@@ -702,6 +709,8 @@ kl_titlebar_set_suggestions(
 	size_t length;
 	size_t index;
 	size_t half;
+	size_t most;
+	size_t total;
 	int fits;
 
 	/* A compositor that knows suggestions (version 4, ws127-p010). */
@@ -720,17 +729,22 @@ kl_titlebar_set_suggestions(
 	if (count > KL_TITLEBAR_SUGGESTIONS_MAX)
 		return E2BIG;
 
-	/* Each label and text, there and not too long. */
+	/* Each label and text, there and not too long, and all of them together no longer than one message holds. */
+	most = titlebar_text_max(titlebar);
+	total = 0U;
 	for (index = 0; index < count; index++) {
 		if (labels[index] == NULL || texts[index] == NULL)
 			return EINVAL;
-		fits = titlebar_text_ok(labels[index]);
+		fits = titlebar_fits(labels[index], TITLEBAR_LABEL_MAX);
 		if (fits == 0)
 			return E2BIG;
-		fits = titlebar_text_ok(texts[index]);
+		fits = titlebar_fits(texts[index], most);
 		if (fits == 0)
 			return E2BIG;
+		total += strlen(labels[index]) + 1U + strlen(texts[index]) + 1U;
 	}
+	if (total > TITLEBAR_SUGGESTIONS_BYTES)
+		return E2BIG;
 
 	/* The label and the text of each, one after another, each ended by its NUL. */
 	wl_array_init(&items);
@@ -796,6 +810,8 @@ titlebar_bind(
 		version = TITLEBAR_VERSION_RELOAD;
 	if (search.version >= TITLEBAR_VERSION_PROGRESS)
 		version = TITLEBAR_VERSION_PROGRESS;
+	if (search.version >= TITLEBAR_VERSION_TEXT)
+		version = TITLEBAR_VERSION_TEXT;
 
 	/* The manager, bound when announced; the search ends. */
 	manager = keiui_global_bind(&search, &kl_titlebar_manager_v1_interface, version);
@@ -1012,18 +1028,35 @@ titlebar_tab(
 	return -1;
 }
 
-/* Tells whether a text is not longer than the compositor takes. */
+/* Tells whether a text is not longer than a bound the compositor takes. */
 static int
-titlebar_text_ok(
-	const char *text)
+titlebar_fits(
+	const char *text,
+	size_t most)
 {
 	size_t length;
 
 	/* The text's bytes. */
 	length = strlen(text);
-	if (length > TITLEBAR_TEXT_MAX)
+	if (length > most)
 		return 0;
 
 	/* It fits. */
 	return 1;
+}
+
+/* The most bytes a field's text takes: long from a compositor of version 8, short from an older one. */
+static size_t
+titlebar_text_max(
+	const struct kl_titlebar *titlebar)
+{
+	uint32_t version;
+
+	/* The version bound decides. */
+	version = wl_proxy_get_version((struct wl_proxy *)titlebar->proxy);
+	if (version < TITLEBAR_VERSION_TEXT)
+		return TITLEBAR_LABEL_MAX;
+
+	/* Succeeded: the long one. */
+	return TITLEBAR_TEXT_MAX;
 }

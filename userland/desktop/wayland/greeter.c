@@ -84,6 +84,7 @@
 #include "lock-keypad.h"
 #include "lock-keypad-draw.h"
 #include "lock-swipe.h"
+#include "tablet.h"
 #include "text-wrap.h"
 #include "touch.h"
 #include "typed-character.h"
@@ -618,6 +619,7 @@ kwl_lock(
 
 	/* The fingers down belong to the desktop: they let go, and go nowhere until they lift. */
 	kwl_touch_cancel(server, "lock");
+	kwl_tablet_cancel(server);
 	printf("KWL LOCK locked reason=%s user=%s manual=%u\n", reason, greeter_users[0].name, greeter_lock_manual);
 	greeter_lock_tell(server);
 	return 1;

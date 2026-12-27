@@ -103,6 +103,16 @@
 /* The version whose box takes its load: KWL_BREADCRUMB_PROGRESS_MASK. */
 #define TITLEBAR_PROGRESS_VERSION	7U
 
+/* The version whose field texts are long (KWL_TITLEBAR_TEXT_MAX). */
+#define TITLEBAR_TEXT_VERSION		8U
+
+/*
+ * The bytes of the text event being built, too large for the stack.  Only the
+ * event loop's thread builds events; each use wipes what it wrote (the text
+ * may be secret), so nothing is kept between calls.
+ */
+static unsigned char titlebar_event_bytes[TITLEBAR_EVENT_MAX];
+
 static uint32_t titlebar_word(const unsigned char *bytes, size_t offset);
 static int titlebar_string(const unsigned char *bytes, size_t size, size_t offset, const char **text, size_t *next);
 static int manager_request(struct kwl_object *manager, uint32_t opcode, const unsigned char *bytes, size_t size);
@@ -310,6 +320,22 @@ kwl_titlebar_send_activated(
 }
 
 /*
+ * Gives the most bytes a titlebar's field holds: long for a client of
+ * version 8 or later, short for an older one (and for no titlebar).
+ */
+size_t
+kwl_titlebar_text_max(
+	const struct kwl_object *titlebar)
+{
+	/* An older client, or none, takes the short text. */
+	if (titlebar == NULL || titlebar->version < TITLEBAR_TEXT_VERSION)
+		return KWL_TITLEBAR_TEXT_OLD_MAX;
+
+	/* Succeeded: the long one. */
+	return KWL_TITLEBAR_TEXT_MAX;
+}
+
+/*
  * Tells a window's client that a text control's text changed (done zero),
  * or that its editing ended and how (done nonzero).
  */
@@ -321,7 +347,7 @@ kwl_titlebar_send_text(
 	int done,
 	uint32_t how)
 {
-	unsigned char payload[TITLEBAR_EVENT_MAX];
+	unsigned char *payload;
 	size_t offset;
 	uint32_t opcode;
 	int live;
@@ -332,7 +358,17 @@ kwl_titlebar_send_text(
 	if (live == 0)
 		return;
 
+	/*
+	 * A client that is not reading is told nothing of a change: long texts
+	 * typed at a key's rate would fill its queue and end it.  The next
+	 * change, or the end of the editing (which is never left out), brings the
+	 * whole text.
+	 */
+	if (done == 0 && titlebar->client->output_bytes > KWL_OUTPUT_MAX / 2U)
+		return;
+
 	/* The control, then the text. */
+	payload = titlebar_event_bytes;
 	memcpy(payload, &id, sizeof(id));
 	offset = titlebar_put_string(payload, 4U, text);
 
@@ -344,8 +380,9 @@ kwl_titlebar_send_text(
 		offset += 4U;
 	}
 
-	/* The event. */
+	/* The event, and nothing of the text left behind. */
 	titlebar_emit(titlebar, opcode, payload, offset);
+	memset(payload, 0, offset);
 
 	/*
 	 * The log line the tests read, only when the field is done (a line for
@@ -828,7 +865,7 @@ titlebar_edit_control(
 		if (error != 0 || next != size)
 			return EPROTO;
 		length = strlen(text);
-		if (length > KWL_TITLEBAR_TEXT_MAX) {
+		if (length > KWL_TITLEBAR_LABEL_MAX) {
 			error = titlebar_fail(titlebar, ERROR_TOO_LARGE, "a label longer than 1023 bytes");
 			return error;
 		}
@@ -926,7 +963,7 @@ titlebar_edit_tab(
 
 		/* Room for it. */
 		length = strlen(title);
-		if (state->tab_count == KWL_TITLEBAR_TABS_MAX || length > KWL_TITLEBAR_TEXT_MAX) {
+		if (state->tab_count == KWL_TITLEBAR_TABS_MAX || length > KWL_TITLEBAR_LABEL_MAX) {
 			error = titlebar_fail(titlebar, ERROR_TOO_LARGE, "more than 128 tabs, or a title longer than 1023 bytes");
 			return error;
 		}
@@ -971,7 +1008,7 @@ titlebar_edit_tab(
 
 	/* A title not longer than a string may be. */
 	length = strlen(title);
-	if (length > KWL_TITLEBAR_TEXT_MAX) {
+	if (length > KWL_TITLEBAR_LABEL_MAX) {
 		error = titlebar_fail(titlebar, ERROR_TOO_LARGE, "a title longer than 1023 bytes");
 		return error;
 	}
@@ -1036,7 +1073,7 @@ titlebar_add_control(
 
 	/* Room for it. */
 	length = strlen(label);
-	if (state->control_count == KWL_TITLEBAR_CONTROLS_MAX || length > KWL_TITLEBAR_TEXT_MAX) {
+	if (state->control_count == KWL_TITLEBAR_CONTROLS_MAX || length > KWL_TITLEBAR_LABEL_MAX) {
 		error = titlebar_fail(titlebar, ERROR_TOO_LARGE, "more than 64 controls, or a label longer than 1023 bytes");
 		return error;
 	}
@@ -1098,11 +1135,17 @@ titlebar_set_text(
 		return error;
 	}
 
-	/* Not longer than a string may be. */
+	/* The text not longer than a field of this client takes. */
 	text_length = strlen(text);
+	if (text_length > kwl_titlebar_text_max(titlebar)) {
+		error = titlebar_fail(titlebar, ERROR_TOO_LARGE, "a text longer than a field takes");
+		return error;
+	}
+
+	/* The placeholder not longer than a string may be. */
 	placeholder_length = strlen(placeholder);
-	if (text_length > KWL_TITLEBAR_TEXT_MAX || placeholder_length > KWL_TITLEBAR_TEXT_MAX) {
-		error = titlebar_fail(titlebar, ERROR_TOO_LARGE, "a text longer than 1023 bytes");
+	if (placeholder_length > KWL_TITLEBAR_LABEL_MAX) {
+		error = titlebar_fail(titlebar, ERROR_TOO_LARGE, "a placeholder longer than 1023 bytes");
 		return error;
 	}
 
@@ -1295,10 +1338,16 @@ titlebar_suggest(
 			return error;
 		}
 
-		/* The string, which must fit a field. */
+		/* A label (every other string, the first first), not longer than a label may be. */
 		text_length = strlen(items + at);
-		if (text_length > KWL_TITLEBAR_TEXT_MAX) {
+		if ((count % 2U) == 0U && text_length > KWL_TITLEBAR_LABEL_MAX) {
 			error = titlebar_fail(titlebar, ERROR_TOO_LARGE, "a suggestion longer than 1023 bytes");
+			return error;
+		}
+
+		/* The text after it, which must fit a field. */
+		if ((count % 2U) != 0U && text_length > kwl_titlebar_text_max(titlebar)) {
+			error = titlebar_fail(titlebar, ERROR_TOO_LARGE, "a suggestion's text longer than a field takes");
 			return error;
 		}
 		strings[count] = items + at;

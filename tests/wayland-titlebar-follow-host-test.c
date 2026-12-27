@@ -40,6 +40,16 @@ static void test_expect(const char *name, const char *text, size_t anchor, size_
 
 /* The fake rest of the compositor. */
 
+/* titlebar.c's rule: a client of version 8 or later takes the long text. */
+size_t
+kwl_titlebar_text_max(
+	const struct kwl_object *titlebar)
+{
+	if (titlebar == NULL || titlebar->version < 8U)
+		return KWL_TITLEBAR_TEXT_OLD_MAX;
+	return KWL_TITLEBAR_TEXT_MAX;
+}
+
 struct kwl_titlebar_model *
 kwl_titlebar_of_surface(
 	struct kwl_object *surface,
@@ -169,6 +179,7 @@ test_start(
 	test_client.server = &test_server;
 	test_surface.client = &test_client;
 	test_titlebar.client = &test_client;
+	test_titlebar.version = 8U;
 	test_model.shown.mode = KWL_TITLEBAR_CONTROLS;
 	test_control.id = 5;
 	test_control.role = role;

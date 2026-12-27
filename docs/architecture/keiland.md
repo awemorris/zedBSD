@@ -389,8 +389,13 @@ protocol is involved.
   and control characters are left out, leading and trailing white space and line
   breaks go, a text wrapped only by line breaks joins up, and one with words on
   lines gets a space for each break.
-- **Limit**: the field holds 1023 bytes. A paste that would make it longer is
-  not cut; it changes nothing.
+- **Limit**: the field holds 8191 bytes, and 1023 for a window whose
+  libkeiland speaks the titlebar protocol below version 8; its labels, tab
+  titles and suggestion labels stay at 1023. A paste, an input method's commit
+  or a typed character that would make it longer is not cut; it changes
+  nothing. An input method is told at most 4000 bytes around the cursor, and a
+  client that does not read its events misses the field's changes in between,
+  not the text at the end of the editing.
 - **Lock**: the lock screen empties the history but keeps the compositor's own
   selection while it is the selection, as an application's selection stays over
   a lock; a text the compositor no longer offers is wiped. Log Out wipes it.

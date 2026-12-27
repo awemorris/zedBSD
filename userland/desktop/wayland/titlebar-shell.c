@@ -104,6 +104,9 @@
 #define SEARCH_LEAST		150
 #define CRUMB_LEAST		120
 
+/* The most bytes of a preedit the field keeps (an input method's is longer only by mistake). */
+#define FIELD_PREEDIT_MAX	1023U
+
 /* A breadcrumb part's padding, and the room of the arrow between two. */
 #define CRUMB_PADDING		8
 #define CRUMB_ARROW		12
@@ -276,13 +279,15 @@ struct shell_strip {
  * offset of the first character shown (on a character boundary): a text
  * wider than the field scrolls so that the cursor stays in sight (a long
  * URL).  given is the text the client gave it: while the field still has
- * just that, a new one takes its place.
+ * just that, a new one takes its place.  most is the most bytes the field
+ * holds, which the client of its window decides (kwl_titlebar_text_max).
  */
 struct shell_field {
 	struct kwl_object *surface;
 	uint32_t id;
 	unsigned edit;
 	char text[KWL_TITLEBAR_TEXT_MAX + 1U];
+	size_t most;
 	size_t length;
 	size_t cursor;
 	size_t anchor;
@@ -291,7 +296,7 @@ struct shell_field {
 	int32_t box_y;
 	int32_t box_width;
 	int32_t box_height;
-	char preedit[KWL_TITLEBAR_TEXT_MAX + 1U];
+	char preedit[FIELD_PREEDIT_MAX + 1U];
 	size_t preedit_caret;
 	size_t scroll;
 	char given[KWL_TITLEBAR_TEXT_MAX + 1U];
@@ -380,6 +385,14 @@ struct shell_titlebar {
  * process; the zero value is "nothing drawn, nothing pressed, no field".
  */
 static struct shell_titlebar shell_titlebar;
+
+/*
+ * A line of the field's text being built (the text drawn with its preedit, or
+ * a paste's one line), too large for the stack.  Only the event loop's thread
+ * uses it, each use builds and wipes it (a text may be secret), and nothing
+ * is kept in it from one call to the next.
+ */
+static char shell_field_line[KWL_TITLEBAR_TEXT_MAX + FIELD_PREEDIT_MAX + 1U];
 
 /*
  * The timer of the field's held key: armed for the next press again while
@@ -632,8 +645,8 @@ kwl_titlebar_button(
 	suggestion = shell_suggest_at(server->pointer_x, server->pointer_y);
 	if (suggestion >= 0) {
 		size_t length = strlen(shell_titlebar.suggestions.texts[suggestion]);
-		if (length > KWL_TITLEBAR_TEXT_MAX)
-			length = KWL_TITLEBAR_TEXT_MAX;
+		if (length > shell_titlebar.field.most)
+			length = shell_titlebar.field.most;
 		memcpy(shell_titlebar.field.text, shell_titlebar.suggestions.texts[suggestion], length);
 		shell_titlebar.field.text[length] = '\0';
 		shell_titlebar.field.length = length;
@@ -1272,10 +1285,12 @@ kwl_titlebar_field_surface(
 }
 
 /*
- * Copies the field's state for the input method: its text (cut to size),
- * the cursor and the selection's other end (byte offsets), and its box
- * relative to the window (x, y, width, height), where the candidate window
- * goes under.  Returns 0 when no field has the keyboard.
+ * Copies the field's state for the input method: its text (a window of it
+ * around the cursor, on character boundaries, when it is longer than size),
+ * the cursor and the selection's other end (byte offsets within what is
+ * copied; an end outside it is at the window's edge), and its box relative to
+ * the window (x, y, width, height), where the candidate window goes under.
+ * Returns 0 when no field has the keyboard.
  */
 int
 kwl_titlebar_field_state(
@@ -1288,21 +1303,57 @@ kwl_titlebar_field_state(
 {
 	struct shell_field *field;
 	struct kwl_object *surface;
+	size_t room;
+	size_t start;
+	size_t end;
+	size_t at;
 
 	/* The field with the keyboard. */
 	surface = kwl_titlebar_field_surface(server);
 	if (surface == NULL || size == 0U)
 		return 0;
 
-	/* The text and its offsets, cut to the room given. */
+	/* The whole text, unless it is longer than the room given. */
 	field = &shell_titlebar.field;
-	(void)snprintf(text, size, "%s", field->text);
-	*cursor = (int32_t)field->cursor;
-	*anchor = (int32_t)field->anchor;
-	if (field->cursor >= size)
-		*cursor = (int32_t)(size - 1U);
-	if (field->anchor >= size)
-		*anchor = (int32_t)(size - 1U);
+	room = size - 1U;
+	start = 0U;
+	end = field->length;
+	if (field->length > room) {
+		/* Half the room before the cursor, as far as the text's end lets the window be full. */
+		if (field->cursor > room / 2U)
+			start = field->cursor - room / 2U;
+		if (start > field->length - room)
+			start = field->length - room;
+
+		/* On to a character's start, and the end back to one. */
+		while (start < field->length && ((unsigned char)field->text[start] & 0xc0U) == 0x80U)
+			start++;
+		end = start + room;
+		if (end > field->length)
+			end = field->length;
+		while (end > start && end < field->length && ((unsigned char)field->text[end] & 0xc0U) == 0x80U)
+			end--;
+	}
+
+	/* The text copied. */
+	memcpy(text, field->text + start, end - start);
+	text[end - start] = '\0';
+
+	/* The cursor within it. */
+	at = field->cursor;
+	if (at < start)
+		at = start;
+	if (at > end)
+		at = end;
+	*cursor = (int32_t)(at - start);
+
+	/* The selection's other end, at the window's edge when it lies outside. */
+	at = field->anchor;
+	if (at < start)
+		at = start;
+	if (at > end)
+		at = end;
+	*anchor = (int32_t)(at - start);
 
 	/* The box where it was drawn, relative to the window (above it: the title bar). */
 	rectangle[0] = 0;
@@ -2602,8 +2653,7 @@ shell_draw_field_text(
 	float fade)
 {
 	struct shell_field *field;
-	char before[KWL_TITLEBAR_TEXT_MAX + 1U];
-	char shown[2U * KWL_TITLEBAR_TEXT_MAX + 1U];
+	size_t used;
 	size_t preedit_length;
 	size_t shown_length;
 	size_t first;
@@ -2643,15 +2693,16 @@ shell_draw_field_text(
 		end = first;
 
 	/* Where the selection's ends and the cursor are: the widths of the text shown before them. */
-	memcpy(before, field->text + first, start - first);
-	before[start - first] = '\0';
-	start_x = glass_text_width(server, SIZE_BAR, before);
-	memcpy(before, field->text + first, end - first);
-	before[end - first] = '\0';
-	end_x = glass_text_width(server, SIZE_BAR, before);
-	memcpy(before, field->text + first, field->cursor - first);
-	before[field->cursor - first] = '\0';
-	cursor_x = glass_text_width(server, SIZE_BAR, before);
+	memcpy(shell_field_line, field->text + first, start - first);
+	shell_field_line[start - first] = '\0';
+	start_x = glass_text_width(server, SIZE_BAR, shell_field_line);
+	memcpy(shell_field_line, field->text + first, end - first);
+	shell_field_line[end - first] = '\0';
+	end_x = glass_text_width(server, SIZE_BAR, shell_field_line);
+	memcpy(shell_field_line, field->text + first, field->cursor - first);
+	shell_field_line[field->cursor - first] = '\0';
+	cursor_x = glass_text_width(server, SIZE_BAR, shell_field_line);
+	used = end - first + 1U;
 
 	/*
 	 * The selection's tint, within the field's width as the text is
@@ -2671,8 +2722,8 @@ shell_draw_field_text(
 
 	/* The text shown up to the cursor, with the preedit at the cursor (BUG-177). */
 	shown_length = field->cursor - first;
-	memcpy(shown, field->text + first, shown_length);
-	memcpy(shown + shown_length, field->preedit, preedit_length);
+	memcpy(shell_field_line, field->text + first, shown_length);
+	memcpy(shell_field_line + shown_length, field->preedit, preedit_length);
 	shown_length += preedit_length;
 	shown_width = cursor_x + preedit_width;
 
@@ -2684,26 +2735,31 @@ shell_draw_field_text(
 		/* A character that would pass the field's end is the first one not shown. */
 		if (shown_width + character_width > width)
 			break;
-		memcpy(shown + shown_length, field->text + at, next - at);
+		memcpy(shell_field_line + shown_length, field->text + at, next - at);
 		shown_length += next - at;
 		shown_width += character_width;
 		at = next;
 	}
 
 	/* The text, the preedit underlined; the cursor after it. */
-	shown[shown_length] = '\0';
+	shell_field_line[shown_length] = '\0';
+	if (shown_length + 1U > used)
+		used = shown_length + 1U;
 	shell_colour(colour, ink, fade);
-	glass_draw_text(server, command, SIZE_BAR, x, baseline, shown, width, colour);
+	glass_draw_text(server, command, SIZE_BAR, x, baseline, shell_field_line, width, colour);
 	if (preedit_length != 0U && cursor_x <= width)
 		glass_draw_solid(server, command, (float)(x + cursor_x), (float)(baseline + 2), (float)preedit_width, 1.0f, 0.0f, colour);
 
 	/* The cursor, within the preedit where the input method has it. */
 	caret_width = preedit_width;
 	if (field->preedit_caret < preedit_length) {
-		memcpy(before, field->preedit, field->preedit_caret);
-		before[field->preedit_caret] = '\0';
-		caret_width = glass_text_width(server, SIZE_BAR, before);
+		memcpy(shell_field_line, field->preedit, field->preedit_caret);
+		shell_field_line[field->preedit_caret] = '\0';
+		caret_width = glass_text_width(server, SIZE_BAR, shell_field_line);
 	}
+
+	/* The line drawn holds the text: it does not stay. */
+	shell_wipe(shell_field_line, used);
 
 	cursor_x += caret_width;
 	if (cursor_x <= width)
@@ -2759,10 +2815,10 @@ shell_field_scroll(
 		field->scroll = next;
 	}
 
-	/* The width of the text from the first character shown to its end. */
+	/* The width of the text from the first character shown to its end, as far as it may still fit (a long text is not measured whole). */
 	tail = before;
 	at = field->cursor;
-	while (at < field->length) {
+	while (at < field->length && tail <= room) {
 		character_width = shell_field_char_width(server, at, &next);
 		tail += character_width;
 		at = next;
@@ -3706,6 +3762,8 @@ shell_focus(
 	unsigned raise)
 {
 	struct shell_field *field;
+	struct kwl_titlebar_model *model;
+	struct kwl_object *titlebar;
 
 	/* No control or a disabled one, nothing to focus; another field's editing ends first. */
 	if (control == NULL || control->enabled == 0U)
@@ -3718,6 +3776,10 @@ shell_focus(
 	field->surface = surface;
 	field->id = control->id;
 	field->edit = edit;
+
+	/* It holds as much as the window's client takes. */
+	(void)shell_mode(surface, &model, &titlebar);
+	field->most = kwl_titlebar_text_max(titlebar);
 	shell_field_give(control->text);
 	field->box_known = 0;
 
@@ -4083,7 +4145,6 @@ shell_paste_put(
 	size_t length)
 {
 	struct shell_field *field;
-	char line[KWL_TITLEBAR_TEXT_MAX];
 	size_t start;
 	size_t end;
 	size_t kept;
@@ -4096,16 +4157,16 @@ shell_paste_put(
 	start = shell_titlebar.paste.start;
 	end = shell_titlebar.paste.end;
 	kept = field->length - (end - start);
-	error = kwl_field_text_line(line, KWL_TITLEBAR_TEXT_MAX - kept, text, length, &made);
+	error = kwl_field_text_line(shell_field_line, field->most - kept, text, length, &made);
 	if (error != 0) {
-		shell_wipe(line, sizeof(line));
+		shell_wipe(shell_field_line, KWL_TITLEBAR_TEXT_MAX);
 		printf("KWL TITLEBAR paste over limit\n");
 		return 0U;
 	}
 
 	/* A text of nothing but white and controls changes nothing. */
 	if (made == 0U) {
-		shell_wipe(line, sizeof(line));
+		shell_wipe(shell_field_line, KWL_TITLEBAR_TEXT_MAX);
 		shell_field_log("paste", 0U);
 		return 0U;
 	}
@@ -4121,12 +4182,12 @@ shell_paste_put(
 	/* The range is replaced. */
 	field->anchor = start;
 	field->cursor = end;
-	shell_field_insert(line, made);
+	shell_field_insert(shell_field_line, made);
 	field->cursor = cursor;
 	field->anchor = cursor;
 
-	/* The text may be secret: it does not stay on the stack. */
-	shell_wipe(line, sizeof(line));
+	/* The text may be secret: it does not stay in the line. */
+	shell_wipe(shell_field_line, KWL_TITLEBAR_TEXT_MAX);
 
 	/* The client and the input method hear the new text. */
 	shell_field_log("paste", made);
@@ -4487,14 +4548,14 @@ shell_field_give(
 	size_t length;
 
 	/* As much as the field holds. */
+	field = &shell_titlebar.field;
 	length = 0;
 	if (text != NULL)
 		length = strlen(text);
-	if (length > KWL_TITLEBAR_TEXT_MAX)
-		length = KWL_TITLEBAR_TEXT_MAX;
+	if (length > field->most)
+		length = field->most;
 
 	/* The text, and what the field was given. */
-	field = &shell_titlebar.field;
 	if (length != 0U)
 		memcpy(field->text, text, length);
 	field->text[length] = '\0';
@@ -4554,7 +4615,11 @@ shell_field_follow(
 	server->dirty = 1;
 }
 
-/* Replaces the field's selection with some bytes, when there is room. */
+/*
+ * Replaces the field's selection with some bytes, when there is room; bytes
+ * that would make the text longer than the field holds change nothing (the
+ * selection stays).
+ */
 static void
 shell_field_insert(
 	const char *text,
@@ -4564,9 +4629,8 @@ shell_field_insert(
 	size_t start;
 	size_t end;
 	size_t at;
-	size_t put;
 
-	/* The selection goes first. */
+	/* The selection's ends in order. */
 	field = &shell_titlebar.field;
 	start = field->anchor;
 	end = field->cursor;
@@ -4574,28 +4638,28 @@ shell_field_insert(
 		start = field->cursor;
 		end = field->anchor;
 	}
-	at = start;
-	put = 0U;
+
+	/* Bytes too long for the field go nowhere, and nothing moves (deleting alone always fits). */
+	if (length != 0U && field->length - (end - start) + length > field->most)
+		return;
 
 	/* The bytes after the selection close up over it. */
+	at = start;
 	memmove(field->text + start, field->text + end, field->length - end + 1U);
 	field->length -= end - start;
 
-	/* The bytes, when they fit. */
-	if (field->length + length <= KWL_TITLEBAR_TEXT_MAX) {
-		memmove(field->text + start + length, field->text + start, field->length - start + 1U);
-		memcpy(field->text + start, text, length);
-		field->length += length;
-		start += length;
-		put = length;
-	}
+	/* The bytes in its place. */
+	memmove(field->text + start + length, field->text + start, field->length - start + 1U);
+	memcpy(field->text + start, text, length);
+	field->length += length;
+	start += length;
 
 	/* The cursor after them. */
 	field->cursor = start;
 	field->anchor = start;
 
 	/* A paste that waits keeps its place in the edited text. */
-	shell_paste_follow(at, end, put);
+	shell_paste_follow(at, end, length);
 }
 
 /* Erases the selection, or the character before (forward zero) or after the cursor. */
@@ -4874,11 +4938,11 @@ shell_suggest_apply(
 	/* A paste that waits would go into the text chosen: it is given up. */
 	shell_paste_drop(server);
 
-	/* The text, as much as a field holds. */
+	/* The text, as much as the field holds. */
 	field = &shell_titlebar.field;
 	length = strlen(shell_titlebar.suggestions.texts[index]);
-	if (length > KWL_TITLEBAR_TEXT_MAX)
-		length = KWL_TITLEBAR_TEXT_MAX;
+	if (length > field->most)
+		length = field->most;
 	memcpy(field->text, shell_titlebar.suggestions.texts[index], length);
 	field->text[length] = '\0';
 	field->length = length;

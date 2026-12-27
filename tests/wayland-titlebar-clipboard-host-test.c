@@ -11,7 +11,9 @@
  * without stopping the compositor, the limit of the field's text, and what
  * the lock screen, a new selection or the field's end do to them.  The real
  * titlebar-shell.c, clipboard.c, data.c, field-text.c, edit.c and
- * primary.c, with the rest of the compositor faked.  Built and run by
+ * primary.c, with the rest of the compositor faked.  Also the long field of
+ * a client of version 8 and the short one of an older client, what an input
+ * method is told of a long field, and the drawing of one.  Built and run by
  * tests/wayland-titlebar-clipboard-host-test.sh.
  *
  * The argument names the file the compositor's log lines go to; they are
@@ -120,6 +122,10 @@ static unsigned test_text_done_count;
 static uint32_t test_text_how;
 static char test_text_last[KWL_TITLEBAR_TEXT_MAX + 1U];
 
+/* The text the field drew last, the preedit included. */
+static char test_drawn_text[KWL_TITLEBAR_TEXT_MAX + FIELD_PREEDIT_MAX + 1U];
+static size_t test_drawn_length;
+
 /* The checks and the failures. */
 static unsigned test_checks;
 static unsigned test_failed;
@@ -149,6 +155,11 @@ static void test_replace(void);
 static void test_stale(void);
 static void test_secret(void);
 static void test_limit(void);
+static void test_older(void);
+static void test_full(void);
+static void test_told(void);
+static void test_told_one(const char *name, const char *text, size_t cursor, size_t anchor);
+static void test_drawn(void);
 static void test_lock(void);
 static void test_locked_selections(void);
 static void test_slow(void);
@@ -274,6 +285,110 @@ test_field_text_line(
 		test_line_made = *made;
 	}
 	return error;
+}
+
+/* titlebar.c's rule: a client of version 8 or later takes the long text. */
+size_t
+kwl_titlebar_text_max(
+	const struct kwl_object *titlebar)
+{
+	if (titlebar == NULL || titlebar->version < 8U)
+		return KWL_TITLEBAR_TEXT_OLD_MAX;
+	return KWL_TITLEBAR_TEXT_MAX;
+}
+
+/* The drawing's calls: a character is 7 pixels wide, and the last text drawn is kept. */
+int32_t
+glass_text_width(
+	struct kwl_server *server,
+	enum glass_size size,
+	const char *text)
+{
+	int32_t width;
+
+	(void)server;
+	(void)size;
+	width = 0;
+	for (; *text != '\0'; text++) {
+		if (((unsigned char)*text & 0xc0U) != 0x80U)
+			width += 7;
+	}
+	return width;
+}
+
+void
+glass_draw_text(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	enum glass_size size,
+	int32_t x,
+	int32_t baseline,
+	const char *text,
+	int32_t limit,
+	const float *color)
+{
+	(void)server;
+	(void)command;
+	(void)size;
+	(void)x;
+	(void)baseline;
+	(void)limit;
+	(void)color;
+	(void)snprintf(test_drawn_text, sizeof(test_drawn_text), "%s", text);
+	test_drawn_length = strlen(text);
+}
+
+void
+glass_draw_solid(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	float x,
+	float y,
+	float width,
+	float height,
+	float radius,
+	const float *color)
+{
+	(void)server;
+	(void)command;
+	(void)x;
+	(void)y;
+	(void)width;
+	(void)height;
+	(void)radius;
+	(void)color;
+}
+
+void
+kwl_accent_colour(
+	const struct kwl_server *server,
+	int dark_ground,
+	unsigned part,
+	float alpha,
+	float *out)
+{
+	(void)server;
+	(void)dark_ground;
+	(void)part;
+	(void)alpha;
+	memset(out, 0, 4U * sizeof(*out));
+}
+
+unsigned
+kwl_accent_as_is(
+	struct kwl_server *server)
+{
+	(void)server;
+	return 0U;
+}
+
+void
+kwl_accent_done(
+	struct kwl_server *server,
+	unsigned previous)
+{
+	(void)server;
+	(void)previous;
 }
 
 struct kwl_titlebar_model *
@@ -523,6 +638,10 @@ main(
 	test_stale();
 	test_secret();
 	test_limit();
+	test_older();
+	test_full();
+	test_told();
+	test_drawn();
 	test_lock();
 	test_locked_selections();
 	test_slow();
@@ -604,6 +723,7 @@ test_setup(void)
 	test_other_surface.kind = KWL_SURFACE;
 
 	test_titlebar.client = &test_window_client;
+	test_titlebar.version = 8U;
 	test_model.shown.mode = KWL_TITLEBAR_CONTROLS;
 	test_control.id = 5;
 	test_control.role = KWL_CONTROL_SEARCH;
@@ -1052,31 +1172,32 @@ test_limit(void)
 	unsigned sends;
 	int descriptor;
 
-	/* 1023 bytes fit an empty field, 1024 do not. */
+	/* 8191 bytes fit an empty field, 8192 do not. */
 	test_reset();
-	test_fill(big, 1023U, 'a');
+	test_fill(big, KWL_TITLEBAR_TEXT_MAX, 'a');
 	(void)test_select_text(big);
 	test_field("");
 	test_key(FIELD_KEY_V, SEAT_CTRL);
-	test_expect("1023 fits", big, 1023, 1023);
+	test_expect("8191 fits", big, 8191, 8191);
+	test_check(strcmp(test_text_last, big) == 0, "8191: the client hears it whole");
 
 	test_reset();
-	test_fill(big, 1024U, 'a');
+	test_fill(big, KWL_TITLEBAR_TEXT_MAX + 1U, 'a');
 	(void)test_select_text(big);
 	test_field("");
 	test_key(FIELD_KEY_V, SEAT_CTRL);
-	test_expect("1024 does not", "", 0, 0);
-	test_check(test_text_count == 0U, "1024: nothing told");
+	test_expect("8192 does not", "", 0, 0);
+	test_check(test_text_count == 0U, "8192: nothing told");
 
-	/* The length after the selection is replaced counts: 1000 - 10 + 33 is 1023, + 34 is 1024. */
+	/* The length after the selection is replaced counts: 8168 - 10 + 33 is 8191, + 34 is 8192. */
 	test_reset();
 	test_fill(big, 33U, 'b');
 	(void)test_select_text(big);
-	test_fill(expected, 1000U, 'a');
+	test_fill(expected, KWL_TITLEBAR_TEXT_MAX - 23U, 'a');
 	test_field(expected);
 	test_cursor(100, 110);
 	test_key(FIELD_KEY_V, SEAT_CTRL);
-	test_check(shell_titlebar.field.length == 1023U, "replaced selection: exactly 1023");
+	test_check(shell_titlebar.field.length == KWL_TITLEBAR_TEXT_MAX, "replaced selection: exactly 8191");
 
 	test_reset();
 	test_fill(big, 34U, 'b');
@@ -1084,30 +1205,30 @@ test_limit(void)
 	test_field(expected);
 	test_cursor(100, 110);
 	test_key(FIELD_KEY_V, SEAT_CTRL);
-	test_expect("replaced selection: 1024 changes nothing", expected, 100, 110);
+	test_expect("replaced selection: 8192 changes nothing", expected, 100, 110);
 	test_check(test_text_count == 0U, "replaced selection: nothing told");
 
 	/* A three-byte character that does not fit is not cut. */
 	test_reset();
 	(void)test_select_text("\xe3\x81\x82");
-	test_fill(expected, 1021U, 'a');
+	test_fill(expected, KWL_TITLEBAR_TEXT_MAX - 2U, 'a');
 	test_field(expected);
 	test_key(FIELD_KEY_V, SEAT_CTRL);
-	test_expect("three bytes over", expected, 1021, 1021);
-	test_fill(expected, 1020U, 'a');
+	test_expect("three bytes over", expected, 8189, 8189);
+	test_fill(expected, KWL_TITLEBAR_TEXT_MAX - 3U, 'a');
 	test_field(expected);
 	test_key(FIELD_KEY_V, SEAT_CTRL);
-	test_check(shell_titlebar.field.length == 1023U, "three bytes fit");
+	test_check(shell_titlebar.field.length == KWL_TITLEBAR_TEXT_MAX, "three bytes fit");
 
-	/* A line break at the end is left out, so 1023 bytes and it fit. */
+	/* A line break at the end is left out, so 8191 bytes and it fit. */
 	test_reset();
-	test_fill(big, 1023U, 'a');
-	big[1023U] = '\n';
-	big[1024U] = '\0';
+	test_fill(big, KWL_TITLEBAR_TEXT_MAX, 'a');
+	big[KWL_TITLEBAR_TEXT_MAX] = '\n';
+	big[KWL_TITLEBAR_TEXT_MAX + 1U] = '\0';
 	(void)test_select_text(big);
 	test_field("");
 	test_key(FIELD_KEY_V, SEAT_CTRL);
-	test_check(shell_titlebar.field.length == 1023U, "1023 and a newline fit");
+	test_check(shell_titlebar.field.length == KWL_TITLEBAR_TEXT_MAX, "8191 and a newline fit");
 
 	/* A selection too large for the clipboard is not put in, and its pipe is closed. */
 	test_reset();
@@ -1130,16 +1251,150 @@ test_limit(void)
 	/* Typing while waiting can push the text over the limit: the typed stays, nothing is pasted, Enter submits nothing. */
 	test_reset();
 	(void)test_select("text/plain", "x-kde-passwordManagerHint");
-	test_fill(expected, 1020U, 'a');
+	test_fill(expected, KWL_TITLEBAR_TEXT_MAX - 3U, 'a');
 	test_field(expected);
 	test_key(FIELD_KEY_V, SEAT_CTRL);
 	test_key(FIELD_KEY_X, 0U);
 	test_key(FIELD_KEY_ENTER, 0U);
 	test_answer(test_sends[0], "bbb");
-	expected[1020U] = 'x';
-	expected[1021U] = '\0';
-	test_expect("over after typing", expected, 1021, 1021);
+	expected[KWL_TITLEBAR_TEXT_MAX - 3U] = 'x';
+	expected[KWL_TITLEBAR_TEXT_MAX - 2U] = '\0';
+	test_expect("over after typing", expected, 8189, 8189);
 	test_check(test_text_done_count == 0U, "over after typing: not submitted");
+}
+
+/* The field of a client older than version 8 holds 1023 bytes: a longer paste changes nothing, and a longer text is cut. */
+static void
+test_older(void)
+{
+	static char big[KWL_TITLEBAR_TEXT_MAX + 1U];
+
+	test_titlebar.version = 7U;
+	test_reset();
+	test_fill(big, KWL_TITLEBAR_TEXT_OLD_MAX, 'a');
+	(void)test_select_text(big);
+	test_field("");
+	test_key(FIELD_KEY_V, SEAT_CTRL);
+	test_expect("version 7: 1023 fits", big, 1023, 1023);
+	test_key(FIELD_KEY_X, 0U);
+	test_check(shell_titlebar.field.length == 1023U, "version 7: a typed character does not fit");
+
+	test_reset();
+	test_fill(big, KWL_TITLEBAR_TEXT_OLD_MAX + 1U, 'a');
+	(void)test_select_text(big);
+	test_field("");
+	test_key(FIELD_KEY_V, SEAT_CTRL);
+	test_expect("version 7: 1024 does not", "", 0, 0);
+
+	test_reset();
+	test_fill(big, 2000U, 'a');
+	test_field(big);
+	test_check(shell_titlebar.field.length == 1023U, "version 7: the client's text is cut at 1023");
+	test_titlebar.version = 8U;
+}
+
+/* A full field takes neither a long commit of the input method over a selection nor a typed character. */
+static void
+test_full(void)
+{
+	static char full[KWL_TITLEBAR_TEXT_MAX + 1U];
+
+	test_reset();
+	test_fill(full, KWL_TITLEBAR_TEXT_MAX, 'a');
+	test_field(full);
+	test_cursor(10, 20);
+	kwl_titlebar_field_input(&test_server, NULL, 0, 0, "bbbbbbbbbbb", 0U, 0U);
+	test_expect("full: a longer commit changes nothing", full, 10, 20);
+
+	/* A commit of the selection's length fits. */
+	kwl_titlebar_field_input(&test_server, NULL, 0, 0, "bbbbbbbbbb", 0U, 0U);
+	test_check(shell_titlebar.field.length == KWL_TITLEBAR_TEXT_MAX && shell_titlebar.field.cursor == 20U, "full: a commit that fits goes in");
+
+	test_field(full);
+	test_key(FIELD_KEY_X, 0U);
+	test_expect("full: a typed character changes nothing", full, 8191, 8191);
+}
+
+/* The input method is told a window of at most 4000 bytes around the cursor, cut between characters. */
+static void
+test_told(void)
+{
+	static char text[KWL_TITLEBAR_TEXT_MAX + 1U];
+	size_t which;
+
+	/* Letters. */
+	for (which = 0U; which < KWL_TITLEBAR_TEXT_MAX; which++)
+		text[which] = (char)('a' + which % 26U);
+	text[KWL_TITLEBAR_TEXT_MAX] = '\0';
+	test_told_one("told: the head", text, 0U, 0U);
+	test_told_one("told: the middle", text, 4096U, 4100U);
+	test_told_one("told: the end", text, KWL_TITLEBAR_TEXT_MAX, 10U);
+
+	/* Characters of three bytes. */
+	for (which = 0U; which + 3U <= KWL_TITLEBAR_TEXT_MAX - 1U; which += 3U)
+		memcpy(text + which, "\xe3\x81\x82", 3U);
+	text[which] = '\0';
+	test_told_one("told: three bytes, the head", text, 0U, which);
+	test_told_one("told: three bytes, the middle", text, 4095U, 4092U);
+	test_told_one("told: three bytes, the end", text, which, 0U);
+}
+
+/* One field's text with a cursor and an anchor, and what the input method is told of it. */
+static void
+test_told_one(
+	const char *name,
+	const char *text,
+	size_t cursor,
+	size_t anchor)
+{
+	char told[4001];
+	int32_t rectangle[4];
+	int32_t told_cursor;
+	int32_t told_anchor;
+	size_t length;
+	size_t start;
+	int state;
+	int good;
+
+	test_reset();
+	test_field(text);
+	test_cursor(anchor, cursor);
+	state = kwl_titlebar_field_state(&test_server, told, sizeof(told), &told_cursor, &told_anchor, rectangle);
+	test_check(state == 1, name);
+	if (state != 1)
+		return;
+
+	/* The window is where the cursor says, whole characters, and holds the cursor's text and the anchor. */
+	length = strlen(told);
+	start = shell_titlebar.field.cursor - (size_t)told_cursor;
+	good = length <= 4000U && (size_t)told_cursor <= length && told_anchor >= 0 && (size_t)told_anchor <= length;
+	good = good && strncmp(told, shell_titlebar.field.text + start, length) == 0;
+	good = good && ((unsigned char)shell_titlebar.field.text[start] & 0xc0U) != 0x80U;
+	good = good && ((unsigned char)shell_titlebar.field.text[start + length] & 0xc0U) != 0x80U;
+	good = good && length >= 3990U;
+	test_check(good, name);
+}
+
+/* A full field with a full preedit is drawn whole in a wide box, and in a narrow one around the cursor. */
+static void
+test_drawn(void)
+{
+	static char full[KWL_TITLEBAR_TEXT_MAX + 1U];
+	static const float ink[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+
+	test_reset();
+	test_fill(full, KWL_TITLEBAR_TEXT_MAX, 'a');
+	test_field(full);
+	test_cursor(100, 4000);
+	test_fill(shell_titlebar.field.preedit, FIELD_PREEDIT_MAX, 'p');
+	shell_titlebar.field.preedit_caret = 500U;
+
+	shell_draw_field_text(&test_server, NULL, 0, 20, 1 << 20, ink, 1.0f);
+	test_check(test_drawn_length == KWL_TITLEBAR_TEXT_MAX + FIELD_PREEDIT_MAX, "drawn: the whole text and the preedit");
+	test_check(test_drawn_text[4000] == 'p' && test_drawn_text[4000U + FIELD_PREEDIT_MAX] == 'a', "drawn: the preedit at the cursor");
+
+	shell_draw_field_text(&test_server, NULL, 0, 20, 700, ink, 1.0f);
+	test_check(test_drawn_length < 1200U && shell_titlebar.field.scroll <= 4000U, "drawn: a narrow box shows a part");
 }
 
 /* The lock screen empties the history but keeps the compositor's selection; Log Out wipes it. */
@@ -1386,7 +1641,7 @@ static void
 test_wiped(void)
 {
 	static const uint32_t ends[] = { FIELD_KEY_ENTER, FIELD_KEY_ESC, FIELD_KEY_TAB, 0U };
-	static char big[5001];
+	static char big[9001];
 	unsigned which;
 
 	/* A secret longer than the read's first memory, which moves to a larger one (too long for the field). */
@@ -1394,7 +1649,7 @@ test_wiped(void)
 	(void)test_select("text/plain", "x-kde-passwordManagerHint");
 	test_field("");
 	test_key(FIELD_KEY_V, SEAT_CTRL);
-	for (which = 0U; which < 5000U; which += 4U)
+	for (which = 0U; which < 9000U; which += 4U)
 		memcpy(big + which, "MARK", 4U);
 	test_answer(test_sends[0], big);
 	test_expect("wiped: too long", "", 0, 0);
