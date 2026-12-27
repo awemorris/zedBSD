@@ -319,6 +319,7 @@ check_view(
 {
 	VkImageViewCreateInfo info;
 	struct ghci_vk_image_view view;
+	struct ghci_caps caps;
 	uint32_t rows;
 	uint32_t result;
 	uint32_t want;
@@ -339,7 +340,11 @@ check_view(
 	view.height = ghci_layout_extent(image->layout.height, level);
 	view.row_pitch = ghci_layout_row(&image->layout, level);
 	view.va = 0x100000U;
-	result = image_view_descriptors(image, &info, &view);
+
+	/* A texture unit that reads every level. */
+	memset(&caps, 0, sizeof(caps));
+	caps.max_mip_levels = 13U;
+	result = image_view_descriptors(&caps, image, &info, &view);
 	expect(result == (uint32_t)VK_SUCCESS, "a view's descriptors", image, level, result, (uint32_t)VK_SUCCESS);
 
 	/* The sampled image's descriptor. */
