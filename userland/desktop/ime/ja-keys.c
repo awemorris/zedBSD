@@ -6,24 +6,97 @@
  */
 
 /*
- * The keys of the Japanese engine, in the Windows input method's way
- * (plan/ws095/design.md section 7.2; the user chose this way on
- * 2026-09-29).
+ * The keys of the Japanese engine, after the default keys of ATOK.
  *
- * Kana are typed in romaji; Space converts the whole composition and the
- * engine splits it into segments; Space and the arrows then move among the
- * candidates and the segments, Shift with the arrows makes the segment in
- * focus longer or shorter, Enter commits, Escape goes back to the kana,
- * and F6 to F10 give the forms, the first two also Ctrl+U (hiragana) and
- * Ctrl+I (katakana) while something is composed.  A letter typed with
- * shift starts a word in letters.  This file binds keys to the operations
- * of ja-engine.c and nothing else, so that another way of converting
- * replaces it alone.
+ * Kana are typed in romaji.  While they are composed, Space, Henkan, Up,
+ * Ctrl+Up and Ctrl+Down convert the whole composition; Enter, Down,
+ * Ctrl+M and Ctrl+N commit it as it is; Backspace or Ctrl+H takes the last
+ * character back and Escape drops it all.  F6 to F10 give the forms; Ctrl+U,
+ * I, O and P are F6 to F9, and Ctrl with the key at the place of the US
+ * keyboard's [ (the Japanese keyboard's @) is F10.  A letter typed with
+ * shift starts a word in letters.
+ *
+ * While a conversion is shown, Space, Shift+Space and Ctrl+Down give the next
+ * candidate and Up and Ctrl+Up the one before; the window opens the first time
+ * another candidate is asked for.  Henkan and Shift+Henkan then turn its
+ * pages, as Page Down and Page Up do, and 1 to 9 choose a candidate on the
+ * page and commit up to the segment in focus.  Left and Right (Ctrl+K and Ctrl+L) make the segment
+ * in focus shorter or longer, after which it and those after it show the
+ * characters typed until Space converts them; with shift they move the focus,
+ * and Ctrl+Left and Ctrl+Right move it to the first and the last segment.
+ * Down and Ctrl+N commit up to the segment in focus and Enter or Ctrl+M all;
+ * Backspace and Ctrl+H go back to the kana and Escape drops it all.  A
+ * character typed commits and starts anew.
+ *
+ * The keys of ATOK that have no operation here are swallowed while something
+ * is composed, so that they do not reach the application; any other key with
+ * Ctrl, Alt or Super commits and goes on.  Modifier keys themselves do
+ * nothing.  This file binds keys to the operations of ja-engine.c and
+ * nothing else, so that another way of converting replaces it alone.
  */
 
 #include "ja.h"
 
+/*
+ * The codes Ctrl+Left and Ctrl+Right stand for in the other tables: the first
+ * and the last segment.  They are past every evdev code.
+ */
+#define KEYS_CODE_FOCUS_FIRST	0x10000U
+#define KEYS_CODE_FOCUS_LAST	0x10001U
+
+/*
+ * One key, with the modifiers held, that ATOK uses for something this
+ * engine does not do.  It is swallowed while something is composed.  A
+ * code of 0 means the character names the key.
+ */
+struct keys_discarded {
+	uint32_t code;
+	uint32_t character;
+	uint32_t modifiers;
+};
+
+/*
+ * The keys swallowed while something is composed.  The table is never
+ * written; it is read on each key pressed while something is composed,
+ * after the control table, and one line adds or takes a key.
+ */
+static const struct keys_discarded keys_discarded_table[] = {
+	{ IME_KEY_BACKSPACE, 0, IME_MOD_SHIFT },
+	{ IME_KEY_F6, 0, IME_MOD_SHIFT },
+	{ IME_KEY_MUHENKAN, 0, IME_MOD_SHIFT },
+	{ IME_KEY_TAB, 0, IME_MOD_CTRL },
+	{ IME_KEY_SPACE, 0, IME_MOD_CTRL },
+	{ IME_KEY_DELETE, 0, IME_MOD_CTRL },
+	{ IME_KEY_PAGE_UP, 0, IME_MOD_CTRL },
+	{ IME_KEY_PAGE_DOWN, 0, IME_MOD_CTRL },
+	{ IME_KEY_HOME, 0, IME_MOD_CTRL },
+	{ IME_KEY_END, 0, IME_MOD_CTRL },
+	{ IME_KEY_INSERT, 0, IME_MOD_CTRL },
+	{ IME_KEY_F7, 0, IME_MOD_CTRL },
+	{ IME_KEY_F8, 0, IME_MOD_CTRL },
+	{ IME_KEY_F9, 0, IME_MOD_CTRL },
+	{ IME_KEY_F10, 0, IME_MOD_CTRL },
+	{ IME_KEY_F11, 0, IME_MOD_CTRL },
+	{ IME_KEY_F12, 0, IME_MOD_CTRL },
+	{ 0, 'j', IME_MOD_CTRL },
+	{ IME_KEY_HENKAN, 0, IME_MOD_CTRL },
+	{ IME_KEY_MUHENKAN, 0, IME_MOD_CTRL },
+	{ IME_KEY_MUHENKAN, 0, IME_MOD_CTRL | IME_MOD_SHIFT },
+	{ 0, 'M', IME_MOD_CTRL | IME_MOD_SHIFT },
+	{ 0, 'R', IME_MOD_CTRL | IME_MOD_SHIFT },
+	{ IME_KEY_PAGE_UP, 0, IME_MOD_CTRL | IME_MOD_SHIFT },
+	{ IME_KEY_PAGE_DOWN, 0, IME_MOD_CTRL | IME_MOD_SHIFT },
+	{ IME_KEY_END, 0, IME_MOD_CTRL | IME_MOD_SHIFT },
+	{ IME_KEY_INSERT, 0, IME_MOD_CTRL | IME_MOD_SHIFT },
+	{ IME_KEY_F10, 0, IME_MOD_CTRL | IME_MOD_SHIFT },
+	{ IME_KEY_F11, 0, IME_MOD_CTRL | IME_MOD_SHIFT },
+	{ IME_KEY_F12, 0, IME_MOD_CTRL | IME_MOD_SHIFT }
+};
+
 static void keys_type(struct ja_core *core, const struct ime_key *key, struct ime_output *out);
+static bool keys_modifier(uint32_t code);
+static bool keys_control(const struct ime_key *key, struct ime_key *stands_for);
+static bool keys_unused(const struct ime_key *key);
 static bool keys_is_printable(const struct ime_key *key);
 static bool keys_is_upper(uint32_t character);
 static bool keys_form(struct ja_core *core, uint32_t code);
@@ -40,25 +113,49 @@ ja_keys_handle(
 	const struct ime_key *key,
 	struct ime_output *out)
 {
+	struct ime_key stands_for;
+	uint32_t held;
 	bool composing;
 	bool printable;
+	bool modifier;
+	bool taken;
 
 	composing = ja_core_composing(core);
 
-	/* Ctrl+U gives what is composed in hiragana, as F6 does. */
-	if (composing && key->modifiers == IME_MOD_CTRL && key->character == 'u') {
-		ja_core_apply_form(core, JA_FORM_HIRAGANA);
+	/* A modifier key does nothing of its own; with nothing composed the application hears it. */
+	modifier = keys_modifier(key->code);
+	if (modifier) {
+		if (!composing)
+			out->pass_key = true;
+
 		return;
 	}
 
-	/* Ctrl+I gives it in katakana, as F7 does. */
-	if (composing && key->modifiers == IME_MOD_CTRL && key->character == 'i') {
-		ja_core_apply_form(core, JA_FORM_KATAKANA);
-		return;
+	/* The modifiers held, which choose the table. */
+	held = key->modifiers & (IME_MOD_SHIFT | IME_MOD_CTRL | IME_MOD_ALT | IME_MOD_SUPER);
+
+	/* Ctrl alone with one of its keys acts as the key it stands for. */
+	if (composing && held == IME_MOD_CTRL) {
+		taken = keys_control(key, &stands_for);
+		if (taken) {
+			/* A combination that stands for nothing is swallowed. */
+			if (stands_for.code == 0U)
+				return;
+
+			key = &stands_for;
+			held = 0;
+		}
+	}
+
+	/* The other keys ATOK uses that have no operation here are swallowed, so that no shortcut runs. */
+	if (composing) {
+		taken = keys_unused(key);
+		if (taken)
+			return;
 	}
 
 	/* Any other shortcut commits what is composed and goes on to the application. */
-	if ((key->modifiers & (IME_MOD_CTRL | IME_MOD_ALT | IME_MOD_SUPER)) != 0U) {
+	if ((held & (IME_MOD_CTRL | IME_MOD_ALT | IME_MOD_SUPER)) != 0U) {
 		if (composing)
 			ja_core_commit(core, out);
 		out->pass_key = true;
@@ -111,6 +208,157 @@ keys_type(
 
 	/* The character goes in; a full composition drops it. */
 	(void)ja_core_type(core, (char)key->character);
+}
+
+/*
+ * Tells whether a key is a modifier or Caps Lock.
+ */
+static bool
+keys_modifier(
+	uint32_t code)
+{
+	/* Each modifier key, left and right. */
+	switch (code) {
+	case IME_KEY_LEFTCTRL:
+	case IME_KEY_LEFTSHIFT:
+	case IME_KEY_RIGHTSHIFT:
+	case IME_KEY_LEFTALT:
+	case IME_KEY_CAPSLOCK:
+	case IME_KEY_RIGHTCTRL:
+	case IME_KEY_RIGHTALT:
+	case IME_KEY_LEFTMETA:
+	case IME_KEY_RIGHTMETA:
+		return true;
+	default:
+		break;
+	}
+
+	/* Not a modifier. */
+	return false;
+}
+
+/*
+ * Looks a key pressed with Ctrl alone up in the control table, and gives
+ * the key without modifiers it stands for (code 0 when it is only
+ * swallowed).
+ *
+ * Returns false when the table does not have it.
+ */
+static bool
+keys_control(
+	const struct ime_key *key,
+	struct ime_key *stands_for)
+{
+	uint32_t code;
+
+	/* The letters that stand for another key, then the keys told by their codes. */
+	switch (key->character) {
+	case 'h':
+		code = IME_KEY_BACKSPACE;
+		break;
+	case 'm':
+		code = IME_KEY_ENTER;
+		break;
+	case 'n':
+		code = IME_KEY_DOWN;
+		break;
+	case 'g':
+		code = IME_KEY_DELETE;
+		break;
+	case 'k':
+		code = IME_KEY_LEFT;
+		break;
+	case 'l':
+		code = IME_KEY_RIGHT;
+		break;
+	case 'u':
+		code = IME_KEY_F6;
+		break;
+	case 'i':
+		code = IME_KEY_F7;
+		break;
+	case 'o':
+		code = IME_KEY_F8;
+		break;
+	case 'p':
+		code = IME_KEY_F9;
+		break;
+	default:
+		/* The key at the place of the US keyboard's [, and the named keys. */
+		switch (key->code) {
+		case IME_KEY_AT:
+			code = IME_KEY_F10;
+			break;
+		case IME_KEY_DOWN:
+			/* Converts, or gives the next candidate, as Space does. */
+			code = IME_KEY_SPACE;
+			break;
+		case IME_KEY_UP:
+			code = IME_KEY_UP;
+			break;
+		case IME_KEY_ENTER:
+		case IME_KEY_KP_ENTER:
+			code = IME_KEY_ENTER;
+			break;
+		case IME_KEY_LEFT:
+			/* The first segment of a conversion; no operation in a composition. */
+			code = KEYS_CODE_FOCUS_FIRST;
+			break;
+		case IME_KEY_RIGHT:
+			code = KEYS_CODE_FOCUS_LAST;
+			break;
+		case IME_KEY_BACKSPACE:
+			/* No operation here: the undo of a commit. */
+			code = 0;
+			break;
+		default:
+			return false;
+		}
+
+		break;
+	}
+
+	/* The key as the other tables read it: no modifiers and no character. */
+	stands_for->code = code;
+	stands_for->character = 0;
+	stands_for->modifiers = 0;
+
+	/* Succeeded: the table has the key. */
+	return true;
+}
+
+/*
+ * Tells whether a key, with its modifiers, is one ATOK uses for something
+ * this engine does not do.
+ */
+static bool
+keys_unused(
+	const struct ime_key *key)
+{
+	const struct keys_discarded *entry;
+	uint32_t held;
+	size_t i;
+
+	/* A key held with Alt or Super matches no entry. */
+	held = key->modifiers & (IME_MOD_SHIFT | IME_MOD_CTRL | IME_MOD_ALT | IME_MOD_SUPER);
+
+	/* Looks each entry of the table up. */
+	for (i = 0; i < sizeof(keys_discarded_table) / sizeof(keys_discarded_table[0]); i++) {
+		entry = &keys_discarded_table[i];
+		if (entry->modifiers != held)
+			continue;
+
+		/* A key named by its code. */
+		if (entry->code != 0U && entry->code == key->code)
+			return true;
+
+		/* A key named by its character. */
+		if (entry->code == 0U && entry->character == key->character)
+			return true;
+	}
+
+	/* Not in the table. */
+	return false;
 }
 
 /*
@@ -196,9 +444,11 @@ keys_converting(
 	const struct ime_key *key,
 	struct ime_output *out)
 {
+	int step;
 	bool shift;
 	bool handled;
 	bool printable;
+	bool window;
 
 	shift = false;
 	if ((key->modifiers & IME_MOD_SHIFT) != 0U)
@@ -212,42 +462,63 @@ keys_converting(
 	/* The keys of a conversion. */
 	switch (key->code) {
 	case IME_KEY_SPACE:
-		/* The next candidate; with shift, the one before. */
+		/* The next candidate, with shift too. */
+		ja_core_next_candidate(core, 1);
+		return;
+	case IME_KEY_DOWN:
+		/* Commits up to the segment in focus; with shift, the next candidate. */
 		if (shift) {
-			ja_core_next_candidate(core, -1);
-		} else {
 			ja_core_next_candidate(core, 1);
+		} else {
+			ja_core_commit_focus(core, out);
 		}
 
 		return;
-	case IME_KEY_DOWN:
+	case KEYS_CODE_FOCUS_FIRST:
+		ja_core_focus_edge(core, -1);
+		return;
+	case KEYS_CODE_FOCUS_LAST:
+		ja_core_focus_edge(core, 1);
+		return;
 	case IME_KEY_HENKAN:
-		ja_core_next_candidate(core, 1);
+		/* Forward, or back with shift. */
+		step = 1;
+		if (shift)
+			step = -1;
+
+		/* A page of the open window, or else a candidate. */
+		window = ja_core_window_open(core);
+		if (window) {
+			ja_core_next_page(core, step);
+		} else {
+			ja_core_next_candidate(core, step);
+		}
+
 		return;
 	case IME_KEY_UP:
 		ja_core_next_candidate(core, -1);
 		return;
 	case IME_KEY_PAGE_DOWN:
-		ja_core_next_candidate(core, 9);
+		ja_core_next_page(core, 1);
 		return;
 	case IME_KEY_PAGE_UP:
-		ja_core_next_candidate(core, -9);
+		ja_core_next_page(core, -1);
 		return;
 	case IME_KEY_LEFT:
-		/* The segment before; with shift, a shorter segment. */
+		/* A shorter segment; with shift, the segment before. */
 		if (shift) {
-			ja_core_resize_focus(core, -1);
-		} else {
 			ja_core_move_focus(core, -1);
+		} else {
+			ja_core_resize_focus(core, -1);
 		}
 
 		return;
 	case IME_KEY_RIGHT:
-		/* The segment after; with shift, a longer segment. */
+		/* A longer segment; with shift, the segment after. */
 		if (shift) {
-			ja_core_resize_focus(core, 1);
-		} else {
 			ja_core_move_focus(core, 1);
+		} else {
+			ja_core_resize_focus(core, 1);
 		}
 
 		return;
@@ -256,6 +527,9 @@ keys_converting(
 		ja_core_commit(core, out);
 		return;
 	case IME_KEY_ESCAPE:
+		/* Drops the composition, not only its conversion. */
+		ja_core_clear(core);
+		return;
 	case IME_KEY_BACKSPACE:
 		/* Back to the kana. */
 		ja_core_cancel_conversion(core);
@@ -264,12 +538,24 @@ keys_converting(
 		break;
 	}
 
-	/* A number chooses a candidate on the open window's page. */
-	if (key->code >= IME_KEY_1 && key->code <= IME_KEY_9 && !shift) {
-		handled = ja_core_select_on_page(core, key->code - IME_KEY_1);
-		if (handled)
+	/*
+	 * A number, of the top row or the keypad, chooses a candidate on the
+	 * open window's page and commits up to the segment in focus.  Held,
+	 * it does not go on to choose in the segments after.
+	 */
+	if (key->character >= '1' && key->character <= '9') {
+		handled = ja_core_select_on_page(core, key->character - '1');
+		if (handled) {
+			ja_core_commit_focus(core, out);
+			out->no_repeat = true;
 			return;
+		}
 	}
+
+	/* An open window swallows 0, which would ask ATOK for another list of candidates. */
+	window = ja_core_window_open(core);
+	if (window && key->character == '0')
+		return;
 
 	/* A character commits the conversion and starts the next composition. */
 	printable = keys_is_printable(key);
@@ -291,8 +577,13 @@ keys_composing(
 	const struct ime_key *key,
 	struct ime_output *out)
 {
+	bool shift;
 	bool handled;
 	bool printable;
+
+	shift = false;
+	if ((key->modifiers & IME_MOD_SHIFT) != 0U)
+		shift = true;
 
 	/* The function keys give forms. */
 	handled = keys_form(core, key->code);
@@ -305,6 +596,18 @@ keys_composing(
 	case IME_KEY_HENKAN:
 		/* Converts the whole composition. */
 		(void)ja_core_convert(core);
+		return;
+	case IME_KEY_UP:
+		/* Up converts too; with shift it has no operation. */
+		if (!shift)
+			(void)ja_core_convert(core);
+
+		return;
+	case IME_KEY_DOWN:
+		/* Commits the part up to the focus, which while composing is all of it; with shift, no operation. */
+		if (!shift)
+			ja_core_commit(core, out);
+
 		return;
 	case IME_KEY_ENTER:
 	case IME_KEY_KP_ENTER:

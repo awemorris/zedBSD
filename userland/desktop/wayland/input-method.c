@@ -6,9 +6,8 @@
  */
 
 /*
- * The system's input method (ws095-p004, plan/ws095/design.md sections 2
- * to 4): the compositor starts it, serves its protocols, and decides where each
- * key goes.
+ * The system's input method: the compositor starts it, serves its
+ * protocols, and decides where each key goes.
  *
  * The input method is one program, /usr/libexec/keiland-ime.  The compositor
  * starts it itself on a socket pair (the WAYLAND_SOCKET way), so its
@@ -19,9 +18,12 @@
  * (kl_ime_status_v1).  When it dies it is started again after a
  * second, three times a minute at most.
  *
- * Keys: Alt+Space asks the input method for its next language (and the
- * Japanese keyboard's 変換, 無変換, カタカナ/ひらがな, かな and 英数
- * choose one); the compositor takes these before anything else.  While a text
+ * Keys: Alt+Space asks the input method for its next language, and the
+ * Japanese keyboard's keys choose one: 変換 chooses Japanese from direct
+ * input and direct input from Japanese with nothing composed and no
+ * modifier held, 無変換 turns between direct input and Japanese,
+ * カタカナ/ひらがな and かな choose Japanese, and 英数 direct input.  The
+ * compositor takes these before anything else.  While a text
  * input is served, the language is not direct input and the input method
  * answers, a key goes to its keyboard grab instead of the application:
  * right after the compositor's own shortcuts, or before the window's menu and tab
@@ -33,7 +35,7 @@
  * application hears are always the keyboard's own; the virtual keyboard's
  * modifiers and keymap are taken and not used.
  *
- * The language belongs to the application with the keyboard (ws095-p016):
+ * The language belongs to the application with the keyboard:
  * The compositor remembers each application's (by its windows' application ID,
  * else its connection) and the desktop's, chooses an application's again
  * when the keyboard comes back to it, and starts an application seen for
@@ -161,6 +163,7 @@
 #define IME_KEY_HANJA			123U
 
 /* The modifier bits of the seat (input.c). */
+#define IME_MODIFIER_SHIFT		0x01U
 #define IME_MODIFIER_CONTROL		0x04U
 #define IME_MODIFIER_ALT		0x08U
 #define IME_MODIFIER_META		0x40U
@@ -589,6 +592,7 @@ kwl_ime_key_early(
 	struct kwl_ime *ime;
 	uint32_t modifiers;
 	int direct;
+	int order;
 
 	ime = server->ime;
 	if (ime == NULL || key >= KWL_IME_KEYS)
@@ -626,19 +630,51 @@ kwl_ime_key_early(
 		return 1;
 	}
 
-	/* The Japanese keyboard's keys choose a language; 変換 is the input method's own while Japanese is chosen. */
+	/* The Japanese keyboard's keys choose a language; 変換 is at times the input method's own. */
 	direct = ime_is_direct(ime);
 	switch (key) {
 	case IME_KEY_HENKAN:
-		if (!direct)
+		if (direct) {
+			ime_select(server, "ja");
+			break;
+		}
+
+		/*
+		 * From Japanese with nothing composed, 変換 alone goes to direct
+		 * input; otherwise the input method has it.  While an answer to a
+		 * key sent before is still awaited, what is composed is not known
+		 * yet, so the input method has it then too.
+		 */
+		order = strcmp(ime->language, "ja");
+		if (order != 0 || ime->composing || ime->watching)
 			return 0;
-		ime_select(server, "ja");
+		if ((modifiers & (IME_MODIFIER_SHIFT | IME_MODIFIER_CONTROL | IME_MODIFIER_ALT | IME_MODIFIER_META)) != 0U)
+			return 0;
+		ime_select(server, "direct");
 		break;
 	case IME_KEY_KATAKANAHIRAGANA:
 	case IME_KEY_HANGEUL:
 		ime_select(server, "ja");
 		break;
 	case IME_KEY_MUHENKAN:
+		/* 無変換 turns between direct input and Japanese. */
+		if (direct) {
+			ime_select(server, "ja");
+			break;
+		}
+
+		/*
+		 * With Shift or Ctrl while Japanese text is composed (or may be,
+		 * an answer being awaited), the input method has it, and does
+		 * nothing with it.
+		 */
+		order = strcmp(ime->language, "ja");
+		if (order == 0 && (ime->composing || ime->watching) &&
+		    (modifiers & (IME_MODIFIER_SHIFT | IME_MODIFIER_CONTROL)) != 0U &&
+		    (modifiers & (IME_MODIFIER_ALT | IME_MODIFIER_META)) == 0U)
+			return 0;
+		ime_select(server, "direct");
+		break;
 	case IME_KEY_HANJA:
 		ime_select(server, "direct");
 		break;

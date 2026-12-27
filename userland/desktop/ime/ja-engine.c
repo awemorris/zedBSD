@@ -6,14 +6,15 @@
  */
 
 /*
- * The Japanese engine's state and the operations on it (plan/ws095/design.md
- * section 7).
+ * The Japanese engine's state and the operations on it.
  *
  * A composition is a row of characters (kana and literals) with the
  * letters typed that do not yet make a kana.  Converting splits it into
  * segments, each with its candidates; the segment in focus can be moved,
- * made longer or shorter, and given another candidate or another form.
- * Committing gives the text and teaches the user dictionary the choices.
+ * made longer or shorter, and given another candidate or another form.  A
+ * segment whose length was changed, and every one after it, shows the
+ * characters typed until converted again.  Committing gives the text, whole
+ * or up to the segment in focus, and teaches the user dictionary the choices.
  *
  * These operations know no keys: ja-keys.c decides which key does which,
  * so that another way of converting can bind the same operations
@@ -31,7 +32,7 @@
 #define ENGINE_PAGE_SIZE	9U
 
 /* How many times the next candidate is asked for before the window opens. */
-#define ENGINE_PRESSES_WINDOW	2U
+#define ENGINE_PRESSES_WINDOW	1U
 
 /*
  * How many conversions of the whole reading come before the predictions in
@@ -63,7 +64,9 @@
 #define ENGINE_SEGMENT_TEXT_MAX	(JA_UNITS_MAX * 4U + 1U)
 
 static bool engine_append_units(struct ja_core *core, const struct ja_romaji_result *result);
-static void engine_commit_conversion(struct ja_core *core, struct ime_output *out);
+static void engine_commit_segments(struct ja_core *core, size_t count, struct ime_output *out);
+static void engine_drop_front(struct ja_core *core, size_t segments, size_t units);
+static void engine_unread(struct ja_core *core);
 static void engine_commit_composition(struct ja_core *core, struct ime_output *out);
 static void engine_output_conversion(const struct ja_core *core, struct ime_output *out);
 static size_t engine_segment_text(const struct ja_core *core, const struct ja_segment *segment, char *out);
@@ -497,7 +500,14 @@ ja_core_next_candidate(
 	if (!core->converting || core->segment_count == 0U)
 		return;
 
+	/* A segment showing the characters typed is converted again first. */
 	segment = &core->segments[core->focus];
+	if (segment->reading) {
+		engine_unread(core);
+		return;
+	}
+
+	/* A segment without candidates has no other to step to. */
 	count = segment->candidate_count;
 	if (count == 0U)
 		return;
@@ -550,6 +560,72 @@ ja_core_select_on_page(
 }
 
 /*
+ * Moves the segment in focus to the first candidate of the window's page
+ * after (step above 0) or before (below 0) the one the chosen candidate is
+ * on, going round the pages.
+ */
+void
+ja_core_next_page(
+	struct ja_core *core,
+	int step)
+{
+	struct ja_segment *segment;
+	size_t pages;
+	size_t page;
+
+	/* Only a conversion has candidates. */
+	if (!core->converting || core->segment_count == 0U)
+		return;
+
+	/* A segment showing the characters typed is converted again first. */
+	segment = &core->segments[core->focus];
+	if (segment->reading) {
+		engine_unread(core);
+		return;
+	}
+
+	/* No candidates, no pages. */
+	if (segment->candidate_count == 0U || step == 0)
+		return;
+
+	/* The pages of the list, and the one the chosen candidate is on. */
+	pages = (segment->candidate_count + ENGINE_PAGE_SIZE - 1U) / ENGINE_PAGE_SIZE;
+	page = segment->selected / ENGINE_PAGE_SIZE;
+
+	/* One page on or back; past either end it goes round. */
+	if (step > 0) {
+		page = (page + 1U) % pages;
+	} else {
+		page = (page + pages - 1U) % pages;
+	}
+
+	/* Chooses the first candidate of that page. */
+	segment->selected = page * ENGINE_PAGE_SIZE;
+
+	/* Each move counts towards opening the window. */
+	segment->presses++;
+}
+
+/*
+ * Tells whether the window of the segment in focus is open.
+ */
+bool
+ja_core_window_open(
+	const struct ja_core *core)
+{
+	/* Only a conversion has a window. */
+	if (!core->converting || core->segment_count == 0U)
+		return false;
+
+	/* It opens once the next candidate has been asked for often enough. */
+	if (core->segments[core->focus].presses < ENGINE_PRESSES_WINDOW)
+		return false;
+
+	/* Open. */
+	return true;
+}
+
+/*
  * Moves the focus to the segment before or after.
  */
 void
@@ -583,6 +659,7 @@ ja_core_resize_focus(
 	struct ja_segment *segment;
 	struct ja_text *text;
 	size_t new_end;
+	size_t i;
 
 	/* Only a conversion has segments. */
 	if (!core->converting || core->segment_count == 0U)
@@ -614,6 +691,62 @@ ja_core_resize_focus(
 	engine_fill_segment(core, text, core->focus, segment->start, new_end);
 	core->segment_count = engine_split_from(core, text, core->focus + 1U, new_end);
 	free(text);
+
+	/* They show the characters typed until they are converted again. */
+	for (i = core->focus; i < core->segment_count; i++)
+		core->segments[i].reading = true;
+}
+
+/*
+ * Moves the focus to the first segment (step below 0) or the last (above 0).
+ */
+void
+ja_core_focus_edge(
+	struct ja_core *core,
+	int step)
+{
+	/* Only a conversion has segments. */
+	if (!core->converting || core->segment_count == 0U)
+		return;
+
+	/* The first or the last one. */
+	if (step < 0) {
+		core->focus = 0;
+	} else if (step > 0) {
+		core->focus = core->segment_count - 1U;
+	}
+}
+
+/*
+ * Commits the segments from the first to the one in focus, and keeps the
+ * rest converting with the focus on the first of them.  With nothing left
+ * the engine rests with nothing composed.
+ */
+void
+ja_core_commit_focus(
+	struct ja_core *core,
+	struct ime_output *out)
+{
+	size_t count;
+	size_t units;
+
+	/* Only a conversion has segments. */
+	if (!core->converting || core->segment_count == 0U)
+		return;
+
+	/* Commits and learns them. */
+	count = core->focus + 1U;
+	engine_commit_segments(core, count, out);
+
+	/* The last segment took the whole composition with it. */
+	if (count >= core->segment_count) {
+		ja_core_clear(core);
+		return;
+	}
+
+	/* The rest moves to the front. */
+	units = core->segments[count - 1U].end;
+	engine_drop_front(core, count, units);
 }
 
 /*
@@ -666,6 +799,9 @@ ja_core_apply_form(
 	if (!added)
 		return;
 
+	/* A segment showing the characters typed gives them up for the form. */
+	segment->reading = false;
+
 	for (i = 0; i < segment->candidate_count; i++) {
 		same = ja_bytes_equal(segment->candidates[i], strlen(segment->candidates[i]), written, length);
 		if (same) {
@@ -687,7 +823,7 @@ ja_core_commit(
 {
 	/* A conversion commits its chosen candidates; a composition its characters. */
 	if (core->converting) {
-		engine_commit_conversion(core, out);
+		engine_commit_segments(core, core->segment_count, out);
 	} else {
 		engine_commit_composition(core, out);
 	}
@@ -739,12 +875,13 @@ ja_core_output(
 }
 
 /*
- * Commits the chosen candidates of a conversion, and teaches the user
- * dictionary each segment's choice.
+ * Commits what the first count segments of a conversion show, and teaches
+ * the user dictionary each one's choice.
  */
 static void
-engine_commit_conversion(
+engine_commit_segments(
 	struct ja_core *core,
+	size_t count,
 	struct ime_output *out)
 {
 	struct ja_text *text;
@@ -762,17 +899,18 @@ engine_commit_conversion(
 
 	/* Commits what each segment shows in turn. */
 	learned = false;
-	for (i = 0; i < core->segment_count; i++) {
+	for (i = 0; i < count && i < core->segment_count; i++) {
 		segment = &core->segments[i];
 		length = engine_segment_text(core, segment, chosen);
 		(void)ime_output_append_commit(out, chosen, length);
 
 		/*
-		 * A segment with one candidate or none had no choice to learn;
-		 * nothing is learned in a secret field, or without memory or a
+		 * A segment with one candidate or none had no choice to learn,
+		 * and one showing the characters typed was not chosen; nothing
+		 * is learned in a secret field, or without memory or a
 		 * dictionary.
 		 */
-		if (!core->learning || text == NULL || segment->candidate_count < 2U || core->lexicon.user == NULL)
+		if (!core->learning || text == NULL || segment->reading || segment->candidate_count < 2U || core->lexicon.user == NULL)
 			continue;
 
 		/* Puts the choice first for the segment's reading. */
@@ -849,25 +987,28 @@ engine_output_conversion(
 
 	out->preedit[out->preedit_length] = '\0';
 
-	/* The candidates of the segment in focus. */
+	/* A segment in focus showing the characters typed offers no candidates and no window. */
 	segment = &core->segments[core->focus];
+	out->composing = true;
+	if (segment->reading)
+		return;
+
+	/* The candidates of the segment in focus. */
 	for (i = 0; i < segment->candidate_count && i < IME_CANDIDATES_MAX; i++)
 		strcpy(out->candidates[i], segment->candidates[i]);
 
 	out->candidate_count = segment->candidate_count;
 	out->candidate_selected = segment->selected;
 
-	/* The window opens once the next candidate has been asked for twice. */
+	/* The window opens once the next candidate has been asked for. */
 	if (segment->presses >= ENGINE_PRESSES_WINDOW)
 		out->candidates_shown = true;
-
-	out->composing = true;
 }
 
 /*
  * Writes what a segment shows and commits: its chosen candidate, or, when
- * it is too long to have any, its characters as typed, so that nothing
- * typed is lost.
+ * it is too long to have any or shows the characters typed, those
+ * characters, so that nothing typed is lost.
  *
  * The room given is ENGINE_SEGMENT_TEXT_MAX bytes.  Returns the length
  * written, before the terminating NUL.
@@ -882,8 +1023,8 @@ engine_segment_text(
 	size_t length;
 	size_t i;
 
-	/* The chosen candidate, when the segment has candidates. */
-	if (segment->candidate_count != 0U) {
+	/* The chosen candidate, when the segment has candidates and shows one. */
+	if (!segment->reading && segment->candidate_count != 0U) {
 		candidate = segment->candidates[segment->selected];
 		length = strlen(candidate);
 		memcpy(out, candidate, length + 1U);
@@ -999,6 +1140,7 @@ engine_fill_segment(
 	segment = &core->segments[index];
 	segment->start = start;
 	segment->end = end;
+	segment->reading = false;
 	ja_segment_candidates(&core->lexicon, text, segment);
 
 	/* Writes the span with its full-width marks in half width. */
@@ -1014,6 +1156,58 @@ engine_fill_segment(
 
 	/* It is the last candidate; a span without such marks is in the list already. */
 	(void)ja_segment_add_candidate(segment, written, length);
+}
+
+/*
+ * Takes the first segments and their characters off the composition, so
+ * that the rest of the conversion starts at its first character.  The
+ * segments kept are not converted again.
+ */
+static void
+engine_drop_front(
+	struct ja_core *core,
+	size_t segments,
+	size_t units)
+{
+	size_t i;
+
+	/* The characters committed leave the composition. */
+	memmove(core->units, core->units + units, (core->unit_count - units) * sizeof(core->units[0]));
+	core->unit_count -= units;
+
+	/* The segments committed leave the conversion. */
+	memmove(core->segments, core->segments + segments, (core->segment_count - segments) * sizeof(core->segments[0]));
+	core->segment_count -= segments;
+
+	/* The rest counts its characters from the new front, and the focus is on the first. */
+	for (i = 0; i < core->segment_count; i++) {
+		core->segments[i].start -= units;
+		core->segments[i].end -= units;
+	}
+
+	core->focus = 0;
+}
+
+/*
+ * Shows candidates again for the segments that show the characters typed,
+ * from the focus on, each with its first candidate chosen.  A segment among
+ * them that was given a form keeps it.
+ */
+static void
+engine_unread(
+	struct ja_core *core)
+{
+	size_t i;
+
+	/* Each one from the focus on that is a reading. */
+	for (i = core->focus; i < core->segment_count; i++) {
+		if (!core->segments[i].reading)
+			continue;
+
+		core->segments[i].reading = false;
+		core->segments[i].selected = 0;
+		core->segments[i].presses = 0;
+	}
 }
 
 /*

@@ -767,9 +767,9 @@ method_press(
 	if (repeated)
 		return;
 
-	/* A key the language used repeats while it is held, after the delay. */
+	/* A key the language used repeats while it is held, after the delay, unless the language forbids it. */
 	repeats = method_repeats(key);
-	if (!repeats || program->repeat.rate <= 0) {
+	if (!repeats || program->out->no_repeat || program->repeat.rate <= 0) {
 		program->repeat.key = 0;
 		return;
 	}

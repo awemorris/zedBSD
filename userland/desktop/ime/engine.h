@@ -7,7 +7,7 @@
 
 /*
  * The interface between the input method's Wayland side and its language
- * engines (plan/ws095/design.md sections 5 and 6).
+ * engines.
  *
  * An engine knows no Wayland: it is given one key at a time and fills an
  * output that says what to commit, what to show as the preedit, which
@@ -62,15 +62,26 @@
 #define IME_KEY_9		10U
 #define IME_KEY_BACKSPACE	14U
 #define IME_KEY_TAB		15U
+#define IME_KEY_AT		26U
 #define IME_KEY_ENTER		28U
+#define IME_KEY_LEFTCTRL	29U
+#define IME_KEY_LEFTSHIFT	42U
+#define IME_KEY_RIGHTSHIFT	54U
+#define IME_KEY_LEFTALT		56U
 #define IME_KEY_SPACE		57U
+#define IME_KEY_CAPSLOCK	58U
 #define IME_KEY_F6		64U
 #define IME_KEY_F7		65U
 #define IME_KEY_F8		66U
 #define IME_KEY_F9		67U
 #define IME_KEY_F10		68U
+#define IME_KEY_F11		87U
+#define IME_KEY_F12		88U
 #define IME_KEY_HENKAN		92U
+#define IME_KEY_MUHENKAN	94U
 #define IME_KEY_KP_ENTER	96U
+#define IME_KEY_RIGHTCTRL	97U
+#define IME_KEY_RIGHTALT	100U
 #define IME_KEY_HOME		102U
 #define IME_KEY_UP		103U
 #define IME_KEY_PAGE_UP		104U
@@ -79,7 +90,10 @@
 #define IME_KEY_END		107U
 #define IME_KEY_DOWN		108U
 #define IME_KEY_PAGE_DOWN	109U
+#define IME_KEY_INSERT		110U
 #define IME_KEY_DELETE		111U
+#define IME_KEY_LEFTMETA	125U
+#define IME_KEY_RIGHTMETA	126U
 
 struct ime_engine;
 
@@ -103,7 +117,8 @@ struct ime_key {
  * The Wayland side turns it into input-method requests: the commit text
  * into commit_string, the preedit into set_preedit_string with its cursor
  * range (the segment in focus while converting), the candidates into the
- * popup, and pass_key into giving the key back on the virtual keyboard.
+ * popup, pass_key into giving the key back on the virtual keyboard, and
+ * no_repeat into not repeating the key.
  * The preedit is the whole of what is being composed after this key, not
  * a change to the last one.
  */
@@ -120,6 +135,8 @@ struct ime_output {
 	bool candidates_shown;
 	bool composing;
 	bool pass_key;
+	/* The key must not be repeated while held (a number that committed). */
+	bool no_repeat;
 };
 
 /*

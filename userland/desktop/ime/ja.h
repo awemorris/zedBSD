@@ -6,7 +6,7 @@
  */
 
 /*
- * The parts of the Japanese engine (plan/ws095/design.md section 7).
+ * The parts of the Japanese engine.
  *
  * ja-romaji.c turns typed letters into kana; ja-kana.c knows the kana
  * (katakana, half width, rows and consonants); ja-dict.c reads the SKK
@@ -254,7 +254,9 @@ struct ja_candidate_words {
 
 /*
  * One segment of a conversion: where it lies in the composition, its
- * candidates, what each one's words are, and the one chosen.
+ * candidates, what each one's words are, and the one chosen.  A segment
+ * with reading set shows the characters typed rather than its candidate,
+ * after the length of a segment was changed, until it is converted again.
  */
 struct ja_segment {
 	size_t start;
@@ -264,6 +266,7 @@ struct ja_segment {
 	size_t candidate_count;
 	size_t selected;
 	unsigned int presses;
+	bool reading;
 };
 
 /*
@@ -491,8 +494,12 @@ bool ja_core_convert(struct ja_core *core);
 void ja_core_cancel_conversion(struct ja_core *core);
 void ja_core_next_candidate(struct ja_core *core, int step);
 bool ja_core_select_on_page(struct ja_core *core, size_t index);
+void ja_core_next_page(struct ja_core *core, int step);
+bool ja_core_window_open(const struct ja_core *core);
 void ja_core_move_focus(struct ja_core *core, int step);
 void ja_core_resize_focus(struct ja_core *core, int step);
+void ja_core_focus_edge(struct ja_core *core, int step);
+void ja_core_commit_focus(struct ja_core *core, struct ime_output *out);
 void ja_core_apply_form(struct ja_core *core, enum ja_form form);
 void ja_core_commit(struct ja_core *core, struct ime_output *out);
 void ja_core_output(const struct ja_core *core, struct ime_output *out);
