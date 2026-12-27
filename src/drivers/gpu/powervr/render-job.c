@@ -811,7 +811,8 @@ powervr_render_job_run(
 
 	mutex_unlock(&render->core->lock);
 
-	if (error != 0) {
+	/* Nothing was sent: the memory goes back. */
+	if (error != 0 && !memory->marks.sent) {
 		kern_free(done);
 		job_release(render, session, memory);
 		load_draw_free(work, load);
@@ -825,7 +826,8 @@ powervr_render_job_run(
 	 */
 	powervr_timing_add(POWERVR_TIMING_JOB_KICK, started);
 	done->memory = memory;
-	done->visibility = job->visibility;
+	if (error == 0)
+		done->visibility = job->visibility;
 	done->work = work;
 	done->load = load;
 	done->kicked = powervr_timing_now();
@@ -841,6 +843,11 @@ powervr_render_job_run(
 
 	spin_unlock_irqrestore(&render->queue_lock, enabled);
 
+	/* Sent in part: the memory waits for a point that never comes, so it stays with the core. */
+	if (error != 0)
+		return error;
+
+	/* The session's last work is this render. */
 	powervr_session_point_set(session, POWERVR_POINT_FRAGMENT, memory->marks.fragment_value);
 
 	/* The half's 3D value, which the half's next render's geometry waits for. */
