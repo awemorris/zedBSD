@@ -308,13 +308,16 @@ vm_visit_values(
  * finds what it refers to by the remember set.  It does not even read the cell:
  * to fetch it would take longer than all else that is done for the slot.  A
  * body that is freed whether this refers to it or not is an error of who does,
- * and the next marking, which comes to the same slots, tells of it.
+ * and the next marking, which comes to the same slots, tells of it.  Its
+ * address alone tells of a cell that the copy may move, which has to be visited
+ * in its slot.
  */
 void
 vm_visit_fixed(
 	struct vm_visitor *visitor,
 	void *cell)
 {
+	int young;
 	int kept;
 
 	/* The structure refers to none. */
@@ -324,6 +327,10 @@ vm_visit_fixed(
 	/* What the walk does with it. */
 	switch (visitor->phase) {
 	case HEAP_PHASE_COPY:
+		/* What refers to it would have the old address. */
+		young = vm_cell_is_young(visitor->heap, cell);
+		assert(!young);
+		(void)young;
 		break;
 	case HEAP_PHASE_MARK:
 		/* A copy would free the body with its object all the same. */
