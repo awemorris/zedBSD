@@ -217,6 +217,39 @@ drv_xe_recovery_settled(
 }
 
 /*
+ * Resets an awake GT whose GuC was stopped, unless another reset runs.
+ */
+int
+drv_xe_recovery_reset_idle(
+	struct xe_gt *gt)
+{
+	struct xe_recovery *recovery;
+	int taken;
+	int error;
+
+	recovery = &gt->device->recovery;
+
+	/* A recovery that was never prepared has no lock to take. */
+	if (recovery->initialized == 0U)
+		return ENODEV;
+
+	/*
+	 * Never waited for: a reset that holds the lock may itself wait for
+	 * the wake that the sleep asking here holds back.
+	 */
+	taken = mutex_trylock(&recovery->lock);
+	if (taken == 0)
+		return EBUSY;
+
+	error = xe_recovery_full_reset(gt);
+
+	mutex_unlock(&recovery->lock);
+
+	/* Reports how the reset ended. */
+	return error;
+}
+
+/*
  * Fails a device: new work is refused, every context of both GTs fails and
  * finishes its jobs, and a reset asked for is dropped.
  */

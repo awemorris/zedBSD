@@ -489,6 +489,14 @@ struct xe_context {
 	 */
 	unsigned abandoned;
 
+	/*
+	 * Nonzero once a job of it was ended without its seqno written, so the
+	 * engine may still run it: until the GuC or a GT reset shows the engine
+	 * let go, a sleep does not count the context as forgotten.  Under the
+	 * state lock.
+	 */
+	unsigned unproven;
+
 	/* The memory faults the GuC reported under the context, under the state lock. */
 	unsigned memory_errors;
 };
@@ -1512,10 +1520,11 @@ drv_xe_context_create(
 
 /*
  * Takes the context down: scheduling off, deregistered, its ID and memory
- * given back (context.c).  Sleeps.  A context the GuC no longer answers
- * for keeps its memory until the GuC is loaded again.
+ * given back (context.c).  Sleeps.  Returns 0, or EBUSY for a context the
+ * GuC no longer answers for, which keeps its ID and memory until its GT is
+ * reset; the caller keeps what the context's page tables map until then.
  */
-void
+int
 drv_xe_context_destroy(
 	struct xe_context *context);
 
@@ -1659,6 +1668,14 @@ drv_xe_keep(
 	void (*give_back)(void *holder));
 
 /*
+ * Reports whether a record on the device's list waits for a GT (tlb.c).
+ */
+int
+drv_xe_kept_waits(
+	struct xe_device *device,
+	unsigned gt_index);
+
+/*
  * Gives back the records whose GTs were all reset since their note
  * (tlb.c).  May sleep; called with no spinlock held.
  */
@@ -1731,6 +1748,16 @@ drv_xe_recovery_hold(
 void
 drv_xe_recovery_release(
 	struct xe_device *device);
+
+/*
+ * Resets an awake GT whose GuC was stopped, for a sleep that must show the
+ * GT let go (recovery.c).  Never waits for another reset.  Returns 0, EBUSY
+ * while another reset runs, ENODEV before the recovery is prepared, or the
+ * reset's failure.
+ */
+int
+drv_xe_recovery_reset_idle(
+	struct xe_gt *gt);
 
 /*
  * Drops a reset asked for a GT that was just reset (recovery.c).
@@ -1866,16 +1893,31 @@ drv_xe_submission_quiesce(
 
 /*
  * Makes a quiesced GT's contexts forgotten by the GuC, as its GuC is let
- * go for the sleep (context.c).
+ * go for the sleep (context.c).  reset is nonzero only when the whole GT
+ * was reset just now.
  *
- * Output: every context takes the event XE_CONTEXT_FORGOTTEN (each moves
- * to unregistered; its error stays 0, its GuC ID, ring and LRC are kept),
- * and an abandoned one gives its ID and memory back as
- * drv_xe_submission_fail() with forget does.  Precondition:
- * drv_xe_submission_quiesce() returned 0.  Errors: none.
+ * Output with reset: every context takes the event XE_CONTEXT_FORGOTTEN
+ * (each moves to unregistered; its error stays 0, its GuC ID, ring and LRC
+ * are kept), an abandoned one gives its ID and memory back as
+ * drv_xe_submission_fail() with forget does, and the memory kept for the
+ * GT goes back.  Without reset: nothing is given back; a context that is
+ * unproven or abandoned is lost, and so is every registered one when the
+ * GuC did not stop (a lost one fails with EIO); the rest are forgotten as
+ * above.  Precondition: drv_xe_submission_quiesce() returned 0.  Errors:
+ * none.
  */
 void
 drv_xe_submission_forget(
+	struct xe_gt *gt,
+	unsigned reset);
+
+/*
+ * Reports whether a sleep leaves a GT with work or memory not shown let go
+ * (context.c): an unproven or abandoned context, or memory kept for the
+ * GT.
+ */
+int
+drv_xe_submission_unsettled(
 	struct xe_gt *gt);
 
 /*

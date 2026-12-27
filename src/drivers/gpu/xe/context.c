@@ -271,7 +271,7 @@ drv_xe_context_create(
  * (disable_scheduling_deregister(), handle_sched_done(),
  * deregister_exec_queue(), handle_deregister_done(), release_guc_id()).
  */
-void
+int
 drv_xe_context_destroy(
 	struct xe_context *context)
 {
@@ -322,7 +322,7 @@ drv_xe_context_destroy(
 
 	(void)xe_context_wait_state(context, XE_CONTEXT_UNREGISTERED, XE_CONTEXT_DEREGISTERING);
 
-	/* A context the GuC still holds keeps its ID and memory; the next load forgets it. */
+	/* A context the GuC still holds keeps its ID and memory; the next GT reset forgets it. */
 	enabled = spin_lock_irqsave(&submission->state_lock);
 
 	state = context->state;
@@ -346,13 +346,16 @@ drv_xe_context_destroy(
 		    context->engine->info->name,
 		    (unsigned)state);
 		drv_xe_gt_reset_request(gt, "a context the GuC did not take down");
-		return;
+		return EBUSY;
 	}
 
 	/* Finishes what never ran, then gives the memory back. */
 	xe_context_finish(finished, errors, count);
 	drv_xe_object_destroy(gt->device, &context->object);
 	kern_free(context);
+
+	/* Succeeded: nothing of the context is left. */
+	return 0;
 }
 
 /*
@@ -592,6 +595,8 @@ drv_xe_context_submit(
 
 		/* The slot is still the job's unless a retirement took it and gave the user back. */
 		if (context->slots[slot].state == XE_JOB_RUNNING) {
+			/* The ring's tail holds the job, which the engine may still reach. */
+			context->unproven = 1U;
 			context->slots[slot].state = XE_JOB_FREE;
 			context->slots[slot].completion = NULL;
 			drv_xe_rpm_put(&gt->device->rpm);
@@ -962,6 +967,7 @@ drv_xe_submission_fail(
 			if (forget != 0U) {
 				(void)drv_xe_context_transition(context->state, XE_CONTEXT_FORGOTTEN, &next);
 				context->state = next;
+				context->unproven = 0U;
 			}
 
 			if (forget != 0U && context->abandoned != 0U) {
@@ -1113,8 +1119,12 @@ drv_xe_context_stop_poll(
 	}
 
 	count = 0U;
-	if (state == XE_CONTEXT_UNREGISTERED || state == XE_CONTEXT_REGISTERED)
+	if (state == XE_CONTEXT_UNREGISTERED || state == XE_CONTEXT_REGISTERED) {
 		count = xe_context_retire_locked(context, finished, errors, XE_CONTEXT_JOBS, context->error);
+
+		/* The GuC turned the scheduling off, so the engine runs nothing of it. */
+		context->unproven = 0U;
+	}
 
 	/* Counts the jobs still running, which a later poll finishes. */
 	running = 0U;
@@ -1452,6 +1462,10 @@ xe_context_retire_locked(
 		if (job->completion != NULL && count >= capacity)
 			continue;
 
+		/* A job ended before its seqno may still run on the engine. */
+		if (drv_xe_seqno_passed(seqno, job->seqno) == 0)
+			context->unproven = 1U;
+
 		/* The newest job done moves the ring's head furthest. */
 		if (drv_xe_seqno_passed(seqno, job->seqno) != 0 &&
 		    (found == 0U || drv_xe_seqno_passed(job->seqno, newest) != 0)) {
@@ -1661,6 +1675,9 @@ xe_context_reset(
 
 		faults = context->memory_errors;
 		count = xe_context_retire_locked(context, finished, errors, XE_CONTEXT_JOBS, EIO);
+
+		/* The GuC reset the engine, so it runs nothing of the context. */
+		context->unproven = 0U;
 	}
 
 	waitq_wake_all(&submission->state_queue);
@@ -1996,12 +2013,14 @@ drv_xe_submission_quiesce(
  */
 void
 drv_xe_submission_forget(
-	struct xe_gt *gt)
+	struct xe_gt *gt,
+	unsigned reset)
 {
 	struct xe_submission *submission;
 	struct xe_context *context;
 	struct xe_context *gone;
 	enum xe_context_state next;
+	unsigned lost;
 	unsigned id;
 	unsigned long enabled;
 
@@ -2013,7 +2032,8 @@ drv_xe_submission_forget(
 
 	/*
 	 * Every context becomes unregistered, keeping its ID, its ring and its
-	 * image; one the owner abandoned goes, as nothing reaches it any more.
+	 * image, or, when nothing showed the engine let it go, lost.  After a
+	 * reset an abandoned one goes, as nothing reaches it any more.
 	 */
 	for (id = 0U; id < XE_CONTEXT_IDS; id++) {
 		gone = NULL;
@@ -2022,14 +2042,30 @@ drv_xe_submission_forget(
 
 		context = submission->contexts[id];
 		if (context != NULL) {
-			(void)drv_xe_context_transition(context->state, XE_CONTEXT_FORGOTTEN, &next);
-			context->state = next;
+			/* Without a reset, a GuC that did not stop may still run any registered context. */
+			lost = 0U;
+			if (reset == 0U && (context->unproven != 0U || context->abandoned != 0U))
+				lost = 1U;
+			if (reset == 0U && gt->guc.loaded != 0U && context->state != XE_CONTEXT_UNREGISTERED)
+				lost = 1U;
 
-			if (context->abandoned != 0U) {
-				xe_context_unlink_locked(context);
-				(void)drv_xe_context_id_give(submission->id_bitmap, XE_CONTEXT_IDS, id);
-				submission->contexts[id] = NULL;
-				gone = context;
+			if (lost != 0U) {
+				context->state = XE_CONTEXT_LOST;
+				if (context->error == 0)
+					context->error = EIO;
+			} else {
+				(void)drv_xe_context_transition(context->state, XE_CONTEXT_FORGOTTEN, &next);
+				context->state = next;
+			}
+
+			if (reset != 0U) {
+				context->unproven = 0U;
+				if (context->abandoned != 0U) {
+					xe_context_unlink_locked(context);
+					(void)drv_xe_context_id_give(submission->id_bitmap, XE_CONTEXT_IDS, id);
+					submission->contexts[id] = NULL;
+					gone = context;
+				}
 			}
 		}
 
@@ -2041,6 +2077,51 @@ drv_xe_submission_forget(
 			kern_free(gone);
 		}
 	}
+
+	/* The reset is recorded once the contexts gave their memory back. */
+	if (reset != 0U)
+		xe_submission_prove(gt);
+}
+
+/*
+ * Reports whether a sleep leaves a GT with work or memory not shown let go.
+ */
+int
+drv_xe_submission_unsettled(
+	struct xe_gt *gt)
+{
+	struct xe_submission *submission;
+	struct xe_context *context;
+	unsigned id;
+	unsigned long enabled;
+	int found;
+
+	submission = &gt->submission;
+
+	/* A GT whose submission was never prepared has neither. */
+	if (submission->initialized == 0U)
+		return 0;
+
+	/* A context whose engine may still run it. */
+	enabled = spin_lock_irqsave(&submission->state_lock);
+
+	found = 0;
+	for (id = 0U; id < XE_CONTEXT_IDS; id++) {
+		context = submission->contexts[id];
+		if (context != NULL && (context->unproven != 0U || context->abandoned != 0U)) {
+			found = 1;
+			break;
+		}
+	}
+
+	spin_unlock_irqrestore(&submission->state_lock, enabled);
+
+	/* Else memory that waits for the GT's reset. */
+	if (found == 0)
+		found = drv_xe_kept_waits(gt->device, gt->index);
+
+	/* Nonzero when a reset is wanted. */
+	return found;
 }
 
 /*

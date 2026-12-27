@@ -229,6 +229,12 @@ struct xe_session {
 	 */
 	unsigned media_translations;
 
+	/*
+	 * The GTs that may still walk the closed session's tables: the last
+	 * record of the session, which goes with its address space.
+	 */
+	struct xe_kept kept;
+
 	/* The supervised job reservations. */
 	struct spinlock reservation_lock;
 	struct xe_reservation reservations[XE_SESSION_RESERVATIONS];

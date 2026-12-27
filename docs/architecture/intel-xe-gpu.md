@@ -677,7 +677,8 @@ lease holder's first frame.
   turns into state changes; the receiver never sends, and a sender waits
   for an answer without holding the lock other senders take, so the two
   never wait for each other. An answer that does not come leaves the
-  context lost until the GuC is loaded again.
+  context lost until the GT is reset; its ID, image and ring are kept until
+  then.
 - After its load each GT runs a first job (a copy engine stores a word
   that the driver reads back) and records each engine class's default
   context: a context made from nothing runs the class's setup, a second
@@ -694,6 +695,12 @@ lease holder's first frame.
   stopped for a reset and a reset of the GuC alone show nothing. Memory
   whose GT showed neither waits on the device's kept list, and the GT's next
   reset gives it back.
+- A sleep shows nothing either. A GT that has a job ended before its
+  sequence number was written, a context the GuC did not take down or memory
+  that waits for its reset, or whose GuC did not stop, is reset on the way
+  into the sleep, where no job runs; any other GT sleeps without a reset. If
+  that reset cannot run, those contexts are lost and the memory stays on the
+  list.
 
 ### 4.2 Sessions
 
@@ -716,6 +723,10 @@ lease holder's first frame.
   nothing. Freeing memory drops the GPU's translations of it through the GuC
   first; memory whose translations a GT did not drop waits until that GT is
   reset.
+- Close takes the contexts down, frees the memory, and then has each GT drop
+  every translation of the address space before the page tables go. The
+  tables wait for a GT's reset when the GT did not drop them, or when a
+  context on it that the GuC did not take down may still walk them.
 - A blob can be shared with another open of the node, as with i915: an
   export holds the blob's pages, and an import maps the same pages into
   the importer's address space, at an address of its own with the page

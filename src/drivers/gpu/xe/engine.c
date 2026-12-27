@@ -803,7 +803,7 @@ xe_engine_first_job(
 	commands[2] = 0U;
 	commands[3] = XE_ENGINE_FIRST_JOB_VALUE;
 	error = xe_engine_run(engine, context, commands, 4U);
-	drv_xe_context_destroy(context);
+	(void)drv_xe_context_destroy(context);
 
 	/* The word must be in memory once the job is done. */
 	word = target.buffer.address;
@@ -874,33 +874,33 @@ xe_engine_record_class(
 	error = xe_engine_run(engine, primed, words, count);
 	kern_free(words);
 	if (error != 0) {
-		drv_xe_context_destroy(primed);
+		(void)drv_xe_context_destroy(primed);
 		return error;
 	}
 
 	/* A second context runs, so the engine switches the first out and saves its state. */
 	error = drv_xe_context_create(engine, 0U, 0U, &switcher);
 	if (error != 0) {
-		drv_xe_context_destroy(primed);
+		(void)drv_xe_context_destroy(primed);
 		return error;
 	}
 
 	error = xe_engine_run(engine, switcher, NULL, 0U);
-	drv_xe_context_destroy(switcher);
+	(void)drv_xe_context_destroy(switcher);
 	if (error != 0) {
-		drv_xe_context_destroy(primed);
+		(void)drv_xe_context_destroy(primed);
 		return error;
 	}
 
 	/* Keeps a copy of the saved image as the class's golden one. */
 	image = kern_malloc(layout->image_bytes[hw_class]);
 	if (image == NULL) {
-		drv_xe_context_destroy(primed);
+		(void)drv_xe_context_destroy(primed);
 		return ENOMEM;
 	}
 
 	kern_memcpy(image, primed->image, layout->image_bytes[hw_class]);
-	drv_xe_context_destroy(primed);
+	(void)drv_xe_context_destroy(primed);
 	gt->submission.golden[hw_class] = image;
 
 	kern_logf("xe: %s GT: golden image of class %u recorded on %s (%u setup words)\n",

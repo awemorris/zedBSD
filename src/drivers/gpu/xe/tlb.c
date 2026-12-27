@@ -244,6 +244,34 @@ drv_xe_keep(
 }
 
 /*
+ * Reports whether a record on the device's list waits for a GT.
+ */
+int
+drv_xe_kept_waits(
+	struct xe_device *device,
+	unsigned gt_index)
+{
+	const struct xe_kept *kept;
+	unsigned long enabled;
+	int waits;
+
+	enabled = spin_lock_irqsave(&device->kept_lock);
+
+	waits = 0;
+	for (kept = device->kept; kept != NULL; kept = kept->next) {
+		if ((kept->gts & (1U << gt_index)) != 0U) {
+			waits = 1;
+			break;
+		}
+	}
+
+	spin_unlock_irqrestore(&device->kept_lock, enabled);
+
+	/* Nonzero when the GT's reset would give memory back. */
+	return waits;
+}
+
+/*
  * Gives back the records whose GTs were all reset since their note.
  */
 void
