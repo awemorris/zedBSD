@@ -6,10 +6,13 @@
  */
 
 /*
- * Strength reduction of integer division and remainder by constants.
+ * Strength reduction of integer multiplication, division and remainder by
+ * constants.
  *
  * Rewrites integer SDIV, UDIV, SREM and UREM instructions whose right
- * operand is a constant immediate into shifts, masks and arithmetic.
+ * operand is a constant immediate into shifts, masks and arithmetic, and a
+ * MUL by a constant power of two, such as the scaling of an array index,
+ * into one shift.  A product of any other constant stays a multiplication.
  * Division by zero and signed division by -1 are left untouched so their
  * traps remain.  Because the IR is not in SSA form, intermediate values are
  * written to fresh registers and the original result register is written
@@ -27,6 +30,7 @@
 
 static unsigned rewrite_block(const struct ir_module *module, struct ir_func *func, uint32_t block_number);
 static int rewrite_inst(const struct ir_module *module, struct ir_func *func, struct zc_vec *out, const struct ir_inst *inst);
+static int rewrite_multiply_pow2(struct ir_func *func, struct zc_vec *out, const struct ir_inst *inst);
 static int rewrite_unsigned_pow2(struct ir_func *func, struct zc_vec *out, const struct ir_inst *inst, uint64_t divisor);
 static int rewrite_signed_pow2(struct ir_func *func, struct zc_vec *out, const struct ir_inst *inst, uint64_t abs_divisor, int is_neg);
 static int rewrite_unsigned_narrow(struct ir_func *func, struct zc_vec *out, const struct ir_inst *inst, unsigned width, uint64_t divisor);
@@ -44,8 +48,8 @@ static ir_vreg emit_compare(struct ir_func *func, struct zc_vec *out, enum ir_co
 static ir_vreg emit_convert(struct ir_func *func, struct zc_vec *out, enum ir_op op, enum ir_type to, enum ir_type from, ir_vreg result, struct ir_operand value, const struct zc_loc *loc);
 
 /*
- * Rewrites constant integer divisions and remainders in func and returns how
- * many instructions were replaced.
+ * Rewrites constant integer divisions and remainders, and products with a
+ * power of two, in func and returns how many instructions were replaced.
  *
  * Only runs when func->passes includes IR_PASS_CONST_ARITH.  Leaves zero
  * divisors, signed -1 divisors, constant dividends and non-integer types
@@ -77,7 +81,7 @@ ir_divide_function(
 	return changed;
 }
 
-/* Rebuilds one block with constant divisions and remainders replaced. */
+/* Rebuilds one block with its products, divisions and remainders by constants replaced. */
 static unsigned
 rewrite_block(
 	const struct ir_module *module,
@@ -148,6 +152,12 @@ rewrite_inst(
 	int is_64bit;
 	int has_mulh;
 	int rewritten;
+
+	/* A product has one rule of its own. */
+	if (inst->op == IR_MUL) {
+		rewritten = rewrite_multiply_pow2(func, out, inst);
+		return rewritten;
+	}
 
 	/* Selects only integer division and remainder operations. */
 	if (inst->op != IR_SDIV &&
@@ -241,6 +251,50 @@ rewrite_inst(
 
 	/* Remaining divisors are left unchanged. */
 	return 0;
+}
+
+/*
+ * Rewrites a product with a constant power of two as a left shift; returns 1
+ * when rewritten, 0 otherwise.
+ *
+ * Both keep the low bits of the result at the width of the type, so the
+ * shift is the product for signed and unsigned values alike, also where the
+ * product wraps and for the factor that is the smallest signed value.
+ */
+static int
+rewrite_multiply_pow2(
+	struct ir_func *func,
+	struct zc_vec *out,
+	const struct ir_inst *inst)
+{
+	uint64_t factor;
+	unsigned width;
+	int is_int;
+
+	/* Requires a register, an immediate factor (folding keeps it on the right) and an I8..I64 type. */
+	if (inst->a[0].kind != IR_OPD_VREG || inst->a[1].kind != IR_OPD_IMM)
+		return 0;
+
+	is_int = ir_type_is_int(inst->type);
+	if (is_int == 0 || inst->result == 0)
+		return 0;
+
+	/* Reads the factor at the width; 0 and 1 are the business of constant folding. */
+	width = ir_type_size(inst->type) * 8U;
+	factor = zc_int_wrap(inst->a[1].u.imm, width, 0);
+	if (factor < 2U || (factor & (factor - 1U)) != 0)
+		return 0;
+
+	/* Succeeded: the shift count is below the width because the factor is. */
+	emit_binary(func,
+		    out,
+		    IR_SHL,
+		    inst->type,
+		    inst->result,
+		    inst->a[0],
+		    ir_opd_imm((uint64_t)log2_u64(factor)),
+		    &inst->loc);
+	return 1;
 }
 
 /* Rewrites unsigned division or remainder by a power of two. */

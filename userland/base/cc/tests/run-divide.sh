@@ -8,7 +8,8 @@
 # Generates a C test program covering constant integer division and remainder
 # across 8/16/32/64-bit signed and unsigned types with volatile dividends
 # (including per-divisor boundary dividends j*d-1, j*d, j*d+1 for 32/64-bit),
-# compiles it with zcc (-O2 and -Os) and clang (-O0), runs the host x86_64
+# and products with every constant power of two (as a factor and as the
+# element size of an array), compiles it with zcc (-O2 and -Os) and clang (-O0), runs the host x86_64
 # binaries and (when user-mode qemu-aarch64 / qemu-riscv64 are present)
 # freestanding arm64 / riscv64 binaries, and checks that all outputs match
 # byte for byte.
@@ -214,6 +215,64 @@ emit_group("fs32", "s32", s32_divs, True, 32, True)
 emit_group("fu64", "u64", u64_divs, False, 64, True)
 emit_group("fs64", "s64", s64_divs, True, 64, True)
 
+# Every product keeps its type's conversion to 64 bits, so that a wrong
+# extension of a 32-bit product shows.  Signed products stay in range.
+def emit_products(prefix, ctype, is_signed, bits):
+    calls = []
+    top = (1 << (bits - 1)) - 1 if is_signed else (1 << bits) - 1
+    low = -top - 1 if is_signed else 0
+    factors = [1 << k for k in range(bits - 1 if is_signed else bits)]
+    if is_signed:
+        factors += [-(1 << k) for k in range(bits)]
+    for i, f in enumerate(factors):
+        vals = [0, 1, 2, 3, top // abs(f), top // abs(f) - 1]
+        if is_signed:
+            vals += [-v for v in vals] + [-(-low // abs(f))]
+            vals = [v for v in vals if low <= v * f <= top]
+        else:
+            vals += [top // f + 1, 1 << (bits - 1), (1 << (bits - 1)) - 1, top - 1, top, top // 3]
+        vals = sorted({v for v in vals if low <= v <= top})
+        flit = format_lit(f, ctype, is_signed, bits)
+        lits = ", ".join(format_lit(v, ctype, is_signed, bits) for v in vals)
+        lines.append(f"static void {prefix}_{i}(void) {{")
+        lines.append(f"    static const {ctype} vals[] = {{ {lits} }};")
+        lines.append("    unsigned k;")
+        lines.append("    for (k = 0; k < (unsigned)(sizeof(vals) / sizeof(vals[0])); k++) {")
+        lines.append(f"        volatile {ctype} v = vals[k];")
+        lines.append(f"        {ctype} x = v;")
+        lines.append(f"        mix((u64)(x * {flit}));")
+        lines.append(f"        mix((u64)({flit} * x));")
+        lines.append("    }")
+        lines.append("}")
+        calls.append(f"    {prefix}_{i}();")
+    return calls
+
+product_calls = emit_products("mu32", "u32", False, 32)
+product_calls += emit_products("ms32", "s32", True, 32)
+product_calls += emit_products("mu64", "u64", False, 64)
+product_calls += emit_products("ms64", "s64", True, 64)
+
+# An index that is negative, or needs all 32 bits, before it is scaled.
+for size in (2, 4, 8, 16, 32, 4096):
+    lines.append(f"struct e{size} {{ char bytes[{size}]; }};")
+    lines.append(f"static void index_{size}(struct e{size} *a, volatile s32 *sp, volatile u32 *up) {{")
+    lines.append("    s32 s = *sp;")
+    lines.append("    u32 u = *up;")
+    lines.append("    mix((u64)((char *)&a[s] - (char *)a));")
+    lines.append("    mix((u64)((char *)&a[u] - (char *)a));")
+    lines.append("}")
+    lines.append(f"static void indices_{size}(void) {{")
+    lines.append("    static const s32 vals[] = { 0, 1, -1, 2, -2, 1000, -1000, 0x7fffffff, -0x7fffffff, -0x7fffffff - 1 };")
+    lines.append("    static u64 origin[4];")
+    lines.append("    unsigned k;")
+    lines.append("    for (k = 0; k < (unsigned)(sizeof(vals) / sizeof(vals[0])); k++) {")
+    lines.append("        volatile s32 s = vals[k];")
+    lines.append("        volatile u32 u = (u32)vals[k];")
+    lines.append(f"        index_{size}((struct e{size} *)(void *)origin, &s, &u);")
+    lines.append("    }")
+    lines.append("}")
+    product_calls.append(f"    indices_{size}();")
+
 lines.append("int main(void) {")
 lines.append("    int i;")
 lines.append("    static const u64 edges[] = {")
@@ -258,6 +317,7 @@ for i in range(len(u64_divs)):
     lines.append(f"    fu64_{i}_bounds();")
 for i in range(len(s64_divs)):
     lines.append(f"    fs64_{i}_bounds();")
+lines.extend(product_calls)
 lines.append("    print_hash(hash);")
 lines.append("    return 0;")
 lines.append("}")
