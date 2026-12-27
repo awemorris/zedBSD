@@ -280,6 +280,9 @@ int js_run_script_source(struct vm_realm *realm, const uint16_t *source, size_t 
 int js_module_create(struct vm_realm *realm, const uint16_t *source, size_t length, struct js_module **module, struct js_syntax_error *error);
 int js_module_instantiate(struct js_module *module);
 int js_module_evaluate(struct js_module *module);
+/* The run of a script and of a module, for C code with a cover (vm/gc.h). */
+int js_run_script_source_covered(struct vm_cover cover, struct vm_realm *realm, const uint16_t *source, size_t length, unsigned how, vm_value metadata, vm_value *result, struct js_syntax_error *error);
+int js_module_evaluate_covered(struct vm_cover cover, struct js_module *module);
 void js_module_set_source(struct js_module *module, vm_value source);
 int js_module_namespace(struct js_module *module, vm_value *object);
 int js_module_meta_object(struct js_module *module, struct vm_object **meta);
@@ -311,6 +314,8 @@ int js_module_graph_create(struct vm_realm *realm, js_module_resolve resolve,
 	js_module_fetch fetch, void *context, struct js_module_graph **graph);
 int js_module_graph_run(struct js_module_graph *graph, const char *url,
 	struct js_syntax_error *error);
+/* The same, for C code with a cover (vm/gc.h). */
+int js_module_graph_run_covered(struct vm_cover cover, struct js_module_graph *graph, const char *url, struct js_syntax_error *error);
 int js_module_graph_import(struct js_module_graph *graph, const char *url, int json, struct js_syntax_error *error, vm_value *namespace_object);
 void js_module_graph_release(struct js_module_graph *graph);
 

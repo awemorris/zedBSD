@@ -150,6 +150,7 @@ other one, through `vm_native_run`, which takes off what the other leaves:
   (`args + 1, count - 1U` when `count` is not 0; with a count of 0 the native
   reads none, so the address may be the one past the last).
 - The result is the function's own `result`, or a registered variable.
+- It is counted as a call without a cover (below), whatever the caller keeps.
 - `js_builtin_callee` still gives the caller's function, and `new.target` is
   the caller's: a native that reads either is not run this way.
 
@@ -180,6 +181,86 @@ same holds for an object's own `elements` and `slots`. When the call between
 runs a script, take the pointer again as well: the script may have replaced
 what it points to. (The receiver and the `args` of a native are held by its
 caller; every other value is yours to register.)
+
+## Covers: the word that every fixed cell is kept
+
+A cell that does not move (the right column of the table above) is held by its
+address, and nothing in the code tells the collector that a C function will use
+it again. The engine therefore counts, for every agent, the calls from C code
+to a script or a native that are on the stack **without a cover**
+(`uncovered` in `struct vm_agent`). Only where that count is 0 may such cells be
+let go of. The engine counts today; the collector does not yet act on the count.
+
+A **cover** (`struct vm_cover`) is the word of the C code from where a native,
+or a piece of the host's work, begins to the call: *every cell that does not
+move and that this code uses after the call is in a registered slot*
+(`vm_keep`). A function that gives the word takes the cover as an argument and
+hands it on:
+
+```c
+static int
+list_each(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_cover cover;
+	struct list *list;
+	vm_value kept;
+
+	/* The list's body is used after the calls, so it is kept. */
+	vm_pin_local(realm->heap, &kept);
+	list = list_of(this_value);
+	vm_keep(&kept, list);
+	cover = vm_cover_native(realm, list_each);
+	...
+	status = vm_function_call_covered(cover, realm, &args[0], &vm_undefined_slot, &item, 1, &ignored);
+```
+
+- A native gets its cover from `vm_cover_native`, with its own name. A piece of
+  the host's work (a timer, an event) gets one from `vm_cover_task_begin` and
+  gives it back to `vm_cover_task_end` on every way out.
+- The calls with a cover first are `vm_function_call_covered`,
+  `vm_function_construct_covered`, `vm_function_call_array_covered`,
+  `vm_generator_resume_covered`, `vm_generator_continue_covered`,
+  `vm_run_jobs_covered`, `js_run_script_source_covered` and
+  `js_module_graph_run_covered`. The names without `_covered` give no word, and
+  neither does anything else that may run a script (`vm_property_get`,
+  `vm_value_to_string`): under them nothing is let go of.
+- What is called, its `this` and the arguments are in slots that stay whatever
+  the script does: a registered variable, or a slot or an argument the function
+  was itself given; not a field of a cell, of a body or of a realm.
+- A cover is never stored, neither in a structure nor in a variable that
+  outlives the function, and it is not used on another thread.
+- **When in doubt, give no cover** (`VM_COVER_NONE`, or the name without
+  `_covered`). A cover that is forgotten, that belongs to a call that returned
+  or that is used under a script only makes cells wait. A cover given although a
+  cell is not kept lets that cell be freed while the function still uses it.
+
+`vm_function_call`, `vm_function_construct` and `vm_function_call_array` are
+macros, which tell the engine the name of the function that calls: the first
+call without a cover is known by it (`blocker` in `struct vm_agent`). Their
+address cannot be taken.
+
+A counted call puts the counts back, as it returns, to what they were before it
+(`vm_segment_leave`), so a wrong count made in it ends with it. Every check of
+the counts is a `VM_COVER_CHECK`: it ends a test program (`VM_GC_TEST_STACK`)
+and does nothing in any other, which goes on on the side that keeps cells:
+
+- Where a piece of the host's work begins or ends with a call without a cover
+  still counted and none running (`calls` is 0), one line is written and the
+  count is made 0. While a call is counted as running, the count stays, and
+  nothing is let go of.
+- The cover of a piece of the host's work is no cover on another thread, and
+  `vm_cover_task_end` there ends nothing. A native's cover that is used on
+  another thread within such a piece of work ends a test program, but any other
+  does not notice it: the rule above is the caller's to keep.
+
+A realm that a callback set aside (`vm_incumbent_enter`) needs no slot: the
+collector finds it until `vm_incumbent_leave`. Between the two the function
+does not return, and the last one entered is the first one left.
 
 ## Slots for input and results
 

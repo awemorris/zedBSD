@@ -155,12 +155,21 @@ int vm_property_own_descriptor(const vm_value *object, vm_key key, struct vm_des
 /* Reads a property of an object or of its prototypes as it is kept: a data property's value, the pair of an accessor, or undefined; 0 or a failure. */
 int vm_property_read(const vm_value *object, vm_key key, vm_value *value);
 
+/*
+ * The calls are macros, so that the engine knows the name of the function
+ * that calls: they are always called, and their address is never taken.  As
+ * functions they are declared without the first two parameters.  vm/gc.h has
+ * the same calls with a cover.
+ */
 /* Calls a function; a value that is none is a TypeError. */
-int vm_function_call(struct vm_realm *realm, const vm_value *callee, const vm_value *this_value, const vm_value *args, unsigned count, vm_value *result);
+int vm_function_call_from(struct vm_cover cover, const char *name, struct vm_realm *realm, const vm_value *callee, const vm_value *this_value, const vm_value *args, unsigned count, vm_value *result);
+#define vm_function_call(...)		vm_function_call_from(VM_COVER_NONE, __func__, __VA_ARGS__)
 /* Constructs an object, as new does, for new_target (usually the constructor itself). */
-int vm_function_construct(struct vm_realm *realm, const vm_value *constructor, const vm_value *args, unsigned count, const vm_value *new_target, vm_value *result);
+int vm_function_construct_from(struct vm_cover cover, const char *name, struct vm_realm *realm, const vm_value *constructor, const vm_value *args, unsigned count, const vm_value *new_target, vm_value *result);
+#define vm_function_construct(...)	vm_function_construct_from(VM_COVER_NONE, __func__, __VA_ARGS__)
 /* Calls a function, or constructs with it (the function is the new target too), with the elements of an array as its arguments. */
-int vm_function_call_array(struct vm_realm *realm, const vm_value *function, const vm_value *this_value, const vm_value *array, int construct, vm_value *result);
+int vm_function_call_array_from(struct vm_cover cover, const char *name, struct vm_realm *realm, const vm_value *function, const vm_value *this_value, const vm_value *array, int construct, vm_value *result);
+#define vm_function_call_array(...)	vm_function_call_array_from(VM_COVER_NONE, __func__, __VA_ARGS__)
 
 /* Makes an empty object with a prototype (NULL for none). */
 int vm_object_new(struct vm_heap *heap, struct vm_object *prototype, vm_value *result);
