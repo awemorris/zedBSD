@@ -19,7 +19,8 @@
  * A short way allocates nothing, collects nothing and throws nothing, and the
  * frame it pushes is whole before anything that could: the cells it reads
  * stay where they are, and the stack is a root, so no barrier is due.  The
- * layout of the pushed frame's header is interpreter_push's (interpreter.c).
+ * pushed frame's header is written as interpreter_push writes it
+ * (interpreter_frame_header).
  */
 
 #include "vm/jit/baseline.h"
@@ -138,13 +139,7 @@ vm_jit_call(
 	code->jit_budget -= heap->jit.call_weight;
 	realm->stack_top = base + size;
 	frame = &realm->stack[base];
-	frame[FRAME_CALLER] = FRAME_WORD_TAG | (run->base + 1U);
-	frame[FRAME_RETURN] = FRAME_WORD_TAG | (run->pc + 1U + vm_opcodes[VM_OP_CALL].operand_count);
-	frame[FRAME_FUNCTION] = callee;
-	frame[FRAME_RESULT] = FRAME_WORD_TAG | op[1];
-	frame[FRAME_THIS] = registers[op[3]];
-	frame[FRAME_ARGC] = FRAME_WORD_TAG | op[5];
-	frame[FRAME_NEW_TARGET] = VM_VALUE_UNDEFINED;
+	interpreter_frame_header(frame, run->base + 1U, run->pc + INTERPRETER_CALL_WORDS, callee, op[1], registers[op[3]], op[5], VM_VALUE_UNDEFINED);
 
 	/* The registers: the arguments the code has parameters for, then undefined (a frame is small, so plain loops are the fastest). */
 	frame += FRAME_HEADER;
@@ -152,14 +147,10 @@ vm_jit_call(
 	count = op[5];
 	if (count > code->parameter_count)
 		count = code->parameter_count;
-#if defined(__clang__)
-#pragma clang loop vectorize(disable) unroll(disable)
-#endif
+	PORTABLE_LOOP_PLAIN
 	for (index = 0; index < count; index++)
 		frame[index] = args[index];
-#if defined(__clang__)
-#pragma clang loop vectorize(disable) unroll(disable)
-#endif
+	PORTABLE_LOOP_PLAIN
 	for (index = count; index < code->register_count; index++)
 		frame[index] = VM_VALUE_UNDEFINED;
 
@@ -212,13 +203,19 @@ vm_jit_return(
 	uint32_t pc;
 	uint32_t entry;
 
-	/* The entry frame's return ends the run, and a construction's answer is checked. */
+	/* The entry frame's return ends the run. */
 	realm = run->realm;
 	heap = realm->heap;
 	frame = &realm->stack[run->base];
 	caller = (uint32_t)frame[FRAME_CALLER];
 	result_slot = frame[FRAME_RESULT];
-	if (caller == 0U || (result_slot & FRAME_CONSTRUCT) != 0U) {
+	if (caller == 0U) {
+		slow = return_slow(run, op);
+		return slow;
+	}
+
+	/* A construction's answer is checked by the instruction's function. */
+	if ((result_slot & FRAME_CONSTRUCT) != 0U) {
 		slow = return_slow(run, op);
 		return slow;
 	}
@@ -239,7 +236,13 @@ vm_jit_return(
 	entry = 0;
 	if (pc < baseline->word_count)
 		entry = baseline->pcmap[pc];
-	if (entry == 0U || (entry & VM_JIT_PC_STEP) != 0U) {
+	if (entry == 0U) {
+		slow = return_slow(run, op);
+		return slow;
+	}
+
+	/* One the code only leaves to the step is the dispatcher's. */
+	if ((entry & VM_JIT_PC_STEP) != 0U) {
 		slow = return_slow(run, op);
 		return slow;
 	}
