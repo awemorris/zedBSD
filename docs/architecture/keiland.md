@@ -317,9 +317,13 @@ keys of the clipboard do nothing and scripts are refused.
 The Browser App's callback is
 [shell/clipboard.c](../../userland/desktop/browser/shell/clipboard.c). It
 answers a write from inside the callback with what `kl_window_copy_items`
-returns, and answers a read when the paste's `KL_WINDOW_PASTE` input comes.
-A read the view cancels, and every read of a window that closes, lets its
-paste go without an answer.
+returns (which offers every item the engine wrote). A read starts a paste for
+each type the engine names among `text/html`, `image/png`,
+`application/x-keiland-web-data` and `text/plain` that the clipboard offers,
+and is answered once all their `KL_WINDOW_PASTE` inputs came, with what came;
+a type that failed is left out, and with none the error is `text/plain`'s,
+else the first type's. A read the view cancels, and every read of a window
+that closes, lets its pastes go without an answer.
 
 - **Where a paste goes**: into the focused text control or editing host; with
   neither, the clipboard is read only when the page listens for `paste`. An
