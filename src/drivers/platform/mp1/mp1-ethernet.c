@@ -18,11 +18,12 @@
  *
  * Five properties of this MAC shape the driver:
  *
- *   - It is never reset, neither by the SoC's block reset nor by its own
- *     SW_RESET.  A register access to a block held in reset stops the CPU,
- *     and a reset in the middle of a DMA can stop the writes of the whole
- *     system.  To stop the MAC, TX_EN and RX_EN are cleared and its two BUSY
- *     bits are waited for; after that it starts no new DMA.
+ *   - The driver never resets it, neither by the SoC's block reset nor by
+ *     its own SW_RESET; only the boot loader does, before there is a kernel.
+ *     A register access to a block held in reset stops the CPU, and a reset
+ *     in the middle of a DMA can stop the writes of the whole system.  To
+ *     stop the MAC, TX_EN and RX_EN are cleared and its two BUSY bits are
+ *     waited for; after that it starts no new DMA.
  *   - Its ring heads go back to 0 only on a reset, so every start reads the
  *     heads and builds the rings from there.
  *   - It is told to keep the frame check sequence in memory, and the driver

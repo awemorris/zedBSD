@@ -64,7 +64,7 @@
  * The system controller's reset control register: a set bit lets a block
  * run, a clear one holds it in reset.  The register window is one page.
  *
- * Values referenced: lumiere-gpu aa6d37ee rtl/soc/mp1/sysregs/mp_sysregs.v
+ * Values referenced: lumiere-gpu ff7b9ea9 rtl/soc/mp1/sysregs/mp_sysregs.v
  * (RESET_CTRL).
  */
 #define SYSREGS_BYTES			0x1000U
