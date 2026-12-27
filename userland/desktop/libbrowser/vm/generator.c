@@ -798,14 +798,20 @@ generator_create(
 	struct vm_function *function)
 {
 	struct vm_generator *generator;
+	vm_value function_value;
+	size_t mark;
 
-	/* The cell (zeroed: no registers yet). */
+	/* The cell (zeroed: no registers yet), which a collection may come before. */
+	mark = vm_pin_enter(realm->heap);
+	function_value = vm_value_cell(function);
+	vm_pin_argument(realm->heap, &function_value);
 	generator = vm_heap_alloc(realm->heap, &vm_generator_type, sizeof(*generator));
+	vm_pin_leave(realm->heap, mark);
 	if (generator == NULL)
 		return NULL;
 
 	/* Its function; nothing else is known before the run first suspends. */
-	generator->function = function;
+	generator->function = vm_function_of(function_value);
 	generator->this_value = VM_VALUE_UNDEFINED;
 	generator->new_target = VM_VALUE_UNDEFINED;
 	generator->argument_count = 0;
