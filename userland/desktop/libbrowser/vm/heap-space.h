@@ -7,11 +7,10 @@
 
 /*
  * The inside of the heap of vm/cell.h: where its cells are, what its
- * collector keeps, and the functions its files give one another.  Only the
- * files of that heap (vm/heap-*.c) include it.
- *
- * The engine does not use this heap yet; its files are compiled and tested by
- * themselves (vm/cell.h).
+ * collector keeps, and the functions its files give one another.  The files of
+ * that heap (vm/heap-*.c) include it, and vm/internal.h, for the heap begins the
+ * engine's own structure; a program that has the older heap does not
+ * (VM_HEAP_NEW, vm/vm.h).
  *
  * The heap has four kinds of places.  The young region is one range of
  * addresses: the nursery, where cells are made, and two halves for the ones a
@@ -377,6 +376,9 @@ struct heap_space {
 	struct heap_list remembered_before;
 	/* A cell could not be listed: the next copy visits every cell that is not young. */
 	int remember_all;
+
+	/* The visitor of the walk that runs, for a function that is given the heap alone; NULL while none does. */
+	struct vm_visitor *visitor;
 
 	/* The tables with ephemerons this collection has reached. */
 	struct vm_cell *weak_tables;

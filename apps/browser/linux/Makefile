@@ -188,6 +188,10 @@ MIKUSCAPE_LINUX_ENGINE_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_LINUX_BUILD)/obj/%.
 MIKUSCAPE_LINUX_ENGINE_WARNINGS := $(if $(MIKUSCAPE_LINUX_CC_IS_CLANG),,-Wno-maybe-uninitialized)
 $(MIKUSCAPE_LINUX_ENGINE_OBJECTS): KEILAND_LINUX_CPPFLAGS += -Iuserland/desktop/libbrowser -Iuserland/desktop/browser -Iuserland/desktop/libmedia
 $(MIKUSCAPE_LINUX_ENGINE_OBJECTS): KEILAND_LINUX_CFLAGS += $(MIKUSCAPE_LINUX_ENGINE_WARNINGS)
+# LIBBROWSER_HEAP=new builds the engine with the heap of vm/cell.h; old, which it is without it, with the one of vm/heap.c.
+ifeq ($(LIBBROWSER_HEAP),new)
+$(MIKUSCAPE_LINUX_ENGINE_OBJECTS): KEILAND_LINUX_CPPFLAGS += -DVM_HEAP_NEW=1
+endif
 $(MIKUSCAPE_LINUX_ENGINE_OBJECTS): | $(MIKUSCAPE_LINUX_HEADER_COPIES)
 
 # The program; its entry sets the host's allocator up, then calls the one the POSIX systems share under another name.

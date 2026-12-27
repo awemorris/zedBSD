@@ -55,6 +55,10 @@ WIN32_COMMON_CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -MMD -MP \
 	-D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DUNICODE -D_UNICODE \
 	-I. -Iapps/keiland/include -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
 	-I$(MIKUSCAPE_WIN32_OBJ)/include
+# LIBBROWSER_HEAP=new builds the engine with the heap of vm/cell.h; old, which it is without it, with the one of vm/heap.c.
+ifeq ($(LIBBROWSER_HEAP),new)
+WIN32_COMMON_CFLAGS += -DVM_HEAP_NEW=1
+endif
 WIN32_CFLAGS := $(WIN32_COMMON_CFLAGS) -Wno-unknown-warning-option -Wno-maybe-uninitialized -Werror
 WIN32_COMPAT_CFLAGS := $(WIN32_COMMON_CFLAGS)
 

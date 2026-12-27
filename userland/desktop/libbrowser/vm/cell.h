@@ -10,10 +10,10 @@
  * what a type tells the collector, and what C code calls to make a cell, to
  * keep it and to write in it.
  *
- * The engine does not use this heap yet: its own is that of vm/vm.h, and no
- * list of the build has the files of this one, which are compiled and tested
- * by themselves.  The two give the same names to different things, so no file
- * includes both this header and vm/vm.h.
+ * The engine has this heap in a program that is built with VM_HEAP_NEW 1, where
+ * vm/vm.h includes this header, and another one otherwise (vm/heap.c), which
+ * gives the same names to different things.  The files of this heap can also be
+ * compiled by themselves, without vm/vm.h.
  *
  * A cell is made young, in the nursery.  A collection of the young cells
  * copies the ones that are reached: among the young until they are old
@@ -158,14 +158,19 @@ struct vm_cell {
  * visit_stale visits what a stale object still answers for besides its newer
  * (a function's environment), or is NULL.  weak is NULL for a type without
  * ephemerons.  None of the visits allocates in the heap, and none writes.
+ *
+ * finalize is that of a type whose cells are all fixed and that is no class of
+ * bodies (struct vm_native_class): it frees what a dead cell owns outside the
+ * heap, and keeps to what is said of the finalize of a class.
  */
 struct vm_cell_type {
 	const char *name;
 	void (*visit)(struct vm_visitor *visitor, struct vm_cell *cell);
+	void (*finalize)(struct vm_heap *heap, struct vm_cell *cell);
+	unsigned flags;
 	void (*visit_range)(struct vm_visitor *visitor, struct vm_cell *cell, size_t from, size_t to);
 	void (*visit_stale)(struct vm_visitor *visitor, struct vm_cell *cell);
 	const struct vm_weak_table_type *weak;
-	unsigned flags;
 };
 
 /*

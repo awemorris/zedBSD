@@ -79,6 +79,8 @@
  * dirties the cards of the old cells that still refer to a young one.
  */
 
+#if !VM_HEAP_NEW
+
 #include "vm/internal.h"
 #include "vm/heap-part.h"
 #include "vm/bytecode.h"
@@ -6091,3 +6093,5 @@ heap_sweep_young(
 	heap->young_kept = heap->young_bytes;
 	heap->live_bytes += heap->young_bytes;
 }
+
+#endif

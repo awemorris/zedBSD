@@ -386,11 +386,42 @@ enum vm_object_kind {
 #define VM_GC_TEST_STACK	0
 #endif
 
+/*
+ * Which of the two heaps the engine is built with: 0 the one of vm/heap.c,
+ * 1 the one of vm/cell.h.  Every file of a program is compiled with the same.
+ */
+#ifndef VM_HEAP_NEW
+#define VM_HEAP_NEW	0
+#endif
+
+/* The test of moving is that of the heap of vm/heap.c, which looks at the C stack; the other has its own (VM_GC_MOVE). */
+#if VM_HEAP_NEW && VM_GC_TEST_STACK
+#error "VM_GC_TEST_STACK is not for the heap of vm/cell.h"
+#endif
+
 /* Heap and cell identity precede the callbacks that refer to them. */
 struct vm_heap;
 struct vm_cell;
 struct interpreter;
 
+#if VM_HEAP_NEW
+/* What a cell begins with, its types, and what C code calls. */
+#include "vm/cell.h"
+
+/*
+ * The flags the types of the older heap have, as far as they still say
+ * something: a cell of a type with VM_CELL_PRETENURE or VM_CELL_FIXED, or with a
+ * finalize, is made fixed (vm_heap_alloc).
+ */
+#define VM_CELL_LAZY_SWEEP	0U
+#define VM_CELL_SIZED		0U
+#define VM_CELL_TEXT		0U
+#define VM_CELL_PRETENURE	0x100U
+#define VM_CELL_FIXED		0x200U
+
+/* The types are written with the four members both heaps have; what the new ones of the others say is that there is none. */
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#else
 /*
  * The behavior every cell of one kind shares.
  *
@@ -445,6 +476,9 @@ struct interpreter;
 /* VM_CELL_TEXT is of the two types a string that a script makes consists of: its own, and that of the buffer it may share. */
 #define VM_CELL_TEXT		0x10U
 
+/* A type without a visit says so for the other heap (vm/cell.h); this one looks at the visit. */
+#define VM_CELL_LEAF		0U
+
 struct vm_visitor;
 
 struct vm_cell_type {
@@ -463,6 +497,7 @@ struct vm_cell_type {
 struct vm_cell {
 	const struct vm_cell_type *type;
 };
+#endif
 
 /*
  * A string in the heap: Latin-1 (one byte per unit) or UTF-16.
@@ -557,6 +592,7 @@ struct vm_weak_type {
 	void (*update)(struct vm_heap *heap, struct vm_cell *cell);
 };
 
+#if !VM_HEAP_NEW
 /* One pin of a running C function (vm/gc.h). */
 struct vm_pin_entry;
 
@@ -614,6 +650,7 @@ struct vm_heap_head {
 #define VM_HEAP_CARDS_CLEAN	128U
 #define VM_HEAP_CARD_DIRTY	0x00U
 #define VM_HEAP_CARD_CLEAN	0xFFU
+#endif
 
 /* The modes of the check of the write barrier (vm_heap_set_verify, the environment's VM_GC_VERIFY). */
 #define VM_GC_VERIFY_OFF	0
@@ -1176,6 +1213,9 @@ extern const struct vm_cell_type vm_promise_job_type;
 
 /* The heap (heap.c). */
 int vm_heap_create(struct vm_heap **heap, size_t limit);
+#if VM_HEAP_NEW
+int vm_heap_create_small(struct vm_heap **heap, size_t limit);
+#endif
 void vm_heap_destroy(struct vm_heap *heap);
 void vm_heap_set_stack_base(struct vm_heap *heap, const void *base);
 const void *vm_heap_stack_base(const struct vm_heap *heap);
@@ -1727,6 +1767,10 @@ vm_lookup_status(
 	return -found;
 }
 
+#if VM_HEAP_NEW
+/* The older ways to visit a slot and to tell of a store. */
+#include "vm/heap-bridge.h"
+#else
 /*
  * The two ways a visit function or a tracer hands the collector what it
  * refers to.
@@ -1837,6 +1881,7 @@ vm_heap_visit_value(
 	/* One that may move it marks it or writes its new address into the slot. */
 	vm_heap_visit_slot_value(heap, slot);
 }
+#endif
 
 /*
  * Visits a field of a cell (or of a structure the collector reaches through
@@ -1860,9 +1905,10 @@ vm_heap_visit_value(
  * marked by value, which pins the cell: a pointer to a cell's structure
  * (FIELD), a value (VALUE), and a value marked as a word (WORD).  In the
  * programs of the test of moving (VM_GC_TEST_STACK) it is a visit instead, so
- * that a pin does not hide who else kept the cell's old address.
+ * that a pin does not hide who else kept the cell's old address, and so it is
+ * with the heap of vm/cell.h, where a mark pins nothing.
  */
-#if VM_GC_TEST_STACK
+#if VM_GC_TEST_STACK || VM_HEAP_NEW
 #define VM_HEAP_TRACE_FIELD(heap, field)	VM_HEAP_VISIT_FIELD(heap, field)
 #define VM_HEAP_TRACE_VALUE(heap, field)	vm_heap_visit_value((heap), &(field))
 #define VM_HEAP_TRACE_WORD(heap, field)		vm_heap_visit_value((heap), &(field))
@@ -1889,6 +1935,7 @@ vm_heap_visit_value(
 #define VM_HEAP_GROW_POINT(heap, grows, held)	((void)0)
 #endif
 
+#if !VM_HEAP_NEW
 /*
  * The write barrier after values were copied into an owner cell in bulk
  * (a memcpy, a memmove, a table's growth): remembers the owner whatever the
@@ -1954,6 +2001,7 @@ vm_heap_barrier(
 	/* The owner's card. */
 	vm_heap_barrier_card(heap, owner);
 }
+#endif
 
 #if !defined(VM_SLOT_API) || defined(VM_SLOT_API_OLDER)
 /*

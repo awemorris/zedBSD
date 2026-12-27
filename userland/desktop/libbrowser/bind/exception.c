@@ -444,13 +444,13 @@ exception_trace(
 	/* The two strings and any captured stack state. */
 	state = (struct exception_state *)cell;
 	if (state->name != NULL)
-		vm_heap_mark(visitor->heap, &state->name->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, state->name);
 	if (state->message != NULL)
-		vm_heap_mark(visitor->heap, &state->message->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, state->message);
 	if (state->trace != NULL)
-		vm_heap_mark(visitor->heap, &state->trace->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, state->trace);
 	if (vm_value_is_cell(state->stack_override))
-		vm_heap_mark(visitor->heap, vm_value_as_cell(state->stack_override));
+		VM_HEAP_TRACE_VALUE(visitor->heap, state->stack_override);
 }
 
 /* Marks a DOMError's name and message. */
@@ -464,9 +464,9 @@ exception_error_trace(
 	/* The two strings. */
 	state = (struct exception_error *)cell;
 	if (state->name != NULL)
-		vm_heap_mark(visitor->heap, &state->name->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, state->name);
 	if (state->message != NULL)
-		vm_heap_mark(visitor->heap, &state->message->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, state->message);
 }
 
 /*

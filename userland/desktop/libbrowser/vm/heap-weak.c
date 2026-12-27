@@ -46,6 +46,8 @@
  * Nothing here calls itself, and nothing here can fail but vm_weak_add.
  */
 
+#if VM_HEAP_NEW
+
 #include "vm/heap-space.h"
 
 #include <assert.h>
@@ -908,3 +910,5 @@ weak_swap(
 	weak_place(space, space->weaks.items[second], first);
 	weak_place(space, weak, second);
 }
+
+#endif

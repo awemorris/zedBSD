@@ -58,6 +58,8 @@
  * fills it keeps in each callback comes to an end, too.
  */
 
+#if VM_HEAP_NEW
+
 #include "vm/heap-space.h"
 #include "base/os-time.h"
 
@@ -1018,12 +1020,12 @@ space_finalize(
 {
 	(void)context;
 
-	/* A fixed cell of another type owns nothing outside the heap. */
-	if ((cell->type->flags & VM_CELL_NATIVE) == 0U)
-		return;
-
-	/* The body's class frees what the body owns. */
-	heap_native_finalize(space, (struct vm_native *)(void *)cell);
+	/* The class of a body frees what the body owns, and another type what its cell does. */
+	if ((cell->type->flags & VM_CELL_NATIVE) != 0U) {
+		heap_native_finalize(space, (struct vm_native *)(void *)cell);
+	} else if (cell->type->finalize != NULL) {
+		cell->type->finalize((struct vm_heap *)(void *)space, cell);
+	}
 }
 
 /*
@@ -1932,3 +1934,5 @@ space_nursery_open(
 	/* All of it may be used without a further look. */
 	space->head.nursery_end = space->nursery_limit;
 }
+
+#endif

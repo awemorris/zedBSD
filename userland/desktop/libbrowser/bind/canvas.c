@@ -313,7 +313,7 @@ static const struct vm_cell_type canvas_context_type = { "canvas-context", canva
 static const struct vm_cell_type canvas_source_type = { "canvas-source", canvas_source_trace, canvas_source_finalize, VM_CELL_PRETENURE };
 
 /* A Path2D: its cell refers to no other cell, and lets go of its path at its end. */
-static const struct vm_cell_type canvas_path_type = { "canvas-path", NULL, canvas_path_finalize, VM_CELL_PRETENURE };
+static const struct vm_cell_type canvas_path_type = { "canvas-path", NULL, canvas_path_finalize, VM_CELL_PRETENURE | VM_CELL_LEAF };
 
 /* The matrix a Path2D is built with: its points stay in the user's space until it is used.  Constant. */
 static const struct vec_matrix canvas_path_identity = { 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f };

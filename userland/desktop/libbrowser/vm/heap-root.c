@@ -34,6 +34,8 @@
  * look at every cell that is not young for the bit.
  */
 
+#if VM_HEAP_NEW
+
 #include "vm/heap-space.h"
 #include "base/os-system.h"
 
@@ -46,7 +48,7 @@
 
 /* The most entries of the table of pins, and how many are committed with the heap. */
 #define ROOT_PINS_MAX		((size_t)1024U * 1024U)
-#define ROOT_PINS_FIRST		((size_t)4096U)
+#define ROOT_PINS_FIRST		((size_t)16384U)
 
 /* The bytes after the last entry that are never committed: a page of any system. */
 #define ROOT_PINS_GUARD		((size_t)64U * 1024U)
@@ -959,3 +961,5 @@ root_is_kept(
 	/* Somebody else does. */
 	return 0;
 }
+
+#endif

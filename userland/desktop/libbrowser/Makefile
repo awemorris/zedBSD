@@ -12,6 +12,12 @@ ifeq ($(WB_PDF_ENTRY),1)
 STANDALONE_SHLIB_CFLAGS += -DWB_PDF_ENTRY=1
 endif
 
+# make LIBBROWSER_HEAP=new builds the engine with the heap of vm/cell.h; old,
+# which it is without it, with the one of vm/heap.c.
+ifeq ($(LIBBROWSER_HEAP),new)
+STANDALONE_SHLIB_CFLAGS += -DVM_HEAP_NEW=1
+endif
+
 LIBBROWSER_IMAGE_DATA := \
 	/usr/share/licenses/browser/WHATWG-entities=userland/base/licenses/browser/WHATWG-entities \
 	/usr/share/licenses/browser/WHATWG-encoding=userland/base/licenses/browser/WHATWG-encoding \

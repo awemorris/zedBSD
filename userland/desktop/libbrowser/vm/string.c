@@ -106,7 +106,7 @@ const struct vm_cell_type vm_string_type = {
 static const struct vm_cell_type string_buffer_type = {
 	"string buffer",
 	NULL,
-	NULL, VM_CELL_SIZED | VM_CELL_TEXT
+	NULL, VM_CELL_SIZED | VM_CELL_TEXT | VM_CELL_LEAF
 };
 
 /*

@@ -56,6 +56,7 @@
  */
 typedef vm_value vm_key;
 
+#if !VM_HEAP_NEW
 /*
  * A walk of the collector over slots: a function that visits a structure's
  * slots (vm_root_visit) is given one and hands it on.  heap is the heap
@@ -90,12 +91,14 @@ struct vm_pin_entry {
 	void *address;
 	size_t count;
 };
+#endif
 
 /* The cells whose layout only the engine's own files have (vm/bytecode.h, vm/internal.h). */
 struct vm_generator;
 struct vm_promise;
 struct vm_promise_job;
 
+#if !VM_HEAP_NEW
 /* The two constants in slots, for a parameter that takes a slot's address. */
 extern const vm_value vm_undefined_slot;
 extern const vm_value vm_null_slot;
@@ -105,6 +108,7 @@ void vm_pin_vector(struct vm_heap *heap, struct vm_pin_vector *pin, vm_value *co
 void vm_pin_wb_vector(struct vm_heap *heap, const struct wb_vector *vector);
 void vm_unpin_local(struct vm_heap *heap, size_t mark, const vm_value *slot);
 void vm_pin_grow(struct vm_heap *heap);
+#endif
 
 /*
  * The end of a round of the program's loop, where no C function that pins a
@@ -114,6 +118,7 @@ void vm_pin_grow(struct vm_heap *heap);
  */
 void vm_pin_round_end(struct vm_heap *heap);
 
+#if !VM_HEAP_NEW
 /* Pins a parameter that was passed by value, which holds its value already; parameter is its address. */
 #define vm_pin_argument(heap, parameter)	vm_pin_local_values((heap), (parameter), 1U)
 
@@ -131,12 +136,14 @@ void vm_root_remove(struct vm_heap *heap, vm_root_visit visit, void *context);
  */
 void vm_no_gc_begin(struct vm_heap *heap);
 void vm_no_gc_end(struct vm_heap *heap);
+#endif
 
 /* The three values of a descriptor are one run of slots (vm_pin_descriptor). */
 _Static_assert(offsetof(struct vm_descriptor, getter) == offsetof(struct vm_descriptor, value) + sizeof(vm_value) &&
 	       offsetof(struct vm_descriptor, setter) == offsetof(struct vm_descriptor, getter) + sizeof(vm_value),
 	       "the values of a descriptor follow one another");
 
+#if !VM_HEAP_NEW
 /*
  * Reports the height of the stack of pins, for vm_pin_leave at the end of
  * the function that asks.
@@ -234,6 +241,7 @@ vm_keep(
 	/* The cell as a value. */
 	*root = vm_value_cell(fixed);
 }
+#endif
 
 /* Pins the three values of a descriptor, a local variable, as vm_pin_local_values does: they have been given values already. */
 static __inline void
@@ -245,6 +253,7 @@ vm_pin_descriptor(
 	vm_pin_local_values(heap, &descriptor->value, 3U);
 }
 
+#if !VM_HEAP_NEW
 /* Visits a slot: its cell, if it holds one, is kept, and the slot has the cell's address after the collection. */
 static __inline void
 vm_visit_value(
@@ -321,6 +330,7 @@ vm_write_range(
 	(void)count;
 	vm_heap_barrier_owner(heap, owner);
 }
+#endif
 
 /* Reports the object of an object's value, good until the next call that may collect. */
 static PORTABLE_ALWAYS_INLINE struct vm_object *

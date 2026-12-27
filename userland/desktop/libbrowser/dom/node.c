@@ -1838,13 +1838,13 @@ element_trace(
 	if (element->child_navigation != NULL)
 		vm_heap_mark(visitor->heap, &element->child_navigation->cell);
 	if (element->frame_listeners != NULL)
-		vm_heap_mark(visitor->heap, element->frame_listeners);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->frame_listeners);
 	if (element->frame_listeners_origin != NULL)
 		vm_heap_mark(visitor->heap, &element->frame_listeners_origin->cell);
 
 	/* The exact inline source remains live with its Element, independently of the rounded attribute. */
 	if (element->inline_style_source != NULL)
-		vm_heap_mark(visitor->heap, &element->inline_style_source->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->inline_style_source);
 	if (element->inline_style_cache != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->inline_style_cache);
 

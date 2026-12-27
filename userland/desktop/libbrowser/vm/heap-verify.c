@@ -39,6 +39,8 @@
  * without.  Without memory there is no check, which is reported and counted.
  */
 
+#if VM_HEAP_NEW
+
 #include "vm/heap-space.h"
 
 #include <errno.h>
@@ -262,6 +264,7 @@ heap_verify(
 	const char *when,
 	int marked)
 {
+	struct vm_visitor *before;
 	struct verify check;
 	int error;
 
@@ -274,6 +277,10 @@ heap_verify(
 	check.visitor.phase = HEAP_PHASE_CHECK;
 	check.visitor.check = verify_given;
 	check.visitor.context = &check;
+
+	/* A walk that runs has its own again after this one. */
+	before = space->visitor;
+	space->visitor = &check.visitor;
 
 	/* Where the cells may be; what is wrong with the region itself leaves nothing to walk. */
 	error = verify_region(&check);
@@ -300,6 +307,9 @@ heap_verify(
 		verify_weaks(&check);
 		verify_slots(&check);
 	}
+
+	/* The visits of this walk are done. */
+	space->visitor = before;
 
 	/* Nobody is to take a heap that was not looked at for a whole one. */
 	if (error == ENOMEM) {
@@ -2073,3 +2083,5 @@ verify_end(
 	free(check->maps[0]);
 	free(check->places);
 }
+
+#endif

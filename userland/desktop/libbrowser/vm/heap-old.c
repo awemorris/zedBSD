@@ -34,6 +34,8 @@
  * of those that were marked tell how much that copy can come to need.
  */
 
+#if VM_HEAP_NEW
+
 #include "vm/heap-space.h"
 
 #include <assert.h>
@@ -93,6 +95,8 @@ heap_old(
 	memset(&visitor, 0, sizeof(visitor));
 	visitor.heap = (struct vm_heap *)(void *)space;
 	visitor.phase = HEAP_PHASE_MARK;
+	assert(space->visitor == NULL);
+	space->visitor = &visitor;
 
 	/* What the roots reach, and what the ephemerons hold for that. */
 	heap_roots_visit(&visitor);
@@ -104,6 +108,9 @@ heap_old(
 	space->counts.held_bytes = 0;
 	if (!release)
 		old_hold(&visitor);
+
+	/* No visit comes after this one. */
+	space->visitor = NULL;
 
 	/* The ephemerons and the weak slots of what is dead go, while the dead can still be asked. */
 	heap_weak_settle(space);
@@ -509,15 +516,18 @@ old_finalize_fixed(
 {
 	int marked;
 
-	/* Another fixed cell owns nothing outside the heap. */
+	/* A cell in use keeps what it has. */
 	(void)context;
-	if ((cell->type->flags & VM_CELL_NATIVE) == 0U)
+	marked = heap_is_marked(space, cell);
+	if (marked)
 		return;
 
-	/* A body in use keeps what it has. */
-	marked = heap_is_marked(space, cell);
-	if (!marked)
+	/* A body, or another fixed cell whose type frees something. */
+	if ((cell->type->flags & VM_CELL_NATIVE) != 0U) {
 		heap_native_finalize(space, (struct vm_native *)(void *)cell);
+	} else if (cell->type->finalize != NULL) {
+		cell->type->finalize((struct vm_heap *)(void *)space, cell);
+	}
 }
 
 /* Frees a dead fixed cell. */
@@ -664,3 +674,5 @@ old_stack_shrink(
 	space->stack.items = items;
 	space->stack.capacity = HEAP_STACK_KEPT;
 }
+
+#endif

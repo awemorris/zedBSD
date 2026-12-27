@@ -47,6 +47,11 @@
 #define HEAP_STACK_RESERVE_64	(512U * 1024U)
 #define HEAP_STACK_RESERVE_32	(64U * 1024U)
 
+/* How much further the C stack may grow before the room for pins is looked at again. */
+#if VM_HEAP_NEW
+#define HEAP_PINS_STEP		((size_t)64U * 1024U)
+#endif
+
 /* Whether the calling thread is one heaps are lent to (vm_thread_set_borrower): each thread's own, 0 until it is told. */
 PORTABLE_THREAD_LOCAL int vm_borrower;
 
@@ -109,7 +114,7 @@ vm_stack_check(
 		return 0;
 
 	/* Lent work runs on another thread's stack: its depth is not compared with this heap's base. */
-	if (realm->heap->lent != 0U || vm_borrower)
+	if (vm_heap_lent_depth(realm->heap) != 0U || vm_borrower)
 		return 0;
 
 	/* The distance from the base, whichever way the stack grows. */
@@ -225,9 +230,13 @@ vm_heap_lend(
 	}
 
 	/* Lent: no collection until the work came back. */
-	heap->lent++;
+	vm_heap_lent_depth(heap)++;
 	error = agent->lend(agent->lend_context, work, argument);
-	heap->lent--;
+	vm_heap_lent_depth(heap)--;
+#if VM_HEAP_NEW
+	/* What asked for a collection meanwhile says so again. */
+	heap_due_raise(&heap->space, 0);
+#endif
 	if (error != 0)
 		return error;
 
@@ -241,7 +250,7 @@ vm_heap_lent(
 	const struct vm_heap *heap)
 {
 	/* Not lent. */
-	if (heap->lent == 0U)
+	if (vm_heap_lent_depth(heap) == 0U)
 		return 0;
 
 	/* Lent. */
@@ -735,6 +744,11 @@ heap_stack_look(
 	is_short = heap_pins_short(realm->heap);
 	if (!is_short)
 		realm->heap->stack_budget = budget;
+#if VM_HEAP_NEW
+	/* The room for pins is looked at again when that much more of the stack is in use. */
+	if (!is_short && used + HEAP_PINS_STEP < budget)
+		realm->heap->stack_budget = used + HEAP_PINS_STEP;
+#endif
 
 	/* A realm with its headroom has more of the stack, and goes on without the room for pins: only built-ins run. */
 	if (realm->headroom) {
