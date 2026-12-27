@@ -25,8 +25,8 @@
  * characters typed until Space converts them; with shift they move the focus,
  * and Ctrl+Left and Ctrl+Right move it to the first and the last segment.
  * Down and Ctrl+N commit up to the segment in focus and Enter or Ctrl+M all;
- * Escape, Backspace and Ctrl+H go back to the kana.  A character typed commits
- * and starts anew.
+ * Backspace and Ctrl+H go back to the kana and Escape drops it all.  A
+ * character typed commits and starts anew.
  *
  * The keys of ATOK that have no operation here are swallowed while something
  * is composed, so that they do not reach the application; any other key with
@@ -527,6 +527,9 @@ keys_converting(
 		ja_core_commit(core, out);
 		return;
 	case IME_KEY_ESCAPE:
+		/* Drops the composition, not only its conversion. */
+		ja_core_clear(core);
+		return;
 	case IME_KEY_BACKSPACE:
 		/* Back to the kana. */
 		ja_core_cancel_conversion(core);
