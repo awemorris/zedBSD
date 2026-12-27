@@ -127,6 +127,18 @@ for name, line in [
     report(name, b"\nfront" in text and b"\nback" not in text, session)
     session.close()
 
+# Job control goes on after set ran while standard input was redirected.
+for name, line in [
+        ("job control after set in a redirected loop", b"while read l; do set -- $l; done < input.txt"),
+        ("job control turned on in a redirected group", b"set +m; { set -m; } < input.txt")]:
+    session = Session()
+    mark = session.send(line + b"; echo done-$((40+2))\n")
+    session.wait_for(b"done-42", mark)
+    session.send(b"/bin/sleep 1 &\n")
+    mark = session.send(b"fg; echo status-$?\n")
+    report(name, session.wait_for(b"status-0", mark, 5.0) and b"no job control" not in session.seen[mark:], session)
+    session.close()
+
 # A background command that takes the terminal does not end the shell.
 session = Session()
 mark = session.send(b"/usr/bin/python3 -I thief.py &\n")
