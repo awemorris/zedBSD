@@ -2369,7 +2369,7 @@ prelude_caret_rect(
 	if (!(offset >= 0.0) || offset > 4294967295.0)
 		return 0;
 	memset(&rect, 0, sizeof(rect));
-	if (!window->host.caret_rect(window->host.context, node, (uint32_t)offset, &rect))
+	if (!window->host.caret_rect(window->host.context, node, (uint32_t)offset, 0, &rect))
 		return 0;
 	bind_window_scroll(window, &scroll_x, &scroll_y);
 	part[0] = rect.x - scroll_x;

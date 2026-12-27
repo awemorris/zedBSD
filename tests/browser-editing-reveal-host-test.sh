@@ -3,7 +3,8 @@
 # text is typed: the document scrolls, a host that scrolls what it holds
 # scrolls, and the document an iframe is in scrolls; a caret already in view
 # moves nothing, and a host fixed to the viewport moves nothing of the
-# document.  The lines are 20 pixels in a view 360 high.
+# document.  Under a transform that scales, what is in view is told by where
+# the line is drawn.  The lines are 20 pixels in a view 360 high.
 # Last line: browser-editing-reveal-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-editing-reveal-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -143,6 +144,70 @@ onKey(function () { return scrollY; });
 </script>
 HTML
 
+# Under a scale of a half from 300 down the page, the 41st line is drawn from 700 to 710: in view with the document at
+# 400, below it at 300.
+cat > "$work/scaled.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><title>reveal under a scale</title>
+<style>body { margin: 0; font: 16px/20px monospace } .gap { height: 300px } .half { transform: scale(.5); transform-origin: 0 0 } .tall { height: 3000px }</style>
+<div class="gap"></div><div class="half"><div id="h" contenteditable></div></div><div class="tall"></div>
+<script src="common.js"></script>
+<script>
+var h = document.getElementById('h');
+h.innerHTML = lines('<div>', '</div>');
+var line = h.children[40 - 1];
+h.focus({ preventScroll: true });
+getSelection().collapse(line.firstChild, 2);
+var from = Number(location.search.slice(1));
+scrollTo(0, from);
+onKey(function () {
+	var box = line.getBoundingClientRect();
+	/* The text lies a pixel in from the line drawn at half size. */
+	var seen = box.top >= -1 && box.bottom <= innerHeight + 1;
+	return seen + ' ' + (scrollY === from ? 'stays' : scrollY > from && scrollY < from + 60 ? 'on' : 'far');
+});
+</script>
+HTML
+
+# A host that scrolls, itself under the scale, and one that scrolls what a scale inside it draws.
+cat > "$work/scaled-host.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><title>reveal in a scaled host</title>
+<style>body { margin: 0; font: 16px/20px monospace } .half { transform: scale(.5); transform-origin: 0 0 } #h { height: 200px; width: 300px; overflow: auto }</style>
+<div class="half"><div id="h" contenteditable></div></div>
+<script src="common.js"></script>
+<script>
+var h = document.getElementById('h');
+h.innerHTML = lines('<div>', '</div>');
+var line = h.children[36 - 1];
+h.focus({ preventScroll: true });
+getSelection().collapse(line.firstChild, 2);
+onKey(function () {
+	var box = line.getBoundingClientRect(), port = h.getBoundingClientRect();
+	return (box.top >= port.top - 1 && box.bottom <= port.bottom + 1) + ' ' + moved(h.scrollTop) + ' ' + scrollY;
+});
+</script>
+HTML
+cat > "$work/scaled-content.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><title>reveal of scaled content in a scrolling box</title>
+<style>body { margin: 0; font: 16px/20px monospace } #port { height: 200px; width: 300px; overflow: auto } .half { transform: scale(.5); transform-origin: 0 0 }</style>
+<div id="port"><div class="half"><div id="h" contenteditable></div></div></div>
+<script src="common.js"></script>
+<script>
+var h = document.getElementById('h'), port = document.getElementById('port');
+h.innerHTML = lines('<div>', '</div>');
+var line = h.children[31 - 1];
+h.focus({ preventScroll: true });
+getSelection().collapse(line.firstChild, 2);
+onKey(function () {
+	var box = line.getBoundingClientRect(), outer = port.getBoundingClientRect();
+	return (box.top >= outer.top - 1 && box.bottom <= outer.bottom + 1) + ' ' + moved(port.scrollTop) + ' ' + scrollY;
+});
+</script>
+HTML
+echo 'x true stays' > "$work/scaled-seen.expected"
+echo 'x true on' > "$work/scaled-below.expected"
+echo 'x true + 0' > "$work/scaled-host.expected"
+echo 'x true + 0' > "$work/scaled-content.expected"
+
 # Prints a line count times (a key pressed that many times).
 repeat() {
 	count=$1
@@ -188,9 +253,14 @@ TEXT
 
 # Runs each page with the keys its expected lines name, and compares.
 failed=0
-for label in document host frame visible fixed; do
+for label in document host frame visible fixed scaled-seen scaled-below scaled-host scaled-content; do
 	keys=$(sed 's/ .*//' "$work/$label.expected" | paste -sd , -)
-	timeout 120 "$browser" --run --settle-ms=300 --width=480 --height=360 --key="$keys" "$work/$label.html" > "$work/$label.out" 2>&1 ||
+	case $label in
+	scaled-seen) page="scaled.html?400" ;;
+	scaled-below) page="scaled.html?300" ;;
+	*) page="$label.html" ;;
+	esac
+	timeout 120 "$browser" --run --settle-ms=300 --width=480 --height=360 --key="$keys" "$work/$page" > "$work/$label.out" 2>&1 ||
 		{ echo "FAIL $label (exit)"; failed=1; }
 	if diff "$work/$label.expected" "$work/$label.out"; then echo "PASS $label"; else echo "FAIL $label"; failed=1; fi
 done

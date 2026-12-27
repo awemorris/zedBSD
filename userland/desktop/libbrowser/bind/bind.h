@@ -874,8 +874,11 @@ struct bind_host {
 	 * negative number when the page cannot answer (the document is not its own), or an error number.
 	 */
 	int (*paint_candidates)(void *context, const struct dom_document *document, double scroll_x, double scroll_y, double width, double height, double largest, struct wb_vector *list, int *waiting);
-	/* The caret's rectangle at a boundary point, in the page's pixels; 0 when it has none. */
-	int (*caret_rect)(void *context, struct dom_node *node, uint32_t offset, struct bind_rect *rect);
+	/*
+	 * The caret's rectangle at a boundary point, in the page's pixels, where the layout places it or (painted) where the
+	 * transforms of its boxes draw it; 0 when it has none.
+	 */
+	int (*caret_rect)(void *context, struct dom_node *node, uint32_t offset, int painted, struct bind_rect *rect);
 	/* The boundary point nearest a point of the viewport among the boxes inside the root node (all when NULL); 0 when the page has no line there. */
 	int (*position_at)(void *context, struct dom_node *root, double x, double y, struct dom_node **node, uint32_t *offset);
 	/* The rectangles of the part [start, end) of a text node's data, one for each line, in the page's pixels: returns 1 and the count (at most max). */
