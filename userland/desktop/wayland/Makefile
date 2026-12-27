@@ -59,6 +59,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/lock-keypad-draw.c \
 	userland/desktop/wayland/power-dialog.c \
 	userland/desktop/wayland/title-tap.c \
+	userland/desktop/wayland/field-text.c \
 	userland/desktop/wayland/lid.c \
 	userland/desktop/wayland/sleep-rules.c \
 	userland/desktop/wayland/sleep.c \
