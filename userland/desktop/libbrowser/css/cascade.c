@@ -6927,6 +6927,7 @@ cascade_compute(
 		style->white_space = parent->white_space;
 		style->text_transform = parent->text_transform;
 		style->word_break = parent->word_break;
+		style->line_break = parent->line_break;
 		style->overflow_wrap = parent->overflow_wrap;
 		style->cursor = parent->cursor;
 		style->pointer_events = parent->pointer_events;
@@ -8235,6 +8236,7 @@ css_initial_style(
 	style->text_overflow = CSS_TEXT_OVERFLOW_CLIP;
 	style->appearance = CSS_APPEARANCE_AUTO;
 	style->word_break = CSS_WORD_BREAK_NORMAL;
+	style->line_break = CSS_LINE_BREAK_AUTO;
 	style->overflow_wrap = CSS_OVERFLOW_WRAP_NORMAL;
 	style->cursor = CSS_CURSOR_AUTO;
 	style->list_style = CSS_LIST_DISC;
@@ -23121,6 +23123,7 @@ cascade_apply(
 		    property == CSS_PROP_WHITE_SPACE ||
 		    property == CSS_PROP_TEXT_TRANSFORM ||
 		    property == CSS_PROP_WORD_BREAK ||
+		    property == CSS_PROP_LINE_BREAK ||
 		    property == CSS_PROP_OVERFLOW_WRAP ||
 		    property == CSS_PROP_RUBY_POSITION ||
 		    property == CSS_PROP_RUBY_ALIGN ||
@@ -23910,6 +23913,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_WORD_BREAK:
 		style->word_break = value->keyword;
+		break;
+	case CSS_PROP_LINE_BREAK:
+		style->line_break = value->keyword;
 		break;
 	case CSS_PROP_OVERFLOW_WRAP:
 		style->overflow_wrap = value->keyword;
@@ -25229,6 +25235,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_WORD_BREAK:
 		style->word_break = parent->word_break;
+		break;
+	case CSS_PROP_LINE_BREAK:
+		style->line_break = parent->line_break;
 		break;
 	case CSS_PROP_OVERFLOW_WRAP:
 		style->overflow_wrap = parent->overflow_wrap;

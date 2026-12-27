@@ -612,11 +612,20 @@ int text_orientation(uint32_t code_point);
  * context flags or sentinel markers rather than a raw Unicode code point;
  * pass it only to text_break_* and text_justifies_beside.
  */
+/* Language and CSS line-break flags passed to text_break_* functions. */
+enum text_break_flags {
+	TEXT_BREAK_CHINESE = 1 << 0,
+	TEXT_BREAK_JAPANESE = 1 << 1,
+	TEXT_BREAK_LOOSE = 1 << 2,
+	TEXT_BREAK_NORMAL = 1 << 3,
+	TEXT_BREAK_STRICT = 1 << 4,
+	TEXT_BREAK_ANYWHERE = 1 << 5
+};
 int text_is_space(uint32_t code_point);
-int text_break_between(uint32_t before, uint32_t after, int chinese);
+int text_break_between(uint32_t before, uint32_t after, int flags);
 uint32_t text_break_previous(uint32_t before, uint32_t code_point);
-int text_break_keep_all(uint32_t before, uint32_t after, int chinese);
-int text_break_letters(uint32_t before, uint32_t after, int chinese);
+int text_break_keep_all(uint32_t before, uint32_t after, int flags);
+int text_break_letters(uint32_t before, uint32_t after, int flags);
 int text_justifies_beside(uint32_t code_point);
 
 /*

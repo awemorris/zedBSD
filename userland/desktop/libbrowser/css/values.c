@@ -449,6 +449,7 @@ static const struct values_name values_names[] = {
 	{ "appearance", CSS_PROP_APPEARANCE },
 	{ "-webkit-appearance", CSS_PROP_APPEARANCE },
 	{ "word-break", CSS_PROP_WORD_BREAK },
+	{ "line-break", CSS_PROP_LINE_BREAK },
 	{ "overflow-wrap", CSS_PROP_OVERFLOW_WRAP },
 	{ "word-wrap", CSS_PROP_OVERFLOW_WRAP },
 	{ "ruby-position", CSS_PROP_RUBY_POSITION },
@@ -1422,6 +1423,16 @@ static const struct values_keyword values_word_break[] = {
 	{ "keep-all", CSS_WORD_BREAK_KEEP_ALL },
 	{ "break-word", CSS_WORD_BREAK_BREAK_WORD },
 	{ "auto-phrase", CSS_WORD_BREAK_AUTO_PHRASE },
+	{ NULL, 0 }
+};
+
+/* The keywords of line-break. */
+static const struct values_keyword values_line_break[] = {
+	{ "auto", CSS_LINE_BREAK_AUTO },
+	{ "loose", CSS_LINE_BREAK_LOOSE },
+	{ "normal", CSS_LINE_BREAK_NORMAL },
+	{ "strict", CSS_LINE_BREAK_STRICT },
+	{ "anywhere", CSS_LINE_BREAK_ANYWHERE },
 	{ NULL, 0 }
 };
 
@@ -10615,6 +10626,9 @@ values_single(
 		break;
 	case CSS_PROP_WORD_BREAK:
 		table = values_word_break;
+		break;
+	case CSS_PROP_LINE_BREAK:
+		table = values_line_break;
 		break;
 	case CSS_PROP_OVERFLOW_WRAP:
 		table = values_overflow_wrap;

@@ -826,6 +826,15 @@ enum css_word_break {
 	CSS_WORD_BREAK_AUTO_PHRASE
 };
 
+/* The computed keywords of line-break retained by each native style. */
+enum css_line_break {
+	CSS_LINE_BREAK_AUTO,
+	CSS_LINE_BREAK_LOOSE,
+	CSS_LINE_BREAK_NORMAL,
+	CSS_LINE_BREAK_STRICT,
+	CSS_LINE_BREAK_ANYWHERE
+};
+
 /* The computed keywords of overflow-wrap (and its alias word-wrap) retained by each native style. */
 enum css_overflow_wrap {
 	CSS_OVERFLOW_WRAP_NORMAL,
@@ -2334,6 +2343,7 @@ struct css_style {
 	/* Of a <progress>, a <meter> and the boxes inside them: whether the theme's look stands (the appearance is not none, and the page's sheets give the element no background and no border). */
 	int native_look;
 	int word_break;
+	int line_break;
 	int overflow_wrap;
 	int cursor;
 	/* pointer-events: 0 auto (and the SVG values, which hit like it here), 1 none (the box is not the target of the pointer). */
