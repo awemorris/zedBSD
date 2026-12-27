@@ -3959,11 +3959,25 @@ geometry_child_make(
 	int readable;
 	int shared;
 	int cached;
+	uint32_t fonts;
 	int restyled;
 	int reuse;
 	int hold;
 	int same;
 	int status;
+
+	/*
+	 * The faces its sheets declare are known to the text before it is laid out, so that its text asks for them in this layout.
+	 * A painting, or a layout of the page, holds glyphs of the text: the page's next layout makes them known then.
+	 */
+	if (!page->laying_out && page->painting == 0 && !page->gate_verifying) {
+		fonts = page->fonts_generation;
+		status = page_fonts_add_frame(page, document, engine);
+		if (status != 0)
+			return status;
+		if (page->fonts_generation != fonts)
+			(void)page_fonts_open(page);
+	}
 
 	/* What the layout is made from, taken before it is made (what changes while it is made makes the next one again). */
 	geometry_child_laid(page, document, engine, width, height, scroll_x, scroll_y, &laid);

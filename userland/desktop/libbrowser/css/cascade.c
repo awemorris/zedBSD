@@ -979,7 +979,8 @@ struct css_engine {
 	void *container_context;
 	/*
 	 * How the digit 0 of a font is measured for the ch unit (NULL: ch is half an em), the widths measured (the first
-	 * zero_count places), whether one did not fit, and the serial of the text's faces they were last checked against.
+	 * zero_count places), the place the next one takes when all are taken, whether one a kept style may have been
+	 * measured with lost its place so, and the serial of the text's faces they were last checked against.
 	 * The home engine's are read and added under its lock; a lane reads them and adds none, and they are emptied when
 	 * the lookup or a width changes.
 	 */
@@ -987,6 +988,7 @@ struct css_engine {
 	void *zero_context;
 	struct cascade_zero zeros[CASCADE_ZEROS];
 	unsigned zero_count;
+	unsigned zero_next;
 	int zero_crowded;
 	uint64_t zero_serial;
 	struct vm_string *atom_part;
@@ -3601,7 +3603,7 @@ css_engine_zero_refresh(
 	if (engine->zero_lookup == NULL)
 		return 0;
 
-	/* Each width is measured again; a table that could not keep one cannot tell, so it counts as changed. */
+	/* Each width is measured again; a table that gave up one cannot tell, so it counts as changed. */
 	changed = engine->zero_crowded;
 	for (index = 0; index < engine->zero_count; index++) {
 		width = engine->zero_lookup(engine->zero_context, document, &engine->zeros[index].font);
@@ -3685,6 +3687,10 @@ css_engine_zero_width(
 			home->zeros[home->zero_count].width = width;
 			home->zero_count++;
 		} else {
+			/* The one that came first gives its place: sizes that change over time (a zoom, an animation) leave theirs behind. */
+			home->zeros[home->zero_next].font = key;
+			home->zeros[home->zero_next].width = width;
+			home->zero_next = (home->zero_next + 1U) % CASCADE_ZEROS;
 			home->zero_crowded = 1;
 		}
 
@@ -21613,6 +21619,9 @@ cascade_style_forget(
 	engine->restyle_whole = 1;
 	engine->svg_epoch++;
 	engine->serial++;
+
+	/* No kept style has a ch of a width that lost its place. */
+	engine->zero_crowded = 0;
 
 	/* The first time since the last layout, with someone told of the changes: the styles move aside, for what they change from. */
 	if (engine->restyling != NULL && engine->before_table == NULL && engine->style_count != 0) {
