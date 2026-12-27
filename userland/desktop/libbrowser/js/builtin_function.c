@@ -48,6 +48,7 @@ static int function_call_constructor(struct vm_realm *realm, vm_value this_value
 static int function_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int function_apply(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int function_bind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int function_bound_data(struct vm_realm *realm, vm_value target, const vm_value *args, unsigned count, vm_value *array);
 static int function_to_string(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int function_bound_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int function_bound_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -613,8 +614,6 @@ function_bind(
 	vm_value bound;
 	struct vm_cell *roots[5];
 	vm_native construct;
-	vm_value *data;
-	size_t allocation_count;
 	vm_value data_array;
 	vm_value prototype_value;
 	vm_value length;
@@ -634,21 +633,10 @@ function_bind(
 		return status;
 	}
 
-	/* The data: the target, the bound this and the bound arguments. */
+	/* How many arguments are bound: those after the this. */
 	bound_count = 0;
 	if (count > 1U)
 		bound_count = count - 1U;
-	allocation_count = (size_t)bound_count;
-	if (allocation_count > SIZE_MAX / sizeof(vm_value) - FUNCTION_BOUND_ARGS)
-		return EOVERFLOW;
-	allocation_count += FUNCTION_BOUND_ARGS;
-	data = calloc(allocation_count, sizeof(vm_value));
-	if (data == NULL)
-		return ENOMEM;
-	data[FUNCTION_BOUND_TARGET] = this_value;
-	data[FUNCTION_BOUND_THIS] = js_argument(args, count, 0);
-	for (index = 0; index < bound_count; index++)
-		data[FUNCTION_BOUND_ARGS + index] = args[index + 1U];
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &bound);
@@ -677,13 +665,11 @@ function_bind(
 		registered++;
 	}
 
-	/* The data array owns every copied bound argument before native storage ends. */
-	status = js_builtin_array(realm, data, FUNCTION_BOUND_ARGS + bound_count, &data_array);
+	/* The data: the target, the bound this and the bound arguments. */
+	status = function_bound_data(realm, this_value, args, count, &data_array);
 	if (status != 0)
 		goto cleanup;
 	roots[1] = vm_value_as_cell(data_array);
-	free(data);
-	data = NULL;
 
 	/* BoundFunctionCreate observes the actual target prototype before length or name properties. */
 	status = vm_get_prototype(realm, vm_object_of(this_value), &prototype_value);
@@ -734,9 +720,6 @@ function_bind(
 	status = 0;
 
 cleanup:
-	/* A failed factory may still own its native temporary argument array. */
-	free(data);
-
 	/* No root points into this native frame after return. */
 	while (registered != 0) {
 		registered--;
@@ -749,6 +732,47 @@ cleanup:
 
 	/* Succeeded: the caller owns the fully bound function. */
 	return 0;
+}
+
+/* Makes the array a bound function keeps: its target, its this and the arguments of bind after the this. */
+static int
+function_bound_data(
+	struct vm_realm *realm,
+	vm_value target,
+	const vm_value *args,
+	unsigned count,
+	vm_value *array)
+{
+	struct vm_pin_vector pin;
+	vm_value *data;
+	size_t total;
+	size_t mark;
+	unsigned index;
+	int status;
+
+	/* Room for the two values and the bound arguments. */
+	total = FUNCTION_BOUND_ARGS;
+	if (count > 1U)
+		total += (size_t)count - 1U;
+	data = calloc(total, sizeof(*data));
+	if (data == NULL)
+		return ENOMEM;
+
+	/* The values. */
+	data[FUNCTION_BOUND_TARGET] = target;
+	data[FUNCTION_BOUND_THIS] = js_argument(args, count, 0);
+	for (index = 1; index < count; index++)
+		data[FUNCTION_BOUND_ARGS + index - 1U] = args[index];
+
+	/* The array of them, which are slots until it holds them. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_vector(realm->heap, &pin, &data, &total);
+	status = js_builtin_array(realm, data, (uint32_t)total, array);
+	vm_pin_leave(realm->heap, mark);
+	free(data);
+
+	/* Succeeded or not: the array's own result. */
+	return status;
 }
 
 /* Function.prototype.toString(): a script function's source text, native code for any other. */

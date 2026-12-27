@@ -750,7 +750,11 @@ global_run_eval(
 	mark = vm_pin_enter(realm->heap);
 	caller_value = vm_value_cell(caller);
 	vm_pin_argument(realm->heap, &caller_value);
-	vm_pin_argument(realm->heap, &env);
+	site.record = record;
+	site.env = VM_VALUE_EMPTY;
+	if (record != NULL && env != VM_VALUE_UNDEFINED)
+		site.env = env;
+	vm_pin_argument(realm->heap, &site.env);
 	vm_pin_argument(realm->heap, &this_value);
 
 	/* The host may refuse to make code out of a string (a Content-Security-Policy without 'unsafe-eval'). */
@@ -771,8 +775,6 @@ global_run_eval(
 
 	/* Strict and scoped as its caller (a direct eval). */
 	how = 0;
-	site.record = record;
-	site.env = NULL;
 	if (record != NULL) {
 		flags = vm_string_at(record, 0);
 		if ((flags & VM_EVAL_RECORD_STRICT) != 0U)
@@ -783,8 +785,6 @@ global_run_eval(
 			how |= JS_PARSE_NEW_TARGET;
 		if ((flags & VM_EVAL_RECORD_FIELD) != 0U)
 			how |= JS_PARSE_NO_ARGUMENTS;
-		if (env != VM_VALUE_UNDEFINED)
-			site.env = (struct vm_env *)vm_value_as_cell(env);
 	}
 
 	/* The tree, then the code (the tree's names point into the characters, which are kept until then). */

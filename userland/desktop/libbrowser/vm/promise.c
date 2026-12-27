@@ -166,12 +166,14 @@ vm_promise_resolving_functions(
 	vm_value *reject)
 {
 	struct promise_record *record;
+	vm_value shared;
 	size_t mark;
 	struct vm_function *function;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &promise);
+	vm_pin_local(realm->heap, &shared);
 
 	/* The record the two share. */
 	record = vm_heap_alloc(realm->heap, &promise_record_type, sizeof(*record));
@@ -179,21 +181,22 @@ vm_promise_resolving_functions(
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 	record->promise = promise;
 	record->already_resolved = 0;
+	shared = vm_value_cell(record);
 
 	/* The resolve function. */
 	function = vm_function_create_native(realm, "", 1, promise_resolve_function);
 	if (function == NULL)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
-	function->data = vm_value_cell(record);
-	vm_heap_barrier(realm->heap, &function->object.cell, record);
+	function->data = shared;
+	vm_heap_barrier_value(realm->heap, &function->object.cell, shared);
 	*resolve = vm_value_cell(function);
 
 	/* The reject function. */
 	function = vm_function_create_native(realm, "", 1, promise_reject_function);
 	if (function == NULL)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
-	function->data = vm_value_cell(record);
-	vm_heap_barrier(realm->heap, &function->object.cell, record);
+	function->data = shared;
+	vm_heap_barrier_value(realm->heap, &function->object.cell, shared);
 	*reject = vm_value_cell(function);
 
 	/* Succeeded: the pair. */

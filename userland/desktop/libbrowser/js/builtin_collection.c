@@ -1291,6 +1291,7 @@ collection_put(
 	vm_value value)
 {
 	struct collection_entry *entry;
+	vm_value table_value;
 	uint32_t hash;
 	uint32_t found;
 	uint32_t bucket;
@@ -1309,13 +1310,18 @@ collection_put(
 	mark = vm_pin_enter(heap);
 	vm_pin_argument(heap, &key);
 	vm_pin_argument(heap, &value);
+	table_value = vm_value_cell(table);
+	vm_pin_argument(heap, &table_value);
 
 	/* Room for one more entry. */
 	if (table->count == table->capacity) {
 		VM_HEAP_GROW_POINT(heap, 1, (size_t)table->capacity * 2U);
-		status = collection_grow(table);
+		status = collection_grow(collection_table_cast(table_value));
 		if (status != 0)
 			return vm_pin_return(heap, mark, status);
+
+		/* Where the table is now. */
+		table = collection_table_cast(table_value);
 	}
 
 	/* The entry at the end, at the head of its chain. */
