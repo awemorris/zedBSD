@@ -1202,6 +1202,7 @@ bind_image_update_queue(
 
 	/* One queued microtask serves all the changes until it runs (unless the queue was dropped since). */
 	element->image_update_queued = 1;
+	dom_node_propagate_flags(&element->node, DOM_NODE_IMAGE_PENDING);
 	if (element->image_update_job_queued && element->image_update_generation == vm_jobs_generation(window->realm->heap))
 		return 0;
 	roots[0] = &element->node.cell;

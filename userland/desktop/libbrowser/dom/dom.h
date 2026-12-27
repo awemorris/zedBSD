@@ -77,6 +77,18 @@ struct paint_list;
 /* An XML document's meta element whose pragma awaits its initial turn in document order. */
 #define DOM_NODE_META_PENDING 0x20000U
 
+/*
+ * Subtree-presence flags propagated up to ancestors on insertion: whether the
+ * node or a descendant is an HTML option, an image not yet scanned on
+ * insertion (shadow-including), an HTML/SVG style or HTML link element, or an
+ * HTML details element.
+ */
+#define DOM_NODE_HAS_OPTION 0x40000U
+#define DOM_NODE_IMAGE_PENDING 0x80000U
+#define DOM_NODE_HAS_STYLE 0x100000U
+#define DOM_NODE_HAS_DETAILS 0x200000U
+#define DOM_NODE_SUBTREE_MASK (DOM_NODE_HAS_OPTION | DOM_NODE_IMAGE_PENDING | DOM_NODE_HAS_STYLE | DOM_NODE_HAS_DETAILS)
+
 /* What the user is doing with an element, which selectors ask (:hover, :active, :focus, :focus-visible, :focus-within). */
 #define DOM_USER_HOVER		0x1U
 #define DOM_USER_ACTIVE		0x2U
@@ -1416,6 +1428,7 @@ void dom_slots_attribute_changed(struct dom_element *element, int ns, const stru
 int dom_adopt(struct dom_document *document, struct dom_node *node);
 void dom_append_child(struct dom_node *parent, struct dom_node *child);
 void dom_insert_before(struct dom_node *parent, struct dom_node *child, struct dom_node *reference);
+void dom_node_propagate_flags(struct dom_node *node, uint32_t bits);
 void dom_remove(struct dom_node *child);
 uint64_t dom_detach_serial(void);
 void dom_keep_removed(struct dom_document *document, int on);

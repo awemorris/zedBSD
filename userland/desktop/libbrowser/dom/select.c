@@ -259,6 +259,12 @@ dom_select_tree_changed(
 	struct dom_element *option;
 	int actual;
 
+	/* Skips subtrees containing no options, and insertions outside any enclosing select. */
+	if ((root->flags & DOM_NODE_HAS_OPTION) == 0U)
+		return;
+	if (root->parent != NULL && select_ancestor(root) == NULL)
+		return;
+
 	/* The linked tree is already consistent; normalization cannot allocate or trigger GC. */
 	done = NULL;
 	node = root;
@@ -790,20 +796,25 @@ select_subtree_next(
 	struct dom_node *root,
 	struct dom_node *node)
 {
-	/* Descendant preorder prefers the current first child. */
-	if (node->first_child != NULL)
-		return node->first_child;
+	struct dom_node *child;
 
-	/* Find a later subtree without crossing the supplied root's sibling boundary. */
-	while (node != root && node->next == NULL)
+	/* Descendant preorder prefers the first child whose subtree carries an option. */
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if ((child->flags & DOM_NODE_HAS_OPTION) != 0U)
+			return child;
+	}
+
+	/* Find a later marked sibling without crossing the supplied root's boundary. */
+	while (node != root) {
+		for (child = node->next; child != NULL; child = child->next) {
+			if ((child->flags & DOM_NODE_HAS_OPTION) != 0U)
+				return child;
+		}
 		node = node->parent;
+	}
 
-	/* The root's following sibling belongs to a different subtree. */
-	if (node == root)
-		return NULL;
-
-	/* Succeeded: the following sibling remains inside the requested ordinary subtree. */
-	return node->next;
+	/* No further option-bearing node remains inside the requested subtree. */
+	return NULL;
 }
 
 /* Finds the last selected member of an incoming subtree for one actual destination owner. */

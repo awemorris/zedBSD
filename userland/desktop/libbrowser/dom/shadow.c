@@ -334,11 +334,12 @@ dom_slots_inserted(
 	shadow_fallback_changed(parent);
 
 	/* Slots that come into a shadow tree take the nodes of their names. */
+	root = dom_tree_root(parent);
+	if (dom_shadow_of(root) == NULL)
+		return;
 	if (!shadow_has_slot(child))
 		return;
-	root = dom_tree_root(parent);
-	if (dom_shadow_of(root) != NULL)
-		shadow_assign_tree(root);
+	shadow_assign_tree(root);
 }
 
 /* Assigns slots again after a node was taken out of parent (the slot steps of the DOM standard's remove). */
@@ -363,12 +364,13 @@ dom_slots_removed(
 	shadow_fallback_changed(parent);
 
 	/* The slots that leave lose their nodes (first, as other browsers do), and the slots that stay may take them. */
+	root = dom_tree_root(parent);
+	if (dom_shadow_of(root) == NULL)
+		return;
 	if (!shadow_has_slot(child))
 		return;
 	shadow_assign_tree(child);
-	root = dom_tree_root(parent);
-	if (dom_shadow_of(root) != NULL)
-		shadow_assign_tree(root);
+	shadow_assign_tree(root);
 }
 
 /* Assigns slots again after an element's slot attribute or a slot's name changed. */
