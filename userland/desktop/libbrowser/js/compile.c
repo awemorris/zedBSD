@@ -191,6 +191,8 @@ static const struct vm_native_operations module_namespace_native = {
 static void compile_release_all(struct js_compiler *compiler);
 static struct js_compiler *compile_begin(struct js_program *program, struct js_syntax_error *error);
 static int compile_program(struct vm_realm *realm, struct js_program *program, struct vm_function **function, struct js_module *module, const struct js_eval_site *site, struct js_syntax_error *error);
+static int compile_program_code(struct vm_realm *realm, struct js_program *program, struct vm_function **function, struct js_module *module, const struct js_eval_site *site, struct js_syntax_error *error);
+static int compile_stub_code(struct vm_realm *realm, struct js_program *program, struct vm_code *stub, struct js_syntax_error *error);
 static void compile_eval_vars(struct js_function_compiler *fc);
 static void compile_annex_b_var(struct js_function_compiler *fc, struct js_node *node);
 static void compile_module_exports(struct js_compiler *compiler, struct js_function_info *info, struct js_module *module);
@@ -368,9 +370,32 @@ compile_begin(
 	return compiler;
 }
 
-/* Compiles either a classic program or a module with a retained environment. */
+/*
+ * Compiles either a classic program or a module with a retained environment.
+ * A failure jumps out of the functions of the compiler, past the end each
+ * would give its slots back at, so all of them are given back here.
+ */
 static int
 compile_program(
+	struct vm_realm *realm,
+	struct js_program *program,
+	struct vm_function **function,
+	struct js_module *module,
+	const struct js_eval_site *site,
+	struct js_syntax_error *error)
+{
+	size_t mark;
+	int status;
+
+	/* Compiles, and takes off the slots of the functions a failure jumped over. */
+	mark = vm_pin_enter(realm->heap);
+	status = compile_program_code(realm, program, function, module, site, error);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* Compiles a program or a module for compile_program; what a failure jumps back to is here. */
+static int
+compile_program_code(
 	struct vm_realm *realm,
 	struct js_program *program,
 	struct vm_function **function,
@@ -2302,6 +2327,23 @@ js_compile_function_or_stub(
  */
 int
 js_compile_stub(
+	struct vm_realm *realm,
+	struct js_program *program,
+	struct vm_code *stub,
+	struct js_syntax_error *error)
+{
+	size_t mark;
+	int status;
+
+	/* Compiles, and takes off the slots of the functions a failure jumped over (as compile_program does). */
+	mark = vm_pin_enter(realm->heap);
+	status = compile_stub_code(realm, program, stub, error);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* Compiles a stub's function for js_compile_stub; what a failure jumps back to is here. */
+static int
+compile_stub_code(
 	struct vm_realm *realm,
 	struct js_program *program,
 	struct vm_code *stub,
