@@ -232,6 +232,9 @@ static size_t display_col;
 static size_t display_end_row;
 static size_t display_end_col;
 
+/* The bytes of the text drawn last, so that text added after it is told from a change inside it. */
+static size_t display_length;
+
 /*
  * Whether the key before this one was a Tab, and whether this one is.
  * readline() moves the second to the first before each key; a Tab that
@@ -1154,13 +1157,15 @@ redraw(
 	/*
 	 * Back to a character before it that has columns: a mark is drawn in
 	 * that one's cell, so only drawing it again takes an erased or moved
-	 * mark off the screen.
+	 * mark off the screen.  A character with columns that is added after
+	 * the text drawn last changes nothing before it, so only it is drawn.
 	 */
-	while (from > 0U) {
+	cells = 0;
+	if (from == display_length && from < length)
+		cells = char_width((const unsigned char *)line + from, length - from, &used);
+	while (from > 0U && cells == 0U) {
 		from = char_previous(line, from);
 		cells = char_width((const unsigned char *)line + from, length - from, &used);
-		if (cells != 0U)
-			break;
 	}
 
 	/* Writes the text from there. */
@@ -1188,6 +1193,7 @@ redraw(
 		(void)write_all("\033[J", 3);
 	display_end_row = row;
 	display_end_col = col;
+	display_length = length;
 
 	/* The cursor at point. */
 	line_position(line, point, terminal_columns(), &row, &col);
@@ -1220,6 +1226,7 @@ prompt_drawn(
 	/* No text is drawn after it yet. */
 	display_end_row = display_row;
 	display_end_col = display_col;
+	display_length = 0;
 }
 
 /*
