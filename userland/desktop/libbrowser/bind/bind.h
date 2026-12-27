@@ -1651,6 +1651,12 @@ int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int
 #define BIND_CARET_RIGHT	1
 #define BIND_CARET_HOME		2
 #define BIND_CARET_END		3
+#define BIND_CARET_UP		4
+#define BIND_CARET_DOWN		5
+#define BIND_CARET_WORD_LEFT	6
+#define BIND_CARET_WORD_RIGHT	7
+#define BIND_CARET_START	8
+#define BIND_CARET_FINISH	9
 
 /*
  * An editing host's edits, carried out in its window through the prelude.
