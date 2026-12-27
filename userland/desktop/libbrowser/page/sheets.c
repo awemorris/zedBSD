@@ -207,6 +207,7 @@ static int sheets_link_mode(struct page *page, const struct dom_element *element
 static struct bind_window *sheets_element_window(const struct page *page, const struct dom_element *element);
 static const struct net_send *sheets_send(const struct page_sheet *entry, struct net_send *send, char *header, size_t size);
 static int sheets_cors_check(struct page *page, struct page_sheet *entry);
+static int sheets_status_ok(int status);
 static struct page_sheet *sheets_find_location(const struct page *page, const char *location, int mode, const struct bind_origin *origin);
 static int sheets_parse(struct page *page, struct page_sheet *entry, const unsigned char *bytes, size_t length);
 static int sheets_share(struct page *page, struct page_sheet *entry, const unsigned char *bytes, size_t length);
@@ -1590,7 +1591,7 @@ sheets_external(
 		if (error == 0)
 			sheets_origin(entry, response.url.length != 0 ? wb_buffer_string(&response.url) : entry->location,
 			    response.origin_changes, (const char *)response.headers.data, response.headers.length);
-		if (error == 0 && (response.status < 200 || response.status > 299))
+		if (error == 0 && !sheets_status_ok(response.status))
 			error = EINVAL;
 		if (error == 0)
 			error = sheets_cors_check(page, entry);
@@ -2050,7 +2051,7 @@ sheets_arrived(
 	/* Where it came from is kept before its rules can be seen. */
 	sheets_origin(entry, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
 	    response->origin_changes, (const char *)response->headers.data, response->headers.length);
-	if (error == 0 && (response->status < 200 || response->status > 299))
+	if (error == 0 && !sheets_status_ok(response->status))
 		error = EINVAL;
 	if (error == 0)
 		error = sheets_cors_check(entry->page, entry);
@@ -2103,7 +2104,7 @@ page_sheets_preload_end(
 	entry->waiting_on = NULL;
 
 	/* One that ended badly: the sheet's own fetch (one that cannot start failed). */
-	if (ahead->error != 0 || ahead->status < 200 || ahead->status > 299) {
+	if (ahead->error != 0 || !sheets_status_ok(ahead->status)) {
 		error = EINVAL;
 		if (page->loader != NULL) {
 			entry->client = page_client(page);
@@ -2153,7 +2154,7 @@ sheets_take_ahead(
 
 	/* How the fetch ended. */
 	error = ahead->error;
-	if (error == 0 && (ahead->status < 200 || ahead->status > 299))
+	if (error == 0 && !sheets_status_ok(ahead->status))
 		error = EINVAL;
 	if (error == 0)
 		error = sheets_cors_check(page, entry);
@@ -2493,6 +2494,14 @@ sheets_type_taken(
 	if (nosniff)
 		return 1;
 	return sheets_css_mime_headers((const char *)headers->data, headers->length, content_type);
+}
+
+/* Tells whether an HTTP status is acceptable for a style sheet response (2xx or unrequested 304). */
+static int
+sheets_status_ok(
+	int status)
+{
+	return (status >= 200 && status <= 299) || status == 304;
 }
 
 /* Checks the extracted MIME essence of an HTTP stylesheet Content-Type value. */
