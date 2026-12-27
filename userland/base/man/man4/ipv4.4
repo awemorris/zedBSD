@@ -87,9 +87,9 @@ out and the first fragment (offset 0) had arrived, an ICMP time exceeded
 (code 1) goes to the sender.
 Fragments that overlap drop the whole datagram, and an exact copy of one is
 ignored.
-The whole datagram, its IPv4 header included, is at most 9152 bytes on x86_64,
-arm64 and riscv64 and 1984 bytes on other machines; a TCP segment is at most
-1984 bytes.
+The whole datagram, its IPv4 header included, is at most 65535 bytes on
+x86_64, arm64 and riscv64 and 1984 bytes on other machines; a TCP segment put
+together from fragments is at most 1984 bytes.
 .SS TCP
 This is how TCP behaves; its socket options follow, and every variable,
 structure and limit is described in

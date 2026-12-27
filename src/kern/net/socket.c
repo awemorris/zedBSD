@@ -31,6 +31,9 @@
 
 #define SOCKET_FAMILY_MAX 32U
 
+/* The longest datagram an Internet socket takes: what the 16-bit length of IP and UDP counts. */
+#define SOCKET_INTERNET_DATAGRAM_MAX 65535U
+
 static const struct socket_family_ops *families[SOCKET_FAMILY_MAX];
 static atomic_uint_t socket_count;
 static struct spinlock socket_registry_lock;
@@ -810,6 +813,8 @@ socket_enqueue_stream_advance(
 	struct packet_buf *tail;
 	unsigned long irq;
 	size_t room;
+	size_t limit;
+	size_t used;
 	size_t fill;
 	size_t queued;
 	unsigned references;
@@ -840,14 +845,22 @@ socket_enqueue_stream_advance(
 	/* The bytes the count moves by once they are queued. */
 	queued = packet->length;
 
-	/* The room at the end of the waiting packet, when it is unshared. */
+	/*
+	 * The room at the end of the waiting packet, when it is unshared: up to
+	 * one frame's storage, so that a jumbo packet's larger storage does not
+	 * gather every segment into a copy under the lock.
+	 */
 	tail = socket->receive_tail;
 	room = 0;
 	if (tail != NULL) {
 		references = refcount_load(&tail->refcount);
 		if (references == 1U) {
-			room = tail->capacity - (size_t)(tail->data - tail->storage) -
-			    tail->length;
+			limit = tail->capacity;
+			if (limit > PACKET_BUF_FRAME_STORAGE_SIZE)
+				limit = PACKET_BUF_FRAME_STORAGE_SIZE;
+			used = (size_t)(tail->data - tail->storage) + tail->length;
+			if (used < limit)
+				room = limit - used;
 		}
 	}
 
@@ -1270,12 +1283,23 @@ size_t
 socket_datagram_max(
 	const struct socket *socket)
 {
+	size_t length;
+
 	/* AF_UNIX keeps to the standard packet. */
 	if (socket->family == AF_UNIX)
 		return PACKET_BUF_STORAGE_SIZE;
 
-	/* Succeeded: the largest packet's storage. */
-	return PACKET_BUF_MAX_STORAGE_SIZE;
+	/* The other families but the Internet ones send one frame. */
+	if (socket->family != AF_INET && socket->family != AF_INET6)
+		return PACKET_BUF_FRAME_STORAGE_SIZE;
+
+	/* An Internet datagram is as long as its 16-bit length counts, where a packet holds that much. */
+	length = PACKET_BUF_MAX_STORAGE_SIZE;
+	if (length > SOCKET_INTERNET_DATAGRAM_MAX)
+		length = SOCKET_INTERNET_DATAGRAM_MAX;
+
+	/* Succeeded: the longest Internet datagram. */
+	return length;
 }
 
 /*

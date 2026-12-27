@@ -95,9 +95,15 @@ how many bytes were sent.
 A datagram that is larger than the datagram limit of the socket fails with
 .BR EMSGSIZE .
 The limit is 2048 bytes for
-.BR AF_UNIX ,
-and 9216 bytes for the other families on x86_64, arm64 and riscv64 and
-2048 bytes on other machines.
+.BR AF_UNIX .
+On x86_64, arm64 and riscv64 it is 65535 bytes for
+.B AF_INET
+and
+.B AF_INET6
+and 9216 bytes for the other families; on other machines it is 2048 bytes.
+A UDP datagram over IPv4 carries at most 65507 bytes of data, and one over
+IPv6 no more than the MTU of the interface allows, as IPv6 output does not
+fragment.
 Over IPv4 a datagram larger than the MTU of the interface it leaves by is sent
 in fragments (see
 .BR ipv4 (4)).

@@ -212,11 +212,11 @@
 #define TCP_SEGMENT_MAX (PACKET_BUF_STORAGE_SIZE - PACKET_BUF_DEFAULT_HEADROOM - 64U)
 
 /*
- * The same in the largest packet, a jumbo one where the pool has them: the
+ * The same in the largest frame, a jumbo one where the pool has them: the
  * segments of an interface whose frames are larger than a standard packet
- * holds.
+ * holds.  A jumbo packet's storage is larger still, for datagrams.
  */
-#define TCP_SEGMENT_MAX_JUMBO (PACKET_BUF_MAX_STORAGE_SIZE - PACKET_BUF_DEFAULT_HEADROOM - 64U)
+#define TCP_SEGMENT_MAX_JUMBO (PACKET_BUF_FRAME_STORAGE_SIZE - PACKET_BUF_DEFAULT_HEADROOM - 64U)
 
 /*
  * The segment size towards an IPv4 peer behind a gateway: Ethernet's.  A

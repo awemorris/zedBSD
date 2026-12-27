@@ -265,8 +265,9 @@ int net_device_set_mtu(struct net_device *device, unsigned mtu);
 int net_device_poll_wanted(void);
 /*
  * The longest frame, from its Ethernet header on, the stack hands the
- * device: the header and the MTU, within one packet after the default
- * headroom.  The loopback device's packets stay standard ones.
+ * device: the header and the MTU, within one frame's storage after the
+ * default headroom (PACKET_BUF_FRAME_STORAGE_SIZE).  The loopback device's
+ * packets stay standard ones.
  */
 size_t net_device_frame_max(const struct net_device *device);
 #endif

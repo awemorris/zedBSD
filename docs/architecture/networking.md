@@ -1618,7 +1618,7 @@ The bounds (`reassembly.h`):
 | Fragments of one datagram | 64 | 4 |
 | Fragments kept, in all / per source | 1024 / 512 | 4 / 4 |
 | Of which in jumbo packets | 12 | 0 |
-| Reassembled IP packet | 9152 bytes | 1984 bytes |
+| Reassembled IP packet | 65535 bytes | 1984 bytes |
 
 A source is a family and a source address.  A source at its own bound gives up
 its own oldest dropped datagram, else its oldest one, however young.  At the
@@ -1632,6 +1632,15 @@ its segments to the path itself.  The identifications of the datagrams with DF
 and of the others are counted apart.  UDP does not learn the path MTU; a
 router on the way may cut its fragments further.  A datagram must also fit
 one packet.  IPv6 output does not fragment.
+
+**The size of a datagram.**  On the 64-bit machines a jumbo packet's storage
+holds a 65535-byte IP datagram with its headroom (`packet-buf.h`); one frame,
+a 9000-byte one too, keeps to `PACKET_BUF_FRAME_STORAGE_SIZE`, which bounds
+the frames of a device, TCP's segments and the gathering of a stream's receive
+queue.  A UDP socket takes up to 65535 bytes there (IPv4 carries 65507 of
+data), an AF_UNIX datagram a standard packet, and the other families one
+frame.  The 32-bit machines keep to the standard packet.  A datagram socket
+keeps at most eight jumbo packets queued (`SOCKET_RECEIVE_JUMBO_MAX`).
 
 Limits of sending:
 

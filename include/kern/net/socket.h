@@ -47,7 +47,7 @@
  */
 #define SOCKET_RECEIVE_MESSAGES_MAX 8U
 /* The jumbo packets a datagram socket's receive queue holds at most. */
-#define SOCKET_RECEIVE_JUMBO_MAX 2U
+#define SOCKET_RECEIVE_JUMBO_MAX 8U
 #define SOCKET_BUFFER_DEFAULT (64U * 1024U)
 #define SOCKET_BUFFER_MIN 2048U
 /*
@@ -245,9 +245,10 @@ int socket_enqueue_packet(struct socket *socket, struct packet_buf *packet);
 int socket_enqueue_stream(struct socket *socket, struct packet_buf *packet);
 int socket_enqueue_stream_advance(struct socket *socket, struct packet_buf *packet, uint32_t *next);
 /*
- * The longest datagram a socket sends or receives in one call: a packet's
- * storage, the largest (jumbo) one for the Internet families, the standard
- * one for AF_UNIX, whose datagrams stay standard packets.
+ * The longest datagram a socket sends or receives in one call: for the
+ * Internet families what a packet holds up to the 65535 bytes their 16-bit
+ * lengths count; a standard packet's storage for AF_UNIX, whose datagrams
+ * stay standard packets; one frame's storage for the others.
  */
 size_t socket_datagram_max(const struct socket *socket);
 void socket_poll_watch(struct socket *socket);

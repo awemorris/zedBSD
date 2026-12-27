@@ -32,12 +32,13 @@ static int usage(void);
 
 /*
  * The echo's data bytes: the default (-s), the least (the time sent and
- * the bytes after the identifier and sequence must fit), and the most a
- * jumbo frame's IPv4 datagram carries (the kernel refuses a larger one).
+ * the bytes after the identifier and sequence must fit), and the most an
+ * IPv4 datagram carries (65535 less its header and the ICMP header), sent in
+ * fragments when larger than the MTU.
  */
 #define PING_DATA_DEFAULT 56U
 #define PING_DATA_MIN 8U
-#define PING_DATA_MAX 65000U
+#define PING_DATA_MAX 65507U
 
 /* The room a reply's IP header (with options) takes ahead of the echo. */
 #define PING_IP_HEADER_MAX 60U
