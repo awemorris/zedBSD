@@ -127,6 +127,7 @@ static float style_context_viewport(double exact, double scale);
  * asked for and whether a query container was asked for.
  */
 struct style_context_args {
+	struct bind_window *window;
 	struct css_engine *engine;
 	struct wb_vector *ancestors;
 	struct css_style *inherited;
@@ -1121,6 +1122,7 @@ style_context_compute_once(
 	}
 
 	/* Computes from the outermost ancestor down to the requested element, on the style thread. */
+	args.window = window;
 	args.engine = engine;
 	args.ancestors = &ancestors;
 	args.inherited = inherited;
@@ -1157,8 +1159,12 @@ style_context_compute_work(
 	int contained;
 	int error;
 
-	/* Each ancestor from the outermost, inheriting from the one before. */
+	/* The measure of the digit 0 (the style thread asks the text), and the styles a changed width makes stale. */
 	args = argument;
+	if (args->window->host.zero_refresh != NULL)
+		(void)args->window->host.zero_refresh(args->window->host.context, args->engine, args->window->document);
+
+	/* Each ancestor from the outermost, inheriting from the one before. */
 	parent = NULL;
 	for (index = args->ancestors->count; index != 0; index--) {
 		ancestor = *(struct dom_element **)wb_vector_at(args->ancestors, index - 1U);

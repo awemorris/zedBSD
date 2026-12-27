@@ -223,6 +223,8 @@ enum css_declared_unit {
 	CSS_DUNIT_EM,
 	CSS_DUNIT_REM,
 	CSS_DUNIT_EX,
+	/* The width of the digit 0 of the font the text is drawn with (CSS Values 4). */
+	CSS_DUNIT_CH,
 	CSS_DUNIT_REX,
 	CSS_DUNIT_CAP,
 	CSS_DUNIT_RCAP,
@@ -253,7 +255,8 @@ enum css_declared_unit {
 
 /*
  * Fallback ratios of font-relative length units to an em when font metrics are
- * not queried: ex/ch/rex/rch use half an em, and cap/rcap use 0.66 of an em.
+ * not queried: ex/rex/rch use half an em, and cap/rcap use 0.66 of an em.  ch
+ * uses half an em only where no font tells the width of the digit 0.
  */
 #define CSS_FONT_EX_RATIO	0.5f
 #define CSS_FONT_CAP_RATIO	0.66f
@@ -746,6 +749,7 @@ struct css_calc_sum {
 	int is_ratio;
 	float em;
 	float ex;
+	float ch;
 	float rem;
 	float lh;
 	float rlh;
@@ -1692,6 +1696,9 @@ struct css_custom_metrics {
 	float viewport_height;
 	/* The writing mode is a vertical one (vi and vb). */
 	int vertical;
+	/* The engine that tells how wide a ch is (NULL: half an em), and the zoom the lengths above are divided by. */
+	struct css_engine *engine;
+	float zoom;
 };
 
 /* The most tokens the computed value of a registered custom property takes (css_custom_computed). */

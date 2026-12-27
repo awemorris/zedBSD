@@ -942,6 +942,11 @@ struct bind_host {
 	 * containers given to its cascade, which retires the styles made with other ones.
 	 */
 	void (*child_containers_sync)(void *context, struct bind_window *window);
+	/*
+	 * Gives a style engine of a document's how the digit 0 is measured for the ch unit, and forgets the styles it
+	 * keeps when a width changed since they were computed (returns 1 then; may be NULL).  Called on the style thread.
+	 */
+	int (*zero_refresh)(void *context, struct css_engine *engine, struct dom_document *document);
 	void (*child_scroll_to)(void *context, struct bind_window *window, double x, double y);
 	/*
 	 * An element's capture of a pointer (BIND_CAPTURE_*): set it, release it, or tell whether it holds it (*answer).  ENOENT

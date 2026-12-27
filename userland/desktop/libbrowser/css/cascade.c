@@ -91,6 +91,9 @@
 /* The proximity of a declaration outside @scope: farther than any scope root. */
 #define CASCADE_UNSCOPED	0xffffffffU
 
+/* The most widths of the digit 0 an engine keeps (fonts and sizes a page asks a ch of). */
+#define CASCADE_ZEROS		32U
+
 /* The slots of the table that remembers which elements are roots of which @scope, and the most it probes. */
 #define CASCADE_SCOPE_MEMO	65536U
 #define CASCADE_SCOPE_PROBES	32U
@@ -553,6 +556,16 @@ enum cascade_hint_kind {
 };
 
 /*
+ * The width of the digit 0 a font and a size were measured to have, which
+ * the engine keeps for the ch unit until the faces of the text change it.
+ * The width is negative when no font told it.
+ */
+struct cascade_zero {
+	struct css_zero_font font;
+	float width;
+};
+
+/*
  * The state of one cascade, which a lane keeps of its own: the unit sizes of the element being styled, the buffers
  * the matching of one element reuses (the atoms of its classes, the index entries that may match it, the candidates
  * in rule order, a class name's characters on their way to an atom), the ancestor filter, the pseudo-element being
@@ -561,6 +574,11 @@ enum cascade_hint_kind {
 struct cascade_work {
 	/* The line height in pixels of the element being styled (the lh unit). */
 	float line_px;
+	/*
+	 * The style whose font a ch of the declarations being applied is measured with: the parent's while the font size and
+	 * family are applied, then the style's own (NULL: none, so half an em).
+	 */
+	const struct css_style *zero_style;
 	/* The zoom of the element being styled: the product through its ancestors, and its own factor. */
 	float zoom_eff;
 	float zoom_rel;
@@ -959,6 +977,18 @@ struct css_engine {
 	unsigned has_kinds;
 	css_container_lookup container_lookup;
 	void *container_context;
+	/*
+	 * How the digit 0 of a font is measured for the ch unit (NULL: ch is half an em), the widths measured (the first
+	 * zero_count places), whether one did not fit, and the serial of the text's faces they were last checked against.
+	 * The home engine's are read and added under its lock; a lane reads them and adds none, and they are emptied when
+	 * the lookup or a width changes.
+	 */
+	css_zero_lookup zero_lookup;
+	void *zero_context;
+	struct cascade_zero zeros[CASCADE_ZEROS];
+	unsigned zero_count;
+	int zero_crowded;
+	uint64_t zero_serial;
 	struct vm_string *atom_part;
 	struct vm_string *atom_exportparts;
 	/* The generic family the initial font-family names, as the UA sheet's root does. */
@@ -1418,7 +1448,7 @@ static int cascade_customs_make(struct css_engine *engine, struct css_style *sty
 static int cascade_tokens_same(const struct css_token *left, const struct css_token *right, size_t count);
 static uint32_t cascade_custom_hash(const struct css_custom *node);
 static int cascade_custom_intern(struct css_engine *engine, const struct css_custom *draft, const struct css_custom **kept);
-static void cascade_custom_metrics(const struct css_engine *engine, const struct css_style *style, struct css_custom_metrics *metrics);
+static void cascade_custom_metrics(struct css_engine *engine, const struct css_style *style, struct css_custom_metrics *metrics);
 static int cascade_tokens_alike(const struct css_token *left, size_t left_count, const struct css_token *right, size_t right_count);
 static int cascade_customs_computed(struct css_engine *engine, struct css_style *style, const struct css_custom *inherited);
 static int cascade_substitute(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct wb_vector *out);
@@ -1789,6 +1819,8 @@ static int cascade_run(struct css_engine *engine, struct dom_element *element, c
 static int cascade_font_shown(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, float start);
 static uint64_t cascade_clock(const struct css_engine *engine);
 static void cascade_stop(struct css_engine *engine, int reason);
+static void cascade_zero_key(const struct css_style *style, float size, struct css_zero_font *key);
+static int cascade_zero_same(const struct css_zero_font *a, const struct css_zero_font *b);
 static void cascade_node_flags(struct css_engine *engine, struct dom_node *node, uint32_t flags);
 static void cascade_work_init(struct cascade_work *work);
 static void cascade_work_release(struct cascade_work *work);
@@ -1868,6 +1900,54 @@ cascade_work_release(
 	cascade_hints_release(&work->hints[CASCADE_HINT_PRESENTATIONAL]);
 	cascade_hints_release(&work->hints[CASCADE_HINT_STYLE]);
 	cascade_hints_release(&work->hints[CASCADE_HINT_STYLE_QUIRKS]);
+}
+
+/* Makes the key of the width of the 0 from a style's font and a size. */
+static void
+cascade_zero_key(
+	const struct css_style *style,
+	float size,
+	struct css_zero_font *key)
+{
+	int index;
+
+	/* The families the style has; the places past them stay NULL. */
+	memset(key, 0, sizeof(*key));
+	for (index = 0; index < style->family_count; index++)
+		key->families[index] = style->families[index];
+
+	/* The rest of what picks the font, and the size. */
+	key->family_count = style->family_count;
+	key->family_generics = style->family_generics;
+	key->generic_family = style->generic_family;
+	key->weight = (int)style->font_weight;
+	key->italic = style->font_italic;
+	key->language = style->language;
+	key->size = size;
+}
+
+/* Tells whether two keys pick the same font at the same size. */
+static int
+cascade_zero_same(
+	const struct css_zero_font *a,
+	const struct css_zero_font *b)
+{
+	int index;
+
+	/* The size and the choice of face. */
+	if (a->size != b->size || a->weight != b->weight || a->italic != b->italic || a->language != b->language)
+		return 0;
+	if (a->generic_family != b->generic_family || a->family_generics != b->family_generics || a->family_count != b->family_count)
+		return 0;
+
+	/* The families, whose names are atoms. */
+	for (index = 0; index < a->family_count; index++) {
+		if (a->families[index] != b->families[index])
+			return 0;
+	}
+
+	/* Succeeded: the same. */
+	return 1;
 }
 
 /* Reads the clock the times of a cascade's parts are taken from; 0 when no times are asked for. */
@@ -3484,6 +3564,155 @@ css_engine_set_container_lookup(
 	engine->container_lookup = lookup;
 	engine->container_context = context;
 	engine->share_epoch++;
+}
+
+/*
+ * Sets how the engine measures the digit 0 of a font for the ch unit; without
+ * one ch is half an em.
+ */
+void
+css_engine_set_zero_lookup(
+	struct css_engine *engine,
+	css_zero_lookup lookup,
+	void *context)
+{
+	/* The same lookup keeps its widths. */
+	if (engine->zero_lookup == lookup && engine->zero_context == context)
+		return;
+
+	/* The widths measured with another are not its own. */
+	engine->zero_lookup = lookup;
+	engine->zero_context = context;
+	engine->zero_count = 0U;
+	engine->zero_crowded = 0;
+	engine->share_epoch++;
+}
+
+/*
+ * Measures the widths of the digit 0 the engine keeps again, when the text's
+ * faces (serial) moved since they were last checked, and forgets every kept
+ * style when one changed: a ch in them was measured with the old one.  Reports
+ * 1 when it forgot the styles, else 0.  No lane may be open.
+ */
+int
+css_engine_zero_refresh(
+	struct css_engine *engine,
+	const struct dom_document *document,
+	uint64_t serial)
+{
+	unsigned index;
+	float width;
+	int changed;
+
+	assert(engine->lanes_open == 0U);
+
+	/* The same faces measure the same, and with no width kept there is nothing to check. */
+	if (serial == engine->zero_serial || (engine->zero_count == 0U && !engine->zero_crowded)) {
+		engine->zero_serial = serial;
+		return 0;
+	}
+	engine->zero_serial = serial;
+
+	/* Widths are kept only under a lookup. */
+	if (engine->zero_lookup == NULL)
+		return 0;
+
+	/* Each width is measured again; a table that could not keep one cannot tell, so it counts as changed. */
+	changed = engine->zero_crowded;
+	for (index = 0; index < engine->zero_count; index++) {
+		width = engine->zero_lookup(engine->zero_context, document, &engine->zeros[index].font);
+		if (width != engine->zeros[index].width)
+			changed = 1;
+	}
+
+	/* The same widths leave the styles as they are. */
+	if (!changed)
+		return 0;
+
+	/* The table and the styles go: each is measured and computed again. */
+	engine->zero_count = 0U;
+	engine->zero_crowded = 0;
+	cascade_style_forget(engine);
+
+	/* Succeeded: every kept style was forgotten. */
+	return 1;
+}
+
+/*
+ * Tells the width of one ch in pixels for the style being computed, at a font
+ * size in device pixels: the width of the digit 0 of the font the text would
+ * be drawn with, or half of the size when no font tells it.
+ */
+float
+css_engine_zero_width(
+	struct css_engine *engine,
+	float font_size)
+{
+	const struct css_style *style;
+	struct css_engine *home;
+	struct css_zero_font key;
+	unsigned index;
+	float width;
+	int found;
+	int same;
+
+	/* Without a font to ask (no element is styled, no lookup, or no size) a ch is half an em. */
+	style = engine->work.zero_style;
+	if (style == NULL || engine->zero_lookup == NULL || engine->work.current == NULL)
+		return font_size * CSS_FONT_EX_RATIO;
+	if (!isfinite(font_size) || font_size <= 0.0f)
+		return font_size * CSS_FONT_EX_RATIO;
+
+	/* What picks the font and the size it is measured at. */
+	cascade_zero_key(style, font_size, &key);
+	home = engine->home;
+
+	/* The width measured before, if it is kept; the home engine's table is shared by its lanes. */
+	cascade_lock_enter(engine);
+
+	found = 0;
+	width = -1.0f;
+	for (index = 0; index < home->zero_count; index++) {
+		same = cascade_zero_same(&home->zeros[index].font, &key);
+		if (same) {
+			width = home->zeros[index].width;
+			found = 1;
+			break;
+		}
+	}
+
+	cascade_lock_leave(engine);
+
+	/* A new font and size is measured by the walk that keeps the styles: a lane does not ask the text. */
+	if (!found) {
+		if (engine->work.ahead) {
+			cascade_stop(engine, CSS_STOP_READONLY);
+			return font_size * CSS_FONT_EX_RATIO;
+		}
+
+		/* The page measures it outside the lock. */
+		width = engine->zero_lookup(engine->zero_context, engine->work.current->node.document, &key);
+
+		/* The width is kept, a negative one too, so that the faces that open later are noticed. */
+		cascade_lock_enter(engine);
+
+		if (home->zero_count < CASCADE_ZEROS) {
+			home->zeros[home->zero_count].font = key;
+			home->zeros[home->zero_count].width = width;
+			home->zero_count++;
+		} else {
+			home->zero_crowded = 1;
+		}
+
+		cascade_lock_leave(engine);
+	}
+
+	/* A font that told no width leaves half an em. */
+	if (width < 0.0f)
+		return font_size * CSS_FONT_EX_RATIO;
+
+	/* Succeeded: the width of the 0. */
+	return width;
 }
 
 /*
@@ -6193,6 +6422,7 @@ cascade_compute_painted(
 	int animated;
 	int outer;
 	int outer_pseudo;
+	const struct css_style *outer_zero;
 	int looked;
 	int error;
 
@@ -6210,6 +6440,7 @@ cascade_compute_painted(
 	root_moved = engine->root_moved;
 	outer_pseudo = engine->work.pseudo_styled;
 	engine->work.pseudo_styled = pseudo;
+	outer_zero = engine->work.zero_style;
 	error = cascade_compute(engine, element, parent, style, pseudo);
 
 	/*
@@ -6259,6 +6490,9 @@ cascade_compute_painted(
 		error = cascade_paint_color(engine, element, parent, style, pseudo, looked);
 	engine->work.anim_custom_count = 0;
 	engine->work.pseudo_styled = outer_pseudo;
+
+	/* The cascades above set it to their own styles, one of which was on the stack of this computation. */
+	engine->work.zero_style = outer_zero;
 	return error;
 }
 
@@ -6788,6 +7022,8 @@ cascade_compute(
 	int key;
 	const struct css_declaration *font_size;
 	const struct css_declaration *font_family;
+	const struct css_declaration *font_weight;
+	const struct css_declaration *font_style;
 	const struct css_declaration *line_height;
 	const struct css_custom *inherited_customs;
 	struct vm_string *language;
@@ -6819,6 +7055,9 @@ cascade_compute(
 
 	/* The element whose container-relative units are resolved. */
 	engine->work.current = element;
+
+	/* A ch before the element's font is known (in font-size) measures the parent's. */
+	engine->work.zero_style = parent;
 
 	/* Starts from the initial values, with the inherited ones from the parent. */
 	css_initial_style(style);
@@ -7120,6 +7359,8 @@ cascade_compute(
 	 */
 	font_size = NULL;
 	font_family = NULL;
+	font_weight = NULL;
+	font_style = NULL;
 	line_height = NULL;
 	font_compared = 0;
 	for (index = 0; index < list.count; index++) {
@@ -7130,6 +7371,10 @@ cascade_compute(
 			font_size = cascade_reverted(style, matches, index)->declaration;
 		if (matches[index].declaration->property == CSS_PROP_FONT_FAMILY)
 			font_family = cascade_reverted(style, matches, index)->declaration;
+		if (matches[index].declaration->property == CSS_PROP_FONT_WEIGHT)
+			font_weight = cascade_reverted(style, matches, index)->declaration;
+		if (matches[index].declaration->property == CSS_PROP_FONT_STYLE)
+			font_style = cascade_reverted(style, matches, index)->declaration;
 		if (matches[index].declaration->property == CSS_PROP_LINE_HEIGHT)
 			line_height = cascade_reverted(style, matches, index)->declaration;
 	}
@@ -7184,6 +7429,16 @@ cascade_compute(
 	    parent->font_size == parent->font_size_target ||
 	    font_scaled)
 		cascade_monospace_size(style, parent, font_size);
+
+	/*
+	 * The weight and the style come now too (they are applied again in order below), so that a ch is measured with the
+	 * face of the element's own text wherever it is declared.
+	 */
+	if (font_weight != NULL)
+		cascade_apply(engine, style, parent, font_weight);
+	if (font_style != NULL)
+		cascade_apply(engine, style, parent, font_style);
+	engine->work.zero_style = style;
 
 	/*
 	 * The size the other lengths are measured from: the one the element shows when the cascade is made again for it (the
@@ -13184,7 +13439,7 @@ cascade_customs_make(
 /* What the lengths of a style's values relative to it are measured from (cascade_custom_mix, cascade_customs_computed). */
 static void
 cascade_custom_metrics(
-	const struct css_engine *engine,
+	struct css_engine *engine,
 	const struct css_style *style,
 	struct css_custom_metrics *metrics)
 {
@@ -13197,6 +13452,8 @@ cascade_custom_metrics(
 	metrics->viewport_width = engine->viewport_width;
 	metrics->viewport_height = engine->viewport_height;
 	metrics->vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	metrics->engine = engine;
+	metrics->zoom = zoom;
 }
 
 /* Tells whether two values have the same tokens by what they stand for: kind, number, delimiter and text (not where they were written). */
@@ -15650,6 +15907,10 @@ cascade_calc_sum_pixels(
 		 cascade_calc_term(sum->lh, engine->work.line_px) +
 		 cascade_calc_term(sum->rlh, engine->root_line_px / engine->root_zoom * engine->work.zoom_eff) +
 		 cascade_calc_term(viewport, engine->work.zoom_eff);
+
+	/* A ch asks the font only when the sum has one. */
+	if (sum->ch != 0.0f)
+		pixels += sum->ch * css_engine_zero_width(engine, font_size);
 
 	/* Resolves container-relative terms only when the expression needs them. */
 	axes = 0U;
@@ -32948,6 +33209,8 @@ cascade_anchor_resolve(
 	     expr->vi * (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? engine->viewport_height : engine->viewport_width) +
 	     expr->vb * (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? engine->viewport_width : engine->viewport_height) +
 	     expr->vmin * vmin + expr->vmax * vmax) / 100.0f * zoom;
+	if (expr->ch != 0.0f)
+		resolved.px += expr->ch * css_engine_zero_width(engine, style->font_size);
 	axes = 0U;
 	if (expr->cqw != 0.0f || (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? expr->cqb != 0.0f : expr->cqi != 0.0f))
 		axes |= CSS_CONTAINER_AXIS_INLINE;
@@ -33501,6 +33764,9 @@ cascade_length_resolve(
 		break;
 	case CSS_DUNIT_EX:
 		length.value = value->number * font_size * CSS_FONT_EX_RATIO;
+		break;
+	case CSS_DUNIT_CH:
+		length.value = value->number * css_engine_zero_width(engine, font_size);
 		break;
 	case CSS_DUNIT_REX:
 		length.value = value->number * engine->root_font_size / engine->root_zoom * engine->work.zoom_eff * CSS_FONT_EX_RATIO;
