@@ -1714,11 +1714,11 @@ resource_make_flags(
 /*
  * Undoes a handle: unmaps it and drops its buffer, unless the core may
  * still reach the session, when the mapping and the buffer both stay.
- * While the session has work in flight (session_busy) the unmapping waits (a
- * compositor may drop a client buffer's import while its last frame
- * still samples it, and the core would read a page that is gone or
- * mapped again): the handle is kept, mapped, on the session's deferred list
- * until a later handle operation of the session finds no work left.
+ * While the session has work in flight (session_busy) the unmapping
+ * waits (a compositor may drop a client buffer's import while its last
+ * frame still samples it, and the core would read a page that is gone or
+ * mapped again): the handle is kept, mapped, on the session's deferred
+ * list until a later handle operation of the session finds no work left.
  */
 static void
 resource_unmake(
@@ -1902,6 +1902,7 @@ resource_release(
 		space = resource->space;
 		if (space == NULL)
 			space = &session->space;
+
 		/*
 		 * The address goes back only once the core dropped the entries;
 		 * a failed flush arms the quarantine, which keeps the buffer below.
