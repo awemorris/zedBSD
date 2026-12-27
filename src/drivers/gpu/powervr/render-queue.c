@@ -1223,11 +1223,18 @@ powervr_render_quarantine(
 	unsigned long enabled;
 	unsigned already;
 
-	/* Sets the flag once; from here no kick goes out and nothing the core may reach is freed. */
+	/*
+	 * Sets the flag once; from here no kick goes out and nothing the core
+	 * may reach is freed.  A failed MMU flush sets it first and leaves
+	 * the rest to this call, so that does not count as done.
+	 */
 	enabled = spin_lock_irqsave(&render->queue_lock);
 
-	already = render->faulted;
+	already = 0;
+	if (render->faulted && render->quarantine_due == 0)
+		already = 1;
 	render->faulted = 1;
+	render->quarantine_due = 0;
 
 	spin_unlock_irqrestore(&render->queue_lock, enabled);
 
@@ -1254,6 +1261,46 @@ powervr_render_quarantine(
 	}
 
 	mutex_unlock(&render->core->lock);
+}
+
+/*
+ * Has the core drop what its MMU cached of every table, and arms the
+ * device's quarantine when the firmware did not do it: from then on no
+ * buffer is freed until a reset.  The core's lock is held, so ending the
+ * sessions' callbacks is left to the service.
+ */
+int
+powervr_render_mmu_flush(
+	struct powervr_render *render)
+{
+	unsigned long enabled;
+	unsigned first;
+	int error;
+
+	/* Has the firmware drop the cached entries, and waits for it. */
+	error = powervr_command_mmu_flush(render->core);
+	if (error == 0)
+		return 0;
+
+	/* Stops every free and kick at once, and wakes the service for the rest. */
+	enabled = spin_lock_irqsave(&render->queue_lock);
+
+	first = 0;
+	if (!render->faulted) {
+		first = 1;
+		render->faulted = 1;
+		render->quarantine_due = error;
+		waitq_wake_all(&render->service);
+	}
+
+	spin_unlock_irqrestore(&render->queue_lock, enabled);
+
+	/* Says so the first time. */
+	if (first)
+		kern_logf("powervr: MMU flush failed (%d); nothing is freed until a reset\n", error);
+
+	/* The entries may still be cached. */
+	return error;
 }
 
 /*
@@ -1953,8 +2000,10 @@ powervr_render_reset(
 
 	buffer = render->kept_buffers;
 	render->kept_buffers = NULL;
-	if (error == 0)
+	if (error == 0) {
 		render->faulted = 0;
+		render->quarantine_due = 0;
+	}
 
 	spin_unlock_irqrestore(&render->queue_lock, enabled);
 
@@ -2874,6 +2923,14 @@ service_pass(
 	/* A flush that failed: the cache's state is not known. */
 	if (flush_error != 0 && error == 0)
 		error = flush_error;
+
+	/* An MMU flush that failed armed the quarantine and left the rest to this pass. */
+	enabled = spin_lock_irqsave(&render->queue_lock);
+
+	if (error == 0)
+		error = render->quarantine_due;
+
+	spin_unlock_irqrestore(&render->queue_lock, enabled);
 
 	/* Sessions whose work made no progress: the core stops each (it lives while its callbacks are pending). */
 	for (index = 0; index < stalled_count; index++) {

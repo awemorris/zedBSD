@@ -592,7 +592,10 @@ struct powervr_switch_shaders {
  * and the pool of freed buffers kept with their uncached views for reuse
  * (pool, newest first, pool_bytes in all).
  * Kept holds buffers and sessions that may still be reached by the core
- * after a fault or an isolation, until a reset frees them.  Lost, under
+ * after a fault or an isolation, until a reset frees them.  Quarantine_due,
+ * under the queue lock, holds the error of a failed MMU flush that armed
+ * the faulted flag while the core's lock was held, until the rest of the
+ * quarantine has run.  Lost, under
  * the core's lock, says a restart failed and the firmware is gone.
  * Table_memory is where sessions' page tables come from.  Running,
  * service_done, timing_done and spare_done, under the queue lock, tell
@@ -637,6 +640,7 @@ struct powervr_render {
 	struct powervr_buffer *spare;
 	uint32_t next_free_list;
 	unsigned faulted;
+	int quarantine_due;
 	unsigned lost;
 	unsigned running;
 	unsigned service_done;
@@ -840,6 +844,13 @@ void powervr_session_fail_pending(struct powervr_render *render, struct powervr_
  * keeps what the core may reach.  Idempotent.
  */
 void powervr_render_quarantine(struct powervr_render *render, int error);
+
+/*
+ * Has the core drop what its MMU cached of every table and reports
+ * whether the firmware did; when it did not, the device is in quarantine
+ * on return.  The core's lock is held.
+ */
+int powervr_render_mmu_flush(struct powervr_render *render);
 void powervr_render_refusal_log(struct powervr_render *render, const struct powervr_session *session, const char *where);
 
 /* The queue and recovery operations the node's table points at. */
