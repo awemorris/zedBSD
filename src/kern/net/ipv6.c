@@ -159,9 +159,8 @@ ipv6_init(
 	kern_memset(ipv6_protocols, 0, sizeof(ipv6_protocols));
 	ipv6_protocol_count = 0U;
 
-	/* ICMPv6's path MTUs, the fragments' records, and neighbor discovery's cache. */
+	/* ICMPv6's path MTUs, and neighbor discovery's cache. */
 	icmp6_init();
-	ipv6_fragment_init();
 	error = nd6_init();
 	if (error != 0)
 		return error;
@@ -1218,10 +1217,9 @@ ipv6_timer_run(
 	if (expired_count != 0U || told != 0U)
 		route_changed();
 
-	/* The work, then the neighbors and the fragments' records. */
+	/* The work, then the neighbors. */
 	ipv6_work_do(work, count);
 	nd6_timer_run(now);
-	ipv6_fragment_timer_run(now);
 }
 
 /*
@@ -1269,11 +1267,8 @@ ipv6_timer_next_deadline(
 
 	spin_unlock_irqrestore(&ipv6_lock, irq);
 
-	/* The neighbors', the fragments' records', and the carrier's look. */
+	/* The neighbors' and the carrier's look. */
 	candidate = nd6_timer_next_deadline();
-	if (candidate != 0U && (deadline == 0U || candidate < deadline))
-		deadline = candidate;
-	candidate = ipv6_fragment_deadline();
 	if (candidate != 0U && (deadline == 0U || candidate < deadline))
 		deadline = candidate;
 	candidate = now + IPV6_CARRIER_POLL_MS;
@@ -1317,10 +1312,9 @@ ipv6_purge_device(
 
 	spin_unlock_irqrestore(&ipv6_lock, irq);
 
-	/* What senders kept is looked up again; the neighbors, the fragments, and the record's reference, go. */
+	/* What senders kept is looked up again; the neighbors and the record's reference go. */
 	route_changed();
 	nd6_purge_device(device);
-	ipv6_fragment_purge_device(device);
 	if (release != NULL)
 		net_device_release(release);
 }

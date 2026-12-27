@@ -19,7 +19,9 @@
 /*
  * The packets of the whole stack, in two classes of one pool: standard
  * packets of PACKET_BUF_STORAGE_SIZE, and on the 64-bit machines a few
- * jumbo packets large enough for a 9000-byte frame with its headroom.  A
+ * jumbo packets large enough for the largest IPv4 datagram (65535 bytes,
+ * put together from fragments or sent in them) with its headroom; a frame,
+ * a 9000-byte one too, takes no more than PACKET_BUF_FRAME_STORAGE_SIZE.  A
  * 64-bit machine's TCP offers a window of 128 KB to start with, a packet
  * for each kilobyte of it, which grows by itself to a megabyte while the
  * receive queues together take no more than a quarter of the pool, and
@@ -54,8 +56,9 @@
 #define PACKET_BUF_POOL_COUNT		16384U
 #endif
 #ifndef KERN_HEADER_DRIVER_ONLY
-/* Pool sizing; kernel only. */
-#define PACKET_BUF_JUMBO_STORAGE_SIZE	9216U
+/* Pool sizing; kernel only.  The most one frame and its headroom take, and a jumbo packet's storage. */
+#define PACKET_BUF_FRAME_STORAGE_SIZE	9216U
+#define PACKET_BUF_JUMBO_STORAGE_SIZE	65664U
 #endif
 #define PACKET_BUF_JUMBO_COUNT		32U
 #ifndef KERN_HEADER_DRIVER_ONLY
@@ -66,7 +69,8 @@
 #else
 #define PACKET_BUF_POOL_COUNT		32U
 #ifndef KERN_HEADER_DRIVER_ONLY
-/* Pool sizing; kernel only. */
+/* Pool sizing; kernel only.  The most one frame and its headroom take, and a jumbo packet's storage. */
+#define PACKET_BUF_FRAME_STORAGE_SIZE	2048U
 #define PACKET_BUF_JUMBO_STORAGE_SIZE	2048U
 #endif
 #define PACKET_BUF_JUMBO_COUNT		0U
@@ -80,7 +84,7 @@
 /* Storage sizes; kernel only. */
 #define PACKET_BUF_STORAGE_SIZE	2048U
 
-/* The largest storage any packet has: what one frame and its headroom may take. */
+/* The largest storage any packet has: a datagram with its headroom; one frame takes PACKET_BUF_FRAME_STORAGE_SIZE at most. */
 #define PACKET_BUF_MAX_STORAGE_SIZE	PACKET_BUF_JUMBO_STORAGE_SIZE
 #endif
 

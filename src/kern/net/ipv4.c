@@ -8,12 +8,16 @@
 /*
  * IPv4 input and output.
  *
- * Output resolves the route, builds a header without options or
- * fragmentation, and hands the packet to Ethernet with the next hop's
- * hardware address: a sender that waits resolves it first, any other
- * leaves the packet with ARP, which holds it until the next hop answers.
+ * Output resolves the route, builds a header without options, and hands the
+ * packet to Ethernet with the next hop's hardware address: a sender that
+ * waits resolves it first, any other leaves the packet with ARP, which holds
+ * it until the next hop answers.  A datagram larger than the MTU is cut into
+ * fragments (RFC 791 section 3.2); only a TCP segment carries DF, and one
+ * too large is refused, as TCP cuts its segments to the path itself.
+ *
  * Input validates the header, keeps only packets for a local or broadcast
- * address, and dispatches by protocol.
+ * address, waits for the fragments of a fragmented datagram (ipv4-frag.c),
+ * and dispatches by protocol.
  *
  * With the boot token ipv4.gro=on, before a TCP segment goes to TCP, input
  * merges onto it the segments of the same flow that follow it in the network worker's input queue (GRO):
@@ -24,6 +28,7 @@
  * its sequence number, length and a final PSH (ipv4_gro_follows).
  */
 
+#include "kern/atomic.h"
 #include "kern/boot.h"
 #include "kern/klog.h"
 #include "kern/net/ethernet.h"
@@ -43,6 +48,9 @@
 /* The most bytes an IPv4 datagram's 16-bit total length counts, header included. */
 #define IPV4_TOTAL_LENGTH_MAX 65535U
 #define IPV4_PROTOCOL_MAX 8U
+
+/* The least MTU a datagram is cut up for: the header and eight bytes of data. */
+#define IPV4_FRAGMENT_MTU_MIN 28U
 
 /*
  * GRO: the most segments one merged packet stands for, the TCP flags it
@@ -85,9 +93,33 @@ struct ipv4_gro_flow {
 	size_t total;
 };
 
+/*
+ * Where a datagram goes and what its header says, the same for every
+ * fragment of it.  through_arp: the packet is left with ARP, which holds it
+ * while the next hop is resolved; else hardware is the next hop's address.
+ */
+struct ipv4_send {
+	struct net_device *device;
+	uint32_t source;
+	uint32_t destination;
+	uint32_t next_hop;
+	uint8_t hardware[6];
+	uint8_t protocol;
+	uint16_t identification;
+	int through_arp;
+};
+
 static struct ipv4_protocol_entry protocols[IPV4_PROTOCOL_MAX];
 static unsigned protocol_count;
-static uint16_t next_identification;
+
+/*
+ * The identifications of the datagrams sent: one count for those with DF,
+ * which nothing reassembles, and one for those that may be fragmented, so
+ * that TCP's pace does not bring theirs round sooner (RFC 6864 section 4).
+ * Both are taken atomically, as senders run on several CPUs.
+ */
+static atomic_uint_t identification_whole;
+static atomic_uint_t identification_fragmentable;
 
 /*
  * Whether input merges TCP segments (GRO): 1 when the boot command line has
@@ -99,6 +131,9 @@ static uint16_t next_identification;
 static int ipv4_gro_on;
 
 static int ipv4_output_common(struct net_device *device, uint32_t destination, uint8_t protocol, uint32_t source, int source_given, int wait_for_neighbor, struct packet_buf *packet);
+static uint16_t ipv4_identification_take(int fragmentable, unsigned count);
+static int ipv4_send_fragments(const struct ipv4_send *send, unsigned mtu, struct packet_buf *packet);
+static int ipv4_send_one(const struct ipv4_send *send, uint16_t fragment, struct packet_buf *packet);
 static int ipv4_input(struct packet_buf *packet);
 static int ipv4_accepts_destination(struct net_device *device, uint32_t destination);
 static size_t ipv4_gro(struct packet_buf *packet, size_t total);
@@ -238,6 +273,8 @@ ipv4_output_routed(
 {
 	struct ipv4_wire *header;
 	size_t payload;
+	unsigned identifications;
+	uint16_t identification;
 	int error;
 
 	/* Rejects a missing packet or device. */
@@ -272,26 +309,28 @@ ipv4_output_routed(
 		return ENOBUFS;
 	}
 
-	/* Fills in the fixed fields of the header. */
+	/*
+	 * A TSO packet's segments take identifications after its own (the
+	 * device counts them up), so all of them are taken at once.
+	 */
+	identifications = 1U;
+	if ((packet->flags & PACKET_BUF_TX_TSO) != 0 && packet->gso_size != 0)
+		identifications += (unsigned)((payload - 1U) / packet->gso_size);
+	identification = ipv4_identification_take(0, identifications);
+
+	/* Fills in the fixed fields of the header; this is TCP's path, so DF is set. */
 	kern_memset(header, 0, sizeof(*header));
 	header->version_ihl = 0x45U;
 	header->tos = packet->traffic_class;
 	wire_put16(header->total_length, (uint16_t)(payload + sizeof(*header)));
-	wire_put16(header->identification, ++next_identification);
-	wire_put16(header->fragment, 0x4000U);
+	wire_put16(header->identification, identification);
+	wire_put16(header->fragment, IPV4_WIRE_DONT_FRAGMENT);
 	header->ttl = 64;
 	header->protocol = protocol;
 	wire_put32(header->source, source);
 	wire_put32(header->destination, destination);
 	packet->l3_offset = (uint16_t)(packet->data - packet->storage);
 	ipv4_header_checksum(device, packet, header);
-
-	/*
-	 * A TSO packet's segments take identifications after its own (the
-	 * device counts them up), so the next datagram skips them.
-	 */
-	if ((packet->flags & PACKET_BUF_TX_TSO) != 0 && packet->gso_size != 0)
-		next_identification = (uint16_t)(next_identification + (payload - 1U) / packet->gso_size);
 
 	/* Sends the packet to the next hop, which ARP holds while it is resolved. */
 	error = arp_output(device, next_hop, packet);
@@ -403,7 +442,8 @@ ipv4_init(
 	/* Starts with an empty protocol table. */
 	kern_memset(protocols, 0, sizeof(protocols));
 	protocol_count = 0;
-	next_identification = 0;
+	atomic_store_release(&identification_whole, 0U);
+	atomic_store_release(&identification_fragmentable, 0U);
 
 	/* GRO only with its boot token. */
 	ipv4_gro_on = 0;
@@ -426,7 +466,10 @@ ipv4_init(
 	return 0;
 }
 
-/* Builds and sends one IPv4 packet; the packet is always consumed. */
+/*
+ * Sends a payload as one IPv4 datagram, in fragments when it does not fit
+ * the MTU and is not TCP's; the packet is always consumed.
+ */
 static int
 ipv4_output_common(
 	struct net_device *device,
@@ -439,11 +482,10 @@ ipv4_output_common(
 {
 	struct net_route route;
 	struct net_device *loopback;
-	struct ipv4_wire *header;
-	uint32_t next_hop;
-	uint16_t total;
-	uint8_t hardware[6];
+	struct ipv4_send send;
+	unsigned mtu;
 	int have_route;
+	int fragmented;
 	int local;
 	int error;
 
@@ -451,11 +493,18 @@ ipv4_output_common(
 	if (packet == NULL)
 		return EINVAL;
 
+	/* Rejects a payload that no IPv4 datagram's total length holds. */
+	if (packet->length > IPV4_TOTAL_LENGTH_MAX - IPV4_HEADER_MIN) {
+		packet_buf_free(packet);
+		return EMSGSIZE;
+	}
+
 	/*
 	 * Takes the route, and from it the device when none was given.  A
 	 * given device uses only its own routes, so that a socket bound to it
 	 * never sends to another device's gateway.
 	 */
+	loopback = NULL;
 	have_route = 0;
 	if (device != NULL)
 		error = route_lookup_device_ref(destination, device, &route);
@@ -466,29 +515,15 @@ ipv4_output_common(
 	if (device == NULL && have_route)
 		device = route.device;
 	if (device == NULL) {
-		packet_buf_free(packet);
-		if (have_route)
-			route_release(&route);
-		return ENETUNREACH;
-	}
-
-	/* Rejects a payload that cannot fit the MTU with a header. */
-	if (packet->length > device->mtu - IPV4_HEADER_MIN) {
-		packet_buf_free(packet);
-		if (have_route)
-			route_release(&route);
-		return EMSGSIZE;
+		error = ENETUNREACH;
+		goto fail;
 	}
 
 	/* Takes the device address as the source unless one was given. */
 	if (!source_given) {
 		error = inet_interface_address(device, &source, NULL, NULL);
-		if (error != 0) {
-			packet_buf_free(packet);
-			if (have_route)
-				route_release(&route);
-			return error;
-		}
+		if (error != 0)
+			goto fail;
 	}
 
 	/*
@@ -497,78 +532,68 @@ ipv4_output_common(
 	 * input.  The source stays the one the outgoing device gave it, because
 	 * the protocol above has already summed it into its checksum.
 	 */
-	loopback = NULL;
 	local = inet_address_is_local(destination);
 	if (local) {
 		loopback = net_loopback_ref();
 		if (loopback == NULL) {
-			packet_buf_free(packet);
-			if (have_route)
-				route_release(&route);
-			return ENETUNREACH;
+			error = ENETUNREACH;
+			goto fail;
 		}
 
 		/* Sends through the loopback device instead of the route's. */
 		device = loopback;
 	}
 
+	/* A datagram too large for the device is cut up, but a TCP segment is refused. */
+	mtu = device->mtu;
+	fragmented = 0;
+	if (packet->length > mtu - IPV4_HEADER_MIN) {
+		if (protocol == IPPROTO_TCP) {
+			error = EMSGSIZE;
+			goto fail;
+		}
+
+		/* Sent in fragments below. */
+		fragmented = 1;
+	}
+
 	/*
 	 * Resolves the next hop, which is the gateway when the route has one.
 	 * The limited broadcast stays on the link and never goes to a gateway.
 	 */
+	kern_memset(&send, 0, sizeof(send));
+	send.device = device;
+	send.source = source;
+	send.destination = destination;
+	send.protocol = protocol;
 	if (destination == INADDR_BROADCAST)
-		next_hop = destination;
+		send.next_hop = destination;
 	else if (have_route && route.gateway != 0)
-		next_hop = route.gateway;
+		send.next_hop = route.gateway;
 	else
-		next_hop = destination;
+		send.next_hop = destination;
 	if (loopback != NULL) {
 		/* The loopback device takes its own hardware address. */
-		kern_memcpy(hardware, loopback->hwaddr, sizeof(hardware));
-		error = 0;
+		kern_memcpy(send.hardware, loopback->hwaddr, sizeof(send.hardware));
 	} else if (wait_for_neighbor) {
-		error = arp_resolve_wait(device, next_hop, hardware);
+		error = arp_resolve_wait(device, send.next_hop, send.hardware);
+		if (error != 0)
+			goto fail;
 	} else {
 		/* Without waiting, ARP resolves the next hop when the packet is sent. */
-		error = 0;
-	}
-	if (error != 0) {
-		packet_buf_free(packet);
-		if (have_route)
-			route_release(&route);
-		return error;
+		send.through_arp = 1;
 	}
 
-	/* Prepends the header. */
-	header = packet_buf_push(packet, sizeof(*header));
-	if (header == NULL) {
-		packet_buf_free(packet);
-		if (have_route)
-			route_release(&route);
-		if (loopback != NULL)
-			net_device_release(loopback);
-		return ENOBUFS;
-	}
+	/* One identification for the datagram: every fragment of it carries the same one. */
+	send.identification = ipv4_identification_take(protocol != IPPROTO_TCP, 1U);
 
-	kern_memset(header, 0, sizeof(*header));
-	header->version_ihl = 0x45U;
-	header->tos = packet->traffic_class;
-	total = (uint16_t)packet->length;
-	wire_put16(header->total_length, total);
-	wire_put16(header->identification, ++next_identification);
-	wire_put16(header->fragment, 0x4000U);
-	header->ttl = 64;
-	header->protocol = protocol;
-	wire_put32(header->source, source);
-	wire_put32(header->destination, destination);
-	packet->l3_offset = (uint16_t)(packet->data - packet->storage);
-	ipv4_header_checksum(device, packet, header);
-
-	/* Sends the packet as an Ethernet frame; without waiting, ARP holds it while the next hop is resolved. */
-	if (loopback == NULL && !wait_for_neighbor)
-		error = arp_output(device, next_hop, packet);
+	/* Sends it whole, TCP's with DF, or in fragments. */
+	if (fragmented)
+		error = ipv4_send_fragments(&send, mtu, packet);
+	else if (protocol == IPPROTO_TCP)
+		error = ipv4_send_one(&send, IPV4_WIRE_DONT_FRAGMENT, packet);
 	else
-		error = ethernet_output(device, hardware, ETHERNET_TYPE_IPV4, packet);
+		error = ipv4_send_one(&send, 0U, packet);
 	if (have_route)
 		route_release(&route);
 
@@ -577,6 +602,160 @@ ipv4_output_common(
 		net_device_release(loopback);
 
 	/* Reports why the send failed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+
+fail:
+	packet_buf_free(packet);
+	if (have_route)
+		route_release(&route);
+	if (loopback != NULL)
+		net_device_release(loopback);
+
+	/* Reports why nothing was sent. */
+	return error;
+}
+
+/*
+ * Takes count identifications in a row for datagrams that may be fragmented,
+ * or for those with DF; returns the first.
+ */
+static uint16_t
+ipv4_identification_take(
+	int fragmentable,
+	unsigned count)
+{
+	atomic_uint_t *counter;
+	unsigned taken;
+
+	/* The count the datagram's kind goes by. */
+	counter = &identification_whole;
+	if (fragmentable)
+		counter = &identification_fragmentable;
+
+	/* The values after those taken before. */
+	taken = atomic_fetch_add_relaxed(counter, count);
+
+	/* Succeeded: the first of them. */
+	return (uint16_t)(taken + 1U);
+}
+
+/*
+ * Sends a datagram as fragments that fit mtu, each with its copy of its part
+ * of the data, the offset in units of eight bytes and more fragments but on
+ * the last.  The first one that fails stops the rest, as the datagram could
+ * not be made whole without it.  The checksum of the protocol above covers
+ * the whole datagram and was summed before.  The packet is consumed.
+ */
+static int
+ipv4_send_fragments(
+	const struct ipv4_send *send,
+	unsigned mtu,
+	struct packet_buf *packet)
+{
+	struct packet_buf *piece;
+	size_t step;
+	size_t offset;
+	size_t length;
+	uint16_t fragment;
+	void *payload;
+	int error;
+
+	/* An MTU that holds no data cuts nothing. */
+	if (mtu < IPV4_FRAGMENT_MTU_MIN) {
+		packet_buf_free(packet);
+		return EMSGSIZE;
+	}
+
+	/* The data each fragment carries: what fits the MTU, in whole units of eight bytes. */
+	step = ((size_t)(mtu - IPV4_HEADER_MIN) / 8U) * 8U;
+
+	/* One fragment for each step of the data, the last one shorter or not. */
+	for (offset = 0; offset < packet->length; offset += length) {
+		length = packet->length - offset;
+		fragment = (uint16_t)((offset / 8U) & IPV4_WIRE_OFFSET_MASK);
+		if (length > step) {
+			length = step;
+			fragment |= IPV4_WIRE_MORE_FRAGMENTS;
+		}
+
+		/* A packet of the fragment's own size. */
+		piece = packet_buf_alloc_for(PACKET_BUF_DEFAULT_HEADROOM, length, 0U, &error);
+		if (piece == NULL) {
+			packet_buf_free(packet);
+			return error;
+		}
+
+		/* Its part of the data. */
+		payload = packet_buf_append(piece, length);
+		if (payload == NULL) {
+			packet_buf_free(piece);
+			packet_buf_free(packet);
+			return ENOBUFS;
+		}
+		kern_memcpy(payload, packet->data + offset, length);
+
+		/* The datagram's Type of Service goes on every fragment. */
+		piece->traffic_class = packet->traffic_class;
+		error = ipv4_send_one(send, fragment, piece);
+		if (error != 0) {
+			packet_buf_free(packet);
+			return error;
+		}
+	}
+
+	/* The data is in the fragments. */
+	packet_buf_free(packet);
+
+	/* Succeeded: every fragment is on its way. */
+	return 0;
+}
+
+/*
+ * Puts the header in front of a datagram, or of one fragment of it, and
+ * hands it to Ethernet, through ARP when the next hop was not resolved; the
+ * packet is always consumed.
+ */
+static int
+ipv4_send_one(
+	const struct ipv4_send *send,
+	uint16_t fragment,
+	struct packet_buf *packet)
+{
+	struct ipv4_wire *header;
+	uint16_t total;
+	int error;
+
+	/* Prepends the header. */
+	header = packet_buf_push(packet, sizeof(*header));
+	if (header == NULL) {
+		packet_buf_free(packet);
+		return ENOBUFS;
+	}
+
+	/* Fills in its fields and its checksum. */
+	kern_memset(header, 0, sizeof(*header));
+	header->version_ihl = 0x45U;
+	header->tos = packet->traffic_class;
+	total = (uint16_t)packet->length;
+	wire_put16(header->total_length, total);
+	wire_put16(header->identification, send->identification);
+	wire_put16(header->fragment, fragment);
+	header->ttl = 64;
+	header->protocol = send->protocol;
+	wire_put32(header->source, send->source);
+	wire_put32(header->destination, send->destination);
+	packet->l3_offset = (uint16_t)(packet->data - packet->storage);
+	ipv4_header_checksum(send->device, packet, header);
+
+	/* Sends the packet as an Ethernet frame; without waiting, ARP holds it while the next hop is resolved. */
+	if (send->through_arp)
+		error = arp_output(send->device, send->next_hop, packet);
+	else
+		error = ethernet_output(send->device, send->hardware, ETHERNET_TYPE_IPV4, packet);
 	if (error != 0)
 		return error;
 
@@ -598,6 +777,7 @@ ipv4_input(
 	size_t header_length;
 	size_t merged_total;
 	unsigned index;
+	int fragmented;
 	int error;
 
 	/* Drops a packet without a device or a complete header. */
@@ -608,7 +788,7 @@ ipv4_input(
 		return EINVAL;
 	}
 
-	/* Drops a malformed, corrupt, or fragmented packet. */
+	/* Drops a malformed or corrupt packet. */
 	header = (const struct ipv4_wire *)packet->data;
 	header_length = (size_t)(header->version_ihl & 0x0fU) * 4U;
 	total = wire_get16(header->total_length);
@@ -618,8 +798,7 @@ ipv4_input(
 	    header_length > packet->length ||
 	    total < header_length ||
 	    total > packet->length ||
-	    ((packet->flags & PACKET_BUF_RX_CSUM_IPV4) == 0 && net_checksum(header, header_length) != 0) ||
-	    (fragment & 0x3fffU) != 0) {
+	    ((packet->flags & PACKET_BUF_RX_CSUM_IPV4) == 0 && net_checksum(header, header_length) != 0)) {
 		packet_buf_free(packet);
 		return EINVAL;
 	}
@@ -650,12 +829,32 @@ ipv4_input(
 	}
 
 	/*
+	 * A fragment waits for the rest of its datagram; once whole, the
+	 * datagram goes on in a packet of its own as one that came whole.
+	 */
+	fragmented = 0;
+	if ((fragment & (IPV4_WIRE_MORE_FRAGMENTS | IPV4_WIRE_OFFSET_MASK)) != 0U) {
+		fragmented = 1;
+
+		/* The fragment is consumed: kept or dropped. */
+		error = ipv4_fragment_input(&packet);
+		if (error != 0)
+			return 0;
+
+		/* The header and lengths of the whole datagram. */
+		header = (const struct ipv4_wire *)packet->data;
+		header_length = (size_t)(header->version_ihl & 0x0fU) * 4U;
+		total = wire_get16(header->total_length);
+	}
+
+	/*
 	 * With the boot token, merges onto a TCP segment the ones of its flow
 	 * that follow it in the input queue.  The IP length the protocol sees
-	 * counts them; the head itself keeps its own datagram's length.
+	 * counts them; the head itself keeps its own datagram's length.  A
+	 * reassembled datagram merges nothing.
 	 */
 	merged_total = total;
-	if (ipv4_gro_on != 0) {
+	if (ipv4_gro_on != 0 && !fragmented) {
 		if (header->protocol == IPPROTO_TCP)
 			merged_total = ipv4_gro(packet, total);
 	}

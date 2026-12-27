@@ -43,6 +43,14 @@ struct ipv4_wire {
 	uint8_t destination[4];
 } __attribute__((packed));
 
+/*
+ * The bits of the IPv4 fragment field: don't fragment, more fragments, and
+ * below them the offset in units of eight bytes (RFC 791 section 3.1).
+ */
+#define IPV4_WIRE_DONT_FRAGMENT		0x4000U
+#define IPV4_WIRE_MORE_FRAGMENTS	0x2000U
+#define IPV4_WIRE_OFFSET_MASK		0x1fffU
+
 struct icmp_wire {
 	uint8_t type;
 	uint8_t code;

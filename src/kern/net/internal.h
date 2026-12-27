@@ -180,8 +180,26 @@ ipv4_output_from(
 	uint32_t source,
 	struct packet_buf *);
 
+/*
+ * Takes a fragment (ipv4-frag.c): 0 with *packet the whole datagram, else
+ * the fragment was consumed.
+ */
+int
+ipv4_fragment_input(
+	struct packet_buf **packet);
+
 int
 icmp_init(void);
+
+/*
+ * Sends an ICMP error about a packet whose IPv4 header is at its l3_offset,
+ * where the rules allow one; the packet is consumed.
+ */
+void
+icmp_error(
+	struct packet_buf *packet,
+	uint8_t type,
+	uint8_t code);
 
 /*
  * Gives the MTU of the IPv4 path to a destination: link_mtu, or less while

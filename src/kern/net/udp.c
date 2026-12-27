@@ -12,7 +12,8 @@
  * connecting allocate an ephemeral port when none was chosen, subject to
  * the address reuse rules; input delivers each datagram to the best
  * matching socket, preferring a connected one.  The DHCP client is
- * allowed to broadcast from an unconfigured interface.
+ * allowed to broadcast from an unconfigured interface.  Over IPv4 a
+ * datagram larger than the MTU goes out in fragments, without DF.
  *
  * An AF_INET6 socket sends and receives IPv6 datagrams, whose
  * checksum is mandatory; one that takes IPv4 too (IPV6_V6ONLY 0) gets the
@@ -38,6 +39,9 @@
 #define UDP_EPHEMERAL_LAST  65535U
 #define DHCP_SERVER_PORT 67U
 #define DHCP_CLIENT_PORT 68U
+
+/* The most data one datagram carries over IPv4: its total length less the IPv4 and UDP headers. */
+#define UDP_IPV4_PAYLOAD_MAX (65535U - 20U - 8U)
 
 struct udp_endpoint {
 	struct inet_socket inet;
@@ -770,8 +774,11 @@ udp_send_ipv4(
 		goto fail;
 	}
 
-	/* Rejects a datagram that cannot fit the MTU with its headers. */
-	if (length > device->mtu - sizeof(struct ipv4_wire) - sizeof(*udp)) {
+	/*
+	 * Rejects a datagram no IPv4 total length holds with its headers; IPv4
+	 * sends one larger than the MTU in fragments.
+	 */
+	if (length > UDP_IPV4_PAYLOAD_MAX) {
 		error = EMSGSIZE;
 		goto fail;
 	}

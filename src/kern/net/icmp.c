@@ -13,6 +13,10 @@
  * filters match, and a raw socket sends messages with the checksum
  * filled in.
  *
+ * An error this host reports (Time Exceeded, for a datagram whose fragments
+ * never all came) goes out only where RFC 1122 section 3.2.2 allows one,
+ * and at most ten a second.
+ *
  * The raw ICMPv6 sockets (AF_INET6, IPPROTO_ICMPV6) are the
  * same sockets of the second family: every ICMPv6 message is copied to
  * them without its IPv6 header (RFC 3542 section 3), and they send
@@ -41,6 +45,22 @@
 /* Destination unreachable, and its code for a packet too big for a hop with DF set (RFC 792, RFC 1191). */
 #define ICMP_UNREACHABLE		3U
 #define ICMP_UNREACHABLE_NEEDS_FRAGMENT	4U
+
+/* The other messages that report an error (RFC 792), which no error answers. */
+#define ICMP_SOURCE_QUENCH		4U
+#define ICMP_REDIRECT			5U
+#define ICMP_TIME_EXCEEDED		11U
+#define ICMP_PARAMETER_PROBLEM		12U
+
+/* An error quotes at most this much of the datagram, 576 bytes in all with the headers (RFC 1812 section 4.3.2.3). */
+#define ICMP_ERROR_QUOTE_MAX		548U
+
+/* At most this many errors a second (RFC 1812 section 4.3.2.8). */
+#define ICMP_ERRORS_PER_SECOND		10U
+
+/* The loopback network and the first address that is not one host's (RFC 1122 section 3.2.1.3). */
+#define ICMP_LOOPBACK_NETWORK		127U
+#define ICMP_FIRST_GROUP_ADDRESS	0xe0000000U
 
 /* The ICMP header and the word after it (unused, and the next hop's MTU) before the quoted packet. */
 #define ICMP_ERROR_HEADER	8U
@@ -92,6 +112,10 @@ static struct spinlock icmp_registry_lock;
 static struct spinlock icmp_path_lock;
 static struct icmp_path icmp_paths[ICMP_PATHS_MAX];
 
+/* The errors sent in the current second, and the second; under icmp_path_lock too. */
+static unsigned icmp_errors_sent;
+static uint64_t icmp_errors_second;
+
 /*
  * The MTUs a router that does not say the next hop's (an MTU of 0, before
  * RFC 1191) is taken to have met: the next of them below the packet it
@@ -118,6 +142,8 @@ static void icmp_deliver(struct packet_buf *packet, uint32_t source, uint32_t de
 static void icmp_needs_fragment(const struct packet_buf *packet);
 static int icmp_path_mtu_note(uint32_t destination, unsigned mtu);
 static int icmp_input(struct packet_buf *packet, uint32_t source, uint32_t destination);
+static int icmp_error_answerable(const struct packet_buf *packet);
+static int icmp_error_allowed(void);
 static int icmp_register(int protocol, struct socket **result);
 static ssize_t icmp6_sendto(struct icmp_endpoint *endpoint, const void *buffer, size_t length, const struct sockaddr *address, socklen_t address_length);
 static int icmp6_accepts(const struct icmp_endpoint *endpoint, const struct in6_addr *source, const struct in6_addr *destination);
@@ -282,9 +308,11 @@ icmp_init(
 	spin_init(&icmp_registry_lock, LOCK_RANK_SOCKET_REGISTRY,
 	    "ICMP socket registry");
 
-	/* And no path MTU learnt. */
+	/* And no path MTU learnt, and no error sent. */
 	spin_init(&icmp_path_lock, LOCK_RANK_NETWORK, "ICMP paths");
 	kern_memset(icmp_paths, 0, sizeof(icmp_paths));
+	icmp_errors_sent = 0U;
+	icmp_errors_second = 0U;
 
 	/* Receives ICMP packets from IPv4. */
 
@@ -425,7 +453,12 @@ icmp_sendto(
 	else
 		device = NULL;
 	packet->traffic_class = inet_socket_send_class(&endpoint->inet, 0);
-	error = ipv4_output(device, destination, IPPROTO_ICMP, packet);
+
+	/* A sender that waits resolves the next hop first; one that does not leaves the message with ARP. */
+	if ((flags & MSG_DONTWAIT) != 0)
+		error = ipv4_output(device, destination, IPPROTO_ICMP, packet);
+	else
+		error = ipv4_output_wait(device, destination, IPPROTO_ICMP, packet);
 	net_device_release(device);
 
 	/* Reports the sent length or the error. */
@@ -821,6 +854,188 @@ icmp_input(
 
 	/* Reports the consumed message. */
 	return 0;
+}
+
+/*
+ * Sends an error about a datagram to its source (RFC 792): the type and the
+ * code, and as much of the datagram, from its IPv4 header at l3_offset, as
+ * keeps the whole at 576 bytes.  Nothing is sent where RFC 1122 section
+ * 3.2.2 forbids an error, nor above ten a second.  The packet is consumed.
+ */
+void
+icmp_error(
+	struct packet_buf *packet,
+	uint8_t type,
+	uint8_t code)
+{
+	const struct ipv4_wire *header;
+	const uint8_t *invoking;
+	struct icmp_wire *icmp;
+	struct packet_buf *answer;
+	struct net_device *device;
+	uint8_t *message;
+	uint32_t source;
+	uint32_t destination;
+	size_t length;
+	uint16_t checksum;
+	int answerable;
+	int allowed;
+
+	/* Not about a datagram the rules leave unanswered. */
+	answerable = icmp_error_answerable(packet);
+	if (!answerable) {
+		packet_buf_free(packet);
+		return;
+	}
+
+	/* Within the budget. */
+	allowed = icmp_error_allowed();
+	if (!allowed) {
+		packet_buf_free(packet);
+		return;
+	}
+
+	/* The datagram quoted, and who sent it to whom. */
+	header = (const struct ipv4_wire *)(packet->storage + packet->l3_offset);
+	invoking = packet->storage + packet->l3_offset;
+	length = packet->l3_length;
+	if (length > ICMP_ERROR_QUOTE_MAX)
+		length = ICMP_ERROR_QUOTE_MAX;
+	source = wire_get32(header->source);
+	destination = wire_get32(header->destination);
+
+	/* The answer: the ICMP header, its unused word, and the quoted bytes. */
+	answer = packet_buf_alloc(PACKET_BUF_DEFAULT_HEADROOM);
+	message = NULL;
+	if (answer != NULL)
+		message = packet_buf_append(answer, ICMP_ERROR_HEADER + length);
+	if (message == NULL) {
+		if (answer != NULL)
+			packet_buf_free(answer);
+		packet_buf_free(packet);
+		return;
+	}
+
+	/* The type and the code, and the checksum over the whole message. */
+	kern_memset(message, 0, ICMP_ERROR_HEADER);
+	kern_memcpy(message + ICMP_ERROR_HEADER, invoking, length);
+	icmp = (struct icmp_wire *)message;
+	icmp->type = type;
+	icmp->code = code;
+	checksum = net_checksum(message, ICMP_ERROR_HEADER + length);
+	wire_put16(icmp->checksum, checksum);
+
+	/* From the address the datagram was sent to, out of the interface it came in on. */
+	device = packet->device;
+	net_device_ref(device);
+	packet_buf_free(packet);
+	(void)ipv4_output_from(device, source, IPPROTO_ICMP, destination, answer);
+	net_device_release(device);
+}
+
+/*
+ * Tells whether an error may be sent about a datagram (RFC 1122 section
+ * 3.2.2): it names one host as its source, was sent to an address of this
+ * host, is not a fragment but the first, and is not an ICMP error itself.
+ */
+static int
+icmp_error_answerable(
+	const struct packet_buf *packet)
+{
+	const struct ipv4_wire *header;
+	const uint8_t *invoking;
+	uint32_t source;
+	uint32_t destination;
+	uint32_t local;
+	uint32_t broadcast;
+	uint16_t field;
+	size_t header_length;
+	uint8_t type;
+	int error;
+	int own;
+
+	/* The datagram's header. */
+	header = (const struct ipv4_wire *)(packet->storage + packet->l3_offset);
+	invoking = packet->storage + packet->l3_offset;
+	source = wire_get32(header->source);
+	destination = wire_get32(header->destination);
+
+	/* Not to nowhere, to the loopback network, or to a group or broadcast address. */
+	if (source == 0U ||
+	    (source >> 24) == ICMP_LOOPBACK_NETWORK ||
+	    source >= ICMP_FIRST_GROUP_ADDRESS)
+		return 0;
+
+	/* Nor to the broadcast address of the subnet it came from. */
+	error = inet_interface_address(packet->device, &local, NULL, &broadcast);
+	if (error == 0 && source == broadcast)
+		return 0;
+
+	/* Only about a datagram sent to this host, which a broadcast is not. */
+	own = inet_address_is_local(destination);
+	if (!own)
+		return 0;
+
+	/* Only about the first fragment. */
+	field = wire_get16(header->fragment);
+	if ((field & IPV4_WIRE_OFFSET_MASK) != 0U)
+		return 0;
+
+	/* Anything but ICMP may be answered. */
+	if (header->protocol != IPPROTO_ICMP)
+		return 1;
+
+	/* An ICMP message whose type cannot be read is not. */
+	header_length = (size_t)(header->version_ihl & 0x0fU) * 4U;
+	if ((size_t)packet->l3_length <= header_length)
+		return 0;
+
+	/* Nor is an error about an error. */
+	type = invoking[header_length];
+	if (type == ICMP_UNREACHABLE ||
+	    type == ICMP_SOURCE_QUENCH ||
+	    type == ICMP_REDIRECT ||
+	    type == ICMP_TIME_EXCEEDED ||
+	    type == ICMP_PARAMETER_PROBLEM)
+		return 0;
+
+	/* Succeeded: an error may be sent. */
+	return 1;
+}
+
+/* Takes one of the errors the current second allows. */
+static int
+icmp_error_allowed(
+	void)
+{
+	uint64_t ticks;
+	uint64_t second;
+	unsigned long irq;
+	int allowed;
+
+	/* The second now. */
+	ticks = clock_ticks();
+	second = kern_ticks_to_ms(ticks) / 1000U;
+
+	irq = spin_lock_irqsave(&icmp_path_lock);
+
+	/* A new second starts a new budget. */
+	if (second != icmp_errors_second) {
+		icmp_errors_second = second;
+		icmp_errors_sent = 0U;
+	}
+
+	/* One more error, within the budget. */
+	allowed = 0;
+	if (icmp_errors_sent < ICMP_ERRORS_PER_SECOND) {
+		icmp_errors_sent++;
+		allowed = 1;
+	}
+
+	spin_unlock_irqrestore(&icmp_path_lock, irq);
+
+	/* Reports whether this one may go. */
+	return allowed;
 }
 
 /*

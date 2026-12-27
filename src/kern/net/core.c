@@ -26,6 +26,7 @@
 #include "kern/net/wlan.h"
 #include "internal.h"
 #include "ipv6.h"
+#include "reassembly.h"
 #include "kern/clock.h"
 #include "kern/lock.h"
 #include "kern/sched.h"
@@ -224,6 +225,7 @@ net_init(
 	/* Brings up the packet pool, the devices, and the loopback device. */
 	spin_init(&input_lock, LOCK_RANK_NETWORK, "network input");
 	packet_buf_pool_init();
+	reassembly_init();
 	net_device_registry_init();
 #if CONFIG_KERN_NET_WIFI
 	wlan_core_init();
@@ -701,6 +703,10 @@ network_worker(
 	unsigned long irq;
 	unsigned long sleep_irq;
 	uint64_t deadline;
+	uint64_t ticks;
+	uint64_t now_ms;
+	uint64_t fragment_ms;
+	uint64_t fragment_deadline;
 #if CONFIG_KERN_NET_WIFI
 	uint64_t wlan_deadline;
 #endif
@@ -716,6 +722,9 @@ network_worker(
 	for (;;) {
 		/* Runs the timers and polls the devices. */
 		tcp_timer_run();
+		ticks = clock_ticks();
+		now_ms = kern_ticks_to_ms(ticks);
+		reassembly_timer_run(now_ms);
 #if CONFIG_KERN_NET_IPV6
 		ipv6_timer_run();
 #endif
@@ -760,6 +769,15 @@ network_worker(
 		observed = worker_generation;
 		spin_unlock_irqrestore(&input_lock, sleep_irq);
 		deadline = tcp_timer_next_deadline();
+
+		/* The datagrams being reassembled run out in milliseconds; the sleep is in ticks. */
+		fragment_ms = reassembly_deadline();
+		if (fragment_ms != 0) {
+			fragment_deadline = kern_ms_to_ticks(fragment_ms);
+			if (deadline == 0 || fragment_deadline < deadline)
+				deadline = fragment_deadline;
+		}
+
 #if CONFIG_KERN_NET_IPV6
 		ipv6_deadline = ipv6_timer_next_deadline();
 		if (ipv6_deadline != 0 &&
