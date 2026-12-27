@@ -127,6 +127,9 @@ int amdrdna_vk_dispatch(struct amdrdna_vk_session *session, uint32_t opcode, uin
  */
 int amdrdna_vk_memory_attach(struct amdrdna_vk_session *session, uint64_t identity, uint64_t bytes, uint8_t *cpu, uint64_t va, void *backing);
 
+/* Checks that an allocation waits for a blob of the size as its storage (vk-memory.c). */
+int amdrdna_vk_memory_wants(struct amdrdna_vk_session *session, uint64_t identity, uint64_t bytes);
+
 /*
  * What the executor's own trial of its draws on the GPU found (stage A9,
  * vk-execute.c): the pixels of each of its two images, how many of the
