@@ -638,6 +638,9 @@ static const struct rv_vector fd_vectors[] = {
 	{ "fmul.d f8, f9, f18", 0x1324F453U, "0001001 rs2 rs1 rm rd 1010011 = [0001001|10010|01001|111|01000|1010011]" },
 	{ "fmul.d f8, f9, f18, rtz", 0x13249453U, "0001001 rs2 rs1 rm rd 1010011 = [0001001|10010|01001|001|01000|1010011]" },
 	{ "fmul.d f8, f9, f18, dyn", 0x1324F453U, "0001001 rs2 rs1 rm rd 1010011 = [0001001|10010|01001|111|01000|1010011]" },
+	{ "fsqrt.s fa0, fa1", 0x5805F553U, "0101100 00000 rs1 rm rd 1010011 = [0101100|00000|01011|111|01010|1010011]" },
+	{ "fsqrt.d fa0, fa1", 0x5A05F553U, "0101101 00000 rs1 rm rd 1010011 = [0101101|00000|01011|111|01010|1010011]" },
+	{ "fsqrt.d fa0, fa1, rtz", 0x5A059553U, "0101101 00000 rs1 rm rd 1010011 = [0101101|00000|01011|001|01010|1010011]" },
 	{ "fdiv.d fa0, fa1, fa2", 0x1AC5F553U, "0001101 rs2 rs1 rm rd 1010011 = [0001101|01100|01011|111|01010|1010011]" },
 	{ "fdiv.d fa0, fa1, fa2, rne", 0x1AC58553U, "0001101 rs2 rs1 rm rd 1010011 = [0001101|01100|01011|000|01010|1010011]" },
 	{ "fdiv.d fa0, fa1, fa2, rtz", 0x1AC59553U, "0001101 rs2 rs1 rm rd 1010011 = [0001101|01100|01011|001|01010|1010011]" },
@@ -3614,7 +3617,7 @@ test_rv_dec_known_words(void)
 		/* OP and OP-32 with a funct7 that is not 0000000, 0100000 or 0000001, and with funct7 0100000 on an instruction that has no such form. */
 		0x04000033U, 0x42000033U, 0x04000033U | (1U << 12), 0x4000203BU, 0x4000403BU, 0x4000603BU, 0x40001033U, 0x40006033U,
 		/* Floating instructions with the reserved rounding modes 101 and 110, an exact conversion with a mode, fclass and the instructions left out. */
-		0x00005053U, 0x00006053U, 0x42007053U, 0xD2007053U, 0xE0001053U, 0x58000053U, 0x28000053U, 0xC0400053U, 0x00000043U, 0x00000047U, 0x0000004BU, 0x0000004FU,
+		0x00005053U, 0x00006053U, 0x42007053U, 0xD2007053U, 0xE0001053U, 0x58100053U, 0x28000053U, 0xC0400053U, 0x00000043U, 0x00000047U, 0x0000004BU, 0x0000004FU,
 		/* A fence with a nonzero rs1 or rd, with fm other than 0000 and the tso value, and a fence.i with a field that is not zero. */
 		0x0331800FU, 0x0330008FU, 0x1330000FU, 0x0000110FU, 0x0001100FU, 0x8340000FU, 0x8230000FU,
 		/* Atomics: min, max, a funct3 that is neither word nor doubleword, and lr with a nonzero rs2. */

@@ -191,6 +191,8 @@ static const struct rvdec_entry rvdec_op_map[] = {
 	{ 0x53, 0, 0x51, RVDEC_ANY, RVDEC_F_COMPARE, "fle.d" },
 
 	/* OP-FP: conversion between the formats, funct7 0100000 (to single) and 0100001 (to double). */
+	{ 0x53, RVDEC_ANY, 0x2C, 0, RVDEC_F_TO_F_RM, "fsqrt.s" },
+	{ 0x53, RVDEC_ANY, 0x2D, 0, RVDEC_F_TO_F_RM, "fsqrt.d" },
 	{ 0x53, RVDEC_ANY, 0x20, 1, RVDEC_F_TO_F_RM, "fcvt.s.d" },
 	{ 0x53, 0, 0x21, 0, RVDEC_F_TO_F, "fcvt.d.s" },
 

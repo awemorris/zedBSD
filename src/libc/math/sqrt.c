@@ -11,13 +11,13 @@
  * Where the processor has floating-point registers, its square root
  * instruction gives the result (BUG-109): IEEE 754 requires it to be
  * correctly rounded, so it is the same result, only faster.  amd64 uses
- * SQRTSD and SQRTSS, arm64 FSQRT.  Elsewhere (i386 without SSE, the
- * kernels' soft-float objects, sparc64, m68k) and wherever the compiler is
- * told not to use those registers, the significand is square-rooted in
- * integers, one result bit per step, the way square roots are taken by
- * hand in base two.  Fifty-five bits of root are produced, and a nonzero
- * final remainder becomes a sticky bit, so the one rounding at the end is
- * correct.
+ * SQRTSD and SQRTSS, arm64 FSQRT, riscv64 FSQRT.D and FSQRT.S.  Elsewhere
+ * (i386 without SSE, the kernels' soft-float objects, sparc64, m68k) and
+ * wherever the compiler is told not to use those registers, the significand
+ * is square-rooted in integers, one result bit per step, the way square
+ * roots are taken by hand in base two.  Fifty-five bits of root are
+ * produced, and a nonzero final remainder becomes a sticky bit, so the one
+ * rounding at the end is correct.
  */
 
 #include <fenv.h>
@@ -28,12 +28,15 @@
 
 /*
  * Whether the processor's square root instruction is used: an amd64
- * compilation whose floating point is SSE2, or an arm64 one with floating
- * point (neither is the case with -mgeneral-regs-only or -mno-sse2).
+ * compilation whose floating point is SSE2, or an arm64 or riscv64 one with
+ * floating point (none is the case with -mgeneral-regs-only, -mno-sse2 or a
+ * riscv64 -march without D).
  */
 #if defined(__x86_64__) && defined(__SSE2_MATH__)
 #define LIBM_SQRT_HARDWARE 1
 #elif defined(__aarch64__) && defined(__ARM_FP)
+#define LIBM_SQRT_HARDWARE 1
+#elif defined(__riscv) && defined(__riscv_flen) && __riscv_flen >= 64
 #define LIBM_SQRT_HARDWARE 1
 #else
 #define LIBM_SQRT_HARDWARE 0
@@ -150,8 +153,10 @@ sqrt_hardware(
 	/* One instruction, correctly rounded as IEEE 754 requires. */
 #if defined(__x86_64__)
 	__asm__("sqrtsd %1, %0" : "=x"(root) : "x"(x));
-#else
+#elif defined(__aarch64__)
 	__asm__("fsqrt %d0, %d1" : "=w"(root) : "w"(x));
+#else
+	__asm__("fsqrt.d %0, %1" : "=f"(root) : "f"(x));
 #endif
 
 	/* An inexact root raises FE_INEXACT. */
@@ -178,8 +183,10 @@ sqrtf_hardware(
 	/* One instruction, correctly rounded as IEEE 754 requires. */
 #if defined(__x86_64__)
 	__asm__("sqrtss %1, %0" : "=x"(root) : "x"(x));
-#else
+#elif defined(__aarch64__)
 	__asm__("fsqrt %s0, %s1" : "=w"(root) : "w"(x));
+#else
+	__asm__("fsqrt.s %0, %1" : "=f"(root) : "f"(x));
 #endif
 
 	/* An inexact root raises FE_INEXACT (infinity is its own exact root). */
