@@ -423,10 +423,11 @@ submit(
 	if (reader->error != 0)
 		return EINVAL;
 
-	/* The render jobs and transfers of earlier submissions that finished give their memory back. */
+	/* The render jobs, transfers and destroyed handles of earlier submissions that finished give their memory back. */
 	reaped = powervr_timing_now();
 	powervr_render_jobs_reap(session->owner->render, session->owner, 0);
 	powervr_transfers_reap(session->owner->render, session->owner);
+	powervr_resources_drain(session->owner, 0);
 	powervr_timing_add(POWERVR_TIMING_REAP, reaped);
 
 	/* The executor's memory, made at the first submission. */
@@ -689,8 +690,9 @@ fence_status(
 	if (reader->error != 0)
 		return EINVAL;
 
-	/* Finished render jobs give their memory back. */
+	/* Finished render jobs and destroyed handles give their memory back. */
 	powervr_render_jobs_reap(session->owner->render, session->owner, 0);
+	powervr_resources_drain(session->owner, 0);
 
 	/*
 	 * Signaled once its point is reached; a lost session's work never

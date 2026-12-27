@@ -90,9 +90,8 @@ static int resource_make(struct powervr_session *session, struct powervr_buffer 
 static int resource_make_flags(struct powervr_session *session, struct powervr_buffer *buffer, int mappable, int shareable, unsigned extra, struct powervr_resource **result);
 static void resource_unmake(struct powervr_session *session, struct powervr_resource *resource);
 static void resource_release(struct powervr_session *session, struct powervr_resource *resource);
-static unsigned session_busy(struct powervr_session *session);
+static unsigned handle_busy(struct powervr_session *session, unsigned kind, uint32_t value);
 static void session_retain(struct powervr_render *render, struct powervr_session *session);
-static void resources_drain(struct powervr_session *session, int force);
 static void resource_log(const char *what, const struct powervr_resource *resource, uint64_t fault);
 static void blob_list(struct powervr_session *session, struct powervr_resource *resource, uint32_t *identifier);
 static int check_image(const struct powervr_buffer *buffer, const struct gpu_image_descriptor *image);
@@ -1060,7 +1059,7 @@ render_close(
 	powervr_transfer_forget(render, session);
 
 	/* The handles whose unmapping waited for the session's work, which has all ended. */
-	resources_drain(session, 1);
+	powervr_resources_drain(session, 1);
 
 	/* The border colour table, which no command reaches any more. */
 	if (session->border_table != NULL)
@@ -1069,7 +1068,7 @@ render_close(
 
 	/* Returns its render targets, its tables and records, then the bookkeeping. */
 	powervr_session_targets_destroy(render, session);
-	resources_drain(session, 1);
+	powervr_resources_drain(session, 1);
 
 	/* Its tables stay, with the bookkeeping, when the core did not drop what it cached of them. */
 	error = powervr_session_firmware_destroy(render, session);
@@ -1569,7 +1568,7 @@ resource_make(
 	int error;
 
 	/* Handles that waited for work which has since ended are unmapped first. */
-	resources_drain(session, 0);
+	powervr_resources_drain(session, 0);
 
 	/* Maps it with no flag beyond what host access asks for. */
 	error = resource_make_flags(session, buffer, mappable, shareable, 0, result);
@@ -1719,11 +1718,12 @@ resource_make_flags(
 /*
  * Undoes a handle: unmaps it and drops its buffer, unless the core may
  * still reach the session, when the mapping and the buffer both stay.
- * While the session has work in flight (session_busy) the unmapping
- * waits (a compositor may drop a client buffer's import while its last
- * frame still samples it, and the core would read a page that is gone or
- * mapped again): the handle is kept, mapped, on the session's deferred
- * list until a later handle operation of the session finds no work left.
+ * While work sent before may still run (handle_busy) the unmapping waits
+ * (a compositor may drop a client buffer's import while its last frame
+ * still samples it, and the core would read a page that is gone or mapped
+ * again): the handle is kept, mapped, on the session's deferred list with
+ * the point of the session's last work, until a later handle operation or
+ * reap of the session finds that point reached.
  */
 static void
 resource_unmake(
@@ -1744,10 +1744,12 @@ resource_unmake(
 	}
 
 	/* Earlier handles whose work has ended go first. */
-	resources_drain(session, 0);
+	powervr_resources_drain(session, 0);
 
-	/* Work in flight may still read it: it waits, mapped, on the deferred list. */
-	busy = session_busy(session);
+	/* Work in flight may still read it: it waits, mapped, on the deferred list for the last work's point. */
+	resource->point_kind = session->last_kind;
+	resource->point_value = session->last_value;
+	busy = handle_busy(session, resource->point_kind, resource->point_value);
 	if (busy) {
 		resource->deferred = 1;
 		resource->next_blob = session->deferred;
@@ -1760,30 +1762,29 @@ resource_unmake(
 }
 
 /*
- * Unmaps the session's deferred handles once no work of the session is
- * in flight, or all of them when force is set (the session is going).
+ * Unmaps the session's deferred handles whose completion points were
+ * reached, or all of them when force is set (the session is going).
  */
-static void
-resources_drain(
+void
+powervr_resources_drain(
 	struct powervr_session *session,
 	int force)
 {
+	struct powervr_resource **link;
 	struct powervr_resource *resource;
 	unsigned busy;
 
-	/* Nothing waits. */
-	if (session->deferred == NULL)
-		return;
+	/* Each one whose point was reached is unmapped and dropped; the others stay. */
+	link = &session->deferred;
+	while (*link != NULL) {
+		resource = *link;
+		busy = handle_busy(session, resource->point_kind, resource->point_value);
+		if (busy && !force) {
+			link = &resource->next_blob;
+			continue;
+		}
 
-	/* Only when the session's work has ended. */
-	busy = session_busy(session);
-	if (busy && !force)
-		return;
-
-	/* Each one unmapped and dropped. */
-	while (session->deferred != NULL) {
-		resource = session->deferred;
-		session->deferred = resource->next_blob;
+		*link = resource->next_blob;
 		resource_release(session, resource);
 	}
 }
@@ -1824,37 +1825,40 @@ powervr_resources_discard(
 }
 
 /*
- * Reports whether the core may still be working on what the session sent
- * it: a callback not delivered, or the last kicked work not yet at its
- * completion point (a frame of commands completes its callback when it
- * is decoded, not when its work ends).  An isolated session is always
- * busy: the core may still reach it, so its handles stay mapped until a
- * reset.  The point of a lost session, or of any on a faulted device, is
- * not waited for, as its timeline may never advance; nor is a closing
- * session's, whose work the firmware has already cleaned up.
+ * Reports whether the core may still reach a handle destroyed when the
+ * session's last work was a completion point: until that point is reached
+ * (a frame of commands completes its callback when it is decoded, not when
+ * its work ends).  The session's work runs in the order it was sent (one
+ * context in the firmware's order; another context's work after a fence or
+ * a wait for the point before it), so the point covers all the work before
+ * it.  An isolated session is always busy: the core may still reach it, so
+ * its handles stay mapped until a reset.  The point of a lost session, or
+ * of any on a faulted device, is not waited for, as its timeline may never
+ * advance; nor is a closing session's, whose work the firmware has already
+ * cleaned up.
  */
 static unsigned
-session_busy(
-	struct powervr_session *session)
+handle_busy(
+	struct powervr_session *session,
+	unsigned kind,
+	uint32_t value)
 {
 	struct powervr_render *render;
 	unsigned long enabled;
 	unsigned busy;
 	int reached;
 
-	/* The callbacks and the point, read under the queue lock. */
+	/* The flags and the point, read under the queue lock. */
 	render = session->render;
 	enabled = spin_lock_irqsave(&render->queue_lock);
 
 	busy = 0;
-	if (session->outstanding != 0U ||
-	    session->pending_count != 0U ||
-	    session->isolated) {
+	if (session->isolated) {
 		busy = 1;
 	} else if (!session->closing &&
 		   !render->faulted &&
 		   !session->lost) {
-		reached = powervr_session_point_reached(session, session->last_kind, session->last_value);
+		reached = powervr_session_point_reached(session, kind, value);
 		if (!reached)
 			busy = 1;
 	}

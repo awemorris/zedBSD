@@ -102,6 +102,9 @@ struct powervr_resource {
 	uintptr_t origin;
 	unsigned shareable;
 	unsigned deferred;
+	/* Of a destroyed handle: the session's last work at its destroy, after which nothing reads it. */
+	unsigned point_kind;
+	uint32_t point_value;
 };
 
 /*
@@ -382,8 +385,9 @@ struct powervr_job_note {
  * by the first command frame); both change only in the session's own
  * ioctls, which the GPU core serializes; so does deferred, the handles
  * destroyed while work was in flight or the session isolated, still mapped
- * (render.c resource_unmake).  Closing, set by the session's own close once the
- * firmware has cleaned it up, ends that wait.  So do targets, the render
+ * (render.c resource_unmake), each until its completion point is reached.
+ * Closing, set by the session's own close once the firmware has cleaned it
+ * up, ends that wait.  So do targets, the render
  * targets and free lists made by the first render, and abandoned, set
  * once a submission ran out of time while the core may still run it.
  * The program windows' spaces change under the core's lock.
@@ -795,6 +799,12 @@ void powervr_session_firmware_discard(struct powervr_session *session);
  * reaches any more (render.c).
  */
 void powervr_resources_discard(struct powervr_session *session);
+
+/*
+ * Unmaps the destroyed handles whose work has since ended, or all of them
+ * when force is set (the session is going; render.c).
+ */
+void powervr_resources_drain(struct powervr_session *session, int force);
 
 /*
  * Has the firmware clean up a session's context and waits for it,
