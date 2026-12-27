@@ -10,7 +10,8 @@
 #
 # usage: sh run-prog.sh --seeds A-B --zcc PATH --out DIR [--levels O1,O2,...]
 #                       [--zcc-flags "FLAGS"] [--sanitize] [--jobs N]
-#                       [--timeout SEC] [-- GEN-OPTIONS]
+#                       [--timeout SEC] [--link CMD] [--run CMD]
+#                       [-- GEN-OPTIONS]
 #
 # For each seed: clang -O0 gives the reference output; clang -O2 (and, with
 # --sanitize, clang with the address and undefined behaviour sanitizers) must
@@ -18,6 +19,14 @@
 # zcc level compiles the program (-nostdinc -std=c99 -c, plus FLAGS), clang
 # links it, and its output and exit status must equal the reference's.
 # GEN-OPTIONS go to gen-prog (for example --no-float).
+#
+# For another target, FLAGS names it for zcc, --link gives the command that
+# links zcc's objects (clang by default) and --run the command that runs the
+# program so linked (none by default), for example:
+#   --zcc-flags --target=riscv64 --link "riscv64-linux-gnu-gcc -static"
+#   --run qemu-riscv64
+# The reference programs are still built and run for the host, so this holds
+# only for a target whose types have the host's sizes and signedness.
 #
 # DIR/fail-SEED receives the program and the outputs of a seed that failed;
 # DIR/stats.txt the number of statements of each kind over all seeds.
@@ -28,7 +37,7 @@
 
 set -u
 
-usage="usage: sh run-prog.sh --seeds A-B --zcc PATH --out DIR [--levels O1,...] [--zcc-flags FLAGS] [--sanitize] [--jobs N] [--timeout SEC] [-- GEN-OPTIONS]"
+usage="usage: sh run-prog.sh --seeds A-B --zcc PATH --out DIR [--levels O1,...] [--zcc-flags FLAGS] [--sanitize] [--jobs N] [--timeout SEC] [--link CMD] [--run CMD] [-- GEN-OPTIONS]"
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 
@@ -40,6 +49,8 @@ zcc_flags=
 sanitize=0
 jobs=4
 limit=60
+link_command=clang
+run_command=
 
 # Reads the options up to "--"; what follows goes to gen-prog.
 while [ $# -gt 0 ]; do
@@ -66,6 +77,8 @@ while [ $# -gt 0 ]; do
 	--zcc-flags) zcc_flags=$2 ;;
 	--jobs) jobs=$2 ;;
 	--timeout) limit=$2 ;;
+	--link) link_command=$2 ;;
+	--run) run_command=$2 ;;
 	*)
 		echo "$usage" >&2
 		exit 2
@@ -104,10 +117,14 @@ if ! cc -std=c89 -pedantic -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -O1 -
 	exit 1
 fi
 
-# Runs a binary and writes its output and exit status to a result file.
+# Runs a binary and writes its output and exit status to a result file.  The
+# words after the two files are the command that runs the binary, if any.
 run_binary() {
-	timeout "$limit" "$1" > "$2" 2>&1
-	echo "status $?" >> "$2"
+	binary=$1
+	result=$2
+	shift 2
+	timeout "$limit" "$@" "$binary" > "$result" 2>&1
+	echo "status $?" >> "$result"
 }
 
 # Copies the files of a failed seed and records why.
@@ -167,11 +184,11 @@ check_seed() {
 			keep_failure "$seed" "zcc-$level-compile"
 			return
 		fi
-		if ! timeout "$limit" clang -w -o "$work/zcc-$level.bin" "$work/zcc-$level.o" >> "$work/zcc-$level.log" 2>&1; then
+		if ! timeout "$limit" $link_command -w -o "$work/zcc-$level.bin" "$work/zcc-$level.o" >> "$work/zcc-$level.log" 2>&1; then
 			keep_failure "$seed" "zcc-$level-link"
 			return
 		fi
-		run_binary "$work/zcc-$level.bin" "$work/zcc-$level.out"
+		run_binary "$work/zcc-$level.bin" "$work/zcc-$level.out" $run_command
 		if ! cmp -s "$work/ref.out" "$work/zcc-$level.out"; then
 			keep_failure "$seed" "zcc-$level-output"
 			return
