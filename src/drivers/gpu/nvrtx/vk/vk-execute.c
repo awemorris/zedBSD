@@ -394,7 +394,9 @@ struct execute_stage_words {
  * pass drawn in the shadow: backing is its target's memory's (NULL
  * without one), and known says the shadow holds the target's
  * pixels in the region known_x0, known_y0 to known_x1, known_y1 at its start.
- * pass and framebuffer are the pass's (its end resolves what it names).
+ * pass and framebuffer are the pass's (its end resolves what it names);
+ * width and height are what the pass may write: the framebuffer's, or less
+ * where an attachment is smaller.
  */
 struct execute_state {
 	const uint8_t *push_bytes;
@@ -424,6 +426,8 @@ struct execute_state {
 	bool in_pass;
 	const struct nvrtx_vk_render_pass *pass;
 	const struct nvrtx_vk_framebuffer *framebuffer;
+	uint32_t width;
+	uint32_t height;
 	struct nvrtx_exec_target target;
 	bool target_written;
 	VkRect2D area;
@@ -566,6 +570,7 @@ static void execute_shadow_copy(const struct nvrtx_exec_target *to, const struct
 				int32_t x1, int32_t y1, struct execute_quad *quad);
 static int execute_draw(struct nvrtx_vk_execute *execute, struct execute_state *state, bool indexed, const uint32_t *values);
 static int execute_views(struct nvrtx_vk_session *session, struct nvrtx_vk_execute *execute, struct execute_state *state, const struct nvrtx_vk_record *record);
+static int execute_attachment(struct execute_state *state, const struct nvrtx_vk_view *view, uint32_t layers);
 static uint32_t execute_view_layers(uint32_t view_mask);
 static bool execute_layer_drawn(const struct execute_state *state, uint32_t layer);
 static int execute_query_views(struct nvrtx_vk_execute *execute, const struct execute_state *state, const struct nvrtx_vk_query_place *place);
@@ -1605,8 +1610,9 @@ execute_dispatch(
  * Gives a program's entry of the storage table from the sets and dynamic
  * offsets of its bind point: the buffer's address (the descriptor's
  * offset, and a dynamic binding's offset from the bind) and its range (the
- * rest of the buffer for the whole size).  Returns EINVAL for a descriptor
- * without a buffer or an offset past its end.
+ * rest of the buffer for the whole size) in whole words of the entry's 32
+ * bits, which the program's accesses stay inside.  Returns EINVAL for a
+ * descriptor without a buffer or an offset past its end.
  */
 static int
 execute_storage(
@@ -1645,6 +1651,9 @@ execute_storage(
 	*range = slot->range;
 	if (*range == VK_WHOLE_SIZE || *range > buffer->size - offset)
 		*range = buffer->size - offset;
+	if (*range > UINT32_MAX)
+		*range = UINT32_MAX;
+	*range &= ~(uint64_t)3U;
 	*va = start + offset;
 
 	/* Succeeded: the buffer's place. */
@@ -1796,6 +1805,8 @@ execute_begin_pass(
 	state->in_pass = true;
 	state->pass = pass;
 	state->framebuffer = framebuffer;
+	state->width = framebuffer->width;
+	state->height = framebuffer->height;
 	state->target_written = false;
 	state->area = record->rect;
 	state->shadowed = false;
@@ -1853,15 +1864,31 @@ execute_begin_pass(
 			return error;
 	}
 
-	/*
-	 * A layered pass: every target block linear, each its layers from its
-	 * view's first, its image's layers' bytes apart.
-	 */
+	/* The layers the pass writes: the framebuffer's, or up to a multiview pass's last view. */
 	layers = framebuffer->layers;
 	if (layers == 0U)
 		layers = 1U;
 	if (pass->view_mask != 0U)
 		layers = execute_view_layers(pass->view_mask);
+
+	/* Each attachment the pass writes (the colours, then the depth) takes its samples and layers, and bounds what it writes. */
+	for (index = 0U; index <= NVRTX_EXEC_COLOURS; index++) {
+		attachment = VK_ATTACHMENT_UNUSED;
+		if (index == NVRTX_EXEC_COLOURS && depth)
+			attachment = pass->depth_attachment;
+		if (index < NVRTX_EXEC_COLOURS && index < pass->colour && colour)
+			attachment = pass->colour_attachments[index];
+		if (attachment == VK_ATTACHMENT_UNUSED || attachment >= framebuffer->view_count)
+			continue;
+		error = execute_attachment(state, framebuffer->views[attachment]->payload, layers);
+		if (error != 0)
+			return error;
+	}
+
+	/*
+	 * A layered pass: every target block linear, each its layers from its
+	 * view's first, its image's layers' bytes apart.
+	 */
 	if (layers > 1U) {
 		if (colour && state->target.block_linear == 0U)
 			return ENOTSUP;
@@ -1892,7 +1919,7 @@ execute_begin_pass(
 	}
 	execute->kept.valid = false;
 
-	/* A pass loading by clearing clears its area, within the framebuffer and the image. */
+	/* A pass loading by clearing clears its area, within the framebuffer and every attachment. */
 	clear_colours = 0U;
 	for (index = 0U; colour && index < pass->colour && index < NVRTX_EXEC_COLOURS; index++) {
 		if (pass->colour_attachments[index] != VK_ATTACHMENT_UNUSED && pass->load_ops[index] == VK_ATTACHMENT_LOAD_OP_CLEAR &&
@@ -1908,14 +1935,10 @@ execute_begin_pass(
 		depth_clear = clears[pass->depth_attachment];
 	x1 = state->area.offset.x + (int32_t)state->area.extent.width;
 	y1 = state->area.offset.y + (int32_t)state->area.extent.height;
-	if (x1 > (int32_t)framebuffer->width)
-		x1 = (int32_t)framebuffer->width;
-	if (y1 > (int32_t)framebuffer->height)
-		y1 = (int32_t)framebuffer->height;
-	if (x1 > (int32_t)state->target.width)
-		x1 = (int32_t)state->target.width;
-	if (y1 > (int32_t)state->target.height)
-		y1 = (int32_t)state->target.height;
+	if (x1 > (int32_t)state->width)
+		x1 = (int32_t)state->width;
+	if (y1 > (int32_t)state->height)
+		y1 = (int32_t)state->height;
 	if (state->area.offset.x < 0 || state->area.offset.y < 0 || x1 <= state->area.offset.x || y1 <= state->area.offset.y)
 		return 0;
 
@@ -2272,7 +2295,7 @@ execute_draw(
 			return EINVAL;
 	}
 
-	/* The viewport and the scissor: dynamic or the pipeline's, the scissor within the target; nothing to draw outside it. */
+	/* The viewport and the scissor: dynamic or the pipeline's, the scissor within what the pass writes; nothing to draw outside it. */
 	viewport = pipeline->viewport;
 	if (pipeline->dynamic_viewport != 0U && state->viewport_set)
 		viewport = state->viewport;
@@ -2287,10 +2310,10 @@ execute_draw(
 		x0 = 0;
 	if (y0 < 0)
 		y0 = 0;
-	if (x1 > (int32_t)state->target.width)
-		x1 = (int32_t)state->target.width;
-	if (y1 > (int32_t)state->target.height)
-		y1 = (int32_t)state->target.height;
+	if (x1 > (int32_t)state->width)
+		x1 = (int32_t)state->width;
+	if (y1 > (int32_t)state->height)
+		y1 = (int32_t)state->height;
 	if (x1 <= x0 || y1 <= y0)
 		return 0;
 
@@ -3585,7 +3608,7 @@ execute_clear_attachments(
 		known = false;
 	}
 
-	/* Each rectangle within the render area and the target. */
+	/* Each rectangle within the render area and what the pass writes. */
 	rects = record->regions;
 	for (index = 0U; index < record->region_count; index++) {
 		x0 = rects[index].rect.offset.x;
@@ -3604,10 +3627,10 @@ execute_clear_attachments(
 			x0 = 0;
 		if (y0 < 0)
 			y0 = 0;
-		if (x1 > (int32_t)state->target.width)
-			x1 = (int32_t)state->target.width;
-		if (y1 > (int32_t)state->target.height)
-			y1 = (int32_t)state->target.height;
+		if (x1 > (int32_t)state->width)
+			x1 = (int32_t)state->width;
+		if (y1 > (int32_t)state->height)
+			y1 = (int32_t)state->height;
 		if (x1 <= x0 || y1 <= y0)
 			continue;
 
@@ -5922,6 +5945,40 @@ execute_views(
 		return error;
 
 	/* Succeeded: every view of the subpass is drawn. */
+	return 0;
+}
+
+/*
+ * Checks an attachment the pass being begun writes: its image has the
+ * samples a pixel of the pass's target and its view the pass's layers at
+ * least (EINVAL otherwise).  The size the pass writes is kept within the
+ * view's level.
+ */
+static int
+execute_attachment(
+	struct execute_state *state,
+	const struct nvrtx_vk_view *view,
+	uint32_t layers)
+{
+	const struct nvrtx_vk_image *image;
+	uint64_t offset;
+	uint32_t width;
+	uint32_t height;
+	uint32_t pitch;
+
+	/* One count of samples over the targets, and a layer of the view for each of the pass's. */
+	image = view->image->payload;
+	if (image->samples != state->target.samples || view->layer_count < layers)
+		return EINVAL;
+
+	/* No wider or higher than the view's level. */
+	nvrtx_vk_image_level(image, view->base_level, &offset, &width, &height, &pitch);
+	if (width < state->width)
+		state->width = width;
+	if (height < state->height)
+		state->height = height;
+
+	/* Succeeded: the pass may write the attachment. */
 	return 0;
 }
 

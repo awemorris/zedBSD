@@ -115,7 +115,8 @@ drv_xe_ppgtt_create(
 /*
  * Maps a contiguous run of bus addresses at a GPU address, page by page.
  *
- * A failure leaves the pages mapped before it; the caller unmaps the run.
+ * Every table the run needs is made before the run's first entry is
+ * written, so a failure maps nothing and the caller keeps no page for it.
  */
 int
 drv_xe_ppgtt_map(
@@ -127,6 +128,9 @@ drv_xe_ppgtt_map(
 	unsigned writable)
 {
 	uint64_t offset;
+	uint64_t address;
+	uint64_t end;
+	uint64_t span;
 	uint64_t entry_value;
 	uint64_t *entry;
 	int error;
@@ -137,15 +141,35 @@ drv_xe_ppgtt_map(
 	if ((gpu_address % XE_PAGE_BYTES) != 0U)
 		return EINVAL;
 
-	/* Writes each page's entry, making the tables on its way. */
+	/* A first and a last page whose entries encode have only encodable pages between them. */
+	error = drv_xe_pt_page_entry(bus_address, 0U, pat_index, writable, &entry_value);
+	if (error != 0)
+		return error;
+
+	error = drv_xe_pt_page_entry(bus_address + bytes - XE_PAGE_BYTES, 0U, pat_index, writable, &entry_value);
+	if (error != 0)
+		return error;
+
+	/*
+	 * Makes the missing tables, one walk for each level-0 table the run
+	 * reaches.  A table a failed run made stays empty, for a later run or
+	 * the space's end.
+	 */
+	span = (uint64_t)XE_TABLE_ENTRIES * XE_PAGE_BYTES;
+	end = gpu_address + bytes;
+	for (address = gpu_address; address < end; address = (address & ~(span - 1U)) + span) {
+		error = xe_ppgtt_walk(ppgtt, address, 1U, &entry);
+		if (error != 0)
+			return error;
+	}
+
+	/* Writes each page's entry; the encodings and the tables are there, so neither step fails. */
 	for (offset = 0U; offset < bytes; offset += XE_PAGE_BYTES) {
-		/* Encodes the page's entry; a bad address or index stops the run. */
 		error = drv_xe_pt_page_entry(bus_address + offset, 0U, pat_index, writable, &entry_value);
 		if (error != 0)
 			return error;
 
-		/* Finds the entry, making any missing table. */
-		error = xe_ppgtt_walk(ppgtt, gpu_address + offset, 1U, &entry);
+		error = xe_ppgtt_walk(ppgtt, gpu_address + offset, 0U, &entry);
 		if (error != 0)
 			return error;
 

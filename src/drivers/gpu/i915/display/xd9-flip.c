@@ -346,6 +346,7 @@ static int i915_xd9_flip_make_buffers(struct i915_xd9_flip *flip);
 static void i915_xd9_flip_free_buffers(struct i915_xd9_flip *flip);
 static int i915_xd9_flip_map(struct i915_device *device, struct i915_ppgtt *vm);
 static void i915_xd9_flip_unmap(struct i915_device *device);
+static void i915_xd9_flip_clear(struct i915_xd9_flip *flip, struct i915_ppgtt *vm, unsigned index);
 static int i915_xd9_flip_latch(struct i915_xd9_flip *flip, uint32_t surf);
 static void i915_xd9_flip_arm(struct i915_xd9_flip *flip, uint32_t surf, uint32_t stride, int rgbx);
 static void i915_xd9_flip_log_order(struct i915_xd9_flip *flip);
@@ -2619,7 +2620,7 @@ i915_xd9_flip_map(
 		while (index > 0U) {
 			index--;
 			if (flip->map_va[index] != 0U)
-				drv_i915_ppgtt_clear(vm, flip->map_va[index], flip->buffer[index].obj->pages);
+				i915_xd9_flip_clear(flip, vm, index);
 			flip->map_va[index] = 0U;
 		}
 
@@ -2660,7 +2661,7 @@ i915_xd9_flip_unmap(
 	mutex_lock(&device->mutex);
 
 	for (index = 0U; index < 2U; index++) {
-		drv_i915_ppgtt_clear(flip->map_vm, flip->map_va[index], flip->buffer[index].obj->pages);
+		i915_xd9_flip_clear(flip, flip->map_vm, index);
 		flip->map_va[index] = 0U;
 	}
 
@@ -2668,6 +2669,25 @@ i915_xd9_flip_unmap(
 
 	/* No address space holds the buffers from here on. */
 	flip->map_vm = NULL;
+}
+
+/*
+ * Points one buffer's range back at scratch.  A buffer the engine may still
+ * write is kept for good: its pages and binding are never given back.
+ */
+static void
+i915_xd9_flip_clear(
+	struct i915_xd9_flip *flip,
+	struct i915_ppgtt *vm,
+	unsigned index)
+{
+	struct i915_gt_object *object;
+	int error;
+
+	object = flip->buffer[index].obj;
+	error = drv_i915_ppgtt_clear(vm, flip->map_va[index], object->pages);
+	if (error != 0)
+		object->keep = 1;
 }
 
 /*

@@ -683,6 +683,9 @@ test_memory_make(
 		error = nvrtx_work_map_system(gpu, pages, count, &memory->va);
 		kern_free(pages);
 		if (error != 0) {
+			/* Memory that may stay mapped is not given back. */
+			if (error == EBUSY)
+				memory->buffer.allocated = 0;
 			nvrtx_stage_mark("nvenc-test fail: buffer %u not mapped (%d)", (unsigned)index, error);
 			return error;
 		}
@@ -712,6 +715,9 @@ test_memory_make(
 		/* Maps the twin into the work space. */
 		error = nvrtx_work_map_vram(gpu, memory->bo.vram, memory->bo.size, &memory->bo_va);
 		if (error != 0) {
+			/* VRAM that may stay mapped is not given back. */
+			if (error == EBUSY)
+				memory->bo_made = 0;
 			nvrtx_stage_mark("nvenc-test fail: buffer %u's VRAM not mapped (%d)", (unsigned)index, error);
 			return error;
 		}

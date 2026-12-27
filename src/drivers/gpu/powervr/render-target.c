@@ -245,6 +245,7 @@ powervr_session_program_map(
 	struct powervr_render *render;
 	struct powervr_gpu_space *space;
 	unsigned flags;
+	int flush_error;
 	int error;
 
 	/* The window, and the attributes of a buffer the processor writes. */
@@ -260,11 +261,19 @@ powervr_session_program_map(
 	error = powervr_gpu_space_take(space, buffer->run.size, address);
 	if (error == 0) {
 		error = powervr_gpu_mmu_map(&session->mmu, *address, buffer->run.paddr, buffer->run.size, flags);
-		if (error != 0)
-			(void)powervr_gpu_space_give(space, *address);
+		if (error != 0) {
+			/* The core may cache what was written before the failure: the place goes back once flushed. */
+			flush_error = powervr_render_mmu_flush(render);
+			if (flush_error == 0)
+				(void)powervr_gpu_space_give(space, *address);
+		}
 	}
-	if (error == 0)
-		error = powervr_command_mmu_flush(render->core);
+	if (error == 0) {
+		/* A mapping the firmware did not flush goes again; its place stays taken. */
+		error = powervr_render_mmu_flush(render);
+		if (error != 0)
+			powervr_gpu_mmu_unmap(&session->mmu, *address, buffer->run.size);
+	}
 
 	mutex_unlock(&render->core->lock);
 
@@ -286,17 +295,23 @@ powervr_session_program_unmap(
 {
 	struct powervr_render *render;
 	struct powervr_gpu_space *space;
+	int error;
 
 	/* The window. */
 	render = session->render;
 	space = program_space(session, heap);
 
-	/* Unmaps it, gives the place back and has the core drop the entries. */
+	/*
+	 * Unmaps it and has the core drop the entries; the place goes back
+	 * only once it did (a failed flush arms the quarantine, which keeps
+	 * the buffer the caller lets go of).
+	 */
 	mutex_lock(&render->core->lock);
 
 	powervr_gpu_mmu_unmap(&session->mmu, address, buffer->run.size);
-	(void)powervr_gpu_space_give(space, address);
-	(void)powervr_command_mmu_flush(render->core);
+	error = powervr_render_mmu_flush(render);
+	if (error == 0)
+		(void)powervr_gpu_space_give(space, address);
 
 	mutex_unlock(&render->core->lock);
 }

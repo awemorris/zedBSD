@@ -380,7 +380,7 @@ amdrdna_space_destroy(
  *
  * Returns 0, ENOSPC when the space has no free addresses of the size or
  * the VRAM had no page for a table, or ENOMEM when a table's record could
- * not be had (nothing stays mapped).
+ * not be had (no page of the backing was mapped at any time).
  */
 int
 amdrdna_space_map(
@@ -425,12 +425,24 @@ amdrdna_space_map(
 		return ENOSPC;
 	}
 
+	/*
+	 * Every leaf table of the run first, made when missing: a map that
+	 * cannot have its tables fails before the GPU could read an entry of
+	 * the backing.  The tables made stay with the space.
+	 */
+	for (page = 0U; page < backing->bytes; page += SPACE_PAGE_BYTES) {
+		error = space_leaf(space, start + page, &leaf);
+		if (error != 0) {
+			(void)amdrdna_pool_give(space->addresses, start, backing->bytes);
+			mutex_unlock(&space->lock);
+			return error;
+		}
+	}
+
 	/* One entry per page of the backing. */
 	for (page = 0U; page < backing->bytes; page += SPACE_PAGE_BYTES) {
-		/* The leaf table of the page, made when missing. */
-		error = space_leaf(space, start + page, &leaf);
-		if (error != 0)
-			break;
+		/* The leaf table of the page: made above, so this only finds it. */
+		(void)space_leaf(space, start + page, &leaf);
 
 		/*
 		 * The page's entry: its system page's bus address and the system
@@ -447,14 +459,6 @@ amdrdna_space_map(
 		}
 		space_table_write(device, leaf, index[SPACE_LEAF_LEVEL], entry);
 		leaf->count++;
-	}
-
-	/* A table that could not be had undoes the pages mapped so far. */
-	if (error != 0) {
-		space_clear(space, start, page);
-		(void)amdrdna_pool_give(space->addresses, start, backing->bytes);
-		mutex_unlock(&space->lock);
-		return error;
 	}
 
 	mutex_unlock(&space->lock);

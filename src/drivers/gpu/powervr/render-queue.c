@@ -373,13 +373,17 @@ powervr_session_firmware_create(
 
 /*
  * Returns a session's firmware records and tables; the firmware no
- * longer uses them.
+ * longer uses them.  When the core did not drop what it cached of the
+ * tables, reports the error and leaves the records and the tables, which
+ * the caller keeps for the reset.
  */
-void
+int
 powervr_session_firmware_destroy(
 	struct powervr_render *render,
 	struct powervr_session *session)
 {
+	int error;
+
 	/* Diagnostics: the session's firmware records go, which the firmware must no longer name. */
 	if (POWERVR_DEBUG)
 		kern_logf("powervr: session context 0x%x memory context 0x%x goes (render lost %u, session lost %u)\n",
@@ -391,31 +395,42 @@ powervr_session_firmware_destroy(
 	powervr_transfer_context_destroy(render, session);
 	powervr_compute_switch_destroy(render, session, 0);
 
-	/* Returns the records, unmapping each from the firmware's processor. */
+	/* Has the core drop anything it cached of the tables before they go. */
 	mutex_lock(&render->core->lock);
 
-	destroy_records(render, session);
-
-	/* Has the core drop anything it cached of the tables before they go. */
+	error = 0;
 	if (session->mmu.catalogue.view != NULL && !render->lost)
-		(void)powervr_command_mmu_flush(render->core);
+		error = powervr_render_mmu_flush(render);
+	if (error != 0) {
+		mutex_unlock(&render->core->lock);
+		return error;
+	}
+
+	/* Returns the records, unmapping each from the firmware's processor. */
+	destroy_records(render, session);
 
 	mutex_unlock(&render->core->lock);
 
 	/* Returns the tables, then the fixed area's pages they named. */
 	powervr_gpu_mmu_fini(&session->mmu);
 	powervr_session_fixed_drop(render, session);
+
+	/* Succeeded: nothing of the session is left to return. */
+	return 0;
 }
 
 /*
- * Returns a kept session's records and tables once the firmware that knew
- * them is gone; the records' old places in the firmware's heap are not
- * touched.
+ * Returns a kept session's records and tables, and the handles it kept
+ * mapped, once the firmware that knew them is gone; the records' old
+ * places in the firmware's heap are not touched.
  */
 void
 powervr_session_firmware_discard(
 	struct powervr_session *session)
 {
+	/* The handles whose unmapping never came; the core reaches none of their pages now. */
+	powervr_resources_discard(session);
+
 	/* The render context, the render targets and free lists, then each record's run. */
 	powervr_render_context_discard(session);
 	powervr_transfer_context_discard(session);
@@ -1223,11 +1238,18 @@ powervr_render_quarantine(
 	unsigned long enabled;
 	unsigned already;
 
-	/* Sets the flag once; from here no kick goes out and nothing the core may reach is freed. */
+	/*
+	 * Sets the flag once; from here no kick goes out and nothing the core
+	 * may reach is freed.  A failed MMU flush sets it first and leaves
+	 * the rest to this call, so that does not count as done.
+	 */
 	enabled = spin_lock_irqsave(&render->queue_lock);
 
-	already = render->faulted;
+	already = 0;
+	if (render->faulted && render->quarantine_due == 0)
+		already = 1;
 	render->faulted = 1;
+	render->quarantine_due = 0;
 
 	spin_unlock_irqrestore(&render->queue_lock, enabled);
 
@@ -1254,6 +1276,60 @@ powervr_render_quarantine(
 	}
 
 	mutex_unlock(&render->core->lock);
+}
+
+/*
+ * Has the core drop what its MMU cached of every table, and arms the
+ * device's quarantine when the firmware did not do it: from then on no
+ * buffer is freed until a reset.  A device already in quarantine answers
+ * EIO without asking the firmware, which may not answer.  The core's lock
+ * is held, so ending the sessions' callbacks is left to the service.
+ */
+int
+powervr_render_mmu_flush(
+	struct powervr_render *render)
+{
+	unsigned long enabled;
+	unsigned faulted;
+	unsigned first;
+	int error;
+
+	/* In quarantine nothing is freed, so there is nothing to wait for. */
+	enabled = spin_lock_irqsave(&render->queue_lock);
+
+	faulted = render->faulted;
+
+	spin_unlock_irqrestore(&render->queue_lock, enabled);
+
+	if (faulted)
+		return EIO;
+
+	/* Has the firmware drop the cached entries, and waits for it. */
+	error = powervr_command_mmu_flush(render->core);
+	if (error != 0) {
+		/* Stops every free and kick at once, and wakes the service for the rest. */
+		enabled = spin_lock_irqsave(&render->queue_lock);
+
+		first = 0;
+		if (!render->faulted) {
+			first = 1;
+			render->faulted = 1;
+			render->quarantine_due = error;
+			waitq_wake_all(&render->service);
+		}
+
+		spin_unlock_irqrestore(&render->queue_lock, enabled);
+
+		/* Says so the first time. */
+		if (first)
+			kern_logf("powervr: MMU flush failed (%d); nothing is freed until a reset\n", error);
+
+		/* The entries may still be cached. */
+		return error;
+	}
+
+	/* Succeeded: the core holds nothing stale of the tables. */
+	return 0;
 }
 
 /*
@@ -1953,8 +2029,10 @@ powervr_render_reset(
 
 	buffer = render->kept_buffers;
 	render->kept_buffers = NULL;
-	if (error == 0)
+	if (error == 0) {
 		render->faulted = 0;
+		render->quarantine_due = 0;
+	}
 
 	spin_unlock_irqrestore(&render->queue_lock, enabled);
 
@@ -2874,6 +2952,14 @@ service_pass(
 	/* A flush that failed: the cache's state is not known. */
 	if (flush_error != 0 && error == 0)
 		error = flush_error;
+
+	/* An MMU flush that failed armed the quarantine and left the rest to this pass. */
+	enabled = spin_lock_irqsave(&render->queue_lock);
+
+	if (error == 0)
+		error = render->quarantine_due;
+
+	spin_unlock_irqrestore(&render->queue_lock, enabled);
 
 	/* Sessions whose work made no progress: the core stops each (it lives while its callbacks are pending). */
 	for (index = 0; index < stalled_count; index++) {

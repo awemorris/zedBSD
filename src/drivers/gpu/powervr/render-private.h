@@ -102,6 +102,9 @@ struct powervr_resource {
 	uintptr_t origin;
 	unsigned shareable;
 	unsigned deferred;
+	/* Of a destroyed handle: the session's last work at its destroy, after which nothing reads it. */
+	unsigned point_kind;
+	uint32_t point_value;
 };
 
 /*
@@ -381,8 +384,10 @@ struct powervr_job_note {
  * imports by identifier, and vk is the Vulkan executor's session (made
  * by the first command frame); both change only in the session's own
  * ioctls, which the GPU core serializes; so does deferred, the handles
- * destroyed while work was in flight, still mapped (render.c
- * resource_unmake).  So do targets, the render
+ * destroyed while work was in flight or the session isolated, still mapped
+ * (render.c resource_unmake), each until its completion point is reached.
+ * Closing, set by the session's own close once the firmware has cleaned it
+ * up, ends that wait.  So do targets, the render
  * targets and free lists made by the first render, and abandoned, set
  * once a submission ran out of time while the core may still run it.
  * The program windows' spaces change under the core's lock.
@@ -420,6 +425,7 @@ struct powervr_session {
 	unsigned lost;
 	unsigned isolated;
 	unsigned retained;
+	unsigned closing;
 	struct powervr_resource *blobs;
 	struct powervr_resource *deferred;
 	struct powervr_resource *all;
@@ -592,7 +598,10 @@ struct powervr_switch_shaders {
  * and the pool of freed buffers kept with their uncached views for reuse
  * (pool, newest first, pool_bytes in all).
  * Kept holds buffers and sessions that may still be reached by the core
- * after a fault or an isolation, until a reset frees them.  Lost, under
+ * after a fault or an isolation, until a reset frees them.  Quarantine_due,
+ * under the queue lock, holds the error of a failed MMU flush that armed
+ * the faulted flag while the core's lock was held, until the rest of the
+ * quarantine has run.  Lost, under
  * the core's lock, says a restart failed and the firmware is gone.
  * Table_memory is where sessions' page tables come from.  Running,
  * service_done, timing_done and spare_done, under the queue lock, tell
@@ -637,6 +646,7 @@ struct powervr_render {
 	struct powervr_buffer *spare;
 	uint32_t next_free_list;
 	unsigned faulted;
+	int quarantine_due;
 	unsigned lost;
 	unsigned running;
 	unsigned service_done;
@@ -772,9 +782,10 @@ int powervr_session_firmware_create(struct powervr_render *render, struct powerv
 
 /*
  * Returns a session's firmware records, tables and fixed area's pages;
- * the firmware no longer uses them.
+ * the firmware no longer uses them.  Reports a failed MMU flush, after
+ * which they all stay for the caller to keep until a reset.
  */
-void powervr_session_firmware_destroy(struct powervr_render *render, struct powervr_session *session);
+int powervr_session_firmware_destroy(struct powervr_render *render, struct powervr_session *session);
 
 /*
  * Returns a kept session's records and tables once the firmware that knew
@@ -782,6 +793,18 @@ void powervr_session_firmware_destroy(struct powervr_render *render, struct powe
  * area's pages join the node's kept buffers, which the caller frees next.
  */
 void powervr_session_firmware_discard(struct powervr_session *session);
+
+/*
+ * Drops the handles a kept session still held mapped, which nothing
+ * reaches any more (render.c).
+ */
+void powervr_resources_discard(struct powervr_session *session);
+
+/*
+ * Unmaps the destroyed handles whose work has since ended, or all of them
+ * when force is set (the session is going; render.c).
+ */
+void powervr_resources_drain(struct powervr_session *session, int force);
 
 /*
  * Has the firmware clean up a session's context and waits for it,
@@ -840,6 +863,13 @@ void powervr_session_fail_pending(struct powervr_render *render, struct powervr_
  * keeps what the core may reach.  Idempotent.
  */
 void powervr_render_quarantine(struct powervr_render *render, int error);
+
+/*
+ * Has the core drop what its MMU cached of every table and reports
+ * whether the firmware did; when it did not, the device is in quarantine
+ * on return.  The core's lock is held.
+ */
+int powervr_render_mmu_flush(struct powervr_render *render);
 void powervr_render_refusal_log(struct powervr_render *render, const struct powervr_session *session, const char *where);
 
 /* The queue and recovery operations the node's table points at. */

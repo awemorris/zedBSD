@@ -1505,12 +1505,20 @@ pipeline_compile_with(
 
 	/* What the device gives every compile, and what the pipeline adds. */
 	ghci_isa_options(&session->device->caps, options);
-	options->robust_buffer_access = device->robust != 0 ? 1U : 0U;
 	options->dynamic_count = layout->dynamic_count;
 	kern_memcpy(options->dynamic, layout->dynamic, sizeof(options->dynamic));
 	options->dispatch_base = request->dispatch_base;
 	options->unit_lanes = session->device->caps.group_warps * GHCI_WARP_LANES;
 	options->multiview = subpass->view_mask != 0U ? 1U : 0U;
+
+	/*
+	 * A GPU whose sessions are not kept apart bounds no access itself, so
+	 * the programs clamp there whether or not the application enabled
+	 * robustBufferAccess.
+	 */
+	options->robust_buffer_access = 0U;
+	if (device->robust != 0 || device->vm->flat != 0)
+		options->robust_buffer_access = 1U;
 
 	/* The attribute of each location: its format's components and whether it is an integer one. */
 	kind = DRV_GPU_STAGE_COMPUTE;

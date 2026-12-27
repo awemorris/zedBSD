@@ -136,6 +136,9 @@ struct i915_bootfb {
 	struct i915_ppgtt *map_vm;
 	uint64_t map_va;
 
+	/* Nonzero once the engine may still write the staging area: it is never given back. */
+	int held;
+
 	/* Nonzero while presentations are flipped (xd9-flip.c) rather than copied. */
 	int flip;
 
@@ -392,8 +395,8 @@ drv_i915_bootfb_session_close(
  * Frees the staging area and the framebuffer's view once nothing maps
  * them.
  *
- * A staging area an address space still maps is kept: the GPU could still
- * name it.
+ * A staging area an address space still maps, or one the engine may still
+ * write, is kept: the GPU could still name it.
  */
 void
 drv_i915_bootfb_fini(
@@ -412,6 +415,12 @@ drv_i915_bootfb_fini(
 	/* A mapped staging area stays, with everything else. */
 	if (bootfb->map_vm != NULL) {
 		kern_logf("i915: bootfb: XXX the staging area is still mapped at stop; it is kept\n");
+		return;
+	}
+
+	/* So does one the engine may still write. */
+	if (bootfb->held) {
+		kern_logf("i915: bootfb: the engine's use of the staging area was not ended; it is kept\n");
 		return;
 	}
 
@@ -1707,7 +1716,8 @@ i915_bootfb_map(
 	/* Maps every page uncached, so the GPU's writes reach memory. */
 	error = drv_i915_ppgtt_insert_uncached(vm, va, (uint64_t)bootfb->run.paddr, pages);
 	if (error != 0) {
-		drv_i915_ppgtt_clear(vm, va, pages);
+		if (drv_i915_ppgtt_clear(vm, va, pages) != 0)
+			bootfb->held = 1;
 		mutex_unlock(&device->mutex);
 		return error;
 	}
@@ -1726,8 +1736,9 @@ i915_bootfb_map(
  * Unmaps the staging area from the address space that holds it.
  *
  * XXX: the session address space never reuses a range, so the range is only
- * cleared, not given back, and no TLB invalidation is needed for a range
- * nothing names.
+ * cleared, not given back.  Clearing waits until no running request can
+ * still use an old entry, and each request starts by invalidating the TLB,
+ * so no further invalidation is needed.
  */
 static void
 i915_bootfb_unmap(
@@ -1746,7 +1757,8 @@ i915_bootfb_unmap(
 	/* Points the range back at scratch under the device mutex. */
 	mutex_lock(&device->mutex);
 
-	drv_i915_ppgtt_clear(bootfb->map_vm, bootfb->map_va, pages);
+	if (drv_i915_ppgtt_clear(bootfb->map_vm, bootfb->map_va, pages) != 0)
+		bootfb->held = 1;
 
 	mutex_unlock(&device->mutex);
 
