@@ -43,7 +43,7 @@
  * render pass begun or ended by a secondary buffer, a primary buffer
  * that ends inside one) and a copy of a region past its images or buffer
  * refuse the whole submission (EINVAL); a command the device cannot do
- * (an indirect draw without CAP_INDIRECT_DRAW, a partial clear) or that
+ * (an indirect draw the device does not take, a partial clear) or that
  * would read past its buffer (indirect records, indices) is skipped, and
  * the log shows it once per command buffer.
  *
@@ -2481,8 +2481,8 @@ draw_fan(
 
 /*
  * vkCmdDrawIndirect and vkCmdDrawIndexedIndirect: [buffer][u64 offset]
- * [draw count][stride]; skipped without CAP_INDIRECT_DRAW, and for a
- * triangle fan.
+ * [draw count][stride]; skipped on a device that does not take indirect
+ * draws (ghci_vk_caps_indirect_draws()), and for a triangle fan.
  */
 static void
 draw_indirect(
@@ -2513,9 +2513,9 @@ draw_indirect(
 	indexed = number == GPU_OP_CMD_DRAW_INDEXED_INDIRECT;
 
 	/* A device that reads draws from memory, and no fan. */
-	has = ghci_caps_has(&exec->session->device->caps, GHCI_HAS_INDIRECT_DRAW);
+	has = ghci_vk_caps_indirect_draws(&exec->session->device->caps);
 	if (!has) {
-		skip_command(exec, "an indirect draw on a device without CAP_INDIRECT_DRAW");
+		skip_command(exec, "an indirect draw on a device that does not take one");
 		return;
 	}
 	pipeline = exec->state->binds[BIND_GRAPHICS].pipeline;
