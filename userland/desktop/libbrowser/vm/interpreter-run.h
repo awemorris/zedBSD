@@ -167,9 +167,12 @@ int vm_jit_op_noted(uint32_t rank, uint32_t *opcode, vm_jit_function *function);
 /*
  * Writes the header of a frame being pushed, which the interpreter's push and
  * the machine code's call both do with this: the caller's base plus one (0
- * for the run's entry frame), the return pc, the result slot (with
- * FRAME_CONSTRUCT for a construction) and the argument count as raw numbers,
- * then the function, this and new.target.
+ * for the run's entry frame), the return pc, the result's register with its
+ * flags (FRAME_CONSTRUCT for a construction) and the argument count as raw
+ * numbers, then the function, this and new.target.  The register, this and
+ * the count are given where they are, so that each is read as it is written:
+ * the machine code's call has them in the instruction's words and the frame,
+ * and reading them all before the first write costs it registers.
  */
 static __inline void
 interpreter_frame_header(
@@ -177,17 +180,18 @@ interpreter_frame_header(
 	uint32_t caller,
 	uint32_t return_pc,
 	vm_value function,
-	uint64_t result_slot,
-	vm_value this_value,
-	uint32_t count,
+	const uint32_t *result_register,
+	uint64_t result_flags,
+	const vm_value *this_value,
+	const uint32_t *count,
 	vm_value new_target)
 {
 	frame[FRAME_CALLER] = FRAME_WORD_TAG | caller;
 	frame[FRAME_RETURN] = FRAME_WORD_TAG | return_pc;
 	frame[FRAME_FUNCTION] = function;
-	frame[FRAME_RESULT] = FRAME_WORD_TAG | result_slot;
-	frame[FRAME_THIS] = this_value;
-	frame[FRAME_ARGC] = FRAME_WORD_TAG | count;
+	frame[FRAME_RESULT] = FRAME_WORD_TAG | result_flags | *result_register;
+	frame[FRAME_THIS] = *this_value;
+	frame[FRAME_ARGC] = FRAME_WORD_TAG | *count;
 	frame[FRAME_NEW_TARGET] = new_target;
 }
 

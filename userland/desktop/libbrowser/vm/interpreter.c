@@ -906,6 +906,7 @@ interpreter_push(
 	uint32_t base;
 	uint32_t size;
 	uint32_t index;
+	uint32_t result_register;
 	int status;
 
 	/* A function's entry: a task asked to end calls nothing more. */
@@ -941,7 +942,8 @@ interpreter_push(
 	realm->stack_top += size;
 
 	/* The header. */
-	interpreter_frame_header(frame, caller, return_pc, vm_value_cell(function), result_slot, this_value, count, new_target);
+	result_register = (uint32_t)result_slot;
+	interpreter_frame_header(frame, caller, return_pc, vm_value_cell(function), &result_register, result_slot - result_register, &this_value, &count, new_target);
 
 	/* The registers: the arguments, then undefined. */
 	for (index = 0; index < code->register_count; index++) {

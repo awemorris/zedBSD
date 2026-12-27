@@ -139,7 +139,7 @@ vm_jit_call(
 	code->jit_budget -= heap->jit.call_weight;
 	realm->stack_top = base + size;
 	frame = &realm->stack[base];
-	interpreter_frame_header(frame, run->base + 1U, run->pc + INTERPRETER_CALL_WORDS, callee, op[1], registers[op[3]], op[5], VM_VALUE_UNDEFINED);
+	interpreter_frame_header(frame, run->base + 1U, run->pc + INTERPRETER_CALL_WORDS, callee, &op[1], 0, &registers[op[3]], &op[5], VM_VALUE_UNDEFINED);
 
 	/* The registers: the arguments the code has parameters for, then undefined (a frame is small, so plain loops are the fastest). */
 	frame += FRAME_HEADER;
