@@ -440,13 +440,18 @@ i915_compile_describe_compute(
 
 /*
  * Returns how many threads a group of the kernel takes: its invocations,
- * eight to a SIMD8 thread.
+ * eight to a SIMD8 thread.  A native kernel's group size is known only at
+ * the dispatch, so its group counts as several threads (two is returned).
  */
 static int
 i915_compile_group_threads(
 	const struct i915_compile_state *state)
 {
 	uint32_t invocations;
+
+	/* A native kernel's group may always take more than one thread. */
+	if (state->ir->native_abi != 0U)
+		return 2;
 
 	/* The invocations of one group. */
 	invocations = state->ir->local_size[0] * state->ir->local_size[1] * state->ir->local_size[2];

@@ -100,6 +100,11 @@
  *                          the channels that go round again; a channel that stops waits after
  *                          the WHILE until the others stop too, so it no longer writes a register.
  * Geometry shader:         compile-geometry.inc.
+ * Native kernels:          a compute kernel given raw addresses (the IR's native_abi, version 1) takes its
+ *                          arguments as the push data from r1 in whole registers, with no block; its workgroup's
+ *                          size is given at the dispatch, so a workgroup barrier always sends its message.  Its
+ *                          LOAD_RAW, STORE_RAW and ATOMIC_RAW of global memory are A64 untyped messages of the
+ *                          word at each channel's address.
  *
  * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_fs_visitor.cpp
  * (emit_urb_writes), brw_fs_thread_payload.cpp (setup_fs_payload_gfx9),
@@ -107,6 +112,9 @@
  * (generate_scratch_header), brw_fs_nir.cpp (sample_mask_flag_subreg),
  * brw_eu_emit.c (brw_WHILE).
  */
+
+/* The version of the native argument layout this code generator places (the IR's native_abi). */
+#define COMPILE_NATIVE_ABI	1U
 
 /* Vertex: the push data starts here. */
 #define COMPILE_PAYLOAD_GRF	2U
@@ -738,6 +746,7 @@ static void i915_compile_interface(struct i915_compile_state *state);
 static void i915_compile_fragment_payload(struct i915_compile_state *state);
 static void i915_compile_frag_coord(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void i915_compile_blocks(struct i915_compile_state *state);
+static int i915_compile_native_check(const struct drv_gpu_shader_ir *ir);
 static void i915_compile_prologue(struct i915_compile_state *state);
 static void i915_compile_vue_written(const struct i915_compile_state *state, uint8_t written[COMPILE_MAX_GRF + 1U]);
 static void i915_compile_terminate(struct i915_compile_state *state);
@@ -871,6 +880,11 @@ drv_i915_shader_compile_gen(
 		return EINVAL;
 	if (producer != NULL && producer->stage != DRV_GPU_STAGE_VERTEX)
 		return EINVAL;
+
+	/* A native kernel must be one this argument layout can place. */
+	error = i915_compile_native_check(ir);
+	if (error != 0)
+		return error;
 
 	/* Allocates the binary and records what is known before lowering. */
 	binary = kern_calloc(1U, sizeof(*binary));
@@ -5173,7 +5187,9 @@ i915_compile_skip_region(
 
 		/* So must a raw store or atomic, and a volatile raw load, whose predicate is its last source. */
 		volatile_load = i915_compile_volatile_load(inst);
-		if (inst->op == DRV_GPU_IR_STORE_RAW || inst->op == DRV_GPU_IR_ATOMIC_RAW || volatile_load != 0) {
+		if (inst->op == DRV_GPU_IR_STORE_RAW ||
+		    inst->op == DRV_GPU_IR_ATOMIC_RAW ||
+		    volatile_load != 0) {
 			if (inst->component == 0U)
 				return 0;
 			operands = i915_compile_operands(inst);
@@ -5739,8 +5755,17 @@ i915_compile_interface(
 	int linear;
 	int extras;
 
-	/* Lays out the push data: the push constants, then the uniform blocks. */
-	i915_compile_blocks(state);
+	/*
+	 * Lays out the push data: a native kernel's arguments, in whole
+	 * registers from r1; otherwise the push constants, then the uniform
+	 * blocks.
+	 */
+	if (state->ir->native_abi != 0U) {
+		state->push_constant_regs = (state->ir->push_bytes + 31U) / 32U;
+		state->push_regs = state->push_constant_regs;
+	} else {
+		i915_compile_blocks(state);
+	}
 
 	/* Lists every input read and, for a vertex shader, every varying written; notes a discard. */
 	for (index = 0U; index < state->ir->instruction_count; index++) {
@@ -6071,6 +6096,45 @@ i915_compile_blocks(
 
 	/* The push data takes whole registers. */
 	state->push_regs = bytes / 32U;
+}
+
+/*
+ * Checks a native kernel (the IR's native_abi not zero): the argument layout
+ * must be the version placed here, on a compute shader that names no
+ * descriptor, whose arguments fit one dispatch's push data and that takes no
+ * private memory.  Returns 0 for such a kernel or for a shader that is not
+ * native, ENOTSUP for what has no lowering, EINVAL for inconsistent IR.
+ */
+static int
+i915_compile_native_check(
+	const struct drv_gpu_shader_ir *ir)
+{
+	/* A shader of the graphics API has no native layout. */
+	if (ir->native_abi == 0U)
+		return 0;
+
+	/* Only one version of the layout is placed here. */
+	if (ir->native_abi != COMPILE_NATIVE_ABI)
+		return ENOTSUP;
+
+	/* A native kernel is a compute kernel. */
+	if (ir->stage != DRV_GPU_STAGE_COMPUTE)
+		return EINVAL;
+
+	/* It names no descriptor: its arguments are its push data. */
+	if (ir->uniform_count != 0U)
+		return EINVAL;
+
+	/* Its arguments must fit the push data of one dispatch. */
+	if (ir->push_bytes > I915_SHADER_MAX_PUSH_BYTES)
+		return ENOTSUP;
+
+	/* Private memory has no lowering yet. */
+	if (ir->private_bytes != 0U)
+		return ENOTSUP;
+
+	/* Succeeded: the kernel can be placed. */
+	return 0;
 }
 
 /* Reports whether the shader reads uniform `uniform` at an offset known only at run time. */
