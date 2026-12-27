@@ -24,6 +24,7 @@
 #include "vk-gfx.h"
 #include "vk-instance.h"
 #include "vk-internal.h"
+#include "vk-native.h"
 #include "vk-object.h"
 #include "vk-reply.h"
 #include "vk-video.h"
@@ -399,6 +400,9 @@ drv_i915_gfx_rec_dispatch(
 	if ((opcode < GPU_OP_RESET_COMMAND_BUFFER || opcode > GPU_OP_CMD_EXECUTE_COMMANDS) &&
 	    opcode != GPU_OP_CMD_DISPATCH_BASE &&
 	    (opcode < GPU_OP_CMD_BEGIN_VIDEO_CODING || opcode > GPU_OP_CMD_DECODE_VIDEO) &&
+#ifdef CONFIG_GPU_NATIVE_COMPUTE
+	    opcode != GPU_OP_CMD_DISPATCH_NATIVE &&
+#endif
 	    opcode != GPU_OP_CMD_ENCODE_VIDEO) {
 		*handled = 0;
 		return 0;
@@ -2755,6 +2759,13 @@ i915_record_decode_ops(
 		op->u.dispatch_indirect.buffer = drv_i915_object_lookup(session, I915_VK_OBJ_BUFFER, identity);
 		op->u.dispatch_indirect.offset = drv_i915_wire_read_u64(reader);
 		break;
+#ifdef CONFIG_GPU_NATIVE_COMPUTE
+	case GPU_OP_CMD_DISPATCH_NATIVE:
+		/* vkCmdDispatchNativeZEDBSD (vk-native.c). */
+		op = i915_command_op(cmdbuf, I915_GFX_OP_DISPATCH_NATIVE);
+		error = drv_i915_native_record(session, reader, op);
+		return error;
+#endif
 	case GPU_OP_CMD_DRAW_INDEXED:
 		/* vkCmdDrawIndexed: [indices][instances][first index][vertex offset][first instance]. */
 		op = i915_command_op(cmdbuf, I915_GFX_OP_DRAW_INDEXED);
@@ -5187,6 +5198,11 @@ i915_command_run_op(
 	case I915_GFX_OP_DISPATCH_INDIRECT:
 		error = i915_execute_dispatch_indirect(session, state, op);
 		break;
+#ifdef CONFIG_GPU_NATIVE_COMPUTE
+	case I915_GFX_OP_DISPATCH_NATIVE:
+		error = drv_i915_native_execute(session, state, op);
+		break;
+#endif
 	case I915_GFX_OP_VIDEO_BEGIN:
 	case I915_GFX_OP_VIDEO_CONTROL:
 	case I915_GFX_OP_VIDEO_DECODE:
@@ -5835,6 +5851,14 @@ i915_dispatch_ready(
 		kern_logf("i915: vk: dispatch refused: no compute pipeline is bound\n");
 		return EINVAL;
 	}
+
+#ifdef CONFIG_GPU_NATIVE_COMPUTE
+	/* A native program runs by vkCmdDispatchNativeZEDBSD alone. */
+	if (state->compute_pipeline->native.present != 0U) {
+		kern_logf("i915: vk: dispatch refused: the bound pipeline is a native program\n");
+		return EINVAL;
+	}
+#endif
 
 	/* Succeeded: the dispatch can run. */
 	return 0;
