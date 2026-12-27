@@ -1805,15 +1805,18 @@ bind_window_history_copy(
  * Has the document of a new top-level window, before any of its scripts runs,
  * take the entries copied from the one it is loaded in place of (copy NULL:
  * none).  traverse is nonzero for a step of the history gone to and zero for a
- * reload.  An exception the prelude throws is its own.  Returns 0, or ENOMEM.
+ * reload.  whole is zero to take only the current entry's scroll restoration
+ * mode, with no entry and no state.  An exception the prelude throws is its
+ * own.  Returns 0, or ENOMEM.
  */
 int
 bind_window_history_adopt(
 	struct bind_window *window,
 	const struct bind_history_copy *copy,
-	int traverse)
+	int traverse,
+	int whole)
 {
-	vm_value arguments[3];
+	vm_value arguments[4];
 	vm_value returned;
 	size_t mark;
 	int status;
@@ -1827,7 +1830,8 @@ bind_window_history_adopt(
 	arguments[0] = vm_value_int32(10);
 	arguments[1] = VM_VALUE_NULL;
 	arguments[2] = vm_value_boolean(traverse);
-	vm_pin_local_values(window->realm->heap, arguments, 3U);
+	arguments[3] = vm_value_boolean(whole);
+	vm_pin_local_values(window->realm->heap, arguments, 4U);
 	vm_pin_local(window->realm->heap, &returned);
 
 	/* Reads the copy into the new window's heap. */
@@ -1837,7 +1841,7 @@ bind_window_history_adopt(
 
 	/* Hands it to the document. */
 	if (status == 0)
-		status = vm_call(window->realm, vm_value_cell(window->joint_hook), VM_VALUE_UNDEFINED, arguments, 3, &returned);
+		status = vm_call(window->realm, vm_value_cell(window->joint_hook), VM_VALUE_UNDEFINED, arguments, 4, &returned);
 	if (status == VM_THROWN)
 		window->realm->exception = VM_VALUE_UNDEFINED;
 	status = status == ENOMEM ? status : 0;

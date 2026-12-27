@@ -678,8 +678,8 @@ static int view_restore(struct browser_view *view, size_t index);
 static int view_make_page(struct browser_view *view, int64_t began_us, struct page **page);
 static int view_open_page(struct browser_view *view, const char *path, int step, size_t history_index, struct page **page);
 static const char *view_navigation_type(int step, int revalidate);
-static void view_restore_give(struct browser_view *view, struct page *page, int reload, const char *url, int step, size_t history_index);
-static void view_left_give(struct browser_view *view, struct page *page, const char *url, int step, size_t history_index);
+static void view_restore_give(struct browser_view *view, struct page *page, int reload, const char *url, int step, size_t history_index, int whole);
+static void view_left_give(struct browser_view *view, struct page *page, const char *url, int step, size_t history_index, int whole);
 static void view_left_hold(struct browser_view *view, struct page *page, size_t index);
 static void view_left_release(struct browser_view *view, size_t index);
 static int view_same_location(const char *first, const char *second);
@@ -7357,6 +7357,7 @@ view_open_page(
 	struct page **page)
 {
 	struct page *loaded;
+	int remote;
 	int error;
 
 	/* The page. */
@@ -7369,7 +7370,9 @@ view_open_page(
 
 	/* The entries around the document in the history, for its scripts, and on a reload the place of the page shown. */
 	view_history_give(view, loaded, step, history_index);
-	view_restore_give(view, loaded, view->navigation_reload, path, step, history_index);
+	/* This way gives before the load, so the origin an http or https redirect ends at is not known yet. */
+	remote = page_net_is_remote(path);
+	view_restore_give(view, loaded, view->navigation_reload, path, step, history_index, !remote);
 
 	/* The location. */
 	loaded->navigation_type = view_navigation_type(step, view->navigation_revalidate);
@@ -7415,7 +7418,8 @@ view_navigation_type(
  * fragment) the entries of the page shown's history, with their states, and
  * the place it is scrolled to; on a step gone back or forward to what that
  * step left.  The page puts the place back itself (page_scroll_restore),
- * before its load is heard.
+ * before its load is heard.  whole is zero to give no entries and no states,
+ * only the scroll restoration mode and the place.
  */
 static void
 view_restore_give(
@@ -7424,7 +7428,8 @@ view_restore_give(
 	int reload,
 	const char *url,
 	int step,
-	size_t history_index)
+	size_t history_index,
+	int whole)
 {
 	struct bind_history_copy *copy;
 	int same;
@@ -7432,7 +7437,7 @@ view_restore_give(
 
 	/* A step gone back or forward to, whose document has to be loaded again, takes what that step left. */
 	if (!reload) {
-		view_left_give(view, page, url, step, history_index);
+		view_left_give(view, page, url, step, history_index, whole);
 		return;
 	}
 
@@ -7453,7 +7458,7 @@ view_restore_give(
 	 */
 	error = bind_window_history_copy(view->page->window, &copy);
 	if (error == 0)
-		error = bind_window_history_adopt(page->window, copy, 0);
+		error = bind_window_history_adopt(page->window, copy, 0, whole);
 	bind_history_copy_release(copy);
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
@@ -7467,7 +7472,8 @@ view_restore_give(
 /*
  * Gives a page about to load at url for a step of the history gone to what
  * that step left: its document's entries, before any script runs, and where it
- * was scrolled.
+ * was scrolled.  whole is zero to give no entries and no states, only the
+ * scroll restoration mode and the place.
  */
 static void
 view_left_give(
@@ -7475,7 +7481,8 @@ view_left_give(
 	struct page *page,
 	const char *url,
 	int step,
-	size_t history_index)
+	size_t history_index,
+	int whole)
 {
 	const struct view_left *left;
 	int same;
@@ -7496,7 +7503,7 @@ view_left_give(
 		return;
 
 	/* The entries, which the document reads as gone to by a step of the history. */
-	error = bind_window_history_adopt(page->window, left->copy, 1);
+	error = bind_window_history_adopt(page->window, left->copy, 1, whole);
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
 
@@ -8541,7 +8548,7 @@ view_commit_document(
 
 		/* A PDF's viewer reads its own fragment, so only a document takes what the one before it kept. */
 		if (pdf == NULL)
-			view_restore_give(view, page, view->pending_reload, url, step, history_index);
+			view_restore_give(view, page, view->pending_reload, url, step, history_index, 1);
 		if (error == 0) {
 			page_navigation_timing(page->window, url, view->arrived_status, mime, mime_length, length, &view->arrived_timing,
 			    view_navigation_type(step, view->pending_revalidate));
@@ -9160,7 +9167,7 @@ view_prefetch_page(
 
 		/* The entries around the document in the history, and the Content-Security-Policies its response's headers carry and its referrer, before its first script runs. */
 		view_history_give(view, page, view->pending_step, view->pending_index);
-		view_restore_give(view, page, view->pending_reload, url, view->pending_step, view->pending_index);
+		view_restore_give(view, page, view->pending_reload, url, view->pending_step, view->pending_index, 1);
 		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
 		if (error == 0)
 			view_navigation_timing(view, page, url, mime, mime_length, length);

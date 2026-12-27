@@ -1213,10 +1213,15 @@
     // Makes this document's entries those the document it is loaded in place of handed over (h is what giveHistory() gave,
     // read into this window before any of its scripts ran; null: none).  All of them are of this document now, so that a
     // step among them fires popstate and loads nothing.  type is the activation's navigation type: a reload's activation
-    // comes from the current entry itself, a traversal's from no entry it knows.
-    function takeHistory(h, type) {
+    // comes from the current entry itself, a traversal's from no entry it knows.  When whole is false, only the scroll
+    // restoration mode of the current entry is taken, and the document's entries and activation stay its own.
+    function takeHistory(h, type, whole) {
       var made = [], i, r, e;
       if (framed) return;
+      if (!whole) {
+        if (h !== null && h[1][h[0]][5]) entries[current].scrollMode = 'manual';
+        return;
+      }
       if (h !== null) {
         for (i = 0; i < h[1].length; i++) {
           r = h[1][i];
@@ -1248,7 +1253,8 @@
     // shown again from the program's history at its entry of that number, (6) in one left for a new step of it, (7) for
     // the number of its entries up to the current one, (8) for whether its current entry restores the scroll by hand
     // (scrollRestoration 'manual'), (9, states) for what a document loaded in this one's place is handed, (10, handed,
-    // traversed) in that document, to take it (traversed: it is a step of the history gone to, not a reload).
+    // traversed, whole) in that document, to take it (traversed: it is a step of the history gone to, not a reload; whole
+    // false: only its scroll restoration mode).
     native.setJointHook(function (op, a, b, c) {
       var e;
       if (op === 3) {
@@ -1277,7 +1283,7 @@
       if (op === 8) return entries[current].scrollMode === 'manual';
       if (op === 9) return giveHistory(a === true);
       if (op === 10) {
-        takeHistory(a, b === true ? 'traverse' : 'reload');
+        takeHistory(a, b === true ? 'traverse' : 'reload', c === true);
         return;
       }
       e = findHandle(a);
