@@ -491,6 +491,8 @@ struct text_system {
 	uint64_t generation;
 	/* A number no other text system had, taken anew each time what text_select_families picks may change (a face declared, opened or given up). */
 	uint64_t select_serial;
+	/* A number taken anew when a face is declared, given auto-weight or failed (not when one opens, whose range's boxes are rebuilt and re-prepared). */
+	uint64_t prepare_serial;
 	/* The fallback font's path while it is not opened yet (NULL: none, or opened or tried). */
 	char *fallback_path;
 	/* Whether the Japanese fallback (text_default_path) is still to be tried when a character first needs it. */
@@ -565,6 +567,8 @@ struct text_glyph_l1 *text_glyph_l1_enter(struct text_glyph_l1 *l1);
 /* What the layout asks of a text system while other threads may change it: how many faces are declared, the number text_select_families' picks hold under, whether a face is open. */
 int text_family_count(const struct text_system *system);
 uint64_t text_select_serial(const struct text_system *system);
+/* Reports the serial under which reused boxes need no font re-preparation (advances on face declare, auto-weight, or fail). */
+uint64_t text_prepare_serial(const struct text_system *system);
 int text_face_open(const struct text_system *system, int face);
 
 /* Asks for the declared faces that a text's characters need, as measuring it would (font.c). */

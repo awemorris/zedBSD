@@ -3212,10 +3212,12 @@ page_layout_run(
 	uint32_t old_laid_out_images;
 	uint32_t old_laid_out_auto;
 	uint32_t old_laid_out_fonts;
+	uint32_t old_laid_out_fonts_whole;
 	uint32_t old_gathered;
 	uint32_t old_generation;
 	uint64_t old_frames;
 	size_t old_iframes;
+	size_t marked_fonts;
 	uint32_t old_transition;
 	uint32_t old_visits;
 	const struct layout_auto *listed;
@@ -3230,6 +3232,7 @@ page_layout_run(
 	old_laid_out_auto = page->laid_out_auto;
 	old_gathered = page->laid_out_gathered;
 	old_laid_out_fonts = page->laid_out_fonts;
+	old_laid_out_fonts_whole = page->laid_out_fonts_whole;
 
 	/* No layout is the last one again until the gate says so. */
 	page->layout_gated = 0;
@@ -3285,8 +3288,11 @@ page_layout_run(
 		goto cleanup;
 
 	/* The inline svg elements that name an element by id, drawn again (laid out when the picture's size changes), and the boxes of masks laid out again, when such an element may have changed. */
-	if (page->document != NULL)
+	marked_fonts = 0;
+	if (page->document != NULL) {
 		page_svg_references_mark(page->document, &page->svg_reference_seen, page->previous_laid_out ? &page->previous_layout : NULL);
+		marked_fonts = page_fonts_mark_changed(page, page->previous_laid_out ? &page->previous_layout : NULL);
+	}
 
 	/* The styles of every element a tree is made of, made current before it (with the query containers' sizes of the last layout). */
 	page->restyled = 0;
@@ -3394,6 +3400,7 @@ page_layout_run(
 				page->laid_out_visits = old_visits;
 				if (page->painted)
 					page_paint_drop(page);
+				page->fonts_marking = 0;
 				return error;
 			}
 		}
@@ -3427,6 +3434,7 @@ page_layout_run(
 		else if (frames_moved)
 			page_observers_note(page, NULL, PAGE_OBSERVERS_CHANGED);
 		dom_changes_clear_layout(page->document);
+		page_fonts_changed_consume(page, marked_fonts);
 		page->layout_gated = 1;
 		page->cache.gated++;
 		wb_stats_add(WB_STAT_LAYOUT_GATED_COUNT, 1);
@@ -3496,10 +3504,12 @@ page_layout_run(
 	page->reuse_gathered = page->gathered;
 	page->reuse_images_whole = page->laid_out_images_whole;
 	page->reuse_fonts = page->laid_out_fonts;
+	page->reuse_fonts_whole = page->laid_out_fonts_whole;
 	page->reuse_visits = page->visits_generation;
 	page->reuse_transition = page->transition_generation;
 	page->reuse_transition_frame = page->transition_frame;
 	page->reuse_valid = 1;
+	page_fonts_changed_consume(page, marked_fonts);
 
 	/* Succeeded: the page is laid out. */
 	return 0;
@@ -3541,6 +3551,8 @@ cleanup:
 	page->laid_out_auto = old_laid_out_auto;
 	page->laid_out_gathered = old_gathered;
 	page->laid_out_fonts = old_laid_out_fonts;
+	page->laid_out_fonts_whole = old_laid_out_fonts_whole;
+	page->fonts_marking = 0;
 	return error;
 }
 
@@ -4476,7 +4488,7 @@ page_layout_previous(
 		return NULL;
 	if (page->css != page->reuse_engine || page->gathered != page->reuse_gathered)
 		return NULL;
-	if (page->images_whole_generation != page->reuse_images_whole || page->fonts_generation != page->reuse_fonts)
+	if (page->images_whole_generation != page->reuse_images_whole || page->fonts_whole_generation != page->reuse_fonts_whole)
 		return NULL;
 	if (page->visits_generation != page->reuse_visits || page->transition_generation != page->reuse_transition)
 		return NULL;
