@@ -104,7 +104,7 @@
  *                          arguments as the push data from r1 in whole registers, with no block; its workgroup's
  *                          size is given at the dispatch, so a workgroup barrier always sends its message.  Its
  *                          LOAD_RAW, STORE_RAW and ATOMIC_RAW of global memory are A64 untyped messages of the
- *                          word at each channel's address.
+ *                          word at each channel's address; only a native kernel has them.
  *
  * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_fs_visitor.cpp
  * (emit_urb_writes), brw_fs_thread_payload.cpp (setup_fs_payload_gfx9),
@@ -226,7 +226,11 @@
  */
 #define COMPILE_GS_WRITE_HEADER_REGS	2U
 
-/* The spilled values one instruction reads at most (three sources), and defines at most (a sample's four). */
+/*
+ * The spilled values one instruction reads at most (a texture message's
+ * parameters and one more; a raw compare and exchange reads five), and defines
+ * at most (a sample's four).
+ */
 #define COMPILE_MAX_FILLS	(DRV_GPU_IR_TEXTURE_MAX_PARAMS + 1U)
 #define COMPILE_MAX_SPILLS	4U
 
@@ -747,6 +751,7 @@ static void i915_compile_fragment_payload(struct i915_compile_state *state);
 static void i915_compile_frag_coord(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void i915_compile_blocks(struct i915_compile_state *state);
 static int i915_compile_native_check(const struct drv_gpu_shader_ir *ir);
+static int i915_compile_raw_check(const struct drv_gpu_shader_ir *ir);
 static void i915_compile_prologue(struct i915_compile_state *state);
 static void i915_compile_vue_written(const struct i915_compile_state *state, uint8_t written[COMPILE_MAX_GRF + 1U]);
 static void i915_compile_terminate(struct i915_compile_state *state);
@@ -883,6 +888,11 @@ drv_i915_shader_compile_gen(
 
 	/* A native kernel must be one this argument layout can place. */
 	error = i915_compile_native_check(ir);
+	if (error != 0)
+		return error;
+
+	/* Its raw accesses must be ones the IR defines, before any pass reads their operands. */
+	error = i915_compile_raw_check(ir);
 	if (error != 0)
 		return error;
 
@@ -1688,7 +1698,8 @@ i915_compile_forwarding(
 			continue;
 		if (inst->op == DRV_GPU_IR_LOAD_PUSH &&
 		    (inst->immediate & 3U) == 0U &&
-		    inst->immediate + 4U <= ir->push_bytes)
+		    ir->push_bytes >= 4U &&
+		    inst->immediate <= ir->push_bytes - 4U)
 			state->forward[inst->dst] = COMPILE_FORWARD_PUSH;
 		if (inst->op == DRV_GPU_IR_CONST)
 			state->forward[inst->dst] = COMPILE_FORWARD_IMM;
@@ -2960,7 +2971,9 @@ i915_compile_load_push(
 	uint32_t dst;
 
 	/* Not a word inside the declared push-constant bytes. */
-	if ((inst->immediate & 3U) != 0U || inst->immediate + 4U > state->ir->push_bytes) {
+	if ((inst->immediate & 3U) != 0U ||
+	    state->ir->push_bytes < 4U ||
+	    inst->immediate > state->ir->push_bytes - 4U) {
 		state->error = 1;
 		return;
 	}
@@ -3482,7 +3495,8 @@ i915_compile_raw(
  * back only when an instruction reads it.
  *
  * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu.h
- * (brw_dp_a64_untyped_atomic_desc).
+ * (brw_dp_a64_untyped_atomic_desc), brw_lower_logical_sends.cpp
+ * (MEMORY_LOGICAL_DATA0, MEMORY_LOGICAL_DATA1).
  */
 static void
 i915_compile_raw_atomic(
@@ -5105,10 +5119,11 @@ i915_compile_skips(
  * side is true, an OR only where it is false).  A value whose garbage is
  * confined to channels inside P is clean.  The region may not be skipped
  * when garbage outside P could reach an output, a storage, shared-memory or
- * raw store, an atomic, a volatile raw load, a discard, a loop move, a loop
- * end or another region's predicate, or when its body has an effect that is
- * not under P or a workgroup barrier or a fence (every thread of the group
- * must reach a barrier).  Returns 1 when it may be skipped.
+ * raw store, an atomic, a raw load, a discard, a loop move, a loop end or
+ * another region's predicate, or when its body has an effect that is not
+ * under P (a volatile raw load is one) or a workgroup barrier or a fence
+ * (every thread of the group must reach a barrier).  Returns 1 when it may be
+ * skipped.
  */
 static int
 i915_compile_skip_region(
@@ -5235,12 +5250,13 @@ i915_compile_skip_region(
 		if (known)
 			clean = i915_compile_table_within(garbage, inside);
 
-		/* A volatile raw load is an effect of its own, whatever reads its word. */
-		volatile_load = i915_compile_volatile_load(inst);
-
-		/* Garbage that could be seen must not reach an effect or control. */
+		/*
+		 * Garbage that could be seen must not reach an effect or control; a
+		 * raw load is one whatever reads its word, since its address and
+		 * predicate reach memory.
+		 */
 		if (!clean &&
-		    (volatile_load != 0 ||
+		    (inst->op == DRV_GPU_IR_LOAD_RAW ||
 		     inst->op == DRV_GPU_IR_STORE_RAW ||
 		     inst->op == DRV_GPU_IR_ATOMIC_RAW ||
 		     inst->op == DRV_GPU_IR_STORE_OUTPUT ||
@@ -6100,14 +6116,17 @@ i915_compile_blocks(
 /*
  * Checks a native kernel (the IR's native_abi not zero): the argument layout
  * must be the version placed here, on a compute shader that names no
- * descriptor, whose arguments fit one dispatch's push data and that takes no
- * private memory.  Returns 0 for such a kernel or for a shader that is not
- * native, ENOTSUP for what has no lowering, EINVAL for inconsistent IR.
+ * descriptor, whose arguments are whole words that fit one dispatch's push
+ * data, that takes no private memory and that declares the barrier it waits
+ * at.  Returns 0 for such a kernel or for a shader that is not native,
+ * ENOTSUP for what has no lowering, EINVAL for inconsistent IR.
  */
 static int
 i915_compile_native_check(
 	const struct drv_gpu_shader_ir *ir)
 {
+	uint32_t index;
+
 	/* A shader of the graphics API has no native layout. */
 	if (ir->native_abi == 0U)
 		return 0;
@@ -6128,11 +6147,88 @@ i915_compile_native_check(
 	if (ir->push_bytes > I915_SHADER_MAX_PUSH_BYTES)
 		return ENOTSUP;
 
+	/* The arguments are whole words. */
+	if ((ir->push_bytes & 3U) != 0U)
+		return EINVAL;
+
 	/* Private memory has no lowering yet. */
 	if (ir->private_bytes != 0U)
 		return ENOTSUP;
 
+	/*
+	 * A kernel that waits at a barrier says so: a native group's size is not
+	 * known here, so its barrier always sends its message, and the dispatch
+	 * gives the group a barrier only by that mark.
+	 */
+	if (ir->uses_barrier == 0U) {
+		for (index = 0U; index < ir->instruction_count; index++) {
+			if (ir->instructions[index].op == DRV_GPU_IR_BARRIER)
+				return EINVAL;
+		}
+	}
+
 	/* Succeeded: the kernel can be placed. */
+	return 0;
+}
+
+/*
+ * Checks the fields of every raw access (LOAD_RAW, STORE_RAW and ATOMIC_RAW)
+ * that the lowering reads before it can refuse them: a predicated mark of 0 or
+ * 1, a space the IR has, a result among the values, and an atomic operation
+ * the IR defines, which goes into the message as it is.  Only a native kernel
+ * computes its own addresses.  Returns 0, or EINVAL for inconsistent IR.
+ */
+static int
+i915_compile_raw_check(
+	const struct drv_gpu_shader_ir *ir)
+{
+	const struct drv_gpu_shader_ir_inst *inst;
+	uint32_t index;
+
+	/* Looks at each raw access of the program. */
+	for (index = 0U; index < ir->instruction_count; index++) {
+		inst = &ir->instructions[index];
+		if (inst->op != DRV_GPU_IR_LOAD_RAW &&
+		    inst->op != DRV_GPU_IR_STORE_RAW &&
+		    inst->op != DRV_GPU_IR_ATOMIC_RAW)
+			continue;
+
+		/* A shader of the graphics API names its memory by descriptors. */
+		if (ir->native_abi == 0U)
+			return EINVAL;
+
+		/* The predicate's mark and the space decide how many operands are read and how. */
+		if (inst->component > 1U || inst->location > DRV_GPU_IR_SPACE_PRIVATE)
+			return EINVAL;
+
+		/* A load and an atomic define one of the IR's values. */
+		if (inst->op != DRV_GPU_IR_STORE_RAW && inst->dst >= ir->value_count)
+			return EINVAL;
+
+		/* Only an atomic names an operation. */
+		if (inst->op != DRV_GPU_IR_ATOMIC_RAW)
+			continue;
+
+		/* An atomic's operation is one the IR defines. */
+		switch (inst->immediate) {
+		case DRV_GPU_IR_ATOMIC_AND:
+		case DRV_GPU_IR_ATOMIC_OR:
+		case DRV_GPU_IR_ATOMIC_XOR:
+		case DRV_GPU_IR_ATOMIC_XCHG:
+		case DRV_GPU_IR_ATOMIC_ADD:
+		case DRV_GPU_IR_ATOMIC_SUB:
+		case DRV_GPU_IR_ATOMIC_SMAX:
+		case DRV_GPU_IR_ATOMIC_SMIN:
+		case DRV_GPU_IR_ATOMIC_UMAX:
+		case DRV_GPU_IR_ATOMIC_UMIN:
+		case DRV_GPU_IR_ATOMIC_CMPXCHG:
+			break;
+		default:
+			return EINVAL;
+		}
+	}
+
+	/* Succeeded: every raw access is one the IR defines. */
 	return 0;
 }
 

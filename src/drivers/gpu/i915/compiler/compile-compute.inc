@@ -207,7 +207,6 @@ i915_compile_atomic(
 {
 	struct i915_eu_reg low;
 	struct i915_eu_reg high;
-	struct i915_eu_reg interleaved;
 	struct i915_eu_reg null;
 	struct i915_eu_reg reply;
 	uint32_t descriptor;
@@ -297,12 +296,8 @@ i915_compile_atomic(
 			drv_i915_eu_grf_ud(offset_grf));
 	drv_i915_eu_alu2(&state->code, I915_EU_ADD, drv_i915_eu_grf_ud(carry), high, drv_i915_eu_negate(drv_i915_eu_grf_ud(carry)));
 
-	/* Interleaves them: low words at the even dwords of the payload, high words at the odd ones. */
-	interleaved = drv_i915_eu_grf_ud(payload);
-	interleaved.hstride = EU_HSTRIDE_2;
-	drv_i915_eu_mov(&state->code, interleaved, drv_i915_eu_grf_ud(sum));
-	interleaved.subnr = 4U;
-	drv_i915_eu_mov(&state->code, interleaved, drv_i915_eu_grf_ud(carry));
+	/* Gathers each channel's address words into the message's address registers. */
+	i915_compile_a64_payload(state, payload, sum, carry);
 
 	/* A compare and exchange sends the comparator, then the new value. */
 	if (inst->immediate == DRV_GPU_IR_ATOMIC_CMPXCHG) {

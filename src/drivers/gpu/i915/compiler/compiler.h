@@ -267,7 +267,8 @@ struct i915_shader_binary {
 	 * the group and its linear index, one register each
 	 * (I915_SHADER_PER_THREAD_REGS).  A block whose set is
 	 * DRV_GPU_IR_SYSTEM_SET takes the address of the three group counts.
-	 * Zero for another stage.
+	 * Zero for another stage, and for a native kernel, whose group size
+	 * is given at the dispatch.
 	 */
 	uint32_t local_size[3];
 	uint32_t cross_thread_regs;
@@ -276,7 +277,8 @@ struct i915_shader_binary {
 	/*
 	 * Compute: the bytes of shared memory the workgroup needs
 	 * (0 for none), and nonzero when the kernel waits at a workgroup
-	 * barrier; the dispatch programs both in the interface descriptor.
+	 * barrier (a native kernel that names one, whatever the group size);
+	 * the dispatch programs both in the interface descriptor.
 	 */
 	uint32_t shared_bytes;
 	uint32_t uses_barrier;

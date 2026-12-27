@@ -27,7 +27,10 @@
  * channels that reach it.  A loop is the instructions between LOOP_BEGIN and
  * LOOP_END, run again as long as LOOP_END's Boolean holds for a channel;
  * the loop variables carry what one pass leaves to the next and to the code
- * after the loop.
+ * after the loop.  A value first defined inside a loop is not read after its
+ * LOOP_END: what leaves a loop goes through a loop variable, and a constant
+ * needed again after it is made again there.  A backend relies on this when
+ * it reuses a value's register after the loop.
  *
  * This header declares types only.
  */
