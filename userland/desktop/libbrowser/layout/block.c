@@ -804,6 +804,20 @@ block_legend_shift(
 	return shift;
 }
 
+/* Reports the vertical overhang of a fieldset's rendered legend below its top border. */
+layout_unit
+layout_legend_shift(
+	const struct layout_box *box)
+{
+	const struct layout_box *legend;
+
+	/* Only a fieldset with a rendered legend shifts its content below the top border. */
+	legend = layout_rendered_legend(box);
+	if (legend == NULL)
+		return 0;
+	return block_legend_shift(box, legend);
+}
+
 /*
  * Puts a fieldset's rendered legend on its top border: its border box is
  * centered on a border that is taller, and starts with one that is not.
@@ -834,10 +848,17 @@ block_place_legend(
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child == legend)
 			continue;
-		if (child->out_of_flow)
+		if (child->out_of_flow) {
 			child->static_y += shift;
-		else
+			if (child->cb_set && !child->area_from_anchor) {
+				if (!child->cb_top_auto)
+					child->cb_top += shift;
+				if (!child->cb_bottom_auto)
+					child->cb_bottom += shift;
+			}
+		} else {
 			child->y += shift;
+		}
 	}
 	box->height += shift;
 }
@@ -2322,6 +2343,7 @@ block_children(
 	int counting;
 	int reached;
 	int here;
+	size_t floats_before;
 	int error;
 
 	/*
@@ -2336,7 +2358,10 @@ block_children(
 	collapse_bottom = 0;
 	if (box->parent != NULL && !layout_owns_context(box) &&
 	    box->border[CSS_BOTTOM] == 0 && box->padding[CSS_BOTTOM] == 0 &&
-	    box->style->height.unit == CSS_UNIT_AUTO)
+	    (box->style->height.unit == CSS_UNIT_AUTO ||
+	     box->style->height.unit == CSS_UNIT_FIT_CONTENT ||
+	     box->style->height.unit == CSS_UNIT_MIN_CONTENT ||
+	     box->style->height.unit == CSS_UNIT_MAX_CONTENT))
 		collapse_bottom = 1;
 
 	/* Stacks the children, carrying the margin that has not been placed yet. */
@@ -2359,12 +2384,12 @@ block_children(
 
 		/* A float shrinks to fit and goes to its side, no higher than where the next block would start (margins that are the box's own put it no lower). */
 		if (child->floating != CSS_FLOAT_NONE) {
-			estimate = cursor + layout_margin_value(pending);
+			estimate = block_clamp_unit((int64_t)cursor + layout_margin_value(pending));
 			if (first && collapse_top)
 				estimate = cursor;
 			block_rises(box, estimate);
 			tree->origin_x = origin_x;
-			tree->origin_y = origin_y + estimate;
+			tree->origin_y = block_clamp_unit((int64_t)origin_y + estimate);
 			error = layout_shrink_to_fit(tree, child, box->width);
 			tree->origin_x = origin_x;
 			tree->origin_y = origin_y;
@@ -2381,7 +2406,7 @@ block_children(
 		/* The child's border box starts about here (before its margin collapses with its first child's). */
 		resolved_top = block_resolve(&child->style->margin[CSS_TOP], box->width);
 		combined = layout_margin_combine(pending, layout_margin_from(resolved_top));
-		estimate = cursor + layout_margin_value(combined);
+		estimate = block_clamp_unit((int64_t)cursor + layout_margin_value(combined));
 		if (first && collapse_top)
 			estimate = 0;
 		block_rises(box, estimate);
@@ -2391,6 +2416,7 @@ block_children(
 
 		/* A child with its own formatting context keeps out of the floats beside it; another has them inside it, where they are. */
 		own_context = layout_owns_context(child);
+		floats_before = layout_floats_count(tree);
 		if (own_context) {
 			below = estimate;
 			error = block_beside_floats(tree, child, box->width, &below);
@@ -2400,12 +2426,12 @@ block_children(
 				clearance = below;
 		} else {
 			tree->origin_x = origin_x;
-			tree->origin_y = origin_y + estimate;
+			tree->origin_y = block_clamp_unit((int64_t)origin_y + estimate);
 			error = layout_block(tree, child, box->width);
 			tree->origin_x = origin_x;
 			tree->origin_y = origin_y;
 			child->x = child->margin[CSS_LEFT];
-			block_rises(box, estimate - child->rise);
+			block_rises(box, block_clamp_unit((int64_t)estimate - child->rise));
 		}
 		if (error != 0)
 			return error;
@@ -2427,7 +2453,7 @@ block_children(
 
 		/* An empty block that clears floats is pushed below them, and its margins no longer collapse through (a clearfix). */
 		combined = layout_margin_combine(pending, child_top);
-		collapsed_y = cursor + layout_margin_value(combined);
+		collapsed_y = block_clamp_unit((int64_t)cursor + layout_margin_value(combined));
 		block_rises(box, collapsed_y);
 		if (empty && collapsed_y < clearance)
 			empty = 0;
@@ -2441,6 +2467,8 @@ block_children(
 			} else {
 				child->y = collapsed_y;
 			}
+			if (!own_context && child->y != estimate)
+				layout_shift_floats(tree, floats_before, child->y - estimate);
 
 			/* All of its margins join the margin carried on. */
 			pending = layout_margin_combine(combined, child_bottom);
@@ -2463,24 +2491,26 @@ block_children(
 				box->collapsed_top = layout_margin_combine(own_top, pending);
 			}
 		}
+		if (!own_context && child->y != estimate)
+			layout_shift_floats(tree, floats_before, child->y - estimate);
 
 		/* The box's content ends at the end of the child a clamp cut in; what comes after stacks under it and is not counted. */
 		if (here) {
 			reached = 1;
-			clamped = child->y + block_outer_height(child);
+			clamped = block_clamp_unit((int64_t)child->y + block_outer_height(child));
 		}
 
 		/* The children after this one are not the first to meet the box's top margin. */
 		first = 0;
 
 		/* The cursor moves past the child's border box; its bottom margin is carried to the next. */
-		cursor = child->y + block_outer_height(child);
+		cursor = block_clamp_unit((int64_t)child->y + block_outer_height(child));
 		pending = child_bottom;
 	}
 
 	/* A box a line clamp cut ends at that line, and its bottom margin does not meet its children's. */
 	if (reached) {
-		box->height = clamped;
+		box->height = clamped < 0 ? 0 : clamped;
 		box->clamped = 1;
 		box->margins_apart = 1;
 		return 0;
@@ -2488,13 +2518,16 @@ block_children(
 
 	/* The last margin joins the box's own bottom margin, or stays inside the box unless it is the top one's (below). */
 	if (collapse_bottom) {
-		box->collapsed_bottom = layout_margin_combine(box->collapsed_bottom, pending);
+		if (box->style->aspect_ratio <= 0.0f)
+			box->collapsed_bottom = layout_margin_combine(box->collapsed_bottom, pending);
 		box->height = cursor;
 	} else if (first && collapse_top) {
 		box->height = cursor;
 	} else {
-		box->height = cursor + layout_margin_value(pending);
+		box->height = block_clamp_unit((int64_t)cursor + layout_margin_value(pending));
 	}
+	if (box->height < 0)
+		box->height = 0;
 
 	/* The margins of a box's children that were all empty are its own top margin's. */
 	if (first && collapse_top)
@@ -2513,7 +2546,7 @@ block_rises(
 {
 	layout_unit rise;
 
-	rise = -(box->border[CSS_TOP] + box->padding[CSS_TOP] + top);
+	rise = block_clamp_unit(-((int64_t)box->border[CSS_TOP] + box->padding[CSS_TOP] + top));
 	if (rise > box->rise)
 		box->rise = rise;
 }
@@ -2524,5 +2557,6 @@ block_outer_height(
 	const struct layout_box *box)
 {
 	/* The content, paddings and borders. */
-	return box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	return block_clamp_unit((int64_t)box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height +
+	    box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM]);
 }

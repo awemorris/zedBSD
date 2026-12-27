@@ -86,6 +86,16 @@ RED_SVG = (
     b'<rect width="64" height="64" fill="rgb(255,0,0)"/></svg>'
 )
 
+RED_HTML = b"<!DOCTYPE html><body style='margin:0;background:rgb(255,0,0)'>red</body>"
+
+# What each kind of file is sent as; "fake" is HTML that says it is a picture.
+BODIES = {
+    "svg": ("image/svg+xml", RED_SVG),
+    "png": ("image/png", RED_PNG),
+    "html": ("text/html", RED_HTML),
+    "fake": ("image/png", RED_HTML),
+}
+
 port_a = [0]
 port_b = [0]
 
@@ -110,10 +120,9 @@ def make_handler():
 
         def do_GET(self):
             p = self.path
-            if p.startswith("/svg-") or p.startswith("/png-"):
-                is_svg = p.startswith("/svg-")
-                mime = "image/svg+xml" if is_svg else "image/png"
-                body = RED_SVG if is_svg else RED_PNG
+            kind = p[1:].split("-")[0]
+            if kind in BODIES:
+                mime, body = BODIES[kind]
                 headers = []
                 if "-attach" in p:
                     headers.append(("Content-Disposition", 'attachment; filename="a"'))
@@ -201,6 +210,14 @@ CASES = [
     ("object", "png", "object-src-none", False),
     ("object", "png", "xfo-deny", True),
     ("object", "png", "fa-none", True),
+    # HTML in <object>: a document, governed by framing.
+    ("object", "html", "normal", True),
+    ("object", "html", "xfo-deny", False),
+    ("object", "html", "fa-none", False),
+    # HTML that says it is a picture is never shown as a document.
+    ("object", "fake", "normal", False),
+    ("object", "fake", "xfo-deny", False),
+    ("object", "fake", "fa-none", False),
 ]
 
 try:

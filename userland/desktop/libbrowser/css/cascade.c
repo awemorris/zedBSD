@@ -1316,7 +1316,8 @@ static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("dominant-baseline", 0), CASCADE_SVG_HINT("stop-color", 0), CASCADE_SVG_HINT("stop-opacity", 0),
 	CASCADE_SVG_HINT("flood-color", 0), CASCADE_SVG_HINT("flood-opacity", 0), CASCADE_SVG_HINT("lighting-color", 0),
 	CASCADE_SVG_HINT("overflow", 0), CASCADE_SVG_HINT("transform-origin", CASCADE_SVG_ORIGIN),
-	CASCADE_SVG_HINT("mask", 0), CASCADE_SVG_HINT("clip-path", 0), CASCADE_SVG_HINT("mask-type", 0)
+	CASCADE_SVG_HINT("mask", 0), CASCADE_SVG_HINT("clip-path", 0), CASCADE_SVG_HINT("mask-type", 0),
+	CASCADE_SVG_HINT("marker-start", 0), CASCADE_SVG_HINT("marker-mid", 0), CASCADE_SVG_HINT("marker-end", 0)
 };
 #define CASCADE_SVG_HINT_COUNT (sizeof(cascade_svg_hints) / sizeof(cascade_svg_hints[0]))
 
@@ -1751,7 +1752,9 @@ static void cascade_animation_apply_decl(struct css_engine *engine, struct css_s
 static void cascade_style_hold(struct css_engine *engine, const struct css_style *style);
 static int cascade_length_add(struct css_calc_holder *holder, const struct css_length *below, struct css_length *length);
 static int cascade_length_mix(struct css_calc_holder *holder, const struct css_length *a, const struct css_length *b, float share, int nonnegative, struct css_length *out);
+static int cascade_animation_shape_command(struct css_calc_holder *holder, const struct css_shape_command *ca, const struct css_shape_command *cb, float share, int add, struct css_shape_command *out);
 static const struct css_shape *cascade_animation_shape(struct css_engine *engine, const struct css_shape *a, const struct css_shape *b, float share, int add);
+static int cascade_animation_font_style(const struct css_style *from, const struct css_style *to, float share, struct css_style *style);
 static int cascade_animation_layer_size(struct css_calc_holder *holder, int from_keyword, const struct css_length *from_width, const struct css_length *from_height, int to_keyword, const struct css_length *to_width, const struct css_length *to_height, float share, int *out_keyword, struct css_length *out_width, struct css_length *out_height);
 static int cascade_animation_mask_entry(struct css_calc_holder *holder, const struct css_mask_more *from, int a, const struct css_mask_more *to, int b, int group, float share, struct css_mask_more *out, int slot);
 static void cascade_animation_mask_take(struct css_mask_more *to, int to_slot, const struct css_mask_more *from, int from_slot, int group, int count);
@@ -4250,6 +4253,7 @@ css_engine_commit(
 	int outcome;
 	int paint_only;
 	int ticked;
+	int transition_started;
 	int same;
 	int error;
 	int hidden;
@@ -4281,6 +4285,7 @@ css_engine_commit(
 	 * A running transition of the element's transform, opacity or a length shows its value now in place of the cascade's.  Not when a
 	 * query container's size was not known to this computation: its values are not final and the layout is made again.
 	 */
+	transition_started = 0;
 	if (!cascade_animation_suppressed && engine->motions != NULL && !record->container_missed) {
 		/*
 		 * The style kept before (one moved aside or of the previous engine when none is kept now), which a first
@@ -4306,7 +4311,7 @@ css_engine_commit(
 		if (record->font_inherited > 0.0f)
 			style->font_size = record->font_inherited;
 		error = css_motions_apply(engine->motions, engine->intern, element, CSS_PSEUDO_ELEMENT_NONE, before, style, ticked,
-		    starting != NULL);
+		    starting != NULL, &transition_started);
 		free(starting);
 		if (error != 0)
 			return error;
@@ -4390,6 +4395,10 @@ css_engine_commit(
 					}
 				}
 				*cached->style = *style;
+			} else if (transition_started && !ticked && engine->restyling != NULL) {
+				/* The style shows the same values as before, but a transition has started: the painting side has to run its clock. */
+				calls |= CASCADE_LOG_CALL_RESTYLING;
+				engine->restyling(engine->restyling_context, element, cached->style, style, 0);
 			}
 			cached->contained = engine->compute_contained;
 			cached->contained_reach = record->contained_reach;
@@ -5448,6 +5457,9 @@ css_style_svg_paint_take(
 	style->dominant_baseline = from->dominant_baseline;
 	style->fill_url = from->fill_url;
 	style->stroke_url = from->stroke_url;
+	style->marker_start_url = from->marker_start_url;
+	style->marker_mid_url = from->marker_mid_url;
+	style->marker_end_url = from->marker_end_url;
 	style->svg_target = from->svg_target;
 	style->fill_url_fallback = from->fill_url_fallback;
 	style->stroke_url_fallback = from->stroke_url_fallback;
@@ -5466,7 +5478,9 @@ css_style_svg_paint_same(
 	    style->clip_rule == from->clip_rule &&
 	    style->mask_type == from->mask_type &&
 	    style->text_anchor == from->text_anchor && style->dominant_baseline == from->dominant_baseline && style->fill_url == from->fill_url &&
-	    style->stroke_url == from->stroke_url && memcmp(&style->svg_target, &from->svg_target, sizeof(style->svg_target)) == 0 && style->fill_url_fallback == from->fill_url_fallback &&
+	    style->stroke_url == from->stroke_url &&
+	    style->marker_start_url == from->marker_start_url && style->marker_mid_url == from->marker_mid_url &&
+	    style->marker_end_url == from->marker_end_url && memcmp(&style->svg_target, &from->svg_target, sizeof(style->svg_target)) == 0 && style->fill_url_fallback == from->fill_url_fallback &&
 	    style->stroke_url_fallback == from->stroke_url_fallback;
 }
 
@@ -5980,7 +5994,7 @@ css_engine_compute_pseudo(
 		    style->content_kind == CSS_CONTENT_NONE) {
 			css_motions_forget_pseudo(engine->motions, element, pseudo);
 		} else {
-			error = css_motions_apply(engine->motions, engine->intern, element, pseudo, NULL, style, 0, 0);
+			error = css_motions_apply(engine->motions, engine->intern, element, pseudo, NULL, style, 0, 0, NULL);
 			if (error != 0)
 				return error;
 			cascade_style_hold(engine, style);
@@ -6857,6 +6871,9 @@ cascade_compute(
 		style->stroke_kind = parent->stroke_kind;
 		style->fill_url = parent->fill_url;
 		style->stroke_url = parent->stroke_url;
+		style->marker_start_url = parent->marker_start_url;
+		style->marker_mid_url = parent->marker_mid_url;
+		style->marker_end_url = parent->marker_end_url;
 		style->fill_url_fallback = parent->fill_url_fallback;
 		style->stroke_url_fallback = parent->stroke_url_fallback;
 		style->fill_opacity = parent->fill_opacity;
@@ -6927,6 +6944,7 @@ cascade_compute(
 		style->white_space = parent->white_space;
 		style->text_transform = parent->text_transform;
 		style->word_break = parent->word_break;
+		style->line_break = parent->line_break;
 		style->overflow_wrap = parent->overflow_wrap;
 		style->cursor = parent->cursor;
 		style->pointer_events = parent->pointer_events;
@@ -8235,6 +8253,7 @@ css_initial_style(
 	style->text_overflow = CSS_TEXT_OVERFLOW_CLIP;
 	style->appearance = CSS_APPEARANCE_AUTO;
 	style->word_break = CSS_WORD_BREAK_NORMAL;
+	style->line_break = CSS_LINE_BREAK_AUTO;
 	style->overflow_wrap = CSS_OVERFLOW_WRAP_NORMAL;
 	style->cursor = CSS_CURSOR_AUTO;
 	style->list_style = CSS_LIST_DISC;
@@ -8304,8 +8323,9 @@ css_style_contains_fixed(
 	if (!root && (style->filter_count != 0 || style->backdrop_filter_count != 0))
 		return 1;
 
-	/* Layout or paint containment, which content-visibility auto and hidden bring. */
-	return contained && ((style->contain & 6U) != 0 || style->content_visibility != 0);
+	/* Layout or paint containment, which content-visibility and will-change: contain bring where containment applies. */
+	return contained && ((style->contain & 6U) != 0 || style->content_visibility != 0 ||
+	    (style->will_change_contains & CSS_WILL_CHANGE_CONTAIN) != 0);
 }
 
 /* Makes one URL of a style attribute's declaration absolute with the engine's resolver; one it cannot resolve stays. */
@@ -23121,6 +23141,8 @@ cascade_apply(
 		    property == CSS_PROP_WHITE_SPACE ||
 		    property == CSS_PROP_TEXT_TRANSFORM ||
 		    property == CSS_PROP_WORD_BREAK ||
+		    property == CSS_PROP_LINE_BREAK ||
+		    property == CSS_PROP_WEBKIT_LINE_BREAK ||
 		    property == CSS_PROP_OVERFLOW_WRAP ||
 		    property == CSS_PROP_RUBY_POSITION ||
 		    property == CSS_PROP_RUBY_ALIGN ||
@@ -23775,7 +23797,7 @@ cascade_apply(
 		style->table_layout = value->keyword;
 		break;
 	case CSS_PROP_COLUMN_COUNT:
-		style->multicol_count = (int)value->number;
+		style->multicol_count = value->number > 65535.0f ? 65535 : (int)value->number;
 		break;
 	case CSS_PROP_COLUMN_WIDTH:
 		{
@@ -23910,6 +23932,10 @@ cascade_apply(
 		break;
 	case CSS_PROP_WORD_BREAK:
 		style->word_break = value->keyword;
+		break;
+	case CSS_PROP_LINE_BREAK:
+	case CSS_PROP_WEBKIT_LINE_BREAK:
+		style->line_break = value->keyword;
 		break;
 	case CSS_PROP_OVERFLOW_WRAP:
 		style->overflow_wrap = value->keyword;
@@ -24167,6 +24193,15 @@ cascade_apply(
 		break;
 	case CSS_PROP_MASK_TYPE:
 		style->mask_type = value->keyword;
+		break;
+	case CSS_PROP_MARKER_START:
+		style->marker_start_url = value->kind == CSS_VALUE_URL ? value->url : NULL;
+		break;
+	case CSS_PROP_MARKER_MID:
+		style->marker_mid_url = value->kind == CSS_VALUE_URL ? value->url : NULL;
+		break;
+	case CSS_PROP_MARKER_END:
+		style->marker_end_url = value->kind == CSS_VALUE_URL ? value->url : NULL;
 		break;
 	case CSS_PROP_TEXT_ANCHOR:
 		style->text_anchor = value->keyword;
@@ -25230,6 +25265,10 @@ cascade_inherit(
 	case CSS_PROP_WORD_BREAK:
 		style->word_break = parent->word_break;
 		break;
+	case CSS_PROP_LINE_BREAK:
+	case CSS_PROP_WEBKIT_LINE_BREAK:
+		style->line_break = parent->line_break;
+		break;
 	case CSS_PROP_OVERFLOW_WRAP:
 		style->overflow_wrap = parent->overflow_wrap;
 		break;
@@ -25361,6 +25400,15 @@ cascade_inherit(
 		break;
 	case CSS_PROP_MASK_TYPE:
 		style->mask_type = parent->mask_type;
+		break;
+	case CSS_PROP_MARKER_START:
+		style->marker_start_url = parent->marker_start_url;
+		break;
+	case CSS_PROP_MARKER_MID:
+		style->marker_mid_url = parent->marker_mid_url;
+		break;
+	case CSS_PROP_MARKER_END:
+		style->marker_end_url = parent->marker_end_url;
 		break;
 	case CSS_PROP_TEXT_ANCHOR:
 		style->text_anchor = parent->text_anchor;
@@ -26539,7 +26587,13 @@ static const struct {
 	{ CSS_PROP_RADIUS_BOTTOM_RIGHT_X, "border-bottom-right-radius" },
 	{ CSS_PROP_RADIUS_BOTTOM_RIGHT_Y, "border-bottom-right-radius" },
 	{ CSS_PROP_RADIUS_BOTTOM_LEFT_X, "border-bottom-left-radius" },
-	{ CSS_PROP_RADIUS_BOTTOM_LEFT_Y, "border-bottom-left-radius" }
+	{ CSS_PROP_RADIUS_BOTTOM_LEFT_Y, "border-bottom-left-radius" },
+	{ CSS_PROP_DISPLAY, "display" },
+	{ CSS_PROP_FLOAT, "float" },
+	{ CSS_PROP_CLEAR, "clear" },
+	{ CSS_PROP_POSITION, "position" },
+	{ CSS_PROP_OVERFLOW_X, "overflow-x" },
+	{ CSS_PROP_OVERFLOW_Y, "overflow-y" }
 };
 
 /*
@@ -26754,14 +26808,18 @@ cascade_animation_in_effect(
 	const struct css_animation *animation)
 {
 	double elapsed;
-	double time;
+	double delay_ms;
+	double duration_ms;
+	double time_ms;
 
 	if (engine->motions == NULL || !css_motions_animation_elapsed(engine->motions, element, index, &elapsed))
 		return 1;
-	time = elapsed - (double)animation->delay;
-	if (time < 0.0)
+	delay_ms = css_animation_ms(animation->delay);
+	duration_ms = css_animation_ms(animation->duration);
+	time_ms = elapsed * 1000.0 - delay_ms;
+	if (time_ms < -0.1)
 		return animation->backwards;
-	if (animation->duration > 0.0f && (animation->iterations < 0.0f || time < (double)animation->duration * (double)animation->iterations))
+	if (duration_ms > 0.0 && (animation->iterations < 0.0f || time_ms < duration_ms * (double)animation->iterations - 0.1))
 		return 1;
 	return animation->forwards;
 }
@@ -26862,9 +26920,6 @@ cascade_animation_group(
 	case CSS_PROP_BACKDROP_FILTER:
 	case CSS_PROP_GRID_TEMPLATE_COLUMNS:
 	case CSS_PROP_GRID_TEMPLATE_ROWS:
-	case CSS_PROP_DISPLAY:
-	case CSS_PROP_POSITION:
-	case CSS_PROP_FLOAT:
 	case CSS_PROP_DIRECTION:
 	case CSS_PROP_WRITING_MODE:
 	case CSS_PROP_CONTENT:
@@ -27113,6 +27168,8 @@ cascade_animation_length(
 	case CSS_PROP_OFFSET_DISTANCE:
 		*nonnegative = 0;
 		return &style->offset_distance;
+	case CSS_PROP_TAB_SIZE:
+		return &style->tab_size;
 	default:
 		return NULL;
 	}
@@ -27178,6 +27235,10 @@ cascade_animation_number(
 	case CSS_PROP_FLEX_SHRINK:
 		*most = FLT_MAX;
 		return &style->flex_shrink;
+	case CSS_PROP_FONT_WEIGHT:
+		*least = 1.0f;
+		*most = 1000.0f;
+		return &style->font_weight;
 	default:
 		return NULL;
 	}
@@ -27768,6 +27829,75 @@ cascade_animation_shape_length(
 	return cascade_length_add(holder, a, out);
 }
 
+/* Mixes one command of a shape() at a share (or adds ca onto cb when add is set).  Returns 0 when incompatible. */
+static int
+cascade_animation_shape_command(
+	struct css_calc_holder *holder,
+	const struct css_shape_command *ca,
+	const struct css_shape_command *cb,
+	float share,
+	int add,
+	struct css_shape_command *out)
+{
+	const struct css_length *ra;
+	const struct css_length *rb;
+	unsigned ctrl;
+	int axis;
+	int ok;
+
+	/* Both commands must share kind and relative-vs-absolute mode. */
+	if (ca->kind != cb->kind || ca->by != cb->by)
+		return 0;
+
+	/* Copies the baseline fields, then mixes the command's numeric parameters. */
+	*out = *ca;
+	ok = 1;
+	switch (ca->kind) {
+	case CSS_SHAPE_CLOSE:
+		break;
+	case CSS_SHAPE_HLINE:
+	case CSS_SHAPE_VLINE:
+		ok = cascade_animation_shape_length(holder, &ca->point[0], &cb->point[0], share, add, 0, &out->point[0]);
+		break;
+	case CSS_SHAPE_MOVE:
+	case CSS_SHAPE_LINE:
+		for (axis = 0; axis < 2 && ok; axis++)
+			ok = cascade_animation_shape_length(holder, &ca->point[axis], &cb->point[axis], share, add, 0, &out->point[axis]);
+		break;
+	case CSS_SHAPE_CURVE:
+	case CSS_SHAPE_SMOOTH:
+		if (ca->controls != cb->controls)
+			return 0;
+		for (axis = 0; axis < 2 && ok; axis++)
+			ok = cascade_animation_shape_length(holder, &ca->point[axis], &cb->point[axis], share, add, 0, &out->point[axis]);
+		for (ctrl = 0; ctrl < ca->controls && ok; ctrl++) {
+			if (ca->anchor[ctrl] != cb->anchor[ctrl])
+				return 0;
+			for (axis = 0; axis < 2 && ok; axis++)
+				ok = cascade_animation_shape_length(holder, &ca->control[ctrl][axis], &cb->control[ctrl][axis], share, add, 0, &out->control[ctrl][axis]);
+		}
+		break;
+	case CSS_SHAPE_ARC:
+		for (axis = 0; axis < 2 && ok; axis++)
+			ok = cascade_animation_shape_length(holder, &ca->point[axis], &cb->point[axis], share, add, 0, &out->point[axis]);
+		out->radii = (ca->radii == 2U || cb->radii == 2U) ? 2U : 1U;
+		for (axis = 0; axis < (int)out->radii && ok; axis++) {
+			ra = axis < (int)ca->radii ? &ca->radius[axis] : &ca->radius[0];
+			rb = axis < (int)cb->radii ? &cb->radius[axis] : &cb->radius[0];
+			ok = cascade_animation_shape_length(holder, ra, rb, share, add, 0, &out->radius[axis]);
+		}
+		out->sweep = share < 0.5f ? ca->sweep : cb->sweep;
+		out->large = share < 0.5f ? ca->large : cb->large;
+		out->rotate = add ? ca->rotate + cb->rotate : ca->rotate + (cb->rotate - ca->rotate) * share;
+		break;
+	default:
+		return 0;
+	}
+
+	/* Reports whether every component mixed cleanly. */
+	return ok;
+}
+
 /*
  * Mixes two basic shapes of the same kind and reference box at a share into a shape the engine keeps: each length of
  * circle(), ellipse(), inset() or polygon() (of as many vertices) mixed, the center from the start sides, a corner that is
@@ -27784,6 +27914,7 @@ cascade_animation_shape(
 {
 	struct css_shape shape;
 	struct css_length (*points)[2];
+	struct css_shape_command *commands;
 	struct css_length zero;
 	struct css_length center[2];
 	unsigned index;
@@ -27842,12 +27973,76 @@ cascade_animation_shape(
 		free(points);
 		ok = shape.points != NULL;
 		break;
+	case CSS_SHAPE_PATH:
+		if (a->path_data != NULL || b->path_data != NULL ||
+		    a->evenodd != b->evenodd || a->command_count != b->command_count)
+			return NULL;
+		for (axis = 0; axis < 2 && ok; axis++)
+			ok = cascade_animation_shape_length(&engine->home->calc_holder, &a->from[axis], &b->from[axis], share, add, 0, &shape.from[axis]);
+		if (ok && a->command_count > 0U) {
+			commands = calloc(a->command_count, sizeof(*commands));
+			if (commands == NULL)
+				return NULL;
+			for (index = 0; index < a->command_count && ok; index++) {
+				ok = cascade_animation_shape_command(&engine->home->calc_holder,
+								     &a->commands[index],
+								     &b->commands[index],
+								     share,
+								     add,
+								     &commands[index]);
+			}
+			shape.commands = ok ? cascade_keep(engine, commands, a->command_count * sizeof(*commands)) : NULL;
+			free(commands);
+			ok = shape.commands != NULL;
+		}
+		break;
 	default:
 		return NULL;
 	}
 	if (!ok)
 		return NULL;
 	return cascade_keep(engine, &shape, sizeof(shape));
+}
+
+/* Mixes two oblique font-style angles linearly within [-90deg, 90deg]; bare oblique defaults to 14deg. */
+static int
+cascade_animation_font_style(
+	const struct css_style *from,
+	const struct css_style *to,
+	float share,
+	struct css_style *style)
+{
+	float angle_from;
+	float angle_to;
+	float angle;
+
+	/* Only two oblique values interpolate smoothly. */
+	if ((from->font_style != CSS_FONT_STYLE_OBLIQUE && from->font_style != CSS_FONT_STYLE_OBLIQUE_ANGLE) ||
+	    (to->font_style != CSS_FONT_STYLE_OBLIQUE && to->font_style != CSS_FONT_STYLE_OBLIQUE_ANGLE))
+		return 0;
+
+	/* Interpolates the slant angle and clamps it to [-90deg, 90deg]. */
+	angle_from = from->font_style == CSS_FONT_STYLE_OBLIQUE_ANGLE ? from->font_oblique : 14.0f;
+	angle_to = to->font_style == CSS_FONT_STYLE_OBLIQUE_ANGLE ? to->font_oblique : 14.0f;
+	angle = angle_from + (angle_to - angle_from) * share;
+	if (angle < -90.0f)
+		angle = -90.0f;
+	if (angle > 90.0f)
+		angle = 90.0f;
+
+	/* Stores normal for 0deg, otherwise an explicit oblique angle. */
+	if (angle == 0.0f) {
+		style->font_style = CSS_FONT_STYLE_NORMAL;
+		style->font_oblique = 0.0f;
+		style->font_italic = 0;
+	} else {
+		style->font_style = CSS_FONT_STYLE_OBLIQUE_ANGLE;
+		style->font_oblique = angle;
+		style->font_italic = angle > 0.0f;
+	}
+
+	/* Reports a smooth font-style mix. */
+	return 1;
 }
 
 /*
@@ -28077,6 +28272,8 @@ cascade_animation_mix(
 		style->offset_position[0] = edges[0];
 		style->offset_position[1] = edges[1];
 		return 1;
+	case CSS_PROP_FONT_STYLE:
+		return cascade_animation_font_style(from, to, share, style);
 	case CSS_PROP_OFFSET_PATH:
 		/* Two path() or two ray() values mix into one the shared table keeps. */
 		return cascade_offset_path_mix(intern, holder, from->offset_path, to->offset_path, share, style);
@@ -28101,6 +28298,8 @@ cascade_animation_mix(
 		mixed = *cascade_animation_number(from, group, &least, &most);
 		mixed += (*cascade_animation_number(to, group, &least, &most) - mixed) * share;
 		*number = mixed < least ? least : mixed > most ? most : mixed;
+		if (group == CSS_PROP_FONT_WEIGHT)
+			style->text_target.font_weight = style->font_weight;
 		return 1;
 	}
 	length = cascade_animation_length(style, group, &nonnegative);

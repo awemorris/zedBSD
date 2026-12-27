@@ -308,6 +308,7 @@ text_system_open_with(
 	memset(system, 0, sizeof(*system));
 	system->generation = font_generation_next();
 	system->select_serial = font_generation_next();
+	system->prepare_serial = system->select_serial;
 
 	/* The sans font must open. */
 	error = font_open_face(&system->faces[TEXT_FACE_SANS], paths->sans, 0);
@@ -627,6 +628,7 @@ text_declare_face(
 	system->unloaded++;
 	portable_atomic_store(&system->family_count, system->family_count + 1, PORTABLE_RELEASE);
 	portable_atomic_store(&system->select_serial, font_generation_next(), PORTABLE_RELEASE);
+	portable_atomic_store(&system->prepare_serial, font_generation_next(), PORTABLE_RELEASE);
 
 	/* Succeeded: the face is declared (text_faces_declared forgets the glyphs it may change). */
 	return 0;
@@ -693,6 +695,7 @@ text_auto_weight(
 	composite->any_auto = 1;
 	member->weight_auto = 1;
 	portable_atomic_store(&system->select_serial, font_generation_next(), PORTABLE_RELEASE);
+	portable_atomic_store(&system->prepare_serial, font_generation_next(), PORTABLE_RELEASE);
 }
 
 /*
@@ -819,7 +822,7 @@ font_open_member(
 	if (error != 0)
 		return error;
 
-	/* The declared face is open, and a character may now be drawn from it. */
+	/* The declared face is open, and a character may now be drawn from it (prepare_serial stays: boxes covering its range are rebuilt). */
 	if (member->state == TEXT_DECLARED_WANTED)
 		system->wanted--;
 	if (member->state == TEXT_DECLARED_UNLOADED)
@@ -1114,6 +1117,7 @@ text_fail_face(
 	system->composites[member->composite].live--;
 	member->state = TEXT_DECLARED_FAILED;
 	portable_atomic_store(&system->select_serial, font_generation_next(), PORTABLE_RELEASE);
+	portable_atomic_store(&system->prepare_serial, font_generation_next(), PORTABLE_RELEASE);
 
 	/* A glyph cached while the member was awaited came from another face, and the font may now be drawn from the next composite. */
 	if (system->chain_count > 0)
@@ -2028,6 +2032,14 @@ text_select_serial(
 	const struct text_system *system)
 {
 	return portable_atomic_load(&system->select_serial, PORTABLE_ACQUIRE);
+}
+
+/* Reports the serial under which reused boxes need no font re-preparation (advances on declare, auto-weight, or fail). */
+uint64_t
+text_prepare_serial(
+	const struct text_system *system)
+{
+	return portable_atomic_load(&system->prepare_serial, PORTABLE_ACQUIRE);
 }
 
 /* Tells whether a face of the system is open (another thread may be opening it). */

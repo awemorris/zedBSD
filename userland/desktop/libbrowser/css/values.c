@@ -94,6 +94,7 @@ enum values_shorthand {
 	SHORT_FLEX,
 	SHORT_FLEX_FLOW,
 	SHORT_GAP,
+	SHORT_MARKER,
 	SHORT_COLUMNS,
 	SHORT_WEBKIT_COLUMN_BREAK_BEFORE,
 	SHORT_WEBKIT_COLUMN_BREAK_AFTER,
@@ -140,6 +141,7 @@ enum values_shorthand {
 	SHORT_SCALE,
 	SHORT_TRANSITION,
 	SHORT_MASK,
+	SHORT_WEBKIT_MASK,
 	SHORT_MASK_POSITION,
 	SHORT_MASK_SIZE,
 	SHORT_WEBKIT_MASK_CLIP,
@@ -211,7 +213,9 @@ struct values_bg_layer {
 enum values_layer_kind {
 	VALUES_LAYER_BACKGROUND,
 	VALUES_LAYER_MASK,
-	VALUES_LAYER_MASK_LATER
+	VALUES_LAYER_MASK_LATER,
+	VALUES_LAYER_WEBKIT_MASK,
+	VALUES_LAYER_WEBKIT_MASK_LATER
 };
 
 /*
@@ -449,6 +453,8 @@ static const struct values_name values_names[] = {
 	{ "appearance", CSS_PROP_APPEARANCE },
 	{ "-webkit-appearance", CSS_PROP_APPEARANCE },
 	{ "word-break", CSS_PROP_WORD_BREAK },
+	{ "line-break", CSS_PROP_LINE_BREAK },
+	{ "-webkit-line-break", CSS_PROP_WEBKIT_LINE_BREAK },
 	{ "overflow-wrap", CSS_PROP_OVERFLOW_WRAP },
 	{ "word-wrap", CSS_PROP_OVERFLOW_WRAP },
 	{ "ruby-position", CSS_PROP_RUBY_POSITION },
@@ -474,6 +480,10 @@ static const struct values_name values_names[] = {
 	{ "fill-rule", CSS_PROP_FILL_RULE },
 	{ "clip-rule", CSS_PROP_CLIP_RULE },
 	{ "mask-type", CSS_PROP_MASK_TYPE },
+	{ "marker-start", CSS_PROP_MARKER_START },
+	{ "marker-mid", CSS_PROP_MARKER_MID },
+	{ "marker-end", CSS_PROP_MARKER_END },
+	{ "marker", SHORT_MARKER },
 	{ "text-anchor", CSS_PROP_TEXT_ANCHOR },
 	{ "dominant-baseline", CSS_PROP_DOMINANT_BASELINE },
 	{ "stop-color", CSS_PROP_STOP_COLOR },
@@ -585,7 +595,7 @@ static const struct values_name values_names[] = {
 	{ "mask-size", SHORT_MASK_SIZE },
 	{ "-webkit-mask-size", SHORT_MASK_SIZE },
 	{ "mask", SHORT_MASK },
-	{ "-webkit-mask", SHORT_MASK },
+	{ "-webkit-mask", SHORT_WEBKIT_MASK },
 	{ "mask-clip", CSS_PROP_MASK_CLIP },
 	{ "-webkit-mask-clip", SHORT_WEBKIT_MASK_CLIP },
 	{ "mask-origin", CSS_PROP_MASK_ORIGIN },
@@ -1425,6 +1435,26 @@ static const struct values_keyword values_word_break[] = {
 	{ NULL, 0 }
 };
 
+/* The keywords of line-break. */
+static const struct values_keyword values_line_break[] = {
+	{ "auto", CSS_LINE_BREAK_AUTO },
+	{ "loose", CSS_LINE_BREAK_LOOSE },
+	{ "normal", CSS_LINE_BREAK_NORMAL },
+	{ "strict", CSS_LINE_BREAK_STRICT },
+	{ "anywhere", CSS_LINE_BREAK_ANYWHERE },
+	{ NULL, 0 }
+};
+
+/* The keywords of -webkit-line-break (after-white-space maps to auto; anywhere is not accepted). */
+static const struct values_keyword values_webkit_line_break[] = {
+	{ "auto", CSS_LINE_BREAK_AUTO },
+	{ "loose", CSS_LINE_BREAK_LOOSE },
+	{ "normal", CSS_LINE_BREAK_NORMAL },
+	{ "strict", CSS_LINE_BREAK_STRICT },
+	{ "after-white-space", CSS_LINE_BREAK_AUTO },
+	{ NULL, 0 }
+};
+
 /* The keywords of ruby-position, ruby-align and ruby-overhang. */
 static const struct values_keyword values_ruby_position[] = {
 	{ "over", CSS_RUBY_POSITION_OVER },
@@ -2021,7 +2051,7 @@ static int values_size_parts(struct css_parse *parse, const struct values_part *
 static int values_background_position(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_background_size(struct css_parse *parse, const struct css_token *tokens, size_t count, int duplicate_single, struct css_declaration *out, size_t *made);
 static int values_mask_pair(struct css_parse *parse, const struct css_token *tokens, size_t count, int size, struct css_declaration *out, size_t *made);
-static int values_mask(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_mask(struct css_parse *parse, const struct css_token *tokens, size_t count, int webkit, struct css_declaration *out, size_t *made);
 static int values_mask_property(int property);
 static int values_mask_word(const struct values_keyword *table, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_mask_word_list(struct css_parse *parse, int property, const struct values_keyword *table, const struct css_token *tokens,
@@ -2043,6 +2073,7 @@ static int values_content(struct css_parse *parse, const struct css_token *token
 static int values_counters(struct css_parse *parse, const struct css_token *tokens, size_t count, int fallback, struct css_value *value);
 static int values_quotes(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_pair(struct css_parse *parse, int first, int second, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_marker(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_columns(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_webkit_column_break(int property, int inside, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_calc(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
@@ -2620,7 +2651,9 @@ css_parse_property(
 	case SHORT_WEBKIT_BACKGROUND_SIZE:
 		return values_background_size(parse, tokens, count, 1, out, out_count);
 	case SHORT_MASK:
-		return values_mask(parse, tokens, count, out, out_count);
+		return values_mask(parse, tokens, count, 0, out, out_count);
+	case SHORT_WEBKIT_MASK:
+		return values_mask(parse, tokens, count, 1, out, out_count);
 	case SHORT_MASK_POSITION:
 	case SHORT_MASK_SIZE:
 		return values_mask_pair(parse, tokens, count, property == SHORT_MASK_SIZE, out, out_count);
@@ -2759,6 +2792,8 @@ css_parse_property(
 		return values_webkit_column_break(CSS_PROP_BREAK_INSIDE, 1, tokens, count, out, out_count);
 	case SHORT_GAP:
 		return values_pair(parse, CSS_PROP_ROW_GAP, CSS_PROP_COLUMN_GAP, tokens, count, out, out_count);
+	case SHORT_MARKER:
+		return values_marker(parse, tokens, count, out, out_count);
 	case SHORT_BORDER_RADIUS:
 		return values_border_radius(parse, tokens, count, out, out_count);
 	case SHORT_RADIUS_TOP_LEFT:
@@ -9505,9 +9540,10 @@ values_single(
 				error = wb_units_append(&joined, tokens[at].text, tokens[at].length);
 			if (css_ident_equal(&tokens[at], "transform") || css_ident_equal(&tokens[at], "perspective") ||
 			    css_ident_equal(&tokens[at], "translate") || css_ident_equal(&tokens[at], "rotate") ||
-			    css_ident_equal(&tokens[at], "scale") || css_ident_equal(&tokens[at], "contain") ||
-			    css_ident_equal(&tokens[at], "offset-path"))
+			    css_ident_equal(&tokens[at], "scale") || css_ident_equal(&tokens[at], "offset-path"))
 				value->keyword |= CSS_WILL_CHANGE_FIXED | CSS_WILL_CHANGE_CONTEXT;
+			if (css_ident_equal(&tokens[at], "contain"))
+				value->keyword |= CSS_WILL_CHANGE_CONTAIN | CSS_WILL_CHANGE_CONTEXT;
 			if (css_ident_equal(&tokens[at], "filter") || css_ident_equal(&tokens[at], "backdrop-filter"))
 				value->keyword |= CSS_WILL_CHANGE_FIXED | CSS_WILL_CHANGE_BACKDROP | CSS_WILL_CHANGE_INLINE | CSS_WILL_CHANGE_CONTEXT;
 			if (css_ident_equal(&tokens[at], "opacity"))
@@ -10010,6 +10046,18 @@ values_single(
 
 		/* Succeeded: the selected native scalar component was parsed. */
 		return 0;
+	}
+
+	/* marker-start, marker-mid and marker-end take none or url(). */
+	if (property == CSS_PROP_MARKER_START || property == CSS_PROP_MARKER_MID || property == CSS_PROP_MARKER_END) {
+		if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none")) {
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = 0;
+			return 0;
+		}
+		if (tokens[0].type == CSS_TOKEN_URL || (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "url")))
+			return values_url(parse, tokens, count, value);
+		return EINVAL;
 	}
 
 	/* clip takes auto or rect(). */
@@ -10616,6 +10664,12 @@ values_single(
 	case CSS_PROP_WORD_BREAK:
 		table = values_word_break;
 		break;
+	case CSS_PROP_LINE_BREAK:
+		table = values_line_break;
+		break;
+	case CSS_PROP_WEBKIT_LINE_BREAK:
+		table = values_webkit_line_break;
+		break;
 	case CSS_PROP_OVERFLOW_WRAP:
 		table = values_overflow_wrap;
 		break;
@@ -10859,7 +10913,7 @@ values_single(
 		return 0;
 	}
 
-	/* column-count: auto or a positive integer (0 for auto). */
+	/* column-count: auto or a positive integer, clamped to 65535 (0 for auto). */
 	if (property == CSS_PROP_COLUMN_COUNT) {
 		value->kind = CSS_VALUE_NUMBER;
 		if (css_ident_equal(&tokens[0], "auto")) {
@@ -10868,7 +10922,7 @@ values_single(
 		}
 		if (tokens[0].type != CSS_TOKEN_NUMBER || !tokens[0].integer || tokens[0].number < 1)
 			return EINVAL;
-		value->number = (float)tokens[0].number;
+		value->number = tokens[0].number > 65535.0 ? 65535.0f : (float)tokens[0].number;
 		return 0;
 	}
 
@@ -12248,6 +12302,11 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_ROW_GAP, value);
 		values_add(out, made, CSS_PROP_COLUMN_GAP, value);
 		return;
+	case SHORT_MARKER:
+		values_add(out, made, CSS_PROP_MARKER_START, value);
+		values_add(out, made, CSS_PROP_MARKER_MID, value);
+		values_add(out, made, CSS_PROP_MARKER_END, value);
+		return;
 	case SHORT_COLUMNS:
 		values_add(out, made, CSS_PROP_COLUMN_WIDTH, value);
 		values_add(out, made, CSS_PROP_COLUMN_COUNT, value);
@@ -12454,6 +12513,7 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_MASK_SIZE_HEIGHT, value);
 		return;
 	case SHORT_MASK:
+	case SHORT_WEBKIT_MASK:
 		values_add(out, made, CSS_PROP_MASK_IMAGE, value);
 		values_add(out, made, CSS_PROP_MASK_REPEAT, value);
 		values_add(out, made, CSS_PROP_MASK_POSITION_X, value);
@@ -12740,9 +12800,12 @@ values_layer_of(
 	size_t position_end;
 	size_t size_count;
 	size_t repeat_count;
+	size_t repeat_end;
 	size_t between;
 	size_t index;
 	size_t rest;
+	int is_webkit_mask;
+	int is_later_mask;
 	int after_slash;
 	int slash_seen;
 	int sized;
@@ -12788,6 +12851,9 @@ values_layer_of(
 	position_end = 0;
 	size_count = 0;
 	repeat_count = 0;
+	repeat_end = 0;
+	is_webkit_mask = mask == VALUES_LAYER_WEBKIT_MASK || mask == VALUES_LAYER_WEBKIT_MASK_LATER;
+	is_later_mask = mask == VALUES_LAYER_MASK_LATER || mask == VALUES_LAYER_WEBKIT_MASK_LATER;
 	after_slash = 0;
 	slash_seen = 0;
 	attachment_seen = 0;
@@ -12850,7 +12916,7 @@ values_layer_of(
 		}
 
 		/* A function that makes an image and is not read here is a layer of no image past a mask's first. */
-		if (mask == VALUES_LAYER_MASK_LATER) {
+		if (is_later_mask) {
 			error = values_mask_unread_image(parse, &tokens[index], rest);
 			if (error == ENOMEM)
 				return error;
@@ -12919,8 +12985,10 @@ values_layer_of(
 			continue;
 		}
 
-		/* A mask's box: the first is the origin and, unless another follows, the clip as well; no-clip is a clip only. */
+		/* A mask's box: the first is the origin and, unless another follows, the clip as well; no-clip is standard mask only. */
 		if (mask && values_keyword(values_mask_shorthand_boxes, &tokens[index], &keyword)) {
+			if (is_webkit_mask && keyword == CSS_MASK_NO_CLIP)
+				return EINVAL;
 			if (!origin_seen && keyword != CSS_MASK_NO_CLIP) {
 				origin_seen = 1;
 				origin = keyword;
@@ -12954,8 +13022,11 @@ values_layer_of(
 			continue;
 		}
 
-		/* The -webkit- form clips to the text, too. */
-		if (mask == VALUES_LAYER_MASK_LATER && tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "text")) {
+		/* The -webkit-mask shorthand accepts text as a clip box in any layer. */
+		if (is_webkit_mask && tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "text")) {
+			if (clip_seen)
+				return EINVAL;
+			clip_seen = 1;
 			index += rest;
 			continue;
 		}
@@ -12996,12 +13067,19 @@ values_layer_of(
 			continue;
 		}
 
-		/* A repeat keyword. */
+		/* A repeat keyword (two repeat keywords must be adjacent, with only whitespace between them). */
 		found = values_keyword(values_repeat, &tokens[index], &keyword);
 		if (found && repeat_count < 2) {
+			if (repeat_count > 0) {
+				for (between = repeat_end; between < index; between++) {
+					if (tokens[between].type != CSS_TOKEN_WHITESPACE)
+						return EINVAL;
+				}
+			}
 			repeats[repeat_count] = &tokens[index];
 			repeat_count++;
 			index += rest;
+			repeat_end = index;
 			continue;
 		}
 
@@ -13222,11 +13300,11 @@ values_animation_single(
 	    property != CSS_PROP_ANIMATION_DURATION && property != CSS_PROP_ANIMATION_DELAY)
 		return EINVAL;
 	if (property == CSS_PROP_ANIMATION_NAME) {
-		if (tokens[0].type != CSS_TOKEN_IDENT)
+		if (tokens[0].type != CSS_TOKEN_IDENT && tokens[0].type != CSS_TOKEN_STRING)
 			return EINVAL;
 		value->kind = CSS_VALUE_KEYWORD;
 		value->keyword = 0;
-		if (css_ident_equal(&tokens[0], "none"))
+		if (tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none"))
 			return 0;
 		value->keyword = 2;
 		value->ident = css_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
@@ -13628,11 +13706,19 @@ values_animation_one(
 			have_iterations = 1;
 			continue;
 		}
-		/* Anything else that is not a name is passed over whole (a function with its arguments). */
-		if (tokens[index].type != CSS_TOKEN_IDENT) {
-			index += values_function_length(tokens + index, count - index) - 1U;
+		/* A string names a @keyframes rule; any other non-identifier token is invalid. */
+		if (tokens[index].type == CSS_TOKEN_STRING) {
+			if (have_name)
+				return EINVAL;
+			have_name = 2;
+			error = values_animation_single(parse, CSS_PROP_ANIMATION_NAME, &tokens[index], 1, &value);
+			if (error != 0)
+				return error;
+			values_add(out, made, CSS_PROP_ANIMATION_NAME, &value);
 			continue;
 		}
+		if (tokens[index].type != CSS_TOKEN_IDENT)
+			return EINVAL;
 		if (!have_iterations && css_ident_equal(&tokens[index], "infinite")) {
 			iterations = -1.0f;
 			have_iterations = 1;
@@ -14988,6 +15074,7 @@ values_mask(
 	struct css_parse *parse,
 	const struct css_token *tokens,
 	size_t count,
+	int webkit,
 	struct css_declaration *out,
 	size_t *made)
 {
@@ -15035,9 +15122,10 @@ values_mask(
 	next = 0;
 	entry = 0;
 	while (values_list_next(tokens, count, &next, &start, &length)) {
-		kind = VALUES_LAYER_MASK;
-		if (entry > 0)
-			kind = VALUES_LAYER_MASK_LATER;
+		if (webkit)
+			kind = entry > 0 ? VALUES_LAYER_WEBKIT_MASK_LATER : VALUES_LAYER_WEBKIT_MASK;
+		else
+			kind = entry > 0 ? VALUES_LAYER_MASK_LATER : VALUES_LAYER_MASK;
 		error = values_layer_of(parse, tokens + start, length, 0, kind, &layer);
 		if (error != 0)
 			return error;
@@ -19246,6 +19334,40 @@ values_intrinsic_size(
 	return 0;
 }
 
+/* Parses the marker shorthand (none or url()) into marker-start, marker-mid and marker-end. */
+static int
+values_marker(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_value parsed;
+	int error;
+
+	/* Accepts none or a url() reference. */
+	memset(&parsed, 0, sizeof(parsed));
+	if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none")) {
+		parsed.kind = CSS_VALUE_KEYWORD;
+		parsed.keyword = 0;
+		error = 0;
+	} else if (tokens[0].type == CSS_TOKEN_URL ||
+	    (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "url"))) {
+		error = values_url(parse, tokens, count, &parsed);
+	} else {
+		error = EINVAL;
+	}
+	if (error != 0)
+		return error;
+
+	/* Expands the parsed reference to all three marker longhands. */
+	values_add(out, made, CSS_PROP_MARKER_START, &parsed);
+	values_add(out, made, CSS_PROP_MARKER_MID, &parsed);
+	values_add(out, made, CSS_PROP_MARKER_END, &parsed);
+	return 0;
+}
+
 /* Parses clip-path: a url() as the reference to a clipPath; none, a basic shape or a reference box as values_clip_shape does. */
 static int
 values_clip_path(
@@ -20082,6 +20204,7 @@ values_shape_arc(
 	size_t found,
 	struct css_declared_shape_command *command)
 {
+	struct values_fixed fixed;
 	float degrees;
 	size_t end;
 	size_t index;
@@ -20142,9 +20265,17 @@ values_shape_arc(
 				return EINVAL;
 			have_rotate = 1;
 			index++;
-			if (index >= found || spans[index] != 1U)
+			if (index >= found)
 				return EINVAL;
-			error = values_angle(items[index], &degrees);
+			if (spans[index] == 1U) {
+				error = values_angle(items[index], &degrees);
+			} else {
+				error = values_fixed_calc(items[index], spans[index], &fixed);
+				if (error == 0 && fixed.type != VALUES_FIXED_ANGLE)
+					error = EINVAL;
+				if (error == 0)
+					degrees = (float)fixed.value;
+			}
 			if (error != 0)
 				return error;
 			command->rotate = degrees;

@@ -3832,6 +3832,7 @@ input_move_focus(
 	int remote;
 	int hushed;
 	int blocked;
+	long order;
 	int error;
 
 	/* The one that lost the focus with a frame hears of it first, and may take the new one away. */
@@ -3926,9 +3927,11 @@ input_move_focus(
 		if (error != 0)
 			return error;
 
-		/* A listener of change or blur that moved the focus itself, or took the new element or its document away, ends this move (focusout then tells of no new element). */
+		/* A listener of change or blur that moved the focus itself, or took the new element or its document away or made it unfocusable, ends this move (focusout then tells of no new element). */
 		blocked = page->focused != NULL || input_focus_document(page) != old_document;
 		if (!input_shown_document(page, document, element))
+			blocked = 1;
+		else if (element != NULL && !remote && !input_focusable(page, element, &order))
 			blocked = 1;
 		error = bind_fire_focus_event(page_input_window(page, &old->node), &old->node, "focusout", 1, blocked ? NULL : related);
 		if (error != 0)
@@ -3936,6 +3939,8 @@ input_move_focus(
 		if (blocked || page->focused != NULL || input_focus_document(page) != old_document)
 			return 0;
 		if (!input_shown_document(page, document, element))
+			return 0;
+		if (element != NULL && !remote && !input_focusable(page, element, &order))
 			return 0;
 	}
 
@@ -5192,4 +5197,5 @@ input_reveal(
 	if (node->type != DOM_ELEMENT)
 		return;
 	bind_scroll_focus_into_view(window, (struct dom_element *)node);
+	page_textarea_reveal(page, element);
 }

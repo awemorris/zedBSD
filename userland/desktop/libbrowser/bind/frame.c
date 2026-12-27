@@ -744,13 +744,13 @@ bind_frame_child(
 	const struct dom_element *element;
 	const struct vm_realm *realm;
 
-	/* Only an HTML iframe or object holds a frame. */
+	/* Only an HTML iframe, object or embed holds a frame. */
 	if (node->type != DOM_ELEMENT)
 		return NULL;
 	element = (const struct dom_element *)node;
 	if (element->ns != DOM_NS_HTML)
 		return NULL;
-	if (element->tag != DOM_TAG_IFRAME && element->tag != DOM_TAG_OBJECT)
+	if (element->tag != DOM_TAG_IFRAME && element->tag != DOM_TAG_OBJECT && element->tag != DOM_TAG_EMBED)
 		return NULL;
 
 	/* Its published context, if there is one. */

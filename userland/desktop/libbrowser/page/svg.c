@@ -67,6 +67,7 @@
 #include "page/page.h"
 #include "svg/svg-conditions.h"
 #include "vector/vec-stroke.h"
+#include "xml/dom.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -135,6 +136,7 @@
 
 /* The most patterns drawn at once, each inside the content of the one before. */
 #define SVG_PATTERN_DEPTH	8
+#define SVG_MARKER_DEPTH	8
 
 /* The most pixels of a side of a pattern's tile. */
 #define SVG_PATTERN_SIDE	4096
@@ -229,6 +231,10 @@ struct svg_style {
 	/* The id of the paint server (a gradient) the fill and the stroke name with a url(); empty for a plain paint. */
 	char fill_ref[SVG_REF_MAX];
 	char stroke_ref[SVG_REF_MAX];
+	/* The ids of the marker elements for the start, middle and end vertices; empty for none. */
+	char marker_start[SVG_REF_MAX];
+	char marker_mid[SVG_REF_MAX];
+	char marker_end[SVG_REF_MAX];
 	/* Whether a reference that names no usable server paints what follows it (the fill or stroke, or currentColor) instead of nothing. */
 	int fill_fallback;
 	int stroke_fallback;
@@ -397,6 +403,9 @@ struct svg_run {
 	/* The patterns being drawn: none is drawn inside itself. */
 	const struct dom_element *patterns[SVG_PATTERN_DEPTH];
 	int pattern_count;
+	/* The markers being drawn: none is drawn inside itself. */
+	const struct dom_element *markers[SVG_MARKER_DEPTH];
+	int marker_count;
 	/* The tiles kept, and the one replaced next. */
 	struct svg_kept_tile tiles[SVG_TILES_KEPT];
 	int tiles_next;
@@ -613,7 +622,8 @@ static const char *const svg_fast_style_names[] = {
 	"stroke", "stroke-width", "stroke-opacity", "stroke-linecap",
 	"stroke-linejoin", "stroke-miterlimit", "stroke-dasharray",
 	"stroke-dashoffset", "color", "font-weight", "font-family",
-	"text-anchor", "dominant-baseline", "alignment-baseline", "visibility"
+	"text-anchor", "dominant-baseline", "alignment-baseline", "visibility",
+	"marker-start", "marker-mid", "marker-end"
 };
 
 /*
@@ -799,6 +809,8 @@ static int svg_text_color_glyph(struct svg_text *text, const struct dom_element 
 static int svg_draw_text(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_text_box(struct svg_run *run, const struct dom_element *element, const struct svg_style *style, float box[4], int *has);
 static int svg_paint_shape(struct svg_canvas *canvas, const struct dom_element *element, struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style);
+static int svg_has_markers(const struct dom_element *element, const struct svg_style *style);
+static int svg_paint_markers(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_shape_covers(const struct svg_shape *shape, float x, float y, enum svg_rule rule);
 
 /* The sink that draws on the canvas's own pixels. */
@@ -1146,6 +1158,12 @@ svg_size(
 	height *= shrink;
 	pixel_width = svg_side(width);
 	pixel_height = svg_side(height);
+	if (shrink < 1.0f) {
+		if (pixel_width < 1 && fit_width > 0.0f)
+			pixel_width = 1;
+		if (pixel_height < 1 && fit_height > 0.0f)
+			pixel_height = 1;
+	}
 	if (pixel_width < 1 || pixel_height < 1)
 		return EINVAL;
 
@@ -1265,6 +1283,9 @@ svg_style_start(
 	style->invisible = 0;
 	style->fill_ref[0] = '\0';
 	style->stroke_ref[0] = '\0';
+	style->marker_start[0] = '\0';
+	style->marker_mid[0] = '\0';
+	style->marker_end[0] = '\0';
 	style->fill_fallback = 0;
 	style->stroke_fallback = 0;
 	style->css = run->scratch != NULL ? run->root_style : NULL;
@@ -1599,6 +1620,7 @@ svg_never_drawn(
 	    svg_name_is(element, "desc") ||
 	    svg_name_is(element, "symbol") ||
 	    svg_name_is(element, "pattern") ||
+	    svg_name_is(element, "marker") ||
 	    svg_name_is(element, "foreignObject");
 }
 
@@ -2123,8 +2145,8 @@ svg_draw_element(
 	struct svg_shape shape;
 	int error;
 
-	/* A shape with neither a fill nor a stroke draws nothing. */
-	if (style->fill_none && style->stroke_none)
+	/* A shape with neither a fill, a stroke nor markers draws nothing. */
+	if (style->fill_none && style->stroke_none && !svg_has_markers(element, style))
 		return 0;
 	memset(&shape, 0, sizeof(shape));
 
@@ -2252,6 +2274,10 @@ svg_paint_shape(
 			error = svg_stroke(canvas, element, shape, matrix, style, color, alpha, use);
 		svg_tile_release(&tile);
 	}
+
+	if (error == 0 && !canvas->run->hit_mode && canvas->run->clip_count <= canvas->run->mask_count &&
+	    svg_has_markers(element, style))
+		error = svg_paint_markers(canvas, element, matrix, style);
 
 	/* A hit test notes the shape that covers its point, or the outermost <use> it is drawn for. */
 	if (canvas->run->hit_covered)
@@ -5559,16 +5585,29 @@ svg_style_apply(
 		cursor = value;
 		while (svg_is_space(*cursor))
 			cursor++;
-		if (strncmp(cursor, "bolder", 6) == 0 && svg_at_end(cursor + 6))
-			style->font_weight = style->font_weight < 600 ? 700 : 900;
-		else if (strncmp(cursor, "bold", 4) == 0 && svg_at_end(cursor + 4))
+		if (strncmp(cursor, "bolder", 6) == 0 && svg_at_end(cursor + 6)) {
+			if (style->font_weight < 350)
+				style->font_weight = 400;
+			else if (style->font_weight < 550)
+				style->font_weight = 700;
+			else if (style->font_weight < 750)
+				style->font_weight = 900;
+		} else if (strncmp(cursor, "bold", 4) == 0 && svg_at_end(cursor + 4)) {
 			style->font_weight = 700;
-		else if (strncmp(cursor, "normal", 6) == 0 && svg_at_end(cursor + 6))
+		} else if (strncmp(cursor, "normal", 6) == 0 && svg_at_end(cursor + 6)) {
 			style->font_weight = 400;
-		else if (strncmp(cursor, "lighter", 7) == 0 && svg_at_end(cursor + 7))
-			style->font_weight = style->font_weight > 500 ? 400 : 100;
-		else if (svg_lone_number(&cursor, &number) && number >= 1.0f && number <= 1000.0f && svg_at_end(cursor))
+		} else if (strncmp(cursor, "lighter", 7) == 0 && svg_at_end(cursor + 7)) {
+			if (style->font_weight < 100)
+				;
+			else if (style->font_weight < 550)
+				style->font_weight = 100;
+			else if (style->font_weight < 750)
+				style->font_weight = 400;
+			else
+				style->font_weight = 700;
+		} else if (svg_lone_number(&cursor, &number) && number >= 1.0f && number <= 1000.0f && svg_at_end(cursor)) {
 			style->font_weight = (int)number;
+		}
 	} else if (strcmp(name, "font-family") == 0) {
 		svg_family_parse(value, &style->monospace);
 	} else if (strcmp(name, "text-anchor") == 0) {
@@ -5585,6 +5624,21 @@ svg_style_apply(
 			style->invisible = 0;
 		else if (strncmp(value, "hidden", 6) == 0 || strncmp(value, "collapse", 8) == 0)
 			style->invisible = 1;
+	} else if (strcmp(name, "marker-start") == 0 || strcmp(name, "marker-mid") == 0 ||
+	    strcmp(name, "marker-end") == 0 || strcmp(name, "marker") == 0) {
+		char ref[SVG_REF_MAX];
+
+		ref[0] = '\0';
+		if (strncmp(value, "url(", 4) == 0)
+			svg_ref_copy(ref, document, value);
+		else if (strcmp(value, "none") != 0)
+			return;
+		if (strcmp(name, "marker-start") == 0 || strcmp(name, "marker") == 0)
+			memcpy(style->marker_start, ref, sizeof(ref));
+		if (strcmp(name, "marker-mid") == 0 || strcmp(name, "marker") == 0)
+			memcpy(style->marker_mid, ref, sizeof(ref));
+		if (strcmp(name, "marker-end") == 0 || strcmp(name, "marker") == 0)
+			memcpy(style->marker_end, ref, sizeof(ref));
 	}
 }
 
@@ -7954,6 +8008,15 @@ svg_css_apply(
 	style->image_box[2] = computed->width;
 	style->image_box[3] = computed->height;
 	style->image_zoom = zoom;
+	style->marker_start[0] = '\0';
+	style->marker_mid[0] = '\0';
+	style->marker_end[0] = '\0';
+	if (computed->marker_start_url != NULL)
+		svg_ref_from_atom(style->marker_start, document, computed->marker_start_url);
+	if (computed->marker_mid_url != NULL)
+		svg_ref_from_atom(style->marker_mid, document, computed->marker_mid_url);
+	if (computed->marker_end_url != NULL)
+		svg_ref_from_atom(style->marker_end, document, computed->marker_end_url);
 	if (computed->display == CSS_DISPLAY_NONE)
 		*hidden = 1;
 }
@@ -7977,6 +8040,9 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->stroke_kind, sizeof(computed->stroke_kind));
 	hash = svg_hash_bytes(hash, &computed->fill_url, sizeof(computed->fill_url));
 	hash = svg_hash_bytes(hash, &computed->stroke_url, sizeof(computed->stroke_url));
+	hash = svg_hash_bytes(hash, &computed->marker_start_url, sizeof(computed->marker_start_url));
+	hash = svg_hash_bytes(hash, &computed->marker_mid_url, sizeof(computed->marker_mid_url));
+	hash = svg_hash_bytes(hash, &computed->marker_end_url, sizeof(computed->marker_end_url));
 	hash = svg_hash_bytes(hash, &computed->clip_url, sizeof(computed->clip_url));
 	hash = svg_hash_bytes(hash, &computed->clip_shape, sizeof(computed->clip_shape));
 	if (computed->clip_shape != NULL) {
@@ -8323,6 +8389,8 @@ svg_is_paint_def(
 		match = 1;
 	else if (svg_name_is(element, "radialGradient"))
 		match = 1;
+	else if (svg_name_is(element, "marker"))
+		match = 1;
 	else if (svg_name_is(element, "pattern"))
 		match = 1;
 	if (!match)
@@ -8561,17 +8629,52 @@ page_svg_parse(
 	size_t length,
 	struct vm_cell **root)
 {
+	struct dom_document *document;
+	struct xml_document *model;
+	struct xml_error failure;
 	struct wb_units units;
 	size_t start;
+	size_t scan;
+	int has_plain;
+	int has_prefixed;
 	int error;
 
 	*root = NULL;
 
-	/* The text must hold an <svg> start tag near its start (after a BOM, whitespace, an XML declaration or comments). */
+	/* The text must hold an <svg> or prefixed <p:svg> start tag near its start (after a BOM, whitespace, an XML declaration or comments). */
 	start = 0;
 	if (length >= 3U && bytes[0] == 0xefU && bytes[1] == 0xbbU && bytes[2] == 0xbfU)
 		start = 3U;
-	if (length - start < 5U || wb_memmem(bytes + start, length - start < 2048U ? length - start : 2048U, "<svg", 4) == NULL)
+	if (length - start < 5U)
+		return ENOTSUP;
+	scan = length - start < 2048U ? length - start : 2048U;
+	has_plain = wb_memmem(bytes + start, scan, "<svg", 4) != NULL;
+	has_prefixed = wb_memmem(bytes + start, scan, ":svg", 4) != NULL;
+	if (!has_plain && !has_prefixed)
+		return ENOTSUP;
+
+	/* An SVG image is an XML document, so XML namespaces and element prefixes resolve first. */
+	model = NULL;
+	if (xml_document_parse(&model, bytes, length, &failure) == 0) {
+		document = NULL;
+		error = xml_document_project(page->heap, model, DOM_CONTENT_SVG, &document);
+		xml_document_destroy(model);
+		if (error == ENOMEM)
+			return ENOMEM;
+		if (error == 0 && document != NULL) {
+			*root = &document->node.cell;
+			error = vm_heap_add_root(page->heap, root);
+			if (error != 0) {
+				*root = NULL;
+				return error;
+			}
+			if (svg_find_root(&document->node, 0) != NULL)
+				return 0;
+			vm_heap_remove_root(page->heap, root);
+			*root = NULL;
+		}
+	}
+	if (!has_plain)
 		return ENOTSUP;
 
 	/* The text as UTF-16, then into the document. */
@@ -8731,6 +8834,10 @@ svg_image_dashed(
 			if (same)
 				return 0;
 		}
+		if (node->type == DOM_PROCESSING_INSTRUCTION &&
+		    ((const struct dom_character_data *)node)->target != NULL &&
+		    vm_string_equal_ascii(((const struct dom_character_data *)node)->target, "xml-stylesheet"))
+			return 0;
 
 		element = NULL;
 		if (node->type == DOM_ELEMENT)
@@ -13007,5 +13114,1075 @@ svg_draw_viewport(
 	}
 	svg_view_width = saved_width;
 	svg_view_height = saved_height;
+	return error;
+}
+
+/* Placement roles for markers along a markable shape's vertices. */
+enum svg_marker_role {
+	SVG_MARKER_START,
+	SVG_MARKER_MID,
+	SVG_MARKER_END
+};
+
+/* One user-space segment of a markable shape with its start and end tangent angles. */
+struct svg_marker_seg {
+	float x0;
+	float y0;
+	float x1;
+	float y1;
+	float out_a;
+	float in_a;
+	int has_dir;
+	int start;
+	int closed;
+};
+
+/* One user-space vertex where a marker may be placed, with its auto-orient angle and role. */
+struct svg_marker_vertex {
+	float x;
+	float y;
+	float angle;
+	enum svg_marker_role role;
+};
+
+static float svg_marker_bisect(float a_in, float a_out);
+static int svg_marker_push_seg(struct svg_marker_seg **segs, size_t *count, size_t *cap, const struct svg_marker_seg *seg);
+static int svg_marker_dir(float dx, float dy, float *angle);
+static int svg_marker_arc_tangents(float x0, float y0, float rx, float ry, float rot, int large, int sweep, float x1, float y1, float *out_a, float *in_a);
+static int svg_marker_line_read(const struct dom_element *element, float font_size, struct svg_marker_seg **segs, size_t *scount, size_t *scap);
+static int svg_marker_points_read(const struct dom_element *element, struct svg_marker_seg **segs, size_t *scount, size_t *scap);
+static int svg_marker_path_read(const struct dom_element *element, struct svg_marker_seg **segs, size_t *scount, size_t *scap);
+static int svg_marker_emit_vertices(const struct svg_marker_seg *segs, size_t scount, struct svg_marker_vertex **out, size_t *count_out);
+static int svg_marker_vertices(const struct dom_element *element, float font_size, struct svg_marker_vertex **out, size_t *count_out);
+static float svg_marker_orient(const struct dom_element *marker, float auto_angle, enum svg_marker_role role);
+static float svg_marker_ref(const struct dom_element *marker, const char *name, float origin, float extent, float font_size, int vertical);
+static int svg_marker_fits_viewport(struct svg_run *run, const struct dom_element *marker, const struct svg_style *child_style, const struct svg_matrix *fit, float mw, float mh);
+static int svg_draw_marker(struct svg_canvas *canvas, const struct dom_element *marker, const struct svg_matrix *matrix, const struct svg_style *style, float vx, float vy, float auto_angle, enum svg_marker_role role);
+
+/* Tells whether an element is a markable shape that references at least one marker. */
+static int
+svg_has_markers(
+	const struct dom_element *element,
+	const struct svg_style *style)
+{
+	/* Requires at least one active marker reference. */
+	if (style->marker_start[0] == '\0' &&
+	    style->marker_mid[0] == '\0' &&
+	    style->marker_end[0] == '\0')
+		return 0;
+
+	/* Only path, line, polyline and polygon are markable elements. */
+	if (svg_name_is(element, "path"))
+		return 1;
+	if (svg_name_is(element, "line"))
+		return 1;
+	if (svg_name_is(element, "polyline"))
+		return 1;
+	if (svg_name_is(element, "polygon"))
+		return 1;
+
+	return 0;
+}
+
+/* Bisects an incoming and outgoing tangent angle in radians. */
+static float
+svg_marker_bisect(
+	float a_in,
+	float a_out)
+{
+	float cx;
+	float sy;
+
+	/* Sums the two unit tangent vectors; opposite vectors bisect to +90 degrees. */
+	cx = cosf(a_in) + cosf(a_out);
+	sy = sinf(a_in) + sinf(a_out);
+	if (cx * cx + sy * sy < 1e-10f)
+		return a_in + 1.5707963f;
+
+	return atan2f(sy, cx);
+}
+
+/* Appends one segment to a growing marker-segment array up to SVG_POINTS_MAX. */
+static int
+svg_marker_push_seg(
+	struct svg_marker_seg **segs,
+	size_t *count,
+	size_t *cap,
+	const struct svg_marker_seg *seg)
+{
+	struct svg_marker_seg *grown;
+	size_t next_cap;
+
+	/* Stops appending once the per-shape point bound is reached. */
+	if (*count >= SVG_POINTS_MAX)
+		return 0;
+
+	/* Grows the array exponentially when full. */
+	if (*count == *cap) {
+		next_cap = *cap == 0U ? 16U : *cap * 2U;
+		grown = realloc(*segs, next_cap * sizeof(*grown));
+		if (grown == NULL)
+			return ENOMEM;
+		*segs = grown;
+		*cap = next_cap;
+	}
+
+	/* Stores the segment at the end of the array. */
+	(*segs)[*count] = *seg;
+	(*count)++;
+	return 0;
+}
+
+/* Computes the direction angle of a non-zero displacement vector; 0 when zero-length. */
+static int
+svg_marker_dir(
+	float dx,
+	float dy,
+	float *angle)
+{
+	/* Rejects zero-length displacements. */
+	if (dx * dx + dy * dy <= 1e-12f)
+		return 0;
+
+	*angle = atan2f(dy, dx);
+	return 1;
+}
+
+/* Computes exact start and end tangent angles for an SVG elliptical arc segment. */
+static int
+svg_marker_arc_tangents(
+	float x0,
+	float y0,
+	float rx,
+	float ry,
+	float rot,
+	int large,
+	int sweep,
+	float x1,
+	float y1,
+	float *out_a,
+	float *in_a)
+{
+	double cp;
+	double sp;
+	double dx;
+	double dy;
+	double x1p;
+	double y1p;
+	double lam;
+	double num;
+	double den;
+	double fac;
+	double cxp;
+	double cyp;
+	double ux;
+	double uy;
+	double vx;
+	double vy;
+	double th;
+	double dt;
+	double sgn;
+	double tx0;
+	double ty0;
+	double tx1;
+	double ty1;
+
+	/* Zero-length arcs have no direction; zero-radius arcs degenerate to straight lines. */
+	rx = fabsf(rx);
+	ry = fabsf(ry);
+	if (x0 == x1 && y0 == y1)
+		return 0;
+	if (rx == 0.0f || ry == 0.0f) {
+		*out_a = atan2f(y1 - y0, x1 - x0);
+		*in_a = *out_a;
+		return 1;
+	}
+
+	/* Converts endpoint parameterization to center parameterization. */
+	cp = cos((double)rot * 3.14159265358979 / 180.0);
+	sp = sin((double)rot * 3.14159265358979 / 180.0);
+	dx = ((double)x0 - (double)x1) / 2.0;
+	dy = ((double)y0 - (double)y1) / 2.0;
+	x1p = cp * dx + sp * dy;
+	y1p = -sp * dx + cp * dy;
+	lam = (x1p * x1p) / ((double)rx * rx) + (y1p * y1p) / ((double)ry * ry);
+	if (lam > 1.0) {
+		rx = (float)((double)rx * sqrt(lam));
+		ry = (float)((double)ry * sqrt(lam));
+	}
+	num = (double)rx * rx * ry * ry - (double)rx * rx * y1p * y1p - (double)ry * ry * x1p * x1p;
+	den = (double)rx * rx * y1p * y1p + (double)ry * ry * x1p * x1p;
+	fac = 0.0;
+	if (den != 0.0 && num > 0.0)
+		fac = sqrt(num / den);
+	if (large == sweep)
+		fac = -fac;
+	cxp = fac * (double)rx * y1p / (double)ry;
+	cyp = -fac * (double)ry * x1p / (double)rx;
+
+	/* Computes the start angle, sweep delta and rotated endpoint derivatives. */
+	ux = (x1p - cxp) / (double)rx;
+	uy = (y1p - cyp) / (double)ry;
+	vx = (-x1p - cxp) / (double)rx;
+	vy = (-y1p - cyp) / (double)ry;
+	th = atan2(uy, ux);
+	dt = atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+	if (!sweep && dt > 0.0)
+		dt -= 6.283185307179586;
+	if (sweep && dt < 0.0)
+		dt += 6.283185307179586;
+	sgn = dt >= 0.0 ? 1.0 : -1.0;
+	tx0 = -rx * sin(th) * sgn;
+	ty0 = ry * cos(th) * sgn;
+	tx1 = -rx * sin(th + dt) * sgn;
+	ty1 = ry * cos(th + dt) * sgn;
+	*out_a = (float)atan2(sp * tx0 + cp * ty0, cp * tx0 - sp * ty0);
+	*in_a = (float)atan2(sp * tx1 + cp * ty1, cp * tx1 - sp * ty1);
+	return 1;
+}
+
+/* Reads a <line> element into a single user-space marker segment. */
+static int
+svg_marker_line_read(
+	const struct dom_element *element,
+	float font_size,
+	struct svg_marker_seg **segs,
+	size_t *scount,
+	size_t *scap)
+{
+	struct svg_marker_seg seg;
+
+	/* Reads endpoints and computes the line's direction. */
+	memset(&seg, 0, sizeof(seg));
+	seg.x0 = svg_parse_attribute_number(element, "x1", font_size, 0.0f);
+	seg.y0 = svg_parse_attribute_number(element, "y1", font_size, 0.0f);
+	seg.x1 = svg_parse_attribute_number(element, "x2", font_size, 0.0f);
+	seg.y1 = svg_parse_attribute_number(element, "y2", font_size, 0.0f);
+	seg.has_dir = svg_marker_dir(seg.x1 - seg.x0, seg.y1 - seg.y0, &seg.out_a);
+	seg.in_a = seg.out_a;
+	seg.start = 1;
+	return svg_marker_push_seg(segs, scount, scap, &seg);
+}
+
+/* Reads a <polyline> or <polygon> element's points attribute into marker segments. */
+static int
+svg_marker_points_read(
+	const struct dom_element *element,
+	struct svg_marker_seg **segs,
+	size_t *scount,
+	size_t *scap)
+{
+	struct svg_marker_seg seg;
+	struct wb_buffer buffer;
+	const char *text;
+	const char *cursor;
+	float px;
+	float py;
+	float sx;
+	float sy;
+	float lx;
+	float ly;
+	int first;
+	int closed;
+	int error;
+
+	/* Walks coordinate pairs from the points attribute. */
+	sx = 0.0f;
+	sy = 0.0f;
+	lx = 0.0f;
+	ly = 0.0f;
+	first = 1;
+	closed = svg_name_is(element, "polygon");
+	error = 0;
+	wb_buffer_init(&buffer);
+	text = svg_attribute(element, "points", &buffer);
+	cursor = text;
+	while (cursor != NULL && error == 0 && svg_number(&cursor, &px) && svg_number(&cursor, &py)) {
+		if (first) {
+			sx = px;
+			sy = py;
+			lx = px;
+			ly = py;
+			first = 0;
+		} else {
+			memset(&seg, 0, sizeof(seg));
+			seg.x0 = lx;
+			seg.y0 = ly;
+			seg.x1 = px;
+			seg.y1 = py;
+			seg.start = *scount == 0U;
+			seg.has_dir = svg_marker_dir(px - lx, py - ly, &seg.out_a);
+			seg.in_a = seg.out_a;
+			error = svg_marker_push_seg(segs, scount, scap, &seg);
+			lx = px;
+			ly = py;
+		}
+	}
+
+	/* Appends the implicit closing segment for a polygon. */
+	if (closed && !first && *scount > 0U && error == 0) {
+		memset(&seg, 0, sizeof(seg));
+		seg.x0 = lx;
+		seg.y0 = ly;
+		seg.x1 = sx;
+		seg.y1 = sy;
+		seg.closed = 1;
+		seg.has_dir = svg_marker_dir(sx - lx, sy - ly, &seg.out_a);
+		seg.in_a = seg.out_a;
+		error = svg_marker_push_seg(segs, scount, scap, &seg);
+	}
+	wb_buffer_release(&buffer);
+	return error;
+}
+
+/* Reads a <path> element's d attribute into marker segments. */
+static int
+svg_marker_path_read(
+	const struct dom_element *element,
+	struct svg_marker_seg **segs,
+	size_t *scount,
+	size_t *scap)
+{
+	struct svg_marker_seg seg;
+	struct wb_buffer buffer;
+	const char *text;
+	const char *cursor;
+	float v[6];
+	float x;
+	float y;
+	float sx;
+	float sy;
+	float cx;
+	float cy;
+	float nx;
+	float ny;
+	float x1;
+	float y1;
+	float x2;
+	float y2;
+	char cmd;
+	char prev;
+	int new_sub;
+	int rel;
+	int ho;
+	int hi;
+	int large;
+	int sweep;
+	int error;
+
+	/* Walks path commands, computing exact endpoint tangents for lines, Beziers and arcs. */
+	x = 0.0f;
+	y = 0.0f;
+	sx = 0.0f;
+	sy = 0.0f;
+	cx = 0.0f;
+	cy = 0.0f;
+	cmd = 0;
+	prev = 0;
+	new_sub = 1;
+	error = 0;
+	wb_buffer_init(&buffer);
+	text = svg_attribute(element, "d", &buffer);
+	cursor = text;
+	while (cursor != NULL && error == 0) {
+		svg_skip(&cursor);
+		if (*cursor == '\0')
+			break;
+		if ((*cursor >= 'A' && *cursor <= 'Z') || (*cursor >= 'a' && *cursor <= 'z')) {
+			cmd = *cursor;
+			cursor++;
+		} else if (cmd == 0) {
+			break;
+		}
+		if (cmd == 'Z' || cmd == 'z') {
+			memset(&seg, 0, sizeof(seg));
+			seg.x0 = x;
+			seg.y0 = y;
+			seg.x1 = sx;
+			seg.y1 = sy;
+			seg.start = new_sub;
+			seg.closed = 1;
+			seg.has_dir = svg_marker_dir(sx - x, sy - y, &seg.out_a);
+			seg.in_a = seg.out_a;
+			error = svg_marker_push_seg(segs, scount, scap, &seg);
+			x = sx;
+			y = sy;
+			cx = x;
+			cy = y;
+			prev = cmd;
+			new_sub = 1;
+			cmd = 0;
+			continue;
+		}
+		if (cmd == 'M' || cmd == 'm') {
+			if (!svg_number(&cursor, &v[0]) || !svg_number(&cursor, &v[1]))
+				break;
+			x = cmd == 'm' ? x + v[0] : v[0];
+			y = cmd == 'm' ? y + v[1] : v[1];
+			sx = x;
+			sy = y;
+			cx = x;
+			cy = y;
+			new_sub = 1;
+			prev = cmd;
+			cmd = cmd == 'm' ? 'l' : 'L';
+		} else if (cmd == 'L' || cmd == 'l' || cmd == 'H' || cmd == 'h' || cmd == 'V' || cmd == 'v') {
+			nx = x;
+			ny = y;
+			if (cmd == 'L' || cmd == 'l') {
+				if (!svg_number(&cursor, &v[0]) || !svg_number(&cursor, &v[1]))
+					break;
+				nx = cmd == 'l' ? x + v[0] : v[0];
+				ny = cmd == 'l' ? y + v[1] : v[1];
+			} else if (cmd == 'H' || cmd == 'h') {
+				if (!svg_number(&cursor, &v[0]))
+					break;
+				nx = cmd == 'h' ? x + v[0] : v[0];
+			} else {
+				if (!svg_number(&cursor, &v[0]))
+					break;
+				ny = cmd == 'v' ? y + v[0] : v[0];
+			}
+			memset(&seg, 0, sizeof(seg));
+			seg.x0 = x;
+			seg.y0 = y;
+			seg.x1 = nx;
+			seg.y1 = ny;
+			seg.start = new_sub;
+			seg.has_dir = svg_marker_dir(nx - x, ny - y, &seg.out_a);
+			seg.in_a = seg.out_a;
+			error = svg_marker_push_seg(segs, scount, scap, &seg);
+			x = nx;
+			y = ny;
+			cx = nx;
+			cy = ny;
+			new_sub = 0;
+			prev = cmd;
+		} else if (cmd == 'C' || cmd == 'c' || cmd == 'S' || cmd == 's') {
+			rel = cmd == 'c' || cmd == 's';
+			if (cmd == 'C' || cmd == 'c') {
+				if (!svg_number(&cursor, &v[0]) || !svg_number(&cursor, &v[1]) ||
+				    !svg_number(&cursor, &v[2]) || !svg_number(&cursor, &v[3]) ||
+				    !svg_number(&cursor, &v[4]) || !svg_number(&cursor, &v[5]))
+					break;
+				x1 = rel ? x + v[0] : v[0];
+				y1 = rel ? y + v[1] : v[1];
+				x2 = rel ? x + v[2] : v[2];
+				y2 = rel ? y + v[3] : v[3];
+				nx = rel ? x + v[4] : v[4];
+				ny = rel ? y + v[5] : v[5];
+			} else {
+				if (!svg_number(&cursor, &v[0]) || !svg_number(&cursor, &v[1]) ||
+				    !svg_number(&cursor, &v[2]) || !svg_number(&cursor, &v[3]))
+					break;
+				x1 = (prev == 'C' || prev == 'c' || prev == 'S' || prev == 's') ? 2.0f * x - cx : x;
+				y1 = (prev == 'C' || prev == 'c' || prev == 'S' || prev == 's') ? 2.0f * y - cy : y;
+				x2 = rel ? x + v[0] : v[0];
+				y2 = rel ? y + v[1] : v[1];
+				nx = rel ? x + v[2] : v[2];
+				ny = rel ? y + v[3] : v[3];
+			}
+			memset(&seg, 0, sizeof(seg));
+			seg.x0 = x;
+			seg.y0 = y;
+			seg.x1 = nx;
+			seg.y1 = ny;
+			seg.start = new_sub;
+			ho = svg_marker_dir(x1 - x, y1 - y, &seg.out_a);
+			if (!ho)
+				ho = svg_marker_dir(x2 - x, y2 - y, &seg.out_a);
+			if (!ho)
+				ho = svg_marker_dir(nx - x, ny - y, &seg.out_a);
+			hi = svg_marker_dir(nx - x2, ny - y2, &seg.in_a);
+			if (!hi)
+				hi = svg_marker_dir(nx - x1, ny - y1, &seg.in_a);
+			if (!hi)
+				hi = svg_marker_dir(nx - x, ny - y, &seg.in_a);
+			seg.has_dir = ho && hi;
+			error = svg_marker_push_seg(segs, scount, scap, &seg);
+			cx = x2;
+			cy = y2;
+			x = nx;
+			y = ny;
+			new_sub = 0;
+			prev = cmd;
+		} else if (cmd == 'Q' || cmd == 'q' || cmd == 'T' || cmd == 't') {
+			rel = cmd == 'q' || cmd == 't';
+			if (cmd == 'Q' || cmd == 'q') {
+				if (!svg_number(&cursor, &v[0]) || !svg_number(&cursor, &v[1]) ||
+				    !svg_number(&cursor, &v[2]) || !svg_number(&cursor, &v[3]))
+					break;
+				x1 = rel ? x + v[0] : v[0];
+				y1 = rel ? y + v[1] : v[1];
+				nx = rel ? x + v[2] : v[2];
+				ny = rel ? y + v[3] : v[3];
+			} else {
+				if (!svg_number(&cursor, &v[0]) || !svg_number(&cursor, &v[1]))
+					break;
+				x1 = (prev == 'Q' || prev == 'q' || prev == 'T' || prev == 't') ? 2.0f * x - cx : x;
+				y1 = (prev == 'Q' || prev == 'q' || prev == 'T' || prev == 't') ? 2.0f * y - cy : y;
+				nx = rel ? x + v[0] : v[0];
+				ny = rel ? y + v[1] : v[1];
+			}
+			memset(&seg, 0, sizeof(seg));
+			seg.x0 = x;
+			seg.y0 = y;
+			seg.x1 = nx;
+			seg.y1 = ny;
+			seg.start = new_sub;
+			ho = svg_marker_dir(x1 - x, y1 - y, &seg.out_a);
+			if (!ho)
+				ho = svg_marker_dir(nx - x, ny - y, &seg.out_a);
+			hi = svg_marker_dir(nx - x1, ny - y1, &seg.in_a);
+			if (!hi)
+				hi = svg_marker_dir(nx - x, ny - y, &seg.in_a);
+			seg.has_dir = ho && hi;
+			error = svg_marker_push_seg(segs, scount, scap, &seg);
+			cx = x1;
+			cy = y1;
+			x = nx;
+			y = ny;
+			new_sub = 0;
+			prev = cmd;
+		} else if (cmd == 'A' || cmd == 'a') {
+			if (!svg_number(&cursor, &v[0]) || !svg_number(&cursor, &v[1]) ||
+			    !svg_number(&cursor, &v[2]) || !svg_flag(&cursor, &large) ||
+			    !svg_flag(&cursor, &sweep) || !svg_number(&cursor, &v[3]) ||
+			    !svg_number(&cursor, &v[4]))
+				break;
+			nx = cmd == 'a' ? x + v[3] : v[3];
+			ny = cmd == 'a' ? y + v[4] : v[4];
+			memset(&seg, 0, sizeof(seg));
+			seg.x0 = x;
+			seg.y0 = y;
+			seg.x1 = nx;
+			seg.y1 = ny;
+			seg.start = new_sub;
+			seg.has_dir = svg_marker_arc_tangents(x, y, v[0], v[1], v[2], large, sweep, nx, ny, &seg.out_a, &seg.in_a);
+			error = svg_marker_push_seg(segs, scount, scap, &seg);
+			x = nx;
+			y = ny;
+			cx = nx;
+			cy = ny;
+			new_sub = 0;
+			prev = cmd;
+		} else {
+			break;
+		}
+	}
+	wb_buffer_release(&buffer);
+	return error;
+}
+
+/* Emits marker vertices and auto-orient angles per subpath in linear time. */
+static int
+svg_marker_emit_vertices(
+	const struct svg_marker_seg *segs,
+	size_t scount,
+	struct svg_marker_vertex **out,
+	size_t *count_out)
+{
+	struct svg_marker_vertex *verts;
+	int *has_in;
+	size_t sub_start;
+	size_t sub_end;
+	size_t base;
+	size_t vcount;
+	size_t i;
+	size_t j;
+	size_t idx;
+	size_t k;
+	int closed;
+	int has_prev;
+	int has_next;
+	int has_last_in;
+	int has_first_out;
+	int hi;
+	int ho;
+	float prev_a;
+	float next_a;
+	float last_in_a;
+	float first_out_a;
+	float ai;
+	float ao;
+	float ba;
+
+	/* Allocates the worst-case vertex buffer (two per segment plus endpoints). */
+	verts = malloc((scount * 2U + 2U) * sizeof(*verts));
+	if (verts == NULL)
+		return ENOMEM;
+
+	/* Walks each subpath independently with one forward pass and one backward pass. */
+	vcount = 0U;
+	for (sub_start = 0U; sub_start < scount; ) {
+		sub_end = sub_start + 1U;
+		while (sub_end < scount && !segs[sub_end].start)
+			sub_end++;
+		base = vcount;
+		closed = segs[sub_end - 1U].closed;
+		has_in = calloc(sub_end - sub_start + 1U, sizeof(*has_in));
+		if (has_in == NULL) {
+			free(verts);
+			return ENOMEM;
+		}
+
+		/* Forward pass: records coordinates, roles and nearest preceding non-zero incoming angle. */
+		has_prev = 0;
+		prev_a = 0.0f;
+		for (i = sub_start; i <= sub_end; i++) {
+			k = i - sub_start;
+			if (i > sub_start && segs[i - 1U].has_dir) {
+				has_prev = 1;
+				prev_a = segs[i - 1U].in_a;
+			}
+			if (i < sub_end) {
+				verts[base + k].x = segs[i].x0;
+				verts[base + k].y = segs[i].y0;
+			} else {
+				verts[base + k].x = segs[sub_end - 1U].x1;
+				verts[base + k].y = segs[sub_end - 1U].y1;
+			}
+			verts[base + k].angle = prev_a;
+			has_in[k] = has_prev;
+			if (i == 0U)
+				verts[base + k].role = SVG_MARKER_START;
+			else if (i == scount)
+				verts[base + k].role = SVG_MARKER_END;
+			else
+				verts[base + k].role = SVG_MARKER_MID;
+		}
+		has_last_in = has_prev;
+		last_in_a = prev_a;
+
+		/* Backward pass: finds nearest following non-zero outgoing angle and bisects. */
+		has_next = 0;
+		next_a = 0.0f;
+		for (j = sub_end + 1U; j > sub_start; j--) {
+			idx = j - 1U;
+			k = idx - sub_start;
+			hi = has_in[k];
+			ai = verts[base + k].angle;
+			if (idx < sub_end && segs[idx].has_dir) {
+				has_next = 1;
+				next_a = segs[idx].out_a;
+			}
+			ho = has_next;
+			ao = next_a;
+			if (closed && idx == sub_end && !hi && has_last_in) {
+				hi = 1;
+				ai = last_in_a;
+			}
+			if (hi && ho)
+				verts[base + k].angle = svg_marker_bisect(ai, ao);
+			else if (ho)
+				verts[base + k].angle = ao;
+			else if (hi)
+				verts[base + k].angle = ai;
+			else
+				verts[base + k].angle = 0.0f;
+		}
+		has_first_out = has_next;
+		first_out_a = next_a;
+
+		/* Applies the closing-vertex bisector to both start and end of a closed subpath. */
+		if (closed) {
+			if (has_last_in && has_first_out) {
+				ba = svg_marker_bisect(last_in_a, first_out_a);
+				verts[base].angle = ba;
+				verts[base + (sub_end - sub_start)].angle = ba;
+			} else if (has_first_out) {
+				verts[base].angle = first_out_a;
+				verts[base + (sub_end - sub_start)].angle = first_out_a;
+			} else if (has_last_in) {
+				verts[base].angle = last_in_a;
+				verts[base + (sub_end - sub_start)].angle = last_in_a;
+			}
+		}
+		free(has_in);
+		vcount += (sub_end - sub_start) + 1U;
+		sub_start = sub_end;
+	}
+
+	*out = verts;
+	*count_out = vcount;
+	return 0;
+}
+
+/* Extracts user-space marker vertices and auto-orient angles for a markable element. */
+static int
+svg_marker_vertices(
+	const struct dom_element *element,
+	float font_size,
+	struct svg_marker_vertex **out,
+	size_t *count_out)
+{
+	struct svg_marker_seg *segs;
+	size_t scount;
+	size_t scap;
+	int error;
+
+	/* Dispatches to the segment reader for the element's geometry kind. */
+	*out = NULL;
+	*count_out = 0U;
+	segs = NULL;
+	scount = 0U;
+	scap = 0U;
+	error = 0;
+	if (svg_name_is(element, "line"))
+		error = svg_marker_line_read(element, font_size, &segs, &scount, &scap);
+	else if (svg_name_is(element, "polyline") || svg_name_is(element, "polygon"))
+		error = svg_marker_points_read(element, &segs, &scount, &scap);
+	else if (svg_name_is(element, "path"))
+		error = svg_marker_path_read(element, &segs, &scount, &scap);
+	if (error != 0 || scount == 0U) {
+		free(segs);
+		return error;
+	}
+
+	/* Emits the resolved vertex list and releases temporary segment storage. */
+	error = svg_marker_emit_vertices(segs, scount, out, count_out);
+	free(segs);
+	return error;
+}
+
+/* Parses a marker's orient attribute (auto, auto-start-reverse, or angle in deg/rad/grad/turn). */
+static float
+svg_marker_orient(
+	const struct dom_element *marker,
+	float auto_angle,
+	enum svg_marker_role role)
+{
+	struct wb_buffer buf;
+	const char *text;
+	const char *cursor;
+	float num;
+	float angle;
+
+	/* Defaults to 0 radians when orient is absent or invalid. */
+	angle = 0.0f;
+	wb_buffer_init(&buf);
+	text = svg_attribute(marker, "orient", &buf);
+	if (text != NULL) {
+		cursor = text;
+		svg_skip(&cursor);
+		if (strcmp(cursor, "auto") == 0) {
+			angle = auto_angle;
+		} else if (strcmp(cursor, "auto-start-reverse") == 0) {
+			angle = auto_angle;
+			if (role == SVG_MARKER_START)
+				angle += 3.14159265f;
+		} else if (svg_lone_number(&cursor, &num)) {
+			if (*cursor == '\0' || strcmp(cursor, "deg") == 0)
+				angle = num * 3.14159265f / 180.0f;
+			else if (strcmp(cursor, "rad") == 0)
+				angle = num;
+			else if (strcmp(cursor, "grad") == 0)
+				angle = num * 3.14159265f / 200.0f;
+			else if (strcmp(cursor, "turn") == 0)
+				angle = num * 6.2831853f;
+		}
+	}
+	wb_buffer_release(&buf);
+	return angle;
+}
+
+/* Parses refX or refY (keywords left/center/right/top/bottom or length/number in viewBox/viewport coordinates). */
+static float
+svg_marker_ref(
+	const struct dom_element *marker,
+	const char *name,
+	float origin,
+	float extent,
+	float font_size,
+	int vertical)
+{
+	struct wb_buffer buf;
+	const char *text;
+	const char *cursor;
+	float val;
+	float num;
+	int valid;
+
+	/* Defaults to 0 when the reference coordinate is absent or invalid. */
+	val = 0.0f;
+	valid = 0;
+	wb_buffer_init(&buf);
+	text = svg_attribute(marker, name, &buf);
+	if (text != NULL) {
+		cursor = text;
+		svg_skip(&cursor);
+		if ((!vertical && strcmp(cursor, "left") == 0) ||
+		    (vertical && strcmp(cursor, "top") == 0)) {
+			val = origin;
+		} else if (strcmp(cursor, "center") == 0) {
+			val = origin + extent * 0.5f;
+		} else if ((!vertical && strcmp(cursor, "right") == 0) ||
+		    (vertical && strcmp(cursor, "bottom") == 0)) {
+			val = origin + extent;
+		} else {
+			num = svg_length(cursor, font_size, &valid);
+			if (valid)
+				val = num;
+			else if (svg_lone_number(&cursor, &num) && *cursor == '%' && svg_at_end(cursor + 1))
+				val = extent * num / 100.0f;
+		}
+	}
+	wb_buffer_release(&buf);
+	return val;
+}
+
+/* Tells whether a marker's content bounding box fits inside [0, mw] x [0, mh] so overflow clipping needs no layer. */
+static int
+svg_marker_fits_viewport(
+	struct svg_run *run,
+	const struct dom_element *marker,
+	const struct svg_style *child_style,
+	const struct svg_matrix *fit,
+	float mw,
+	float mh)
+{
+	const struct dom_node *child;
+	const struct dom_element *el;
+	struct svg_style sub_style;
+	struct svg_matrix child_local;
+	float box[4];
+	float x0;
+	float y0;
+	float x1;
+	float y1;
+	float eps;
+	int hidden;
+	int found;
+	int error;
+
+	/* Checks each rendered direct child against the marker viewport bounds. */
+	eps = 1e-3f;
+	for (child = marker->node.first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		el = (const struct dom_element *)child;
+		if (el->ns != DOM_NS_SVG || svg_never_drawn(el))
+			continue;
+		sub_style = *child_style;
+		hidden = 0;
+		svg_style_read(el, &sub_style, &hidden, 0);
+		if (hidden)
+			continue;
+		if (svg_has_markers(el, &sub_style))
+			return 0;
+		if (svg_transform_of(el, NULL, sub_style.font_size, &child_local))
+			return 0;
+		found = 0;
+		error = svg_reference_box(run, el, &sub_style, 1, box, &found);
+		if (error != 0 || run->box_unknown)
+			return 0;
+		if (!found)
+			continue;
+		x0 = fit->a * box[0] + fit->e;
+		y0 = fit->d * box[1] + fit->f;
+		x1 = fit->a * (box[0] + box[2]) + fit->e;
+		y1 = fit->d * (box[1] + box[3]) + fit->f;
+		if (x0 < -eps || y0 < -eps || x1 > mw + eps || y1 > mh + eps)
+			return 0;
+	}
+	return 1;
+}
+
+/* Renders a single <marker> at (vx, vy) with markerUnits, markerWidth/Height, refX/Y, viewBox, orient and overflow. */
+static int
+svg_draw_marker(
+	struct svg_canvas *canvas,
+	const struct dom_element *marker,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style,
+	float vx,
+	float vy,
+	float auto_angle,
+	enum svg_marker_role role)
+{
+	struct svg_matrix vp;
+	struct svg_matrix fit;
+	struct svg_matrix local;
+	struct svg_matrix dev_vp;
+	struct svg_matrix dev_content;
+	struct svg_style child_style;
+	struct svg_aspect aspect;
+	struct svg_canvas layer;
+	struct svg_canvas mask;
+	struct svg_shape clip_shape;
+	struct wb_buffer buf;
+	const char *units;
+	float mw;
+	float mh;
+	float unit_scale;
+	float vb[4];
+	float rx;
+	float ry;
+	float rvx;
+	float rvy;
+	float angle;
+	float ca;
+	float sa;
+	float saved_w;
+	float saved_h;
+	int have_vb;
+	int clips;
+	int k;
+	int error;
+
+	/* Guards against recursive marker references. */
+	error = 0;
+	if (canvas->run->marker_count >= SVG_MARKER_DEPTH)
+		return 0;
+	for (k = 0; k < canvas->run->marker_count; k++) {
+		if (canvas->run->markers[k] == marker)
+			return 0;
+	}
+
+	/* Resolves the marker's own inherited style and viewport dimensions. */
+	memset(&child_style, 0, sizeof(child_style));
+	svg_content_start(canvas->run, marker, &child_style);
+	mw = svg_parse_attribute_number(marker, "markerWidth", child_style.font_size, 3.0f);
+	mh = svg_parse_attribute_number(marker, "markerHeight", child_style.font_size, 3.0f);
+	if (mw <= 0.0f || mh <= 0.0f)
+		return 0;
+
+	/* Resolves markerUnits scaling (strokeWidth by default, or userSpaceOnUse). */
+	unit_scale = style->stroke_width;
+	wb_buffer_init(&buf);
+	units = svg_attribute(marker, "markerUnits", &buf);
+	if (units != NULL && strcmp(units, "userSpaceOnUse") == 0)
+		unit_scale = 1.0f;
+	wb_buffer_release(&buf);
+	if (unit_scale <= 0.0f)
+		return 0;
+
+	/* Computes the viewBox-to-viewport transform and reference point offset. */
+	have_vb = svg_view_box_read(marker, vb);
+	if (have_vb < 0)
+		return 0;
+	if (have_vb > 0) {
+		svg_aspect_read(marker, &aspect);
+		svg_view_box_matrix(vb, mw, mh, &aspect, &fit);
+	} else {
+		fit.a = 1.0f;
+		fit.b = 0.0f;
+		fit.c = 0.0f;
+		fit.d = 1.0f;
+		fit.e = 0.0f;
+		fit.f = 0.0f;
+	}
+	rx = svg_marker_ref(marker, "refX", have_vb > 0 ? vb[0] : 0.0f, have_vb > 0 ? vb[2] : mw, child_style.font_size, 0);
+	ry = svg_marker_ref(marker, "refY", have_vb > 0 ? vb[1] : 0.0f, have_vb > 0 ? vb[3] : mh, child_style.font_size, 1);
+	rvx = fit.a * rx + fit.e;
+	rvy = fit.d * ry + fit.f;
+
+	/* Composes translation to vertex, orient rotation, unit scaling and reference offset. */
+	angle = svg_marker_orient(marker, auto_angle, role);
+	ca = cosf(angle) * unit_scale;
+	sa = sinf(angle) * unit_scale;
+	vp.a = ca;
+	vp.b = sa;
+	vp.c = -sa;
+	vp.d = ca;
+	vp.e = vx - (ca * rvx - sa * rvy);
+	vp.f = vy - (sa * rvx + ca * rvy);
+	svg_matrix_multiply(&local, &vp, &fit);
+	svg_matrix_multiply(&dev_vp, matrix, &vp);
+	svg_matrix_multiply(&dev_content, matrix, &local);
+
+	/* Draws the marker's children, clipping to its viewport only when overflow requires it. */
+	canvas->run->markers[canvas->run->marker_count] = marker;
+	canvas->run->marker_count++;
+	saved_w = svg_view_width;
+	saved_h = svg_view_height;
+	svg_view_width = have_vb > 0 ? vb[2] : mw;
+	svg_view_height = have_vb > 0 ? vb[3] : mh;
+	clips = svg_overflow_clips(marker) &&
+	    !svg_marker_fits_viewport(canvas->run, marker, &child_style, &fit, mw, mh) &&
+	    svg_layers_allowed(canvas, 2);
+	if (!clips) {
+		error = svg_walk(canvas, &marker->node, &dev_content, &child_style, 1);
+	} else {
+		error = canvas->sink->apart(&layer, canvas);
+		if (error == 0) {
+			error = svg_walk(&layer, &marker->node, &dev_content, &child_style, 1);
+			if (error == 0)
+				error = canvas->sink->apart(&mask, canvas);
+			if (error == 0) {
+				memset(&clip_shape, 0, sizeof(clip_shape));
+				error = svg_shape_rect(&clip_shape, &dev_vp, 0.0f, 0.0f, mw, mh, 0.0f, 0.0f);
+				if (error == 0)
+					error = svg_fill(&mask, &clip_shape, 0xffffffffU, 1.0f, SVG_NONZERO);
+				free(clip_shape.points);
+				if (error == 0)
+					error = canvas->sink->join(canvas, &layer, &mask, 1.0f);
+				canvas->sink->drop(&mask);
+			}
+			canvas->sink->drop(&layer);
+		}
+	}
+	svg_view_width = saved_w;
+	svg_view_height = saved_h;
+	canvas->run->marker_count--;
+	return error;
+}
+
+/* Paints marker-start, marker-mid and marker-end along a markable element's vertices. */
+static int
+svg_paint_markers(
+	struct svg_canvas *canvas,
+	const struct dom_element *element,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style)
+{
+	struct svg_marker_vertex *verts;
+	const struct dom_node *top;
+	const struct dom_element *root;
+	const struct dom_element *m_start;
+	const struct dom_element *m_mid;
+	const struct dom_element *m_end;
+	const struct dom_element *marker;
+	size_t count;
+	size_t i;
+	int error;
+
+	/* Resolves the three marker references once against the document root. */
+	top = &element->node;
+	while (top->parent != NULL && top->parent->type == DOM_ELEMENT)
+		top = top->parent;
+	root = (const struct dom_element *)top;
+	m_start = style->marker_start[0] != '\0' ? svg_find_id(&root->node, style->marker_start, 0) : NULL;
+	if (m_start != NULL && !svg_name_is(m_start, "marker"))
+		m_start = NULL;
+	m_mid = style->marker_mid[0] != '\0' ? svg_find_id(&root->node, style->marker_mid, 0) : NULL;
+	if (m_mid != NULL && !svg_name_is(m_mid, "marker"))
+		m_mid = NULL;
+	m_end = style->marker_end[0] != '\0' ? svg_find_id(&root->node, style->marker_end, 0) : NULL;
+	if (m_end != NULL && !svg_name_is(m_end, "marker"))
+		m_end = NULL;
+	if (m_start == NULL && m_mid == NULL && m_end == NULL)
+		return 0;
+
+	/* Extracts vertices and renders each matching marker in document order. */
+	verts = NULL;
+	count = 0U;
+	error = svg_marker_vertices(element, style->font_size, &verts, &count);
+	if (error != 0 || count == 0U) {
+		free(verts);
+		return error;
+	}
+	for (i = 0U; i < count && error == 0; i++) {
+		if (verts[i].role == SVG_MARKER_START)
+			marker = m_start;
+		else if (verts[i].role == SVG_MARKER_END)
+			marker = m_end;
+		else
+			marker = m_mid;
+		if (marker == NULL)
+			continue;
+		error = svg_draw_marker(canvas, marker, matrix, style, verts[i].x, verts[i].y, verts[i].angle, verts[i].role);
+	}
+	free(verts);
 	return error;
 }

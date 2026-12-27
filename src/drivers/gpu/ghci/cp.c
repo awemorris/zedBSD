@@ -57,6 +57,7 @@ static void record_fault(struct ghci_device *device, uint32_t irq_status, uint64
 static void take_fence(struct ghci_device *device, uint32_t irq_status, uint64_t generation);
 static enum ghci_ticket_state ticket_state(struct ghci_device *device, const struct ghci_ticket *ticket);
 static void log_registers(struct ghci_device *device, const char *what);
+static void log_fw_failure(struct ghci_device *device, const char *when, uint32_t status);
 
 /*
  * Starts the command processor: the ring, the fence page and
@@ -1066,15 +1067,16 @@ ghci_cp_fault_log_reset(
  * attach and in each recovery.  A device without the CPFW window has no
  * firmware to start.  The caller holds cp_lock or owns the device alone.
  *
- * Returns 0 when there is nothing to start or the firmware runs, or EIO
- * when no image is present, the core faulted, or it did not start within
- * GHCI_CP_FW_WAIT_MS.
+ * Returns 0 when there is nothing to start or the firmware runs and has
+ * written its version, or EIO when no image is present, the core faulted,
+ * or the firmware did not come that far within GHCI_CP_FW_WAIT_MS.
  */
 int
 ghci_cp_fw_start(
 	struct ghci_device *device)
 {
 	uint32_t status;
+	uint32_t version;
 	unsigned waited;
 
 	/* A device without the window has nothing to start. */
@@ -1084,22 +1086,29 @@ ghci_cp_fw_start(
 	/* An image must be present and the core must not have faulted. */
 	status = ghci_read(device, GHCI_REG_CPFW_STATUS);
 	if ((status & GHCI_CP_FW_STATUS_READY) == 0U || (status & GHCI_CP_FW_STATUS_FAULT) != 0U) {
-		kern_logf("ghci: CP firmware did not start (CPFW_STATUS %08x)\n", (unsigned)status);
+		log_fw_failure(device, "checked before RUN", status);
 		return EIO;
 	}
 
 	/* RUN, and no other bit. */
 	ghci_write(device, GHCI_REG_CPFW_CTRL, GHCI_CP_FW_CTRL_RUN);
 
-	/* Reads CPFW_STATUS every millisecond until the core runs and the firmware has a state, or the time is up. */
+	/*
+	 * Reads CPFW_STATUS every millisecond until the core runs, the
+	 * firmware has a state and it has written its version, or the time
+	 * is up.  The state alone is not enough: a firmware that hangs while
+	 * it sets itself up shows a state, but its version stays 0.
+	 */
 	for (waited = 0U; waited <= GHCI_CP_FW_WAIT_MS; waited++) {
 		status = ghci_read(device, GHCI_REG_CPFW_STATUS);
 		if ((status & GHCI_CP_FW_STATUS_FAULT) != 0U)
 			break;
+		version = ghci_read(device, GHCI_REG_CPFW_VERSION);
 		if ((status & GHCI_CP_FW_STATUS_STOPPED) == 0U &&
-		    ((status >> GHCI_CP_FW_STATUS_STATE_SHIFT) & GHCI_CP_FW_STATUS_STATE_MASK) != 0U) {
+		    ((status >> GHCI_CP_FW_STATUS_STATE_SHIFT) & GHCI_CP_FW_STATUS_STATE_MASK) != 0U &&
+		    version != 0U) {
 			/* Succeeded: the firmware runs, and says which one. */
-			kern_logf("ghci: CP firmware %08x started\n", (unsigned)ghci_read(device, GHCI_REG_CPFW_VERSION));
+			kern_logf("ghci: CP firmware %08x started\n", (unsigned)version);
 			return 0;
 		}
 
@@ -1107,8 +1116,8 @@ ghci_cp_fw_start(
 		ghci_sleep_ms(1U);
 	}
 
-	/* The core faulted or never ran. */
-	kern_logf("ghci: CP firmware did not start (CPFW_STATUS %08x)\n", (unsigned)status);
+	/* The core faulted, never ran, or did not write its version. */
+	log_fw_failure(device, "waited after RUN", status);
 	return EIO;
 }
 
@@ -1893,4 +1902,29 @@ log_registers(
 	    (unsigned)address_high,
 	    (unsigned)address_low,
 	    (unsigned)rptr);
+}
+
+/*
+ * Logs a firmware core that did not start: when it was seen, CPFW_STATUS
+ * and the version the firmware wrote, then the fault registers, whose
+ * address is the core's program counter when the core faulted.
+ */
+static void
+log_fw_failure(
+	struct ghci_device *device,
+	const char *when,
+	uint32_t status)
+{
+	uint32_t version;
+
+	/* The status that ended the start, and how far the firmware came. */
+	version = ghci_read(device, GHCI_REG_CPFW_VERSION);
+	kern_logf("ghci: %s: CP firmware did not start (%s, CPFW_STATUS %08x, version %08x)\n",
+	    device->name,
+	    when,
+	    (unsigned)status,
+	    (unsigned)version);
+
+	/* The fault and its address. */
+	log_registers(device, "CP firmware");
 }

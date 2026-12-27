@@ -121,6 +121,11 @@ struct fdt_node {
 	uint32_t initrd_start_length;
 	const uint8_t *initrd_end;
 	uint32_t initrd_end_length;
+	const uint8_t *format;
+	uint32_t format_length;
+	uint32_t width;
+	uint32_t height;
+	uint32_t stride;
 	uint32_t phandle;
 	int has_phandle;
 	uint32_t sources;
@@ -175,7 +180,11 @@ enum fdt_property {
 	FDT_PROPERTY_REG_SHIFT,
 	FDT_PROPERTY_REG_IO_WIDTH,
 	FDT_PROPERTY_NO_MAP,
-	FDT_PROPERTY_INTERRUPT_CONTROLLER
+	FDT_PROPERTY_INTERRUPT_CONTROLLER,
+	FDT_PROPERTY_WIDTH,
+	FDT_PROPERTY_HEIGHT,
+	FDT_PROPERTY_STRIDE,
+	FDT_PROPERTY_FORMAT
 };
 
 /*
@@ -193,7 +202,8 @@ enum fdt_role {
 	FDT_ROLE_UART_NS16550A,
 	FDT_ROLE_FWCFG,
 	FDT_ROLE_CCACHE,
-	FDT_ROLE_TRNG
+	FDT_ROLE_TRNG,
+	FDT_ROLE_FRAMEBUFFER
 };
 
 /*
@@ -240,7 +250,11 @@ static const struct fdt_property_name property_names[] = {
 	{"reg-shift", FDT_PROPERTY_REG_SHIFT},
 	{"reg-io-width", FDT_PROPERTY_REG_IO_WIDTH},
 	{"no-map", FDT_PROPERTY_NO_MAP},
-	{"interrupt-controller", FDT_PROPERTY_INTERRUPT_CONTROLLER}
+	{"interrupt-controller", FDT_PROPERTY_INTERRUPT_CONTROLLER},
+	{"width", FDT_PROPERTY_WIDTH},
+	{"height", FDT_PROPERTY_HEIGHT},
+	{"stride", FDT_PROPERTY_STRIDE},
+	{"format", FDT_PROPERTY_FORMAT}
 };
 
 /*
@@ -318,6 +332,7 @@ static uint64_t read_number(const uint8_t *value, uint32_t length);
 static int keep_cpu(struct fdt_walk *walk, const struct fdt_node *node);
 static int keep_plic(struct fdt_walk *walk, const struct fdt_node *node);
 static void keep_uart(struct fdt_walk *walk, const struct fdt_node *node, unsigned kind);
+static void keep_framebuffer(struct fdt_walk *walk, const struct fdt_node *node);
 
 /*
  * Reads a flattened device tree into the HAL's record of the machine.
@@ -1021,6 +1036,22 @@ take_property(
 	case FDT_PROPERTY_INTERRUPT_CONTROLLER:
 		node->interrupt_controller = 1;
 		break;
+	case FDT_PROPERTY_WIDTH:
+		if (length == 4U)
+			node->width = number;
+		break;
+	case FDT_PROPERTY_HEIGHT:
+		if (length == 4U)
+			node->height = number;
+		break;
+	case FDT_PROPERTY_STRIDE:
+		if (length == 4U)
+			node->stride = number;
+		break;
+	case FDT_PROPERTY_FORMAT:
+		node->format = value;
+		node->format_length = length;
+		break;
 	default:
 		break;
 	}
@@ -1127,6 +1158,10 @@ end_node(
 		/* The hardware true random-number generator, when the tree gives it. */
 		(void)read_first_reg(node, &info->trng_base, &info->trng_size);
 		break;
+	case FDT_ROLE_FRAMEBUFFER:
+		/* The first enabled simple-framebuffer node the tree describes. */
+		keep_framebuffer(walk, node);
+		break;
 	default:
 		break;
 	}
@@ -1223,6 +1258,11 @@ node_role(
 	matched = list_has(node->compatible, node->compatible_length, "starfive,jh7110-trng");
 	if (matched)
 		return FDT_ROLE_TRNG;
+
+	/* A simple-framebuffer node describing a pre-initialized display surface. */
+	matched = list_has(node->compatible, node->compatible_length, "simple-framebuffer");
+	if (matched)
+		return FDT_ROLE_FRAMEBUFFER;
 
 	/* Nothing the HAL reads. */
 	return FDT_ROLE_NONE;
@@ -1667,4 +1707,60 @@ keep_uart(
 	/* Records its interrupt, when the tree gives one. */
 	if (node->interrupts != NULL && node->interrupts_length >= 4U)
 		info->uart_irq = read_be32(node->interrupts);
+}
+
+/*
+ * Records the first enabled simple-framebuffer node the tree lists.
+ *
+ * A node whose status is present and neither "okay" nor "ok" is ignored,
+ * as is a node without a non-empty reg entry.  Pixel format strings follow
+ * the Devicetree simple-framebuffer binding.
+ */
+static void
+keep_framebuffer(
+	struct fdt_walk *walk,
+	const struct fdt_node *node)
+{
+	struct riscv64_fdt_info *info;
+	uint64_t base;
+	uint64_t size;
+	unsigned format;
+	int okay;
+	int error;
+
+	/* Keeps only the first enabled framebuffer. */
+	info = walk->info;
+	if (info->framebuffer_size != 0)
+		return;
+
+	/* Ignores a node explicitly disabled by its status property. */
+	if (node->status != NULL) {
+		okay = bytes_are(node->status, node->status_length, "okay");
+		if (!okay)
+			okay = bytes_are(node->status, node->status_length, "ok");
+		if (!okay)
+			return;
+	}
+
+	/* Requires a non-empty reg entry. */
+	error = read_first_reg(node, &base, &size);
+	if (error != 0 || size == 0)
+		return;
+
+	/* Matches the 32-bit pixel orders the console can paint. */
+	format = RISCV64_FDT_FB_FORMAT_NONE;
+	if (bytes_are(node->format, node->format_length, "x8r8g8b8") ||
+	    bytes_are(node->format, node->format_length, "a8r8g8b8"))
+		format = RISCV64_FDT_FB_FORMAT_BGRX8888;
+	else if (bytes_are(node->format, node->format_length, "x8b8g8r8") ||
+		 bytes_are(node->format, node->format_length, "a8b8g8r8"))
+		format = RISCV64_FDT_FB_FORMAT_RGBX8888;
+
+	/* Records the node's memory range, geometry and format. */
+	info->framebuffer_base = base;
+	info->framebuffer_size = size;
+	info->framebuffer_width = node->width;
+	info->framebuffer_height = node->height;
+	info->framebuffer_stride = node->stride;
+	info->framebuffer_format = format;
 }

@@ -63,6 +63,9 @@ typedef SSIZE_T ssize_t;
 #define PORTABLE_NOINLINE	__declspec(noinline)
 #define PORTABLE_ALWAYS_INLINE	__forceinline
 
+/* Written before a loop to be left as a plain loop: a short one, which vectorizing makes slower. */
+#define PORTABLE_LOOP_PLAIN	__pragma(loop(no_vector))
+
 /* A function that reads other frames' words, which a sanitizer would call out of bounds. */
 #define PORTABLE_NO_SANITIZE_SCAN
 
@@ -110,6 +113,13 @@ typedef SSIZE_T ssize_t;
 /* A function that is not inlined, and one that always is; written before the declaration. */
 #define PORTABLE_NOINLINE	__attribute__((noinline))
 #define PORTABLE_ALWAYS_INLINE	__inline __attribute__((always_inline))
+
+/* Written before a loop to be left as a plain loop: a short one, which vectorizing makes slower (gcc keeps it). */
+#if defined(__clang__)
+#define PORTABLE_LOOP_PLAIN	_Pragma("clang loop vectorize(disable) unroll(disable)")
+#else
+#define PORTABLE_LOOP_PLAIN
+#endif
 
 /* A function that reads other frames' words, which a sanitizer would call out of bounds. */
 #define PORTABLE_NO_SANITIZE_SCAN	__attribute__((no_sanitize_address)) __attribute__((no_sanitize("thread")))

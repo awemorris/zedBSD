@@ -191,6 +191,8 @@ struct page_image {
 	char *final_url;
 	/* The redirects of its fetch that changed origin (net_response's origin_changes). */
 	int origin_changes;
+	/* Set when a CORS redirect tainted the request origin to opaque ("null"). */
+	int origin_tainted;
 	struct bind_origin requester;
 	int cors_anonymous;
 	int cors_credentials;
@@ -346,6 +348,7 @@ struct page_image_watch {
 	int mode;
 	struct bind_origin requester;
 	uint64_t governed;
+	uint64_t object_epoch;
 };
 
 /*
@@ -363,6 +366,7 @@ struct images_deferred {
 };
 
 static int images_walk(struct page *page, const struct dom_node *node, int depth, int known);
+static struct dom_node *images_pending_next(struct dom_node *walk, struct dom_node *root);
 static int images_frame(struct page *page, const struct bind_window *window, int depth);
 static int images_collect(struct page *page, const struct dom_node *node, int depth);
 static int images_element(struct page *page, const struct dom_element *element, int depth, int known);
@@ -406,12 +410,13 @@ static const struct bind_origin *images_document_origin(const struct page *page,
 static struct bind_window *images_document_window(const struct page *page, const struct dom_document *document);
 static const struct bind_origin *images_style_requester(const struct page *page, const struct dom_document *document, const char *location, struct bind_window **window);
 static int images_load(struct page *page, const struct dom_element *element);
+static int images_is_object(const struct dom_element *element);
 static int images_lazy_waits(const struct page *page, const struct dom_element *element, int update);
 static int images_has_source(const struct dom_element *element);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
 static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window,
     struct bind_window *asker, uint64_t governed, const char *initiator, struct page_image **loaded);
-static void images_origin_record(struct page_image *image, const char *final_url, int origin_changes, const char *headers, size_t headers_length);
+static void images_origin_record(struct page_image *image, const char *final_url, int origin_changes, int origin_tainted, const char *headers, size_t headers_length);
 static int images_origin_text(const char *url, int *web, struct wb_buffer *origin);
 static void images_svg_paint(struct page *page, const struct dom_element *element, struct text_system *text, struct css_engine *css, const struct css_style *style, struct page_svg_paint *paint);
 static const char *images_header_value(const char *headers, size_t length, const char *name, size_t *value_length);
@@ -501,6 +506,7 @@ page_images_init(
 	wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
 	wb_vector_init(&page->images_list, sizeof(struct dom_element *));
 	wb_vector_init(&page->svg_resources, sizeof(struct page_svg_resource *));
+	wb_vector_init(&page->frame_base_marks, sizeof(struct page_frame_base_mark));
 	page->images_list_valid = 0;
 	page->images_responsive = 0;
 }
@@ -577,7 +583,8 @@ page_svg_image(
 	error = images_svg_location(page, element, &location, &found);
 	image = NULL;
 	if (error == 0 && found)
-		image = images_find(page, wb_buffer_string(&location), page_cors_mode(element), images_element_origin(page, element), images_element_governed(page, element));
+		image = images_find(page, wb_buffer_string(&location), page_cors_mode(element), images_element_origin(page, element),
+		    images_kept_governed(page, element, wb_buffer_string(&location)));
 	wb_buffer_release(&location);
 	if (image == NULL ||
 	    image->failed ||
@@ -745,7 +752,7 @@ page_image_of(
 	 * A script may have a frame's document laid out before the page's next layout, which loads the images of both: an
 	 * <object>'s is loaded here, as a style's picture is (one that cannot be is not found below).
 	 */
-	if (element->node.document != page->document && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OBJECT))
+	if (element->node.document != page->document && images_is_object(element))
 		(void)images_load(page, element);
 
 	/* The image of the element's selected source or data, when it was decoded (not while it is fetched). */
@@ -947,6 +954,15 @@ page_images_release(
 	}
 	wb_vector_release(&page->svg_resources);
 
+	/* The base URLs noted for child frame documents. */
+	for (index = 0; index < page->frame_base_marks.count; index++) {
+		struct page_frame_base_mark *mark;
+
+		mark = wb_vector_at(&page->frame_base_marks, index);
+		free(mark->base);
+	}
+	wb_vector_release(&page->frame_base_marks);
+
 	/* The list of the elements that show them. */
 	wb_vector_release(&page->images_list);
 	page->images_list_valid = 0;
@@ -1020,7 +1036,7 @@ images_collect(
 	if (node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)node;
 		if ((element->ns == DOM_NS_HTML &&
-		    (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_IFRAME)) ||
+		    (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED || element->tag == DOM_TAG_IFRAME)) ||
 		    (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE) ||
 		    (element->ns == DOM_NS_SVG && vm_string_equal_ascii(element->local_name, "use"))) {
 			error = wb_vector_push(&page->images_list, &element);
@@ -1093,8 +1109,8 @@ images_element(
 		}
 	}
 
-	/* An object tries its data as an image independently of an image before it. */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT) {
+	/* An object or embed tries its resource as an image independently of an image before it. */
+	if (images_is_object(element)) {
 		error = images_load(page, element);
 		if (error != 0)
 			return error;
@@ -1296,15 +1312,39 @@ images_document_governed(
 	return bind_csp_governs(window, BIND_CSP_IMG);
 }
 
-/* The same for an element's picture; an HTML <object>'s is judged by object-src (images_object_refused), not by img-src. */
+/* Bit marking a governed key that belongs to an HTML <object> rather than an img-src picture. */
+#define IMAGES_GOVERNED_OBJECT ((uint64_t)1ULL << 63)
+
+/* Tells whether an element is an HTML <object> or <embed> whose resource follows object-src rules. */
+static int
+images_is_object(
+	const struct dom_element *element)
+{
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	if (element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED)
+		return 1;
+
+	return 0;
+}
+
+/* The same for an element's picture; an HTML <object>'s is judged by object-src and frame-src, not by img-src. */
 static uint64_t
 images_element_governed(
 	const struct page *page,
 	const struct dom_element *element)
 {
-	/* An <object>'s data is object-src's. */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT)
+	struct bind_window *window;
+
+	/* An <object>'s data or <embed>'s src under a window policy is kept separate from <img> entries. */
+	if (images_is_object(element)) {
+		window = element->node.document->view;
+		if (element->node.document == page->document)
+			window = page->window;
+		if (window != NULL && !window->detached && window->csp_count != 0)
+			return IMAGES_GOVERNED_OBJECT | window->number;
 		return 0;
+	}
 
 	/* Any other element's is its document's. */
 	return images_document_governed(page, element->node.document);
@@ -1416,6 +1456,102 @@ images_source_value(
 	return error;
 }
 
+/* Records a child frame document's current base URL at its current url_epoch. */
+static int
+images_frame_base_note(
+	struct page *page,
+	struct dom_document *document)
+{
+	struct page_frame_base_mark mark;
+	struct page_frame_base_mark *existing;
+	struct net_url url;
+	struct wb_buffer base;
+	size_t index;
+	int error;
+
+	if (page == NULL || document == NULL || document == page->document)
+		return 0;
+	if (document->font_scope == 0U) {
+		page->font_scopes++;
+		document->font_scope = page->font_scopes;
+	}
+	existing = NULL;
+	for (index = page->frame_base_marks.count; index != 0; index--) {
+		existing = wb_vector_at(&page->frame_base_marks, index - 1U);
+		if (existing->scope == document->font_scope)
+			break;
+		existing = NULL;
+	}
+	if (existing != NULL && existing->epoch == document->url_epoch)
+		return 0;
+	wb_buffer_init(&base);
+	error = bind_reflection_base(document, &url);
+	if (error == 0) {
+		error = net_url_serialize(&url, 0, &base);
+		net_url_release(&url);
+	} else if (error != ENOMEM) {
+		wb_buffer_release(&base);
+		return 0;
+	}
+	if (error != 0) {
+		wb_buffer_release(&base);
+		return error;
+	}
+	if (existing != NULL && strcmp(existing->base, wb_buffer_string(&base)) == 0) {
+		wb_buffer_release(&base);
+		return 0;
+	}
+	mark.scope = document->font_scope;
+	mark.epoch = document->url_epoch;
+	mark.base = strdup(wb_buffer_string(&base));
+	wb_buffer_release(&base);
+	if (mark.base == NULL)
+		return ENOMEM;
+	error = wb_vector_push(&page->frame_base_marks, &mark);
+	if (error != 0) {
+		free(mark.base);
+		return error;
+	}
+	if (page->frame_base_marks.count > 64U) {
+		existing = wb_vector_at(&page->frame_base_marks, 0);
+		free(existing->base);
+		for (index = 1U; index < page->frame_base_marks.count; index++) {
+			existing = wb_vector_at(&page->frame_base_marks, index);
+			*(struct page_frame_base_mark *)wb_vector_at(&page->frame_base_marks, index - 1U) = *existing;
+		}
+		wb_vector_pop(&page->frame_base_marks);
+	}
+	return 0;
+}
+
+/* Finds the base URL of the epoch an iframe element's URL attribute was set in, or NULL. */
+static const char *
+images_frame_base_of(
+	struct page *page,
+	const struct dom_element *element)
+{
+	const struct page_frame_base_mark *mark;
+	const struct page_frame_base_mark *first;
+	uint32_t scope;
+	size_t index;
+
+	if (page == NULL || element == NULL || element->node.document == NULL || element->node.document == page->document)
+		return NULL;
+	scope = element->node.document->font_scope;
+	if (scope == 0U)
+		return NULL;
+	first = NULL;
+	for (index = page->frame_base_marks.count; index != 0; index--) {
+		mark = wb_vector_at(&page->frame_base_marks, index - 1U);
+		if (mark->scope != scope)
+			continue;
+		first = mark;
+		if (mark->epoch <= element->url_epoch)
+			return mark->base;
+	}
+	return first != NULL ? first->base : NULL;
+}
+
 /*
  * Writes the location a text of an element's source names, against the base
  * of the element's document; *found is 0 for a text that names nothing.
@@ -1456,17 +1592,25 @@ images_source_text(
 		else
 			error = page_resolve_href(page, href, location);
 	} else {
-		wb_buffer_init(&base);
-		error = bind_reflection_base(document, &url);
-		if (error == 0) {
-			error = net_url_serialize(&url, 0, &base);
-			net_url_release(&url);
-		} else if (error != ENOMEM) {
-			error = EINVAL;
+		error = images_frame_base_note(page, document);
+		if (error != 0)
+			return error;
+		base_of = images_frame_base_of(page, element);
+		if (base_of != NULL) {
+			error = page_resolve_location(base_of, href, location);
+		} else {
+			wb_buffer_init(&base);
+			error = bind_reflection_base(document, &url);
+			if (error == 0) {
+				error = net_url_serialize(&url, 0, &base);
+				net_url_release(&url);
+			} else if (error != ENOMEM) {
+				error = EINVAL;
+			}
+			if (error == 0)
+				error = page_resolve_location(wb_buffer_string(&base), href, location);
+			wb_buffer_release(&base);
 		}
-		if (error == 0)
-			error = page_resolve_location(wb_buffer_string(&base), href, location);
-		wb_buffer_release(&base);
 	}
 	if (error == EINVAL)
 		return 0;
@@ -2096,8 +2240,9 @@ static int
 images_mode(
 	const struct dom_element *element)
 {
-	/* An <object> has no crossorigin attribute. */
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
+	/* An <object> or <embed> has no crossorigin attribute. */
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG) &&
+	    !dom_element_is(&element->node, DOM_NS_SVG, DOM_TAG_IMAGE))
 		return IMAGES_MODE_NONE;
 	return page_cors_mode(element);
 }
@@ -2126,9 +2271,9 @@ images_object_refused(
 	int allowed;
 	int error;
 
-	/* Only an HTML <object> of a window under a policy is judged. */
+	/* Only an HTML <object> or <embed> of a window under a policy is judged. */
 	*refused = 0;
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_OBJECT)
+	if (!images_is_object(element))
 		return 0;
 	window = element->node.document->view;
 	if (window == NULL || window->csp_count == 0)
@@ -2137,7 +2282,7 @@ images_object_refused(
 	/* The policies the data was judged by; all of them for data that never was. */
 	policies = 0;
 	noted = 0;
-	data = dom_attribute_ascii(element, "data");
+	data = dom_attribute_ascii(element, element->tag == DOM_TAG_OBJECT ? "data" : "src");
 	if (data != NULL && element->object_data != NULL)
 		noted = vm_string_equal(data, element->object_data);
 	if (noted) {
@@ -2198,9 +2343,9 @@ images_object_frame_refused(
 	int verdict;
 	int error;
 
-	/* Only an HTML <object> is subject to framing policies on SVG documents. */
+	/* Only an HTML <object> or <embed> is subject to framing policies on SVG documents. */
 	*refused = 0;
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_OBJECT)
+	if (!images_is_object(element))
 		return 0;
 
 	/* A response sent as an attachment is not shown in an <object>. */
@@ -2624,6 +2769,8 @@ images_initiator(
 		return "input";
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT)
 		return "object";
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_EMBED)
+		return "embed";
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
 		return "video";
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG)
@@ -2694,6 +2841,13 @@ images_load(
 	if (error != 0 || refused) {
 		wb_buffer_release(&location);
 		return error;
+	}
+
+	/* In async mode, the object or embed document load path performs the single HTTP fetch and hands image bodies back. */
+	if (images_is_object(element) && page->loader != NULL &&
+	    net_loader_takes(wb_buffer_string(&location))) {
+		wb_buffer_release(&location);
+		return 0;
 	}
 
 	/* The location's image, fetched when it is new. */
@@ -2806,7 +2960,7 @@ images_given(
 	int error;
 
 	/* It is of its own location, with no response header to tell more. */
-	images_origin_record(image, image->location, 0, NULL, 0);
+	images_origin_record(image, image->location, 0, 0, NULL, 0);
 
 	/* Its size, from its header, read before a decode thread may take the bytes and free them. */
 	(void)images_probe_size(image, page->given.data, page->given.length);
@@ -2862,6 +3016,7 @@ images_fetch_as(
 	int blob;
 	int given;
 	int same;
+	int object_governed;
 	int error;
 
 	/* A location loaded before, well or not, is not fetched again. */
@@ -2890,7 +3045,8 @@ images_fetch_as(
 	 * not see those the work holds), so it asks quietly and leaves a refused or reported one to be judged again after it.
 	 */
 	refused = 0;
-	if (governed != 0 && !given) {
+	object_governed = (governed & IMAGES_GOVERNED_OBJECT) != 0U;
+	if (governed != 0 && !object_governed && !given) {
 		error = page_image_policy(page, asker, location, NULL, inside, &refused);
 		if (error != 0)
 			return error;
@@ -2930,6 +3086,8 @@ images_fetch_as(
 	 */
 	with = NULL;
 	memset(&send, 0, sizeof(send));
+	if (mode != IMAGES_MODE_NONE && remote)
+		send.mode = NET_MODE_CORS;
 	if (mode == IMAGES_MODE_ANONYMOUS && remote)
 		send.credentials = bind_origin_owns_url(requester, location) ? NET_CREDENTIALS_SAME_ORIGIN : NET_CREDENTIALS_OMIT;
 	header[0] = '\0';
@@ -2942,7 +3100,13 @@ images_fetch_as(
 	/* A governed picture's redirects are asked of the policies before they are followed. */
 	wb_buffer_init(&rules);
 	if (governed != 0 && remote && !refused) {
-		error = bind_csp_hop_rules(asker != NULL ? asker : page->window, BIND_CSP_IMG, &rules);
+		if (object_governed) {
+			error = bind_csp_hop_rules(asker != NULL ? asker : page->window, BIND_CSP_OBJECT, &rules);
+			if (error == 0)
+				error = bind_csp_hop_rules(asker != NULL ? asker : page->window, BIND_CSP_FRAME, &rules);
+		} else {
+			error = bind_csp_hop_rules(asker != NULL ? asker : page->window, BIND_CSP_IMG, &rules);
+		}
 		if (error != 0) {
 			wb_buffer_release(&rules);
 			images_free(image);
@@ -2958,7 +3122,7 @@ images_fetch_as(
 	}
 
 	/* A fetch with something of its own to send takes the send. */
-	if (send.headers != NULL || send.credentials != NET_CREDENTIALS_INCLUDE || send.hop_rules != NULL)
+	if (send.headers != NULL || send.credentials != NET_CREDENTIALS_INCLUDE || send.hop_rules != NULL || send.mode != 0)
 		with = &send;
 	if (refused) {
 		image->failed = 1;
@@ -2982,7 +3146,7 @@ images_fetch_as(
 		if (error == 0)
 			error = images_decode(page, image, bytes.data, bytes.length);
 		if (error == 0)
-			images_origin_record(image, image->location, 0, NULL, 0);
+			images_origin_record(image, image->location, 0, 0, NULL, 0);
 		wb_buffer_release(&bytes);
 		if (error != 0)
 			image->failed = 1;
@@ -3020,7 +3184,7 @@ images_fetch_as(
 			    response.content_type.length, response.body.length, begun, 0);
 
 		/* A governed picture is judged by where its redirects went, or were stopped. */
-		if (governed != 0 && response.url.length != 0)
+		if (governed != 0 && !object_governed && response.url.length != 0)
 			error = images_judge_reached(image, asker != NULL ? asker : page->window, wb_buffer_string(&response.url), error);
 		if (error == 0 && (response.status < 200 || response.status > 299))
 			error = EINVAL;
@@ -3028,7 +3192,7 @@ images_fetch_as(
 			error = images_decode(page, image, response.body.data, response.body.length);
 		if (error == 0)
 			images_origin_record(image, response.url.length != 0 ? wb_buffer_string(&response.url) : image->location, response.origin_changes,
-			    (const char *)response.headers.data, response.headers.length);
+			    response.origin_tainted, (const char *)response.headers.data, response.headers.length);
 		net_response_release(&response);
 		if (error != 0)
 			image->failed = 1;
@@ -3045,7 +3209,7 @@ images_fetch_as(
 		if (error == 0)
 			error = images_decode(page, image, bytes.data, bytes.length);
 		if (error == 0)
-			images_origin_record(image, final.length != 0 ? wb_buffer_string(&final) : image->location, 0, NULL, 0);
+			images_origin_record(image, final.length != 0 ? wb_buffer_string(&final) : image->location, 0, 0, NULL, 0);
 		wb_buffer_release(&bytes);
 		wb_buffer_release(&final);
 		if (error != 0)
@@ -3309,7 +3473,8 @@ images_svg_picture(
 
 	/* The location's image, fetched when it is new. */
 	error = images_fetch(page, wb_buffer_string(&location), page_cors_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
-	    images_element_window(page, element), images_element_window(page, element), images_element_governed(page, element), images_initiator(element), &image);
+	    images_element_window(page, element), images_element_window(page, element), images_kept_governed(page, element, wb_buffer_string(&location)),
+	    images_initiator(element), &image);
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
@@ -4040,7 +4205,7 @@ images_arrived(
 		page_resource_timing_request(image->page, image->initiator, image->location, 0, request, 0);
 
 	/* A governed picture whose redirects went elsewhere is judged by where they went, or were stopped. */
-	if (image->governed != 0) {
+	if (image->governed != 0 && (image->governed & IMAGES_GOVERNED_OBJECT) == 0U) {
 		reached = error == EPERM ? net_request_stopped(request) : NULL;
 		if (reached == NULL && response->url.length != 0)
 			reached = wb_buffer_string(&response->url);
@@ -4058,7 +4223,7 @@ images_arrived(
 	if (error == 0 && response->body.length != 0) {
 		/* A picture its response does not let the requester read fails now, as its fetch did, and is not decoded. */
 		images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : image->location, response->origin_changes,
-		    (const char *)response->headers.data, response->headers.length);
+		    response->origin_tainted, (const char *)response->headers.data, response->headers.length);
 		images_cors_check(image->page, image);
 		if (image->failed) {
 			images_note_settled(image->page, 0);
@@ -4099,7 +4264,7 @@ images_arrived(
 		error = images_decode(image->page, image, response->body.data, response->body.length);
 	if (error == 0)
 		images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : image->location, response->origin_changes,
-		    (const char *)response->headers.data, response->headers.length);
+		    response->origin_tainted, (const char *)response->headers.data, response->headers.length);
 	if (error != 0)
 		image->failed = 1;
 	else
@@ -5415,9 +5580,24 @@ page_image_host(
 			state->state = BIND_IMAGE_BROKEN;
 		} else {
 			state->state = BIND_IMAGE_LOADED;
-			/* The size in CSS pixels (the small addition keeps a density that is a rounded ratio from dropping a pixel). */
-			state->width = (int)floorf((float)image->bitmap.width / density + 0.001f);
-			state->height = (int)floorf((float)image->bitmap.height / density + 0.001f);
+			/*
+			 * The size in CSS pixels (the small addition keeps a density that is a rounded ratio from dropping a pixel).
+			 * A vector image with only a viewBox ratio has no intrinsic dimensions, so default object sizing (300x150) applies.
+			 */
+			if (image->bitmap.vector && image->bitmap.view_ratio > 0.0f) {
+				float ratio = image->bitmap.view_ratio;
+
+				if (300.0f / ratio <= 150.0f) {
+					state->width = 300;
+					state->height = (int)floorf(300.0f / ratio + 0.5f);
+				} else {
+					state->width = (int)floorf(150.0f * ratio + 0.5f);
+					state->height = 150;
+				}
+			} else {
+				state->width = (int)floorf((float)img_natural_width(&image->bitmap) / density + 0.001f);
+				state->height = (int)floorf((float)img_natural_height(&image->bitmap) / density + 0.001f);
+			}
 		}
 	}
 	return 0;
@@ -5466,11 +5646,11 @@ page_object_note_policies(
 	struct vm_string *data;
 	int noted;
 
-	/* Only an HTML <object>'s data that a window's policies can judge. */
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_OBJECT)
+	/* Only an HTML <object>'s data or <embed>'s src that a window's policies can judge. */
+	if (!images_is_object(element))
 		return;
 	window = element->node.document->view;
-	data = dom_attribute_ascii(element, "data");
+	data = dom_attribute_ascii(element, element->tag == DOM_TAG_OBJECT ? "data" : "src");
 	if (window == NULL || data == NULL)
 		return;
 
@@ -5485,6 +5665,184 @@ page_object_note_policies(
 	element->object_policies = window->csp_count;
 }
 
+/* Advances in shadow-including tree order inside root, skipping subtrees without pending images. */
+static struct dom_node *
+images_pending_next(
+	struct dom_node *walk,
+	struct dom_node *root)
+{
+	struct dom_shadow_root *shadow;
+	struct dom_node *child;
+
+	/* A host's shadow root comes next when it holds a pending image, then the first marked child. */
+	if (walk->type == DOM_ELEMENT && ((struct dom_element *)walk)->shadow_root != NULL) {
+		child = ((struct dom_element *)walk)->shadow_root;
+		if ((child->flags & DOM_NODE_IMAGE_PENDING) != 0U)
+			return child;
+	}
+	for (child = walk->first_child; child != NULL; child = child->next) {
+		if ((child->flags & DOM_NODE_IMAGE_PENDING) != 0U)
+			return child;
+	}
+
+	/* Otherwise the next marked sibling of walk or of its nearest ancestor below root. */
+	while (walk != NULL && walk != root) {
+		for (child = walk->next; child != NULL; child = child->next) {
+			if ((child->flags & DOM_NODE_IMAGE_PENDING) != 0U)
+				return child;
+		}
+		if (walk->parent != NULL) {
+			walk = walk->parent;
+			continue;
+		}
+		shadow = dom_shadow_of(walk);
+		if (shadow == NULL)
+			return NULL;
+		walk = &shadow->host->node;
+		for (child = walk->first_child; child != NULL; child = child->next) {
+			if ((child->flags & DOM_NODE_IMAGE_PENDING) != 0U)
+				return child;
+		}
+	}
+	return NULL;
+}
+
+/*
+ * Adopts an already-fetched HTTP response body for an HTML <object> or <embed>
+ * as a page image so the resource is not fetched a second time.  Raster bodies
+ * are offloaded to the decode workers (or held with probed size when far from
+ * the viewport).  Sets *shown to 1 when ready now, or *waiting to 1 when the
+ * element is registered on page->image_watches for an in-flight load or decode.
+ */
+int
+page_images_object_adopt(
+	struct page *page,
+	struct dom_element *element,
+	const char *location,
+	const struct net_response *response,
+	int *shown,
+	int *waiting)
+{
+	struct page_image *image;
+	const struct bind_origin *requester;
+	uint64_t governed;
+	size_t start;
+	size_t end;
+	size_t near_bytes;
+	int mode;
+	int nosniff;
+	int raster;
+	int svg;
+	int near;
+	int error;
+
+	*shown = 0;
+	*waiting = 0;
+	if (page == NULL || element == NULL || location == NULL || response == NULL || response->body.length == 0)
+		return 0;
+	nosniff = page_policy_nosniff((const char *)response->headers.data, response->headers.length);
+	if (nosniff) {
+		if (page_mime_essence(wb_buffer_string(&response->content_type), response->content_type.length, &start, &end) != 0 ||
+		    end - start < 6U || strncasecmp(wb_buffer_string(&response->content_type) + start, "image/", 6U) != 0)
+			return 0;
+	}
+	raster = img_sniff(response->body.data, response->body.length) != IMG_UNKNOWN;
+	svg = !raster && response->content_type.length >= 13U &&
+	    strncasecmp(wb_buffer_string(&response->content_type), "image/svg+xml", 13U) == 0;
+	if (!raster && !svg)
+		return 0;
+	mode = images_mode(element);
+	requester = images_element_origin(page, element);
+	governed = images_kept_governed(page, element, location);
+	image = images_find(page, location, mode, requester, governed);
+	if (image == NULL) {
+		image = calloc(1, sizeof(*image));
+		if (image == NULL)
+			return ENOMEM;
+		image->location = strdup(location);
+		if (image->location == NULL) {
+			free(image);
+			return ENOMEM;
+		}
+		image->page = page;
+		image->mode = mode;
+		image->governed = governed;
+		image->requester = *requester;
+		image->initiator = element->tag == DOM_TAG_EMBED ? "embed" : "object";
+		image->arriving = 1;
+		error = wb_vector_push(&page->images, &image);
+		if (error != 0) {
+			images_free(image);
+			return error;
+		}
+		image->location_hash = images_index_hash(image->location, image->mode);
+		images_index_add(page, image);
+		images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : location,
+		    response->origin_changes, response->origin_tainted, (const char *)response->headers.data, response->headers.length);
+		if (raster) {
+			near = 0;
+			near_bytes = 0U;
+			if (images_hold(image, response->body.data, response->body.length, &near, &near_bytes)) {
+				images_note_settled(page, 0);
+			} else if (images_job_queue(image, response->body.data, NULL, response->body.length, near, near_bytes) == 0) {
+				page->images_decoding++;
+				if (images_probe_size(image, response->body.data, response->body.length))
+					images_note_settled(page, 0);
+			} else {
+				error = images_decode(page, image, response->body.data, response->body.length);
+				if (error != 0)
+					image->failed = 1;
+				images_note_settled(page, 0);
+				if (error == ENOMEM)
+					return ENOMEM;
+			}
+		} else {
+			error = images_decode(page, image, response->body.data, response->body.length);
+			if (error != 0)
+				image->failed = 1;
+			images_note_settled(page, 0);
+			if (error == ENOMEM)
+				return ENOMEM;
+		}
+	}
+	image->unwatched_use = 1;
+	if (!image->failed && !images_on_way(image)) {
+		page_images_object_unwatch(page, element);
+		*shown = 1;
+		page->images_generation++;
+		dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+	} else if (!image->failed && images_on_way(image)) {
+		error = images_watch(page, element, location, mode, requester, governed);
+		if (error != 0)
+			return error;
+		*waiting = 1;
+		page->images_generation++;
+		dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+	}
+	return 0;
+}
+
+/* Drops any pending image watch for an <object> or <embed> element. */
+void
+page_images_object_unwatch(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct page_image_watch *watch;
+	size_t index;
+
+	if (page == NULL || element == NULL || !element->image_watched)
+		return;
+	for (index = 0; index < page->image_watches.count; index++) {
+		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
+		if (watch->element == element) {
+			images_unwatch(page, watch);
+			break;
+		}
+	}
+	element->image_watched = 0;
+}
+
 /*
  * Starts the load of each <img> in a subtree a script put into a document
  * the page shows, in shadow-including tree order, so that its load or error
@@ -5496,21 +5854,44 @@ page_images_inserted(
 	struct dom_node *node)
 {
 	struct dom_node *walk;
+	struct dom_node *next;
+	struct dom_node *restore;
+	struct dom_shadow_root *shadow;
 	int error;
 
+	/* Skips subtrees that contain no pending images. */
+	if ((node->flags & DOM_NODE_IMAGE_PENDING) == 0U)
+		return 0;
+
 	/*
-	 * Each image not watched before, or with a change that waits (one in a document with no window was not taken up);
+	 * Each pending image not watched before, or with a change that waits (one in a document with no window was not taken up);
 	 * one whose change the queued microtask takes up is left to it, so that what the script sets after counts.  The walk
 	 * runs no script, so the subtree stays as it is.
 	 */
-	for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node)) {
-		if ((!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) && !dom_element_is(walk, DOM_NS_SVG, DOM_TAG_IMAGE)) ||
-		    bind_image_update_waits((struct dom_element *)walk) ||
-		    (((struct dom_element *)walk)->image_watched && !((struct dom_element *)walk)->image_update_queued))
-			continue;
-		error = page_image_host(page, (struct dom_element *)walk, 0, NULL);
-		if (error != 0)
-			return error;
+	for (walk = node; walk != NULL; walk = next) {
+		if ((dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) || dom_element_is(walk, DOM_NS_SVG, DOM_TAG_IMAGE)) &&
+		    !bind_image_update_waits((struct dom_element *)walk) &&
+		    (!((struct dom_element *)walk)->image_watched || ((struct dom_element *)walk)->image_update_queued)) {
+			error = page_image_host(page, (struct dom_element *)walk, 0, NULL);
+			if (error != 0) {
+				/* Restores pending marks from walk up to node so later walks still reach this image. */
+				restore = walk;
+				while (restore != NULL) {
+					restore->flags |= DOM_NODE_IMAGE_PENDING;
+					if (restore == node)
+						break;
+					if (restore->parent != NULL) {
+						restore = restore->parent;
+					} else {
+						shadow = dom_shadow_of(restore);
+						restore = shadow != NULL ? &shadow->host->node : NULL;
+					}
+				}
+				return error;
+			}
+		}
+		next = images_pending_next(walk, node);
+		walk->flags &= ~DOM_NODE_IMAGE_PENDING;
 	}
 
 	/* Succeeded: the subtree's images are loaded or on their way. */
@@ -5552,6 +5933,7 @@ page_images_checkpoint(
 	struct bind_window *window;
 	struct vm_cell *root;
 	const char *type;
+	uint64_t object_epoch;
 	size_t index;
 	int canceled;
 	int framed;
@@ -5577,6 +5959,7 @@ page_images_checkpoint(
 
 		/* The element stays alive while its listeners run. */
 		element = watch->element;
+		object_epoch = watch->object_epoch;
 		root = &element->node.cell;
 		error = vm_heap_add_root(page->heap, &root);
 		if (error != 0)
@@ -5586,7 +5969,8 @@ page_images_checkpoint(
 		window = element->node.document->view;
 		if (element->node.document != page->document)
 			framed = 1;
-		if (window != NULL && !window->detached)
+		if (window != NULL && !window->detached &&
+		    (!images_is_object(element) || (dom_is_connected(&element->node) && object_epoch == element->child_epoch)))
 			error = bind_fire_event(window, &element->node, type, 0U, &canceled);
 		vm_heap_remove_root(page->heap, &root);
 		if (error == ENOMEM)
@@ -5804,6 +6188,7 @@ images_watch(
 			watch->mode = mode;
 			watch->requester = *requester;
 			watch->governed = governed;
+			watch->object_epoch = element->child_epoch;
 			return 0;
 		}
 	}
@@ -5819,6 +6204,7 @@ images_watch(
 	watch->mode = mode;
 	watch->requester = *requester;
 	watch->governed = governed;
+	watch->object_epoch = element->child_epoch;
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&watch->element);
 	if (error == 0) {
 		error = wb_vector_push(&page->image_watches, &watch);
@@ -5959,6 +6345,7 @@ images_origin_record(
 	struct page_image *image,
 	const char *final_url,
 	int origin_changes,
+	int origin_tainted,
 	const char *headers,
 	size_t headers_length)
 {
@@ -5969,6 +6356,7 @@ images_origin_record(
 	free(image->final_url);
 	image->final_url = strdup(final_url);
 	image->origin_changes = origin_changes;
+	image->origin_tainted = origin_tainted;
 	image->cors_anonymous = 0;
 	image->cors_credentials = 0;
 	image->attachment = 0;
@@ -5982,8 +6370,8 @@ images_origin_record(
 	wb_buffer_init(&target);
 	target_web = 0;
 	if (images_origin_text(final_url, &target_web, &target) == 0 && target_web) {
-		image->cors_anonymous = page_cors_allows_origin(image->requester.text, headers, headers_length, 0);
-		image->cors_credentials = page_cors_allows_origin(image->requester.text, headers, headers_length, 1);
+		image->cors_anonymous = page_cors_allows_origin(origin_tainted ? "null" : image->requester.text, headers, headers_length, 0);
+		image->cors_credentials = page_cors_allows_origin(origin_tainted ? "null" : image->requester.text, headers, headers_length, 1);
 	}
 	wb_buffer_release(&target);
 }

@@ -206,6 +206,9 @@
 #define MP1_MMC_HOLD_IDLE_US		2000U
 #define MP1_MMC_HOLD_LIMIT_US		4000U
 
+/* Words read between preemption-limit checks while data is flowing. */
+#define MP1_MMC_HOLD_CHECK_WORDS	64U
+
 /* The values a read of an absent block gives when it does not fault. */
 #define MP1_MMC_ABSENT_ONES		0xffffffffU
 #define MP1_MMC_ABSENT_POISON		0xdeadbeefU
@@ -288,8 +291,8 @@ static void note_data_fault(struct mp1_mmc *mmc, const struct drv_sd_command *co
 static void report_data_fault(struct mp1_mmc *mmc);
 static int fault_errno(enum drv_sd_fault fault);
 static void hold_begin(struct mp1_mmc_hold *hold);
-static void hold_wait(struct mp1_mmc *mmc, struct mp1_mmc_hold *hold);
-static void hold_breathe(struct mp1_mmc *mmc, struct mp1_mmc_hold *hold);
+static void hold_wait(struct mp1_mmc *mmc, struct mp1_mmc_hold *hold, uint64_t now);
+static void hold_breathe(struct mp1_mmc *mmc, struct mp1_mmc_hold *hold, uint64_t now);
 static void hold_end(void);
 static uint64_t read_clock_rate(const struct drv_fdt *fdt, uint32_t node);
 static uint32_t read_number(const struct drv_fdt *fdt, uint32_t node, const char *name, uint32_t fallback);
@@ -1091,6 +1094,8 @@ read_data(
 	uint32_t status;
 	uint32_t word;
 	uint32_t index;
+	uint32_t check_words;
+	uint32_t *aligned_words;
 	int full;
 	int late;
 	int error;
@@ -1099,10 +1104,16 @@ read_data(
 	stall = counter_ticks(mmc, MP1_MMC_STALL_US);
 	total = command->block_size * command->block_count / MP1_MMC_WORD_BYTES;
 	done = 0;
+	check_words = 0;
 	full = 0;
 	late = 0;
 	fault = DRV_SD_FAULT_NONE;
 	moved_at = hold->progress;
+
+	/* Uses direct 32-bit stores when the destination buffer is word-aligned. */
+	aligned_words = NULL;
+	if (((uintptr_t)command->data & (MP1_MMC_WORD_BYTES - 1U)) == 0U)
+		aligned_words = (uint32_t *)(void *)command->data;
 
 	/* Takes what the FIFO holds, a status read for each burst. */
 	while (done < total) {
@@ -1118,23 +1129,43 @@ read_data(
 		level = status >> MP1_MMC_STATUS_RX_LEVEL_SHIFT;
 		if (level > total - done)
 			level = total - done;
-		for (index = 0; index < level; index++) {
-			word = read_register(mmc, MP1_MMC_DATA);
-			kern_memcpy(command->data + (size_t)done * MP1_MMC_WORD_BYTES, &word, MP1_MMC_WORD_BYTES);
-			done++;
+		if (aligned_words != NULL) {
+			/* Copies word-aligned bursts straight into the buffer. */
+			for (index = 0; index < level; index++) {
+				aligned_words[done] = read_register(mmc, MP1_MMC_DATA);
+				done++;
+			}
+		} else {
+			/* Copies unaligned bursts byte-safely through kern_memcpy. */
+			for (index = 0; index < level; index++) {
+				word = read_register(mmc, MP1_MMC_DATA);
+				kern_memcpy(command->data + (size_t)done * MP1_MMC_WORD_BYTES, &word, MP1_MMC_WORD_BYTES);
+				done++;
+			}
 		}
 
 		/* The run is over once every word is read. */
 		if (done == total)
 			break;
 
-		/* Without a word there is nothing to do but wait; with words, preemption gets its turn. */
-		error = counter_now(&now);
-		if (error != 0) {
-			fault = DRV_SD_FAULT_HOST;
-			break;
-		}
+		/* Without a word there is nothing to do but wait; with words, preemption gets its turn periodically. */
 		if (level == 0) {
+			error = counter_now(&now);
+			if (error != 0) {
+				fault = DRV_SD_FAULT_HOST;
+				break;
+			}
+
+			/* Records progress from a short burst that did not yet trigger a check. */
+			if (check_words != 0) {
+				check_words = 0;
+				late = 0;
+				moved_at = now;
+				hold->progress = now;
+				hold_breathe(mmc, hold, now);
+				continue;
+			}
+
 			/*
 			 * A card that sends nothing for long enough is given up
 			 * on, after one more look: the CPU may have been taken
@@ -1148,12 +1179,21 @@ read_data(
 				late = 1;
 				continue;
 			}
-			hold_wait(mmc, hold);
+			hold_wait(mmc, hold, now);
 		} else {
 			late = 0;
-			moved_at = now;
-			hold->progress = now;
-			hold_breathe(mmc, hold);
+			check_words += level;
+			if (check_words >= MP1_MMC_HOLD_CHECK_WORDS) {
+				check_words = 0;
+				error = counter_now(&now);
+				if (error != 0) {
+					fault = DRV_SD_FAULT_HOST;
+					break;
+				}
+				moved_at = now;
+				hold->progress = now;
+				hold_breathe(mmc, hold, now);
+			}
 		}
 	}
 
@@ -1185,6 +1225,7 @@ write_data(
 	uint32_t index;
 	uint32_t word;
 	const uint8_t *data;
+	const uint32_t *aligned_words;
 	int error;
 
 	/* Nothing is put into the FIFO before the card has answered. */
@@ -1195,6 +1236,11 @@ write_data(
 	if (fault != DRV_SD_FAULT_NONE)
 		return fault;
 	read_response(mmc, command);
+
+	/* Uses direct 32-bit loads when the source buffer is word-aligned. */
+	aligned_words = NULL;
+	if (((uintptr_t)command->data & (MP1_MMC_WORD_BYTES - 1U)) == 0U)
+		aligned_words = (const uint32_t *)(const void *)command->data;
 
 	/* Puts the blocks in one by one. */
 	words = command->block_size / MP1_MMC_WORD_BYTES;
@@ -1214,10 +1260,19 @@ write_data(
 
 		/* Fills the FIFO whole without being switched out in the middle of it. */
 		hold_begin(&hold);
-		for (index = 0; index < words; index++) {
-			kern_memcpy(&word, data, MP1_MMC_WORD_BYTES);
-			write_register(mmc, MP1_MMC_DATA, word);
-			data += MP1_MMC_WORD_BYTES;
+		if (aligned_words != NULL) {
+			/* Pushes word-aligned blocks straight into the FIFO. */
+			for (index = 0; index < words; index++) {
+				write_register(mmc, MP1_MMC_DATA, *aligned_words);
+				aligned_words++;
+			}
+		} else {
+			/* Pushes unaligned blocks byte-safely through kern_memcpy. */
+			for (index = 0; index < words; index++) {
+				kern_memcpy(&word, data, MP1_MMC_WORD_BYTES);
+				write_register(mmc, MP1_MMC_DATA, word);
+				data += MP1_MMC_WORD_BYTES;
+			}
 		}
 		hold_end();
 	}
@@ -1377,16 +1432,12 @@ hold_begin(
 static void
 hold_wait(
 	struct mp1_mmc *mmc,
-	struct mp1_mmc_hold *hold)
+	struct mp1_mmc_hold *hold,
+	uint64_t now)
 {
-	uint64_t now;
 	uint64_t idle;
-	int error;
 
 	/* A card that is slow to send, not merely a slow burst, lets other threads run. */
-	error = counter_now(&now);
-	if (error != 0)
-		return;
 	idle = counter_ticks(mmc, MP1_MMC_HOLD_IDLE_US);
 	if (now - hold->progress >= idle) {
 		hold_end();
@@ -1396,23 +1447,19 @@ hold_wait(
 	}
 
 	/* The whole time with preemption off has a limit too. */
-	hold_breathe(mmc, hold);
+	hold_breathe(mmc, hold, now);
 }
 
 /* Lets a switch that is due run once preemption has been off for long enough. */
 static void
 hold_breathe(
 	struct mp1_mmc *mmc,
-	struct mp1_mmc_hold *hold)
+	struct mp1_mmc_hold *hold,
+	uint64_t now)
 {
-	uint64_t now;
 	uint64_t limit;
-	int error;
 
 	/* Nothing to do while preemption has not been off for long. */
-	error = counter_now(&now);
-	if (error != 0)
-		return;
 	limit = counter_ticks(mmc, MP1_MMC_HOLD_LIMIT_US);
 	if (now - hold->since < limit)
 		return;

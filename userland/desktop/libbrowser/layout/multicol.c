@@ -70,12 +70,19 @@ struct multicol_segment {
 	layout_unit height;
 };
 
+/* Linear scan state tracking whether direct float siblings stand alone before a column-span: all sibling. */
+struct multicol_span_scan {
+	const struct layout_box *next_in_flow;
+	int scanned;
+	int seen_non_span;
+};
+
 static int multicol_leaf_block(const struct layout_box *box);
 static int multicol_forced(int value);
 static int multicol_splittable(const struct layout_box *box);
 static int multicol_avoids(int value);
 static int multicol_in_flow(const struct layout_box *box);
-static int multicol_span_float(const struct layout_box *container, const struct layout_box *child);
+static int multicol_span_float_step(struct multicol_span_scan *scan, const struct layout_box *child);
 static layout_unit multicol_outer(const struct layout_box *box);
 static int multicol_collect_child(struct layout_box *child, layout_unit origin, int segment, struct wb_vector *leaves, int depth);
 static int multicol_collect(struct layout_box *box, layout_unit origin, int segment, struct wb_vector *leaves, int depth);
@@ -222,39 +229,41 @@ multicol_in_flow(
 	return !box->out_of_flow && box->floating == CSS_FLOAT_NONE && !box->continuation;
 }
 
-/* Tells whether a direct float child stands alone in a segment before a column-span: all sibling. */
+/* Advances a linear scan over direct siblings and tells whether child is a span-preceding float. */
 static int
-multicol_span_float(
-	const struct layout_box *container,
+multicol_span_float_step(
+	struct multicol_span_scan *scan,
 	const struct layout_box *child)
 {
 	const struct layout_box *walk;
-	int has_span;
 
+	/* Reaching an in-flow sibling clears the cached lookahead and notes non-span flow content. */
+	if (multicol_in_flow(child)) {
+		if (scan->next_in_flow == child) {
+			scan->next_in_flow = NULL;
+			scan->scanned = 0;
+		}
+		if (child->style->multicol_span != 1)
+			scan->seen_non_span = 1;
+		return 0;
+	}
 	if (child->out_of_flow || child->floating == CSS_FLOAT_NONE || child->continuation)
 		return 0;
+	if (scan->seen_non_span)
+		return 0;
 
-	/* Only when a column-span: all sibling follows in the same container without non-float in-flow siblings in this segment. */
-	has_span = 0;
-	for (walk = child->next; walk != NULL; walk = walk->next) {
-		if (!multicol_in_flow(walk))
-			continue;
-		if (walk->style->multicol_span == 1) {
-			has_span = 1;
+	/* Look ahead once per run of consecutive non-flow siblings to find the next in-flow sibling. */
+	if (!scan->scanned) {
+		scan->next_in_flow = NULL;
+		for (walk = child->next; walk != NULL; walk = walk->next) {
+			if (!multicol_in_flow(walk))
+				continue;
+			scan->next_in_flow = walk;
 			break;
 		}
-		return 0;
+		scan->scanned = 1;
 	}
-	if (!has_span)
-		return 0;
-	for (walk = container->first_child; walk != NULL && walk != child; walk = walk->next) {
-		if (!multicol_in_flow(walk))
-			continue;
-		if (walk->style->multicol_span == 1)
-			continue;
-		return 0;
-	}
-	return 1;
+	return scan->next_in_flow != NULL && scan->next_in_flow->style->multicol_span == 1;
 }
 
 /* Adds the leaves of one child block of a container (flow coordinates are from the container's content box). */
@@ -712,10 +721,12 @@ multicol_apply(
 	const struct multicol_leaf *leaf;
 	layout_unit content;
 	layout_unit reach;
+	struct multicol_span_scan span_scan;
 	size_t index;
 	size_t first;
 	size_t last;
 	int split;
+	int span_float;
 
 	if (depth > MULTICOL_DEPTH)
 		return;
@@ -727,8 +738,10 @@ multicol_apply(
 		}
 		return;
 	}
+	memset(&span_scan, 0, sizeof(span_scan));
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (!multicol_in_flow(child) && !(container && multicol_span_float(box, child)))
+		span_float = container ? multicol_span_float_step(&span_scan, child) : 0;
+		if (!multicol_in_flow(child) && !span_float)
 			continue;
 		if (container && child->style->multicol_span == 1)
 			continue;
@@ -834,6 +847,7 @@ layout_multicol_cut(
 	layout_unit column,
 	layout_unit gap)
 {
+	struct multicol_span_scan span_scan;
 	struct wb_vector leaves;
 	struct wb_vector segments;
 	struct wb_vector pieces;
@@ -842,6 +856,7 @@ layout_multicol_cut(
 	struct multicol_segment *made;
 	struct multicol_leaf *list;
 	struct layout_box *child;
+	int span_float;
 	layout_unit definite;
 	layout_unit limit;
 	layout_unit cursor;
@@ -877,8 +892,10 @@ layout_multicol_cut(
 		if (error == 0)
 			error = wb_vector_push(&segments, &segment);
 	} else {
+		memset(&span_scan, 0, sizeof(span_scan));
 		for (child = box->first_child; child != NULL && error == 0; child = child->next) {
-			if (!multicol_in_flow(child) && !multicol_span_float(box, child))
+			span_float = multicol_span_float_step(&span_scan, child);
+			if (!multicol_in_flow(child) && !span_float)
 				continue;
 			if (child->style->multicol_span == 1) {
 				error = wb_vector_push(&segments, &segment);

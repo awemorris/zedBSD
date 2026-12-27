@@ -93,7 +93,7 @@ go('hidden-off-left', '', '<div style="height:20px;overflow:hidden"><div style="
 go('open-off-left', '', '<div style="height:20px"><div style="height:20px"></div>' +
     '<div style="position:absolute;left:-9999px;top:2000px;width:50px;height:20px"></div></div>', 0, 0, sized);
 
-// A textarea scrolls the lines of its value, which are no boxes: its place is not taken away.
+// A textarea scrolls the lines of its value, which are no boxes: its place is taken back to the end of them as it grows.
 var area = document.createElement('textarea');
 area.style.cssText = 'width:100px;height:60px;border:0;padding:0;line-height:20px;font-size:16px;resize:none';
 area.value = 'a\n'.repeat(29) + 'a';
@@ -357,7 +357,7 @@ EL dropdown 0,0 of 100x350
 EL menu 0,0 of 100x320
 EL hidden-off-left 0,0 of 100x100
 EL open-off-left 0,0 of 100x100
-EL textarea 500
+EL textarea 400
 EL events 200,700 scroll 1 scrollend 1
 PAGE at the end scroll 1
 OFFPAGE 600 then 5020

@@ -164,6 +164,17 @@ dom_element_create(
 	if (ns == DOM_NS_SVG && element->tag == DOM_TAG_FOREIGNOBJECT)
 		document->svg_foreign_seen = 1;
 
+	/* Marks elements whose subtrees need option, image or inline-style maintenance on mutation. */
+	if (ns == DOM_NS_HTML && element->tag == DOM_TAG_OPTION)
+		element->node.flags |= DOM_NODE_HAS_OPTION;
+	if ((ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG) || (ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE))
+		element->node.flags |= DOM_NODE_IMAGE_PENDING;
+	if (((ns == DOM_NS_HTML || ns == DOM_NS_SVG) && element->tag == DOM_TAG_STYLE) ||
+	    (ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK))
+		element->node.flags |= DOM_NODE_HAS_STYLE;
+	if (ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS)
+		element->node.flags |= DOM_NODE_HAS_DETAILS;
+
 	/* An element that waits for a custom element definition is counted. */
 	dom_custom_count(element, document, 1);
 
@@ -500,6 +511,7 @@ dom_insert_before(
 		parent->first_child = child;
 	}
 	node_link_barrier(parent, child);
+	dom_node_propagate_flags(parent, child->flags & DOM_NODE_SUBTREE_MASK);
 	dom_changes_linked(child);
 
 	/* A child-list change or new connection retires current inline source identities. */
@@ -519,6 +531,44 @@ dom_insert_before(
 
 	/* The slots the node goes into or holds are assigned again. */
 	dom_slots_inserted(parent, child);
+}
+
+/*
+ * Marks node and its ancestors with subtree-presence flags (DOM_NODE_HAS_OPTION,
+ * DOM_NODE_IMAGE_PENDING, DOM_NODE_HAS_STYLE, DOM_NODE_HAS_DETAILS), stopping
+ * as soon as an ancestor already carries every requested bit.
+ * DOM_NODE_IMAGE_PENDING also crosses shadow roots to their hosts because image
+ * insertion walks in shadow-including tree order.
+ */
+void
+dom_node_propagate_flags(
+	struct dom_node *node,
+	uint32_t bits)
+{
+	struct dom_node *walk;
+	struct dom_shadow_root *shadow;
+	uint32_t tree_bits;
+
+	/* Ordinary tree-order presence flags stop at shadow boundaries. */
+	tree_bits = bits & (DOM_NODE_HAS_OPTION | DOM_NODE_HAS_STYLE | DOM_NODE_HAS_DETAILS);
+	if (tree_bits != 0U) {
+		for (walk = node; walk != NULL && (walk->flags & tree_bits) != tree_bits; walk = walk->parent)
+			walk->flags |= tree_bits;
+	}
+
+	/* Shadow-including pending-image flag crosses shadow roots to their hosts. */
+	if ((bits & DOM_NODE_IMAGE_PENDING) != 0U) {
+		walk = node;
+		while (walk != NULL && (walk->flags & DOM_NODE_IMAGE_PENDING) == 0U) {
+			walk->flags |= DOM_NODE_IMAGE_PENDING;
+			if (walk->parent != NULL) {
+				walk = walk->parent;
+			} else {
+				shadow = dom_shadow_of(walk);
+				walk = shadow != NULL ? &shadow->host->node : NULL;
+			}
+		}
+	}
 }
 
 /*
@@ -1102,6 +1152,8 @@ dom_element_remove_attribute_record(
 	element->attribute_count--;
 	if (old_ns == DOM_NS_NONE) {
 		dom_input_range_after_attribute(element, old_name);
+		if (vm_string_equal_ascii(old_name, "style"))
+			element->inline_style_cache = NULL;
 		dom_select_attribute_changed(element, old_name, 1, 0);
 	}
 	node_attribute_changed(element, old_ns, old_name, old_value);
@@ -1712,8 +1764,13 @@ node_style_reset_tree(
 	struct dom_node *root)
 {
 	struct dom_node *walk;
+	struct dom_node *child;
 
-	/* Visit actual tree children only; template contents and separate child Documents are not children. */
+	/* Skips subtrees that contain no style or link elements. */
+	if ((root->flags & DOM_NODE_HAS_STYLE) == 0U)
+		return;
+
+	/* Visit only branches that contain style or link elements. */
 	walk = root;
 	while (walk != NULL) {
 		node_style_reset(walk);
@@ -1722,18 +1779,26 @@ node_style_reset_tree(
 		if (walk->type == DOM_ELEMENT && ((struct dom_element *)walk)->ns == DOM_NS_HTML && ((struct dom_element *)walk)->tag == DOM_TAG_LINK)
 			((struct dom_element *)walk)->style_sheet = NULL;
 
-		/* Descend before following siblings so every nested style observes its connection change. */
-		if (walk->first_child != NULL) {
-			walk = walk->first_child;
+		/* Descend into the first marked child. */
+		child = walk->first_child;
+		while (child != NULL && (child->flags & DOM_NODE_HAS_STYLE) == 0U)
+			child = child->next;
+		if (child != NULL) {
+			walk = child;
 			continue;
 		}
 
-		/* Ascend only within this changed subtree when the current branch has no sibling. */
-		while (walk != root && walk->next == NULL)
+		/* Ascend within this subtree to the next marked sibling. */
+		child = NULL;
+		while (walk != root) {
+			child = walk->next;
+			while (child != NULL && (child->flags & DOM_NODE_HAS_STYLE) == 0U)
+				child = child->next;
+			if (child != NULL)
+				break;
 			walk = walk->parent;
-		if (walk == root)
-			break;
-		walk = walk->next;
+		}
+		walk = child;
 	}
 
 	/* Succeeded: all actual style descendants lost their previous current association. */

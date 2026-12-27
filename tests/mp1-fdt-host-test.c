@@ -30,8 +30,12 @@
 #include <string.h>
 
 #include <drivers/generic/fdt.h>
+#include <hal/hal.h>
+#include <kern/boot.h>
 #include <uapi/errno.h>
 
+#include "hal/riscv64/bootinfo.h"
+#include "hal/riscv64/bsp.h"
 #include "hal/riscv64/fdt.h"
 #include "mp1-common/fdt-walk.h"
 #include "mp1-bootloader/fdt-fill.h"
@@ -67,6 +71,7 @@ static void check_coherence(const unsigned char *blob, size_t size, int board_de
 static int fill_named(const char *directory, const char *name, uint32_t cpu_hz, uint32_t peripheral_hz, unsigned char *blob, struct mp1_fdt_rates *rates, struct mp1_fdt_error *error);
 static void check_rates(const char *directory);
 static void check_rate_overlap(const char *directory);
+static void check_simple_framebuffer(void);
 
 /* Loads the trees, fills a copy as the loader does and checks them all. */
 int
@@ -134,6 +139,9 @@ main(
 	/* The clock rates of other builds of the SoC. */
 	check_rates(argv[4]);
 	check_rate_overlap(argv[4]);
+
+	/* Device tree simple-framebuffer parsing and bootinfo intake. */
+	check_simple_framebuffer();
 
 	/* Reports. */
 	printf("%u checks, %u failed\n", checks, failures);
@@ -303,6 +311,9 @@ check_hal(
 
 	/* The ramdisk's range. */
 	check(info.initrd_start == initrd_start && info.initrd_end == initrd_end, "the ramdisk's range");
+
+	/* The stock tree has no enabled simple-framebuffer. */
+	check(info.framebuffer_size == 0ULL && info.framebuffer_format == RISCV64_FDT_FB_FORMAT_NONE, "no framebuffer in the stock tree");
 }
 
 /* Finds the node a driver would, or reports that it is missing. */
@@ -684,4 +695,378 @@ kern_memcmp(
 {
 	/* The host's. */
 	return memcmp(first, second, bytes);
+}
+
+/* Minimal FDT builder for synthetic simple-framebuffer test blobs. */
+struct test_fdt {
+	uint8_t struct_buf[1024];
+	uint32_t struct_len;
+	char strings_buf[512];
+	uint32_t strings_len;
+};
+
+static void
+tfdt_put32(
+	uint8_t *dst,
+	uint32_t val)
+{
+	dst[0] = (uint8_t)(val >> 24);
+	dst[1] = (uint8_t)(val >> 16);
+	dst[2] = (uint8_t)(val >> 8);
+	dst[3] = (uint8_t)val;
+}
+
+static void
+tfdt_emit32(
+	struct test_fdt *f,
+	uint32_t val)
+{
+	tfdt_put32(f->struct_buf + f->struct_len, val);
+	f->struct_len += 4U;
+}
+
+static void
+tfdt_emit_bytes(
+	struct test_fdt *f,
+	const void *data,
+	uint32_t len)
+{
+	if (len != 0U)
+		memcpy(f->struct_buf + f->struct_len, data, len);
+	f->struct_len += len;
+	while ((f->struct_len & 3U) != 0U)
+		f->struct_buf[f->struct_len++] = 0U;
+}
+
+static uint32_t
+tfdt_string(
+	struct test_fdt *f,
+	const char *name)
+{
+	uint32_t off;
+	size_t len;
+
+	off = f->strings_len;
+	len = strlen(name) + 1U;
+	memcpy(f->strings_buf + off, name, len);
+	f->strings_len += (uint32_t)len;
+	return off;
+}
+
+static void
+tfdt_begin(
+	struct test_fdt *f,
+	const char *name)
+{
+	tfdt_emit32(f, 1U);
+	tfdt_emit_bytes(f, name, (uint32_t)(strlen(name) + 1U));
+}
+
+static void
+tfdt_end(
+	struct test_fdt *f)
+{
+	tfdt_emit32(f, 2U);
+}
+
+static void
+tfdt_prop_raw(
+	struct test_fdt *f,
+	const char *name,
+	const void *data,
+	uint32_t len)
+{
+	uint32_t nameoff;
+
+	nameoff = tfdt_string(f, name);
+	tfdt_emit32(f, 3U);
+	tfdt_emit32(f, len);
+	tfdt_emit32(f, nameoff);
+	tfdt_emit_bytes(f, data, len);
+}
+
+static void
+tfdt_prop_u32(
+	struct test_fdt *f,
+	const char *name,
+	uint32_t val)
+{
+	uint8_t buf[4];
+
+	tfdt_put32(buf, val);
+	tfdt_prop_raw(f, name, buf, 4U);
+}
+
+static void
+tfdt_prop_str(
+	struct test_fdt *f,
+	const char *name,
+	const char *str)
+{
+	tfdt_prop_raw(f, name, str, (uint32_t)(strlen(str) + 1U));
+}
+
+static void
+tfdt_prop_reg64(
+	struct test_fdt *f,
+	uint64_t base,
+	uint64_t size)
+{
+	uint8_t buf[16];
+
+	tfdt_put32(buf + 0, (uint32_t)(base >> 32));
+	tfdt_put32(buf + 4, (uint32_t)base);
+	tfdt_put32(buf + 8, (uint32_t)(size >> 32));
+	tfdt_put32(buf + 12, (uint32_t)size);
+	tfdt_prop_raw(f, "reg", buf, 16U);
+}
+
+static size_t
+tfdt_finish(
+	struct test_fdt *f,
+	uint8_t *out)
+{
+	uint32_t off_rsv;
+	uint32_t off_struct;
+	uint32_t off_strings;
+	uint32_t totalsize;
+
+	tfdt_emit32(f, 9U);
+	off_rsv = 40U;
+	off_struct = off_rsv + 16U;
+	off_strings = off_struct + f->struct_len;
+	totalsize = off_strings + f->strings_len;
+	memset(out, 0, totalsize);
+	tfdt_put32(out + 0, 0xd00dfeedU);
+	tfdt_put32(out + 4, totalsize);
+	tfdt_put32(out + 8, off_struct);
+	tfdt_put32(out + 12, off_strings);
+	tfdt_put32(out + 16, off_rsv);
+	tfdt_put32(out + 20, 17U);
+	tfdt_put32(out + 24, 16U);
+	tfdt_put32(out + 28, 0U);
+	tfdt_put32(out + 32, f->strings_len);
+	tfdt_put32(out + 36, f->struct_len);
+	memcpy(out + off_struct, f->struct_buf, f->struct_len);
+	memcpy(out + off_strings, f->strings_buf, f->strings_len);
+	return totalsize;
+}
+
+static size_t
+build_fb_dtb(
+	uint8_t *out,
+	const char *status,
+	uint64_t base,
+	uint64_t size,
+	uint32_t width,
+	uint32_t height,
+	uint32_t stride,
+	const char *format)
+{
+	struct test_fdt f;
+
+	memset(&f, 0, sizeof(f));
+	tfdt_begin(&f, "");
+	tfdt_prop_u32(&f, "#address-cells", 2U);
+	tfdt_prop_u32(&f, "#size-cells", 2U);
+	tfdt_begin(&f, "chosen");
+	tfdt_prop_u32(&f, "#address-cells", 2U);
+	tfdt_prop_u32(&f, "#size-cells", 2U);
+	tfdt_begin(&f, "framebuffer@bfe00000");
+	tfdt_prop_str(&f, "compatible", "simple-framebuffer");
+	tfdt_prop_reg64(&f, base, size);
+	tfdt_prop_u32(&f, "width", width);
+	tfdt_prop_u32(&f, "height", height);
+	tfdt_prop_u32(&f, "stride", stride);
+	if (format != NULL)
+		tfdt_prop_str(&f, "format", format);
+	if (status != NULL)
+		tfdt_prop_str(&f, "status", status);
+	tfdt_end(&f);
+	tfdt_end(&f);
+	tfdt_end(&f);
+	return tfdt_finish(&f, out);
+}
+
+/* Checks simple-framebuffer parsing and bootinfo intake rules. */
+static void
+check_simple_framebuffer(
+	void)
+{
+	static uint8_t blob[2048] __attribute__((aligned(8)));
+	static struct riscv64_fdt_info info;
+	struct zbl6_riscv64_handoff handoff;
+	const struct riscv64_framebuffer *fb;
+	struct test_fdt f;
+	size_t len;
+	int status;
+
+	/* status="okay" with x8r8g8b8 -> BGRX8888 taken. */
+	len = build_fb_dtb(blob, "okay", 0xbfe00000ULL, 1228800ULL, 640U, 480U, 2560U, "x8r8g8b8");
+	status = riscv64_fdt_parse(blob, len, &info);
+	check(status == RISCV64_FDT_OK, "fb okay parses");
+	check(info.framebuffer_base == 0xbfe00000ULL && info.framebuffer_size == 1228800ULL, "fb okay reg");
+	check(info.framebuffer_width == 640U && info.framebuffer_height == 480U && info.framebuffer_stride == 2560U, "fb okay geometry");
+	check(info.framebuffer_format == RISCV64_FDT_FB_FORMAT_BGRX8888, "fb okay format bgrx");
+	riscv64_boot_record(0U, 0U, &info);
+	fb = riscv64_boot_framebuffer();
+	check(fb != NULL && fb->phys == 0xbfe00000ULL && fb->size == 1228800ULL &&
+	      fb->width == 640U && fb->height == 480U && fb->pitch == 2560U &&
+	      fb->format == KERN_BOOT_FRAMEBUFFER_BGRX8888, "bootinfo takes dt fb okay");
+
+	/* status="ok" with x8b8g8r8 -> RGBX8888 taken. */
+	len = build_fb_dtb(blob, "ok", 0xbfe00000ULL, 1228800ULL, 640U, 480U, 2560U, "x8b8g8r8");
+	status = riscv64_fdt_parse(blob, len, &info);
+	check(status == RISCV64_FDT_OK && info.framebuffer_format == RISCV64_FDT_FB_FORMAT_RGBX8888, "fb ok rgbx");
+	riscv64_boot_record(0U, 0U, &info);
+	fb = riscv64_boot_framebuffer();
+	check(fb != NULL && fb->format == KERN_BOOT_FRAMEBUFFER_RGBX8888, "bootinfo takes dt fb ok");
+
+	/* status="disabled" -> ignored, no framebuffer. */
+	len = build_fb_dtb(blob, "disabled", 0xbfe00000ULL, 1228800ULL, 640U, 480U, 2560U, "x8r8g8b8");
+	status = riscv64_fdt_parse(blob, len, &info);
+	check(status == RISCV64_FDT_OK && info.framebuffer_size == 0ULL, "fb disabled ignored");
+	riscv64_boot_record(0U, 0U, &info);
+	check(riscv64_boot_framebuffer() == NULL, "bootinfo returns NULL when disabled");
+
+	/* Loader handoff precedence: valid loader screen wins over DT screen. */
+	len = build_fb_dtb(blob, "okay", 0xbfe00000ULL, 1228800ULL, 640U, 480U, 2560U, "x8r8g8b8");
+	status = riscv64_fdt_parse(blob, len, &info);
+	check(status == RISCV64_FDT_OK, "fb precedence parse");
+	riscv64_boot_record(0U, 0U, &info);
+	memset(&handoff, 0, sizeof(handoff));
+	handoff.version = 2U;
+	handoff.size = ZBL6_RISCV64_HANDOFF_V2_SIZE;
+	handoff.framebuffer_phys = 0x90000000ULL;
+	handoff.framebuffer_size = 1024ULL * 768ULL * 4ULL;
+	handoff.framebuffer_width = 1024U;
+	handoff.framebuffer_height = 768U;
+	handoff.framebuffer_pitch = 4096U;
+	handoff.framebuffer_format = KERN_BOOT_FRAMEBUFFER_BGRX8888;
+	check(riscv64_boot_take_loader(&handoff) == RISCV64_LOADER_OK, "loader handoff valid");
+	fb = riscv64_boot_framebuffer();
+	check(fb != NULL && fb->phys == 0x90000000ULL && fb->width == 1024U, "loader handoff wins over dt");
+
+	/* Loader handoff without screen falls back to DT screen. */
+	riscv64_boot_record(0U, 0U, &info);
+	memset(&handoff, 0, sizeof(handoff));
+	handoff.version = 2U;
+	handoff.size = ZBL6_RISCV64_HANDOFF_V2_SIZE;
+	check(riscv64_boot_take_loader(&handoff) == RISCV64_LOADER_OK, "loader handoff empty screen");
+	fb = riscv64_boot_framebuffer();
+	check(fb != NULL && fb->phys == 0xbfe00000ULL && fb->width == 640U, "dt fb used when loader has none");
+
+	/* Loader handoff with refused screen does not silently substitute DT screen. */
+	riscv64_boot_record(0U, 0U, &info);
+	memset(&handoff, 0, sizeof(handoff));
+	handoff.version = 2U;
+	handoff.size = ZBL6_RISCV64_HANDOFF_V2_SIZE;
+	handoff.framebuffer_phys = 0x90000000ULL;
+	handoff.framebuffer_size = 4096ULL;
+	handoff.framebuffer_width = 1024U;
+	handoff.framebuffer_height = 768U;
+	handoff.framebuffer_pitch = 100U;
+	handoff.framebuffer_format = KERN_BOOT_FRAMEBUFFER_BGRX8888;
+	check(riscv64_boot_take_loader(&handoff) == RISCV64_LOADER_OK, "loader handoff refused screen");
+	check(riscv64_boot_framebuffer() == NULL, "refused loader screen stays refused");
+
+	/* Malformed: unsupported format, zero dims, short/unaligned stride, short size, overflow. */
+	len = build_fb_dtb(blob, "okay", 0xbfe00000ULL, 1228800ULL, 640U, 480U, 2560U, "r5g6b5");
+	riscv64_fdt_parse(blob, len, &info);
+	riscv64_boot_record(0U, 0U, &info);
+	check(riscv64_boot_framebuffer() == NULL, "unsupported format rejected");
+
+	len = build_fb_dtb(blob, "okay", 0xbfe00000ULL, 1228800ULL, 0U, 480U, 2560U, "x8r8g8b8");
+	riscv64_fdt_parse(blob, len, &info);
+	riscv64_boot_record(0U, 0U, &info);
+	check(riscv64_boot_framebuffer() == NULL, "zero width rejected");
+
+	len = build_fb_dtb(blob, "okay", 0xbfe00000ULL, 1228800ULL, 640U, 480U, 2556U, "x8r8g8b8");
+	riscv64_fdt_parse(blob, len, &info);
+	riscv64_boot_record(0U, 0U, &info);
+	check(riscv64_boot_framebuffer() == NULL, "short stride rejected");
+
+	len = build_fb_dtb(blob, "okay", 0xbfe00000ULL, 1228800ULL, 640U, 480U, 2562U, "x8r8g8b8");
+	riscv64_fdt_parse(blob, len, &info);
+	riscv64_boot_record(0U, 0U, &info);
+	check(riscv64_boot_framebuffer() == NULL, "unaligned stride rejected");
+
+	len = build_fb_dtb(blob, "okay", 0xbfe00000ULL, 1228799ULL, 640U, 480U, 2560U, "x8r8g8b8");
+	riscv64_fdt_parse(blob, len, &info);
+	riscv64_boot_record(0U, 0U, &info);
+	check(riscv64_boot_framebuffer() == NULL, "short size rejected");
+
+	len = build_fb_dtb(blob, "okay", 0xfffffffffffff000ULL, 1228800ULL, 640U, 480U, 2560U, "x8r8g8b8");
+	riscv64_fdt_parse(blob, len, &info);
+	riscv64_boot_record(0U, 0U, &info);
+	check(riscv64_boot_framebuffer() == NULL, "address overflow rejected");
+
+	/* Disabled first node skipped, second enabled node taken. */
+	memset(&f, 0, sizeof(f));
+	tfdt_begin(&f, "");
+	tfdt_prop_u32(&f, "#address-cells", 2U);
+	tfdt_prop_u32(&f, "#size-cells", 2U);
+	tfdt_begin(&f, "chosen");
+	tfdt_prop_u32(&f, "#address-cells", 2U);
+	tfdt_prop_u32(&f, "#size-cells", 2U);
+	tfdt_begin(&f, "framebuffer@1");
+	tfdt_prop_str(&f, "compatible", "simple-framebuffer");
+	tfdt_prop_reg64(&f, 0x90000000ULL, 1228800ULL);
+	tfdt_prop_u32(&f, "width", 640U);
+	tfdt_prop_u32(&f, "height", 480U);
+	tfdt_prop_u32(&f, "stride", 2560U);
+	tfdt_prop_str(&f, "format", "x8r8g8b8");
+	tfdt_prop_str(&f, "status", "disabled");
+	tfdt_end(&f);
+	tfdt_begin(&f, "framebuffer@2");
+	tfdt_prop_str(&f, "compatible", "simple-framebuffer");
+	tfdt_prop_reg64(&f, 0xbfe00000ULL, 1228800ULL);
+	tfdt_prop_u32(&f, "width", 640U);
+	tfdt_prop_u32(&f, "height", 480U);
+	tfdt_prop_u32(&f, "stride", 2560U);
+	tfdt_prop_str(&f, "format", "a8r8g8b8");
+	tfdt_prop_str(&f, "status", "okay");
+	tfdt_end(&f);
+	tfdt_end(&f);
+	tfdt_end(&f);
+	len = tfdt_finish(&f, blob);
+	status = riscv64_fdt_parse(blob, len, &info);
+	check(status == RISCV64_FDT_OK && info.framebuffer_base == 0xbfe00000ULL &&
+	      info.framebuffer_format == RISCV64_FDT_FB_FORMAT_BGRX8888, "second enabled fb taken after disabled first");
+}
+
+/* Host stubs for bootinfo.c and loader.c. */
+void *
+hal_memset(
+	void *dst,
+	int value,
+	size_t bytes)
+{
+	return memset(dst, value, bytes);
+}
+
+void *
+hal_memcpy(
+	void *dst,
+	const void *src,
+	size_t bytes)
+{
+	return memcpy(dst, src, bytes);
+}
+
+int
+hal_printf(
+	const char *format,
+	...)
+{
+	(void)format;
+	return 0;
+}
+
+void *
+riscv64_board_handoff(
+	const char *name)
+{
+	(void)name;
+	return NULL;
 }

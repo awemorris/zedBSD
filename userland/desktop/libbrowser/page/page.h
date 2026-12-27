@@ -138,6 +138,8 @@ struct page_prefetched {
 	struct wb_buffer bytes;
 	/* The redirects of its fetch that changed origin (net_response's origin_changes). */
 	int origin_changes;
+	/* Set when a CORS redirect tainted the request origin to opaque ("null"). */
+	int origin_tainted;
 	/* The CORS mode it was fetched in (a PAGE_CORS_*) and, for a CORS one, the origin its request was made from (NULL for none). */
 	int cors;
 	char *cors_origin;
@@ -570,6 +572,13 @@ struct page_modules {
 	int ahead_running;
 };
 
+/* A base URL of a child frame document and the url_epoch it was first seen at. */
+struct page_frame_base_mark {
+	uint32_t scope;
+	unsigned long epoch;
+	char *base;
+};
+
 /* A base URL of the document and the url_epoch it was first seen at (page_base_note). */
 struct page_base_mark {
 	unsigned long epoch;
@@ -878,6 +887,7 @@ struct page {
 	 * kept for, and the url_epoch the last one was noted at (valid: none is noted for another document).
 	 */
 	struct wb_vector base_marks;
+	struct wb_vector frame_base_marks;
 	const struct dom_document *base_marks_document;
 	unsigned long base_marks_epoch;
 	int base_marks_valid;
@@ -1064,6 +1074,8 @@ struct page {
 	uint32_t reuse_gathered;
 	uint32_t reuse_images_whole;
 	uint32_t reuse_fonts;
+	/* Whole-tree font generation of the last complete layout that reuse may take boxes from. */
+	uint32_t reuse_fonts_whole;
 	uint32_t reuse_visits;
 	uint32_t reuse_transition;
 	uint32_t reuse_transition_frame;
@@ -1156,7 +1168,13 @@ struct page {
 	/* A script opened the document before the page's own end reached DOMContentLoaded: that end runs no more scripts and fires no events (the end of the script-created parse does). */
 	int end_dropped;
 	struct wb_vector fonts;
+	/* Queued faces whose load, failure, drop or expiry awaits selective layout marking. */
+	struct wb_vector fonts_changed;
+	/* Prefix of fonts_changed currently being processed by an active layout pass. */
+	size_t fonts_marking;
 	uint32_t fonts_generation;
+	/* Advances only when a web font change requires discarding the whole previous layout tree. */
+	uint32_t fonts_whole_generation;
 	/* How many times a face's text started or stopped hiding (a count), and the count when the display list was last made: only the list is made again. */
 	uint32_t fonts_hidden_generation;
 	uint32_t painted_fonts_hidden;
@@ -1165,6 +1183,8 @@ struct page {
 	/* The last number given to a web font a script declared (document.fonts and FontFace). */
 	uint32_t fonts_script_id;
 	uint32_t laid_out_fonts;
+	/* Whole-tree font generation installed into the last layout. */
+	uint32_t laid_out_fonts_whole;
 	/* A web font was read while a script ran and waits for the page's next turn. */
 	int fonts_held;
 	/* A script asked for a document's set of faces (from then on a face's fetch that begins is noted for it). */
@@ -1550,6 +1570,10 @@ int page_policy_nosniff(const char *headers, size_t headers_length);
 int page_image_policy(struct page *page, struct bind_window *asker, const char *location, const char *reached, int quiet, int *refused);
 /* Notes the policies an <object>'s data is judged by, before a fetch of it, unless they are noted already (images.c). */
 void page_object_note_policies(struct dom_element *element);
+/* Shows an <object> or <embed>'s fetched response as its image without a second fetch; *shown is ready now, *waiting awaits decode or an in-flight load (images.c). */
+int page_images_object_adopt(struct page *page, struct dom_element *element, const char *location, const struct net_response *response, int *shown, int *waiting);
+/* Drops any pending image watch for an <object> or <embed> element (images.c). */
+void page_images_object_unwatch(struct page *page, struct dom_element *element);
 /* Tells whether a response that forbids sniffing is refused, for its declared type, to a classic script or a style sheet (frame-policy.c). */
 int page_nosniff_refuses(int kind, const char *type, size_t type_length, const char *headers, size_t headers_length);
 /* The same, saying on a window's console why one is refused (frame-policy.c). */
@@ -1649,6 +1673,8 @@ int page_scripts_unfinished(const struct page *page);
 /* Gives a page shown again what its scripts' requests brought while it was put away, in the order it came (script.c). */
 void page_bring_back(struct page *page);
 int page_sheets_fire_links(struct page *page);
+int page_sheets_style_changed(struct page *page, struct dom_element *element);
+int page_sheets_style_inserted(struct page *page, struct dom_node *root);
 /* What the sheet of a <link> of the page's document is, for the CSSOM (struct bind_host's link_sheet_state). */
 int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);
 /* What the sheet an @import rule of a <style>'s or <link>'s sheet names is, for the CSSOM (struct bind_host's import_sheet_state). */
@@ -1661,7 +1687,7 @@ int page_scan_feed(struct page_scan *scan, const char *base, const unsigned char
 void page_scan_release(struct page_scan *scan);
 /* The CSP of the response a scan reads the document of (frame-policy.c): before the first page_scan_feed. */
 int page_scan_policy(struct page_scan *scan, const char *headers, size_t headers_length, const char *url);
-int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int origin_changes, int preload, int kind, int cors, const char *cors_origin);
+int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int origin_changes, int origin_tainted, int preload, int kind, int cors, const char *cors_origin);
 int page_add_prefetched_pending(struct page *page, const char *location, int kind, int cors, const char *cors_origin, struct page_prefetched **owner, struct net_request **request);
 int page_add_prefetch_coming(struct page *page, const char *location);
 void page_prefetched_require(struct page *page, const char *location, int kind, int cors);
@@ -1670,7 +1696,7 @@ int page_sheet_job_start(const struct wb_buffer *mime, const unsigned char *byte
 void page_sheet_job_drop(struct page_sheet_job *job);
 void page_sheet_jobs_end(struct page *page);
 void page_script_jobs_end(struct page *page);
-void page_prefetched_fill(struct page_prefetched *entry, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int origin_changes);
+void page_prefetched_fill(struct page_prefetched *entry, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int origin_changes, int origin_tainted);
 void page_prefetched_cancel(struct page_prefetched *entry);
 struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
 const struct page_prefetched *page_prefetched_find_cors(const struct page *page, const char *location, int cors, const char *origin);
@@ -1703,6 +1729,10 @@ void page_fonts_init(struct page *page);
 int page_fonts_add_sheet(struct page *page, struct dom_document *document, const struct css_sheet *sheet);
 int page_fonts_add_frame(struct page *page, struct dom_document *document, const struct css_engine *engine);
 int page_fonts_install(struct page *page);
+/* Marks live elements affected by queued web font changes using the previous layout tree, returning how many queued entries were processed. */
+size_t page_fonts_mark_changed(struct page *page, const struct layout_tree *tree);
+/* Consumes the first count queued web font changes once a layout succeeds. */
+void page_fonts_changed_consume(struct page *page, size_t count);
 void page_fonts_fetch_wanted(struct page *page);
 int page_fonts_pending(const struct page *page);
 void page_fonts_release_held(struct page *page);
@@ -1879,6 +1909,7 @@ int page_text_release(struct page *page, const struct page_pointer *pointer);
 void page_text_forget(struct page *page);
 int page_caret_to_end(struct page *page);
 int page_text_enter(struct page *page);
+void page_textarea_reveal(struct page *page, struct dom_element *element);
 int page_paint_caret(struct page *page);
 int page_paint_caret_in(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 int page_paint_frame_focus(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
@@ -2597,6 +2628,8 @@ int page_document_content(const char *mime, size_t length, enum dom_document_con
 int page_mime_essence(const char *mime, size_t length, size_t *start, size_t *end);
 /* Tells whether a MIME essence is one of the JavaScript types, in any case (script.c). */
 int page_script_mime_javascript(const char *essence, size_t length);
+/* Tells whether a Content-Type is one a script response never runs with: image, audio, video or text/csv (script.c). */
+int page_script_mime_blocked(const char *mime, size_t length);
 /* The most bytes of a type's name page_document_choose gives back, its NUL included. */
 #define PAGE_DOCUMENT_TYPE_MAX	64
 

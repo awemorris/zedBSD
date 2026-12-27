@@ -826,6 +826,15 @@ enum css_word_break {
 	CSS_WORD_BREAK_AUTO_PHRASE
 };
 
+/* The computed keywords of line-break retained by each native style. */
+enum css_line_break {
+	CSS_LINE_BREAK_AUTO,
+	CSS_LINE_BREAK_LOOSE,
+	CSS_LINE_BREAK_NORMAL,
+	CSS_LINE_BREAK_STRICT,
+	CSS_LINE_BREAK_ANYWHERE
+};
+
 /* The computed keywords of overflow-wrap (and its alias word-wrap) retained by each native style. */
 enum css_overflow_wrap {
 	CSS_OVERFLOW_WRAP_NORMAL,
@@ -2033,6 +2042,10 @@ struct css_style {
 
 	/* clip-path: url(): the reference as written (an atom; NULL for none), which the painting looks up. */
 	struct vm_string *clip_url;
+	/* marker-start, marker-mid, marker-end: url() atom, or NULL for none (inherited). */
+	struct vm_string *marker_start_url;
+	struct vm_string *marker_mid_url;
+	struct vm_string *marker_end_url;
 	/* clip-path: circle(), ellipse(), inset(), polygon() (path() as the polygon around it) or a box alone, with its reference box; NULL for none. */
 	const struct css_shape *clip_shape;
 	/*
@@ -2334,6 +2347,7 @@ struct css_style {
 	/* Of a <progress>, a <meter> and the boxes inside them: whether the theme's look stands (the appearance is not none, and the page's sheets give the element no background and no border). */
 	int native_look;
 	int word_break;
+	int line_break;
 	int overflow_wrap;
 	int cursor;
 	/* pointer-events: 0 auto (and the SVG values, which hit like it here), 1 none (the box is not the target of the pointer). */
@@ -2980,7 +2994,7 @@ void css_motions_set_shown(struct css_motions *motions, int (*shown)(void *conte
  */
 int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, int pseudo,
     const struct css_style *before, struct css_style *style, int ticked,
-    int starting);
+    int starting, int *started);
 /* Forgets the record of a pseudo-element (CSS_PSEUDO_ELEMENT_*) of an element that has no box: what ran of it ends. */
 void css_motions_forget_pseudo(struct css_motions *motions, const struct dom_element *element, int pseudo);
 /* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */
@@ -3036,6 +3050,8 @@ double css_motions_channel_shorten(const struct css_motions *motions, const stru
 int css_motions_cascade_style(const struct css_motions *motions, const struct dom_element *element, const struct css_style *shown, struct css_style *out);
 /* Forgets the elements a test says are not shown, the transitions and animations they have ended. */
 void css_motions_forget_unshown(struct css_motions *motions, int (*shown)(void *context, const struct dom_element *element), void *context);
+/* Rounds a single-precision animation time in seconds to whole microseconds as milliseconds. */
+double css_animation_ms(float seconds);
 /* Gives an element the clocks of the animations its style asks for (the names of its animation-name in order; NULL for one with no animation to run). */
 int css_motions_animation_names(struct css_motions *motions, struct dom_element *element, int pseudo, const struct vm_string *const *names, int count);
 /* The progress (0 to 1) an element's animation (the index of its name) has by the clock; 0 when it has no effect now. */
@@ -3428,6 +3444,7 @@ int css_custom_value(const struct css_style *style, const struct vm_string *name
 #define CSS_WILL_CHANGE_INLINE 0x04
 #define CSS_WILL_CHANGE_CONTEXT 0x08
 #define CSS_WILL_CHANGE_ABSOLUTE 0x10
+#define CSS_WILL_CHANGE_CONTAIN 0x20
 
 /* scroll-snap-type (css_style.scroll_snap_type): the axis in the low three bits, mandatory added to it; 0 is none. */
 #define CSS_SNAP_NONE 0

@@ -27,6 +27,8 @@
 #ifndef KEILAND_BROWSER_VM_JIT_H
 #define KEILAND_BROWSER_VM_JIT_H
 
+#include "vm/jit/abi.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -300,6 +302,8 @@ struct vm_jit_region {
 /* The heap's part (struct vm_heap's jit). */
 struct vm_jit_heap {
 	struct vm_jit_config config;
+	vm_jit_function op_call;	/* CALL's and RETURN's own functions (vm_jit_op), for the short functions' cold ways */
+	vm_jit_function op_return;
 	uint32_t mode;			/* the mode in effect: config.mode, 0 when unsupported, measuring or disabled */
 	int32_t call_weight;		/* what a function's entry takes from a budget (= config.loop_weight) */
 	int32_t initial_budget;		/* a new code unit's budget */

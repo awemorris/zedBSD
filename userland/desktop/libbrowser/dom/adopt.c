@@ -235,6 +235,10 @@ adopt_tree(
 
 				/* The picture an <img> took in the old Document is asked of the policies of the new one. */
 				((struct dom_element *)walk)->image_ungoverned = 0;
+
+				/* An image moving to another Document is scanned again when inserted into a live tree. */
+				if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) || dom_element_is(walk, DOM_NS_SVG, DOM_TAG_IMAGE))
+					dom_node_propagate_flags(walk, DOM_NODE_IMAGE_PENDING);
 			}
 
 			/* Publish the owner only after all subscriptions follow the destination. */

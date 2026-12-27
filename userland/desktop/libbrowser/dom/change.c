@@ -450,8 +450,10 @@ change_record(
 			node->flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
 
 		/* A style element whose type changed has a new sheet (or none), made from its text when it is next read. */
-		if (change_is_sheet(node) && ((struct dom_element *)node)->tag == DOM_TAG_STYLE && attribute != NULL && vm_string_equal_ascii(attribute, "type"))
+		if (change_is_sheet(node) && ((struct dom_element *)node)->tag == DOM_TAG_STYLE && attribute != NULL && vm_string_equal_ascii(attribute, "type")) {
 			((struct dom_element *)node)->style_sheet = NULL;
+			node->flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
+		}
 	}
 
 	/* A comment has no box and no style: nothing needs computing again. */
@@ -459,10 +461,13 @@ change_record(
 		return;
 
 	/* A style element whose text changed has new URLs: they are resolved against the base URL of now. */
-	if (kind == DOM_CHANGE_TEXT && node->parent != NULL && change_is_html_style(node->parent))
+	if (kind == DOM_CHANGE_TEXT && node->parent != NULL && change_is_html_style(node->parent)) {
 		((struct dom_element *)node->parent)->url_epoch = document->url_epoch;
-	else if (kind == DOM_CHANGE_CHILDREN && change_is_html_style(node))
+		node->parent->flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
+	} else if (kind == DOM_CHANGE_CHILDREN && change_is_html_style(node)) {
 		((struct dom_element *)node)->url_epoch = document->url_epoch;
+		node->flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
+	}
 
 	/* The node, or the host a shadow tree's change is recorded on; a tree outside the document records nothing. */
 	anchor = change_anchor(node, &connected);

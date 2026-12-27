@@ -6,8 +6,8 @@
  */
 
 /*
- * The baseline compiler's templates of moves, constants, jumps and loop
- * heads.  Each does what interpreter_loop does for the instruction;
+ * The baseline compiler's templates of moves, constants, jumps, loop heads,
+ * calls and returns.  Each does what interpreter_loop does for the instruction;
  * baseline.h says what every template keeps.
  */
 
@@ -27,6 +27,7 @@
 #define JIT_BL_FIRST_LOOPS	4U
 
 static void jit_bl_load_const(struct vm_jit_bl *bl, const uint32_t *op);
+static void jit_bl_call(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 static void jit_bl_jump_if(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 static void jit_bl_loop_hint(struct vm_jit_bl *bl, uint32_t pc);
 static void jit_bl_loop_link(struct vm_jit_bl *bl, uint32_t pc);
@@ -80,6 +81,13 @@ vm_jit_bl_control(
 	case VM_OP_LOOP_HINT:
 		jit_bl_loop_hint(bl, pc);
 		break;
+	case VM_OP_CALL:
+	case VM_OP_RETURN:
+		/* The optimizing compiler calls the instruction's own function. */
+		if (bl->no_fuse)
+			return VM_JIT_BL_STEP;
+		jit_bl_call(bl, pc, op);
+		break;
 	default:
 		return VM_JIT_BL_STEP;
 	}
@@ -100,6 +108,45 @@ jit_bl_load_const(
 	/* The constant named, into its register. */
 	vm_jit_bl_load_constant(bl, VM_MASM_T0, op[2]);
 	vm_jit_bl_store(bl, VM_MASM_T0, op[1]);
+}
+
+/*
+ * Writes CALL or RETURN: the short function moves the run and says where the
+ * code goes on (bl->go).  A call that is done at once (its status 0, as for an
+ * intrinsic) goes on at the next instruction; a return never does.
+ */
+static void
+jit_bl_call(
+	struct vm_jit_bl *bl,
+	uint32_t pc,
+	const uint32_t *op)
+{
+	struct vm_masm_arg args[3];
+	struct vm_masm *m;
+	uint32_t number;
+
+	/* The instruction's offset, then the run, the two scratch slots of the answer and the instruction's words. */
+	m = &bl->masm;
+	vm_jit_bl_set_pc(bl, pc);
+	args[0].kind = VM_MASM_ARG_REG;
+	args[0].reg = VM_MASM_RUN;
+	args[0].value = 0;
+	args[1].kind = VM_MASM_ARG_SCRATCH;
+	args[1].reg = VM_MASM_RUN;
+	args[1].value = 0;
+	args[2].kind = VM_MASM_ARG_IMM;
+	args[2].reg = VM_MASM_RUN;
+	args[2].value = (int64_t)(uintptr_t)op;
+	number = VM_JIT_C_RETURN;
+	if (op[0] == VM_OP_CALL)
+		number = VM_JIT_C_CALL;
+	vm_jit_bl_helper_plain(bl, number, 3U, args);
+
+	/* Where it said, but on at the next one for a call that is done. */
+	if (op[0] == VM_OP_CALL)
+		vm_masm_branch_imm(m, VM_MASM_NE, VM_MASM_RET, 0, bl->go);
+	else
+		vm_masm_jump(m, bl->go);
 }
 
 /* Writes JUMP_IF_TRUE or JUMP_IF_FALSE: every value has its truth, so there is no cold path. */

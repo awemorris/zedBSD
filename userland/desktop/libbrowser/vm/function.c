@@ -56,8 +56,8 @@ static int function_add_prototype(struct vm_realm *realm, const vm_value *functi
 static int function_add_generator_prototype(struct vm_realm *realm, const vm_value *function);
 static int function_define_first(struct vm_heap *heap, const vm_value *object, unsigned which, uint32_t slot, vm_key key, const vm_value *value, uint32_t attributes);
 static int function_default_prototype(struct vm_realm *realm, vm_value target, vm_value fallback, vm_value *prototype);
-static int function_call(struct vm_realm *realm, const vm_value *callee, const vm_value *this_value, const vm_value *args, unsigned count, vm_value *result);
-static int function_construct(struct vm_realm *realm, const vm_value *constructor, const vm_value *args, unsigned count, const vm_value *new_target, vm_value *result);
+static PORTABLE_ALWAYS_INLINE int function_call(struct vm_realm *realm, const vm_value *callee, const vm_value *this_value, const vm_value *args, unsigned count, vm_value *result);
+static PORTABLE_ALWAYS_INLINE int function_construct(struct vm_realm *realm, const vm_value *constructor, const vm_value *args, unsigned count, const vm_value *new_target, vm_value *result);
 static int function_proxy_invoke(struct vm_realm *realm, vm_value callee, vm_value receiver, const vm_value *args, unsigned count, vm_value new_target, int construct, vm_value *result);
 static int function_run_native(struct vm_realm *realm, vm_native native, const vm_value *callee, const vm_value *this_value, const vm_value *args, unsigned count, const vm_value *new_target, vm_value *result);
 static int function_run_reactions(struct vm_realm *realm, int status, vm_value *result);
@@ -706,11 +706,11 @@ vm_function_construct_from(
  * Calls a function with its receiver and arguments and stores its result; a
  * value that is none is a TypeError of the caller's realm.  The call is not
  * counted here: the engine's own code, which keeps no cell over it, comes
- * straight here.
+ * straight here.  It is inlined, so that a counted call has one C frame.
  *
  * Returns 0, VM_THROWN with the realm's exception set, or an errno value.
  */
-static int
+static PORTABLE_ALWAYS_INLINE int
 function_call(
 	struct vm_realm *realm,
 	const vm_value *callee,
@@ -801,10 +801,10 @@ cleanup:
  * (usually the constructor itself).
  *
  * Bytecode runs with a new receiver from new.target's prototype; a native
- * makes its own.  Like function_call, it is not counted here. Returns 0,
- * VM_THROWN or an errno value.
+ * makes its own.  Like function_call, it is not counted here, and it is
+ * inlined.  Returns 0, VM_THROWN or an errno value.
  */
-static int
+static PORTABLE_ALWAYS_INLINE int
 function_construct(
 	struct vm_realm *realm,
 	const vm_value *constructor,

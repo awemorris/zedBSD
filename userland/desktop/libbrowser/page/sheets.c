@@ -106,6 +106,8 @@ struct page_sheet {
 
 	/* The redirects of its fetch that changed origin (net_response's origin_changes). */
 	int origin_changes;
+	/* Set when a CORS redirect tainted the request origin to opaque ("null"). */
+	int origin_tainted;
 	char *headers;
 	size_t headers_length;
 	/* The referrer policy of its request (a NET_REFERRER_*; 0: the document's): the link's referrerpolicy that first named it. */
@@ -207,6 +209,7 @@ static int sheets_link_mode(struct page *page, const struct dom_element *element
 static struct bind_window *sheets_element_window(const struct page *page, const struct dom_element *element);
 static const struct net_send *sheets_send(const struct page_sheet *entry, struct net_send *send, char *header, size_t size);
 static int sheets_cors_check(struct page *page, struct page_sheet *entry);
+static int sheets_status_ok(int status);
 static struct page_sheet *sheets_find_location(const struct page *page, const char *location, int mode, const struct bind_origin *origin);
 static int sheets_parse(struct page *page, struct page_sheet *entry, const unsigned char *bytes, size_t length);
 static int sheets_share(struct page *page, struct page_sheet *entry, const unsigned char *bytes, size_t length);
@@ -226,7 +229,7 @@ static void sheets_drop_unused(struct page *page);
 static void sheets_free(struct page_sheet *entry);
 static const char *sheets_base_url(const struct page_sheet *entry);
 static const char *sheets_key_base(const struct page *page, const char *location);
-static void sheets_origin(struct page_sheet *entry, const char *final_url, int origin_changes, const char *headers, size_t length);
+static void sheets_origin(struct page_sheet *entry, const char *final_url, int origin_changes, int origin_tainted, const char *headers, size_t length);
 static int sheets_edited_entry(struct page *page, struct wb_units *units, const char *base, struct page_sheet **found);
 static int sheets_add_edited_owned(struct page *page, struct css_engine *engine, const char *location, const struct wb_units *units, const struct css_media **chain, size_t depth, size_t within, size_t import, struct bind_sheet_waits *waits, struct bind_style_sheet *cssom);
 static int sheets_link_location(const struct dom_element *element, const char *base, struct wb_buffer *location);
@@ -1589,8 +1592,8 @@ sheets_external(
 			    response.content_type.length, response.body.length, begun, entry->blocking);
 		if (error == 0)
 			sheets_origin(entry, response.url.length != 0 ? wb_buffer_string(&response.url) : entry->location,
-			    response.origin_changes, (const char *)response.headers.data, response.headers.length);
-		if (error == 0 && (response.status < 200 || response.status > 299))
+			    response.origin_changes, response.origin_tainted, (const char *)response.headers.data, response.headers.length);
+		if (error == 0 && !sheets_status_ok(response.status))
 			error = EINVAL;
 		if (error == 0)
 			error = sheets_cors_check(page, entry);
@@ -1622,7 +1625,7 @@ sheets_external(
 		if (error == 0 && (entry->window == NULL || entry->window == page->window))
 			page_resource_timing_sync(page, entry->initiator, entry->location, wb_buffer_string(&final_url), 0, 200,
 			    NULL, 0, NULL, 0, bytes.length, begun, entry->blocking);
-		sheets_origin(entry, final_url.length != 0 ? wb_buffer_string(&final_url) : entry->location, 0, NULL, 0);
+		sheets_origin(entry, final_url.length != 0 ? wb_buffer_string(&final_url) : entry->location, 0, 0, NULL, 0);
 		wb_buffer_release(&final_url);
 		if (error == 0)
 			error = sheets_parse(page, entry, bytes.data, bytes.length);
@@ -2007,7 +2010,7 @@ sheets_read_blob(
 	wb_buffer_init(&final_url);
 	wb_buffer_init(&mime);
 	error = page_script_fetch_blob(page, window, entry->location, &bytes, &final_url, &mime, &status);
-	sheets_origin(entry, entry->location, 0, NULL, 0);
+	sheets_origin(entry, entry->location, 0, 0, NULL, 0);
 	if (error == 0 && !sheets_type_taken(page, NULL, &mime))
 		error = EINVAL;
 	if (error == 0)
@@ -2049,8 +2052,8 @@ sheets_arrived(
 
 	/* Where it came from is kept before its rules can be seen. */
 	sheets_origin(entry, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
-	    response->origin_changes, (const char *)response->headers.data, response->headers.length);
-	if (error == 0 && (response->status < 200 || response->status > 299))
+	    response->origin_changes, response->origin_tainted, (const char *)response->headers.data, response->headers.length);
+	if (error == 0 && !sheets_status_ok(response->status))
 		error = EINVAL;
 	if (error == 0)
 		error = sheets_cors_check(entry->page, entry);
@@ -2103,7 +2106,7 @@ page_sheets_preload_end(
 	entry->waiting_on = NULL;
 
 	/* One that ended badly: the sheet's own fetch (one that cannot start failed). */
-	if (ahead->error != 0 || ahead->status < 200 || ahead->status > 299) {
+	if (ahead->error != 0 || !sheets_status_ok(ahead->status)) {
 		error = EINVAL;
 		if (page->loader != NULL) {
 			entry->client = page_client(page);
@@ -2149,11 +2152,11 @@ sheets_take_ahead(
 
 	/* Where it came from, and its response's headers. */
 	sheets_origin(entry, ahead->final_url != NULL ? ahead->final_url : entry->location,
-	    ahead->origin_changes, (const char *)ahead->headers.data, ahead->headers.length);
+	    ahead->origin_changes, ahead->origin_tainted, (const char *)ahead->headers.data, ahead->headers.length);
 
 	/* How the fetch ended. */
 	error = ahead->error;
-	if (error == 0 && (ahead->status < 200 || ahead->status > 299))
+	if (error == 0 && !sheets_status_ok(ahead->status))
 		error = EINVAL;
 	if (error == 0)
 		error = sheets_cors_check(page, entry);
@@ -2495,6 +2498,14 @@ sheets_type_taken(
 	return sheets_css_mime_headers((const char *)headers->data, headers->length, content_type);
 }
 
+/* Tells whether an HTTP status is acceptable for a style sheet response (2xx or unrequested 304). */
+static int
+sheets_status_ok(
+	int status)
+{
+	return (status >= 200 && status <= 299) || status == 304;
+}
+
 /* Checks the extracted MIME essence of an HTTP stylesheet Content-Type value. */
 static int
 sheets_css_mime(
@@ -2751,6 +2762,110 @@ sheets_collect_frame_links(
 	return 0;
 }
 
+/* Tells whether a style element's text contains an ASCII case-insensitive "@import". */
+static int
+sheets_style_has_import(
+	struct dom_element *element)
+{
+	static const char needle[] = "@import";
+	struct wb_units units;
+	size_t index;
+	size_t match;
+	uint16_t ch;
+	int found;
+
+	wb_units_init(&units);
+	if (bind_style_sheet_source(element, &units) != 0) {
+		wb_units_release(&units);
+		return 0;
+	}
+	found = 0;
+	match = 0;
+	for (index = 0; index < units.length; index++) {
+		ch = units.data[index];
+		if (ch >= 'A' && ch <= 'Z')
+			ch = (uint16_t)(ch - 'A' + 'a');
+		if (ch == (uint16_t)(unsigned char)needle[match]) {
+			match++;
+			if (match == sizeof(needle) - 1U) {
+				found = 1;
+				break;
+			}
+		} else {
+			match = (ch == '@') ? 1U : 0U;
+		}
+	}
+	wb_units_release(&units);
+	return found;
+}
+
+/* Tells whether a node is an HTML or SVG <style> element. */
+static int
+sheets_is_style_element(
+	const struct dom_node *node)
+{
+	return dom_element_is(node, DOM_NS_HTML, DOM_TAG_STYLE) ||
+	    (dom_element_is(node, DOM_NS_SVG, DOM_TAG_STYLE) &&
+	    vm_string_equal_ascii(((const struct dom_element *)node)->local_name, "style"));
+}
+
+/*
+ * Queues a load event for a connected <style> element whose children changed
+ * or which was just inserted (HTML update a style block).  Sheets with @import
+ * wait for sheets_put_style so load/error fires once their imports settle.
+ */
+int
+page_sheets_style_changed(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct page_link_event event;
+	int error;
+
+	if (page == NULL || element == NULL || !sheets_is_style_element(&element->node))
+		return 0;
+	if (!bind_style_type_css(element))
+		return 0;
+	if (sheets_style_has_import(element)) {
+		element->node.flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
+		return 0;
+	}
+	event.element = element;
+	event.failed = 0;
+	element->node.flags |= DOM_NODE_LINK_LOADED;
+	error = wb_vector_push(&page->link_events, &event);
+	return error;
+}
+
+/* Queues load events for connected <style> elements in a newly inserted subtree. */
+int
+page_sheets_style_inserted(
+	struct page *page,
+	struct dom_node *root)
+{
+	struct dom_node *node;
+	int error;
+
+	if (page == NULL || root == NULL)
+		return 0;
+	node = root;
+	while (node != NULL) {
+		if (sheets_is_style_element(node)) {
+			error = page_sheets_style_changed(page, (struct dom_element *)node);
+			if (error != 0)
+				return error;
+		}
+		if (node->first_child != NULL && !dom_element_is(node, DOM_NS_HTML, DOM_TAG_TEMPLATE)) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		node = node == root ? NULL : node->next;
+	}
+	return 0;
+}
+
 int
 page_sheets_fire_links(
 	struct page *page)
@@ -2758,6 +2873,8 @@ page_sheets_fire_links(
 	struct page_link_event *events;
 	struct page_link_event event;
 	size_t count;
+	size_t skip;
+	int loading;
 	int canceled;
 	int error;
 
@@ -2775,20 +2892,28 @@ page_sheets_fire_links(
 	if (count == 0)
 		return 0;
 
+	/* Preload links do not block parsing scripts; defer their events until parsing finishes. */
+	loading = page->window != NULL && strcmp(page->window->ready_state, "loading") == 0;
+
 	/*
 	 * The events that wait now, each taken out of the page just before it is fired: the ones after it stay there, where
 	 * the page keeps their elements alive (a handler may take them out of the document), and the ones a handler's
 	 * styling adds go behind them, for the next time.
 	 */
+	skip = 0;
 	error = 0;
-	while (count > 0 && page->link_events.count > 0 && error == 0) {
+	while (count > 0 && skip < page->link_events.count && error == 0) {
 		struct bind_window *target_window;
 
 		events = page->link_events.items;
-		event = events[0];
-		page->link_events.count--;
-		memmove(events, events + 1, page->link_events.count * sizeof(*events));
+		event = events[skip];
 		count--;
+		if (loading && sheets_is_style_preload(event.element)) {
+			skip++;
+			continue;
+		}
+		page->link_events.count--;
+		memmove(events + skip, events + skip + 1, (page->link_events.count - skip) * sizeof(*events));
 		target_window = event.element->node.document != NULL && event.element->node.document->view != NULL
 		    ? event.element->node.document->view : page->window;
 		if (target_window == NULL || target_window->detached)
@@ -3260,6 +3385,7 @@ sheets_send(
 	memset(send, 0, sizeof(*send));
 	snprintf(header, size, "Origin: %s\r\n", entry->origin.text);
 	send->headers = header;
+	send->mode = NET_MODE_CORS;
 	if (entry->mode == PAGE_CORS_ANONYMOUS)
 		send->credentials = bind_origin_owns_url(&entry->origin, entry->location) ? NET_CREDENTIALS_SAME_ORIGIN : NET_CREDENTIALS_OMIT;
 	return send;
@@ -3280,7 +3406,7 @@ sheets_cors_check(
 	/* A no-cors sheet, or one of the asking origin, needs no leave. */
 	if (entry->mode == PAGE_CORS_NONE || (entry->final_url != NULL && bind_origin_owns_response(&entry->origin, entry->final_url, entry->origin_changes)))
 		return 0;
-	if (page_cors_allows_origin(entry->origin.text, entry->headers, entry->headers_length, entry->mode == PAGE_CORS_CREDENTIALS))
+	if (page_cors_allows_origin(entry->origin_tainted ? "null" : entry->origin.text, entry->headers, entry->headers_length, entry->mode == PAGE_CORS_CREDENTIALS))
 		return 0;
 
 	/* The console's line. */
@@ -3354,6 +3480,7 @@ sheets_origin(
 	struct page_sheet *entry,
 	const char *final_url,
 	int origin_changes,
+	int origin_tainted,
 	const char *headers,
 	size_t length)
 {
@@ -3366,6 +3493,7 @@ sheets_origin(
 	/* The place, the way there, and the headers. */
 	entry->final_url = strdup(final_url);
 	entry->origin_changes = origin_changes;
+	entry->origin_tainted = origin_tainted;
 	if (headers != NULL && length != 0) {
 		entry->headers = malloc(length);
 		if (entry->headers != NULL) {
@@ -3867,7 +3995,7 @@ sheets_readable(
 	/* Only a link with a crossorigin attribute is a CORS fetch; its mode says which answer lets it read. */
 	if (entry->mode == PAGE_CORS_NONE)
 		return 0;
-	allowed = page_cors_allows_origin(origin->text, entry->headers, entry->headers_length, entry->mode == PAGE_CORS_CREDENTIALS);
+	allowed = page_cors_allows_origin(entry->origin_tainted ? "null" : origin->text, entry->headers, entry->headers_length, entry->mode == PAGE_CORS_CREDENTIALS);
 
 	/* Succeeded: whether the response allowed the origin. */
 	return allowed;

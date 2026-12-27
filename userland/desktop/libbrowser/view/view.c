@@ -257,6 +257,8 @@ struct view_prefetch_script {
 	int status;
 	/* The redirects of the fetch that changed origin. */
 	int origin_changes;
+	/* Set when a CORS redirect tainted the request origin to opaque ("null"). */
+	int origin_tainted;
 	struct wb_buffer mime;
 	struct wb_buffer headers;
 	struct wb_buffer bytes;
@@ -9036,6 +9038,7 @@ view_prefetch_arrived(
 		response = net_request_response(request);
 		script->status = response->status;
 		script->origin_changes = response->origin_changes;
+		script->origin_tainted = response->origin_tainted;
 		error = wb_buffer_append(&script->mime, response->content_type.data, response->content_type.length);
 		if (error == 0 && response->headers.length != 0)
 			error = wb_buffer_append(&script->headers, response->headers.data, response->headers.length);
@@ -9065,7 +9068,7 @@ view_prefetch_arrived(
 		pending = script->pending;
 		kept = view_prefetch_unkeep(script->view, script);
 		view_prefetch_record(pending->page, script);
-		page_prefetched_fill(pending, &script->final_url, error, script->status, &script->mime, &script->headers, &script->bytes, script->origin_changes);
+		page_prefetched_fill(pending, &script->final_url, error, script->status, &script->mime, &script->headers, &script->bytes, script->origin_changes, script->origin_tainted);
 		if (kept)
 			view_prefetch_free_one(script);
 		return;
@@ -9104,7 +9107,7 @@ view_prefetch_hand(
 {
 	view_prefetch_record(page, script);
 	(void)page_add_prefetched(page, script->location, &script->final_url, script->error, script->status, &script->mime, &script->headers, &script->bytes,
-	    script->origin_changes, script->late == PAGE_SCAN_PRELOAD, script->kind, script->cors, script->cors_origin);
+	    script->origin_changes, script->origin_tainted, script->late == PAGE_SCAN_PRELOAD, script->kind, script->cors, script->cors_origin);
 	wb_buffer_release(&script->mime);
 	wb_buffer_release(&script->headers);
 	wb_buffer_release(&script->bytes);

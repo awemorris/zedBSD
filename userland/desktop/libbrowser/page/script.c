@@ -332,6 +332,7 @@ static int script_cookie_url(struct page *page, const char *text, size_t length,
 static int script_cookie_get(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
 static int script_cookie_set(void *context, struct bind_window *window, const char *url, size_t url_length, const char *text, size_t length);
 static int script_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
+static int script_status_ok(int status);
 static int script_run_file(struct page *page, struct dom_element *element, const struct vm_string *src, int *failed);
 static int script_range_equal_folded(const struct vm_string *string, size_t start, size_t end, const char *ascii);
 static int script_kind(const struct dom_element *script);
@@ -406,7 +407,7 @@ static int script_preflight_now(struct page *page, const struct script_access *a
 static void script_preflight_send(struct page *page, const struct script_access *access, const char *lines, struct net_send *send);
 static int script_cors_send(struct page *page, struct bind_window *window, int cors, const char *location, struct wb_buffer *origin, struct wb_buffer *header, struct net_send *send);
 static int script_request_origin(struct page *page, struct bind_window *window, struct wb_buffer *origin);
-static int script_cors_check(struct page *page, int cors, const char *origin, const char *url, int origin_changes, const char *headers, size_t length);
+static int script_cors_check(struct page *page, int cors, const char *origin, const char *url, int origin_changes, int origin_tainted, const char *headers, size_t length);
 static void script_preflight_arrived(void *context, struct net_request *request);
 static int script_hop_init(struct script_hop *hop, const char *location, const struct bind_request *request);
 static void script_hop_release(struct script_hop *hop);
@@ -1339,7 +1340,8 @@ script_prefetched_set(
 	struct wb_buffer *mime,
 	struct wb_buffer *headers,
 	struct wb_buffer *bytes,
-	int origin_changes)
+	int origin_changes,
+	int origin_tainted)
 {
 	/* What it held. */
 	wb_buffer_release(&entry->mime);
@@ -1359,6 +1361,7 @@ script_prefetched_set(
 	entry->error = error;
 	entry->status = response_status;
 	entry->origin_changes = origin_changes;
+	entry->origin_tainted = origin_tainted;
 }
 
 /*
@@ -1448,8 +1451,9 @@ script_prefetched_prepare(
 	if (entry->waiter != NULL || entry->page->script_jobs_ended || entry->script_job != NULL)
 		return;
 
-	/* Nor one whose type a response that forbids sniffing does not allow to run. */
-	refused = page_nosniff_refuses(NET_FETCH_SCRIPT, wb_buffer_string(&entry->mime), entry->mime.length, (const char *)entry->headers.data, entry->headers.length);
+	/* Nor one whose type a response that forbids sniffing does not allow to run, or a blocked MIME type. */
+	refused = page_nosniff_refuses(NET_FETCH_SCRIPT, wb_buffer_string(&entry->mime), entry->mime.length, (const char *)entry->headers.data, entry->headers.length) ||
+	    page_script_mime_blocked(wb_buffer_string(&entry->mime), entry->mime.length);
 	if (refused)
 		return;
 
@@ -1576,6 +1580,7 @@ page_add_prefetched(
 	struct wb_buffer *headers,
 	struct wb_buffer *bytes,
 	int origin_changes,
+	int origin_tainted,
 	int preload,
 	int kind,
 	int cors,
@@ -1630,7 +1635,7 @@ page_add_prefetched(
 	}
 
 	/* How the fetch ended, and the bytes it brought, taken. */
-	script_prefetched_set(entry, final_url, error, response_status, mime, headers, bytes, origin_changes);
+	script_prefetched_set(entry, final_url, error, response_status, mime, headers, bytes, origin_changes, origin_tainted);
 
 	/*
 	 * A style sheet that came well has the first part of its parse made on the parse thread meanwhile (it is parsed on
@@ -1814,7 +1819,8 @@ page_prefetched_fill(
 	struct wb_buffer *mime,
 	struct wb_buffer *headers,
 	struct wb_buffer *bytes,
-	int origin_changes)
+	int origin_changes,
+	int origin_tainted)
 {
 	struct page_script *waiter;
 	struct page_sheet *sheet;
@@ -1823,7 +1829,7 @@ page_prefetched_fill(
 	struct page *page;
 
 	/* What it brought. */
-	script_prefetched_set(entry, final_url, error, response_status, mime, headers, bytes, origin_changes);
+	script_prefetched_set(entry, final_url, error, response_status, mime, headers, bytes, origin_changes, origin_tainted);
 
 	/* No longer on its way; the view's fields forget it. */
 	entry->pending = 0;
@@ -3288,6 +3294,7 @@ script_cors_check(
 	const char *origin,
 	const char *url,
 	int origin_changes,
+	int origin_tainted,
 	const char *headers,
 	size_t length)
 {
@@ -3307,7 +3314,7 @@ script_cors_check(
 		return 0;
 
 	/* Another's, which the response lets the origin read. */
-	allowed = page_cors_allows_origin(origin, headers, length, cors == PAGE_CORS_CREDENTIALS);
+	allowed = page_cors_allows_origin(origin_tainted ? "null" : origin, headers, length, cors == PAGE_CORS_CREDENTIALS);
 	if (allowed)
 		return 0;
 	wb_buffer_init(&line);
@@ -3411,14 +3418,15 @@ page_script_fetch_cors_now(
 
 	/* Only an ok response is judged. */
 	*status = error == 0 ? response.status : 0;
-	if (error == 0 && response.status >= 200 && response.status <= 299)
+	if (error == 0 && script_status_ok(response.status))
 		error = script_cors_check(page, cors, wb_buffer_string(&origin), response.url.length != 0 ? wb_buffer_string(&response.url) : location,
-		    response.origin_changes, (const char *)response.headers.data, response.headers.length);
+		    response.origin_changes, response.origin_tainted, (const char *)response.headers.data, response.headers.length);
 
-	/* An ok response that forbids sniffing runs only as a JavaScript one. */
-	if (error == 0 && response.status >= 200 && response.status <= 299) {
+	/* An ok response that forbids sniffing runs only as a JavaScript one, and blocked MIME types never run. */
+	if (error == 0 && script_status_ok(response.status)) {
 		refused = page_nosniff_judge(window, NET_FETCH_SCRIPT, response.url.length != 0 ? wb_buffer_string(&response.url) : location,
-		    wb_buffer_string(&response.content_type), response.content_type.length, (const char *)response.headers.data, response.headers.length);
+		    wb_buffer_string(&response.content_type), response.content_type.length, (const char *)response.headers.data, response.headers.length) ||
+		    page_script_mime_blocked(wb_buffer_string(&response.content_type), response.content_type.length);
 		if (refused)
 			error = EACCES;
 	}
@@ -3893,6 +3901,7 @@ script_request_sync(
 	struct script_hop hop;
 	struct wb_buffer location;
 	struct wb_buffer exposed;
+	int64_t begun;
 	int opaque;
 	int cors;
 	int remote;
@@ -3917,6 +3926,7 @@ script_request_sync(
 	}
 
 	/* A web resource goes hop by hop; another is read with the method, headers and body, waited for. */
+	begun = wb_stats_now_us();
 	if (remote) {
 		error = script_hops_now(page, &access, &hop, &response);
 	} else {
@@ -3932,9 +3942,14 @@ script_request_sync(
 	}
 	opaque = 0;
 	cors = 0;
-	if (error == 0 && remote)
+	if (error == 0 && remote) {
 		error = script_access_check(page, &access, &hop, wb_buffer_string(&location), wb_buffer_string(&response.url),
 		    wb_buffer_string(&response.headers), response.headers.length, &opaque, &cors);
+		if (error == 0 && !hop.opaque_redirect && (request->window == NULL || request->window == page->window))
+			page_resource_timing_sync(page, "fetch", hop.first, wb_buffer_string(&response.url), hop.tainted,
+			    response.status, wb_buffer_string(&response.headers), response.headers.length,
+			    wb_buffer_string(&response.content_type), response.content_type.length, response.body.length, begun, 0);
+	}
 	script_hop_release(&hop);
 	wb_buffer_release(&location);
 	wb_buffer_init(&exposed);
@@ -4038,9 +4053,11 @@ script_request(
 		struct net_response response;
 		struct script_hop hop;
 		struct wb_buffer exposed;
+		int64_t begun;
 		int opaque;
 		int cors;
 
+		begun = wb_stats_now_us();
 		error = script_hop_init(&hop, wb_buffer_string(&location), request);
 		if (error == 0)
 			error = script_hops_now(page, &access, &hop, &response);
@@ -4048,9 +4065,14 @@ script_request(
 			net_response_init(&response);
 		opaque = 0;
 		cors = 0;
-		if (error == 0 && !hop.opaque_redirect)
+		if (error == 0 && !hop.opaque_redirect) {
 			error = script_access_check(page, &access, &hop, wb_buffer_string(&location), wb_buffer_string(&response.url),
 			    wb_buffer_string(&response.headers), response.headers.length, &opaque, &cors);
+			if (error == 0 && (request->window == NULL || request->window == page->window))
+				page_resource_timing_sync(page, "fetch", hop.first, wb_buffer_string(&response.url), hop.tainted,
+				    response.status, wb_buffer_string(&response.headers), response.headers.length,
+				    wb_buffer_string(&response.content_type), response.content_type.length, response.body.length, begun, 0);
+		}
 		wb_buffer_init(&exposed);
 		if (error == 0 && !opaque && cors)
 			error = script_cors_headers(wb_buffer_string(&response.headers), response.headers.length, access.include, &exposed);
@@ -4824,6 +4846,8 @@ script_node_removed(
 	page = (struct page *)context;
 	if (page == NULL || node == NULL)
 		return;
+	if (node->parent != NULL && node->parent->type == DOM_ELEMENT && dom_is_connected(node))
+		(void)page_sheets_style_changed(page, (struct dom_element *)node->parent);
 	page_focus_node_removed(page, node);
 }
 
@@ -4887,6 +4911,14 @@ script_node_inserted(
 		return 0;
 
 	/* A node inserted into a script element prepares that script first: its children changed. */
+	if (node->parent != NULL && node->parent->type == DOM_ELEMENT) {
+		error = page_sheets_style_changed(page, (struct dom_element *)node->parent);
+		if (error != 0)
+			return error;
+	}
+	error = page_sheets_style_inserted(page, node);
+	if (error != 0)
+		return error;
 	script = 0;
 	if (node->parent != NULL)
 		script = script_element_node(node->parent);
@@ -5573,7 +5605,7 @@ page_preload_take(
 			continue;
 
 		/* One that ended badly is fetched again by the script. */
-		if (!entry->pending && (entry->error != 0 || entry->status < 200 || entry->status > 299))
+		if (!entry->pending && (entry->error != 0 || !script_status_ok(entry->status)))
 			continue;
 
 		/* One on its way is waited for: it no longer waits behind the others for its place. */
@@ -5608,7 +5640,7 @@ script_take_ahead(
 	/* One that came is judged by the URL its redirects reached. */
 	error = 0;
 	refused = 0;
-	if (ahead->error == 0 && ahead->status >= 200 && ahead->status <= 299)
+	if (ahead->error == 0 && script_status_ok(ahead->status))
 		error = script_judge_redirect(entry, ahead->final_url, &refused);
 
 	/* A fetch that ended badly, or that the policies refuse, is a script that fails to load. */
@@ -5617,16 +5649,17 @@ script_take_ahead(
 		entry->fail_error = EPERM;
 	} else if (error != 0) {
 		/* No memory to judge it: the failure is the caller's. */
-	} else if (ahead->error != 0 || ahead->status < 200 || ahead->status > 299) {
+	} else if (ahead->error != 0 || !script_status_ok(ahead->status)) {
 		entry->failed = 1;
 		entry->fail_error = ahead->error != 0 ? ahead->error : EINVAL;
 	} else if (entry->cors != PAGE_CORS_NONE &&
 	    script_cors_check(entry->page, entry->cors, ahead->cors_origin, ahead->final_url != NULL ? ahead->final_url : entry->location,
-	    ahead->origin_changes, (const char *)ahead->headers.data, ahead->headers.length) != 0) {
+	    ahead->origin_changes, ahead->origin_tainted, (const char *)ahead->headers.data, ahead->headers.length) != 0) {
 		entry->failed = 1;
 		entry->fail_error = EACCES;
 	} else if (page_nosniff_judge(script_entry_window(entry), NET_FETCH_SCRIPT, ahead->final_url != NULL ? ahead->final_url : entry->location,
-	    wb_buffer_string(&ahead->mime), ahead->mime.length, (const char *)ahead->headers.data, ahead->headers.length)) {
+	    wb_buffer_string(&ahead->mime), ahead->mime.length, (const char *)ahead->headers.data, ahead->headers.length) ||
+	    page_script_mime_blocked(wb_buffer_string(&ahead->mime), ahead->mime.length)) {
 		entry->failed = 1;
 		entry->fail_error = EACCES;
 	} else {
@@ -5754,7 +5787,7 @@ script_waiter_go(
 	page = waiter->page;
 
 	/* One that ended badly: the script's own fetch, or its failure when that cannot start. */
-	if (entry->error != 0 || entry->status < 200 || entry->status > 299) {
+	if (entry->error != 0 || !script_status_ok(entry->status)) {
 		wb_buffer_release(&entry->bytes);
 		error = entry->error != 0 ? entry->error : EINVAL;
 		if (page->loader != NULL && net_loader_takes(waiter->location))
@@ -6026,8 +6059,10 @@ script_prepare_external(
 			page_resource_timing_sync(page, "script", entry->location, wb_buffer_string(&final), entry->origin_changes, status, NULL, 0,
 			    (const char *)content_type.data, content_type.length, bytes.length, begun,
 			    dom_attribute_ascii(script, "async") == NULL && dom_attribute_ascii(script, "defer") == NULL);
-		if (error == 0 && (status < 200 || status > 299))
+		if (error == 0 && !script_status_ok(status))
 			error = EINVAL;
+		if (error == 0 && page_script_mime_blocked(wb_buffer_string(&content_type), content_type.length))
+			error = EACCES;
 		if (error == 0)
 			error = script_decode(entry, bytes.data, bytes.length, wb_buffer_string(&content_type), content_type.length);
 
@@ -6527,7 +6562,7 @@ script_arrived(
 	if (script_entry_window(entry) == entry->page->window)
 		page_resource_timing_request(entry->page, "script", entry->location, 0, request,
 		    !entry->delays_load && dom_attribute_ascii(entry->element, "async") == NULL && dom_attribute_ascii(entry->element, "defer") == NULL);
-	if (error == 0 && (response->status < 200 || response->status > 299))
+	if (error == 0 && !script_status_ok(response->status))
 		error = EINVAL;
 
 	/* The URL its redirects reached, or were refused at, is judged by the window's policies. */
@@ -6547,12 +6582,13 @@ script_arrived(
 	/* A crossorigin script is read only when its response lets its origin read it. */
 	if (error == 0 && entry->cors != PAGE_CORS_NONE)
 		error = script_cors_check(entry->page, entry->cors, entry->cors_origin, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
-		    response->origin_changes, (const char *)response->headers.data, response->headers.length);
+		    response->origin_changes, response->origin_tainted, (const char *)response->headers.data, response->headers.length);
 
-	/* A response that forbids sniffing its type runs only as a JavaScript one. */
+	/* A response that forbids sniffing its type runs only as a JavaScript one, and blocked MIME types never run. */
 	if (error == 0) {
 		sniffed = page_nosniff_judge(script_entry_window(entry), NET_FETCH_SCRIPT, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
-		    wb_buffer_string(&response->content_type), response->content_type.length, (const char *)response->headers.data, response->headers.length);
+		    wb_buffer_string(&response->content_type), response->content_type.length, (const char *)response->headers.data, response->headers.length) ||
+		    page_script_mime_blocked(wb_buffer_string(&response->content_type), response->content_type.length);
 		if (sniffed)
 			error = EACCES;
 	}
@@ -8384,7 +8420,7 @@ script_fetch_file(
 	if (error == 0 && entry == NULL && cors != PAGE_CORS_NONE && net_loader_takes(wb_buffer_string(&location))) {
 		error = page_script_fetch_cors_now(page, page->window, element, cors, wb_buffer_string(&location), bytes, final_url, mime, &status);
 		wb_buffer_release(&location);
-		if (error == 0 && (status < 200 || status > 299))
+		if (error == 0 && !script_status_ok(status))
 			error = EINVAL;
 		return error;
 	}
@@ -8395,20 +8431,21 @@ script_fetch_file(
 		*origin_changes = entry->origin_changes;
 		if (entry->final_url != NULL)
 			error = wb_buffer_append_string(final_url, entry->final_url);
-		if (error == 0 && entry->error == 0 && entry->status >= 200 && entry->status <= 299 && cors != PAGE_CORS_NONE)
+		if (error == 0 && entry->error == 0 && script_status_ok(entry->status) && cors != PAGE_CORS_NONE)
 			error = script_cors_check(page, cors, entry->cors_origin, entry->final_url != NULL ? entry->final_url : wb_buffer_string(&location),
-			    entry->origin_changes, (const char *)entry->headers.data, entry->headers.length);
+			    entry->origin_changes, entry->origin_tainted, (const char *)entry->headers.data, entry->headers.length);
 		wb_buffer_release(&location);
 		if (error != 0)
 			return error;
 		if (entry->error != 0)
 			return entry->error;
-		if (entry->status < 200 || entry->status > 299)
+		if (!script_status_ok(entry->status))
 			return EINVAL;
 
-		/* A response that forbids sniffing its type runs only as a JavaScript one. */
+		/* A response that forbids sniffing its type runs only as a JavaScript one, and blocked MIME types never run. */
 		refused = page_nosniff_judge(page->window, NET_FETCH_SCRIPT, entry->final_url != NULL ? entry->final_url : entry->location,
-		    wb_buffer_string(&entry->mime), entry->mime.length, (const char *)entry->headers.data, entry->headers.length);
+		    wb_buffer_string(&entry->mime), entry->mime.length, (const char *)entry->headers.data, entry->headers.length) ||
+		    page_script_mime_blocked(wb_buffer_string(&entry->mime), entry->mime.length);
 		if (refused)
 			return EACCES;
 
@@ -8432,10 +8469,58 @@ script_fetch_file(
 	error = page_window_fetch_now(page, NULL, href, NET_FETCH_SCRIPT, rules, bytes, final_url, mime, &status, origin_changes);
 	if (error != 0)
 		return error;
-	if (status < 200 || status > 299)
+	if (!script_status_ok(status))
 		return EINVAL;
+	if (page_script_mime_blocked(wb_buffer_string(mime), mime->length))
+		return EACCES;
 
 	/* Succeeded: the bytes are read. */
+	return 0;
+}
+
+/* Tells whether an HTTP status is acceptable for a script resource (2xx or unrequested 304). */
+static int
+script_status_ok(
+	int status)
+{
+	return (status >= 200 && status <= 299) || status == 304;
+}
+
+/* Tells whether a script response's MIME type essence is blocked (image, audio, video, or text/csv). */
+int
+page_script_mime_blocked(
+	const char *mime,
+	size_t length)
+{
+	char lower[32];
+	size_t start;
+	size_t end;
+	size_t out;
+	unsigned char byte;
+
+	/* Absent or invalid Content-Type has no declared essence to block here. */
+	if (mime == NULL || length == 0)
+		return 0;
+	if (page_mime_essence(mime, length, &start, &end) != 0)
+		return 0;
+
+	/* Lowercases up to the prefix needed to match the blocked types. */
+	out = 0;
+	while (start < end && out + 1U < sizeof(lower)) {
+		byte = (unsigned char)mime[start++];
+		if (byte >= 'A' && byte <= 'Z')
+			byte = (unsigned char)(byte - 'A' + 'a');
+		lower[out++] = (char)byte;
+	}
+	lower[out] = '\0';
+
+	/* Fetch blocks image, audio, video, and text/csv types for script destinations. */
+	if (strncmp(lower, "image/", 6U) == 0 ||
+	    strncmp(lower, "audio/", 6U) == 0 ||
+	    strncmp(lower, "video/", 6U) == 0)
+		return 1;
+	if (start == end && strcmp(lower, "text/csv") == 0)
+		return 1;
 	return 0;
 }
 

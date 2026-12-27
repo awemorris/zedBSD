@@ -184,6 +184,7 @@ static void http_cache_control(const char *value, size_t length, struct net_resp
 static int http_case_differs(const char *text, const char *name, size_t length);
 static void http_hint_store(const struct net_url *url, const char *value, size_t length);
 static int http_hint_lines(const struct net_url *url, struct wb_buffer *request);
+static int http_trustworthy_url(const struct net_url *url);
 static int http_fetch_lines(const struct net_url *url, int kind, const struct net_send *send, struct wb_buffer *request);
 
 /*
@@ -231,26 +232,6 @@ net_http_fetch_send(
 		rules = send->hop_rules;
 	}
 	error = http_follow(jar, url_text, send, check, rules, response);
-	return error;
-}
-
-/*
- * The plain GET of net_http_fetch, its header lines as that one's are, with
- * each redirect's next URL asked of rules before it is followed.  A refused
- * one is EPERM, and the response holds only that URL, which the caller
- * releases.
- */
-int
-net_http_fetch_ruled(
-	struct net_cookie_jar *jar,
-	const char *url_text,
-	int (*check)(const char *rules, const struct net_url *next),
-	const char *rules,
-	struct net_response *response)
-{
-	int error;
-
-	error = http_follow(jar, url_text, NULL, check, rules, response);
 	return error;
 }
 
@@ -664,6 +645,61 @@ http_origin_line(
 	return 0;
 }
 
+/* Tells whether a URL is potentially trustworthy for Fetch Metadata headers (https/wss or loopback). */
+static int
+http_trustworthy_url(
+	const struct net_url *url)
+{
+	const char *host;
+	size_t length;
+	size_t index;
+	unsigned int value;
+	unsigned int dots;
+	unsigned int digits;
+
+	/* Secure schemes are always trustworthy. */
+	if (strcmp(url->scheme, "https") == 0 || strcmp(url->scheme, "wss") == 0)
+		return 1;
+	host = url->host;
+	if (host == NULL || (strcmp(url->scheme, "http") != 0 && strcmp(url->scheme, "ws") != 0))
+		return 0;
+
+	/* Loopback hosts (localhost, *.localhost, each with or without a last dot, 127.0.0.0/8, [::1]) are trustworthy over HTTP. */
+	length = strlen(host);
+	if (strcmp(host, "localhost") == 0 || strcmp(host, "localhost.") == 0 || strcmp(host, "[::1]") == 0 || strcmp(host, "::1") == 0)
+		return 1;
+	if (length > 10U && strcmp(host + length - 10U, ".localhost") == 0)
+		return 1;
+	if (length > 11U && strcmp(host + length - 11U, ".localhost.") == 0)
+		return 1;
+	if (length >= 7U && strncmp(host, "127.", 4U) == 0) {
+		dots = 1U;
+		digits = 0U;
+		value = 0U;
+		for (index = 4U; index < length; index++) {
+			if (host[index] == '.') {
+				if (digits == 0U || value > 255U || dots >= 3U)
+					return 0;
+				dots++;
+				digits = 0U;
+				value = 0U;
+			} else if (host[index] >= '0' && host[index] <= '9') {
+				if (digits >= 3U)
+					return 0;
+				value = value * 10U + (unsigned int)(host[index] - '0');
+				digits++;
+			} else {
+				return 0;
+			}
+		}
+		if (dots == 3U && digits > 0U && value <= 255U)
+			return 1;
+	}
+
+	/* Any other plain HTTP host is not potentially trustworthy. */
+	return 0;
+}
+
 /*
  * Writes the Sec-Fetch-Site, -Mode, -User and -Dest lines of a request
  * for a kind of fetch.  The site is judged against the document the request
@@ -854,8 +890,8 @@ net_http_request_text_send(
 			error = wb_buffer_append_string(request, net_accept_language());
 	}
 
-	/* What the request is for, as Sec-Fetch-* say it. */
-	if (error == 0 && strcmp(url->scheme, "https") == 0)
+	/* What the request is for, as Sec-Fetch-* say it (sent only to potentially trustworthy URLs). */
+	if (error == 0 && http_trustworthy_url(url))
 		error = http_fetch_lines(url, kind, send, request);
 
 	/* The content codings: one line, unless the extra lines give their own. */
@@ -1552,6 +1588,99 @@ http_hex_digit(
 	return -1;
 }
 
+/* Tells whether the Origin header in headers is same-origin with url (0 when missing, null, or unparseable). */
+int
+net_http_header_origin_same(
+	const struct net_url *url,
+	const char *headers)
+{
+	struct net_url origin_url;
+	const char *line;
+	const char *end;
+	const char *val;
+	const char *val_end;
+	size_t len;
+	int same;
+	int error;
+
+	if (url == NULL || headers == NULL)
+		return 0;
+	line = headers;
+	while (*line != '\0') {
+		end = strchr(line, '\n');
+		if (end == NULL)
+			end = line + strlen(line);
+		len = (size_t)(end - line);
+		if (len >= 7U && strncasecmp(line, "Origin:", 7U) == 0) {
+			val = line + 7U;
+			val_end = end;
+			while (val < val_end && (*val == ' ' || *val == '\t'))
+				val++;
+			while (val_end > val && (val_end[-1] == '\r' || val_end[-1] == ' ' || val_end[-1] == '\t'))
+				val_end--;
+			if ((size_t)(val_end - val) == 4U && strncmp(val, "null", 4U) == 0)
+				return 0;
+			error = net_url_parse(val, (size_t)(val_end - val), NULL, &origin_url);
+			if (error != 0)
+				return 0;
+			same = net_url_same_origin(&origin_url, url);
+			net_url_release(&origin_url);
+			return same;
+		}
+		line = *end == '\n' ? end + 1 : end;
+	}
+	return 0;
+}
+
+/* Allocates a copy of headers with any Origin header replaced by "Origin: null\r\n" (or appended if absent). */
+int
+net_http_header_origin_null(
+	const char *headers,
+	char **out)
+{
+	struct wb_buffer buf;
+	const char *line;
+	const char *end;
+	const char *next;
+	size_t len;
+	int seen;
+	int error;
+
+	*out = NULL;
+	wb_buffer_init(&buf);
+	seen = 0;
+	error = 0;
+	line = headers != NULL ? headers : "";
+	while (*line != '\0' && error == 0) {
+		end = strchr(line, '\n');
+		if (end == NULL) {
+			end = line + strlen(line);
+			next = end;
+		} else {
+			next = end + 1;
+		}
+		len = (size_t)(end - line);
+		if (len >= 7U && strncasecmp(line, "Origin:", 7U) == 0) {
+			if (!seen) {
+				error = wb_buffer_append_string(&buf, "Origin: null\r\n");
+				seen = 1;
+			}
+		} else {
+			error = wb_buffer_append(&buf, line, (size_t)(next - line));
+		}
+		line = next;
+	}
+	if (error == 0 && !seen)
+		error = wb_buffer_append_string(&buf, "Origin: null\r\n");
+	if (error == 0) {
+		*out = strdup(wb_buffer_string(&buf));
+		if (*out == NULL)
+			error = ENOMEM;
+	}
+	wb_buffer_release(&buf);
+	return error;
+}
+
 /* Fetches a URL and follows its redirects, asking check (with rules; NULL for none) of each next one. */
 static int
 http_follow(
@@ -1569,6 +1698,7 @@ http_follow(
 	struct wb_buffer location;
 	struct wb_buffer stopped;
 	char *kept_lines;
+	char *tainted_lines;
 	int redirects;
 	int is_web;
 	int redirected;
@@ -1623,8 +1753,9 @@ http_follow(
 					error = ENOMEM;
 					break;
 				}
-				net_http_drop_body_headers(kept_lines);
 			}
+			if (kept_lines != NULL)
+				net_http_drop_body_headers(kept_lines);
 			again = *current;
 			again.method = NULL;
 			again.headers = kept_lines;
@@ -1651,6 +1782,21 @@ http_follow(
 		/* A hop to another origin is counted: a CORS fetch that left its origin stays one. */
 		if (!net_url_same_origin(&url, &next))
 			response->origin_changes++;
+		if (current != NULL && current->mode == NET_MODE_CORS &&
+		    !net_url_same_origin(&url, &next) && !net_http_header_origin_same(&url, current->headers)) {
+			response->origin_tainted = 1;
+			tainted_lines = NULL;
+			error = net_http_header_origin_null(current->headers, &tainted_lines);
+			if (error != 0) {
+				net_url_release(&next);
+				break;
+			}
+			free(kept_lines);
+			kept_lines = tainted_lines;
+			again = *current;
+			again.headers = kept_lines;
+			current = &again;
+		}
 		if (current != NULL && current->credentials == NET_CREDENTIALS_SAME_ORIGIN && !net_url_same_origin(&url, &next))
 			jar = NULL;
 
@@ -2549,20 +2695,35 @@ http_number_list(
 	size_t at;
 	size_t index;
 	size_t number;
+	int has_comma;
+	int has_valid;
+	int has_bad;
+	int bad;
 	int more;
 
-	/* Every member is digits, and at least one of them. */
+	/* Every member is digits; a comma-separated list mixing valid and invalid members conflicts. */
+	has_comma = memchr(value, ',', length) != NULL;
+	has_valid = 0;
+	has_bad = 0;
 	at = 0;
 	for (;;) {
 		more = http_list_member(value, length, &at, &member, &member_length);
 		if (!more)
 			break;
-		if (member_length == 0)
-			return;
-		for (index = 0; index < member_length; index++) {
+		bad = member_length == 0;
+		for (index = 0; !bad && index < member_length; index++) {
 			if (member[index] < '0' || member[index] > '9')
-				return;
+				bad = 1;
 		}
+		if (bad)
+			has_bad = 1;
+		else
+			has_valid = 1;
+	}
+	if (has_bad) {
+		if (has_comma && has_valid)
+			headers->conflict = 1;
+		return;
 	}
 
 	/* Each number against the one already told. */
