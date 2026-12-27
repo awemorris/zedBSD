@@ -398,6 +398,8 @@ struct browser_view {
 	int navigation_reload;
 	int pending_step;
 	int pending_reload;
+	/* Whether the load in flight is a reload for its document's navigation entry (also one a document not shown yet asked of itself). */
+	int pending_revalidate;
 	/* The history destination is published only when this pending page commits. */
 	size_t pending_index;
 	/*
@@ -659,7 +661,7 @@ static void view_kept_remove(struct browser_view *view, size_t slot, int destroy
 static int view_restore(struct browser_view *view, size_t index);
 static int view_make_page(struct browser_view *view, int64_t began_us, struct page **page);
 static int view_open_page(struct browser_view *view, const char *path, int step, size_t history_index, struct page **page);
-static const char *view_navigation_type(const struct browser_view *view, int step, size_t history_index);
+static const char *view_navigation_type(int step, int revalidate);
 static void view_restore_give(struct browser_view *view, struct page *page, int reload, const char *url);
 static int view_show_page(struct browser_view *view, struct page *page, const char *path, int step, size_t history_index);
 static void view_page_adopt(struct browser_view *view, struct page *page);
@@ -7349,7 +7351,7 @@ view_open_page(
 	view_restore_give(view, loaded, view->navigation_reload, path);
 
 	/* The location. */
-	loaded->navigation_type = view_navigation_type(view, step, history_index);
+	loaded->navigation_type = view_navigation_type(step, view->navigation_revalidate);
 	error = page_load_location(loaded, path);
 	if (error != 0) {
 		view_failed(view, path, error, page_failure_reason(loaded));
@@ -7362,19 +7364,25 @@ view_open_page(
 	return 0;
 }
 
-/* How a load joining the history at history_index by step reaches its document, for its navigation entry. */
+/*
+ * How a load joining the history by step reaches its document, for its
+ * navigation entry.  revalidate says it asks the server again: a reload,
+ * the program's or a script's, or a declarative refresh of the location
+ * itself, which counts as one (a script's assignment of the same URL does
+ * not).
+ */
 static const char *
 view_navigation_type(
-	const struct browser_view *view,
 	int step,
-	size_t history_index)
+	int revalidate)
 {
-	/* A step already in the history is shown again, or gone back or forward to. */
-	if (step == VIEW_STEP_KEEP) {
-		if (history_index == view->history_index)
-			return "reload";
+	/* The document is loaded again. */
+	if (revalidate)
+		return "reload";
+
+	/* A step already in the history is gone back or forward to. */
+	if (step == VIEW_STEP_KEEP)
 		return "back_forward";
-	}
 
 	/* Any other load is a navigation. */
 	return "navigate";
@@ -7774,6 +7782,7 @@ view_start_request(
 	view->pending_step = step;
 	view->pending_index = history_index;
 	view->pending_reload = view->navigation_reload;
+	view->pending_revalidate = view->navigation_revalidate;
 	if (view->callbacks.load != NULL)
 		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_STARTED, path, 0, "");
 	return 0;
@@ -8338,7 +8347,7 @@ view_navigation_timing(
 	if (timing.finished_us == 0)
 		timing.finished_us = wb_stats_now_us();
 	page_navigation_timing(page->window, url, view->arrived_status, mime, mime_length, length, &timing,
-	    view_navigation_type(view, view->pending_step, view->pending_index));
+	    view_navigation_type(view->pending_step, view->pending_revalidate));
 }
 
 /*
@@ -8392,7 +8401,7 @@ view_commit_document(
 			view_restore_give(view, page, view->pending_reload, url);
 		if (error == 0) {
 			page_navigation_timing(page->window, url, view->arrived_status, mime, mime_length, length, &view->arrived_timing,
-			    view_navigation_type(view, step, history_index));
+			    view_navigation_type(step, view->pending_revalidate));
 		}
 		if (error == 0)
 			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, url);
