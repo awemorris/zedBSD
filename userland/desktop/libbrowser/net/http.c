@@ -1588,6 +1588,99 @@ http_hex_digit(
 	return -1;
 }
 
+/* Tells whether the Origin header in headers is same-origin with url (0 when missing, null, or unparseable). */
+int
+net_http_header_origin_same(
+	const struct net_url *url,
+	const char *headers)
+{
+	struct net_url origin_url;
+	const char *line;
+	const char *end;
+	const char *val;
+	const char *val_end;
+	size_t len;
+	int same;
+	int error;
+
+	if (url == NULL || headers == NULL)
+		return 0;
+	line = headers;
+	while (*line != '\0') {
+		end = strchr(line, '\n');
+		if (end == NULL)
+			end = line + strlen(line);
+		len = (size_t)(end - line);
+		if (len >= 7U && strncasecmp(line, "Origin:", 7U) == 0) {
+			val = line + 7U;
+			val_end = end;
+			while (val < val_end && (*val == ' ' || *val == '\t'))
+				val++;
+			while (val_end > val && (val_end[-1] == '\r' || val_end[-1] == ' ' || val_end[-1] == '\t'))
+				val_end--;
+			if ((size_t)(val_end - val) == 4U && strncmp(val, "null", 4U) == 0)
+				return 0;
+			error = net_url_parse(val, (size_t)(val_end - val), NULL, &origin_url);
+			if (error != 0)
+				return 0;
+			same = net_url_same_origin(&origin_url, url);
+			net_url_release(&origin_url);
+			return same;
+		}
+		line = *end == '\n' ? end + 1 : end;
+	}
+	return 0;
+}
+
+/* Allocates a copy of headers with any Origin header replaced by "Origin: null\r\n" (or appended if absent). */
+int
+net_http_header_origin_null(
+	const char *headers,
+	char **out)
+{
+	struct wb_buffer buf;
+	const char *line;
+	const char *end;
+	const char *next;
+	size_t len;
+	int seen;
+	int error;
+
+	*out = NULL;
+	wb_buffer_init(&buf);
+	seen = 0;
+	error = 0;
+	line = headers != NULL ? headers : "";
+	while (*line != '\0' && error == 0) {
+		end = strchr(line, '\n');
+		if (end == NULL) {
+			end = line + strlen(line);
+			next = end;
+		} else {
+			next = end + 1;
+		}
+		len = (size_t)(end - line);
+		if (len >= 7U && strncasecmp(line, "Origin:", 7U) == 0) {
+			if (!seen) {
+				error = wb_buffer_append_string(&buf, "Origin: null\r\n");
+				seen = 1;
+			}
+		} else {
+			error = wb_buffer_append(&buf, line, (size_t)(next - line));
+		}
+		line = next;
+	}
+	if (error == 0 && !seen)
+		error = wb_buffer_append_string(&buf, "Origin: null\r\n");
+	if (error == 0) {
+		*out = strdup(wb_buffer_string(&buf));
+		if (*out == NULL)
+			error = ENOMEM;
+	}
+	wb_buffer_release(&buf);
+	return error;
+}
+
 /* Fetches a URL and follows its redirects, asking check (with rules; NULL for none) of each next one. */
 static int
 http_follow(
@@ -1605,6 +1698,7 @@ http_follow(
 	struct wb_buffer location;
 	struct wb_buffer stopped;
 	char *kept_lines;
+	char *tainted_lines;
 	int redirects;
 	int is_web;
 	int redirected;
@@ -1659,8 +1753,9 @@ http_follow(
 					error = ENOMEM;
 					break;
 				}
-				net_http_drop_body_headers(kept_lines);
 			}
+			if (kept_lines != NULL)
+				net_http_drop_body_headers(kept_lines);
 			again = *current;
 			again.method = NULL;
 			again.headers = kept_lines;
@@ -1687,6 +1782,21 @@ http_follow(
 		/* A hop to another origin is counted: a CORS fetch that left its origin stays one. */
 		if (!net_url_same_origin(&url, &next))
 			response->origin_changes++;
+		if (current != NULL && current->mode == NET_MODE_CORS &&
+		    !net_url_same_origin(&url, &next) && !net_http_header_origin_same(&url, current->headers)) {
+			response->origin_tainted = 1;
+			tainted_lines = NULL;
+			error = net_http_header_origin_null(current->headers, &tainted_lines);
+			if (error != 0) {
+				net_url_release(&next);
+				break;
+			}
+			free(kept_lines);
+			kept_lines = tainted_lines;
+			again = *current;
+			again.headers = kept_lines;
+			current = &again;
+		}
 		if (current != NULL && current->credentials == NET_CREDENTIALS_SAME_ORIGIN && !net_url_same_origin(&url, &next))
 			jar = NULL;
 

@@ -106,6 +106,8 @@ struct page_sheet {
 
 	/* The redirects of its fetch that changed origin (net_response's origin_changes). */
 	int origin_changes;
+	/* Set when a CORS redirect tainted the request origin to opaque ("null"). */
+	int origin_tainted;
 	char *headers;
 	size_t headers_length;
 	/* The referrer policy of its request (a NET_REFERRER_*; 0: the document's): the link's referrerpolicy that first named it. */
@@ -227,7 +229,7 @@ static void sheets_drop_unused(struct page *page);
 static void sheets_free(struct page_sheet *entry);
 static const char *sheets_base_url(const struct page_sheet *entry);
 static const char *sheets_key_base(const struct page *page, const char *location);
-static void sheets_origin(struct page_sheet *entry, const char *final_url, int origin_changes, const char *headers, size_t length);
+static void sheets_origin(struct page_sheet *entry, const char *final_url, int origin_changes, int origin_tainted, const char *headers, size_t length);
 static int sheets_edited_entry(struct page *page, struct wb_units *units, const char *base, struct page_sheet **found);
 static int sheets_add_edited_owned(struct page *page, struct css_engine *engine, const char *location, const struct wb_units *units, const struct css_media **chain, size_t depth, size_t within, size_t import, struct bind_sheet_waits *waits, struct bind_style_sheet *cssom);
 static int sheets_link_location(const struct dom_element *element, const char *base, struct wb_buffer *location);
@@ -1590,7 +1592,7 @@ sheets_external(
 			    response.content_type.length, response.body.length, begun, entry->blocking);
 		if (error == 0)
 			sheets_origin(entry, response.url.length != 0 ? wb_buffer_string(&response.url) : entry->location,
-			    response.origin_changes, (const char *)response.headers.data, response.headers.length);
+			    response.origin_changes, response.origin_tainted, (const char *)response.headers.data, response.headers.length);
 		if (error == 0 && !sheets_status_ok(response.status))
 			error = EINVAL;
 		if (error == 0)
@@ -1623,7 +1625,7 @@ sheets_external(
 		if (error == 0 && (entry->window == NULL || entry->window == page->window))
 			page_resource_timing_sync(page, entry->initiator, entry->location, wb_buffer_string(&final_url), 0, 200,
 			    NULL, 0, NULL, 0, bytes.length, begun, entry->blocking);
-		sheets_origin(entry, final_url.length != 0 ? wb_buffer_string(&final_url) : entry->location, 0, NULL, 0);
+		sheets_origin(entry, final_url.length != 0 ? wb_buffer_string(&final_url) : entry->location, 0, 0, NULL, 0);
 		wb_buffer_release(&final_url);
 		if (error == 0)
 			error = sheets_parse(page, entry, bytes.data, bytes.length);
@@ -2008,7 +2010,7 @@ sheets_read_blob(
 	wb_buffer_init(&final_url);
 	wb_buffer_init(&mime);
 	error = page_script_fetch_blob(page, window, entry->location, &bytes, &final_url, &mime, &status);
-	sheets_origin(entry, entry->location, 0, NULL, 0);
+	sheets_origin(entry, entry->location, 0, 0, NULL, 0);
 	if (error == 0 && !sheets_type_taken(page, NULL, &mime))
 		error = EINVAL;
 	if (error == 0)
@@ -2050,7 +2052,7 @@ sheets_arrived(
 
 	/* Where it came from is kept before its rules can be seen. */
 	sheets_origin(entry, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
-	    response->origin_changes, (const char *)response->headers.data, response->headers.length);
+	    response->origin_changes, response->origin_tainted, (const char *)response->headers.data, response->headers.length);
 	if (error == 0 && !sheets_status_ok(response->status))
 		error = EINVAL;
 	if (error == 0)
@@ -2150,7 +2152,7 @@ sheets_take_ahead(
 
 	/* Where it came from, and its response's headers. */
 	sheets_origin(entry, ahead->final_url != NULL ? ahead->final_url : entry->location,
-	    ahead->origin_changes, (const char *)ahead->headers.data, ahead->headers.length);
+	    ahead->origin_changes, ahead->origin_tainted, (const char *)ahead->headers.data, ahead->headers.length);
 
 	/* How the fetch ended. */
 	error = ahead->error;
@@ -3383,6 +3385,7 @@ sheets_send(
 	memset(send, 0, sizeof(*send));
 	snprintf(header, size, "Origin: %s\r\n", entry->origin.text);
 	send->headers = header;
+	send->mode = NET_MODE_CORS;
 	if (entry->mode == PAGE_CORS_ANONYMOUS)
 		send->credentials = bind_origin_owns_url(&entry->origin, entry->location) ? NET_CREDENTIALS_SAME_ORIGIN : NET_CREDENTIALS_OMIT;
 	return send;
@@ -3403,7 +3406,7 @@ sheets_cors_check(
 	/* A no-cors sheet, or one of the asking origin, needs no leave. */
 	if (entry->mode == PAGE_CORS_NONE || (entry->final_url != NULL && bind_origin_owns_response(&entry->origin, entry->final_url, entry->origin_changes)))
 		return 0;
-	if (page_cors_allows_origin(entry->origin.text, entry->headers, entry->headers_length, entry->mode == PAGE_CORS_CREDENTIALS))
+	if (page_cors_allows_origin(entry->origin_tainted ? "null" : entry->origin.text, entry->headers, entry->headers_length, entry->mode == PAGE_CORS_CREDENTIALS))
 		return 0;
 
 	/* The console's line. */
@@ -3477,6 +3480,7 @@ sheets_origin(
 	struct page_sheet *entry,
 	const char *final_url,
 	int origin_changes,
+	int origin_tainted,
 	const char *headers,
 	size_t length)
 {
@@ -3489,6 +3493,7 @@ sheets_origin(
 	/* The place, the way there, and the headers. */
 	entry->final_url = strdup(final_url);
 	entry->origin_changes = origin_changes;
+	entry->origin_tainted = origin_tainted;
 	if (headers != NULL && length != 0) {
 		entry->headers = malloc(length);
 		if (entry->headers != NULL) {
@@ -3990,7 +3995,7 @@ sheets_readable(
 	/* Only a link with a crossorigin attribute is a CORS fetch; its mode says which answer lets it read. */
 	if (entry->mode == PAGE_CORS_NONE)
 		return 0;
-	allowed = page_cors_allows_origin(origin->text, entry->headers, entry->headers_length, entry->mode == PAGE_CORS_CREDENTIALS);
+	allowed = page_cors_allows_origin(entry->origin_tainted ? "null" : origin->text, entry->headers, entry->headers_length, entry->mode == PAGE_CORS_CREDENTIALS);
 
 	/* Succeeded: whether the response allowed the origin. */
 	return allowed;

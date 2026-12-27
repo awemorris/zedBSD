@@ -1,0 +1,129 @@
+/*
+ * Unit and loopback redirect tests for CORS Origin header tainting and body
+ * header stripping after a tainting redirect followed by a 303.
+ * Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "net/net.h"
+
+static int
+check_pure(void)
+{
+	struct net_url u;
+	char *out;
+	int err;
+
+	err = net_url_parse("http://127.0.0.1:8080/a", 23U, NULL, &u);
+	if (err != 0)
+		return 1;
+
+	/* Fail-closed when headers are NULL, missing Origin, null, or unparseable. */
+	if (net_http_header_origin_same(&u, NULL) != 0)
+		goto fail;
+	if (net_http_header_origin_same(&u, "Accept: */*\r\n") != 0)
+		goto fail;
+	if (net_http_header_origin_same(&u, "Origin: null\r\n") != 0)
+		goto fail;
+	if (net_http_header_origin_same(&u, "Origin: not-a-url\r\n") != 0)
+		goto fail;
+	if (net_http_header_origin_same(&u, "Origin: http://127.0.0.1:9090\r\n") != 0)
+		goto fail;
+
+	/* Matching origin, case-insensitivity, whitespace, and multiple headers. */
+	if (net_http_header_origin_same(&u, "Origin: http://127.0.0.1:8080\r\n") != 1)
+		goto fail;
+	if (net_http_header_origin_same(&u, "oRiGiN:   http://127.0.0.1:8080  \r\n") != 1)
+		goto fail;
+	if (net_http_header_origin_same(&u, "Accept: */*\r\noRiGiN: http://127.0.0.1:8080\r\nX-Test: 1\r\n") != 1)
+		goto fail;
+
+	/* Rewriting Origin to null preserves other headers and handles missing/case-insensitive Origin. */
+	out = NULL;
+	if (net_http_header_origin_null("Accept: */*\r\noRiGiN: http://127.0.0.1:8080\r\nX-Test: 1\r\n", &out) != 0)
+		goto fail;
+	if (strcmp(out, "Accept: */*\r\nOrigin: null\r\nX-Test: 1\r\n") != 0) {
+		free(out);
+		goto fail;
+	}
+	free(out);
+
+	out = NULL;
+	if (net_http_header_origin_null("Accept: */*\r\n", &out) != 0)
+		goto fail;
+	if (strcmp(out, "Accept: */*\r\nOrigin: null\r\n") != 0) {
+		free(out);
+		goto fail;
+	}
+	free(out);
+
+	out = NULL;
+	if (net_http_header_origin_null(NULL, &out) != 0)
+		goto fail;
+	if (strcmp(out, "Origin: null\r\n") != 0) {
+		free(out);
+		goto fail;
+	}
+	free(out);
+
+	net_url_release(&u);
+	return 0;
+
+fail:
+	net_url_release(&u);
+	return 1;
+}
+
+static int
+check_post_taint_303(
+	const char *start_url,
+	const char *origin_a)
+{
+	struct net_send send;
+	struct net_response response;
+	char headers[256];
+	const unsigned char body[] = "hello";
+	int err;
+
+	snprintf(headers, sizeof(headers), "Origin: %s\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n", origin_a);
+	memset(&send, 0, sizeof(send));
+	send.method = "POST";
+	send.headers = headers;
+	send.body = body;
+	send.body_length = 5U;
+	send.mode = NET_MODE_CORS;
+	send.credentials = NET_CREDENTIALS_OMIT;
+	send.keep_kind = 1;
+
+	net_response_init(&response);
+	err = net_http_fetch_send(NULL, start_url, &send, &response);
+	if (err != 0 || response.status != 200 || response.origin_tainted != 1 ||
+	    response.body.length != 2U || memcmp(response.body.data, "OK", 2U) != 0) {
+		fprintf(stderr, "post_taint_303 failed: err=%d status=%d tainted=%d body=%.*s\n",
+		    err, response.status, response.origin_tainted, (int)response.body.length,
+		    response.body.data != NULL ? (const char *)response.body.data : "");
+		net_response_release(&response);
+		return 1;
+	}
+	net_response_release(&response);
+	return 0;
+}
+
+int
+main(
+	int argc,
+	char **argv)
+{
+	if (check_pure() != 0) {
+		printf("browser-http-origin-taint-host-test: FAIL (pure)\n");
+		return 1;
+	}
+	if (argc >= 3 && check_post_taint_303(argv[1], argv[2]) != 0) {
+		printf("browser-http-origin-taint-host-test: FAIL (post-taint-303)\n");
+		return 1;
+	}
+	printf("browser-http-origin-taint-host-test: PASS\n");
+	return 0;
+}

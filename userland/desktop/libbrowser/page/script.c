@@ -407,7 +407,7 @@ static int script_preflight_now(struct page *page, const struct script_access *a
 static void script_preflight_send(struct page *page, const struct script_access *access, const char *lines, struct net_send *send);
 static int script_cors_send(struct page *page, struct bind_window *window, int cors, const char *location, struct wb_buffer *origin, struct wb_buffer *header, struct net_send *send);
 static int script_request_origin(struct page *page, struct bind_window *window, struct wb_buffer *origin);
-static int script_cors_check(struct page *page, int cors, const char *origin, const char *url, int origin_changes, const char *headers, size_t length);
+static int script_cors_check(struct page *page, int cors, const char *origin, const char *url, int origin_changes, int origin_tainted, const char *headers, size_t length);
 static void script_preflight_arrived(void *context, struct net_request *request);
 static int script_hop_init(struct script_hop *hop, const char *location, const struct bind_request *request);
 static void script_hop_release(struct script_hop *hop);
@@ -1340,7 +1340,8 @@ script_prefetched_set(
 	struct wb_buffer *mime,
 	struct wb_buffer *headers,
 	struct wb_buffer *bytes,
-	int origin_changes)
+	int origin_changes,
+	int origin_tainted)
 {
 	/* What it held. */
 	wb_buffer_release(&entry->mime);
@@ -1360,6 +1361,7 @@ script_prefetched_set(
 	entry->error = error;
 	entry->status = response_status;
 	entry->origin_changes = origin_changes;
+	entry->origin_tainted = origin_tainted;
 }
 
 /*
@@ -1578,6 +1580,7 @@ page_add_prefetched(
 	struct wb_buffer *headers,
 	struct wb_buffer *bytes,
 	int origin_changes,
+	int origin_tainted,
 	int preload,
 	int kind,
 	int cors,
@@ -1632,7 +1635,7 @@ page_add_prefetched(
 	}
 
 	/* How the fetch ended, and the bytes it brought, taken. */
-	script_prefetched_set(entry, final_url, error, response_status, mime, headers, bytes, origin_changes);
+	script_prefetched_set(entry, final_url, error, response_status, mime, headers, bytes, origin_changes, origin_tainted);
 
 	/*
 	 * A style sheet that came well has the first part of its parse made on the parse thread meanwhile (it is parsed on
@@ -1816,7 +1819,8 @@ page_prefetched_fill(
 	struct wb_buffer *mime,
 	struct wb_buffer *headers,
 	struct wb_buffer *bytes,
-	int origin_changes)
+	int origin_changes,
+	int origin_tainted)
 {
 	struct page_script *waiter;
 	struct page_sheet *sheet;
@@ -1825,7 +1829,7 @@ page_prefetched_fill(
 	struct page *page;
 
 	/* What it brought. */
-	script_prefetched_set(entry, final_url, error, response_status, mime, headers, bytes, origin_changes);
+	script_prefetched_set(entry, final_url, error, response_status, mime, headers, bytes, origin_changes, origin_tainted);
 
 	/* No longer on its way; the view's fields forget it. */
 	entry->pending = 0;
@@ -3290,6 +3294,7 @@ script_cors_check(
 	const char *origin,
 	const char *url,
 	int origin_changes,
+	int origin_tainted,
 	const char *headers,
 	size_t length)
 {
@@ -3309,7 +3314,7 @@ script_cors_check(
 		return 0;
 
 	/* Another's, which the response lets the origin read. */
-	allowed = page_cors_allows_origin(origin, headers, length, cors == PAGE_CORS_CREDENTIALS);
+	allowed = page_cors_allows_origin(origin_tainted ? "null" : origin, headers, length, cors == PAGE_CORS_CREDENTIALS);
 	if (allowed)
 		return 0;
 	wb_buffer_init(&line);
@@ -3415,7 +3420,7 @@ page_script_fetch_cors_now(
 	*status = error == 0 ? response.status : 0;
 	if (error == 0 && script_status_ok(response.status))
 		error = script_cors_check(page, cors, wb_buffer_string(&origin), response.url.length != 0 ? wb_buffer_string(&response.url) : location,
-		    response.origin_changes, (const char *)response.headers.data, response.headers.length);
+		    response.origin_changes, response.origin_tainted, (const char *)response.headers.data, response.headers.length);
 
 	/* An ok response that forbids sniffing runs only as a JavaScript one, and blocked MIME types never run. */
 	if (error == 0 && script_status_ok(response.status)) {
@@ -5649,7 +5654,7 @@ script_take_ahead(
 		entry->fail_error = ahead->error != 0 ? ahead->error : EINVAL;
 	} else if (entry->cors != PAGE_CORS_NONE &&
 	    script_cors_check(entry->page, entry->cors, ahead->cors_origin, ahead->final_url != NULL ? ahead->final_url : entry->location,
-	    ahead->origin_changes, (const char *)ahead->headers.data, ahead->headers.length) != 0) {
+	    ahead->origin_changes, ahead->origin_tainted, (const char *)ahead->headers.data, ahead->headers.length) != 0) {
 		entry->failed = 1;
 		entry->fail_error = EACCES;
 	} else if (page_nosniff_judge(script_entry_window(entry), NET_FETCH_SCRIPT, ahead->final_url != NULL ? ahead->final_url : entry->location,
@@ -6577,7 +6582,7 @@ script_arrived(
 	/* A crossorigin script is read only when its response lets its origin read it. */
 	if (error == 0 && entry->cors != PAGE_CORS_NONE)
 		error = script_cors_check(entry->page, entry->cors, entry->cors_origin, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
-		    response->origin_changes, (const char *)response->headers.data, response->headers.length);
+		    response->origin_changes, response->origin_tainted, (const char *)response->headers.data, response->headers.length);
 
 	/* A response that forbids sniffing its type runs only as a JavaScript one, and blocked MIME types never run. */
 	if (error == 0) {
@@ -8428,7 +8433,7 @@ script_fetch_file(
 			error = wb_buffer_append_string(final_url, entry->final_url);
 		if (error == 0 && entry->error == 0 && script_status_ok(entry->status) && cors != PAGE_CORS_NONE)
 			error = script_cors_check(page, cors, entry->cors_origin, entry->final_url != NULL ? entry->final_url : wb_buffer_string(&location),
-			    entry->origin_changes, (const char *)entry->headers.data, entry->headers.length);
+			    entry->origin_changes, entry->origin_tainted, (const char *)entry->headers.data, entry->headers.length);
 		wb_buffer_release(&location);
 		if (error != 0)
 			return error;
