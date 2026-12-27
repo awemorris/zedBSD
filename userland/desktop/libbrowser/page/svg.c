@@ -21,8 +21,14 @@
  * the content clipped to the tile, styled where the pattern stands).
  * The root element's fill, stroke and color come from the page's CSS (which
  * also reads the root's attributes), and currentColor is the element's color.
- * Clip paths and masks are drawn; filters are not.  A mask's content takes
- * the luminance of its color as coverage (the alpha with mask-type alpha).
+ * Clip paths and masks are drawn.  The CSS filter functions of an element's
+ * filter are applied to what it draws, on a layer of its own, before its clip
+ * path, its mask and its opacity (svg-filter.c does the pixels); they are not
+ * applied in a clip path's content, in a hit test or in a foreignObject's
+ * cover, and the root's are the box's.  A url() filter is the <filter> element
+ * it names, applied within its region (svg-filter-read.c reads it).  A mask's
+ * content takes the luminance of its color as coverage (the alpha with
+ * mask-type alpha).
  * Only an element with an outline of its own has a bounding box here: on a
  * group a mask's region in the units of the box is not applied, and a mask
  * whose content is in those units does not apply at all.  mask-type is taken
@@ -65,7 +71,10 @@
 #include "base/stats.h"
 #include "bind/internal.h"
 #include "page/page.h"
+#include "page/svg-filter-read.h"
+#include "paint/layer-filter.h"
 #include "svg/svg-conditions.h"
+#include "svg/svg-filter.h"
 #include "vector/vec-stroke.h"
 #include "xml/dom.h"
 #include "userland/desktop/portable.h"
@@ -121,6 +130,9 @@
 
 /* The most pixels of layers one picture allocates, summed over all of them. */
 #define SVG_LAYER_PIXELS_MAX	(1UL << 28)
+
+/* The share of them filters may take the picture's layers up to, which keeps the rest for clips (one with no layers left draws nothing). */
+#define SVG_FILTER_PIXELS_MAX	(SVG_LAYER_PIXELS_MAX / 2)
 
 /* The least part of a pixel the shapes painted over a foreignObject's box leave open for the pixel to tell the box's share. */
 #define SVG_COVER_OPEN		0.001f
@@ -503,6 +515,23 @@ struct svg_canvas {
 	int frame;
 };
 
+/*
+ * The filter of an element as it is drawn: the element, its computed filter
+ * list (the engine's shared value) and the zoom the list's lengths are under.
+ */
+struct svg_filter_use {
+	const struct dom_element *element;
+	const struct css_filter *filters;
+	int count;
+	float zoom;
+};
+
+/* What a filter's flood colors are styled from: the run and the <filter>'s own style. */
+struct svg_filter_flood_context {
+	struct svg_run *run;
+	const struct css_style *parent;
+};
+
 /* An svg's size and its transform from the viewBox to the bitmap (svg_size). */
 struct svg_frame {
 	int pixel_width;
@@ -636,7 +665,7 @@ static const char *const svg_fast_style_names[] = {
 static const char *const svg_css_style_names[] = {
 	"transform", "-webkit-transform", "transform-origin", "-webkit-transform-origin", "transform-box",
 	"translate", "rotate", "scale", "font", "all",
-	"mask-image", "-webkit-mask-image", "-webkit-mask"
+	"mask-image", "-webkit-mask-image", "-webkit-mask", "filter", "-webkit-filter"
 };
 
 /* The same for the lengths of a shape, which the svg element itself does not take here. */
@@ -683,25 +712,35 @@ static int svg_outline_of(const struct dom_element *element, const struct svg_ma
 static int svg_draw_use(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static int svg_draw_target(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static int svg_needs_layer(const struct dom_element *element, const struct svg_style *style);
-static int svg_draw_faded(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct dom_element *clip, const struct css_shape *clip_shape, const struct dom_element *mask, const struct svg_matrix *matrix, struct svg_style *style, float inherited, int depth);
+static int svg_draw_faded(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct dom_element *clip, const struct css_shape *clip_shape, const struct dom_element *mask, const struct svg_matrix *matrix, struct svg_style *style, const struct svg_filter_use *filter, float inherited, int depth);
+static const struct svg_filter_use *svg_filter_of(const struct svg_run *run, const struct dom_element *element, const struct css_style *computed, struct svg_filter_use *filter);
+static int svg_draw_filtered(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, int is_viewport, float inner_width, float inner_height, const struct svg_matrix *matrix, const struct svg_style *style, const struct svg_filter_use *filter, float opacity, int depth);
+static int svg_filter_layer(struct svg_canvas *layer, const struct svg_style *style, const struct svg_filter_use *filter, const struct svg_matrix *matrix);
+static int svg_filter_resize(const float *from, int stride, const int from_box[4], struct svg_filter_image *image, int box[4], const int new_box[4]);
+static int svg_filter_css_function(const struct svg_canvas *layer, const struct svg_filter_use *filter, const struct svg_matrix *matrix, const struct css_filter *function, struct svg_filter_image *image, int box[4]);
+static int svg_filter_reference(const struct svg_canvas *layer, const struct svg_style *style, const struct svg_filter_use *filter, const struct svg_matrix *matrix, const struct css_filter *function, struct svg_filter_image *image, int box[4]);
+static void svg_filter_region_pixels(const struct svg_canvas *layer, const struct svg_matrix *matrix, const float region[4], int box[4]);
+static void svg_filter_flood_of(void *context, const struct dom_element *primitive, uint32_t *color, float *opacity);
+static void svg_filter_shift(const struct svg_matrix *matrix, float zoom, float dx, float dy, float *shift_x, float *shift_y);
 static int svg_draw_node(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static int svg_draw_cover(struct svg_canvas *canvas, const struct svg_style *style);
 static float svg_cover_share(const struct svg_canvas *whole, const struct svg_canvas *shapes, size_t index);
 static uint32_t svg_cover_texel(const float *pixel);
 static int svg_draw_effect_target(struct svg_canvas *canvas, const struct dom_element *element, int is_viewport, float inner_width, float inner_height, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
-static int svg_draw_clipped(struct svg_canvas *canvas, const struct dom_element *element, int is_viewport, float inner_width, float inner_height, const struct svg_matrix *matrix, const struct svg_style *style, const struct dom_element *clip, const struct dom_element *inner, const struct css_shape *inner_shape, float opacity, int depth);
-static int svg_draw_shape_clipped(struct svg_canvas *canvas, const struct dom_element *element, int is_viewport, float inner_width, float inner_height, const struct svg_matrix *matrix, const struct svg_style *style, const struct css_shape *clip_shape, float opacity, int depth);
+static int svg_draw_clipped(struct svg_canvas *canvas, const struct dom_element *element, int is_viewport, float inner_width, float inner_height, const struct svg_matrix *matrix, const struct svg_style *style, const struct dom_element *clip, const struct dom_element *inner, const struct css_shape *inner_shape, const struct svg_filter_use *filter, float opacity, int depth);
+static int svg_draw_shape_clipped(struct svg_canvas *canvas, const struct dom_element *element, int is_viewport, float inner_width, float inner_height, const struct svg_matrix *matrix, const struct svg_style *style, const struct css_shape *clip_shape, const struct svg_filter_use *filter, float opacity, int depth);
 static float svg_shape_css_length(const struct css_length *length, float reference, float zoom);
 static int svg_clip_shape_build(struct svg_run *run, const struct dom_element *element, const struct svg_style *style, const struct css_shape *spec, const struct svg_matrix *matrix, struct svg_shape *out, enum svg_rule *rule);
 static int svg_hit_in_clip(struct svg_canvas *canvas, const struct dom_element *clip, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth, int *inside);
 static int svg_clip_content(struct svg_canvas *canvas, const struct dom_element *clip, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static const struct dom_element *svg_effect_of(const struct svg_run *run, const struct dom_element *element, const struct css_style *computed, const char *name, const char *kind);
+static const struct dom_element *svg_effect_named(const struct svg_run *run, const struct dom_element *element, const char *text, const char *kind);
 static const char *svg_style_declaration(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
 static void svg_content_start(struct svg_run *run, const struct dom_element *holder, struct svg_style *style);
 static int svg_mask_boxed(const struct dom_element *mask, const char *name, int fallback);
 static float svg_mask_fraction(const struct dom_element *mask, const char *name, float fallback);
 static int svg_mask_region(struct svg_run *run, const struct dom_element *mask, const struct dom_element *element, const struct svg_style *style, float region[4], int *regional);
-static void svg_mask_region_in(const struct dom_element *mask, const float box[4], float font_size, float region[4]);
+static void svg_mask_region_in(const struct dom_element *mask, const char *units, const float box[4], float font_size, float region[4]);
 static void svg_mask_cover(struct svg_run *run, const struct dom_element *element, const struct svg_matrix *matrix, const float *region, int mode, struct svg_canvas *mask);
 static int svg_shape_point(struct svg_shape *shape, const struct svg_matrix *matrix, float x, float y, int flags);
 static int svg_shape_path(struct svg_shape *shape, const struct svg_matrix *matrix, const char *text);
@@ -1703,6 +1742,8 @@ svg_walk(
 	const struct css_shape *clip_shape;
 	const struct css_style *computed;
 	struct css_style *copy;
+	struct svg_filter_use filter_store;
+	const struct svg_filter_use *filter;
 	float box[4];
 	int boxed;
 	int hidden;
@@ -1776,6 +1817,9 @@ svg_walk(
 			continue;
 		svg_style_clip(canvas->run, &style);
 
+		/* Its filter, taken while the computed style is still its own. */
+		filter = svg_filter_of(canvas->run, element, computed, &filter_store);
+
 		/* Its transform, composed after the parent's. */
 		matrix = *parent;
 		if (svg_transform_of(element, computed, style.font_size, &local))
@@ -1801,7 +1845,7 @@ svg_walk(
 					mask = NULL;
 			}
 		}
-		error = svg_draw_faded(canvas, element, NULL, clip, clip_shape, mask, &matrix, &style, inherited->opacity, depth);
+		error = svg_draw_faded(canvas, element, NULL, clip, clip_shape, mask, &matrix, &style, filter, inherited->opacity, depth);
 		if (error != 0)
 			break;
 	}
@@ -8080,6 +8124,22 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->stop_color, sizeof(computed->stop_color));
 	hash = svg_hash_bytes(hash, &computed->stop_opacity, sizeof(computed->stop_opacity));
 
+	/* The filter functions, each by what it is (a url by its text), and what a filter's flood takes. */
+	hash = svg_hash_bytes(hash, &computed->filter_count, sizeof(computed->filter_count));
+	for (index = 0; index < computed->filter_count; index++) {
+		hash = svg_hash_bytes(hash, &computed->filters[index].kind, sizeof(computed->filters[index].kind));
+		hash = svg_hash_bytes(hash, &computed->filters[index].amount, sizeof(computed->filters[index].amount));
+		hash = svg_hash_bytes(hash, &computed->filters[index].dx, sizeof(computed->filters[index].dx));
+		hash = svg_hash_bytes(hash, &computed->filters[index].dy, sizeof(computed->filters[index].dy));
+		hash = svg_hash_bytes(hash, &computed->filters[index].blur, sizeof(computed->filters[index].blur));
+		hash = svg_hash_bytes(hash, &computed->filters[index].color, sizeof(computed->filters[index].color));
+		hash = svg_hash_string(hash, computed->filters[index].url);
+	}
+
+	/* The flood colors of a filter's primitives. */
+	hash = svg_hash_bytes(hash, &computed->flood_color, sizeof(computed->flood_color));
+	hash = svg_hash_bytes(hash, &computed->flood_opacity, sizeof(computed->flood_opacity));
+
 	/* Where an <image> is placed and how large it is. */
 	hash = svg_hash_bytes(hash, computed->svg_geometry, 2U * sizeof(computed->svg_geometry[0]));
 	hash = svg_hash_bytes(hash, &computed->width, sizeof(computed->width));
@@ -8392,6 +8452,8 @@ svg_is_paint_def(
 	else if (svg_name_is(element, "marker"))
 		match = 1;
 	else if (svg_name_is(element, "pattern"))
+		match = 1;
+	else if (svg_name_is(element, "filter"))
 		match = 1;
 	if (!match)
 		return 0;
@@ -9160,7 +9222,7 @@ svg_image_needs_css(
 	int depth)
 {
 	static const char *const css_attrs[] = {
-		"transform-origin", "transform-box", "translate", "rotate", "scale"
+		"transform-origin", "transform-box", "translate", "rotate", "scale", "filter"
 	};
 	const struct dom_element *element;
 	const struct dom_node *child;
@@ -9788,6 +9850,552 @@ svg_draw_node(
 	return svg_draw_element(canvas, element, matrix, style);
 }
 
+/*
+ * Takes an element's filter from its computed style into filter; NULL for
+ * none, and where one is not drawn: the root's is the box's (the page's
+ * painting applies it), a hit test takes the shapes where they stand, a clip
+ * path takes their geometry, and a cover is of a foreignObject's box.
+ */
+static const struct svg_filter_use *
+svg_filter_of(
+	const struct svg_run *run,
+	const struct dom_element *element,
+	const struct css_style *computed,
+	struct svg_filter_use *filter)
+{
+	/* No list, no filter. */
+	if (computed == NULL || computed->filters == NULL || computed->filter_count <= 0)
+		return NULL;
+
+	/* Where a filter is not drawn. */
+	if (element == run->root || run->hit_mode || run->cover != NULL || run->clip_count > run->mask_count)
+		return NULL;
+
+	/* The list and the zoom its lengths are under. */
+	filter->element = element;
+	filter->filters = computed->filters;
+	filter->count = computed->filter_count;
+	if (filter->count > CSS_FILTERS)
+		filter->count = CSS_FILTERS;
+
+	/* The zoom its lengths are under. */
+	filter->zoom = computed->zoom_eff > 0.0f ? computed->zoom_eff : 1.0f;
+
+	/* Succeeded: the filter. */
+	return filter;
+}
+
+/*
+ * Draws an element (a viewport's children under a clip path or a mask) with
+ * its filter: onto a layer of its own, which the filter changes, and that
+ * onto the canvas with the opacity.  With no filter, or no layer to be had,
+ * it is drawn plain with the opacity on its paints.
+ */
+static int
+svg_draw_filtered(
+	struct svg_canvas *canvas,
+	const struct dom_element *element,
+	const struct dom_element *use,
+	int is_viewport,
+	float inner_width,
+	float inner_height,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style,
+	const struct svg_filter_use *filter,
+	float opacity,
+	int depth)
+{
+	struct svg_canvas layer;
+	struct svg_style plain;
+	struct svg_matrix filtered;
+	struct svg_matrix local_inner;
+	float rect[4];
+	float next_width;
+	float next_height;
+	unsigned long cost;
+	int viewport;
+	int allowed;
+	int layered;
+	int error;
+
+	/* A recording keeps shapes alone, not what a filter makes of their pixels. */
+	if (filter != NULL && canvas->record != NULL) {
+		canvas->record->ineligible = 1;
+		filter = NULL;
+	}
+
+	/* The layer the filter is applied to, within the share of the picture's layers filters may take. */
+	layered = 0;
+	cost = (unsigned long)canvas->width * (unsigned long)canvas->height;
+	if (filter != NULL && cost <= SVG_FILTER_PIXELS_MAX && canvas->run->layer_pixels <= SVG_FILTER_PIXELS_MAX - cost) {
+		allowed = svg_layers_allowed(canvas, 1);
+		if (allowed) {
+			error = canvas->sink->apart(&layer, canvas);
+			if (error == 0)
+				layered = 1;
+		}
+	}
+
+	/* With none, the element as it is, faded by its paints. */
+	if (!layered) {
+		plain = *style;
+		plain.opacity *= opacity;
+		if (is_viewport)
+			return svg_draw_effect_target(canvas, element, 1, inner_width, inner_height, matrix, &plain, depth);
+
+		/* Or as a plain element. */
+		return svg_draw_target(canvas, element, use, matrix, &plain, depth);
+	}
+
+	/* Drawn, filtered and put on the canvas. */
+	if (is_viewport)
+		error = svg_draw_effect_target(&layer, element, 1, inner_width, inner_height, matrix, style, depth);
+	else
+		error = svg_draw_target(&layer, element, use, matrix, style, depth);
+
+	/* A nested viewport's filter is in its inner coordinates, which the drawing applies itself. */
+	filtered = *matrix;
+	viewport = 0;
+	if (!is_viewport && svg_name_is(element, "svg"))
+		viewport = element != canvas->run->root;
+
+	/* A <symbol> a <use> draws is one too. */
+	if (!is_viewport && svg_name_is(element, "symbol"))
+		viewport = use != NULL;
+
+	/* The viewport's own transform. */
+	if (viewport) {
+		viewport = svg_viewport_transform(element, use, style->font_size, rect, &local_inner, &next_width, &next_height);
+		if (viewport)
+			svg_matrix_multiply(&filtered, matrix, &local_inner);
+	}
+
+	/* The filter on what was drawn. */
+	if (error == 0)
+		error = svg_filter_layer(&layer, style, filter, &filtered);
+
+	/* The filtered layer onto the canvas with the opacity. */
+	if (error == 0)
+		error = canvas->sink->join(canvas, &layer, NULL, opacity);
+
+	/* The layer goes. */
+	canvas->sink->drop(&layer);
+
+	/* Reports what failed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the element is on the canvas. */
+	return 0;
+}
+
+/*
+ * Applies a filter to what was drawn on a layer: each function or url() of the
+ * list in order, on a picture of the pixels it works on.  A CSS function's is
+ * the pixels of the picture widened by what it spreads them (no other region
+ * cuts them), a url()'s is its filter region.  What the last leaves takes the
+ * place of what was drawn.
+ */
+static int
+svg_filter_layer(
+	struct svg_canvas *layer,
+	const struct svg_style *style,
+	const struct svg_filter_use *filter,
+	const struct svg_matrix *matrix)
+{
+	const struct css_filter *function;
+	struct svg_filter_image image;
+	int canvas[4];
+	int drawn[4];
+	int box[4];
+	int index;
+	int row;
+	int error;
+
+	/* The picture of the pixels drawn; none for an element that drew nothing. */
+	memset(&image, 0, sizeof(image));
+	memset(box, 0, sizeof(box));
+	canvas[0] = 0;
+	canvas[1] = 0;
+	canvas[2] = layer->width;
+	canvas[3] = layer->height;
+	error = 0;
+	if (layer->top < layer->bottom && layer->left < layer->right) {
+		drawn[0] = layer->left;
+		drawn[1] = layer->top;
+		drawn[2] = layer->right;
+		drawn[3] = layer->bottom;
+		error = svg_filter_resize(layer->pixels, layer->width, canvas, &image, box, drawn);
+	}
+
+	/* Each of the list on what the ones before left; a CSS function makes nothing of nothing. */
+	for (index = 0; index < filter->count && error == 0; index++) {
+		function = &filter->filters[index];
+		if (function->kind == CSS_FILTER_URL)
+			error = svg_filter_reference(layer, style, filter, matrix, function, &image, box);
+		else if (image.pixels != NULL)
+			error = svg_filter_css_function(layer, filter, matrix, function, &image, box);
+	}
+
+	/* Reports what failed. */
+	if (error != 0) {
+		svg_filter_image_free(&image);
+		return error;
+	}
+
+	/* What was drawn goes, and the filtered picture takes its place. */
+	for (row = layer->top; row < layer->bottom && layer->left < layer->right; row++)
+		memset(&layer->pixels[((size_t)row * (size_t)layer->width + (size_t)layer->left) * 4U], 0,
+		    (size_t)(layer->right - layer->left) * 4U * sizeof(float));
+	for (row = box[1]; row < box[3] && image.pixels != NULL; row++)
+		memcpy(&layer->pixels[((size_t)row * (size_t)layer->width + (size_t)box[0]) * 4U],
+		    &image.pixels[(size_t)(row - box[1]) * (size_t)image.width * 4U], (size_t)image.width * 4U * sizeof(float));
+	layer->left = box[0];
+	layer->top = box[1];
+	layer->right = box[2];
+	layer->bottom = box[3];
+	svg_filter_image_free(&image);
+
+	/* Succeeded: the layer holds the filtered picture. */
+	return 0;
+}
+
+/*
+ * Makes a picture cover new_box (left, top, right, bottom) of the canvas: the
+ * pixels of from (rows of stride pixels, covering from_box) where they meet
+ * it, transparent elsewhere.  The picture and its box are replaced (from may be
+ * the picture's own pixels); an empty new_box leaves no picture.
+ */
+static int
+svg_filter_resize(
+	const float *from,
+	int stride,
+	const int from_box[4],
+	struct svg_filter_image *image,
+	int box[4],
+	const int new_box[4])
+{
+	struct svg_filter_image made;
+	int left;
+	int top;
+	int right;
+	int bottom;
+	int row;
+	int error;
+
+	/* Nothing to cover. */
+	memset(&made, 0, sizeof(made));
+	if (new_box[0] >= new_box[2] || new_box[1] >= new_box[3]) {
+		svg_filter_image_free(image);
+		memset(box, 0, 4U * sizeof(*box));
+		return 0;
+	}
+
+	/* A transparent picture of the new box. */
+	error = svg_filter_image_make(&made, new_box[2] - new_box[0], new_box[3] - new_box[1]);
+	if (error != 0)
+		return error;
+
+	/* The pixels where the two meet. */
+	left = new_box[0] > from_box[0] ? new_box[0] : from_box[0];
+	top = new_box[1] > from_box[1] ? new_box[1] : from_box[1];
+	right = new_box[2] < from_box[2] ? new_box[2] : from_box[2];
+	bottom = new_box[3] < from_box[3] ? new_box[3] : from_box[3];
+	for (row = top; row < bottom && left < right; row++)
+		memcpy(&made.pixels[((size_t)(row - new_box[1]) * (size_t)made.width + (size_t)(left - new_box[0])) * 4U],
+		    &from[((size_t)(row - from_box[1]) * (size_t)stride + (size_t)(left - from_box[0])) * 4U],
+		    (size_t)(right - left) * 4U * sizeof(float));
+
+	/* The picture becomes the new one. */
+	svg_filter_image_free(image);
+	*image = made;
+	memcpy(box, new_box, 4U * sizeof(*box));
+
+	/* Succeeded: the picture covers the box. */
+	return 0;
+}
+
+/* Applies one CSS filter function to the picture, widened first by what the function spreads it. */
+static int
+svg_filter_css_function(
+	const struct svg_canvas *layer,
+	const struct svg_filter_use *filter,
+	const struct svg_matrix *matrix,
+	const struct css_filter *function,
+	struct svg_filter_image *image,
+	int box[4])
+{
+	struct css_filter scaled;
+	float color[4];
+	float along_x;
+	float along_y;
+	float widest;
+	float shift_x;
+	float shift_y;
+	int wider[4];
+	int grow_left;
+	int grow_top;
+	int grow_right;
+	int grow_bottom;
+	int different;
+	int error;
+
+	/* Pixels for a CSS pixel along each axis, and how far the function reaches (a blur by its wider axis). */
+	along_x = hypotf(matrix->a, matrix->b) / filter->zoom;
+	along_y = hypotf(matrix->c, matrix->d) / filter->zoom;
+	widest = along_x > along_y ? along_x : along_y;
+	scaled = *function;
+	shift_x = 0.0f;
+	shift_y = 0.0f;
+	if (scaled.kind == CSS_FILTER_BLUR) {
+		scaled.amount = function->amount * widest;
+	} else if (scaled.kind == CSS_FILTER_DROP_SHADOW) {
+		scaled.blur = function->blur * widest;
+		svg_filter_shift(matrix, filter->zoom, function->dx, function->dy, &shift_x, &shift_y);
+		scaled.dx = shift_x;
+		scaled.dy = shift_y;
+	}
+
+	/* How far the scaled function reaches. */
+	layer_filter_outset(&scaled, 1, &grow_left, &grow_top, &grow_right, &grow_bottom);
+
+	/* The picture widened, within the canvas. */
+	wider[0] = box[0] - grow_left > 0 ? box[0] - grow_left : 0;
+	wider[1] = box[1] - grow_top > 0 ? box[1] - grow_top : 0;
+	wider[2] = box[2] + grow_right < layer->width ? box[2] + grow_right : layer->width;
+	wider[3] = box[3] + grow_bottom < layer->height ? box[3] + grow_bottom : layer->height;
+	different = memcmp(wider, box, sizeof(wider));
+	if (different != 0) {
+		error = svg_filter_resize(image->pixels, image->width, box, image, box, wider);
+		if (error != 0)
+			return error;
+	}
+
+	/* The function: a blur, a drop shadow or a color function. */
+	if (function->kind == CSS_FILTER_BLUR) {
+		error = svg_filter_blur(image, function->amount * along_x, function->amount * along_y);
+	} else if (function->kind == CSS_FILTER_DROP_SHADOW) {
+		color[0] = (float)((function->color >> 16) & 0xffU) / 255.0f;
+		color[1] = (float)((function->color >> 8) & 0xffU) / 255.0f;
+		color[2] = (float)(function->color & 0xffU) / 255.0f;
+		color[3] = (float)(function->color >> 24) / 255.0f;
+		error = svg_filter_shadow(image, color, function->blur * along_x, function->blur * along_y, shift_x, shift_y);
+	} else {
+		svg_filter_function(image, function);
+	}
+
+	/* Reports what failed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the function is applied. */
+	return 0;
+}
+
+/*
+ * Applies the <filter> a url() of the list names to the picture, which becomes
+ * its filter region's.  A url() that names no <filter> is passed over, as is
+ * one whose element's box, needed for its units, cannot be told; one whose
+ * region is empty, or whose box is, leaves nothing.
+ */
+static int
+svg_filter_reference(
+	const struct svg_canvas *layer,
+	const struct svg_style *style,
+	const struct svg_filter_use *filter,
+	const struct svg_matrix *matrix,
+	const struct css_filter *function,
+	struct svg_filter_image *image,
+	int box[4])
+{
+	struct svg_filter_request request;
+	struct svg_filter_flood_context flood;
+	struct svg_style plain;
+	struct wb_buffer buffer;
+	const struct dom_element *target;
+	const char *text;
+	struct svg_run *run;
+	float bbox[4];
+	float region[4];
+	int pixels[4];
+	int boxed;
+	int primitive_boxed;
+	int found;
+	int styled;
+	int error;
+
+	/* The <filter> the url names. */
+	run = layer->run;
+	target = NULL;
+	wb_buffer_init(&buffer);
+	if (function->url != NULL) {
+		error = wb_buffer_append(&buffer, "url(", 4);
+		if (error == 0)
+			error = vm_string_to_utf8(function->url, &buffer);
+
+		/* Looked up as a clip path's url is. */
+		if (error == 0) {
+			text = wb_buffer_string(&buffer);
+			target = svg_effect_named(run, filter->element, text, "filter");
+		}
+	}
+
+	/* The text goes. */
+	wb_buffer_release(&buffer);
+	if (target == NULL)
+		return 0;
+
+	/* The element's box, for units that are shares of it; an empty one leaves nothing. */
+	memset(bbox, 0, sizeof(bbox));
+	boxed = svg_mask_boxed(target, "filterUnits", 1);
+	primitive_boxed = svg_mask_boxed(target, "primitiveUnits", 0);
+	memset(pixels, 0, sizeof(pixels));
+	if (boxed || primitive_boxed) {
+		error = svg_reference_box(run, filter->element, style, 0, bbox, &found);
+		if (error != 0)
+			return error;
+
+		/* A box that cannot be told leaves the element unfiltered. */
+		if (run->box_unknown)
+			return 0;
+
+		/* An element with no box, or an empty one, is not drawn. */
+		if (!found || !(bbox[2] > 0.0f) || !(bbox[3] > 0.0f))
+			return svg_filter_resize(image->pixels, image->width, box, image, box, pixels);
+	}
+
+	/* The filter region's pixels, and the picture moved onto them. */
+	svg_mask_region_in(target, "filterUnits", bbox, style->font_size, region);
+	svg_filter_region_pixels(layer, matrix, region, pixels);
+	error = svg_filter_resize(image->pixels, image->width, box, image, box, pixels);
+	if (error != 0 || image->pixels == NULL)
+		return error;
+
+	/* The primitives' flood colors are styled under the <filter>'s own style. */
+	styled = run->use_styled;
+	run->use_styled = run->use_count;
+	memset(&plain, 0, sizeof(plain));
+	svg_content_start(run, target, &plain);
+	flood.run = run;
+	flood.parent = plain.css;
+
+	/* The primitives, in the picture's pixels. */
+	memset(&request, 0, sizeof(request));
+	request.filter = target;
+	request.matrix[0] = matrix->a;
+	request.matrix[1] = matrix->b;
+	request.matrix[2] = matrix->c;
+	request.matrix[3] = matrix->d;
+	request.matrix[4] = matrix->e - (float)box[0];
+	request.matrix[5] = matrix->f - (float)box[1];
+	memcpy(request.region, region, sizeof(region));
+	memcpy(request.box, bbox, sizeof(bbox));
+	request.view_width = svg_view_width;
+	request.view_height = svg_view_height;
+	request.flood = svg_filter_flood_of;
+	request.context = &flood;
+	request.pixels = &run->layer_pixels;
+	request.pixels_max = SVG_FILTER_PIXELS_MAX;
+	error = page_svg_filter_apply(&request, image);
+	run->use_styled = styled;
+
+	/* Reports what failed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picture is the filter's result. */
+	return 0;
+}
+
+/* The pixels of the canvas a filter region's corners span (left, top, right, bottom); none for an empty region. */
+static void
+svg_filter_region_pixels(
+	const struct svg_canvas *layer,
+	const struct svg_matrix *matrix,
+	const float region[4],
+	int box[4])
+{
+	float x;
+	float y;
+	float mapped_x;
+	float mapped_y;
+	float low_x;
+	float low_y;
+	float high_x;
+	float high_y;
+	int corner;
+
+	memset(box, 0, 4U * sizeof(*box));
+	if (!(region[2] > 0.0f) || !(region[3] > 0.0f))
+		return;
+
+	/* The corners in pixels. */
+	low_x = INFINITY;
+	low_y = INFINITY;
+	high_x = -INFINITY;
+	high_y = -INFINITY;
+	for (corner = 0; corner < 4; corner++) {
+		x = region[0] + ((corner & 1) != 0 ? region[2] : 0.0f);
+		y = region[1] + ((corner & 2) != 0 ? region[3] : 0.0f);
+		mapped_x = matrix->a * x + matrix->c * y + matrix->e;
+		mapped_y = matrix->b * x + matrix->d * y + matrix->f;
+		low_x = fminf(low_x, mapped_x);
+		low_y = fminf(low_y, mapped_y);
+		high_x = fmaxf(high_x, mapped_x);
+		high_y = fmaxf(high_y, mapped_y);
+	}
+
+	/* Within the canvas (a region that is no number covers none of it). */
+	if (!(high_x > 0.0f) || !(high_y > 0.0f) || !(low_x < (float)layer->width) || !(low_y < (float)layer->height))
+		return;
+
+	/* The pixels they span, cut to the canvas. */
+	box[0] = low_x > 0.0f ? (int)floorf(low_x + 0.001f) : 0;
+	box[1] = low_y > 0.0f ? (int)floorf(low_y + 0.001f) : 0;
+	box[2] = high_x < (float)layer->width ? (int)ceilf(high_x - 0.001f) : layer->width;
+	box[3] = high_y < (float)layer->height ? (int)ceilf(high_y - 0.001f) : layer->height;
+}
+
+/* Gives a primitive's flood color and opacity from its computed style; black and 1 with none. */
+static void
+svg_filter_flood_of(
+	void *context,
+	const struct dom_element *primitive,
+	uint32_t *color,
+	float *opacity)
+{
+	const struct svg_filter_flood_context *flood;
+	const struct css_style *computed;
+	const struct css_style *kept;
+	struct css_style *copy;
+
+	flood = context;
+	copy = NULL;
+	computed = svg_css_of(flood->run, primitive, flood->parent, &copy, &kept);
+	if (computed != NULL) {
+		*color = computed->flood_color;
+		*opacity = computed->flood_opacity;
+	}
+
+	/* A copy for a <use> goes. */
+	free(copy);
+}
+
+/* Maps an offset of a filter function's (CSS pixels under a zoom) to the bitmap's pixels. */
+static void
+svg_filter_shift(
+	const struct svg_matrix *matrix,
+	float zoom,
+	float dx,
+	float dy,
+	float *shift_x,
+	float *shift_y)
+{
+	/* The linear part of the matrix, the offset's translation left out. */
+	*shift_x = (matrix->a * dx + matrix->c * dy) / zoom;
+	*shift_y = (matrix->b * dx + matrix->d * dy) / zoom;
+}
+
 /* Fills the whole canvas white with a style's opacity: the foreignObject of a cover, which what is around it then cuts. */
 static int
 svg_draw_cover(
@@ -9923,13 +10531,8 @@ svg_effect_of(
 {
 	const struct vm_string *url;
 	struct wb_buffer buffer;
-	char reference[128];
-	const struct dom_node *top;
 	const struct dom_element *found;
 	const char *text;
-	const char *start;
-	size_t length;
-	int index;
 	int other;
 	int error;
 
@@ -9964,12 +10567,41 @@ svg_effect_of(
 		wb_buffer_release(&buffer);
 		return NULL;
 	}
+
+	/* The element the url() names. */
+	found = svg_effect_named(run, element, text, kind);
+	wb_buffer_release(&buffer);
+
+	/* Succeeded: the element, or NULL. */
+	return found;
+}
+
+/*
+ * Finds the element of a kind that a url(#id) text names, in the element's own
+ * document under its outermost svg; NULL for none, and for one that is being
+ * drawn, which is not applied inside itself.
+ */
+static const struct dom_element *
+svg_effect_named(
+	const struct svg_run *run,
+	const struct dom_element *element,
+	const char *text,
+	const char *kind)
+{
+	char reference[128];
+	const struct dom_node *top;
+	const struct dom_element *found;
+	const char *start;
+	size_t length;
+	int index;
+
+	/* The url(). */
 	while (*text == ' ')
 		text++;
-	if (strncmp(text, "url(", 4) != 0) {
-		wb_buffer_release(&buffer);
+
+	/* Only a url() names one. */
+	if (strncmp(text, "url(", 4) != 0)
 		return NULL;
-	}
 
 	/* An id, of an element of the element's own document. */
 	text += 4;
@@ -9979,17 +10611,14 @@ svg_effect_of(
 		text++;
 	start = strchr(text, '#');
 	if (start == NULL || memchr(text, ')', (size_t)(start - text)) != NULL ||
-	    !page_reference_local(element->node.document, text, (size_t)(start - text))) {
-		wb_buffer_release(&buffer);
+	    !page_reference_local(element->node.document, text, (size_t)(start - text)))
 		return NULL;
-	}
 	start++;
 	length = 0;
 	while (start[length] != '\0' && start[length] != ')' && start[length] != '\'' && start[length] != '"' && length + 1U < sizeof(reference))
 		length++;
 	memcpy(reference, start, length);
 	reference[length] = '\0';
-	wb_buffer_release(&buffer);
 
 	/* The element of that id under the outermost svg. */
 	top = &element->node;
@@ -11197,7 +11826,7 @@ page_svg_mask(
 	svg_content_start(&run, mask, &plain);
 
 	/* The region the mask covers, its lengths of the mask's own font size, and the content in the box's units when it says so. */
-	svg_mask_region_in(mask, box, plain.font_size, region);
+	svg_mask_region_in(mask, "maskUnits", box, plain.font_size, region);
 	content = matrix;
 	boxed = svg_mask_boxed(mask, "maskContentUnits", 0);
 	if (boxed) {
@@ -11813,13 +12442,13 @@ svg_draw_shape_clipped(
 	const struct svg_matrix *matrix,
 	const struct svg_style *style,
 	const struct css_shape *clip_shape,
+	const struct svg_filter_use *filter,
 	float opacity,
 	int depth)
 {
 	struct svg_canvas layer;
 	struct svg_canvas mask;
 	struct svg_shape shape;
-	struct svg_style plain;
 	enum svg_rule rule;
 	int allowed;
 	int error;
@@ -11829,9 +12458,7 @@ svg_draw_shape_clipped(
 	error = svg_clip_shape_build(canvas->run, element, style, clip_shape, matrix, &shape, &rule);
 	if (error == 0 && canvas->run->box_unknown) {
 		free(shape.points);
-		plain = *style;
-		plain.opacity *= opacity;
-		return svg_draw_effect_target(canvas, element, is_viewport, inner_width, inner_height, matrix, &plain, depth);
+		return svg_draw_filtered(canvas, element, NULL, is_viewport, inner_width, inner_height, matrix, style, filter, opacity, depth);
 	}
 
 	/* The two layers, within the picture's share. */
@@ -11852,8 +12479,8 @@ svg_draw_shape_clipped(
 		return error;
 	}
 
-	/* What is drawn, and where it is kept. */
-	error = svg_draw_effect_target(&layer, element, is_viewport, inner_width, inner_height, matrix, style, depth);
+	/* What is drawn (filtered), and where it is kept. */
+	error = svg_draw_filtered(&layer, element, NULL, is_viewport, inner_width, inner_height, matrix, style, filter, 1.0f, depth);
 	if (error == 0 && shape.count > 0U)
 		error = svg_fill(&mask, &shape, 0xffffffffU, 1.0f, rule);
 	free(shape.points);
@@ -11883,6 +12510,7 @@ svg_draw_clipped(
 	const struct dom_element *clip,
 	const struct dom_element *inner,
 	const struct css_shape *inner_shape,
+	const struct svg_filter_use *filter,
 	float opacity,
 	int depth)
 {
@@ -11915,11 +12543,8 @@ svg_draw_clipped(
 		error = svg_reference_box(canvas->run, element, style, 0, box, &boxed);
 		if (error != 0)
 			return error;
-		if (canvas->run->box_unknown) {
-			plain = *style;
-			plain.opacity *= opacity;
-			return svg_draw_effect_target(canvas, element, is_viewport, inner_width, inner_height, matrix, &plain, depth);
-		}
+		if (canvas->run->box_unknown)
+			return svg_draw_filtered(canvas, element, NULL, is_viewport, inner_width, inner_height, matrix, style, filter, opacity, depth);
 		if (!boxed || box[2] <= 0.0f || box[3] <= 0.0f)
 			return 0;
 	}
@@ -11928,12 +12553,10 @@ svg_draw_clipped(
 		if (cost > SVG_LAYER_PIXELS_MAX ||
 		    canvas->run->layer_pixels > SVG_LAYER_PIXELS_MAX - cost) {
 			if (inner != NULL)
-				return svg_draw_clipped(canvas, element, is_viewport, inner_width, inner_height, matrix, style, inner, NULL, NULL, opacity, depth);
+				return svg_draw_clipped(canvas, element, is_viewport, inner_width, inner_height, matrix, style, inner, NULL, NULL, filter, opacity, depth);
 			if (inner_shape != NULL)
-				return svg_draw_shape_clipped(canvas, element, is_viewport, inner_width, inner_height, matrix, style, inner_shape, opacity, depth);
-			plain = *style;
-			plain.opacity *= opacity;
-			return svg_draw_effect_target(canvas, element, is_viewport, inner_width, inner_height, matrix, &plain, depth);
+				return svg_draw_shape_clipped(canvas, element, is_viewport, inner_width, inner_height, matrix, style, inner_shape, filter, opacity, depth);
+			return svg_draw_filtered(canvas, element, NULL, is_viewport, inner_width, inner_height, matrix, style, filter, opacity, depth);
 		}
 	}
 
@@ -11950,13 +12573,13 @@ svg_draw_clipped(
 		return error;
 	}
 
-	/* What is covered, under its own clip path first when there is a mask over it. */
+	/* What is covered, under its own clip path first when there is a mask over it, its filter innermost. */
 	if (inner != NULL)
-		error = svg_draw_clipped(&layer, element, is_viewport, inner_width, inner_height, matrix, style, inner, NULL, NULL, 1.0f, depth);
+		error = svg_draw_clipped(&layer, element, is_viewport, inner_width, inner_height, matrix, style, inner, NULL, NULL, filter, 1.0f, depth);
 	else if (inner_shape != NULL)
-		error = svg_draw_shape_clipped(&layer, element, is_viewport, inner_width, inner_height, matrix, style, inner_shape, 1.0f, depth);
+		error = svg_draw_shape_clipped(&layer, element, is_viewport, inner_width, inner_height, matrix, style, inner_shape, filter, 1.0f, depth);
 	else
-		error = svg_draw_effect_target(&layer, element, is_viewport, inner_width, inner_height, matrix, style, depth);
+		error = svg_draw_filtered(&layer, element, NULL, is_viewport, inner_width, inner_height, matrix, style, filter, 1.0f, depth);
 
 	/* A mask's region and the matrix of its content, which can be in the units of the element's box. */
 	covered = NULL;
@@ -12154,7 +12777,7 @@ svg_mask_region(
 		if (!found || run->box_unknown)
 			return 0;
 	}
-	svg_mask_region_in(mask, box, style->font_size, region);
+	svg_mask_region_in(mask, "maskUnits", box, style->font_size, region);
 
 	/* Succeeded: the region. */
 	*regional = 1;
@@ -12162,12 +12785,14 @@ svg_mask_region(
 }
 
 /*
- * The region of a mask over a box (x, y, width, height, in user units) with the default units of the bounding box, or
- * in user units (maskUnits="userSpaceOnUse", percentages of the viewport then, and box not read).
+ * The region of a mask (or a filter) over a box (x, y, width, height, in user units) with the default units of the
+ * bounding box, or in user units (its units attribute userSpaceOnUse, percentages of the viewport then, and box not
+ * read).
  */
 static void
 svg_mask_region_in(
 	const struct dom_element *mask,
+	const char *units,
 	const float box[4],
 	float font_size,
 	float region[4])
@@ -12175,7 +12800,7 @@ svg_mask_region_in(
 	int boxed;
 
 	/* In user units, percentages are of the viewport. */
-	boxed = svg_mask_boxed(mask, "maskUnits", 1);
+	boxed = svg_mask_boxed(mask, units, 1);
 	if (!boxed) {
 		region[0] = svg_parse_attribute_number(mask, "x", font_size, -0.1f * svg_view_width);
 		region[1] = svg_parse_attribute_number(mask, "y", font_size, -0.1f * svg_view_height);
@@ -12397,6 +13022,8 @@ svg_draw_use(
 	const struct css_shape *target_shape;
 	const struct css_style *computed;
 	struct css_style *copy;
+	struct svg_filter_use filter_store;
+	const struct svg_filter_use *filter;
 	float box[4];
 	int boxed;
 	int hidden;
@@ -12439,6 +13066,7 @@ svg_draw_use(
 		own.opacity = computed->opacity;
 	}
 	svg_style_clip(canvas->run, &own);
+	filter = svg_filter_of(canvas->run, target, computed, &filter_store);
 	placed = *matrix;
 	if (svg_transform_of(target, computed, own.font_size, &local))
 		svg_matrix_multiply(&placed, matrix, &local);
@@ -12458,7 +13086,7 @@ svg_draw_use(
 			}
 		}
 		if (error == 0)
-			error = svg_draw_faded(canvas, target, element, target_clip, target_shape, target_mask, &placed, &own, style->opacity, depth + 1);
+			error = svg_draw_faded(canvas, target, element, target_clip, target_shape, target_mask, &placed, &own, filter, style->opacity, depth + 1);
 	} else {
 		error = 0;
 	}
@@ -12608,6 +13236,7 @@ svg_draw_faded(
 	const struct dom_element *mask,
 	const struct svg_matrix *matrix,
 	struct svg_style *style,
+	const struct svg_filter_use *filter,
 	float inherited,
 	int depth)
 {
@@ -12698,22 +13327,29 @@ svg_draw_faded(
 	if (opacity <= 0.0f)
 		return 0;
 	if (mask != NULL) {
-		/* The clip path, then the mask, then the opacity. */
+		/* The filter, then the clip path, then the mask, then the opacity. */
 		style->opacity = 1.0f;
-		return svg_draw_clipped(canvas, element, is_viewport, inner_width, inner_height, matrix, style, mask, clip, clip_shape, opacity, depth);
+		return svg_draw_clipped(canvas, element, is_viewport, inner_width, inner_height, matrix, style, mask, clip, clip_shape, filter, opacity, depth);
 	}
 
 	/* A clip path alone, then the opacity. */
 	if (clip != NULL) {
 		style->opacity = 1.0f;
-		return svg_draw_clipped(canvas, element, is_viewport, inner_width, inner_height, matrix, style, clip, NULL, NULL, opacity, depth);
+		return svg_draw_clipped(canvas, element, is_viewport, inner_width, inner_height, matrix, style, clip, NULL, NULL, filter, opacity, depth);
 	}
 
 	/* A basic-shape clip-path, then the opacity. */
 	if (clip_shape != NULL) {
 		style->opacity = 1.0f;
-		return svg_draw_shape_clipped(canvas, element, is_viewport, inner_width, inner_height, matrix, style, clip_shape, opacity, depth);
+		return svg_draw_shape_clipped(canvas, element, is_viewport, inner_width, inner_height, matrix, style, clip_shape, filter, opacity, depth);
 	}
+
+	/* A filter alone, then the opacity. */
+	if (filter != NULL) {
+		style->opacity = 1.0f;
+		return svg_draw_filtered(canvas, element, use, is_viewport, inner_width, inner_height, matrix, style, filter, opacity, depth);
+	}
+
 	/* Fades take at most half the picture's budget of layers, which keeps the rest for clips. */
 	if (opacity < 1.0f && canvas->run->fades < SVG_FADE_DEPTH && svg_needs_layer(element, style) &&
 	    canvas->run->layer_pixels < SVG_LAYER_PIXELS_MAX / 2 &&
