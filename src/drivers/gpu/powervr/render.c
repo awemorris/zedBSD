@@ -1804,6 +1804,15 @@ powervr_resources_discard(
 		kern_free(resource);
 	}
 
+	/* The border colour table's handle, which a kept close leaves. */
+	resource = session->border_table;
+	if (resource != NULL) {
+		session->border_table = NULL;
+		powervr_buffer_put(session->render, resource->buffer);
+		session->resources--;
+		kern_free(resource);
+	}
+
 	/* The lists of live handles would name freed ones; nothing reads them again. */
 	session->all = NULL;
 	session->blobs = NULL;
