@@ -365,6 +365,7 @@ typedef int (*powervr_vk_route)(struct powervr_vk_session *session, uint32_t opc
 
 /* The session, its objects and the shared parts of creates and destroys (vk-object.c). */
 int powervr_vk_open(struct powervr_session *owner, struct powervr_vk_session **result);
+void powervr_vk_objects_close(struct powervr_vk_session *session);
 void powervr_vk_close(struct powervr_vk_session *session);
 int powervr_vk_object_publish(struct powervr_vk_session *session, enum i915_vk_object_kind kind, uint64_t identity, void *payload, int (*destroy)(struct powervr_vk_session *, void *));
 struct powervr_vk_object *powervr_vk_object_find(struct powervr_vk_session *session, enum i915_vk_object_kind kind, uint64_t identity);
