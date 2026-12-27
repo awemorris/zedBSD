@@ -2597,6 +2597,8 @@ int page_document_content(const char *mime, size_t length, enum dom_document_con
 int page_mime_essence(const char *mime, size_t length, size_t *start, size_t *end);
 /* Tells whether a MIME essence is one of the JavaScript types, in any case (script.c). */
 int page_script_mime_javascript(const char *essence, size_t length);
+/* Tells whether a Content-Type is one a script response never runs with: image, audio, video or text/csv (script.c). */
+int page_script_mime_blocked(const char *mime, size_t length);
 /* The most bytes of a type's name page_document_choose gives back, its NUL included. */
 #define PAGE_DOCUMENT_TYPE_MAX	64
 

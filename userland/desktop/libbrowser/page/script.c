@@ -333,7 +333,6 @@ static int script_cookie_get(void *context, struct bind_window *window, const ch
 static int script_cookie_set(void *context, struct bind_window *window, const char *url, size_t url_length, const char *text, size_t length);
 static int script_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
 static int script_status_ok(int status);
-static int script_mime_blocked(const char *mime, size_t length);
 static int script_run_file(struct page *page, struct dom_element *element, const struct vm_string *src, int *failed);
 static int script_range_equal_folded(const struct vm_string *string, size_t start, size_t end, const char *ascii);
 static int script_kind(const struct dom_element *script);
@@ -1452,7 +1451,7 @@ script_prefetched_prepare(
 
 	/* Nor one whose type a response that forbids sniffing does not allow to run, or a blocked MIME type. */
 	refused = page_nosniff_refuses(NET_FETCH_SCRIPT, wb_buffer_string(&entry->mime), entry->mime.length, (const char *)entry->headers.data, entry->headers.length) ||
-	    script_mime_blocked(wb_buffer_string(&entry->mime), entry->mime.length);
+	    page_script_mime_blocked(wb_buffer_string(&entry->mime), entry->mime.length);
 	if (refused)
 		return;
 
@@ -3422,7 +3421,7 @@ page_script_fetch_cors_now(
 	if (error == 0 && script_status_ok(response.status)) {
 		refused = page_nosniff_judge(window, NET_FETCH_SCRIPT, response.url.length != 0 ? wb_buffer_string(&response.url) : location,
 		    wb_buffer_string(&response.content_type), response.content_type.length, (const char *)response.headers.data, response.headers.length) ||
-		    script_mime_blocked(wb_buffer_string(&response.content_type), response.content_type.length);
+		    page_script_mime_blocked(wb_buffer_string(&response.content_type), response.content_type.length);
 		if (refused)
 			error = EACCES;
 	}
@@ -5630,7 +5629,7 @@ script_take_ahead(
 		entry->fail_error = EACCES;
 	} else if (page_nosniff_judge(script_entry_window(entry), NET_FETCH_SCRIPT, ahead->final_url != NULL ? ahead->final_url : entry->location,
 	    wb_buffer_string(&ahead->mime), ahead->mime.length, (const char *)ahead->headers.data, ahead->headers.length) ||
-	    script_mime_blocked(wb_buffer_string(&ahead->mime), ahead->mime.length)) {
+	    page_script_mime_blocked(wb_buffer_string(&ahead->mime), ahead->mime.length)) {
 		entry->failed = 1;
 		entry->fail_error = EACCES;
 	} else {
@@ -6032,7 +6031,7 @@ script_prepare_external(
 			    dom_attribute_ascii(script, "async") == NULL && dom_attribute_ascii(script, "defer") == NULL);
 		if (error == 0 && !script_status_ok(status))
 			error = EINVAL;
-		if (error == 0 && script_mime_blocked(wb_buffer_string(&content_type), content_type.length))
+		if (error == 0 && page_script_mime_blocked(wb_buffer_string(&content_type), content_type.length))
 			error = EACCES;
 		if (error == 0)
 			error = script_decode(entry, bytes.data, bytes.length, wb_buffer_string(&content_type), content_type.length);
@@ -6559,7 +6558,7 @@ script_arrived(
 	if (error == 0) {
 		sniffed = page_nosniff_judge(script_entry_window(entry), NET_FETCH_SCRIPT, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
 		    wb_buffer_string(&response->content_type), response->content_type.length, (const char *)response->headers.data, response->headers.length) ||
-		    script_mime_blocked(wb_buffer_string(&response->content_type), response->content_type.length);
+		    page_script_mime_blocked(wb_buffer_string(&response->content_type), response->content_type.length);
 		if (sniffed)
 			error = EACCES;
 	}
@@ -8416,7 +8415,7 @@ script_fetch_file(
 		/* A response that forbids sniffing its type runs only as a JavaScript one, and blocked MIME types never run. */
 		refused = page_nosniff_judge(page->window, NET_FETCH_SCRIPT, entry->final_url != NULL ? entry->final_url : entry->location,
 		    wb_buffer_string(&entry->mime), entry->mime.length, (const char *)entry->headers.data, entry->headers.length) ||
-		    script_mime_blocked(wb_buffer_string(&entry->mime), entry->mime.length);
+		    page_script_mime_blocked(wb_buffer_string(&entry->mime), entry->mime.length);
 		if (refused)
 			return EACCES;
 
@@ -8442,7 +8441,7 @@ script_fetch_file(
 		return error;
 	if (!script_status_ok(status))
 		return EINVAL;
-	if (script_mime_blocked(wb_buffer_string(mime), mime->length))
+	if (page_script_mime_blocked(wb_buffer_string(mime), mime->length))
 		return EACCES;
 
 	/* Succeeded: the bytes are read. */
@@ -8458,8 +8457,8 @@ script_status_ok(
 }
 
 /* Tells whether a script response's MIME type essence is blocked (image, audio, video, or text/csv). */
-static int
-script_mime_blocked(
+int
+page_script_mime_blocked(
 	const char *mime,
 	size_t length)
 {

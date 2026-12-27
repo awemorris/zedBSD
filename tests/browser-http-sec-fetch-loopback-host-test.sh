@@ -84,7 +84,7 @@ srv.serve_forever()
 PY
 
 rm -f "$work/port" "$work/log.json"
-python3 "$work/server.py" "$work/port" "$work/log.json" &
+/usr/bin/python3 "$work/server.py" "$work/port" "$work/log.json" &
 spid=$!
 trap 'kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null' EXIT INT TERM
 
@@ -98,7 +98,7 @@ port=$(cat "$work/port" 2>/dev/null)
 
 timeout 30 "$browser" --run --settle-ms=800 --width=400 --height=300 "http://127.0.0.1:$port/start" > "$work/test.out" 2>&1
 
-python3 - "$work/log.json" <<'PY'
+/usr/bin/python3 - "$work/log.json" <<'PY'
 import json, sys
 
 with open(sys.argv[1]) as fp:

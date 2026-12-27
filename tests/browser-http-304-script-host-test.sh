@@ -13,7 +13,7 @@ if [ ! -x "$browser" ]; then
 	exit 1
 fi
 
-python3 - "$browser" <<'PY'
+/usr/bin/python3 - "$browser" <<'PY'
 import http.server
 import socketserver
 import subprocess

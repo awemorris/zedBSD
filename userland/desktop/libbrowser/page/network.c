@@ -28,7 +28,6 @@
 static PORTABLE_THREAD_LOCAL struct net_loader_client *network_thread_client;
 
 static int network_script_nosniff(struct page *page, struct bind_window *window, int kind, struct net_response *response);
-static int network_script_mime_blocked(const char *mime, size_t length);
 static void page_resource_describe(struct bind_resource_timing *resource, char *type, size_t type_size, const char *location, int status, const char *mime, size_t mime_length, size_t body_length, const struct net_timing *timing);
 
 /*
@@ -128,8 +127,6 @@ page_window_fetch_now(
 	memset(&send, 0, sizeof(send));
 	send.keep_kind = 1;
 	page_window_cookie_send(page, window, &send);
-	if (send.cookie_initiator == NULL && page->origin.text[0] != '\0')
-		send.cookie_initiator = page->origin.text;
 	if (ruled) {
 		send.hop_check = bind_csp_hop_refused;
 		send.hop_rules = rules;
@@ -1260,48 +1257,10 @@ network_script_nosniff(
 		window = page->window;
 	refused = page_nosniff_judge(window, kind, wb_buffer_string(&response->url), wb_buffer_string(&response->content_type),
 	    response->content_type.length, (const char *)response->headers.data, response->headers.length) ||
-	    network_script_mime_blocked(wb_buffer_string(&response->content_type), response->content_type.length);
+	    page_script_mime_blocked(wb_buffer_string(&response->content_type), response->content_type.length);
 	if (refused)
 		return EACCES;
 
 	/* Succeeded: the response may run. */
-	return 0;
-}
-
-/* Tells whether a script response's MIME type essence is blocked (image, audio, video, or text/csv). */
-static int
-network_script_mime_blocked(
-	const char *mime,
-	size_t length)
-{
-	char lower[32];
-	size_t start;
-	size_t end;
-	size_t out;
-	unsigned char byte;
-
-	/* Absent or invalid Content-Type has no declared essence to block here. */
-	if (mime == NULL || length == 0)
-		return 0;
-	if (page_mime_essence(mime, length, &start, &end) != 0)
-		return 0;
-
-	/* Lowercases up to the prefix needed to match the blocked types. */
-	out = 0;
-	while (start < end && out + 1U < sizeof(lower)) {
-		byte = (unsigned char)mime[start++];
-		if (byte >= 'A' && byte <= 'Z')
-			byte = (unsigned char)(byte - 'A' + 'a');
-		lower[out++] = (char)byte;
-	}
-	lower[out] = '\0';
-
-	/* Fetch blocks image, audio, video, and text/csv types for script destinations. */
-	if (strncmp(lower, "image/", 6U) == 0 ||
-	    strncmp(lower, "audio/", 6U) == 0 ||
-	    strncmp(lower, "video/", 6U) == 0)
-		return 1;
-	if (start == end && strcmp(lower, "text/csv") == 0)
-		return 1;
 	return 0;
 }

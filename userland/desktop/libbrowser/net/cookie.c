@@ -146,6 +146,7 @@ static int cookie_from_record(const struct wb_storage_cookie *record, const char
 static void cookie_sort(struct net_cookie_jar *jar);
 static size_t cookie_least_used(const struct net_cookie_jar *jar, int64_t now);
 static const char *cookie_domain_key(const char *domain);
+static int cookie_domain_counts(const char *domain, const char *key);
 static size_t cookie_domain_victim(const struct net_cookie_jar *jar, const char *key, int64_t now);
 static void cookie_trim_domain(struct net_cookie_jar *jar, const char *domain, int64_t now);
 static int cookie_store(struct net_cookie_jar *jar, const struct net_url *url, int context, const char *header, size_t length, int from_script);
@@ -607,6 +608,26 @@ cookie_domain_key(
 }
 
 /*
+ * Tells whether a cookie of a domain counts towards the limit of a key of cookie_domain_key.  The suffix list is read
+ * only for a domain of the key's name or below it: a script may set many cookies in a full jar.
+ */
+static int
+cookie_domain_counts(
+	const char *domain,
+	const char *key)
+{
+	int matches;
+
+	/* A domain of another name is of another site. */
+	matches = cookie_domain_matches(domain, key);
+	if (!matches)
+		return 0;
+
+	/* One below it may still be a site of its own, under a public suffix. */
+	return strcmp(cookie_domain_key(domain), key) == 0;
+}
+
+/*
  * Selects the cookie of a domain to evict first per RFC 6265bis section 5.4:
  * expired cookies first, then non-Secure before Secure, then oldest last-access
  * time (tie-broken by earliest creation time).
@@ -628,7 +649,7 @@ cookie_domain_victim(
 	found = 0;
 	for (index = 0; index < jar->count; index++) {
 		candidate = &jar->cookies[index];
-		if (strcmp(cookie_domain_key(candidate->domain), key) != 0)
+		if (!cookie_domain_counts(candidate->domain, key))
 			continue;
 		if (candidate->expires != COOKIE_SESSION && candidate->expires <= now)
 			return index;
@@ -668,7 +689,7 @@ cookie_trim_domain(
 	key = cookie_domain_key(domain);
 	count = 0;
 	for (index = 0; index < jar->count; index++) {
-		if (strcmp(cookie_domain_key(jar->cookies[index].domain), key) == 0)
+		if (cookie_domain_counts(jar->cookies[index].domain, key))
 			count++;
 	}
 	if (count <= COOKIE_DOMAIN_MAX)

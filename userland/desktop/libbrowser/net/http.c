@@ -236,26 +236,6 @@ net_http_fetch_send(
 }
 
 /*
- * The plain GET of net_http_fetch, its header lines as that one's are, with
- * each redirect's next URL asked of rules before it is followed.  A refused
- * one is EPERM, and the response holds only that URL, which the caller
- * releases.
- */
-int
-net_http_fetch_ruled(
-	struct net_cookie_jar *jar,
-	const char *url_text,
-	int (*check)(const char *rules, const struct net_url *next),
-	const char *rules,
-	struct net_response *response)
-{
-	int error;
-
-	error = http_follow(jar, url_text, NULL, check, rules, response);
-	return error;
-}
-
-/*
  * Whether two URLs are of the same origin.  An origin that cannot be
  * written (out of memory) counts as different, and so does an opaque
  * origin ("null"), which is the same as no other.
@@ -684,11 +664,13 @@ http_trustworthy_url(
 	if (host == NULL || (strcmp(url->scheme, "http") != 0 && strcmp(url->scheme, "ws") != 0))
 		return 0;
 
-	/* Loopback hosts (localhost, *.localhost, 127.0.0.0/8, [::1]) are trustworthy over HTTP. */
+	/* Loopback hosts (localhost, *.localhost, each with or without a last dot, 127.0.0.0/8, [::1]) are trustworthy over HTTP. */
 	length = strlen(host);
-	if (strcmp(host, "localhost") == 0 || strcmp(host, "[::1]") == 0 || strcmp(host, "::1") == 0)
+	if (strcmp(host, "localhost") == 0 || strcmp(host, "localhost.") == 0 || strcmp(host, "[::1]") == 0 || strcmp(host, "::1") == 0)
 		return 1;
 	if (length > 10U && strcmp(host + length - 10U, ".localhost") == 0)
+		return 1;
+	if (length > 11U && strcmp(host + length - 11U, ".localhost.") == 0)
 		return 1;
 	if (length >= 7U && strncmp(host, "127.", 4U) == 0) {
 		dots = 1U;
