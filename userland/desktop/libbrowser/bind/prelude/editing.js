@@ -25,7 +25,7 @@
     var STYLE = g.getComputedStyle;
     var BOUNDS = UNCURRY(g.Element.prototype.getBoundingClientRect);
     // The edits and the moves of the engine (BIND_EDIT_* and BIND_CARET_*) and what it asks (the target, the change, the move).
-    var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, CUT = 5, INSERT_HTML = 6;
+    var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, CUT = 5, INSERT_HTML = 6, WORD_BACKWARD = 7, WORD_FORWARD = 8;
     // How Selection.modify() is asked for each move, in the order of BIND_CARET_*.
     var MOVES = [['left', 'character'], ['right', 'character'], ['backward', 'lineboundary'], ['forward', 'lineboundary'], ['backward', 'line'], ['forward', 'line'],
                  ['left', 'word'], ['right', 'word'], ['backward', 'documentboundary'], ['forward', 'documentboundary']];
@@ -392,7 +392,18 @@
         at = [at[0], represent(host, at[0], at[1])];
       }
       if (kind === INSERT || kind === PARAGRAPH || kind === LINE_BREAK) return [at[0], at[1], at[0], at[1]];
+      if (kind === WORD_BACKWARD || kind === WORD_FORWARD) return wordDeletion(host, at[0], at[1], kind === WORD_FORWARD);
       return deletion(host, at[0], at[1], kind === FORWARD);
+    }
+    // The range a deletion by a word takes from a caret: to where Control and an arrow would move it.  What one character's
+    // deletion takes is taken alone where it is no part of one text (a join of lines, or a thing taken whole).
+    function wordDeletion(host, node, offset, forward) {
+      var one = deletion(host, node, offset, forward), to, t;
+      if (one[0] !== one[2] || !isText(one[0]) || one[1] === one[3] || !SELECTION.modify) return one;
+      to = SELECTION.modify(g.document, node, offset, node, offset, forward ? 'forward' : 'backward', 'word', null);
+      t = to && to.focus;
+      if (!t || !editableAt(host, t[0])) return one;
+      return whole(deep(forward ? [node, offset, t[0], t[1]] : [t[0], t[1], node, offset]));
     }
 
     // Whether a text's line breaks are drawn as lines (they have no width, but the lines have their height).

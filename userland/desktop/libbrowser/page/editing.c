@@ -300,16 +300,16 @@ page_editing_commit(
 
 /*
  * Does what a key does in the focused editing host: types its text in place
- * of what is selected, deletes (Backspace, Delete), splits the paragraph
- * (Enter) or breaks the line (Shift+Enter, or Enter in plain text), or moves
- * the caret or, with Shift, the selection's focus (the arrows, Home, End;
- * with Control the arrows to the sides go by words and Home and End to the
- * host's ends).  The other keys held with Control, those held with Alt or
- * Meta and the rest are not the host's.  A
- * composition of the input method ends before the key is carried out, so an
- * Enter that reaches the page during one keeps the composed text and then
- * splits after it (an input method that takes Enter to commit passes none
- * on).  *handled says whether the key was.
+ * of what is selected, deletes (Backspace, Delete, a word with Control),
+ * splits the paragraph (Enter) or breaks the line (Shift+Enter, or Enter in
+ * plain text), or moves the caret or, with Shift, the selection's focus (the
+ * arrows, Home, End; with Control the arrows to the sides go by words and
+ * Home and End to the host's ends).  The other keys held with Control, those
+ * held with Alt or Meta and the rest are not the host's.  A composition of the
+ * input method ends before the key is carried out, so an Enter that reaches
+ * the page during one keeps the composed text and then splits after it (an
+ * input method that takes Enter to commit passes none on).  *handled says
+ * whether the key was.
  */
 int
 page_editing_key(
@@ -340,11 +340,16 @@ page_editing_key(
 	if ((modifiers & (BIND_MOD_ALT | BIND_MOD_META)) != 0U)
 		return 0;
 
-	/* The move of the selection a key makes; with Control a key does nothing else here. */
+	/* The move of the selection a key makes; with Control a key does nothing else here but delete a word (not with Shift). */
 	control = (modifiers & BIND_MOD_CTRL) != 0U;
 	move = editing_move_of(key, control);
-	if (control && move < 0)
-		return 0;
+	if (control && move < 0) {
+		differs = strcmp(key, "Backspace");
+		if (differs != 0)
+			differs = strcmp(key, "Delete");
+		if (differs != 0 || (modifiers & BIND_MOD_SHIFT) != 0U)
+			return 0;
+	}
 
 	/* A key that types: its text, which Enter, Tab and a control character are not. */
 	typing = move < 0 && text != NULL && text[0] != '\0';
@@ -370,6 +375,10 @@ page_editing_key(
 	differs = strcmp(key, "Delete");
 	if (!typing && differs == 0)
 		edit = BIND_EDIT_FORWARD;
+	if (control && edit == BIND_EDIT_BACKWARD)
+		edit = BIND_EDIT_WORD_BACKWARD;
+	if (control && edit == BIND_EDIT_FORWARD)
+		edit = BIND_EDIT_WORD_FORWARD;
 	if (enter)
 		edit = BIND_EDIT_PARAGRAPH;
 	if (edit < 0 && move < 0)
@@ -2309,6 +2318,10 @@ editing_input_type(
 		return "deleteContentBackward";
 	if (edit == BIND_EDIT_FORWARD)
 		return "deleteContentForward";
+	if (edit == BIND_EDIT_WORD_BACKWARD)
+		return "deleteWordBackward";
+	if (edit == BIND_EDIT_WORD_FORWARD)
+		return "deleteWordForward";
 	if (edit == BIND_EDIT_CUT)
 		return "deleteByCut";
 
