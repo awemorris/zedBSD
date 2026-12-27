@@ -586,7 +586,7 @@ $(MIKUSCAPE_WIN32_OBJ)/build-commit: FORCE
 	@if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
 
 # The heap the engine's objects were built with (LIBBROWSER_HEAP): all of them are built again for the other one, for their structures differ.
-$(LIBBROWSER_CORE_OBJECTS): $(MIKUSCAPE_WIN32_OBJ)/engine-heap
+$(LIBBROWSER_CORE_OBJECTS) $(JIT_UNWIND_TEST_OBJECTS): $(MIKUSCAPE_WIN32_OBJ)/engine-heap
 $(MIKUSCAPE_WIN32_OBJ)/engine-heap: FORCE
 	@mkdir -p $(dir $@)
 	@printf '%s\n' '$(if $(filter new,$(LIBBROWSER_HEAP)),new,old)' > $@.new
