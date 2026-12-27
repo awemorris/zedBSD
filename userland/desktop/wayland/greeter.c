@@ -608,6 +608,9 @@ kwl_lock(
 	kwl_arrange_swap_cancel(server, "lock");
 	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_NONE, "lock");
 
+	/* The on-screen keyboard's panel goes with the desktop it types into. */
+	kwl_keyboard_close(server, "lock");
+
 	/* Succeeded: the lock screen shows, and sessiond knows (a session that crashes now starts again locked). */
 	server->locked = 1U;
 	server->dirty = 1;

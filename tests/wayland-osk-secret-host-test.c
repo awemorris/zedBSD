@@ -634,6 +634,44 @@ case_passphrase_typing(void)
 	test_server.glass = 0U;
 }
 
+/* The panel's tools act for the desktop alone. */
+static void
+case_desktop_only(void)
+{
+	int32_t rect[4];
+	unsigned index;
+	unsigned before;
+	int taken;
+
+	/* The open panel, and its Paste. */
+	test_field.enabled = 0U;
+	keyboard.open = PANEL_FLICK;
+	keyboard.pressing = 0;
+	keyboard.touch_owner = 0U;
+	keyboard.tools_face = KEYBOARD_FACE_EDIT;
+	keyboard_place(&test_server, PANEL_FLICK, keyboard.panel);
+	for (index = 0; index + 1U < sizeof(keyboard_tools) / sizeof(keyboard_tools[0]); index++) {
+		if (keyboard_tools[index].kind == TOOL_PASTE)
+			break;
+	}
+	keyboard_tool_rect(&test_server, index, rect);
+
+	/* On the desktop a finger on it edits. */
+	before = test_edits;
+	taken = kwl_keyboard_touch_down(&test_server, 1U, rect[0] + rect[2] / 2, rect[1] + rect[3] / 2, 0U);
+	(void)kwl_keyboard_touch_up(&test_server, 1U, rect[0] + rect[2] / 2, rect[1] + rect[3] / 2, 0U);
+	check(taken && test_edits == before + 1U, "desktop: the tool edits");
+
+	/* Elsewhere the panel takes nothing. */
+	test_server.locked = 1U;
+	before = test_edits;
+	taken = kwl_keyboard_touch_down(&test_server, 1U, rect[0] + rect[2] / 2, rect[1] + rect[3] / 2, 0U);
+	(void)kwl_keyboard_touch_up(&test_server, 1U, rect[0] + rect[2] / 2, rect[1] + rect[3] / 2, 0U);
+	check(!taken && test_edits == before, "elsewhere: the panel takes nothing");
+	test_server.locked = 0U;
+	test_field.enabled = 1U;
+}
+
 int
 main(void)
 {
@@ -668,6 +706,7 @@ main(void)
 	case_secret_language();
 	case_compositor_fields();
 	case_passphrase_typing();
+	case_desktop_only();
 
 	fprintf(stderr, "osk-secret host test: %u checks, %u failures\n", test_checks, test_failures);
 	return test_failures == 0U ? 0 : 1;
