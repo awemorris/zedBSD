@@ -117,6 +117,9 @@ cleanup:
 	return status;
 ```
 
+- A function that gives back an `int` may do both at once, where the value is a
+  variable or a constant: `return vm_pin_return(heap, mark, status);`. There is
+  no such function for other types: call `vm_pin_leave`, then return the value.
 - C code does not call a native by its name, which would leave its
   registrations behind. Share a helper with it, or run it through
   `vm_native_run` (below).

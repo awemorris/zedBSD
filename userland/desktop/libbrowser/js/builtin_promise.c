@@ -56,6 +56,15 @@ struct promise_combinator {
 	uint32_t kind;
 };
 
+/* Reads a value as the promise_combinator it is, until the next call that may collect. */
+static __inline struct promise_combinator *
+promise_combinator_cast(
+	vm_value value)
+{
+	/* The caller knows the kind; the address is not kept. */
+	return (struct promise_combinator *)(void *)vm_value_as_cell(value);
+}
+
 /*
  * One element function's own state: its combinator, its index and whether
  * it was called (a second call does nothing).  rejects marks allSettled's
@@ -69,6 +78,15 @@ struct promise_element {
 	uint32_t rejects;
 	uint32_t reserved;
 };
+
+/* Reads a value as the promise_element it is, until the next call that may collect. */
+static __inline struct promise_element *
+promise_element_cast(
+	vm_value value)
+{
+	/* The caller knows the kind; the address is not kept. */
+	return (struct promise_element *)(void *)vm_value_as_cell(value);
+}
 
 static void promise_combinator_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void promise_element_trace(struct vm_visitor *visitor, struct vm_cell *cell);
@@ -122,48 +140,56 @@ int
 js_builtin_install_promise(
 	struct vm_realm *realm)
 {
-	struct vm_function *constructor;
-	struct vm_object *prototype;
+	vm_value constructor;
+	vm_value prototype;
+	struct vm_function *made;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &constructor);
+	vm_pin_local(realm->heap, &prototype);
+
 	/* The prototype, and the constructor on the global object. */
-	prototype = vm_object_create(realm->heap, realm->object_prototype);
-	if (prototype == NULL)
-		return ENOMEM;
-	realm->intrinsics[VM_INTRINSIC_PROMISE_PROTOTYPE] = prototype;
-	error = js_builtin_constructor(realm, "Promise", 1, promise_call, promise_construct, prototype, &constructor);
+	prototype = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (prototype == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	realm->intrinsics[VM_INTRINSIC_PROMISE_PROTOTYPE] = vm_object_of(prototype);
+	error = js_builtin_constructor(realm, "Promise", 1, promise_call, promise_construct, vm_object_of(prototype), &made);
 	if (error != 0)
-		return error;
-	realm->intrinsics[VM_INTRINSIC_PROMISE] = &constructor->object;
+		return vm_pin_return(realm->heap, mark, error);
+	constructor = vm_value_cell(made);
+	realm->intrinsics[VM_INTRINSIC_PROMISE] = vm_object_of(constructor);
 
 	/* The prototype's methods. */
-	error = js_builtin_method(realm, prototype, "then", 2, promise_then);
+	error = js_builtin_method(realm, vm_object_of(prototype), "then", 2, promise_then);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "catch", 1, promise_catch);
+		error = js_builtin_method(realm, vm_object_of(prototype), "catch", 1, promise_catch);
 	if (error == 0)
-		error = js_builtin_method(realm, prototype, "finally", 1, promise_finally);
+		error = js_builtin_method(realm, vm_object_of(prototype), "finally", 1, promise_finally);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The constructor's functions. */
-	error = js_builtin_method(realm, &constructor->object, "resolve", 1, promise_static_resolve);
+	error = js_builtin_method(realm, vm_object_of(constructor), "resolve", 1, promise_static_resolve);
 	if (error == 0)
-		error = js_builtin_method(realm, &constructor->object, "reject", 1, promise_static_reject);
+		error = js_builtin_method(realm, vm_object_of(constructor), "reject", 1, promise_static_reject);
 	if (error == 0)
-		error = js_builtin_method(realm, &constructor->object, "all", 1, promise_all);
+		error = js_builtin_method(realm, vm_object_of(constructor), "all", 1, promise_all);
 	if (error == 0)
-		error = js_builtin_method(realm, &constructor->object, "allSettled", 1, promise_all_settled);
+		error = js_builtin_method(realm, vm_object_of(constructor), "allSettled", 1, promise_all_settled);
 	if (error == 0)
-		error = js_builtin_method(realm, &constructor->object, "any", 1, promise_any);
+		error = js_builtin_method(realm, vm_object_of(constructor), "any", 1, promise_any);
 	if (error == 0)
-		error = js_builtin_method(realm, &constructor->object, "race", 1, promise_race);
+		error = js_builtin_method(realm, vm_object_of(constructor), "race", 1, promise_race);
 	if (error == 0)
-		error = js_builtin_method(realm, &constructor->object, "withResolvers", 0, promise_with_resolvers);
+		error = js_builtin_method(realm, vm_object_of(constructor), "withResolvers", 0, promise_with_resolvers);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: Promise is installed. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Marks what a combinator's state holds: its values and its capability. */
@@ -242,6 +268,15 @@ promise_construct(
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &executor);
+	functions[0] = VM_VALUE_UNDEFINED;
+	functions[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, functions, 2U);
+	vm_pin_local(realm->heap, &ignored);
+	vm_pin_local(realm->heap, &promise);
+	vm_pin_local(realm->heap, &reason);
+
 	/* new.target first (the calls below may run scripts); the executor must be a function. */
 	*result = VM_VALUE_UNDEFINED;
 	new_target = realm->new_target;
@@ -307,6 +342,13 @@ promise_then(
 		status = vm_throw_type_error(realm, "Method Promise.prototype.then called on incompatible receiver");
 		return status;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &capability.promise);
+	vm_pin_local(realm->heap, &capability.reject);
+	vm_pin_local(realm->heap, &capability.resolve);
+	vm_pin_local(realm->heap, &constructor);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The derived promise, from the promise's constructor. */
 	status = promise_species(realm, this_value, &constructor);
@@ -377,6 +419,16 @@ promise_finally(
 		status = vm_throw_type_error(realm, "Method Promise.prototype.finally called on incompatible receiver");
 		return status;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &catch_finally);
+	vm_pin_local(realm->heap, &constructor);
+	vm_pin_local(realm->heap, &pair);
+	parts[0] = VM_VALUE_UNDEFINED;
+	parts[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, parts, 2U);
+	vm_pin_local(realm->heap, &then_finally);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The constructor the value's promise is made with. */
 	status = promise_species(realm, this_value, &constructor);
@@ -476,27 +528,38 @@ promise_finally_step(
 	vm_value promise;
 	vm_value pass_on;
 	vm_value pair;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &argument);
+	vm_pin_local(realm->heap, &constructor);
+	vm_pin_local(realm->heap, &on_finally);
+	vm_pin_local(realm->heap, &outcome);
+	vm_pin_local(realm->heap, &pair);
+	vm_pin_local(realm->heap, &pass_on);
+	vm_pin_local(realm->heap, &promise);
 
 	/* The shared onFinally and constructor. */
 	*result = VM_VALUE_UNDEFINED;
 	pair = js_builtin_callee(realm)->data;
 	status = vm_get(realm, pair, vm_value_int32(0), &on_finally);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	status = vm_get(realm, pair, vm_value_int32(1), &constructor);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* onFinally, with no argument. */
 	status = vm_call(realm, on_finally, VM_VALUE_UNDEFINED, NULL, 0, &outcome);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Its result as a promise of the constructor. */
 	status = promise_resolve_with(realm, constructor, outcome, &promise);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* A function that returns the value, or throws the reason. */
 	if (rejects) {
@@ -507,15 +570,15 @@ promise_finally_step(
 
 	/* What failed goes back to the caller. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* promise.then(passOn). */
 	status = promise_invoke_then(realm, promise, pass_on, VM_VALUE_UNDEFINED, result);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the promise of the value passed on. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* A function that returns its data (finally's value thunk). */
@@ -597,6 +660,11 @@ promise_static_reject(
 {
 	struct promise_capability capability;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &capability.promise);
+	vm_pin_local(realm->heap, &capability.reject);
+	vm_pin_local(realm->heap, &capability.resolve);
 
 	/* A capability of the constructor, rejected. */
 	*result = VM_VALUE_UNDEFINED;
@@ -692,6 +760,17 @@ promise_race(
 	int done;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &capability.promise);
+	vm_pin_local(realm->heap, &capability.reject);
+	vm_pin_local(realm->heap, &capability.resolve);
+	vm_pin_local(realm->heap, &ignored);
+	vm_pin_local(realm->heap, &iterator);
+	vm_pin_local(realm->heap, &next_promise);
+	vm_pin_local(realm->heap, &promise_resolve);
+	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_local(realm->heap, &value);
+
 	/* A capability of the constructor, with real functions to give each promise's then. */
 	*result = VM_VALUE_UNDEFINED;
 	status = promise_new_capability(realm, this_value, 1, &capability);
@@ -746,11 +825,17 @@ promise_with_resolvers(
 	vm_value *result)
 {
 	struct promise_capability capability;
-	struct vm_object *object;
+	vm_value object;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &capability.promise);
+	vm_pin_local(realm->heap, &capability.reject);
+	vm_pin_local(realm->heap, &capability.resolve);
+	vm_pin_local(realm->heap, &object);
 
 	/* A capability with real functions. */
 	*result = VM_VALUE_UNDEFINED;
@@ -759,19 +844,19 @@ promise_with_resolvers(
 		return status;
 
 	/* The object with the three. */
-	object = vm_object_create(realm->heap, realm->object_prototype);
-	if (object == NULL)
+	object = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (object == VM_VALUE_EMPTY)
 		return ENOMEM;
-	status = js_builtin_value(realm, object, "promise", capability.promise, VM_PROPERTY_DEFAULT);
+	status = js_builtin_value(realm, vm_object_of(object), "promise", capability.promise, VM_PROPERTY_DEFAULT);
 	if (status == 0)
-		status = js_builtin_value(realm, object, "resolve", capability.resolve, VM_PROPERTY_DEFAULT);
+		status = js_builtin_value(realm, vm_object_of(object), "resolve", capability.resolve, VM_PROPERTY_DEFAULT);
 	if (status == 0)
-		status = js_builtin_value(realm, object, "reject", capability.reject, VM_PROPERTY_DEFAULT);
+		status = js_builtin_value(realm, vm_object_of(object), "reject", capability.reject, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the object. */
-	*result = vm_value_cell(object);
+	*result = object;
 	return 0;
 }
 
@@ -788,38 +873,43 @@ promise_element(
 	unsigned count,
 	vm_value *result)
 {
-	struct promise_combinator *combinator;
-	struct promise_element *element;
+	vm_value combinator;
+	vm_value element;
 	vm_value value;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &combinator);
+	vm_pin_local(realm->heap, &element);
+	vm_pin_local(realm->heap, &value);
+
 	/* The element's state; a second call does nothing. */
 	*result = VM_VALUE_UNDEFINED;
-	element = (struct promise_element *)vm_value_as_cell(js_builtin_callee(realm)->data);
-	combinator = element->combinator;
-	if (element->called)
+	element = js_builtin_callee(realm)->data;
+	combinator = vm_value_cell(promise_element_cast(element)->combinator);
+	if (promise_element_cast(element)->called)
 		return 0;
-	element->called = 1;
+	promise_element_cast(element)->called = 1;
 
 	/* The value at the element's index: the argument, or allSettled's record of it. */
 	value = js_argument(args, count, 0);
-	if (combinator->kind == PROMISE_ALL_SETTLED) {
-		status = promise_settled_record(realm, (int)element->rejects, value, &value);
+	if (promise_combinator_cast(combinator)->kind == PROMISE_ALL_SETTLED) {
+		status = promise_settled_record(realm, (int)promise_element_cast(element)->rejects, value, &value);
 		if (status != 0)
 			return status;
 	}
 
 	/* The value goes at the element's index. */
-	status = vm_put(realm, combinator->values, vm_value_int32((int32_t)element->index), value);
+	status = vm_put(realm, promise_combinator_cast(combinator)->values, vm_value_int32((int32_t)promise_element_cast(element)->index), value);
 	if (status != 0)
 		return status;
 
 	/* One fewer to come; the last settles the promise. */
-	combinator->remaining--;
-	if (combinator->remaining == 0) {
-		status = promise_combinator_done(realm, combinator);
+	promise_combinator_cast(combinator)->remaining--;
+	if (promise_combinator_cast(combinator)->remaining == 0) {
+		status = promise_combinator_done(realm, promise_combinator_cast(combinator));
 		if (status != 0)
 			return status;
 	}
@@ -847,6 +937,11 @@ promise_capability_executor(
 	int status;
 
 	UNUSED_PARAMETER(this_value);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &pair);
+	vm_pin_local(realm->heap, &reject);
+	vm_pin_local(realm->heap, &resolve);
 
 	/* What the executor already has. */
 	*result = VM_VALUE_UNDEFINED;
@@ -893,6 +988,7 @@ promise_new_capability(
 	vm_value intrinsic;
 	int is_constructor;
 	int callable;
+	size_t mark;
 	int status;
 
 	/* Nothing yet. */
@@ -925,37 +1021,43 @@ promise_new_capability(
 		return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &constructor);
+	vm_pin_local(realm->heap, &executor);
+	vm_pin_local(realm->heap, &pair);
+
 	/* The executor, keeping what it is called with. */
 	empty[0] = VM_VALUE_UNDEFINED;
 	empty[1] = VM_VALUE_UNDEFINED;
 	status = js_builtin_array(realm, empty, 2, &pair);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	status = promise_data_function(realm, promise_capability_executor, 2, pair, &executor);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* new constructor(executor). */
 	status = vm_construct(realm, constructor, &executor, 1, constructor, &capability->promise);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* The functions it gave, which must be callable. */
 	status = vm_get(realm, pair, vm_value_int32(0), &capability->resolve);
 	if (status == 0)
 		status = vm_get(realm, pair, vm_value_int32(1), &capability->reject);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	callable = vm_value_is_callable(capability->resolve);
 	if (callable)
 		callable = vm_value_is_callable(capability->reject);
 	if (!callable) {
 		status = vm_throw_type_error(realm, "The promise constructor gave a resolve or a reject that is not a function");
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* Succeeded: the capability. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Resolves or rejects a capability's promise with a value: directly, or through its functions. */
@@ -967,6 +1069,7 @@ promise_settle_capability(
 	vm_value value)
 {
 	vm_value ignored;
+	size_t mark;
 	int status;
 
 	/* Promise's own promise without functions. */
@@ -983,6 +1086,11 @@ promise_settle_capability(
 		return 0;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &ignored);
+	vm_pin_argument(realm->heap, &value);
+
 	/* Through the functions. */
 	if (rejects) {
 		status = vm_call(realm, capability->reject, VM_VALUE_UNDEFINED, &value, 1, &ignored);
@@ -992,10 +1100,10 @@ promise_settle_capability(
 
 	/* What failed goes back to the caller. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the promise has the outcome. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -1013,6 +1121,7 @@ promise_species(
 	vm_value species;
 	int is_constructor;
 	int is_object;
+	size_t mark;
 	int status;
 
 	/* The constructor property. */
@@ -1033,25 +1142,29 @@ promise_species(
 		return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &species);
+
 	/* Its Symbol.species: undefined or null give Promise, anything else must construct (ws074-p087). */
 	status = vm_get(realm, *constructor, vm_symbol_key(realm, VM_SYMBOL_SPECIES), &species);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (species == VM_VALUE_UNDEFINED || species == VM_VALUE_NULL) {
 		*constructor = vm_value_cell(realm->intrinsics[VM_INTRINSIC_PROMISE]);
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/* A species must be a constructor. */
 	is_constructor = vm_value_is_constructor(species);
 	if (!is_constructor) {
 		status = vm_throw_type_error(realm, "What Symbol.species of the object's constructor names is not a constructor");
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* Succeeded: the species. */
 	*constructor = species;
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -1069,7 +1182,17 @@ promise_resolve_with(
 	struct promise_capability capability;
 	vm_value value_constructor;
 	int is_promise;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &capability.promise);
+	vm_pin_local(realm->heap, &capability.reject);
+	vm_pin_local(realm->heap, &capability.resolve);
+	vm_pin_argument(realm->heap, &constructor);
+	vm_pin_argument(realm->heap, &value);
+	vm_pin_local(realm->heap, &value_constructor);
 
 	/* A promise of the same constructor. */
 	*result = VM_VALUE_UNDEFINED;
@@ -1077,24 +1200,24 @@ promise_resolve_with(
 	if (is_promise) {
 		status = promise_get(realm, value, "constructor", &value_constructor);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		if (vm_same_object(value_constructor, constructor)) {
 			*result = value;
-			return 0;
+			return vm_pin_return(realm->heap, mark, 0);
 		}
 	}
 
 	/* A new promise resolved with the value. */
 	status = promise_new_capability(realm, constructor, 0, &capability);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	status = promise_settle_capability(realm, &capability, 0, value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the new promise. */
 	*result = capability.promise;
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Calls a value's then method with two handlers (Invoke(promise, "then", ...)). */
@@ -1108,23 +1231,34 @@ promise_invoke_then(
 {
 	vm_value then;
 	vm_value handlers[2];
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	handlers[0] = VM_VALUE_UNDEFINED;
+	handlers[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, handlers, 2U);
+	vm_pin_argument(realm->heap, &on_fulfilled);
+	vm_pin_argument(realm->heap, &on_rejected);
+	vm_pin_argument(realm->heap, &promise);
+	vm_pin_local(realm->heap, &then);
 
 	/* The method. */
 	*result = VM_VALUE_UNDEFINED;
 	status = promise_get(realm, promise, "then", &then);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* The call (a TypeError when then is not a function). */
 	handlers[0] = on_fulfilled;
 	handlers[1] = on_rejected;
 	status = vm_call(realm, then, promise, handlers, 2, result);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: what then returned. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -1142,13 +1276,22 @@ promise_combine(
 {
 	struct promise_capability capability;
 	vm_value reason;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &capability.promise);
+	vm_pin_local(realm->heap, &capability.reject);
+	vm_pin_local(realm->heap, &capability.resolve);
+	vm_pin_argument(realm->heap, &constructor);
+	vm_pin_argument(realm->heap, &iterable);
 
 	/* A capability of the constructor, with real functions. */
 	*result = VM_VALUE_UNDEFINED;
 	status = promise_new_capability(realm, constructor, 1, &capability);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* The values; what they throw rejects the promise. */
 	status = promise_combine_values(realm, constructor, iterable, &capability, kind);
@@ -1160,11 +1303,11 @@ promise_combine(
 
 	/* What failed goes back to the caller. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the promise of the combination. */
 	*result = capability.promise;
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -1181,7 +1324,7 @@ promise_combine_values(
 	uint32_t kind)
 {
 	struct promise_combinator *combinator;
-	struct vm_object *values;
+	vm_value values;
 	vm_value promise_resolve;
 	vm_value iterator;
 	vm_value value;
@@ -1192,31 +1335,45 @@ promise_combine_values(
 	uint32_t index;
 	int callable;
 	int done;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &constructor);
+	vm_pin_local(realm->heap, &ignored);
+	vm_pin_argument(realm->heap, &iterable);
+	vm_pin_local(realm->heap, &iterator);
+	vm_pin_local(realm->heap, &next_promise);
+	vm_pin_local(realm->heap, &on_fulfilled);
+	vm_pin_local(realm->heap, &on_rejected);
+	vm_pin_local(realm->heap, &promise_resolve);
+	vm_pin_local(realm->heap, &value);
+	vm_pin_local(realm->heap, &values);
 
 	/* The constructor's resolve. */
 	status = promise_get(realm, constructor, "resolve", &promise_resolve);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	callable = vm_value_is_callable(promise_resolve);
 	if (!callable) {
 		status = vm_throw_type_error(realm, "Promise resolve is not a function");
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* The iteration. */
 	status = vm_iter_start(realm, iterable, &iterator);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* The shared state: the array, the capability and one count for the iteration itself. */
-	values = vm_array_create(realm->heap, realm->array_prototype);
-	if (values == NULL)
-		return ENOMEM;
+	values = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (values == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	combinator = vm_heap_alloc(realm->heap, &promise_combinator_type, sizeof(*combinator));
 	if (combinator == NULL)
-		return ENOMEM;
-	combinator->values = vm_value_cell(values);
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	combinator->values = values;
 	combinator->promise = capability->promise;
 	combinator->resolve = capability->resolve;
 	combinator->reject = capability->reject;
@@ -1227,20 +1384,20 @@ promise_combine_values(
 	for (index = 0;; index++) {
 		status = vm_iter_next(realm, iterator, &value, &done);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		if (done)
 			break;
 
 		/* Its place in the array, and one more to come. */
 		status = vm_put(realm, combinator->values, vm_value_int32((int32_t)index), VM_VALUE_UNDEFINED);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		combinator->remaining++;
 
 		/* The value as a promise of the constructor. */
 		status = vm_call(realm, promise_resolve, constructor, &value, 1, &next_promise);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 
 		/* The handlers: all takes the value and passes a rejection on, any the reverse, allSettled records both. */
 		on_fulfilled = capability->resolve;
@@ -1248,20 +1405,20 @@ promise_combine_values(
 		if (kind == PROMISE_ALL || kind == PROMISE_ALL_SETTLED) {
 			status = promise_element_function(realm, combinator, index, 0, &on_fulfilled);
 			if (status != 0)
-				return status;
+				return vm_pin_return(realm->heap, mark, status);
 		}
 
 		/* allSettled and any record a rejection too. */
 		if (kind == PROMISE_ALL_SETTLED || kind == PROMISE_ANY) {
 			status = promise_element_function(realm, combinator, index, 1, &on_rejected);
 			if (status != 0)
-				return status;
+				return vm_pin_return(realm->heap, mark, status);
 		}
 
 		/* nextPromise.then(onFulfilled, onRejected). */
 		status = promise_invoke_then(realm, next_promise, on_fulfilled, on_rejected, &ignored);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* The iteration's own count; with nothing else to come the promise settles now. */
@@ -1269,11 +1426,11 @@ promise_combine_values(
 	if (combinator->remaining == 0) {
 		status = promise_combinator_done(realm, combinator);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* Succeeded: every value has its handlers. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Makes an element function of a combinator for an index (rejects for allSettled's and any's reject side). */
@@ -1286,23 +1443,30 @@ promise_element_function(
 	vm_value *function)
 {
 	struct promise_element *element;
+	vm_value combinator_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	combinator_value = vm_value_cell(combinator);
+	vm_pin_argument(realm->heap, &combinator_value);
 
 	/* The element's state. */
 	element = vm_heap_alloc(realm->heap, &promise_element_type, sizeof(*element));
 	if (element == NULL)
-		return ENOMEM;
-	element->combinator = combinator;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	element->combinator = promise_combinator_cast(combinator_value);
 	element->index = index;
 	element->rejects = rejects;
 
 	/* The function holding it. */
 	status = promise_data_function(realm, promise_element, 1, vm_value_cell(element), function);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the element function. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -1316,42 +1480,55 @@ promise_combinator_done(
 	struct promise_combinator *combinator)
 {
 	struct promise_capability capability;
-	struct vm_object *error_object;
+	vm_value error_object;
 	vm_value error_value;
 	vm_value name;
+	vm_value combinator_value;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &capability.promise);
+	vm_pin_local(realm->heap, &capability.reject);
+	vm_pin_local(realm->heap, &capability.resolve);
+	combinator_value = vm_value_cell(combinator);
+	vm_pin_argument(realm->heap, &combinator_value);
+	vm_pin_local(realm->heap, &error_object);
+	vm_pin_local(realm->heap, &error_value);
+	vm_pin_local(realm->heap, &name);
+
 	/* The capability the combinator keeps. */
-	capability.promise = combinator->promise;
-	capability.resolve = combinator->resolve;
-	capability.reject = combinator->reject;
+	capability.promise = promise_combinator_cast(combinator_value)->promise;
+	capability.resolve = promise_combinator_cast(combinator_value)->resolve;
+	capability.reject = promise_combinator_cast(combinator_value)->reject;
 
 	/* all and allSettled: the array of values. */
-	if (combinator->kind != PROMISE_ANY) {
-		status = promise_settle_capability(realm, &capability, 0, combinator->values);
+	if (promise_combinator_cast(combinator_value)->kind != PROMISE_ANY) {
+		status = promise_settle_capability(realm, &capability, 0, promise_combinator_cast(combinator_value)->values);
 		if (status != 0)
-			return status;
-		return 0;
+			return vm_pin_return(realm->heap, mark, status);
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/* any: an AggregateError with the reasons as its errors. */
 	status = vm_error_create(realm, VM_ERROR_PLAIN, "All promises were rejected", &error_value);
 	if (status != 0)
-		return status;
-	error_object = vm_object_of(error_value);
+		return vm_pin_return(realm->heap, mark, status);
+	error_object = vm_value_cell(vm_object_of(error_value));
 	status = js_builtin_string(realm, "AggregateError", &name);
 	if (status == 0)
-		status = js_builtin_value(realm, error_object, "name", name, JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(error_object), "name", name, JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_value(realm, error_object, "errors", combinator->values, JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(error_object), "errors", promise_combinator_cast(combinator_value)->values, JS_BUILTIN_METHOD);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	status = promise_settle_capability(realm, &capability, 1, error_value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the promise is rejected. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Makes allSettled's record of an outcome: { status, value } or { status, reason }. */
@@ -1362,37 +1539,44 @@ promise_settled_record(
 	vm_value value,
 	vm_value *record)
 {
-	struct vm_object *object;
+	vm_value object;
 	vm_value text;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &text);
+	vm_pin_argument(realm->heap, &value);
+
 	/* The object. */
-	object = vm_object_create(realm->heap, realm->object_prototype);
-	if (object == NULL)
-		return ENOMEM;
+	object = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (object == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 
 	/* Its status and the value or the reason. */
 	if (rejected) {
 		status = js_builtin_string(realm, "rejected", &text);
 		if (status == 0)
-			status = js_builtin_value(realm, object, "status", text, VM_PROPERTY_DEFAULT);
+			status = js_builtin_value(realm, vm_object_of(object), "status", text, VM_PROPERTY_DEFAULT);
 		if (status == 0)
-			status = js_builtin_value(realm, object, "reason", value, VM_PROPERTY_DEFAULT);
+			status = js_builtin_value(realm, vm_object_of(object), "reason", value, VM_PROPERTY_DEFAULT);
 	} else {
 		status = js_builtin_string(realm, "fulfilled", &text);
 		if (status == 0)
-			status = js_builtin_value(realm, object, "status", text, VM_PROPERTY_DEFAULT);
+			status = js_builtin_value(realm, vm_object_of(object), "status", text, VM_PROPERTY_DEFAULT);
 		if (status == 0)
-			status = js_builtin_value(realm, object, "value", value, VM_PROPERTY_DEFAULT);
+			status = js_builtin_value(realm, vm_object_of(object), "value", value, VM_PROPERTY_DEFAULT);
 	}
 
 	/* What failed goes back to the caller. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the record. */
-	*record = vm_value_cell(object);
-	return 0;
+	*record = object;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Makes an anonymous native function that keeps data. */
@@ -1405,18 +1589,23 @@ promise_data_function(
 	vm_value *function)
 {
 	struct vm_function *made;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &data);
 
 	/* The function, named "". */
 	status = js_builtin_function(realm, "", length, native, NULL, &made);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	made->data = data;
 	vm_heap_barrier_value(realm->heap, &made->object.cell, data);
 
 	/* Succeeded: the function. */
 	*function = vm_value_cell(made);
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Reads a property of a value by an ASCII name. */

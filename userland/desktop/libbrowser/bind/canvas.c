@@ -423,20 +423,27 @@ bind_canvas_natives(
 {
 	struct vm_function *function;
 	size_t index;
+	vm_value natives_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	natives_value = vm_value_cell(natives);
+	vm_pin_argument(realm->heap, &natives_value);
 
 	/* Each native, made and put on the prelude's object by its name. */
 	status = 0;
 	for (index = 0; status == 0 && index < sizeof(canvas_natives) / sizeof(canvas_natives[0]); index++) {
 		status = js_builtin_function(realm, canvas_natives[index].name, canvas_natives[index].length, canvas_natives[index].function, NULL, &function);
 		if (status == 0)
-			status = js_builtin_value(realm, natives, canvas_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
+			status = js_builtin_value(realm, vm_object_of(natives_value), canvas_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
 	}
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the prelude has the natives. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -820,7 +827,7 @@ canvas_path_construct(
 	struct bind_window *window;
 	struct canvas_path_cell *source;
 	struct canvas_path_cell *cell;
-	struct vm_object *prototype;
+	vm_value prototype;
 	struct vm_object *object;
 	struct vm_string *string;
 	struct wb_units units;
@@ -828,16 +835,21 @@ canvas_path_construct(
 	const char *data;
 	int complete;
 	int has_text;
+	struct vm_object *made;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &prototype);
+
 	/* Takes the prototype of the subclass that was constructed; asking for it may run script. */
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
-	status = vm_construct_prototype(realm, realm->new_target, window->prototypes[BIND_PATH_2D], &prototype);
+	status = vm_construct_prototype(realm, realm->new_target, window->prototypes[BIND_PATH_2D], &made);
 	if (status != 0)
 		return status;
+	prototype = vm_value_cell(made);
 
 	/* Reads the argument: a Path2D to copy, or else any value but undefined as text, which may run script. */
 	source = NULL;
@@ -876,7 +888,7 @@ canvas_path_construct(
 	vec_path_init(&cell->path);
 
 	/* Makes the object the script holds, of the prototype chosen above. */
-	object = vm_object_create(realm->heap, prototype);
+	object = vm_object_create(realm->heap, vm_object_of(prototype));
 	if (object == NULL) {
 		status = ENOMEM;
 		goto done;
@@ -1334,6 +1346,9 @@ canvas_get_context(
 		return 0;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &option);
+
 	/* What the script chose: whether the picture keeps alpha (it does by default), and whether it will be read often (a hint). */
 	alpha = 1;
 	frequently = 0;
@@ -1381,8 +1396,9 @@ canvas_context_make(
 {
 	struct bind_window *window;
 	struct canvas_context *context;
-	struct vm_object *object;
+	vm_value object;
 	int interface;
+	size_t mark;
 	int note;
 
 	/* The context's state. */
@@ -1401,24 +1417,28 @@ canvas_context_make(
 	context->told = 0;
 	canvas_spares_join(&context->surface, window->host.canvas_spares);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &object);
+
 	/* Its object, with the prototype of its interface. */
 	interface = BIND_CANVAS_RENDERING_CONTEXT_2D;
 	if (element == NULL)
 		interface = BIND_OFFSCREEN_CANVAS_RENDERING_CONTEXT_2D;
-	object = vm_object_create(realm->heap, window->prototypes[interface]);
-	if (object == NULL)
-		return ENOMEM;
-	object->kind = VM_KIND_PLATFORM;
-	object->internal = vm_value_cell(context);
+	object = vm_value_cell(vm_object_create(realm->heap, window->prototypes[interface]));
+	if (object == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	vm_object_of(object)->kind = VM_KIND_PLATFORM;
+	vm_object_of(object)->internal = vm_value_cell(context);
 
 	/* The canvas keeps it. */
 	if (element != NULL) {
-		element->canvas_context = object;
-		dom_node_barrier(&element->node, object);
+		element->canvas_context = vm_object_of(object);
+		dom_node_barrier(&element->node, vm_object_of(object));
 	} else {
-		offscreen->context = object;
+		offscreen->context = vm_object_of(object);
 		offscreen->mode = CANVAS_OFFSCREEN_2D;
-		vm_heap_barrier(realm->heap, &offscreen->cell, object);
+		vm_heap_barrier(realm->heap, &offscreen->cell, vm_object_of(object));
 	}
 
 	/* Its picture at the canvas's size, and the page told. */
@@ -1426,8 +1446,8 @@ canvas_context_make(
 	canvas_notify(realm, context, note);
 
 	/* Succeeded: the context. */
-	*made = object;
-	return 0;
+	*made = vm_object_of(object);
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Reports the canvas a context draws on (canvas). */

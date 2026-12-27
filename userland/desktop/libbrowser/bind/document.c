@@ -984,7 +984,7 @@ bind_elements_from_point(
 	struct dom_node *last;
 	struct dom_node *target;
 	struct dom_element *root_element;
-	struct vm_object *list;
+	vm_value list;
 	struct vm_cell *list_root;
 	struct wb_vector hits;
 	char message[200];
@@ -992,6 +992,8 @@ bind_elements_from_point(
 	double point[2];
 	size_t index;
 	unsigned which;
+	struct vm_object *made;
+	size_t mark;
 	int status;
 
 	if (count < 2U) {
@@ -1051,16 +1053,22 @@ bind_elements_from_point(
 		return bind_wrap_or_null(window, node, result);
 	}
 
-	status = bind_array_create(realm, &list);
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &list);
+	vm_pin_local(realm->heap, &value);
+
+	status = bind_array_create(realm, &made);
 	if (status != 0) {
 		wb_vector_release(&hits);
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
-	list_root = &list->cell;
+	list = vm_value_cell(made);
+	list_root = vm_value_as_cell(list);
 	status = vm_heap_add_root(realm->heap, &list_root);
 	if (status != 0) {
 		wb_vector_release(&hits);
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 	last = NULL;
 	for (index = 0; status == 0 && index < hits.count; index++) {
@@ -1070,14 +1078,14 @@ bind_elements_from_point(
 		last = node;
 		status = bind_wrap(window, node, &value);
 		if (status == 0)
-			status = vm_object_define(realm->heap, list, vm_value_int32((int32_t)vm_object_now(list)->length), value, VM_PROPERTY_DEFAULT);
+			status = vm_object_define(realm->heap, vm_object_of(list), vm_value_int32((int32_t)vm_object_now(vm_object_of(list))->length), value, VM_PROPERTY_DEFAULT);
 	}
 	vm_heap_remove_root(realm->heap, &list_root);
 	wb_vector_release(&hits);
 	if (status != 0)
-		return status;
-	*result = vm_value_cell(list);
-	return 0;
+		return vm_pin_return(realm->heap, mark, status);
+	*result = list;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Finds the top element at a viewport point, or null when none is there. */
@@ -1200,6 +1208,9 @@ document_open(
 	int status;
 
 	UNUSED_PARAMETER(args);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* Genuine Document receivers and XML refusal precede stream access. */
 	status = document_this(realm, this_value, &document);
@@ -1990,7 +2001,7 @@ document_fonts(
 	vm_value *result)
 {
 	struct dom_document *document;
-	struct vm_object *set;
+	vm_value set;
 	struct vm_string *key;
 	struct vm_cell *roots[3];
 	vm_value promise;
@@ -2008,10 +2019,14 @@ document_fonts(
 		return 0;
 	}
 
-	set = vm_object_create(realm->heap, realm->object_prototype);
-	if (set == NULL)
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &promise);
+	vm_pin_local(realm->heap, &set);
+
+	set = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (set == VM_VALUE_EMPTY)
 		return ENOMEM;
-	roots[0] = &set->cell;
+	roots[0] = vm_value_as_cell(set);
 	roots[1] = NULL;
 	roots[2] = NULL;
 	registered = 0;
@@ -2023,7 +2038,7 @@ document_fonts(
 	}
 
 	/* The set takes listeners: the prelude gives it the interface of a set of faces, an event target's. */
-	status = bind_event_target_init(realm, set);
+	status = bind_event_target_init(realm, vm_object_of(set));
 	if (status != 0)
 		goto cleanup;
 
@@ -2038,23 +2053,23 @@ document_fonts(
 	}
 	roots[2] = &key->cell;
 	/* Configurable: the prelude puts its own ready in its place, released after the load() calls it settles. */
-	status = vm_object_define(realm->heap, set, vm_value_cell(key), promise,
+	status = vm_object_define(realm->heap, vm_object_of(set), vm_value_cell(key), promise,
 	                          VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 	if (status != 0)
 		goto cleanup;
 
 	/* Publish only a complete, GC-traced SameObject graph. */
-	document->font_set = set;
+	document->font_set = vm_object_of(set);
 	document->font_ready = roots[1];
 	if (document->view == NULL || document->fonts_settled) {
-		status = vm_promise_resolve(realm, promise, vm_value_cell(set));
+		status = vm_promise_resolve(realm, promise, set);
 		if (status != 0) {
 			document->font_set = NULL;
 			document->font_ready = NULL;
 			goto cleanup;
 		}
 	}
-	*result = vm_value_cell(set);
+	*result = set;
 
 cleanup:
 	while (registered != 0) {
@@ -2432,6 +2447,9 @@ document_referrer(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
+
 	status = document_this(realm, this_value, &document);
 	if (status != 0)
 		return status;
@@ -2491,6 +2509,9 @@ document_visibility_state(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The document. */
 	status = document_this(realm, this_value, &document);
@@ -3082,6 +3103,9 @@ document_create_attribute(
 		return document_refuse_data(realm, "createAttribute",
 		    "The localName provided ('", name, "') contains an invalid character.");
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &empty);
+
 	/* The new Attr starts with the empty value. */
 	name_root = &name->cell;
 	status = vm_heap_add_root(document->heap, &name_root);
@@ -3154,6 +3178,9 @@ document_create_attribute_ns(
 		if (uri->length == 0)
 			uri = NULL;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &empty);
 
 	/* Every value the creation needs is retained until the Attr holds it. */
 	roots[0] = NULL;
@@ -3391,6 +3418,9 @@ document_create_comment(
 {
 	struct dom_document *document;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* Requires the comment data argument before creating the node. */
 	status = document_this(realm, this_value, &document);
@@ -3818,6 +3848,7 @@ document_color_set(
 	struct dom_element *body;
 	struct vm_string *string;
 	vm_value value;
+	size_t mark;
 	int status;
 
 	/* The document. */
@@ -3825,27 +3856,31 @@ document_color_set(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
+
 	/* The text is converted before the body is looked for, as the script may change the tree meanwhile. */
 	value = js_argument(args, count, 0);
 	if (value == VM_VALUE_NULL) {
 		status = bind_string(realm, "", &value);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	}
 	status = bind_to_string(realm, value, &string);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* The body's attribute. */
 	body = document_color_body(document);
 	if (body == NULL)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	status = bind_reflection_write(realm, body, attribute, vm_value_cell(string));
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the attribute is written. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Reports the body's bgcolor attribute (bgColor). */

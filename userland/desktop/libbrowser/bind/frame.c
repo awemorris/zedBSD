@@ -198,6 +198,7 @@ bind_window_view(
 	struct bind_window *owner;
 	struct vm_realm *call_realm;
 	vm_value argument;
+	size_t mark;
 	int status;
 
 	/* Nothing is shown unless a rule below shows it: the target's own global goes only to a window that may reach it. */
@@ -206,6 +207,10 @@ bind_window_view(
 		*result = vm_value_cell(target->realm->shown);
 		return 0;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &argument);
 
 	/*
 	 * A frame whose document its parent cannot reach (of another origin, or of an opaque one) is seen through the one
@@ -221,60 +226,66 @@ bind_window_view(
 		/* A window the element's scripts kept goes on following the frame. */
 		if (target->frame->frame_window != NULL) {
 			*result = vm_value_cell(target->frame->frame_window);
-			return 0;
+			return vm_pin_return(realm->heap, mark, 0);
 		}
 
 		/* Else the element's one proxy, once it is made. */
 		if (target->frame->frame_proxy != NULL) {
 			*result = vm_value_cell(target->frame->frame_proxy);
-			return 0;
+			return vm_pin_return(realm->heap, mark, 0);
 		}
 		status = bind_wrap(owner, &target->frame->node, &argument);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		call_realm = owner->realm;
 		status = vm_call(call_realm, vm_value_cell(owner->frame_proxy_maker), VM_VALUE_UNDEFINED, &argument, 1, result);
 		if (status == VM_THROWN) {
 			/* The maker failed: the window is not shown, and the call of the script that asked fails. */
 			call_realm->exception = VM_VALUE_UNDEFINED;
 			*result = VM_VALUE_NULL;
-			return frame_view_refused(realm);
+			status = frame_view_refused(realm);
+			return vm_pin_return(realm->heap, mark, status);
 		}
 		if (status == 0 && !frame_view_valid(*result, target)) {
 			*result = VM_VALUE_NULL;
-			return frame_view_refused(realm);
+			status = frame_view_refused(realm);
+			return vm_pin_return(realm->heap, mark, status);
 		}
 		if (status != 0) {
 			*result = VM_VALUE_NULL;
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		}
 		target->frame->frame_proxy = vm_value_as_cell(*result);
 		dom_node_barrier(&target->frame->node, target->frame->frame_proxy);
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/* A window of another origin (or of an opaque one) is seen only through a restricted view. */
 	if (bind_window_reachable(viewer, target)) {
 		*result = vm_value_cell(target->realm->shown);
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
-	if (viewer->window_wrapper == NULL)
-		return frame_view_refused(realm);
+	if (viewer->window_wrapper == NULL) {
+		status = frame_view_refused(realm);
+		return vm_pin_return(realm->heap, mark, status);
+	}
 	call_realm = viewer->realm;
 	argument = vm_value_cell(target->realm->shown);
 	status = vm_call(call_realm, vm_value_cell(viewer->window_wrapper), VM_VALUE_UNDEFINED, &argument, 1, result);
 	if (status == VM_THROWN) {
 		call_realm->exception = VM_VALUE_UNDEFINED;
 		*result = VM_VALUE_NULL;
-		return frame_view_refused(realm);
+		status = frame_view_refused(realm);
+		return vm_pin_return(realm->heap, mark, status);
 	}
 	if (status == 0 && !frame_view_valid(*result, target)) {
 		*result = VM_VALUE_NULL;
-		return frame_view_refused(realm);
+		status = frame_view_refused(realm);
+		return vm_pin_return(realm->heap, mark, status);
 	}
 	if (status != 0)
 		*result = VM_VALUE_NULL;
-	return status;
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /* Tells whether what a view maker gave is an object other than the target's own global. */
@@ -1376,6 +1387,9 @@ frame_global(
 
 	/* No caller-realm alias is returned when there is no supported context. */
 	*result = VM_VALUE_NULL;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* A frame of another agent is seen through its proxy. */
 	status = bind_this_node(realm, this_value, &node);

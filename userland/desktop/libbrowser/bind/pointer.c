@@ -111,7 +111,14 @@ bind_fire_pointer_event(
 	vm_value related_value;
 	vm_value event_value;
 	vm_value target_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &event_value);
+	vm_pin_local(window->realm->heap, &related_value);
+	vm_pin_local(window->realm->heap, &target_value);
 
 	/* The other target's object, when there is one. */
 	*canceled = 0;
@@ -119,7 +126,7 @@ bind_fire_pointer_event(
 	if (related != NULL) {
 		status = bind_wrap(window, related, &related_value);
 		if (status != 0)
-			return status;
+			return vm_pin_return(window->realm->heap, mark, status);
 	}
 
 	/* A mouse's press, or a touch's or a pen's lift, is the user's activation. */
@@ -130,7 +137,7 @@ bind_fire_pointer_event(
 	/* The event and its target. */
 	status = bind_event_prepare(window, target, BIND_POINTER_EVENT, type, flags, &event_value, &target_value, &event);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* The place, the count of the clicks, the pointer and the other target. */
 	bind_event_set_mouse(window, event, mouse);
@@ -142,10 +149,10 @@ bind_fire_pointer_event(
 	/* The dispatch. */
 	status = bind_dispatch(window, target_value, event_value, canceled);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* Succeeded: the event is dispatched. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /*
@@ -535,12 +542,17 @@ pointer_coalesced(
 	vm_value *result)
 {
 	struct bind_event *event;
-	struct vm_object *array;
+	vm_value array;
 	struct vm_cell *array_root;
+	struct vm_object *made;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &array);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The event. */
 	status = pointer_this(realm, this_value, &event);
@@ -548,17 +560,18 @@ pointer_coalesced(
 		return status;
 
 	/* The array, which survives the allocation of its element. */
-	status = bind_array_create(realm, &array);
+	status = bind_array_create(realm, &made);
 	if (status != 0)
 		return status;
-	array_root = &array->cell;
+	array = vm_value_cell(made);
+	array_root = vm_value_as_cell(array);
 	status = vm_heap_add_root(realm->heap, &array_root);
 	if (status != 0)
 		return status;
 
 	/* A trusted pointermove stands for itself. */
 	if (event->trusted && vm_string_equal_ascii(event->type, "pointermove")) {
-		status = vm_object_define(realm->heap, array, vm_value_int32(0), this_value, VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(0), this_value, VM_PROPERTY_DEFAULT);
 		if (status != 0) {
 			vm_heap_remove_root(realm->heap, &array_root);
 			return status;
@@ -567,7 +580,7 @@ pointer_coalesced(
 	vm_heap_remove_root(realm->heap, &array_root);
 
 	/* Succeeded: the movements are reported. */
-	*result = vm_value_cell(array);
+	*result = array;
 	return 0;
 }
 
@@ -646,6 +659,10 @@ pointer_construct(
 	event->pointer_width = 1.0;
 	event->pointer_height = 1.0;
 	event->altitude = POINTER_ALTITUDE_UPRIGHT;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &init);
+	vm_pin_local(realm->heap, &value);
 
 	/* The mouse's part of the init. */
 	init = js_argument(args, count, 1);
@@ -759,19 +776,24 @@ pointer_init_double(
 {
 	vm_value value;
 	double taken;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 
 	/* The member. */
 	status = bind_get_option(realm, init, name, present, &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (!*present)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* Its number, as a float for a single. */
 	status = vm_to_number(realm, value, &taken);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (single)
 		taken = (double)(float)taken;
 
@@ -781,12 +803,12 @@ pointer_init_double(
 			status = vm_throw_type_error(realm, "Failed to construct 'PointerEvent': The provided float value is non-finite.");
 		else
 			status = vm_throw_type_error(realm, "Failed to construct 'PointerEvent': The provided double value is non-finite.");
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* Succeeded: the number is taken. */
 	*number = taken;
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Takes a long member of a PointerEvent's init, when it is there (it stays as it was otherwise). */
@@ -799,18 +821,23 @@ pointer_init_long(
 	int32_t *number)
 {
 	vm_value value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 
 	/* The member. */
 	status = bind_get_option(realm, init, name, present, &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (!*present)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* Its number, wrapped into 32 bits. */
 	status = vm_to_int32(realm, value, number);
-	return status;
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /* Finds the angle above the surface, in radians, a pen with the given tilts (in degrees) makes. */

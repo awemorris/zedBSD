@@ -280,68 +280,78 @@ js_builtin_install_date(
 {
 	const struct date_entry *entry;
 	const struct date_method *method;
-	struct vm_function *constructor;
+	vm_value constructor;
 	struct vm_function *function;
-	struct vm_object *prototype;
+	vm_value prototype;
 	vm_value utc_string;
+	struct vm_function *made;
+	size_t mark;
 	int error;
 
 	/* The zone the system's local time uses. */
 	wb_os_time_zone_start();
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &constructor);
+	vm_pin_local(realm->heap, &prototype);
+	vm_pin_local(realm->heap, &utc_string);
+
 	/* The prototype and the constructor with its functions. */
-	prototype = vm_object_create(realm->heap, realm->object_prototype);
-	if (prototype == NULL)
-		return ENOMEM;
-	realm->intrinsics[VM_INTRINSIC_DATE_PROTOTYPE] = prototype;
-	error = js_builtin_constructor(realm, "Date", 7, date_call, date_construct, prototype, &constructor);
+	prototype = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (prototype == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	realm->intrinsics[VM_INTRINSIC_DATE_PROTOTYPE] = vm_object_of(prototype);
+	error = js_builtin_constructor(realm, "Date", 7, date_call, date_construct, vm_object_of(prototype), &made);
 	if (error == 0)
-		error = js_builtin_method(realm, &constructor->object, "now", 0, date_now_method);
+		constructor = vm_value_cell(made);
 	if (error == 0)
-		error = js_builtin_method(realm, &constructor->object, "parse", 1, date_parse_method);
+		error = js_builtin_method(realm, vm_object_of(constructor), "now", 0, date_now_method);
 	if (error == 0)
-		error = js_builtin_method(realm, &constructor->object, "UTC", 7, date_utc_method);
+		error = js_builtin_method(realm, vm_object_of(constructor), "parse", 1, date_parse_method);
+	if (error == 0)
+		error = js_builtin_method(realm, vm_object_of(constructor), "UTC", 7, date_utc_method);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The getters and setters, each knowing its field. */
 	for (entry = date_fields; entry->name != NULL; entry++) {
 		error = js_builtin_function(realm, entry->name, entry->length, entry->native, NULL, &function);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 		function->data = vm_value_int32(entry->field);
-		error = js_builtin_value(realm, prototype, entry->name, vm_value_cell(function), JS_BUILTIN_METHOD);
+		error = js_builtin_value(realm, vm_object_of(prototype), entry->name, vm_value_cell(function), JS_BUILTIN_METHOD);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* The other methods. */
 	for (method = date_methods; method->name != NULL; method++) {
-		error = js_builtin_method(realm, prototype, method->name, method->length, method->native);
+		error = js_builtin_method(realm, vm_object_of(prototype), method->name, method->length, method->native);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* toUTCString, and toGMTString the same function (Annex B). */
 	error = js_builtin_function(realm, "toUTCString", 0, date_to_utc_string, NULL, &function);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	utc_string = vm_value_cell(function);
-	error = js_builtin_value(realm, prototype, "toUTCString", utc_string, JS_BUILTIN_METHOD);
+	error = js_builtin_value(realm, vm_object_of(prototype), "toUTCString", utc_string, JS_BUILTIN_METHOD);
 	if (error == 0)
-		error = js_builtin_value(realm, prototype, "toGMTString", utc_string, JS_BUILTIN_METHOD);
+		error = js_builtin_value(realm, vm_object_of(prototype), "toGMTString", utc_string, JS_BUILTIN_METHOD);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Date.prototype[Symbol.toPrimitive] (configurable only), whose default hint is string (ws074-p087). */
 	error = js_builtin_function(realm, "[Symbol.toPrimitive]", 1, date_to_primitive, NULL, &function);
 	if (error == 0)
-		error = js_builtin_symbol_value(realm, prototype, VM_SYMBOL_TO_PRIMITIVE, vm_value_cell(function), VM_PROPERTY_CONFIGURABLE);
+		error = js_builtin_symbol_value(realm, vm_object_of(prototype), VM_SYMBOL_TO_PRIMITIVE, vm_value_cell(function), VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: Date is installed. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -469,6 +479,9 @@ date_construct(
 	vm_value new_target;
 	double time;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &new_target);
 
 	/* new.target first (the conversions below may run scripts). */
 	(void)this_value;
@@ -661,6 +674,9 @@ date_set(
 	int local;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
+
 	/* Which field, then the time value and the arguments as numbers (the arguments this setter takes). */
 	callee = js_builtin_callee(realm);
 	field = vm_value_as_int32(callee->data);
@@ -844,6 +860,9 @@ date_set_time(
 	double number;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
+
 	/* this must be a Date, then the number. */
 	error = date_this_time(realm, this_value, &time);
 	if (error == 0)
@@ -871,6 +890,9 @@ date_set_year(
 	double year;
 	double moment;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The time value (an invalid one starts from +0) and the year. */
 	error = date_this_time(realm, this_value, &time);
@@ -1002,6 +1024,9 @@ date_to_iso_string(
 	double time;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
+
 	/* An invalid date has no ISO form. */
 	(void)args;
 	(void)count;
@@ -1040,6 +1065,11 @@ date_to_json(
 	int callable;
 	int finite;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &method);
+	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &primitive);
 
 	/* The object's number primitive; one that is not finite is null. */
 	(void)args;
@@ -1302,6 +1332,7 @@ date_from_value(
 	vm_value primitive;
 	int is_object;
 	int is_string;
+	size_t mark;
 	int error;
 
 	/* Finds a Date object, whose time value is copied without a conversion. */
@@ -1316,27 +1347,31 @@ date_from_value(
 		return 0;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &primitive);
+
 	/* Converts anything else to a primitive, which may run the object's own methods. */
 	error = vm_to_primitive(realm, value, VM_HINT_DEFAULT, &primitive);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Parses a string as a date. */
 	is_string = vm_value_is_string(primitive);
 	if (is_string) {
 		string = (struct vm_string *)vm_value_as_cell(primitive);
 		*time = date_clip(date_parse(string));
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/* Takes any other primitive as a time value. */
 	error = vm_to_number(realm, primitive, time);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: the number clipped to the range a Date holds. */
 	*time = date_clip(*time);
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*

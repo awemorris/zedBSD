@@ -1007,7 +1007,12 @@ attr_attach(
 	struct dom_attr *replaced;
 	struct vm_cell *old_root;
 	vm_value old_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &old_value);
 
 	/* The Attr that is to leave is wrapped and kept first. */
 	window = bind_window_of(realm);
@@ -1017,13 +1022,13 @@ attr_attach(
 		if (existing != NULL) {
 			status = attr_wrap_record(window, element, existing, NULL, &old_value);
 			if (status != 0)
-				return status;
+				return vm_pin_return(realm->heap, mark, status);
 			old_root = vm_value_as_cell(old_value);
 		}
 	}
 	status = vm_heap_add_root(realm->heap, &old_root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* The Attr goes on. */
 	replaced = NULL;
@@ -1031,7 +1036,7 @@ attr_attach(
 	if (status == EBUSY) {
 		status = bind_throw_dom(realm, "InUseAttributeError", "The attribute is already in use by another element.");
 		vm_heap_remove_root(realm->heap, &old_root);
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* The Attr that left, or null. */
@@ -1042,10 +1047,10 @@ attr_attach(
 	}
 	vm_heap_remove_root(realm->heap, &old_root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the Attr is on the element. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -1195,15 +1200,23 @@ map_own_keys(
 	int fold;
 	int skip;
 	int visible;
+	vm_value object_value;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &key);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(heap, &object_value);
+
 	/* The indices come first. */
-	element = (struct dom_element *)vm_value_as_cell(vm_object_now(object)->internal);
+	element = (struct dom_element *)vm_value_as_cell(vm_object_now(vm_object_of(object_value))->internal);
 	for (index = 0; index < element->attribute_count; index++) {
 		key = vm_value_int32((int32_t)index);
 		status = wb_vector_push(keys, &key);
 		if (status != 0)
-			return status;
+			return vm_pin_return(heap, mark, status);
 	}
 
 	/* Then each attribute's qualified name. */
@@ -1211,7 +1224,7 @@ map_own_keys(
 	for (index = 0; index < element->attribute_count; index++) {
 		status = attr_qualified(heap, &element->attributes[index], &name);
 		if (status != 0)
-			return status;
+			return vm_pin_return(heap, mark, status);
 		if (name->length == 0)
 			continue;
 
@@ -1229,27 +1242,29 @@ map_own_keys(
 		root = &name->cell;
 		status = vm_heap_add_root(heap, &root);
 		if (status != 0)
-			return status;
+			return vm_pin_return(heap, mark, status);
 		status = vm_key_from_string(heap, name, &key);
 		vm_heap_remove_root(heap, &root);
 		if (status != 0)
-			return status;
+			return vm_pin_return(heap, mark, status);
 
 		/* A name that is a property of the object or its prototypes is not listed. */
-		visible = bind_legacy_name_visible(heap, object, key);
-		if (visible < 0)
-			return -visible;
+		visible = bind_legacy_name_visible(heap, vm_object_of(object_value), key);
+		if (visible < 0) {
+			status = -visible;
+			return vm_pin_return(heap, mark, status);
+		}
 		if (!visible)
 			continue;
 
 		/* The VM keeps the first of equal keys. */
 		status = wb_vector_push(keys, &key);
 		if (status != 0)
-			return status;
+			return vm_pin_return(heap, mark, status);
 	}
 
 	/* Succeeded: ordinary strings and symbols are appended by the VM afterward. */
-	return 0;
+	return vm_pin_return(heap, mark, 0);
 }
 
 /* Refuses to define an index or a name that belongs to an attribute; expandos stay ordinary. */

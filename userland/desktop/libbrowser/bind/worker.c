@@ -71,15 +71,25 @@ bind_worker_natives(
 {
 	struct vm_function *function;
 	size_t index;
+	vm_value natives_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	natives_value = vm_value_cell(natives);
+	vm_pin_argument(realm->heap, &natives_value);
 
 	/* Each native, made and put on the prelude's object by its name. */
 	status = 0;
 	for (index = 0; status == 0 && index < sizeof(worker_natives) / sizeof(worker_natives[0]); index++) {
 		status = js_builtin_function(realm, worker_natives[index].name, worker_natives[index].length, worker_natives[index].function, NULL, &function);
 		if (status == 0)
-			status = js_builtin_value(realm, natives, worker_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
+			status = js_builtin_value(realm, vm_object_of(natives_value), worker_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
 	}
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
 
 	/* Reports why a native could not be added. */
 	return status;
@@ -163,31 +173,37 @@ worker_call(
 	vm_value function;
 	vm_value ignored;
 	int callable;
+	size_t mark;
 	int status;
 
 	/* No hooks, nothing to call. */
 	if (window->worker_hooks == NULL)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &function);
+	vm_pin_local(window->realm->heap, &ignored);
+
 	/* The hook, then its call with the hooks' object as this. */
 	realm = window->realm;
 	status = vm_get(realm, vm_value_cell(window->worker_hooks), vm_value_cell(vm_atom_from_ascii(realm->heap, name)), &function);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	callable = vm_value_is_callable(function);
 	if (!callable)
-		return 0;
+		return vm_pin_return(window->realm->heap, mark, 0);
 	status = vm_call(realm, function, vm_value_cell(window->worker_hooks), args, count, &ignored);
 	if (status == VM_THROWN) {
 		bind_report_exception(window, realm->exception);
 		realm->exception = VM_VALUE_UNDEFINED;
-		return 0;
+		return vm_pin_return(window->realm->heap, mark, 0);
 	}
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* Succeeded: the hook ran. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /* workerShown(): whether the Worker interface is shown. */

@@ -281,29 +281,35 @@ subtle_make_host(
 	struct vm_realm *realm,
 	struct vm_object **host)
 {
-	struct vm_object *primordials;
+	vm_value primordials;
 	struct vm_function *function;
-	struct vm_object *made;
+	vm_value made;
 	vm_value value;
 	size_t index;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_local(realm->heap, &primordials);
+
 	/* No prototype: nothing a page adds to Object.prototype is found through it. */
-	made = vm_object_create(realm->heap, NULL);
-	if (made == NULL)
-		return ENOMEM;
+	made = vm_value_cell(vm_object_create(realm->heap, NULL));
+	if (made == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 
 	/* The built-ins the realm was made with, which no script can have replaced. */
-	primordials = realm->intrinsics[VM_INTRINSIC_PRIMORDIALS];
-	if (primordials == NULL)
-		return EINVAL;
+	primordials = vm_value_cell(realm->intrinsics[VM_INTRINSIC_PRIMORDIALS]);
+	if (primordials == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, EINVAL);
 	for (index = 0; index < sizeof(subtle_primordials) / sizeof(subtle_primordials[0]); index++) {
-		error = js_builtin_part_value(primordials, (uint32_t)subtle_primordials[index].index, &value);
+		error = js_builtin_part_value(vm_object_of(primordials), (uint32_t)subtle_primordials[index].index, &value);
 		if (error != 0)
-			return error;
-		error = js_builtin_value(realm, made, subtle_primordials[index].name, value, JS_BUILTIN_METHOD);
+			return vm_pin_return(realm->heap, mark, error);
+		error = js_builtin_value(realm, vm_object_of(made), subtle_primordials[index].name, value, JS_BUILTIN_METHOD);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* The natives. */
@@ -311,15 +317,15 @@ subtle_make_host(
 		function = NULL;
 		error = js_builtin_function(realm, subtle_natives[index].name, subtle_natives[index].length, subtle_natives[index].native, NULL, &function);
 		if (error != 0)
-			return error;
-		error = js_builtin_value(realm, made, subtle_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
+			return vm_pin_return(realm->heap, mark, error);
+		error = js_builtin_value(realm, vm_object_of(made), subtle_natives[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* Succeeded: the host object is made. */
-	*host = vm_object_now(made);
-	return 0;
+	*host = vm_object_now(vm_object_of(made));
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Gives the group's implementation, making it when it is not made yet. */
@@ -333,6 +339,7 @@ subtle_group(
 	vm_value function;
 	vm_value argument;
 	vm_value made;
+	size_t mark;
 	int error;
 
 	/* The one made before. */
@@ -341,28 +348,34 @@ subtle_group(
 		return 0;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &argument);
+	vm_pin_local(window->realm->heap, &function);
+	vm_pin_local(window->realm->heap, &made);
+
 	/* The group's function, and what it is called with. */
 	realm = window->realm;
 	function = VM_VALUE_UNDEFINED;
 	error = bind_prelude_group(realm, "subtle", &function);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 	host = NULL;
 	error = subtle_make_host(realm, &host);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* Its result is the object of functions. */
 	argument = vm_value_cell(host);
 	made = VM_VALUE_UNDEFINED;
 	error = vm_call(realm, function, VM_VALUE_UNDEFINED, &argument, 1, &made);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 	if (!vm_value_is_object(made))
-		return EINVAL;
+		return vm_pin_return(window->realm->heap, mark, EINVAL);
 	window->subtle_group = vm_object_of(made);
 	*group = window->subtle_group;
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /* Calls the function of an interface's member in the group with the receiver and the arguments. */
@@ -382,24 +395,35 @@ subtle_forward(
 	vm_value interface_value;
 	vm_value function;
 	unsigned index;
+	size_t mark;
+	size_t slot;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &function);
+	vm_pin_local(realm->heap, &interface_value);
+	for (slot = 0; slot < SUBTLE_ARGUMENTS + 1U; slot++)
+		list[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, list, SUBTLE_ARGUMENTS + 1U);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The group. */
 	window = bind_window_of(realm);
 	if (window == NULL)
-		return EINVAL;
+		return vm_pin_return(realm->heap, mark, EINVAL);
 	group = NULL;
 	error = subtle_group(window, &group);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The member's function. */
 	error = subtle_own_object(realm, group, interface_name, &interface_value);
 	if (error != 0 || !vm_value_is_object(interface_value))
-		return EINVAL;
+		return vm_pin_return(realm->heap, mark, EINVAL);
 	error = subtle_own_object(realm, vm_object_of(interface_value), member, &function);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The receiver, then the arguments the function takes. */
 	list[0] = this_value;
@@ -407,7 +431,10 @@ subtle_forward(
 		count = SUBTLE_ARGUMENTS;
 	for (index = 0; index < count; index++)
 		list[index + 1U] = args[index];
-	return vm_call(realm, function, VM_VALUE_UNDEFINED, list, count + 1U, result);
+	error = vm_call(realm, function, VM_VALUE_UNDEFINED, list, count + 1U, result);
+
+	/* Gives the answer back. */
+	return vm_pin_return(realm->heap, mark, error);
 }
 
 #define SUBTLE_FORWARDER(function, interface_name, member)						\

@@ -322,6 +322,7 @@ prelude_parse_url(
 	int have_base;
 	int present;
 	int index;
+	size_t slot;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -363,6 +364,11 @@ prelude_parse_url(
 	wb_buffer_release(&part);
 	if (status != 0)
 		return status == ENOMEM ? status : 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	for (slot = 0; slot < PRELUDE_URL_PARTS; slot++)
+		parts[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, parts, PRELUDE_URL_PARTS);
 
 	/* Each part as a string. */
 	for (index = 0; index < PRELUDE_URL_PARTS && status == 0; index++) {
@@ -622,6 +628,9 @@ prelude_keep_listeners(
 	struct wb_buffer origin;
 	vm_value value;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &value);
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
@@ -996,9 +1005,18 @@ bind_window_history_land(
 	uint32_t entry)
 {
 	vm_value returned;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+
 	status = prelude_history_hook(window, 5, (double)entry, &returned);
+
+	/* Gives the slots back. */
+	vm_pin_leave(window->realm->heap, mark);
+
 	return status;
 }
 
@@ -1011,9 +1029,18 @@ bind_window_history_leave(
 	struct bind_window *window)
 {
 	vm_value returned;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+
 	status = prelude_history_hook(window, 6, 0.0, &returned);
+
+	/* Gives the slots back. */
+	vm_pin_leave(window->realm->heap, mark);
+
 	return status;
 }
 
@@ -2246,12 +2273,21 @@ bind_prelude_fire(
 	int *canceled)
 {
 	vm_value kept;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &kept);
 
 	/* The event, checked as one of the prelude's. */
 	kept = VM_VALUE_TRUE;
 	status = prelude_fire_event(realm, target, event, VM_VALUE_UNDEFINED, type, &kept);
 	*canceled = kept == VM_VALUE_FALSE;
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
+
 	return status;
 }
 
@@ -2308,14 +2344,18 @@ prelude_caret_rect(
 {
 	struct bind_window *window;
 	struct dom_node *node;
-	struct vm_object *array;
+	vm_value array;
 	struct bind_rect rect;
 	double scroll_x;
 	double scroll_y;
 	double offset;
 	double part[3];
 	int index;
+	struct vm_object *made;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &array);
 
 	UNUSED_PARAMETER(this_value);
 	window = bind_window_of(realm);
@@ -2338,15 +2378,16 @@ prelude_caret_rect(
 	part[0] = rect.x - scroll_x;
 	part[1] = rect.y - scroll_y;
 	part[2] = rect.height;
-	status = bind_array_create(realm, &array);
+	status = bind_array_create(realm, &made);
 	if (status != 0)
 		return status;
+	array = vm_value_cell(made);
 	for (index = 0; index < 3; index++) {
-		status = vm_object_define(realm->heap, array, vm_value_int32(index), vm_value_number(part[index]), VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(index), vm_value_number(part[index]), VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			return status;
 	}
-	*result = vm_value_cell(array);
+	*result = array;
 	return 0;
 }
 
@@ -2389,6 +2430,11 @@ prelude_position_at(
 	offset = 0;
 	if (!window->host.position_at(window->host.context, root, x, y, &node, &offset) || node == NULL)
 		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	parts[0] = VM_VALUE_UNDEFINED;
+	parts[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, parts, 2U);
 
 	/* Succeeded: the node and the offset in it. */
 	status = bind_wrap(window, node, &parts[0]);
@@ -2505,7 +2551,7 @@ prelude_rect_list(
 	vm_value *result)
 {
 	struct vm_value_list held;
-	struct vm_object *array;
+	vm_value array;
 	vm_value length_value;
 	vm_value *rects;
 	double length;
@@ -2515,11 +2561,15 @@ prelude_rect_list(
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &length_value);
+
 	/* The array and its length. */
 	if (!vm_value_is_object(js_argument(args, count, 0)))
 		return vm_throw_type_error(realm, "rectList: parameter 1 is not an array.");
-	array = vm_object_of(js_argument(args, count, 0));
-	status = vm_get(realm, vm_value_cell(array), vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length_value);
+	array = vm_value_cell(vm_object_of(js_argument(args, count, 0)));
+	status = vm_get(realm, array, vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length_value);
 	if (status != 0)
 		return status;
 	status = vm_to_number(realm, length_value, &length);
@@ -2541,7 +2591,7 @@ prelude_rect_list(
 		return status;
 	}
 	for (index = 0; index < number; index++) {
-		status = vm_get(realm, vm_value_cell(array), vm_value_int32((int32_t)index), &rects[index]);
+		status = vm_get(realm, array, vm_value_int32((int32_t)index), &rects[index]);
 		if (status != 0)
 			break;
 		held.count = index + 1U;
@@ -2773,6 +2823,13 @@ prelude_define(
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &descriptor.getter);
+	vm_pin_local(realm->heap, &descriptor.setter);
+	vm_pin_local(realm->heap, &descriptor.value);
+	vm_pin_local(realm->heap, &key);
+	vm_pin_local(realm->heap, &target);
+
 	/* The object, then the key. */
 	*result = VM_VALUE_UNDEFINED;
 	target = js_argument(args, count, 0);
@@ -2842,7 +2899,7 @@ prelude_name_accessor(
 	vm_value key)
 {
 	struct vm_function *function;
-	struct vm_object *object;
+	vm_value object;
 	struct vm_string *name;
 	struct vm_string *key_name;
 	struct vm_string *head;
@@ -2854,48 +2911,57 @@ prelude_name_accessor(
 	int is_index;
 	int found;
 	int same;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &key);
+	vm_pin_local(realm->heap, &name_key);
+	vm_pin_local(realm->heap, &object);
 
 	/* Only a function object is changed (a callable Proxy is left as it is). */
 	callable = vm_value_is_callable(accessor);
 	if (!callable)
-		return 0;
-	object = vm_object_of(accessor);
-	if (object->kind != VM_KIND_FUNCTION)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
+	object = vm_value_cell(vm_object_of(accessor));
+	if (vm_object_of(object)->kind != VM_KIND_FUNCTION)
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* It is a method, as the browser's own accessors are. */
-	function = (struct vm_function *)object;
+	function = (struct vm_function *)vm_object_of(object);
 	status = vm_function_make_method(realm->heap, function);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* A symbol gives no name. */
 	is_string = vm_value_is_string(key);
 	is_index = vm_value_is_int32(key);
 	if (!is_string && !is_index)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	status = vm_to_string(realm, key, &key_name);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* A name of its own (an empty name counts as none) is kept unless it is one of the defaults. */
 	name_key = vm_common_key_get(realm->heap, VM_COMMON_KEY_NAME);
-	found = vm_object_get_own_ordinary(object, name_key, &property);
-	if (found < 0)
-		return -found;
+	found = vm_object_get_own_ordinary(vm_object_of(object), name_key, &property);
+	if (found < 0) {
+		status = -found;
+		return vm_pin_return(realm->heap, mark, status);
+	}
 
 	/* A name that cannot be changed, or added, stays as it is. */
-	if (found == 0 && (vm_object_now(object)->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U)
-		return 0;
+	if (found == 0 && (vm_object_now(vm_object_of(object))->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U)
+		return vm_pin_return(realm->heap, mark, 0);
 	if (found > 0) {
 		if ((property.attributes & VM_PROPERTY_CONFIGURABLE) == 0U)
-			return 0;
+			return vm_pin_return(realm->heap, mark, 0);
 		if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
-			return 0;
+			return vm_pin_return(realm->heap, mark, 0);
 		is_string = vm_value_is_string(*property.value);
 		if (!is_string)
-			return 0;
+			return vm_pin_return(realm->heap, mark, 0);
 
 		/* The default names: empty, "get" or "set", or the key. */
 		name = (struct vm_string *)vm_value_as_cell(*property.value);
@@ -2903,23 +2969,23 @@ prelude_name_accessor(
 		if (name->length != 0U && !same) {
 			same = vm_string_equal(name, key_name);
 			if (!same)
-				return 0;
+				return vm_pin_return(realm->heap, mark, 0);
 		}
 	}
 
 	/* The new name is the prefix and the key. */
 	head = vm_string_from_latin1(realm->heap, (const unsigned char *)prefix, strlen(prefix));
 	if (head == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	joined = vm_string_concat(realm->heap, head, key_name);
 	if (joined == NULL)
-		return ENOMEM;
-	status = vm_object_define(realm->heap, object, name_key, vm_value_cell(joined), VM_PROPERTY_CONFIGURABLE);
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	status = vm_object_define(realm->heap, vm_object_of(object), name_key, vm_value_cell(joined), VM_PROPERTY_CONFIGURABLE);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the accessor is named. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Marks the values of the descriptor define holds. */
@@ -2953,9 +3019,9 @@ prelude_adopt_children(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_object *global;
-	struct vm_object *from;
-	struct vm_object *to;
+	vm_value global;
+	vm_value from;
+	vm_value to;
 	struct vm_object *child;
 	vm_value *keys;
 	uint32_t *slots;
@@ -2973,6 +3039,11 @@ prelude_adopt_children(
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &from);
+	vm_pin_local(realm->heap, &global);
+	vm_pin_local(realm->heap, &to);
+
 	/* The two interface objects. */
 	*result = VM_VALUE_UNDEFINED;
 	from_value = js_argument(args, count, 0);
@@ -2981,12 +3052,12 @@ prelude_adopt_children(
 	is_to = vm_value_is_object(to_value);
 	if (!is_from || !is_to)
 		return 0;
-	from = vm_object_of(from_value);
-	to = vm_object_of(to_value);
+	from = vm_value_cell(vm_object_of(from_value));
+	to = vm_value_cell(vm_object_of(to_value));
 
 	/* The global object's properties, listed before any prototype changes (which changes none of them). */
-	global = realm->global;
-	properties = vm_shape_count(vm_object_now(global)->shape);
+	global = vm_value_cell(realm->global);
+	properties = vm_shape_count(vm_object_now(vm_object_of(global))->shape);
 	keys = calloc(properties + 1U, sizeof(*keys));
 	slots = calloc(properties + 1U, sizeof(*slots));
 	attributes = calloc(properties + 1U, sizeof(*attributes));
@@ -2998,21 +3069,21 @@ prelude_adopt_children(
 		free(attributes);
 		return ENOMEM;
 	}
-	vm_shape_keys(vm_object_now(global)->shape, keys, slots, attributes);
+	vm_shape_keys(vm_object_now(vm_object_of(global))->shape, keys, slots, attributes);
 
 	/* Each function whose prototype is from takes to instead; a value made later is not yet a function and is passed over. */
 	status = 0;
 	for (index = 0; status == 0 && index < properties; index++) {
 		if ((attributes[index] & VM_PROPERTY_ACCESSOR) != 0U)
 			continue;
-		value = *vm_object_slot(global, slots[index]);
+		value = *vm_object_slot(vm_object_of(global), slots[index]);
 		callable = vm_value_is_callable(value);
 		if (!callable)
 			continue;
 		child = vm_object_of(value);
-		if (vm_same_object_at(child, to) || !vm_same_object_at(vm_object_prototype(child), from))
+		if (vm_same_object_at(child, vm_object_of(to)) || !vm_same_object_at(vm_object_prototype(child), vm_object_of(from)))
 			continue;
-		status = vm_set_prototype(realm, child, to, &done);
+		status = vm_set_prototype(realm, child, vm_object_of(to), &done);
 	}
 
 	/* The lists are no longer needed. */
@@ -3070,8 +3141,8 @@ prelude_form_query(
 	vm_value *result)
 {
 	struct dom_node *node;
-	struct vm_object *list;
-	struct vm_object *pair;
+	vm_value list;
+	vm_value pair;
 	struct vm_string *string;
 	struct wb_buffer query;
 	struct wb_units units;
@@ -3091,11 +3162,17 @@ prelude_form_query(
 		return vm_throw_type_error(realm, "formQuery: parameter 1 is not a form.");
 	encoding = dom_form_encoding((struct dom_element *)node);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &item);
+	vm_pin_local(realm->heap, &length_value);
+	vm_pin_local(realm->heap, &list);
+	vm_pin_local(realm->heap, &pair);
+
 	/* The pairs. */
 	if (!vm_value_is_object(js_argument(args, count, 1)))
 		return vm_throw_type_error(realm, "formQuery: parameter 2 is not an array.");
-	list = vm_object_of(js_argument(args, count, 1));
-	status = vm_get(realm, vm_value_cell(list), vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length_value);
+	list = vm_value_cell(vm_object_of(js_argument(args, count, 1)));
+	status = vm_get(realm, list, vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length_value);
 	if (status != 0)
 		return status;
 	status = vm_to_number(realm, length_value, &length);
@@ -3108,20 +3185,20 @@ prelude_form_query(
 	wb_units_init(&scratch);
 	status = 0;
 	for (index = 0; index < (size_t)length && status == 0; index++) {
-		status = vm_get(realm, vm_value_cell(list), vm_value_int32((int32_t)index), &item);
+		status = vm_get(realm, list, vm_value_int32((int32_t)index), &item);
 		if (status != 0)
 			break;
 		if (!vm_value_is_object(item)) {
 			status = vm_throw_type_error(realm, "formQuery: an entry is not an array.");
 			break;
 		}
-		pair = vm_object_of(item);
+		pair = vm_value_cell(vm_object_of(item));
 
 		/* The separator, and the name. */
 		if (query.length != 0)
 			status = wb_buffer_append_byte(&query, '&');
 		if (status == 0)
-			status = vm_get(realm, vm_value_cell(pair), vm_value_int32(0), &item);
+			status = vm_get(realm, pair, vm_value_int32(0), &item);
 		if (status == 0)
 			status = prelude_form_units(realm, item, &units);
 		if (status == 0)
@@ -3133,7 +3210,7 @@ prelude_form_query(
 		if (status == 0)
 			status = wb_buffer_append_byte(&query, '=');
 		if (status == 0)
-			status = vm_get(realm, vm_value_cell(pair), vm_value_int32(1), &item);
+			status = vm_get(realm, pair, vm_value_int32(1), &item);
 		if (status == 0)
 			status = prelude_form_units(realm, item, &units);
 		if (status == 0)
@@ -3682,6 +3759,9 @@ prelude_send_form(
 
 	vm_incumbent_enter(realm->heap, window->realm, &saved);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &returned);
+
 	status = vm_call(realm, js_argument(args, count, 3), VM_VALUE_UNDEFINED, NULL, 0, &returned);
 
 	vm_incumbent_leave(realm->heap, &saved);
@@ -3770,6 +3850,9 @@ prelude_post_through(
 	outer_url = window->form_post_url;
 	window->form_post = post;
 	window->form_post_url = url_copy;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &returned);
 
 	*result = vm_value_boolean(1);
 	status = vm_call(realm, js_argument(args, count, 3), VM_VALUE_UNDEFINED, NULL, 0, &returned);
@@ -4344,6 +4427,10 @@ prelude_frame_attribute_navigate(
 	vm_value returned;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &returned);
+	vm_pin_local(realm->heap, &url);
+
 	/* A frame of another origin, or one without the function, navigates unseen, as does a javascript: URL. */
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_TRUE;
@@ -4495,6 +4582,7 @@ prelude_joint_record(
 	vm_value arguments[4];
 	uint32_t prev;
 	uint32_t key;
+	size_t slot;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -4513,6 +4601,11 @@ prelude_joint_record(
 		return status;
 	if (top == NULL || top == window || top->detached || top->remote_framed || top->joint_hook == NULL)
 		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	for (slot = 0; slot < 4U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 4U);
 
 	/* The top-level window's hook keeps the step: (0, the frame's element, prev, key). */
 	arguments[0] = vm_value_int32(0);
@@ -4550,6 +4643,7 @@ prelude_joint_go(
 	vm_value returned;
 	int32_t delta;
 	int held;
+	size_t slot;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -4573,6 +4667,12 @@ prelude_joint_go(
 		return status;
 	if (top == NULL || top == window || top->detached || top->remote_framed || top->joint_hook == NULL)
 		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	for (slot = 0; slot < 3U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 3U);
+	vm_pin_local(realm->heap, &returned);
 
 	/* The top-level window's hook steps: (4, delta, held); an exception it throws is the top-level window's own. */
 	arguments[0] = vm_value_int32(4);
@@ -4635,6 +4735,12 @@ prelude_joint_traverse(
 	if (child == NULL || child == window || child->detached || child->joint_hook == NULL || !vm_same_object_at(child->top_global, window->realm->global))
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 2U);
+	vm_pin_local(realm->heap, &returned);
+
 	/* The frame's hook traverses: (1, key); an exception it throws is the frame's own. */
 	arguments[0] = vm_value_int32(1);
 	arguments[1] = js_argument(args, count, 1);
@@ -4666,6 +4772,9 @@ prelude_joint_length(
 	vm_value returned;
 	double length;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &returned);
 
 	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
@@ -4871,15 +4980,24 @@ bind_joint_record_frame(
 {
 	vm_value arguments[4];
 	vm_value returned;
+	size_t mark;
+	size_t slot;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(element->node.document->heap);
+	for (slot = 0; slot < 4U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(element->node.document->heap, arguments, 4U);
+	vm_pin_local(element->node.document->heap, &returned);
 
 	if (top == NULL || top->detached || top->frame != NULL || top->remote_framed || top->joint_hook == NULL ||
 	    element->node.document != top->document)
-		return 0;
+		return vm_pin_return(element->node.document->heap, mark, 0);
 	arguments[0] = vm_value_int32(0);
 	status = bind_wrap(top, &element->node, &arguments[1]);
 	if (status != 0)
-		return status;
+		return vm_pin_return(element->node.document->heap, mark, status);
 	arguments[2] = vm_value_number((double)prev);
 	arguments[3] = vm_value_number((double)key);
 	status = vm_call(top->realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 4, &returned);
@@ -4887,7 +5005,7 @@ bind_joint_record_frame(
 		top->realm->exception = VM_VALUE_UNDEFINED;
 		status = 0;
 	}
-	return status;
+	return vm_pin_return(element->node.document->heap, mark, status);
 }
 
 /* The window of a frame of another agent traverses to its entry of handle (a step its top-level window undoes or does again), through its joint hook. */
@@ -4898,17 +5016,27 @@ bind_joint_traverse_own(
 {
 	vm_value arguments[2];
 	vm_value returned;
+	size_t mark;
 	int status;
 
 	if (window == NULL || window->detached || window->joint_hook == NULL)
 		return 0;
 	arguments[0] = vm_value_int32(1);
 	arguments[1] = vm_value_number((double)handle);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+
 	status = vm_call(window->realm, vm_value_cell(window->joint_hook), VM_VALUE_UNDEFINED, arguments, 2, &returned);
 	if (status == VM_THROWN) {
 		window->realm->exception = VM_VALUE_UNDEFINED;
 		status = 0;
 	}
+
+	/* Gives the slots back. */
+	vm_pin_leave(window->realm->heap, mark);
+
 	return status;
 }
 
@@ -4924,6 +5052,7 @@ bind_joint_go_own(
 {
 	vm_value arguments[3];
 	vm_value returned;
+	size_t mark;
 	int status;
 
 	if (top == NULL || top->detached || top->frame != NULL || top->remote_framed || top->joint_hook == NULL)
@@ -4931,11 +5060,20 @@ bind_joint_go_own(
 	arguments[0] = vm_value_int32(4);
 	arguments[1] = vm_value_int32(delta);
 	arguments[2] = vm_value_boolean(held);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(top->realm->heap);
+	vm_pin_local(top->realm->heap, &returned);
+
 	status = vm_call(top->realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 3, &returned);
 	if (status == VM_THROWN) {
 		top->realm->exception = VM_VALUE_UNDEFINED;
 		status = 0;
 	}
+
+	/* Gives the slots back. */
+	vm_pin_leave(top->realm->heap, mark);
+
 	return status;
 }
 
@@ -5091,6 +5229,7 @@ prelude_storage_post(
 	vm_value values[5];
 	vm_value arguments;
 	unsigned index;
+	size_t slot;
 	int error;
 
 	UNUSED_PARAMETER(this_value);
@@ -5103,6 +5242,12 @@ prelude_storage_post(
 		return 0;
 	if (!bind_origin_same(bind_window_origin(target), bind_window_origin(window)))
 		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &arguments);
+	for (slot = 0; slot < 5U; slot++)
+		values[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, values, 5U);
 
 	/* The hook's arguments, in the target's realm. */
 	for (index = 0; index < 5U; index++)
@@ -5722,31 +5867,42 @@ prelude_callback_natives(
 	struct vm_object *natives)
 {
 	struct vm_function *function;
+	vm_value natives_value;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	natives_value = vm_value_cell(natives);
+	vm_pin_argument(realm->heap, &natives_value);
 
 	status = js_builtin_function(realm, "incumbent", 0, prelude_incumbent, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "incumbent", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives_value), "incumbent", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setOwnTimer", 2, bind_set_own_timer, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setOwnTimer", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives_value), "setOwnTimer", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setOwnPageTimer", 2, bind_set_own_page_timer, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setOwnPageTimer", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives_value), "setOwnPageTimer", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "clearOwnTimer", 1, bind_clear_own_timer, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "clearOwnTimer", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives_value), "clearOwnTimer", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setOwnAnimationFrame", 1, bind_set_own_animation_frame, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setOwnAnimationFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives_value), "setOwnAnimationFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "callAs", 4, prelude_call_as, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "callAs", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives_value), "callAs", vm_value_cell(function), JS_BUILTIN_METHOD);
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
+
 	return status;
 }
 
@@ -5765,20 +5921,27 @@ bind_navigation_entry(
 {
 	struct vm_function *function;
 	vm_value inner;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &inner);
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
 	inner = js_argument(args, count, 0);
-	if (!vm_value_is_callable(inner))
-		return vm_throw_type_error(realm, "navigationEntry: parameter 1 is not a function.");
+	if (!vm_value_is_callable(inner)) {
+		status = vm_throw_type_error(realm, "navigationEntry: parameter 1 is not a function.");
+		return vm_pin_return(realm->heap, mark, status);
+	}
 	status = js_builtin_function(realm, "", 1, prelude_navigation_call, NULL, &function);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	function->data = inner;
 	vm_heap_barrier_value(realm->heap, &function->object.cell, inner);
 	*result = vm_value_cell(function);
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -5833,6 +5996,7 @@ prelude_navigation_judge(
 	int present;
 	int top;
 	int refusal;
+	size_t mark;
 	int status;
 
 
@@ -5868,6 +6032,10 @@ prelude_navigation_judge(
 			refusal = BIND_NAVIGATION_REFUSED_TOP_USER;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &kind);
+
 	/* Another window that is not the top-level one: the navigator must be of the origin of it or of an ancestor of it. */
 	if (refusal == 0 && top == 0 && window->navigation_depth != 0U) {
 		wb_buffer_init(&target);
@@ -5886,7 +6054,7 @@ prelude_navigation_judge(
 		}
 		wb_buffer_release(&target);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* An unsandboxed frame with no user's activation may navigate the top-level window of another origin only to a place of its own site. */
@@ -5905,10 +6073,10 @@ prelude_navigation_judge(
 		wb_buffer_release(&origin);
 		wb_buffer_release(&url);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	}
 	*result = refusal;
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -6493,17 +6661,22 @@ bind_editing_range_start(
 {
 	vm_value returned;
 	int called;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(host->document->heap);
+	vm_pin_local(host->document->heap, &returned);
 
 	/* The hook answers from what it keeps of the range, which a page's property on the object cannot change. */
 	*start = NULL;
 	status = prelude_editing_call(window, host, PRELUDE_EDITING_RANGE_START, 0, vm_value_cell(range), VM_VALUE_UNDEFINED, &returned, &called);
 	if (status != 0 || !called)
-		return status;
+		return vm_pin_return(host->document->heap, mark, status);
 	*start = bind_node_of(returned);
 
 	/* Succeeded: the node, or none. */
-	return 0;
+	return vm_pin_return(host->document->heap, mark, 0);
 }
 
 /*
@@ -6546,13 +6719,19 @@ bind_editing_compose(
 	vm_value placed;
 	vm_value returned;
 	int called;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+	vm_pin_local(window->realm->heap, &text);
 
 	/* The text composed. */
 	*changed = 0;
 	status = bind_units(window->realm, data, length, &text);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* A committed text is told no cursor: the caret stands at begin. */
 	placed = VM_VALUE_UNDEFINED;
@@ -6562,11 +6741,11 @@ bind_editing_compose(
 	/* The change, and whether one was made; the cursor's ends are within the text. */
 	status = prelude_editing_call(window, host, PRELUDE_EDITING_COMPOSE, (int)begin, text, placed, &returned, &called);
 	if (status != 0 || !called)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	*changed = vm_to_boolean(returned);
 
 	/* Succeeded: the document holds the composed text. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /*
@@ -6615,6 +6794,7 @@ bind_editing_remove_around(
 	vm_value counted;
 	vm_value returned;
 	int called;
+	size_t mark;
 	int status;
 
 	/* A count past any text is the whole of it. */
@@ -6624,15 +6804,19 @@ bind_editing_remove_around(
 	if (after > INT32_MAX)
 		after = INT32_MAX;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(host->document->heap);
+	vm_pin_local(host->document->heap, &returned);
+
 	/* The change, and whether one was made. */
 	counted = vm_value_int32((int32_t)after);
 	status = prelude_editing_call(window, host, PRELUDE_EDITING_AROUND, (int)before, counted, vm_value_boolean(composing), &returned, &called);
 	if (status != 0 || !called)
-		return status;
+		return vm_pin_return(host->document->heap, mark, status);
 	*changed = vm_to_boolean(returned);
 
 	/* Succeeded: the document holds the deletion. */
-	return 0;
+	return vm_pin_return(host->document->heap, mark, 0);
 }
 
 /*
@@ -6688,7 +6872,13 @@ bind_editing_apply(
 	vm_value text;
 	vm_value returned;
 	int called;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(host->document->heap);
+	vm_pin_local(host->document->heap, &returned);
+	vm_pin_local(host->document->heap, &text);
 
 	/* The text of an insert. */
 	*changed = 0;
@@ -6696,17 +6886,17 @@ bind_editing_apply(
 	if (data != NULL) {
 		status = bind_units(window->realm, data, length, &text);
 		if (status != 0)
-			return status;
+			return vm_pin_return(host->document->heap, mark, status);
 	}
 
 	/* The change, and whether it was made. */
 	status = prelude_editing_call(window, host, PRELUDE_EDITING_APPLY, edit, text, VM_VALUE_UNDEFINED, &returned, &called);
 	if (status != 0 || !called)
-		return status;
+		return vm_pin_return(host->document->heap, mark, status);
 	*changed = vm_to_boolean(returned);
 
 	/* Succeeded: the document holds the edit. */
-	return 0;
+	return vm_pin_return(host->document->heap, mark, 0);
 }
 
 /*
@@ -6722,17 +6912,22 @@ bind_editing_move(
 {
 	vm_value returned;
 	int called;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(host->document->heap);
+	vm_pin_local(host->document->heap, &returned);
 
 	/* The move, and whether the selection was the host's to move. */
 	*moved = 0;
 	status = prelude_editing_call(window, host, PRELUDE_EDITING_MOVE, move, vm_value_boolean(extend), VM_VALUE_UNDEFINED, &returned, &called);
 	if (status != 0 || !called)
-		return status;
+		return vm_pin_return(host->document->heap, mark, status);
 	*moved = vm_to_boolean(returned);
 
 	/* Succeeded: the selection moved, or was not the host's. */
-	return 0;
+	return vm_pin_return(host->document->heap, mark, 0);
 }
 
 /*
@@ -6806,11 +7001,20 @@ bind_selection_place(
 {
 	vm_value arguments[3];
 	vm_value returned;
+	size_t mark;
+	size_t slot;
 	int status;
 
 	/* Without the prelude's hook there is no selection to move. */
 	if (window == NULL || window->detached || window->selection_hook == NULL)
 		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	for (slot = 0; slot < 3U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 3U);
+	vm_pin_local(window->realm->heap, &returned);
 
 	/* The point, as the hook takes it. */
 	arguments[0] = vm_value_int32(0);
@@ -6818,7 +7022,7 @@ bind_selection_place(
 	if (node != NULL) {
 		status = bind_wrap(window, node, &arguments[1]);
 		if (status != 0)
-			return status;
+			return vm_pin_return(window->realm->heap, mark, status);
 	}
 	arguments[2] = vm_value_number((double)offset);
 
@@ -6826,8 +7030,11 @@ bind_selection_place(
 	status = vm_call(window->realm, vm_value_cell(window->selection_hook), VM_VALUE_UNDEFINED, arguments, 3U, &returned);
 	status = bind_callback_status(window, status, "the selection");
 	if (status != 0)
-		return status;
-	return bind_checkpoint(window);
+		return vm_pin_return(window->realm->heap, mark, status);
+	status = bind_checkpoint(window);
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
 }
 
 /*
@@ -6841,21 +7048,32 @@ bind_selection_focused(
 {
 	vm_value arguments[2];
 	vm_value returned;
+	size_t mark;
 	int status;
 
 	/* Without the prelude's hook there is no selection to move. */
 	if (window == NULL || window->detached || window->selection_hook == NULL)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 2U);
+	vm_pin_local(window->realm->heap, &returned);
+
 	/* The element, as the hook takes it. */
 	arguments[0] = vm_value_int32(3);
 	status = bind_wrap(window, node, &arguments[1]);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* The hook (one that threw is reported and leaves the selection as it is). */
 	status = vm_call(window->realm, vm_value_cell(window->selection_hook), VM_VALUE_UNDEFINED, arguments, 2U, &returned);
-	return bind_callback_status(window, status, "the selection");
+	status = bind_callback_status(window, status, "the selection");
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
 }
 
 /*
@@ -6868,22 +7086,32 @@ bind_selection_text(
 {
 	vm_value arguments[1];
 	vm_value returned;
+	size_t mark;
 	int status;
 
 	/* Without the prelude's hook there is no text to give. */
 	if (window == NULL || window->detached || window->selection_hook == NULL)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+
 	/* The hook's answer (one that threw is reported and gives nothing). */
 	arguments[0] = vm_value_int32(1);
 	status = vm_call(window->realm, vm_value_cell(window->selection_hook), VM_VALUE_UNDEFINED, arguments, 1U, &returned);
-	if (status != 0)
-		return bind_callback_status(window, status, "the selection");
+	if (status != 0) {
+		status = bind_callback_status(window, status, "the selection");
+		return vm_pin_return(window->realm->heap, mark, status);
+	}
 	if (!vm_value_is_string(returned))
-		return 0;
+		return vm_pin_return(window->realm->heap, mark, 0);
 
 	/* Succeeded: the text is appended. */
-	return vm_string_append_units((struct vm_string *)vm_value_as_cell(returned), text);
+	status = vm_string_append_units((struct vm_string *)vm_value_as_cell(returned), text);
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
 }
 
 /*
@@ -6905,6 +7133,8 @@ bind_selection_point(
 	vm_value arguments[5];
 	vm_value returned;
 	int number;
+	size_t mark;
+	size_t slot;
 	int status;
 
 	/* Without the prelude's hook nothing is selected. */
@@ -6912,21 +7142,30 @@ bind_selection_point(
 	if (window == NULL || window->detached || window->selection_hook == NULL)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	for (slot = 0; slot < 5U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 5U);
+	vm_pin_local(window->realm->heap, &returned);
+
 	/* The point and the node under the pointer, as the hook takes them. */
 	arguments[0] = vm_value_int32(2);
 	status = bind_wrap(window, node, &arguments[1]);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	arguments[2] = vm_value_number((double)offset);
 	status = bind_wrap(window, hit, &arguments[3]);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	arguments[4] = vm_value_int32(how);
 
 	/* The hook, which fires selectstart and moves the selection. */
 	status = vm_call(window->realm, vm_value_cell(window->selection_hook), VM_VALUE_UNDEFINED, arguments, 5U, &returned);
-	if (status != 0)
-		return bind_callback_status(window, status, "the selection");
+	if (status != 0) {
+		status = bind_callback_status(window, status, "the selection");
+		return vm_pin_return(window->realm->heap, mark, status);
+	}
 	number = vm_value_is_number(returned);
 	if (number)
 		*answer = (int)vm_value_as_number(returned);
@@ -6934,8 +7173,8 @@ bind_selection_point(
 	/* Succeeded: the microtasks the events left are run. */
 	status = bind_checkpoint(window);
 	if (status != 0)
-		return status;
-	return 0;
+		return vm_pin_return(window->realm->heap, mark, status);
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /* setTransitionHook(function): the function the transition events call (op, element, name, property, delay, duration). */
@@ -7177,25 +7416,30 @@ prelude_media_query_array(
 	const struct wb_vector *ends,
 	vm_value *result)
 {
-	struct vm_object *array;
+	vm_value array;
 	struct vm_string *string;
 	struct vm_cell *root;
 	const size_t *end;
 	size_t start;
 	size_t index;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &array);
 
 	/* The array is held while the strings are made. */
 	root = NULL;
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
-		return status;
-	array = vm_array_create(realm->heap, realm->array_prototype);
-	if (array == NULL) {
+		return vm_pin_return(realm->heap, mark, status);
+	array = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (array == VM_VALUE_EMPTY) {
 		status = ENOMEM;
 		goto cleanup;
 	}
-	root = &array->cell;
+	root = vm_value_as_cell(array);
 
 	/* One string for each query. */
 	start = 0;
@@ -7206,16 +7450,16 @@ prelude_media_query_array(
 			status = ENOMEM;
 			goto cleanup;
 		}
-		status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)index), vm_value_cell(&string->cell), VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)index), vm_value_cell(&string->cell), VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
 		start = *end + 2U;
 	}
-	*result = vm_value_cell(&vm_object_now(array)->cell);
+	*result = vm_value_cell(&vm_object_now(vm_object_of(array))->cell);
 
 cleanup:
 	vm_heap_remove_root(realm->heap, &root);
-	return status;
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /*
@@ -7507,7 +7751,12 @@ prelude_fullscreen_call(
 {
 	vm_value arguments[2];
 	vm_value returned;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
 
 	/* The call, whose failure is the page's to report. */
 	arguments[0] = vm_value_int32(op);
@@ -7515,15 +7764,15 @@ prelude_fullscreen_call(
 	status = vm_call(window->realm, vm_value_cell(window->fullscreen_hook), VM_VALUE_UNDEFINED, arguments, 2U, &returned);
 	status = bind_callback_status(window, status, "a fullscreen listener");
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* The promises it settled run their reactions. */
 	status = bind_checkpoint(window);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* Succeeded: the hook has run. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /* The number of the next element of the top layer: a later one is above (counted for the process with an atomic). */
@@ -7631,6 +7880,7 @@ bind_viewport_steps(
 	vm_value returned;
 	int canceled;
 	int status;
+	size_t mark;
 	int state;
 
 	/* Nothing waits. */
@@ -7659,6 +7909,10 @@ bind_viewport_steps(
 			return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+
 	/* visualViewport's resize, after the window's. */
 	if (window->viewport_hook != NULL &&
 	    (window->viewport_exact_width != window->reported_exact_width || window->viewport_exact_height != window->reported_exact_height)) {
@@ -7667,10 +7921,10 @@ bind_viewport_steps(
 		status = vm_call(window->realm, vm_value_cell(window->viewport_hook), VM_VALUE_UNDEFINED, NULL, 0, &returned);
 		status = bind_callback_status(window, status, "a visualViewport listener");
 		if (status != 0)
-			return status;
+			return vm_pin_return(window->realm->heap, mark, status);
 		status = bind_checkpoint(window);
 		if (status != 0)
-			return status;
+			return vm_pin_return(window->realm->heap, mark, status);
 	}
 
 	/* The media query lists, after the resize. */
@@ -7679,10 +7933,10 @@ bind_viewport_steps(
 		status = vm_call(window->realm, vm_value_cell(window->media_query_hook), VM_VALUE_UNDEFINED, NULL, 0, &returned);
 		status = bind_callback_status(window, status, "a media query listener");
 		if (status != 0)
-			return status;
+			return vm_pin_return(window->realm->heap, mark, status);
 		status = bind_checkpoint(window);
 		if (status != 0)
-			return status;
+			return vm_pin_return(window->realm->heap, mark, status);
 	}
 
 	/* The fullscreen events noted, after the resize. */
@@ -7690,11 +7944,11 @@ bind_viewport_steps(
 		window->fullscreen_events = 0;
 		status = prelude_fullscreen_call(window, 1, 0);
 		if (status != 0)
-			return status;
+			return vm_pin_return(window->realm->heap, mark, status);
 	}
 
 	/* Succeeded: the steps are done. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /*
@@ -7823,18 +8077,27 @@ bind_animation_sync(
 	struct vm_realm *realm;
 	vm_value arguments[6];
 	vm_value returned;
+	size_t mark;
+	size_t slot;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	for (slot = 0; slot < 6U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 6U);
+	vm_pin_local(window->realm->heap, &returned);
 
 	realm = window->realm;
 	if (window->animation_hook == NULL || window->detached)
-		return 0;
+		return vm_pin_return(window->realm->heap, mark, 0);
 	arguments[0] = vm_value_int32(op);
 	arguments[1] = VM_VALUE_UNDEFINED;
 	arguments[2] = VM_VALUE_UNDEFINED;
 	if (element != NULL) {
 		status = bind_wrap(window, &element->node, &arguments[1]);
 		if (status != 0)
-			return status;
+			return vm_pin_return(window->realm->heap, mark, status);
 	}
 	if (name != NULL)
 		arguments[2] = vm_value_cell((struct vm_cell *)name);
@@ -7842,7 +8105,10 @@ bind_animation_sync(
 	arguments[4] = vm_value_number(duration);
 	arguments[5] = vm_value_number(iterations);
 	status = vm_call(realm, vm_value_cell(window->animation_hook), VM_VALUE_UNDEFINED, arguments, 6, &returned);
-	return bind_callback_status(window, status, "an animation event");
+	status = bind_callback_status(window, status, "an animation event");
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
 }
 
 /* Whether the transition events are on (the prelude has its function, and the window is not gone). */
@@ -7878,23 +8144,35 @@ bind_transition_start(
 	struct vm_realm *realm;
 	vm_value arguments[6];
 	vm_value returned;
+	size_t mark;
+	size_t slot;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	for (slot = 0; slot < 6U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 6U);
+	vm_pin_local(window->realm->heap, &returned);
 
 	realm = window->realm;
 	if (!bind_transition_enabled(window))
-		return 0;
+		return vm_pin_return(window->realm->heap, mark, 0);
 	arguments[0] = vm_value_int32(1);
 	status = bind_wrap(window, &element->node, &arguments[1]);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	status = bind_string(realm, name, &arguments[2]);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	arguments[3] = vm_value_int32(property);
 	arguments[4] = vm_value_number(delay);
 	arguments[5] = vm_value_number(duration);
 	status = vm_call(realm, vm_value_cell(window->transition_hook), VM_VALUE_UNDEFINED, arguments, 6, &returned);
-	return bind_callback_status(window, status, "a transition event");
+	status = bind_callback_status(window, status, "a transition event");
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
 }
 
 /* Ends a pass: the prelude drops the running transitions of the properties the pass did not report (it is not called when none run). */
@@ -7905,11 +8183,16 @@ bind_transition_end(
 	struct vm_realm *realm;
 	vm_value arguments[6];
 	vm_value returned;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
 
 	realm = window->realm;
 	if (!bind_transition_enabled(window) || !window->transition_live)
-		return 0;
+		return vm_pin_return(window->realm->heap, mark, 0);
 	arguments[0] = vm_value_int32(2);
 	arguments[1] = VM_VALUE_UNDEFINED;
 	arguments[2] = VM_VALUE_UNDEFINED;
@@ -7917,7 +8200,10 @@ bind_transition_end(
 	arguments[4] = VM_VALUE_UNDEFINED;
 	arguments[5] = VM_VALUE_UNDEFINED;
 	status = vm_call(realm, vm_value_cell(window->transition_hook), VM_VALUE_UNDEFINED, arguments, 6, &returned);
-	return bind_callback_status(window, status, "a transition event");
+	status = bind_callback_status(window, status, "a transition event");
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
 }
 
 /* setTransitionLive(on): whether the prelude has transitions running (the pass ends call it only then). */
@@ -8049,7 +8335,7 @@ prelude_view_transition_active(
 {
 	struct bind_window *window;
 	struct vm_string *types[8];
-	struct vm_object *list;
+	vm_value list;
 	struct vm_string *string;
 	vm_value item;
 	vm_value length_value;
@@ -8059,6 +8345,11 @@ prelude_view_transition_active(
 	size_t index;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &item);
+	vm_pin_local(realm->heap, &length_value);
+	vm_pin_local(realm->heap, &list);
+
 	UNUSED_PARAMETER(this_value);
 	window = bind_window_of(realm);
 	*result = VM_VALUE_UNDEFINED;
@@ -8067,15 +8358,15 @@ prelude_view_transition_active(
 		return status;
 	used = 0;
 	if (vm_value_is_object(js_argument(args, count, 1))) {
-		list = vm_object_of(js_argument(args, count, 1));
-		status = vm_get(realm, vm_value_cell(list), vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length_value);
+		list = vm_value_cell(vm_object_of(js_argument(args, count, 1)));
+		status = vm_get(realm, list, vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length_value);
 		if (status != 0)
 			return status;
 		status = vm_to_number(realm, length_value, &length);
 		if (status != 0)
 			return status;
 		for (index = 0; index < (size_t)length && used < 8U; index++) {
-			status = vm_get(realm, vm_value_cell(list), vm_value_int32((int32_t)index), &item);
+			status = vm_get(realm, list, vm_value_int32((int32_t)index), &item);
 			if (status != 0)
 				return status;
 			status = vm_to_string(realm, item, &string);
@@ -8344,7 +8635,7 @@ prelude_css_animations(
 	struct dom_node *root;
 	struct wb_vector listed;
 	struct css_motion_listed *items;
-	struct vm_object *array;
+	vm_value array;
 	struct vm_cell *roots[2];
 	struct vm_string *string;
 	vm_value value;
@@ -8375,14 +8666,18 @@ prelude_css_animations(
 		return status;
 	}
 
-	array = vm_array_create(realm->heap, realm->array_prototype);
-	if (array == NULL) {
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &value);
+
+	array = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (array == VM_VALUE_EMPTY) {
 		status = ENOMEM;
 		goto cleanup;
 	}
-	roots[0] = &array->cell;
+	roots[0] = vm_value_as_cell(array);
 	if (window == NULL || window->host.css_animations == NULL || window->detached) {
-		*result = vm_value_cell(&array->cell);
+		*result = array;
 		goto cleanup;
 	}
 
@@ -8403,7 +8698,7 @@ prelude_css_animations(
 		if (status != 0)
 			goto cleanup;
 		roots[1] = vm_value_is_cell(value) ? vm_value_as_cell(value) : NULL;
-		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), value, VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(out_index++), value, VM_PROPERTY_DEFAULT);
 		roots[1] = NULL;
 		if (status != 0)
 			goto cleanup;
@@ -8421,13 +8716,13 @@ prelude_css_animations(
 			value = VM_VALUE_NULL;
 		}
 		roots[1] = vm_value_is_cell(value) ? vm_value_as_cell(value) : NULL;
-		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), value, VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(out_index++), value, VM_PROPERTY_DEFAULT);
 		roots[1] = NULL;
 		if (status != 0)
 			goto cleanup;
 
 		/* 2: kind (1 transition, 0 animation) */
-		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), vm_value_int32(items[index].transition ? 1 : 0), VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(out_index++), vm_value_int32(items[index].transition ? 1 : 0), VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
 
@@ -8450,50 +8745,50 @@ prelude_css_animations(
 			value = VM_VALUE_NULL;
 		}
 		roots[1] = vm_value_is_cell(value) ? vm_value_as_cell(value) : NULL;
-		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), value, VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(out_index++), value, VM_PROPERTY_DEFAULT);
 		roots[1] = NULL;
 		if (status != 0)
 			goto cleanup;
 
 		/* 4: serial */
-		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), vm_value_number((double)items[index].serial), VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(out_index++), vm_value_number((double)items[index].serial), VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
 
 		/* 5: currentTimeMs */
-		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), vm_value_number(items[index].elapsed * 1000.0), VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(out_index++), vm_value_number(items[index].elapsed * 1000.0), VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
 
 		/* 6: startTimeMs (null while paused or pending) */
 		value = items[index].paused || items[index].pending ? VM_VALUE_NULL : vm_value_number(items[index].start * 1000.0);
-		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), value, VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(out_index++), value, VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
 
 		/* 7: playState (0 running, 1 paused, 2 finished) */
 		play_state = items[index].paused ? 1 : (items[index].finished ? 2 : 0);
-		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), vm_value_int32(play_state), VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(out_index++), vm_value_int32(play_state), VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
 
 		/* 8: pending */
-		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), items[index].pending ? VM_VALUE_TRUE : VM_VALUE_FALSE, VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(out_index++), items[index].pending ? VM_VALUE_TRUE : VM_VALUE_FALSE, VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
 
 		/* 9: index */
-		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), vm_value_int32(items[index].index), VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(out_index++), vm_value_int32(items[index].index), VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
 
 		/* 10: delayMs */
-		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), vm_value_number(items[index].delay * 1000.0), VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(out_index++), vm_value_number(items[index].delay * 1000.0), VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
 
 		/* 11: durationMs */
-		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), vm_value_number(items[index].duration * 1000.0), VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(out_index++), vm_value_number(items[index].duration * 1000.0), VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			goto cleanup;
 
@@ -8509,12 +8804,12 @@ prelude_css_animations(
 			value = VM_VALUE_NULL;
 		}
 		roots[1] = vm_value_is_cell(value) ? vm_value_as_cell(value) : NULL;
-		status = vm_object_define(realm->heap, array, vm_value_int32(out_index++), value, VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(out_index++), value, VM_PROPERTY_DEFAULT);
 		roots[1] = NULL;
 		if (status != 0)
 			goto cleanup;
 	}
-	*result = vm_value_cell(&vm_object_now(array)->cell);
+	*result = vm_value_cell(&vm_object_now(vm_object_of(array))->cell);
 
 cleanup:
 	wb_vector_release(&listed);
@@ -8595,7 +8890,7 @@ prelude_transition_change(
 	vm_value *result)
 {
 	struct vm_string *string;
-	struct vm_object *out;
+	vm_value out;
 	const uint16_t *from;
 	uint16_t *copy;
 	size_t length;
@@ -8607,11 +8902,14 @@ prelude_transition_change(
 	int found;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &out);
+
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
 	if (count < 3U || !vm_value_is_object(args[2]))
 		return 0;
-	out = vm_object_of(args[2]);
+	out = vm_value_cell(vm_object_of(args[2]));
 
 	/* The property's name, in ASCII. */
 	status = vm_to_string(realm, args[1], &string);
@@ -8641,9 +8939,9 @@ prelude_transition_change(
 		return ENOMEM;
 	if (length != 0U)
 		memcpy(copy, from, length * sizeof(*copy));
-	status = vm_object_define(realm->heap, out, vm_value_int32(0), vm_value_number((double)serial), VM_PROPERTY_DEFAULT);
+	status = vm_object_define(realm->heap, vm_object_of(out), vm_value_int32(0), vm_value_number((double)serial), VM_PROPERTY_DEFAULT);
 	if (status == 0)
-		status = vm_object_define(realm->heap, out, vm_value_int32(1), vm_value_number(elapsed), VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(out), vm_value_int32(1), vm_value_number(elapsed), VM_PROPERTY_DEFAULT);
 	if (status == 0)
 		status = bind_units(realm, copy, length, result);
 	free(copy);
@@ -9505,20 +9803,25 @@ prelude_custom_tree(
 	struct dom_node *root;
 	struct dom_node **items;
 	struct vm_string *name;
-	struct vm_object *array;
+	vm_value array;
 	struct vm_object *roots_array;
 	struct wb_vector found;
 	struct wb_vector roots;
 	vm_value argument;
 	size_t index;
+	struct vm_object *made;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &array);
 
 	UNUSED_PARAMETER(this_value);
 	window = bind_window_of(realm);
-	status = bind_array_create(realm, &array);
+	status = bind_array_create(realm, &made);
 	if (status != 0)
 		return status;
-	*result = vm_value_cell(array);
+	array = vm_value_cell(made);
+	*result = array;
 	root = bind_node_of(js_argument(args, count, 0));
 	if (root == NULL)
 		return 0;
@@ -9539,7 +9842,7 @@ prelude_custom_tree(
 	/* Their objects. */
 	items = found.items;
 	for (index = 0; status == 0 && index < found.count; index++)
-		status = bind_array_push_node(window, array, items[index]);
+		status = bind_array_push_node(window, vm_object_of(array), items[index]);
 	items = roots.items;
 	for (index = 0; status == 0 && index < roots.count; index++)
 		status = bind_array_push_node(window, roots_array, items[index]);
@@ -9889,12 +10192,13 @@ prelude_node_rect(
 {
 	struct bind_window *window;
 	struct dom_node *node;
-	struct vm_object *array;
+	vm_value array;
 	struct bind_box box;
 	double scroll_x;
 	double scroll_y;
 	double part[4];
 	int index;
+	struct vm_object *made;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -9918,16 +10222,20 @@ prelude_node_rect(
 	part[2] = box.width;
 	part[3] = box.height;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &array);
+
 	/* Succeeded: the four numbers. */
-	status = bind_array_create(realm, &array);
+	status = bind_array_create(realm, &made);
 	if (status != 0)
 		return status;
+	array = vm_value_cell(made);
 	for (index = 0; index < 4; index++) {
-		status = vm_object_define(realm->heap, array, vm_value_int32(index), vm_value_number(part[index]), VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(index), vm_value_number(part[index]), VM_PROPERTY_DEFAULT);
 		if (status != 0)
 			return status;
 	}
-	*result = vm_value_cell(array);
+	*result = array;
 	return 0;
 }
 
@@ -9948,13 +10256,14 @@ prelude_paint_candidates(
 {
 	struct bind_window *window;
 	struct bind_paint_candidate *items;
-	struct vm_object *array;
+	vm_value array;
 	struct wb_vector list;
 	double scroll_x;
 	double scroll_y;
 	double largest;
 	size_t index;
 	int waiting;
+	struct vm_object *made;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -9988,21 +10297,26 @@ prelude_paint_candidates(
 		return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &array);
+
 	/* The flat array; the elements' wrappers are made while the array is held. */
-	status = bind_array_create(realm, &array);
+	status = bind_array_create(realm, &made);
 	if (status == 0)
-		status = vm_object_define(realm->heap, array, vm_value_int32(0), vm_value_int32(waiting != 0), VM_PROPERTY_DEFAULT);
+		array = vm_value_cell(made);
+	if (status == 0)
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(0), vm_value_int32(waiting != 0), VM_PROPERTY_DEFAULT);
 	items = list.items;
 	for (index = 0; status == 0 && index < list.count; index++) {
 		if (items[index].kind == BIND_PAINT_NONE)
 			continue;
-		status = bind_array_push_node(window, array, items[index].node);
+		status = bind_array_push_node(window, vm_object_of(array), items[index].node);
 		if (status == 0)
-			status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)vm_object_now(array)->length), vm_value_int32(items[index].kind), VM_PROPERTY_DEFAULT);
+			status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)vm_object_now(vm_object_of(array))->length), vm_value_int32(items[index].kind), VM_PROPERTY_DEFAULT);
 		if (status == 0)
-			status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)vm_object_now(array)->length), vm_value_number(items[index].size), VM_PROPERTY_DEFAULT);
+			status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)vm_object_now(vm_object_of(array))->length), vm_value_number(items[index].size), VM_PROPERTY_DEFAULT);
 		if (status == 0)
-			status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)vm_object_now(array)->length),
+			status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)vm_object_now(vm_object_of(array))->length),
 			    items[index].url != NULL ? vm_value_cell(items[index].url) : VM_VALUE_NULL, VM_PROPERTY_DEFAULT);
 	}
 	wb_vector_release(&list);
@@ -10010,7 +10324,7 @@ prelude_paint_candidates(
 		return status;
 
 	/* Succeeded: the candidates. */
-	*result = vm_value_cell(array);
+	*result = array;
 	return 0;
 }
 
@@ -10297,6 +10611,8 @@ prelude_request_done(
 	vm_value callback;
 	vm_value returned;
 	int result;
+	size_t mark;
+	size_t slot;
 	int made;
 
 	/* The record goes before the script runs, since the script may cancel others (not this one). */
@@ -10305,6 +10621,15 @@ prelude_request_done(
 	if (getenv("BROWSER_NET_DUMP") != NULL)
 		fprintf(stderr, "request %lu: done error %d status %d bytes %lu %.200s\n", pending->id, error, status, (unsigned long)length, url == NULL ? "" : url);
 	realm = window->realm;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	for (slot = 0; slot < 6U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 6U);
+	vm_pin_local(realm->heap, &callback);
+	vm_pin_local(realm->heap, &returned);
+
 	callback = vm_value_cell(pending->callback);
 	arguments[0] = vm_value_int32(error);
 	arguments[1] = vm_value_int32(status);
@@ -10331,6 +10656,9 @@ prelude_request_done(
 	result = vm_call(realm, callback, vm_value_cell(realm->global), arguments, 6, &returned);
 	(void)bind_callback_status(window, result, "a request callback");
 	prelude_request_end(pending);
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
 }
 
 /*
@@ -10351,6 +10679,8 @@ prelude_request_head(
 	vm_value arguments[5];
 	vm_value callback;
 	vm_value returned;
+	size_t mark;
+	size_t slot;
 	int result;
 
 	/* The window is kept: the script may end this request, which frees the record. */
@@ -10359,6 +10689,15 @@ prelude_request_head(
 	if (getenv("BROWSER_NET_DUMP") != NULL)
 		fprintf(stderr, "request %lu: head status %d\n", pending->id, status);
 	realm = window->realm;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	for (slot = 0; slot < 5U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 5U);
+	vm_pin_local(realm->heap, &callback);
+	vm_pin_local(realm->heap, &returned);
+
 	callback = vm_value_cell(pending->progress);
 	arguments[0] = vm_value_int32(0);
 	arguments[1] = vm_value_int32(status);
@@ -10367,6 +10706,9 @@ prelude_request_head(
 	arguments[4] = vm_value_int32(type);
 	result = vm_call(realm, callback, vm_value_cell(realm->global), arguments, 5, &returned);
 	(void)bind_callback_status(window, result, "a request progress callback");
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
 }
 
 /*
@@ -10385,6 +10727,7 @@ prelude_request_sent(
 	vm_value arguments[2];
 	vm_value callback;
 	vm_value returned;
+	size_t mark;
 	int result;
 
 	/* The window is kept: the script may end this request, which frees the record. */
@@ -10398,8 +10741,16 @@ prelude_request_sent(
 	callback = vm_value_cell(pending->upload);
 	arguments[0] = vm_value_number((double)sent);
 	arguments[1] = vm_value_number((double)total);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &returned);
+
 	result = vm_call(realm, callback, vm_value_cell(realm->global), arguments, 2, &returned);
 	(void)bind_callback_status(window, result, "a request upload callback");
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
 }
 
 /*
@@ -10419,6 +10770,7 @@ prelude_request_chunk(
 	vm_value callback;
 	vm_value returned;
 	int result;
+	size_t mark;
 	int made;
 
 	/* The bytes as a buffer. */
@@ -10427,6 +10779,15 @@ prelude_request_chunk(
 	if (getenv("BROWSER_NET_DUMP") != NULL)
 		fprintf(stderr, "request %lu: chunk %lu\n", pending->id, (unsigned long)length);
 	realm = window->realm;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 2U);
+	vm_pin_local(window->realm->heap, &callback);
+	vm_pin_local(window->realm->heap, &returned);
+
 	callback = vm_value_cell(pending->progress);
 	arguments[0] = vm_value_int32(1);
 	made = js_typed_buffer_from(realm, bytes, length, &arguments[1]);
@@ -10439,12 +10800,16 @@ prelude_request_chunk(
 			window->host.request_cancel(window->host.context, pending->handle);
 		pending->handle = NULL;
 		prelude_request_done(pending, ENOMEM, 0, NULL, NULL, NULL, 0, BIND_RESPONSE_BASIC);
-		return;
+		goto leave;
 	}
 
 	/* The script's callback. */
 	result = vm_call(realm, callback, vm_value_cell(realm->global), arguments, 2, &returned);
 	(void)bind_callback_status(window, result, "a request progress callback");
+
+leave:
+	/* Gives the slots back. */
+	vm_pin_leave(window->realm->heap, mark);
 }
 
 /* Fetch's forbidden request-header names, in lower case; names that begin with "proxy-" or "sec-" are forbidden too. */
@@ -10731,6 +11096,11 @@ prelude_send(
 	int cache;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &callback);
+	vm_pin_local(realm->heap, &progress);
+	vm_pin_local(realm->heap, &upload);
+
 	UNUSED_PARAMETER(this_value);
 	window = bind_window_of(realm);
 	callback = js_argument(args, count, 4);
@@ -10933,6 +11303,11 @@ prelude_sync_get(
 	given = 0;
 	status = prelude_utf8_argument(args, count, 0, &href, &present);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	parts[0] = VM_VALUE_UNDEFINED;
+	parts[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, parts, 2U);
+
 	/* A frame of its own origin reads no local resource (a data: URL carries its own bytes). */
 	if (status == 0 && present)
 		status = bind_window_request_origin(window, &origin, &given);
@@ -11028,6 +11403,7 @@ prelude_sync_send(
 	int has_body;
 	int credentials;
 	int mode;
+	size_t slot;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -11087,6 +11463,11 @@ prelude_sync_send(
 			fprintf(stderr, "sync request: %s %.200s (body %lu) credentials=%d mode=%d -> error %d status %d bytes %lu\n", request.method,
 			    request.href, (unsigned long)body.length, request.credentials, request.mode, status, got.status, (unsigned long)got.body.length);
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	for (slot = 0; slot < 4U; slot++)
+		parts[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, parts, 4U);
 
 	/* The response as [status, url, headerLines, body]. */
 	if (status == 0) {
@@ -11325,6 +11706,11 @@ prelude_decode_text(
 	if (string == NULL)
 		return ENOMEM;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	parts[0] = VM_VALUE_UNDEFINED;
+	parts[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, parts, 2U);
+
 	/* Succeeded: the text and the number of the encoding. */
 	parts[0] = vm_value_cell(string);
 	parts[1] = vm_value_int32(used);
@@ -11346,6 +11732,7 @@ bind_follow_hyperlink(
 	struct vm_realm *realm;
 	vm_value arguments[2];
 	vm_value returned;
+	size_t mark;
 	int status;
 
 	/* Nothing follows links before the prelude sets its function. */
@@ -11353,10 +11740,17 @@ bind_follow_hyperlink(
 	if (window->follow_hyperlink == NULL)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 2U);
+	vm_pin_local(window->realm->heap, &returned);
+
 	/* The element's object. */
 	status = bind_wrap(window, &element->node, &arguments[0]);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	arguments[1] = vm_value_boolean(user);
 
 	/* The function navigates. */
@@ -11364,13 +11758,13 @@ bind_follow_hyperlink(
 	if (status == VM_THROWN) {
 		bind_report_exception(window, realm->exception);
 		realm->exception = VM_VALUE_UNDEFINED;
-		return 0;
+		return vm_pin_return(window->realm->heap, mark, 0);
 	}
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* Succeeded: the link is followed. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /*
@@ -11392,6 +11786,8 @@ bind_submit_form(
 	struct vm_realm *realm;
 	vm_value arguments[3];
 	vm_value returned;
+	size_t mark;
+	size_t slot;
 	int status;
 
 	/* The window of the form's document, whose prelude submits it. */
@@ -11428,6 +11824,13 @@ bind_submit_form(
 	else
 		status = bind_submit_event(window, form, submitter, canceled);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	for (slot = 0; slot < 3U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 3U);
+	vm_pin_local(realm->heap, &returned);
+
 	/* The prelude's function, with the form's and the submitter's objects, unless canceled or not set yet. */
 	if (status == 0 && !*canceled && window->submit_form != NULL) {
 		arguments[1] = VM_VALUE_NULL;
@@ -11449,6 +11852,10 @@ bind_submit_form(
 	/* The roots, released whatever happened. */
 	vm_heap_remove_root(realm->heap, &roots[1]);
 	vm_heap_remove_root(realm->heap, &roots[0]);
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
+
 	return status;
 }
 
@@ -11547,7 +11954,17 @@ prelude_run(
 	vm_value function;
 	vm_value arguments[2];
 	vm_value ignored;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 2U);
+	vm_pin_argument(window->realm->heap, &first);
+	vm_pin_local(window->realm->heap, &function);
+	vm_pin_local(window->realm->heap, &ignored);
 
 	/* A heap keeps the compiled code of a source, which each of its realms runs without parsing the text again. */
 	realm = window->realm;
@@ -11556,7 +11973,8 @@ prelude_run(
 		status = prelude_compile(window, pieces, count, &function);
 	if (status != 0) {
 		realm->exception = VM_VALUE_UNDEFINED;
-		return status == ENOMEM ? status : 0;
+		status = status == ENOMEM ? status : 0;
+		return vm_pin_return(window->realm->heap, mark, status);
 	}
 	arguments[0] = first;
 	arguments[1] = vm_value_cell(realm->global);
@@ -11566,9 +11984,10 @@ prelude_run(
 		if (getenv("BROWSER_NET_DUMP") != NULL && status == VM_THROWN)
 			bind_report_exception(window, realm->exception);
 		realm->exception = VM_VALUE_UNDEFINED;
-		return status == ENOMEM ? status : 0;
+		status = status == ENOMEM ? status : 0;
+		return vm_pin_return(window->realm->heap, mark, status);
 	}
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /* Compiles a prelude source (its pieces, in order) for the heap to keep, and runs it to get its function. */
@@ -11653,762 +12072,771 @@ bind_install_prelude(
 {
 	struct vm_realm *realm;
 	struct vm_function *function;
-	struct vm_object *natives;
-	struct vm_object *shared;
+	vm_value natives;
+	vm_value shared;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &natives);
+	vm_pin_local(window->realm->heap, &shared);
 
 	/* The page's own objects over the URL parser, the document's URL and scrolling, trusted dispatch, links and node places (no prototype: no member the page could add to Object.prototype is found through it). */
 	realm = window->realm;
-	natives = vm_object_create(realm->heap, NULL);
-	if (natives == NULL)
-		return ENOMEM;
+	natives = vm_value_cell(vm_object_create(realm->heap, NULL));
+	if (natives == VM_VALUE_EMPTY)
+		return vm_pin_return(window->realm->heap, mark, ENOMEM);
 
 	/* The object the two preludes share, which the page never sees (no prototype for the page to add members to). */
-	shared = vm_object_create(realm->heap, NULL);
-	if (shared == NULL)
-		return ENOMEM;
-	status = js_builtin_value(realm, natives, "shared", vm_value_cell(shared), JS_BUILTIN_METHOD);
+	shared = vm_value_cell(vm_object_create(realm->heap, NULL));
+	if (shared == VM_VALUE_EMPTY)
+		return vm_pin_return(window->realm->heap, mark, ENOMEM);
+	status = js_builtin_value(realm, vm_object_of(natives), "shared", shared, JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "parseURL", 2, prelude_parse_url, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "parseURL", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "parseURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setURL", 1, prelude_set_url, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setURL", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "navigateFrame", 6, prelude_navigate_frame, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "navigateFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "navigateFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = bind_session_install(realm, natives);
+		status = bind_session_install(realm, vm_object_of(natives));
 	if (status == 0)
-		status = bind_compression_install(realm, natives);
+		status = bind_compression_install(realm, vm_object_of(natives));
 	if (status == 0)
-		status = bind_abort_install(realm, natives);
+		status = bind_abort_install(realm, vm_object_of(natives));
 	if (status == 0)
 		status = js_builtin_function(realm, "hasListeners", 1, prelude_has_listeners, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "hasListeners", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "hasListeners", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "keepListeners", 1, prelude_keep_listeners, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "keepListeners", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "keepListeners", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "takeListeners", 0, prelude_take_listeners, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "takeListeners", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "takeListeners", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "giveNavigation", 2, prelude_give_navigation, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "giveNavigation", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "giveNavigation", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "takeNavigation", 0, prelude_take_navigation, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "takeNavigation", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "takeNavigation", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "navigateTop", 2, prelude_navigate_top, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "navigateTop", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "navigateTop", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "openWindow", 8, prelude_open_window, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "openWindow", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "openWindow", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "canOpenWindow", 0, prelude_can_open_window, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "canOpenWindow", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "canOpenWindow", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "loadEnded", 0, prelude_load_ended, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "loadEnded", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "loadEnded", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "dropRefresh", 1, prelude_drop_refresh, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "dropRefresh", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "dropRefresh", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "refreshDropped", 0, prelude_refresh_dropped, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "refreshDropped", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "refreshDropped", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "stopLoading", 0, prelude_stop_loading, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "stopLoading", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "stopLoading", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "navigatorLocal", 0, prelude_navigator_local, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "navigatorLocal", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "navigatorLocal", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "navigatorBase", 0, prelude_navigator_base, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "navigatorBase", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "navigatorBase", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fullyActive", 0, prelude_fully_active, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "fullyActive", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "fullyActive", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "initialBlank", 0, prelude_initial_blank, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "initialBlank", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "initialBlank", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "colorScheme", 0, prelude_color_scheme, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "colorScheme", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "colorScheme", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "timeZone", 0, prelude_time_zone, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "timeZone", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "timeZone", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "language", 0, prelude_language, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "language", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "language", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "intlData", 1, prelude_intl_data, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "intlData", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "intlData", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameElement", 0, prelude_frame_element, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "frameElement", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "frameElement", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "eventTrusted", 1, prelude_event_trusted, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "eventTrusted", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "eventTrusted", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "eventUninitialize", 1, prelude_event_uninitialize, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "eventUninitialize", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "eventUninitialize", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "controlDisabled", 1, prelude_control_disabled, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "controlDisabled", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "controlDisabled", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "imageWanted", 1, prelude_image_wanted, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "imageWanted", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "imageWanted", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "controlStepMismatch", 1, prelude_control_step_mismatch, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "controlStepMismatch", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "controlStepMismatch", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "controlText", 1, prelude_control_text, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "controlText", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "controlText", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "controlSetCustomError", 2, prelude_control_set_custom_error, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "controlSetCustomError", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "controlSetCustomError", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "controlUserEdited", 1, prelude_control_user_edited, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "controlUserEdited", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "controlUserEdited", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "documentBase", 1, prelude_document_base, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "documentBase", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "documentBase", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "scrollToFragment", 1, prelude_scroll_fragment, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "scrollToFragment", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "scrollToFragment", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fire", 3, prelude_fire, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "fire", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "fire", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "elementTarget", 2, prelude_element_target, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "elementTarget", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "elementTarget", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "formQuery", 2, prelude_form_query, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "formQuery", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "formQuery", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "formBytes", 2, prelude_form_bytes, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "formBytes", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "formBytes", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "formActionAllowed", 2, prelude_form_action_allowed, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "formActionAllowed", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "formActionAllowed", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "sendForm", 4, prelude_send_form, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "sendForm", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "sendForm", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "postThrough", 4, prelude_post_through, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "postThrough", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "postThrough", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "registry", 1, prelude_registry, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "registry", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "registry", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "method", 1, prelude_method, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "method", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "method", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "publish", 2, prelude_publish, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "publish", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "publish", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "define", 3, prelude_define, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "define", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "define", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "adoptChildren", 2, prelude_adopt_children, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "adoptChildren", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "adoptChildren", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setHyperlinkFollower", 1, prelude_set_follower, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setHyperlinkFollower", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setHyperlinkFollower", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setFormSubmitter", 1, prelude_set_submitter, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setFormSubmitter", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setFormSubmitter", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setViolationHook", 1, prelude_set_violation_hook, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setViolationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setViolationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setRefreshHook", 1, prelude_set_refresh_hook, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setRefreshHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setRefreshHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setNonceReader", 1, prelude_set_nonce_reader, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setNonceReader", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setNonceReader", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "nodeRect", 1, prelude_node_rect, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "nodeRect", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "nodeRect", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "paintCandidates", 1, prelude_paint_candidates, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "paintCandidates", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "paintCandidates", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "focus", 2, prelude_focus, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "focus", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "focus", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "focused", 0, prelude_focused, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "focused", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "focused", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "hasFocus", 1, prelude_has_focus, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "hasFocus", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "hasFocus", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "caretRect", 2, prelude_caret_rect, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "caretRect", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "caretRect", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "pressExtends", 1, prelude_press_extends, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "pressExtends", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "pressExtends", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "positionAt", 3, prelude_position_at, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "positionAt", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "positionAt", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "textRects", 3, prelude_text_rects, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "textRects", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "textRects", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "rectList", 1, prelude_rect_list, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "rectList", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "rectList", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setPopover", 2, prelude_set_popover, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setPopover", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setPopover", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setCustomState", 2, prelude_set_custom_state, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setCustomState", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setCustomState", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "customAttributes", 2, prelude_custom_attributes, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "customAttributes", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "customAttributes", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "customTree", 3, prelude_custom_tree, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "customTree", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "customTree", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "javascriptURLAllowed", 1, prelude_javascript_url_allowed, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "javascriptURLAllowed", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "javascriptURLAllowed", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "javascriptURLRun", 1, prelude_javascript_url_run, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "javascriptURLRun", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "javascriptURLRun", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "importModule", 3, prelude_import_module, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "importModule", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "importModule", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setImportLoader", 1, prelude_set_import_loader, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setImportLoader", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setImportLoader", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "animationOff", 1, prelude_animation_off, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "animationOff", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "animationOff", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "numberExact", 1, prelude_number_exact, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "numberExact", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "numberExact", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "animationHeld", 2, prelude_animation_held, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "animationHeld", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "animationHeld", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "animationElapsed", 2, prelude_animation_elapsed, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "animationElapsed", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "animationElapsed", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "cssAnimations", 2, prelude_css_animations, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "cssAnimations", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "cssAnimations", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "cssAnimationControl", 3, prelude_css_animation_control, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "cssAnimationControl", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "cssAnimationControl", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "transitionChange", 3, prelude_transition_change, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "transitionChange", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "transitionChange", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "viewTransitionTime", 3, prelude_view_transition_time, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "viewTransitionTime", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionTime", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "viewTransitionNames", 0, prelude_view_transition_names, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "viewTransitionNames", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionNames", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "scriptAnimation", 12, prelude_script_animation, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "scriptAnimation", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "scriptAnimation", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "viewTransitionStyle", 3, prelude_view_transition_style, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "viewTransitionStyle", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionStyle", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "registerProperty", 4, prelude_register_property, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "registerProperty", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "registerProperty", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "sheetMark", 1, prelude_sheet_mark, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "sheetMark", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "sheetMark", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "sheetAdopt", 1, prelude_sheet_adopt, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "sheetAdopt", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "sheetAdopt", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fontsLoad", 4, prelude_fonts_load, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "fontsLoad", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "fontsLoad", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fontsDeclare", 3, prelude_fonts_declare, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "fontsDeclare", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "fontsDeclare", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fontsDrop", 2, prelude_fonts_drop, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "fontsDrop", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "fontsDrop", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fontsState", 2, prelude_fonts_state, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "fontsState", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "fontsState", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fontsWatch", 2, prelude_fonts_watch, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "fontsWatch", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "fontsWatch", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "ruleInfo", 2, prelude_rule_info, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "ruleInfo", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "ruleInfo", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "ruleReplace", 3, prelude_rule_replace, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "ruleReplace", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "ruleReplace", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "importSheet", 2, prelude_import_sheet, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "importSheet", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "importSheet", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "importRewrite", 3, prelude_import_rewrite, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "importRewrite", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "importRewrite", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "mediaQueries", 1, prelude_media_queries, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "mediaQueries", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "mediaQueries", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "containerQueries", 1, prelude_container_queries, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "containerQueries", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "containerQueries", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "sheetMedia", 1, prelude_sheet_media, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "sheetMedia", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "sheetMedia", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "sheetMediaSet", 2, prelude_sheet_media_set, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "sheetMediaSet", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "sheetMediaSet", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "viewTransition", 2, prelude_view_transition, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "viewTransition", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "viewTransition", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setFrameProxyMaker", 1, prelude_set_frame_proxy_maker, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setFrameProxyMaker", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setFrameProxyMaker", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameGlobal", 1, prelude_frame_global, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "frameGlobal", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "frameGlobal", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameHolds", 2, prelude_frame_holds, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "frameHolds", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "frameHolds", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameRemote", 1, prelude_frame_remote, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "frameRemote", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "frameRemote", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameWindowMade", 1, prelude_frame_window_made, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "frameWindowMade", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "frameWindowMade", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setAttributeNavigator", 1, prelude_set_attribute_navigator, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setAttributeNavigator", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setAttributeNavigator", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameAttributeNavigate", 2, prelude_frame_attribute_navigate, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "frameAttributeNavigate", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "frameAttributeNavigate", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setJointHook", 1, prelude_set_joint_hook, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setJointHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setJointHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "jointRecord", 2, prelude_joint_record, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "jointRecord", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "jointRecord", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "jointTraverse", 2, prelude_joint_traverse, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "jointTraverse", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "jointTraverse", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "jointLength", 0, prelude_joint_length, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "jointLength", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "jointLength", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "jointGo", 1, prelude_joint_go, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "jointGo", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "jointGo", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "historyAround", 0, prelude_history_around, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "historyAround", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "historyAround", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "historyNote", 2, prelude_history_note, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "historyNote", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "historyNote", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "historyGo", 1, prelude_history_go, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "historyGo", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "historyGo", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "windowPost", 4, prelude_window_post, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "windowPost", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "windowPost", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setStorageHook", 1, prelude_set_storage_hook, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setStorageHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setStorageHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "storagePost", 6, prelude_storage_post, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "storagePost", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "storagePost", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "windowClosed", 1, prelude_window_closed, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "windowClosed", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "windowClosed", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "windowRelative", 2, prelude_window_relative, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "windowRelative", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "windowRelative", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "windowOutOfReach", 1, prelude_window_out_of_reach, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "windowOutOfReach", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "windowOutOfReach", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "windowFrame", 2, prelude_window_frame, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "windowFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "windowFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameFind", 3, prelude_frame_find, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "frameFind", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "frameFind", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "windowNavigate", 3, prelude_window_navigate, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "windowNavigate", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "windowNavigate", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setWindowWrapper", 1, prelude_set_window_wrapper, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setWindowWrapper", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setWindowWrapper", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "sandboxFlags", 0, prelude_sandbox_flags, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "sandboxFlags", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "sandboxFlags", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "navigationEntry", 1, bind_navigation_entry, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "navigationEntry", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "navigationEntry", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "navigationRefusal", 2, bind_navigation_refusal, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "navigationRefusal", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "navigationRefusal", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setNavigationActivation", 1, prelude_set_navigation_activation, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setNavigationActivation", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setNavigationActivation", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "takeActivation", 1, prelude_take_activation, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "takeActivation", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "takeActivation", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "isOpaque", 0, prelude_is_opaque, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "isOpaque", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "isOpaque", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "secureContext", 0, prelude_secure_context, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "secureContext", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "secureContext", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "origin", 0, prelude_origin, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "origin", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "origin", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "ownsURL", 1, prelude_owns_url, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setAnimationHook", 1, prelude_set_animation_hook, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setAnimationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setAnimationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "selectionChanged", 3, prelude_selection_changed, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "selectionChanged", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "selectionChanged", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setSelectionHook", 1, prelude_set_selection_hook, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setSelectionHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setSelectionHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "compositionChanged", 1, prelude_composition_changed, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "compositionChanged", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "compositionChanged", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setEditingHook", 1, prelude_set_editing_hook, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setEditingHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setEditingHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setTransitionHook", 1, prelude_set_transition_hook, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setTransitionHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setTransitionHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "animationTick", 0, prelude_animation_tick, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "animationTick", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "animationTick", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameTime", 0, prelude_frame_time, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "frameTime", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "frameTime", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "animationCatchUp", 0, prelude_animation_catch_up, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "animationCatchUp", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "animationCatchUp", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "timelineTime", 0, prelude_timeline_time, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "timelineTime", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "timelineTime", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setTransitionLive", 1, prelude_set_transition_live, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setTransitionLive", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setTransitionLive", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "transitionSeen", 2, prelude_transition_seen, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "transitionSeen", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "transitionSeen", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "mediaMatches", 1, prelude_media_matches, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "mediaMatches", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "mediaMatches", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setMediaQueryHook", 1, prelude_set_media_query_hook, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setMediaQueryHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setMediaQueryHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setViewportHook", 1, prelude_set_viewport_hook, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setViewportHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setViewportHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setFullscreenHook", 1, prelude_set_fullscreen_hook, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setFullscreenHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setFullscreenHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fullscreenEnabled", 0, prelude_fullscreen_enabled, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "fullscreenEnabled", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "fullscreenEnabled", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "askFullscreen", 1, prelude_ask_fullscreen, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "askFullscreen", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "askFullscreen", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setFullscreen", 2, prelude_set_fullscreen, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "setFullscreen", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "setFullscreen", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fullscreenNote", 0, prelude_fullscreen_note, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "fullscreenNote", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "fullscreenNote", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "viewportExact", 0, prelude_viewport_exact, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "viewportExact", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "viewportExact", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameHold", 1, prelude_frame_hold, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "frameHold", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "frameHold", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "viewTransitionActive", 2, prelude_view_transition_active, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "viewTransitionActive", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionActive", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "viewTransitionDuration", 1, prelude_view_transition_duration, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "viewTransitionDuration", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionDuration", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "entryListBusy", 1, prelude_entry_list_busy, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "entryListBusy", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "entryListBusy", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "formCharset", 1, prelude_form_charset, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "formCharset", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "formCharset", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "requestSubmit", 2, prelude_request_submit, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "requestSubmit", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "requestSubmit", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "resetForm", 1, prelude_reset_form, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "resetForm", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "resetForm", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = bind_media_natives(realm, natives);
+		status = bind_media_natives(realm, vm_object_of(natives));
 	if (status == 0)
-		status = bind_object_url_natives(realm, natives);
+		status = bind_object_url_natives(realm, vm_object_of(natives));
 	if (status == 0)
-		status = bind_mse_natives(realm, natives);
+		status = bind_mse_natives(realm, vm_object_of(natives));
 	if (status == 0)
-		status = bind_canvas_natives(realm, natives);
+		status = bind_canvas_natives(realm, vm_object_of(natives));
 	if (status == 0)
-		status = bind_image_bitmap_natives(realm, natives);
+		status = bind_image_bitmap_natives(realm, vm_object_of(natives));
 	if (status == 0)
-		status = bind_webauthn_natives(realm, natives);
+		status = bind_webauthn_natives(realm, vm_object_of(natives));
 	if (status == 0)
-		status = bind_clipboard_natives(realm, natives);
+		status = bind_clipboard_natives(realm, vm_object_of(natives));
 	if (status == 0)
-		status = bind_port_natives(realm, natives);
+		status = bind_port_natives(realm, vm_object_of(natives));
 	if (status == 0)
-		status = bind_worker_natives(realm, natives);
+		status = bind_worker_natives(realm, vm_object_of(natives));
 	if (status == 0)
-		status = bind_navigator_natives(realm, natives);
+		status = bind_navigator_natives(realm, vm_object_of(natives));
 	if (status == 0)
-		status = bind_implementation_natives(realm, natives);
+		status = bind_implementation_natives(realm, vm_object_of(natives));
 	if (status == 0)
-		status = prelude_callback_natives(realm, natives);
+		status = prelude_callback_natives(realm, vm_object_of(natives));
 	if (status != 0)
-		return status;
-	status = prelude_run(window, prelude_source, sizeof(prelude_source) / sizeof(prelude_source[0]), vm_value_cell(natives));
+		return vm_pin_return(window->realm->heap, mark, status);
+	status = prelude_run(window, prelude_source, sizeof(prelude_source) / sizeof(prelude_source[0]), natives);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* The network objects (fetch, XMLHttpRequest, Headers, ...) over a few natives. */
-	natives = vm_object_create(realm->heap, NULL);
-	if (natives == NULL)
-		return ENOMEM;
+	natives = vm_value_cell(vm_object_create(realm->heap, NULL));
+	if (natives == VM_VALUE_EMPTY)
+		return vm_pin_return(window->realm->heap, mark, ENOMEM);
 	status = js_builtin_function(realm, "send", 5, prelude_send, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "send", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "send", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "cancel", 1, prelude_cancel, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "cancel", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "cancel", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "hasListeners", 1, prelude_has_listeners, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "hasListeners", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "hasListeners", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "syncGet", 1, prelude_sync_get, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "syncGet", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "syncGet", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	status = js_builtin_function(realm, "syncSend", 4, prelude_sync_send, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "syncSend", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "syncSend", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "headerLine", 2, prelude_header_line, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "headerLine", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "headerLine", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "decode", 1, prelude_decode, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "decode", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "decode", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "decodeText", 3, prelude_decode_text, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "decodeText", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "decodeText", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fire", 3, prelude_fire, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "fire", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "fire", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "controlDisabled", 1, prelude_control_disabled, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "controlDisabled", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "controlDisabled", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "ownsURL", 1, prelude_owns_url, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fireFormData", 2, prelude_fire_form_data, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "fireFormData", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "fireFormData", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "entryListBusy", 1, prelude_entry_list_busy, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "entryListBusy", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "entryListBusy", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "textareaWrapValue", 1, prelude_textarea_wrap_value, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "textareaWrapValue", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "textareaWrapValue", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "shared", vm_value_cell(shared), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(natives), "shared", shared, JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = bind_implementation_natives(realm, natives);
+		status = bind_implementation_natives(realm, vm_object_of(natives));
 	if (status == 0)
-		status = prelude_callback_natives(realm, natives);
+		status = prelude_callback_natives(realm, vm_object_of(natives));
 	if (status != 0)
-		return status;
-	return prelude_run(window, prelude_net_source, sizeof(prelude_net_source) / sizeof(prelude_net_source[0]), vm_value_cell(natives));
+		return vm_pin_return(window->realm->heap, mark, status);
+	status = prelude_run(window, prelude_net_source, sizeof(prelude_net_source) / sizeof(prelude_net_source[0]), natives);
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
 }
 
 /* Calls the editing hook for a host; *called is 0 without a hook, and after one that threw (which is reported). */
@@ -12424,6 +12852,8 @@ prelude_editing_call(
 	int *called)
 {
 	vm_value arguments[5];
+	size_t mark;
+	size_t slot;
 	int status;
 
 	/* Without the prelude's hook there is nothing to edit. */
@@ -12431,23 +12861,33 @@ prelude_editing_call(
 	if (window == NULL || window->detached || window->editing_hook == NULL)
 		return 0;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	for (slot = 0; slot < 5U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 5U);
+	vm_pin_argument(window->realm->heap, &data);
+	vm_pin_argument(window->realm->heap, &extra);
+
 	/* The host and what is asked of it. */
 	arguments[0] = vm_value_int32(what);
 	status = bind_wrap(window, host, &arguments[1]);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	arguments[2] = vm_value_int32(kind);
 	arguments[3] = data;
 	arguments[4] = extra;
 
 	/* The hook (one that threw is reported and does nothing). */
 	status = vm_call(window->realm, vm_value_cell(window->editing_hook), VM_VALUE_UNDEFINED, arguments, 5U, returned);
-	if (status != 0)
-		return bind_callback_status(window, status, "the editing");
+	if (status != 0) {
+		status = bind_callback_status(window, status, "the editing");
+		return vm_pin_return(window->realm->heap, mark, status);
+	}
 	*called = 1;
 
 	/* Succeeded: the hook answered. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /* Asks the editing hook for a range of an edit, into *range (left alone without one). */
@@ -12464,16 +12904,21 @@ prelude_editing_range(
 	vm_value returned;
 	int called;
 	int object;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(host->document->heap);
+	vm_pin_local(host->document->heap, &returned);
 
 	/* The hook's answer. */
 	status = prelude_editing_call(window, host, what, kind, data, extra, &returned, &called);
 	if (status != 0 || !called)
-		return status;
+		return vm_pin_return(host->document->heap, mark, status);
 	object = vm_value_is_object(returned);
 	if (object)
 		*range = vm_value_as_cell(returned);
 
 	/* Succeeded: the range, if there is one. */
-	return 0;
+	return vm_pin_return(host->document->heap, mark, 0);
 }

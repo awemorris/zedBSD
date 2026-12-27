@@ -123,41 +123,46 @@ bind_traversal_install(
 	struct bind_window *window)
 {
 	struct vm_realm *realm;
-	struct vm_object *namespace;
+	vm_value namespace;
 	struct vm_cell *root;
 	const struct traversal_constant *entry;
 	vm_value number;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &namespace);
 
 	/* The global object owns the completed ordinary constant namespace. */
 	realm = window->realm;
-	namespace = vm_object_create(realm->heap, realm->object_prototype);
-	if (namespace == NULL)
-		return ENOMEM;
-	root = &namespace->cell;
+	namespace = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (namespace == VM_VALUE_EMPTY)
+		return vm_pin_return(window->realm->heap, mark, ENOMEM);
+	root = vm_value_as_cell(namespace);
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* Numbers retain all unsigned bits instead of becoming negative int32 constants. */
 	for (entry = traversal_constants; entry->name != NULL; entry++) {
 		number = vm_value_number((double)entry->number);
-		status = js_builtin_value(realm, namespace, entry->name, number, VM_PROPERTY_ENUMERABLE);
+		status = js_builtin_value(realm, vm_object_of(namespace), entry->name, number, VM_PROPERTY_ENUMERABLE);
 		if (status != 0)
 			goto cleanup;
 	}
 
 	/* Publishes the complete namespace as a non-enumerable replaceable global binding. */
-	status = js_builtin_value(realm, realm->global, "NodeFilter", vm_value_cell(namespace), VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
+	status = js_builtin_value(realm, realm->global, "NodeFilter", namespace, VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
 
 cleanup:
 	/* The published global retains the namespace after temporary ownership ends. */
 	vm_heap_remove_root(realm->heap, &root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* Succeeded: the realm exposes the unsigned callback-interface constants. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /*
@@ -183,6 +188,7 @@ bind_create_tree_walker(
 	vm_value snapshot;
 	uint32_t mask;
 	int valid;
+	size_t mark;
 	int status;
 
 	/* Document branding precedes root, mask and filter conversions. */
@@ -209,6 +215,11 @@ bind_create_tree_walker(
 			return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &filter);
+	vm_pin_local(realm->heap, &snapshot);
+
 	/* Nullable callback-interface conversion preserves functions and callback objects. */
 	filter = js_argument(args, count, 2);
 	if (filter == VM_VALUE_UNDEFINED) {
@@ -217,7 +228,7 @@ bind_create_tree_walker(
 		valid = vm_value_is_object(filter);
 		if (!valid) {
 			status = vm_throw_type_error(realm, "The filter is not an object.");
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		}
 	}
 
@@ -226,7 +237,7 @@ bind_create_tree_walker(
 	if (document->binding_prototypes != NULL) {
 		status = vm_object_get(realm->heap, document->binding_prototypes, vm_value_int32(BIND_TREE_WALKER), &snapshot);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		prototype = vm_object_of(snapshot);
 	} else {
 		/* Borrowed methods resolve the actual Document's ordinary binding owner. */
@@ -239,7 +250,7 @@ bind_create_tree_walker(
 	/* Initializes the native graph before allocating its visible wrapper. */
 	state = vm_heap_alloc(document->heap, &walker_type, sizeof(*state));
 	if (state == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	state->root = root;
 	state->current = root;
 	state->filter = filter;
@@ -247,13 +258,13 @@ bind_create_tree_walker(
 	state_root = &state->cell;
 	status = vm_heap_add_root(document->heap, &state_root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* The wrapper retains both the native state and the relevant realm prototype. */
 	wrapper = vm_object_create(document->heap, prototype);
 	if (wrapper == NULL) {
 		vm_heap_remove_root(document->heap, &state_root);
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	}
 
 	/* The finished wrapper now owns the protected native graph. */
@@ -263,7 +274,7 @@ bind_create_tree_walker(
 	vm_heap_remove_root(document->heap, &state_root);
 
 	/* Succeeded: the walker starts at its root without invoking any filter. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -286,7 +297,15 @@ bind_filter_callback(
 	unsigned registered;
 	int callable;
 	int value_cell;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &answer);
+	vm_pin_local(realm->heap, &callback);
+	vm_pin_argument(realm->heap, &filter);
+	vm_pin_local(realm->heap, &wrapped);
 
 	/* The wrapped candidate, returned operation and conversion result may all allocate. */
 	roots[0] = NULL;
@@ -361,10 +380,10 @@ cleanup:
 
 	/* Any callback or conversion error propagates after releasing local roots. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the callback's converted filter decision is available. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Traces the root, current node, callback and candidate during user execution. */

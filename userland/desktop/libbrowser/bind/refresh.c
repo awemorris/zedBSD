@@ -89,12 +89,18 @@ refresh_task(
 {
 	struct bind_timer task;
 	vm_value arguments;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &arguments);
+	vm_pin_argument(window->realm->heap, &content);
 
 	/* The hook's argument, in an array. */
 	error = js_builtin_array(window->realm, &content, 1U, &arguments);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* The task, in the window's next round of timers (the identifier 0 is no timer's: no script can cancel it). */
 	memset(&task, 0, sizeof(task));
@@ -105,9 +111,9 @@ refresh_task(
 	task.arguments = arguments;
 	error = bind_timer_push(window, &task);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 	window->next_sequence++;
 
 	/* Succeeded: the refresh is queued. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }

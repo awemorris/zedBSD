@@ -66,87 +66,101 @@ int
 js_builtin_install_function(
 	struct vm_realm *realm)
 {
-	struct vm_function *constructor;
-	struct vm_function *has_instance;
-	struct vm_function *other;
-	struct vm_object *prototype;
-	struct vm_object *other_prototype;
-	struct vm_accessor *accessor;
+	vm_value constructor;
+	vm_value has_instance;
+	vm_value other;
+	vm_value prototype;
+	vm_value other_prototype;
+	vm_value accessor;
 	struct vm_cell *temporary;
 	vm_value thrower;
 	int kind;
+	struct vm_function *made;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &accessor);
+	vm_pin_local(realm->heap, &constructor);
+	vm_pin_local(realm->heap, &has_instance);
+	vm_pin_local(realm->heap, &other);
+	vm_pin_local(realm->heap, &other_prototype);
+	vm_pin_local(realm->heap, &prototype);
+
 	/* The constructor over the realm's Function.prototype (called or constructed alike). */
-	prototype = realm->function_prototype;
-	error = js_builtin_constructor(realm, "Function", 1, function_call_constructor, function_call_constructor, prototype, &constructor);
+	prototype = vm_value_cell(realm->function_prototype);
+	error = js_builtin_constructor(realm, "Function", 1, function_call_constructor, function_call_constructor, vm_object_of(prototype), &made);
 	if (error != 0)
-		return error;
-	constructor->data = vm_value_int32(0);
+		return vm_pin_return(realm->heap, mark, error);
+	constructor = vm_value_cell(made);
+	vm_function_of(constructor)->data = vm_value_int32(0);
 
 	/* The prototype's methods. */
-	error = js_builtin_method(realm, prototype, "apply", 2, function_apply);
+	error = js_builtin_method(realm, vm_object_of(prototype), "apply", 2, function_apply);
 	if (error != 0)
-		return error;
-	error = js_builtin_method(realm, prototype, "bind", 1, function_bind);
+		return vm_pin_return(realm->heap, mark, error);
+	error = js_builtin_method(realm, vm_object_of(prototype), "bind", 1, function_bind);
 	if (error != 0)
-		return error;
-	error = js_builtin_method(realm, prototype, "call", 1, function_call);
+		return vm_pin_return(realm->heap, mark, error);
+	error = js_builtin_method(realm, vm_object_of(prototype), "call", 1, function_call);
 	if (error != 0)
-		return error;
-	error = js_builtin_method(realm, prototype, "toString", 0, function_to_string);
+		return vm_pin_return(realm->heap, mark, error);
+	error = js_builtin_method(realm, vm_object_of(prototype), "toString", 0, function_to_string);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Retain unpublished method and accessor cells before their property keys allocate. */
 	temporary = NULL;
 	error = vm_heap_add_root(realm->heap, &temporary);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Symbol.hasInstance (neither writable, enumerable nor configurable), which instanceof recognizes. */
-	error = js_builtin_function(realm, "[Symbol.hasInstance]", 1, function_has_instance, NULL, &has_instance);
+	error = js_builtin_function(realm, "[Symbol.hasInstance]", 1, function_has_instance, NULL, &made);
 	if (error != 0)
 		goto cleanup;
-	temporary = &has_instance->object.cell;
-	error = js_builtin_symbol_value(realm, prototype, VM_SYMBOL_HAS_INSTANCE, vm_value_cell(has_instance), 0);
+	has_instance = vm_value_cell(made);
+	temporary = vm_value_as_cell(has_instance);
+	error = js_builtin_symbol_value(realm, vm_object_of(prototype), VM_SYMBOL_HAS_INSTANCE, has_instance, 0);
 	if (error != 0)
 		goto cleanup;
-	realm->intrinsics[VM_INTRINSIC_HAS_INSTANCE] = &has_instance->object;
+	realm->intrinsics[VM_INTRINSIC_HAS_INSTANCE] = vm_object_of(has_instance);
 	temporary = NULL;
 
 	/* caller and arguments: accessors that throw (AddRestrictedFunctionProperties). */
 	thrower = vm_value_cell(realm->intrinsics[VM_INTRINSIC_THROW_TYPE_ERROR]);
-	accessor = vm_accessor_create(realm->heap, thrower, thrower);
-	if (accessor == NULL) {
+	accessor = vm_value_cell(vm_accessor_create(realm->heap, thrower, thrower));
+	if (accessor == VM_VALUE_EMPTY) {
 		error = ENOMEM;
 		goto cleanup;
 	}
 
 	/* The first property definition can allocate before publishing the accessor. */
-	temporary = &accessor->cell;
-	error = js_builtin_value(realm, prototype, "caller", vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
+	temporary = vm_value_as_cell(accessor);
+	error = js_builtin_value(realm, vm_object_of(prototype), "caller", accessor, VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		goto cleanup;
-	error = js_builtin_value(realm, prototype, "arguments", vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
+	error = js_builtin_value(realm, vm_object_of(prototype), "arguments", accessor, VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
 
 	/* The other kinds' prototypes, and their constructors, which inherit from Function and are not globals. */
 	for (kind = 1; error == 0 && kind < 4; kind++) {
-		other_prototype = vm_object_create(realm->heap, prototype);
-		if (other_prototype == NULL) {
+		other_prototype = vm_value_cell(vm_object_create(realm->heap, vm_object_of(prototype)));
+		if (other_prototype == VM_VALUE_EMPTY) {
 			error = ENOMEM;
 			goto cleanup;
 		}
-		realm->intrinsics[function_kind_prototypes[kind]] = other_prototype;
-		error = js_builtin_function(realm, function_kind_names[kind], 1, function_call_constructor, function_call_constructor, &other);
+		realm->intrinsics[function_kind_prototypes[kind]] = vm_object_of(other_prototype);
+		error = js_builtin_function(realm, function_kind_names[kind], 1, function_call_constructor, function_call_constructor, &made);
 		if (error != 0)
 			goto cleanup;
-		temporary = &other->object.cell;
-		other->data = vm_value_int32(kind);
-		vm_object_put_prototype(realm->heap, &vm_function_now(other)->object, &constructor->object);
-		error = js_builtin_value(realm, &other->object, "prototype", vm_value_cell(other_prototype), 0);
+		other = vm_value_cell(made);
+		temporary = vm_value_as_cell(other);
+		vm_function_of(other)->data = vm_value_int32(kind);
+		vm_object_put_prototype(realm->heap, &vm_function_now(vm_function_of(other))->object, vm_object_of(constructor));
+		error = js_builtin_value(realm, vm_object_of(other), "prototype", other_prototype, 0);
 		if (error == 0)
-			error = js_builtin_value(realm, other_prototype, "constructor", vm_value_cell(other), VM_PROPERTY_CONFIGURABLE);
+			error = js_builtin_value(realm, vm_object_of(other_prototype), "constructor", other, VM_PROPERTY_CONFIGURABLE);
 	}
 
 cleanup:
@@ -155,10 +169,10 @@ cleanup:
 
 	/* Report a failed installation without claiming all methods exist. */
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: Function is installed. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Marks only argument values already returned by apply's indexed getters. */
@@ -518,6 +532,11 @@ function_apply(
 		return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &array);
+	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_local(realm->heap, &value);
+
 	/* No array: no arguments. */
 	array = js_argument(args, count, 1);
 	if (array == VM_VALUE_UNDEFINED || array == VM_VALUE_NULL) {
@@ -590,8 +609,8 @@ function_bind(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_object *prototype;
-	struct vm_function *bound;
+	vm_value prototype;
+	vm_value bound;
 	struct vm_cell *roots[5];
 	vm_native construct;
 	vm_value *data;
@@ -605,6 +624,7 @@ function_bind(
 	unsigned registered;
 	int callable;
 	int constructor;
+	struct vm_function *made;
 	int status;
 
 	/* Only a function can be bound. */
@@ -629,6 +649,15 @@ function_bind(
 	data[FUNCTION_BOUND_THIS] = js_argument(args, count, 0);
 	for (index = 0; index < bound_count; index++)
 		data[FUNCTION_BOUND_ARGS + index] = args[index + 1U];
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &bound);
+	vm_pin_local(realm->heap, &data_array);
+	vm_pin_local(realm->heap, &length);
+	vm_pin_local(realm->heap, &name);
+	vm_pin_local(realm->heap, &prototype);
+	vm_pin_local(realm->heap, &prototype_value);
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* Retain the collectible realm, private data array and unpublished bound function. */
 	roots[0] = NULL;
@@ -660,10 +689,10 @@ function_bind(
 	status = vm_get_prototype(realm, vm_object_of(this_value), &prototype_value);
 	if (status != 0)
 		goto cleanup;
-	prototype = NULL;
+	prototype = VM_VALUE_EMPTY;
 	if (prototype_value != VM_VALUE_NULL) {
-		prototype = vm_object_of(prototype_value);
-		roots[3] = &prototype->cell;
+		prototype = vm_value_cell(vm_object_of(prototype_value));
+		roots[3] = vm_value_as_cell(prototype);
 	}
 
 	/* The bound function: a constructor when its target is one, with the target's prototype. */
@@ -671,22 +700,23 @@ function_bind(
 	construct = NULL;
 	if (constructor)
 		construct = function_bound_construct;
-	status = js_builtin_function(realm, "", 0, function_bound_call, construct, &bound);
+	status = js_builtin_function(realm, "", 0, function_bound_call, construct, &made);
 	if (status != 0)
 		goto cleanup;
-	roots[2] = &bound->object.cell;
-	bound->data = data_array;
-	bound->bound_target = this_value;
-	vm_object_put_prototype(realm->heap, &bound->object, prototype);
-	vm_heap_barrier_value(realm->heap, &bound->object.cell, data_array);
-	vm_heap_barrier_value(realm->heap, &bound->object.cell, this_value);
+	bound = vm_value_cell(made);
+	roots[2] = vm_value_as_cell(bound);
+	vm_function_of(bound)->data = data_array;
+	vm_function_of(bound)->bound_target = this_value;
+	vm_object_put_prototype(realm->heap, vm_object_of(bound), vm_object_of(prototype));
+	vm_heap_barrier_value(realm->heap, vm_value_as_cell(bound), data_array);
+	vm_heap_barrier_value(realm->heap, vm_value_as_cell(bound), this_value);
 
 	/* Its length and name from the target's. */
 	name = VM_VALUE_UNDEFINED;
 	status = function_bound_length(realm, this_value, bound_count, &length);
 	if (status != 0)
 		goto cleanup;
-	status = js_builtin_value(realm, &bound->object, "length", length, VM_PROPERTY_CONFIGURABLE);
+	status = js_builtin_value(realm, vm_object_of(bound), "length", length, VM_PROPERTY_CONFIGURABLE);
 	if (status != 0)
 		goto cleanup;
 
@@ -695,12 +725,12 @@ function_bind(
 	if (status != 0)
 		goto cleanup;
 	roots[4] = vm_value_as_cell(name);
-	status = js_builtin_value(realm, &bound->object, "name", name, VM_PROPERTY_CONFIGURABLE);
+	status = js_builtin_value(realm, vm_object_of(bound), "name", name, VM_PROPERTY_CONFIGURABLE);
 	if (status != 0)
 		goto cleanup;
 
 	/* Succeeded: the bound function. */
-	*result = vm_value_cell(bound);
+	*result = bound;
 	status = 0;
 
 cleanup:
@@ -772,6 +802,9 @@ function_to_string(
 		status = function_source_text(realm, ((struct vm_function *)object)->code, result);
 		return status;
 	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &value);
 
 	/* function NAME() { [native code] } (a class of the browser's own code too), the name when it is a string. */
 	wb_buffer_init(&text);
@@ -940,47 +973,56 @@ function_bound_length(
 	double number;
 	int found;
 	int is_number;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &descriptor.getter);
+	vm_pin_local(realm->heap, &descriptor.setter);
+	vm_pin_local(realm->heap, &descriptor.value);
+	vm_pin_argument(realm->heap, &target);
+	vm_pin_local(realm->heap, &value);
 
 	/* 0 unless the target has its own length. */
 	*length = vm_value_int32(0);
 	key = vm_key_from_ascii(realm->heap, "length");
 	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	status = vm_get_own_property(realm, vm_object_of(target), key, &descriptor, &found);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* A missing descriptor follows the absence path after errors have been excluded. */
 	if (!found)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* The target's length, when a number. */
 	status = vm_get(realm, target, key, &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	is_number = vm_value_is_number(value);
 	if (!is_number)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* Infinity stays; -Infinity is 0; otherwise the integer less the bound arguments. */
 	number = vm_value_as_number(value);
 	if (number == INFINITY) {
 		*length = value;
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/* The integer less the bound arguments. */
 	status = js_builtin_integer(realm, value, &number);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	number -= (double)bound_count;
 	if (number < 0.0)
 		number = 0.0;
 
 	/* Succeeded: the length. */
 	*length = vm_value_number(number);
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Makes a bound function's name: "bound " and the target's name when it is a string. */
@@ -998,20 +1040,25 @@ function_bound_name(
 	unsigned index;
 	unsigned registered;
 	int is_string;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 
 	/* The target's name, or the empty string. */
 	key = vm_key_from_ascii(realm->heap, "name");
 	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	status = vm_get(realm, target, key, &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	is_string = vm_value_is_string(value);
 	if (!is_string) {
 		status = js_builtin_string(realm, "", &value);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* Retain a getter-created target name and unpublished prefix during concat. */
@@ -1053,10 +1100,10 @@ cleanup:
 
 	/* A failed prefix or concat cannot publish a partial name. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the caller receives the completed bound name. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Appends ASCII text to a list of UTF-16 units. */

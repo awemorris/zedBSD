@@ -25,11 +25,17 @@ js_builtin_install_proxy(
 	struct vm_realm *realm)
 {
 	struct vm_cell *roots[3];
-	struct vm_function *constructor;
+	vm_value constructor;
 	struct vm_function *method;
 	unsigned index;
 	unsigned registered;
+	struct vm_function *made;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &constructor);
 
 	/* Acquire empty placeholders before the first function or cold property-key allocation. */
 	memset(roots, 0, sizeof(roots));
@@ -47,20 +53,21 @@ js_builtin_install_proxy(
 	}
 
 	/* The function factory creates only name and length, so Proxy gains no own prototype property. */
-	status = js_builtin_function(realm, "Proxy", 2, proxy_construct, proxy_construct, &constructor);
+	status = js_builtin_function(realm, "Proxy", 2, proxy_construct, proxy_construct, &made);
 	if (status != 0)
 		goto cleanup;
-	roots[1] = &constructor->object.cell;
+	constructor = vm_value_cell(made);
+	roots[1] = vm_value_as_cell(constructor);
 	status = js_builtin_function(realm, "revocable", 2, proxy_revocable, NULL, &method);
 	if (status != 0)
 		goto cleanup;
 
 	/* The method must survive key creation before its constructor property owns it. */
 	roots[2] = &method->object.cell;
-	status = js_builtin_value(realm, &constructor->object, "revocable", vm_value_cell(method), JS_BUILTIN_METHOD);
+	status = js_builtin_value(realm, vm_object_of(constructor), "revocable", vm_value_cell(method), JS_BUILTIN_METHOD);
 	if (status != 0)
 		goto cleanup;
-	status = js_builtin_value(realm, realm->global, "Proxy", vm_value_cell(constructor), JS_BUILTIN_METHOD);
+	status = js_builtin_value(realm, realm->global, "Proxy", constructor, JS_BUILTIN_METHOD);
 	if (status != 0)
 		goto cleanup;
 
@@ -73,10 +80,10 @@ cleanup:
 
 	/* Preserve allocation, key-definition and registration errors. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the realm's global object owns the complete Proxy surface. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Require construction before delegating input validation and creation to the actual VM operation. */
@@ -117,14 +124,20 @@ proxy_revocable(
 	vm_value *result)
 {
 	struct vm_cell *roots[4];
-	struct vm_function *revoker;
-	struct vm_object *pair;
+	vm_value revoker;
+	vm_value pair;
 	vm_value proxy;
 	unsigned index;
 	unsigned registered;
+	struct vm_function *made;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &pair);
+	vm_pin_local(realm->heap, &proxy);
+	vm_pin_local(realm->heap, &revoker);
 
 	/* Root the input realm and all fresh results before any factory can collect. */
 	memset(roots, 0, sizeof(roots));
@@ -145,29 +158,30 @@ proxy_revocable(
 	if (status != 0)
 		goto cleanup;
 	roots[1] = vm_value_as_cell(proxy);
-	status = js_builtin_function(realm, "", 0, proxy_revoke, NULL, &revoker);
+	status = js_builtin_function(realm, "", 0, proxy_revoke, NULL, &made);
 	if (status != 0)
 		goto cleanup;
+	revoker = vm_value_cell(made);
 
 	/* The revoker's normal traced native data represents its private RevocableProxy slot. */
-	roots[2] = &revoker->object.cell;
-	revoker->data = proxy;
-	vm_heap_barrier_value(realm->heap, &revoker->object.cell, proxy);
-	pair = vm_object_create(realm->heap, realm->object_prototype);
-	if (pair == NULL) {
+	roots[2] = vm_value_as_cell(revoker);
+	vm_function_of(revoker)->data = proxy;
+	vm_heap_barrier_value(realm->heap, vm_value_as_cell(revoker), proxy);
+	pair = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (pair == VM_VALUE_EMPTY) {
 		status = ENOMEM;
 		goto cleanup;
 	}
 
 	/* Publish proxy before revoke, with ordinary writable/enumerable/configurable own properties. */
-	roots[3] = &pair->cell;
-	status = js_builtin_value(realm, pair, "proxy", proxy, VM_PROPERTY_DEFAULT);
+	roots[3] = vm_value_as_cell(pair);
+	status = js_builtin_value(realm, vm_object_of(pair), "proxy", proxy, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
-	status = js_builtin_value(realm, pair, "revoke", vm_value_cell(revoker), VM_PROPERTY_DEFAULT);
+	status = js_builtin_value(realm, vm_object_of(pair), "revoke", revoker, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
-	*result = vm_value_cell(pair);
+	*result = pair;
 
 cleanup:
 	/* No collector registry entry may outlive its native placeholder storage. */

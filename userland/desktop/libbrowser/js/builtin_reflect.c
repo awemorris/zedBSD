@@ -89,26 +89,31 @@ js_builtin_install_reflect(
 	struct vm_realm *realm)
 {
 	const struct reflect_entry *entry;
-	struct vm_object *reflect;
+	vm_value reflect;
+	size_t mark;
 	int error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &reflect);
+
 	/* The ordinary object, a global like Math. */
-	reflect = vm_object_create(realm->heap, realm->object_prototype);
-	if (reflect == NULL)
-		return ENOMEM;
-	error = js_builtin_value(realm, realm->global, "Reflect", vm_value_cell(reflect), JS_BUILTIN_METHOD);
+	reflect = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (reflect == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	error = js_builtin_value(realm, realm->global, "Reflect", reflect, JS_BUILTIN_METHOD);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Each function as a method of the namespace. */
 	for (entry = reflect_functions; entry->name != NULL; entry++) {
-		error = js_builtin_method(realm, reflect, entry->name, entry->length, entry->native);
+		error = js_builtin_method(realm, vm_object_of(reflect), entry->name, entry->length, entry->native);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* Succeeded: the realm has Reflect. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Reflect.apply(target, thisArgument, argumentsList). */
@@ -126,6 +131,9 @@ reflect_apply(
 	int status;
 
 	UNUSED_PARAMETER(this_value);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &target);
 
 	/* Only a function can be called, refused before the list is read. */
 	target = js_argument(args, count, 0);
@@ -163,6 +171,10 @@ reflect_construct(
 	int status;
 
 	UNUSED_PARAMETER(this_value);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &new_target);
+	vm_pin_local(realm->heap, &target);
 
 	/* The target must be a constructor. */
 	target = js_argument(args, count, 0);
@@ -204,19 +216,28 @@ reflect_define_property(
 	vm_value *result)
 {
 	struct vm_descriptor descriptor;
-	struct vm_object *object;
+	vm_value object;
 	struct vm_cell *key_root;
 	vm_value key;
 	int is_cell;
 	int done;
+	struct vm_object *made;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &descriptor.getter);
+	vm_pin_local(realm->heap, &descriptor.setter);
+	vm_pin_local(realm->heap, &descriptor.value);
+	vm_pin_local(realm->heap, &key);
+	vm_pin_local(realm->heap, &object);
+
 	/* The object and the key. */
-	status = reflect_target_key(realm, args, count, "Reflect.defineProperty called on non-object", &object, &key);
+	status = reflect_target_key(realm, args, count, "Reflect.defineProperty called on non-object", &made, &key);
 	if (status != 0)
 		return status;
+	object = vm_value_cell(made);
 
 	/* The converted key survives the descriptor's getters. */
 	key_root = NULL;
@@ -234,7 +255,7 @@ reflect_define_property(
 	status = vm_heap_add_tracer(realm->heap, reflect_descriptor_trace, &descriptor);
 	if (status != 0)
 		goto cleanup;
-	status = vm_define_own_property(realm, object, key, &descriptor, &done);
+	status = vm_define_own_property(realm, vm_object_of(object), key, &descriptor, &done);
 	vm_heap_remove_tracer(realm->heap, reflect_descriptor_trace, &descriptor);
 
 cleanup:
@@ -263,6 +284,9 @@ reflect_delete_property(
 	int status;
 
 	UNUSED_PARAMETER(this_value);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &key);
 
 	/* The object and the key. */
 	status = reflect_target_key(realm, args, count, "Reflect.deleteProperty called on non-object", &object, &key);
@@ -294,6 +318,9 @@ reflect_get(
 	int status;
 
 	UNUSED_PARAMETER(this_value);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &key);
 
 	/* The object and the key. */
 	status = reflect_target_key(realm, args, count, "Reflect.get called on non-object", &object, &key);
@@ -330,6 +357,12 @@ reflect_get_own_property_descriptor(
 	int status;
 
 	UNUSED_PARAMETER(this_value);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &descriptor.getter);
+	vm_pin_local(realm->heap, &descriptor.setter);
+	vm_pin_local(realm->heap, &descriptor.value);
+	vm_pin_local(realm->heap, &key);
 
 	/* The object and the key. */
 	status = reflect_target_key(realm, args, count, "Reflect.getOwnPropertyDescriptor called on non-object", &object, &key);
@@ -398,6 +431,9 @@ reflect_has(
 	int status;
 
 	UNUSED_PARAMETER(this_value);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &key);
 
 	/* The object and the key. */
 	status = reflect_target_key(realm, args, count, "Reflect.has called on non-object", &object, &key);
@@ -469,8 +505,11 @@ reflect_own_keys(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+
 	/* The keys stay alive while the indices become strings and the array is made. */
 	wb_vector_init(&keys, sizeof(vm_value));
+	vm_pin_wb_vector(realm->heap, &keys);
 	traced = 0;
 	status = vm_heap_add_tracer(realm->heap, reflect_keys_trace, &keys);
 	if (status != 0)
@@ -555,6 +594,9 @@ reflect_set(
 	int status;
 
 	UNUSED_PARAMETER(this_value);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &key);
 
 	/* The object and the key. */
 	status = reflect_target_key(realm, args, count, "Reflect.set called on non-object", &object, &key);
@@ -690,6 +732,7 @@ reflect_list_fill(
 	uint32_t length;
 	uint32_t index;
 	int is_object;
+	size_t mark;
 	int status;
 
 	/* An empty list until it is read. */
@@ -704,32 +747,37 @@ reflect_list_fill(
 		return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &element);
+	vm_pin_argument(realm->heap, &value);
+
 	/* The list's length (LengthOfArrayLike). */
 	status = js_builtin_length(realm, value, &length);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	allocation_count = (size_t)length + 1U;
 	list->values = calloc(allocation_count, sizeof(vm_value));
 	if (list->values == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 
 	/* A returned getter value may have no other owner before the next getter. */
 	status = vm_heap_add_tracer(realm->heap, reflect_list_trace, list);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	list->traced = 1;
 
 	/* Each element in index order. */
 	for (index = 0; index < length; index++) {
 		status = vm_get(realm, value, vm_value_int32((int32_t)index), &element);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		list->values[index] = element;
 		list->filled = index + 1U;
 	}
 
 	/* Succeeded: the list. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Stops tracing a native argument list and frees it. */

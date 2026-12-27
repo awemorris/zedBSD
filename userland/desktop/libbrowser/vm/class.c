@@ -40,18 +40,27 @@ vm_class_setup(
 	vm_value *prototype)
 {
 	struct vm_function *function;
-	struct vm_object *made;
+	vm_value made;
 	struct vm_object *proto_parent;
-	struct vm_object *constructor_parent;
+	vm_value constructor_parent;
 	vm_value parent_prototype;
 	vm_value key;
 	int is_constructor;
 	int is_object;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &constructor);
+	vm_pin_local(realm->heap, &constructor_parent);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_argument(realm->heap, &parent);
+	vm_pin_local(realm->heap, &parent_prototype);
 
 	/* Without a heritage: Object.prototype and Function.prototype. */
 	proto_parent = realm->object_prototype;
-	constructor_parent = realm->function_prototype;
+	constructor_parent = vm_value_cell(realm->function_prototype);
 
 	/* extends null: a prototype with no prototype, and an ordinary constructor. */
 	if (parent == VM_VALUE_NULL)
@@ -63,76 +72,76 @@ vm_class_setup(
 		if (!is_constructor) {
 			status = vm_throw_type_error(realm, "A class can extend a constructor or null, and this value is not a constructor");
 			if (status != 0)
-				return status;
+				return vm_pin_return(realm->heap, mark, status);
 
 			/* Succeeded: the native class refusal follows its existing throw contract. */
-			return 0;
+			return vm_pin_return(realm->heap, mark, 0);
 		}
 
 		/* Its prototype property, an object or null. */
 		key = vm_key_from_ascii(realm->heap, "prototype");
 		if (key == VM_VALUE_EMPTY)
-			return ENOMEM;
+			return vm_pin_return(realm->heap, mark, ENOMEM);
 
 		/* Reads the actual parent's prototype before classifying its returned value. */
 		status = vm_get(realm, parent, key, &parent_prototype);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 
 		/* Only an object or null can enter the instance prototype chain. */
 		is_object = vm_value_is_object(parent_prototype);
 		if (!is_object && parent_prototype != VM_VALUE_NULL) {
 			status = vm_throw_type_error(realm, "The prototype of the extended constructor is neither an object nor null");
 			if (status != 0)
-				return status;
+				return vm_pin_return(realm->heap, mark, status);
 
 			/* Succeeded: the native class refusal follows its existing throw contract. */
-			return 0;
+			return vm_pin_return(realm->heap, mark, 0);
 		}
 
 		/* The chains. */
 		proto_parent = NULL;
 		if (is_object)
 			proto_parent = vm_object_of(parent_prototype);
-		constructor_parent = vm_object_of(parent);
+		constructor_parent = vm_value_cell(vm_object_of(parent));
 	}
 
 	/* The prototype object, the constructor's home object too (for super in it). */
-	made = vm_object_create(realm->heap, proto_parent);
-	if (made == NULL)
-		return ENOMEM;
+	made = vm_value_cell(vm_object_create(realm->heap, proto_parent));
+	if (made == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 
 	/* Retains the new home object through the constructor's native data edge. */
 	function = vm_function_of(constructor);
-	vm_object_put_prototype(realm->heap, &function->object, constructor_parent);
-	function->data = vm_value_cell(made);
-	vm_heap_barrier(realm->heap, &function->object.cell, made);
+	vm_object_put_prototype(realm->heap, &function->object, vm_object_of(constructor_parent));
+	function->data = made;
+	vm_heap_barrier(realm->heap, &function->object.cell, vm_object_of(made));
 
 	/* constructor.prototype, fixed. */
 	key = vm_key_from_ascii(realm->heap, "prototype");
 	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 
 	/* Defines the constructor's fixed prototype after its native key is available. */
-	status = vm_object_define(realm->heap, &function->object, key, vm_value_cell(made), 0);
+	status = vm_object_define(realm->heap, &function->object, key, made, 0);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* prototype.constructor, not enumerable. */
 	key = vm_key_from_ascii(realm->heap, "constructor");
 	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 
 	/* Gives the completed prototype its reciprocal non-enumerable constructor. */
-	status = vm_object_define(realm->heap, made, key, constructor, VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
+	status = vm_object_define(realm->heap, vm_object_of(made), key, constructor, VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Publishes the completed instance prototype after both reciprocal properties exist. */
-	*prototype = vm_value_cell(made);
+	*prototype = made;
 
 	/* Succeeded: the class's native constructor and prototype chains are installed. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -150,12 +159,13 @@ vm_define_method(
 	uint32_t kind)
 {
 	struct vm_function *method;
-	struct vm_object *object;
+	vm_value object;
 	struct vm_property property;
 	struct vm_accessor *accessor;
 	vm_value getter;
 	vm_value setter;
 	int found;
+	size_t mark;
 	int status;
 
 	/* The function remembers where it lives (a bytecode method's data is its home object). */
@@ -165,23 +175,31 @@ vm_define_method(
 		vm_heap_barrier_value(realm->heap, &method->object.cell, home);
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &function);
+	vm_pin_argument(realm->heap, &key);
+	vm_pin_local(realm->heap, &object);
+
 	/* A method: a writable, configurable data property. */
-	object = vm_object_of(home);
+	object = vm_value_cell(vm_object_of(home));
 	if (kind == 0U) {
-		status = vm_object_define(realm->heap, object, key, function, VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
+		status = vm_object_define(realm->heap, vm_object_of(object), key, function, VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 
 		/* Succeeded: the native method has its class home and ordinary descriptor. */
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/* An accessor's half joins the other half already there. */
 	getter = VM_VALUE_UNDEFINED;
 	setter = VM_VALUE_UNDEFINED;
-	found = vm_object_get_own(realm->heap, object, key, &property);
-	if (found < 0)
-		return vm_lookup_status(found);
+	found = vm_object_get_own(realm->heap, vm_object_of(object), key, &property);
+	if (found < 0) {
+		status = vm_lookup_status(found);
+		return vm_pin_return(realm->heap, mark, status);
+	}
 
 	/* Present descriptors retain their ordinary accessor and attribute rules. */
 	if (found && (property.attributes & VM_PROPERTY_ACCESSOR) != 0U) {
@@ -200,15 +218,15 @@ vm_define_method(
 	/* The accessor property, configurable and not enumerable. */
 	accessor = vm_accessor_create(realm->heap, getter, setter);
 	if (accessor == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 
 	/* Publishes the completed accessor pair under the class's ordinary method key. */
-	status = vm_object_define(realm->heap, object, key, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
+	status = vm_object_define(realm->heap, vm_object_of(object), key, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the accessor is defined. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -234,7 +252,7 @@ vm_set_function_name(
 	struct vm_string *name;
 	struct vm_string *head;
 	struct vm_cell *roots[2];
-	struct vm_object *object;
+	vm_value object;
 	vm_value name_key;
 	vm_value original;
 	unsigned registered;
@@ -242,33 +260,41 @@ vm_set_function_name(
 	int is_cell;
 	int is_int32;
 	int found;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &key);
+	vm_pin_local(realm->heap, &object);
 
 	/* Only a bytecode function is named. */
 	is_object = vm_value_is_object(function);
 	if (!is_object)
-		return 0;
-	object = vm_object_of(function);
-	if (object->kind != VM_KIND_FUNCTION)
-		return 0;
-	code = ((struct vm_function *)object)->code;
+		return vm_pin_return(realm->heap, mark, 0);
+	object = vm_value_cell(vm_object_of(function));
+	if (vm_object_of(object)->kind != VM_KIND_FUNCTION)
+		return vm_pin_return(realm->heap, mark, 0);
+	code = ((struct vm_function *)vm_object_of(object))->code;
 	if (code == NULL)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* Its own name must still be the one its code gave (a class's static name member stays). */
 	name_key = vm_key_from_ascii(realm->heap, "name");
 	if (name_key == VM_VALUE_EMPTY)
-		return ENOMEM;
-	found = vm_object_get_own(realm->heap, object, name_key, &property);
-	if (found < 0)
-		return vm_lookup_status(found);
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	found = vm_object_get_own(realm->heap, vm_object_of(object), name_key, &property);
+	if (found < 0) {
+		status = vm_lookup_status(found);
+		return vm_pin_return(realm->heap, mark, status);
+	}
 	if (!found || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	original = VM_VALUE_EMPTY;
 	if (code->name != NULL)
 		original = vm_value_cell(code->name);
 	if (*property.value != original)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* The key's kind: an index, a string, a symbol or a private name. */
 	is_int32 = vm_value_is_int32(key);
@@ -280,7 +306,7 @@ vm_set_function_name(
 	if (type == &vm_symbol_type)
 		symbol = (struct vm_symbol *)vm_value_as_cell(key);
 	if (!is_int32 && type != &vm_string_type && symbol == NULL)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* The parts being joined stay alive while the next one is allocated. */
 	roots[0] = NULL;
@@ -343,7 +369,7 @@ vm_set_function_name(
 
 	/* The name, configurable and neither writable nor enumerable. */
 	roots[1] = &name->cell;
-	status = vm_object_define(realm->heap, object, name_key, vm_value_cell(name), VM_PROPERTY_CONFIGURABLE);
+	status = vm_object_define(realm->heap, vm_object_of(object), name_key, vm_value_cell(name), VM_PROPERTY_CONFIGURABLE);
 
 cleanup:
 	/* The parts are owned by the function's name, or no longer needed. */
@@ -352,10 +378,10 @@ cleanup:
 		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the function has the key's name. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Reads the super base: the home object's prototype, or null. */
@@ -386,16 +412,28 @@ vm_get_super(
 	vm_value *result)
 {
 	vm_value converted;
+	size_t mark;
 	int status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &base);
+	vm_pin_local(realm->heap, &converted);
+	vm_pin_argument(realm->heap, &this_value);
+
 	*result = VM_VALUE_UNDEFINED;
-	if (!vm_value_is_object(base))
-		return vm_throw_type_error(realm, "Cannot read properties of null");
+	if (!vm_value_is_object(base)) {
+		status = vm_throw_type_error(realm, "Cannot read properties of null");
+		return vm_pin_return(realm->heap, mark, status);
+	}
 	status = vm_to_key(realm, *key, &converted);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	*key = converted;
-	return vm_get_receiver(realm, base, converted, this_value, result);
+	status = vm_get_receiver(realm, base, converted, this_value, result);
+
+	/* Gives the answer back. */
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /* Writes super[key] = value. */
@@ -410,19 +448,31 @@ vm_put_super(
 {
 	vm_value converted;
 	int done;
+	size_t mark;
 	int status;
 
-	if (!vm_value_is_object(base))
-		return vm_throw_type_error(realm, "Cannot set properties of null");
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &base);
+	vm_pin_local(realm->heap, &converted);
+	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_argument(realm->heap, &value);
+
+	if (!vm_value_is_object(base)) {
+		status = vm_throw_type_error(realm, "Cannot set properties of null");
+		return vm_pin_return(realm->heap, mark, status);
+	}
 	status = vm_to_key(realm, key, &converted);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	status = vm_set_receiver(realm, vm_object_of(base), converted, value, this_value, &done);
 	if (status != 0)
-		return status;
-	if (!done && strict)
-		return vm_throw_type_error(realm, "Cannot assign to read only property");
-	return 0;
+		return vm_pin_return(realm->heap, mark, status);
+	if (!done && strict) {
+		status = vm_throw_type_error(realm, "Cannot assign to read only property");
+		return vm_pin_return(realm->heap, mark, status);
+	}
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -541,6 +591,7 @@ vm_private_set(
 	struct vm_accessor *accessor;
 	vm_value ignored;
 	int found;
+	size_t mark;
 	int status;
 
 	/* The object's own member. */
@@ -588,13 +639,18 @@ vm_private_set(
 		return 0;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &ignored);
+	vm_pin_argument(realm->heap, &value);
+
 	/* The setter. */
 	status = vm_call(realm, accessor->setter, object, &value, 1, &ignored);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the member is written. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*

@@ -1740,7 +1740,12 @@ window_script_run(
 {
 	vm_value completion;
 	int64_t started;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &completion);
 
 	/* Runs the script, and tells the host how long that took. */
 	started = wb_stats_now_us();
@@ -1765,13 +1770,13 @@ window_script_run(
 	/* A task asked to end leaves without its microtasks, up to whoever began it. */
 	if (status == VM_TERMINATED) {
 		bind_window_terminated(window);
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	}
 
 	/* Running out of memory stops the page; say which script it was. */
 	if (status == ENOMEM) {
 		window_report_internal(window, status, name);
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 	}
 
 	/* Any other failure (the engine reached a limit it cannot report as an exception) ends the script; say so. */
@@ -1781,10 +1786,10 @@ window_script_run(
 	/* The microtasks the script queued. */
 	status = bind_checkpoint(window);
 	if (status != 0)
-		return status;
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* Succeeded: the script ran, or its error was reported. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /* Says that a script or callback stopped by an error that is not an exception, and which one. */
@@ -2079,14 +2084,19 @@ bind_report_exception_at(
 	struct vm_string *url;
 	struct vm_realm *realm;
 	struct vm_cell *root;
+	size_t mark;
 	struct wb_buffer filename;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_argument(window->realm->heap, &exception);
 
 	/* The document's URL names the place. */
 	realm = window->realm;
 	root = NULL;
 	wb_buffer_init(&filename);
 	if (window->detached || vm_heap_add_root(realm->heap, &root) != 0)
-		return;
+		goto leave;
 	if (bind_document_url(window->document, 0, &filename) != 0)
 		goto cleanup;
 	url = vm_string_from_utf8(realm->heap, wb_buffer_string(&filename), filename.length);
@@ -2108,6 +2118,10 @@ bind_report_exception_at(
 cleanup:
 	wb_buffer_release(&filename);
 	vm_heap_remove_root(realm->heap, &root);
+
+leave:
+	/* Gives the slots back. */
+	vm_pin_leave(window->realm->heap, mark);
 }
 
 /*
@@ -2210,11 +2224,20 @@ window_report_exception(
 	int known;
 	int canceled;
 	int error;
+	size_t mark;
 	int dispatched;
 
 	/* Retired contexts cannot execute exception conversion getters or notify listeners. */
 	if (window->detached)
 		return;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_argument(window->realm->heap, &exception);
+	vm_pin_local(window->realm->heap, &report_source);
+	vm_pin_local(window->realm->heap, &saved_exception);
+	vm_pin_local(window->realm->heap, &saved_source);
+	vm_pin_local(window->realm->heap, &saved_throw);
 
 	/* Snapshot native provenance before ToString, listeners or checkpoints can replace pending state. */
 	realm = window->realm;
@@ -2356,6 +2379,8 @@ cleanup:
 	/* Temporary diagnostic storage never owns a managed value. */
 	wb_buffer_release(&text);
 
+	/* Gives the slots back. */
+	vm_pin_leave(window->realm->heap, mark);
 	/* Succeeded: the original exception was notified or retained for the caller's failure cleanup. */
 	return;
 }
@@ -2379,6 +2404,7 @@ window_report_event(
 	struct vm_string *converted;
 	vm_value wrapper;
 	vm_value text;
+	size_t mark;
 	int status;
 
 	/* Only the binding's source metadata, of a script that is not muted, discloses where the error came from. */
@@ -2387,11 +2413,17 @@ window_report_event(
 	if (origin != NULL && (origin->url == NULL || (origin->flags & VM_SOURCE_MUTED) != 0U))
 		origin = NULL;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &exception);
+	vm_pin_local(realm->heap, &text);
+	vm_pin_local(realm->heap, &wrapper);
+
 	/* Protect the unpublished event before its message allocation or any listener can collect. */
 	event_root = NULL;
 	status = vm_heap_add_root(realm->heap, &event_root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	type = vm_atom_from_ascii(realm->heap, "error");
 	if (type == NULL) {
 		status = ENOMEM;
@@ -2439,10 +2471,10 @@ cleanup:
 	/* Successful dispatch and all earlier failures share the same event-root lifetime. */
 	vm_heap_remove_root(realm->heap, &event_root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the caller knows whether the native report's default was canceled. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -2645,12 +2677,17 @@ window_throw_syntax(
 	const struct js_syntax_error *syntax,
 	vm_value metadata)
 {
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &metadata);
 
 	/* The error object. */
 	status = vm_throw_error(realm, syntax->too_deep ? VM_ERROR_RANGE : VM_ERROR_SYNTAX, syntax->message);
 	if (status != VM_THROWN)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* A failure with no place is reported at the script's start. */
 	realm->throw_value = realm->exception;
@@ -2664,7 +2701,7 @@ window_throw_syntax(
 	realm->throw_stack[0] = '\0';
 
 	/* Succeeded: the error is the realm's exception. */
-	return VM_THROWN;
+	return vm_pin_return(realm->heap, mark, VM_THROWN);
 }
 
 /*
@@ -2786,38 +2823,45 @@ window_make_replaceable(
 {
 	struct vm_property property;
 	struct vm_function *setter;
-	struct vm_accessor *accessor;
+	vm_value accessor;
 	char function_name[80];
 	vm_value key;
 	int printed;
 	int found;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &accessor);
 
 	/* The accessor the name has. */
 	key = vm_key_from_ascii(realm->heap, name);
 	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	found = vm_object_get_own(realm->heap, realm->global, key, &property);
-	if (found < 0)
-		return -found;
+	if (found < 0) {
+		error = -found;
+		return vm_pin_return(realm->heap, mark, error);
+	}
 	if (found == 0 || (property.attributes & VM_PROPERTY_ACCESSOR) == 0U)
-		return 0;
-	accessor = (struct vm_accessor *)vm_value_as_cell(*property.value);
+		return vm_pin_return(realm->heap, mark, 0);
+	accessor = *property.value;
 
 	/* The setter, which keeps the name, takes the place of the accessor's own. */
 	printed = snprintf(function_name, sizeof(function_name), "set %s", name);
 	if (printed < 0 || (size_t)printed >= sizeof(function_name))
-		return EIO;
+		return vm_pin_return(realm->heap, mark, EIO);
 	error = js_builtin_function(realm, function_name, 1, window_global_replace, NULL, &setter);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	setter->data = key;
 	vm_heap_barrier_value(realm->heap, &setter->object.cell, key);
-	accessor->setter = vm_value_cell(setter);
-	vm_heap_barrier(realm->heap, &accessor->cell, setter);
+	vm_accessor_of(accessor)->setter = vm_value_cell(setter);
+	vm_heap_barrier(realm->heap, vm_value_as_cell(accessor), setter);
 
 	/* Succeeded: the attribute can be replaced. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -2842,6 +2886,7 @@ bind_window_global_value(
 	char function_name[80];
 	unsigned registered;
 	int printed;
+	size_t mark;
 	int error;
 
 	/* The value is kept while the functions are made. */
@@ -2851,6 +2896,10 @@ bind_window_global_value(
 	if (error != 0)
 		return error;
 	registered++;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &value);
 
 	/* The getter keeps the value. */
 	printed = snprintf(function_name, sizeof(function_name), "get %s", name);
@@ -2889,6 +2938,10 @@ cleanup:
 		registered--;
 		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
+
 	return error;
 }
 
@@ -3608,20 +3661,27 @@ bind_define_operation(
 	vm_native method)
 {
 	struct vm_function *function;
+	vm_value object_value;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(realm->heap, &object_value);
 
 	/* The function. */
 	error = js_builtin_function(realm, name, length, method, NULL, &function);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The property. */
-	error = js_builtin_value(realm, object, name, vm_value_cell(function), JS_BUILTIN_METHOD | VM_PROPERTY_ENUMERABLE);
+	error = js_builtin_value(realm, vm_object_of(object_value), name, vm_value_cell(function), JS_BUILTIN_METHOD | VM_PROPERTY_ENUMERABLE);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: the operation is defined. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Publishes an object's Symbol.toStringTag label while retaining the newborn string through allocation. */
@@ -3634,6 +3694,8 @@ bind_define_tag(
 	struct vm_cell *root;
 	vm_value label;
 	vm_value key;
+	vm_value object_value;
+	size_t mark;
 	int status;
 
 	/* Register an empty root before creating the tag text. */
@@ -3642,21 +3704,27 @@ bind_define_tag(
 	if (status != 0)
 		return status;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &label);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(realm->heap, &object_value);
+
 	/* The native interface label is descriptive and supplies no receiver branding. */
 	status = bind_string(realm, name, &label);
 	if (status == 0) {
 		root = vm_value_as_cell(label);
 		key = vm_symbol_key(realm, VM_SYMBOL_TO_STRING_TAG);
-		status = vm_object_define(realm->heap, object, key, label, VM_PROPERTY_CONFIGURABLE);
+		status = vm_object_define(realm->heap, vm_object_of(object_value), key, label, VM_PROPERTY_CONFIGURABLE);
 	}
 
 	/* Both publication and failure release the same temporary root. */
 	vm_heap_remove_root(realm->heap, &root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: Object.prototype.toString observes the native interface label. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Makes one interface's object and prototype from its table. */
@@ -3672,11 +3740,13 @@ window_make_interface(
 	const struct bind_constant *constant;
 	struct vm_realm *realm;
 	struct vm_object *parent;
-	struct vm_object *prototype;
-	struct vm_object *target;
-	struct vm_function *constructor;
+	vm_value prototype;
+	vm_value target;
+	vm_value constructor;
 	vm_native construct;
 	uint32_t flags;
+	struct vm_function *made;
+	size_t mark;
 	int error;
 
 	/* The prototype inherits from the parent's, or from Object.prototype. */
@@ -3690,16 +3760,22 @@ window_make_interface(
 	if (index == BIND_DOM_EXCEPTION && realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE] != NULL)
 		parent = realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE];
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &constructor);
+	vm_pin_local(realm->heap, &prototype);
+	vm_pin_local(realm->heap, &target);
+
 	/* The Window retains each newly allocated interface prototype immediately. */
-	prototype = vm_object_create(realm->heap, parent);
-	if (prototype == NULL)
-		return ENOMEM;
-	window->prototypes[index] = prototype;
+	prototype = vm_value_cell(vm_object_create(realm->heap, parent));
+	if (prototype == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	window->prototypes[index] = vm_object_of(prototype);
 
 	/* The Window interface is the global one: its attributes, operations and handlers are the global object's own properties. */
-	target = prototype;
+	target = vm_value_cell(vm_object_of(prototype));
 	if (index == BIND_WINDOW)
-		target = realm->global;
+		target = vm_value_cell(realm->global);
 
 	/* The attributes, accessors on the prototype, enumerable and configurable as WebIDL's are. */
 	for (attribute = table->attributes; attribute != NULL && attribute->name != NULL; attribute++) {
@@ -3708,28 +3784,28 @@ window_make_interface(
 		/* The window's top cannot be redefined or deleted: it is [LegacyUnforgeable]. */
 		if (index == BIND_WINDOW && strcmp(attribute->name, "top") == 0)
 			flags = VM_PROPERTY_ENUMERABLE;
-		error = js_builtin_accessor_flags(realm, target, attribute->name, attribute->getter, attribute->setter, flags);
+		error = js_builtin_accessor_flags(realm, vm_object_of(target), attribute->name, attribute->getter, attribute->setter, flags);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* The members of the window that are not enumerable, or that need state of their own. */
 	if (index == BIND_WINDOW) {
 		error = bind_window_legacy_install(window);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* Every interface prototype supplies its WebIDL class label. */
-	error = bind_define_tag(realm, prototype, table->name);
+	error = bind_define_tag(realm, vm_object_of(prototype), table->name);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The operations, methods on the prototype, enumerable, writable and configurable as WebIDL's are. */
 	for (operation = table->operations; operation != NULL && operation->name != NULL; operation++) {
-		error = bind_define_operation(realm, target, operation->name, operation->length, operation->method);
+		error = bind_define_operation(realm, vm_object_of(target), operation->name, operation->length, operation->method);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* HTML elements, the document and the window have the event handler attributes (the body and frameset elements the window's). */
@@ -3741,44 +3817,45 @@ window_make_interface(
 	    index == BIND_HTML_BODY_ELEMENT ||
 	    index == BIND_HTML_FRAME_SET_ELEMENT ||
 	    index == BIND_SHADOW_ROOT) {
-		error = bind_define_handlers(window, target, index);
+		error = bind_define_handlers(window, vm_object_of(target), index);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* The members that only reflect a content attribute, made when first read (the window has none). */
 	if (index != BIND_WINDOW) {
-		error = bind_define_reflections(window, target, index);
+		error = bind_define_reflections(window, vm_object_of(target), index);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* The interface object: new runs the interface's constructor, or throws like a call does. */
 	construct = table->construct;
 	if (construct == NULL)
 		construct = bind_illegal_constructor;
-	error = js_builtin_constructor(realm, table->name, table->length, bind_illegal_constructor, construct, prototype, &constructor);
+	error = js_builtin_constructor(realm, table->name, table->length, bind_illegal_constructor, construct, vm_object_of(prototype), &made);
 	if (error != 0)
-		return error;
-	constructors[index] = constructor;
+		return vm_pin_return(realm->heap, mark, error);
+	constructor = vm_value_cell(made);
+	constructors[index] = vm_function_of(constructor);
 
 	/* The interface object inherits from its parent's (Object.getPrototypeOf(HTMLElement) is Element). */
 	if (table->parent != BIND_NO_PARENT) {
-		vm_object_put_prototype(realm->heap, &vm_function_now(constructor)->object, &constructors[table->parent]->object);
+		vm_object_put_prototype(realm->heap, &vm_function_now(vm_function_of(constructor))->object, &constructors[table->parent]->object);
 	}
 
 	/* The constants, on both the interface object and the prototype. */
 	for (constant = table->constants; constant != NULL && constant->name != NULL; constant++) {
-		error = js_builtin_value(realm, &constructor->object, constant->name, vm_value_int32(constant->value), VM_PROPERTY_ENUMERABLE);
+		error = js_builtin_value(realm, vm_object_of(constructor), constant->name, vm_value_int32(constant->value), VM_PROPERTY_ENUMERABLE);
 		if (error != 0)
-			return error;
-		error = js_builtin_value(realm, prototype, constant->name, vm_value_int32(constant->value), VM_PROPERTY_ENUMERABLE);
+			return vm_pin_return(realm->heap, mark, error);
+		error = js_builtin_value(realm, vm_object_of(prototype), constant->name, vm_value_int32(constant->value), VM_PROPERTY_ENUMERABLE);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* Succeeded: the interface is on the global object. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Defines the global object's own properties: window, self, document and console. */
@@ -3788,6 +3865,7 @@ window_define_globals(
 {
 	struct vm_realm *realm;
 	vm_value document;
+	size_t mark;
 	int error;
 
 	/* window cannot be changed; self can be replaced. */
@@ -3799,41 +3877,45 @@ window_define_globals(
 	if (error != 0)
 		return error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &document);
+
 	/* document cannot be changed either. */
 	error = bind_wrap(window, &window->document->node, &document);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	error = bind_window_global_value(realm, "document", document, 0, 0);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The console namespace. */
 	error = window_make_console(window);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* navigator, screen, performance, location, Image and the window's plain properties. */
 	error = bind_environment_install(window);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* DOMRect's members. */
 	error = bind_geometry_install(window);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The callback-interface namespace supplies unsigned traversal constants. */
 	error = bind_traversal_install(window);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The inline style's accessors. */
 	error = bind_style_install(window);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: the window's properties are defined. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Makes the console object with its methods and puts it on the global object. */
@@ -3842,41 +3924,46 @@ window_make_console(
 	struct bind_window *window)
 {
 	struct vm_realm *realm;
-	struct vm_object *console;
+	vm_value console;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &console);
 
 	/* The namespace object. */
 	realm = window->realm;
-	console = vm_object_create(realm->heap, realm->object_prototype);
-	if (console == NULL)
-		return ENOMEM;
-	window->console = console;
+	console = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (console == VM_VALUE_EMPTY)
+		return vm_pin_return(window->realm->heap, mark, ENOMEM);
+	window->console = vm_object_of(console);
 
 	/* Its methods, one per level. */
-	error = bind_define_operation(realm, console, "log", 0, window_console_log);
+	error = bind_define_operation(realm, vm_object_of(console), "log", 0, window_console_log);
 	if (error == 0)
-		error = bind_define_operation(realm, console, "info", 0, window_console_info);
+		error = bind_define_operation(realm, vm_object_of(console), "info", 0, window_console_info);
 	if (error == 0)
-		error = bind_define_operation(realm, console, "warn", 0, window_console_warn);
+		error = bind_define_operation(realm, vm_object_of(console), "warn", 0, window_console_warn);
 	if (error == 0)
-		error = bind_define_operation(realm, console, "error", 0, window_console_error);
+		error = bind_define_operation(realm, vm_object_of(console), "error", 0, window_console_error);
 	if (error == 0)
-		error = bind_define_operation(realm, console, "debug", 0, window_console_debug);
+		error = bind_define_operation(realm, vm_object_of(console), "debug", 0, window_console_debug);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* Its tag names the namespace. */
-	error = bind_define_tag(realm, console, "console");
+	error = bind_define_tag(realm, vm_object_of(console), "console");
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* The global property. */
-	error = js_builtin_value(realm, realm->global, "console", vm_value_cell(console), JS_BUILTIN_METHOD);
+	error = js_builtin_value(realm, realm->global, "console", console, JS_BUILTIN_METHOD);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* Succeeded: the console is defined. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /* Writes a console method's arguments as one line at a level: their strings, a space between them. */
@@ -3897,7 +3984,13 @@ window_console_write(
 	vm_value stack;
 	unsigned index;
 	int is_object;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &key);
+	vm_pin_local(realm->heap, &stack);
 
 	/* Each argument's string, a space between them. */
 	*result = VM_VALUE_UNDEFINED;
@@ -3956,7 +4049,7 @@ window_console_write(
 			status = vm_string_to_utf8(string, &line);
 		if (status != 0) {
 			wb_buffer_release(&line);
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		}
 	}
 
@@ -3965,7 +4058,7 @@ window_console_write(
 	wb_buffer_release(&line);
 
 	/* Succeeded: the console methods return undefined. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Writes a line at the log level (console.log). */
@@ -4163,28 +4256,42 @@ window_message_ports(
 	double length;
 	size_t used;
 	size_t index;
+	size_t mark;
+	size_t slot;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &item);
+	for (slot = 0; slot < 16U; slot++)
+		items[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, items, 16U);
+	vm_pin_local(realm->heap, &length_value);
+	vm_pin_local(realm->heap, &list);
 
 	/* The list the call gave, then its items. */
 	status = window_message_transfer(realm, args, count, &list);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	used = 0;
 	if (vm_value_is_object(list)) {
 		status = vm_get(realm, list, vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length_value);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		status = vm_to_number(realm, length_value, &length);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 		for (index = 0; index < (size_t)length && used < 16U; index++) {
 			status = vm_get(realm, list, vm_value_int32((int32_t)index), &item);
 			if (status != 0)
-				return status;
+				return vm_pin_return(realm->heap, mark, status);
 			items[used++] = item;
 		}
 	}
-	return js_builtin_array(home, used != 0 ? items : NULL, used, ports);
+	status = js_builtin_array(home, used != 0 ? items : NULL, used, ports);
+
+	/* Gives the answer back. */
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /*
@@ -4203,6 +4310,7 @@ window_message_write(
 	struct vm_cell *root;
 	vm_value pass[2];
 	int list_cell;
+	size_t mark;
 	int status;
 
 	/* The sender's prelude runs before anything of the message is looked at. */
@@ -4213,15 +4321,21 @@ window_message_write(
 		return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	pass[0] = VM_VALUE_UNDEFINED;
+	pass[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, pass, 2U);
+
 	/* The value and the transfer list the call gave; a list read from the options is kept while it is written. */
 	pass[0] = js_argument(args, count, 0);
 	status = window_message_transfer(realm, args, count, &pass[1]);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	root = NULL;
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	list_cell = vm_value_is_cell(pass[1]);
 	if (list_cell)
 		root = vm_value_as_cell(pass[1]);
@@ -4229,7 +4343,7 @@ window_message_write(
 	/* The writer is the sender's: what it throws is thrown in the realm that handles the call. */
 	status = bind_remote_write(realm, sender, pass, 2U, tape);
 	vm_heap_remove_root(realm->heap, &root);
-	return status;
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /*
@@ -4288,7 +4402,16 @@ bind_window_post(
 	int copied;
 	int status;
 	unsigned registered;
+	size_t mark;
 	unsigned index;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &event_value);
+	vm_pin_local(realm->heap, &message);
+	vm_pin_local(realm->heap, &message_ports);
+	vm_pin_local(realm->heap, &option);
+	vm_pin_local(realm->heap, &source);
 
 	/*
 	 * The options value, origin, event, delivery function and copied message survive allocations until the timer owns
@@ -4440,10 +4563,10 @@ cleanup:
 
 	/* Return any error after releasing every temporary root. */
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the message is waiting in the task queue (or was dropped). */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*

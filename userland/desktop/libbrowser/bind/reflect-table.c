@@ -326,10 +326,11 @@ bind_reflect_lazy_make(
 	vm_value *value)
 {
 	const struct reflect_row *row;
-	struct vm_function *getter;
+	vm_value getter;
 	struct vm_function *setter;
 	struct vm_accessor *accessor;
 	char name[REFLECT_NAME_SIZE];
+	size_t mark;
 	vm_value data;
 
 	/* A number past the table names no member. */
@@ -341,28 +342,32 @@ bind_reflect_lazy_make(
 	row = &reflect_rows[number];
 	data = vm_value_int32((int32_t)number);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &getter);
+
 	/* Makes the getter, named as browsers name it. */
 	snprintf(name, sizeof(name), "get %s", row->member);
-	getter = vm_function_create_native(realm, name, 0, reflect_get);
-	if (getter == NULL)
-		return ENOMEM;
-	getter->data = data;
+	getter = vm_value_cell(vm_function_create_native(realm, name, 0, reflect_get));
+	if (getter == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	vm_function_of(getter)->data = data;
 
 	/* Makes the setter. */
 	snprintf(name, sizeof(name), "set %s", row->member);
 	setter = vm_function_create_native(realm, name, 1, reflect_set);
 	if (setter == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	setter->data = data;
 
 	/* Makes the accessor cell of the two. */
-	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), vm_value_cell(setter));
+	accessor = vm_accessor_create(realm->heap, getter, vm_value_cell(setter));
 	if (accessor == NULL)
-		return ENOMEM;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	*value = vm_value_cell(accessor);
 
 	/* Succeeded: the accessor is made. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Reads a reflected member of the receiver (the getter of every row). */
@@ -380,6 +385,9 @@ reflect_get(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The accessor's row, and the receiver, which must be of its interface. */
 	*result = VM_VALUE_UNDEFINED;
@@ -432,6 +440,9 @@ reflect_set(
 	const struct reflect_row *row;
 	struct dom_element *element;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The accessor's row, and the receiver, which is checked before the value is converted. */
 	*result = VM_VALUE_UNDEFINED;

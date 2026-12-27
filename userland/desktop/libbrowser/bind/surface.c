@@ -562,10 +562,12 @@ surface_make_interface(
 	struct vm_realm *realm;
 	struct vm_object *parent_prototype;
 	struct vm_object *parent_constructor;
-	struct vm_object *prototype;
-	struct vm_function *constructor;
+	vm_value prototype;
+	vm_value constructor;
 	vm_native construct;
 	vm_native call;
+	struct vm_function *made;
+	size_t mark;
 	int error;
 
 	/* Refuses what this file cannot make yet: objects of the interface that exist already. */
@@ -596,52 +598,58 @@ surface_make_interface(
 	if (error != 0)
 		return error;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &constructor);
+	vm_pin_local(window->realm->heap, &prototype);
+
 	/* The prototype. */
 	realm = window->realm;
-	prototype = vm_object_create(realm->heap, parent_prototype);
-	if (prototype == NULL)
-		return ENOMEM;
+	prototype = vm_value_cell(vm_object_create(realm->heap, parent_prototype));
+	if (prototype == VM_VALUE_EMPTY)
+		return vm_pin_return(window->realm->heap, mark, ENOMEM);
 
 	/* The interface object: calling it and new throw like a constructor that is refused does, unless the table gives a constructor. */
-	error = js_builtin_function(realm, entry->name, entry->length, call, construct, &constructor);
+	error = js_builtin_function(realm, entry->name, entry->length, call, construct, &made);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
+	constructor = vm_value_cell(made);
 
 	/* The constructors the events and the script groups share read which interface they make from the interface object. */
 	if (entry->construct == SURFACE_CONSTRUCT_EVENT || entry->construct == SURFACE_CONSTRUCT_SCRIPT)
-		surface_function_data(vm_value_cell(constructor), (uint32_t)(entry - surface_interfaces) << 16);
+		surface_function_data(constructor, (uint32_t)(entry - surface_interfaces) << 16);
 
 	/* Its prototype property, which no script can change. */
-	error = js_builtin_value(realm, &constructor->object, "prototype", vm_value_cell(prototype), 0);
+	error = js_builtin_value(realm, vm_object_of(constructor), "prototype", prototype, 0);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* The prototype's members, then its constructor property (the observed order has it after them). */
-	error = surface_define_members(realm, prototype, entry, 0);
+	error = surface_define_members(realm, vm_object_of(prototype), entry, 0);
 	if (error != 0)
-		return error;
-	error = js_builtin_value(realm, prototype, "constructor", vm_value_cell(constructor), JS_BUILTIN_METHOD);
+		return vm_pin_return(window->realm->heap, mark, error);
+	error = js_builtin_value(realm, vm_object_of(prototype), "constructor", constructor, JS_BUILTIN_METHOD);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* Its class label. */
-	error = surface_define_tag(realm, prototype, entry->name);
+	error = surface_define_tag(realm, vm_object_of(prototype), entry->name);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* The interface object's own members: its constants, static attributes and operations. */
-	error = surface_define_members(realm, &constructor->object, entry, 1);
+	error = surface_define_members(realm, vm_object_of(constructor), entry, 1);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* The interface object inherits from its parent's (Object.getPrototypeOf(PerformanceNavigationTiming) is PerformanceResourceTiming). */
 	if (parent_constructor != NULL) {
-		vm_object_put_prototype(realm->heap, &vm_function_now(constructor)->object, parent_constructor);
+		vm_object_put_prototype(realm->heap, &vm_function_now(vm_function_of(constructor))->object, parent_constructor);
 	}
 
 	/* Succeeded: the interface object is made. */
-	*object = &vm_function_now(constructor)->object;
-	return 0;
+	*object = &vm_function_now(vm_function_of(constructor))->object;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /* Makes a namespace: an ordinary object with its operations, attributes and constants and its class label. */
@@ -652,28 +660,33 @@ surface_make_namespace(
 	struct vm_object **object)
 {
 	struct vm_realm *realm;
-	struct vm_object *namespace_object;
+	vm_value namespace_object;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &namespace_object);
 
 	/* The object, which inherits from Object.prototype. */
 	realm = window->realm;
-	namespace_object = vm_object_create(realm->heap, realm->object_prototype);
-	if (namespace_object == NULL)
-		return ENOMEM;
+	namespace_object = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
+	if (namespace_object == VM_VALUE_EMPTY)
+		return vm_pin_return(window->realm->heap, mark, ENOMEM);
 
 	/* Its members, all of the namespace's own. */
-	error = surface_define_members(realm, namespace_object, entry, 1);
+	error = surface_define_members(realm, vm_object_of(namespace_object), entry, 1);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* Its class label. */
-	error = surface_define_tag(realm, namespace_object, entry->name);
+	error = surface_define_tag(realm, vm_object_of(namespace_object), entry->name);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* Succeeded: the namespace object is made. */
-	*object = vm_object_now(namespace_object);
-	return 0;
+	*object = vm_object_now(vm_object_of(namespace_object));
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /* Gives the object an alias names: the very object the interface it names is, as the window made it when a page could not have changed it. */
@@ -775,20 +788,27 @@ surface_define_members(
 {
 	const struct surface_member *member;
 	uint32_t index;
+	vm_value target_value;
+	size_t mark;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	target_value = vm_value_cell(target);
+	vm_pin_argument(realm->heap, &target_value);
 
 	/* Each member of the kind that belongs on the object. */
 	for (index = 0; index < entry->member_count; index++) {
 		member = &surface_members[entry->first_member + index];
 		if (surface_member_is_static(member) != statics)
 			continue;
-		error = surface_define_member(realm, target, entry, member);
+		error = surface_define_member(realm, vm_object_of(target_value), entry, member);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 	}
 
 	/* Succeeded: the members are defined. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Defines one member on the object by its kind. */
@@ -843,6 +863,8 @@ surface_define_operation(
 	vm_native native;
 	vm_value key;
 	int symbol;
+	vm_value target_value;
+	size_t mark;
 	int error;
 
 	/* What the operation calls: a stub throws, a native member calls its function, a script's member is forwarded to its group. */
@@ -857,24 +879,29 @@ surface_define_operation(
 	if (native == NULL)
 		return EINVAL;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	target_value = vm_value_cell(target);
+	vm_pin_argument(realm->heap, &target_value);
+
 	/* A member keyed by its name. */
 	if (member->symbol == SURFACE_SYMBOL_NONE) {
-		error = bind_define_operation(realm, target, member->name, member->length, native);
+		error = bind_define_operation(realm, vm_object_of(target_value), member->name, member->length, native);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 
 		/* A native serves several members, told apart by what the function keeps. */
 		if (member->behavior != SURFACE_STUB) {
 			key = vm_key_from_ascii(realm->heap, member->name);
 			if (key == VM_VALUE_EMPTY)
-				return ENOMEM;
-			if (vm_object_get_own_ordinary(target, key, &property) <= 0)
-				return EINVAL;
+				return vm_pin_return(realm->heap, mark, ENOMEM);
+			if (vm_object_get_own_ordinary(vm_object_of(target_value), key, &property) <= 0)
+				return vm_pin_return(realm->heap, mark, EINVAL);
 			surface_function_data(*property.value, surface_member_data(entry, member));
 		}
 
 		/* Succeeded: the operation is defined. */
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/*
@@ -894,21 +921,21 @@ surface_define_operation(
 			name = "entries";
 			key = vm_key_from_ascii(realm->heap, "entries");
 			if (key == VM_VALUE_EMPTY)
-				return ENOMEM;
-			if (vm_object_get_own_ordinary(target, key, &property) > 0 && vm_value_is_object(*property.value))
+				return vm_pin_return(realm->heap, mark, ENOMEM);
+			if (vm_object_get_own_ordinary(vm_object_of(target_value), key, &property) > 0 && vm_value_is_object(*property.value))
 				same = vm_object_of(*property.value);
 		} else {
 			same = realm->intrinsics[VM_INTRINSIC_ARRAY_VALUES];
 		}
 	} else if (member->symbol != SURFACE_SYMBOL_ASYNC_ITERATOR) {
-		return EINVAL;
+		return vm_pin_return(realm->heap, mark, EINVAL);
 	}
 
 	/* The function: the one found, or a new one. */
 	if (same == NULL) {
 		error = js_builtin_function(realm, name, member->length, native, NULL, &function);
 		if (error != 0)
-			return error;
+			return vm_pin_return(realm->heap, mark, error);
 		if (member->behavior != SURFACE_STUB)
 			surface_function_data(vm_value_cell(function), surface_member_data(entry, member));
 		same = &function->object;
@@ -916,12 +943,12 @@ surface_define_operation(
 
 	/* The property: writable and configurable, not enumerable. */
 	key = vm_symbol_key(realm, symbol);
-	error = vm_object_define(realm->heap, target, key, vm_value_cell(same), JS_BUILTIN_METHOD);
+	error = vm_object_define(realm->heap, vm_object_of(target_value), key, vm_value_cell(same), JS_BUILTIN_METHOD);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: the operation is defined. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Defines an attribute: an accessor that is enumerable and configurable, with a setter when the attribute can be assigned (or forwards its assignment). */
@@ -937,6 +964,8 @@ surface_define_attribute(
 	vm_native getter;
 	vm_native setter;
 	vm_value key;
+	vm_value target_value;
+	size_t mark;
 	int error;
 
 	/* What the accessor calls. */
@@ -959,18 +988,23 @@ surface_define_attribute(
 	if (member->symbol != SURFACE_SYMBOL_NONE)
 		return EINVAL;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	target_value = vm_value_cell(target);
+	vm_pin_argument(realm->heap, &target_value);
+
 	/* The accessor, whose functions are named "get NAME" and "set NAME". */
-	error = js_builtin_accessor_flags(realm, target, member->name, getter, setter, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+	error = js_builtin_accessor_flags(realm, vm_object_of(target_value), member->name, getter, setter, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* A native serves several members, told apart by what the functions keep. */
 	if (member->behavior != SURFACE_STUB) {
 		key = vm_key_from_ascii(realm->heap, member->name);
 		if (key == VM_VALUE_EMPTY)
-			return ENOMEM;
-		if (vm_object_get_own_ordinary(target, key, &property) <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) == 0U)
-			return EINVAL;
+			return vm_pin_return(realm->heap, mark, ENOMEM);
+		if (vm_object_get_own_ordinary(vm_object_of(target_value), key, &property) <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) == 0U)
+			return vm_pin_return(realm->heap, mark, EINVAL);
 		accessor = (struct vm_accessor *)vm_value_as_cell(*property.value);
 		surface_function_data(accessor->getter, surface_member_data(entry, member));
 		if (accessor->setter != VM_VALUE_UNDEFINED)
@@ -978,7 +1012,7 @@ surface_define_attribute(
 	}
 
 	/* Succeeded: the attribute is defined. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* The number a member's function keeps: the interface's surface number above the member's index among the interface's members. */
