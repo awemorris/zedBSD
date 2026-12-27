@@ -107,34 +107,12 @@ page_window_fetch_now(
 	remote = net_loader_takes(wb_buffer_string(&location));
 	ruled = remote && rules != NULL && rules[0] != '\0';
 
-	/* Without the loader and no rules, or a local or data resource: read at once. */
-	if (!remote || (page->loader == NULL && !ruled)) {
+	/* Local or data resource: read at once. */
+	if (!remote) {
 		/* As a URL (a path would turn a file: URL of a web page into the web's), read against the document's location for what it may read. */
 		wb_buffer_clear(&location);
 		error = page_resolve_href_url(page, href, &location);
-		if (error == 0 && remote) {
-			net_http_set_kind(kind);
-			error = page_fetch_response(page_cookies(page), page->base, wb_buffer_string(&location), &response);
-			net_http_set_kind(NET_FETCH_DOCUMENT);
-			if (error == 0) {
-				error = wb_buffer_append(bytes, response.body.data, response.body.length);
-				if (error == 0 && final_url != NULL) {
-					wb_buffer_clear(final_url);
-					error = wb_buffer_append(final_url, response.url.data, response.url.length);
-				}
-				if (error == 0 && content_type != NULL) {
-					wb_buffer_clear(content_type);
-					error = wb_buffer_append(content_type, response.content_type.data, response.content_type.length);
-				}
-				if (error == 0 && status != NULL)
-					*status = response.status;
-				if (error == 0 && origin_changes != NULL)
-					*origin_changes = response.origin_changes;
-				if (error == 0)
-					error = network_script_nosniff(page, window, kind, &response);
-				net_response_release(&response);
-			}
-		} else if (error == 0) {
+		if (error == 0) {
 			net_http_set_kind(kind);
 			error = page_fetch(page_cookies(page), page->base, wb_buffer_string(&location), bytes, final_url);
 			net_http_set_kind(NET_FETCH_DOCUMENT);
@@ -145,20 +123,15 @@ page_window_fetch_now(
 		return error;
 	}
 
-	/* Through the loader, waited for, or at once from this thread for rules without one. */
-	if (page->loader != NULL) {
-		memset(&send, 0, sizeof(send));
-		page_window_cookie_send(page, window, &send);
-		if (ruled) {
-			send.hop_check = bind_csp_hop_refused;
-			send.hop_rules = rules;
-		}
-		error = page_send_response_now(page, wb_buffer_string(&location), kind, &send, &response);
-	} else {
-		net_http_set_kind(kind);
-		error = net_http_fetch_ruled(page_cookies(page), wb_buffer_string(&location), bind_csp_hop_refused, rules, &response);
-		net_http_set_kind(NET_FETCH_DOCUMENT);
+	/* Through the loader, waited for, or at once from this thread when no loader is present. */
+	memset(&send, 0, sizeof(send));
+	send.keep_kind = 1;
+	page_window_cookie_send(page, window, &send);
+	if (ruled) {
+		send.hop_check = bind_csp_hop_refused;
+		send.hop_rules = rules;
 	}
+	error = page_send_response_now(page, wb_buffer_string(&location), kind, &send, &response);
 	wb_buffer_release(&location);
 	if (error != 0) {
 		/* A redirect the rules refused leaves the URL it was going to. */
@@ -265,7 +238,9 @@ page_send_response_now(
 
 	/* Sends a request of its own at once from this thread (a script's carries its headers and its cookie choice). */
 	if (page->loader == NULL && remote && (!plain || send != NULL)) {
+		net_http_set_kind(kind);
 		error = net_http_fetch_send(page_cookies(page), location, send, response);
+		net_http_set_kind(NET_FETCH_DOCUMENT);
 		return error;
 	}
 
@@ -1273,15 +1248,16 @@ network_script_nosniff(
 {
 	int refused;
 
-	/* Only an ok response of a classic script is judged. */
-	if (kind != NET_FETCH_SCRIPT || response->status < 200 || response->status > 299)
+	/* Only an ok response (or unrequested 304) of a classic script is judged. */
+	if (kind != NET_FETCH_SCRIPT || ((response->status < 200 || response->status > 299) && response->status != 304))
 		return 0;
 
-	/* The console of the asking document says why. */
+	/* The console of the asking document says why; blocked MIME types are also refused without nosniff. */
 	if (window == NULL)
 		window = page->window;
 	refused = page_nosniff_judge(window, kind, wb_buffer_string(&response->url), wb_buffer_string(&response->content_type),
-	    response->content_type.length, (const char *)response->headers.data, response->headers.length);
+	    response->content_type.length, (const char *)response->headers.data, response->headers.length) ||
+	    page_script_mime_blocked(wb_buffer_string(&response->content_type), response->content_type.length);
 	if (refused)
 		return EACCES;
 
