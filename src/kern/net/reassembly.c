@@ -629,18 +629,22 @@ reassembly_place_locked(
 		following = following->next;
 	}
 
-	/* A piece at the same place and of the same length: an exact duplicate is dropped alone, another is an overlap. */
+	/*
+	 * A piece at the same place and of the same length: an exact duplicate
+	 * is dropped alone, another is an overlap.  A last fragment where the
+	 * kept piece said more follow (the end is not known) contradicts it.
+	 */
 	if (following != NULL &&
 	    following->l4_offset == fragment->offset &&
 	    following->length == length) {
 		/* Compares the two pieces' bytes. */
 		different = kern_memcmp(following->data, packet->data, length);
 
-		/* The same bytes: an exact duplicate, dropped alone. */
-		if (different == 0)
+		/* The same bytes, saying nothing new of the end: an exact duplicate, dropped alone. */
+		if (different == 0 && (fragment->more || record->end_known))
 			return REASSEMBLY_DROPPED;
 
-		/* Other bytes in the same place: an overlap, and the datagram is killed. */
+		/* Other bytes in the same place, or another word on the end: the datagram is killed. */
 		reassembly_kill_locked(record, now_ms, release);
 		return REASSEMBLY_DROPPED;
 	}
