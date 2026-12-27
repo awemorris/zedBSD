@@ -346,6 +346,7 @@ struct page_image_watch {
 	int mode;
 	struct bind_origin requester;
 	uint64_t governed;
+	uint64_t object_epoch;
 };
 
 /*
@@ -5676,12 +5677,10 @@ page_images_object_adopt(
 	int *waiting)
 {
 	struct page_image *image;
-	struct page_image_watch *watch;
 	const struct bind_origin *requester;
 	uint64_t governed;
 	size_t start;
 	size_t end;
-	size_t index;
 	size_t near_bytes;
 	int mode;
 	int nosniff;
@@ -5761,15 +5760,7 @@ page_images_object_adopt(
 	}
 	image->unwatched_use = 1;
 	if (!image->failed && !images_on_way(image)) {
-		if (element->image_watched) {
-			for (index = 0; index < page->image_watches.count; index++) {
-				watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
-				if (watch->element == element) {
-					images_unwatch(page, watch);
-					break;
-				}
-			}
-		}
+		page_images_object_unwatch(page, element);
 		*shown = 1;
 		page->images_generation++;
 		dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
@@ -5782,6 +5773,27 @@ page_images_object_adopt(
 		dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 	}
 	return 0;
+}
+
+/* Drops any pending image watch for an <object> or <embed> element. */
+void
+page_images_object_unwatch(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct page_image_watch *watch;
+	size_t index;
+
+	if (page == NULL || element == NULL || !element->image_watched)
+		return;
+	for (index = 0; index < page->image_watches.count; index++) {
+		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
+		if (watch->element == element) {
+			images_unwatch(page, watch);
+			break;
+		}
+	}
+	element->image_watched = 0;
 }
 
 /*
@@ -5851,6 +5863,7 @@ page_images_checkpoint(
 	struct bind_window *window;
 	struct vm_cell *root;
 	const char *type;
+	uint64_t object_epoch;
 	size_t index;
 	int canceled;
 	int framed;
@@ -5876,6 +5889,7 @@ page_images_checkpoint(
 
 		/* The element stays alive while its listeners run. */
 		element = watch->element;
+		object_epoch = watch->object_epoch;
 		root = &element->node.cell;
 		error = vm_heap_add_root(page->heap, &root);
 		if (error != 0)
@@ -5885,7 +5899,8 @@ page_images_checkpoint(
 		window = element->node.document->view;
 		if (element->node.document != page->document)
 			framed = 1;
-		if (window != NULL && !window->detached && (!images_is_object(element) || dom_is_connected(&element->node)))
+		if (window != NULL && !window->detached &&
+		    (!images_is_object(element) || (dom_is_connected(&element->node) && object_epoch == element->child_epoch)))
 			error = bind_fire_event(window, &element->node, type, 0U, &canceled);
 		vm_heap_remove_root(page->heap, &root);
 		if (error == ENOMEM)
@@ -6103,6 +6118,7 @@ images_watch(
 			watch->mode = mode;
 			watch->requester = *requester;
 			watch->governed = governed;
+			watch->object_epoch = element->child_epoch;
 			return 0;
 		}
 	}
@@ -6118,6 +6134,7 @@ images_watch(
 	watch->mode = mode;
 	watch->requester = *requester;
 	watch->governed = governed;
+	watch->object_epoch = element->child_epoch;
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&watch->element);
 	if (error == 0) {
 		error = wb_vector_push(&page->image_watches, &watch);

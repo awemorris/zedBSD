@@ -1560,6 +1560,8 @@ int page_image_policy(struct page *page, struct bind_window *asker, const char *
 void page_object_note_policies(struct dom_element *element);
 /* Shows an <object> or <embed>'s fetched response as its image without a second fetch; *shown is ready now, *waiting awaits decode or an in-flight load (images.c). */
 int page_images_object_adopt(struct page *page, struct dom_element *element, const char *location, const struct net_response *response, int *shown, int *waiting);
+/* Drops any pending image watch for an <object> or <embed> element (images.c). */
+void page_images_object_unwatch(struct page *page, struct dom_element *element);
 /* Tells whether a response that forbids sniffing is refused, for its declared type, to a classic script or a style sheet (frame-policy.c). */
 int page_nosniff_refuses(int kind, const char *type, size_t type_length, const char *headers, size_t headers_length);
 /* The same, saying on a window's console why one is refused (frame-policy.c). */

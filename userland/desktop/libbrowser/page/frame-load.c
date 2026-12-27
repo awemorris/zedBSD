@@ -1627,6 +1627,10 @@ frame_load_send(
 	revalidate = element->child_revalidate;
 	element->child_revalidate = 0;
 
+	/* Any earlier image watch on this object or embed belongs to the previous source. */
+	if (frame_load_is_object(element))
+		page_images_object_unwatch(page, element);
+
 	/* A frame more than the page may have gets no browsing context (an object without data gets none to count). */
 	if (element->tag == DOM_TAG_IFRAME || (source != NULL && !frame_load_blank(source))) {
 		error = bind_frame_admit(element->node.document->view, element);
