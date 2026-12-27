@@ -118,9 +118,11 @@ static struct clipboard_reader clipboard_read = { -1, NULL, 0U, 0U, 0U, 0U };
 static struct clipboard_reader clipboard_field = { -1, NULL, 0U, 0U, 0U, 1U };
 
 /*
- * Whether the history's first item is the text of the selection a client
- * holds now (the history read it to the end).  A new selection, an emptied
- * history and a source that goes clear it.
+ * Whether the history's first item is the text of the selection a client set
+ * last (the history read it to the end).  A new selection, the compositor's
+ * own text, an emptied history and a source that goes clear it; a read that
+ * ends after its source went sets it again, which does no harm, as a paste
+ * asks for the source first.
  */
 static unsigned clipboard_held;
 

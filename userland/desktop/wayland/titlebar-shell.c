@@ -58,9 +58,10 @@
  * range selected when it was asked: what is typed meanwhile comes after the
  * pasted text, and Enter waits for it.  The text is made one line
  * (field-text.c), and a paste that would make the field longer than it
- * holds changes nothing.  Ending the field, or the selection's change or
- * its source's end, gives the paste up.  The log names no text and no
- * length unless asked for.
+ * holds changes nothing.  Ending the field, the selection's change, or its
+ * source going before it has written the text, gives the paste up.  The
+ * field's text is wiped when its editing ends (a pasted text may be
+ * secret).  The log names no text and no length unless asked for.
  */
 
 #include "menu.h"
@@ -1228,6 +1229,10 @@ kwl_titlebar_forget(
 		shell_paste_drop(server);
 		shell_titlebar.field.surface = NULL;
 		shell_titlebar.field.preedit[0] = '\0';
+		memset(shell_titlebar.field.text, 0, sizeof(shell_titlebar.field.text));
+		shell_titlebar.field.length = 0;
+		shell_titlebar.field.anchor = 0;
+		shell_titlebar.field.cursor = 0;
 		kwl_ime_field_changed(server);
 	}
 
@@ -4348,6 +4353,12 @@ shell_field_done(
 	(void)shell_mode(surface, &model, &titlebar);
 	if (titlebar != NULL)
 		kwl_titlebar_send_text(titlebar, shell_titlebar.field.id, shell_titlebar.field.text, 1, how);
+
+	/* The client has the text now; it may be secret (a paste), so it does not stay here. */
+	memset(shell_titlebar.field.text, 0, sizeof(shell_titlebar.field.text));
+	shell_titlebar.field.length = 0;
+	shell_titlebar.field.anchor = 0;
+	shell_titlebar.field.cursor = 0;
 }
 
 /*

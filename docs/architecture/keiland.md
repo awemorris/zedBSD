@@ -362,11 +362,13 @@ protocol is involved.
   holds. Otherwise (a secret selection, or one the history has
   not read to the end) it reads the source through a pipe of its own, without
   stopping the compositor, for at most two seconds and 64 KiB. A secret text is
-  never kept in the history and is wiped after use.
+  never kept in the history and is wiped after use; the field wipes its text
+  when its editing ends.
 - **While a paste waits**, what is typed comes after the pasted text, Enter
   submits once the text is in, and a second paste is ignored. A new selection,
-  the source's end, the field's end, or the keyboard leaving it (another window,
-  the lock screen, App Home) gives the paste up.
+  the source going before it has written the text, the field's end, or the
+  keyboard leaving it (another window, the lock screen, App Home) gives the
+  paste up.
 - **One line**: the text is made to fit the field
   ([field-text.c](../../userland/desktop/wayland/field-text.c)): broken UTF-8
   and control characters are left out, leading and trailing white space and line

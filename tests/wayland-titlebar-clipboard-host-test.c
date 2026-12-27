@@ -18,7 +18,12 @@
  * searched at the end for texts and lengths.
  */
 
+/* The field's call that makes a text one line goes through the test, which sees the buffer it fills. */
+#define kwl_field_text_line test_field_text_line
 #include "userland/desktop/wayland/titlebar-shell.c"
+#undef kwl_field_text_line
+
+int kwl_field_text_line(char *line, size_t room, const char *text, size_t length, size_t *made);
 
 #include <fcntl.h>
 #include <signal.h>
@@ -85,6 +90,21 @@ static int test_take;
 /* The most bytes one read of clipboard.c gives (0 for as many as asked): a source that writes a byte at a time. */
 static size_t test_read_most;
 
+/*
+ * The buffers a pasted or copied text passed through, looked at while each
+ * still lives (clipboard.c's read chunk at the read's end, its memory as it
+ * is freed, the field's line as the client hears it): how many were looked
+ * at, and how many still held the marked text.
+ */
+static const char *test_chunk;
+static size_t test_chunk_size;
+static const char *test_line_bytes;
+static size_t test_line_made;
+static unsigned test_chunks_seen;
+static unsigned test_blocks_seen;
+static unsigned test_lines_seen;
+static unsigned test_secrets_left;
+
 /* The clock, the clipboard's timer, how often a descriptor was watched. */
 static uint64_t test_now;
 static struct kwl_timer *test_timer;
@@ -130,6 +150,10 @@ static void test_lock(void);
 static void test_locked_selections(void);
 static void test_slow(void);
 static void test_trickle(void);
+static void test_suggested(void);
+static void test_followed(void);
+static void test_wiped(void);
+static int test_marked(const char *bytes, size_t length);
 static void test_silent(void);
 static void test_replaced(void);
 static void test_ends(void);
@@ -144,8 +168,11 @@ static void test_lines(void);
 static void test_log(const char *path);
 static void test_teardown(void);
 
-/* clipboard.c's read, under this name (the script builds it so). */
+/* clipboard.c's read, close and free, under these names (the script builds it so), and ASan's size of a block. */
 ssize_t test_clipboard_read(int descriptor, void *into, size_t size);
+int test_clipboard_close(int descriptor);
+void test_clipboard_free(void *memory);
+size_t __sanitizer_get_allocated_size(const volatile void *memory);
 
 /* The fake rest of the compositor. */
 
@@ -155,9 +182,65 @@ test_clipboard_read(
 	void *into,
 	size_t size)
 {
+	ssize_t got;
+	size_t asked;
+
+	asked = size;
 	if (test_read_most != 0U && size > test_read_most)
 		size = test_read_most;
-	return read(descriptor, into, size);
+	got = read(descriptor, into, size);
+
+	/* At a text's end the chunk holds what was read before; it is looked at when the pipe is closed. */
+	if (got == 0) {
+		test_chunk = into;
+		test_chunk_size = asked;
+	}
+	return got;
+}
+
+int
+test_clipboard_close(
+	int descriptor)
+{
+	if (test_chunk != NULL) {
+		test_chunks_seen++;
+		if (test_marked(test_chunk, test_chunk_size))
+			test_secrets_left++;
+		test_chunk = NULL;
+	}
+	return close(descriptor);
+}
+
+void
+test_clipboard_free(
+	void *memory)
+{
+	if (memory != NULL) {
+		test_blocks_seen++;
+		if (test_marked(memory, __sanitizer_get_allocated_size(memory)))
+			test_secrets_left++;
+	}
+	free(memory);
+}
+
+int
+test_field_text_line(
+	char *line,
+	size_t room,
+	const char *text,
+	size_t length,
+	size_t *made)
+{
+	int error;
+
+	error = kwl_field_text_line(line, room, text, length, made);
+
+	/* A line made is put in the field, and the client hears it while the line still lives. */
+	if (error == 0 && *made != 0U) {
+		test_line_bytes = line;
+		test_line_made = *made;
+	}
+	return error;
 }
 
 struct kwl_titlebar_model *
@@ -196,6 +279,12 @@ kwl_titlebar_send_text(
 {
 	(void)titlebar;
 	(void)id;
+	if (test_line_bytes != NULL && !done) {
+		test_lines_seen++;
+		if (test_marked(test_line_bytes, test_line_made))
+			test_secrets_left++;
+		test_line_bytes = NULL;
+	}
 	(void)snprintf(test_text_last, sizeof(test_text_last), "%s", text);
 	if (done) {
 		test_text_done_count++;
@@ -416,7 +505,12 @@ main(
 	test_self();
 	test_undo();
 	test_lines();
+	test_suggested();
+	test_followed();
+	test_wiped();
 	test_teardown();
+	test_check(test_chunks_seen > 0U && test_blocks_seen > 0U && test_lines_seen > 0U, "wiped: the buffers were looked at");
+	test_check(test_secrets_left == 0U, "wiped: no buffer keeps a text once it is used");
 
 	/* The log of the whole run. */
 	fflush(stdout);
@@ -1210,6 +1304,99 @@ test_trickle(void)
 	test_check(test_text_done_count == 1U && strcmp(test_text_last, text) == 0, "trickle: submitted with all of it");
 }
 
+/* A suggestion chosen while a paste waits gives the paste up. */
+static void
+test_suggested(void)
+{
+	static const char *const strings[] = { "label", "chosen" };
+
+	test_reset();
+	(void)test_select("text/plain", "x-kde-passwordManagerHint");
+	test_field("abc");
+	test_key(FIELD_KEY_V, SEAT_CTRL);
+	kwl_titlebar_suggestions(&test_server, &test_titlebar, test_control.id, strings, 1U);
+	test_key(FIELD_KEY_DOWN, 0U);
+	test_key(FIELD_KEY_ENTER, 0U);
+	test_expect("suggestion chosen", "chosen", 6, 6);
+	test_check(shell_titlebar.paste.waiting == 0U, "suggestion: no longer waiting");
+	test_check(test_closed(test_sends[0]), "suggestion: the pipe is closed");
+	test_answer(test_sends[0], "late");
+	test_expect("suggestion: nothing pasted", "chosen", 6, 6);
+}
+
+/* A breadcrumb's path that changes while a paste waits is not followed. */
+static void
+test_followed(void)
+{
+	test_reset();
+	test_control.role = KWL_CONTROL_BREADCRUMB;
+	test_field("/a/b");
+	(void)snprintf(test_control_text, sizeof(test_control_text), "/c");
+	kwl_titlebar_field_check(&test_server);
+	test_check(strcmp(shell_titlebar.field.text, "/c") == 0, "breadcrumb: an untouched field follows");
+
+	test_reset();
+	(void)test_select("text/plain", "x-kde-passwordManagerHint");
+	test_field("/a/b");
+	test_key(FIELD_KEY_V, SEAT_CTRL);
+	(void)snprintf(test_control_text, sizeof(test_control_text), "/c");
+	kwl_titlebar_field_check(&test_server);
+	test_expect("breadcrumb: not followed while waiting", "/a/b", 4, 4);
+	test_answer(test_sends[0], "PP");
+	test_expect("breadcrumb: pasted into the text it had", "/a/bPP", 6, 6);
+	test_control.role = KWL_CONTROL_SEARCH;
+}
+
+/* A pasted secret does not stay in the field once its editing ends. */
+static void
+test_wiped(void)
+{
+	static const uint32_t ends[] = { FIELD_KEY_ENTER, FIELD_KEY_ESC, FIELD_KEY_TAB, 0U };
+	static char big[5001];
+	unsigned which;
+
+	/* A secret longer than the read's first memory, which moves to a larger one (too long for the field). */
+	test_reset();
+	(void)test_select("text/plain", "x-kde-passwordManagerHint");
+	test_field("");
+	test_key(FIELD_KEY_V, SEAT_CTRL);
+	for (which = 0U; which < 5000U; which += 4U)
+		memcpy(big + which, "MARK", 4U);
+	test_answer(test_sends[0], big);
+	test_expect("wiped: too long", "", 0, 0);
+
+	for (which = 0U; which < 4U; which++) {
+		test_reset();
+		(void)test_select("text/plain", "x-kde-passwordManagerHint");
+		test_field("");
+		test_key(FIELD_KEY_V, SEAT_CTRL);
+		test_answer(test_sends[0], "hunterMARK");
+		test_expect("wiped: pasted", "hunterMARK", 10, 10);
+		if (ends[which] != 0U) {
+			test_key(ends[which], 0U);
+		} else {
+			kwl_titlebar_forget(&test_server, &test_window);
+		}
+		test_check(!test_marked(shell_titlebar.field.text, sizeof(shell_titlebar.field.text)), "wiped: the ended field keeps nothing");
+		test_check(shell_titlebar.field.length == 0U, "wiped: the ended field is empty");
+	}
+}
+
+/* Tells whether bytes hold the marked text. */
+static int
+test_marked(
+	const char *bytes,
+	size_t length)
+{
+	size_t index;
+
+	for (index = 0U; index + 4U <= length; index++) {
+		if (memcmp(bytes + index, "MARK", 4U) == 0)
+			return 1;
+	}
+	return 0;
+}
+
 /* A source that does not answer is given up after its time. */
 static void
 test_silent(void)
@@ -1301,6 +1488,10 @@ test_ends(void)
 				test_server.locked = 1U;
 			}
 
+			/* An ended field's read is closed at once (a keyboard that left only throws the answer away). */
+			if (which <= 2U)
+				test_check(test_closed(test_sends[0]), "ends: the pipe is closed");
+
 			/* Another field takes the keyboard before the answer, or after it. */
 			if (reopen != 0U) {
 				test_server.locked = 0U;
@@ -1357,6 +1548,16 @@ test_typed(void)
 	test_key(FIELD_KEY_BACKSPACE, 0U);
 	test_answer(test_sends[0], "PP");
 	test_expect("after a Backspace before the point", "abcPP", 5, 5);
+
+	test_reset();
+	(void)test_select("text/plain", "x-kde-passwordManagerHint");
+	test_field("abcd");
+	test_cursor(2, 2);
+	test_key(FIELD_KEY_V, SEAT_CTRL);
+	test_key(FIELD_KEY_A, SEAT_CTRL);
+	test_key(FIELD_KEY_X, 0U);
+	test_answer(test_sends[0], "PP");
+	test_expect("the point erased with all the text", "PPx", 3, 3);
 }
 
 /* Enter pressed while a paste waits submits the pasted text. */

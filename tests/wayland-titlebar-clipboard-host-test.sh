@@ -24,8 +24,10 @@ FLAGS="-std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all -pthread \
     -I. -Iuserland/desktop/wayland -Iapps/keiland/include"
 
-# clipboard.c's read is the test's, so that the test can give a source's text a few bytes at a time.
-$CC $FLAGS -Dread=test_clipboard_read -c userland/desktop/wayland/clipboard.c -o "$WORK/clipboard.o"
+# clipboard.c's read, close and free are the test's: it gives a source's text a few bytes at a time, and looks at
+# the buffers a text passed through.
+$CC $FLAGS -Dread=test_clipboard_read -Dclose=test_clipboard_close -Dfree=test_clipboard_free \
+    -c userland/desktop/wayland/clipboard.c -o "$WORK/clipboard.o"
 
 $CC $FLAGS \
     -no-pie -Wl,--unresolved-symbols=ignore-all \
