@@ -1082,8 +1082,8 @@ test_zcc_options(void)
 		{ "-fno-zcc-pass=fold-load a.c", 0 },
 		{ "-fzcc-pass=short-branch -fzcc-pass=push-saves -fzcc-pass=size-inline -fzcc-pass=no-function-align -fzcc-pass=slot-share -fzcc-pass=const-arith a.c",
 		  IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH },
-		{ "-fzcc-pass=copy-target -fzcc-pass=wide-copy -fzcc-pass=drop-extend -fzcc-pass=place -fzcc-pass=address -fzcc-pass=fold-load a.c",
-		  IR_PASS_COPY_TARGET | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD }
+		{ "-fzcc-pass=copy-target -fzcc-pass=wide-copy -fzcc-pass=drop-extend -fzcc-pass=place -fzcc-pass=address -fzcc-pass=fold-load -fzcc-pass=loop-test a.c",
+		  IR_PASS_COPY_TARGET | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD | IR_PASS_LOOP_TEST }
 	};
 	static const struct {
 		const char *word;

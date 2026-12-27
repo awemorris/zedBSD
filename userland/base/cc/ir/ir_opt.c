@@ -326,7 +326,6 @@ static void cse_save_scope(const struct cse_state *state, struct cse_scope *scop
 static void cse_restore_scope(struct cse_state *state, const struct cse_scope *scope);
 static unsigned cse_walk_block(struct cse_state *state, struct ir_func *func, struct ir_block *block);
 static void cse_define(struct cse_state *state, ir_vreg vreg);
-static int cse_is_candidate(const struct ir_inst *inst);
 static int cse_changes_memory(const struct ir_inst *inst);
 static void cse_forget_memory(struct cse_state *state);
 static uint32_t cse_mix(uint32_t hash, uint64_t value);
@@ -363,7 +362,8 @@ static const struct {
 	{ "drop-extend", IR_PASS_DROP_EXTEND },
 	{ "place", IR_PASS_PLACE },
 	{ "address", IR_PASS_ADDRESS },
-	{ "fold-load", IR_PASS_FOLD_LOAD }
+	{ "fold-load", IR_PASS_FOLD_LOAD },
+	{ "loop-test", IR_PASS_LOOP_TEST }
 };
 
 /*
@@ -426,6 +426,7 @@ ir_opt_run(
 	unsigned divide_changes;
 	unsigned cleanup_changes;
 	unsigned cleanup_round;
+	unsigned copied_tests;
 	int optimizes;
 
 	/* A function with a region must have been outlined first; stopping here is better than making serial code. */
@@ -470,6 +471,13 @@ ir_opt_run(
 						break;
 				}
 			}
+		}
+
+		/* Copies the tests of the loops only now, since a second way into a body would stop the sharing of values along a single chain of blocks. */
+		copied_tests = ir_copy_loop_tests(symbol->func);
+		if (copied_tests != 0) {
+			/* A test now reached only from the entry of its loop joins the block before it. */
+			ir_opt_simplify_cfg(symbol->func);
 		}
 
 		if ((module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
@@ -4377,6 +4385,7 @@ cse_walk_block(
 	uint32_t inst_count;
 	uint32_t inst_number;
 	unsigned changes;
+	int pure;
 
 	changes = 0;
 	inst_count = ir_inst_count(block);
@@ -4387,7 +4396,9 @@ cse_walk_block(
 	     inst_number++) {
 		inst = ir_inst_at(block, inst_number);
 
-		if (cse_is_candidate(inst)) {
+		/* A computation of its operands alone may repeat one already made. */
+		pure = ir_inst_is_pure(inst);
+		if (pure != 0) {
 			changes += cse_value_inst(state, func, inst);
 		} else if (inst->op == IR_LOAD) {
 			changes += cse_load_inst(state, func, inst);
@@ -4432,62 +4443,6 @@ cse_define(
 	undo->value = state->version[vreg];
 	state->version[vreg] = state->next_version;
 	state->next_version++;
-}
-
-/*
- * Tells whether an instruction is a pure computation whose result may be shared: 1 or 0.
- *
- * Constants and addresses of symbols and slots are left out: they cost one
- * instruction to make again, and sharing them would hold a register for a
- * long time.
- */
-static int
-cse_is_candidate(
-	const struct ir_inst *inst)
-{
-	/* Only operations that depend on their operands alone qualify. */
-	switch (inst->op) {
-	case IR_ADD:
-	case IR_SUB:
-	case IR_MUL:
-	case IR_SDIV:
-	case IR_UDIV:
-	case IR_SREM:
-	case IR_UREM:
-	case IR_AND:
-	case IR_OR:
-	case IR_XOR:
-	case IR_SHL:
-	case IR_LSHR:
-	case IR_ASHR:
-	case IR_NEG:
-	case IR_NOT:
-	case IR_MULHU:
-	case IR_MULHS:
-	case IR_FADD:
-	case IR_FSUB:
-	case IR_FMUL:
-	case IR_FDIV:
-	case IR_FNEG:
-	case IR_ICMP:
-	case IR_FCMP:
-	case IR_SEXT:
-	case IR_ZEXT:
-	case IR_TRUNC:
-	case IR_SITOFP:
-	case IR_UITOFP:
-	case IR_FPTOSI:
-	case IR_FPTOUI:
-	case IR_FPEXT:
-	case IR_FPTRUNC:
-		return inst->result != 0;
-
-	default:
-		break;
-	}
-
-	/* Everything else is not shared. */
-	return 0;
 }
 
 /*
