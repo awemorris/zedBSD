@@ -413,7 +413,7 @@ bind_mutation_disconnect(
 	kept = 0;
 	for (index = 0; index < agent->pending.count; index++) {
 		observer = (struct mutation_observer *)items[index];
-		if (observer->owner_global != window->realm->anchor) {
+		if (!vm_same_object_at(observer->owner_global, window->realm->anchor)) {
 			items[kept++] = items[index];
 			continue;
 		}
@@ -427,7 +427,7 @@ bind_mutation_disconnect(
 	items = agent->notifying.items;
 	for (index = 0; index < agent->notifying.count; index++) {
 		observer = (struct mutation_observer *)items[index];
-		if (observer->owner_global != window->realm->anchor)
+		if (!vm_same_object_at(observer->owner_global, window->realm->anchor))
 			continue;
 		wb_vector_clear(&observer->records);
 		mutation_purge_core(observer->core, MUTATION_PURGE_TRANSIENT, 0);

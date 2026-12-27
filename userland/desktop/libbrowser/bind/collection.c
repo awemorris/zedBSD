@@ -569,7 +569,8 @@ bind_collection_class_name(
 	if (status != 0)
 		return status;
 	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
-	state->filter = &vm_object_now(names)->cell;
+	names = vm_object_now(names);
+	state->filter = &names->cell;
 	vm_heap_barrier(realm->heap, &state->cell, names);
 
 	/* Succeeded: the wrapper owns the atoms. */
