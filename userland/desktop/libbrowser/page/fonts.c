@@ -279,6 +279,12 @@ static int fonts_scope_started(const struct page *page, uint32_t scope);
 static int fonts_announce_window(struct page *page, struct bind_window *window, unsigned depth, int *told);
 static void fonts_queue_changed(struct page *page, struct page_font *font);
 static void fonts_note_changed(struct page *page, struct page_font *font);
+static int fonts_style_uses_family(const struct css_style *style, const void *family);
+static int fonts_utf16_covered(const struct page_font *font, const uint16_t *text, size_t length);
+static int fonts_box_matches(const struct layout_box *box, const struct page_font *font);
+static int fonts_owner_push(const struct layout_box *box, struct wb_vector *owners);
+static int fonts_owner_order(const void *first, const void *second);
+static int fonts_owner_found(const struct wb_vector *owners, const struct dom_node *node);
 
 /*
  * Starts a page's table of web fonts empty.
@@ -2978,18 +2984,230 @@ fonts_note_changed(
 	fonts_queue_changed(page, font);
 }
 
-/* Marks queued web font changes by requesting whole-tree rebuild until selective marking is wired. */
+/* Tells whether a computed style's font-family list names family (ignoring generic slots). */
+static int
+fonts_style_uses_family(
+	const struct css_style *style,
+	const void *family)
+{
+	int index;
+
+	if (style == NULL || family == NULL)
+		return 0;
+	for (index = 0; index < style->family_count; index++) {
+		if (((style->family_generics >> index) & 1U) != 0)
+			continue;
+		if (style->families[index] != NULL && page_fonts_family_same(style->families[index], family))
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether any UTF-16 code point in text falls within font's unicode-range. */
+static int
+fonts_utf16_covered(
+	const struct page_font *font,
+	const uint16_t *text,
+	size_t length)
+{
+	uint32_t code_point;
+	size_t offset;
+	size_t used;
+
+	for (offset = 0; offset < length; offset += used) {
+		used = wb_utf16_decode(text + offset, length - offset, &code_point);
+		if (fonts_covers(font, &code_point, 1U))
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether a box of the previous layout tree may be affected by a change to font. */
+static int
+fonts_box_matches(
+	const struct layout_box *box,
+	const struct page_font *font)
+{
+	/* Characters measured even when absent from box->text: strut, control/ch, x-height, soft hyphen, ellipsis/line-clamp. */
+	static const uint32_t metric_points[5] = { 0x0020U, 0x0030U, 0x0078U, 0x002dU, 0x2026U };
+	const struct css_style *emphasis;
+	uint32_t mark_point;
+	int uses;
+
+	/* Only boxes naming this face's family can be affected. */
+	uses = fonts_style_uses_family(box->style, font->family) ||
+	    fonts_style_uses_family(box->first_line_style, font->family) ||
+	    fonts_style_uses_family(box->marker_style, font->family);
+	if (!uses)
+		return 0;
+
+	/* A face covering any of the five metric/synthesized characters invalidates every box of its family. */
+	if (fonts_covers(font, metric_points, 5U))
+		return 1;
+
+	/* Text boxes, list markers, form controls, and text-emphasis marks covered by the subset. */
+	if (box->kind == LAYOUT_TEXT && box->text != NULL && box->text_length != 0 &&
+	    fonts_utf16_covered(font, box->text, box->text_length))
+		return 1;
+	if (box->marker_length != 0 &&
+	    fonts_utf16_covered(font, box->marker, box->marker_length))
+		return 1;
+	if (box->control != DOM_CONTROL_NONE)
+		return 1;
+	emphasis = box->style;
+	if (emphasis != NULL && emphasis->text_emphasis_mark != CSS_EMPHASIS_NONE) {
+		mark_point = layout_emphasis_code_point(emphasis, 0);
+		if (mark_point != 0U && fonts_covers(font, &mark_point, 1U))
+			return 1;
+		mark_point = layout_emphasis_code_point(emphasis, 1);
+		if (mark_point != 0U && fonts_covers(font, &mark_point, 1U))
+			return 1;
+	}
+	emphasis = box->first_line_style;
+	if (emphasis != NULL && emphasis->text_emphasis_mark != CSS_EMPHASIS_NONE) {
+		mark_point = layout_emphasis_code_point(emphasis, 0);
+		if (mark_point != 0U && fonts_covers(font, &mark_point, 1U))
+			return 1;
+		mark_point = layout_emphasis_code_point(emphasis, 1);
+		if (mark_point != 0U && fonts_covers(font, &mark_point, 1U))
+			return 1;
+	}
+	return 0;
+}
+
+/* Adds a box's element address (or nearest ancestor element's) without dereferencing box->node. */
+static int
+fonts_owner_push(
+	const struct layout_box *box,
+	struct wb_vector *owners)
+{
+	const struct dom_node *node;
+
+	while (box != NULL && !box->node_element)
+		box = box->parent;
+	if (box == NULL)
+		return 0;
+	node = box->node;
+	return wb_vector_push(owners, &node);
+}
+
+/* Orders two collected element addresses for qsort and bsearch. */
+static int
+fonts_owner_order(
+	const void *first,
+	const void *second)
+{
+	uintptr_t one;
+	uintptr_t other;
+
+	one = (uintptr_t)*(const struct dom_node *const *)first;
+	other = (uintptr_t)*(const struct dom_node *const *)second;
+	if (one < other)
+		return -1;
+	if (one > other)
+		return 1;
+	return 0;
+}
+
+/* Tells whether a live DOM node address is in the sorted owners array. */
+static int
+fonts_owner_found(
+	const struct wb_vector *owners,
+	const struct dom_node *node)
+{
+	if (owners->count == 0)
+		return 0;
+	return bsearch(&node, owners->items, owners->count, owners->item_size, fonts_owner_order) != NULL;
+}
+
+/*
+ * Marks live elements of page->document affected by queued web font changes
+ * using the previous layout tree's boxes (collecting only element addresses
+ * and matching against the live DOM via dom_shadow_following).  Falls back to
+ * fonts_whole_generation++ if the engine changed, no tree is reusable, or
+ * allocation fails.  Does not clear page->fonts_changed (cleared on layout
+ * completion only).
+ */
 size_t
 page_fonts_mark_changed(
 	struct page *page,
 	const struct layout_tree *tree)
 {
+	const struct layout_box *box;
+	const struct page_font *font;
+	struct dom_node *walk;
+	const struct dom_element *element;
+	struct wb_vector owners;
 	size_t count;
+	size_t index;
+	int any_doc;
+	int error;
 
-	UNUSED_PARAMETER(tree);
+	/* Nothing queued, or whole-tree discard is already requested. */
 	count = page->fonts_changed.count;
-	if (count != 0)
+	if (count == 0 || page->fonts_whole_generation != page->reuse_fonts_whole)
+		return count;
+
+	/* Without a reusable tree from the same style engine and sheet gathering, discard whole without walking. */
+	if (tree == NULL || tree->root == NULL || !page->reuse_valid ||
+	    page->css != page->reuse_engine || page->gathered != page->reuse_gathered) {
 		page->fonts_whole_generation++;
+		return count;
+	}
+
+	/* Checks whether any queued face belongs to the main document's font scope. */
+	any_doc = 0;
+	for (index = 0; index < count; index++) {
+		font = *(const struct page_font *const *)wb_vector_at(&page->fonts_changed, index);
+		if (font->scope == page->document->font_scope) {
+			any_doc = 1;
+			break;
+		}
+	}
+	if (!any_doc)
+		return count;
+
+	/* Collects affected owner element addresses from the previous layout tree. */
+	wb_vector_init(&owners, sizeof(const struct dom_node *));
+	for (box = tree->root; box != NULL; ) {
+		for (index = 0; index < count; index++) {
+			font = *(const struct page_font *const *)wb_vector_at(&page->fonts_changed, index);
+			if (font->scope != page->document->font_scope)
+				continue;
+			if (fonts_box_matches(box, font)) {
+				error = fonts_owner_push(box, &owners);
+				if (error != 0) {
+					wb_vector_release(&owners);
+					page->fonts_whole_generation++;
+					return count;
+				}
+				break;
+			}
+		}
+
+		/* Next box in tree order. */
+		if (box->first_child != NULL) {
+			box = box->first_child;
+			continue;
+		}
+		while (box != tree->root && box->next == NULL)
+			box = box->parent;
+		box = box == tree->root ? NULL : box->next;
+	}
+	if (owners.count != 0)
+		qsort(owners.items, owners.count, owners.item_size, fonts_owner_order);
+
+	/* Walks the live DOM (including shadow trees) and marks only matching live elements and inline SVGs. */
+	for (walk = page->document->node.first_child; walk != NULL; walk = dom_shadow_following(walk, &page->document->node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		if (fonts_owner_found(&owners, walk))
+			dom_changes_mark_layout(walk);
+		element = (const struct dom_element *)walk;
+		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
+			dom_changes_mark_paint(walk);
+	}
+	wb_vector_release(&owners);
 	return count;
 }
 
