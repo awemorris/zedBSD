@@ -1118,7 +1118,10 @@ heap_reach_all(
 /*
  * Marks a cell reachable, to be traced before the collection ends.  The
  * cell is given by value, so it is pinned: the running collection does not
- * move it (vm_heap_visit is the form that lets it move).
+ * move it (vm_heap_visit is the form that lets it move).  Where the cell is a
+ * replaced object, the object in use is pinned with it: the value may be in a
+ * slot that is visited as well (the arguments of a native are registers of the
+ * frame that called it), which has the object in use from that visit on.
  *
  * Only a trace function or a tracer calls this, during a collection, through
  * vm_heap_mark, which passes over NULL and the cells the collection does not
@@ -1130,6 +1133,7 @@ vm_heap_mark_reached(
 	struct vm_cell *cell)
 {
 	struct vm_block *block;
+	struct vm_cell *newest;
 	uint32_t index;
 	int marked;
 
@@ -1157,6 +1161,12 @@ vm_heap_mark_reached(
 
 	/* Marked and pinned, precisely. */
 	heap_mark_cell(heap, cell, HEAP_REACH_PIN | HEAP_REACH_PRECISE);
+
+	/* Before cells move, the object in use for a replaced one is pinned too. */
+	if (heap->head.gc_phase == VM_GC_PHASE_MARK && (cell->gc & VM_GC_STALE) != 0U) {
+		newest = vm_value_as_cell(vm_value_newest(vm_value_cell(cell)));
+		heap_mark_cell(heap, newest, HEAP_REACH_PIN | HEAP_REACH_PRECISE);
+	}
 }
 
 /*
