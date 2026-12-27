@@ -527,6 +527,10 @@ reader_access_chain(
 		}
 
 		if (index.kind == POWERVR_IR_OPERAND_CONSTANT) {
+			/* A constant index into registers names one of the elements. */
+			if (memory == 0 && (type->type_kind == TYPE_RUNTIME_ARRAY || literal >= type->count))
+				return EINVAL;
+
 			pointer.offset += literal * stride;
 		} else if (memory != 0 && (pointer.flags & FLAG_HAS_INDEX) == 0 && pointer.storage != STORAGE_PUSH_CONSTANT) {
 			/* One run-time index into memory. */

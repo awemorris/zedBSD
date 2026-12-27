@@ -34,6 +34,7 @@
 #include "drivers/gpu/powervr/compiler/shader-private.h"
 #include "drivers/gpu/powervr/compiler/shader-spirv.h"
 
+static int check_values(const struct powervr_ir_shader *shader);
 static int texture_state_request(const struct powervr_shader_program *program, uint32_t index);
 static int reader_declarations(struct shader_spirv_reader *reader);
 static int reader_declaration(struct shader_spirv_reader *reader, const uint32_t *words, uint32_t length, uint32_t at);
@@ -155,6 +156,11 @@ powervr_shader_read(
 	if (error != 0)
 		return error;
 
+	/* Every value the instructions name is one of the shader's. */
+	error = check_values(reader->shader);
+	if (error != 0)
+		return error;
+
 	/* Sizes the push constant request to the words the shader read. */
 	if (reader->push_request < POWERVR_SHADER_REQUESTS)
 		program->requests[reader->push_request].words = (uint8_t)reader->push_words;
@@ -170,6 +176,33 @@ powervr_shader_read(
 
 	/* Succeeded: the shader. */
 	*shader = reader->shader;
+	return 0;
+}
+
+/* Checks that every value the instructions read and write is in the shader's table of values. */
+static int
+check_values(
+	const struct powervr_ir_shader *shader)
+{
+	const struct powervr_ir_instruction *instruction;
+	const struct powervr_ir_operand *operand;
+	unsigned at;
+	unsigned source;
+
+	/* Looks at each instruction's destination (zero for none) and sources. */
+	for (at = 0; at < shader->instruction_count; at++) {
+		instruction = &shader->instructions[at];
+		if (instruction->destination >= shader->value_count)
+			return EINVAL;
+
+		for (source = 0; source < POWERVR_IR_SOURCES; source++) {
+			operand = &instruction->source[source];
+			if (operand->kind == POWERVR_IR_OPERAND_VALUE && operand->value >= shader->value_count)
+				return EINVAL;
+		}
+	}
+
+	/* Succeeded: every number is in the table. */
 	return 0;
 }
 
