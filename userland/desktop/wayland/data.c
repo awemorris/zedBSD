@@ -127,7 +127,7 @@ static int manager_request(struct kwl_object *manager, uint32_t opcode, const un
 static int source_request(struct kwl_object *source, uint32_t opcode, const unsigned char *bytes, size_t size);
 static int device_request(struct kwl_object *device, uint32_t opcode, const unsigned char *bytes, size_t size);
 static int offer_request(struct kwl_object *offer, uint32_t opcode, const unsigned char *bytes, size_t size);
-static int set_selection(struct kwl_object *device, uint32_t source_id);
+static int set_selection(struct kwl_object *device, uint32_t source_id, uint32_t serial);
 static void selection_changed(struct kwl_server *server);
 static void send_selection(struct kwl_server *server, struct kwl_client *client);
 static void send_device_selection(struct kwl_server *server, struct kwl_object *device);
@@ -565,6 +565,39 @@ kwl_data_read_string(
 	return 0;
 }
 
+/*
+ * Reports whether a selection serial is nonzero, issued by this server, and
+ * not older than the latest accepted serial for that selection.
+ */
+int
+kwl_selection_serial_valid(
+	const struct kwl_server *server,
+	uint32_t last_serial,
+	uint32_t serial)
+{
+	uint32_t ahead;
+	uint32_t since;
+
+	/* Zero is never a valid Wayland serial, and no serial is valid before one has been issued. */
+	if (serial == 0U || server->serial == 0U)
+		return 0;
+
+	/* Rejects a serial that lies ahead of the server's latest issued serial in 32-bit wrap order. */
+	ahead = server->serial - serial;
+	if (ahead > 0x7fffffffU)
+		return 0;
+
+	/* Rejects a serial older than the last accepted selection serial in 32-bit wrap order. */
+	if (last_serial != 0U) {
+		since = serial - last_serial;
+		if (since > 0x7fffffffU)
+			return 0;
+	}
+
+	/* Succeeded: the serial is within the valid range. */
+	return 1;
+}
+
 /* Carries out a request of wl_data_device_manager: a new source, or a seat's data device. */
 static int
 manager_request(
@@ -684,6 +717,7 @@ device_request(
 	size_t size)
 {
 	uint32_t source_id;
+	uint32_t serial;
 	int error;
 
 	/* Each request by its opcode. */
@@ -699,7 +733,8 @@ device_request(
 		if (size != 8U)
 			return EPROTO;
 		source_id = data_word(bytes, 0U);
-		error = set_selection(device, source_id);
+		serial = data_word(bytes, 4U);
+		error = set_selection(device, source_id, serial);
 		if (error != 0)
 			return error;
 		return 0;
@@ -847,16 +882,22 @@ kwl_data_select_offered(
 	selection_changed(server);
 }
 
-/* Sets the selection from a client's device: a source of the client, or none; the replaced source is cancelled. */
+/*
+ * Sets the selection from a client's device: a source of the client, or none;
+ * the client must hold keyboard focus and supply a valid, non-stale serial.
+ */
 static int
 set_selection(
 	struct kwl_object *device,
-	uint32_t source_id)
+	uint32_t source_id,
+	uint32_t serial)
 {
 	struct kwl_server *server;
 	struct kwl_object *source;
 	struct kwl_object *previous;
 	unsigned types;
+	int focused;
+	int serial_valid;
 
 	/* The source must be one of the client's. */
 	source = NULL;
@@ -866,10 +907,30 @@ set_selection(
 			return EPROTO;
 	}
 
-	/* An unchanged selection tells nobody. */
+	/* Checks whether the requesting client currently holds keyboard focus. */
 	server = device->client->server;
+	focused = 0;
+	if (server->focus != NULL &&
+	    !server->focus->dead &&
+	    server->focus->client == device->client)
+		focused = 1;
+
+	/* Checks whether the supplied serial is nonzero, issued, and not older than the current selection. */
+	serial_valid = kwl_selection_serial_valid(server, server->selection_serial, serial);
+
+	/* Ignores requests from unfocused clients or with invalid serials and cancels their source. */
+	if (!focused || !serial_valid) {
+		if (source != NULL && source != server->selection && !source->dead)
+			(void)kwl_emit(source->client, source->id, SOURCE_CANCELLED, NULL, 0U);
+		return 0;
+	}
+
+	/* Records the accepted selection serial. */
+	server->selection_serial = serial;
+
+	/* An unchanged selection tells nobody. */
 	previous = server->selection;
-	if (previous == source)
+	if (previous == source && !server->selection_offered)
 		return 0;
 
 	/* The source replaced hears that it is not the selection any more. */

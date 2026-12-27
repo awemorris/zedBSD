@@ -2432,21 +2432,24 @@ struct kwl_server {
 	enum kwl_contact_source shell_source;
 	/*
 	 * The clipboard (data.c): the wl_data_source set as the selection (NULL
-	 * for an empty clipboard), and the number of the client last told it
-	 * (the keyboard's client; 0 for none), so a focus change tells the new
-	 * one.
+	 * for an empty clipboard), the number of the client last told it (the
+	 * keyboard's client; 0 for none) so a focus change tells the new one,
+	 * and the serial of the latest accepted selection (0 before any).
 	 */
 	struct kwl_object *selection;
 	uint64_t selection_client;
+	uint32_t selection_serial;
 	/* Whether the selection is the compositor's own, an item of the clipboard's history (clipboard.c, ws102-p018; selection is NULL then). */
 	unsigned selection_offered;
 	/*
 	 * The primary selection (primary.c, ws035-p100): the source set as it
-	 * (NULL for none), and the number of the client last told it (0 for
-	 * none), kept like the clipboard's.
+	 * (NULL for none), the number of the client last told it (0 for none),
+	 * and the serial of the latest accepted primary selection (0 before
+	 * any), kept like the clipboard's.
 	 */
 	struct kwl_object *primary;
 	uint64_t primary_client;
+	uint32_t primary_selection_serial;
 	/*
 	 * The bounds last sent to windows (xdg_toplevel.configure_bounds,
 	 * protocol.c): when the space for bodies no longer matches, the windows
@@ -3632,6 +3635,7 @@ int kwl_bar_popups_take_esc_release(uint32_t key, uint32_t state);
 void kwl_glass_toplevel_request(struct kwl_server *server, struct kwl_object *surface, int request);
 void kwl_glass_toplevel_move_end(struct kwl_server *server, struct kwl_object *surface);
 uint32_t kwl_next_serial(struct kwl_server *server);
+int kwl_selection_serial_valid(const struct kwl_server *server, uint32_t last_serial, uint32_t serial);
 int kwl_seat_bind(struct kwl_object *seat);
 int kwl_seat_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 void kwl_seat_focus(struct kwl_server *server);
