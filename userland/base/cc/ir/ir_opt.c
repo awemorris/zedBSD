@@ -382,7 +382,7 @@ ir_passes_for(
 		return 0;
 
 	/* The passes of -O2, which -Os runs too. */
-	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH;
+	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_PLACE;
 
 	/* -Os also copies less and leaves out the padding before a function. */
 	if (size != 0)
