@@ -90,6 +90,7 @@ static int editing_commit_text(struct page *page, struct dom_element *host, cons
 static int editing_target(struct page *page, struct dom_element *host, int edit, struct vm_cell **range);
 static int editing_type(struct page *page, struct dom_element *host, int edit, const struct wb_units *text);
 static int editing_move_of(const char *key, int control);
+static void editing_reveal(struct page *page);
 static const char *editing_input_type(int edit, int composing);
 static int editing_inside(const struct dom_node *host, const struct dom_node *node);
 static int editing_selected(struct page *page, struct dom_element *host, struct wb_units *text);
@@ -401,8 +402,10 @@ page_editing_key(
 	/* A move of the selection, or an edit. */
 	if (move >= 0) {
 		error = bind_editing_move(page_input_window(page, &host->node), &host->node, move, (modifiers & BIND_MOD_SHIFT) != 0U, &moved);
-		if (error == 0 && moved)
+		if (error == 0 && moved) {
 			*handled = 1;
+			editing_reveal(page);
+		}
 	} else {
 		*handled = 1;
 		if (typing)
@@ -1709,6 +1712,7 @@ editing_update(
 	error = editing_input(page, host, BIND_EDIT_INSERT, data, composed->length, 1);
 	if (error != 0)
 		return error;
+	editing_reveal(page);
 
 	/* Succeeded: the DOM holds the composed text. */
 	return 0;
@@ -2164,6 +2168,7 @@ editing_change(
 	error = editing_input(page, host, edit, data, length, composing);
 	if (error != 0)
 		return error;
+	editing_reveal(page);
 
 	/* Succeeded: the page heard of the change. */
 	return 0;
@@ -2201,6 +2206,7 @@ editing_commit_text(
 	error = editing_input(page, host, BIND_EDIT_INSERT, data, text->length, 1);
 	if (error != 0)
 		return error;
+	editing_reveal(page);
 
 	/* Succeeded: the page heard of the change. */
 	return 0;
@@ -2271,6 +2277,25 @@ editing_move_of(
 
 	/* A key that moves nothing. */
 	return -1;
+}
+
+/*
+ * Scrolls the focused editing host's caret into view after an edit or a move, the host being looked up again as the
+ * page's listeners may have taken it away.
+ */
+static void
+editing_reveal(
+	struct page *page)
+{
+	struct dom_element *host;
+
+	/* The host that has the focus now. */
+	host = page_editing_host(page);
+	if (host == NULL)
+		return;
+
+	/* Its document's selection is what is shown. */
+	bind_scroll_caret_into_view(page_input_window(page, &host->node));
 }
 
 /* Gives the inputType of an edit of a host. */
