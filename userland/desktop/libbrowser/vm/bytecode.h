@@ -194,6 +194,16 @@ enum vm_opcode {
 	VM_OP_BOX_F64,		/* R dst, R f64: the JS number of a raw f64 */
 	VM_OP_IS_NULLISH,	/* R dst, R value: true when the value is undefined or null (strictly, unlike == null) */
 
+	/*
+	 * R dst, C first, I count: a tagged template's strings, one object for the
+	 * place in the source.  Constants first to first + 2 * count - 1 are the
+	 * parts' cooked (undefined for one whose escapes are not valid) and raw
+	 * texts, in pairs; the object is kept at literals[first] and first is this
+	 * instruction's own constant.  The arrays are those of the realm that ran
+	 * it first.
+	 */
+	VM_OP_TEMPLATE_OBJECT,
+
 	VM_OPCODE_COUNT
 };
 
@@ -335,7 +345,11 @@ struct vm_code {
 	struct vm_inline_cache *caches;
 	uint32_t cache_mask;
 	uint32_t cache_state;
-	/* The compiled pattern of each regular expression literal, at its pattern constant's index (NULL until one runs; VM_VALUE_EMPTY for none). */
+	/*
+	 * The compiled pattern of each regular expression literal, at its pattern
+	 * constant's index, and a tagged template's strings at its first constant's
+	 * index (NULL until one runs; VM_VALUE_EMPTY for none).
+	 */
 	vm_value *literals;
 	/* A stub's way back to its source: the line and column of its text's start, and the parser's state there (the compiler defines its bits). */
 	uint32_t source_line;

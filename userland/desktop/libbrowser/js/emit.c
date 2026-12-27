@@ -32,6 +32,8 @@ static void emit_push(struct js_function_compiler *fc, uint32_t word);
 static void emit_note_position(struct js_function_compiler *fc, uint32_t offset);
 static uint32_t emit_hash(vm_value value, uint32_t capacity);
 static void emit_index_grow(struct js_function_compiler *fc);
+static uint32_t emit_constant_push(struct js_function_compiler *fc, vm_value value);
+static vm_value emit_string(struct js_function_compiler *fc, const uint16_t *text, size_t length);
 static void emit_patch(struct js_function_compiler *fc, uint32_t word, uint32_t instruction, uint32_t label);
 static uint32_t emit_label_offset(struct js_function_compiler *fc, uint32_t label);
 
@@ -419,7 +421,6 @@ js_constant(
 	uint32_t slot;
 	uint32_t number;
 	vm_value *listed;
-	int error;
 
 	/* Room in the table of indices (kept at most half full). */
 	if ((fc->constants.count + 1U) * 2U > fc->constant_capacity)
@@ -436,13 +437,27 @@ js_constant(
 	}
 
 	/* A new constant. */
-	number = (uint32_t)fc->constants.count;
-	error = wb_vector_push(&fc->constants, &value);
-	if (error != 0)
-		js_compile_out_of_memory(fc->compiler);
+	number = emit_constant_push(fc, value);
 	fc->constant_index[slot] = number + 1U;
 
 	/* Reports its number. */
+	return number;
+}
+
+/*
+ * Adds a constant at a new number, which no other constant has or will be
+ * given: it is not in the index, so js_constant never reports it.  Reports
+ * its number; constants appended one after another have numbers that follow.
+ */
+uint32_t
+js_constant_append(
+	struct js_function_compiler *fc,
+	vm_value value)
+{
+	uint32_t number;
+
+	/* The index is left as it is. */
+	number = emit_constant_push(fc, value);
 	return number;
 }
 
@@ -456,22 +471,31 @@ js_constant_string(
 	const uint16_t *text,
 	size_t length)
 {
-	struct vm_string *string;
+	vm_value value;
 	uint32_t number;
 
-	/* The string: an atom when short. */
-	if (length <= EMIT_ATOM_MAX) {
-		string = vm_atom_from_units(fc->compiler->realm->heap, text, length);
-	} else {
-		string = vm_string_from_units(fc->compiler->realm->heap, text, length);
-	}
+	/* The string's constant. */
+	value = emit_string(fc, text, length);
+	number = js_constant(fc, value);
+	return number;
+}
 
-	/* Out of memory. */
-	if (string == NULL)
-		js_compile_out_of_memory(fc->compiler);
+/*
+ * Adds a string constant at a new number of its own (js_constant_append);
+ * reports its number.
+ */
+uint32_t
+js_constant_append_string(
+	struct js_function_compiler *fc,
+	const uint16_t *text,
+	size_t length)
+{
+	vm_value value;
+	uint32_t number;
 
-	/* Reports its constant. */
-	number = js_constant(fc, vm_value_cell(string));
+	/* The string's constant. */
+	value = emit_string(fc, text, length);
+	number = js_constant_append(fc, value);
 	return number;
 }
 
@@ -834,7 +858,7 @@ emit_index_grow(
 	if (table == NULL)
 		js_compile_out_of_memory(fc->compiler);
 
-	/* Each constant of the old table in its new slot: a constant that is not in it stays so. */
+	/* Each constant of the old table in its new slot: an appended one is in neither. */
 	for (index = 0; index < fc->constant_capacity; index++) {
 		if (fc->constant_index[index] == 0)
 			continue;
@@ -849,6 +873,49 @@ emit_index_grow(
 	free(fc->constant_index);
 	fc->constant_index = table;
 	fc->constant_capacity = capacity;
+}
+
+/* Adds a constant at the end of the table; reports its number. */
+static uint32_t
+emit_constant_push(
+	struct js_function_compiler *fc,
+	vm_value value)
+{
+	uint32_t number;
+	int error;
+
+	/* The new constant takes the table's next number. */
+	number = (uint32_t)fc->constants.count;
+	error = wb_vector_push(&fc->constants, &value);
+	if (error != 0)
+		js_compile_out_of_memory(fc->compiler);
+
+	/* Reports its number. */
+	return number;
+}
+
+/* Makes a string literal's value: an atom when short. */
+static vm_value
+emit_string(
+	struct js_function_compiler *fc,
+	const uint16_t *text,
+	size_t length)
+{
+	struct vm_string *string;
+
+	/* The string: an atom when short. */
+	if (length <= EMIT_ATOM_MAX) {
+		string = vm_atom_from_units(fc->compiler->realm->heap, text, length);
+	} else {
+		string = vm_string_from_units(fc->compiler->realm->heap, text, length);
+	}
+
+	/* Out of memory. */
+	if (string == NULL)
+		js_compile_out_of_memory(fc->compiler);
+
+	/* Reports its value. */
+	return vm_value_cell(string);
 }
 
 /* Records a word to patch with a label's offset when the unit is finished. */
