@@ -1105,11 +1105,14 @@ runs
 .B short\-branch
 (the short forms of x86_64 jumps to a label),
 .B push\-saves
-(x86_64 saves of the preserved registers by push and pop)
-and
+(x86_64 saves of the preserved registers by push and pop),
 .B slot\-share
 (the local objects and temporaries of scopes that are not inside each other
-share their part of the stack frame);
+share their part of the stack frame)
+and
+.B const\-arith
+(divisions by constants made of shifts and multiplications, and
+multiplications by powers of two made shifts);
 .B \-Os
 also runs
 .B size\-inline
