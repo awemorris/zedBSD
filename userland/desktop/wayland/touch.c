@@ -1184,12 +1184,15 @@ contact_begin(
 	contact->offset_y = 0;
 
 	/*
-	 * While a system dialog holds the input (system-dialog.c), a finger is its press
-	 * through the shell, as the pointer's left button; one more while
-	 * another has it goes nowhere.  No client, no keyboard's panel and no
-	 * title bar hears a finger meanwhile.
+	 * While a system dialog (system-dialog.c), the login screen or the lock
+	 * screen holds the input, a finger is its press through the shell, as
+	 * the pointer's left button; one more while another has it goes
+	 * nowhere.  No client, no keyboard's panel and no title bar hears a
+	 * finger meanwhile.
 	 */
 	held = kwl_system_dialog_holds(server);
+	if (server->greeter || server->locked)
+		held = 1;
 	if (held) {
 		busy = shell_busy();
 		if (busy) {
@@ -1201,7 +1204,7 @@ contact_begin(
 		follow_start(contact);
 		hidden = contact_hidden(server, contact);
 		if (!hidden)
-			printf("KWL TOUCH admin contact=%u x=%d y=%d\n", contact_id(screen, slot), x, y);
+			printf("KWL TOUCH held contact=%u x=%d y=%d\n", contact_id(screen, slot), x, y);
 		return;
 	}
 
