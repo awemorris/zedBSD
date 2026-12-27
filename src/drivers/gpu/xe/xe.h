@@ -1097,7 +1097,7 @@ drv_xe_ppgtt_create(
 
 /*
  * Maps a contiguous run of bus addresses at a GPU address, page by page
- * (ppgtt.c).
+ * (ppgtt.c).  A failure maps nothing.
  */
 int
 drv_xe_ppgtt_map(
