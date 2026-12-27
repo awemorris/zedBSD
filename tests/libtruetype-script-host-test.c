@@ -84,17 +84,32 @@ static const struct expected of_expected[] = {
 static const struct expected last_expected[] = {
 	{ 0x0041U, TRUETYPE_SCRIPT_NONE },
 	{ 0x00a0U, TRUETYPE_SCRIPT_LATIN },
+	{ 0x0531U, TRUETYPE_SCRIPT_ARMENIAN },
+	{ 0x0561U, TRUETYPE_SCRIPT_ARMENIAN },
+	{ 0x0780U, TRUETYPE_SCRIPT_THAANA },
+	{ 0x07a6U, TRUETYPE_SCRIPT_THAANA },
 	{ 0x0915U, TRUETYPE_SCRIPT_DEVANAGARI },
 	{ 0x0964U, TRUETYPE_SCRIPT_DEVANAGARI },
 	{ 0x0995U, TRUETYPE_SCRIPT_BENGALI },
 	{ 0x0c85U, TRUETYPE_SCRIPT_KANNADA },
 	{ 0x0e3fU, TRUETYPE_SCRIPT_THAI },
+	{ 0x0e81U, TRUETYPE_SCRIPT_LAO },
+	{ 0x0ec8U, TRUETYPE_SCRIPT_LAO },
 	{ 0x0f40U, TRUETYPE_SCRIPT_TIBETAN },
+	{ 0x10a0U, TRUETYPE_SCRIPT_GEORGIAN },
+	{ 0x10d0U, TRUETYPE_SCRIPT_GEORGIAN },
+	{ 0x1200U, TRUETYPE_SCRIPT_ETHIOPIC },
 	{ 0x1401U, TRUETYPE_SCRIPT_CANADIAN },
+	{ 0x1c90U, TRUETYPE_SCRIPT_GEORGIAN },
+	{ 0x2d00U, TRUETYPE_SCRIPT_GEORGIAN },
+	{ 0x2d80U, TRUETYPE_SCRIPT_ETHIOPIC },
 	{ 0x4e00U, TRUETYPE_SCRIPT_NONE },
 	{ 0xa000U, TRUETYPE_SCRIPT_YI },
+	{ 0xab01U, TRUETYPE_SCRIPT_ETHIOPIC },
 	{ 0xac00U, TRUETYPE_SCRIPT_NONE },
-	{ 0x1d400U, TRUETYPE_SCRIPT_MATH }
+	{ 0xfb13U, TRUETYPE_SCRIPT_ARMENIAN },
+	{ 0x1d400U, TRUETYPE_SCRIPT_MATH },
+	{ 0x1e7e0U, TRUETYPE_SCRIPT_ETHIOPIC }
 };
 
 /* The file names by script, in the enum's order. */
@@ -113,7 +128,12 @@ static const char *const names_expected[] = {
 	"keiland-canadian.ttf",
 	"keiland-tibetan.ttf",
 	"keiland-devanagari.ttf",
-	"keiland-bengali.ttf"
+	"keiland-bengali.ttf",
+	"keiland-armenian.ttf",
+	"keiland-georgian.ttf",
+	"keiland-ethiopic.ttf",
+	"keiland-lao.ttf",
+	"keiland-thaana.ttf"
 };
 
 int

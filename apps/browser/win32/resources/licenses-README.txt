@@ -37,16 +37,21 @@ GothicA1-OFL.txt,
 NotoSansSymbols2-OFL.txt, NotoSansSymbols-OFL.txt, NotoSansMath-OFL.txt,
 NotoSans-OFL.txt, NotoSansYi-OFL.txt, NotoSansDevanagari-OFL.txt,
 NotoSansBengali-OFL.txt, NotoSansKannada-OFL.txt,
-NotoSansCanadianAboriginal-OFL.txt, NotoSerifTibetan-OFL.txt
+NotoSansCanadianAboriginal-OFL.txt, NotoSerifTibetan-OFL.txt,
+NotoSansArmenian-OFL.txt, NotoSansGeorgian-OFL.txt,
+NotoSansEthiopic-OFL.txt, NotoSansLao-OFL.txt, NotoSansThaana-OFL.txt
     The fonts of other scripts and of signs (share/fonts/keiland-arabic.ttf,
     keiland-hebrew.ttf, keiland-thai.ttf, keiland-hangul.ttf, keiland-symbols2.ttf,
     keiland-symbols.ttf, keiland-math.ttf, keiland-latin.ttf,
     keiland-yi.ttf, keiland-devanagari.ttf, keiland-bengali.ttf,
-    keiland-kannada.ttf, keiland-canadian.ttf and keiland-tibetan.ttf):
+    keiland-kannada.ttf, keiland-canadian.ttf, keiland-tibetan.ttf,
+    keiland-armenian.ttf, keiland-georgian.ttf, keiland-ethiopic.ttf,
+    keiland-lao.ttf and keiland-thaana.ttf):
     Noto Sans Arabic, Hebrew, Thai, Symbols 2, Symbols, Math, Noto Sans, Yi,
-    Devanagari, Bengali, Kannada, Canadian Aboriginal and Noto Serif Tibetan
-    of the Noto Project Authors, and Gothic A1 of HanYang I&C: the SIL Open
-    Font License 1.1.
+    Devanagari, Bengali, Kannada, Canadian Aboriginal, Noto Serif Tibetan,
+    Noto Sans Armenian, Georgian, Ethiopic, Lao and Thaana of the Noto
+    Project Authors, and Gothic A1 of HanYang I&C: the SIL Open Font License
+    1.1.
 
 WHATWG-entities.txt
     The table of HTML's named character references in the browser's

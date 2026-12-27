@@ -44,6 +44,11 @@ FONTS = [
     ("TRUETYPE_SCRIPT_KANNADA", "noto-sans-kannada/NotoSansKannada-Regular.ttf"),
     ("TRUETYPE_SCRIPT_CANADIAN", "noto-sans-canadian-aboriginal/NotoSansCanadianAboriginal-Regular.ttf"),
     ("TRUETYPE_SCRIPT_TIBETAN", "noto-serif-tibetan/NotoSerifTibetan-Regular.ttf"),
+    ("TRUETYPE_SCRIPT_ARMENIAN", "noto-sans-armenian/NotoSansArmenian-Regular.ttf"),
+    ("TRUETYPE_SCRIPT_GEORGIAN", "noto-sans-georgian/NotoSansGeorgian-Regular.ttf"),
+    ("TRUETYPE_SCRIPT_ETHIOPIC", "noto-sans-ethiopic/NotoSansEthiopic-Regular.ttf"),
+    ("TRUETYPE_SCRIPT_LAO", "noto-sans-lao/NotoSansLao-Regular.ttf"),
+    ("TRUETYPE_SCRIPT_THAANA", "noto-sans-thaana/NotoSansThaana-Regular.ttf"),
 ]
 
 # The blocks that go to one font whatever else has them (the font's enum name, first and last code point).

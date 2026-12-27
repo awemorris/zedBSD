@@ -24,10 +24,13 @@ The fonts in share/fonts:
   keiland-arabic.ttf, keiland-hebrew.ttf, keiland-thai.ttf, keiland-math.ttf,
   keiland-symbols2.ttf, keiland-symbols.ttf, keiland-latin.ttf,
   keiland-yi.ttf, keiland-devanagari.ttf, keiland-bengali.ttf,
-  keiland-kannada.ttf, keiland-canadian.ttf and keiland-tibetan.ttf
+  keiland-kannada.ttf, keiland-canadian.ttf, keiland-tibetan.ttf,
+  keiland-armenian.ttf, keiland-georgian.ttf, keiland-ethiopic.ttf,
+  keiland-lao.ttf and keiland-thaana.ttf
       Noto Sans Arabic, Hebrew, Thai, Math, Symbols 2, Symbols, Noto Sans, Yi,
-      Devanagari, Bengali, Kannada, Canadian Aboriginal and Noto Serif
-      Tibetan, Copyright 2022
+      Devanagari, Bengali, Kannada, Canadian Aboriginal, Noto Serif
+      Tibetan, Noto Sans Armenian, Georgian, Ethiopic, Lao and Thaana,
+      Copyright 2022
       The Noto Project Authors (their NotoSans*-OFL.txt and
       NotoSerifTibetan-OFL.txt, SIL Open Font License 1.1)
   keiland-hangul.ttf
