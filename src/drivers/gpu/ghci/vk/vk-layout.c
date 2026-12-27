@@ -92,7 +92,7 @@ static int create_sampler(struct ghci_vk_session *session, uint32_t requested, s
 static int create_image_view(struct ghci_vk_session *session, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static uint32_t image_view_admit(struct ghci_vk_session *session, const struct ghci_vk_device *device, const VkImageViewCreateInfo *info, struct ghci_vk_image_view *view);
 static uint32_t image_view_type_admit(struct ghci_vk_session *session, const struct ghci_vk_image *image, const VkImageViewCreateInfo *info, uint32_t layers);
-static uint32_t image_view_descriptors(const struct ghci_vk_image *image, const VkImageViewCreateInfo *info, struct ghci_vk_image_view *view);
+static uint32_t image_view_descriptors(const struct ghci_caps *caps, const struct ghci_vk_image *image, const VkImageViewCreateInfo *info, struct ghci_vk_image_view *view);
 static int create_buffer_view(struct ghci_vk_session *session, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static uint32_t buffer_view_admit(struct ghci_vk_session *session, const struct ghci_vk_device *device, const VkBufferViewCreateInfo *info, struct ghci_vk_buffer_view *view);
 static int create_set_layout(struct ghci_vk_session *session, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
@@ -727,7 +727,7 @@ image_view_admit(
 	view->va += ghci_layout_level_offset(&image->layout, view->base_level);
 
 	/* Succeeded when the descriptors hold the view. */
-	return image_view_descriptors(image, info, view);
+	return image_view_descriptors(&session->device->caps, image, info, view);
 }
 
 /*
@@ -801,13 +801,14 @@ image_view_type_admit(
 
 /*
  * Fills the two texture descriptors of an image view: sampled, its levels
- * from the first with every layer of the view; single, the first level
- * alone (a storage image and an input attachment).  Both start at the
- * view's first level and layer; the layers (or a 3D level's slices) are
- * a slice pitch apart.  Returns the VkResult.
+ * from the first (as many as the texture unit reads) with every layer of
+ * the view; single, the first level alone (a storage image and an input
+ * attachment).  Both start at the view's first level and layer; the layers
+ * (or a 3D level's slices) are a slice pitch apart.  Returns the VkResult.
  */
 static uint32_t
 image_view_descriptors(
+	const struct ghci_caps *caps,
 	const struct ghci_vk_image *image,
 	const VkImageViewCreateInfo *info,
 	struct ghci_vk_image_view *view)
@@ -856,6 +857,12 @@ image_view_descriptors(
 	desc.depth = depth;
 	desc.format = ghci_vk_format_hw(info->format);
 	desc.mip_levels = view->levels;
+	if (desc.mip_levels > caps->max_mip_levels) {
+		/* A descriptor of more levels than the texture unit reads is a fault. */
+		desc.mip_levels = caps->max_mip_levels;
+	}
+
+	/* The view's rows, slices and samples, and how the texture unit addresses them. */
 	desc.row_pitch = view->row_pitch;
 	desc.slice_pitch = slice;
 	desc.samples = view->samples;

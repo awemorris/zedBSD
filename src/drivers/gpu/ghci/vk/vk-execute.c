@@ -2698,6 +2698,16 @@ dispatch(
 		groups[2] = read32(reader);
 		if (reader->error != 0)
 			return;
+
+		/* More workgroups than maxComputeWorkGroupCount, which the GPU takes as a fault. */
+		if (groups[0] > GHCI_VK_META_GROUPS_MAX ||
+		    groups[1] > GHCI_VK_META_GROUPS_MAX ||
+		    groups[2] > GHCI_VK_META_GROUPS_MAX) {
+			refuse(exec, EINVAL, "a dispatch of more than 65535 workgroups in a dimension");
+			return;
+		}
+
+		/* The pipeline, its tables and the first workgroup, then the dispatch. */
 		error = dispatch_prepare(exec);
 		if (error != 0)
 			return;
@@ -2988,6 +2998,14 @@ begin_pass(
 		refuse(exec, EINVAL, "a render area past its framebuffer");
 		return;
 	}
+
+	/* An area of no width or no height, which the GPU takes as a fault. */
+	if (exec->pass.area[2] == 0U || exec->pass.area[3] == 0U) {
+		refuse(exec, EINVAL, "a render area without a width or a height");
+		return;
+	}
+
+	/* The attachments are ones the pass can use. */
 	if (framebuffer_check(exec, pass->as.render_pass, &framebuffer->as.framebuffer) != 0)
 		return;
 
