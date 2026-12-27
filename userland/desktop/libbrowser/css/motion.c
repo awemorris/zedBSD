@@ -1665,7 +1665,7 @@ motion_put(
 				style->font_size = value->number;
 				break;
 			case MOTION_FIELD_FONT_WEIGHT:
-				style->font_weight = (int)value->number;
+				style->font_weight = value->number;
 				break;
 			case MOTION_FIELD_LINES:
 				if (field->side == 0)
@@ -2907,8 +2907,8 @@ motion_mix(
 					out->number = 1.0f;
 				break;
 			case MOTION_FIELD_FONT_WEIGHT:
-				/* An integer from 1 to 1000, the nearest one. */
-				out->number = fminf(1000.0f, fmaxf(1.0f, floorf(out->number + 0.5f)));
+				/* A real number from 1 to 1000 (CSS Fonts 4). */
+				out->number = fminf(1000.0f, fmaxf(1.0f, out->number));
 				break;
 			case MOTION_FIELD_LINES:
 				/* An integer of 1 to 32767 (what the parser keeps): the nearest one, a half going up. */
