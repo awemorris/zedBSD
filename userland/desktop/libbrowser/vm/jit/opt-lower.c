@@ -594,8 +594,8 @@ opt_lower_step(
 }
 
 /*
- * Writes a typed operation: its operands into T0 and T1, its function, which
- * writes the node's slot, and the way to its exit when it does not take them.
+ * Writes a typed operation: its operands into T0 and T1, its code or its
+ * function, which writes the node's slot, and the way to its exit when it does not take them.
  */
 static void
 opt_lower_typed(
@@ -872,7 +872,7 @@ opt_lower_target(
 }
 
 /*
- * Writes a list of the plan's writes: every conversion's call into its
+ * Writes a list of the plan's writes: every conversion into its
  * temporary, then every move, each in its order and each as one thing before
  * which an island may come.
  */
@@ -896,7 +896,7 @@ opt_lower_writes(
 		return;
 	}
 
-	/* The conversions, which call functions, before any move. */
+	/* The conversions before any move: they use T2, which is the register that breaks a cycle of moves. */
 	for (index = 0; index < writes->convert_count; index++) {
 		/* A conversion is a typed operation of one operand that never leaves. */
 		convert = wb_vector_at(&lower->plan->converts, writes->first_convert + index);
