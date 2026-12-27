@@ -244,6 +244,9 @@ drv_ghci_fdt_shutdown(
  * Puts the GPU through the reset line its node names: lumiere,sysregs holds
  * the system controller's phandle and the GPU's bit in its reset control.
  *
+ * The GPU may have accesses to memory under way: the interconnect ends them
+ * in its place, so none of them stops the writes of the rest of the system.
+ *
  * A node that names no line has none to use, which is no error.  Returns
  * ENXIO for a line the tree describes wrongly, or the error of the mapping.
  */
