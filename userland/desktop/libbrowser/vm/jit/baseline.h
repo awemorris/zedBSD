@@ -33,6 +33,7 @@
  *   that is not 0; one that does none of these with vm_jit_bl_helper_plain.
  *   After the first the values are read from the frame again.
  * - It falls through to the next instruction's head, or jumps to a head.
+ *   CALL and RETURN may go on in another unit's code instead (bl->go).
  * - With bl->no_fuse set it jumps to no head but the next instruction's: the
  *   optimizing compiler, which shares the templates, binds only that head and
  *   writes the jumps' own code itself.  A template that would jump to another
@@ -53,8 +54,9 @@
  * written.
  *
  * The code of one unit jumps into another's on a call and a return
- * (INTERPRETER_AGAIN), so every unit's native frame has the same shape: the
- * same registers saved, the same bytes and the same scratch slots.
+ * (INTERPRETER_AGAIN, or a short function's answer), so every unit's native
+ * frame has the same shape: the same registers saved, the same bytes and the
+ * same scratch slots.
  */
 
 #ifndef KEILAND_BROWSER_VM_JIT_BASELINE_H
@@ -110,7 +112,9 @@
 #define VM_JIT_C_PROP_PUT	(VM_JIT_C_PROP_GET + 2U)	/* vm_jit_put_prop */
 #define VM_JIT_C_PROP_GET_GLOBAL	(VM_JIT_C_PROP_GET + 3U)	/* vm_jit_get_global */
 #define VM_JIT_C_PROP_PUT_GLOBAL	(VM_JIT_C_PROP_GET + 4U)	/* vm_jit_put_global */
-#define VM_JIT_C_LEAVE		(VM_JIT_C_PROP_GET + 5U)	/* vm_jit_leave (opt.h) */
+#define VM_JIT_C_CALL		(VM_JIT_C_PROP_GET + 5U)	/* vm_jit_call */
+#define VM_JIT_C_RETURN		(VM_JIT_C_PROP_GET + 6U)	/* vm_jit_return */
+#define VM_JIT_C_LEAVE		(VM_JIT_C_PROP_GET + 7U)	/* vm_jit_leave (opt.h) */
 #define VM_JIT_C_TYPED		(VM_JIT_C_LEAVE + 1U)	/* the typed operations' functions, in the order of their nodes' ops */
 #define VM_JIT_C_COUNT		(VM_JIT_C_TYPED + (uint32_t)(VM_JIT_IR_OP_COUNT - VM_JIT_IR_CHECK_INT32))
 
@@ -135,6 +139,13 @@
 
 /* The most arguments of an instruction's own function: the run and three of the operands, or two of them in one. */
 #define VM_JIT_BL_ARGS_MAX	4U
+
+/*
+ * A call's and a return's short functions answer with a code address or a
+ * status; a status is less than 1 << VM_JIT_BL_STATUS_BITS in size, which no
+ * address of code is.
+ */
+#define VM_JIT_BL_STATUS_BITS	12U
 
 /* No place is to note that a number's template gave a double. */
 #define VM_JIT_NO_FB		UINT32_MAX
@@ -175,6 +186,13 @@ struct vm_jit_baseline {
 	struct vm_jit_bl_loop *loops;	/* the loops' heads that can be linked to a version (NULL for none) */
 	uint32_t loop_count;
 	uint8_t sealed;			/* the dispatcher saw the code sealed (it stays so for the unit's generation) */
+	/*
+	 * Where a call or a return goes on without asking the dispatcher: the
+	 * region's generation while this code is sealed and may be entered (0
+	 * before), and the same for a call of the function.
+	 */
+	uint32_t ready;
+	uint32_t ready_call;
 	uint32_t islands;		/* the cold paths' islands among the instructions (the tests read it) */
 	struct vm_masm_site *sites;	/* the calls to link when the code is placed, then NULL */
 	uint32_t site_count;
@@ -211,6 +229,7 @@ struct vm_jit_bl {
 	vm_masm_label exit;		/* leaves with RET as the status */
 	vm_masm_label exit_step;	/* leaves to the step */
 	vm_masm_label enter;		/* goes on in another unit's code after the run moved */
+	vm_masm_label go;		/* goes on where a call's or a return's short function said */
 	vm_masm_label exit_ret;		/* the next island's branch to exit (VM_MASM_NO_LABEL while none goes there) */
 	uint32_t exit_ret_at;		/* the offset when exit_ret was made: no branch to it is earlier */
 	struct vm_jit_bl_slow *slows;	/* the cold paths not yet written */
@@ -295,6 +314,14 @@ int vm_jit_bl_control(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 /* The templates of numbers, comparisons and a value's truth (baseline-number.c). */
 int vm_jit_bl_number(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 void vm_jit_bl_truth(struct vm_jit_bl *bl, vm_masm_label is_true, vm_masm_label is_false);
+
+/*
+ * The call and the return of the machine code (call.c): the code to go on in,
+ * with the frame's registers in out[0] and its constant table in out[1], or a
+ * status.
+ */
+const void *VM_JIT_ABI vm_jit_call(struct interpreter *run, uint64_t *out, const uint32_t *op);
+const void *VM_JIT_ABI vm_jit_return(struct interpreter *run, uint64_t *out, const uint32_t *op);
 
 /* The templates of named properties (baseline-property.c). */
 int vm_jit_bl_property(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);

@@ -64,9 +64,6 @@
 #define INTERPRETER_DEPTH_MAX	256U
 #define INTERPRETER_DEPTH_RESERVE	16U
 
-/* The words of a call or construct instruction (the opcode and five operands). */
-#define INTERPRETER_CALL_WORDS	6U
-
 /* The words of the C stack that are cleared of what ended functions left there (interpreter_clear_stack). */
 #define INTERPRETER_CLEAR_WORDS	1024U
 
@@ -909,6 +906,7 @@ interpreter_push(
 	uint32_t base;
 	uint32_t size;
 	uint32_t index;
+	uint32_t result_register;
 	int status;
 
 	/* A function's entry: a task asked to end calls nothing more. */
@@ -944,13 +942,8 @@ interpreter_push(
 	realm->stack_top += size;
 
 	/* The header. */
-	frame[FRAME_CALLER] = FRAME_WORD_TAG | caller;
-	frame[FRAME_RETURN] = FRAME_WORD_TAG | return_pc;
-	frame[FRAME_FUNCTION] = vm_value_cell(function);
-	frame[FRAME_RESULT] = FRAME_WORD_TAG | result_slot;
-	frame[FRAME_THIS] = this_value;
-	frame[FRAME_ARGC] = FRAME_WORD_TAG | count;
-	frame[FRAME_NEW_TARGET] = new_target;
+	result_register = (uint32_t)result_slot;
+	interpreter_frame_header(frame, caller, return_pc, vm_value_cell(function), &result_register, result_slot - result_register, &this_value, &count, new_target);
 
 	/* The registers: the arguments, then undefined. */
 	for (index = 0; index < code->register_count; index++) {

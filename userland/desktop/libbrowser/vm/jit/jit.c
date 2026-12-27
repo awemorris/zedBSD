@@ -25,6 +25,7 @@
 #include "vm/jit/masm.h"
 #include "vm/bytecode.h"
 #include "vm/internal.h"
+#include "vm/interpreter-run.h"
 #include "base/os-system.h"
 #include "base/stats.h"
 #include "base/thread.h"
@@ -1029,6 +1030,7 @@ jit_heap_configure(
 	struct vm_jit_heap *jit,
 	const struct vm_jit_config *config)
 {
+	uint32_t operands;
 	uint32_t weight;
 	int supported;
 
@@ -1052,6 +1054,10 @@ jit_heap_configure(
 	if (weight > VM_JIT_WEIGHT_MAX)
 		weight = VM_JIT_WEIGHT_MAX;
 	jit->call_weight = (int32_t)weight;
+
+	/* The functions CALL and RETURN fall back to, found once, not on every cold way. */
+	(void)vm_jit_op(VM_OP_CALL, &jit->op_call, &operands);
+	(void)vm_jit_op(VM_OP_RETURN, &jit->op_return, &operands);
 
 	/* The stress's entries count from its seed. */
 	jit->stress_count = config->stress_seed;

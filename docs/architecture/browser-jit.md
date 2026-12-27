@@ -132,10 +132,11 @@ names that begin with `js.jit.`.
 |---|---|
 | `vm/jit/jit.c`, `jit.h` | Configuration, the per-heap and per-unit state, the budget, and `vm_jit_hot`, where a hot unit goes. |
 | `vm/jit/baseline.c`, `baseline.h` | The baseline compiler's driver, the dispatcher `vm_jit_run`, the way from one unit's code into another's, and the helpers templates are written with. |
-| `vm/jit/baseline-control.c` | Templates of moves, constants, jumps and the loop head. |
+| `vm/jit/baseline-control.c` | Templates of moves, constants, jumps, the loop head, call and return. |
 | `vm/jit/baseline-number.c` | Templates of arithmetic, bit operations, comparisons and tests. |
 | `vm/jit/baseline-property.c` | Templates of named property and global instructions. |
 | `vm/jit/property.c`, `property.h` | The short C functions those templates call: what the instruction's inline cache answers, else its cached read or write. |
+| `vm/jit/call.c` | The short C functions of CALL and RETURN: the frame pushed or popped and the code to go on in, else the instruction's own function. |
 | `vm/jit/masm.c`, `masm.h` | The macro assembler's part that is the same on every machine: buffer, labels, fixups, call sites. |
 | `vm/jit/masm-x86_64.c`, `masm-arm64.c`, `masm-riscv64.c` | Instruction encoding and register assignment of each machine. |
 | `vm/jit/abi.h` | `VM_JIT_ABI`, the calling convention between C and machine code, and what a C function that machine code calls may take and give. |
@@ -163,7 +164,8 @@ names that begin with `js.jit.`.
 ## How a unit gets compiled
 
 **The budget.** Each unit has a countdown, `jit_budget`. A call of the
-function takes the loop weight from it (`interpreter_push`); each loop head
+function takes the loop weight from it (`interpreter_push`, or `vm_jit_call`
+for a call it makes itself); each loop head
 (the `VM_OP_LOOP_HINT` instruction) takes one. When it goes below zero, the
 interpreter calls `vm_jit_hot`. With the defaults that is the hundredth
 call; loop iterations count against the same budget, so a single long call
@@ -309,7 +311,9 @@ with a status:
 A template that needs a C function uses `vm_jit_bl_helper` if the function
 may throw, collect or run script: it writes `run->pc` first and leaves on a
 non-zero status. `vm_jit_bl_helper_plain` is only for functions that do none
-of these (`vm_to_boolean`, `vm_strict_equals`, `jit_bl_enter`).
+of these (`vm_to_boolean`, `vm_strict_equals`, `jit_bl_enter`), and for
+`vm_jit_call` and `vm_jit_return`, whose template writes `run->pc` first and
+reads their answer (below).
 
 `run->pc` is therefore current at every call that may look at it and at every
 exit, not after every instruction.
@@ -338,14 +342,51 @@ names that convention there and is empty in every other build.
 
 ### Calls and returns
 
-No template pushes or pops a frame: call, construct and return instructions
-run their functions. A function that pushes the frame of a bytecode function
-of the same realm, or returns to a caller's frame, reports
-`INTERPRETER_AGAIN`, and so does a loop head's when the compilers say to look
-at the frame again. The unit's way out for a status then goes, not back to the
-loop, but to its `enter` sequence. That asks `jit_bl_enter` about the frame
-now running. Its short way, which most calls and returns take, is a unit whose
-baseline code is sealed and of the region's generation, with no stress: the
+The templates push and pop no frame; C functions do. CALL and RETURN call the
+short functions `vm_jit_call` and `vm_jit_return` (`vm/jit/call.c`), which go
+straight from one unit's code into another's when the other may be entered:
+
+- `vm_jit_call` pushes the frame itself for a bytecode function of the same
+  realm whose unit is `ready_call`, when the task is not asked to end, the
+  unit's budget covers a call, and the frame fits both the stack's capacity and
+  what is committed of it. The header's layout is `interpreter_push`'s.
+- `vm_jit_return` pops it when the caller is not the run's entry frame, the
+  frame is no construction, the caller's unit is `ready` and the instruction
+  after its call has machine code of its own (not the step's).
+
+Each returns the machine code to go on in (a version of the first instruction
+when one is linked to the calls) and leaves the frame's registers and the
+constant table in the native scratch slots; the unit's `go` sequence enters it
+with `vm_masm_enter_unit`, without the dispatcher or `jit_bl_enter`. Every
+other case runs the instruction's own function (`vm_jit_op`), which does what
+the interpreter does, and the short function returns its status in place of
+the address. The two share one value: a status is smaller than
+2^`VM_JIT_BL_STATUS_BITS` in magnitude (a native's status outside that range
+becomes `EIO`), and no code address is that small. A status of 0 goes on with
+the next instruction, `INTERPRETER_AGAIN` goes to `enter`, any other leaves
+the code.
+
+`ready` and `ready_call`, in the unit's `struct vm_jit_baseline`, hold the
+region's generation in which the sealed code may be returned to and called; 0
+is none. `jit_bl_ready` sets them after the seal, never under the stress of
+the exits, and `ready_call` only for a unit a call may enter (not a class's
+constructor, a generator, an async function, a lazy unit, one that uses
+`arguments` or raw numbers, or one whose first instruction the code only
+leaves to the step). They are part of the machine code's record and go with
+it, and a flush or a disabled heap moves the generation on, so they never
+point at old code.
+
+The short ways allocate nothing, collect nothing and throw nothing, and the
+pushed frame is whole before anything that could.
+
+Construct and the other instructions run their own functions. A function that
+pushes the frame of a bytecode function of the same realm, or returns to a
+caller's frame, reports `INTERPRETER_AGAIN`, and so does a loop head's when
+the compilers say to look at the frame again. The unit's way out for a status
+then goes, not back to the loop, but to its `enter` sequence. That asks
+`jit_bl_enter` about the frame now running. Its short way, which most such
+moves take, is a unit whose baseline code is sealed and of the region's
+generation, with no stress: the
 version of the unit's first instruction at `run->pc` 0 (kept in the versions'
 `called` field, as a loop head's link is kept in its table), else the baseline
 code of `run->pc`, whose loop head jumps into its own version. Anything else is
@@ -380,7 +421,8 @@ budget. If a termination is asked for, or the budget would run out, it calls
 the instruction's function, which goes through `interpreter_loop_head`: that
 polls for termination and offers the unit to `vm_jit_hot`. A loop in machine
 code can therefore be stopped, like one in the interpreter; so can calls that
-stay in machine code, since `interpreter_push` polls for termination. In mode 2
+stay in machine code, since `vm_jit_call` leaves them to `interpreter_push`,
+which polls, once a termination is asked for. In mode 2
 the head also has the jump into a version of the loop (below), taken after the
 request is looked at and before the budget.
 
@@ -611,9 +653,9 @@ version that waits for its seal is looked after when its unit's budget runs
 out again: at a loop head the region is sealed at once, at a call it counts as
 a miss of unsealed code, as the dispatcher counts one for baseline code, so
 that `BROWSER_JIT_SEAL_MISSES` of them seal the region. The same look makes the
-machine code's own ways into the version (the link below, and the short way of
-`jit_bl_enter`); between the seal and that look, a call from machine code goes
-into the baseline code.
+machine code's own ways into the version (the link below, the short way of
+`jit_bl_enter` and `vm_jit_call`); between the seal and that look, a call from
+machine code goes into the baseline code.
 
 **The link of a loop head.** A loop head of the baseline code goes into the
 loop's version by itself, so that neither the dispatcher nor a hot unit is
