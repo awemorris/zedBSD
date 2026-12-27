@@ -367,7 +367,7 @@ drv_mp1_ethernet_attach(
 	int coherent;
 	int error;
 
-	/* Refuses nothing to read from. */
+	/* Refuses a missing tree. */
 	if (fdt == NULL)
 		return EINVAL;
 
