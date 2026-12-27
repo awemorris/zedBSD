@@ -774,6 +774,8 @@ Lao and Thaana are drawn with the desktop's Noto Sans of each
 libtruetype's script table. None of them is shaped and GPOS is not read: a
 mark stands where its glyph's outline puts it, so a tone mark over a Lao vowel
 mark overlaps it, and the Lao font stays at 2.002, whose marks are drawn so.
+Thaana runs from the right; in the browser its vowel marks stand at their
+consonant's left edge as the Arabic ones do (libbrowser `paint/list.c`).
 
 ## Text of Indic and Arabic scripts
 
