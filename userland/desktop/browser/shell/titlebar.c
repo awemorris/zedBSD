@@ -28,6 +28,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The most parts of a path the location shows. */
@@ -218,7 +219,8 @@ shell_titlebar_offer_code(
 
 /*
  * Takes the oldest thing done with the titlebar and not yet carried out;
- * returns 1, or 0 when nothing waits.
+ * returns 1, or 0 when nothing waits.  The event's text is the caller's to
+ * free.
  */
 int
 shell_titlebar_take(
@@ -248,6 +250,8 @@ shell_titlebar_post(
 	struct shell_titlebar *titlebar,
 	const struct kl_window_event *event)
 {
+	const char *text;
+
 	/* A control chosen: its ID from its action. */
 	if (event->kind == KL_WINDOW_ACTION) {
 		if (event->code <= SHELL_TITLEBAR_ACTION)
@@ -256,9 +260,19 @@ shell_titlebar_post(
 		return;
 	}
 
-	/* The field's editing ended, and how. */
-	if (event->kind == KL_WINDOW_CONTROL_DONE)
-		titlebar_queue(titlebar, SHELL_TITLEBAR_DONE, (uint32_t)event->id, event->code, event->text);
+	/* The field's editing ended, and how: its whole text, which the input's own may have cut. */
+	if (event->kind == KL_WINDOW_CONTROL_DONE) {
+		text = kl_window_control_text(titlebar->kui, event);
+		if (text == NULL) {
+			/* A text that is gone is left alone: a cut URL would open another page. */
+			printf("ZBROWSER ERROR titlebar-text lost\n");
+			fflush(stdout);
+			return;
+		}
+
+		/* The event with the text. */
+		titlebar_queue(titlebar, SHELL_TITLEBAR_DONE, (uint32_t)event->id, event->code, text);
+	}
 }
 
 /*
@@ -268,6 +282,12 @@ void
 shell_titlebar_close(
 	struct shell_titlebar *titlebar)
 {
+	unsigned index;
+
+	/* The texts of the events not taken. */
+	for (index = 0U; index < titlebar->event_count; index++)
+		free(titlebar->events[index].text);
+
 	/* The controls go with the window; nothing is left here. */
 	memset(titlebar, 0, sizeof(*titlebar));
 }
@@ -282,17 +302,26 @@ titlebar_queue(
 	const char *text)
 {
 	struct shell_titlebar_event *event;
+	char *copy;
 
 	/* A full queue drops the event (sixteen in one round). */
 	if (titlebar->event_count == SHELL_TITLEBAR_EVENTS)
 		return;
+
+	/* The event's own copy of the text; without memory the event is dropped. */
+	copy = strdup(text);
+	if (copy == NULL) {
+		printf("ZBROWSER ERROR titlebar-event error=%d\n", ENOMEM);
+		fflush(stdout);
+		return;
+	}
 
 	/* The event. */
 	event = &titlebar->events[titlebar->event_count];
 	event->kind = kind;
 	event->id = id;
 	event->detail = detail;
-	snprintf(event->text, sizeof(event->text), "%s", text);
+	event->text = copy;
 	titlebar->event_count++;
 }
 

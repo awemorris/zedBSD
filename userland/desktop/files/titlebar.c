@@ -131,19 +131,41 @@ fm_titlebar_input(
 	struct fm_titlebar *titlebar,
 	const struct kl_window_event *event)
 {
+	const char *text;
+	size_t length;
+	int fits;
+
 	/* A control chosen: its ID from its action. */
 	if (event->kind == KL_WINDOW_ACTION) {
 		titlebar_queue(titlebar, FM_TITLEBAR_ACTIVATED, event->code - FM_TITLEBAR_ACTION, (uint32_t)event->begin, "");
 		return;
 	}
 
-	/* A field's text as typed, and when its editing ended (and how). */
+	/* Only a field's inputs are left to queue. */
+	if (event->kind != KL_WINDOW_CONTROL_TEXT && event->kind != KL_WINDOW_CONTROL_DONE)
+		return;
+
+	/* The field's whole text (the input's own may be cut), and whether the queue's room takes it. */
+	text = kl_window_control_text(titlebar->window->kui, event);
+	fits = 0;
+	if (text != NULL) {
+		length = strlen(text);
+		if (length < (size_t)FM_TITLEBAR_TEXT)
+			fits = 1;
+	}
+
+	/* A field's text as typed: one that cannot be taken whole is left out. */
 	if (event->kind == KL_WINDOW_CONTROL_TEXT) {
-		titlebar_queue(titlebar, FM_TITLEBAR_CHANGED, (uint32_t)event->id, 0U, event->text);
+		if (fits)
+			titlebar_queue(titlebar, FM_TITLEBAR_CHANGED, (uint32_t)event->id, 0U, text);
 		return;
 	}
-	if (event->kind == KL_WINDOW_CONTROL_DONE)
-		titlebar_queue(titlebar, FM_TITLEBAR_DONE, (uint32_t)event->id, event->code, event->text);
+
+	/* Its editing ended (and how): a text that cannot be taken whole goes nowhere, as a field left. */
+	if (fits)
+		titlebar_queue(titlebar, FM_TITLEBAR_DONE, (uint32_t)event->id, event->code, text);
+	else
+		titlebar_queue(titlebar, FM_TITLEBAR_DONE, (uint32_t)event->id, KL_TEXT_LEFT, "");
 }
 
 /*

@@ -2196,6 +2196,7 @@ shell_window_after(
 		if (!taken)
 			break;
 		shell_titlebar_input(state, &titlebar_event);
+		free(titlebar_event.text);
 	}
 
 	/* And what was chosen in the menu. */

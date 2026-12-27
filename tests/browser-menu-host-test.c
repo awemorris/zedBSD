@@ -219,6 +219,7 @@ test_routing(void)
 		memset(&event, 0, sizeof(event));
 		taken = shell_titlebar_take(&titlebar, &event);
 		test_check(taken == 1 && event.id == 1U + i, "titlebar's control in its order");
+		free(event.text);
 	}
 	taken = shell_titlebar_take(&titlebar, &event);
 	test_check(taken == 0, "nothing more in the titlebar");
@@ -435,6 +436,15 @@ kl_window_set_control_text(
 	(void)text;
 	(void)placeholder;
 	return 0;
+}
+
+const char *
+kl_window_control_text(
+	const struct kl_window *window,
+	const struct kl_window_event *input)
+{
+	(void)window;
+	return input->text;
 }
 
 int

@@ -796,13 +796,15 @@ enum shell_titlebar_kind {
 /*
  * One thing done with the titlebar: a control chosen (detail is a
  * breadcrumb's part), or a text control's editing ended (detail is how,
- * KL_TEXT_*, and text is its text).
+ * KL_TEXT_*, and text is its whole text).  The text is the event's own: the
+ * queue holds it until shell_titlebar_take hands it to the taker, who frees
+ * it.
  */
 struct shell_titlebar_event {
 	int kind;
 	uint32_t id;
 	uint32_t detail;
-	char text[SHELL_TITLEBAR_TEXT];
+	char *text;
 };
 
 /*

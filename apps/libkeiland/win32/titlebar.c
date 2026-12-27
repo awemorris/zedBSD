@@ -276,6 +276,28 @@ kl_window_set_control_text(
 }
 
 /*
+ * Reports the text of a field's input (KL_VERSION 129).  This backend keeps
+ * no whole text aside: the input's own, which may have been cut, is the one
+ * there is.  NULL for another kind of input.
+ */
+const char *
+kl_window_control_text(
+	const struct kl_window *window,
+	const struct kl_window_event *input)
+{
+	/* A window and one of its inputs. */
+	if (window == NULL || input == NULL)
+		return NULL;
+
+	/* Only a field's inputs carry a field's text. */
+	if (input->kind != KL_WINDOW_CONTROL_TEXT && input->kind != KL_WINDOW_CONTROL_DONE)
+		return NULL;
+
+	/* The input's own. */
+	return input->text;
+}
+
+/*
  * Takes a breadcrumb's parts: kept for nothing (the box shows the text).
  */
 int

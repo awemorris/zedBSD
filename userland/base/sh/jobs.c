@@ -23,6 +23,7 @@
 #include "userland/base/sh/vars.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -81,6 +82,16 @@ static int job_control;
 /* The shell's own process group, given the terminal back after each job. */
 static pid_t shell_group;
 
+/*
+ * The shell's own descriptor of its terminal, or -1 before job control starts
+ * and in a subshell.
+ *
+ * Standard input is not used to move the terminal between process groups,
+ * because the shell applies a command's redirections to itself: while
+ * "command < file" runs, descriptor 0 of the shell is the file.
+ */
+static int job_terminal = -1;
+
 static struct job *job_find_spec(const char *spec, const char *command);
 static struct job *job_find_numbered(const char *spec);
 static struct job *job_find_text(const char *spec, int anywhere);
@@ -133,6 +144,13 @@ sh_job_control_init(
 	group = getpgrp();
 	if (foreground != group)
 		return;
+
+	/* Keeps a descriptor of the terminal that no redirection moves. */
+	if (job_terminal >= 0)
+		(void)close(job_terminal);
+	job_terminal = fcntl(0, F_DUPFD_CLOEXEC, 10);
+	if (job_terminal < 0)
+		return;
 	shell_group = group;
 	job_control = 1;
 }
@@ -146,6 +164,25 @@ sh_job_control_active(
 {
 	/* Succeeded: whether it is. */
 	return job_control;
+}
+
+/*
+ * Reports whether a process group is one of the shell's jobs.
+ */
+int
+sh_job_has_group(
+	pid_t group)
+{
+	struct job *job;
+
+	/* The job whose group it is. */
+	for (job = job_table; job != NULL; job = job->next) {
+		if (job->group == group)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
 }
 
 /*
@@ -447,15 +484,14 @@ spawn_process(
 
 /*
  * Prepares the file actions of a program sh_spawn starts.  With job
- * control the first action gives the terminal to the child's group, while
- * the shell's terminal is still where it was, before the actions that
- * follow move the child's descriptors.  Returns 0 or the error number.
+ * control the first action gives the terminal to the child's group, before
+ * the actions that follow move the child's descriptors.  Returns 0 or the
+ * error number.
  */
 int
 sh_spawn_actions_init(
 	posix_spawn_file_actions_t *actions)
 {
-	int terminal;
 	int error;
 
 	/* No actions yet. */
@@ -467,9 +503,8 @@ sh_spawn_actions_init(
 	if (!job_control)
 		return 0;
 
-	/* The terminal is the shell's standard input, from before any redirection of this command. */
-	terminal = sh_redirect_saved_descriptor(0);
-	error = posix_spawn_file_actions_addtcsetpgrp_np(actions, terminal);
+	/* The child takes the terminal through the shell's own descriptor of it. */
+	error = posix_spawn_file_actions_addtcsetpgrp_np(actions, job_terminal);
 	if (error != 0) {
 		(void)posix_spawn_file_actions_destroy(actions);
 		return error;
@@ -502,6 +537,11 @@ sh_fork_child(
 		if (mode == SH_FORK_FOREGROUND)
 			set_terminal_group(group);
 	}
+
+	/* The shell's own descriptor of the terminal is not the subshell's. */
+	if (job_terminal >= 0)
+		(void)close(job_terminal);
+	job_terminal = -1;
 
 	/* The subshell resets traps, and does no job control of its own. */
 	sh_subshell++;
@@ -1535,8 +1575,12 @@ static void
 set_terminal_group(
 	pid_t group)
 {
-	/* SIGTTOU is ignored by an interactive shell, so this is allowed. */
-	(void)tcsetpgrp(0, group);
+	/*
+	 * SIGTTOU is ignored by an interactive shell, so this is allowed.  A
+	 * shell left without the terminal takes it back when it reads its next
+	 * line (input.c).
+	 */
+	(void)tcsetpgrp(job_terminal, group);
 }
 
 /* Writes the message of a command killed by a signal. */
