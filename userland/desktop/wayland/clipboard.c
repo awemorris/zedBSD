@@ -57,6 +57,10 @@
 /* How long a source may take to write its text before the read is given up, in milliseconds. */
 #define CLIPBOARD_READ_MS	2000U
 
+/* The memory a read's text starts with, doubled when it is full, and the most reads of a source in one pass. */
+#define CLIPBOARD_READ_ROOM		4096U
+#define CLIPBOARD_READS_PER_PASS	64U
+
 /* How long a reader may take to read the offered text before the write is given up, in milliseconds. */
 #define CLIPBOARD_WRITE_MS	2000U
 
@@ -90,27 +94,28 @@ static unsigned clipboard_count;
 
 /*
  * One read of a source's text through a pipe: the end the compositor reads
- * (-1 for none under way), the text so far and its length, when the read
- * began, and whether it is for the title bar's field (field 1) rather than
- * for the history.
+ * (-1 for none under way), the text so far, its length and the bytes its
+ * memory holds, when the read began, and whether it is for the title bar's
+ * field (field 1) rather than for the history.
  */
 struct clipboard_reader {
 	int fd;
 	char *text;
 	size_t length;
+	size_t room;
 	uint64_t started;
 	unsigned field;
 };
 
 /* The history's read of a new selection; the event loop's alone. */
-static struct clipboard_reader clipboard_read = { -1, NULL, 0U, 0U, 0U };
+static struct clipboard_reader clipboard_read = { -1, NULL, 0U, 0U, 0U, 0U };
 
 /*
  * The read for a paste into the title bar's field, when the selection's text
  * is not at hand; the event loop's alone.  At most one runs: the field waits
  * for one paste at a time.
  */
-static struct clipboard_reader clipboard_field = { -1, NULL, 0U, 0U, 1U };
+static struct clipboard_reader clipboard_field = { -1, NULL, 0U, 0U, 0U, 1U };
 
 /*
  * Whether the history's first item is the text of the selection a client
@@ -659,6 +664,7 @@ clipboard_reader_start(
 	reader->fd = pipes[0];
 	reader->text = NULL;
 	reader->length = 0U;
+	reader->room = 0U;
 	reader->started = kwl_milliseconds();
 	error = kwl_data_send(source, type, pipes[1]);
 	if (error != 0) {
@@ -684,7 +690,9 @@ clipboard_reader_step(
 {
 	char chunk[1024];
 	char *grown;
+	size_t room;
 	ssize_t got;
+	unsigned reads;
 	int more;
 	int error;
 
@@ -692,10 +700,16 @@ clipboard_reader_step(
 	if (reader->fd < 0)
 		return;
 
-	/* Everything the pipe has now, until the end of the text or a failure. */
+	/* What the pipe has now, until the end of the text or a failure. */
 	more = 0;
 	error = 0;
-	for (;;) {
+	for (reads = 0U;; reads++) {
+		/* Enough for one pass (a source may write a byte at a time): the pipe stays readable, and the next pass goes on. */
+		if (reads == CLIPBOARD_READS_PER_PASS) {
+			more = 1;
+			break;
+		}
+
 		got = read(reader->fd, chunk, sizeof(chunk));
 
 		/* Nothing more for now: another pass (the timer gives up one that takes too long). */
@@ -720,17 +734,27 @@ clipboard_reader_step(
 			break;
 		}
 
-		/* The chunk is added in new memory, and the old is wiped (the text may be secret). */
-		grown = malloc(reader->length + (size_t)got);
-		if (grown == NULL) {
-			error = ENOMEM;
-			break;
+		/* A full text moves to memory twice as large, and the old is wiped (the text may be secret). */
+		if (reader->length + (size_t)got > reader->room) {
+			room = reader->room;
+			if (room == 0U)
+				room = CLIPBOARD_READ_ROOM;
+			while (room < reader->length + (size_t)got)
+				room *= 2U;
+			grown = malloc(room);
+			if (grown == NULL) {
+				error = ENOMEM;
+				break;
+			}
+			if (reader->length != 0U)
+				memcpy(grown, reader->text, reader->length);
+			clipboard_wipe(reader->text, reader->length);
+			reader->text = grown;
+			reader->room = room;
 		}
-		if (reader->length != 0U)
-			memcpy(grown, reader->text, reader->length);
-		memcpy(grown + reader->length, chunk, (size_t)got);
-		clipboard_wipe(reader->text, reader->length);
-		reader->text = grown;
+
+		/* The chunk joins the text. */
+		memcpy(reader->text + reader->length, chunk, (size_t)got);
 		reader->length += (size_t)got;
 	}
 
@@ -770,6 +794,7 @@ clipboard_reader_end(
 	length = reader->length;
 	reader->text = NULL;
 	reader->length = 0U;
+	reader->room = 0U;
 
 	/* The field's read: the title bar takes what it needs, then the text is wiped. */
 	if (reader->field != 0U) {
@@ -802,6 +827,7 @@ clipboard_reader_drop(
 	clipboard_wipe(reader->text, reader->length);
 	reader->text = NULL;
 	reader->length = 0U;
+	reader->room = 0U;
 }
 
 /*

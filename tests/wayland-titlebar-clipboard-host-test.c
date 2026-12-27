@@ -81,6 +81,9 @@ static int test_sends[TEST_SENDS];
 static unsigned test_send_count;
 static int test_take;
 
+/* The most bytes one read of clipboard.c gives (0 for as many as asked): a source that writes a byte at a time. */
+static size_t test_read_most;
+
 /* The clock, the clipboard's timer, how often a descriptor was watched. */
 static uint64_t test_now;
 static struct kwl_timer *test_timer;
@@ -124,6 +127,7 @@ static void test_secret(void);
 static void test_limit(void);
 static void test_lock(void);
 static void test_slow(void);
+static void test_trickle(void);
 static void test_silent(void);
 static void test_replaced(void);
 static void test_ends(void);
@@ -138,7 +142,21 @@ static void test_lines(void);
 static void test_log(const char *path);
 static void test_teardown(void);
 
+/* clipboard.c's read, under this name (the script builds it so). */
+ssize_t test_clipboard_read(int descriptor, void *into, size_t size);
+
 /* The fake rest of the compositor. */
+
+ssize_t
+test_clipboard_read(
+	int descriptor,
+	void *into,
+	size_t size)
+{
+	if (test_read_most != 0U && size > test_read_most)
+		size = test_read_most;
+	return read(descriptor, into, size);
+}
 
 struct kwl_titlebar_model *
 kwl_titlebar_of_surface(
@@ -383,6 +401,7 @@ main(
 	test_limit();
 	test_lock();
 	test_slow();
+	test_trickle();
 	test_silent();
 	test_replaced();
 	test_ends();
@@ -1063,6 +1082,30 @@ test_slow(void)
 	test_answer(test_sends[0], "rest");
 	test_expect("slow: all of it", "abchalfrest", 11, 11);
 	test_check(test_text_count == 1U, "slow: told once");
+}
+
+/* A text that takes more reads than one pass makes: the next pass goes on, and the paste and its Enter come through. */
+static void
+test_trickle(void)
+{
+	static char text[101];
+
+	test_reset();
+	(void)test_select("text/plain", "x-kde-passwordManagerHint");
+	test_field("");
+	test_key(FIELD_KEY_V, SEAT_CTRL);
+	test_key(FIELD_KEY_ENTER, 0U);
+	test_fill(text, 100U, 'c');
+	test_read_most = 1U;
+	test_watches = 0U;
+	test_answer(test_sends[0], text);
+	test_check(shell_titlebar.paste.waiting == 1U, "trickle: one pass does not read it all");
+	test_check(test_watches >= 1U, "trickle: the pipe is watched for the next pass");
+	test_check(test_text_done_count == 0U, "trickle: not submitted yet");
+	test_pass();
+	test_read_most = 0U;
+	test_check(shell_titlebar.paste.waiting == 0U, "trickle: read by the next pass");
+	test_check(test_text_done_count == 1U && strcmp(test_text_last, text) == 0, "trickle: submitted with all of it");
 }
 
 /* A source that does not answer is given up after its time. */
