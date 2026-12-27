@@ -5107,9 +5107,8 @@ i915_compile_skips(
  * when garbage outside P could reach an output, a storage, shared-memory or
  * raw store, an atomic, a volatile raw load, a discard, a loop move, a loop
  * end or another region's predicate, or when its body has an effect that is
- * not under P or a
- * workgroup barrier or a fence (every thread of the group must reach a
- * barrier).  Returns 1 when it may be skipped.
+ * not under P or a workgroup barrier or a fence (every thread of the group
+ * must reach a barrier).  Returns 1 when it may be skipped.
  */
 static int
 i915_compile_skip_region(
