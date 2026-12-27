@@ -14,6 +14,7 @@ if [ ! -x "$browser" ]; then
 fi
 
 /usr/bin/python3 - "$browser" <<'PY'
+import base64
 import glob
 import http.server
 import os
@@ -64,13 +65,18 @@ def has_cp(path, cp):
 
 with_cyr_path = None
 no_cyr_path = None
+bold_cyr_path = None
 for p in sorted(glob.glob("/usr/share/fonts/**/*.ttf", recursive=True)):
-    if with_cyr_path is None and has_cp(p, 0x41) and has_cp(p, 0x0410):
+    if bold_cyr_path is None and "Bold" in os.path.basename(p) and has_cp(p, 0x41) and has_cp(p, 0x0410):
+        bold_cyr_path = p
+    if with_cyr_path is None and "Bold" not in os.path.basename(p) and has_cp(p, 0x41) and has_cp(p, 0x0410):
         with_cyr_path = p
     elif no_cyr_path is None and has_cp(p, 0x41) and not has_cp(p, 0x0410):
         no_cyr_path = p
-    if with_cyr_path and no_cyr_path:
+    if with_cyr_path and no_cyr_path and bold_cyr_path:
         break
+if bold_cyr_path is None:
+    bold_cyr_path = with_cyr_path
 
 if not with_cyr_path or not no_cyr_path:
     print("SKIP: required system TTF fonts not found")
@@ -80,6 +86,11 @@ with open(with_cyr_path, "rb") as f:
     font_cyr = f.read()
 with open(no_cyr_path, "rb") as f:
     font_nocyr = f.read()
+with open(bold_cyr_path, "rb") as f:
+    font_bold = f.read()
+
+font_bold_b64 = base64.b64encode(font_bold).decode("ascii")
+corrupt_sfnt = b"\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00" + b"\x00" * 64
 
 requested_paths = set()
 
@@ -185,6 +196,85 @@ PAGES = {
         "document.fonts.ready.then(function(){ log.push('ready'); console.log('EV=' + log.join(',')); });"
         "</script></body></html>"
     ).encode("utf-8"),
+
+    "/fallback-src-data": (
+        "<!doctype html><html><head><meta charset=utf-8><style>"
+        "@font-face { font-family: 'SubFont'; src: url('/corrupt1.ttf'), url('/corrupt2.ttf'), url('data:font/ttf;base64," + font_bold_b64 + "'); unicode-range: U+0400-04FF; }"
+        "body { font-family: 'SubFont', sans-serif; margin: 0; font-size: 20px; }"
+        ".card { border: 1px solid #ccc; padding: 2px; margin: 2px; }"
+        "</style></head><body>"
+        "<div class='card'><p id='cyr'>Кириллица Привет мир</p></div>"
+        "<div style='content-visibility:auto;contain-intrinsic-size:20px'>auto</div>"
+        + "".join(f"<div class='card'><p>Card item {i} plain ASCII text</p></div>" for i in range(10))
+        + "</body></html>"
+    ).encode("utf-8"),
+
+    "/composite-add": (
+        "<!doctype html><html><head><meta charset=utf-8><style>"
+        "@font-face { font-family: 'CompF'; font-weight: 400; src: url('/cyr-fast.ttf'); }"
+        "body { font-family: 'CompF', serif; margin: 0; font-size: 16px; }"
+        ".card { border: 1px solid #ccc; padding: 2px; margin: 2px; }"
+        ".b { font-weight: 700; }"
+        "</style></head><body>"
+        "<div class='card'><p>Regular full-range Latin text</p></div>"
+        "<div class='card'><p class='b'>Bold plain Latin text only</p></div>"
+        "<div class='card'><p class='b'>Кириллица жирная</p></div>"
+        + "".join(f"<div class='card'><p>Plain item {i}</p></div>" for i in range(4))
+        + "<script>"
+        "setTimeout(function(){"
+        "  var f = new FontFace('CompF', \"url('/bold-slow.ttf')\", { weight: '700', unicodeRange: 'U+0400-045F' });"
+        "  document.fonts.add(f);"
+        "}, 60);"
+        "</script></body></html>"
+    ).encode("utf-8"),
+
+    "/composite-404": (
+        "<!doctype html><html><head><meta charset=utf-8><style>"
+        "@font-face { font-family: 'CompF'; font-weight: 400; src: url('/cyr-fast.ttf'); }"
+        "@font-face { font-family: 'CompF'; font-weight: 700; src: url('/missing-slow.ttf'); unicode-range: U+0400-045F; }"
+        "body { font-family: 'CompF', serif; margin: 0; font-size: 16px; }"
+        ".card { border: 1px solid #ccc; padding: 2px; margin: 2px; }"
+        ".b { font-weight: 700; }"
+        "</style></head><body>"
+        "<div class='card'><p>Regular full-range Latin text</p></div>"
+        "<div class='card'><p class='b'>Bold plain Latin text only</p></div>"
+        "<div class='card'><p class='b'>Кириллица жирная</p></div>"
+        + "".join(f"<div class='card'><p>Plain item {i}</p></div>" for i in range(4))
+        + "</body></html>"
+    ).encode("utf-8"),
+
+    "/composite-corrupt": (
+        "<!doctype html><html><head><meta charset=utf-8><style>"
+        "@font-face { font-family: 'CompF'; font-weight: 400; src: url('/cyr-fast.ttf'); }"
+        "@font-face { font-family: 'CompF'; font-weight: 700; src: url('/corrupt-slow.ttf'); unicode-range: U+0400-045F; }"
+        "body { font-family: 'CompF', serif; margin: 0; font-size: 16px; }"
+        ".card { border: 1px solid #ccc; padding: 2px; margin: 2px; }"
+        ".b { font-weight: 700; }"
+        "</style></head><body>"
+        "<div class='card'><p>Regular full-range Latin text</p></div>"
+        "<div class='card'><p class='b'>Bold plain Latin text only</p></div>"
+        "<div class='card'><p class='b'>Кириллица жирная</p></div>"
+        + "".join(f"<div class='card'><p>Plain item {i}</p></div>" for i in range(4))
+        + "</body></html>"
+    ).encode("utf-8"),
+
+    "/composite-delete": (
+        "<!doctype html><html><head><meta charset=utf-8><style>"
+        "@font-face { font-family: 'CompF'; font-weight: 400; src: url('/cyr-fast.ttf'); }"
+        "body { font-family: 'CompF', serif; margin: 0; font-size: 16px; }"
+        ".card { border: 1px solid #ccc; padding: 2px; margin: 2px; }"
+        ".b { font-weight: 700; }"
+        "</style></head><body>"
+        "<div class='card'><p>Regular full-range Latin text</p></div>"
+        "<div class='card'><p class='b'>Bold plain Latin text only</p></div>"
+        "<div class='card'><p class='b'>Кириллица жирная</p></div>"
+        + "".join(f"<div class='card'><p>Plain item {i}</p></div>" for i in range(4))
+        + "<script>"
+        "var f = new FontFace('CompF', \"url('/bold-fast.ttf')\", { weight: '700', unicodeRange: 'U+0400-045F' });"
+        "document.fonts.add(f);"
+        "setTimeout(function(){ document.fonts.delete(f); }, 120);"
+        "</script></body></html>"
+    ).encode("utf-8"),
 }
 
 
@@ -244,6 +334,52 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(font_nocyr)
             return
 
+        if self.path in ("/corrupt1.ttf", "/corrupt2.ttf"):
+            self.send_response(200)
+            self.send_header("Content-Type", "font/ttf")
+            self.send_header("Content-Length", str(len(corrupt_sfnt)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(corrupt_sfnt)
+            return
+
+        if self.path == "/corrupt-slow.ttf":
+            time.sleep(0.08)
+            self.send_response(200)
+            self.send_header("Content-Type", "font/ttf")
+            self.send_header("Content-Length", str(len(corrupt_sfnt)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(corrupt_sfnt)
+            return
+
+        if self.path == "/missing-slow.ttf":
+            time.sleep(0.08)
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
+
+        if self.path == "/bold-slow.ttf":
+            time.sleep(0.08)
+            self.send_response(200)
+            self.send_header("Content-Type", "font/ttf")
+            self.send_header("Content-Length", str(len(font_bold)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(font_bold)
+            return
+
+        if self.path == "/bold-fast.ttf":
+            self.send_response(200)
+            self.send_header("Content-Type", "font/ttf")
+            self.send_header("Content-Length", str(len(font_bold)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(font_bold)
+            return
+
         self.send_response(404)
         self.send_header("Content-Length", "0")
         self.send_header("Connection", "close")
@@ -270,18 +406,38 @@ with tempfile.TemporaryDirectory() as tmp:
             "/missing-glyph-async",
             "/missing-glyph-sync",
             "/pseudo-svg-events",
+            "/fallback-src-data",
+            "/composite-add",
+            "/composite-404",
+            "/composite-corrupt",
+            "/composite-delete",
         ]:
             url = f"http://127.0.0.1:{port}{path}"
-            extra_flags = ["--threads"] if path != "/missing-glyph-sync" else []
+            if path == "/fallback-src-data":
+                extra_flags = []
+                render_flags = ["--render-frames=3", "--width=260", "--height=240", "--settle-ms=0"]
+            elif path == "/missing-glyph-sync":
+                extra_flags = []
+                render_flags = ["--width=320", "--height=240", "--settle-ms=600"]
+            else:
+                extra_flags = ["--threads"]
+                render_flags = ["--width=320", "--height=240", "--settle-ms=600"]
 
             # 1. Verify mode (0 layout mismatches).
             requested_paths.clear()
             env_v = os.environ.copy()
             env_v["BROWSER_LAYOUT_CACHE"] = "verify"
-            rv = subprocess.run(
-                [browser] + extra_flags + ["--run", "--settle-ms=600", url],
-                env=env_v, capture_output=True, text=True, timeout=30,
-            )
+            if path == "/fallback-src-data":
+                ppm_v = os.path.join(tmp, "fallback_v.ppm")
+                rv = subprocess.run(
+                    [browser, "--render", f"--output={ppm_v}"] + render_flags + [url],
+                    env=env_v, capture_output=True, text=True, timeout=30,
+                )
+            else:
+                rv = subprocess.run(
+                    [browser] + extra_flags + ["--run", "--settle-ms=600", url],
+                    env=env_v, capture_output=True, text=True, timeout=30,
+                )
             combined_v = rv.stdout + "\n" + rv.stderr
             if rv.returncode != 0 or "mismatch" in combined_v.lower():
                 print(f"FAIL {path} verify: rc={rv.returncode} out={combined_v.strip()!r}")
@@ -309,11 +465,11 @@ with tempfile.TemporaryDirectory() as tmp:
             env_off["BROWSER_LAYOUT_CACHE"] = "off"
 
             ron = subprocess.run(
-                [browser] + extra_flags + ["--render", f"--output={ppm_on}", "--stats", "--width=320", "--height=240", "--settle-ms=600", url],
+                [browser] + extra_flags + ["--render", f"--output={ppm_on}", "--stats"] + render_flags + [url],
                 env=env_on, capture_output=True, text=True, timeout=30,
             )
             roff = subprocess.run(
-                [browser] + extra_flags + ["--render", f"--output={ppm_off}", "--stats", "--width=320", "--height=240", "--settle-ms=600", url],
+                [browser] + extra_flags + ["--render", f"--output={ppm_off}", "--stats"] + render_flags + [url],
                 env=env_off, capture_output=True, text=True, timeout=30,
             )
             if ron.returncode != 0 or roff.returncode != 0:

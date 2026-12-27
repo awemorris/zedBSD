@@ -150,6 +150,8 @@ struct page_font {
 	int asked;
 	/* Whether no page text names it (a script's load of a face that is not in document.fonts): the document's set does not wait for it. */
 	int quiet;
+	/* Whether text_fail_face has already been notified for this face. */
+	int failed_in_text;
 };
 
 /*
@@ -296,6 +298,7 @@ page_fonts_init(
 	/* No font yet. */
 	wb_vector_init(&page->fonts, sizeof(struct page_font *));
 	wb_vector_init(&page->fonts_changed, sizeof(struct page_font *));
+	page->fonts_marking = 0;
 	page->fonts_generation = 0;
 	page->fonts_whole_generation = 0;
 	page->fonts_hidden_generation = 0;
@@ -794,6 +797,8 @@ fonts_open_arrived(
 				fonts_drop_job(font);
 				font->entry = -1;
 				font->state = FONTS_FAILED;
+				font->failed_in_text = 1;
+				page->fonts_whole_generation++;
 				fonts_settle_followers(font);
 			} else {
 				declared = 1;
@@ -842,8 +847,13 @@ fonts_open_arrived(
 		}
 
 		/* A face that failed or was given up (here or on the page's thread) is no font of its family. */
-		if ((font->state == FONTS_FAILED || font->given_up) && font->entry >= 0)
+		if ((font->state == FONTS_FAILED || font->given_up) && font->entry >= 0) {
 			text_fail_face(&page->text, font->entry);
+			if (!font->failed_in_text) {
+				font->failed_in_text = 1;
+				page->fonts_whole_generation++;
+			}
+		}
 	}
 
 	/* The glyphs drawn before the faces were declared may now come from them. */
@@ -1263,6 +1273,7 @@ page_fonts_release(
 
 	/* The table itself. */
 	wb_vector_release(&page->fonts_changed);
+	page->fonts_marking = 0;
 	wb_vector_release(&page->fonts);
 }
 
@@ -2964,7 +2975,10 @@ fonts_queue_changed(
 		page->fonts_whole_generation++;
 		return;
 	}
-	for (index = 0; index < page->fonts_changed.count; index++) {
+	index = page->fonts_marking;
+	if (index > page->fonts_changed.count)
+		index = page->fonts_changed.count;
+	for (; index < page->fonts_changed.count; index++) {
 		existing = *(struct page_font **)wb_vector_at(&page->fonts_changed, index);
 		if (existing == font)
 			return;
@@ -3022,7 +3036,94 @@ fonts_utf16_covered(
 	return 0;
 }
 
-/* Tells whether a box of the previous layout tree may be affected by a change to font. */
+/* Tells whether a computed style names at least one non-generic font family. */
+static int
+fonts_style_has_named(
+	const struct css_style *style)
+{
+	uint32_t mask;
+
+	if (style == NULL || style->family_count <= 0)
+		return 0;
+	if (style->family_count >= 32)
+		return (style->family_generics & ~0U) != ~0U;
+	mask = (1U << (unsigned)style->family_count) - 1U;
+	return (style->family_generics & mask) != mask;
+}
+
+/* Tells whether a box names at least one non-generic font family in any of its styles. */
+static int
+fonts_box_has_named_family(
+	const struct layout_box *box)
+{
+	return fonts_style_has_named(box->style) ||
+	    fonts_style_has_named(box->first_line_style) ||
+	    fonts_style_has_named(box->marker_style);
+}
+
+/* Tells whether a box names family in any of its styles (ignoring generic slots). */
+static int
+fonts_box_uses_family(
+	const struct layout_box *box,
+	const void *family)
+{
+	return fonts_style_uses_family(box->style, family) ||
+	    fonts_style_uses_family(box->first_line_style, family) ||
+	    fonts_style_uses_family(box->marker_style, family);
+}
+
+/* Tells whether an element's local name matches an ASCII name, ignoring ASCII case. */
+static int
+fonts_tag_is(
+	const struct dom_element *element,
+	const char *name)
+{
+	size_t length;
+	size_t index;
+	uint16_t unit;
+	uint16_t wanted;
+
+	if (element->local_name == NULL)
+		return 0;
+	length = strlen(name);
+	if (element->local_name->length != length)
+		return 0;
+	for (index = 0; index < length; index++) {
+		unit = fonts_fold(vm_string_at(element->local_name, index));
+		wanted = fonts_fold((uint16_t)(unsigned char)name[index]);
+		if (unit != wanted)
+			return 0;
+	}
+	return 1;
+}
+
+/* Tells whether an inline SVG subtree contains text, use, or foreignObject elements that may render web fonts. */
+static int
+fonts_svg_has_text(
+	const struct dom_node *svg)
+{
+	const struct dom_node *walk;
+	const struct dom_element *element;
+
+	for (walk = svg->first_child; walk != NULL; ) {
+		if (walk->type == DOM_ELEMENT) {
+			element = (const struct dom_element *)walk;
+			if (element->ns == DOM_NS_SVG &&
+			    (fonts_tag_is(element, "text") || fonts_tag_is(element, "use") || fonts_tag_is(element, "foreignObject")))
+				return 1;
+		}
+		if (walk->first_child != NULL) {
+			walk = walk->first_child;
+			continue;
+		}
+		while (walk != svg && walk->next == NULL)
+			walk = walk->parent;
+		walk = walk == svg ? NULL : walk->next;
+	}
+	return 0;
+}
+
+/* Tells whether a box of the previous layout tree (already matched by family) may be affected by a change to font. */
 static int
 fonts_box_matches(
 	const struct layout_box *box,
@@ -3032,14 +3133,10 @@ fonts_box_matches(
 	static const uint32_t metric_points[5] = { 0x0020U, 0x0030U, 0x0078U, 0x002dU, 0x2026U };
 	const struct css_style *emphasis;
 	uint32_t mark_point;
-	int uses;
 
-	/* Only boxes naming this face's family can be affected. */
-	uses = fonts_style_uses_family(box->style, font->family) ||
-	    fonts_style_uses_family(box->first_line_style, font->family) ||
-	    fonts_style_uses_family(box->marker_style, font->family);
-	if (!uses)
-		return 0;
+	/* A newly declared, failed, dropped, or expired face can change family composite liveness outside its unicode-range. */
+	if (font->entry < 0 || font->state == FONTS_FAILED || font->dropped || font->given_up)
+		return 1;
 
 	/* A face covering any of the five metric/synthesized characters invalidates every box of its family. */
 	if (fonts_covers(font, metric_points, 5U))
@@ -3145,6 +3242,7 @@ page_fonts_mark_changed(
 
 	/* Nothing queued, or whole-tree discard is already requested. */
 	count = page->fonts_changed.count;
+	page->fonts_marking = count;
 	if (count == 0 || page->fonts_whole_generation != page->reuse_fonts_whole)
 		return count;
 
@@ -3170,18 +3268,22 @@ page_fonts_mark_changed(
 	/* Collects affected owner element addresses from the previous layout tree. */
 	wb_vector_init(&owners, sizeof(const struct dom_node *));
 	for (box = tree->root; box != NULL; ) {
-		for (index = 0; index < count; index++) {
-			font = *(const struct page_font *const *)wb_vector_at(&page->fonts_changed, index);
-			if (font->scope != page->document->font_scope)
-				continue;
-			if (fonts_box_matches(box, font)) {
-				error = fonts_owner_push(box, &owners);
-				if (error != 0) {
-					wb_vector_release(&owners);
-					page->fonts_whole_generation++;
-					return count;
+		if (fonts_box_has_named_family(box)) {
+			for (index = 0; index < count; index++) {
+				font = *(const struct page_font *const *)wb_vector_at(&page->fonts_changed, index);
+				if (font->scope != page->document->font_scope)
+					continue;
+				if (!fonts_box_uses_family(box, font->family))
+					continue;
+				if (fonts_box_matches(box, font)) {
+					error = fonts_owner_push(box, &owners);
+					if (error != 0) {
+						wb_vector_release(&owners);
+						page->fonts_whole_generation++;
+						return count;
+					}
+					break;
 				}
-				break;
 			}
 		}
 
@@ -3204,7 +3306,7 @@ page_fonts_mark_changed(
 		if (fonts_owner_found(&owners, walk))
 			dom_changes_mark_layout(walk);
 		element = (const struct dom_element *)walk;
-		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
+		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG && fonts_svg_has_text(walk))
 			dom_changes_mark_paint(walk);
 	}
 	wb_vector_release(&owners);
@@ -3219,6 +3321,7 @@ page_fonts_changed_consume(
 {
 	size_t left;
 
+	page->fonts_marking = 0;
 	if (count == 0 || page->fonts_changed.count == 0)
 		return;
 	if (count >= page->fonts_changed.count) {

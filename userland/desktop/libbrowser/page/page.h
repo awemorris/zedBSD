@@ -1168,6 +1168,8 @@ struct page {
 	struct wb_vector fonts;
 	/* Queued faces whose load, failure, drop or expiry awaits selective layout marking. */
 	struct wb_vector fonts_changed;
+	/* Prefix of fonts_changed currently being processed by an active layout pass. */
+	size_t fonts_marking;
 	uint32_t fonts_generation;
 	/* Advances only when a web font change requires discarding the whole previous layout tree. */
 	uint32_t fonts_whole_generation;

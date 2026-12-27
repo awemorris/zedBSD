@@ -3400,6 +3400,7 @@ page_layout_run(
 				page->laid_out_visits = old_visits;
 				if (page->painted)
 					page_paint_drop(page);
+				page->fonts_marking = 0;
 				return error;
 			}
 		}
@@ -3551,6 +3552,7 @@ cleanup:
 	page->laid_out_gathered = old_gathered;
 	page->laid_out_fonts = old_laid_out_fonts;
 	page->laid_out_fonts_whole = old_laid_out_fonts_whole;
+	page->fonts_marking = 0;
 	return error;
 }
 
