@@ -146,14 +146,20 @@ vm_jit_call(
 	frame[FRAME_ARGC] = FRAME_WORD_TAG | op[5];
 	frame[FRAME_NEW_TARGET] = VM_VALUE_UNDEFINED;
 
-	/* The registers: the arguments the code has parameters for, then undefined. */
+	/* The registers: the arguments the code has parameters for, then undefined (a frame is small, so plain loops are the fastest). */
 	frame += FRAME_HEADER;
 	args = &registers[op[4]];
 	count = op[5];
 	if (count > code->parameter_count)
 		count = code->parameter_count;
+#if defined(__clang__)
+#pragma clang loop vectorize(disable) unroll(disable)
+#endif
 	for (index = 0; index < count; index++)
 		frame[index] = args[index];
+#if defined(__clang__)
+#pragma clang loop vectorize(disable) unroll(disable)
+#endif
 	for (index = count; index < code->register_count; index++)
 		frame[index] = VM_VALUE_UNDEFINED;
 
