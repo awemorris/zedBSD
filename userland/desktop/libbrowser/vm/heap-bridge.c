@@ -26,6 +26,14 @@
 /* Forward declarations. */
 static struct vm_visitor *bridge_visitor(struct vm_heap *heap);
 static void bridge_by_value(const struct vm_cell *cell);
+static void bridge_weak_one(struct vm_visitor *visitor, struct vm_cell *cell, const struct vm_weak_type *type, int what);
+static void bridge_weak_all(struct vm_visitor *visitor, int what);
+static void bridge_weak_fixed(struct heap_space *space, struct vm_cell *cell, void *context);
+
+/* What vm_heap_add_weak does with a cell in a marking: puts it in the list, or, where the list had no memory and the marked cells are walked for it, has it visited or cleared at once. */
+#define BRIDGE_WEAK_LIST	0
+#define BRIDGE_WEAK_VISIT	1
+#define BRIDGE_WEAK_CLEAR	2
 
 /*
  * Makes a cell of size bytes, all zero after the header: a fixed one where its
@@ -196,9 +204,13 @@ vm_heap_visit_word(
 }
 
 /*
- * Visits what a cell with weak references holds, all of it as if it were held
- * strongly: the heap's own tables (struct vm_weak_table_type) are not used by
- * the cells that come here.
+ * Hands over a cell with weak references, a fixed one, which the walk that runs
+ * has reached.
+ *
+ * A marking puts it in the list, and asks it when all else is marked
+ * (heap_bridge_weak).  Any other walk visits what the cell holds as if it held
+ * it strongly: what may move in its slots, which is all a copy moves, and for a
+ * check the fixed cells, too, which must all be there still.
  */
 void
 vm_heap_add_weak(
@@ -206,36 +218,117 @@ vm_heap_add_weak(
 	struct vm_cell *cell,
 	const struct vm_weak_type *type)
 {
-	/* This one visits every key and value the cell has, in their slots. */
-	type->update(heap, cell);
+	struct vm_visitor *visitor;
+	struct vm_weak_entry entry;
+	int error;
+
+	/* The slots. */
+	assert((cell->gc & VM_GC_FIXED) != 0U);
+	visitor = bridge_visitor(heap);
+	if (visitor->phase != HEAP_PHASE_MARK) {
+		type->update(heap, cell);
+		if (visitor->phase == HEAP_PHASE_CHECK)
+			type->visit(heap, cell);
+		return;
+	}
+
+	/* In a walk that stands for the list, the cell's turn is now. */
+	if (heap->weak_walk != BRIDGE_WEAK_LIST) {
+		bridge_weak_one(visitor, cell, type, heap->weak_walk);
+		return;
+	}
+
+	/* One that finds no place is found by such a walk. */
+	entry.cell = cell;
+	entry.type = type;
+	error = wb_vector_push(&heap->weak, &entry);
+	if (error != 0)
+		heap->weak_lost = 1;
 }
 
-/* Tells whether a collection reached a cell; only what drops the dead ones asks, which never runs. */
+/* Tells whether the marking that runs has reached a cell. */
 int
 vm_heap_is_marked(
 	struct vm_heap *heap,
 	struct vm_cell *cell)
 {
-	(void)heap;
-	(void)cell;
+	vm_value newest;
 
-	/* It is held. */
-	return 1;
+	/* One that was replaced is not marked: the one in use is. */
+	newest = vm_cell_newest(vm_value_cell(cell));
+	return heap_is_marked(&heap->space, vm_value_as_cell(newest));
 }
 
-/* Visits the value that a key keeps alive; only a round for the weak cells asks, which never runs. */
+/* Marks the value that a key keeps alive, once the key is reached. */
 void
 vm_heap_mark_ephemeron(
 	struct vm_heap *heap,
 	struct vm_cell *key,
 	vm_value value)
 {
-	(void)heap;
-	(void)key;
-	(void)value;
+	struct vm_visitor *visitor;
+	vm_value newest;
+	int marked;
 
-	/* The table's slots are visited instead (vm_heap_add_weak). */
-	assert(0);
+	/* A check looks at the fixed cells by their address, and at the others in their slots (vm_heap_add_weak). */
+	visitor = bridge_visitor(heap);
+	if (visitor->phase == HEAP_PHASE_CHECK) {
+		if ((key->gc & VM_GC_FIXED) != 0U)
+			vm_visit_fixed(visitor, key);
+		if (vm_value_is_cell(value) && (vm_value_as_cell(value)->gc & VM_GC_FIXED) != 0U)
+			vm_visit_fixed(visitor, vm_value_as_cell(value));
+		return;
+	}
+
+	/* The key is dead, or is reached later. */
+	marked = vm_heap_is_marked(heap, key);
+	if (!marked)
+		return;
+
+	/* The value may be a number, or be reached already. */
+	if (!vm_value_is_cell(value))
+		return;
+	marked = vm_heap_is_marked(heap, vm_value_as_cell(value));
+	if (marked)
+		return;
+
+	/* Its slot gets the object in use at the end (heap_bridge_weak_end). */
+	newest = vm_cell_newest(value);
+	vm_visit_value(visitor, &newest);
+	heap->weak_any = 1;
+}
+
+/*
+ * Has each cell with weak references mark what it holds for what is reached by
+ * now; reports whether that was anything (struct heap_hooks).
+ */
+int
+heap_bridge_weak(
+	struct vm_visitor *visitor)
+{
+	/* The list grows only when what they mark now is visited. */
+	visitor->heap->weak_any = 0;
+	bridge_weak_all(visitor, BRIDGE_WEAK_VISIT);
+	return visitor->heap->weak_any;
+}
+
+/*
+ * Has each of them drop what was not reached, and visits the slots it has left,
+ * which get the objects in use.  Nobody has the cells afterwards.
+ */
+void
+heap_bridge_weak_end(
+	struct vm_visitor *visitor)
+{
+	struct vm_heap *heap;
+
+	/* All of them. */
+	heap = visitor->heap;
+	bridge_weak_all(visitor, BRIDGE_WEAK_CLEAR);
+
+	/* The dead ones among them are about to be freed. */
+	wb_vector_clear(&heap->weak);
+	heap->weak_lost = 0;
 }
 
 /*
@@ -566,6 +659,76 @@ vm_heap_set_tenure(
 {
 	(void)heap;
 	(void)max;
+}
+
+/* Has a cell with weak references visited or cleared (BRIDGE_WEAK_). */
+static void
+bridge_weak_one(
+	struct vm_visitor *visitor,
+	struct vm_cell *cell,
+	const struct vm_weak_type *type,
+	int what)
+{
+	/* A round of marking. */
+	visitor->owner = cell;
+	if (what == BRIDGE_WEAK_VISIT) {
+		type->visit(visitor->heap, cell);
+		return;
+	}
+
+	/* The end: all that is left in its slots is marked. */
+	type->clear(visitor->heap, cell);
+	type->update(visitor->heap, cell);
+}
+
+/* Does so for each one the marking reached. */
+static void
+bridge_weak_all(
+	struct vm_visitor *visitor,
+	int what)
+{
+	struct vm_heap *heap;
+	struct vm_weak_entry *entries;
+	size_t index;
+
+	/* The list has all of them, some twice. */
+	heap = visitor->heap;
+	if (!heap->weak_lost) {
+		entries = heap->weak.items;
+		for (index = 0; index < heap->weak.count; index++)
+			bridge_weak_one(visitor, entries[index].cell, entries[index].type, what);
+
+		/* None is missing. */
+		return;
+	}
+
+	/* What hands one over is a root or a fixed cell that is reached: each does it again. */
+	heap->weak_walk = what;
+	heap_roots_visit(visitor);
+	heap_fixed_each(&heap->space, bridge_weak_fixed, visitor);
+	heap->weak_walk = BRIDGE_WEAK_LIST;
+	visitor->root = NULL;
+}
+
+/* Visits a fixed cell again, if it was reached, for what it hands over; context is the visitor. */
+static void
+bridge_weak_fixed(
+	struct heap_space *space,
+	struct vm_cell *cell,
+	void *context)
+{
+	struct vm_visitor *visitor;
+	int marked;
+
+	/* A body hands over nothing, and its class has no such visit. */
+	visitor = context;
+	marked = heap_is_marked(space, cell);
+	if (!marked || (cell->type->flags & (VM_CELL_NATIVE | VM_CELL_LEAF)) != 0U)
+		return;
+
+	/* What it refers to besides is marked already, or is visited when the walk is over. */
+	visitor->owner = cell;
+	cell->type->visit(visitor, cell);
 }
 
 /* Reports the visitor of the walk that runs: without one nothing is to be visited. */

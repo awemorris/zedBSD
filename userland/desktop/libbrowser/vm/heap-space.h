@@ -149,6 +149,18 @@ struct heap_config {
  * may_release reports whether the next place where the engine looks
  * (heap_due_look) may free fixed cells, as far as the functions that run now
  * tell; without it the heap does not count on that.
+ *
+ * weak and weak_end are for cells that hold others weakly in a way of the
+ * user's own.  They come from a collection of the old cells alone, in which the
+ * program stands still from its beginning to its end.  weak comes when all
+ * that was marked has been visited: it visits what is held for something that
+ * is reached (heap_is_marked), and reports whether any of that was not
+ * reached before; as long as it says so, what it marked is visited and it is
+ * asked again.  weak_end comes once, after the last of them and before any cell
+ * is finalized or freed: it drops what was not reached and visits the slots of
+ * the rest, which marks nothing and gives them the objects in use.  Neither
+ * makes a cell or runs a script.  A copy comes to neither: what may move is
+ * visited in it as if it were held.
  */
 struct heap_hooks {
 	void *context;
@@ -156,6 +168,8 @@ struct heap_hooks {
 	void (*due)(void *context, int raise);
 	int (*pressure)(void *context);
 	int (*may_release)(void *context);
+	int (*weak)(struct vm_visitor *visitor, void *context);
+	void (*weak_end)(struct vm_visitor *visitor, void *context);
 };
 
 /*
@@ -295,6 +309,9 @@ struct heap_counts {
 	size_t held_bytes;
 	size_t held_most;
 	size_t finalized;
+	/* How often a collection asked the hook weak, together, and the most nanoseconds that one of them took for all that is held weakly. */
+	uint64_t weak_asked;
+	uint64_t weak_most;
 	/* What the checks of modes.verify found, and those for which there was no memory. */
 	size_t faults;
 	size_t unchecked;
@@ -572,7 +589,9 @@ int heap_copy_drain(struct vm_visitor *visitor);
  * last other cell was visited (heap_weak_marked), and when it keeps fixed
  * cells that nothing reaches it asks again after those: the tables stay linked
  * until heap_weak_settle, which decides by the marks and comes before any cell
- * is freed.
+ * is freed.  Whenever nothing is left to visit after that, the user is asked
+ * for what it holds weakly in its own way (hooks.weak), and then the tables
+ * again if that was anything.
  *
  * heap_mark_value gives a slot that has a stale object the one in use, and
  * remembers the visitor's owner when that is not young and the other is.

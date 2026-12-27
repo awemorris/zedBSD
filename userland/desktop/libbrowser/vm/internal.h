@@ -242,7 +242,6 @@ struct vm_tracer_entry {
 	void *context;
 };
 
-#if !VM_HEAP_NEW
 /*
  * A cell with weak references that the running collection reached, and its
  * type's weak part.
@@ -252,6 +251,7 @@ struct vm_weak_entry {
 	const struct vm_weak_type *type;
 };
 
+#if !VM_HEAP_NEW
 /*
  * One ephemeron waiting for its key: the value is marked when the key is.
  *
@@ -743,6 +743,18 @@ struct vm_heap {
 	/* What the space had counted when the process's counters were last brought up to it. */
 	struct heap_counts counted;
 
+	/*
+	 * The cells with weak references that the running collection of the old
+	 * cells reached (struct vm_weak_entry), whether it was refused memory for
+	 * one of them, and what is done with each that is visited then
+	 * (BRIDGE_WEAK_*, heap-bridge.c); and whether a round of asking them marked
+	 * anything.
+	 */
+	struct wb_vector weak;
+	int weak_lost;
+	int weak_walk;
+	int weak_any;
+
 	/* How many realms an embedder owns (vm_realm_create), which it ends before the heap. */
 	unsigned realms_owned;
 #endif
@@ -1115,6 +1127,8 @@ void heap_later_free(struct vm_heap *heap);
 /* The roots that are registered in the ways of the older heap (heap-bridge.c). */
 #if VM_HEAP_NEW
 void heap_bridge_roots(struct vm_visitor *visitor);
+int heap_bridge_weak(struct vm_visitor *visitor);
+void heap_bridge_weak_end(struct vm_visitor *visitor);
 #endif
 
 /* The references the cells held at the last collection, for the check of the barrier (heap-check.c). */

@@ -49,6 +49,7 @@
 #include "vm/jit/feedback.h"
 #include "base/stats.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <math.h>
 #include <stdlib.h>
@@ -908,6 +909,10 @@ interpreter_push(
 
 	/* A function's entry: a task asked to end calls nothing more. */
 	realm = run->realm;
+#if VM_HEAP_NEW
+	/* Nothing a collection calls runs a script. */
+	assert(!realm->heap->space.collecting);
+#endif
 	status = vm_termination_poll(realm->heap);
 	if (status != 0)
 		return status;

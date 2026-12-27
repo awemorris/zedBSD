@@ -68,6 +68,8 @@ static void engine_roots(struct vm_visitor *visitor, void *context);
 static void engine_due(void *context, int raise);
 static int engine_pressure(void *context);
 static int engine_may_release(void *context);
+static int engine_weak(struct vm_visitor *visitor, void *context);
+static void engine_weak_end(struct vm_visitor *visitor, void *context);
 static int engine_is_between(const struct vm_heap *heap);
 static void engine_turn(struct vm_heap *heap, int64_t wait_us);
 static void engine_count(struct vm_heap *heap);
@@ -164,6 +166,7 @@ vm_heap_destroy(
 	wb_vector_release(&heap->roots);
 	wb_vector_release(&heap->tracers);
 	wb_vector_release(&heap->always);
+	wb_vector_release(&heap->weak);
 	engine_later_free(heap);
 	wb_vector_release(&heap->later);
 	vm_jobs_release(heap);
@@ -461,6 +464,8 @@ engine_create(
 	hooks.due = engine_due;
 	hooks.pressure = engine_pressure;
 	hooks.may_release = engine_may_release;
+	hooks.weak = engine_weak;
+	hooks.weak_end = engine_weak_end;
 
 	/* The places of the cells. */
 	error = heap_space_create(&made->space, config, &hooks);
@@ -485,6 +490,7 @@ engine_create(
 	wb_vector_init(&made->roots, sizeof(struct vm_cell **));
 	wb_vector_init(&made->tracers, sizeof(struct vm_tracer_entry));
 	wb_vector_init(&made->always, sizeof(struct vm_cell *));
+	wb_vector_init(&made->weak, sizeof(struct vm_weak_entry));
 	wb_vector_init(&made->later, sizeof(void *));
 	vm_jobs_init(made);
 	vm_jit_heap_init(made);
@@ -587,6 +593,28 @@ engine_may_release(
 	/* The place says so (engine_turn). */
 	heap = context;
 	return heap->release;
+}
+
+/* Has the cells with weak references of the older kind mark what they hold for what is reached; tells whether that was anything. */
+static int
+engine_weak(
+	struct vm_visitor *visitor,
+	void *context)
+{
+	/* The visitor has the heap. */
+	(void)context;
+	return heap_bridge_weak(visitor);
+}
+
+/* Has them drop the rest. */
+static void
+engine_weak_end(
+	struct vm_visitor *visitor,
+	void *context)
+{
+	/* The visitor has the heap. */
+	(void)context;
+	heap_bridge_weak_end(visitor);
 }
 
 /* Tells whether the heap's thread is between two rounds: no script and no native runs, and nobody has the heap. */
