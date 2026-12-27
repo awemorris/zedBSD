@@ -509,7 +509,7 @@ vkEnumerateDeviceExtensionProperties(
 	VkExtensionProperties *pProperties)
 {
 	struct VkPhysicalDevice_T *physical;
-	VkExtensionProperties available[16];
+	VkExtensionProperties available[18];
 	uint32_t count;
 	VkResult status;
 
@@ -527,7 +527,7 @@ vkEnumerateDeviceExtensionProperties(
 		count++;
 	}
 
-	/* The changed rectangles of a present, with the swapchain (BUG-221). */
+	/* The changed rectangles of a present, with the swapchain. */
 	if (physical->supported_extensions & VULKAN_DEVICE_INCREMENTAL_PRESENT) {
 		strcpy(available[count].extensionName, VK_KHR_INCREMENTAL_PRESENT_EXTENSION_NAME);
 		available[count].specVersion = VK_KHR_INCREMENTAL_PRESENT_SPEC_VERSION;
