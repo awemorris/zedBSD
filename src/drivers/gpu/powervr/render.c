@@ -1658,8 +1658,12 @@ resource_make_flags(
 		if (error != 0)
 			(void)powervr_gpu_space_give(resource->space, resource->address);
 	}
-	if (error == 0)
-		error = powervr_command_mmu_flush(render->core);
+	if (error == 0) {
+		/* A mapping the firmware did not flush goes again; its address stays taken. */
+		error = powervr_render_mmu_flush(render);
+		if (error != 0)
+			powervr_gpu_mmu_unmap(&session->mmu, resource->address, buffer->run.size);
+	}
 	if (error == 0) {
 		resource->next_all = session->all;
 		session->all = resource;
@@ -1779,6 +1783,7 @@ resource_release(
 	struct powervr_resource **link;
 	unsigned long enabled;
 	unsigned keep;
+	int error;
 
 	/* Reads whether the device or the session is in quarantine. */
 	render = session->render;
@@ -1809,8 +1814,13 @@ resource_release(
 		space = resource->space;
 		if (space == NULL)
 			space = &session->space;
-		(void)powervr_gpu_space_give(space, resource->address);
-		(void)powervr_command_mmu_flush(render->core);
+		/*
+		 * The address goes back only once the core dropped the entries;
+		 * a failed flush arms the quarantine, which keeps the buffer below.
+		 */
+		error = powervr_render_mmu_flush(render);
+		if (error == 0)
+			(void)powervr_gpu_space_give(space, resource->address);
 
 		mutex_unlock(&render->core->lock);
 	}

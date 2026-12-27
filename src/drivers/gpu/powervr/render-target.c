@@ -263,8 +263,12 @@ powervr_session_program_map(
 		if (error != 0)
 			(void)powervr_gpu_space_give(space, *address);
 	}
-	if (error == 0)
-		error = powervr_command_mmu_flush(render->core);
+	if (error == 0) {
+		/* A mapping the firmware did not flush goes again; its place stays taken. */
+		error = powervr_render_mmu_flush(render);
+		if (error != 0)
+			powervr_gpu_mmu_unmap(&session->mmu, *address, buffer->run.size);
+	}
 
 	mutex_unlock(&render->core->lock);
 
@@ -286,17 +290,23 @@ powervr_session_program_unmap(
 {
 	struct powervr_render *render;
 	struct powervr_gpu_space *space;
+	int error;
 
 	/* The window. */
 	render = session->render;
 	space = program_space(session, heap);
 
-	/* Unmaps it, gives the place back and has the core drop the entries. */
+	/*
+	 * Unmaps it and has the core drop the entries; the place goes back
+	 * only once it did (a failed flush arms the quarantine, which keeps
+	 * the buffer the caller lets go of).
+	 */
 	mutex_lock(&render->core->lock);
 
 	powervr_gpu_mmu_unmap(&session->mmu, address, buffer->run.size);
-	(void)powervr_gpu_space_give(space, address);
-	(void)powervr_command_mmu_flush(render->core);
+	error = powervr_render_mmu_flush(render);
+	if (error == 0)
+		(void)powervr_gpu_space_give(space, address);
 
 	mutex_unlock(&render->core->lock);
 }

@@ -357,7 +357,7 @@ powervr_vk_executor_free(
 	if ((executor->mapped & MAPPED_PDS) != 0)
 		powervr_gpu_mmu_unmap(&owner->mmu, POWERVR_PDS_HEAP_BASE + QUEUE_PDS_OFFSET, executor->pds->run.size);
 	if (executor->mapped != 0)
-		(void)powervr_command_mmu_flush(render->core);
+		(void)powervr_render_mmu_flush(render);
 
 	mutex_unlock(&render->core->lock);
 
@@ -766,7 +766,7 @@ executor_make(
 	/* Has the core drop stale table entries before it walks the program mappings. */
 	mutex_lock(&render->core->lock);
 
-	error = powervr_command_mmu_flush(render->core);
+	error = powervr_render_mmu_flush(render);
 
 	mutex_unlock(&render->core->lock);
 	if (error != 0)

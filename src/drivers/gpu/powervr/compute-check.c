@@ -552,7 +552,7 @@ setup(
 	*step = "mmu";
 	mutex_lock(&state->render->core->lock);
 
-	error = powervr_command_mmu_flush(state->render->core);
+	error = powervr_render_mmu_flush(state->render);
 
 	mutex_unlock(&state->render->core->lock);
 	if (error != 0)
@@ -590,7 +590,7 @@ teardown(
 	if ((state->mapped & MAPPED_STREAMS) != 0)
 		powervr_gpu_mmu_unmap(&state->session->mmu, stream_address, state->streams->run.size);
 	if (state->mapped != 0)
-		(void)powervr_command_mmu_flush(render->core);
+		(void)powervr_render_mmu_flush(render);
 	if ((state->placed & MAPPED_RUN) != 0)
 		(void)powervr_gpu_space_give(&state->session->space, run_address);
 	if ((state->placed & MAPPED_STREAMS) != 0)
