@@ -80,7 +80,7 @@
 
 static int i915_compute_reads_uniforms(const struct i915_shader_binary *binary);
 static int i915_compute_names_storage(const struct i915_shader_binary *binary);
-static uint32_t i915_compute_dss_count(const struct i915_render_session *session);
+static void i915_compute_group(const struct i915_gfx_pipeline *pipeline, struct i915_gfx_group *group);
 static uint64_t i915_compute_scratch(uint32_t per_thread_bytes, uint64_t offset);
 static uint32_t i915_compute_slm_size(uint32_t bytes);
 static void i915_compute_l3(struct i915_gfx_batch *batch, uint32_t value);
@@ -167,7 +167,7 @@ drv_i915_gfx_dispatch(
 		return error;
 
 	/* Writes the interface descriptor, the group counts and the CURBE, then the dispatch's commands. */
-	dss_count = i915_compute_dss_count(session);
+	dss_count = drv_i915_gfx_dss_count(session);
 	error = drv_i915_gfx_dispatch_write_gen(space.slot, space.slot_va, state, grid, work->cursor.graphics_ver);
 	if (error == 0)
 		drv_i915_gfx_dispatch_build(space.batch, &space, pipeline, &kernels, grid, dss_count, mocs);
@@ -238,6 +238,35 @@ drv_i915_gfx_dispatch_write_gen(
 	const struct i915_gfx_grid *grid,
 	unsigned graphics_ver)
 {
+	struct i915_gfx_group group;
+	int error;
+
+	/* The workgroup is the bound pipeline's. */
+	i915_compute_group(state->compute_pipeline, &group);
+
+	/* Writes the slot in that shape. */
+	error = drv_i915_gfx_dispatch_write_group(slot, slot_va, state, &group, grid, graphics_ver);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the slot holds everything the dispatch loads. */
+	return 0;
+}
+
+/*
+ * Writes a dispatch's slot as drv_i915_gfx_dispatch_write_gen() does, for
+ * a workgroup of the given shape.  With group->thread_ids NULL the caller
+ * writes the threads' IDs behind the cross-thread data.
+ */
+int
+drv_i915_gfx_dispatch_write_group(
+	uint8_t *slot,
+	uint64_t slot_va,
+	const struct i915_gfx_draw_state *state,
+	const struct i915_gfx_group *group,
+	const struct i915_gfx_grid *grid,
+	unsigned graphics_ver)
+{
 	const struct i915_gfx_pipeline *pipeline;
 	const struct i915_shader_binary *binary;
 	const struct i915_shader_block *block;
@@ -260,7 +289,7 @@ drv_i915_gfx_dispatch_write_gen(
 	binary = pipeline->cs_binary;
 
 	/* Refuses a CURBE larger than the slot's room for it. */
-	curbe_regs = binary->cross_thread_regs + pipeline->threads * I915_SHADER_PER_THREAD_REGS;
+	curbe_regs = binary->cross_thread_regs + group->threads * I915_SHADER_PER_THREAD_REGS;
 	if (curbe_regs * I915_COMPUTE_REGISTER_BYTES > I915_GFX_CURBE_BYTES)
 		return EINVAL;
 
@@ -282,8 +311,8 @@ drv_i915_gfx_dispatch_write_gen(
 	descriptor = (uint32_t *)(void *)(dynamic + I915_GFX_DYN_INTERFACE);
 	descriptor[2] = preemption;
 	descriptor[5] = I915_SHADER_PER_THREAD_REGS << GEN12_IDD_PER_THREAD_LENGTH_SHIFT;
-	descriptor[6] = pipeline->threads | (i915_compute_slm_size(binary->shared_bytes) << GEN12_IDD_SLM_SIZE_SHIFT);
-	if (binary->uses_barrier != 0U)
+	descriptor[6] = group->threads | (i915_compute_slm_size(group->shared_bytes) << GEN12_IDD_SLM_SIZE_SHIFT);
+	if (group->uses_barrier != 0U)
 		descriptor[6] |= GEN12_IDD_BARRIER_ENABLE;
 	descriptor[7] = binary->cross_thread_regs;
 
@@ -333,9 +362,10 @@ drv_i915_gfx_dispatch_write_gen(
 		}
 	}
 
-	/* Each thread's IDs follow the cross-thread data. */
-	thread_bytes = pipeline->threads * I915_SHADER_PER_THREAD_REGS * I915_COMPUTE_REGISTER_BYTES;
-	kern_memcpy(curbe + binary->cross_thread_regs * I915_COMPUTE_REGISTER_BYTES, pipeline->thread_ids, thread_bytes);
+	/* Each thread's IDs follow the cross-thread data, unless the caller writes them itself. */
+	thread_bytes = group->threads * I915_SHADER_PER_THREAD_REGS * I915_COMPUTE_REGISTER_BYTES;
+	if (group->thread_ids != NULL)
+		kern_memcpy(curbe + binary->cross_thread_regs * I915_COMPUTE_REGISTER_BYTES, group->thread_ids, thread_bytes);
 
 	/* Succeeded: the slot holds everything the dispatch loads. */
 	return 0;
@@ -369,6 +399,30 @@ drv_i915_gfx_dispatch_build(
 	uint32_t dss_count,
 	uint32_t mocs)
 {
+	struct i915_gfx_group group;
+
+	/* The workgroup is the pipeline's. */
+	i915_compute_group(pipeline, &group);
+
+	/* Appends the commands of that shape. */
+	drv_i915_gfx_dispatch_build_group(batch, space, pipeline, &group, kernels, grid, dss_count, mocs);
+}
+
+/*
+ * Appends a dispatch's commands as drv_i915_gfx_dispatch_build() does, for
+ * a workgroup of the given shape; the kernel is still the pipeline's.
+ */
+void
+drv_i915_gfx_dispatch_build_group(
+	struct i915_gfx_batch *batch,
+	const struct i915_gfx_op_space *space,
+	const struct i915_gfx_pipeline *pipeline,
+	const struct i915_gfx_group *group,
+	const struct i915_gfx_kernels *kernels,
+	const struct i915_gfx_grid *grid,
+	uint32_t dss_count,
+	uint32_t mocs)
+{
 	static const uint32_t dimensions[3] = {
 		GEN12_GPGPU_DISPATCHDIMX,
 		GEN12_GPGPU_DISPATCHDIMY,
@@ -390,7 +444,7 @@ drv_i915_gfx_dispatch_build(
 
 	/* The kernel, and its CURBE in whole pairs of registers (64-byte units). */
 	binary = pipeline->cs_binary;
-	curbe_regs = binary->cross_thread_regs + pipeline->threads * I915_SHADER_PER_THREAD_REGS;
+	curbe_regs = binary->cross_thread_regs + group->threads * I915_SHADER_PER_THREAD_REGS;
 	curbe_allocation = (curbe_regs + 1U) & ~1U;
 
 	/*
@@ -405,7 +459,7 @@ drv_i915_gfx_dispatch_build(
 	if (batch->graphics_ver < 12U)
 		pre12 = 1;
 	shared = 0;
-	if (binary->shared_bytes != 0U)
+	if (group->shared_bytes != 0U)
 		shared = 1;
 
 	/* In 3D: the flush, the state bases at the slot and the window, and the invalidation (Wa_1607854226). */
@@ -532,7 +586,7 @@ drv_i915_gfx_dispatch_build(
 	drv_i915_batch_emit(batch, 0U);
 	drv_i915_batch_emit(batch, 0U);
 	drv_i915_batch_emit(batch, 0U);
-	drv_i915_batch_emit(batch, (GEN12_WALKER_SIMD8 << GEN12_WALKER_SIMD_SHIFT) | (pipeline->threads - 1U));
+	drv_i915_batch_emit(batch, (GEN12_WALKER_SIMD8 << GEN12_WALKER_SIMD_SHIFT) | (group->threads - 1U));
 	drv_i915_batch_emit(batch, 0U);
 	drv_i915_batch_emit(batch, 0U);
 	drv_i915_batch_emit(batch, grid->groups[0]);
@@ -541,7 +595,7 @@ drv_i915_gfx_dispatch_build(
 	drv_i915_batch_emit(batch, grid->groups[1]);
 	drv_i915_batch_emit(batch, 0U);
 	drv_i915_batch_emit(batch, grid->groups[2]);
-	drv_i915_batch_emit(batch, pipeline->right_mask);
+	drv_i915_batch_emit(batch, group->right_mask);
 	drv_i915_batch_emit(batch, 0xffffffffU);
 
 	/* MEDIA_STATE_FLUSH after the walker. */
@@ -607,6 +661,45 @@ drv_i915_gfx_dispatch_build(
 	drv_i915_batch_emit(batch, (GEN12_CMD_PIPELINE_SELECT << 16) | GEN9_PIPELINE_SELECT_MASK | GEN12_PIPELINE_SELECT_3D);
 }
 
+/*
+ * Counts the dual-subslices the fuses left, at least one.
+ */
+uint32_t
+drv_i915_gfx_dss_count(
+	const struct i915_render_session *session)
+{
+	uint32_t mask;
+	uint32_t count;
+
+	/* Counts the set bits of the subslice mask. */
+	count = 0U;
+	for (mask = session->vk->i915->gt.info.sseu.subslice_mask;
+	     mask != 0U;
+	     mask &= mask - 1U)
+		count++;
+
+	/* A device that reported none still runs one. */
+	if (count == 0U)
+		count = 1U;
+
+	/* Succeeded: the dual-subslices. */
+	return count;
+}
+
+/* Takes a workgroup's shape from a prepared compute pipeline. */
+static void
+i915_compute_group(
+	const struct i915_gfx_pipeline *pipeline,
+	struct i915_gfx_group *group)
+{
+	/* The pipeline's threads and table, and what its kernel asks of the group. */
+	group->threads = pipeline->threads;
+	group->right_mask = pipeline->right_mask;
+	group->shared_bytes = pipeline->cs_binary->shared_bytes;
+	group->uses_barrier = pipeline->cs_binary->uses_barrier;
+	group->thread_ids = pipeline->thread_ids;
+}
+
 /* Reports whether a kernel reads a uniform block, which the CPU copies into the CURBE. */
 static int
 i915_compute_reads_uniforms(
@@ -645,29 +738,6 @@ i915_compute_names_storage(
 
 	/* Succeeded: no storage buffer. */
 	return 0;
-}
-
-/* Counts the dual-subslices the fuses left, at least one. */
-static uint32_t
-i915_compute_dss_count(
-	const struct i915_render_session *session)
-{
-	uint32_t mask;
-	uint32_t count;
-
-	/* Counts the set bits of the subslice mask. */
-	count = 0U;
-	for (mask = session->vk->i915->gt.info.sseu.subslice_mask;
-	     mask != 0U;
-	     mask &= mask - 1U)
-		count++;
-
-	/* A device that reported none still runs one. */
-	if (count == 0U)
-		count = 1U;
-
-	/* Succeeded: the dual-subslices. */
-	return count;
 }
 
 /*
