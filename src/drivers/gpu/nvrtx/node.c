@@ -888,7 +888,9 @@ node_blob_create(
 	if (request->blob_id != 0U && node->renderer != 0) {
 		error = nvrtx_vk_node_blob_attach(node, session, request->blob_id, backing, request->bytes);
 		if (error != 0) {
-			nvrtx_node_backing_free(node, backing);
+			/* Storage the work channel may still reach stays taken. */
+			if (error != EBUSY)
+				nvrtx_node_backing_free(node, backing);
 			kern_free(resource);
 			return error;
 		}

@@ -1605,8 +1605,9 @@ execute_dispatch(
  * Gives a program's entry of the storage table from the sets and dynamic
  * offsets of its bind point: the buffer's address (the descriptor's
  * offset, and a dynamic binding's offset from the bind) and its range (the
- * rest of the buffer for the whole size).  Returns EINVAL for a descriptor
- * without a buffer or an offset past its end.
+ * rest of the buffer for the whole size) in whole words of the entry's 32
+ * bits, which the program's accesses stay inside.  Returns EINVAL for a
+ * descriptor without a buffer or an offset past its end.
  */
 static int
 execute_storage(
@@ -1645,6 +1646,9 @@ execute_storage(
 	*range = slot->range;
 	if (*range == VK_WHOLE_SIZE || *range > buffer->size - offset)
 		*range = buffer->size - offset;
+	if (*range > UINT32_MAX)
+		*range = UINT32_MAX;
+	*range &= ~(uint64_t)3U;
 	*va = start + offset;
 
 	/* Succeeded: the buffer's place. */
