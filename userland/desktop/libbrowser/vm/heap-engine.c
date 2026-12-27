@@ -773,11 +773,12 @@ m3_passes(
 {
 	static const char *const known[] = { "function_call", "function_apply", "function_bound_call", "prelude_call_as", "window_run_source" };
 	static struct { const char *name; int passes; } seen[256];
-	const char *more = getenv("LOOK_PASS"), *at;
+	const char *more, *at;
 	size_t index = ((uintptr_t)name >> 2) % 256U, k, n = strlen(name);
 
 	if (seen[index].name == name)
 		return seen[index].passes;
+	more = getenv("LOOK_PASS");
 	seen[index].name = name;
 	seen[index].passes = 0;
 	for (k = 0; k < sizeof(known) / sizeof(known[0]); k++)

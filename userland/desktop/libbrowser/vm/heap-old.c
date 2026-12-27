@@ -41,6 +41,7 @@
 #include "base/os-time.h"
 
 #include <assert.h>
+int m3_knob(int which);
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -343,6 +344,9 @@ old_visit_all(
 	space = heap_space_of(visitor->heap);
 	while (space->stack.count != 0U) {
 		space->stack.count--;
+		if (m3_knob(3) & 4)
+			for (unsigned k = 1; k <= 4U && k <= space->stack.count; k++)
+				__builtin_prefetch((const char *)space->stack.items[space->stack.count - k] + 64);
 		old_visit(visitor, space->stack.items[space->stack.count]);
 	}
 }

@@ -51,6 +51,8 @@
 #include "base/os-system.h"
 
 #include <assert.h>
+#include <sys/mman.h>
+int m3_knob(int which);
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -835,6 +837,8 @@ region_chunk_spare(
 
 	/* The first of them is a spare one no longer. */
 	chunk = space->spare;
+	if (chunk != NULL && (m3_knob(3) & 1) != 0 && chunk->live == 0U)
+		(void)madvise(chunk, chunk->bytes, 23);
 	if (chunk != NULL) {
 		space->spare = chunk->next;
 		space->spare_count--;

@@ -121,6 +121,7 @@
  */
 static PORTABLE_THREAD_LOCAL int space_forbidden;
 /* For measuring: a number from the environment. */
+int m3_knob(int which);
 int
 m3_knob(int which)
 {

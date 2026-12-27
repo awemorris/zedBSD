@@ -40,6 +40,7 @@
 #include "base/os-system.h"
 
 #include <assert.h>
+int m3_knob(int which);
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -281,6 +282,19 @@ vm_visit_values(
 
 	/* Any walk but a copy looks at each slot by itself. */
 	if (visitor->phase != HEAP_PHASE_COPY) {
+		if (visitor->phase == HEAP_PHASE_MARK && (m3_knob(3) & 2) != 0) {
+			size_t from, k, stop;
+
+			for (from = 0; from < count; from = stop) {
+				stop = from + 16U < count ? from + 16U : count;
+				for (k = from; k < stop; k++)
+					if (vm_value_is_cell(first[k]))
+						__builtin_prefetch(vm_value_as_cell(first[k]));
+				for (k = from; k < stop; k++)
+					vm_visit_value(visitor, &first[k]);
+			}
+			return;
+		}
 		for (index = 0; index < count; index++)
 			vm_visit_value(visitor, &first[index]);
 
