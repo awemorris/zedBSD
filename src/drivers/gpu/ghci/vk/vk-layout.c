@@ -326,7 +326,7 @@ ghci_vk_layout_release(
  * when a slot or an entry names a set or a binding that is not bound, a
  * binding of a type the slot or entry does not take, or a descriptor
  * not written, or EINVAL for dynamic offsets that are not the pipeline
- * layout's or that leave nothing of their buffer.
+ * layout's, are not multiples of 4 or leave nothing of their buffer.
  */
 int
 ghci_vk_layout_tables(
@@ -1236,7 +1236,8 @@ set_layout_fill(
  * vkCreatePipelineLayout: the create form with VkPipelineLayoutCreateInfo.
  * The layout holds its set layouts and lists the dynamic buffers of
  * every set, set by set and binding by binding, one per descriptor, which
- * is the order of the dynamic offsets (bank words 40 and on).
+ * is the order of the dynamic offsets.  Each has a bank word from 40 on,
+ * which stays zero.
  */
 static int
 create_pipeline_layout(
@@ -1948,6 +1949,9 @@ write_one(
 		/* Something of the buffer is bound: a range of no bytes leaves a clamped access nowhere to go. */
 		if (buffer->offset >= object->as.buffer.size || buffer->range == 0U)
 			return EINVAL;
+		/* The range starts at a multiple of 4, as the GPU's loads and stores do. */
+		if ((buffer->offset & 3U) != 0U)
+			return EINVAL;
 		memory = object->as.buffer.memory;
 		error = ghci_vk_bound_va(session, object->as.buffer.memory, object->as.buffer.offset + buffer->offset, &va);
 		if (error != 0)
@@ -2133,7 +2137,8 @@ descriptor_fits(
  * than what the offset leaves of the buffer.  The offsets are in the order
  * of the pipeline layout's sets and, within a set, of its dynamic bindings
  * and their elements.  Returns 0, or EINVAL for a buffer the pipeline has
- * no offset for, or for an offset that leaves nothing of the buffer.
+ * no offset for, or for an offset that is not a multiple of 4 or leaves
+ * nothing of the buffer.
  */
 static int
 descriptor_offset(
@@ -2164,8 +2169,8 @@ descriptor_offset(
 		return EINVAL;
 	offset = dynamic_offsets[pipeline->dynamic_base[entry->set] + place];
 
-	/* Something of the buffer is left past the offset. */
-	if (offset >= descriptor->room)
+	/* The offset is a multiple of 4, and something of the buffer is left past it. */
+	if ((offset & 3U) != 0U || offset >= descriptor->room)
 		return EINVAL;
 	left = descriptor->room - offset;
 

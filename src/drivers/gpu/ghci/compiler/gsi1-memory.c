@@ -20,12 +20,14 @@
  * new one is added after the others.  The push constants and the dynamic
  * offsets are constant-bank words.
  *
- * A buffer access adds the byte offset (and the dynamic offset) to the
- * buffer's address.  With robustBufferAccess, and for a load the IR does
- * not predicate in a graphics stage, the offset is first clamped to the
- * buffer's last word, so that an access stays within the range the
- * descriptor bound.  An access the IR predicates narrows EXEC to the
- * predicate's lanes for that one instruction.
+ * A buffer access adds the byte offset to the buffer's address, and for a
+ * dynamic buffer the word of its dynamic offset, which the driver leaves
+ * zero as it puts the offset in the descriptor.  With robustBufferAccess,
+ * and for a load the IR does not predicate in a graphics stage, the byte
+ * offset is first clamped to the buffer's last word, so that an access
+ * stays within the range the descriptor bound.  An access the IR
+ * predicates narrows EXEC to the predicate's lanes for that one
+ * instruction.
  *
  * A padded compute group whose loops have a barrier keeps the lanes past
  * its workgroup in EXEC (gsi1-compile.c): its writes and atomics narrow

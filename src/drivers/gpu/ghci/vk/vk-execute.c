@@ -2306,7 +2306,7 @@ tables_place(
 		return ENOENT;
 	}
 	if (error != 0) {
-		refuse(exec, EINVAL, "a bind whose dynamic offsets are not its pipeline's or leave nothing of a buffer");
+		refuse(exec, EINVAL, "a bind whose dynamic offsets are not its pipeline's or do not fit a buffer");
 		return EINVAL;
 	}
 
@@ -2348,7 +2348,7 @@ tables_place(
 	if (pipeline->table_va != 0U)
 		table_address(exec, GSI1_ABI_SET_DRIVER, pipeline->table_va);
 
-	/* The push constants of c0-c23, then c32 to the bank's end (push 96-127 and the dynamic offsets). */
+	/* The push constants of c0-c23, then c32 to the bank's end (push 96-127 and the zero words of the dynamic offsets). */
 	low = (pipeline->push_bytes + 3U) / 4U;
 	if (low > GSI1_ABI_PUSH_LOW_WORDS)
 		low = GSI1_ABI_PUSH_LOW_WORDS;
