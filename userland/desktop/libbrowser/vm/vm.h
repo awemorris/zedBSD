@@ -1640,6 +1640,8 @@ int vm_realm_create(struct vm_heap *heap, struct vm_realm **realm);
 /* Makes a collectible child realm; only the heap destroys its resources. */
 int vm_realm_create_managed(struct vm_heap *heap, struct vm_realm **realm);
 void vm_realm_destroy(struct vm_realm *realm);
+/* Puts right the realm's own references to objects that were replaced since they were stored, which a collection does as well. */
+void vm_realm_follow(struct vm_realm *realm);
 int vm_enqueue_job(struct vm_realm *realm, vm_value callback, vm_value argument);
 int vm_run_jobs(struct vm_realm *realm, vm_job_report report, vm_job_failure failure, void *context);
 size_t vm_jobs_pending(const struct vm_heap *heap);

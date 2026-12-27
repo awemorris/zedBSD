@@ -70,6 +70,9 @@
 /* The words of the C stack that are cleared of what ended functions left there (interpreter_clear_stack). */
 #define INTERPRETER_CLEAR_WORDS	1024U
 
+/* The most words of frames an object that took another's place is looked for in (vm_interpreter_follow). */
+#define INTERPRETER_FOLLOW_WORDS	96U
+
 /* The most frames of a call stack that one error keeps, whatever Error.stackTraceLimit says. */
 #define INTERPRETER_STACK_MAX	100U
 
@@ -142,7 +145,7 @@ static PORTABLE_ALWAYS_INLINE int interpreter_quick(struct interpreter *run, uin
 static PORTABLE_NOINLINE int interpreter_join(struct interpreter *run, const uint32_t *op, vm_value *registers);
 static PORTABLE_NOINLINE int interpreter_intrinsic(struct interpreter *run, const uint32_t *op, vm_value *registers);
 static struct vm_env *interpreter_env_holder(vm_value value, uint32_t hops, uint32_t index);
-static struct vm_object *interpreter_element(vm_value *base, vm_value key, uint32_t *index);
+static struct vm_object *interpreter_element(struct vm_heap *heap, vm_value *base, vm_value key, uint32_t *index);
 static int interpreter_step(struct interpreter *run);
 static PORTABLE_NOINLINE int interpreter_step_js(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static PORTABLE_ALWAYS_INLINE int interpreter_operator_body(struct vm_realm *realm, uint32_t opcode, int two, const uint32_t *words, const vm_value *registers, vm_value *value);
@@ -430,6 +433,58 @@ vm_interpreter_trace_stack(
 
 		/* The next frame starts after this one's registers. */
 		base += size;
+	}
+}
+
+/*
+ * Puts a new object's value in place of the one it took the place of
+ * (vm_object_replace) where the running script has it at hand: in its frame,
+ * and in the frames of the same run that called it, as far as a few words
+ * go.  A constructor's this and the locals then have the object in use, and
+ * so has what they are stored into later.  Nothing depends on it: a value
+ * left as it was stands for the same object.
+ */
+void
+vm_interpreter_follow(
+	struct vm_heap *heap,
+	vm_value old,
+	vm_value newer)
+{
+	const struct vm_code *code;
+	const struct interpreter *run;
+	vm_value *frame;
+	uint32_t base;
+	uint32_t size;
+	uint32_t index;
+	uint32_t looked;
+
+	/* Outside any script there is no frame. */
+	run = heap->running;
+	if (run == NULL)
+		return;
+
+	/* The frames, from the innermost: their values, but not raw numbers. */
+	looked = 0;
+	base = run->base;
+	for (;;) {
+		frame = &run->realm->stack[base];
+		code = vm_function_fixed_part(frame[FRAME_FUNCTION])->code;
+		if ((code->flags & VM_CODE_RAW) != 0U)
+			return;
+		size = FRAME_HEADER + code->register_count;
+		looked += size;
+		if (looked > INTERPRETER_FOLLOW_WORDS)
+			return;
+		for (index = FRAME_THIS; index < size; index++) {
+			if (frame[index] == old)
+				frame[index] = newer;
+		}
+
+		/* The caller's base and one, or 0 when the run began with this frame. */
+		base = (uint32_t)frame[FRAME_CALLER];
+		if (base == 0U)
+			return;
+		base--;
 	}
 }
 
@@ -2085,14 +2140,14 @@ interpreter_quick(
 		return status;
 	case VM_OP_GET_ELEM:
 		/* An element an ordinary object or array has at an index key. */
-		object = interpreter_element(&registers[op[2]], registers[op[3]], &index);
+		object = interpreter_element(realm->heap, &registers[op[2]], registers[op[3]], &index);
 		if (object == NULL)
 			return INTERPRETER_SLOW;
 		registers[op[1]] = vm_object_elements(object)[index];
 		return 0;
 	case VM_OP_PUT_ELEM:
 		/* An element an ordinary object or array has takes the value (an element is always a writable data property). */
-		object = interpreter_element(&registers[op[1]], registers[op[2]], &index);
+		object = interpreter_element(realm->heap, &registers[op[1]], registers[op[2]], &index);
 		if (object == NULL)
 			return INTERPRETER_SLOW;
 
@@ -2106,7 +2161,7 @@ interpreter_quick(
 		return 0;
 	case VM_OP_LOAD_CLOSURE_ENV:
 		/* The running function's environment, undefined for none. */
-		function = interpreter_function(realm, run->base);
+		function = vm_function_fixed_part(realm->stack[run->base + FRAME_FUNCTION]);
 		env = function->env;
 		value = VM_VALUE_UNDEFINED;
 		if (env != NULL)
@@ -2331,6 +2386,7 @@ interpreter_env_holder(
  */
 static struct vm_object *
 interpreter_element(
+	struct vm_heap *heap,
 	vm_value *base,
 	vm_value key,
 	uint32_t *index)
@@ -2370,6 +2426,7 @@ again:
 		stale = vm_value_is_stale(*base);
 		if (!stale)
 			return NULL;
+		vm_heap_followed(heap);
 		vm_object_fix(base);
 		goto again;
 	}
@@ -3598,8 +3655,8 @@ interpreter_call(
 		return status;
 	}
 
-	/* A class's constructor runs only with new. */
-	function = vm_function_of(callee);
+	/* A class's constructor runs only with new (all that is read of the function here is what never changes of it). */
+	function = vm_function_fixed_part(callee);
 	if (function->code != NULL &&
 	    (function->code->flags & VM_CODE_CLASS) != 0U) {
 		status = vm_throw_class_call(run->realm, function);
@@ -3999,7 +4056,7 @@ interpreter_return(
 
 	/* The caller goes on after its call with the value in its register. */
 	run->base = caller - 1U;
-	function = interpreter_function(realm, run->base);
+	function = vm_function_fixed_part(realm->stack[run->base + FRAME_FUNCTION]);
 	run->code = function->code;
 	run->pc = return_pc;
 	realm->stack[run->base + FRAME_HEADER + result_register] = value;
@@ -4201,7 +4258,7 @@ interpreter_unwind(
 
 		/* The caller's call instruction is where the search goes on. */
 		run->base = caller - 1U;
-		function = interpreter_function(realm, run->base);
+		function = vm_function_fixed_part(realm->stack[run->base + FRAME_FUNCTION]);
 		run->code = function->code;
 	}
 }

@@ -650,6 +650,9 @@ struct vm_heap {
 	/* The steps of long native functions counted (vm_heap_count_step), the heap's thread's alone. */
 	uint32_t steps;
 
+	/* How often a read or a write by an entry met a stale object since the last collection (vm_heap_followed). */
+	size_t stale_follows;
+
 	/* The agent's one microtask queue (struct vm_job), the realms with rejections to report, whether a checkpoint is running, and how often the queue was dropped. */
 	struct wb_vector jobs;
 	struct wb_vector rejecting;
@@ -1125,6 +1128,8 @@ int vm_realm_stack_commit(struct vm_realm *realm, uint32_t need);
 int vm_interpret_start(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, struct vm_generator *generator, vm_value *result, int *suspended);
 int vm_interpret_resume(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how, vm_value *result, int *suspended);
 void vm_interpreter_trace_stack(struct vm_heap *heap, struct vm_realm *realm);
+void vm_heap_followed(struct vm_heap *heap);
+void vm_interpreter_follow(struct vm_heap *heap, vm_value old, vm_value newer);
 
 /* Moves a foreign run's pending exception to the realm that entered it (function.c). */
 void vm_transfer_exception(struct vm_realm *caller, struct vm_realm *callee, int status);

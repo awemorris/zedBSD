@@ -551,6 +551,25 @@ access_get_fill(
 	return 1;
 }
 
+/* Reports an intrinsic object of a realm, NULL before it is made; the realm has the object in use from now on. */
+static PORTABLE_ALWAYS_INLINE struct vm_object *
+access_intrinsic(
+	struct vm_realm *realm,
+	unsigned index)
+{
+	struct vm_object *object;
+
+	/* One that a page extended may have been replaced. */
+	object = realm->intrinsics[index];
+	if (object != NULL && vm_value_is_stale(vm_value_cell(object))) {
+		object = vm_object_now(object);
+		realm->intrinsics[index] = object;
+	}
+
+	/* Succeeded: the object in use, or none. */
+	return object;
+}
+
 /*
  * Finds the object a cached read of a string's property starts from:
  * String.prototype for a key that is neither the string's length nor an
@@ -572,7 +591,7 @@ access_string_holder(
 		return NULL;
 
 	/* Its prototype (NULL before the built-ins are made). */
-	return realm->intrinsics[VM_INTRINSIC_STRING_PROTOTYPE];
+	return access_intrinsic(realm, VM_INTRINSIC_STRING_PROTOTYPE);
 }
 
 /*
@@ -792,6 +811,7 @@ again:
 miss:
 	/* An entry is never made for a stale object's shape: the entry is asked once more, for the object in use, which the base's slot has from now on. */
 	if (vm_value_is_stale(vm_value_cell(object))) {
+		vm_heap_followed(realm->heap);
 		object = vm_object_now(object);
 		if (vm_value_is_object(base))
 			base = vm_value_cell(vm_object_fix(place));
@@ -867,6 +887,7 @@ again:
 
 	/* An entry is never made for a stale object's shape: the entry is asked once more, for the object in use, which the base's slot has from now on. */
 	if (vm_value_is_stale(vm_value_cell(object))) {
+		vm_heap_followed(realm->heap);
 		object = vm_object_fix(place);
 		base = *place;
 		goto again;
@@ -3442,26 +3463,26 @@ access_primitive_prototype(
 	/* A boolean. */
 	is_boolean = vm_value_is_boolean(value);
 	if (is_boolean)
-		return realm->intrinsics[VM_INTRINSIC_BOOLEAN_PROTOTYPE];
+		return access_intrinsic(realm, VM_INTRINSIC_BOOLEAN_PROTOTYPE);
 
 	/* A number. */
 	is_number = vm_value_is_number(value);
 	if (is_number)
-		return realm->intrinsics[VM_INTRINSIC_NUMBER_PROTOTYPE];
+		return access_intrinsic(realm, VM_INTRINSIC_NUMBER_PROTOTYPE);
 
 	/* A string. */
 	is_string = vm_value_is_string(value);
 	if (is_string)
-		return realm->intrinsics[VM_INTRINSIC_STRING_PROTOTYPE];
+		return access_intrinsic(realm, VM_INTRINSIC_STRING_PROTOTYPE);
 
 	/* A BigInt. */
 	if (vm_value_as_bigint(value) != NULL)
-		return realm->intrinsics[VM_INTRINSIC_BIGINT_PROTOTYPE];
+		return access_intrinsic(realm, VM_INTRINSIC_BIGINT_PROTOTYPE);
 
 	/* A symbol. */
 	is_symbol = access_is_symbol(value);
 	if (is_symbol)
-		return realm->intrinsics[VM_INTRINSIC_SYMBOL_PROTOTYPE];
+		return access_intrinsic(realm, VM_INTRINSIC_SYMBOL_PROTOTYPE);
 
 	/* undefined, null. */
 	return NULL;
@@ -5290,6 +5311,7 @@ access_set_receiver(
 	vm_value ignored;
 	size_t mark;
 	int present;
+	int own;
 	int is_object;
 	int status;
 
@@ -5301,16 +5323,28 @@ access_set_receiver(
 	vm_pin_descriptor(realm->heap, &current);
 	vm_pin_local(realm->heap, &ignored);
 
+	/* What the walk says of the receiver's own property: not known, unless the walk starts at the receiver and passes no native view. */
+	own = -1;
+	is_object = vm_value_is_object(*receiver);
+	if (is_object && vm_same_object(*receiver, owner))
+		own = 1;
+
 	/* Ordinary holders are walked without nesting; only an object with its own [[Set]] owns the rest of the assignment. */
 	for (;;) {
 		status = access_set_own_property(realm, &owner, key, &current, &present);
 		if (status != 0)
 			goto cleanup;
 		holder = vm_object_of(owner);
+		if (holder->native_operations != NULL)
+			own = -1;
 		if (present || holder->link.prototype == VM_VALUE_NULL)
 			break;
 		holder = vm_object_prototype(holder);
 		owner = vm_value_cell(holder);
+
+		/* The receiver has none of its own, for the walk goes on. */
+		if (own > 0)
+			own = 0;
 
 		/* A Proxy or a TypedArray prototype answers with its own [[Set]] and the original receiver. */
 		if (access_set_exotic(holder)) {
@@ -5318,6 +5352,8 @@ access_set_receiver(
 			goto cleanup;
 		}
 	}
+	if (own > 0)
+		own = present;
 	if (!present) {
 		/* At the chain's end, an absent property acts as a writable data property. */
 		current.has = VM_HAS_VALUE | VM_HAS_WRITABLE;
@@ -5339,10 +5375,13 @@ access_set_receiver(
 			goto cleanup;
 		}
 
-		/* Receiver reflection is a real internal operation and can run its own Proxy trap; the holder's descriptor has done its part. */
-		status = vm_get_own_property(realm, vm_object_of(*receiver), key, &current, &present);
-		if (status != 0)
-			goto cleanup;
+		/* Receiver reflection is a real internal operation and can run its own Proxy trap; the holder's descriptor has done its part.  The walk of the receiver's own chain has read it. */
+		present = own;
+		if (own < 0) {
+			status = vm_get_own_property(realm, vm_object_of(*receiver), key, &current, &present);
+			if (status != 0)
+				goto cleanup;
+		}
 		if (present) {
 			if ((current.has & VM_HAS_GET) != 0U || (current.attributes & VM_PROPERTY_WRITABLE) == 0U) {
 				status = 0;

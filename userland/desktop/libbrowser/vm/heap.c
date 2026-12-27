@@ -612,6 +612,10 @@ vm_heap_set_stack_base(
 #define HEAP_STALE_BYTES	(256U * 1024U)
 #define HEAP_STALE_CALLS	16U
 
+/* How many times stale objects are met before a collection is due for them: this many at least, and this many for each live cell. */
+#define HEAP_FOLLOWS_LEAST	65536U
+#define HEAP_FOLLOWS_PER_CELL	4U
+
 /*
  * Allocates a cell of size bytes of the given type, cleared to zero.
  *
@@ -953,6 +957,7 @@ heap_collect_end(
 	heap_collect_at(heap, due);
 	heap->allocated_since = 0;
 	heap->external_since = 0;
+	heap->stale_follows = 0;
 	heap->stack_stale = HEAP_STALE_CALLS;
 	heap->collections++;
 	heap_young_start(heap);
@@ -1023,6 +1028,25 @@ heap_due_bytes(
 
 	/* The count from one collection to the next. */
 	return due;
+}
+
+/*
+ * Counts a read or a write that met a stale object by a value no one has
+ * put right.  A collection puts right all of them, so one is due when as
+ * much was lost to them as it costs, taken to be some of them for each live
+ * cell; the next allocation makes it.
+ */
+void
+vm_heap_followed(
+	struct vm_heap *heap)
+{
+	/* Too few yet to pay for a collection. */
+	heap->stale_follows++;
+	if (heap->stale_follows < HEAP_FOLLOWS_LEAST || heap->stale_follows / HEAP_FOLLOWS_PER_CELL < heap->live_cells)
+		return;
+
+	/* The count starts again at the collection. */
+	heap_collect_at(heap, 1U);
 }
 
 /* Sets how many bytes are allocated from one collection to the next, which the allocations look at as well. */

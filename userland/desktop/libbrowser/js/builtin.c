@@ -82,6 +82,9 @@ js_install_builtins(
 	builtin_frame_hide(realm, realm->global, "Array");
 	builtin_frame_hide(realm, realm->global, "Proxy");
 
+	/* The intrinsic objects grew as they were filled. */
+	vm_realm_follow(realm);
+
 	/* Succeeded: the realm has its built-ins. */
 	return 0;
 }

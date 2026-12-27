@@ -614,6 +614,19 @@ vm_object_elements(
  * promise are objects as well.
  */
 
+/*
+ * Reports the function of a function's value as the value has it, which may
+ * be a stale one: only what never changes after it was made may be read of
+ * it (its type and kind, its code, realm, native, construct and env).
+ */
+static PORTABLE_ALWAYS_INLINE struct vm_function *
+vm_function_fixed_part(
+	vm_value value)
+{
+	/* The object begins the structure. */
+	return (struct vm_function *)(void *)vm_value_as_cell(value);
+}
+
 /* Reports the function of a function's value. */
 static PORTABLE_ALWAYS_INLINE struct vm_function *
 vm_function_of(

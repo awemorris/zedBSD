@@ -3049,6 +3049,9 @@ bind_window_install(
 	if (error != 0)
 		return error;
 
+	/* The global object and the prototypes grew as they were filled. */
+	vm_realm_follow(window->realm);
+
 	/* Succeeded: the window is installed. */
 	return 0;
 }

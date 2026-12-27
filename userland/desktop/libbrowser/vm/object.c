@@ -832,6 +832,8 @@ vm_object_replace(
 {
 	struct vm_object *old;
 	struct vm_object *made;
+	struct vm_object *passed;
+	vm_value next;
 	uint64_t room;
 	uint32_t slot_base;
 	int young;
@@ -891,6 +893,18 @@ vm_object_replace(
 	/* Either may be old and refer to a young cell now. */
 	vm_heap_barrier_owner(heap, &made->cell);
 	vm_heap_barrier_value(heap, &old->cell, old->link.newer);
+
+	/* The ones that led from the slot's value to the old cell lead to the new one, so that a reference that is kept long stays one step from it. */
+	passed = (struct vm_object *)(void *)vm_value_as_cell(*slot);
+	while (passed != old) {
+		next = passed->link.newer;
+		vm_write(heap, passed, &passed->link.newer, vm_value_cell(made));
+		passed = (struct vm_object *)(void *)vm_value_as_cell(next);
+	}
+
+	/* What the running script has at hand has it too (the test of replacing objects leaves it the old values). */
+	if (!vm_heap_grows_always(heap))
+		vm_interpreter_follow(heap, vm_value_cell(old), vm_value_cell(made));
 
 	/* Succeeded: the slot has the object in use. */
 	*slot = vm_value_cell(made);
