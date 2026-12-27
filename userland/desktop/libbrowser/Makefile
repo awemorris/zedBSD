@@ -23,10 +23,12 @@ $(eval $(call USERLAND_PACKAGE,libbrowser,libbrowser,x86_64,n,library,$(LIBBROWS
 
 # On x86_64 the interpreter's dispatch, which every instruction passes
 # through, begins a 64-byte line: it fits in half of one, and where it lay
-# across two the machine code ran a seventh slower.  A compiler without the
-# option ignores it.
+# across two the machine code ran a seventh slower.  The tree's own compiler
+# takes the option and does nothing for it.  The object is made again when
+# this file changes, for the flags' stamp does not have the option.
 ifeq ($(ARCHITECTURE),x86_64)
 $(STANDALONE_OBJ_DIR_libbrowser)/$(LIBBROWSER_DIR)/vm/interpreter.o: private STANDALONE_SHLIB_CFLAGS += -falign-loops=64
+$(STANDALONE_OBJ_DIR_libbrowser)/$(LIBBROWSER_DIR)/vm/interpreter.o: $(REPO_ROOT)/$(LIBBROWSER_DIR)/Makefile
 endif
 
 # https goes through libssl and libcrypto, zedBSD's own TLS library: net/tls.c calls them
