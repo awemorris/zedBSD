@@ -74,6 +74,9 @@ struct paint_list;
  */
 #define DOM_NODE_HAS_ASKED 0x8000U
 
+/* An XML document's meta element whose pragma awaits its initial turn in document order. */
+#define DOM_NODE_META_PENDING 0x20000U
+
 /* What the user is doing with an element, which selectors ask (:hover, :active, :focus, :focus-visible, :focus-within). */
 #define DOM_USER_HOVER		0x1U
 #define DOM_USER_ACTIVE		0x2U
