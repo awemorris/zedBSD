@@ -7,7 +7,7 @@
 
 /*
  * The clipboard of a page: a copy, a cut, a paste and a select-all, of the
- * focused text control or of the page's selection.
+ * focused text control or editing host, or of the page's selection.
  *
  * The person's commands come from the view (page_clipboard_command, and
  * page_clipboard_paste with the text the program read), a script's from
@@ -87,7 +87,7 @@ page_clipboard_command(
 	return 0;
 }
 
-/* Tells whether a paste now would reach anybody: a control with the focus that takes typing, or a listener of the paste event there. */
+/* Tells whether a paste now would reach anybody: a control or an editing host with the focus that takes typing, or a listener of the paste event there. */
 int
 page_clipboard_wants_paste(
 	struct page *page,
@@ -95,6 +95,7 @@ page_clipboard_wants_paste(
 {
 	struct dom_document *document;
 	struct dom_element *element;
+	struct dom_element *host;
 	int types;
 	int error;
 
@@ -108,10 +109,19 @@ page_clipboard_wants_paste(
 			return 0;
 	}
 
-	/* Somebody hears the event. */
+	/* A page without scripts has no window, so no listener and no editing. */
 	*wanted = 0;
 	if (document->view == NULL)
 		return 0;
+
+	/* An editing host takes the text itself. */
+	host = clipboard_editing_host(page, document);
+	if (host != NULL) {
+		*wanted = 1;
+		return 0;
+	}
+
+	/* Somebody hears the event. */
 	error = bind_clipboard_wants_paste(document->view, element != NULL ? &element->node : NULL, wanted);
 	if (error != 0)
 		return error;
@@ -177,6 +187,7 @@ page_clipboard_paste(
 	struct dom_document *document;
 	const struct dom_document *focused;
 	struct dom_element *element;
+	struct dom_element *host;
 	struct wb_units written_text;
 	int written;
 	int handled;
@@ -199,11 +210,19 @@ page_clipboard_paste(
 	if (handled || text == NULL)
 		return 0;
 
-	/* The text goes into the control with the focus now. */
+	/* The text goes into the editing host or the control with the focus now. */
 	focused = page_focused_document(page);
 	if (focused != document)
 		return 0;
-	error = page_control_paste(page, document, text);
+
+	/* An editing host takes it, else the control with the focus. */
+	host = clipboard_editing_host(page, document);
+	if (host != NULL)
+		error = page_editing_paste(page, host, text);
+	else
+		error = page_control_paste(page, document, text);
+
+	/* A failure of either is the caller's. */
 	if (error != 0)
 		return error;
 

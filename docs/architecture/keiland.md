@@ -314,6 +314,10 @@ returns, and answers a read when the paste's `KL_WINDOW_PASTE` input comes.
 A read the view cancels, and every read of a window that closes, lets its
 paste go without an answer.
 
+- **Where a paste goes**: into the focused text control or editing host; with
+  neither, the clipboard is read only when the page listens for `paste`. An
+  editing host takes it as one edit (one `beforeinput` and one `input`, both
+  `insertFromPaste`), each line becoming a paragraph.
 - **Layers**: [view/clipboard.c](../../userland/desktop/libbrowser/view/clipboard.c)
   has the keys, the requests, the time they may take and the input held
   meanwhile; `page/clipboard.c` the focused document and its text control;

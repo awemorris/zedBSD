@@ -18,7 +18,8 @@
  * arrows, Home and End move the selection.  Enter splits the paragraph, and
  * breaks the line with Shift or in plain text.  The DOM's side of an edit is
  * the prelude's editing.js and editing-blocks.js, which also join the lines
- * a deletion reaches across.
+ * a deletion reaches across.  A paste of plain text goes in the same way as
+ * one edit (insertFromPaste), each of its line breaks splitting or breaking.
  *
  * The page hears of what is composed and committed: a keydown of keyCode
  * 229 ("Process") and its keyup around it, compositionstart (with the
@@ -92,6 +93,7 @@ static int editing_type(struct page *page, struct dom_element *host, int edit, c
 static int editing_move_of(const char *key, int control);
 static void editing_reveal(struct page *page);
 static const char *editing_input_type(int edit, int composing);
+static const struct wb_units *editing_data(const struct dom_element *host, int edit, const struct wb_units *text);
 static int editing_inside(const struct dom_node *host, const struct dom_node *node);
 static int editing_selected(struct page *page, struct dom_element *host, struct wb_units *text);
 static struct dom_node *editing_after(struct dom_node *node);
@@ -876,6 +878,46 @@ page_editing_cut(
 		return error;
 
 	/* Succeeded: the cut deletion completed. */
+	return 0;
+}
+
+/*
+ * Pastes a plain text into an editing host that has the focus, as one edit:
+ * beforeinput (which can cancel it), textInput, the DOM and input, with
+ * insertFromPaste.  A composition ends first.
+ */
+int
+page_editing_paste(
+	struct page *page,
+	struct dom_element *host,
+	const struct wb_units *text)
+{
+	int takes;
+	int error;
+
+	/* The host is kept alive across the page's listeners. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&host);
+	if (error != 0)
+		return error;
+
+	/* What an input method composes ends first. */
+	error = page_editing_end(page, PAGE_EDITING_END);
+
+	/* The edit, when the host still accepts editing after compositionend. */
+	takes = 0;
+	if (error == 0)
+		takes = editing_takes(page, host);
+
+	/* The events and the change. */
+	if (takes)
+		error = editing_type(page, host, BIND_EDIT_PASTE, text);
+
+	/* The host is let go. */
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is pasted, or nothing took it. */
 	return 0;
 }
 
@@ -1980,10 +2022,10 @@ editing_insert(
 }
 
 /*
- * Carries out an edit a key makes in a host (a text typed, a deletion, or a
- * paragraph or line break): beforeinput, textInput for a text or a break, the
- * DOM and input.  Nothing is told
- * where the selection is not the host's.
+ * Carries out an edit a key or a paste makes in a host (a text typed or pasted,
+ * a deletion, or a paragraph or line break): beforeinput, textInput for a text
+ * or a break, the DOM and input.  Nothing is told where the selection is not
+ * the host's.
  */
 static int
 editing_type(
@@ -1992,6 +2034,8 @@ editing_type(
 	int edit,
 	const struct wb_units *text)
 {
+	const struct wb_units *offered;
+	struct wb_units none;
 	struct vm_cell *range;
 	int canceled;
 	int takes;
@@ -2020,8 +2064,18 @@ editing_type(
 		return 0;
 
 	/* textInput, which offers a text about to go in (the "\n" of a paragraph or line break). */
-	if (edit == BIND_EDIT_INSERT || edit == BIND_EDIT_PARAGRAPH || edit == BIND_EDIT_LINE_BREAK) {
-		error = editing_offer(page, host, text, &canceled);
+	if (edit == BIND_EDIT_INSERT || edit == BIND_EDIT_PARAGRAPH || edit == BIND_EDIT_LINE_BREAK || edit == BIND_EDIT_PASTE) {
+		/* A paste into rich text offers no text, so that no listener takes it for typing. */
+		offered = text;
+		if (edit == BIND_EDIT_PASTE) {
+			wb_units_init(&none);
+			offered = editing_data(host, edit, text);
+			if (offered == NULL)
+				offered = &none;
+		}
+
+		/* The offer, which a listener may refuse. */
+		error = editing_offer(page, host, offered, &canceled);
 		if (error != 0)
 			return error;
 		if (canceled)
@@ -2070,6 +2124,7 @@ editing_before(
 	struct vm_cell *range,
 	int *canceled)
 {
+	const struct wb_units *told;
 	struct bind_input input;
 	struct bind_window *window;
 	int skipped;
@@ -2083,14 +2138,15 @@ editing_before(
 	if (skipped)
 		return 0;
 
-	/* The edit, its text for an insert, and the range it reaches. */
+	/* The edit, the text it tells of, and the range it reaches. */
 	memset(&input, 0, sizeof(input));
 	input.type = "beforeinput";
 	input.input_type = editing_input_type(edit, composing);
-	if (edit == BIND_EDIT_INSERT) {
-		input.data = text->data;
-		input.length = text->length;
-		if (text->length == 0)
+	told = editing_data(host, edit, text);
+	if (told != NULL) {
+		input.data = told->data;
+		input.length = told->length;
+		if (told->length == 0)
 			input.data = editing_empty;
 	}
 	input.composing = composing;
@@ -2151,18 +2207,21 @@ editing_change(
 	const struct wb_units *text,
 	int composing)
 {
+	const struct wb_units *told;
 	struct bind_window *window;
 	const uint16_t *data;
 	size_t length;
 	int changed;
 	int error;
 
-	/* The text of an insert. */
+	/* The text of an insert or a paste (a paste of no text is still a string to the DOM's side). */
 	data = NULL;
 	length = 0;
-	if (edit == BIND_EDIT_INSERT) {
+	if (edit == BIND_EDIT_INSERT || edit == BIND_EDIT_PASTE) {
 		data = text->data;
 		length = text->length;
+		if (edit == BIND_EDIT_PASTE && length == 0)
+			data = editing_empty;
 	}
 
 	/* The DOM's side of it. */
@@ -2173,7 +2232,16 @@ editing_change(
 	if (!changed)
 		return 0;
 
-	/* input. */
+	/* input, with the text it tells of, which is not always the text that went in. */
+	data = NULL;
+	length = 0;
+	told = editing_data(host, edit, text);
+	if (told != NULL) {
+		data = told->data;
+		length = told->length;
+	}
+
+	/* The event. */
 	error = editing_input(page, host, edit, data, length, composing);
 	if (error != 0)
 		return error;
@@ -2331,6 +2399,10 @@ editing_input_type(
 	if (edit == BIND_EDIT_LINE_BREAK)
 		return "insertLineBreak";
 
+	/* A paste. */
+	if (edit == BIND_EDIT_PASTE)
+		return "insertFromPaste";
+
 	/* insertHTML reports an empty inputType. */
 	if (edit == BIND_EDIT_INSERT_HTML)
 		return "";
@@ -2339,6 +2411,36 @@ editing_input_type(
 	if (composing)
 		return "insertCompositionText";
 	return "insertText";
+}
+
+/*
+ * Gives the text an edit's beforeinput and input carry as data: the text typed,
+ * or what is pasted into a host of plain text; NULL for none (a paste into rich
+ * text tells none).
+ */
+static const struct wb_units *
+editing_data(
+	const struct dom_element *host,
+	int edit,
+	const struct wb_units *text)
+{
+	int plain;
+
+	/* A text typed tells itself. */
+	if (edit == BIND_EDIT_INSERT)
+		return text;
+
+	/* A deletion or a break tells none. */
+	if (edit != BIND_EDIT_PASTE)
+		return NULL;
+
+	/* A paste tells its text to a host of plain text only. */
+	plain = dom_element_editing_plain(host);
+	if (!plain)
+		return NULL;
+
+	/* The text pasted. */
+	return text;
 }
 
 /* Finds a node's first box in a layout tree for the caret (a layout_box_lookup whose context is the tree). */
