@@ -253,6 +253,8 @@ static uint16_t fonts_fold(uint16_t unit);
 static int fonts_family_units(const struct vm_string *family, const uint16_t *units, size_t length);
 static struct bind_window *fonts_window(const struct page *page, const struct page_font *font);
 static int fonts_policy_refused(struct page *page, const struct page_font *font, const char *location, const char *reached);
+static int fonts_origin(const struct page *page, const struct page_font *font, struct wb_buffer *origin);
+static int fonts_cors_allowed(const struct page *page, const struct page_font *font, const char *location, const char *final_url, int origin_changes, const char *headers, size_t headers_length);
 static void fonts_start(struct page_font *font);
 static struct page_font *fonts_find_leader(struct page_font *font, const char *location);
 static void fonts_settle_followers(struct page_font *leader);
@@ -1729,6 +1731,48 @@ fonts_policy_refused(
 	return error != 0 || !allowed;
 }
 
+/* Writes the requesting document's serialized origin for a font fetch. */
+static int
+fonts_origin(
+	const struct page *page,
+	const struct page_font *font,
+	struct wb_buffer *origin)
+{
+	if (font->framed && font->initiator != NULL)
+		return wb_buffer_append_string(origin, font->initiator);
+	return page_origin_text(page, origin);
+}
+
+/* Tells whether a font response is same-origin (untainted by cross-origin redirects) or carries a permitting CORS header. */
+static int
+fonts_cors_allowed(
+	const struct page *page,
+	const struct page_font *font,
+	const char *location,
+	const char *final_url,
+	int origin_changes,
+	const char *headers,
+	size_t headers_length)
+{
+	struct wb_buffer origin;
+	const char *reached;
+	int allowed;
+
+	wb_buffer_init(&origin);
+	if (fonts_origin(page, font, &origin) != 0) {
+		wb_buffer_release(&origin);
+		return 0;
+	}
+	reached = final_url != NULL && final_url[0] != '\0' ? final_url : location;
+	allowed = origin_changes == 0 &&
+	    page_origin_owns(wb_buffer_string(&origin), location) &&
+	    page_origin_owns(wb_buffer_string(&origin), reached);
+	if (!allowed)
+		allowed = page_cors_allows_origin(wb_buffer_string(&origin), headers, headers_length, 0);
+	wb_buffer_release(&origin);
+	return allowed;
+}
+
 /*
  * Starts fetching a font's current source: an http or https one with a
  * loader without blocking (the callback follows), any other now.  A source
@@ -1747,6 +1791,8 @@ fonts_start(
 	struct bind_window *window;
 	struct wb_buffer bytes;
 	struct wb_buffer csp_rules;
+	struct wb_buffer origin;
+	struct wb_buffer cors_header;
 	const char *location;
 	int64_t begun;
 	int remote;
@@ -1792,8 +1838,12 @@ fonts_start(
 		}
 	}
 	taken = NULL;
-	if (font->bytes == NULL && page->loader != NULL && remote && !font->framed)
-		taken = page_preload_take(page, location, NET_FETCH_FONT, PAGE_CORS_NONE, NULL, 1);
+	if (font->bytes == NULL && page->loader != NULL && remote && !font->framed) {
+		wb_buffer_init(&origin);
+		if (fonts_origin(page, font, &origin) == 0)
+			taken = page_preload_take(page, location, NET_FETCH_FONT, PAGE_CORS_ANONYMOUS, wb_buffer_string(&origin), 1);
+		wb_buffer_release(&origin);
+	}
 	if (font->bytes != NULL) {
 		font->state = FONTS_ARRIVED;
 	} else if (taken != NULL && taken->pending) {
@@ -1802,9 +1852,11 @@ fonts_start(
 		taken->font_waiter = font;
 		return;
 	} else if (taken != NULL) {
-		/* The page's preload of it came: enforce redirect CSP before reading. */
-		if (taken->final_url != NULL && strcmp(taken->final_url, location) != 0 &&
-		    fonts_policy_refused(page, font, location, taken->final_url))
+		/* The page's preload of it came: enforce redirect CSP and CORS before reading. */
+		if ((taken->final_url != NULL && strcmp(taken->final_url, location) != 0 &&
+		    fonts_policy_refused(page, font, location, taken->final_url)) ||
+		    !fonts_cors_allowed(page, font, location, taken->final_url, taken->origin_changes,
+		    (const char *)taken->headers.data, taken->headers.length))
 			fonts_next_source(font);
 		else
 			fonts_read(font, (const unsigned char *)taken->bytes.data, taken->bytes.length);
@@ -1813,12 +1865,18 @@ fonts_start(
 		memset(&send, 0, sizeof(send));
 		wb_buffer_init(&bytes);
 		wb_buffer_init(&csp_rules);
+		wb_buffer_init(&origin);
+		wb_buffer_init(&cors_header);
 		error = page_referrer_send(page, NULL, &bytes, &send);
 		if (font->framed) {
 			send.referrer = font->referrer;
 			send.referrer_policy = font->referrer_policy;
 			page_cookie_send(page, font->initiator, &send);
 		}
+		if (error == 0)
+			error = fonts_origin(page, font, &origin);
+		if (error == 0)
+			error = page_script_cors_fill(wb_buffer_string(&origin), PAGE_CORS_ANONYMOUS, location, &cors_header, &send);
 		window = fonts_window(page, font);
 		if (error == 0 && window != NULL && window->csp_count != 0) {
 			error = bind_csp_hop_rules(window, BIND_CSP_FONT, &csp_rules);
@@ -1829,6 +1887,8 @@ fonts_start(
 		}
 		if (error == 0)
 			error = net_loader_client_send(page_client(page), location, NET_FETCH_FONT, &send, fonts_arrived, font, &font->request);
+		wb_buffer_release(&cors_header);
+		wb_buffer_release(&origin);
 		wb_buffer_release(&csp_rules);
 		wb_buffer_release(&bytes);
 		if (error != 0) {
@@ -1836,15 +1896,58 @@ fonts_start(
 			page->fonts_generation++;
 		}
 		return;
-	} else {
-		/* Any other location is read now. */
-		wb_buffer_init(&bytes);
+	} else if (remote) {
+		struct net_response response;
+
+		/* Synchronous HTTP/HTTPS font fetch still enforces CSP hop rules and CORS anonymous mode. */
+		memset(&send, 0, sizeof(send));
+		wb_buffer_init(&csp_rules);
+		wb_buffer_init(&origin);
+		wb_buffer_init(&cors_header);
+		net_response_init(&response);
 		begun = wb_stats_now_us();
+		error = fonts_origin(page, font, &origin);
+		if (error == 0)
+			error = page_script_cors_fill(wb_buffer_string(&origin), PAGE_CORS_ANONYMOUS, location, &cors_header, &send);
+		window = fonts_window(page, font);
+		if (error == 0 && window != NULL && window->csp_count != 0) {
+			error = bind_csp_hop_rules(window, BIND_CSP_FONT, &csp_rules);
+			if (error == 0 && csp_rules.length != 0) {
+				send.hop_check = bind_csp_hop_refused;
+				send.hop_rules = wb_buffer_string(&csp_rules);
+			}
+		}
+		if (error == 0)
+			error = net_http_fetch_send(page_cookies(page), location, &send, &response);
+		if (error == EPERM && response.url.length != 0)
+			(void)fonts_policy_refused(page, font, location, wb_buffer_string(&response.url));
+		if (error == 0 && response.url.length != 0 && strcmp(wb_buffer_string(&response.url), location) != 0) {
+			if (fonts_policy_refused(page, font, location, wb_buffer_string(&response.url)))
+				error = EACCES;
+		}
+		if (error == 0 && (response.status < 200 || response.status > 299))
+			error = EINVAL;
+		if (error == 0 && !fonts_cors_allowed(page, font, location, wb_buffer_string(&response.url),
+		    response.origin_changes, (const char *)response.headers.data, response.headers.length))
+			error = EACCES;
+		if (error == 0 && font->scope == page->document->font_scope)
+			page_resource_timing_sync(page, "css", location, wb_buffer_string(&response.url), response.origin_changes,
+			    response.status, (const char *)response.headers.data, response.headers.length,
+			    wb_buffer_string(&response.content_type), response.content_type.length, response.body.length, begun, 0);
+		if (error == 0)
+			fonts_read(font, response.body.data, response.body.length);
+		else
+			fonts_next_source(font);
+		net_response_release(&response);
+		wb_buffer_release(&cors_header);
+		wb_buffer_release(&origin);
+		wb_buffer_release(&csp_rules);
+	} else {
+		/* Local or data: location is read directly. */
+		wb_buffer_init(&bytes);
 		net_http_set_kind(NET_FETCH_FONT);
 		error = page_fetch(page_cookies(page), page->base, location, &bytes, NULL);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
-		if (error == 0 && remote && font->scope == page->document->font_scope)
-			page_resource_timing_sync(page, "css", location, location, 0, 200, NULL, 0, NULL, 0, bytes.length, begun, 0);
 		if (error == 0) {
 			fonts_read(font, (const unsigned char *)bytes.data, bytes.length);
 		} else {
@@ -2033,6 +2136,10 @@ fonts_arrived(
 	}
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
+	if (error == 0 && !fonts_cors_allowed(font->page, font, font->sources[font->source],
+	    wb_buffer_string(&response->url), response->origin_changes,
+	    (const char *)response->headers.data, response->headers.length))
+		error = EACCES;
 	font->keep_ms = 0U;
 	if (error == 0 && response->max_age > 0 && !response->no_store && !response->no_cache && (response->url.length == 0 || strcmp(wb_buffer_string(&response->url), font->sources[font->source]) == 0)) {
 		/* At most 2^31 seconds, as a cache's age is bounded (counted in 64 bits, as long may have 32). */
@@ -2073,7 +2180,9 @@ page_fonts_preload_end(
 	/* One that ended badly (or was let go): the font's own fetch, and the faces that waited for it fetch their own. */
 	if (entry->error != 0 || entry->status < 200 || entry->status > 299 ||
 	    (entry->final_url != NULL && strcmp(entry->final_url, font->sources[font->source]) != 0 &&
-	    fonts_policy_refused(font->page, font, font->sources[font->source], entry->final_url))) {
+	    fonts_policy_refused(font->page, font, font->sources[font->source], entry->final_url)) ||
+	    !fonts_cors_allowed(font->page, font, font->sources[font->source], entry->final_url, entry->origin_changes,
+	    (const char *)entry->headers.data, entry->headers.length)) {
 		page = font->page;
 		for (index = 0; index < page->fonts.count; index++) {
 			other = *(struct page_font **)wb_vector_at(&page->fonts, index);
