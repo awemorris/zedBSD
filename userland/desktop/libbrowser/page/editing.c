@@ -1469,6 +1469,8 @@ editing_paint_text(
 	size_t count;
 	size_t index;
 	size_t first;
+	size_t first_line;
+	size_t end_line;
 	uint32_t pin;
 	int seen;
 	int error;
@@ -1490,10 +1492,16 @@ editing_paint_text(
 			return 0;
 	}
 
+	/* In the page's own layout only the lines that hold the text are looked at; a frame's tree has no such index. */
+	first_line = 0;
+	end_line = SIZE_MAX;
+	if (tree == &page->layout)
+		page_text_lines(page, node, &first_line, &end_line);
+
 	/* The lines it covers, the room doubled until they all fit. */
 	rects = local;
 	capacity = EDITING_LINES;
-	count = layout_text_rects(tree, &find, node, from, to, rects, capacity);
+	count = layout_text_rects_in(tree, &find, node, from, to, rects, capacity, first_line, end_line);
 	while (count == capacity && capacity < EDITING_LINES_MAX) {
 		if (rects != local)
 			free(rects);
@@ -1501,7 +1509,7 @@ editing_paint_text(
 		rects = malloc(capacity * sizeof(*rects));
 		if (rects == NULL)
 			return ENOMEM;
-		count = layout_text_rects(tree, &find, node, from, to, rects, capacity);
+		count = layout_text_rects_in(tree, &find, node, from, to, rects, capacity, first_line, end_line);
 	}
 
 	/* The rectangles, moving as the box does. */
