@@ -1067,9 +1067,9 @@ ghci_cp_fault_log_reset(
  * attach and in each recovery.  A device without the CPFW window has no
  * firmware to start.  The caller holds cp_lock or owns the device alone.
  *
- * Returns 0 when there is nothing to start or the firmware runs, or EIO
- * when no image is present, the core faulted, or it did not start within
- * GHCI_CP_FW_WAIT_MS.
+ * Returns 0 when there is nothing to start or the firmware runs and has
+ * written its version, or EIO when no image is present, the core faulted,
+ * or the firmware did not come that far within GHCI_CP_FW_WAIT_MS.
  */
 int
 ghci_cp_fw_start(
@@ -1086,7 +1086,7 @@ ghci_cp_fw_start(
 	/* An image must be present and the core must not have faulted. */
 	status = ghci_read(device, GHCI_REG_CPFW_STATUS);
 	if ((status & GHCI_CP_FW_STATUS_READY) == 0U || (status & GHCI_CP_FW_STATUS_FAULT) != 0U) {
-		log_fw_failure(device, "before RUN", status);
+		log_fw_failure(device, "checked before RUN", status);
 		return EIO;
 	}
 
@@ -1116,8 +1116,8 @@ ghci_cp_fw_start(
 		ghci_sleep_ms(1U);
 	}
 
-	/* The core faulted, never ran, or did not finish its start. */
-	log_fw_failure(device, "after RUN", status);
+	/* The core faulted, never ran, or did not write its version. */
+	log_fw_failure(device, "waited after RUN", status);
 	return EIO;
 }
 
@@ -1919,7 +1919,11 @@ log_fw_failure(
 
 	/* The status that ended the start, and how far the firmware came. */
 	version = ghci_read(device, GHCI_REG_CPFW_VERSION);
-	kern_logf("ghci: CP firmware did not start %s (CPFW_STATUS %08x, version %08x)\n", when, (unsigned)status, (unsigned)version);
+	kern_logf("ghci: %s: CP firmware did not start (%s, CPFW_STATUS %08x, version %08x)\n",
+	    device->name,
+	    when,
+	    (unsigned)status,
+	    (unsigned)version);
 
 	/* The fault and its address. */
 	log_registers(device, "CP firmware");
