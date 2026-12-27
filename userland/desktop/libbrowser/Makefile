@@ -21,5 +21,13 @@ LIBBROWSER_IMAGE_DATA := \
 
 $(eval $(call USERLAND_PACKAGE,libbrowser,libbrowser,x86_64,n,library,$(LIBBROWSER_SOURCES),y,desktop,desktop/libbrowser,desktop/libwoff desktop/libbrotli desktop/libtruetype desktop/libvulkan desktop/libmedia desktop/libjpeg desktop/libpng base/libz desktop/libgif desktop/libwebp base/libssl base/libcrypto,,shared-library,$(LIBBROWSER_IMAGE_DATA),include/libc/browser/browser.h include/libc/browser/storage.h,usr/lib))
 
+# On x86_64 the interpreter's dispatch, which every instruction passes
+# through, begins a 64-byte line: it fits in half of one, and where it lay
+# across two the machine code ran a seventh slower.  A compiler without the
+# option ignores it.
+ifeq ($(ARCHITECTURE),x86_64)
+$(STANDALONE_OBJ_DIR_libbrowser)/$(LIBBROWSER_DIR)/vm/interpreter.o: private STANDALONE_SHLIB_CFLAGS += -falign-loops=64
+endif
+
 # https goes through libssl and libcrypto, zedBSD's own TLS library: net/tls.c calls them
 # directly, and libbrowser.so links them (libssl.so, libcrypto.so).  OpenSSL is never used.
