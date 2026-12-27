@@ -21,6 +21,9 @@ CONFIG_DRIVER_HID                 := y
 # The SD card slot, whose card holds the root when there is no ramdisk.
 CONFIG_DRIVER_MP1_SDIO            := y
 
+# The SoC's Ethernet MAC.
+CONFIG_DRIVER_MP1_ETHERNET        := y
+
 # The kernel built for an emulator's virt board instead of the SoC, so that
 # the code the SoC's CPU runs can be tried without the board.
 #  - Depends: CONFIG_DRIVER_PCI
