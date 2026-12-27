@@ -151,6 +151,13 @@ struct file_io {
 	 */
 	unsigned append_requested;
 
+	/*
+	 * Where the last bytes an append wrote end.  It becomes the shared
+	 * position, not offset: a transfer that failed has moved offset to
+	 * the EOF of that time already.
+	 */
+	off_t append_end;
+
 	uint64_t growth_limit;
 	unsigned growth_limit_enabled;
 	unsigned growth_limit_hit;

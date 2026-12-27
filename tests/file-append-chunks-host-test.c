@@ -31,7 +31,18 @@
  *   - append-kept: every byte of both appends is in the file, each append's
  *     in order;
  *   - truncate-hole: a truncation to nothing leaves no hole before the
- *     second chunk.
+ *     second chunk;
+ *   - limit: with the other append in between, the second chunk is judged by
+ *     the file's new end: it is refused past the limit of the file's size,
+ *     and reported so, rather than written over the other bytes;
+ *   - limit-cut: a second chunk that crosses the limit is cut there;
+ *   - short: a second chunk of which the file takes a part ends the append
+ *     after that part;
+ *   - error: a second chunk the file refuses changes neither the file nor
+ *     its end.
+ *
+ * In every scenario the appender's position ends after the last of its own
+ * bytes, whatever its second chunk was answered.
  *
  * Two more scenarios ask for what the kernel does not promise yet, that
  * nobody comes between the two chunks at all.  They fail, and run only when
@@ -122,11 +133,26 @@ static ssize_t first_result;
 static ssize_t second_result;
 static ssize_t other_result;
 
+/* The limit of the file's size the appender runs under, and whether its second chunk hit it. */
+static uint64_t size_limit = UINT64_MAX;
+static int limit_hit;
+
+/* What the file system takes of the appender's second chunk, or the error it answers. */
+static ssize_t second_answer = (ssize_t)CHUNK_BYTES;
+static int answer_second;
+
+/* What the appender's second chunk is to be answered. */
+static ssize_t second_expected = (ssize_t)CHUNK_BYTES;
+
 static void run_scenario(void (*action)(void));
 static void appender_main(void);
 static void other_main(void);
 static void other_append(void);
 static void other_truncate(void);
+static void set_limit(void);
+static void set_limit_cut(void);
+static void set_short(void);
+static void set_error(void);
 static void reader_begin(void);
 static void reader_end(void);
 static void schedule(int leaving);
@@ -141,6 +167,11 @@ static int check_append_whole(void);
 static int check_truncate_hole(void);
 static int check_truncate_whole(void);
 static int check_alone(void);
+static int check_limit(void);
+static int check_limit_cut(void);
+static int check_short(void);
+static int check_error(void);
+static void check_position(void);
 
 /*
  * The scenarios, by the names the command line takes, and whether the kernel
@@ -150,13 +181,18 @@ static const struct {
 	const char *name;
 	void (*action)(void);
 	int (*check)(void);
+	void (*prepare)(void);
 	int promised;
 } scenarios[] = {
-	{ "alone", NULL, check_alone, 1 },
-	{ "append-kept", other_append, check_append_kept, 1 },
-	{ "truncate-hole", other_truncate, check_truncate_hole, 1 },
-	{ "append-whole", other_append, check_append_whole, 0 },
-	{ "truncate-whole", other_truncate, check_truncate_whole, 0 }
+	{ "alone", NULL, check_alone, NULL, 1 },
+	{ "append-kept", other_append, check_append_kept, NULL, 1 },
+	{ "truncate-hole", other_truncate, check_truncate_hole, NULL, 1 },
+	{ "limit", other_append, check_limit, set_limit, 1 },
+	{ "limit-cut", NULL, check_limit_cut, set_limit_cut, 1 },
+	{ "short", other_append, check_short, set_short, 1 },
+	{ "error", other_append, check_error, set_error, 1 },
+	{ "append-whole", other_append, check_append_whole, NULL, 0 },
+	{ "truncate-whole", other_truncate, check_truncate_whole, NULL, 0 }
 };
 
 #define SCENARIOS	(sizeof(scenarios) / sizeof(scenarios[0]))
@@ -183,8 +219,11 @@ main(
 	for (i = 0; i < SCENARIOS; i++) {
 		if (kern_strcmp(argv[1], scenarios[i].name) != 0)
 			continue;
+		if (scenarios[i].prepare != NULL)
+			scenarios[i].prepare();
 		run_scenario(scenarios[i].action);
 		print_contents();
+		check_position();
 		good = scenarios[i].check();
 		if (good)
 			printf("%s: PASS\n", scenarios[i].name);
@@ -240,9 +279,9 @@ run_scenario(
 	CHECK(waiters[THREAD_APPENDER].finished);
 	CHECK(action == NULL || waiters[THREAD_OTHER].finished);
 
-	/* Every writer was told that all of its bytes were written. */
+	/* Every writer was told what became of its bytes. */
 	CHECK(first_result == (ssize_t)CHUNK_BYTES);
-	CHECK(second_result == (ssize_t)CHUNK_BYTES);
+	CHECK(second_result == second_expected);
 	if (action == other_append)
 		CHECK(other_result == (ssize_t)OTHER_BYTES);
 	if (action == other_truncate)
@@ -262,6 +301,7 @@ appender_main(void)
 	kern_memset(second, '2', sizeof(second));
 	error = file_io_begin(&appender_file, FILE_IO_WRITE, 0, 0, &io);
 	CHECK(error == 0);
+	file_io_set_growth_limit(&io, size_limit);
 	first_result = file_io_transfer(&io, first, sizeof(first));
 
 	/* A reader begins here, and the other user is not held back either. */
@@ -269,7 +309,10 @@ appender_main(void)
 	if (other_action != NULL)
 		waiters[THREAD_OTHER].started = 1;
 
+	/* Only the second chunk's own write is answered otherwise than in full. */
+	answer_second = 1;
 	second_result = file_io_transfer(&io, second, sizeof(second));
+	limit_hit = file_io_take_growth_limit_hit(&io);
 	(void)file_io_complete(&io, second_result);
 	waiters[THREAD_APPENDER].finished = 1;
 	schedule(1);
@@ -299,6 +342,38 @@ static void
 other_truncate(void)
 {
 	other_result = inode_truncate(&inode, 0);
+}
+
+/* Limits the size to where the append would end if nobody came between. */
+static void
+set_limit(void)
+{
+	size_limit = OLD_BYTES + 2U * CHUNK_BYTES;
+	second_expected = -EFBIG;
+}
+
+/* Limits the size to 100 bytes into the second chunk. */
+static void
+set_limit_cut(void)
+{
+	size_limit = OLD_BYTES + CHUNK_BYTES + 100U;
+	second_expected = 100;
+}
+
+/* Lets the file take 70 bytes of the second chunk. */
+static void
+set_short(void)
+{
+	second_answer = 70;
+	second_expected = 70;
+}
+
+/* Lets the file refuse the second chunk. */
+static void
+set_error(void)
+{
+	second_answer = -EIO;
+	second_expected = -EIO;
 }
 
 /* Begins a read of the cached file, which takes its lease on the contents. */
@@ -378,6 +453,13 @@ memory_write(
 	offset = file->f_offset;
 	CHECK(inode.i_io_lock.locked);
 	CHECK(offset >= 0 && (size_t)offset + length <= sizeof(contents));
+
+	/* The appender's second chunk is answered as the scenario asks. */
+	if (file == &appender_file && answer_second && second_answer < (ssize_t)length) {
+		if (second_answer < 0)
+			return second_answer;
+		length = (size_t)second_answer;
+	}
 	kern_memcpy(contents + offset, buffer, length);
 	file->f_offset = offset + (off_t)length;
 	return (ssize_t)length;
@@ -519,6 +601,62 @@ check_alone(void)
 	    run_of(0, 'o') == OLD_BYTES &&
 	    run_of(OLD_BYTES, '1') == CHUNK_BYTES &&
 	    run_of(OLD_BYTES + CHUNK_BYTES, '2') == CHUNK_BYTES;
+}
+
+/* The second chunk was refused past the limit; the first and the other append stand. */
+static int
+check_limit(void)
+{
+	return limit_hit &&
+	    inode.i_size == (off_t)(OLD_BYTES + CHUNK_BYTES + OTHER_BYTES) &&
+	    run_of(OLD_BYTES, '1') == CHUNK_BYTES &&
+	    run_of(OLD_BYTES + CHUNK_BYTES, 'b') == OTHER_BYTES;
+}
+
+/* The second chunk ends at the limit. */
+static int
+check_limit_cut(void)
+{
+	return limit_hit &&
+	    inode.i_size == (off_t)(OLD_BYTES + CHUNK_BYTES + 100U) &&
+	    run_of(OLD_BYTES, '1') == CHUNK_BYTES &&
+	    run_of(OLD_BYTES + CHUNK_BYTES, '2') == 100U;
+}
+
+/* What the file took of the second chunk stands after the other append. */
+static int
+check_short(void)
+{
+	return !limit_hit &&
+	    inode.i_size == (off_t)(OLD_BYTES + CHUNK_BYTES + OTHER_BYTES + 70U) &&
+	    run_of(OLD_BYTES, '1') == CHUNK_BYTES &&
+	    run_of(OLD_BYTES + CHUNK_BYTES, 'b') == OTHER_BYTES &&
+	    run_of(OLD_BYTES + CHUNK_BYTES + OTHER_BYTES, '2') == 70U;
+}
+
+/* The file ends with the other append. */
+static int
+check_error(void)
+{
+	return !limit_hit &&
+	    inode.i_size == (off_t)(OLD_BYTES + CHUNK_BYTES + OTHER_BYTES) &&
+	    run_of(OLD_BYTES, '1') == CHUNK_BYTES &&
+	    run_of(OLD_BYTES + CHUNK_BYTES, 'b') == OTHER_BYTES;
+}
+
+/* The appender's position: after what it wrote last, or after its first chunk. */
+static void
+check_position(void)
+{
+	size_t at;
+
+	if (second_result < 0) {
+		CHECK(appender_file.f_offset == (off_t)(OLD_BYTES + CHUNK_BYTES));
+		return;
+	}
+	at = (size_t)appender_file.f_offset;
+	CHECK(at >= (size_t)second_result && at <= (size_t)inode.i_size);
+	CHECK(run_of(at - (size_t)second_result, '2') == (unsigned)second_result);
 }
 
 /* The locks: a thread that finds one held gives the turn away until it is free. */

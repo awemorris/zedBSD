@@ -2628,8 +2628,10 @@ resize_retry:
 	if (length != 0 && file_io_is_write(io->kind) &&
 	    file->f_inode != NULL && file->f_inode->i_mount != NULL)
 		io_epoch_end(&file->f_inode->i_mount->m_write_epoch);
-	if (result > 0)
+	if (result > 0) {
+		io->append_end = io->offset;
 		io->transferred = 1;
+	}
 	return result;
 }
 
@@ -2687,6 +2689,7 @@ file_io_transfer_pinned(
 		io_epoch_end(&file->f_inode->i_mount->m_write_epoch);
 	if (result > 0) {
 		io->offset += result;
+		io->append_end = io->offset;
 		io->transferred = 1;
 	}
 
@@ -2759,9 +2762,12 @@ file_io_end(
 
 	/* Publishes the new position. */
 	file = io->file;
-	if (!file_io_is_positional(io->kind) && io->held_position &&
-	    (!io->append_requested || io->transferred))
-		file->f_offset = io->offset;
+	if (!file_io_is_positional(io->kind) && io->held_position) {
+		if (!io->append_requested)
+			file->f_offset = io->offset;
+		else if (io->transferred)
+			file->f_offset = io->append_end;
+	}
 
 	/*
 	 * Chooses the timestamps the transfer changed: a read's access time,
