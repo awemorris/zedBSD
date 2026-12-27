@@ -381,8 +381,8 @@ struct powervr_job_note {
  * imports by identifier, and vk is the Vulkan executor's session (made
  * by the first command frame); both change only in the session's own
  * ioctls, which the GPU core serializes; so does deferred, the handles
- * destroyed while work was in flight, still mapped (render.c
- * resource_unmake).  Closing, set by the session's own close once the
+ * destroyed while work was in flight or the session isolated, still mapped
+ * (render.c resource_unmake).  Closing, set by the session's own close once the
  * firmware has cleaned it up, ends that wait.  So do targets, the render
  * targets and free lists made by the first render, and abandoned, set
  * once a submission ran out of time while the core may still run it.
@@ -789,6 +789,12 @@ int powervr_session_firmware_destroy(struct powervr_render *render, struct power
  * area's pages join the node's kept buffers, which the caller frees next.
  */
 void powervr_session_firmware_discard(struct powervr_session *session);
+
+/*
+ * Drops the handles a kept session still held mapped, which nothing
+ * reaches any more (render.c).
+ */
+void powervr_resources_discard(struct powervr_session *session);
 
 /*
  * Has the firmware clean up a session's context and waits for it,

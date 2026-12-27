@@ -1784,13 +1784,40 @@ resources_drain(
 }
 
 /*
+ * Drops the handles a kept session still held mapped, once nothing reaches
+ * them any more: the firmware was restarted with the core powered down, or
+ * the core stopped for good.  Nothing is unmapped, as the tables go with
+ * the session.
+ */
+void
+powervr_resources_discard(
+	struct powervr_session *session)
+{
+	struct powervr_resource *resource;
+
+	/* Each deferred handle's hold on its buffer, and the handle. */
+	while (session->deferred != NULL) {
+		resource = session->deferred;
+		session->deferred = resource->next_blob;
+		powervr_buffer_put(session->render, resource->buffer);
+		session->resources--;
+		kern_free(resource);
+	}
+
+	/* The lists of live handles would name freed ones; nothing reads them again. */
+	session->all = NULL;
+	session->blobs = NULL;
+}
+
+/*
  * Reports whether the core may still be working on what the session sent
  * it: a callback not delivered, or the last kicked work not yet at its
  * completion point (a frame of commands completes its callback when it
- * is decoded, not when its work ends).  The point of a lost or isolated
- * session, or of any on a faulted device, is not waited for, as its
- * timeline may never advance; nor is a closing session's, whose work the
- * firmware has already cleaned up.
+ * is decoded, not when its work ends).  An isolated session is always
+ * busy: the core may still reach it, so its handles stay mapped until a
+ * reset.  The point of a lost session, or of any on a faulted device, is
+ * not waited for, as its timeline may never advance; nor is a closing
+ * session's, whose work the firmware has already cleaned up.
  */
 static unsigned
 session_busy(
@@ -1806,12 +1833,13 @@ session_busy(
 	enabled = spin_lock_irqsave(&render->queue_lock);
 
 	busy = 0;
-	if (session->outstanding != 0U || session->pending_count != 0U) {
+	if (session->outstanding != 0U ||
+	    session->pending_count != 0U ||
+	    session->isolated) {
 		busy = 1;
 	} else if (!session->closing &&
 		   !render->faulted &&
-		   !session->lost &&
-		   !session->isolated) {
+		   !session->lost) {
 		reached = powervr_session_point_reached(session, session->last_kind, session->last_value);
 		if (!reached)
 			busy = 1;

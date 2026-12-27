@@ -420,14 +420,17 @@ powervr_session_firmware_destroy(
 }
 
 /*
- * Returns a kept session's records and tables once the firmware that knew
- * them is gone; the records' old places in the firmware's heap are not
- * touched.
+ * Returns a kept session's records and tables, and the handles it kept
+ * mapped, once the firmware that knew them is gone; the records' old
+ * places in the firmware's heap are not touched.
  */
 void
 powervr_session_firmware_discard(
 	struct powervr_session *session)
 {
+	/* The handles whose unmapping never came; the core reaches none of their pages now. */
+	powervr_resources_discard(session);
+
 	/* The render context, the render targets and free lists, then each record's run. */
 	powervr_render_context_discard(session);
 	powervr_transfer_context_discard(session);
