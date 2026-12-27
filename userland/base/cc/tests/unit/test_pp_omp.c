@@ -1134,55 +1134,38 @@ main(void)
 	expect_text(&result, "#pragma omp (1)\n#pragma omp parallel num_threads(2)\n", 0, 0);
 
 	/*
-	 * 33. Every form of #pragma pack warns by default, one warning a line.
-	 * Expected from the rule that packing is not carried out: six directive
-	 * lines give six warnings and the token after them passes.
+	 * 33. #pragma pack passes to the front end with its macros expanded and no preprocessor warning.
 	 */
-	config_init(&config, "#pragma pack(1)\n#pragma pack(push)\n#pragma pack(push, 4)\n#pragma pack(pop)\n#pragma pack()\n#pragma pack\nx\n");
+	config_init(&config, "#define N 2\n#pragma pack(N)\n#pragma pack(push, 4)\n#pragma pack(pop)\n#pragma pack()\nx\n");
 	run_tokens(&config, &result);
-	expect_text(&result, "x", 0, 6);
-	CHECK(has_message(&result, "#pragma pack ignored: the layout of structures and unions is not packed"));
+	expect_text(&result, "<pack ( 2 ) > <pack ( push , 4 ) > <pack ( pop ) > <pack ( ) > x", 0, 0);
 
 	/*
 	 * 34. The same from the _Pragma operator, written in the text or in a macro.
-	 * Expected from the rule that _Pragma is a #pragma line: one warning each.
 	 */
 	config_init(&config, "_Pragma(\"pack(1)\") x\n");
 	run_tokens(&config, &result);
-	expect_text(&result, "x", 0, 1);
+	expect_text(&result, "<pack ( 1 ) > x", 0, 0);
 	config_init(&config, "#define PACKED _Pragma(\"pack(push, 1)\")\nPACKED y\n");
 	run_tokens(&config, &result);
-	expect_text(&result, "y", 0, 1);
+	expect_text(&result, "<pack ( push , 1 ) > y", 0, 0);
 
 	/*
-	 * 35. In a system header a pack line warns too.
-	 * Expected from the same rule: the layout there changes as silently.
+	 * 35. In a system header a pack line passes to the front end as well.
 	 */
 	config_init(&config, "#include <pack.h>\n");
 	config.system_dirs = system_dirs;
 	config.system_count = 1;
 	run_tokens(&config, &result);
-	expect_text(&result, "SYSPACK", 0, 1);
+	expect_text(&result, "<pack ( 1 ) > SYSPACK", 0, 0);
 
 	/*
-	 * 36. -Wno-pragmas stops the warning, and -Wunknown-pragmas still reports
-	 * the line as before.
-	 * Expected from the two options' rules: none; then the pack warning and
-	 * the unknown one; then the unknown one alone.
+	 * 36. #pragma pack is a known pragma, so -Wunknown-pragmas does not warn about it.
 	 */
-	config_init(&config, "#pragma pack(1)\n_Pragma(\"pack()\") x\n");
-	config.no_warn_pragmas = 1;
-	run_tokens(&config, &result);
-	expect_text(&result, "x", 0, 0);
 	config_init(&config, "#pragma pack(1)\nx\n");
 	config.warn_unknown_pragmas = 1;
 	run_tokens(&config, &result);
-	expect_text(&result, "x", 0, 2);
-	CHECK(has_message(&result, "unknown pragma ignored"));
-	config.no_warn_pragmas = 1;
-	run_tokens(&config, &result);
-	expect_text(&result, "x", 0, 1);
-	CHECK(has_message(&result, "unknown pragma ignored"));
+	expect_text(&result, "<pack ( 1 ) > x", 0, 0);
 
 	/*
 	 * 37. -E keeps the line for the compiler of its output, which warns then.

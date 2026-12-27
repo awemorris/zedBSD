@@ -252,7 +252,9 @@ struct shell_strip {
  * character boundaries).  box is where the field was last drawn (on the
  * output, box_known once it was), under which its suggestions drop down.
  * preedit is what the input method composes in it (BUG-177), drawn at the
- * cursor and not part of the text; empty for none.  scroll is the byte
+ * cursor and not part of the text; empty for none.  preedit_caret is the
+ * byte offset within it where the input method's cursor is, its length when
+ * the input method gives no single cursor.  scroll is the byte
  * offset of the first character shown (on a character boundary): a text
  * wider than the field scrolls so that the cursor stays in sight (a long
  * URL).  given is the text the client gave it: while the field still has
@@ -272,6 +274,7 @@ struct shell_field {
 	int32_t box_width;
 	int32_t box_height;
 	char preedit[KWL_TITLEBAR_TEXT_MAX + 1U];
+	size_t preedit_caret;
 	size_t scroll;
 	char given[KWL_TITLEBAR_TEXT_MAX + 1U];
 };
@@ -1266,13 +1269,16 @@ kwl_titlebar_field_state(
  * Applies what the input method made to the field with the keyboard
  * (BUG-177): the text around the cursor deleted (bytes before and after),
  * the committed text in place of the selection, and the preedit shown at
- * the cursor (NULL or empty for none).  A change of the text goes to the
+ * the cursor (NULL or empty for none) with its cursor (begin equal to end,
+ * else the cursor is after it).  A change of the text goes to the
  * client as typing does.
  */
 void
 kwl_titlebar_field_input(
 	struct kwl_server *server,
 	const char *preedit,
+	int32_t begin,
+	int32_t end,
 	const char *commit,
 	uint32_t before,
 	uint32_t after)
@@ -1318,6 +1324,15 @@ kwl_titlebar_field_input(
 	field->preedit[0] = '\0';
 	if (preedit != NULL)
 		(void)snprintf(field->preedit, sizeof(field->preedit), "%s", preedit);
+
+	/* Its cursor, on a character boundary; a range or none puts it after the preedit. */
+	field->preedit_caret = strlen(field->preedit);
+	if (begin >= 0 &&
+	    begin == end &&
+	    (size_t)begin < field->preedit_caret)
+		field->preedit_caret = (size_t)begin;
+	while (field->preedit_caret > 0U && ((unsigned char)field->preedit[field->preedit_caret] & 0xc0U) == 0x80U)
+		field->preedit_caret--;
 	server->dirty = 1;
 
 	/* Logged for the tests: the texts only when asked for, else their lengths. */
@@ -2430,6 +2445,7 @@ shell_draw_field_text(
 	size_t at;
 	size_t next;
 	int32_t preedit_width;
+	int32_t caret_width;
 	int32_t shown_width;
 	int32_t character_width;
 	float colour[4];
@@ -2516,8 +2532,15 @@ shell_draw_field_text(
 	if (preedit_length != 0U && cursor_x <= width)
 		glass_draw_solid(server, command, (float)(x + cursor_x), (float)(baseline + 2), (float)preedit_width, 1.0f, 0.0f, colour);
 
-	/* The cursor. */
-	cursor_x += preedit_width;
+	/* The cursor, within the preedit where the input method has it. */
+	caret_width = preedit_width;
+	if (field->preedit_caret < preedit_length) {
+		memcpy(before, field->preedit, field->preedit_caret);
+		before[field->preedit_caret] = '\0';
+		caret_width = glass_text_width(server, SIZE_BAR, before);
+	}
+
+	cursor_x += caret_width;
 	if (cursor_x <= width)
 		glass_draw_solid(server, command, (float)(x + cursor_x), (float)(baseline - 13), 1.5f, 16.0f, 0.0f, colour);
 }

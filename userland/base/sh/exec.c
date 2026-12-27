@@ -534,8 +534,10 @@ sh_parameters_free(
 		return;
 
 	/* Each word, then the array. */
-	for (index = 0; index < parameters->count; index++)
+	for (index = 0; index < parameters->count; index++) {
+		sh_expand_invalidate_value(parameters->values[index]);
 		free(parameters->values[index]);
+	}
 	free(parameters->values);
 	parameters->values = NULL;
 	parameters->count = 0;

@@ -91,8 +91,14 @@ static volatile uint32_t threads_created = 1U;
 static struct pthread_tcb main_tcb;
 static struct pthread_tcb *tcb_list;
 
-/* Fork hooks referenced by __pthread_fork_child. */
+/* Fork hooks referenced by __pthread_fork_*. */
 void (*__libc_system_fork_child)(void);
+static void __account_fork_lock(void) { }
+static void __account_fork_unlock(void) { }
+static void __utmpx_fork_lock(void) { }
+static void __utmpx_fork_unlock(void) { }
+static void __syslog_fork_lock(void) { }
+static void __syslog_fork_unlock(void) { }
 
 /* Trace state for lock-order and negative guard checks. */
 static int trace_enabled;

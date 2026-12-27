@@ -2223,6 +2223,8 @@ struct kwl_server {
 	char home_query[96];
 	unsigned home_query_length;
 	char home_preedit[96];
+	/* The byte offset in home_preedit of the input method's cursor, or -1 for none drawn. */
+	int32_t home_preedit_caret;
 	int home_selected;
 	/*
 	 * A press at the bottom edge of the desktop, which may become the swipe
@@ -2432,21 +2434,24 @@ struct kwl_server {
 	enum kwl_contact_source shell_source;
 	/*
 	 * The clipboard (data.c): the wl_data_source set as the selection (NULL
-	 * for an empty clipboard), and the number of the client last told it
-	 * (the keyboard's client; 0 for none), so a focus change tells the new
-	 * one.
+	 * for an empty clipboard), the number of the client last told it (the
+	 * keyboard's client; 0 for none) so a focus change tells the new one,
+	 * and the serial of the latest accepted selection (0 before any).
 	 */
 	struct kwl_object *selection;
 	uint64_t selection_client;
+	uint32_t selection_serial;
 	/* Whether the selection is the compositor's own, an item of the clipboard's history (clipboard.c, ws102-p018; selection is NULL then). */
 	unsigned selection_offered;
 	/*
 	 * The primary selection (primary.c, ws035-p100): the source set as it
-	 * (NULL for none), and the number of the client last told it (0 for
-	 * none), kept like the clipboard's.
+	 * (NULL for none), the number of the client last told it (0 for none),
+	 * and the serial of the latest accepted primary selection (0 before
+	 * any), kept like the clipboard's.
 	 */
 	struct kwl_object *primary;
 	uint64_t primary_client;
+	uint32_t primary_selection_serial;
 	/*
 	 * The bounds last sent to windows (xdg_toplevel.configure_bounds,
 	 * protocol.c): when the space for bodies no longer matches, the windows
@@ -3397,7 +3402,7 @@ int kwl_home_button(struct kwl_server *server, uint32_t button, uint32_t state);
 int kwl_home_motion(struct kwl_server *server);
 int kwl_home_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_home_field_state(struct kwl_server *server, char *text, size_t size, int32_t *cursor, int32_t *anchor, int32_t *rectangle);
-void kwl_home_field_input(struct kwl_server *server, const char *preedit, const char *commit, uint32_t before);
+void kwl_home_field_input(struct kwl_server *server, const char *preedit, int32_t begin, int32_t end, const char *commit, uint32_t before);
 void kwl_home_tick(struct kwl_server *server);
 int kwl_home_axis(struct kwl_server *server, int32_t vertical, int32_t horizontal);
 int kwl_home_launched(struct kwl_server *server, int32_t *rect);
@@ -3632,6 +3637,7 @@ int kwl_bar_popups_take_esc_release(uint32_t key, uint32_t state);
 void kwl_glass_toplevel_request(struct kwl_server *server, struct kwl_object *surface, int request);
 void kwl_glass_toplevel_move_end(struct kwl_server *server, struct kwl_object *surface);
 uint32_t kwl_next_serial(struct kwl_server *server);
+int kwl_selection_serial_valid(const struct kwl_server *server, uint32_t last_serial, uint32_t serial);
 int kwl_seat_bind(struct kwl_object *seat);
 int kwl_seat_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 void kwl_seat_focus(struct kwl_server *server);

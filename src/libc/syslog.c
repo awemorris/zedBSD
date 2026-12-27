@@ -264,3 +264,40 @@ send_message(
 	/* Succeeded: the message is in the daemon's queue. */
 	return 0;
 }
+
+void __syslog_fork_lock(void);
+void __syslog_fork_unlock(void);
+void __syslog_fork_child(void);
+
+/*
+ * Acquires the syslog state spin lock before fork().
+ */
+void
+__syslog_fork_lock(
+	void)
+{
+	/* Holds log_lock across fork() so the child sees consistent state. */
+	lock_log();
+}
+
+/*
+ * Releases the syslog state spin lock after fork().
+ */
+void
+__syslog_fork_unlock(
+	void)
+{
+	/* Gives log_lock back in both parent and child. */
+	unlock_log();
+}
+
+/*
+ * Clears the dropped-message counter in a forked child.
+ */
+void
+__syslog_fork_child(
+	void)
+{
+	/* The child starts with no dropped messages of its own. */
+	__atomic_store_n(&dropped_messages, 0UL, __ATOMIC_RELEASE);
+}

@@ -335,6 +335,7 @@ romaji_emit_kana(
 	size_t position;
 	size_t used;
 	size_t length;
+	size_t before;
 	uint32_t code;
 	bool first;
 
@@ -346,11 +347,14 @@ romaji_emit_kana(
 		used = ja_utf8_decode(kana + position, length - position, &code);
 		position += used;
 
-		/* Only the first character carries the letters typed. */
+		/* Only the first character carries the letters typed; the others are joined to it. */
 		if (first) {
 			romaji_emit(result, code, JA_UNIT_KANA, raw, raw_length);
 		} else {
+			before = result->count;
 			romaji_emit(result, code, JA_UNIT_KANA, "", 0);
+			if (result->count > before)
+				result->units[before].joined = true;
 		}
 
 		first = false;

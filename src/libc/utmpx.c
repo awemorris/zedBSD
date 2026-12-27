@@ -483,3 +483,28 @@ utmp_store(
 	/* Succeeded: the record is in the database. */
 	return 0;
 }
+
+void __utmpx_fork_lock(void);
+void __utmpx_fork_unlock(void);
+
+/*
+ * Acquires the utmpx database mutex before fork().
+ */
+void
+__utmpx_fork_lock(
+	void)
+{
+	/* Holds utmp_lock across fork() so the child sees a consistent fd and offset. */
+	(void)pthread_mutex_lock(&utmp_lock);
+}
+
+/*
+ * Releases the utmpx database mutex after fork().
+ */
+void
+__utmpx_fork_unlock(
+	void)
+{
+	/* Gives utmp_lock back in both parent and child. */
+	(void)pthread_mutex_unlock(&utmp_lock);
+}

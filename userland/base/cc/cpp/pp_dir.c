@@ -55,9 +55,9 @@
 
 /*
  * What a #pragma line (or the text of a _Pragma operator) is to the
- * preprocessor: #pragma once, an OpenMP directive, a loop pragma or an
- * options pragma that goes to the front end, a #pragma pack line, which is
- * warned about because packing is not carried out, or any other line.
+ * preprocessor: #pragma once, an OpenMP directive, a loop pragma, an
+ * options pragma or a #pragma pack line that goes to the front end, or
+ * any other line.
  */
 enum pragma_class {
 	PRAGMA_ONCE,
@@ -674,7 +674,6 @@ static int apply_pragma_operator_body(struct pp_state *pp, const struct pp_token
 static enum pragma_class classify_pragma(const struct pp_state *pp, const struct pp_token *tokens, size_t count);
 static void push_pragma_tokens(struct pp_state *pp, const struct pp_token *name, const struct zc_loc *loc, unsigned depth, int system, const struct pp_token *tokens, size_t count, int no_expand, int relocate);
 static void warn_unknown_pragma(struct pp_state *pp, const struct zc_loc *loc, int system);
-static void warn_pack_pragma(struct pp_state *pp, const struct zc_loc *loc);
 static int read_operand(struct pp_state *pp, struct pp_token *token);
 static void install_predefines(struct pp_state *pp);
 static void install_builtins(struct pp_state *pp);
@@ -2458,6 +2457,9 @@ directive_pragma(
 	} else if (class == PRAGMA_OMP) {
 		/* An OpenMP directive goes to the front end with its macros expanded, whether or not -E writes the line. */
 		push_pragma_tokens(pp, &tokens[0], loc, source->depth, source->system, tokens + 1, line.count - 1, 0, 0);
+	} else if (class == PRAGMA_PACK && pp->keep_pragmas == 0) {
+		/* #pragma pack goes to the front end with its macros expanded. */
+		push_pragma_tokens(pp, &tokens[0], loc, source->depth, source->system, tokens + 1, line.count - 1, 0, 0);
 	} else if ((class == PRAGMA_LOOP || class == PRAGMA_OPTIONS) && pp->keep_pragmas == 0) {
 		/* A loop or an options pragma goes to the front end as written. */
 		push_pragma_tokens(pp, &tokens[0], loc, source->depth, source->system, tokens + 1, line.count - 1, 1, 0);
@@ -2468,10 +2470,6 @@ directive_pragma(
 		append_tokens(&text, line.items, line.count);
 		keep_line(pp, loc, &text);
 		zc_buf_free(&text);
-	} else if (class == PRAGMA_PACK) {
-		/* Drops the line, warning that the layout it asks for is not made. */
-		warn_pack_pragma(pp, loc);
-		warn_unknown_pragma(pp, loc, source->system);
 	} else if (class == PRAGMA_OTHER) {
 		/* Drops the line, saying so when asked to. */
 		warn_unknown_pragma(pp, loc, source->system);
@@ -2705,22 +2703,6 @@ warn_unknown_pragma(
 
 	if (pp->options->warn_unknown_pragmas != 0)
 		zc_warning(pp->diag, loc, "unknown pragma ignored");
-}
-
-/*
- * Warns that a #pragma pack line is not carried out, unless -Wno-pragmas
- * stopped it.
- *
- * A line in a system header is warned about too: the layout of the
- * structures declared there changes as silently as anywhere else.
- */
-static void
-warn_pack_pragma(
-	struct pp_state *pp,
-	const struct zc_loc *loc)
-{
-	if (pp->options->no_warn_pragmas == 0)
-		zc_warning(pp->diag, loc, "#pragma pack ignored: the layout of structures and unions is not packed");
 }
 
 /*
@@ -3563,6 +3545,9 @@ apply_pragma_operator_body(
 	} else if (class == PRAGMA_OMP) {
 		/* An OpenMP directive goes to the front end with its macros expanded, whether or not -E writes the line. */
 		push_pragma_tokens(pp, &tokens[0], &name->loc, name->depth, system, tokens + 1, count - 1, 0, 1);
+	} else if (class == PRAGMA_PACK && pp->keep_pragmas == 0) {
+		/* _Pragma("pack(...)") goes to the front end with its macros expanded. */
+		push_pragma_tokens(pp, &tokens[0], &name->loc, name->depth, system, tokens + 1, count - 1, 0, 1);
 	} else if ((class == PRAGMA_LOOP || class == PRAGMA_OPTIONS) && pp->keep_pragmas == 0) {
 		/* A loop or an options pragma goes to the front end as written. */
 		push_pragma_tokens(pp, &tokens[0], &name->loc, name->depth, system, tokens + 1, count - 1, 1, 1);
@@ -3586,10 +3571,6 @@ apply_pragma_operator_body(
 		pragma.depth = name->depth;
 		pp_unread(pp, &pragma, 1);
 		zc_buf_free(&text);
-	} else if (class == PRAGMA_PACK) {
-		/* Drops the pragma, warning that the layout it asks for is not made. */
-		warn_pack_pragma(pp, &name->loc);
-		warn_unknown_pragma(pp, &name->loc, system);
 	} else if (class == PRAGMA_OTHER) {
 		/* Drops the pragma, saying so when asked to. */
 		warn_unknown_pragma(pp, &name->loc, system);

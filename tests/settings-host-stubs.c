@@ -1,0 +1,439 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Stand-in implementations of libkeiland's compositor-backed APIs, preview
+ * picture decoding, and Settings' network backend for host rendering tests
+ * without Wayland or Vulkan.  Symbols that specialized host tests replace
+ * are marked weak so a test can link its own overrides alongside this file.
+ */
+
+#include "settings.h"
+#include "userland/desktop/libkeiland/settings-private.h"
+#include "userland/desktop/picture/wallpaper.h"
+#include "userland/desktop/preview/client.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define HOST_WEAK __attribute__((weak))
+
+/* --- Appearance --- */
+
+static unsigned host_appearance_mode = KL_APPEARANCE_LIGHT;
+
+void
+host_set_appearance(unsigned mode)
+{
+	host_appearance_mode = mode;
+}
+
+HOST_WEAK unsigned
+kl_appearance_get(const struct kl_appearance *appearance)
+{
+	(void)appearance;
+	return host_appearance_mode;
+}
+
+/* --- In-memory kl_settings --- */
+
+struct kl_settings {
+	struct settings_cache cache;
+	struct settings_app app;
+	uint32_t next_request;
+};
+
+struct kl_settings *
+kl_settings_open(struct wl_display *display, const char *app)
+{
+	const struct kl_settings_key *key;
+	struct kl_settings *settings;
+	char value[16];
+	size_t index;
+
+	(void)display;
+	settings = calloc(1, sizeof(*settings));
+	if (settings == NULL)
+		return NULL;
+	settings_cache_init(&settings->cache);
+	settings->next_request = 1;
+	for (index = 0; index < kl_settings_key_count(); index++) {
+		key = kl_settings_key_at(index);
+		if (key->resolver != KL_SETTINGS_RESOLVER_COMPOSITOR || key->type == KL_SETTINGS_TYPE_PATH)
+			continue;
+		if ((key->flags & KL_SETTINGS_KEY_PREFIX) != 0U)
+			continue;
+		snprintf(value, sizeof(value), "%d", key->fallback);
+		settings_cache_set(&settings->cache, key->name, value, KL_SETTINGS_DEFAULT, 1U);
+	}
+	settings_cache_set(&settings->cache, "wallpaper", "", KL_SETTINGS_DEFAULT, 1U);
+	if (app != NULL && getenv("HOME") != NULL && settings_app_open(&settings->app, app, getenv("HOME")) == 0)
+		settings_app_load(&settings->app, &settings->cache);
+	settings_cache_settle(&settings->cache);
+	return settings;
+}
+
+void
+kl_settings_close(struct kl_settings *settings)
+{
+	free(settings);
+}
+
+int
+kl_settings_get(const struct kl_settings *settings, const char *key, char *value, size_t size, unsigned *flags)
+{
+	return settings_cache_get(&settings->cache, key, value, size, flags);
+}
+
+int
+kl_settings_get_int(const struct kl_settings *settings, const char *key, int fallback)
+{
+	const struct kl_settings_key *found;
+	char value[KL_SETTINGS_VALUE_MAX];
+	int number;
+
+	found = kl_settings_key_find(key);
+	if (found == NULL || kl_settings_get(settings, key, value, sizeof(value), NULL) != 0)
+		return fallback;
+	if (kl_settings_key_number(found, value, &number) != 0)
+		return fallback;
+	return number;
+}
+
+int
+kl_settings_set(struct kl_settings *settings, const char *key, const char *value, uint32_t *request)
+{
+	const struct kl_settings_key *found;
+	int error;
+
+	found = kl_settings_key_find(key);
+	if (found == NULL)
+		return ENOENT;
+	error = kl_settings_key_check(found, value);
+	if (error != 0)
+		return error;
+	if (found->resolver == KL_SETTINGS_RESOLVER_APP) {
+		error = settings_app_write(&settings->app, key, value);
+		if (error != 0)
+			return error;
+	}
+	settings_cache_set(&settings->cache, key, value, 0U, 1U);
+	settings_cache_result(&settings->cache, settings->next_request, 0);
+	if (request != NULL)
+		*request = settings->next_request;
+	settings->next_request++;
+	return 0;
+}
+
+int
+kl_settings_set_int(struct kl_settings *settings, const char *key, int value, uint32_t *request)
+{
+	char text[16];
+
+	snprintf(text, sizeof(text), "%d", value);
+	return kl_settings_set(settings, key, text, request);
+}
+
+int
+kl_settings_reset(struct kl_settings *settings, const char *key, uint32_t *request)
+{
+	const struct kl_settings_key *found;
+	char value[16];
+
+	found = kl_settings_key_find(key);
+	if (found == NULL)
+		return ENOENT;
+	if (found->resolver == KL_SETTINGS_RESOLVER_APP && settings_app_write(&settings->app, key, NULL) != 0)
+		return EIO;
+	if ((found->flags & KL_SETTINGS_KEY_PREFIX) != 0U) {
+		settings_cache_set(&settings->cache, key, "", 0U, 0U);
+		settings_cache_result(&settings->cache, settings->next_request, 0);
+		if (request != NULL)
+			*request = settings->next_request;
+		settings->next_request++;
+		return 0;
+	}
+	value[0] = '\0';
+	if (found->type != KL_SETTINGS_TYPE_PATH)
+		snprintf(value, sizeof(value), "%d", found->fallback);
+	settings_cache_set(&settings->cache, key, value, KL_SETTINGS_DEFAULT, 1U);
+	settings_cache_result(&settings->cache, settings->next_request, 0);
+	if (request != NULL)
+		*request = settings->next_request;
+	settings->next_request++;
+	return 0;
+}
+
+int
+kl_settings_watch(struct kl_settings *settings, const char *prefix, kl_settings_watch_fn fn, void *data, unsigned *watch)
+{
+	return settings_cache_watch(&settings->cache, prefix, fn, data, watch);
+}
+
+void
+kl_settings_unwatch(struct kl_settings *settings, unsigned watch)
+{
+	settings_cache_unwatch(&settings->cache, watch);
+}
+
+int
+kl_settings_dispatch(struct kl_settings *settings)
+{
+	settings_cache_notify(&settings->cache);
+	return 0;
+}
+
+int
+kl_settings_take_result(struct kl_settings *settings, uint32_t *request, int *error)
+{
+	return settings_cache_take_result(&settings->cache, request, error);
+}
+
+/* --- In-process wallpaper preview --- */
+
+int
+preview_picture(const char *input, const struct preview_request *request, struct preview_picture *picture)
+{
+	struct kl_wallpaper_image image;
+	unsigned char *data;
+	const unsigned char *rgb;
+	FILE *file;
+	long size;
+	double scale;
+	double scale_y;
+	int x;
+	int y;
+	int sx;
+	int sy;
+	int error;
+
+	memset(picture, 0, sizeof(*picture));
+	file = fopen(input, "rb");
+	if (file == NULL)
+		return errno;
+	(void)fseek(file, 0, SEEK_END);
+	size = ftell(file);
+	(void)fseek(file, 0, SEEK_SET);
+	if (size <= 0) {
+		(void)fclose(file);
+		return EINVAL;
+	}
+	data = malloc((size_t)size);
+	if (data == NULL) {
+		(void)fclose(file);
+		return ENOMEM;
+	}
+	if (fread(data, 1, (size_t)size, file) != (size_t)size) {
+		free(data);
+		(void)fclose(file);
+		return EIO;
+	}
+	(void)fclose(file);
+
+	error = kl_wallpaper_decode(data, (size_t)size, &image);
+	free(data);
+	if (error != 0)
+		return error;
+
+	picture->width = request->width;
+	picture->height = request->height;
+	picture->pixels = malloc((size_t)request->width * (size_t)request->height * sizeof(uint32_t));
+	if (picture->pixels == NULL) {
+		free(image.rgb);
+		return ENOMEM;
+	}
+	scale = (double)image.width / (double)request->width;
+	scale_y = (double)image.height / (double)request->height;
+	if (scale_y < scale)
+		scale = scale_y;
+	for (y = 0; y < request->height; y++) {
+		for (x = 0; x < request->width; x++) {
+			sx = (int)(((double)x - (double)request->width / 2.0) * scale + (double)image.width / 2.0);
+			sy = (int)(((double)y - (double)request->height / 2.0) * scale + (double)image.height / 2.0);
+			if (sx < 0)
+				sx = 0;
+			if (sy < 0)
+				sy = 0;
+			if (sx >= (int)image.width)
+				sx = (int)image.width - 1;
+			if (sy >= (int)image.height)
+				sy = (int)image.height - 1;
+			rgb = image.rgb + ((size_t)sy * image.width + (size_t)sx) * 3U;
+			picture->pixels[(size_t)y * (size_t)request->width + (size_t)x] =
+				0xff000000U | ((uint32_t)rgb[0] << 16) | ((uint32_t)rgb[1] << 8) | (uint32_t)rgb[2];
+		}
+	}
+
+	free(image.rgb);
+	return 0;
+}
+
+void
+preview_picture_release(struct preview_picture *picture)
+{
+	free(picture->pixels);
+	picture->pixels = NULL;
+}
+
+/* --- Network stand-in --- */
+
+void
+host_network_fake(struct se_app *app, const char *scenario)
+{
+	struct se_network *network;
+
+	network = &app->network;
+	memset(network, 0, sizeof(*network));
+	network->live = 1;
+	network->state.reachable = 1;
+	if (strcmp(scenario, "down") == 0) {
+		network->state.reachable = 0;
+		return;
+	}
+	(void)snprintf(network->links[0].name, sizeof(network->links[0].name), "%s", "lo0");
+	network->links[0].up = 1;
+	network->links[0].running = 1;
+	network->links[0].loopback = 1;
+	(void)snprintf(network->links[0].address, sizeof(network->links[0].address), "%s", "127.0.0.1");
+	(void)snprintf(network->links[1].name, sizeof(network->links[1].name), "%s", "em0");
+	network->links[1].up = 1;
+	network->links[1].running = 1;
+	network->links[1].link_mbps = 1000U;
+	(void)snprintf(network->links[1].address, sizeof(network->links[1].address), "%s", "10.0.2.15");
+	network->link_count = 2;
+	(void)snprintf(network->state.wired, sizeof(network->state.wired), "%s", "em0");
+	if (strcmp(scenario, "wifi") == 0) {
+		network->state.connected = 1U;
+		network->state.wifi = KL_WIFI_CONNECTED;
+		(void)snprintf(network->state.interface, sizeof(network->state.interface), "%s", "wlan0");
+		(void)snprintf(network->state.wifi_interface, sizeof(network->state.wifi_interface), "%s", "wlan0");
+		(void)snprintf(network->state.ssid, sizeof(network->state.ssid), "%s", "HostWifi");
+	}
+}
+
+HOST_WEAK int se_network_result(struct se_app *app, uint32_t request, int error) { (void)app; (void)request; (void)error; return 0; }
+HOST_WEAK void se_network_wifi(struct se_app *app, int on) { app->network.state.wifi = on ? KL_WIFI_CONNECTED : KL_WIFI_OFF; }
+HOST_WEAK int se_network_wifi_on(const struct se_network *network) { return network->state.wifi >= KL_WIFI_SEARCHING; }
+HOST_WEAK void se_network_join(struct se_app *app, const char *ssid) { (void)app; (void)ssid; }
+HOST_WEAK void se_network_join_key(struct se_app *app, const char *ssid, const char *key) { (void)app; (void)ssid; (void)key; }
+HOST_WEAK void se_network_disconnect(struct se_app *app) { (void)app; }
+HOST_WEAK int se_network_configure_wired(struct se_app *app, const struct kl_network_wired_config *config) { (void)app; (void)config; return 0; }
+
+/* --- kl_process_* stand-ins --- */
+
+HOST_WEAK int kl_process_start(struct kl_app *app, const struct kl_process_options *options, struct kl_process **process) { (void)app; (void)options; (void)process; return ENOTSUP; }
+HOST_WEAK int kl_process_start_admin(struct kl_app *app, struct kl_system *system, const struct kl_admin_options *options, struct kl_process **process) { (void)app; (void)system; (void)options; (void)process; return ENOTSUP; }
+HOST_WEAK int kl_process_write(struct kl_process *process, const void *bytes, size_t size, size_t *written) { (void)process; (void)bytes; (void)size; (void)written; return ENOTSUP; }
+HOST_WEAK int kl_process_close_input(struct kl_process *process) { (void)process; return 0; }
+HOST_WEAK int kl_process_read_line(struct kl_process *process, unsigned stream, char *line, size_t size) { (void)process; (void)stream; (void)line; (void)size; return 0; }
+HOST_WEAK unsigned kl_process_exit(const struct kl_process *process, int *code) { (void)process; if (code != NULL) *code = 0; return KL_PROCESS_RUNNING; }
+HOST_WEAK void kl_process_close(struct kl_process *process) { (void)process; }
+
+/* --- kl_system_* stand-ins --- */
+
+HOST_WEAK struct kl_system *kl_system_open(struct wl_display *display) { (void)display; return NULL; }
+HOST_WEAK void kl_system_close(struct kl_system *system) { (void)system; }
+HOST_WEAK unsigned kl_system_capabilities(const struct kl_system *system) { (void)system; return 0U; }
+HOST_WEAK int kl_system_dispatch(struct kl_system *system, unsigned *changed) { (void)system; if (changed != NULL) *changed = 0U; return 0; }
+HOST_WEAK int kl_system_take_result(struct kl_system *system, uint32_t *request, int *error) { (void)system; (void)request; (void)error; return 0; }
+
+HOST_WEAK int kl_system_account_add_key(struct kl_system *s, const char *p, const char *l, const char *pin, uint32_t *r) { (void)s; (void)p; (void)l; (void)pin; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_account_administer(struct kl_system *s, const char *p, const char *op, uint32_t *r) { (void)s; (void)p; (void)op; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_account_enrolled(const struct kl_system *s, unsigned *pin, unsigned *keys) { (void)s; if (pin) *pin = 0; if (keys) *keys = 0; return 0; }
+HOST_WEAK int kl_system_account_key_cancel(struct kl_system *s) { (void)s; return 0; }
+HOST_WEAK int kl_system_account_key_enrolled(const struct kl_system *s, unsigned *kind, char *name, size_t size) { (void)s; if (kind) *kind = 0U; if (name && size > 0) name[0] = '\0'; return 0; }
+HOST_WEAK int kl_system_account_key_info(struct kl_system *s, uint32_t *r) { (void)s; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_account_key_info_get(const struct kl_system *s, struct kl_system_key_info *info) { (void)s; if (info) memset(info, 0, sizeof(*info)); return ENOTSUP; }
+HOST_WEAK int kl_system_account_key_options(const struct kl_system *s, unsigned *kp, unsigned *kt) { (void)s; if (kp) *kp = 0; if (kt) *kt = 0; return 0; }
+HOST_WEAK int kl_system_account_key_pin(struct kl_system *s, const char *c, const char *p, uint32_t *r) { (void)s; (void)c; (void)p; (void)r; return ENOTSUP; }
+HOST_WEAK unsigned kl_system_account_key_removed(const struct kl_system *s) { (void)s; return 0U; }
+HOST_WEAK int kl_system_account_key_reset(struct kl_system *s, const char *p, uint32_t *r) { (void)s; (void)p; (void)r; return ENOTSUP; }
+HOST_WEAK size_t kl_system_account_keys(const struct kl_system *s, struct kl_system_key *k, size_t cap) { (void)s; (void)k; (void)cap; return 0U; }
+HOST_WEAK int kl_system_account_methods(const struct kl_system *s, unsigned *m) { (void)s; if (m) *m = 0U; return 0; }
+HOST_WEAK int kl_system_account_refusal(const struct kl_system *s, uint32_t r, char *reason, size_t sz) { (void)s; (void)r; if (reason && sz > 0) reason[0] = '\0'; return ENOENT; }
+HOST_WEAK int kl_system_account_remove_key(struct kl_system *s, const char *p, const char *ref, uint32_t *r) { (void)s; (void)p; (void)ref; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_account_replugged(struct kl_system *s, uint32_t *r) { (void)s; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_account_set_key_options(struct kl_system *s, const char *p, unsigned kp, unsigned kt, uint32_t *r) { (void)s; (void)p; (void)kp; (void)kt; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_account_set_methods(struct kl_system *s, const char *p, unsigned m, uint32_t *r) { (void)s; (void)p; (void)m; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_account_set_password(struct kl_system *s, const char *c, const char *f, uint32_t *r) { (void)s; (void)c; (void)f; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_account_set_pin(struct kl_system *s, const char *c, const char *p, uint32_t *r) { (void)s; (void)c; (void)p; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_account_touched(struct kl_system *s, uint32_t *r) { (void)s; (void)r; return ENOTSUP; }
+
+HOST_WEAK int kl_system_audio_feedback(struct kl_system *s, uint32_t *r) { (void)s; (void)r; return ENOTSUP; }
+HOST_WEAK size_t kl_system_audio_get_devices(const struct kl_system *s, struct kl_audio_device *d, size_t cap) { (void)s; (void)d; (void)cap; return 0U; }
+HOST_WEAK void kl_system_audio_get_format(const struct kl_system *s, struct kl_audio_format_info *f) { (void)s; if (f) memset(f, 0, sizeof(*f)); }
+HOST_WEAK size_t kl_system_audio_get_formats(const struct kl_system *s, struct kl_audio_format_info *f, size_t cap) { (void)s; (void)f; (void)cap; return 0U; }
+HOST_WEAK void kl_system_audio_get_route(const struct kl_system *s, uint32_t *o, uint32_t *i) { (void)s; if (o) *o = 0U; if (i) *i = 0U; }
+HOST_WEAK void kl_system_audio_get_state(const struct kl_system *s, struct kl_audio_state *st) { (void)s; if (st) memset(st, 0, sizeof(*st)); }
+HOST_WEAK int kl_system_audio_set_format(struct kl_system *s, unsigned f, unsigned c, unsigned rate, uint32_t *r) { (void)s; (void)f; (void)c; (void)rate; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_audio_set_route(struct kl_system *s, uint32_t o, uint32_t i, uint32_t *r) { (void)s; (void)o; (void)i; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_audio_set_volume(struct kl_system *s, unsigned l, unsigned ri, unsigned m, uint32_t *r) { (void)s; (void)l; (void)ri; (void)m; (void)r; return ENOTSUP; }
+
+HOST_WEAK int kl_system_bluetooth_device(struct kl_system *s, unsigned a, const char *addr, unsigned t, uint32_t *r) { (void)s; (void)a; (void)addr; (void)t; (void)r; return ENOTSUP; }
+HOST_WEAK size_t kl_system_bluetooth_devices(const struct kl_system *s, struct kl_bluetooth_device *d, size_t cap) { (void)s; (void)d; (void)cap; return 0U; }
+HOST_WEAK int kl_system_bluetooth_power(struct kl_system *s, unsigned on, uint32_t *r) { (void)s; (void)on; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_bluetooth_scan(struct kl_system *s, unsigned on) { (void)s; (void)on; return ENOTSUP; }
+HOST_WEAK int kl_system_bluetooth_state(const struct kl_system *s, struct kl_bluetooth_state *st) { (void)s; if (st) memset(st, 0, sizeof(*st)); return 0; }
+HOST_WEAK int kl_system_bluetooth_watch(struct kl_system *s, unsigned on) { (void)s; (void)on; return 0; }
+
+HOST_WEAK int kl_system_displays_apply(struct kl_system *s, unsigned m, const struct kl_display_place *p, size_t c, uint32_t *r) { (void)s; (void)m; (void)p; (void)c; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_displays_connect_network(struct kl_system *s, const char *id, uint32_t *r) { (void)s; (void)id; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_displays_disconnect_network(struct kl_system *s, const char *id, uint32_t *r) { (void)s; (void)id; (void)r; return ENOTSUP; }
+HOST_WEAK size_t kl_system_displays_get(const struct kl_system *s, struct kl_display *d, size_t cap) { (void)s; (void)d; (void)cap; return 0U; }
+HOST_WEAK int kl_system_displays_keep_resolution(struct kl_system *s, const char *k, uint32_t *r) { (void)s; (void)k; (void)r; return ENOTSUP; }
+HOST_WEAK unsigned kl_system_displays_mode(const struct kl_system *s) { (void)s; return 0U; }
+HOST_WEAK size_t kl_system_displays_modes(const struct kl_system *s, const char *k, struct kl_display_mode *m, size_t cap) { (void)s; (void)k; (void)m; (void)cap; return 0U; }
+HOST_WEAK size_t kl_system_displays_network_get(const struct kl_system *s, struct kl_network_display *d, size_t cap) { (void)s; (void)d; (void)cap; return 0U; }
+HOST_WEAK int kl_system_displays_reset_resolution(struct kl_system *s, const char *k, uint32_t *r) { (void)s; (void)k; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_displays_resolution(const struct kl_system *s, const char *k, unsigned *st, uint32_t *rem, unsigned *why) { (void)s; (void)k; (void)st; (void)rem; (void)why; return ENOTSUP; }
+HOST_WEAK int kl_system_displays_revert_resolution(struct kl_system *s, const char *k, uint32_t *r) { (void)s; (void)k; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_displays_rotation(const struct kl_system *s, const char *k, unsigned *rot) { (void)s; (void)k; if (rot) *rot = 0U; return ENOTSUP; }
+HOST_WEAK int kl_system_displays_rotations(const struct kl_system *s, const char *k, unsigned *mask, unsigned *why) { (void)s; (void)k; (void)mask; (void)why; return ENOTSUP; }
+HOST_WEAK int kl_system_displays_scale(const struct kl_system *s, const char *k, struct kl_display_scale *sc) { (void)s; (void)k; (void)sc; return ENODEV; }
+HOST_WEAK int kl_system_displays_set_brightness(struct kl_system *s, const char *k, unsigned pct, uint32_t *r) { (void)s; (void)k; (void)pct; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_displays_set_resolution(struct kl_system *s, const char *k, uint32_t w, uint32_t h, uint32_t hz, uint32_t *r) { (void)s; (void)k; (void)w; (void)h; (void)hz; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_displays_set_rotation(struct kl_system *s, const char *k, unsigned rot, uint32_t *r) { (void)s; (void)k; (void)rot; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_displays_set_scale(struct kl_system *s, const char *k, unsigned sc, uint32_t *r) { (void)s; (void)k; (void)sc; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_displays_set_shown(struct kl_system *s, const char *k, unsigned sh, uint32_t *r) { (void)s; (void)k; (void)sh; (void)r; return ENOTSUP; }
+
+HOST_WEAK int kl_system_machine_about(const struct kl_system *s, struct kl_machine_about *a) { (void)s; if (a) memset(a, 0, sizeof(*a)); return ENOTSUP; }
+HOST_WEAK size_t kl_system_machine_filesystems(const struct kl_system *s, struct kl_machine_filesystem *l, size_t cap) { (void)s; (void)l; (void)cap; return 0U; }
+HOST_WEAK int kl_system_machine_login_language(const struct kl_system *s, char *code, size_t sz) { (void)s; if (code && sz > 0) code[0] = '\0'; return ENOENT; }
+HOST_WEAK int kl_system_machine_query(struct kl_system *s, unsigned w, uint32_t *r) { (void)s; (void)w; (void)r; return ENOTSUP; }
+HOST_WEAK uint32_t kl_system_machine_serial(const struct kl_system *s, unsigned part) { (void)s; (void)part; return 0U; }
+HOST_WEAK size_t kl_system_machine_users(const struct kl_system *s, struct kl_machine_user *l, size_t cap) { (void)s; (void)l; (void)cap; return 0U; }
+
+HOST_WEAK struct kl_system_monitor *kl_system_monitor_open(struct kl_system *s, unsigned p) { (void)s; (void)p; return NULL; }
+HOST_WEAK int kl_system_monitor_take(struct kl_system_monitor *m, struct kl_monitor_frame *f) { (void)m; (void)f; return 0; }
+HOST_WEAK void kl_system_monitor_close(struct kl_system_monitor *m) { (void)m; }
+
+HOST_WEAK int kl_system_phone_link(const struct kl_system *s, struct kl_phone_link *l, size_t sz) { (void)s; if (l && sz > 0) memset(l, 0, sz); return 0; }
+HOST_WEAK int kl_system_phone_link_set(struct kl_system *s, const char *a, unsigned on, unsigned p, uint32_t *r) { (void)s; (void)a; (void)on; (void)p; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_phone_watch_link(struct kl_system *s, unsigned on) { (void)s; (void)on; return 0; }
+
+HOST_WEAK int kl_system_power_action(struct kl_system *s, unsigned a, uint32_t *r) { (void)s; (void)a; (void)r; return ENOTSUP; }
+HOST_WEAK void kl_system_power_get_state(const struct kl_system *s, struct kl_power_state *st) { (void)s; if (st) memset(st, 0, sizeof(*st)); }
+
+HOST_WEAK int kl_system_print_cancel(struct kl_system *s, uint32_t j, uint32_t *r) { (void)s; (void)j; (void)r; return ENOTSUP; }
+HOST_WEAK size_t kl_system_print_jobs_get(const struct kl_system *s, struct kl_print_job *j, size_t cap) { (void)s; (void)j; (void)cap; return 0U; }
+HOST_WEAK int kl_system_printers_add(struct kl_system *s, unsigned pr, const char *h, unsigned po, const char *pa, uint32_t *r) { (void)s; (void)pr; (void)h; (void)po; (void)pa; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_printers_edit(struct kl_system *s, uint32_t pr, const char *n, const char *pa, uint32_t *r) { (void)s; (void)pr; (void)n; (void)pa; (void)r; return ENOTSUP; }
+HOST_WEAK size_t kl_system_printers_get(const struct kl_system *s, struct kl_printer *p, size_t cap) { (void)s; (void)p; (void)cap; return 0U; }
+HOST_WEAK int kl_system_printers_remove(struct kl_system *s, uint32_t pr, uint32_t *r) { (void)s; (void)pr; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_printers_set_default(struct kl_system *s, uint32_t pr, uint32_t *r) { (void)s; (void)pr; (void)r; return ENOTSUP; }
+
+HOST_WEAK int kl_system_sharing_add_rdp_user(struct kl_system *s, const char *p, uint32_t *r) { (void)s; (void)p; (void)r; return ENOTSUP; }
+HOST_WEAK void kl_system_sharing_get_rdp_state(const struct kl_system *s, struct kl_rdp_state *st) { (void)s; if (st) memset(st, 0, sizeof(*st)); }
+HOST_WEAK void kl_system_sharing_get_state(const struct kl_system *s, struct kl_sharing_state *st) { (void)s; if (st) memset(st, 0, sizeof(*st)); }
+HOST_WEAK int kl_system_sharing_query(struct kl_system *s, uint32_t *r) { (void)s; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_sharing_query_rdp(struct kl_system *s, uint32_t *r) { (void)s; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_sharing_set_rdp(struct kl_system *s, unsigned on, uint32_t *r) { (void)s; (void)on; (void)r; return ENOTSUP; }
+HOST_WEAK int kl_system_sharing_set_ssh(struct kl_system *s, unsigned on, uint32_t *r) { (void)s; (void)on; (void)r; return ENOTSUP; }
+
+HOST_WEAK int kl_system_take_phone_event(struct kl_system *s, struct kl_phone_event *e) { (void)s; (void)e; return 0; }

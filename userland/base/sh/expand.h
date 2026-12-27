@@ -79,6 +79,12 @@ int sh_expand_arithmetic(const char *, const struct sh_expand_context *,
 
 void sh_fields_free(struct sh_field_list *);
 
+/* Drops cached character positions for a value about to be freed. */
+void sh_expand_invalidate_value(const char *);
+
+/* Drops all cached character positions after a locale change. */
+void sh_expand_invalidate_character_cache(void);
+
 /*
  * Set when the last failed expansion was one the shell must stop for: an
  * unset parameter under set -u, or ${name?word}.  A shell that is not

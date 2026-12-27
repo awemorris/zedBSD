@@ -12,33 +12,104 @@ Letters are typed in romaji and make hiragana. These keys apply to Japanese; the
 .PP
 The marks \fB\-\fR \fB,\fR \fB.\fR \fB[\fR \fB]\fR \fB/\fR type the Japanese long vowel mark, comma, full stop, corner brackets and middle dot. Every other ASCII mark, such as \fB?\fR and \fB!\fR, is typed in full width; digits stay in half width. The keys of the numeric keypad go to the application as they are while nothing is being composed, and join the text being composed otherwise (the digits with Num Lock on). The marks \fB:\fR \fB%\fR \fB/\fR \fB.\fR \fB,\fR typed right after a digit of the text being composed also stay in half width, as in 12:30, 50%, 12/25, 3.5 and 1,000. After a conversion the half\-width form of the marks is the last candidate. In a word begun with a capital letter, and in direct input, marks stay in half width.
 .PP
-These keys act while text is being composed or converted. While nothing is composed they go to the application.
+The keys follow the default keys of ATOK. On a Japanese keyboard, Henkan chooses Japanese from direct input, and direct input from Japanese while nothing is composed and no Shift, Ctrl, Alt or Super key is held; Muhenkan turns between direct input and Japanese, committing what is composed; with Shift or Ctrl while Japanese text is composed, it does nothing. The keys listed below act while text is being composed or converted; while nothing is composed they go to the application.
+.SS While kana are being typed
 .TP
-Space
-Converts the text, then chooses the next candidate.
+Space, Henkan, Up, Ctrl+Up, Ctrl+Down
+Converts the whole text.
 .TP
-Enter
-Commits the text.
+Enter, Ctrl+M, Down, Ctrl+N
+Commits the text as it is.
+.TP
+Left, Right, Ctrl+K, Ctrl+L
+Moves the cursor one character. Letters typed are put at the cursor.
+.TP
+Ctrl+Left, Ctrl+Right
+Moves the cursor to the start or the end of the text.
+.TP
+Backspace, Ctrl+H
+Deletes the character before the cursor.
+.TP
+Delete, Ctrl+G
+Deletes the character after the cursor.
+.TP
+Shift+Down
+Commits the first character of the text.
 .TP
 Escape
-Goes back from a conversion to the kana, and from the kana to nothing.
+Drops the text.
+.PP
+Moving the cursor and deleting after it first end the letters that do not yet make a kana: a lone n becomes a kana, and other letters stay as typed.
+.SS While a conversion is shown
+.TP
+Space, Shift+Space, Ctrl+Down
+Chooses the next candidate. The candidate window opens the first time another candidate is asked for. After the length of the segment in focus was changed, it converts that segment and those after it instead.
+.TP
+Up, Ctrl+Up
+Chooses the candidate before.
+.TP
+Henkan, Shift+Henkan
+Shows the next page of the open candidate window, or the page before. Before the window opens, they choose the next candidate or the one before.
+.TP
+Shift+Down
+Commits the first character of the segment in focus, after the segments before it. What is left of the segment is converted again when it still shows the characters typed one for one (kana in either script, and marks), and otherwise stays as shown. What is left is not learned until a candidate or a form is chosen for it again.
+.TP
+Delete, Ctrl+G
+Deletes the first character of the segment in focus, leaving the other segments converted. What is left of it is treated as by Shift+Down. Held, it acts once.
+.TP
+Shift+Delete
+Deletes the segment in focus. Held, it acts once.
+.TP
+Page Down, Page Up
+Commits the first character of the segment in focus, or its last, after the segments before it, and drops the rest of that segment. Held, they act once.
+.TP
+1 to 9
+Chooses a candidate on the window's page and commits the text up to the segment in focus, on the top row or the numeric keypad; holding it does not go on to the segments after. While the window is open, 0 does nothing.
+.TP
+Left, Ctrl+K
+Makes the segment in focus one character shorter. It and the segments after it then show the characters typed, until converted again.
+.TP
+Right, Ctrl+L
+Makes it one character longer, with the same effect.
+.TP
+Shift+Left, Shift+Right
+Moves the focus to the segment before or after.
+.TP
+Ctrl+Left, Ctrl+Right
+Moves the focus to the first or the last segment.
+.TP
+Down, Ctrl+N
+Commits the text up to the segment in focus; the rest stays converted.
+.TP
+Enter, Ctrl+M
+Commits the whole text.
+.TP
+Backspace, Ctrl+H
+Goes back to the kana.
+.TP
+Escape
+Drops the text, as it does while kana are being typed.
+.PP
+A letter, or any other character typed, commits the conversion and starts a new text.
+.SS Forms
+These keys act on the whole text being typed, or on the segment in focus of a conversion. F7 pressed again turns the last character back to hiragana, one more each time; after all of them, katakana comes back. F9 and F10 pressed again write the letters in capitals, then with a capital first letter, then as typed. A character no letters were typed for (one kept from a word) stays as it is.
 .TP
 F6, Ctrl+U
-Writes the text, or the segment in focus of a conversion, in hiragana.
+Writes it in hiragana.
 .TP
 F7, Ctrl+I
 Writes it in katakana.
 .TP
-F8
+F8, Ctrl+O
 Writes it in half\-width katakana.
 .TP
-F9
+F9, Ctrl+P
 Writes the letters and marks typed, in full width.
 .TP
-F10
-Writes the letters and marks typed, in half width.
-.PP
-Any other key pressed with Ctrl commits the text and goes to the application.
+F10, Ctrl+@
+Writes the letters and marks typed, in half width. On a US keyboard the key is Ctrl+[.
+.SS Other keys
+Shift, Ctrl, Alt, Super and Caps Lock pressed alone do nothing. Keys that ATOK uses for operations not provided here do nothing while text is composed: Shift+Backspace, Shift+F6, Ctrl+J, Ctrl+Tab, Ctrl+Space, Ctrl+Delete and Ctrl with the keys of the cursor block and F7 to F12 among them. Any other key pressed with Ctrl, Alt or Super commits the text and goes to the application.
 .SH ENVIRONMENT
 .TP
 WAYLAND_SOCKET

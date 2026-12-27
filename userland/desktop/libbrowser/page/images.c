@@ -6460,26 +6460,7 @@ page_cors_allows_origin(
 	size_t length,
 	int credentials)
 {
-	const char *value;
-	size_t value_length;
-	int allowed;
-
-	/* The origin the response names. */
-	if (headers == NULL)
-		return 0;
-	value = images_header_value(headers, length, "Access-Control-Allow-Origin", &value_length);
-	if (value == NULL)
-		return 0;
-	if (!credentials && value_length == 1U && value[0] == '*')
-		return 1;
-
-	/* Exactly the origin, and the credentials allowed for a request that had them. */
-	allowed = value_length == strlen(origin) && memcmp(value, origin, value_length) == 0;
-	if (allowed && credentials) {
-		value = images_header_value(headers, length, "Access-Control-Allow-Credentials", &value_length);
-		allowed = value != NULL && value_length == 4U && memcmp(value, "true", 4U) == 0;
-	}
-	return allowed;
+	return net_cors_allows_origin(origin, headers, length, credentials);
 }
 
 /*

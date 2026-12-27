@@ -1681,6 +1681,176 @@ net_http_header_origin_null(
 	return error;
 }
 
+/* Finds the first value of header name (lowercase) in newline-separated headers. */
+static const char *
+http_headers_find(
+	const char *headers,
+	size_t length,
+	const char *name,
+	size_t *value_length)
+{
+	const char *at;
+	const char *end;
+	const char *nl;
+	const char *value;
+	size_t line_length;
+
+	if (headers == NULL)
+		return NULL;
+	at = headers;
+	end = headers + length;
+	while (at < end) {
+		nl = memchr(at, '\n', (size_t)(end - at));
+		line_length = nl != NULL ? (size_t)(nl - at) : (size_t)(end - at);
+		if (line_length > 0 && at[line_length - 1U] == '\r')
+			line_length--;
+		if (http_header_value(at, line_length, name, &value, value_length))
+			return value;
+		if (nl == NULL)
+			break;
+		at = nl + 1;
+	}
+	return NULL;
+}
+
+/* Finds the sole value of header name (lowercase) in newline-separated headers; returns NULL when absent or duplicated. */
+static const char *
+http_headers_find_single(
+	const char *headers,
+	size_t length,
+	const char *name,
+	size_t *value_length)
+{
+	const char *at;
+	const char *end;
+	const char *nl;
+	const char *found;
+	const char *value;
+	size_t found_length;
+	size_t line_length;
+	size_t vlen;
+
+	if (headers == NULL)
+		return NULL;
+	found = NULL;
+	found_length = 0;
+	at = headers;
+	end = headers + length;
+	while (at < end) {
+		nl = memchr(at, '\n', (size_t)(end - at));
+		line_length = nl != NULL ? (size_t)(nl - at) : (size_t)(end - at);
+		if (line_length > 0 && at[line_length - 1U] == '\r')
+			line_length--;
+		if (http_header_value(at, line_length, name, &value, &vlen)) {
+			if (found != NULL)
+				return NULL;
+			found = value;
+			found_length = vlen;
+		}
+		if (nl == NULL)
+			break;
+		at = nl + 1;
+	}
+	if (found != NULL)
+		*value_length = found_length;
+	return found;
+}
+
+/* Tells whether response headers permit a CORS read from origin (serialized; "null" for an opaque origin). */
+int
+net_cors_allows_origin(
+	const char *origin,
+	const char *headers,
+	size_t length,
+	int credentials)
+{
+	const char *value;
+	size_t value_length;
+	int allowed;
+
+	/* Fetch CORS check: header list get combines duplicate lines with ", ", which cannot match an origin, "*", or "true". */
+	if (origin == NULL || headers == NULL)
+		return 0;
+	value = http_headers_find_single(headers, length, "access-control-allow-origin", &value_length);
+	if (value == NULL)
+		return 0;
+	if (!credentials && value_length == 1U && value[0] == '*')
+		return 1;
+	allowed = value_length == strlen(origin) && memcmp(value, origin, value_length) == 0;
+	if (allowed && credentials) {
+		value = http_headers_find_single(headers, length, "access-control-allow-credentials", &value_length);
+		allowed = value != NULL && value_length == 4U && memcmp(value, "true", 4U) == 0;
+	}
+	return allowed;
+}
+
+/* Tells whether a CORS redirect response from url may be followed. */
+int
+net_http_cors_redirect_allowed(
+	const struct net_url *url,
+	const char *req_headers,
+	int origin_changes,
+	int origin_tainted,
+	int credentials,
+	const char *resp_headers,
+	size_t resp_headers_length)
+{
+	const char *origin_value;
+	size_t origin_length;
+	struct wb_buffer origin_buf;
+	const char *origin;
+	int allowed;
+
+	/* Same-origin first hop requires no CORS check on the redirect response. */
+	if (origin_changes == 0 && !origin_tainted && net_http_header_origin_same(url, req_headers))
+		return 1;
+
+	/* Cross-origin or opaque-origin hop: verify the redirect response against the sent Origin (or "null"). */
+	wb_buffer_init(&origin_buf);
+	origin = "null";
+	if (!origin_tainted && req_headers != NULL) {
+		origin_value = http_headers_find(req_headers, strlen(req_headers), "origin", &origin_length);
+		if (origin_value != NULL && origin_length > 0) {
+			if (wb_buffer_append(&origin_buf, origin_value, origin_length) != 0) {
+				wb_buffer_release(&origin_buf);
+				return 0;
+			}
+			origin = wb_buffer_string(&origin_buf);
+		}
+	}
+	allowed = net_cors_allows_origin(origin, resp_headers, resp_headers_length,
+	    credentials == NET_CREDENTIALS_INCLUDE);
+	wb_buffer_release(&origin_buf);
+	return allowed;
+}
+
+/* Tells whether a CORS redirect from current to next is refused because next includes credentials. */
+int
+net_http_cors_redirect_credentials_refused(
+	const struct net_url *current,
+	const struct net_url *next,
+	const char *req_headers,
+	int origin_changes,
+	int origin_tainted)
+{
+	int cors_tainted;
+
+	/* Fetch HTTP-redirect fetch: only location URLs that include credentials can be rejected here. */
+	if (!net_url_includes_credentials(next))
+		return 0;
+
+	/* Response tainting is "cors" once a cross-origin hop or taint has occurred. */
+	cors_tainted = origin_changes > 0 || origin_tainted ||
+	    !net_http_header_origin_same(current, req_headers);
+	if (cors_tainted)
+		return 1;
+
+	/* Mode "cors" with credentials in locationURL whose origin differs from request's origin. */
+	if (!net_http_header_origin_same(next, req_headers))
+		return 1;
+	return 0;
+}
+
 /* Fetches a URL and follows its redirects, asking check (with rules; NULL for none) of each next one. */
 static int
 http_follow(
@@ -1743,6 +1913,15 @@ http_follow(
 			break;
 		}
 
+		/* A CORS fetch must pass a CORS check on every cross-origin redirect response before following it. */
+		if (current != NULL && current->mode == NET_MODE_CORS &&
+		    !net_http_cors_redirect_allowed(&url, current->headers,
+		    response->origin_changes, response->origin_tainted, current->credentials,
+		    wb_buffer_string(&response->headers), response->headers.length)) {
+			error = EACCES;
+			break;
+		}
+
 		/* The method after a redirect. */
 		if (current != NULL && (response->status == 303 || ((response->status == 301 || response->status == 302)
 		    && current->method != NULL && strcmp(current->method, "POST") == 0))) {
@@ -1769,6 +1948,15 @@ http_follow(
 		error = net_url_parse(wb_buffer_string(&location), location.length, &url, &next);
 		if (error != 0)
 			break;
+
+		/* Fetch HTTP-redirect fetch: reject credentials in Location for cross-origin or CORS-tainted CORS fetches. */
+		if (current != NULL && current->mode == NET_MODE_CORS &&
+		    net_http_cors_redirect_credentials_refused(&url, &next, current->headers,
+		    response->origin_changes, response->origin_tainted)) {
+			net_url_release(&next);
+			error = EACCES;
+			break;
+		}
 
 		/* It is asked of the rules before anything goes to it; a refused one ends the fetch. */
 		if (check != NULL && rules != NULL && check(rules, &next)) {

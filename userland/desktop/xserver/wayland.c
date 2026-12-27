@@ -1892,11 +1892,11 @@ wayland_keyboard_enter(
 	struct x11_wayland *wayland;
 	struct x11_surface *window;
 
-	/* Keys held when focus came are not typed. */
+	/* Keys held when focus came are not typed; the serial is kept for selections. */
 	(void)keyboard;
-	(void)serial;
 	(void)keys;
 	wayland = data;
+	wayland->serial = serial;
 
 	/* The X window of the surface (one the core opened). */
 	window = wayland_window_of(wayland, surface);
