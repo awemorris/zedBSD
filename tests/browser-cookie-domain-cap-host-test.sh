@@ -101,10 +101,14 @@ class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
 
 
-server = Server(("", 0), Handler)
+server = Server(("127.0.0.1", 0), Handler)
 port = server.server_address[1]
 thread = threading.Thread(target=server.serve_forever, daemon=True)
 thread.start()
+
+# Another loopback address on the same port, whose last two numbers are the first one's: a site of its own.
+near_server = Server(("127.1.0.1", port), Handler)
+threading.Thread(target=near_server.serve_forever, daemon=True).start()
 
 failed = 0
 try:
@@ -128,6 +132,8 @@ try:
 finally:
     server.shutdown()
     server.server_close()
+    near_server.shutdown()
+    near_server.server_close()
 
 if failed:
     print("browser-cookie-domain-cap-host-test: FAIL")
