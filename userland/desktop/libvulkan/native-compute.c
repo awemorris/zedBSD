@@ -371,7 +371,8 @@ native_blob_word(
 
 /*
  * Checks a dispatch against the device's limits and the program of the bound
- * pipeline, as the renderer does when it runs it.
+ * pipeline.  The renderer makes the same checks, the shape of the dispatch
+ * when it reads it and the rest against the program when it runs it.
  */
 static VkResult
 native_dispatch_check(

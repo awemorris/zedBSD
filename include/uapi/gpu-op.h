@@ -139,9 +139,12 @@
  * The protocol's version, and the first number of zedBSD's own commands.
  * Version 2 adds the video commands; version 1's numbers are
  * unchanged, and only a backend whose capset declares video is sent the
- * new ones.  The version records the protocol's revision; no code
- * compares it.  i915/dispatch.c routes GPU_OP_OWN_FIRST upward to the
- * video part.
+ * new ones.  The four native compute commands (0x10011 to 0x10014) are
+ * additions that leave the version as it is, sent only to a backend whose
+ * capset declares native compute.  The version records the protocol's
+ * revision; no code compares it.  i915/vk/vk-dispatch.c routes the video
+ * commands from GPU_OP_OWN_FIRST upward to the video part, and the native
+ * compute ones to vk/vk-native.c.
  */
 #define GPU_OP_PROTOCOL_VERSION	2U
 #define GPU_OP_OWN_FIRST	0x10000U

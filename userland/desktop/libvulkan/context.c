@@ -280,8 +280,8 @@ vulkan_context_open(
 	 * (GPU_OP_CREATE_RENDER_PASS2) for the render passes that resolve depth
 	 * or stencil, the native-compute bit its promise that it takes kernels
 	 * built for its instruction set (VK_ZEDBSD_native_compute); unknown
-	 * bits are ignored so a later renderer stays
-	 * usable.  A Venus host, which has no native word, is a Vulkan 1.1
+	 * bits are ignored so a later renderer stays usable.  A Venus host,
+	 * which has no native word, is a Vulkan 1.1
 	 * implementation and answers those queries itself, and the 1.2 ones
 	 * when its device is Vulkan 1.2 (instance.c asks only then).
 	 */

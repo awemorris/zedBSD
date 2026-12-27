@@ -1471,7 +1471,7 @@ VkResult
 vulkan_read_result(
 	struct vulkan_reader *reader);
 
-/* Video commands are recorded with the same framing as the ordinary vkCmd* calls. */
+/* Video coding and native kernel commands are recorded with the same framing as the ordinary vkCmd* calls. */
 VkBool32
 vulkan_command_record_begin(
 	struct VkCommandBuffer_T *command,

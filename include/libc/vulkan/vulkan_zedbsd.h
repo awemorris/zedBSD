@@ -36,14 +36,35 @@
  *    <uapi/gpu-native.h>).
  *  - vkCreateNativePipelineZEDBSD: a compute VkPipeline of one program blob
  *    (struct gpu_native_program and its sections).  It is bound with
- *    vkCmdBindPipeline and destroyed with vkDestroyPipeline, and it takes no
- *    vkCmdDispatch: an ordinary pipeline takes no native dispatch either.
+ *    vkCmdBindPipeline and destroyed with vkDestroyPipeline.  While it is
+ *    bound, vkCmdDispatch and vkCmdDispatchIndirect are refused, and an
+ *    ordinary pipeline takes no native dispatch.
  *  - vkGetBufferNativeAddressZEDBSD: the address the kernel's code uses for
  *    the first byte of a buffer bound to memory; it stays until the memory is
  *    freed.
  *  - vkCmdDispatchNativeZEDBSD: groupCount work-groups of localSize, with
  *    sharedBytes of local memory per group and exactly the program's
- *    push_bytes of arguments at pPush (a multiple of 4).
+ *    push_bytes of arguments at pPush (a multiple of 4).  After
+ *    vkCmdExecuteCommands no native pipeline is known to be bound: bind it
+ *    again before the next native dispatch.
+ *
+ * Failures appear as follows:
+ *
+ *  - A dispatch that breaks a rule (no native pipeline bound, the limits, the
+ *    size of the argument block, the local memory or the workgroup the
+ *    program requires), and vkCmdDispatch or vkCmdDispatchIndirect with a
+ *    native pipeline bound, records nothing, and vkEndCommandBuffer returns
+ *    VK_ERROR_INITIALIZATION_FAILED (VK_ERROR_FEATURE_NOT_PRESENT for a
+ *    native dispatch on a device that did not enable the extension).
+ *  - vkCreateNativePipelineZEDBSD answers VK_ERROR_INITIALIZATION_FAILED for
+ *    a malformed blob, VK_ERROR_FEATURE_NOT_PRESENT for one of another
+ *    instruction set, argument layout or width or beyond the device's limits,
+ *    and VK_ERROR_OUT_OF_HOST_MEMORY or VK_ERROR_OUT_OF_DEVICE_MEMORY when
+ *    memory is short.
+ *  - A dispatch the driver refuses when it is submitted loses the device,
+ *    except for a shortage of memory, which the submission reports.
+ *  - vkGetBufferNativeAddressZEDBSD of a buffer not bound to memory answers
+ *    VK_ERROR_INITIALIZATION_FAILED and gives 0.
  *
  * The code is not inspected: the device's page tables alone keep other
  * processes' memory from it.  An address outside the session's memory is

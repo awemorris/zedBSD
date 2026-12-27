@@ -643,7 +643,8 @@ vkResetCommandBuffer(
 }
 
 /*
- * Starts one video coding record with the ordinary recording framing.
+ * Starts one record of a command kept outside this file (video coding and
+ * native kernels) with the ordinary recording framing.
  */
 VkBool32
 vulkan_command_record_begin(
@@ -658,12 +659,13 @@ vulkan_command_record_begin(
 	if (!active)
 		return VK_FALSE;
 
-	/* Succeeded: the caller appends the video command's arguments. */
+	/* Succeeded: the caller appends the command's arguments. */
 	return VK_TRUE;
 }
 
 /*
- * Retains one complete video coding record in its command buffer.
+ * Retains one complete record, started by vulkan_command_record_begin, in its
+ * command buffer.
  */
 void
 vulkan_command_record_finish(

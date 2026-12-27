@@ -275,7 +275,9 @@ CONFIG_GPU_CONTROL_MS             ?= 10000
 
 # [GPU Native Compute]
 #  - Description: Take compute kernels already built for the GPU's
-#    instruction set (VK_ZEDBSD_native_compute).
+#    instruction set (VK_ZEDBSD_native_compute).  Only a driver that takes
+#    them names the extension (i915 on graphics version 12); with y the
+#    other drivers are as with n.
 #  - Depends: CONFIG_DRIVER_GPU
 CONFIG_GPU_NATIVE_COMPUTE         ?= n
 

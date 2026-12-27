@@ -347,3 +347,10 @@ effect, as for 1.1 (`libvulkan/version.c` decides a device's version).
 library and makes the renderer's framebuffer of the views named when a render
 pass begins (`tools/maintain-commands.noct` passes the command buffer to the
 begin encoder for that).
+
+## zedBSD's own declarations
+
+`vulkan_zedbsd.h` declares zedBSD's own additions (Zlib); it is not a copy of
+the Khronos registry. `tools/maintain-dispatch.noct` reads it too: the four
+commands of `VK_ZEDBSD_native_compute`, a device extension, bring the dispatch
+table from 248 to 252 records.
