@@ -1,0 +1,115 @@
+.TH MP1-ETHERNET 4
+.SH NAME
+mp1-ethernet \- Ethernet MAC of the Moonphaser SoC v1 (mp1)
+.SH SYNOPSIS
+.B CONFIG_DRIVER_MP1_ETHERNET=y
+.PP
+It is on in the default configuration of the mp1 platform.
+.SH DESCRIPTION
+The
+.B mp1-ethernet
+driver runs the Gigabit Ethernet MAC of the Moonphaser SoC v1 and publishes
+it as the network interface
+.BR en0 .
+The interface sends and receives Ethernet frames with an MTU of 1500, which
+cannot be changed, and offloads no checksum, segmentation or VLAN tag.
+.PP
+The MAC is found in the device tree as the enabled node compatible with
+.BR lumiere,mp1-gmac .
+A tree without such a node, or with the node disabled, has no interface.
+Of the node the driver uses
+.TP
+.B reg
+the registers of the MAC,
+.TP
+.B interrupts
+its interrupt line, and
+.TP
+.B local-mac-address
+the interface's address, six bytes.
+Without it, or when it is a group address or all zeros, the address is made of
+random bytes, marked as locally administered, anew at every boot.
+.SS The link
+The PHY's management bus is not wired to the chip, so the driver cannot ask
+the PHY for the link.
+The link is taken as up at 1000 Mbps full duplex from the moment the
+interface is brought up.
+Taking the cable out leaves the link up, and a peer that runs at 100 Mbps
+cannot be talked to.
+.SS Memory
+The MAC reaches memory between 2 GiB and 3 GiB and does not see the CPU's
+caches, unless the device tree says
+.B dma-coherent
+on the node or above it.
+The rings and buffers are therefore kept in uncached memory.
+A machine that cannot make uncached memory gets no interface, and the boot
+log says so.
+.SS Speed and losses
+Every received frame is copied out of uncached memory and its frame check
+sequence is computed by the CPU, so receiving is slow.
+When long frames arrive back to back, some of them are lost: the ring of 255
+receive descriptors fills while the driver is behind, and the MAC drops
+frames when memory answers its writes slowly.
+The protocols above the interface send them again.
+.PP
+A received frame whose check sequence does not match what arrived in memory,
+or whose length is not 64 to 1522 bytes with the check sequence, is dropped and
+counted as a receive error.
+.SS Recovery
+The MAC is never reset; it is stopped and its rings are built again.
+This happens when the MAC reports a DMA error, when its ring moves past the
+frames on it, or when a frame stays unsent for two seconds.
+The fourth such restart within a minute turns the interface off.
+An interface that is turned off stays off until the next boot.
+.SH DIAGNOSTICS
+.TP
+.B mp1-ethernet: en0 ready, MAC %02x:%02x:%02x:%02x:%02x:%02x, irq %u, coherent|uncached
+The interface was published; the last word says what memory its rings are in.
+.TP
+.B mp1-ethernet: en0: fixed 1000 Mbps link (the PHY's management bus is not wired)
+The interface was brought up.
+.TP
+.B mp1-ethernet: no address in the tree, using a random one
+.TP
+.B mp1-ethernet: no uncached memory for the rings; the interface is off
+The machine cannot keep the rings out of the caches.
+.TP
+.B mp1-ethernet: failed at %s (%d)
+The interface could not be brought up; the word names the step and the number
+is the error.
+.TP
+.B mp1-ethernet: en0: open failed (%d)
+The MAC could not be started.
+.TP
+.B mp1-ethernet: en0: %llu received frames were damaged in the MAC and dropped
+Frames arrived in memory with a wrong check sequence; the number is the total
+so far.
+The line is written at most once a minute.
+.TP
+.B mp1-ethernet: en0: a DMA error|the transmit head is out of range|the receive head is out of range|the transmitter stalled, restarting
+The MAC is stopped and started again.
+.TP
+.B mp1-ethernet: en0: restart failed (%d)
+The interface stays down until it is brought up again.
+.TP
+.B mp1-ethernet: en0: too many restarts; the interface is off
+.TP
+.B mp1-ethernet: en0: the DMA did not stop (status %08x); the interface is off
+The MAC may still write memory, so its memory is kept and the interface is not
+used again until the next boot.
+.TP
+.B mp1-ethernet: service thread unavailable (%d)
+A lost interrupt is not made up for, and the MAC is not restarted after a
+failure.
+.TP
+.B mp1-ethernet: interrupt release failed (%d); memory kept
+.TP
+.B mp1-ethernet: DMA release failed (%d)
+Resources of an interface that failed to come up could not be given back.
+.SH SEE ALSO
+.BR net (4),
+.BR ethernet (4),
+.BR ifconfig (8),
+.BR networkd (8),
+.BR dhcpc (8),
+.BR mp1-mmc (4)
