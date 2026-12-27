@@ -166,6 +166,8 @@ sh_set_builtin(
 	int index;
 	int status;
 	int explicit;
+	int controlled;
+	int active;
 
 	/* Without operands, lists the variables. */
 	if (argc < 2) {
@@ -188,7 +190,13 @@ sh_set_builtin(
 	}
 
 	/* Monitor mode takes effect at once. */
+	controlled = sh_job_control_active();
 	sh_job_control_init();
+
+	/* A shell that did no job control before now ignores the terminal's stops. */
+	active = sh_job_control_active();
+	if (active && !controlled)
+		sh_signals_for_job_control();
 
 	/*
 	 * The operands, or "--", replace the positional parameters, and

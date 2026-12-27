@@ -121,34 +121,49 @@ static int kill_send(const char *operand, int number);
 char *sh_node_text(struct sh_node *node);
 
 /*
- * Starts job control when the shell is interactive and on its terminal.
+ * Starts job control when the shell is interactive and on its terminal, and
+ * ends it when the monitor option is off.
+ *
+ * The set builtin calls this each time, also while a redirected loop or
+ * function has something else on standard input.  Job control that is on
+ * therefore stays on, and one started again uses the terminal it had.
  */
 void
 sh_job_control_init(
 	void)
 {
+	int descriptor;
 	int terminal;
 	pid_t foreground;
 	pid_t group;
 
 	/* Only an interactive shell with monitor on does job control. */
-	job_control = 0;
-	if (!sh_option[SH_OPT_INTERACTIVE] || !sh_option[SH_OPT_MONITOR])
+	if (!sh_option[SH_OPT_INTERACTIVE] || !sh_option[SH_OPT_MONITOR]) {
+		job_control = 0;
+		return;
+	}
+
+	/* Job control that is on needs no second start. */
+	if (job_control)
 		return;
 
+	/* The terminal of an earlier start, if any: standard input may be redirected now. */
+	descriptor = 0;
+	if (job_terminal >= 0)
+		descriptor = job_terminal;
+
 	/* The shell must already be the terminal's foreground group. */
-	terminal = isatty(0);
+	terminal = isatty(descriptor);
 	if (!terminal)
 		return;
-	foreground = tcgetpgrp(0);
+	foreground = tcgetpgrp(descriptor);
 	group = getpgrp();
 	if (foreground != group)
 		return;
 
 	/* Keeps a descriptor of the terminal that no redirection moves. */
-	if (job_terminal >= 0)
-		(void)close(job_terminal);
-	job_terminal = fcntl(0, F_DUPFD_CLOEXEC, 10);
+	if (job_terminal < 0)
+		job_terminal = fcntl(0, F_DUPFD_CLOEXEC, 10);
 	if (job_terminal < 0)
 		return;
 	shell_group = group;

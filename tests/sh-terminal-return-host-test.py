@@ -127,6 +127,18 @@ for name, line in [
     report(name, b"\nfront" in text and b"\nback" not in text, session)
     session.close()
 
+# Job control goes on after set ran while standard input was redirected.
+for name, line in [
+        ("job control after set in a redirected loop", b"while read l; do set -- $l; done < input.txt"),
+        ("job control turned on in a redirected group", b"set +m; { set -m; } < input.txt")]:
+    session = Session()
+    mark = session.send(line + b"; echo done-$((40+2))\n")
+    session.wait_for(b"done-42", mark)
+    session.send(b"/bin/sleep 1 &\n")
+    mark = session.send(b"fg; echo status-$?\n")
+    report(name, session.wait_for(b"status-0", mark, 5.0) and b"no job control" not in session.seen[mark:], session)
+    session.close()
+
 # A background command that takes the terminal does not end the shell.
 session = Session()
 mark = session.send(b"/usr/bin/python3 -I thief.py &\n")
@@ -151,6 +163,33 @@ passed = session.wait_for(b"second-42", mark, 5.0)
 mark = session.send(b"echo third-$((40+2))\n")
 passed = session.wait_for(b"third-42", mark, 5.0) and passed
 report("a shell in the background does not take the terminal", passed, session)
+session.close()
+
+# A shell that starts job control late is not stopped by its own terminal: it
+# keeps the trap it had, and its commands get the stops at their default.
+with open("stops.py", "w") as stream:
+    stream.write("import signal\n"
+                 "stops = [signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU]\n"
+                 "print('default-%d' % sum(signal.getsignal(s) == signal.SIG_DFL for s in stops))\n")
+session = Session()
+mark = session.send(b"PS1='inner> ' " + shell.encode() + b" -i &\n")
+# It has started without the terminal once reading its first line has stopped it.
+stopped = False
+for attempt in range(40):
+    session.send(b"jobs\n")
+    stopped = session.wait_for(b"Stopped", mark, 0.25)
+    if stopped:
+        break
+mark = session.send(b"fg\n")
+session.wait_for(b"\ninner> ", mark)
+late = mark
+session.send(b"trap 'echo caught-$((40+2))' TSTP; set -m\n")
+mark = session.send(b"/usr/bin/python3 -I stops.py\n")
+passed = session.wait_for(b"default-3", mark, 5.0) and stopped
+mark = session.send(b"/bin/true; X=1 /bin/true; kill -TSTP $$; echo second-$((40+2))\n")
+passed = session.wait_for(b"second-42", mark, 5.0) and passed
+passed = b"caught-42" in session.seen[mark:] and b"Stopped" not in session.seen[late:] and passed
+report("job control started late", passed, session)
 session.close()
 
 # A read that fails ends the shell, which says why.
