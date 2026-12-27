@@ -888,6 +888,7 @@ end_tickets(
 	device->generation++;
 	device->completed = device->fence_placed;
 	device->issued = device->fence_placed;
+	device->poll_word = 0U;
 	ghci_fence_write(device, device->fence_placed);
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
