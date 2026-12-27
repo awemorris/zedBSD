@@ -103,7 +103,7 @@ static uint32_t collection_find(const struct collection_table *table, vm_value k
 static int collection_put(struct vm_heap *heap, struct collection_table *table, vm_value key, vm_value value);
 static int collection_remove(struct vm_heap *heap, struct collection_table *table, vm_value key);
 static int collection_grow(struct collection_table *table);
-static int collection_rehash(struct collection_table *table, uint32_t bucket_count);
+static void collection_rehash(struct collection_table *table);
 
 /* The bits of the kinds collection_this accepts. */
 #define COLLECTION_MAP_BIT	0x1U
@@ -1285,17 +1285,18 @@ collection_remove(
 
 /*
  * Makes room for more entries: the removed ones are dropped when no walk
- * holds the table and they are many, otherwise the entries double.
+ * holds the table and they are many, otherwise the entries double.  A table
+ * that is refused the memory stays as it was.
  */
 static int
 collection_grow(
 	struct collection_table *table)
 {
 	struct collection_entry *entries;
+	uint32_t *buckets;
 	uint32_t capacity;
 	uint32_t from;
 	uint32_t to;
-	int status;
 
 	/* Many removed entries and no walk: they are dropped, the live ones moved up. */
 	if (table->holds == 0 && table->size < table->count / 2U) {
@@ -1307,11 +1308,9 @@ collection_grow(
 			to++;
 		}
 
-		/* The live entries are all there is now, with their chains rebuilt. */
+		/* The live entries are all there is now, with their chains rebuilt (no allocation). */
 		table->count = to;
-		status = collection_rehash(table, table->bucket_count);
-		if (status != 0)
-			return status;
+		collection_rehash(table);
 		return 0;
 	}
 
@@ -1321,52 +1320,47 @@ collection_grow(
 		capacity = table->capacity * 2U;
 	if (capacity < table->capacity)
 		return ENOMEM;
-	entries = realloc(table->entries, (size_t)capacity * sizeof(*entries));
-	if (entries == NULL)
+
+	/* The heads of as many chains, asked for before anything changes: a table with entries must have heads. */
+	buckets = malloc((size_t)capacity * sizeof(*buckets));
+	if (buckets == NULL)
 		return ENOMEM;
+	entries = realloc(table->entries, (size_t)capacity * sizeof(*entries));
+	if (entries == NULL) {
+		free(buckets);
+		return ENOMEM;
+	}
 	table->entries = entries;
 	table->capacity = capacity;
 
-	/* And as many chains, rebuilt. */
-	status = collection_rehash(table, capacity);
-	if (status != 0)
-		return status;
+	/* The new heads replace the old, with the chains rebuilt. */
+	free(table->buckets);
+	table->buckets = buckets;
+	table->bucket_count = capacity;
+	collection_rehash(table);
 
 	/* Succeeded: there is room. */
 	return 0;
 }
 
-/* Rebuilds the chains of a table with a number of heads (a power of two). */
-static int
+/* Rebuilds the chains of a table in the heads it has. */
+static void
 collection_rehash(
-	struct collection_table *table,
-	uint32_t bucket_count)
+	struct collection_table *table)
 {
-	uint32_t *buckets;
 	uint32_t index;
 	uint32_t bucket;
 
 	/* The heads, all empty. */
-	buckets = malloc((size_t)bucket_count * sizeof(*buckets));
-	if (buckets == NULL)
-		return ENOMEM;
-	for (index = 0; index < bucket_count; index++)
-		buckets[index] = COLLECTION_NONE;
+	for (index = 0; index < table->bucket_count; index++)
+		table->buckets[index] = COLLECTION_NONE;
 
 	/* Each live entry at the head of its chain. */
 	for (index = 0; index < table->count; index++) {
 		if (table->entries[index].key == VM_VALUE_EMPTY)
 			continue;
-		bucket = table->entries[index].hash & (bucket_count - 1U);
-		table->entries[index].chain = buckets[bucket];
-		buckets[bucket] = index;
+		bucket = table->entries[index].hash & (table->bucket_count - 1U);
+		table->entries[index].chain = table->buckets[bucket];
+		table->buckets[bucket] = index;
 	}
-
-	/* The new heads replace the old. */
-	free(table->buckets);
-	table->buckets = buckets;
-	table->bucket_count = bucket_count;
-
-	/* Succeeded: the chains are rebuilt. */
-	return 0;
 }
