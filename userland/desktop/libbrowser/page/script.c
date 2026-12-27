@@ -3896,6 +3896,7 @@ script_request_sync(
 	struct script_hop hop;
 	struct wb_buffer location;
 	struct wb_buffer exposed;
+	int64_t begun;
 	int opaque;
 	int cors;
 	int remote;
@@ -3920,6 +3921,7 @@ script_request_sync(
 	}
 
 	/* A web resource goes hop by hop; another is read with the method, headers and body, waited for. */
+	begun = wb_stats_now_us();
 	if (remote) {
 		error = script_hops_now(page, &access, &hop, &response);
 	} else {
@@ -3935,9 +3937,14 @@ script_request_sync(
 	}
 	opaque = 0;
 	cors = 0;
-	if (error == 0 && remote)
+	if (error == 0 && remote) {
 		error = script_access_check(page, &access, &hop, wb_buffer_string(&location), wb_buffer_string(&response.url),
 		    wb_buffer_string(&response.headers), response.headers.length, &opaque, &cors);
+		if (error == 0 && !hop.opaque_redirect && (request->window == NULL || request->window == page->window))
+			page_resource_timing_sync(page, "fetch", hop.first, wb_buffer_string(&response.url), hop.tainted,
+			    response.status, wb_buffer_string(&response.headers), response.headers.length,
+			    wb_buffer_string(&response.content_type), response.content_type.length, response.body.length, begun, 0);
+	}
 	script_hop_release(&hop);
 	wb_buffer_release(&location);
 	wb_buffer_init(&exposed);
@@ -4041,9 +4048,11 @@ script_request(
 		struct net_response response;
 		struct script_hop hop;
 		struct wb_buffer exposed;
+		int64_t begun;
 		int opaque;
 		int cors;
 
+		begun = wb_stats_now_us();
 		error = script_hop_init(&hop, wb_buffer_string(&location), request);
 		if (error == 0)
 			error = script_hops_now(page, &access, &hop, &response);
@@ -4051,9 +4060,14 @@ script_request(
 			net_response_init(&response);
 		opaque = 0;
 		cors = 0;
-		if (error == 0 && !hop.opaque_redirect)
+		if (error == 0 && !hop.opaque_redirect) {
 			error = script_access_check(page, &access, &hop, wb_buffer_string(&location), wb_buffer_string(&response.url),
 			    wb_buffer_string(&response.headers), response.headers.length, &opaque, &cors);
+			if (error == 0 && (request->window == NULL || request->window == page->window))
+				page_resource_timing_sync(page, "fetch", hop.first, wb_buffer_string(&response.url), hop.tainted,
+				    response.status, wb_buffer_string(&response.headers), response.headers.length,
+				    wb_buffer_string(&response.content_type), response.content_type.length, response.body.length, begun, 0);
+		}
 		wb_buffer_init(&exposed);
 		if (error == 0 && !opaque && cors)
 			error = script_cors_headers(wb_buffer_string(&response.headers), response.headers.length, access.include, &exposed);

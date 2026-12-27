@@ -570,6 +570,13 @@ struct page_modules {
 	int ahead_running;
 };
 
+/* A base URL of a child frame document and the url_epoch it was first seen at. */
+struct page_frame_base_mark {
+	uint32_t scope;
+	unsigned long epoch;
+	char *base;
+};
+
 /* A base URL of the document and the url_epoch it was first seen at (page_base_note). */
 struct page_base_mark {
 	unsigned long epoch;
@@ -878,6 +885,7 @@ struct page {
 	 * kept for, and the url_epoch the last one was noted at (valid: none is noted for another document).
 	 */
 	struct wb_vector base_marks;
+	struct wb_vector frame_base_marks;
 	const struct dom_document *base_marks_document;
 	unsigned long base_marks_epoch;
 	int base_marks_valid;
@@ -1550,6 +1558,8 @@ int page_policy_nosniff(const char *headers, size_t headers_length);
 int page_image_policy(struct page *page, struct bind_window *asker, const char *location, const char *reached, int quiet, int *refused);
 /* Notes the policies an <object>'s data is judged by, before a fetch of it, unless they are noted already (images.c). */
 void page_object_note_policies(struct dom_element *element);
+/* Shows an <object>'s fetched response as its image, without a second fetch; *shown tells whether it is one (images.c). */
+int page_images_object_adopt(struct page *page, struct dom_element *element, const char *location, const struct net_response *response, int *shown);
 /* Tells whether a response that forbids sniffing is refused, for its declared type, to a classic script or a style sheet (frame-policy.c). */
 int page_nosniff_refuses(int kind, const char *type, size_t type_length, const char *headers, size_t headers_length);
 /* The same, saying on a window's console why one is refused (frame-policy.c). */

@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /* A longer URL of an embedding document is not handed to a frame of another agent. */
 #define FRAME_ANCESTOR_URL_MAX	65536U
@@ -2886,6 +2887,7 @@ frame_load_activate(
 	int nosniff;
 	int attachment;
 	int framed;
+	int picture;
 	enum dom_document_content content;
 	struct page_document_choice choice;
 	const char *decided;
@@ -2893,6 +2895,7 @@ frame_load_activate(
 	const char *kept;
 	int differs;
 	int shown;
+	int image_shown;
 	int error;
 
 	/* A javascript: URL runs first; the load goes on only for a blank document it leaves in place. */
@@ -3021,11 +3024,16 @@ frame_load_activate(
 			return 0;
 		}
 
-		/* The headers may forbid the document to be shown in a frame: it then stays an empty one of this agent. */
-		if (permitted)
-			error = frame_load_embedding(load);
-		else
+		/*
+		 * The headers may forbid the document to be shown in a frame: it then stays an empty one of this agent.  They
+		 * say nothing of an object's picture, which is no document (one the type says is an SVG document is framed).
+		 */
+		picture = !framed && strncasecmp(wb_buffer_string(&load->response.content_type), "image/", 6U) == 0;
+		error = 0;
+		if (!permitted)
 			error = frame_load_refuse(load);
+		else if (!picture)
+			error = frame_load_embedding(load);
 		if (error != 0)
 			return error;
 
@@ -3143,6 +3151,18 @@ frame_load_activate(
 			if (error == ENOTSUP || error == EINVAL) {
 				/* The console is told the type that was decided, not only the declared one, or that none was declared. */
 				if (frame_load_is_object(load->element)) {
+					image_shown = 0;
+					if (load->element->tag == DOM_TAG_OBJECT)
+						error = page_images_object_adopt(load->page, load->element, wb_buffer_string(&load->requested), &load->response, &image_shown);
+					if (error == ENOMEM)
+						goto release_roots;
+					if (image_shown) {
+						frame_load_drop_handover(load);
+						if (parent != NULL && !parent->detached)
+							(void)bind_fire_event(parent, &load->element->node, "load", 0, &canceled);
+						error = 0;
+						goto release_roots;
+					}
 					nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
 					page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, &choice);
 					error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
@@ -4086,6 +4106,12 @@ frame_load_inline(
 		}
 		if (defer != NULL && async == NULL) {
 			error = page_script_defer(page, window, script, source);
+			if (error == ENOMEM)
+				return error;
+			return 0;
+		}
+		if (async != NULL) {
+			error = page_script_prepare_external(page, window, script, source, 0);
 			if (error == ENOMEM)
 				return error;
 			return 0;

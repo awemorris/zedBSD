@@ -503,6 +503,7 @@ page_images_init(
 	wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
 	wb_vector_init(&page->images_list, sizeof(struct dom_element *));
 	wb_vector_init(&page->svg_resources, sizeof(struct page_svg_resource *));
+	wb_vector_init(&page->frame_base_marks, sizeof(struct page_frame_base_mark));
 	page->images_list_valid = 0;
 	page->images_responsive = 0;
 }
@@ -948,6 +949,15 @@ page_images_release(
 		free(resource);
 	}
 	wb_vector_release(&page->svg_resources);
+
+	/* The base URLs noted for child frame documents. */
+	for (index = 0; index < page->frame_base_marks.count; index++) {
+		struct page_frame_base_mark *mark;
+
+		mark = wb_vector_at(&page->frame_base_marks, index);
+		free(mark->base);
+	}
+	wb_vector_release(&page->frame_base_marks);
 
 	/* The list of the elements that show them. */
 	wb_vector_release(&page->images_list);
@@ -1442,6 +1452,102 @@ images_source_value(
 	return error;
 }
 
+/* Records a child frame document's current base URL at its current url_epoch. */
+static int
+images_frame_base_note(
+	struct page *page,
+	struct dom_document *document)
+{
+	struct page_frame_base_mark mark;
+	struct page_frame_base_mark *existing;
+	struct net_url url;
+	struct wb_buffer base;
+	size_t index;
+	int error;
+
+	if (page == NULL || document == NULL || document == page->document)
+		return 0;
+	if (document->font_scope == 0U) {
+		page->font_scopes++;
+		document->font_scope = page->font_scopes;
+	}
+	existing = NULL;
+	for (index = page->frame_base_marks.count; index != 0; index--) {
+		existing = wb_vector_at(&page->frame_base_marks, index - 1U);
+		if (existing->scope == document->font_scope)
+			break;
+		existing = NULL;
+	}
+	if (existing != NULL && existing->epoch == document->url_epoch)
+		return 0;
+	wb_buffer_init(&base);
+	error = bind_reflection_base(document, &url);
+	if (error == 0) {
+		error = net_url_serialize(&url, 0, &base);
+		net_url_release(&url);
+	} else if (error != ENOMEM) {
+		wb_buffer_release(&base);
+		return 0;
+	}
+	if (error != 0) {
+		wb_buffer_release(&base);
+		return error;
+	}
+	if (existing != NULL && strcmp(existing->base, wb_buffer_string(&base)) == 0) {
+		wb_buffer_release(&base);
+		return 0;
+	}
+	mark.scope = document->font_scope;
+	mark.epoch = document->url_epoch;
+	mark.base = strdup(wb_buffer_string(&base));
+	wb_buffer_release(&base);
+	if (mark.base == NULL)
+		return ENOMEM;
+	error = wb_vector_push(&page->frame_base_marks, &mark);
+	if (error != 0) {
+		free(mark.base);
+		return error;
+	}
+	if (page->frame_base_marks.count > 64U) {
+		existing = wb_vector_at(&page->frame_base_marks, 0);
+		free(existing->base);
+		for (index = 1U; index < page->frame_base_marks.count; index++) {
+			existing = wb_vector_at(&page->frame_base_marks, index);
+			*(struct page_frame_base_mark *)wb_vector_at(&page->frame_base_marks, index - 1U) = *existing;
+		}
+		wb_vector_pop(&page->frame_base_marks);
+	}
+	return 0;
+}
+
+/* Finds the base URL of the epoch an iframe element's URL attribute was set in, or NULL. */
+static const char *
+images_frame_base_of(
+	struct page *page,
+	const struct dom_element *element)
+{
+	const struct page_frame_base_mark *mark;
+	const struct page_frame_base_mark *first;
+	uint32_t scope;
+	size_t index;
+
+	if (page == NULL || element == NULL || element->node.document == NULL || element->node.document == page->document)
+		return NULL;
+	scope = element->node.document->font_scope;
+	if (scope == 0U)
+		return NULL;
+	first = NULL;
+	for (index = page->frame_base_marks.count; index != 0; index--) {
+		mark = wb_vector_at(&page->frame_base_marks, index - 1U);
+		if (mark->scope != scope)
+			continue;
+		first = mark;
+		if (mark->epoch <= element->url_epoch)
+			return mark->base;
+	}
+	return first != NULL ? first->base : NULL;
+}
+
 /*
  * Writes the location a text of an element's source names, against the base
  * of the element's document; *found is 0 for a text that names nothing.
@@ -1482,17 +1588,25 @@ images_source_text(
 		else
 			error = page_resolve_href(page, href, location);
 	} else {
-		wb_buffer_init(&base);
-		error = bind_reflection_base(document, &url);
-		if (error == 0) {
-			error = net_url_serialize(&url, 0, &base);
-			net_url_release(&url);
-		} else if (error != ENOMEM) {
-			error = EINVAL;
+		error = images_frame_base_note(page, document);
+		if (error != 0)
+			return error;
+		base_of = images_frame_base_of(page, element);
+		if (base_of != NULL) {
+			error = page_resolve_location(base_of, href, location);
+		} else {
+			wb_buffer_init(&base);
+			error = bind_reflection_base(document, &url);
+			if (error == 0) {
+				error = net_url_serialize(&url, 0, &base);
+				net_url_release(&url);
+			} else if (error != ENOMEM) {
+				error = EINVAL;
+			}
+			if (error == 0)
+				error = page_resolve_location(wb_buffer_string(&base), href, location);
+			wb_buffer_release(&base);
 		}
-		if (error == 0)
-			error = page_resolve_location(wb_buffer_string(&base), href, location);
-		wb_buffer_release(&base);
 	}
 	if (error == EINVAL)
 		return 0;
@@ -2722,6 +2836,13 @@ images_load(
 	if (error != 0 || refused) {
 		wb_buffer_release(&location);
 		return error;
+	}
+
+	/* In async mode, the object's document load path performs the single HTTP fetch and hands image bodies back. */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT && page->loader != NULL &&
+	    net_loader_takes(wb_buffer_string(&location))) {
+		wb_buffer_release(&location);
+		return 0;
 	}
 
 	/* The location's image, fetched when it is new. */
@@ -5576,6 +5697,85 @@ images_pending_next(
 		}
 	}
 	return NULL;
+}
+
+/*
+ * Adopts an already-fetched HTTP response body for an HTML <object> as a
+ * decoded page image so the object's resource is not fetched a second time.
+ * Sets *shown to 1 when the response decoded as a picture.
+ */
+int
+page_images_object_adopt(
+	struct page *page,
+	struct dom_element *element,
+	const char *location,
+	const struct net_response *response,
+	int *shown)
+{
+	struct page_image *image;
+	const struct bind_origin *requester;
+	uint64_t governed;
+	size_t start;
+	size_t end;
+	int mode;
+	int nosniff;
+	int raster;
+	int svg;
+	int error;
+
+	*shown = 0;
+	if (page == NULL || element == NULL || location == NULL || response == NULL || response->body.length == 0)
+		return 0;
+	nosniff = page_policy_nosniff((const char *)response->headers.data, response->headers.length);
+	if (nosniff) {
+		if (page_mime_essence(wb_buffer_string(&response->content_type), response->content_type.length, &start, &end) != 0 ||
+		    end - start < 6U || strncasecmp(wb_buffer_string(&response->content_type) + start, "image/", 6U) != 0)
+			return 0;
+	}
+	raster = img_sniff(response->body.data, response->body.length) != IMG_UNKNOWN;
+	svg = !raster && response->content_type.length >= 13U &&
+	    strncasecmp(wb_buffer_string(&response->content_type), "image/svg+xml", 13U) == 0;
+	if (!raster && !svg)
+		return 0;
+	mode = images_mode(element);
+	requester = images_element_origin(page, element);
+	governed = images_kept_governed(page, element, location);
+	image = images_find(page, location, mode, requester, governed);
+	if (image == NULL) {
+		image = calloc(1, sizeof(*image));
+		if (image == NULL)
+			return ENOMEM;
+		image->location = strdup(location);
+		if (image->location == NULL) {
+			free(image);
+			return ENOMEM;
+		}
+		image->page = page;
+		image->mode = mode;
+		image->governed = governed;
+		image->requester = *requester;
+		image->initiator = "object";
+		error = wb_vector_push(&page->images, &image);
+		if (error != 0) {
+			images_free(image);
+			return error;
+		}
+		image->location_hash = images_index_hash(image->location, image->mode);
+		images_index_add(page, image);
+		images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : location,
+		    response->origin_changes, (const char *)response->headers.data, response->headers.length);
+		error = images_decode(page, image, response->body.data, response->body.length);
+		if (error != 0)
+			image->failed = 1;
+		images_note_settled(page, 0);
+	}
+	image->unwatched_use = 1;
+	*shown = !image->failed && !images_on_way(image);
+	if (*shown) {
+		page->images_generation++;
+		dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+	}
+	return 0;
 }
 
 /*
