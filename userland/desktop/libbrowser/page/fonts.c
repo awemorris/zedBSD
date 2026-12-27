@@ -1917,8 +1917,12 @@ fonts_start(
 				send.hop_rules = wb_buffer_string(&csp_rules);
 			}
 		}
-		if (error == 0)
+		if (error == 0) {
+			send.keep_kind = 1;
+			net_http_set_kind(NET_FETCH_FONT);
 			error = net_http_fetch_send(page_cookies(page), location, &send, &response);
+			net_http_set_kind(NET_FETCH_DOCUMENT);
+		}
 		if (error == EPERM && response.url.length != 0)
 			(void)fonts_policy_refused(page, font, location, wb_buffer_string(&response.url));
 		if (error == 0 && response.url.length != 0 && strcmp(wb_buffer_string(&response.url), location) != 0) {
