@@ -1246,7 +1246,7 @@ canvas_source_trace(
 
 	source = (struct canvas_source_cell *)cell;
 	if (source->object != NULL)
-		vm_heap_mark_value(visitor->heap, vm_value_cell(source->object));
+		VM_HEAP_TRACE_FIELD(visitor->heap, source->object);
 }
 
 /* Lets go of a gradient's stops or a pattern's picture. */
