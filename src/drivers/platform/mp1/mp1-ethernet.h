@@ -24,8 +24,9 @@
  * neither the MAC's node nor a node above it says so.  Reports ENOENT for a
  * tree without the MAC or with it switched off (and writes nothing to the
  * log), ENOTSUP when the DMA does not see the caches and no uncached memory
- * can be had, ENODEV for registers that answer nothing, EALREADY for a second
- * call, or the errno of the step that failed.  Every failure but ENOENT is
+ * can be had, ENODEV for registers that answer nothing, EBUSY for a DMA that
+ * does not stop, EALREADY for a second call, or the errno of the step that
+ * failed.  Every failure but ENOENT is
  * logged.  The interface is left closed.  Call it from the boot thread, with
  * interrupts on.
  */

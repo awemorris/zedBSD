@@ -43,7 +43,7 @@
  * the network worker has drained the rings.  A service thread wakes the
  * worker every 20 ms, so a lost interrupt only delays a frame, and restarts
  * a MAC that reports a DMA error, moves its head past the frames on the ring
- * or stops sending.
+ * or stops sending; without that thread the interface is not published.
  */
 
 #include <drivers/platform/mp1/mp1-ethernet.h>
@@ -89,8 +89,20 @@
 #define MP1_ETHERNET_RX_HEAD		0x38U
 #define MP1_ETHERNET_RX_TAIL		0x3cU
 
+/*
+ * The MAC's read-only counters, which only the logs read: the frames sent and
+ * received, the received frames with a bad CRC and the frames thrown away.
+ *
+ * Values referenced: Lumiere GPU aa6d37ee rtl/soc/mp1/eth/mp_eth_gmii.v
+ * (the register read cases)
+ */
+#define MP1_ETHERNET_TX_COUNT		0x50U
+#define MP1_ETHERNET_RX_COUNT		0x54U
+#define MP1_ETHERNET_RX_CRC_ERRORS	0x58U
+#define MP1_ETHERNET_RX_DROPS		0x5cU
+
 /* The end of the registers used, which the node's reg must cover. */
-#define MP1_ETHERNET_REGISTERS_END	0x40U
+#define MP1_ETHERNET_REGISTERS_END	0x60U
 
 /*
  * The only two values the control register is ever given.  Both keep the
@@ -265,11 +277,13 @@ struct mp1_ethernet {
 	 * opened lets the producers and the poll touch the rings; dead says
 	 * the DMA did not stop, after which neither the rings nor the buffers
 	 * are touched again; needs_restart asks the service thread to restart
-	 * the MAC, for the reason restart_reason names.
+	 * the MAC, for the reason restart_reason names; restarting says it is
+	 * doing so, and the closed gate is only for the moment.
 	 */
 	bool opened;
 	bool dead;
 	bool needs_restart;
+	bool restarting;
 	const char *restart_reason;
 
 	/* When the transmitter last made progress, in ticks. */
@@ -332,7 +346,11 @@ static int check_reach(const struct drv_dma_buffer *buffer);
 static void release_unpublished(struct mp1_ethernet *device);
 static int choose_mac(struct mp1_ethernet *device, const struct drv_fdt *fdt, uint32_t node);
 static int publish_interface(struct mp1_ethernet *device);
+static int create_service(struct mp1_ethernet *device);
+static void abort_service(struct mp1_ethernet *device);
 static void start_service(struct mp1_ethernet *device);
+static int wait_idle(const struct mp1_ethernet *device, uint32_t *status);
+static void log_statistics(struct mp1_ethernet *device);
 static int quiesce(struct mp1_ethernet *device);
 static int prepare_rings(struct mp1_ethernet *device);
 static void arm_receive(struct mp1_ethernet *device, unsigned index);
@@ -361,6 +379,7 @@ drv_mp1_ethernet_attach(
 	uint64_t size;
 	uint32_t node;
 	uint32_t control;
+	uint32_t status;
 	uint32_t length;
 	void *mapped;
 	bool enabled;
@@ -429,6 +448,15 @@ drv_mp1_ethernet_attach(
 	/* Stops whatever an earlier stage of the boot left running, and takes no interrupt. */
 	write_register(device, MP1_ETHERNET_CONTROL, MP1_ETHERNET_CONTROL_STOP);
 	write_register(device, MP1_ETHERNET_IRQ_ENABLE, 0);
+	(void)read_register(device, MP1_ETHERNET_CONTROL);
+
+	/* A DMA that does not stop may write anywhere: no memory is taken for it. */
+	error = wait_idle(device, &status);
+	if (error != 0) {
+		kern_logf("mp1-ethernet: the DMA did not stop (status %08x); the interface is off\n", status);
+		release_unpublished(device);
+		return error;
+	}
 
 	/* Allocates the rings and buffers, uncached unless the DMA sees the caches. */
 	stage = "DMA memory";
@@ -469,13 +497,21 @@ drv_mp1_ethernet_attach(
 		goto fail;
 	device->irq_registered = true;
 
-	/* Publishes the network interface. */
-	stage = "network interface";
-	error = publish_interface(device);
+	/* Makes the thread that wakes the worker and restarts a stuck MAC, not yet running. */
+	stage = "service thread";
+	error = create_service(device);
 	if (error != 0)
 		goto fail;
 
-	/* Starts the thread that wakes the worker and restarts a stuck MAC. */
+	/* Publishes the network interface. */
+	stage = "network interface";
+	error = publish_interface(device);
+	if (error != 0) {
+		abort_service(device);
+		goto fail;
+	}
+
+	/* Lets the service thread run now that there is an interface to serve. */
 	start_service(device);
 
 	/* Reports the MAC ready. */
@@ -774,7 +810,7 @@ choose_mac(
 
 	/* Marks it locally administered and unicast, so it cannot clash with a vendor's. */
 	device->mac[0] = (uint8_t)((device->mac[0] & 0xfeU) | 0x02U);
-	kern_logf("mp1-ethernet: no address in the tree, using a random one\n");
+	kern_logf("mp1-ethernet: no address in the tree, using a random one, which another board may have too\n");
 
 	/* Succeeded: the made-up address. */
 	return 0;
@@ -812,25 +848,133 @@ publish_interface(
 	return 0;
 }
 
-/* Starts the thread that wakes the worker after a lost interrupt and restarts a stuck MAC. */
-static void
-start_service(
+/*
+ * Makes the thread that wakes the worker after a lost interrupt and restarts a
+ * stuck MAC.  It does not run until start_service().
+ */
+static int
+create_service(
 	struct mp1_ethernet *device)
 {
 	int error;
 
-	/* Creates the thread; without it only the interrupt moves frames. */
+	/* Creates the thread, without which a stuck MAC would stay stuck. */
 	error = kthread_create(service_worker, device, SCHED_PRIORITY_DEFAULT, &device->service_thread);
-	if (error != 0) {
-		kern_logf("mp1-ethernet: service thread unavailable (%d)\n", error);
-		return;
-	}
+	if (error != 0)
+		return error;
 
+	/* Succeeded: the thread waits to be started. */
+	return 0;
+}
+
+/* Destroys the service thread of an attach that failed before starting it. */
+static void
+abort_service(
+	struct mp1_ethernet *device)
+{
+	int error;
+
+	/* A thread that never ran can always be destroyed. */
+	error = thread_abort_new(device->service_thread);
+	if (error != 0)
+		kern_logf("mp1-ethernet: service thread release failed (%d)\n", error);
+	device->service_thread = NULL;
+}
+
+/* Starts the service thread on the published interface. */
+static void
+start_service(
+	struct mp1_ethernet *device)
+{
 	/* Keeps the interface for the thread, which lives as long as the system. */
 	net_device_ref(device->net);
 
 	/* Lets it run. */
 	thread_start(device->service_thread);
+}
+
+/*
+ * Waits, asleep between the looks, until both BUSY bits are clear.  The last
+ * status read is returned in *status.
+ *
+ * Returns 0 with the DMA idle, or EBUSY when a look taken after the limit
+ * passed still shows it busy.
+ */
+static int
+wait_idle(
+	const struct mp1_ethernet *device,
+	uint32_t *status)
+{
+	uint64_t deadline;
+	uint64_t now;
+
+	/* Waits for the frame the DMA is moving to be done. */
+	deadline = clock_ticks_ceil() + kern_ms_to_ticks(MP1_ETHERNET_QUIESCE_MS);
+	for (;;) {
+		/*
+		 * Takes the time before the look, so that a thread kept off the
+		 * CPU between the two is not given up on by a look taken before
+		 * the limit.
+		 */
+		now = clock_ticks();
+
+		/* The DMA is idle once both BUSY bits are clear. */
+		*status = read_register(device, MP1_ETHERNET_STATUS);
+		if ((*status & MP1_ETHERNET_STATUS_BUSY) == 0)
+			return 0;
+
+		/* A DMA still busy after the limit is given up on. */
+		if (now >= deadline)
+			break;
+
+		/* Lets other threads run meanwhile. */
+		kern_usleep_range(MP1_ETHERNET_QUIESCE_SLEEP_US, MP1_ETHERNET_QUIESCE_SLEEP_US);
+	}
+
+	/* The DMA is stuck. */
+	return EBUSY;
+}
+
+/*
+ * Writes one line of what the MAC and the driver counted since boot, for a
+ * close or a restart.
+ */
+static void
+log_statistics(
+	struct mp1_ethernet *device)
+{
+	unsigned long irq;
+	uint64_t bad_length;
+	uint64_t bad_status;
+	uint64_t empty_interrupts;
+	uint32_t sent;
+	uint32_t received;
+	uint32_t crc_errors;
+	uint32_t drops;
+
+	/* Takes the MAC's counters and the driver's together. */
+	irq = spin_lock_irqsave(&device->lock);
+
+	sent = read_register(device, MP1_ETHERNET_TX_COUNT);
+	received = read_register(device, MP1_ETHERNET_RX_COUNT);
+	crc_errors = read_register(device, MP1_ETHERNET_RX_CRC_ERRORS);
+	drops = read_register(device, MP1_ETHERNET_RX_DROPS);
+	bad_length = device->bad_length;
+	bad_status = device->bad_status;
+	empty_interrupts = device->empty_interrupts;
+
+	spin_unlock_irqrestore(&device->lock, irq);
+
+	/* Writes them outside the lock. */
+	kern_logf("mp1-ethernet: %s: MAC sent %u, received %u, CRC errors %u, dropped %u; bad length %llu, bad status %llu, empty interrupts %llu\n",
+		  MP1_ETHERNET_NAME,
+		  sent,
+		  received,
+		  crc_errors,
+		  drops,
+		  (unsigned long long)bad_length,
+		  (unsigned long long)bad_status,
+		  (unsigned long long)empty_interrupts);
 }
 
 /*
@@ -846,42 +990,33 @@ quiesce(
 	struct mp1_ethernet *device)
 {
 	unsigned long irq;
-	uint64_t deadline;
-	uint64_t now;
 	uint32_t status;
+	int error;
 
-	/* Holds the MAC's interrupts off and stops both directions. */
+	/*
+	 * Holds the MAC's interrupts off and stops both directions.  The rings
+	 * are about to be built again or left alone, so a restart asked for
+	 * until now is met by this; none can be asked for again before a start.
+	 */
 	irq = spin_lock_irqsave(&device->lock);
 
+	device->needs_restart = false;
 	write_register(device, MP1_ETHERNET_IRQ_ENABLE, 0);
 	write_register(device, MP1_ETHERNET_CONTROL, MP1_ETHERNET_CONTROL_STOP);
 	(void)read_register(device, MP1_ETHERNET_CONTROL);
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* Waits for the frame the DMA is moving to be done, asleep between the looks. */
-	deadline = clock_ticks_ceil() + kern_ms_to_ticks(MP1_ETHERNET_QUIESCE_MS);
-	for (;;) {
-		/* The DMA is idle once both BUSY bits are clear. */
-		status = read_register(device, MP1_ETHERNET_STATUS);
-		if ((status & MP1_ETHERNET_STATUS_BUSY) == 0)
-			return 0;
-
-		/* A DMA that never stops is given up on. */
-		now = clock_ticks();
-		if (now >= deadline)
-			break;
-
-		/* Lets other threads run meanwhile. */
-		kern_usleep_range(MP1_ETHERNET_QUIESCE_SLEEP_US, MP1_ETHERNET_QUIESCE_SLEEP_US);
-	}
+	/* The DMA is idle once both BUSY bits are clear. */
+	error = wait_idle(device, &status);
+	if (error == 0)
+		return 0;
 
 	/* Gives the interface up; its memory stays with the MAC. */
 	irq = spin_lock_irqsave(&device->lock);
 
 	device->dead = true;
 	device->opened = false;
-	device->needs_restart = false;
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
@@ -1115,6 +1250,9 @@ mp1_ethernet_close(
 	if (!dead)
 		(void)quiesce(device);
 
+	/* Leaves what was counted in the log. */
+	log_statistics(device);
+
 	/* Lets the next change of the interface's state in. */
 	mutex_unlock(&device->transition);
 }
@@ -1153,7 +1291,10 @@ mp1_ethernet_transmit(
 	errors = 0;
 	irq = spin_lock_irqsave(&device->lock);
 
-	if (!device->opened) {
+	if (!device->opened && device->restarting) {
+		/* A restart closes the ring only for a moment: the frame is dropped, not the interface down. */
+		error = ENOBUFS;
+	} else if (!device->opened) {
 		error = ENETDOWN;
 	} else if (device->tx_producer - device->tx_consumer >= MP1_ETHERNET_TX_BUFFERS) {
 		/* Frees what the MAC finished before giving the ring up as full. */
@@ -1337,7 +1478,7 @@ reclaim_transmitted(
 	return errors;
 }
 
-/* Counts sent frames that failed on the wire. */
+/* Counts accepted frames that failed to be sent. */
 static void
 report_tx_errors(
 	struct net_device *net,
@@ -1552,7 +1693,7 @@ mp1_ethernet_interrupt(
 /*
  * Restarts a MAC that reported an error or stopped making progress: stopped,
  * the rings rebuilt from its heads and started again.  The frames on the
- * transmit ring are counted as dropped.  A fourth restart within a minute
+ * transmit ring are counted as send errors.  A fourth restart within a minute
  * gives the interface up.
  */
 static void
@@ -1590,27 +1731,36 @@ restart(
 	reason = device->restart_reason;
 	device->needs_restart = false;
 	device->opened = false;
+	device->restarting = true;
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* Says why. */
+	/* Says why, and what was counted so far. */
 	kern_logf("mp1-ethernet: %s: %s, restarting\n", MP1_ETHERNET_NAME, reason);
+	log_statistics(device);
 
 	/* Stops the MAC; a DMA that does not stop gives the interface up there. */
 	error = quiesce(device);
 	if (error != 0) {
+		irq = spin_lock_irqsave(&device->lock);
+
+		device->restarting = false;
+
+		spin_unlock_irqrestore(&device->lock, irq);
+
 		mutex_unlock(&device->transition);
 		return;
 	}
 
-	/* Counts the frames whose fate is unknown as dropped. */
-	device->net->tx_dropped += device->tx_producer - device->tx_consumer;
+	/* Counts the accepted frames whose fate is unknown as failed; the ring is closed, so they hold still. */
+	report_tx_errors(device->net, device->tx_producer - device->tx_consumer);
 
 	/* A MAC that keeps failing is left stopped. */
 	if (count >= MP1_ETHERNET_RESTART_LIMIT) {
 		irq = spin_lock_irqsave(&device->lock);
 
 		device->dead = true;
+		device->restarting = false;
 
 		spin_unlock_irqrestore(&device->lock, irq);
 
@@ -1630,6 +1780,7 @@ restart(
 		start_running(device);
 		device->opened = true;
 	}
+	device->restarting = false;
 
 	spin_unlock_irqrestore(&device->lock, irq);
 

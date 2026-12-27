@@ -29,6 +29,10 @@ its interrupt line, and
 the interface's address, six bytes.
 Without it, or when it is a group address or all zeros, the address is made of
 random bytes, marked as locally administered, anew at every boot.
+The kernel's random generator may not have much to draw on that early, so
+another board may make the same address; give boards that share a network a
+.B local-mac-address
+each.
 .SS The link
 The PHY's management bus is not wired to the chip, so the driver cannot ask
 the PHY for the link.
@@ -59,6 +63,9 @@ counted as a receive error.
 The MAC is never reset; it is stopped and its rings are built again.
 This happens when the MAC reports a DMA error, when its ring moves past the
 frames on it, or when a frame stays unsent for two seconds.
+The frames still waiting to be sent are thrown away and counted as send
+errors, and a frame sent while the MAC is restarted is refused as if the send
+queue were full.
 The fourth such restart within a minute turns the interface off.
 An interface that is turned off stays off until the next boot.
 .SH DIAGNOSTICS
@@ -69,10 +76,14 @@ The interface was published; the last word says what memory its rings are in.
 .B mp1-ethernet: en0: fixed 1000 Mbps link (the PHY's management bus is not wired)
 The interface was brought up.
 .TP
-.B mp1-ethernet: no address in the tree, using a random one
+.B mp1-ethernet: no address in the tree, using a random one, which another board may have too
 .TP
 .B mp1-ethernet: no uncached memory for the rings; the interface is off
 The machine cannot keep the rings out of the caches.
+.TP
+.B mp1-ethernet: the DMA did not stop (status %08x); the interface is off
+The MAC was still moving data when the boot looked at it, so no memory was
+given to it and no interface is published.
 .TP
 .B mp1-ethernet: failed at %s (%d)
 The interface could not be brought up; the word names the step and the number
@@ -98,9 +109,13 @@ The interface stays down until it is brought up again.
 The MAC may still write memory, so its memory is kept and the interface is not
 used again until the next boot.
 .TP
-.B mp1-ethernet: service thread unavailable (%d)
-A lost interrupt is not made up for, and the MAC is not restarted after a
-failure.
+.B mp1-ethernet: en0: MAC sent %u, received %u, CRC errors %u, dropped %u; bad length %llu, bad status %llu, empty interrupts %llu
+Written when the interface is brought down or restarted.
+The first four numbers are the MAC's own counts since it was last reset; the
+last three are the frames the driver threw away for their length or status and
+the interrupts that found nothing to do.
+.TP
+.B mp1-ethernet: service thread release failed (%d)
 .TP
 .B mp1-ethernet: interrupt release failed (%d); memory kept
 .TP

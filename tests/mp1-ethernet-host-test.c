@@ -139,6 +139,9 @@ static int tx_stalled;
 static int busy_stuck;
 static int inflight_rx;
 static int tx_error_next;
+static int slow_status;
+static int thread_fails;
+static int create_fails;
 
 /* The model's state around a stop. */
 static int busy_reads_left;
@@ -161,6 +164,10 @@ static unsigned sent_count;
 static struct frame_record *delivered;
 static unsigned delivered_count;
 static unsigned model_rx_dropped;
+static unsigned model_rx_accepted;
+
+/* The CRC error count the MAC's register gives, a value of its own to tell it apart. */
+#define MODEL_CRC_ERRORS	7U
 
 /* What the net stack stubs saw. */
 static struct net_device *interface;
@@ -192,6 +199,10 @@ static uint64_t now_us = 1000000;
 static unsigned sleeps;
 static void (*thread_entry)(void *);
 static unsigned threads_started;
+static unsigned threads_aborted;
+
+/* Runs once after a spinlock is released, when a scenario asks. */
+static void (*unlock_hook)(void);
 
 /* The mappings and the log. */
 static unsigned maps;
@@ -392,6 +403,7 @@ wire_receive(
 	descriptor->status = status;
 	descriptor->control = (control & 0x40000000U) | (uint32_t)stored;
 	mac.rx_head = (mac.rx_head + 1U) & 255U;
+	model_rx_accepted++;
 	if ((control & 0x40000000U) != 0)
 		mac.irq_status |= 2U;
 	return 1;
@@ -528,6 +540,13 @@ model_status(
 	if (busy_stuck)
 		return status | 3U;
 	if (busy_reads_left > 0) {
+		/* The look is the last busy one, and the thread is kept off the CPU after it. */
+		if (slow_status) {
+			slow_status = 0;
+			busy_reads_left = 1;
+			now_us += 30000U;
+			return status | 3U;
+		}
 		busy_reads_left--;
 		if (busy_reads_left > 0)
 			return status | 3U;
@@ -560,6 +579,14 @@ kern_mmio_read32(
 		return mac.tx_head;
 	case 0x38:
 		return mac.rx_head;
+	case 0x50:
+		return sent_count;
+	case 0x54:
+		return model_rx_accepted;
+	case 0x58:
+		return MODEL_CRC_ERRORS;
+	case 0x5c:
+		return model_rx_dropped;
 	default:
 		violation("a read of a register the driver has no use for");
 		return 0;
@@ -707,6 +734,8 @@ drv_dma_alloc_coherent(
 	size_t offset;
 
 	(void)device;
+	if (busy_reads_left > 0 || busy_stuck)
+		violation("memory taken for a MAC that is still busy");
 	if (size > dma_max_segment)
 		return EINVAL;
 	if (!dma_coherent_wanted && !alias_present)
@@ -779,6 +808,8 @@ spin_unlock_irqrestore(
 	if (spin_depth != 1)
 		violation("a free spinlock released");
 	spin_depth--;
+	if (unlock_hook != NULL)
+		unlock_hook();
 }
 
 int
@@ -864,8 +895,20 @@ kthread_create(
 {
 	(void)arg;
 	(void)priority;
+	if (thread_fails)
+		return ENOMEM;
 	thread_entry = entry;
 	*result = (struct thread *)&thread_entry;
+	return 0;
+}
+
+int
+thread_abort_new(
+	struct thread *thread)
+{
+	if (thread != (struct thread *)&thread_entry || threads_started != 0)
+		violation("a thread destroyed that was not a new one");
+	threads_aborted++;
 	return 0;
 }
 
@@ -874,6 +917,8 @@ thread_start(
 	struct thread *thread)
 {
 	(void)thread;
+	if (!interface_created)
+		violation("the service thread started without an interface");
 	threads_started++;
 }
 
@@ -987,6 +1032,10 @@ net_device_create(
 {
 	if (device->ops == NULL || device->ops->open == NULL || device->ops->transmit == NULL)
 		violation("an interface without its callbacks");
+	if (thread_entry == NULL)
+		violation("the interface published before the service thread was made");
+	if (create_fails)
+		return EEXIST;
 	interface_created = 1;
 	return 0;
 }
@@ -1654,6 +1703,7 @@ scenario_mac_node(
 	error = attach_tree(&options);
 	check(error == 0, "attach succeeds");
 	check(memcmp(interface->hwaddr, address, 6) == 0 && interface->hwaddr_len == 6, "the node's address");
+	check(strstr(log_text, "random one") == NULL, "no word of a random address");
 	error = interface->ops->open(interface);
 	check(error == 0, "open succeeds");
 	check(mac.mac_low == 0x22334455U && mac.mac_high == 0x80000211U, "MAC_LO and MAC_HI");
@@ -1671,6 +1721,7 @@ scenario_mac_random(
 	check(error == 0, "attach succeeds");
 	check((interface->hwaddr[0] & 1U) == 0 && (interface->hwaddr[0] & 2U) != 0, "unicast and locally administered");
 	check(interface->hwaddr[1] == 0x55, "the random bytes are used");
+	check(strstr(log_text, "which another board may have too") != NULL, "the log says the address may clash");
 	error = interface->ops->open(interface);
 	check(error == 0, "open succeeds");
 	check(mac.mac_high == (0x80000000U | ((uint32_t)interface->hwaddr[0] << 8) | interface->hwaddr[1]), "MAC_HI matches");
@@ -1880,6 +1931,9 @@ scenario_rx_bad_length(
 	check(interface->rx_errors == 5 && interface->rx_dropped == 5, "all errored and dropped");
 	check(packets_live == 0 && log_lines == lines, "no packet kept and nothing logged");
 	receive_one_good(5);
+	interface->ops->close(interface);
+	check(strstr(log_text, "en0: MAC sent 0, received 6, CRC errors 7, dropped 0; bad length 3, bad status 2, empty interrupts 0\n") != NULL,
+	      "close writes the counts");
 }
 
 static void
@@ -1980,6 +2034,8 @@ scenario_irq(
 	check(mac.irq_enable == 0 && mp1_ethernet_state.needs_restart, "a DMA error leaves no interrupt on");
 	(void)interface->ops->poll_receive(interface, 16);
 	check(mac.irq_enable == 0, "and the poll does not turn them on again");
+	interface->ops->close(interface);
+	check(strstr(log_text, "empty interrupts 1\n") != NULL, "the empty interrupt is counted in the close's line");
 }
 
 static void
@@ -2052,7 +2108,8 @@ scenario_dma_error(
 	tx_stalled = 0;
 	service_once(&mp1_ethernet_state);
 	check(strstr(log_text, "a DMA error, restarting") != NULL, "the restart is logged");
-	check(interface->tx_dropped == 1, "the frame left on the ring is counted");
+	check(strstr(log_text, "en0: MAC sent 5, received 5, CRC errors 7, dropped 0;") != NULL, "and the counts with it");
+	check(tx_errors_reported == 1, "the frame left on the ring is counted as a send error");
 	check(mac.control == 0xbbU && mac.irq_enable == 0x13U, "the MAC runs again");
 	traffic(300);
 }
@@ -2194,6 +2251,152 @@ scenario_lost_interrupt(
 	check(delivered_count == 1, "the frame arrives without an interrupt");
 }
 
+static int hook_fired;
+static int hook_transmit_error;
+
+/* At the restart's closing of the gate: a DMA error arrives, and a frame is sent. */
+static void
+error_in_restart(
+	void)
+{
+	uint8_t frame[100];
+
+	if (mp1_ethernet_state.opened || mp1_ethernet_state.needs_restart)
+		return;
+	unlock_hook = NULL;
+	hook_fired = 1;
+	mac.irq_status |= 0x10U;
+	handler(3, 1, handler_argument);
+	make_frame(frame, 100, 9);
+	hook_transmit_error = send_frame(frame, 100);
+}
+
+static unsigned
+occurrences(
+	const char *what)
+{
+	const char *at;
+	unsigned count;
+
+	count = 0;
+	for (at = strstr(log_text, what); at != NULL; at = strstr(at + 1, what))
+		count++;
+	return count;
+}
+
+/*
+ * The restart is for a head out of range, so the DMA error's interrupt is still
+ * on while it gets under way.
+ */
+static void
+scenario_restart_gap(
+	void)
+{
+	uint8_t frame[100];
+
+	open_at(0, 0);
+	tx_stalled = 1;
+	make_frame(frame, 100, 1);
+	(void)send_frame(frame, 100);
+	mac.tx_head = (mac.tx_head + 5U) & 255U;
+	unlock_hook = error_in_restart;
+	service_once(&mp1_ethernet_state);
+	unlock_hook = NULL;
+	check(hook_fired, "a DMA error arrived while the restart was under way");
+	check(hook_transmit_error == ENOBUFS, "a frame sent during the restart is ENOBUFS");
+	service_once(&mp1_ethernet_state);
+	service_once(&mp1_ethernet_state);
+	check(occurrences(", restarting") == 1 && mp1_ethernet_state.restart_count == 1, "the MAC is restarted once");
+	check(mac.control == 0xbbU && mac.irq_enable == 0x13U, "and runs");
+	tx_stalled = 0;
+	traffic(20);
+}
+
+static void
+scenario_slow_look(
+	void)
+{
+	open_at(0, 0);
+	slow_status = 1;
+	interface->ops->close(interface);
+	check(slow_status == 0, "a look was followed by a long wait");
+	check(!mp1_ethernet_state.dead && strstr(log_text, "did not stop") == NULL, "a DMA that stopped is not given up on");
+	check(interface->ops->open(interface) == 0, "and the interface opens again");
+}
+
+static void
+scenario_attach_busy(
+	void)
+{
+	struct tree_options options;
+	uint64_t start;
+	int error;
+
+	busy_stuck = 1;
+	options = board_tree();
+	start = now_us;
+	error = attach_tree(&options);
+	check(error == EBUSY, "a MAC that stays busy at the attach is EBUSY");
+	check(now_us - start >= 20000U && now_us - start <= 21000U, "after 20 ms");
+	check(dma_devices == 0 && block_count == 0, "no memory is taken");
+	check(log_lines == 1 && strstr(log_text, "the DMA did not stop") != NULL, "one line is logged");
+	check(writes_total == 2 && control_log[0] == 0xb8U && mac.irq_enable == 0, "the only writes are CTRL=0xB8 and IRQ_EN=0");
+	check(unmaps == maps && irq_registered == 0 && interface_created == 0, "nothing stays behind");
+}
+
+static void
+scenario_attach_waits(
+	void)
+{
+	struct tree_options options;
+	int error;
+
+	mac.control = 0xbbU;
+	options = board_tree();
+	error = attach_tree(&options);
+	check(error == 0, "a MAC left running is stopped, waited for and attached");
+	check(busy_reads_left == 0, "after it was idle");
+}
+
+static void
+failed_attach_left_nothing(
+	void)
+{
+	check(threads_started == 0, "no thread runs");
+	check(irq_registered == 0 && unmaps == maps && interface == NULL, "no handler, mapping or interface stays");
+	check(frees == block_count && dma_destroys == dma_devices, "all the memory is given back");
+}
+
+static void
+scenario_thread_fails(
+	void)
+{
+	struct tree_options options;
+	int error;
+
+	thread_fails = 1;
+	options = board_tree();
+	error = attach_tree(&options);
+	check(error == ENOMEM && interface_created == 0, "without the service thread nothing is published");
+	check(strstr(log_text, "failed at service thread") != NULL, "it is logged");
+	failed_attach_left_nothing();
+}
+
+static void
+scenario_publish_fails(
+	void)
+{
+	struct tree_options options;
+	int error;
+
+	create_fails = 1;
+	options = board_tree();
+	error = attach_tree(&options);
+	check(error == EEXIST, "a failed publication fails the attach");
+	check(threads_aborted == 1, "the thread is destroyed unstarted");
+	failed_attach_left_nothing();
+}
+
 /* The scenarios by name. */
 static const struct {
 	const char *name;
@@ -2234,6 +2437,12 @@ static const struct {
 	{ "busy-stuck", scenario_busy_stuck },
 	{ "open-stuck", scenario_open_stuck },
 	{ "lost-interrupt", scenario_lost_interrupt },
+	{ "restart-gap", scenario_restart_gap },
+	{ "slow-look", scenario_slow_look },
+	{ "attach-busy", scenario_attach_busy },
+	{ "attach-waits", scenario_attach_waits },
+	{ "thread-fails", scenario_thread_fails },
+	{ "publish-fails", scenario_publish_fails },
 };
 
 int
