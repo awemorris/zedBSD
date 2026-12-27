@@ -96,6 +96,7 @@ static void put_words(struct powervr_buffer *buffer, uint32_t offset, const uint
 static struct transfer_memory *transfer_keep_take(struct powervr_render *render, struct powervr_session *session);
 static bool transfer_keep_put(struct powervr_render *render, struct powervr_session *session, struct transfer_memory *memory);
 static void transfers_take(struct powervr_render *render, struct powervr_session *session, int all);
+static void transfer_list(struct powervr_render *render, struct powervr_session *session, struct transfer_memory *memory, uint32_t value);
 static void put_bytes(struct powervr_buffer *buffer, uint32_t offset, const uint8_t *bytes, size_t count);
 
 /*
@@ -177,7 +178,6 @@ transfer_run(
 	struct powervr_transfer_request single;
 	struct powervr_render_area row;
 	struct transfer_kick kick;
-	unsigned long enabled;
 	uint32_t index;
 	uint32_t kicks;
 	bool by_rows;
@@ -284,9 +284,10 @@ transfer_run(
 		}
 	}
 
-	/* A transfer the core may still run keeps its memory. */
+	/* A transfer the core may still run keeps its memory, listed until its value is reached. */
 	if (error == ETIMEDOUT) {
 		kern_logf("powervr: transfer did not finish; its memory stays with the core\n");
+		transfer_list(render, session, memory, kick.value);
 		session->abandoned = 1;
 		return error;
 	}
@@ -299,19 +300,7 @@ transfer_run(
 
 	/* Left running: the memory waits on the session's list, and the session's last work is the transfer. */
 	if (!kick.wait) {
-		memory->value = kick.value;
-		memory->next = NULL;
-		enabled = spin_lock_irqsave(&render->queue_lock);
-
-		if (session->transfers_done_tail != NULL) {
-			session->transfers_done_tail->next = memory;
-		} else {
-			session->transfers_done = memory;
-		}
-		session->transfers_done_tail = memory;
-
-		spin_unlock_irqrestore(&render->queue_lock, enabled);
-
+		transfer_list(render, session, memory, kick.value);
 		powervr_session_point_set(session, POWERVR_POINT_TRANSFER, kick.value);
 		return 0;
 	}
@@ -706,6 +695,31 @@ transfers_take(
 		if (all || !transfer_keep_put(render, session, memory))
 			transfer_release(render, session, memory);
 	}
+}
+
+/* Lists a transfer's memory after the session's others, until the transfer timeline reaches its value. */
+static void
+transfer_list(
+	struct powervr_render *render,
+	struct powervr_session *session,
+	struct transfer_memory *memory,
+	uint32_t value)
+{
+	unsigned long enabled;
+
+	/* The last of the list, which is taken oldest first. */
+	memory->value = value;
+	memory->next = NULL;
+	enabled = spin_lock_irqsave(&render->queue_lock);
+
+	if (session->transfers_done_tail != NULL) {
+		session->transfers_done_tail->next = memory;
+	} else {
+		session->transfers_done = memory;
+	}
+	session->transfers_done_tail = memory;
+
+	spin_unlock_irqrestore(&render->queue_lock, enabled);
 }
 
 /*
