@@ -179,6 +179,9 @@ powervr_render_start(
 	render->next_identity = 1;
 	spin_init(&render->queue_lock, LOCK_RANK_DEVICE, "powervr-queue");
 	spin_init(&render->buffer_guard, LOCK_RANK_DEVICE, "powervr-buffers");
+	error = mutex_init(&render->service_guard, LOCK_RANK_DEVICE, "powervr-service");
+	if (error != 0)
+		return error;
 	waitq_init(&render->service, "powervr-service");
 	waitq_init(&render->retired, "powervr-retired");
 	waitq_init(&render->reached, "powervr-reached");

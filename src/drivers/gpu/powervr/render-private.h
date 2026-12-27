@@ -622,6 +622,13 @@ struct powervr_render {
 	struct drv_gpu_device *device;
 	struct drv_gpu_ops ops;
 	struct powervr_gpu_memory table_memory;
+
+	/*
+	 * Held by the service around each pass and by a reset from end to end,
+	 * before the core's lock, so that no pass acts on the firmware a reset
+	 * replaces.
+	 */
+	struct mutex service_guard;
 	struct spinlock queue_lock;
 	struct wait_queue service;
 	struct wait_queue retired;

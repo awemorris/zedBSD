@@ -24,8 +24,8 @@
  * quarantine when the firmware stops answering.  A reset restarts the
  * firmware from the image kept in memory and frees what was kept.
  *
- * Lock order: the core's lock, then the queue lock; the buffer guard is
- * never held with either.
+ * Lock order: the service guard, the core's lock, then the queue lock; the
+ * buffer guard is never held with the core's lock or the queue lock.
  */
 
 #include <stddef.h>
@@ -2027,11 +2027,14 @@ powervr_render_reset(
 	unsigned long enabled;
 	int error;
 
+	/* No service pass runs beside the reset. */
+	render = device;
+	mutex_lock(&render->service_guard);
+
 	/*
 	 * Until the reset ends, nothing is asked of the firmware but its
 	 * restart, and every buffer let go is kept, to be freed at the end.
 	 */
-	render = device;
 	enabled = spin_lock_irqsave(&render->queue_lock);
 
 	render->faulted = 1;
@@ -2085,6 +2088,8 @@ powervr_render_reset(
 	spin_unlock_irqrestore(&render->queue_lock, enabled);
 
 	powervr_buffers_free(buffer);
+
+	mutex_unlock(&render->service_guard);
 
 	/* The firmware did not come back; the device stays lost. */
 	if (error != 0) {
@@ -2836,7 +2841,11 @@ service_thread(
 		unwoken = 0;
 		if (error == ETIMEDOUT)
 			unwoken = 1;
+		mutex_lock(&render->service_guard);
+
 		busy = service_pass(render, clock_ticks(), unwoken);
+
+		mutex_unlock(&render->service_guard);
 	}
 }
 
