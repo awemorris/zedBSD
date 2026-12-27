@@ -12,7 +12,7 @@ Letters are typed in romaji and make hiragana. These keys apply to Japanese; the
 .PP
 The marks \fB\-\fR \fB,\fR \fB.\fR \fB[\fR \fB]\fR \fB/\fR type the Japanese long vowel mark, comma, full stop, corner brackets and middle dot. Every other ASCII mark, such as \fB?\fR and \fB!\fR, is typed in full width; digits stay in half width. The keys of the numeric keypad go to the application as they are while nothing is being composed, and join the text being composed otherwise (the digits with Num Lock on). The marks \fB:\fR \fB%\fR \fB/\fR \fB.\fR \fB,\fR typed right after a digit of the text being composed also stay in half width, as in 12:30, 50%, 12/25, 3.5 and 1,000. After a conversion the half\-width form of the marks is the last candidate. In a word begun with a capital letter, and in direct input, marks stay in half width.
 .PP
-The keys follow the default keys of ATOK. On a Japanese keyboard, Henkan chooses Japanese from direct input, and direct input from Japanese while nothing is composed and no Shift, Ctrl, Alt or Super key is held; Muhenkan turns between direct input and Japanese, committing what is composed. The keys listed below act while text is being composed or converted; while nothing is composed they go to the application.
+The keys follow the default keys of ATOK. On a Japanese keyboard, Henkan chooses Japanese from direct input, and direct input from Japanese while nothing is composed and no Shift, Ctrl, Alt or Super key is held; Muhenkan turns between direct input and Japanese, committing what is composed; with Shift or Ctrl while Japanese text is composed, it does nothing. The keys listed below act while text is being composed or converted; while nothing is composed they go to the application.
 .SS While kana are being typed
 .TP
 Space, Henkan, Up, Ctrl+Up, Ctrl+Down
@@ -40,7 +40,7 @@ Moving the cursor and deleting after it first end the letters that do not yet ma
 .SS While a conversion is shown
 .TP
 Space, Shift+Space, Ctrl+Down, Shift+Down
-Chooses the next candidate. The candidate window opens at the second one asked for. After the length of the segment in focus was changed, it converts that segment and those after it instead.
+Chooses the next candidate. The candidate window opens the first time another candidate is asked for. After the length of the segment in focus was changed, it converts that segment and those after it instead.
 .TP
 Up, Ctrl+Up
 Chooses the candidate before.
@@ -52,7 +52,7 @@ Page Down, Page Up
 Shows the next page of candidates, or the page before.
 .TP
 1 to 9
-Chooses a candidate on the window's page and commits the text up to the segment in focus. While the window is open, 0 does nothing.
+Chooses a candidate on the window's page and commits the text up to the segment in focus, on the top row or the numeric keypad; holding it does not go on to the segments after. While the window is open, 0 does nothing.
 .TP
 Left, Ctrl+K
 Makes the segment in focus one character shorter. It and the segments after it then show the characters typed, until converted again.

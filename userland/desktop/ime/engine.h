@@ -117,7 +117,8 @@ struct ime_key {
  * The Wayland side turns it into input-method requests: the commit text
  * into commit_string, the preedit into set_preedit_string with its cursor
  * range (the segment in focus while converting), the candidates into the
- * popup, and pass_key into giving the key back on the virtual keyboard.
+ * popup, pass_key into giving the key back on the virtual keyboard, and
+ * no_repeat into not repeating the key.
  * The preedit is the whole of what is being composed after this key, not
  * a change to the last one.
  */
@@ -134,6 +135,8 @@ struct ime_output {
 	bool candidates_shown;
 	bool composing;
 	bool pass_key;
+	/* The key must not be repeated while held (a number that committed). */
+	bool no_repeat;
 };
 
 /*
