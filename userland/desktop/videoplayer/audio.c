@@ -28,6 +28,9 @@
 #define AUDIO_BUFFER		(AUDIO_RATE / 2U)
 #define AUDIO_PERIOD		(AUDIO_RATE / 50U)
 
+/* The longest the position heard runs on by itself between two reckonings of the sound service (us). */
+#define AUDIO_RUN_ON_US		50000U
+
 /*
  * Opens the playback stream (not started).  Returns 0, or an errno value
  * when there is no sound: the player then plays the picture alone.
@@ -191,6 +194,57 @@ vp_audio_clock_position(
 	position = kl_audio_stream_position(audio->stream, NULL);
 
 	/* Succeeded: the frames heard. */
+	return position;
+}
+
+/*
+ * Reports the position heard now, for timing pictures: the sound service
+ * reckons the position once for each piece it plays (about 21 ms, longer
+ * than a picture at 60 a second), so the last reckoning runs on at the
+ * stream's rate.  A reckoning from before since_us (the stream was not
+ * started, or was sought, since) stands still, and the position never runs
+ * past what was written.  since_us and now_us are of the monotonic clock.
+ */
+uint64_t
+vp_audio_clock_running(
+	const struct vp_audio *audio,
+	uint64_t since_us,
+	uint64_t now_us)
+{
+	uint64_t position;
+	uint64_t written;
+	uint64_t reckoned_us;
+	uint64_t elapsed_us;
+	int64_t time_ns;
+
+	/* None without a stream. */
+	if (!audio->created)
+		return 0;
+
+	/* The last reckoning, and when it was made. */
+	position = kl_audio_stream_position(audio->stream, &time_ns);
+	if (time_ns <= 0)
+		return position;
+
+	/* One from before the clock's start, or from this moment, stands as it is. */
+	reckoned_us = (uint64_t)time_ns / 1000U;
+	if (reckoned_us < since_us || reckoned_us >= now_us)
+		return position;
+
+	/* It runs on from there, but only for a while when the service tells nothing new. */
+	elapsed_us = now_us - reckoned_us;
+	if (elapsed_us > AUDIO_RUN_ON_US)
+		elapsed_us = AUDIO_RUN_ON_US;
+
+	/* Nothing past what was written is heard. */
+	written = kl_audio_stream_written(audio->stream);
+	if (written <= position)
+		return position;
+	position += elapsed_us * audio->rate / 1000000U;
+	if (position > written)
+		position = written;
+
+	/* Succeeded: the frames heard now. */
 	return position;
 }
 

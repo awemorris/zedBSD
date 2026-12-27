@@ -240,6 +240,7 @@ int vp_audio_flush(struct vp_audio *audio);
 uint64_t vp_audio_read_position(const struct vp_audio *audio);
 uint64_t vp_audio_write_position(const struct vp_audio *audio);
 uint64_t vp_audio_clock_position(const struct vp_audio *audio);
+uint64_t vp_audio_clock_running(const struct vp_audio *audio, uint64_t since_us, uint64_t now_us);
 void vp_audio_renew(struct vp_audio *audio);
 int vp_audio_lost(struct vp_audio *audio);
 size_t vp_audio_write(struct vp_audio *audio, const int16_t *samples, size_t frames);
