@@ -228,7 +228,12 @@ i915_close(
 	/* Releases the batches, the contexts and the address space under the device mutex. */
 	mutex_lock(&device->mutex);
 
-	/* Waits until the engine no longer runs this address space, before anything it uses goes. */
+	/*
+	 * Waits until the engine no longer runs this address space, before
+	 * anything it uses goes.  When that could not be reached, the space is
+	 * held: each batch below stays on the registry, and the hung context's
+	 * record stays with the worker.
+	 */
 	held = drv_i915_worker_vm_wait(device, session->vm);
 
 	/*
