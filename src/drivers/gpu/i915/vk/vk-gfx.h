@@ -1263,6 +1263,9 @@ int drv_i915_gfx_pipeline_prepare(struct i915_render_session *session, struct i9
 int drv_i915_gfx_compute_prepare(struct i915_render_session *session, struct i915_gfx_pipeline *pipeline);
 void drv_i915_gfx_pipeline_release(struct i915_gfx_pipeline *pipeline);
 
+/* Counts a workgroup's SIMD8 threads and writes their ID table (vk-pipeline-prepare.c). */
+void drv_i915_gfx_thread_ids(const uint32_t local_size[3], uint32_t *table, uint32_t *threads, uint32_t *right_mask);
+
 /*
  * Records one draw or indexed draw into the submission's batch, or runs it
  * to its end outside a submission (vk-draw.c).

@@ -353,6 +353,71 @@ drv_i915_gfx_pipeline_release(
 }
 
 /*
+ * Gives the SIMD8 threads of a workgroup of local_size[] invocations, the
+ * walker's right execution mask of the last thread and, when table is not
+ * NULL, writes the threads' ID table: for thread t of a group, channel c
+ * is the group's invocation 8 t + c, whose local ID along x, y and z and
+ * linear index go into the thread's four registers.  A channel past the
+ * group's invocations gets zeros; the dispatch does not run it.
+ *
+ * The table takes I915_SHADER_PER_THREAD_REGS registers of eight dwords a
+ * thread, so a caller sizes it from the threads of a first call without a
+ * table.  The sizes are the caller's to check.
+ */
+void
+drv_i915_gfx_thread_ids(
+	const uint32_t local_size[3],
+	uint32_t *table,
+	uint32_t *threads,
+	uint32_t *right_mask)
+{
+	uint32_t invocations;
+	uint32_t thread;
+	uint32_t channel;
+	uint32_t linear;
+	uint32_t base;
+	uint32_t size_x;
+	uint32_t size_y;
+	uint32_t remainder;
+
+	/* The group's invocations in SIMD8 threads. */
+	size_x = local_size[0];
+	size_y = local_size[1];
+	invocations = size_x * size_y * local_size[2];
+	*threads = (invocations + 7U) / 8U;
+
+	/* The last thread runs the channels of the group's remaining invocations, or all eight. */
+	remainder = invocations % 8U;
+	*right_mask = 0xffU;
+	if (remainder != 0U)
+		*right_mask = (1U << remainder) - 1U;
+
+	/* A caller sizing its table asks no more. */
+	if (table == NULL)
+		return;
+
+	/* Fills each channel's local IDs and linear index, zeros for the channels that do not run. */
+	for (thread = 0U; thread < *threads; thread++) {
+		base = thread * I915_SHADER_PER_THREAD_REGS * 8U;
+		for (channel = 0U; channel < 8U; channel++) {
+			linear = thread * 8U + channel;
+			if (linear >= invocations) {
+				table[base + channel] = 0U;
+				table[base + 8U + channel] = 0U;
+				table[base + 16U + channel] = 0U;
+				table[base + 24U + channel] = 0U;
+				continue;
+			}
+
+			table[base + channel] = linear % size_x;
+			table[base + 8U + channel] = (linear / size_x) % size_y;
+			table[base + 16U + channel] = linear / (size_x * size_y);
+			table[base + 24U + channel] = linear;
+		}
+	}
+}
+
+/*
  * Describes a prepared pipeline's kernels for the state and the batch of a
  * draw.
  *
@@ -855,11 +920,8 @@ i915_pipeline_compute_fits(
 }
 
 /*
- * Makes a compute pipeline's table of its threads' IDs: for SIMD8 thread t
- * of a group, channel c is the group's invocation 8 t + c, whose local ID
- * along x, y and z and linear index go into the thread's four registers.
- * A channel past the group's invocations gets zeros; the dispatch does not
- * run it (the walker's right execution mask).  Returns 0 or ENOMEM.
+ * Makes a compute pipeline's table of its threads' IDs, the threads and the
+ * right execution mask (drv_i915_gfx_thread_ids()).  Returns 0 or ENOMEM.
  */
 static int
 i915_pipeline_thread_ids(
@@ -867,51 +929,25 @@ i915_pipeline_thread_ids(
 {
 	const struct i915_shader_binary *binary;
 	uint32_t *table;
-	uint32_t invocations;
 	uint32_t threads;
-	uint32_t thread;
-	uint32_t channel;
-	uint32_t linear;
-	uint32_t base;
-	uint32_t size_x;
-	uint32_t size_y;
-	uint32_t remainder;
+	uint32_t right_mask;
 
-	/* The group's invocations in SIMD8 threads. */
+	/* The threads of the kernel's group. */
 	binary = pipeline->cs_binary;
-	size_x = binary->local_size[0];
-	size_y = binary->local_size[1];
-	invocations = size_x * size_y * binary->local_size[2];
-	threads = (invocations + 7U) / 8U;
+	drv_i915_gfx_thread_ids(binary->local_size, NULL, &threads, &right_mask);
 
-	/* Allocates the table: four registers of eight dwords to a thread, zeros for the channels that do not run. */
+	/* Allocates the table: four registers of eight dwords to a thread. */
 	table = kern_calloc((size_t)threads * I915_SHADER_PER_THREAD_REGS * 8U, sizeof(uint32_t));
 	if (table == NULL)
 		return ENOMEM;
 
-	/* Fills each running channel's local IDs and linear index. */
-	for (thread = 0U; thread < threads; thread++) {
-		base = thread * I915_SHADER_PER_THREAD_REGS * 8U;
-		for (channel = 0U; channel < 8U; channel++) {
-			linear = thread * 8U + channel;
-			if (linear >= invocations)
-				break;
-			table[base + channel] = linear % size_x;
-			table[base + 8U + channel] = (linear / size_x) % size_y;
-			table[base + 16U + channel] = linear / (size_x * size_y);
-			table[base + 24U + channel] = linear;
-		}
-	}
-
-	/* The last thread runs the channels of the group's remaining invocations, or all eight. */
-	remainder = invocations % 8U;
-	pipeline->right_mask = 0xffU;
-	if (remainder != 0U)
-		pipeline->right_mask = (1U << remainder) - 1U;
+	/* Fills it. */
+	drv_i915_gfx_thread_ids(binary->local_size, table, &threads, &right_mask);
 
 	/* Succeeded: the pipeline owns the table. */
 	pipeline->thread_ids = table;
 	pipeline->threads = threads;
+	pipeline->right_mask = right_mask;
 	return 0;
 }
 
