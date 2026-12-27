@@ -1831,11 +1831,12 @@ powervr_resources_discard(
  * its work ends).  The session's work runs in the order it was sent (one
  * context in the firmware's order; another context's work after a fence or
  * a wait for the point before it), so the point covers all the work before
- * it.  An isolated session is always busy: the core may still reach it, so
- * its handles stay mapped until a reset.  The point of a lost session, or
- * of any on a faulted device, is not waited for, as its timeline may never
- * advance; nor is a closing session's, whose work the firmware has already
- * cleaned up.
+ * it.  An isolated or abandoned session is always busy: the core may still
+ * reach it (work that ran out of time is in no point), so its handles stay
+ * mapped until a reset.  The point of a lost session, or of any on a
+ * faulted device, is not waited for, as its timeline may never advance;
+ * nor is a closing session's, whose work the firmware has already cleaned
+ * up.
  */
 static unsigned
 handle_busy(
@@ -1853,7 +1854,7 @@ handle_busy(
 	enabled = spin_lock_irqsave(&render->queue_lock);
 
 	busy = 0;
-	if (session->isolated) {
+	if (session->isolated || session->abandoned) {
 		busy = 1;
 	} else if (!session->closing &&
 		   !render->faulted &&
