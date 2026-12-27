@@ -290,6 +290,7 @@ kwl_data_object_gone(
 	/* The selection it was: the clipboard is empty now. */
 	if (server->selection == object) {
 		server->selection = NULL;
+		kwl_clipboard_gone(server);
 		printf("KWL DATA selection none (source gone)\n");
 		selection_changed(server);
 	}

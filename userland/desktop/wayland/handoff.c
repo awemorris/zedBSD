@@ -24,6 +24,7 @@
  */
 
 #include "userland/desktop/wayland/kwl.h"
+#include "userland/desktop/wayland/data.h"
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"
 
@@ -97,6 +98,7 @@ kwl_handoff_logout(
 
 	/* The clipboard's history goes (clipboard.c), and the session's volume and settings are kept for the next login (volume.c, settings.c). */
 	kwl_clipboard_history_clear(server, "logout");
+	kwl_clipboard_offer_clear(server);
 	kwl_volume_keep(server, "logout");
 	kwl_settings_logout(server);
 

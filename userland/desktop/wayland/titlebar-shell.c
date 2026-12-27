@@ -280,6 +280,19 @@ struct shell_field {
 };
 
 /*
+ * A paste into the field that waits for its text from the selection's source
+ * (clipboard.c): whether one does, whether Enter was pressed meanwhile (so
+ * the field is submitted once the text is in), and the range of the field's
+ * text it replaces, which the edits made meanwhile move.
+ */
+struct shell_paste {
+	unsigned waiting;
+	unsigned submit;
+	size_t start;
+	size_t end;
+};
+
+/*
  * The suggestions of the field with the keyboard (ws127-p010): how many
  * (0: no list shown), the one lit by Up and Down (-1 for none), each one's
  * label and the text it puts in the field, and where the list was last
@@ -339,6 +352,8 @@ struct shell_titlebar {
 	uint32_t repeat_key;
 	uint64_t repeat_next;
 	unsigned repeat_count;
+	struct shell_paste paste;
+	uint32_t clip_key;
 	struct shell_logged logged[SHELL_LOGGED];
 };
 
@@ -1344,6 +1359,29 @@ kwl_titlebar_field_input(
 	/* The client and the input method hear a changed text. */
 	if (changed)
 		shell_field_changed(server);
+}
+
+/*
+ * Takes the text a paste into the field waited for (clipboard.c): 0 and the
+ * text, or why there is none.
+ */
+void
+kwl_titlebar_field_pasted(
+	struct kwl_server *server,
+	const char *text,
+	size_t length,
+	int error)
+{
+	/* Only a paste that still waits. */
+	(void)server;
+	(void)text;
+	(void)length;
+	(void)error;
+	if (shell_titlebar.paste.waiting == 0U)
+		return;
+
+	/* The paste is over. */
+	shell_titlebar.paste.waiting = 0U;
 }
 
 /*

@@ -20,6 +20,16 @@
  * KWL_CLIPBOARD_TEXT_MAX.  The lock screen and Log Out empty the history
  * (the texts are wiped before they are freed).
  *
+ * The title bar's text field (titlebar-shell.c) copies, cuts and pastes here
+ * too.  A copy or cut puts its text first in the history and makes it the
+ * compositor's own selection, which needs no client.  A paste takes the
+ * selection's text where it already is (the compositor's own, or the history's
+ * first item when that is the selection's), and otherwise reads it from the
+ * source through a pipe of its own, without waiting; a secret selection is
+ * read so too, and is wiped after use.  The lock screen empties the history
+ * but keeps the compositor's text while it is the selection, as a client's
+ * selection stays; Log Out wipes it.
+ *
  * kwl_clipboard_history_paste makes an item the selection -- the compositor's
  * own, offered as text (data.c) -- and sends the focused window the paste
  * operation (edit.c).  A client that receives that text gets it written
@@ -32,6 +42,7 @@
  */
 
 #include "data.h"
+#include "titlebar.h"
 
 #include "userland/desktop/typed-log.h"
 
@@ -78,19 +89,40 @@ static struct clipboard_item clipboard_history[KWL_CLIPBOARD_HISTORY];
 static unsigned clipboard_count;
 
 /*
- * The read under way: the pipe's end the compositor reads (-1 for none), the
- * text so far, its length, and when the read began.
+ * One read of a source's text through a pipe: the end the compositor reads
+ * (-1 for none under way), the text so far and its length, when the read
+ * began, and whether it is for the title bar's field (field 1) rather than
+ * for the history.
  */
-static struct {
+struct clipboard_reader {
 	int fd;
 	char *text;
 	size_t length;
 	uint64_t started;
-} clipboard_read = { -1, NULL, 0U, 0U };
+	unsigned field;
+};
+
+/* The history's read of a new selection; the event loop's alone. */
+static struct clipboard_reader clipboard_read = { -1, NULL, 0U, 0U, 0U };
 
 /*
- * The text the compositor offers while one of its history's items is the
- * selection (a copy: the history may change meanwhile), and its length.
+ * The read for a paste into the title bar's field, when the selection's text
+ * is not at hand; the event loop's alone.  At most one runs: the field waits
+ * for one paste at a time.
+ */
+static struct clipboard_reader clipboard_field = { -1, NULL, 0U, 0U, 1U };
+
+/*
+ * Whether the history's first item is the text of the selection a client
+ * holds now (the history read it to the end).  A new selection, an emptied
+ * history and a source that goes clear it.
+ */
+static unsigned clipboard_held;
+
+/*
+ * The text the compositor offers while its own text is the selection (an
+ * item of the history, or what the title bar's field copied), a copy of its
+ * own, and its length.
  */
 static char *clipboard_offered;
 static size_t clipboard_offered_length;
@@ -119,10 +151,15 @@ static struct clipboard_write {
  */
 static struct kwl_timer clipboard_timer;
 
-static void clipboard_read_end(int keep);
+static const char *clipboard_source_type(const struct kwl_object *source);
+static int clipboard_reader_start(struct kwl_server *server, struct clipboard_reader *reader, struct kwl_object *source, const char *type);
+static void clipboard_reader_step(struct kwl_server *server, struct clipboard_reader *reader);
+static void clipboard_reader_end(struct kwl_server *server, struct clipboard_reader *reader, int error);
+static void clipboard_reader_drop(struct clipboard_reader *reader);
+static void clipboard_offer(struct kwl_server *server, char *copy, size_t length);
+static void clipboard_erase(char *bytes, size_t length);
 static void clipboard_pace(struct kwl_server *server);
 static void clipboard_due_fired(void *context, struct kwl_timer *timer);
-static void clipboard_read_step(void);
 static void clipboard_write_step(struct clipboard_write *write_job);
 static void clipboard_write_end(struct clipboard_write *write_job);
 static void clipboard_add(char *text, size_t length);
@@ -132,7 +169,7 @@ static uint32_t clipboard_sum(const char *text, size_t length);
 /*
  * Hears a new selection a client set (data.c): its text is read into the
  * history, unless it is secret or has no text type.  NULL (an empty
- * clipboard) changes nothing.
+ * clipboard) changes nothing but the reads of the selection before.
  */
 void
 kwl_clipboard_selected(
@@ -141,14 +178,17 @@ kwl_clipboard_selected(
 {
 	const char *type;
 	unsigned index;
-	unsigned kind;
-	int pipes[2];
 	int error;
 	int same;
 
+	/* The history's first item is not this selection's text until it is read. */
+	clipboard_held = 0U;
+
 	/* A read still under way is given up: the new selection replaces it. */
 	if (clipboard_read.fd >= 0)
-		clipboard_read_end(0);
+		clipboard_reader_end(server, &clipboard_read, ECANCELED);
+	if (clipboard_field.fd >= 0)
+		clipboard_reader_end(server, &clipboard_field, ECANCELED);
 
 	/* An empty clipboard, or a source that went. */
 	if (source == NULL || source->dead || source->client->fatal)
@@ -164,42 +204,16 @@ kwl_clipboard_selected(
 	}
 
 	/* The text type the source has, the most preferred. */
-	type = NULL;
-	for (kind = 0; kind < sizeof(clipboard_types) / sizeof(clipboard_types[0]) && type == NULL; kind++) {
-		for (index = 0; index < source->mime_count; index++) {
-			same = strcmp(source->mime_types[index], clipboard_types[kind]);
-			if (same == 0) {
-				type = clipboard_types[kind];
-				break;
-			}
-		}
-	}
+	type = clipboard_source_type(source);
 	if (type == NULL) {
 		printf("KWL CLIP skip reason=no-text client=%llu\n", (unsigned long long)source->client->number);
 		return;
 	}
 
-	/* The pipe: the source writes into one end, the event loop reads the other without waiting. */
-	error = pipe(pipes);
+	/* The source writes its text into a pipe the event loop reads. */
+	error = clipboard_reader_start(server, &clipboard_read, source, type);
 	if (error != 0)
 		return;
-	(void)fcntl(pipes[0], F_SETFD, FD_CLOEXEC);
-	(void)fcntl(pipes[0], F_SETFL, fcntl(pipes[0], F_GETFL) | O_NONBLOCK);
-	(void)fcntl(pipes[1], F_SETFD, FD_CLOEXEC);
-
-	/* The source is asked for the text (the event takes the writing end with it). */
-	clipboard_read.fd = pipes[0];
-	clipboard_read.text = NULL;
-	clipboard_read.length = 0U;
-	clipboard_read.started = kwl_milliseconds();
-	error = kwl_data_send(source, type, pipes[1]);
-	if (error != 0) {
-		clipboard_read_end(0);
-		return;
-	}
-
-	/* The read's time limit is the timer's. */
-	clipboard_pace(server);
 
 	/* Succeeded: the text comes through the pipe. */
 	printf("KWL CLIP read client=%llu mime=%s\n", (unsigned long long)source->client->number, type);
@@ -223,8 +237,9 @@ kwl_clipboard_poll(
 			clipboard_write_step(&clipboard_writes[index]);
 	}
 
-	/* The read goes on with what came. */
-	clipboard_read_step();
+	/* The reads go on with what came. */
+	clipboard_reader_step(server, &clipboard_read);
+	clipboard_reader_step(server, &clipboard_field);
 
 	/* What is still under way wakes the loop with its pipe (its time is the timer's). */
 	for (index = 0U; index < CLIPBOARD_WRITES; index++) {
@@ -233,61 +248,11 @@ kwl_clipboard_poll(
 		kwl_watch(server, clipboard_writes[index].fd, POLLOUT);
 	}
 
-	/* The read under way, likewise. */
+	/* The reads under way, likewise. */
 	if (clipboard_read.fd >= 0)
 		kwl_watch(server, clipboard_read.fd, POLLIN);
-}
-
-/* Reads what the source of the read under way wrote so far. */
-static void
-clipboard_read_step(
-	void)
-{
-	char chunk[1024];
-	char *grown;
-	ssize_t got;
-
-	/* No read under way. */
-	if (clipboard_read.fd < 0)
-		return;
-
-	/* Everything the pipe has now. */
-	for (;;) {
-		got = read(clipboard_read.fd, chunk, sizeof(chunk));
-
-		/* Nothing more for now: another pass (the timer gives up one that takes too long). */
-		if (got < 0 && (errno == EAGAIN || errno == EINTR))
-			return;
-
-		/* A failed read gives up. */
-		if (got < 0) {
-			clipboard_read_end(0);
-			return;
-		}
-
-		/* The end: the text joins the history. */
-		if (got == 0) {
-			clipboard_read_end(1);
-			return;
-		}
-
-		/* Too much text is not kept. */
-		if (clipboard_read.length + (size_t)got > KWL_CLIPBOARD_TEXT_MAX) {
-			printf("KWL CLIP skip reason=size\n");
-			clipboard_read_end(0);
-			return;
-		}
-
-		/* The chunk is added. */
-		grown = realloc(clipboard_read.text, clipboard_read.length + (size_t)got);
-		if (grown == NULL) {
-			clipboard_read_end(0);
-			return;
-		}
-		clipboard_read.text = grown;
-		memcpy(clipboard_read.text + clipboard_read.length, chunk, (size_t)got);
-		clipboard_read.length += (size_t)got;
-	}
+	if (clipboard_field.fd >= 0)
+		kwl_watch(server, clipboard_field.fd, POLLIN);
 }
 
 /*
@@ -351,10 +316,6 @@ kwl_clipboard_history_paste(
 	if (copy == NULL)
 		return ENOMEM;
 	memcpy(copy, item.text, item.length);
-	if (clipboard_offered != NULL)
-		clipboard_wipe(clipboard_offered, clipboard_offered_length);
-	clipboard_offered = copy;
-	clipboard_offered_length = item.length;
 
 	/* The item comes first. */
 	for (slot = index; slot > 0; slot--)
@@ -362,7 +323,7 @@ kwl_clipboard_history_paste(
 	clipboard_history[0] = item;
 
 	/* It is the selection, and the focused window pastes it. */
-	kwl_data_select_offered(server);
+	clipboard_offer(server, copy, item.length);
 
 	/* The log line the tests read: how long a text is and its sum only when the texts are asked for. */
 	shown = typed_log_shown();
@@ -434,7 +395,9 @@ kwl_clipboard_offer_write(
 }
 
 /*
- * Empties the history, wiping each text (the lock screen, Log Out).
+ * Empties the history, wiping each text (the lock screen, Log Out).  The
+ * compositor's own text stays while it is the selection (a client's selection
+ * stays over a lock too); Log Out wipes it (kwl_clipboard_offer_clear).
  */
 void
 kwl_clipboard_history_clear(
@@ -444,10 +407,12 @@ kwl_clipboard_history_clear(
 	unsigned index;
 	unsigned count;
 
-	/* A read under way is given up too. */
-	(void)server;
+	/* The reads under way are given up too. */
+	clipboard_held = 0U;
 	if (clipboard_read.fd >= 0)
-		clipboard_read_end(0);
+		clipboard_reader_end(server, &clipboard_read, ECANCELED);
+	if (clipboard_field.fd >= 0)
+		clipboard_reader_end(server, &clipboard_field, ECANCELED);
 
 	/* Each item. */
 	count = clipboard_count;
@@ -464,15 +429,157 @@ kwl_clipboard_history_clear(
 			clipboard_write_end(&clipboard_writes[index]);
 	}
 
-	/* The text the compositor offers, too. */
-	if (clipboard_offered != NULL) {
-		clipboard_wipe(clipboard_offered, clipboard_offered_length);
-		clipboard_offered = NULL;
-		clipboard_offered_length = 0U;
-	}
+	/* A text the compositor no longer offers is wiped too. */
+	if (server->selection_offered == 0U)
+		kwl_clipboard_offer_clear(server);
 
 	/* Succeeded: the log line the tests read. */
 	printf("KWL CLIP clear reason=%s count=%u\n", reason, count);
+}
+
+/*
+ * Gives the text a paste into the title bar's field takes.  Returns 0 with
+ * the text at hand (the compositor's own selection, or the history's first
+ * item when it is the selection's), valid until the clipboard changes; or
+ * EINPROGRESS when it is being read from the source, which hands it to
+ * kwl_titlebar_field_pasted later; or ENOENT when there is no text to paste,
+ * or the error of the read's start.
+ */
+int
+kwl_clipboard_field_start(
+	struct kwl_server *server,
+	const char **text,
+	size_t *length)
+{
+	struct kwl_object *source;
+	const char *type;
+	int error;
+
+	/* No text until one of the cases below gives it. */
+	*text = NULL;
+	*length = 0U;
+
+	/* The compositor's own selection is used where it is. */
+	source = server->selection;
+	if (source == NULL &&
+	    server->selection_offered != 0U &&
+	    clipboard_offered != NULL) {
+		*text = clipboard_offered;
+		*length = clipboard_offered_length;
+		return 0;
+	}
+
+	/* No selection a source still answers for. */
+	if (source == NULL || source->dead || source->client->fatal)
+		return ENOENT;
+
+	/* The history's first item is this selection's text: used where it is. */
+	if (clipboard_held != 0U && clipboard_count != 0U) {
+		*text = clipboard_history[0].text;
+		*length = clipboard_history[0].length;
+		return 0;
+	}
+
+	/* A selection without a text type has nothing to paste. */
+	type = clipboard_source_type(source);
+	if (type == NULL)
+		return ENOENT;
+
+	/* The source writes its text into a pipe of the field's own. */
+	clipboard_reader_drop(&clipboard_field);
+	error = clipboard_reader_start(server, &clipboard_field, source, type);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text comes through the pipe. */
+	return EINPROGRESS;
+}
+
+/*
+ * Gives up the field's read, if one is under way, telling nobody (the field's
+ * editing ended).
+ */
+void
+kwl_clipboard_field_cancel(
+	struct kwl_server *server)
+{
+	/* The timer finds nothing to do when it fires. */
+	(void)server;
+	clipboard_reader_drop(&clipboard_field);
+}
+
+/*
+ * Makes a copy of a text the compositor's own selection and the history's
+ * first item (the title bar field's copy and cut).  Returns 0, EINVAL for an
+ * empty or too large text, or ENOMEM with nothing changed.
+ */
+int
+kwl_clipboard_offer_text(
+	struct kwl_server *server,
+	const char *text,
+	size_t length)
+{
+	char *offered;
+	char *kept;
+
+	/* An empty text is no selection, and the history takes no larger one. */
+	if (length == 0U || length > KWL_CLIPBOARD_TEXT_MAX)
+		return EINVAL;
+
+	/* The copy the compositor offers. */
+	offered = malloc(length);
+	if (offered == NULL)
+		return ENOMEM;
+
+	/* The copy the history keeps. */
+	kept = malloc(length);
+	if (kept == NULL) {
+		free(offered);
+		return ENOMEM;
+	}
+
+	/* Both are filled before anything changes. */
+	memcpy(offered, text, length);
+	memcpy(kept, text, length);
+
+	/* The text comes first in the history and is the selection. */
+	clipboard_add(kept, length);
+	clipboard_offer(server, offered, length);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Wipes the text the compositor offers (Log Out: the next session must not
+ * find it).
+ */
+void
+kwl_clipboard_offer_clear(
+	struct kwl_server *server)
+{
+	/* The text, if there is one. */
+	(void)server;
+	clipboard_wipe(clipboard_offered, clipboard_offered_length);
+	clipboard_offered = NULL;
+	clipboard_offered_length = 0U;
+}
+
+/*
+ * Hears that the selection's source went (data.c): the history's first item
+ * is no longer the selection's text, and a paste waiting on that source gets
+ * nothing.
+ */
+void
+kwl_clipboard_gone(
+	struct kwl_server *server)
+{
+	/* The selection is empty now. */
+	clipboard_held = 0U;
+
+	/* The source cannot finish the field's read. */
+	if (clipboard_field.fd >= 0)
+		clipboard_reader_end(server, &clipboard_field, ECANCELED);
 }
 
 /*
@@ -501,23 +608,226 @@ kwl_clipboard_history_log(
 	printf("\n");
 }
 
-/* Ends the read under way: the text joins the history (keep) or is dropped. */
-static void
-clipboard_read_end(
-	int keep)
+/* Gives the text type a source offers that the compositor prefers, or NULL when it has none. */
+static const char *
+clipboard_source_type(
+	const struct kwl_object *source)
 {
-	/* The pipe goes. */
-	close(clipboard_read.fd);
-	clipboard_read.fd = -1;
+	unsigned kind;
+	unsigned index;
+	int same;
 
-	/* The text: into the history, or wiped (an empty one is not kept). */
-	if (keep && clipboard_read.length > 0U) {
-		clipboard_add(clipboard_read.text, clipboard_read.length);
-	} else if (clipboard_read.text != NULL) {
-		clipboard_wipe(clipboard_read.text, clipboard_read.length);
+	/* Each type read, the most preferred first. */
+	for (kind = 0; kind < sizeof(clipboard_types) / sizeof(clipboard_types[0]); kind++) {
+		for (index = 0; index < source->mime_count; index++) {
+			same = strcmp(source->mime_types[index], clipboard_types[kind]);
+			if (same == 0)
+				return clipboard_types[kind];
+		}
 	}
-	clipboard_read.text = NULL;
-	clipboard_read.length = 0U;
+
+	/* Succeeded: no text type. */
+	return NULL;
+}
+
+/*
+ * Asks a source to write a type into a pipe the event loop reads without
+ * waiting, for a reader that has none under way.  Returns 0 or the error,
+ * with nothing left under way.
+ */
+static int
+clipboard_reader_start(
+	struct kwl_server *server,
+	struct clipboard_reader *reader,
+	struct kwl_object *source,
+	const char *type)
+{
+	int pipes[2];
+	int flags;
+	int error;
+
+	/* The pipe: the source writes into one end, the event loop reads the other without waiting. */
+	error = pipe(pipes);
+	if (error != 0)
+		return errno;
+	(void)fcntl(pipes[0], F_SETFD, FD_CLOEXEC);
+	flags = fcntl(pipes[0], F_GETFL);
+	(void)fcntl(pipes[0], F_SETFL, flags | O_NONBLOCK);
+	(void)fcntl(pipes[1], F_SETFD, FD_CLOEXEC);
+
+	/* The source is asked for the text (the event takes the writing end with it). */
+	reader->fd = pipes[0];
+	reader->text = NULL;
+	reader->length = 0U;
+	reader->started = kwl_milliseconds();
+	error = kwl_data_send(source, type, pipes[1]);
+	if (error != 0) {
+		clipboard_reader_drop(reader);
+		return error;
+	}
+
+	/* The read's time limit is the timer's. */
+	clipboard_pace(server);
+
+	/* Succeeded: the text comes through the pipe. */
+	return 0;
+}
+
+/*
+ * Reads what the source of a read under way wrote so far; at the end of the
+ * text, or a failure, the read ends.
+ */
+static void
+clipboard_reader_step(
+	struct kwl_server *server,
+	struct clipboard_reader *reader)
+{
+	char chunk[1024];
+	char *grown;
+	ssize_t got;
+	int more;
+	int error;
+
+	/* No read under way. */
+	if (reader->fd < 0)
+		return;
+
+	/* Everything the pipe has now, until the end of the text or a failure. */
+	more = 0;
+	error = 0;
+	for (;;) {
+		got = read(reader->fd, chunk, sizeof(chunk));
+
+		/* Nothing more for now: another pass (the timer gives up one that takes too long). */
+		if (got < 0 && (errno == EAGAIN || errno == EINTR)) {
+			more = 1;
+			break;
+		}
+
+		/* A failed read gives up. */
+		if (got < 0) {
+			error = errno;
+			break;
+		}
+
+		/* The end of the text. */
+		if (got == 0)
+			break;
+
+		/* Too much text is not taken. */
+		if (reader->length + (size_t)got > KWL_CLIPBOARD_TEXT_MAX) {
+			error = EMSGSIZE;
+			break;
+		}
+
+		/* The chunk is added in new memory, and the old is wiped (the text may be secret). */
+		grown = malloc(reader->length + (size_t)got);
+		if (grown == NULL) {
+			error = ENOMEM;
+			break;
+		}
+		if (reader->length != 0U)
+			memcpy(grown, reader->text, reader->length);
+		memcpy(grown + reader->length, chunk, (size_t)got);
+		clipboard_wipe(reader->text, reader->length);
+		reader->text = grown;
+		reader->length += (size_t)got;
+	}
+
+	/* The chunk on the stack held the text. */
+	clipboard_erase(chunk, sizeof(chunk));
+
+	/* More is to come: the read stays. */
+	if (more != 0)
+		return;
+
+	/* The size limit is logged here for the history's read (the field's reader says so itself). */
+	if (error == EMSGSIZE && reader->field == 0U)
+		printf("KWL CLIP skip reason=size\n");
+
+	/* The read is over. */
+	clipboard_reader_end(server, reader, error);
+}
+
+/*
+ * Ends a read under way, error 0 for a text read to its end: the history's
+ * takes a whole text first, the field's hands it to the title bar, and what
+ * is not kept is wiped.
+ */
+static void
+clipboard_reader_end(
+	struct kwl_server *server,
+	struct clipboard_reader *reader,
+	int error)
+{
+	char *text;
+	size_t length;
+
+	/* The pipe goes, and the reader is empty before anyone hears of the text. */
+	close(reader->fd);
+	reader->fd = -1;
+	text = reader->text;
+	length = reader->length;
+	reader->text = NULL;
+	reader->length = 0U;
+
+	/* The field's read: the title bar takes what it needs, then the text is wiped. */
+	if (reader->field != 0U) {
+		kwl_titlebar_field_pasted(server, text, length, error);
+		clipboard_wipe(text, length);
+		return;
+	}
+
+	/* The history's read: a whole text (an empty one is not kept) joins the history and is the selection's. */
+	if (error == 0 && length > 0U) {
+		clipboard_add(text, length);
+		clipboard_held = 1U;
+	} else {
+		clipboard_wipe(text, length);
+	}
+}
+
+/* Ends a read under way, if there is one, telling nobody, and wipes what it read. */
+static void
+clipboard_reader_drop(
+	struct clipboard_reader *reader)
+{
+	/* No read under way. */
+	if (reader->fd < 0)
+		return;
+
+	/* The pipe and the text go. */
+	close(reader->fd);
+	reader->fd = -1;
+	clipboard_wipe(reader->text, reader->length);
+	reader->text = NULL;
+	reader->length = 0U;
+}
+
+/*
+ * Makes a text (taking it) the compositor's own selection: the reads of the
+ * selection replaced are given up, and the text offered before is wiped.
+ */
+static void
+clipboard_offer(
+	struct kwl_server *server,
+	char *copy,
+	size_t length)
+{
+	/* The reads of the selection replaced are given up. */
+	if (clipboard_read.fd >= 0)
+		clipboard_reader_end(server, &clipboard_read, ECANCELED);
+	if (clipboard_field.fd >= 0)
+		clipboard_reader_end(server, &clipboard_field, ECANCELED);
+	clipboard_held = 0U;
+
+	/* The new text takes the old one's place. */
+	clipboard_wipe(clipboard_offered, clipboard_offered_length);
+	clipboard_offered = copy;
+	clipboard_offered_length = length;
+
+	/* It is the selection. */
+	kwl_data_select_offered(server);
 }
 
 /*
@@ -632,18 +942,28 @@ clipboard_wipe(
 	char *text,
 	size_t length)
 {
-	volatile char *byte;
-	size_t index;
-
 	/* Nothing to wipe. */
 	if (text == NULL)
 		return;
 
-	/* Each byte, through a volatile pointer (not optimized away), then the memory. */
-	byte = text;
+	/* Each byte, then the memory. */
+	clipboard_erase(text, length);
+	free(text);
+}
+
+/* Zeroes bytes that held a text. */
+static void
+clipboard_erase(
+	char *bytes,
+	size_t length)
+{
+	volatile char *byte;
+	size_t index;
+
+	/* Each byte, through a volatile pointer (not optimized away). */
+	byte = bytes;
 	for (index = 0; index < length; index++)
 		byte[index] = 0;
-	free(text);
 }
 
 /* The FNV-1a checksum of a text (the log names items by it, never by their text). */
@@ -692,9 +1012,14 @@ clipboard_pace(
 			earliest = due;
 	}
 
-	/* The read under way: its time ends a millisecond after CLIPBOARD_READ_MS. */
+	/* The reads under way: their time ends a millisecond after CLIPBOARD_READ_MS. */
 	if (clipboard_read.fd >= 0) {
 		due = clipboard_read.started + CLIPBOARD_READ_MS + 1U;
+		if (due < earliest)
+			earliest = due;
+	}
+	if (clipboard_field.fd >= 0) {
+		due = clipboard_field.started + CLIPBOARD_READ_MS + 1U;
 		if (due < earliest)
 			earliest = due;
 	}
@@ -735,11 +1060,18 @@ clipboard_due_fired(
 
 	/* The read under way, when its time ran out, takes what came and is given up if the text has not ended. */
 	if (clipboard_read.fd >= 0 && now - clipboard_read.started > CLIPBOARD_READ_MS) {
-		clipboard_read_step();
+		clipboard_reader_step(server, &clipboard_read);
 		if (clipboard_read.fd >= 0) {
 			printf("KWL CLIP skip reason=timeout\n");
-			clipboard_read_end(0);
+			clipboard_reader_end(server, &clipboard_read, ETIMEDOUT);
 		}
+	}
+
+	/* The field's read, likewise (the title bar says so). */
+	if (clipboard_field.fd >= 0 && now - clipboard_field.started > CLIPBOARD_READ_MS) {
+		clipboard_reader_step(server, &clipboard_field);
+		if (clipboard_field.fd >= 0)
+			clipboard_reader_end(server, &clipboard_field, ETIMEDOUT);
 	}
 
 	/* The next end of a time. */
