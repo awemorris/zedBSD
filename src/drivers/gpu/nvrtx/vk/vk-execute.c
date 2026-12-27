@@ -5825,7 +5825,7 @@ execute_buffer_inside(
 
 	/* A row of a length the copies can be given; no more surfaces than an image has. */
 	pitch = (uint64_t)row * texel;
-	if (pitch > UINT32_MAX || count == 0U || count > NVRTX_VK_IMAGE_SIDE_MAX)
+	if (pitch > INT32_MAX || count == 0U || count > NVRTX_VK_IMAGE_SIDE_MAX)
 		return false;
 
 	/* The surfaces before the last, each inside the buffer. */
