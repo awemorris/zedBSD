@@ -2935,13 +2935,13 @@ ime_deliver(
 
 	/* App Home's search (ws090-p022). */
 	if (input == &ime_field && ime_field_kind == IME_FIELD_HOME) {
-		kwl_home_field_input(server, preedit, commit, before);
+		kwl_home_field_input(server, preedit, begin, end, commit, before);
 		return;
 	}
 
 	/* The compositor's own field. */
 	if (input == &ime_field) {
-		kwl_titlebar_field_input(server, preedit, commit, before, after);
+		kwl_titlebar_field_input(server, preedit, begin, end, commit, before, after);
 		return;
 	}
 
