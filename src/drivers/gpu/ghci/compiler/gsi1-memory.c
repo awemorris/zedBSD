@@ -29,6 +29,10 @@
  * predicates narrows EXEC to the predicate's lanes for that one
  * instruction.
  *
+ * Where the executor checks the uniform buffers' ranges, a uniform
+ * block's load of a constant offset is not clamped, and one of a variable
+ * offset is bounded by the range in one instruction.
+ *
  * A padded compute group whose loops have a barrier keeps the lanes past
  * its workgroup in EXEC (gsi1-compile.c): its writes and atomics narrow
  * EXEC to the workgroup's lanes as well, and its loads of a storage buffer
@@ -46,10 +50,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* The largest range of a uniform buffer that the executor reports (maxUniformBufferRange). */
+#define UNIFORM_CHECKED_BYTES	65536U
+
 static int place_uniform(struct gsi1_lowering *lowering, uint32_t index);
 static int place_sampled_image(struct gsi1_lowering *lowering, uint32_t index, struct gsi1_binding *binding);
 static int take_slot(struct gsi1_lowering *lowering, struct ghci_gsi1_slot *slots, uint32_t *count, uint32_t limit, uint32_t kind, const struct drv_gpu_shader_ir_uniform *uniform, uint32_t *slot);
 static int take_entry(struct gsi1_lowering *lowering, uint32_t kind, const struct drv_gpu_shader_ir_uniform *uniform, uint32_t *entry);
+static void require_range(struct gsi1_lowering *lowering, const struct gsi1_binding *binding, uint32_t bytes);
 static int find_dynamic(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_uniform *uniform, uint32_t *dynamic);
 static int reads_texel_buffer(const struct gsi1_lowering *lowering, uint32_t uniform);
 static int read_entry_word(struct gsi1_lowering *lowering, uint32_t reg, uint32_t offset);
@@ -642,12 +650,34 @@ take_entry(
 	resource->element = uniform->element;
 	resource->offset = bindings->resource_bytes;
 	resource->texel_bytes = 0U;
+	resource->range_bytes = 0U;
 	bindings->resource_count++;
 	bindings->resource_bytes += bytes;
 
 	/* Succeeded: the binding has its entry. */
 	*entry = resource->offset;
 	return 0;
+}
+
+/* Widens the range that the programs assume of a binding's uniform buffer. */
+static void
+require_range(
+	struct gsi1_lowering *lowering,
+	const struct gsi1_binding *binding,
+	uint32_t bytes)
+{
+	struct ghci_gsi1_resource *resource;
+	uint32_t index;
+
+	/* The binding's entry, whose range is the largest of every load of both programs. */
+	for (index = 0U; index < lowering->bindings.resource_count; index++) {
+		resource = &lowering->bindings.resource[index];
+		if (resource->offset != binding->entry)
+			continue;
+		if (resource->range_bytes < bytes)
+			resource->range_bytes = bytes;
+		return;
+	}
 }
 
 /*
@@ -810,6 +840,7 @@ lower_uniform_word(
 	uint32_t address;
 	uint32_t dynamic;
 	int clamp;
+	int checked;
 	int fits;
 	int error;
 
@@ -840,6 +871,17 @@ lower_uniform_word(
 	binding = &lowering->binding[instruction->location];
 	place = instruction->immediate & ~3U;
 
+	/*
+	 * Whether the executor's check stands in for the clamp of this word:
+	 * only within the largest range it reports, which is compared before
+	 * anything is added to the place.
+	 */
+	checked = 0;
+	if (lowering->options.robust_buffer_access != 0U &&
+	    lowering->options.checked_uniforms != 0U &&
+	    place <= UNIFORM_CHECKED_BYTES - 4U)
+		checked = 1;
+
 	/* An indirect word is at the value src[0] plus the immediate. */
 	if (instruction->op == DRV_GPU_IR_LOAD_UBO_INDIRECT) {
 		error = gsi1_source(lowering, instruction->src[0], &index);
@@ -856,6 +898,26 @@ lower_uniform_word(
 		/* Unclamped: the block's address plus the value, then lw at the immediate from it. */
 		if (clamp == 0) {
 			error = gsi1_buffer_address(lowering, binding, index, 0, &address);
+			if (error != 0)
+				return error;
+			error = emit_load_word_offset(lowering, dst, address, place);
+			return error;
+		}
+
+		/*
+		 * The range holds the word of the first element: the value is
+		 * bounded so that the word at the place past it stays in the range,
+		 * whose bytes are whole words.  A padded group's extra lanes may
+		 * hold a value that is not a multiple of 4, so they keep the clamp.
+		 */
+		if (checked != 0 && lowering->padded_active == GSI1_NO_OPERAND) {
+			require_range(lowering, binding, place + 4U);
+			error = gsi1_resource_field(lowering, binding, GSI1_FIELD_BYTES, &offset);
+			if (error != 0)
+				return error;
+			gsi1_emit_alu_immediate(lowering, GSI1_F3_ADD, offset, offset, -4 - (int32_t)place);
+			gsi1_emit_alu(lowering, GSI1_F3_MINU, GSI1_F7_MINMAX, offset, index, offset);
+			error = gsi1_buffer_address(lowering, binding, offset, 0, &address);
 			if (error != 0)
 				return error;
 			error = emit_load_word_offset(lowering, dst, address, place);
@@ -883,7 +945,7 @@ lower_uniform_word(
 	}
 
 	/* With robustBufferAccess the word's offset is clamped to the block like a storage buffer's. */
-	if (lowering->options.robust_buffer_access != 0U) {
+	if (lowering->options.robust_buffer_access != 0U && checked == 0) {
 		error = gsi1_scratch(lowering, &offset);
 		if (error != 0)
 			return error;
@@ -894,6 +956,10 @@ lower_uniform_word(
 		gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, dst, address, 0, 0U));
 		return 0;
 	}
+
+	/* A word the executor checks is within the range it is bound with. */
+	if (checked != 0)
+		require_range(lowering, binding, place + 4U);
 
 	/* The block's address, plus its dynamic offset. */
 	error = gsi1_resource_field(lowering, binding, GSI1_FIELD_BASE, &address);
