@@ -863,6 +863,7 @@ test_frames(
 	static struct terminal_window window;
 	struct terminal_font font;
 	struct terminal_build build;
+	const float *caret;
 	uint32_t count;
 	uint32_t quads;
 	unsigned slot;
@@ -912,6 +913,26 @@ test_frames(
 	expected = terminal_font_cluster_slot(&font, ' ', terminal_marks_add(0U, 0x301U), 1U);
 	slot = test_quad_slot(&build, &font, 30U);
 	test_check("a leading mark is over a space", slot == expected);
+
+	/* A cursor of the composed text is one quad more, a thin bar before the character it is at. */
+	memcpy(window.preedit, "ab", 3U);
+	window.preedit_begin = 1;
+	window.preedit_end = 1;
+	count = terminal_build_frame(&build, &test_screen, &font, &window);
+	quads = count / TERMINAL_QUAD_VERTICES;
+	test_check("a cursor adds one quad", quads == 33U);
+	caret = build.vertices + (size_t)32U * TERMINAL_QUAD_VERTICES * TERMINAL_VERTEX_FLOATS;
+	test_check("the cursor is before b", caret[0] == (float)(font.padding + 1U * font.cell_width));
+	test_check("the cursor is two pixels wide", caret[TERMINAL_VERTEX_FLOATS] - caret[0] == 2.0f);
+	window.preedit_begin = 2;
+	window.preedit_end = 2;
+	count = terminal_build_frame(&build, &test_screen, &font, &window);
+	caret = build.vertices + (size_t)32U * TERMINAL_QUAD_VERTICES * TERMINAL_VERTEX_FLOATS;
+	test_check("a cursor after the text", count / TERMINAL_QUAD_VERTICES == 33U && caret[0] == (float)(font.padding + 2U * font.cell_width));
+	window.preedit_begin = 0;
+	window.preedit_end = 2;
+	count = terminal_build_frame(&build, &test_screen, &font, &window);
+	test_check("a converted segment has no cursor", count / TERMINAL_QUAD_VERTICES == 32U);
 
 	/* The search bar over the last row: its quads are one a cell, the query's mark sharing its base's. */
 	window.preedit[0] = '\0';

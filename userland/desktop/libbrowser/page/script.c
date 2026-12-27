@@ -3774,6 +3774,12 @@ script_hop_redirect(
 		error = EPROTONOSUPPORT;
 	if (error == 0)
 		error = net_url_serialize(&next, 0, &text);
+	/* Fetch HTTP-redirect fetch: reject credentials in Location for cross-origin or CORS-tainted CORS fetches. */
+	if (error == 0 && access->mode == BIND_MODE_CORS && net_url_includes_credentials(&next) &&
+	    (hop->tainted || !script_access_owns(page, access, wb_buffer_string(&text)))) {
+		script_access_refused(page, access, hop->location, "the redirect location includes credentials");
+		error = EACCES;
+	}
 	same = net_url_same_origin(&current, &next);
 	net_url_release(&next);
 	net_url_release(&current);

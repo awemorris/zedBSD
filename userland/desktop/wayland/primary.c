@@ -59,7 +59,7 @@ static int manager_request(struct kwl_object *manager, uint32_t opcode, const un
 static int source_request(struct kwl_object *source, uint32_t opcode, const unsigned char *bytes, size_t size);
 static int device_request(struct kwl_object *device, uint32_t opcode, const unsigned char *bytes, size_t size);
 static int offer_request(struct kwl_object *offer, uint32_t opcode, const unsigned char *bytes, size_t size);
-static int set_selection(struct kwl_object *device, uint32_t source_id);
+static int set_selection(struct kwl_object *device, uint32_t source_id, uint32_t serial);
 static void selection_changed(struct kwl_server *server);
 static void send_selection(struct kwl_server *server, struct kwl_client *client);
 static void send_device_selection(struct kwl_server *server, struct kwl_object *device);
@@ -276,6 +276,7 @@ device_request(
 	size_t size)
 {
 	uint32_t source_id;
+	uint32_t serial;
 	int error;
 
 	/* The device goes. */
@@ -290,7 +291,8 @@ device_request(
 	if (opcode != DEVICE_SET_SELECTION || size != 8U)
 		return EPROTO;
 	source_id = primary_word(bytes, 0U);
-	error = set_selection(device, source_id);
+	serial = primary_word(bytes, 4U);
+	error = set_selection(device, source_id, serial);
 	if (error != 0)
 		return error;
 
@@ -344,16 +346,23 @@ offer_request(
 	return 0;
 }
 
-/* Sets the primary selection from a client's device: a source of the client, or none; the replaced source is cancelled. */
+/*
+ * Sets the primary selection from a client's device: a source of the client,
+ * or none; the client must hold keyboard focus and supply a valid, non-stale
+ * serial.
+ */
 static int
 set_selection(
 	struct kwl_object *device,
-	uint32_t source_id)
+	uint32_t source_id,
+	uint32_t serial)
 {
 	struct kwl_server *server;
 	struct kwl_object *source;
 	struct kwl_object *previous;
 	unsigned types;
+	int focused;
+	int serial_valid;
 
 	/* The source must be one of the client's. */
 	source = NULL;
@@ -363,8 +372,28 @@ set_selection(
 			return EPROTO;
 	}
 
-	/* An unchanged selection tells nobody. */
+	/* Checks whether the requesting client currently holds keyboard focus. */
 	server = device->client->server;
+	focused = 0;
+	if (server->focus != NULL &&
+	    !server->focus->dead &&
+	    server->focus->client == device->client)
+		focused = 1;
+
+	/* Checks whether the supplied serial is nonzero, issued, and not older than the current primary selection. */
+	serial_valid = kwl_selection_serial_valid(server, server->primary_selection_serial, serial);
+
+	/* Ignores requests from unfocused clients or with invalid serials and cancels their source. */
+	if (!focused || !serial_valid) {
+		if (source != NULL && source != server->primary && !source->dead)
+			(void)kwl_emit(source->client, source->id, SOURCE_CANCELLED, NULL, 0U);
+		return 0;
+	}
+
+	/* Records the accepted primary selection serial. */
+	server->primary_selection_serial = serial;
+
+	/* An unchanged selection tells nobody. */
 	previous = server->primary;
 	if (previous == source)
 		return 0;

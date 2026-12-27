@@ -15,9 +15,10 @@
  * segments and lists each one's candidates; ja-model.c reads the table of
  * words and of what it costs for one to follow another; ja-lattice.c splits
  * and lists candidates through that table; ja-engine.c holds what is being
- * composed and the operations on it; ja-keys.c binds keys to those
- * operations.  Only ja-keys.c knows which key does what, so that
- * another way of converting can replace it alone.
+ * composed and the operations on it, and ja-edit.c those on one character or
+ * segment and the forms; ja-keys.c binds keys to those operations.  Only
+ * ja-keys.c knows which key does what, so that another way of converting
+ * can replace it alone.
  */
 
 #ifndef IME_JA_H
@@ -43,6 +44,12 @@
 #define JA_USER_CANDIDATES_MAX	8U
 
 /*
+ * The room for what a segment shows: its characters as typed, which may be
+ * the whole composition, or a candidate, which is shorter than that.
+ */
+#define JA_SEGMENT_TEXT_MAX	(JA_UNITS_MAX * 4U + 1U)
+
+/*
  * The numbers every table of words gives the same meaning: the word that
  * stands for one the table does not have, and that word's class.
  */
@@ -65,9 +72,11 @@ enum ja_unit_kind {
 
 /*
  * How a segment is to be written when the user asks for one form of it
- * with a function key rather than for a candidate.
+ * with a function key rather than for a candidate.  JA_FORM_NONE is that of
+ * a segment no form was asked for.
  */
 enum ja_form {
+	JA_FORM_NONE,
 	JA_FORM_HIRAGANA,
 	JA_FORM_KATAKANA,
 	JA_FORM_HALF_KATAKANA,
@@ -80,12 +89,15 @@ enum ja_form {
  *
  * The raw letters are the keys that typed it (the "kya" of きゃ is kept
  * on き, and ゃ has none), so that the composition can be given back as
- * the letters typed.
+ * the letters typed.  The characters one spelling made share its number,
+ * and those after the first are joined to it.
  */
 struct ja_unit {
 	uint32_t code;
 	enum ja_unit_kind kind;
 	char raw[JA_RAW_MAX];
+	unsigned int spelling;
+	bool joined;
 };
 
 /*
@@ -257,6 +269,8 @@ struct ja_candidate_words {
  * candidates, what each one's words are, and the one chosen.  A segment
  * with reading set shows the characters typed rather than its candidate,
  * after the length of a segment was changed, until it is converted again.
+ * form is the form last asked for and form_count the way it was written,
+ * which the next asking of the same form goes on from.
  */
 struct ja_segment {
 	size_t start;
@@ -267,6 +281,10 @@ struct ja_segment {
 	size_t selected;
 	unsigned int presses;
 	bool reading;
+	enum ja_form form;
+	unsigned int form_count;
+	/* What it shows was left by taking a character, not chosen: it is not learned until chosen again. */
+	bool unchosen;
 };
 
 /*
@@ -381,6 +399,10 @@ struct ja_model {
 struct ja_core {
 	struct ja_unit units[JA_UNITS_MAX];
 	size_t unit_count;
+	/* Where characters are typed: the index of the character after the cursor, up to unit_count. */
+	size_t caret;
+	/* The last number given to the characters of one spelling. */
+	unsigned int spellings;
 	struct ja_romaji romaji;
 	bool literal_latch;
 	bool converting;
@@ -489,6 +511,9 @@ bool ja_core_type_literal(struct ja_core *core, char letter);
 void ja_core_latch_literal(struct ja_core *core);
 bool ja_core_literal_latched(const struct ja_core *core);
 void ja_core_backspace(struct ja_core *core);
+void ja_core_delete(struct ja_core *core);
+void ja_core_move_caret(struct ja_core *core, int step);
+void ja_core_caret_edge(struct ja_core *core, int step);
 void ja_core_clear(struct ja_core *core);
 bool ja_core_convert(struct ja_core *core);
 void ja_core_cancel_conversion(struct ja_core *core);
@@ -500,11 +525,26 @@ void ja_core_move_focus(struct ja_core *core, int step);
 void ja_core_resize_focus(struct ja_core *core, int step);
 void ja_core_focus_edge(struct ja_core *core, int step);
 void ja_core_commit_focus(struct ja_core *core, struct ime_output *out);
-void ja_core_apply_form(struct ja_core *core, enum ja_form form);
 void ja_core_commit(struct ja_core *core, struct ime_output *out);
 void ja_core_output(const struct ja_core *core, struct ime_output *out);
 void ja_core_set_learning(struct ja_core *core, bool learning);
 void ja_core_save(struct ja_core *core);
+
+/* ja-engine.c, for ja-edit.c: the pieces its operations are made of. */
+void ja_engine_commit_segments(struct ja_core *core, size_t count, struct ime_output *out);
+void ja_engine_drop_front(struct ja_core *core, size_t segments, size_t units);
+size_t ja_engine_segment_text(const struct ja_core *core, const struct ja_segment *segment, char *out);
+void ja_engine_flush_romaji(struct ja_core *core);
+void ja_engine_remove_unit(struct ja_core *core, size_t at);
+void ja_engine_fill_segment(struct ja_core *core, const struct ja_text *text, size_t index, size_t start, size_t end);
+uint32_t ja_engine_half_mark(uint32_t code);
+
+/* ja-edit.c */
+void ja_core_commit_char(struct ja_core *core, struct ime_output *out);
+void ja_core_delete_char(struct ja_core *core);
+void ja_core_delete_focus(struct ja_core *core);
+void ja_core_commit_edge(struct ja_core *core, bool last, struct ime_output *out);
+void ja_core_apply_form(struct ja_core *core, enum ja_form form);
 
 /* ja-keys.c */
 void ja_keys_handle(struct ja_core *core, const struct ime_key *key, struct ime_output *out);

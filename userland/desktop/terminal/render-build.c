@@ -564,7 +564,9 @@ build_range_add(
  * Writes the vertices of the input method's text being composed: from the
  * cursor's cell rightward, a wide character over two cells, on the
  * selection's background with the segment being converted in reverse, cut
- * at the right edge of the grid.  The cursor's block is drawn over.
+ * at the right edge of the grid.  The cursor's block is drawn over.  An
+ * input method's cursor (preedit_begin equal to preedit_end) is a thin bar
+ * before the character it is at, or after the last.
  * Returns where the next quad goes.
  */
 static float *
@@ -588,8 +590,11 @@ build_preedit(
 	unsigned cells;
 	unsigned slot;
 	unsigned marks;
+	unsigned caret_column;
 	int in_segment;
 	int wide;
+	int caret_found;
+	float caret_width;
 	float x;
 	float y;
 
@@ -613,7 +618,17 @@ build_preedit(
 	/* Each character, from there, while it fits the grid and the vertex buffer. */
 	start = build->vertices;
 	at = 0U;
+	caret_found = 0;
+	caret_column = column;
 	while (window->preedit[at] != '\0') {
+		/* Where the input method's cursor is, when this character is at it. */
+		if (window->preedit_begin >= 0 &&
+		    window->preedit_end == window->preedit_begin &&
+		    at == (size_t)window->preedit_begin) {
+			caret_found = 1;
+			caret_column = column;
+		}
+
 		/* The character, and where the next one starts. */
 		in_segment = 0;
 		if (window->preedit_begin >= 0 &&
@@ -654,6 +669,27 @@ build_preedit(
 		x = (float)(font->padding + column * font->cell_width);
 		vertex = build_quad(vertex, font, x, y, (float)(cells * font->cell_width), (float)font->cell_height, slot, foreground, background);
 		column += cells;
+	}
+
+	/* The cursor after the last character, when the whole text was walked. */
+	if (window->preedit_begin >= 0 &&
+	    window->preedit_end == window->preedit_begin &&
+	    window->preedit[at] == '\0' &&
+	    at == (size_t)window->preedit_begin) {
+		caret_found = 1;
+		caret_column = column;
+	}
+
+	/* The cursor's bar, over the left edge of its cell, or the grid's right edge. */
+	used = (size_t)(vertex - start) / TERMINAL_VERTEX_FLOATS;
+	if (caret_found && used + TERMINAL_QUAD_VERTICES <= build->capacity) {
+		caret_width = 2.0f;
+		x = (float)(font->padding + caret_column * font->cell_width);
+		if (caret_column >= screen->columns)
+			x -= caret_width;
+		slot = terminal_font_slot(font, ' ');
+		foreground = terminal_build_theme(window)->foreground;
+		vertex = build_quad(vertex, font, x, y, caret_width, (float)font->cell_height, slot, foreground, foreground);
 	}
 
 	/* Succeeded: the composed text is drawn. */
