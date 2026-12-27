@@ -1331,6 +1331,7 @@ bind_fire_window_load(
 
 	/* The dispatch between its two moments. */
 	bind_performance_moment(window, BIND_MOMENT_LOAD_START);
+	wb_gc_mark("page-load");
 	status = bind_fire_event(window, NULL, "load", BIND_EVENT_DOCUMENT, &canceled);
 	loaded = bind_performance_loaded(window);
 

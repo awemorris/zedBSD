@@ -91,6 +91,7 @@
  * view instead, so that presses and keys can follow one another.
  */
 
+#include <time.h>
 #include "browser-main.h"
 #include "shell/shell.h"
 #include "shell/version.h"
@@ -1065,6 +1066,8 @@ main_settle(
 		error = main_settle_once(page, flags);
 		main_stats_marks(page);
 	}
+
+	{ const char *t = getenv("BROWSER_GC_LINES"); struct timespec now; if (t != NULL && t[0] == '1' && clock_gettime(CLOCK_MONOTONIC, &now) == 0) fprintf(stderr, "ZBROWSER GC settled_us=%lld\n", (long long)now.tv_sec * 1000000 + now.tv_nsec / 1000); }
 
 	/* A settle that failed. */
 	if (error != 0)

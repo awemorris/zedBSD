@@ -77,6 +77,7 @@ view_stats_navigation(
 
 	/* The start, which the marks of this navigation are counted from. */
 	now = wb_stats_now_us();
+	wb_gc_mark("load-start");
 	portable_atomic_store(&stats->nav_start_us, now, PORTABLE_RELAXED);
 
 	/* The marks of the navigation before are no longer reached. */

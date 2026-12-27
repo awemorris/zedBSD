@@ -417,6 +417,7 @@ compile_program(
 
 	/* The constants of the code being written are the collector's to see. */
 	status = vm_heap_add_tracer(realm->heap, compile_trace, compiler);
+	if (status == 0) vm_no_gc_begin(realm->heap);
 	if (status != 0)
 		return status;
 
@@ -424,7 +425,7 @@ compile_program(
 	jumped = setjmp(compiler->failure);
 	if (jumped) {
 		compile_release_all(compiler);
-		vm_heap_remove_tracer(realm->heap, compile_trace, compiler);
+		vm_heap_remove_tracer(realm->heap, compile_trace, compiler), vm_no_gc_end(realm->heap);
 		wb_vector_release(&compiler->records);
 		return compiler->status;
 	}
@@ -471,7 +472,7 @@ compile_program(
 			module->meta_slot = meta->location;
 		}
 	}
-	vm_heap_remove_tracer(realm->heap, compile_trace, compiler);
+	vm_heap_remove_tracer(realm->heap, compile_trace, compiler), vm_no_gc_end(realm->heap);
 	wb_vector_release(&compiler->records);
 
 	/* A linked module owns an environment that its program and exports share. */
@@ -2327,6 +2328,7 @@ js_compile_stub(
 
 	/* The constants of the code being written are the collector's to see. */
 	status = vm_heap_add_tracer(realm->heap, compile_trace, compiler);
+	if (status == 0) vm_no_gc_begin(realm->heap);
 	if (status != 0) {
 		wb_vector_release(&compiler->records);
 		return status;
@@ -2336,7 +2338,7 @@ js_compile_stub(
 	jumped = setjmp(compiler->failure);
 	if (jumped) {
 		compile_release_all(compiler);
-		vm_heap_remove_tracer(realm->heap, compile_trace, compiler);
+		vm_heap_remove_tracer(realm->heap, compile_trace, compiler), vm_no_gc_end(realm->heap);
 		wb_vector_release(&compiler->records);
 		return compiler->status;
 	}
@@ -2348,7 +2350,7 @@ js_compile_stub(
 	outer = js_scope_restore(compiler, record);
 	info = js_scope_analyze_stub(compiler, outer, program->root);
 	js_compile_function(compiler, NULL, info->node, NULL, 0);
-	vm_heap_remove_tracer(realm->heap, compile_trace, compiler);
+	vm_heap_remove_tracer(realm->heap, compile_trace, compiler), vm_no_gc_end(realm->heap);
 	wb_vector_release(&compiler->records);
 
 	/* Succeeded: the stub is a code unit. */

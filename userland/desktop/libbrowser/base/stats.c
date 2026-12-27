@@ -17,6 +17,9 @@
 #include "userland/desktop/portable.h"
 
 #include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <stdint.h>
 
 #if defined(__clang__) && __GCC_ATOMIC_LLONG_LOCK_FREE != 2
@@ -733,4 +736,36 @@ stats_raise(
 		if (swapped)
 			break;
 	}
+}
+
+static PORTABLE_THREAD_LOCAL char gcl_phases[512];
+static PORTABLE_THREAD_LOCAL int64_t gcl_last;
+int64_t wb_gc_lazy;
+static int gcl_on(void)
+{
+	static int on = -1;
+	const char *t;
+	if (on < 0) { t = getenv("BROWSER_GC_LINES"); on = t != NULL && t[0] == '1'; }
+	return on;
+}
+/* name NULL: a collection begins; else the time since the last call was the phase's. */
+void wb_gc_phase(const char *name)
+{
+	int64_t now; size_t used;
+	if (!gcl_on()) return;
+	now = wb_stats_now_us();
+	if (name == NULL) gcl_phases[0] = '\0';
+	else { used = strlen(gcl_phases); snprintf(gcl_phases + used, sizeof(gcl_phases) - used, "%s%s:%lld", used == 0U ? "" : ",", name, (long long)(now - gcl_last)); }
+	gcl_last = now;
+}
+void wb_gc_line(const char *kind, int64_t start, int64_t us, const char *why, uint64_t before, uint64_t after)
+{
+	if (!gcl_on()) return;
+	fprintf(stderr, "ZBROWSER GC kind=%s start_us=%lld us=%lld why=%s before=%llu after=%llu lazy_us=%lld phases=%s\n", kind, (long long)start, (long long)us, why, (unsigned long long)before, (unsigned long long)after, (long long)wb_gc_lazy, gcl_phases);
+	wb_gc_lazy = 0;
+	gcl_phases[0] = '\0';
+}
+void wb_gc_mark(const char *name)
+{
+	if (gcl_on()) fprintf(stderr, "ZBROWSER GC %s_us=%lld\n", name, (long long)wb_stats_now_us());
 }

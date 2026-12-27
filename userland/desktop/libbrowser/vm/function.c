@@ -1,3 +1,4 @@
+#define _GNU_SOURCE 1
 /*
  * zedBSD
  * Copyright (C) 2026 Awe Morris
@@ -17,6 +18,8 @@
 
 #define VM_SLOT_API 1
 
+#include <dlfcn.h>
+#include <stdio.h>
 #include "vm/bytecode.h"
 #include "vm/internal.h"
 
@@ -24,6 +27,9 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+extern vm_native m3_through[8];
+vm_native m3_through[8];
+static int m3_is_through(vm_native n) { int i; for (i = 0; i < 8; i++) if (m3_through[i] == n) return 1; return 0; }
 
 /* Trace declarations are required by the cell-type initializers below. */
 static void function_trace(struct vm_visitor *visitor, struct vm_cell *cell);
@@ -1385,6 +1391,10 @@ function_run_native(
 	realm->new_target = *new_target;
 	realm->natives = &frame;
 	heap->native_depth++;
+	int m3_stop = !heap->round_only && !m3_is_through(native);
+	if (m3_stop) vm_no_gc_begin(heap);
+	int m3_block = heap->look && !m3_is_through(native);
+	if (m3_block) heap->blocked++;
 	status = native(realm, frame.this_value, args, count, result);
 
 	/* The native took off its own pins at most: with fewer left than it was given, a caller's value was in no slot meanwhile. */
@@ -1393,6 +1403,8 @@ function_run_native(
 	/* Lets the suspended outer native observe its original invocation again. */
 	agent->segment = outer_segment;
 	heap->native_depth--;
+	if (m3_stop) vm_no_gc_end(heap);
+	if (m3_block) heap->blocked--;
 	realm->natives = frame.outer;
 	realm->callee = outer[0];
 	realm->new_target = outer[1];
@@ -1489,6 +1501,14 @@ vm_natives_trace(
 		}
 
 		/* Every other program's. */
+		if (m3_is_through(frame->function->native)) {
+			VM_HEAP_VISIT_FIELD(heap, frame->function);
+			vm_heap_visit_value(heap, &frame->this_value);
+			for (index = 0; index < frame->count; index++)
+				vm_heap_visit_value(heap, (vm_value *)(uintptr_t)&frame->args[index]);
+			vm_heap_visit_value(heap, frame->result);
+			continue;
+		}
 		vm_heap_mark(heap, &frame->function->object.cell);
 		vm_heap_mark_value(heap, frame->this_value);
 		for (index = 0; index < frame->count; index++)

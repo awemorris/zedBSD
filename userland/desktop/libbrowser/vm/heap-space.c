@@ -60,6 +60,7 @@
 
 #if VM_HEAP_NEW
 
+#include "base/stats.h"
 #include "vm/heap-space.h"
 #include "base/os-time.h"
 
@@ -119,6 +120,7 @@
  * wants it looked at closes the nursery.
  */
 static PORTABLE_THREAD_LOCAL int space_forbidden;
+PORTABLE_THREAD_LOCAL int gcl_idle;
 
 /* Forward declarations. */
 static void space_config_default(struct heap_config *config);
@@ -1322,9 +1324,14 @@ space_collect_counted(
 {
 	uint64_t began;
 	uint64_t took;
+	uint64_t gcl_before = space_use(space);
+	int64_t gcl_start = wb_stats_now_us();
+	char gcl_why[32];
 	int error;
 
 	/* The time is that of the collection alone. */
+	snprintf(gcl_why, sizeof(gcl_why), "due%x%s", (unsigned)space->due, release ? "-round" : "-mid");
+	wb_gc_phase(NULL);
 	began = wb_os_monotonic_ns();
 	error = 0;
 	if (old) {
@@ -1333,6 +1340,7 @@ space_collect_counted(
 		space->old_took = space->old_ended - began;
 		space->counts.olds++;
 		space->counts.old_time += space->old_took;
+		wb_gc_line(gcl_idle ? "idle" : "old", gcl_start, (int64_t)(space->old_took / 1000U), gcl_why, gcl_before, space_use(space));
 		if (space->old_took > space->counts.old_most)
 			space->counts.old_most = space->old_took;
 
@@ -1342,6 +1350,7 @@ space_collect_counted(
 		error = heap_copy(space);
 		took = wb_os_monotonic_ns() - began;
 		space->counts.copy_time += took;
+		wb_gc_line(error == 0 ? "young" : "refused", gcl_start, (int64_t)(took / 1000U), gcl_why, gcl_before, space_use(space));
 		if (took > space->counts.copy_most)
 			space->counts.copy_most = took;
 

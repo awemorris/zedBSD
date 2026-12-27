@@ -862,6 +862,7 @@ vm_heap_collect(
 	}
 	heap->collecting = 1;
 	started = wb_stats_now_us();
+	wb_gc_phase(NULL);
 
 	/* Without young cells, the check of the write barrier reads the cells the last collection left alive, before their marks are cleared; cells that move keep no address to compare their references by. */
 	if (heap->edges != NULL && (heap->pool_count != 0U || heap->move_stress))
@@ -899,15 +900,20 @@ vm_heap_collect(
 	heap->mark_plain = !moving && heap->pool_count == 0U && heap->verify == VM_GC_VERIFY_OFF;
 
 	/* Marks from the atoms, the roots, the tracers and the stack, and follows the cells marked. */
+	wb_gc_phase("before");
 	heap_clear_marks(heap);
+	wb_gc_phase("clear");
 	cursor = 0;
 	(void)heap_mark_atoms(heap, &cursor, 0);
 	heap_mark_root_set(heap);
 	heap_scan_stack(heap);
+	wb_gc_phase("roots");
 	heap_drain(heap);
+	wb_gc_phase("mark");
 
 	/* Marks what the weak cells keep for their marked keys, and drops what the dead keys held. */
 	heap_settle_weak(heap);
+	wb_gc_phase("weak");
 	heap->mark_plain = 0;
 
 	/* The test of moving: each cell that may move moves, the slots are fixed, and the old places are poisoned. */
@@ -946,7 +952,9 @@ heap_collect_end(
 	size_t due;
 
 	/* Frees what was not marked. */
+	uint64_t gcl_before = heap->live_bytes + heap->allocated_since;
 	heap_sweep(heap);
+	wb_gc_phase("sweep");
 
 	/* The next collection comes when as much was allocated as is live, or when a test asks for it. */
 	due = heap_due_bytes(heap);
@@ -967,6 +975,7 @@ heap_collect_end(
 	/* Counts the collection (one the waiting thread ran apart: it held up nothing), and the live bytes it left against the last ones. */
 	elapsed = wb_stats_now_us() - started;
 	heap->last_collect_us = elapsed;
+	wb_gc_line(heap->idle_collect ? "idle" : "old", started, elapsed, "size", gcl_before, heap->live_bytes);
 	if (heap->idle_collect) {
 		wb_stats_add(WB_STAT_JS_GC_IDLE_COUNT, 1);
 		wb_stats_add(WB_STAT_JS_GC_IDLE_US, elapsed);
@@ -3413,6 +3422,7 @@ heap_sweep_unswept(
 	heap_chain_free(heap, block);
 	elapsed = wb_stats_now_us() - started;
 	heap->sweep_us += elapsed;
+	wb_gc_lazy += elapsed;
 	wb_stats_add(WB_STAT_JS_GC_SWEEP_LAZY_US, elapsed);
 }
 
@@ -3518,8 +3528,10 @@ heap_sweep_pending(
 done:
 	if (freed)
 		heap_release_empty(heap);
-	if (budget_us != 0)
+	if (budget_us != 0) {
 		wb_stats_add(WB_STAT_JS_GC_SWEEP_LAZY_US, wb_stats_now_us() - began);
+		wb_gc_line("slice", began, wb_stats_now_us() - began, "idle-sweep", 0, heap->unswept_blocks);
+	}
 	return heap->unswept_blocks;
 }
 
@@ -6103,6 +6115,7 @@ heap_minor(
 	wb_stats_add(WB_STAT_JS_GC_MINOR_COUNT, 1);
 	wb_stats_add(WB_STAT_JS_GC_MINOR_US, elapsed);
 	wb_stats_max(WB_STAT_JS_GC_MINOR_MAX_US, elapsed);
+	wb_gc_line("young", started, elapsed, promote_all ? "for-old" : "full", 0, heap->young_bytes + heap->promoted_bytes);
 	wb_stats_add(WB_STAT_JS_GC_PROMOTED_BYTES, (int64_t)heap->promoted_bytes);
 	if (!promote_all) {
 		wb_stats_add(WB_STAT_JS_GC_PREMATURE_BYTES, (int64_t)heap->premature_bytes);

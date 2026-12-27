@@ -36,6 +36,7 @@
 
 #if VM_HEAP_NEW
 
+#include "base/stats.h"
 #include "vm/heap-space.h"
 #include "base/os-time.h"
 
@@ -89,7 +90,9 @@ heap_old(
 	assert(space->weak_tables == NULL);
 
 	/* Few cells are young after a copy; without one they are marked where they are. */
+	wb_gc_phase(NULL);
 	error = heap_copy(space);
+	wb_gc_phase("copy");
 
 	/* No cell counts as reached or visited from here on, and no young one is counted. */
 	space->head.color ^= VM_GC_COLOR | VM_GC_SCANNED;
@@ -105,7 +108,9 @@ heap_old(
 
 	/* What the roots reach, and what is held weakly for that. */
 	heap_roots_visit(&visitor);
+	wb_gc_phase("roots");
 	heap_mark_drain(&visitor);
+	wb_gc_phase("mark");
 	began = wb_os_monotonic_ns();
 	old_weak(&visitor);
 	took = wb_os_monotonic_ns() - began;
@@ -113,8 +118,10 @@ heap_old(
 	/* The fixed cells that may still be used, with what they reach. */
 	space->counts.held_count = 0;
 	space->counts.held_bytes = 0;
+	wb_gc_phase("weak");
 	if (!release)
 		old_hold(&visitor);
+	wb_gc_phase("hold");
 
 	/* What was held weakly and is dead goes, while the dead can still be asked. */
 	began = wb_os_monotonic_ns();
@@ -127,6 +134,8 @@ heap_old(
 	took += wb_os_monotonic_ns() - began;
 	if (took > space->counts.weak_most)
 		space->counts.weak_most = took;
+
+	wb_gc_phase("weak-end");
 
 	/* The stack is not needed until the next one. */
 	old_stack_shrink(space);
@@ -141,12 +150,17 @@ heap_old(
 
 	/* The bodies are finalized before the first is freed, for one may read the C fields of another. */
 	heap_quarantine_turn(space);
+	wb_gc_phase("prune");
 	heap_fixed_each(space, old_finalize_fixed, NULL);
+	wb_gc_phase("finalize");
 
 	/* The cells nothing reached. */
 	heap_fixed_each(space, old_free_fixed, NULL);
+	wb_gc_phase("free-fixed");
 	old_sweep_larges(space);
+	wb_gc_phase("larges");
 	old_sweep_chunks(space);
+	wb_gc_phase("chunks");
 
 	/* All that was asked for is done. */
 	if (release) {

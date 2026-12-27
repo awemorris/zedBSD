@@ -1381,6 +1381,7 @@ interpreter_loop(
 			case VM_OP_LOOP_HINT:
 				/* A loop's head goes on at once while nobody asks for an end and the budget lasts (as the machine code does). */
 				asked = portable_atomic_load(&realm->heap->agent->terminate, PORTABLE_RELAXED);
+				if (realm->heap->look) { extern int m3_look(struct vm_heap *); (void)m3_look(realm->heap); }
 				if (asked == 0U && code->jit_budget > 0) {
 					code->jit_budget -= 1;
 					pc += 1U;
@@ -3652,6 +3653,7 @@ interpreter_call(
 	int status;
 
 	/* Only functions can be called. */
+	{ extern int m3_look(struct vm_heap *); if (run->realm->heap->look) (void)m3_look(run->realm->heap); }
 	callee = registers[words[2]];
 	callable = vm_value_is_callable(callee);
 	if (!callable) {
@@ -4090,6 +4092,8 @@ interpreter_loop_head(
 	struct vm_realm *realm;
 	struct vm_code *code;
 	int status;
+
+	{ extern int m3_look(struct vm_heap *); (void)m3_look(run->realm->heap); }
 
 	/* A task asked to end leaves here. */
 	realm = run->realm;

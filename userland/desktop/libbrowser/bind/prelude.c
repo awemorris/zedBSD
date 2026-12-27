@@ -5697,6 +5697,7 @@ prelude_call_as(
 	int status;
 
 	UNUSED_PARAMETER(this_value);
+	{ extern vm_native m3_through[8]; m3_through[2] = prelude_call_as; }
 	*result = VM_VALUE_UNDEFINED;
 	incumbent = NULL;
 	value = js_argument(args, count, 0);

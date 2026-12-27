@@ -472,4 +472,10 @@ void wb_stats_js_leave(void);
 /* The microseconds of the engine's monotonic clock (wb_os_monotonic_ns / 1000), the time base of every .us and mark. */
 int64_t wb_stats_now_us(void);
 
+/* The lines of the collections, for measuring. */
+void wb_gc_line(const char *kind, int64_t start, int64_t us, const char *why, uint64_t before, uint64_t after);
+void wb_gc_phase(const char *name);
+void wb_gc_mark(const char *name);
+extern int64_t wb_gc_lazy;
+
 #endif

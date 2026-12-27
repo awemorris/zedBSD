@@ -480,6 +480,8 @@ engine_create(
 	if (text != NULL && text[0] == '1' && text[1] == '\0')
 		made->round_only = 0;
 
+	made->look = getenv("VM_GC_LOOK") != NULL;
+
 	/* The first round begins here. */
 	if (made->round_only)
 		vm_no_gc_begin(made);
@@ -650,7 +652,7 @@ engine_turn(
 	/* No function runs that holds the address of a fixed cell. */
 	heap->release = 1;
 	before = heap->space.counts.olds;
-	heap_turn_end(&heap->space, 1, wait_us);
+	{ extern PORTABLE_THREAD_LOCAL int gcl_idle; gcl_idle = wait_us != 0; heap_turn_end(&heap->space, 1, wait_us); gcl_idle = 0; }
 
 	/* Few of the young cells are in use now, so that a copy here saves one in the next round. */
 	used = (size_t)(heap->head.nursery_next - heap->space.young);
@@ -761,4 +763,30 @@ engine_later_free(
 	heap->later_bytes = 0;
 }
 
+
+/* Collects at a place of the interpreter's where no C function but a native that passes a call on is running (for measuring). */
+int
+m3_look(
+	struct vm_heap *heap)
+{
+	struct heap_space *space = &heap->space;
+	size_t left;
+	int old;
+
+	if (!heap->look || !heap->round_only || heap->blocked != 0U || space->no_gc != 1U || space->collecting || space->lent != 0U || space->closed != 0U || vm_borrower)
+		return 0;
+	left = (size_t)(space->young + space->config.nursery_bytes - space->head.nursery_next);
+	old = (space->due & (HEAP_DUE_SIZE | HEAP_DUE_FOLLOW)) != 0U || (uint64_t)space->fixed_used + space->tenure_used + space->large_used + space->external_used > space->soft;
+	if (space->modes.move != 0U) {
+		if (++space->move_count < space->modes.move && !old)
+			return 0;
+		space->move_count = 0;
+	} else if (!old && left > space->config.nursery_bytes / 8U) {
+		return 0;
+	}
+	vm_no_gc_end(heap);
+	heap_collect(space, old, 0);
+	vm_no_gc_begin(heap);
+	return 1;
+}
 #endif

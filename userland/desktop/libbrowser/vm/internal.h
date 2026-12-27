@@ -761,6 +761,8 @@ struct vm_heap {
 	int round_only;
 	/* The follows of stale objects that were counted at the last collection of all the cells, and which one that was. */
 	uint64_t follows_before;
+	int look;
+	unsigned blocked;
 	uint64_t follows_olds;
 	int release;
 

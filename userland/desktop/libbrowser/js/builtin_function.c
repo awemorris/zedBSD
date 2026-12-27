@@ -173,7 +173,7 @@ function_apply_args_trace(
 	/* Unfilled native slots have no VM value for the collector to mark. */
 	held = context;
 	for (index = 0; index < held->filled; index++)
-		vm_heap_mark_value(heap, held->values[index]);
+		vm_heap_visit_value(heap, (vm_value *)(uintptr_t)&held->values[index]);
 }
 
 /* Function(p1, ..., pn, body): a function of the constructor's kind made from the parameters and the body, in the global scope. */
@@ -468,7 +468,8 @@ function_call(
 	int callable;
 	int status;
 
-	/* Only a function can be called. */
+	{ extern vm_native m3_through[8]; m3_through[0] = function_call; }
+	/*Only a function can be called. */
 	callable = vm_value_is_callable(this_value);
 	if (!callable) {
 		status = vm_throw_type_error(realm, "Function.prototype.call called on a value that is not a function");
@@ -511,7 +512,8 @@ function_apply(
 	int tracer_registered;
 	int status;
 
-	/* Only a function can be called. */
+	{ extern vm_native m3_through[8]; m3_through[1] = function_apply; }
+	/*Only a function can be called. */
 	callable = vm_value_is_callable(this_value);
 	if (!callable) {
 		status = vm_throw_type_error(realm, "Function.prototype.apply was called on a value that is not a function");
@@ -839,7 +841,10 @@ function_bound_call(
 	status = function_bound_arguments(bound, args, count, &all, &all_count);
 	if (status != 0)
 		return status;
+	struct function_apply_args m3_held; m3_held.values = all; m3_held.filled = all_count; { extern vm_native m3_through[8]; m3_through[3] = function_bound_call; }
+	(void)vm_heap_add_tracer(realm->heap, function_apply_args_trace, &m3_held);
 	status = vm_call(realm, vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_TARGET], vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_THIS], all, all_count, result);
+	vm_heap_remove_tracer(realm->heap, function_apply_args_trace, &m3_held);
 	free(all);
 	if (status != 0)
 		return status;
