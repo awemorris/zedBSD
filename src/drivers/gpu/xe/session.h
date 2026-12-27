@@ -123,8 +123,7 @@ struct xe_vk_session;
  * caches for, which the program maps uncached.
  *
  * It is linked in its session's list under the session's lock from its
- * creation to its destroy.  retained is nonzero for an object whose
- * translations could not be proven gone.
+ * creation to its destroy.
  *
  * Sharing: an import is an alias, an object of the importing session
  * whose pages are another object's (alias_of, its owner; NULL for an
@@ -133,10 +132,11 @@ struct xe_vk_session;
  * holders counts them, changed only by atomic operations since the
  * holders are in different sessions.  The last holder to let go gives
  * the pages back and frees the owner, which may outlive its destroy and
- * its session; its session pointer is not used after the destroy.
- * pages_retained is set on the owner, before its holder lets go, by any
- * holder whose translations could not be proven gone: the pages are then
- * kept for good.
+ * its session; its session pointer is not used after the destroy, device
+ * is.  Any holder whose translations a GT did not drop notes the GT in the
+ * owner's kept record before it lets go; the last holder then puts the
+ * owner on the device's kept list, and the pages go back once those GTs
+ * were reset.
  *
  * The image an owner's pages hold, as the first export with a description
  * gave it (image, valid once described is nonzero), is the same for every
@@ -147,6 +147,7 @@ struct xe_vk_session;
  */
 struct xe_user_object {
 	struct xe_session *session;
+	struct xe_device *device;
 	struct xe_user_object *next;
 	struct kern_pmem run;
 	void *address;
@@ -155,16 +156,15 @@ struct xe_user_object {
 	unsigned pat_index;
 	unsigned write_combine;
 	unsigned mapped;
-	unsigned retained;
 
 	/* The resource handle the program gave it, and its number in the session. */
 	uint64_t handle;
 	uint32_t slot;
 
-	/* The owner of an alias's pages, and an owner's holders and whether its pages are kept for good. */
+	/* The owner of an alias's pages, and an owner's holders and the GTs its pages wait for. */
 	struct xe_user_object *alias_of;
 	uint32_t holders;
-	uint32_t pages_retained;
+	struct xe_kept kept;
 	/* The image the pages hold, as the first export with a description recorded it. */
 	struct gpu_image_descriptor image;
 	uint32_t described;

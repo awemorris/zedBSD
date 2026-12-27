@@ -60,6 +60,7 @@ static void xe_context_memory_error(struct xe_gt *gt, const uint32_t *payload, u
 static void xe_context_report_fault(struct xe_gt *gt, struct xe_engine *engine, uint32_t id, uint32_t type);
 static void xe_context_unlink_locked(struct xe_context *context);
 static void xe_context_wait_awake_locked(struct xe_context *context);
+static void xe_submission_prove(struct xe_gt *gt);
 
 /*
  * Prepares a GT's submission state.
@@ -86,6 +87,9 @@ drv_xe_submission_init(
 	/* TLB invalidations count from 1. */
 	submission->tlb_next = 1U;
 	submission->tlb_done = 0U;
+
+	/* Nothing of a GT that was never started holds a translation. */
+	submission->stopped = 1U;
 
 	submission->initialized = 1U;
 }
@@ -130,6 +134,27 @@ drv_xe_submission_enable(
 
 	/* Succeeded: the GT takes work. */
 	return 0;
+}
+
+/*
+ * Records that a GT's GuC is about to run.
+ */
+void
+drv_xe_submission_starting(
+	struct xe_gt *gt)
+{
+	struct xe_submission *submission;
+	unsigned long enabled;
+
+	submission = &gt->submission;
+
+	/* From here on the GT may hold translations, and a silent GuC before is forgotten. */
+	enabled = spin_lock_irqsave(&submission->state_lock);
+
+	submission->stopped = 0U;
+	submission->tlb_silent = 0U;
+
+	spin_unlock_irqrestore(&submission->state_lock, enabled);
 }
 
 /*
@@ -886,7 +911,8 @@ drv_xe_submission_block(
 
 /*
  * Fails every context of a GT and finishes its jobs; with forget, the GuC
- * forgot every context (it was reset) and the abandoned ones go.
+ * forgot every context (the whole GT was reset), the abandoned ones go and
+ * so does the memory kept for the GT.
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_submit.c
  * (xe_guc_submit_stop(), guc_exec_queue_stop(): every queue banned and
@@ -957,14 +983,12 @@ drv_xe_submission_fail(
 		}
 	}
 
-	/*
-	 * A reset GT answers no TLB invalidation that was waited for; the
-	 * reset itself emptied the TLBs, so the waits end as done.
-	 */
-	enabled = spin_lock_irqsave(&submission->state_lock);
-
+	/* The reset emptied the TLBs: that is recorded before anything waits on it again. */
 	if (forget != 0U)
-		submission->tlb_done = submission->tlb_next - 1U;
+		xe_submission_prove(gt);
+
+	/* Whoever waits on the contexts looks again. */
+	enabled = spin_lock_irqsave(&submission->state_lock);
 
 	waitq_wake_all(&submission->state_queue);
 
@@ -2042,4 +2066,29 @@ drv_xe_submission_wake(
 	waitq_wake_all(&submission->state_queue);
 
 	spin_unlock_irqrestore(&submission->state_lock, enabled);
+}
+
+/* Records a reset GT: it holds no translation, no invalidation is waited for, and its kept memory goes back. */
+static void
+xe_submission_prove(
+	struct xe_gt *gt)
+{
+	struct xe_submission *submission;
+	unsigned long enabled;
+
+	submission = &gt->submission;
+
+	/* A reset GT answers none of the invalidations sent before, so their waits end as done. */
+	enabled = spin_lock_irqsave(&submission->state_lock);
+
+	submission->tlb_done = submission->tlb_next - 1U;
+	submission->tlb_silent = 0U;
+	submission->stopped = 1U;
+	submission->proofs++;
+	waitq_wake_all(&submission->state_queue);
+
+	spin_unlock_irqrestore(&submission->state_lock, enabled);
+
+	/* The memory that waited for this reset. */
+	drv_xe_kept_release(gt->device);
 }

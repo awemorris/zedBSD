@@ -434,6 +434,20 @@ struct xe_job_slot {
 };
 
 /*
+ * Memory a GT may still reach, on its device's list until every such GT
+ * was reset.  gts has a bit for each GT waited for and proofs the count of
+ * its resets when the wait began; give_back frees the holder, which
+ * contains this record.  Under the device's kept lock.
+ */
+struct xe_kept {
+	struct xe_kept *next;
+	unsigned gts;
+	uint32_t proofs[XE_GT_COUNT];
+	void *holder;
+	void (*give_back)(void *holder);
+};
+
+/*
  * One context the driver runs work in: on one engine, with its image and
  * ring in one object, the GuC ID it is registered under, its state with
  * the GuC (context-state.h) and its job slots.
@@ -521,6 +535,17 @@ struct xe_submission {
 	/* The next TLB invalidation's seqno, and the last one the GuC answered. */
 	uint32_t tlb_next;
 	uint32_t tlb_done;
+
+	/*
+	 * stopped is nonzero while the GT holds no translation: it was never
+	 * started, or was reset and its GuC has not run since.  proofs counts
+	 * the GT's resets.  tlb_silent is nonzero from an invalidation the GuC
+	 * did not answer until it answers again or starts anew.  Under the
+	 * state lock.
+	 */
+	unsigned stopped;
+	uint32_t proofs;
+	unsigned tlb_silent;
 
 	/* What the submission has seen, for its report. */
 	uint64_t events;
@@ -772,6 +797,10 @@ struct xe_device {
 
 	/* The recovery from a GuC's failure, and the device's failure. */
 	struct xe_recovery recovery;
+
+	/* The memory a GT may still reach (struct xe_kept), under the kept lock, which is taken alone. */
+	struct spinlock kept_lock;
+	struct xe_kept *kept;
 
 	/* The device's record in hw.gputelemetry once listed (power.c), NULL before. */
 	struct xe_telemetry *telemetry;
@@ -1453,7 +1482,8 @@ drv_xe_engine_interrupt(
 	struct xe_engine *engine);
 
 /*
- * Prepares a GT's submission state: its locks and IDs (context.c).
+ * Prepares a GT's submission state: its locks and IDs; the GT holds no
+ * translation until its GuC is about to run (context.c).
  */
 void
 drv_xe_submission_init(
@@ -1575,7 +1605,10 @@ drv_xe_tlb_invalidate_ggtt(
 /*
  * Has a GT drop the translations of a range of an address space, or every
  * translation when length is 0, through its GuC (tlb.c).  Sleeps.
- * Returns 0, ETIMEDOUT, or ENODEV while the GT's submission is off.
+ * Returns 0 once the GT holds none of them (it answered, or it was reset
+ * and nothing ran since).  Any other value leaves them possibly held, and
+ * the caller keeps the memory (drv_xe_kept_note(), drv_xe_keep()); a GuC
+ * that does not answer is asked to be reset.
  */
 int
 drv_xe_tlb_invalidate_range(
@@ -1592,6 +1625,54 @@ void
 drv_xe_tlb_done(
 	struct xe_gt *gt,
 	uint32_t seqno);
+
+/*
+ * Reports how many times a GT was reset (context.c keeps the count,
+ * tlb.c reads it).  Read it after the entries are emptied and before the
+ * GT is asked to drop them: a later reset then proves them gone.
+ */
+uint32_t
+drv_xe_submission_proofs(
+	struct xe_gt *gt);
+
+/*
+ * Adds a GT to those a record waits for, from its reset count proof
+ * (tlb.c).
+ */
+void
+drv_xe_kept_note(
+	struct xe_device *device,
+	struct xe_kept *kept,
+	unsigned gt_index,
+	uint32_t proof);
+
+/*
+ * Puts a noted record on its device's list; give_back(holder) is called
+ * once every GT noted was reset, which may be at once (tlb.c).  The caller
+ * no longer touches the holder.  May sleep.
+ */
+void
+drv_xe_keep(
+	struct xe_device *device,
+	struct xe_kept *kept,
+	void *holder,
+	void (*give_back)(void *holder));
+
+/*
+ * Gives back the records whose GTs were all reset since their note
+ * (tlb.c).  May sleep; called with no spinlock held.
+ */
+void
+drv_xe_kept_release(
+	struct xe_device *device);
+
+/*
+ * Records that a GT's GuC is about to run, so the GT may hold translations
+ * again (context.c).  Called before the command transport is turned on.
+ */
+void
+drv_xe_submission_starting(
+	struct xe_gt *gt);
 
 /*
  * Lets each engine of a GT interrupt the host when a job of it is done
@@ -1650,6 +1731,13 @@ drv_xe_recovery_hold(
 void
 drv_xe_recovery_release(
 	struct xe_device *device);
+
+/*
+ * Drops a reset asked for a GT that was just reset (recovery.c).
+ */
+void
+drv_xe_recovery_settled(
+	struct xe_gt *gt);
 
 /*
  * Asks the recovery thread to reset a GT, naming why (recovery.c).  Any
@@ -1719,8 +1807,9 @@ drv_xe_submission_block(
 /*
  * Fails every context of a GT with error and finishes its jobs with it
  * (context.c).  With forget nonzero (the GT's GuC was reset) every context
- * is forgotten by the GuC as well, and an abandoned one gives its ID and
- * memory back.
+ * is forgotten by the GuC as well, an abandoned one gives its ID and
+ * memory back, and the memory kept for the GT goes back.  Forget is
+ * nonzero only after the whole GT was reset.
  */
 void
 drv_xe_submission_fail(
