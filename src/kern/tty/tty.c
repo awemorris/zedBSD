@@ -456,11 +456,27 @@ static struct spinlock console_output_lock;
 static unsigned active_vt;
 
 /*
+ * Lets one thread at a time show output; taken before console_output_lock.
+ * A serial console takes about 0.1 ms for a character, so a thread draws
+ * with interrupts on, which a spinlock would not allow.
+ */
+static struct mutex console_show_mutex;
+
+/*
+ * How many bytes at the end of the active console's history are not drawn
+ * yet.  Not zero means that the holder of console_show_mutex is drawing
+ * them and will draw what is added after them.  console_output_lock
+ * protects it.
+ */
+static size_t console_unshown;
+
+/*
  * The escape-sequence reader of each virtual console.
  *
  * A sequence may arrive split across writes, so its parameters wait here.
- * console_output_lock serializes every use; a console that redraws from
- * its history resets its reader first.
+ * console_output_lock serializes every use, except that a nonzero
+ * console_unshown leaves it to the thread that draws; a console that
+ * redraws from its history resets its reader first.
  */
 static struct tty_csi_parser console_escape[TTY_VT_COUNT];
 
@@ -469,7 +485,7 @@ static struct tty_csi_parser console_escape[TTY_VT_COUNT];
  *
  * It starts as plain text (the zero value is not plain, so a console
  * starts it in tty_console_init) and changes only through a
- * select-graphic-rendition command.  console_output_lock protects it.
+ * select-graphic-rendition command.  It is protected as console_escape is.
  */
 static struct tty_csi_attribute console_attribute[TTY_VT_COUNT];
 
@@ -481,7 +497,7 @@ static struct tty_csi_attribute console_attribute[TTY_VT_COUNT];
  * writes a new character there, so after any rendition was used, text is
  * written with its attribute set explicitly, plain text included.  The
  * mark is set when non-plain text is written and cleared when the whole
- * screen is blanked.  console_output_lock protects it.
+ * screen is blanked.  It is protected as console_escape is.
  */
 static unsigned console_attribute_marked[TTY_VT_COUNT];
 
@@ -507,7 +523,8 @@ static void tty_console_text(unsigned vt, const char *bytes, unsigned length);
 static void tty_console_attributed_byte(char byte, uint8_t attribute);
 static int tty_render_is_text(unsigned char byte);
 static void tty_render(unsigned vt, const char *bytes, size_t length);
-static void tty_echo(struct tty *tty, const char *bytes, size_t length);
+static void tty_echo(struct tty *tty, const char *bytes, size_t length, int echo);
+static void tty_show_pending(void);
 static unsigned tty_input_index(const struct tty *tty, unsigned offset);
 static unsigned tty_input_mark(const uint8_t *marks, unsigned index);
 static void tty_input_set_mark(uint8_t *marks, unsigned index, unsigned marked);
@@ -693,7 +710,9 @@ tty_console_init(
 	kern_memset(console_ttys, 0, sizeof(console_ttys));
 	kern_memset(vt_history_used, 0, sizeof(vt_history_used));
 	active_vt = 0;
+	console_unshown = 0;
 	spin_init(&console_output_lock, LOCK_RANK_TTY, "console output");
+	(void)mutex_init(&console_show_mutex, LOCK_RANK_DEVICE, "console show");
 	spin_init(&tty_port_registry_lock, LOCK_RANK_TTY, "tty port registry");
 
 	/* Starts the console's line with no driver; the terminals keep CREAD and CLOCAL. */
@@ -748,6 +767,8 @@ tty_vt_active(
 
 /*
  * Switches the display to a virtual console, replaying its history.
+ *
+ * It may sleep, waiting for the output that is being shown.
  */
 int
 tty_vt_activate(
@@ -759,7 +780,10 @@ tty_vt_activate(
 	if (vt >= TTY_VT_COUNT)
 		return EINVAL;
 
-	/* Clears the screen and re-renders the console's history. */
+	/* Waits for the output being shown on the console that leaves the screen. */
+	mutex_lock(&console_show_mutex);
+
+	/* Clears the screen and leaves the console's whole history to be drawn. */
 	irq = spin_lock_irqsave(&console_output_lock);
 
 	active_vt = vt;
@@ -773,12 +797,14 @@ tty_vt_activate(
 	tty_csi_reset(&console_escape[vt]);
 	tty_csi_attribute_reset(&console_attribute[vt]);
 	console_attribute_marked[vt] = 0;
-
-	/* Draws the console's history and shows its cursor. */
-	tty_render(vt, vt_history[vt], vt_history_used[vt]);
-	kern_text_update_cursor();
+	console_unshown = vt_history_used[vt];
 
 	spin_unlock_irqrestore(&console_output_lock, irq);
+
+	/* Draws the console's history and shows its cursor. */
+	tty_show_pending();
+	kern_text_update_cursor();
+	mutex_unlock(&console_show_mutex);
 
 	/* Reports the switched console. */
 	return 0;
@@ -1388,7 +1414,7 @@ tty_output_console(
 
 		/* Hands the gathered run to the console when this byte's bytes would not fit. */
 		if (pending_used + step.length > sizeof(pending)) {
-			tty_echo(tty, (const char *)pending, pending_used);
+			tty_echo(tty, (const char *)pending, pending_used, echo);
 			pending_used = 0;
 		}
 
@@ -1409,7 +1435,7 @@ tty_output_console(
 			continue;
 
 		/* Shows what was sent so far, then waits out the delay. */
-		tty_echo(tty, (const char *)pending, pending_used);
+		tty_echo(tty, (const char *)pending, pending_used, echo);
 		pending_used = 0;
 		error = tty_output_sleep(tty, step.delay_milliseconds);
 		if (error != 0) {
@@ -1420,7 +1446,7 @@ tty_output_console(
 	}
 
 	/* Shows the last run. */
-	tty_echo(tty, (const char *)pending, pending_used);
+	tty_echo(tty, (const char *)pending, pending_used, echo);
 
 	/* Reports the bytes written. */
 	return (ssize_t)size;
@@ -4506,12 +4532,19 @@ tty_render(
 	}
 }
 
-/* Appends output to a console's history and renders it when active. */
+/*
+ * Appends output to a console's history and renders it when active.
+ *
+ * An echo (echo nonzero) may come from an interrupt handler: it never
+ * sleeps, and is left to a thread that is drawing, after that thread's own
+ * output.  Other output comes from a thread and is drawn on return.
+ */
 static void
 tty_echo(
 	struct tty *tty,
 	const char *bytes,
-	size_t length)
+	size_t length,
+	int echo)
 {
 	unsigned vt;
 	unsigned long irq;
@@ -4521,6 +4554,10 @@ tty_echo(
 	vt = (unsigned)(tty - console_ttys);
 	if (vt >= TTY_VT_COUNT || length == 0)
 		return;
+
+	/* A thread waits for the one that is drawing. */
+	if (!echo)
+		mutex_lock(&console_show_mutex);
 
 	/* Keeps the newest history, dropping the oldest to make room. */
 	irq = spin_lock_irqsave(&console_output_lock);
@@ -4538,10 +4575,65 @@ tty_echo(
 
 	kern_memcpy(vt_history[vt] + vt_history_used[vt], bytes, length);
 	vt_history_used[vt] += length;
-	if (vt == active_vt)
-		tty_render(vt, bytes, length);
+
+	/* Draws an echo that no thread would draw, and leaves the rest to the thread. */
+	if (vt == active_vt) {
+		if (echo && console_unshown == 0) {
+			tty_render(vt, bytes, length);
+		} else {
+			console_unshown += length;
+		}
+	}
 
 	spin_unlock_irqrestore(&console_output_lock, irq);
+
+	/* Draws the thread's output, and the echoes that come meanwhile. */
+	if (!echo) {
+		tty_show_pending();
+		mutex_unlock(&console_show_mutex);
+	}
+}
+
+/*
+ * Draws the undrawn end of the active console's history, a piece at a time.
+ *
+ * The caller holds console_show_mutex.  The lock is held only to copy a
+ * piece, so drawing keeps interrupts off for one character at most.
+ */
+static void
+tty_show_pending(
+	void)
+{
+	char piece[64];
+	const char *history_end;
+	unsigned long irq;
+	size_t length;
+
+	/* Goes on until a look under the lock finds nothing undrawn. */
+	length = 0;
+	do {
+		/* Counts the last piece as drawn, and copies the next one. */
+		irq = spin_lock_irqsave(&console_output_lock);
+
+		console_unshown -= length;
+
+		/* Bytes that echoes pushed out of a full history are gone. */
+		if (console_unshown > vt_history_used[active_vt])
+			console_unshown = vt_history_used[active_vt];
+
+		/* Copies what the piece has room for. */
+		length = console_unshown;
+		if (length > sizeof(piece))
+			length = sizeof(piece);
+
+		history_end = vt_history[active_vt] + vt_history_used[active_vt];
+		kern_memcpy(piece, history_end - console_unshown, length);
+
+		spin_unlock_irqrestore(&console_output_lock, irq);
+
+		/* Draws the piece with interrupts on. */
+		tty_render(active_vt, piece, length);
+	} while (length != 0);
 }
 
 /* Names the queue slot that lies a number of bytes after the oldest byte. */
