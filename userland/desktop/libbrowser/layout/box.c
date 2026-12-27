@@ -8194,6 +8194,7 @@ box_static_line(
 	layout_unit along;
 	layout_unit along_solid;
 	layout_unit edge;
+	layout_unit limit;
 	layout_unit pos;
 	layout_unit dx;
 	layout_unit dy;
@@ -8319,6 +8320,21 @@ box_static_line(
 		}
 		if (found != SIZE_MAX)
 			walk->line = found;
+	}
+
+	/*
+	 * An inline-level box after content that already overflowed a wrappable
+	 * line has no room left on that line and begins on the next line.
+	 */
+	if (found != SIZE_MAX && !broke && inline_level &&
+	    block->style->white_space != CSS_WHITE_SPACE_PRE &&
+	    block->style->white_space != CSS_WHITE_SPACE_NOWRAP) {
+		line = &block->lines[found];
+		limit = block->vertical_inline == 0 ? block->width : block->height;
+		if (!rtl && line->left + along > limit)
+			broke = 1;
+		else if (rtl && (line->left < 0 || (box_line_right(line, block, &edge) && edge > limit)))
+			broke = 1;
 	}
 
 	/*
