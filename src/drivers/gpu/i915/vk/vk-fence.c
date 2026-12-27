@@ -592,9 +592,14 @@ i915_query_pool_results(
 	if ((flags & I915_QUERY_RESULT_AVAILABILITY) != 0U)
 		record += width;
 
-	/* Refuses an unknown pool, a range past it, and records that do not fit the reply. */
+	/*
+	 * Refuses an unknown pool, a range past it, and records that do not fit
+	 * the reply.  A stride past the data with a second record is refused
+	 * before the product below, which such a stride would wrap.
+	 */
 	if (pool == NULL || first > pool->count || count > pool->count - first ||
 	    bytes > I915_QUERY_REPLY_MAX || stride < record || record > 32U ||
+	    (count > 1U && stride > bytes) ||
 	    (count != 0U && (uint64_t)(count - 1U) * stride + record > bytes)) {
 		drv_i915_wire_reply_u32(reply, I915_FENCE_VK_FAILED);
 		drv_i915_wire_reply_u64(reply, 0U);
@@ -877,12 +882,19 @@ drv_i915_gfx_query_copy(
 	if ((op->u.query_copy.flags & I915_QUERY_RESULT_AVAILABILITY) != 0U)
 		record += width;
 
-	/* Refuses records that run past the buffer, or overlap. */
-	span = (uint64_t)(op->u.query_copy.count - 1U) * op->u.query_copy.stride + record;
+	/*
+	 * Refuses records that overlap, or run past the buffer.  The stride is
+	 * divided out of the room rather than multiplied by the records, so no
+	 * stride wraps the span of the records past the check.
+	 */
 	if (op->u.query_copy.stride < record ||
 	    op->u.query_copy.offset > buffer->size ||
-	    span > buffer->size - op->u.query_copy.offset)
+	    record > buffer->size - op->u.query_copy.offset)
 		return EINVAL;
+	if (op->u.query_copy.count > 1U &&
+	    op->u.query_copy.stride > (buffer->size - op->u.query_copy.offset - record) / (op->u.query_copy.count - 1U))
+		return EINVAL;
+	span = (uint64_t)(op->u.query_copy.count - 1U) * op->u.query_copy.stride + record;
 
 	/* Runs what the batch holds, which writes the queries. */
 	work = drv_i915_gfx_session_get(session);

@@ -172,6 +172,14 @@ struct xe_vk_session {
 
 	/* The batches handed to the GPU so far (counted before each runs). */
 	uint64_t gpu_sends;
+
+	/*
+	 * How deep the command streams being run are nested, and the bytes the
+	 * current frame has copied for them.  The GPU core admits one operation
+	 * of a session at a time, so one frame uses them at once.
+	 */
+	uint32_t stream_depth;
+	uint64_t stream_copied;
 };
 
 int drv_xe_vk_errno(int vk_result);
