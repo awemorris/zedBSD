@@ -131,22 +131,25 @@ main(void)
 	opens_nothing("");
 	opens_nothing("   \t ");
 
-	/* A text longer than the longest location is cut, and a small output is refused. */
-	large = malloc(3U * SHELL_LOCATION_MAX);
+	/* The longest location is opened whole, a longer text is not cut into another one, and a small output is refused. */
+	large = malloc(SHELL_LOCATION_MAX + 2U);
 	check(large != NULL, "the long text is allocated");
 	if (large != NULL) {
-		for (index = 0U; index < 3U * SHELL_LOCATION_MAX - 1U; index++)
+		for (index = 0U; index < SHELL_LOCATION_MAX; index++)
 			large[index] = (index % 2U == 0U) ? '\xc3' : ' ';
-		large[index] = '\0';
+		large[SHELL_LOCATION_MAX] = '\0';
 		check(shell_location_typed(large, SEARCH, out, sizeof(out), &found) == 0, "a search of a long text fits");
 		check(found == SHELL_TYPED_SEARCH, "a long text is a search");
 		check(strlen(out) <= SHELL_LOCATION_OUT_MAX - 1U, "a long text fits the output");
-		memset(large, 'a', 3U * SHELL_LOCATION_MAX - 1U);
-		large[3U * SHELL_LOCATION_MAX - 1U] = '\0';
+		memset(large, 'a', SHELL_LOCATION_MAX);
+		large[SHELL_LOCATION_MAX] = '\0';
 		check(shell_location_typed(large, SEARCH, out, sizeof(out), &found) == 0, "a long word fits");
-		memset(large, 'a', 3U * SHELL_LOCATION_MAX - 1U);
 		memcpy(large, "x.com/", 6U);
-		check(shell_location_typed(large, SEARCH, out, sizeof(out), &found) == 0 && found == SHELL_TYPED_HOST && strlen(out) == sizeof("https://") - 1U + SHELL_LOCATION_MAX, "a long URL is cut");
+		check(shell_location_typed(large, SEARCH, out, sizeof(out), &found) == 0 && found == SHELL_TYPED_HOST && strlen(out) == sizeof("https://") - 1U + SHELL_LOCATION_MAX, "the longest URL is opened whole");
+		large[SHELL_LOCATION_MAX] = 'a';
+		large[SHELL_LOCATION_MAX + 1U] = '\0';
+		found = SHELL_TYPED_HOST;
+		check(shell_location_typed(large, SEARCH, out, sizeof(out), &found) == EINVAL && found == SHELL_TYPED_NONE && out[0] == '\0', "a longer URL is not opened");
 		free(large);
 	}
 	found = SHELL_TYPED_HOST;

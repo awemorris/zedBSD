@@ -162,7 +162,7 @@ struct shell_state;
  * that location, and reload tries it again.  search is the URL a search for
  * typed words begins with (the options').
  *
- * loading is the location of the load under way (empty when none), which
+ * loading (owned) is the location of the load under way (NULL when none), which
  * the titlebar shows from the click on, before its page is shown, while
  * its box fills as the load goes on (browser_view_load_progress).
  * shown is the page's location as the window showed it last (NULL before
@@ -191,7 +191,7 @@ struct shell_tab {
 	char *failure_page;
 	int failure_wanted;
 	char *failure_location;
-	char loading[SHELL_LOCATION_MAX + 1U];
+	char *loading;
 	char *shown;
 	unsigned long page_number;
 	uint64_t shown_serial;
@@ -478,7 +478,7 @@ static void shell_open_pending(struct shell_program *program);
 static void shell_open_carry(struct shell_program *program, const struct shell_open *open);
 static void shell_popup_size(const struct shell_open *open, const struct shell_options *options, uint32_t *width, uint32_t *height);
 static uint32_t shell_popup_side(unsigned asked, uint32_t usual, uint32_t least, uint32_t most);
-static int shell_typed_location(struct shell_state *state, const char *typed, char *location, size_t size);
+static int shell_typed_location(struct shell_state *state, const char *typed, char **location);
 static void shell_open_handed(struct shell_state *state, const char *typed);
 static int shell_open_window(void *context, struct browser_view *view, const struct browser_open_request *request);
 static int shell_fullscreen(void *context, struct browser_view *view, int on);
@@ -925,6 +925,7 @@ shell_tab_destroy(
 	free(tab->failure_page);
 	free(tab->failure_location);
 	free(tab->shown);
+	free(tab->loading);
 	free(tab);
 }
 
@@ -2539,7 +2540,7 @@ shell_open_rescue(
 	struct shell_state *state)
 {
 	struct shell_event event;
-	char location[SHELL_LOCATION_OUT_MAX];
+	char *location;
 	char room[SHELL_LOG_TEXT_ROOM];
 	const char *said;
 	int taken;
@@ -2560,9 +2561,11 @@ shell_open_rescue(
 			said = shell_log_text(room, event.data);
 			printf("ZBROWSER OPEN handed=%s\n", said);
 			fflush(stdout);
-			error = shell_typed_location(state, event.data, location, sizeof(location));
-			if (error == 0)
+			error = shell_typed_location(state, event.data, &location);
+			if (error == 0) {
 				shell_open_overflow(state, location);
+				free(location);
+			}
 		}
 
 		/* The list is done with. */
@@ -3018,7 +3021,7 @@ shell_show_titlebar(
 	url = shell_string(browser_view_url(tab->view));
 	if (shown)
 		url = tab->failure_location;
-	if (tab->loading[0] != '\0')
+	if (tab->loading != NULL)
 		url = tab->loading;
 
 	/* The titlebar; a refusal is reported and the titlebar stays as it was. */
@@ -3835,51 +3838,61 @@ shell_follow_typed(
 	struct shell_state *state,
 	const char *typed)
 {
-	char location[SHELL_LOCATION_OUT_MAX];
+	char *location;
 	int error;
 
 	/* What was typed, as an absolute location. */
-	error = shell_typed_location(state, typed, location, sizeof(location));
+	error = shell_typed_location(state, typed, &location);
 	if (error != 0)
 		return;
 
 	/* Opened as a new step of the page shown. */
 	shell_follow(state, location);
+	free(location);
 }
 
 /*
  * Resolves typed words into an absolute location (shell_location_typed, with
- * the front tab's search) and writes the line the tests read.  Returns 0, or
- * an error after saying why.
+ * the front tab's search) and writes the line the tests read.  Returns 0 with
+ * the location in *location, which the caller frees, or an error after
+ * saying why.
  */
 static int
 shell_typed_location(
 	struct shell_state *state,
 	const char *typed,
-	char *location,
-	size_t size)
+	char **location)
 {
 	enum shell_typed_kind kind;
 	int error;
 	char url_room[SHELL_LOG_URL_ROOM];
 	char room[SHELL_LOG_TEXT_ROOM];
 	const char *said;
+	char *out;
+
+	/* Room for the longest location that can come of it. */
+	kind = SHELL_TYPED_NONE;
+	error = ENOMEM;
+	out = malloc(SHELL_LOCATION_OUT_MAX);
 
 	/* The location meant. */
-	error = shell_location_typed(typed, state->tab->search, location, size, &kind);
+	if (out != NULL)
+		error = shell_location_typed(typed, state->tab->search, out, SHELL_LOCATION_OUT_MAX, &kind);
 	if (error != 0) {
 		said = shell_log_text(room, typed);
 		printf("ZBROWSER ERROR location typed=%s error=%s\n", said, wb_os_error_text(error));
 		fflush(stdout);
+		free(out);
 		return error;
 	}
 
 	/* What it was taken for. */
-	said = shell_log_url(url_room, location);
+	said = shell_log_url(url_room, out);
 	printf("ZBROWSER location typed=%s url=%s\n", shell_location_kind_name(kind), said);
 	fflush(stdout);
 
 	/* Succeeded: the location. */
+	*location = out;
 	return 0;
 }
 
@@ -3890,11 +3903,11 @@ shell_open_handed(
 	const char *typed)
 {
 	struct shell_open open;
-	char location[SHELL_LOCATION_OUT_MAX];
+	char *location;
 	int error;
 
 	/* The location meant. */
-	error = shell_typed_location(state, typed, location, sizeof(location));
+	error = shell_typed_location(state, typed, &location);
 	if (error != 0)
 		return;
 
@@ -3905,8 +3918,10 @@ shell_open_handed(
 	error = shell_tab_open(state, &open, NULL);
 	if (error == ENOSPC) {
 		shell_open_overflow(state, location);
+		free(location);
 		return;
 	}
+	free(location);
 
 	/* Another failure is said. */
 	if (error != 0) {
@@ -4536,7 +4551,8 @@ shell_committed(
 	}
 
 	/* The title, the NAVIGATE line and the titlebar (with the page's location: no load is under way now), for the tab shown. */
-	tab->loading[0] = '\0';
+	free(tab->loading);
+	tab->loading = NULL;
 	shell_tab_label(tab, browser_view_title(tab->view), browser_view_url(tab->view));
 	front = shell_tab_shown(tab);
 	if (state->ready && front)
@@ -4608,9 +4624,12 @@ shell_load(
 	}
 
 	/* The titlebar shows the location of a load as it starts, and the page's again when it stops or fails; the row's name follows it. */
-	tab->loading[0] = '\0';
+	free(tab->loading);
+	tab->loading = NULL;
 	if (state == BROWSER_LOAD_STARTED) {
-		snprintf(tab->loading, sizeof(tab->loading), "%s", url);
+		/* Without memory the titlebar keeps the page's location. */
+		if (url != NULL && url[0] != '\0')
+			tab->loading = strdup(url);
 		shell_tab_label(tab, NULL, url);
 	} else {
 		shell_tab_label(tab, browser_view_title(tab->view), browser_view_url(tab->view));

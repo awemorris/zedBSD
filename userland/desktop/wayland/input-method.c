@@ -175,10 +175,12 @@
  * the field's, read again (into ime_field_text) each time the input method
  * is to be told it.  The input method serves it as any application's, and
  * what it makes goes to the field instead of a client.  It lives as long as
- * the compositor; its zero value is "no field".
+ * the compositor; its zero value is "no field".  A field's text longer than
+ * ime_field_text is a window of it around the cursor (an input method's
+ * surrounding text is at most KWL_IME_TEXT_MAX bytes).
  */
 static struct kwl_text_input ime_field;
-static char ime_field_text[KWL_TITLEBAR_TEXT_MAX + 1U];
+static char ime_field_text[KWL_IME_TEXT_MAX];
 
 /*
  * Which of the compositor's own fields ime_field stands for: a title bar's

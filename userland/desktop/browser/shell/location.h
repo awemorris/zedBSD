@@ -17,8 +17,8 @@
 
 #include <stddef.h>
 
-/* The longest location typed into the URL's field that is opened (a longer one is cut). */
-#define SHELL_LOCATION_MAX	4096U
+/* The longest location typed into the URL's field that is opened (a longer one is not). */
+#define SHELL_LOCATION_MAX	8191U
 
 /*
  * The room an opened location needs at most: a search encodes each byte as
@@ -41,9 +41,10 @@ enum shell_typed_kind {
  * for: an absolute path of a file (PATH), a URL with its scheme (URL), a
  * host name or address with the scheme it takes (HOST) or words to search
  * for with the template (SEARCH, the template of the search's URL, to
- * which the encoded text is appended).  Returns 0, or EINVAL when there is
- * nothing to open (the text is empty or blank, or the result does not fit)
- * and then *kind is NONE.
+ * which the encoded text is appended).  Returns 0; EINVAL when there is
+ * nothing to open (the text is empty, blank or longer than
+ * SHELL_LOCATION_MAX, or the result does not fit); or ENOMEM.  An error
+ * leaves *kind NONE.
  */
 int shell_location_typed(const char *typed, const char *search, char *out, size_t size, enum shell_typed_kind *kind);
 

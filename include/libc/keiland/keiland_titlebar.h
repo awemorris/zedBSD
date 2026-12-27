@@ -258,9 +258,9 @@ int kl_titlebar_focus_control(struct kl_titlebar *titlebar, uint32_t id, unsigne
  * the text it puts in the field when chosen (Up, Down and Enter, or a click
  * or a tap; the field then reports the text as changed, as typing does).  The
  * list shows while the field has the keyboard and goes when its text changes
- * or its editing ends; count 0 takes it away.  Returns 0, ENOTSUP for a
- * compositor without suggestions (one older than KL_VERSION 25), ENOENT,
- * EINVAL or E2BIG.
+ * or its editing ends; count 0 takes it away.  The labels and texts hold at
+ * most about 64 KiB together.  Returns 0, ENOTSUP for a compositor without
+ * suggestions (one older than KL_VERSION 25), ENOENT, EINVAL or E2BIG.
  */
 int kl_titlebar_set_suggestions(struct kl_titlebar *titlebar, uint32_t id, const char *const *labels, const char *const *texts, size_t count);
 

@@ -750,9 +750,17 @@ struct shell_tab_row {
 #define SHELL_CONTROL_LOCATION	4U
 #define SHELL_CONTROL_CODE	5U	/* a sign-in code offered (WS169 p005), only while there is one */
 
-/* How many things done with the titlebar wait for the main loop at most, and the longest text kept. */
+/* How many things done with the titlebar wait for the main loop at most. */
 #define SHELL_TITLEBAR_EVENTS	16U
-#define SHELL_TITLEBAR_TEXT	1024U
+
+/*
+ * The room of the URL shown in the location's field (8191 bytes and the
+ * NUL), the room with an older compositor, and the room of the copy of the
+ * location that its parts are made from.
+ */
+#define SHELL_TITLEBAR_TEXT		8192U
+#define SHELL_TITLEBAR_TEXT_OLD		1024U
+#define SHELL_TITLEBAR_PARTS_TEXT	1024U
 
 /*
  * The action numbers of the titlebar's controls (their control's number
@@ -811,7 +819,8 @@ struct shell_titlebar_event {
  * The window's titlebar controls (titlebar.c): the window they are
  * declared on (NULL when the compositor has no titlebar for them) and what
  * the user did with them and the main loop has not yet carried out, oldest
- * first.
+ * first.  cut (owned) is the text the location's field was given when the
+ * URL was too long for it and was shown cut, else NULL.
  */
 struct shell_titlebar {
 	struct kl_window *kui;
@@ -819,6 +828,7 @@ struct shell_titlebar {
 	unsigned event_count;
 	/* The load the location's box shows, in thousandths (-1 for none). */
 	int progress;
+	char *cut;
 };
 
 /*

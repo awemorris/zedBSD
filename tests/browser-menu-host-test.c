@@ -8,7 +8,8 @@
 /*
  * The browser's menu on the host: shell/menu.c's table, its queue and the
  * check of Full Screen, and shell/window.c's routing of what is chosen to
- * the menu's queue or the titlebar's (shell/titlebar.c).  libkeiland and the
+ * the menu's queue or the titlebar's (shell/titlebar.c), and what the
+ * location's field is given for a long URL.  libkeiland and the
  * parts of the shell these three files call are stubs here, so nothing
  * shows a window: the events a compositor would send are handed to
  * shell_app_dispatch.  Built and run by browser-menu-host-test.sh.
@@ -41,6 +42,11 @@ static unsigned test_state_calls;
 static uint32_t test_state_action;
 static unsigned test_state;
 
+/* The longest text the field takes (an older compositor's is shorter), the text it was given last, and what an editing ends with. */
+static size_t test_text_most = 8191U;
+static char test_text_shown[8192];
+static const char *test_text_done;
+
 /* The error kl_window_set_menu answers with. */
 static int test_menu_error;
 
@@ -54,6 +60,8 @@ static struct shell_window *test_find(void *context, struct kl_window *kui);
 static void test_table(void);
 static void test_routing(void);
 static void test_without_menu(void);
+static void test_long_url(void);
+static int test_field_done(struct shell_titlebar *titlebar, const char *text);
 
 int
 main(void)
@@ -62,6 +70,7 @@ main(void)
 	test_table();
 	test_routing();
 	test_without_menu();
+	test_long_url();
 
 	/* Succeeded or failed, as the last line. */
 	if (test_failures != 0U) {
@@ -433,8 +442,12 @@ kl_window_set_control_text(
 {
 	(void)window;
 	(void)id;
-	(void)text;
 	(void)placeholder;
+
+	/* libkeiland refuses a text longer than the field takes, and the field keeps what it had. */
+	if (strlen(text) > test_text_most)
+		return E2BIG;
+	(void)snprintf(test_text_shown, sizeof(test_text_shown), "%s", text);
 	return 0;
 }
 
@@ -444,6 +457,8 @@ kl_window_control_text(
 	const struct kl_window_event *input)
 {
 	(void)window;
+	if (test_text_done != NULL)
+		return test_text_done;
 	return input->text;
 }
 
@@ -512,4 +527,91 @@ shell_clipboard_paste(
 	(void)window;
 	(void)number;
 	(void)code;
+}
+
+/*
+ * A URL longer than the field takes is shown cut with an ellipsis, not left
+ * as the URL before it, and ending the editing of the cut text opens
+ * nothing; a URL the field takes is shown whole and opens.
+ */
+static void
+test_long_url(void)
+{
+	static char url[9000];
+	static char cut[8192];
+	struct shell_window window;
+	struct shell_titlebar titlebar;
+	size_t length;
+	size_t index;
+	int error;
+
+	memset(&window, 0, sizeof(window));
+	window.kui = (struct kl_window *)&test_window_storage;
+	error = shell_titlebar_open(&titlebar, &window);
+	test_check(error == 0, "long url: titlebar opens");
+
+	/* A URL of 3000 bytes goes to the field whole, and Enter on it opens it. */
+	memcpy(url, "https://a.example/", 18U);
+	memset(url + 18, 'a', 3000U - 18U);
+	url[3000] = '\0';
+	error = shell_titlebar_show(&titlebar, 0, 0, url);
+	test_check(error == 0 && strcmp(test_text_shown, url) == 0, "long url: whole");
+	test_check(test_field_done(&titlebar, url) == 1, "long url: the whole one opens");
+
+	/* An older compositor's field: the URL cut to 1023 bytes with an ellipsis, which opens nothing. */
+	test_text_most = 1023U;
+	(void)shell_titlebar_show(&titlebar, 0, 0, "https://before.example/");
+	error = shell_titlebar_show(&titlebar, 0, 0, url);
+	length = strlen(test_text_shown);
+	test_check(error == 0 && length == 1023U && strncmp(test_text_shown, url, 1020U) == 0, "older: cut to 1023");
+	test_check(strcmp(test_text_shown + 1020, "\xe2\x80\xa6") == 0, "older: ends with an ellipsis");
+	(void)snprintf(cut, sizeof(cut), "%s", test_text_shown);
+	test_check(test_field_done(&titlebar, cut) == 0, "older: the cut text opens nothing");
+	test_check(test_field_done(&titlebar, "https://typed.example/") == 1, "older: a typed text opens");
+
+	/* A URL longer than the longest field, of characters of three bytes: cut between characters. */
+	test_text_most = 8191U;
+	memcpy(url, "https://a.example/", 18U);
+	for (index = 18U; index + 3U < sizeof(url); index += 3U)
+		memcpy(url + index, "\xe3\x81\x82", 3U);
+	url[index] = '\0';
+	error = shell_titlebar_show(&titlebar, 0, 0, url);
+	length = strlen(test_text_shown);
+	test_check(error == 0 && length <= 8191U && length >= 8189U, "longest: cut to the field");
+	test_check((length - 3U - 18U) % 3U == 0U && strcmp(test_text_shown + length - 3U, "\xe2\x80\xa6") == 0, "longest: cut between characters");
+	(void)snprintf(cut, sizeof(cut), "%s", test_text_shown);
+	test_check(test_field_done(&titlebar, cut) == 0, "longest: the cut text opens nothing");
+
+	/* A short URL after it is shown whole, and the text of the cut one is forgotten. */
+	error = shell_titlebar_show(&titlebar, 0, 0, "https://b.example/");
+	test_check(error == 0 && strcmp(test_text_shown, "https://b.example/") == 0 && titlebar.cut == NULL, "short after long");
+	test_check(test_field_done(&titlebar, "https://b.example/") == 1, "short after long: opens");
+
+	shell_titlebar_close(&titlebar);
+}
+
+/* Ends the field's editing with a text, and tells whether the shell got it (and takes it). */
+static int
+test_field_done(
+	struct shell_titlebar *titlebar,
+	const char *text)
+{
+	struct kl_window_event input;
+	struct shell_titlebar_event event;
+	int taken;
+	int same;
+
+	memset(&input, 0, sizeof(input));
+	input.kind = KL_WINDOW_CONTROL_DONE;
+	input.id = SHELL_CONTROL_LOCATION;
+	input.code = KL_TEXT_SUBMITTED;
+	test_text_done = text;
+	shell_titlebar_post(titlebar, &input);
+	test_text_done = NULL;
+	taken = shell_titlebar_take(titlebar, &event);
+	if (!taken)
+		return 0;
+	same = strcmp(event.text, text) == 0;
+	free(event.text);
+	return same;
 }

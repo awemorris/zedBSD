@@ -76,11 +76,20 @@
 #define KWL_TEXT_CANCELLED		1U
 #define KWL_TEXT_LEFT			2U
 
-/* The bounds of one titlebar: its controls, its tabs, a breadcrumb's parts, and a string in bytes. */
+/* The bounds of one titlebar: its controls, its tabs and a breadcrumb's parts. */
 #define KWL_TITLEBAR_CONTROLS_MAX	64U
 #define KWL_TITLEBAR_TABS_MAX		128U
 #define KWL_TITLEBAR_SEGMENTS_MAX	32U
-#define KWL_TITLEBAR_TEXT_MAX		1023U
+
+/*
+ * The most bytes of a string.  The text of a field (a search's, a
+ * breadcrumb's path and a suggestion's text) is long for a client of
+ * version 8 or later, which takes it whole, and short for an older one; every
+ * other string (a label, a tab's title, a placeholder) is short for all.
+ */
+#define KWL_TITLEBAR_TEXT_MAX		8191U
+#define KWL_TITLEBAR_TEXT_OLD_MAX	1023U
+#define KWL_TITLEBAR_LABEL_MAX		1023U
 
 /* The most suggestions a text field shows under it (ws127-p010). */
 #define KWL_TITLEBAR_SUGGESTIONS_MAX	12U
@@ -158,6 +167,7 @@ int kwl_titlebar_request(struct kwl_object *object, uint32_t opcode, const unsig
 void kwl_titlebar_object_gone(struct kwl_object *object);
 struct kwl_titlebar_model *kwl_titlebar_of_surface(struct kwl_object *surface, struct kwl_object **titlebar);
 const struct kwl_titlebar_control *kwl_titlebar_control(const struct kwl_titlebar_state *state, uint32_t id);
+size_t kwl_titlebar_text_max(const struct kwl_object *titlebar);
 void kwl_titlebar_send_activated(struct kwl_object *titlebar, uint32_t id, uint32_t detail, const char *via);
 void kwl_titlebar_send_text(struct kwl_object *titlebar, uint32_t id, const char *text, int done, uint32_t how);
 void kwl_titlebar_send_tab(struct kwl_object *titlebar, uint32_t id, unsigned event);

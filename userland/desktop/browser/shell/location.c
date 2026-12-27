@@ -19,6 +19,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The longest port, in digits. */
@@ -471,8 +472,8 @@ shell_location_typed(
 	size_t size,
 	enum shell_typed_kind *kind)
 {
-	char text[SHELL_LOCATION_MAX + 1U];
 	struct location_out result;
+	char *text;
 	enum shell_typed_kind found;
 	size_t length;
 	size_t authority;
@@ -488,16 +489,19 @@ shell_location_typed(
 	result.used = 0U;
 	result.full = 0;
 
-	/* The text without the white space around it, and cut at the longest location. */
+	/* The text without the white space around it; a text longer than a location is not cut into another one. */
 	while (isspace((unsigned char)*typed))
 		typed++;
 	length = strlen(typed);
 	while (length > 0U && isspace((unsigned char)typed[length - 1U]))
 		length--;
-	if (length == 0U)
+	if (length == 0U || length > SHELL_LOCATION_MAX)
 		return EINVAL;
-	if (length > SHELL_LOCATION_MAX)
-		length = SHELL_LOCATION_MAX;
+
+	/* Its own copy, without the white space. */
+	text = malloc(length + 1U);
+	if (text == NULL)
+		return ENOMEM;
 	memcpy(text, typed, length);
 	text[length] = '\0';
 
@@ -524,6 +528,9 @@ shell_location_typed(
 		location_put_query(&result, text);
 		break;
 	}
+
+	/* The copy is done with. */
+	free(text);
 
 	/* A result that does not fit is not opened. */
 	if (result.full) {

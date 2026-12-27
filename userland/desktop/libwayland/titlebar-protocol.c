@@ -14,7 +14,9 @@
  * that compositor draws in the window's floating titlebar or, docked, in the
  * system bar.  The protocol is the compositor's own; its header is private and
  * applications use it through libkeiland.  plan/ws070/titlebar-design.md
- * defines every request and event.
+ * defines every request and event.  Version 8 has the requests and events of
+ * version 7 and takes and sends a field's text up to 8191 bytes (1023 for an
+ * older one).
  */
 
 #include "internal.h"
@@ -47,7 +49,7 @@ static const struct wl_message titlebar_manager_requests[] = {
 
 /* Describes the global that gives windows their titlebar's presentation. */
 const struct wl_interface kl_titlebar_manager_v1_interface = {
-	"kl_titlebar_manager_v1", 7, 2, titlebar_manager_requests,
+	"kl_titlebar_manager_v1", 8, 2, titlebar_manager_requests,
 	0, NULL
 };
 
@@ -94,7 +96,7 @@ static const struct wl_message titlebar_events[] = {
 
 /* Describes one window's titlebar presentation. */
 const struct wl_interface kl_titlebar_v1_interface = {
-	"kl_titlebar_v1", 7, 17, titlebar_requests,
+	"kl_titlebar_v1", 8, 17, titlebar_requests,
 	8, titlebar_events
 };
 
