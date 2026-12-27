@@ -15,6 +15,10 @@
  * navigation it leaves for (a new entry, the current one replaced, a reload
  * or a traversal to a handle) is carried out when the next document takes
  * the history: that document's origin and URL make the entry.
+ *
+ * A top-level window's entries live in its document's prelude.  A document
+ * loaded in its place is handed a copy of them, plain items that point into
+ * neither window's heap.
  */
 
 #include "bind/internal.h"
@@ -41,6 +45,9 @@
 
 /* What the console is told when a history state cannot be copied, and so is gone. */
 #define SESSION_STATE_LOST	"A history state could not be copied and is lost"
+
+/* The most bytes the copy of a top-level window's entries may hold before its states are left out. */
+#define SESSION_COPY_MAX	(16U * 1024U * 1024U)
 
 struct session_entry {
 	uint32_t handle;
@@ -100,7 +107,21 @@ struct bind_session {
 	char *load_initiator;
 };
 
+/*
+ * A top-level window's history entries as they were handed over, for the
+ * document loaded in its place: a tape, which points into no heap, and
+ * whether that window's document had an opaque origin.  Whoever asked for the
+ * copy releases it.
+ */
+struct bind_history_copy {
+	struct bind_tape tape;
+	int opaque;
+};
+
 static const char *const session_types[] = { "push", "push", "replace", "reload", "traverse" };
+
+static size_t session_tape_bytes(const struct bind_tape *tape);
+static int session_history_write(struct bind_window *window, int states, struct bind_tape *tape, int *given, int *has);
 
 static void
 session_entry_release(
@@ -574,6 +595,91 @@ session_value_of(
 		status = 0;
 	}
 	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* The bytes a tape holds: its items and the units of their strings. */
+static size_t
+session_tape_bytes(
+	const struct bind_tape *tape)
+{
+	const struct bind_tape_item *item;
+	size_t bytes;
+	size_t index;
+
+	/* Adds up each item and what its string holds. */
+	bytes = 0;
+	for (index = 0; index < tape->items.count; index++) {
+		item = wb_vector_at(&tape->items, index);
+		bytes += sizeof(*item) + item->length * sizeof(uint16_t);
+	}
+
+	/* The size of the copy. */
+	return bytes;
+}
+
+/*
+ * Writes into tape what the window's document hands to one loaded in its place
+ * (its joint hook as (9)), with the entries' states when states is nonzero.
+ * *given is nonzero when the document handed something over, and *has when
+ * tape holds it: a copy that cannot be made or holds too much is left out, the
+ * console told.  tape is to be released only when *has is nonzero.  Returns 0,
+ * or ENOMEM.
+ */
+static int
+session_history_write(
+	struct bind_window *window,
+	int states,
+	struct bind_tape *tape,
+	int *given,
+	int *has)
+{
+	vm_value arguments[2];
+	vm_value handed;
+	size_t bytes;
+	size_t mark;
+	int object;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &handed);
+
+	/* Asks the document for its entries; an exception of the prelude's is its own, and then nothing is handed. */
+	*given = 0;
+	*has = 0;
+	arguments[0] = vm_value_int32(9);
+	arguments[1] = vm_value_boolean(states);
+	status = vm_call(window->realm, vm_value_cell(window->joint_hook), VM_VALUE_UNDEFINED, arguments, 2, &handed);
+	if (status == VM_THROWN)
+		window->realm->exception = VM_VALUE_UNDEFINED;
+	if (status != 0) {
+		status = status == ENOMEM ? status : 0;
+		return vm_pin_return(window->realm->heap, mark, status);
+	}
+
+	/* A document with nothing a new one would lack hands null. */
+	object = vm_value_is_object(handed);
+	if (!object)
+		return vm_pin_return(window->realm->heap, mark, 0);
+	*given = 1;
+
+	/* Copies the entries out of the window's heap. */
+	status = session_tape_of(window->realm, window, handed, tape, has);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* A copy too large is not kept. */
+	if (*has) {
+		bytes = session_tape_bytes(tape);
+		if (bytes > SESSION_COPY_MAX) {
+			bind_tape_release(tape);
+			*has = 0;
+			bind_console(window, BIND_CONSOLE_ERROR, SESSION_STATE_LOST);
+		}
+	}
+
+	/* Succeeded: the copy, or none. */
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 static int
@@ -1653,6 +1759,117 @@ bind_session_attach(
 
 	/* Gives the answer back. */
 	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/*
+ * Copies the history entries of a top-level window's document for the
+ * document to be loaded in its place.  *copy is NULL when there is nothing to
+ * hand over; the caller releases it with bind_history_copy_release.  Returns
+ * 0, or ENOMEM.
+ */
+int
+bind_window_history_copy(
+	struct bind_window *window,
+	struct bind_history_copy **copy)
+{
+	struct bind_history_copy *made;
+	int given;
+	int has;
+	int status;
+
+	/* A window that is gone, or has no hook yet, hands nothing. */
+	*copy = NULL;
+	if (window->detached || window->joint_hook == NULL)
+		return 0;
+
+	/* Allocates the copy. */
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+
+	/* The entries with their states; a copy that fails is made once more without them, which keeps the rest. */
+	status = session_history_write(window, 1, &made->tape, &given, &has);
+	if (status == 0 && given && !has)
+		status = session_history_write(window, 0, &made->tape, &given, &has);
+
+	/* Nothing was copied. */
+	if (status != 0 || !has) {
+		free(made);
+		return status;
+	}
+
+	/* Succeeded: the caller owns the copy, which knows whether its origin is an opaque one. */
+	made->opaque = window->opaque;
+	*copy = made;
+	return 0;
+}
+
+/*
+ * Has the document of a new top-level window, before any of its scripts runs,
+ * take the entries copied from the one it is loaded in place of (copy NULL:
+ * none).  traverse is nonzero for a step of the history gone to and zero for a
+ * reload.  whole is zero to take only the current entry's scroll restoration
+ * mode, with no entry and no state, and so is it taken when either document
+ * has an opaque origin, which is the same as no other document's.  An
+ * exception the prelude throws is its own.  Returns 0, or ENOMEM.
+ */
+int
+bind_window_history_adopt(
+	struct bind_window *window,
+	const struct bind_history_copy *copy,
+	int traverse,
+	int whole)
+{
+	vm_value arguments[4];
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	/* A window that is gone, or has no hook yet, stays as it is. */
+	if (window->detached || window->joint_hook == NULL)
+		return 0;
+
+	/* A document of an opaque origin neither hands its entries over nor takes another's. */
+	if (copy != NULL && (copy->opaque || window->opaque))
+		whole = 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	arguments[0] = vm_value_int32(10);
+	arguments[1] = VM_VALUE_NULL;
+	arguments[2] = vm_value_boolean(traverse);
+	arguments[3] = vm_value_boolean(whole);
+	vm_pin_local_values(window->realm->heap, arguments, 4U);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* Reads the copy into the new window's heap. */
+	status = 0;
+	if (copy != NULL)
+		status = session_value_of(window->realm, window, 1, &copy->tape, &arguments[1]);
+
+	/* Hands it to the document. */
+	if (status == 0)
+		status = vm_call(window->realm, vm_value_cell(window->joint_hook), VM_VALUE_UNDEFINED, arguments, 4, &returned);
+	if (status == VM_THROWN)
+		window->realm->exception = VM_VALUE_UNDEFINED;
+	status = status == ENOMEM ? status : 0;
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/* Lets go of a copy of a window's history entries (NULL: none). */
+void
+bind_history_copy_release(
+	struct bind_history_copy *copy)
+{
+	/* No copy. */
+	if (copy == NULL)
+		return;
+
+	/* The tape, then the copy. */
+	bind_tape_release(&copy->tape);
+	free(copy);
 }
 
 /*
