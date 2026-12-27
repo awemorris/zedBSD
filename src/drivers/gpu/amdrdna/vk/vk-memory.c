@@ -94,6 +94,34 @@ amdrdna_vk_memory_route(
 }
 
 /*
+ * Checks that an allocation waits for a blob of the size as its storage.
+ * The caller holds the node's lock.
+ *
+ * Returns EINVAL for an allocation that does not exist, already has its
+ * storage, or is not the blob's size.
+ */
+int
+amdrdna_vk_memory_wants(
+	struct amdrdna_vk_session *session,
+	uint64_t identity,
+	uint64_t bytes)
+{
+	struct amdrdna_vk_memory *memory;
+
+	/* The allocation the blob names, without storage yet, of the blob's size. */
+	memory = amdrdna_vk_payload(session, I915_VK_OBJ_MEMORY, identity);
+	if (memory == NULL)
+		return EINVAL;
+	if (memory->attached)
+		return EINVAL;
+	if (memory->bytes != bytes)
+		return EINVAL;
+
+	/* Succeeded: the allocation takes the blob. */
+	return 0;
+}
+
+/*
  * Attaches a blob's storage to the allocation it was created for (its
  * blob_id names the allocation): the CPU's view, the GPU's address and
  * the node's backing, whose reference the allocation now holds.  The
@@ -112,15 +140,13 @@ amdrdna_vk_memory_attach(
 	void *backing)
 {
 	struct amdrdna_vk_memory *memory;
+	int error;
 
-	/* The allocation the blob names, without storage yet, of the blob's size. */
+	/* The allocation the blob names must take it. */
+	error = amdrdna_vk_memory_wants(session, identity, bytes);
+	if (error != 0)
+		return error;
 	memory = amdrdna_vk_payload(session, I915_VK_OBJ_MEMORY, identity);
-	if (memory == NULL)
-		return EINVAL;
-	if (memory->attached)
-		return EINVAL;
-	if (memory->bytes != bytes)
-		return EINVAL;
 
 	/* The allocation's storage from now on; its destruction gives the backing back. */
 	memory->cpu = cpu;

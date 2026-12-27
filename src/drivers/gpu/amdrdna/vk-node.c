@@ -266,6 +266,16 @@ amdrdna_vk_node_blob_attach(
 	if (session->vk == NULL)
 		return EINVAL;
 
+	/* A blob no memory takes is refused before anything is mapped. */
+	mutex_lock(&node->lock);
+
+	error = amdrdna_vk_memory_wants(session->vk, blob_id, bytes);
+
+	mutex_unlock(&node->lock);
+
+	if (error != 0)
+		return error;
+
 	/* Maps the run into the session's address space. */
 	error = amdrdna_space_map(session->space, backing, &va);
 	if (error != 0)
@@ -280,8 +290,9 @@ amdrdna_vk_node_blob_attach(
 
 	mutex_unlock(&node->lock);
 
-	/* A blob no memory takes keeps no mapping. */
+	/* The memory went meanwhile: the mapping goes, and the VRAM stays taken. */
 	if (error != 0) {
+		amdrdna_backing_keep(node->device, backing);
 		amdrdna_space_unmap(session->space, va, backing->bytes);
 		return error;
 	}
