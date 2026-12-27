@@ -1843,7 +1843,13 @@ pipeline_pso(
 	/* dw10: the depth test and each face's stencil (fail, pass, depth fail, compare), separate when they differ. */
 	if (request->depth_stencil != 0U) {
 		pso->depth_test = request->depth.depthTestEnable != VK_FALSE ? 1U : 0U;
-		pso->depth_write = request->depth.depthWriteEnable != VK_FALSE ? 1U : 0U;
+
+		/* Writes depth only where the test is made, as Vulkan has it. */
+		pso->depth_write = 0U;
+		if (request->depth.depthTestEnable != VK_FALSE && request->depth.depthWriteEnable != VK_FALSE)
+			pso->depth_write = 1U;
+
+		/* The compare, and each face's stencil. */
 		pso->depth_op = request->depth.depthCompareOp;
 		pso->stencil_test = request->depth.stencilTestEnable != VK_FALSE ? 1U : 0U;
 		faces[0] = &request->depth.front;

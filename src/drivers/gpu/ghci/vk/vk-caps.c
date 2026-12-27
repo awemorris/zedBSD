@@ -626,11 +626,17 @@ ghci_vk_caps_image_format(
 			return (uint32_t)VK_ERROR_FORMAT_NOT_SUPPORTED;
 	}
 
-	/* The extent, the levels and the layers of each type (bounded by Words 27 & 31). */
+	/*
+	 * The extent, the levels and the layers of each type.  Words 27 and
+	 * 31 bound the extent and the layers.  MAX_MIP_LEVELS of word 27
+	 * bounds what a texture descriptor names, not the image: an image has
+	 * its whole chain on every device, as Vulkan requires, and a view is
+	 * sampled from its first levels alone (image_view_descriptors).
+	 */
 	properties->maxExtent.width = caps->max_tex_extent < LIMIT_IMAGE_EDGE ? caps->max_tex_extent : LIMIT_IMAGE_EDGE;
 	properties->maxExtent.height = 1U;
 	properties->maxExtent.depth = 1U;
-	properties->maxMipLevels = caps->max_mip_levels < LIMIT_IMAGE_LEVELS ? caps->max_mip_levels : LIMIT_IMAGE_LEVELS;
+	properties->maxMipLevels = LIMIT_IMAGE_LEVELS;
 	properties->maxArrayLayers = caps->max_array_layers != 0U && caps->max_array_layers < LIMIT_IMAGE_LAYERS
 	    ? caps->max_array_layers : LIMIT_IMAGE_LAYERS;
 	if (type == VK_IMAGE_TYPE_2D) {
@@ -641,8 +647,7 @@ ghci_vk_caps_image_format(
 		properties->maxExtent.width = d3d < properties->maxExtent.width ? d3d : properties->maxExtent.width;
 		properties->maxExtent.height = properties->maxExtent.width;
 		properties->maxExtent.depth = properties->maxExtent.width;
-		properties->maxMipLevels = caps->max_mip_levels < LIMIT_IMAGE_LEVELS_3D
-		    ? caps->max_mip_levels : LIMIT_IMAGE_LEVELS_3D;
+		properties->maxMipLevels = LIMIT_IMAGE_LEVELS_3D;
 		properties->maxArrayLayers = 1U;
 	} else if (type != VK_IMAGE_TYPE_1D) {
 		kern_memset(properties, 0, sizeof(*properties));
@@ -804,6 +809,12 @@ ghci_vk_caps_shortfalls(
 			found[count] = "linear filtering between mip levels (CAP_TEX_TRILINEAR): drawn as the nearest level";
 			count++;
 		}
+	}
+
+	/* A mipmap the texture unit reads only the first levels of; the image still has them all. */
+	if (caps->max_mip_levels < LIMIT_IMAGE_LEVELS) {
+		found[count] = "sampling every mip level (MAX_MIP_LEVELS): a view's first levels alone are read";
+		count++;
 	}
 
 	/* A required format without a required feature. */
