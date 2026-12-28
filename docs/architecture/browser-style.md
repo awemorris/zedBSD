@@ -144,6 +144,11 @@ deleted.
   rules refuse an unreadable sheet; the prelude decides nothing.
 - A child's `href` is the URL the rule names, resolved, without its fragment,
   not where a redirect ended.
+- The fetched sheets of a frame's document are in the page's table too, both
+  those its `<link>` elements name and those its `<style>` elements import. The
+  frame's engine asks for them through the host's `link_sheet`, and the frame's
+  load waits for them (`sheets_frame_walk`). A `<style>` without an import is
+  parsed by the frame's window alone.
 
 ## Where an SVG shape is placed
 
