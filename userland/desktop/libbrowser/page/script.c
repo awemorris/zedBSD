@@ -88,6 +88,10 @@ struct page_script {
 	/* A script-written document's parser stopped at it: the parser goes on once it ran (or is given up). */
 	int blocks_parser;
 
+	/* A frame's deferred script, fetched beside its parse, which the end of the parse runs; running while it does. */
+	int deferred;
+	int running;
+
 	/* An inline script a frame's parser stopped at for the sheets before it: source is its text then, at line and column. */
 	int inline_text;
 	uint32_t line;
@@ -441,9 +445,10 @@ static int script_walk_inserted(struct page *page, struct bind_window *window, s
 static int script_element_node(const struct dom_node *node);
 static int script_inert(const struct dom_node *node);
 static void script_deferred_drop(struct page_modules *m);
+static void script_give_up(struct page_script *entry);
 static void script_mark_inert(struct dom_node *node, int inert, int depth);
 static int script_prepare_dynamic(struct page *page, struct bind_window *window, struct dom_element *script);
-static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int kind);
+static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int kind, struct page_script **made);
 static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src);
 static int script_entry_queue(struct page *page, struct page_script *entry);
 static int script_entry_keep(struct page *page, struct page_script *entry);
@@ -4796,7 +4801,7 @@ page_run_script_element(
 
 		/* A parser-inserted external classic script with async is fetched while the parse goes on and runs after it. */
 		if (async != NULL) {
-			error = script_prepare_external(page, page->window, script, src, PAGE_SCRIPT_ASYNC);
+			error = script_prepare_external(page, page->window, script, src, PAGE_SCRIPT_ASYNC, NULL);
 			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
 			return error;
 		}
@@ -5089,7 +5094,7 @@ script_document_stream_end(
 	page->load_pending = 0;
 	error = page_wait_sheets(page);
 	if (error == 0)
-		error = page_deferred_run(page, page->window);
+		error = page_deferred_run(page, page->window, NULL);
 	if (error == 0)
 		error = page_scripts_run_ready(page);
 	if (error == 0)
@@ -5582,7 +5587,7 @@ script_prepare_dynamic(
 	/* External dynamic scripts are fetched now and run in a later task. */
 	if (src != NULL) {
 		wb_units_release(&text);
-		return script_prepare_external(page, window, script, src, PAGE_SCRIPT_ADDED);
+		return script_prepare_external(page, window, script, src, PAGE_SCRIPT_ADDED, NULL);
 	}
 
 	/* An inline dynamic script runs synchronously during its insertion, under a copy of the page's name. */
@@ -5924,7 +5929,8 @@ script_prepare_external(
 	struct bind_window *window,
 	struct dom_element *script,
 	const struct vm_string *src,
-	int kind)
+	int kind,
+	struct page_script **made)
 {
 	struct page_prefetched *ahead;
 	struct page_prefetched *taken;
@@ -5963,6 +5969,7 @@ script_prepare_external(
 	    dom_attribute_ascii(script, "async") == NULL;
 	entry->delays_load = kind == PAGE_SCRIPT_ASYNC;
 	entry->blocks_parser = kind == PAGE_SCRIPT_BLOCKING;
+	entry->deferred = kind == PAGE_SCRIPT_DEFERRED;
 	wb_units_init(&entry->source);
 	wb_buffer_init(&href);
 	wb_buffer_init(&location);
@@ -6048,6 +6055,10 @@ script_prepare_external(
 		script_release(entry);
 		return error;
 	}
+
+	/* The table holds it from here on, whatever becomes of its fetch. */
+	if (made != NULL)
+		*made = entry;
 
 	/* Web URLs use the page's asynchronous loader; local bytes are ready for the next checkpoint. */
 	remote = net_loader_takes(entry->location);
@@ -6504,6 +6515,7 @@ script_run_ready(
 	struct page_script *entry;
 	struct bind_window *window;
 	struct bind_window *waiting;
+	struct bind_window *view;
 	size_t index;
 	void *runner;
 	void *own;
@@ -6527,7 +6539,19 @@ script_run_ready(
 		progress = 0;
 		for (index = 0; index < page->scripts.count && error == 0; index++) {
 			entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
-			if (entry->done || !entry->ready)
+			if (entry->done)
+				continue;
+
+			/* A frame's deferred one is run by the end of its document's parse; one whose document lost its window goes. */
+			if (entry->deferred) {
+				view = entry->document->view;
+				if (!entry->running && (view == NULL || view->detached)) {
+					script_give_up(entry);
+					progress = 1;
+				}
+				continue;
+			}
+			if (!entry->ready)
 				continue;
 
 			/* A parser-inserted async script waits until the parse ends. */
@@ -6742,6 +6766,16 @@ script_complete(
 	entry->prepared = NULL;
 }
 
+/* Gives up a script without running it: its request is cancelled and it is done. */
+static void
+script_give_up(
+	struct page_script *entry)
+{
+	net_request_cancel(entry->request);
+	entry->request = NULL;
+	script_complete(entry);
+}
+
 /*
  * Gives up a script that a script-written document's parser waits for, without
  * running it: the parser of the window goes on past it.
@@ -6802,8 +6836,10 @@ script_finish(
 	struct wb_buffer url;
 	struct bind_script_scope scope;
 	const char *event_type;
+	unsigned opens;
 	int canceled;
 	int waited;
+	int reopened;
 	int status;
 	int error;
 
@@ -6838,6 +6874,7 @@ script_finish(
 		bind_stream_script_begin(window);
 
 	/* Successful bytes run, as the script of the URL they came from; a fetch failure skips execution. */
+	opens = window->stream_opens;
 	if (!entry->failed) {
 		wb_buffer_init(&url);
 		error = script_location_url(entry->location, &url);
@@ -6875,8 +6912,9 @@ script_finish(
 	if (entry->failed)
 		event_type = "error";
 
-	/* A script that took its own frame away has no window to hear it. */
-	if (error == 0 && !window->detached)
+	/* A script that took its own frame away has no window to hear it, and a deferred one that opened its document no listener. */
+	reopened = entry->deferred && window->stream_opens != opens;
+	if (error == 0 && !window->detached && !reopened)
 		error = bind_fire_event(window, &entry->element->node, event_type, 0, &canceled);
 
 	/* The parser goes on after it, however the script ended. */
@@ -7154,9 +7192,7 @@ page_scripts_abort(
 		entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
 		if (!entry->delays_load || entry->done || entry->document != page->document)
 			continue;
-		net_request_cancel(entry->request);
-		entry->request = NULL;
-		script_complete(entry);
+		script_give_up(entry);
 	}
 
 	/* The window's load does not come, so the scripts prepared ahead go here. */
@@ -7192,28 +7228,37 @@ page_stream_drop(
 		entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
 		if (!entry->blocks_parser || entry->done || entry->document != window->document)
 			continue;
-		net_request_cancel(entry->request);
-		entry->request = NULL;
-		script_complete(entry);
+		script_give_up(entry);
 	}
 
 	/* Succeeded: nothing of the old parse is left to run. */
 	return 0;
 }
 
-/* Stops the parse of the window's document when it is the page's own: 1 when one was running. */
+/*
+ * Stops what the window's document still does after its parse has no parser:
+ * the page's own parse, or a frame's wait for what runs after its parse.  1
+ * when something was stopped.
+ */
 static int
 script_stop_parser(
 	void *context,
 	struct bind_window *window)
 {
 	struct page *page;
+	int waits;
 
 	/* A child window shares the host, but its parse is not the page's. */
 	page = context;
-	if (window != page->window)
+	if (window == page->window)
+		return page_parse_abort(page);
+	waits = page_frame_stop(page, window);
+	if (!waits)
 		return 0;
-	return page_parse_abort(page);
+
+	/* Its deferred scripts and modules go with it (without memory they are given up at the next checkpoint). */
+	(void)page_stream_drop(page, window);
+	return 1;
 }
 
 /* Releases one dynamic script entry. */
@@ -9717,6 +9762,8 @@ struct page_deferred {
 	int dropped;
 	/* The window's modules queued when the parser reached it: they run before it, as both wait in one list. */
 	size_t modules_before;
+	/* A frame's: its entry in the page's script table, which fetches it (NULL: it is fetched as it runs). */
+	struct page_script *fetch;
 };
 
 /*
@@ -9734,7 +9781,7 @@ page_script_prepare_external(
 	int error;
 
 	/* Prepares the external script entry on the shared page queue. */
-	error = script_prepare_external(page, window, script, src, kind);
+	error = script_prepare_external(page, window, script, src, kind, NULL);
 	if (error != 0)
 		return error;
 
@@ -9824,6 +9871,13 @@ page_script_defer(
 		return error;
 	}
 
+	/* A frame's is fetched from now on, beside the parse (the page's own comes with what its view fetched ahead). */
+	if (window != page->window && page->loader != NULL) {
+		error = script_prepare_external(page, window, script, entry->src, PAGE_SCRIPT_DEFERRED, &entry->fetch);
+		if (error != 0)
+			return error;
+	}
+
 	/* Succeeded: it waits for the parse to end. */
 	return 0;
 }
@@ -9838,7 +9892,13 @@ script_deferred_drop(
 
 	for (index = 0; index < m->deferred.count; index++) {
 		entry = *(struct page_deferred **)wb_vector_at(&m->deferred, index);
+		if (entry->dropped)
+			continue;
 		entry->dropped = 1;
+
+		/* Its fetch is given up with it (one dropped before ran or was given up). */
+		if (entry->fetch != NULL && !entry->fetch->done)
+			script_give_up(entry->fetch);
 	}
 }
 
@@ -9883,6 +9943,114 @@ page_deferred_release(
 }
 
 /*
+ * Tells whether the next of what waits for the parse of a frame's document
+ * cannot run yet (*waits): a sheet before it is on its way, or it is not in.
+ * The next is the first parser module before end that has not run, else
+ * entry (NULL: none).
+ *
+ * Returns 0, or ENOMEM.
+ */
+static int
+script_deferred_waits(
+	struct page *page,
+	struct page_modules *m,
+	struct bind_window *window,
+	const struct page_deferred *entry,
+	size_t end,
+	int *waits)
+{
+	size_t next;
+	int blocking;
+	int error;
+
+	/* Nothing left waits for nothing. */
+	*waits = 0;
+	next = page_modules_next(m, end);
+	if (next == SIZE_MAX && entry == NULL)
+		return 0;
+
+	/* The sheets before it, then itself. */
+	error = page_sheets_frame_blocking(page, window->document, &blocking);
+	if (error != 0)
+		return error;
+	if (blocking)
+		*waits = 1;
+	else if (next != SIZE_MAX)
+		*waits = page_modules_coming(m, next);
+	else
+		*waits = entry->fetch != NULL && !entry->fetch->done && !entry->fetch->ready;
+	return 0;
+}
+
+/*
+ * Runs a frame's parser modules before end one at a time as each can, and
+ * tells (*waits) whether the next one, or entry after them, must wait.
+ */
+static int
+script_deferred_advance(
+	struct page *page,
+	struct page_modules *m,
+	struct bind_window *window,
+	const struct page_deferred *entry,
+	size_t end,
+	unsigned opens,
+	int *waits)
+{
+	size_t next;
+	int error;
+
+	for (;;) {
+		error = script_deferred_waits(page, m, window, entry, end, waits);
+		if (error != 0 || *waits)
+			return error;
+		next = page_modules_next(m, end);
+		if (next == SIZE_MAX)
+			return 0;
+
+		/* One that opened the document or removed its frame ends the run. */
+		error = page_modules_run_before(page, window, next + 1U);
+		if (error != 0 || window->detached || window->stream_opens != opens)
+			return error;
+	}
+}
+
+/*
+ * Tells whether the next of a frame's deferred scripts and parser modules
+ * cannot run yet: what runs after its parse waits.
+ */
+int
+page_deferred_waiting(
+	struct page *page,
+	struct bind_window *window)
+{
+	struct page_modules *m;
+	struct page_deferred *entry;
+	struct page_deferred *first;
+	size_t index;
+	size_t end;
+	int waits;
+	int error;
+
+	/* A frame with no list has neither. */
+	error = page_modules_of(page, window, 0, &m);
+	if (error != 0)
+		return 0;
+
+	/* The first deferred script still to run, and the modules before it. */
+	first = NULL;
+	end = SIZE_MAX;
+	for (index = 0; first == NULL && index < m->deferred.count; index++) {
+		entry = *(struct page_deferred **)wb_vector_at(&m->deferred, index);
+		if (!entry->dropped) {
+			first = entry;
+			end = entry->modules_before;
+		}
+	}
+	error = script_deferred_waits(page, m, window, first, end, &waits);
+	return error == 0 && waits;
+}
+
+/*
  * Runs a window's scripts that wait for its document to be parsed, in
  * document order, once the parse has ended: the parser-inserted deferred
  * scripts and parser-inserted modules (the standard's one list of scripts that
@@ -9892,7 +10060,8 @@ page_deferred_release(
 int
 page_deferred_run(
 	struct page *page,
-	struct bind_window *window)
+	struct bind_window *window,
+	int *waiting)
 {
 	struct page_modules *m;
 	struct page_deferred *entry;
@@ -9903,9 +10072,12 @@ page_deferred_run(
 	int own;
 	int failed;
 	int canceled;
+	int waits;
 	int error;
 
 	/* A frame with no list has no deferred script and no module. */
+	if (waiting != NULL)
+		*waiting = 0;
 	error = page_modules_of(page, window, 0, &m);
 	if (error == ENOENT)
 		return 0;
@@ -9918,21 +10090,41 @@ page_deferred_run(
 	/* Each runs the file its src named when the parser reached it, even if the attribute was changed or removed since. */
 	own = window == page->window;
 	opens = window->stream_opens;
+	waits = 0;
 	for (index = 0; error == 0 && !window->detached && index < m->deferred.count; index++) {
 		entry = *(struct page_deferred **)wb_vector_at(&m->deferred, index);
 		if (entry->dropped)
 			continue;
 
 		/* The modules the parser queued before it run first; one that opened the document stops the run. */
-		error = page_modules_run_before(page, window, entry->modules_before);
-		if (error != 0 || window->detached || window->stream_opens != opens)
+		if (waiting == NULL)
+			error = page_modules_run_before(page, window, entry->modules_before);
+		else
+			error = script_deferred_advance(page, m, window, entry, entry->modules_before, opens, &waits);
+		if (error != 0 || window->detached || window->stream_opens != opens || waits)
 			break;
 		script = entry->element;
 		entry->dropped = 1;
 
 		/* One moved to another document, or into a template's contents, does not run, and hears nothing. */
-		if (script->node.document != window->document || script_inert(&script->node))
+		if (script->node.document != window->document || script_inert(&script->node)) {
+			if (entry->fetch != NULL && !entry->fetch->done)
+				script_give_up(entry->fetch);
 			continue;
+		}
+
+		/* A frame's script fetched beside its parse runs as it came; one that fails is only that script's failure. */
+		if (entry->fetch != NULL) {
+			if (entry->fetch->done)
+				continue;
+			entry->fetch->running = 1;
+			error = script_finish(entry->fetch, window);
+			if (window->stream_opens != opens)
+				break;
+			if (error != ENOMEM)
+				error = 0;
+			continue;
+		}
 
 		/* document.write is ignored while it runs: the parse is over. */
 		if (own)
@@ -9963,8 +10155,14 @@ page_deferred_run(
 	}
 
 	/* The modules the parser queued after the last of them. */
-	if (error == 0 && !window->detached && window->stream_opens == opens)
-		error = page_modules_run(page, window);
+	if (error == 0 && !waits && !window->detached && window->stream_opens == opens) {
+		if (waiting == NULL)
+			error = page_modules_run(page, window);
+		else
+			error = script_deferred_advance(page, m, window, NULL, SIZE_MAX, opens, &waits);
+	}
+	if (waiting != NULL)
+		*waiting = waits;
 
 	/* Those that ran or were dropped go (a fatal error drops the rest, as a removed frame does); a script-created parse's own wait for its end. */
 	if (error != 0 || window->detached)

@@ -2041,7 +2041,7 @@ page_finish_html(
 	if (error == 0 && page->parse_aborted)
 		return page_gather_styles(page, "load");
 	if (error == 0 && !page->end_dropped)
-		error = page_deferred_run(page, page->window);
+		error = page_deferred_run(page, page->window, NULL);
 	if (error == 0 && !page->end_dropped)
 		error = page_scripts_run_ready(page);
 	if (error == 0 && !page->end_dropped)

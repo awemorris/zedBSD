@@ -100,6 +100,7 @@ static struct vm_realm *modules_realm(const struct page_modules *m);
 static int modules_base(const struct page_modules *m, struct wb_buffer *out);
 static void modules_release(struct page_modules *m);
 static int modules_run(struct page_modules *m, size_t end);
+static int modules_fetch(struct page_modules *m);
 static int module_resolve(void *context, const char *base, const uint16_t *specifier,
 	size_t length, struct wb_buffer *url);
 static int module_fetch(void *context, const char *url, struct wb_units *source);
@@ -138,6 +139,7 @@ static int module_ahead_run(struct page_modules *m);
 static int module_ahead_usable(struct page_modules *m, struct page_module_ahead *a, const unsigned char **bytes, size_t *length);
 static int module_ahead_wait(struct page_modules *m, struct page_module_ahead *const *roots, size_t count);
 static int module_ahead_wait_roots(struct page_modules *m, size_t end);
+static int module_ahead_scan(struct page_modules *m, struct page_module_ahead *a, struct page_module_ahead **first);
 static int module_ahead_start(struct page_modules *m, const char *url, int json, int trusted, int root, struct page_module_ahead **made);
 static int module_read_prefetched(struct page_modules *m, const char *url, const struct page_prefetched *ahead, const char *origin, int credentials, int own, struct net_response *response);
 static int module_ahead_take(struct page_modules *m, const char *url, int own, const char *origin, int credentials, struct net_response *response);
@@ -423,9 +425,9 @@ page_module_enqueue(
 		return status;
 	status = module_add(m, script, 0, NULL);
 
-	/* The page's own modules start coming as the parser reaches them. */
-	if (status == 0 && m == &page->modules)
-		status = page_modules_fetch(page);
+	/* A window's modules start coming as the parser reaches them. */
+	if (status == 0)
+		status = modules_fetch(m);
 	return status;
 }
 
@@ -805,6 +807,40 @@ modules_run(
 		}
 	}
 	return status;
+}
+
+/* Tells the first parser module among the first end of a state's list that has not run, or SIZE_MAX. */
+size_t
+page_modules_next(
+	const struct page_modules *m,
+	size_t end)
+{
+	const struct page_inline_module *entry;
+	size_t index;
+
+	/* In the order the parser queued them. */
+	for (index = 0; index < m->scripts.count && index < end; index++) {
+		entry = *(struct page_inline_module *const *)wb_vector_at(&m->scripts, index);
+		if (!entry->dynamic && !entry->ran)
+			return index;
+	}
+	return SIZE_MAX;
+}
+
+/* Tells whether a module the graph of a queued root will load is still on its way (one not fetched ahead is not). */
+int
+page_modules_coming(
+	struct page_modules *m,
+	size_t index)
+{
+	const struct page_inline_module *entry;
+	int result;
+
+	/* A walk of its own over what was fetched ahead. */
+	entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
+	m->ahead_scan++;
+	result = module_ahead_scan(m, module_ahead_find(m, entry->url), NULL);
+	return result == AHEAD_WAIT;
 }
 
 /* Drops a window's parser-inserted modules that have not run: a script opened its document before they did. */
@@ -2855,12 +2891,21 @@ int
 page_modules_fetch(
 	struct page *page)
 {
+	int status;
+
+	status = modules_fetch(&page->modules);
+	return status;
+}
+
+/* Starts fetching the roots a window's parser queued so far, and what they import as each comes. */
+static int
+modules_fetch(
+	struct page_modules *m)
+{
 	struct page_inline_module *entry;
-	struct page_modules *m;
 	size_t index;
 	int status;
 
-	m = &page->modules;
 	if (m->scripts.count == 0 || !module_ahead_ready(m))
 		return 0;
 	status = module_graph_ensure(m);
