@@ -78,14 +78,17 @@
 
 /*
  * The markup of the document made around a picture or a media, before the title's text, after it, and around the
- * element: it stands in the middle of the window, made no larger than it, on a dark ground.  Its style is inline: were
+ * element: it stands in the middle of the window, made no larger than it, on a dark ground (a frame's picture is at the
+ * frame's corner in its own size, on what is behind the frame).  Its style is inline: were
  * style-src to govern inline styles here, this markup (as a text document's <pre style>) would be left out of it.
  */
 static const char page_media_head[] = "<head><meta name=\"viewport\" content=\"width=device-width\"><title>";
 static const char page_media_body[] = "</title></head><body style=\"margin:0;height:100vh;background:#0e0e0e;color:#ccc;"
     "display:grid;place-content:center;justify-items:center\">";
+static const char page_media_frame_body[] = "</title></head><body style=\"margin:0px;height:100%\">";
 static const char page_media_image_open[] = "<img src=\"";
 static const char page_media_image_close[] = "\" style=\"max-width:100vw;max-height:100vh\">";
+static const char page_media_frame_image_close[] = "\" style=\"display:block\">";
 static const char page_media_video_open[] = "<video controls autoplay src=\"";
 static const char page_media_video_close[] = "\" style=\"max-width:100vw;max-height:100vh\"></video>"
     "<p hidden>This file cannot be played: ";
@@ -354,7 +357,6 @@ static int page_parse_html(struct page *page, const unsigned char *bytes, size_t
 static int page_parse_media(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_media_url(const struct page *page, struct wb_buffer *url);
 static int page_media_name(const char *url, struct wb_buffer *name);
-static int page_media_markup(const char *url, const struct page_document_choice *choice, int player, int shown, int width, int height, struct wb_buffer *markup);
 static int page_markup_escape(struct wb_buffer *markup, const unsigned char *text, size_t length);
 static int page_given_keep(struct page *page, const char *location, const unsigned char *bytes, size_t length);
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *pieces);
@@ -1329,6 +1331,7 @@ page_parse_media(
 	int local;
 	int player;
 	int keep;
+	int framed;
 	int pieces;
 	int error;
 
@@ -1359,13 +1362,18 @@ page_parse_media(
 	if (player && !local)
 		keep = 1;
 
+	/* A picture is laid out otherwise in a frame, whose page has the documents around it above. */
+	framed = 0;
+	if (!media && page->embedder_origins.length != 0)
+		framed = 1;
+
 	/* The markup around the URL the document is at. */
 	wb_buffer_init(&url);
 	wb_buffer_init(&location);
 	wb_buffer_init(&markup);
 	error = page_media_url(page, &url);
 	if (error == 0)
-		error = page_media_markup(wb_buffer_string(&url), choice, player, shown, width, height, &markup);
+		error = page_media_markup(wb_buffer_string(&url), choice, framed, player, shown, width, height, &markup);
 
 	/* The location the element will ask for, resolved as it resolves its source, and the bytes it is to have, before the parser reaches it. */
 	if (error == 0)
@@ -1467,13 +1475,14 @@ page_media_name(
 }
 
 /*
- * Writes the markup of the document made around a picture or a media.  The URL, the name and the type are the only text
- * from outside that goes into it, and each is escaped.
+ * Writes the markup of the document made around a picture or a media; framed tells a frame's picture.  The URL, the name
+ * and the type are the only text from outside that goes into it, and each is escaped.
  */
-static int
+int
 page_media_markup(
 	const char *url,
 	const struct page_document_choice *choice,
+	int framed,
 	int player,
 	int shown,
 	int width,
@@ -1482,8 +1491,18 @@ page_media_markup(
 {
 	struct wb_buffer name;
 	char size[64];
+	const char *body;
+	const char *close;
 	const char *space;
 	int error;
+
+	/* How the element stands in the window, or in the frame. */
+	body = page_media_body;
+	close = page_media_image_close;
+	if (framed) {
+		body = page_media_frame_body;
+		close = page_media_frame_image_close;
+	}
 
 	/* The name the title and the message give. */
 	wb_buffer_init(&name);
@@ -1502,7 +1521,7 @@ page_media_markup(
 		error = wb_buffer_append_string(markup, size);
 	}
 	if (error == 0)
-		error = wb_buffer_append_string(markup, page_media_body);
+		error = wb_buffer_append_string(markup, body);
 
 	/* The element, or without one the start of the line that says so. */
 	if (error == 0 && player) {
@@ -1516,7 +1535,7 @@ page_media_markup(
 		if (error == 0)
 			error = page_markup_escape(markup, (const unsigned char *)url, strlen(url));
 		if (error == 0)
-			error = wb_buffer_append_string(markup, page_media_image_close);
+			error = wb_buffer_append_string(markup, close);
 	} else if (error == 0 && choice->kind == PAGE_DOCUMENT_MEDIA) {
 		error = wb_buffer_append_string(markup, "<p>This file cannot be played: ");
 	} else if (error == 0) {
