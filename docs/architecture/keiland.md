@@ -326,8 +326,10 @@ while the text input is off, for a window without one and on a system that
 does not tell, so that no old value is seen after a field is left.  A change
 of the value while the text input is on, whether the compositor told it or the
 text input was turned on, queues one empty `KL_WINDOW_TEXT_PREEDIT` (none while
-a text is composed; its end draws again anyway).  No new kind of input is
-added: every program already draws again for that one.  A program does not
+a text is composed; its end draws again anyway).  So does the keyboard leaving
+the window while the mode was not DIRECT, so that the window draws its caret as
+a bar again.  A composed text that comes once the text input is off is
+dropped.  No new kind of input is added: every program already draws again for that one.  A program does not
 read the value at an input: it reads it once a pass of its loop, after taking
 the inputs and turning its text input on or off and before drawing, and draws
 again when it differs.  The widgets (`kl_ui`) read it as they draw.

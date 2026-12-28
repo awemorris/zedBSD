@@ -57,6 +57,10 @@ static const struct kl_input_mode_v1_listener *mode_listener;
 static void *mode_listener_data;
 static int mode_destroyed;
 
+/* The window's listener of its text input, as keiui_text_input_start gives it. */
+static const struct zwp_text_input_v3_listener *text_listener;
+static void *text_listener_data;
+
 /* The text input's requests, which nothing here reads. */
 void
 zwp_text_input_v3_destroy(struct zwp_text_input_v3 *input)
@@ -68,8 +72,8 @@ int
 zwp_text_input_v3_add_listener(struct zwp_text_input_v3 *input, const struct zwp_text_input_v3_listener *given, void *data)
 {
 	(void)input;
-	(void)given;
-	(void)data;
+	text_listener = given;
+	text_listener_data = data;
 	return 0;
 }
 
@@ -473,6 +477,60 @@ test_mode(void)
 	kl_window_text_input(&window, 0);
 }
 
+/*
+ * The keyboard leaving the window, and a composed text on its way once the
+ * text input is off, through the listener the window gives its text input.
+ */
+static void
+test_listener(void)
+{
+	struct zwp_text_input_v3 *input;
+	struct wl_surface *surface;
+
+	window.surface = (struct wl_surface *)&window;
+	window.seat = (struct wl_seat *)&window;
+	window.text_manager = (struct zwp_text_input_manager_v3 *)&window;
+	keiui_text_input_start(&window);
+	check(text_listener != NULL, "listener: given");
+	if (text_listener == NULL)
+		return;
+	input = window.text_input;
+	surface = window.surface;
+
+	/* A window in kana loses the keyboard: DIRECT, and one empty composed text. */
+	text_listener->enter(text_listener_data, input, surface);
+	kl_window_text_input(&window, 1);
+	keiui_text_mode_told(&window, KL_TEXT_MODE_KANA);
+	(void)drain();
+	text_listener->leave(text_listener_data, input, surface);
+	check(kl_window_text_mode(&window) == KL_TEXT_MODE_DIRECT && drain() == 1, "leave: a window in kana draws again");
+
+	/* The program turned to direct input in another window, then this one is back: the draw above stands. */
+	keiui_text_mode_told(&window, KL_TEXT_MODE_DIRECT);
+	text_listener->enter(text_listener_data, input, surface);
+	check(kl_window_text_mode(&window) == KL_TEXT_MODE_DIRECT && drain() == 0, "leave: back in direct input, nothing more");
+
+	/* A window that typed directly leaves quietly. */
+	text_listener->leave(text_listener_data, input, surface);
+	check(drain() == 0, "leave: direct input leaves quietly");
+
+	/* A composed text on its way when the text input is turned off is dropped, and the next change is told. */
+	text_listener->enter(text_listener_data, input, surface);
+	keiui_text_mode_told(&window, KL_TEXT_MODE_KANA);
+	(void)drain();
+	kl_window_text_input(&window, 0);
+	text_listener->preedit_string(text_listener_data, input, "はれ", 6, 6);
+	text_listener->done(text_listener_data, input, 1U);
+	check(drain() == 0 && window.text_preedit_shown == 0, "done: none composed once the text input is off");
+	kl_window_text_input(&window, 1);
+	check(drain() == 1, "done: enabled again, the mode drawn again");
+
+	/* As the window was. */
+	kl_window_text_input(&window, 0);
+	keiui_text_mode_told(&window, KL_TEXT_MODE_DIRECT);
+	(void)drain();
+}
+
 /* The field's block caret. */
 static void
 test_field(void)
@@ -695,6 +753,7 @@ main(void)
 	window.text_input = (struct zwp_text_input_v3 *)&window;
 
 	test_mode();
+	test_listener();
 	window.text_entered = 1;
 	test_field();
 	test_area();

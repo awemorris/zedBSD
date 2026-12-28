@@ -54,6 +54,7 @@ static void text_delete(void *data, struct zwp_text_input_v3 *input, uint32_t be
 static void text_done(void *data, struct zwp_text_input_v3 *input, uint32_t serial);
 static void text_state(struct kl_window *window);
 static void text_mode_changed(struct kl_window *window, unsigned before);
+static void text_mode_draw(struct kl_window *window);
 static void text_copy(char *out, size_t size, const char *text);
 static void text_preedit_keep(struct kl_window *window, struct kl_window_event *event);
 static size_t text_fit(const char *text, size_t length, size_t size);
@@ -389,7 +390,11 @@ text_enter(
 	text_state(window);
 }
 
-/* The text input left a surface: the window's is disabled. */
+/*
+ * The text input left a surface: the window's is disabled.  A caret drawn for
+ * another mode than DIRECT is drawn again (nothing else draws a window that
+ * lost the keyboard).
+ */
 static void
 text_leave(
 	void *data,
@@ -397,14 +402,22 @@ text_leave(
 	struct wl_surface *surface)
 {
 	struct kl_window *window;
+	unsigned before;
+	unsigned now;
 
 	/* Only the window's own surface. */
 	(void)input;
 	window = data;
 	if (surface != window->surface)
 		return;
+	before = kl_window_text_mode(window);
 	window->text_entered = 0;
 	text_state(window);
+
+	/* The mode in effect became DIRECT: one empty composed text (the compositor has ended any composing). */
+	now = kl_window_text_mode(window);
+	if (before != KL_TEXT_MODE_DIRECT && now == KL_TEXT_MODE_DIRECT)
+		text_mode_draw(window);
 }
 
 /* The text being composed, kept for the done. */
@@ -478,8 +491,12 @@ text_done(
 	/* The bytes to delete around the caret, then the text to commit. */
 	text_queue_edit(window);
 
-	/* The text being composed, when it came or when one shown goes. */
-	if (window->text_preedit_set && (window->text_preedit[0] != '\0' || window->text_preedit_shown)) {
+	/*
+	 * The text being composed, when it came or when one shown goes; none
+	 * once the text input is off (a done already on its way then would
+	 * leave a composed text that nothing ends).
+	 */
+	if (window->text_enabled && window->text_preedit_set && (window->text_preedit[0] != '\0' || window->text_preedit_shown)) {
 		event = keiui_window_push(window, KL_WINDOW_TEXT_PREEDIT);
 		if (event != NULL) {
 			text_copy(event->text, sizeof(event->text), window->text_preedit);
@@ -552,7 +569,6 @@ text_mode_changed(
 	struct kl_window *window,
 	unsigned before)
 {
-	struct kl_window_event *event;
 	unsigned now;
 
 	/* Nothing changed. */
@@ -564,7 +580,16 @@ text_mode_changed(
 	if (!window->text_enabled || window->text_preedit_shown)
 		return;
 
-	/* An empty composed text, its cursor hidden. */
+	text_mode_draw(window);
+}
+
+/* Queues an empty composed text, its cursor hidden: the program draws again. */
+static void
+text_mode_draw(
+	struct kl_window *window)
+{
+	struct kl_window_event *event;
+
 	event = keiui_window_push(window, KL_WINDOW_TEXT_PREEDIT);
 	if (event != NULL) {
 		event->begin = -1;
