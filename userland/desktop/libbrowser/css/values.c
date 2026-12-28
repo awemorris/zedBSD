@@ -2117,7 +2117,6 @@ static int values_fixed_math(const struct css_token *tokens, size_t count, struc
 static double values_fixed_round(int strategy, double value, double step);
 static int values_fixed_length(const struct css_token *token, double *pixels);
 static int values_math_extended(const struct css_token *token);
-static int values_math_function(const struct css_token *token);
 static int values_nests_too_deeply(const struct css_token *tokens, size_t count);
 static int values_math_fold(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token **folded, size_t *folded_count);
 static size_t values_math_fold_span(const struct css_token *tokens, size_t count, int nested, struct css_token *out, size_t made);
@@ -3956,7 +3955,7 @@ values_color_component(
 		*index += used;
 		return 0;
 	}
-	if (values_math_function(token)) {
+	if (css_is_math_function(token)) {
 		used = values_function_length(tokens + *index, count - *index);
 		if (values_fixed_calc(tokens + *index, used, &fixed) != 0)
 			return EINVAL;
@@ -11972,7 +11971,7 @@ values_rgb_function(
 		/* A math function stands for the number or the percentage it makes. */
 		type = tokens[index].type;
 		value = tokens[index].number;
-		if (values_math_function(&tokens[index])) {
+		if (css_is_math_function(&tokens[index])) {
 			used = values_function_length(tokens + index, count - index);
 			if (values_fixed_calc(tokens + index, used, &fixed) != 0)
 				return EINVAL;
@@ -12096,7 +12095,7 @@ values_hsl_function(
 			return EINVAL;
 
 		/* A math function stands for the number, the percentage or the angle (in degrees) it makes. */
-		if (values_math_function(&tokens[index])) {
+		if (css_is_math_function(&tokens[index])) {
 			used = values_function_length(tokens + index, count - index);
 			if (values_fixed_calc(tokens + index, used, &fixed) != 0)
 				return EINVAL;
@@ -16993,15 +16992,44 @@ values_math_extended(
 	return 0;
 }
 
-/* Tells whether a token is the name of any math function. */
-static int
-values_math_function(
+/*
+ * Tells whether a token names any CSS math function (calc, -webkit-calc, min,
+ * max, clamp, or any extended math function in values_math_names).
+ */
+int
+css_is_math_function(
 	const struct css_token *token)
 {
+	int matched;
+
+	/* Only a function token can name a math function. */
 	if (token->type != CSS_TOKEN_FUNCTION)
 		return 0;
-	return values_math_extended(token) || css_ident_equal(token, "calc") || css_ident_equal(token, "-webkit-calc") ||
-	    css_ident_equal(token, "min") || css_ident_equal(token, "max") || css_ident_equal(token, "clamp");
+
+	/* Checks the extended math functions shared with value evaluation. */
+	matched = values_math_extended(token);
+	if (matched)
+		return 1;
+
+	/* Checks the core comparison and calculation functions. */
+	matched = css_ident_equal(token, "calc");
+	if (matched)
+		return 1;
+	matched = css_ident_equal(token, "-webkit-calc");
+	if (matched)
+		return 1;
+	matched = css_ident_equal(token, "min");
+	if (matched)
+		return 1;
+	matched = css_ident_equal(token, "max");
+	if (matched)
+		return 1;
+	matched = css_ident_equal(token, "clamp");
+	if (matched)
+		return 1;
+
+	/* Not a recognized math function. */
+	return 0;
 }
 
 /* The rounding strategies of round(). */
@@ -17516,7 +17544,7 @@ values_nests_too_deeply(
 
 			/* The outermost math function open starts the calculation's count. */
 			if (math == 0) {
-				calculation = values_math_function(&tokens[index]);
+				calculation = css_is_math_function(&tokens[index]);
 				if (calculation)
 					math = depth;
 			}
@@ -17590,7 +17618,7 @@ values_math_fold_span(
 			continue;
 		}
 		while (index < end) {
-			if (values_math_function(&span[index]) || span[index].type == CSS_TOKEN_OPEN_PAREN) {
+			if (css_is_math_function(&span[index]) || span[index].type == CSS_TOKEN_OPEN_PAREN) {
 				inner = values_function_length(span + index, end - index);
 				if (inner >= 2U && span[index + inner - 1U].type == CSS_TOKEN_CLOSE_PAREN) {
 					made = values_math_fold_span(span + index, inner, 1, out, made);
@@ -17658,7 +17686,7 @@ values_math_fold(
 	need = 0;
 	for (index = 0; index < count && !need; index += used) {
 		used = values_function_length(tokens + index, count - index);
-		if (values_math_function(&tokens[index]))
+		if (css_is_math_function(&tokens[index]))
 			need = values_math_needs(tokens + index, used);
 		else
 			used = 1;
@@ -17673,7 +17701,7 @@ values_math_fold(
 	made = 0;
 	index = 0;
 	while (index < count) {
-		if (values_math_function(&tokens[index])) {
+		if (css_is_math_function(&tokens[index])) {
 			used = values_function_length(tokens + index, count - index);
 			if (used >= 2U && tokens[index + used - 1U].type == CSS_TOKEN_CLOSE_PAREN) {
 				made = values_math_fold_span(tokens + index, used, 0, out, made);
@@ -17797,22 +17825,51 @@ static const struct values_counter_style_name values_counter_styles[] = {
 	{"none", CSS_COUNTER_STYLE_NONE}
 };
 
-/* The image functions content accepts and does not draw. */
-static const char *const values_content_images[] = {
-	"linear-gradient",
-	"radial-gradient",
-	"conic-gradient",
-	"repeating-linear-gradient",
-	"repeating-radial-gradient",
-	"repeating-conic-gradient",
+/*
+ * Non-gradient CSS <image> functions.
+ *
+ * Gradient functions are recognized via css_gradient_function so the gradient
+ * name table lives in gradient.c alone.
+ */
+static const char *const values_image_functions[] = {
 	"image-set",
 	"-webkit-image-set",
-	"-webkit-linear-gradient",
-	"-webkit-radial-gradient",
-	"-webkit-repeating-linear-gradient",
-	"-webkit-repeating-radial-gradient",
-	"-webkit-gradient"
+	"cross-fade",
+	"-webkit-cross-fade",
+	"image",
+	NULL
 };
+
+/*
+ * Tells whether a token names a CSS <image> function (any gradient function or
+ * non-gradient image function).
+ */
+int
+css_is_image_function(
+	const struct css_token *token)
+{
+	size_t index;
+	int matched;
+
+	/* Only a function token can name an image function. */
+	if (token->type != CSS_TOKEN_FUNCTION)
+		return 0;
+
+	/* Accepts every gradient function known to the gradient parser. */
+	matched = css_gradient_function(token);
+	if (matched)
+		return 1;
+
+	/* Checks the non-gradient image functions. */
+	for (index = 0U; values_image_functions[index] != NULL; index++) {
+		matched = css_ident_equal(token, values_image_functions[index]);
+		if (matched)
+			return 1;
+	}
+
+	/* Not a recognized image function. */
+	return 0;
+}
 
 /* The words that no counter or counter style is named. */
 static const char *const values_content_reserved[] = {
@@ -18018,7 +18075,7 @@ values_content_component(
 {
 	struct css_value url;
 	size_t name;
-	size_t entry;
+	int is_image;
 	int error;
 
 	memset(item, 0, sizeof(*item));
@@ -18087,11 +18144,10 @@ values_content_component(
 
 	/* An image function is valid and draws nothing. */
 	if (!alt) {
-		for (entry = 0; entry < sizeof(values_content_images) / sizeof(values_content_images[0]); entry++) {
-			if (css_ident_equal(&tokens[0], values_content_images[entry])) {
-				*made = 0;
-				return 0;
-			}
+		is_image = css_is_image_function(&tokens[0]);
+		if (is_image) {
+			*made = 0;
+			return 0;
 		}
 	}
 	return EINVAL;

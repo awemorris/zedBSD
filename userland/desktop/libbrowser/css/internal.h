@@ -1708,6 +1708,8 @@ int css_syntax_matches(int syntax, const struct css_token *tokens, size_t count)
 int css_syntax_matches_component(const struct css_syntax_component *component, const struct css_token *tokens, size_t count);
 int css_syntax_matches_rule(const struct css_property_rule *rule, const struct css_token *tokens, size_t count);
 int css_transform_fn_valid(const struct css_token *tokens, size_t count);
+int css_is_math_function(const struct css_token *token);
+int css_is_image_function(const struct css_token *token);
 size_t css_skip_block(const struct css_token *tokens, size_t count, size_t index);
 int css_property_text_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid_out);
 int css_unit_known(const struct css_token *token);

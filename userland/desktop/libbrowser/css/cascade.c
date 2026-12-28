@@ -30338,7 +30338,8 @@ cascade_custom_mix(
 	int type;
 	size_t count;
 
-	if (rule->syntax == CSS_SYNTAX_ANY || rule->syntax == CSS_SYNTAX_OTHER)
+	/* Only color and numeric/unit syntaxes support interpolation; discrete syntaxes fall back to keyframe flip. */
+	if (rule->syntax == CSS_SYNTAX_ANY || rule->syntax >= CSS_SYNTAX_OTHER)
 		return 0;
 
 	/* The two values, the element's own for an end without a keyframe. */
@@ -30362,13 +30363,9 @@ cascade_custom_mix(
 		counts[end] = own->count;
 	}
 
-	/* The declaration of the place. */
+	/* Prepares output pointers without modifying the slot until mixing is guaranteed to succeed. */
 	out = &engine->work.anim_mixed[slot];
 	tokens = engine->work.anim_mixed_tokens[slot];
-	memset(out, 0, sizeof(*out));
-	out->property = CSS_PROP_CUSTOM;
-	out->custom_name = name;
-	out->raw = tokens;
 	count = 0;
 
 	/* A color: rgb(r, g, b), or rgba() with its alpha. */
@@ -30377,6 +30374,10 @@ cascade_custom_mix(
 			if (css_parse_color(ends[end], counts[end], &colors[end]) != 0 || colors[end] == CSS_CURRENT_COLOR)
 				return 0;
 		}
+		memset(out, 0, sizeof(*out));
+		out->property = CSS_PROP_CUSTOM;
+		out->custom_name = name;
+		out->raw = tokens;
 		color = cascade_color_mix(colors[0], colors[1], share);
 		cascade_mixed_token(&tokens[count++], CSS_TOKEN_FUNCTION, 0.0, cascade_text_rgba, (color >> 24) == 0xffU ? 3U : 4U);
 		cascade_mixed_token(&tokens[count++], CSS_TOKEN_NUMBER, (double)((color >> 16) & 0xffU), NULL, 0);
@@ -30412,6 +30413,12 @@ cascade_custom_mix(
 	}
 	if (percents[0] != percents[1])
 		return 0;
+
+	/* Both ends are compatible scalars, so write the interpolated declaration into the slot. */
+	memset(out, 0, sizeof(*out));
+	out->property = CSS_PROP_CUSTOM;
+	out->custom_name = name;
+	out->raw = tokens;
 	mixed = values[0] + (values[1] - values[0]) * (double)share;
 	switch (rule->syntax) {
 	case CSS_SYNTAX_INTEGER:

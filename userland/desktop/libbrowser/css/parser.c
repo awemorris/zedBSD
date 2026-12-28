@@ -347,7 +347,6 @@ static int parser_initial_computed(struct wb_arena *arena, struct css_property_r
 static int parser_resolve_property_initial(struct css_sheet *sheet, struct css_property_rule *rule, css_url_resolver resolve, void *context);
 static size_t parser_component_span(const struct css_token *tokens, size_t count);
 static int parser_ident_disallowed_custom(const struct css_token *token);
-static int parser_is_math_function(const struct css_token *token);
 static int parser_matches_url(const struct css_token *tokens, size_t count);
 static int parser_units_exact_ascii(const uint16_t *units, size_t length, const char *ascii);
 static int parser_syntax_parse(struct wb_arena *arena, const uint16_t *text, size_t length, int *kind_out, const struct css_syntax_component **components_out, size_t *count_out);
@@ -6831,8 +6830,6 @@ static const char *const parser_absolute_units[] = { "px", "cm", "mm", "q", "in"
 static const char *const parser_angle_units[] = { "deg", "rad", "grad", "turn", NULL };
 static const char *const parser_time_units[] = { "s", "ms", NULL };
 static const char *const parser_resolution_units[] = { "dpi", "dpcm", "dppx", "x", NULL };
-static const char *const parser_image_functions[] = { "linear-gradient", "repeating-linear-gradient", "radial-gradient", "repeating-radial-gradient",
-    "conic-gradient", "repeating-conic-gradient", "image-set", "-webkit-image-set", "cross-fade", "image", NULL };
 
 /* Tells whether an identifier names a unit a dimension can have (a length, angle, time, frequency, resolution or flex unit). */
 int
@@ -6869,17 +6866,6 @@ parser_ident_disallowed_custom(
 		return 1;
 	return css_ident_equal(token, "default") || css_ident_equal(token, "initial") || css_ident_equal(token, "inherit") ||
 	    css_ident_equal(token, "unset") || css_ident_equal(token, "revert") || css_ident_equal(token, "revert-layer");
-}
-
-/* Tells whether a token is a CSS math function name (calc, min, max, clamp). */
-static int
-parser_is_math_function(
-	const struct css_token *token)
-{
-	if (token->type != CSS_TOKEN_FUNCTION)
-		return 0;
-	return css_ident_equal(token, "calc") || css_ident_equal(token, "min") || css_ident_equal(token, "max") ||
-	    css_ident_equal(token, "clamp");
 }
 
 /*
@@ -6992,7 +6978,7 @@ parser_syntax_matches_single(
 			return 1;
 		if (tokens[0].type != CSS_TOKEN_FUNCTION)
 			return 0;
-		matched = parser_unit_among(&tokens[0], parser_image_functions);
+		matched = css_is_image_function(&tokens[0]);
 		if (!matched)
 			return 0;
 		span = parser_component_span(tokens, count);
@@ -7049,7 +7035,7 @@ parser_syntax_matches_single(
 
 	/* Numeric, dimension, and percentage kinds accept one token or one math function. */
 	token = &tokens[0];
-	is_math = parser_is_math_function(token);
+	is_math = css_is_math_function(token);
 	if (is_math) {
 		span = parser_component_span(tokens, count);
 		if (span == count)
