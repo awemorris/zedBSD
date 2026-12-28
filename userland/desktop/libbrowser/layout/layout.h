@@ -2325,6 +2325,8 @@ struct layout_text_lines {
 	int break_all;
 	int break_flags;
 	size_t next;
+	/* The end of the hard line next is in: the offset of its line feed, or length (0 before the first line). */
+	size_t hard;
 	int done;
 };
 struct layout_text_line {
