@@ -73,8 +73,9 @@ ghci_isa_native(
 /*
  * Fills the options a device gives every compile: the registers a lane
  * may use, min(63, RESIDENT_WARPS[23:16]) (63 when the field reads 0), and
- * whether the rasterizer writes the sample mask in (DEVICE_CAPS[31]), and
- * whether the shader units lack the transcendental unit.
+ * whether the rasterizer writes the sample mask in (DEVICE_CAPS[31]),
+ * whether the shader units lack the transcendental unit, and whether they
+ * have lw.x and texf.x (EXT_CAP_FEATURE2 CAP_LOAD_EXEC).
  */
 void
 ghci_isa_options(
@@ -82,6 +83,7 @@ ghci_isa_options(
 	struct ghci_gsi1_options *options)
 {
 	int multisampling;
+	int load_exec;
 
 	/* Starts from the zeroed request. */
 	kern_memset(options, 0, sizeof(*options));
@@ -102,4 +104,9 @@ ghci_isa_options(
 	 */
 	if (ghci_caps_has(caps, GHCI_HAS_TRANSCENDENTAL) == 0)
 		options->no_transcendental = 1U;
+
+	/* lw.x and texf.x, which the fragment helper and killed lanes make too. */
+	load_exec = ghci_caps_has(caps, GHCI_HAS_LOAD_EXEC);
+	if (load_exec != 0)
+		options->load_exec = 1U;
 }

@@ -240,6 +240,17 @@
 #define GSI1_SW_PLAIN 0u
 #define GSI1_SW_X 1u
 
+/*
+ * LOAD: the sub field of lw.  lw.x is made by every EXEC lane, helper and
+ * killed lanes included, where lw gives those lanes 0 (GHCI 1.1,
+ * CAP_LOAD_EXEC).
+ *
+ * Values referenced: lumiere-gpu f8f93baf spec/ghci-1.1.md (section 12.5
+ * "Opcode map" and section 12.8 "Memory").
+ */
+#define GSI1_LD_PLAIN 0u
+#define GSI1_LD_X 1u
+
 /* BRANCH: funct3 (warp branches; the offset counts instructions). */
 #define GSI1_F3_BANY 0u
 #define GSI1_F3_BNONE 1u
@@ -313,6 +324,12 @@
 #define GSI1_TEX_F7_COMPONENT_SHIFT 2u	/* texg's component */
 #define GSI1_TEX_F7_QUERY_LOD 0x10u	/* texb: texqlod */
 #define GSI1_TEX_F7_THREE (1u << 5)	/* .3: a third coordinate in rs1+2 */
+/*
+ * texf.x: the fetch of the helper and killed lanes too (CAP_LOAD_EXEC;
+ * lumiere-gpu f8f93baf spec/ghci-1.1.md section 12.9 "Texture
+ * instructions").
+ */
+#define GSI1_TEX_F7_FETCH_X (1u << 2)
 #define GSI1_TEXSZ_SIZE 0u		/* {height, width} of level rs1 */
 #define GSI1_TEXSZ_LEVELS 1u		/* texsz.l */
 #define GSI1_TEXSZ_DEPTH 2u		/* texsz.d: depth or layers of level rs1 */

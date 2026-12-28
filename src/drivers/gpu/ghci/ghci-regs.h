@@ -162,8 +162,8 @@
  * its version and size, the words it carries and where the format table
  * starts.  The block is 32 + FMT_COUNT dwords; FMT_COUNT is at most 255
  * (format 0xFF is never reported), so a buffer of GHCI_CAPS_BLOCK_BYTES
- * holds the largest block and is asked for once.  Words 14 and 18 are
- * reserved and not read.
+ * holds the largest block and is asked for once.  Word 18 is GHCI 1.1's
+ * EXT_CAP_FEATURE2, of which the driver reads CAP_LOAD_EXEC (below).
  *
  * Values referenced: lumiere-gpu 78d1b6b7 ghci.md (section 3.2.5, the
  * capability block: word 0 BLOCK_ID "GCAP", word 1 [15:0] version 1 and
@@ -193,7 +193,7 @@
 #define GHCI_CAPS_WORD_FMT_LIMITS	15U
 #define GHCI_CAPS_WORD_FMT_FIRST	16U
 #define GHCI_CAPS_WORD_FMT_COUNT	17U
-#define GHCI_CAPS_WORD_RESERVED_18	18U
+#define GHCI_CAPS_WORD_FEATURE2		18U
 #define GHCI_CAPS_WORD_SHADER_STAGES	19U
 #define GHCI_CAPS_WORD_STAGE_LIMITS	20U
 #define GHCI_CAPS_WORD_DISP_PCLK_MIN	21U
@@ -271,6 +271,16 @@
 #define GHCI_FEATURE_LDS_KB_SHIFT	20U
 #define GHCI_FEATURE_FP16		(1U << 28)
 #define GHCI_FEATURE_SUBGROUP		(1U << 29)
+
+/*
+ * Word 18, EXT_CAP_FEATURE2 (GHCI 1.1): CAP_LOAD_EXEC, the loads lw.x and
+ * ld.64.x and the fetch texf.x, which the fragment helper and killed lanes
+ * make too.  A GHCI 1.0 device reports 0 there.
+ *
+ * Values referenced: lumiere-gpu f8f93baf spec/ghci-1.1.md (section 3.2.2,
+ * EXT_CAP_FEATURE2 [26]; section 16.1, bits [26:0] read 0 on GHCI 1.0).
+ */
+#define GHCI_FEATURE2_LOAD_EXEC		(1U << 26)
 #define GHCI_FMT0_BC_MASK		0x0000007FU
 #define GHCI_FMT0_ETC2			(1U << 7)
 #define GHCI_FMT0_SRGB			(1U << 9)
@@ -532,6 +542,7 @@ struct ghci_caps {
 	uint32_t block_version_read;
 	uint32_t device_caps;
 	uint32_t feature;
+	uint32_t feature2;
 	uint32_t fmt0;
 	uint32_t native_isa;
 	uint32_t gclk_hz;
@@ -611,7 +622,8 @@ enum ghci_caps_flag {
 	GHCI_HAS_TESSELLATION,
 	GHCI_HAS_STREAM_OUT,
 	GHCI_HAS_TRANSCENDENTAL,
-	GHCI_HAS_ISOLATION
+	GHCI_HAS_ISOLATION,
+	GHCI_HAS_LOAD_EXEC
 };
 
 int ghci_caps_identify(const uint32_t *window);
