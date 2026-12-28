@@ -21,6 +21,21 @@ struct wl_display;
 struct wl_registry;
 struct wl_event_queue;
 struct wl_interface;
+struct zwp_text_input_v3;
+
+/*
+ * The text input's mode (input-mode.c): what the keys type in one text input,
+ * heard from the compositor.  The callback is given each value the compositor
+ * sends, as it sends it.
+ */
+struct kl_input_mode;
+typedef void (*kl_input_mode_fn)(void *data, uint32_t mode);
+
+/* Asks what the keys type in a text input; NULL with errno set (ENOTSUP without the protocol, EINVAL, ENOMEM). */
+struct kl_input_mode *kl_input_mode_create(struct wl_display *display, struct zwp_text_input_v3 *text_input, kl_input_mode_fn callback, void *data);
+
+/* Stops hearing it (NULL is nothing). */
+void kl_input_mode_destroy(struct kl_input_mode *mode);
 
 /*
  * A search for one global of a display (globals.c), for
@@ -392,6 +407,34 @@ keiui_compose_draw(
 	kl_canvas_clip_pop(style->canvas);
 }
 
+/*
+ * Draws a caret that covers the next character, in kana input: the block in
+ * the caret's colour with rounded corners, and over it the line's characters
+ * in the ground's colour, clipped to it, so that the character stands
+ * reversed.  x and baseline are where the whole line was drawn.
+ */
+static inline void
+keiui_caret_block_draw(
+	const struct kl_style *style,
+	const struct kl_rect *block,
+	const char *text,
+	size_t length,
+	int x,
+	int baseline,
+	unsigned size,
+	uint32_t ground,
+	uint32_t ink)
+{
+	/* The block, then the line in the ground's colour, only within it. */
+	kl_canvas_clip_push(style->canvas, block);
+	kl_canvas_round(style->canvas, (float)block->x, (float)block->y, (float)block->width, (float)block->height, 1.5f, ground);
+	(void)kl_text_draw(style->text, style->canvas, x, baseline, text, length, size, 0, ink);
+	kl_canvas_clip_pop(style->canvas);
+}
+
+/* Tells whether the keys of the window the widgets are on type kana (ui.c); 0 before the window is tied. */
+int keiui_ui_kana(const struct kl_ui *ui);
+
 /* Notes that the focused widget being drawn takes text from an input method, with its caret's rectangle in the window, whether it is secret, and its text with the caret's and the anchor's offsets (NULL for none; never kept for a secret one) (ui.c). */
 void keiui_ui_text_caret(struct kl_ui *ui, const struct kl_rect *caret, int secret, const char *text, size_t cursor, size_t anchor);
 
@@ -528,8 +571,8 @@ void keiui_ui_select_drawn(struct kl_ui *ui, const struct kl_rect *rect, const s
 /* Tells whether the fingers' selection may begin in this window's input (kl_ui_set_text_bar). */
 int keiui_ui_select_enabled(const struct kl_ui *ui);
 
-/* Ties the window's calls the widgets ask of it (text-input.c): whether the clipboard has text, the on-screen keyboard's inset, and a composed input's whole text. */
-void keiui_ui_set_window_extras(struct kl_ui *ui, int (*can_paste)(const struct kl_window *), void (*keyboard_inset)(const struct kl_window *, int *, int *), const char *(*preedit_text)(const struct kl_window *, const struct kl_window_event *));
+/* Ties the window's calls the widgets ask of it (text-input.c): whether the clipboard has text, the on-screen keyboard's inset, a composed input's whole text, and what the keys type. */
+void keiui_ui_set_window_extras(struct kl_ui *ui, int (*can_paste)(const struct kl_window *), void (*keyboard_inset)(const struct kl_window *, int *, int *), const char *(*preedit_text)(const struct kl_window *, const struct kl_window_event *), unsigned (*text_mode)(const struct kl_window *));
 
 /* Gives the part two rectangles share (ui.c); 1 with it, 0 when they share no area. */
 int keiui_rect_intersect(const struct kl_rect *first, const struct kl_rect *second, struct kl_rect *result);

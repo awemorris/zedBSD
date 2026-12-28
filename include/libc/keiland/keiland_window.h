@@ -346,6 +346,21 @@ void kl_window_suppress_keyboard(struct kl_window *window, int suppress);
 void kl_window_text_cursor(struct kl_window *window, int x, int y, int width, int height);
 
 /*
+ * KL_VERSION 132: what the keys type in the window's text input now, so that
+ * a program that draws its own caret can show it: the characters themselves,
+ * kana that an input method converts, or another language's composing.
+ * DIRECT while the text input is not on, for a window without one and on a
+ * system that does not tell.  A change while the text input is on queues one
+ * empty KL_WINDOW_TEXT_PREEDIT (none while a text is being composed), so that
+ * the window is drawn again; the value is read once a pass of the program's
+ * loop, before drawing.  A value not listed here is DIRECT.
+ */
+#define KL_TEXT_MODE_DIRECT	0U
+#define KL_TEXT_MODE_KANA	1U
+#define KL_TEXT_MODE_COMPOSE	2U
+unsigned kl_window_text_mode(const struct kl_window *window);
+
+/*
  * KL_VERSION 68: what an input method reads around the caret while the window
  * asks for text: the field's text (UTF-8, NULL when the application does not
  * tell it; a longer one than KL_TEXT_SURROUNDING_MAX bytes less one is cut

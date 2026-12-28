@@ -200,6 +200,8 @@ extern "C" {
  *      kl_window_paste_start takes any type (<keiland/keiland_window.h>)
  * 131: the whole text an input method composes, kl_window_preedit_text and KL_WINDOW_PREEDIT_MAX
  *      (<keiland/keiland_window.h>)
+ * 132: what the keys type in the window's text input, kl_window_text_mode and KL_TEXT_MODE_*
+ *      (<keiland/keiland_window.h>)
  *
  * The file chooser of KL_VERSION 12 moved to the widgets with KL_VERSION 16:
  * kl_file_chooser_* of <keiland/keiland_file_chooser.h>, made of the
@@ -209,7 +211,7 @@ extern "C" {
  * are kl_settings_* of <keiland/keiland_settings.h>, and desktop.conf is the
  * compositor's own file.
  */
-#define KL_VERSION 131U
+#define KL_VERSION 132U
 
 /*
  * Reports the interface version of the library that was loaded.

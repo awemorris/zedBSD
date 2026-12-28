@@ -5,6 +5,19 @@
  * SPDX-License-Identifier: Zlib
  */
 
+/*
+ * The host check of the composed text of libkeiland's widgets when the
+ * keyboard's focus moves: what was being composed is committed to the widget
+ * it was composed for, and nothing of it follows the focus.
+ *
+ * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
+ *    -Iapps/keiland/include -no-pie -Wl,--unresolved-symbols=ignore-all \
+ *    tests/ui-focus-preedit-host-test.c \
+ *    userland/desktop/libkeiland/ui/ui.c -o <out> -lm && <out>
+ *
+ * (Symbols of libraries that are not linked are never reached by the cases.)
+ */
+
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
