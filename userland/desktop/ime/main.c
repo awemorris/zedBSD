@@ -337,6 +337,8 @@ main_engines(
 	char user[1024];
 	int error;
 	int model_error;
+	int user_error;
+	int chosen_error;
 
 	/* Direct input comes first: the program starts in it. */
 	error = ime_direct_create(&program->engines[0]);
@@ -361,6 +363,11 @@ main_engines(
 		error = skk_engine_create(&program->engines[1], &skk);
 		if (error != 0)
 			return -1;
+
+		/* Logs once when the user dictionary exists but could not be read; saving is disabled. */
+		user_error = skk_engine_user_error(&program->engines[1]);
+		if (user_error != 0 && user_error != ENOENT)
+			printf("ZEDBSD-IME USER path=%s errno=%d save=disabled reason=%s\n", user, user_error, strerror(user_error));
 
 		/* Succeeded: direct input and SKK. */
 		program->engine_count = 2;
@@ -391,6 +398,15 @@ main_engines(
 	model_error = ja_engine_model_error(&program->engines[1]);
 	if (model_error != 0 && model_error != ENOENT)
 		printf("ZEDBSD-IME MODEL path=%s errno=%d reason=%s\n", MAIN_MODEL, model_error, strerror(model_error));
+
+	/* Logs once when a user dictionary exists but could not be read; saving is disabled for it. */
+	user_error = ja_engine_user_error(&program->engines[1]);
+	if (user_error != 0 && user_error != ENOENT)
+		printf("ZEDBSD-IME USER path=%s errno=%d save=disabled reason=%s\n", user, user_error, strerror(user_error));
+
+	chosen_error = ja_engine_chosen_error(&program->engines[1]);
+	if (chosen_error != 0 && chosen_error != ENOENT)
+		printf("ZEDBSD-IME USER path=%s.words errno=%d save=disabled reason=%s\n", user, chosen_error, strerror(chosen_error));
 
 	/* Direct input and Japanese. */
 	program->engine_count = 2;

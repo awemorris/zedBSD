@@ -215,7 +215,10 @@ struct ja_user_change {
  *
  * The entries are kept in a table hashed by reading.  The learned
  * choices are written back to the file, which is replaced as a whole,
- * when the engine is told to save and when it closes.
+ * when the engine is told to save and when it closes.  When reading the
+ * existing file failed for a reason other than its absence, load_error
+ * holds that errno and save_refused stays true so that saving never
+ * overwrites the unread file.
  */
 struct ja_user {
 	char path[1024];
@@ -224,6 +227,8 @@ struct ja_user {
 	size_t entry_count;
 	uint64_t stamp;
 	size_t malformed_count;
+	int load_error;
+	bool save_refused;
 };
 
 /* The most predictions offered for a reading (one page of the candidate window), and the longest reading kept with one. */

@@ -66,6 +66,7 @@ struct user_writer {
 	char path[1024];
 };
 
+static int user_read_file(const char *path, size_t size_max, char **data, size_t *size, bool *truncated);
 static int user_load(struct ja_user *user);
 static int user_parse_line(struct ja_user *user, const char *line, size_t length, uint64_t stamp);
 static struct ja_user_entry *user_slot(struct ja_user *user, const char *reading, size_t length);
@@ -116,6 +117,10 @@ ja_user_open(
 
 	memset(user, 0, sizeof(*user));
 
+	/* Refuses a missing path. */
+	if (path == NULL)
+		return EINVAL;
+
 	/* Keeps where the file is written back to. */
 	path_length = strlen(path);
 	if (path_length >= sizeof(user->path))
@@ -129,11 +134,11 @@ ja_user_open(
 	if (user->slots == NULL)
 		return ENOMEM;
 
-	/* Reads what was learned before; a missing or damaged file is no failure. */
+	/* Reads what was learned before; an unreadable file disables saving rather than failing open. */
 	error = user_load(user);
-	if (error == ENOMEM) {
-		ja_user_free(user);
-		return error;
+	if (error != 0) {
+		user->load_error = error;
+		user->save_refused = true;
 	}
 
 	/* Succeeded: the dictionary can be looked in and learned into. */
@@ -337,6 +342,14 @@ ja_user_save(
 	size_t length;
 	int error;
 
+	/* Refuses to overwrite a file that could not be read when opened. */
+	if (user->save_refused) {
+		if (user->load_error != 0)
+			return user->load_error;
+
+		return EIO;
+	}
+
 	/* The file's text. */
 	error = user_serialize(user, &text, &length);
 	if (error != 0)
@@ -377,6 +390,14 @@ ja_user_save_later(
 	struct kl_thread_options options;
 	int ready;
 	int error;
+
+	/* Refuses to overwrite a file that could not be read when opened. */
+	if (user->save_refused) {
+		if (user->load_error != 0)
+			return user->load_error;
+
+		return EIO;
+	}
 
 	/* The file's text. */
 	error = user_serialize(user, &text, &length);
@@ -489,17 +510,27 @@ user_serialize(
 	}
 
 	/* The text starts with the header. */
-	capacity = strlen(USER_HEADER) + 4096U;
+	used = strlen(USER_HEADER);
+	if (used > JA_USER_SIZE_MAX) {
+		free(line);
+		free(order);
+		return EFBIG;
+	}
+
+	capacity = used + 4096U;
+	if (capacity > JA_USER_SIZE_MAX)
+		capacity = JA_USER_SIZE_MAX;
+
 	buffer = malloc(capacity);
 	if (buffer == NULL) {
 		free(line);
 		free(order);
 		return ENOMEM;
 	}
-	used = strlen(USER_HEADER);
+
 	memcpy(buffer, USER_HEADER, used);
 
-	/* One line per reading, the buffer grown when a line does not fit. */
+	/* One line per reading, stopping before the file would exceed the size limit. */
 	for (i = 0; i < count; i++) {
 		line_length = 0;
 		line_length += (size_t)snprintf(line + line_length, line_size - line_length, "%s /", order[i]->reading);
@@ -507,9 +538,22 @@ user_serialize(
 			line_length += (size_t)snprintf(line + line_length, line_size - line_length, "%s/", order[i]->candidates[j]);
 		line_length += (size_t)snprintf(line + line_length, line_size - line_length, "\n");
 
-		/* A line that does not fit doubles the buffer. */
-		if (used + line_length > capacity) {
-			capacity = (capacity + line_length) * 2U;
+		/* Stops before writing a line that would push the file over the limit. */
+		if (line_length > JA_USER_SIZE_MAX - used)
+			break;
+
+		/* A line that does not fit grows the buffer up to the file size limit. */
+		if (line_length > capacity - used) {
+			if (capacity > JA_USER_SIZE_MAX / 2U) {
+				capacity = JA_USER_SIZE_MAX;
+			} else {
+				capacity = capacity * 2U;
+			}
+			if (capacity < used + line_length)
+				capacity = used + line_length;
+			if (capacity > JA_USER_SIZE_MAX)
+				capacity = JA_USER_SIZE_MAX;
+
 			grown = realloc(buffer, capacity);
 			if (grown == NULL) {
 				free(buffer);
@@ -690,47 +734,194 @@ user_writer_ready(
 }
 
 /*
+ * Reads up to size_max bytes of a regular file into a buffer with a
+ * terminating NUL, setting truncated when more bytes remain past size_max.
+ */
+static int
+user_read_file(
+	const char *path,
+	size_t size_max,
+	char **data,
+	size_t *size,
+	bool *truncated)
+{
+	struct stat status;
+	char *buffer;
+	char extra;
+	size_t want;
+	size_t done;
+	ssize_t count;
+	int descriptor;
+	int error;
+	bool is_directory;
+	bool regular;
+
+	*data = NULL;
+	*size = 0;
+	*truncated = false;
+
+	/* Opens the file for reading. */
+	descriptor = open(path, O_RDONLY);
+	if (descriptor < 0)
+		return errno;
+
+	/* Checks the file type and size before allocating a buffer. */
+	error = fstat(descriptor, &status);
+	if (error != 0) {
+		error = errno;
+		close(descriptor);
+		return error;
+	}
+
+	/* Refuses directories so a directory path never gets replaced. */
+	is_directory = S_ISDIR(status.st_mode);
+	if (is_directory) {
+		close(descriptor);
+		return EISDIR;
+	}
+
+	/* Refuses non-regular files and negative file sizes. */
+	regular = S_ISREG(status.st_mode);
+	if (!regular || status.st_size < 0) {
+		close(descriptor);
+		return EINVAL;
+	}
+
+	/* Caps the read at size_max bytes while keeping smaller allocations tight. */
+	want = size_max;
+	if ((unsigned long long)status.st_size <= (unsigned long long)size_max)
+		want = (size_t)status.st_size;
+
+	/* Refuses a limit that leaves no room for a terminating NUL. */
+	if (want == SIZE_MAX) {
+		close(descriptor);
+		return ENOMEM;
+	}
+
+	/* Allocates room for the bytes read and a terminating NUL. */
+	buffer = malloc(want + 1U);
+	if (buffer == NULL) {
+		close(descriptor);
+		return ENOMEM;
+	}
+
+	/* Reads up to want bytes, retrying after signals. */
+	done = 0;
+	while (done < want) {
+		count = read(descriptor, buffer + done, want - done);
+		if (count < 0) {
+			if (errno == EINTR)
+				continue;
+
+			error = errno;
+			free(buffer);
+			close(descriptor);
+			return error;
+		}
+
+		/* Stops early if the file ended before the size reported by fstat. */
+		if (count == 0)
+			break;
+
+		done += (size_t)count;
+	}
+
+	/* Probes one byte past size_max to know whether the file was truncated. */
+	if (done == size_max) {
+		for (;;) {
+			count = read(descriptor, &extra, 1U);
+			if (count < 0) {
+				if (errno == EINTR)
+					continue;
+
+				error = errno;
+				free(buffer);
+				close(descriptor);
+				return error;
+			}
+
+			/* Marks the read as truncated when any byte follows size_max. */
+			if (count > 0)
+				*truncated = true;
+
+			break;
+		}
+	}
+
+	/* Closes the file descriptor. */
+	close(descriptor);
+
+	/* Succeeded: the caller owns the bytes read. */
+	buffer[done] = '\0';
+	*data = buffer;
+	*size = done;
+	return 0;
+}
+
+/*
  * Reads the file's lines into the table; the first line is the newest.
  */
 static int
 user_load(
 	struct ja_user *user)
 {
-	struct ja_dict file;
+	char *data;
+	size_t size;
 	size_t position;
 	size_t end;
+	size_t line_length;
 	size_t lines;
 	uint64_t stamp;
+	bool truncated;
 	int error;
 
-	/* Reads the file; a missing or unreadable file leaves the table empty. */
-	error = ja_dict_load(&file, user->path, JA_USER_SIZE_MAX);
-	if (error == ENOMEM)
+	/* Reads up to the size limit; a missing file starts empty and writable. */
+	error = user_read_file(user->path, JA_USER_SIZE_MAX, &data, &size, &truncated);
+	if (error == ENOENT)
+		return 0;
+
+	/* Reports any read failure other than a missing file so saving stays disabled. */
+	if (error != 0)
 		return error;
 
-	if (error != 0)
+	/* Discards an incomplete trailing line when the file exceeded the limit. */
+	if (truncated) {
+		while (size > 0U && data[size - 1U] != '\n')
+			size--;
+	}
+
+	/* Leaves the table empty when no complete bytes remain. */
+	if (size == 0U) {
+		free(data);
 		return 0;
+	}
 
 	/* Counts the lines so that the first gets the newest stamp. */
 	lines = 1;
-	for (position = 0; position < file.size; position++) {
-		if (file.data[position] == '\n')
+	for (position = 0; position < size; position++) {
+		if (data[position] == '\n')
 			lines++;
 	}
 
 	/* Adds each line in turn. */
 	stamp = lines;
 	position = 0;
-	while (position < file.size) {
+	while (position < size) {
 		end = position;
-		while (end < file.size && file.data[end] != '\n')
+		while (end < size && data[end] != '\n')
 			end++;
 
+		/* Strips a trailing carriage return before checking for empty or comment lines. */
+		line_length = end - position;
+		if (line_length != 0U && data[position + line_length - 1U] == '\r')
+			line_length--;
+
 		/* Comments and empty lines hold no entry. */
-		if (end != position && file.data[position] != ';') {
-			error = user_parse_line(user, file.data + position, end - position, stamp);
+		if (line_length != 0U && data[position] != ';') {
+			error = user_parse_line(user, data + position, line_length, stamp);
 			if (error == ENOMEM) {
-				ja_dict_free(&file);
+				user->stamp = lines;
+				free(data);
 				return error;
 			}
 
@@ -743,7 +934,7 @@ user_load(
 	}
 
 	user->stamp = lines;
-	ja_dict_free(&file);
+	free(data);
 
 	/* Succeeded: what the file held is in the table. */
 	return 0;
@@ -759,6 +950,7 @@ user_parse_line(
 	size_t length,
 	uint64_t stamp)
 {
+	struct ja_user_entry *slot;
 	struct ja_user_entry *entry;
 	size_t space;
 	size_t start;
@@ -775,7 +967,7 @@ user_parse_line(
 	while (space < length && line[space] != ' ')
 		space++;
 
-	if (space == 0U || space + 2U >= length)
+	if (space == 0U || length < 3U || space >= length - 2U)
 		return EINVAL;
 
 	if (line[space + 1U] != '/' || line[length - 1U] != '/')
@@ -784,6 +976,11 @@ user_parse_line(
 	storable = user_is_storable(line, space);
 	if (!storable)
 		return EINVAL;
+
+	/* Skips older readings once the table already holds the newest limit of entries. */
+	slot = user_slot(user, line, space);
+	if (slot->reading == NULL && user->entry_count >= JA_USER_ENTRIES_MAX)
+		return 0;
 
 	/* Finds or makes the reading's entry. */
 	error = user_insert(user, line, space, stamp, &entry);

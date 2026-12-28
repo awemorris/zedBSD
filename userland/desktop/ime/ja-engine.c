@@ -164,6 +164,52 @@ ja_engine_model_error(
 }
 
 /*
+ * Reports the error from opening or reading the user dictionary file (0 when
+ * it opened cleanly or did not exist yet).
+ */
+int
+ja_engine_user_error(
+	const struct ime_engine *engine)
+{
+	const struct ja_core *core;
+
+	/* Without an engine there is no user dictionary error to report. */
+	if (engine == NULL || engine->state == NULL)
+		return 0;
+
+	/* Reports the failure noted when opening or reading the user dictionary. */
+	core = engine->state;
+	if (core->user_error != 0)
+		return core->user_error;
+
+	/* Succeeded: no error occurred when reading the user dictionary. */
+	return 0;
+}
+
+/*
+ * Reports the error from opening or reading the table-mode learning dictionary
+ * file (0 when it opened cleanly, did not exist yet, or no table is open).
+ */
+int
+ja_engine_chosen_error(
+	const struct ime_engine *engine)
+{
+	const struct ja_core *core;
+
+	/* Without an engine there is no learning dictionary error to report. */
+	if (engine == NULL || engine->state == NULL)
+		return 0;
+
+	/* Reports the failure noted when opening or reading the learning dictionary. */
+	core = engine->state;
+	if (core->chosen_error != 0)
+		return core->chosen_error;
+
+	/* Succeeded: no error occurred when reading the learning dictionary. */
+	return 0;
+}
+
+/*
  * Starts touching the open table's pages on a background thread so that the
  * first conversion need not wait for the file.
  */
@@ -209,14 +255,19 @@ ja_core_open(
 	ja_undo_open(core);
 
 	/* The user's choices come first. */
-	core->user_error = ja_user_open(&core->user, config->user_dictionary);
-	if (core->user_error == ENOMEM) {
+	error = ja_user_open(&core->user, config->user_dictionary);
+	if (error == ENOMEM) {
+		core->user_error = error;
 		ja_core_close(core);
 		return ENOMEM;
 	}
 
-	if (core->user_error == 0)
+	/* Uses the user dictionary table and records any file read failure. */
+	core->user_error = error;
+	if (error == 0) {
 		core->lexicon.user = &core->user;
+		core->user_error = core->user.load_error;
+	}
 
 	/* Then the supplement, when there is one. */
 	if (config->supplement_dictionary != NULL) {
@@ -279,13 +330,17 @@ ja_core_open(
 			core->chosen_error = ENAMETOOLONG;
 		} else {
 			error = ja_user_open(&core->chosen_words, chosen_path);
-			core->chosen_error = error;
 			if (error == ENOMEM) {
 				/* Without memory for the table's choices, falls back to the dictionary path. */
+				core->chosen_error = error;
 				ja_convert_free(core->convert);
 				core->convert = NULL;
 				ja_model_close(&core->model);
 				core->model_error = ENOMEM;
+			} else if (error != 0) {
+				core->chosen_error = error;
+			} else {
+				core->chosen_error = core->chosen_words.load_error;
 			}
 		}
 	}

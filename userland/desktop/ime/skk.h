@@ -88,6 +88,7 @@ struct skk_state {
 	bool user_open;
 	bool user_unsaved;
 	bool learning;
+	int user_error;
 };
 
 /*
@@ -101,5 +102,6 @@ struct skk_config {
 };
 
 int skk_engine_create(struct ime_engine *engine, const struct skk_config *config);
+int skk_engine_user_error(const struct ime_engine *engine);
 
 #endif

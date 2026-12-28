@@ -166,12 +166,38 @@ skk_engine_create(
 
 	/* The user's dictionary (an empty one when there is none yet). */
 	error = ja_user_open(&state->user, config->user_dictionary);
-	if (error == 0)
+	state->user_error = error;
+	if (error == 0) {
 		state->user_open = true;
+		state->user_error = state->user.load_error;
+	}
 
 	/* Succeeded: the engine is ready. */
 	engine->state = state;
 	engine->ops = &engine_ops;
+	return 0;
+}
+
+/*
+ * Reports the error from opening or reading the SKK user dictionary file (0
+ * when it opened cleanly or did not exist yet).
+ */
+int
+skk_engine_user_error(
+	const struct ime_engine *engine)
+{
+	const struct skk_state *state;
+
+	/* Without an engine there is no user dictionary error to report. */
+	if (engine == NULL || engine->state == NULL)
+		return 0;
+
+	/* Reports the failure noted when opening or reading the user dictionary. */
+	state = engine->state;
+	if (state->user_error != 0)
+		return state->user_error;
+
+	/* Succeeded: no error occurred when reading the user dictionary. */
 	return 0;
 }
 
