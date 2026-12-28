@@ -255,6 +255,9 @@ int nvrtx_sm75_lower_atomic(struct nvrtx_sm75_lowering *lowering, const struct d
 /* Lowers a load or a store of a shared memory word. */
 int nvrtx_sm75_lower_shared(struct nvrtx_sm75_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
 
+/* Starts a compute program that has shared memory with all of it zero. */
+int nvrtx_sm75_clear_shared(struct nvrtx_sm75_lowering *lowering);
+
 /* Lowers a workgroup barrier and a memory fence. */
 int nvrtx_sm75_lower_sync(struct nvrtx_sm75_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction);
 

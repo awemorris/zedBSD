@@ -6429,6 +6429,12 @@ geometry_root_flow(
 	int is_body;
 	int error;
 
+	/* Containment on the root element stops writing-mode and direction propagation from the body. */
+	if (style->contain != 0 ||
+	    style->container_type != CSS_CONTAINER_NORMAL ||
+	    style->content_visibility != 0)
+		return 0;
+
 	/* The children's styles (on the heap: they are large). */
 	child_style = malloc(sizeof(*child_style));
 	if (child_style == NULL)
@@ -6453,10 +6459,18 @@ geometry_root_flow(
 			break;
 		}
 
-		/* The first body's flow is the root's. */
-		is_body = vm_string_equal_ascii(element->local_name, "body");
+		/* Only an HTML body child supplies the root's flow. */
+		is_body = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY);
 		if (!is_body)
 			continue;
+
+		/* Containment on the first HTML body stops writing-mode and direction propagation. */
+		if (child_style->contain != 0 ||
+		    child_style->container_type != CSS_CONTAINER_NORMAL ||
+		    child_style->content_visibility != 0)
+			break;
+
+		/* Copies the body's writing mode and direction onto the root style. */
 		style->writing_mode = child_style->writing_mode;
 		style->writing_sideways = child_style->writing_sideways;
 		style->direction = child_style->direction;
