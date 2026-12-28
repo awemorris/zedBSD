@@ -266,6 +266,10 @@ powervr_render_job_begin(
 			return ENOTSUP;
 		if (view_samples(view) != attachment->samples)
 			return EINVAL;
+
+		/* The depth covers the framebuffer. */
+		if (framebuffer->width > view->width || framebuffer->height > view->height)
+			return EINVAL;
 		job->depth.present = true;
 		job->depth.format = view->format;
 		job->depth.samples = pass->samples;

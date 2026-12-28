@@ -147,6 +147,9 @@ enum powervr_shader_descriptor_part {
 
 /* The most entries of each table. */
 #define POWERVR_SHADER_REQUESTS		32U
+
+/* The most bytes of a uniform buffer's descriptor a shader may see (the device's maxUniformBufferRange). */
+#define POWERVR_SHADER_UNIFORM_RANGE	16384U
 #define POWERVR_SHADER_INPUTS		16U
 #define POWERVR_SHADER_VARYINGS		16U
 #define POWERVR_SHADER_OUTPUTS		8U
@@ -189,6 +192,13 @@ struct powervr_shader_request {
 	uint32_t array_index;
 	uint32_t offset;
 	uint32_t literal;
+
+	/*
+	 * For a buffer's address: the byte past the last one the shader reads
+	 * without keeping its offset within the limit (0 for none).  The draw
+	 * or the dispatch runs only when the buffer bound holds these bytes.
+	 */
+	uint32_t reach;
 };
 
 /* One vertex input: its location, its words, and its first vertex input register. */

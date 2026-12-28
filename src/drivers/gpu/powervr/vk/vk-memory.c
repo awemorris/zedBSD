@@ -426,7 +426,7 @@ allocate_storage(
 		buffer->gpu_cached = 1;
 	}
 	started = powervr_timing_now();
-	error = powervr_resource_make(session->owner, buffer, mappable, shareable, storage);
+	error = powervr_resource_make_client(session->owner, buffer, mappable, shareable, storage);
 	powervr_timing_add(POWERVR_TIMING_BUFFER_MAP, started);
 	powervr_buffer_put(render, buffer);
 	if (error != 0)

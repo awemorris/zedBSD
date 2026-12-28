@@ -229,6 +229,8 @@
 #define IMAGE_OPERAND_SAMPLE		0x40U
 #define IMAGE_OPERANDS_WITHOUT_IDS	0x7c00U
 
+#define DECORATION_BLOCK		2U
+#define DECORATION_BUFFER_BLOCK		3U
 #define DECORATION_ROW_MAJOR		4U
 #define DECORATION_COL_MAJOR		5U
 #define DECORATION_ARRAY_STRIDE		6U
@@ -447,6 +449,10 @@
 #define FLAG_INTERFACE			0x20U
 #define FLAG_HAS_INDEX			0x40U
 #define FLAG_LOOP			0x80U
+
+/* A structure's block decorations: a uniform buffer's has Block alone, a storage buffer's BufferBlock. */
+#define SHADER_SPIRV_BLOCK		0x1U
+#define SHADER_SPIRV_BUFFER_BLOCK	0x2U
 
 /* The largest composite one result may be, in words. */
 #define COMPOSITE_MAX			16U

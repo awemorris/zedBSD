@@ -84,8 +84,12 @@ static int render_import(void *device, void *session, void *shared, uint32_t fla
 static int render_backing(void *device, void *shared, struct drv_gpu_scanout_backing *backing);
 static int render_query(void *device, void *session, struct gpu_device_info *info);
 static int resource_make(struct powervr_session *session, struct powervr_buffer *buffer, int mappable, int shareable, struct powervr_resource **result);
-/* Not a mapping flag: the resource's address comes from the region header window. */
+/*
+ * Not mapping flags: the resource's address comes from the region header
+ * window, or from the driver's window of the general heap.
+ */
 #define RESOURCE_REGION_HEADERS	0x80000000U
+#define RESOURCE_DRIVER		0x40000000U
 
 static int resource_make_flags(struct powervr_session *session, struct powervr_buffer *buffer, int mappable, int shareable, unsigned extra, struct powervr_resource **result);
 static void resource_unmake(struct powervr_session *session, struct powervr_resource *resource);
@@ -837,12 +841,40 @@ powervr_session_wait(
 }
 
 /*
- * Makes a session's handle on a buffer, mapped at a device address of the
- * session's own, for the Vulkan executor's memory; the handle takes a
- * reference of its own.
+ * Makes a session's handle on a buffer of the driver's own (a job's or a
+ * stream's memory), mapped at a device address in the driver's window; the
+ * handle takes a reference of its own.
  */
 int
 powervr_resource_make(
+	struct powervr_session *session,
+	struct powervr_buffer *buffer,
+	int mappable,
+	int shareable,
+	struct powervr_resource **result)
+{
+	int error;
+
+	/* Handles that waited for work which has since ended are unmapped first. */
+	powervr_resources_drain(session, 0);
+
+	/* The handle, mapped in the driver's window. */
+	error = resource_make_flags(session, buffer, mappable, shareable, RESOURCE_DRIVER, result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the handle holds the buffer. */
+	(*result)->origin = (uintptr_t)__builtin_return_address(0);
+	return 0;
+}
+
+/*
+ * Makes a session's handle on a client's memory (the Vulkan executor's),
+ * mapped at a device address in the client's window; the handle takes a
+ * reference of its own.
+ */
+int
+powervr_resource_make_client(
 	struct powervr_session *session,
 	struct powervr_buffer *buffer,
 	int mappable,
@@ -924,8 +956,9 @@ render_open(
 	/* The video engine's operations the session offers for its lifetime (none without an engine). */
 	session->video_operations = powervr_video_operations();
 
-	/* The general heap's allocations start on the page after the fixed area. */
-	powervr_gpu_space_init(&session->space, POWERVR_GENERAL_HEAP_BASE + POWERVR_FIXED_GENERAL_BYTES, POWERVR_GENERAL_HEAP_BYTES - POWERVR_FIXED_GENERAL_BYTES);
+	/* The client's window starts on the page after the fixed area; the driver's is apart at the heap's top. */
+	powervr_gpu_space_init(&session->space, POWERVR_GENERAL_HEAP_BASE + POWERVR_FIXED_GENERAL_BYTES, POWERVR_CLIENT_WINDOW_END - POWERVR_FIXED_GENERAL_BYTES);
+	powervr_gpu_space_init(&session->driver_space, POWERVR_GENERAL_HEAP_BASE + POWERVR_DRIVER_WINDOW_START, POWERVR_DRIVER_WINDOW_BYTES);
 
 	/* The fixed area's pages, with its programs. */
 	error = powervr_session_fixed_make(render, session);
@@ -1642,7 +1675,7 @@ powervr_resource_make_free_list(
 	int error;
 
 	/* Maps it protected and around the system level cache, with no processor mapping. */
-	error = resource_make_flags(session, buffer, 0, 0, POWERVR_GPU_MAP_SLC_BYPASS | POWERVR_GPU_MAP_PM_PROTECT, result);
+	error = resource_make_flags(session, buffer, 0, 0, RESOURCE_DRIVER | POWERVR_GPU_MAP_SLC_BYPASS | POWERVR_GPU_MAP_PM_PROTECT, result);
 	if (error != 0)
 		return error;
 
@@ -1673,7 +1706,8 @@ powervr_resource_make_region_headers(
 /*
  * Makes a session's handle on a buffer with extra mapping flags;
  * RESOURCE_REGION_HEADERS takes the address from the region header
- * window instead of the general one.
+ * window, RESOURCE_DRIVER from the driver's window of the general heap,
+ * and neither from the client's.
  */
 static int
 resource_make_flags(
@@ -1710,7 +1744,7 @@ resource_make_flags(
 	 * Host-visible and shareable memory goes around the core's system level
 	 * cache, so the processor and the display read what the core wrote.
 	 */
-	flags = powervr_gpu_buffer_flags(mappable, shareable) | (extra & ~RESOURCE_REGION_HEADERS);
+	flags = powervr_gpu_buffer_flags(mappable, shareable) | (extra & ~(RESOURCE_REGION_HEADERS | RESOURCE_DRIVER));
 
 	/* Takes a device address and maps the run there, then has the core drop stale table entries. */
 	mutex_lock(&render->core->lock);
@@ -1718,6 +1752,8 @@ resource_make_flags(
 	resource->space = &session->space;
 	if ((extra & RESOURCE_REGION_HEADERS) != 0U)
 		resource->space = &session->region_space;
+	if ((extra & RESOURCE_DRIVER) != 0U)
+		resource->space = &session->driver_space;
 	error = powervr_gpu_space_take(resource->space, buffer->run.size, &resource->address);
 	if (error == 0) {
 		error = powervr_gpu_mmu_map(&session->mmu, resource->address, buffer->run.paddr, buffer->run.size, flags);
