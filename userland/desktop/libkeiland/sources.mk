@@ -9,7 +9,8 @@ LIBKEILAND_SOURCES := userland/desktop/libkeiland/version.c userland/desktop/lib
 	userland/desktop/libkeiland/motion.c userland/desktop/libkeiland/scroll.c \
 	userland/desktop/libkeiland/gesture.c \
 	userland/desktop/libkeiland/desktop.c \
-	userland/desktop/libkeiland/keyboard-inset.c userland/desktop/libkeiland/edit.c \
+	userland/desktop/libkeiland/keyboard-inset.c userland/desktop/libkeiland/input-mode.c \
+	userland/desktop/libkeiland/edit.c \
 	userland/desktop/libkeiland/settings.c userland/desktop/libkeiland/settings-cache.c \
 	userland/desktop/libkeiland/settings-app.c userland/desktop/settings-keys/settings-keys.c \
 	userland/desktop/libkeiland/translate.c userland/desktop/libkeiland/translate-follow.c \

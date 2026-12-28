@@ -4556,6 +4556,17 @@ kl_window_take(
 }
 
 /* Not on Android. */
+unsigned
+kl_window_text_mode(
+	const struct kl_window *window)
+{
+	(void)window;
+
+	/* Not on Android. */
+	return 0;
+}
+
+/* Not on Android. */
 size_t
 kl_window_take_drop(
 	struct kl_window *window,

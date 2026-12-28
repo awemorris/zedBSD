@@ -4480,6 +4480,17 @@ kl_window_take(
 }
 
 /* Not on Windows. */
+unsigned
+kl_window_text_mode(
+	const struct kl_window *window)
+{
+	(void)window;
+
+	/* Not on Windows. */
+	return 0;
+}
+
+/* Not on Windows. */
 struct xdg_toplevel *
 kl_window_toplevel(
 	const struct kl_window *window)

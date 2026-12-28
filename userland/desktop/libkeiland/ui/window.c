@@ -150,6 +150,7 @@ static int window_surface(struct kl_window *window, const struct kl_window_optio
 static void window_search(void *data, struct wl_registry *registry, uint32_t name, const char *interface, uint32_t version);
 static void window_woken(void *data, struct wl_callback *callback, uint32_t time);
 static void window_inset(void *data, int32_t right, int32_t bottom, uint32_t reason);
+static void window_input_mode_start(struct kl_window *window);
 static void window_present_tell(struct kl_window *window, const char *call, VkResult result, int error);
 static int window_shm_fall_back(struct kl_window *window, const char *call);
 static int window_lost_check(struct kl_window *window);
@@ -450,6 +451,7 @@ kl_window_close(
 	/* The clipboard and the primary selection before the seat they belong to. */
 	keiui_clipboard_close(window);
 	keiui_primary_close(window);
+	kl_input_mode_destroy(window->input_mode);
 	keiui_text_input_close(window);
 	keiui_tablet_close(window);
 	free(window->clipboard);
@@ -2169,6 +2171,7 @@ window_setup(
 	keiui_clipboard_start(window);
 	keiui_primary_start(window);
 	keiui_text_input_start(window);
+	window_input_mode_start(window);
 
 	/* A window needs a compositor and a shell, and shared memory to show frames through it. */
 	if (window->compositor == NULL || window->shell == NULL)
@@ -2319,6 +2322,7 @@ window_setup_shared(
 	if (window->text_manager != NULL)
 		wl_proxy_set_queue((struct wl_proxy *)window->text_manager, NULL);
 	keiui_text_input_start(window);
+	window_input_mode_start(window);
 
 	/* And the scale's managers. */
 	if (window->viewporter != NULL)
@@ -2417,6 +2421,7 @@ window_setup_app(
 	keiui_clipboard_start(window);
 	keiui_primary_start(window);
 	keiui_text_input_start(window);
+	window_input_mode_start(window);
 
 	/* A window needs a compositor and a shell, and shared memory to show frames through it. */
 	if (window->compositor == NULL || window->shell == NULL)
@@ -3828,6 +3833,19 @@ kl_window_keyboard_inset(
 	/* The widths last heard. */
 	*right = window->inset_right;
 	*bottom = window->inset_bottom;
+}
+
+/* Asks what the keys type in the window's text input, where the compositor tells it (nothing without a text input). */
+static void
+window_input_mode_start(
+	struct kl_window *window)
+{
+	/* No text input to ask about. */
+	if (window->text_input == NULL)
+		return;
+
+	/* NULL with a compositor without it: the keys are taken to type the characters. */
+	window->input_mode = kl_input_mode_create(window->display, window->text_input, keiui_text_mode_told, window);
 }
 
 /*

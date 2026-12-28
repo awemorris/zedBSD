@@ -149,6 +149,25 @@ late: its answers are still awaited, and are forgotten only when it is gone.
 
 The object is told nothing more once its text input is destroyed.
 
+#### The caret in kana input
+
+While the value is 1 (kana), a caret that would be drawn as a bar is a block
+over the next character instead, so that the user sees before typing that kana
+will come.  The other values keep the bar.  The rules, which every program that
+draws its own caret follows:
+
+- The block is drawn only where a bar would be, with nothing composed and
+  nothing selected, and never in a field that takes no input method (a secret
+  or a plain one).
+- It covers what one press of the Right key moves over, as far as that
+  character is drawn; at the end of the text or of a line it is one full-width
+  character (1 em).  A character of no width keeps the bar.
+- It is filled with the caret's colour, and the character shows in it in the
+  ground's colour.  Its top and height are the bar's.
+
+libkeiland's field and text area draw it (rounded by 1.5 px), from
+`kl_window_text_mode`.
+
 **These extensions are not an application interface.** An application never
 binds them itself. libkeiland wraps every one of them, and the protocols are
 an internal implementation detail between libkeiland and the compositor: a
@@ -297,6 +316,21 @@ whole text; when it can no longer be had, the input's own cut text is
 reported (the Windows and Android backends keep no whole text). The widgets
 (`kl_ui`) take the whole text, and when the keyboard's focus leaves a widget
 while something is composed in it, they commit all of it there.
+
+### What the keys type
+
+`kl_window_text_mode` (`KL_VERSION` 132) reports what the keys type in the
+window's text input now: `KL_TEXT_MODE_DIRECT`, `_KANA` or `_COMPOSE`, the
+[input mode](#input-mode-of-a-text-input) the compositor told.  It is DIRECT
+while the text input is off, for a window without one and on a system that
+does not tell, so that no old value is seen after a field is left.  A change
+of the value while the text input is on, whether the compositor told it or the
+text input was turned on, queues one empty `KL_WINDOW_TEXT_PREEDIT` (none while
+a text is composed; its end draws again anyway).  No new kind of input is
+added: every program already draws again for that one.  A program does not
+read the value at an input: it reads it once a pass of its loop, after taking
+the inputs and turning its text input on or off and before drawing, and draws
+again when it differs.  The widgets (`kl_ui`) read it as they draw.
 
 ### How composed text looks
 

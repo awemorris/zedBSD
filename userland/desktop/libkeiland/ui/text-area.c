@@ -22,6 +22,10 @@
  * converted on a deeper one, until it is committed (artwork/compose.h).  The area
  * scrolls down just enough to keep the caret in sight.
  *
+ * In kana input (KL_VERSION 132) the caret with nothing selected or composed
+ * is a block over the next character of its line, one full-width character at
+ * the line's end.
+ *
  * KL_VERSION 67 (ws177-p013): as a field, Ctrl+Z and Ctrl+Shift+Z or
  * Ctrl+Y take a change back and do it again, Ctrl+C, Ctrl+X and Ctrl+V
  * copy, cut and paste through the window's clipboard, and Ctrl+Left and
@@ -77,6 +81,7 @@ static void area_lay_out(struct area_layout *layout, const struct kl_style *styl
 static size_t area_line_of(const struct area_layout *layout, size_t offset);
 static int area_x_of(const struct area_layout *layout, const struct kl_style *style, size_t line, size_t offset);
 static size_t area_at_x(const struct area_layout *layout, const struct kl_style *style, size_t line, int x);
+static int area_caret_block(struct kl_ui *ui, const struct kl_style *style, const struct area_layout *layout, size_t line, size_t offset);
 static void area_select_click(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, struct kl_text_area *area, unsigned state, const struct area_layout *layout, int top);
 static void area_select_long_press(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, struct kl_text_area *area, const struct area_layout *layout, int top, double lx, double ly);
 static void area_select_after(struct kl_ui *ui, uint32_t id, struct kl_text_area *area, const struct keiui_input *input);
@@ -139,6 +144,7 @@ kl_text_area(
 	struct keiui_input input;
 	struct kl_rect inside;
 	struct kl_rect caret;
+	struct kl_rect block;
 	char text[KL_TEXT_AREA_MAX + KL_WINDOW_PREEDIT_MAX];
 	unsigned changes;
 	unsigned state;
@@ -160,6 +166,7 @@ kl_text_area(
 	int right_x;
 	int caret_x;
 	int caret_shown;
+	int cell;
 	int taken;
 	int focused;
 	int holding;
@@ -342,10 +349,27 @@ kl_text_area(
 		    y + 1, AREA_LINE - 2, from - layout.starts[line], to - layout.starts[line], colors->focus_ground, colors->focus_ink, AREA_TEXT);
 	}
 
-	/* The caret, while it has the keyboard and the input method does not hide it. */
+	/* The caret: in kana input a block over the next character (nothing selected or composed), else a bar. */
 	caret_x = area_x_of(&layout, style, caret_line, caret_offset);
 	y = top + (int)caret_line * AREA_LINE;
-	if (caret_shown)
+	cell = 0;
+	if (focused && preedit == NULL && area->caret == area->anchor)
+		cell = area_caret_block(ui, style, &layout, caret_line, caret_offset);
+	if (cell > 0) {
+		block.x = rect->x + AREA_SIDE + caret_x;
+		block.y = y + 2;
+		block.width = cell;
+		block.height = AREA_LINE - 4;
+		baseline = kl_text_center(AREA_TEXT, y, AREA_LINE);
+		if (area->length == 0U && placeholder != NULL)
+			keiui_caret_block_draw(style, &block, placeholder, strlen(placeholder), rect->x + AREA_SIDE, baseline, AREA_TEXT, theme->accent, theme->panel);
+		else
+			keiui_caret_block_draw(style, &block, layout.shown + layout.starts[caret_line], layout.ends[caret_line] - layout.starts[caret_line],
+			    rect->x + AREA_SIDE, baseline, AREA_TEXT, theme->accent, theme->panel);
+	}
+
+	/* The bar, while it has the keyboard and the input method does not hide it. */
+	if (caret_shown && cell == 0)
 		kl_canvas_line(style->canvas, (float)(rect->x + AREA_SIDE + caret_x) + 0.75f, (float)y + 2.0f, (float)(rect->x + AREA_SIDE + caret_x) + 0.75f, (float)(y + AREA_LINE) - 2.0f, 1.5f, preedit != NULL ? colors->ink : theme->accent);
 	kl_canvas_clip_pop(style->canvas);
 
@@ -1003,6 +1027,42 @@ area_x_of(
 	/* The width of the line's text before it. */
 	x = kl_text_width(style->text, layout->shown + start, offset - start, AREA_TEXT, 0);
 	return x;
+}
+
+/*
+ * Gives the width of the block that covers the next character of the
+ * caret's line in kana input, or 0 where the caret stays a bar.  offset is
+ * the caret's place in the text as laid out, which holds no composed text.
+ */
+static int
+area_caret_block(
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct area_layout *layout,
+	size_t line,
+	size_t offset)
+{
+	size_t next;
+	int kana;
+	int cell;
+
+	/* Only kana input shows a block. */
+	kana = keiui_ui_kana(ui);
+	if (!kana)
+		return 0;
+
+	/* At the line's end (a newline, or the text's end) one full-width character. */
+	if (offset >= layout->ends[line])
+		return (int)AREA_TEXT;
+
+	/* Else the next character's width; one of none (a combining mark) keeps the bar. */
+	next = area_next(layout->shown, layout->length, offset);
+	cell = area_x_of(layout, style, line, next) - area_x_of(layout, style, line, offset);
+	if (cell < 1)
+		return 0;
+
+	/* Reports the block's width. */
+	return cell;
 }
 
 /* Reports the byte offset of the character boundary on a line nearest a place across (pixels from the line's start). */

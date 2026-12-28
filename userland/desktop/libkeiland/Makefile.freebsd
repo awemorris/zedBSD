@@ -21,6 +21,7 @@ KEILAND_FREEBSD_KEILAND_SOURCES := \
 	userland/desktop/libkeiland/gesture.c \
 	userland/desktop/libkeiland/desktop.c \
 	userland/desktop/libkeiland/keyboard-inset.c \
+	userland/desktop/libkeiland/input-mode.c \
 	userland/desktop/libkeiland/edit.c \
 	userland/desktop/libkeiland/settings.c \
 	userland/desktop/libkeiland/settings-cache.c \
