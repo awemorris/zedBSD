@@ -152,4 +152,5 @@ A drawing keeps a copy of its element's lengths, not a pointer to the style,
 since a computed style may be a scratch one that the next element overwrites.
 
 A picture that was drawn is drawn again when the digest of the lengths changes
-(`svg_hash_paint`).
+(`svg_hash_paint`).  Only a `foreignObject` has a layout box of its own; its box
+takes the same lengths from its style (`layout_svg_foreign_style`).
