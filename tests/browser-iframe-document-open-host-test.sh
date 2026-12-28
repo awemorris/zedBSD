@@ -4,13 +4,13 @@
 # the Linux host, with the frames on the page's thread and on their own
 # (--threads).  The written document stays, the iframe and the written
 # document hear their load once, after the images and frames the document
-# waits for, and an open() in a load listener brings no further load.
+# waits for, and an open() in a load listener brings the written document's
+# DOMContentLoaded but no further load.
 # Chromium 156 answers differently in these, which the lines therefore do not
-# count: a DOMContentLoaded of a document closed while a load of the element or
-# of the document itself is under way, the loads of a stream opened again or
-# followed by another source before the page's next task, the first of the two
-# loads of a written frame without a source that the page's parser inserted,
-# and the load of a page with a frame whose stream stays open.
+# count: the loads of a stream opened again or followed by another source
+# before the page's next task, the first of the two loads of a written frame
+# without a source that the page's parser inserted, and the load of a page with
+# a frame whose stream stays open.
 # Last line: browser-iframe-document-open-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-iframe-document-open-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -78,10 +78,6 @@ function W(f, close, extra) {
 function row(name, f) {
   L(name, content(f), 'loads', n('LOAD'), 'dcl', n('dcl'), 'load', n('bodyload'), 'src', n('src'));
 }
-// Without the written document's DOMContentLoaded.
-function row2(name, f) {
-  L(name, content(f), 'loads', n('LOAD'), 'load', n('bodyload'), 'src', n('src'));
-}
 function drop(f) { f.onload = null; f.remove(); }
 (async () => {
   var f;
@@ -114,11 +110,11 @@ function drop(f) { f.onload = null; f.remove(); }
 
   f = mk(null); W(f); await wait(700); row('no-src', f); drop(f);
 
-  f = mk('frame.html?a', {}, x => W(x)); await wait(900); row2('in-load-listener', f); drop(f);
+  f = mk('frame.html?a', {}, x => W(x)); await wait(900); row('in-load-listener', f); drop(f);
 
-  f = mk(null, {}, x => W(x)); await wait(900); row2('in-blank-load-listener', f); drop(f);
+  f = mk(null, {}, x => W(x)); await wait(900); row('in-blank-load-listener', f); drop(f);
 
-  f = mk('sub.html?load'); await wait(900); row2('own-load', f); drop(f);
+  f = mk('sub.html?load'); await wait(900); row('own-load', f); drop(f);
 
   f = mk('sub.html?defer'); await wait(900); row('own-defer', f); drop(f);
 
@@ -249,9 +245,9 @@ CHK srcdoc written loads 1 dcl 1 load 1 src 0
 CHK slow-location written loads 2 dcl 1 load 1 src 1
 CHK reinsert frame a loads 2 dcl 1 load 1 src 1
 CHK no-src written loads 2 dcl 1 load 1 src 0
-CHK in-load-listener written loads 1 load 0 src 1
-CHK in-blank-load-listener written loads 1 load 0 src 0
-CHK own-load written loads 1 load 0 src 0
+CHK in-load-listener written loads 1 dcl 1 load 0 src 1
+CHK in-blank-load-listener written loads 1 dcl 1 load 0 src 0
+CHK own-load written loads 1 dcl 1 load 0 src 0
 CHK own-defer written loads 1 dcl 1 load 1 src 0
 CHK written-twice written src 0
 CHK image written loads 2 dcl 1 load 1 src 0

@@ -32,6 +32,8 @@ static void document_erase_listeners(struct bind_window *window);
 static int document_stream_open(struct bind_window *window);
 static void document_load_drop(struct bind_window *window);
 static int document_stream_finish(struct bind_window *window);
+static int document_stream_closable(const struct bind_window *window);
+static int document_stream_pointless(const struct bind_window *window);
 static int document_stream_script(void *context, struct dom_element *script, uint32_t line, uint32_t column);
 static int document_stream_image(void *context, struct dom_element *image);
 static struct dom_element *document_html_child(const struct dom_document *document, int tag);
@@ -794,6 +796,8 @@ document_write_text(
 	unsigned index;
 	int replace;
 	int stream;
+	int pointless;
+	int closable;
 	int status;
 
 	/* Native receiver and content kind precede any argument conversion side effects. */
@@ -866,7 +870,8 @@ document_write_text(
 	}
 
 	/* A frame's script that runs after its parse has no insertion point: its write is ignored, as the page's own is. */
-	if (window->owned && window->document_parser == NULL && window->ignore_writes > 0) {
+	pointless = document_stream_pointless(window);
+	if (window->owned && pointless && window->ignore_writes > 0) {
 		bind_console(window, BIND_CONSOLE_WARN, "document.write was ignored: a script that runs after the parse cannot write into the document");
 		wb_units_release(&text);
 		vm_heap_remove_root(realm->heap, &owner);
@@ -899,14 +904,16 @@ document_write_text(
 	}
 	if (stream) {
 		/* A child write without an input stream does nothing while its document is unloaded. */
-		if (window->document_parser == NULL && (window->unloading || window->unload_depth != 0)) {
+		pointless = document_stream_pointless(window);
+		if (pointless && (window->unloading || window->unload_depth != 0)) {
 			wb_units_release(&text);
 			vm_heap_remove_root(realm->heap, &owner);
 			return 0;
 		}
 
 		/* A child write without an input stream starts actual replacement parsing. */
-		if (window->document_parser == NULL) {
+		pointless = document_stream_pointless(window);
+		if (pointless) {
 			status = document_stream_open(window);
 			if (status != 0) {
 				wb_units_release(&text);
@@ -928,7 +935,8 @@ document_write_text(
 
 		/* Only the outer parse can finish EOF or discard a failed parser safely. */
 		if (window->document_parser_depth == 0) {
-			if (status == 0 && window->document_parser_close)
+			closable = document_stream_closable(window);
+			if (status == 0 && closable)
 				status = document_stream_finish(window);
 			if (status != 0) {
 				html_parser_destroy(window->document_parser);
@@ -1293,6 +1301,7 @@ document_close(
 	struct dom_document *document;
 	struct bind_window *window;
 	struct vm_cell *owner;
+	int closable;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -1313,11 +1322,11 @@ document_close(
 	if (window == NULL || window->document_parser == NULL)
 		return 0;
 
-	/* Requested EOF is handled only after the executing parse's outer frame returns. */
-	if (window->document_parser_depth != 0) {
-		window->document_parser_close = 1;
+	/* Requested EOF waits for the executing parse's outer frame, and for a script the parser waits for. */
+	window->document_parser_close = 1;
+	closable = document_stream_closable(window);
+	if (!closable)
 		return 0;
-	}
 
 	/* EOF scripts and checkpoints may collect or retire the child owner. */
 	owner = &window->realm->cell;
@@ -1367,21 +1376,22 @@ document_stream_open(
 
 	/* Everything a stream parses was written by a script. */
 	html_parser_set_written(parser);
-	if (!window->owned && window->host.document_stream_start != NULL) {
-		status = window->host.document_stream_start(window->host.context, parser);
+	html_parser_set_script_hook(parser, document_stream_script, window);
+	html_parser_set_image_hook(parser, document_stream_image, window);
+	if (window->host.document_stream_start != NULL) {
+		status = window->host.document_stream_start(window->host.context, window, parser);
 		if (status != 0) {
 			html_parser_destroy(parser);
 			return status;
 		}
-	} else {
-		html_parser_set_script_hook(parser, document_stream_script, window);
-		html_parser_set_image_hook(parser, document_stream_image, window);
 	}
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, window);
 	html_parser_destroy(window->document_parser);
 	window->document_parser = parser;
 	html_parser_transfer_ownership(parser);
 	window->document_parser_close = 0;
+	window->stream_opens++;
+	window->stream_quiet = 0;
 	window->ready_state = "loading";
 	window->document->quirks = DOM_NO_QUIRKS;
 
@@ -1471,7 +1481,8 @@ document_load_drop(
 
 	/*
 	 * The blank document a source naming nothing completes where it stands does not replace what is written, and
-	 * its load is the one that fires.
+	 * its load is the one that fires.  While that first load is still to come, opening again keeps it too; only the
+	 * record of an earlier written document is given up.
 	 */
 	if (window->document->resource_url == NULL && srcdoc == NULL) {
 		replacing = source;
@@ -1482,7 +1493,7 @@ document_load_drop(
 			blank = 1;
 		else
 			blank = vm_string_equal_ascii(replacing, "about:blank");
-		if (blank)
+		if (blank && (!reopened || !same || element->child_loaded_epoch != element->child_epoch))
 			return;
 	}
 
@@ -1537,7 +1548,8 @@ document_stream_finish(
 
 	/*
 	 * A frame's written document whose completion nothing else brings has its load made by the next scan of the
-	 * page's frames.  A load of the document's own under way, or of the blank one the element has not heard, brings it.
+	 * page's frames.  A load of the document's own under way, or of the blank one the element has not heard, brings it
+	 * with the document's events.
 	 */
 	if (window->owned &&
 	    !window->detached &&
@@ -1553,15 +1565,106 @@ document_stream_finish(
 			pending = 1;
 
 		/* Nothing else does: the next scan makes the task. */
-		if (!pending)
-			window->stream_ended = 1;
+		window->stream_ended = 1;
+		if (pending)
+			window->stream_ended = 2;
 	}
 
 	/* Succeeded: both parser storage and its hidden DOM stack references were released. */
 	return 0;
 }
 
-/* Runs the shared inline preparation through the parser callback contract. */
+/* Tells whether the end of the input, asked for by close, may be taken now. */
+static int
+document_stream_closable(
+	const struct bind_window *window)
+{
+	int blocked;
+
+	/* A parse on the stack, or a script the parser waits for, keeps the input open. */
+	if (window->document_parser == NULL || window->document_parser_depth != 0 || !window->document_parser_close)
+		return 0;
+	blocked = html_parser_blocked(window->document_parser);
+	if (blocked)
+		return 0;
+
+	/* Succeeded: the close can be done. */
+	return 1;
+}
+
+/*
+ * Tells whether the window's stream has no insertion point for a write: it has
+ * no parser, or one whose close waits for a script the parser waits for, with
+ * no script of the parser running.
+ */
+static int
+document_stream_pointless(
+	const struct bind_window *window)
+{
+	int blocked;
+
+	/* No parser at all. */
+	if (window->document_parser == NULL)
+		return 1;
+
+	/* A parse on the stack has its insertion point. */
+	if (window->document_parser_depth != 0 || !window->document_parser_close)
+		return 0;
+	blocked = html_parser_blocked(window->document_parser);
+	if (!blocked)
+		return 0;
+
+	/* Succeeded: what is written would start a stream over. */
+	return 1;
+}
+
+/* Gives the script a script-created parser waited for its insertion point. */
+void
+bind_stream_script_begin(
+	struct bind_window *window)
+{
+	/* A parse counts as under way, so that open does nothing and close only asks. */
+	window->document_parser_depth++;
+	if (window->document_parser != NULL)
+		html_parser_unblock(window->document_parser);
+}
+
+/*
+ * Parses on after the script a script-created parser waited for, and ends the
+ * input when a close asked for it.  A window that was detached parses no
+ * more.
+ */
+int
+bind_stream_script_end(
+	struct bind_window *window)
+{
+	int closable;
+	int status;
+
+	/* The parse goes on where the script left it. */
+	status = 0;
+	if (window->document_parser != NULL && !window->detached)
+		status = html_parser_resume(window->document_parser);
+	window->document_parser_depth--;
+
+	/* Only the outer parse can finish EOF or discard a failed parser safely. */
+	if (window->document_parser_depth == 0) {
+		closable = document_stream_closable(window);
+		if (status == 0 && closable)
+			status = document_stream_finish(window);
+		if (status != 0) {
+			html_parser_destroy(window->document_parser);
+			window->document_parser = NULL;
+			window->document_parser_close = 0;
+			window->ready_state = "complete";
+		}
+	}
+
+	/* Succeeded: the written text is parsed, or waits for the next script. */
+	return status;
+}
+
+/* Runs the inline script of a stream whose host sets no script hook of its own, through the shared preparation. */
 static int
 document_stream_script(
 	void *context,
