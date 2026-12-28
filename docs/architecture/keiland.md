@@ -1129,6 +1129,11 @@ The renderer is not made without the pipelines of `display`, `shadow` and
 `tile`. A short way whose pipeline cannot be made is not taken, and its
 instances go to the long shader.
 
+An instance carries one rounded box for the clips around it: each corner is that
+of the clip that cuts the instance deepest there, so that rounded clips one inside
+another cut together. Neighbouring corners share an edge of the box; where their
+clips' edges differ, only the deeper corner is cut.
+
 A large rounded rectangle (4096 pixels or more) on whole pixels is staged in
 seven pieces, so that its middle and straight edges take the short way and
 only the corners take the rounded one. An image that large that a rounded clip

@@ -65,6 +65,7 @@ ja_core_commit_char(
 	size_t count;
 	size_t start;
 	size_t i;
+	uint32_t lexeme;
 	bool mark;
 	bool complete;
 	bool overflow;
@@ -117,7 +118,8 @@ ja_core_commit_char(
 
 	/* Keeps the committed character as the word before what remains, or clears it when nothing remains. */
 	if (core->unit_count != 0U && !overflow) {
-		ja_engine_set_left(core, JA_MODEL_WORD_UNKNOWN, committed, committed_length);
+		lexeme = ja_convert_text_lexeme(committed, committed_length);
+		ja_engine_set_left(core, lexeme, committed, committed_length);
 	} else {
 		ja_engine_set_left(core, 0U, NULL, 0U);
 	}
@@ -176,6 +178,7 @@ ja_core_commit_edge(
 	size_t used;
 	size_t at;
 	size_t start;
+	uint32_t lexeme;
 	bool complete;
 	int error;
 
@@ -205,8 +208,9 @@ ja_core_commit_edge(
 	if (error != 0)
 		complete = false;
 
-	/* Keeps the committed character as an unknown word before any remaining segments, then drops the segment. */
-	ja_engine_set_left(core, JA_MODEL_WORD_UNKNOWN, shown + at, used);
+	/* Keeps the committed character's class before any remaining segments, then drops the segment. */
+	lexeme = ja_convert_text_lexeme(shown + at, used);
+	ja_engine_set_left(core, lexeme, shown + at, used);
 	ja_core_delete_focus(core);
 	ja_undo_end(core, record, out, start, 0, complete);
 }
@@ -262,8 +266,8 @@ ja_core_apply_form(
 	if (length == 0U)
 		return;
 
-	/* Makes the form one of the candidates. */
-	added = ja_segment_add_candidate(segment, written, length);
+	/* Makes the form one of the candidates and describes it when a table is open. */
+	added = ja_convert_add_candidate(core, NULL, segment, written, length);
 	if (!added)
 		return;
 
@@ -304,6 +308,7 @@ edit_take_first(
 	size_t start;
 	size_t total;
 	size_t focus_end;
+	uint32_t lexeme;
 	bool reading;
 	bool matched;
 	bool complete;
@@ -347,8 +352,9 @@ edit_take_first(
 		if (error != 0)
 			complete = false;
 
-		/* Keeps the committed character as an unknown word before what remains. */
-		ja_engine_set_left(core, JA_MODEL_WORD_UNKNOWN, shown, first);
+		/* Keeps the committed character's class before what remains. */
+		lexeme = ja_convert_text_lexeme(shown, first);
+		ja_engine_set_left(core, lexeme, shown, first);
 	}
 
 	/* What the segment in focus and those after it hold, for what of the former is left. */
@@ -473,10 +479,10 @@ edit_rest_kana(
 	}
 
 	/* The rest becomes a candidate, in the place of the last one when the list is full. */
-	added = ja_segment_add_candidate(segment, rest, length);
-	if (!added) {
+	added = ja_convert_add_candidate(core, text, segment, rest, length);
+	if (!added && segment->candidate_count != 0U) {
 		segment->candidate_count--;
-		(void)ja_segment_add_candidate(segment, rest, length);
+		(void)ja_convert_add_candidate(core, text, segment, rest, length);
 	}
 
 	/* Chooses it. */
@@ -543,7 +549,7 @@ edit_rest_shown(
 	segment->form = JA_FORM_NONE;
 	segment->form_count = 0;
 	segment->unchosen = true;
-	(void)ja_segment_add_candidate(segment, rest, length);
+	(void)ja_convert_add_candidate(core, NULL, segment, rest, length);
 }
 
 /*

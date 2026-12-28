@@ -56,9 +56,12 @@
 
 /*
  * The numbers every table of words gives the same meaning: the word that
- * stands for one the table does not have, and that word's class.
+ * stands for one the table does not have, the fixed words for a number and
+ * a symbol, and the unknown word's class.
  */
 #define JA_MODEL_WORD_UNKNOWN	1U
+#define JA_MODEL_WORD_NUMBER	2U
+#define JA_MODEL_WORD_SYMBOL	3U
 #define JA_MODEL_CLASS_UNKNOWN	1U
 
 /* The class of the common noun, which is the first of every table's noun classes. */
@@ -279,6 +282,9 @@ struct ja_candidate_words {
 
 	/* Whether that part has a word of the table or of the user's own, not only words the table does not know. */
 	bool content_known;
+
+	/* Whether a word in that part matches the newest user choice for its left context or a user-only word. */
+	bool user_choice;
 };
 
 /*
@@ -325,6 +331,8 @@ struct ja_span {
 	uint32_t first_lexeme;
 	uint32_t last_lexeme;
 	uint8_t source;
+	bool everyday;
+	bool user_choice;
 };
 
 /*
@@ -618,16 +626,25 @@ bool ja_model_follower(const struct ja_model *model, uint32_t index, uint32_t *r
 /* ja-lattice.c: the table stays open while the lattice is used; spans has room for one span per character of the range; limit is 1 to 12 candidates. */
 int ja_lattice_create(struct ja_lattice **lattice, const struct ja_model *model);
 void ja_lattice_free(struct ja_lattice *lattice);
+void ja_lattice_clear(struct ja_lattice *lattice);
 bool ja_lattice_split(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, const struct ja_user *chosen, struct ja_span *spans, size_t *count);
 void ja_lattice_candidates(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, uint32_t right, const struct ja_user *chosen, size_t limit, struct ja_segment *segment);
 void ja_lattice_describe(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, size_t index);
+bool ja_lattice_is_mark(uint32_t code);
+bool ja_lattice_is_digit(uint32_t code);
 
 /* ja-convert.c */
 int ja_convert_open(struct ja_convert **convert, const struct ja_model *model);
 void ja_convert_free(struct ja_convert *convert);
+void ja_convert_clear_scratch(struct ja_convert *convert);
 size_t ja_convert_split(struct ja_core *core, const struct ja_text *text, size_t start, const struct ja_left *left, struct ja_span *spans, size_t max);
+size_t ja_convert_choose_spans(const struct ja_text *text, size_t start, const struct ja_left *left, const struct ja_span *dict_spans, size_t dict_count, const struct ja_span *table_spans, size_t table_count, struct ja_span *spans, size_t max);
 void ja_convert_candidates(struct ja_core *core, const struct ja_text *text, enum ja_span_source source, const struct ja_left *left, uint32_t right, size_t limit, struct ja_segment *segment);
+enum ja_span_source ja_convert_span_source(struct ja_core *core, const struct ja_text *text, size_t start, size_t end);
+bool ja_convert_add_candidate(struct ja_core *core, const struct ja_text *text, struct ja_segment *segment, const char *candidate, size_t length);
 void ja_convert_left(const struct ja_core *core, size_t index, struct ja_left *left, char *buffer);
+void ja_convert_segment_left(const struct ja_text *text, const struct ja_segment *segment, struct ja_left *left, char *buffer);
+uint32_t ja_convert_text_lexeme(const char *text, size_t length);
 
 /* ja-engine.c */
 int ja_core_open(struct ja_core *core, const struct ja_config *config);
