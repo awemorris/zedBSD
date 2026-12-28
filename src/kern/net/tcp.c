@@ -2863,6 +2863,12 @@ tcp_timer_run(
 			continue;
 		}
 
+		/* The holes after the oldest waited for its resend: they go now, then a writer has the room they left. */
+		if (immediate == TCP_IMMEDIATE_LOSS && !retries) {
+			tcp_sack_resend(endpoint);
+			tcp_prr_writer_wake(endpoint);
+		}
+
 		socket_release(socket);
 	}
 
@@ -7831,7 +7837,12 @@ tcp_sack_clear_locked(
  * in the network (SetPipe: each byte not held and not lost counts once,
  * and once more when resent) leaves room in the congestion window.  The
  * oldest segment is the fast retransmit's and the partial
- * acknowledgements' (the timer sends it), so it is passed by.  A resend
+ * acknowledgements' (the timer sends it), so it is passed by; while its
+ * resend is due and has not gone, none of the others goes either, and the
+ * timer sends them after it.  The lowest hole thus always goes first, as
+ * NextSeg has it: a peer whose store of segments ahead of the gap is full
+ * drops each hole that comes before the lowest, and an order that sends
+ * the lowest last then fills one hole a round trip.  A resend
  * holds a reference on the segment's copy while the socket lock is
  * released, so an acknowledgement that retires it meanwhile does not
  * free it.  At most TCP_SACK_RESENDS_MAX go for one acknowledgement.
@@ -7872,6 +7883,13 @@ tcp_sack_resend(
 			return;
 		}
 
+		/* The oldest, lost, goes first: the timer pass that sends it comes back here. */
+		sent = tcp_sent_count_locked(endpoint);
+		if (sent != 0 && endpoint->tcp.retransmit_immediate == TCP_IMMEDIATE_LOSS) {
+			spin_unlock_irqrestore(&socket->lock, irq);
+			return;
+		}
+
 		/*
 		 * From the highest down: the bytes held above each segment,
 		 * whether it is lost, what is in the network, and the lowest
@@ -7879,7 +7897,6 @@ tcp_sack_resend(
 		 */
 		mss = tcp_segment_size_locked(endpoint);
 		threshold = (TCP_DUPLICATE_ACKS_FAST - 1U) * mss;
-		sent = tcp_sent_count_locked(endpoint);
 		held_above = 0;
 		pipe = 0;
 		chosen = NULL;
