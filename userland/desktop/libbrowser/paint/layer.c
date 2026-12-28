@@ -92,6 +92,8 @@ static int build_color(struct layer_build *build, const struct css_filter *const
 static int build_blur(struct layer_build *build, size_t source, uint32_t width, uint32_t height, float sigma, int last, size_t *result);
 static int build_shadow(struct layer_build *build, const struct css_filter *filter, size_t source, uint32_t width, uint32_t height, int last, size_t *result);
 struct layer_program;
+static unsigned program_parts(const struct svg_filter_program *program);
+static void layer_filter_make(struct paint_gpu *gpu, struct paint_gpu_layers *layers, int part);
 static int program_ready(const struct paint_gpu_layers *layers, const struct svg_filter_program *program);
 static int layer_filter_part(int mode);
 static int build_program(struct layer_build *build, const struct svg_filter_program *program, size_t source, uint32_t width, uint32_t height, size_t *result);
@@ -122,7 +124,8 @@ _Static_assert(CSS_FILTERS <= LAYER_FUNCTIONS, "a composition applies every colo
  * Makes the pool of pictures for a renderer: the render pass and the samplers
  * and descriptors the pictures use, and the two pipelines that compose and
  * blur them (every pipeline the renderer draws with is made at open, because a
- * pipeline's creation is slow on some GPUs).  budget is the most bytes of
+ * pipeline's creation is slow on some GPUs, except the <filter> programs'
+ * passes, made when a program first needs them).  budget is the most bytes of
  * picture memory kept.
  *
  * When an object cannot be made the pictures are switched off (the renderer
@@ -916,9 +919,7 @@ layer_pipelines(
 	VkShaderModule blur;
 	VkShaderModule mirror;
 	VkShaderModule mix;
-	VkShaderModule filter;
 	VkResult error;
-	int part;
 
 	/* The layout: a picture in set 0, the uniform block in set 1, the picture under a blend in set 2, the push constants for both stages. */
 	set_layouts[0] = layers->set_layout;
@@ -943,11 +944,10 @@ layer_pipelines(
 	error = paint_gpu_module(gpu, paint_composite_vert, sizeof(paint_composite_vert), &vertex);
 	if (error != VK_SUCCESS)
 		return error;
+	layers->vertex = vertex;
 	error = paint_gpu_module(gpu, paint_composite_frag, sizeof(paint_composite_frag), &composite);
-	if (error != VK_SUCCESS) {
-		vkDestroyShaderModule(gpu->device, vertex, NULL);
+	if (error != VK_SUCCESS)
 		return error;
-	}
 
 	/* The composition's pipeline: no picture is drawn without it. */
 	error = layer_pipeline(gpu, layers, vertex, composite, 0, &layers->composite);
@@ -976,16 +976,9 @@ layer_pipelines(
 		}
 	}
 
-	/* The <filter> programs' passes, without which a group with one is drawn apart: the pictures stay. */
-	for (part = 0; error == VK_SUCCESS && part < LAYER_FILTER_PARTS; part++) {
-		if (paint_gpu_module(gpu, layer_filter_shaders[part].words, layer_filter_shaders[part].size, &filter) != VK_SUCCESS)
-			continue;
-		if (layer_pipeline(gpu, layers, vertex, filter, 0, &layers->filter[part]) == VK_SUCCESS)
-			wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
-		else
-			layers->filter[part] = VK_NULL_HANDLE;
-		vkDestroyShaderModule(gpu->device, filter, NULL);
-	}
+	/* The <filter> programs' blur is refused with the blur when a test asks for none. */
+	if (gpu->draw_mode == PAINT_DRAW_NO_BLUR)
+		layers->filter_state[LAYER_FILTER_BLUR] = LAYER_PART_REFUSED;
 
 	/* The backdrop's blur is made last, and without it only the backdrops are drawn apart: the pictures stay. */
 	if (error == VK_SUCCESS && paint_gpu_module(gpu, paint_mirror_frag, sizeof(paint_mirror_frag), &mirror) == VK_SUCCESS) {
@@ -996,9 +989,8 @@ layer_pipelines(
 		vkDestroyShaderModule(gpu->device, mirror, NULL);
 	}
 
-	/* The modules are not needed once the pipelines are made. */
+	/* The module is not needed once the pipelines are made (the vertex one is kept for those made later). */
 	vkDestroyShaderModule(gpu->device, composite, NULL);
-	vkDestroyShaderModule(gpu->device, vertex, NULL);
 	if (error != VK_SUCCESS)
 		return error;
 
@@ -1181,7 +1173,11 @@ layer_objects_free(
 		if (layers->filter[part] != VK_NULL_HANDLE)
 			vkDestroyPipeline(gpu->device, layers->filter[part], NULL);
 		layers->filter[part] = VK_NULL_HANDLE;
+		layers->filter_state[part] = LAYER_PART_UNMADE;
 	}
+	if (layers->vertex != VK_NULL_HANDLE)
+		vkDestroyShaderModule(gpu->device, layers->vertex, NULL);
+	layers->vertex = VK_NULL_HANDLE;
 	if (layers->blur != VK_NULL_HANDLE)
 		vkDestroyPipeline(gpu->device, layers->blur, NULL);
 	if (layers->composite != VK_NULL_HANDLE)
@@ -2060,7 +2056,122 @@ struct layer_program {
 	int last_read[LAYER_PROGRAM_STEPS_MAX];
 };
 
-/* Tells whether a program's passes can be drawn: its pipeline, its number of steps, its tables and (for a blur) a device that takes loops. */
+/* The parts (bits of LAYER_FILTER_*) a program's passes are drawn by: the point part for what joins them, and each step's. */
+static unsigned
+program_parts(
+	const struct svg_filter_program *program)
+{
+	const struct svg_filter_step *steps;
+	const struct svg_filter_step *step;
+	unsigned parts;
+	int blurs;
+	int index;
+
+	parts = 1U << LAYER_FILTER_POINT;
+	steps = svg_filter_program_steps(program);
+	for (index = 0; index < program->step_count; index++) {
+		step = &steps[index];
+		blurs = step->sigma[0] > 0.0f || step->sigma[1] > 0.0f;
+		switch (step->kind) {
+		case SVG_FILTER_STEP_OVER:
+		case SVG_FILTER_STEP_COMPOSITE:
+		case SVG_FILTER_STEP_BLEND:
+			parts |= 1U << LAYER_FILTER_COMBINE;
+			break;
+		case SVG_FILTER_STEP_BLUR:
+			if (blurs)
+				parts |= 1U << LAYER_FILTER_BLUR;
+			break;
+		case SVG_FILTER_STEP_OFFSET:
+			parts |= 1U << LAYER_FILTER_MOVE;
+			break;
+		case SVG_FILTER_STEP_SHADOW:
+			parts |= 1U << LAYER_FILTER_MOVE;
+			if (blurs)
+				parts |= 1U << LAYER_FILTER_BLUR;
+			break;
+		case SVG_FILTER_STEP_TRANSFER:
+			parts |= 1U << LAYER_FILTER_TRANSFER;
+			break;
+		default:
+			break;
+		}
+	}
+	return parts;
+}
+
+/*
+ * Makes a part's pipeline.  One the device cannot make is refused for the
+ * renderer's life; the pictures stay, and the renderer's last operation too.
+ */
+static void
+layer_filter_make(
+	struct paint_gpu *gpu,
+	struct paint_gpu_layers *layers,
+	int part)
+{
+	const char *operation;
+	VkShaderModule module;
+	int64_t started;
+	VkResult error;
+
+	operation = gpu->operation;
+	started = wb_stats_now_us();
+	layers->filter_state[part] = LAYER_PART_REFUSED;
+	error = paint_gpu_module(gpu, layer_filter_shaders[part].words, layer_filter_shaders[part].size, &module);
+	if (error == VK_SUCCESS) {
+		error = layer_pipeline(gpu, layers, layers->vertex, module, 0, &layers->filter[part]);
+		vkDestroyShaderModule(gpu->device, module, NULL);
+		if (error == VK_SUCCESS) {
+			layers->filter_state[part] = LAYER_PART_MADE;
+			wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
+		} else {
+			layers->filter[part] = VK_NULL_HANDLE;
+		}
+	}
+	wb_stats_add(WB_STAT_GPU_PIPELINE_US, wb_stats_now_us() - started);
+	gpu->operation = operation;
+}
+
+/*
+ * Makes the pipelines the <filter> programs of a filter list draw with, those
+ * not made yet.  Called before a frame is staged, so that every answer of
+ * layer_filters_ready in it is of the same pipelines.
+ */
+void
+layer_filters_prepare(
+	struct paint_gpu *gpu,
+	const struct css_filter *filters,
+	int count)
+{
+	struct paint_gpu_layers *layers;
+	const struct svg_filter_program *program;
+	unsigned parts;
+	int index;
+	int part;
+
+	layers = gpu->layers;
+	if (layers == NULL || layers->disabled)
+		return;
+	for (index = 0; index < count && index < CSS_FILTERS; index++) {
+		program = filters[index].program;
+		if (program == NULL || program->refused || program->step_count > LAYER_PROGRAM_STEPS_MAX)
+			continue;
+		parts = program_parts(program);
+		for (part = 0; part < LAYER_FILTER_PARTS; part++) {
+			if ((parts & (1U << part)) != 0U && layers->filter_state[part] == LAYER_PART_REFUSED)
+				parts = 0U;
+		}
+
+		/* A program a part of which is refused is drawn on the CPU: none is made for it. */
+		for (part = 0; part < LAYER_FILTER_PARTS; part++) {
+			if ((parts & (1U << part)) != 0U && layers->filter_state[part] == LAYER_PART_UNMADE)
+				layer_filter_make(gpu, layers, part);
+		}
+	}
+}
+
+/* Tells whether a program's passes can be drawn: none of its parts refused, its number of steps and its tables. */
 static int
 program_ready(
 	const struct paint_gpu_layers *layers,
@@ -2073,11 +2184,13 @@ program_ready(
 	int channel;
 	int index;
 	int part;
+	unsigned parts;
 
 	if (program->refused || program->step_count > LAYER_PROGRAM_STEPS_MAX)
 		return 0;
+	parts = program_parts(program);
 	for (part = 0; part < LAYER_FILTER_PARTS; part++) {
-		if (layers->filter[part] == VK_NULL_HANDLE)
+		if ((parts & (1U << part)) != 0U && layers->filter_state[part] == LAYER_PART_REFUSED)
 			return 0;
 	}
 
@@ -2085,9 +2198,6 @@ program_ready(
 	steps = svg_filter_program_steps(program);
 	for (index = 0; index < program->step_count; index++) {
 		step = &steps[index];
-		if ((step->kind == SVG_FILTER_STEP_BLUR || step->kind == SVG_FILTER_STEP_SHADOW) &&
-		    (step->sigma[0] > 0.0f || step->sigma[1] > 0.0f) && layers->blur == VK_NULL_HANDLE)
-			return 0;
 		if (step->kind != SVG_FILTER_STEP_TRANSFER)
 			continue;
 
@@ -2126,9 +2236,17 @@ build_program(
 	size_t first;
 	size_t second;
 	int region[4];
+	unsigned parts;
 	int box[4];
 	int index;
 	int error;
+
+	/* Every part the passes draw with is made (layer_filters_prepare). */
+	parts = program_parts(program);
+	for (index = 0; index < LAYER_FILTER_PARTS; index++) {
+		if ((parts & (1U << index)) != 0U && build->layers->filter_state[index] != LAYER_PART_MADE)
+			return ENOTSUP;
+	}
 
 	/* What the passes keep, and where the origin is in the picture, on a whole pixel. */
 	memset(&run, 0, sizeof(run));

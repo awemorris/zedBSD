@@ -150,6 +150,11 @@ struct paint_gpu_command {
 #define LAYER_FILTER_MOVE	4
 #define LAYER_FILTER_PARTS	5
 
+/* What a pipeline made when first needed is: not made yet, made, or one the device cannot make. */
+#define LAYER_PART_UNMADE	0
+#define LAYER_PART_MADE		1
+#define LAYER_PART_REFUSED	2
+
 /*
  * One pass of the filters: draws a quad over the part rect (x0, y0, x1, y1, in
  * texels) of the picture target (a size width by height) showing the part
@@ -358,8 +363,11 @@ struct paint_gpu_layers {
 	VkPipeline mix;
 	/* One box of a backdrop's blur, mirroring the pixels at the edges of the region (none when it could not be made). */
 	VkPipeline mirror;
-	/* The passes of a <filter>'s program, a part each (none of a part that could not be made). */
+	/* The passes of a <filter>'s program, a part each, made when a program first needs it (LAYER_PART_*). */
 	VkPipeline filter[LAYER_FILTER_PARTS];
+	int filter_state[LAYER_FILTER_PARTS];
+	/* The vertex stage of the layer pipelines, kept for the ones made later. */
+	VkShaderModule vertex;
 	/* The pictures can be copied into (a backdrop's pixels are). */
 	int transfer;
 
@@ -383,6 +391,7 @@ void layer_pool_close(struct paint_gpu *gpu);
 int layer_take(struct paint_gpu *gpu, uint64_t key, uint32_t width, uint32_t height, int text, size_t *index, int *cached);
 int layer_take_temp(struct paint_gpu *gpu, uint32_t width, uint32_t height, size_t *index);
 void layer_give_back(struct paint_gpu *gpu, size_t index);
+void layer_filters_prepare(struct paint_gpu *gpu, const struct css_filter *filters, int count);
 int layer_filters_ready(const struct paint_gpu *gpu, const struct css_filter *filters, int count);
 int layer_filters(struct paint_gpu *gpu, struct paint_gpu_job *job, const struct css_filter *filters, int count, int turned);
 void layer_frame_begin(struct paint_gpu *gpu);

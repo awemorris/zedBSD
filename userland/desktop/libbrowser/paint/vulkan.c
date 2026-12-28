@@ -3860,6 +3860,13 @@ gpu_stage(
 	if (video != NULL)
 		video->count = 0;
 
+	/* The pipelines the url() programs of the list draw with are made first, so that the frame's answers about them are all the same. */
+	for (index = 0; index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_GROUP && !item->masked && paint_group_draws(item))
+			layer_filters_prepare(gpu, item->filters, item->filter_count);
+	}
+
 	/* The url() programs the CPU will draw are counted in the frame's budget, started anew for each staging, on the frame's own copy of the list. */
 	paint_budget_release(&gpu->budget);
 	paint_budget_init(&gpu->budget);

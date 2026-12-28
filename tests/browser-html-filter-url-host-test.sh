@@ -5,7 +5,8 @@
 # scales, opacity on the box and around it, the cases that leave the box plain,
 # lists of functions and urls, the color spaces, a replaced box, a frame, a
 # nested filter, a repeated drawing, a view transition's old image, two boxes of
-# one filter at different places, a huge scale and the CPU's budget of a frame.  The
+# one filter at different places, a huge scale, the CPU's budget of a frame and
+# the pipelines made only when a program needs them.  The
 # GPU renderer draws the filters itself (no group drawn apart), and every
 # primitive looks as the CPU renderer draws it (a few pixels may differ by
 # the eight bits of the pictures between the GPU's passes).
@@ -429,6 +430,25 @@ ok = not plain[0] and plain[23] and plain == sorted(plain)
 ok = ok and ImageChops.difference(a, b).getbbox() is None
 sys.exit(0 if ok else 1)
 PY
+
+# A <filter> program's pipelines are made when a program first needs them, only the ones of its passes: none for a
+# page of no url(), one for a flood, one more for a transfer function.
+pipelines() {
+	grep -o 'ZBROWSER STATS drawn.*' "$1" | grep -o 'gpu\.pipeline\.count=[0-9]*' | cut -d= -f2
+}
+printf '<!DOCTYPE html><style>body{margin:0}div{width:60px;height:40px;background:#e00}</style><div></div>\n' > "$work/pipelines-none.html"
+printf '<!DOCTYPE html><svg width=0 height=0><filter id=f><feFlood flood-color=#00f /></filter></svg><div style="width:60px;height:40px;background:#e00;filter:url(#f)"></div>\n' > "$work/pipelines-flood.html"
+printf '<!DOCTYPE html><svg width=0 height=0><filter id=f><feComponentTransfer><feFuncR type=linear slope=-1 intercept=1 /></feComponentTransfer></filter></svg><div style="width:60px;height:40px;background:#e00;filter:url(#f)"></div>\n' > "$work/pipelines-transfer.html"
+for page in none flood transfer; do
+	timeout 90 "$browser" --render-gpu --stats --output="$work/pipelines-$page.ppm" --width=100 --height=80 "$work/pipelines-$page.html" > "$work/pipelines-$page.log" 2>&1 ||
+		{ echo "FAIL pipelines $page (no picture)"; status=1; }
+done
+none=$(pipelines "$work/pipelines-none.log")
+flood=$(pipelines "$work/pipelines-flood.log")
+transfer=$(pipelines "$work/pipelines-transfer.log")
+if [ "$flood" != "$((none + 1))" ] || [ "$transfer" != "$((none + 2))" ]; then
+	echo "FAIL pipelines: $none without a url(), $flood for a flood, $transfer for a transfer"; status=1
+fi
 
 if [ $status -eq 0 ]; then echo "$name: PASS"; else echo "$name: FAIL"; fi
 exit $status
