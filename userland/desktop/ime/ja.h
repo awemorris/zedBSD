@@ -526,7 +526,13 @@ struct ja_core {
 	struct ja_predict_index indexes[2];
 	size_t index_count;
 	bool indexed;
+	/*
+	 * Whether what is composed may be learned, and whether the field's text
+	 * may.  They differ while characters typed in a secret field are still
+	 * composed after the field stopped being secret.
+	 */
 	bool learning;
+	bool field_learning;
 	bool user_unsaved;
 	/* The commits that can be taken back, and whether a character was typed since the last commit or undo. */
 	struct ja_undo undo;
