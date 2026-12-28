@@ -10446,7 +10446,6 @@ view_renew_scene(
 	/* No picture changed: the scene stands, under its number. */
 	if (made == NULL) {
 		page_paint_pixels_same(view->page);
-		page_paint_timing_record(view->page, &view->scene->list);
 		return 1;
 	}
 

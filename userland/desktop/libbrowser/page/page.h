@@ -877,6 +877,17 @@ struct page {
 	int frame_paint_due;
 	/* Set when a display list was built while the document was hidden, so visibility changes can check it once. */
 	int paint_skipped_hidden;
+	/* Memo of the last display list verified to have no visible contentful items for the main document. */
+	int paint_timing_checked;
+	int paint_timing_no_candidate;
+	uint64_t paint_timing_generation;
+	uint64_t paint_timing_canvas;
+	uint64_t paint_timing_images;
+	uint64_t paint_timing_media;
+	layout_unit paint_timing_scroll_x;
+	layout_unit paint_timing_scroll_y;
+	layout_unit paint_timing_width;
+	layout_unit paint_timing_height;
 	/* How many works of this page are lent now (the caller of the outermost lend starts the fetches its works met). */
 	int lending;
 	/* Whether its animation frames wait for the presents of a drawing thread (frames_presented), and how many came. */
@@ -1581,7 +1592,8 @@ int page_load_waiting(const struct page *page);
 int page_paint(struct page *page);
 int page_paint_list_has_content(const struct paint_list *list, layout_unit scroll_x, layout_unit scroll_y, layout_unit viewport_width, layout_unit viewport_height);
 void page_paint_timing_record(struct page *page, const struct paint_list *list);
-int page_paint_timing_waiting(const struct page *page);
+int page_paint_timing_waiting(struct page *page);
+void page_paint_timing_mark_checked(struct page *page);
 void page_paint_for_timing(struct page *page);
 int page_title(const struct page *page, struct wb_buffer *out);
 
@@ -2195,6 +2207,8 @@ void page_auto_reveal(void *context, struct dom_node *node);
 void page_publish_waiting(struct page *page);
 /* Tells whether a node of the page's own document has a box in the layout, by the box index (the layout must be current). */
 int page_node_has_box(struct page *page, const struct dom_node *node);
+/* Reports whether an iframe element currently has a visible non-empty box and its dimensions. */
+void page_frame_box_state(struct page *page, const struct dom_node *node, int *visible, layout_unit *width, layout_unit *height);
 /* Tells whether a node's box in the last layout shows a picture at a density (0 when no layout stands to tell). */
 int page_node_shows(struct page *page, const struct dom_node *node, const struct img_bitmap *image, float density);
 /* Tells whether an element of the page whose animation only turns may be in sight (0: hidden, or far out of the view; CSS_MOTIONS_SEEN_UNSURE; a css_motions_mark test). */

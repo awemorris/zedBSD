@@ -7053,7 +7053,6 @@ remote_commit(
 				changed = 1;
 			} else {
 				page_paint_pixels_same(page);
-				page_paint_timing_record(page, &remote->scene->list);
 			}
 		}
 		if (needs_paint || stuck) {
@@ -7160,7 +7159,6 @@ remote_reframe_scene(
 		page_paint_timing_record(page, &(*made)->list);
 	} else {
 		page_paint_pixels_same(page);
-		page_paint_timing_record(page, &remote->scene->list);
 	}
 
 	/* Succeeded: the scene is made, or stands. */

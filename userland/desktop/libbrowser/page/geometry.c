@@ -1556,8 +1556,8 @@ page_rendering(
 	}
 	page->rendering = 0;
 
-	/* Builds the display list once to record paint timing before any animation-frame observers run. */
-	if (laid_out)
+	/* Builds the display list once in virtual-clock mode to record paint timing before animation-frame observers run. */
+	if (laid_out && !page->frames_presented)
 		page_paint_for_timing(page);
 
 	/*
@@ -1594,8 +1594,8 @@ page_paint_for_timing(
 	int laid_out;
 	int error;
 
-	/* Only runs outside active layouts, paints, parsing, and render-blocking sheets. */
-	if (page == NULL || page->window == NULL || page->css == NULL)
+	/* Normal windows with a drawing thread record paint timing on their own frame commits. */
+	if (page == NULL || page->frames_presented || page->window == NULL || page->css == NULL)
 		return;
 	if (page->parser != NULL)
 		return;
@@ -1605,7 +1605,7 @@ page_paint_for_timing(
 	if (blocking)
 		return;
 
-	/* Exits immediately once every visible window has recorded paint timing. */
+	/* Exits immediately once every visible window has recorded paint timing or remains unchanged. */
 	waiting = page_paint_timing_waiting(page);
 	if (!waiting)
 		return;
@@ -1616,6 +1616,7 @@ page_paint_for_timing(
 	if (!needs_layout && !needs_paint) {
 		if (page->paint_skipped_hidden && page->painted && !page->paint_taken)
 			page_paint_timing_record(page, &page->paint);
+		page_paint_timing_mark_checked(page);
 		return;
 	}
 
@@ -1641,6 +1642,7 @@ page_paint_for_timing(
 	needs_paint = page_needs_paint(page);
 	if (needs_paint)
 		(void)page_paint(page);
+	page_paint_timing_mark_checked(page);
 }
 
 /*
@@ -5216,6 +5218,41 @@ page_node_has_box(
 	const struct dom_node *node)
 {
 	return geometry_first_box(page, node) != NULL;
+}
+
+/*
+ * Reports whether an element of the page's document currently has a visible,
+ * non-empty box in the layout and returns its dimensions.
+ */
+void
+page_frame_box_state(
+	struct page *page,
+	const struct dom_node *node,
+	int *visible,
+	layout_unit *width,
+	layout_unit *height)
+{
+	const struct layout_box *box;
+
+	/* Initializes outputs to the hidden empty state. */
+	*visible = 0;
+	*width = 0;
+	*height = 0;
+	if (!page->laid_out || page->laying_out || page->gate_verifying || page->painting != 0)
+		return;
+
+	/* Looks up the element's box in the layout index. */
+	box = geometry_first_box(page, node);
+	if (box == NULL)
+		return;
+
+	/* Records box visibility and dimensions when the box can paint. */
+	*width = box->width;
+	*height = box->height;
+	if (box->width > 0 && box->height > 0 && box->style != NULL &&
+	    box->style->visibility == 0 && box->style->opacity > 0.0f) {
+		*visible = 1;
+	}
 }
 
 /* Tells whether the box a node of the page's own document has in the layout shows a picture at a density (0 when no layout stands to tell). */
