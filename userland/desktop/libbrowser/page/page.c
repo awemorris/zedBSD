@@ -286,7 +286,22 @@ struct page_paint_transform {
 	unsigned outer_clip;
 };
 
-static int page_paint_list_scan(const struct paint_list *list, layout_unit scroll_x, layout_unit scroll_y, layout_unit viewport_width, layout_unit viewport_height, int *has_candidate);
+/*
+ * Item slice and embedded child-slot metadata for one document scan inside a
+ * display list (either the top-level document or a single embedded child frame
+ * slot whose items already carry renewed pixels).
+ */
+struct page_paint_scan_range {
+	size_t first;
+	size_t end;
+	const struct paint_frame_slot *slots;
+	size_t slot_count;
+	size_t slot_offset;
+	int use_spans;
+	int use_pins;
+};
+
+static int page_paint_list_scan(const struct paint_list *list, const struct page_paint_scan_range *range, layout_unit scroll_x, layout_unit scroll_y, layout_unit viewport_width, layout_unit viewport_height, int *has_candidate);
 static int page_paint_filter_invisible(const struct paint_item *group);
 static int page_paint_mask_empty(const struct paint_list *list, size_t start, size_t item_count);
 static void page_paint_filter_expand(const struct paint_item *group, int64_t *left, int64_t *top, int64_t *right, int64_t *bottom);
@@ -7898,12 +7913,25 @@ page_paint_list_has_content(
 	layout_unit viewport_width,
 	layout_unit viewport_height)
 {
+	struct page_paint_scan_range range;
 	int has_candidate;
 	int found;
 
-	/* Scans the display list and discards the candidate hint. */
+	/* Rejects null or empty display lists before setting up the scan range. */
+	if (list == NULL || list->items.count == 0U)
+		return 0;
+
+	/* Scans the whole display list for the document's own items and discards the candidate hint. */
+	range.first = 0U;
+	range.end = list->items.count;
+	range.slots = (const struct paint_frame_slot *)list->slots.items;
+	range.slot_count = list->slots.count;
+	range.slot_offset = 0U;
+	range.use_spans = 1;
+	range.use_pins = 1;
 	has_candidate = 0;
 	found = page_paint_list_scan(list,
+				     &range,
 				     scroll_x,
 				     scroll_y,
 				     viewport_width,
@@ -7914,10 +7942,62 @@ page_paint_list_has_content(
 	return found;
 }
 
-/* Scans a display list for visible contentful items and notes whether any candidate item exists at all. */
+/*
+ * Tells whether an embedded child frame's item slice inside a parent display
+ * list or renewed scene contains at least one visible contentful item of its
+ * own document (excluding any nested child frame slots).
+ */
+int
+page_paint_list_slot_has_content(
+	const struct paint_list *list,
+	size_t range_first,
+	size_t range_end,
+	layout_unit clip_x,
+	layout_unit clip_y,
+	layout_unit clip_width,
+	layout_unit clip_height,
+	const struct paint_frame_slot *sub_slots,
+	size_t sub_slot_count,
+	size_t sub_slot_offset)
+{
+	struct page_paint_scan_range range;
+	int has_candidate;
+	int found;
+
+	/* Rejects empty or out-of-bounds slices immediately. */
+	if (list == NULL || range_first >= range_end || range_end > list->items.count)
+		return 0;
+
+	/*
+	 * Scans only the child frame's item range, using the iframe's content
+	 * box in list coordinates as the viewport origin and size without the
+	 * parent's pins or scene spans.
+	 */
+	range.first = range_first;
+	range.end = range_end;
+	range.slots = sub_slots;
+	range.slot_count = sub_slot_count;
+	range.slot_offset = sub_slot_offset;
+	range.use_spans = 0;
+	range.use_pins = 0;
+	has_candidate = 0;
+	found = page_paint_list_scan(list,
+				     &range,
+				     clip_x,
+				     clip_y,
+				     clip_width,
+				     clip_height,
+				     &has_candidate);
+
+	/* Reports whether the child frame slice contains visible content. */
+	return found;
+}
+
+/* Scans a display list range for visible contentful items and notes whether any candidate item exists at all. */
 static int
 page_paint_list_scan(
 	const struct paint_list *list,
+	const struct page_paint_scan_range *range,
 	layout_unit scroll_x,
 	layout_unit scroll_y,
 	layout_unit viewport_width,
@@ -7935,7 +8015,6 @@ page_paint_list_scan(
 	const struct paint_item *items;
 	const struct paint_item *item;
 	const struct paint_frame_slot *slots;
-	const struct paint_frame_slot *slot;
 	const struct paint_span *span;
 	uint8_t group_transformed[PAINT_CLIP_DEPTH];
 	int64_t c_left;
@@ -7960,8 +8039,11 @@ page_paint_list_scan(
 	double ltx;
 	double lty;
 	layout_unit item_scroll;
-	size_t item_count;
+	size_t item_end;
 	size_t slot_count;
+	size_t slot_offset;
+	size_t sub_first;
+	size_t sub_count;
 	size_t index;
 	size_t slot_index;
 	size_t next_slot_first;
@@ -7982,8 +8064,8 @@ page_paint_list_scan(
 	/* Initializes the candidate hint before any early return. */
 	*has_candidate = 0;
 
-	/* Rejects empty lists and zero-sized viewports immediately. */
-	if (list == NULL || list->items.count == 0U)
+	/* Rejects empty ranges and zero-sized viewports immediately. */
+	if (list == NULL || range == NULL || range->first >= range->end || range->end > list->items.count)
 		return 0;
 	if (viewport_width <= 0 || viewport_height <= 0)
 		return 0;
@@ -7991,8 +8073,13 @@ page_paint_list_scan(
 	/* Prepares the renderer-matching scroll and root viewport clip rectangle. */
 	scroll.scroll_y = scroll_y;
 	scroll.pin_scroll = scroll_y;
-	scroll.pins = list->pins;
-	scroll.pin_count = list->pin_count;
+	if (range->use_pins) {
+		scroll.pins = list->pins;
+		scroll.pin_count = list->pin_count;
+	} else {
+		scroll.pins = NULL;
+		scroll.pin_count = 0U;
+	}
 	clip_stack[0].left = 0;
 	clip_stack[0].top = 0;
 	clip_stack[0].right = (int64_t)viewport_width;
@@ -8006,20 +8093,36 @@ page_paint_list_scan(
 	tx_stack[0].ty = -(double)scroll_y;
 	tx_stack[0].outer_clip = 0U;
 
-	/* Caches direct array pointers, child frame slot cursor, and scene span cursor. */
+	/* Caches direct array pointers, child frame slot cursor, and optional scene span cursor. */
 	items = (const struct paint_item *)list->items.items;
-	item_count = list->items.count;
-	slots = (const struct paint_frame_slot *)list->slots.items;
-	slot_count = list->slots.count;
+	item_end = range->end;
+	slots = range->slots;
+	slot_count = range->slot_count;
+	slot_offset = range->slot_offset;
 	slot_index = 0U;
 	next_slot_first = SIZE_MAX;
-	while (slot_index < slot_count && slots[slot_index].count == 0U)
-		slot_index++;
-	if (slot_index < slot_count)
-		next_slot_first = slots[slot_index].first;
+	if (slots != NULL && slot_offset <= item_end) {
+		while (slot_index < slot_count) {
+			if (slots[slot_index].count == 0U ||
+			    slots[slot_index].first > item_end - slot_offset) {
+				slot_index++;
+				continue;
+			}
+			sub_first = slot_offset + slots[slot_index].first;
+			sub_count = slots[slot_index].count;
+			if (sub_count > item_end - sub_first)
+				sub_count = item_end - sub_first;
+			if (sub_first + sub_count <= range->first) {
+				slot_index++;
+				continue;
+			}
+			next_slot_first = sub_first;
+			break;
+		}
+	}
 	span_index = 0U;
 	next_span_first = SIZE_MAX;
-	if (list->spans != NULL && list->span_count > 0U)
+	if (range->use_spans && list->spans != NULL && list->span_count > 0U)
 		next_span_first = list->spans[0].first;
 
 	/* Walks display items in painting order until the first contentful item is found. */
@@ -8027,27 +8130,50 @@ page_paint_list_scan(
 	clip_ignored = 0U;
 	group_depth = 0U;
 	transformed_depth = 0U;
-	for (index = 0U; index < item_count; index++) {
+	for (index = range->first; index < item_end; index++) {
 		/* Skips item ranges belonging to embedded same-agent child iframes. */
 		if (index >= next_slot_first) {
-			while (slot_index < slot_count &&
-			       (slots[slot_index].count == 0U ||
-				slots[slot_index].first + slots[slot_index].count <= index)) {
-				slot_index++;
-			}
-			if (slot_index < slot_count) {
-				slot = &slots[slot_index];
-				if (index >= slot->first) {
-					index = slot->first + slot->count - 1U;
+			while (slot_index < slot_count) {
+				if (slots[slot_index].count == 0U ||
+				    slots[slot_index].first > item_end - slot_offset) {
 					slot_index++;
-					while (slot_index < slot_count && slots[slot_index].count == 0U)
-						slot_index++;
-					next_slot_first = SIZE_MAX;
-					if (slot_index < slot_count)
-						next_slot_first = slots[slot_index].first;
 					continue;
 				}
-				next_slot_first = slot->first;
+				sub_first = slot_offset + slots[slot_index].first;
+				sub_count = slots[slot_index].count;
+				if (sub_count > item_end - sub_first)
+					sub_count = item_end - sub_first;
+				if (sub_first + sub_count <= index) {
+					slot_index++;
+					continue;
+				}
+				break;
+			}
+			if (slot_index < slot_count) {
+				sub_first = slot_offset + slots[slot_index].first;
+				sub_count = slots[slot_index].count;
+				if (sub_count > item_end - sub_first)
+					sub_count = item_end - sub_first;
+				if (index >= sub_first) {
+					index = sub_first + sub_count - 1U;
+					slot_index++;
+					next_slot_first = SIZE_MAX;
+					while (slot_index < slot_count) {
+						if (slots[slot_index].count == 0U ||
+						    slots[slot_index].first > item_end - slot_offset) {
+							slot_index++;
+							continue;
+						}
+						sub_first = slot_offset + slots[slot_index].first;
+						if (sub_first < item_end) {
+							next_slot_first = sub_first;
+							break;
+						}
+						slot_index++;
+					}
+					continue;
+				}
+				next_slot_first = sub_first;
 			} else {
 				next_slot_first = SIZE_MAX;
 			}
@@ -8154,14 +8280,14 @@ page_paint_list_scan(
 			invisible = page_paint_filter_invisible(item);
 			if (invisible) {
 				*has_candidate = 1;
-				index = paint_group_end(list, index, item_count);
+				index = paint_group_end(list, index, item_end);
 				break;
 			}
 			if (item->masked != 0U) {
-				mask_empty = page_paint_mask_empty(list, index, item_count);
+				mask_empty = page_paint_mask_empty(list, index, item_end);
 				if (mask_empty) {
 					*has_candidate = 1;
-					index = paint_group_end(list, index, item_count);
+					index = paint_group_end(list, index, item_end);
 					break;
 				}
 			}
@@ -8173,7 +8299,7 @@ page_paint_list_scan(
 					det = -det;
 				if (det <= 1e-6 || item->width <= 0 || item->height <= 0) {
 					*has_candidate = 1;
-					index = paint_group_end(list, index, item_count);
+					index = paint_group_end(list, index, item_end);
 					break;
 				}
 				la = (double)item->map[0];
@@ -8230,7 +8356,7 @@ page_paint_list_scan(
 					    by1 <= outer_clip->top ||
 					    by0 >= outer_clip->bottom) {
 						*has_candidate = 1;
-						index = paint_group_end(list, index, item_count);
+						index = paint_group_end(list, index, item_end);
 						break;
 					}
 				}
@@ -8560,11 +8686,13 @@ page_paint_timing_record(
 	struct page *page,
 	const struct paint_list *list)
 {
+	struct page_paint_scan_range range;
 	struct bind_window *window;
 	layout_unit scroll_x;
 	layout_unit scroll_y;
 	double now;
 	int main_needed;
+	int frames_pixels_needed;
 	int blocking;
 	int same_state;
 	int has_content;
@@ -8576,8 +8704,21 @@ page_paint_timing_record(
 	main_needed = 0;
 	if (page->window != NULL && !page->window->detached && !page->window->paint_recorded)
 		main_needed = 1;
-	if (!main_needed && !page->frame_paint_due && !page->frame_paint_skipped_hidden)
+	frames_pixels_needed = 0;
+	if (page->frame_paint_unrecorded &&
+	    list != NULL &&
+	    list->slots.count > 0U &&
+	    (page->frame_paint_images != page->images_pixels_generation ||
+	     page->frame_paint_canvas != page->canvas_generation ||
+	     page->frame_paint_media != page->media_picture_generation)) {
+		frames_pixels_needed = 1;
+	}
+	if (!main_needed &&
+	    !frames_pixels_needed &&
+	    !page->frame_paint_due &&
+	    !page->frame_paint_skipped_hidden) {
 		return;
+	}
 
 	/* Defers paint recording while parsing or render-blocking stylesheets are still active. */
 	if (page->parser != NULL)
@@ -8615,8 +8756,16 @@ page_paint_timing_record(
 
 			/* Scans only when the list, live pixels, scroll, or viewport changed since the last empty check. */
 			if (!same_state) {
+				range.first = 0U;
+				range.end = list->items.count;
+				range.slots = (const struct paint_frame_slot *)list->slots.items;
+				range.slot_count = list->slots.count;
+				range.slot_offset = 0U;
+				range.use_spans = 1;
+				range.use_pins = 1;
 				has_candidate = 0;
 				has_content = page_paint_list_scan(list,
+								   &range,
 								   scroll_x,
 								   scroll_y,
 								   page->layout.viewport_width,
@@ -8644,6 +8793,10 @@ page_paint_timing_record(
 			}
 		}
 	}
+
+	/* Rechecks unrecorded child frame slots when live image, canvas, or video pixels changed. */
+	if (frames_pixels_needed)
+		page_frames_check_pixels(page, list);
 
 	/* Promotes child iframes painted while hidden once their windows become visible. */
 	if (page->frame_paint_skipped_hidden && list != NULL)
@@ -8735,6 +8888,7 @@ page_paint_timing_mark_checked(
 		if (window->host.sheets_generation != NULL)
 			window->paint_checked_sheets = window->host.sheets_generation(window->host.context);
 		window->paint_checked_page_images = page->images_whole_generation;
+		window->paint_checked_images_pixels = page->images_pixels_generation;
 		window->paint_checked_canvas = page->canvas_generation;
 		window->paint_checked_media = page->media_generation;
 		window->paint_checked_media_picture = page->media_picture_generation;
@@ -8854,6 +9008,7 @@ page_paint_child_changed(
 	if (sheets != window->paint_checked_sheets)
 		return 1;
 	if (page->images_whole_generation != window->paint_checked_page_images ||
+	    page->images_pixels_generation != window->paint_checked_images_pixels ||
 	    page->canvas_generation != window->paint_checked_canvas ||
 	    page->media_generation != window->paint_checked_media ||
 	    page->media_picture_generation != window->paint_checked_media_picture ||
@@ -9473,6 +9628,7 @@ page_paint_drop(
 	page->painted = 0;
 	page->paint_skipped_hidden = 0;
 	page->frame_paint_skipped_hidden = 0;
+	page->frame_paint_unrecorded = 0;
 	page->paint_timing_checked = 0;
 	page->paint_timing_no_candidate = 0;
 	page_paint_moved_clear(page);

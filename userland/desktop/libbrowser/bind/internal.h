@@ -627,6 +627,7 @@ struct bind_window {
 	uint32_t paint_checked_images;
 	uint64_t paint_checked_sheets;
 	uint64_t paint_checked_page_images;
+	uint64_t paint_checked_images_pixels;
 	uint64_t paint_checked_canvas;
 	uint64_t paint_checked_media;
 	uint64_t paint_checked_media_picture;
