@@ -9,7 +9,7 @@
  * Unit tests of the order of riscv64 instructions inside a block: which
  * instructions stay where they are, the class of every opcode, the registers
  * an instruction touches, the check of an order, the issue rules of the CPUs,
- * and that the pass keeps every order as it is.
+ * the cycles the model counts, and that the pass keeps every order as it is.
  *
  * Every expected value was worked out by hand from the rules of rv_sched.c
  * and from the timing of the CPU: a class and its cycles from the pipeline,
@@ -48,6 +48,10 @@ static struct cg_inst make_addi(cg_reg dest, cg_reg source, int64_t immediate);
 static struct cg_inst make_load(uint32_t opcode, cg_reg dest, cg_reg base);
 static struct cg_inst make_store(uint32_t opcode, cg_reg base, cg_reg value);
 static struct cg_inst make_address(cg_reg dest, enum cg_sym_ref ref);
+static struct cg_inst make_branch(cg_reg left, cg_reg right);
+static struct cg_inst make_constant(cg_reg dest, int64_t value);
+static struct cg_inst make_thread_local(uint32_t opcode, cg_reg dest);
+static void expect_cost(int line, const struct cg_inst *insts, uint32_t count, const struct cg_inst *branch, int expected);
 static void expect_barrier(int line, const struct cg_inst *inst, int expected);
 static void expect_same_sets(int line, const struct cg_inst *inst);
 static void expect_order(int line, const struct cg_inst *first, const struct cg_inst *second, int may_exchange);
@@ -58,6 +62,7 @@ static void test_rv_sched_regs(void);
 static void test_rv_sched_dependencies(void);
 static void test_rv_sched_order(void);
 static void test_rv_sched_tables(void);
+static void test_rv_sched_costs(void);
 static void test_rv_sched_pass(void);
 
 /* Returns an instruction of an opcode without operands. */
@@ -158,6 +163,84 @@ make_address(
 	inst.op[0] = cg_opd_reg(dest, 8);
 	inst.op[1] = cg_opd_sym(1, 0, ref);
 	return inst;
+}
+
+/* Returns a branch taken when left and right differ. */
+static struct cg_inst
+make_branch(
+	cg_reg left,
+	cg_reg right)
+{
+	struct cg_inst inst;
+
+	/* The condition, the two registers and the target. */
+	inst = make_empty(RV_BCC);
+	inst.operand_count = 4;
+	inst.op[0] = cg_opd_imm(RV_CC_NE, 8);
+	inst.op[1] = cg_opd_reg(left, 8);
+	inst.op[2] = cg_opd_reg(right, 8);
+	inst.op[3] = cg_opd_block(0);
+	return inst;
+}
+
+/* Returns the building of a constant in dest. */
+static struct cg_inst
+make_constant(
+	cg_reg dest,
+	int64_t value)
+{
+	struct cg_inst inst;
+
+	/* The destination and the constant. */
+	inst = make_empty(RV_LI);
+	inst.operand_count = 2;
+	inst.op[0] = cg_opd_reg(dest, 8);
+	inst.op[1] = cg_opd_imm(value, 8);
+	return inst;
+}
+
+/* Returns the address of a thread-local symbol by the opcode of its model. */
+static struct cg_inst
+make_thread_local(
+	uint32_t opcode,
+	cg_reg dest)
+{
+	struct cg_inst inst;
+
+	/* The destination and the symbol. */
+	inst = make_empty(opcode);
+	inst.operand_count = 2;
+	inst.op[0] = cg_opd_reg(dest, 8);
+	if (opcode == RV_TLS_IE)
+		inst.op[1] = cg_opd_sym(1, 0, CG_REF_TLS_IE);
+	else
+		inst.op[1] = cg_opd_sym(1, 0, CG_REF_TLS_LE);
+	return inst;
+}
+
+/* Checks the cycles the model counts for a region issued as it is written. */
+static void
+expect_cost(
+	int line,
+	const struct cg_inst *insts,
+	uint32_t count,
+	const struct cg_inst *branch,
+	int expected)
+{
+	const struct rv_tune *table;
+	uint32_t order[RV_SCHED_REGION_LIMIT];
+	uint32_t index;
+	int cost;
+
+	/* Issues the instructions in the order they have. */
+	table = rv_tune_for(ZC_TUNE_SUKUNA);
+	for (index = 0; index < count; index++)
+		order[index] = index;
+
+	cost = rv_sched_cost(table, insts, count, order, branch);
+	check_count++;
+	if (cost != expected)
+		check_fail_i64(__FILE__, line, "cycles", cost, expected);
 }
 
 /* Checks whether an instruction stays where it is. */
@@ -643,6 +726,111 @@ test_rv_sched_tables(void)
 	}
 }
 
+/* Checks the cycles the model counts: waits of loads, pairs, waits for memory, branches and expansions. */
+static void
+test_rv_sched_costs(void)
+{
+	struct cg_inst insts[8];
+	struct cg_inst branch;
+
+	/* A use of a load issues four cycles after it. */
+	insts[0] = make_load(RV_LD, RV_X10, RV_S0);
+	insts[1] = make_reg3(RV_ADD, RV_X11, RV_X10, RV_X12);
+	expect_cost(__LINE__, insts, 2, NULL, 5);
+
+	/* An integer instruction between them costs nothing; a second one does, the hold being over. */
+	insts[1] = make_addi(RV_X13, RV_X13, 1);
+	insts[2] = make_reg3(RV_ADD, RV_X11, RV_X10, RV_X12);
+	expect_cost(__LINE__, insts, 3, NULL, 5);
+	insts[2] = make_addi(RV_X14, RV_X14, 1);
+	insts[3] = make_reg3(RV_ADD, RV_X11, RV_X10, RV_X12);
+	expect_cost(__LINE__, insts, 4, NULL, 6);
+	insts[3] = make_addi(RV_X15, RV_X15, 1);
+	insts[4] = make_reg3(RV_ADD, RV_X11, RV_X10, RV_X12);
+	expect_cost(__LINE__, insts, 5, NULL, 7);
+
+	/* Loads between them cost nothing; the use after them then holds what follows until four cycles after the last load. */
+	insts[1] = make_load(RV_LD, RV_X13, RV_S0);
+	insts[2] = make_reg3(RV_ADD, RV_X11, RV_X10, RV_X12);
+	expect_cost(__LINE__, insts, 3, NULL, 5);
+	insts[2] = make_load(RV_LD, RV_X14, RV_S0);
+	insts[3] = make_reg3(RV_ADD, RV_X11, RV_X10, RV_X12);
+	expect_cost(__LINE__, insts, 4, NULL, 6);
+	insts[3] = make_load(RV_LD, RV_X15, RV_S0);
+	insts[4] = make_reg3(RV_ADD, RV_X11, RV_X10, RV_X12);
+	expect_cost(__LINE__, insts, 5, NULL, 7);
+
+	/* An integer operation and a load or store that neither reads nor writes its result issue together. */
+	insts[0] = make_reg3(RV_ADD, RV_X11, RV_X12, RV_X13);
+	insts[1] = make_load(RV_LD, RV_X10, RV_S0);
+	expect_cost(__LINE__, insts, 2, NULL, 1);
+	insts[1] = make_load(RV_LD, RV_X10, RV_X11);
+	expect_cost(__LINE__, insts, 2, NULL, 2);
+	insts[1] = make_load(RV_LD, RV_X11, RV_S0);
+	expect_cost(__LINE__, insts, 2, NULL, 2);
+	insts[1] = make_store(RV_SD, RV_S0, RV_X14);
+	expect_cost(__LINE__, insts, 2, NULL, 1);
+	insts[1] = make_store(RV_SD, RV_S0, RV_X11);
+	expect_cost(__LINE__, insts, 2, NULL, 2);
+	insts[1] = make_load(RV_FLD, RV_F0, RV_S0);
+	expect_cost(__LINE__, insts, 2, NULL, 2);
+
+	/* In the other order they do not pair, and the integer operation holds what follows. */
+	insts[0] = make_load(RV_LD, RV_X10, RV_S0);
+	insts[1] = make_reg3(RV_ADD, RV_X11, RV_X12, RV_X13);
+	expect_cost(__LINE__, insts, 2, NULL, 4);
+
+	/* A shift and a multiplication wait for the last memory access; before it they do not. */
+	insts[1] = make_reg3(RV_SLL, RV_X11, RV_X12, RV_X13);
+	expect_cost(__LINE__, insts, 2, NULL, 6);
+	insts[1] = make_reg3(RV_MUL, RV_X11, RV_X12, RV_X13);
+	expect_cost(__LINE__, insts, 2, NULL, 10);
+	insts[0] = make_reg3(RV_SLL, RV_X11, RV_X12, RV_X13);
+	insts[1] = make_load(RV_LD, RV_X10, RV_S0);
+	expect_cost(__LINE__, insts, 2, NULL, 3);
+
+	/* The branch after a region waits for the registers it compares, and is held like an integer operation. */
+	insts[0] = make_addi(RV_X11, RV_X11, 1);
+	insts[1] = make_load(RV_LD, RV_X10, RV_S0);
+	expect_cost(__LINE__, insts, 2, NULL, 1);
+	branch = make_branch(RV_X10, RV_ZERO);
+	expect_cost(__LINE__, insts, 2, &branch, 5);
+	branch = make_branch(RV_X11, RV_ZERO);
+	expect_cost(__LINE__, insts, 2, &branch, 4);
+	insts[0] = make_load(RV_LD, RV_X10, RV_S0);
+	insts[1] = make_addi(RV_X11, RV_X11, 1);
+	expect_cost(__LINE__, insts, 2, &branch, 5);
+
+	/* An address takes two machine instructions, the second held after a load; through the GOT it ends with a load. */
+	insts[0] = make_address(RV_X15, CG_REF_PCREL);
+	expect_cost(__LINE__, insts, 1, NULL, 2);
+	insts[1] = make_reg3(RV_ADD, RV_X11, RV_X15, RV_X12);
+	expect_cost(__LINE__, insts, 2, NULL, 3);
+	insts[0] = make_load(RV_LD, RV_X10, RV_S0);
+	insts[1] = make_address(RV_X15, CG_REF_PCREL);
+	expect_cost(__LINE__, insts, 2, NULL, 5);
+	insts[0] = make_address(RV_X15, CG_REF_GOT);
+	expect_cost(__LINE__, insts, 1, NULL, 2);
+	insts[1] = make_reg3(RV_ADD, RV_X11, RV_X15, RV_X12);
+	expect_cost(__LINE__, insts, 2, NULL, 6);
+
+	/* 0x12345 is lui and addiw; the last of them can be the older of a pair. */
+	insts[0] = make_constant(RV_X10, 0x12345);
+	expect_cost(__LINE__, insts, 1, NULL, 2);
+	insts[1] = make_load(RV_LD, RV_X11, RV_S0);
+	expect_cost(__LINE__, insts, 2, NULL, 2);
+	insts[0] = make_constant(RV_X10, 5);
+	expect_cost(__LINE__, insts, 2, NULL, 1);
+
+	/* Local-exec is three additions; initial-exec has a load in the middle, so its result waits for it. */
+	insts[0] = make_thread_local(RV_TLS_LE, RV_X10);
+	expect_cost(__LINE__, insts, 1, NULL, 3);
+	insts[0] = make_thread_local(RV_TLS_IE, RV_X10);
+	expect_cost(__LINE__, insts, 1, NULL, 6);
+	insts[1] = make_reg3(RV_ADD, RV_X11, RV_X10, RV_X12);
+	expect_cost(__LINE__, insts, 2, NULL, 7);
+}
+
 /* Checks that the pass keeps every order, over barriers and a run longer than one region. */
 static void
 test_rv_sched_pass(void)
@@ -714,6 +902,7 @@ main(void)
 	test_rv_sched_dependencies();
 	test_rv_sched_order();
 	test_rv_sched_tables();
+	test_rv_sched_costs();
 	test_rv_sched_pass();
 
 	/* Prints the summary line the test runner reads. */

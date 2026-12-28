@@ -20,6 +20,16 @@
  * the order of volatile and device accesses.  Every order chosen is checked
  * against these rules before it is used.
  *
+ * The order of a region is judged by a model of how the CPU issues
+ * instructions, fed with the rows of the CPU's table.  Each region starts with
+ * nothing in flight.  For each machine instruction the model waits for the
+ * registers it reads, for its class to be free and, for a class that does not
+ * issue close to an access to memory, for the last of those; it lets the pair
+ * of the table issue in one cycle; and it holds what follows an integer
+ * instruction or a branch issued soon after an access to memory.  The cost of
+ * an order is the cycle from which the instruction after it could issue, the
+ * conditional branch that follows the region included.
+ *
  * No order is chosen yet: every region keeps its own order.
  */
 
@@ -32,6 +42,47 @@
 /* The bit of a physical register in a set of registers: x0 is bit 0. */
 #define RV_SCHED_BIT(reg)	((uint64_t)1 << ((reg) - RV_X0))
 
+/* The registers a set can hold: the integer and the floating point ones. */
+#define RV_SCHED_REGISTERS	64U
+
+/* The most machine instructions one instruction expands to: the steps that build a constant. */
+#define RV_SCHED_STEP_LIMIT	8U
+
+/* The cycle of a memory access that has not happened: long enough ago that nothing waits for it. */
+#define RV_SCHED_NEVER		(-1000)
+
+/*
+ * One instruction of a region as the model and the choice of an order see it:
+ * the registers and the machine instructions it expands to.
+ */
+struct rv_sched_node {
+	uint64_t uses;					/* registers read, one bit each */
+	uint64_t defs;					/* registers written */
+	unsigned char step[RV_SCHED_STEP_LIMIT];	/* class of each machine instruction it expands to */
+	unsigned step_count;
+	int is_memory;
+};
+
+/*
+ * What the model remembers between two machine instructions.  Every time is a
+ * cycle counted from the start of a region.
+ */
+struct rv_sched_state {
+	int floor;				/* the earliest cycle the next instruction can issue */
+	int previous;				/* the issue cycle of the last instruction */
+	int last_memory;			/* the issue cycle of the last memory access */
+	unsigned pair_class;			/* the class of the last instruction, RV_SC_LIMIT when none has issued */
+	uint64_t pair_defs;			/* the registers the last instruction writes */
+	int ready[RV_SCHED_REGISTERS];		/* the cycle from which each register can be read */
+	int next[RV_SC_LIMIT];			/* the cycle from which the next instruction of each class can issue */
+};
+
+static void rv_sched_describe(const struct cg_inst *inst, struct rv_sched_node *node);
+static void rv_sched_start(struct rv_sched_state *state);
+static int rv_sched_step(const struct rv_tune *table, struct rv_sched_state *state, unsigned kind, uint64_t uses, uint64_t defs, int may_follow);
+static int rv_sched_issue(const struct rv_tune *table, struct rv_sched_state *state, const struct rv_sched_node *node);
+static int rv_sched_order_cost(const struct rv_tune *table, const struct rv_sched_node *nodes, const uint32_t *order, uint32_t count, const struct rv_sched_node *tail);
+static int rv_sched_sets_depend(uint64_t first_uses, uint64_t first_defs, int first_memory, uint64_t second_uses, uint64_t second_defs, int second_memory);
 static void rv_sched_add_register(uint64_t *set, cg_reg reg);
 static void rv_sched_add_list(uint64_t *set, const cg_reg *list);
 static int rv_sched_is_memory(const struct cg_inst *inst);
@@ -413,6 +464,276 @@ rv_sched_check(
 		zc_internal_error(__FILE__, __LINE__, "the order of a region breaks a dependency");
 }
 
+/*
+ * Returns the cycles the model of table takes for the count instructions of
+ * one region issued in order, followed by the conditional branch branch (NULL
+ * when none follows the region): the cycle from which what comes after could
+ * issue.
+ */
+int
+rv_sched_cost(
+	const struct rv_tune *table,
+	const struct cg_inst *insts,
+	uint32_t count,
+	const uint32_t *order,
+	const struct cg_inst *branch)
+{
+	struct rv_sched_node nodes[RV_SCHED_REGION_LIMIT];
+	struct rv_sched_node tail;
+	const struct rv_sched_node *tail_node;
+	uint32_t index;
+	int cost;
+
+	/* The arrays hold one region at most. */
+	if (count > RV_SCHED_REGION_LIMIT)
+		zc_internal_error(__FILE__, __LINE__, "region longer than the limit");
+
+	/* Describes each instruction, and the branch that ends the block. */
+	for (index = 0; index < count; index++)
+		rv_sched_describe(&insts[index], &nodes[index]);
+
+	tail_node = NULL;
+	if (branch != NULL) {
+		rv_sched_describe(branch, &tail);
+		tail_node = &tail;
+	}
+
+	cost = rv_sched_order_cost(table, nodes, order, count, tail_node);
+	return cost;
+}
+
+/* Reads the registers, the expansion and the memory use of an instruction into a node. */
+static void
+rv_sched_describe(
+	const struct cg_inst *inst,
+	struct rv_sched_node *node)
+{
+	unsigned index;
+	unsigned kind;
+
+	/* The registers it reads and writes. */
+	rv_sched_regs(inst, &node->uses, &node->defs);
+	node->is_memory = rv_sched_is_memory(inst);
+
+	/* Most instructions are one machine instruction. */
+	kind = rv_sched_class(inst);
+	node->step[0] = (unsigned char)kind;
+	node->step_count = 1;
+
+	/* A constant, an address and a thread-local offset are built in several. */
+	switch (inst->opcode) {
+	case RV_LI:
+		node->step_count = rv_inst_length(inst) / 4U;
+		for (index = 0; index < node->step_count; index++)
+			node->step[index] = RV_SC_INT;
+		break;
+
+	case RV_LA:
+		node->step_count = 2;
+		node->step[0] = RV_SC_INT;
+		node->step[1] = (unsigned char)kind;
+		break;
+
+	case RV_TLS_LE:
+		node->step_count = 3;
+		node->step[1] = RV_SC_INT;
+		node->step[2] = RV_SC_INT;
+		break;
+
+	case RV_TLS_IE:
+		node->step_count = 3;
+		node->step[0] = RV_SC_INT;
+		node->step[1] = RV_SC_LOAD;
+		node->step[2] = RV_SC_INT;
+		break;
+
+	default:
+		break;
+	}
+}
+
+/* Empties the model: nothing is in flight. */
+static void
+rv_sched_start(
+	struct rv_sched_state *state)
+{
+	unsigned index;
+
+	/* The first instruction can issue at once and has nothing to pair with. */
+	state->floor = 0;
+	state->previous = -1;
+	state->last_memory = RV_SCHED_NEVER;
+	state->pair_class = RV_SC_LIMIT;
+	state->pair_defs = 0;
+
+	/* Every register can be read and every class is free. */
+	for (index = 0; index < RV_SCHED_REGISTERS; index++)
+		state->ready[index] = 0;
+	for (index = 0; index < RV_SC_LIMIT; index++)
+		state->next[index] = 0;
+}
+
+/*
+ * Issues one machine instruction of class kind in the model and returns the
+ * cycle it issues at; may_follow says it can issue in the same cycle as the
+ * one before it.
+ */
+static int
+rv_sched_step(
+	const struct rv_tune *table,
+	struct rv_sched_state *state,
+	unsigned kind,
+	uint64_t uses,
+	uint64_t defs,
+	int may_follow)
+{
+	const struct rv_class_timing *timing;
+	unsigned index;
+	int operands;
+	int cycle;
+
+	/* The registers it reads, its class and, for some classes, the last memory access hold it back. */
+	timing = &table->timing[kind];
+	operands = 0;
+	for (index = 0; index < RV_SCHED_REGISTERS; index++) {
+		if ((uses & ((uint64_t)1 << index)) != 0 && state->ready[index] > operands)
+			operands = state->ready[index];
+	}
+
+	cycle = state->floor;
+	if (operands > cycle)
+		cycle = operands;
+	if (timing->repeat != 0 && state->next[kind] > cycle)
+		cycle = state->next[kind];
+	if (timing->waits_memory != 0 && state->last_memory + (int)table->memory_wait > cycle)
+		cycle = state->last_memory + (int)table->memory_wait;
+
+	/* A pair of the table issues with the older one, when the younger neither reads nor writes its result and can read its own operands by then. */
+	if (may_follow != 0 &&
+	    state->pair_class < RV_SC_LIMIT &&
+	    table->pair[state->pair_class][kind] != 0 &&
+	    ((uses | defs) & state->pair_defs) == 0 &&
+	    operands <= state->previous) {
+		cycle = state->previous;
+	}
+
+	if (cycle + (int)timing->busy > state->floor)
+		state->floor = cycle + (int)timing->busy;
+
+	/* An integer instruction or a branch issued soon after a memory access lets nothing pass before it. */
+	if (kind == RV_SC_INT || kind == RV_SC_BRANCH) {
+		if (cycle - state->last_memory < (int)table->memory_hold &&
+		    state->last_memory + (int)table->memory_hold > state->floor) {
+			state->floor = state->last_memory + (int)table->memory_hold;
+		}
+	}
+
+	/* Records when the result can be read, the memory access and the class that was used. */
+	for (index = 0; index < RV_SCHED_REGISTERS; index++) {
+		if ((defs & ((uint64_t)1 << index)) != 0)
+			state->ready[index] = cycle + (int)timing->latency;
+	}
+
+	if (kind == RV_SC_LOAD || kind == RV_SC_STORE || kind == RV_SC_FLOAD || kind == RV_SC_FSTORE)
+		state->last_memory = cycle;
+	if (timing->repeat != 0)
+		state->next[kind] = cycle + (int)timing->repeat;
+
+	state->previous = cycle;
+	state->pair_class = kind;
+	state->pair_defs = defs;
+	return cycle;
+}
+
+/* Issues the machine instructions of one instruction and returns the cycle the first issues at. */
+static int
+rv_sched_issue(
+	const struct rv_tune *table,
+	struct rv_sched_state *state,
+	const struct rv_sched_node *node)
+{
+	uint64_t uses;
+	unsigned index;
+	int may_follow;
+	int first;
+	int cycle;
+
+	/* Only an instruction of one machine instruction can be the younger of a pair. */
+	may_follow = 0;
+	if (node->step_count == 1)
+		may_follow = 1;
+
+	/* The first step reads the instruction's operands, each later one the register the step before it wrote. */
+	first = 0;
+	uses = node->uses;
+	for (index = 0; index < node->step_count; index++) {
+		cycle = rv_sched_step(table, state, node->step[index], uses, node->defs, may_follow);
+		if (index == 0)
+			first = cycle;
+		uses = node->defs;
+	}
+
+	/* Succeeded: the cycle the instruction started at. */
+	return first;
+}
+
+/* Returns the cost of a region issued in order, with the branch tail after it (NULL when none). */
+static int
+rv_sched_order_cost(
+	const struct rv_tune *table,
+	const struct rv_sched_node *nodes,
+	const uint32_t *order,
+	uint32_t count,
+	const struct rv_sched_node *tail)
+{
+	struct rv_sched_state state;
+	uint32_t position;
+
+	/* Issues the instructions in order into an empty model. */
+	rv_sched_start(&state);
+	for (position = 0; position < count; position++)
+		rv_sched_issue(table, &state, &nodes[order[position]]);
+
+	if (tail != NULL)
+		rv_sched_issue(table, &state, tail);
+
+	/* Succeeded: the cycle from which what follows could issue. */
+	return state.floor;
+}
+
+/*
+ * Tells whether an instruction that follows another must stay after it, given
+ * the registers and the memory use of both: 1 or 0.
+ */
+static int
+rv_sched_sets_depend(
+	uint64_t first_uses,
+	uint64_t first_defs,
+	int first_memory,
+	uint64_t second_uses,
+	uint64_t second_defs,
+	int second_memory)
+{
+	/* The second reads what the first writes. */
+	if ((first_defs & second_uses) != 0)
+		return 1;
+
+	/* The second writes what the first reads. */
+	if ((first_uses & second_defs) != 0)
+		return 1;
+
+	/* Both write the same register. */
+	if ((first_defs & second_defs) != 0)
+		return 1;
+
+	/* No access to memory passes another. */
+	if (first_memory != 0 && second_memory != 0)
+		return 1;
+
+	/* Succeeded: the two may be exchanged. */
+	return 0;
+}
+
 /* Adds one register of an allocated function to a set; CG_REG_NONE names none. */
 static void
 rv_sched_add_register(
@@ -482,31 +803,16 @@ rv_sched_depend(
 	uint64_t second_defs;
 	int first_memory;
 	int second_memory;
+	int depends;
 
-	/* Takes the registers each of the two reads and writes. */
+	/* Takes the registers each of the two reads and writes, and whether each accesses memory. */
 	rv_sched_regs(first, &first_uses, &first_defs);
 	rv_sched_regs(second, &second_uses, &second_defs);
-
-	/* The second reads what the first writes. */
-	if ((first_defs & second_uses) != 0)
-		return 1;
-
-	/* The second writes what the first reads. */
-	if ((first_uses & second_defs) != 0)
-		return 1;
-
-	/* Both write the same register. */
-	if ((first_defs & second_defs) != 0)
-		return 1;
-
-	/* No access to memory passes another. */
 	first_memory = rv_sched_is_memory(first);
 	second_memory = rv_sched_is_memory(second);
-	if (first_memory != 0 && second_memory != 0)
-		return 1;
 
-	/* Succeeded: the two may be exchanged. */
-	return 0;
+	depends = rv_sched_sets_depend(first_uses, first_defs, first_memory, second_uses, second_defs, second_memory);
+	return depends;
 }
 
 /* Orders the count instructions of a block from start, a run between barriers. */

@@ -345,6 +345,12 @@ int rv_sched_order_is_valid(const struct cg_inst *insts, uint32_t count, const u
 void rv_sched_check(const struct cg_inst *insts, uint32_t count, const uint32_t *order);
 
 /*
+ * Returns the cycles the issue model of table takes for one region issued in
+ * order, followed by the conditional branch branch (NULL when none follows).
+ */
+int rv_sched_cost(const struct rv_tune *table, const struct cg_inst *insts, uint32_t count, const uint32_t *order, const struct cg_inst *branch);
+
+/*
  * Assembly text (rv_emit.c)
  */
 
