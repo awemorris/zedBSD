@@ -176,6 +176,15 @@ struct ghci_gsi1_options {
 	uint32_t no_transcendental;
 
 	/*
+	 * Nonzero when the GPU has lw.x and texf.x (GHCI 1.1, CAP_LOAD_EXEC),
+	 * which the fragment helper and killed lanes make too; there a plain
+	 * lw or texf gives those lanes 0.  A fragment program then takes the
+	 * .x form for the accesses whose address those lanes may use
+	 * (gsi1-memory.c), and every reload of a spilled value is lw.x.
+	 */
+	uint32_t load_exec;
+
+	/*
 	 * A vertex program: nonzero has_attribute_map gives each location's
 	 * bound attribute's components (its format's, 1 to 4; 0 for a
 	 * location without an attribute), in place of the variables'; bit L
