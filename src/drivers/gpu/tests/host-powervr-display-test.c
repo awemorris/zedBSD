@@ -294,8 +294,10 @@ case_present_during_commit(
 	struct powervr_display_resource *primary;
 	struct powervr_display_resource *first;
 	struct powervr_display_resource *second;
+	struct powervr_display_resource *resource;
 	uint64_t lease;
 	uint64_t sequence;
+	int shown;
 	int error;
 
 	/* A lease with a commit in flight. */
@@ -330,8 +332,10 @@ case_present_during_commit(
 	state.dst_height = TEST_VIDEO_HEIGHT;
 	state.wait_fd = -1;
 	count = 0U;
-	error = commit_plane_stage(&board_display, session, second, &state, freed, &count);
+	error = commit_plane_check(&board_display, session, second, &state, &resource, &shown);
 	check(error == 0, "after: staged during the frame");
+	if (error == 0)
+		commit_plane_apply(&board_display, &state, resource, shown, freed, &count);
 	board_display.sequence--;
 
 	/* The present after it writes it and adopts its number only with that write. */
