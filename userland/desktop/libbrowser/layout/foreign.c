@@ -624,6 +624,11 @@ layout_svg_foreign_fit(
 	if (geometry[3] < 0.0f)
 		geometry[3] = 0.0f;
 
+	/* The rectangle and the viewport are what a script's computed values are taken against. */
+	memcpy(fo->rect, geometry, sizeof(fo->rect));
+	fo->view[0] = viewport[2];
+	fo->view[1] = viewport[3];
+
 	/*
 	 * The transforms from the innermost out (their percentages of the viewport, or of the rectangle for a transform-box
 	 * that is the bounding box), then the viewBox's: where the top left goes, and the linear part the box is scaled and

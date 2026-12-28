@@ -2487,6 +2487,19 @@ int page_svg_coverage(const struct page_svg_picture *picture, const struct page_
 void page_svg_picture_retain(struct page_svg_picture *picture);
 void page_svg_picture_release(struct page_svg_picture *picture);
 const struct dom_element *page_svg_hit(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, float x, float y);
+
+/*
+ * Where an element inside an svg is: the rectangle around it in the picture's pixels, its bounding box in its own user
+ * space (x, y, width, height) and the size of the viewport its percentage lengths are of.
+ */
+struct page_svg_place {
+	float rect[4];
+	float box[4];
+	float view[2];
+};
+
+int page_svg_place(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, const struct dom_element *element, struct page_svg_place *place);
+int page_svg_element_place(const struct layout_tree *tree, const struct dom_element *element, struct layout_rect *rect, const struct layout_box **svg_box, struct page_svg_place *place);
 struct dom_node *page_hit_svg(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 int page_hit_target(struct page *page, int x, int y, int make, struct dom_node **node, int *blank);
 struct dom_node *page_hit_list_box(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
