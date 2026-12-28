@@ -3887,9 +3887,7 @@ computed_write_used(
 		for (axis = 0; error == 0 && axis < 2; axis++) {
 			origin = &style->perspective_origin[axis];
 			size = box->block ? (axis == 0 ? box->width : box->height) * (double)(style->zoom_base > 0.0f ? style->zoom_base : 1.0f) : 0.0;
-			val = origin->value;
-			if (origin->unit == CSS_UNIT_PERCENT)
-				val = origin->value * size / 100.0 + origin->offset;
+			val = (double)css_length_at(origin, (float)size);
 			if (axis != 0)
 				error = computed_ascii(" ", out);
 			if (error == 0)
@@ -3988,9 +3986,7 @@ computed_write_svg(
 	error = 0;
 	for (axis = 0; error == 0 && axis < 2; axis++) {
 		origin = &style->transform_origin[axis];
-		value = origin->value;
-		if (origin->unit == CSS_UNIT_PERCENT)
-			value = origin->value * (axis == 0 ? width : height) / 100.0 + origin->offset;
+		value = (double)css_length_at(origin, (float)(axis == 0 ? width : height));
 		if (axis != 0)
 			error = computed_ascii(" ", out);
 		if (error == 0)
@@ -4056,9 +4052,7 @@ computed_write_origin(
 	for (axis = 0; error == 0 && axis < 2; axis++) {
 		origin = &style->transform_origin[axis];
 		size = box->block ? (axis == 0 ? box->width : box->height) * (double)(style->zoom_base > 0.0f ? style->zoom_base : 1.0f) : 0.0;
-		value = origin->value;
-		if (origin->unit == CSS_UNIT_PERCENT)
-			value = origin->value * size / 100.0 + origin->offset;
+		value = (double)css_length_at(origin, (float)size);
 		if (axis != 0)
 			error = computed_ascii(" ", out);
 		if (error == 0)

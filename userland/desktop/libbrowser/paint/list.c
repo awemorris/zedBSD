@@ -9983,12 +9983,8 @@ list_image_fit(
 
 	/* object-position places it in the content box: a percentage of the free room, or a length from the edge. */
 	position = box->style->object_position;
-	left = (layout_unit)((float)(box->width - width) * position[0].value / 100.0f) + layout_from_px(position[0].offset);
-	top = (layout_unit)((float)(box->height - height) * position[1].value / 100.0f) + layout_from_px(position[1].offset);
-	if (position[0].unit == CSS_UNIT_PX)
-		left = layout_from_px(position[0].value);
-	if (position[1].unit == CSS_UNIT_PX)
-		top = layout_from_px(position[1].value);
+	left = list_background_offset(&position[0], box->width - width);
+	top = list_background_offset(&position[1], box->height - height);
 
 	/* What reaches beyond the content box is clipped. */
 	area.x = x;
@@ -11150,6 +11146,12 @@ list_background_offset(
 	/* A percentage of the room (which is negative for a tile larger than its area). */
 	if (position->unit == CSS_UNIT_PERCENT) {
 		offset = (layout_unit)((float)room * position->value / 100.0f) + layout_from_px(position->offset);
+		return offset;
+	}
+
+	/* A kept calculation, measured against the room. */
+	if (css_length_relative(position)) {
+		offset = layout_from_px(css_length_at(position, layout_to_px(room)));
 		return offset;
 	}
 
@@ -14093,12 +14095,8 @@ list_vt_fit(
 	*width = (layout_unit)((float)picture->width * scale);
 	*height = (layout_unit)((float)picture->height * scale);
 	position = box->style->object_position;
-	*left = (layout_unit)((float)(box->width - *width) * position[0].value / 100.0f) + layout_from_px(position[0].offset);
-	*top = (layout_unit)((float)(box->height - *height) * position[1].value / 100.0f) + layout_from_px(position[1].offset);
-	if (position[0].unit == CSS_UNIT_PX)
-		*left = layout_from_px(position[0].value);
-	if (position[1].unit == CSS_UNIT_PX)
-		*top = layout_from_px(position[1].value);
+	*left = list_background_offset(&position[0], box->width - *width);
+	*top = list_background_offset(&position[1], box->height - *height);
 }
 
 /* Paints the old or new image of a name into the box of its pseudo-element. */
