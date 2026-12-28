@@ -85,7 +85,8 @@ static unsigned failures;
 static unsigned pages;
 
 static void console_cb(void *context, struct browser_view *source, int level, const char *text, size_t length);
-static int create_view(void *stack_base);
+static int run_suites(void *stack_base, int threading);
+static int create_view(void *stack_base, int threading);
 static void load(const char *html, const char *setup);
 static void settle(void);
 static void named(const char *name);
@@ -107,6 +108,8 @@ static void test_colors(void);
 static void test_textarea(void);
 static void test_offsets(void);
 static void test_editing(void);
+static void test_right_to_left(void);
+static void test_two_texts(void);
 static void test_fallback(void);
 static void test_frames(void);
 
@@ -165,22 +168,13 @@ main(
 		return 2;
 	}
 
-	/* Creates the view every case loads its page in. */
-	error = create_view(stack_base);
-	if (error != 0) {
-		printf("FAIL: create_view (%d)\n", error);
+	/* Runs the suites in a view of this thread, and in one of its own threads as a window's program has. */
+	error = run_suites(stack_base, BROWSER_THREADING_CALLER);
+	if (error != 0)
 		return 2;
-	}
-
-	/* Runs the suites, each case in a page of its own. */
-	test_field();
-	test_colors();
-	test_textarea();
-	test_offsets();
-	test_editing();
-	test_fallback();
-	test_frames();
-	browser_view_destroy(view);
+	error = run_suites(stack_base, BROWSER_THREADING_OWN);
+	if (error != 0)
+		return 2;
 
 	/* Reports summary and exit status. */
 	printf("browser-control-compose-ground-host-test: %s (%u of %u failed)\n",
@@ -191,6 +185,38 @@ main(
 		return 1;
 
 	/* Succeeded: all checks passed. */
+	return 0;
+}
+
+/* Runs every suite in a view whose pages run where threading says. */
+static int
+run_suites(
+	void *stack_base,
+	int threading)
+{
+	int error;
+
+	/* Creates the view every case loads its page in. */
+	printf("threading %d\n", threading);
+	error = create_view(stack_base, threading);
+	if (error != 0) {
+		printf("FAIL: create_view (%d)\n", error);
+		return error;
+	}
+
+	/* The suites, each case in a page of its own. */
+	test_field();
+	test_colors();
+	test_textarea();
+	test_offsets();
+	test_editing();
+	test_right_to_left();
+	test_two_texts();
+	test_fallback();
+	test_frames();
+	browser_view_destroy(view);
+
+	/* Succeeded: the suites ran. */
 	return 0;
 }
 
@@ -458,6 +484,59 @@ test_editing(void)
 	truth("edit-scaled-pixels", count_pixels(0xffb6d2f5U) > 500);
 }
 
+/* Tests a textarea and an editing host that run from the right. */
+static void
+test_right_to_left(void)
+{
+	static const char *const pages_html[] = {
+		"<textarea class=h dir=rtl style='" BARE ";width:300px;height:40px'></textarea>",
+		"<div class=h dir=rtl contenteditable style='" BARE ";width:300px'><br></div>"
+	};
+	const struct item *whole;
+	const struct item *focus;
+	size_t index;
+
+	/* The part converted, the last two of three characters, is at the left of the whole, which ends at the right of the line. */
+	for (index = 0; index < 2; index++) {
+		load(pages_html[index], "");
+		ime_at("\xd7\x90\xd7\x91\xd7\x92", 2, 6);
+		read_list();
+		whole = find_rect(LIGHT_GROUND, 0);
+		focus = find_rect(LIGHT_FOCUS_GROUND, 0);
+		truth("rtl-whole", whole != NULL && whole->x + whole->width > 299.0f && whole->x + whole->width < 300.5f);
+		truth("rtl-focus", whole != NULL && focus != NULL && focus->width < whole->width - 4.0f &&
+		    focus->x > whole->x - 0.5f && focus->x < whole->x + 0.5f);
+		truth("rtl-no-caret", count_carets(NULL) == 0);
+	}
+}
+
+/* Tests composed text a page splits into two text nodes: the underline over both and the highlight of the part converted. */
+static void
+test_two_texts(void)
+{
+	/* The page splits what is composed after its first character at each input. */
+	load("<div class=h contenteditable style='" BARE "'>ab</div>",
+	    CARET_END "h.addEventListener('input',function(){var t=h.lastChild;if(t.length>2)t.splitText(t.length-2)});");
+	named("F2");
+	ime("knj");
+	read_list();
+	truth("two-reading-no-ground", count_compose() == 0);
+	truth("two-reading-underline", count_rects(PAGE_INK, 19.2f, 9.6f) == 1 && count_rects(PAGE_INK, 28.8f, 19.2f) == 1);
+	truth("two-reading-caret", count_carets(PAGE_INK) == 1);
+
+	/* The part being converted, in both of them. */
+	ime_at("knj", 0, 2);
+	read_list();
+	truth("two-focus-no-ground", count_compose() == 0);
+	truth("two-focus-highlight", count_rects(HIGHLIGHT, 19.2f, 9.6f) == 1 && count_rects(HIGHLIGHT, 28.8f, 9.6f) == 1);
+
+	/* Committed, no line stays. */
+	commit("knj");
+	read_list();
+	truth("two-committed", count_rects(PAGE_INK, -1.0f, 9.6f) == 0 && count_rects(PAGE_INK, -1.0f, 19.2f) == 0 &&
+	    count_rects(HIGHLIGHT, -1.0f, -1.0f) == 0);
+}
+
 /* Tests where an editing host takes no marks: the underline and the highlight stay as they were. */
 static void
 test_fallback(void)
@@ -562,10 +641,11 @@ console_cb(
 	output[output_used] = '\0';
 }
 
-/* Creates a focused headless view. */
+/* Creates a focused headless view whose pages run where threading says. */
 static int
 create_view(
-	void *stack_base)
+	void *stack_base,
+	int threading)
 {
 	struct browser_view_options options;
 	struct browser_callbacks callbacks;
@@ -591,6 +671,7 @@ create_view(
 	options.width = VIEW_WIDTH;
 	options.height = VIEW_HEIGHT;
 	options.fetch = BROWSER_FETCH_AT_ONCE;
+	options.threading = threading;
 
 	/* Creates the view and gives it the focus the keys need. */
 	error = browser_view_create(&options, &view);
