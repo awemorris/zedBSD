@@ -5,7 +5,8 @@
 # of a document no page was kept of loads that entry's own URL and gives its state.  The values expected are what HTML
 # says and Chromium does (but that an entry's scroll is restored for the one the document was left at only).  Also that a
 # script's reload of a page a form's POST brought posts it again, from where it was posted first.  Uses a local server on
-# two ports.  tests/browser-history-entries-host-test.c checks the program's browser_view_go and browser_view_can_go.  Last line: browser-history-entries-host-test: PASS or FAIL.
+# two ports.  tests/browser-history-entries-host-test.c checks the program's browser_view_go and browser_view_can_go.
+# Last line: browser-history-entries-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser LINUX_BUILD=dir sh tests/browser-history-entries-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -57,6 +58,8 @@ addEventListener('keydown', function (e) {
 	if (e.key === 'y') location.hash = 'y';
 	if (e.key === 's') scrollTo(0, 700);
 	if (e.key === 't') scrollTo(0, 300);
+	if (e.key === 'c') location.replace('/third');
+	if (e.key === 'r') location.reload();
 });
 </script>"""
 
@@ -131,7 +134,7 @@ def full(name, next='/second', tall=False):
     return FULL % {'name': name, 'next': next, 'tall': tall, 'style': 'body { margin: 0; height: 6000px }' if tall else ''}
 
 # Each path's page, and whether it is sent with no-store.
-PAGES = {'/first': (full('first'), False), '/second': (full('second'), False),
+PAGES = {'/first': (full('first'), False), '/second': (full('second'), False), '/third': (full('third'), False),
          '/nsfirst': (full('first'), True), '/nsboth': (full('first', '/nssecond'), True), '/nssecond': (full('second'), True),
          '/turn': (full('first'), True), '/stay': (full('stay'), False), '/away': (full('first'), True),
          '/tall': (full('tall', tall=True), True), '/other': (OTHER, False),
@@ -275,6 +278,14 @@ check turn n,b,z,f,z,b,z "$read1,second script null - 2,stay script null - 2,sec
 # The scroll kept for a step is that of the entry the document was left at.
 check scroll_left s,p,t,n,b,z "tall script null - 1,y 0,second script null - 3,tall script one ?one 3,y 300" /tall
 check scroll_other s,p,t,n,h,z "tall script null - 1,y 0,second script null - 3,tall script null - 3,y 0" /tall
+# A document replaced at one of its entries gives up that entry alone: the others stay, and are loaded again, even from a
+# page that would be kept.  One replaced that has no other is replaced whole, and a reload splits nothing off.
+check replace n,a,p,c,z,b,z,b,z "$read1,second script null - 2,third script null - 3,second script zero - 3,first shown null - 3"
+check replace_ns n,a,p,c,z,b,z,b,z "$read1,second script null - 2,third script null - 3,second script zero - 3,first script null - 3" /nsboth
+check replace_mid n,p,q,b,z,c,z,f,z,h,z "$read1,second script null - 2,second popstate one ?one 4,third script null - 4,second script two ?two 4,second script null - 4"
+check replace_first p,b,z,c,z,f,z "$read1,first popstate null - 2,third script null - 2,first script one ?one 2"
+check replace_one n,c,z,b,z "$read1,second script null - 2,third script null - 2,first shown null - 2"
+check reload_entries p,r,z,b,z "$read1,first script one ?one 2,first popstate null - 2"
 # A reload a page's script asks for posts again what brought the page, from where it was posted first: the other site's
 # page's POST does not send the Strict cookie the second time either, and the site's own page's does.
 other='posted POST v=1 cookie=- origin=http://127.0.0.1:A referer=http://127.0.0.1:A/'

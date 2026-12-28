@@ -1138,6 +1138,8 @@ struct page {
 	int no_store;
 	/* The document is what a POST brought (the view asks for it again only by sending a POST anew). */
 	int posted;
+	/* The document is a reload of its step's, whose entries it takes (the view does not make steps of their own of them). */
+	int history_reloaded;
 	/* How the document being loaded at once was reached, for its navigation entry (NULL: "navigate"). */
 	const char *navigation_type;
 	/* The page is being closed for good (page_close): its synchronous requests fail at once. */
