@@ -143,7 +143,9 @@ struct audiod_device {
 	uint32_t lead_bytes;
 	uint64_t written;		/* device bytes mixed so far */
 	uint64_t consumed;		/* device bytes the device has taken */
-	int64_t timer_next_ns;		/* without a device: when the next period is due */
+	int64_t timer_next_ns;		/* without a device: when the next period is due; resting: when a start may be tried */
+	int64_t busy_ns;		/* when something last needed the device to run */
+	int resting;			/* stopped while nothing needs it */
 	int capture;			/* the device records */
 	int capture_started;		/* recording has been started */
 	uint8_t *scratch;		/* one period in device format */
@@ -205,6 +207,7 @@ void audiod_route_tick(int64_t now_ns);
 int audiod_route_timeout_ms(int64_t now_ns);
 int audiod_route_media_to_device(void);
 int audiod_route_output_exists(void);
+int audiod_route_call_flows(void);
 int audiod_route_capture_allowed(const struct audiod_client *client);
 int audiod_route_stream_plays(const struct audiod_stream *stream);
 uint32_t audiod_route_stream_gain(const struct audiod_stream *stream);

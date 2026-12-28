@@ -463,6 +463,21 @@ audiod_route_media_to_device(
 }
 
 /*
+ * Tells whether a call's voice flows through the PC now, which keeps the
+ * device running whatever the streams do.
+ */
+int
+audiod_route_call_flows(
+	void)
+{
+	int flowing;
+
+	/* The flow's own answer. */
+	flowing = route_flowing();
+	return flowing;
+}
+
+/*
  * Tells whether a client may record now: while a call is set, the
  * microphone carries the user's side of it, so only the seat's user and
  * root (and the daemon) record.

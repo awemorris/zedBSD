@@ -228,6 +228,18 @@ program that is meant to open `/dev/dspN`.
   (its encoding and rate, stereo before mono): beside playback on the same
   unit through `SET_IFORMAT`, on another unit through its own descriptor.
 
+- When nothing has needed the device for 5 seconds, `audiod` stops it (it
+  *rests*) and waits for its clients only. Needed means: the feedback sound
+  is playing, a stream is running that is neither held nor broken (playback
+  or capture, draining included), or a call's voice flows. Resting stops
+  playback and capture (`KERN_AUDIO_FLUSH`). The next sound mixes one
+  silent fragment and the first fragment of sound, then starts the device
+  (`SET_TRIGGER`), so the sound is heard one fragment after the start; a
+  refused start is tried again 100 ms later. A drain still waiting when
+  the device's byte count starts over (a rest, or a device closed) is
+  counted again from the next period. A device played with `write()`
+  does not rest.
+
 `audiod` tracks `/dev/dsp0` to `/dev/dsp6`.
 
 ### 4.2 Format negotiation
