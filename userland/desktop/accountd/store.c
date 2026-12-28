@@ -134,6 +134,7 @@ accept_client(
 	int status;
 	size_t i;
 
+	/* The client that waits. */
 	descriptor = accept(store->listener, NULL, NULL);
 	if (descriptor < 0)
 		return;

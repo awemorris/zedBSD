@@ -189,6 +189,7 @@ standard_descriptors(
 {
 	int descriptor;
 
+	/* Each open takes the lowest free number. */
 	for (;;) {
 		descriptor = open("/dev/null", O_RDWR);
 		if (descriptor < 0)
@@ -208,6 +209,7 @@ parse_options(
 {
 	int letter;
 
+	/* What is used without options. */
 	options->debug = 0;
 	options->socket = ACP_SOCKET_PATH;
 	options->directory = AC_DIRECTORY;
@@ -318,6 +320,7 @@ open_socket(
 	int descriptor;
 	int status;
 
+	/* The address of the path, which has little room. */
 	length = strlen(path);
 	if (length >= sizeof(address.sun_path)) {
 		errno = ENAMETOOLONG;
@@ -553,8 +556,11 @@ clock_milliseconds(
 	struct timespec now;
 	int status;
 
+	/* A clock that fails gives the start of time, so that limits run out. */
 	status = clock_gettime(CLOCK_MONOTONIC, &now);
 	if (status != 0)
 		return 0;
+
+	/* Succeeded: the time. */
 	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }

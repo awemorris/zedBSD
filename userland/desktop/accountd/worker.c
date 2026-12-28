@@ -64,6 +64,7 @@ send_all(
 	size_t done;
 	ssize_t sent;
 
+	/* As much as the socket takes each time. */
 	done = 0;
 	while (done < length) {
 		sent = send(job, bytes + done, length - done, MSG_NOSIGNAL);

@@ -313,6 +313,7 @@ ac_net_run(
 	/* One round for each event. */
 	memset(children, 0, sizeof(children));
 	for (;;) {
+		/* Told to end. */
 		if (net_ending)
 			break;
 
@@ -500,6 +501,7 @@ put_le32(
 {
 	unsigned i;
 
+	/* One byte at a time. */
 	for (i = 0; i < 4U; i++)
 		bytes[i] = (unsigned char)(value >> (8U * i));
 }
@@ -512,9 +514,12 @@ get_le32(
 	uint32_t value;
 	unsigned i;
 
+	/* One byte at a time. */
 	value = 0;
 	for (i = 0; i < 4U; i++)
 		value |= (uint32_t)bytes[i] << (8U * i);
+
+	/* Succeeded: the number. */
 	return value;
 }
 
@@ -526,9 +531,12 @@ clock_milliseconds(
 	struct timespec now;
 	int status;
 
+	/* A clock that fails gives the start of time, so that limits run out. */
 	status = clock_gettime(CLOCK_MONOTONIC, &now);
 	if (status != 0)
 		return 0;
+
+	/* Succeeded: the time. */
 	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
@@ -572,6 +580,7 @@ net_reap(
 	int status;
 	unsigned i;
 
+	/* One ended worker each round, until none is left to wait for. */
 	for (;;) {
 		ended = waitpid(-1, &status, WNOHANG);
 		if (ended <= 0)
