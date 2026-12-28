@@ -197,6 +197,7 @@ $(eval $(call KEILAND_FREEBSD_DATA,share/keiland/wallpapers/Birch-Lake.png,userl
 $(eval $(call KEILAND_FREEBSD_DATA,share/keiland/wallpapers/Lakeside.png,userland/desktop/wallpapers/Lakeside.png))
 $(eval $(call KEILAND_FREEBSD_DATA,share/keiland/wallpapers/Tokyo-Dawn.jpg,userland/desktop/wallpapers/Tokyo-Dawn.jpg))
 $(eval $(call KEILAND_FREEBSD_DATA,share/keiland/wallpapers/Tokyo-Morning.jpg,userland/desktop/wallpapers/Tokyo-Morning.jpg))
+$(eval $(call KEILAND_FREEBSD_DATA,share/keiland/wallpapers/Tokyo-Night.jpg,userland/desktop/wallpapers/Tokyo-Night.jpg))
 KEILAND_FREEBSD_ALL += $(KEILAND_FREEBSD_WALLPAPERS)
 KEILAND_FREEBSD_INSTALL += $(addprefix share/keiland/wallpapers/,$(addsuffix .png,$(filter-out Dawn,$(KEILAND_FREEBSD_WALLPAPER_NAMES))))
 
