@@ -1804,6 +1804,8 @@ void page_sheets_release(struct page *page);
 
 /* Web fonts (fonts.c). */
 void page_fonts_init(struct page *page);
+/* Tells the layout of the faces from number first on in the page's table, which a sheet brought: boxes that use one are laid out again. */
+void page_fonts_note_from(struct page *page, size_t first);
 int page_fonts_add_sheet(struct page *page, struct dom_document *document, const struct css_sheet *sheet);
 int page_fonts_add_frame(struct page *page, struct dom_document *document, const struct css_engine *engine);
 int page_fonts_install(struct page *page);
