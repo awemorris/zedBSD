@@ -45,10 +45,10 @@
 #define SOFTWARE_SHADOW_RUN	256
 
 /* The farthest a drop shadow's offset grows a group's rectangle, in pixels (a farther one is off any screen). */
+#define SOFTWARE_SHIFT_MAX	16384.0f
+
 /* The most pixels times steps a filter's program is run on (past it, a url() is not drawn). */
 #define SOFTWARE_PROGRAM_PIXELS_MAX	(1UL << 25)
-
-#define SOFTWARE_SHIFT_MAX	16384.0f
 
 /* The turns in a radian, for a conic ramp's place (as the gradient shader's). */
 #define SOFTWARE_TURNS_PER_RADIAN	0.15915494309189535f
