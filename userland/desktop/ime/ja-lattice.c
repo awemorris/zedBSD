@@ -620,12 +620,10 @@ ja_lattice_describe(
 	candidate = segment->candidates[index];
 	length = strlen(candidate);
 	words = &segment->words[index];
+	memset(words, 0, sizeof(*words));
 	words->last_lexeme = JA_MODEL_WORD_UNKNOWN;
-	words->last_start = 0;
 	words->content_bytes = (uint8_t)length;
 	words->content_units = (uint8_t)(segment->end - segment->start);
-	words->content_known = false;
-	words->user_choice = false;
 
 	/* A range that ends with a mark ends the sentence. */
 	code = lattice_unit_code(text, segment->end - 1U);
@@ -2955,6 +2953,7 @@ lattice_text(
 	bool word_choice;
 
 	/* The links run from the leftmost word to the rightmost, after the root word. */
+	memset(words, 0, sizeof(*words));
 	length = 0;
 	word_start = 0;
 	content_bytes = 0;
