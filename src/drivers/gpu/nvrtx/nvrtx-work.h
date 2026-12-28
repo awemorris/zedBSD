@@ -59,10 +59,24 @@
  * The sessions' own channels: their numbers on the graphics runlist (after
  * the driver's channels: the golden context 1, the scrubber 2, the compute
  * launch 3, the work channel 4, the copy channel 8) and how many there are
- * at most.
+ * at most.  Above them come the video decoder's channel, with room for one
+ * for each session's number, and then the video encoder's.
  */
 #define NVRTX_WORK_SESSION_CHID_FIRST	16U
-#define NVRTX_WORK_SESSION_CHANNELS	32U
+#define NVRTX_WORK_SESSION_CHANNELS	64U
+#define NVRTX_WORK_DECODER_CHID		80U
+#define NVRTX_WORK_ENCODER_CHID		144U
+
+/* The decoder's and the encoder's channel handles, in the channel family above the sessions' ones. */
+#define NVRTX_WORK_DECODER_HANDLE_CHANNEL	0xf1f00080U
+#define NVRTX_WORK_ENCODER_HANDLE_CHANNEL	0xf1f000c0U
+
+/* The sessions' numbers are one bit each of a 64-bit word, and no two kinds of channel share a number. */
+_Static_assert(NVRTX_WORK_SESSION_CHANNELS <= 64U, "the sessions' numbers are the bits of one 64-bit word");
+_Static_assert(NVRTX_WORK_SESSION_CHID_FIRST + NVRTX_WORK_SESSION_CHANNELS <= NVRTX_WORK_DECODER_CHID,
+    "the sessions' numbers end below the decoder's");
+_Static_assert(NVRTX_WORK_DECODER_CHID + NVRTX_WORK_SESSION_CHANNELS <= NVRTX_WORK_ENCODER_CHID,
+    "the decoder's numbers end below the encoder's");
 
 /* How many of a channel's last runs keep a record (their start and end stamps in the semaphore's page, and their submission's time). */
 #define NVRTX_WORK_RUN_RECORDS		64U
@@ -137,7 +151,7 @@ struct nvrtx_recover_view {
 	int stoppable;
 };
 
-int nvrtx_recover_chid_next(uint32_t used, uint32_t last, uint32_t count);
+int nvrtx_recover_chid_next(uint64_t used, uint32_t last, uint32_t count);
 int nvrtx_recover_culprit(const struct nvrtx_recover_view *views, uint32_t count, uint64_t now_us, uint64_t kill_end_us, uint32_t run_us);
 uint32_t nvrtx_recover_kill_state(int stopped, int reported, int reset, int freed);
 bool nvrtx_recover_stopped(uint32_t state, int busy);

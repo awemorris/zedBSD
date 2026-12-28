@@ -136,9 +136,6 @@
  */
 #define RUNTIME_RC_OFF_THE_BUS		79U
 
-/* The views the reaper takes: one per session's number, then the shared work channel. */
-#define RUNTIME_VIEWS			(NVRTX_WORK_SESSION_CHANNELS + 1U)
-
 /* What a queue entry is. */
 #define RUNTIME_ENTRY_FRAME		1U
 #define RUNTIME_ENTRY_MARKER		2U
@@ -394,7 +391,7 @@ nvrtx_runtime_session_close(
 
 	/* The number is free again only once the channel is gone. */
 	if (error == 0)
-		node->chid_used &= ~(1U << number);
+		node->chid_used &= ~((uint64_t)1U << number);
 
 	mutex_unlock(&node->channel_lock);
 
@@ -1464,9 +1461,9 @@ runtime_pick(
 	struct nvrtx_node *node,
 	struct nvrtx_work_channel **picked)
 {
-	struct nvrtx_recover_view views[RUNTIME_VIEWS];
-	struct nvrtx_work_channel *channels[RUNTIME_VIEWS];
-	struct nvrtx_session *owners[RUNTIME_VIEWS];
+	struct nvrtx_recover_view *views;
+	struct nvrtx_work_channel **channels;
+	struct nvrtx_session **owners;
 	struct nvrtx_work_channel *channel;
 	unsigned long enabled;
 	uint64_t kill_end;
@@ -1477,10 +1474,15 @@ runtime_pick(
 	/* Nothing is picked yet. */
 	*picked = NULL;
 
+	/* The arrays of this look, the node's (channel_lock is held). */
+	views = node->view_states;
+	channels = node->view_channels;
+	owners = node->view_owners;
+
 	/* The sessions' channels and the shared one, each with its state; one lost already is stopped first. */
 	enabled = spin_lock_irqsave(&node->queue_lock);
 
-	for (index = 0U; index < RUNTIME_VIEWS; index++) {
+	for (index = 0U; index < NVRTX_NODE_VIEWS; index++) {
 		owners[index] = NULL;
 		channels[index] = NULL;
 		if (index < NVRTX_WORK_SESSION_CHANNELS && node->channels[index] != NULL) {
@@ -1512,7 +1514,7 @@ runtime_pick(
 		return 1;
 
 	/* What each channel's GPU side shows. */
-	for (index = 0U; index < RUNTIME_VIEWS; index++) {
+	for (index = 0U; index < NVRTX_NODE_VIEWS; index++) {
 		views[index].busy = 0;
 		views[index].resident = 0;
 		if (channels[index] != NULL)
@@ -1522,20 +1524,20 @@ runtime_pick(
 	/* Whether any run waited its time; then the engine is asked which channel it holds. */
 	now = nvrtx_now_us();
 	kill_end = __atomic_load_n(&node->kill_end_us, __ATOMIC_ACQUIRE);
-	culprit = nvrtx_recover_culprit(views, RUNTIME_VIEWS, now, kill_end, NVRTX_NODE_RUN_US);
+	culprit = nvrtx_recover_culprit(views, NVRTX_NODE_VIEWS, now, kill_end, NVRTX_NODE_RUN_US);
 
 	/* No run has waited its time: nothing is to be stopped. */
 	if (culprit < 0)
 		return 0;
 
 	/* Asks the engine which busy channel it holds. */
-	for (index = 0U; index < RUNTIME_VIEWS; index++) {
+	for (index = 0U; index < NVRTX_NODE_VIEWS; index++) {
 		if (views[index].busy != 0)
 			views[index].resident = (int)nvrtx_work_channel_resident(node->gpu, channels[index]);
 	}
 
 	/* Picks again with the engine's answer. */
-	culprit = nvrtx_recover_culprit(views, RUNTIME_VIEWS, now, kill_end, NVRTX_NODE_RUN_US);
+	culprit = nvrtx_recover_culprit(views, NVRTX_NODE_VIEWS, now, kill_end, NVRTX_NODE_RUN_US);
 
 	/* No channel can be stopped: nothing is picked. */
 	if (culprit < 0)
@@ -1908,7 +1910,7 @@ runtime_channel(
 	if (made != NULL)
 		error = nvrtx_work_channel_open(node->gpu, made, NVRTX_WORK_SESSION_CHID_FIRST + (uint32_t)number);
 	if (error == 0) {
-		node->chid_used |= 1U << (uint32_t)number;
+		node->chid_used |= (uint64_t)1U << (uint32_t)number;
 		node->chid_last = (uint32_t)number;
 	} else if (made != NULL &&
 		   made->arena_made == 0 &&
@@ -1920,7 +1922,7 @@ runtime_channel(
 		made = NULL;
 	} else if (made != NULL) {
 		/* What the resource manager kept of a failed channel stays the device's, with its number. */
-		node->chid_used |= 1U << (uint32_t)number;
+		node->chid_used |= (uint64_t)1U << (uint32_t)number;
 		node->chid_last = (uint32_t)number;
 		made = NULL;
 	}

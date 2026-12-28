@@ -44,6 +44,9 @@ struct nvrtx_vk_session;
 /* The markers of supervised jobs the renderer holds at once (runtime.c). */
 #define NVRTX_NODE_MARKERS		64U
 
+/* The views the reaper takes of the channels: one per session's number, then the shared work channel. */
+#define NVRTX_NODE_VIEWS		(NVRTX_WORK_SESSION_CHANNELS + 1U)
+
 /*
  * How long a run of a session's may take on the GPU from its submission
  * (or from the end of the last stop, when later) before the recovery looks
@@ -346,6 +349,10 @@ struct nvrtx_node_perf {
  * The recovery (runtime.c): the reaper thread looks at the channels every
  * period, or when reaper_wake wakes it, and stops the one that holds the
  * graphics engine up; it holds channel_lock while it looks and stops.
+ * view_states, view_channels and view_owners are the working arrays of one
+ * look (runtime_pick): only the reaper thread takes a look, with
+ * channel_lock held, so no two looks use them at once.  They are here so
+ * the thread's stack need not hold them.
  * kill_end_us is when its last stop ended (atomically; a run's time counts
  * from it when later), kills_wanted is set at the start unless the boot
  * asked for no stop (nvrtx.kill=0), recovery_stuck once a stop left a
@@ -404,9 +411,12 @@ struct nvrtx_node {
 	struct nvrtx_node_entry markers[NVRTX_NODE_MARKERS];
 	int faulted;
 	struct mutex channel_lock;
-	uint32_t chid_used;
+	uint64_t chid_used;
 	uint32_t chid_last;
 	struct nvrtx_session *channels[NVRTX_WORK_SESSION_CHANNELS];
+	struct nvrtx_recover_view view_states[NVRTX_NODE_VIEWS];
+	struct nvrtx_work_channel *view_channels[NVRTX_NODE_VIEWS];
+	struct nvrtx_session *view_owners[NVRTX_NODE_VIEWS];
 	int channels_wanted;
 	struct wait_queue reaper_wake;
 	uint64_t kill_end_us;
