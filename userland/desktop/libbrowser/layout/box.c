@@ -2652,10 +2652,11 @@ layout_kind_of(
 	/*
 	 * An <input> or a <textarea> is a replaced box too, drawn by the
 	 * painting from its state: an atomic piece of its line when it is inline
-	 * or an inline block, as the user agent's sheet makes it.
+	 * or an inline block, as the user agent's sheet makes it.  An image
+	 * button that shows its picture is the picture's box, as an <img> is.
 	 */
 	kind->is_control = 0;
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT)
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT && !imaged)
 		kind->is_control = 1;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TEXTAREA)
 		kind->is_control = 1;
@@ -2942,7 +2943,7 @@ box_build_element(
 	/* A button whose display is inline-level is laid out as an inline block (HTML's button layout). */
 	layout_button_style(element, style);
 
-	/* The image of an <svg>, or of an <object> whose data decoded as an image, is kept for its box. */
+	/* The image of an <svg>, or of an <object> or an image button whose resource decoded as an image, is kept for its box. */
 	image = NULL;
 	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG && tree->image_lookup != NULL) {
 		started = 0;
@@ -2952,7 +2953,9 @@ box_build_element(
 		if (tree->construct_profile)
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 	}
-	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED) && tree->image_lookup != NULL) {
+	if (element->ns == DOM_NS_HTML && tree->image_lookup != NULL &&
+	    (element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED ||
+	    (element->tag == DOM_TAG_INPUT && dom_input_type(element) == DOM_INPUT_IMAGE))) {
 		started = 0;
 		if (tree->construct_profile)
 			started = layout_profile_construct_start();
