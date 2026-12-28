@@ -2982,6 +2982,8 @@ void css_engine_set_motions(struct css_engine *engine, struct css_motions *motio
  * restyling function with the style the previous engine kept for the element as the one before.  The previous engine must stay until then.
  */
 void css_engine_set_previous(struct css_engine *engine, struct css_engine *previous);
+/* The engine set previous (NULL: none), which may have one of its own. */
+struct css_engine *css_engine_previous(const struct css_engine *engine);
 /* Lets go of the styles kept for what the next ones change from (the engine set previous, and the styles of a whole drop): a layout is done. */
 void css_engine_settle(struct css_engine *engine);
 /* Tells whether the engine is to be made again: it made many entries of the table of kept calculations while the table has few free chunks. */

@@ -983,7 +983,7 @@ struct css_engine {
 	struct css_motions *motions;
 	/*
 	 * What a style changes from when the engine keeps it again since the last layout (css_engine_settle): the styles kept before all
-	 * were dropped at once, and those of the engine this one took the place of (css_engine_set_previous).
+	 * were dropped at once, and those of the engine this one took the place of (css_engine_set_previous), with that one's own.
 	 */
 	struct cascade_cached *before_table;
 	size_t before_capacity;
@@ -4370,6 +4370,14 @@ css_engine_set_previous(
 	struct css_engine *previous)
 {
 	engine->previous = previous;
+}
+
+/* Gives the engine an engine took the place of since the last layout (NULL: none). */
+struct css_engine *
+css_engine_previous(
+	const struct css_engine *engine)
+{
+	return engine->previous;
 }
 
 /* Lets go of what the styles changed from: the layout made of the styles is done (the engine set previous may go now). */
@@ -35005,34 +35013,34 @@ cascade_table_find(
 	return NULL;
 }
 
-/* Gives the style an element had at the last layout, of the ones moved aside or kept by the previous engine (the oldest first). */
+/*
+ * Gives the style an element had at the last layout, or the first one kept since when no layout was made of it: the oldest of the
+ * ones moved aside or kept by the engines this one took the place of, one after another.
+ */
 static const struct css_style *
 cascade_style_before(
 	struct css_engine *engine,
 	const struct dom_element *element)
 {
-	struct cascade_cached *found[3];
+	const struct cascade_cached *found;
+	const struct css_engine *at;
 	const struct css_style *result;
-	size_t index;
 
-	/* The oldest table first. */
-	found[0] = NULL;
-	found[1] = NULL;
-	if (engine->previous != NULL) {
-		found[0] = cascade_table_find(engine->previous->before_table, engine->previous->before_capacity, element);
-		found[1] = cascade_table_find(engine->previous->style_table, engine->previous->style_capacity, element);
-	}
-	found[2] = cascade_table_find(engine->before_table, engine->before_capacity, element);
-
-	/* The first style kept after the element last left the document (a mark of that clears what came before it). */
+	/* From the newest table to the oldest; the engine's own styles are not of before. */
 	result = NULL;
-	for (index = 0; index < 3U; index++) {
-		if (found[index] == NULL)
-			continue;
-		if (found[index]->stale == CASCADE_BEFORE_GONE)
-			result = NULL;
-		else if (result == NULL)
-			result = found[index]->style;
+	for (at = engine; at != NULL; at = at->previous) {
+		found = at != engine ? cascade_table_find(at->style_table, at->style_capacity, element) : NULL;
+
+		/* What was kept before the element last left the document (a mark tells) is no style to change from. */
+		if (found != NULL && found->stale == CASCADE_BEFORE_GONE)
+			return result;
+		if (found != NULL)
+			result = found->style;
+		found = cascade_table_find(at->before_table, at->before_capacity, element);
+		if (found != NULL && found->stale == CASCADE_BEFORE_GONE)
+			return result;
+		if (found != NULL)
+			result = found->style;
 	}
 	return result;
 }
@@ -35044,18 +35052,16 @@ cascade_before_drop(
 	const struct dom_element *element)
 {
 	struct cascade_cached *found;
+	struct css_engine *at;
 
-	found = cascade_table_find(engine->before_table, engine->before_capacity, element);
-	if (found != NULL)
-		found->stale = CASCADE_BEFORE_GONE;
-	if (engine->previous == NULL)
-		return;
-	found = cascade_table_find(engine->previous->before_table, engine->previous->before_capacity, element);
-	if (found != NULL)
-		found->stale = CASCADE_BEFORE_GONE;
-	found = cascade_table_find(engine->previous->style_table, engine->previous->style_capacity, element);
-	if (found != NULL)
-		found->stale = CASCADE_BEFORE_GONE;
+	for (at = engine; at != NULL; at = at->previous) {
+		found = cascade_table_find(at->before_table, at->before_capacity, element);
+		if (found != NULL)
+			found->stale = CASCADE_BEFORE_GONE;
+		found = at != engine ? cascade_table_find(at->style_table, at->style_capacity, element) : NULL;
+		if (found != NULL)
+			found->stale = CASCADE_BEFORE_GONE;
+	}
 }
 
 /* Marks every element the tables of styles to change from hold as having none (a tree too deep to search left the document). */
@@ -35063,29 +35069,17 @@ static void
 cascade_before_drop_all(
 	struct css_engine *engine)
 {
-	struct cascade_cached *tables[3];
-	size_t capacities[3];
-	size_t table;
+	struct css_engine *at;
 	size_t index;
 
-	tables[0] = engine->before_table;
-	capacities[0] = engine->before_capacity;
-	tables[1] = NULL;
-	capacities[1] = 0;
-	tables[2] = NULL;
-	capacities[2] = 0;
-	if (engine->previous != NULL) {
-		tables[1] = engine->previous->before_table;
-		capacities[1] = engine->previous->before_capacity;
-		tables[2] = engine->previous->style_table;
-		capacities[2] = engine->previous->style_capacity;
-	}
-	for (table = 0; table < 3U; table++) {
-		if (tables[table] == NULL)
-			continue;
-		for (index = 0; index < capacities[table]; index++) {
-			if (tables[table][index].element != NULL)
-				tables[table][index].stale = CASCADE_BEFORE_GONE;
+	for (at = engine; at != NULL; at = at->previous) {
+		for (index = 0; at->before_table != NULL && index < at->before_capacity; index++) {
+			if (at->before_table[index].element != NULL)
+				at->before_table[index].stale = CASCADE_BEFORE_GONE;
+		}
+		for (index = 0; at != engine && at->style_table != NULL && index < at->style_capacity; index++) {
+			if (at->style_table[index].element != NULL)
+				at->style_table[index].stale = CASCADE_BEFORE_GONE;
 		}
 	}
 }

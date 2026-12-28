@@ -113,6 +113,9 @@ static int page_pdf_found;
 #define PAGE_STYLE_ARENA_MAX	(32ULL * 1024ULL * 1024ULL)
 #define PAGE_STYLE_KEPT_MAX	100000ULL
 
+/* The engines kept between two layouts for what the styles changed from. */
+#define PAGE_STYLE_RETIRED_MAX	3
+
 /* The slack of the tree of a frame's document (layout_build_reusing's): smaller than the page's own, as every frame the page keeps has its tree. */
 #define PAGE_FRAME_REUSE_SLACK	((size_t)4 << 20)
 
@@ -289,6 +292,7 @@ static void page_transitions_drop_tree(struct dom_node *root, unsigned depth, ui
 static int page_control_validity(void *context, struct dom_element *element);
 static const char *page_styles_refusal(const struct page *page);
 static void page_styles_settle(struct page *page);
+static void page_styles_retired_release(struct page *page);
 static int page_engine_fresh(struct page *page, struct css_engine **made);
 static void page_style_changed(void *context, struct dom_element *element);
 static void page_style_painted(void *context, struct dom_element *element);
@@ -895,7 +899,7 @@ page_destroy(
 		page->document->control_validity = NULL;
 	}
 	css_engine_destroy(page->css);
-	css_engine_destroy(page->retired_css);
+	page_styles_retired_release(page);
 	css_engine_destroy(page->query_css);
 	css_motions_destroy(page->motions);
 	page_box_index_release(page);
@@ -9417,8 +9421,21 @@ page_styles_settle(
 {
 	if (page->css != NULL)
 		css_engine_settle(page->css);
-	css_engine_destroy(page->retired_css);
-	page->retired_css = NULL;
+	page_styles_retired_release(page);
+}
+
+/* Destroys the engines kept for what the styles changed from, the newest first. */
+static void
+page_styles_retired_release(
+	struct page *page)
+{
+	struct css_engine *previous;
+
+	while (page->retired_css != NULL) {
+		previous = css_engine_previous(page->retired_css);
+		css_engine_destroy(page->retired_css);
+		page->retired_css = previous;
+	}
 }
 
 /* Reports whether an SVG element is inside a mask, gradient, pattern, marker, filter (1) or clipPath (2) definition. */
@@ -11184,9 +11201,11 @@ page_gather_styles(
 	const char *why)
 {
 	struct css_ahead_memo memo;
+	const struct css_engine *retired;
 	uint64_t arena;
 	uint64_t kept;
 	int64_t started;
+	int count;
 	int carried;
 	int error;
 
@@ -11213,8 +11232,14 @@ page_gather_styles(
 
 	/* A new engine with the user agent's sheet. */
 	page_cache_fold(page);
-	if (page->retired_css == NULL && page->css != NULL) {
-		/* The styles of the last layout stay, for what the new ones change from. */
+	count = 0;
+	for (retired = page->retired_css; retired != NULL; retired = css_engine_previous(retired))
+		count++;
+	if (page->css != NULL && count < PAGE_STYLE_RETIRED_MAX) {
+		/*
+		 * The styles of the last layout, and those a script read since of what no layout has shown yet, stay for what the
+		 * new ones change from (the engine goes on naming the one it took the place of).
+		 */
 		css_engine_set_restyling(page->css, NULL, NULL);
 		css_engine_set_marks(page->css, 0);
 		page->retired_css = page->css;
