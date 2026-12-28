@@ -158,7 +158,7 @@ line' -dash; do
 	check "put of a fifo fails ($number)" $([ $status = 1 ] && grep -q "not a regular file" "$work/put.log" && echo 0 || echo 1)
 	run "$work/get.log" get -q -D "$server" "h:$S/src/fifo" "$S/down/"
 	check "get of a fifo fails ($number)" $([ $status = 1 ] && grep -q "not a regular file" "$work/get.log" && echo 0 || echo 1)
-	rm -f "$S/src/fifo"
+	mv "$S/src/fifo" "$S/fifo"
 	run "$work/get.log" get -q -D "$server" "h:$S/src/missing" "$S/down/"
 	check "get of nothing fails ($number)" $([ $status = 1 ] && grep -q "No such file" "$work/get.log" && echo 0 || echo 1)
 	run "$work/put.log" put -q -D "$server" "$S/src/missing" "h:$S/up/"
@@ -197,7 +197,7 @@ line' -dash; do
 	check "continued put past 4 GiB ($number)" $status
 	cmp -s -i 4294967296 "$S/src/huge" "$S/up/huge" && [ "$(stat -c %s "$S/up/huge")" = 4295167296 ]
 	check "continued put content past 4 GiB ($number)" $?
-	rm -f "$S/src/huge" "$S/down/huge" "$S/up/huge"
+	truncate -s 0 "$S/src/huge" "$S/down/huge" "$S/up/huge"
 
 	# A copy is not continued onto a destination longer than its source, an empty one too.
 	: > "$S/src/none"
@@ -369,7 +369,7 @@ printf '%s\n' -oPermitLocalCommand=no -oClearAllForwardings=yes -oRemoteCommand=
 	-oBatchMode=yes -F /dev/null -p 2022 -l me -s -- example.test sftp > "$work/expected"
 cmp -s "$work/expected" "$work/arguments"
 check "ssh's arguments in order" $?
-rm -f "$work/started"
+mv "$work/started" "$work/started.first"
 timeout 60 "$T" open -S "$work/fake-ssh" "u@-oProxyCommand=touch $work/pwned:x" > "$work/open.log" 2>&1
 check "a host like an option starts nothing" $([ ! -e "$work/started" ] && [ ! -e "$work/pwned" ] && echo 0 || echo 1)
 timeout 60 "$T" open -S "$work/no-such-ssh" h:x > "$work/open.log" 2>&1
