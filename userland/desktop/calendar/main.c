@@ -137,7 +137,7 @@ static void cal_today(struct cal_date *today);
 static int cal_day_first(void);
 static void cal_drop_over(struct cal_window *calendar, const struct kl_window_event *event);
 static void cal_drop_leave(struct cal_window *calendar);
-static void cal_drop(struct cal_window *calendar, const struct kl_window_event *event);
+static void cal_drop(struct cal_window *calendar);
 static void cal_states(struct cal_window *calendar);
 static int cal_loop(struct cal_window *calendar, unsigned timeout);
 static void cal_input(struct cal_window *calendar, const struct kl_window_event *event);
@@ -517,7 +517,7 @@ cal_input(
 		cal_drop_leave(calendar);
 		break;
 	case KL_WINDOW_DROP:
-		cal_drop(calendar, event);
+		cal_drop(calendar);
 		break;
 	case KL_WINDOW_MOTION:
 		/*
@@ -1209,8 +1209,7 @@ cal_drop_leave(
  */
 static void
 cal_drop(
-	struct cal_window *calendar,
-	const struct kl_window_event *event)
+	struct cal_window *calendar)
 {
 	struct cal_date today;
 	char *text;
@@ -1220,8 +1219,6 @@ cal_drop(
 	int answered;
 	int taken;
 	int error;
-
-	UNUSED_PARAMETER(event);
 
 	/* A drop where the drag was refused. */
 	answered = calendar->drop_taken;

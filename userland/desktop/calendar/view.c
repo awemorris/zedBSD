@@ -3056,6 +3056,7 @@ view_editor(
 	else if (view->edit_index < 0)
 		heading = "New Event";
 	(void)kl_text_draw(style->text, style->canvas, x, y, heading, strlen(heading), 18U, 1, style->theme->text);
+
 	/* The day under it: the date field's while it reads, nothing while it does not. */
 	date = view->edit.date;
 	error = 0;

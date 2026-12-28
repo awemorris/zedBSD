@@ -812,6 +812,7 @@ test_places(void)
 {
 	const struct cal_cell *cell;
 	const struct cal_item *item;
+	struct cal_date grey;
 	struct kl_rect rect;
 	size_t i;
 	int taken;
@@ -852,15 +853,11 @@ test_places(void)
 		return;
 	}
 	rect = cell->rect;
-	{
-		struct cal_date grey;
-
-		grey = cell->date;
-		taken = test_drop_at("grey", 4U, (double)rect.x + 20.0, (double)rect.y + 20.0);
-		item = test_item(0);
-		test_expect("grey", taken == 1 && item != NULL && cal_same_day(&item->date, &grey));
-		test_expect("grey-seen", test_cell(grey.year, grey.month, grey.day) != NULL);
-	}
+	grey = cell->date;
+	taken = test_drop_at("grey", 4U, (double)rect.x + 20.0, (double)rect.y + 20.0);
+	item = test_item(0);
+	test_expect("grey", taken == 1 && item != NULL && cal_same_day(&item->date, &grey));
+	test_expect("grey-seen", test_cell(grey.year, grey.month, grey.day) != NULL);
 }
 
 /*
