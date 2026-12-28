@@ -47,7 +47,7 @@ msg	Arrange the displays and set their resolution and brightness.	Organizar las 
 msg	Languages	Idiomas
 # userland/desktop/locale/settings.keys:26
 msg	The input method and the display language.	El método de entrada y el idioma de pantalla.
-# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:522, userland/desktop/settings/page-cloud.c:953
+# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:522, userland/desktop/settings/page-cloud.c:1172
 msg	Storage	Almacenamiento
 # userland/desktop/locale/settings.keys:28
 msg	How the disks and folders are used, and the Trash.	Uso de discos y carpetas, y la Papelera.
@@ -134,202 +134,206 @@ msg	Your time zone	Su zona horaria
 # userland/desktop/locale/settings.keys:72
 msg	The time for everyone on this computer.	La hora para todos los que usan este equipo.
 # userland/desktop/locale/settings.keys:73
-msg	Keys to know	Teclas útiles
+msg	Add your accounts	Añada sus cuentas
 # userland/desktop/locale/settings.keys:74
-msg	{1} is quick to use from the keyboard.	{1} es rápido de usar desde el teclado.
+msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.	Use aquí su correo, sus calendarios y sus archivos. También puede añadir cuentas más tarde, en «Nube» de Ajustes.
 # userland/desktop/locale/settings.keys:75
-msg	You are all set	Todo está listo
+msg	Keys to know	Teclas útiles
 # userland/desktop/locale/settings.keys:76
-msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	Empezar a usar {1} abre Archivos en Hoy. La bienvenida está en Ajustes > Acerca de cuando quiera verla.
+msg	{1} is quick to use from the keyboard.	{1} es rápido de usar desde el teclado.
 # userland/desktop/locale/settings.keys:77
-msg	Open App Home (tap the key)	Abrir App Home (pulse la tecla)
+msg	You are all set	Todo está listo
 # userland/desktop/locale/settings.keys:78
-msg	Wiseview: every window at a glance	Wiseview: todas las ventanas de un vistazo
+msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	Empezar a usar {1} abre Archivos en Hoy. La bienvenida está en Ajustes > Acerca de cuando quiera verla.
 # userland/desktop/locale/settings.keys:79
-msg	Switch between windows	Cambiar entre ventanas
+msg	Open App Home (tap the key)	Abrir App Home (pulse la tecla)
 # userland/desktop/locale/settings.keys:80
-msg	Lock the screen	Bloquear la pantalla
+msg	Wiseview: every window at a glance	Wiseview: todas las ventanas de un vistazo
 # userland/desktop/locale/settings.keys:81
-msg	Move between desktops	Moverse entre escritorios
+msg	Switch between windows	Cambiar entre ventanas
 # userland/desktop/locale/settings.keys:82
-msg	Switch the input language	Cambiar el idioma de entrada
+msg	Lock the screen	Bloquear la pantalla
+# userland/desktop/locale/settings.keys:83
+msg	Move between desktops	Moverse entre escritorios
 # userland/desktop/locale/settings.keys:84
-msg	Blue	Azul
-# userland/desktop/locale/settings.keys:85
-msg	Purple	Morado
+msg	Switch the input language	Cambiar el idioma de entrada
 # userland/desktop/locale/settings.keys:86
-msg	Pink	Rosa
+msg	Blue	Azul
 # userland/desktop/locale/settings.keys:87
-msg	Red	Rojo
+msg	Purple	Morado
 # userland/desktop/locale/settings.keys:88
-msg	Orange	Naranja
+msg	Pink	Rosa
 # userland/desktop/locale/settings.keys:89
-msg	Yellow	Amarillo
+msg	Red	Rojo
 # userland/desktop/locale/settings.keys:90
-msg	Green	Verde
+msg	Orange	Naranja
 # userland/desktop/locale/settings.keys:91
+msg	Yellow	Amarillo
+# userland/desktop/locale/settings.keys:92
+msg	Green	Verde
+# userland/desktop/locale/settings.keys:93
 msg	Graphite	Grafito
-# userland/desktop/locale/settings.keys:93, userland/desktop/settings/cloud-dialog.c:511, userland/desktop/settings/page-cloud.c:945
+# userland/desktop/locale/settings.keys:95, userland/desktop/settings/cloud-dialog.c:511, userland/desktop/settings/page-cloud.c:1164
 msg	Mail	Correo
-# userland/desktop/locale/settings.keys:94, userland/desktop/settings/cloud-dialog.c:512, userland/desktop/settings/page-cloud.c:947
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/cloud-dialog.c:512, userland/desktop/settings/page-cloud.c:1166
 msg	Calendar	Calendario
-# userland/desktop/locale/settings.keys:95
+# userland/desktop/locale/settings.keys:97
 msg	Phone	Teléfono
-# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-notifications.c:96
+# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-notifications.c:96
 msg	Browser	Navegador
-# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-input.c:350
+# userland/desktop/locale/settings.keys:100, userland/desktop/settings/page-input.c:350
 msg	Output Device	Dispositivo de salida
-# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:382
+# userland/desktop/locale/settings.keys:101, userland/desktop/settings/page-input.c:382
 msg	Input Device	Dispositivo de entrada
-# userland/desktop/locale/settings.keys:100, userland/desktop/settings/page-input.c:351
+# userland/desktop/locale/settings.keys:102, userland/desktop/settings/page-input.c:351
 msg	Sound service	Servicio de sonido
-# userland/desktop/locale/settings.keys:101, userland/desktop/settings/page-bluetooth.c:781, userland/desktop/settings/page-input.c:353
+# userland/desktop/locale/settings.keys:103, userland/desktop/settings/page-bluetooth.c:781, userland/desktop/settings/page-input.c:353
 msg	Device	Dispositivo
-# userland/desktop/locale/settings.keys:102, userland/desktop/settings/page-input.c:353
+# userland/desktop/locale/settings.keys:104, userland/desktop/settings/page-input.c:353
 msg	No output devices	Sin dispositivos de salida
-# userland/desktop/locale/settings.keys:103, userland/desktop/settings/page-input.c:384
+# userland/desktop/locale/settings.keys:105, userland/desktop/settings/page-input.c:384
 msg	No input devices	Sin dispositivos de entrada
-# userland/desktop/locale/settings.keys:104, userland/desktop/settings/page-input.c:416
+# userland/desktop/locale/settings.keys:106, userland/desktop/settings/page-input.c:416
 msg	Audio Format	Formato de audio
-# userland/desktop/locale/settings.keys:105, userland/desktop/settings/page-input.c:418
+# userland/desktop/locale/settings.keys:107, userland/desktop/settings/page-input.c:418
 msg	Format	Formato
-# userland/desktop/locale/settings.keys:106, userland/desktop/settings/page-input.c:418
+# userland/desktop/locale/settings.keys:108, userland/desktop/settings/page-input.c:418
 msg	No audio formats	Sin formatos de audio
-# userland/desktop/locale/settings.keys:108
+# userland/desktop/locale/settings.keys:110
 msg	Chinese (Pinyin)	Chino (Pinyin)
-# userland/desktop/locale/settings.keys:109
-msg	Simple Pinyin input method: type pinyin and choose a character.	Método de entrada Pinyin simple: escriba pinyin y elija un carácter.
 # userland/desktop/locale/settings.keys:111
-msg	Pointer speed	Velocidad del puntero
-# userland/desktop/locale/settings.keys:112
-msg	Slow	Lento
+msg	Simple Pinyin input method: type pinyin and choose a character.	Método de entrada Pinyin simple: escriba pinyin y elija un carácter.
 # userland/desktop/locale/settings.keys:113
-msg	Fast	Rápido
+msg	Pointer speed	Velocidad del puntero
 # userland/desktop/locale/settings.keys:114
-msg	Repeat rate	Velocidad de repetición
+msg	Slow	Lento
 # userland/desktop/locale/settings.keys:115
-msg	Delay before repeat	Retardo antes de repetir
+msg	Fast	Rápido
 # userland/desktop/locale/settings.keys:116
-msg	Short	Corto
+msg	Repeat rate	Velocidad de repetición
 # userland/desktop/locale/settings.keys:117
-msg	Long	Largo
+msg	Delay before repeat	Retardo antes de repetir
 # userland/desktop/locale/settings.keys:118
-msg	Acceleration	Aceleración
-# userland/desktop/locale/settings.keys:119, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
-msg	None	Ninguno
+msg	Short	Corto
+# userland/desktop/locale/settings.keys:119
+msg	Long	Largo
 # userland/desktop/locale/settings.keys:120
-msg	Mild	Suave
-# userland/desktop/locale/settings.keys:121
-msg	Medium	Media
+msg	Acceleration	Aceleración
+# userland/desktop/locale/settings.keys:121, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
+msg	None	Ninguno
 # userland/desktop/locale/settings.keys:122
-msg	Strong	Fuerte
+msg	Mild	Suave
 # userland/desktop/locale/settings.keys:123
-msg	English (US)	Inglés (EE. UU.)
+msg	Medium	Media
 # userland/desktop/locale/settings.keys:124
-msg	English (US, International)	Inglés (EE. UU. internacional)
+msg	Strong	Fuerte
 # userland/desktop/locale/settings.keys:125
-msg	French (AZERTY)	Francés (AZERTY)
+msg	English (US)	Inglés (EE. UU.)
 # userland/desktop/locale/settings.keys:126
-msg	Spanish	Español
+msg	English (US, International)	Inglés (EE. UU. internacional)
 # userland/desktop/locale/settings.keys:127
-msg	German	Alemán
+msg	French (AZERTY)	Francés (AZERTY)
 # userland/desktop/locale/settings.keys:128
-msg	Japanese (JIS)	Japonés (JIS)
+msg	Spanish	Español
+# userland/desktop/locale/settings.keys:129
+msg	German	Alemán
 # userland/desktop/locale/settings.keys:130
+msg	Japanese (JIS)	Japonés (JIS)
+# userland/desktop/locale/settings.keys:132
 msg	Files here	Archivos aquí
-# userland/desktop/locale/settings.keys:131
-msg	Other folders	Otras carpetas
 # userland/desktop/locale/settings.keys:133
-msg	Address	Dirección
-# userland/desktop/locale/settings.keys:134, userland/desktop/settings/page-remote-desktop.c:107, userland/desktop/settings/page-sharing.c:102
-msg	Port	Puerto
+msg	Other folders	Otras carpetas
 # userland/desktop/locale/settings.keys:135
+msg	Address	Dirección
+# userland/desktop/locale/settings.keys:136, userland/desktop/settings/page-remote-desktop.c:107, userland/desktop/settings/page-sharing.c:102
+msg	Port	Puerto
+# userland/desktop/locale/settings.keys:137
 msg	Path or queue	Ruta o cola
-# userland/desktop/locale/settings.keys:136
+# userland/desktop/locale/settings.keys:138
 msg	Name	Nombre
-# userland/desktop/locale/settings.keys:140
+# userland/desktop/locale/settings.keys:142
 msg	Audio	Audio
-# userland/desktop/locale/settings.keys:141
+# userland/desktop/locale/settings.keys:143
 msg	Computer	Ordenador
-# userland/desktop/locale/settings.keys:143, userland/desktop/settings/page-network.c:1179
+# userland/desktop/locale/settings.keys:145, userland/desktop/settings/page-network.c:1179
 msg	IPv4 address	Dirección IPv4
-# userland/desktop/locale/settings.keys:144, userland/desktop/settings/page-network.c:1180
+# userland/desktop/locale/settings.keys:146, userland/desktop/settings/page-network.c:1180
 msg	Subnet mask	Máscara de subred
-# userland/desktop/locale/settings.keys:145, userland/desktop/settings/page-wired.c:100
+# userland/desktop/locale/settings.keys:147, userland/desktop/settings/page-wired.c:100
 msg	IPv4 router	Router IPv4
-# userland/desktop/locale/settings.keys:146
-msg	DNS server 1	Servidor DNS 1
-# userland/desktop/locale/settings.keys:147
-msg	DNS server 2	Servidor DNS 2
 # userland/desktop/locale/settings.keys:148
-msg	Optional	Opcional
+msg	DNS server 1	Servidor DNS 1
 # userland/desktop/locale/settings.keys:149
-msg	From DHCP when empty	Por DHCP si está vacío
+msg	DNS server 2	Servidor DNS 2
+# userland/desktop/locale/settings.keys:150
+msg	Optional	Opcional
 # userland/desktop/locale/settings.keys:151
-msg	Tokyo	Tokio
-# userland/desktop/locale/settings.keys:152
-msg	Seoul	Seúl
+msg	From DHCP when empty	Por DHCP si está vacío
 # userland/desktop/locale/settings.keys:153
-msg	Shanghai	Shanghái
+msg	Tokyo	Tokio
 # userland/desktop/locale/settings.keys:154
-msg	Taipei	Taipéi
+msg	Seoul	Seúl
 # userland/desktop/locale/settings.keys:155
-msg	Hong Kong	Hong Kong
+msg	Shanghai	Shanghái
 # userland/desktop/locale/settings.keys:156
-msg	Singapore	Singapur
+msg	Taipei	Taipéi
 # userland/desktop/locale/settings.keys:157
-msg	Bangkok	Bangkok
+msg	Hong Kong	Hong Kong
 # userland/desktop/locale/settings.keys:158
-msg	Kolkata	Calcuta
+msg	Singapore	Singapur
 # userland/desktop/locale/settings.keys:159
-msg	Dubai	Dubái
+msg	Bangkok	Bangkok
 # userland/desktop/locale/settings.keys:160
-msg	London	Londres
+msg	Kolkata	Calcuta
 # userland/desktop/locale/settings.keys:161
-msg	Paris	París
+msg	Dubai	Dubái
 # userland/desktop/locale/settings.keys:162
-msg	Berlin	Berlín
+msg	London	Londres
 # userland/desktop/locale/settings.keys:163
-msg	Madrid	Madrid
+msg	Paris	París
 # userland/desktop/locale/settings.keys:164
-msg	Rome	Roma
+msg	Berlin	Berlín
 # userland/desktop/locale/settings.keys:165
-msg	Moscow	Moscú
+msg	Madrid	Madrid
 # userland/desktop/locale/settings.keys:166
-msg	New York	Nueva York
+msg	Rome	Roma
 # userland/desktop/locale/settings.keys:167
-msg	Chicago	Chicago
+msg	Moscow	Moscú
 # userland/desktop/locale/settings.keys:168
-msg	Denver	Denver
+msg	New York	Nueva York
 # userland/desktop/locale/settings.keys:169
-msg	Los Angeles	Los Ángeles
+msg	Chicago	Chicago
 # userland/desktop/locale/settings.keys:170
-msg	Anchorage	Anchorage
+msg	Denver	Denver
 # userland/desktop/locale/settings.keys:171
-msg	Honolulu	Honolulu
+msg	Los Angeles	Los Ángeles
 # userland/desktop/locale/settings.keys:172
-msg	Toronto	Toronto
+msg	Anchorage	Anchorage
 # userland/desktop/locale/settings.keys:173
-msg	Mexico City	Ciudad de México
+msg	Honolulu	Honolulu
 # userland/desktop/locale/settings.keys:174
-msg	Sao Paulo	São Paulo
+msg	Toronto	Toronto
 # userland/desktop/locale/settings.keys:175
-msg	Sydney	Sídney
+msg	Mexico City	Ciudad de México
 # userland/desktop/locale/settings.keys:176
-msg	Perth	Perth
+msg	Sao Paulo	São Paulo
 # userland/desktop/locale/settings.keys:177
-msg	Auckland	Auckland
+msg	Sydney	Sídney
 # userland/desktop/locale/settings.keys:178
-msg	Cairo	El Cairo
+msg	Perth	Perth
 # userland/desktop/locale/settings.keys:179
-msg	Johannesburg	Johannesburgo
+msg	Auckland	Auckland
 # userland/desktop/locale/settings.keys:180
+msg	Cairo	El Cairo
+# userland/desktop/locale/settings.keys:181
+msg	Johannesburg	Johannesburgo
+# userland/desktop/locale/settings.keys:182
 msg	UTC	UTC
 # userland/desktop/settings/cloud-dialog.c:261, userland/desktop/settings/cloud-dialog.c:1087, userland/desktop/settings/cloud-dialog.c:1236
 msg	The account could not be removed.	No se ha podido eliminar la cuenta.
 # userland/desktop/settings/cloud-dialog.c:504, userland/desktop/settings/cloud-dialog.c:1107
 msg	Sign in with a browser	Iniciar sesión en el navegador
-# userland/desktop/settings/cloud-dialog.c:506, userland/desktop/settings/cloud-dialog.c:1109, userland/desktop/settings/welcome.c:264
+# userland/desktop/settings/cloud-dialog.c:506, userland/desktop/settings/cloud-dialog.c:1109, userland/desktop/settings/welcome.c:275
 msg	Next	Siguiente
 # userland/desktop/settings/cloud-dialog.c:508
 msg	Choose what to use on this computer. Only the permissions for the chosen things are asked for.	Elija lo que se usará en este equipo. Solo se piden los permisos de lo elegido.
@@ -373,9 +377,9 @@ msg	Your password is not wrong, and nothing on this computer can change this. Te
 msg	Your organization does not allow this sign-in	Su organización no permite este inicio de sesión
 # userland/desktop/settings/cloud-dialog.c:774, userland/desktop/settings/cloud-dialog.c:1344
 msg	Copy the code	Copiar el código
-# userland/desktop/settings/cloud-dialog.c:789
+# userland/desktop/settings/cloud-dialog.c:789, userland/desktop/settings/page-cloud.c:879, userland/desktop/settings/page-cloud.c:883
 msg	Add	Añadir
-# userland/desktop/settings/cloud-dialog.c:791, userland/desktop/settings/page-cloud.c:387, userland/desktop/settings/page-cloud.c:390
+# userland/desktop/settings/cloud-dialog.c:791, userland/desktop/settings/page-cloud.c:440, userland/desktop/settings/page-cloud.c:443
 msg	Sign in	Iniciar sesión
 # userland/desktop/settings/cloud-dialog.c:793
 msg	Enter an app-specific password made at account.apple.com. Your Apple Account's password cannot be used.	Introduzca una contraseña específica de app creada en account.apple.com. La contraseña de su cuenta de Apple no sirve.
@@ -395,7 +399,7 @@ msg	The sign-in could not be completed.	No se ha podido completar el inicio de s
 msg	You did not allow the access, so the account was not added.	No ha permitido el acceso, así que la cuenta no se ha añadido.
 # userland/desktop/settings/cloud-dialog.c:889
 msg	You signed in with another account. Sign in as {1}.	Ha iniciado sesión con otra cuenta. Inicie sesión como {1}.
-# userland/desktop/settings/cloud-dialog.c:893, userland/desktop/settings/page-cloud.c:780
+# userland/desktop/settings/cloud-dialog.c:893, userland/desktop/settings/page-cloud.c:999
 msg	This version is not set up for {1}.	Esta versión no está configurada para {1}.
 # userland/desktop/settings/cloud-dialog.c:896
 msg	The sign-in was not finished in time.	No se terminó el inicio de sesión a tiempo.
@@ -431,7 +435,7 @@ msg	Removing the account...	Eliminando la cuenta...
 msg	Permission in the browser is needed	Se necesita permiso en el navegador
 # userland/desktop/settings/cloud-dialog.c:1111
 msg	To turn this on, sign in again in the browser and allow it.	Para activarlo, inicie sesión de nuevo en el navegador y permítalo.
-# userland/desktop/settings/cloud-dialog.c:1158, userland/desktop/settings/page-cloud.c:146
+# userland/desktop/settings/cloud-dialog.c:1158, userland/desktop/settings/page-cloud.c:159
 msg	Reading the accounts...	Leyendo las cuentas...
 # userland/desktop/settings/cloud-dialog.c:1172
 msg	Apple did not accept the address or the password. Use an app-specific password, not your Apple Account's.	Apple no ha aceptado la dirección o la contraseña. Use una contraseña específica de app, no la de su cuenta de Apple.
@@ -605,45 +609,51 @@ msg	Messages not connected	Mensajes no conectados
 msg	Used as phone (messages while you are signed in here)	Usado como teléfono (mensajes mientras está conectado)
 # userland/desktop/settings/page-bluetooth.c:1017
 msg	Used as phone (not connected)	Usado como teléfono (no conectado)
-# userland/desktop/settings/page-cloud.c:138
+# userland/desktop/settings/page-cloud.c:151
 msg	This version cannot use online accounts.	Esta versión no puede usar cuentas en línea.
-# userland/desktop/settings/page-cloud.c:142
+# userland/desktop/settings/page-cloud.c:155
 msg	The accounts cannot be read.	No se pueden leer las cuentas.
-# userland/desktop/settings/page-cloud.c:324
+# userland/desktop/settings/page-cloud.c:166
 msg	Accounts	Cuentas
-# userland/desktop/settings/page-cloud.c:381, userland/desktop/settings/page-cloud.c:384, userland/desktop/settings/page-cloud.c:523
+# userland/desktop/settings/page-cloud.c:193
+msg	Added accounts	Cuentas añadidas
+# userland/desktop/settings/page-cloud.c:432, userland/desktop/settings/page-cloud.c:435, userland/desktop/settings/page-cloud.c:578
 msg	Details	Detalles
-# userland/desktop/settings/page-cloud.c:418, userland/desktop/settings/page-cloud.c:480
+# userland/desktop/settings/page-cloud.c:471, userland/desktop/settings/page-cloud.c:533
 msg	Sign in again. Syncing has stopped.	Vuelva a iniciar sesión. La sincronización se ha detenido.
-# userland/desktop/settings/page-cloud.c:428, userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344
+# userland/desktop/settings/page-cloud.c:481, userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344
 msg	The change could not be made.	No se pudo realizar el cambio.
-# userland/desktop/settings/page-cloud.c:430
+# userland/desktop/settings/page-cloud.c:483
 msg	The service cannot be reached.	No se puede acceder al servicio.
-# userland/desktop/settings/page-cloud.c:683
+# userland/desktop/settings/page-cloud.c:740, userland/desktop/settings/page-cloud.c:802
 msg	Microsoft and Google sign in with your browser. The password is not kept on this computer.	Microsoft y Google inician sesión en el navegador. La contraseña no se guarda en este equipo.
-# userland/desktop/settings/page-cloud.c:686
+# userland/desktop/settings/page-cloud.c:743
 msg	Add account	Añadir cuenta
-# userland/desktop/settings/page-cloud.c:704
+# userland/desktop/settings/page-cloud.c:761
 msg	Open Mail	Abrir Mail
-# userland/desktop/settings/page-cloud.c:706
+# userland/desktop/settings/page-cloud.c:763
 msg	Other mail (IMAP) is added in Mail.	Otros correos (IMAP) se añaden en Mail.
-# userland/desktop/settings/page-cloud.c:787
+# userland/desktop/settings/page-cloud.c:813
+msg	Choose a service	Elija un servicio
+# userland/desktop/settings/page-cloud.c:898
+msg	iCloud Mail and Calendar (with an app-specific password)	Correo y Calendario de iCloud (con una contraseña de app)
+# userland/desktop/settings/page-cloud.c:1006
 msg	Work or school account	Cuenta profesional o educativa
-# userland/desktop/settings/page-cloud.c:789
+# userland/desktop/settings/page-cloud.c:1008
 msg	Personal Microsoft account	Cuenta Microsoft personal
-# userland/desktop/settings/page-cloud.c:791
+# userland/desktop/settings/page-cloud.c:1010
 msg	Gmail, Google Calendar, Google Drive	Gmail, Google Calendar, Google Drive
-# userland/desktop/settings/page-cloud.c:797
+# userland/desktop/settings/page-cloud.c:1016
 msg	iCloud Mail and Calendar	Correo y Calendario de iCloud
-# userland/desktop/settings/page-cloud.c:922
+# userland/desktop/settings/page-cloud.c:1141
 msg	Microsoft 365 · Exchange Online	Microsoft 365 · Exchange Online
-# userland/desktop/settings/page-cloud.c:924
+# userland/desktop/settings/page-cloud.c:1143
 msg	Outlook.com · OneDrive	Outlook.com · OneDrive
-# userland/desktop/settings/page-cloud.c:926
+# userland/desktop/settings/page-cloud.c:1145
 msg	Google	Google
-# userland/desktop/settings/page-cloud.c:928
+# userland/desktop/settings/page-cloud.c:1147
 msg	Apple Account	Apple Account
-# userland/desktop/settings/page-cloud.c:966
+# userland/desktop/settings/page-cloud.c:1185
 msg	Storage is not available	El almacenamiento no está disponible
 # userland/desktop/settings/page-date-time.c:219
 msg	The time zone was changed. Programs started from now on use it.	La zona horaria se ha cambiado. Los programas que se inicien a partir de ahora la usarán.
@@ -1475,29 +1485,31 @@ msg	Some items could not be removed from the Trash ({1}).	Algunos elementos no s
 msg	Search settings	Buscar en ajustes
 # userland/desktop/settings/ui.c:600
 msg	Search	Buscar
-# userland/desktop/settings/welcome.c:171, userland/desktop/settings/welcome.c:172
+# userland/desktop/settings/welcome.c:180, userland/desktop/settings/welcome.c:181
 msg	Skip	Omitir
-# userland/desktop/settings/welcome.c:266
+# userland/desktop/settings/welcome.c:277
 msg	Start using {1}	Empezar a usar {1}
-# userland/desktop/settings/welcome.c:435
+# userland/desktop/settings/welcome.c:446
 msg	Files could not be opened. Open it from App Home.	No se pudo abrir Archivos. Ábralo desde App Home.
-# userland/desktop/settings/welcome.c:449
+# userland/desktop/settings/welcome.c:460
 msg	The installer could not be started. Open it from App Home.	No se pudo iniciar el instalador. Ábralo desde App Home.
-# userland/desktop/settings/welcome.c:593
+# userland/desktop/settings/welcome.c:621
 msg	Welcome to {1}, {2}	Bienvenido a {1}, {2}
-# userland/desktop/settings/welcome.c:600
+# userland/desktop/settings/welcome.c:628
 msg	Let's set up a few things. You can change each of them later in Settings.	Configuremos algunas cosas. Podrá cambiarlas más adelante en Ajustes.
-# userland/desktop/settings/welcome.c:636
+# userland/desktop/settings/welcome.c:664
 msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} se ejecuta desde su imagen de instalación. Puede instalarlo en el disco ahora o más tarde desde App Home.
-# userland/desktop/settings/welcome.c:641
+# userland/desktop/settings/welcome.c:669
 msg	Install to this PC	Instalar en este PC
-# userland/desktop/settings/welcome.c:670
+# userland/desktop/settings/welcome.c:698
 msg	There is no scale to choose now. Press Next to go on.	No hay escala que elegir ahora. Pulse Siguiente para continuar.
-# userland/desktop/settings/welcome.c:820
+# userland/desktop/settings/welcome.c:728
+msg	Not connected to a network. You can add accounts later in Settings.	No hay conexión de red. Puede añadir cuentas más tarde en Ajustes.
+# userland/desktop/settings/welcome.c:878
 msg	Try the key again, or press Next and connect later in Settings.	Pruebe la clave de nuevo o pulse Siguiente y conéctese después en Ajustes.
-# userland/desktop/settings/welcome.c:829
+# userland/desktop/settings/welcome.c:887
 msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	No se encontró conexión Wi-Fi ni por cable. Pulse Siguiente; Ajustes > Ethernet o Wi-Fi conecta después.
-# userland/desktop/settings/welcome.c:890
+# userland/desktop/settings/welcome.c:948
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	No se pudo marcar la bienvenida como completada; volverá a mostrarse al iniciar sesión. Pulse de nuevo para continuar.
 # userland/desktop/settings/wired.c:252
 msg	Only a member of the network group may change the wired settings.	Solo un miembro del grupo network puede cambiar los ajustes cableados.
@@ -1509,6 +1521,3 @@ msg	This desktop cannot change the wired settings.	Este escritorio no puede camb
 msg	Another network change is under way. Try again in a moment.	Hay otro cambio de red en curso. Inténtelo de nuevo en un momento.
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	No se pudieron aplicar los ajustes.
-
-# Not asked for by the source any more (kept for a text that comes back):
-# msg	Remote Login and, later, cloud storage.	Inicio de sesión remoto y, más adelante, almacenamiento en la nube.

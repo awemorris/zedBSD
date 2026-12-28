@@ -47,7 +47,7 @@ msg	Arrange the displays and set their resolution and brightness.	排列显示�
 msg	Languages	语言
 # userland/desktop/locale/settings.keys:26
 msg	The input method and the display language.	输入法和显示语言。
-# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:522, userland/desktop/settings/page-cloud.c:953
+# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:522, userland/desktop/settings/page-cloud.c:1172
 msg	Storage	存储
 # userland/desktop/locale/settings.keys:28
 msg	How the disks and folders are used, and the Trash.	磁盘和文件夹的使用情况及废纸篓。
@@ -134,202 +134,206 @@ msg	Your time zone	您的时区
 # userland/desktop/locale/settings.keys:72
 msg	The time for everyone on this computer.	此计算机上所有人使用的时间。
 # userland/desktop/locale/settings.keys:73
-msg	Keys to know	常用快捷键
+msg	Add your accounts	添加账户
 # userland/desktop/locale/settings.keys:74
-msg	{1} is quick to use from the keyboard.	使用键盘可快速操作 {1}。
+msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.	在此使用您的邮件、日历和文件。您也可以稍后在“设置”的“云”中添加账户。
 # userland/desktop/locale/settings.keys:75
-msg	You are all set	已准备就绪
+msg	Keys to know	常用快捷键
 # userland/desktop/locale/settings.keys:76
-msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	开始使用 {1} 将在“今天”打开文件管理器。您随时可在“设置 > 关于”中再次打开欢迎界面。
+msg	{1} is quick to use from the keyboard.	使用键盘可快速操作 {1}。
 # userland/desktop/locale/settings.keys:77
-msg	Open App Home (tap the key)	打开应用主屏幕（轻按该键）
+msg	You are all set	已准备就绪
 # userland/desktop/locale/settings.keys:78
-msg	Wiseview: every window at a glance	Wiseview：所有窗口一览无余
+msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	开始使用 {1} 将在“今天”打开文件管理器。您随时可在“设置 > 关于”中再次打开欢迎界面。
 # userland/desktop/locale/settings.keys:79
-msg	Switch between windows	在窗口之间切换
+msg	Open App Home (tap the key)	打开应用主屏幕（轻按该键）
 # userland/desktop/locale/settings.keys:80
-msg	Lock the screen	锁定屏幕
+msg	Wiseview: every window at a glance	Wiseview：所有窗口一览无余
 # userland/desktop/locale/settings.keys:81
-msg	Move between desktops	在桌面之间切换
+msg	Switch between windows	在窗口之间切换
 # userland/desktop/locale/settings.keys:82
-msg	Switch the input language	切换输入语言
+msg	Lock the screen	锁定屏幕
+# userland/desktop/locale/settings.keys:83
+msg	Move between desktops	在桌面之间切换
 # userland/desktop/locale/settings.keys:84
-msg	Blue	蓝色
-# userland/desktop/locale/settings.keys:85
-msg	Purple	紫色
+msg	Switch the input language	切换输入语言
 # userland/desktop/locale/settings.keys:86
-msg	Pink	粉色
+msg	Blue	蓝色
 # userland/desktop/locale/settings.keys:87
-msg	Red	红色
+msg	Purple	紫色
 # userland/desktop/locale/settings.keys:88
-msg	Orange	橙色
+msg	Pink	粉色
 # userland/desktop/locale/settings.keys:89
-msg	Yellow	黄色
+msg	Red	红色
 # userland/desktop/locale/settings.keys:90
-msg	Green	绿色
+msg	Orange	橙色
 # userland/desktop/locale/settings.keys:91
+msg	Yellow	黄色
+# userland/desktop/locale/settings.keys:92
+msg	Green	绿色
+# userland/desktop/locale/settings.keys:93
 msg	Graphite	石墨色
-# userland/desktop/locale/settings.keys:93, userland/desktop/settings/cloud-dialog.c:511, userland/desktop/settings/page-cloud.c:945
+# userland/desktop/locale/settings.keys:95, userland/desktop/settings/cloud-dialog.c:511, userland/desktop/settings/page-cloud.c:1164
 msg	Mail	邮件
-# userland/desktop/locale/settings.keys:94, userland/desktop/settings/cloud-dialog.c:512, userland/desktop/settings/page-cloud.c:947
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/cloud-dialog.c:512, userland/desktop/settings/page-cloud.c:1166
 msg	Calendar	日历
-# userland/desktop/locale/settings.keys:95
+# userland/desktop/locale/settings.keys:97
 msg	Phone	电话
-# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-notifications.c:96
+# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-notifications.c:96
 msg	Browser	浏览器
-# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-input.c:350
+# userland/desktop/locale/settings.keys:100, userland/desktop/settings/page-input.c:350
 msg	Output Device	输出设备
-# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:382
+# userland/desktop/locale/settings.keys:101, userland/desktop/settings/page-input.c:382
 msg	Input Device	输入设备
-# userland/desktop/locale/settings.keys:100, userland/desktop/settings/page-input.c:351
+# userland/desktop/locale/settings.keys:102, userland/desktop/settings/page-input.c:351
 msg	Sound service	音频服务
-# userland/desktop/locale/settings.keys:101, userland/desktop/settings/page-bluetooth.c:781, userland/desktop/settings/page-input.c:353
+# userland/desktop/locale/settings.keys:103, userland/desktop/settings/page-bluetooth.c:781, userland/desktop/settings/page-input.c:353
 msg	Device	设备
-# userland/desktop/locale/settings.keys:102, userland/desktop/settings/page-input.c:353
+# userland/desktop/locale/settings.keys:104, userland/desktop/settings/page-input.c:353
 msg	No output devices	无输出设备
-# userland/desktop/locale/settings.keys:103, userland/desktop/settings/page-input.c:384
+# userland/desktop/locale/settings.keys:105, userland/desktop/settings/page-input.c:384
 msg	No input devices	无输入设备
-# userland/desktop/locale/settings.keys:104, userland/desktop/settings/page-input.c:416
+# userland/desktop/locale/settings.keys:106, userland/desktop/settings/page-input.c:416
 msg	Audio Format	音频格式
-# userland/desktop/locale/settings.keys:105, userland/desktop/settings/page-input.c:418
+# userland/desktop/locale/settings.keys:107, userland/desktop/settings/page-input.c:418
 msg	Format	格式
-# userland/desktop/locale/settings.keys:106, userland/desktop/settings/page-input.c:418
+# userland/desktop/locale/settings.keys:108, userland/desktop/settings/page-input.c:418
 msg	No audio formats	无音频格式
-# userland/desktop/locale/settings.keys:108
+# userland/desktop/locale/settings.keys:110
 msg	Chinese (Pinyin)	中文（拼音）
-# userland/desktop/locale/settings.keys:109
-msg	Simple Pinyin input method: type pinyin and choose a character.	简易拼音输入法：输入拼音并选择汉字。
 # userland/desktop/locale/settings.keys:111
-msg	Pointer speed	指针速度
-# userland/desktop/locale/settings.keys:112
-msg	Slow	慢
+msg	Simple Pinyin input method: type pinyin and choose a character.	简易拼音输入法：输入拼音并选择汉字。
 # userland/desktop/locale/settings.keys:113
-msg	Fast	快
+msg	Pointer speed	指针速度
 # userland/desktop/locale/settings.keys:114
-msg	Repeat rate	重复速率
+msg	Slow	慢
 # userland/desktop/locale/settings.keys:115
-msg	Delay before repeat	重复前延迟
+msg	Fast	快
 # userland/desktop/locale/settings.keys:116
-msg	Short	短
+msg	Repeat rate	重复速率
 # userland/desktop/locale/settings.keys:117
-msg	Long	长
+msg	Delay before repeat	重复前延迟
 # userland/desktop/locale/settings.keys:118
-msg	Acceleration	加速度
-# userland/desktop/locale/settings.keys:119, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
-msg	None	无
+msg	Short	短
+# userland/desktop/locale/settings.keys:119
+msg	Long	长
 # userland/desktop/locale/settings.keys:120
-msg	Mild	弱
-# userland/desktop/locale/settings.keys:121
-msg	Medium	中
+msg	Acceleration	加速度
+# userland/desktop/locale/settings.keys:121, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
+msg	None	无
 # userland/desktop/locale/settings.keys:122
-msg	Strong	强
+msg	Mild	弱
 # userland/desktop/locale/settings.keys:123
-msg	English (US)	英语（美国）
+msg	Medium	中
 # userland/desktop/locale/settings.keys:124
-msg	English (US, International)	英语（美国国际）
+msg	Strong	强
 # userland/desktop/locale/settings.keys:125
-msg	French (AZERTY)	法语（AZERTY）
+msg	English (US)	英语（美国）
 # userland/desktop/locale/settings.keys:126
-msg	Spanish	西班牙语
+msg	English (US, International)	英语（美国国际）
 # userland/desktop/locale/settings.keys:127
-msg	German	德语
+msg	French (AZERTY)	法语（AZERTY）
 # userland/desktop/locale/settings.keys:128
-msg	Japanese (JIS)	日语（JIS）
+msg	Spanish	西班牙语
+# userland/desktop/locale/settings.keys:129
+msg	German	德语
 # userland/desktop/locale/settings.keys:130
+msg	Japanese (JIS)	日语（JIS）
+# userland/desktop/locale/settings.keys:132
 msg	Files here	此处的文件
-# userland/desktop/locale/settings.keys:131
-msg	Other folders	其他文件夹
 # userland/desktop/locale/settings.keys:133
-msg	Address	地址
-# userland/desktop/locale/settings.keys:134, userland/desktop/settings/page-remote-desktop.c:107, userland/desktop/settings/page-sharing.c:102
-msg	Port	端口
+msg	Other folders	其他文件夹
 # userland/desktop/locale/settings.keys:135
+msg	Address	地址
+# userland/desktop/locale/settings.keys:136, userland/desktop/settings/page-remote-desktop.c:107, userland/desktop/settings/page-sharing.c:102
+msg	Port	端口
+# userland/desktop/locale/settings.keys:137
 msg	Path or queue	路径或队列
-# userland/desktop/locale/settings.keys:136
+# userland/desktop/locale/settings.keys:138
 msg	Name	名称
-# userland/desktop/locale/settings.keys:140
+# userland/desktop/locale/settings.keys:142
 msg	Audio	音频
-# userland/desktop/locale/settings.keys:141
+# userland/desktop/locale/settings.keys:143
 msg	Computer	电脑
-# userland/desktop/locale/settings.keys:143, userland/desktop/settings/page-network.c:1179
+# userland/desktop/locale/settings.keys:145, userland/desktop/settings/page-network.c:1179
 msg	IPv4 address	IPv4 地址
-# userland/desktop/locale/settings.keys:144, userland/desktop/settings/page-network.c:1180
+# userland/desktop/locale/settings.keys:146, userland/desktop/settings/page-network.c:1180
 msg	Subnet mask	子网掩码
-# userland/desktop/locale/settings.keys:145, userland/desktop/settings/page-wired.c:100
+# userland/desktop/locale/settings.keys:147, userland/desktop/settings/page-wired.c:100
 msg	IPv4 router	IPv4 路由器
-# userland/desktop/locale/settings.keys:146
-msg	DNS server 1	DNS 服务器 1
-# userland/desktop/locale/settings.keys:147
-msg	DNS server 2	DNS 服务器 2
 # userland/desktop/locale/settings.keys:148
-msg	Optional	可选
+msg	DNS server 1	DNS 服务器 1
 # userland/desktop/locale/settings.keys:149
-msg	From DHCP when empty	留空时由 DHCP 获取
+msg	DNS server 2	DNS 服务器 2
+# userland/desktop/locale/settings.keys:150
+msg	Optional	可选
 # userland/desktop/locale/settings.keys:151
-msg	Tokyo	东京
-# userland/desktop/locale/settings.keys:152
-msg	Seoul	首尔
+msg	From DHCP when empty	留空时由 DHCP 获取
 # userland/desktop/locale/settings.keys:153
-msg	Shanghai	上海
+msg	Tokyo	东京
 # userland/desktop/locale/settings.keys:154
-msg	Taipei	台北
+msg	Seoul	首尔
 # userland/desktop/locale/settings.keys:155
-msg	Hong Kong	香港
+msg	Shanghai	上海
 # userland/desktop/locale/settings.keys:156
-msg	Singapore	新加坡
+msg	Taipei	台北
 # userland/desktop/locale/settings.keys:157
-msg	Bangkok	曼谷
+msg	Hong Kong	香港
 # userland/desktop/locale/settings.keys:158
-msg	Kolkata	加尔各答
+msg	Singapore	新加坡
 # userland/desktop/locale/settings.keys:159
-msg	Dubai	迪拜
+msg	Bangkok	曼谷
 # userland/desktop/locale/settings.keys:160
-msg	London	伦敦
+msg	Kolkata	加尔各答
 # userland/desktop/locale/settings.keys:161
-msg	Paris	巴黎
+msg	Dubai	迪拜
 # userland/desktop/locale/settings.keys:162
-msg	Berlin	柏林
+msg	London	伦敦
 # userland/desktop/locale/settings.keys:163
-msg	Madrid	马德里
+msg	Paris	巴黎
 # userland/desktop/locale/settings.keys:164
-msg	Rome	罗马
+msg	Berlin	柏林
 # userland/desktop/locale/settings.keys:165
-msg	Moscow	莫斯科
+msg	Madrid	马德里
 # userland/desktop/locale/settings.keys:166
-msg	New York	纽约
+msg	Rome	罗马
 # userland/desktop/locale/settings.keys:167
-msg	Chicago	芝加哥
+msg	Moscow	莫斯科
 # userland/desktop/locale/settings.keys:168
-msg	Denver	丹佛
+msg	New York	纽约
 # userland/desktop/locale/settings.keys:169
-msg	Los Angeles	洛杉矶
+msg	Chicago	芝加哥
 # userland/desktop/locale/settings.keys:170
-msg	Anchorage	安克雷奇
+msg	Denver	丹佛
 # userland/desktop/locale/settings.keys:171
-msg	Honolulu	檀香山
+msg	Los Angeles	洛杉矶
 # userland/desktop/locale/settings.keys:172
-msg	Toronto	多伦多
+msg	Anchorage	安克雷奇
 # userland/desktop/locale/settings.keys:173
-msg	Mexico City	墨西哥城
+msg	Honolulu	檀香山
 # userland/desktop/locale/settings.keys:174
-msg	Sao Paulo	圣保罗
+msg	Toronto	多伦多
 # userland/desktop/locale/settings.keys:175
-msg	Sydney	悉尼
+msg	Mexico City	墨西哥城
 # userland/desktop/locale/settings.keys:176
-msg	Perth	珀斯
+msg	Sao Paulo	圣保罗
 # userland/desktop/locale/settings.keys:177
-msg	Auckland	奥克兰
+msg	Sydney	悉尼
 # userland/desktop/locale/settings.keys:178
-msg	Cairo	开罗
+msg	Perth	珀斯
 # userland/desktop/locale/settings.keys:179
-msg	Johannesburg	约翰内斯堡
+msg	Auckland	奥克兰
 # userland/desktop/locale/settings.keys:180
+msg	Cairo	开罗
+# userland/desktop/locale/settings.keys:181
+msg	Johannesburg	约翰内斯堡
+# userland/desktop/locale/settings.keys:182
 msg	UTC	UTC
 # userland/desktop/settings/cloud-dialog.c:261, userland/desktop/settings/cloud-dialog.c:1087, userland/desktop/settings/cloud-dialog.c:1236
 msg	The account could not be removed.	无法删除账户。
 # userland/desktop/settings/cloud-dialog.c:504, userland/desktop/settings/cloud-dialog.c:1107
 msg	Sign in with a browser	在浏览器中登录
-# userland/desktop/settings/cloud-dialog.c:506, userland/desktop/settings/cloud-dialog.c:1109, userland/desktop/settings/welcome.c:264
+# userland/desktop/settings/cloud-dialog.c:506, userland/desktop/settings/cloud-dialog.c:1109, userland/desktop/settings/welcome.c:275
 msg	Next	下一步
 # userland/desktop/settings/cloud-dialog.c:508
 msg	Choose what to use on this computer. Only the permissions for the chosen things are asked for.	选择要在这台计算机上使用的内容。只会请求所选内容的权限。
@@ -373,9 +377,9 @@ msg	Your password is not wrong, and nothing on this computer can change this. Te
 msg	Your organization does not allow this sign-in	你的组织不允许此次登录
 # userland/desktop/settings/cloud-dialog.c:774, userland/desktop/settings/cloud-dialog.c:1344
 msg	Copy the code	复制代码
-# userland/desktop/settings/cloud-dialog.c:789
+# userland/desktop/settings/cloud-dialog.c:789, userland/desktop/settings/page-cloud.c:879, userland/desktop/settings/page-cloud.c:883
 msg	Add	添加
-# userland/desktop/settings/cloud-dialog.c:791, userland/desktop/settings/page-cloud.c:387, userland/desktop/settings/page-cloud.c:390
+# userland/desktop/settings/cloud-dialog.c:791, userland/desktop/settings/page-cloud.c:440, userland/desktop/settings/page-cloud.c:443
 msg	Sign in	登录
 # userland/desktop/settings/cloud-dialog.c:793
 msg	Enter an app-specific password made at account.apple.com. Your Apple Account's password cannot be used.	请输入在 account.apple.com 创建的 App 专用密码。不能使用 Apple 账户密码。
@@ -395,7 +399,7 @@ msg	The sign-in could not be completed.	无法完成登录。
 msg	You did not allow the access, so the account was not added.	你未允许访问，因此没有添加账户。
 # userland/desktop/settings/cloud-dialog.c:889
 msg	You signed in with another account. Sign in as {1}.	你用其他账户登录了。请使用 {1} 登录。
-# userland/desktop/settings/cloud-dialog.c:893, userland/desktop/settings/page-cloud.c:780
+# userland/desktop/settings/cloud-dialog.c:893, userland/desktop/settings/page-cloud.c:999
 msg	This version is not set up for {1}.	此版本未针对 {1} 进行设置。
 # userland/desktop/settings/cloud-dialog.c:896
 msg	The sign-in was not finished in time.	未在规定时间内完成登录。
@@ -431,7 +435,7 @@ msg	Removing the account...	正在删除账户...
 msg	Permission in the browser is needed	需要在浏览器中授权
 # userland/desktop/settings/cloud-dialog.c:1111
 msg	To turn this on, sign in again in the browser and allow it.	要开启此项，请在浏览器中重新登录并允许。
-# userland/desktop/settings/cloud-dialog.c:1158, userland/desktop/settings/page-cloud.c:146
+# userland/desktop/settings/cloud-dialog.c:1158, userland/desktop/settings/page-cloud.c:159
 msg	Reading the accounts...	正在读取账户...
 # userland/desktop/settings/cloud-dialog.c:1172
 msg	Apple did not accept the address or the password. Use an app-specific password, not your Apple Account's.	Apple 未接受该地址或密码。请使用 App 专用密码，而不是 Apple 账户密码。
@@ -605,45 +609,51 @@ msg	Messages not connected	消息未连接
 msg	Used as phone (messages while you are signed in here)	用作手机（登录期间同步消息）
 # userland/desktop/settings/page-bluetooth.c:1017
 msg	Used as phone (not connected)	用作手机（未连接）
-# userland/desktop/settings/page-cloud.c:138
+# userland/desktop/settings/page-cloud.c:151
 msg	This version cannot use online accounts.	此版本无法使用在线账户。
-# userland/desktop/settings/page-cloud.c:142
+# userland/desktop/settings/page-cloud.c:155
 msg	The accounts cannot be read.	无法读取账户。
-# userland/desktop/settings/page-cloud.c:324
+# userland/desktop/settings/page-cloud.c:166
 msg	Accounts	账户
-# userland/desktop/settings/page-cloud.c:381, userland/desktop/settings/page-cloud.c:384, userland/desktop/settings/page-cloud.c:523
+# userland/desktop/settings/page-cloud.c:193
+msg	Added accounts	已添加的账户
+# userland/desktop/settings/page-cloud.c:432, userland/desktop/settings/page-cloud.c:435, userland/desktop/settings/page-cloud.c:578
 msg	Details	详细信息
-# userland/desktop/settings/page-cloud.c:418, userland/desktop/settings/page-cloud.c:480
+# userland/desktop/settings/page-cloud.c:471, userland/desktop/settings/page-cloud.c:533
 msg	Sign in again. Syncing has stopped.	需要重新登录。同步已停止。
-# userland/desktop/settings/page-cloud.c:428, userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344
+# userland/desktop/settings/page-cloud.c:481, userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344
 msg	The change could not be made.	无法完成更改。
-# userland/desktop/settings/page-cloud.c:430
+# userland/desktop/settings/page-cloud.c:483
 msg	The service cannot be reached.	无法连接到服务。
-# userland/desktop/settings/page-cloud.c:683
+# userland/desktop/settings/page-cloud.c:740, userland/desktop/settings/page-cloud.c:802
 msg	Microsoft and Google sign in with your browser. The password is not kept on this computer.	Microsoft 和 Google 通过浏览器登录。密码不会保存在此计算机上。
-# userland/desktop/settings/page-cloud.c:686
+# userland/desktop/settings/page-cloud.c:743
 msg	Add account	添加账户
-# userland/desktop/settings/page-cloud.c:704
+# userland/desktop/settings/page-cloud.c:761
 msg	Open Mail	打开 Mail
-# userland/desktop/settings/page-cloud.c:706
+# userland/desktop/settings/page-cloud.c:763
 msg	Other mail (IMAP) is added in Mail.	其他邮件（IMAP）请在 Mail 中添加。
-# userland/desktop/settings/page-cloud.c:787
+# userland/desktop/settings/page-cloud.c:813
+msg	Choose a service	选择服务
+# userland/desktop/settings/page-cloud.c:898
+msg	iCloud Mail and Calendar (with an app-specific password)	iCloud 邮件和日历（使用 App 专用密码）
+# userland/desktop/settings/page-cloud.c:1006
 msg	Work or school account	工作或学校账户
-# userland/desktop/settings/page-cloud.c:789
+# userland/desktop/settings/page-cloud.c:1008
 msg	Personal Microsoft account	个人 Microsoft 账户
-# userland/desktop/settings/page-cloud.c:791
+# userland/desktop/settings/page-cloud.c:1010
 msg	Gmail, Google Calendar, Google Drive	Gmail、Google 日历、Google 云端硬盘
-# userland/desktop/settings/page-cloud.c:797
+# userland/desktop/settings/page-cloud.c:1016
 msg	iCloud Mail and Calendar	iCloud 邮件和日历
-# userland/desktop/settings/page-cloud.c:922
+# userland/desktop/settings/page-cloud.c:1141
 msg	Microsoft 365 · Exchange Online	Microsoft 365 · Exchange Online
-# userland/desktop/settings/page-cloud.c:924
+# userland/desktop/settings/page-cloud.c:1143
 msg	Outlook.com · OneDrive	Outlook.com · OneDrive
-# userland/desktop/settings/page-cloud.c:926
+# userland/desktop/settings/page-cloud.c:1145
 msg	Google	Google
-# userland/desktop/settings/page-cloud.c:928
+# userland/desktop/settings/page-cloud.c:1147
 msg	Apple Account	Apple Account
-# userland/desktop/settings/page-cloud.c:966
+# userland/desktop/settings/page-cloud.c:1185
 msg	Storage is not available	无法使用存储空间
 # userland/desktop/settings/page-date-time.c:219
 msg	The time zone was changed. Programs started from now on use it.	时区已更改。此后启动的程序将使用新时区。
@@ -1475,29 +1485,31 @@ msg	Some items could not be removed from the Trash ({1}).	部分项目无法从�
 msg	Search settings	搜索设置
 # userland/desktop/settings/ui.c:600
 msg	Search	搜索
-# userland/desktop/settings/welcome.c:171, userland/desktop/settings/welcome.c:172
+# userland/desktop/settings/welcome.c:180, userland/desktop/settings/welcome.c:181
 msg	Skip	跳过
-# userland/desktop/settings/welcome.c:266
+# userland/desktop/settings/welcome.c:277
 msg	Start using {1}	开始使用 {1}
-# userland/desktop/settings/welcome.c:435
+# userland/desktop/settings/welcome.c:446
 msg	Files could not be opened. Open it from App Home.	无法打开文件管理器。请从应用主屏幕打开。
-# userland/desktop/settings/welcome.c:449
+# userland/desktop/settings/welcome.c:460
 msg	The installer could not be started. Open it from App Home.	无法启动安装程序。请从应用主屏幕打开。
-# userland/desktop/settings/welcome.c:593
+# userland/desktop/settings/welcome.c:621
 msg	Welcome to {1}, {2}	欢迎使用 {1}，{2}
-# userland/desktop/settings/welcome.c:600
+# userland/desktop/settings/welcome.c:628
 msg	Let's set up a few things. You can change each of them later in Settings.	让我们先进行一些基本设置。您稍后可在“设置”中更改它们。
-# userland/desktop/settings/welcome.c:636
+# userland/desktop/settings/welcome.c:664
 msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} 正在从安装镜像运行。您现在即可将其安装到此电脑的磁盘上，或稍后从应用主屏幕安装。
-# userland/desktop/settings/welcome.c:641
+# userland/desktop/settings/welcome.c:669
 msg	Install to this PC	安装到此电脑
-# userland/desktop/settings/welcome.c:670
+# userland/desktop/settings/welcome.c:698
 msg	There is no scale to choose now. Press Next to go on.	当前没有可选的缩放比例。请按“下一步”继续。
-# userland/desktop/settings/welcome.c:820
+# userland/desktop/settings/welcome.c:728
+msg	Not connected to a network. You can add accounts later in Settings.	未连接到网络。您可以稍后在“设置”中添加账户。
+# userland/desktop/settings/welcome.c:878
 msg	Try the key again, or press Next and connect later in Settings.	请重试密钥，或按“下一步”稍后在“设置”中连接。
-# userland/desktop/settings/welcome.c:829
+# userland/desktop/settings/welcome.c:887
 msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	未发现 Wi-Fi 或有线连接。请按“下一步”继续；稍后可在“设置 > 以太网”或“Wi-Fi”中连接。
-# userland/desktop/settings/welcome.c:890
+# userland/desktop/settings/welcome.c:948
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	无法将欢迎界面标记为已完成；下次登录时将再次显示。请再次按以继续。
 # userland/desktop/settings/wired.c:252
 msg	Only a member of the network group may change the wired settings.	仅 network 组成员可更改有线设置。
@@ -1509,6 +1521,3 @@ msg	This desktop cannot change the wired settings.	此桌面无法更改有线�
 msg	Another network change is under way. Try again in a moment.	另一项网络更改正在进行中。请稍后重试。
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	无法应用设置。
-
-# Not asked for by the source any more (kept for a text that comes back):
-# msg	Remote Login and, later, cloud storage.	远程登录及未来的云存储。
