@@ -1513,6 +1513,8 @@ layout_grid_item(
 	if (child->memo != NULL && child->memo->epoch / 4 != tree->serial)
 		layout_memo_clear(child);
 	error = flex_item_layout(tree, child, 0, width, 0, NULL);
+
+	/* The width is kept while the item still has the sizes the grid wrote in its style, which no grid reads it for. */
 	if (error == 0)
 		flex_memo_keep_inner(tree, child);
 	return error;
