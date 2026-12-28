@@ -883,6 +883,32 @@ struct page {
 	int fonts_ready_due;
 	/* Set by a layout of a frame's document whose fonts.ready is not resolved: page_set_time looks at the frames' documents. */
 	int frame_fonts_due;
+	/* Set by a frame paint on the style thread when a frame painted contentful items and awaits recording on the script thread. */
+	int frame_paint_due;
+	/* Set when a display list was built while the document was hidden, so visibility changes can check it once. */
+	int paint_skipped_hidden;
+	/* Set when a contentful same-agent child frame was painted while hidden, so visibility changes can promote it. */
+	int frame_paint_skipped_hidden;
+	/* Set when a painted same-agent child frame had no content yet and awaits live pixel arrival. */
+	int frame_paint_unrecorded;
+	/* Live pixel generations last checked against unrecorded same-agent child frame slots. */
+	uint64_t frame_paint_images;
+	uint64_t frame_paint_canvas;
+	uint64_t frame_paint_media;
+	/* Image generations captured when top-level first-contentful-paint was recorded. */
+	uint64_t fcp_images_generation;
+	uint64_t fcp_images_pixels_generation;
+	/* Memo of the last display list verified to have no visible contentful items for the main document. */
+	int paint_timing_checked;
+	int paint_timing_no_candidate;
+	uint64_t paint_timing_generation;
+	uint64_t paint_timing_canvas;
+	uint64_t paint_timing_images;
+	uint64_t paint_timing_media;
+	layout_unit paint_timing_scroll_x;
+	layout_unit paint_timing_scroll_y;
+	layout_unit paint_timing_width;
+	layout_unit paint_timing_height;
 	/* How many works of this page are lent now (the caller of the outermost lend starts the fetches its works met). */
 	int lending;
 	/* Whether its animation frames wait for the presents of a drawing thread (frames_presented), and how many came. */
@@ -1350,6 +1376,10 @@ struct page {
 	void *focus_claim_context;
 	uint32_t focus_generation;
 	uint32_t painted_focus;
+	/* The last number given to a radio button that got the focus (struct dom_control radio_entered). */
+	uint64_t radio_entered;
+	/* While Tab's order is gathered again, in the tree's order (input.c): the focused element with a negative tabindex (NULL otherwise). */
+	const struct dom_element *tab_start;
 	/*
 	 * The input method's session (page_compose_session): the count it reports,
 	 * and what it was last made of: the document that had the focus (only
@@ -1615,6 +1645,12 @@ int page_wait_sheets(struct page *page);
 int page_checkpoint(struct page *page);
 int page_load_waiting(const struct page *page);
 int page_paint(struct page *page);
+int page_paint_list_has_content(const struct paint_list *list, layout_unit scroll_x, layout_unit scroll_y, layout_unit viewport_width, layout_unit viewport_height);
+int page_paint_list_slot_has_content(const struct paint_list *list, size_t range_first, size_t range_end, layout_unit clip_x, layout_unit clip_y, layout_unit clip_width, layout_unit clip_height, const struct paint_frame_slot *sub_slots, size_t sub_slot_count, size_t sub_slot_offset);
+void page_paint_timing_record(struct page *page, const struct paint_list *list);
+int page_paint_timing_waiting(struct page *page);
+void page_paint_timing_mark_checked(struct page *page);
+void page_paint_for_timing(struct page *page);
 int page_title(const struct page *page, struct wb_buffer *out);
 
 /* Whether a response may be shown in a frame (frame-policy.c). */
@@ -1980,6 +2016,7 @@ int page_range_touch_move(struct page *page, struct page_pointer_state *state, c
 int page_range_touch_up(struct page *page, struct page_pointer_state *state);
 unsigned page_range_pan(struct page *page, const struct dom_element *element, int x, int y);
 int page_range_key(struct page *page, const char *key, unsigned modifiers, int *handled);
+int page_radio_key(struct page *page, const char *key, unsigned modifiers, int *handled);
 int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_any(struct page *page);
 int page_focus_field(struct page *page, const char *token);
@@ -2236,6 +2273,8 @@ void page_auto_reveal(void *context, struct dom_node *node);
 void page_publish_waiting(struct page *page);
 /* Tells whether a node of the page's own document has a box in the layout, by the box index (the layout must be current). */
 int page_node_has_box(struct page *page, const struct dom_node *node);
+/* Reports whether an iframe element currently has a visible non-empty box and its dimensions. */
+void page_frame_box_state(struct page *page, const struct dom_node *node, int *visible, layout_unit *width, layout_unit *height);
 /* Tells whether a node's box in the last layout shows a picture at a density (0 when no layout stands to tell). */
 int page_node_shows(struct page *page, const struct dom_node *node, const struct img_bitmap *image, float density);
 /* Tells whether an element of the page whose animation only turns may be in sight (0: hidden, or far out of the view; CSS_MOTIONS_SEEN_UNSURE; a css_motions_mark test). */
@@ -2260,6 +2299,8 @@ int page_document_shown(const struct page *page, const struct dom_document *docu
 uint64_t page_frames_generation(struct page *page);
 uint64_t page_frames_generation_count(struct page *page, size_t *iframes);
 int page_frame_paint(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom, struct paint_frame **out);
+void page_frames_collect_hidden_paint(struct page *page, const struct paint_list *list);
+void page_frames_check_pixels(struct page *page, const struct paint_list *list);
 int page_node_rects(void *context, struct dom_node *node, struct bind_rect *rects, size_t max, size_t *count);
 int page_paint_candidates(void *context, const struct dom_document *document, double scroll_x, double scroll_y, double width, double height, double largest, struct wb_vector *list, int *waiting);
 int page_caret_rect(void *context, struct dom_node *node, uint32_t offset, int painted, struct bind_rect *rect);
@@ -2454,7 +2495,8 @@ int page_control_history_input(struct page *page, struct dom_element *element, c
 int page_control_restore(void *context, struct dom_element *element, size_t at, size_t count, const uint16_t *text, size_t length, size_t start, size_t end, int backward, uint32_t serial);
 
 /* The undo and redo of the user's edits (history-edit.c). */
-int page_history(struct page *page, int redo, int script, int *handled);
+int page_history(struct page *page, struct dom_document *document, int redo, int script, int *handled);
+int page_history_enabled(struct page *page, struct dom_document *document, int redo);
 int page_control_types(const struct dom_element *element);
 void page_set_script_time(struct page *page, page_script_time script_time, void *context);
 const char *page_failure_reason(const struct page *page);

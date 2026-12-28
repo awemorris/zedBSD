@@ -6555,13 +6555,15 @@ remote_key(
 			return;
 	}
 
-	/* The focused text control, then a closed select or a slider, takes the text and the keys that are its own. */
+	/* The focused text control, then a closed select, a slider or a radio button, takes the text and the keys that are its own. */
 	handled = 0;
 	if (page_edit_key(page, entry->key, entry->code, entry->text, entry->modifiers, &handled) != 0 || handled)
 		return;
 	if (page_select_key(page, entry->key, entry->text, entry->modifiers, &handled) != 0 || handled)
 		return;
 	if (page_range_key(page, entry->key, entry->modifiers, &handled) != 0 || handled)
+		return;
+	if (page_radio_key(page, entry->key, entry->modifiers, &handled) != 0 || handled)
 		return;
 
 	/* The view's own action of the key, which the view does. */
@@ -7463,6 +7465,7 @@ remote_commit(
 			needs_paint = 0;
 			if (made != NULL) {
 				page_paint_pixels_taken(page);
+				page_paint_timing_record(page, &made->list);
 				changed = 1;
 			} else {
 				page_paint_pixels_same(page);
@@ -7476,9 +7479,18 @@ remote_commit(
 		}
 	}
 
-	/* A scroll alone moves the scene the frame has: nothing is laid out or painted for it. */
+	/* Checks a cached scene when a hidden remote document or child frame becomes visible, or an unrecorded remote scrolls. */
 	scroll_x = layout_from_px((float)page->scroll_x);
 	scroll_y = layout_from_px((float)page->scroll_y);
+	if (!changed && remote->scene != NULL &&
+	    (page->paint_skipped_hidden ||
+	     page->frame_paint_skipped_hidden ||
+	     (page->window != NULL && !page->window->detached && !page->window->paint_recorded &&
+	      (scroll_x != remote->scroll_x || scroll_y != remote->scroll_y)))) {
+		page_paint_timing_record(page, &remote->scene->list);
+	}
+
+	/* A scroll alone moves the scene the frame has: nothing is laid out or painted for it. */
 	if (!changed && remote->scene != NULL && (scroll_x != remote->scroll_x || scroll_y != remote->scroll_y)) {
 		wb_mutex_lock(&remotes->lock);
 
@@ -7567,10 +7579,12 @@ remote_reframe_scene(
 	error = paint_scene_renew(remote->scene, &page->text, made);
 	if (error != 0)
 		return 0;
-	if (*made != NULL)
+	if (*made != NULL) {
 		page_paint_pixels_taken(page);
-	else
+		page_paint_timing_record(page, &(*made)->list);
+	} else {
 		page_paint_pixels_same(page);
+	}
 
 	/* Succeeded: the scene is made, or stands. */
 	return 1;

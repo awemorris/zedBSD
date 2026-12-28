@@ -200,6 +200,7 @@ static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, co
 static int prelude_set_refresh_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_paint_unchanged(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focused(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_has_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -6790,6 +6791,9 @@ bind_undo_note(
 	if (window == NULL || window->detached || window->editing_hook == NULL)
 		return 0;
 
+	/* This edit is newer than any of an editing host. */
+	window->host_edit_newest = 0;
+
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
 	for (slot = 0; slot < PRELUDE_EDITING_NOTE_ARGUMENTS; slot++)
@@ -6827,6 +6831,33 @@ bind_undo_note(
 
 	/* Succeeded: the history holds the edit. */
 	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/*
+ * Says that an editing host of the window was edited, which the history does
+ * not record.
+ */
+void
+bind_undo_host_edit(
+	struct bind_window *window)
+{
+	/* A window that is gone keeps no history to stand against. */
+	if (window == NULL)
+		return;
+	window->host_edit_newest = 1;
+}
+
+/*
+ * Tells whether the newest edit of a window was in an editing host.
+ */
+int
+bind_undo_host_newest(
+	const struct bind_window *window)
+{
+	/* None without a window. */
+	if (window == NULL)
+		return 0;
+	return window->host_edit_newest;
 }
 
 /*
@@ -11136,7 +11167,7 @@ prelude_paint_candidates(
 	if (status == 0)
 		array = vm_value_cell(made);
 	if (status == 0)
-		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(0), vm_value_int32(waiting != 0), VM_PROPERTY_DEFAULT);
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(0), vm_value_int32(waiting), VM_PROPERTY_DEFAULT);
 	items = list.items;
 	for (index = 0; status == 0 && index < list.count; index++) {
 		if (items[index].kind == BIND_PAINT_NONE)
@@ -11156,6 +11187,59 @@ prelude_paint_candidates(
 
 	/* Succeeded: the candidates. */
 	*result = array;
+	return 0;
+}
+
+/*
+ * paintUnchanged(): reports true when the window's document, stylesheets,
+ * frame images, scroll position, and viewport size have not changed since
+ * first-contentful-paint was recorded.
+ */
+static int
+prelude_paint_unchanged(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	uint64_t sheets;
+	double scroll_x;
+	double scroll_y;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Requires an attached document with a recorded FCP timestamp. */
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(0);
+	if (window == NULL || window->detached || !window->paint_recorded || window->document == NULL)
+		return 0;
+
+	/* Rejects any DOM, frame-image, stylesheet, scroll, or viewport change since FCP. */
+	if (window->document->generation != window->paint_doc_generation)
+		return 0;
+	if (window->document->images_generation != window->paint_images_generation)
+		return 0;
+	sheets = 0U;
+	if (window->host.sheets_generation != NULL)
+		sheets = window->host.sheets_generation(window->host.context);
+	if (sheets != window->paint_sheets_generation)
+		return 0;
+	scroll_x = 0.0;
+	scroll_y = 0.0;
+	bind_window_scroll(window, &scroll_x, &scroll_y);
+	if (scroll_x != window->paint_scroll_x || scroll_y != window->paint_scroll_y)
+		return 0;
+	if (window->viewport_width != window->paint_viewport_width ||
+	    window->viewport_height != window->paint_viewport_height) {
+		return 0;
+	}
+
+	/* Succeeded: document state still matches the FCP snapshot. */
+	*result = vm_value_boolean(1);
 	return 0;
 }
 
@@ -13189,6 +13273,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "paintCandidates", 1, prelude_paint_candidates, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "paintCandidates", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "paintUnchanged", 0, prelude_paint_unchanged, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "paintUnchanged", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "focus", 2, prelude_focus, NULL, &function);
 	if (status == 0)

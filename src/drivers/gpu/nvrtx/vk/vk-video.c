@@ -1194,6 +1194,14 @@ video_session_create(
 		return 0;
 	}
 
+	/* The decoder channel its pictures go to, made before anything of the video session's. */
+	error = nvrtx_vk_video_open(session->owner);
+	if (error != 0) {
+		kern_logf("nvrtx: vk: video: no decoder channel for a session (%d)\n", error);
+		drv_i915_wire_reply_u32(reply, (uint32_t)VIDEO_ERROR_OPERATION);
+		return 0;
+	}
+
 	/* The session with its limits. */
 	state = kern_calloc(1U, sizeof(*state));
 	if (state == NULL) {

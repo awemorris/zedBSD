@@ -6758,6 +6758,14 @@ view_commit_scene(
 		view->scene_generation = view->page->paint_generation;
 	}
 
+	/* Checks an existing scene when hidden documents or frames become visible, or when an unrecorded page scrolls. */
+	if (view->scene != NULL &&
+	    (view->page->paint_skipped_hidden ||
+	     view->page->frame_paint_skipped_hidden ||
+	     (view->page->window != NULL && !view->page->window->detached && !view->page->window->paint_recorded))) {
+		page_paint_timing_record(view->page, &view->scene->list);
+	}
+
 	/* Succeeded: the scene, held for the frame, and where the page is. */
 	paint_scene_retain(view->scene);
 	*scene = view->scene;
@@ -10903,6 +10911,7 @@ view_renew_scene(
 	view->scene = made;
 	page_paint_pixels_taken(view->page);
 	view->scene_generation = view->page->paint_generation;
+	page_paint_timing_record(view->page, &view->scene->list);
 	return 1;
 }
 
@@ -10996,6 +11005,7 @@ view_update_content(
 		/* A list not taken into a scene yet points at the records the pixels went into (the videos' pictures did not move: this leaves them). */
 		if (!sticky && page_paint_pixels_follow(view->page)) {
 			page_paint_pixels_same(view->page);
+			page_paint_timing_record(view->page, &view->page->paint);
 			return 0;
 		}
 		if (!sticky && view_renew_scene(view))
@@ -13521,6 +13531,18 @@ view_key_default(
 	if (view->page != NULL) {
 		handled = 0;
 		error = page_range_key(view->page, key, view_bind_modifiers(modifiers), &handled);
+		if (error != 0)
+			return error;
+		if (handled) {
+			view_changed(view);
+			return 0;
+		}
+	}
+
+	/* A radio button at the focus takes the arrows, which go through its group, so they neither scroll nor step through the history. */
+	if (view->page != NULL) {
+		handled = 0;
+		error = page_radio_key(view->page, key, view_bind_modifiers(modifiers), &handled);
 		if (error != 0)
 			return error;
 		if (handled) {

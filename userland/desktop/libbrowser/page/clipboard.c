@@ -446,7 +446,7 @@ page_press_mark_free(
 	free(mark);
 }
 
-/* Carries out a copy, cut, select-all, or editing command in a window's document; *done is 0 when the command did not run. */
+/* Carries out a copy, cut, select-all, editing, undo or redo command in a window's document; *done is 0 when the command did not run. */
 static int
 clipboard_run(
 	struct page *page,
@@ -481,6 +481,10 @@ clipboard_run(
 		/* Succeeded: the control's text is selected. */
 		return 0;
 	}
+
+	/* The undo and redo of the document's edits have their own history, whatever has the focus. */
+	if (command == BIND_CLIPBOARD_UNDO || command == BIND_CLIPBOARD_REDO)
+		return page_history(page, document, command == BIND_CLIPBOARD_REDO, 1, done);
 
 	/* Script-initiated editing commands bypass clipboard events and work on password fields too. */
 	if (command == BIND_CLIPBOARD_DELETE ||
@@ -1097,8 +1101,12 @@ clipboard_selected(
 	int enabled;
 	int error;
 
-	/* Checks editing commands against an editable control or editing host with a selection. */
+	/* Undo and redo ask the document's history of edits. */
 	page = context;
+	if (command == BIND_CLIPBOARD_UNDO || command == BIND_CLIPBOARD_REDO)
+		return page_history_enabled(page, window->document, command == BIND_CLIPBOARD_REDO);
+
+	/* Checks editing commands against an editable control or editing host with a selection. */
 	element = clipboard_control(page, window->document);
 	if (command == BIND_CLIPBOARD_DELETE ||
 	    command == BIND_CLIPBOARD_FORWARD_DELETE ||

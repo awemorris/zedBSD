@@ -56,11 +56,28 @@
 #define NVRTX_WORK_VA_TOP		0xfe000000ULL
 
 /*
+ * The channel numbers and the resource manager's handles of every channel
+ * the driver makes, n a session's number (0 to 63):
+ *
+ *   channel                chid      channel handle    its objects
+ *   golden context         1         0xf1f00001        0x97000001
+ *   scrubber               2         0xdada0045        0xdada0046
+ *   compute launch         3         0xf1f00003        0xc5c00003, 0x97000003
+ *   driver's work channel  4         0xf1f00004        0x97000004, 0xc5c00004, 0xc5b50004
+ *   copy channel           8         0xf1f00008        0xc5b50008
+ *   spaces' boot test      15        0xf1f000e0        0x970000e0, 0xc5c000e0, 0xc5b500e0
+ *   session n, graphics    16 + n    0xf1f00010 + n    0x97000010 + n, 0xc5c00010 + n, 0xc5b50010 + n
+ *   session n, decoder     80 + n    0xf1f00080 + n    0xc4b00080 + n
+ *   encoder                144       0xf1f000c0        0xc4b700c0
+ *
+ * A session's space is 0x90f10010 + n (the boot test's 0x90f10050).  The
+ * driver's own decoder channel is number 0 of the decoder's row; when each
+ * session has a space of its own it is closed again before any session.
+ *
  * The sessions' own channels: their numbers on the graphics runlist (after
- * the driver's channels: the golden context 1, the scrubber 2, the compute
- * launch 3, the work channel 4, the copy channel 8) and how many there are
- * at most.  Above them come the video decoder's channel, with room for one
- * for each session's number, and then the video encoder's.
+ * the driver's channels) and how many there are at most.  Above them come
+ * the video decoder's channels, one for each session's number, and then the
+ * video encoder's.
  */
 #define NVRTX_WORK_SESSION_CHID_FIRST	16U
 #define NVRTX_WORK_SESSION_CHANNELS	64U
@@ -70,6 +87,9 @@
 /* The decoder's and the encoder's channel handles, in the channel family above the sessions' ones. */
 #define NVRTX_WORK_DECODER_HANDLE_CHANNEL	0xf1f00080U
 #define NVRTX_WORK_ENCODER_HANDLE_CHANNEL	0xf1f000c0U
+
+/* The decoder's object's handles, one above the first for each session's number. */
+#define NVRTX_WORK_DECODER_HANDLE_OBJECT	0xc4b00080U
 
 /* The sessions' numbers are one bit each of a 64-bit word, and no two kinds of channel share a number. */
 _Static_assert(NVRTX_WORK_SESSION_CHANNELS <= 64U, "the sessions' numbers are the bits of one 64-bit word");

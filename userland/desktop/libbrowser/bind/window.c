@@ -260,6 +260,7 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_html_text_area_element_interface,
 	&bind_performance_entry_interface,
 	&bind_performance_mark_interface,
+	&bind_performance_paint_timing_interface,
 	&bind_performance_observer_interface,
 	&bind_performance_observer_entry_list_interface,
 	&bind_html_dialog_element_interface,

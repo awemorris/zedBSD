@@ -95,7 +95,8 @@ enum {
 	ENVIRONMENT_ENTRY_RESOURCE,
 	ENVIRONMENT_ENTRY_NAVIGATION,
 	ENVIRONMENT_ENTRY_MEASURE,
-	ENVIRONMENT_ENTRY_VISIBILITY
+	ENVIRONMENT_ENTRY_VISIBILITY,
+	ENVIRONMENT_ENTRY_PAINT
 };
 
 /* The kinds of entry a member reads (environment_mark_of), a bit (1 << ENVIRONMENT_ENTRY_*) each: every kind, and those that tell of a fetch. */
@@ -159,6 +160,7 @@ struct environment_timeline {
 	/* The anchor of the window the timeline measures. */
 	struct vm_object *owner_global;
 	struct vm_object *mark_prototype;
+	struct vm_object *paint_prototype;
 	struct vm_object *list_prototype;
 	struct wb_vector observers;
 	vm_value dispatch;
@@ -171,6 +173,10 @@ struct environment_timeline {
 	/* The states of the visibility (struct environment_visibility; empty until it changes or is asked for), and how many have their entry. */
 	struct wb_vector visibility;
 	size_t visibility_made;
+	/* The times of first-paint and first-contentful-paint (negative until recorded), and which entries have been created (bit 0 and bit 1). */
+	double first_paint;
+	double first_contentful_paint;
+	unsigned paint_made;
 	/* performance.timing and performance.navigation (NULL until a page reads them). */
 	struct vm_object *timing_record;
 	struct vm_object *navigation_record;
@@ -369,6 +375,7 @@ static void environment_mark_trace(struct vm_visitor *visitor, struct vm_cell *c
 static int environment_mark_construct(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_mark(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_mark_json(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int environment_paint_json(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_entries(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_by_type(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_by_name(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -754,7 +761,8 @@ static const struct vm_native_operations environment_event_counts_native = {
 
 /* Getter part order is shared only by native installation and the immutable entry reader. */
 static const char *const environment_entry_parts[] = {
-	"name", "entryType", "startTime", "duration", "detail"
+	"name", "entryType", "startTime", "duration", "detail",
+	"paintTime", "presentationTime"
 };
 
 /* The members a resource entry adds, in the order toJSON gives them. */
@@ -802,12 +810,12 @@ enum {
 
 /* The entryType of each kind of entry, by its ENVIRONMENT_ENTRY_*.  The table is constant for the life of the program. */
 static const char *const environment_entry_types[] = {
-	"mark", "resource", "navigation", "measure", "visibility-state", NULL
+	"mark", "resource", "navigation", "measure", "visibility-state", "paint", NULL
 };
 
 /* What PerformanceObserver.supportedEntryTypes lists, in its order.  The table is constant for the life of the program. */
 static const char *const environment_supported_entry_types[] = {
-	"mark", "measure", "navigation", "resource", "visibility-state", NULL
+	"mark", "measure", "navigation", "paint", "resource", "visibility-state", NULL
 };
 
 /*
@@ -869,9 +877,20 @@ const struct bind_interface bind_performance_entry_interface = {
 	"PerformanceEntry", BIND_NO_PARENT, 0, NULL, NULL, environment_entry_operations, NULL
 };
 
+/* Paint timing entries serialize their own mixin attributes alongside the base entry fields. */
+static const struct bind_operation environment_paint_operations[] = {
+	{ "toJSON", 0, environment_paint_json },
+	{ NULL, 0, NULL }
+};
+
 /* Direct construction makes a genuine mark without adding it to any performance buffer. */
 const struct bind_interface bind_performance_mark_interface = {
 	"PerformanceMark", BIND_PERFORMANCE_ENTRY, 1, environment_mark_construct, NULL, NULL, NULL
+};
+
+/* PerformancePaintTiming instances are created only by the browser's paint timing producer. */
+const struct bind_interface bind_performance_paint_timing_interface = {
+	"PerformancePaintTiming", BIND_PERFORMANCE_ENTRY, 0, NULL, NULL, environment_paint_operations, NULL
 };
 
 /*
@@ -949,6 +968,7 @@ static int environment_navigation_value(struct vm_realm *realm, const struct env
 static int environment_timeline_observed(const struct environment_timeline *timeline, int kind);
 static int environment_visibility_keep(struct environment_timeline *timeline, double start, int hidden);
 static int environment_visibility_ensure(struct environment_timeline *timeline, vm_value *last);
+static int environment_paint_ensure(struct environment_timeline *timeline, vm_value *created, size_t *created_count);
 static int environment_interface_prototype(struct bind_window *window, const char *name, struct vm_object **prototype);
 static int environment_member_called(const struct vm_realm *realm, const char **interface, const char **member);
 static int environment_name_index(const char *const *names, const char *name);
@@ -1867,6 +1887,7 @@ environment_install_performance(
 	wb_vector_init(&timeline->entries, sizeof(vm_value));
 	timeline->owner_global = realm->anchor;
 	timeline->mark_prototype = window->prototypes[BIND_PERFORMANCE_MARK];
+	timeline->paint_prototype = window->prototypes[BIND_PERFORMANCE_PAINT_TIMING];
 	timeline->list_prototype = window->prototypes[BIND_PERFORMANCE_OBSERVER_ENTRY_LIST];
 	wb_vector_init(&timeline->observers, sizeof(vm_value));
 	timeline->dispatch = VM_VALUE_UNDEFINED;
@@ -1879,6 +1900,9 @@ environment_install_performance(
 	timeline->navigation_entry = VM_VALUE_UNDEFINED;
 	wb_vector_init(&timeline->visibility, sizeof(struct environment_visibility));
 	timeline->visibility_made = 0U;
+	timeline->first_paint = -1.0;
+	timeline->first_contentful_paint = -1.0;
+	timeline->paint_made = 0U;
 	timeline->timing_record = NULL;
 	timeline->navigation_record = NULL;
 	timeline->event_counts_record = NULL;
@@ -3370,6 +3394,7 @@ environment_timeline_trace(
 	timeline = (struct environment_timeline *)cell;
 	VM_HEAP_TRACE_FIELD(visitor->heap, timeline->owner_global);
 	VM_HEAP_VISIT_FIELD(visitor->heap, timeline->mark_prototype);
+	VM_HEAP_VISIT_FIELD(visitor->heap, timeline->paint_prototype);
 	VM_HEAP_VISIT_FIELD(visitor->heap, timeline->list_prototype);
 	VM_HEAP_VISIT_FIELD(visitor->heap, timeline->timing_record);
 	VM_HEAP_VISIT_FIELD(visitor->heap, timeline->navigation_record);
@@ -3885,13 +3910,27 @@ environment_mark_part(
 		*result = vm_value_number(mark->start);
 	} else if (part == 3) {
 		*result = vm_value_number(environment_entry_duration(mark));
-	} else {
+	} else if (part == 4) {
 		/* The mark's detail getter reads marks only. */
 		if (mark->kind != ENVIRONMENT_ENTRY_MARK) {
 			status = bind_throw_illegal(realm);
 			return status;
 		}
 		*result = mark->detail;
+	} else if (part == 5) {
+		/* paintTime reads paint timing entries only. */
+		if (mark->kind != ENVIRONMENT_ENTRY_PAINT) {
+			status = bind_throw_illegal(realm);
+			return status;
+		}
+		*result = vm_value_number(mark->start);
+	} else {
+		/* presentationTime reads paint timing entries only and stays null without presentation feedback. */
+		if (mark->kind != ENVIRONMENT_ENTRY_PAINT) {
+			status = bind_throw_illegal(realm);
+			return status;
+		}
+		*result = VM_VALUE_NULL;
 	}
 
 	/* Succeeded: the readonly native field is reported. */
@@ -3921,6 +3960,35 @@ environment_mark_json(
 	/* Succeeded when the caller has the dictionary of the entry. */
 	status = environment_entry_json(realm, mark, result);
 	return status;
+}
+
+/* Serializes a paint timing entry with its own brand check. */
+static int
+environment_paint_json(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_mark *mark;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Refuses non-paint receivers rather than falling back to the base serializer. */
+	status = environment_mark_of(realm, receiver, 1 << ENVIRONMENT_ENTRY_PAINT, &mark);
+	if (status != 0)
+		return status;
+
+	/* Serializes the common fields and the paint timing mixin attributes. */
+	status = environment_entry_json(realm, mark, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller holds the serialized paint entry dictionary. */
+	return 0;
 }
 
 /* Makes the dictionary an entry's toJSON returns; the caller keeps the entry alive. */
@@ -3998,6 +4066,19 @@ environment_entry_json(
 	status = js_builtin_value(realm, vm_object_of(object), "duration", value, VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
+
+	/* A paint timing entry also serializes its PaintTimingMixin attributes. */
+	if (mark->kind == ENVIRONMENT_ENTRY_PAINT) {
+		/* Serializes paintTime with the entry's recorded start time. */
+		status = js_builtin_value(realm, vm_object_of(object), "paintTime", vm_value_number(mark->start), VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+
+		/* Serializes presentationTime as null without presentation feedback. */
+		status = js_builtin_value(realm, vm_object_of(object), "presentationTime", VM_VALUE_NULL, VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			goto cleanup;
+	}
 
 	/* A resource or navigation entry also serializes the members its interface adds. */
 	if (mark->kind == ENVIRONMENT_ENTRY_RESOURCE || mark->kind == ENVIRONMENT_ENTRY_NAVIGATION) {
@@ -4215,11 +4296,14 @@ environment_performance_snapshot(
 	if (status != 0)
 		return status;
 
-	/* The navigation and visibility entries are made when something first reads the buffer. */
+	/* The navigation, visibility and paint entries are made when something first reads the buffer. */
 	status = environment_navigation_ensure(timeline);
 	if (status != 0)
 		return status;
 	status = environment_visibility_ensure(timeline, NULL);
+	if (status != 0)
+		return status;
+	status = environment_paint_ensure(timeline, NULL, NULL);
 	if (status != 0)
 		return status;
 
@@ -4319,7 +4403,7 @@ environment_entry_kind(
 	return -1;
 }
 
-/* Gives the place of a kind among the entries of one moment: the navigation first, then the visibility's state, then the others. */
+/* Gives the place of a kind among the entries of one moment: the navigation first, then visibility, then paint, then the others. */
 static int
 environment_entry_rank(
 	int kind)
@@ -4329,9 +4413,11 @@ environment_entry_rank(
 		return 0;
 	if (kind == ENVIRONMENT_ENTRY_VISIBILITY)
 		return 1;
+	if (kind == ENVIRONMENT_ENTRY_PAINT)
+		return 2;
 
 	/* The entries of scripts and fetches keep their order. */
-	return 2;
+	return 3;
 }
 
 /* Gives an entry's duration: the navigation's ends with its load event, whenever that is. */
@@ -4663,13 +4749,15 @@ environment_install_mark_fields(
 
 	/* Part selection stays private to each native getter's function data. */
 	realm = window->realm;
-	for (part = 0; part < 5; part++) {
+	for (part = 0; part < 7; part++) {
 		prototype = vm_value_cell(window->prototypes[BIND_PERFORMANCE_ENTRY]);
 		name = environment_entry_parts[part];
 
-		/* Only mark detail belongs to the more specific prototype. */
+		/* Subclass attributes belong to their own interface prototypes. */
 		if (part == 4)
 			prototype = vm_value_cell(window->prototypes[BIND_PERFORMANCE_MARK]);
+		else if (part >= 5)
+			prototype = vm_value_cell(window->prototypes[BIND_PERFORMANCE_PAINT_TIMING]);
 
 		/* Existing accessor construction roots getter and accessor allocations. */
 		status = environment_part_accessor(realm, vm_object_of(prototype), name, environment_mark_part, NULL, part);
@@ -5473,6 +5561,200 @@ cleanup:
 		return vm_pin_return(realm->heap, height, status);
 
 	/* Succeeded: every state has its entry. */
+	return vm_pin_return(realm->heap, height, 0);
+}
+
+/*
+ * Records first-paint and first-contentful-paint for the window's document and
+ * notifies observers of paint entries.  Returns 0 or an errno value.
+ */
+int
+bind_performance_paint(
+	struct bind_window *window,
+	double time)
+{
+	struct environment_timeline *timeline;
+	vm_value created[2];
+	size_t created_count;
+	size_t index;
+	size_t mark;
+	int observed;
+	int ensure_status;
+	int queue_status;
+
+	/* Ignores detached, hidden, already recorded, or uninitialized windows. */
+	if (window == NULL ||
+	    window->detached ||
+	    window->hidden ||
+	    window->paint_recorded ||
+	    window->performance_timeline == NULL)
+		return 0;
+
+	/* Rejects negative, NaN, or infinite paint timestamps. */
+	if (!(time >= 0.0) || time > DBL_MAX)
+		return 0;
+
+	/* Keeps the first paint moments once per document. */
+	timeline = (struct environment_timeline *)window->performance_timeline;
+	if (timeline->first_paint >= 0.0 && timeline->first_contentful_paint >= 0.0) {
+		window->paint_recorded = 1;
+		return 0;
+	}
+
+	/* Records first-paint when not yet set. */
+	if (timeline->first_paint < 0.0)
+		timeline->first_paint = time;
+
+	/* Records first-contentful-paint when not yet set. */
+	if (timeline->first_contentful_paint < 0.0)
+		timeline->first_contentful_paint = time;
+	window->paint_recorded = 1;
+
+	/* Snapshots the document state at FCP so initial LCP timing never rewinds later changes. */
+	if (window->document != NULL) {
+		window->paint_doc_generation = window->document->generation;
+		window->paint_images_generation = window->document->images_generation;
+	}
+	window->paint_sheets_generation = 0U;
+	if (window->host.sheets_generation != NULL)
+		window->paint_sheets_generation = window->host.sheets_generation(window->host.context);
+	bind_window_scroll(window, &window->paint_scroll_x, &window->paint_scroll_y);
+	window->paint_viewport_width = window->viewport_width;
+	window->paint_viewport_height = window->viewport_height;
+
+	/* Defers entry object allocation until something queries the buffer or observes paint. */
+	observed = environment_timeline_observed(timeline, ENVIRONMENT_ENTRY_PAINT);
+	if (!observed)
+		return 0;
+
+	/* Keeps newly built entries pinned while queuing them to observers. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &created[0]);
+	vm_pin_local(window->realm->heap, &created[1]);
+	created_count = 0U;
+
+	/* Builds buffered paint entries for the recorded moments. */
+	ensure_status = environment_paint_ensure(timeline, created, &created_count);
+
+	/* Queues every newly created entry even when a later allocation failed. */
+	queue_status = 0;
+	for (index = 0; index < created_count; index++) {
+		queue_status = environment_performance_queue_entry(window->realm->heap, timeline, created[index], ENVIRONMENT_ENTRY_PAINT);
+		if (queue_status != 0)
+			break;
+	}
+
+	/* Reports any allocation or queueing failure after notifying completed entries. */
+	if (ensure_status != 0)
+		return vm_pin_return(window->realm->heap, mark, ensure_status);
+	if (queue_status != 0)
+		return vm_pin_return(window->realm->heap, mark, queue_status);
+
+	/* Succeeded: paint timing entries are recorded and queued for observers. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/*
+ * Creates buffered PerformancePaintTiming entries for any recorded paint
+ * moments that do not have entries yet.  When created is not NULL, newly made
+ * entries are placed in the caller's pinned array and counted in *created_count.
+ */
+static int
+environment_paint_ensure(
+	struct environment_timeline *timeline,
+	vm_value *created,
+	size_t *created_count)
+{
+	static const char *const names[2] = { "first-paint", "first-contentful-paint" };
+	double times[2];
+	struct environment_mark *mark;
+	struct vm_realm *realm;
+	vm_value prototype;
+	vm_value name;
+	vm_value mark_value;
+	vm_value entry;
+	struct vm_object *object;
+	unsigned bit;
+	size_t index;
+	size_t height;
+	int status;
+
+	/* Initializes the caller's count before any early return. */
+	if (created_count != NULL)
+		*created_count = 0U;
+
+	/* Returns immediately when no recorded paint moment is missing an entry. */
+	times[0] = timeline->first_paint;
+	times[1] = timeline->first_contentful_paint;
+	if ((times[0] < 0.0 || (timeline->paint_made & 1U) != 0U) &&
+	    (times[1] < 0.0 || (timeline->paint_made & 2U) != 0U))
+		return 0;
+
+	/* Resolves the timeline's realm and its paint interface prototype. */
+	realm = (struct vm_realm *)vm_value_as_cell(vm_object_now(timeline->owner_global)->internal);
+	if (realm == NULL || timeline->paint_prototype == NULL)
+		return 0;
+
+	/* Keeps movable and newborn cells pinned across allocations. */
+	height = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &name);
+	vm_pin_local(realm->heap, &prototype);
+	vm_pin_local(realm->heap, &mark_value);
+	vm_pin_local(realm->heap, &entry);
+	prototype = vm_value_cell(timeline->paint_prototype);
+
+	/* Creates first-paint and first-contentful-paint in order when recorded. */
+	status = 0;
+	for (index = 0; index < 2U; index++) {
+		/* Skips moments not yet recorded or already materialized. */
+		bit = 1U << index;
+		if (times[index] < 0.0 || (timeline->paint_made & bit) != 0U)
+			continue;
+
+		/* Allocates the entry name string. */
+		status = bind_string(realm, names[index], &name);
+		if (status != 0)
+			break;
+
+		/* Allocates the native paint payload before attaching the pinned name. */
+		mark = environment_entry_alloc(realm->heap, NULL, ENVIRONMENT_ENTRY_PAINT);
+		if (mark == NULL) {
+			status = ENOMEM;
+			break;
+		}
+		mark_value = vm_value_cell(mark);
+		mark->name = (struct vm_string *)vm_value_as_cell(name);
+		vm_heap_barrier(realm->heap, &mark->cell, mark->name);
+		mark->start = times[index];
+
+		/* Wraps the payload and inserts it into the timeline buffer. */
+		object = environment_entry_wrap(realm->heap, vm_object_of(prototype), mark);
+		if (object == NULL) {
+			status = ENOMEM;
+			break;
+		}
+		entry = vm_value_cell(object);
+
+		/* Publishes the wrapper into the timeline buffer and marks this moment created. */
+		status = environment_timeline_insert(realm->heap, timeline, entry);
+		if (status != 0)
+			break;
+		timeline->paint_made |= bit;
+
+		/* Hands the newly made entry back to callers that notify observers. */
+		if (created != NULL && created_count != NULL) {
+			created[*created_count] = entry;
+			(*created_count)++;
+		}
+		mark_value = VM_VALUE_UNDEFINED;
+		entry = VM_VALUE_UNDEFINED;
+	}
+
+	/* Propagates any allocation failure. */
+	if (status != 0)
+		return vm_pin_return(realm->heap, height, status);
+
+	/* Succeeded: every recorded paint moment has its buffered entry. */
 	return vm_pin_return(realm->heap, height, 0);
 }
 
@@ -11241,6 +11523,13 @@ environment_performance_observe(
 		/* So are the visibility's. */
 		if ((added & (1 << ENVIRONMENT_ENTRY_VISIBILITY)) != 0) {
 			status = environment_visibility_ensure(timeline, NULL);
+			if (status != 0)
+				goto cleanup;
+		}
+
+		/* And the paint timing entries. */
+		if ((added & (1 << ENVIRONMENT_ENTRY_PAINT)) != 0) {
+			status = environment_paint_ensure(timeline, NULL, NULL);
 			if (status != 0)
 				goto cleanup;
 		}

@@ -547,6 +547,11 @@ which would say that the person had refused or closed the question.
   `paste` event, which is emptied when the dispatch ends, and through the
   `dataTransfer` of the input events of a rich editing host.
   `execCommand("paste")` does nothing.
+- **Undo and redo** (`execCommand("undo")`, `("redo")`) use the history of
+  the user's edits of the document's text controls, whatever has the focus,
+  and fire `input` but no `beforeinput`. An editing host's edits are not in
+  that history, so they do nothing while the newest edit of the document was
+  in a host (the keys, while a host has the focus).
 - **A script reads** (`read`, `readText`) only when the document has the
   focus, the Permissions Policy feature `clipboard-read` allows its frame
   (the same origin as the top by default, or an `allow` attribute; a frame of

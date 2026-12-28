@@ -1402,7 +1402,7 @@ clipboard_leave(
 	return 0;
 }
 
-/* clipboardCommand(command, value): carries out a copy, cut, select-all, or editing command a script asks for; whether it did. */
+/* clipboardCommand(command, value): carries out a copy, cut, select-all, editing, undo or redo command a script asks for; whether it did. */
 static int
 clipboard_command(
 	struct vm_realm *realm,
@@ -1438,7 +1438,9 @@ clipboard_command(
 	    command != BIND_CLIPBOARD_DELETE &&
 	    command != BIND_CLIPBOARD_FORWARD_DELETE &&
 	    command != BIND_CLIPBOARD_INSERT_TEXT &&
-	    command != BIND_CLIPBOARD_INSERT_HTML)
+	    command != BIND_CLIPBOARD_INSERT_HTML &&
+	    command != BIND_CLIPBOARD_UNDO &&
+	    command != BIND_CLIPBOARD_REDO)
 		return 0;
 
 	/* Copy and cut require document focus, same-origin frame access, and transient user activation. */
@@ -1519,7 +1521,9 @@ clipboard_selected(
 	} else if (command != BIND_CLIPBOARD_DELETE &&
 		   command != BIND_CLIPBOARD_FORWARD_DELETE &&
 		   command != BIND_CLIPBOARD_INSERT_TEXT &&
-		   command != BIND_CLIPBOARD_INSERT_HTML) {
+		   command != BIND_CLIPBOARD_INSERT_HTML &&
+		   command != BIND_CLIPBOARD_UNDO &&
+		   command != BIND_CLIPBOARD_REDO) {
 		return 0;
 	}
 

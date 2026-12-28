@@ -1455,8 +1455,6 @@ nvrtx_vk_node_blob_system(
  * pictures and the driver's work channel had at the start the copy object
  * its pictures are read out with (the sessions' channels are made the
  * same way; a later loss of the driver's channel leaves them as they are).
- * The decoder's channel runs in the work space, so none is offered when
- * each session has a space of its own.
  */
 bool
 nvrtx_node_video_available(
@@ -1464,11 +1462,7 @@ nvrtx_node_video_available(
 {
 	bool ready;
 
-	/* A session with its own space decodes nothing. */
-	if (node->spaces_wanted != 0)
-		return false;
-
-	/* The decoder's channel runs. */
+	/* The decoder takes pictures. */
 	ready = nvrtx_nvdec_ready(node->gpu);
 	if (!ready)
 		return false;
@@ -1483,8 +1477,9 @@ nvrtx_node_video_available(
 
 /*
  * Reports whether the session decodes video: the node's GPU does
- * (nvrtx_node_video_available()), and the channel its runs go to has the
- * copy object too, once it has one.
+ * (nvrtx_node_video_available()), the channel its runs go to has the copy
+ * object too, once it has one, and its own decoder channel has not ended
+ * the session's decoding.
  */
 bool
 nvrtx_vk_video_available(
@@ -1507,19 +1502,70 @@ nvrtx_vk_video_available(
 	if (channel != NULL && channel->copy_made == 0)
 		return false;
 
+	/* A session whose decoding ended decodes no more. */
+	if (session->decoder_error != 0)
+		return false;
+
 	/* Succeeded: the GPU decodes video. */
 	return true;
 }
 
 /*
- * Runs a decoder push buffer for a session and waits for it.  The node's
- * lock, which the executor holds, is let go while the decoder runs, as
- * for the waits of nvrtx_vk_gpu_wait(), so other sessions' frames go on.
- * A session whose runs are lost decodes nothing; a decoder that does not
- * finish loses the session's runs (and is taken out of use by the
- * decoder's channel).  Returns EIO for the first, ETIMEDOUT for the
- * second (the decoder may still write what the push buffer names), and
- * ENODEV for a session with an address space of its own.
+ * Gives a session with an address space of its own the decoder channel its
+ * pictures go to (once; a session in the work space uses the driver's and
+ * needs none).  The node's lock, which the executor holds, is let go while
+ * the channel is made, since the making calls the GSP; the session's
+ * executor stays its frame's (the session's exec_lock).  Returns 0, or why
+ * the session gets no decoder.
+ */
+int
+nvrtx_vk_video_open(
+	void *owner)
+{
+	struct nvrtx_session *session;
+	struct nvrtx_node *node;
+	int held;
+	int error;
+
+	/* Takes the session and its node. */
+	session = owner;
+	node = session->node;
+
+	/* The driver's channel serves the work space. */
+	if (node->spaces_wanted == 0)
+		return 0;
+
+	/* Lets go of the node's lock, if this thread holds it, while the channel is made. */
+	held = mutex_owned(&node->lock);
+	if (held != 0)
+		mutex_unlock(&node->lock);
+
+	/* The session's channel in its space. */
+	error = nvrtx_runtime_decoder_open(node, session);
+
+	/* Takes the node's lock back if it was let go. */
+	if (held != 0)
+		mutex_lock(&node->lock);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the session has a decoder channel. */
+	return 0;
+}
+
+/*
+ * Runs a decoder push buffer for a session and waits for it, on the
+ * session's decoder channel when it has an address space of its own, else
+ * on the driver's.  The node's lock, which the executor holds, is let go
+ * while the decoder runs, as for the waits of nvrtx_vk_gpu_wait(), so other
+ * sessions' frames go on.  A session whose runs are lost decodes nothing.
+ * A picture that does not finish on the driver's channel loses the
+ * session's runs (the channel is taken out of use); on a session's own
+ * channel, only the session's decoding ends once the channel is closed, and
+ * its runs are lost like the driver's when it stays.  Returns EIO for a
+ * session that decodes nothing more, ETIMEDOUT when the decoder may still
+ * write what the push buffer names, and ENODEV for a session without a
+ * decoder channel.
  */
 int
 nvrtx_vk_video_decode(
@@ -1529,7 +1575,11 @@ nvrtx_vk_video_decode(
 {
 	struct nvrtx_session *session;
 	struct nvrtx_node *node;
+	struct nvrtx_nvdec_channel *decoder;
+	unsigned long enabled;
+	bool may_stop;
 	bool lost;
+	int closed;
 	int held;
 	int error;
 
@@ -1537,14 +1587,27 @@ nvrtx_vk_video_decode(
 	session = owner;
 	node = session->node;
 
-	/* The decoder runs in the work space, so a session with a space of its own gives it nothing. */
-	if (node->spaces_wanted != 0)
-		return ENODEV;
+	/* A session with a space of its own decodes only on its own channel, which reads that space. */
+	decoder = NULL;
+	if (node->spaces_wanted != 0) {
+		decoder = session->decoder;
+		if (decoder == NULL || session->decoder_error != 0)
+			return ENODEV;
+	}
 
 	/* A session whose runs are lost (or whose channel the recovery lost) puts nothing more on the GPU. */
 	lost = vk_node_lost(session);
 	if (lost)
 		return EIO;
+
+	/* After the stop for the reboot the GSP is asked to stop no channel. */
+	enabled = spin_lock_irqsave(&node->queue_lock);
+
+	may_stop = true;
+	if (node->reaper_stop != 0)
+		may_stop = false;
+
+	spin_unlock_irqrestore(&node->queue_lock, enabled);
 
 	/* Lets go of the node's lock, if this thread holds it, while the decoder runs. */
 	held = mutex_owned(&node->lock);
@@ -1552,7 +1615,17 @@ nvrtx_vk_video_decode(
 		mutex_unlock(&node->lock);
 
 	/* The decoder runs the push buffer and is waited for. */
-	error = nvrtx_nvdec_run(node->gpu, va, bytes, NVRTX_NODE_DECODE_US);
+	if (decoder == NULL)
+		error = nvrtx_nvdec_run(node->gpu, va, bytes, NVRTX_NODE_DECODE_US);
+	else
+		error = nvrtx_nvdec_channel_run(node->gpu, decoder, va, bytes, NVRTX_NODE_DECODE_US, may_stop);
+
+	/* A session's channel that did not finish, or takes no more pictures, is closed; then nothing reaches the picture. */
+	if (decoder != NULL && (error == ETIMEDOUT || error == ENODEV)) {
+		closed = nvrtx_runtime_decoder_lost(node, session);
+		if (closed == 0)
+			error = EIO;
+	}
 
 	/* Takes the node's lock back if it was let go. */
 	if (held != 0)

@@ -2809,8 +2809,11 @@ editing_input(
 	int skipped;
 	int error;
 
-	/* Nobody to hear it. */
+	/* The host's edit, which the history of the text controls' edits does not hold, is the newest now. */
 	window = page_input_window(page, &host->node);
+	bind_undo_host_edit(window);
+
+	/* Nobody to hear it. */
 	skipped = bind_event_skip(window, &host->node, "input");
 	if (skipped) {
 		error = bind_checkpoint(window);
