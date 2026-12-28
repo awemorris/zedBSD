@@ -1,7 +1,7 @@
 # The compositor's texts in Japanese (domain wayland, WS158). mk/tools/tr.py update keeps the translations.
 # userland/desktop/locale/wayland.keys:3
 msg	Lock Screen	画面をロック
-# userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:601
+# userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:634
 msg	Log Out	ログアウト
 # userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1039
 msg	Network	ネットワーク
@@ -91,23 +91,23 @@ msg	Sign in to {1} again	{1} にもう一度サインインしてください
 msg	Synchronizing has stopped.	同期は止まっています。
 # userland/desktop/wayland/accounts.c:252
 msg	{1} accounts need you to sign in again	{1} 件のアカウントで、もう一度サインインが必要です
-# userland/desktop/wayland/admin-ask.c:920
+# userland/desktop/wayland/admin-ask.c:992
 msg	Administrator permission	管理者の許可
-# userland/desktop/wayland/admin-ask.c:931, userland/desktop/wayland/bluetooth-ask.c:394, userland/desktop/wayland/key-ask-draw.c:344
+# userland/desktop/wayland/admin-ask.c:1003, userland/desktop/wayland/bluetooth-ask.c:419, userland/desktop/wayland/key-ask-draw.c:361
 msg	Asked by {1}	{1} が求めています
-# userland/desktop/wayland/admin-ask.c:1928
+# userland/desktop/wayland/admin-ask.c:2032
 msg	Allow	許可
-# userland/desktop/wayland/admin-ask.c:1938, userland/desktop/wayland/bluetooth-ask.c:614, userland/desktop/wayland/key-ask-draw.c:1070
+# userland/desktop/wayland/admin-ask.c:2042, userland/desktop/wayland/bluetooth-ask.c:646, userland/desktop/wayland/key-ask-draw.c:1092
 msg	Cancel	キャンセル
-# userland/desktop/wayland/bluetooth-ask.c:378
+# userland/desktop/wayland/bluetooth-ask.c:402
 msg	Pair with this device?	この機器とペアリングしますか？
-# userland/desktop/wayland/bluetooth-ask.c:380
+# userland/desktop/wayland/bluetooth-ask.c:404
 msg	Pair if the device shows the same number.	機器に同じ数字が出ていればペアリングします。
-# userland/desktop/wayland/bluetooth-ask.c:382
+# userland/desktop/wayland/bluetooth-ask.c:406
 msg	Type this number on the device, then press Enter.	機器でこの数字を打ち、Enter を押してください。
-# userland/desktop/wayland/bluetooth-ask.c:401
+# userland/desktop/wayland/bluetooth-ask.c:428
 msg	Closes in {1} s	あと {1} 秒で閉じます
-# userland/desktop/wayland/bluetooth-ask.c:604
+# userland/desktop/wayland/bluetooth-ask.c:636
 msg	Pair	ペアリング
 # userland/desktop/wayland/bluetooth-bar.c:329
 msg	On	オン
@@ -135,131 +135,131 @@ msg	Bluetooth is not available	Bluetooth は使えません
 msg	Disconnect	切断
 # userland/desktop/wayland/bluetooth-bar.c:947
 msg	Connect	接続
-# userland/desktop/wayland/greeter.c:726, userland/desktop/wayland/power-dialog.c:599
+# userland/desktop/wayland/greeter.c:796, userland/desktop/wayland/greeter.c:1613, userland/desktop/wayland/power-dialog.c:632
 msg	Restart	再起動
-# userland/desktop/wayland/greeter.c:727
+# userland/desktop/wayland/greeter.c:797, userland/desktop/wayland/greeter.c:1616
 msg	Shut Down	シャットダウン
-# userland/desktop/wayland/greeter.c:1519
+# userland/desktop/wayland/greeter.c:1830
 msg	Starting session...	セッションを開始しています...
-# userland/desktop/wayland/greeter.c:1521
+# userland/desktop/wayland/greeter.c:1832
 msg	Touch your security key.	セキュリティキーに触れてください。
-# userland/desktop/wayland/greeter.c:1523, userland/desktop/wayland/greeter.c:1595
+# userland/desktop/wayland/greeter.c:1834, userland/desktop/wayland/greeter.c:1908
 msg	Checking...	確認しています...
-# userland/desktop/wayland/greeter.c:1545
+# userland/desktop/wayland/greeter.c:1856
 msg	Use your password	パスワードを使う
-# userland/desktop/wayland/greeter.c:1547
+# userland/desktop/wayland/greeter.c:1858
 msg	Use your PIN	PIN を使う
-# userland/desktop/wayland/greeter.c:1549
+# userland/desktop/wayland/greeter.c:1860
 msg	Use a security key	セキュリティキーを使う
-# userland/desktop/wayland/greeter.c:1588
+# userland/desktop/wayland/greeter.c:1901
 msg	Try again	もう一度試す
-# userland/desktop/wayland/greeter.c:1598
+# userland/desktop/wayland/greeter.c:1911
 msg	Checking your security key...	セキュリティキーを確認しています...
-# userland/desktop/wayland/greeter.c:1600
+# userland/desktop/wayland/greeter.c:1913
 msg	Touch your security key	セキュリティキーに触れてください
-# userland/desktop/wayland/greeter.c:1601
+# userland/desktop/wayland/greeter.c:1914
 msg	or hold it to the reader.	またはリーダーにかざしてください。
-# userland/desktop/wayland/greeter.c:1621, userland/desktop/wayland/greeter.c:2655
+# userland/desktop/wayland/greeter.c:1934, userland/desktop/wayland/greeter.c:3046
 msg	Password	パスワード
-# userland/desktop/wayland/greeter.c:1623, userland/desktop/wayland/greeter.c:2657
+# userland/desktop/wayland/greeter.c:1936, userland/desktop/wayland/greeter.c:3048
 msg	PIN	PIN
-# userland/desktop/wayland/greeter.c:1625, userland/desktop/wayland/key-ask-draw.c:903
+# userland/desktop/wayland/greeter.c:1938, userland/desktop/wayland/key-ask-draw.c:925
 msg	Security key PIN	セキュリティキーの PIN
-# userland/desktop/wayland/greeter.c:1826
+# userland/desktop/wayland/greeter.c:2169
 msg	Swipe up to unlock	上にスワイプしてロックを解除
-# userland/desktop/wayland/greeter.c:2009
+# userland/desktop/wayland/greeter.c:2358
 msg	A PIN has four to six digits.	PIN は 4 桁から 6 桁です。
-# userland/desktop/wayland/greeter.c:2016
+# userland/desktop/wayland/greeter.c:2365
 msg	A security key's PIN has at least four characters.	セキュリティキーの PIN は 4 文字以上です。
-# userland/desktop/wayland/greeter.c:2161
+# userland/desktop/wayland/greeter.c:2510
 msg	The computer could not be turned off.	電源を切れませんでした。
-# userland/desktop/wayland/greeter.c:2164
+# userland/desktop/wayland/greeter.c:2513
 msg	The computer could not be restarted.	再起動できませんでした。
-# userland/desktop/wayland/greeter.c:2172, userland/desktop/wayland/greeter.c:2370, userland/desktop/wayland/power-dialog.c:347
+# userland/desktop/wayland/greeter.c:2521, userland/desktop/wayland/greeter.c:2761, userland/desktop/wayland/power-dialog.c:364
 msg	Busy. Try again.	処理中です。もう一度お試しください。
-# userland/desktop/wayland/greeter.c:2175
+# userland/desktop/wayland/greeter.c:2524
 msg	To turn it off, press and hold the power button. Recent changes may be lost.	切るには、電源ボタンを長押ししてください。最近の変更が失われることがあります。
-# userland/desktop/wayland/greeter.c:2260
+# userland/desktop/wayland/greeter.c:2651
 msg	Shutting down...	シャットダウンしています...
-# userland/desktop/wayland/greeter.c:2263
+# userland/desktop/wayland/greeter.c:2654
 msg	Restarting...	再起動しています...
-# userland/desktop/wayland/greeter.c:2372, userland/desktop/wayland/greeter.c:2416
+# userland/desktop/wayland/greeter.c:2763, userland/desktop/wayland/greeter.c:2807
 msg	The login failed.	ログインできませんでした。
-# userland/desktop/wayland/greeter.c:2394
-msg	Use your password.	パスワードを使ってください。
-# userland/desktop/wayland/greeter.c:2402, userland/desktop/wayland/greeter.c:2430
-msg	That way to sign in is turned off. Use another.	その方法でのサインインはオフになっています。ほかの方法を使ってください。
-# userland/desktop/wayland/greeter.c:2409
-msg	This account is locked.	このアカウントはロックされています。
-# userland/desktop/wayland/greeter.c:2423
-msg	That took too long. Try again.	時間がかかりすぎました。もう一度お試しください。
-# userland/desktop/wayland/greeter.c:2443
-msg	Wrong PIN. Try again.	PIN が違います。もう一度お試しください。
-# userland/desktop/wayland/greeter.c:2449
-msg	Wrong password. Try again.	パスワードが違います。もう一度お試しください。
-# userland/desktop/wayland/greeter.c:2659
-msg	Security Key	セキュリティキー
-# userland/desktop/wayland/greeter.c:2777
-msg	Wrong security key PIN. Try again.	セキュリティキーの PIN が違います。もう一度お試しください。
-# userland/desktop/wayland/greeter.c:2780
-msg	No registered security key is plugged in.	登録したセキュリティキーが挿さっていません。
 # userland/desktop/wayland/greeter.c:2785
-msg	The security key is locked.	セキュリティキーがロックされています。
-# userland/desktop/wayland/greeter.c:2790
-msg	The security key did not answer.	セキュリティキーが応答しませんでした。
-# userland/desktop/wayland/greeter.c:2795
-msg	This security key cannot be used.	このセキュリティキーは使えません。
+msg	Use your password.	パスワードを使ってください。
+# userland/desktop/wayland/greeter.c:2793, userland/desktop/wayland/greeter.c:2821
+msg	That way to sign in is turned off. Use another.	その方法でのサインインはオフになっています。ほかの方法を使ってください。
 # userland/desktop/wayland/greeter.c:2800
+msg	This account is locked.	このアカウントはロックされています。
+# userland/desktop/wayland/greeter.c:2814
+msg	That took too long. Try again.	時間がかかりすぎました。もう一度お試しください。
+# userland/desktop/wayland/greeter.c:2834
+msg	Wrong PIN. Try again.	PIN が違います。もう一度お試しください。
+# userland/desktop/wayland/greeter.c:2840
+msg	Wrong password. Try again.	パスワードが違います。もう一度お試しください。
+# userland/desktop/wayland/greeter.c:3050
+msg	Security Key	セキュリティキー
+# userland/desktop/wayland/greeter.c:3168
+msg	Wrong security key PIN. Try again.	セキュリティキーの PIN が違います。もう一度お試しください。
+# userland/desktop/wayland/greeter.c:3171
+msg	No registered security key is plugged in.	登録したセキュリティキーが挿さっていません。
+# userland/desktop/wayland/greeter.c:3176
+msg	The security key is locked.	セキュリティキーがロックされています。
+# userland/desktop/wayland/greeter.c:3181
+msg	The security key did not answer.	セキュリティキーが応答しませんでした。
+# userland/desktop/wayland/greeter.c:3186
+msg	This security key cannot be used.	このセキュリティキーは使えません。
+# userland/desktop/wayland/greeter.c:3191
 msg	Enter your security key's PIN.	セキュリティキーの PIN を入力してください。
-# userland/desktop/wayland/greeter.c:3014
+# userland/desktop/wayland/greeter.c:3405
 msg	This security key is not registered here.	このセキュリティキーはこのコンピュータに登録されていません。
-# userland/desktop/wayland/key-ask-draw.c:334
+# userland/desktop/wayland/key-ask-draw.c:351
 msg	Sign in with a security key	セキュリティキーでログイン
-# userland/desktop/wayland/key-ask-draw.c:336
+# userland/desktop/wayland/key-ask-draw.c:353
 msg	Register a security key	セキュリティキーを登録
-# userland/desktop/wayland/key-ask-draw.c:343
+# userland/desktop/wayland/key-ask-draw.c:360
 msg	Unknown app	不明なアプリ
-# userland/desktop/wayland/key-ask-draw.c:350
-msg	This app is not the web browser. Continue only if you expected it to use this site.	このアプリはブラウザではありません。このサイトを使う心当たりがある時だけ続けてください。
-# userland/desktop/wayland/key-ask-draw.c:356
-msg	The site also asks for the make and model of your key.	サイトは、キーの製造元と機種の情報も求めています。
 # userland/desktop/wayland/key-ask-draw.c:367
+msg	This app is not the web browser. Continue only if you expected it to use this site.	このアプリはブラウザではありません。このサイトを使う心当たりがある時だけ続けてください。
+# userland/desktop/wayland/key-ask-draw.c:373
+msg	The site also asks for the make and model of your key.	サイトは、キーの製造元と機種の情報も求めています。
+# userland/desktop/wayland/key-ask-draw.c:384
 msg	Less than {1} seconds left.	残り {1} 秒を切りました。
-# userland/desktop/wayland/key-ask-draw.c:411, userland/desktop/wayland/key-ask-draw.c:661
+# userland/desktop/wayland/key-ask-draw.c:428, userland/desktop/wayland/key-ask-draw.c:683
 msg	Page: {1}	ページ: {1}
-# userland/desktop/wayland/key-ask-draw.c:500
+# userland/desktop/wayland/key-ask-draw.c:517
 msg	A PIN has at least 4 characters.	PIN は 4 文字以上です。
-# userland/desktop/wayland/key-ask-draw.c:508
+# userland/desktop/wayland/key-ask-draw.c:525
 msg	The key did not answer. Enter the PIN again.	キーが応えませんでした。再入力してください。
-# userland/desktop/wayland/key-ask-draw.c:510
+# userland/desktop/wayland/key-ask-draw.c:527
 msg	Wrong PIN.	PIN が違います。
-# userland/desktop/wayland/key-ask-draw.c:518
+# userland/desktop/wayland/key-ask-draw.c:535
 plural	{1} try left before the key is locked.	{1} tries left before the key is locked.	あと {1} 回間違えるとキーがロックされます。
-# userland/desktop/wayland/key-ask-draw.c:520
+# userland/desktop/wayland/key-ask-draw.c:537
 plural	{1} try left.	{1} tries left.	残り {1} 回
-# userland/desktop/wayland/key-ask-draw.c:638, userland/desktop/wayland/key-ask.c:1040, userland/desktop/wayland/key-ask.c:1277
+# userland/desktop/wayland/key-ask-draw.c:656, userland/desktop/wayland/key-ask.c:1040, userland/desktop/wayland/key-ask.c:1277
 msg	Keiland security	Keiland セキュリティ
-# userland/desktop/wayland/key-ask-draw.c:668, userland/desktop/wayland/key-ask-draw.c:670
+# userland/desktop/wayland/key-ask-draw.c:690, userland/desktop/wayland/key-ask-draw.c:692
 msg	Embedded in {1}	{1} に埋め込まれています
-# userland/desktop/wayland/key-ask-draw.c:670
+# userland/desktop/wayland/key-ask-draw.c:692
 msg	a page that cannot be identified	確認できないページ
-# userland/desktop/wayland/key-ask-draw.c:689
+# userland/desktop/wayland/key-ask-draw.c:711
 msg	Account: {1}	アカウント: {1}
-# userland/desktop/wayland/key-ask-draw.c:905
+# userland/desktop/wayland/key-ask-draw.c:927
 msg	Stop typing for a moment.	少し入力を止めてください。
-# userland/desktop/wayland/key-ask-draw.c:976
+# userland/desktop/wayland/key-ask-draw.c:998
 msg	More accounts	ほかのアカウント
-# userland/desktop/wayland/key-ask-draw.c:1021
+# userland/desktop/wayland/key-ask-draw.c:1043
 msg	Account {1}	アカウント {1}
-# userland/desktop/wayland/key-ask-draw.c:1072
+# userland/desktop/wayland/key-ask-draw.c:1094
 msg	Close	閉じる
-# userland/desktop/wayland/key-ask-draw.c:1106
+# userland/desktop/wayland/key-ask-draw.c:1128
 msg	OK	OK
 # userland/desktop/wayland/key-ask.c:1040
 msg	The security key request was cancelled.	セキュリティキーの要求は取り消されました。
 # userland/desktop/wayland/key-ask.c:1277
 msg	The security key request timed out.	セキュリティキーの要求は時間切れになりました。
-# userland/desktop/wayland/keyboard.c:2412
+# userland/desktop/wayland/keyboard.c:2453
 msg	Keyboard	キーボード
 # userland/desktop/wayland/language.c:149
 ctx	long date	{1}, {2} {3}	{2}{3}日 {1}
@@ -421,14 +421,22 @@ msg	{1}% of the battery is left	バッテリーの残りは {1}%です
 msg	Battery critically low	バッテリーの残量がほとんどありません
 # userland/desktop/wayland/notify-system.c:206
 msg	Battery low	バッテリーの残量が少なくなっています
-# userland/desktop/wayland/power-dialog.c:340
+# userland/desktop/wayland/power-dialog.c:357
 msg	Could not turn off	電源を切れませんでした
-# userland/desktop/wayland/power-dialog.c:342
+# userland/desktop/wayland/power-dialog.c:359
 msg	Could not restart	再起動できませんでした
-# userland/desktop/wayland/power-dialog.c:345
+# userland/desktop/wayland/power-dialog.c:362
 msg	Hold the power button to turn off. Recent changes may be lost.	切るには電源ボタンを長押し。最近の変更が失われることがあります。
-# userland/desktop/wayland/power-dialog.c:597
+# userland/desktop/wayland/power-dialog.c:630
 msg	Power Off	電源を切る
+# userland/desktop/wayland/power-menu.c:494
+msg	Power Mode	
+# userland/desktop/wayland/power-menu.c:502, userland/desktop/wayland/power-menu.c:597
+msg	Power Saving	
+# userland/desktop/wayland/power-menu.c:503, userland/desktop/wayland/power-menu.c:602
+msg	Balanced	
+# userland/desktop/wayland/power-menu.c:504, userland/desktop/wayland/power-menu.c:599
+msg	Performance	
 # userland/desktop/wayland/screenshot.c:489
 msg	{1} A copy is in {2}.	{1}コピーは {2} にあります。
 # userland/desktop/wayland/screenshot.c:571
@@ -449,15 +457,15 @@ msg	Could not write the file ({1}).	ファイルに書き込めませんでし�
 msg	The screen could not be read.	画面を読み取れませんでした。
 # userland/desktop/wayland/screenshot.c:806, userland/desktop/wayland/screenshot.c:907
 msg	This display cannot be captured.	このディスプレイは撮影できません。
-# userland/desktop/wayland/shell.c:4726
+# userland/desktop/wayland/shell.c:4737
 msg	Window	ウインドウ
-# userland/desktop/wayland/shell.c:4730
+# userland/desktop/wayland/shell.c:4741
 msg	Administrator: {1}	管理者: {1}
-# userland/desktop/wayland/shell.c:4736
+# userland/desktop/wayland/shell.c:4747
 msg	{1} (not responding)	{1}（応答なし）
-# userland/desktop/wayland/shell.c:9095
+# userland/desktop/wayland/shell.c:9117
 msg	No other windows	ほかのウインドウはありません
-# userland/desktop/wayland/shell.c:9101
+# userland/desktop/wayland/shell.c:9123
 msg	Swipe left or right to choose · Swipe down to open	左右にスワイプして選ぶ · 下にスワイプして開く
 # userland/desktop/wayland/sleep.c:725
 msg	This computer cannot sleep.	このコンピューターはスリープできません。

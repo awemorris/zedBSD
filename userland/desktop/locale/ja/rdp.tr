@@ -83,17 +83,17 @@ msg	Discard	破棄
 msg	Enter an address.	アドレスを入力してください。
 # userland/desktop/rdp/hosts-view.c:1474, userland/desktop/rdp/hosts-view.c:1484, userland/desktop/rdp/hosts-view.c:1489
 msg	The address cannot be used.	このアドレスは使えません。
-# userland/desktop/rdp/hosts-window.c:620
+# userland/desktop/rdp/hosts-window.c:625
 msg	Up to {1} connections can be open at once.	同時に開ける接続は {1} 個までです。
-# userland/desktop/rdp/hosts-window.c:624
+# userland/desktop/rdp/hosts-window.c:629
 msg	The connection could not be opened: {1}	接続を開けませんでした: {1}
-# userland/desktop/rdp/hosts-window.c:662
+# userland/desktop/rdp/hosts-window.c:667
 msg	The list of connections is full.	接続の一覧がいっぱいです。
-# userland/desktop/rdp/hosts-window.c:673, userland/desktop/rdp/hosts-window.c:710
+# userland/desktop/rdp/hosts-window.c:678, userland/desktop/rdp/hosts-window.c:715
 msg	The connections could not be saved: {1}	接続を保存できませんでした: {1}
-# userland/desktop/rdp/hosts-window.c:727
+# userland/desktop/rdp/hosts-window.c:732
 msg	The connections could not be read: {1}	接続を読み込めませんでした: {1}
-# userland/desktop/rdp/hosts-window.c:733
+# userland/desktop/rdp/hosts-window.c:738
 msg	The list has more connections than this program can keep, so it cannot be changed.	このプログラムが保持できる数を超える接続があるため、一覧は変更できません。
 # userland/desktop/rdp/session-view.c:279
 msg	Connecting to {1}...	{1} に接続しています...
