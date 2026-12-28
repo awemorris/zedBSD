@@ -1291,7 +1291,7 @@ learn(
 	copy[length] = '\0';
 
 	/* Learned; saved later. */
-	error = ja_user_learn(&state->user, key, key_length, copy);
+	error = ja_user_learn(&state->user, key, key_length, copy, NULL);
 	if (error == 0)
 		state->user_unsaved = true;
 }

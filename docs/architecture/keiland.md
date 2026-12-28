@@ -1104,6 +1104,25 @@ hardware key confirms the reading and then acts. While the input method
 composes, the flick panel's keys go through it like the others', so its Enter
 confirms and its delete key shortens the composition.
 
+The hardware keys of the Japanese input method follow the operations of ATOK.
+Taking the last commit back (Ctrl+Backspace) depends on the surrounding text:
+the input method deletes what it committed only when the application says that
+it stands before the cursor, with no selection, and otherwise leaves the key to
+the application. So an application tells the text before the cursor, without
+what is being composed and never for a secret field, and tells none when it
+does not know it. libkeiland's widgets tell the field's text, Text Editor the
+cursor's line, the browser the page's field and the compositor its own fields.
+The terminal tells the commits made in a row, and only while nothing was typed
+or pasted after them, because it does not know the shell's line.
+
+A commit or a deletion from the input method is answered: after its field has
+taken it, the application tells the text once more, even when it did not change
+(a full field, for one, takes nothing), so that the input method does not go on
+from a text it only expects. A commit longer than one text event carries (255
+bytes in libkeiland) reaches the field as several texts cut between characters,
+all of them queued or none. The browser tells the page's text once the page has
+taken the commit.
+
 ### Secret fields
 
 A password or PIN field keeps the text input enabled, so that it can still be

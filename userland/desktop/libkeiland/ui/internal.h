@@ -348,8 +348,15 @@ void keiui_ui_set_window(struct kl_ui *ui, struct kl_window *window, void (*copy
 /* Reports the text being composed for a widget, or NULL; a widget drawn without the focus drops it (ui.c). */
 const char *keiui_ui_preedit(struct kl_ui *ui, uint32_t id, uint32_t index, int focused, int32_t *begin, int32_t *end);
 
-/* Notes that the focused widget being drawn takes text from an input method, with its caret's rectangle in the window and whether it is secret (ui.c). */
-void keiui_ui_text_caret(struct kl_ui *ui, const struct kl_rect *caret, int secret);
+/* Notes that the focused widget being drawn takes text from an input method, with its caret's rectangle in the window, whether it is secret, and its text with the caret's and the anchor's offsets (NULL for none; never kept for a secret one) (ui.c). */
+void keiui_ui_text_caret(struct kl_ui *ui, const struct kl_rect *caret, int secret, const char *text, size_t cursor, size_t anchor);
+
+/* Gives the focused widget's text around its caret in the frame shown, with the offsets in it, or NULL (ui.c). */
+const char *keiui_ui_surrounding(const struct kl_ui *ui, size_t *cursor, size_t *anchor);
+int keiui_ui_text_waiting(const struct kl_ui *ui);
+
+/* Copies the part of a text around its caret that fits a room, cut at characters' starts; returns where it starts (ui.c). */
+size_t keiui_text_cut(const char *text, size_t *cursor, char *part, size_t size, size_t *part_length);
 
 /* Takes Enter and Space pressed while a widget had the focus (ui.c): 1 when one was pressed (the other keys stay for the application). */
 int keiui_ui_take_activate(struct kl_ui *ui, uint32_t id, uint32_t index);

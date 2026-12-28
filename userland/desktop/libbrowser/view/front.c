@@ -318,6 +318,9 @@ struct view_front {
 	uint64_t serial;
 	uint64_t scroll_sent;
 	uint64_t scroll_done;
+	/* The commits of an input method queued (the program's thread alone) and run (the script thread alone). */
+	uint64_t commits_queued;
+	uint64_t commits_done;
 	uint64_t place_sent;
 	uint64_t place_done;
 	double place_last_y;
@@ -1260,6 +1263,9 @@ view_front_commit_text(
 	if (error != 0)
 		return error;
 
+	/* The text input's context is not told until the script thread has run it. */
+	view_front_of(view)->commits_queued++;
+
 	/* Succeeded: the text is queued. */
 	return 0;
 }
@@ -1544,7 +1550,12 @@ view_front_snapshot(
 	return &front->shown;
 }
 
-/* Copies the focused field's text around the caret from the state shown (browser_view_text_context). */
+/*
+ * Copies the focused field's text around the caret from the state shown
+ * (browser_view_text_context).  While a commit queued is not yet in that
+ * state it gives none (0): an older text would be taken as the field's
+ * answer to the commit.
+ */
 int
 view_front_text_context(
 	const struct browser_view *view,
@@ -1555,10 +1566,16 @@ view_front_text_context(
 	unsigned *hints)
 {
 	const struct view_snapshot *shown;
+	const struct view_front *front;
 	size_t length;
 
-	/* The focus takes no text, or there is no room. */
+	/* A commit the script thread has not run yet. */
 	shown = view_front_snapshot(view);
+	front = view_front_of(view);
+	if (shown->commits_done < front->commits_queued)
+		return 0;
+
+	/* The focus takes no text, or there is no room. */
 	if (!shown->has_context || shown->context_text == NULL || size == 0)
 		return 0;
 
@@ -2722,6 +2739,9 @@ front_execute(
 		error = browser_view_compose(view, item->text, item->number, item->other);
 		break;
 	case FRONT_COMMIT:
+		/* Run, whatever becomes of it: the state published next tells the context after it. */
+		front->commits_done++;
+
 		/* Text for another session than the program saw is dropped. */
 		session = browser_view_text_session(view);
 		if (item->checked && session != item->session)
@@ -2831,6 +2851,7 @@ front_publish(
 		return;
 	}
 	next.scroll_done = front->scroll_done;
+	next.commits_done = front->commits_done;
 
 	/* An animation frame waits for a present, which only a committed frame brings (or for its time, when the frame is shown already). */
 	waiting = view_animation_waiting(front->view);
@@ -4003,6 +4024,8 @@ front_snapshot_same(
 	if (left->purpose != right->purpose || left->hints != right->hints)
 		return 0;
 	if (left->scroll_done != right->scroll_done)
+		return 0;
+	if (left->commits_done != right->commits_done)
 		return 0;
 	if (left->touch_actions_used != right->touch_actions_used || left->touch_answer_next != right->touch_answer_next)
 		return 0;

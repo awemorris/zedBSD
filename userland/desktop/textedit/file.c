@@ -40,7 +40,6 @@
 
 static int file_read_all(int descriptor, char *text, size_t length);
 static void file_scan(char *text, size_t *length, struct te_file_info *info);
-static int file_valid_utf8(const char *text, size_t length);
 static int file_write_text(int descriptor, const struct te_buffer *buffer, const struct te_file_info *info);
 static int file_write_run(int descriptor, char *chunk, size_t *used, const char *bytes, size_t length, int crlf);
 static int file_flush(int descriptor, const char *bytes, size_t length);
@@ -331,12 +330,12 @@ file_scan(
 	}
 
 	/* Whether some bytes are not UTF-8. */
-	info->invalid = !file_valid_utf8(text, *length);
+	info->invalid = !te_file_valid_utf8(text, *length);
 }
 
 /* Reports whether a text is well-formed UTF-8. */
-static int
-file_valid_utf8(
+int
+te_file_valid_utf8(
 	const char *text,
 	size_t length)
 {

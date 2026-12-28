@@ -25,6 +25,7 @@ ime_output_clear(
 	/* Every field back to nothing. */
 	out->commit_length = 0;
 	out->commit[0] = '\0';
+	out->delete_before = 0;
 	out->preedit_length = 0;
 	out->preedit[0] = '\0';
 	out->cursor_begin = 0;

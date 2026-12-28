@@ -1575,7 +1575,8 @@ int browser_view_focus_field(struct browser_view *view, const char *autocomplete
  * password field gives its purpose (a PIN with inputmode numeric) with
  * the hidden and sensitive hints, and no text.
  * Returns 1 with them, 0 when the focus takes no text (or there was
- * no memory).
+ * no memory).  It also returns 0 after browser_view_commit_text, until
+ * the page has taken that text.
  */
 
 #define BROWSER_TEXT_PURPOSE_NORMAL	0

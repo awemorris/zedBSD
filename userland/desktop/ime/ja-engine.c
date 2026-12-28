@@ -62,7 +62,7 @@
 
 static bool engine_append_units(struct ja_core *core, const struct ja_romaji_result *result);
 static void engine_unread(struct ja_core *core);
-static void engine_commit_composition(struct ja_core *core, struct ime_output *out);
+static bool engine_commit_composition(struct ja_core *core, struct ime_output *out);
 static void engine_output_conversion(const struct ja_core *core, struct ime_output *out);
 static size_t engine_split_from(struct ja_core *core, const struct ja_text *text, size_t first, size_t start);
 static bool engine_after_digit(const struct ja_core *core);
@@ -149,6 +149,9 @@ ja_core_open(
 	if (core->segments == NULL)
 		return ENOMEM;
 
+	/* The commits that can be taken back. */
+	ja_undo_open(core);
+
 	/* The user's choices come first. */
 	core->user_error = ja_user_open(&core->user, config->user_dictionary);
 	if (core->user_error == ENOMEM) {
@@ -230,6 +233,7 @@ ja_core_close(
 	ja_dict_free(&core->supplement);
 	ja_dict_free(&core->system);
 	free(core->segments);
+	ja_undo_close(core);
 	memset(core, 0, sizeof(*core));
 }
 
@@ -269,6 +273,10 @@ ja_core_type(
 	const char *number;
 	bool digit;
 	bool appended;
+
+	/* A commit made before this one can no longer be taken back while converting. */
+	core->typed = true;
+	core->restored = false;
 
 	/* A full composition takes no more. */
 	if (core->unit_count + JA_RAW_MAX > JA_UNITS_MAX)
@@ -332,6 +340,10 @@ ja_core_type_literal(
 	struct ja_romaji_result result;
 	bool appended;
 
+	/* As ja_core_type, a character typed keeps a commit from being taken back while converting. */
+	core->typed = true;
+	core->restored = false;
+
 	/* A full composition takes no more. */
 	if (core->unit_count + JA_RAW_MAX > JA_UNITS_MAX)
 		return false;
@@ -388,6 +400,9 @@ ja_core_backspace(
 {
 	bool taken;
 
+	/* The characters are no longer as an undo gave them back. */
+	core->restored = false;
+
 	/* A conversion goes back to its kana. */
 	if (core->converting) {
 		ja_core_cancel_conversion(core);
@@ -416,6 +431,9 @@ void
 ja_core_delete(
 	struct ja_core *core)
 {
+	/* The characters are no longer as an undo gave them back. */
+	core->restored = false;
+
 	/* A conversion has no cursor: the segment in focus loses its first character. */
 	if (core->converting) {
 		ja_core_delete_char(core);
@@ -444,6 +462,7 @@ ja_core_move_caret(
 	if (core->converting)
 		return;
 
+	core->restored = false;
 	ja_engine_flush_romaji(core);
 
 	/* One character, within the composition. */
@@ -469,6 +488,7 @@ ja_core_caret_edge(
 	if (core->converting)
 		return;
 
+	core->restored = false;
 	ja_engine_flush_romaji(core);
 
 	/* The start or the end. */
@@ -493,6 +513,8 @@ ja_core_clear(
 	core->focus = 0;
 	core->converting = false;
 	core->literal_latch = false;
+	core->typed = false;
+	core->restored = false;
 	ja_romaji_reset(&core->romaji);
 }
 
@@ -507,6 +529,9 @@ ja_core_convert(
 	struct ja_core *core)
 {
 	struct ja_text *text;
+
+	/* A conversion is no longer what an undo gave back. */
+	core->restored = false;
 
 	/* A lone n and the other pending letters end first. */
 	ja_engine_flush_romaji(core);
@@ -541,6 +566,7 @@ ja_core_cancel_conversion(
 	struct ja_core *core)
 {
 	/* The characters stay, with the cursor after them; the segments go. */
+	core->restored = false;
 	core->converting = false;
 	core->segment_count = 0;
 	core->focus = 0;
@@ -796,26 +822,31 @@ ja_core_commit_focus(
 	struct ja_core *core,
 	struct ime_output *out)
 {
+	struct ja_undo_record *record;
 	size_t count;
 	size_t units;
+	size_t start;
+	bool complete;
 
 	/* Only a conversion has segments. */
 	if (!core->converting || core->segment_count == 0U)
 		return;
 
-	/* Commits and learns them. */
+	/* Commits and learns them, kept to be taken back. */
 	count = core->focus + 1U;
-	ja_engine_commit_segments(core, count, out);
+	units = core->segments[count - 1U].end;
+	start = out->commit_length;
+	record = ja_undo_begin(core, count, units);
+	complete = ja_engine_commit_segments(core, count, out, record);
 
-	/* The last segment took the whole composition with it. */
+	/* The last segment took the whole composition with it; otherwise the rest moves to the front. */
 	if (count >= core->segment_count) {
 		ja_core_clear(core);
-		return;
+	} else {
+		ja_engine_drop_front(core, count, units);
 	}
 
-	/* The rest moves to the front. */
-	units = core->segments[count - 1U].end;
-	ja_engine_drop_front(core, count, units);
+	ja_undo_end(core, record, out, start, 0, complete);
 }
 
 /*
@@ -828,15 +859,25 @@ ja_core_commit(
 	struct ja_core *core,
 	struct ime_output *out)
 {
+	struct ja_undo_record *record;
+	size_t start;
+	bool complete;
+
 	/* A conversion commits its chosen candidates; a composition its characters. */
+	start = out->commit_length;
 	if (core->converting) {
-		ja_engine_commit_segments(core, core->segment_count, out);
+		record = ja_undo_begin(core, core->segment_count, core->unit_count);
+		complete = ja_engine_commit_segments(core, core->segment_count, out, record);
 	} else {
-		engine_commit_composition(core, out);
+		/* A lone n and the other pending letters end first. */
+		ja_engine_flush_romaji(core);
+		record = ja_undo_begin(core, 0, core->unit_count);
+		complete = engine_commit_composition(core, out);
 	}
 
 	/* The engine rests with nothing composed. */
 	ja_core_clear(core);
+	ja_undo_end(core, record, out, start, 0, complete);
 }
 
 /*
@@ -887,9 +928,10 @@ ja_core_output(
 }
 
 /*
- * Commits the characters of a composition as they are.
+ * Commits the characters of a composition as they are.  Returns false when
+ * the output had no room for every one.
  */
-static void
+static bool
 engine_commit_composition(
 	struct ja_core *core,
 	struct ime_output *out)
@@ -897,15 +939,19 @@ engine_commit_composition(
 	char bytes[8];
 	size_t used;
 	size_t i;
-
-	/* A lone n and the other pending letters end first. */
-	ja_engine_flush_romaji(core);
+	bool complete;
+	int error;
 
 	/* Writes each character. */
+	complete = true;
 	for (i = 0; i < core->unit_count; i++) {
 		used = ja_utf8_encode(core->units[i].code, bytes);
-		(void)ime_output_append_commit(out, bytes, used);
+		error = ime_output_append_commit(out, bytes, used);
+		if (error != 0)
+			complete = false;
 	}
+
+	return complete;
 }
 
 /*
@@ -968,8 +1014,14 @@ ja_core_set_learning(
 	struct ja_core *core,
 	bool learning)
 {
-	/* Read by each commit. */
+	/* Read by each commit; nothing kept may outlive a secret field's start. */
 	core->learning = learning;
+	if (!learning) {
+		ja_undo_discard(core);
+		memset(core->before, 0, sizeof(core->before));
+		core->before_length = 0;
+		core->before_known = false;
+	}
 }
 
 /*
@@ -1000,20 +1052,26 @@ ja_core_save(
 
 /*
  * Commits what the first count segments of a conversion show, and teaches
- * the user dictionary each one's choice.
+ * the user dictionary each one's choice, noting what it taught in the undo
+ * record when there is one.
+ *
+ * Returns false when the output had no room for every segment.
  */
-void
+bool
 ja_engine_commit_segments(
 	struct ja_core *core,
 	size_t count,
-	struct ime_output *out)
+	struct ime_output *out,
+	struct ja_undo_record *record)
 {
 	struct ja_text *text;
 	struct ja_segment *segment;
+	struct ja_user_change *change;
 	char chosen[JA_SEGMENT_TEXT_MAX];
 	size_t length;
 	size_t i;
 	bool learned;
+	bool complete;
 	int error;
 
 	/* Reads the composition, for the readings the choices are learned under. */
@@ -1023,10 +1081,13 @@ ja_engine_commit_segments(
 
 	/* Commits what each segment shows in turn. */
 	learned = false;
+	complete = true;
 	for (i = 0; i < count && i < core->segment_count; i++) {
 		segment = &core->segments[i];
 		length = ja_engine_segment_text(core, segment, chosen);
-		(void)ime_output_append_commit(out, chosen, length);
+		error = ime_output_append_commit(out, chosen, length);
+		if (error != 0)
+			complete = false;
 
 		/*
 		 * A segment with one candidate or none had no choice to learn,
@@ -1040,8 +1101,12 @@ ja_engine_commit_segments(
 			continue;
 
 		/* Puts the choice first for the segment's reading. */
+		change = NULL;
+		if (record != NULL && i < record->segment_count)
+			change = &record->segments[i].change;
+
 		error = ja_user_learn(&core->user, text->bytes + text->offsets[segment->start],
-				      text->offsets[segment->end] - text->offsets[segment->start], chosen);
+				      text->offsets[segment->end] - text->offsets[segment->start], chosen, change);
 		if (error == 0)
 			learned = true;
 	}
@@ -1056,6 +1121,8 @@ ja_engine_commit_segments(
 	 */
 	if (learned)
 		core->user_unsaved = true;
+
+	return complete;
 }
 
 /*
@@ -1354,6 +1421,9 @@ engine_key(
 	ime_output_clear(out);
 	ja_keys_handle(core, key, out);
 	ja_core_output(core, out);
+
+	/* The application's text changes by what was committed and taken back. */
+	ja_undo_follow(core, out);
 }
 
 /*
@@ -1380,11 +1450,15 @@ engine_reset(
 	}
 
 	ja_core_output(core, out);
+	ja_undo_follow(core, out);
+
+	/* The field or the language changes: nothing before can be taken back. */
+	ja_undo_discard(core);
 }
 
 /*
- * Takes the text around the cursor, which the Japanese engine does not use
- * yet.
+ * Takes the text around the cursor, which tells whether a commit can still
+ * be taken back.
  */
 static void
 engine_surrounding(
@@ -1393,10 +1467,7 @@ engine_surrounding(
 	uint32_t cursor,
 	uint32_t anchor)
 {
-	UNUSED_PARAMETER(engine);
-	UNUSED_PARAMETER(text);
-	UNUSED_PARAMETER(cursor);
-	UNUSED_PARAMETER(anchor);
+	ja_undo_surrounding(engine->state, text, cursor, anchor);
 }
 
 /*
@@ -1752,7 +1823,7 @@ engine_learn(
 		return;
 
 	/* The choice first for its reading. */
-	error = ja_user_learn(&core->user, reading, strlen(reading), word);
+	error = ja_user_learn(&core->user, reading, strlen(reading), word, NULL);
 	if (error == 0)
 		core->user_unsaved = true;
 }
