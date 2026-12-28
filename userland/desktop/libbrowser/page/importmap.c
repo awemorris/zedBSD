@@ -61,6 +61,9 @@ struct import_seen {
 	/* Whether the specifier is a URL, and whether its scheme is special. */
 	int as_url;
 	int special;
+	/* The hash of the base and the specifier, and the next record of its bucket (its index and one, 0 for none). */
+	uint32_t hash;
+	size_t next;
 };
 
 /* The maps of one module state, merged, and what was resolved under them. */
@@ -73,6 +76,9 @@ struct page_import_map {
 	struct wb_vector integrity;
 	/* struct import_seen */
 	struct wb_vector seen;
+	/* The first record of each bucket of hashes (its index and one, 0 for none); the count is a power of two, 0 before the first record. */
+	size_t *buckets;
+	size_t bucket_count;
 };
 
 static void import_map_init(struct page_import_map *map);
@@ -108,6 +114,7 @@ static void import_drop_seen(struct bind_window *window, struct wb_vector *rules
 static int import_merge_rules(struct bind_window *window, struct wb_vector *into, struct wb_vector *from);
 static int import_merge(struct bind_window *window, struct page_import_map *map, struct page_import_map *fresh);
 static int import_match(const struct wb_vector *rules, const char *normalized, int as_url, int special, struct wb_buffer *url, const char **why);
+static int import_seen_grow(struct page_import_map *map);
 static int import_seen_add(struct page_modules *modules, const char *base, const char *specifier, int as_url, int special);
 
 /*
@@ -313,6 +320,8 @@ import_map_init(
 	wb_vector_init(&map->scopes, sizeof(struct import_scope));
 	wb_vector_init(&map->integrity, sizeof(struct import_rule));
 	wb_vector_init(&map->seen, sizeof(struct import_seen));
+	map->buckets = NULL;
+	map->bucket_count = 0;
 }
 
 /* Frees what a map holds. */
@@ -341,6 +350,9 @@ import_map_clear(
 		free(seen->specifier);
 	}
 	wb_vector_release(&map->seen);
+	free(map->buckets);
+	map->buckets = NULL;
+	map->bucket_count = 0;
 }
 
 /* Gives a module state its map, when it has none. */
@@ -1485,6 +1497,40 @@ import_match(
 	return ENOENT;
 }
 
+/* Makes the buckets at least as many as the records will be with one more; without memory the old ones stay. */
+static int
+import_seen_grow(
+	struct page_import_map *map)
+{
+	struct import_seen *seen;
+	size_t *buckets;
+	size_t count;
+	size_t index;
+	size_t at;
+
+	/* Twice as many, when there are not enough. */
+	if (map->seen.count < map->bucket_count)
+		return 0;
+	count = map->bucket_count != 0 ? map->bucket_count * 2U : 64U;
+	buckets = calloc(count, sizeof(*buckets));
+	if (buckets == NULL)
+		return ENOMEM;
+
+	/* Puts each record into its new bucket. */
+	for (index = 0; index < map->seen.count; index++) {
+		seen = wb_vector_at(&map->seen, index);
+		at = seen->hash & (count - 1U);
+		seen->next = buckets[at];
+		buckets[at] = index + 1U;
+	}
+	free(map->buckets);
+	map->buckets = buckets;
+	map->bucket_count = count;
+
+	/* Succeeded: there are enough. */
+	return 0;
+}
+
 /* Remembers that a specifier was resolved against a base. */
 static int
 import_seen_add(
@@ -1495,8 +1541,10 @@ import_seen_add(
 	int special)
 {
 	const struct import_seen *held;
+	struct page_import_map *map;
 	struct import_seen seen;
 	size_t index;
+	size_t at;
 	int differs;
 	int status;
 
@@ -1505,10 +1553,18 @@ import_seen_add(
 	if (status != 0)
 		return status;
 
+	/* The bucket of the specifier and the base. */
+	map = modules->import_map;
+	status = import_seen_grow(map);
+	if (status != 0)
+		return status;
+	seen.hash = wb_hash_bytes(specifier, strlen(specifier)) * 31U + wb_hash_bytes(base, strlen(base));
+	at = seen.hash & (map->bucket_count - 1U);
+
 	/* Once for each specifier and base. */
-	for (index = 0; index < modules->import_map->seen.count; index++) {
-		held = wb_vector_at(&modules->import_map->seen, index);
-		if (held->as_url != as_url || held->special != special)
+	for (index = map->buckets[at]; index != 0; index = held->next) {
+		held = wb_vector_at(&map->seen, index - 1U);
+		if (held->hash != seen.hash || held->as_url != as_url || held->special != special)
 			continue;
 		differs = strcmp(held->specifier, specifier);
 		if (differs != 0)
@@ -1518,19 +1574,21 @@ import_seen_add(
 			return 0;
 	}
 
-	/* The record. */
+	/* The record, the first of its bucket. */
+	seen.next = map->buckets[at];
 	seen.as_url = as_url;
 	seen.special = special;
 	seen.base = strdup(base);
 	seen.specifier = strdup(specifier);
 	status = ENOMEM;
 	if (seen.base != NULL && seen.specifier != NULL)
-		status = wb_vector_push(&modules->import_map->seen, &seen);
+		status = wb_vector_push(&map->seen, &seen);
 	if (status != 0) {
 		free(seen.base);
 		free(seen.specifier);
 		return status;
 	}
+	map->buckets[at] = map->seen.count;
 
 	/* Succeeded: it is remembered. */
 	return 0;

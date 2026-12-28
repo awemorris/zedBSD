@@ -3,8 +3,8 @@
 # prefixes, relative addresses and scopes, the same answer for static imports,
 # import(), inline and external modules and import.meta.resolve, the TypeError
 # of a specifier a map cannot give, the errors of a text that is no map, the
-# merge of two maps, external, inserted, framed and refused maps, integrity and
-# HTMLScriptElement.supports('importmap').
+# merge of two maps, a module before the map, external, inserted, framed and
+# refused maps, integrity and HTMLScriptElement.supports('importmap').
 # Last line: browser-import-map-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-import-map-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -136,6 +136,22 @@ import('/other/a.js');
 </script>
 '''
 
+# A module before the map keeps what it resolved, and what it imports runs once; a later module has the map's.
+PAGES['/before'] = HEAD + '''<script type="module" src="/x/one.js"></script>
+<script type="module">import { who } from "/m/exact.js"; res('inline', who);</script>
+<script type="importmap">
+{ "imports": { "late": "/m/good.js", "/x/dep.js": "/m/bare.js", "/m/exact.js": "/m/bare.js" } }
+</script>
+<script type="module">
+import { who } from "late";
+import { who as dep } from "/x/dep.js";
+import { who as exact } from "/m/exact.js";
+res('later', [who, dep, exact, globalThis.runs].join());
+</script>
+'''
+FILES['/x/one.js'] = (JS, b'import { who } from "./dep.js"; res("one", who);')
+FILES['/x/dep.js'] = (JS, b'globalThis.runs = (globalThis.runs || 0) + 1; export const who = "dep";')
+
 # An external map is not fetched; a map inserted by a script is in force; a frame's map is its own.
 PAGES['/src'] = HEAD + '''<script type="importmap" src="/map.json" onerror="res('src', 'error')" onload="res('src', 'load')"></script>
 <script type="module">await tried('from-file', 'fromfile');</script>
@@ -225,6 +241,7 @@ EXPECTED = {
     '/badjson': ['window=SyntaxError', 'after=ran', 'bare=' + failed('bare', '')],
     '/badarray': ['window=TypeError', 'window=TypeError', 'window=TypeError', 'after=ran', 'bare=' + failed('bare', '')],
     '/two': ['before=exact', 'a=bare', 'b=deep-a', 'same=exact', 'prefix-dropped=bare', 'scope-merge=scoped,inner', 'scope-new=good'],
+    '/before': ['one=dep', 'inline=exact', 'later=good,dep,exact,1'],
     '/src': ['src=error', 'from-file=' + failed('fromfile', ''), 'inserted=good'],
     '/frame': ['child=bare,TypeError', 'parent-framed=' + failed('framed', ''), 'parent-own=bare'],
     '/csp-refused': ['csp=TypeError'],
