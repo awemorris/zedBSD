@@ -56,16 +56,18 @@ The rings and buffers are therefore kept in uncached memory.
 A machine that cannot make uncached memory gets no interface, and the boot
 log says so.
 .SS Speed and losses
-Every received frame is copied out of uncached memory and its frame check
-sequence is computed by the CPU, so receiving is slow.
+Every received frame is copied out of uncached memory by the CPU, so receiving
+is slow.
 When long frames arrive back to back, some of them are lost: the ring of 255
 receive descriptors fills while the driver is behind, and the MAC drops
 frames when memory answers its writes slowly.
 The protocols above the interface send them again.
 .PP
-A received frame whose check sequence does not match what arrived in memory,
-or whose length is not 64 to 1522 bytes with the check sequence, is dropped and
-counted as a receive error.
+The MAC checks the frame check sequence of every received frame and drops a
+frame whose sequence is wrong; its count of them is in the line written when
+the interface is brought down.
+A frame whose length is not 64 to 1522 bytes with the check sequence is dropped
+by the driver and counted as a receive error.
 .SS Recovery
 The MAC is never reset; it is stopped and its rings are built again.
 This happens when the MAC reports a DMA error, when its ring moves past the
@@ -98,11 +100,6 @@ is the error.
 .TP
 .B mp1-ethernet: en0: open failed (%d)
 The MAC could not be started.
-.TP
-.B mp1-ethernet: en0: %llu received frames were damaged in the MAC and dropped
-Frames arrived in memory with a wrong check sequence; the number is the total
-so far.
-The line is written at most once a minute.
 .TP
 .B mp1-ethernet: en0: a DMA error|the transmit head is out of range|the receive head is out of range|the transmitter stalled, restarting
 The MAC is stopped and started again.
