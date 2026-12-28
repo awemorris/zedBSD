@@ -3188,9 +3188,11 @@ ime_answer_fired(
 	if (ime == NULL || !ime->watching)
 		return;
 
-	/* Passed by from now; a language asked of it is not awaited either. */
+	/*
+	 * Passed by from now.  A language asked of it is still awaited: it is only
+	 * late, and answers each select when it is heard again.
+	 */
 	ime->watching = 0;
 	ime->bypass = 1;
-	ime_asked_forget(ime);
 	printf("KWL IME bypass after_ms=%u\n", IME_ANSWER_MS);
 }

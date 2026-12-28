@@ -144,7 +144,8 @@ The language chosen is the one the compositor last asked the input method for
 (`kl_ime_status_v1.select`) while the answer is awaited, else the one the input
 method told. The input method answers each `select` with exactly one
 `language`, also for an ID it does not have and for the language it has
-already; the compositor relies on this.
+already; the compositor relies on this.  An input method passed by is only
+late: its answers are still awaited, and are forgotten only when it is gone.
 
 The object is told nothing more once its text input is destroyed.
 

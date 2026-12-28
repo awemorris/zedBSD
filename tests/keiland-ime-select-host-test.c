@@ -129,6 +129,12 @@ main(void)
 	expect(&program, "ja", "skk-katakana", 1U);
 	expect(&program, "zh", "skk-katakana", 1U);
 
+	/* The engine's own ID names its first mode: asked for from another mode, and from direct input. */
+	expect(&program, "skk", "skk", 1U);
+	expect(&program, "skk-katakana", "skk-katakana", 1U);
+	expect(&program, "direct", "direct", 0U);
+	expect(&program, "skk", "skk", 1U);
+
 	fprintf(stderr, "ime-select host test: %u checks, %u failures\n", test_checks, test_failures);
 	return test_failures == 0U ? 0 : 1;
 }

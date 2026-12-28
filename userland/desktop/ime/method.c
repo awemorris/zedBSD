@@ -627,17 +627,26 @@ status_select(
 	unsigned i;
 	int order;
 	bool taken;
+	bool mode_taken;
 
 	UNUSED_PARAMETER(status);
 
 	/* Looks for the language, or an engine that has it as one of its modes (WS154). */
 	program = data;
 	for (i = 0; i < program->engine_count; i++) {
-		/* The engine's own ID, or one of its modes. */
+		/*
+		 * The engine's own ID, or one of its modes.  An engine with modes is
+		 * asked for its own ID too: that ID may name one of them, and it must
+		 * leave the mode it is in.
+		 */
 		order = strcmp(program->engines[i].ops->id, id);
 		taken = order == 0;
-		if (!taken && program->engines[i].ops->select != NULL)
-			taken = program->engines[i].ops->select(&program->engines[i], id);
+		if (program->engines[i].ops->select != NULL) {
+			mode_taken = program->engines[i].ops->select(&program->engines[i], id);
+			if (mode_taken)
+				taken = true;
+		}
+
 		if (!taken)
 			continue;
 

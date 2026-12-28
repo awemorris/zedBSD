@@ -630,7 +630,7 @@ case_unknown(void)
 	check(test_ime.asked_count == 0U && test_ime.asked[0] == '\0', "no answer is awaited");
 }
 
-/* The input method passed by: the field is redrawn both ways, and nothing is awaited. */
+/* The input method passed by: the field is redrawn both ways, and a select stays awaited. */
 static void
 case_bypass(void)
 {
@@ -646,7 +646,7 @@ case_bypass(void)
 	test_ime.watching = 1U;
 	test_server.dirty = 0U;
 	ime_answer_fired(&test_server, NULL);
-	check(test_ime.asked_count == 0U && test_ime.asked[0] == '\0', "passed by: no answer is awaited");
+	check(test_ime.asked_count == 1U && strcmp(test_ime.asked, "ja") == 0, "passed by: the select is still awaited");
 	tick();
 	check(test_server.dirty != 0U, "passed by: the field is redrawn");
 	check(test_ime.field_mode == KWL_IME_MODE_DIRECT, "and is direct");
@@ -661,8 +661,109 @@ case_bypass(void)
 	tick();
 	check(test_server.dirty != 0U, "heard again: the field is redrawn");
 	check(test_ime.field_mode == KWL_IME_MODE_KANA, "and is kana");
+	ime_tells("ja");
+	check(test_ime.asked_count == 0U && test_ime.asked[0] == '\0', "no answer is awaited");
 	test_field_surface = NULL;
 	kwl_ime_field_changed(&test_server);
+}
+
+/* Answers every select awaited with the language asked for. */
+static void
+answer_selects(void)
+{
+	while (test_ime.asked_count != 0U)
+		ime_tells(test_ime.asked);
+}
+
+/* Puts A in one language and B in another, B with the keyboard and no answer awaited. */
+static void
+settle(
+	const char *first,
+	const char *second)
+{
+	focus_app(&app_a);
+	answer_selects();
+	ime_tells(first);
+	focus_app(&app_b);
+	answer_selects();
+	ime_tells(second);
+	tick();
+}
+
+/* The keyboard moves while the input method is passed by, or goes, with a select awaited. */
+static void
+case_late(void)
+{
+	/* B in Japanese; to A in direct input, and passed by before the answer; back to B. */
+	settle("direct", "ja");
+	mark();
+	focus_app(&app_a);
+	test_ime.watching = 1U;
+	ime_answer_fired(&test_server, NULL);
+	focus_app(&app_b);
+	tick();
+	expect_selects("direct ja ", "B's Japanese is asked for again");
+
+	/* Heard again: it answers both, in order. */
+	ime_tells("direct");
+	tick();
+	ime_tells("ja");
+	tick();
+	expect_modes(&app_b, app_b.mode, "01", "B is direct while passed by, then kana");
+	check(strcmp(remembered("app:a"), "direct") == 0, "A keeps direct input");
+	check(strcmp(remembered("app:b"), "ja") == 0, "B keeps Japanese");
+	check(test_ime.asked_count == 0U && test_ime.asked[0] == '\0', "no answer is awaited");
+
+	/* The process goes with a select awaited: no answer is coming. */
+	focus_app(&app_a);
+	test_ime.watching = 1U;
+	ime_answer_fired(&test_server, NULL);
+	check(test_ime.asked_count == 1U, "the select is awaited");
+	ime_goes();
+	check(test_ime.asked_count == 0U && test_ime.asked[0] == '\0', "gone: no answer is awaited");
+	ime_comes();
+	ime_tells("direct");
+	tick();
+}
+
+/*
+ * A language told on its own (by a key or a click, not an answer) that
+ * crosses a select.  It cannot be told from the answer.
+ */
+static void
+case_stray(void)
+{
+	/* To A in Japanese, the other language told before the answer: A ends in Japanese. */
+	settle("ja", "direct");
+	focus_app(&app_a);
+	tick();
+	ime_tells("direct");
+	tick();
+	ime_tells("ja");
+	tick();
+	expect_value(&app_a, KWL_IME_MODE_KANA, "A is kana at the answer");
+	check(strcmp(remembered("app:a"), "ja") == 0, "A is remembered in Japanese");
+	check(strcmp(remembered("app:b"), "direct") == 0, "B keeps direct input");
+	check(test_ime.asked_count == 0U && test_ime.asked[0] == '\0', "no answer is awaited");
+
+	/*
+	 * The keyboard moves on between the two: B is told what the input method
+	 * types now.  What is remembered for each is not checked here.
+	 */
+	settle("ja", "direct");
+	focus_app(&app_a);
+	tick();
+	ime_tells("direct");
+	tick();
+	focus_app(&app_b);
+	tick();
+	ime_tells("ja");
+	tick();
+	expect_value(&app_b, KWL_IME_MODE_KANA, "B types kana");
+	check(test_ime.asked_count == 0U && test_ime.asked[0] == '\0', "no answer is awaited");
+
+	/* Both are left in direct input. */
+	settle("direct", "direct");
 }
 
 /* A connection ending with a select awaited: the desktop's language is asked for over it. */
@@ -760,6 +861,8 @@ main(void)
 	case_asked();
 	case_unknown();
 	case_bypass();
+	case_late();
+	case_stray();
 	case_forget();
 	case_objects();
 
