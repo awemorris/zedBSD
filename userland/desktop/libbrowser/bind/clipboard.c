@@ -9,12 +9,15 @@
  * The clipboard's side of the binding: the events of a copy, a cut and a
  * paste, and what a script may ask.
  *
- * A script never gets the clipboard's contents by asking.  The host hands
+ * A script gets the clipboard's contents by asking only through the host,
+ * which asks the person first (the natives clipboardRead and
+ * clipboardReadState), after the focus and the permissions policy are checked
+ * here.  The host also hands
  * the forms of a paste the person made to bind_clipboard_fire, which gives
  * them to the prelude's hook only when somebody hears the paste event; the
  * hook puts them into a DataTransfer, which is held here through the
  * dispatch and emptied when it has ended, whatever the page did to the
- * event or to its interface.  The natives below write or carry out a copy,
+ * event or to its interface.  The natives below read, write or carry out a copy,
  * each after the checks made here, where nothing of the page's is asked:
  * the person's activation, the focus, and the frame's place.  Nothing logs
  * what is copied or pasted, nor how long it is.
@@ -28,16 +31,18 @@
 #include <string.h>
 
 /*
- * A write of the clipboard a script waits for: its number (0 while the host
- * has not given it, which it does before any answer), the function that
- * settles the promise (a root of the heap), whether the host is still
- * starting it, and the answer when it came during that (answered, and why it
- * failed in error, 0 when it did not).
+ * A write or a read of the clipboard a script waits for: its number (0 while
+ * the host has not given it, which it does before any answer), the function
+ * that settles the promise (a root of the heap), whether it is a read,
+ * whether the host is still starting it, and whether the answer came during
+ * that (answered; why a write failed in error, 0 when it did not; a read is
+ * settled at once).
  */
 struct bind_clipboard_pending {
 	struct bind_clipboard_pending *next;
 	uint64_t id;
 	struct vm_cell *settle;
+	int reading;
 	int starting;
 	int answered;
 	int error;
@@ -48,6 +53,12 @@ static int clipboard_call(struct bind_window *window, int step, vm_value first, 
 static int clipboard_event(struct bind_window *window, vm_value target, const char *type, int writable, const struct bind_clipboard_data *given, int *canceled, struct bind_clipboard_data *left);
 static int clipboard_give(struct bind_window *window, const vm_value *data, const struct bind_clipboard_data *given);
 static int clipboard_give_item(struct bind_window *window, const vm_value *data, int number, const struct browser_clipboard_item *item);
+static int clipboard_item_values(struct bind_window *window, int number, const struct browser_clipboard_item *item, vm_value *type, vm_value *form);
+static int clipboard_read_arguments(struct bind_window *window, int error, const struct bind_clipboard_data *data, vm_value *arguments, unsigned *count);
+static const char *clipboard_read_refusal(struct bind_window *window);
+static int clipboard_read_begin(struct bind_window *window, int all, vm_value settle, int *failed);
+static int clipboard_read(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int clipboard_read_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int clipboard_take(vm_value value, struct bind_clipboard_data *data);
 static int clipboard_form(struct bind_clipboard_data *data, vm_value type, vm_value value);
 static int clipboard_type_number(const char *type);
@@ -77,7 +88,9 @@ static const struct clipboard_native clipboard_natives[] = {
 	{ "clipboardRefusal", 0, clipboard_refuse },
 	{ "clipboardLeave", 2, clipboard_leave },
 	{ "clipboardCommand", 1, clipboard_command },
-	{ "clipboardSelected", 1, clipboard_selected }
+	{ "clipboardSelected", 1, clipboard_selected },
+	{ "clipboardRead", 2, clipboard_read },
+	{ "clipboardReadState", 0, clipboard_read_state }
 };
 
 /* The MIME types of the clipboard's numbers (bind.h), constant for the life of the program. */
@@ -103,11 +116,18 @@ static const char *const clipboard_before[] = { "beforecopy", "beforecut", NULL 
 #define CLIPBOARD_SELECTED	6
 #define CLIPBOARD_ADD		7
 
+/* The most arguments a read's answer is told with: why it failed (or null), then a type and its form for each type. */
+#define CLIPBOARD_READ_ARGUMENTS	(1 + 2 * BIND_CLIPBOARD_TYPES)
+
 /* The windows above a frame that are looked at, at most. */
 #define CLIPBOARD_FRAME_DEPTH	64
 
-/* Why a write is refused. */
+/* Why a write is refused, and why a read is. */
 static const char clipboard_denied[] = "Write permission denied.";
+static const char clipboard_read_denied[] = "Read permission denied.";
+
+/* Why a read or a write is refused to a frame the permissions policy does not give it. */
+static const char clipboard_blocked[] = "The Clipboard API has been blocked because of a permissions policy applied to the current document.";
 
 /* Adds the clipboard's natives to the object the prelude is given. */
 int
@@ -345,21 +365,98 @@ bind_clipboard_written(
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
-/* Lets go of a window's writes, as it goes. */
+/* The program's answer to a read (bind.h). */
+int
+bind_clipboard_read_done(
+	struct bind_window *window,
+	uint64_t id,
+	int error,
+	const struct bind_clipboard_data *data)
+{
+	struct bind_clipboard_pending *pending;
+	struct bind_clipboard_pending **link;
+	vm_value arguments[CLIPBOARD_READ_ARGUMENTS];
+	vm_value settle;
+	vm_value returned;
+	unsigned count;
+	unsigned slot;
+	size_t mark;
+	int starting;
+	int status;
+
+	/* The read of that number. */
+	pending = window->clipboard_writes;
+	while (pending != NULL && (pending->id != id || !pending->reading))
+		pending = pending->next;
+	if (pending == NULL || window->detached)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	for (slot = 0; slot < CLIPBOARD_READ_ARGUMENTS; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	settle = VM_VALUE_UNDEFINED;
+	returned = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, CLIPBOARD_READ_ARGUMENTS);
+	vm_pin_local(window->realm->heap, &settle);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* What the prelude is told: why the read failed, or the forms read. */
+	status = clipboard_read_arguments(window, error, data, arguments, &count);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	settle = vm_value_cell(pending->settle);
+
+	/*
+	 * One still being started is off the list before the prelude runs,
+	 * so that a window that goes meanwhile does not free it; clipboardRead
+	 * frees it.
+	 */
+	starting = pending->starting;
+	if (starting) {
+		pending->answered = 1;
+		link = &window->clipboard_writes;
+		while (*link != NULL && *link != pending)
+			link = &(*link)->next;
+		if (*link == pending)
+			*link = pending->next;
+	} else {
+		clipboard_pending_free(window, pending);
+	}
+
+	/* The promise settles; no microtask runs inside the script that reads. */
+	status = vm_call(window->realm, settle, VM_VALUE_UNDEFINED, arguments, count, &returned);
+	status = bind_callback_status(window, status, "the clipboard");
+	if (status == 0 && !starting)
+		status = bind_checkpoint(window);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* Succeeded: the script knows. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/* Lets go of a window's writes and reads, as it goes. */
 void
 bind_clipboard_end(
 	struct bind_window *window)
 {
 	struct bind_clipboard_pending *pending;
+	struct bind_clipboard_pending *next;
 	uint64_t id;
 
-	/* Each write, of which the host is told that nobody waits for it. */
-	while (window->clipboard_writes != NULL) {
-		pending = window->clipboard_writes;
+	/* The list is taken whole first, so that nothing the host does next can settle one of them. */
+	pending = window->clipboard_writes;
+	window->clipboard_writes = NULL;
+
+	/* Each write and read, of which the host is told that nobody waits for it. */
+	while (pending != NULL) {
+		next = pending->next;
 		id = pending->id;
 		clipboard_pending_free(window, pending);
 		if (id != 0 && window->host.clipboard != NULL)
 			window->host.clipboard->forget(window->host.context, id);
+		pending = next;
 	}
 }
 
@@ -648,7 +745,6 @@ clipboard_give_item(
 	int number,
 	const struct browser_clipboard_item *item)
 {
-	struct vm_string *string;
 	vm_value type;
 	vm_value form;
 	vm_value returned;
@@ -657,36 +753,108 @@ clipboard_give_item(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
+	type = VM_VALUE_UNDEFINED;
+	form = VM_VALUE_UNDEFINED;
 	vm_pin_local(window->realm->heap, &type);
 	vm_pin_local(window->realm->heap, &form);
 	vm_pin_local(window->realm->heap, &returned);
 
-	/* The type, then its form. */
-	string = vm_string_from_utf8(window->realm->heap, bind_clipboard_types[number], strlen(bind_clipboard_types[number]));
-	if (string == NULL)
-		return vm_pin_return(window->realm->heap, mark, ENOMEM);
-
-	/* The type as a value. */
-	type = vm_value_cell(string);
-
-	/* The picture's bytes, or a text. */
-	if (number == BIND_CLIPBOARD_PNG) {
-		status = js_typed_uint8_from(window->realm, item->data, item->length, &form);
-		status = bind_callback_status(window, status, "the clipboard");
-		if (status != 0)
-			return vm_pin_return(window->realm->heap, mark, status);
-	} else {
-		string = vm_string_from_utf8(window->realm->heap, item->data, item->length);
-		if (string == NULL)
-			return vm_pin_return(window->realm->heap, mark, ENOMEM);
-
-		/* The string as a value. */
-		form = vm_value_cell(string);
-	}
+	/* The type and the form. */
+	status = clipboard_item_values(window, number, item, &type, &form);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* The data takes it. */
 	status = clipboard_call(window, CLIPBOARD_ADD, *data, type, form, &returned);
 	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/* Makes the values of a form: its type's string, then its bytes (the picture) or its string, into slots the caller keeps. */
+static int
+clipboard_item_values(
+	struct bind_window *window,
+	int number,
+	const struct browser_clipboard_item *item,
+	vm_value *type,
+	vm_value *form)
+{
+	struct vm_string *string;
+	int status;
+
+	/* The type. */
+	string = vm_string_from_utf8(window->realm->heap, bind_clipboard_types[number], strlen(bind_clipboard_types[number]));
+	if (string == NULL)
+		return ENOMEM;
+	*type = vm_value_cell(string);
+
+	/* The picture's bytes. */
+	if (number == BIND_CLIPBOARD_PNG) {
+		status = js_typed_uint8_from(window->realm, item->data, item->length, form);
+		status = bind_callback_status(window, status, "the clipboard");
+		if (status != 0)
+			return status;
+
+		/* Succeeded: the bytes are a Uint8Array. */
+		return 0;
+	}
+
+	/* A text. */
+	string = vm_string_from_utf8(window->realm->heap, item->data, item->length);
+	if (string == NULL)
+		return ENOMEM;
+	*form = vm_value_cell(string);
+
+	/* Succeeded: both values are made. */
+	return 0;
+}
+
+/*
+ * Makes what a read's answer tells the prelude, into slots the caller keeps:
+ * why it failed alone, or null and then each form's type and value.  A
+ * clipboard with nothing to read (ENOENT) is no failure.
+ */
+static int
+clipboard_read_arguments(
+	struct bind_window *window,
+	int error,
+	const struct bind_clipboard_data *data,
+	vm_value *arguments,
+	unsigned *count)
+{
+	const struct browser_clipboard_item *item;
+	size_t index;
+	unsigned used;
+	int number;
+	int status;
+
+	/* Why it failed. */
+	if (error != 0 && error != ENOENT) {
+		arguments[0] = clipboard_message(window->realm, clipboard_read_denied);
+		if (arguments[0] == VM_VALUE_NULL)
+			return ENOMEM;
+		*count = 1U;
+
+		/* Succeeded: the reason is told alone. */
+		return 0;
+	}
+
+	/* It read: null, then the forms there are. */
+	arguments[0] = VM_VALUE_NULL;
+	used = 1U;
+	for (index = 0; data != NULL && index < data->count; index++) {
+		item = &data->items[index];
+		number = clipboard_type_number(item->type);
+		if (number < 0)
+			continue;
+		status = clipboard_item_values(window, number, item, &arguments[used], &arguments[used + 1U]);
+		if (status != 0)
+			return status;
+		used += 2U;
+	}
+
+	/* Succeeded: the forms are told. */
+	*count = used;
+	return 0;
 }
 
 /* Asks the prelude's hook a step; one that threw is reported, and gives undefined. */
@@ -981,7 +1149,7 @@ clipboard_refusal(
 	/* The frame: one in a page of another agent was not given the permission. */
 	framed = clipboard_framed(window);
 	if (framed)
-		return "The Clipboard API has been blocked because of a permissions policy applied to the current document.";
+		return clipboard_blocked;
 
 	/* The person's activation. */
 	active = bind_window_activation_take(window, 0);
@@ -1326,5 +1494,187 @@ clipboard_selected(
 	*result = vm_value_boolean(selected);
 
 	/* Succeeded: reports whether the command is enabled. */
+	return 0;
+}
+
+/*
+ * Tells why a window's script may not read the clipboard now (NULL: it may
+ * ask): the focus, then the permissions policy.  The person is asked by the
+ * host, and no activation is needed.
+ */
+static const char *
+clipboard_read_refusal(
+	struct bind_window *window)
+{
+	int permitted;
+	int focused;
+
+	/* A window that is gone, or a program without a clipboard. */
+	if (window->detached || window->host.clipboard == NULL)
+		return clipboard_read_denied;
+
+	/* The focus. */
+	focused = window->host.clipboard->focused(window->host.context, window);
+	if (!focused)
+		return "Document is not focused.";
+
+	/* The permissions policy of the frames above it and of its own document. */
+	permitted = bind_window_permitted(window, BIND_PERMISSION_CLIPBOARD_READ);
+	if (!permitted)
+		return clipboard_blocked;
+
+	/* It may ask. */
+	return NULL;
+}
+
+/* Starts a read of a script's: *failed is 1 when the host did not begin it, else settle has been or will be called. */
+static int
+clipboard_read_begin(
+	struct bind_window *window,
+	int all,
+	vm_value settle,
+	int *failed)
+{
+	struct bind_clipboard_pending *pending;
+	int error;
+
+	/* The read, on the window's list before the host may answer it. */
+	*failed = 1;
+	pending = calloc(1, sizeof(*pending));
+	if (pending == NULL)
+		return ENOMEM;
+	pending->settle = vm_value_as_cell(settle);
+	pending->reading = 1;
+	pending->starting = 1;
+	error = vm_heap_add_root(window->realm->heap, &pending->settle);
+	if (error != 0) {
+		free(pending);
+		return error;
+	}
+	pending->next = window->clipboard_writes;
+	window->clipboard_writes = pending;
+
+	/* The host's clipboard, which puts the read's number in its place before it may answer. */
+	error = window->host.clipboard->read(window->host.context, window, all, &pending->id);
+
+	/* Answered already: the promise is settled, and the read is off the list. */
+	if (pending->answered) {
+		*failed = 0;
+		clipboard_pending_free(window, pending);
+		return 0;
+	}
+
+	/* It did not begin. */
+	if (error != 0) {
+		clipboard_pending_free(window, pending);
+		return 0;
+	}
+
+	/* Succeeded: the answer comes later. */
+	pending->starting = 0;
+	*failed = 0;
+	return 0;
+}
+
+/*
+ * clipboardRead(settle, all): asks to read the clipboard for a script (its
+ * plain text, or with all every form): settle is called with null and each
+ * form's type and value, or with why it is not read; returns why it may not
+ * be asked, or null.
+ */
+static int
+clipboard_read(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	const char *refusal;
+	vm_value settle;
+	vm_value flag;
+	int callable;
+	int failed;
+	int all;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = VM_VALUE_NULL;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	settle = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &settle);
+
+	/* The function and the flag. */
+	settle = js_argument(args, count, 0);
+	flag = js_argument(args, count, 1);
+	callable = vm_value_is_callable(settle);
+	if (!callable)
+		return vm_throw_type_error(realm, "clipboardRead: parameter 1 is not a function.");
+	all = 0;
+	if (flag == VM_VALUE_TRUE)
+		all = 1;
+
+	/* Whether it may ask, and the read. */
+	refusal = clipboard_read_refusal(window);
+	if (refusal == NULL) {
+		error = clipboard_read_begin(window, all, settle, &failed);
+		if (error != 0)
+			return error;
+
+		/* One the host did not take is refused. */
+		if (failed)
+			refusal = clipboard_read_denied;
+	}
+
+	/* Why not. */
+	if (refusal != NULL) {
+		*result = clipboard_message(realm, refusal);
+		if (*result == VM_VALUE_NULL)
+			return ENOMEM;
+		return 0;
+	}
+
+	/* Succeeded: the promise is settled, or will be. */
+	return 0;
+}
+
+/* clipboardReadState(): whether the person has let the page read the clipboard: "prompt", "granted" or "denied". */
+static int
+clipboard_read_state(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	const char *name;
+	int state;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	window = bind_window_of(realm);
+	*result = VM_VALUE_NULL;
+
+	/* A window that is gone, or a program without a clipboard, may not. */
+	state = BIND_CLIPBOARD_STATE_DENIED;
+	if (!window->detached && window->host.clipboard != NULL)
+		state = window->host.clipboard->read_state(window->host.context, window);
+
+	/* The state's name. */
+	name = "denied";
+	if (state == BIND_CLIPBOARD_STATE_PROMPT)
+		name = "prompt";
+	else if (state == BIND_CLIPBOARD_STATE_GRANTED)
+		name = "granted";
+	*result = clipboard_message(realm, name);
+	if (*result == VM_VALUE_NULL)
+		return ENOMEM;
+
+	/* Succeeded: the script knows. */
 	return 0;
 }

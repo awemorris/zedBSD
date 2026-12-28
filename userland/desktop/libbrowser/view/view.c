@@ -754,11 +754,15 @@ static int view_authenticator_start(void *context, struct bind_window *window, s
 static void view_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
 static int view_clipboard_write(void *context, struct page *page, int writer, struct bind_window *window, const struct bind_clipboard_data *data, uint64_t *id);
 static void view_clipboard_gone(void *context, uint64_t id);
+static int view_clipboard_read_asked(void *context, struct page *page, struct bind_window *window, int all, uint64_t *id);
+static int view_clipboard_state_asked(void *context, struct page *page);
 
 /* The page's calls to the program's clipboard. */
 static const struct page_clipboard_host view_clipboard_host = {
 	view_clipboard_write,
-	view_clipboard_gone
+	view_clipboard_gone,
+	view_clipboard_read_asked,
+	view_clipboard_state_asked
 };
 
 /* The page's calls to the program's authenticators. */
@@ -10641,6 +10645,14 @@ view_clipboard_of(
 	return &view->clipboard;
 }
 
+/* The program's callbacks of a view, as the clipboard uses them. */
+const struct browser_callbacks *
+view_clipboard_callbacks(
+	struct browser_view *view)
+{
+	return &view->callbacks;
+}
+
 /* The page a view shows. */
 struct page *
 view_clipboard_page(
@@ -10702,7 +10714,7 @@ view_clipboard_write(
 	return 0;
 }
 
-/* A window whose writeText waits is gone (page_clipboard_host). */
+/* A window whose writeText or read waits is gone (page_clipboard_host). */
 static void
 view_clipboard_gone(
 	void *context,
@@ -10711,7 +10723,52 @@ view_clipboard_gone(
 	struct browser_view *view;
 
 	view = context;
-	view_clipboard_forget(&view->clipboard, id);
+	view_clipboard_forget(&view->clipboard, view, &view->callbacks, id);
+}
+
+/* Starts a script's read of the program's clipboard (page_clipboard_host). */
+static int
+view_clipboard_read_asked(
+	void *context,
+	struct page *page,
+	struct bind_window *window,
+	int all,
+	uint64_t *id)
+{
+	struct browser_view *view;
+	int error;
+
+	/* Only the page shown has a person to ask for it. */
+	view = context;
+	if (page != view->page)
+		return EPERM;
+
+	/* The view's clipboard. */
+	error = view_clipboard_read(&view->clipboard, view, page, &view->callbacks, window, all, id);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer comes, or came. */
+	return 0;
+}
+
+/* Tells whether the person has let the page read the clipboard (page_clipboard_host). */
+static int
+view_clipboard_state_asked(
+	void *context,
+	struct page *page)
+{
+	struct browser_view *view;
+	int state;
+
+	/* A page that is not shown may not. */
+	view = context;
+	if (page != view->page)
+		return BIND_CLIPBOARD_STATE_DENIED;
+
+	/* Succeeded: what the person answered. */
+	state = view_clipboard_read_state(&view->clipboard, page);
+	return state;
 }
 
 /* Answers a request of the clipboard (browser.h).  In a view of its own threads the answer is queued for the view's thread. */

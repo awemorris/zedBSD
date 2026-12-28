@@ -706,14 +706,22 @@ int bind_clipboard_data_add_units(struct bind_clipboard_data *data, const char *
 const struct browser_clipboard_item *bind_clipboard_data_find(const struct bind_clipboard_data *data, const char *type);
 void bind_clipboard_data_release(struct bind_clipboard_data *data);
 
+/* Whether the person has let the page read the clipboard (bind_clipboard_calls.read_state). */
+#define BIND_CLIPBOARD_STATE_PROMPT	0
+#define BIND_CLIPBOARD_STATE_GRANTED	1
+#define BIND_CLIPBOARD_STATE_DENIED	2
+
 /*
- * What a window asks of the program's clipboard (bind_host.clipboard; NULL: there is none).  There is no call that reads
- * it: what is pasted comes with the person's own command (bind_clipboard_fire).  focused tells whether the window's
- * document, or one of a frame in it, has the focus of the program's window.  write puts the forms of data on the clipboard: 0, with
+ * What a window asks of the program's clipboard (bind_host.clipboard; NULL: there is none).  A script reads it through read,
+ * which asks the person first; what the person pastes comes with the person's own command (bind_clipboard_fire).  focused
+ * tells whether the window's document, or one of a frame in it, has the focus of the program's window.  write puts the forms of data on the clipboard: 0, with
  * the write's number in *id (put there before any answer of the write), or an errno value when it does not begin;
  * bind_clipboard_written gives its answer, maybe before write returns, and forget says that the window waits for it no more.  command carries out a copy, a cut, a
  * select-all, or an editing command a script asked for (*done 0: the command did not run); value is non-NULL for commands
- * that carry a string argument.  selected tells whether the command is enabled for the current focus or selection.
+ * that carry a string argument.  selected tells whether the command is enabled for the current focus or selection.  read starts
+ * a read of the plain text, or with all of every form the engine takes: 0, with its number in *id (put there before any
+ * answer), or an errno value when it does not begin; bind_clipboard_read_done gives its answer, maybe before read returns,
+ * and forget says that the window waits for it no more.  read_state tells a BIND_CLIPBOARD_STATE_*.
  */
 struct bind_clipboard_calls {
 	int (*focused)(void *context, struct bind_window *window);
@@ -721,6 +729,8 @@ struct bind_clipboard_calls {
 	void (*forget)(void *context, uint64_t id);
 	int (*command)(void *context, struct bind_window *window, int command, const struct wb_units *value, int *done);
 	int (*selected)(void *context, struct bind_window *window, int command);
+	int (*read)(void *context, struct bind_window *window, int all, uint64_t *id);
+	int (*read_state)(void *context, struct bind_window *window);
 };
 
 /* What bind_host.focus is asked: an element's blur(), or its focus() with the ring as the page decides, shown, or not. */
@@ -1815,6 +1825,8 @@ int bind_clipboard_wants_paste(struct bind_window *window, struct dom_node *targ
 
 /* The program's answer to a window's write of the clipboard (bind_clipboard_calls.write): 0, or why it is not done. */
 int bind_clipboard_written(struct bind_window *window, uint64_t id, int error);
+/* The program's answer to a window's read of the clipboard (bind_clipboard_calls.read): 0 with the forms it holds (NULL or none: nothing), or why it is not read (ENOENT: nothing). */
+int bind_clipboard_read_done(struct bind_window *window, uint64_t id, int error, const struct bind_clipboard_data *data);
 
 /* Events (event.c). */
 int bind_fire_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, int *canceled);

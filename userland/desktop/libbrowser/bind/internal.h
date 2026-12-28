@@ -318,7 +318,8 @@ struct bind_clipboard_pending;
 /* The features of the permissions policy a document may use: WebAuthn's get and create. */
 #define BIND_PERMISSION_CREDENTIALS_GET		1U
 #define BIND_PERMISSION_CREDENTIALS_CREATE	2U
-#define BIND_PERMISSIONS_ALL			3U
+#define BIND_PERMISSION_CLIPBOARD_READ		4U
+#define BIND_PERMISSIONS_ALL			7U
 
 /* Where a window stands to the window that navigates it (bind_navigation_entry). */
 #define BIND_NAVIGATOR_SELF			0	/* the navigator itself, or a descendant of it */
@@ -2065,9 +2066,11 @@ void bind_image_bitmap_detach(struct vm_heap *heap, struct bind_image_bitmap *im
 int bind_image_bitmap_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the Media Source Extensions natives (mseAttach, mseAppend, ...) to the object the prelude is given (mse.c). */
 int bind_mse_natives(struct vm_realm *realm, struct vm_object *natives);
-/* Adds the clipboard's natives (setClipboardHook, clipboardWrite, clipboardRefusal, clipboardLeave, clipboardCommand, clipboardSelected) to the object the prelude is given (clipboard.c). */
+/* Tells whether a window's document may use a feature (BIND_PERMISSION_*): its frames give it, and its own declaration does not keep it out (webauthn.c). */
+int bind_window_permitted(struct bind_window *window, unsigned permission);
+/* Adds the clipboard's natives (setClipboardHook, clipboardWrite, clipboardRefusal, clipboardLeave, clipboardCommand, clipboardSelected, clipboardRead, clipboardReadState) to the object the prelude is given (clipboard.c). */
 int bind_clipboard_natives(struct vm_realm *realm, struct vm_object *natives);
-/* Lets go of the writes of the clipboard a window's scripts wait for, as the window goes: their promises never settle. */
+/* Lets go of the writes and reads of the clipboard a window's scripts wait for, as the window goes: their promises never settle. */
 void bind_clipboard_end(struct bind_window *window);
 /* Fires an event the prelude made at a target, as a trusted event of the browser's; whether a listener canceled it (prelude.c). */
 int bind_prelude_fire(struct vm_realm *realm, vm_value target, vm_value event, const char *type, int *canceled);

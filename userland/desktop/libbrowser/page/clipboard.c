@@ -11,8 +11,8 @@
  *
  * The person's commands come from the view (page_clipboard_command, and
  * page_clipboard_paste with the forms the program read), a script's from
- * the binding (page_clipboard_calls), which has made its checks and never
- * asks for a paste.  Each goes to the document with the focus alone: the
+ * the binding (page_clipboard_calls), which has made its checks; a script's
+ * read is handed to the program's clipboard, which asks the person.  Each goes to the document with the focus alone: the
  * page fires no event in another frame, and tells none that there was one.
  * A password is neither copied nor cut, and its page hears of neither.  What
  * the person cuts leaves the control once the program has it
@@ -42,6 +42,8 @@ static struct dom_element *clipboard_editing_host(struct page *page, const struc
 static int clipboard_focused(void *context, struct bind_window *window);
 static int clipboard_write(void *context, struct bind_window *window, const struct bind_clipboard_data *data, uint64_t *id);
 static void clipboard_forget(void *context, uint64_t id);
+static int clipboard_read(void *context, struct bind_window *window, int all, uint64_t *id);
+static int clipboard_read_state(void *context, struct bind_window *window);
 static int clipboard_script_command(void *context, struct bind_window *window, int command, const struct wb_units *value, int *done);
 static int clipboard_selected(void *context, struct bind_window *window, int command);
 
@@ -51,7 +53,9 @@ const struct bind_clipboard_calls page_clipboard_calls = {
 	clipboard_write,
 	clipboard_forget,
 	clipboard_script_command,
-	clipboard_selected
+	clipboard_selected,
+	clipboard_read,
+	clipboard_read_state
 };
 
 /* Gives a page the program's clipboard, with its context (NULL: the page has none). */
@@ -932,7 +936,53 @@ clipboard_write(
 	return 0;
 }
 
-/* A window that waits for a write goes: its answer is nobody's. */
+/* Starts a window's script's read of the program's clipboard; the answer comes to bind_clipboard_read_done. */
+static int
+clipboard_read(
+	void *context,
+	struct bind_window *window,
+	int all,
+	uint64_t *id)
+{
+	struct page *page;
+	int error;
+
+	/* A page without a clipboard. */
+	page = context;
+	if (page->clipboard == NULL)
+		return ENOTSUP;
+
+	/* The read. */
+	error = page->clipboard->read(page->clipboard_context, page, window, all, id);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer comes, or came. */
+	return 0;
+}
+
+/* Tells whether the person has let the page read the clipboard. */
+static int
+clipboard_read_state(
+	void *context,
+	struct bind_window *window)
+{
+	struct page *page;
+	int state;
+
+	UNUSED_PARAMETER(window);
+
+	/* A page without a clipboard may not. */
+	page = context;
+	if (page->clipboard == NULL)
+		return BIND_CLIPBOARD_STATE_DENIED;
+
+	/* Succeeded: the program's clipboard says. */
+	state = page->clipboard->read_state(page->clipboard_context, page);
+	return state;
+}
+
+/* A window that waits for a write or a read goes: its answer is nobody's. */
 static void
 clipboard_forget(
 	void *context,
