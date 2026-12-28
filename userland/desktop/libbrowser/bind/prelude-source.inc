@@ -254,10 +254,11 @@ static const char prelude_source_1[] =
 	"    var at = STRING_INDEX_OF(url, '#');\n"
 	"    return at < 0 ? url : STRING_SLICE(url, 0, at);\n"
 	"  }\n"
-	"  // What the host asks of an object URL: the bytes of the Blob it names (its type when what is 'type'), or null (a MediaSource, a URL revoked or never made).\n"
+	"  // What the host asks of an object URL: the bytes of the Blob it names (its type when what is 'type', its [bytes, type] record when what is 'record'), or null (a MediaSource, a URL revoked or never made).\n"
 	"  native.setObjectUrlReader(function (url, what) {\n"
 	"    var record = objectUrlBlobs[objectUrlName(url)];\n"
 	"    if (record === undefined) return null;\n"
+	"    if (what === 'record') return record;\n"
 	"    return what === 'type' ? record[1] : record[0];\n"
 	"  });\n"
 	"  // A version 4 UUID in text, from the crypto's random bytes when there are some.\n"
@@ -554,9 +555,9 @@ static const char prelude_source_1[] =
 	"  }\n"
 	"\n"
 	"  // Annex B.2.2 String.prototype HTML wrapper methods\n"
-	"  if (!ECMA_STRING_PROTO.anchor) hidden(ECMA_STRING_PROTO, 'anchor', { anchor(name) { return ecmaCreateHTML(this, 'a', 'name', name); } }.anchor);\n"
-	"  if (!ECMA_STRING_PROTO.big) hidden(ECMA_STRING_PROTO, 'big', { big() { return ecmaCreateHTML(this, 'big', '', ''); } }.big);\n";
+	"  if (!ECMA_STRING_PROTO.anchor) hidden(ECMA_STRING_PROTO, 'anchor', { anchor(name) { return ecmaCreateHTML(this, 'a', 'name', name); } }.anchor);\n";
 static const char prelude_source_2[] =
+	"  if (!ECMA_STRING_PROTO.big) hidden(ECMA_STRING_PROTO, 'big', { big() { return ecmaCreateHTML(this, 'big', '', ''); } }.big);\n"
 	"  if (!ECMA_STRING_PROTO.blink) hidden(ECMA_STRING_PROTO, 'blink', { blink() { return ecmaCreateHTML(this, 'blink', '', ''); } }.blink);\n"
 	"  if (!ECMA_STRING_PROTO.bold) hidden(ECMA_STRING_PROTO, 'bold', { bold() { return ecmaCreateHTML(this, 'b', '', ''); } }.bold);\n"
 	"  if (!ECMA_STRING_PROTO.fixed) hidden(ECMA_STRING_PROTO, 'fixed', { fixed() { return ecmaCreateHTML(this, 'tt', '', ''); } }.fixed);\n"
@@ -954,12 +955,12 @@ static const char prelude_source_2[] =
 	"\n"
 	"  function ecmaGetKeysIterator(setRecord) {\n"
 	"    var iterator = ECMA_FUNCTION_CALL(setRecord.keys, setRecord.setObject);\n"
-	"    if (!ecmaIsObject(iterator)) throw new ECMA_TYPE_ERROR('Set keys iterator is not an object');\n"
+	"    if (!ecmaIsObject(iterator)) throw new ECMA_TYPE_ERROR('Set keys iterator is not an object');\n";
+static const char prelude_source_3[] =
 	"    var nextMethod = iterator.next;\n"
 	"    return { __proto__: null, iterator: iterator, nextMethod: nextMethod };\n"
 	"  }\n"
-	"\n";
-static const char prelude_source_3[] =
+	"\n"
 	"  function ecmaCloneSet(setObj) {\n"
 	"    var out = new ECMA_SET();\n"
 	"    ECMA_SET_FOR_EACH(setObj, function (v) {\n"
@@ -1332,12 +1333,12 @@ static const char prelude_source_3[] =
 	"          options = toObject(options);\n"
 	"          getOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit', 'Intl');\n"
 	"        }\n"
-	"        return requested.filter(function (tag) { return !!languageData(splitTag(tag).language); });\n"
+	"        return requested.filter(function (tag) { return !!languageData(splitTag(tag).language); });\n";
+static const char prelude_source_4[] =
 	"      }\n"
 	"\n"
 	"      // ---- Time zones\n"
-	"      var systemZone;\n";
-static const char prelude_source_4[] =
+	"      var systemZone;\n"
 	"      // The zone Date follows: the system's IANA identifier, else one made from the offset (Etc/GMT-9 is UTC+9).\n"
 	"      function localZone() {\n"
 	"        if (systemZone === undefined) {\n"
@@ -1635,9 +1636,9 @@ static const char prelude_source_4[] =
 	"      }\n"
 	"\n"
 	"      // ---- The fields of a time as text\n"
-	"      function pad(n, length) {\n"
-	"        var s = String(n);\n";
+	"      function pad(n, length) {\n";
 static const char prelude_source_5[] =
+	"        var s = String(n);\n"
 	"        while (s.length < length) s = '0' + s;\n"
 	"        return s;\n"
 	"      }\n"
