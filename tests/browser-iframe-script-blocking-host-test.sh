@@ -8,7 +8,9 @@
 # sheets of the parser's link and style elements before it are in (not those of
 # other media, alternate ones or ones a script linked); what the parent does
 # meanwhile (write, open, close, stop, removing the sheet, the script or the
-# frame) acts as on the parser's own wait.  The lines follow Chromium 156 and
+# frame) acts as on the parser's own wait.  A stream the parent opens while a
+# frame's load waits keeps the load until it is closed, removed or navigated
+# away.  The lines follow Chromium 156 and
 # the HTML standard, leaving out the times and the order of DOMContentLoaded
 # against document.close() in a written document, and telling only loading (l)
 # from parsed (p) for the readyState.  /blocked tells that close() returned with
@@ -80,7 +82,6 @@ function text(doc) {
 var part = +(location.search.slice(1) || 0), ti = 0;
 // Whether the scenario is of this part of the page, ten a part.
 function mine() { var my = ti++; return !part || (my >= (part - 1) * 10 && my < part * 10); }
-var HOW = ['write'];
 var ALL = ['write', 'srcdoc', 'src'];
 var TWO = ['write', 'srcdoc'];
 var M = n => '<script type=module>parent.E(window,"' + n + '")<\/script>';
@@ -91,7 +92,7 @@ SHEETS = COMMON + r"""
 async function t(name, mk, o) {
   o = o || {};
   if (!mine()) return;
-  for (var how of (o.how || HOW)) {
+  for (var how of (o.how || ALL)) {
     var html = mk();
     ev = [];
     var f = document.createElement('iframe');
@@ -143,12 +144,12 @@ async function t(name, mk, o) {
   await t('ext slow', () => H + S('n=1&slow300') + I('b') + A);
   await t('body link', () => H + '<p>x' + K(u(300)) + '<p>y' + I('a') + A);
   await t('empty script', () => H + K(u(300)) + '<script></' + 'script>' + A + J('parent.ev.push("after")'));
-  await t('defer', () => H + K(u(300)) + S('n=1', 'defer') + A, { how: ALL });
-  await t('module', () => H + K(u(300)) + M('m') + A, { how: ALL });
-  await t('module after link later', () => H + M('m') + K(u(300)) + A, { how: ALL });
-  await t('defer slow', () => H + S('n=1&slow400', 'defer') + S('n=2', 'defer') + I('b') + A, { how: ALL });
-  await t('defer+module slow', () => H + S('n=1&slow300', 'defer') + '<script type=module src="m.js?n=1&slow300"><\/script>' + S('n=2&slow300', 'defer') + A, { how: ALL, ms: 1400 });
-  await t('mod slow import', () => H + '<script type=module>import "./m.js?n=3&slow400";parent.E(window,"m")<\/script>' + A, { how: ALL });
+  await t('defer', () => H + K(u(300)) + S('n=1', 'defer') + A);
+  await t('module', () => H + K(u(300)) + M('m') + A);
+  await t('module after link later', () => H + M('m') + K(u(300)) + A);
+  await t('defer slow', () => H + S('n=1&slow400', 'defer') + S('n=2', 'defer') + I('b') + A);
+  await t('defer+module slow', () => H + S('n=1&slow300', 'defer') + '<script type=module src="m.js?n=1&slow300"><\/script>' + S('n=2&slow300', 'defer') + A, { ms: 1400 });
+  await t('mod slow import', () => H + '<script type=module>import "./m.js?n=3&slow400";parent.E(window,"m")<\/script>' + A);
   L('CHK end');
 })();
 </script>"""
@@ -158,7 +159,7 @@ ACTIONS = COMMON + r"""
 async function t(name, mk, o) {
   o = o || {};
   if (!mine()) return;
-  for (var how of (o.how || HOW)) {
+  for (var how of (o.how || TWO)) {
     var html = mk();
     ev = [];
     var f = document.createElement('iframe');
@@ -216,20 +217,19 @@ var CSP = '<meta http-equiv=Content-Security-Policy content="script-src \'nonce-
   var mid = ms => () => wait(ms).then(() => ev.push('mid'));
   var deferred = () => H + S('n=1&slow400', 'defer') + A;
   var mods = () => H + '<script type=module src="m.js?n=1&slow200"><\/script><script type=module src="m.js?n=2&slow500"><\/script>' + A;
-  await t('defer fast slow', () => H + S('n=1&slow200', 'defer') + S('n=2&slow500', 'defer') + A, { how: TWO, fn: mid(200) });
-  await t('module fast slow', mods, { how: TWO, fn: mid(200) });
-  await t('defer slow fast', () => H + S('n=1&slow500', 'defer') + S('n=2&slow100', 'defer') + A, { how: TWO, fn: mid(200) });
-  await t('defer reopen', () => H + S('n=1&slow400', 'defer') + M('m') + A, { how: TWO, fn: d => { d.open(); d.write(H + '<p>new' + I('w')); d.close(); } });
-  // A srcdoc document a parent opens and leaves open still gets its load here (Chromium waits for close()): write only.
+  await t('defer fast slow', () => H + S('n=1&slow200', 'defer') + S('n=2&slow500', 'defer') + A, { fn: mid(200) });
+  await t('module fast slow', mods, { fn: mid(200) });
+  await t('defer slow fast', () => H + S('n=1&slow500', 'defer') + S('n=2&slow100', 'defer') + A, { fn: mid(200) });
+  await t('defer reopen', () => H + S('n=1&slow400', 'defer') + M('m') + A, { fn: d => { d.open(); d.write(H + '<p>new' + I('w')); d.close(); } });
   await t('defer p writes', deferred, { fn: d => { d.write('<p>new' + I('w')); } });
-  await t('defer navigates', deferred, { how: TWO, fn: (d, w, f) => { f.srcdoc = '<p>nav'; } });
-  await t('defer removes frame', deferred, { how: TWO, fn: (d, w, f) => { f.remove(); } });
-  await t('defer stops', deferred, { how: TWO, fn: (d, w) => { w.stop(); } });
-  await t('defer removed', deferred, { how: TWO, fn: d => { d.querySelectorAll('script')[1].remove(); } });
-  await t('defer moved away', deferred, { how: TWO, fn: d => { d.implementation.createHTMLDocument().body.append(d.querySelectorAll('script')[1]); } });
-  await t('defer opens', () => H + S('n=1&slow100&o=%3Cp%3Eopened', 'defer onload="parent.ev.push(&quot;ol&quot;)"') + S('n=2', 'defer') + A, { how: TWO });
-  await t('404 defer', () => H + S('n=1', 'defer onerror="parent.ev.push(&quot;err&quot;)"').replace('e.js', 'none.js') + S('n=2', 'defer') + A, { how: TWO });
-  await t('rewritten while loading', () => H + K(u(600), 'media=print') + A, { how: TWO, fn: d => { d.open(); d.write(H + S('n=9', 'defer') + '<p>new' + I('w')); d.close(); }, ms: 900 });
+  await t('defer navigates', deferred, { fn: (d, w, f) => { f.srcdoc = '<p>nav'; } });
+  await t('defer removes frame', deferred, { fn: (d, w, f) => { f.remove(); } });
+  await t('defer stops', deferred, { fn: (d, w) => { w.stop(); } });
+  await t('defer removed', deferred, { fn: d => { d.querySelectorAll('script')[1].remove(); } });
+  await t('defer moved away', deferred, { fn: d => { d.implementation.createHTMLDocument().body.append(d.querySelectorAll('script')[1]); } });
+  await t('defer opens', () => H + S('n=1&slow100&o=%3Cp%3Eopened', 'defer onload="parent.ev.push(&quot;ol&quot;)"') + S('n=2', 'defer') + A);
+  await t('404 defer', () => H + S('n=1', 'defer onerror="parent.ev.push(&quot;err&quot;)"').replace('e.js', 'none.js') + S('n=2', 'defer') + A);
+  await t('rewritten while loading', () => H + K(u(600), 'media=print') + A, { fn: d => { d.open(); d.write(H + S('n=9', 'defer') + '<p>new' + I('w')); d.close(); }, ms: 900 });
 
   // A script that waited reports its element and its error's place as one that ran at once does.
   if (part != 4) { L('CHK end'); return; }
@@ -254,6 +254,32 @@ var CSP = '<meta http-equiv=Content-Security-Policy content="script-src \'nonce-
 })();
 </script>"""
 
+# A frame held before the parent's own load: the parent writes into it while
+# its load goes on (the parser stopped at a script, or a deferred script on its
+# way), then closes it, removes it or navigates it.
+HOLD = COMMON + r"""
+var [phase, act, how] = location.search.slice(1).split('-');
+var f = document.createElement('iframe');
+addEventListener('load', () => ev.push('PARENT'));
+f.onload = () => ev.push('LOAD');
+var html = phase == 'parse' ? H + K(u(600)) + I('a') + A : H + S('n=1&slow600', 'defer') + A;
+if (how == 'srcdoc') f.srcdoc = html;
+else f.src = 'echo.html?h=' + encodeURIComponent(html);
+document.body.append(f);
+setTimeout(() => { f.contentDocument.write(H + '<p>new' + I('w')); }, 150);
+setTimeout(() => {
+  ev.push('/' + act);
+  if (act == 'close') f.contentDocument.close();
+  if (act == 'remove') f.remove();
+  if (act == 'navigate') { f.removeAttribute('srcdoc'); f.src = 'echo.html?h=' + encodeURIComponent(H + '<p>nav'); }
+}, 350);
+setTimeout(() => {
+  var doc = f.isConnected ? f.contentDocument : null;
+  L('CHK', phase, act, '[' + how + ']', '|', doc ? doc.readyState : '-', '|', ev.join(' '), '|', text(doc));
+  L('CHK end');
+}, 1500);
+</script>"""
+
 # The classic script: its name, its sheet's value and where it ran, and what its query asks it to do.
 E = r"""(function(){var u=new URL(document.currentScript?document.currentScript.src:location.href);var n=u.searchParams.get('n');
 parent.E(window,'E'+n);
@@ -273,6 +299,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = SHEETS
         elif path == "/actions.html":
             body = ACTIONS
+        elif path == "/hold.html":
+            body = HOLD
         elif path == "/echo.html":
             body = urllib.parse.parse_qs(query)["h"][0]
         elif path == "/s.css":
@@ -326,36 +354,100 @@ done
 cat > "$work/expected-sheets" <<'EOF'
 CHK link inline [write] | /blocked a(1,l) b(1,l,after) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
 STALL link inline [write] no
+CHK link inline [srcdoc] | a(1,l) b(1,l,after) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL link inline [srcdoc] no
+CHK link inline [src] | a(1,l) b(1,l,after) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL link inline [src] no
 CHK link ext [write] | /blocked E1(1,l) b(1,l,after) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
 STALL link ext [write] no
+CHK link ext [srcdoc] | E1(1,l) b(1,l,after) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL link ext [srcdoc] no
+CHK link ext [src] | E1(1,l) b(1,l,after) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL link ext [src] no
 CHK link ext slow [write] | /blocked E1(1,l) b(1,l,after) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
 STALL link ext slow [write] no
+CHK link ext slow [srcdoc] | E1(1,l) b(1,l,after) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL link ext slow [srcdoc] no
+CHK link ext slow [src] | E1(1,l) b(1,l,after) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL link ext slow [src] no
 CHK two links [write] | /blocked a(1,l) b(2,l) DCL(2,p,after,nocur) load(2,p,after,nocur) LOAD | late 2
 STALL two links [write] no
+CHK two links [srcdoc] | a(1,l) b(2,l) DCL(2,p,after,nocur) load(2,p,after,nocur) LOAD | late 2
+STALL two links [srcdoc] no
+CHK two links [src] | a(1,l) b(2,l) DCL(2,p,after,nocur) load(2,p,after,nocur) LOAD | late 2
+STALL two links [src] no
 CHK import [write] | /blocked a(5,l) DCL(5,p,after,nocur) load(5,p,after,nocur) LOAD | late 5
 STALL import [write] no
+CHK import [srcdoc] | a(5,l) DCL(5,p,after,nocur) load(5,p,after,nocur) LOAD | late 5
+STALL import [srcdoc] no
+CHK import [src] | a(5,l) DCL(5,p,after,nocur) load(5,p,after,nocur) LOAD | late 5
+STALL import [src] no
 CHK style import [write] | /blocked a(6,l) DCL(6,p,after,nocur) load(6,p,after,nocur) LOAD | late 6
 STALL style import [write] no
+CHK style import [srcdoc] | a(6,l) DCL(6,p,after,nocur) load(6,p,after,nocur) LOAD | late 6
+STALL style import [srcdoc] no
+CHK style import [src] | a(6,l) DCL(6,p,after,nocur) load(6,p,after,nocur) LOAD | late 6
+STALL style import [src] no
 CHK media print [write] | a(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | late -
 STALL media print [write] no
+CHK media print [srcdoc] | a(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | late -
+STALL media print [srcdoc] no
+CHK media print [src] | a(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | late -
+STALL media print [src] no
 CHK alternate [write] | a(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | late -
 STALL alternate [write] no
+CHK alternate [srcdoc] | a(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | late -
+STALL alternate [srcdoc] no
+CHK alternate [src] | a(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | late -
+STALL alternate [src] no
 CHK 404 [write] | /blocked a(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | late -
 STALL 404 [write] no
+CHK 404 [srcdoc] | a(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | late -
+STALL 404 [srcdoc] no
+CHK 404 [src] | a(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | late -
+STALL 404 [src] no
 CHK dom link [write] | a(-,l) DCL(-,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
 STALL dom link [write] no
+CHK dom link [srcdoc] | a(-,l) DCL(-,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL dom link [srcdoc] no
+CHK dom link [src] | a(-,l) DCL(-,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL dom link [src] no
 CHK written link [write] | /blocked a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
 STALL written link [write] no
+CHK written link [srcdoc] | a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL written link [srcdoc] no
+CHK written link [src] | a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL written link [src] no
 CHK no script [write] | DCL(-,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
 STALL no script [write] no
+CHK no script [srcdoc] | DCL(-,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL no script [srcdoc] no
+CHK no script [src] | DCL(-,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL no script [src] no
 CHK async [write] | DCL(-,p,after,nocur) E1(-,p,after) load(1,p,after,nocur) LOAD | late 1
 STALL async [write] no
+CHK async [srcdoc] | DCL(-,p,after,nocur) E1(-,p,after) load(1,p,after,nocur) LOAD | late 1
+STALL async [srcdoc] no
+CHK async [src] | DCL(-,p,after,nocur) E1(-,p,after) load(1,p,after,nocur) LOAD | late 1
+STALL async [src] no
 CHK ext slow [write] | /blocked E1(-,l) b(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | late -
 STALL ext slow [write] no
+CHK ext slow [srcdoc] | E1(-,l) b(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | late -
+STALL ext slow [srcdoc] no
+CHK ext slow [src] | E1(-,l) b(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | late -
+STALL ext slow [src] no
 CHK body link [write] | /blocked a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
 STALL body link [write] no
+CHK body link [srcdoc] | a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL body link [srcdoc] no
+CHK body link [src] | a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL body link [src] no
 CHK empty script [write] | /blocked after DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
 STALL empty script [write] no
+CHK empty script [srcdoc] | after DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL empty script [srcdoc] no
+CHK empty script [src] | after DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL empty script [src] no
 CHK defer [write] | E1(1,p,after) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
 STALL defer [write] no
 CHK defer [srcdoc] | E1(1,p,after) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
@@ -396,24 +488,43 @@ CHK end
 EOF
 cat > "$work/expected-actions" <<'EOF'
 CHK p writes [write] | loading | /do w(-,l) | new
+CHK p writes [srcdoc] | loading | /do w(-,l) | new
 CHK p opens [write] | complete | /do w(-,l) DCL(-,p,nocur) load(-,p,nocur) LOAD | new
+CHK p opens [srcdoc] | complete | /do w(-,l) DCL(-,p,nocur) load(-,p,nocur) LOAD | new
 CHK p closes [write] | complete | /do a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
+CHK p closes [srcdoc] | complete | /do a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
 CHK p stops [write] | complete | /do | -
+CHK p stops [srcdoc] | complete | /do | -
 CHK p removes link [write] | complete | /do a(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | a
+CHK p removes link [srcdoc] | complete | /do a(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | a
 CHK p disables link [write] | complete | /do a(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | a
+CHK p disables link [srcdoc] | complete | /do a(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | a
 CHK p removes script [write] | complete | /do a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
+CHK p removes script [srcdoc] | complete | /do a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
 CHK p edits script [write] | complete | /do a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
+CHK p edits script [srcdoc] | complete | /do a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
 CHK p moves script [write] | complete | /do DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
+CHK p moves script [srcdoc] | complete | /do DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
 CHK p navigates [write] | complete | /do LOAD | nav
+CHK p navigates [srcdoc] | complete | /do LOAD | nav
 CHK p removes frame [write] | - | /do | -
+CHK p removes frame [srcdoc] | - | /do | -
 CHK p adds link [write] | complete | /do a(1,l) DCL(1,p,after,nocur) load(9,p,after,nocur) LOAD | a
+CHK p adds link [srcdoc] | complete | /do a(1,l) DCL(1,p,after,nocur) load(9,p,after,nocur) LOAD | a
 CHK async meanwhile [write] | complete | E1(-,l) a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
+CHK async meanwhile [srcdoc] | complete | E1(-,l) a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
 CHK timer meanwhile [write] | loading | tm(-,l,nocur) | tw
+CHK timer meanwhile [srcdoc] | loading | tm(-,l,nocur) | tw
 CHK timer alone [write] | complete | tm(-,l,nocur) a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
+CHK timer alone [srcdoc] | complete | tm(-,l,nocur) a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
 CHK ext opens slow [write] | complete | E1(-,l) b(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | openeda
+CHK ext opens slow [srcdoc] | complete | E1(-,l) b(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | openeda
 CHK inline writes [write] | complete | i:true DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | wra
+CHK inline writes [srcdoc] | complete | i:true DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | wra
 CHK csp refused [write] | complete | b(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
+CHK csp refused [srcdoc] | complete | b(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
 CHK csp nonce changed [write] | complete | /do a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
+CHK csp nonce changed [srcdoc] | complete | /do a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
 CHK defer fast slow [write] | complete | /do E1(-,p,after) mid E2(-,p,after) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | a
 CHK defer fast slow [srcdoc] | complete | /do E1(-,p,after) mid E2(-,p,after) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | a
 CHK module fast slow [write] | complete | /do M1(-,p,after,nocur) mid M2(-,p,after,nocur) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | a
@@ -423,6 +534,7 @@ CHK defer slow fast [srcdoc] | complete | /do mid E1(-,p,after) E2(-,p,after) DC
 CHK defer reopen [write] | complete | /do w(-,l) DCL(-,p,nocur) load(-,p,nocur) LOAD | new
 CHK defer reopen [srcdoc] | complete | /do w(-,l) DCL(-,p,nocur) load(-,p,nocur) LOAD | new
 CHK defer p writes [write] | loading | /do w(-,l) | new
+CHK defer p writes [srcdoc] | loading | /do w(-,l) | new
 CHK defer navigates [write] | complete | /do LOAD | nav
 CHK defer navigates [srcdoc] | complete | /do LOAD | nav
 CHK defer removes frame [write] | - | /do | -
@@ -443,14 +555,32 @@ CHK where | at once: current cs own true error told | waited the same: true
 CHK end
 EOF
 
-# Runs a page once one way, in as many parts as it takes, and compares its lines.
+cat > "$work/expected-hold" <<'EOF'
+CHK parse close [srcdoc] | complete | w(-,l) /close DCL(-,p,nocur) load(-,p,nocur) LOAD PARENT | new
+CHK parse close [src] | complete | w(-,l) /close DCL(-,p,nocur) load(-,p,nocur) LOAD PARENT | new
+CHK parse remove [srcdoc] | - | w(-,l) /remove PARENT | -
+CHK parse remove [src] | - | w(-,l) /remove PARENT | -
+CHK parse navigate [srcdoc] | complete | w(-,l) /navigate DCL(-,p,nocur) load(-,p,nocur) LOAD PARENT | nav
+CHK parse navigate [src] | complete | w(-,l) /navigate DCL(-,p,nocur) load(-,p,nocur) LOAD PARENT | nav
+CHK defer close [srcdoc] | complete | w(-,l) /close DCL(-,p,nocur) load(-,p,nocur) LOAD PARENT | new
+CHK defer close [src] | complete | w(-,l) /close DCL(-,p,nocur) load(-,p,nocur) LOAD PARENT | new
+CHK defer remove [srcdoc] | - | w(-,l) /remove PARENT | -
+CHK defer remove [src] | - | w(-,l) /remove PARENT | -
+CHK defer navigate [srcdoc] | complete | w(-,l) /navigate DCL(-,p,nocur) load(-,p,nocur) LOAD PARENT | nav
+CHK defer navigate [src] | complete | w(-,l) /navigate DCL(-,p,nocur) load(-,p,nocur) LOAD PARENT | nav
+CHK end
+EOF
+
+# Runs a page once one way, once for each of its queries, and compares its lines.
 run() {
 	page=$1
-	parts=$2
+	queries=$2
 	name=$3
 	shift 3
 	: > "$work/$page-$name.lines"
-	for part in $(seq 1 "$parts"); do
+	parts=0
+	for part in $queries; do
+		parts=$((parts + 1))
 		timeout 120 "$browser" --run --async --settle-ms=60000 "$@" "http://127.0.0.1:$port/$page.html?$part" > "$work/$page-$name-$part.out" 2>&1
 		grep -E '^(CHK|STALL) ' "$work/$page-$name-$part.out" >> "$work/$page-$name.lines"
 	done
@@ -473,10 +603,18 @@ run() {
 		failed=1
 	fi
 }
-run sheets 3 one-thread
-run sheets 3 threads --threads
-run actions 4 one-thread
-run actions 4 threads --threads
+held=
+for phase in parse defer; do
+	for act in close remove navigate; do
+		held="$held $phase-$act-srcdoc $phase-$act-src"
+	done
+done
+run sheets '1 2 3' one-thread
+run sheets '1 2 3' threads --threads
+run actions '1 2 3 4' one-thread
+run actions '1 2 3 4' threads --threads
+run hold "$held" one-thread
+run hold "$held" threads --threads
 
 if [ "$failed" -eq 0 ]; then
 	echo "browser-iframe-script-blocking-host-test: PASS"
