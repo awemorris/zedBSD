@@ -727,13 +727,14 @@ prelude_has_listeners(
 }
 
 /*
- * navigateTop(url, replace, policy, source, body, type, revalidate): asks the program to load the URL
+ * navigateTop(url, replace, policy, source, body, type, revalidate, reload): asks the program to load the URL
  * in place of a top-level window's document (a later request replaces an
  * earlier one not yet carried out), with the referrer policy its hyperlink
  * asked for (a token; absent or "" for the document's) and the element that
  * started it (null: none), and the body and Content-Type a form's POST
- * carries (absent or undefined: not a POST); whether the window is a
- * top-level one (a frame's is not, nor a detached one's).
+ * carries (absent or undefined: not a POST).  revalidate asks the server again;
+ * reload says it is the document's reload, not a refresh of its location.
+ * Gives whether the window is a top-level one (a frame's is not, nor a detached one's).
  */
 static int
 prelude_navigate_top(
@@ -810,6 +811,7 @@ prelude_navigate_top(
 	window->top_navigation_replace = vm_to_boolean(js_argument(args, count, 1));
 	if (vm_to_boolean(js_argument(args, count, 6)))
 		window->top_navigation_replace = BIND_NAVIGATION_REVALIDATE;
+	window->top_navigation_reload = vm_to_boolean(js_argument(args, count, 7));
 	window->top_navigation_foreign = 0;
 	free(window->top_navigation_referrer);
 	window->top_navigation_referrer = NULL;
@@ -930,6 +932,7 @@ bind_take_navigation(
 	window->top_navigation_rules = NULL;
 	window->top_navigation = NULL;
 	window->top_navigation_replace = 0;
+	window->top_navigation_reload = 0;
 	window->top_navigation_policy = 0;
 	window->top_navigation_scripted = 0;
 	free(window->top_navigation_referrer);

@@ -1577,6 +1577,8 @@ char *bind_take_navigation(struct bind_window *window, int *replace, int *policy
 int bind_navigation_initiator(const struct bind_window *window, struct bind_origin *origin);
 /* Tells whether the navigation a top-level window has not handed over yet was asked for by a script without a user's activation (1), else 0. */
 int bind_navigation_scripted(const struct bind_window *window);
+/* Tells whether it is the window's document's reload by a script, not another navigation (1), else 0. */
+int bind_navigation_reload(const struct bind_window *window);
 /* Appends the referrer URL given with that navigation (1; empty: none), else 0 (the window's own document's applies). */
 int bind_navigation_referrer(const struct bind_window *window, struct wb_buffer *out);
 int bind_window_referrer_url(const struct bind_window *window, struct wb_buffer *out);

@@ -713,6 +713,8 @@ struct bind_window {
 	/* What that navigation posts (NULL: it is not a POST), owned until the program takes the navigation. */
 	struct bind_post *top_navigation_post;
 	int top_navigation_replace;
+	/* Whether it is the document's reload by a script (not a refresh of its location). */
+	int top_navigation_reload;
 	/* The referrer policy its hyperlink asked for (a NET_REFERRER_*; 0: the document's). */
 	int top_navigation_policy;
 	/* The origin of the window whose script asked for it when it was another window's (top_navigation_foreign; 0: its own). */

@@ -569,7 +569,7 @@
       native.dropRefresh(refreshAccepted);
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
       if (!framed) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
-          post ? post.body : undefined, post ? post.type : undefined, refreshRevalidates || o.type === 'reload');
+          post ? post.body : undefined, post ? post.type : undefined, refreshRevalidates || o.type === 'reload', o.type === 'reload');
       old = entries[current];
       leave(old);
       censorEntries();

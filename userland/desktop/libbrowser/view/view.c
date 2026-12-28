@@ -76,6 +76,9 @@
 /* The most pages the history remembers (the oldest is forgotten first). */
 #define VIEW_HISTORY_MAX	64U
 
+/* The largest body of a form's POST held to be posted again (a larger one is not held). */
+#define VIEW_POST_MAX		(16U * 1024U * 1024U)
+
 /* How much of the view a page scroll keeps in view, in pixels. */
 #define VIEW_PAGE_OVERLAP	40
 
@@ -249,6 +252,21 @@ struct view_left {
 	int valid;
 };
 
+/*
+ * What a form's POST sent: its body and Content-Type, the origin it was posted
+ * from (NULL: the program's own), the Referer and its policy.  A step holds it
+ * while its page is what that POST brought (posted nonzero), so that a reload
+ * by the page's script posts it again as it was posted first; post is NULL when
+ * the body was not held, and such a page is never asked for again.
+ */
+struct view_post {
+	struct bind_post *post;
+	char *initiator;
+	char *referrer;
+	int policy;
+	int posted;
+};
+
 struct view_prefetch_script {
 	struct browser_view *view;
 	char *location;
@@ -360,8 +378,8 @@ struct browser_view {
 	char *history[VIEW_HISTORY_MAX];
 	/* The URL each step's page was reached from (NULL: none), to send the same Referer again on Back, Forward and reload. */
 	char *history_referrer[VIEW_HISTORY_MAX];
-	/* Whether each step's page is what a POST brought, which is never asked for again without its body being sent anew. */
-	char history_posted[VIEW_HISTORY_MAX];
+	/* What brought each step's page when a POST did, which is never asked for again without its body being sent anew. */
+	struct view_post history_post[VIEW_HISTORY_MAX];
 	/* How many entries of the session history each step's document has (its pushState entries and frames' steps). */
 	uint32_t history_entries[VIEW_HISTORY_MAX];
 	/* What each step left holds (valid 0: never left, or shown again since); a record moves and goes with its step. */
@@ -408,6 +426,8 @@ struct browser_view {
 	char *pending_rules;
 	/* The referrer policy that load's request is made with (a NET_REFERRER_*), for document.referrer too. */
 	int pending_referrer_policy;
+	/* What the load in flight posts, which the step its page joins takes (nothing held for a GET). */
+	struct view_post pending_post;
 	/* Whether the navigation being started is one a script asked for without a user's activation (its request carries no Sec-Fetch-User). */
 	int navigation_scripted;
 	/* Whether it is one that asks the server again rather than taking the kept response (a reload, or a refresh of the location itself). */
@@ -639,6 +659,9 @@ static const struct view_key_name view_key_names[] = {
 	{ NULL, VIEW_KEY_OTHER }
 };
 
+/* What the console is told of a page a form's POST brought, which is not sent again. */
+static const char view_resend[] = "The page is the answer to a form that was sent; it is not sent again.";
+
 /*
  * The names of a navigation's marks in browser_view_stats, in the order of
  * enum view_mark.  The strings are static: the program holds the pointers.
@@ -694,6 +717,8 @@ static void view_restore_give(struct browser_view *view, struct page *page, int 
 static void view_left_give(struct browser_view *view, struct page *page, const char *url, int step, size_t history_index, int whole, int entry);
 static void view_left_hold(struct browser_view *view, struct page *page, size_t index);
 static void view_left_release(struct browser_view *view, size_t index);
+static void view_post_hold(struct browser_view *view, const char *initiator, const char *referrer, int policy, const char *content_type, const unsigned char *body, size_t length);
+static void view_post_release(struct view_post *held);
 static int view_same_location(const char *first, const char *second);
 static int view_show_page(struct browser_view *view, struct page *page, const char *path, int step, size_t history_index);
 static void view_page_adopt(struct browser_view *view, struct page *page);
@@ -1160,7 +1185,9 @@ browser_view_destroy(
 		free(view->history[index]);
 		free(view->history_referrer[index]);
 		view_left_release(view, index);
+		view_post_release(&view->history_post[index]);
 	}
+	view_post_release(&view->pending_post);
 	free(view->pending_referrer);
 	free(view->pending_rules);
 
@@ -7663,6 +7690,52 @@ view_left_hold(
 	left->valid = 1;
 }
 
+/*
+ * Holds what the load's POST sends, for the step its page joins: the body with
+ * the origin it is posted from and its Referer, which go with it when it is
+ * posted again.  A body larger than VIEW_POST_MAX, or one that cannot be copied
+ * with them, is not held: the page is then not posted again.
+ */
+static void
+view_post_hold(
+	struct browser_view *view,
+	const char *initiator,
+	const char *referrer,
+	int policy,
+	const char *content_type,
+	const unsigned char *body,
+	size_t length)
+{
+	struct view_post *held;
+
+	/* A body too large to keep. */
+	held = &view->pending_post;
+	if (length > VIEW_POST_MAX)
+		return;
+
+	/* The body, then the origin and the Referer it goes with. */
+	held->post = bind_post_create(content_type, body, length);
+	held->initiator = initiator != NULL ? strdup(initiator) : NULL;
+	held->referrer = referrer != NULL ? strdup(referrer) : NULL;
+	held->policy = policy;
+
+	/* Without its origin or its Referer it would be posted as another request: it is not held. */
+	if ((initiator != NULL && held->initiator == NULL) || (referrer != NULL && held->referrer == NULL))
+		view_post_release(held);
+}
+
+/* Lets go of what a step (or a load) holds of a POST, which leaves it no POST's. */
+static void
+view_post_release(
+	struct view_post *held)
+{
+	/* The body, the origin and the Referer. */
+	free(held->post);
+	free(held->initiator);
+	free(held->referrer);
+	memset(held, 0, sizeof(*held));
+}
+
 /* Lets go of what a step of the history holds, which leaves it holding nothing. */
 static void
 view_left_release(
@@ -7875,14 +7948,16 @@ view_show_page(
 			free(view->history[0]);
 			free(view->history_referrer[0]);
 			view_left_release(view, 0);
+			view_post_release(&view->history_post[0]);
 			memmove(view->history, view->history + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history[0]));
 			memmove(view->history_referrer, view->history_referrer + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history_referrer[0]));
-			memmove(view->history_posted, view->history_posted + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history_posted[0]));
+			memmove(view->history_post, view->history_post + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history_post[0]));
 			memmove(view->history_entries, view->history_entries + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history_entries[0]));
 			memmove(view->history_left, view->history_left + 1, (VIEW_HISTORY_MAX - 1U) * sizeof(view->history_left[0]));
 
-			/* The last record has moved down, so what is left in its place must not release what it held. */
+			/* The last records have moved down, so what is left in their place must not release what they held. */
 			memset(&view->history_left[VIEW_HISTORY_MAX - 1U], 0, sizeof(view->history_left[0]));
+			memset(&view->history_post[VIEW_HISTORY_MAX - 1U], 0, sizeof(view->history_post[0]));
 
 			view->history_count--;
 			for (index = view->kept_count; index > 0; index--) {
@@ -7916,8 +7991,14 @@ view_show_page(
 		view->history_index = history_index;
 	}
 
-	/* Whether the step's page is what a POST brought. */
-	view->history_posted[view->history_index] = (char)(page->posted != 0);
+	/* Whether the step's page is what a POST brought, and what that POST sent, which the step takes from the load. */
+	view_post_release(&view->history_post[view->history_index]);
+	if (page->posted != 0) {
+		view->history_post[view->history_index] = view->pending_post;
+		view->history_post[view->history_index].posted = 1;
+		memset(&view->pending_post, 0, sizeof(view->pending_post));
+	}
+	view_post_release(&view->pending_post);
 
 	/* The step counts the document's entries (a push while it loaded drops the steps after it), and the document learns those around it. */
 	(void)view_history_take(view);
@@ -8053,6 +8134,11 @@ view_start_request(
 		free(copy);
 		return error;
 	}
+
+	/* What it posts is held for the step its page joins; a load that posts nothing holds nothing. */
+	view_post_release(&view->pending_post);
+	if (method != NULL && strcmp(method, "POST") == 0)
+		view_post_hold(view, initiator, referrer, policy, content_type, body, body_length);
 
 	/* Succeeded: the page is loading. */
 	view->pending_path = copy;
@@ -10064,6 +10150,7 @@ view_stop_load(
 	view->pending_path = NULL;
 	free(view->pending_referrer);
 	view->pending_referrer = NULL;
+	view_post_release(&view->pending_post);
 }
 
 /*
@@ -10520,7 +10607,7 @@ view_update_location(
 	if (length == old_length)
 		differs = strncmp(path, view->path, length);
 	if (differs != 0 && view->history_index < view->history_count)
-		view->history_posted[view->history_index] = 0;
+		view_post_release(&view->history_post[view->history_index]);
 
 	/* The location and the step shown. */
 	free(view->path);
@@ -11736,7 +11823,6 @@ view_step_go(
 	size_t index,
 	uint32_t entry)
 {
-	static const char resend[] = "The page is the answer to a form that was sent; it is not sent again.";
 	const struct view_left *left;
 	const char *entry_url;
 	const char *url;
@@ -11751,8 +11837,8 @@ view_step_go(
 		reload = 1;
 
 	/* A page a POST brought is not loaded again: it stays as it is, and the console says why. */
-	if (reload && view->history_posted[index]) {
-		view_console(view, 1, resend, sizeof(resend) - 1U);
+	if (reload && view->history_post[index].posted) {
+		view_console(view, 1, view_resend, sizeof(view_resend) - 1U);
 		return 0;
 	}
 
@@ -11761,8 +11847,8 @@ view_step_go(
 		if (view->kept[slot].index == index)
 			break;
 	}
-	if (!reload && view->history_posted[index] && slot == view->kept_count) {
-		view_failed(view, view->history[index], ECANCELED, resend);
+	if (!reload && view->history_post[index].posted && slot == view->kept_count) {
+		view_failed(view, view->history[index], ECANCELED, view_resend);
 		return ECANCELED;
 	}
 
@@ -11791,8 +11877,8 @@ view_step_go(
 	}
 
 	/* Otherwise the step is asked for, with nothing sent for one that held no page and was posted. */
-	if (view->history_posted[index]) {
-		view_failed(view, view->history[index], ECANCELED, resend);
+	if (view->history_post[index].posted) {
+		view_failed(view, view->history[index], ECANCELED, view_resend);
 		return ECANCELED;
 	}
 
@@ -11889,6 +11975,7 @@ view_history_truncate(
 		free(view->history[index]);
 		free(view->history_referrer[index]);
 		view_left_release(view, index);
+		view_post_release(&view->history_post[index]);
 	}
 	if (view->history_count != 0)
 		view->history_count = view->history_index + 1U;
@@ -11961,7 +12048,9 @@ view_script_navigation_of(
 	struct wb_buffer path;
 	struct wb_buffer referrer;
 	struct wb_buffer given;
+	const struct view_post *held;
 	const char *started;
+	const char *referer;
 	struct bind_post *post;
 	char *location;
 	char *rules;
@@ -11969,11 +12058,13 @@ view_script_navigation_of(
 	int referrer_policy;
 	int foreign;
 	int scripted;
+	int reload;
 	int error;
 
 	/* The request, if any, and the origin of another window whose script asked for it (asked before it is taken). */
 	wb_buffer_init(&given);
 	scripted = bind_navigation_scripted(page->window);
+	reload = bind_navigation_reload(page->window);
 	foreign = bind_navigation_referrer(page->window, &given);
 	started = NULL;
 	if (bind_navigation_initiator(page->window, &initiator))
@@ -12047,18 +12138,38 @@ view_script_navigation_of(
 			started = initiator.text;
 		}
 
-		/* The page shown hears beforeunload; a page not shown yet goes without it. */
-		if (page == view->page)
-			view_before_unload(view);
-		view->navigation_scripted = scripted;
-		view->navigation_rules = rules;
-		view->navigation_revalidate = replace == BIND_NAVIGATION_REVALIDATE;
-		view->navigation_reload = page == view->page && replace == BIND_NAVIGATION_REVALIDATE;
-		(void)view_navigate(view, wb_buffer_string(&path), step, history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, referrer_policy, started, post);
-		view->navigation_revalidate = 0;
-		view->navigation_reload = 0;
-		view->navigation_rules = NULL;
-		view->navigation_scripted = 0;
+		/*
+		 * A script's reload of a page a POST brought posts it again as it was
+		 * posted first, from the origin that posted it then: were it the page's
+		 * own, another site's POST would carry the site's SameSite cookies.
+		 */
+		held = NULL;
+		if (reload && page == view->page && history_index < view->history_count && view->history_post[history_index].posted &&
+		    view_same_location(wb_buffer_string(&path), view->path))
+			held = &view->history_post[history_index];
+		referer = referrer.length != 0 ? wb_buffer_string(&referrer) : NULL;
+
+		/* A body not held is not sent again, and nothing is asked for in its place. */
+		if (held != NULL && held->post == NULL) {
+			view_console(view, 1, view_resend, sizeof(view_resend) - 1U);
+		} else {
+			/* The page shown hears beforeunload; a page not shown yet goes without it. */
+			if (page == view->page)
+				view_before_unload(view);
+			view->navigation_scripted = scripted;
+			view->navigation_rules = rules;
+			view->navigation_revalidate = replace == BIND_NAVIGATION_REVALIDATE;
+			view->navigation_reload = page == view->page && replace == BIND_NAVIGATION_REVALIDATE;
+			if (held != NULL) {
+				(void)view_navigate(view, wb_buffer_string(&path), step, history_index, held->referrer, held->policy, held->initiator, held->post);
+			} else {
+				(void)view_navigate(view, wb_buffer_string(&path), step, history_index, referer, referrer_policy, started, post);
+			}
+			view->navigation_revalidate = 0;
+			view->navigation_reload = 0;
+			view->navigation_rules = NULL;
+			view->navigation_scripted = 0;
+		}
 		wb_buffer_release(&referrer);
 	}
 	free(rules);
