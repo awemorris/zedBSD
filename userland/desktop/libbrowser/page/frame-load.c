@@ -195,6 +195,7 @@ static int frame_load_start(struct page *page, struct dom_element *element, stru
 static int frame_load_note_policies(struct frame_load *load, const char *location, const struct bind_origin *initiator);
 static int frame_load_send(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator, const struct bind_post *post);
 static int frame_load_blob(struct frame_load *load, const char *location, const struct bind_origin *initiator);
+static struct bind_window *frame_load_blob_reader(struct dom_element *element, const struct bind_origin *initiator);
 static int frame_load_blank(const struct vm_string *source);
 static int frame_load_is_object(const struct dom_element *element);
 static int frame_srcdoc_again(struct dom_element *element, const struct bind_origin *initiator);
@@ -2133,13 +2134,12 @@ release_urls:
 
 /*
  * Gives the load of an object URL (blob:...) the Blob it names as its
- * response, read now from the tables the document that holds the frame may
- * read: one of another origin than the URL's maker reads nothing.  A frame
- * that navigates itself to a URL its own document made has its own tables
- * read too, which the holder cannot see when the frame's origin is opaque.
- * A URL that names nothing leaves the load's error.  initiator is the origin
- * of the window that navigated the frame (NULL: the URL is the element's
- * attribute).  Returns 0 with the load ready, or ENOMEM.
+ * response, read now from the tables of the origin that asks for it
+ * (frame_load_blob_reader): one of another origin than the URL's maker reads
+ * nothing.  A URL that names nothing there leaves the load's error, and the
+ * frame keeps the document it has.  initiator is the origin of the window
+ * that navigated the frame (NULL: the URL is the element's attribute).
+ * Returns 0 with the load ready, or ENOMEM.
  */
 static int
 frame_load_blob(
@@ -2149,33 +2149,23 @@ frame_load_blob(
 {
 	struct dom_element *element;
 	struct bind_window *holder;
-	struct bind_window *own;
+	struct bind_window *reader;
 	struct wb_buffer text;
 	const char *referrer;
 	int policy;
 	int named;
-	int same;
 	int error;
 
-	/* The document that holds the frame is asked first. */
+	/* The element's attribute is its document's; a navigation is the navigating window's. */
 	element = load->element;
 	holder = element->node.document->view;
+	reader = holder;
+	if (initiator != NULL)
+		reader = frame_load_blob_reader(element, initiator);
 	error = ENOENT;
-	if (holder != NULL) {
-		error = page_script_fetch_blob(load->page, holder, location, &load->response.body, &load->response.url,
+	if (reader != NULL) {
+		error = page_script_fetch_blob(load->page, reader, location, &load->response.body, &load->response.url,
 		    &load->response.content_type, &load->response.status);
-	}
-
-	/* Then the frame's own document, when it is the one that navigates. */
-	own = NULL;
-	if (error == ENOENT && initiator != NULL)
-		own = bind_frame_child(&element->node);
-	if (own != NULL) {
-		same = bind_origin_same(initiator, bind_window_origin(own));
-		if (same) {
-			error = page_script_fetch_blob(load->page, own, location, &load->response.body, &load->response.url,
-			    &load->response.content_type, &load->response.status);
-		}
 	}
 
 	/* A Blob with no type is text, whatever it holds. */
@@ -2221,6 +2211,43 @@ frame_load_blob(
 	load->error = error;
 	load->ready = 1;
 	return 0;
+}
+
+/*
+ * Finds the window whose object URLs a navigation of an element's frame
+ * reads: the first of the initiator's origin among the document that holds
+ * the frame, the ones above it, and then the frame's own (an opaque origin is
+ * only its own document's).  NULL when none is of that origin.
+ */
+static struct bind_window *
+frame_load_blob_reader(
+	struct dom_element *element,
+	const struct bind_origin *initiator)
+{
+	struct bind_window *window;
+	int same;
+
+	/* The holder of the frame, and what embeds it, nearest first. */
+	window = element->node.document->view;
+	while (window != NULL) {
+		same = bind_origin_same(initiator, bind_window_origin(window));
+		if (same)
+			return window;
+		if (window->frame == NULL)
+			break;
+		window = window->frame->node.document->view;
+	}
+
+	/* The frame's own document navigating itself. */
+	window = bind_frame_child(&element->node);
+	if (window == NULL)
+		return NULL;
+	same = bind_origin_same(initiator, bind_window_origin(window));
+	if (!same)
+		return NULL;
+
+	/* Succeeded: the frame's own window is of the initiator's origin. */
+	return window;
 }
 
 /*

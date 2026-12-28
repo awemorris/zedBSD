@@ -6,6 +6,7 @@
 # or page embeds web pages in turn; a sandbox makes the origin opaque; another
 # origin's page that was given the URL shows nothing, nor do a revoked URL and a
 # URL that frame-src refuses, and the maker's script-src holds in the document.
+# A script's navigation reads the URL as the navigating window's origin does.
 # Last line: browser-blob-frame-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-blob-frame-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -24,6 +25,7 @@ var probe = 'var ls; try { ls = localStorage.mark } catch (e) { ls = e.name }' +
   'var pa; try { pa = parent.document === document ? "self" : "reach" } catch (e) { pa = e.name }' +
   'console.log("RAN " + [document.URL.replace(/[0-9a-f-]{36}/, "ID"), self.origin, document.contentType, document.referrer, ls, pa].join(" "));';
 var html = '<!doctype html><script>' + probe + '<\/script>';
+var plain = '<!doctype html><script>console.log("RAN " + [document.URL.replace(/[0-9a-f-]{36}/, "ID"), self.origin, document.referrer].join(" "))<\/script>';
 var svg = '<svg xmlns="http://www.w3.org/2000/svg"><script>' + probe + '<\/script></svg>';
 function url(text, type) { return URL.createObjectURL(new Blob([text], type === undefined ? {} : { type: type })); }
 function seen(f) {
@@ -67,6 +69,16 @@ function take(sandboxed) {
     later('DONE');
   };
   document.body.append(foreign('maker.html', sandboxed));
+}
+// A frame of another origin holds a frame the page navigates: to the URL it was told, or to the page's own.
+function cross(mine) {
+  onmessage = function (e) {
+    var own = String(e.data).indexOf('blob:') === 0;
+    if (!own) { console.log('USER ' + e.data); return; }
+    console.log('GOT blob:');
+    frames[0].frames[0].location = mine ? url(plain, 'text/html') : e.data;
+  };
+  document.body.append(foreign('middle.html', true));
 }
 function inside(text) { return JSON.stringify(text).replace(/<\//g, '<\\/'); }
 localStorage.mark = 'kept';
@@ -140,6 +152,8 @@ var cases = {
   },
   taken: function () { take(false); },
   borrowed: function () { take(true); },
+  crossed: function () { cross(false); },
+  mine: function () { cross(true); },
   revoked: function () {
     var u = url(html, 'text/html');
     URL.revokeObjectURL(u);
@@ -173,6 +187,23 @@ printf '<!doctype html><script>console.log("WEB " + document.referrer.slice(0, 5
 cat > "$work/maker.html" <<'EOT'
 <!doctype html><script>
 parent.postMessage(URL.createObjectURL(new Blob(['<!doctype html><script>console.log("FOREIGN RAN")<\/script>'], { type: 'text/html' })), '*');
+</script>
+EOT
+cat > "$work/middle.html" <<'EOT'
+<!doctype html><body><iframe></iframe><iframe></iframe><script>
+var html = '<!doctype html><script>console.log("RAN " + self.origin)<\/script>';
+var made = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+var victim = document.querySelectorAll('iframe')[0], own = document.querySelectorAll('iframe')[1];
+own.addEventListener('load', function () {
+  if (own.contentWindow.location.protocol !== 'blob:') return;
+  parent.postMessage(made, '*');
+  setTimeout(function () {
+    var at;
+    try { at = victim.contentWindow.location.href; } catch (e) { at = e.name; }
+    parent.postMessage(at, '*');
+  }, 700);
+});
+onload = function () { own.contentWindow.location = made; };
 </script>
 EOT
 cat > "$work/user.html" <<'EOT'
@@ -234,6 +265,8 @@ wanted = {
     'opaque': ['USER loads=0 scripts=0'],
     'taken': ['GOT blob:', 'DONE'],
     'borrowed': ['GOT blob:', 'DONE'],
+    'crossed': ['RAN http://L', 'GOT blob:', 'USER about:blank'],
+    'mine': ['RAN http://L', 'GOT blob:', 'RAN blob:http://H/ID http://H ' + page % 'mine', 'USER SecurityError'],
     'revoked': ['DONE'],
     'refused': ['DONE'],
     'inherited': [load()],
@@ -257,7 +290,7 @@ for case, want in wanted.items():
     result = subprocess.run([browser, '--run', '--threads', '--follow=1', '--settle-ms=2000',
                              'http://127.0.0.1:%d/index.html?%s' % (port, case)],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
-    text = result.stdout.decode('utf-8', 'replace').replace('127.0.0.1:%d' % port, 'H')
+    text = result.stdout.decode('utf-8', 'replace').replace('127.0.0.1:%d' % port, 'H').replace('localhost:%d' % port, 'L')
     got = [line for line in text.splitlines() if line.split(' ')[0] in words]
     if got != want:
         print('FAIL %s: got %r want %r' % (case, got, want))
