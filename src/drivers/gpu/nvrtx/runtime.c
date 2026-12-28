@@ -476,9 +476,15 @@ nvrtx_runtime_session_close(
  * making calls the GSP).  A faulted device, a stopping session or the stop
  * for the reboot make none.
  *
+ * The channel is made under the lock of the channels' making, but its first
+ * fence, which waits for the decoder behind other sessions' pictures, runs
+ * without it: the session does not see the channel before the fence, and its
+ * executor, which is the caller, keeps its close away meanwhile.
+ *
  * Returns 0 once the session has one, else the reason (ENODEV for a session
  * that decodes no more); what a failed making could not give back stays the
- * device's, and the session decodes no more.
+ * device's, and the session decodes no more.  A first fence that did not
+ * come ends the session's decoding.
  */
 int
 nvrtx_runtime_decoder_open(
@@ -487,9 +493,13 @@ nvrtx_runtime_decoder_open(
 {
 	struct nvrtx_work_channel *channel;
 	struct nvrtx_space *space;
+	struct nvrtx_nvdec_channel *made;
 	unsigned long enabled;
 	uint32_t number;
+	bool may_stop;
 	int refused;
+	int asked;
+	int closed;
 	int error;
 
 	/* Under the lock of the channels' making and closing. */
@@ -514,17 +524,68 @@ nvrtx_runtime_decoder_open(
 	/* The channel in the session's space, under the number of its graphics channel. */
 	channel = session->channel;
 	space = session->space;
+	made = NULL;
 	error = ENODEV;
 	if (refused == 0 &&
 	    channel != NULL &&
 	    space != NULL) {
 		number = channel->chid - NVRTX_WORK_SESSION_CHID_FIRST;
-		error = nvrtx_nvdec_channel_open(node->gpu, space, number, &session->decoder);
+		error = nvrtx_nvdec_channel_open(node->gpu, space, number, &made);
 	}
 
 	/* What a failed making left stays, and is not tried again. */
-	if (error != 0 && session->decoder != NULL)
+	if (error != 0 && made != NULL) {
+		session->decoder = made;
 		session->decoder_error = ENODEV;
+	}
+
+	mutex_unlock(&node->channel_lock);
+
+	/* Reports a session that gets no decoder channel. */
+	if (error != 0)
+		return error;
+
+	/* The first fence, without the lock; after the stop for the reboot the GSP is asked to stop no channel. */
+	enabled = spin_lock_irqsave(&node->queue_lock);
+
+	may_stop = true;
+	if (node->reaper_stop != 0)
+		may_stop = false;
+
+	spin_unlock_irqrestore(&node->queue_lock, enabled);
+
+	error = nvrtx_nvdec_channel_first(node->gpu, made, may_stop);
+
+	/* Back under the lock, to give the session its channel or to close it. */
+	mutex_lock(&node->channel_lock);
+
+	/* An isolated session keeps its channel; after the stop for the reboot the GSP is asked nothing. */
+	enabled = spin_lock_irqsave(&node->queue_lock);
+
+	asked = 1;
+	if (session->quarantined != 0 || node->reaper_stop != 0)
+		asked = 0;
+
+	spin_unlock_irqrestore(&node->queue_lock, enabled);
+
+	/* A fence that did not come ends the session's decoding; another making would wait as long again. */
+	if (error == ETIMEDOUT)
+		session->decoder_error = ENODEV;
+
+	/* A channel that does not serve is closed, or stays the session's when it may not be or cannot be. */
+	if (error != 0 || asked == 0) {
+		closed = EBUSY;
+		if (asked != 0)
+			closed = nvrtx_nvdec_channel_close(node->gpu, made);
+		if (closed != 0) {
+			session->decoder = made;
+			session->decoder_error = ENODEV;
+		}
+		if (error == 0)
+			error = ENODEV;
+	} else {
+		session->decoder = made;
+	}
 
 	mutex_unlock(&node->channel_lock);
 
@@ -1894,9 +1955,10 @@ runtime_kill(
  * Takes the GSP's error report on a channel (any thread reading the GSP's
  * messages under its lock; spinlocks only): a session's channel, or the
  * shared work channel, is lost (its session, or the work channel's
- * sessions, answer EIO) and the reaper stops it; a GPU off the bus faults
- * the device from the reaper.  Reports on the driver's other channels are
- * only shown (by the drain).
+ * sessions, answer EIO) and the reaper stops it; a session's decoder
+ * channel takes no more pictures; a GPU off the bus faults the device from
+ * the reaper.  Reports on the driver's other channels are only shown (by
+ * the drain).
  */
 static void
 runtime_channel_error(
@@ -1910,6 +1972,10 @@ runtime_channel_error(
 	unsigned long enabled;
 
 	node = argument;
+
+	/* A session's decoder channel takes no more pictures; its session's graphics go on. */
+	if (chid >= NVRTX_WORK_DECODER_CHID && chid - NVRTX_WORK_DECODER_CHID < NVRTX_WORK_SESSION_CHANNELS)
+		nvrtx_nvdec_channel_error(node->gpu, chid - NVRTX_WORK_DECODER_CHID);
 
 	/* The GPU off the bus: the reaper faults the device. */
 	if (type == RUNTIME_RC_OFF_THE_BUS)

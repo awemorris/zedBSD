@@ -143,7 +143,9 @@ struct nvrtx_nvdec_channel {
  * channel in the work space.  lock serializes the pictures of every channel
  * (the decoder runs one at a time); ready is set once a first fence has
  * passed, and cleared by the stop and once a channel could not be taken off
- * the decoder.
+ * the decoder.  reported is set (atomically, without the lock) for a
+ * session's number once the GSP reports an error on its channel, and
+ * cleared before another channel of that number is made.
  */
 struct nvrtx_nvdec_state {
 	struct mutex lock;
@@ -152,6 +154,7 @@ struct nvrtx_nvdec_state {
 	uint32_t engine_descriptor;
 	uint32_t context_bytes;
 	struct nvrtx_nvdec_channel driver;
+	uint32_t reported[NVRTX_WORK_SESSION_CHANNELS];
 	int ready;
 };
 
@@ -164,13 +167,14 @@ static int nvdec_pages(struct nvrtx_gpu *gpu, struct nvrtx_nvdec_channel *channe
 static int nvdec_channel(struct nvrtx_gpu *gpu, struct nvrtx_nvdec_channel *channel);
 static int nvdec_context(struct nvrtx_gpu *gpu, struct nvrtx_nvdec_channel *channel);
 static int nvdec_object(struct nvrtx_gpu *gpu, struct nvrtx_nvdec_state *nvdec, struct nvrtx_nvdec_channel *channel);
-static int nvdec_first(struct nvrtx_gpu *gpu, struct nvrtx_nvdec_state *nvdec, struct nvrtx_nvdec_channel *channel);
+static int nvdec_first(struct nvrtx_gpu *gpu, struct nvrtx_nvdec_state *nvdec, struct nvrtx_nvdec_channel *channel, bool running, bool may_stop);
 static int nvdec_take_down(struct nvrtx_gpu *gpu, struct nvrtx_nvdec_channel *channel);
 static void nvdec_memory_free(struct nvrtx_gpu *gpu, struct nvrtx_nvdec_channel *channel);
 static void nvdec_halt(struct nvrtx_gpu *gpu, struct nvrtx_nvdec_state *nvdec, struct nvrtx_nvdec_channel *channel, bool may_stop);
 static int nvdec_submit(struct nvrtx_gpu *gpu, struct nvrtx_nvdec_state *nvdec, struct nvrtx_nvdec_channel *channel, uint64_t push_va, size_t length, uint32_t *fence);
 static int nvdec_ring_put(struct nvrtx_gpu *gpu, struct nvrtx_nvdec_channel *channel, uint64_t va, size_t length);
-static int nvdec_wait(struct nvrtx_nvdec_channel *channel, uint32_t fence, uint32_t timeout_us);
+static int nvdec_wait(const struct nvrtx_nvdec_state *nvdec, struct nvrtx_nvdec_channel *channel, uint32_t fence, uint32_t timeout_us);
+static bool nvdec_reported(const struct nvrtx_nvdec_state *nvdec, const struct nvrtx_nvdec_channel *channel);
 static uint32_t nvdec_semaphore(const struct nvrtx_nvdec_channel *channel);
 static uint64_t nvdec_round(uint64_t value, uint64_t boundary);
 
@@ -225,6 +229,8 @@ nvrtx_nvdec_start(
 
 	/* Makes it and runs its first fence. */
 	error = nvdec_make(gpu, nvdec, &nvdec->driver);
+	if (error == 0)
+		error = nvdec_first(gpu, nvdec, &nvdec->driver, false, true);
 
 	/* Without spaces it stays, and takes the sessions' pictures. */
 	if (guarded == 0) {
@@ -331,7 +337,9 @@ nvrtx_nvdec_release(
 /*
  * Makes a session's channel of the decoder in the session's space, under
  * the session's number (below NVRTX_WORK_SESSION_CHANNELS): the channel
- * and its handles are that number's, so no two sessions share them.
+ * and its handles are that number's, so no two sessions share them.  No
+ * work is put on it: nvrtx_nvdec_channel_first() runs its first fence
+ * before any picture.
  *
  * On success *opened is the channel.  On a failure *opened is NULL and
  * nothing is left, unless a call did not answer or a mapping may stay: then
@@ -371,7 +379,10 @@ nvrtx_nvdec_channel_open(
 		return ENOMEM;
 	nvdec_name(channel, space, number, 1);
 
-	/* The channel up to its first fence; a failure gives back what it took. */
+	/* A report on an earlier channel of the number is not this one's. */
+	__atomic_store_n(&nvdec->reported[number], 0U, __ATOMIC_RELEASE);
+
+	/* The channel up to the decoder's object; a failure gives back what it took. */
 	error = nvdec_make(gpu, nvdec, channel);
 	if (error != 0) {
 		closed = nvrtx_nvdec_channel_close(gpu, channel);
@@ -380,10 +391,52 @@ nvrtx_nvdec_channel_open(
 		return error;
 	}
 
-	/* Succeeded: the session's pictures go to it. */
-	nvrtx_stage_mark("nvdec: channel %u: a session's decoder channel", (unsigned)channel->chid);
+	/* Succeeded: the channel waits for its first fence. */
 	*opened = channel;
 	return 0;
+}
+
+/*
+ * Runs the first submission of a session's new channel: the class on its
+ * subchannel, then a fence.  A fence that does not come takes the channel
+ * off the decoder, as a picture's does (may_stop as
+ * nvrtx_nvdec_channel_run() takes it).  The caller closes the channel after
+ * a failure.  Returns ENODEV once the decoder is off, ETIMEDOUT for a fence
+ * that did not come.
+ */
+int
+nvrtx_nvdec_channel_first(
+	struct nvrtx_gpu *gpu,
+	struct nvrtx_nvdec_channel *channel,
+	bool may_stop)
+{
+	int error;
+
+	/* The first fence, unless the decoder was taken out of use meanwhile. */
+	error = nvdec_first(gpu, gpu->nvdec, channel, true, may_stop);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the session's pictures go to it. */
+	nvrtx_stage_mark("nvdec: channel %u: a session's decoder channel", (unsigned)channel->chid);
+	return 0;
+}
+
+/*
+ * Takes the GSP's error report on a session's decoder channel, named by the
+ * session's number: the channel's waits end and it takes no more pictures.
+ * Any thread reading the GSP's messages under its lock; no lock is taken.
+ */
+void
+nvrtx_nvdec_channel_error(
+	struct nvrtx_gpu *gpu,
+	uint32_t number)
+{
+	/* Without a decoder, or for a number no session has, there is nothing to mark. */
+	if (gpu->nvdec == NULL || number >= NVRTX_WORK_SESSION_CHANNELS)
+		return;
+
+	__atomic_store_n(&gpu->nvdec->reported[number], 1U, __ATOMIC_RELEASE);
 }
 
 /*
@@ -509,7 +562,7 @@ nvrtx_nvdec_run(
 
 	/* Waits for the segment's fence. */
 	if (error == 0)
-		error = nvdec_wait(&nvdec->driver, fence, timeout_us);
+		error = nvdec_wait(nvdec, &nvdec->driver, fence, timeout_us);
 
 	/* A decoder that did not finish is taken out of use, so no later picture queues behind it. */
 	if (error == ETIMEDOUT)
@@ -536,10 +589,11 @@ nvrtx_nvdec_run(
  * Runs one push buffer segment on a session's channel and waits for it.
  *
  * The segment is length bytes at push_va in the channel's space.  A picture
- * that does not finish within timeout_us takes the channel out of use and,
- * when may_stop is set, stops it on the GPU before any other channel's
- * picture is put on the decoder; a channel that cannot be stopped is kept
- * and takes the whole decoder out of use.  The stop waits for the resource
+ * that does not finish within timeout_us, or during which the GSP reports
+ * the channel's error, takes the channel out of use and, when may_stop is
+ * set, stops it on the GPU before any other channel's picture is put on the
+ * decoder; a channel that cannot be stopped, and that the GSP did not report,
+ * is kept and takes the whole decoder out of use.  The stop waits for the resource
  * manager up to its call's time.  Returns ENODEV without a running decoder
  * or a channel that takes pictures, EINVAL for an empty or misaligned
  * segment, ETIMEDOUT for a picture that did not finish.
@@ -577,6 +631,10 @@ nvrtx_nvdec_channel_run(
 
 	error = ENODEV;
 
+	/* A channel the GSP reported takes no more pictures. */
+	if (nvdec_reported(nvdec, channel))
+		channel->dead = 1;
+
 	/* Submits only to a decoder in use, on a channel that takes pictures. */
 	ready = __atomic_load_n(&nvdec->ready, __ATOMIC_ACQUIRE);
 	if (ready != 0 &&
@@ -586,7 +644,7 @@ nvrtx_nvdec_channel_run(
 
 	/* Waits for the segment's fence. */
 	if (error == 0)
-		error = nvdec_wait(channel, fence, timeout_us);
+		error = nvdec_wait(nvdec, channel, fence, timeout_us);
 
 	/* A channel whose picture did not finish is taken off the decoder before anything else runs. */
 	if (error == ETIMEDOUT) {
@@ -699,10 +757,9 @@ nvdec_name(
 }
 
 /*
- * Makes a named channel: its memory, the channel, its context, the
- * decoder's object and the first fence.  A failure leaves what was made to
- * be taken down (or, with kept set, to stay).  The first fence of a channel
- * of a session's kind that does not come is stopped on the GPU.
+ * Makes a named channel: its memory, the channel, its context and the
+ * decoder's object.  A failure leaves what was made to be taken down (or,
+ * with kept set, to stay).
  */
 static int
 nvdec_make(
@@ -732,12 +789,7 @@ nvdec_make(
 	if (error != 0)
 		return error;
 
-	/* The class on its subchannel, and the first fence. */
-	error = nvdec_first(gpu, nvdec, channel);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the channel ran its first work. */
+	/* Succeeded: the channel is made. */
 	return 0;
 }
 
@@ -1043,17 +1095,24 @@ nvdec_object(
 	return 0;
 }
 
-/* Runs the channel's first submission: the class on its subchannel, then its fence. */
+/*
+ * Runs the channel's first submission: the class on its subchannel, then its
+ * fence.  With running set (a session's channel, made once the decoder was
+ * ready), a decoder taken out of use since takes nothing (ENODEV).
+ */
 static int
 nvdec_first(
 	struct nvrtx_gpu *gpu,
 	struct nvrtx_nvdec_state *nvdec,
-	struct nvrtx_nvdec_channel *channel)
+	struct nvrtx_nvdec_channel *channel,
+	bool running,
+	bool may_stop)
 {
 	uint8_t *push;
 	uint32_t fence;
 	uint32_t seen;
 	size_t length;
+	int ready;
 	int error;
 
 	/* The object's push buffer in its place of the page. */
@@ -1068,16 +1127,23 @@ nvdec_first(
 	/* Submits it and waits for its fence. */
 	mutex_lock(&nvdec->lock);
 
+	/* The wait for the lock may have outlasted the decoder. */
+	ready = __atomic_load_n(&nvdec->ready, __ATOMIC_ACQUIRE);
+	if (running && ready == 0) {
+		mutex_unlock(&nvdec->lock);
+		return ENODEV;
+	}
+
 	fence = 0U;
 	error = nvdec_submit(gpu, nvdec, channel, channel->page_va + NVDEC_OBJECT_AT, length, &fence);
 
 	/* Waits for the fence once the submission took. */
 	if (error == 0)
-		error = nvdec_wait(channel, fence, NVDEC_FIRST_FENCE_US);
+		error = nvdec_wait(nvdec, channel, fence, NVDEC_FIRST_FENCE_US);
 
 	/* A channel of a session's kind whose fence did not come is taken off the decoder before anything else runs. */
 	if (error == ETIMEDOUT && channel->guarded != 0)
-		nvdec_halt(gpu, nvdec, channel, true);
+		nvdec_halt(gpu, nvdec, channel, may_stop);
 
 	mutex_unlock(&nvdec->lock);
 
@@ -1210,7 +1276,8 @@ nvdec_memory_free(
  * lock held, so that no other channel's picture queues behind it: off its
  * runlist at once, waiting for the resource manager up to its call's time.
  * A channel that is not stopped (the stop failed, or the caller may not ask)
- * is kept, and the decoder takes no more pictures.
+ * is kept, and the decoder takes no more pictures; but one whose error the
+ * GSP reported is off the decoder already, and its free follows.
  *
  * Procedure referenced: NVIDIA open-gpu-kernel-modules 570.144
  * src/nvidia/src/kernel/gpu/fifo/kernel_channel.c
@@ -1243,6 +1310,12 @@ nvdec_halt(
 	/* A stopped channel runs nothing more; its free follows. */
 	if (error == 0) {
 		nvrtx_stage_mark("nvdec: channel %u stopped", (unsigned)channel->chid);
+		return;
+	}
+
+	/* One the GSP reported it took off itself, so the refused stop changes nothing. */
+	if (channel->guarded != 0 && nvdec_reported(nvdec, channel)) {
+		nvrtx_stage_mark("nvdec: channel %u: off the decoder after its fault (stop %d)", (unsigned)channel->chid, error);
 		return;
 	}
 
@@ -1334,10 +1407,12 @@ nvdec_ring_put(
 /*
  * Waits until the channel's semaphore has reached a fence, up to a time
  * measured in microseconds: the first 2 ms without a pause, then between
- * sleeps.
+ * sleeps.  A report on a session's channel ends the wait at once, as
+ * ETIMEDOUT: its fence does not come.
  */
 static int
 nvdec_wait(
+	const struct nvrtx_nvdec_state *nvdec,
 	struct nvrtx_nvdec_channel *channel,
 	uint32_t fence,
 	uint32_t timeout_us)
@@ -1354,6 +1429,10 @@ nvdec_wait(
 		passed = nvrtx_work_fence_passed(seen, fence);
 		if (passed)
 			break;
+
+		/* A reported channel was taken off the decoder. */
+		if (channel->guarded != 0 && nvdec_reported(nvdec, channel))
+			return ETIMEDOUT;
 
 		/* Gives up on a segment that has taken longer than the caller allows. */
 		spent = nvrtx_now_us() - start;
@@ -1379,6 +1458,25 @@ nvdec_semaphore(
 {
 	/* Succeeded: what the decoder last released. */
 	return *channel->semaphore_word;
+}
+
+/* Reports whether the GSP reported an error on a session's channel. */
+static bool
+nvdec_reported(
+	const struct nvrtx_nvdec_state *nvdec,
+	const struct nvrtx_nvdec_channel *channel)
+{
+	uint32_t number;
+	uint32_t reported;
+
+	/* The session's number of the channel. */
+	number = channel->chid - NVRTX_WORK_DECODER_CHID;
+	reported = __atomic_load_n(&nvdec->reported[number], __ATOMIC_ACQUIRE);
+	if (reported == 0U)
+		return false;
+
+	/* Succeeded: the GSP reported it. */
+	return true;
 }
 
 /* Rounds a value up to a boundary that is a power of two. */

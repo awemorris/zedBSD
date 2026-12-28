@@ -423,6 +423,8 @@ int nvrtx_nvdec_run(struct nvrtx_gpu *gpu, uint64_t push_va, size_t length, uint
 
 /* A session's channel of the decoder in the session's own space (nvrtx.spaces=1). */
 int nvrtx_nvdec_channel_open(struct nvrtx_gpu *gpu, struct nvrtx_space *space, uint32_t number, struct nvrtx_nvdec_channel **opened);
+int nvrtx_nvdec_channel_first(struct nvrtx_gpu *gpu, struct nvrtx_nvdec_channel *channel, bool may_stop);
+void nvrtx_nvdec_channel_error(struct nvrtx_gpu *gpu, uint32_t number);
 int nvrtx_nvdec_channel_run(struct nvrtx_gpu *gpu, struct nvrtx_nvdec_channel *channel, uint64_t push_va, size_t length, uint32_t timeout_us, bool may_stop);
 int nvrtx_nvdec_channel_close(struct nvrtx_gpu *gpu, struct nvrtx_nvdec_channel *channel);
 
