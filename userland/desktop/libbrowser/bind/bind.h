@@ -1772,6 +1772,8 @@ int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int
  * caller releases (clipboard.c).
  */
 int bind_clipboard_selection(struct bind_window *window, struct bind_clipboard_data *left);
+/* Makes the read-only DataTransfer of the forms given, for the input events of a paste; *transfer stays NULL where the window has no hook.  The caller keeps it alive. */
+int bind_clipboard_transfer(struct bind_window *window, const struct bind_clipboard_data *given, struct vm_cell **transfer);
 
 /*
  * The edits of an editing host and the moves of the caret in it (the prelude's editing.js holds the same numbers).
@@ -1918,6 +1920,7 @@ struct bind_input {
 	int composing;
 	int cancelable;
 	struct vm_cell *target_range;
+	struct vm_cell *transfer; /* a paste's dataTransfer, or NULL */
 };
 /* The events of a text control the user edits: beforeinput and input, textInput, and an input method's composition events (surface-event.c). */
 int bind_fire_input_event(struct bind_window *window, struct dom_node *target, const struct bind_input *input, int *canceled);

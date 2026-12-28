@@ -438,7 +438,12 @@ which would say that the person had refused or closed the question.
   `insertFromPaste`, their `data` null in a rich host). A rich host takes
   the `text/html`, and the `text/plain` (each line a paragraph) when nothing of
   the HTML can be put in; a `plaintext-only` host, a text control and
-  Ctrl+Shift+V take the text.
+  Ctrl+Shift+V take the text. In a rich host both input events also carry one
+  read-only `DataTransfer` of the forms pasted (`dataTransfer`, the text
+  alone for Ctrl+Shift+V): it is not the `paste` event's `clipboardData`, is
+  not emptied after the events, and is not made when nobody listens to
+  `beforeinput` or `input`. A `plaintext-only` host and a control give the
+  text in `data` and no `dataTransfer`.
 - **HTML pasted into a rich host**
   ([editing-paste.js](../../userland/desktop/libbrowser/bind/prelude/editing-paste.js)):
   cleaned as a read cleans it, and more strictly (`data:` URLs of links, frames
@@ -475,7 +480,8 @@ which would say that the person had refused or closed the question.
   `bind/clipboard.c` with `bind/prelude/clipboard.js` the events,
   `DataTransfer`, `navigator.clipboard` and `execCommand`.
 - **A paste** reaches scripts through the `clipboardData` of that one trusted
-  `paste` event, which is emptied when the dispatch ends.
+  `paste` event, which is emptied when the dispatch ends, and through the
+  `dataTransfer` of the input events of a rich editing host.
   `execCommand("paste")` does nothing.
 - **A script reads** (`read`, `readText`) only when the document has the
   focus, the Permissions Policy feature `clipboard-read` allows its frame

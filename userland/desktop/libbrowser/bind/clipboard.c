@@ -307,6 +307,53 @@ bind_clipboard_selection(
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
+/*
+ * Makes the DataTransfer that the input events of a paste carry: the forms
+ * pasted, to be read only.  It is not the paste event's clipboardData, and it
+ * is not emptied after any event, so a listener may keep it.  *transfer is
+ * left NULL for a window without the prelude's hook.
+ */
+int
+bind_clipboard_transfer(
+	struct bind_window *window,
+	const struct bind_clipboard_data *given,
+	struct vm_cell **transfer)
+{
+	vm_value data;
+	int object;
+	size_t mark;
+	int status;
+
+	/* A window without the prelude's hook has no data to make. */
+	*transfer = NULL;
+	if (window == NULL || window->detached || window->clipboard_hook == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	data = VM_VALUE_UNDEFINED;
+	vm_pin_local(window->realm->heap, &data);
+
+	/* The hook makes a read-only one. */
+	status = clipboard_call(window, CLIPBOARD_DATA, VM_VALUE_NULL, VM_VALUE_NULL, VM_VALUE_NULL, &data);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* A hook that gave none leaves the events without it. */
+	object = vm_value_is_object(data);
+	if (!object)
+		return vm_pin_return(window->realm->heap, mark, 0);
+
+	/* The forms of the paste. */
+	status = clipboard_give(window, &data, given);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	*transfer = vm_value_as_cell(data);
+
+	/* Succeeded: the data has the forms. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
 /* Tells whether anybody would hear a paste event (bind.h). */
 int
 bind_clipboard_wants_paste(

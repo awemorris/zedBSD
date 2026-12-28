@@ -90,6 +90,7 @@ static int editing_change(struct page *page, struct dom_element *host, int edit,
 static int editing_commit_text(struct page *page, struct dom_element *host, const struct wb_units *text, int composing);
 static int editing_target(struct page *page, struct dom_element *host, int edit, struct vm_cell **range);
 static int editing_type(struct page *page, struct dom_element *host, int edit, const struct wb_units *text, const struct wb_units *html);
+static int editing_transfer(struct page *page, struct dom_element *host, const struct bind_clipboard_data *data);
 static int editing_move_of(const char *key, int control);
 static void editing_reveal(struct page *page);
 static const char *editing_input_type(int edit, int composing);
@@ -887,7 +888,8 @@ page_editing_cut(
  * beforeinput (which can cancel it), textInput, the DOM and input, with
  * insertFromPaste.  A rich host takes the HTML form when there is one (the plain
  * text when nothing of the HTML can be put in), a plaintext-only one the plain
- * text.  A composition ends first.
+ * text.  The input events of a rich host carry the forms in one DataTransfer.
+ * A composition ends first.
  */
 int
 page_editing_paste(
@@ -944,9 +946,19 @@ page_editing_paste(
 	if (error == 0)
 		takes = editing_takes(page, host);
 
-	/* The events and the change. */
-	if (takes)
-		error = editing_type(page, host, BIND_EDIT_PASTE, &text, pasted);
+	/* The DataTransfer of the events, kept across the listeners. */
+	if (takes) {
+		error = vm_heap_add_root(page->heap, &page->paste_transfer);
+		if (error == 0) {
+			error = editing_transfer(page, host, data);
+
+			/* The events and the change. */
+			if (error == 0)
+				error = editing_type(page, host, BIND_EDIT_PASTE, &text, pasted);
+			vm_heap_remove_root(page->heap, &page->paste_transfer);
+			page->paste_transfer = NULL;
+		}
+	}
 
 	/* The host and the units are let go. */
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
@@ -956,6 +968,45 @@ page_editing_paste(
 		return error;
 
 	/* Succeeded: what was copied is pasted, or nothing took it. */
+	return 0;
+}
+
+/*
+ * Makes the DataTransfer that the input events of a paste into rich text
+ * carry, in the page's paste_transfer; it stays NULL for a host of plain
+ * text, which is told the text, and where nobody listens to beforeinput or
+ * input.
+ */
+static int
+editing_transfer(
+	struct page *page,
+	struct dom_element *host,
+	const struct bind_clipboard_data *data)
+{
+	struct bind_window *window;
+	int wanted;
+	int plain;
+	int error;
+
+	/* A host of plain text is told its text alone. */
+	plain = dom_element_editing_plain(host);
+	if (plain)
+		return 0;
+
+	/* Nobody to read it. */
+	window = page_input_window(page, &host->node);
+	wanted = bind_event_wanted(window, &host->node, "beforeinput");
+	if (!wanted)
+		wanted = bind_event_wanted(window, &host->node, "input");
+	if (!wanted)
+		return 0;
+
+	/* The forms pasted. */
+	error = bind_clipboard_transfer(window, data, &page->paste_transfer);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the events have it. */
 	return 0;
 }
 
@@ -2190,6 +2241,8 @@ editing_before(
 	}
 	input.composing = composing;
 	input.cancelable = !composing;
+	if (edit == BIND_EDIT_PASTE)
+		input.transfer = page->paste_transfer;
 
 	/* A host of plain text is told no range, as the browsers report it. */
 	plain = dom_element_editing_plain(host);
@@ -2369,6 +2422,8 @@ editing_input(
 	input.data = data;
 	input.length = length;
 	input.composing = composing;
+	if (edit == BIND_EDIT_PASTE)
+		input.transfer = page->paste_transfer;
 	error = bind_fire_input_event(window, &host->node, &input, &canceled);
 	if (error != 0)
 		return error;

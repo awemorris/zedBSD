@@ -1224,6 +1224,8 @@ struct page {
 	struct dom_node *clipboard_cut_end;
 	uint32_t clipboard_cut_start_offset;
 	uint32_t clipboard_cut_end_offset;
+	/* The DataTransfer the input events of a paste under way carry (NULL: none), a root while a paste runs. */
+	struct vm_cell *paste_transfer;
 	/* Whether the program opens new windows for the page's requests (a request opens in place of the top-level document otherwise). */
 	int window_opener;
 	/* Whether the program can make its window fullscreen for the page's requests. */

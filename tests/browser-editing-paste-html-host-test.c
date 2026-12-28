@@ -111,6 +111,7 @@ static void expect_str(const char *label, const char *got, const char *expected)
 static void run_copy_case(struct browser_view *view, const struct copy_case *wanted);
 static int put_clipboard(const char *html, size_t length, const char *plain);
 static void run_paste_case(struct browser_view *view, const struct paste_case *wanted);
+static void run_transfer_case(struct browser_view *view, const struct paste_case *wanted);
 static void run_safety_case(struct browser_view *view, const struct safety_case *wanted);
 static void run_round_trip(struct browser_view *view);
 static void run_large_case(struct browser_view *view, const char *label, const char *html, double limit);
@@ -194,16 +195,21 @@ static const char paste_page_html[] =
 	"      if(a.name==='style'&&/url\\(|\\\\|behavior|binding|expression\\(/.test(v))found.push('style='+v.slice(0,40));}}"
 	"  return found;}"
 	"function report(){return (field===ta?ta.value:field.innerHTML)+' ~ '+events.join(' ');}"
+	"var before='none',after='none',clip=null;"
+	"function told(d){if(d===null||d==='none')return String(d);if(!(d instanceof DataTransfer))return 'other';"
+	"  d.setData('text/plain','changed');return Array.from(d.types).join(',')+'|'+d.getData('text/plain')+'|'+d.getData('text/html');}"
+	"function transfers(){return 'same='+(before===after)+' clip='+(clip===null?'null':clip===before?'shared':clip.types.length)+' b='+told(before)+' i='+told(after);}"
 	"addEventListener('keydown',function(e){"
 	"  if(e.key==='F5'){e.preventDefault();console.log(report());}"
 	"  else if(e.key==='F9'){e.preventDefault();console.log(events.join(' '));}"
+	"  else if(e.key==='F7'){e.preventDefault();console.log(transfers());}"
 	"  else if(e.key==='F8'){e.preventDefault();var found=audit(dst,[]);audit(new DOMParser().parseFromString(dst.innerHTML,'text/html').body,found);"
 	"    console.log('marked='+marked+' bad='+found.join(','));}"
-	"  else if(cases[e.key]){e.preventDefault();events=[];cancel='';marked=0;cases[e.key]();}"
+	"  else if(cases[e.key]){e.preventDefault();events=[];cancel='';marked=0;before='none';after='none';clip=null;cases[e.key]();}"
 	"},true);"
-	"addEventListener('beforeinput',function(e){events.push('B:'+e.inputType+':'+e.data);if(cancel==='beforeinput')e.preventDefault();},true);"
-	"addEventListener('input',function(e){events.push('I:'+e.inputType+':'+e.data);},true);"
-	"addEventListener('paste',function(e){if(cancel==='paste')e.preventDefault();},true);"
+	"addEventListener('beforeinput',function(e){before=e.dataTransfer;events.push('B:'+e.inputType+':'+e.data);if(cancel==='beforeinput')e.preventDefault();},true);"
+	"addEventListener('input',function(e){after=e.dataTransfer;events.push('I:'+e.inputType+':'+e.data);},true);"
+	"addEventListener('paste',function(e){clip=e.clipboardData;if(cancel==='paste')e.preventDefault();},true);"
 	"</script></body></html>";
 
 /* The events of a paste into a rich host, and of one into a plain field. */
@@ -241,6 +247,20 @@ static const struct paste_case paste_cases[] = {
 	{ "nothing-left", "mid", "<script>marked=1</script>", 0U, "plain", 0, "<div id=\"a\">abplaincd</div>" RICH_EVENTS },
 	{ "empty-elements", "mid", "<p></p>", 0U, "plain", 0, "<div id=\"a\">abplaincd</div>" RICH_EVENTS },
 	{ "text-only", "mid", NULL, 0U, "y", 0, "<div id=\"a\">abycd</div>" RICH_EVENTS }
+};
+
+/*
+ * The DataTransfer of the input events, read after them: the same object in
+ * beforeinput and input, read only, not the paste event's clipboardData (which
+ * is emptied), and none for plain text.
+ */
+static const struct paste_case transfer_cases[] = {
+	{ "transfer-rich", "mid", "<b>bar</b>", 0U, "bar", 0, "same=true clip=0 b=text/plain,text/html|bar|<b>bar</b> i=text/plain,text/html|bar|<b>bar</b>" },
+	{ "transfer-text", "mid", NULL, 0U, "y", 0, "same=true clip=0 b=text/plain|y| i=text/plain|y|" },
+	{ "transfer-without-format", "mid", "<b>x</b>", 0U, "y", 1, "same=true clip=0 b=text/plain|y| i=text/plain|y|" },
+	{ "transfer-refused", "refuseInput", "<b>x</b>", 0U, "x", 0, "same=false clip=0 b=text/plain,text/html|x|<b>x</b> i=none" },
+	{ "transfer-plaintext-only", "plain", "<b>x</b>", 0U, "y", 0, "same=true clip=0 b=null i=null" },
+	{ "transfer-textarea", "area", "<b>x</b>", 0U, "y", 0, "same=true clip=0 b=null i=null" }
 };
 
 /* A case with a NUL in an attribute's name. */
@@ -363,6 +383,8 @@ main(
 	}
 	for (index = 0; index < sizeof(paste_cases) / sizeof(paste_cases[0]); index++)
 		run_paste_case(view, &paste_cases[index]);
+	for (index = 0; index < sizeof(transfer_cases) / sizeof(transfer_cases[0]); index++)
+		run_transfer_case(view, &transfer_cases[index]);
 	for (index = 0; index < sizeof(safety_cases) / sizeof(safety_cases[0]); index++)
 		run_safety_case(view, &safety_cases[index]);
 	run_round_trip(view);
@@ -826,6 +848,32 @@ run_paste_case(
 	/* What the page holds and heard. */
 	reset_capture();
 	(void)send_key(view, "F5", "F5", NULL, 0U);
+	expect_str(wanted->label, output, wanted->report);
+}
+
+/* Pastes as a paste case does, and checks what the page kept of the events' DataTransfer. */
+static void
+run_transfer_case(
+	struct browser_view *view,
+	const struct paste_case *wanted)
+{
+	int error;
+
+	/* The page's content and caret, and the clipboard. */
+	(void)send_key(view, wanted->key, wanted->key, NULL, 0U);
+	error = put_clipboard(wanted->html, wanted->length, wanted->plain);
+	if (error != 0)
+		return;
+
+	/* The paste. */
+	if (wanted->shift)
+		(void)send_key(view, "V", "KeyV", NULL, BROWSER_MOD_CTRL | BROWSER_MOD_SHIFT);
+	else
+		(void)send_key(view, "v", "KeyV", NULL, BROWSER_MOD_CTRL);
+
+	/* What the listeners kept. */
+	reset_capture();
+	(void)send_key(view, "F7", "F7", NULL, 0U);
 	expect_str(wanted->label, output, wanted->report);
 }
 
