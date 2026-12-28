@@ -81,6 +81,14 @@ void svg_filter_image_free(struct svg_filter_image *image);
  */
 int svg_filter_blur(struct svg_filter_image *image, float sigma_x, float sigma_y);
 
+/*
+ * The weights of svg_filter_blur's pass along an axis, for a renderer that
+ * blurs as it does: the kernel's taps, the first one's offset from the pixel
+ * in *first, or 0 when the deviation blurs nothing.  A count over capacity
+ * writes no weights (the caller blurs a smaller picture).
+ */
+int svg_filter_kernel_weights(float sigma, float *weights, int capacity, int *first);
+
 /* Moves a picture by dx and dy pixels (bilinear between them) into another of the same size. */
 void svg_filter_offset(const struct svg_filter_image *in, float dx, float dy, struct svg_filter_image *out);
 

@@ -16,6 +16,8 @@
 #include "paint/shaders.h"
 
 #include "base/stats.h"
+#include "svg/svg-filter-program.h"
+#include "svg/svg-filter.h"
 
 #include <errno.h>
 #include <math.h>
@@ -29,6 +31,25 @@
 /* The widest deviation a backdrop is blurred with at its own size, and the most times a wider one's picture is halved. */
 #define LAYER_BACKDROP_SIGMA	8.0f
 #define LAYER_BACKDROP_HALVES	4
+
+/* What a program's pass does (shaders/filter.frag's mode). */
+#define LAYER_STEP_FLOOD	0
+#define LAYER_STEP_COMBINE	1
+#define LAYER_STEP_MATRIX	2
+#define LAYER_STEP_TRANSFER	3
+#define LAYER_STEP_BLUR		4
+#define LAYER_STEP_OFFSET	5
+#define LAYER_STEP_SHADE	6
+#define LAYER_STEP_UNDER	7
+#define LAYER_STEP_COPY		8
+#define LAYER_STEP_ALPHA	9
+
+/* The most values the four transfer tables of a step have in a block, and one channel's. */
+#define LAYER_TABLE_VALUES	192
+#define LAYER_TABLE_CHANNEL	64
+
+/* Where the transfer tables' values start in a block (after three vectors a channel), in floats. */
+#define LAYER_TABLE_AT		48
 
 static VkResult layer_objects(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
 static VkResult layer_pass(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
@@ -58,6 +79,23 @@ static void build_pass(struct paint_gpu_stage *stage, int kind, size_t source, s
 static int build_color(struct layer_build *build, const struct css_filter *const *functions, int count, size_t source, uint32_t width, uint32_t height, int last, size_t *result);
 static int build_blur(struct layer_build *build, size_t source, uint32_t width, uint32_t height, float sigma, int last, size_t *result);
 static int build_shadow(struct layer_build *build, const struct css_filter *filter, size_t source, uint32_t width, uint32_t height, int last, size_t *result);
+struct layer_program;
+static int program_ready(const struct paint_gpu_layers *layers, const struct svg_filter_program *program);
+static int build_program(struct layer_build *build, const struct svg_filter_program *program, size_t source, uint32_t width, uint32_t height, size_t *result);
+static int program_temp(struct layer_program *run, uint32_t width, uint32_t height, size_t *index);
+static void program_release(struct layer_program *run, int step);
+static void program_box(const struct layer_program *run, const struct svg_filter_step *step, int box[4]);
+static int program_whole(const struct layer_program *run, const int box[4]);
+static void program_pass(const struct layer_program *run, struct paint_gpu_stage *stage, int mode, size_t first, size_t second, size_t target, int linear, const int box[4]);
+static int program_draw(struct layer_program *run, int mode, size_t first, size_t second, int linear, const int box[4], const float *tint, size_t *result);
+static int program_alias(struct layer_program *run, size_t input, const int box[4], size_t *result);
+static int program_combine(struct layer_program *run, const struct svg_filter_step *step, size_t first, size_t second, const int box[4], size_t *result);
+static int program_blur(struct layer_program *run, size_t input, const float sigma[2], int linear, const int box[4], size_t *result);
+static int program_blur_axis(struct layer_program *run, size_t source, uint32_t width, uint32_t height, const float *weights, int taps, int first, int vertical, int linear, const int box[4], size_t *result);
+static int program_move(struct layer_program *run, const struct svg_filter_step *step, size_t input, const int box[4], size_t *result);
+static int program_matrix(struct layer_program *run, const struct svg_filter_step *step, size_t input, const int box[4], size_t *result);
+static int program_table(struct layer_program *run, const struct svg_filter_step *step, size_t input, const int box[4], size_t *result);
+static int program_step_draw(struct layer_program *run, const struct svg_filter_step *step, size_t first, size_t second, const int box[4], size_t *result);
 static void layer_quad(float *vertex, const float *rect, const float *part, const struct paint_gpu_layer *layer);
 static void layer_begin(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_gpu_layer *layer, uint32_t width, uint32_t height);
 static void layer_draw(struct paint_gpu *gpu, VkCommandBuffer commands, VkPipeline pipeline, size_t picture, const struct paint_gpu_layer *under, uint32_t block, size_t quad, const float *push);
@@ -865,6 +903,7 @@ layer_pipelines(
 	VkShaderModule blur;
 	VkShaderModule mirror;
 	VkShaderModule mix;
+	VkShaderModule filter;
 	VkResult error;
 
 	/* The layout: a picture in set 0, the uniform block in set 1, the picture under a blend in set 2, the push constants for both stages. */
@@ -921,6 +960,15 @@ layer_pipelines(
 				layers->mix = VK_NULL_HANDLE;
 			vkDestroyShaderModule(gpu->device, mix, NULL);
 		}
+	}
+
+	/* The <filter> programs' pass, without which a group with one is drawn apart: the pictures stay. */
+	if (error == VK_SUCCESS && paint_gpu_module(gpu, paint_filter_frag, sizeof(paint_filter_frag), &filter) == VK_SUCCESS) {
+		if (layer_pipeline(gpu, layers, vertex, filter, 0, &layers->filter) == VK_SUCCESS)
+			wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
+		else
+			layers->filter = VK_NULL_HANDLE;
+		vkDestroyShaderModule(gpu->device, filter, NULL);
 	}
 
 	/* The backdrop's blur is made last, and without it only the backdrops are drawn apart: the pictures stay. */
@@ -1111,6 +1159,8 @@ layer_objects_free(
 		vkDestroyPipeline(gpu->device, layers->plus, NULL);
 	if (layers->mirror != VK_NULL_HANDLE)
 		vkDestroyPipeline(gpu->device, layers->mirror, NULL);
+	if (layers->filter != VK_NULL_HANDLE)
+		vkDestroyPipeline(gpu->device, layers->filter, NULL);
 	if (layers->blur != VK_NULL_HANDLE)
 		vkDestroyPipeline(gpu->device, layers->blur, NULL);
 	if (layers->composite != VK_NULL_HANDLE)
@@ -1132,6 +1182,7 @@ layer_objects_free(
 	layers->mix = VK_NULL_HANDLE;
 	layers->plus = VK_NULL_HANDLE;
 	layers->mirror = VK_NULL_HANDLE;
+	layers->filter = VK_NULL_HANDLE;
 	layers->blur = VK_NULL_HANDLE;
 	layers->composite = VK_NULL_HANDLE;
 	layers->layout = VK_NULL_HANDLE;
@@ -1963,9 +2014,854 @@ build_shadow(
 }
 
 /*
+ * What making the passes of one program keeps: the pictures it took (so that
+ * one whose result nothing reads again is drawn into by a later step), where
+ * the program's origin is in the picture, the picture it filters (input, which
+ * a pass that reads nothing binds, so that it never reads what it draws) and
+ * those of its sources, each step's result and the last step that reads it.
+ */
+struct layer_program {
+	struct layer_build *build;
+	const struct svg_filter_program *program;
+	uint32_t width;
+	uint32_t height;
+	int origin[2];
+	size_t input;
+	size_t source;
+	size_t alpha;
+	int source_read;
+	int alpha_read;
+	size_t pictures[LAYER_TEMPS_FRAME];
+	uint32_t wide[LAYER_TEMPS_FRAME];
+	uint32_t high[LAYER_TEMPS_FRAME];
+	int live[LAYER_TEMPS_FRAME];
+	size_t count;
+	size_t results[LAYER_PROGRAM_STEPS_MAX];
+	int last_read[LAYER_PROGRAM_STEPS_MAX];
+};
+
+/* Tells whether a program's passes can be drawn: its pipeline, its number of steps, its tables and (for a blur) a device that takes loops. */
+static int
+program_ready(
+	const struct paint_gpu_layers *layers,
+	const struct svg_filter_program *program)
+{
+	const struct svg_filter_step *steps;
+	const struct svg_filter_step *step;
+	int values;
+	int count;
+	int channel;
+	int index;
+
+	if (layers->filter == VK_NULL_HANDLE || program->refused || program->step_count > LAYER_PROGRAM_STEPS_MAX)
+		return 0;
+
+	/* Each step. */
+	steps = svg_filter_program_steps(program);
+	for (index = 0; index < program->step_count; index++) {
+		step = &steps[index];
+		if ((step->kind == SVG_FILTER_STEP_BLUR || step->kind == SVG_FILTER_STEP_SHADOW) &&
+		    (step->sigma[0] > 0.0f || step->sigma[1] > 0.0f) && layers->blur == VK_NULL_HANDLE)
+			return 0;
+		if (step->kind != SVG_FILTER_STEP_TRANSFER)
+			continue;
+
+		/* The tables that go in one block. */
+		values = 0;
+		for (channel = 0; channel < 4; channel++) {
+			count = step->transfer[channel].count;
+			if (count > LAYER_TABLE_CHANNEL)
+				return 0;
+			values += count > 0 ? count : 0;
+		}
+		if (values > LAYER_TABLE_VALUES)
+			return 0;
+	}
+
+	return 1;
+}
+
+/*
+ * Makes the passes of a <filter>'s program over a picture (SourceGraphic) and
+ * gives the picture that holds its result.  Returns 0 or an error of the
+ * pictures, blocks or passes (the caller gives everything back).
+ */
+static int
+build_program(
+	struct layer_build *build,
+	const struct svg_filter_program *program,
+	size_t source,
+	uint32_t width,
+	uint32_t height,
+	size_t *result)
+{
+	const struct svg_filter_step *steps;
+	const struct svg_filter_step *step;
+	struct layer_program run;
+	size_t first;
+	size_t second;
+	int region[4];
+	int box[4];
+	int reads_two;
+	int index;
+	int error;
+
+	/* What the passes keep, and where the origin is in the picture, on a whole pixel. */
+	memset(&run, 0, sizeof(run));
+	run.build = build;
+	run.program = program;
+	run.width = width;
+	run.height = height;
+	run.origin[0] = (int)lroundf(build->job->filter_origin[0] / (float)build->job->scale);
+	run.origin[1] = (int)lroundf(build->job->filter_origin[1] / (float)build->job->scale);
+
+	/* The last step that reads each step's result, and each source. */
+	steps = svg_filter_program_steps(program);
+	run.source_read = -1;
+	run.alpha_read = -1;
+	for (index = 0; index < program->step_count; index++)
+		run.last_read[index] = -1;
+	for (index = 0; index < program->step_count; index++) {
+		step = &steps[index];
+		if (step->kind == SVG_FILTER_STEP_CLEAR || step->kind == SVG_FILTER_STEP_FLOOD)
+			continue;
+		reads_two = step->kind == SVG_FILTER_STEP_OVER || step->kind == SVG_FILTER_STEP_COMPOSITE || step->kind == SVG_FILTER_STEP_BLEND;
+		if (step->in >= 0)
+			run.last_read[step->in] = index;
+		else if (step->in == SVG_FILTER_SOURCE_GRAPHIC)
+			run.source_read = index;
+		else
+			run.alpha_read = index;
+		if (!reads_two)
+			continue;
+		if (step->in2 >= 0)
+			run.last_read[step->in2] = index;
+		else if (step->in2 == SVG_FILTER_SOURCE_GRAPHIC)
+			run.source_read = index;
+		else
+			run.alpha_read = index;
+	}
+
+	/* SourceGraphic is the picture cut to the filter region, and SourceAlpha its coverage. */
+	svg_filter_program_region_box(program, region);
+	region[0] += run.origin[0];
+	region[1] += run.origin[1];
+	region[2] += run.origin[0];
+	region[3] += run.origin[1];
+	run.input = source;
+	run.source = source;
+	if (run.source_read >= 0 || run.alpha_read >= 0) {
+		error = program_alias(&run, source, region, &run.source);
+		if (error != 0)
+			return error;
+	}
+	if (run.alpha_read >= 0) {
+		box[0] = 0;
+		box[1] = 0;
+		box[2] = (int)width;
+		box[3] = (int)height;
+		error = program_draw(&run, LAYER_STEP_ALPHA, run.source, run.source, 0, box, NULL, &run.alpha);
+		if (error != 0)
+			return error;
+	}
+
+	/* A filter of no primitive draws nothing. */
+	if (program->step_count == 0) {
+		box[0] = 0;
+		box[1] = 0;
+		box[2] = (int)width;
+		box[3] = (int)height;
+		error = program_draw(&run, LAYER_STEP_FLOOD, run.input, run.input, 0, box, NULL, result);
+		return error;
+	}
+
+	/* The steps in turn, the pictures nothing reads again given to the later ones. */
+	for (index = 0; index < program->step_count; index++) {
+		step = &steps[index];
+		program_box(&run, step, box);
+		first = step->in >= 0 ? run.results[step->in] : (step->in == SVG_FILTER_SOURCE_ALPHA ? run.alpha : run.source);
+		second = step->in2 >= 0 ? run.results[step->in2] : (step->in2 == SVG_FILTER_SOURCE_ALPHA ? run.alpha : run.source);
+		error = program_step_draw(&run, step, first, second, box, &run.results[index]);
+		if (error != 0)
+			return error;
+		program_release(&run, index);
+	}
+	*result = run.results[program->step_count - 1];
+
+	/* Succeeded: the filtered picture. */
+	return 0;
+}
+
+/* Takes a picture of a size for a program's pass: one the program no longer reads, or another. */
+static int
+program_temp(
+	struct layer_program *run,
+	uint32_t width,
+	uint32_t height,
+	size_t *index)
+{
+	size_t slot;
+	int error;
+
+	/* One of the size that nothing reads again. */
+	for (slot = 0; slot < run->count; slot++) {
+		if (run->live[slot] || run->wide[slot] != width || run->high[slot] != height)
+			continue;
+		run->live[slot] = 1;
+		*index = run->pictures[slot];
+		return 0;
+	}
+
+	/* Another (a program has no more than a frame's). */
+	if (run->count >= LAYER_TEMPS_FRAME)
+		return ENOMEM;
+	error = build_temp(run->build, width, height, index);
+	if (error != 0)
+		return error;
+	run->pictures[run->count] = *index;
+	run->wide[run->count] = width;
+	run->high[run->count] = height;
+	run->live[run->count] = 1;
+	run->count++;
+
+	/* Succeeded: the picture. */
+	return 0;
+}
+
+/* Frees the program's pictures that no step after step reads (the last step's result is the program's). */
+static void
+program_release(
+	struct layer_program *run,
+	int step)
+{
+	size_t slot;
+	int needed;
+	int index;
+
+	for (slot = 0; slot < run->count; slot++) {
+		if (!run->live[slot])
+			continue;
+		needed = 0;
+		if (run->pictures[slot] == run->source && (run->source_read > step || run->alpha_read > step))
+			needed = 1;
+		if (run->pictures[slot] == run->alpha && run->alpha_read > step)
+			needed = 1;
+		for (index = 0; index <= step; index++) {
+			if (run->results[index] != run->pictures[slot])
+				continue;
+			if (run->last_read[index] > step || index == run->program->step_count - 1)
+				needed = 1;
+		}
+		run->live[slot] = needed;
+	}
+}
+
+/* The texels a step's result keeps: its box from the origin within the picture, or the whole of it. */
+static void
+program_box(
+	const struct layer_program *run,
+	const struct svg_filter_step *step,
+	int box[4])
+{
+	int side;
+	int limit;
+
+	box[0] = 0;
+	box[1] = 0;
+	box[2] = (int)run->width;
+	box[3] = (int)run->height;
+	if (!step->cropped)
+		return;
+
+	/* The step's box, moved to the picture and cut to it. */
+	for (side = 0; side < 4; side++) {
+		limit = (int)((side & 1) != 0 ? run->height : run->width);
+		box[side] = step->box[side] + run->origin[side & 1];
+		if (box[side] < 0)
+			box[side] = 0;
+		if (box[side] > limit)
+			box[side] = limit;
+	}
+}
+
+/* Tells whether a box keeps the whole picture. */
+static int
+program_whole(
+	const struct layer_program *run,
+	const int box[4])
+{
+	return box[0] <= 0 && box[1] <= 0 && box[2] >= (int)run->width && box[3] >= (int)run->height;
+}
+
+/* Starts a program's pass of the pictures' size: its mode, the pictures it reads and draws, its space and the box it keeps. */
+static void
+program_pass(
+	const struct layer_program *run,
+	struct paint_gpu_stage *stage,
+	int mode,
+	size_t first,
+	size_t second,
+	size_t target,
+	int linear,
+	const int box[4])
+{
+	int side;
+
+	build_pass(stage, LAYER_STAGE_STEP, first, target, run->width, run->height);
+	stage->shade = second;
+	stage->params[2] = (float)mode;
+	stage->params[3] = linear ? 1.0f : 0.0f;
+	for (side = 0; side < 4; side++)
+		stage->params[12 + side] = (float)box[side];
+}
+
+/* Makes a pass of a mode with no numbers but a color (none for zeros) into a picture. */
+static int
+program_draw(
+	struct layer_program *run,
+	int mode,
+	size_t first,
+	size_t second,
+	int linear,
+	const int box[4],
+	const float *tint,
+	size_t *result)
+{
+	struct paint_gpu_stage stage;
+	size_t target;
+	int channel;
+	int error;
+
+	error = program_temp(run, run->width, run->height, &target);
+	if (error != 0)
+		return error;
+	program_pass(run, &stage, mode, first, second, target, linear, box);
+	for (channel = 0; tint != NULL && channel < 4; channel++)
+		stage.params[4 + channel] = tint[channel];
+	error = build_stage(run->build, &stage);
+	if (error != 0)
+		return error;
+	*result = target;
+
+	/* Succeeded: the pass. */
+	return 0;
+}
+
+/* A step that keeps its input: the input itself when the box keeps the whole, else a copy cut to it. */
+static int
+program_alias(
+	struct layer_program *run,
+	size_t input,
+	const int box[4],
+	size_t *result)
+{
+	int whole;
+	int error;
+
+	whole = program_whole(run, box);
+	if (whole) {
+		*result = input;
+		return 0;
+	}
+	error = program_draw(run, LAYER_STEP_COPY, input, input, 0, box, NULL, result);
+	return error;
+}
+
+/*
+ * Makes the pass that puts two pictures together: feMerge's layer over the
+ * ones before, feComposite's operator or feBlend's mode, as the factors of
+ * the one formula shaders/filter.frag works out (the first is in, the second
+ * in2; a merge's layer is the first).
+ */
+static int
+program_combine(
+	struct layer_program *run,
+	const struct svg_filter_step *step,
+	size_t first,
+	size_t second,
+	const int box[4],
+	size_t *result)
+{
+	struct paint_gpu_stage stage;
+	float factors[4];
+	float terms[4];
+	size_t target;
+	int channel;
+	int error;
+
+	/* "over": A + B (1 - A.a), which feMerge and most of the modes start from. */
+	memset(terms, 0, sizeof(terms));
+	factors[0] = 1.0f;
+	factors[1] = 0.0f;
+	factors[2] = 1.0f;
+	factors[3] = -1.0f;
+	if (step->kind == SVG_FILTER_STEP_COMPOSITE) {
+		if (step->operation == SVG_FILTER_IN) {
+			factors[0] = 0.0f;
+			factors[1] = 1.0f;
+			factors[2] = 0.0f;
+			factors[3] = 0.0f;
+		} else if (step->operation == SVG_FILTER_OUT) {
+			factors[1] = -1.0f;
+			factors[2] = 0.0f;
+			factors[3] = 0.0f;
+		} else if (step->operation == SVG_FILTER_ATOP) {
+			factors[0] = 0.0f;
+			factors[1] = 1.0f;
+		} else if (step->operation == SVG_FILTER_XOR) {
+			factors[1] = -1.0f;
+		} else if (step->operation == SVG_FILTER_LIGHTER) {
+			factors[3] = 0.0f;
+		} else if (step->operation == SVG_FILTER_ARITHMETIC) {
+			factors[0] = step->k[1];
+			factors[2] = step->k[2];
+			factors[3] = 0.0f;
+			terms[0] = step->k[0];
+			terms[1] = step->k[3];
+		}
+	} else if (step->kind == SVG_FILTER_STEP_BLEND) {
+		if (step->operation == SVG_FILTER_MULTIPLY) {
+			factors[1] = -1.0f;
+			terms[0] = 1.0f;
+		} else if (step->operation == SVG_FILTER_SCREEN) {
+			factors[3] = 0.0f;
+			terms[0] = -1.0f;
+		} else if (step->operation == SVG_FILTER_DARKEN) {
+			factors[1] = -1.0f;
+			terms[2] = 1.0f;
+		} else if (step->operation == SVG_FILTER_LIGHTEN) {
+			factors[1] = -1.0f;
+			terms[3] = 1.0f;
+		}
+	}
+
+	/* The pass. */
+	error = program_temp(run, run->width, run->height, &target);
+	if (error != 0)
+		return error;
+	program_pass(run, &stage, LAYER_STEP_COMBINE, first, second, target, step->linear, box);
+	for (channel = 0; channel < 4; channel++) {
+		stage.params[4 + channel] = terms[channel];
+		stage.params[16 + channel] = factors[channel];
+	}
+	error = build_stage(run->build, &stage);
+	if (error != 0)
+		return error;
+	*result = target;
+
+	/* Succeeded: the two together. */
+	return 0;
+}
+
+/*
+ * Makes the passes that blur a picture by a deviation on each axis, with the
+ * CPU filter's kernels (svg_filter_kernel_weights).  A kernel of more taps
+ * than a pass reads is made on a picture made half as large, as build_blur.
+ */
+static int
+program_blur(
+	struct layer_program *run,
+	size_t input,
+	const float sigma[2],
+	int linear,
+	const int box[4],
+	size_t *result)
+{
+	struct paint_gpu_stage stage;
+	float weights[2][LAYER_KERNEL_TAPS];
+	size_t current;
+	size_t target;
+	uint32_t part_width;
+	uint32_t part_height;
+	uint32_t next_width;
+	uint32_t next_height;
+	int cut[4];
+	int taps[2];
+	int first[2];
+	int halves;
+	int whole;
+	int last;
+	int axis;
+	int index;
+	int error;
+
+	/* The kernels, of the smallest pictures they fit a pass in. */
+	halves = 0;
+	for (;;) {
+		for (axis = 0; axis < 2; axis++)
+			taps[axis] = svg_filter_kernel_weights(sigma[axis] / (float)(1 << halves), weights[axis], LAYER_KERNEL_TAPS, &first[axis]);
+		if ((taps[0] <= LAYER_KERNEL_TAPS && taps[1] <= LAYER_KERNEL_TAPS) || halves >= 4)
+			break;
+		halves++;
+	}
+	if (taps[0] > LAYER_KERNEL_TAPS || taps[1] > LAYER_KERNEL_TAPS)
+		return ENOTSUP;
+
+	/* Nothing to blur. */
+	if (taps[0] == 0 && taps[1] == 0 && halves == 0) {
+		error = program_alias(run, input, box, result);
+		return error;
+	}
+
+	/* The picture made smaller, a half at a time. */
+	current = input;
+	part_width = run->width;
+	part_height = run->height;
+	for (index = 0; index < halves; index++) {
+		next_width = (part_width + 1U) / 2U;
+		next_height = (part_height + 1U) / 2U;
+		error = program_temp(run, next_width, next_height, &target);
+		if (error != 0)
+			return error;
+		build_pass(&stage, LAYER_STAGE_COPY, current, target, next_width, next_height);
+		stage.source_rect[2] = (float)part_width;
+		stage.source_rect[3] = (float)part_height;
+		error = build_stage(run->build, &stage);
+		if (error != 0)
+			return error;
+		current = target;
+		part_width = next_width;
+		part_height = next_height;
+	}
+
+	/* Along the rows, then down the columns; the last pass of the full size cuts to the box. */
+	whole = program_whole(run, box);
+	cut[0] = 0;
+	cut[1] = 0;
+	cut[2] = (int)part_width;
+	cut[3] = (int)part_height;
+	for (axis = 0; axis < 2; axis++) {
+		if (taps[axis] == 0)
+			continue;
+		last = halves == 0 && (axis == 1 || taps[1] == 0);
+		error = program_blur_axis(run, current, part_width, part_height, weights[axis], taps[axis], first[axis], axis, linear, last ? box : cut, &current);
+		if (error != 0)
+			return error;
+	}
+
+	/* The smaller picture made as large again, and cut. */
+	if (halves > 0) {
+		error = program_temp(run, run->width, run->height, &target);
+		if (error != 0)
+			return error;
+		build_pass(&stage, LAYER_STAGE_COPY, current, target, run->width, run->height);
+		stage.source_rect[2] = (float)part_width;
+		stage.source_rect[3] = (float)part_height;
+		error = build_stage(run->build, &stage);
+		if (error != 0)
+			return error;
+		current = target;
+		if (!whole) {
+			error = program_draw(run, LAYER_STEP_COPY, current, current, 0, box, NULL, &current);
+			if (error != 0)
+				return error;
+		}
+	}
+	*result = current;
+
+	/* Succeeded: the blurred picture. */
+	return 0;
+}
+
+/* Makes one pass of a program's blur along an axis, over a picture of a size, its weights in a block. */
+static int
+program_blur_axis(
+	struct layer_program *run,
+	size_t source,
+	uint32_t width,
+	uint32_t height,
+	const float *weights,
+	int taps,
+	int first,
+	int vertical,
+	int linear,
+	const int box[4],
+	size_t *result)
+{
+	struct paint_gpu_stage stage;
+	size_t target;
+	uint32_t block;
+	float *data;
+	int error;
+
+	/* The weights, four to a vector (the last vector's rest is zero). */
+	error = build_block(run->build, &block, &data);
+	if (error != 0)
+		return error;
+	memcpy(data, weights, (size_t)taps * sizeof(float));
+	error = program_temp(run, width, height, &target);
+	if (error != 0)
+		return error;
+
+	/* The pass, over the pictures of this size (which may be smaller than the group's). */
+	program_pass(run, &stage, LAYER_STEP_BLUR, source, source, target, linear, box);
+	stage.width = width;
+	stage.height = height;
+	stage.rect[2] = (float)width;
+	stage.rect[3] = (float)height;
+	stage.source_rect[2] = (float)width;
+	stage.source_rect[3] = (float)height;
+	stage.block = block;
+	stage.params[8] = (float)((taps + 3) / 4);
+	stage.params[9] = (float)first;
+	stage.params[22] = vertical ? 0.0f : 1.0f;
+	stage.params[23] = vertical ? 1.0f : 0.0f;
+	error = build_stage(run->build, &stage);
+	if (error != 0)
+		return error;
+	*result = target;
+
+	/* Succeeded: the axis blurred. */
+	return 0;
+}
+
+/*
+ * Makes the passes of feOffset, or of feDropShadow (its shade, blurred, and the
+ * input laid over it moved).  A move past the picture (or one that is not a
+ * number) leaves an offset nothing and a shadow the input alone, as
+ * svg_filter_offset does.
+ */
+static int
+program_move(
+	struct layer_program *run,
+	const struct svg_filter_step *step,
+	size_t input,
+	const int box[4],
+	size_t *result)
+{
+	struct paint_gpu_stage stage;
+	size_t shade;
+	size_t target;
+	int whole[4];
+	float dx;
+	float dy;
+	int near;
+	int error;
+
+	dx = step->shift[0];
+	dy = step->shift[1];
+	near = fabsf(dx) < (float)run->width + 1.0f && fabsf(dy) < (float)run->height + 1.0f;
+	if (step->kind == SVG_FILTER_STEP_OFFSET) {
+		if (!near) {
+			error = program_draw(run, LAYER_STEP_FLOOD, run->input, run->input, 0, box, NULL, result);
+			return error;
+		}
+		if (dx == 0.0f && dy == 0.0f) {
+			error = program_alias(run, input, box, result);
+			return error;
+		}
+		error = program_temp(run, run->width, run->height, &target);
+		if (error != 0)
+			return error;
+		program_pass(run, &stage, LAYER_STEP_OFFSET, input, input, target, step->linear, box);
+	} else {
+		if (!near) {
+			error = program_alias(run, input, box, result);
+			return error;
+		}
+
+		/* The shade, its color over the input's coverage, blurred. */
+		whole[0] = 0;
+		whole[1] = 0;
+		whole[2] = (int)run->width;
+		whole[3] = (int)run->height;
+		error = program_draw(run, LAYER_STEP_SHADE, input, input, step->linear, whole, step->color, &shade);
+		if (error != 0)
+			return error;
+		error = program_blur(run, shade, step->sigma, step->linear, whole, &shade);
+		if (error != 0)
+			return error;
+		error = program_temp(run, run->width, run->height, &target);
+		if (error != 0)
+			return error;
+		program_pass(run, &stage, LAYER_STEP_UNDER, input, shade, target, step->linear, box);
+	}
+	stage.params[20] = dx;
+	stage.params[21] = dy;
+	error = build_stage(run->build, &stage);
+	if (error != 0)
+		return error;
+	*result = target;
+
+	/* Succeeded: the moved picture. */
+	return 0;
+}
+
+/* Makes the pass of feColorMatrix or of a CSS color function: its four rows of factors, then their offsets, in a block. */
+static int
+program_matrix(
+	struct layer_program *run,
+	const struct svg_filter_step *step,
+	size_t input,
+	const int box[4],
+	size_t *result)
+{
+	struct paint_gpu_stage stage;
+	struct css_filter function;
+	float values[LAYER_FUNCTION_FLOATS];
+	size_t target;
+	uint32_t block;
+	float *data;
+	int row;
+	int column;
+	int error;
+
+	error = build_block(run->build, &block, &data);
+	if (error != 0)
+		return error;
+	if (step->kind == SVG_FILTER_STEP_MATRIX) {
+		for (row = 0; row < 4; row++) {
+			for (column = 0; column < 4; column++)
+				data[4 * row + column] = step->matrix[row][column];
+			data[16 + row] = step->matrix[row][4];
+		}
+	} else {
+		/* As svg_filter_function: three rows with their offsets, and the alpha's factor alone. */
+		memset(&function, 0, sizeof(function));
+		function.kind = step->operation;
+		function.amount = step->amount;
+		layer_filter_function(&function, values);
+		for (row = 0; row < 3; row++) {
+			for (column = 0; column < 3; column++)
+				data[4 * row + column] = values[4 * row + column];
+			data[16 + row] = values[4 * row + 3];
+		}
+		data[15] = values[12];
+	}
+
+	error = program_temp(run, run->width, run->height, &target);
+	if (error != 0)
+		return error;
+	program_pass(run, &stage, LAYER_STEP_MATRIX, input, input, target, step->linear, box);
+	stage.block = block;
+	error = build_stage(run->build, &stage);
+	if (error != 0)
+		return error;
+	*result = target;
+
+	/* Succeeded: the matrix applied. */
+	return 0;
+}
+
+/* Makes the pass of feComponentTransfer: each channel's function and its table values in a block. */
+static int
+program_table(
+	struct layer_program *run,
+	const struct svg_filter_step *step,
+	size_t input,
+	const int box[4],
+	size_t *result)
+{
+	const struct svg_filter_step_transfer *transfer;
+	const float *values;
+	struct paint_gpu_stage stage;
+	size_t target;
+	uint32_t block;
+	float *data;
+	float *kind;
+	int channel;
+	int first;
+	int count;
+	int error;
+
+	error = build_block(run->build, &block, &data);
+	if (error != 0)
+		return error;
+
+	/* The tables' values follow the program's steps. */
+	values = (const float *)(svg_filter_program_steps(run->program) + run->program->step_count);
+	first = 0;
+	for (channel = 0; channel < 4; channel++) {
+		transfer = &step->transfer[channel];
+		count = transfer->count > 0 ? transfer->count : 0;
+		kind = data + 12 * channel;
+		kind[0] = (float)transfer->kind;
+		kind[1] = (float)first;
+		kind[2] = (float)count;
+		kind[4] = transfer->slope;
+		kind[5] = transfer->intercept;
+		kind[6] = transfer->amplitude;
+		kind[7] = transfer->exponent;
+		kind[8] = transfer->offset;
+		if (count > 0)
+			memcpy(data + LAYER_TABLE_AT + first, &values[transfer->first], (size_t)count * sizeof(float));
+		first += count;
+	}
+
+	error = program_temp(run, run->width, run->height, &target);
+	if (error != 0)
+		return error;
+	program_pass(run, &stage, LAYER_STEP_TRANSFER, input, input, target, step->linear, box);
+	stage.block = block;
+	error = build_stage(run->build, &stage);
+	if (error != 0)
+		return error;
+	*result = target;
+
+	/* Succeeded: the channels mapped. */
+	return 0;
+}
+
+/* Makes one step's passes, its result cut to its box. */
+static int
+program_step_draw(
+	struct layer_program *run,
+	const struct svg_filter_step *step,
+	size_t first,
+	size_t second,
+	const int box[4],
+	size_t *result)
+{
+	float color[4];
+	int channel;
+	int error;
+
+	switch (step->kind) {
+	case SVG_FILTER_STEP_CLEAR:
+		error = program_draw(run, LAYER_STEP_FLOOD, run->input, run->input, 0, box, NULL, result);
+		break;
+	case SVG_FILTER_STEP_FLOOD:
+		/* The color premultiplied, as it is stored. */
+		for (channel = 0; channel < 3; channel++)
+			color[channel] = step->color[channel] * step->color[3];
+		color[3] = step->color[3];
+		error = program_draw(run, LAYER_STEP_FLOOD, run->input, run->input, 0, box, color, result);
+		break;
+	case SVG_FILTER_STEP_OVER:
+		/* The layer (in2) over the ones before (in). */
+		error = program_combine(run, step, second, first, box, result);
+		break;
+	case SVG_FILTER_STEP_COMPOSITE:
+	case SVG_FILTER_STEP_BLEND:
+		error = program_combine(run, step, first, second, box, result);
+		break;
+	case SVG_FILTER_STEP_BLUR:
+		error = program_blur(run, first, step->sigma, step->linear, box, result);
+		break;
+	case SVG_FILTER_STEP_OFFSET:
+	case SVG_FILTER_STEP_SHADOW:
+		error = program_move(run, step, first, box, result);
+		break;
+	case SVG_FILTER_STEP_MATRIX:
+	case SVG_FILTER_STEP_FUNCTION:
+		error = program_matrix(run, step, first, box, result);
+		break;
+	case SVG_FILTER_STEP_TRANSFER:
+		error = program_table(run, step, first, box, result);
+		break;
+	default:
+		error = program_alias(run, first, box, result);
+		break;
+	}
+
+	return error;
+}
+
+/*
  * Tells whether the passes of a filter list can be drawn on the device: a blur
  * of more than 0, or a shadow with one, needs the blur's pipeline (a blur of 0
- * makes no pass).
+ * makes no pass), and a <filter>'s program needs its pipeline and to be within
+ * what its passes hold.
  */
 int
 layer_filters_ready(
@@ -1974,16 +2870,24 @@ layer_filters_ready(
 	int count)
 {
 	const struct paint_gpu_layers *layers;
-	int programmed;
+	int ready;
 	int index;
 
-	/* A <filter>'s program is run by the CPU renderer. */
-	programmed = paint_filters_programmed(filters, count);
-	if (programmed)
-		return 0;
-
+	/* No pool yet: nothing is known against it. */
 	layers = gpu->layers;
-	if (layers == NULL || layers->blur != VK_NULL_HANDLE)
+	if (layers == NULL)
+		return 1;
+
+	/* Each <filter>'s program. */
+	for (index = 0; index < count && index < CSS_FILTERS; index++) {
+		if (filters[index].program == NULL)
+			continue;
+		ready = program_ready(layers, filters[index].program);
+		if (!ready)
+			return 0;
+	}
+
+	if (layers->blur != VK_NULL_HANDLE)
 		return 1;
 	for (index = 0; index < count && index < CSS_FILTERS; index++) {
 		if (filters[index].kind == CSS_FILTER_BLUR && filters[index].amount > 0.0f)
@@ -2021,6 +2925,8 @@ layer_filters(
 {
 	const struct css_filter *used[CSS_FILTERS];
 	struct css_filter scaled[CSS_FILTERS];
+	struct svg_filter_program *reduced;
+	const struct svg_filter_program *program;
 	struct layer_build build;
 	struct paint_gpu_stage stage;
 	struct paint_gpu_layers *layers;
@@ -2036,11 +2942,11 @@ layer_filters(
 	int index;
 	int error;
 
-	/* The functions drawn (a url is not). */
+	/* The functions drawn (a url with no program is not). */
 	layers = gpu->layers;
 	functions = 0;
 	for (index = 0; index < count && index < CSS_FILTERS; index++) {
-		if (filters[index].kind == CSS_FILTER_URL)
+		if (filters[index].kind == CSS_FILTER_URL && filters[index].program == NULL)
 			continue;
 		scaled[functions] = filters[index];
 		if (filters[index].kind == CSS_FILTER_BLUR) {
@@ -2110,8 +3016,23 @@ layer_filters(
 			error = build_color(&build, used + index, next - index, current, width, height, last, &current);
 		else if (used[index]->kind == CSS_FILTER_BLUR)
 			error = build_blur(&build, current, width, height, layer_sigma(used[index]->amount), last, &current);
-		else
+		else if (used[index]->kind == CSS_FILTER_DROP_SHADOW)
 			error = build_shadow(&build, used[index], current, width, height, last, &current);
+		else {
+			/* A <filter>'s program, its lengths in the picture's texels. */
+			program = used[index]->program;
+			reduced = NULL;
+			if (job->scale > 1U) {
+				reduced = svg_filter_program_scaled(program, 1.0f / (float)job->scale, 1.0f / (float)job->scale);
+				if (reduced == NULL) {
+					error = ENOMEM;
+					goto failed;
+				}
+				program = reduced;
+			}
+			error = build_program(&build, program, current, width, height, &current);
+			free(reduced);
+		}
 		if (error != 0)
 			goto failed;
 		index = next;
@@ -2371,6 +3292,7 @@ layer_record_stage(
 	const struct paint_gpu_layer *source;
 	struct paint_gpu_layers *layers;
 	float push[LAYER_PUSH_FLOATS];
+	size_t index;
 
 	/* The target is cleared and drawn over its picture's size. */
 	layers = gpu->layers;
@@ -2400,6 +3322,14 @@ layer_record_stage(
 		else
 			push[10] = 1.0f / (float)source->width;
 		layer_draw(gpu, commands, layers->blur, stage->source, NULL, stage->block, stage->quad, push);
+	} else if (stage->kind == LAYER_STAGE_STEP) {
+		/* The pass's numbers, with the target's size and one texel of the pictures read (of one size). */
+		source = wb_vector_at(&layers->table, stage->source);
+		for (index = 2U; index < LAYER_STEP_PARAMS; index++)
+			push[index] = stage->params[index];
+		push[10] = 1.0f / (float)source->width;
+		push[11] = 1.0f / (float)source->height;
+		layer_draw(gpu, commands, layers->filter, stage->source, wb_vector_at(&layers->table, stage->shade), stage->block, stage->quad, push);
 	} else if (stage->kind == LAYER_STAGE_BOX) {
 		/* The region's size and the image's, the taps and the first one's offset, and the axis. */
 		source = wb_vector_at(&layers->table, stage->source);
@@ -2537,7 +3467,7 @@ layer_record_composite(
 	push[0] = (float)extent.width;
 	push[1] = (float)extent.height;
 	push[2] = job->functions > 0 ? 1.0f : 0.0f;
-	push[3] = 1.0f;
+	push[3] = job->fade;
 	push[8] = (float)job->functions;
 
 	/* A backdrop's pixels are opaque, covered by the item's opacity and its own shape. */

@@ -12069,8 +12069,9 @@ list_filter_scale(
 
 /*
  * Sets how far a program's result may spread past its group's rectangle, on
- * each side the further of how far it reads and how far its region stands
- * past the rectangle (origin: the border box's top left, in layout units).
+ * each side the further of how far it reads (no further than its region is
+ * wide or tall) and how far its region stands past the rectangle (origin: the
+ * border box's top left, in layout units).
  */
 static void
 list_program_grow(
@@ -12083,6 +12084,7 @@ list_program_grow(
 	float beyond[4];
 	float unit;
 	float grow;
+	float span;
 	int side;
 
 	svg_filter_program_region_box(program, box);
@@ -12092,7 +12094,11 @@ list_program_grow(
 	beyond[2] = (float)box[2] - ((float)(group->x + group->width) - origin_x) / unit;
 	beyond[3] = (float)box[3] - ((float)(group->y + group->height) - origin_y) / unit;
 	for (side = 0; side < 4; side++) {
-		grow = program->reach[side] > beyond[side] ? program->reach[side] : beyond[side];
+		/* Nothing outside the region is read, so a longer reach than the region is wide or tall spreads nothing. */
+		span = (float)(box[2 + (side & 1)] - box[side & 1]);
+		grow = program->reach[side] < span ? program->reach[side] : span;
+		if (beyond[side] > grow)
+			grow = beyond[side];
 
 		/* Not a number and negative ones spread nothing; a huge one is cut. */
 		if (!(grow > 0.0f))

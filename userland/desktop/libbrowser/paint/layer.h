@@ -127,14 +127,20 @@ struct paint_gpu_command {
  * The kinds of pass the picture of a filtered group goes through before it is
  * composed over its parent: color functions (picture to picture), the picture
  * put as it is at a place and size of another (to reduce, enlarge or pad it),
- * one axis of a blur, a shadow laid under the picture, and one box of the
- * blur of a backdrop (its edges mirrored).
+ * one axis of a blur, a shadow laid under the picture, one box of the blur of a
+ * backdrop (its edges mirrored), and one pass of a <filter>'s program
+ * (shaders/filter.frag, which reads two pictures).
  */
 #define LAYER_STAGE_COLOR	0
 #define LAYER_STAGE_COPY	1
 #define LAYER_STAGE_BLUR	2
 #define LAYER_STAGE_SHADOW	3
 #define LAYER_STAGE_BOX		4
+#define LAYER_STAGE_STEP	5
+
+/* The push constants of a program's pass (the frame's words that shaders/filter.frag reads), and the most steps of a program drawn by the device. */
+#define LAYER_STEP_PARAMS	24U
+#define LAYER_PROGRAM_STEPS_MAX	32
 
 /*
  * One pass of the filters: draws a quad over the part rect (x0, y0, x1, y1, in
@@ -145,8 +151,10 @@ struct paint_gpu_command {
  * is the offset in the uniform buffer of the color functions (functions of
  * them) or the blur's weights (functions vectors of them), tap the offset of a
  * blur's first tap and vertical says its axis.  A box has functions taps from
- * the offset tap, over a region of width by height texels.  quad is the first of the
- * stage's quads in the frame's vertices (a shadow has two).
+ * the offset tap, over a region of width by height texels.  A program's pass
+ * reads the pictures source and shade (both of the target's size) and takes its
+ * push constants from params (its block, if any, at block).  quad is the first
+ * of the stage's quads in the frame's vertices (a shadow has two).
  */
 struct paint_gpu_stage {
 	int kind;
@@ -164,6 +172,7 @@ struct paint_gpu_stage {
 	float tap;
 	int vertical;
 	size_t quad;
+	float params[LAYER_STEP_PARAMS];
 };
 
 /*
@@ -255,6 +264,9 @@ struct paint_gpu_job {
 	size_t copy_quad;
 	int chained;
 	size_t first;
+	/* The opacity the composition is drawn with (1 but for a group with a filter's program), and where its box's border box's top left is from the picture's, in the parent's pixels. */
+	float fade;
+	float filter_origin[2];
 };
 
 /*
@@ -338,6 +350,8 @@ struct paint_gpu_layers {
 	VkPipeline mix;
 	/* One box of a backdrop's blur, mirroring the pixels at the edges of the region (none when it could not be made). */
 	VkPipeline mirror;
+	/* One pass of a <filter>'s program (none when it could not be made). */
+	VkPipeline filter;
 	/* The pictures can be copied into (a backdrop's pixels are). */
 	int transfer;
 

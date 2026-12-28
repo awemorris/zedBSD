@@ -4,7 +4,10 @@
 # clear boxes), the default and the userSpaceOnUse region, zoom and transform
 # scales, opacity on the box and around it, the cases that leave the box plain,
 # lists of functions and urls, the color spaces, a replaced box, a frame, a
-# nested filter, a repeated drawing and a view transition's old image.
+# nested filter, a repeated drawing and a view transition's old image.  The
+# GPU renderer draws the filters itself (no group drawn apart), and every
+# primitive looks as the CPU renderer draws it (a few pixels may differ by
+# the eight bits of the pictures between the GPU's passes).
 # The expected places and colors follow Filter Effects 1 as Chromium draws it.
 # Last line: browser-html-filter-url-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-html-filter-url-host-test.sh [WORK_DIR]
@@ -169,13 +172,21 @@ print('checked %s: %d wrong' % (sys.argv[1].rsplit('/', 1)[-1], len(failed)))
 sys.exit(1 if failed else 0)
 PY
 
+# The GPU renderer's runs print their counts: a group it left to the CPU renderer is a failure.
+gpu_alone() {
+	if grep -q 'gpu\.group\.apart\.count=[1-9]' "$1"; then
+		echo "FAIL $2 (a group drawn apart by the CPU renderer)"; status=1
+	fi
+}
+
 for mode in render render-gpu; do
-	if timeout 90 "$browser" --$mode --output="$work/$mode.ppm" --width=800 --height=420 "$work/page.html" > "$work/$mode.log" 2>&1; then
+	if timeout 90 "$browser" --$mode --stats --output="$work/$mode.ppm" --width=800 --height=420 "$work/page.html" > "$work/$mode.log" 2>&1; then
 		/usr/bin/python3 -I "$work/check.py" "$work/$mode.ppm" || { echo "FAIL $mode"; status=1; }
 	else
 		echo "FAIL $mode (no picture)"; status=1
 	fi
 done
+gpu_alone "$work/render-gpu.log" page
 
 # The two renderers draw the same picture.
 if [ -f "$work/render.ppm" ] && [ -f "$work/render-gpu.ppm" ]; then
@@ -190,6 +201,71 @@ sys.exit(0 if worst <= 2 else 1)
 PY
 fi
 
+# Every primitive, operator and mode, on a box of a gradient: both renderers, three pages within a frame's room for passes.
+/usr/bin/python3 -I - "$work" <<'PY' || status=1
+import sys
+work = sys.argv[1]
+flood = '<feFlood flood-color="%s" flood-opacity="%s" result="f"/>'
+composite = '<feComposite in="%s" in2="%s" operator="%s"/>'
+filters = []
+for operator in ('over', 'in', 'out', 'atop', 'xor'):
+    filters.append((operator, '', flood % ('#3c7', '.6') + composite % ('f', 'SourceGraphic', operator)))
+filters.append(('lighter', '', flood % ('#347', '1') + composite % ('SourceGraphic', 'f', 'lighter')))
+filters.append(('arithmetic', '', flood % ('#88c', '1') + '<feComposite in="SourceGraphic" in2="f" operator="arithmetic" k1=".5" k2=".3" k3=".2" k4=".1"/>'))
+filters.append(('arithmetic-alpha', ' color-interpolation-filters="sRGB"', '<feComposite in="SourceGraphic" in2="SourceAlpha" operator="arithmetic" k2=".8" k4=".2"/>'))
+for mode, color in (('multiply', '#8c6'), ('screen', '#835'), ('darken', '#888'), ('lighten', '#888')):
+    filters.append((mode, '', flood % (color, '.7') + '<feBlend in="SourceGraphic" in2="f" mode="%s"/>' % mode))
+filters.append(('matrix', '', '<feColorMatrix type="matrix" values="0 1 0 0 0.1  0 0 1 0 0  1 0 0 0 0  0 0 0 0.8 0"/>'))
+filters.append(('saturate', '', '<feColorMatrix type="saturate" values="0"/>'))
+filters.append(('hue', ' color-interpolation-filters="sRGB"', '<feColorMatrix type="hueRotate" values="90"/>'))
+filters.append(('luminance', '', '<feColorMatrix type="luminanceToAlpha"/>'))
+filters.append(('table', '', '<feComponentTransfer><feFuncR type="table" tableValues="1 0.2 0.6 0"/><feFuncG type="discrete" tableValues="0 .5 1"/><feFuncB type="table" tableValues="0 1"/><feFuncA type="table" tableValues="0 .9"/></feComponentTransfer>'))
+filters.append(('gamma', '', '<feComponentTransfer><feFuncR type="gamma" amplitude="1" exponent="2.2" offset="0.05"/><feFuncG type="linear" slope="-1" intercept="1"/><feFuncB type="gamma" amplitude=".8" exponent=".5"/></feComponentTransfer>'))
+filters.append(('blur', '', '<feGaussianBlur stdDeviation="3"/>'))
+filters.append(('blur-srgb', ' color-interpolation-filters="sRGB"', '<feGaussianBlur stdDeviation="3"/>'))
+filters.append(('blur-small', '', '<feGaussianBlur stdDeviation="0.8"/>'))
+filters.append(('blur-axes', '', '<feGaussianBlur stdDeviation="6 1"/>'))
+filters.append(('blur-wide', ' x="-1" y="-1" width="3" height="3"', '<feGaussianBlur stdDeviation="50"/>'))
+filters.append(('offset', '', '<feOffset dx="6.5" dy="-3.25"/>'))
+filters.append(('shadow', '', '<feDropShadow dx="7" dy="5" stdDeviation="2" flood-color="#927" flood-opacity=".8"/>'))
+filters.append(('shadow-sharp', '', '<feDropShadow dx="-6" dy="4" stdDeviation="0" flood-color="#000"/>'))
+filters.append(('merge', '', '<feOffset in="SourceAlpha" dx="5" dy="5" result="o"/><feGaussianBlur in="o" stdDeviation="2" result="s"/><feMerge><feMergeNode in="s"/><feMergeNode in="SourceGraphic"/></feMerge>'))
+filters.append(('chain', '', '<feGaussianBlur in="SourceAlpha" stdDeviation="2" result="a"/><feFlood flood-color="#f60" result="f"/><feComposite in="f" in2="a" operator="in" result="g"/><feComposite in="g" in2="SourceAlpha" operator="out"/>'))
+filters.append(('region', ' x="25%" y="25%" width="50%" height="50%"', '<feColorMatrix type="saturate" values=".5"/>'))
+filters.append(('subregion', '', '<feFlood flood-color="#00f" x="10" y="10" width="20" height="15" result="f"/><feMerge><feMergeNode in="SourceGraphic"/><feMergeNode in="f"/></feMerge>'))
+boxes = ['filter:url(#%s)' % name for name, attributes, inside in filters]
+boxes.append('filter:blur(2px) url(#matrix) invert(1) url(#offset) sepia(1)')
+boxes.append('filter:url(#shadow) hue-rotate(90deg);opacity:.7')
+boxes.append('transform:rotate(20deg);filter:url(#merge)')
+boxes.append('transform:scale(1.5);filter:url(#blur)')
+head = ('<!DOCTYPE html>\n<meta charset="utf-8">\n<style>body { margin: 0; background: #fff; } '
+        '.b { position: absolute; width: 70px; height: 46px; border: 4px solid #248; border-radius: 9px; '
+        'background: linear-gradient(90deg, #e00, #0a0, #00c, rgba(255,200,0,.5)); }</style>\n'
+        '<svg width="0" height="0" style="position:absolute">%s</svg>\n') % ''.join(
+        '<filter id="%s"%s>%s</filter>' % f for f in filters)
+for page in range(3):
+    body = ''
+    for place, style in enumerate(boxes[page * 12:(page + 1) * 12]):
+        body += '<div class="b" style="left:%dpx;top:%dpx;%s"></div>\n' % (40 + (place % 6) * 120, 40 + (place // 6) * 130, style)
+    open('%s/every%d.html' % (work, page), 'w').write(head + body)
+PY
+for page in 0 1 2; do
+	for mode in render render-gpu; do
+		timeout 90 "$browser" --$mode --stats --output="$work/every$page-$mode.ppm" --width=800 --height=300 "$work/every$page.html" > "$work/every$page-$mode.log" 2>&1 ||
+			{ echo "FAIL every$page $mode (no picture)"; status=1; }
+	done
+	gpu_alone "$work/every$page-render-gpu.log" "every$page"
+	/usr/bin/python3 -I - "$work/every$page-render.ppm" "$work/every$page-render-gpu.ppm" <<'PY' || { echo "FAIL every$page cpu-gpu"; status=1; }
+import sys
+from PIL import Image, ImageChops
+difference = ImageChops.difference(Image.open(sys.argv[1]).convert('RGB'), Image.open(sys.argv[2]).convert('RGB'))
+worst = max(high for low, high in difference.getextrema())
+apart = sum(1 for pixel in difference.getdata() if max(pixel) > 2)
+print('every primitive: cpu and gpu differ by at most %d, %d pixels by more than 2' % (worst, apart))
+sys.exit(0 if worst <= 3 and apart <= 100 else 1)
+PY
+done
+
 # A frame scaled by its box scales the filter program painted into it.
 cat > "$work/scaled.html" <<'HTML'
 <!DOCTYPE html>
@@ -198,7 +274,7 @@ cat > "$work/scaled.html" <<'HTML'
 <iframe style="position:absolute;left:100px;top:100px;width:100px;height:80px;border:0;transform:scale(2,1.5)" srcdoc="<style>body{margin:0;background:#fff}</style><svg width=0 height=0 style='position:absolute'><filter id=u filterUnits='userSpaceOnUse' x='10' y='5' width='20' height='20'><feFlood flood-color=#00f /></filter></svg><div style='position:absolute;left:10px;top:10px;width:60px;height:40px;background:#e00;filter:url(#u)'></div>"></iframe>
 HTML
 for mode in render render-gpu; do
-	if timeout 90 "$browser" --$mode --output="$work/scaled-$mode.ppm" --width=300 --height=250 "$work/scaled.html" > "$work/scaled-$mode.log" 2>&1; then
+	if timeout 90 "$browser" --$mode --stats --output="$work/scaled-$mode.ppm" --width=300 --height=250 "$work/scaled.html" > "$work/scaled-$mode.log" 2>&1; then
 		/usr/bin/python3 -I - "$work/scaled-$mode.ppm" <<'PY' || { echo "FAIL scaled $mode"; status=1; }
 import sys
 from PIL import Image
@@ -213,6 +289,7 @@ PY
 		echo "FAIL scaled $mode (no picture)"; status=1
 	fi
 done
+gpu_alone "$work/scaled-render-gpu.log" scaled
 
 # A turning box inside a filtered one is drawn again at each frame.
 cat > "$work/turning.html" <<'HTML'
@@ -228,7 +305,7 @@ cat > "$work/turning.html" <<'HTML'
 <div class="b"><div class="t"></div></div>
 HTML
 for mode in render render-gpu; do
-	if timeout 90 "$browser" --$mode --render-frames=8 --output="$work/turning-$mode.ppm" --width=200 --height=100 "$work/turning.html" > "$work/turning-$mode.log" 2>&1; then
+	if timeout 90 "$browser" --$mode --stats --render-frames=8 --output="$work/turning-$mode.ppm" --width=200 --height=100 "$work/turning.html" > "$work/turning-$mode.log" 2>&1; then
 		/usr/bin/python3 -I - "$work/turning-$mode.ppm" <<'PY' || { echo "FAIL turning $mode"; status=1; }
 import sys
 from PIL import Image
@@ -240,6 +317,7 @@ PY
 		echo "FAIL turning $mode (no picture)"; status=1
 	fi
 done
+gpu_alone "$work/turning-render-gpu.log" turning
 
 # A view transition's old image is the box as it was, filtered.
 cat > "$work/transition.html" <<'HTML'
@@ -263,7 +341,7 @@ document.startViewTransition(function () {
 </script>
 HTML
 for mode in render render-gpu; do
-	if timeout 90 "$browser" --$mode --settle-ms=1000 --output="$work/transition-$mode.ppm" --width=200 --height=100 "$work/transition.html" > "$work/transition-$mode.log" 2>&1; then
+	if timeout 90 "$browser" --$mode --stats --settle-ms=1000 --output="$work/transition-$mode.ppm" --width=200 --height=100 "$work/transition.html" > "$work/transition-$mode.log" 2>&1; then
 		/usr/bin/python3 -I - "$work/transition-$mode.ppm" <<'PY' || { echo "FAIL transition $mode"; status=1; }
 import sys
 from PIL import Image
@@ -275,6 +353,7 @@ PY
 		echo "FAIL transition $mode (no picture)"; status=1
 	fi
 done
+gpu_alone "$work/transition-render-gpu.log" transition
 
 if [ $status -eq 0 ]; then echo "$name: PASS"; else echo "$name: FAIL"; fi
 exit $status

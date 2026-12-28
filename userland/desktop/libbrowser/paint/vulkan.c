@@ -3218,6 +3218,13 @@ retry:
 	job.width = texel_width;
 	job.height = texel_height;
 	job.scale = scale;
+	job.fade = 1.0f;
+	if (programmed) {
+		/* A <filter>'s program is measured from its box's border box, and the opacity goes on what it makes. */
+		job.fade = group->filter_fade;
+		job.filter_origin[0] = layout_to_px(group->x + group->filter_x) - (float)source_x;
+		job.filter_origin[1] = layout_to_px(group->y + group->filter_y - group_scroll) - (float)source_y;
+	}
 	for (k = 0; k < 4; k++)
 		job.map[k] = map[k];
 	job.map_x = origin_x;
@@ -3584,6 +3591,7 @@ gpu_stage_backdrop(
 	job.width = (uint32_t)width;
 	job.height = (uint32_t)height;
 	job.scale = 1U;
+	job.fade = 1.0f;
 	job.part_x = first_x - read_x;
 	job.part_y = first_y - read_y;
 	job.map[0] = 1.0f;
