@@ -520,8 +520,9 @@ struct shell_render {
  * page's name and the card's words, the card's memory (pixel_count words)
  * and its size in units (width, height; laid out in them and drawn at the
  * scale, 96ths) and in pixels, and its place in the window's pixels (whose
- * size it was laid out in), the lines of its explanation, its buttons in the
- * card (units), and whether they still move (drawn again soon).
+ * size it was laid out in), the lines of its explanation, the room above and
+ * below its parts and between them (pad, gap; less in a low window), its
+ * buttons in the card (units), and whether they still move (drawn again soon).
  *
  * The same card is the About card (kind SHELL_PROMPT_ABOUT, while it shows):
  * the lines about the program (about.c) with one button, OK.  The question
@@ -572,6 +573,8 @@ struct shell_prompt {
 	uint32_t window_height;
 	unsigned scale;
 	int lines;
+	int pad;
+	int gap;
 	struct kl_rect wait;
 	struct kl_rect stop;
 	int moving;

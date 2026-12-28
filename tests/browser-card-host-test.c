@@ -67,6 +67,8 @@ static void click(const struct kl_rect *button);
 static void key(uint32_t code);
 static void test_clipboard(void);
 static void test_clipboard_narrow(void);
+static void test_low(void);
+static void check_buttons(const char *what);
 static int title_drawn(void);
 
 /* The view's running task, as the test sets it. */
@@ -733,6 +735,92 @@ test_clipboard_narrow(void)
 	shell_prompt_resize(&prompt, &render, TEST_WIDTH, TEST_HEIGHT, KL_SCALE_BASE, shell_clock());
 }
 
+/* Checks that the card and its buttons are in the window, and that its title and its explanation do not reach into the buttons. */
+static void
+check_buttons(
+	const char *what)
+{
+	struct kl_text_line title;
+	int bottom;
+	int inside;
+
+	inside = prompt.x >= 0 && prompt.y >= 0 && prompt.x + prompt.pixel_width <= (int)prompt.window_width &&
+	    prompt.y + prompt.pixel_height <= (int)prompt.window_height;
+	check(inside, what);
+	inside = prompt.wait.x >= 0 && prompt.wait.x + prompt.wait.width <= prompt.width && prompt.wait.y + prompt.wait.height <= prompt.height;
+	if (prompt.kind != SHELL_PROMPT_ABOUT && (prompt.stop.x < 0 || prompt.stop.x + prompt.stop.width > prompt.wait.x))
+		inside = 0;
+	check(inside, what);
+	kl_text_metrics(&prompt.text, 17U, &title);
+	bottom = prompt.pad + prompt.title_lines * title.height;
+	if (prompt.lines > 0)
+		bottom += prompt.gap + prompt.lines * 20;
+	check(bottom <= prompt.wait.y, what);
+}
+
+/* Every card in windows as low and narrow as a popup may be, in every language: the buttons are in them, and a press on one is taken. */
+static void
+test_low(void)
+{
+	static const char *const languages[] = { "en", "ja", "de", "fr", "es", "zh" };
+	static const char *const urls[] = {
+		"https://accounts.google.com-signin-v2-session-check.evil.invalid/",
+		"https://example.invalid/"
+	};
+	static const uint32_t sizes[][2] = { { 200U, 150U }, { 200U, 100U }, { 240U, 180U }, { 400U, 150U }, { 800U, 90U }, { 300U, 225U } };
+	size_t language;
+	size_t size;
+	size_t url;
+	int error;
+
+	for (language = 0U; language < sizeof(languages) / sizeof(languages[0]); language++) {
+		kl_tr_close();
+		if (language != 0U) {
+			error = kl_tr_open_directory("userland/desktop/locale", "browser", languages[language]);
+			check(error == 0, "the catalog is read");
+		}
+		for (size = 0U; size < sizeof(sizes) / sizeof(sizes[0]); size++) {
+			shell_prompt_resize(&prompt, &render, sizes[size][0], sizes[size][1], KL_SCALE_BASE, shell_clock());
+			for (url = 0U; url < sizeof(urls) / sizeof(urls[0]); url++) {
+				view_url = urls[url];
+				(void)ask_clipboard();
+				printf("low %s %ux%u card=%dx%d lines=%d+%d title=%s\n", languages[language], (unsigned)sizes[size][0],
+				    (unsigned)sizes[size][1], prompt.width, prompt.height, prompt.title_lines, prompt.lines, prompt.title);
+				check_buttons("the clipboard card in a low window");
+				check(strstr(prompt.title, ".invalid") != NULL && title_drawn(), "a low card names the host");
+				now_us += 600000U;
+				click(&prompt.stop);
+				check(!prompt.shown && asked_error == EACCES, "Block in a low window");
+			}
+
+			/* The question about the page, and About. */
+			now_us += 1000000U;
+			ask();
+			check(prompt.shown && prompt.kind == SHELL_PROMPT_PAGE, "the question in a low window");
+			check_buttons("the question's card in a low window");
+			view_busy = 0;
+			view_waits = 0;
+			(void)shell_prompt_round(&prompt, NULL, &render, shell_clock());
+			shell_prompt_about(&prompt, &render, shell_clock());
+			check_buttons("the About card in a low window");
+			click(&prompt.wait);
+			check(!prompt.shown, "OK in a low window");
+		}
+	}
+	kl_tr_close();
+	view_url = "https://example.invalid/";
+
+	/* A twice as dense screen has the same room; a window that grows gives the explanation back. */
+	shell_prompt_resize(&prompt, &render, 400U, 300U, KL_SCALE_BASE * 2U, shell_clock());
+	(void)ask_clipboard();
+	check_buttons("a low window of a dense screen");
+	check(prompt.lines == 0, "a low card has no explanation");
+	shell_prompt_resize(&prompt, &render, TEST_WIDTH, TEST_HEIGHT, KL_SCALE_BASE, shell_clock());
+	check(prompt.lines > 0 && prompt.pad == 20 && prompt.gap == 10, "a high window has the whole card");
+	check_buttons("the card in a high window");
+	shell_prompt_dismiss(&prompt, &render);
+}
+
 /* Runs the tests. */
 int
 main(
@@ -754,6 +842,8 @@ main(
 	test_clipboard();
 	reset(argv[1]);
 	test_clipboard_narrow();
+	reset(argv[1]);
+	test_low();
 	shell_prompt_close(&prompt);
 	shell_touch_close(&touch);
 	if (failures != 0) {
