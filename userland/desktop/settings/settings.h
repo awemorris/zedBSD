@@ -935,29 +935,48 @@ struct se_users {
 /*
  * The popup (dialog.c, ws199-p001 section 3.2): whether it is open, its
  * step's title, place among the steps, text and button, whether Back is
- * offered, its fields (each with a label, a placeholder, a kind and, for
- * a PIN of digits, the most digits; 0: any text) and the one with the
- * keyboard, the small link, the line of what went wrong, whether it is
- * busy (and with what, and whether Cancel works then), the word of its
- * Cancel when the step names it otherwise (empty: Cancel), when it last
- * had input, and its owner's two functions.
+ * offered, its one-line box of text to read or copy, its switches (each
+ * with a label and a note, and the one with the keyboard, -1: none), its
+ * fields (each with a label, a placeholder, a kind and, for a PIN of
+ * digits, the most digits; 0: any text) and the one with the keyboard,
+ * the small link, the line of what went wrong, whether it is busy (and
+ * with what, and whether Cancel works then), the word of its Cancel when
+ * the step names it otherwise (empty: Cancel), whether that button does
+ * something else than Cancel (Esc stays Cancel), when it wants to be
+ * woken (0: never), when it last had input, and its owner's two
+ * functions.  A step has switches or fields, not both.
  */
 #define SE_DIALOG_FIELDS	3
+#define SE_DIALOG_SWITCHES	3
+
+/* The most bytes of a step's texts, each cut at a character when longer. */
+#define SE_DIALOG_BODY_BYTES	1024
+#define SE_DIALOG_ERROR_BYTES	512
+#define SE_DIALOG_SHOWN_BYTES	1024
+#define SE_DIALOG_BUTTON_BYTES	64
 enum se_dialog_action {
 	SE_DIALOG_PRIMARY,
 	SE_DIALOG_BACK,
 	SE_DIALOG_CANCEL,
 	SE_DIALOG_LINK,
-	SE_DIALOG_IDLE
+	SE_DIALOG_IDLE,
+	SE_DIALOG_OTHER,
+	SE_DIALOG_ALARM
 };
 struct se_dialog {
 	int open;
 	char title[64];
 	unsigned step;
 	unsigned steps;
-	char body[320];
-	char primary[32];
+	char body[SE_DIALOG_BODY_BYTES];
+	char primary[SE_DIALOG_BUTTON_BYTES];
 	int can_back;
+	char shown[SE_DIALOG_SHOWN_BYTES];
+	unsigned switch_count;
+	char switch_labels[SE_DIALOG_SWITCHES][SE_DIALOG_BUTTON_BYTES];
+	char switch_notes[SE_DIALOG_SWITCHES][SE_DIALOG_BUTTON_BYTES];
+	int switched[SE_DIALOG_SWITCHES];
+	int switch_focus;
 	unsigned field_count;
 	char labels[SE_DIALOG_FIELDS][48];
 	char placeholders[SE_DIALOG_FIELDS][64];
@@ -965,13 +984,15 @@ struct se_dialog {
 	size_t digits[SE_DIALOG_FIELDS];
 	struct kl_field fields[SE_DIALOG_FIELDS];
 	int focus;
-	char link[64];
-	char error[SE_MESSAGE];
+	char link[SE_DIALOG_BUTTON_BYTES];
+	char error[SE_DIALOG_ERROR_BYTES];
 	int busy;
 	int cancellable;
 	int final;
 	char busy_text[SE_MESSAGE];
-	char cancel[32];
+	char cancel[SE_DIALOG_BUTTON_BYTES];
+	int apart;
+	uint64_t alarm_ms;
 	uint64_t input_ms;
 	void (*act)(struct se_app *app, unsigned action);
 	int (*ready)(const struct se_app *app);
@@ -2030,6 +2051,11 @@ void se_dialog_link(struct se_app *app, const char *text);
 void se_dialog_error(struct se_app *app, const char *text);
 void se_dialog_busy(struct se_app *app, const char *text, int cancellable);
 void se_dialog_final(struct se_app *app);
+void se_dialog_show(struct se_app *app, const char *text);
+void se_dialog_switch(struct se_app *app, const char *label, const char *note, int on);
+int se_dialog_switched(const struct se_app *app, unsigned index);
+void se_dialog_apart(struct se_app *app, const char *word);
+void se_dialog_alarm(struct se_app *app, uint64_t at);
 void se_dialog_draw(struct se_app *app, struct kl_canvas *canvas);
 int se_dialog_press(struct se_app *app, int index);
 int se_dialog_key(struct se_app *app, const struct se_event *event);
