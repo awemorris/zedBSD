@@ -676,6 +676,8 @@ struct css_token {
 	size_t length;
 	double number;
 	int integer;
+	/* Nonzero when a numeric token began with an explicit '+' or '-' sign in the source. */
+	int signed_number;
 	uint32_t delim;
 	int hash_is_id;
 };
@@ -1309,6 +1311,22 @@ struct css_keyframes_rule {
 #define CSS_SYNTAX_ANGLE		7
 #define CSS_SYNTAX_TIME			8
 #define CSS_SYNTAX_OTHER		9	/* any other valid syntax: its values are taken as written and do not mix */
+#define CSS_SYNTAX_RESOLUTION		10
+#define CSS_SYNTAX_STRING		11
+#define CSS_SYNTAX_URL			12
+#define CSS_SYNTAX_IMAGE		13
+#define CSS_SYNTAX_TRANSFORM_FUNCTION	14
+#define CSS_SYNTAX_TRANSFORM_LIST	15
+#define CSS_SYNTAX_CUSTOM_IDENT		16
+#define CSS_SYNTAX_LITERAL		17
+
+/* One |-separated branch of an @property syntax definition, with its multiplier (0, '+', or '#') and literal ident text if CSS_SYNTAX_LITERAL. */
+struct css_syntax_component {
+	int kind;
+	int multiplier;
+	const uint16_t *ident;
+	size_t ident_length;
+};
 
 /*
  * An @property rule: the custom property it registers (an atom), the kind of value its syntax takes (CSS_SYNTAX_*), whether
@@ -1319,6 +1337,8 @@ struct css_property_rule {
 	struct vm_string *name;
 	int syntax;
 	int inherits;
+	const struct css_syntax_component *components;
+	size_t component_count;
 	const struct css_token *initial;
 	size_t initial_count;
 	const struct css_media *media;
@@ -1363,6 +1383,8 @@ struct css_property_rule {
 #define CSS_HAS_CHILD_LEAD	0x400U	/* every relative selector begins with > and joins no siblings: the anchor is the parent of an element its first compound matches */
 #define CSS_HAS_PEERS		0x800U	/* :default or :indeterminate, which the change of another control can alter */
 #define CSS_HAS_COUNTED		0x1000U	/* an :nth-child(of S), which the change of a sibling, before or after, can alter */
+#define CSS_HAS_OUTER		0x2000U	/* an :is(), :where(), :not() or :nth-child(of) inside :has() has a complex selector: anchor may be below or on the changed element */
+#define CSS_HAS_OUTER_SIBLING	0x4000U	/* that inner complex selector joins siblings (+ or ~): anchor may also be in or below a following sibling */
 
 /* One name a :has() argument looks at: a tag (the element's local name), a class, an id or an attribute (all atoms). */
 enum css_has_kind {
@@ -1502,6 +1524,8 @@ struct css_sheet {
 	size_t keyframe_count;
 	struct css_property_rule *properties;
 	size_t property_count;
+	/* The heap whose atoms the sheet carries (used when resolving URLs in registered initial values). */
+	struct vm_heap *heap;
 	struct css_rule_index index;
 	int origin;
 	/*
@@ -1680,7 +1704,14 @@ int css_parse_filters(struct css_parse *parse, const struct css_token *tokens, s
 /* Reads a system color's name (Canvas, CanvasText, ...) as its color in the dark scheme (dark nonzero) or the light one; EINVAL for another word. */
 int css_system_color(const struct css_token *token, int dark, uint32_t *color);
 
-int css_syntax_matches(int syntax, const struct css_token *tokens, size_t count);
+int css_syntax_matches(int syntax, const struct css_token *tokens, size_t count, int *matched_out);
+int css_syntax_matches_component(const struct css_syntax_component *component, const struct css_token *tokens, size_t count, int *matched_out);
+int css_syntax_matches_rule(const struct css_property_rule *rule, const struct css_token *tokens, size_t count, int *matched_out);
+int css_transform_fn_valid(const struct css_token *tokens, size_t count, int *valid_out);
+int css_is_math_function(const struct css_token *token);
+int css_is_image_function(const struct css_token *token);
+size_t css_skip_block(const struct css_token *tokens, size_t count, size_t index);
+int css_property_text_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid_out);
 int css_unit_known(const struct css_token *token);
 
 /*
@@ -1700,11 +1731,13 @@ struct css_custom_metrics {
 	float zoom;
 };
 
-/* The most tokens the computed value of a registered custom property takes (css_custom_computed). */
+/* The most tokens a single-component computed custom property value takes (css_custom_computed). */
 #define CSS_CUSTOM_COMPUTED_TOKENS 16
 
 int css_custom_computed(int syntax, const struct css_token *in, size_t count, const struct css_custom_metrics *metrics, struct wb_arena *arena,
     struct css_token *out, size_t *out_count);
+int css_custom_computed_rule(const struct css_property_rule *rule, const struct css_token *in, size_t count, const struct css_custom_metrics *metrics,
+    struct wb_arena *arena, struct css_token **out_tokens, size_t *out_count, int *converted_out);
 
 /* The color spaces a color converts to and from (color-space.c); the rgb ones come first. */
 enum css_color_space {

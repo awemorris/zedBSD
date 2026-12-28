@@ -2197,6 +2197,66 @@ bind_window_child_document(
 }
 
 /*
+ * Resolves a CSS URL string against base into a heap atom.  An empty value, a
+ * fragment-only URL, or one that cannot be parsed returns EINVAL (leaving the
+ * caller to keep it as written); only ENOMEM signals an allocation failure.
+ */
+int
+bind_resolve_css_url(
+	struct vm_heap *heap,
+	const struct net_url *base,
+	const struct vm_string *url,
+	struct vm_string **resolved)
+{
+	struct wb_buffer text;
+	struct wb_buffer out;
+	struct wb_units units;
+	struct net_url parsed;
+	size_t lead;
+	int error;
+
+	*resolved = NULL;
+	wb_buffer_init(&text);
+	wb_buffer_init(&out);
+	wb_units_init(&units);
+	memset(&parsed, 0, sizeof(parsed));
+	error = vm_string_to_utf8(url, &text);
+	if (error == 0 && text.length == 0U)
+		error = EINVAL;
+
+	/* A fragment alone always names an element of this document (whatever its base URL is), so it stays as written. */
+	if (error == 0) {
+		lead = 0U;
+		while (lead < text.length && (unsigned char)text.data[lead] <= 0x20U)
+			lead++;
+		if (lead < text.length && text.data[lead] == '#')
+			error = EINVAL;
+	}
+	if (error == 0) {
+		error = net_url_parse(wb_buffer_string(&text), text.length, base, &parsed);
+		if (error == 0) {
+			error = net_url_serialize(&parsed, 0, &out);
+			net_url_release(&parsed);
+		}
+	}
+	if (error == 0)
+		error = wb_utf8_to_units((const unsigned char *)out.data, out.length, &units);
+	if (error == 0) {
+		*resolved = vm_atom_from_units(heap, units.data, units.length);
+		if (*resolved == NULL)
+			error = ENOMEM;
+	}
+	wb_buffer_release(&text);
+	wb_buffer_release(&out);
+	wb_units_release(&units);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: reports the resolved URL atom. */
+	return 0;
+}
+
+/*
  * Makes a url() of the document's styling absolute against its base URL (an atom of the heap).  A value that is
  * empty, a fragment alone or cannot be resolved is left as it is (EINVAL and the like); only ENOMEM stops the caller.
  */
@@ -2207,49 +2267,15 @@ style_context_resolve_url(
 	struct vm_string **resolved)
 {
 	struct bind_style_context *context;
-	struct wb_buffer text;
-	struct wb_buffer out;
-	struct wb_units units;
-	struct net_url parsed;
-	size_t lead;
 	int error;
 
 	context = argument;
-	*resolved = NULL;
-	wb_buffer_init(&text);
-	wb_buffer_init(&out);
-	wb_units_init(&units);
-	memset(&parsed, 0, sizeof(parsed));
-	error = vm_string_to_utf8(url, &text);
-	if (error == 0 && text.length == 0)
-		error = EINVAL;
+	error = bind_resolve_css_url(context->heap, &context->base, url, resolved);
+	if (error != 0)
+		return error;
 
-	/* A fragment alone always names an element of this document (whatever its base URL is), so it stays as written. */
-	if (error == 0) {
-		lead = 0;
-		while (lead < text.length && (unsigned char)text.data[lead] <= 0x20U)
-			lead++;
-		if (lead < text.length && text.data[lead] == '#')
-			error = EINVAL;
-	}
-	if (error == 0) {
-		error = net_url_parse(wb_buffer_string(&text), text.length, &context->base, &parsed);
-		if (error == 0) {
-			error = net_url_serialize(&parsed, 0, &out);
-			net_url_release(&parsed);
-		}
-	}
-	if (error == 0)
-		error = wb_utf8_to_units((const unsigned char *)out.data, out.length, &units);
-	if (error == 0) {
-		*resolved = vm_atom_from_units(context->heap, units.data, units.length);
-		if (*resolved == NULL)
-			error = ENOMEM;
-	}
-	wb_buffer_release(&text);
-	wb_buffer_release(&out);
-	wb_units_release(&units);
-	return error;
+	/* Succeeded: the URL was resolved against the style context's base. */
+	return 0;
 }
 
 /*

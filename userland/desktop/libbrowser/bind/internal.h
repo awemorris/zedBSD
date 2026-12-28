@@ -1471,6 +1471,7 @@ int bind_run_inline_script_at(struct bind_window *window, struct dom_element *sc
 void bind_stream_script_begin(struct bind_window *window);
 int bind_stream_script_end(struct bind_window *window);
 int bind_reflection_base(struct dom_document *document, struct net_url *base);
+int bind_resolve_css_url(struct vm_heap *heap, const struct net_url *base, const struct vm_string *url, struct vm_string **resolved);
 /* The realm's check of a string made into code (eval, Function): throws an EvalError when the Content-Security-Policy refuses it. */
 int bind_csp_compile_strings(struct vm_realm *realm, const struct vm_string *source);
 int bind_reflect_url_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
