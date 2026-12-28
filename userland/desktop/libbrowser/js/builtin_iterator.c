@@ -85,6 +85,7 @@ js_builtin_install_iterator(
 	struct vm_function *function;
 	vm_value iterator_prototype;
 	struct vm_object *prototype;
+	vm_value iterator_method;
 	vm_value values;
 	size_t mark;
 	int error;
@@ -92,6 +93,7 @@ js_builtin_install_iterator(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &iterator_prototype);
+	vm_pin_local(realm->heap, &iterator_method);
 	vm_pin_local(realm->heap, &values);
 
 	/* %IteratorPrototype%, whose Symbol.iterator gives the iterator itself. */
@@ -133,11 +135,11 @@ js_builtin_install_iterator(
 	error = js_builtin_function(realm, "[Symbol.iterator]", 0, iterator_string_iterator, NULL, &function);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
-	error = js_builtin_symbol_value(realm, realm->intrinsics[VM_INTRINSIC_STRING_PROTOTYPE], VM_SYMBOL_ITERATOR, vm_value_cell(function),
-	    JS_BUILTIN_METHOD);
+	iterator_method = vm_value_cell(function);
+	error = js_builtin_symbol_value(realm, realm->intrinsics[VM_INTRINSIC_STRING_PROTOTYPE], VM_SYMBOL_ITERATOR, iterator_method, JS_BUILTIN_METHOD);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
-	realm->intrinsics[VM_INTRINSIC_STRING_ITERATOR] = &function->object;
+	realm->intrinsics[VM_INTRINSIC_STRING_ITERATOR] = vm_object_of(iterator_method);
 
 	/* Array.prototype's keys, values (also its Symbol.iterator, which arguments objects share) and entries. */
 	error = js_builtin_method(realm, realm->array_prototype, "keys", 0, iterator_array_keys);
@@ -154,7 +156,7 @@ js_builtin_install_iterator(
 		error = js_builtin_symbol_value(realm, realm->array_prototype, VM_SYMBOL_ITERATOR, values, JS_BUILTIN_METHOD);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
-	realm->intrinsics[VM_INTRINSIC_ARRAY_VALUES] = &function->object;
+	realm->intrinsics[VM_INTRINSIC_ARRAY_VALUES] = vm_object_of(values);
 
 	/* Succeeded: the iterators are installed. */
 	return vm_pin_return(realm->heap, mark, 0);
@@ -172,14 +174,16 @@ js_iterator_create(
 	uint32_t kind,
 	vm_value *result)
 {
-	struct iterator_state *state;
+	struct iterator_state *made;
 	vm_value prototype;
+	vm_value state;
 	size_t mark;
 	struct vm_object *object;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &prototype);
+	vm_pin_local(realm->heap, &state);
 	vm_pin_argument(realm->heap, &source);
 
 	/* The family's prototype. */
@@ -195,21 +199,22 @@ js_iterator_create(
 		prototype = vm_value_cell(realm->intrinsics[VM_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE]);
 
 	/* The state, from the start. */
-	state = vm_heap_alloc(realm->heap, &iterator_state_type, sizeof(*state));
-	if (state == NULL)
+	made = vm_heap_alloc(realm->heap, &iterator_state_type, sizeof(*made));
+	if (made == NULL)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
-	state->source = source;
-	state->input = VM_VALUE_UNDEFINED;
-	state->family = family;
-	state->kind = kind;
-	state->index = 0;
+	made->source = source;
+	made->input = VM_VALUE_UNDEFINED;
+	made->family = family;
+	made->kind = kind;
+	made->index = 0;
+	state = vm_value_cell(made);
 
 	/* The iterator object holding it. */
 	object = vm_object_create(realm->heap, vm_object_of(prototype));
 	if (object == NULL)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 	object->kind = VM_KIND_ITERATOR;
-	object->internal = vm_value_cell(state);
+	object->internal = state;
 
 	/* Succeeded: the iterator. */
 	*result = vm_value_cell(object);

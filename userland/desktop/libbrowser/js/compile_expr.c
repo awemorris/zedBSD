@@ -1941,6 +1941,7 @@ expr_property_key(
 	const uint16_t *numeral;
 	uint32_t constant;
 	size_t length;
+	size_t mark;
 	int status;
 
 	/* A name or a string is its text. */
@@ -1961,12 +1962,15 @@ expr_property_key(
 	/* A number is its string's key. */
 	if (key->kind != JS_NODE_NUMBER)
 		js_compile_unsupported(fc->compiler, key, "this kind of property key");
+	mark = vm_pin_enter(fc->compiler->realm->heap);
+	vm_pin_local(fc->compiler->realm->heap, &property_key);
 	status = vm_to_key(fc->compiler->realm, vm_value_number(key->number), &property_key);
 	if (status != 0)
 		js_compile_out_of_memory(fc->compiler);
 
 	/* Reports its constant. */
 	constant = js_constant(fc, property_key);
+	vm_pin_leave(fc->compiler->realm->heap, mark);
 	return constant;
 }
 
@@ -3726,6 +3730,7 @@ expr_bigint(
 	size_t index;
 	size_t count;
 	size_t length;
+	size_t mark;
 	int radix;
 	int error;
 
@@ -3756,6 +3761,8 @@ expr_bigint(
 			continue;
 		digits[count++] = (char)node->text[index];
 	}
+	mark = vm_pin_enter(fc->compiler->realm->heap);
+	vm_pin_local(fc->compiler->realm->heap, &value);
 	error = vm_bigint_from_digits(fc->compiler->realm->heap, digits, count, radix, 0, &value);
 	if (error == VM_TERMINATED) {
 		/* The task was asked to end: the compile stops with that, not as out of memory. */
@@ -3765,6 +3772,7 @@ expr_bigint(
 	if (error != 0)
 		js_compile_out_of_memory(fc->compiler);
 	js_load_value(fc, target, value);
+	vm_pin_leave(fc->compiler->realm->heap, mark);
 }
 
 /*

@@ -626,7 +626,7 @@ js_emit_source(
 		return NULL;
 
 	/* Made once for the program. */
-	compiler->source_string = vm_string_from_units(compiler->realm->heap, compiler->source, compiler->source_length);
+	compiler->source_string = vm_string_fixed_units(compiler->realm->heap, compiler->source, compiler->source_length);
 	if (compiler->source_string == NULL)
 		js_compile_out_of_memory(compiler);
 	return compiler->source_string;
@@ -660,7 +660,7 @@ js_emit_inferred_name(
 		return compiler->inferred_string;
 
 	/* A new string, kept for the next function. */
-	compiler->inferred_string = vm_string_from_units(compiler->realm->heap, inferred, inferred_length);
+	compiler->inferred_string = vm_string_fixed_units(compiler->realm->heap, inferred, inferred_length);
 	if (compiler->inferred_string == NULL)
 		js_compile_out_of_memory(compiler);
 	compiler->inferred_block = node->raw;
@@ -715,7 +715,7 @@ js_emit_finish(
 	if (lazy_root) {
 		string = compiler->lazy_root->name;
 	} else {
-		string = vm_string_from_units(compiler->realm->heap, name, name_length);
+		string = vm_string_fixed_units(compiler->realm->heap, name, name_length);
 		if (string == NULL)
 			js_compile_out_of_memory(compiler);
 	}

@@ -35,13 +35,6 @@ static const char *const function_kind_names[] = { "Function", "GeneratorFunctio
 static const char *const function_kind_starts[] = { "(function", "(function*", "(async function", "(async function*" };
 static const unsigned function_kind_prototypes[] = { 0, VM_INTRINSIC_GENERATOR_FUNCTION_PROTOTYPE, VM_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE, VM_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE };
 
-/* The portion of an apply argument buffer already published by getters. */
-struct function_apply_args {
-	vm_value *values;
-	uint32_t filled;
-};
-
-static void function_apply_args_trace(struct vm_heap *heap, void *context);
 static int function_source_text(struct vm_realm *realm, const struct vm_code *code, vm_value *result);
 static int function_has_instance(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int function_call_constructor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -174,21 +167,6 @@ cleanup:
 
 	/* Succeeded: Function is installed. */
 	return vm_pin_return(realm->heap, mark, 0);
-}
-
-/* Marks only argument values already returned by apply's indexed getters. */
-static void
-function_apply_args_trace(
-	struct vm_heap *heap,
-	void *context)
-{
-	struct function_apply_args *held;
-	uint32_t index;
-
-	/* Unfilled native slots have no VM value for the collector to mark. */
-	held = context;
-	for (index = 0; index < held->filled; index++)
-		vm_heap_mark_value(heap, held->values[index]);
 }
 
 /* Function(p1, ..., pn, body): a function of the constructor's kind made from the parameters and the body, in the global scope. */
@@ -514,16 +492,17 @@ function_apply(
 	unsigned count,
 	vm_value *result)
 {
-	struct function_apply_args held;
+	struct vm_pin_vector pin;
 	vm_value *list;
 	vm_value array;
 	vm_value value;
 	size_t allocation_count;
+	size_t filled;
+	size_t mark;
 	uint32_t length;
 	uint32_t index;
 	int callable;
 	int is_object;
-	int tracer_registered;
 	int status;
 
 	/* Only a function can be called. */
@@ -565,13 +544,9 @@ function_apply(
 		return ENOMEM;
 
 	/* Returned getter values may have no other owner before the call. */
-	held.values = list;
-	held.filled = 0;
-	tracer_registered = 0;
-	status = vm_heap_add_tracer(realm->heap, function_apply_args_trace, &held);
-	if (status != 0)
-		goto cleanup;
-	tracer_registered = 1;
+	mark = vm_pin_enter(realm->heap);
+	filled = 0;
+	vm_pin_vector(realm->heap, &pin, &list, &filled);
 	for (index = 0; index < length; index++) {
 		status = vm_get(realm, array, vm_value_int32((int32_t)index), &value);
 		if (status != 0)
@@ -579,18 +554,15 @@ function_apply(
 
 		/* The list holds the value before the next getter, which may collect. */
 		list[index] = value;
-		held.filled = index + 1U;
+		filled = (size_t)index + 1U;
 	}
 
 	/* The call. */
 	status = vm_call(realm, this_value, js_argument(args, count, 0), list, length, result);
 
 cleanup:
-	/* The tracer must stop before the native buffer is freed. */
-	if (tracer_registered)
-		vm_heap_remove_tracer(realm->heap, function_apply_args_trace, &held);
-
-	/* No registered collector callback retains the argument list. */
+	/* The list is no slot of the collector's before it is freed. */
+	vm_pin_leave(realm->heap, mark);
 	free(list);
 
 	/* A getter or call failure does not publish the function result. */
@@ -885,9 +857,12 @@ function_bound_call(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_pin_vector pin;
 	struct vm_function *bound;
 	struct vm_object *data;
 	vm_value *all;
+	size_t listed;
+	size_t mark;
 	unsigned all_count;
 	int status;
 
@@ -901,7 +876,11 @@ function_bound_call(
 	status = function_bound_arguments(bound, args, count, &all, &all_count);
 	if (status != 0)
 		return status;
+	mark = vm_pin_enter(realm->heap);
+	listed = all_count;
+	vm_pin_vector(realm->heap, &pin, &all, &listed);
 	status = vm_call(realm, vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_TARGET], vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_THIS], all, all_count, result);
+	vm_pin_leave(realm->heap, mark);
 	free(all);
 	if (status != 0)
 		return status;
@@ -919,11 +898,14 @@ function_bound_construct(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_pin_vector pin;
 	struct vm_function *bound;
 	struct vm_object *data;
 	vm_value new_target;
 	vm_value self;
 	vm_value *all;
+	size_t listed;
+	size_t mark;
 	unsigned all_count;
 	int status;
 
@@ -941,7 +923,11 @@ function_bound_construct(
 	status = function_bound_arguments(bound, args, count, &all, &all_count);
 	if (status != 0)
 		return status;
+	mark = vm_pin_enter(realm->heap);
+	listed = all_count;
+	vm_pin_vector(realm->heap, &pin, &all, &listed);
 	status = vm_construct(realm, vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_TARGET], all, all_count, new_target, result);
+	vm_pin_leave(realm->heap, mark);
 	free(all);
 	if (status != 0)
 		return status;
@@ -964,7 +950,7 @@ function_bound_arguments(
 	unsigned bound_count;
 	unsigned index;
 
-	/* The list (the collector need not see it: the bound arguments are held by the data, the rest by the caller). */
+	/* The list, which the caller pins before it calls anything that may collect. */
 	data = vm_object_of(vm_function_now(bound)->data);
 	bound_count = data->length - FUNCTION_BOUND_ARGS;
 	if (count > UINT_MAX - bound_count)

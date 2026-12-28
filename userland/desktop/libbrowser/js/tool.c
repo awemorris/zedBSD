@@ -324,6 +324,7 @@ tool_run(
 	}
 
 	/* The run, or the dump of the code. */
+	vm_pin_local(heap, &completion);
 	if (dump_code != 0)
 		status = tool_dump_code(realm, &units, how, dump_code == 2, &error);
 	else

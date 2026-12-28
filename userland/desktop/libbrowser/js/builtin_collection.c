@@ -387,6 +387,7 @@ collection_install_one(
 	struct vm_function *function;
 	struct vm_accessor *accessor;
 	vm_value made;
+	vm_value iterator;
 	uint32_t bit;
 	struct vm_function *made_function;
 	size_t mark;
@@ -395,6 +396,7 @@ collection_install_one(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &constructor);
+	vm_pin_local(realm->heap, &iterator);
 	vm_pin_local(realm->heap, &made);
 
 	/* The prototype and the constructor (whose data is its kind). */
@@ -432,15 +434,19 @@ collection_install_one(
 			return vm_pin_return(realm->heap, mark, error);
 		if (kind == VM_KIND_MAP) {
 			error = collection_define(realm, vm_object_of(made), "entries", 0, collection_entries, bit, &function);
+			if (error == 0)
+				iterator = vm_value_cell(function);
 		} else {
 			error = collection_define(realm, vm_object_of(made), "values", 0, collection_values, bit, &function);
 			if (error == 0)
-				error = js_builtin_value(realm, vm_object_of(made), "keys", vm_value_cell(function), JS_BUILTIN_METHOD);
+				iterator = vm_value_cell(function);
+			if (error == 0)
+				error = js_builtin_value(realm, vm_object_of(made), "keys", iterator, JS_BUILTIN_METHOD);
 		}
 
 		/* The iterator also under Symbol.iterator, and the constructor's species. */
 		if (error == 0)
-			error = js_builtin_symbol_value(realm, vm_object_of(made), VM_SYMBOL_ITERATOR, vm_value_cell(function), JS_BUILTIN_METHOD);
+			error = js_builtin_symbol_value(realm, vm_object_of(made), VM_SYMBOL_ITERATOR, iterator, JS_BUILTIN_METHOD);
 		if (error == 0)
 			error = js_builtin_species(realm, vm_object_of(constructor));
 		if (error != 0)
@@ -1109,6 +1115,8 @@ collection_define(
 	uint32_t bit,
 	struct vm_function **function)
 {
+	struct vm_function *made;
+	vm_value method;
 	vm_value object_value;
 	size_t mark;
 	int error;
@@ -1117,19 +1125,22 @@ collection_define(
 	mark = vm_pin_enter(realm->heap);
 	object_value = vm_value_cell(object);
 	vm_pin_argument(realm->heap, &object_value);
+	vm_pin_local(realm->heap, &method);
 
 	/* The function, knowing its kind. */
-	error = js_builtin_function(realm, name, length, native, NULL, function);
+	error = js_builtin_function(realm, name, length, native, NULL, &made);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
-	vm_function_now(*function)->data = vm_value_int32((int32_t)bit);
+	made->data = vm_value_int32((int32_t)bit);
+	method = vm_value_cell(made);
 
 	/* The property. */
-	error = js_builtin_value(realm, vm_object_of(object_value), name, vm_value_cell(*function), JS_BUILTIN_METHOD);
+	error = js_builtin_value(realm, vm_object_of(object_value), name, method, JS_BUILTIN_METHOD);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: the method is defined. */
+	*function = vm_function_of(method);
 	return vm_pin_return(realm->heap, mark, 0);
 }
 

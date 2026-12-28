@@ -51,8 +51,8 @@ static int error_stack_get(struct vm_realm *realm, vm_value this_value, const vm
 static int error_stack_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int error_capture_stack_trace(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int error_stack_format(struct vm_realm *realm, vm_value target, const struct vm_stack_trace *trace, struct vm_string **text);
-static int error_stack_string(struct vm_realm *realm, struct wb_units *out, const struct vm_string *string);
-static int error_stack_ascii(struct vm_realm *realm, struct wb_units *out, const char *text);
+static int error_stack_string(struct wb_units *out, const struct vm_string *string);
+static int error_stack_ascii(struct wb_units *out, const char *text);
 static int error_stack_frame(struct vm_realm *realm, struct wb_units *out, const struct vm_stack_frame *frame);
 static int error_stack_define(struct vm_realm *realm, vm_value target, vm_value value, int *done);
 
@@ -638,23 +638,21 @@ error_capture_stack_trace(
 /* Appends a string's units to the text of a call stack: the RangeError of a text too long. */
 static int
 error_stack_string(
-	struct vm_realm *realm,
 	struct wb_units *out,
 	const struct vm_string *string)
 {
 	int status;
 
-	status = vm_string_room(realm, out->length, string->length);
-	if (status != 0)
-		return status;
+	/* No string has as many units as this text would have. */
+	if (string->length > VM_STRING_LENGTH_MAX - out->length)
+		return EOVERFLOW;
 	status = vm_string_append_units(string, out);
 	return status;
 }
 
-/* Appends ASCII text to the text of a call stack: the RangeError of a text too long. */
+/* Appends ASCII text to the text of a call stack: EOVERFLOW for a text too long. */
 static int
 error_stack_ascii(
-	struct vm_realm *realm,
 	struct wb_units *out,
 	const char *text)
 {
@@ -663,10 +661,10 @@ error_stack_ascii(
 	uint16_t unit;
 	int status;
 
+	/* No string has as many units as this text would have. */
 	length = strlen(text);
-	status = vm_string_room(realm, out->length, length);
-	if (status != 0)
-		return status;
+	if (length > VM_STRING_LENGTH_MAX - out->length)
+		return EOVERFLOW;
 
 	/* Each byte is one unit. */
 	for (index = 0; index < length; index++) {
@@ -716,11 +714,15 @@ error_stack_format(
 		return vm_pin_return(realm->heap, mark, 0);
 	}
 	wb_units_init(&out);
-	status = error_stack_string(realm, &out, (const struct vm_string *)vm_value_as_cell(header));
+	status = error_stack_string(&out, (const struct vm_string *)vm_value_as_cell(header));
 
 	/* A line for each frame, the innermost first. */
 	for (index = 0; status == 0 && index < vm_stack_trace_of(trace_value)->count; index++)
 		status = error_stack_frame(realm, &out, &vm_stack_trace_of(trace_value)->frames[index]);
+
+	/* A text too long is thrown here, where nothing of the frames is read any more. */
+	if (status == EOVERFLOW)
+		status = vm_throw_string_length(realm);
 
 	/* The text as a string. */
 	if (status == 0)
@@ -911,7 +913,6 @@ error_name_starts_ascii(
 /* Appends a name to the text of a call stack. */
 static int
 error_name_append(
-	struct vm_realm *realm,
 	struct wb_units *out,
 	const struct error_name *name)
 {
@@ -920,9 +921,9 @@ error_name_append(
 	/* A string, else the text. */
 	status = 0;
 	if (name->string != NULL)
-		status = error_stack_string(realm, out, name->string);
+		status = error_stack_string(out, name->string);
 	else if (name->ascii != NULL)
-		status = error_stack_ascii(realm, out, name->ascii);
+		status = error_stack_ascii(out, name->ascii);
 	return status;
 }
 
@@ -1247,7 +1248,6 @@ error_method_name(
  */
 static int
 error_stack_origin(
-	struct vm_realm *realm,
 	struct wb_units *out,
 	const struct vm_script_source *script,
 	unsigned depth)
@@ -1257,34 +1257,34 @@ error_stack_origin(
 	int status;
 
 	/* The maker's name. */
-	status = error_stack_ascii(realm, out, "eval at ");
+	status = error_stack_ascii(out, "eval at ");
 	if (status == 0) {
 		if (script->origin_name != NULL)
-			status = error_stack_string(realm, out, script->origin_name);
+			status = error_stack_string(out, script->origin_name);
 		else
-			status = error_stack_ascii(realm, out, "<anonymous>");
+			status = error_stack_ascii(out, "<anonymous>");
 	}
 
 	/* The maker's place: in code made at run time, that code's origin; in a script, its URL and the call's position. */
 	origin = vm_script_source_of(script->origin_source);
 	if (status != 0 || origin == NULL)
 		return status;
-	status = error_stack_ascii(realm, out, " (");
+	status = error_stack_ascii(out, " (");
 	if (status == 0) {
 		if ((origin->flags & VM_SOURCE_DYNAMIC) != 0U && depth < ERROR_ORIGIN_MAX) {
-			status = error_stack_origin(realm, out, origin, depth + 1U);
+			status = error_stack_origin(out, origin, depth + 1U);
 		} else if ((origin->flags & VM_SOURCE_DYNAMIC) == 0U && origin->url != NULL) {
-			status = error_stack_string(realm, out, origin->url);
+			status = error_stack_string(out, origin->url);
 			if (status == 0 && script->origin_line != 0U) {
 				snprintf(position, sizeof(position), ":%u:%u", (unsigned)script->origin_line, (unsigned)script->origin_column);
-				status = error_stack_ascii(realm, out, position);
+				status = error_stack_ascii(out, position);
 			}
 		} else {
-			status = error_stack_ascii(realm, out, "unknown source");
+			status = error_stack_ascii(out, "unknown source");
 		}
 	}
 	if (status == 0)
-		status = error_stack_ascii(realm, out, ")");
+		status = error_stack_ascii(out, ")");
 	return status;
 }
 
@@ -1296,7 +1296,6 @@ error_stack_origin(
  */
 static int
 error_stack_location(
-	struct vm_realm *realm,
 	struct wb_units *out,
 	const struct vm_stack_frame *frame,
 	const struct vm_script_source *script)
@@ -1306,28 +1305,28 @@ error_stack_location(
 
 	/* A built-in's frame. */
 	if ((frame->flags & VM_FRAME_NATIVE) != 0U || script == NULL)
-		return error_stack_ascii(realm, out, "<anonymous>");
+		return error_stack_ascii(out, "<anonymous>");
 
 	/* Code made at run time: where, then its own text. */
 	status = 0;
 	if ((script->flags & VM_SOURCE_DYNAMIC) != 0U) {
-		status = error_stack_origin(realm, out, script, 0);
+		status = error_stack_origin(out, script, 0);
 		if (status == 0)
-			status = error_stack_ascii(realm, out, ", ");
+			status = error_stack_ascii(out, ", ");
 	}
 
 	/* The script's URL. */
 	if (status == 0) {
 		if (script->url != NULL && (script->flags & VM_SOURCE_DYNAMIC) == 0U)
-			status = error_stack_string(realm, out, script->url);
+			status = error_stack_string(out, script->url);
 		else
-			status = error_stack_ascii(realm, out, "<anonymous>");
+			status = error_stack_ascii(out, "<anonymous>");
 	}
 
 	/* The position. */
 	if (status == 0 && frame->line != 0U) {
 		snprintf(position, sizeof(position), ":%u:%u", (unsigned)frame->line, (unsigned)frame->column);
-		status = error_stack_ascii(realm, out, position);
+		status = error_stack_ascii(out, position);
 	}
 	return status;
 }
@@ -1382,33 +1381,33 @@ error_stack_method(
 			same = error_name_equal(function_name, &type);
 		}
 		if (word && !same) {
-			status = error_name_append(realm, out, &type);
+			status = error_name_append(out, &type);
 			if (status == 0)
-				status = error_stack_ascii(realm, out, ".");
+				status = error_stack_ascii(out, ".");
 		}
 		if (status == 0)
-			status = error_name_append(realm, out, function_name);
+			status = error_name_append(out, function_name);
 		if (status == 0 && error_name_length(&method) != 0U && !error_name_ends_method(function_name, &method)) {
-			status = error_stack_ascii(realm, out, " [as ");
+			status = error_stack_ascii(out, " [as ");
 			if (status == 0)
-				status = error_name_append(realm, out, &method);
+				status = error_name_append(out, &method);
 			if (status == 0)
-				status = error_stack_ascii(realm, out, "]");
+				status = error_stack_ascii(out, "]");
 		}
 		return status;
 	}
 
 	/* An anonymous one: the type and the property. */
 	if (error_name_length(&type) != 0U) {
-		status = error_name_append(realm, out, &type);
+		status = error_name_append(out, &type);
 		if (status == 0)
-			status = error_stack_ascii(realm, out, ".");
+			status = error_stack_ascii(out, ".");
 	}
 	if (status == 0) {
 		if (error_name_length(&method) != 0U)
-			status = error_name_append(realm, out, &method);
+			status = error_name_append(out, &method);
 		else
-			status = error_stack_ascii(realm, out, "<anonymous>");
+			status = error_stack_ascii(out, "<anonymous>");
 	}
 	return status;
 }
@@ -1474,32 +1473,32 @@ error_stack_frame(
 	}
 
 	/* The function. */
-	status = error_stack_ascii(realm, out, "\n    at ");
+	status = error_stack_ascii(out, "\n    at ");
 	if (status == 0 && (frame->flags & VM_FRAME_CONSTRUCT) != 0U) {
-		status = error_stack_ascii(realm, out, "new ");
+		status = error_stack_ascii(out, "new ");
 		if (status == 0) {
 			if (error_name_length(&name) != 0U)
-				status = error_name_append(realm, out, &name);
+				status = error_name_append(out, &name);
 			else
-				status = error_stack_ascii(realm, out, "<anonymous>");
+				status = error_stack_ascii(out, "<anonymous>");
 		}
 	} else if (status == 0 && method) {
 		status = error_stack_method(realm, out, frame, &name);
 	} else if (status == 0 && error_name_length(&name) != 0U) {
-		status = error_name_append(realm, out, &name);
+		status = error_name_append(out, &name);
 	} else if (status == 0) {
 		/* An anonymous function that is not a method: only where it stands. */
-		status = error_stack_location(realm, out, frame, script);
+		status = error_stack_location(out, frame, script);
 		return status;
 	}
 
 	/* Where it stands. */
 	if (status == 0)
-		status = error_stack_ascii(realm, out, " (");
+		status = error_stack_ascii(out, " (");
 	if (status == 0)
-		status = error_stack_location(realm, out, frame, script);
+		status = error_stack_location(out, frame, script);
 	if (status == 0)
-		status = error_stack_ascii(realm, out, ")");
+		status = error_stack_ascii(out, ")");
 	if (status != 0)
 		return status;
 

@@ -9213,6 +9213,8 @@ environment_intersection_entry_make(
 	struct environment_intersection_entry *entry;
 	struct vm_object *wrapper;
 	struct vm_cell *root;
+	vm_value made;
+	size_t mark;
 	int status;
 
 	/* The state: kept alive while the rectangles and the object are made. */
@@ -9229,20 +9231,23 @@ environment_intersection_entry_make(
 		return status;
 
 	/* The three rectangles, each made once (the getters give the same object). */
-	status = 0;
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &made);
 	entry->root_bounds = VM_VALUE_NULL;
 	if (root_rect != NULL) {
-		status = bind_rect_create(window, root_rect[0], root_rect[1], root_rect[2], root_rect[3], &entry->root_bounds);
-		vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->root_bounds);
+		status = bind_rect_create(window, root_rect[0], root_rect[1], root_rect[2], root_rect[3], &made);
+		if (status == 0)
+			vm_write(window->realm->heap, entry, &entry->root_bounds, made);
 	}
-	if (status == 0) {
-		status = bind_rect_create(window, target_rect[0], target_rect[1], target_rect[2], target_rect[3], &entry->bounding);
-		vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->bounding);
-	}
-	if (status == 0) {
-		status = bind_rect_create(window, rect[0], rect[1], rect[2], rect[3], &entry->intersection);
-		vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->intersection);
-	}
+	if (status == 0)
+		status = bind_rect_create(window, target_rect[0], target_rect[1], target_rect[2], target_rect[3], &made);
+	if (status == 0)
+		vm_write(window->realm->heap, entry, &entry->bounding, made);
+	if (status == 0)
+		status = bind_rect_create(window, rect[0], rect[1], rect[2], rect[3], &made);
+	if (status == 0)
+		vm_write(window->realm->heap, entry, &entry->intersection, made);
+	vm_pin_leave(window->realm->heap, mark);
 
 	/* The object of the interface. */
 	wrapper = NULL;
@@ -9393,6 +9398,7 @@ environment_resize_box(
 	struct vm_string *name;
 	vm_value key;
 	vm_value value;
+	size_t mark;
 	int status;
 
 	/* No options, or no box in them, watch the content box. */
@@ -9404,14 +9410,17 @@ environment_resize_box(
 	key = vm_key_from_ascii(realm->heap, "box");
 	if (key == VM_VALUE_EMPTY)
 		return ENOMEM;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
 	status = vm_get(realm, options, key, &value);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	if (value == VM_VALUE_UNDEFINED)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* One of the three names. */
 	status = vm_to_string(realm, value, &name);
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 	if (vm_string_equal_ascii(name, "content-box"))
@@ -10282,6 +10291,8 @@ environment_resize_entry_make(
 	struct environment_resize_entry *entry;
 	struct vm_object *wrapper;
 	struct vm_cell *root;
+	vm_value made;
+	size_t mark;
 	int status;
 
 	/* The state: kept alive while the rectangle, the sizes and the object are made. */
@@ -10299,20 +10310,24 @@ environment_resize_entry_make(
 		return status;
 
 	/* The rectangle and the three arrays, each made once (the attributes give the same object). */
-	status = bind_rect_create(window, sizes->rect[0], sizes->rect[1], sizes->rect[2], sizes->rect[3], &entry->content_rect);
-	vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->content_rect);
-	if (status == 0) {
-		status = environment_resize_size_array(window, sizes->border[0], sizes->border[1], &entry->border_box_size);
-		vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->border_box_size);
-	}
-	if (status == 0) {
-		status = environment_resize_size_array(window, sizes->content[0], sizes->content[1], &entry->content_box_size);
-		vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->content_box_size);
-	}
-	if (status == 0) {
-		status = environment_resize_size_array(window, sizes->device[0], sizes->device[1], &entry->device_box_size);
-		vm_heap_barrier_value(window->realm->heap, &entry->cell, entry->device_box_size);
-	}
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &made);
+	status = bind_rect_create(window, sizes->rect[0], sizes->rect[1], sizes->rect[2], sizes->rect[3], &made);
+	if (status == 0)
+		vm_write(window->realm->heap, entry, &entry->content_rect, made);
+	if (status == 0)
+		status = environment_resize_size_array(window, sizes->border[0], sizes->border[1], &made);
+	if (status == 0)
+		vm_write(window->realm->heap, entry, &entry->border_box_size, made);
+	if (status == 0)
+		status = environment_resize_size_array(window, sizes->content[0], sizes->content[1], &made);
+	if (status == 0)
+		vm_write(window->realm->heap, entry, &entry->content_box_size, made);
+	if (status == 0)
+		status = environment_resize_size_array(window, sizes->device[0], sizes->device[1], &made);
+	if (status == 0)
+		vm_write(window->realm->heap, entry, &entry->device_box_size, made);
+	vm_pin_leave(window->realm->heap, mark);
 
 	/* The object of the interface. */
 	wrapper = NULL;

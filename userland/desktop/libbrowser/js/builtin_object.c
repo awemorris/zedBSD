@@ -74,7 +74,17 @@ static int object_key_value(struct vm_realm *realm, vm_value key, vm_value *valu
 static int object_accessor_half(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int setter, vm_value *result);
 static const char *object_tag(vm_value value, const struct vm_object *object);
 static void object_trace_values(struct vm_heap *heap, void *context);
-static void object_trace_descriptors(struct vm_heap *heap, void *context);
+
+/*
+ * What Object.defineProperties keeps of one descriptor beside its values,
+ * which are in a list of slots: the place of the property's key among the
+ * keys, and what the descriptor has.
+ */
+struct object_descriptor_part {
+	size_t key;
+	uint32_t has;
+	uint32_t attributes;
+};
 
 /*
  * The functions of the Object constructor.
@@ -131,7 +141,6 @@ static int object_own_keys(struct vm_realm *realm, struct vm_object *object, int
 static int object_list(struct vm_realm *realm, vm_value value, int what, vm_value *result);
 static int object_set_integrity(struct vm_realm *realm, struct vm_object *object, int level);
 static int object_test_integrity(struct vm_realm *realm, struct vm_object *object, int level, int *holds);
-static void object_trace_descriptor(struct vm_heap *heap, void *context);
 static int object_to_descriptor(struct vm_realm *realm, vm_value value, struct vm_descriptor *descriptor);
 static int object_from_descriptor(struct vm_realm *realm, const struct vm_descriptor *descriptor, vm_value *result);
 
@@ -212,46 +221,6 @@ object_trace_values(
 		is_cell = vm_value_is_cell(value);
 		if (is_cell)
 			vm_heap_mark(heap, vm_value_as_cell(value));
-	}
-}
-
-/* Keeps all cell-valued fields of one temporary descriptor alive. */
-static void
-object_trace_descriptor(
-	struct vm_heap *heap,
-	void *context)
-{
-	struct vm_descriptor *descriptor;
-
-	/* Skipped nonenumerable entries use an empty sentinel rather than a meaningful descriptor. */
-	descriptor = context;
-	if (descriptor->has == 0xffffffffU)
-		return;
-
-	/* Presence flags alone decide which payload slots contain actual language values. */
-	if ((descriptor->has & VM_HAS_VALUE) != 0U)
-		vm_heap_mark_value(heap, descriptor->value);
-	if ((descriptor->has & VM_HAS_GET) != 0U)
-		vm_heap_mark_value(heap, descriptor->getter);
-	if ((descriptor->has & VM_HAS_SET) != 0U)
-		vm_heap_mark_value(heap, descriptor->setter);
-}
-
-/* Keeps descriptors saved before defineProperties commits them alive. */
-static void
-object_trace_descriptors(
-	struct vm_heap *heap,
-	void *context)
-{
-	struct wb_vector *descriptors;
-	struct vm_descriptor *descriptor;
-	size_t index;
-
-	/* Each vector entry has the same cell-valued fields as a local descriptor. */
-	descriptors = context;
-	for (index = 0; index < descriptors->count; index++) {
-		descriptor = wb_vector_at(descriptors, index);
-		object_trace_descriptor(heap, descriptor);
 	}
 }
 
@@ -543,7 +512,9 @@ object_define_all(
 	vm_value source)
 {
 	struct wb_vector keys;
-	struct wb_vector descriptors;
+	struct wb_vector parts;
+	struct wb_vector values;
+	struct object_descriptor_part part;
 	struct vm_descriptor descriptor;
 	struct vm_descriptor own;
 	struct vm_cell *properties_root;
@@ -552,8 +523,6 @@ object_define_all(
 	vm_value value;
 	size_t item;
 	int found;
-	int keys_traced;
-	int descriptors_traced;
 	size_t mark;
 	int status;
 
@@ -582,17 +551,9 @@ object_define_all(
 	/* All the descriptors first (a bad one defines nothing), then each definition. */
 	wb_vector_init(&keys, sizeof(vm_value));
 	vm_pin_wb_vector(realm->heap, &keys);
-	wb_vector_init(&descriptors, sizeof(struct vm_descriptor));
-	keys_traced = 0;
-	descriptors_traced = 0;
-	status = vm_heap_add_tracer(realm->heap, object_trace_values, &keys);
-	if (status != 0)
-		goto cleanup;
-	keys_traced = 1;
-	status = vm_heap_add_tracer(realm->heap, object_trace_descriptors, &descriptors);
-	if (status != 0)
-		goto cleanup;
-	descriptors_traced = 1;
+	wb_vector_init(&values, sizeof(vm_value));
+	vm_pin_wb_vector(realm->heap, &values);
+	wb_vector_init(&parts, sizeof(part));
 	status = object_own_keys(realm, vm_object_of(properties), 1, &keys);
 
 	/* Convert every enumerable descriptor before any definition can change the target. */
@@ -602,40 +563,45 @@ object_define_all(
 		if (status != 0)
 			break;
 
-		/* Skipped keys retain an empty sentinel so snapshot positions remain aligned. */
-		if (!found || (own.attributes & VM_PROPERTY_ENUMERABLE) == 0U) {
-			memset(&descriptor, 0, sizeof(descriptor));
-			descriptor.has = 0xffffffffU;
-			status = wb_vector_push(&descriptors, &descriptor);
+		/* Only an enumerable one describes a property. */
+		if (!found || (own.attributes & VM_PROPERTY_ENUMERABLE) == 0U)
 			continue;
-		}
 
-		/* An enumerable one's descriptor. */
+		/* Its descriptor: the three values among the slots, the rest beside them. */
 		status = vm_get(realm, properties, key, &value);
 		if (status == 0)
 			status = object_to_descriptor(realm, value, &descriptor);
+		if (status != 0)
+			break;
+		part.key = item;
+		part.has = descriptor.has;
+		part.attributes = descriptor.attributes;
+		status = wb_vector_push(&parts, &part);
 		if (status == 0)
-			status = wb_vector_push(&descriptors, &descriptor);
+			status = wb_vector_push(&values, &descriptor.value);
+		if (status == 0)
+			status = wb_vector_push(&values, &descriptor.getter);
+		if (status == 0)
+			status = wb_vector_push(&values, &descriptor.setter);
 	}
 
 	/* Then each definition. */
-	for (item = 0; status == 0 && item < keys.count; item++) {
-		key = *(vm_value *)wb_vector_at(&keys, item);
-		descriptor = *(struct vm_descriptor *)wb_vector_at(&descriptors, item);
-		if (descriptor.has == 0xffffffffU)
-			continue;
+	for (item = 0; status == 0 && item < parts.count; item++) {
+		part = *(struct object_descriptor_part *)wb_vector_at(&parts, item);
+		key = *(vm_value *)wb_vector_at(&keys, part.key);
+		descriptor.has = part.has;
+		descriptor.attributes = part.attributes;
+		descriptor.value = *(vm_value *)wb_vector_at(&values, item * 3U);
+		descriptor.getter = *(vm_value *)wb_vector_at(&values, item * 3U + 1U);
+		descriptor.setter = *(vm_value *)wb_vector_at(&values, item * 3U + 2U);
 		status = object_define_or_throw(realm, vm_object_of(target), key, &descriptor);
 	}
 
-cleanup:
-	/* All native copies and converted property input leave the root set. */
-	if (descriptors_traced)
-		vm_heap_remove_tracer(realm->heap, object_trace_descriptors, &descriptors);
-	if (keys_traced)
-		vm_heap_remove_tracer(realm->heap, object_trace_values, &keys);
+	/* The copies go. */
 	vm_heap_remove_root(realm->heap, &properties_root);
 	wb_vector_release(&keys);
-	wb_vector_release(&descriptors);
+	wb_vector_release(&values);
+	wb_vector_release(&parts);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
@@ -691,11 +657,7 @@ object_define_property(
 		goto cleanup;
 
 	/* The definition, which must be allowed. */
-	status = vm_heap_add_tracer(realm->heap, object_trace_descriptor, &descriptor);
-	if (status != 0)
-		goto cleanup;
 	status = object_define_or_throw(realm, vm_object_of(object), key, &descriptor);
-	vm_heap_remove_tracer(realm->heap, object_trace_descriptor, &descriptor);
 
 cleanup:
 	/* The converted key and descriptor no longer cross a user callback. */

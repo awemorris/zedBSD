@@ -1692,6 +1692,7 @@ module_namespace_env(
 	struct module_resolution found;
 	struct module_names names;
 	vm_value object;
+	vm_value target;
 	struct vm_string *text;
 	struct vm_heap *heap;
 	struct vm_env *target_env;
@@ -1709,6 +1710,7 @@ module_namespace_env(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(module->realm->heap);
 	vm_pin_local(module->realm->heap, &object);
+	vm_pin_local(module->realm->heap, &target);
 
 	/* The environment (rooted by the module), then the object in it. */
 	heap = module->realm->heap;
@@ -1767,6 +1769,7 @@ module_namespace_env(
 			if (status != 0)
 				break;
 		}
+		target = vm_value_cell(target_env);
 		text = vm_string_from_units(heap, sorted[index].name, sorted[index].length);
 		if (text == NULL) {
 			status = ENOMEM;
@@ -1775,9 +1778,9 @@ module_namespace_env(
 		status = vm_key_from_string(heap, text, &table->entries[index].key);
 		if (status != 0)
 			break;
-		table->entries[index].env = target_env;
+		table->entries[index].env = vm_env_of(target);
 		vm_heap_barrier_value(heap, &table->cell, table->entries[index].key);
-		vm_heap_barrier(heap, &table->cell, &target_env->cell);
+		vm_heap_barrier_value(heap, &table->cell, target);
 		table->entries[index].slot = found.namespace ? 0 : found.slot;
 		table->count = (uint32_t)index + 1U;
 	}
