@@ -485,7 +485,7 @@ reader_type(
 	struct shader_spirv_id *id;
 	uint32_t opcode;
 	uint32_t index;
-	uint32_t scalars;
+	uint64_t total;
 	uint32_t member_index;
 
 	/* The type's id. */
@@ -527,7 +527,11 @@ reader_type(
 		id->type_kind = opcode == OP_TYPE_VECTOR ? TYPE_VECTOR : TYPE_MATRIX;
 		id->type = words[2];
 		id->count = words[3];
-		id->scalars = reader->ids[words[2]].scalars * words[3];
+		total = (uint64_t)reader->ids[words[2]].scalars * words[3];
+		if (total > UINT32_MAX)
+			return ENOTSUP;
+
+		id->scalars = (uint32_t)total;
 		break;
 	case OP_TYPE_IMAGE:
 		/* Its sampled type, Dim and whether it is arrayed or multisampled (the image's shape a lookup needs). */
@@ -557,7 +561,11 @@ reader_type(
 		id->type_kind = TYPE_ARRAY;
 		id->type = words[2];
 		id->count = reader->operands[reader->ids[words[3]].first].constant;
-		id->scalars = reader->ids[words[2]].scalars * id->count;
+		total = (uint64_t)reader->ids[words[2]].scalars * id->count;
+		if (total > UINT32_MAX)
+			return ENOTSUP;
+
+		id->scalars = (uint32_t)total;
 		break;
 	case OP_TYPE_RUNTIME_ARRAY:
 		if (length < 3 || words[2] >= reader->bound)
@@ -572,16 +580,19 @@ reader_type(
 		id->first = reader->member_count;
 		if (reader->member_count + id->count > SHADER_SPIRV_MEMBERS)
 			return ENOTSUP;
-		scalars = 0;
+		total = 0;
 		for (member_index = 0; member_index < id->count; member_index++) {
 			member = &reader->members[reader->member_count++];
 			member->type = words[2 + member_index];
 			if (member->type >= reader->bound)
 				return EINVAL;
-			member->scalar_offset = scalars;
-			scalars += reader->ids[member->type].scalars;
+			member->scalar_offset = (uint32_t)total;
+			total += reader->ids[member->type].scalars;
+			if (total > UINT32_MAX)
+				return ENOTSUP;
 		}
-		id->scalars = scalars;
+
+		id->scalars = (uint32_t)total;
 		for (index = 0; index < reader->member_decoration_count; index++) {
 			decoration = &reader->member_decorations[index];
 			if (decoration->structure != words[1] || decoration->member >= id->count)

@@ -1165,8 +1165,9 @@ reader_composite(
 		if (error != 0)
 			return error;
 		count = shader_spirv_scalar_count(reader, words[1]);
-		if (offset + count > parts)
+		if (count > parts || offset > parts - count)
 			return EINVAL;
+
 		for (index = 0; index < count; index++)
 			gathered[total++] = part[offset + index];
 	} else if (opcode == OP_COMPOSITE_INSERT) {
@@ -1183,8 +1184,9 @@ reader_composite(
 		error = shader_spirv_id_operands(reader, words[3], &part, &parts);
 		if (error != 0)
 			return error;
-		if (offset + parts > total)
+		if (parts > total || offset > total - parts)
 			return EINVAL;
+
 		for (index = 0; index < parts; index++)
 			gathered[offset + index] = part[index];
 	} else if (opcode == OP_VECTOR_SHUFFLE) {
