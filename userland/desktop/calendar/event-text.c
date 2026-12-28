@@ -174,7 +174,7 @@ static const struct text_word text_words[] = {
 	{ "の", ' ' }
 };
 
-/* The date expressions, in the order of enum text_date_rule. */
+/* The date expressions, in the order of enum text_date_rule (a name joined into one is put in parentheses). */
 static const char *const text_date_patterns[TEXT_DATE_RULES] = {
 	"R ?(L|[0-9]{1,2}) ?Y ?([0-9]{1,2}) ?M ?([0-9]{1,2}) ?D",
 	"([0-9]{4}) ?Y ?([0-9]{1,2}) ?M ?([0-9]{1,2}) ?D",
@@ -182,12 +182,12 @@ static const char *const text_date_patterns[TEXT_DATE_RULES] = {
 	"([0-9]{4})([-/.])([0-9]{1,2})([-/.])([0-9]{1,2})",
 	"([0-9]{1,2})([/.])([0-9]{1,2})([/.])([0-9]{4})",
 	"([0-9]{1,2})/([0-9]{1,2})",
-	TEXT_MONTH_NAME "\\.? {0,2}([0-9]{1,2})(st|nd|rd|th)?(,? {1,2}([0-9]{4}))?",
-	"([0-9]{1,2})(st|nd|rd|th)?( of)?[- ]{1,2}" TEXT_MONTH_NAME "\\.?(,?[- ]{1,2}([0-9]{4}))?",
+	(TEXT_MONTH_NAME "\\.? {0,2}([0-9]{1,2})(st|nd|rd|th)?(,? {1,2}([0-9]{4}))?"),
+	("([0-9]{1,2})(st|nd|rd|th)?( of)?[- ]{1,2}" TEXT_MONTH_NAME "\\.?(,?[- ]{1,2}([0-9]{4}))?"),
 	"[TUV]",
 	"(day after tomorrow|tomorrow|today|tonight)",
 	"([XZQ] {0,2})?([DMBCEGI])W",
-	"((next|this) {1,2})?" TEXT_WEEKDAY_NAME
+	("((next|this) {1,2})?" TEXT_WEEKDAY_NAME)
 };
 
 /* The time expressions, in the order of enum text_time_rule; each matches only where it is asked to start. */
@@ -286,6 +286,8 @@ cal_text_clean(
 	if (size == 0U) {
 		if (length != 0U)
 			*cut = 1;
+
+		/* Reports an empty text. */
 		return 0U;
 	}
 
@@ -411,6 +413,8 @@ cal_text_title(
 		} else {
 			memcpy(title + used, line + from, count);
 		}
+
+		/* The room it took. */
 		used += count;
 	}
 
@@ -514,6 +518,7 @@ cal_text_day_first(
 	const char *locale)
 {
 	const char *at;
+	const char *month;
 	size_t language;
 	size_t i;
 	int differs;
@@ -527,8 +532,7 @@ cal_text_day_first(
 
 			/* Passes over the conversion's flags, width and modifier. */
 			at++;
-			while (*at != '\0' && strchr("-_0123456789^#EO", *at) != NULL)
-				at++;
+			at += strspn(at, "-_0123456789^#EO");
 
 			/* A '%' at the very end. */
 			if (*at == '\0')
@@ -539,7 +543,8 @@ cal_text_day_first(
 				return 1;
 
 			/* The month comes first (%D and %F write it before the day). */
-			if (strchr("mbBhDF", *at) != NULL)
+			month = strchr("mbBhDF", *at);
+			if (month != NULL)
 				return 0;
 		}
 
@@ -871,7 +876,10 @@ text_before_passes(
 	const char *plain,
 	size_t start)
 {
+	const char *sign;
 	char before;
+	int digit;
+	int small;
 
 	/* Nothing stands before the start of the text. */
 	if (start == 0U)
@@ -879,13 +887,19 @@ text_before_passes(
 
 	/* A number, a word or a sign that goes on into it. */
 	before = plain[start - 1U];
-	if (text_is_digit(before) || text_is_small(before))
+	digit = text_is_digit(before);
+	small = text_is_small(before);
+	if (digit || small)
 		return 0;
-	if (before != '\0' && strchr("./-+$#_=@%\\", before) != NULL)
+	sign = strchr("./-+$#_=@%\\", before);
+	if (before != '\0' && sign != NULL)
 		return 0;
 
 	/* A comma or a colon after a number is part of that number. */
-	if ((before == ',' || before == ':') && start >= 2U && text_is_digit(plain[start - 2U]))
+	digit = 0;
+	if (start >= 2U)
+		digit = text_is_digit(plain[start - 2U]);
+	if ((before == ',' || before == ':') && digit)
 		return 0;
 
 	/* It may stand here. */
@@ -898,7 +912,10 @@ text_after_passes(
 	const char *plain,
 	size_t end)
 {
+	const char *sign;
 	char after;
+	int digit;
+	int small;
 
 	/* The end of the text. */
 	after = plain[end];
@@ -906,13 +923,17 @@ text_after_passes(
 		return 1;
 
 	/* A number, a word or a sign that goes on from it. */
-	if (text_is_digit(after) || text_is_small(after))
+	digit = text_is_digit(after);
+	small = text_is_small(after);
+	if (digit || small)
 		return 0;
-	if (strchr("/:%$+_=@#\\", after) != NULL)
+	sign = strchr("/:%$+_=@#\\", after);
+	if (sign != NULL)
 		return 0;
 
 	/* A point or a comma before a number is part of a longer number. */
-	if ((after == '.' || after == ',') && text_is_digit(plain[end + 1U]))
+	digit = text_is_digit(plain[end + 1U]);
+	if ((after == '.' || after == ',') && digit)
 		return 0;
 
 	/* It may end here. */
@@ -928,7 +949,12 @@ text_date_stands(
 	size_t end)
 {
 	int passes;
+	int digit;
+	int next_digit;
+	int beyond_digit;
 	char after;
+	char next;
+	char beyond;
 
 	/* A day named by one letter or a Japanese weekday stands anywhere. */
 	if (rule == TEXT_JAPANESE_NEAR || rule == TEXT_JAPANESE_WEEKDAY)
@@ -939,9 +965,20 @@ text_date_stands(
 	if (!passes)
 		return 0;
 
-	/* A date ending with the Japanese word for day may be followed by a number (a time). */
+	/* The three characters after the date, as far as the text goes. */
 	after = plain[end];
-	if (text_is_digit(after) &&
+	next = '\0';
+	beyond = '\0';
+	if (after != '\0')
+		next = plain[end + 1U];
+	if (next != '\0')
+		beyond = plain[end + 2U];
+	digit = text_is_digit(after);
+	next_digit = text_is_digit(next);
+	beyond_digit = text_is_digit(beyond);
+
+	/* A date ending with the Japanese word for day may be followed by a number (a time). */
+	if (digit &&
 	    (rule == TEXT_ERA_DAY ||
 	     rule == TEXT_JAPANESE_YEAR_DAY ||
 	     rule == TEXT_JAPANESE_DAY))
@@ -950,8 +987,8 @@ text_date_stands(
 	/* The 'T' of an ISO 8601 date and time. */
 	if (rule == TEXT_YEAR_FIRST_DAY &&
 	    after == 't' &&
-	    text_is_digit(plain[end + 1U]) &&
-	    text_is_digit(plain[end + 2U]))
+	    next_digit &&
+	    beyond_digit)
 		return 1;
 
 	/* What stands after. */
@@ -961,7 +998,7 @@ text_date_stands(
 
 	/* A hyphen before a number joins a range only after some forms of date. */
 	if (after == '-' &&
-	    text_is_digit(plain[end + 1U]) &&
+	    next_digit &&
 	    rule != TEXT_ERA_DAY &&
 	    rule != TEXT_JAPANESE_YEAR_DAY &&
 	    rule != TEXT_JAPANESE_DAY &&
@@ -1021,6 +1058,8 @@ text_date_value(
 		} else {
 			year = text_number(base, &groups[1]);
 		}
+
+		/* The era has no year 0. */
 		if (year == 0)
 			return 0;
 		month = text_number(base, &groups[2]);
@@ -1117,6 +1156,8 @@ text_date_value(
 		year = 0;
 		if (groups[5].rm_so >= 0)
 			year = text_number(base, &groups[5]);
+
+		/* Without such a year the next such day is meant. */
 		if (year >= TEXT_YEAR_FIRST && year <= TEXT_YEAR_LAST) {
 			named = text_fixed_day(year, month, day, date);
 		} else {
@@ -1131,6 +1172,8 @@ text_date_value(
 		year = 0;
 		if (groups[6].rm_so >= 0)
 			year = text_number(base, &groups[6]);
+
+		/* Without such a year the next such day is meant. */
 		if (year >= TEXT_YEAR_FIRST && year <= TEXT_YEAR_LAST) {
 			named = text_fixed_day(year, month, day, date);
 		} else {
@@ -1146,6 +1189,8 @@ text_date_value(
 		} else if (base[groups[0].rm_so] == 'V') {
 			day = 2;
 		}
+
+		/* So many days from today. */
 		*date = *reader->today;
 		cal_add_days(date, day);
 		return 1;
@@ -1160,6 +1205,8 @@ text_date_value(
 		} else if (!differs) {
 			day = 1;
 		}
+
+		/* So many days from today. */
 		*date = *reader->today;
 		cal_add_days(date, day);
 		return 1;
@@ -1495,6 +1542,7 @@ text_find_time(
 	const char *plain;
 	size_t at;
 	char byte;
+	int digit;
 	int passes;
 	int found;
 
@@ -1503,7 +1551,8 @@ text_find_time(
 	for (at = from; at < limit; at++) {
 		/* A digit, the letters for morning, afternoon and noon, or "noon". */
 		byte = plain[at];
-		if (!text_is_digit(byte) &&
+		digit = text_is_digit(byte);
+		if (!digit &&
 		    byte != 'A' &&
 		    byte != 'P' &&
 		    byte != 'O' &&
@@ -1512,7 +1561,10 @@ text_find_time(
 
 		/* What stands before; the 'T' of an ISO 8601 date and time may. */
 		passes = text_before_passes(plain, at);
-		if (at >= 2U && plain[at - 1U] == 't' && text_is_digit(plain[at - 2U]))
+		digit = 0;
+		if (at >= 2U)
+			digit = text_is_digit(plain[at - 2U]);
+		if (digit && plain[at - 1U] == 't')
 			passes = 1;
 		if (at >= 1U && plain[at - 1U] == '~')
 			passes = 0;
@@ -1545,6 +1597,7 @@ text_time_at(
 	size_t word;
 	size_t i;
 	int digits;
+	int digit;
 	int hour;
 	int differs;
 
@@ -1552,6 +1605,8 @@ text_time_at(
 	length = limit - position;
 	if (length > TEXT_WINDOW)
 		length = TEXT_WINDOW;
+
+	/* The characters, ended. */
 	memcpy(window, reader->plain + position, length);
 	window[length] = '\0';
 
@@ -1578,7 +1633,8 @@ text_time_at(
 		hour = 0;
 		for (digits = 0; digits < 2; digits++) {
 			/* Up to two digits. */
-			if (!text_is_digit(window[digits]))
+			digit = text_is_digit(window[digits]);
+			if (!digit)
 				break;
 			hour = hour * 10 + (window[digits] - '0');
 		}
@@ -1699,6 +1755,8 @@ text_clock_value(
 		}
 		hour = text_number(base, &groups[2]);
 	}
+
+	/* The minute, and the "am" or "pm" after the numbers. */
 	if (rule == TEXT_COLON_TIME) {
 		minute = text_number(base, &groups[3]);
 		if (groups[6].rm_so >= 0)
@@ -1731,6 +1789,8 @@ text_clock_value(
 		if (base[mark->rm_so] == 'a')
 			suffix = TEXT_HALF_MORNING;
 	}
+
+	/* The word after sets the half. */
 	if (english) {
 		if (hour < 1 || hour > 12)
 			return 0;

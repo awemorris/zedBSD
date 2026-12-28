@@ -207,10 +207,14 @@ main(
 	void)
 {
 	size_t i;
+#ifdef TEST_ZED
+	int selected;
+#endif
 
 #ifdef TEST_ZED
 	/* Characters of several bytes, as on the target. */
-	if (!test_use_utf8()) {
+	selected = test_use_utf8();
+	if (!selected) {
 		printf("FAIL: the host has no UTF-8 locale\n");
 		return 1;
 	}
@@ -264,6 +268,7 @@ test_reading(
 	char answer[64];
 	int cut;
 	int error;
+	int differs;
 
 	/* The day the row is read on. */
 	today.year = 2026;
@@ -279,7 +284,8 @@ test_reading(
 	cal_text_clean(clean, sizeof(clean), row->text, strlen(row->text), &cut);
 	error = cal_text_when(clean, &today, row->day_first, &when);
 	test_answer(answer, error, &when);
-	if (strcmp(answer, row->wanted) != 0) {
+	differs = strcmp(answer, row->wanted);
+	if (differs) {
 		printf("FAIL row %d: \"%s\": wanted \"%s\", got \"%s\"\n", row->number, row->text, row->wanted, answer);
 		test_failures++;
 	}
@@ -507,6 +513,7 @@ test_no_memory(
 	long left;
 	long reported;
 	int error;
+	int differs;
 
 	today.year = 2026;
 	today.month = 12;
@@ -524,7 +531,8 @@ test_no_memory(
 			reported++;
 			test_expect("no memory reads nothing", when.has_date == 0 && when.has_time == 0);
 		} else {
-			test_expect("no memory answer", strcmp(answer, "2027-01-08 14:00-15:30") == 0);
+			differs = strcmp(answer, "2027-01-08 14:00-15:30");
+			test_expect("no memory answer", differs == 0);
 		}
 
 		/* The reading made fewer allocations than that: all were tried. */
