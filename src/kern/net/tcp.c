@@ -683,16 +683,20 @@ struct tcp_syn_offer {
 /*
  * What tcp_segment_input has read of a segment on an established
  * connection, for the receive fast path (tcp_input_fast): its sequence and
- * acknowledgement numbers, flags, header length, payload bytes (all of
- * them, for a packet GRO merged), segments (1 unless merged) and whether it
- * carries timestamps, with its TSval.
+ * acknowledgement numbers, flags, header length, payload bytes, segments
+ * and whether it carries timestamps, with its TSval.  A packet GRO merged
+ * comes with its segments' count and all their payload (the head's own in
+ * head_payload), and window_sequence is its last segment's sequence number,
+ * which the window came with (the sequence, for one segment).
  */
 struct tcp_input_facts {
 	uint32_t sequence;
 	uint32_t acknowledgement;
+	uint32_t window_sequence;
 	uint8_t flags;
 	size_t header_length;
 	size_t payload_length;
+	size_t head_payload;
 	unsigned segments;
 	int timestamped;
 	uint32_t timestamp;
@@ -1572,6 +1576,7 @@ static int tcp6_input(struct packet_buf *packet, const struct in6_addr *source, 
 static int tcp_segment_input(struct packet_buf *packet, const struct tcp_segment_addresses *addresses);
 static int tcp_input_fast(struct tcp_endpoint *endpoint, struct packet_buf *packet, const struct tcp_wire *tcp, const struct tcp_input_facts *facts);
 static int tcp_input_fast_takes_locked(const struct tcp_endpoint *endpoint, const struct tcp_wire *tcp, const struct tcp_input_facts *facts, uint64_t now);
+static size_t tcp_input_fast_queue_locked(struct tcp_endpoint *endpoint, struct packet_buf *packet, struct packet_buf **spent, unsigned *refused);
 static int tcp_gro_split_input(struct packet_buf *packet, const struct tcp_segment_addresses *addresses);
 static int tcp_enqueue_merged(struct tcp_endpoint *endpoint, struct packet_buf *packet, size_t *bytes, unsigned *refused);
 static int tcp6_route(struct tcp_endpoint *endpoint, struct net_device **device, struct in6_addr *source);
@@ -16547,9 +16552,11 @@ tcp_segment_input(
 	if (state == TCP_ESTABLISHED) {
 		facts.sequence = sequence;
 		facts.acknowledgement = acknowledgement;
+		facts.window_sequence = window_sequence;
 		facts.flags = flags;
 		facts.header_length = header_length;
 		facts.payload_length = payload_length;
+		facts.head_payload = head_payload;
 		facts.segments = segments;
 		facts.timestamped = timestamped;
 		facts.timestamp = timestamp;
@@ -17806,7 +17813,8 @@ fin_done:
  * The receive fast path: takes a segment carrying the next data in order on
  * an established connection that has nothing of its own out, with nothing
  * that any step of tcp_segment_input would have to decide, and does in one
- * hold of the socket lock what those steps would do to it.  Reports whether
+ * hold of the socket lock what those steps would do to it.  A packet GRO
+ * merged is taken whole the same way.  Reports whether
  * it took it, the packet then consumed; 0 leaves the packet and the
  * connection as they were.
  */
@@ -17822,19 +17830,22 @@ tcp_input_fast(
 	unsigned long irq;
 	uint64_t now;
 	uint64_t prior_delivered;
+	struct packet_buf *spent;
+	struct packet_buf *following;
+	size_t queued;
+	unsigned refused;
 	unsigned owed;
+	uint8_t note_flags;
 	void *pulled;
 	int listing;
 	int allowed;
-	int copied;
 	int takes;
-	int error;
 
-	/* Only one segment with data. */
-	if (facts->segments != 1U || facts->payload_length == 0)
+	/* Only data. */
+	if (facts->payload_length == 0)
 		return 0;
 
-	/* Only an ACK, at most with a PSH, and no AE bit. */
+	/* Only an ACK, at most with a PSH, and no AE bit (GRO merged only segments with these, a PSH on the last). */
 	if ((facts->flags & (uint8_t)~TCP_PSH) != TCP_ACK)
 		return 0;
 	if ((tcp->data_offset & TCP_AE_BIT) != 0)
@@ -17902,9 +17913,9 @@ tcp_input_fast(
 	endpoint->tcp.retransmit_refused = 0;
 
 	/* The window is the one already held; a newer segment moves the point it came from. */
-	allowed = tcp_send_window_update_allowed_locked(endpoint, facts->sequence, facts->acknowledgement);
+	allowed = tcp_send_window_update_allowed_locked(endpoint, facts->window_sequence, facts->acknowledgement);
 	if (allowed) {
-		endpoint->tcp.send_window_sequence = facts->sequence;
+		endpoint->tcp.send_window_sequence = facts->window_sequence;
 		endpoint->tcp.send_window_acknowledgement = facts->acknowledgement;
 
 		/* A closed window is counted for net.tcpstats. */
@@ -17917,45 +17928,117 @@ tcp_input_fast(
 		(void)tcp_rack_detect_locked(endpoint, 0);
 	tcp_rate_ack_locked(endpoint, prior_delivered);
 
+	/*
+	 * The peer's segment size is measured from the segment as it came (a
+	 * merged packet's head stands for the segments' size; its flags lack
+	 * the last segment's PSH, so none is read from them).
+	 */
+	note_flags = facts->flags;
+	if (facts->segments > 1U)
+		note_flags = (uint8_t)(note_flags & ~TCP_PSH);
+	tcp_receive_segment_note_locked(endpoint, (uint32_t)facts->head_payload, note_flags);
+
 	/* The payload goes on the queue, receive_next past it; the queue was asked whether it takes it. */
-	tcp_receive_segment_note_locked(endpoint, (uint32_t)facts->payload_length, facts->flags);
+	queued = tcp_input_fast_queue_locked(endpoint, packet, &spent, &refused);
 	owed = 0;
 	listing = 0;
-	error = socket_enqueue_stream_locked(socket, packet, &endpoint->tcp.receive_next, &copied);
-	if (error == 0) {
-		endpoint->tcp.counters.data_bytes_in += facts->payload_length;
+	if (queued != 0) {
+		endpoint->tcp.counters.data_bytes_in += queued;
 		endpoint->tcp.last_data_in_ticks = now;
 		endpoint->tcp.ecn_handshake_ace = 0;
 
 		/* It may end a measurement of the receive buffer's sizing. */
 		tcp_receive_tune_locked(endpoint);
-
-		/* It is owed an acknowledgement. */
-		owed = tcp_ack_owe_locked(endpoint, facts->segments, &listing);
-	} else {
-		/* Refused after all: freed, and the peer sends it again. */
-		copied = 1;
-		endpoint->tcp.counters.receive_refused += facts->segments;
 	}
+
+	/* A segment the queue had no room for is counted; all taken, they are owed an acknowledgement. */
+	if (refused != 0)
+		endpoint->tcp.counters.receive_refused += refused;
+	else
+		owed = tcp_ack_owe_locked(endpoint, facts->segments, &listing);
 
 	spin_unlock_irqrestore(&socket->lock, irq);
 
-	/* A packet the queue did not keep. */
-	if (copied)
-		packet_buf_free(packet);
-
-	/* A refusal is answered at once with what was taken so far. */
-	if (error != 0) {
-		(void)tcp_send_ack(endpoint, 0);
-		return 1;
+	/* The packets the queue did not keep. */
+	while (spent != NULL) {
+		following = spent->gro_next;
+		spent->gro_next = NULL;
+		packet_buf_free(spent);
+		spent = following;
 	}
 
-	/* Tells the pollers, then acknowledges or delays the acknowledgement. */
-	socket_poll_notify(socket);
-	tcp_ack_owed_send(endpoint, owed, listing);
+	/* Tells the pollers of what was queued. */
+	if (queued != 0)
+		socket_poll_notify(socket);
+
+	/* A refusal is answered at once with what was taken so far; else acknowledges, now or delayed. */
+	if (refused != 0)
+		(void)tcp_send_ack(endpoint, 0);
+	else
+		tcp_ack_owed_send(endpoint, owed, listing);
 
 	/* Succeeded: taken. */
 	return 1;
+}
+
+/*
+ * Queues on the receive stream the payloads of a packet the receive fast
+ * path takes, the head's header off and after it those GRO chained to it,
+ * each as its own packet and receive_next past it.  Those after a payload
+ * the queue refused are refused too, since queued they would leave a gap.
+ * The packets the queue did not keep (their bytes copied into the waiting
+ * one, or refused) are chained on *spent for the caller to free; *refused
+ * counts the segments refused.  Reports the bytes queued.  The caller holds
+ * the socket lock.
+ */
+static size_t
+tcp_input_fast_queue_locked(
+	struct tcp_endpoint *endpoint,
+	struct packet_buf *packet,
+	struct packet_buf **spent,
+	unsigned *refused)
+{
+	struct packet_buf *segment;
+	struct packet_buf *following;
+	size_t length;
+	size_t queued;
+	int copied;
+	int error;
+
+	/* Each payload in turn, detached from the others. */
+	*spent = NULL;
+	*refused = 0;
+	queued = 0;
+	segment = packet;
+	while (segment != NULL) {
+		following = segment->gro_next;
+		segment->gro_next = NULL;
+		segment->gro_segs = 0;
+		length = segment->length;
+		copied = 0;
+		error = ENOBUFS;
+		if (*refused == 0) {
+			error = socket_enqueue_stream_locked(&endpoint->tcp.inet.socket, segment,
+			    &endpoint->tcp.receive_next, &copied);
+		}
+
+		/* Counts what was taken, and what was not. */
+		if (error == 0)
+			queued += length;
+		else
+			*refused += 1U;
+
+		/* One the queue did not keep waits to be freed. */
+		if (error != 0 || copied) {
+			segment->gro_next = *spent;
+			*spent = segment;
+		}
+
+		segment = following;
+	}
+
+	/* Succeeded: the bytes queued. */
+	return queued;
 }
 
 /*
