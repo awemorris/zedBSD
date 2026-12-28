@@ -281,7 +281,6 @@ ja_core_touch_model(
 	struct ja_core *core)
 {
 	struct kl_thread_options options;
-	int error;
 
 	/* Nothing to touch without an open table, or if a thread was already started. */
 	if (core->convert == NULL || core->touch_thread != NULL)
@@ -293,9 +292,7 @@ ja_core_touch_model(
 	options.run = engine_touch_model;
 	options.argument = &core->model;
 	options.priority = KL_THREAD_PRIORITY_LOW;
-	error = kl_thread_start(&options, &core->touch_thread);
-	if (error != 0)
-		core->touch_thread = NULL;
+	(void)kl_thread_start(&options, &core->touch_thread);
 }
 
 /*

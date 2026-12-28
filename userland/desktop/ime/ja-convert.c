@@ -10,9 +10,9 @@
  * optional table of words, and computes the word left of a segment.
  *
  * The table's lattice and the working buffers are allocated once when the
- * engine opens so that converting allocates nothing.  Until the table is
- * wired into splitting and candidate listing, every split and candidate list
- * goes through the dictionaries alone.
+ * engine opens so that converting allocates nothing.  Every split and
+ * candidate list goes through the dictionaries alone; the table gives only
+ * the word left of a segment.
  */
 
 #include "ja.h"
