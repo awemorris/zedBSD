@@ -183,6 +183,7 @@ static int software_group(const struct paint_list *list, struct text_system *tex
 static void software_group_over(struct paint_bitmap *bitmap, int first_x, int first_y, int width, int height, const float *pixels, const float *alpha);
 static int software_filter_colors(float *pixels, float *alpha, int width, int height, const struct css_filter *filters, int filter_count, int run, float origin_x, float origin_y);
 static int software_filter_program(float *pixels, float *alpha, int width, int height, const struct svg_filter_program *program, float origin_x, float origin_y);
+static int software_program_box(const struct svg_filter_program *program, int box[4]);
 static void software_filter_fade(const struct paint_item *group, float *alpha, size_t count);
 static void software_filter_outset(const struct css_filter *filters, int filter_count, int run, int *left, int *top, int *right, int *bottom);
 static float software_sigma(float length);
@@ -849,6 +850,8 @@ software_filter_colors(
  * Runs a <filter>'s program on a group's pixels (colors not premultiplied, and
  * alphas), the SourceGraphic cut to the filter region, the result cut to it.
  * origin_x and origin_y are where the program's lengths start in the pixels.
+ * The program computes on the part of the pixels it can draw in or read
+ * (software_program_box); the others turn transparent, as it leaves them.
  */
 static int
 software_filter_program(
@@ -864,17 +867,30 @@ software_filter_program(
 	float *pixel;
 	size_t count;
 	size_t index;
+	size_t at;
 	float cover;
 	float value;
+	int box[4];
 	int region[4];
 	int at_x;
 	int at_y;
+	int left;
+	int top;
+	int right;
+	int bottom;
 	int channel;
+	int bounded;
 	int error;
+	int x;
+	int y;
 
 	/* A picture of no pixel has nothing to filter (the frame's budget keeps a large one out). */
 	count = (size_t)width * (size_t)height;
 	if (count == 0U)
+		return 0;
+
+	/* A program that is not applied leaves the pixels. */
+	if (program->refused)
 		return 0;
 
 	/* The origin on a whole pixel, kept within what a picture's place may be. */
@@ -883,52 +899,146 @@ software_filter_program(
 	at_x = (int)lroundf(origin_x);
 	at_y = (int)lroundf(origin_y);
 
-	/* The pixels as the program's picture: premultiplied. */
-	error = svg_filter_image_make(&picture, width, height);
+	/* The part of the pixels the program computes on; a program with no step draws nothing. */
+	left = 0;
+	top = 0;
+	right = width;
+	bottom = height;
+	bounded = software_program_box(program, box);
+	if (bounded) {
+		if (box[0] + at_x > left)
+			left = box[0] + at_x;
+		if (box[1] + at_y > top)
+			top = box[1] + at_y;
+		if (box[2] + at_x < right)
+			right = box[2] + at_x;
+		if (box[3] + at_y < bottom)
+			bottom = box[3] + at_y;
+	}
+	if (program->step_count == 0 || right <= left || bottom <= top) {
+		memset(pixels, 0, count * 3U * sizeof(float));
+		memset(alpha, 0, count * sizeof(float));
+		return 0;
+	}
+
+	/* The pixels of that part as the program's picture: premultiplied. */
+	error = svg_filter_image_make(&picture, right - left, bottom - top);
 	if (error != 0)
 		return error;
-	for (index = 0; index < count; index++) {
-		pixel = &picture.pixels[4U * index];
-		for (channel = 0; channel < 3; channel++)
-			pixel[channel] = pixels[3U * index + (size_t)channel] * alpha[index];
-		pixel[3] = alpha[index];
+	for (y = top; y < bottom; y++) {
+		for (x = left; x < right; x++) {
+			index = (size_t)y * (size_t)width + (size_t)x;
+			at = (size_t)(y - top) * (size_t)picture.width + (size_t)(x - left);
+			pixel = &picture.pixels[4U * at];
+			for (channel = 0; channel < 3; channel++)
+				pixel[channel] = pixels[3U * index + (size_t)channel] * alpha[index];
+			pixel[3] = alpha[index];
+		}
 	}
 
 	/* The SourceGraphic is what is inside the filter region. */
 	svg_filter_program_region_box(program, region);
-	region[0] += at_x;
-	region[1] += at_y;
-	region[2] += at_x;
-	region[3] += at_y;
+	region[0] += at_x - left;
+	region[1] += at_y - top;
+	region[2] += at_x - left;
+	region[3] += at_y - top;
 	svg_filter_crop(&picture, region);
-	error = svg_filter_program_run(program, &picture, at_x, at_y);
+	error = svg_filter_program_run(program, &picture, at_x - left, at_y - top);
 	if (error != 0) {
 		svg_filter_image_free(&picture);
 		return error;
 	}
 
-	/* Back to colors that are not premultiplied, every value in 0..1. */
-	for (index = 0; index < count; index++) {
-		pixel = &picture.pixels[4U * index];
-		cover = pixel[3];
-		if (!(cover > 0.0f))
-			cover = 0.0f;
-		if (cover > 1.0f)
-			cover = 1.0f;
-		alpha[index] = cover;
-		for (channel = 0; channel < 3; channel++) {
-			value = cover > 0.0f ? pixel[channel] / cover : 0.0f;
-			if (!(value > 0.0f))
-				value = 0.0f;
-			if (value > 1.0f)
-				value = 1.0f;
-			pixels[3U * index + (size_t)channel] = value;
+	/* Back to colors that are not premultiplied, every value in 0..1; outside the part all is transparent. */
+	memset(pixels, 0, count * 3U * sizeof(float));
+	memset(alpha, 0, count * sizeof(float));
+	for (y = top; y < bottom; y++) {
+		for (x = left; x < right; x++) {
+			index = (size_t)y * (size_t)width + (size_t)x;
+			at = (size_t)(y - top) * (size_t)picture.width + (size_t)(x - left);
+			pixel = &picture.pixels[4U * at];
+			cover = pixel[3];
+			if (!(cover > 0.0f))
+				cover = 0.0f;
+			if (cover > 1.0f)
+				cover = 1.0f;
+			alpha[index] = cover;
+			for (channel = 0; channel < 3; channel++) {
+				value = cover > 0.0f ? pixel[channel] / cover : 0.0f;
+				if (!(value > 0.0f))
+					value = 0.0f;
+				if (value > 1.0f)
+					value = 1.0f;
+				pixels[3U * index + (size_t)channel] = value;
+			}
 		}
 	}
 	svg_filter_image_free(&picture);
 
 	/* Succeeded: the pixels are the filter's result. */
 	return 0;
+}
+
+/*
+ * Finds the box from its origin that a program computes on (left, top, right,
+ * bottom): its filter region and each step's box (a scaled one may stand past
+ * the scaled region by the rounding), widened by its shadows' offsets, as a
+ * shadow blurs before it moves and so reads that far outside.  Returns 0 for
+ * one that computes on the whole of any picture (a step with no box of its
+ * own, or an offset past any screen).
+ */
+static int
+software_program_box(
+	const struct svg_filter_program *program,
+	int box[4])
+{
+	const struct svg_filter_step *steps;
+	const struct svg_filter_step *step;
+	float shift_x;
+	float shift_y;
+	int grow_x;
+	int grow_y;
+	int index;
+
+	/* The region, then what each step draws and reads. */
+	svg_filter_program_region_box(program, box);
+	steps = svg_filter_program_steps(program);
+	grow_x = 0;
+	grow_y = 0;
+	for (index = 0; index < program->step_count; index++) {
+		step = &steps[index];
+		if (!step->cropped)
+			return 0;
+		if (step->box[2] > step->box[0] && step->box[3] > step->box[1]) {
+			if (step->box[0] < box[0])
+				box[0] = step->box[0];
+			if (step->box[1] < box[1])
+				box[1] = step->box[1];
+			if (step->box[2] > box[2])
+				box[2] = step->box[2];
+			if (step->box[3] > box[3])
+				box[3] = step->box[3];
+		}
+		if (step->kind != SVG_FILTER_STEP_SHADOW)
+			continue;
+
+		/* How far the shadow is read from past what it is laid on. */
+		shift_x = fabsf(step->shift[0]);
+		shift_y = fabsf(step->shift[1]);
+		if (!(shift_x < SOFTWARE_SHIFT_MAX) || !(shift_y < SOFTWARE_SHIFT_MAX))
+			return 0;
+		if ((int)ceilf(shift_x) > grow_x)
+			grow_x = (int)ceilf(shift_x);
+		if ((int)ceilf(shift_y) > grow_y)
+			grow_y = (int)ceilf(shift_y);
+	}
+
+	/* The shadows' reach on each side. */
+	box[0] -= grow_x;
+	box[1] -= grow_y;
+	box[2] += grow_x;
+	box[3] += grow_y;
+	return 1;
 }
 
 /* Applies the opacity of a group with a filter's program to its filtered pixels' alphas (its items are not faded). */
