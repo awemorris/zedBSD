@@ -329,7 +329,7 @@ static const struct parser_pseudo_name parser_pseudo_functions[] = {
 static size_t parser_skip_block(const struct css_token *tokens, size_t count, size_t index);
 static int parser_block_closer(int type);
 static int parser_declaration_value(struct token_range value, int custom);
-static int parser_whole_curly_decl(const struct css_token *tokens, size_t count, size_t start, size_t *end_out);
+static int parser_whole_curly_decl(const struct css_token *tokens, size_t count, size_t colon, size_t *end_out);
 static int parser_var_arguments(const struct css_token *tokens, size_t count, size_t index);
 static size_t parser_skip_at_rule(const struct css_token *tokens, size_t count, size_t index);
 static int parser_rules(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
@@ -1401,7 +1401,9 @@ parser_resolve_property_initial(
 		}
 		if (target >= rule->initial_count)
 			continue;
-		raw = vm_string_from_units(sheet->heap, rule->initial[target].text, rule->initial[target].length);
+
+		/* Allocates a fixed string so a GC inside the resolver cannot relocate it. */
+		raw = vm_string_fixed_units(sheet->heap, rule->initial[target].text, rule->initial[target].length);
 		if (raw == NULL)
 			return ENOMEM;
 		resolved = NULL;
@@ -1555,8 +1557,13 @@ css_skip_block(
 	size_t count,
 	size_t index)
 {
+	size_t end;
+
 	/* Delegates to the sheet parser's balanced block scanner. */
-	return parser_skip_block(tokens, count, index);
+	end = parser_skip_block(tokens, count, index);
+
+	/* Succeeded: reports the index immediately after the block. */
+	return end;
 }
 
 /*
@@ -1617,12 +1624,12 @@ parser_declaration_value(
 	return 1;
 }
 
-/* Tells whether a standard declaration at start has a single top-level brace block as its whole value. */
+/* Tells whether a standard declaration whose colon is at colon has a single top-level brace block as its whole value. */
 static int
 parser_whole_curly_decl(
 	const struct css_token *tokens,
 	size_t count,
-	size_t start,
+	size_t colon,
 	size_t *end_out)
 {
 	size_t pos;
@@ -1630,17 +1637,8 @@ parser_whole_curly_decl(
 	size_t bang;
 	int is_important;
 
-	/* Expects an identifier, optional whitespace, and a colon. */
-	if (start >= count || tokens[start].type != CSS_TOKEN_IDENT)
-		return 0;
-	pos = start + 1U;
-	while (pos < count && tokens[pos].type == CSS_TOKEN_WHITESPACE)
-		pos++;
-	if (pos >= count || tokens[pos].type != CSS_TOKEN_COLON)
-		return 0;
-
 	/* Expects a top-level opening brace immediately after the colon and whitespace. */
-	pos++;
+	pos = colon + 1U;
 	while (pos < count && tokens[pos].type == CSS_TOKEN_WHITESPACE)
 		pos++;
 	if (pos >= count || tokens[pos].type != CSS_TOKEN_OPEN_CURLY)
@@ -3453,13 +3451,18 @@ parser_style_rule(
 		position = index + 1U;
 		while (position < block.count && block.tokens[position].type == CSS_TOKEN_WHITESPACE)
 			position++;
-		custom = position < block.count && block.tokens[position].type == CSS_TOKEN_COLON &&
-		    block.tokens[index].type == CSS_TOKEN_IDENT && block.tokens[index].length >= 2U &&
-		    block.tokens[index].text[0] == '-' && block.tokens[index].text[1] == '-';
-		end = 0;
+		custom = 0;
+		end = 0U;
 		whole_curly = 0;
-		if (!custom)
-			whole_curly = parser_whole_curly_decl(block.tokens, block.count, index, &end);
+		if (position < block.count && block.tokens[position].type == CSS_TOKEN_COLON &&
+		    block.tokens[index].type == CSS_TOKEN_IDENT) {
+			if (block.tokens[index].length >= 2U &&
+			    block.tokens[index].text[0] == '-' && block.tokens[index].text[1] == '-') {
+				custom = 1;
+			} else {
+				whole_curly = parser_whole_curly_decl(block.tokens, block.count, position, &end);
+			}
+		}
 		if (whole_curly) {
 			open = block.count;
 			position = end > 0 && block.tokens[end - 1U].type == CSS_TOKEN_SEMICOLON ? end - 1U : end;
@@ -4882,6 +4885,7 @@ parser_view_transition_argument(
 	size_t end;
 	size_t position;
 	int named;
+	int disallowed;
 
 	compound->pseudo_name = NULL;
 	compound->pseudo_class_count = 0;
@@ -4900,9 +4904,8 @@ parser_view_transition_argument(
 	named = 0;
 	if (position < end - 1U && tokens[position].type == CSS_TOKEN_IDENT) {
 		/* The words a <custom-ident> cannot be. */
-		if (css_ident_equal(&tokens[position], "default") || css_ident_equal(&tokens[position], "unset") ||
-		    css_ident_equal(&tokens[position], "initial") || css_ident_equal(&tokens[position], "inherit") ||
-		    css_ident_equal(&tokens[position], "revert") || css_ident_equal(&tokens[position], "revert-layer"))
+		disallowed = parser_ident_disallowed_custom(&tokens[position]);
+		if (disallowed)
 			return EINVAL;
 		compound->pseudo_name = parser_atom(heap, &tokens[position], 0);
 		if (compound->pseudo_name == NULL)
@@ -6972,16 +6975,30 @@ parser_syntax_matches_single(
 		return 1;
 	if (count == 0U)
 		return 0;
-	if (component->kind == CSS_SYNTAX_COLOR)
-		return css_parse_color(tokens, count, &color) == 0 || parser_color_with_current(tokens, count);
-	if (component->kind == CSS_SYNTAX_URL)
-		return parser_matches_url(tokens, count);
+	if (component->kind == CSS_SYNTAX_COLOR) {
+		matched = css_parse_color(tokens, count, &color) == 0;
+		if (matched)
+			return 1;
+		matched = parser_color_with_current(tokens, count);
+		return matched;
+	}
+	if (component->kind == CSS_SYNTAX_URL) {
+		matched = parser_matches_url(tokens, count);
+		return matched;
+	}
 	if (component->kind == CSS_SYNTAX_IMAGE) {
 		matched = parser_matches_url(tokens, count);
 		if (matched)
 			return 1;
-		return tokens[0].type == CSS_TOKEN_FUNCTION && parser_unit_among(&tokens[0], parser_image_functions) &&
-		    parser_component_span(tokens, count) == count;
+		if (tokens[0].type != CSS_TOKEN_FUNCTION)
+			return 0;
+		matched = parser_unit_among(&tokens[0], parser_image_functions);
+		if (!matched)
+			return 0;
+		span = parser_component_span(tokens, count);
+		if (span == count)
+			return 1;
+		return 0;
 	}
 	if (component->kind == CSS_SYNTAX_TRANSFORM_FUNCTION) {
 		matched = css_transform_fn_valid(tokens, count);
@@ -7004,17 +7021,30 @@ parser_syntax_matches_single(
 			functions++;
 			index += span;
 		}
-		return functions > 0U;
+		if (functions > 0U)
+			return 1;
+		return 0;
 	}
-	if (component->kind == CSS_SYNTAX_STRING)
-		return count == 1U && tokens[0].type == CSS_TOKEN_STRING;
-	if (component->kind == CSS_SYNTAX_CUSTOM_IDENT)
-		return count == 1U && tokens[0].type == CSS_TOKEN_IDENT && !parser_ident_disallowed_custom(&tokens[0]);
+	if (component->kind == CSS_SYNTAX_STRING) {
+		if (count == 1U && tokens[0].type == CSS_TOKEN_STRING)
+			return 1;
+		return 0;
+	}
+	if (component->kind == CSS_SYNTAX_CUSTOM_IDENT) {
+		if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT)
+			return 0;
+		matched = parser_ident_disallowed_custom(&tokens[0]);
+		if (matched)
+			return 0;
+		return 1;
+	}
 	if (component->kind == CSS_SYNTAX_LITERAL) {
 		if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT || tokens[0].length != component->ident_length)
 			return 0;
-		return component->ident_length == 0U ||
-		    memcmp(tokens[0].text, component->ident, component->ident_length * sizeof(uint16_t)) == 0;
+		if (component->ident_length == 0U)
+			return 1;
+		matched = memcmp(tokens[0].text, component->ident, component->ident_length * sizeof(uint16_t)) == 0;
+		return matched;
 	}
 
 	/* Numeric, dimension, and percentage kinds accept one token or one math function. */
@@ -7511,9 +7541,13 @@ css_sheet_create_property(
 		error = EINVAL;
 	if (error == 0 && rule->initial_count != 0U) {
 		match_ok = css_syntax_matches_rule(rule, rule->initial, rule->initial_count);
-		indep_ok = parser_value_independent(rule->initial, rule->initial_count, rule->syntax != CSS_SYNTAX_ANY);
-		if (!match_ok || !indep_ok)
+		if (!match_ok) {
 			error = EINVAL;
+		} else {
+			indep_ok = parser_value_independent(rule->initial, rule->initial_count, rule->syntax != CSS_SYNTAX_ANY);
+			if (!indep_ok)
+				error = EINVAL;
+		}
 	}
 	if (error == 0 && rule->initial_count != 0U)
 		error = parser_initial_computed(&made->arena, rule);
@@ -7544,12 +7578,14 @@ struct parser_property_parsed {
 	struct css_property_rule rule;
 };
 
-/* Tells whether a descriptor value ends with !important, which @property descriptors reject. */
+/* Tells whether a descriptor value ends with top-level !important (not inside an unclosed block). */
 static int
 parser_descriptor_important(
 	struct token_range value)
 {
 	size_t index;
+	size_t depth;
+	int type;
 	int is_important;
 
 	if (value.count < 2U)
@@ -7560,9 +7596,28 @@ parser_descriptor_important(
 	is_important = css_ident_equal(&value.tokens[index], "important");
 	if (!is_important)
 		return 0;
+
+	/* Ignores !important when an unclosed block leaves the trailing tokens nested. */
+	depth = 0U;
+	for (index = 0U; index < value.count; index++) {
+		type = value.tokens[index].type;
+		if (type == CSS_TOKEN_OPEN_PAREN || type == CSS_TOKEN_OPEN_SQUARE ||
+		    type == CSS_TOKEN_FUNCTION || type == CSS_TOKEN_OPEN_CURLY)
+			depth++;
+		else if ((type == CSS_TOKEN_CLOSE_PAREN || type == CSS_TOKEN_CLOSE_SQUARE ||
+		    type == CSS_TOKEN_CLOSE_CURLY) && depth > 0U)
+			depth--;
+	}
+	if (depth != 0U)
+		return 0;
+
+	/* Checks for a preceding '!' delimiter before optional whitespace. */
+	index = value.count - 1U;
 	while (index > 0U && value.tokens[index - 1U].type == CSS_TOKEN_WHITESPACE)
 		index--;
-	return index > 0U && value.tokens[index - 1U].type == CSS_TOKEN_DELIM && value.tokens[index - 1U].delim == '!';
+	if (index > 0U && value.tokens[index - 1U].type == CSS_TOKEN_DELIM && value.tokens[index - 1U].delim == '!')
+		return 1;
+	return 0;
 }
 
 /*
@@ -7648,8 +7703,6 @@ parser_property_parse(
 			is_imp = parser_descriptor_important(value);
 			if (!is_imp) {
 				is_syntax = css_ident_equal(&body[at], "syntax");
-				is_inherits = css_ident_equal(&body[at], "inherits");
-				is_initial = css_ident_equal(&body[at], "initial-value");
 				if (is_syntax) {
 					if (value.count == 1U && value.tokens[0].type == CSS_TOKEN_STRING) {
 						error = parser_syntax_parse(arena, value.tokens[0].text, value.tokens[0].length,
@@ -7665,20 +7718,28 @@ parser_property_parse(
 							have_syntax = 1;
 						}
 					}
-				} else if (is_inherits) {
-					if (value.count == 1U && value.tokens[0].type == CSS_TOKEN_IDENT) {
-						is_true = css_ident_equal(&value.tokens[0], "true");
-						is_false = css_ident_equal(&value.tokens[0], "false");
-						if (is_true || is_false) {
-							parsed->rule.inherits = is_true;
-							have_inherits = 1;
+				} else {
+					is_inherits = css_ident_equal(&body[at], "inherits");
+					if (is_inherits) {
+						if (value.count == 1U && value.tokens[0].type == CSS_TOKEN_IDENT) {
+							is_true = css_ident_equal(&value.tokens[0], "true");
+							is_false = 0;
+							if (!is_true)
+								is_false = css_ident_equal(&value.tokens[0], "false");
+							if (is_true || is_false) {
+								parsed->rule.inherits = is_true;
+								have_inherits = 1;
+							}
 						}
-					}
-				} else if (is_initial) {
-					decl_ok = value.count == 0U ? 1 : parser_declaration_value(value, 1);
-					if (decl_ok) {
-						parsed->initial = value;
-						parsed->have_initial = 1;
+					} else {
+						is_initial = css_ident_equal(&body[at], "initial-value");
+						if (is_initial) {
+							decl_ok = value.count == 0U ? 1 : parser_declaration_value(value, 1);
+							if (decl_ok) {
+								parsed->initial = value;
+								parsed->have_initial = 1;
+							}
+						}
 					}
 				}
 			}

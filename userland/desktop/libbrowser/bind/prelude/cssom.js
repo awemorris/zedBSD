@@ -291,7 +291,7 @@
     // Tells whether s[i..j] begins a custom property declaration (--name:).
     function isCustomDeclStart(s, i, j) {
       var head = trim(withoutComments(STR_SLICE(s, i, j)));
-      return RE_TEST(/^--(?:[-A-Za-z0-9_]|[^\x00-\x7f]|\\[\s\S])+\s*:/, head);
+      return RE_TEST(/^--(?:[-A-Za-z0-9_]|[^\x00-\x7f]|\\[\s\S])*\s*:/, head);
     }
     // Tells whether s[i..j] is a standard property name and ':' whose value is one whole '{...}' block up to ';' or end; returns that end or -1.
     function wholeCurlyDeclEnd(s, i, j) {
@@ -309,7 +309,7 @@
       return -1;
     }
     // The items of a block: declaration runs and nested rules, in order.
-    function parseItems(body) {
+    function parseItems(body, allowDecls) {
       var items = [], i = 0, n = body.length, j, end, run = null;
       function flush() { if (run !== null) { ARR_PUSH(items, { decls: run }); run = null; } }
       while (i < n) {
@@ -331,11 +331,11 @@
           break;
         }
         if (body[j] === '{') {
-          if (body[i] !== '@' && isCustomDeclStart(body, i, j)) {
+          if (allowDecls && body[i] !== '@' && isCustomDeclStart(body, i, j)) {
             end = scanDeclEnd(body, i);
             run = (run === null ? '' : run + ';') + STR_SLICE(body, i, end);
             i = end < n ? end + 1 : n;
-          } else if (body[i] !== '@' && (end = wholeCurlyDeclEnd(body, i, j)) >= 0) {
+          } else if (allowDecls && body[i] !== '@' && (end = wholeCurlyDeclEnd(body, i, j)) >= 0) {
             run = (run === null ? '' : run + ';') + STR_SLICE(body, i, end);
             i = end < n ? end + 1 : n;
           } else {
@@ -395,7 +395,7 @@
         isCustom = RE_TEST(/^--/, name);
         if (!isCustom && STR_LOWER(name) !== 'initial-value') {
           curly = scanTo(value, 0, '{');
-          if (curly >= 0 && (curly !== 0 || matchBlock(value, 0) !== value.length - 1)) continue;
+          if (curly >= 0 && (curly !== 0 || matchBlock(value, 0) < value.length - 1)) continue;
         }
         ARR_PUSH(out, [isCustom ? name : STR_LOWER(name), value, imp]);
       }
@@ -534,6 +534,7 @@
     function validSelector(sel, inStyle) {
       var test = trim(sel);
       if (test === '') return false;
+      if (!inStyle && isCustomDeclStart(test, 0, test.length)) return false;
       if (inStyle) test = replaceNestingAmp(relative(selector(test), { _kind: 'style', _parent: null }));
       if (!scratchProbe) scratchProbe = DOC_CREATE_ELEMENT ? DOC_CREATE_ELEMENT(document, 'div') : document.createElement('div');
       try {
@@ -937,9 +938,9 @@
     tag(CSSFontFaceRule, 'CSSFontFaceRule');
     class CSSPropertyRule extends CSSRule {
       get name() { return this._prop ? this._prop[0] : this._prelude; }
-      get syntax() { return this._prop ? this._prop[1] : unquote(findDesc(this, 'syntax')); }
-      get inherits() { return this._prop ? this._prop[2] : findDesc(this, 'inherits') === 'true'; }
-      get initialValue() { return this._prop ? this._prop[3] : (function (v) { return v === '' ? null : v; }(findDesc(this, 'initial-value'))); }
+      get syntax() { return this._prop ? this._prop[1] : ''; }
+      get inherits() { return this._prop ? this._prop[2] : false; }
+      get initialValue() { return this._prop ? this._prop[3] : null; }
     }
     tag(CSSPropertyRule, 'CSSPropertyRule');
     class CSSCounterStyleRule extends CSSRule {
@@ -1613,10 +1614,10 @@
       if (C === CSSGroupingRule || C.prototype instanceof CSSGroupingRule) {
         hidden(rule, '_children', []);
         if (r.body === null) hidden(rule, '_bare', true);
-        items = r.body === null ? [] : parseItems(r.body);
-        seenRule = false;
         var inStyle = false, p = rule;
         while (p) { if (p._kind === 'style') inStyle = true; p = p._parent; }
+        items = r.body === null ? [] : parseItems(r.body, inStyle || C === CSSScopeRule || C === CSSPageRule);
+        seenRule = false;
         if (C === CSSScopeRule) {
           var sp = scopePair(r.prelude);
           // The end of a scope is relative to its root, not to the rule around it.
@@ -1645,6 +1646,7 @@
                 if (child._kind === 'style' && !validSelector(child._prelude, true)) continue;
               } else {
                 if (child.constructor === CSSRule || MARGIN_AT[child._kind] || child._kind === 'import' || child._kind === 'namespace') continue;
+                if (child._kind === 'style' && isCustomDeclStart(child._prelude, 0, child._prelude.length)) continue;
               }
               if (droppedRule(child)) continue;
               seenRule = true;
@@ -1665,10 +1667,10 @@
       } else if (C === CSSPositionTryRule) {
         var d = new CSSPositionTryDescriptors(RK, rule);
         hidden(rule, '_tryDecls', d);
-        if (r.body !== null) d._fill(parseItems(r.body).filter(function (x) { return x.decls !== undefined; }).map(function (x) { return x.decls; }).join(';'));
+        if (r.body !== null) d._fill(parseItems(r.body, true).filter(function (x) { return x.decls !== undefined; }).map(function (x) { return x.decls; }).join(';'));
       } else if (C === CSSKeyframesRule) {
         hidden(rule, '_children', []);
-        items = r.body === null ? [] : parseItems(r.body);
+        items = r.body === null ? [] : parseItems(r.body, false);
         for (i = 0; i < items.length; i++) if (items[i].rule) rule._children.push(makeKeyframe(items[i].rule, sheet, rule));
       } else if (C === CSSNamespaceRule || C === CSSImportRule || C === CSSLayerStatementRule || C === CSSViewTransitionRule || C === CSSRule) {
         // Kept as written.
@@ -2067,27 +2069,27 @@
       if (u32 !== num) throw new RangeError('Invalid array length');
       return u32;
     }
-    function adoptedAccessor(P) {
+    function adoptedAccessor(P, isShadow) {
       var store = new WeakMap(), views = new WeakMap();
       if (!P || Object.getOwnPropertyDescriptor(P, 'adoptedStyleSheets')) return;
       OBJECT_DEFINE_PROPERTY(P, 'adoptedStyleSheets', { __proto__: null,
         get: function () {
           var root = this, view = views.get(root), list;
           if (view) {
-            syncAdopted(root, store.get(root));
+            if (isShadow) syncAdopted(root, store.get(root));
             return view;
           }
           list = [];
           store.set(root, list);
           view = new SAFE_PROXY(list, {
             __proto__: null,
-            get: function (t, k, r) { syncAdopted(root, t); return REFLECT_GET(t, k, r); },
-            has: function (t, k) { syncAdopted(root, t); return REFLECT_HAS(t, k); },
-            getOwnPropertyDescriptor: function (t, k) { syncAdopted(root, t); return REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(t, k); },
-            ownKeys: function (t) { syncAdopted(root, t); return REFLECT_OWN_KEYS(t); },
+            get: function (t, k, r) { if (isShadow) syncAdopted(root, t); return REFLECT_GET(t, k, r); },
+            has: function (t, k) { if (isShadow) syncAdopted(root, t); return REFLECT_HAS(t, k); },
+            getOwnPropertyDescriptor: function (t, k) { if (isShadow) syncAdopted(root, t); return REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(t, k); },
+            ownKeys: function (t) { if (isShadow) syncAdopted(root, t); return REFLECT_OWN_KEYS(t); },
             set: function (t, k, v, r) {
               var nextLen, idx;
-              syncAdopted(root, t);
+              if (isShadow) syncAdopted(root, t);
               if (k === 'length') {
                 nextLen = toArrayLength(v);
                 if (nextLen > t.length) return false;
@@ -2107,7 +2109,7 @@
             },
             defineProperty: function (t, k, desc) {
               var nextLen, idx;
-              syncAdopted(root, t);
+              if (isShadow) syncAdopted(root, t);
               if (k === 'length') {
                 if (OBJECT_HAS_OWN(desc, 'get') || OBJECT_HAS_OWN(desc, 'set')) return false;
                 if ((OBJECT_HAS_OWN(desc, 'configurable') && desc.configurable) ||
@@ -2136,7 +2138,7 @@
             },
             deleteProperty: function (t, k) {
               var idx;
-              syncAdopted(root, t);
+              if (isShadow) syncAdopted(root, t);
               if (isArrayIndex(k)) {
                 idx = Number(k);
                 if (t.length === 0 || idx !== t.length - 1) return false;
@@ -2168,8 +2170,8 @@
         configurable: true, enumerable: true
       });
     }
-    adoptedAccessor(g.Document && g.Document.prototype);
-    adoptedAccessor(g.ShadowRoot && g.ShadowRoot.prototype);
+    adoptedAccessor(g.Document && g.Document.prototype, false);
+    adoptedAccessor(g.ShadowRoot && g.ShadowRoot.prototype, true);
   })();
   // The CSSOM rule interfaces scripts test with instanceof (a rule is told by what it has, as the engine's rules have no class of their own).
   [['CSSRule', function (x) { return !!x && typeof x === 'object' && typeof x.cssText === 'string'; }],

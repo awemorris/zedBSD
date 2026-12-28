@@ -10088,6 +10088,8 @@ cascade_presentational(
 	size_t index;
 	int dimension;
 	int hint;
+	int dir_state;
+	int input_type;
 	int error;
 
 	/* Classifies the elements that accept each old HTML attribute. */
@@ -10433,9 +10435,14 @@ cascade_presentational(
 	}
 
 	/* An HTML input[type=tel] without a valid dir attribute has LTR directionality per HTML rendering. */
-	if (error == 0 && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT &&
-	    cascade_dir_state(element) == CASCADE_DIR_NONE && dom_input_type(element) == DOM_INPUT_TEL)
-		error = cascade_hint_ascii(&units, "direction:ltr;");
+	if (error == 0 && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT) {
+		dir_state = cascade_dir_state(element);
+		if (dir_state == CASCADE_DIR_NONE) {
+			input_type = dom_input_type(element);
+			if (input_type == DOM_INPUT_TEL)
+				error = cascade_hint_ascii(&units, "direction:ltr;");
+		}
+	}
 
 	/* A MathML element's dir attribute is a presentational hint that sets its direction. */
 	if (error == 0 && element->ns == DOM_NS_MATHML) {
@@ -18687,7 +18694,9 @@ cascade_nth(
 		other = (struct dom_element *)node;
 		if (of_selector && !cascade_any_matches(engine, other, simple))
 			continue;
-		same_type = !of_type || cascade_same_element_type(other, element);
+		same_type = 1;
+		if (of_type)
+			same_type = cascade_same_element_type(other, element);
 		if (same_type)
 			place++;
 	}
@@ -18700,7 +18709,9 @@ cascade_nth(
 		other = (struct dom_element *)node;
 		if (of_selector && !cascade_any_matches(engine, other, simple))
 			continue;
-		same_type = !of_type || cascade_same_element_type(other, element);
+		same_type = 1;
+		if (of_type)
+			same_type = cascade_same_element_type(other, element);
 		if (same_type)
 			after++;
 	}
@@ -30457,8 +30468,11 @@ cascade_animation_customs(
 	size_t before;
 	size_t seen;
 	int slot;
+	int move;
 	int mixed;
 	int is_revert;
+	int from_reverted;
+	int to_reverted;
 
 	for (index = 0; index < rule->frame_count; index++) {
 		for (at = 0; at < rule->frames[index].declaration_count; at++) {
@@ -30513,24 +30527,30 @@ cascade_animation_customs(
 
 			/* A revert or revert-layer in an animation keyframe resolves to the element's non-animated underlying value. */
 			from_decl = NULL;
+			from_reverted = 0;
 			if (from_frame != NULL)
 				from_decl = cascade_keyframe_custom(from_frame, declaration->custom_name);
 			if (from_decl != NULL && from_decl->raw_count == 1U && from_decl->raw[0].type == CSS_TOKEN_IDENT) {
 				is_revert = css_ident_equal(&from_decl->raw[0], "revert");
 				if (!is_revert)
 					is_revert = css_ident_equal(&from_decl->raw[0], "revert-layer");
-				if (is_revert)
+				if (is_revert) {
 					from_decl = NULL;
+					from_reverted = 1;
+				}
 			}
 			to_decl = NULL;
+			to_reverted = 0;
 			if (to_frame != NULL)
 				to_decl = cascade_keyframe_custom(to_frame, declaration->custom_name);
 			if (to_decl != NULL && to_decl->raw_count == 1U && to_decl->raw[0].type == CSS_TOKEN_IDENT) {
 				is_revert = css_ident_equal(&to_decl->raw[0], "revert");
 				if (!is_revert)
 					is_revert = css_ident_equal(&to_decl->raw[0], "revert-layer");
-				if (is_revert)
+				if (is_revert) {
 					to_decl = NULL;
+					to_reverted = 1;
+				}
 			}
 
 			/* A registered property whose syntax mixes takes the mix of the two values (the element's own where a keyframe has none). */
@@ -30547,10 +30567,24 @@ cascade_animation_customs(
 				continue;
 			}
 
-			/* Any other takes the value of the nearer keyframe (leaving the underlying value when reverted). */
+			/* Any other takes the value of the nearer keyframe (clearing an earlier animation when reverted). */
 			shown = share < 0.5f ? from_decl : to_decl;
-			if (shown == NULL)
+			if (shown == NULL) {
+				is_revert = share < 0.5f ? from_reverted : to_reverted;
+				if (is_revert && slot < engine->work.anim_custom_count) {
+					/* Removes the earlier animation's slot so the non-animated value wins. */
+					for (move = slot; move + 1 < engine->work.anim_custom_count; move++) {
+						engine->work.anim_mixed[move] = engine->work.anim_mixed[move + 1];
+						memcpy(engine->work.anim_mixed_tokens[move], engine->work.anim_mixed_tokens[move + 1],
+						    sizeof(engine->work.anim_mixed_tokens[move]));
+						if (engine->work.anim_mixed[move].raw == engine->work.anim_mixed_tokens[move + 1])
+							engine->work.anim_mixed[move].raw = engine->work.anim_mixed_tokens[move];
+						engine->work.anim_customs[move] = &engine->work.anim_mixed[move];
+					}
+					engine->work.anim_custom_count--;
+				}
 				continue;
+			}
 			if (slot == engine->work.anim_custom_count)
 				engine->work.anim_custom_count++;
 

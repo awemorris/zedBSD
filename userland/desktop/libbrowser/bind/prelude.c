@@ -9497,47 +9497,15 @@ prelude_resolve_property_url(
 	struct vm_string **resolved)
 {
 	struct prelude_property_url_context *context;
-	struct wb_buffer text;
-	struct wb_buffer out;
-	struct wb_units units;
-	struct net_url parsed;
-	size_t lead;
 	int error;
 
 	context = argument;
-	*resolved = NULL;
-	wb_buffer_init(&text);
-	wb_buffer_init(&out);
-	wb_units_init(&units);
-	memset(&parsed, 0, sizeof(parsed));
-	error = vm_string_to_utf8(url, &text);
-	if (error == 0 && text.length == 0U)
-		error = EINVAL;
-	if (error == 0) {
-		lead = 0U;
-		while (lead < text.length && (unsigned char)text.data[lead] <= 0x20U)
-			lead++;
-		if (lead < text.length && text.data[lead] == '#')
-			error = EINVAL;
-	}
-	if (error == 0) {
-		error = net_url_parse(wb_buffer_string(&text), text.length, &context->base, &parsed);
-		if (error == 0) {
-			error = net_url_serialize(&parsed, 0, &out);
-			net_url_release(&parsed);
-		}
-	}
-	if (error == 0)
-		error = wb_utf8_to_units((const unsigned char *)out.data, out.length, &units);
-	if (error == 0) {
-		*resolved = vm_atom_from_units(context->heap, units.data, units.length);
-		if (*resolved == NULL)
-			error = ENOMEM;
-	}
-	wb_buffer_release(&text);
-	wb_buffer_release(&out);
-	wb_units_release(&units);
-	return error;
+	error = bind_resolve_css_url(context->heap, &context->base, url, resolved);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the URL was resolved against the document's base. */
+	return 0;
 }
 
 /*
