@@ -608,6 +608,9 @@ bind_frame_install(
 		/* The page sets up the parsers its scripts' streams make, as it does the parent's. */
 		host.document_stream_start = parent->host.document_stream_start;
 
+		/* And stops what its document still does once it is parsed. */
+		host.stop_parser = parent->host.stop_parser;
+
 		/* Where frames have threads of their own, its frames get threads too. */
 		if (parent->host.frame_attach != NULL) {
 			host.frame_attach = parent->host.frame_attach;

@@ -1528,16 +1528,22 @@ document_stream_finish(
 	struct bind_window *window)
 {
 	struct dom_element *element;
+	int written;
 	int pending;
 	int status;
 
 	/* Inline EOF scripts observe an active parse and cannot destroy it through close. */
+	written = html_parser_written(window->document_parser);
 	window->document_parser_depth++;
 	status = html_parser_finish(window->document_parser);
 	window->document_parser_depth--;
 	html_parser_destroy(window->document_parser);
 	window->document_parser = NULL;
 	window->document_parser_close = 0;
+
+	/* A frame's load drives on its own parser's document: its readiness and its events. */
+	if (window->owned && !written)
+		return status;
 
 	/* A primary Page's document runs the end of its parse (its readiness moves with it). */
 	if (status == 0 && !window->owned && !window->parser_aborted && window->host.document_stream_end != NULL)
