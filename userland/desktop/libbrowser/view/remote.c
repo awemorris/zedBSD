@@ -501,8 +501,9 @@ struct view_remote {
 	/* The frame's thread's: the pages it has shown, which the text session counts, and the number of the last text entry it ran or dropped. */
 	uint32_t documents;
 	uint64_t text_done;
-	/* The view's agent's holder's: the number of the last text entry it queued for the frame. */
+	/* The view's agent's holder's: the number of the last text entry it queued for the frame, and how many documents of another agent the iframe was given. */
 	uint64_t text_sent;
+	uint32_t moves;
 };
 
 /*
@@ -2341,6 +2342,31 @@ view_remotes_key(
 	return error;
 }
 
+/*
+ * How many documents of another agent a frame's iframe was given (the view's
+ * agent held), 0 when the frame is gone: a count that differs means the
+ * document that was told something then is no longer there.
+ */
+uint32_t
+view_remotes_moves(
+	struct view_remotes *remotes,
+	uint64_t frame)
+{
+	struct view_remote *remote;
+	uint32_t moves;
+
+	/* The frame's count, while it is there. */
+	moves = 0;
+	wb_mutex_lock(&remotes->lock);
+
+	remote = remote_find(remotes, frame);
+	if (remote != NULL)
+		moves = remote->moves;
+
+	wb_mutex_unlock(&remotes->lock);
+	return moves;
+}
+
 /* Hands an input method's text to a frame (the page's own thread), in the frame's queue with its keys. */
 int
 view_remotes_send_text(
@@ -2749,6 +2775,9 @@ remote_focus_moved(
 	memset(&remote->text, 0, sizeof(remote->text));
 
 	wb_mutex_unlock(&remotes->lock);
+
+	/* The document that heard a key go down is gone, whoever has the keys now (view_remotes_moves). */
+	remote->moves++;
 
 	/* The keys are another document's from now on. */
 	if (remotes->key_owner == remote->number)
