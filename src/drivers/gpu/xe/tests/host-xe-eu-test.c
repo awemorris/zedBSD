@@ -14,10 +14,12 @@
  *
  *   cc -std=gnu99 -Wall -Wextra -Werror -I include -DHAL_ARCH_AMD64 \
  *       src/drivers/gpu/xe/tests/host-xe-eu-test.c -o build/tmp/host-xe-eu-test
+ *   build/tmp/host-xe-eu-test
  *   build/tmp/host-xe-eu-test OUT.bin
  *   build/tmp/host-xe-eu-test -gen125 OUT.bin
  *
- * OUT.bin is the kernel, sixteen bytes to an instruction; read it with a
+ * Without an argument both targets' kernels are encoded and every refusal is
+ * checked, and nothing is written.  OUT.bin is the kernel, sixteen bytes to an instruction; read it with a
  * disassembler of the target and compare the listing with the one the
  * test's cases mean.  Without an option the target is Xe2 and the cases are
  * in emit_kernel(), in order.  With -gen125 the target is Gen12.5 and the
@@ -78,32 +80,48 @@ static int refused(int which);
 static void check_refusals_gen125(void);
 static int gen125_case(int which, int *expected);
 static void check_no_layout_target(void);
+static int run_target(int gen125, const char *path);
 
-/* Encodes the kernel, writes it out and checks the refusals. */
+/* Encodes the kernels, writes one out when asked and checks the refusals. */
 int
 main(
 	int argc,
 	char **argv)
 {
+	int error;
+
+	/* Without an argument both targets are checked and nothing is written. */
+	if (argc == 1) {
+		error = run_target(0, NULL);
+		if (error != 0)
+			return error;
+		return run_target(1, NULL);
+	}
+
+	/* The target is Xe2, or Gen12.5 when -gen125 comes first; the output file is the last argument. */
+	if (argc == 2)
+		return run_target(0, argv[1]);
+	if (argc == 3 && strcmp(argv[1], "-gen125") == 0)
+		return run_target(1, argv[2]);
+
+	fprintf(stderr, "usage: host-xe-eu-test [[-gen125] OUT.bin]\n");
+	return 2;
+}
+
+/*
+ * Encodes every case of one target's kernel, writes it to `path` unless it
+ * is NULL, checks the target's refusals and reports the result: 0, or 1.
+ */
+static int
+run_target(
+	int gen125,
+	const char *path)
+{
 	struct xe_eu_buf buffer;
 	const uint32_t *words;
-	const char *path;
-	int gen125;
 	size_t bytes;
 	size_t written;
 	FILE *out;
-
-	/* The target is Xe2, or Gen12.5 when -gen125 comes first; the output file is the last argument. */
-	gen125 = 0;
-	if (argc == 2) {
-		path = argv[1];
-	} else if (argc == 3 && strcmp(argv[1], "-gen125") == 0) {
-		gen125 = 1;
-		path = argv[2];
-	} else {
-		fprintf(stderr, "usage: host-xe-eu-test [-gen125] OUT.bin\n");
-		return 2;
-	}
 
 	/* Encodes every case of the target's kernel into one kernel. */
 	if (gen125 != 0) {
@@ -119,14 +137,16 @@ main(
 	check(bytes != 0U && bytes % 16U == 0U, "the kernel is whole instructions");
 
 	/* Writes the kernel for the disassembler. */
-	out = fopen(path, "wb");
-	if (out == NULL) {
-		perror(path);
-		return 1;
+	if (path != NULL) {
+		out = fopen(path, "wb");
+		if (out == NULL) {
+			perror(path);
+			return 1;
+		}
+		written = fwrite(words, 1U, bytes, out);
+		check(written == bytes, "the kernel is written");
+		fclose(out);
 	}
-	written = fwrite(words, 1U, bytes, out);
-	check(written == bytes, "the kernel is written");
-	fclose(out);
 	drv_xe_eu_free(&buffer);
 
 	/* The operands the layout cannot say. */

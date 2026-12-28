@@ -627,6 +627,12 @@ struct browser_view {
 	/* A view opened for a page's request: the sandboxing flags its documents are born in, and the name its first document's window takes (NULL once taken, or for none). */
 	unsigned open_sandbox;
 	char *open_name;
+	/*
+	 * The Blob of the object URL the view was opened at for a page's request, kept to load it again (NULL for
+	 * none); opening is set while browser_view_open loads the location the program gave it.
+	 */
+	struct wb_instance_blob *opened_blob;
+	int opening;
 	/* The header lines of the document that arrived last (one "Name: value" and LF each), which its Content-Security-Policies are read from when its page is made (NULL for none). */
 	char *arrived_headers;
 	size_t arrived_headers_length;
@@ -750,7 +756,10 @@ static int view_restore(struct browser_view *view, size_t index);
 static int view_make_page(struct browser_view *view, int64_t began_us, struct page **page);
 static int view_open_page(struct browser_view *view, const char *path, int step, size_t history_index, struct page **page);
 static const char *view_navigation_type(int step, int revalidate);
-static int view_load_blob(struct browser_view *view, struct page *page, const char *location);
+static int view_load_blob(struct browser_view *view, struct page *page, const char *location, int step);
+static int view_blob_opened(const struct browser_view *view, const char *path, int step);
+static int view_blob_origin_is(const char *url, const char *origin);
+static int view_hold_blob(struct browser_view *view, const struct bind_open_request *asked, struct wb_buffer *referrer, uint64_t *serial);
 static void view_restore_give(struct browser_view *view, struct page *page, int reload, const char *url, int step, size_t history_index, int whole, int entry);
 static void view_left_give(struct browser_view *view, struct page *page, const char *url, int step, size_t history_index, int whole, int entry);
 static void view_left_hold(struct browser_view *view, struct page *page, size_t index);
@@ -1251,6 +1260,7 @@ browser_view_destroy(
 
 	/* The name a first document did not take, and the sessionStorage areas, once no page of the view uses them. */
 	view_open_release(view);
+	wb_instance_blob_free(view->opened_blob);
 
 	/* The instance has one view less: at none it may be destroyed. */
 	view->instance->view_count--;
@@ -7470,10 +7480,10 @@ view_open_page(
 	view_restore_give(view, loaded, view->navigation_reload, path, step, history_index, !remote, view->navigation_entry);
 	view_history_give(view, loaded, step, history_index);
 
-	/* The location: an object URL is the page shown's to read, anything else is fetched. */
+	/* The location: an object URL is the page shown's to read, or the Blob the view was opened at; else it is fetched. */
 	loaded->navigation_type = view_navigation_type(step, view->navigation_revalidate);
-	if (view->page != NULL && view->page->window != NULL && strncmp(path, "blob:", 5U) == 0)
-		error = view_load_blob(view, loaded, path);
+	if (strncmp(path, "blob:", 5U) == 0 && ((view->page != NULL && view->page->window != NULL) || view->opened_blob != NULL))
+		error = view_load_blob(view, loaded, path, step);
 	else
 		error = page_load_location(loaded, path);
 	if (error != 0) {
@@ -7488,16 +7498,18 @@ view_open_page(
 }
 
 /*
- * Loads a page from the Blob an object URL names, made by the page shown or by a frame of its origin.  The document has
- * no headers of its own: it is in the sandbox of the page shown and under the policies the navigation carried, or the
- * page shown's.  Returns ENOENT for a URL that names no Blob of theirs (revoked, or another origin's), and what
- * view_keeps_page says of a Blob that is no document.
+ * Loads a page from the Blob an object URL names: made by the page shown or by a frame of its origin, or the Blob the
+ * view was opened at.  The document has no headers of its own.  One of the page shown is in its sandbox and under the
+ * policies the navigation carried, or the page shown's; one the view was opened at is under the policies carried from
+ * the page that opened it, in the view's own sandbox.  Returns ENOENT for a URL that names no Blob of theirs (revoked,
+ * or another origin's), and what view_keeps_page says of a Blob that is no document.
  */
 static int
 view_load_blob(
 	struct browser_view *view,
 	struct page *page,
-	const char *location)
+	const char *location,
+	int step)
 {
 	struct page_document_choice choice;
 	struct net_response response;
@@ -7505,35 +7517,70 @@ view_load_blob(
 	struct net_timing timing;
 	struct wb_buffer policies;
 	struct wb_buffer referrer;
+	const struct wb_instance_blob *opened;
 	const char *reason;
+	int referrer_policy;
+	int usable;
 	int error;
 
-	/* The Blob's bytes and type (text for one with none, whatever it holds); one that is no document leaves the page shown. */
+	/* The Blob's bytes and type, from the page shown's tables. */
 	net_response_init(&response);
 	wb_buffer_init(&policies);
 	wb_buffer_init(&referrer);
 	memset(&timing, 0, sizeof(timing));
 	timing.begun_us = wb_stats_now_us();
-	maker = view->page->window;
-	error = page_script_fetch_blob(view->page, maker, location, &response.body, &response.url, &response.content_type, &response.status);
+	referrer_policy = NET_REFERRER_UNSAFE_URL;
+	maker = NULL;
+	error = ENOENT;
+	if (view->page != NULL && view->page->window != NULL) {
+		maker = view->page->window;
+		error = page_script_fetch_blob(view->page, maker, location, &response.body, &response.url, &response.content_type, &response.status);
+	}
+
+	/* Else the Blob the view was opened at, when it may be reached. */
+	opened = NULL;
+	usable = 0;
+	if (error == ENOENT)
+		usable = view_blob_opened(view, location, step);
+	if (usable) {
+		opened = view->opened_blob;
+		maker = NULL;
+		response.status = 200;
+		error = wb_buffer_append(&response.body, opened->bytes.data, opened->bytes.length);
+		if (error == 0)
+			error = wb_buffer_append(&response.content_type, opened->type.data, opened->type.length);
+		if (error == 0)
+			error = wb_buffer_append_string(&response.url, location);
+	}
 	timing.finished_us = wb_stats_now_us();
+
+	/* A Blob with no type is text, whatever it holds; one that is no document leaves the page shown. */
 	if (error == 0 && response.content_type.length == 0)
 		error = wb_buffer_append_string(&response.content_type, "text/plain");
 	if (error == 0)
 		error = view_keeps_page(view, &response, location, &reason);
 
-	/* The policies, the sandbox and the referrer. */
-	if (error == 0 && view->navigation_rules != NULL && view->navigation_rules[0] == 'P')
+	/* The policies. */
+	if (error == 0 && opened != NULL)
+		error = wb_buffer_append(&policies, opened->policies.data, opened->policies.length);
+	else if (error == 0 && view->navigation_rules != NULL && view->navigation_rules[0] == 'P')
 		error = wb_buffer_append_string(&policies, view->navigation_rules);
 	else if (error == 0)
 		error = bind_csp_carry(maker, &policies);
 	if (error == 0)
 		error = bind_csp_take(page->window, wb_buffer_string(&policies));
-	page_sandbox_add(page, maker->sandbox);
-	if (error == 0)
+
+	/* The sandbox and the referrer. */
+	if (maker != NULL)
+		page_sandbox_add(page, maker->sandbox);
+	if (error == 0 && maker != NULL) {
 		error = bind_window_referrer_url(maker, &referrer);
+		referrer_policy = bind_window_referrer_policy(maker);
+	} else if (error == 0 && opened != NULL) {
+		error = wb_buffer_append(&referrer, opened->referrer.data, opened->referrer.length);
+	}
 	if (error == 0)
-		error = page_set_referrer(page, wb_buffer_string(&referrer), bind_window_referrer_policy(maker), location);
+		error = page_set_referrer(page, wb_buffer_string(&referrer), referrer_policy, location);
 
 	/* The document: a PDF's viewer, which takes the bytes over, or what the type says. */
 	if (error == 0) {
@@ -7549,6 +7596,78 @@ view_load_blob(
 	wb_buffer_release(&policies);
 	wb_buffer_release(&referrer);
 	return error;
+}
+
+/*
+ * Tells whether the Blob the view was opened at answers a load of the object URL by step: the program's open, a step of
+ * the history, the document loading itself again, or a document of the Blob's own origin.
+ */
+static int
+view_blob_opened(
+	const struct browser_view *view,
+	const char *path,
+	int step)
+{
+	const struct bind_origin *origin;
+	int differs;
+
+	/* The URL the view holds. */
+	if (view->opened_blob == NULL)
+		return 0;
+	differs = strcmp(view->opened_blob->url, path);
+	if (differs != 0)
+		return 0;
+
+	/* The program's open, a step of the history, or the document shown loading itself again. */
+	if (view->opening || step == VIEW_STEP_KEEP)
+		return 1;
+	if (view->path != NULL && strcmp(view->path, path) == 0)
+		return 1;
+
+	/* Else a document of the Blob's origin only: another origin's page does not reach it. */
+	if (view->page == NULL || view->page->window == NULL)
+		return 0;
+	origin = bind_window_origin(view->page->window);
+	if (origin->kind == BIND_ORIGIN_TUPLE)
+		return view_blob_origin_is(path, origin->text);
+	if (origin->kind == BIND_ORIGIN_FILE)
+		return view_blob_origin_is(path, "file://");
+	return 0;
+}
+
+/*
+ * Tells whether an object URL's origin is the one written as an opener's origin is: a tuple, "file://" for local files
+ * or "null" for an opaque one (the URL of either of which is of the origin "null").
+ */
+static int
+view_blob_origin_is(
+	const char *url,
+	const char *origin)
+{
+	struct net_url parsed;
+	struct wb_buffer text;
+	const char *expected;
+	int differs;
+	int same;
+	int error;
+
+	/* The URL's origin, against the one expected. */
+	expected = origin;
+	if (strcmp(origin, "file://") == 0)
+		expected = "null";
+	memset(&parsed, 0, sizeof(parsed));
+	wb_buffer_init(&text);
+	same = 0;
+	error = net_url_parse(url, strlen(url), NULL, &parsed);
+	if (error == 0)
+		error = net_url_component(&parsed, NET_URL_ORIGIN, &text);
+	if (error == 0) {
+		differs = strcmp(wb_buffer_string(&text), expected);
+		same = differs == 0;
+	}
+	net_url_release(&parsed);
+	wb_buffer_release(&text);
+	return same;
 }
 
 /*
@@ -11718,6 +11837,8 @@ view_script_open(
 	struct net_url target;
 	struct wb_buffer line;
 	struct wb_buffer referrer;
+	uint64_t serial;
+	int error;
 
 	/* The request, if any. */
 	if (!bind_take_open(view->page->window, &asked))
@@ -11739,9 +11860,20 @@ view_script_open(
 		return;
 	}
 
-	/* The Referer the first request carries: the asking document's location under the policy the request was made with. */
+	/*
+	 * The Referer the first request carries: the asking document's location under the policy the request was made
+	 * with.  An object URL's Blob is read now, while the page that made it is here, for the view the program makes.
+	 */
 	wb_buffer_init(&referrer);
-	if (net_url_parse(asked.url, strlen(asked.url), NULL, &target) == 0) {
+	serial = 0;
+	if (strncmp(asked.url, "blob:", 5U) == 0) {
+		error = view_hold_blob(view, &asked, &referrer, &serial);
+		if (error != 0) {
+			wb_buffer_release(&referrer);
+			bind_open_request_release(&asked);
+			return;
+		}
+	} else if (net_url_parse(asked.url, strlen(asked.url), NULL, &target) == 0) {
 		(void)net_http_referer(asked.source, &target, asked.referrer_policy, &referrer);
 		net_url_release(&target);
 	}
@@ -11761,9 +11893,88 @@ view_script_open(
 	request.popup = asked.popup;
 	request.width = asked.width;
 	request.height = asked.height;
-	(void)view->callbacks.open_window(view->callbacks.context, view, &request);
+	error = view->callbacks.open_window(view->callbacks.context, view, &request);
+	if (error != 0 && serial != 0)
+		wb_instance_blob_drop(view->instance, serial);
 	wb_buffer_release(&referrer);
 	bind_open_request_release(&asked);
+}
+
+/*
+ * Reads the Blob of an object URL a page asks to open in a new window and has the instance hold it, under *serial, with
+ * the policies of the page shown and the document.referrer its document reads, which is appended to *referrer too.
+ * Only a document of the URL's origin opens it (the console says so otherwise, as other browsers do).  Returns 0,
+ * EACCES for another origin's, ENOENT for a URL that names no Blob of the page shown or of a frame of its origin
+ * (revoked), or ENOMEM.
+ */
+static int
+view_hold_blob(
+	struct browser_view *view,
+	const struct bind_open_request *asked,
+	struct wb_buffer *referrer,
+	uint64_t *serial)
+{
+	const struct bind_origin *top;
+	struct wb_instance_blob *blob;
+	struct net_url target;
+	struct net_url inner;
+	struct wb_buffer path;
+	struct wb_buffer url;
+	struct wb_buffer line;
+	int status;
+	int same;
+	int error;
+
+	/* The asking document's origin; an opaque one's only when the page shown is opaque too, whose table is read. */
+	same = view_blob_origin_is(asked->url, asked->opener_origin);
+	top = bind_window_origin(view->page->window);
+	if (strcmp(asked->opener_origin, "null") == 0 && top->kind != BIND_ORIGIN_OPAQUE)
+		same = 0;
+	if (!same) {
+		wb_buffer_init(&line);
+		if (wb_buffer_printf(&line, "Not allowed to load local resource: %s", asked->url) == 0)
+			view_console(view, 2, wb_buffer_string(&line), line.length);
+		wb_buffer_release(&line);
+		return EACCES;
+	}
+
+	/* Held under the URL as the new view resolves it. */
+	wb_buffer_init(&path);
+	wb_buffer_init(&url);
+	blob = NULL;
+	error = page_resolve_document("about:blank", asked->url, &path);
+	if (error == 0) {
+		blob = wb_instance_blob_new(wb_buffer_string(&path));
+		if (blob == NULL)
+			error = ENOMEM;
+	}
+
+	/* The bytes and the type, and the policies its document takes. */
+	if (error == 0)
+		error = page_script_fetch_blob(view->page, view->page->window, asked->url, &blob->bytes, &url, &blob->type, &status);
+	if (error == 0)
+		error = bind_csp_carry(view->page->window, &blob->policies);
+
+	/* The referrer, made as for the URL the object URL holds, which is of the asking document's origin. */
+	memset(&target, 0, sizeof(target));
+	memset(&inner, 0, sizeof(inner));
+	if (error == 0 && net_url_parse(asked->url, strlen(asked->url), NULL, &target) == 0 &&
+	    net_url_parse(target.path, strlen(target.path), NULL, &inner) == 0)
+		error = net_http_referer(asked->source, &inner, asked->referrer_policy, &blob->referrer);
+	net_url_release(&target);
+	net_url_release(&inner);
+	if (error == 0)
+		error = wb_buffer_append(referrer, blob->referrer.data, blob->referrer.length);
+	wb_buffer_release(&path);
+	wb_buffer_release(&url);
+	if (error != 0) {
+		wb_instance_blob_free(blob);
+		return error;
+	}
+
+	/* Succeeded: the instance holds it until the new view takes it. */
+	*serial = wb_instance_blob_hold(view->instance, blob);
+	return 0;
 }
 
 /*
@@ -11820,6 +12031,7 @@ browser_view_open(
 	struct browser_view *view,
 	const struct browser_open_request *request)
 {
+	struct wb_instance_blob *taken;
 	struct wb_buffer path;
 	const char *referrer;
 	int post;
@@ -11852,12 +12064,23 @@ browser_view_open(
 
 	/* The Referer is the request's already (under its policy), sent as it is. */
 	referrer = request->referrer != NULL && request->referrer[0] != '\0' ? request->referrer : NULL;
+
+	/* The Blob of an object URL, read when the page asked for the window, is the view's from now on. */
+	if (strncmp(wb_buffer_string(&path), "blob:", 5U) == 0) {
+		taken = wb_instance_blob_take(view->instance, wb_buffer_string(&path));
+		if (taken != NULL) {
+			wb_instance_blob_free(view->opened_blob);
+			view->opened_blob = taken;
+		}
+	}
 	view_before_unload(view);
+	view->opening = 1;
 	if (post && page_net_is_remote(wb_buffer_string(&path)) && view->loader != NULL)
 		error = view_start_request(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, referrer, NET_REFERRER_UNSAFE_URL,
 		    request->opener_origin, "POST", request->content_type, request->body, request->body_length);
 	else
 		error = view_navigate(view, wb_buffer_string(&path), VIEW_STEP_NEW, view->history_index, referrer, NET_REFERRER_UNSAFE_URL, request->opener_origin, NULL);
+	view->opening = 0;
 	wb_buffer_release(&path);
 	return error;
 }

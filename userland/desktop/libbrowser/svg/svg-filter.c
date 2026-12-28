@@ -663,21 +663,36 @@ svg_filter_recolor(
 	struct svg_filter_image *image,
 	const float *curve)
 {
+	float last[4];
+	float made[4];
 	float *pixel;
 	float at;
 	float share;
 	float value;
 	size_t count;
 	size_t index;
+	int repeated;
+	int kept;
 	int entry;
 	int channel;
 
 	/* Each pixel with something in it, looked up between the curve's two entries. */
+	kept = 0;
 	count = (size_t)image->width * (size_t)image->height;
 	for (index = 0; index < count; index++) {
 		pixel = &image->pixels[index * 4U];
 		if (!(pixel[3] > 0.0f))
 			continue;
+
+		/* A pixel of the same bytes as the last one looked up is made as that one was (flat areas repeat). */
+		repeated = 0;
+		if (kept)
+			repeated = memcmp(pixel, last, sizeof(last)) == 0;
+		if (repeated) {
+			memcpy(pixel, made, sizeof(made));
+			continue;
+		}
+		memcpy(last, pixel, sizeof(last));
 
 		/* Each color channel through the curve. */
 		for (channel = 0; channel < 3; channel++) {
@@ -687,6 +702,10 @@ svg_filter_recolor(
 			value = curve[entry] + (curve[entry + 1] - curve[entry]) * share;
 			pixel[channel] = value * pixel[3];
 		}
+
+		/* What it became, for the pixels like it. */
+		memcpy(made, pixel, sizeof(made));
+		kept = 1;
 	}
 }
 

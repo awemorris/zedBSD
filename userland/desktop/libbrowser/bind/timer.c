@@ -72,6 +72,7 @@ static int timer_frame_add(struct vm_realm *realm, const vm_value *args, unsigne
 static int timer_find_due(const struct bind_window *window, uint64_t limit, size_t *index);
 static int timer_run(struct bind_window *window, const struct bind_timer *timer);
 static int timer_run_due(struct bind_window *window);
+static struct bind_window *timer_frame_root(struct bind_window *window);
 static void timer_frame_set(struct bind_window *window, struct bind_timer *timer);
 static int timer_run_frame(struct bind_window *window, uint64_t limit, const struct bind_timer *first);
 static int timer_frame_keep(struct bind_window *window, const struct bind_timer *timer);
@@ -1025,26 +1026,58 @@ bind_cancel_animation_frame(
 }
 
 /*
+ * The window of the page whose rendering updates a window's come with: the outermost one of the frames around it (the
+ * window itself for one that is no frame's).  The threads of the frames hold the agent in turn, so one reads another's.
+ */
+static struct bind_window *
+timer_frame_root(
+	struct bind_window *window)
+{
+	struct bind_window *root;
+	struct bind_window *parent;
+
+	/* Up while there is a frame around. */
+	root = window;
+	for (parent = bind_window_frame_parent(root); parent != NULL; parent = bind_window_frame_parent(root))
+		root = parent;
+
+	/* Succeeded: the window whose updates the window's join. */
+	return root;
+}
+
+/*
  * Says when an animation frame is due: one frame after the last rendering update, or, where frames are presented, as soon as
  * the next present comes.  A frame asked for when a frame's time has passed with no update (the page was idle) is due at once,
  * as the frame that time missed, so that what began in the task that asked for it (a transition, an animation) starts at the
  * time it began and not a frame later; so is the first frame of a document that has had no update yet, also where frames are
  * presented (the first present follows a frame committed with no update, and what the document's first task began would start
- * only then).  A child document's update comes with its parent's: one frame away, or the next present.
+ * only then).  A frame's document is updated with its page's, so the same holds for it, with the later of its own last update
+ * and its page's.
  */
 static void
 timer_frame_set(
 	struct bind_window *window,
 	struct bind_timer *timer)
 {
+	struct bind_window *root;
 	uint64_t presented;
+	double last;
 	int counted;
-	int top;
+	int once;
+	int drawn;
 
-	/* One frame after the last update (a child's: after now), and not before now; now when no update has run. */
-	top = bind_window_frame_parent(window) == NULL;
-	timer->due = (top ? window->rendered_at : window->now) + TIMER_FRAME;
-	if (timer->due < window->now || (top && !window->rendered_once))
+	/* The page's window, whose updates a frame's come with. */
+	root = timer_frame_root(window);
+
+	/* The later of the last updates of the window and of the one it shares them with. */
+	once = window->rendered_once || root->rendered_once;
+	last = window->rendered_at;
+	if (root->rendered_once && (!window->rendered_once || root->rendered_at > last))
+		last = root->rendered_at;
+
+	/* One frame after the last update, and not before now; now when no update has run. */
+	timer->due = last + TIMER_FRAME;
+	if (timer->due < window->now || !once)
 		timer->due = window->now;
 
 	/*
@@ -1057,10 +1090,11 @@ timer_frame_set(
 	if (window->host.frame_count != NULL)
 		counted = window->host.frame_count(window->host.context, &presented);
 	if (counted) {
+		drawn = (window->rendered_known && window->rendered_present >= presented) || (root->rendered_known && root->rendered_present >= presented);
 		timer->frame = presented + 1U;
-		if (top && presented >= 1U && !(window->rendered_known && window->rendered_present >= presented))
+		if (presented >= 1U && !drawn)
 			timer->frame = presented;
-		if (top && !window->rendered_once)
+		if (!once)
 			timer->frame = 0U;
 		timer->due = window->now;
 	}
@@ -1631,8 +1665,7 @@ timer_run_frame(
 	}
 
 	/* The animations are brought to the frame's time before any callback (update animations). */
-	if (window->host.animation_tick != NULL)
-		(void)window->host.animation_tick(window->host.context, &rest);
+	(void)bind_window_animation_tick(window, &rest);
 
 	/*
 	 * They leave the queue, and run in the order they were made.  From the last place to the first: one that leaves moves
@@ -1699,6 +1732,13 @@ timer_run_frame(
 	if (!window->detached && window->host.rendering != NULL) {
 		unit = bind_unit_begin(window, 0);
 		window->host.rendering(window->host.context);
+		bind_unit_end(unit);
+	}
+
+	/* A frame's window tells the events of its transitions and animations as its layout shows them now. */
+	if (!window->detached && window->context_depth != 0 && window->host.child_rendering != NULL) {
+		unit = bind_unit_begin(window, 0);
+		window->host.child_rendering(window->host.context, window);
 		bind_unit_end(unit);
 	}
 

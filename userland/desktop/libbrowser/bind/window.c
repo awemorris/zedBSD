@@ -686,6 +686,9 @@ bind_window_detach(
 	window->detached = 1;
 	bind_frames_detach(window);
 
+	/* Its transitions and animations hold pointers to its elements: they go while those are still alive. */
+	bind_window_motions_release(window);
+
 	/* A PDF's viewer lets its reader go now, not only when its document is collected. */
 	if (window->document != NULL && window->document->pdf_release != NULL)
 		window->document->pdf_release(window->document);

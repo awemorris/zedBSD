@@ -1060,6 +1060,17 @@ frame draws them again.  A group with no filter that has no picture is drawn as
 its items are, not turned and not blended; inside a picture, when room in the
 frame was lacking, the pictures around it are not kept either.
 
+The CPU runs only so much of the `url()` filters' programs in a frame, counted
+as pixels times the weight of the program's steps (`paint/software.c`). Which
+boxes get their program is decided from where they stand in the document and
+from the window's size, not from where the page is scrolled: in list order, a
+box keeps its program when every scroll position at which it is seen still has
+room for it (the budget is kept for bands of scroll positions, a box that stays
+with the window counting at all of them). So a scroll never adds a filter to a
+box or takes one away, and a later box may keep its filter where an earlier one
+did not, when it needs less room there. A program computes only on what its
+filter region and its shadows' offsets reach, which is what is counted.
+
 ### Checking the shaders and the drawing
 
 `BROWSER_GPU_DRAW=noblur` draws as a device that refuses the blur's shader,

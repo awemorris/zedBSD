@@ -740,8 +740,8 @@ struct paint_bitmap {
 	uint32_t *pixels;
 	int width;
 	int height;
-	/* Set by paint_software_at: a url() of the picture was left out, past the frame's budget, so it is drawn whole again. */
-	int left_out;
+	/* Set by paint_software_at: the frame budget's answers it was drawn with (which url() programs were left out, 0 for none). */
+	uint64_t answers;
 };
 
 /*
@@ -965,15 +965,28 @@ struct paint_group_picture {
 };
 
 /*
- * The url() programs of one frame on the CPU: what those it runs cost so far (pixels times the steps' weights), the
- * groups it left out, and its answer for each group asked about.  The first answer for a group stands, so every drawing
- * of the frame (each pass, a page drawn again under a backdrop) is alike.
+ * The url() programs of one frame on the CPU: which run is decided from the
+ * list and the window's size alone, so that a scroll changes none.  For each
+ * band of scroll positions the budget holds what the programs run cost there.
+ * The first answer for a group stands, so every drawing of the frame (each
+ * pass, a page drawn again under a backdrop) is alike.
  */
 struct paint_budget {
-	uint64_t spent;
-	size_t refused;
+	/* One record a group with a program, in list order (software.c), and the table that finds them by their filters. */
 	struct wb_vector groups;
-	/* The items of the page before which every group is counted (a page drawn again on the CPU under a backdrop counts them). */
+	uint32_t *table;
+	size_t table_size;
+	/* What the programs admitted cost at each band, the bands' height, where the first starts and the window's height (layout units). */
+	uint64_t *loads;
+	size_t bands;
+	int64_t band;
+	int64_t first;
+	int64_t window;
+	/* The groups left out, a hash of where they are (0: none), and set when the budget could not be made (it then runs none). */
+	size_t refused;
+	uint64_t answers;
+	int failed;
+	/* The items of the page before which every group is decided (a page drawn again on the CPU under a backdrop decides them). */
 	size_t counted;
 };
 
@@ -981,11 +994,10 @@ struct paint_budget {
 typedef int (*paint_budget_gpu)(void *context, const struct paint_item *group);
 
 /* The frame's budget (software.c). */
-void paint_budget_init(struct paint_budget *budget);
-void paint_budget_release(struct paint_budget *budget);
-void paint_budget_count(const struct paint_list *list, size_t from, size_t to, const struct paint_scroll *scroll, int width, int height, const struct paint_video_state *video, paint_budget_gpu gpu_draws, void *context);
-void paint_budget_group(const struct paint_list *list, size_t start, size_t end, const struct paint_scroll *scroll, int width, int height, const struct paint_clip *clip, const struct paint_video_state *video);
+int paint_budget_open(struct paint_budget *budget, const struct paint_list *list, int width, int height, paint_budget_gpu gpu_draws, void *context);
+void paint_budget_decide(const struct paint_list *list, size_t from, size_t to);
 int paint_budget_refused(const struct paint_budget *budget, const struct paint_item *group);
+void paint_budget_release(struct paint_budget *budget);
 
 /* The CPU reference renderer (software.c). */
 int paint_bitmap_create(struct paint_bitmap *bitmap, int width, int height);

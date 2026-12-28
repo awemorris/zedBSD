@@ -420,6 +420,7 @@ static struct bind_window *images_document_window(const struct page *page, const
 static const struct bind_origin *images_style_requester(const struct page *page, const struct dom_document *document, const char *location, struct bind_window **window);
 static int images_load(struct page *page, const struct dom_element *element);
 static int images_is_object(const struct dom_element *element);
+static int images_is_input(const struct dom_element *element);
 static int images_lazy_waits(const struct page *page, const struct dom_element *element, int update);
 static int images_has_source(const struct dom_element *element);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
@@ -760,9 +761,9 @@ page_image_of(
 
 	/*
 	 * A script may have a frame's document laid out before the page's next layout, which loads the images of both: an
-	 * <object>'s is loaded here, as a style's picture is (one that cannot be is not found below).
+	 * <object>'s or an image button's is loaded here, as a style's picture is (one that cannot be is not found below).
 	 */
-	if (element->node.document != page->document && images_is_object(element))
+	if (element->node.document != page->document && (images_is_object(element) || images_is_input(element)))
 		(void)images_load(page, element);
 
 	/* The image of the element's selected source or data, when it was decoded (not while it is fetched). */
@@ -1027,7 +1028,10 @@ images_walk(
 	return 0;
 }
 
-/* Adds the <img>, <object> and <iframe> elements of a node's subtree to the page's list, in tree order. */
+/*
+ * Adds the <img>, <object>, <iframe> and <input> elements of a node's subtree to the page's list, in tree order (an
+ * <input> of any type, for a change of its type leaves the list as it is).
+ */
 static int
 images_collect(
 	struct page *page,
@@ -1046,7 +1050,8 @@ images_collect(
 	if (node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)node;
 		if ((element->ns == DOM_NS_HTML &&
-		    (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED || element->tag == DOM_TAG_IFRAME)) ||
+		    (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED || element->tag == DOM_TAG_IFRAME ||
+		    element->tag == DOM_TAG_INPUT)) ||
 		    (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE) ||
 		    (element->ns == DOM_NS_SVG && vm_string_equal_ascii(element->local_name, "use"))) {
 			error = wb_vector_push(&page->images_list, &element);
@@ -1090,12 +1095,12 @@ images_element(
 	int error;
 
 	/*
-	 * An HTML <img> loads its source (not again while it is watched since the last layout loaded it).  One whose change
-	 * the queued microtask takes up is left to it, so that what the script sets after counts.  One with nothing to choose
-	 * from, not watched and with no change to take up, has nothing to load and no event to fire (a source set later
-	 * queues its change).
+	 * An HTML <img>, or an image button, loads its source (not again while it is watched since the last layout loaded
+	 * it).  One whose change the queued microtask takes up is left to it, so that what the script sets after counts.
+	 * One with nothing to choose from, not watched and with no change to take up, has nothing to load and no event to
+	 * fire (a source set later queues its change).
 	 */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG && !bind_image_update_waits(element) &&
+	if (((element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG) || images_is_input(element)) && !bind_image_update_waits(element) &&
 	    (element->image_watched || element->image_update_queued || images_has_source(element))) {
 		/* One with loading=lazy waits until it comes near the viewport. */
 		waits = images_lazy_waits(page, element, 0);
@@ -1336,6 +1341,14 @@ images_is_object(
 		return 1;
 
 	return 0;
+}
+
+/* Tells whether an element is an HTML <input> of type image, whose src is judged by img-src. */
+static int
+images_is_input(
+	const struct dom_element *element)
+{
+	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT && dom_input_type(element) == DOM_INPUT_IMAGE;
 }
 
 /* The same for an element's picture; an HTML <object>'s is judged by object-src and frame-src, not by img-src. */
@@ -2184,7 +2197,8 @@ images_select(
 
 /*
  * Finds the decoded picture an element shows and its density: *bitmap is NULL for none, a failed one, or one still
- * on its way.  override_name and override_value are as for images_select.  Fails only for ENOMEM.
+ * on its way (an image button's is then a picture of no size, for only a missing or failed one leaves it its label).
+ * override_name and override_value are as for images_select.  Fails only for ENOMEM.
  */
 static int
 images_picture(
@@ -2212,6 +2226,8 @@ images_picture(
 	}
 	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), images_kept_governed(page, element, wb_buffer_string(&location)));
 	if (image == NULL || image->failed || images_on_way(image)) {
+		if (image != NULL && !image->failed && images_is_input(element))
+			*bitmap = &image->bitmap;
 		wb_buffer_release(&location);
 		return 0;
 	}
@@ -2876,7 +2892,7 @@ images_load(
 	 * An <object>'s picture has no watch to tell the layout of it.  Nor has one an <img> selects anew while it is watched
 	 * for another (a source set chosen again): the watch tells of the one it had.
 	 */
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG) {
+	if ((element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG) && !images_is_input(element)) {
 		known->unwatched_use = 1;
 	} else if (element->image_watched) {
 		on_way = images_on_way(known);
@@ -5608,10 +5624,11 @@ images_box_changed(
 }
 
 /*
- * Reports an <img>'s state for the scripts (bind_host.image; its context is
- * the page), starting the load of its source.  The first time (or with
- * restart, after a script set its source) the element is watched until its
- * image is decoded or failed, for its load or error event.  state may be NULL.
+ * Reports an <img>'s or an image button's state for the scripts
+ * (bind_host.image; its context is the page), starting the load of its
+ * source.  The first time (or with restart, after a script set its source)
+ * the element is watched until its image is decoded or failed, for its load
+ * or error event.  state may be NULL.
  */
 int
 page_image_host(
@@ -5720,7 +5737,7 @@ page_image_host(
 		governed = images_kept_governed(page, element, wb_buffer_string(&location));
 	known = images_find(page, wb_buffer_string(&location), mode, images_element_origin(page, element), governed) != NULL;
 	error = images_fetch(page, wb_buffer_string(&location), mode, images_element_origin(page, element), bind_element_referrer_policy(element),
-	    images_element_window(page, element), images_element_window(page, element), governed, svg_image ? images_initiator(element) : "img", &image);
+	    images_element_window(page, element), images_element_window(page, element), governed, images_initiator(element), &image);
 	if (error == 0 && svg_image) {
 		/* A frame's inline svg repaints via unwatched_use; the page's own repaints via svg_drawn. */
 		if (element->node.document != page->document)

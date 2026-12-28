@@ -11,6 +11,12 @@
  * kernel's shape and writes its EU code for a disassembler; or checks the
  * integer division's arithmetic on the host.
  *
+ * Build and run from the top of the tree (with no argument it runs the
+ * division's check, the one that needs no module):
+ *
+ *   cc -std=gnu99 -Wall -Wextra -Werror -I include -I . -DHAL_ARCH_AMD64 \
+ *      src/drivers/gpu/xe/tests/host-xe-compile-test.c -lm -o <out> && <out>
+ *
  *   host-xe-compile-test [-gen125] [-vertex|-fragment] FILE.spv OUT.bin
  *                                             compiles, checks and writes the kernel
  *   host-xe-compile-test [-gen125] -refuse [-vertex|-fragment] FILE.spv
@@ -179,6 +185,13 @@ main(
 	int error;
 	int arg;
 	FILE *file;
+
+	/* Without an argument only the check that needs no module runs. */
+	if (argc == 1) {
+		error = test_divide();
+		printf("SKIP the compile checks: no module given\n");
+		return error;
+	}
 
 	/* The division's arithmetic needs no module. */
 	if (argc == 2 && strcmp(argv[1], "-divide") == 0)
