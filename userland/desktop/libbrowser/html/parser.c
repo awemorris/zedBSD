@@ -1465,7 +1465,6 @@ tb_create_element(
 	struct vm_string *local_name;
 	struct vm_string *name;
 	struct vm_string *value;
-	struct dom_attribute *existing;
 	struct vm_cell *element_root;
 	size_t index;
 	int error;
@@ -1520,12 +1519,7 @@ tb_create_element(
 			goto cleanup;
 		}
 
-		/* A name repeated after the tokenizer's check (it compares only kept names) is skipped. */
-		existing = dom_element_find_attribute(element, DOM_NS_NONE, name);
-		if (existing != NULL)
-			continue;
-
-		/* Adds the attribute. */
+		/* Adds the attribute (the tokenizer dropped the repeated names). */
 		error = dom_element_add_attribute(element, DOM_NS_NONE, NULL, name, value);
 		if (error != 0) {
 			parser_nomem(p);
@@ -1878,6 +1872,7 @@ tb_push_formatting(
 	struct tb_formatting entry;
 	const struct dom_element *other;
 	const struct dom_attribute *found;
+	const struct dom_attribute *wanted;
 	int value_same;
 	size_t index;
 	size_t earliest;
@@ -1904,15 +1899,18 @@ tb_push_formatting(
 			continue;
 		same = 1;
 		for (attribute = 0; attribute < element->attribute_count; attribute++) {
-			/* Every attribute must be on the other element with the same value. */
-			found = dom_element_find_attribute(other, element->attributes[attribute].ns, element->attributes[attribute].name);
+			/* Every attribute must be on the other element with the same value (looked for where it is on this one first). */
+			wanted = &element->attributes[attribute];
+			found = &other->attributes[attribute];
+			if (found->name != wanted->name || found->ns != wanted->ns || wanted->ns == DOM_NS_OTHER)
+				found = dom_element_find_attribute(other, wanted->ns, wanted->name);
 			if (found == NULL) {
 				same = 0;
 				break;
 			}
 
 			/* The values must be equal too. */
-			value_same = vm_string_equal(found->value, element->attributes[attribute].value);
+			value_same = vm_string_equal(found->value, wanted->value);
 			if (!value_same) {
 				same = 0;
 				break;
