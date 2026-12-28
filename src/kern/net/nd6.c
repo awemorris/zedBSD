@@ -61,6 +61,15 @@ static struct in6_neighbor nd6_neighbors[IN6_NEIGHBORS_MAX];
 static struct packet_buf *nd6_held[IN6_NEIGHBORS_MAX];
 static unsigned nd6_replacement;
 
+/*
+ * No neighbor's timer is due before this, in milliseconds (0: none has
+ * one).  Every entry's time that is set lowers it (nd6_due_lower_locked),
+ * and a run of the timer works it out again, so it may be earlier than the
+ * earliest entry's but never later: the network worker's passes in between
+ * need not walk the cache.
+ */
+static uint64_t nd6_due_ms;
+
 /* The all-nodes and all-routers groups, and the unspecified address. */
 static const struct in6_addr nd6_all_nodes = { { { 0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 } } };
 static const struct in6_addr nd6_all_routers = { { { 0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2 } } };
@@ -75,6 +84,7 @@ static void nd6_learn(struct net_device *device, const struct in6_addr *address,
 static int nd6_send_advertisement(struct net_device *device, const struct in6_addr *target, const struct in6_addr *destination, unsigned flags);
 static struct in6_neighbor *nd6_find_locked(const struct net_device *device, const struct in6_addr *address);
 static struct in6_neighbor *nd6_make_locked(struct net_device *device, const struct in6_addr *address, struct packet_buf **evicted);
+static void nd6_due_lower_locked(const struct in6_neighbor *neighbor);
 static void nd6_flush(struct net_device *device, const uint8_t link[6], struct packet_buf *held);
 
 /* Empties the cache. */
@@ -87,6 +97,7 @@ nd6_init(
 	kern_memset(nd6_neighbors, 0, sizeof(nd6_neighbors));
 	kern_memset(nd6_held, 0, sizeof(nd6_held));
 	nd6_replacement = 0U;
+	nd6_due_ms = 0U;
 
 	/* Succeeded. */
 	return 0;
@@ -125,6 +136,7 @@ nd6_output(
 	neighbor = nd6_find_locked(device, next_hop);
 	if (neighbor != NULL && neighbor->have_link) {
 		(void)in6_neighbor_resolve(neighbor, ipv6_now_ms(), 0U);
+		nd6_due_lower_locked(neighbor);
 		kern_memcpy(address, neighbor->link, sizeof(address));
 		known = 1;
 	}
@@ -164,6 +176,7 @@ nd6_output(
 	if (neighbor == NULL)
 		neighbor = nd6_make_locked(device, next_hop, &evicted);
 	actions = in6_neighbor_resolve(neighbor, ipv6_now_ms(), link.retrans_ms);
+	nd6_due_lower_locked(neighbor);
 	if (neighbor->have_link) {
 		kern_memcpy(address, neighbor->link, sizeof(address));
 		known = 1;
@@ -406,10 +419,16 @@ nd6_timer_run(
 	unsigned index;
 	int referenced;
 
-	/* Each entry whose time came, while there is room for its work. */
 	count = 0U;
 	irq = spin_lock_irqsave(&nd6_lock);
 
+	/* Nothing is due yet: the cache need not be walked. */
+	if (nd6_due_ms == 0U || now_ms < nd6_due_ms) {
+		spin_unlock_irqrestore(&nd6_lock, irq);
+		return;
+	}
+
+	/* Each entry whose time came, while there is room for its work. */
 	for (index = 0U; index < IN6_NEIGHBORS_MAX && count < ND6_WORK_MAX; index++) {
 		neighbor = &nd6_neighbors[index];
 		if (neighbor->state == ND6_NONE || neighbor->deadline_ms == 0U || now_ms < neighbor->deadline_ms)
@@ -430,6 +449,11 @@ nd6_timer_run(
 		count++;
 	}
 
+	/* The next time, from every entry: one left for want of room is due already. */
+	nd6_due_ms = 0U;
+	for (index = 0U; index < IN6_NEIGHBORS_MAX; index++)
+		nd6_due_lower_locked(&nd6_neighbors[index]);
+
 	spin_unlock_irqrestore(&nd6_lock, irq);
 
 	/* The drops, the routers lost, and the sends, each device held while it sends. */
@@ -449,29 +473,25 @@ nd6_timer_run(
 	}
 }
 
-/* Gives when a neighbor's timer is next due, in milliseconds (0 for none). */
+/*
+ * Gives when the neighbors' timer is next to run, in milliseconds (0 for
+ * never): no later than the earliest entry's time.
+ */
 uint64_t
 nd6_timer_next_deadline(
 	void)
 {
 	unsigned long irq;
-	unsigned index;
 	uint64_t deadline;
 
-	/* The earliest of the entries'. */
-	deadline = 0U;
+	/* The time the entries keep. */
 	irq = spin_lock_irqsave(&nd6_lock);
 
-	for (index = 0U; index < IN6_NEIGHBORS_MAX; index++) {
-		if (nd6_neighbors[index].state == ND6_NONE || nd6_neighbors[index].deadline_ms == 0U)
-			continue;
-		if (deadline == 0U || nd6_neighbors[index].deadline_ms < deadline)
-			deadline = nd6_neighbors[index].deadline_ms;
-	}
+	deadline = nd6_due_ms;
 
 	spin_unlock_irqrestore(&nd6_lock, irq);
 
-	/* Succeeded: the earliest, or none. */
+	/* Succeeded: the time, or never. */
 	return deadline;
 }
 
@@ -723,6 +743,7 @@ nd6_neighbor_advert(
 	if (neighbor != NULL) {
 		actions = in6_neighbor_advert(neighbor, options->target_link, solicited, (flags & ND6_ADVERT_OVERRIDE) != 0U,
 		    (flags & ND6_ADVERT_ROUTER) != 0U, ipv6_now_ms(), link.reachable_ms);
+		nd6_due_lower_locked(neighbor);
 		kern_memcpy(address, neighbor->link, sizeof(address));
 		if ((actions & ND6_ACTION_FLUSH) != 0U) {
 			held = nd6_held[neighbor - nd6_neighbors];
@@ -816,6 +837,7 @@ nd6_learn(
 	if (neighbor == NULL)
 		neighbor = nd6_make_locked(device, address, &evicted);
 	actions = in6_neighbor_link(neighbor, link, ipv6_now_ms());
+	nd6_due_lower_locked(neighbor);
 	if (router)
 		neighbor->router = 1;
 	if ((actions & ND6_ACTION_FLUSH) != 0U) {
@@ -939,6 +961,23 @@ nd6_make_locked(
 	neighbor->address = *address;
 	neighbor->state = ND6_NONE;
 	return neighbor;
+}
+
+/*
+ * Brings the timer's next run forward to an entry's time, if it has one;
+ * the caller holds the lock.  Whatever sets an entry's time calls it.
+ */
+static void
+nd6_due_lower_locked(
+	const struct in6_neighbor *neighbor)
+{
+	/* A free entry, or one whose state waits for nothing. */
+	if (neighbor->state == ND6_NONE || neighbor->deadline_ms == 0U)
+		return;
+
+	/* The earlier of the two. */
+	if (nd6_due_ms == 0U || neighbor->deadline_ms < nd6_due_ms)
+		nd6_due_ms = neighbor->deadline_ms;
 }
 
 /* Sends a packet that was held for a neighbor to the link address now known. */
