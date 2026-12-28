@@ -170,7 +170,7 @@ static bool runtime_park(struct nvrtx_node *node, struct nvrtx_node_entry *entry
 static void runtime_dequeued(struct nvrtx_node *node, struct nvrtx_session *owner);
 static void runtime_retire(struct nvrtx_node *node, struct nvrtx_node_entry *entry);
 static int runtime_execute(struct nvrtx_node *node, struct nvrtx_session *session, const void *wire, uint32_t bytes);
-static void runtime_channel(struct nvrtx_node *node, struct nvrtx_session *session);
+static int runtime_channel(struct nvrtx_node *node, struct nvrtx_session *session);
 static int runtime_space_channel(struct nvrtx_node *node, struct nvrtx_session *session);
 static void runtime_space_unmake(struct nvrtx_node *node, struct nvrtx_space *space, int opened, struct nvrtx_work_channel *made, uint32_t number, int error);
 static void runtime_space_kept(struct nvrtx_node *node, uint32_t number, int error);
@@ -247,6 +247,12 @@ nvrtx_runtime_bind(
 	node->spaces_wanted = 0;
 	if (wanted)
 		node->spaces_wanted = 1;
+
+	/* A channel runs in one space, so sessions with spaces of their own cannot share one. */
+	if (node->spaces_wanted != 0 && node->channels_wanted == 0) {
+		node->channels_wanted = 1;
+		nvrtx_stage_mark("renderer: nvrtx.channels=0 is ignored with nvrtx.spaces=1");
+	}
 
 	/* The recovery: its wait queue, and whether it stops channels (unless the boot asked it not to). */
 	waitq_init(&node->reaper_wake, "nvrtx reaper");
@@ -595,6 +601,7 @@ runtime_submit(
 	struct nvrtx_node_entry *entry;
 	unsigned long enabled;
 	int faulted;
+	int error;
 
 	node = private_data;
 
@@ -612,8 +619,10 @@ runtime_submit(
 	if (bytes != 0U && wire == NULL)
 		return EINVAL;
 
-	/* The session's channel and lane before its first entry is queued. */
-	runtime_channel(node, session);
+	/* The session's channel and lane before its first entry is queued; a session refused one takes nothing. */
+	error = runtime_channel(node, session);
+	if (error != 0)
+		return error;
 
 	/* Allocates the entry with its copy of the frame. */
 	entry = kern_calloc(1U, sizeof(*entry) + bytes);
@@ -695,6 +704,7 @@ runtime_reserve(
 	unsigned long enabled;
 	uint32_t slot;
 	bool owned;
+	int error;
 
 	node = private_data;
 	owner = session;
@@ -707,8 +717,10 @@ runtime_reserve(
 	if (!owned)
 		return EINVAL;
 
-	/* The session's channel and lane before its first marker is queued. */
-	runtime_channel(node, owner);
+	/* The session's channel and lane before its first marker is queued; a session refused one takes nothing. */
+	error = runtime_channel(node, owner);
+	if (error != 0)
+		return error;
 
 	/* Takes a free marker unless the device faulted or the session is being stopped. */
 	enabled = spin_lock_irqsave(&node->queue_lock);
@@ -1855,7 +1867,9 @@ runtime_execute(
 	int error;
 
 	/* The session's channel, before its first frame takes the node's lock. */
-	runtime_channel(node, session);
+	error = runtime_channel(node, session);
+	if (error != 0)
+		return error;
 
 	/* Runs the frame holding the session's executor, timing the node's lock's wait and hold only when the counts are asked for. */
 	asked = 0U;
@@ -1898,8 +1912,12 @@ runtime_execute(
  * (nvrtx.spaces=1), the session gets its space and a channel in it, or
  * neither.  A faulted device or a stopping session gets none.  The node's
  * lock is not held (the making calls the GSP).
+ *
+ * Returns 0; when each session has a space of its own, ENOSPC while every
+ * number is in use or ENODEV once the making failed, told once for the
+ * session.
  */
-static void
+static int
 runtime_channel(
 	struct nvrtx_node *node,
 	struct nvrtx_session *session)
@@ -1914,14 +1932,14 @@ runtime_channel(
 	/* A session that has its channel keeps it (it is given once and never changes). */
 	given = __atomic_load_n(&session->channel, __ATOMIC_ACQUIRE);
 	if (given != NULL)
-		return;
+		return 0;
 
 	/* Looks again and makes under the lock of the channels' making. */
 	mutex_lock(&node->channel_lock);
 
 	if (session->channel != NULL) {
 		mutex_unlock(&node->channel_lock);
-		return;
+		return 0;
 	}
 
 	/* A faulted device, or a session being stopped, gets none (its work answers EIO). */
@@ -1936,14 +1954,25 @@ runtime_channel(
 	/* Refused: the session goes without a channel. */
 	if (refused != 0) {
 		mutex_unlock(&node->channel_lock);
-		return;
+		return 0;
 	}
 
-	/* A space of the session's own and a channel in it, or neither. */
+	/* A space of the session's own and a channel in it, or neither (never the shared channel). */
 	if (node->spaces_wanted != 0) {
-		(void)runtime_space_channel(node, session);
+		error = runtime_space_channel(node, session);
+		if (error != 0 && session->space_told == 0) {
+			session->space_told = 1;
+			nvrtx_stage_mark("renderer: a session gets no address space and channel of its own (%d)", error);
+		}
+
 		mutex_unlock(&node->channel_lock);
-		return;
+
+		/* Reports a session that gets neither. */
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the session has its space and channel. */
+		return 0;
 	}
 
 	/* A free number of the sessions', unless every session shares the work channel. */
@@ -1989,6 +2018,9 @@ runtime_channel(
 	/* A session that shares the work channel is told. */
 	if (error != 0 && node->channels_wanted != 0)
 		nvrtx_stage_mark("renderer: a session shares the work channel (%d)", error);
+
+	/* Succeeded: the session has a channel. */
+	return 0;
 }
 
 /*

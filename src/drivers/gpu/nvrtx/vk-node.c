@@ -1361,12 +1361,18 @@ nvrtx_vk_node_blob_system(
  * pictures and the driver's work channel had at the start the copy object
  * its pictures are read out with (the sessions' channels are made the
  * same way; a later loss of the driver's channel leaves them as they are).
+ * The decoder's channel runs in the work space, so none is offered when
+ * each session has a space of its own.
  */
 bool
 nvrtx_node_video_available(
 	struct nvrtx_node *node)
 {
 	bool ready;
+
+	/* A session with its own space decodes nothing. */
+	if (node->spaces_wanted != 0)
+		return false;
 
 	/* The decoder's channel runs. */
 	ready = nvrtx_nvdec_ready(node->gpu);

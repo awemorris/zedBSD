@@ -171,7 +171,8 @@ struct nvrtx_resource {
  * published before it (atomically; NULL before and once the close took
  * it): the session's memory is mapped in it, and the channel runs in it.
  * No session shares a channel then.  space_error, set under channel_lock,
- * is the error of a making that failed (the session does not try again).
+ * is the error of a making that failed (the session does not try again),
+ * and space_told is set once the session's refusal was logged.
  * quarantined (under queue_lock) is set by the core's isolate: the
  * session's channel and memory are kept the device's (never given back).
  * lane is the renderer's lane its frames and markers go through (set with
@@ -197,6 +198,7 @@ struct nvrtx_session {
 	struct nvrtx_work_channel *channel;
 	struct nvrtx_space *space;
 	int space_error;
+	int space_told;
 	int shared;
 	int quarantined;
 	struct nvrtx_lane *lane;

@@ -89,7 +89,8 @@
  *                         fence in one, and what came back logged
  *   nvrtx.spaces=1        each session of the renderer gets an address space
  *                         with tables of its own, and its channel runs in it
- *                         (off by default)
+ *                         (off by default); no video is offered then, and
+ *                         nvrtx.channels=0 is ignored
  */
 
 #include <stdarg.h>
