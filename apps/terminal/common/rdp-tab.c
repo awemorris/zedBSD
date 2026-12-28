@@ -334,7 +334,14 @@ rdp_tab_evdev_to_scancode(
 		uint32_t evdev;
 		uint16_t scan;
 		uint16_t ext;
-	} ext_map[] = {
+	} key_map[] = {
+		/* The Japanese keyboard's own keys; 85 must not pass as its own number. */
+		{ 85U, 0x29U, 0U },	/* Zenkaku/Hankaku */
+		{ 89U, 0x73U, 0U },	/* Ro */
+		{ 92U, 0x79U, 0U },	/* Henkan */
+		{ 93U, 0x70U, 0U },	/* Katakana/Hiragana */
+		{ 94U, 0x7BU, 0U },	/* Muhenkan */
+		{ 124U, 0x7DU, 0U },	/* Yen */
 		{ 96U, 0x1CU, RDP_KBD_FLAG_EXTENDED },
 		{ 97U, 0x1DU, RDP_KBD_FLAG_EXTENDED },
 		{ 98U, 0x35U, RDP_KBD_FLAG_EXTENDED },
@@ -355,17 +362,23 @@ rdp_tab_evdev_to_scancode(
 	};
 	size_t i;
 	*flags = 0U;
+
+	/* Searches the keys whose scancode is not their evdev number. */
+	for (i = 0U; i < sizeof(key_map) / sizeof(key_map[0]); i++) {
+		if (key_map[i].evdev == evdev_code) {
+			*scancode = key_map[i].scan;
+			*flags = key_map[i].ext;
+			return 1;
+		}
+	}
+
+	/* The main block's scancodes are the evdev numbers. */
 	if (evdev_code >= 1U && evdev_code <= 88U) {
 		*scancode = (uint16_t)evdev_code;
 		return 1;
 	}
-	for (i = 0U; i < sizeof(ext_map) / sizeof(ext_map[0]); i++) {
-		if (ext_map[i].evdev == evdev_code) {
-			*scancode = ext_map[i].scan;
-			*flags = ext_map[i].ext;
-			return 1;
-		}
-	}
+
+	/* The key is not one that is sent. */
 	return 0;
 }
 

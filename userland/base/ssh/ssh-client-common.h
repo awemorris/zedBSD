@@ -158,7 +158,8 @@ struct ssh_client_setting {
  * host the host part.  config_file is the -F file (NULL when none).
  * command and command_count are the arguments after the destination.
  * tty_count counts -t, no_tty is -T, null_stdin -n, no_command -N,
- * quiet -q, gateway_ports -g, and verbose counts -v.
+ * quiet -q, gateway_ports -g, and verbose counts -v.  subsystem is -s: the
+ * arguments after the destination name a subsystem, not a command.
  */
 struct ssh_client_args {
 	struct ssh_client_setting settings[SSH_CLIENT_SETTINGS_MAX];
@@ -175,6 +176,7 @@ struct ssh_client_args {
 	int quiet;
 	int gateway_ports;
 	unsigned verbose;
+	int subsystem;
 };
 
 /*
@@ -418,7 +420,12 @@ void ssh_client_log(const struct ssh_client *client, int level, const char *form
  * Asks the user on the controlling terminal (/dev/tty): writes prompt,
  * reads one line into out (capacity bytes with the NUL, the LF taken
  * off), with echo off when echo is 0.  Returns 0, ENXIO (no terminal),
- * EMSGSIZE (a longer line, which is wiped), or the error of the system.
+ * EMSGSIZE (a longer line, which is wiped), EINTR (a signal ended the
+ * question and the program went on), or the error of the system.
+ *
+ * SIGINT, SIGTERM, SIGHUP, SIGQUIT and the job control stops that the
+ * program does not ignore act only after the terminal's settings are put
+ * back; after a stop the question is asked again.
  */
 int ssh_client_ask(const char *prompt, int echo, char *out, size_t capacity);
 

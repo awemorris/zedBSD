@@ -12,21 +12,23 @@
  *                 at every start, which only root and the members of wheel
  *                 may turn; whether it runs, its port, the host key's
  *                 fingerprint, and what to type to reach this machine.
- *   Cloud storage what comes later (WS146, WS147).
+ *   Cloud storage where the online accounts are: the Cloud page.
  *
  * The desktop turns it through the session's manager (kl_system_sharing_*).
  */
 
 #include "settings.h"
 
-#include "include/kern/os-name.h"
-
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
-/* The switch (hit index). */
+/* The switch and the button that opens the Cloud page (hit indexes). */
 #define SHARING_SWITCH		1
+#define SHARING_CLOUD		2
+
+/* The cloud card's height: its title, a line and a button. */
+#define SHARING_CLOUD_CARD	128
 
 /* The card's margin, the space between cards, and the text sizes. */
 #define SHARING_PAD		18
@@ -114,21 +116,19 @@ se_sharing_draw(
 		y += 30;
 	}
 
-	/* What comes later. */
+	/* Where the cloud's accounts are. */
 	top = y + SHARING_GAP;
-	y = se_card_begin(app, canvas, x, top, width, 64 + 40, kl_tr("Cloud storage"), NULL);
-	{
-		char cloud[256];
-		(void)kl_tr_format(cloud, sizeof(cloud), kl_tr("OneDrive and {1}'s own storage come in a later version of {2}."), ZEDBSD_OS_NAME, ZEDBSD_OS_NAME, (const char *)NULL);
-		(void)kl_text_draw_fit(app->text, canvas, x + SHARING_PAD + 2, y + 18, cloud, SHARING_TEXT_SMALL, 0, width - 2 * SHARING_PAD, SE_COLOR_TEXT_SECONDARY);
-	}
+	y = se_card_begin(app, canvas, x, top, width, SHARING_CLOUD_CARD, kl_tr("Cloud storage"), NULL);
+	(void)kl_text_draw_fit(app->text, canvas, x + SHARING_PAD + 2, y + 18, kl_tr("Online accounts are under Cloud."), SHARING_TEXT_SMALL, 0, width - 2 * SHARING_PAD, SE_COLOR_TEXT_SECONDARY);
+	(void)se_button_draw(app, canvas, x + SHARING_PAD + 2, y + 30, kl_tr("Open Cloud"), 0, 1, SHARING_CLOUD);
 
 	/* The edge below the cards. */
-	return top + 64 + 40;
+	return top + SHARING_CLOUD_CARD;
 }
 
 /*
- * Carries out a click on the switch: Remote Login on or off.
+ * Carries out a click on the switch (Remote Login on or off) or on the
+ * button of the Cloud page.
  */
 void
 se_sharing_press(
@@ -138,6 +138,12 @@ se_sharing_press(
 	struct se_sharing *sharing;
 	unsigned on;
 	int error;
+
+	/* The Cloud page. */
+	if (index == SHARING_CLOUD) {
+		se_ui_go(app, SE_PAGE_CLOUD);
+		return;
+	}
 
 	/* Only the switch, while nothing is awaited. */
 	sharing = &app->sharing;

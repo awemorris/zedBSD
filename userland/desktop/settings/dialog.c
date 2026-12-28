@@ -9,9 +9,11 @@
  * The popup of Settings (ws199-p001 section 3.2): a card in the middle of
  * the page with the rest of the window darkened under it, which takes the
  * pointer and the keyboard while it is open.  It has a title, the step
- * ("Step 2 of 5"), a text of a few lines, up to two fields, a line for
- * what went wrong, a small link, and the buttons Back, Cancel and the
- * step's own.  While the desktop works it is busy: a turning ring and a
+ * ("Step 2 of 5"), a text of a few lines (a newline starts a paragraph),
+ * a one-line box of text to read or copy, up to three switches or up to
+ * three fields, a line for what went wrong, a small link, and the buttons
+ * Back, Cancel and the step's own.  Tab gives the keyboard to a switch
+ * and Space turns it.  While the desktop works it is busy: a turning ring and a
  * line instead of the fields, the buttons grey, Cancel alone pressable
  * when the work can be cancelled.
  *
@@ -19,8 +21,9 @@
  * Security Keys page's) decides the steps: it sets them with the
  * se_dialog_* calls and hears the buttons, Enter, Esc and the idle time
  * through its act function.  A step may name its Cancel otherwise
- * (Revert), and its text may change while it is shown (a count of
- * seconds).  Its ready function says whether the step's
+ * (Revert), may give that button an act of its own (Remove), and its
+ * text may change while it is shown (a count of seconds); it may ask to
+ * be woken at a time (se_dialog_alarm).  Its ready function says whether the step's
  * button may be pressed.  The fields' text is wiped when they are set
  * again, when the popup closes and at the window's end (se_dialog_close).
  */
@@ -38,6 +41,7 @@
 #define DIALOG_CANCEL		9011
 #define DIALOG_PRIMARY		9012
 #define DIALOG_LINK		9013
+#define DIALOG_SWITCH_FIRST	9020
 
 /* The card's widest, its margin from the page's edges, its inner margin and its corner. */
 #define DIALOG_WIDTH		460
@@ -52,8 +56,9 @@
 
 /* The rows: a line of the text, a field's label and its box, the busy line, the error, the link and the buttons. */
 #define DIALOG_LINE		20
-#define DIALOG_BODY_LINES	5
-#define DIALOG_ERROR_LINES	2
+#define DIALOG_BODY_LINES	10
+#define DIALOG_ERROR_LINES	4
+#define DIALOG_PARAGRAPH	8
 #define DIALOG_LABEL		22
 #define DIALOG_FIELD		36
 #define DIALOG_FIELD_GAP	12
@@ -61,6 +66,13 @@
 #define DIALOG_SMALL_ROW	24
 #define DIALOG_BUTTONS		32
 #define DIALOG_GAP		16
+
+/* The one-line box, a switch's row without and with a note, and the switch itself (widgets.c). */
+#define DIALOG_SHOWN		36
+#define DIALOG_SWITCH_ROW	44
+#define DIALOG_SWITCH_NOTED	52
+#define DIALOG_SWITCH_WIDTH	44
+#define DIALOG_SWITCH_HEIGHT	24
 
 /* The busy ring: its radius, its line, and how long a turn of its arc takes. */
 #define DIALOG_RING		10.0f
@@ -71,8 +83,12 @@
 #define DIALOG_FRAME_MS		80
 #define DIALOG_IDLE_MS		120000U
 
-static int dialog_lines(struct se_app *app, const char *text, unsigned pixels, int width, int most);
-static int dialog_lines_draw(struct se_app *app, struct kl_canvas *canvas, const char *text, int x, int top, int width, unsigned pixels, int step, int most, kl_color color);
+static void dialog_copy(char *to, size_t size, const char *from);
+static int dialog_text_lines(struct se_app *app, struct kl_canvas *canvas, const char *text, int x, int top, int width, unsigned pixels, int step, int most, kl_color color);
+static int dialog_shown_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+static int dialog_switch_height(const struct se_dialog *dialog, unsigned index);
+static int dialog_switches_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+static void dialog_switch_tab(struct se_dialog *dialog, int backward);
 static void dialog_act(struct se_app *app, unsigned action);
 static void dialog_place(struct se_app *app, struct kl_rect *card);
 
@@ -137,7 +153,8 @@ se_dialog_dismiss(
 /*
  * Shows a step: its title, its place among the steps (0 steps: none
  * shown), its text and its button (NULL: none); whether Back is offered.
- * The fields, the error, the link and the busy state are cleared.
+ * The box, the switches, the fields, the error, the link, the alarm and
+ * the busy state are cleared.
  */
 void
 se_dialog_step(
@@ -164,13 +181,18 @@ se_dialog_step(
 	dialog->cancellable = 0;
 	dialog->final = 0;
 	dialog->cancel[0] = '\0';
+	dialog->apart = 0;
+	dialog->shown[0] = '\0';
+	dialog->switch_count = 0U;
+	dialog->switch_focus = -1;
+	dialog->alarm_ms = 0U;
 
 	/* The step. */
-	(void)snprintf(dialog->title, sizeof(dialog->title), "%s", title);
-	(void)snprintf(dialog->body, sizeof(dialog->body), "%s", body);
+	dialog_copy(dialog->title, sizeof(dialog->title), title);
+	dialog_copy(dialog->body, sizeof(dialog->body), body);
 	dialog->primary[0] = '\0';
 	if (primary != NULL)
-		(void)snprintf(dialog->primary, sizeof(dialog->primary), "%s", primary);
+		dialog_copy(dialog->primary, sizeof(dialog->primary), primary);
 	dialog->step = step;
 	dialog->steps = steps;
 	dialog->can_back = can_back;
@@ -201,8 +223,8 @@ se_dialog_field(
 
 	/* The field, empty. */
 	index = dialog->field_count;
-	(void)snprintf(dialog->labels[index], sizeof(dialog->labels[index]), "%s", label);
-	(void)snprintf(dialog->placeholders[index], sizeof(dialog->placeholders[index]), "%s", placeholder);
+	dialog_copy(dialog->labels[index], sizeof(dialog->labels[index]), label);
+	dialog_copy(dialog->placeholders[index], sizeof(dialog->placeholders[index]), placeholder);
 	dialog->kinds[index] = kind;
 	dialog->digits[index] = 0U;
 	se_field_clear(&dialog->fields[index]);
@@ -293,7 +315,7 @@ se_dialog_text_set(
 	const char *body)
 {
 	/* The new text, drawn at the next frame. */
-	(void)snprintf(app->dialog.body, sizeof(app->dialog.body), "%s", body);
+	dialog_copy(app->dialog.body, sizeof(app->dialog.body), body);
 	app->dirty = 1;
 }
 
@@ -306,7 +328,7 @@ se_dialog_cancel_word(
 	/* Cancel's own word. */
 	app->dialog.cancel[0] = '\0';
 	if (word != NULL)
-		(void)snprintf(app->dialog.cancel, sizeof(app->dialog.cancel), "%s", word);
+		dialog_copy(app->dialog.cancel, sizeof(app->dialog.cancel), word);
 	app->dirty = 1;
 }
 
@@ -319,7 +341,7 @@ se_dialog_link(
 	/* None. */
 	app->dialog.link[0] = '\0';
 	if (text != NULL)
-		(void)snprintf(app->dialog.link, sizeof(app->dialog.link), "%s", text);
+		dialog_copy(app->dialog.link, sizeof(app->dialog.link), text);
 	app->dirty = 1;
 }
 
@@ -332,7 +354,7 @@ se_dialog_error(
 	/* Nothing. */
 	app->dialog.error[0] = '\0';
 	if (text != NULL)
-		(void)snprintf(app->dialog.error, sizeof(app->dialog.error), "%s", text);
+		dialog_copy(app->dialog.error, sizeof(app->dialog.error), text);
 	app->dirty = 1;
 }
 
@@ -358,7 +380,7 @@ se_dialog_busy(
 	/* Busy. */
 	dialog->busy = 1;
 	dialog->cancellable = cancellable;
-	(void)snprintf(dialog->busy_text, sizeof(dialog->busy_text), "%s", text);
+	dialog_copy(dialog->busy_text, sizeof(dialog->busy_text), text);
 	dialog->error[0] = '\0';
 	app->dirty = 1;
 }
@@ -371,6 +393,87 @@ se_dialog_final(
 	/* The end. */
 	app->dialog.final = 1;
 	app->dirty = 1;
+}
+
+/*
+ * Shows a text in a box of one line under the step's text, cut with an
+ * ellipsis when longer (a link or a code to read); NULL or empty: no box.
+ */
+void
+se_dialog_show(
+	struct se_app *app,
+	const char *text)
+{
+	/* The box's text. */
+	app->dialog.shown[0] = '\0';
+	if (text != NULL)
+		dialog_copy(app->dialog.shown, sizeof(app->dialog.shown), text);
+	app->dirty = 1;
+}
+
+/* Adds a switch to the step, with its label and a small note under it (NULL: none), at most SE_DIALOG_SWITCHES. */
+void
+se_dialog_switch(
+	struct se_app *app,
+	const char *label,
+	const char *note,
+	int on)
+{
+	struct se_dialog *dialog;
+	unsigned index;
+
+	/* No room. */
+	dialog = &app->dialog;
+	if (dialog->switch_count == SE_DIALOG_SWITCHES)
+		return;
+
+	/* The switch, as it starts. */
+	index = dialog->switch_count;
+	dialog_copy(dialog->switch_labels[index], sizeof(dialog->switch_labels[index]), label);
+	dialog->switch_notes[index][0] = '\0';
+	if (note != NULL)
+		dialog_copy(dialog->switch_notes[index], sizeof(dialog->switch_notes[index]), note);
+	dialog->switched[index] = on != 0;
+	dialog->switch_count++;
+	app->dirty = 1;
+}
+
+/* Tells whether a switch of the step is on (0 for a switch the step has not). */
+int
+se_dialog_switched(
+	const struct se_app *app,
+	unsigned index)
+{
+	/* Only a switch the step has. */
+	if (index >= app->dialog.switch_count)
+		return 0;
+
+	/* Its state. */
+	return app->dialog.switched[index];
+}
+
+/*
+ * Gives the step's Cancel button a word and an act of its own: its press
+ * is SE_DIALOG_OTHER, while Esc and leaving the page stay SE_DIALOG_CANCEL.
+ */
+void
+se_dialog_apart(
+	struct se_app *app,
+	const char *word)
+{
+	/* The word, and the act apart. */
+	se_dialog_cancel_word(app, word);
+	app->dialog.apart = 1;
+}
+
+/* Asks for SE_DIALOG_ALARM at a time of the application's clock (0: none); a step clears it. */
+void
+se_dialog_alarm(
+	struct se_app *app,
+	uint64_t at)
+{
+	/* The time. */
+	app->dialog.alarm_ms = at;
 }
 
 /*
@@ -434,7 +537,11 @@ se_dialog_draw(
 
 	/* The text, and a gap after it. */
 	if (dialog->body[0] != '\0')
-		y = dialog_lines_draw(app, canvas, dialog->body, x, y, inner, DIALOG_TEXT_BODY, DIALOG_LINE, DIALOG_BODY_LINES, SE_COLOR_TEXT) + DIALOG_GAP / 2;
+		y = dialog_text_lines(app, canvas, dialog->body, x, y, inner, DIALOG_TEXT_BODY, DIALOG_LINE, DIALOG_BODY_LINES, SE_COLOR_TEXT) + DIALOG_GAP / 2;
+
+	/* The box of one line, and the switches. */
+	y = dialog_shown_draw(app, canvas, x, y, inner);
+	y = dialog_switches_draw(app, canvas, x, y, inner);
 
 	/* Busy: the turning ring and the line. */
 	if (dialog->busy) {
@@ -457,9 +564,9 @@ se_dialog_draw(
 		y += DIALOG_FIELD + DIALOG_FIELD_GAP;
 	}
 
-	/* What went wrong, in up to two lines. */
+	/* What went wrong, in up to four lines. */
 	if (dialog->error[0] != '\0')
-		y = dialog_lines_draw(app, canvas, dialog->error, x, y, inner, DIALOG_TEXT_SMALL, DIALOG_SMALL_ROW - 6, DIALOG_ERROR_LINES, SE_COLOR_BAD) + 6;
+		y = dialog_text_lines(app, canvas, dialog->error, x, y, inner, DIALOG_TEXT_SMALL, DIALOG_SMALL_ROW - 6, DIALOG_ERROR_LINES, SE_COLOR_BAD) + 6;
 
 	/* The link, when not busy. */
 	if (dialog->link[0] != '\0' && !dialog->busy) {
@@ -516,6 +623,7 @@ se_dialog_press(
 	int index)
 {
 	struct se_dialog *dialog;
+	unsigned action;
 
 	/* Not open: the page's. */
 	dialog = &app->dialog;
@@ -529,13 +637,23 @@ se_dialog_press(
 		return 1;
 	}
 
+	/* A switch turns over. */
+	if (index >= DIALOG_SWITCH_FIRST && index < DIALOG_SWITCH_FIRST + (int)dialog->switch_count) {
+		dialog->switched[index - DIALOG_SWITCH_FIRST] = !dialog->switched[index - DIALOG_SWITCH_FIRST];
+		app->dirty = 1;
+		return 1;
+	}
+
 	/* The buttons and the link. */
 	switch (index) {
 	case DIALOG_PRIMARY:
 		dialog_act(app, SE_DIALOG_PRIMARY);
 		break;
 	case DIALOG_CANCEL:
-		dialog_act(app, SE_DIALOG_CANCEL);
+		action = SE_DIALOG_CANCEL;
+		if (dialog->apart != 0)
+			action = SE_DIALOG_OTHER;
+		dialog_act(app, action);
 		break;
 	case DIALOG_BACK:
 		dialog_act(app, SE_DIALOG_BACK);
@@ -586,6 +704,21 @@ se_dialog_key(
 	/* Busy: nothing else. */
 	if (dialog->busy)
 		return 1;
+
+	/* A switch with the keyboard turns with Space. */
+	if (dialog->switch_count != 0U && event->key == SE_KEY_SPACE) {
+		if (dialog->switch_focus >= 0)
+			dialog->switched[dialog->switch_focus] = !dialog->switched[dialog->switch_focus];
+		app->dirty = 1;
+		return 1;
+	}
+
+	/* Tab and Shift+Tab between the switches. */
+	if (dialog->switch_count != 0U && event->key == SE_KEY_TAB) {
+		dialog_switch_tab(dialog, (event->modifiers & SE_MOD_SHIFT) != 0U);
+		app->dirty = 1;
+		return 1;
+	}
 
 	/* Tab and Shift+Tab between the fields. */
 	if (event->key == SE_KEY_TAB) {
@@ -657,6 +790,14 @@ se_dialog_tick(
 	if (!dialog->open)
 		return;
 
+	/* The time the owner asked to be woken at has come. */
+	if (dialog->alarm_ms != 0U && now >= dialog->alarm_ms) {
+		dialog->alarm_ms = 0U;
+		dialog_act(app, SE_DIALOG_ALARM);
+		if (!dialog->open)
+			return;
+	}
+
 	/* The ring turns. */
 	if (dialog->busy) {
 		app->dirty = 1;
@@ -670,12 +811,13 @@ se_dialog_tick(
 	}
 }
 
-/* Reports how long the main loop may sleep for the popup: a frame of the ring while busy, the idle time otherwise (-1: no limit). */
+/* Reports how long the main loop may sleep for the popup: a frame of the ring while busy, the idle time or the alarm otherwise (-1: no limit). */
 int
 se_dialog_wait(
 	const struct se_app *app)
 {
 	uint64_t passed;
+	uint64_t left;
 
 	/* Nothing open. */
 	if (!app->dialog.open)
@@ -689,7 +831,16 @@ se_dialog_wait(
 	passed = app->now - app->dialog.input_ms;
 	if (passed >= DIALOG_IDLE_MS)
 		return 0;
-	return (int)(DIALOG_IDLE_MS - passed);
+	left = DIALOG_IDLE_MS - passed;
+
+	/* Sooner when the owner's alarm comes first. */
+	if (app->dialog.alarm_ms != 0U) {
+		if (app->dialog.alarm_ms <= app->now)
+			return 0;
+		if (app->dialog.alarm_ms - app->now < left)
+			left = app->dialog.alarm_ms - app->now;
+	}
+	return (int)left;
 }
 
 /* Hands an action to the popup's owner. */
@@ -712,6 +863,7 @@ dialog_place(
 {
 	const struct kl_rect *page;
 	const struct se_dialog *dialog;
+	unsigned index;
 	int height;
 	int width;
 	int lines;
@@ -727,16 +879,22 @@ dialog_place(
 	height = 2 * DIALOG_PAD + 32;
 	if (dialog->steps > 1U)
 		height += DIALOG_SMALL_ROW;
-	lines = dialog_lines(app, dialog->body, DIALOG_TEXT_BODY, width - 2 * DIALOG_PAD, DIALOG_BODY_LINES);
-	height += lines * DIALOG_LINE;
+	lines = dialog_text_lines(app, NULL, dialog->body, 0, 0, width - 2 * DIALOG_PAD, DIALOG_TEXT_BODY, DIALOG_LINE, DIALOG_BODY_LINES, SE_COLOR_TEXT);
+	height += lines;
 	if (lines != 0)
+		height += DIALOG_GAP / 2;
+	if (dialog->shown[0] != '\0')
+		height += DIALOG_SHOWN + DIALOG_GAP / 2;
+	for (index = 0U; index < dialog->switch_count; index++)
+		height += dialog_switch_height(dialog, index);
+	if (dialog->switch_count != 0U)
 		height += DIALOG_GAP / 2;
 	if (dialog->busy)
 		height += DIALOG_BUSY;
 	height += (int)dialog->field_count * (DIALOG_LABEL + DIALOG_FIELD + DIALOG_FIELD_GAP);
 	if (dialog->error[0] != '\0') {
-		lines = dialog_lines(app, dialog->error, DIALOG_TEXT_SMALL, width - 2 * DIALOG_PAD, DIALOG_ERROR_LINES);
-		height += lines * (DIALOG_SMALL_ROW - 6) + 6;
+		lines = dialog_text_lines(app, NULL, dialog->error, 0, 0, width - 2 * DIALOG_PAD, DIALOG_TEXT_SMALL, DIALOG_SMALL_ROW - 6, DIALOG_ERROR_LINES, SE_COLOR_BAD);
+		height += lines + 6;
 	}
 
 	/* The link, and the buttons. */
@@ -753,41 +911,36 @@ dialog_place(
 		card->y = page->y + DIALOG_EDGE;
 }
 
-/* Counts the lines a text takes at a size and a width (at most most). */
-static int
-dialog_lines(
-	struct se_app *app,
-	const char *text,
-	unsigned pixels,
-	int width,
-	int most)
+/* Copies a text into room of size bytes, cut before the character that does not fit. */
+static void
+dialog_copy(
+	char *to,
+	size_t size,
+	const char *from)
 {
-	size_t done;
 	size_t length;
-	int lines;
 
-	/* Each line, as much as fits. */
-	done = 0U;
-	lines = 0;
-	while (text[done] != '\0' && lines < most) {
-		length = kl_text_break(app->text, text + done, pixels, 0, width);
-		lines++;
-		if (length == 0U)
-			break;
-
-		/* The next line starts after the spaces the break left. */
-		done += length;
-		while (text[done] == ' ')
-			done++;
+	/* The whole text, or as much as fits up to a character's start. */
+	length = strlen(from);
+	if (length >= size) {
+		length = size - 1U;
+		while (length > 0U && ((unsigned char)from[length] & 0xc0U) == 0x80U)
+			length--;
 	}
 
-	/* The lines. */
-	return lines;
+	/* Copied and ended. */
+	memmove(to, from, length);
+	to[length] = '\0';
 }
 
-/* Draws a text in lines (at most most) from a top edge, a line every step; returns the edge below the last line. */
+/*
+ * Draws a text in lines from a top edge, a line every step and a little
+ * more at each newline, at most most lines; the last one allowed (or a
+ * word wider than the line) takes the rest of its paragraph, cut short.
+ * Without a canvas it only measures.  Returns the edge below the last line.
+ */
 static int
-dialog_lines_draw(
+dialog_text_lines(
 	struct se_app *app,
 	struct kl_canvas *canvas,
 	const char *text,
@@ -799,34 +952,188 @@ dialog_lines_draw(
 	int most,
 	kl_color color)
 {
+	char paragraph[SE_DIALOG_BODY_BYTES];
+	const char *from;
+	const char *newline;
+	size_t size;
 	size_t done;
 	size_t length;
 	int lines;
 	int y;
 
-	/* Each line; the last one allowed (or a word wider than the line) takes the rest, cut short. */
-	done = 0U;
+	/* Each paragraph. */
+	from = text;
 	lines = 0;
 	y = top;
-	while (text[done] != '\0' && lines < most) {
-		length = kl_text_break(app->text, text + done, pixels, 0, width);
-		if (lines + 1 == most || length == 0U) {
-			(void)kl_text_draw_fit(app->text, canvas, x, y + 15, text + done, pixels, 0, width, color);
+	while (*from != '\0' && lines < most) {
+		newline = strchr(from, '\n');
+		size = strlen(from);
+		if (newline != NULL)
+			size = (size_t)(newline - from);
+		if (size >= sizeof(paragraph))
+			size = sizeof(paragraph) - 1U;
+		memcpy(paragraph, from, size);
+		paragraph[size] = '\0';
+		if (from != text)
+			y += DIALOG_PARAGRAPH;
+
+		/* Each of its lines, as much as fits. */
+		done = 0U;
+		while (paragraph[done] != '\0' && lines < most) {
+			length = kl_text_break(app->text, paragraph + done, pixels, 0, width);
+			if (lines + 1 == most || length == 0U) {
+				if (canvas != NULL)
+					(void)kl_text_draw_fit(app->text, canvas, x, y + 15, paragraph + done, pixels, 0, width, color);
+				y += step;
+				lines = most;
+				break;
+			}
+
+			/* One line, broken where it fits. */
+			if (canvas != NULL)
+				(void)kl_text_draw(app->text, canvas, x, y + 15, paragraph + done, length, pixels, 0, color);
+			lines++;
 			y += step;
-			break;
+
+			/* The next line starts after the spaces the break left. */
+			done += length;
+			while (paragraph[done] == ' ')
+				done++;
 		}
 
-		/* One line, broken where it fits. */
-		(void)kl_text_draw(app->text, canvas, x, y + 15, text + done, length, pixels, 0, color);
-		lines++;
-		y += step;
-
-		/* The next line starts after the spaces the break left. */
-		done += length;
-		while (text[done] == ' ')
-			done++;
+		/* The next paragraph, after the newline. */
+		from = from + size;
+		if (*from == '\n')
+			from++;
 	}
 
 	/* The edge below. */
 	return y;
+}
+
+/* Draws the box of one line (when the step shows a text) from a top edge; returns the edge below it and its gap. */
+static int
+dialog_shown_draw(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	int x,
+	int top,
+	int width)
+{
+	const struct se_dialog *dialog;
+
+	/* No box. */
+	dialog = &app->dialog;
+	if (dialog->shown[0] == '\0')
+		return top;
+
+	/* A field's surface, not a field: nothing to type into. */
+	kl_canvas_round(canvas, (float)x, (float)top, (float)width, (float)DIALOG_SHOWN, 8.0f, SE_COLOR_FIELD);
+	kl_canvas_round_border(canvas, (float)x, (float)top, (float)width, (float)DIALOG_SHOWN, 8.0f, 1.0f, SE_COLOR_CONTROL_EDGE);
+	(void)kl_text_draw_fit(app->text, canvas, x + 12, kl_text_center(DIALOG_TEXT_SMALL, top, DIALOG_SHOWN), dialog->shown, DIALOG_TEXT_SMALL, 0, width - 24, SE_COLOR_TEXT);
+
+	/* Below it. */
+	return top + DIALOG_SHOWN + DIALOG_GAP / 2;
+}
+
+/* Reports how tall a switch's row is: taller with a note. */
+static int
+dialog_switch_height(
+	const struct se_dialog *dialog,
+	unsigned index)
+{
+	/* A note takes a second line. */
+	if (dialog->switch_notes[index][0] != '\0')
+		return DIALOG_SWITCH_NOTED;
+	return DIALOG_SWITCH_ROW;
+}
+
+/*
+ * Draws the step's switches from a top edge, one row each under a line:
+ * the label (and note) at the left, the switch at the right, the whole
+ * row turning it; returns the edge below them and their gap.
+ */
+static int
+dialog_switches_draw(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	int x,
+	int top,
+	int width)
+{
+	const struct se_dialog *dialog;
+	struct kl_rect row;
+	struct kl_rect rule;
+	unsigned index;
+	int height;
+	int noted;
+	int left;
+	int y;
+
+	/* No switch. */
+	dialog = &app->dialog;
+	if (dialog->switch_count == 0U)
+		return top;
+
+	/* Each row. */
+	y = top;
+	for (index = 0U; index < dialog->switch_count; index++) {
+		height = dialog_switch_height(dialog, index);
+		rule.x = x;
+		rule.y = y;
+		rule.width = width;
+		rule.height = 1;
+		kl_canvas_fill(canvas, &rule, SE_COLOR_SEPARATOR);
+
+		/* The words. */
+		noted = dialog->switch_notes[index][0] != '\0';
+		left = width - DIALOG_SWITCH_WIDTH - 12;
+		if (noted != 0) {
+			(void)kl_text_draw_fit(app->text, canvas, x, y + 22, dialog->switch_labels[index], DIALOG_TEXT_BODY, 0, left, SE_COLOR_TEXT);
+			(void)kl_text_draw_fit(app->text, canvas, x, y + 41, dialog->switch_notes[index], DIALOG_TEXT_SMALL, 0, left, SE_COLOR_TEXT_SECONDARY);
+		} else {
+			(void)kl_text_draw_fit(app->text, canvas, x, kl_text_center(DIALOG_TEXT_BODY, y, height), dialog->switch_labels[index], DIALOG_TEXT_BODY, 0, left, SE_COLOR_TEXT);
+		}
+
+		/* The row turns the switch, then the switch itself. */
+		row.x = x;
+		row.y = y;
+		row.width = width;
+		row.height = height;
+		se_ui_hit(app, &row, SE_HIT_CONTROL, DIALOG_SWITCH_FIRST + (int)index);
+		se_toggle_draw(app, canvas, x + width - DIALOG_SWITCH_WIDTH, y + (height - DIALOG_SWITCH_HEIGHT) / 2, dialog->switched[index], 1, DIALOG_SWITCH_FIRST + (int)index);
+
+		/* A ring around the switch with the keyboard. */
+		if (dialog->switch_focus == (int)index)
+			kl_canvas_round_border(canvas, (float)(x + width - DIALOG_SWITCH_WIDTH - 3), (float)(y + (height - DIALOG_SWITCH_HEIGHT) / 2 - 3), (float)(DIALOG_SWITCH_WIDTH + 6), (float)(DIALOG_SWITCH_HEIGHT + 6), 15.0f, 2.0f, SE_COLOR_ACCENT);
+		y += height;
+	}
+
+	/* Below them. */
+	return y + DIALOG_GAP / 2;
+}
+
+/* Moves the keyboard to the next switch (or the one before), the first Tab to the first. */
+static void
+dialog_switch_tab(
+	struct se_dialog *dialog,
+	int backward)
+{
+	int count;
+
+	/* None had it: an end of the row. */
+	count = (int)dialog->switch_count;
+	if (dialog->switch_focus < 0) {
+		dialog->switch_focus = 0;
+		if (backward != 0)
+			dialog->switch_focus = count - 1;
+		return;
+	}
+
+	/* The neighbour, round the ends. */
+	if (backward != 0) {
+		dialog->switch_focus = (dialog->switch_focus + count - 1) % count;
+		return;
+	}
+	dialog->switch_focus = (dialog->switch_focus + 1) % count;
 }

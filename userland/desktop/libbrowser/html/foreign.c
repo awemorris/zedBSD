@@ -642,7 +642,6 @@ foreign_add_attributes(
 {
 	const struct html_token_attribute *attribute;
 	const struct foreign_attribute *special;
-	struct dom_attribute *existing;
 	const char *renamed;
 	struct vm_string *name;
 	struct vm_string *prefix;
@@ -697,10 +696,7 @@ foreign_add_attributes(
 			return 1;
 		}
 
-		/* Adds it unless the element has it already. */
-		existing = dom_element_find_attribute(element, attribute_ns, name);
-		if (existing != NULL)
-			continue;
+		/* Adds it (the tokenizer dropped the repeated names, and no two names are adjusted to one). */
 		error = dom_element_add_attribute(element, attribute_ns, prefix, name, value);
 		if (error != 0) {
 			p->failed = 1;

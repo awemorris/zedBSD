@@ -202,6 +202,8 @@ extern "C" {
  *      (<keiland/keiland_window.h>)
  * 132: what the keys type in the window's text input, kl_window_text_mode and KL_TEXT_MODE_*
  *      (<keiland/keiland_window.h>)
+ * 133: per-user named secrets and online accounts, kl_secret_* (<keiland/keiland_secret.h>) and
+ *      kl_online_accounts_* / kl_online_answer_free (<keiland/keiland_online_account.h>)
  *
  * The file chooser of KL_VERSION 12 moved to the widgets with KL_VERSION 16:
  * kl_file_chooser_* of <keiland/keiland_file_chooser.h>, made of the
@@ -211,7 +213,7 @@ extern "C" {
  * are kl_settings_* of <keiland/keiland_settings.h>, and desktop.conf is the
  * compositor's own file.
  */
-#define KL_VERSION 132U
+#define KL_VERSION 133U
 
 /*
  * Reports the interface version of the library that was loaded.

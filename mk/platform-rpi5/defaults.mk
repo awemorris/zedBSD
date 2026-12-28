@@ -279,6 +279,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	write \
 	xargs \
 	zcat \
+	accountd \
 	browser \
 	calendar \
 	dispsink \
@@ -317,6 +318,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	photos \
 	preview \
 	printd \
+	rdp \
 	sessiond \
 	settings \
 	terminal \

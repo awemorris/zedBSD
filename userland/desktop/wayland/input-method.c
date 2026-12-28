@@ -213,7 +213,7 @@ static int ime_grab_keyboard(struct kwl_object *method, uint32_t id);
 static int ime_popup(struct kwl_object *method, uint32_t id, uint32_t surface_id);
 static int ime_popup_place(struct kwl_server *server, struct kwl_object *surface, int32_t *x, int32_t *y);
 static void ime_popup_draw_one(struct kwl_server *server, struct kwl_list *command, struct kwl_object *surface);
-static void ime_apply(struct kwl_server *server);
+static void ime_apply(struct kwl_server *server, uint32_t serial);
 static void ime_activate(struct kwl_server *server, struct kwl_text_input *input);
 static void ime_state(struct kwl_server *server, struct kwl_text_input *input);
 static void ime_deactivate(struct kwl_server *server);
@@ -822,16 +822,33 @@ kwl_ime_update(
 {
 	struct kwl_ime *ime;
 	struct kwl_text_input *current;
+	struct kwl_object *previous_surface;
+	unsigned previous_kind;
+	int field_switched;
 
 	ime = server->ime;
 	if (ime == NULL || ime->method == NULL)
 		return;
 
+	/* Remembers the compositor's own field before ime_current updates ime_field. */
+	previous_kind = ime_field_kind;
+	previous_surface = ime_field.surface;
+
 	/* The text input to serve now: the compositor's own field with the keyboard, else an application's. */
 	current = ime_current(server);
 
+	/* Moving directly between the compositor's own fields needs a new activation. */
+	field_switched = 0;
+	if (current == &ime_field &&
+	    ime->active == &ime_field &&
+	    (ime_field_kind != previous_kind ||
+	     ime_field.surface != previous_surface))
+		field_switched = 1;
+
 	/* Another text input (or none): the old one is given up, and the new one taken. */
-	if (current != ime->active || (current != NULL && !ime->activated)) {
+	if (current != ime->active ||
+	    field_switched ||
+	    (current != NULL && !ime->activated)) {
 		/*
 		 * The compositor's own field takes over from an application: what
 		 * the application shows composed is committed to it.  An application
@@ -1664,7 +1681,9 @@ ime_manager_request(
 			return 0;
 		}
 
-		/* The input method; a text input served now activates it at once. */
+		/* A new input method starts its count of dones from zero; a text input served now activates it at once. */
+		ime->done_count = 0;
+		ime->activated_done = 0;
 		ime->method = object;
 		kwl_ime_update(server, NULL);
 		return 0;
@@ -1768,10 +1787,10 @@ ime_method_request(
 		ime->pending_after = ime_word(bytes, 4);
 		return 0;
 	case METHOD_COMMIT:
-		/* What was set applies, whatever the serial (plan/ws095/design.md section 3.2). */
+		/* Applies what was set when the serial is from the current activation. */
 		if (size != 4U)
 			return EPROTO;
-		ime_apply(server);
+		ime_apply(server, ime_word(bytes, 0));
 		return 0;
 	case METHOD_GET_INPUT_POPUP_SURFACE:
 		/* The popup's new ID and its surface. */
@@ -2064,18 +2083,28 @@ ime_popup(
 
 /*
  * Applies what the input method set at its commit: the served text input
- * hears it; the pending state is emptied.
+ * hears it when the commit names the activation's done or a later one; the
+ * pending state is always emptied.
  */
 static void
 ime_apply(
-	struct kwl_server *server)
+	struct kwl_server *server,
+	uint32_t serial)
 {
 	struct kwl_ime *ime;
+	int late;
 
 	ime = server->ime;
 
+	/* A commit naming a done before the current activation was made for the text input before. */
+	late = 0;
+	if ((int32_t)(serial - ime->activated_done) < 0)
+		late = 1;
+
 	/* The served text input hears the preedit, the commit and the deletion together. */
-	if (ime->active != NULL && ime->activated) {
+	if (ime->active != NULL &&
+	    ime->activated &&
+	    !late) {
 		ime_deliver(server, ime->active, ime->pending_preedit, ime->pending_begin, ime->pending_end,
 			    ime->pending_commit, ime->pending_before, ime->pending_after);
 		ime_set_text(&ime->preedit_shown, ime->pending_preedit);
@@ -2108,6 +2137,11 @@ ime_activate(
 	ime_set_text(&ime->preedit_shown, NULL);
 	ime_emit(ime->method, METHOD_ACTIVATE, NULL, 0);
 	ime_state(server, input);
+
+	/* Commits naming an earlier done were made for the text input before. */
+	ime->activated_done = ime->done_count;
+
+	/* Tells the candidate popups where the cursor is and marks the screen dirty. */
 	ime_rectangles(server);
 	server->dirty = 1;
 

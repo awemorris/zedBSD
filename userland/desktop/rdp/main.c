@@ -6,248 +6,252 @@
  */
 
 /*
- * Native zedBSD RDP client window (userland/desktop/rdp).
+ * The Remote Desktop program: it reads the command line, opens the
+ * application, its text and language, a connection window for the target or,
+ * without one, the window of the saved connections, and gives each event to
+ * the window it belongs to until the last closes.
  */
 
-#include "rdp-client.h"
+#include "app.h"
+#include "args.h"
 
-#include "userland/desktop/librdp/rdp.h"
+#include "userland/desktop/paths.h"
 
+#include <crypto/crypto.h>
+
+#include <errno.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
-/* Default background colour before the first frame arrives. */
-#define RDP_WIN_BG		0xFF181C20U
+/* How long the program waits for its sessions to end after the last window closed. */
+#define MAIN_END_WAIT_MS	3000
 
-static void handle_window_event(struct rdp_app_session *session, struct kl_window *win, const struct kl_window_event *ev, uint32_t *win_w, uint32_t *win_h, uint32_t **canvas, size_t *canvas_cap, int *running);
-static void present_canvas(struct kl_window *win, struct rdp_app_session *session, uint32_t *canvas, uint32_t w, uint32_t h);
+static int main_open(struct rdp_app *app);
+static void main_close(struct rdp_app *app);
+static int main_run(struct rdp_app *app);
+static void main_abandon(struct rdp_app *app);
+static void main_event(struct rdp_app *app, const struct kl_app_event *event);
+static void main_language_changed(void *data, const char *language);
+static uint64_t main_now_ms(void);
 
 /*
- * Entry point for zedBSD's native RDP client.
+ * Connects to the target of the command line in a window, or without one
+ * shows the saved connections.
  */
 int
 main(
 	int argc,
 	char **argv)
 {
-	struct rdp_app_target target;
-	struct kl_app_options aopts;
-	struct kl_app *app;
-	struct kl_window_options wopts;
-	struct kl_window *win;
-	struct rdp_app_session *session;
-	struct kl_app_event ev;
-	uint32_t win_w;
-	uint32_t win_h;
-	uint32_t *canvas;
-	size_t canvas_cap;
-	int running;
-	char title[300];
-	int rc;
-	rc = rdp_parse_args(argc, argv, &target);
-	if (rc != 0) {
-		fprintf(stderr,
-			"usage: rdp [--width=W] [--height=H] [--domain=D] "
-			"[--password=P] [user@]host[:port]\n");
-		return 1;
-	}
+	static struct rdp_app app;
+	static struct rdp_options options;
+	int error;
+	int status;
 
-	/* Opens the libkeiland application connection. */
-	memset(&aopts, 0, sizeof(aopts));
-	aopts.application = "rdp";
-	app = kl_app_open(&aopts);
-	if (app == NULL) {
-		fprintf(stderr, "rdp: kl_app_open failed\n");
+	error = rdp_parse_args(argc, argv, &options);
+	if (error != 0)
 		return 1;
-	}
 
-	/* Opens the client display window. */
-	snprintf(title, sizeof(title), "RDP: %.240s", target.host);
-	memset(&wopts, 0, sizeof(wopts));
-	wopts.application = "rdp";
-	wopts.title = title;
-	wopts.width = target.width;
-	wopts.height = target.height;
-	wopts.present = KL_PRESENT_SHM;
-	win = kl_window_open(&wopts);
-	if (win == NULL) {
-		kl_app_close(app);
-		fprintf(stderr, "rdp: kl_window_open failed\n");
-		return 1;
-	}
-
-	/* Starts the background RDP network and decoder session. */
-	rc = rdp_app_session_start(app, win, &target, &session);
-	if (rc != 0) {
-		kl_window_close(win);
-		kl_app_close(app);
-		fprintf(stderr, "rdp: failed to start session\n");
-		return 1;
-	}
-
-	/* Allocates the presentation pixel canvas and runs the UI event loop. */
-	win_w = target.width;
-	win_h = target.height;
-	canvas_cap = (size_t)win_w * (size_t)win_h;
-	canvas = (uint32_t *)calloc(canvas_cap, sizeof(*canvas));
-	if (canvas != NULL)
-		present_canvas(win, session, canvas, win_w, win_h);
-	running = 1;
-	while (running != 0) {
-		rc = kl_app_dispatch(app, -1);
-		if (rc != 0)
-			break;
-		for (;;) {
-			rc = kl_app_take(app, &ev);
-			if (rc == 0)
-				break;
-			if (ev.kind == KL_APP_WINDOW && ev.window == win) {
-				handle_window_event(session, win, &ev.input,
-						    &win_w, &win_h, &canvas,
-						    &canvas_cap, &running);
-			} else if (ev.kind == KL_APP_POST &&
-				   ev.code == RDP_APP_POST_FRAME) {
-				if (canvas != NULL) {
-					present_canvas(win, session, canvas,
-						       win_w, win_h);
-				}
-			} else if (ev.kind == KL_APP_POST &&
-				   ev.code == RDP_APP_POST_END) {
-				running = 0;
-			}
+	if (options.password_stdin) {
+		error = rdp_read_password(STDIN_FILENO, options.target.password, sizeof(options.target.password));
+		if (error != 0) {
+			fprintf(stderr, "rdp: the password on standard input could not be read: %s\n", strerror(error));
+			return 1;
 		}
 	}
 
-	/* Stops the RDP session and releases window resources. */
-	rdp_app_session_stop(session);
-	free(canvas);
-	kl_window_close(win);
-	kl_app_close(app);
+	error = main_open(&app);
+	if (error != 0) {
+		OPENSSL_cleanse(options.target.password, sizeof(options.target.password));
+		return 1;
+	}
+	/* The target's connection, or the saved connections to choose from. */
+	if (options.have_target)
+		error = rdp_session_window_open(&app, &options.target);
+	else
+		error = rdp_hosts_window_open(&app);
+	OPENSSL_cleanse(options.target.password, sizeof(options.target.password));
+	if (error != 0) {
+		fprintf(stderr, "rdp: the window could not be opened: %s\n", strerror(error));
+		main_close(&app);
+		return 1;
+	}
 
-	/* Succeeded: RDP client exited cleanly. */
+	status = main_run(&app);
+	main_close(&app);
+	return status;
+}
+
+/* Opens the application, the fonts, the language and the folder of the program's files. */
+static int
+main_open(
+	struct rdp_app *app)
+{
+	struct kl_app_options options;
+	int error;
+
+	memset(&options, 0, sizeof(options));
+	options.application = "rdp";
+	app->app = kl_app_open(&options);
+	if (app->app == NULL) {
+		fprintf(stderr, "rdp: the display could not be opened\n");
+		return EIO;
+	}
+
+	error = kl_text_open(&app->text, KEILAND_DATADIR "/fonts/keiland.ttf", KEILAND_DATADIR "/fonts/keiland-fallback.ttf");
+	if (error != 0)
+		fprintf(stderr, "rdp: the fonts could not be read\n");
+
+	/* The words in the display language, and drawn again when it changes. */
+	app->settings = kl_settings_open(kl_app_display(app->app), NULL);
+	if (app->settings != NULL)
+		(void)kl_tr_follow(app->settings, "rdp", main_language_changed, app);
+
+	/* Without a folder no certificate can be remembered, and each connection says so. */
+	error = rdp_store_folder(app->folder, sizeof(app->folder));
+	if (error != 0)
+		app->folder[0] = '\0';
+
 	return 0;
 }
 
-/* Dispatches one libkeiland window event to the RDP session. */
+/* Closes what main_open opened. */
 static void
-handle_window_event(
-	struct rdp_app_session *session,
-	struct kl_window *win,
-	const struct kl_window_event *ev,
-	uint32_t *win_w,
-	uint32_t *win_h,
-	uint32_t **canvas,
-	size_t *canvas_cap,
-	int *running)
+main_close(
+	struct rdp_app *app)
 {
-	uint16_t scan;
-	uint16_t flags;
-	uint16_t btn_flag;
-	uint16_t px;
-	uint16_t py;
-	uint32_t rw;
-	uint32_t rh;
-	size_t need;
-	uint32_t *nb;
-	int rsz_rc;
-	int key_ok;
-	if (ev->kind == KL_WINDOW_CLOSE) {
-		*running = 0;
-		return;
-	}
+	rdp_hosts_window_close(app);
+	if (app->settings != NULL)
+		kl_settings_close(app->settings);
+	kl_text_close(&app->text);
+	kl_app_close(app->app);
+}
 
-	/* Handles window resize and requests RDPEDISP resize. */
-	if (ev->kind == KL_WINDOW_RESIZE) {
-		rw = *win_w;
-		rh = *win_h;
-		rsz_rc = kl_window_present_resize(win, &rw, &rh);
-		if (rsz_rc == 0 && rw > 0U && rh > 0U) {
-			*win_w = rw;
-			*win_h = rh;
-			need = (size_t)rw * (size_t)rh;
-			if (need > *canvas_cap) {
-				nb = (uint32_t *)realloc(
-					*canvas, need * sizeof(**canvas));
-				if (nb != NULL) {
-					*canvas = nb;
-					*canvas_cap = need;
-				}
+/*
+ * Gives events to the windows until no window and no connection is left.  Once
+ * every window is closed, a session that does not end in time is left to the
+ * process's end (a name being looked up cannot be stopped).
+ */
+static int
+main_run(
+	struct rdp_app *app)
+{
+	struct kl_app_event event;
+	uint64_t deadline;
+	uint64_t now;
+	unsigned records;
+	unsigned open;
+	int timeout;
+	int taken;
+	int error;
+
+	deadline = 0U;
+	for (;;) {
+		/* The saved connections first: it may open a connection window. */
+		rdp_hosts_window_draw(app);
+		rdp_session_windows_draw(app);
+		records = rdp_session_windows_count(app, &open);
+		if (records == 0U && app->hosts == NULL)
+			return 0;
+
+		/* With no window open, the sessions' ends are waited for a while. */
+		timeout = -1;
+		if (app->hosts != NULL) {
+			timeout = rdp_hosts_window_wait(app);
+		} else if (open == 0U) {
+			now = main_now_ms();
+			if (deadline == 0U)
+				deadline = now + MAIN_END_WAIT_MS;
+			if (now >= deadline) {
+				main_abandon(app);
+				_exit(0);
 			}
-
-			/* Notifies the server and redraws the resized canvas. */
-			rdp_app_session_request_resize(session, rw, rh);
-			if (*canvas != NULL)
-				present_canvas(win, session, *canvas, rw, rh);
+			timeout = (int)(deadline - now);
 		}
 
-		/* Resize handled. */
-		return;
-	}
-
-	/* Handles keyboard press/release events. */
-	if (ev->kind == KL_WINDOW_KEY) {
-		key_ok = rdp_evdev_to_scancode(ev->code, &scan, &flags);
-		if (key_ok != 0) {
-			if (ev->pressed == 0)
-				flags |= RDP_KBD_FLAG_RELEASE;
-			rdp_app_session_send_key(session, scan, flags);
+		/* A broken connection to the display leaves nothing to show. */
+		error = kl_app_dispatch(app->app, timeout);
+		if (error != 0) {
+			main_abandon(app);
+			_exit(1);
+		}
+		for (;;) {
+			taken = kl_app_take(app->app, &event);
+			if (!taken)
+				break;
+			main_event(app, &event);
 		}
 
-		/* Key handled. */
-		return;
-	}
-
-	/* Clamps pointer coordinates to non-negative values. */
-	px = 0U;
-	if (ev->x > 0.0)
-		px = (uint16_t)ev->x;
-	py = 0U;
-	if (ev->y > 0.0)
-		py = (uint16_t)ev->y;
-	if (ev->kind == KL_WINDOW_MOTION) {
-		rdp_app_session_send_mouse(session, RDP_PTR_FLAG_MOVE, px, py);
-	} else if (ev->kind == KL_WINDOW_BUTTON) {
-		btn_flag = 0U;
-		if (ev->code == KL_BUTTON_LEFT)
-			btn_flag = RDP_PTR_FLAG_BUTTON1;
-		else if (ev->code == KL_BUTTON_RIGHT)
-			btn_flag = RDP_PTR_FLAG_BUTTON2;
-		else if (ev->code == KL_BUTTON_MIDDLE)
-			btn_flag = RDP_PTR_FLAG_BUTTON3;
-		if (btn_flag != 0U) {
-			if (ev->pressed != 0)
-				btn_flag |= RDP_PTR_FLAG_DOWN;
-			rdp_app_session_send_mouse(session, btn_flag, px, py);
-		}
-	} else if (ev->kind == KL_WINDOW_AXIS) {
-		flags = RDP_PTR_FLAG_WHEEL;
-		if (ev->dy > 0.0) {
-			flags |= (uint16_t)(120U & 0x01FFU);
-		} else {
-			flags |= (uint16_t)(RDP_PTR_FLAG_WHEEL_NEGATIVE |
-					    ((-120) & 0x00FFU));
-		}
-
-		/* Sends the wheel event to the RDP server. */
-		rdp_app_session_send_mouse(session, flags, px, py);
+		/* The desktop's settings: a new language comes to main_language_changed. */
+		if (app->settings != NULL)
+			(void)kl_settings_dispatch(app->settings);
 	}
 }
 
-/* Copies the latest decoded frame into canvas and presents it on win. */
+/* Erases every password before the program ends at once. */
 static void
-present_canvas(
-	struct kl_window *win,
-	struct rdp_app_session *session,
-	uint32_t *canvas,
-	uint32_t w,
-	uint32_t h)
+main_abandon(
+	struct rdp_app *app)
 {
-	size_t i;
-	size_t total;
-	total = (size_t)w * (size_t)h;
-	for (i = 0U; i < total; i++)
-		canvas[i] = RDP_WIN_BG;
-	(void)rdp_app_session_copy_frame(session, canvas, w, h);
-	(void)kl_window_present(win, canvas, (size_t)w * 4U);
+	rdp_hosts_window_abandon(app);
+	rdp_session_windows_abandon(app);
+}
+
+/* One event of the application, to the window it belongs to. */
+static void
+main_event(
+	struct rdp_app *app,
+	const struct kl_app_event *event)
+{
+	struct rdp_session_window *window;
+	struct rdp_hosts_window *hosts;
+
+	switch (event->kind) {
+	case KL_APP_WINDOW:
+		hosts = rdp_hosts_window_of(app, event->window);
+		if (hosts != NULL) {
+			rdp_hosts_window_event(hosts, &event->input);
+			break;
+		}
+		window = rdp_session_window_of(app, event->window);
+		if (window != NULL)
+			rdp_session_window_event(window, &event->input);
+		break;
+	case KL_APP_POST:
+		rdp_session_window_post(app, event->code, event->data);
+		break;
+	case KL_APP_THEME:
+		rdp_hosts_window_mark(app);
+		rdp_session_windows_mark(app);
+		break;
+	default:
+		break;
+	}
+}
+
+/* Draws every window again in the new language. */
+static void
+main_language_changed(
+	void *data,
+	const char *language)
+{
+	struct rdp_app *app;
+
+	(void)language;
+	app = (struct rdp_app *)data;
+	rdp_hosts_window_mark(app);
+	rdp_session_windows_mark(app);
+}
+
+/* The monotonic clock in milliseconds. */
+static uint64_t
+main_now_ms(void)
+{
+	struct timespec now;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+		return 0U;
+	return (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
 }

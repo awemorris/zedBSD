@@ -2,9 +2,19 @@
 .SH NAME
 rdp \- remote desktop client
 .SH SYNOPSIS
-\fBrdp\fR [\fB\-\-width=\fR\fIw\fR] [\fB\-\-height=\fR\fIh\fR] [\fB\-\-domain=\fR\fIdomain\fR] [\fB\-\-password=\fR\fIpassword\fR] [[\fIdomain\fR\fB\e\fR]\fIuser\fR\fB@\fR]\fIhost\fR[\fB:\fR\fIport\fR]
+\fBrdp\fR
+.br
+\fBrdp\fR [\fB\-\-width=\fR\fIw\fR] [\fB\-\-height=\fR\fIh\fR] [\fB\-\-domain=\fR\fIdomain\fR] [\fB\-\-password\-stdin\fR] [[\fIdomain\fR\fB\e\fR]\fIuser\fR\fB@\fR]\fIhost\fR[\fB:\fR\fIport\fR]
 .SH DESCRIPTION
-\fBrdp\fR opens a window showing the desktop of another computer through the Remote Desktop Protocol, and sends the keyboard and pointer to it. The target is a host name or address, with an optional user (and domain) and port (default 3389); the form \fBrdp://\fR\fItarget\fR is also accepted. The title of the window is \fBRDP:\fR and the host.
+Without arguments \fBrdp\fR opens the window of the saved connections. With a target it opens a window showing the desktop of another computer through the Remote Desktop Protocol, and sends the keyboard and pointer to it. The target is a host name or address, with an optional user (and domain) and port (default 3389); the form \fBrdp://\fR\fItarget\fR is also accepted. The title of the window is the computer's name.
+.PP
+Without \fB\-\-password\-stdin\fR the window first asks for the password (and for the user name when the target has none). The password is never taken on the command line.
+.PP
+The server's certificate is checked before the name and password are sent. A certificate that no authority vouches for is shown with its SHA\-256 fingerprint and remembered when the user agrees; a certificate other than the remembered one is warned about. When the session cannot start or ends, the window says why.
+.PP
+A server that requires Network Level Authentication (NLA), as Windows does by default, cannot be connected to yet; the window says so. The server must send its screen as H.264 video.
+.SH SAVED CONNECTIONS
+The window titled Remote Desktop lists the saved connections on the left and shows the fields of the chosen one, or of a new one, on the right. Ctrl+N starts a new connection. Connect opens a window for the connection the fields describe; up to 8 can be open at once, and each remains when the list is closed. A password typed there is passed to that window and erased; when it is left empty, the window asks for it. Passwords are never saved. Save Changes and Delete write the file of connections, changing only the one shown. A file that cannot be read, or that holds more than 32 connections, is not changed; connections can still be made.
 .SH OPTIONS
 .TP
 \fB\-\-width=\fR\fIw\fR
@@ -16,20 +26,28 @@ The height, 200 to 4320 (default 720). A value outside the range is ignored.
 \fB\-\-domain=\fR\fIdomain\fR
 The domain of the user.
 .TP
-\fB\-\-password=\fR\fIpassword\fR
-The password. Note that a password on the command line is visible to other users in the list of processes.
+\fB\-\-password\-stdin\fR
+Read the password from the first line of standard input (at most 127 bytes).
 .SH EXIT STATUS
 .TP
 0
-The window was closed.
+Every window was closed.
 .TP
 1
-The usage was wrong, or the window or the session could not be started.
+The usage was wrong, the password could not be read, or the window could not be opened.
+.SH FILES
+.TP
+\fB~/.config/keiland/rdp\-hosts\fR
+The saved connections.
+.TP
+\fB~/.config/keiland/rdp\-known\-hosts\fR
+The remembered server certificates.
 .SH EXAMPLES
-Connect to a computer:
+Connect to a computer, the second time with the password from a file that only its owner can read:
 .RS
 .EX
 rdp \-\-width=1920 \-\-height=1080 awe@desk.example:3390
+rdp \-\-password\-stdin awe@desk.example < password\-file
 .EE
 .RE
 .SH SEE ALSO

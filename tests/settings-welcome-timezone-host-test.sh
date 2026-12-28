@@ -1,5 +1,6 @@
 #!/bin/sh
-# Self-contained host test for the Welcome time zone step through Settings'
+# Self-contained host test for the Welcome time zone step and the order of the
+# steps (the Accounts step between Network and Look) through Settings'
 # host renderer (tests/settings-host-build.sh +
 # tests/settings-welcome-timezone-host-stubs.c).
 #
@@ -88,6 +89,30 @@ expect_sequence "$out/user.log" "0 3 1 " "user: Welcome, Languages, Network in t
 $render --page=date-time draw="$out/4-user-page.ppm" > "$out/user-page.log" 2>&1 || status=1
 $render --page=date-time control=60 > "$out/user-control.log" 2>&1 && { echo "FAIL user: Apply on the page"; status=1; } || echo "ok user: no Apply on the Date & Time page"
 expect "$out/user-control.log" "no control 60" "user: the renderer found no Apply control"
+
+# 5. The Accounts step stands between Network and Look, and Back returns the same way.
+$render --cloud=work --page=about scroll=200 control=9003 control=9001 control=9001 control=9001 draw="$out/5-accounts.ppm" control=9001 control=9000 control=9000 > "$out/accounts.log" 2>&1 || status=1
+expect "$out/accounts.log" "WELCOME step=8 name=cloud" "accounts: the Accounts step"
+expect_sequence "$out/accounts.log" "0 3 1 8 2 8 1 " "accounts: Network, Accounts, Look, and Back the same way"
+
+# 6. Without the accounts, with a list that has not come or cannot be read, and with no service to add, the step is left out.
+for scene in unsupported reading unreadable; do
+	$render --cloud=$scene --page=about scroll=200 control=9003 control=9001 control=9001 control=9001 control=9000 draw="$out/6-$scene.ppm" > "$out/$scene.log" 2>&1 || status=1
+	expect_sequence "$out/$scene.log" "0 3 1 2 1 " "$scene: Network is followed by Look, and Back returns to Network"
+done
+
+# 7. A system that can add only Apple's still shows the step, its Add alone pressable.
+$render --cloud=apple --page=about scroll=200 control=9003 control=9001 control=9001 control=9001 control=304 > "$out/apple.log" 2>&1 || status=1
+expect "$out/apple.log" "CLOUD add service=4" "apple: Apple's Add is pressed"
+$render --cloud=apple --page=about scroll=200 control=9003 control=9001 control=9001 control=9001 control=303 > "$out/apple-other.log" 2>&1 && { echo "FAIL apple: Google's Add is clickable"; status=1; } || echo "ok apple: no Add for a service not set up"
+expect "$out/apple-other.log" "no control 303" "apple: the renderer found no Google Add"
+
+# 8. Without a network the step is shown and no Add can be pressed.
+for service in 301 302 303 304; do
+	$render --cloud=work --network=down --page=about scroll=200 control=9003 control=9001 control=9001 control=9001 control=$service > "$out/down-$service.log" 2>&1 && { echo "FAIL down: Add $service is clickable"; status=1; } || echo "ok down: no Add $service without a network"
+	expect "$out/down-$service.log" "WELCOME step=8 name=cloud" "down: the Accounts step is shown ($service)"
+	expect "$out/down-$service.log" "no control $service" "down: the renderer found no Add ($service)"
+done
 
 if command -v convert >/dev/null 2>&1; then
 	for picture in "$out"/*.ppm; do

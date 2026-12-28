@@ -360,6 +360,9 @@ se_ui_go(
 	/* No swatch keeps the keyboard across pages (ws177-p004). */
 	app->look.accent_focus = 0;
 
+	/* Nor a control of the Cloud page. */
+	app->cloud.focus = 0;
+
 	/* About's licenses close when a page is chosen, About again too, which shows it from its top. */
 	if (app->licenses.view != SE_LICENSES_ABOUT) {
 		se_licenses_leave(app);
@@ -907,6 +910,7 @@ ui_draw_page(
 {
 	const struct kl_rect *panel;
 	const struct se_page *page;
+	const struct se_page *header;
 	struct kl_rect content;
 	int bottom;
 	int limit;
@@ -947,7 +951,12 @@ ui_draw_page(
 	} else if (app->search.active != 0) {
 		bottom = se_search_draw(app, canvas, x, panel->y + UI_PAGE_TOP - app->page_scroll, width);
 	} else {
-		bottom = se_page_header(app, canvas, page, x, panel->y + UI_PAGE_TOP - app->page_scroll, width);
+		/* The Cloud page is headed by a longer name than the list's. */
+		header = page;
+		if (app->page == SE_PAGE_CLOUD)
+			header = se_cloud_header();
+
+		bottom = se_page_header(app, canvas, header, x, panel->y + UI_PAGE_TOP - app->page_scroll, width);
 		if (page->draw != NULL)
 			bottom = page->draw(app, canvas, x, bottom + UI_PAGE_HEADER_GAP, width);
 	}

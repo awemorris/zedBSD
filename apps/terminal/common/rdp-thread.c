@@ -117,7 +117,8 @@ rdp_worker_main(
 	size_t got;
 	int ssl_rc;
 	int error;
-	char msg[256];
+	char msg[320];
+	char address[RDP_HOSTS_ADDRESS_MAX];
 	args = (struct rdp_thread_args *)arg;
 	memset(&w, 0, sizeof(w));
 	w.tab = args->tab;
@@ -146,8 +147,10 @@ rdp_worker_main(
 	error = worker_connect_tcp(&w, args->connect_timeout);
 	if (error != 0) {
 		mikuterm_log("rdp_worker_main: worker_connect_tcp failed error=%d", error);
-		snprintf(msg, sizeof(msg), "Could not connect to %s:%u.",
-			 w.target.host_name, (unsigned)w.target.port);
+		(void)rdp_hosts_address_text(w.target.host_name, w.target.port,
+					     address, sizeof(address));
+		snprintf(msg, sizeof(msg), "Could not connect to %s.",
+			 address);
 		rdp_tab_end(w.tab, msg);
 		goto cleanup;
 	}
@@ -269,16 +272,21 @@ worker_connect_tcp(
 	struct kl_socket_wait wait;
 	size_t ready;
 	int error;
+	char address[RDP_HOSTS_ADDRESS_MAX];
+
+	/* Writes the server as host and port, for the log. */
+	(void)rdp_hosts_address_text(w->target.host_name, w->target.port,
+				     address, sizeof(address));
 	error = kl_socket_resolve(w->target.host_name, w->target.port,
 			      KL_ADDRESS_ANY, KL_SOCKET_STREAM, addrs,
 			      8U, &count);
 	if (error != 0 || count == 0U) {
-		mikuterm_log("worker_connect_tcp: kl_socket_resolve(%s:%u) failed error=%d count=%zu",
-			     w->target.host_name, (unsigned)w->target.port, error, count);
+		mikuterm_log("worker_connect_tcp: kl_socket_resolve(%s) failed error=%d count=%zu",
+			     address, error, count);
 		return EHOSTUNREACH;
 	}
-	mikuterm_log("worker_connect_tcp: resolved %zu addr(s) for %s:%u",
-		     count, w->target.host_name, (unsigned)w->target.port);
+	mikuterm_log("worker_connect_tcp: resolved %zu addr(s) for %s",
+		     count, address);
 	for (i = 0U; i < count; i++) {
 		error = kl_socket_open(addrs[i].family, KL_SOCKET_STREAM,
 				       KL_SOCKET_NONBLOCKING, &s);

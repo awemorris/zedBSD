@@ -101,5 +101,7 @@
 #include <keiland/keiland_audio.h>
 #include <keiland/keiland_video.h>
 #include <keiland/keiland_security_key.h>
+#include <keiland/keiland_secret.h>
+#include <keiland/keiland_online_account.h>
 
 #endif

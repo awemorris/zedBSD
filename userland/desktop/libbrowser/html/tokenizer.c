@@ -44,6 +44,9 @@
 #define LOOKAHEAD_MISMATCH	1
 #define LOOKAHEAD_WAIT		2
 
+/* The slots of the table a tag's repeated attributes are found with, when half of them hold the attributes (a power of two). */
+#define ATTRIBUTE_SLOTS_FEW	32U
+
 /* The characters the state machine names. */
 #define CHAR_NULL		0x00
 #define CHAR_TAB		0x09
@@ -284,7 +287,7 @@ static void tokenizer_emit_eof(struct html_tokenizer *t);
 static void tokenizer_append(struct html_tokenizer *t, struct wb_units *units, uint32_t code_point);
 static void tokenizer_begin(struct html_tokenizer *t, enum html_token_type type);
 static void tokenizer_begin_attribute(struct html_tokenizer *t);
-static void tokenizer_finish_attribute_name(struct html_tokenizer *t);
+static void tokenizer_drop_repeats(struct html_tokenizer *t);
 static struct html_token_attribute *tokenizer_attribute(struct html_tokenizer *t);
 static int tokenizer_appropriate_end_tag(const struct html_tokenizer *t);
 static int tokenizer_in_attribute(int state);
@@ -980,10 +983,8 @@ tokenizer_attribute_states(
 		    c == '/' ||
 		    c == '>' ||
 		    c == TOKENIZER_EOF) {
-			tokenizer_finish_attribute_name(t);
 			tokenizer_reconsume(t, S_AFTER_ATTRIBUTE_NAME);
 		} else if (c == '=') {
-			tokenizer_finish_attribute_name(t);
 			t->state = S_BEFORE_ATTRIBUTE_VALUE;
 		} else if (attribute == NULL) {
 			break;
@@ -2154,6 +2155,10 @@ tokenizer_emit_current(
 			t->failed = 1;
 	}
 
+	/* Every attribute's name is known now. */
+	if (t->current.attribute_count > 1U)
+		tokenizer_drop_repeats(t);
+
 	/* An end tag may carry neither attributes nor a closing slash. */
 	if (t->current.type == HTML_TOKEN_END_TAG) {
 		if (t->current.attribute_count != 0)
@@ -2241,37 +2246,63 @@ tokenizer_begin_attribute(
 	t->current.attribute_count++;
 }
 
-/* Checks the attribute name just finished against the tag's earlier ones and drops a repeat. */
+/*
+ * Drops each attribute whose name repeats an earlier one's, before the tag
+ * goes out.  The names are found by their hashes: a tag may have any number
+ * of attributes.
+ */
 static void
-tokenizer_finish_attribute_name(
+tokenizer_drop_repeats(
 	struct html_tokenizer *t)
 {
+	const struct html_token_attribute *earlier;
 	struct html_token_attribute *attribute;
-	struct html_token_attribute *earlier;
+	size_t few[ATTRIBUTE_SLOTS_FEW];
+	size_t *slots;
+	size_t count;
 	size_t index;
-	int differs;
+	size_t slot;
 
-	/* Only a tag with an attribute being built has anything to check. */
-	attribute = tokenizer_attribute(t);
-	if (attribute == NULL)
-		return;
-
-	/* Compares with every earlier attribute that was kept. */
-	for (index = 0; index + 1U < t->current.attribute_count; index++) {
-		earlier = &t->current.attributes[index];
-
-		/* Skips the dropped ones and those of another length. */
-		if (earlier->dropped || earlier->name.length != attribute->name.length)
-			continue;
-
-		/* The same name is a duplicate, which the standard drops. */
-		differs = memcmp(earlier->name.data, attribute->name.data, attribute->name.length * sizeof(uint16_t));
-		if (differs == 0) {
-			tokenizer_error(t, E_DUPLICATE_ATTRIBUTE);
-			attribute->dropped = 1;
+	/* A table with room for twice the attributes; a slot holds one more than an attribute's place, or zero. */
+	slots = few;
+	count = ATTRIBUTE_SLOTS_FEW;
+	while (count / 2U < t->current.attribute_count)
+		count *= 2U;
+	if (count == ATTRIBUTE_SLOTS_FEW) {
+		memset(few, 0, sizeof(few));
+	} else {
+		slots = calloc(count, sizeof(*slots));
+		if (slots == NULL) {
+			/* A tag not checked goes out without its attributes. */
+			t->current.attribute_count = 0;
+			t->failed = 1;
 			return;
 		}
 	}
+
+	/* Puts each name in the table, unless an earlier attribute's is there. */
+	for (index = 0; index < t->current.attribute_count; index++) {
+		attribute = &t->current.attributes[index];
+		slot = wb_hash_units(attribute->name.data, attribute->name.length) & (count - 1U);
+		for (; slots[slot] != 0; slot = (slot + 1U) & (count - 1U)) {
+			earlier = &t->current.attributes[slots[slot] - 1U];
+			if (earlier->name.length == attribute->name.length &&
+			    memcmp(earlier->name.data, attribute->name.data, attribute->name.length * sizeof(uint16_t)) == 0)
+				break;
+		}
+
+		/* The same name is a duplicate, which the standard drops. */
+		if (slots[slot] != 0) {
+			tokenizer_error(t, E_DUPLICATE_ATTRIBUTE);
+			attribute->dropped = 1;
+			continue;
+		}
+		slots[slot] = index + 1U;
+	}
+
+	/* Frees a table of its own. */
+	if (slots != few)
+		free(slots);
 }
 
 /* Finds the attribute being built, or NULL when the tag has none. */

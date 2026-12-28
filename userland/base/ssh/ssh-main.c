@@ -15,7 +15,8 @@
  * that this program supports (ssh_client_parse_args, ssh-config.h).  The
  * command is the one given after the destination, or else RemoteCommand
  * with its %-tokens expanded; both at once is an error, as in OpenSSH.
- * -N and SessionType none open no session.  The exit value is the remote
+ * -N and SessionType none open no session; -s asks for the named subsystem
+ * in place of a command and always opens one.  The exit value is the remote
  * command's exit status, or 255 when the connection failed, a forwarding
  * failed under ExitOnForwardFailure, or the command ended without a
  * status (ssh(1) EXIT STATUS).
@@ -108,7 +109,7 @@ static void
 client_usage(void)
 {
 	/* Lists the options supported. */
-	fputs("usage: ssh [-gNnqTtv] [-F configfile] [-i identity_file]\n", stderr);
+	fputs("usage: ssh [-gNnqsTtv] [-F configfile] [-i identity_file]\n", stderr);
 	fputs("           [-L [bind_address:]port:host:hostport] [-l login_name]\n", stderr);
 	fputs("           [-o option] [-p port] [-R [bind_address:]port:host:hostport]\n", stderr);
 	fputs("           destination [command [argument ...]]\n", stderr);
@@ -315,7 +316,7 @@ client_run(
 
 	/* A connection with a session runs RemoteCommand when no command was given; one without has no use for it. */
 	session = 1;
-	if (args->no_command || client->config.session_type_none)
+	if (args->no_command || (client->config.session_type_none && !args->subsystem))
 		session = 0;
 
 	/* Expands RemoteCommand into the command. */

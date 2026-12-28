@@ -1,5 +1,5 @@
 # Settings' texts in Japanese (domain settings, WS158 p004). mk/tools/tr.py update keeps the translations.
-# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:594
+# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:597
 msg	Settings	設定
 # userland/desktop/locale/settings.keys:4
 msg	Change how {1} looks and works.	{1} の見た目と動きを変えます。
@@ -47,7 +47,7 @@ msg	Arrange the displays and set their resolution and brightness.	ディスプ�
 msg	Languages	言語
 # userland/desktop/locale/settings.keys:26
 msg	The input method and the display language.	入力方式と表示の言語。
-# userland/desktop/locale/settings.keys:27
+# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:522, userland/desktop/settings/page-cloud.c:1172
 msg	Storage	ストレージ
 # userland/desktop/locale/settings.keys:28
 msg	How the disks and folders are used, and the Trash.	ディスクとフォルダの使用量、ゴミ箱。
@@ -72,7 +72,7 @@ msg	Add and manage printers.	プリンターを追加して管理します。
 # userland/desktop/locale/settings.keys:38
 msg	Sharing	共有
 # userland/desktop/locale/settings.keys:39
-msg	Remote Login and, later, cloud storage.	リモートログイン（のちにクラウドストレージ）。
+msg	Remote Login.	リモートログイン。
 # userland/desktop/locale/settings.keys:40
 msg	Date & Time	日付と時刻
 # userland/desktop/locale/settings.keys:41
@@ -82,248 +82,380 @@ msg	Users	ユーザー
 # userland/desktop/locale/settings.keys:43
 msg	Accounts on this computer.	このコンピューターのアカウント。
 # userland/desktop/locale/settings.keys:44
-msg	Updates	アップデート
+msg	Cloud	クラウド
 # userland/desktop/locale/settings.keys:45
-msg	Keep {1} up to date.	{1} を最新に保ちます。
+msg	The accounts you use for mail, calendars and files.	メール、カレンダー、ストレージで使うアカウントです。
 # userland/desktop/locale/settings.keys:46
-msg	About	情報
+msg	Online Accounts	外部アカウント
 # userland/desktop/locale/settings.keys:47
-msg	This computer and the version of {1}.	このコンピューターと {1} のバージョン。
+msg	Updates	アップデート
+# userland/desktop/locale/settings.keys:48
+msg	Keep {1} up to date.	{1} を最新に保ちます。
 # userland/desktop/locale/settings.keys:49
-msg	Search Results	検索結果
-# userland/desktop/locale/settings.keys:51
-msg	Japanese	日本語
+msg	About	情報
+# userland/desktop/locale/settings.keys:50
+msg	This computer and the version of {1}.	このコンピューターと {1} のバージョン。
 # userland/desktop/locale/settings.keys:52
-msg	{1}'s input method: romaji to kana, converted a phrase at a time.	{1} の入力方式: ローマ字をかなにし、文節ごとに変換します。
-# userland/desktop/locale/settings.keys:53
-msg	SKK	SKK
+msg	Search Results	検索結果
 # userland/desktop/locale/settings.keys:54
-msg	Emacs's SKK: an upper-case letter starts a word, Space converts it.	Emacs の SKK: 大文字で単語を始め、スペースで変換します。
+msg	Japanese	日本語
 # userland/desktop/locale/settings.keys:55
-msg	None (English)	なし（英語）
+msg	{1}'s input method: romaji to kana, converted a phrase at a time.	{1} の入力方式: ローマ字をかなにし、文節ごとに変換します。
 # userland/desktop/locale/settings.keys:56
-msg	The keys type as they are; no input method.	キーをそのまま入力します。入力方式は使いません。
+msg	SKK	SKK
+# userland/desktop/locale/settings.keys:57
+msg	Emacs's SKK: an upper-case letter starts a word, Space converts it.	Emacs の SKK: 大文字で単語を始め、スペースで変換します。
 # userland/desktop/locale/settings.keys:58
-msg	Choose the size of text	文字の大きさを選ぶ
+msg	None (English)	なし（英語）
 # userland/desktop/locale/settings.keys:59
-msg	Pick the scale that is comfortable to read. It applies at once; Settings > Display changes it later.	読みやすい拡大率を選びます。すぐに反映され、あとで 設定 > ディスプレイ から変えられます。
-# userland/desktop/locale/settings.keys:60
-msg	Connect to a network	ネットワークに接続
+msg	The keys type as they are; no input method.	キーをそのまま入力します。入力方式は使いません。
 # userland/desktop/locale/settings.keys:61
-msg	Join Wi-Fi now, or later in Settings.	今 Wi-Fi に接続するか、あとで設定から接続します。
+msg	Choose the size of text	文字の大きさを選ぶ
 # userland/desktop/locale/settings.keys:62
-msg	Your network	ネットワーク
+msg	Pick the scale that is comfortable to read. It applies at once; Settings > Display changes it later.	読みやすい拡大率を選びます。すぐに反映され、あとで 設定 > ディスプレイ から変えられます。
 # userland/desktop/locale/settings.keys:63
-msg	The wired connection and its address.	有線の接続とそのアドレス。
+msg	Connect to a network	ネットワークに接続
 # userland/desktop/locale/settings.keys:64
-msg	Choose your look	見た目を選ぶ
+msg	Join Wi-Fi now, or later in Settings.	今 Wi-Fi に接続するか、あとで設定から接続します。
 # userland/desktop/locale/settings.keys:65
-msg	A picture for the desktop, and how clear the windows are.	デスクトップの画像と、ウインドウの透け具合。
+msg	Your network	ネットワーク
 # userland/desktop/locale/settings.keys:66
-msg	Languages and input	言語と入力
+msg	The wired connection and its address.	有線の接続とそのアドレス。
 # userland/desktop/locale/settings.keys:67
-msg	How you type, and the language of the desktop's words.	入力のしかたと、デスクトップの言葉の言語。
+msg	Choose your look	見た目を選ぶ
 # userland/desktop/locale/settings.keys:68
-msg	Your time zone	あなたの時間帯
+msg	A picture for the desktop, and how clear the windows are.	デスクトップの画像と、ウインドウの透け具合。
 # userland/desktop/locale/settings.keys:69
-msg	The time for everyone on this computer.	このコンピューターを使う全員に共通の時刻です。
+msg	Languages and input	言語と入力
 # userland/desktop/locale/settings.keys:70
-msg	Keys to know	覚えておきたいキー
+msg	How you type, and the language of the desktop's words.	入力のしかたと、デスクトップの言葉の言語。
 # userland/desktop/locale/settings.keys:71
-msg	{1} is quick to use from the keyboard.	{1} はキーボードからすばやく使えます。
+msg	Your time zone	あなたの時間帯
 # userland/desktop/locale/settings.keys:72
-msg	You are all set	準備ができました
+msg	The time for everyone on this computer.	このコンピューターを使う全員に共通の時刻です。
 # userland/desktop/locale/settings.keys:73
-msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	「{1} を使い始める」でファイルの「今日」を開きます。ようこそは、設定 > 情報 からいつでももう一度見られます。
+msg	Add your accounts	アカウントを追加
 # userland/desktop/locale/settings.keys:74
-msg	Open App Home (tap the key)	App Home を開く（キーを軽く押す）
+msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.	お使いのメール、カレンダー、ストレージをここで使えるようにします。あとで「設定」の「クラウド」からも追加できます。
 # userland/desktop/locale/settings.keys:75
-msg	Wiseview: every window at a glance	Wiseview: すべてのウインドウを一覧
+msg	Keys to know	覚えておきたいキー
 # userland/desktop/locale/settings.keys:76
-msg	Switch between windows	ウインドウを切り替える
+msg	{1} is quick to use from the keyboard.	{1} はキーボードからすばやく使えます。
 # userland/desktop/locale/settings.keys:77
-msg	Lock the screen	画面をロック
+msg	You are all set	準備ができました
 # userland/desktop/locale/settings.keys:78
-msg	Move between desktops	デスクトップを移る
+msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	「{1} を使い始める」でファイルの「今日」を開きます。ようこそは、設定 > 情報 からいつでももう一度見られます。
 # userland/desktop/locale/settings.keys:79
-msg	Switch the input language	入力の言語を切り替える
+msg	Open App Home (tap the key)	App Home を開く（キーを軽く押す）
+# userland/desktop/locale/settings.keys:80
+msg	Wiseview: every window at a glance	Wiseview: すべてのウインドウを一覧
 # userland/desktop/locale/settings.keys:81
-msg	Blue	青
+msg	Switch between windows	ウインドウを切り替える
 # userland/desktop/locale/settings.keys:82
-msg	Purple	紫
+msg	Lock the screen	画面をロック
 # userland/desktop/locale/settings.keys:83
-msg	Pink	ピンク
+msg	Move between desktops	デスクトップを移る
 # userland/desktop/locale/settings.keys:84
-msg	Red	赤
-# userland/desktop/locale/settings.keys:85
-msg	Orange	オレンジ
+msg	Switch the input language	入力の言語を切り替える
 # userland/desktop/locale/settings.keys:86
-msg	Yellow	黄
+msg	Blue	青
 # userland/desktop/locale/settings.keys:87
-msg	Green	緑
+msg	Purple	紫
 # userland/desktop/locale/settings.keys:88
-msg	Graphite	グラファイト
+msg	Pink	ピンク
+# userland/desktop/locale/settings.keys:89
+msg	Red	赤
 # userland/desktop/locale/settings.keys:90
-msg	Mail	メール
+msg	Orange	オレンジ
 # userland/desktop/locale/settings.keys:91
-msg	Calendar	カレンダー
+msg	Yellow	黄
 # userland/desktop/locale/settings.keys:92
+msg	Green	緑
+# userland/desktop/locale/settings.keys:93
+msg	Graphite	グラファイト
+# userland/desktop/locale/settings.keys:95, userland/desktop/settings/cloud-dialog.c:511, userland/desktop/settings/page-cloud.c:1164
+msg	Mail	メール
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/cloud-dialog.c:512, userland/desktop/settings/page-cloud.c:1166
+msg	Calendar	カレンダー
+# userland/desktop/locale/settings.keys:97
 msg	Phone	電話
-# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-notifications.c:96
+# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-notifications.c:96
 msg	Browser	ブラウザー
-# userland/desktop/locale/settings.keys:95, userland/desktop/settings/page-input.c:350
+# userland/desktop/locale/settings.keys:100, userland/desktop/settings/page-input.c:350
 msg	Output Device	出力デバイス
-# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-input.c:382
+# userland/desktop/locale/settings.keys:101, userland/desktop/settings/page-input.c:382
 msg	Input Device	入力デバイス
-# userland/desktop/locale/settings.keys:97, userland/desktop/settings/page-input.c:351
+# userland/desktop/locale/settings.keys:102, userland/desktop/settings/page-input.c:351
 msg	Sound service	サウンドサービス
-# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-bluetooth.c:781, userland/desktop/settings/page-input.c:353
+# userland/desktop/locale/settings.keys:103, userland/desktop/settings/page-bluetooth.c:781, userland/desktop/settings/page-input.c:353
 msg	Device	デバイス
-# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:353
+# userland/desktop/locale/settings.keys:104, userland/desktop/settings/page-input.c:353
 msg	No output devices	出力デバイスがありません
-# userland/desktop/locale/settings.keys:100, userland/desktop/settings/page-input.c:384
+# userland/desktop/locale/settings.keys:105, userland/desktop/settings/page-input.c:384
 msg	No input devices	入力デバイスがありません
-# userland/desktop/locale/settings.keys:101, userland/desktop/settings/page-input.c:416
+# userland/desktop/locale/settings.keys:106, userland/desktop/settings/page-input.c:416
 msg	Audio Format	音声フォーマット
-# userland/desktop/locale/settings.keys:102, userland/desktop/settings/page-input.c:418
+# userland/desktop/locale/settings.keys:107, userland/desktop/settings/page-input.c:418
 msg	Format	フォーマット
-# userland/desktop/locale/settings.keys:103, userland/desktop/settings/page-input.c:418
+# userland/desktop/locale/settings.keys:108, userland/desktop/settings/page-input.c:418
 msg	No audio formats	音声フォーマットがありません
-# userland/desktop/locale/settings.keys:105
-msg	Chinese (Pinyin)	中国語（ピンイン）
-# userland/desktop/locale/settings.keys:106
-msg	Simple Pinyin input method: type pinyin and choose a character.	簡易ピンイン入力メソッド: ピンインを入力して文字を選びます。
-# userland/desktop/locale/settings.keys:108
-msg	Pointer speed	ポインター速度
-# userland/desktop/locale/settings.keys:109
-msg	Slow	遅い
 # userland/desktop/locale/settings.keys:110
-msg	Fast	速い
+msg	Chinese (Pinyin)	中国語（ピンイン）
 # userland/desktop/locale/settings.keys:111
-msg	Repeat rate	リピート速度
-# userland/desktop/locale/settings.keys:112
-msg	Delay before repeat	リピート開始までの遅延
+msg	Simple Pinyin input method: type pinyin and choose a character.	簡易ピンイン入力メソッド: ピンインを入力して文字を選びます。
 # userland/desktop/locale/settings.keys:113
-msg	Short	短い
+msg	Pointer speed	ポインター速度
 # userland/desktop/locale/settings.keys:114
-msg	Long	長い
+msg	Slow	遅い
 # userland/desktop/locale/settings.keys:115
-msg	Acceleration	加速度
-# userland/desktop/locale/settings.keys:116, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
-msg	None	なし
+msg	Fast	速い
+# userland/desktop/locale/settings.keys:116
+msg	Repeat rate	リピート速度
 # userland/desktop/locale/settings.keys:117
-msg	Mild	弱
+msg	Delay before repeat	リピート開始までの遅延
 # userland/desktop/locale/settings.keys:118
-msg	Medium	中
+msg	Short	短い
 # userland/desktop/locale/settings.keys:119
-msg	Strong	強
+msg	Long	長い
 # userland/desktop/locale/settings.keys:120
-msg	English (US)	英語 (US)
-# userland/desktop/locale/settings.keys:121
-msg	English (US, International)	英語 (US インターナショナル)
+msg	Acceleration	加速度
+# userland/desktop/locale/settings.keys:121, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
+msg	None	なし
 # userland/desktop/locale/settings.keys:122
-msg	French (AZERTY)	フランス語 (AZERTY)
+msg	Mild	弱
 # userland/desktop/locale/settings.keys:123
-msg	Spanish	スペイン語
+msg	Medium	中
 # userland/desktop/locale/settings.keys:124
-msg	German	ドイツ語
+msg	Strong	強
 # userland/desktop/locale/settings.keys:125
-msg	Japanese (JIS)	日本語 (JIS)
+msg	English (US)	英語 (US)
+# userland/desktop/locale/settings.keys:126
+msg	English (US, International)	英語 (US インターナショナル)
 # userland/desktop/locale/settings.keys:127
-msg	Files here	このフォルダーのファイル
+msg	French (AZERTY)	フランス語 (AZERTY)
 # userland/desktop/locale/settings.keys:128
-msg	Other folders	その他のフォルダー
+msg	Spanish	スペイン語
+# userland/desktop/locale/settings.keys:129
+msg	German	ドイツ語
 # userland/desktop/locale/settings.keys:130
-msg	Address	アドレス
-# userland/desktop/locale/settings.keys:131, userland/desktop/settings/page-remote-desktop.c:106, userland/desktop/settings/page-sharing.c:100
-msg	Port	ポート
+msg	Japanese (JIS)	日本語 (JIS)
 # userland/desktop/locale/settings.keys:132
-msg	Path or queue	パスまたはキュー
+msg	Files here	このフォルダーのファイル
 # userland/desktop/locale/settings.keys:133
-msg	Name	名前
+msg	Other folders	その他のフォルダー
+# userland/desktop/locale/settings.keys:135
+msg	Address	アドレス
+# userland/desktop/locale/settings.keys:136, userland/desktop/settings/page-remote-desktop.c:107, userland/desktop/settings/page-sharing.c:102
+msg	Port	ポート
 # userland/desktop/locale/settings.keys:137
-msg	Audio	オーディオ
+msg	Path or queue	パスまたはキュー
 # userland/desktop/locale/settings.keys:138
-msg	Computer	コンピューター
-# userland/desktop/locale/settings.keys:140, userland/desktop/settings/page-network.c:1179
-msg	IPv4 address	IPv4 アドレス
-# userland/desktop/locale/settings.keys:141, userland/desktop/settings/page-network.c:1180
-msg	Subnet mask	サブネットマスク
-# userland/desktop/locale/settings.keys:142, userland/desktop/settings/page-wired.c:100
-msg	IPv4 router	IPv4 ルーター
+msg	Name	名前
+# userland/desktop/locale/settings.keys:142
+msg	Audio	オーディオ
 # userland/desktop/locale/settings.keys:143
-msg	DNS server 1	DNS サーバー 1
-# userland/desktop/locale/settings.keys:144
-msg	DNS server 2	DNS サーバー 2
-# userland/desktop/locale/settings.keys:145
-msg	Optional	任意
-# userland/desktop/locale/settings.keys:146
-msg	From DHCP when empty	空欄時は DHCP から取得
+msg	Computer	コンピューター
+# userland/desktop/locale/settings.keys:145, userland/desktop/settings/page-network.c:1179
+msg	IPv4 address	IPv4 アドレス
+# userland/desktop/locale/settings.keys:146, userland/desktop/settings/page-network.c:1180
+msg	Subnet mask	サブネットマスク
+# userland/desktop/locale/settings.keys:147, userland/desktop/settings/page-wired.c:100
+msg	IPv4 router	IPv4 ルーター
 # userland/desktop/locale/settings.keys:148
-msg	Tokyo	東京
+msg	DNS server 1	DNS サーバー 1
 # userland/desktop/locale/settings.keys:149
-msg	Seoul	ソウル
+msg	DNS server 2	DNS サーバー 2
 # userland/desktop/locale/settings.keys:150
-msg	Shanghai	上海
+msg	Optional	任意
 # userland/desktop/locale/settings.keys:151
-msg	Taipei	台北
-# userland/desktop/locale/settings.keys:152
-msg	Hong Kong	香港
+msg	From DHCP when empty	空欄時は DHCP から取得
 # userland/desktop/locale/settings.keys:153
-msg	Singapore	シンガポール
+msg	Tokyo	東京
 # userland/desktop/locale/settings.keys:154
-msg	Bangkok	バンコク
+msg	Seoul	ソウル
 # userland/desktop/locale/settings.keys:155
-msg	Kolkata	コルカタ
+msg	Shanghai	上海
 # userland/desktop/locale/settings.keys:156
-msg	Dubai	ドバイ
+msg	Taipei	台北
 # userland/desktop/locale/settings.keys:157
-msg	London	ロンドン
+msg	Hong Kong	香港
 # userland/desktop/locale/settings.keys:158
-msg	Paris	パリ
+msg	Singapore	シンガポール
 # userland/desktop/locale/settings.keys:159
-msg	Berlin	ベルリン
+msg	Bangkok	バンコク
 # userland/desktop/locale/settings.keys:160
-msg	Madrid	マドリード
+msg	Kolkata	コルカタ
 # userland/desktop/locale/settings.keys:161
-msg	Rome	ローマ
+msg	Dubai	ドバイ
 # userland/desktop/locale/settings.keys:162
-msg	Moscow	モスクワ
+msg	London	ロンドン
 # userland/desktop/locale/settings.keys:163
-msg	New York	ニューヨーク
+msg	Paris	パリ
 # userland/desktop/locale/settings.keys:164
-msg	Chicago	シカゴ
+msg	Berlin	ベルリン
 # userland/desktop/locale/settings.keys:165
-msg	Denver	デンバー
+msg	Madrid	マドリード
 # userland/desktop/locale/settings.keys:166
-msg	Los Angeles	ロサンゼルス
+msg	Rome	ローマ
 # userland/desktop/locale/settings.keys:167
-msg	Anchorage	アンカレッジ
+msg	Moscow	モスクワ
 # userland/desktop/locale/settings.keys:168
-msg	Honolulu	ホノルル
+msg	New York	ニューヨーク
 # userland/desktop/locale/settings.keys:169
-msg	Toronto	トロント
+msg	Chicago	シカゴ
 # userland/desktop/locale/settings.keys:170
-msg	Mexico City	メキシコシティ
+msg	Denver	デンバー
 # userland/desktop/locale/settings.keys:171
-msg	Sao Paulo	サンパウロ
+msg	Los Angeles	ロサンゼルス
 # userland/desktop/locale/settings.keys:172
-msg	Sydney	シドニー
+msg	Anchorage	アンカレッジ
 # userland/desktop/locale/settings.keys:173
-msg	Perth	パース
+msg	Honolulu	ホノルル
 # userland/desktop/locale/settings.keys:174
-msg	Auckland	オークランド
+msg	Toronto	トロント
 # userland/desktop/locale/settings.keys:175
-msg	Cairo	カイロ
+msg	Mexico City	メキシコシティ
 # userland/desktop/locale/settings.keys:176
-msg	Johannesburg	ヨハネスブルグ
+msg	Sao Paulo	サンパウロ
 # userland/desktop/locale/settings.keys:177
+msg	Sydney	シドニー
+# userland/desktop/locale/settings.keys:178
+msg	Perth	パース
+# userland/desktop/locale/settings.keys:179
+msg	Auckland	オークランド
+# userland/desktop/locale/settings.keys:180
+msg	Cairo	カイロ
+# userland/desktop/locale/settings.keys:181
+msg	Johannesburg	ヨハネスブルグ
+# userland/desktop/locale/settings.keys:182
 msg	UTC	UTC
-# userland/desktop/settings/dialog.c:489, userland/desktop/settings/page-display.c:279, userland/desktop/settings/page-network.c:876
+# userland/desktop/settings/cloud-dialog.c:261, userland/desktop/settings/cloud-dialog.c:1087, userland/desktop/settings/cloud-dialog.c:1236
+msg	The account could not be removed.	アカウントを削除できませんでした。
+# userland/desktop/settings/cloud-dialog.c:504, userland/desktop/settings/cloud-dialog.c:1107
+msg	Sign in with a browser	ブラウザでサインイン
+# userland/desktop/settings/cloud-dialog.c:506, userland/desktop/settings/cloud-dialog.c:1109, userland/desktop/settings/welcome.c:275
+msg	Next	次へ
+# userland/desktop/settings/cloud-dialog.c:508
+msg	Choose what to use on this computer. Only the permissions for the chosen things are asked for.	このコンピュータで使う物を選んでください。選んだ物の許可だけを求めます。
+# userland/desktop/settings/cloud-dialog.c:606
+msg	You are done in the browser. Close this page and go back to Settings.	ブラウザでの操作は終わりました。このページを閉じて、設定に戻ってください。
+# userland/desktop/settings/cloud-dialog.c:619, userland/desktop/settings/cloud-dialog.c:637
+msg	Sign in with the browser	ブラウザでサインインしてください
+# userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/dialog.c:596, userland/desktop/settings/page-display.c:279
 msg	Cancel	キャンセル
-# userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:268
+# userland/desktop/settings/cloud-dialog.c:621
+msg	Getting ready...	準備しています...
+# userland/desktop/settings/cloud-dialog.c:637
+msg	Open the browser again	ブラウザを開き直す
+# userland/desktop/settings/cloud-dialog.c:641
+msg	Ask an administrator	管理者に頼む
+# userland/desktop/settings/cloud-dialog.c:658
+msg	The browser is open. This window goes on by itself when you have signed in.	ブラウザを開きました。サインインが終わると、この画面は自動で進みます。
+# userland/desktop/settings/cloud-dialog.c:660
+msg	If the browser says that you need an administrator's approval, press "Ask an administrator".	ブラウザに「管理者の承認が必要」と出た時は、「管理者に頼む」を押してください。
+# userland/desktop/settings/cloud-dialog.c:665
+plural	{1} minute left	{1} minutes left	残り {1} 分
+# userland/desktop/settings/cloud-dialog.c:720
+msg	Your organization asks for an administrator's approval before an application may use mail, calendars or files.	お使いの組織では、メールやカレンダー、ファイルを使うアプリケーションに管理者の承認が必要です。
+# userland/desktop/settings/cloud-dialog.c:723
+msg	Send this link to your administrator, and sign in again after they have approved. The approval is for everyone in the organization. The browser may say that it cannot connect to localhost afterwards; the approval is done all the same.	次のリンクを管理者に送り、承認された後でもう一度サインインしてください。承認は組織の全員に効きます。承認の後にブラウザが「localhost に接続できません」と出す事がありますが、承認は済んでいます。
+# userland/desktop/settings/cloud-dialog.c:724
+msg	An administrator has to approve this	組織の管理者の承認が必要です
+# userland/desktop/settings/cloud-dialog.c:724
+msg	Sign in again	もう一度サインイン
+# userland/desktop/settings/cloud-dialog.c:725, userland/desktop/settings/cloud-dialog.c:763, userland/desktop/settings/cloud-dialog.c:861
 msg	Close	閉じる
-# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:886
+# userland/desktop/settings/cloud-dialog.c:731, userland/desktop/settings/cloud-dialog.c:1340
+msg	Copy the link	リンクをコピー
+# userland/desktop/settings/cloud-dialog.c:756
+msg	Your organization has not given you access to this application. Ask your administrator to assign it to you.	組織でこのアプリケーションの利用が割り当てられていません。管理者に割り当てを頼んでください。
+# userland/desktop/settings/cloud-dialog.c:759
+msg	Your organization's rules, such as allowing only managed devices, refused the sign-in from this computer.	組織のアクセスの決まり（管理された機器だけを許す、など）により、このコンピュータからのサインインが断られました。
+# userland/desktop/settings/cloud-dialog.c:761
+msg	Your password is not wrong, and nothing on this computer can change this. Tell your administrator the code below.	パスワードの間違いではありません。このコンピュータの側では変えられないので、管理者に下の番号を伝えて相談してください。
+# userland/desktop/settings/cloud-dialog.c:763
+msg	Your organization does not allow this sign-in	組織の方針でサインインできません
+# userland/desktop/settings/cloud-dialog.c:774, userland/desktop/settings/cloud-dialog.c:1344
+msg	Copy the code	番号をコピー
+# userland/desktop/settings/cloud-dialog.c:789, userland/desktop/settings/page-cloud.c:879, userland/desktop/settings/page-cloud.c:883
+msg	Add	追加
+# userland/desktop/settings/cloud-dialog.c:791, userland/desktop/settings/page-cloud.c:440, userland/desktop/settings/page-cloud.c:443
+msg	Sign in	サインイン
+# userland/desktop/settings/cloud-dialog.c:793
+msg	Enter an app-specific password made at account.apple.com. Your Apple Account's password cannot be used.	account.apple.com で作った「App 用パスワード」を入れてください。Apple Account のパスワードは使えません。
+# userland/desktop/settings/cloud-dialog.c:796
+msg	iCloud Mail address	iCloud メールのアドレス
+# userland/desktop/settings/cloud-dialog.c:797
+msg	App-specific password	App 用パスワード
+# userland/desktop/settings/cloud-dialog.c:801
+msg	Open the page that explains how	作り方のページを開く
+# userland/desktop/settings/cloud-dialog.c:837
+msg	Checking the account...	アカウントを確かめています...
+# userland/desktop/settings/cloud-dialog.c:857
+msg	Try again	もう一度
+# userland/desktop/settings/cloud-dialog.c:881
+msg	The sign-in could not be completed.	サインインできませんでした。
+# userland/desktop/settings/cloud-dialog.c:884
+msg	You did not allow the access, so the account was not added.	許可されなかったので、アカウントは追加されませんでした。
+# userland/desktop/settings/cloud-dialog.c:889
+msg	You signed in with another account. Sign in as {1}.	別のアカウントでサインインしました。{1} でサインインしてください。
+# userland/desktop/settings/cloud-dialog.c:893, userland/desktop/settings/page-cloud.c:999
+msg	This version is not set up for {1}.	このバージョンは {1} に対応する設定がありません。
+# userland/desktop/settings/cloud-dialog.c:896
+msg	The sign-in was not finished in time.	時間内にサインインが終わりませんでした。
+# userland/desktop/settings/cloud-dialog.c:899
+msg	{1} could not be reached. Check the network connection, and that this computer's clock is right.	{1} に接続できません。ネットワークの接続と、時計が合っているかを確かめてください。
+# userland/desktop/settings/cloud-dialog.c:902
+msg	{1} is having trouble. Try again later.	{1} の側で問題が起きています。しばらくしてからもう一度お試しください。
+# userland/desktop/settings/cloud-dialog.c:905
+msg	The account is no longer there.	このアカウントはもうありません。
+# userland/desktop/settings/cloud-dialog.c:908
+msg	There is no room for another account.	これ以上アカウントを追加できません。
+# userland/desktop/settings/cloud-dialog.c:911
+msg	The sign-in was cancelled.	サインインは取り消されました。
+# userland/desktop/settings/cloud-dialog.c:970, userland/desktop/settings/cloud-dialog.c:1070
+msg	Remove Account	アカウントを削除
+# userland/desktop/settings/cloud-dialog.c:973
+msg	Open {1}'s page	{1} のページを開く
+# userland/desktop/settings/cloud-dialog.c:997
+msg	Used for	使う内容
+# userland/desktop/settings/cloud-dialog.c:1006, userland/desktop/settings/cloud-dialog.c:1068
+msg	Removing the account erases the sign-in information from this computer. The permission on {1}'s side can be withdrawn on {1}'s page.	削除すると、このコンピュータからサインインの情報を消します。{1} 側の許可は、{1} のページで取り消せます。
+# userland/desktop/settings/cloud-dialog.c:1033
+msg	Not checked yet	まだ確かめていません
+# userland/desktop/settings/cloud-dialog.c:1043
+msg	Last checked: today at {1}	最後に確かめた時刻: 今日 {1}
+# userland/desktop/settings/cloud-dialog.c:1049
+msg	Last checked: {1}	最後に確かめた時刻: {1}
+# userland/desktop/settings/cloud-dialog.c:1065
+msg	Remove {1}?	{1} を削除しますか?
+# userland/desktop/settings/cloud-dialog.c:1093
+msg	Removing the account...	アカウントを削除しています...
+# userland/desktop/settings/cloud-dialog.c:1110
+msg	Permission in the browser is needed	ブラウザでの許可が要ります
+# userland/desktop/settings/cloud-dialog.c:1111
+msg	To turn this on, sign in again in the browser and allow it.	これをオンにするには、ブラウザでもう一度サインインして許可してください。
+# userland/desktop/settings/cloud-dialog.c:1158, userland/desktop/settings/page-cloud.c:159
+msg	Reading the accounts...	アカウントを読み込んでいます...
+# userland/desktop/settings/cloud-dialog.c:1172
+msg	Apple did not accept the address or the password. Use an app-specific password, not your Apple Account's.	アドレスかパスワードが受け付けられませんでした。Apple Account のパスワードではなく、App 用パスワードを入れてください。
+# userland/desktop/settings/cloud-dialog.c:1311
+msg	The browser could not be started.	ブラウザを起動できませんでした。
+# userland/desktop/settings/cloud-dialog.c:1329
+msg	Copied.	コピーしました。
+# userland/desktop/settings/cloud-dialog.c:1423
+msg	Reading, writing and sending mail	メールの読み書きと送信
+# userland/desktop/settings/cloud-dialog.c:1425
+msg	Reading and changing calendars	カレンダーの読み書き
+# userland/desktop/settings/cloud-dialog.c:1426
+msg	Reading and changing files	ファイルの読み書き
+# userland/desktop/settings/cloud-dialog.c:1436
+msg	Mail was not allowed, so it is off.	メールは許可されなかったので、オフにしました。
+# userland/desktop/settings/cloud-dialog.c:1438
+msg	Calendar was not allowed, so it is off.	カレンダーは許可されなかったので、オフにしました。
+# userland/desktop/settings/cloud-dialog.c:1439
+msg	Storage was not allowed, so it is off.	ストレージは許可されなかったので、オフにしました。
+# userland/desktop/settings/dialog.c:610, userland/desktop/settings/dialog.c:611, userland/desktop/settings/page-licenses.c:893
 msg	Back	戻る
 # userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1400
 msg	Connecting to {1}...	{1} に接続中...
@@ -379,7 +511,7 @@ msg	Up for	稼働時間
 msg	Software	ソフトウェア
 # userland/desktop/settings/page-about.c:131
 msg	Show Welcome again	ようこそをもう一度見る
-# userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:684
+# userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:685
 msg	Licenses	ライセンス
 # userland/desktop/settings/page-bluetooth.c:111
 msg	This desktop has no Bluetooth.	このデスクトップには Bluetooth がありません。
@@ -477,6 +609,52 @@ msg	Messages not connected	メッセージ未接続
 msg	Used as phone (messages while you are signed in here)	電話として使用中 (サインイン中のメッセージ)
 # userland/desktop/settings/page-bluetooth.c:1017
 msg	Used as phone (not connected)	電話として使用中 (未接続)
+# userland/desktop/settings/page-cloud.c:151
+msg	This version cannot use online accounts.	このバージョンでは外部アカウントを使えません。
+# userland/desktop/settings/page-cloud.c:155
+msg	The accounts cannot be read.	アカウントを読み取れません。
+# userland/desktop/settings/page-cloud.c:166
+msg	Accounts	アカウント
+# userland/desktop/settings/page-cloud.c:193
+msg	Added accounts	追加したアカウント
+# userland/desktop/settings/page-cloud.c:432, userland/desktop/settings/page-cloud.c:435, userland/desktop/settings/page-cloud.c:578
+msg	Details	詳細
+# userland/desktop/settings/page-cloud.c:471, userland/desktop/settings/page-cloud.c:533
+msg	Sign in again. Syncing has stopped.	もう一度サインインが必要です。同期は止まっています。
+# userland/desktop/settings/page-cloud.c:481, userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344
+msg	The change could not be made.	変更できませんでした。
+# userland/desktop/settings/page-cloud.c:483
+msg	The service cannot be reached.	サービスに接続できません。
+# userland/desktop/settings/page-cloud.c:740, userland/desktop/settings/page-cloud.c:802
+msg	Microsoft and Google sign in with your browser. The password is not kept on this computer.	Microsoft と Google はブラウザでサインインします。パスワードはこのコンピュータに残りません。
+# userland/desktop/settings/page-cloud.c:743
+msg	Add account	アカウントを追加
+# userland/desktop/settings/page-cloud.c:761
+msg	Open Mail	Mail を開く
+# userland/desktop/settings/page-cloud.c:763
+msg	Other mail (IMAP) is added in Mail.	ほかのメール（IMAP）は Mail で追加します。
+# userland/desktop/settings/page-cloud.c:813
+msg	Choose a service	サービスを選ぶ
+# userland/desktop/settings/page-cloud.c:898
+msg	iCloud Mail and Calendar (with an app-specific password)	iCloud メール、カレンダー（App 用パスワードを使います）
+# userland/desktop/settings/page-cloud.c:1006
+msg	Work or school account	会社や学校のアカウント
+# userland/desktop/settings/page-cloud.c:1008
+msg	Personal Microsoft account	個人の Microsoft アカウント
+# userland/desktop/settings/page-cloud.c:1010
+msg	Gmail, Google Calendar, Google Drive	Gmail、Google カレンダー、Google ドライブ
+# userland/desktop/settings/page-cloud.c:1016
+msg	iCloud Mail and Calendar	iCloud メール、カレンダー
+# userland/desktop/settings/page-cloud.c:1141
+msg	Microsoft 365 · Exchange Online	Microsoft 365・Exchange Online
+# userland/desktop/settings/page-cloud.c:1143
+msg	Outlook.com · OneDrive	Outlook.com・OneDrive
+# userland/desktop/settings/page-cloud.c:1145
+msg	Google	Google
+# userland/desktop/settings/page-cloud.c:1147
+msg	Apple Account	Apple Account
+# userland/desktop/settings/page-cloud.c:1185
+msg	Storage is not available	ストレージは使えません
 # userland/desktop/settings/page-date-time.c:219
 msg	The time zone was changed. Programs started from now on use it.	時間帯を変更しました。これから起動するプログラムに反映されます。
 # userland/desktop/settings/page-date-time.c:298
@@ -503,10 +681,8 @@ msg	Africa	アフリカ
 msg	Not set (UTC)	未設定（UTC）
 # userland/desktop/settings/page-date-time.c:576, userland/desktop/settings/page-languages.c:472
 msg	The change could not be asked.	変更を依頼できませんでした。
-# userland/desktop/settings/page-date-time.c:590, userland/desktop/settings/page-languages.c:484, userland/desktop/settings/page-remote-desktop.c:100
+# userland/desktop/settings/page-date-time.c:590, userland/desktop/settings/page-languages.c:484, userland/desktop/settings/page-remote-desktop.c:101
 msg	Changing...	変更しています...
-# userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344, userland/desktop/settings/page-languages.c:563
-msg	The change could not be made.	変更できませんでした。
 # userland/desktop/settings/page-display.c:255
 msg	Connect Network Display	ネットワークディスプレイに接続
 # userland/desktop/settings/page-display.c:286
@@ -723,7 +899,7 @@ msg	Not running	停止中
 msg	Not available on this desktop	このデスクトップでは利用できません
 # userland/desktop/settings/page-input.c:328
 msg	Running, no sound output	実行中（音声出力なし）
-# userland/desktop/settings/page-input.c:330, userland/desktop/settings/page-remote-desktop.c:96, userland/desktop/settings/page-sharing.c:90
+# userland/desktop/settings/page-input.c:330, userland/desktop/settings/page-remote-desktop.c:97, userland/desktop/settings/page-sharing.c:92
 msg	Running	実行中
 # userland/desktop/settings/page-input.c:455
 msg	The system bar's volume icon changes the same volume.	システムバーの音量アイコンも同じ音量を変更します。
@@ -761,21 +937,21 @@ msg	The login screen's language was changed.	ログイン画面の言語を変�
 msg	Only an administrator can change the login screen's language.	ログイン画面の言語は管理者だけが変更できます。
 # userland/desktop/settings/page-languages.c:557
 msg	Your password is wrong.	パスワードが違います。
-# userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:297, userland/desktop/settings/page-remote-desktop.c:324
+# userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:309, userland/desktop/settings/page-remote-desktop.c:336
 msg	Another change is under way. Try again in a moment.	ほかの変更が進行中です。少し待ってからやり直してください。
-# userland/desktop/settings/page-licenses.c:699
+# userland/desktop/settings/page-licenses.c:700
 msg	Added packages	追加したパッケージ
-# userland/desktop/settings/page-licenses.c:709, userland/desktop/settings/page-licenses.c:992
+# userland/desktop/settings/page-licenses.c:710, userland/desktop/settings/page-licenses.c:999
 msg	The license index has errors.	ライセンスの索引に誤りがあります。
-# userland/desktop/settings/page-licenses.c:786, userland/desktop/settings/page-licenses.c:927, userland/desktop/settings/page-licenses.c:1128
+# userland/desktop/settings/page-licenses.c:793, userland/desktop/settings/page-licenses.c:934, userland/desktop/settings/page-licenses.c:1135
 msg	{1} cannot be read.	{1} を読めません。
-# userland/desktop/settings/page-licenses.c:793, userland/desktop/settings/page-licenses.c:921
+# userland/desktop/settings/page-licenses.c:800, userland/desktop/settings/page-licenses.c:928
 msg	Part of {1} could not be read.	{1} の一部を読めませんでした。
-# userland/desktop/settings/page-licenses.c:801
+# userland/desktop/settings/page-licenses.c:808
 msg	{1} more are in {2}.	あと {1} 件が {2} にあります。
-# userland/desktop/settings/page-licenses.c:1166
+# userland/desktop/settings/page-licenses.c:1173
 msg	The rest is in {1}.	残りは {1} にあります。
-# userland/desktop/settings/page-licenses.c:1211
+# userland/desktop/settings/page-licenses.c:1218
 msg	Other files	その他のファイル
 # userland/desktop/settings/page-look.c:127
 msg	Dark appearance	ダーク外観
@@ -879,8 +1055,6 @@ msg	Wired network connection.	有線ネットワーク接続。
 msg	No wired interface.	有線インターフェイスがありません。
 # userland/desktop/settings/page-network.c:966, userland/desktop/settings/page-network.c:1149
 msg	Ethernet ({1})	Ethernet ({1})
-# userland/desktop/settings/page-network.c:967, userland/desktop/settings/page-network.c:972, userland/desktop/settings/page-updates.c:376
-msg	Details	詳細
 # userland/desktop/settings/page-network.c:1003
 msg	DNS	DNS
 # userland/desktop/settings/page-network.c:1003
@@ -1019,89 +1193,91 @@ msg	Cancelled	キャンセル
 msg	Failed	失敗
 # userland/desktop/settings/page-printers.c:768
 msg	Failed ({1})	失敗 ({1})
-# userland/desktop/settings/page-remote-desktop.c:78
+# userland/desktop/settings/page-remote-desktop.c:79
 msg	Remote Desktop	リモートデスクトップ
-# userland/desktop/settings/page-remote-desktop.c:78
+# userland/desktop/settings/page-remote-desktop.c:79
 msg	Other computers may connect to this desktop with RDP.	他のコンピュータから RDP でこのデスクトップに接続できます。
-# userland/desktop/settings/page-remote-desktop.c:81
+# userland/desktop/settings/page-remote-desktop.c:82
 msg	Remote Desktop (RDP)	リモートデスクトップ (RDP)
-# userland/desktop/settings/page-remote-desktop.c:82, userland/desktop/settings/page-sharing.c:75
+# userland/desktop/settings/page-remote-desktop.c:83, userland/desktop/settings/page-sharing.c:77
 msg	Turned on, it also starts with the computer.	オンにすると、コンピュータの起動時にも開始します。
-# userland/desktop/settings/page-remote-desktop.c:84
+# userland/desktop/settings/page-remote-desktop.c:85
 msg	Remote Desktop is set by this desktop's own tools.	リモートデスクトップはこのデスクトップ自身のツールで設定します。
-# userland/desktop/settings/page-remote-desktop.c:86
+# userland/desktop/settings/page-remote-desktop.c:87
 msg	The RDP server is not installed on this computer.	RDP サーバがこのコンピュータにインストールされていません。
-# userland/desktop/settings/page-remote-desktop.c:88, userland/desktop/settings/page-sharing.c:81
+# userland/desktop/settings/page-remote-desktop.c:89, userland/desktop/settings/page-sharing.c:83
 msg	Only an administrator (a member of wheel) can change this.	管理者 (wheel グループのメンバー) のみが変更できます。
-# userland/desktop/settings/page-remote-desktop.c:94, userland/desktop/settings/page-sharing.c:88
+# userland/desktop/settings/page-remote-desktop.c:95, userland/desktop/settings/page-sharing.c:90
 msg	Stopped	停止中
-# userland/desktop/settings/page-remote-desktop.c:98, userland/desktop/settings/page-sharing.c:92
+# userland/desktop/settings/page-remote-desktop.c:99, userland/desktop/settings/page-sharing.c:94
 msg	Not installed	未インストール
-# userland/desktop/settings/page-remote-desktop.c:107
+# userland/desktop/settings/page-remote-desktop.c:108
 msg	Connect to	接続先
-# userland/desktop/settings/page-remote-desktop.c:121
+# userland/desktop/settings/page-remote-desktop.c:122
 msg	RDP User Account	RDP ユーザーアカウント
-# userland/desktop/settings/page-remote-desktop.c:121
+# userland/desktop/settings/page-remote-desktop.c:122
 msg	Register your account password for NTLM / CredSSP login.	NTLM / CredSSP ログイン用にアカウントのパスワードを登録します。
-# userland/desktop/settings/page-remote-desktop.c:123
+# userland/desktop/settings/page-remote-desktop.c:124
 msg	Current user	現在のユーザー
-# userland/desktop/settings/page-remote-desktop.c:126
-msg	Registered	登録済み
-# userland/desktop/settings/page-remote-desktop.c:126
-msg	Not registered	未登録
 # userland/desktop/settings/page-remote-desktop.c:127
-msg	Account	アカウント
+msg	Registered	登録済み
+# userland/desktop/settings/page-remote-desktop.c:127
+msg	Not registered	未登録
 # userland/desktop/settings/page-remote-desktop.c:128
+msg	Account	アカウント
+# userland/desktop/settings/page-remote-desktop.c:129
 msg	NTLM status	NTLM 状態
-# userland/desktop/settings/page-remote-desktop.c:130, userland/desktop/settings/page-users-password.c:118
+# userland/desktop/settings/page-remote-desktop.c:138, userland/desktop/settings/page-users-password.c:117
 msg	Password	パスワード
-# userland/desktop/settings/page-remote-desktop.c:131
+# userland/desktop/settings/page-remote-desktop.c:143
 msg	Update	更新
-# userland/desktop/settings/page-remote-desktop.c:131
+# userland/desktop/settings/page-remote-desktop.c:143
 msg	Register	登録
-# userland/desktop/settings/page-remote-desktop.c:140
+# userland/desktop/settings/page-remote-desktop.c:152
 msg	Account password	アカウントのパスワード
-# userland/desktop/settings/page-remote-desktop.c:294
+# userland/desktop/settings/page-remote-desktop.c:306
 msg	Only an administrator (a member of wheel) can change Remote Desktop.	管理者（wheel グループ）のみがリモートデスクトップを変更できます。
-# userland/desktop/settings/page-remote-desktop.c:300
+# userland/desktop/settings/page-remote-desktop.c:312
 msg	This desktop cannot change Remote Desktop.	このデスクトップではリモートデスクトップを変更できません。
-# userland/desktop/settings/page-remote-desktop.c:303
+# userland/desktop/settings/page-remote-desktop.c:315
 msg	Remote Desktop could not be changed.	リモートデスクトップを変更できませんでした。
-# userland/desktop/settings/page-remote-desktop.c:316
-msg	User registered for Remote Desktop.	リモートデスクトップのユーザーを登録しました。
-# userland/desktop/settings/page-remote-desktop.c:320
-msg	Incorrect password.	パスワードが正しくありません。
 # userland/desktop/settings/page-remote-desktop.c:328
-msg	This desktop cannot register Remote Desktop users.	このデスクトップではリモートデスクトップユーザーを登録できません。
+msg	User registered for Remote Desktop.	リモートデスクトップのユーザーを登録しました。
 # userland/desktop/settings/page-remote-desktop.c:332
+msg	Incorrect password.	パスワードが正しくありません。
+# userland/desktop/settings/page-remote-desktop.c:340
+msg	This desktop cannot register Remote Desktop users.	このデスクトップではリモートデスクトップユーザーを登録できません。
+# userland/desktop/settings/page-remote-desktop.c:344
 msg	Could not register user for Remote Desktop.	リモートデスクトップのユーザーを登録できませんでした。
-# userland/desktop/settings/page-sharing.c:70
+# userland/desktop/settings/page-sharing.c:72
 msg	Remote Login	リモートログイン
-# userland/desktop/settings/page-sharing.c:70
+# userland/desktop/settings/page-sharing.c:72
 msg	Other computers may log in here with SSH.	他のコンピューターから SSH でログインできます。
-# userland/desktop/settings/page-sharing.c:74
+# userland/desktop/settings/page-sharing.c:76
 msg	Remote Login (SSH)	リモートログイン (SSH)
-# userland/desktop/settings/page-sharing.c:77
-msg	Remote Login is set by this desktop's own tools.	リモートログインはこのデスクトップ固有のツールで設定されています。
 # userland/desktop/settings/page-sharing.c:79
+msg	Remote Login is set by this desktop's own tools.	リモートログインはこのデスクトップ固有のツールで設定されています。
+# userland/desktop/settings/page-sharing.c:81
 msg	The SSH server is not installed on this computer.	このコンピューターに SSH サーバーがインストールされていません。
-# userland/desktop/settings/page-sharing.c:102, userland/desktop/settings/page-sharing.c:104
+# userland/desktop/settings/page-sharing.c:104, userland/desktop/settings/page-sharing.c:106
 msg	Host key	ホスト鍵
-# userland/desktop/settings/page-sharing.c:104
+# userland/desktop/settings/page-sharing.c:106
 msg	Made when the server first starts	サーバー初回起動時に生成
-# userland/desktop/settings/page-sharing.c:105
+# userland/desktop/settings/page-sharing.c:107
 msg	Log in with	ログイン方法
-# userland/desktop/settings/page-sharing.c:119
+# userland/desktop/settings/page-sharing.c:121
 msg	Cloud storage	クラウドストレージ
 # userland/desktop/settings/page-sharing.c:122
-msg	OneDrive and {1}'s own storage come in a later version of {2}.	OneDrive と {1} 独自のストレージは今後の {2} で対応予定です。
-# userland/desktop/settings/page-sharing.c:154, userland/desktop/settings/page-sharing.c:234
+msg	Online accounts are under Cloud.	外部アカウントは「クラウド」のページにあります。
+# userland/desktop/settings/page-sharing.c:123
+msg	Open Cloud	クラウドを開く
+# userland/desktop/settings/page-sharing.c:160, userland/desktop/settings/page-sharing.c:240
 msg	This desktop cannot change Remote Login.	このデスクトップではリモートログインを変更できません。
-# userland/desktop/settings/page-sharing.c:228
+# userland/desktop/settings/page-sharing.c:234
 msg	Only an administrator (a member of wheel) can change Remote Login.	管理者（wheel グループ）のみがリモートログインを変更できます。
-# userland/desktop/settings/page-sharing.c:237
+# userland/desktop/settings/page-sharing.c:243
 msg	Remote Login could not be changed.	リモートログインを変更できませんでした。
-# userland/desktop/settings/page-sharing.c:280
+# userland/desktop/settings/page-sharing.c:286
 msg	Not connected to a network	ネットワーク未接続
 # userland/desktop/settings/page-storage.c:178
 msg	Your home folder	ホームフォルダー
@@ -1225,21 +1401,21 @@ msg	A key's PIN and its reset are not available on this system.	このシステ�
 msg	Change PIN	PIN を変更
 # userland/desktop/settings/page-users-keys.c:521, userland/desktop/settings/page-users-keys.c:523
 msg	Reset Key	キーをリセット
-# userland/desktop/settings/page-users-keys.c:1475
+# userland/desktop/settings/page-users-keys.c:1489
 msg	Sign in with a security key	セキュリティキーでサインイン
-# userland/desktop/settings/page-users-keys.c:1475
+# userland/desktop/settings/page-users-keys.c:1489
 msg	The login screen always asks for a touch.	ログイン画面では毎回タッチを求めます。
-# userland/desktop/settings/page-users-password.c:118
+# userland/desktop/settings/page-users-password.c:117
 msg	Change the password you log in with.	ログインに使うパスワードを変更します。
-# userland/desktop/settings/page-users-password.c:120
+# userland/desktop/settings/page-users-password.c:119
 msg	This desktop cannot change the password here.	このデスクトップではここでパスワードを変更できません。
-# userland/desktop/settings/page-users-password.c:125
+# userland/desktop/settings/page-users-password.c:124
 msg	The console, su, sudo and SSH take it too.	コンソール、su、sudo、SSH でもこのパスワードが使われます。
-# userland/desktop/settings/page-users-password.c:129, userland/desktop/settings/page-users-password.c:130
+# userland/desktop/settings/page-users-password.c:128, userland/desktop/settings/page-users-password.c:129
 msg	Change Password	パスワードを変更
-# userland/desktop/settings/page-users-password.c:320
+# userland/desktop/settings/page-users-password.c:319
 msg	Sign-in Methods	サインイン方法
-# userland/desktop/settings/page-users-password.c:320
+# userland/desktop/settings/page-users-password.c:319
 msg	What the login and locked screens take. The console, su, sudo and SSH always take your password.	ログイン画面とロック画面で受け付ける認証方法です。コンソール、su、sudo、SSH では常にパスワードが使われます。
 # userland/desktop/settings/page-users-pin.c:90
 msg	Software Security Key	ソフトウェアセキュリティキー
@@ -1307,33 +1483,33 @@ msg	The Trash could not be emptied ({1}).	ゴミ箱を空にできませんで�
 msg	Some items could not be removed from the Trash ({1}).	ゴミ箱から一部の項目を削除できませんでした ({1})。
 # userland/desktop/settings/titlebar.c:231
 msg	Search settings	設定を検索
-# userland/desktop/settings/ui.c:597
+# userland/desktop/settings/ui.c:600
 msg	Search	検索
-# userland/desktop/settings/welcome.c:171, userland/desktop/settings/welcome.c:172
+# userland/desktop/settings/welcome.c:180, userland/desktop/settings/welcome.c:181
 msg	Skip	スキップ
-# userland/desktop/settings/welcome.c:264
-msg	Next	次へ
-# userland/desktop/settings/welcome.c:266
+# userland/desktop/settings/welcome.c:277
 msg	Start using {1}	{1} を使い始める
-# userland/desktop/settings/welcome.c:435
+# userland/desktop/settings/welcome.c:446
 msg	Files could not be opened. Open it from App Home.	Files を開けませんでした。App Home から開いてください。
-# userland/desktop/settings/welcome.c:449
+# userland/desktop/settings/welcome.c:460
 msg	The installer could not be started. Open it from App Home.	インストーラを起動できませんでした。App Home から開いてください。
-# userland/desktop/settings/welcome.c:593
+# userland/desktop/settings/welcome.c:621
 msg	Welcome to {1}, {2}	{1} へようこそ、{2} さん
-# userland/desktop/settings/welcome.c:600
+# userland/desktop/settings/welcome.c:628
 msg	Let's set up a few things. You can change each of them later in Settings.	いくつか設定しましょう。どれもあとで設定から変えられます。
-# userland/desktop/settings/welcome.c:636
+# userland/desktop/settings/welcome.c:664
 msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} はインストール用のイメージから動いています。この PC のディスクへ今インストールすることも、あとで App Home から行うこともできます。
-# userland/desktop/settings/welcome.c:641
+# userland/desktop/settings/welcome.c:669
 msg	Install to this PC	この PC にインストール
-# userland/desktop/settings/welcome.c:670
+# userland/desktop/settings/welcome.c:698
 msg	There is no scale to choose now. Press Next to go on.	今は選べる拡大率がありません。「次へ」で進みます。
-# userland/desktop/settings/welcome.c:820
+# userland/desktop/settings/welcome.c:728
+msg	Not connected to a network. You can add accounts later in Settings.	ネットワークにつながっていません。あとで設定から追加できます。
+# userland/desktop/settings/welcome.c:878
 msg	Try the key again, or press Next and connect later in Settings.	キーをもう一度試すか、「次へ」を押してあとで設定から接続してください。
-# userland/desktop/settings/welcome.c:829
+# userland/desktop/settings/welcome.c:887
 msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Wi-Fi も有線接続も見つかりませんでした。「次へ」で先に進み、あとで「設定 > LAN」または「Wi-Fi」から接続できます。
-# userland/desktop/settings/welcome.c:890
+# userland/desktop/settings/welcome.c:948
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	ようこそ画面の完了を記録できませんでした。次回ログイン時にも表示されます。もう一度押すと先に進みます。
 # userland/desktop/settings/wired.c:252
 msg	Only a member of the network group may change the wired settings.	network グループのメンバーのみが有線設定を変更できます。

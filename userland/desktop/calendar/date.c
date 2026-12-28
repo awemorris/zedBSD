@@ -6,11 +6,11 @@
  */
 
 /*
- * Calendar's days (WS155 p000; calendar.h): the Gregorian months, the day
- * of the week, and moving by months.
+ * Calendar's days (date.h): the Gregorian months, the day of the week, and
+ * moving by months and days.
  */
 
-#include "calendar.h"
+#include "date.h"
 
 /* The months' and the days' names. */
 static const char *const date_months[] = {

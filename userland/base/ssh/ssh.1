@@ -2,7 +2,7 @@
 .SH NAME
 ssh \- secure shell client
 .SH SYNOPSIS
-\fBssh\fR [\fB\-gNnqTtv\fR] [\fB\-F\fR \fIconfigfile\fR] [\fB\-i\fR \fIidentity_file\fR] [\fB\-L\fR [\fIbind_address\fR:]\fIport\fR:\fIhost\fR:\fIhostport\fR] [\fB\-l\fR \fIlogin_name\fR] [\fB\-o\fR \fIoption\fR] [\fB\-p\fR \fIport\fR] [\fB\-R\fR [\fIbind_address\fR:]\fIport\fR:\fIhost\fR:\fIhostport\fR] \fIdestination\fR [\fIcommand\fR [\fIargument\fR...]]
+\fBssh\fR [\fB\-gNnqsTtv\fR] [\fB\-F\fR \fIconfigfile\fR] [\fB\-i\fR \fIidentity_file\fR] [\fB\-L\fR [\fIbind_address\fR:]\fIport\fR:\fIhost\fR:\fIhostport\fR] [\fB\-l\fR \fIlogin_name\fR] [\fB\-o\fR \fIoption\fR] [\fB\-p\fR \fIport\fR] [\fB\-R\fR [\fIbind_address\fR:]\fIport\fR:\fIhost\fR:\fIhostport\fR] \fIdestination\fR [\fIcommand\fR [\fIargument\fR...]]
 .SH DESCRIPTION
 Log in to \fIdestination\fR over the SSH protocol and run a shell there, or run \fIcommand\fR. The default identity is \fB~/.ssh/id_ed25519\fR.
 .PP
@@ -39,6 +39,11 @@ Do not run a command; only forward ports.
 \fB\-n\fR
 Read standard input from \fB/dev/null\fR.
 .TP
+\fB\-s\fR
+Ask for a subsystem: the \fIcommand\fR given is its name, for example \fBsftp\fR.
+No pseudo\-terminal is allocated.
+It cannot be used with \fB\-N\fR.
+.TP
 \fB\-T\fR
 Do not allocate a pseudo\-terminal.
 .TP
@@ -50,6 +55,9 @@ Quiet mode.
 .TP
 \fB\-v\fR
 Verbose; may be repeated.
+.SH SIGNALS
+SIGINT, SIGTERM and SIGHUP end \fBssh\fR, unless it was started with them ignored.
+While a password, a passphrase or a question about a host key waits for its answer, the terminal is put back as it was before a signal acts, and a stopped \fBssh\fR asks again when it is continued.
 .SH FILES
 .TP
 ~/.ssh/config
@@ -85,4 +93,6 @@ ssh \-N \-L 8080:localhost:80 host.example.org
 .SH SEE ALSO
 .BR ssh-keygen (1),
 .BR sshd (8),
-.BR sftp-server (8)
+.BR sftp-server (8),
+.BR scp (1),
+.BR sftp (1)

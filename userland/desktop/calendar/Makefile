@@ -16,6 +16,7 @@ CALENDAR_SOURCES := \
 	userland/desktop/calendar/view.c \
 	userland/desktop/calendar/store.c \
 	userland/desktop/calendar/date.c \
+	userland/desktop/calendar/event-text.c \
 	userland/desktop/calendar/scene.c \
 	userland/desktop/calendar/render3d.c
 

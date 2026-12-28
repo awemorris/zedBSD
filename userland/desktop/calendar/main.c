@@ -9,7 +9,8 @@
  * Calendar's window (WS155 p000, p003; calendar.h): a libkeiland
  * application with one window that shows the view (view.c), its menu
  * (File: Quit; View: Today, Previous Month, Next Month, Reduce Motion),
- * and the view's input; today is the system's day.  The events and memos
+ * and the view's input, a text dropped from another window among it (which
+ * makes an event); today is the system's day.  The events and memos
  * are read from ~/Documents/Calendar at the start (store.c), and while
  * the program runs an event with a time is told as a notification when it
  * starts.  Ctrl+Q quits.  What happens is logged on standard error as
@@ -19,10 +20,13 @@
  */
 
 #include "calendar.h"
+#include "event-text.h"
 
 #include "userland/desktop/paths.h"
 
 #include <errno.h>
+#include <langinfo.h>
+#include <locale.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,7 +58,9 @@
  * The window's state: the application, the window and its input, the
  * frame (its pixels, size and canvas), the text and the style, the view,
  * whether a frame is due, the window changed size, a widget moves, or the
- * view moves by itself, and whether the glass was decided.
+ * view moves by itself, whether the glass was decided, whether a date
+ * written in a text has its day before its month, and what was answered to
+ * the drag over the window (1 taken, 0 not, -1 nothing yet).
  */
 struct cal_window {
 	struct kl_app *app;
@@ -108,6 +114,9 @@ struct cal_window {
 
 	/* The minute of today whose starts were told last (-1 before the first look: nothing before the start is told). */
 	int reminded_minute;
+
+	int day_first;
+	int drop_taken;
 };
 
 /* The window's menu. */
@@ -125,6 +134,10 @@ static const struct kl_menu_entry cal_menu[] = {
 int main(int argc, char **argv);
 static int cal_parse(int argc, char **argv, unsigned *width, unsigned *height, unsigned *timeout, int *reduce_motion);
 static void cal_today(struct cal_date *today);
+static int cal_day_first(void);
+static void cal_drop_over(struct cal_window *calendar, const struct kl_window_event *event);
+static void cal_drop_leave(struct cal_window *calendar);
+static void cal_drop(struct cal_window *calendar);
 static void cal_states(struct cal_window *calendar);
 static int cal_loop(struct cal_window *calendar, unsigned timeout);
 static void cal_input(struct cal_window *calendar, const struct kl_window_event *event);
@@ -176,6 +189,8 @@ main(
 	/* The events and memos kept, then the view's state for today, its motion as asked. */
 	cal_store_start();
 	calendar.reminded_minute = -1;
+	calendar.drop_taken = -1;
+	calendar.day_first = cal_day_first();
 	cal_today(&today);
 	error = cal_view_init(&calendar.view, &today, kl_clock_us());
 	if (error != 0) {
@@ -209,6 +224,15 @@ main(
 		cal_view_release(&calendar.view);
 		return 1;
 	}
+
+	/*
+	 * A text dropped on the window makes an event.  The file names and
+	 * the pictures are offered to be taken too, so that a drag that has
+	 * them is told apart from a text's and refused.
+	 */
+	error = kl_window_accept_drops(calendar.window, KL_DROP_TEXT | KL_DROP_URIS | KL_DROP_IMAGE);
+	if (error != 0)
+		cal_log("DND accept=refused errno=%d", error);
 
 	/* Follow the compositor's scale. */
 	error = kl_window_follow_scale(calendar.window);
@@ -468,17 +492,33 @@ cal_input(
 	 * it lights another widget or drags, and the pointer leaving only the
 	 * widget it lit (BUG-226: a frame for every motion left the pointer
 	 * behind), and the left button over a day of the months only that
-	 * day's cell (ws210-p014).
+	 * day's cell; a drag over the window draws only when what it shows
+	 * changes.
 	 */
 	if (event->kind != KL_WINDOW_MOTION &&
 	    event->kind != KL_WINDOW_LEAVE &&
 	    event->kind != KL_WINDOW_BUTTON &&
 	    event->kind != KL_WINDOW_RESIZE &&
-	    event->kind != KL_WINDOW_SCALE)
+	    event->kind != KL_WINDOW_SCALE &&
+	    event->kind != KL_WINDOW_DROP_ENTER &&
+	    event->kind != KL_WINDOW_DROP_MOTION &&
+	    event->kind != KL_WINDOW_DROP_LEAVE &&
+	    event->kind != KL_WINDOW_DROP &&
+	    event->kind != KL_WINDOW_DROP_ACTION)
 		cal_dirty(calendar, "input");
 
 	/* Each kind of input. */
 	switch (event->kind) {
+	case KL_WINDOW_DROP_ENTER:
+	case KL_WINDOW_DROP_MOTION:
+		cal_drop_over(calendar, event);
+		break;
+	case KL_WINDOW_DROP_LEAVE:
+		cal_drop_leave(calendar);
+		break;
+	case KL_WINDOW_DROP:
+		cal_drop(calendar);
+		break;
 	case KL_WINDOW_MOTION:
 		/*
 		 * A drag of a card draws the whole window; another lit widget only
@@ -1079,6 +1119,137 @@ cal_wait(
 
 	/* The time to wait. */
 	return wait;
+}
+
+/*
+ * Reports whether a date written in a text has its day before its month, as
+ * the user's locale of time writes dates (else by the locale's language).
+ */
+static int
+cal_day_first(
+	void)
+{
+	static const char *const names[] = { "LC_ALL", "LC_TIME", "LANG" };
+	const char *format;
+	const char *locale;
+	const char *value;
+	const char *set;
+	size_t i;
+
+	/* The locale of the time alone. */
+	format = NULL;
+	set = setlocale(LC_TIME, "");
+	if (set != NULL)
+		format = nl_langinfo(D_FMT);
+
+	/* The locale's name, from the first variable that has one. */
+	locale = NULL;
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		value = getenv(names[i]);
+		if (value != NULL && value[0] != '\0') {
+			locale = value;
+			break;
+		}
+	}
+
+	/* Succeeded: the order. */
+	return cal_text_day_first(format, locale);
+}
+
+/*
+ * Answers a drag over the window: a drag of text alone is taken where the
+ * view takes it, any other is refused.
+ */
+static void
+cal_drop_over(
+	struct cal_window *calendar,
+	const struct kl_window_event *event)
+{
+	unsigned state;
+	int taken;
+
+	/* Only a text's drag is followed; one with file names or a picture is not a text to add. */
+	state = 0U;
+	if (event->code == KL_DROP_TEXT)
+		state = cal_view_text_over(&calendar->view, cal_units(calendar->scale, event->x), cal_units(calendar->scale, event->y));
+
+	/* The answer the compositor shows on the drag. */
+	taken = 0;
+	if ((state & CAL_TEXT_TAKEN) != 0U)
+		taken = 1;
+	if (taken) {
+		kl_window_answer_drop(calendar->window, KL_DND_COPY, KL_DND_COPY);
+	} else {
+		kl_window_answer_drop(calendar->window, 0U, 0U);
+		cal_view_text_leave(&calendar->view);
+	}
+
+	/* A new answer is told; a changed mark is drawn. */
+	if (taken != calendar->drop_taken)
+		cal_log("DND over taken=%d", taken);
+	calendar->drop_taken = taken;
+	if ((state & CAL_TEXT_REDRAW) != 0U)
+		cal_dirty(calendar, "drop");
+}
+
+/* The drag left the window. */
+static void
+cal_drop_leave(
+	struct cal_window *calendar)
+{
+	/* Its mark and words go. */
+	cal_view_text_leave(&calendar->view);
+	calendar->drop_taken = -1;
+	cal_dirty(calendar, "drop");
+}
+
+/*
+ * Takes a drop: a text where the drag was taken makes an event; the drop is
+ * finished once, as a copy when the text was taken and given up when not.
+ */
+static void
+cal_drop(
+	struct cal_window *calendar)
+{
+	struct cal_date today;
+	char *text;
+	size_t length;
+	unsigned type;
+	unsigned action;
+	int answered;
+	int taken;
+	int error;
+
+	/* A drop where the drag was refused. */
+	answered = calendar->drop_taken;
+	calendar->drop_taken = -1;
+	if (answered != 1) {
+		cal_view_text_leave(&calendar->view);
+		kl_window_finish_drop(calendar->window, 0U);
+		cal_dirty(calendar, "drop");
+		return;
+	}
+
+	/* The text, read; today taken again, as the program may have run over midnight. */
+	text = NULL;
+	length = 0U;
+	type = 0U;
+	action = 0U;
+	error = kl_window_receive_drop(calendar->window, &text, &length, &type);
+	if (error == 0 && type == KL_DROP_TEXT) {
+		cal_today(&today);
+		taken = cal_view_text_drop(&calendar->view, text, length, &today, calendar->day_first, kl_clock_us());
+		if (taken)
+			action = KL_DND_COPY;
+	} else {
+		cal_log("DND drop refused errno=%d type=%u", error, type);
+		cal_view_text_failed(&calendar->view, kl_clock_us());
+	}
+
+	/* Finished, once on every path. */
+	kl_window_finish_drop(calendar->window, action);
+	free(text);
+	cal_dirty(calendar, "drop");
 }
 
 /*

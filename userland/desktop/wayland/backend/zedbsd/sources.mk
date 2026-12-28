@@ -21,6 +21,7 @@ KL_BACKEND_ZEDBSD_SOURCES := userland/desktop/wayland/backend/backend.c userland
 	userland/desktop/wayland/backend/zedbsd/power-zedbsd.c userland/desktop/wayland/backend/zedbsd/power-outcome.c \
 	userland/desktop/wayland/backend/zedbsd/backlight-zedbsd.c \
 	userland/desktop/wayland/backend/zedbsd/volume-zedbsd.c \
+	userland/desktop/wayland/backend/zedbsd/accounts-zedbsd.c userland/desktop/accountd/protocol.c \
 	userland/desktop/wayland/backend/zedbsd/bluetooth-zedbsd.c \
 	userland/desktop/wayland/backend/zedbsd/phone-zedbsd.c userland/desktop/libmms/mms.c \
 	userland/desktop/wayland/backend/zedbsd/events-zedbsd.c \

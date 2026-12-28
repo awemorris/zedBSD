@@ -7,9 +7,9 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
 #
 # zedBSD's own SSH 2 programs: the client ssh, the server sshd, the key
-# generator ssh-keygen and the SFTP server sftp-server, on libcrypto
-# (mlkem768x25519-sha256, ssh-ed25519, chacha20-poly1305@openssh.com).  The
-# one package ssh installs all four.
+# generator ssh-keygen, the copy programs scp and sftp and the SFTP server
+# sftp-server, on libcrypto (mlkem768x25519-sha256, ssh-ed25519,
+# chacha20-poly1305@openssh.com).  The one package ssh installs all six.
 #
 # Each program is its main file, its own program files and every library
 # module (ssh-*.c other than the programs' own); sshd also takes the console
@@ -18,9 +18,9 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 # this make runs in the package's directory.
 #
 # They take the place of OpenSSH: the two install the same paths
-# (/usr/bin/ssh, /usr/sbin/sshd, /usr/bin/ssh-keygen,
-# /usr/libexec/sftp-server, /etc/ssh, /etc/service.d/sshd), so a
-# configuration chooses one of them.
+# (/usr/bin/ssh, /usr/sbin/sshd, /usr/bin/ssh-keygen, /usr/bin/scp,
+# /usr/bin/sftp, /usr/libexec/sftp-server, /etc/ssh, /etc/service.d/sshd), so
+# a configuration chooses one of them.
 #
 
 SSH_DIR := userland/base/ssh
@@ -47,6 +47,16 @@ $(eval $(call USERLAND_PACKAGE,sshd,ssh secure shell server,*,n,basic,$(SSHD_SOU
 # [ssh-keygen] The key generator.
 SSH_KEYGEN_SOURCES := $(SSH_DIR)/ssh-keygen-main.c $(SSH_MODULES)
 $(eval $(call USERLAND_PACKAGE,ssh-keygen,ssh key generator,*,n,basic,$(SSH_KEYGEN_SOURCES),y,base,base/ssh,base/libcrypto,,program,,,usr/bin))
+
+# [scp] The copy program, over SFTP: ssh, or the server -D names, is the
+# other end.
+SCP_SOURCES := $(SSH_DIR)/scp-main.c $(call ssh_files,xfer-*.c) $(SSH_DIR)/sftp-client.c $(SSH_MODULES)
+$(eval $(call USERLAND_PACKAGE,scp,secure copy of ssh,*,n,basic,$(SCP_SOURCES),y,base,base/ssh,base/libcrypto,,program,,,usr/bin))
+
+# [sftp] The interactive file transfer, on the parts scp uses, with the line
+# editor.
+SFTP_SOURCES := $(SSH_DIR)/sftp-main.c $(SSH_DIR)/sftp-command.c $(SSH_DIR)/sftp-list.c $(call ssh_files,xfer-*.c) $(SSH_DIR)/sftp-client.c $(SSH_MODULES)
+$(eval $(call USERLAND_PACKAGE,sftp,SSH file transfer,*,n,basic,$(SFTP_SOURCES),y,base,base/ssh,base/libcrypto base/libedit,,program,,,usr/bin))
 
 # [sftp-server] The SFTP server that sshd starts.
 SFTP_SERVER_SOURCES := $(SSH_DIR)/sftp-server-main.c $(SSH_MODULES)
