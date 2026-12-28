@@ -922,11 +922,12 @@ struct shell_clipboard_part {
  * its request's number, and libkeiland's paste of each type that carries it
  * out.  It is answered once every paste is over.  While asking is set, no
  * paste has started: the types wait (WANTED, of at most limit bytes) for the
- * person to say whether the page may read.
+ * person to say whether the page may read; allowed is set once they said so.
  */
 struct shell_clipboard_read {
 	int used;
 	int asking;
+	int allowed;
 	size_t limit;
 	uint64_t id;
 	struct browser_view *view;
