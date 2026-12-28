@@ -851,6 +851,7 @@ flex_pack_box(
 	struct css_style style_copy;
 	struct layout_line line;
 	const struct layout_box *child;
+	const struct layout_box *containing;
 	size_t index;
 	size_t *starts;
 	const struct layout_box **boxes;
@@ -922,6 +923,24 @@ flex_pack_box(
 	copy.reuse_skipped = 0;
 	copy.replayed = 0;
 	copy.born = 0;
+
+	/* The area a grid gives a box out of the flow is no part of this layout when the grid is not in the item: it is given after it. */
+	if (box->out_of_flow) {
+		containing = layout_containing_box(box);
+		for (child = box->parent; child != NULL && child != containing && child != top; child = child->parent)
+			;
+		if (child == NULL || child != containing) {
+			copy.cb_set = 0;
+			copy.cb_left_auto = 0;
+			copy.cb_right_auto = 0;
+			copy.cb_top_auto = 0;
+			copy.cb_bottom_auto = 0;
+			copy.cb_left = 0;
+			copy.cb_right = 0;
+			copy.cb_top = 0;
+			copy.cb_bottom = 0;
+		}
+	}
 
 	/* What its tries beside floats found is not of the layout it ended with; and the floats kept for another tree are those of the boxes below. */
 	copy.tall = NULL;

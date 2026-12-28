@@ -470,6 +470,9 @@ logical_convert(
 	 */
 	own = logical_mode_of(kept);
 	for (child = box->first_child; child != NULL; child = child->next) {
+		/* A grid outside gives a child out of the flow its area again after this layout: the one it gave before is in other coordinates. */
+		if (child->out_of_flow)
+			child->cb_set = 0;
 		if (child->physical_style != NULL)
 			continue;
 		if (logical_mode_of(child->style) != own &&
