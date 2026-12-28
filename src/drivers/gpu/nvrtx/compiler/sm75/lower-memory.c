@@ -7,12 +7,22 @@
 
 /*
  * The lowering of the storage buffer and shared memory accesses, their
- * atomics, and the workgroup barriers and memory fences (see lower.h).
+ * atomics, the workgroup barriers and memory fences, and the start of a
+ * program with shared memory (see lower.h).
  */
 
 #include "drivers/gpu/nvrtx/compiler/sm75/lower.h"
 
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
+
+/* The unit shared memory is given out in, in bytes (compute-launch.c), and a word of it. */
+#define NVRTX_SM75_SHARED_UNIT		256U
+#define NVRTX_SM75_SHARED_WORD		4U
+
+/* The instructions that make shared memory zero before the barrier, and the branch back from the last to a pass's first (the third). */
+#define NVRTX_SM75_CLEAR_COUNT		8U
+#define NVRTX_SM75_CLEAR_BACK		(-6)
 
 /*
  * The predicates of the storage accesses' ranges, P1 to P5: an access takes
@@ -21,6 +31,18 @@
  */
 #define NVRTX_SM75_INSIDE_FIRST		1U
 #define NVRTX_SM75_INSIDE_COUNT		5U
+
+/* The kind of each instruction that makes shared memory zero, in order; fixed for the program's life. */
+static const int nvrtx_sm75_clear_kinds[NVRTX_SM75_CLEAR_COUNT] = {
+	NVRTX_SM75_FIXED,
+	NVRTX_SM75_FIXED,
+	NVRTX_SM75_FIXED_PREDICATE,
+	NVRTX_SM75_VARIABLE_STORE,
+	NVRTX_SM75_FIXED,
+	NVRTX_SM75_FIXED,
+	NVRTX_SM75_FIXED_PREDICATE,
+	NVRTX_SM75_CONTROL
+};
 
 static int nvrtx_sm75_storage_inside(struct nvrtx_sm75_lowering *lowering, uint32_t slot, uint32_t offset, const uint32_t *condition, uint32_t dst, uint32_t *inside);
 static int nvrtx_sm75_storage_address(struct nvrtx_sm75_lowering *lowering, uint32_t slot, uint32_t offset, uint32_t *address);
@@ -370,6 +392,115 @@ nvrtx_sm75_lower_shared(
 		return error;
 
 	/* Succeeded: the access is made. */
+	return 0;
+}
+
+/*
+ * Starts a compute program that has shared memory with all of it zero, so
+ * that a word the program did not write reads as zero.  The invocations
+ * share the words out: each stores the word of its linear index and, a
+ * workgroup's words further on each pass, the words after it; then the
+ * workgroup meets at a barrier.  Every invocation makes the same number of
+ * passes, so the threads of a warp never part.  The memory is rounded up to
+ * the unit it is given out in.
+ *
+ * Procedure referenced: Mesa 25.0.7
+ * src/compiler/nir/nir_lower_variable_initializers.c
+ * (nir_zero_initialize_shared_memory: the words shared out by the local
+ * invocation index, then a workgroup barrier).
+ */
+int
+nvrtx_sm75_clear_shared(
+	struct nvrtx_sm75_lowering *lowering)
+{
+	const struct drv_gpu_shader_ir *ir;
+	struct drv_gpu_shader_ir_inst part;
+	struct nvrtx_sm75_word code[NVRTX_SM75_CLEAR_COUNT];
+	struct nvrtx_sm75_src zero;
+	struct nvrtx_sm75_src bytes;
+	struct nvrtx_sm75_src stride;
+	struct nvrtx_sm75_src scale;
+	struct nvrtx_sm75_src at;
+	struct nvrtx_sm75_src first;
+	uint32_t offset;
+	uint32_t base;
+	uint32_t index;
+	int error;
+
+	/* Only a compute program has shared memory. */
+	ir = lowering->ir;
+	if (ir->stage != DRV_GPU_STAGE_COMPUTE || ir->shared_bytes == 0U)
+		return 0;
+
+	/* The register of the invocation's word. */
+	error = nvrtx_sm75_take(lowering, &offset);
+	if (error != 0)
+		return error;
+
+	/* The register of the pass's first word. */
+	error = nvrtx_sm75_take(lowering, &base);
+	if (error != 0)
+		return error;
+
+	/* The invocation's linear index. */
+	kern_memset(&part, 0, sizeof(part));
+	part.op = DRV_GPU_IR_LOAD_SYSTEM;
+	part.component = DRV_GPU_IR_SYSTEM_LOCAL_INDEX;
+	error = nvrtx_sm75_lower(lowering, &part, offset);
+	if (error != 0)
+		return error;
+
+	/* The operands: the memory in whole units, and the bytes one pass of the workgroup covers. */
+	lowering->binary->shared_bytes = (ir->shared_bytes + NVRTX_SM75_SHARED_UNIT - 1U) & ~(NVRTX_SM75_SHARED_UNIT - 1U);
+	zero = nvrtx_sm75_reg(NVRTX_SM75_RZ);
+	bytes = nvrtx_sm75_imm(lowering->binary->shared_bytes);
+	stride = nvrtx_sm75_imm(ir->local_size[0] * ir->local_size[1] * ir->local_size[2] * NVRTX_SM75_SHARED_WORD);
+	scale = nvrtx_sm75_imm(NVRTX_SM75_SHARED_WORD);
+	at = nvrtx_sm75_reg(offset);
+	first = nvrtx_sm75_reg(base);
+
+	/* Starts the instructions, each of them empty. */
+	for (index = 0U; index < NVRTX_SM75_CLEAR_COUNT; index++)
+		nvrtx_sm75_begin(&code[index]);
+
+	/* The offsets of the invocation's and the pass's first words. */
+	nvrtx_sm75_imad(&code[0], offset, &at, &scale, &zero, 0);
+	nvrtx_sm75_mov(&code[1], base, &zero);
+
+	/* A pass: the word stored where it is inside the memory. */
+	nvrtx_sm75_isetp(&code[2], NVRTX_SM75_P0, NVRTX_SM75_ICMP_LT, 0, &at, &bytes);
+	nvrtx_sm75_sts(&code[3], offset, NVRTX_SM75_RZ);
+	nvrtx_sm75_guard(&code[3], NVRTX_SM75_P0, 0);
+
+	/* Both offsets moved on by the workgroup's words. */
+	nvrtx_sm75_iadd3(&code[4], offset, &at, &stride, &zero);
+	nvrtx_sm75_iadd3(&code[5], base, &first, &stride, &zero);
+
+	/* Back to the pass's first instruction while words are left. */
+	nvrtx_sm75_isetp(&code[6], NVRTX_SM75_P0, NVRTX_SM75_ICMP_LT, 0, &first, &bytes);
+	nvrtx_sm75_bra(&code[7], NVRTX_SM75_CLEAR_BACK);
+	nvrtx_sm75_bra_if(&code[7], NVRTX_SM75_P0, 0);
+
+	/* They go into the code in order. */
+	for (index = 0U; index < NVRTX_SM75_CLEAR_COUNT; index++) {
+		error = nvrtx_sm75_emit(lowering, &code[index], nvrtx_sm75_clear_kinds[index]);
+		if (error != 0)
+			return error;
+	}
+
+	/* No invocation goes on before every word is zero. */
+	part.op = DRV_GPU_IR_BARRIER;
+	part.immediate = DRV_GPU_IR_FENCE_SHARED;
+	error = nvrtx_sm75_lower_sync(lowering, &part);
+	if (error != 0)
+		return error;
+
+	/* The program waits at a barrier even when it names none of its own. */
+	lowering->binary->barrier_count = 1U;
+
+	/* Succeeded: the registers go back to the program. */
+	nvrtx_sm75_give(lowering, offset);
+	nvrtx_sm75_give(lowering, base);
 	return 0;
 }
 
