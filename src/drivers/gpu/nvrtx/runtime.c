@@ -359,10 +359,15 @@ nvrtx_runtime_stop(
 
 /*
  * Closes a session's channel once its executor session is closed (its
- * runs ended, or were given up): a channel of its own is freed and its
- * number free again; one the resource manager would not free, or one of
- * an isolated session, stays the device's, with its number.  The shared
- * work channel stays.
+ * runs ended, or were given up): a channel of its own is freed, then the
+ * session's own space, if it has one, is closed (the executor's close
+ * unmapped what it could; a run left mapped keeps the space), and its
+ * number is free again once both are gone.  A channel the resource manager
+ * would not free, one of an isolated session, or, after the stop for the
+ * reboot, one in a space of its own, stays the device's, with its space and
+ * number.  The shared work channel stays.  The core calls a session's close
+ * only after its other calls ended, so no map of the session's runs beside
+ * it.
  */
 void
 nvrtx_runtime_session_close(
@@ -370,11 +375,13 @@ nvrtx_runtime_session_close(
 	struct nvrtx_session *session)
 {
 	struct nvrtx_work_channel *channel;
+	struct nvrtx_space *space;
 	unsigned long enabled;
 	uint32_t number;
 	int quarantined;
 	int stopped;
 	int error;
+	int left;
 
 	/* A session that never ran a frame, or one that shares the work channel, has none of its own. */
 	channel = session->channel;
@@ -407,13 +414,29 @@ nvrtx_runtime_session_close(
 	if (quarantined == 0 && (stopped == 0 || node->spaces_wanted == 0))
 		error = nvrtx_work_channel_close(node->gpu, channel);
 
-	/* The number is free again only once the channel is gone. */
-	if (error == 0 && session->space == NULL)
+	/*
+	 * The session's own space goes after its channel, taken off the session
+	 * before it is closed; with the channel left, the space is too.
+	 */
+	left = error;
+	space = session->space;
+	if (space != NULL) {
+		__atomic_store_n(&session->space, NULL, __ATOMIC_RELEASE);
+		if (left == 0)
+			left = nvrtx_space_close(node->gpu, space);
+		if (left == 0)
+			kern_free(space);
+		if (left != 0)
+			runtime_space_kept(node, number, left);
+	}
+
+	/* The number is free again only once the channel and the space are gone. */
+	if (left == 0)
 		node->chid_used &= ~((uint64_t)1U << number);
 
 	mutex_unlock(&node->channel_lock);
 
-	/* A channel that stays keeps its record, as its memory stays. */
+	/* A channel that stays keeps its record, as its memory stays; so does a space left. */
 	session->channel = NULL;
 	if (error != 0)
 		return;
