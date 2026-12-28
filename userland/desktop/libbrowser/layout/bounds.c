@@ -35,9 +35,14 @@ struct bounds_memo {
 	layout_unit ascent[BOUNDS_FONTS];
 	layout_unit descent[BOUNDS_FONTS];
 	size_t fonts;
-	/* The block whose lines are looked at from a later line than the first (NULL: none), and that line: no line before it holds the node. */
+	/*
+	 * The block whose lines are looked at from a later line than the first (NULL: none), that line (the node and the
+	 * piece before it are on no line before it), and a piece of it, in a line left in its order, that comes before the
+	 * node (0: its first).
+	 */
 	const struct layout_box *from;
 	size_t from_line;
+	size_t from_item;
 };
 
 /*
@@ -53,6 +58,7 @@ struct bounds_gap {
 
 static void bounds_walk(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found, int depth);
 static int bounds_inside(const struct layout_box *box, const struct dom_node *node);
+static int bounds_boxed_in(const struct layout_box *box, const struct layout_box *own);
 static void bounds_lines(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found);
 static void bounds_add(struct layout_rect *rect, int *found, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static layout_unit bounds_hang_pulled(const struct layout_line *line);
@@ -332,6 +338,34 @@ bounds_inside(
 	/* Whether that box is of the node or of a descendant. */
 	inside = dom_is_inclusive_ancestor(node, up->node);
 	return inside;
+}
+
+/*
+ * Tells whether a piece of a line is in the box of an inline box, or in a part
+ * of it when it is cut around its blocks.  What a shadow tree or a slot puts
+ * in a box is no descendant of the box's node in the document.
+ */
+static int
+bounds_boxed_in(
+	const struct layout_box *box,
+	const struct layout_box *own)
+{
+	const struct layout_box *up;
+	int split;
+
+	/* The boxes around the piece, as far as the first block that is no part of an inline box. */
+	for (up = box; up != NULL; up = up->parent) {
+		if (up == own || up->split_of == own)
+			return 1;
+		if (up == box || up->kind != LAYOUT_BLOCK)
+			continue;
+		split = layout_inline_split(up);
+		if (!split)
+			break;
+	}
+
+	/* Succeeded: it is not in it. */
+	return 0;
 }
 
 /* Adds the fragments of a block's lines that belong to a node or its descendants. */
@@ -642,7 +676,8 @@ layout_node_line_rects(
 /*
  * Lists the rectangles of an inline box that has a box of its own as layout_node_line_rects does, for the inline boxes
  * of one block taken in tree order: line holds the first line the box can be on, and takes the line it was found on,
- * where the next box is looked for.
+ * where the next box is looked for; item holds a piece of that line that comes before the box, and takes one that
+ * comes before the next.
  */
 size_t
 layout_inline_line_rects(
@@ -650,6 +685,7 @@ layout_inline_line_rects(
 	const struct layout_box *block,
 	const struct layout_box *box,
 	size_t *line,
+	size_t *item,
 	struct layout_rect *rects,
 	size_t max)
 {
@@ -663,6 +699,7 @@ layout_inline_line_rects(
 	memo.tree = tree;
 	memo.from = block;
 	memo.from_line = *line;
+	memo.from_item = *item;
 
 	/* Its pieces on the lines (a box with nothing in the flow and no edges has none), else its place among them. */
 	hollow = bounds_hollow(box, 0);
@@ -671,6 +708,7 @@ layout_inline_line_rects(
 	if (count == 0)
 		bounds_empty_place(&memo, box, rects, max, &count);
 	*line = memo.from_line;
+	*item = memo.from_item;
 
 	/* Succeeded: the rectangles of its lines. */
 	return count;
@@ -779,6 +817,7 @@ bounds_empty_place(
 	layout_unit top;
 	layout_unit start;
 	size_t looked;
+	size_t skipped;
 	size_t first;
 	size_t last;
 	size_t index;
@@ -817,7 +856,10 @@ bounds_empty_place(
 	for (index = looked; index < holder->line_count && after == NULL; index++) {
 		line = &holder->lines[index];
 		reordered = bounds_reordered(line);
-		for (item = 0; item < line->fragment_count && (after == NULL || reordered); item++) {
+		skipped = 0;
+		if (memo->from == holder && index == looked && !reordered)
+			skipped = memo->from_item;
+		for (item = skipped; item < line->fragment_count && (after == NULL || reordered); item++) {
 			fragment = &line->fragments[item];
 			if (fragment->box == NULL || fragment->box == holder)
 				continue;
@@ -862,9 +904,21 @@ bounds_empty_place(
 		after_line = NULL;
 	}
 
-	/* The next box is looked for from there on. */
-	if (memo->from == holder && at_line != NULL)
+	/*
+	 * The next box is looked for from its paragraph's first line, or from the line of the piece before it, and from that
+	 * piece too in a line left in its order.
+	 */
+	if (memo->from == holder && first < holder->line_count && first > memo->from_line) {
+		memo->from_line = first;
+		memo->from_item = 0;
+	}
+	if (memo->from == holder && at != NULL) {
 		memo->from_line = (size_t)(at_line - holder->lines);
+		memo->from_item = 0;
+		reordered = bounds_reordered(at_line);
+		if (!reordered)
+			memo->from_item = (size_t)(at - at_line->fragments);
+	}
 
 	/* It goes with the content before it, else with that after it. */
 	end = 1;
@@ -1881,6 +1935,7 @@ bounds_line_walk(
 	layout_unit pulled;
 	layout_unit length;
 	size_t looked;
+	size_t lower;
 	size_t index;
 	size_t item;
 	size_t next;
@@ -1929,6 +1984,8 @@ bounds_line_walk(
 				}
 
 				inside = bounds_inside(fragment->box, node);
+				if (!inside && own != NULL)
+					inside = bounds_boxed_in(fragment->box, own);
 				if (!inside)
 					continue;
 
@@ -1958,13 +2015,26 @@ bounds_line_walk(
 				bounds_add(&rect, &found, x, y, length, fragment->ascent + fragment->descent);
 			}
 
-			/* The first line found is where the next box is looked for from, and past the last one nothing more follows. */
+			/*
+			 * The next box is looked for from before the first line found: one inside this box can precede its first piece
+			 * (an empty one before a forced break, or left at the end of a line), so from the nearest line before with a
+			 * piece.  Past the last line found nothing more follows.
+			 */
 			if (memo->from == box) {
-				if (found != 0 && *count == 0)
-					memo->from_line = index;
-				else if (found == 0 && *count != 0 && line->fragment_count != 0)
+				if (found != 0 && *count == 0) {
+					for (lower = index; lower > memo->from_line; lower--) {
+						if (box->lines[lower - 1U].fragment_count != 0)
+							break;
+					}
+					if (lower > memo->from_line) {
+						memo->from_line = lower - 1U;
+						memo->from_item = 0;
+					}
+				} else if (found == 0 && *count != 0 && line->fragment_count != 0) {
 					return;
+				}
 			}
+
 			if (found != 0)
 				bounds_put(tree, box, line, culled ? previous : own, &rect, rects, max, count);
 
@@ -1993,6 +2063,10 @@ bounds_line_walk(
 			}
 		}
 	}
+
+	/* An inline box looked for in its own block has all its pieces in that block's lines. */
+	if (memo->from == box)
+		return;
 
 	/* The blocks below, which may hold more lines of the node: not an atomic piece, which is one piece of its line, nor a float or a positioned box. */
 	for (child = box->first_child; child != NULL; child = child->next) {

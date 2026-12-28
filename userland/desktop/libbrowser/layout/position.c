@@ -3152,6 +3152,7 @@ position_walk(
 	const struct position_block *fixed;
 	const struct layout_box *lines_block;
 	size_t lines_line;
+	size_t lines_item;
 	int positioned;
 	int fixed_holder;
 	int holds;
@@ -3229,6 +3230,7 @@ position_walk(
 		}
 		lines_block = tree->inline_block;
 		lines_line = tree->inline_line;
+		lines_item = tree->inline_item;
 		error = position_walk(tree, child, absolute, fixed, depth + 1);
 		if (error != 0)
 			return error;
@@ -3237,6 +3239,7 @@ position_walk(
 		if (lines_block != NULL && tree->inline_block != lines_block) {
 			tree->inline_block = lines_block;
 			tree->inline_line = lines_line;
+			tree->inline_item = lines_item;
 		}
 	}
 
@@ -4952,8 +4955,12 @@ position_inline_rects(
 	struct layout_rect few[8];
 	size_t max;
 	size_t at;
+	size_t at_item;
 	size_t count;
 	size_t line;
+	size_t item;
+	size_t start;
+	size_t end;
 	int straight;
 
 	/* The block whose lines hold it: one that is not cut can be looked for from the line of the box before it. */
@@ -4961,15 +4968,19 @@ position_inline_rects(
 		;
 	straight = box->kind == LAYOUT_INLINE && holder != NULL && holder->children_inline;
 	line = 0;
-	if (straight && tree->inline_block == holder)
+	item = 0;
+	if (straight && tree->inline_block == holder) {
 		line = tree->inline_line;
+		item = tree->inline_item;
+	}
 
 	/* The rectangles of its lines, in the array here when they fit. */
 	rects = few;
 	max = sizeof(few) / sizeof(few[0]);
 	at = line;
+	at_item = item;
 	if (straight)
-		count = layout_inline_line_rects(tree, holder, box, &line, rects, max);
+		count = layout_inline_line_rects(tree, holder, box, &line, &item, rects, max);
 	else
 		count = layout_node_line_rects(tree, box, box->node, rects, max);
 
@@ -4984,7 +4995,7 @@ position_inline_rects(
 		if (rects == NULL)
 			return ENOMEM;
 		if (straight)
-			(void)layout_inline_line_rects(tree, holder, box, &at, rects, count);
+			(void)layout_inline_line_rects(tree, holder, box, &at, &at_item, rects, count);
 		else
 			(void)layout_node_line_rects(tree, box, box->node, rects, count);
 	}
@@ -4993,11 +5004,28 @@ position_inline_rects(
 	if (straight) {
 		tree->inline_block = holder;
 		tree->inline_line = line;
+		tree->inline_item = item;
 	}
 
-	/* The two that bound it. */
-	*first = rects[0];
-	*last = rects[count - 1U];
+	/*
+	 * The two that bound it.  A cut box has an empty rectangle with no size
+	 * before and after a run of blocks that has no line of it: those are not
+	 * its first or last line, unless it has nothing else.
+	 */
+	start = 0;
+	end = count - 1U;
+	if (!straight) {
+		while (start < count && rects[start].width == 0 && rects[start].height == 0)
+			start++;
+		while (start < count && end > start && rects[end].width == 0 && rects[end].height == 0)
+			end--;
+
+		/* With nothing but empty ones, the outer two. */
+		if (start == count)
+			start = 0;
+	}
+	*first = rects[start];
+	*last = rects[end];
 	*found = 1;
 	if (rects != few)
 		free(rects);

@@ -8573,6 +8573,13 @@ box_static_line(
 			fragment = &block->lines[index].fragments[at];
 			if (fragment->edge != 1 || fragment->box->style->direction != block->style->direction || !box_static_within(child, fragment->box, block))
 				continue;
+
+			/* A box open around that content has its start edge on the next line only as each line repeats it. */
+			if (index != found && mine != NULL) {
+				opened = box_static_within(mine, fragment->box, block);
+				if (opened)
+					continue;
+			}
 			layout_inline_offset(fragment->box, block, &dx, &dy);
 			edge = block->lines[index].left + fragment->x - dx + (rtl ? 0 : fragment->width);
 			if (line != &block->lines[index] || (rtl ? edge < pos : edge > pos))

@@ -2,7 +2,8 @@
 # Checks the containing block a positioned or filtered inline box makes for
 # the boxes out of the flow inside it: from the start padding edge of its first
 # line to the end padding edge of its last, in each direction, around blocks,
-# with no content, after a change of the page and for an anchor placed early.
+# with no content, on one long line, in a shadow tree or around a slot, after a
+# change of the page and for an anchor placed early.
 # Boxes with a transform, containment, perspective or opacity make none.  The
 # expected places are Chromium's, within one pixel (the fonts' heights).
 # Last line: browser-inline-containing-block-host-test: PASS or FAIL.
@@ -62,15 +63,34 @@ b{display:inline-block;width:20px;height:10px}
 <div class=w id=many><b></b><span class=s><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><em class=f></em><em class=e></em></span></div>
 <div class=w id=between><i></i><i></i><i></i><i></i><i></i><i></i><i></i><span class=s><i></i><span style="display:inline-block;width:40px;height:10px"><span class=s style="padding:0;border:0"><b></b><em class=t></em></span></span><em class=f></em></span><span class=s><i></i><em class=f></em></span><span class=s style="padding:0;border:0"><em class=f></em></span></div>
 <div class=w id=anchored><em class=a style="position-anchor:--late;left:anchor(left);top:anchor(bottom);width:10px;height:10px"></em><b></b><i></i><i></i><span class=s><i></i><em class=a style="anchor-name:--late;left:10px;top:5px;width:8px;height:8px"></em></span></div>
+<div class=w id=bare><a style="position:relative"><div style="height:20px"></div><em class=f></em></a></div>
+<div class=w id=barefirst><a style="position:relative"><em class=f></em><div style="height:20px"></div></a></div>
+<div class=w id=barecorner><a style="position:relative"><em class=e></em><div style="height:20px"></div></a></div>
+<div class=w id=baredeep><a style="position:relative"><div style="height:20px"><em class=a style="right:0;top:0;width:10px;height:10px"></em></div></a></div>
+<div class=w id=barefilter><a style="filter:blur(0)"><div style="height:20px"><em class=f></em></div></a></div>
+<div class=w id=oneline style="white-space:nowrap"><i></i><span style="position:relative"><em class=t></em></span><b></b><span style="position:relative"><span style="position:relative"><em class=t></em></span><b></b><em class=f></em></span><span style="position:relative"><em class=t></em></span><span class=s style="padding:0 3px;border:0"><b></b><em class=f></em></span><span style="position:relative"><em class=t></em></span><span style="position:relative"><span></span><span style="position:relative"><em class=t></em></span><b></b></span><span style="position:relative"><em class=t></em></span></div>
+<div class=w id=lines><i></i><span style="position:relative"><em class=t></em></span><i></i><span style="position:relative"><em class=t></em></span><i></i><br><span style="position:relative"><em class=t></em></span><i></i><i></i><span style="position:relative"><em class=t></em></span><i></i><i></i><span style="position:relative"><em class=t></em></span><span style="position:relative"><i></i><em class=f></em></span><br><span style="position:relative"><em class=t></em></span><i></i><span style="position:relative"><em class=t></em></span></div>
+<div class=w id=innerfirst><i></i><span style="position:relative"><span style="position:relative"><em class=t></em></span><br><i></i></span></div>
+<div class=w id=innerdeep><i></i><i></i><span style="position:relative"><span style="position:relative"><span style="position:relative"><em class=t></em></span><br></span><i></i><span style="position:relative"><em class=t></em></span></span></div>
+<div class=w id=shadowhost></div>
+<div class=w id=shadowslot></div>
 <div class=w id=changes><b></b><span class=s><i></i><span id=late></span><em class=f></em><em class=a style="left:0;top:100%;width:9px;height:9px"></em></span></div>
 <pre id=out></pre>
 <script>
+function shadowed(id,host,inner,light){
+var o=document.createElement('div');o.style.cssText='display:inline-block;position:relative';document.getElementById(id).appendChild(o);
+var h=document.createElement('x-a');h.style.cssText=host;h.innerHTML=light;o.appendChild(h);
+h.attachShadow({mode:'open'}).innerHTML='<style>em{position:absolute;inset:0}i{display:inline-block;width:60px;height:10px}</style>'+inner;
+return h}
+var hosts=[shadowed('shadowhost','position:relative','<i></i><em></em>',''),
+shadowed('shadowslot','','<span style="position:relative"><slot></slot><em></em></span>','<i></i>')];
 onload=function(){
 var out=[];
 function say(t){out.push(t);console.log('AT '+t)}
 function r(e,w){var q=e.getBoundingClientRect();return [q.left-w.left,q.top-w.top,q.width,q.height].map(Math.round).join(' ')}
 document.querySelectorAll('.w').forEach(function(d){var w=d.getBoundingClientRect();
 d.querySelectorAll('em').forEach(function(e,i){say(d.id+' '+i+' '+r(e,w)+' '+(e.offsetParent&&(e.offsetParent===d?'block':e.offsetParent.tagName)))})});
+hosts.forEach(function(h,i){say('shadow '+i+' '+r(h.shadowRoot.querySelector('em'),h.parentNode.getBoundingClientRect()))});
 say('scroller height '+document.getElementById('scroller').scrollHeight);
 var late=document.getElementById('late'),d=document.getElementById('changes'),s=d.querySelector('.s');
 function now(t){var w=d.getBoundingClientRect();say(t+' '+[].map.call(d.querySelectorAll('em'),function(e){return r(e,w)}).join(' '))}
@@ -148,8 +168,34 @@ AT between 2 4 72 76 24 SPAN
 AT between 3 82 75 0 17 SPAN
 AT anchored 0 14 37 10 10 block
 AT anchored 1 14 29 8 8 SPAN
+AT bare 0 0 0 200 20 A
+AT barefirst 0 0 0 200 20 A
+AT barecorner 0 190 10 10 10 A
+AT baredeep 0 190 0 10 10 A
+AT barefilter 0 0 0 200 20 A
+AT oneline 0 60 3 10 10 SPAN
+AT oneline 1 80 3 10 10 SPAN
+AT oneline 2 80 3 20 17 SPAN
+AT oneline 3 100 3 10 10 SPAN
+AT oneline 4 100 3 26 17 SPAN
+AT oneline 5 126 3 10 10 SPAN
+AT oneline 6 126 3 10 10 SPAN
+AT oneline 7 146 3 10 10 SPAN
+AT lines 0 60 3 10 10 SPAN
+AT lines 1 120 3 10 10 SPAN
+AT lines 2 0 27 10 10 SPAN
+AT lines 3 120 27 10 10 SPAN
+AT lines 4 60 51 10 10 SPAN
+AT lines 5 60 51 60 17 SPAN
+AT lines 6 0 75 10 10 SPAN
+AT lines 7 60 75 10 10 SPAN
+AT innerfirst 0 60 3 10 10 SPAN
+AT innerdeep 0 120 3 10 10 SPAN
+AT innerdeep 1 60 27 10 10 SPAN
 AT changes 0 24 0 76 24 SPAN
 AT changes 1 24 24 9 9 SPAN
+AT shadow 0 0 3 60 17
+AT shadow 1 0 3 60 17
 AT scroller height 114
 AT grow 24 0 136 24 24 24 9 9
 AT wrap 24 0 103 48 24 48 9 9
