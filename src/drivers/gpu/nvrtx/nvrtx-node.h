@@ -165,7 +165,13 @@ struct nvrtx_resource {
  * channel is where the session's runs go, made by its first frame (under
  * the node's channel_lock, NULL before): a channel of its own, or the
  * driver's work channel when shared is set (no channel of its own could be
- * made, or the boot asked for none), whose runs all sessions share.
+ * made, or the boot asked for none), whose runs all sessions share.  When
+ * each session has an address space of its own (the node's spaces_wanted),
+ * space is that space, made with the channel under channel_lock and
+ * published before it (atomically; NULL before and once the close took
+ * it): the session's memory is mapped in it, and the channel runs in it.
+ * No session shares a channel then.  space_error, set under channel_lock,
+ * is the error of a making that failed (the session does not try again).
  * quarantined (under queue_lock) is set by the core's isolate: the
  * session's channel and memory are kept the device's (never given back).
  * lane is the renderer's lane its frames and markers go through (set with
@@ -189,6 +195,8 @@ struct nvrtx_session {
 	uint64_t quiet_mark;
 	uint64_t quiet_epoch;
 	struct nvrtx_work_channel *channel;
+	struct nvrtx_space *space;
+	int space_error;
 	int shared;
 	int quarantined;
 	struct nvrtx_lane *lane;
@@ -347,7 +355,8 @@ struct nvrtx_node_perf {
  * (nvrtx.channels=0).  spaces_wanted is set at the start when the boot asked
  * for an address space of each session's own (nvrtx.spaces=1) and never
  * changes: the sessions' channels then run in spaces with tables of their
- * own.
+ * own.  spaces_kept (under channel_lock) counts the sessions' spaces that
+ * stay the device's, with their numbers, until the GPU is started again.
  *
  * The recovery (runtime.c): the reaper thread looks at the channels every
  * period, or when reaper_wake wakes it, and stops the one that holds the
@@ -424,6 +433,7 @@ struct nvrtx_node {
 	struct nvrtx_session *view_owners[NVRTX_NODE_VIEWS];
 	int channels_wanted;
 	int spaces_wanted;
+	uint32_t spaces_kept;
 	struct wait_queue reaper_wake;
 	uint64_t kill_end_us;
 	int kills_wanted;

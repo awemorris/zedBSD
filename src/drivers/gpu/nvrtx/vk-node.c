@@ -7,15 +7,16 @@
 
 /*
  * What the node gives the Vulkan executor: the storage of its memory (a blob's
- * VRAM, mapped in the work channel's space), the executor's own GPU memory, and
- * the running of its push buffers on the work channel.
+ * VRAM, mapped in the session's space: the work space, or with
+ * nvrtx.spaces=1 the session's own), the executor's own GPU memory, and the
+ * running of its push buffers on the session's channel.
  *
  * The executor runs under the session's exec_lock and the node's lock,
  * and so do these, except nvrtx_vk_node_blob_attach(), which the node
  * calls from a blob's creation and which takes both itself, and
  * nvrtx_vk_node_run_wait(), which the renderer's completer calls without
  * them; nvrtx_vk_gpu_wait() lets the node's lock go while it waits.  Every
- * run is mapped once for the work channel: the VA it gets lives as long as
+ * run is mapped once in the session's space: the VA it gets lives as long as
  * the run.
  *
  * A push buffer is put on the session's channel (its own, or the shared
@@ -88,7 +89,9 @@ struct vk_node_run {
 
 static uint8_t *vk_node_backing_view(struct nvrtx_node *node, const struct nvrtx_backing *backing);
 static void vk_node_backing_drop(struct nvrtx_node *node, struct nvrtx_backing *backing);
-static int vk_node_map_system(struct nvrtx_node *node, const struct nvrtx_backing *backing, uint64_t *va);
+static struct nvrtx_space *vk_node_space(struct nvrtx_session *session);
+static int vk_node_unmap(struct nvrtx_session *session, uint64_t va, uint64_t bytes);
+static int vk_node_map_system(struct nvrtx_node *node, struct nvrtx_space *space, const struct nvrtx_backing *backing, uint64_t *va);
 static int vk_node_wait(struct nvrtx_session *session, uint32_t fence, uint64_t submitted_us, uint64_t *waited_us);
 static bool vk_node_passed(struct nvrtx_session *session, uint32_t fence);
 static bool vk_node_lost(struct nvrtx_session *session);
@@ -113,16 +116,22 @@ nvrtx_vk_node_blob_attach(
 	struct nvrtx_backing *backing,
 	uint64_t bytes)
 {
+	struct nvrtx_space *space;
 	uint8_t *cpu;
 	uint64_t va;
 	int unmapped;
 	int error;
 
-	/* Maps the run for the work channel: its VRAM, or its RAM's pages. */
+	/* A session with a space of its own maps nothing before it has one. */
+	space = vk_node_space(session);
+	if (space == NULL)
+		return ENODEV;
+
+	/* Maps the run for the session's channel: its VRAM, or its RAM's pages. */
 	if (backing->system != 0)
-		error = vk_node_map_system(node, backing, &va);
+		error = vk_node_map_system(node, space, backing, &va);
 	else
-		error = nvrtx_space_map_vram(node->gpu, &node->gpu->work.space, backing->bo.vram, backing->bo.size, NVRTX_SPACE_WRITE, &va);
+		error = nvrtx_space_map_vram(node->gpu, space, backing->bo.vram, backing->bo.size, NVRTX_SPACE_WRITE, &va);
 	if (error != 0)
 		return error;
 
@@ -142,7 +151,7 @@ nvrtx_vk_node_blob_attach(
 
 	/* A blob no memory takes keeps no mapping; one that stays mapped keeps its storage. */
 	if (error != 0) {
-		unmapped = nvrtx_space_unmap(node->gpu, &node->gpu->work.space, va, nvrtx_node_backing_size(backing));
+		unmapped = nvrtx_space_unmap(node->gpu, space, va, nvrtx_node_backing_size(backing));
 		if (unmapped != 0)
 			return EBUSY;
 		return error;
@@ -182,8 +191,8 @@ nvrtx_vk_memory_detach(
 		return;
 	}
 
-	/* The work channel no longer reads the run (the session's runs have ended); a run that stays mapped keeps the reference for good. */
-	error = nvrtx_space_unmap(session->node->gpu, &session->node->gpu->work.space, va, nvrtx_node_backing_size(held));
+	/* The session's channel no longer reads the run (its runs have ended); a run that stays mapped keeps the reference for good. */
+	error = vk_node_unmap(session, va, nvrtx_node_backing_size(held));
 	if (error != 0) {
 		nvrtx_stage_mark("executor: a memory's run at %llx stayed mapped (%d)", (unsigned long long)va, error);
 		return;
@@ -210,6 +219,7 @@ nvrtx_vk_memory_kind(
 {
 	struct nvrtx_session *session;
 	struct nvrtx_backing *held;
+	struct nvrtx_space *space;
 	int error;
 
 	session = owner;
@@ -221,8 +231,11 @@ nvrtx_vk_memory_kind(
 	if (offset > held->bo.size || bytes > held->bo.size - offset)
 		return EINVAL;
 
-	/* Its pages again, of the kind. */
-	error = nvrtx_space_remap_vram(session->node->gpu, &session->node->gpu->work.space, va, held->bo.vram + offset, bytes, kind);
+	/* Its pages again, of the kind, in the session's space. */
+	space = vk_node_space(session);
+	if (space == NULL)
+		return ENODEV;
+	error = nvrtx_space_remap_vram(session->node->gpu, space, va, held->bo.vram + offset, bytes, kind);
 	if (error != 0)
 		return error;
 
@@ -303,6 +316,7 @@ nvrtx_vk_memory_import(
 	struct nvrtx_session *session;
 	struct nvrtx_resource *resource;
 	struct nvrtx_backing *held;
+	struct nvrtx_space *space;
 	int error;
 
 	session = owner;
@@ -324,8 +338,11 @@ nvrtx_vk_memory_import(
 	if (held->bo.size < bytes)
 		return EINVAL;
 
-	/* Maps the run for the work channel; a map that could not be undone holds the backing for good. */
-	error = nvrtx_space_map_vram(session->node->gpu, &session->node->gpu->work.space, held->bo.vram, held->bo.size, NVRTX_SPACE_WRITE, va);
+	/* Maps the run for the session's channel; a map that could not be undone holds the backing for good. */
+	space = vk_node_space(session);
+	if (space == NULL)
+		return ENODEV;
+	error = nvrtx_space_map_vram(session->node->gpu, space, held->bo.vram, held->bo.size, NVRTX_SPACE_WRITE, va);
 	if (error == EBUSY)
 		held->refs++;
 	if (error != 0)
@@ -354,9 +371,15 @@ nvrtx_vk_gpu_alloc(
 {
 	struct nvrtx_session *session;
 	struct vk_node_run *run;
+	struct nvrtx_space *space;
 	int error;
 
 	session = owner;
+
+	/* The space the run is read in, before anything is taken for it. */
+	space = vk_node_space(session);
+	if (space == NULL)
+		return ENODEV;
 
 	/* The record. */
 	run = kern_calloc(1U, sizeof(*run));
@@ -382,8 +405,8 @@ nvrtx_vk_gpu_alloc(
 		return error;
 	}
 
-	/* And in the work channel's space; VRAM that may stay mapped there is not given back. */
-	error = nvrtx_space_map_vram(session->node->gpu, &session->node->gpu->work.space, run->bo.vram, run->bo.size, NVRTX_SPACE_WRITE, &run->va);
+	/* And in the session's space; VRAM that may stay mapped there is not given back. */
+	error = nvrtx_space_map_vram(session->node->gpu, space, run->bo.vram, run->bo.size, NVRTX_SPACE_WRITE, &run->va);
 	if (error != 0) {
 		if (error != EBUSY)
 			nvrtx_bo_free(session->node->gpu, &run->bo);
@@ -414,6 +437,7 @@ nvrtx_vk_gpu_alloc_system(
 {
 	struct nvrtx_session *session;
 	struct vk_node_run *run;
+	struct nvrtx_space *space;
 	uint64_t *pages;
 	size_t count;
 	size_t index;
@@ -421,6 +445,11 @@ nvrtx_vk_gpu_alloc_system(
 
 	session = owner;
 	count = (size_t)((bytes + NVRTX_GSP_PAGE_SIZE - 1U) / NVRTX_GSP_PAGE_SIZE);
+
+	/* The space the run is read in, before anything is taken for it. */
+	space = vk_node_space(session);
+	if (space == NULL)
+		return ENODEV;
 
 	/* The record and the list of its pages. */
 	run = kern_calloc(1U, sizeof(*run));
@@ -432,12 +461,12 @@ nvrtx_vk_gpu_alloc_system(
 		return ENOMEM;
 	}
 
-	/* The memory, page by page in the work channel's space; pages that may stay mapped there are not given back. */
+	/* The memory, page by page in the session's space; pages that may stay mapped there are not given back. */
 	error = nvrtx_buffer_alloc(session->node->gpu, count * NVRTX_GSP_PAGE_SIZE, &run->pages);
 	if (error == 0) {
 		for (index = 0U; index < count; index++)
 			pages[index] = run->pages.dma.device_address + (uint64_t)index * NVRTX_GSP_PAGE_SIZE;
-		error = nvrtx_space_map_system(session->node->gpu, &session->node->gpu->work.space, pages, count, NVRTX_SPACE_WRITE, &run->va);
+		error = nvrtx_space_map_system(session->node->gpu, space, pages, count, NVRTX_SPACE_WRITE, &run->va);
 		if (error != 0 && error != EBUSY)
 			nvrtx_buffer_free(session->node->gpu, &run->pages);
 	}
@@ -486,9 +515,9 @@ nvrtx_vk_gpu_free(
 
 	/* Unmaps it; a run that stays mapped keeps its memory, so nothing else is mapped over it. */
 	if (run->system) {
-		error = nvrtx_space_unmap(session->node->gpu, &session->node->gpu->work.space, run->va, run->pages.dma.size);
+		error = vk_node_unmap(session, run->va, run->pages.dma.size);
 	} else {
-		error = nvrtx_space_unmap(session->node->gpu, &session->node->gpu->work.space, run->va, run->bo.size);
+		error = vk_node_unmap(session, run->va, run->bo.size);
 	}
 	if (error != 0) {
 		nvrtx_stage_mark("executor: an executor run at %llx stayed mapped (%d)", (unsigned long long)run->va, error);
@@ -1230,21 +1259,73 @@ vk_node_backing_drop(
 }
 
 /*
- * Maps a system backing's pages for the work channel (coherent, volatile
- * entries: the GPU snoops the CPU's cache and keeps none of its own).
- * Returns 0, ENOMEM, or the mapping's error.
+ * The address space a session's memory is mapped in: the work space, or,
+ * when each session has a space of its own, the session's (NULL before it
+ * is made and once the session's close took it).
+ */
+static struct nvrtx_space *
+vk_node_space(
+	struct nvrtx_session *session)
+{
+	struct nvrtx_space *space;
+
+	/* One space for all. */
+	if (session->node->spaces_wanted == 0)
+		return &session->node->gpu->work.space;
+
+	/* The session's own, published with its channel. */
+	space = __atomic_load_n(&session->space, __ATOMIC_ACQUIRE);
+	return space;
+}
+
+/*
+ * Unmaps a run of a session's from its space.  Returns the unmap's error, or
+ * ENODEV without a space (the run then stays as it is).
+ */
+static int
+vk_node_unmap(
+	struct nvrtx_session *session,
+	uint64_t va,
+	uint64_t bytes)
+{
+	struct nvrtx_space *space;
+	int error;
+
+	/* The space the run was mapped in. */
+	space = vk_node_space(session);
+	if (space == NULL)
+		return ENODEV;
+	error = nvrtx_space_unmap(session->node->gpu, space, va, bytes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the run is no longer mapped. */
+	return 0;
+}
+
+/*
+ * Maps a system backing's pages in space for a session's channel (coherent,
+ * volatile entries: the GPU snoops the CPU's cache and keeps none of its
+ * own).  Returns 0, ENOMEM, or the mapping's error.
  */
 static int
 vk_node_map_system(
 	struct nvrtx_node *node,
+	struct nvrtx_space *space,
 	const struct nvrtx_backing *backing,
 	uint64_t *va)
 {
 	size_t count;
+	int error;
 
 	/* The run's pages (the node's pages are the GPU's) at the next free addresses. */
 	count = backing->ram.size / NVRTX_GSP_PAGE_SIZE;
-	return nvrtx_space_map_system(node->gpu, &node->gpu->work.space, backing->pages, count, NVRTX_SPACE_WRITE, va);
+	error = nvrtx_space_map_system(node->gpu, space, backing->pages, count, NVRTX_SPACE_WRITE, va);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the pages are mapped. */
+	return 0;
 }
 
 /*

@@ -1083,7 +1083,7 @@ void nvrtx_work_release(struct nvrtx_gpu *gpu);
 int nvrtx_work_clear(struct nvrtx_gpu *gpu, uint64_t physical, uint64_t size);
 int nvrtx_work_shared_tables(struct nvrtx_gpu *gpu);
 int nvrtx_work_spaces_test(struct nvrtx_gpu *gpu);
-int nvrtx_work_channel_open(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel, uint32_t chid);
+int nvrtx_work_channel_open(struct nvrtx_gpu *gpu, struct nvrtx_space *space, struct nvrtx_work_channel *channel, uint32_t chid);
 int nvrtx_work_channel_close(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel);
 void nvrtx_work_channel_look(struct nvrtx_work_channel *channel, struct nvrtx_recover_view *view);
 bool nvrtx_work_channel_resident(struct nvrtx_gpu *gpu, const struct nvrtx_work_channel *channel);

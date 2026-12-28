@@ -33,11 +33,12 @@
  *
  * A session of the GPU device gets a channel of its own the same way
  * (nvrtx_work_channel_open()): an arena of its own for its instance block,
- * USERD and own context buffers, and 2 MiB of the space (its region) where
+ * USERD and own context buffers, and 2 MiB of its space (its region) where
  * those buffers and its ring, semaphore and fences' push buffers are
  * mapped; the global context buffers, the page tables and the users' runs
- * stay the space's.  So work that never ends holds up its own channel only,
- * and the channel can be freed without the others.
+ * stay the space's.  Its space is the work space, or one of the session's
+ * own (nvrtx.spaces=1).  So work that never ends holds up its own channel
+ * only, and the channel can be freed without the others.
  *
  * Asked for with nvrtx.spaces.test=1, a boot test (nvrtx_work_spaces_test())
  * makes address spaces with tables of their own (space.c) and one channel in
@@ -424,8 +425,8 @@ nvrtx_work_release(
 }
 
 /*
- * Makes a session's own channel in the work space, numbered chid on the
- * graphics runlist (NVRTX_WORK_SESSION_CHID_FIRST onward): its arena and
+ * Makes a session's own channel in space (the work space, or the session's
+ * own), numbered chid on the graphics runlist (NVRTX_WORK_SESSION_CHID_FIRST onward): its arena and
  * system-memory buffers, its region of the space with its own context
  * buffers and pages mapped there, the channel with both classes, its
  * promote and its first fence.  channel is all zero before the call.
@@ -440,6 +441,7 @@ nvrtx_work_release(
 int
 nvrtx_work_channel_open(
 	struct nvrtx_gpu *gpu,
+	struct nvrtx_space *space,
 	struct nvrtx_work_channel *channel,
 	uint32_t chid)
 {
@@ -465,7 +467,7 @@ nvrtx_work_channel_open(
 	channel->handle_compute = WORK_SESSION_HANDLE_COMPUTE + number;
 	channel->handle_copy = WORK_SESSION_HANDLE_COPY + number;
 	channel->timed = gpu->work.timed;
-	channel->space = &gpu->work.space;
+	channel->space = space;
 
 	/* The channel with all it holds, up to its first submission. */
 	error = work_session_make(gpu, channel);
