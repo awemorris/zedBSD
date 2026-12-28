@@ -431,6 +431,8 @@ struct dom_control {
 	int undo_open;
 	/* How many times a script, a reset or a number's step made the value another one; an undo of an edit made before leaves the value. */
 	uint32_t text_serial;
+	/* The number of the last time this radio button had the focus (0: never): a group with nothing checked is entered with Tab where the focus was last. */
+	uint64_t radio_entered;
 	size_t caret;
 	size_t anchor;
 	int backward;

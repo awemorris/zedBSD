@@ -13487,6 +13487,18 @@ view_key_default(
 		}
 	}
 
+	/* A radio button at the focus takes the arrows, which go through its group, so they neither scroll nor step through the history. */
+	if (view->page != NULL) {
+		handled = 0;
+		error = page_radio_key(view->page, key, view_bind_modifiers(modifiers), &handled);
+		if (error != 0)
+			return error;
+		if (handled) {
+			view_changed(view);
+			return 0;
+		}
+	}
+
 	/* The history, reloading and stopping, with or without a page. */
 	action = view_history_of_key(key, modifiers);
 	if (action != VIEW_HISTORY_NONE) {

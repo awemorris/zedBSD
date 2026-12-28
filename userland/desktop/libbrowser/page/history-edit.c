@@ -6,7 +6,11 @@
  */
 
 /*
- * The undo and redo of the user's edits, as the keys ask for them.
+ * The undo and redo of the user's edits, as the keys and the commands of
+ * execCommand ask for them.
+ *
+ * The keys ask for the focused document's history; execCommand asks for its
+ * own document's, and is told no beforeinput.
  *
  * The history itself is the window's, kept by the prelude (editing-undo.js):
  * it names the element whose edit comes next.  Here the page is told of the
@@ -30,23 +34,25 @@ static int history_again(struct page *page, struct dom_document *document, int r
 static int history_carry_out(struct page *page, struct dom_document *document, struct dom_element *element, int redo, int script);
 
 /*
- * Undoes (redo 0) or redoes (redo 1) the last edit of the focused document.
- * script says a command asked for it, which is told no beforeinput.
- * *handled says nothing is left for the caller to do with the request.
+ * Undoes (redo 0) or redoes (redo 1) the last edit of a document, the
+ * focused one when document is NULL.  script says a command asked for it,
+ * which is told no beforeinput.  *handled says nothing is left for the caller
+ * to do with the request; a command with nothing to undo leaves it 0.
  */
 int
 page_history(
 	struct page *page,
+	struct dom_document *document,
 	int redo,
 	int script,
 	int *handled)
 {
-	struct dom_document *document;
 	int error;
 
-	/* The history is the one of the document that has the focus, kept alive across the page's listeners. */
+	/* The document's history, kept alive across the page's listeners; the keys ask for the focused one. */
 	*handled = 0;
-	document = page_focused_document(page);
+	if (document == NULL)
+		document = page_focused_document(page);
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&document);
 	if (error != 0)
 		return error;
@@ -57,6 +63,38 @@ page_history(
 
 	/* Succeeded: the edit is undone or redone, or nothing is. */
 	return 0;
+}
+
+/* Whether a command can undo (redo 1: redo) an edit of a document the page shows. */
+int
+page_history_enabled(
+	struct page *page,
+	struct dom_document *document,
+	int redo)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	int host_newest;
+	int error;
+
+	/* A document without a window has no history. */
+	window = history_window(page, document);
+	if (window == NULL)
+		return 0;
+
+	/* The edits of an editing host are not recorded yet: nothing while one of them is the newest. */
+	host_newest = bind_undo_host_newest(window);
+	if (host_newest)
+		return 0;
+
+	/* The element whose edit comes next, if any. */
+	element = NULL;
+	error = bind_undo_next(window, document, redo, &element);
+	if (error != 0 || element == NULL)
+		return 0;
+
+	/* There is an edit to take back, or to make again. */
+	return 1;
 }
 
 /* Undoes or redoes the last edit of a document the caller keeps alive (page_history). */
@@ -71,6 +109,7 @@ history_of_document(
 	struct bind_window *window;
 	struct dom_element *element;
 	struct dom_element *host;
+	int host_newest;
 	int error;
 
 	/* A document without a window has no history. */
@@ -78,9 +117,13 @@ history_of_document(
 	if (window == NULL)
 		return 0;
 
-	/* The edits of an editing host are not recorded yet, so its undo is left alone. */
+	/*
+	 * The edits of an editing host are not recorded yet: the keys leave the
+	 * undo alone while such a host has the focus, and a command below, while
+	 * an edit of one is the newest.
+	 */
 	host = page_editing_host(page);
-	if (host != NULL)
+	if (!script && host != NULL && host->node.document == document)
 		return 0;
 
 	/* What an input method composes becomes an edit of its own first. */
@@ -95,6 +138,11 @@ history_of_document(
 		*handled = 1;
 		return 0;
 	}
+
+	/* A command takes back no edit made before the newest one of a host, which it cannot take back. */
+	host_newest = bind_undo_host_newest(window);
+	if (script && host_newest)
+		return 0;
 
 	/* The element whose edit comes next; none is nothing to do, and a key has had its say. */
 	element = NULL;
@@ -213,10 +261,17 @@ history_carry_out(
 	if (element->control != NULL)
 		takes = page_control_types(element);
 
-	/* The focus goes to the element from another text control or editing host; from anything else it stays. */
+	/*
+	 * The focus goes to the element from another text control or editing host of the same document; from anything else,
+	 * and from another document's (a command asked from outside the frame that has the focus), it stays.
+	 */
 	editable = page_control_editable(page);
+	if (editable != NULL && (editable == element || editable->node.document != document))
+		editable = NULL;
 	host = page_editing_host(page);
-	if (takes && ((editable != NULL && editable != element) || host != NULL)) {
+	if (host != NULL && host->node.document != document)
+		host = NULL;
+	if (takes && (editable != NULL || host != NULL)) {
 		error = page_focus_host(page, element, BIND_FOCUS_SCRIPT);
 		if (error != 0)
 			return error;
