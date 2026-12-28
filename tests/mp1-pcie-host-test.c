@@ -125,6 +125,7 @@ static unsigned csr_accesses;
 static unsigned ecam_accesses;
 static unsigned bar_accesses;
 static unsigned sysregs_reads;
+static uint32_t sysregs_state;
 static unsigned ecam_writes[5];
 static unsigned command_at_first_sizing = 0xffffU;
 static unsigned command_at_scan = 0xffffU;
@@ -521,7 +522,7 @@ model_read(
 		if (width != 4U || at - sysregs_window != 8)
 			violation("a system register read other than the status word");
 		sysregs_reads++;
-		status = 1U | 2U;
+		status = 1U | 2U | sysregs_state;
 		if (link_is_up()) {
 			status |= 0x40U;
 			link_seen = 1;
@@ -1270,6 +1271,50 @@ scenario_no_link(
 }
 
 static void
+no_link_with(
+	uint32_t state,
+	const char *text)
+{
+	int error;
+
+	link_never = 1;
+	sysregs_state = state;
+	error = init_board();
+	check(error == ENODEV, "a link that stays down reports ENODEV");
+	check(logged(text) == 1U && log_lines == 1U, "one line says why");
+	check(csr_accesses == 0 && ecam_accesses == 0 && bar_accesses == 0, "nothing of the root port is touched");
+	check(maps == unmaps, "every mapping was given back");
+}
+
+static void
+scenario_no_link_reset(
+	void)
+{
+	no_link_with(0x100U, "mp1-pcie: no link: PERST# is held low");
+}
+
+static void
+scenario_no_link_clock(
+	void)
+{
+	no_link_with(0x300U, "mp1-pcie: no link: no reference clock");
+}
+
+static void
+scenario_no_link_card(
+	void)
+{
+	no_link_with(0x700U | (1U << 11), "mp1-pcie: no link: the reference clock runs, but no card is detected");
+}
+
+static void
+scenario_no_link_training(
+	void)
+{
+	no_link_with(0x700U | (4U << 11), "mp1-pcie: no link: a card is detected, but the training stops at state 04");
+}
+
+static void
 scenario_csr_ones(
 	void)
 {
@@ -1743,6 +1788,10 @@ static const struct scenario scenarios[] = {
 	{ "node-disabled", scenario_node_disabled },
 	{ "node-incomplete", scenario_node_incomplete },
 	{ "no-link", scenario_no_link },
+	{ "no-link-reset", scenario_no_link_reset },
+	{ "no-link-clock", scenario_no_link_clock },
+	{ "no-link-card", scenario_no_link_card },
+	{ "no-link-training", scenario_no_link_training },
 	{ "csr-ones", scenario_csr_ones },
 	{ "boot", scenario_boot },
 	{ "no-device", scenario_no_device },
