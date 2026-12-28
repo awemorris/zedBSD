@@ -54,30 +54,34 @@ extendedKeyUsage=serverAuth
 subjectAltName=DNS:wrong.example,IP:127.0.0.2
 EOF
 
-	openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$C/ca.key" 2>/dev/null
-	openssl req -new -x509 -key "$C/ca.key" -subj "/CN=Test CA" -days 7 -extfile "$C/ca.ext" -out "$C/ca.pem" 2>/dev/null
+	openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$C/ca.key" 2>>"$C/openssl.log"
+	openssl req -new -x509 -key "$C/ca.key" -subj "/CN=Test CA" -days 7 \
+		-addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+		-out "$C/ca.pem" 2>>"$C/openssl.log"
 
-	openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$C/good.key" 2>/dev/null
-	openssl req -new -key "$C/good.key" -subj "/CN=localhost" -out "$C/good.csr" 2>/dev/null
+	openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$C/good.key" 2>>"$C/openssl.log"
+	openssl req -new -key "$C/good.key" -subj "/CN=localhost" -out "$C/good.csr" 2>>"$C/openssl.log"
 	openssl x509 -req -in "$C/good.csr" -CA "$C/ca.pem" -CAkey "$C/ca.key" -CAcreateserial \
-		-days 7 -extfile "$C/good.ext" -out "$C/good.pem" 2>/dev/null
+		-days 7 -extfile "$C/good.ext" -out "$C/good.pem" 2>>"$C/openssl.log"
 
-	openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$C/wrong.key" 2>/dev/null
-	openssl req -new -key "$C/wrong.key" -subj "/CN=wrong.example" -out "$C/wrong.csr" 2>/dev/null
+	openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$C/wrong.key" 2>>"$C/openssl.log"
+	openssl req -new -key "$C/wrong.key" -subj "/CN=wrong.example" -out "$C/wrong.csr" 2>>"$C/openssl.log"
 	openssl x509 -req -in "$C/wrong.csr" -CA "$C/ca.pem" -CAkey "$C/ca.key" -CAcreateserial \
-		-days 7 -extfile "$C/wrong.ext" -out "$C/wrong.pem" 2>/dev/null
+		-days 7 -extfile "$C/wrong.ext" -out "$C/wrong.pem" 2>>"$C/openssl.log"
 
-	openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$C/expired.key" 2>/dev/null
-	openssl req -new -key "$C/expired.key" -subj "/CN=localhost" -out "$C/expired.csr" 2>/dev/null
+	openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$C/expired.key" 2>>"$C/openssl.log"
+	openssl req -new -key "$C/expired.key" -subj "/CN=localhost" -out "$C/expired.csr" 2>>"$C/openssl.log"
 	openssl x509 -req -in "$C/expired.csr" -CA "$C/ca.pem" -CAkey "$C/ca.key" -CAcreateserial \
-		-not_before 20200101000000Z -not_after 20210101000000Z -extfile "$C/good.ext" -out "$C/expired.pem" 2>/dev/null
+		-not_before 20200101000000Z -not_after 20210101000000Z -extfile "$C/good.ext" -out "$C/expired.pem" 2>>"$C/openssl.log"
 
-	openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$C/other-ca.key" 2>/dev/null
-	openssl req -new -x509 -key "$C/other-ca.key" -subj "/CN=Other CA" -days 7 -extfile "$C/ca.ext" -out "$C/other-ca.pem" 2>/dev/null
-	openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$C/unknown.key" 2>/dev/null
-	openssl req -new -key "$C/unknown.key" -subj "/CN=localhost" -out "$C/unknown.csr" 2>/dev/null
+	openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$C/other-ca.key" 2>>"$C/openssl.log"
+	openssl req -new -x509 -key "$C/other-ca.key" -subj "/CN=Other CA" -days 7 \
+		-addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+		-out "$C/other-ca.pem" 2>>"$C/openssl.log"
+	openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$C/unknown.key" 2>>"$C/openssl.log"
+	openssl req -new -key "$C/unknown.key" -subj "/CN=localhost" -out "$C/unknown.csr" 2>>"$C/openssl.log"
 	openssl x509 -req -in "$C/unknown.csr" -CA "$C/other-ca.pem" -CAkey "$C/other-ca.key" -CAcreateserial \
-		-days 7 -extfile "$C/good.ext" -out "$C/unknown.pem" 2>/dev/null
+		-days 7 -extfile "$C/good.ext" -out "$C/unknown.pem" 2>>"$C/openssl.log"
 }
 
 gen_certs

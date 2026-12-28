@@ -76,6 +76,7 @@ check(
 	}
 }
 
+#ifndef AC_ORDER_WRAP
 static void
 sleep_ms(
 	int ms)
@@ -86,6 +87,7 @@ sleep_ms(
 	ts.tv_nsec = (long)(ms % 1000) * 1000000L;
 	(void)nanosleep(&ts, NULL);
 }
+#endif
 
 /* ---- protocol helpers ---- */
 
@@ -190,6 +192,8 @@ number_of(
 	return -1;
 }
 
+#ifndef AC_ORDER_WRAP
+
 static int
 text_of(
 	const unsigned char *body,
@@ -209,8 +213,6 @@ text_of(
 	out[item.length] = '\0';
 	return 1;
 }
-
-#ifndef AC_ORDER_WRAP
 
 /* ---- mode: unit ---- */
 
@@ -1318,7 +1320,7 @@ run_daemon_tests(
 static int hook_client_peer = -1;
 static int hook_called;
 static int hook_client_was_silent;
-static char hook_seen_secret[256];
+static char hook_seen_secret[8193];
 
 int
 ac_vault_write(
@@ -1371,7 +1373,7 @@ ac_vault_same(
 	return 0;
 }
 
-/* Receives one worker job fd sent by ac_job_send over the DGRAM channel. */
+/* Receives one worker job fd sent by ac_job_send over the DGRAM channel (with timeout). */
 static int
 recv_job_fd(
 	int channel)
@@ -1381,12 +1383,18 @@ recv_job_fd(
 		char space[CMSG_SPACE(sizeof(int))];
 	} control;
 	unsigned char data[16];
+	struct pollfd pfd;
 	struct cmsghdr *cmsg;
 	struct msghdr msg;
 	struct iovec iov;
 	ssize_t n;
 	int fd;
 
+	pfd.fd = channel;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	if (poll(&pfd, 1, 5000) <= 0)
+		return -1;
 	memset(&msg, 0, sizeof(msg));
 	memset(&control, 0, sizeof(control));
 	iov.iov_base = data;
@@ -1411,12 +1419,17 @@ pump_store_jobs(
 {
 	struct pollfd watched[AC_JOBS_MAX];
 	size_t count;
+	unsigned rounds;
 
-	count = ac_refresh_poll_fill(store, watched, AC_JOBS_MAX);
-	if (count == 0U)
-		return;
-	(void)poll(watched, (nfds_t)count, 1000);
-	ac_refresh_poll_handle(store, watched, count);
+	/* Header and body take two read rounds in job_read_in. */
+	for (rounds = 0U; rounds < 8U; rounds++) {
+		count = ac_refresh_poll_fill(store, watched, AC_JOBS_MAX);
+		if (count == 0U)
+			return;
+		if (poll(watched, (nfds_t)count, 100) <= 0)
+			return;
+		ac_refresh_poll_handle(store, watched, count);
+	}
 }
 
 static void
@@ -1473,7 +1486,15 @@ run_order_tests(
 	unsigned i;
 	size_t wcount;
 	struct ac_live *extra_live;
+	struct passwd *pw;
 	uid_t uid;
+	uid_t quids[5];
+	unsigned nq;
+	unsigned u;
+	unsigned j;
+	unsigned k;
+	int dup;
+	int pair[2];
 
 	memset(&store, 0, sizeof(store));
 	memset(key, 0x33, sizeof(key));
@@ -1549,25 +1570,31 @@ run_order_tests(
 	CHECK(number_of(f.body, f.length, ACP_TAG_RESULT) == KL_ONLINE_OFFLINE);
 	live->holds[0].result = 0U;
 
-	/* 4. Waiting job queue cap of 64: fill 4 running slots for this uid, queue 64 more across synthetic lives, 65th gets SERVER (60). */
+	/* 4. Waiting job queue cap of 64: fill 8 running slots across 5 real passwd uids, queue 64 more, 65th gets SERVER (60). */
 	ac_refresh_shutdown(&store);
 	ac_live_drop(&store, uid);
-	/* Create 5 synthetic ac_live states (uid 10000..10004) each with 15 accounts = 75 distinct accounts. */
-	wcount = 0U;
-	for (i = 0U; i < 5U; i++) {
-		unsigned j;
-		int pair[2];
+	nq = 0U;
+	setpwent();
+	while (nq < 5U && (pw = getpwent()) != NULL) {
+		dup = 0;
+		for (u = 0U; u < nq; u++) {
+			if (quids[u] == pw->pw_uid)
+				dup = 1;
+		}
+		if (dup != 0)
+			continue;
+		quids[nq] = pw->pw_uid;
+		nq++;
+	}
+	endpwent();
+	CHECK(nq == 5U);
 
-		extra_live = calloc(1U, sizeof(*extra_live));
-		CHECK(extra_live != NULL);
-		extra_live->user.uid = (uid_t)(10000U + i);
-		(void)snprintf(extra_live->user.login, sizeof(extra_live->user.login), "u%u", i);
-		extra_live->generation = ++store.live_generation;
-		extra_live->next = store.lives;
-		store.lives = extra_live;
+	wcount = 0U;
+	for (i = 0U; i < nq; i++) {
+		CHECK(ac_live_get(&store, quids[i], &extra_live) == 0);
 		CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
 		store.connections[1U + i].descriptor = pair[0];
-		store.connections[1U + i].uid = extra_live->user.uid;
+		store.connections[1U + i].uid = quids[i];
 		for (j = 0U; j < 15U; j++) {
 			CHECK(ac_account_add(&extra_live->user, &acct) == 0);
 			acct->service = KL_ONLINE_SERVICE_GOOGLE;
@@ -1575,21 +1602,15 @@ run_order_tests(
 			acct->state = KL_ONLINE_OK;
 			(void)snprintf(acct->secret, sizeof(acct->secret), "rt-q-%u-%u", i, j);
 			memcpy(id_extra, acct->id, sizeof(id_extra));
-			/* Use direct ac_refresh_request to avoid getpwuid on synthetic uids. */
 			ac_refresh_request(&store, &store.connections[1U + i], 100U + j, extra_live, j, KL_ONLINE_USE_MAIL, 0U, 0);
-			if (wcount < 8U) {
-				/* First 4 of uid 10000 and first 4 of uid 10001 launch immediately into the 8 global running slots! */
-				if (i < 2U && j < 4U) {
-					worker_fds[wcount] = recv_job_fd(channel[1]);
-					CHECK(worker_fds[wcount] >= 0);
-					wcount++;
-				}
+			if (wcount < 8U && i < 2U && j < 4U) {
+				worker_fds[wcount] = recv_job_fd(channel[1]);
+				CHECK(worker_fds[wcount] >= 0);
+				wcount++;
 			}
 		}
 		/* On the 5th user (index 4), accounts 0..11 filled queued slots 53..64; accounts 12..14 must get SERVER (60)! */
 		if (i == 4U) {
-			unsigned k;
-
 			for (k = 12U; k < 15U; k++) {
 				CHECK(read_frame(pair[1], &f) == 0 && f.header.op == ACP_OP_END && f.header.request == 100U + k);
 				CHECK(number_of(f.body, f.length, ACP_TAG_RESULT) == KL_ONLINE_SERVER);
@@ -1608,8 +1629,8 @@ run_order_tests(
 			store.connections[i].descriptor = -1;
 		}
 	}
-	for (i = 0U; i < 5U; i++)
-		ac_live_drop(&store, (uid_t)(10000U + i));
+	for (i = 0U; i < nq; i++)
+		ac_live_drop(&store, quids[i]);
 	(void)close(client_pair[1]);
 	(void)close(channel[0]);
 	(void)close(channel[1]);
