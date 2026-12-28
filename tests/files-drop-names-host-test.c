@@ -12,26 +12,38 @@
  * its own (the root, "." or "..") never counts as an item in the
  * destination's way, since what it would replace is the destination itself.
  * Nothing is moved: only the parser and the collision question are asked.
+ * The log line of a dropped list has its length only when KL_LOG_TEXT is 1.
  */
 
 #include "userland/desktop/files/dnd.c"
 
 #include "userland/desktop/files/ops.h"
 
+#include <stdarg.h>
+
 static int failures;
+
+/* The last line of the log, and the list the window gives (NULL for none). */
+static char last_line[256];
+static const char *dropped_list;
 
 static void check_path(const char *uri, const char *expected);
 static void check_dropped(const char *uri);
 static void check_own_host(void);
 static void check_free(const char *source, const char *destination);
+static void check_log(const char *value, const char *expected);
 
-/* The log and the window calls dnd.c names; none is reached here. */
+/* The log and the window calls dnd.c names; only the reading of a drop is reached here. */
 void
 fm_log(
 	const char *format,
 	...)
 {
-	(void)format;
+	va_list arguments;
+
+	va_start(arguments, format);
+	(void)vsnprintf(last_line, sizeof(last_line), format, arguments);
+	va_end(arguments);
 }
 
 const char *
@@ -76,10 +88,14 @@ kl_window_receive_drop(
 	unsigned *type)
 {
 	(void)window;
-	(void)data;
-	(void)length;
-	(void)type;
-	return ENOTSUP;
+	if (dropped_list == NULL)
+		return ENOTSUP;
+	*data = strdup(dropped_list);
+	if (*data == NULL)
+		return ENOMEM;
+	*length = strlen(dropped_list);
+	*type = KL_DROP_URIS;
+	return 0;
 }
 
 void
@@ -118,6 +134,11 @@ main(void)
 	check_free("/etc/..", "/usr");
 	check_free("/", "/usr");
 
+	/* The length of what was dropped stays out of the log unless it is asked for. */
+	check_log(NULL, "DND receive items=1");
+	check_log("0", "DND receive items=1");
+	check_log("1", "DND receive bytes=13 items=1");
+
 	/* Tells how it went. */
 	if (failures != 0) {
 		printf("FAIL %d\n", failures);
@@ -127,6 +148,45 @@ main(void)
 	/* Succeeded. */
 	printf("PASS\n");
 	return 0;
+}
+
+/* Checks the log line of a dropped list with a value of KL_LOG_TEXT (NULL for none). */
+static void
+check_log(
+	const char *value,
+	const char *expected)
+{
+	struct fm_window window;
+	char **paths;
+	size_t count;
+	int error;
+	int differs;
+
+	/* The environment. */
+	if (value == NULL)
+		(void)unsetenv("KL_LOG_TEXT");
+	else
+		(void)setenv("KL_LOG_TEXT", value, 1);
+
+	/* The drop. */
+	memset(&window, 0, sizeof(window));
+	last_line[0] = '\0';
+	dropped_list = "file:///a/dir";
+	error = fm_dnd_receive(&window, &paths, &count);
+	dropped_list = NULL;
+	if (error != 0) {
+		printf("FAIL the list is not read: %d\n", error);
+		failures++;
+		return;
+	}
+	fm_paths_free(paths, count);
+
+	/* Its line. */
+	differs = strcmp(last_line, expected);
+	if (differs != 0) {
+		printf("FAIL the log has \"%s\", not \"%s\"\n", last_line, expected);
+		failures++;
+	}
 }
 
 /* Checks the one path a URI is read as. */

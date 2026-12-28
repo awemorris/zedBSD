@@ -503,7 +503,7 @@ struct vm_cell {
 /* The header is as long as the one of vm/cell.h. */
 _Static_assert(sizeof(void *) != 8U || sizeof(struct vm_cell) == 16U, "the header of a cell is 16 bytes");
 
-/* In gc: the cell is an object that a larger one replaced (struct vm_object).  vm/cell.h says the same. */
+/* In gc: the cell is an object that another one replaced (struct vm_object).  vm/cell.h says the same. */
 #define VM_GC_STALE		0x80U
 
 /*
@@ -648,11 +648,14 @@ struct vm_heap_head {
  * collection runs, or one that only marks and sweeps), MARK while a
  * collection that may move cells finds what is reached (a visit marks, a
  * mark by value pins), and FIX while it writes the new addresses of the
- * cells it moved into the slots that refer to them.
+ * cells it moved into the slots that refer to them.  CHECK is no part of a
+ * collection: the check of the write barrier only reads the slots, and
+ * leaves each as the program wrote it.
  */
 #define VM_GC_PHASE_NONE	0U
 #define VM_GC_PHASE_MARK	1U
 #define VM_GC_PHASE_FIX		2U
+#define VM_GC_PHASE_CHECK	3U
 
 /*
  * The cards of the write barrier: a block (64 KiB, aligned) begins with one
@@ -733,7 +736,11 @@ struct vm_bigint {
  * object stands for the object in use, and vm_object_of and vm_object_now
  * report that one; the collector puts it into the slots it visits.  Of a
  * stale object only the type, kind and a function's code, realm, native,
- * construct and env may be read.
+ * construct and env may be read.  Its type and kind are those of the object
+ * in use, except where a window was handed on to another (a Proxy handed on
+ * to a plain global, or a stale global whose successor became a Proxy,
+ * vm_object_stand_for and vm_realm_give_over): a reader that tells a plain
+ * object from a Proxy takes the object in use first.
  *
  * link.prototype is an object's value, or VM_VALUE_NULL for none
  * (vm_object_prototype and vm_object_put_prototype read and write it).  For
@@ -1919,8 +1926,8 @@ vm_heap_visit(
 	if ((uintptr_t)*slot - head->reach_base >= head->reach_size)
 		return;
 
-	/* The slot of an object that was replaced refers to the one in use from now on; none is left when the slots are fixed. */
-	if (head->gc_phase != VM_GC_PHASE_FIX)
+	/* The slot of an object that was replaced refers to the one in use from now on; none is left when the slots are fixed, and the check of the barrier writes none. */
+	if (head->gc_phase < VM_GC_PHASE_FIX)
 		*slot = vm_value_as_cell(vm_value_newest(vm_value_cell(*slot)));
 
 	/* A collection that moves nothing marks the cell, which stays where it is. */
@@ -1952,8 +1959,8 @@ vm_heap_visit_value(
 	if ((uintptr_t)*slot - head->reach_base >= head->reach_size)
 		return;
 
-	/* The slot of an object that was replaced refers to the one in use from now on; none is left when the slots are fixed. */
-	if (head->gc_phase != VM_GC_PHASE_FIX)
+	/* The slot of an object that was replaced refers to the one in use from now on; none is left when the slots are fixed, and the check of the barrier writes none. */
+	if (head->gc_phase < VM_GC_PHASE_FIX)
 		*slot = vm_value_newest(*slot);
 
 	/* A collection that moves nothing marks the cell, which stays where it is. */

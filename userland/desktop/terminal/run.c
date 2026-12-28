@@ -3300,11 +3300,18 @@ run_selected_log(
 	size_t length;
 	char length_room[TYPED_LOG_ROOM];
 	const char *said_length;
+	int shown;
 
 	/* The range's text, whole (as long as the buffer holds), into what the primary selection sends. */
 	length = terminal_screen_text(run_screen, run_primary, sizeof(run_primary));
 	said_length = typed_log_bytes(length_room, length);
-	printf("ZTERM SELECT how=%s from=%lu,%lu to=%lu,%lu%s\n", how, run_screen->range_from[0], run_screen->range_from[1], run_screen->range_to[0], run_screen->range_to[1], said_length);
+
+	/* Where it ends tells its length too, so the end is said only with the length. */
+	shown = typed_log_shown();
+	if (shown)
+		printf("ZTERM SELECT how=%s from=%lu,%lu to=%lu,%lu%s\n", how, run_screen->range_from[0], run_screen->range_from[1], run_screen->range_to[0], run_screen->range_to[1], said_length);
+	else
+		printf("ZTERM SELECT how=%s from=%lu,%lu\n", how, run_screen->range_from[0], run_screen->range_from[1]);
 	fflush(stdout);
 
 	/* The selected text is the primary selection. */

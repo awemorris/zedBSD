@@ -27,12 +27,19 @@ its interrupt line, and
 .TP
 .B local-mac-address
 the interface's address, six bytes.
-Without it, or when it is a group address or all zeros, the address is made of
+The boot loader fills in a property that is all zeros, as it is on the card a
+build makes, with
+.B 02:4d
+followed by the CRC-32 of the SD card's identification register.
+Two boards that start from cards written with the same image so have different
+addresses, and the address goes with the card to another board.
+To choose an address, write it into the device tree.
+.IP
+Without the property, or when it is a group address or still all zeros, as with
+a card whose serial number is 0, the address is made of
 random bytes, marked as locally administered, anew at every boot.
 The kernel's random generator may not have much to draw on that early, so
-another board may make the same address; give boards that share a network a
-.B local-mac-address
-each.
+another board may make the same address.
 .SS The link
 The PHY's management bus is not wired to the chip, so the driver cannot ask
 the PHY for the link.

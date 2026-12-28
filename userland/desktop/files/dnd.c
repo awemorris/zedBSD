@@ -23,6 +23,8 @@
 
 #include "window.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -61,6 +63,8 @@ fm_dnd_start(
 	char *text;
 	size_t uris_length;
 	size_t text_length;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 	int error;
 
 	/* With a drag already, there is none. */
@@ -92,7 +96,8 @@ fm_dnd_start(
 
 	/* Succeeded: the compositor carries it from the window's surface, with its own badge. */
 	window->dragging = 1;
-	fm_log("DND start items=%lu bytes=%lu", (unsigned long)count, (unsigned long)uris_length);
+	said_length = typed_log_bytes(length_room, uris_length);
+	fm_log("DND start items=%lu%s", (unsigned long)count, said_length);
 	return 0;
 }
 
@@ -150,6 +155,8 @@ fm_dnd_receive_content(
 	unsigned type;
 	size_t length;
 	char *data;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 	int error;
 
 	/* Nothing yet. */
@@ -179,7 +186,8 @@ fm_dnd_receive_content(
 		return error;
 
 	/* Succeeded: the file written. */
-	fm_log("DND content path=%s bytes=%lu type=%u", path, (unsigned long)length, type);
+	said_length = typed_log_bytes(length_room, length);
+	fm_log("DND content path=%s%s type=%u", path, said_length, type);
 	return 0;
 }
 
@@ -196,6 +204,8 @@ fm_dnd_receive(
 	unsigned type;
 	size_t length;
 	char *text;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 	int error;
 
 	/* Nothing yet. */
@@ -220,7 +230,8 @@ fm_dnd_receive(
 		return error;
 
 	/* Succeeded: the paths dropped. */
-	fm_log("DND receive bytes=%lu items=%lu", (unsigned long)length, (unsigned long)*count);
+	said_length = typed_log_bytes(length_room, length);
+	fm_log("DND receive%s items=%lu", said_length, (unsigned long)*count);
 	return 0;
 }
 

@@ -291,7 +291,7 @@ page_import_map_integrity_ok(
 	at = import_search(&map->integrity, wb_buffer_string(&serialized), &found);
 	if (found) {
 		rule = wb_vector_at(&map->integrity, at);
-		matches = page_integrity_matches(rule->address, bytes, length);
+		matches = wb_integrity_matches(rule->address, bytes, length);
 	}
 	wb_buffer_release(&serialized);
 
@@ -742,7 +742,8 @@ import_keys(
 			return status;
 		if (!found || (attributes & VM_PROPERTY_ENUMERABLE) == 0U)
 			continue;
-		*(vm_value *)wb_vector_at(keys, kept) = key;
+		/* Read again: the look at the attributes may have moved the key, and the caller pins the vector alone. */
+		*(vm_value *)wb_vector_at(keys, kept) = *(vm_value *)wb_vector_at(keys, index);
 		kept++;
 	}
 	keys->count = kept;

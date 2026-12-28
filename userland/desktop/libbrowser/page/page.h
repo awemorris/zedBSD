@@ -1677,7 +1677,14 @@ void page_import_map_release(struct page_import_map *map);
  */
 int page_script_decode_text(const struct dom_element *element, const char *mime, size_t mime_length,
     const unsigned char *bytes, size_t length, struct wb_units *out);
-int page_integrity_matches(const char *metadata, const unsigned char *data, size_t length);
+/* Copies an element's integrity attribute as UTF-8 (*metadata is NULL when it has none, or an empty one); the caller frees it.  Returns 0 or ENOMEM (integrity.c). */
+int page_integrity_attribute(const struct dom_element *element, char **metadata);
+/*
+ * Judges the bytes of a script or a style sheet by the integrity metadata asked for (NULL: none).  readable tells whether
+ * the response may be read (of its origin's own, or allowed by CORS); url is what the message names.  Returns 0, or
+ * EACCES with the reason on the window's console (a NULL window says nothing) (integrity.c).
+ */
+int page_integrity_judge(struct bind_window *window, const char *metadata, int readable, const char *url, const unsigned char *data, size_t length);
 int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
 /* Keeps a parser-inserted deferred script of a window, with its src, until the document is parsed (script.c). */
 int page_script_defer(struct page *page, struct bind_window *window, struct dom_element *script, struct vm_string *src);
@@ -1696,7 +1703,7 @@ int page_deferred_run(struct page *page, struct bind_window *window);
 /* Drops the deferred scripts still waiting, with their roots (script.c). */
 void page_deferred_release(struct page_modules *m);
 /* Fetches and runs a frame's external classic script, in the script scope the caller entered (frame-load.c). */
-int page_frame_script_run(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int *failed);
+int page_frame_script_run(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, const char *integrity, int *failed);
 int page_parse_abort(struct page *page);
 void page_scripts_abort(struct page *page);
 /* Gives up what waits for the parse of a window's document that a script's open replaces (script.c). */
@@ -2705,6 +2712,12 @@ int page_script_cors_fill(const char *origin, int cors, const char *location, st
 int page_script_fetch_cors_now(struct page *page, struct bind_window *window, struct dom_element *element, int cors, const char *location, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
 /* What the page may be told of a classic script's errors (a BIND_SCRIPT_*): cors its CORS mode, location where it was fetched from, origin_changes net_response's count. */
 int page_script_disclosure(int cors, const char *location, int origin_changes);
+/*
+ * Judges the bytes of a classic script by the integrity its element asked for (NULL: none).  cors is its CORS mode, url
+ * the URL its response came from and origin_changes the redirects that changed origin: one of another origin that was
+ * not asked for with CORS cannot be judged.  Returns 0, EACCES or ENOMEM.
+ */
+int page_script_integrity(struct page *page, struct bind_window *window, const char *metadata, int cors, const char *url, int origin_changes, const unsigned char *data, size_t length);
 /* The Blob of an object URL (blob:...) as a classic script's response: its bytes, the URL, its type and the status. */
 int page_script_fetch_blob(struct page *page, struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
 /* Declared MIME essence selects a supported native document kind; failures preserve content. */

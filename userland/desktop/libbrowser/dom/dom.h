@@ -1100,6 +1100,9 @@ struct dom_document {
 	uint32_t font_scope;
 	uint32_t font_sheets;
 	size_t font_sheet_count;
+	/* As a frame's document: no style element of it had an @import rule at the generation style_imports_generation. */
+	int style_imports_none;
+	uint32_t style_imports_generation;
 	/* Whether the page judges which elements with content-visibility auto are near the viewport (else the content of all is shown). */
 	uint8_t auto_judged;
 	/* The summary of the changes recorded since the style and layout last read them (change.c). */

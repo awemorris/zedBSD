@@ -302,6 +302,7 @@ static int prelude_form_type(const char *type);
 static int prelude_header_line(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_decode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_decode_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_integrity_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_choice_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, const char *const *names, int name_count, int *choice);
 
 /* parseURL(input, base): the parts of the URL as an array of strings, or null when it does not parse; a TypeError when either is not a string. */
@@ -4307,6 +4308,7 @@ prelude_frame_holds(
 	struct dom_element *element;
 	struct dom_node *node;
 	struct vm_cell *cell;
+	const struct vm_realm *context;
 	vm_value element_value;
 	vm_value window_value;
 
@@ -4330,6 +4332,11 @@ prelude_frame_holds(
 	element = (struct dom_element *)node;
 	cell = vm_value_as_cell(window_value);
 	if (vm_same_object(vm_value_cell(cell), vm_value_cell(element->frame_window)) || vm_same_object(vm_value_cell(cell), vm_value_cell(element->frame_proxy)))
+		*result = VM_VALUE_TRUE;
+
+	/* A window that has become the window of the document shown is the frame's too; an element out of its document has none. */
+	context = (const struct vm_realm *)element->child_context;
+	if (context != NULL && context->shown != NULL && vm_same_object(vm_value_cell(cell), vm_value_cell(&context->shown->cell)))
 		*result = VM_VALUE_TRUE;
 
 	/* Succeeded: the answer is reported. */
@@ -11740,6 +11747,53 @@ prelude_decode_text(
 }
 
 /*
+ * integrityMatches(metadata, buffer): whether the bytes of an ArrayBuffer, typed array or DataView match integrity
+ * metadata (wb_integrity_matches).  Another value than bytes throws a TypeError.
+ */
+static int
+prelude_integrity_matches(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_string *string;
+	struct wb_buffer metadata;
+	unsigned char *bytes;
+	size_t length;
+	int matches;
+	int typed;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The metadata as text. */
+	status = bind_to_string(realm, js_argument(args, count, 0), &string);
+	if (status != 0)
+		return status;
+
+	/* Only bytes have a digest. */
+	bytes = NULL;
+	length = 0;
+	typed = js_typed_bytes(js_argument(args, count, 1), &bytes, &length);
+	if (!typed)
+		return vm_throw_type_error(realm, "Only bytes can be judged by integrity metadata.");
+
+	/* Whether they match. */
+	wb_buffer_init(&metadata);
+	status = vm_string_to_utf8(string, &metadata);
+	if (status != 0) {
+		wb_buffer_release(&metadata);
+		return status;
+	}
+	matches = wb_integrity_matches(wb_buffer_string(&metadata), bytes, length);
+	wb_buffer_release(&metadata);
+	*result = vm_value_boolean(matches);
+	return 0;
+}
+
+/*
  * Follows a hyperlink a script clicked (an a or area element, or SVG's a).
  *
  * The prelude's function navigates to the link's URL; an exception it throws
@@ -12823,6 +12877,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "decodeText", 3, prelude_decode_text, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "decodeText", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "integrityMatches", 2, prelude_integrity_matches, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "integrityMatches", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fire", 3, prelude_fire, NULL, &function);
 	if (status == 0)

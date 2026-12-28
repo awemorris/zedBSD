@@ -55,8 +55,9 @@ static int window_fire_svg_loads(struct bind_window *window);
 static double window_date_clock(struct vm_realm *realm);
 static int window_queue_microtask(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_message_transfer(struct vm_realm *realm, const vm_value *args, unsigned count, vm_value *list);
-static int window_message_ports(struct vm_realm *realm, struct vm_realm *home, const vm_value *args, unsigned count, vm_value *ports);
-static int window_message_write(struct vm_realm *realm, struct bind_window *sender, const vm_value *args, unsigned count, struct bind_tape *tape);
+static int window_message_takes_buffer(struct vm_realm *realm, vm_value list, int *takes);
+static int window_message_ports(struct vm_realm *realm, struct vm_realm *home, vm_value list, vm_value *ports);
+static int window_message_write(struct vm_realm *realm, struct bind_window *sender, vm_value value, vm_value list, struct bind_tape *tape, int *kept);
 static int window_post_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_inner_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_inner_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -4237,6 +4238,54 @@ window_message_transfer(
 }
 
 /*
+ * Tells whether a message to a window of the sender's own origin has to be copied for its transfer list: one that takes
+ * an ArrayBuffer away from the sender does (the receiver's has the bytes), and so does a list that is no array, which
+ * only the writer reads.
+ */
+static int
+window_message_takes_buffer(
+	struct vm_realm *realm,
+	vm_value list,
+	int *takes)
+{
+	vm_value item;
+	vm_value length;
+	uint32_t index;
+	int is_object;
+	size_t mark;
+	int status;
+
+	/* No list takes nothing. */
+	*takes = 0;
+	is_object = vm_value_is_object(list);
+	if (!is_object)
+		return 0;
+
+	/* What is no array is the writer's to read. */
+	if (vm_object_of(list)->kind != VM_KIND_ARRAY) {
+		*takes = 1;
+		return 0;
+	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &list);
+	vm_pin_local(realm->heap, &item);
+	vm_pin_local(realm->heap, &length);
+
+	/* An array's items, until an ArrayBuffer of any window's. */
+	status = vm_get(realm, list, vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length);
+	for (index = 0; status == 0 && !*takes && (double)index < vm_value_as_number(length); index++) {
+		status = vm_get(realm, list, vm_value_int32((int32_t)index), &item);
+		if (status == 0 && vm_value_is_object(item))
+			*takes = vm_object_of(item)->kind == VM_KIND_ARRAY_BUFFER;
+	}
+
+	/* Succeeded, or what a getter of the array threw. */
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
  * Makes the array of the objects a postMessage call transfers to a window of the sender's own origin.  The objects are
  * kept as they are (a transferred port stays usable in both windows); an empty array when there are none.  The list is
  * read in the realm of the script that asked, and the array is made in the home realm (the receiver's: the receiver must
@@ -4246,11 +4295,9 @@ static int
 window_message_ports(
 	struct vm_realm *realm,
 	struct vm_realm *home,
-	const vm_value *args,
-	unsigned count,
+	vm_value list,
 	vm_value *ports)
 {
-	vm_value list;
 	vm_value items[16];
 	vm_value item;
 	vm_value length_value;
@@ -4268,12 +4315,9 @@ window_message_ports(
 		items[slot] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(realm->heap, items, 16U);
 	vm_pin_local(realm->heap, &length_value);
-	vm_pin_local(realm->heap, &list);
+	vm_pin_argument(realm->heap, &list);
 
-	/* The list the call gave, then its items. */
-	status = window_message_transfer(realm, args, count, &list);
-	if (status != 0)
-		return vm_pin_return(realm->heap, mark, status);
+	/* The items of the list the call gave. */
 	used = 0;
 	if (vm_value_is_object(list)) {
 		status = vm_get(realm, list, vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length_value);
@@ -4296,43 +4340,44 @@ window_message_ports(
 }
 
 /*
- * Writes a message for a window of another origin into a tape: the value and the transfer list are written by the
- * sender's remote prelude, as a message to a window of another agent is.  A value that cannot be cloned throws, and
- * so does a sender whose prelude cannot run.  Nothing of the receiver is run here.
+ * Writes a message into a tape: the value and the transfer list are written by the sender's remote prelude, as a
+ * message to a window of another agent is.  A value that cannot be cloned throws, and so does a sender whose prelude
+ * cannot run.  Nothing of the receiver is run here.  With kept not NULL (the sender and the receiver are of one origin)
+ * the writer may leave the message to go as it is, and *kept says so.
  */
 static int
 window_message_write(
 	struct vm_realm *realm,
 	struct bind_window *sender,
-	const vm_value *args,
-	unsigned count,
-	struct bind_tape *tape)
+	vm_value value,
+	vm_value list,
+	struct bind_tape *tape,
+	int *kept)
 {
 	struct vm_cell *root;
-	vm_value pass[2];
+	vm_value pass[5];
 	int list_cell;
 	size_t mark;
 	int status;
 
-	/* The sender's prelude runs before anything of the message is looked at. */
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	pass[0] = value;
+	pass[1] = list;
+	pass[2] = VM_VALUE_UNDEFINED;
+	pass[3] = VM_VALUE_UNDEFINED;
+	pass[4] = VM_VALUE_TRUE;
+	vm_pin_local_values(realm->heap, pass, 5U);
+
+	/* The sender's prelude runs before anything of the message is copied. */
 	status = bind_remote_ready(sender);
 	if (status != 0) {
 		if (status != VM_TERMINATED)
 			status = bind_throw_dom(realm, "DataCloneError", "Failed to execute 'postMessage' on 'Window': the message could not be cloned.");
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(realm->heap);
-	pass[0] = VM_VALUE_UNDEFINED;
-	pass[1] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(realm->heap, pass, 2U);
-
-	/* The value and the transfer list the call gave; a list read from the options is kept while it is written. */
-	pass[0] = js_argument(args, count, 0);
-	status = window_message_transfer(realm, args, count, &pass[1]);
-	if (status != 0)
-		return vm_pin_return(realm->heap, mark, status);
+	/* A list read from the options is kept while it is written. */
 	root = NULL;
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
@@ -4342,7 +4387,10 @@ window_message_write(
 		root = vm_value_as_cell(pass[1]);
 
 	/* The writer is the sender's: what it throws is thrown in the realm that handles the call. */
-	status = bind_remote_write(realm, sender, pass, 2U, tape);
+	if (kept != NULL)
+		status = bind_remote_write_or_keep(realm, sender, pass, 5U, tape, kept);
+	else
+		status = bind_remote_write(realm, sender, pass, 2U, tape);
 	vm_heap_remove_root(realm->heap, &root);
 	return vm_pin_return(realm->heap, mark, status);
 }
@@ -4372,7 +4420,8 @@ window_post_message(
 /*
  * Queues a message for the target Window, which the sender posts: the event, the timer and the origin are the
  * target's, the options and the ports are read in the realm given (the one whose script asked).  Unless the sender,
- * the window of that realm and the target are of one origin, the value and the ports are copied into the target's heap.
+ * the window of that realm and the target are of one origin, the value and the ports are copied into the target's heap;
+ * so they are when the message takes an ArrayBuffer away from the sender, unless it holds what the copy cannot carry.
  */
 int
 bind_window_post(
@@ -4393,6 +4442,7 @@ bind_window_post(
 	struct bind_tape tape;
 	vm_value message;
 	vm_value message_ports;
+	vm_value list;
 	vm_value option;
 	vm_value event_value;
 	vm_value source;
@@ -4401,6 +4451,8 @@ bind_window_post(
 	int option_cell;
 	int allowed;
 	int copied;
+	int may_keep;
+	int kept;
 	int status;
 	unsigned registered;
 	size_t mark;
@@ -4409,6 +4461,7 @@ bind_window_post(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &event_value);
+	vm_pin_local(realm->heap, &list);
 	vm_pin_local(realm->heap, &message);
 	vm_pin_local(realm->heap, &message_ports);
 	vm_pin_local(realm->heap, &option);
@@ -4465,15 +4518,27 @@ bind_window_post(
 	}
 
 	/*
-	 * Unless the sender, the window of the realm that handles the call and the target are all of one origin, the target
-	 * gets a copy made of its own objects.  A value that cannot be cloned throws whatever the target origin is, and the
-	 * ports and buffers of the transfer list leave the sender before the origin is judged.
+	 * Unless the sender, the window of the realm that handles the call and the target are all of one origin, or when an
+	 * ArrayBuffer is transferred, the target gets a copy made of its own objects.  A value that cannot be cloned throws
+	 * whatever the target origin is, and the ports and buffers of the transfer list leave the sender before the origin is
+	 * judged.  Between windows of one origin a message the copy cannot carry goes as it is.
 	 */
 	message = js_argument(args, count, 0);
 	message_ports = VM_VALUE_UNDEFINED;
+	status = window_message_transfer(realm, args, count, &list);
+	if (status != 0)
+		goto cleanup;
 	copied = !bind_origin_same(&sender->origin, &window->origin) || !bind_origin_same(&bind_window_of(realm)->origin, &window->origin);
+	may_keep = 0;
+	kept = 0;
+	if (!copied) {
+		status = window_message_takes_buffer(realm, list, &copied);
+		if (status != 0)
+			goto cleanup;
+		may_keep = copied;
+	}
 	if (copied) {
-		status = window_message_write(realm, sender, args, count, &tape);
+		status = window_message_write(realm, sender, message, list, &tape, may_keep ? &kept : NULL);
 		if (status != 0)
 			goto cleanup;
 
@@ -4483,10 +4548,16 @@ bind_window_post(
 			goto cleanup;
 		}
 
-		/* Read at once, into the target's realm: what fails there drops the message and is not the sender's to hear of. */
-		status = bind_remote_read(window, &tape, &roots[4], &message, &message_ports);
-		if (status != 0 || roots[4] == NULL)
-			goto cleanup;
+		/*
+		 * A kept message goes on as one that was never copied.  Else the copy is read at once, into the target's realm:
+		 * what fails there drops the message and is not the sender's to hear of.
+		 */
+		copied = !kept;
+		if (copied) {
+			status = bind_remote_read(window, &tape, &roots[4], &message, &message_ports);
+			if (status != 0 || roots[4] == NULL)
+				goto cleanup;
+		}
 	} else if (!allowed) {
 		status = 0;
 		goto cleanup;
@@ -4535,7 +4606,7 @@ bind_window_post(
 	if (copied) {
 		event->ports = message_ports;
 	} else {
-		status = window_message_ports(realm, window->realm, args, count, &event->ports);
+		status = window_message_ports(realm, window->realm, list, &event->ports);
 	}
 	vm_heap_barrier_value(realm->heap, &event->cell, event->ports);
 	if (status != 0)

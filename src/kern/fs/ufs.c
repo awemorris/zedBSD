@@ -50,6 +50,7 @@
 #include <kern/inode.h>
 #include <kern/quota.h>
 #include <kern/kcrt.h>
+#include <hal/hal.h>
 
 #include <uapi/errno.h>
 #include <limits.h>
@@ -74,6 +75,9 @@
 #define UFS_MAGIC			0x19540119U
 #define UFS_DINODE_SIZE			256U
 #define UFS_ROOT_INO			2U
+/* The files with blocks past their end that a mount's reclaim worker holds at once. */
+#define UFS_TAILS			64U
+
 #define UFS_NDADDR			12U
 #define UFS_NIADDR			3U
 #define UFS_DIRBLKSIZ			512U
@@ -244,10 +248,52 @@
 /*
  * The staging buffers of a mount's scratch pool: the deepest undoing of a
  * change holds four at once (a directory block and its original, an inode
- * block and the superblock's summaries), and two more let a writer of file
- * data's inode go on beside it.
+ * block and the superblock's summaries), two more let a writer of file
+ * data's inode go on beside it, two stand in when the heap refuses a
+ * file's partial block or an indirect block, and one stands in for a
+ * truncate's walk of the indirect blocks and its tail block.
  */
-#define UFS_SCRATCH_SLOTS	6U
+#define UFS_SCRATCH_SLOTS	9U
+
+/* What the sectors of a write are. */
+enum ufs_write_kind {
+	UFS_WRITE_METADATA,
+	/* A file's bytes, which never take the journal's reserved lines. */
+	UFS_WRITE_CONTENT,
+	/*
+	 * A file's bytes the caller can take back: when a line cannot be had
+	 * the write is refused rather than sent past the cache.
+	 */
+	UFS_WRITE_CONTENT_REFUSABLE
+};
+
+/*
+ * The mount's staging buffers, one role each.  A role's buffer is used
+ * only under the lock it names, so no two threads use it at once and no
+ * memory is asked for.
+ */
+enum ufs_stage {
+	/* The superblock's summaries, under the mount lock. */
+	UFS_STAGE_SUPER,
+	/* An inode's block, under the mount lock. */
+	UFS_STAGE_INODE,
+	/* Three directory blocks, under the namespace lock: a new name's two and a grown directory's one. */
+	UFS_STAGE_DIRECTORY,
+	UFS_STAGE_ORIGINAL,
+	UFS_STAGE_GROW,
+	/* A pinned run merged into whole disk blocks, under the journal lock. */
+	UFS_STAGE_MERGE,
+	/* A file's partial block, under the content staging lock, when the heap gives none. */
+	UFS_STAGE_CONTENT,
+	/* An indirect block, under the pointer staging lock, when the heap gives none. */
+	UFS_STAGE_POINTER,
+	/*
+	 * A truncate's indirect block of each level and its tail block, under
+	 * the truncate staging lock, when the heap gives none.  Only this
+	 * role's buffer is UFS_NIADDR + 1 blocks long.
+	 */
+	UFS_STAGE_TRUNC
+};
 /*
  * How long the commits may keep failing for want of memory, in milliseconds,
  * before the volume stops taking writes.
@@ -273,6 +319,11 @@
  * the blocks the journal holds back as freed (j3_retry_nospace).
  */
 #define J3_NOSPACE_WAIT_MS	5000U
+/*
+ * The blocks the worker must have freed past files' ends before such an
+ * allocation stops waiting for it, while files are still to be worked on.
+ */
+#define J3_NOSPACE_TAIL_BLOCKS	256U
 /* The entries users' unlinks may leave queued for the reclaim worker before an unlink waits. */
 #define J3_RECLAIM_QUEUE_MAX	1024U
 /* How many times, and how far apart, a discard after a stop tries again to drop busy lines. */
@@ -484,6 +535,8 @@ struct ufs_j3_op {
 	struct ufs_j3_budget left;
 	int active;
 	int soft_fail;
+	/* The thread's mark on the journal's reserve while the operation is in flight (not a nested one). */
+	struct buf_reserve_use use;
 };
 
 /*
@@ -502,6 +555,8 @@ struct ufs_j3_waiter {
 	struct wait_queue wake;
 	/* Set by the thread that admitted the waiter on its behalf (j3_admit_waiters). */
 	int admitted;
+	/* Set while the waiter sleeps on the reserve's queue for lines to return. */
+	int returning;
 };
 
 /*
@@ -540,11 +595,11 @@ struct ufs_j3_reclaim {
  * The reclaim worker's control block, taken apart from the mount's state
  * so that the worker can say it ended without touching the state after:
  * it holds two references, the worker's and the teardown's, and the last
- * one let go gives it back.  The private inode and the truncate's staging
- * the worker reclaims through are taken once, with the block.  The worker
- * is handed the block itself, and finds the mount's state through it: the
- * teardown may take the block off the journal before the worker first
- * runs, and the state lives until the worker says it ended.
+ * one let go gives it back.  The private inode the worker reclaims through
+ * is taken once, with the block.  The worker is handed the block itself,
+ * and finds the mount's state through it: the teardown may take the block
+ * off the journal before the worker first runs, and the state lives until
+ * the worker says it ended.
  */
 struct ufs_j3_worker {
 	struct ufs_mount_state *ms;
@@ -553,7 +608,6 @@ struct ufs_j3_worker {
 	unsigned refs;
 	int exited;
 	struct ufs_inode_info *owner;
-	uint8_t *staging;
 };
 
 /*
@@ -587,6 +641,10 @@ struct ufs_j3_stats {
 	uint64_t reclaim_done;
 	uint64_t reclaim_retry;
 	uint64_t reclaim_lost;
+	/* The blocks the worker freed past files' ends, the files it finished, and those it let go. */
+	uint64_t tail_blocks;
+	uint64_t tail_done;
+	uint64_t tail_lost;
 	uint64_t scan_queued;
 	uint64_t scan_inline;
 	uint64_t scan_overlap;
@@ -631,6 +689,10 @@ struct ufs_j3_stats {
 	uint64_t sync_stopped_errors;
 	/* The truncate steps that stopped because the next block would not fit what was left. */
 	uint64_t trunc_budget_stops;
+	/* The truncate steps that stopped after a block had taken a reserved line. */
+	uint64_t trunc_reserve_stops;
+	/* The first waiter's sleeps for lines of the reserve to return. */
+	uint64_t begin_wait_return;
 	/*
 	 * The allocations that found no free block and committed to give the
 	 * freed blocks back (and the ones that waited for the reclaim worker
@@ -708,10 +770,16 @@ struct ufs_j3 {
 	uint32_t block_sectors;
 	uint32_t header_sectors;
 	uint32_t slot_sectors;
-	/* The most sectors, ranges and descriptor sectors a transaction may take. */
+	/*
+	 * The most sectors, ranges and descriptor sectors the layout has room
+	 * for.  A writer takes less of them on a disk of blocks larger than a
+	 * sector (geometry, j3_writer_limits()).
+	 */
 	uint32_t payload_max;
 	uint32_t ranges_max;
 	uint32_t desc_sectors_max;
+	/* The sectors in a block of the disk the volume lives on, one on a disk of 512-byte blocks. */
+	uint32_t disk_sectors;
 	/* The runs of disk sectors the file occupies, in file order. */
 	struct ufs_j3_extent *extents;
 	unsigned extent_count;
@@ -808,6 +876,12 @@ struct ufs_j3 {
 	struct ufs_j3_zero_batch *ordered_zero_batch;
 	struct wait_queue ordered_idle;
 	/*
+	 * ordered_pages is set while a page run may be in either table, so
+	 * that a read of a file asks the tables only then.  Written under the
+	 * journal lock, read without it.
+	 */
+	int ordered_pages;
+	/*
 	 * The closer of the transaction a close is making (close_kind, set by
 	 * j3_commit() for the close it makes, J3_CLOSE_OTHER otherwise) and of
 	 * the closed transaction (closed_kind), for the counts of the seal's
@@ -835,15 +909,20 @@ struct ufs_j3 {
 	uint64_t pace_last_us;
 
 	/*
-	 * A descriptor of the largest size, taken when the journal opens,
-	 * which a close takes when the kernel has no memory for one, so that
-	 * a commit goes through while memory is short (the mount's and the
-	 * unmount's commits in place among them).  spare_descriptor_busy is set
-	 * while the running or the closed transaction holds it.  Under the
-	 * journal lock.
+	 * A descriptor of the largest size, in whole blocks of the disk, taken
+	 * when the journal opens: every close builds its descriptor here, so
+	 * that a commit takes no memory.  One commit is closed at a time, and
+	 * closed_descriptor points here while it waits for its seal.  Under
+	 * the journal lock.
 	 */
-	uint8_t *spare_descriptor;
-	int spare_descriptor_busy;
+	uint8_t *descriptor_stage;
+
+	/*
+	 * A block of the disk the commit record is written with, when the disk's
+	 * blocks are larger than a sector, so that its write takes no memory.
+	 * The finisher's, as closed_staging is.
+	 */
+	uint8_t *record_block;
 
 	/*
 	 * The operation gate (ufs-j3-gate.h).  gate is set while begins are
@@ -874,6 +953,12 @@ struct ufs_j3 {
 	struct ufs_j3_waiter *admit_tail;
 	struct ufs_j3_budget head_budget;
 	unsigned freed_max;
+	/* The lines set aside for the journal (buf_reserve_open()), and whether the volume starts on a line. */
+	struct buf_reserve *reserve;
+	int lines_aligned;
+	/* What the tables of ranges and the descriptor were taken for (j3_tables_alloc()). */
+	uint32_t ranges_room;
+	uint32_t desc_room;
 
 	/*
 	 * The reclaim worker and its queue.  reclaim_count entries wait from
@@ -901,6 +986,20 @@ struct ufs_j3 {
 	struct wait_queue reclaim_wake;
 	struct wait_queue reclaim_idle;
 	struct ufs_j3_worker *worker;
+	/*
+	 * The named files with blocks past their end, which the worker frees
+	 * a step at a time once its queue is empty; each holds a namespace
+	 * reference.  tail_running is set while the worker works on one, and
+	 * tail_hold once an unmount stops further steps.  tail_stalled marks
+	 * a round in which no file got further, after which the next one waits
+	 * until tail_retry_at.
+	 */
+	struct inode *tails[UFS_TAILS];
+	unsigned tail_count;
+	unsigned tail_running;
+	int tail_hold;
+	int tail_stalled;
+	uint64_t tail_retry_at;
 	int hooked;
 	int read_poisoned;
 	int clean_written;
@@ -996,6 +1095,14 @@ struct ufs_orphan_state {
 	unsigned scan_inline;
 	unsigned scan_overlap;
 	int inline_done;
+	/*
+	 * The numbers of the named files the scan found blocks past the end
+	 * of, for the reclaim worker to free (j3_tail_collect()); overflow is
+	 * set when one could not be noted.
+	 */
+	uint32_t tails[UFS_TAILS];
+	unsigned tail_count;
+	int tail_overflow;
 };
 
 /* Share internal object layouts with production-linked lifetime fixtures. */
@@ -1028,20 +1135,30 @@ struct ufs_mount_state {
 	struct mutex journal_lock;
 	uint8_t *cg;
 	/*
-	 * The scratch pool: UFS_SCRATCH_SLOTS staging buffers taken at mount,
-	 * each scratch_bytes long (a block, or the superblock when that is
-	 * larger), which the metadata writers fall back on when the kernel
-	 * has no memory for a staging buffer of their own.  The undoing of a
-	 * change that failed for want of memory writes inodes, directory
-	 * blocks, cylinder groups and the superblock's summaries back, and
-	 * must not need fresh memory to do it; one such chain holds at most
-	 * four buffers at once.  Bit n of scratch_busy is set while a writer
-	 * holds slot n; it is set with an atomic exchange, since not every
-	 * writer holds the mount lock.
+	 * The metadata writers' staging buffers (enum ufs_stage), taken at
+	 * mount, each scratch_bytes long (a block, or the superblock when that
+	 * is larger) but the truncate's.  The undoing of a change writes inodes, directory blocks,
+	 * cylinder groups and the superblock's summaries back, and must not
+	 * need fresh memory to do it, so no writer asks the kernel for one.
+	 * scratch_held tells a test build whether a role is in use.
 	 */
 	uint8_t *scratch[UFS_SCRATCH_SLOTS];
 	size_t scratch_bytes;
-	unsigned scratch_busy;
+	uint8_t scratch_held[UFS_SCRATCH_SLOTS];
+	/*
+	 * Who holds the truncate, the content and the pointer staging.  Their
+	 * holders wait only for the device and the mount's inner locks, and
+	 * begin no journal operation: truncate before content before pointer,
+	 * all after the inode's locks and before the mount lock.
+	 */
+	struct mutex trunc_stage_lock;
+	struct mutex content_stage_lock;
+	struct mutex pointer_stage_lock;
+	/* A block of zeroes for new blocks, only read. */
+	uint8_t *zero;
+	/* The mount thread's use of the journal's reserve, while mount_marked. */
+	struct buf_reserve_use mount_use;
+	int mount_marked;
 	struct buf_view cg_view;
 	unsigned cg_valid;
 	unsigned cg_dirty;
@@ -1110,6 +1227,16 @@ struct ufs_inode_info {
 	struct ufs_j3_reclaim *reclaim_entry;
 	int trunc_active;
 	int gate_waiting;
+	/*
+	 * What may lie past the end of a regular file: blocks attached past
+	 * it (past_end_blocks), or bytes past it in the last block that the
+	 * disk does not hold as zeroes (past_end_bytes).  While either is set,
+	 * the file's length is not raised before past_end_settle() has cleared
+	 * it.  1 is possibly, 0 is known not; both are 1 for an inode read
+	 * from the disk.  Under the inode's I/O lock, atomic.
+	 */
+	int past_end_blocks;
+	int past_end_bytes;
 };
 
 /*
@@ -1168,6 +1295,30 @@ struct ufs_truncate_walk {
 /* A truncate of the reclaim worker, and one whose logical failures leave the volume writing. */
 #define J3_TRUNC_WORKER		0x1U
 #define J3_TRUNC_SOFT		0x2U
+
+/*
+ * One truncate (ufs_truncate_driver): the caller's flags and the most
+ * blocks to free before the operation that reaches it is the last (0 for no
+ * limit), then what the driver did: the blocks freed, whether the file has
+ * the new size (settled) and whether it stopped at the limit with blocks
+ * left past the end (unfinished).
+ */
+struct ufs_truncate_run {
+	unsigned flags;
+	uint64_t allowance;
+	uint64_t freed;
+	int settled;
+	int unfinished;
+};
+
+/* What one step of the worker over a file's end came to (j3_tail_step). */
+enum ufs_tail_result {
+	UFS_TAIL_DONE,		/* Nothing is left past the end. */
+	UFS_TAIL_PROGRESS,	/* Blocks were freed, and more are left. */
+	UFS_TAIL_BUSY,		/* The file or the memory could not be had now. */
+	UFS_TAIL_STOPPED,	/* The volume takes no writes. */
+	UFS_TAIL_FAILED		/* The blocks cannot be freed. */
+};
 
 /*
  * Immediate compatibility scope; p011 adds bounded deferred metadata ownership.
@@ -1362,8 +1513,8 @@ static ssize_t pwrite_inode(struct inode *inode, const void *buffer, size_t leng
 static ssize_t pwrite_inode_context(struct inode *inode, const void *buffer, size_t length, off_t offset, const struct io_context *context);
 static int pwrite_retry_nospace(struct ufs_mount_state *ms, struct inode *inode, struct ufs_j3_op *op, int *op_held, uint64_t blocks_before);
 static ssize_t ufs_pwrite_context(struct file *file, const void *buffer, size_t length, off_t offset, unsigned flags, const struct ucred *credential, const struct io_context *context);
-static int write_sectors_impl(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context, int content);
-static int write_content_sectors_context(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context, uint64_t owner);
+static int write_sectors_impl(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context, enum ufs_write_kind kind);
+static int write_content_sectors_context(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context, uint64_t owner, enum ufs_write_kind kind);
 static uint64_t content_owner(const struct inode *inode);
 static void content_lost(struct mount *mountp, const struct disk_tries *tries);
 static int write_sectors_context(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context);
@@ -1396,8 +1547,17 @@ static int discard_reserved_inode(struct inode *inode);
 static int creation_unlink_group(struct inode *inode);
 static int scratch_pool_init(struct ufs_mount_state *ms);
 static void scratch_pool_free(struct ufs_mount_state *ms);
-static void *scratch_alloc(struct ufs_mount_state *ms, size_t bytes, int zero);
-static void scratch_free(struct ufs_mount_state *ms, void *buffer);
+static uint8_t *scratch_take(struct ufs_mount_state *ms, enum ufs_stage stage, int zero);
+static void scratch_give(struct ufs_mount_state *ms, enum ufs_stage stage);
+static struct mutex *stage_lock(struct ufs_mount_state *ms, enum ufs_stage stage);
+static uint8_t *stage_borrow(struct ufs_mount_state *ms, enum ufs_stage stage);
+static void stage_return(struct ufs_mount_state *ms, enum ufs_stage stage);
+static uint8_t *stage_take(struct ufs_mount_state *ms, enum ufs_stage stage);
+static void stage_give(struct ufs_mount_state *ms, enum ufs_stage stage, uint8_t *block);
+#ifdef KERN_TEST_CHECKPOINTS
+static void scratch_check(struct ufs_mount_state *ms, enum ufs_stage stage, int taking);
+#endif
+static int j3_lines_aligned(struct mount *mountp);
 static int persist_inode_locked(struct inode *);
 static int prepare_inode_locked(struct inode *inode, uint8_t *block, uint64_t *location);
 static uint64_t inode_fragment(struct inode *inode);
@@ -1414,9 +1574,10 @@ static int write_block(struct mount *mountp, uint64_t fragment, const void *buff
 static size_t content_run_bytes(struct inode *inode, uint64_t logical, uint64_t first, size_t remaining, int writing, int *mapping_error, struct ufs_bmap_memo *memo);
 static int bmap_memo(struct inode *inode, uint64_t logical, uint64_t *result, struct ufs_bmap_memo *memo);
 static int indirect_entry_memo(struct mount *mountp, uint64_t fragment, uint32_t index, uint64_t *result, struct ufs_bmap_memo *memo, unsigned level);
-static int read_content_block(struct mount *mountp, uint64_t fragment, void *buffer);
+static int read_content_block(struct mount *mountp, uint64_t fragment, void *buffer, uint32_t *map);
 static int write_content_block(struct mount *mountp, uint64_t fragment, const void *buffer, uint64_t owner);
 static int write_content_context(struct mount *mountp, uint64_t fragment, const void *buffer, const struct io_context *context, uint64_t owner);
+static int write_content_pages(struct mount *mountp, uint64_t fragment, const uint8_t *block, size_t within, size_t amount, const struct io_context *context, uint64_t owner);
 static int bit_test(const uint8_t *map, uint32_t bit);
 static int cg_block_free(const uint8_t *map, uint32_t fragment, uint32_t frag);
 static uint32_t cg_free_blocks(const struct ufs_super *super, const uint8_t *map, uint32_t start, uint32_t end, uint32_t want, uint32_t *found);
@@ -1447,6 +1608,7 @@ static int allocate_block(struct mount *mountp, uid_t uid, gid_t gid, uint64_t *
 static int allocate_indirect_block(struct inode *inode, uint64_t *result);
 static int fragment_in_volume(const struct ufs_super *super, uint64_t fragment);
 static int free_block(struct mount *mountp, uint64_t fragment, uid_t uid, gid_t gid);
+static int free_block_probe(struct mount *mountp);
 static int allocate_inode_number(struct mount *mountp, uid_t uid, gid_t gid, uint32_t *number);
 static int free_inode_number(struct mount *mountp, uint32_t number, uid_t uid, gid_t gid);
 static int release_inode_number(struct mount *mountp, uint32_t number, uid_t uid, gid_t gid, int credit);
@@ -1496,12 +1658,21 @@ static int truncate_new_block(const struct ufs_mount_state *ms, uint64_t fragmen
 static int truncate_new_group(const struct ufs_mount_state *ms, uint64_t fragment);
 static int truncate_walk_take(struct ufs_truncate_walk *walk, unsigned depth);
 static int truncate_release_entry(struct ufs_truncate_walk *walk, uint64_t root, uint8_t *block, unsigned index, uint64_t child);
+static int truncate_release_journaled(struct ufs_truncate_walk *walk, uint64_t root, uint8_t *block, unsigned index, uint64_t child);
 static int truncate_walk(struct ufs_truncate_walk *walk, uint64_t root, unsigned depth, uint64_t base, int *empty);
-static int truncate_clear_tail(struct inode *inode, off_t size, uint8_t *block);
-static int truncate_step(struct inode *inode, off_t size, uint8_t *staging, struct ufs_j3_op *op, int soft_fail, int *done);
-static int ufs_truncate_driver(struct inode *inode, off_t size, uint8_t *staging, unsigned flags);
+static int truncate_clear_tail(struct inode *inode, off_t length, uint8_t *block, int *clear);
+static uint32_t truncate_tail_start(uint32_t bsize, uint32_t keep);
+static int truncate_tail_zero(uint8_t *block, uint32_t bsize, uint32_t start, uint32_t keep, uint32_t map);
+static int truncate_tail_cached(struct inode *inode, uint64_t fragment, uint8_t *block, uint32_t keep, uint32_t start);
+static int truncate_commit_size(struct inode *inode, off_t size, uint8_t *block, int *settled, int *clear);
+static int truncate_step(struct inode *inode, off_t size, uint8_t *staging, struct ufs_j3_op *op, int soft_fail, int probe, uint64_t *freed, int *done);
+static int ufs_truncate_driver(struct inode *inode, off_t size, struct ufs_truncate_run *run);
+static void truncate_note_failure(struct inode *inode, int same_size, int settled, int error);
+static void past_end_set(struct inode *inode, int blocks, int bytes);
+static int past_end_settle(struct inode *inode);
+static int past_end_found(struct mount *mountp, const uint64_t *direct, const uint64_t *indirect, uint64_t keep, uint8_t *block, int *present);
 static int reclaim_retire(struct inode *inode);
-static int truncate_tail_direct(struct mount *mountp, uint64_t fragment, uint8_t *block, uint32_t keep, int *done);
+static int truncate_tail_direct(struct mount *mountp, uint64_t fragment, uint8_t *block, uint32_t keep, uint32_t map, int *done);
 static int ufs_truncate(struct inode *inode, off_t size);
 static enum inode_type mode_type(uint16_t mode);
 static int decode_inode_raw(struct inode *inode, const uint8_t *raw, uint32_t number, int orphan);
@@ -1649,7 +1820,12 @@ static void j3_reclaim_wait_empty(struct ufs_mount_state *ms);
 static void j3_teardown(struct ufs_mount_state *ms);
 static void j3_gate_close(struct ufs_mount_state *ms);
 static int j3_discard(struct mount *mountp, struct ufs_mount_state *ms);
-static int j3_gate_shape(struct ufs_mount_state *ms, uint64_t sectors, unsigned freed_slots, struct ufs_j3_geometry *geometry);
+static int j3_gate_shape(struct ufs_mount_state *ms, uint64_t sectors, unsigned freed_slots, struct ufs_j3_geometry *geometry, uint32_t *ranges, uint32_t *desc_sectors);
+static void j3_disk_shape(struct mount *mountp, struct ufs_j3 *j3);
+static int j3_reserve_memory(struct mount *mountp, struct ufs_mount_state *ms);
+static void j3_release_memory(struct ufs_mount_state *ms);
+static int j3_tables_alloc(struct ufs_mount_state *ms, uint32_t ranges, uint32_t desc_sectors);
+static void j3_tables_free(struct ufs_j3 *j3);
 static int j3_freed_alloc(struct ufs_j3 *j3, uint32_t groups);
 static void j3_gate_setup(struct ufs_mount_state *ms);
 static void j3_freed_add(struct ufs_mount_state *ms, uint64_t fragment);
@@ -1662,6 +1838,9 @@ static int j3_ordered_reserve(struct ufs_j3 *j3, unsigned slots, int pages);
 static void j3_ordered_add_cached(struct ufs_mount_state *ms, uint64_t sector, uint64_t count);
 static int j3_ordered_new_run(struct inode *inode, struct ufs_mount_state *ms, uint64_t logical, uint64_t first, size_t bytes, int cached);
 static void j3_ordered_wait_zeroing(struct ufs_j3 *j3, uint64_t sector, uint64_t count);
+static uint32_t j3_ordered_unwritten_map(const struct ufs_j3 *j3, uint64_t sector, uint64_t sectors);
+static uint32_t ufs_unwritten_map(struct ufs_mount_state *ms, uint64_t sector, uint64_t sectors);
+static void ufs_unwritten_find(struct ufs_mount_state *ms, uint64_t sector, uint64_t sectors, uint64_t *skip, uint64_t *length);
 static void j3_ordered_settle_all(struct ufs_j3 *j3, uint64_t sector, uint64_t count);
 static void j3_ordered_writeback_begin(struct ufs_j3 *j3, uint64_t sector, uint64_t count, struct inode_data_extent *extent);
 static void j3_ordered_write(struct ufs_mount_state *ms, struct mount *mountp, int try_lock);
@@ -1673,8 +1852,18 @@ static int j3_ordered_zero(struct mount *mountp, struct ufs_j3 *j3, uint64_t sec
 static int j3_ordered_flush_run(struct mount *mountp, uint64_t sector, uint64_t count);
 static void j3_ordered_release(struct ufs_j3 *j3);
 static int j3_room(const struct ufs_j3 *j3, uint64_t lba, uint32_t count, int hold);
+static uint32_t j3_record_sectors(const struct ufs_j3 *j3);
+static void j3_writer_limits(const struct ufs_j3 *j3, struct ufs_j3_geometry *geometry);
+static int j3_slot_write(struct mount *mountp, struct ufs_j3 *j3, uint64_t file_sector, uint32_t count, void *buffer);
+static int j3_record_write(struct mount *mountp, struct ufs_j3 *j3, uint64_t base, uint8_t commit[SECTOR_SIZE]);
 static int j3_commit_pending(const struct ufs_j3 *j3);
-static int j3_write(struct ufs_mount_state *ms, struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context, int content);
+static int j3_write(struct ufs_mount_state *ms, struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context, enum ufs_write_kind kind);
+static int j3_content_direct(struct disk *disk, uint64_t sector, uint32_t count, const void *buffer, const struct io_context *context);
+static int j3_content_line(struct disk *disk, uint64_t sector, uint32_t count, const void *buffer, const struct io_context *context);
+static int ufs_line_bounds(struct disk *disk, uint64_t sector, uint32_t *before, uint32_t *after);
+static int ufs_read_line_beneath(struct mount *mountp, uint64_t sector, uint32_t count, void *buffer);
+static int read_content_lines(struct mount *mountp, uint64_t fragment, void *buffer, uint32_t map);
+static int indirect_sector_by_line(struct mount *mountp, uint64_t fragment, uint64_t lba, uint8_t *sector);
 static int j3_geometry(struct ufs_j3 *j3);
 static int j3_write_header(struct mount *mountp, struct ufs_j3 *j3);
 static uint32_t j3_logged_ranges(const struct ufs_j3 *j3);
@@ -1689,7 +1878,6 @@ static int j3_finish_commit(struct ufs_mount_state *ms, struct mount *mountp);
 static void j3_commit_failed(struct mount *mountp, struct ufs_j3 *j3, const char *reason, int error);
 static void j3_commit_went_through(struct mount *mountp, struct ufs_j3 *j3);
 static void j3_commit_wait(struct ufs_j3 *j3);
-static void j3_descriptor_free(struct ufs_j3 *j3, uint8_t *descriptor);
 static int j3_commit_now(struct ufs_mount_state *ms, struct mount *mountp);
 static void j3_hook(void *argument);
 static int j3_super_read(struct mount *mountp, uint8_t sector[SECTOR_SIZE]);
@@ -1706,7 +1894,7 @@ static int j3_payload_apply(struct mount *mountp, struct ufs_j3 *j3, const uint8
 static int j3_replay_slot(struct mount *mountp, struct ufs_j3 *j3, unsigned slot, uint64_t sequence, uint32_t desc_sectors, uint32_t desc_sum);
 static int j3_replay_sealed(struct mount *mountp, struct ufs_j3 *j3, unsigned slot, uint64_t sequence, uint32_t desc_sectors, uint32_t desc_sum);
 static int j3_replay(struct mount *mountp, struct ufs_mount_state *ms);
-static uint64_t j3_wanted_sectors(struct mount *mountp, struct ufs_mount_state *ms, uint64_t extra_blocks);
+static int j3_wanted_sectors(struct mount *mountp, struct ufs_mount_state *ms, uint64_t extra_blocks, uint64_t *sectors);
 static int j3_locator_write(struct mount *mountp, struct ufs_j3 *j3);
 static unsigned mountp_disk_cached(struct mount *mountp);
 static int j3_file_open(struct ufs_mount_state *ms, struct inode *root, struct inode **inode);
@@ -1728,6 +1916,12 @@ static void ufs_state_free(struct ufs_mount_state *ms);
 static int ufs_quota_persist(struct mount *mountp);
 static int orphan_recover_one(struct mount *mountp, uint32_t number, const uint8_t *raw, struct ufs_inode_info *owner);
 static int orphan_scan_locked(struct mount *mountp, struct ufs_orphan_scan *scan);
+static void orphan_tail_check(struct mount *mountp, struct ufs_orphan_scan *scan, uint32_t number, const uint8_t *raw);
+static uint64_t orphan_tail_full(const struct ufs_super *super, uint64_t keep, uint32_t extattr_size);
+static void j3_tail_collect(struct mount *mountp, struct ufs_mount_state *ms);
+static void j3_tail_drop_all(struct ufs_mount_state *ms);
+static void j3_tail_work(struct ufs_mount_state *ms, unsigned *next, unsigned *stuck);
+static enum ufs_tail_result j3_tail_step(struct inode *inode, uint64_t *freed, int *error);
 static int orphan_recover(struct mount *mountp);
 static void orphan_note_device_error(struct ufs_mount_state *ms, int error);
 static int orphan_lenient_allowed(const struct ufs_mount_state *ms);
@@ -1750,6 +1944,7 @@ static void orphan_list_free(struct ufs_mount_state *ms);
 static void orphan_list_queue(struct ufs_mount_state *ms);
 static int ufs_mount_impl(struct mount *mountp);
 static int ufs_mount_steps(struct mount *mountp, const char **step);
+static void mount_restore_clean(struct mount *mountp);
 static int ufs_statvfs(struct mount *mountp, struct statvfs *result);
 static int ufs_quotactl(struct mount *mountp, struct quota_control *request);
 static int ufs_snapshotctl(struct mount *mountp, struct snapshot_control *request);
@@ -3839,16 +4034,25 @@ ufs_buf_write_pinned(
 		return 0;
 	}
 
-	/* Takes the staging the covering blocks are merged in, from the scratch pool when memory is short. */
+	/*
+	 * The covering blocks are merged in the journal's staging.  Every
+	 * write is of whole fragments, which are no smaller than a disk block,
+	 * so a run that is not whole blocks is less than a block of the
+	 * volume.
+	 */
 	bytes = (size_t)blocks * disk->d_block_size;
-	staging = scratch_alloc(ms, bytes, 0);
-	if (staging == NULL)
-		return ENOMEM;
+	if (bytes > ms->scratch_bytes) {
+#ifdef KERN_TEST_CHECKPOINTS
+		HAL_FATAL("ufs: a pinned run does not fit its staging");
+#endif
+		return EIO;
+	}
+	staging = scratch_take(ms, UFS_STAGE_MERGE, 0);
 
 	/* Reads the covering blocks as the cache holds them now. */
 	error = observed_disk_read(disk, first, blocks * per_block, staging);
 	if (error != 0) {
-		scratch_free(ms, staging);
+		scratch_give(ms, UFS_STAGE_MERGE);
 		return error;
 	}
 
@@ -3857,7 +4061,7 @@ ufs_buf_write_pinned(
 		    data,
 		    (size_t)count * UFS_SECTOR_SIZE);
 	error = buf_write_pinned(disk, block, blocks, staging, pin);
-	scratch_free(ms, staging);
+	scratch_give(ms, UFS_STAGE_MERGE);
 
 	/* Reports why the merged blocks could not be pinned. */
 	if (error != 0)
@@ -4525,7 +4729,7 @@ write_sectors_impl(
 	uint32_t count,
 	const void *buffer,
 	const struct io_context *context,
-	int content)
+	enum ufs_write_kind kind)
 {
 	struct ufs_mount_state *ms;
 	int snapshot_locked = 0;
@@ -4555,7 +4759,7 @@ write_sectors_impl(
 
 	/* The batched journal takes the write into its running transaction. */
 	if (ms != NULL && ms->j3.active) {
-		error = j3_write(ms, mountp, lba, count, buffer, context, content);
+		error = j3_write(ms, mountp, lba, count, buffer, context, kind);
 
 		/* Releases the snapshot hold the preservation took. */
 		if (snapshot_locked)
@@ -4633,7 +4837,7 @@ write_sectors_context(
 
 	/* Writes the sectors inside the mount's write epoch. */
 	io_epoch_begin(&mountp->m_write_epoch);
-	error = write_sectors_impl(mountp, lba, count, buffer, &child, 0);
+	error = write_sectors_impl(mountp, lba, count, buffer, &child, UFS_WRITE_METADATA);
 	io_epoch_end(&mountp->m_write_epoch);
 
 	/* Tells the recovery of an orphan that the device failed it. */
@@ -4650,7 +4854,9 @@ write_sectors_context(
 /*
  * Writes file content, which a batched journal does not carry, in the
  * caller's ordering context.  owner names the file the bytes are of
- * (content_owner()), or is 0 for bytes that are no file's content.
+ * (content_owner()), or is 0 for bytes that are no file's content.  kind is
+ * UFS_WRITE_CONTENT, or UFS_WRITE_CONTENT_REFUSABLE for a write that may
+ * report ENOMEM instead of going past the cache.
  */
 static int
 write_content_sectors_context(
@@ -4659,7 +4865,8 @@ write_content_sectors_context(
 	uint32_t count,
 	const void *buffer,
 	const struct io_context *context,
-	uint64_t owner)
+	uint64_t owner,
+	enum ufs_write_kind kind)
 {
 	struct io_context child;
 	int error;
@@ -4674,7 +4881,7 @@ write_content_sectors_context(
 
 	/* Writes the sectors as content inside the mount's write epoch. */
 	io_epoch_begin(&mountp->m_write_epoch);
-	error = write_sectors_impl(mountp, lba, count, buffer, &child, 1);
+	error = write_sectors_impl(mountp, lba, count, buffer, &child, kind);
 	io_epoch_end(&mountp->m_write_epoch);
 
 	/* Reports why the content could not be written. */
@@ -4838,14 +5045,18 @@ stop_writing(
 
 	/*
 	 * Clears the flag every write path tests before it touches the disk.
-	 * No wait queue is touched without its lock: whatever waits on the
-	 * journal's gate or its worker sees the stop within J3_GATE_POLL_MS.
+	 * No wait queue of the journal is touched without its lock: whatever
+	 * waits on the gate or the worker sees the stop within
+	 * J3_GATE_POLL_MS.  The reserve's queue has a lock of its own.
 	 */
 	was_writable = __atomic_exchange_n(&ms->writable, 0, __ATOMIC_ACQ_REL);
 
 	/* Another thread stopped it meanwhile, and says so. */
 	if (!was_writable)
 		return;
+
+	/* A begin waiting for lines sees the stop at once. */
+	buf_reserve_wake(ms->j3.reserve);
 
 	/* Names the disk the volume lives on. */
 	volume = "(no disk)";
@@ -5020,26 +5231,179 @@ write_block(
 	return error;
 }
 
-/* Counts populated content blocks separately from metadata operations. */
+/*
+ * Counts populated content blocks separately from metadata operations.  A
+ * page no write has reached yet reads as zeroes, like a hole; map, when it
+ * is given, takes those pages.
+ */
 static int
 read_content_block(
 	struct mount *mountp,
 	uint64_t fragment,
-	void *buffer)
+	void *buffer,
+	uint32_t *map)
 {
+	struct buf_reserve_use use;
+	uint32_t unwritten;
 	int error;
 	const struct ufs_super *s = &state(mountp)->super;
 
 	/* A fragment outside the volume reads as a hole rather than failing. */
+	unwritten = 0;
 	if (fragment != 0 && fragment < s->size &&
-	    s->frag <= s->size - fragment)
+	    s->frag <= s->size - fragment) {
 		io_stats_record(IO_UFS_CONTENT_READ, s->bsize);
+		unwritten = ufs_unwritten_map(state(mountp), fragment << s->fsbtodb, s->bsize / UFS_SECTOR_SIZE);
+	}
+	if (map != NULL)
+		*map = unwritten;
 
-	/* Reads the block the fragment names. */
-	error = read_block(mountp, fragment, buffer);
+	/* Reads the block the fragment names; a file's bytes take no reserved line. */
+	buf_reserve_enter(&use, NULL, BUF_RESERVE_OPERATION);
+	if (unwritten != 0) {
+		error = read_content_lines(mountp, fragment, buffer, unwritten);
+	} else {
+		error = read_block(mountp, fragment, buffer);
+		if (error == ENOMEM && state(mountp)->j3.active)
+			error = read_content_lines(mountp, fragment, buffer, 0);
+	}
+	buf_reserve_leave(&use);
 
 	/* Reports how the read went. */
 	return error;
+}
+
+/*
+ * Reads a block of a file a line of the leaf disk at a time, when the cache
+ * refused a line of it: each through the cache, and past it only a line the
+ * cache is refused.  A line the cache holds may be newer than the disk, so
+ * the block is never read past the cache whole.  The pages of map are zeroes
+ * and are not read.
+ */
+static int
+read_content_lines(
+	struct mount *mountp,
+	uint64_t fragment,
+	void *buffer,
+	uint32_t map)
+{
+	const struct ufs_super *s;
+	uint8_t *bytes;
+	uint64_t sector;
+	uint32_t count;
+	uint32_t done;
+	uint32_t piece;
+	uint32_t before;
+	uint32_t after;
+	int error;
+
+	s = &state(mountp)->super;
+	bytes = buffer;
+	sector = fragment << s->fsbtodb;
+	count = s->bsize / UFS_SECTOR_SIZE;
+
+	/* Takes the block's lines one at a time. */
+	for (done = 0; done < count; done += piece) {
+		error = ufs_line_bounds(mountp->m_disk, sector + done, &before, &after);
+		if (error != 0)
+			return error;
+		piece = count - done;
+		if (piece > after)
+			piece = after;
+
+		/* A page of the map is zeroes. */
+		if ((map & ((uint32_t)1U << (done / UFS_ORDERED_PAGE_SECTORS))) != 0) {
+			kern_memset(bytes + (size_t)done * UFS_SECTOR_SIZE, 0, (size_t)piece * UFS_SECTOR_SIZE);
+			continue;
+		}
+
+		/* Through the cache, and past it only when it refuses the line. */
+		error = read_metadata_sectors(mountp, sector + done, piece, bytes + (size_t)done * UFS_SECTOR_SIZE);
+		if (error == ENOMEM)
+			error = ufs_read_line_beneath(mountp, sector + done, piece, bytes + (size_t)done * UFS_SECTOR_SIZE);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the block is read. */
+	return 0;
+}
+
+/*
+ * Reports how many sectors of the line of the leaf disk that holds a sector
+ * lie before it, and how many from it to the line's end.
+ */
+static int
+ufs_line_bounds(
+	struct disk *disk,
+	uint64_t sector,
+	uint32_t *before,
+	uint32_t *after)
+{
+	struct disk *leaf;
+	uint64_t mapped;
+	uint64_t at;
+	uint32_t per_block;
+	uint32_t line_sectors;
+	int error;
+
+	/* Where the sector falls on the leaf disk. */
+	per_block = disk->d_block_size / UFS_SECTOR_SIZE;
+	error = disk_resolve_range(disk, sector / per_block, 1U, &leaf, &mapped);
+	if (error != 0)
+		return error;
+
+	/* A line is a page of the leaf disk, and no block of a disk is larger (disk_sector_supported()). */
+	at = mapped * per_block + sector % per_block;
+	line_sectors = KERN_PAGE_SIZE / UFS_SECTOR_SIZE;
+	*before = (uint32_t)(at % line_sectors);
+	*after = line_sectors - *before;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Reads sectors of one line of the leaf disk past the cache, when the cache
+ * is refused the line: it holds no copy of the line then, or a clean one once
+ * written back, so the device has its newest bytes.  Only the owner of the
+ * sectors (under its inode's locks) may ask, so that no write of them comes
+ * meanwhile.
+ */
+static int
+ufs_read_line_beneath(
+	struct mount *mountp,
+	uint64_t sector,
+	uint32_t count,
+	void *buffer)
+{
+	struct ufs_mount_state *ms;
+	uint64_t block;
+	uint32_t blocks;
+	int error;
+
+	/* A volume whose journal was discarded after a stop reads nothing. */
+	ms = state(mountp);
+	if (ms->j3.read_poisoned)
+		return EIO;
+
+	/* Writes back what a line holds meanwhile, then reads beneath it. */
+	ufs_sector_blocks(mountp->m_disk, sector, count, &block, &blocks);
+	error = buf_direct_prepare(mountp->m_disk, block, blocks, 0);
+	if (error == 0) {
+		io_stats_record(IO_UFS_READ, (uint64_t)count * UFS_SECTOR_SIZE);
+		error = disk_sector_transfer(mountp->m_disk, sector, count, buffer, 0, 1, NULL);
+	}
+
+	/* Tells the recovery of an orphan that the device failed it. */
+	orphan_note_device_error(ms, error);
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* Writes one block of file content to the volume. */
@@ -5069,7 +5433,8 @@ write_content_block(
 					      s->bsize / UFS_SECTOR_SIZE,
 					      buffer,
 					      NULL,
-					      owner);
+					      owner,
+					      UFS_WRITE_CONTENT);
 	if (error != 0)
 		return error;
 
@@ -5106,11 +5471,62 @@ write_content_context(
 		super->bsize / UFS_SECTOR_SIZE,
 		buffer,
 		context,
-		owner);
+		owner,
+		UFS_WRITE_CONTENT);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the block is written. */
+	return 0;
+}
+
+/*
+ * Writes the pages of a block that a write of amount bytes at within
+ * touches, and leaves the others to their own write.
+ */
+static int
+write_content_pages(
+	struct mount *mountp,
+	uint64_t fragment,
+	const uint8_t *block,
+	size_t within,
+	size_t amount,
+	const struct io_context *context,
+	uint64_t owner)
+{
+	int error;
+	const struct ufs_super *super;
+	size_t from;
+	size_t to;
+
+	/* Takes the geometry the fragment is measured against. */
+	super = &state(mountp)->super;
+	if (fragment == 0 ||
+	    fragment >= super->size ||
+	    super->frag > super->size - fragment) {
+		/* Failed. */
+		return EIO;
+	}
+
+	/* Rounds the bytes out to whole pages of the block. */
+	from = within - within % KERN_PAGE_SIZE;
+	to = within + amount + KERN_PAGE_SIZE - 1U;
+	to -= to % KERN_PAGE_SIZE;
+	io_stats_record(IO_UFS_CONTENT_WRITE, to - from);
+
+	/* Writes the sectors of those pages. */
+	error = write_content_sectors_context(
+		mountp,
+		(fragment << super->fsbtodb) + from / UFS_SECTOR_SIZE,
+		(uint32_t)((to - from) / UFS_SECTOR_SIZE),
+		block + from,
+		context,
+		owner,
+		UFS_WRITE_CONTENT);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the pages are written. */
 	return 0;
 }
 
@@ -5700,15 +6116,9 @@ write_super_summaries(
 	uint8_t *buffer;
 	int error;
 
-	/*
-	 * Takes the staging the superblock is written from, from the scratch
-	 * pool when the kernel has no memory, so that the undoing of a change
-	 * to a cylinder group can still write the summaries back.
-	 */
+	/* Takes the superblock's staging; the mount lock is held. */
 	ms = state(mountp);
-	buffer = scratch_alloc(ms, UFS_SBLOCK_SIZE, 0);
-	if (buffer == NULL)
-		return ENOMEM;
+	buffer = scratch_take(ms, UFS_STAGE_SUPER, 0);
 
 	/* Fills it with the summaries as they now stand. */
 	error = prepare_super_summaries(mountp, buffer);
@@ -5719,7 +6129,7 @@ write_super_summaries(
 	}
 
 	/* Gives the staging back. */
-	scratch_free(ms, buffer);
+	scratch_give(ms, UFS_STAGE_SUPER);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -5927,19 +6337,10 @@ zero_block(
 	struct ufs_mount_state *ms,
 	uint64_t fragment)
 {
-	uint8_t *zero;
 	int error;
 
-	/* Takes a block of zeroes. */
-	zero = kern_calloc(1, ms->super.bsize);
-	if (zero == NULL)
-		return ENOMEM;
-
-	/* Writes it over the new block; zeroes are no file's content. */
-	error = write_content_block(mountp, fragment, zero, 0);
-
-	/* Gives the zeroes back, written or not. */
-	kern_free(zero);
+	/* Writes the mount's block of zeroes over the new block; zeroes are no file's content. */
+	error = write_content_block(mountp, fragment, ms->zero, 0);
 
 	/* Reports why the block could not be zeroed. */
 	if (error != 0)
@@ -6354,6 +6755,20 @@ free_block(
 
 	old_total = ms->super.cstotal_nbfree;
 
+	/*
+	 * With the batched journal, the writes that can be refused come
+	 * before anything changes.
+	 */
+	if (ms->j3.active) {
+		error = free_block_probe(mountp);
+		if (error != 0) {
+			mutex_unlock(&ms->lock);
+
+			/* Failed: nothing changed. */
+			return error;
+		}
+	}
+
 	/* Marks every fragment of the block as free. */
 	for (n = 0; n < ms->super.frag; n++)
 		bit_set(map, local + n);
@@ -6403,6 +6818,43 @@ free_block(
 		return error;
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Writes the loaded cylinder group and the superblock's summaries as they
+ * are when the running transaction does not hold them yet, so that a want
+ * of room, or of a snapshot record, is met while nothing has changed and
+ * the write after the change cannot be refused for it.  The caller holds
+ * the mount lock.
+ */
+static int
+free_block_probe(
+	struct mount *mountp)
+{
+	struct ufs_mount_state *ms;
+	uint64_t fragment;
+	int held;
+	int error;
+
+	ms = state(mountp);
+	fragment = cgstart(&ms->super, ms->active_cg) + ms->super.cblkno;
+
+	/* Asks what the transaction holds. */
+	mutex_lock(&ms->j3.lock);
+	held = !truncate_new_block(ms, fragment);
+	if (held)
+		held = j3_range_present(&ms->j3, UFS_SBLOCK_OFFSET / UFS_SECTOR_SIZE, UFS_SBLOCK_SIZE / UFS_SECTOR_SIZE, 0);
+	mutex_unlock(&ms->j3.lock);
+	if (held)
+		return 0;
+
+	/* Writes both unchanged. */
+	error = write_cg(mountp);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the transaction holds them. */
 	return 0;
 }
 
@@ -6714,8 +7166,10 @@ indirect_entry_memo(
 	}
 	io_stats_record(IO_UFS_INDIRECT_WINDOW, sizeof(sector));
 
-	/* Reads the sector the entry lives in. */
+	/* Reads the sector the entry lives in; short of memory, by its whole line. */
 	error = read_metadata_sectors(mountp, lba, 1, sector);
+	if (error == ENOMEM && state(mountp)->j3.active)
+		error = indirect_sector_by_line(mountp, fragment, lba, sector);
 	if (error == 0) {
 		*result = ufs_get64(sector,
 					(size_t)(byte_offset % UFS_SECTOR_SIZE),
@@ -6731,6 +7185,62 @@ indirect_entry_memo(
 	 * Releases the common cache pin inside disk_read before returning the
 	 * pointer.
 	 */
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Reads one sector of an indirect block when reading it alone ran out of
+ * memory: the part of its line in the block is read through the cache into
+ * the pointer staging, and past it only when the cache is refused the line.
+ * On a disk whose blocks are larger than a sector a single sector needs a
+ * buffer of its own even when the cache holds the line, and only the cache
+ * has the pointers the journal has not yet written home, so the device is
+ * read only for a line the cache does not hold.
+ */
+static int
+indirect_sector_by_line(
+	struct mount *mountp,
+	uint64_t fragment,
+	uint64_t lba,
+	uint8_t *sector)
+{
+	struct ufs_mount_state *ms;
+	uint8_t *stage;
+	uint64_t first;
+	uint64_t start;
+	uint64_t end;
+	uint32_t before;
+	uint32_t after;
+	int error;
+
+	ms = state(mountp);
+	error = ufs_line_bounds(mountp->m_disk, lba, &before, &after);
+	if (error != 0)
+		return error;
+
+	/* The line's sectors that lie in the indirect block. */
+	first = fragment << ms->super.fsbtodb;
+	start = first;
+	if (lba - first > before)
+		start = lba - before;
+	end = lba + after;
+	if (end > first + ms->super.bsize / UFS_SECTOR_SIZE)
+		end = first + ms->super.bsize / UFS_SECTOR_SIZE;
+
+	/* Reads them into the staging in whole blocks and takes the sector. */
+	stage = stage_borrow(ms, UFS_STAGE_POINTER);
+	error = read_metadata_sectors(mountp, start, (uint32_t)(end - start), stage);
+	if (error == ENOMEM)
+		error = ufs_read_line_beneath(mountp, start, (uint32_t)(end - start), stage);
+	if (error == 0)
+		kern_memcpy(sector, stage + (size_t)(lba - start) * UFS_SECTOR_SIZE, UFS_SECTOR_SIZE);
+	stage_return(ms, UFS_STAGE_POINTER);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -7355,13 +7865,11 @@ bmap_ensure(
 		logical %= divisor;
 
 		/* Reads the indirect block this level is named by. */
-		block = kern_malloc(s->bsize);
-		if (block == NULL)
-			return ENOMEM;	/* Failed. */
+		block = stage_take(state(inode->i_mount), UFS_STAGE_POINTER);
 
 		error = read_block(inode->i_mount, fragment, block);
 		if (error != 0) {
-			kern_free(block);
+			stage_give(state(inode->i_mount), UFS_STAGE_POINTER, block);
 
 			return error;	/* Failed. */
 		}
@@ -7431,7 +7939,7 @@ bmap_ensure(
 					}
 				}
 
-				kern_free(block);
+				stage_give(state(inode->i_mount), UFS_STAGE_POINTER, block);
 
 				/* Failed. */
 				return error;
@@ -7453,14 +7961,14 @@ bmap_ensure(
 				  (unsigned long long)fragment,
 				  (unsigned long long)next,
 				  (unsigned)index);
-			kern_free(block);
+			stage_give(state(inode->i_mount), UFS_STAGE_POINTER, block);
 
 			/* Failed: the file's block map is corrupt. */
 			return EIO;
 		}
 
 		/* Follows the entry down to the next level. */
-		kern_free(block);
+		stage_give(state(inode->i_mount), UFS_STAGE_POINTER, block);
 		fragment = next;
 	}
 
@@ -7653,6 +8161,10 @@ read_ahead(
 	for (; logical < last && !full; logical++) {
 		if (bmap_memo(inode, logical, &fragment, memo) != 0 || fragment == 0)
 			break;
+
+		/* A block with a page no write has reached yet ends the request like a hole. */
+		if (ufs_unwritten_map(ms, fragment << super->fsbtodb, super->bsize / UFS_SECTOR_SIZE) != 0)
+			break;
 		if (run_blocks != 0 && fragment == run_first + run_blocks * super->frag && run_blocks < run_max) {
 			run_blocks++;
 			continue;
@@ -7732,6 +8244,8 @@ ufs_data_map(
 	uint64_t owned;
 	uint64_t start;
 	uint64_t sectors;
+	uint64_t skip;
+	uint64_t unwritten;
 	int error;
 
 	(void)context;
@@ -7855,9 +8369,22 @@ ufs_data_map(
 	    (start * UFS_SECTOR_SIZE + owned) % KERN_PAGE_SIZE != 0)
 		extent->flags |= INODE_DATA_SHARED_LINE;
 
-	/* A run read needs nothing more. */
-	if (how == INODE_DATA_READ)
+	/* Pages no write has reached yet read as a hole does; the run ends where they begin or end. */
+	if (how == INODE_DATA_READ) {
+		ufs_unwritten_find(ms, start, (run + UFS_SECTOR_SIZE - 1U) / UFS_SECTOR_SIZE, &skip, &unwritten);
+		if (unwritten != 0 && skip != 0) {
+			extent->length = skip * UFS_SECTOR_SIZE;
+		} else if (unwritten != 0) {
+			extent->kind = INODE_DATA_HOLE;
+			extent->sector = 0;
+			extent->flags = 0;
+			if (unwritten * UFS_SECTOR_SIZE < run)
+				extent->length = unwritten * UFS_SECTOR_SIZE;
+		}
+
+		/* Succeeded: a run read needs nothing more. */
 		return 0;
+	}
 
 	/* A snapshot preserves what is overwritten, in the file's write. */
 	if (ms->snapshot_available)
@@ -8010,6 +8537,8 @@ pread_inode_memo(
 	uint64_t position;
 	uint64_t logical;
 	uint64_t fragment;
+	uint64_t skip;
+	uint64_t unwritten;
 	int error;
 	int mapping_error;
 
@@ -8060,6 +8589,16 @@ pread_inode_memo(
 		amount = within == 0 ?
 			content_run_bytes(inode, logical, fragment, length - done, 0, &mapping_error, memo) :
 			0;
+
+		/* The run stops before a block with a page no write has reached yet, which is read by itself. */
+		if (amount != 0) {
+			ufs_unwritten_find(state(inode->i_mount), (uint64_t)fragment << super->fsbtodb,
+			    amount / UFS_SECTOR_SIZE, &skip, &unwritten);
+			if (skip < amount / UFS_SECTOR_SIZE) {
+				amount = (size_t)skip * UFS_SECTOR_SIZE;
+				amount -= amount % super->bsize;
+			}
+		}
 		if (amount != 0) {
 			io_stats_record(IO_UFS_CONTENT_READ, amount);
 			error = observed_disk_read(
@@ -8096,7 +8635,7 @@ pread_inode_memo(
 
 			/* Reads the block the run continues in. */
 			error = read_content_block(inode->i_mount, fragment,
-						   scratch);
+						   scratch, NULL);
 			if (error == 0) {
 				kern_memcpy((uint8_t *)buffer + done,
 				       scratch + within, amount);
@@ -8128,7 +8667,8 @@ pread_inode_memo(
 /*
  * Reads a short piece of one block, only the sectors it covers, into the
  * caller's buffer.  Reports ENOSPC when the piece spans more sectors than
- * it stages on the stack, for the caller's whole-block path.
+ * it stages on the stack, or the block has a page no write has reached yet,
+ * for the caller's whole-block path.
  */
 static int
 pread_edge(
@@ -8155,6 +8695,8 @@ pread_edge(
 	sectors = (within + length + UFS_SECTOR_SIZE - 1U) / UFS_SECTOR_SIZE -
 	    first;
 	if (sectors * UFS_SECTOR_SIZE > sizeof(edge))
+		return ENOSPC;
+	if (ufs_unwritten_map(state(inode->i_mount), fragment << super->fsbtodb, super->bsize / UFS_SECTOR_SIZE) != 0)
 		return ENOSPC;
 
 	/* Reads the covering sectors and copies the piece out. */
@@ -8327,22 +8869,32 @@ static int
 scratch_pool_init(
 	struct ufs_mount_state *ms)
 {
+	size_t bytes;
 	unsigned n;
 
 	/* Sizes a slot for a block, or for the superblock when that is larger. */
 	ms->scratch_bytes = ms->super.bsize;
 	if (ms->scratch_bytes < UFS_SBLOCK_SIZE)
 		ms->scratch_bytes = UFS_SBLOCK_SIZE;
-	ms->scratch_busy = 0;
+	kern_memset(ms->scratch_held, 0, sizeof(ms->scratch_held));
 
-	/* Takes each slot's buffer. */
+	/* Takes each role's buffer. */
 	for (n = 0; n < UFS_SCRATCH_SLOTS; n++) {
-		ms->scratch[n] = kern_malloc(ms->scratch_bytes);
+		/* The truncate's holds a block of each indirect level and the tail block. */
+		bytes = ms->scratch_bytes;
+		if (n == (unsigned)UFS_STAGE_TRUNC)
+			bytes = (size_t)(UFS_NIADDR + 1U) * ms->super.bsize;
+		ms->scratch[n] = kern_malloc(bytes);
 		if (ms->scratch[n] == NULL)
 			return ENOMEM;
 	}
 
-	/* Succeeded: every slot is free. */
+	/* Takes the block of zeroes new blocks are written from. */
+	ms->zero = kern_calloc(1, ms->super.bsize);
+	if (ms->zero == NULL)
+		return ENOMEM;
+
+	/* Succeeded: every role's buffer is free. */
 	return 0;
 }
 
@@ -8358,103 +8910,171 @@ scratch_pool_free(
 		kern_free(ms->scratch[n]);
 		ms->scratch[n] = NULL;
 	}
+	kern_free(ms->zero);
+	ms->zero = NULL;
 }
 
 /*
- * Takes a metadata writer's staging buffer: from the kernel, or, when the
- * kernel has no memory and the buffer fits a slot, from the mount's
- * scratch pool.  Reports NULL when neither can give one.  zero asks for the
- * buffer cleared.  scratch_free() gives either kind back.
+ * Takes the staging buffer of a role, cleared when zero.  The caller holds
+ * the role's lock, under which the buffer is its alone, and gives it back
+ * before letting the lock go.
  */
-static void *
-scratch_alloc(
+static uint8_t *
+scratch_take(
 	struct ufs_mount_state *ms,
-	size_t bytes,
+	enum ufs_stage stage,
 	int zero)
 {
-	void *buffer;
-	unsigned busy;
-	unsigned wanted;
-	unsigned n;
-	int taken;
+#ifdef KERN_TEST_CHECKPOINTS
+	scratch_check(ms, stage, 1);
+#endif
+	ms->scratch_held[stage] = 1;
 
-	/* Asks the kernel first, so that the pool is left for when memory is short. */
+	/* Clears it when the caller wants it so. */
 	if (zero)
-		buffer = kern_calloc(1, bytes);
-	else
-		buffer = kern_malloc(bytes);
-	if (buffer != NULL)
-		return buffer;
+		kern_memset(ms->scratch[stage], 0, ms->scratch_bytes);
 
-	/* A buffer larger than a slot cannot come from the pool. */
-	if (bytes > ms->scratch_bytes)
-		return NULL;
-
-	/* Claims a free slot: its bit goes from clear to set for one writer only. */
-	busy = __atomic_load_n(&ms->scratch_busy, __ATOMIC_RELAXED);
-	for (;;) {
-		/* Finds the first free slot. */
-		for (n = 0; n < UFS_SCRATCH_SLOTS; n++) {
-			if ((busy & (1U << n)) == 0)
-				break;
-		}
-
-		/* Every slot is held: the writer is refused as before. */
-		if (n == UFS_SCRATCH_SLOTS || ms->scratch[n] == NULL)
-			return NULL;
-
-		/* Sets the slot's bit unless another writer changed the set meanwhile. */
-		wanted = busy | (1U << n);
-		taken = __atomic_compare_exchange_n(&ms->scratch_busy,
-						    &busy,
-						    wanted,
-						    0,
-						    __ATOMIC_ACQUIRE,
-						    __ATOMIC_RELAXED);
-		if (taken)
-			break;
-	}
-
-	/* Clears the slot when the caller wants it so. */
-	buffer = ms->scratch[n];
-	if (zero)
-		kern_memset(buffer, 0, bytes);
-
-	/* Succeeded: the slot is the caller's until scratch_free(). */
-	return buffer;
+	/* Succeeded: the buffer is the caller's until scratch_give(). */
+	return ms->scratch[stage];
 }
 
-/* Gives a staging buffer from scratch_alloc() back, to the pool or to the kernel. */
-static void
-scratch_free(
+/* The lock of the truncate, the content or the pointer staging. */
+static struct mutex *
+stage_lock(
 	struct ufs_mount_state *ms,
-	void *buffer)
+	enum ufs_stage stage)
 {
-	unsigned n;
+	if (stage == UFS_STAGE_TRUNC)
+		return &ms->trunc_stage_lock;
+	if (stage == UFS_STAGE_CONTENT)
+		return &ms->content_stage_lock;
+	return &ms->pointer_stage_lock;
+}
 
-	/* Nothing was taken. */
-	if (buffer == NULL)
+/*
+ * Takes the volume's own truncate, content or pointer staging, waiting for
+ * the one holder's device I/O at most.  Given back with stage_return() before any
+ * journal operation begins.
+ */
+static uint8_t *
+stage_borrow(
+	struct ufs_mount_state *ms,
+	enum ufs_stage stage)
+{
+	uint8_t *block;
+
+	mutex_lock(stage_lock(ms, stage));
+	block = scratch_take(ms, stage, 0);
+
+	/* Succeeded: the block is the caller's. */
+	return block;
+}
+
+/* Gives a borrowed truncate, content or pointer staging back. */
+static void
+stage_return(
+	struct ufs_mount_state *ms,
+	enum ufs_stage stage)
+{
+	scratch_give(ms, stage);
+	mutex_unlock(stage_lock(ms, stage));
+}
+
+/*
+ * Takes a block to stage a file's partial block or an indirect block in: from
+ * the heap, or, when that is refused, the volume's own.  Given back with
+ * stage_give().
+ */
+static uint8_t *
+stage_take(
+	struct ufs_mount_state *ms,
+	enum ufs_stage stage)
+{
+	uint8_t *block;
+
+	block = kern_malloc(ms->super.bsize);
+	if (block == NULL)
+		block = stage_borrow(ms, stage);
+
+	/* Succeeded: the block is the caller's. */
+	return block;
+}
+
+/* Gives back a block stage_take() took. */
+static void
+stage_give(
+	struct ufs_mount_state *ms,
+	enum ufs_stage stage,
+	uint8_t *block)
+{
+	if (block != ms->scratch[stage]) {
+		kern_free(block);
 		return;
-
-	/*
-	 * A slot of the pool is let go for the next writer short of memory.
-	 * The bit is cleared with a compare-and-swap loop: i386 has no
-	 * runtime helper for an atomic and.
-	 */
-	for (n = 0; n < UFS_SCRATCH_SLOTS; n++) {
-		if (buffer == ms->scratch[n]) {
-			unsigned busy;
-
-			busy = __atomic_load_n(&ms->scratch_busy, __ATOMIC_RELAXED);
-			while (!__atomic_compare_exchange_n(&ms->scratch_busy, &busy,
-			    busy & ~(1U << n), 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
-				;
-			return;
-		}
 	}
+	stage_return(ms, stage);
+}
 
-	/* Anything else came from the kernel. */
-	kern_free(buffer);
+/* Gives a role's staging buffer back. */
+static void
+scratch_give(
+	struct ufs_mount_state *ms,
+	enum ufs_stage stage)
+{
+#ifdef KERN_TEST_CHECKPOINTS
+	scratch_check(ms, stage, 0);
+#endif
+	ms->scratch_held[stage] = 0;
+}
+
+#ifdef KERN_TEST_CHECKPOINTS
+/* Stops a test build that takes a role twice, or without its lock. */
+static void
+scratch_check(
+	struct ufs_mount_state *ms,
+	enum ufs_stage stage,
+	int taking)
+{
+	struct mutex *lock;
+	int owned;
+
+	lock = &ms->namespace_lock;
+	if (stage == UFS_STAGE_SUPER || stage == UFS_STAGE_INODE)
+		lock = &ms->lock;
+	if (stage == UFS_STAGE_MERGE)
+		lock = &ms->j3.lock;
+	if (stage == UFS_STAGE_TRUNC || stage == UFS_STAGE_CONTENT || stage == UFS_STAGE_POINTER)
+		lock = stage_lock(ms, stage);
+
+	owned = mutex_owned(lock);
+	if (!owned)
+		HAL_FATAL("ufs: a staging buffer is used without its lock");
+	if (taking && ms->scratch_held[stage])
+		HAL_FATAL("ufs: a staging buffer is taken twice");
+}
+#endif
+
+/* Reports whether the volume starts on a line of the disk that holds its lines. */
+static int
+j3_lines_aligned(
+	struct mount *mountp)
+{
+	struct disk *leaf;
+	uint64_t mapped;
+	uint64_t off_line;
+	int error;
+
+	/* A volume that cannot be placed counts as off a line, which takes more lines. */
+	error = disk_resolve_range(mountp->m_disk, 0, 1, &leaf, &mapped);
+	if (error != 0 || leaf->d_block_size == 0)
+		return 0;
+
+	/* The bytes of its start past a line. */
+	off_line = mapped % KERN_PAGE_SIZE * leaf->d_block_size % KERN_PAGE_SIZE;
+	if (off_line != 0)
+		return 0;
+
+	/* It starts on a line. */
+	return 1;
 }
 
 /* Writes one prepared shared-dinode image while preserving mount exclusion. */
@@ -8467,15 +9087,9 @@ persist_inode_locked(
 	uint64_t fragment;
 	int error;
 
-	/*
-	 * Takes the staging the inode block is written from, from the scratch
-	 * pool when the kernel has no memory, so that the undoing of a change
-	 * that failed for want of memory can still write the inode back.
-	 */
+	/* Takes the inode block's staging; the mount lock is held. */
 	ms = state(inode->i_mount);
-	block = scratch_alloc(ms, ms->super.bsize, 0);
-	if (block == NULL)
-		return ENOMEM;
+	block = scratch_take(ms, UFS_STAGE_INODE, 0);
 
 	/* Fills it with the inode as it now stands. */
 	error = prepare_inode_locked(inode, block, &fragment);
@@ -8483,7 +9097,7 @@ persist_inode_locked(
 		error = write_block(inode->i_mount, fragment, block);
 
 	/* Gives the staging back. */
-	scratch_free(ms, block);
+	scratch_give(ms, UFS_STAGE_INODE);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -9384,6 +9998,7 @@ allocation_write_run(
 	int error;
 	int rollback;
 	int retained;
+	int refused;
 
 	/*
 	 * Bound content by the current transfer and journal payload contracts.
@@ -9602,6 +10217,7 @@ allocation_write_run(
 	}
 
 	/* Writes the content of the run out to the volume, when the caller gave it. */
+	refused = 0;
 	if (error == 0 && buffer != NULL) {
 		io_stats_record(IO_UFS_CONTENT_WRITE, bytes);
 		error = write_content_sectors_context(inode->i_mount,
@@ -9609,13 +10225,17 @@ allocation_write_run(
 					      (uint32_t)(bytes / UFS_SECTOR_SIZE),
 					      buffer,
 					      context,
-					      content_owner(inode));
+					      content_owner(inode),
+					      UFS_WRITE_CONTENT_REFUSABLE);
+		refused = error == ENOMEM;
 	}
 
 	/* Orders the run's new blocks before the commit that publishes them. */
-	if (error == 0 && ms->j3.active)
+	if (error == 0 && ms->j3.active) {
 		error = j3_ordered_new_run(inode, ms, logical, run->first,
 		    (size_t)bytes, buffer != NULL);
+		refused = error == ENOMEM;
+	}
 
 	if (error == 0)
 		error = order_barrier(inode->i_mount);
@@ -9749,6 +10369,14 @@ allocation_write_run(
 	mutex_unlock(&ms->lock);
 
 	allocation_run_release(run, retained);
+
+	/*
+	 * A run refused memory for its content or its order, and taken back, is
+	 * not taken: the ordinary path writes it a block at a time, and does
+	 * not hold the mount lock while its content goes past the cache.
+	 */
+	if (refused && error == ENOMEM && !retained)
+		return 0;
 
 	/* Return only completely initialized and published content. */
 	if (error != 0)
@@ -10811,6 +11439,7 @@ pwrite_inode_context(
 	struct ufs_mount_state *ms;
 	struct ufs_bmap_memo *memo;
 	uint8_t *scratch;
+	uint8_t *stage;
 	size_t done;
 	size_t within;
 	size_t amount;
@@ -10818,6 +11447,7 @@ pwrite_inode_context(
 	uint64_t position;
 	uint64_t logical;
 	uint64_t fragment;
+	uint32_t map;
 	struct ufs_j3_op op;
 	uint64_t blocks_before;
 	int error;
@@ -10828,6 +11458,8 @@ pwrite_inode_context(
 	int relocked;
 	int nospace_tried;
 	ssize_t allocated;
+	off_t entry_size;
+	int past;
 
 	/*
 	 * Validates the request before taking the inode's mutation lock.
@@ -10848,6 +11480,15 @@ pwrite_inode_context(
 	    (sizeof(off_t) == 8 ? INT64_MAX : INT32_MAX)) {
 		/* Failed. */
 		return -EFBIG;
+	}
+
+	/* A write that raises the length has what lies past the end cleared first. */
+	entry_size = inode->i_size;
+	past = (uint64_t)offset + length > (uint64_t)entry_size;
+	if (past) {
+		error = past_end_settle(inode);
+		if (error != 0)
+			return -error;
 	}
 
 	scratch = NULL;
@@ -10982,7 +11623,8 @@ pwrite_inode_context(
 				(uint32_t)(amount / UFS_SECTOR_SIZE),
 				(const uint8_t *)buffer + done,
 				context,
-				content_owner(inode));
+				content_owner(inode),
+				UFS_WRITE_CONTENT);
 		} else {
 			/*
 			 * Keeps the established allocation/zero and
@@ -10994,11 +11636,12 @@ pwrite_inode_context(
 				 * in.
 				 */
 				scratch = kern_malloc(ms->super.bsize);
-				if (scratch == NULL) {
-					final_error = ENOMEM;
-					break;
-				}
 			}
+
+			/* Without heap for it, borrows the volume's own for this block alone. */
+			stage = scratch;
+			if (stage == NULL)
+				stage = stage_borrow(ms, UFS_STAGE_CONTENT);
 
 			/*
 			 * A partial block is filled to the end of that block.
@@ -11011,11 +11654,16 @@ pwrite_inode_context(
 			 * A hole has to be filled before it can be written
 			 * into.
 			 */
+			map = 0;
 			if (fragment == 0) {
 				/* Allocates the block this offset falls in. */
 				error = bmap_ensure(inode, logical, &fragment);
 				if (memo != NULL)
 					kern_memset(memo->valid, 0, sizeof(memo->valid));
+
+				/* A borrowed staging is given back before a begin or an error. */
+				if (error != 0 && stage != scratch)
+					stage_return(ms, UFS_STAGE_CONTENT);
 
 				/* No free block: once, the journal may give blocks back, and the iteration starts again. */
 				if (error == ENOSPC && !nospace_tried) {
@@ -11028,26 +11676,36 @@ pwrite_inode_context(
 					break;
 				}
 
-				kern_memset(scratch, 0, ms->super.bsize);
+				kern_memset(stage, 0, ms->super.bsize);
 			} else if (within != 0 || amount != ms->super.bsize) {
 				/*
 				 * Reads the block so the untouched bytes
 				 * survive the write.
 				 */
 				error = read_content_block(inode->i_mount,
-							   fragment, scratch);
+							   fragment, stage, &map);
 				if (error != 0) {
+					if (stage != scratch)
+						stage_return(ms, UFS_STAGE_CONTENT);
 					final_error = error;
 					break;
 				}
 			}
 
 			/* Lays the bytes into the block and writes it. */
-			kern_memcpy(scratch + within, (const uint8_t *)buffer + done,
+			kern_memcpy(stage + within, (const uint8_t *)buffer + done,
 			       amount);
-			error = write_content_context(inode->i_mount, fragment,
-						      scratch, context,
-						      content_owner(inode));
+			if (map != 0) {
+				error = write_content_pages(inode->i_mount, fragment,
+							    stage, within, amount, context,
+							    content_owner(inode));
+			} else {
+				error = write_content_context(inode->i_mount, fragment,
+							      stage, context,
+							      content_owner(inode));
+			}
+			if (stage != scratch)
+				stage_return(ms, UFS_STAGE_CONTENT);
 		}
 		if (error != 0) {
 			final_error = error;
@@ -11113,6 +11771,10 @@ pwrite_inode_context(
 
 	kern_free(scratch);
 	kern_free(memo);
+
+	/* A write past the end that failed may have left blocks and bytes past it. */
+	if (past && final_error != 0 && inode->i_type == INODE_REG)
+		past_end_set(inode, 1, 1);
 
 	/*
 	 * Reports only the completed prefix, or the first error without
@@ -11485,6 +12147,29 @@ detach_inode_block(
 	if (handled)
 		return error;
 
+	/*
+	 * The batched journal commits the pointer and the free together, so
+	 * the block is freed first: the writes that can be refused come before
+	 * anything changes, and the inode, which the transaction holds, is
+	 * written after.  Only a failure of that write leaves a pointer to a
+	 * free block, which stops the volume.
+	 */
+	if (ms->j3.active && !ms->orphan.lenient) {
+		error = free_block(inode->i_mount, fragment, inode->i_uid, inode->i_gid);
+		if (error != 0)
+			return error;
+		*pointer = 0;
+		ui->blocks -= sectors;
+		error = persist_inode(inode);
+		if (error != 0) {
+			stop_writing(inode->i_mount, "a block could not be detached from its inode", error);
+			return error;
+		}
+
+		/* Succeeded: the block is detached and free. */
+		return 0;
+	}
+
 	if (ms->orphan.lenient) {
 		/*
 		 * The recovery of an orphan frees the block first and clears the
@@ -11650,6 +12335,13 @@ truncate_walk_take(
 	j3 = &walk->ms->j3;
 	mutex_lock(&j3->lock);
 
+	/* A step that had to take a reserved line ends before the next block. */
+	if (walk->op->use.taken != 0) {
+		j3->stats.trunc_reserve_stops++;
+		mutex_unlock(&j3->lock);
+		return 0;
+	}
+
 	/* The block's holder and group. */
 	if (depth == 0) {
 		holder = walk->inode_block;
@@ -11735,6 +12427,16 @@ truncate_release_entry(
 		return 0;
 	}
 
+	/* The batched journal frees the block before it clears the entry (see detach_inode_block()). */
+	if (ms->j3.active && !ms->orphan.lenient) {
+		error = truncate_release_journaled(walk, root, block, index, child);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the entry is cleared and its block free. */
+		return 0;
+	}
+
 	if (ms->orphan.lenient) {
 		/*
 		 * The recovery of an orphan frees the block before it clears the
@@ -11774,6 +12476,65 @@ truncate_release_entry(
 			  error);
 		if (!walk->soft_fail)
 			stop_writing(inode->i_mount, "an indirect block could not be truncated", error);
+		return error;
+	}
+
+	/* Succeeded: the entry is cleared and its block free. */
+	return 0;
+}
+
+/*
+ * Releases one entry of an indirect block of the batched journal, in the
+ * order that keeps every failure before the free harmless: the indirect
+ * block is written unchanged when the transaction does not hold it, the
+ * block is freed, and the entry is cleared and written.  Only that last
+ * write failing leaves an entry naming a free block, which stops the
+ * volume.
+ */
+static int
+truncate_release_journaled(
+	struct ufs_truncate_walk *walk,
+	uint64_t root,
+	uint8_t *block,
+	unsigned index,
+	uint64_t child)
+{
+	struct ufs_mount_state *ms;
+	struct inode *inode;
+	int new_holder;
+	int error;
+
+	inode = walk->inode;
+	ms = walk->ms;
+
+	/* Has the indirect block in the transaction before anything changes. */
+	mutex_lock(&ms->j3.lock);
+	new_holder = truncate_new_block(ms, root);
+	mutex_unlock(&ms->j3.lock);
+	error = 0;
+	if (new_holder)
+		error = write_block(inode->i_mount, root, block);
+
+	/* Frees the block; a refusal here changed nothing. */
+	if (error == 0)
+		error = free_block(inode->i_mount, child, inode->i_uid, inode->i_gid);
+	if (error != 0) {
+		kern_logf("ufs: %s: inode %llu: entry %u of indirect block %llu, naming block %llu, could not be released (error %d)\n",
+			  inode->i_mount->m_disk->d_name,
+			  (unsigned long long)inode->i_ino,
+			  index,
+			  (unsigned long long)root,
+			  (unsigned long long)child,
+			  error);
+		return error;
+	}
+
+	/* Clears the entry of the free block. */
+	ufs_put64(block, (size_t)index * 8U, 0, ms->super.swapped);
+	info(inode)->blocks -= ms->super.bsize / UFS_SECTOR_SIZE;
+	error = write_block(inode->i_mount, root, block);
+	if (error != 0) {
+		stop_writing(inode->i_mount, "an indirect block could not be truncated", error);
 		return error;
 	}
 
@@ -11868,71 +12629,232 @@ truncate_walk(
 }
 
 /*
- * Clears the bytes of the block the new end falls in, past the new end,
- * when a shrink stops inside a block.  block is the staging the block is
- * edited in.
+ * Clears the bytes past length in the block length falls in: the one zero
+ * fill of a shrink, run once the new length is recorded.  A page no write
+ * has reached yet holds nothing of the file, so it is taken as zeroes, and
+ * a range with such a page is always written.  The writes cover from the
+ * page length falls in to the end of the block, so that no other page of
+ * the block races its write-back.  *clear is set when the bytes
+ * past length are known to read zero, and left clear when nothing was
+ * tried: a resize has to be under way, so that no page of the file is
+ * written back while its block is read and written.  block is a block of
+ * staging.  The caller holds the inode's lock and an operation.
  */
 static int
 truncate_clear_tail(
 	struct inode *inode,
-	off_t size,
-	uint8_t *block)
+	off_t length,
+	uint8_t *block,
+	int *clear)
 {
 	struct ufs_mount_state *ms;
+	struct ufs_j3 *j3;
+	unsigned long irq;
 	uint64_t fragment;
-	int direct;
+	uint64_t sector;
+	uint64_t sectors;
+	uint32_t keep;
+	uint32_t start;
+	uint32_t map;
+	int resizing;
+	int journaled;
+	int done;
 	int error;
 
 	ms = state(inode->i_mount);
+	*clear = 0;
 
-	/* Only a shrink that stops mid-block has a tail to clear. */
-	if (!(size < inode->i_size && size != 0 && size % ms->super.bsize != 0))
+	/* A length on a block's edge leaves no bytes past it in a block. */
+	if (length == 0 || length % ms->super.bsize == 0) {
+		*clear = 1;
 		return 0;
+	}
 
 	/* Resolves the block the new end of file falls in. */
 	fragment = 0;
-	error = bmap(inode, (uint64_t)size / ms->super.bsize, &fragment);
+	error = bmap(inode, (uint64_t)length / ms->super.bsize, &fragment);
 	if (error != 0)
 		return error;
 
 	/* A hole at the new end has nothing to clear. */
-	if (fragment == 0)
+	if (fragment == 0) {
+		*clear = 1;
+		return 0;
+	}
+
+	/* Without a resize under way a page's write-back could run beside the block's rewrite. */
+	irq = spin_lock_irqsave(&inode->i_vm_lock);
+	resizing = inode->i_vm_resize_active != 0;
+	spin_unlock_irqrestore(&inode->i_vm_lock, irq);
+	if (!resizing)
 		return 0;
 
+	/* The range written: from the page the length falls in to the block's end. */
+	keep = (uint32_t)((uint64_t)length % ms->super.bsize);
+	start = truncate_tail_start(ms->super.bsize, keep);
+	sector = (fragment << ms->super.fsbtodb) + start / UFS_SECTOR_SIZE;
+	sectors = (ms->super.bsize - start) / UFS_SECTOR_SIZE;
+
 	/*
-	 * A file the page cache writes itself has the block's tail cleared
-	 * beneath the buffer cache, so that its data keeps no line there.
+	 * A file the page cache writes itself has the range cleared beneath
+	 * the buffer cache, so that its data keeps no line there.
 	 */
-	direct = 0;
+	j3 = &ms->j3;
+	journaled = j3->active;
+	done = 0;
 	if (ms->page_io && inode->i_type == INODE_REG && !ms->snapshot_available) {
-		error = truncate_tail_direct(inode->i_mount, fragment, block,
-		    (uint32_t)((uint64_t)size % ms->super.bsize), &direct);
+		/* Takes the pages not written yet, and holds a commit's zeroes off the range meanwhile. */
+		map = 0;
+		if (journaled) {
+			mutex_lock(&j3->lock);
+			j3_ordered_wait_zeroing(j3, sector, sectors);
+			map = j3_ordered_unwritten_map(j3, sector, sectors);
+			(void)ufs_ordered_write_begin(j3->ordered, j3->ordered_count, sector, sectors);
+			(void)ufs_ordered_write_begin(j3->closed_ordered, j3->closed_ordered_count, sector, sectors);
+			mutex_unlock(&j3->lock);
+		}
+		error = truncate_tail_direct(inode->i_mount, fragment, block, keep, map, &done);
+
+		/* Ends the mark on every way out; the pages still need their bytes. */
+		if (journaled) {
+			mutex_lock(&j3->lock);
+			ufs_ordered_write_end(j3->ordered, j3->ordered_count, sector, sectors, 0);
+			ufs_ordered_write_end(j3->closed_ordered, j3->closed_ordered_count, sector, sectors, 0);
+			waitq_wake_all(&j3->ordered_idle);
+			mutex_unlock(&j3->lock);
+		}
 		if (error != 0)
 			return error;
 	}
 
-	/* Otherwise reads the block so the bytes before the new end survive, and writes it back cleared. */
-	if (!direct) {
-		error = read_content_block(inode->i_mount, fragment, block);
+	/* Otherwise through the buffer cache, as the volume's other content. */
+	if (!done) {
+		error = truncate_tail_cached(inode, fragment, block, keep, start);
 		if (error != 0)
 			return error;
-		kern_memset(block + size % ms->super.bsize,
-		       0,
-		       ms->super.bsize - size % ms->super.bsize);
-		error = write_content_block(inode->i_mount, fragment, block, content_owner(inode));
-		if (error != 0)
-			return error;
+	}
 
-		/*
-		 * The zeroes wait in the buffer cache: the commit that writes
-		 * the new size writes them first, as it writes a new block's
-		 * data.
-		 */
-		if (ms->j3.active) {
-			mutex_lock(&ms->lock);
-			j3_ordered_add_cached(ms, fragment << ms->super.fsbtodb, ms->super.bsize / UFS_SECTOR_SIZE);
-			mutex_unlock(&ms->lock);
-		}
+	/* Succeeded: the bytes past the length read zero. */
+	*clear = 1;
+	return 0;
+}
+
+/* Where the range of a block's tail begins: the page keep falls in, or the block's start. */
+static uint32_t
+truncate_tail_start(
+	uint32_t bsize,
+	uint32_t keep)
+{
+	/* A block smaller than a page is written whole. */
+	if (bsize < KERN_PAGE_SIZE)
+		return 0;
+
+	/* Succeeded: the start of the page keep falls in. */
+	return keep - keep % KERN_PAGE_SIZE;
+}
+
+/*
+ * Clears a block read for its tail: the pages of map, counted from start,
+ * which no write has reached yet, and every byte from keep on.  Reports 1
+ * when the range from start on has to be written, for a page of map or a
+ * byte past keep that was not zero.
+ */
+static int
+truncate_tail_zero(
+	uint8_t *block,
+	uint32_t bsize,
+	uint32_t start,
+	uint32_t keep,
+	uint32_t map)
+{
+	uint32_t at;
+	unsigned page;
+	int write;
+
+	/* A page no write reached holds nothing of the file. */
+	write = 0;
+	if (map != 0)
+		write = 1;
+
+	/* Looks for a byte past the new end that is not zero, before any is cleared. */
+	for (at = keep; !write && at < bsize; at++) {
+		if (block[at] != 0)
+			write = 1;
+	}
+
+	/* Clears the pages no write reached. */
+	for (page = 0; map != 0; page++) {
+		if ((map & 1U) != 0)
+			kern_memset(block + start + page * KERN_PAGE_SIZE, 0, KERN_PAGE_SIZE);
+		map >>= 1;
+	}
+
+	/* Clears the bytes past the new end. */
+	kern_memset(block + keep, 0, bsize - keep);
+
+	/* Succeeded: says whether the range has to be written. */
+	return write;
+}
+
+/*
+ * Clears a block's tail through the buffer cache, for truncate_clear_tail():
+ * the block is read, cleared from keep on and in the pages not written yet,
+ * and the range from start on written when the disk has to read otherwise.
+ */
+static int
+truncate_tail_cached(
+	struct inode *inode,
+	uint64_t fragment,
+	uint8_t *block,
+	uint32_t keep,
+	uint32_t start)
+{
+	struct ufs_mount_state *ms;
+	struct ufs_j3 *j3;
+	uint64_t sector;
+	uint32_t sectors;
+	uint32_t map;
+	int write;
+	int error;
+
+	ms = state(inode->i_mount);
+	j3 = &ms->j3;
+	sector = (fragment << ms->super.fsbtodb) + start / UFS_SECTOR_SIZE;
+	sectors = (ms->super.bsize - start) / UFS_SECTOR_SIZE;
+
+	/* Takes the pages not written yet before the block is read. */
+	map = 0;
+	if (j3->active) {
+		mutex_lock(&j3->lock);
+		j3_ordered_wait_zeroing(j3, sector, sectors);
+		map = j3_ordered_unwritten_map(j3, sector, sectors);
+		mutex_unlock(&j3->lock);
+	}
+
+	/* Reads the block so the bytes before the new end survive. */
+	error = read_content_block(inode->i_mount, fragment, block, NULL);
+	if (error != 0)
+		return error;
+
+	/* Clears it; a range that reads zero already is left as it is. */
+	write = truncate_tail_zero(block, ms->super.bsize, start, keep, map);
+	if (!write)
+		return 0;
+
+	/* Writes the range back cleared. */
+	io_stats_record(IO_UFS_CONTENT_WRITE, ms->super.bsize - start);
+	error = write_content_sectors_context(inode->i_mount, sector, sectors, block + start, NULL, content_owner(inode), UFS_WRITE_CONTENT);
+	if (error != 0)
+		return error;
+
+	/*
+	 * The zeroes wait in the buffer cache: the commit that writes the new
+	 * size writes them first, as it writes a new block's data.
+	 */
+	if (j3->active) {
+		mutex_lock(&ms->lock);
+		j3_ordered_add_cached(ms, sector, sectors);
+		mutex_unlock(&ms->lock);
 	}
 
 	/* Succeeded: the tail reads as zeroes. */
@@ -11940,12 +12862,74 @@ truncate_clear_tail(
 }
 
 /*
+ * The first operation of a truncate of a regular file records the new size,
+ * which is what a power cut or a later failure leaves, and then clears what
+ * a shrink left past it in the last block.  A failure before the size is
+ * recorded changes nothing and is reported; one of the zero fill is not.
+ * *settled is set once the inode's image holds the new size, and *clear
+ * once the bytes past it are known to read zero.  The caller holds the
+ * inode's lock and an operation.
+ */
+static int
+truncate_commit_size(
+	struct inode *inode,
+	off_t size,
+	uint8_t *block,
+	int *settled,
+	int *clear)
+{
+	struct ufs_mount_state *ms;
+	off_t old_size;
+	int error;
+
+	ms = state(inode->i_mount);
+
+	/*
+	 * Writes the inode as it is first: its block is then in the
+	 * transaction, and the writes that follow cannot be refused for want
+	 * of room.
+	 */
+	if (ms->j3.active) {
+		error = persist_inode(inode);
+		if (error != 0)
+			return error;
+	}
+
+	/* Records the new size: the file has it from here on. */
+	old_size = inode->i_size;
+	inode->i_size = size;
+	error = persist_inode(inode);
+	if (error != 0) {
+		inode->i_size = old_size;
+
+		/*
+		 * A write through that failed keeps the new size in the cache's
+		 * line, to be written later: the old one is put back over it,
+		 * whether or not that reaches the disk now.
+		 */
+		(void)persist_inode(inode);
+		return error;
+	}
+	*settled = 1;
+
+	/* Clears what a shrink left past the new end, as far as it can. */
+	if (size < old_size)
+		(void)truncate_clear_tail(inode, size, block, clear);
+
+	/* Succeeded: the file has the new size. */
+	return 0;
+}
+
+/*
  * One step of a truncate, under the inode's lock and inside its operation:
  * frees from the file's end, found from the pointers whatever the size,
  * the blocks at or past the new end until the step stops, then writes the
- * inode with its size covering what is left: the new size once nothing is
- * left past it.  A step that fails writes the inode the same way.  *done
- * reports that nothing is left past the new end.
+ * inode.  A regular file has had its new size since the first operation;
+ * any other file shrinks as its blocks go, its size covering what is left,
+ * and has the new size once nothing is.  A step that fails writes the inode
+ * the same way.  probe asks for the inode to be written as it is first.
+ * *freed gains the blocks freed, and *done reports that nothing is left
+ * past the new end.
  */
 static int
 truncate_step(
@@ -11954,6 +12938,8 @@ truncate_step(
 	uint8_t *staging,
 	struct ufs_j3_op *op,
 	int soft_fail,
+	int probe,
+	uint64_t *freed,
 	int *done)
 {
 	struct ufs_truncate_walk walk;
@@ -11965,6 +12951,7 @@ truncate_step(
 	int empty;
 	int error;
 	int persisted;
+	int stops;
 
 	ms = state(inode->i_mount);
 	ui = info(inode);
@@ -11983,6 +12970,16 @@ truncate_step(
 	walk.top = 0;
 	walk.inode_block = inode_fragment(inode);
 	error = 0;
+
+	/*
+	 * A later operation writes the inode as it is first, so that the write
+	 * of what it frees cannot be refused for want of room.
+	 */
+	if (probe && ms->j3.active) {
+		error = persist_inode(inode);
+		if (error != 0)
+			return error;
+	}
 
 	/* Where each indirect level's blocks begin. */
 	base[0] = UFS_NDADDR;
@@ -12030,31 +13027,36 @@ truncate_step(
 			truncate_walk_note(&walk, n);
 	}
 
-	/*
-	 * The last step clears the tail of the block the new end falls in,
-	 * once nothing is left past it, in the operation that writes the new
-	 * size: a step that stops or fails before leaves the file a size the
-	 * blocks it keeps cover, with its bytes as they were.
-	 */
+	/* Nothing is left past the new end once the step went to the end. */
+	*freed += walk.freed;
 	if (error == 0 && !walk.stop)
-		error = truncate_clear_tail(inode, size, staging + (size_t)UFS_NIADDR * ms->super.bsize);
+		*done = 1;
 
 	/*
-	 * Writes the inode with a size that covers what is left: the new size
-	 * once the step went to the end, else the start of the blocks it
-	 * freed, from which nothing is left.
+	 * A file that is not a regular one is left a size that covers what is
+	 * left: the new size once nothing is past it, else the start of the
+	 * blocks the step freed.
 	 */
-	if (error == 0 && !walk.stop) {
-		inode->i_size = size;
-		*done = 1;
-	} else if (walk.lowest != UINT64_MAX &&
-		   walk.lowest * ms->super.bsize > (uint64_t)size) {
-		inode->i_size = (off_t)(walk.lowest * ms->super.bsize);
-	} else if (walk.lowest != UINT64_MAX) {
-		inode->i_size = size;
+	if (inode->i_type != INODE_REG) {
+		if (*done) {
+			inode->i_size = size;
+		} else if (walk.lowest != UINT64_MAX &&
+			   walk.lowest * ms->super.bsize > (uint64_t)size) {
+			inode->i_size = (off_t)(walk.lowest * ms->super.bsize);
+		} else if (walk.lowest != UINT64_MAX) {
+			inode->i_size = size;
+		}
 	}
+	/*
+	 * With the batched journal a block the step freed is still named by the
+	 * inode on a failed write, which stops the volume; a step that freed
+	 * nothing changed nothing.
+	 */
 	persisted = persist_inode(inode);
-	if (persisted != 0 && !soft_fail)
+	stops = !soft_fail;
+	if (ms->j3.active && !ms->orphan.lenient)
+		stops = walk.freed != 0;
+	if (persisted != 0 && stops)
 		stop_writing(inode->i_mount, "a truncated inode could not be written", persisted);
 	if (error == 0)
 		error = persisted;
@@ -12080,61 +13082,82 @@ truncate_step(
  * Truncates a file a step at a time, each step one operation of its own
  * (J3_OP_TRUNC), so that a large file's truncate never holds a closer up
  * for long nor needs a transaction larger than a step.  Without the gate
- * the truncate is one step.  staging holds UFS_NIADDR + 2 blocks, or is
- * NULL for one taken here.  flags: J3_TRUNC_WORKER for the reclaim worker,
- * which reports a want of memory rather than waiting it out, and
- * J3_TRUNC_SOFT for an orphan the mount's scan queued, whose logical
- * failures do not stop the volume.  A step that failed after earlier steps
- * leaves the file its size at the call, or more when blocks are left past
- * it, with holes at its end; the caller holds no lock of the volume and
- * no operation.
+ * the truncate is one step.  A regular file records its new size in the
+ * first operation (truncate_commit_size()), and the later ones only free
+ * the blocks past it: a failure from there on leaves them for the next
+ * mount.  The staging is the heap's, or, when that is refused, the volume's
+ * own, borrowed inside each step's operation and given back before the next
+ * begins.  run->flags: J3_TRUNC_WORKER for the reclaim worker, which
+ * reports a want of memory rather than waiting it out and notes its own
+ * failures, and J3_TRUNC_SOFT for an orphan the mount's scan queued, whose
+ * logical failures do not stop the volume.  The caller holds no lock of the
+ * volume and no operation.
  */
 static int
 ufs_truncate_driver(
 	struct inode *inode,
 	off_t size,
-	uint8_t *staging,
-	unsigned flags)
+	struct ufs_truncate_run *run)
 {
 	struct ufs_mount_state *ms;
 	struct ufs_inode_info *ui;
 	struct ufs_j3_op op;
 	uint8_t *own;
+	uint8_t *staging;
 	off_t entry_size;
 	unsigned begin_flags;
-	int changed;
+	int regular;
+	int first;
 	int done;
 	int soft_fail;
+	int clear;
 	int error;
-	int persisted;
-	int writable;
 
 	ms = state(inode->i_mount);
 	ui = info(inode);
+	run->freed = 0;
+	run->settled = 0;
+	run->unfinished = 0;
+	regular = inode->i_type == INODE_REG;
 
 	/* Refuses to write to a volume that is no longer writable. */
-	if (!ms->writable)
+	if (!ms->writable) {
+		if (regular)
+			past_end_set(inode, 1, 1);
+
+		/* Failed. */
 		return EROFS;
+	}
 
 	/* Refuses a size no file on this volume could have. */
-	if (size < 0 || (uint64_t)size > ms->super.maxfilesize)
-		return EFBIG;
+	if (size < 0 || (uint64_t)size > ms->super.maxfilesize) {
+		if (regular)
+			past_end_set(inode, 1, 1);
 
-	/* Takes the staging before anything changes. */
-	own = NULL;
-	if (staging == NULL) {
-		own = kern_malloc((size_t)(UFS_NIADDR + 2U) * ms->super.bsize);
-		if (own == NULL)
-			return ENOMEM;
-		staging = own;
+		/* Failed. */
+		return EFBIG;
 	}
+
+	/* A file that grows has what lies past its end cleared first. */
+	if (regular && size > inode->i_size) {
+		error = past_end_settle(inode);
+		if (error != 0) {
+			past_end_set(inode, 1, 1);
+
+			/* Failed: the file keeps its size. */
+			return error;
+		}
+	}
+
+	/* Asks the heap for the staging once; a refusal borrows the volume's own in each step. */
+	own = kern_malloc((size_t)(UFS_NIADDR + 1U) * ms->super.bsize);
 
 	/* The worker reports a want of memory; the inode's truncate waits it out. */
 	begin_flags = J3_BEGIN_PERSIST;
-	if ((flags & J3_TRUNC_WORKER) != 0)
+	if ((run->flags & J3_TRUNC_WORKER) != 0)
 		begin_flags = 0;
 	soft_fail = 0;
-	if ((flags & J3_TRUNC_SOFT) != 0)
+	if ((run->flags & J3_TRUNC_SOFT) != 0)
 		soft_fail = 1;
 
 	/* Marks the file for the flusher's commit, which then passes it over. */
@@ -12143,8 +13166,9 @@ ufs_truncate_driver(
 
 	/* Steps until nothing is left past the new end. */
 	error = 0;
-	changed = 0;
+	first = 1;
 	done = 0;
+	clear = 0;
 	while (!done) {
 		/* Begins the step's operation. */
 		op.soft_fail = soft_fail;
@@ -12154,41 +13178,36 @@ ufs_truncate_driver(
 
 		mutex_lock(&inode->i_lock);
 
-		error = truncate_step(inode, size, staging, &op, soft_fail, &done);
+		/* The volume's own staging is held only under the operation and the inode's lock. */
+		staging = own;
+		if (staging == NULL)
+			staging = stage_borrow(ms, UFS_STAGE_TRUNC);
+
+		/* The first operation of a regular file records its new size. */
+		if (first && regular)
+			error = truncate_commit_size(inode, size, staging + (size_t)UFS_NIADDR * ms->super.bsize, &run->settled, &clear);
+
+		/* A file that grows has nothing past its new end to free. */
+		if (first && regular && size > entry_size)
+			done = 1;
+		else if (error == 0)
+			error = truncate_step(inode, size, staging, &op, soft_fail, !first || !regular, &run->freed, &done);
+
+		if (own == NULL)
+			stage_return(ms, UFS_STAGE_TRUNC);
 
 		mutex_unlock(&inode->i_lock);
 
 		j3_op_end(ms, &op);
 		ms->j3.stats.trunc_steps++;
-		changed = 1;
+		first = 0;
 		if (error != 0)
 			break;
-	}
 
-	/*
-	 * A truncate that failed after it changed the file gives the file back
-	 * the size it had, or more when blocks are left past that: its end is
-	 * then holes, and the disk and the inode in memory agree.  A volume
-	 * that stopped takes no such write.  A disk that refuses one answers
-	 * EROFS while the volume still goes on, so the volume is asked.
-	 */
-	writable = j3_writable(ms);
-	if (error != 0 && changed && writable) {
-		op.soft_fail = soft_fail;
-		persisted = j3_op_begin_flags(ms, inode->i_mount, J3_OP_INODE, begin_flags, &op);
-		if (persisted == 0) {
-			mutex_lock(&inode->i_lock);
-			if (inode->i_size < entry_size)
-				inode->i_size = entry_size;
-			persisted = persist_inode(inode);
-			mutex_unlock(&inode->i_lock);
-			j3_op_end(ms, &op);
-		}
-		if (persisted != 0) {
-			kern_logf("ufs: %s: inode %llu: the size of a truncate that failed could not be written back (error %d)\n",
-				  inode->i_mount->m_disk->d_name,
-				  (unsigned long long)inode->i_ino,
-				  persisted);
+		/* A caller with a limit stops once it freed that many blocks. */
+		if (!done && run->allowance != 0 && run->freed >= run->allowance) {
+			run->unfinished = 1;
+			break;
 		}
 	}
 
@@ -12196,11 +13215,281 @@ ufs_truncate_driver(
 	__atomic_store_n(&ui->trunc_active, 0, __ATOMIC_RELEASE);
 	kern_free(own);
 
+	/*
+	 * Records what a regular file may now have past its end: anything
+	 * after a failure or a step limit; the bytes a cut to the same size
+	 * left alone, or a shrink could not clear; nothing otherwise.
+	 */
+	if (regular) {
+		if (error != 0 || run->unfinished)
+			past_end_set(inode, 1, 1);
+		else if (size > entry_size)
+			past_end_set(inode, 0, 0);
+		else if (size == entry_size)
+			past_end_set(inode, 0, size % ms->super.bsize != 0);
+		else
+			past_end_set(inode, 0, !clear);
+	}
+
+	/* Reports the failure, noting what it may have left. */
+	if (error != 0) {
+		if (regular && (run->flags & J3_TRUNC_WORKER) == 0)
+			truncate_note_failure(inode, size == entry_size, run->settled, error);
+		return error;
+	}
+
+	/* Succeeded: the file has the new size. */
+	return 0;
+}
+
+/*
+ * Notes a truncate that failed on a named file: the next mount looks for the
+ * blocks it may have left past the end.  Before the new size was recorded
+ * that can only happen to a cut to the same size, whose blocks past the end
+ * were there before; after it, it is also reported.
+ */
+static void
+truncate_note_failure(
+	struct inode *inode,
+	int same_size,
+	int settled,
+	int error)
+{
+	struct ufs_mount_state *ms;
+	struct ufs_j3 *j3;
+	nlink_t links;
+
+	ms = state(inode->i_mount);
+	j3 = &ms->j3;
+
+	/* Only the batched journal's mounts keep such a note. */
+	if (!j3->active)
+		return;
+
+	/* A file with no name is an orphan the next mount frees whole. */
+	mutex_lock(&inode->i_lock);
+	links = inode->i_linkcount;
+	mutex_unlock(&inode->i_lock);
+	if (links == 0)
+		return;
+
+	/* A shrink that changed nothing left nothing behind. */
+	if (!settled && !same_size)
+		return;
+
+	mutex_lock(&j3->lock);
+	j3->reclaim_lost = 1;
+	j3->stats.reclaim_lost++;
+	mutex_unlock(&j3->lock);
+
+	/* The file has its new size; the blocks past it stay until the next mount. */
+	if (settled)
+		kern_logf("ufs: %s: inode %llu: the blocks past the new end of a truncate were not all freed (error %d)\n",
+			  inode->i_mount->m_disk->d_name,
+			  (unsigned long long)inode->i_ino,
+			  error);
+}
+
+/* Records what may lie past the end of a regular file (past_end_blocks, past_end_bytes). */
+static void
+past_end_set(
+	struct inode *inode,
+	int blocks,
+	int bytes)
+{
+	__atomic_store_n(&info(inode)->past_end_blocks, blocks, __ATOMIC_RELEASE);
+	__atomic_store_n(&info(inode)->past_end_bytes, bytes, __ATOMIC_RELEASE);
+}
+
+/*
+ * Clears what may lie past the end of a regular file before its length is
+ * raised: blocks past it are freed by a truncate to the length it has, and
+ * the bytes past it in the last block are filled with zeroes on the disk.
+ * A failure leaves the file as it is, and its caller does not raise the
+ * length.  The caller holds the inode's I/O lock, inside a resize of the
+ * file, and no lock of the volume and no operation of its own.
+ */
+static int
+past_end_settle(
+	struct inode *inode)
+{
+	struct ufs_mount_state *ms;
+	struct ufs_inode_info *ui;
+	struct ufs_truncate_run run;
+	struct ufs_j3_op op;
+	uint8_t *own;
+	uint8_t *block;
+	uint64_t keep;
+	int blocks;
+	int bytes;
+	int present;
+	int clear;
+	int truncated;
+	int error;
+
+	/* Only a regular file's end is left to be used again. */
+	if (inode->i_type != INODE_REG)
+		return 0;
+	ui = info(inode);
+	blocks = __atomic_load_n(&ui->past_end_blocks, __ATOMIC_ACQUIRE);
+	bytes = __atomic_load_n(&ui->past_end_bytes, __ATOMIC_ACQUIRE);
+	if (!blocks && !bytes)
+		return 0;
+
+	ms = state(inode->i_mount);
+	own = kern_malloc(ms->super.bsize);
+
+	/* Looks, frees the blocks if there are any, then clears the bytes. */
+	truncated = 0;
+	for (;;) {
+		/* Marks the file for the flusher's commit, which then passes it over. */
+		__atomic_store_n(&ui->trunc_active, 1, __ATOMIC_RELEASE);
+
+		op.soft_fail = 0;
+		error = j3_op_begin_flags(ms, inode->i_mount, J3_OP_INODE, J3_BEGIN_PERSIST, &op);
+		if (error != 0)
+			break;
+		mutex_lock(&inode->i_lock);
+
+		block = own;
+		if (block == NULL)
+			block = stage_borrow(ms, UFS_STAGE_TRUNC);
+
+		/* Whether any block is left past the end. */
+		present = 0;
+		blocks = __atomic_load_n(&ui->past_end_blocks, __ATOMIC_ACQUIRE);
+		if (blocks) {
+			keep = ((uint64_t)inode->i_size + ms->super.bsize - 1U) / ms->super.bsize;
+			error = past_end_found(inode->i_mount, ui->direct, ui->indirect, keep, block, &present);
+			if (error == 0 && !present)
+				__atomic_store_n(&ui->past_end_blocks, 0, __ATOMIC_RELEASE);
+		}
+
+		/* The bytes are cleared once no block is left: freeing one sets them again. */
+		bytes = __atomic_load_n(&ui->past_end_bytes, __ATOMIC_ACQUIRE);
+		if (error == 0 && !present && bytes) {
+			error = truncate_clear_tail(inode, inode->i_size, block, &clear);
+			if (error == 0 && clear)
+				__atomic_store_n(&ui->past_end_bytes, 0, __ATOMIC_RELEASE);
+			else if (error == 0)
+				error = EIO;
+		}
+
+		if (own == NULL)
+			stage_return(ms, UFS_STAGE_TRUNC);
+		mutex_unlock(&inode->i_lock);
+		j3_op_end(ms, &op);
+
+		if (error != 0 || !present)
+			break;
+
+		/* The truncate to the length the file has frees them, once. */
+		if (truncated) {
+			error = EIO;
+			break;
+		}
+		truncated = 1;
+		kern_memset(&run, 0, sizeof(run));
+		error = ufs_truncate_driver(inode, inode->i_size, &run);
+		if (error != 0)
+			break;
+	}
+
+	__atomic_store_n(&ui->trunc_active, 0, __ATOMIC_RELEASE);
+	kern_free(own);
+
 	/* Reports the failure. */
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the file has the new size. */
+	/* Succeeded: nothing lies past the end. */
+	return 0;
+}
+
+/*
+ * Looks, from the pointers of a file, for any block at or past keep blocks:
+ * a direct block, a whole indirect level, or an entry of the indirect blocks
+ * on the path to keep.  block is a block of staging, and *present says
+ * whether there is one.  The caller holds the lock the pointers are read
+ * under.
+ */
+static int
+past_end_found(
+	struct mount *mountp,
+	const uint64_t *direct,
+	const uint64_t *indirect,
+	uint64_t keep,
+	uint8_t *block,
+	int *present)
+{
+	struct ufs_mount_state *ms;
+	uint64_t base;
+	uint64_t span;
+	uint64_t child_span;
+	uint64_t offset;
+	uint64_t node;
+	uint64_t entry;
+	uint32_t index;
+	uint32_t within;
+	unsigned level;
+	unsigned depth;
+	unsigned n;
+	int error;
+
+	ms = state(mountp);
+	*present = 0;
+
+	/* The direct blocks past the end. */
+	for (n = 0; n < UFS_NDADDR; n++) {
+		if ((uint64_t)n >= keep && direct[n] != 0) {
+			*present = 1;
+			return 0;
+		}
+	}
+
+	/* Each indirect level, whole past the end or cut by it. */
+	base = UFS_NDADDR;
+	for (level = 0; level < UFS_NIADDR; level++) {
+		span = indirect_span(&ms->super, level + 1U);
+		node = indirect[level];
+		if (node != 0 && base >= keep) {
+			*present = 1;
+			return 0;
+		}
+
+		/* The level the end cuts: walks the path down to the end. */
+		if (node != 0 && base + span > keep) {
+			offset = keep - base;
+			for (depth = level + 1U;; depth--) {
+				error = read_block(mountp, node, block);
+				if (error != 0)
+					return error;
+				child_span = indirect_span(&ms->super, depth - 1U);
+				index = (uint32_t)(offset / child_span);
+				within = offset % child_span != 0;
+
+				/* Every entry after the one the end falls in names blocks past it. */
+				for (n = index + within; n < ms->super.nindir; n++) {
+					entry = ufs_get64(block, (size_t)n * 8U, ms->super.swapped);
+					if (entry != 0) {
+						*present = 1;
+						return 0;
+					}
+				}
+
+				/* An end on an entry's edge leaves nothing below that entry past it. */
+				if (!within)
+					break;
+				node = ufs_get64(block, (size_t)index * 8U, ms->super.swapped);
+				if (node == 0)
+					break;
+				offset %= child_span;
+			}
+		}
+		base += span;
+	}
+
+	/* Succeeded: *present says whether anything lies past the end. */
 	return 0;
 }
 
@@ -12210,13 +13499,15 @@ ufs_truncate(
 	struct inode *inode,
 	off_t size)
 {
+	struct ufs_truncate_run run;
 	int error;
 
 	/* Truncates a step at a time, waiting out a want of memory. */
-	error = ufs_truncate_driver(inode, size, NULL, 0);
+	kern_memset(&run, 0, sizeof(run));
+	error = ufs_truncate_driver(inode, size, &run);
 
-	/* Reports the failure. */
-	if (error != 0)
+	/* Once the new size is recorded the file has it, whatever else failed. */
+	if (error != 0 && !run.settled)
 		return error;
 
 	/* Succeeded. */
@@ -12226,12 +13517,13 @@ ufs_truncate(
 /*
  * Clears a block's bytes from keep on beneath the buffer cache, for a file
  * whose data the page cache writes itself: the cache's lines over the
- * block are written and dropped, the page the new end of file falls in is
- * read from the disk, and that page and the rest of the block are written
- * back with the bytes past keep cleared.  The caller resized the file's
- * pages first, so that no page from the new end on is cached.  *done is 0,
- * with nothing written, when a journal pins a line of the block; the
- * buffer cache's way then clears it.
+ * block are written, dropped and held until the end (buf_direct_begin()),
+ * the range from the page keep falls in to the block's end is read from the
+ * disk, cleared (from keep on, and in the pages of map, counted from that
+ * page, which no write reached yet) and written back when it has to read
+ * otherwise.  The caller resized the file's pages first, so that no page
+ * from the new end on is cached.  *done is 0, with nothing written, when a
+ * journal pins a line of the block; the buffer cache's way then clears it.
  */
 static int
 truncate_tail_direct(
@@ -12239,43 +13531,47 @@ truncate_tail_direct(
 	uint64_t fragment,
 	uint8_t *block,
 	uint32_t keep,
+	uint32_t map,
 	int *done)
 {
 	const struct ufs_super *super;
+	struct buf_direct direct;
 	uint64_t sector;
 	uint64_t disk_block;
 	uint32_t disk_blocks;
 	uint32_t start;
+	int write;
 	int error;
 
 	/* The block's sectors, and the page the new end falls in. */
 	*done = 0;
 	super = &state(mountp)->super;
 	sector = fragment << super->fsbtodb;
-	start = keep - keep % KERN_PAGE_SIZE;
+	start = truncate_tail_start(super->bsize, keep);
 
-	/* Brings the cache's lines over the block in line with the disk, and drops them. */
+	/* Holds the cache's lines over the block, written and dropped, until it is written. */
 	ufs_sector_blocks(mountp->m_disk, sector, super->bsize / UFS_SECTOR_SIZE, &disk_block, &disk_blocks);
-	error = buf_direct_prepare(mountp->m_disk, disk_block, disk_blocks, 1);
+	error = buf_direct_begin(mountp->m_disk, disk_block, disk_blocks, &direct);
 	if (error == EBUSY)
 		return 0;
 	if (error != 0)
 		return error;
 
-	/* Reads the page the new end falls in, whose bytes before it survive. */
-	io_stats_record(IO_UFS_CONTENT_READ, KERN_PAGE_SIZE);
+	/* Reads the range, whose bytes before the new end survive. */
+	io_stats_record(IO_UFS_CONTENT_READ, super->bsize - start);
 	error = disk_sector_transfer(mountp->m_disk, sector + start / UFS_SECTOR_SIZE,
-	    KERN_PAGE_SIZE / UFS_SECTOR_SIZE, block + start, 0, 1, NULL);
-	if (error != 0)
-		return error;
+	    (super->bsize - start) / UFS_SECTOR_SIZE, block + start, 0, 1, NULL);
+	write = 0;
+	if (error == 0)
+		write = truncate_tail_zero(block, super->bsize, start, keep, map);
 
-	/* Clears the bytes past the new end, to the end of the block. */
-	kern_memset(block + keep, 0, super->bsize - keep);
-
-	/* Writes that page and the rest of the block back. */
-	io_stats_record(IO_UFS_CONTENT_WRITE, super->bsize - start);
-	error = ufs_write_beneath(mountp->m_disk, sector + start / UFS_SECTOR_SIZE,
-	    (super->bsize - start) / UFS_SECTOR_SIZE, block + start);
+	/* Writes the range back cleared. */
+	if (write) {
+		io_stats_record(IO_UFS_CONTENT_WRITE, super->bsize - start);
+		error = ufs_write_beneath(mountp->m_disk, sector + start / UFS_SECTOR_SIZE,
+		    (super->bsize - start) / UFS_SECTOR_SIZE, block + start);
+	}
+	buf_direct_end(&direct);
 	if (error != 0)
 		return error;
 
@@ -12585,6 +13881,9 @@ decode_inode_raw(
 		inode->i_fop = NULL;
 		break;
 	}
+
+	/* An inode read from the disk may have anything past its end (past_end_settle()). */
+	past_end_set(inode, 1, 1);
 
 	/* Returns a validated identity without adding it to the inode cache. */
 	return 0;
@@ -13048,10 +14347,8 @@ dir_grow_mapped(
 		return EINVAL;
 	blocks_before = info(directory)->blocks;
 
-	/* Takes the staging the empty block is written from. */
-	block = scratch_alloc(ms, ms->super.bsize, 1);
-	if (block == NULL)
-		return ENOMEM;
+	/* Takes the staging the empty block is written from; the namespace lock is held. */
+	block = scratch_take(ms, UFS_STAGE_GROW, 1);
 
 	/* Takes the block and the indirect blocks that reach it. */
 	error = bmap_ensure(directory, index, fragment);
@@ -13071,7 +14368,7 @@ dir_grow_mapped(
 		if (error == 0)
 			error = persisted;
 	}
-	scratch_free(ms, block);
+	scratch_give(ms, UFS_STAGE_GROW);
 
 	/* Reports why the block could not be added. */
 	if (error != 0)
@@ -13383,17 +14680,10 @@ dir_add(
 			return EINVAL;
 	}
 
-	/* Takes the staging the directory block is edited in, from the scratch pool when memory is short. */
+	/* Takes the staging the directory block is edited in; the namespace lock is held. */
 	ms = state(directory->i_mount);
-	block = scratch_alloc(ms, ms->super.bsize, 1);
-	original = scratch_alloc(ms, ms->super.bsize, 0);
-	if (block == NULL || original == NULL) {
-		scratch_free(ms, block);
-		scratch_free(ms, original);
-
-		/* Failed. */
-		return ENOMEM;
-	}
+	block = scratch_take(ms, UFS_STAGE_DIRECTORY, 1);
+	original = scratch_take(ms, UFS_STAGE_ORIGINAL, 0);
 
 	/* Places the record and publishes it, or undoes it, under the lock. */
 	mutex_lock(&directory->i_lock);
@@ -13411,8 +14701,8 @@ dir_add(
 	mutex_unlock(&directory->i_lock);
 
 	/* Gives the staging back. */
-	scratch_free(ms, original);
-	scratch_free(ms, block);
+	scratch_give(ms, UFS_STAGE_ORIGINAL);
+	scratch_give(ms, UFS_STAGE_DIRECTORY);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -13675,19 +14965,10 @@ dir_remove(
 	uint16_t prior;
 	int error;
 
-	/* Takes the staging the directory block is edited in, from the scratch pool when memory is short. */
+	/* Takes the staging the directory block is edited in; the namespace lock is held. */
 	ms = state(directory->i_mount);
-	block = scratch_alloc(ms, ms->super.bsize, 0);
-	original = scratch_alloc(ms, ms->super.bsize, 0);
-
-	/* Gives up before touching the volume when there is no staging. */
-	if (block == NULL || original == NULL) {
-		scratch_free(ms, block);
-		scratch_free(ms, original);
-
-		/* Failed. */
-		return ENOMEM;
-	}
+	block = scratch_take(ms, UFS_STAGE_DIRECTORY, 0);
+	original = scratch_take(ms, UFS_STAGE_ORIGINAL, 0);
 
 	/* Edits the record under the directory's lock. */
 	mutex_lock(&directory->i_lock);
@@ -13718,8 +14999,8 @@ dir_remove(
 	mutex_unlock(&directory->i_lock);
 
 	/* Gives the staging back. */
-	scratch_free(ms, original);
-	scratch_free(ms, block);
+	scratch_give(ms, UFS_STAGE_ORIGINAL);
+	scratch_give(ms, UFS_STAGE_DIRECTORY);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -13748,19 +15029,10 @@ dir_replace(
 	uint32_t previous;
 	int error;
 
-	/* Takes the staging the directory block is edited in, from the scratch pool when memory is short. */
+	/* Takes the staging the directory block is edited in; the namespace lock is held. */
 	ms = state(directory->i_mount);
-	block = scratch_alloc(ms, ms->super.bsize, 0);
-	original = scratch_alloc(ms, ms->super.bsize, 0);
-
-	/* Gives up before touching the volume when there is no staging. */
-	if (block == NULL || original == NULL) {
-		scratch_free(ms, block);
-		scratch_free(ms, original);
-
-		/* Failed. */
-		return ENOMEM;
-	}
+	block = scratch_take(ms, UFS_STAGE_DIRECTORY, 0);
+	original = scratch_take(ms, UFS_STAGE_ORIGINAL, 0);
 
 	/* Edits the record under the directory's lock. */
 	mutex_lock(&directory->i_lock);
@@ -13787,8 +15059,8 @@ dir_replace(
 	mutex_unlock(&directory->i_lock);
 
 	/* Gives the staging back. */
-	scratch_free(ms, original);
-	scratch_free(ms, block);
+	scratch_give(ms, UFS_STAGE_ORIGINAL);
+	scratch_give(ms, UFS_STAGE_DIRECTORY);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -17506,16 +18778,14 @@ symlink_block_ungrouped(
 
 	ms = state(directory->i_mount);
 
-	/* Takes the block the target is written to, zero filled. */
-	ufs_block = scratch_alloc(ms, ms->super.bsize, 1);
-	if (ufs_block == NULL)
-		return ENOMEM;
+	/* Takes the block the target is written to, zero filled; the namespace lock is held. */
+	ufs_block = scratch_take(ms, UFS_STAGE_DIRECTORY, 1);
 
 	/* Allocates the block, charged to the owner of the link. */
 	error = allocate_block(directory->i_mount, inode->i_uid,
 			       inode->i_gid, &info(inode)->direct[0]);
 	if (error != 0) {
-		scratch_free(ms, ufs_block);
+		scratch_give(ms, UFS_STAGE_DIRECTORY);
 		return error;
 	}
 
@@ -17536,7 +18806,7 @@ symlink_block_ungrouped(
 	kern_memcpy(ufs_block, target, length);
 	error = write_block(directory->i_mount, info(inode)->direct[0],
 			    ufs_block);
-	scratch_free(ms, ufs_block);
+	scratch_give(ms, UFS_STAGE_DIRECTORY);
 	return error;
 }
 
@@ -19358,6 +20628,8 @@ reclaim_unlinked_inode(
 	struct inode *inode)
 {
 	struct ufs_mount_state *ms;
+	struct ufs_truncate_run run;
+	struct ufs_j3_op op;
 	int error;
 
 	/* Requires a nonreserved, unlinked identity on a writable mount. */
@@ -19379,12 +20651,17 @@ reclaim_unlinked_inode(
 	 */
 
 	/* Frees every block the file still holds. */
-	error = ufs_truncate_driver(inode, 0, NULL, 0);
+	kern_memset(&run, 0, sizeof(run));
+	error = ufs_truncate_driver(inode, 0, &run);
 	if (error != 0)
 		return error;
 
-	/* Then the attribute blocks, the directory count, the type and the number. */
+	/* Then the attribute blocks, the directory count, the type and the number, in one operation. */
+	error = j3_op_begin(ms, inode->i_mount, J3_OP_RECLAIM, &op);
+	if (error != 0)
+		return error;
 	error = reclaim_retire(inode);
+	j3_op_end(ms, &op);
 	if (error != 0)
 		return error;
 
@@ -20165,17 +21442,15 @@ ufs_write_clean(
 	/* Takes the mount state this call runs against. */
 	ms = state(mountp);
 
-	/* Takes the staging the superblock is written from. */
-	buffer = kern_malloc(UFS_SBLOCK_SIZE);
-	if (buffer == NULL)
-		return ENOMEM;
-
 	mutex_lock(&ms->lock);
 	mutex_lock(&ms->journal_lock);
 
 	error = journal_checkpoint_locked(mountp);
 
 	mutex_unlock(&ms->journal_lock);
+
+	/* The superblock is written from its staging: marking the volume asks for no memory. */
+	buffer = scratch_take(ms, UFS_STAGE_SUPER, 0);
 
 	/* Publishes the clean flag the next mount reads. */
 	if (error == 0) {
@@ -20194,9 +21469,8 @@ ufs_write_clean(
 	if (error == 0)
 		ms->super.clean = clean;
 
+	scratch_give(ms, UFS_STAGE_SUPER);
 	mutex_unlock(&ms->lock);
-
-	kern_free(buffer);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -20541,6 +21815,7 @@ ufs_state_free(
 	kern_free(ms->j3.extents);
 	kern_free(ms->snapshot_map);
 	kern_free(ms->cg);
+	j3_release_memory(ms);
 	scratch_pool_free(ms);
 	kern_free(ms);
 }
@@ -21395,6 +22670,10 @@ orphan_list_reclaim_all(
 		error = orphan_list_reclaim(mountp, owner, entry);
 		kern_free(entry);
 	}
+
+	/* An orphan taken off the list and not reclaimed is left for a later scan. */
+	if (error != 0)
+		ms->orphan.left = 1;
 	if (ms->orphan.list_head == NULL)
 		ms->orphan.list_tail = NULL;
 
@@ -21780,6 +23059,10 @@ orphan_scan_locked(
 			if (number <= UFS_ROOT_INO || links != 0) {
 				if (is_directory)
 					directories++;
+
+				/* A named file may hold blocks a truncate left past its end. */
+				if (number > UFS_ROOT_INO && ms->orphan.lenient && mode_type(mode) == INODE_REG)
+					orphan_tail_check(mountp, scan, (uint32_t)number, raw);
 				continue;
 			}
 
@@ -21825,6 +23108,124 @@ orphan_scan_locked(
 }
 
 /*
+ * Looks, in the inode block, at a named regular file the scan passes over for
+ * blocks past its end, and notes its number for the reclaim worker.  Indirect
+ * blocks are read only where the inode cannot tell: a file that holds as many
+ * blocks as a file of its length without a hole is taken to have none, which
+ * misses blocks only where a hole is as large as what is left past the end;
+ * those are freed when the file next grows, shrinks or goes.
+ */
+static void
+orphan_tail_check(
+	struct mount *mountp,
+	struct ufs_orphan_scan *scan,
+	uint32_t number,
+	const uint8_t *raw)
+{
+	struct ufs_mount_state *ms;
+	const struct ufs_super *super;
+	uint64_t direct[UFS_NDADDR];
+	uint64_t indirect[UFS_NIADDR];
+	uint64_t size;
+	uint64_t keep;
+	uint64_t base;
+	uint64_t blocks;
+	uint32_t extattr_size;
+	unsigned n;
+	int present;
+	int error;
+
+	ms = state(mountp);
+	super = &ms->super;
+
+	/* A length past the largest the volume holds is left to fsck. */
+	size = ufs_get64(raw, UFS_DI_SIZE, super->swapped);
+	if (size > super->maxfilesize)
+		return;
+	keep = (size + super->bsize - 1U) / super->bsize;
+
+	/* The pointers the inode holds. */
+	present = 0;
+	for (n = 0; n < UFS_NDADDR; n++) {
+		direct[n] = ufs_get64(raw, UFS_DI_DB + n * 8U, super->swapped);
+		if ((uint64_t)n >= keep && direct[n] != 0)
+			present = 1;
+	}
+	base = UFS_NDADDR;
+	for (n = 0; n < UFS_NIADDR; n++) {
+		indirect[n] = ufs_get64(raw, UFS_DI_IB + n * 8U, super->swapped);
+		if (indirect[n] != 0 && base >= keep)
+			present = 1;
+		base += indirect_span(super, n + 1U);
+	}
+
+	/* The level the end cuts is read only when the count of blocks does not settle it. */
+	if (!present && keep > UFS_NDADDR) {
+		blocks = ufs_get64(raw, UFS_DI_BLOCKS, super->swapped);
+		extattr_size = ufs_get32(raw, UFS_DI_EXTSIZE, super->swapped);
+		if (blocks != orphan_tail_full(super, keep, extattr_size)) {
+			error = past_end_found(mountp, direct, indirect, keep, scan->block + super->bsize, &present);
+			if (error != 0) {
+				ms->orphan.tail_overflow = 1;
+				kern_logf("ufs: %s: inode %llu: its blocks past the end could not be looked for (error %d)\n",
+					  mountp->m_disk->d_name,
+					  (unsigned long long)number,
+					  error);
+				return;
+			}
+		}
+	}
+	if (!present)
+		return;
+
+	/* Notes the file, or that one more was found than the table holds. */
+	if (ms->orphan.tail_count < UFS_TAILS) {
+		ms->orphan.tails[ms->orphan.tail_count] = number;
+		ms->orphan.tail_count++;
+	} else {
+		ms->orphan.tail_overflow = 1;
+	}
+}
+
+/*
+ * The count of blocks, in sectors, of a file of keep blocks without a hole,
+ * with its indirect blocks and the blocks of its attributes.  keep is past
+ * the direct blocks.
+ */
+static uint64_t
+orphan_tail_full(
+	const struct ufs_super *super,
+	uint64_t keep,
+	uint32_t extattr_size)
+{
+	uint64_t blocks;
+	uint64_t data;
+	uint64_t span;
+
+	/* The data blocks and the single indirect block over the first of them. */
+	blocks = keep + 1U;
+	data = keep - UFS_NDADDR;
+
+	/* The double indirect block and the blocks under it. */
+	span = super->nindir;
+	if (data > span) {
+		data -= span;
+		span *= super->nindir;
+		blocks += 1U + ((data < span ? data : span) + super->nindir - 1U) / super->nindir;
+
+		/* The triple indirect block and the two levels under it. */
+		if (data > span) {
+			data -= span;
+			blocks += 1U + (data + span - 1U) / span + (data + super->nindir - 1U) / super->nindir;
+		}
+	}
+
+	/* The blocks the extended attributes take. */
+	blocks += ((uint64_t)extattr_size + super->bsize - 1U) / super->bsize;
+	return blocks * (super->bsize / UFS_SECTOR_SIZE);
+}
+
+/*
  * Recovers journal-owned orphans after validation and quota rebuild on a
  * private mount.
  */
@@ -21859,7 +23260,7 @@ orphan_recover(
 		return EBUSY;
 
 	/* Takes the staging the scan reads inodes through. */
-	scan = kern_calloc(1, sizeof(*scan) + 2U * ms->super.bsize);
+	scan = kern_calloc(1, sizeof(*scan) + 3U * ms->super.bsize);
 	if (scan == NULL)
 		return ENOMEM;
 
@@ -22010,6 +23411,7 @@ ufs_mount_steps(
 	int cached;
 	int read_only;
 	int started;
+	uint8_t was_clean = 0;
 	const char *volume;
 	off_t cursor = 0;
 	uint32_t number;
@@ -22085,6 +23487,9 @@ ufs_mount_steps(
 	waitq_init(&ms->namespace_drained, "ufs namespace drained");
 	(void)mutex_init(&ms->load_lock, LOCK_RANK_INODE_IO, "ufs inode load");
 	(void)mutex_init(&ms->lock, LOCK_RANK_INODE, "ufs mount");
+	(void)mutex_init(&ms->trunc_stage_lock, LOCK_RANK_INODE, "ufs truncate staging");
+	(void)mutex_init(&ms->content_stage_lock, LOCK_RANK_INODE, "ufs content staging");
+	(void)mutex_init(&ms->pointer_stage_lock, LOCK_RANK_INODE, "ufs pointer staging");
 	quota_state_init(&ms->quota);
 	ms->cg = kern_malloc(ms->super.bsize);
 
@@ -22249,12 +23654,37 @@ ufs_mount_steps(
 		ms->writable = 1;
 
 		/*
+		 * Takes the batched journal's memory before the mount writes
+		 * anything, so that a mount refused it leaves the volume as it
+		 * was.  The mount's writes come before the gate opens: its
+		 * thread takes from the reserve until the mount ends.
+		 */
+		cached = write_cached_intended(mountp, ms);
+		if (cached && (mountp->m_flags & MOUNT_NO_JOURNAL) == 0) {
+			*step = "reserving the journal's memory";
+			error = j3_reserve_memory(mountp, ms);
+			if (error != 0) {
+				mountp->m_data = NULL;
+				ufs_state_free(ms);
+
+				/* Failed: nothing was written. */
+				return error;
+			}
+			if (ms->j3.reserve != NULL) {
+				buf_reserve_enter(&ms->mount_use, ms->j3.reserve, BUF_RESERVE_OPERATION);
+				ms->mount_marked = 1;
+			}
+		}
+
+		/*
 		 * Writes the rebuilt summaries back before anything else runs.
 		 */
 		if (summaries_rebuilt) {
 			/* Writes the rebuilt summaries back. */
 			*step = "writing the rebuilt summary totals";
+			mutex_lock(&ms->lock);
 			error = write_super_summaries(mountp);
+			mutex_unlock(&ms->lock);
 			if (error != 0) {
 				mountp->m_data = NULL;
 				ufs_state_free(ms);
@@ -22355,6 +23785,7 @@ ufs_mount_steps(
 	if (ms->writable) {
 		/* Marks the volume clean now that the mount has finished. */
 		*step = "writing the clean flag";
+		was_clean = ms->super.clean;
 		error = ufs_write_clean(mountp, 0);
 		if (error) {
 			root->i_flags |= INODE_DEAD;
@@ -22374,11 +23805,19 @@ ufs_mount_steps(
 			error = -started;
 		else if (started != UFS_CACHED_JOURNAL)
 			error = write_cached_without_journal(mountp, ms, started);
+
+		/* A volume that goes on without a journal keeps none of its memory. */
+		if (error == 0 && started != UFS_CACHED_JOURNAL)
+			j3_release_memory(ms);
 		if (error != 0) {
 			if (ms->j3.active)
 				(void)j3_close(mountp, ms, 0);
 			if (ms->write_cached)
 				mountp->m_disk->d_flags &= ~DISK_WRITE_CACHED;
+
+			/* A volume left as the mount found it stays clean, unless orphans were left for a scan. */
+			if (was_clean && ms->orphan.list_head == NULL && !ms->orphan.left)
+				mount_restore_clean(mountp);
 			root->i_flags |= INODE_DEAD;
 			inode_release(root);
 			mountp->m_data = NULL;
@@ -22411,6 +23850,8 @@ ufs_mount_steps(
 				(void)j3_close(mountp, ms, 0);
 			if (ms->write_cached)
 				mountp->m_disk->d_flags &= ~DISK_WRITE_CACHED;
+			if (was_clean && ms->orphan.list_head == NULL && !ms->orphan.left)
+				mount_restore_clean(mountp);
 			mountp->m_data = NULL;
 			ufs_state_free(ms);
 
@@ -22430,8 +23871,143 @@ ufs_mount_steps(
 	kern_free(ms->orphan.scan_ndir);
 	ms->orphan.scan_ndir = NULL;
 
+	/* The mount's thread gives up its use of the reserved lines. */
+	if (ms->mount_marked) {
+		buf_reserve_leave(&ms->mount_use);
+		ms->mount_marked = 0;
+	}
+
+	/* Keeps the files the scan found blocks past the end of, for the worker. */
+	j3_tail_collect(mountp, ms);
+
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Holds, for the reclaim worker, the files the scan found blocks past the end
+ * of.  No block is freed here: the mount does not wait for that.  A file that
+ * cannot be held leaves the volume unclean, so that the next mount finds it.
+ * The mount can no longer fail, and no lock of the volume is held.
+ */
+static void
+j3_tail_collect(
+	struct mount *mountp,
+	struct ufs_mount_state *ms)
+{
+	struct ufs_j3 *j3;
+	struct inode *inode;
+	uint32_t number;
+	unsigned count;
+	unsigned n;
+	int lost;
+	int held;
+	int error;
+
+	j3 = &ms->j3;
+	count = ms->orphan.tail_count;
+	lost = ms->orphan.tail_overflow;
+	ms->orphan.tail_count = 0;
+	ms->orphan.tail_overflow = 0;
+	if (count == 0 && !lost)
+		return;
+
+	/* Without the journal's worker there is nothing to free them. */
+	if (!j3->active || j3->worker == NULL) {
+		if (j3->active) {
+			mutex_lock(&j3->lock);
+			j3->reclaim_lost = 1;
+			mutex_unlock(&j3->lock);
+		}
+		return;
+	}
+
+	/* Takes each file and holds it. */
+	for (n = 0; n < count; n++) {
+		number = ms->orphan.tails[n];
+		error = load_inode(mountp, number, &inode);
+		if (error != 0) {
+			kern_logf("ufs: %s: inode %llu: the blocks past its end are left for the next mount (error %d)\n",
+				  mountp->m_disk->d_name,
+				  (unsigned long long)number,
+				  error);
+			lost = 1;
+			continue;
+		}
+
+		/* The worker's reference does not keep the volume busy. */
+		held = inode->i_type == INODE_REG && inode->i_linkcount != 0;
+		if (held)
+			inode_namespace_ref(inode);
+		if (held) {
+			mutex_lock(&j3->lock);
+			j3->tails[j3->tail_count] = inode;
+			j3->tail_count++;
+			mutex_unlock(&j3->lock);
+		}
+		inode_release(inode);
+	}
+
+	mutex_lock(&j3->lock);
+	if (lost) {
+		j3->reclaim_lost = 1;
+		j3->stats.tail_lost++;
+	}
+	waitq_wake_all(&j3->reclaim_wake);
+	mutex_unlock(&j3->lock);
+}
+
+/*
+ * Lets go of every file the worker still holds: its blocks past the end are
+ * the next mount's.  No lock of the volume is held.
+ */
+static void
+j3_tail_drop_all(
+	struct ufs_mount_state *ms)
+{
+	struct ufs_j3 *j3;
+	struct inode *inode;
+
+	j3 = &ms->j3;
+	for (;;) {
+		/* Takes the last file off the table. */
+		mutex_lock(&j3->lock);
+		if (j3->tail_count == 0) {
+			mutex_unlock(&j3->lock);
+			break;
+		}
+		j3->tail_count--;
+		inode = j3->tails[j3->tail_count];
+		j3->tails[j3->tail_count] = NULL;
+		j3->reclaim_lost = 1;
+		j3->stats.tail_lost++;
+		mutex_unlock(&j3->lock);
+
+		/* The last reference of an unlinked file reclaims it here. */
+		inode_namespace_release(inode);
+	}
+}
+
+/* Marks clean again a volume whose mount failed after marking it unclean. */
+static void
+mount_restore_clean(
+	struct mount *mountp)
+{
+	int error;
+
+	/*
+	 * Everything the mount wrote has to be on the disk before the volume
+	 * may say it is clean: a line still delayed in the cache would
+	 * otherwise reach the disk after the mark.
+	 */
+	error = disk_sync(mountp->m_disk);
+	if (error == 0)
+		error = ufs_write_clean(mountp, 1);
+	if (error != 0) {
+		kern_logf("ufs: %s: the volume could not be marked clean again after the failed mount (error %d)\n",
+			  mountp->m_disk->d_name,
+			  error);
+	}
 }
 
 /*
@@ -22447,6 +24023,12 @@ ufs_sync(
 	error = ufs_sync_volume(mountp, 1);
 	if (error != 0)
 		return error;
+
+#ifdef KERN_TEST_CHECKPOINTS
+	/* What the sync wrote has left the reserve. */
+	if (state(mountp) != NULL)
+		buf_reserve_check(state(mountp)->j3.reserve);
+#endif
 
 	/* Succeeded. */
 	return 0;
@@ -22992,6 +24574,7 @@ static int
 ufs_prepare_unmount(
 	struct mount *mountp)
 {
+	struct buf_reserve_use use;
 	int error;
 	struct ufs_mount_state *ms;
 	uint8_t clean;
@@ -23002,6 +24585,12 @@ ufs_prepare_unmount(
 	/* Takes the snapshot device out of service before unmounting. */
 	if (ms != NULL && ms->snapshot_disk != NULL)
 		return EBUSY;
+
+#ifdef KERN_TEST_CHECKPOINTS
+	/* Nothing idle may have stayed out of the reserve. */
+	if (ms != NULL)
+		buf_reserve_check(ms->j3.reserve);
+#endif
 
 	/*
 	 * Takes the journal out of service with everything committed and
@@ -23028,6 +24617,9 @@ ufs_prepare_unmount(
 			return error;
 		}
 	}
+
+	/* With the journal closed, this thread alone takes the operations' lines. */
+	buf_reserve_enter(&use, ms != NULL ? ms->j3.reserve : NULL, BUF_RESERVE_OPERATION);
 
 	/* Lets the volume's writes go through from here on. */
 	if (ms != NULL && ms->write_cached)
@@ -23058,6 +24650,7 @@ ufs_prepare_unmount(
 	 */
 	if (error != 0 && ms != NULL)
 		ms->write_cached = 0;
+	buf_reserve_leave(&use);
 
 	/* A disk that refuses writes stops the volume, so that the next unmount ends. */
 	if (error == EROFS) {
@@ -23117,6 +24710,10 @@ ufs_commit_unmount_revoked(
 	ms = state(mountp);
 	ufs_journal_views_close(&ms->journal);
 	__atomic_store_n(&ms->writable, 0, __ATOMIC_RELEASE);
+
+	/* The worker ends, letting go of the files it holds, which outlive the mount otherwise. */
+	if (ms->j3.active)
+		j3_teardown(ms);
 }
 
 /* Takes a mount out of service and gives its state back. */
@@ -23194,9 +24791,11 @@ ufs_data_allocate_once(
 	struct ufs_j3_op op;
 	unsigned kind;
 	ssize_t allocated;
+	off_t old_size;
 	int relocked;
 	int begun;
 	int record;
+	int remap;
 	int error;
 
 	/* Refuses a volume that takes no write, and a run that is not a regular file's. */
@@ -23325,24 +24924,40 @@ ufs_data_allocate_once(
 			run = length;
 	}
 
+	/*
+	 * Maps the run's first block again, wherever the allocation put it,
+	 * before the size grows: nothing may fail once it is recorded.
+	 */
+	remap = error;
+	if (remap == 0)
+		remap = bmap(inode, logical, &fragment);
+	if (remap == 0 && fragment == 0)
+		remap = EIO;
+
 	/* Grows the recorded size to the end of the run, with the pointers. */
-	if (error == 0 && (uint64_t)offset + run > (uint64_t)inode->i_size) {
+	old_size = inode->i_size;
+	if (remap == 0 && (uint64_t)offset + run > (uint64_t)inode->i_size) {
 		inode->i_size = (off_t)((uint64_t)offset + run);
 		record = 1;
 	}
 
 	/*
 	 * Writes the inode with the size and the count of blocks.  A failure
-	 * keeps the blocks: their entries are on the disk already.
+	 * keeps the blocks: their entries are on the disk already.  The old
+	 * size is put back, and written over the new one where that write may
+	 * still be held, whether or not it reaches the disk now; a block left
+	 * past the end is freed before the file's length is raised again
+	 * (past_end_settle()), or by a truncate.
 	 */
-	if (error == 0 && record)
+	if (error == 0 && record) {
 		error = persist_inode(inode);
-
-	/* Maps the run's first block again, wherever the allocation put it. */
+		if (error != 0) {
+			inode->i_size = old_size;
+			(void)persist_inode(inode);
+		}
+	}
 	if (error == 0)
-		error = bmap(inode, logical, &fragment);
-	if (error == 0 && fragment == 0)
-		error = EIO;
+		error = remap;
 
 	mutex_unlock(&inode->i_lock);
 	j3_op_end(ms, &op);
@@ -23378,11 +24993,26 @@ ufs_data_allocate(
 	const struct io_context *context,
 	struct inode_data_extent *extent)
 {
+	off_t entry_size;
+	int past;
 	int error;
+
+	/* An allocation that raises the length has what lies past the end cleared first. */
+	entry_size = inode->i_size;
+	past = offset >= 0 && (uint64_t)offset + length > (uint64_t)entry_size;
+	if (past) {
+		error = past_end_settle(inode);
+		if (error != 0)
+			return error;
+	}
 
 	error = ufs_data_allocate_once(inode, offset, length, context, extent);
 	if (error == ENOSPC && j3_retry_nospace(state(inode->i_mount), inode->i_mount))
 		error = ufs_data_allocate_once(inode, offset, length, context, extent);
+
+	/* A failed allocation past the end may have left blocks there. */
+	if (past && error != 0 && inode->i_type == INODE_REG)
+		past_end_set(inode, 1, 1);
 
 	/* Reports how the allocation went. */
 	return error;
@@ -24445,8 +26075,11 @@ write_cached_start(
 
 	/* Reclaims them now when the space they hold would size the journal otherwise. */
 	if (listed != 0) {
-		now = j3_wanted_sectors(mountp, ms, 0);
-		later = j3_wanted_sectors(mountp, ms, listed);
+		error = j3_wanted_sectors(mountp, ms, 0, &now);
+		if (error == 0)
+			error = j3_wanted_sectors(mountp, ms, listed, &later);
+		if (error != 0)
+			return -error;
 		if (now != later) {
 			error = orphan_list_inline(mountp);
 			if (error != 0)
@@ -24465,6 +26098,10 @@ write_cached_start(
 	/* A volume too small for a journal, or one whose budgets do not fit, keeps none while it stays so. */
 	if (permanent)
 		return UFS_CACHED_DECLINED;
+
+	/* Refused memory, the mount fails rather than write without a journal. */
+	if (error == ENOMEM)
+		return -ENOMEM;
 
 	/* Says why a volume large enough for a journal goes on without one this time. */
 	kern_logf("ufs: %s: the batched journal could not be opened or made (error %d); the volume goes on writing through\n",
@@ -25201,6 +26838,8 @@ j3_ordered_new_run(
 		added = ufs_ordered_add_pages(j3->ordered, &j3->ordered_count, j3->ordered_max,
 		    (uint64_t)inode->i_ino, info(inode)->generation, logical * ms->super.bsize,
 		    sector, (unsigned)(bytes / KERN_PAGE_SIZE));
+	if (added == 0)
+		__atomic_store_n(&j3->ordered_pages, 1, __ATOMIC_RELEASE);
 	mutex_unlock(&j3->lock);
 	if (added != 0)
 		return ENOMEM;
@@ -25234,6 +26873,81 @@ j3_ordered_wait_zeroing(
 		sequence = waitq_sequence(&j3->ordered_idle);
 		(void)mutex_wait(&j3->lock, &j3->ordered_idle, sequence, 0, 0);
 	}
+}
+
+/* The pages of a range the runs of either transaction have no bytes for yet; under the journal lock. */
+static uint32_t
+j3_ordered_unwritten_map(
+	const struct ufs_j3 *j3,
+	uint64_t sector,
+	uint64_t sectors)
+{
+	uint32_t map;
+
+	/* The running transaction's runs, then the closed one's. */
+	map = 0;
+	(void)ufs_ordered_unwritten_map(j3->ordered, j3->ordered_count, sector, sectors, &map);
+	(void)ufs_ordered_unwritten_map(j3->closed_ordered, j3->closed_ordered_count, sector, sectors, &map);
+
+	/* Succeeded: bit n is the range's n-th page. */
+	return map;
+}
+
+/*
+ * The pages of a block no write has reached yet, bit n the block's n-th page;
+ * none when no page run is waited for.
+ */
+static uint32_t
+ufs_unwritten_map(
+	struct ufs_mount_state *ms,
+	uint64_t sector,
+	uint64_t sectors)
+{
+	struct ufs_j3 *j3;
+	uint32_t map;
+
+	/* A block that does not begin on a page is a tail of fragments, which no page run holds. */
+	if (sector % UFS_ORDERED_PAGE_SECTORS != 0)
+		return 0;
+
+	/* Asks the tables only while a page run may be in them. */
+	j3 = &ms->j3;
+	if (!__atomic_load_n(&j3->ordered_pages, __ATOMIC_ACQUIRE))
+		return 0;
+	mutex_lock(&j3->lock);
+	map = j3_ordered_unwritten_map(j3, sector, sectors);
+	mutex_unlock(&j3->lock);
+
+	/* Succeeded. */
+	return map;
+}
+
+/*
+ * Finds the first pages of a range no write has reached yet, as
+ * ufs_ordered_unwritten_stretch() reports them.
+ */
+static void
+ufs_unwritten_find(
+	struct ufs_mount_state *ms,
+	uint64_t sector,
+	uint64_t sectors,
+	uint64_t *skip,
+	uint64_t *length)
+{
+	struct ufs_j3 *j3;
+
+	/* Starts with the whole range skipped. */
+	*skip = sectors;
+	*length = 0;
+
+	/* Asks the tables only while a page run may be in them. */
+	j3 = &ms->j3;
+	if (!__atomic_load_n(&j3->ordered_pages, __ATOMIC_ACQUIRE))
+		return;
+	mutex_lock(&j3->lock);
+	ufs_ordered_unwritten_stretch(j3->ordered, j3->ordered_count, sector, sectors, skip, length);
+	ufs_ordered_unwritten_stretch(j3->closed_ordered, j3->closed_ordered_count, sector, sectors, skip, length);
+	mutex_unlock(&j3->lock);
 }
 
 /* Settles the pages of both transactions' runs a range of sectors touches; under the journal lock. */
@@ -25811,6 +27525,7 @@ j3_ordered_release(
 	j3->closed_ordered_max = 0;
 	j3->ordered_overflow = 0;
 	j3->closed_ordered_overflow = 0;
+	__atomic_store_n(&j3->ordered_pages, 0, __ATOMIC_RELEASE);
 }
 
 /* Asks whether the running transaction has room for a write of count sectors at lba. */
@@ -25834,11 +27549,11 @@ j3_room(
 		return 1;
 
 	/* The descriptor lists no more ranges. */
-	if (j3->range_count >= j3->ranges_max)
+	if (j3->range_count >= j3->geometry.ranges_max)
 		return 0;
 
 	/* The slot's payload holds no more sectors; a held range is only pinned. */
-	if (!hold && j3->logged_sectors + count > j3->payload_max)
+	if (!hold && j3->logged_sectors + count > j3->geometry.payload_max)
 		return 0;
 
 	/* There is room. */
@@ -25973,11 +27688,13 @@ j3_write(
 	uint32_t count,
 	const void *buffer,
 	const struct io_context *context,
-	int content)
+	enum ufs_write_kind kind)
 {
+	struct buf_reserve_use use;
 	struct ufs_j3 *j3;
 	uint64_t bytes;
 	unsigned marked;
+	int content;
 	int ordered;
 	int freed;
 	int hold;
@@ -25985,6 +27702,7 @@ j3_write(
 
 	/* Takes the write under the journal lock. */
 	j3 = &ms->j3;
+	content = kind != UFS_WRITE_METADATA;
 	bytes = (uint64_t)count * UFS_SECTOR_SIZE;
 	mutex_lock(&j3->lock);
 
@@ -26008,7 +27726,7 @@ j3_write(
 	 * seal.
 	 */
 	hold = 0;
-	if (freed && count > j3->payload_max)
+	if (freed && count > j3->geometry.payload_max)
 		hold = 1;
 
 	/* Content in such a block means an allocator gave it out early: counted and said once. */
@@ -26038,10 +27756,17 @@ j3_write(
 		 * Writes the content in the caller's context, whose backing claim
 		 * (a formatter's lease) authorizes the write; the buffer cache
 		 * keeps it for the flusher unless the claim needs it written now.
+		 * It takes no reserved line: refused a line, the content goes
+		 * past the cache to the device, so that a write of a file is not
+		 * refused for want of memory, unless the caller takes it back.
 		 */
 		io_stats_record(IO_UFS_WRITE, bytes);
+		buf_reserve_enter(&use, NULL, BUF_RESERVE_OPERATION);
 		error = disk_sector_transfer(mountp->m_disk, lba, count,
 					     (void *)buffer, 1, 0, context);
+		if (error == ENOMEM && kind != UFS_WRITE_CONTENT_REFUSABLE)
+			error = j3_content_direct(mountp->m_disk, lba, count, buffer, context);
+		buf_reserve_leave(&use);
 
 		/* Settles the pages once their bytes are in the cache; a failure leaves them to the zeroes. */
 		if (marked != 0) {
@@ -26090,6 +27815,87 @@ j3_write(
 
 	/* Succeeded: the write is part of the running transaction. */
 	return 0;
+}
+
+/*
+ * Writes a file's bytes past the cache, a line of the leaf disk at a time,
+ * when the cache is refused a line for them: the write needs no memory then
+ * and waits only for the device.  The caller excludes other writers of the
+ * sectors.
+ */
+static int
+j3_content_direct(
+	struct disk *disk,
+	uint64_t sector,
+	uint32_t count,
+	const void *buffer,
+	const struct io_context *context)
+{
+	const uint8_t *bytes;
+	uint32_t before;
+	uint32_t after;
+	uint32_t done;
+	uint32_t piece;
+	int error;
+
+	bytes = buffer;
+	for (done = 0; done < count; done += piece) {
+		/* The part of the write in one line. */
+		error = ufs_line_bounds(disk, sector + done, &before, &after);
+		if (error != 0)
+			return error;
+		piece = count - done;
+		if (piece > after)
+			piece = after;
+
+		/* Past the cache, or into the line the cache holds. */
+		error = j3_content_line(disk, sector + done, piece, bytes + (size_t)done * UFS_SECTOR_SIZE, context);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every line has the bytes. */
+	return 0;
+}
+
+/*
+ * Writes the sectors of one line past the cache.  The line the cache may hold
+ * is written, dropped and held until the write is on the disk, and no new
+ * copy of it can be made meanwhile (buf_direct_begin()), so that a write of
+ * another block of the line cannot put the old bytes back.  A line a journal
+ * pins cannot be dropped: the cache holds it, so the write goes into it and
+ * needs no memory.  Should the line leave the cache before that, the line is
+ * tried again from the start; one of the two ways always goes through.
+ */
+static int
+j3_content_line(
+	struct disk *disk,
+	uint64_t sector,
+	uint32_t count,
+	const void *buffer,
+	const struct io_context *context)
+{
+	struct buf_direct direct;
+	uint64_t block;
+	uint32_t blocks;
+	int error;
+
+	ufs_sector_blocks(disk, sector, count, &block, &blocks);
+	for (;;) {
+		error = buf_direct_begin(disk, block, blocks, &direct);
+		if (error == 0) {
+			error = ufs_write_beneath(disk, sector, count, (void *)buffer);
+			buf_direct_end(&direct);
+			return error;
+		}
+		if (error != EBUSY)
+			return error;
+
+		/* A pinned line: writing into the cache's line takes no memory. */
+		error = disk_sector_transfer(disk, sector, count, (void *)buffer, 1, 0, context);
+		if (error != ENOMEM)
+			return error;
+	}
 }
 
 /*
@@ -26221,6 +28027,142 @@ j3_logged_ranges(
 }
 
 /*
+ * Reports the sectors the commit record is written with: the whole block of
+ * the disk it lies in, when the slot ends on a block, so that the write
+ * needs no bounce buffer; else the record's sector alone.
+ */
+static uint32_t
+j3_record_sectors(
+	const struct ufs_j3 *j3)
+{
+	/* A disk of 512-byte blocks writes the sector itself. */
+	if (j3->disk_sectors <= 1U)
+		return 1U;
+
+	/* A slot that ends within a block shares its last block with what follows it. */
+	if (j3->slot_sectors % j3->disk_sectors != 0)
+		return 1U;
+
+	/* Succeeded: the record is written with its whole block. */
+	return j3->disk_sectors;
+}
+
+/*
+ * The writer's limits of a transaction's ranges and payload, which the
+ * budgets and the room of a write take; the layout (j3_geometry()) and
+ * replay keep theirs.  On a disk of blocks larger than a sector, the
+ * descriptor is rounded up to whole blocks, and the ranges stop short of the
+ * ones that would round it past the sectors replay takes: with a power of
+ * two of ranges_max, at least J3_RANGES_MIN, and a header of whole entries,
+ * ranges_max less the header's entries fill a whole number of blocks.  A
+ * record written with its whole block (j3_record_sectors()) keeps the
+ * payload out of that block.
+ */
+static void
+j3_writer_limits(
+	const struct ufs_j3 *j3,
+	struct ufs_j3_geometry *geometry)
+{
+	_Static_assert(J3_DESC_HEADER % J3_DESC_ENTRY == 0,
+		       "the descriptor's header is not a whole number of entries");
+	_Static_assert(J3_RANGES_MIN * J3_DESC_ENTRY % KERN_PAGE_SIZE == 0,
+		       "the fewest ranges do not fill whole blocks of the largest block a disk has");
+
+	/* The layout's limits. */
+	geometry->payload_max = j3->payload_max - (j3_record_sectors(j3) - 1U);
+	geometry->ranges_max = j3->ranges_max;
+
+	/* The descriptor's rounding leaves fewer ranges. */
+	if (j3->disk_sectors > 1U)
+		geometry->ranges_max -= J3_DESC_HEADER / J3_DESC_ENTRY;
+}
+
+/*
+ * Writes sectors into the journal's slot a staging buffer's worth at a
+ * time, sending each part on to the device while lines of the commit's
+ * share of the reserve are away, so that no more than the share holds is
+ * ever waiting.
+ */
+static int
+j3_slot_write(
+	struct mount *mountp,
+	struct ufs_j3 *j3,
+	uint64_t file_sector,
+	uint32_t count,
+	void *buffer)
+{
+	uint8_t *bytes;
+	uint32_t done;
+	uint32_t amount;
+	unsigned away;
+	int error;
+
+	/* Writes the run a part at a time. */
+	bytes = buffer;
+	for (done = 0; done < count; done += amount) {
+		/* Takes no more than a staging buffer holds. */
+		amount = count - done;
+		if (amount > J3_STAGING_SECTORS)
+			amount = J3_STAGING_SECTORS;
+
+		/* Writes the part into the slot. */
+		error = j3_io(mountp, j3, file_sector + done, amount, bytes + (size_t)done * SECTOR_SIZE, 1);
+		if (error != 0)
+			return error;
+
+		/* Gives reserved lines back by writing the part out now. */
+		away = buf_reserve_busy(j3->reserve, BUF_RESERVE_COMMIT);
+		if (away == 0)
+			continue;
+		error = j3_writeback(mountp, j3, file_sector + done, amount);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every sector is written. */
+	return 0;
+}
+
+/*
+ * Writes the commit record into the last sector of the slot at base, with
+ * its whole block where the slot ends on a block of the disk
+ * (j3_record_sectors()), and sends it on to the device.
+ */
+static int
+j3_record_write(
+	struct mount *mountp,
+	struct ufs_j3 *j3,
+	uint64_t base,
+	uint8_t commit[SECTOR_SIZE])
+{
+	uint64_t first;
+	uint32_t sectors;
+	uint8_t *block;
+	int error;
+
+	/* The record's sector alone, or the block that ends with it, zero before it. */
+	sectors = j3_record_sectors(j3);
+	first = base + j3->slot_sectors - sectors;
+	block = commit;
+	if (sectors > 1U) {
+		block = j3->record_block;
+		kern_memset(block, 0, (size_t)sectors * SECTOR_SIZE);
+		kern_memcpy(block + (size_t)(sectors - 1U) * SECTOR_SIZE, commit, SECTOR_SIZE);
+	}
+
+	/* Writes it and sends it on. */
+	error = j3_io(mountp, j3, first, sectors, block, 1);
+	if (error != 0)
+		return error;
+	error = j3_writeback(mountp, j3, first, sectors);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the record is on its way to the device. */
+	return 0;
+}
+
+/*
  * Copies one range's current contents into the journal, a staging buffer
  * at a time, and reports the sum replay checks them by.
  */
@@ -26255,7 +28197,7 @@ j3_copy_range(
 		*sum = (*sum * 16777619U) ^ chunk_sum;
 
 		/* Writes the chunk into the slot. */
-		error = j3_io(mountp, j3, cursor + done, amount, j3->staging, 1);
+		error = j3_slot_write(mountp, j3, cursor + done, amount, j3->staging);
 		if (error != 0)
 			return error;
 	}
@@ -26385,7 +28327,7 @@ j3_commit_seal(
 	kern_memset(j3->seal_flush_part, 0, sizeof(j3->seal_flush_part));
 	mark = clock_ticks();
 	base = j3->header_sectors + (sequence & 1U) * j3->slot_sectors;
-	error = j3_io(mountp, j3, base, desc_sectors, descriptor, 1);
+	error = j3_slot_write(mountp, j3, base, desc_sectors, descriptor);
 	j3->seal_part[0] = clock_ticks() - mark;
 	if (error != 0)
 		return error;
@@ -26393,8 +28335,8 @@ j3_commit_seal(
 	/* Counts the sectors the descriptor and the payloads after it take in the slot. */
 	used = (uint64_t)desc_sectors + get32(descriptor + 32);
 
-	/* A slot holds no more than what its commit record leaves. */
-	if (used > (uint64_t)j3->slot_sectors - 1U)
+	/* A slot holds no more than what its commit record's write leaves. */
+	if (used > (uint64_t)j3->slot_sectors - j3_record_sectors(j3))
 		return EINVAL;
 
 	/*
@@ -26448,20 +28390,18 @@ j3_commit_seal(
 
 	/* Writes the record, which makes the transaction the current one. */
 	mark = clock_ticks();
-	error = j3_io(mountp, j3, base + j3->slot_sectors - 1U, 1, commit, 1);
+	error = j3_record_write(mountp, j3, base, commit);
 	if (error != 0)
 		return error;
 
 	/*
 	 * Makes the record durable.  Everything the record seals was made
 	 * durable before it was written, so only the record's own line is
-	 * written and the device flushed: the rest of the cache, which writers
-	 * keep dirtying meanwhile, waits for the flusher or the next commit
-	 * (BUG-307).
+	 * written (j3_record_write() sends it on) and the device flushed: the
+	 * rest of the cache, which writers keep dirtying meanwhile, waits for
+	 * the flusher or the next commit.
 	 */
-	error = j3_writeback(mountp, j3, base + j3->slot_sectors - 1U, 1);
-	if (error == 0)
-		error = bio_flush(mountp->m_disk);
+	error = bio_flush(mountp->m_disk);
 	j3->seal_part[3] = clock_ticks() - mark;
 	if (error != 0)
 		return error;
@@ -26555,6 +28495,7 @@ j3_close_transaction(
 	uint64_t *freed;
 	uint32_t *pending;
 	uint8_t *descriptor;
+	struct buf_reserve_use use;
 	size_t bytes;
 	uint32_t logged;
 	uint32_t desc_sectors;
@@ -26579,21 +28520,18 @@ j3_close_transaction(
 	if (j3->ops_active != 0)
 		j3->stats.close_ops_inflight++;
 
-	/* Sizes the descriptor, in whole sectors, for the ranges the commit logs. */
+	/*
+	 * Sizes the descriptor, in whole blocks of the disk, for the ranges the
+	 * commit logs, so that the payload after it starts on a block.  The
+	 * writer's limit of ranges keeps this within the sectors replay takes
+	 * (j3_writer_limits()).
+	 */
 	logged = j3_logged_ranges(j3);
 	desc_sectors = (J3_DESC_HEADER + logged * J3_DESC_ENTRY + SECTOR_SIZE - 1U) / SECTOR_SIZE;
+	if (j3->disk_sectors > 1U)
+		desc_sectors = (desc_sectors + j3->disk_sectors - 1U) / j3->disk_sectors * j3->disk_sectors;
 	bytes = (size_t)desc_sectors * SECTOR_SIZE;
-
-	/* Takes the descriptor, the journal's spare when the kernel has no memory for one. */
-	descriptor = kern_malloc(bytes);
-	if (descriptor == NULL &&
-	    j3->spare_descriptor != NULL &&
-	    !j3->spare_descriptor_busy) {
-		descriptor = j3->spare_descriptor;
-		j3->spare_descriptor_busy = 1;
-	}
-	if (descriptor == NULL)
-		return ENOMEM;
+	descriptor = j3->descriptor_stage;
 
 	/* Starts it empty, so that the sectors past its last range are zero. */
 	kern_memset(descriptor, 0, bytes);
@@ -26605,9 +28543,10 @@ j3_close_transaction(
 	 * copied; j3_commit_failed() decides whether a later close may copy it
 	 * again or the volume stops taking writes.
 	 */
+	buf_reserve_enter(&use, j3->reserve, BUF_RESERVE_COMMIT);
 	error = j3_commit_payload(mountp, j3, descriptor, desc_sectors);
+	buf_reserve_leave(&use);
 	if (error != 0) {
-		j3_descriptor_free(j3, descriptor);
 		j3_commit_failed(mountp, j3, "a j3 transaction could not be committed", error);
 		return error;
 	}
@@ -26694,6 +28633,7 @@ j3_finish_commit(
 {
 	struct ufs_j3 *j3;
 	const struct ufs_j3_range *range;
+	struct buf_reserve_use use;
 	uint64_t cursor;
 	unsigned kept;
 	unsigned n;
@@ -26710,9 +28650,12 @@ j3_finish_commit(
 
 	/*
 	 * Writes the descriptor and the commit record into the closed
-	 * transaction's slot, each made durable, in that order.
+	 * transaction's slot, each made durable, in that order.  The lines
+	 * this and the homes need come from the commit's share of the reserve
+	 * when memory is refused.
 	 */
 	j3 = &ms->j3;
+	buf_reserve_enter(&use, j3->reserve, BUF_RESERVE_COMMIT);
 	kern_memset(j3->seal_part, 0, sizeof(j3->seal_part));
 	kern_memset(j3->seal_io_part, 0, sizeof(j3->seal_io_part));
 	kern_memset(j3->seal_flush_part, 0, sizeof(j3->seal_flush_part));
@@ -26785,6 +28728,7 @@ j3_finish_commit(
 	if (error == 0 && home_error == ENOMEM)
 		redo = 1;
 	homed = clock_ticks();
+	buf_reserve_leave(&use);
 
 	/* Ends the commit under the journal lock, counting the time of each part. */
 	mutex_lock(&j3->lock);
@@ -26819,6 +28763,7 @@ j3_finish_commit(
 		j3->closed_count = 0;
 		j3->closed_ordered_count = 0;
 		j3->closed_ordered_overflow = 0;
+		__atomic_store_n(&j3->ordered_pages, j3->ordered_count != 0, __ATOMIC_RELEASE);
 		if (j3->closed_freed_count != 0) {
 			kern_memset(j3->closed_freed, 0, sizeof(uint64_t) * j3->freed_max);
 			kern_memset(j3->closed_pending, 0, sizeof(uint32_t) * j3->pending_groups);
@@ -26829,8 +28774,7 @@ j3_finish_commit(
 		j3->stats.commits++;
 		j3->stats.logged_total += get32(j3->closed_descriptor + 32);
 
-		/* Gives the sealed descriptor back. */
-		j3_descriptor_free(j3, j3->closed_descriptor);
+		/* Gives the descriptor's buffer back to the next close. */
 		j3->closed_descriptor = NULL;
 		j3->closed_desc_sectors = 0;
 
@@ -26963,26 +28907,6 @@ j3_commit_went_through(
 	kern_logf("ufs: %s: a j3 commit went through again after memory ran short\n", volume);
 }
 
-/* Gives a commit's descriptor back, to the journal when it was the spare; the journal lock is held. */
-static void
-j3_descriptor_free(
-	struct ufs_j3 *j3,
-	uint8_t *descriptor)
-{
-	/* Nothing was taken. */
-	if (descriptor == NULL)
-		return;
-
-	/* The spare is let go for the next close short of memory. */
-	if (descriptor == j3->spare_descriptor) {
-		j3->spare_descriptor_busy = 0;
-		return;
-	}
-
-	/* Anything else came from the kernel. */
-	kern_free(descriptor);
-}
-
 /* Waits, with the journal lock yielded meanwhile, until no commit is being written. */
 static void
 j3_commit_wait(
@@ -27076,8 +29000,10 @@ j3_wake_head(
 	if (j3->admit_head == NULL)
 		return;
 
-	/* Wakes it on its own queue. */
+	/* Wakes it on its own queue, or on the reserve's while it sleeps there. */
 	waitq_wake_all(&j3->admit_head->wake);
+	if (j3->admit_head->returning)
+		buf_reserve_wake(j3->reserve);
 }
 
 /*
@@ -27132,10 +29058,11 @@ j3_used(
 	const struct ufs_j3 *j3,
 	struct ufs_j3_budget *used)
 {
-	/* The payload's sectors, the descriptor's ranges, the freed set's blocks. */
+	/* The payload's sectors, the descriptor's ranges, the freed set's blocks, and the lines away. */
 	used->sectors = j3->logged_sectors;
 	used->ranges = j3->range_count;
 	used->freed = j3->freed_count;
+	used->lines = buf_reserve_busy(j3->reserve, BUF_RESERVE_OPERATION);
 }
 
 /* Puts a waiter at the end of the begins that wait; the journal lock is held. */
@@ -27190,6 +29117,10 @@ j3_waiter_leave(
 		if (j3->admit_head != NULL)
 			waitq_wake_all(&j3->admit_head->wake);
 	}
+
+	/* A closing gate waits for the last waiter to leave. */
+	if (j3->admit_head == NULL && !j3->gate)
+		waitq_wake_all(&j3->drain_done);
 }
 
 /* Admits an operation, reserving its kind's budget; the journal lock is held. */
@@ -27212,6 +29143,7 @@ j3_op_admit(
 	j3->reserved.sectors += op->left.sectors;
 	j3->reserved.ranges += op->left.ranges;
 	j3->reserved.freed += op->left.freed;
+	j3->reserved.lines += op->left.lines;
 
 	/* Links the handle among the operations in flight. */
 	op->next = j3->ops;
@@ -27254,7 +29186,7 @@ j3_admit_waiters(
 		if (decision != J3_ADMIT && decision != J3_ADMIT_EMPTY) {
 			j3->head_budget = waiter->budget;
 			if (decision != J3_ADMIT_WAIT)
-				waitq_wake_all(&waiter->wake);
+				j3_wake_head(j3);
 			break;
 		}
 
@@ -27265,6 +29197,8 @@ j3_admit_waiters(
 		waiter->admitted = 1;
 		j3_waiter_leave(j3, waiter);
 		waitq_wake_all(&waiter->wake);
+		if (waiter->returning)
+			buf_reserve_wake(j3->reserve);
 	}
 
 	/* Wakes the first that is left to look at the stop or the closed gate. */
@@ -27282,10 +29216,17 @@ j3_admit_waiters(
  * begin waits for its turn among the begins that wait, for a closer's
  * drain, and for room: it waits for the operations in flight to give
  * their reservations back when that would make room, and closes the
- * running transaction itself when even that would not.  J3_BEGIN_TRY
- * reports EAGAIN where the begin would wait; J3_BEGIN_PERSIST keeps
- * trying through a want of memory rather than reporting ENOMEM.  The
- * caller holds no lock of the volume, but for J3_BEGIN_TRY.
+ * running transaction itself when even that would not.  With the
+ * transaction empty and nothing in flight but the lines of the reserve
+ * still away, the first waiter sleeps on the reserve for them to return;
+ * the sequence it sleeps from is read before the lines are counted, and a
+ * change that returns no line (a commit or a stop, another thread's
+ * operation) is met by a wake or by the J3_GATE_POLL_MS deadline.  An
+ * operation that began holds a mark on the reserve until it ends, so that
+ * it takes lines when memory is refused.  J3_BEGIN_TRY reports EAGAIN
+ * where the begin would wait; J3_BEGIN_PERSIST keeps trying through a want
+ * of memory rather than reporting ENOMEM.  The caller holds no lock of
+ * the volume, but for J3_BEGIN_TRY.
  */
 static int
 j3_op_begin_flags(
@@ -27304,8 +29245,15 @@ j3_op_begin_flags(
 	uint64_t start;
 	uint64_t now;
 	uint64_t deadline;
+	uint64_t observed;
 	int queued;
 	int error;
+
+#ifdef KERN_TEST_CHECKPOINTS
+	/* A staging held across a begin could wait on an operation that waits for it. */
+	if (mutex_owned(&ms->trunc_stage_lock) || mutex_owned(&ms->content_stage_lock) || mutex_owned(&ms->pointer_stage_lock))
+		HAL_FATAL("ufs: a journal operation begins with a staging block held");
+#endif
 
 	/* Starts with nothing begun. */
 	j3 = &ms->j3;
@@ -27350,10 +29298,14 @@ j3_op_begin_flags(
 	waiter.op = op;
 	waiter.budget = j3->budget[kind];
 	waiter.admitted = 0;
+	waiter.returning = 0;
 	waitq_init(&waiter.wake, "ufs j3 begin");
 
 	/* Waits for its turn, the drain and room, then begins. */
 	for (;;) {
+		/* The reserve's sequence before anything is looked at, so that no wake is missed. */
+		observed = buf_reserve_sequence(j3->reserve);
+
 		/* A waiter admitted on its behalf has begun, and left the list. */
 		if (waiter.admitted) {
 			queued = 0;
@@ -27406,7 +29358,7 @@ j3_op_begin_flags(
 		decision = j3_gate_decide(&j3->geometry, &used, &j3->reserved, &ahead, &waiter.budget, j3->ops_active);
 
 		/* Only the first waiter, or a begin with none ahead, takes an empty transaction whole. */
-		if (decision == J3_ADMIT_EMPTY && !queued && j3->admit_head != NULL)
+		if ((decision == J3_ADMIT_EMPTY || decision == J3_ADMIT_RETURN) && !queued && j3->admit_head != NULL)
 			decision = J3_ADMIT_WAIT;
 
 		/* Begins. */
@@ -27443,6 +29395,23 @@ j3_op_begin_flags(
 			j3->head_budget = waiter.budget;
 			j3->stats.begin_wait_reserve++;
 			j3_gate_sleep(j3, &waiter.wake, 0);
+			continue;
+		}
+
+		/*
+		 * Lines that are away return without the journal lock: the first
+		 * waiter sleeps on the reserve for them, holding its budget back,
+		 * and then looks at everything again.  A closed transaction, or one
+		 * closing, is committed instead.
+		 */
+		if (decision == J3_ADMIT_RETURN && !j3->closing && j3->closed_descriptor == NULL) {
+			j3->head_budget = waiter.budget;
+			j3->stats.begin_wait_return++;
+			waiter.returning = 1;
+			mutex_unlock(&j3->lock);
+			buf_reserve_sleep(j3->reserve, observed, clock_ticks() + kern_ms_to_ticks(J3_GATE_POLL_MS));
+			mutex_lock(&j3->lock);
+			waiter.returning = 0;
 			continue;
 		}
 
@@ -27506,6 +29475,10 @@ j3_op_begin_flags(
 	/* Reports why the operation could not begin. */
 	if (error != 0)
 		return error;
+
+	/* An operation in flight may take the reserve's lines from here until it ends. */
+	if (op->active)
+		buf_reserve_enter(&op->use, j3->reserve, BUF_RESERVE_OPERATION);
 
 	/* Succeeded: the operation is in flight, or nothing is charged. */
 	return 0;
@@ -27599,6 +29572,10 @@ j3_op_end(
 	if (!op->active)
 		return;
 
+	/* The thread's mark on the reserve ends with the operation that set it. */
+	if (op->outer == NULL)
+		buf_reserve_leave(&op->use);
+
 	j3 = &ms->j3;
 	mutex_lock(&j3->lock);
 
@@ -27622,6 +29599,7 @@ j3_op_end(
 	j3->reserved.sectors -= op->left.sectors;
 	j3->reserved.ranges -= op->left.ranges;
 	j3->reserved.freed -= op->left.freed;
+	j3->reserved.lines -= op->left.lines;
 	j3->ops_active--;
 	op->active = 0;
 
@@ -27703,6 +29681,11 @@ j3_charge(
 		} else if (content) {
 			j3->stats.outside_content++;
 		} else {
+#ifdef KERN_TEST_CHECKPOINTS
+			/* The reserved lines are counted for operations alone while the gate is open. */
+			if (j3->gate)
+				HAL_FATAL("ufs: metadata written to the journal outside an operation");
+#endif
 			j3->stats.outside_meta++;
 			if (j3->stats.outside_meta == 1U && j3->mountp != NULL) {
 				kern_logf("ufs: %s: metadata was written to the journal outside an operation\n",
@@ -27970,8 +29953,8 @@ j3_commit(
  * Makes room for an allocation that found no free block while the journal
  * holds blocks back as freed by commits not yet durable: waits a while
  * for the reclaim worker to end the entries queued when it was called
- * (not the ones queued after), then, when any block is held back or it
- * waited, commits once (J3_COMMIT_NOSPACE), whose seal gives the held
+ * (not the ones queued after) and to free blocks past the ends of files it
+ * holds, then, when any block is held back or it waited, commits once (J3_COMMIT_NOSPACE), whose seal gives the held
  * blocks back.  Reports 1 when the caller should try once more, else 0.
  * The caller holds no operation and no lock of the volume.
  */
@@ -27982,8 +29965,10 @@ j3_retry_nospace(
 {
 	struct ufs_j3 *j3;
 	uint64_t target;
+	uint64_t tail_blocks;
 	uint64_t deadline;
 	unsigned pending;
+	int queued;
 	int waited;
 	int error;
 
@@ -27999,19 +29984,30 @@ j3_retry_nospace(
 		return 0;
 	}
 
-	/* Waits for the worker to end the entries queued now, for a while. */
+	/* Waits for the worker to end the entries queued now and to free past files' ends, for a while. */
 	waited = 0;
-	if (j3->reclaim_count != 0 && j3->worker != NULL) {
+	if (j3->worker != NULL && (j3->reclaim_count != 0 || (j3->tail_count != 0 && !j3->tail_hold))) {
+		queued = j3->reclaim_count != 0;
 		target = j3->reclaim_generation + j3->reclaim_count;
+		tail_blocks = j3->stats.tail_blocks;
+
+		/* An earlier round that freed nothing must not end this wait at once. */
+		j3->tail_stalled = 0;
+		j3->tail_retry_at = 0;
+		waitq_wake_all(&j3->reclaim_wake);
+
 		deadline = clock_ticks() + kern_ms_to_ticks(J3_NOSPACE_WAIT_MS);
-		while (j3->reclaim_generation < target &&
+		while ((j3->reclaim_generation < target ||
+			(j3->tail_count != 0 && !j3->tail_stalled && !j3->tail_hold &&
+			 j3->stats.tail_blocks - tail_blocks < J3_NOSPACE_TAIL_BLOCKS)) &&
 		       j3->worker != NULL &&
 		       !j3->reclaim_stop &&
 		       j3_writable(ms) &&
 		       clock_ticks() < deadline)
 			j3_gate_sleep(j3, &j3->reclaim_idle, deadline);
-		waited = 1;
 		j3->stats.enospc_wait++;
+		if (queued || j3->stats.tail_blocks != tail_blocks)
+			waited = 1;
 	}
 
 	/* Nothing held back and nothing reclaimed: the volume is full. */
@@ -28941,13 +30937,16 @@ j3_replay(
  * ext4 default for the volume's size, capped at J3_DEFAULT_MAX_MIB.
  * Either is kept to an eighth of the room the journal may take: the free
  * space, with extra_blocks more, plus what the journal already holds.
- * Zero means no journal.
+ * Zero means no journal.  Returns ENOMEM when the size mkfs recorded could
+ * not be read for want of memory: the answer must not fall to none because
+ * of it.
  */
-static uint64_t
+static int
 j3_wanted_sectors(
 	struct mount *mountp,
 	struct ufs_mount_state *ms,
-	uint64_t extra_blocks)
+	uint64_t extra_blocks,
+	uint64_t *sectors)
 {
 	uint8_t sector[SECTOR_SIZE];
 	uint64_t volume;
@@ -28961,6 +30960,8 @@ j3_wanted_sectors(
 	mib = 0;
 	recorded = 0;
 	error = j3_super_read(mountp, sector);
+	if (error == ENOMEM)
+		return ENOMEM;
 	if (error == 0)
 		recorded = j3_request_parse(sector, &mib);
 
@@ -28995,7 +30996,8 @@ j3_wanted_sectors(
 	bytes -= bytes % ms->super.bsize;
 
 	/* Reports the size in sectors. */
-	return bytes / SECTOR_SIZE;
+	*sectors = bytes / SECTOR_SIZE;
+	return 0;
 }
 
 /* Names the journal file in the superblock's locator. */
@@ -29291,6 +31293,7 @@ j3_allocate(
 	struct ufs_j3 *j3;
 	struct inode *inode;
 	struct ufs_j3_extent *extents;
+	struct ufs_truncate_run run;
 	uint64_t blocks;
 	unsigned capacity;
 	unsigned count;
@@ -29321,9 +31324,11 @@ j3_allocate(
 	 */
 	cached = mountp_disk_cached(root->i_mount);
 
-	/* Gives the old blocks back. */
-	if (error == 0)
-		error = ufs_truncate(inode, 0);
+	/* Gives the old blocks back, every one of them. */
+	if (error == 0) {
+		kern_memset(&run, 0, sizeof(run));
+		error = ufs_truncate_driver(inode, 0, &run);
+	}
 
 	/* Takes the wanted number of blocks again. */
 	blocks = sectors / j3->block_sectors;
@@ -29459,7 +31464,9 @@ j3_gate_shape(
 	struct ufs_mount_state *ms,
 	uint64_t sectors,
 	unsigned freed_slots,
-	struct ufs_j3_geometry *geometry)
+	struct ufs_j3_geometry *geometry,
+	uint32_t *ranges_max,
+	uint32_t *desc_sectors_max)
 {
 	struct ufs_j3 *j3;
 	uint64_t total;
@@ -29484,9 +31491,11 @@ j3_gate_shape(
 	j3->header_sectors = ms->super.bsize / SECTOR_SIZE;
 	error = j3_geometry(j3);
 	geometry->block_sectors = ms->super.bsize / SECTOR_SIZE;
-	geometry->payload_max = j3->payload_max;
-	geometry->ranges_max = j3->ranges_max;
+	j3_writer_limits(j3, geometry);
 	geometry->freed_capacity = freed_slots / 2U;
+	j3_gate_lines_shape(geometry, ms->super.bsize, KERN_PAGE_SIZE, j3->lines_aligned);
+	*ranges_max = j3->ranges_max;
+	*desc_sectors_max = j3->desc_sectors_max;
 
 	/* Puts the journal's own layout back. */
 	j3->total_sectors = total;
@@ -29502,6 +31511,181 @@ j3_gate_shape(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/* Works out how the volume lies on its disk: whether on a line, and the sectors of one of its blocks. */
+static void
+j3_disk_shape(
+	struct mount *mountp,
+	struct ufs_j3 *j3)
+{
+	j3->lines_aligned = j3_lines_aligned(mountp);
+	j3->disk_sectors = 1U;
+	if (mountp->m_disk->d_block_size > SECTOR_SIZE)
+		j3->disk_sectors = mountp->m_disk->d_block_size / SECTOR_SIZE;
+}
+
+/*
+ * Takes, before a writable mount writes anything, the memory its batched
+ * journal needs: the lines it reserves and the tables j3_open() keeps, sized
+ * for the largest journal the volume may get.  A volume that is to have no
+ * journal takes nothing.  A remount from read-only to writable has to pass
+ * here too, should one be added.
+ */
+static int
+j3_reserve_memory(
+	struct mount *mountp,
+	struct ufs_mount_state *ms)
+{
+	struct ufs_j3_geometry geometry;
+	struct ufs_j3 *j3;
+	uint64_t sectors;
+	uint32_t ranges;
+	uint32_t desc;
+	int fits;
+	int error;
+
+	/*
+	 * The largest size j3_open() may choose: as though every block of the
+	 * volume were free, or the size of the journal it has when larger.
+	 */
+	j3 = &ms->j3;
+	error = j3_wanted_sectors(mountp, ms, ms->super.size / ms->super.frag, &sectors);
+	if (error != 0)
+		return error;
+	if (j3->present && j3->total_sectors > sectors)
+		sectors = j3->total_sectors;
+
+	/* A journal the mount would not open takes nothing (j3_open()). */
+	if (sectors <= (uint64_t)ms->super.bsize / SECTOR_SIZE * 8U)
+		return 0;
+	j3_disk_shape(mountp, j3);
+	error = j3_gate_shape(ms, sectors, J3_FREED_SMALL, &geometry, &ranges, &desc);
+	fits = 0;
+	if (error == 0)
+		fits = j3_gate_fits(&geometry);
+	if (!fits)
+		return 0;
+
+	/* The flusher, without which delayed writes would never go out, the lines and the tables. */
+	error = buf_flusher_start();
+	if (error == 0)
+		error = buf_reserve_open(mountp->m_disk, geometry.lines_max, J3_GATE_COMMIT_LINES, &j3->reserve);
+	if (error == 0)
+		error = j3_tables_alloc(ms, ranges, desc);
+	if (error == ENOMEM) {
+		kern_logf("ufs: %s: no memory for the journal's reserved buffers (%u KiB); not mounted for writing\n",
+			  mountp->m_disk->d_name,
+			  (geometry.lines_max + J3_GATE_COMMIT_LINES) * (unsigned)(KERN_PAGE_SIZE / 1024U));
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the journal's memory is the mount's. */
+	return 0;
+}
+
+/*
+ * Gives back what j3_reserve_memory() took, the mount thread's use of the
+ * lines first: for a volume that goes on without a journal, and with the
+ * mount state.
+ */
+static void
+j3_release_memory(
+	struct ufs_mount_state *ms)
+{
+	if (ms->mount_marked) {
+		buf_reserve_leave(&ms->mount_use);
+		ms->mount_marked = 0;
+	}
+	buf_reserve_close(ms->j3.reserve);
+	ms->j3.reserve = NULL;
+	j3_tables_free(&ms->j3);
+}
+
+/*
+ * Takes the journal's tables and buffers for a layout of up to ranges ranges
+ * and a descriptor of desc_sectors sectors, keeping the ones already taken
+ * when they are large enough.
+ */
+static int
+j3_tables_alloc(
+	struct ufs_mount_state *ms,
+	uint32_t ranges,
+	uint32_t desc_sectors)
+{
+	struct ufs_j3 *j3;
+	uint32_t desc_room;
+	int error;
+
+	/* The descriptor is written in whole blocks of the disk. */
+	j3 = &ms->j3;
+	desc_room = (desc_sectors + j3->disk_sectors - 1U) / j3->disk_sectors * j3->disk_sectors;
+	if (j3->ranges != NULL && ranges <= j3->ranges_room && desc_room <= j3->desc_room)
+		return 0;
+	j3_tables_free(j3);
+
+	/*
+	 * The running and the closed transaction's ranges, the hash index, the
+	 * buffers a commit and its finisher copy through, the descriptor every
+	 * close builds, the block the commit record is written with on a disk
+	 * of larger blocks, and the sets of freed blocks.
+	 */
+	j3->ranges = kern_malloc(sizeof(struct ufs_j3_range) * ranges);
+	j3->closed_ranges = kern_malloc(sizeof(struct ufs_j3_range) * ranges);
+	j3->index = kern_malloc(sizeof(unsigned) * 2U * ranges);
+	j3->staging = kern_malloc((size_t)J3_STAGING_SECTORS * SECTOR_SIZE);
+	j3->closed_staging = kern_malloc((size_t)J3_STAGING_SECTORS * SECTOR_SIZE);
+	j3->descriptor_stage = kern_malloc((size_t)desc_room * SECTOR_SIZE);
+	if (j3->disk_sectors > 1U)
+		j3->record_block = kern_malloc((size_t)j3->disk_sectors * SECTOR_SIZE);
+	error = j3_freed_alloc(j3, ms->super.ncg);
+
+	/* Without all of them the journal cannot open. */
+	if (error != 0 || j3->ranges == NULL || j3->closed_ranges == NULL || j3->index == NULL ||
+	    j3->staging == NULL || j3->closed_staging == NULL || j3->descriptor_stage == NULL ||
+	    (j3->disk_sectors > 1U && j3->record_block == NULL)) {
+		j3_tables_free(j3);
+		return ENOMEM;
+	}
+	j3->ranges_room = ranges;
+	j3->desc_room = desc_room;
+
+	/* Succeeded: the tables are taken. */
+	return 0;
+}
+
+/* Gives the journal's tables and buffers back. */
+static void
+j3_tables_free(
+	struct ufs_j3 *j3)
+{
+	kern_free(j3->ranges);
+	kern_free(j3->index);
+	kern_free(j3->freed);
+	kern_free(j3->staging);
+	kern_free(j3->closed_ranges);
+	kern_free(j3->closed_freed);
+	kern_free(j3->pending);
+	kern_free(j3->closed_pending);
+	kern_free(j3->descriptor_stage);
+	kern_free(j3->record_block);
+	kern_free(j3->closed_staging);
+	j3->ranges = NULL;
+	j3->index = NULL;
+	j3->freed = NULL;
+	j3->pending = NULL;
+	j3->closed_pending = NULL;
+	j3->pending_groups = 0;
+	j3->staging = NULL;
+	j3->closed_ranges = NULL;
+	j3->closed_freed = NULL;
+	j3->closed_descriptor = NULL;
+	j3->descriptor_stage = NULL;
+	j3->record_block = NULL;
+	j3->closed_staging = NULL;
+	j3->ranges_room = 0;
+	j3->desc_room = 0;
 }
 
 /*
@@ -29557,9 +31741,9 @@ j3_gate_setup(
 	/* The shape the budgets are worked out from. */
 	j3 = &ms->j3;
 	j3->geometry.block_sectors = ms->super.bsize / SECTOR_SIZE;
-	j3->geometry.payload_max = j3->payload_max;
-	j3->geometry.ranges_max = j3->ranges_max;
+	j3_writer_limits(j3, &j3->geometry);
 	j3->geometry.freed_capacity = j3->freed_max / 2U;
+	j3_gate_lines_shape(&j3->geometry, ms->super.bsize, KERN_PAGE_SIZE, j3->lines_aligned);
 
 	/* Each kind's budget. */
 	for (kind = 0; kind < J3_OP_KINDS; kind++)
@@ -29603,6 +31787,8 @@ j3_open(
 	struct ufs_j3_geometry geometry;
 	struct ufs_j3 *j3;
 	uint64_t wanted;
+	uint32_t ranges;
+	uint32_t desc;
 	int matches;
 	int fits;
 	int error;
@@ -29610,7 +31796,9 @@ j3_open(
 	/* A volume too small for more than a few blocks of journal keeps none. */
 	j3 = &ms->j3;
 	*permanent = 0;
-	wanted = j3_wanted_sectors(mountp, ms, 0);
+	error = j3_wanted_sectors(mountp, ms, 0, &wanted);
+	if (error != 0)
+		return error;
 	if (wanted <= (uint64_t)ms->super.bsize / SECTOR_SIZE * 8U) {
 		*permanent = 1;
 		return ENOENT;
@@ -29620,7 +31808,8 @@ j3_open(
 	 * Refuses, before anything is made, a size whose budgets do not fit:
 	 * the operations of the largest kind could not run two at a time.
 	 */
-	error = j3_gate_shape(ms, wanted, J3_FREED_SMALL, &geometry);
+	j3_disk_shape(mountp, j3);
+	error = j3_gate_shape(ms, wanted, J3_FREED_SMALL, &geometry, &ranges, &desc);
 	fits = 0;
 	if (error == 0)
 		fits = j3_gate_fits(&geometry);
@@ -29661,54 +31850,11 @@ j3_open(
 			return error;
 	}
 
-	/* Takes the table of the running transaction's ranges. */
-	j3->ranges = kern_malloc(sizeof(struct ufs_j3_range) * j3->ranges_max);
-	if (j3->ranges == NULL) {
-		(void)j3_close(mountp, ms, 0);
-		return ENOMEM;
-	}
-
-	/* Takes the hash index over the ranges. */
-	j3->index = kern_malloc(sizeof(unsigned) * 2U * j3->ranges_max);
-	if (j3->index == NULL) {
-		(void)j3_close(mountp, ms, 0);
-		return ENOMEM;
-	}
-
-	/* Takes the sets of blocks the running and the closed transaction free. */
-	error = j3_freed_alloc(j3, ms->super.ncg);
+	/* Takes the tables and buffers, or keeps the ones the mount took beforehand. */
+	error = j3_tables_alloc(ms, j3->ranges_max, j3->desc_sectors_max);
 	if (error != 0) {
 		(void)j3_close(mountp, ms, 0);
 		return error;
-	}
-
-	/* Takes the buffer a commit copies the metadata through. */
-	j3->staging = kern_malloc((size_t)J3_STAGING_SECTORS * SECTOR_SIZE);
-	if (j3->staging == NULL) {
-		(void)j3_close(mountp, ms, 0);
-		return ENOMEM;
-	}
-
-	/* Takes the table the closed transaction's ranges change places into (ws073-p051). */
-	j3->closed_ranges = kern_malloc(sizeof(struct ufs_j3_range) * j3->ranges_max);
-	if (j3->closed_ranges == NULL) {
-		(void)j3_close(mountp, ms, 0);
-		return ENOMEM;
-	}
-
-	/* Takes the buffer the finisher copies a range home through. */
-	j3->closed_staging = kern_malloc((size_t)J3_STAGING_SECTORS * SECTOR_SIZE);
-	if (j3->closed_staging == NULL) {
-		(void)j3_close(mountp, ms, 0);
-		return ENOMEM;
-	}
-
-	/* Takes the descriptor a close falls back on when memory is short. */
-	j3->spare_descriptor_busy = 0;
-	j3->spare_descriptor = kern_malloc((size_t)j3->desc_sectors_max * SECTOR_SIZE);
-	if (j3->spare_descriptor == NULL) {
-		(void)j3_close(mountp, ms, 0);
-		return ENOMEM;
 	}
 
 	/* Starts an empty transaction, with no commit closed or being written. */
@@ -29730,6 +31876,15 @@ j3_open(
 
 	/* Works out the budgets, with nothing in flight. */
 	j3_gate_setup(ms);
+
+	/* Sets the journal's lines aside, unless the mount has; the gate opens only with them. */
+	if (j3->reserve == NULL) {
+		error = buf_reserve_open(mountp->m_disk, j3->geometry.lines_max, J3_GATE_COMMIT_LINES, &j3->reserve);
+		if (error != 0) {
+			(void)j3_close(mountp, ms, 0);
+			return error;
+		}
+	}
 
 	/*
 	 * Carries the metadata writes from here on, reclaims the inodes that
@@ -29771,8 +31926,7 @@ j3_worker_put(
 	if (left != 0)
 		return;
 
-	/* The last reference gives the block, the private inode and the staging back. */
-	kern_free(worker->staging);
+	/* The last reference gives the block and the private inode back. */
 	kern_free(worker->owner);
 	kern_free(worker);
 }
@@ -29877,9 +32031,9 @@ j3_reclaim_one(
 	struct ufs_j3_worker *worker,
 	struct ufs_j3_reclaim *entry)
 {
+	struct ufs_truncate_run run;
 	struct ufs_j3_op op;
 	struct inode *inode;
-	unsigned flags;
 	int error;
 
 	/* Makes the private inode the reclaim goes through. */
@@ -29887,10 +32041,11 @@ j3_reclaim_one(
 	inode = &worker->owner->inode;
 
 	/* Frees the file's blocks, a step at a time; an orphan the scan queued only reports a logical failure. */
-	flags = J3_TRUNC_WORKER;
+	kern_memset(&run, 0, sizeof(run));
+	run.flags = J3_TRUNC_WORKER;
 	if (entry->from_scan)
-		flags |= J3_TRUNC_SOFT;
-	error = ufs_truncate_driver(inode, 0, worker->staging, flags);
+		run.flags |= J3_TRUNC_SOFT;
+	error = ufs_truncate_driver(inode, 0, &run);
 	j3_reclaim_store(entry, worker->owner);
 	if (error != 0)
 		return error;
@@ -29913,8 +32068,9 @@ j3_reclaim_one(
 
 /*
  * The reclaim worker of a mount: takes the queued entries one at a time
- * and reclaims each, with no lock of the volume held, until it is asked to
- * end.  An entry that could not be reclaimed for want of memory goes back
+ * and reclaims each, and while none is queued frees the blocks past the
+ * ends of the files it holds, a step at a time, with no lock of the volume
+ * held, until it is asked to end.  An entry that could not be reclaimed for want of memory goes back
  * to the end of the queue; any other failure drops it, and the orphan it
  * leaves is the next mount's.  Once it says it ended it no longer touches
  * the mount's state.
@@ -29928,6 +32084,10 @@ j3_reclaim_main(
 	struct ufs_j3_worker *worker;
 	struct ufs_j3_reclaim *entry;
 	struct mount *mountp;
+	uint64_t deadline;
+	unsigned next;
+	unsigned stuck;
+	int ready;
 	int error;
 
 	/* The mount the worker serves, whose state lives until the worker says it ended. */
@@ -29937,13 +32097,26 @@ j3_reclaim_main(
 	mutex_lock(&j3->lock);
 	mountp = j3->mountp;
 
-	/* Reclaims until asked to end. */
+	/* Reclaims until asked to end; next and stuck go round the files held. */
+	next = 0;
+	stuck = 0;
 	for (;;) {
-		/* Waits for an entry or for the end. */
-		while (j3->reclaim_head == NULL && !j3->reclaim_stop)
-			j3_gate_sleep(j3, &j3->reclaim_wake, 0);
+		/* Waits for an entry, a file's end to work on or the end. */
+		while (j3->reclaim_head == NULL && !j3->reclaim_stop) {
+			ready = j3->tail_count != 0 && !j3->tail_hold;
+			if (ready && clock_ticks() >= j3->tail_retry_at)
+				break;
+			deadline = ready ? j3->tail_retry_at : 0;
+			j3_gate_sleep(j3, &j3->reclaim_wake, deadline);
+		}
 		if (j3->reclaim_stop)
 			break;
+
+		/* With nothing queued, one step over the end of one file. */
+		if (j3->reclaim_head == NULL) {
+			j3_tail_work(ms, &next, &stuck);
+			continue;
+		}
 
 		/* Takes the first entry. */
 		entry = j3->reclaim_head;
@@ -30014,6 +32187,9 @@ j3_reclaim_main(
 	}
 	mutex_unlock(&j3->lock);
 
+	/* Lets go of the files whose ends were still to be freed. */
+	j3_tail_drop_all(ms);
+
 	/* Says it ended; the mount's state is not touched from here on. */
 	mutex_lock(&worker->lock);
 	worker->exited = 1;
@@ -30023,9 +32199,165 @@ j3_reclaim_main(
 }
 
 /*
+ * One step over the end of the next file the worker holds, with the journal
+ * lock held on entry and on return: a file whose blocks are all freed, or
+ * cannot be, is let go.  next is the place in the table of the file to take,
+ * and stuck counts the files in a row that got no further; once it reaches
+ * the number held, the worker pauses a little before the next round.
+ */
+static void
+j3_tail_work(
+	struct ufs_mount_state *ms,
+	unsigned *next,
+	unsigned *stuck)
+{
+	struct ufs_j3 *j3;
+	struct inode *inode;
+	struct inode *released;
+	enum ufs_tail_result result;
+	uint64_t freed;
+	ino_t number;
+	int error;
+
+	j3 = &ms->j3;
+	if (*next >= j3->tail_count)
+		*next = 0;
+	inode = j3->tails[*next];
+	j3->tail_running = 1;
+	mutex_unlock(&j3->lock);
+
+	/* The step, with no lock held; the inode is not touched once let go. */
+	result = j3_tail_step(inode, &freed, &error);
+	number = inode->i_ino;
+	if (result == UFS_TAIL_FAILED)
+		kern_logf("ufs: %s: inode %llu: the blocks past its end could not be freed (error %d); they are left for the next mount\n",
+			  j3->mountp->m_disk->d_name,
+			  (unsigned long long)number,
+			  error);
+
+	/* A stopped volume lets every file go: their blocks are the next mount's. */
+	if (result == UFS_TAIL_STOPPED) {
+		j3_tail_drop_all(ms);
+		mutex_lock(&j3->lock);
+		j3->tail_running = 0;
+		waitq_wake_all(&j3->reclaim_idle);
+		return;
+	}
+
+	mutex_lock(&j3->lock);
+	released = NULL;
+	if (result == UFS_TAIL_PROGRESS || result == UFS_TAIL_BUSY) {
+		(*next)++;
+	} else {
+		/* The last file takes the place of the one let go. */
+		j3->tail_count--;
+		j3->tails[*next] = j3->tails[j3->tail_count];
+		j3->tails[j3->tail_count] = NULL;
+		released = inode;
+		if (result == UFS_TAIL_FAILED) {
+			j3->reclaim_lost = 1;
+			j3->stats.tail_lost++;
+		} else {
+			j3->stats.tail_done++;
+		}
+	}
+
+	/* A step that freed blocks or ended a file is progress; else it counts towards a stalled round. */
+	if (result == UFS_TAIL_BUSY) {
+		(*stuck)++;
+	} else {
+		*stuck = 0;
+		j3->tail_stalled = 0;
+		j3->stats.tail_blocks += freed;
+	}
+	if (*stuck != 0 && *stuck >= j3->tail_count) {
+		*stuck = 0;
+		j3->tail_stalled = 1;
+		j3->tail_retry_at = clock_ticks() + kern_ms_to_ticks(J3_ROOM_RETRY_MS);
+		waitq_wake_all(&j3->reclaim_idle);
+	}
+	mutex_unlock(&j3->lock);
+
+	/*
+	 * Lets the file go before the step is said to be over, so that a file
+	 * with no name is queued before an unmount looks at the queue.
+	 */
+	if (released != NULL)
+		inode_namespace_release(released);
+
+	mutex_lock(&j3->lock);
+	j3->tail_running = 0;
+	waitq_wake_all(&j3->reclaim_idle);
+}
+
+/*
+ * Frees one step's worth of the blocks past a held file's end, truncating it
+ * to the length it has.  The file's I/O lock is only tried, and a write or
+ * a resize that dropped it with work under way leaves the file for later.
+ */
+static enum ufs_tail_result
+j3_tail_step(
+	struct inode *inode,
+	uint64_t *freed,
+	int *error)
+{
+	struct ufs_truncate_run run;
+	unsigned long irq;
+	off_t size;
+	nlink_t links;
+	int left;
+	int busy;
+
+	*freed = 0;
+	*error = 0;
+	if (!mutex_trylock(&inode->i_io_lock))
+		return UFS_TAIL_BUSY;
+
+	/* A file with no name is freed whole once let go, and one already cleared needs nothing. */
+	mutex_lock(&inode->i_lock);
+	links = inode->i_linkcount;
+	size = inode->i_size;
+	mutex_unlock(&inode->i_lock);
+	left = __atomic_load_n(&info(inode)->past_end_blocks, __ATOMIC_ACQUIRE);
+	if (links == 0 || !left) {
+		mutex_unlock(&inode->i_io_lock);
+		return UFS_TAIL_DONE;
+	}
+
+	/* Blocks past the end may still be written while a change of the contents is under way. */
+	irq = spin_lock_irqsave(&inode->i_vm_lock);
+	busy = inode->i_vm_resize_active != 0 || inode->i_vm_content_active != 0;
+	spin_unlock_irqrestore(&inode->i_vm_lock, irq);
+	if (busy) {
+		mutex_unlock(&inode->i_io_lock);
+		return UFS_TAIL_BUSY;
+	}
+
+	/* One step of the truncate; the worker, not the driver, says what failed. */
+	kern_memset(&run, 0, sizeof(run));
+	run.flags = J3_TRUNC_SOFT | J3_TRUNC_WORKER;
+	run.allowance = 1;
+	*error = ufs_truncate_driver(inode, size, &run);
+	*freed = run.freed;
+	mutex_unlock(&inode->i_io_lock);
+
+	/* What the step came to. */
+	if (*error == ENOMEM)
+		return UFS_TAIL_BUSY;
+	if (*error == EROFS)
+		return UFS_TAIL_STOPPED;
+	if (*error != 0)
+		return UFS_TAIL_FAILED;
+	if (run.unfinished)
+		return UFS_TAIL_PROGRESS;
+
+	/* Succeeded: nothing is left past the end. */
+	return UFS_TAIL_DONE;
+}
+
+/*
  * Starts the reclaim worker of a mount whose journal is opening: its
- * control block, the private inode and the truncate's staging it reclaims
- * through, and its thread.
+ * control block, the private inode it reclaims through, and its thread.
  */
 static int
 j3_worker_start(
@@ -30033,19 +32365,14 @@ j3_worker_start(
 {
 	struct ufs_j3_worker *worker;
 	struct thread *thread;
-	size_t staging;
 	int error;
 
-	/* Takes the control block, the private inode and the staging. */
+	/* Takes the control block and the private inode. */
 	worker = kern_calloc(1, sizeof(*worker));
 	if (worker == NULL)
 		return ENOMEM;
 	worker->owner = kern_calloc(1, sizeof(*worker->owner));
-	staging = (size_t)(UFS_NIADDR + 2U) * ms->super.bsize;
-	worker->staging = kern_malloc(staging);
-	if (worker->owner == NULL || worker->staging == NULL) {
-		kern_free(worker->staging);
-		kern_free(worker->owner);
+	if (worker->owner == NULL) {
 		kern_free(worker);
 		return ENOMEM;
 	}
@@ -30060,7 +32387,6 @@ j3_worker_start(
 	/* Creates the thread, which is handed the control block. */
 	error = kthread_create(j3_reclaim_main, worker, SCHED_PRIORITY_DEFAULT, &thread);
 	if (error != 0) {
-		kern_free(worker->staging);
 		kern_free(worker->owner);
 		kern_free(worker);
 		return error;
@@ -30369,6 +32695,10 @@ j3_gate_close(
 	waitq_wake_all(&j3->drain_done);
 	j3_wake_head(j3);
 
+	/* None may still sleep on the reserve, which the volume gives up after. */
+	while (j3->admit_head != NULL)
+		j3_gate_sleep(j3, &j3->drain_done, 0);
+
 	mutex_unlock(&j3->lock);
 }
 
@@ -30404,7 +32734,6 @@ j3_discard(
 
 	/* A closed transaction is never sealed again: its descriptor goes, its ranges stay to be dropped. */
 	mutex_lock(&j3->lock);
-	j3_descriptor_free(j3, j3->closed_descriptor);
 	j3->closed_descriptor = NULL;
 	j3->closed_desc_sectors = 0;
 	mutex_unlock(&j3->lock);
@@ -30472,7 +32801,6 @@ j3_discard(
 		kern_memset(j3->pending, 0, sizeof(uint32_t) * j3->pending_groups);
 	if (j3->closed_pending != NULL)
 		kern_memset(j3->closed_pending, 0, sizeof(uint32_t) * j3->pending_groups);
-	j3_descriptor_free(j3, j3->closed_descriptor);
 	j3->closed_descriptor = NULL;
 	j3->closed_desc_sectors = 0;
 	mutex_unlock(&j3->lock);
@@ -30501,6 +32829,7 @@ j3_close(
 	struct ufs_mount_state *ms,
 	int commit)
 {
+	struct buf_reserve_use use;
 	struct ufs_j3 *j3;
 	unsigned round;
 	int stopped;
@@ -30512,14 +32841,27 @@ j3_close(
 	error = 0;
 	stopped = !j3_writable(ms);
 	if (commit && j3->active && j3->gate && !stopped) {
+		/* No further step past a file's end starts; the one under way ends. */
+		mutex_lock(&j3->lock);
+		j3->tail_hold = 1;
+		while (j3->worker != NULL && !j3->reclaim_stop && j3->tail_running != 0)
+			j3_gate_sleep(j3, &j3->reclaim_idle, 0);
+		mutex_unlock(&j3->lock);
+
 		/* The worker reclaims what is queued first. */
 		j3_reclaim_wait_empty(ms);
 
 		/* Commits until nothing is pending; a failure leaves the mount running. */
 		for (round = 0; round < 4U; round++) {
 			error = j3_commit(ms, mountp, J3_COMMIT_SEALED);
-			if (error != 0)
+			if (error != 0) {
+				/* The mount stays, and so do the worker's steps. */
+				mutex_lock(&j3->lock);
+				j3->tail_hold = 0;
+				waitq_wake_all(&j3->reclaim_wake);
+				mutex_unlock(&j3->lock);
 				return error;
+			}
 			mutex_lock(&j3->lock);
 			pending = j3_commit_pending(j3);
 			mutex_unlock(&j3->lock);
@@ -30539,6 +32881,9 @@ j3_close(
 	if (commit && !j3_writable(ms))
 		stopped = 1;
 
+	/* With no operation admitted, this thread alone takes the operations' lines. */
+	buf_reserve_enter(&use, j3->reserve, BUF_RESERVE_OPERATION);
+
 	/*
 	 * A journal that goes without a commit takes its changes with it: a
 	 * line let go here would be written by whoever writes the disk next,
@@ -30557,8 +32902,10 @@ j3_close(
 		j3_commit_wait(j3);
 		mutex_unlock(&j3->lock);
 		error = j3_discard(mountp, ms);
-		if (error != 0 && commit)
+		if (error != 0 && commit) {
+			buf_reserve_leave(&use);
 			return error;
+		}
 		error = 0;
 	}
 	j3->mountp = NULL;
@@ -30616,34 +32963,12 @@ j3_close(
 	mutex_unlock(&j3->lock);
 
 	/* Gives back the memory of the running and the closed transaction. */
-	kern_free(j3->ranges);
-	kern_free(j3->index);
-	kern_free(j3->freed);
-	kern_free(j3->staging);
-	kern_free(j3->closed_ranges);
-	kern_free(j3->closed_freed);
-	kern_free(j3->pending);
-	kern_free(j3->closed_pending);
-	j3_descriptor_free(j3, j3->closed_descriptor);
-	kern_free(j3->spare_descriptor);
-	kern_free(j3->closed_staging);
-	j3->ranges = NULL;
-	j3->index = NULL;
-	j3->freed = NULL;
-	j3->pending = NULL;
-	j3->closed_pending = NULL;
-	j3->pending_groups = 0;
-	j3->staging = NULL;
-	j3->closed_ranges = NULL;
-	j3->closed_freed = NULL;
-	j3->closed_descriptor = NULL;
-	j3->spare_descriptor = NULL;
-	j3->spare_descriptor_busy = 0;
-	j3->closed_staging = NULL;
+	j3_tables_free(j3);
 	j3->range_count = 0;
 	j3->closed_count = 0;
 	j3->closed_freed_count = 0;
 	j3->closed_desc_sectors = 0;
+	buf_reserve_leave(&use);
 
 	/* Reports why the last commit failed. */
 	if (error != 0)

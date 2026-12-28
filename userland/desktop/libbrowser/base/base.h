@@ -152,6 +152,9 @@ uint32_t wb_hash_units(const uint16_t *units, size_t length);
 void wb_sha256(const unsigned char *data, size_t length, unsigned char *digest);
 void wb_sha512(const unsigned char *data, size_t length, int is384, unsigned char *digest);
 size_t wb_base64(const unsigned char *bytes, size_t length, char *out);
+/* Integrity metadata (digest.c): whether it names a supported algorithm, and whether bytes match it. */
+int wb_integrity_named(const char *metadata);
+int wb_integrity_matches(const char *metadata, const unsigned char *data, size_t length);
 
 /* Files (file.c). */
 int wb_file_read(const char *path, struct wb_buffer *buffer);

@@ -777,6 +777,13 @@ that clock. Stage 2 therefore writes the CPU and peripheral clock rates that the
 system controller reports over the frequencies in the device tree, so the
 firmware and the kernel take the time base of the running SoC from the tree.
 
+Stage 2 also gives the Ethernet MAC an address. When the `local-mac-address` of
+the MAC's node is all zeros, as in the tree of the build, it writes `02:4d` and
+the CRC-32 of the SD card's identification register (CID), so boards that start
+from cards of the same image do not share an address. The tree's own address, if
+it has one, stays. The kernel only reads the property, and the driver makes a
+random address when there is none.
+
 | Address | Contents | Limit |
 | --- | --- | --- |
 | 0x80000000 | SBI firmware | 1 MiB, its stack and bss included |

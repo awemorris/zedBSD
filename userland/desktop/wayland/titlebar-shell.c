@@ -3596,6 +3596,7 @@ shell_release(
 	unsigned waiting;
 	unsigned boxed;
 	int moved;
+	int shown;
 
 	/* The press ends. */
 	pressed = shell_titlebar.pressed;
@@ -3608,8 +3609,15 @@ shell_release(
 	field = &shell_titlebar.field;
 	if (shell_titlebar.selecting != 0U) {
 		shell_titlebar.selecting = 0;
-		if (field->surface == pressed.surface && field->id == pressed.id)
+		if (field->surface != pressed.surface || field->id != pressed.id)
+			return;
+
+		/* The log line the tests read: the ends tell the length, so they are said only when the texts are asked for. */
+		shown = typed_log_shown();
+		if (shown)
 			printf("KWL TITLEBAR select client=%llu surface=%u id=%u anchor=%zu cursor=%zu\n", (unsigned long long)pressed.surface->client->number, pressed.surface->id, pressed.id, field->anchor, field->cursor);
+		else
+			printf("KWL TITLEBAR select client=%llu surface=%u id=%u\n", (unsigned long long)pressed.surface->client->number, pressed.surface->id, pressed.id);
 		return;
 	}
 

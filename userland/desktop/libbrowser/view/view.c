@@ -688,6 +688,7 @@ static int view_restore(struct browser_view *view, size_t index);
 static int view_make_page(struct browser_view *view, int64_t began_us, struct page **page);
 static int view_open_page(struct browser_view *view, const char *path, int step, size_t history_index, struct page **page);
 static const char *view_navigation_type(int step, int revalidate);
+static int view_load_blob(struct browser_view *view, struct page *page, const char *location);
 static void view_restore_give(struct browser_view *view, struct page *page, int reload, const char *url, int step, size_t history_index, int whole);
 static void view_left_give(struct browser_view *view, struct page *page, const char *url, int step, size_t history_index, int whole);
 static void view_left_hold(struct browser_view *view, struct page *page, size_t index);
@@ -7387,9 +7388,12 @@ view_open_page(
 	remote = page_net_is_remote(path);
 	view_restore_give(view, loaded, view->navigation_reload, path, step, history_index, !remote);
 
-	/* The location. */
+	/* The location: an object URL is the page shown's to read, anything else is fetched. */
 	loaded->navigation_type = view_navigation_type(step, view->navigation_revalidate);
-	error = page_load_location(loaded, path);
+	if (view->page != NULL && view->page->window != NULL && strncmp(path, "blob:", 5U) == 0)
+		error = view_load_blob(view, loaded, path);
+	else
+		error = page_load_location(loaded, path);
 	if (error != 0) {
 		view_failed(view, path, error, page_failure_reason(loaded));
 		page_destroy(loaded);
@@ -7399,6 +7403,70 @@ view_open_page(
 	/* Succeeded: the page is loaded. */
 	*page = loaded;
 	return 0;
+}
+
+/*
+ * Loads a page from the Blob an object URL names, made by the page shown or by a frame of its origin.  The document has
+ * no headers of its own: it is in the sandbox of the page shown and under the policies the navigation carried, or the
+ * page shown's.  Returns ENOENT for a URL that names no Blob of theirs (revoked, or another origin's), and what
+ * view_keeps_page says of a Blob that is no document.
+ */
+static int
+view_load_blob(
+	struct browser_view *view,
+	struct page *page,
+	const char *location)
+{
+	struct page_document_choice choice;
+	struct net_response response;
+	struct bind_window *maker;
+	struct net_timing timing;
+	struct wb_buffer policies;
+	struct wb_buffer referrer;
+	const char *reason;
+	int error;
+
+	/* The Blob's bytes and type (text for one with none, whatever it holds); one that is no document leaves the page shown. */
+	net_response_init(&response);
+	wb_buffer_init(&policies);
+	wb_buffer_init(&referrer);
+	memset(&timing, 0, sizeof(timing));
+	timing.begun_us = wb_stats_now_us();
+	maker = view->page->window;
+	error = page_script_fetch_blob(view->page, maker, location, &response.body, &response.url, &response.content_type, &response.status);
+	timing.finished_us = wb_stats_now_us();
+	if (error == 0 && response.content_type.length == 0)
+		error = wb_buffer_append_string(&response.content_type, "text/plain");
+	if (error == 0)
+		error = view_keeps_page(view, &response, location, &reason);
+
+	/* The policies, the sandbox and the referrer. */
+	if (error == 0 && view->navigation_rules != NULL && view->navigation_rules[0] == 'P')
+		error = wb_buffer_append_string(&policies, view->navigation_rules);
+	else if (error == 0)
+		error = bind_csp_carry(maker, &policies);
+	if (error == 0)
+		error = bind_csp_take(page->window, wb_buffer_string(&policies));
+	page_sandbox_add(page, maker->sandbox);
+	if (error == 0)
+		error = bind_window_referrer_url(maker, &referrer);
+	if (error == 0)
+		error = page_set_referrer(page, wb_buffer_string(&referrer), bind_window_referrer_policy(maker), location);
+
+	/* The document: a PDF's viewer, which takes the bytes over, or what the type says. */
+	if (error == 0) {
+		page_navigation_timing(page->window, location, 0, wb_buffer_string(&response.content_type), response.content_type.length, response.body.length, &timing,
+		    page->navigation_type);
+		page_document_choose(wb_buffer_string(&response.content_type), response.content_type.length, 0, response.body.data, response.body.length, &choice);
+		if (choice.pdf)
+			error = page_load_pdf(page, &response.body, location);
+		else
+			error = page_load_bytes(page, response.body.data, response.body.length, location, wb_buffer_string(&response.content_type), response.content_type.length);
+	}
+	net_response_release(&response);
+	wb_buffer_release(&policies);
+	wb_buffer_release(&referrer);
+	return error;
 }
 
 /*
