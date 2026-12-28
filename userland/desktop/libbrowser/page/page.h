@@ -1223,6 +1223,14 @@ struct page {
 	int fonts_watched;
 	/* A face's fetch began since the sets were last told (the next turn tells them). */
 	int fonts_start_due;
+	/* The current sheet-gathering pass number, face rank counted in it, and next expected table index. */
+	uint32_t fonts_gathering;
+	uint32_t fonts_met;
+	size_t fonts_expected;
+	/* Set while gathering sheets for a scratch engine so the page's active web font list stays unchanged. */
+	int fonts_apart;
+	/* Set when the listed web faces or their order changed and must be pushed to the text system. */
+	int fonts_reorder;
 	uint32_t styling;
 	page_console console;
 	void *console_context;
@@ -1829,8 +1837,8 @@ void page_sheets_release(struct page *page);
 
 /* Web fonts (fonts.c). */
 void page_fonts_init(struct page *page);
-/* Tells the layout of the faces from number first on in the page's table, which a sheet brought: boxes that use one are laid out again. */
-void page_fonts_note_from(struct page *page, size_t first);
+void page_fonts_gather_begin(struct page *page);
+int page_fonts_gather_end(struct page *page, struct dom_document *document);
 int page_fonts_add_sheet(struct page *page, struct dom_document *document, const struct css_sheet *sheet);
 int page_fonts_add_frame(struct page *page, struct dom_document *document, const struct css_engine *engine);
 int page_fonts_install(struct page *page);
