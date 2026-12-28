@@ -14,7 +14,8 @@ static const char prelude_net_source_0[] =
 	"// headerLine(name, value) makes one line of a request's headers and throws a TypeError for a name or a value that would\n"
 	"// make more than one,\n"
 	"// decodeText(buffer, label, sniff) reads bytes in the encoding a label names (sniff 1: an HTML meta prescan, 2: an XML\n"
-	"// declaration, when the label names none) as [text, encodingNumber], and\n"
+	"// declaration, when the label names none) as [text, encodingNumber], integrityMatches(metadata, buffer) tells whether bytes\n"
+	"// match integrity metadata, and\n"
 	"// parseDocument(text, type, unsafe, url, mime, encodingNumber) makes the document of a response (null when the XML is not well formed).\n"
 	"// The native send drops the forbidden request-headers of Fetch from a script's lines and adds the Referer (the host adds the Origin).\n"
 	"// tools/gen-prelude.py makes bind/prelude-net.inc from this file.\n"
@@ -234,10 +235,10 @@ static const char prelude_net_source_0[] =
 	"    if (oneOf(FORBIDDEN, n) || STRING_SLICE(n, 0, 6) === 'proxy-' || STRING_SLICE(n, 0, 4) === 'sec-') return true;\n"
 	"    if (n !== 'x-http-method' && n !== 'x-http-method-override' && n !== 'x-method-override') return false;\n"
 	"    // Each of the methods the value names, separated by commas.\n"
-	"    rest = SAFE_STRING(v);\n"
-	"    for (;;) {\n"
-	"      at = STRING_INDEX_OF(rest, ',');\n";
+	"    rest = SAFE_STRING(v);\n";
 static const char prelude_net_source_1[] =
+	"    for (;;) {\n"
+	"      at = STRING_INDEX_OF(rest, ',');\n"
 	"      if (REGEXP_TEST(/^(connect|trace|track)$/i, trimHTTP(at < 0 ? rest : STRING_SLICE(rest, 0, at)))) return true;\n"
 	"      if (at < 0) return false;\n"
 	"      rest = STRING_SLICE(rest, at + 1);\n"
@@ -519,10 +520,10 @@ static const char prelude_net_source_1[] =
 	"  function formDataOf(list) { var fd = new FormData(); fd._entries = list; return fd; }\n"
 	"  // A copy of the entries a FormData holds after its formdata listeners, each [string, string or File].\n"
 	"  function copyEntries(entries) {\n"
-	"    var out = [], i, n, e, v;\n"
-	"    if (entries === null || typeof entries !== 'object') return out;\n"
-	"    n = entries.length;\n";
+	"    var out = [], i, n, e, v;\n";
 static const char prelude_net_source_2[] =
+	"    if (entries === null || typeof entries !== 'object') return out;\n"
+	"    n = entries.length;\n"
 	"    for (i = 0; i < n; i++) {\n"
 	"      e = entries[i];\n"
 	"      if (e === null || typeof e !== 'object') continue;\n"
@@ -814,9 +815,9 @@ static const char prelude_net_source_2[] =
 	"      },\n"
 	"      configurable: true\n"
 	"    });\n"
-	"    def(P, 'text', function text() { return PROMISE_THEN(consume(this), bodyText); });\n"
-	"    def(P, 'json', function json() { return PROMISE_THEN(consume(this), function (src) { return JSON.parse(bodyText(src)); }); });\n";
+	"    def(P, 'text', function text() { return PROMISE_THEN(consume(this), bodyText); });\n";
 static const char prelude_net_source_3[] =
+	"    def(P, 'json', function json() { return PROMISE_THEN(consume(this), function (src) { return JSON.parse(bodyText(src)); }); });\n"
 	"    def(P, 'arrayBuffer', function arrayBuffer() { return PROMISE_THEN(consume(this), function (src) { return bodyBytes(src).buffer; }); });\n"
 	"    def(P, 'bytes', function bytes() { return PROMISE_THEN(consume(this), bodyBytes); });\n"
 	"    def(P, 'blob', function blob() {\n"
@@ -937,8 +938,8 @@ static const char prelude_net_source_3[] =
 	"  class Request {\n"
 	"    constructor(input, init = undefined) {\n"
 	"      var src = input instanceof Request ? input : null, b, stream = null, method, headers, mode, cache, credentials, redirect, referrer, referrerPolicy;\n"
-	"      var givenBody, givenCache, givenCredentials, givenDuplex, givenHeaders, givenKeepalive, givenMethod, givenMode, givenRedirect, givenReferrer,\n"
-	"          givenReferrerPolicy, givenSignal, baseSignal;\n"
+	"      var givenBody, givenCache, givenCredentials, givenDuplex, givenHeaders, givenIntegrity, givenKeepalive, givenMethod, givenMode, givenRedirect,\n"
+	"          givenReferrer, givenReferrerPolicy, givenSignal, baseSignal;\n"
 	"      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value is not of type 'RequestInit'.\");\n"
 	"      if (init === undefined || init === null) init = { __proto__: null };\n"
 	"      hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));\n"
@@ -956,6 +957,8 @@ static const char prelude_net_source_3[] =
 	"          throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': Failed to read the 'duplex' property from 'RequestInit': The provided value '\" + givenDuplex + \"' is not a valid enum value of type RequestDuplex.\");\n"
 	"      }\n"
 	"      givenHeaders = init.headers;\n"
+	"      givenIntegrity = init.integrity;\n"
+	"      if (givenIntegrity !== undefined) givenIntegrity = SAFE_STRING(givenIntegrity);\n"
 	"      givenKeepalive = init.keepalive;\n"
 	"      givenMethod = init.method;\n"
 	"      if (givenMethod !== undefined) givenMethod = SAFE_STRING(givenMethod);\n"
@@ -1026,6 +1029,7 @@ static const char prelude_net_source_3[] =
 	"      hidden(this, '_credentials', credentials);\n"
 	"      hidden(this, '_mode', mode);\n"
 	"      hidden(this, '_cache', cache);\n"
+	"      hidden(this, '_integrity', givenIntegrity !== undefined ? givenIntegrity : (src ? SAFE_STRING(src._integrity) : ''));\n"
 	"      if (givenRedirect !== undefined && !oneOf(REDIRECTS, givenRedirect))\n"
 	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value '\" + givenRedirect + \"' is not a valid enum value of type RequestRedirect.\");\n"
 	"      redirect = givenRedirect !== undefined ? givenRedirect : (src ? SAFE_STRING(src._redirect) : 'follow');\n"
@@ -1065,16 +1069,16 @@ static const char prelude_net_source_3[] =
 	"    get cache() { return this._cache; }\n"
 	"    get redirect() { return this._redirect; }\n"
 	"    get referrer() { return this._referrer; }\n"
-	"    get referrerPolicy() { return this._referrerPolicy; }\n"
+	"    get referrerPolicy() { return this._referrerPolicy; }\n";
+static const char prelude_net_source_4[] =
 	"    get signal() { return this._signal; }\n"
 	"    get keepalive() { return this._keepalive; }\n"
 	"    get duplex() { return 'half'; }\n"
 	"    get destination() { return ''; }\n"
-	"    get integrity() { return ''; }\n"
+	"    get integrity() { return this._integrity; }\n"
 	"    clone() {\n"
 	"      var r, branches;\n"
-	"      if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed)))\n";
-static const char prelude_net_source_4[] =
+	"      if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed)))\n"
 	"        throw new SAFE_TYPE_ERROR(\"Failed to execute 'clone' on 'Request': Request body is already used\");\n"
 	"      r = OBJECT_CREATE(Request.prototype);\n"
 	"      hidden(r, '_url', this._url);\n"
@@ -1090,6 +1094,7 @@ static const char prelude_net_source_4[] =
 	"      hidden(r, '_credentials', this._credentials);\n"
 	"      hidden(r, '_mode', this._mode);\n"
 	"      hidden(r, '_cache', this._cache);\n"
+	"      hidden(r, '_integrity', this._integrity);\n"
 	"      hidden(r, '_redirect', this._redirect);\n"
 	"      hidden(r, '_referrer', this._referrer);\n"
 	"      hidden(r, '_referrerPolicy', this._referrerPolicy);\n"
@@ -1165,7 +1170,8 @@ static const char prelude_net_source_4[] =
 	"        r._headers._guard = 'immutable';\n"
 	"        return r;\n"
 	"      }\n"
-	"      // A request that cannot start takes nothing of the limit.\n"
+	"      // A request that cannot start takes nothing of the limit.  One with integrity metadata is told of its end alone: its\n"
+	"      // response comes out once the whole body has been judged.\n"
 	"      try { id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer, type) {\n"
 	"        if (finished) return;\n"
 	"        finished = true;\n"
@@ -1181,6 +1187,13 @@ static const char prelude_net_source_4[] =
 	"          return;\n"
 	"        }\n"
 	"        if (error !== 0) { if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort); reject(networkError()); return; }\n"
+	"        // A request with integrity metadata takes only a response that may be read and whose whole body matches it (Subresource\n"
+	"        // Integrity); one without a body is judged as of no bytes.\n"
+	"        if (request._integrity !== '' && (type === 2 || type === 3 || !native.integrityMatches(request._integrity, new Uint8Array(buffer)))) {\n"
+	"          if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort);\n"
+	"          reject(networkError());\n"
+	"          return;\n"
+	"        }\n"
 	"        if (type === 2 || type === 3) {\n"
 	"          // Another origin's response to a no-cors request (opaque), or a redirect of the manual mode (opaqueredirect, its\n"
 	"          // URL kept): no status, headers or body.\n"
@@ -1195,7 +1208,7 @@ static const char prelude_net_source_4[] =
 	"        if (hasBody(status)) { response._body = new Uint8Array(buffer); response._owned = true; }\n"
 	"        if (signal && onabort && response._body === null) EVENT_TARGET_REMOVE(signal, 'abort', onabort);\n"
 	"        resolve(response);\n"
-	"      }, request._credentials, request._mode, request._referrer, request._referrerPolicy, request._redirect, request._cache, function (kind, a, b, c, d) {\n"
+	"      }, request._credentials, request._mode, request._referrer, request._referrerPolicy, request._redirect, request._cache, request._integrity !== '' ? undefined : function (kind, a, b, c, d) {\n"
 	"        if (finished) return;\n"
 	"        // The head: the response is out, its body still coming.\n"
 	"        if (kind === 0) {\n"
@@ -1346,7 +1359,8 @@ static const char prelude_net_source_4[] =
 	"        switch (kind) {\n"
 	"          case 'buffer': result = copyBytes(bytes).buffer; break;\n"
 	"          case 'binary': result = latin1(bytes); break;\n"
-	"          case 'url': result = 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + g.btoa(latin1(bytes)); break;\n"
+	"          case 'url': result = 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + g.btoa(latin1(bytes)); break;\n";
+static const char prelude_net_source_5[] =
 	"          default: result = native.decodeText(bytes, label === undefined ? null : String(label), 0)[0]; break;\n"
 	"        }\n"
 	"        fire(self, 'progress', n);\n"
@@ -1368,8 +1382,7 @@ static const char prelude_net_source_4[] =
 	"    }\n"
 	"  }\n"
 	"  [['EMPTY', 0], ['LOADING', 1], ['DONE', 2]].forEach(function (c) {\n"
-	"    OBJECT_DEFINE_PROPERTY(FileReader, c[0], { value: c[1], enumerable: true });\n";
-static const char prelude_net_source_5[] =
+	"    OBJECT_DEFINE_PROPERTY(FileReader, c[0], { value: c[1], enumerable: true });\n"
 	"    OBJECT_DEFINE_PROPERTY(FileReader.prototype, c[0], { value: c[1], enumerable: true });\n"
 	"  });\n"
 	"  tag(FileReader, 'FileReader');\n"
@@ -1664,7 +1677,8 @@ static const char prelude_net_source_5[] =
 	"      fire(this, 'progress', this._received, this._contentLength);\n"
 	"    }\n"
 	"    _finish(error, status, finalUrl, lines, buffer) {\n"
-	"      var length, id = this._id;\n"
+	"      var length, id = this._id;\n";
+static const char prelude_net_source_6[] =
 	"      // A response whose head did not come before its end tells of the body's being sent first (a handler may end the request).\n"
 	"      if (error === 0 && this._async && !this._headed) {\n"
 	"        this._uploadEnd();\n"
@@ -1688,8 +1702,7 @@ static const char prelude_net_source_5[] =
 	"        this._head(status, finalUrl, lines);\n"
 	"        if (this._async) setState(this, 2);\n"
 	"      }\n"
-	"      this._body = new Uint8Array(buffer);\n";
-static const char prelude_net_source_6[] =
+	"      this._body = new Uint8Array(buffer);\n"
 	"      this._chunks = null; this._textCache = null; this._responseCache = null;\n"
 	"      length = this._body.length;\n"
 	"      if (this._async) {\n"
