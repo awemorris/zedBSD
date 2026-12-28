@@ -8,4 +8,6 @@ _greeter:x:78:
 _passkey:x:79:
 _bluetooth:x:80:
 bluetooth:x:81:
+_account:x:82:
+_accountnet:x:83:
 user:x:1000:

@@ -19,6 +19,9 @@ The account files.
 .TP
 /etc/passkey
 Passkey data of accounts: the lines of a name are cleared at addition and removal, and at a password reset.
+.TP
+/var/db/accountd/users/\fIuid\fR
+The online accounts and saved secrets of a user (\fBaccountd\fR(8)); they are removed with the user, and kept at a password change or reset.
 .SH EXIT STATUS
 .TP
 0

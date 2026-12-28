@@ -40,7 +40,9 @@
  * security keys, at an addition, so that none left over is taken, a
  * person's account then given the first PIN, 0000; at a removal, so
  * that a new account of the same name never finds them; at a
- * password's reset), then each account file that changed, replaced
+ * password's reset), at a removal accountd's files of the user's ID
+ * (online accounts and saved secrets), then each account file that
+ * changed, replaced
  * atomically (group, passwd, shadow for an addition, the reverse
  * otherwise), every one written already put back when a later one
  * fails.  The signals that would stop the tool are held meanwhile.
@@ -127,6 +129,11 @@
 /* The file naming the account sessiond logs in by itself at boot (its first line). */
 #ifndef ADMIN_AUTOLOGIN_FILE
 #define ADMIN_AUTOLOGIN_FILE	"/etc/keiland/autologin"
+#endif
+
+/* accountd's users' files (accountd(8)), one a user, named by its user ID. */
+#ifndef ADMIN_ONLINE_DIRECTORY
+#define ADMIN_ONLINE_DIRECTORY	"/var/db/accountd/users"
 #endif
 
 /* The largest account file read, and the room of an edited one. */
@@ -239,6 +246,7 @@ static long admin_id_floor(void);
 static void admin_highest_in_directory(const char *path, int by_name, long *highest);
 static int admin_last_id_raise(long id);
 static int admin_passkey_forget(const char *name, int *changed);
+static int admin_online_forget(long uid);
 static int admin_passkey_first(const char *name, long uid);
 static int admin_passkey_lines(const char *name, const char *added, int *changed);
 static int admin_passkey_edit(const char *name, const char *added, char *text, char *output, int *changed);
@@ -1106,6 +1114,11 @@ admin_remove(
 	if (error != 0)
 		return ADMIN_FAILED;
 
+	/* Its online accounts and saved secrets, so that a new user of the number never finds them. */
+	error = admin_online_forget(user.uid);
+	if (error != 0)
+		return ADMIN_FAILED;
+
 	/* The files, shadow first. */
 	reason = admin_commit(files, 0);
 	if (reason != ADMIN_OK)
@@ -1866,6 +1879,42 @@ admin_passkey_forget(
 	}
 
 	/* Succeeded: the name has no line left. */
+	return 0;
+}
+
+/*
+ * Takes away the files accountd keeps for a removed user's ID: the file of
+ * the user's accounts and saved secrets, one being written, and one set
+ * aside as damaged.  A password's change or reset does not take them: they
+ * are not locked by the password.  Returns 0 (a missing file is none), or an
+ * errno value, said in the log.
+ */
+static int
+admin_online_forget(
+	long uid)
+{
+	static const char *const endings[] = { "", ".new", ".bad" };
+	char path[ADMIN_PATH_MAX];
+	const char *message;
+	size_t i;
+	int status;
+	int error;
+
+	/* Each of the three. */
+	for (i = 0; i < sizeof(endings) / sizeof(endings[0]); i++) {
+		(void)snprintf(path, sizeof(path), "%s/%ld%s", ADMIN_ONLINE_DIRECTORY, uid, endings[i]);
+		status = unlink(path);
+		if (status == 0 || errno == ENOENT)
+			continue;
+
+		/* A failure is said, and stops the removal. */
+		error = errno;
+		message = strerror(error);
+		syslog(LOG_ERR, "%s could not be removed: %s", path, message);
+		return error;
+	}
+
+	/* Succeeded: accountd keeps nothing of the user. */
 	return 0;
 }
 

@@ -297,6 +297,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	write \
 	xargs \
 	zcat \
+	accountd \
 	browser \
 	calendar \
 	dispsink \
