@@ -217,6 +217,7 @@ static int work_session_arena(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *
 static int work_session_region(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel);
 static int work_session_pages(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel, const uint64_t *pages);
 static int work_session_make(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel);
+static int work_shared_make(struct nvrtx_gpu *gpu);
 static int work_spaces_many(struct nvrtx_gpu *gpu, unsigned *spaces_kept);
 static int work_spaces_channel(struct nvrtx_gpu *gpu, unsigned *spaces_kept, unsigned *channels_kept);
 static void work_spaces_fault(struct nvrtx_gpu *gpu, const struct nvrtx_work_channel *channel, uint32_t notices);
@@ -850,11 +851,36 @@ nvrtx_work_clear(
  * 2 MiB of the range, their tables one after another, the buffers privileged
  * at the golden context's addresses (the access map read-only, the
  * unrestricted one left out, as the work space maps them).  They stay until
- * nvrtx_work_release().  Returns ENODEV before the work channel runs, ENOMEM,
- * ERANGE for a buffer outside them, or the VRAM's error.
+ * nvrtx_work_release().  Callers that ask side by side get the same ones.
+ * Returns ENODEV before the work channel runs, ENOMEM, ERANGE for a buffer
+ * outside them, or the VRAM's error.
  */
 int
 nvrtx_work_shared_tables(
+	struct nvrtx_gpu *gpu)
+{
+	int error;
+
+	/* Made once: the check and the making are one step for every caller. */
+	error = 0;
+	mutex_lock(&gpu->work.shared_lock);
+
+	if (gpu->work.shared_made == 0)
+		error = work_shared_make(gpu);
+
+	mutex_unlock(&gpu->work.shared_lock);
+
+	/* Reports tables that could not be made. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the tables are there. */
+	return 0;
+}
+
+/* Makes the shared tables; the caller holds shared_lock and found none made. */
+static int
+work_shared_make(
 	struct nvrtx_gpu *gpu)
 {
 	struct nvrtx_gr_state *gr;
@@ -866,10 +892,6 @@ nvrtx_work_shared_tables(
 	size_t index;
 	size_t at;
 	int error;
-
-	/* Made once. */
-	if (gpu->work.shared_made != 0)
-		return 0;
 
 	/* The context buffers come from the golden context, the space from the work channel. */
 	if (gpu->work.ready == 0)

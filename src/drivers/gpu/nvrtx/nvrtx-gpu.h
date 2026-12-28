@@ -449,12 +449,15 @@ struct nvrtx_work_channel {
  * (nvrtx.vk.perf=1); every channel made afterwards times its runs as well.
  * shared is the VRAM of the tables every space with tables of its own names,
  * made (shared_made) only when such a space is wanted, and kept until the
- * release.
+ * release; shared_lock serializes the check and the making, since sessions
+ * ask for them side by side (it is taken before the VRAM allocator's and
+ * the register window's locks).
  */
 struct nvrtx_work_state {
 	struct nvrtx_bo arena;
 	struct nvrtx_space space;
 	int arena_made;
+	struct mutex shared_lock;
 	struct nvrtx_bo shared;
 	int shared_made;
 	int ready;

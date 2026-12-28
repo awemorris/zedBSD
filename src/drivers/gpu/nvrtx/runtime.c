@@ -236,6 +236,12 @@ nvrtx_runtime_bind(
 	if (wanted)
 		node->channels_wanted = 1;
 
+	/* The sessions' address spaces: the work space for all, unless the boot asked for one each. */
+	wanted = nvrtx_stage_spaces_wanted();
+	node->spaces_wanted = 0;
+	if (wanted)
+		node->spaces_wanted = 1;
+
 	/* The recovery: its wait queue, and whether it stops channels (unless the boot asked it not to). */
 	waitq_init(&node->reaper_wake, "nvrtx reaper");
 	wanted = nvrtx_stage_kill_wanted();
@@ -361,6 +367,7 @@ nvrtx_runtime_session_close(
 	unsigned long enabled;
 	uint32_t number;
 	int quarantined;
+	int stopped;
 	int error;
 
 	/* A session that never ran a frame, or one that shares the work channel, has none of its own. */
@@ -381,12 +388,17 @@ nvrtx_runtime_session_close(
 
 	node->channels[number] = NULL;
 	quarantined = session->quarantined;
+	stopped = node->reaper_stop;
 
 	spin_unlock_irqrestore(&node->queue_lock, enabled);
 
-	/* An isolated session's channel stays the device's; any other is closed. */
+	/*
+	 * An isolated session's channel stays the device's.  After the stop
+	 * for the reboot, a session with a space of its own asks the GSP for
+	 * nothing more; any other channel is closed.
+	 */
 	error = EBUSY;
-	if (quarantined == 0)
+	if (quarantined == 0 && (stopped == 0 || node->spaces_wanted == 0))
 		error = nvrtx_work_channel_close(node->gpu, channel);
 
 	/* The number is free again only once the channel is gone. */

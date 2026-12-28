@@ -344,7 +344,10 @@ struct nvrtx_node_perf {
  * reused at once), and channels names the session of each number (under
  * queue_lock as well, for the GSP's error reports).  channels_wanted is set
  * at the start unless the boot asked for no channel of the sessions' own
- * (nvrtx.channels=0).
+ * (nvrtx.channels=0).  spaces_wanted is set at the start when the boot asked
+ * for an address space of each session's own (nvrtx.spaces=1) and never
+ * changes: the sessions' channels then run in spaces with tables of their
+ * own.
  *
  * The recovery (runtime.c): the reaper thread looks at the channels every
  * period, or when reaper_wake wakes it, and stops the one that holds the
@@ -359,7 +362,9 @@ struct nvrtx_node_perf {
  * channel stuck (no other channel is stopped then: the device faults),
  * bus_lost (atomically) once the GSP reported the GPU off the bus,
  * reaper_stop (under queue_lock) by the stop for the reboot, after which
- * the reaper stops nothing, and reaper_busy while it calls the GSP.
+ * the reaper stops nothing and a session with an address space of its own
+ * keeps its channel and space at its close (the GSP is about to stop), and
+ * reaper_busy while it calls the GSP.
  *
  * The message drain (node.c): drain_running is set while its thread runs,
  * drain_stop asks it to end at its next turn (the reboot's stop, which
@@ -418,6 +423,7 @@ struct nvrtx_node {
 	struct nvrtx_work_channel *view_channels[NVRTX_NODE_VIEWS];
 	struct nvrtx_session *view_owners[NVRTX_NODE_VIEWS];
 	int channels_wanted;
+	int spaces_wanted;
 	struct wait_queue reaper_wake;
 	uint64_t kill_end_us;
 	int kills_wanted;
