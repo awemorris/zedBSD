@@ -1169,6 +1169,10 @@ ja_core_set_learning(
 		return;
 	}
 
+	/* What an emptied secret composition left goes before learning starts again. */
+	if (!core->learning && !composing)
+		engine_forget_secret(core);
+
 	/* Read by each commit; clears conversion scratch on entering, staying in, or leaving a secret field. */
 	was_learning = core->learning;
 	core->learning = learning;
