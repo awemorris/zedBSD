@@ -10,24 +10,24 @@
  * section 3): the steps a person takes at the first login of an account --
  * Welcome, Languages, Time zone, Display, Network, Accounts, Look, Keys,
  * Done -- in Settings' window without its list of pages.  The Display,
- * Network, Look, Languages and Time zone steps are Settings' own pages' cards (the Display
- * page's Scale card, applied at once; Wi-Fi when the machine has the radio,
- * else Ethernet; Wallpaper and Appearance; Languages; the Date & Time page's
- * Time zone card), whose controls work as they do there; Welcome, Keys and
- * Done are drawn here.  The Time zone step is shown to an administrator
- * only, who alone can change the system's zone, and writes it when Apply is
- * pressed, not when the step is left.  The Display step
- * stands right after Welcome (the rest is then read at the size chosen) and
- * is left out when the desktop has no displays to tell or none offers a
- * choice of scale.  The Accounts step draws the Cloud page's accounts and a
- * row to add one for each service; it is left out until the list of the
- * accounts has come and when no service can be added, and leaving it gives
- * up a sign-in's popup.  The Welcome step offers "Install to this PC" when the
- * system runs from its install image (media.c), before the person sets
- * anything up in a system that is not going to be kept.  A bar at the foot of the page's pane holds a dot a
- * step, Back, and Next (on the last step "Start using" and the system's
- * name); Skip stands at
- * the top right of every step.
+ * Network, Look, Languages and Time zone steps are Settings' own pages'
+ * cards (the Display page's Scale card, applied at once; Wi-Fi when the
+ * machine has the radio, else Ethernet; Wallpaper and Appearance;
+ * Languages; the Date & Time page's Time zone card), whose controls work as
+ * they do there; Welcome, Keys and Done are drawn here.  The Time zone step
+ * is shown to an administrator only, who alone can change the system's zone,
+ * and writes it when Apply is pressed, not when the step is left.  The
+ * Display step stands right after Welcome (the rest is then read at the size
+ * chosen) and is left out when the desktop has no displays to tell or none
+ * offers a choice of scale.  The Accounts step draws the Cloud page's
+ * accounts and a row to add one for each service; it is left out until the
+ * list of the accounts has come and when no service can be added, and
+ * leaving it gives up a sign-in's popup.  The Welcome step offers "Install
+ * to this PC" when the system runs from its install image (media.c), before
+ * the person sets anything up in a system that is not going to be kept.  A
+ * bar at the foot of the page's pane holds a dot a step, Back, and Next (on
+ * the last step "Start using" and the system's name); Skip stands at the top
+ * right of every step.
  *
  * Start using and Skip set the desktop's setting welcome.done to 1 (the
  * compositor starts the Welcome at a login while it is 0) and close the

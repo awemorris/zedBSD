@@ -10,12 +10,12 @@
  * them (libkeiland's kl_online_accounts_*).
  *
  * The connection is opened when the page is first shown or the Welcome
- * starts.  The library's own
- * thread wakes Settings' loop with a post to the application; the loop then
- * takes every answer (se_cloud_poll) on the thread that draws.  Each answer
- * is copied into app->cloud and freed at once.  The library says when the
- * accounts changed, and the list is then asked for again.  Settings never
- * takes a token or a password of an account here, and logs no address.
+ * starts.  The library's own thread wakes Settings' loop with a post to the
+ * application; the loop then takes every answer (se_cloud_poll) on the
+ * thread that draws.  Each answer is copied into app->cloud and freed at
+ * once.  The library says when the accounts changed, and the list is then
+ * asked for again.  Settings never takes a token or a password of an account
+ * here, and logs no address.
  */
 
 #include "settings.h"
