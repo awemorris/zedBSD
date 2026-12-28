@@ -122,7 +122,7 @@ nvrtx_vk_node_blob_attach(
 	if (backing->system != 0)
 		error = vk_node_map_system(node, backing, &va);
 	else
-		error = nvrtx_work_map_vram(node->gpu, backing->bo.vram, backing->bo.size, &va);
+		error = nvrtx_space_map_vram(node->gpu, &node->gpu->work.space, backing->bo.vram, backing->bo.size, NVRTX_SPACE_WRITE, &va);
 	if (error != 0)
 		return error;
 
@@ -142,7 +142,7 @@ nvrtx_vk_node_blob_attach(
 
 	/* A blob no memory takes keeps no mapping; one that stays mapped keeps its storage. */
 	if (error != 0) {
-		unmapped = nvrtx_work_unmap(node->gpu, va, nvrtx_node_backing_size(backing));
+		unmapped = nvrtx_space_unmap(node->gpu, &node->gpu->work.space, va, nvrtx_node_backing_size(backing));
 		if (unmapped != 0)
 			return EBUSY;
 		return error;
@@ -183,7 +183,7 @@ nvrtx_vk_memory_detach(
 	}
 
 	/* The work channel no longer reads the run (the session's runs have ended); a run that stays mapped keeps the reference for good. */
-	error = nvrtx_work_unmap(session->node->gpu, va, nvrtx_node_backing_size(held));
+	error = nvrtx_space_unmap(session->node->gpu, &session->node->gpu->work.space, va, nvrtx_node_backing_size(held));
 	if (error != 0) {
 		nvrtx_stage_mark("executor: a memory's run at %llx stayed mapped (%d)", (unsigned long long)va, error);
 		return;
@@ -222,7 +222,7 @@ nvrtx_vk_memory_kind(
 		return EINVAL;
 
 	/* Its pages again, of the kind. */
-	error = nvrtx_work_remap_vram(session->node->gpu, va, held->bo.vram + offset, bytes, kind);
+	error = nvrtx_space_remap_vram(session->node->gpu, &session->node->gpu->work.space, va, held->bo.vram + offset, bytes, kind);
 	if (error != 0)
 		return error;
 
@@ -325,7 +325,7 @@ nvrtx_vk_memory_import(
 		return EINVAL;
 
 	/* Maps the run for the work channel; a map that could not be undone holds the backing for good. */
-	error = nvrtx_work_map_vram(session->node->gpu, held->bo.vram, held->bo.size, va);
+	error = nvrtx_space_map_vram(session->node->gpu, &session->node->gpu->work.space, held->bo.vram, held->bo.size, NVRTX_SPACE_WRITE, va);
 	if (error == EBUSY)
 		held->refs++;
 	if (error != 0)
@@ -383,7 +383,7 @@ nvrtx_vk_gpu_alloc(
 	}
 
 	/* And in the work channel's space; VRAM that may stay mapped there is not given back. */
-	error = nvrtx_work_map_vram(session->node->gpu, run->bo.vram, run->bo.size, &run->va);
+	error = nvrtx_space_map_vram(session->node->gpu, &session->node->gpu->work.space, run->bo.vram, run->bo.size, NVRTX_SPACE_WRITE, &run->va);
 	if (error != 0) {
 		if (error != EBUSY)
 			nvrtx_bo_free(session->node->gpu, &run->bo);
@@ -437,7 +437,7 @@ nvrtx_vk_gpu_alloc_system(
 	if (error == 0) {
 		for (index = 0U; index < count; index++)
 			pages[index] = run->pages.dma.device_address + (uint64_t)index * NVRTX_GSP_PAGE_SIZE;
-		error = nvrtx_work_map_system(session->node->gpu, pages, count, &run->va);
+		error = nvrtx_space_map_system(session->node->gpu, &session->node->gpu->work.space, pages, count, NVRTX_SPACE_WRITE, &run->va);
 		if (error != 0 && error != EBUSY)
 			nvrtx_buffer_free(session->node->gpu, &run->pages);
 	}
@@ -486,9 +486,9 @@ nvrtx_vk_gpu_free(
 
 	/* Unmaps it; a run that stays mapped keeps its memory, so nothing else is mapped over it. */
 	if (run->system) {
-		error = nvrtx_work_unmap(session->node->gpu, run->va, run->pages.dma.size);
+		error = nvrtx_space_unmap(session->node->gpu, &session->node->gpu->work.space, run->va, run->pages.dma.size);
 	} else {
-		error = nvrtx_work_unmap(session->node->gpu, run->va, run->bo.size);
+		error = nvrtx_space_unmap(session->node->gpu, &session->node->gpu->work.space, run->va, run->bo.size);
 	}
 	if (error != 0) {
 		nvrtx_stage_mark("executor: an executor run at %llx stayed mapped (%d)", (unsigned long long)run->va, error);
@@ -1244,7 +1244,7 @@ vk_node_map_system(
 
 	/* The run's pages (the node's pages are the GPU's) at the next free addresses. */
 	count = backing->ram.size / NVRTX_GSP_PAGE_SIZE;
-	return nvrtx_work_map_system(node->gpu, backing->pages, count, va);
+	return nvrtx_space_map_system(node->gpu, &node->gpu->work.space, backing->pages, count, NVRTX_SPACE_WRITE, va);
 }
 
 /*
