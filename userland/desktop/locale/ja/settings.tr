@@ -1,5 +1,5 @@
 # Settings' texts in Japanese (domain settings, WS158 p004). mk/tools/tr.py update keeps the translations.
-# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:594
+# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:597
 msg	Settings	設定
 # userland/desktop/locale/settings.keys:4
 msg	Change how {1} looks and works.	{1} の見た目と動きを変えます。
@@ -47,7 +47,7 @@ msg	Arrange the displays and set their resolution and brightness.	ディスプ�
 msg	Languages	言語
 # userland/desktop/locale/settings.keys:26
 msg	The input method and the display language.	入力方式と表示の言語。
-# userland/desktop/locale/settings.keys:27
+# userland/desktop/locale/settings.keys:27, userland/desktop/settings/page-cloud.c:821
 msg	Storage	ストレージ
 # userland/desktop/locale/settings.keys:28
 msg	How the disks and folders are used, and the Trash.	ディスクとフォルダの使用量、ゴミ箱。
@@ -82,248 +82,254 @@ msg	Users	ユーザー
 # userland/desktop/locale/settings.keys:43
 msg	Accounts on this computer.	このコンピューターのアカウント。
 # userland/desktop/locale/settings.keys:44
-msg	Updates	アップデート
+msg	Cloud	クラウド
 # userland/desktop/locale/settings.keys:45
-msg	Keep {1} up to date.	{1} を最新に保ちます。
+msg	The accounts you use for mail, calendars and files.	メール、カレンダー、ストレージで使うアカウントです。
 # userland/desktop/locale/settings.keys:46
-msg	About	情報
+msg	Online Accounts	外部アカウント
 # userland/desktop/locale/settings.keys:47
-msg	This computer and the version of {1}.	このコンピューターと {1} のバージョン。
+msg	Updates	アップデート
+# userland/desktop/locale/settings.keys:48
+msg	Keep {1} up to date.	{1} を最新に保ちます。
 # userland/desktop/locale/settings.keys:49
-msg	Search Results	検索結果
-# userland/desktop/locale/settings.keys:51
-msg	Japanese	日本語
+msg	About	情報
+# userland/desktop/locale/settings.keys:50
+msg	This computer and the version of {1}.	このコンピューターと {1} のバージョン。
 # userland/desktop/locale/settings.keys:52
-msg	{1}'s input method: romaji to kana, converted a phrase at a time.	{1} の入力方式: ローマ字をかなにし、文節ごとに変換します。
-# userland/desktop/locale/settings.keys:53
-msg	SKK	SKK
+msg	Search Results	検索結果
 # userland/desktop/locale/settings.keys:54
-msg	Emacs's SKK: an upper-case letter starts a word, Space converts it.	Emacs の SKK: 大文字で単語を始め、スペースで変換します。
+msg	Japanese	日本語
 # userland/desktop/locale/settings.keys:55
-msg	None (English)	なし（英語）
+msg	{1}'s input method: romaji to kana, converted a phrase at a time.	{1} の入力方式: ローマ字をかなにし、文節ごとに変換します。
 # userland/desktop/locale/settings.keys:56
-msg	The keys type as they are; no input method.	キーをそのまま入力します。入力方式は使いません。
+msg	SKK	SKK
+# userland/desktop/locale/settings.keys:57
+msg	Emacs's SKK: an upper-case letter starts a word, Space converts it.	Emacs の SKK: 大文字で単語を始め、スペースで変換します。
 # userland/desktop/locale/settings.keys:58
-msg	Choose the size of text	文字の大きさを選ぶ
+msg	None (English)	なし（英語）
 # userland/desktop/locale/settings.keys:59
-msg	Pick the scale that is comfortable to read. It applies at once; Settings > Display changes it later.	読みやすい拡大率を選びます。すぐに反映され、あとで 設定 > ディスプレイ から変えられます。
-# userland/desktop/locale/settings.keys:60
-msg	Connect to a network	ネットワークに接続
+msg	The keys type as they are; no input method.	キーをそのまま入力します。入力方式は使いません。
 # userland/desktop/locale/settings.keys:61
-msg	Join Wi-Fi now, or later in Settings.	今 Wi-Fi に接続するか、あとで設定から接続します。
+msg	Choose the size of text	文字の大きさを選ぶ
 # userland/desktop/locale/settings.keys:62
-msg	Your network	ネットワーク
+msg	Pick the scale that is comfortable to read. It applies at once; Settings > Display changes it later.	読みやすい拡大率を選びます。すぐに反映され、あとで 設定 > ディスプレイ から変えられます。
 # userland/desktop/locale/settings.keys:63
-msg	The wired connection and its address.	有線の接続とそのアドレス。
+msg	Connect to a network	ネットワークに接続
 # userland/desktop/locale/settings.keys:64
-msg	Choose your look	見た目を選ぶ
+msg	Join Wi-Fi now, or later in Settings.	今 Wi-Fi に接続するか、あとで設定から接続します。
 # userland/desktop/locale/settings.keys:65
-msg	A picture for the desktop, and how clear the windows are.	デスクトップの画像と、ウインドウの透け具合。
+msg	Your network	ネットワーク
 # userland/desktop/locale/settings.keys:66
-msg	Languages and input	言語と入力
+msg	The wired connection and its address.	有線の接続とそのアドレス。
 # userland/desktop/locale/settings.keys:67
-msg	How you type, and the language of the desktop's words.	入力のしかたと、デスクトップの言葉の言語。
+msg	Choose your look	見た目を選ぶ
 # userland/desktop/locale/settings.keys:68
-msg	Your time zone	あなたの時間帯
+msg	A picture for the desktop, and how clear the windows are.	デスクトップの画像と、ウインドウの透け具合。
 # userland/desktop/locale/settings.keys:69
-msg	The time for everyone on this computer.	このコンピューターを使う全員に共通の時刻です。
+msg	Languages and input	言語と入力
 # userland/desktop/locale/settings.keys:70
-msg	Keys to know	覚えておきたいキー
+msg	How you type, and the language of the desktop's words.	入力のしかたと、デスクトップの言葉の言語。
 # userland/desktop/locale/settings.keys:71
-msg	{1} is quick to use from the keyboard.	{1} はキーボードからすばやく使えます。
+msg	Your time zone	あなたの時間帯
 # userland/desktop/locale/settings.keys:72
-msg	You are all set	準備ができました
+msg	The time for everyone on this computer.	このコンピューターを使う全員に共通の時刻です。
 # userland/desktop/locale/settings.keys:73
-msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	「{1} を使い始める」でファイルの「今日」を開きます。ようこそは、設定 > 情報 からいつでももう一度見られます。
+msg	Keys to know	覚えておきたいキー
 # userland/desktop/locale/settings.keys:74
-msg	Open App Home (tap the key)	App Home を開く（キーを軽く押す）
+msg	{1} is quick to use from the keyboard.	{1} はキーボードからすばやく使えます。
 # userland/desktop/locale/settings.keys:75
-msg	Wiseview: every window at a glance	Wiseview: すべてのウインドウを一覧
+msg	You are all set	準備ができました
 # userland/desktop/locale/settings.keys:76
-msg	Switch between windows	ウインドウを切り替える
+msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	「{1} を使い始める」でファイルの「今日」を開きます。ようこそは、設定 > 情報 からいつでももう一度見られます。
 # userland/desktop/locale/settings.keys:77
-msg	Lock the screen	画面をロック
+msg	Open App Home (tap the key)	App Home を開く（キーを軽く押す）
 # userland/desktop/locale/settings.keys:78
-msg	Move between desktops	デスクトップを移る
+msg	Wiseview: every window at a glance	Wiseview: すべてのウインドウを一覧
 # userland/desktop/locale/settings.keys:79
-msg	Switch the input language	入力の言語を切り替える
+msg	Switch between windows	ウインドウを切り替える
+# userland/desktop/locale/settings.keys:80
+msg	Lock the screen	画面をロック
 # userland/desktop/locale/settings.keys:81
-msg	Blue	青
+msg	Move between desktops	デスクトップを移る
 # userland/desktop/locale/settings.keys:82
-msg	Purple	紫
-# userland/desktop/locale/settings.keys:83
-msg	Pink	ピンク
+msg	Switch the input language	入力の言語を切り替える
 # userland/desktop/locale/settings.keys:84
-msg	Red	赤
+msg	Blue	青
 # userland/desktop/locale/settings.keys:85
-msg	Orange	オレンジ
+msg	Purple	紫
 # userland/desktop/locale/settings.keys:86
-msg	Yellow	黄
+msg	Pink	ピンク
 # userland/desktop/locale/settings.keys:87
-msg	Green	緑
+msg	Red	赤
 # userland/desktop/locale/settings.keys:88
-msg	Graphite	グラファイト
+msg	Orange	オレンジ
+# userland/desktop/locale/settings.keys:89
+msg	Yellow	黄
 # userland/desktop/locale/settings.keys:90
-msg	Mail	メール
+msg	Green	緑
 # userland/desktop/locale/settings.keys:91
+msg	Graphite	グラファイト
+# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-cloud.c:813
+msg	Mail	メール
+# userland/desktop/locale/settings.keys:94, userland/desktop/settings/page-cloud.c:815
 msg	Calendar	カレンダー
-# userland/desktop/locale/settings.keys:92
+# userland/desktop/locale/settings.keys:95
 msg	Phone	電話
-# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-notifications.c:96
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-notifications.c:96
 msg	Browser	ブラウザー
-# userland/desktop/locale/settings.keys:95, userland/desktop/settings/page-input.c:350
+# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-input.c:350
 msg	Output Device	出力デバイス
-# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-input.c:382
+# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:382
 msg	Input Device	入力デバイス
-# userland/desktop/locale/settings.keys:97, userland/desktop/settings/page-input.c:351
+# userland/desktop/locale/settings.keys:100, userland/desktop/settings/page-input.c:351
 msg	Sound service	サウンドサービス
-# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-bluetooth.c:781, userland/desktop/settings/page-input.c:353
+# userland/desktop/locale/settings.keys:101, userland/desktop/settings/page-bluetooth.c:781, userland/desktop/settings/page-input.c:353
 msg	Device	デバイス
-# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:353
+# userland/desktop/locale/settings.keys:102, userland/desktop/settings/page-input.c:353
 msg	No output devices	出力デバイスがありません
-# userland/desktop/locale/settings.keys:100, userland/desktop/settings/page-input.c:384
+# userland/desktop/locale/settings.keys:103, userland/desktop/settings/page-input.c:384
 msg	No input devices	入力デバイスがありません
-# userland/desktop/locale/settings.keys:101, userland/desktop/settings/page-input.c:416
+# userland/desktop/locale/settings.keys:104, userland/desktop/settings/page-input.c:416
 msg	Audio Format	音声フォーマット
-# userland/desktop/locale/settings.keys:102, userland/desktop/settings/page-input.c:418
+# userland/desktop/locale/settings.keys:105, userland/desktop/settings/page-input.c:418
 msg	Format	フォーマット
-# userland/desktop/locale/settings.keys:103, userland/desktop/settings/page-input.c:418
+# userland/desktop/locale/settings.keys:106, userland/desktop/settings/page-input.c:418
 msg	No audio formats	音声フォーマットがありません
-# userland/desktop/locale/settings.keys:105
-msg	Chinese (Pinyin)	中国語（ピンイン）
-# userland/desktop/locale/settings.keys:106
-msg	Simple Pinyin input method: type pinyin and choose a character.	簡易ピンイン入力メソッド: ピンインを入力して文字を選びます。
 # userland/desktop/locale/settings.keys:108
-msg	Pointer speed	ポインター速度
+msg	Chinese (Pinyin)	中国語（ピンイン）
 # userland/desktop/locale/settings.keys:109
-msg	Slow	遅い
-# userland/desktop/locale/settings.keys:110
-msg	Fast	速い
+msg	Simple Pinyin input method: type pinyin and choose a character.	簡易ピンイン入力メソッド: ピンインを入力して文字を選びます。
 # userland/desktop/locale/settings.keys:111
-msg	Repeat rate	リピート速度
+msg	Pointer speed	ポインター速度
 # userland/desktop/locale/settings.keys:112
-msg	Delay before repeat	リピート開始までの遅延
+msg	Slow	遅い
 # userland/desktop/locale/settings.keys:113
-msg	Short	短い
+msg	Fast	速い
 # userland/desktop/locale/settings.keys:114
-msg	Long	長い
+msg	Repeat rate	リピート速度
 # userland/desktop/locale/settings.keys:115
-msg	Acceleration	加速度
-# userland/desktop/locale/settings.keys:116, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
-msg	None	なし
+msg	Delay before repeat	リピート開始までの遅延
+# userland/desktop/locale/settings.keys:116
+msg	Short	短い
 # userland/desktop/locale/settings.keys:117
-msg	Mild	弱
+msg	Long	長い
 # userland/desktop/locale/settings.keys:118
-msg	Medium	中
-# userland/desktop/locale/settings.keys:119
-msg	Strong	強
+msg	Acceleration	加速度
+# userland/desktop/locale/settings.keys:119, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
+msg	None	なし
 # userland/desktop/locale/settings.keys:120
-msg	English (US)	英語 (US)
+msg	Mild	弱
 # userland/desktop/locale/settings.keys:121
-msg	English (US, International)	英語 (US インターナショナル)
+msg	Medium	中
 # userland/desktop/locale/settings.keys:122
-msg	French (AZERTY)	フランス語 (AZERTY)
+msg	Strong	強
 # userland/desktop/locale/settings.keys:123
-msg	Spanish	スペイン語
+msg	English (US)	英語 (US)
 # userland/desktop/locale/settings.keys:124
-msg	German	ドイツ語
+msg	English (US, International)	英語 (US インターナショナル)
 # userland/desktop/locale/settings.keys:125
-msg	Japanese (JIS)	日本語 (JIS)
+msg	French (AZERTY)	フランス語 (AZERTY)
+# userland/desktop/locale/settings.keys:126
+msg	Spanish	スペイン語
 # userland/desktop/locale/settings.keys:127
-msg	Files here	このフォルダーのファイル
+msg	German	ドイツ語
 # userland/desktop/locale/settings.keys:128
-msg	Other folders	その他のフォルダー
+msg	Japanese (JIS)	日本語 (JIS)
 # userland/desktop/locale/settings.keys:130
-msg	Address	アドレス
-# userland/desktop/locale/settings.keys:131, userland/desktop/settings/page-remote-desktop.c:106, userland/desktop/settings/page-sharing.c:100
-msg	Port	ポート
-# userland/desktop/locale/settings.keys:132
-msg	Path or queue	パスまたはキュー
+msg	Files here	このフォルダーのファイル
+# userland/desktop/locale/settings.keys:131
+msg	Other folders	その他のフォルダー
 # userland/desktop/locale/settings.keys:133
+msg	Address	アドレス
+# userland/desktop/locale/settings.keys:134, userland/desktop/settings/page-remote-desktop.c:107, userland/desktop/settings/page-sharing.c:100
+msg	Port	ポート
+# userland/desktop/locale/settings.keys:135
+msg	Path or queue	パスまたはキュー
+# userland/desktop/locale/settings.keys:136
 msg	Name	名前
-# userland/desktop/locale/settings.keys:137
+# userland/desktop/locale/settings.keys:140
 msg	Audio	オーディオ
-# userland/desktop/locale/settings.keys:138
+# userland/desktop/locale/settings.keys:141
 msg	Computer	コンピューター
-# userland/desktop/locale/settings.keys:140, userland/desktop/settings/page-network.c:1179
+# userland/desktop/locale/settings.keys:143, userland/desktop/settings/page-network.c:1179
 msg	IPv4 address	IPv4 アドレス
-# userland/desktop/locale/settings.keys:141, userland/desktop/settings/page-network.c:1180
+# userland/desktop/locale/settings.keys:144, userland/desktop/settings/page-network.c:1180
 msg	Subnet mask	サブネットマスク
-# userland/desktop/locale/settings.keys:142, userland/desktop/settings/page-wired.c:100
+# userland/desktop/locale/settings.keys:145, userland/desktop/settings/page-wired.c:100
 msg	IPv4 router	IPv4 ルーター
-# userland/desktop/locale/settings.keys:143
-msg	DNS server 1	DNS サーバー 1
-# userland/desktop/locale/settings.keys:144
-msg	DNS server 2	DNS サーバー 2
-# userland/desktop/locale/settings.keys:145
-msg	Optional	任意
 # userland/desktop/locale/settings.keys:146
-msg	From DHCP when empty	空欄時は DHCP から取得
+msg	DNS server 1	DNS サーバー 1
+# userland/desktop/locale/settings.keys:147
+msg	DNS server 2	DNS サーバー 2
 # userland/desktop/locale/settings.keys:148
-msg	Tokyo	東京
+msg	Optional	任意
 # userland/desktop/locale/settings.keys:149
-msg	Seoul	ソウル
-# userland/desktop/locale/settings.keys:150
-msg	Shanghai	上海
+msg	From DHCP when empty	空欄時は DHCP から取得
 # userland/desktop/locale/settings.keys:151
-msg	Taipei	台北
+msg	Tokyo	東京
 # userland/desktop/locale/settings.keys:152
-msg	Hong Kong	香港
+msg	Seoul	ソウル
 # userland/desktop/locale/settings.keys:153
-msg	Singapore	シンガポール
+msg	Shanghai	上海
 # userland/desktop/locale/settings.keys:154
-msg	Bangkok	バンコク
+msg	Taipei	台北
 # userland/desktop/locale/settings.keys:155
-msg	Kolkata	コルカタ
+msg	Hong Kong	香港
 # userland/desktop/locale/settings.keys:156
-msg	Dubai	ドバイ
+msg	Singapore	シンガポール
 # userland/desktop/locale/settings.keys:157
-msg	London	ロンドン
+msg	Bangkok	バンコク
 # userland/desktop/locale/settings.keys:158
-msg	Paris	パリ
+msg	Kolkata	コルカタ
 # userland/desktop/locale/settings.keys:159
-msg	Berlin	ベルリン
+msg	Dubai	ドバイ
 # userland/desktop/locale/settings.keys:160
-msg	Madrid	マドリード
+msg	London	ロンドン
 # userland/desktop/locale/settings.keys:161
-msg	Rome	ローマ
+msg	Paris	パリ
 # userland/desktop/locale/settings.keys:162
-msg	Moscow	モスクワ
+msg	Berlin	ベルリン
 # userland/desktop/locale/settings.keys:163
-msg	New York	ニューヨーク
+msg	Madrid	マドリード
 # userland/desktop/locale/settings.keys:164
-msg	Chicago	シカゴ
+msg	Rome	ローマ
 # userland/desktop/locale/settings.keys:165
-msg	Denver	デンバー
+msg	Moscow	モスクワ
 # userland/desktop/locale/settings.keys:166
-msg	Los Angeles	ロサンゼルス
+msg	New York	ニューヨーク
 # userland/desktop/locale/settings.keys:167
-msg	Anchorage	アンカレッジ
+msg	Chicago	シカゴ
 # userland/desktop/locale/settings.keys:168
-msg	Honolulu	ホノルル
+msg	Denver	デンバー
 # userland/desktop/locale/settings.keys:169
-msg	Toronto	トロント
+msg	Los Angeles	ロサンゼルス
 # userland/desktop/locale/settings.keys:170
-msg	Mexico City	メキシコシティ
+msg	Anchorage	アンカレッジ
 # userland/desktop/locale/settings.keys:171
-msg	Sao Paulo	サンパウロ
+msg	Honolulu	ホノルル
 # userland/desktop/locale/settings.keys:172
-msg	Sydney	シドニー
+msg	Toronto	トロント
 # userland/desktop/locale/settings.keys:173
-msg	Perth	パース
+msg	Mexico City	メキシコシティ
 # userland/desktop/locale/settings.keys:174
-msg	Auckland	オークランド
+msg	Sao Paulo	サンパウロ
 # userland/desktop/locale/settings.keys:175
-msg	Cairo	カイロ
+msg	Sydney	シドニー
 # userland/desktop/locale/settings.keys:176
-msg	Johannesburg	ヨハネスブルグ
+msg	Perth	パース
 # userland/desktop/locale/settings.keys:177
+msg	Auckland	オークランド
+# userland/desktop/locale/settings.keys:178
+msg	Cairo	カイロ
+# userland/desktop/locale/settings.keys:179
+msg	Johannesburg	ヨハネスブルグ
+# userland/desktop/locale/settings.keys:180
 msg	UTC	UTC
 # userland/desktop/settings/dialog.c:489, userland/desktop/settings/page-display.c:279, userland/desktop/settings/page-network.c:876
 msg	Cancel	キャンセル
 # userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:268
 msg	Close	閉じる
-# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:886
+# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:893
 msg	Back	戻る
 # userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1400
 msg	Connecting to {1}...	{1} に接続中...
@@ -379,7 +385,7 @@ msg	Up for	稼働時間
 msg	Software	ソフトウェア
 # userland/desktop/settings/page-about.c:131
 msg	Show Welcome again	ようこそをもう一度見る
-# userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:684
+# userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:685
 msg	Licenses	ライセンス
 # userland/desktop/settings/page-bluetooth.c:111
 msg	This desktop has no Bluetooth.	このデスクトップには Bluetooth がありません。
@@ -477,6 +483,52 @@ msg	Messages not connected	メッセージ未接続
 msg	Used as phone (messages while you are signed in here)	電話として使用中 (サインイン中のメッセージ)
 # userland/desktop/settings/page-bluetooth.c:1017
 msg	Used as phone (not connected)	電話として使用中 (未接続)
+# userland/desktop/settings/page-cloud.c:125
+msg	This version cannot use online accounts.	このバージョンでは外部アカウントを使えません。
+# userland/desktop/settings/page-cloud.c:129
+msg	The accounts cannot be read.	アカウントを読み取れません。
+# userland/desktop/settings/page-cloud.c:133
+msg	Reading the accounts...	アカウントを読み込んでいます...
+# userland/desktop/settings/page-cloud.c:303
+msg	Accounts	アカウント
+# userland/desktop/settings/page-cloud.c:361, userland/desktop/settings/page-cloud.c:364, userland/desktop/settings/page-cloud.c:497
+msg	Details	詳細
+# userland/desktop/settings/page-cloud.c:367, userland/desktop/settings/page-cloud.c:370, userland/desktop/settings/page-cloud.c:499
+msg	Sign in	サインイン
+# userland/desktop/settings/page-cloud.c:398, userland/desktop/settings/page-cloud.c:458
+msg	Sign in again. Syncing has stopped.	もう一度サインインが必要です。同期は止まっています。
+# userland/desktop/settings/page-cloud.c:408, userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344
+msg	The change could not be made.	変更できませんでした。
+# userland/desktop/settings/page-cloud.c:410
+msg	The service cannot be reached.	サービスに接続できません。
+# userland/desktop/settings/page-cloud.c:623
+msg	Add account	アカウントを追加
+# userland/desktop/settings/page-cloud.c:625
+msg	Microsoft and Google sign in with your browser. The password is not kept on this computer.	Microsoft と Google はブラウザでサインインします。パスワードはこのコンピュータに残りません。
+# userland/desktop/settings/page-cloud.c:641
+msg	Open Mail	Mail を開く
+# userland/desktop/settings/page-cloud.c:643
+msg	Other mail (IMAP) is added in Mail.	ほかのメール（IMAP）は Mail で追加します。
+# userland/desktop/settings/page-cloud.c:698
+msg	Work or school account	会社や学校のアカウント
+# userland/desktop/settings/page-cloud.c:701
+msg	Personal Microsoft account	個人の Microsoft アカウント
+# userland/desktop/settings/page-cloud.c:704
+msg	Gmail, Google Calendar, Google Drive	Gmail、Google カレンダー、Google ドライブ
+# userland/desktop/settings/page-cloud.c:707
+msg	iCloud Mail and Calendar	iCloud メール、カレンダー
+# userland/desktop/settings/page-cloud.c:711
+msg	This version is not set up for {1}.	このバージョンは {1} に対応する設定がありません。
+# userland/desktop/settings/page-cloud.c:790
+msg	Microsoft 365 · Exchange Online	Microsoft 365・Exchange Online
+# userland/desktop/settings/page-cloud.c:792
+msg	Outlook.com · OneDrive	Outlook.com・OneDrive
+# userland/desktop/settings/page-cloud.c:794
+msg	Google	Google
+# userland/desktop/settings/page-cloud.c:796
+msg	Apple Account	Apple Account
+# userland/desktop/settings/page-cloud.c:834
+msg	Storage is not available	ストレージは使えません
 # userland/desktop/settings/page-date-time.c:219
 msg	The time zone was changed. Programs started from now on use it.	時間帯を変更しました。これから起動するプログラムに反映されます。
 # userland/desktop/settings/page-date-time.c:298
@@ -503,10 +555,8 @@ msg	Africa	アフリカ
 msg	Not set (UTC)	未設定（UTC）
 # userland/desktop/settings/page-date-time.c:576, userland/desktop/settings/page-languages.c:472
 msg	The change could not be asked.	変更を依頼できませんでした。
-# userland/desktop/settings/page-date-time.c:590, userland/desktop/settings/page-languages.c:484, userland/desktop/settings/page-remote-desktop.c:100
+# userland/desktop/settings/page-date-time.c:590, userland/desktop/settings/page-languages.c:484, userland/desktop/settings/page-remote-desktop.c:101
 msg	Changing...	変更しています...
-# userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344, userland/desktop/settings/page-languages.c:563
-msg	The change could not be made.	変更できませんでした。
 # userland/desktop/settings/page-display.c:255
 msg	Connect Network Display	ネットワークディスプレイに接続
 # userland/desktop/settings/page-display.c:286
@@ -723,7 +773,7 @@ msg	Not running	停止中
 msg	Not available on this desktop	このデスクトップでは利用できません
 # userland/desktop/settings/page-input.c:328
 msg	Running, no sound output	実行中（音声出力なし）
-# userland/desktop/settings/page-input.c:330, userland/desktop/settings/page-remote-desktop.c:96, userland/desktop/settings/page-sharing.c:90
+# userland/desktop/settings/page-input.c:330, userland/desktop/settings/page-remote-desktop.c:97, userland/desktop/settings/page-sharing.c:90
 msg	Running	実行中
 # userland/desktop/settings/page-input.c:455
 msg	The system bar's volume icon changes the same volume.	システムバーの音量アイコンも同じ音量を変更します。
@@ -761,21 +811,21 @@ msg	The login screen's language was changed.	ログイン画面の言語を変�
 msg	Only an administrator can change the login screen's language.	ログイン画面の言語は管理者だけが変更できます。
 # userland/desktop/settings/page-languages.c:557
 msg	Your password is wrong.	パスワードが違います。
-# userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:297, userland/desktop/settings/page-remote-desktop.c:324
+# userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:309, userland/desktop/settings/page-remote-desktop.c:336
 msg	Another change is under way. Try again in a moment.	ほかの変更が進行中です。少し待ってからやり直してください。
-# userland/desktop/settings/page-licenses.c:699
+# userland/desktop/settings/page-licenses.c:700
 msg	Added packages	追加したパッケージ
-# userland/desktop/settings/page-licenses.c:709, userland/desktop/settings/page-licenses.c:992
+# userland/desktop/settings/page-licenses.c:710, userland/desktop/settings/page-licenses.c:999
 msg	The license index has errors.	ライセンスの索引に誤りがあります。
-# userland/desktop/settings/page-licenses.c:786, userland/desktop/settings/page-licenses.c:927, userland/desktop/settings/page-licenses.c:1128
+# userland/desktop/settings/page-licenses.c:793, userland/desktop/settings/page-licenses.c:934, userland/desktop/settings/page-licenses.c:1135
 msg	{1} cannot be read.	{1} を読めません。
-# userland/desktop/settings/page-licenses.c:793, userland/desktop/settings/page-licenses.c:921
+# userland/desktop/settings/page-licenses.c:800, userland/desktop/settings/page-licenses.c:928
 msg	Part of {1} could not be read.	{1} の一部を読めませんでした。
-# userland/desktop/settings/page-licenses.c:801
+# userland/desktop/settings/page-licenses.c:808
 msg	{1} more are in {2}.	あと {1} 件が {2} にあります。
-# userland/desktop/settings/page-licenses.c:1166
+# userland/desktop/settings/page-licenses.c:1173
 msg	The rest is in {1}.	残りは {1} にあります。
-# userland/desktop/settings/page-licenses.c:1211
+# userland/desktop/settings/page-licenses.c:1218
 msg	Other files	その他のファイル
 # userland/desktop/settings/page-look.c:127
 msg	Dark appearance	ダーク外観
@@ -879,8 +929,6 @@ msg	Wired network connection.	有線ネットワーク接続。
 msg	No wired interface.	有線インターフェイスがありません。
 # userland/desktop/settings/page-network.c:966, userland/desktop/settings/page-network.c:1149
 msg	Ethernet ({1})	Ethernet ({1})
-# userland/desktop/settings/page-network.c:967, userland/desktop/settings/page-network.c:972, userland/desktop/settings/page-updates.c:376
-msg	Details	詳細
 # userland/desktop/settings/page-network.c:1003
 msg	DNS	DNS
 # userland/desktop/settings/page-network.c:1003
@@ -1019,61 +1067,61 @@ msg	Cancelled	キャンセル
 msg	Failed	失敗
 # userland/desktop/settings/page-printers.c:768
 msg	Failed ({1})	失敗 ({1})
-# userland/desktop/settings/page-remote-desktop.c:78
+# userland/desktop/settings/page-remote-desktop.c:79
 msg	Remote Desktop	リモートデスクトップ
-# userland/desktop/settings/page-remote-desktop.c:78
+# userland/desktop/settings/page-remote-desktop.c:79
 msg	Other computers may connect to this desktop with RDP.	他のコンピュータから RDP でこのデスクトップに接続できます。
-# userland/desktop/settings/page-remote-desktop.c:81
+# userland/desktop/settings/page-remote-desktop.c:82
 msg	Remote Desktop (RDP)	リモートデスクトップ (RDP)
-# userland/desktop/settings/page-remote-desktop.c:82, userland/desktop/settings/page-sharing.c:75
+# userland/desktop/settings/page-remote-desktop.c:83, userland/desktop/settings/page-sharing.c:75
 msg	Turned on, it also starts with the computer.	オンにすると、コンピュータの起動時にも開始します。
-# userland/desktop/settings/page-remote-desktop.c:84
+# userland/desktop/settings/page-remote-desktop.c:85
 msg	Remote Desktop is set by this desktop's own tools.	リモートデスクトップはこのデスクトップ自身のツールで設定します。
-# userland/desktop/settings/page-remote-desktop.c:86
+# userland/desktop/settings/page-remote-desktop.c:87
 msg	The RDP server is not installed on this computer.	RDP サーバがこのコンピュータにインストールされていません。
-# userland/desktop/settings/page-remote-desktop.c:88, userland/desktop/settings/page-sharing.c:81
+# userland/desktop/settings/page-remote-desktop.c:89, userland/desktop/settings/page-sharing.c:81
 msg	Only an administrator (a member of wheel) can change this.	管理者 (wheel グループのメンバー) のみが変更できます。
-# userland/desktop/settings/page-remote-desktop.c:94, userland/desktop/settings/page-sharing.c:88
+# userland/desktop/settings/page-remote-desktop.c:95, userland/desktop/settings/page-sharing.c:88
 msg	Stopped	停止中
-# userland/desktop/settings/page-remote-desktop.c:98, userland/desktop/settings/page-sharing.c:92
+# userland/desktop/settings/page-remote-desktop.c:99, userland/desktop/settings/page-sharing.c:92
 msg	Not installed	未インストール
-# userland/desktop/settings/page-remote-desktop.c:107
+# userland/desktop/settings/page-remote-desktop.c:108
 msg	Connect to	接続先
-# userland/desktop/settings/page-remote-desktop.c:121
+# userland/desktop/settings/page-remote-desktop.c:122
 msg	RDP User Account	RDP ユーザーアカウント
-# userland/desktop/settings/page-remote-desktop.c:121
+# userland/desktop/settings/page-remote-desktop.c:122
 msg	Register your account password for NTLM / CredSSP login.	NTLM / CredSSP ログイン用にアカウントのパスワードを登録します。
-# userland/desktop/settings/page-remote-desktop.c:123
+# userland/desktop/settings/page-remote-desktop.c:124
 msg	Current user	現在のユーザー
-# userland/desktop/settings/page-remote-desktop.c:126
-msg	Registered	登録済み
-# userland/desktop/settings/page-remote-desktop.c:126
-msg	Not registered	未登録
 # userland/desktop/settings/page-remote-desktop.c:127
-msg	Account	アカウント
+msg	Registered	登録済み
+# userland/desktop/settings/page-remote-desktop.c:127
+msg	Not registered	未登録
 # userland/desktop/settings/page-remote-desktop.c:128
+msg	Account	アカウント
+# userland/desktop/settings/page-remote-desktop.c:129
 msg	NTLM status	NTLM 状態
-# userland/desktop/settings/page-remote-desktop.c:130, userland/desktop/settings/page-users-password.c:118
+# userland/desktop/settings/page-remote-desktop.c:138, userland/desktop/settings/page-users-password.c:117
 msg	Password	パスワード
-# userland/desktop/settings/page-remote-desktop.c:131
+# userland/desktop/settings/page-remote-desktop.c:143
 msg	Update	更新
-# userland/desktop/settings/page-remote-desktop.c:131
+# userland/desktop/settings/page-remote-desktop.c:143
 msg	Register	登録
-# userland/desktop/settings/page-remote-desktop.c:140
+# userland/desktop/settings/page-remote-desktop.c:152
 msg	Account password	アカウントのパスワード
-# userland/desktop/settings/page-remote-desktop.c:294
+# userland/desktop/settings/page-remote-desktop.c:306
 msg	Only an administrator (a member of wheel) can change Remote Desktop.	管理者（wheel グループ）のみがリモートデスクトップを変更できます。
-# userland/desktop/settings/page-remote-desktop.c:300
+# userland/desktop/settings/page-remote-desktop.c:312
 msg	This desktop cannot change Remote Desktop.	このデスクトップではリモートデスクトップを変更できません。
-# userland/desktop/settings/page-remote-desktop.c:303
+# userland/desktop/settings/page-remote-desktop.c:315
 msg	Remote Desktop could not be changed.	リモートデスクトップを変更できませんでした。
-# userland/desktop/settings/page-remote-desktop.c:316
-msg	User registered for Remote Desktop.	リモートデスクトップのユーザーを登録しました。
-# userland/desktop/settings/page-remote-desktop.c:320
-msg	Incorrect password.	パスワードが正しくありません。
 # userland/desktop/settings/page-remote-desktop.c:328
-msg	This desktop cannot register Remote Desktop users.	このデスクトップではリモートデスクトップユーザーを登録できません。
+msg	User registered for Remote Desktop.	リモートデスクトップのユーザーを登録しました。
 # userland/desktop/settings/page-remote-desktop.c:332
+msg	Incorrect password.	パスワードが正しくありません。
+# userland/desktop/settings/page-remote-desktop.c:340
+msg	This desktop cannot register Remote Desktop users.	このデスクトップではリモートデスクトップユーザーを登録できません。
+# userland/desktop/settings/page-remote-desktop.c:344
 msg	Could not register user for Remote Desktop.	リモートデスクトップのユーザーを登録できませんでした。
 # userland/desktop/settings/page-sharing.c:70
 msg	Remote Login	リモートログイン
@@ -1225,21 +1273,21 @@ msg	A key's PIN and its reset are not available on this system.	このシステ�
 msg	Change PIN	PIN を変更
 # userland/desktop/settings/page-users-keys.c:521, userland/desktop/settings/page-users-keys.c:523
 msg	Reset Key	キーをリセット
-# userland/desktop/settings/page-users-keys.c:1475
+# userland/desktop/settings/page-users-keys.c:1489
 msg	Sign in with a security key	セキュリティキーでサインイン
-# userland/desktop/settings/page-users-keys.c:1475
+# userland/desktop/settings/page-users-keys.c:1489
 msg	The login screen always asks for a touch.	ログイン画面では毎回タッチを求めます。
-# userland/desktop/settings/page-users-password.c:118
+# userland/desktop/settings/page-users-password.c:117
 msg	Change the password you log in with.	ログインに使うパスワードを変更します。
-# userland/desktop/settings/page-users-password.c:120
+# userland/desktop/settings/page-users-password.c:119
 msg	This desktop cannot change the password here.	このデスクトップではここでパスワードを変更できません。
-# userland/desktop/settings/page-users-password.c:125
+# userland/desktop/settings/page-users-password.c:124
 msg	The console, su, sudo and SSH take it too.	コンソール、su、sudo、SSH でもこのパスワードが使われます。
-# userland/desktop/settings/page-users-password.c:129, userland/desktop/settings/page-users-password.c:130
+# userland/desktop/settings/page-users-password.c:128, userland/desktop/settings/page-users-password.c:129
 msg	Change Password	パスワードを変更
-# userland/desktop/settings/page-users-password.c:320
+# userland/desktop/settings/page-users-password.c:319
 msg	Sign-in Methods	サインイン方法
-# userland/desktop/settings/page-users-password.c:320
+# userland/desktop/settings/page-users-password.c:319
 msg	What the login and locked screens take. The console, su, sudo and SSH always take your password.	ログイン画面とロック画面で受け付ける認証方法です。コンソール、su、sudo、SSH では常にパスワードが使われます。
 # userland/desktop/settings/page-users-pin.c:90
 msg	Software Security Key	ソフトウェアセキュリティキー
@@ -1307,7 +1355,7 @@ msg	The Trash could not be emptied ({1}).	ゴミ箱を空にできませんで�
 msg	Some items could not be removed from the Trash ({1}).	ゴミ箱から一部の項目を削除できませんでした ({1})。
 # userland/desktop/settings/titlebar.c:231
 msg	Search settings	設定を検索
-# userland/desktop/settings/ui.c:597
+# userland/desktop/settings/ui.c:600
 msg	Search	検索
 # userland/desktop/settings/welcome.c:171, userland/desktop/settings/welcome.c:172
 msg	Skip	スキップ

@@ -1,5 +1,5 @@
 # The settings domain's texts in es (mk/tools/tr.py update).
-# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:594
+# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:597
 msg	Settings	Ajustes
 # userland/desktop/locale/settings.keys:4
 msg	Change how {1} looks and works.	Cambiar el aspecto y el funcionamiento de {1}.
@@ -47,7 +47,7 @@ msg	Arrange the displays and set their resolution and brightness.	Organizar las 
 msg	Languages	Idiomas
 # userland/desktop/locale/settings.keys:26
 msg	The input method and the display language.	El método de entrada y el idioma de pantalla.
-# userland/desktop/locale/settings.keys:27
+# userland/desktop/locale/settings.keys:27, userland/desktop/settings/page-cloud.c:821
 msg	Storage	Almacenamiento
 # userland/desktop/locale/settings.keys:28
 msg	How the disks and folders are used, and the Trash.	Uso de discos y carpetas, y la Papelera.
@@ -82,248 +82,254 @@ msg	Users	Usuarios
 # userland/desktop/locale/settings.keys:43
 msg	Accounts on this computer.	Cuentas en este equipo.
 # userland/desktop/locale/settings.keys:44
-msg	Updates	Actualizaciones
+msg	Cloud	Nube
 # userland/desktop/locale/settings.keys:45
-msg	Keep {1} up to date.	Mantener {1} actualizado.
+msg	The accounts you use for mail, calendars and files.	Las cuentas que usa para el correo, los calendarios y los archivos.
 # userland/desktop/locale/settings.keys:46
-msg	About	Acerca de
+msg	Online Accounts	Cuentas en línea
 # userland/desktop/locale/settings.keys:47
-msg	This computer and the version of {1}.	Este equipo y la versión de {1}.
+msg	Updates	Actualizaciones
+# userland/desktop/locale/settings.keys:48
+msg	Keep {1} up to date.	Mantener {1} actualizado.
 # userland/desktop/locale/settings.keys:49
-msg	Search Results	Resultados de búsqueda
-# userland/desktop/locale/settings.keys:51
-msg	Japanese	Japonés
+msg	About	Acerca de
+# userland/desktop/locale/settings.keys:50
+msg	This computer and the version of {1}.	Este equipo y la versión de {1}.
 # userland/desktop/locale/settings.keys:52
-msg	{1}'s input method: romaji to kana, converted a phrase at a time.	Método de entrada de {1}: romaji a kana, convertido por frases.
-# userland/desktop/locale/settings.keys:53
-msg	SKK	SKK
+msg	Search Results	Resultados de búsqueda
 # userland/desktop/locale/settings.keys:54
-msg	Emacs's SKK: an upper-case letter starts a word, Space converts it.	SKK de Emacs: una mayúscula inicia una palabra, Espacio la convierte.
+msg	Japanese	Japonés
 # userland/desktop/locale/settings.keys:55
-msg	None (English)	Ninguno (inglés)
+msg	{1}'s input method: romaji to kana, converted a phrase at a time.	Método de entrada de {1}: romaji a kana, convertido por frases.
 # userland/desktop/locale/settings.keys:56
-msg	The keys type as they are; no input method.	Las teclas escriben tal cual; sin método de entrada.
+msg	SKK	SKK
+# userland/desktop/locale/settings.keys:57
+msg	Emacs's SKK: an upper-case letter starts a word, Space converts it.	SKK de Emacs: una mayúscula inicia una palabra, Espacio la convierte.
 # userland/desktop/locale/settings.keys:58
-msg	Choose the size of text	Elija el tamaño del texto
+msg	None (English)	Ninguno (inglés)
 # userland/desktop/locale/settings.keys:59
-msg	Pick the scale that is comfortable to read. It applies at once; Settings > Display changes it later.	Elija la escala más cómoda. Se aplica al instante; Ajustes > Pantalla la cambia después.
-# userland/desktop/locale/settings.keys:60
-msg	Connect to a network	Conectarse a una red
+msg	The keys type as they are; no input method.	Las teclas escriben tal cual; sin método de entrada.
 # userland/desktop/locale/settings.keys:61
-msg	Join Wi-Fi now, or later in Settings.	Únase a Wi-Fi ahora o más tarde en Ajustes.
+msg	Choose the size of text	Elija el tamaño del texto
 # userland/desktop/locale/settings.keys:62
-msg	Your network	Su red
+msg	Pick the scale that is comfortable to read. It applies at once; Settings > Display changes it later.	Elija la escala más cómoda. Se aplica al instante; Ajustes > Pantalla la cambia después.
 # userland/desktop/locale/settings.keys:63
-msg	The wired connection and its address.	La conexión por cable y su dirección.
+msg	Connect to a network	Conectarse a una red
 # userland/desktop/locale/settings.keys:64
-msg	Choose your look	Elija su aspecto
+msg	Join Wi-Fi now, or later in Settings.	Únase a Wi-Fi ahora o más tarde en Ajustes.
 # userland/desktop/locale/settings.keys:65
-msg	A picture for the desktop, and how clear the windows are.	Una imagen para el escritorio y la transparencia de las ventanas.
+msg	Your network	Su red
 # userland/desktop/locale/settings.keys:66
-msg	Languages and input	Idiomas y entrada
+msg	The wired connection and its address.	La conexión por cable y su dirección.
 # userland/desktop/locale/settings.keys:67
-msg	How you type, and the language of the desktop's words.	Cómo escribe y el idioma del escritorio.
+msg	Choose your look	Elija su aspecto
 # userland/desktop/locale/settings.keys:68
-msg	Your time zone	Su zona horaria
+msg	A picture for the desktop, and how clear the windows are.	Una imagen para el escritorio y la transparencia de las ventanas.
 # userland/desktop/locale/settings.keys:69
-msg	The time for everyone on this computer.	La hora para todos los que usan este equipo.
+msg	Languages and input	Idiomas y entrada
 # userland/desktop/locale/settings.keys:70
-msg	Keys to know	Teclas útiles
+msg	How you type, and the language of the desktop's words.	Cómo escribe y el idioma del escritorio.
 # userland/desktop/locale/settings.keys:71
-msg	{1} is quick to use from the keyboard.	{1} es rápido de usar desde el teclado.
+msg	Your time zone	Su zona horaria
 # userland/desktop/locale/settings.keys:72
-msg	You are all set	Todo está listo
+msg	The time for everyone on this computer.	La hora para todos los que usan este equipo.
 # userland/desktop/locale/settings.keys:73
-msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	Empezar a usar {1} abre Archivos en Hoy. La bienvenida está en Ajustes > Acerca de cuando quiera verla.
+msg	Keys to know	Teclas útiles
 # userland/desktop/locale/settings.keys:74
-msg	Open App Home (tap the key)	Abrir App Home (pulse la tecla)
+msg	{1} is quick to use from the keyboard.	{1} es rápido de usar desde el teclado.
 # userland/desktop/locale/settings.keys:75
-msg	Wiseview: every window at a glance	Wiseview: todas las ventanas de un vistazo
+msg	You are all set	Todo está listo
 # userland/desktop/locale/settings.keys:76
-msg	Switch between windows	Cambiar entre ventanas
+msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	Empezar a usar {1} abre Archivos en Hoy. La bienvenida está en Ajustes > Acerca de cuando quiera verla.
 # userland/desktop/locale/settings.keys:77
-msg	Lock the screen	Bloquear la pantalla
+msg	Open App Home (tap the key)	Abrir App Home (pulse la tecla)
 # userland/desktop/locale/settings.keys:78
-msg	Move between desktops	Moverse entre escritorios
+msg	Wiseview: every window at a glance	Wiseview: todas las ventanas de un vistazo
 # userland/desktop/locale/settings.keys:79
-msg	Switch the input language	Cambiar el idioma de entrada
+msg	Switch between windows	Cambiar entre ventanas
+# userland/desktop/locale/settings.keys:80
+msg	Lock the screen	Bloquear la pantalla
 # userland/desktop/locale/settings.keys:81
-msg	Blue	Azul
+msg	Move between desktops	Moverse entre escritorios
 # userland/desktop/locale/settings.keys:82
-msg	Purple	Morado
-# userland/desktop/locale/settings.keys:83
-msg	Pink	Rosa
+msg	Switch the input language	Cambiar el idioma de entrada
 # userland/desktop/locale/settings.keys:84
-msg	Red	Rojo
+msg	Blue	Azul
 # userland/desktop/locale/settings.keys:85
-msg	Orange	Naranja
+msg	Purple	Morado
 # userland/desktop/locale/settings.keys:86
-msg	Yellow	Amarillo
+msg	Pink	Rosa
 # userland/desktop/locale/settings.keys:87
-msg	Green	Verde
+msg	Red	Rojo
 # userland/desktop/locale/settings.keys:88
-msg	Graphite	Grafito
+msg	Orange	Naranja
+# userland/desktop/locale/settings.keys:89
+msg	Yellow	Amarillo
 # userland/desktop/locale/settings.keys:90
-msg	Mail	Correo
+msg	Green	Verde
 # userland/desktop/locale/settings.keys:91
+msg	Graphite	Grafito
+# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-cloud.c:813
+msg	Mail	Correo
+# userland/desktop/locale/settings.keys:94, userland/desktop/settings/page-cloud.c:815
 msg	Calendar	Calendario
-# userland/desktop/locale/settings.keys:92
+# userland/desktop/locale/settings.keys:95
 msg	Phone	Teléfono
-# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-notifications.c:96
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-notifications.c:96
 msg	Browser	Navegador
-# userland/desktop/locale/settings.keys:95, userland/desktop/settings/page-input.c:350
+# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-input.c:350
 msg	Output Device	Dispositivo de salida
-# userland/desktop/locale/settings.keys:96, userland/desktop/settings/page-input.c:382
+# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:382
 msg	Input Device	Dispositivo de entrada
-# userland/desktop/locale/settings.keys:97, userland/desktop/settings/page-input.c:351
+# userland/desktop/locale/settings.keys:100, userland/desktop/settings/page-input.c:351
 msg	Sound service	Servicio de sonido
-# userland/desktop/locale/settings.keys:98, userland/desktop/settings/page-bluetooth.c:781, userland/desktop/settings/page-input.c:353
+# userland/desktop/locale/settings.keys:101, userland/desktop/settings/page-bluetooth.c:781, userland/desktop/settings/page-input.c:353
 msg	Device	Dispositivo
-# userland/desktop/locale/settings.keys:99, userland/desktop/settings/page-input.c:353
+# userland/desktop/locale/settings.keys:102, userland/desktop/settings/page-input.c:353
 msg	No output devices	Sin dispositivos de salida
-# userland/desktop/locale/settings.keys:100, userland/desktop/settings/page-input.c:384
+# userland/desktop/locale/settings.keys:103, userland/desktop/settings/page-input.c:384
 msg	No input devices	Sin dispositivos de entrada
-# userland/desktop/locale/settings.keys:101, userland/desktop/settings/page-input.c:416
+# userland/desktop/locale/settings.keys:104, userland/desktop/settings/page-input.c:416
 msg	Audio Format	Formato de audio
-# userland/desktop/locale/settings.keys:102, userland/desktop/settings/page-input.c:418
+# userland/desktop/locale/settings.keys:105, userland/desktop/settings/page-input.c:418
 msg	Format	Formato
-# userland/desktop/locale/settings.keys:103, userland/desktop/settings/page-input.c:418
+# userland/desktop/locale/settings.keys:106, userland/desktop/settings/page-input.c:418
 msg	No audio formats	Sin formatos de audio
-# userland/desktop/locale/settings.keys:105
-msg	Chinese (Pinyin)	Chino (Pinyin)
-# userland/desktop/locale/settings.keys:106
-msg	Simple Pinyin input method: type pinyin and choose a character.	Método de entrada Pinyin simple: escriba pinyin y elija un carácter.
 # userland/desktop/locale/settings.keys:108
-msg	Pointer speed	Velocidad del puntero
+msg	Chinese (Pinyin)	Chino (Pinyin)
 # userland/desktop/locale/settings.keys:109
-msg	Slow	Lento
-# userland/desktop/locale/settings.keys:110
-msg	Fast	Rápido
+msg	Simple Pinyin input method: type pinyin and choose a character.	Método de entrada Pinyin simple: escriba pinyin y elija un carácter.
 # userland/desktop/locale/settings.keys:111
-msg	Repeat rate	Velocidad de repetición
+msg	Pointer speed	Velocidad del puntero
 # userland/desktop/locale/settings.keys:112
-msg	Delay before repeat	Retardo antes de repetir
+msg	Slow	Lento
 # userland/desktop/locale/settings.keys:113
-msg	Short	Corto
+msg	Fast	Rápido
 # userland/desktop/locale/settings.keys:114
-msg	Long	Largo
+msg	Repeat rate	Velocidad de repetición
 # userland/desktop/locale/settings.keys:115
-msg	Acceleration	Aceleración
-# userland/desktop/locale/settings.keys:116, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
-msg	None	Ninguno
+msg	Delay before repeat	Retardo antes de repetir
+# userland/desktop/locale/settings.keys:116
+msg	Short	Corto
 # userland/desktop/locale/settings.keys:117
-msg	Mild	Suave
+msg	Long	Largo
 # userland/desktop/locale/settings.keys:118
-msg	Medium	Media
-# userland/desktop/locale/settings.keys:119
-msg	Strong	Fuerte
+msg	Acceleration	Aceleración
+# userland/desktop/locale/settings.keys:119, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
+msg	None	Ninguno
 # userland/desktop/locale/settings.keys:120
-msg	English (US)	Inglés (EE. UU.)
+msg	Mild	Suave
 # userland/desktop/locale/settings.keys:121
-msg	English (US, International)	Inglés (EE. UU. internacional)
+msg	Medium	Media
 # userland/desktop/locale/settings.keys:122
-msg	French (AZERTY)	Francés (AZERTY)
+msg	Strong	Fuerte
 # userland/desktop/locale/settings.keys:123
-msg	Spanish	Español
+msg	English (US)	Inglés (EE. UU.)
 # userland/desktop/locale/settings.keys:124
-msg	German	Alemán
+msg	English (US, International)	Inglés (EE. UU. internacional)
 # userland/desktop/locale/settings.keys:125
-msg	Japanese (JIS)	Japonés (JIS)
+msg	French (AZERTY)	Francés (AZERTY)
+# userland/desktop/locale/settings.keys:126
+msg	Spanish	Español
 # userland/desktop/locale/settings.keys:127
-msg	Files here	Archivos aquí
+msg	German	Alemán
 # userland/desktop/locale/settings.keys:128
-msg	Other folders	Otras carpetas
+msg	Japanese (JIS)	Japonés (JIS)
 # userland/desktop/locale/settings.keys:130
-msg	Address	Dirección
-# userland/desktop/locale/settings.keys:131, userland/desktop/settings/page-remote-desktop.c:106, userland/desktop/settings/page-sharing.c:100
-msg	Port	Puerto
-# userland/desktop/locale/settings.keys:132
-msg	Path or queue	Ruta o cola
+msg	Files here	Archivos aquí
+# userland/desktop/locale/settings.keys:131
+msg	Other folders	Otras carpetas
 # userland/desktop/locale/settings.keys:133
+msg	Address	Dirección
+# userland/desktop/locale/settings.keys:134, userland/desktop/settings/page-remote-desktop.c:107, userland/desktop/settings/page-sharing.c:100
+msg	Port	Puerto
+# userland/desktop/locale/settings.keys:135
+msg	Path or queue	Ruta o cola
+# userland/desktop/locale/settings.keys:136
 msg	Name	Nombre
-# userland/desktop/locale/settings.keys:137
+# userland/desktop/locale/settings.keys:140
 msg	Audio	Audio
-# userland/desktop/locale/settings.keys:138
+# userland/desktop/locale/settings.keys:141
 msg	Computer	Ordenador
-# userland/desktop/locale/settings.keys:140, userland/desktop/settings/page-network.c:1179
+# userland/desktop/locale/settings.keys:143, userland/desktop/settings/page-network.c:1179
 msg	IPv4 address	Dirección IPv4
-# userland/desktop/locale/settings.keys:141, userland/desktop/settings/page-network.c:1180
+# userland/desktop/locale/settings.keys:144, userland/desktop/settings/page-network.c:1180
 msg	Subnet mask	Máscara de subred
-# userland/desktop/locale/settings.keys:142, userland/desktop/settings/page-wired.c:100
+# userland/desktop/locale/settings.keys:145, userland/desktop/settings/page-wired.c:100
 msg	IPv4 router	Router IPv4
-# userland/desktop/locale/settings.keys:143
-msg	DNS server 1	Servidor DNS 1
-# userland/desktop/locale/settings.keys:144
-msg	DNS server 2	Servidor DNS 2
-# userland/desktop/locale/settings.keys:145
-msg	Optional	Opcional
 # userland/desktop/locale/settings.keys:146
-msg	From DHCP when empty	Por DHCP si está vacío
+msg	DNS server 1	Servidor DNS 1
+# userland/desktop/locale/settings.keys:147
+msg	DNS server 2	Servidor DNS 2
 # userland/desktop/locale/settings.keys:148
-msg	Tokyo	Tokio
+msg	Optional	Opcional
 # userland/desktop/locale/settings.keys:149
-msg	Seoul	Seúl
-# userland/desktop/locale/settings.keys:150
-msg	Shanghai	Shanghái
+msg	From DHCP when empty	Por DHCP si está vacío
 # userland/desktop/locale/settings.keys:151
-msg	Taipei	Taipéi
+msg	Tokyo	Tokio
 # userland/desktop/locale/settings.keys:152
-msg	Hong Kong	Hong Kong
+msg	Seoul	Seúl
 # userland/desktop/locale/settings.keys:153
-msg	Singapore	Singapur
+msg	Shanghai	Shanghái
 # userland/desktop/locale/settings.keys:154
-msg	Bangkok	Bangkok
+msg	Taipei	Taipéi
 # userland/desktop/locale/settings.keys:155
-msg	Kolkata	Calcuta
+msg	Hong Kong	Hong Kong
 # userland/desktop/locale/settings.keys:156
-msg	Dubai	Dubái
+msg	Singapore	Singapur
 # userland/desktop/locale/settings.keys:157
-msg	London	Londres
+msg	Bangkok	Bangkok
 # userland/desktop/locale/settings.keys:158
-msg	Paris	París
+msg	Kolkata	Calcuta
 # userland/desktop/locale/settings.keys:159
-msg	Berlin	Berlín
+msg	Dubai	Dubái
 # userland/desktop/locale/settings.keys:160
-msg	Madrid	Madrid
+msg	London	Londres
 # userland/desktop/locale/settings.keys:161
-msg	Rome	Roma
+msg	Paris	París
 # userland/desktop/locale/settings.keys:162
-msg	Moscow	Moscú
+msg	Berlin	Berlín
 # userland/desktop/locale/settings.keys:163
-msg	New York	Nueva York
+msg	Madrid	Madrid
 # userland/desktop/locale/settings.keys:164
-msg	Chicago	Chicago
+msg	Rome	Roma
 # userland/desktop/locale/settings.keys:165
-msg	Denver	Denver
+msg	Moscow	Moscú
 # userland/desktop/locale/settings.keys:166
-msg	Los Angeles	Los Ángeles
+msg	New York	Nueva York
 # userland/desktop/locale/settings.keys:167
-msg	Anchorage	Anchorage
+msg	Chicago	Chicago
 # userland/desktop/locale/settings.keys:168
-msg	Honolulu	Honolulu
+msg	Denver	Denver
 # userland/desktop/locale/settings.keys:169
-msg	Toronto	Toronto
+msg	Los Angeles	Los Ángeles
 # userland/desktop/locale/settings.keys:170
-msg	Mexico City	Ciudad de México
+msg	Anchorage	Anchorage
 # userland/desktop/locale/settings.keys:171
-msg	Sao Paulo	São Paulo
+msg	Honolulu	Honolulu
 # userland/desktop/locale/settings.keys:172
-msg	Sydney	Sídney
+msg	Toronto	Toronto
 # userland/desktop/locale/settings.keys:173
-msg	Perth	Perth
+msg	Mexico City	Ciudad de México
 # userland/desktop/locale/settings.keys:174
-msg	Auckland	Auckland
+msg	Sao Paulo	São Paulo
 # userland/desktop/locale/settings.keys:175
-msg	Cairo	El Cairo
+msg	Sydney	Sídney
 # userland/desktop/locale/settings.keys:176
-msg	Johannesburg	Johannesburgo
+msg	Perth	Perth
 # userland/desktop/locale/settings.keys:177
+msg	Auckland	Auckland
+# userland/desktop/locale/settings.keys:178
+msg	Cairo	El Cairo
+# userland/desktop/locale/settings.keys:179
+msg	Johannesburg	Johannesburgo
+# userland/desktop/locale/settings.keys:180
 msg	UTC	UTC
 # userland/desktop/settings/dialog.c:489, userland/desktop/settings/page-display.c:279, userland/desktop/settings/page-network.c:876
 msg	Cancel	Cancelar
 # userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:268
 msg	Close	Cerrar
-# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:886
+# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:893
 msg	Back	Atrás
 # userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1400
 msg	Connecting to {1}...	Conectando a {1}...
@@ -379,7 +385,7 @@ msg	Up for	Tiempo activo
 msg	Software	Software
 # userland/desktop/settings/page-about.c:131
 msg	Show Welcome again	Mostrar de nuevo la bienvenida
-# userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:684
+# userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:685
 msg	Licenses	Licencias
 # userland/desktop/settings/page-bluetooth.c:111
 msg	This desktop has no Bluetooth.	Este escritorio no tiene Bluetooth.
@@ -477,6 +483,52 @@ msg	Messages not connected	Mensajes no conectados
 msg	Used as phone (messages while you are signed in here)	Usado como teléfono (mensajes mientras está conectado)
 # userland/desktop/settings/page-bluetooth.c:1017
 msg	Used as phone (not connected)	Usado como teléfono (no conectado)
+# userland/desktop/settings/page-cloud.c:125
+msg	This version cannot use online accounts.	Esta versión no puede usar cuentas en línea.
+# userland/desktop/settings/page-cloud.c:129
+msg	The accounts cannot be read.	No se pueden leer las cuentas.
+# userland/desktop/settings/page-cloud.c:133
+msg	Reading the accounts...	Leyendo las cuentas...
+# userland/desktop/settings/page-cloud.c:303
+msg	Accounts	Cuentas
+# userland/desktop/settings/page-cloud.c:361, userland/desktop/settings/page-cloud.c:364, userland/desktop/settings/page-cloud.c:497
+msg	Details	Detalles
+# userland/desktop/settings/page-cloud.c:367, userland/desktop/settings/page-cloud.c:370, userland/desktop/settings/page-cloud.c:499
+msg	Sign in	Iniciar sesión
+# userland/desktop/settings/page-cloud.c:398, userland/desktop/settings/page-cloud.c:458
+msg	Sign in again. Syncing has stopped.	Vuelva a iniciar sesión. La sincronización se ha detenido.
+# userland/desktop/settings/page-cloud.c:408, userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344
+msg	The change could not be made.	No se pudo realizar el cambio.
+# userland/desktop/settings/page-cloud.c:410
+msg	The service cannot be reached.	No se puede acceder al servicio.
+# userland/desktop/settings/page-cloud.c:623
+msg	Add account	Añadir cuenta
+# userland/desktop/settings/page-cloud.c:625
+msg	Microsoft and Google sign in with your browser. The password is not kept on this computer.	Microsoft y Google inician sesión en el navegador. La contraseña no se guarda en este equipo.
+# userland/desktop/settings/page-cloud.c:641
+msg	Open Mail	Abrir Mail
+# userland/desktop/settings/page-cloud.c:643
+msg	Other mail (IMAP) is added in Mail.	Otros correos (IMAP) se añaden en Mail.
+# userland/desktop/settings/page-cloud.c:698
+msg	Work or school account	Cuenta profesional o educativa
+# userland/desktop/settings/page-cloud.c:701
+msg	Personal Microsoft account	Cuenta Microsoft personal
+# userland/desktop/settings/page-cloud.c:704
+msg	Gmail, Google Calendar, Google Drive	Gmail, Google Calendar, Google Drive
+# userland/desktop/settings/page-cloud.c:707
+msg	iCloud Mail and Calendar	Correo y Calendario de iCloud
+# userland/desktop/settings/page-cloud.c:711
+msg	This version is not set up for {1}.	Esta versión no está configurada para {1}.
+# userland/desktop/settings/page-cloud.c:790
+msg	Microsoft 365 · Exchange Online	Microsoft 365 · Exchange Online
+# userland/desktop/settings/page-cloud.c:792
+msg	Outlook.com · OneDrive	Outlook.com · OneDrive
+# userland/desktop/settings/page-cloud.c:794
+msg	Google	Google
+# userland/desktop/settings/page-cloud.c:796
+msg	Apple Account	Apple Account
+# userland/desktop/settings/page-cloud.c:834
+msg	Storage is not available	El almacenamiento no está disponible
 # userland/desktop/settings/page-date-time.c:219
 msg	The time zone was changed. Programs started from now on use it.	La zona horaria se ha cambiado. Los programas que se inicien a partir de ahora la usarán.
 # userland/desktop/settings/page-date-time.c:298
@@ -503,10 +555,8 @@ msg	Africa	África
 msg	Not set (UTC)	Sin definir (UTC)
 # userland/desktop/settings/page-date-time.c:576, userland/desktop/settings/page-languages.c:472
 msg	The change could not be asked.	No se pudo solicitar el cambio.
-# userland/desktop/settings/page-date-time.c:590, userland/desktop/settings/page-languages.c:484, userland/desktop/settings/page-remote-desktop.c:100
+# userland/desktop/settings/page-date-time.c:590, userland/desktop/settings/page-languages.c:484, userland/desktop/settings/page-remote-desktop.c:101
 msg	Changing...	Cambiando...
-# userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344, userland/desktop/settings/page-languages.c:563
-msg	The change could not be made.	No se pudo realizar el cambio.
 # userland/desktop/settings/page-display.c:255
 msg	Connect Network Display	Conectar pantalla de red
 # userland/desktop/settings/page-display.c:286
@@ -723,7 +773,7 @@ msg	Not running	Detenido
 msg	Not available on this desktop	No disponible en este escritorio
 # userland/desktop/settings/page-input.c:328
 msg	Running, no sound output	En ejecución, sin salida de audio
-# userland/desktop/settings/page-input.c:330, userland/desktop/settings/page-remote-desktop.c:96, userland/desktop/settings/page-sharing.c:90
+# userland/desktop/settings/page-input.c:330, userland/desktop/settings/page-remote-desktop.c:97, userland/desktop/settings/page-sharing.c:90
 msg	Running	En ejecución
 # userland/desktop/settings/page-input.c:455
 msg	The system bar's volume icon changes the same volume.	El icono de volumen de la barra del sistema cambia el mismo volumen.
@@ -761,21 +811,21 @@ msg	The login screen's language was changed.	Se cambió el idioma de la pantalla
 msg	Only an administrator can change the login screen's language.	Solo un administrador puede cambiar el idioma de la pantalla de inicio.
 # userland/desktop/settings/page-languages.c:557
 msg	Your password is wrong.	Su contraseña es incorrecta.
-# userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:297, userland/desktop/settings/page-remote-desktop.c:324
+# userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:309, userland/desktop/settings/page-remote-desktop.c:336
 msg	Another change is under way. Try again in a moment.	Hay otro cambio en curso. Inténtelo en un momento.
-# userland/desktop/settings/page-licenses.c:699
+# userland/desktop/settings/page-licenses.c:700
 msg	Added packages	Paquetes añadidos
-# userland/desktop/settings/page-licenses.c:709, userland/desktop/settings/page-licenses.c:992
+# userland/desktop/settings/page-licenses.c:710, userland/desktop/settings/page-licenses.c:999
 msg	The license index has errors.	El índice de licencias contiene errores.
-# userland/desktop/settings/page-licenses.c:786, userland/desktop/settings/page-licenses.c:927, userland/desktop/settings/page-licenses.c:1128
+# userland/desktop/settings/page-licenses.c:793, userland/desktop/settings/page-licenses.c:934, userland/desktop/settings/page-licenses.c:1135
 msg	{1} cannot be read.	No se puede leer {1}.
-# userland/desktop/settings/page-licenses.c:793, userland/desktop/settings/page-licenses.c:921
+# userland/desktop/settings/page-licenses.c:800, userland/desktop/settings/page-licenses.c:928
 msg	Part of {1} could not be read.	No se pudo leer parte de {1}.
-# userland/desktop/settings/page-licenses.c:801
+# userland/desktop/settings/page-licenses.c:808
 msg	{1} more are in {2}.	Hay {1} más en {2}.
-# userland/desktop/settings/page-licenses.c:1166
+# userland/desktop/settings/page-licenses.c:1173
 msg	The rest is in {1}.	El resto está en {1}.
-# userland/desktop/settings/page-licenses.c:1211
+# userland/desktop/settings/page-licenses.c:1218
 msg	Other files	Otros archivos
 # userland/desktop/settings/page-look.c:127
 msg	Dark appearance	Apariencia oscura
@@ -879,8 +929,6 @@ msg	Wired network connection.	Conexión de red cableada.
 msg	No wired interface.	No hay interfaz cableada.
 # userland/desktop/settings/page-network.c:966, userland/desktop/settings/page-network.c:1149
 msg	Ethernet ({1})	Ethernet ({1})
-# userland/desktop/settings/page-network.c:967, userland/desktop/settings/page-network.c:972, userland/desktop/settings/page-updates.c:376
-msg	Details	Detalles
 # userland/desktop/settings/page-network.c:1003
 msg	DNS	DNS
 # userland/desktop/settings/page-network.c:1003
@@ -1019,61 +1067,61 @@ msg	Cancelled	Cancelado
 msg	Failed	Error
 # userland/desktop/settings/page-printers.c:768
 msg	Failed ({1})	Error ({1})
-# userland/desktop/settings/page-remote-desktop.c:78
+# userland/desktop/settings/page-remote-desktop.c:79
 msg	Remote Desktop	Escritorio remoto
-# userland/desktop/settings/page-remote-desktop.c:78
+# userland/desktop/settings/page-remote-desktop.c:79
 msg	Other computers may connect to this desktop with RDP.	Otros equipos pueden conectarse a este escritorio mediante RDP.
-# userland/desktop/settings/page-remote-desktop.c:81
+# userland/desktop/settings/page-remote-desktop.c:82
 msg	Remote Desktop (RDP)	Escritorio remoto (RDP)
-# userland/desktop/settings/page-remote-desktop.c:82, userland/desktop/settings/page-sharing.c:75
+# userland/desktop/settings/page-remote-desktop.c:83, userland/desktop/settings/page-sharing.c:75
 msg	Turned on, it also starts with the computer.	Activado, también se inicia con el equipo.
-# userland/desktop/settings/page-remote-desktop.c:84
+# userland/desktop/settings/page-remote-desktop.c:85
 msg	Remote Desktop is set by this desktop's own tools.	El escritorio remoto se configura con las herramientas de este escritorio.
-# userland/desktop/settings/page-remote-desktop.c:86
+# userland/desktop/settings/page-remote-desktop.c:87
 msg	The RDP server is not installed on this computer.	El servidor RDP no está instalado en este equipo.
-# userland/desktop/settings/page-remote-desktop.c:88, userland/desktop/settings/page-sharing.c:81
+# userland/desktop/settings/page-remote-desktop.c:89, userland/desktop/settings/page-sharing.c:81
 msg	Only an administrator (a member of wheel) can change this.	Solo un administrador (miembro de wheel) puede cambiar esto.
-# userland/desktop/settings/page-remote-desktop.c:94, userland/desktop/settings/page-sharing.c:88
+# userland/desktop/settings/page-remote-desktop.c:95, userland/desktop/settings/page-sharing.c:88
 msg	Stopped	Detenido
-# userland/desktop/settings/page-remote-desktop.c:98, userland/desktop/settings/page-sharing.c:92
+# userland/desktop/settings/page-remote-desktop.c:99, userland/desktop/settings/page-sharing.c:92
 msg	Not installed	No instalado
-# userland/desktop/settings/page-remote-desktop.c:107
+# userland/desktop/settings/page-remote-desktop.c:108
 msg	Connect to	Conectar a
-# userland/desktop/settings/page-remote-desktop.c:121
+# userland/desktop/settings/page-remote-desktop.c:122
 msg	RDP User Account	Cuenta de usuario RDP
-# userland/desktop/settings/page-remote-desktop.c:121
+# userland/desktop/settings/page-remote-desktop.c:122
 msg	Register your account password for NTLM / CredSSP login.	Registre la contraseña de su cuenta para el inicio NTLM / CredSSP.
-# userland/desktop/settings/page-remote-desktop.c:123
+# userland/desktop/settings/page-remote-desktop.c:124
 msg	Current user	Usuario actual
-# userland/desktop/settings/page-remote-desktop.c:126
-msg	Registered	Registrado
-# userland/desktop/settings/page-remote-desktop.c:126
-msg	Not registered	No registrado
 # userland/desktop/settings/page-remote-desktop.c:127
-msg	Account	Cuenta
+msg	Registered	Registrado
+# userland/desktop/settings/page-remote-desktop.c:127
+msg	Not registered	No registrado
 # userland/desktop/settings/page-remote-desktop.c:128
+msg	Account	Cuenta
+# userland/desktop/settings/page-remote-desktop.c:129
 msg	NTLM status	Estado NTLM
-# userland/desktop/settings/page-remote-desktop.c:130, userland/desktop/settings/page-users-password.c:118
+# userland/desktop/settings/page-remote-desktop.c:138, userland/desktop/settings/page-users-password.c:117
 msg	Password	Contraseña
-# userland/desktop/settings/page-remote-desktop.c:131
+# userland/desktop/settings/page-remote-desktop.c:143
 msg	Update	Actualizar
-# userland/desktop/settings/page-remote-desktop.c:131
+# userland/desktop/settings/page-remote-desktop.c:143
 msg	Register	Registrar
-# userland/desktop/settings/page-remote-desktop.c:140
+# userland/desktop/settings/page-remote-desktop.c:152
 msg	Account password	Contraseña de la cuenta
-# userland/desktop/settings/page-remote-desktop.c:294
+# userland/desktop/settings/page-remote-desktop.c:306
 msg	Only an administrator (a member of wheel) can change Remote Desktop.	Solo un administrador (miembro de wheel) puede cambiar el Escritorio remoto.
-# userland/desktop/settings/page-remote-desktop.c:300
+# userland/desktop/settings/page-remote-desktop.c:312
 msg	This desktop cannot change Remote Desktop.	Este escritorio no puede cambiar el Escritorio remoto.
-# userland/desktop/settings/page-remote-desktop.c:303
+# userland/desktop/settings/page-remote-desktop.c:315
 msg	Remote Desktop could not be changed.	No se pudo cambiar el Escritorio remoto.
-# userland/desktop/settings/page-remote-desktop.c:316
-msg	User registered for Remote Desktop.	Usuario registrado para Escritorio remoto.
-# userland/desktop/settings/page-remote-desktop.c:320
-msg	Incorrect password.	Contraseña incorrecta.
 # userland/desktop/settings/page-remote-desktop.c:328
-msg	This desktop cannot register Remote Desktop users.	Este escritorio no puede registrar usuarios de Escritorio remoto.
+msg	User registered for Remote Desktop.	Usuario registrado para Escritorio remoto.
 # userland/desktop/settings/page-remote-desktop.c:332
+msg	Incorrect password.	Contraseña incorrecta.
+# userland/desktop/settings/page-remote-desktop.c:340
+msg	This desktop cannot register Remote Desktop users.	Este escritorio no puede registrar usuarios de Escritorio remoto.
+# userland/desktop/settings/page-remote-desktop.c:344
 msg	Could not register user for Remote Desktop.	No se pudo registrar al usuario para Escritorio remoto.
 # userland/desktop/settings/page-sharing.c:70
 msg	Remote Login	Inicio de sesión remoto
@@ -1225,21 +1273,21 @@ msg	A key's PIN and its reset are not available on this system.	El PIN de una ll
 msg	Change PIN	Cambiar PIN
 # userland/desktop/settings/page-users-keys.c:521, userland/desktop/settings/page-users-keys.c:523
 msg	Reset Key	Restablecer llave
-# userland/desktop/settings/page-users-keys.c:1475
+# userland/desktop/settings/page-users-keys.c:1489
 msg	Sign in with a security key	Iniciar sesión con llave de seguridad
-# userland/desktop/settings/page-users-keys.c:1475
+# userland/desktop/settings/page-users-keys.c:1489
 msg	The login screen always asks for a touch.	La pantalla de inicio siempre pide un toque.
-# userland/desktop/settings/page-users-password.c:118
+# userland/desktop/settings/page-users-password.c:117
 msg	Change the password you log in with.	Cambie la contraseña con la que inicia sesión.
-# userland/desktop/settings/page-users-password.c:120
+# userland/desktop/settings/page-users-password.c:119
 msg	This desktop cannot change the password here.	Este escritorio no puede cambiar la contraseña aquí.
-# userland/desktop/settings/page-users-password.c:125
+# userland/desktop/settings/page-users-password.c:124
 msg	The console, su, sudo and SSH take it too.	La consola, su, sudo y SSH también la usan.
-# userland/desktop/settings/page-users-password.c:129, userland/desktop/settings/page-users-password.c:130
+# userland/desktop/settings/page-users-password.c:128, userland/desktop/settings/page-users-password.c:129
 msg	Change Password	Cambiar contraseña
-# userland/desktop/settings/page-users-password.c:320
+# userland/desktop/settings/page-users-password.c:319
 msg	Sign-in Methods	Métodos de inicio de sesión
-# userland/desktop/settings/page-users-password.c:320
+# userland/desktop/settings/page-users-password.c:319
 msg	What the login and locked screens take. The console, su, sudo and SSH always take your password.	Lo que aceptan las pantallas de inicio y bloqueo. La consola, su, sudo y SSH siempre piden su contraseña.
 # userland/desktop/settings/page-users-pin.c:90
 msg	Software Security Key	Llave de seguridad por software
@@ -1307,7 +1355,7 @@ msg	The Trash could not be emptied ({1}).	No se pudo vaciar la papelera ({1}).
 msg	Some items could not be removed from the Trash ({1}).	Algunos elementos no se pudieron eliminar de la papelera ({1}).
 # userland/desktop/settings/titlebar.c:231
 msg	Search settings	Buscar en ajustes
-# userland/desktop/settings/ui.c:597
+# userland/desktop/settings/ui.c:600
 msg	Search	Buscar
 # userland/desktop/settings/welcome.c:171, userland/desktop/settings/welcome.c:172
 msg	Skip	Omitir

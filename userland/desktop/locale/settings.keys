@@ -41,6 +41,9 @@ msg	Date & Time
 msg	The time zone of this computer.
 msg	Users
 msg	Accounts on this computer.
+msg	Cloud
+msg	The accounts you use for mail, calendars and files.
+msg	Online Accounts
 msg	Updates
 msg	Keep {1} up to date.
 msg	About
