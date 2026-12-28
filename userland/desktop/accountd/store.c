@@ -20,6 +20,7 @@
 
 #include "store.h"
 #include "ops.h"
+#include "privsep.h"
 #include "protocol.h"
 #include "state.h"
 #include "userland/base/libpasskey/crypto.h"
@@ -41,7 +42,7 @@
 static void set_flags(int descriptor);
 static int peer_uid(int descriptor, uid_t *uid);
 static void accept_client(struct ac_store *store);
-static void close_client(struct ac_connection *connection);
+static void close_client(struct ac_store *store, struct ac_connection *connection);
 static void close_broken(struct ac_store *store);
 static void read_client(struct ac_store *store, struct ac_connection *connection);
 static void flush_client(struct ac_connection *connection);
@@ -62,9 +63,11 @@ ac_store_run(
 {
 	static struct ac_store store;
 	struct ac_connection *connection;
-	struct pollfd watched[AC_CONNECTIONS_MAX + 1U];
+	struct pollfd watched[AC_CONNECTIONS_MAX + AC_JOBS_MAX + 1U];
 	size_t owner[AC_CONNECTIONS_MAX + 1U];
 	struct timespec now;
+	size_t client_count;
+	size_t job_count;
 	size_t count;
 	size_t i;
 	int timeout;
@@ -77,6 +80,8 @@ ac_store_run(
 	store.users = users;
 	store.key = key;
 	store.lives = NULL;
+	store.jobs = NULL;
+	store.live_generation = 0U;
 	for (i = 0; i < AC_CONNECTIONS_MAX; i++)
 		store.connections[i].descriptor = -1;
 	set_flags(listener);
@@ -97,12 +102,13 @@ ac_store_run(
 		timeout = -1;
 		if (status == 0)
 			timeout = ac_live_expire(&store, &now);
+		timeout = ac_refresh_poll_timeout(&store, timeout);
 
-		/* The listener and every client, those owed answers also for room. */
+		/* The listener, every client, and every running worker job socket. */
 		watched[0].fd = store.listener;
 		watched[0].events = POLLIN;
 		watched[0].revents = 0;
-		count = 1;
+		count = 1U;
 		for (i = 0; i < AC_CONNECTIONS_MAX; i++) {
 			connection = &store.connections[i];
 			if (connection->descriptor < 0)
@@ -115,17 +121,24 @@ ac_store_run(
 			owner[count] = i;
 			count++;
 		}
+		client_count = count;
+		job_count = ac_refresh_poll_fill(&store, watched + client_count, AC_JOBS_MAX);
+		count += job_count;
 
 		status = poll(watched, (nfds_t)count, timeout);
 		if (status < 0) {
 			if (errno == EINTR)
 				continue;
 			syslog(LOG_ERR, "the store could not wait: %m");
+			ac_refresh_shutdown(&store);
 			return;
 		}
 
-		/* The clients first: what they can take, then what they send. */
-		for (i = 1; i < count; i++) {
+		/* Worker job sockets first so refreshed tokens are ready for waiting clients. */
+		ac_refresh_poll_handle(&store, watched + client_count, job_count);
+
+		/* The clients next: what they can take, then what they send. */
+		for (i = 1U; i < client_count; i++) {
 			connection = &store.connections[owner[i]];
 			if ((watched[i].revents & POLLOUT) != 0 && !connection->broken)
 				flush_client(connection);
@@ -346,8 +359,12 @@ accept_client(
 /* Closes a client, forgets its waiting requests and wipes what went to and from it. */
 static void
 close_client(
+	struct ac_store *store,
 	struct ac_connection *connection)
 {
+	/* Detaches waiting requests from any running refresh jobs (jobs keep running). */
+	ac_refresh_drop_connection(store, connection);
+
 	pk_crypto_wipe(connection->input, ACP_FRAME_MAX);
 	free(connection->input);
 	connection->input = NULL;
@@ -376,7 +393,7 @@ close_broken(
 	/* Every client in use. */
 	for (i = 0; i < AC_CONNECTIONS_MAX; i++) {
 		if (store->connections[i].descriptor >= 0 && store->connections[i].broken)
-			close_client(&store->connections[i]);
+			close_client(store, &store->connections[i]);
 	}
 }
 

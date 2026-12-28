@@ -28,6 +28,7 @@
 #include "key.h"
 #include "privsep.h"
 #include "protocol.h"
+#include "provider.h"
 #include "store.h"
 #include "userland/base/libpasskey/crypto.h"
 
@@ -109,6 +110,7 @@ main(
 		fprintf(stderr, "usage: accountd [-d] [-s socket] [-D directory] [-P providers]\n");
 		return 1;
 	}
+	ac_providers_set_path(options.providers);
 	openlog("accountd", LOG_PID | (options.debug ? LOG_PERROR : 0), LOG_DAEMON);
 
 	/* A peer that went does not end a process. */
