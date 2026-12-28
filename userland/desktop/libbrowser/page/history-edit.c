@@ -251,10 +251,17 @@ history_carry_out(
 	if (element->control != NULL)
 		takes = page_control_types(element);
 
-	/* The focus goes to the element from another text control or editing host; from anything else it stays. */
+	/*
+	 * The focus goes to the element from another text control or editing host of the same document; from anything else,
+	 * and from another document's (a command asked from outside the frame that has the focus), it stays.
+	 */
 	editable = page_control_editable(page);
+	if (editable != NULL && (editable == element || editable->node.document != document))
+		editable = NULL;
 	host = page_editing_host(page);
-	if (takes && ((editable != NULL && editable != element) || host != NULL)) {
+	if (host != NULL && host->node.document != document)
+		host = NULL;
+	if (takes && (editable != NULL || host != NULL)) {
 		error = page_focus_host(page, element, BIND_FOCUS_SCRIPT);
 		if (error != 0)
 			return error;
