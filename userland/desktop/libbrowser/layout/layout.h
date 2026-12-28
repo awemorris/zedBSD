@@ -1265,6 +1265,9 @@ struct layout_tree {
 	layout_unit viewport_width;
 	layout_unit viewport_height;
 	layout_unit document_height;
+	/* The block whose inline boxes are being placed as containing blocks (NULL: none yet), and the line of the last of them. */
+	const struct layout_box *inline_block;
+	size_t inline_line;
 	/* The lowest bottom of the boxes out of the flow that document_height leaves out, each lying before the side scrolled from. */
 	layout_unit before_start_bottom;
 	struct wb_vector *floats;
@@ -2137,6 +2140,7 @@ int layout_point_into(const struct layout_box *box, layout_unit *x, layout_unit 
 int layout_node_bounds(const struct layout_tree *tree, const struct dom_node *node, struct layout_rect *rect);
 int layout_node_bounds_from(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect);
 int layout_inline_split(const struct layout_box *box);
+size_t layout_inline_line_rects(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, size_t *line, struct layout_rect *rects, size_t max);
 size_t layout_node_line_rects(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rects, size_t max);
 const struct layout_box *layout_box_of(const struct layout_tree *tree, const struct dom_node *node);
 void layout_strut(const struct layout_tree *tree, const struct css_style *style, layout_unit *ascent, layout_unit *descent, layout_unit *above);

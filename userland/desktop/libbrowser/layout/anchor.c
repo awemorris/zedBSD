@@ -789,11 +789,6 @@ layout_containing_box(
 	for (ancestor = layout_above(box); ancestor != NULL; ancestor = layout_above(ancestor)) {
 		if (box->style->position == CSS_POSITION_FIXED ? layout_contains_fixed(ancestor) : layout_contains_absolute(ancestor))
 			return ancestor;
-
-		/* A positioned inline box contains the boxes out of the flow inside it too. */
-		if (box->style->position != CSS_POSITION_FIXED && ancestor->kind == LAYOUT_INLINE &&
-		    ancestor->style->position != CSS_POSITION_STATIC)
-			return ancestor;
 	}
 	return NULL;
 }

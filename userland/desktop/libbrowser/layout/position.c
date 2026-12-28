@@ -187,6 +187,11 @@ static uint32_t position_try_key(const struct css_style *style);
 static uint32_t position_style_key(const struct css_style *style);
 static int position_in_scroller(const struct layout_box *box);
 static void position_padding_box(const struct layout_box *box, struct position_block *block);
+static int position_containing_box(struct layout_tree *tree, const struct layout_box *box, struct position_block *block);
+static int position_inline_rects(struct layout_tree *tree, const struct layout_box *box, struct layout_rect *first, struct layout_rect *last, int *found);
+static void position_inline_cut(struct layout_rect *rect, const struct layout_box *box, int vertical, int ends);
+static void position_inline_axis(layout_unit first_low, layout_unit first_high, layout_unit last_low, layout_unit last_high, int reversed, layout_unit *low, layout_unit *size);
+static int position_holds_placed(const struct layout_box *box, int depth);
 static int position_offset(const struct css_length *length, layout_unit size, layout_unit *value);
 static layout_unit position_frame(const struct layout_box *box);
 static layout_unit position_outer_height(const struct layout_box *box);
@@ -268,6 +273,7 @@ layout_position(
 	do {
 		tree->position_pass = (int)(portable_atomic_add_fetch(&position_pass_serial, 1, PORTABLE_RELAXED) & 0x7fffffff);
 	} while (tree->position_pass == 0);
+	tree->inline_block = NULL;
 	error = position_walk(tree, tree->root, &viewport, &port, 0);
 	if (error != 0)
 		return error;
@@ -288,6 +294,7 @@ layout_position_box(
 {
 	struct position_block containing;
 	const struct layout_box *ancestor;
+	int error;
 
 	/* Placing writes the document's height and what elements remember: never a task's. */
 	assert(tree->task == NULL);
@@ -305,7 +312,12 @@ layout_position_box(
 	containing.direction = CSS_DIRECTION_LTR;
 	for (ancestor = layout_above(box); ancestor != NULL; ancestor = layout_above(ancestor)) {
 		if (box->style->position == CSS_POSITION_FIXED ? layout_contains_fixed(ancestor) : layout_contains_absolute(ancestor)) {
-			position_padding_box(ancestor, &containing);
+			/* An inline box's lines are looked at from the first: this box comes out of the walk's order. */
+			tree->inline_block = NULL;
+			error = position_containing_box(tree, ancestor, &containing);
+			tree->inline_block = NULL;
+			if (error != 0)
+				return error;
 			break;
 		}
 	}
@@ -3138,7 +3150,11 @@ position_walk(
 	const struct position_block *inner;
 	const struct position_block *absolute;
 	const struct position_block *fixed;
+	const struct layout_box *lines_block;
+	size_t lines_line;
 	int positioned;
+	int fixed_holder;
+	int holds;
 	int top;
 	int error;
 
@@ -3146,15 +3162,29 @@ position_walk(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 
-	/* A positioned (or transformed) block is the containing block of the boxes out of the flow inside it (a transformed one, or one with a filter or containment, of the fixed ones too). */
+	/* A positioned (or transformed) box is the containing block of the boxes out of the flow inside it (a transformed block, or one with a filter or containment, of the fixed ones too). */
 	inner = containing;
 	positioned = layout_contains_absolute(box);
-	if (positioned) {
-		position_padding_box(box, &own);
-		inner = &own;
+
+	/* An inline box's place is found from its lines: not looked for when nothing under it is placed against it. */
+	if (positioned && box->kind == LAYOUT_INLINE) {
+		holds = position_holds_placed(box, depth);
+		if (!holds)
+			positioned = 0;
 	}
-	if (layout_contains_fixed(box))
-		viewport = &own;
+
+	/* The rectangle the descendants are placed in. */
+	if (positioned) {
+		error = position_containing_box(tree, box, &own);
+		if (error != 0)
+			return error;
+		inner = &own;
+
+		/* The fixed ones too, for a box that holds them. */
+		fixed_holder = layout_contains_fixed(box);
+		if (fixed_holder)
+			viewport = &own;
+	}
 
 	/* Each child: one out of the flow is placed first (a fixed one against the viewport), then searched. */
 	for (child = box->first_child; child != NULL; child = child->next) {
@@ -3197,9 +3227,17 @@ position_walk(
 				position_frozen_extent(tree, child, 0);
 			continue;
 		}
+		lines_block = tree->inline_block;
+		lines_line = tree->inline_line;
 		error = position_walk(tree, child, absolute, fixed, depth + 1);
 		if (error != 0)
 			return error;
+
+		/* A block inside had lines of its own: the boxes after the child are still looked for from the line remembered here. */
+		if (lines_block != NULL && tree->inline_block != lines_block) {
+			tree->inline_block = lines_block;
+			tree->inline_line = lines_line;
+		}
 	}
 
 	/* Succeeded: the boxes under this one are placed. */
@@ -4786,6 +4824,260 @@ position_padding_box(
 	style = box->physical_style != NULL ? box->physical_style : box->style;
 	block->mode = position_area_mode(style);
 	block->direction = style->direction;
+}
+
+/* Tells whether a box out of the flow is below an inline box with no box between them that holds all of them. */
+static int
+position_holds_placed(
+	const struct layout_box *box,
+	int depth)
+{
+	const struct layout_box *child;
+	int holder;
+	int below;
+
+	/* Stops at the depth the layout stops at. */
+	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+
+	/* Its children, and what is below those that do not hold the fixed boxes (and so not every box out of the flow). */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			return 1;
+		holder = layout_contains_fixed(child);
+		if (holder)
+			continue;
+		below = position_holds_placed(child, depth + 1);
+		if (below)
+			return 1;
+	}
+
+	/* Succeeded: nothing is placed against it. */
+	return 0;
+}
+
+/*
+ * Takes the borders off the rectangle of one line of an inline box: those on
+ * the sides along the line, and with ends also those at the ends of the line.
+ */
+static void
+position_inline_cut(
+	struct layout_rect *rect,
+	const struct layout_box *box,
+	int vertical,
+	int ends)
+{
+	const struct layout_box *parts[3];
+	layout_unit border[4];
+	int part;
+	int side;
+
+	/* The widest border of each side, over the box and, for one cut around its blocks, its parts before and after them. */
+	parts[0] = box;
+	parts[1] = box->split_lead;
+	parts[2] = box->split_tail;
+	memset(border, 0, sizeof(border));
+	for (part = 0; part < 3; part++) {
+		for (side = 0; side < 4 && parts[part] != NULL; side++) {
+			if (parts[part]->border[side] > border[side])
+				border[side] = parts[part]->border[side];
+		}
+	}
+
+	/* The left and right borders: along a vertical line, or at the ends of a horizontal one. */
+	if (vertical || ends) {
+		rect->x += border[CSS_LEFT];
+		rect->width -= border[CSS_LEFT] + border[CSS_RIGHT];
+	}
+
+	/* The top and bottom borders: along a horizontal line, or at the ends of a vertical one. */
+	if (!vertical || ends) {
+		rect->y += border[CSS_TOP];
+		rect->height -= border[CSS_TOP] + border[CSS_BOTTOM];
+	}
+}
+
+/*
+ * Reports what lies along one axis from the start edge of the first rectangle
+ * to the end edge of the last (the axis runs from the high side when it is
+ * reversed): nothing, at the start edge, when the end comes before the start.
+ */
+static void
+position_inline_axis(
+	layout_unit first_low,
+	layout_unit first_high,
+	layout_unit last_low,
+	layout_unit last_high,
+	int reversed,
+	layout_unit *low,
+	layout_unit *size)
+{
+	layout_unit start;
+	layout_unit end;
+
+	/* From the high side down to the low one. */
+	if (reversed) {
+		start = first_high;
+		end = last_low;
+		if (end > start)
+			end = start;
+		*low = end;
+		*size = start - end;
+		return;
+	}
+
+	/* From the low side up to the high one. */
+	start = first_low;
+	end = last_high;
+	if (end < start)
+		end = start;
+	*low = start;
+	*size = end - start;
+}
+
+/*
+ * Finds the rectangles of the first and the last line an inline box, or an
+ * inline box cut around its blocks, is on (found is 0 when it has none).
+ */
+static int
+position_inline_rects(
+	struct layout_tree *tree,
+	const struct layout_box *box,
+	struct layout_rect *first,
+	struct layout_rect *last,
+	int *found)
+{
+	const struct layout_box *holder;
+	struct layout_rect *rects;
+	struct layout_rect few[8];
+	size_t max;
+	size_t at;
+	size_t count;
+	size_t line;
+	int straight;
+
+	/* The block whose lines hold it: one that is not cut can be looked for from the line of the box before it. */
+	for (holder = box->parent; holder != NULL && holder->kind == LAYOUT_INLINE; holder = holder->parent)
+		;
+	straight = box->kind == LAYOUT_INLINE && holder != NULL && holder->children_inline;
+	line = 0;
+	if (straight && tree->inline_block == holder)
+		line = tree->inline_line;
+
+	/* The rectangles of its lines, in the array here when they fit. */
+	rects = few;
+	max = sizeof(few) / sizeof(few[0]);
+	at = line;
+	if (straight)
+		count = layout_inline_line_rects(tree, holder, box, &line, rects, max);
+	else
+		count = layout_node_line_rects(tree, box, box->node, rects, max);
+
+	/* A box with no line has neither. */
+	*found = 0;
+	if (count == 0)
+		return 0;
+
+	/* More of them than fit: listed again in an array of their number. */
+	if (count > max) {
+		rects = calloc(count, sizeof(*rects));
+		if (rects == NULL)
+			return ENOMEM;
+		if (straight)
+			(void)layout_inline_line_rects(tree, holder, box, &at, rects, count);
+		else
+			(void)layout_node_line_rects(tree, box, box->node, rects, count);
+	}
+
+	/* The next box of the same block is looked for from this one's first line. */
+	if (straight) {
+		tree->inline_block = holder;
+		tree->inline_line = line;
+	}
+
+	/* The two that bound it. */
+	*first = rects[0];
+	*last = rects[count - 1U];
+	*found = 1;
+	if (rects != few)
+		free(rects);
+
+	/* Succeeded: both are given. */
+	return 0;
+}
+
+/*
+ * Reports the containing block a box makes: a block's padding box, and for an
+ * inline box what lies between the start padding edge of its first line and
+ * the end padding edge of its last, start and end being those of the block its
+ * lines are in.
+ * https://drafts.csswg.org/css-position-3/#def-cb
+ */
+static int
+position_containing_box(
+	struct layout_tree *tree,
+	const struct layout_box *box,
+	struct position_block *block)
+{
+	const struct layout_box *holder;
+	const struct css_style *style;
+	struct layout_rect first;
+	struct layout_rect last;
+	int split;
+	int across;
+	int reversed;
+	int vertical;
+	int ends;
+	int found;
+	int error;
+
+	/* A block's (a part of an inline box cut around its blocks stands for the whole of it). */
+	position_padding_box(box, block);
+	if (box->split_of != NULL)
+		box = box->split_of;
+	split = layout_inline_split(box);
+	if (box->kind != LAYOUT_INLINE && !split)
+		return 0;
+
+	/* The first and the last line it is on; with none it keeps the box's own rectangle. */
+	error = position_inline_rects(tree, box, &first, &last, &found);
+	if (error != 0)
+		return error;
+	if (!found)
+		return 0;
+
+	/* The block the lines are in: its writing mode and direction are those of the two edges. */
+	for (holder = box->parent; holder != NULL; holder = holder->parent) {
+		split = layout_inline_split(holder);
+		if (holder->kind != LAYOUT_INLINE && !split)
+			break;
+	}
+	style = box->style;
+	if (holder != NULL) {
+		style = holder->style;
+		if (holder->physical_style != NULL)
+			style = holder->physical_style;
+	}
+	vertical = position_area_mode(style) != CSS_WRITING_HORIZONTAL_TB;
+	across = position_area_mode(style) == CSS_WRITING_VERTICAL_RL;
+	reversed = style->direction == CSS_DIRECTION_RTL;
+
+	/* Inside the borders: those at the ends of the lines count when the box runs the way its block does (as other browsers have it). */
+	ends = box->style->direction == style->direction;
+	position_inline_cut(&first, box, vertical, ends);
+	position_inline_cut(&last, box, vertical, ends);
+
+	/* From the first to the last: across, the axis of a vertical-rl block runs from the right, and along, a right-to-left one from the end. */
+	if (vertical) {
+		position_inline_axis(first.x, first.x + first.width, last.x, last.x + last.width, across, &block->x, &block->width);
+		position_inline_axis(first.y, first.y + first.height, last.y, last.y + last.height, reversed, &block->y, &block->height);
+		return 0;
+	}
+	position_inline_axis(first.x, first.x + first.width, last.x, last.x + last.width, reversed, &block->x, &block->width);
+	position_inline_axis(first.y, first.y + first.height, last.y, last.y + last.height, 0, &block->y, &block->height);
+
+	/* Succeeded: the block is the box's. */
+	return 0;
 }
 
 /* Resolves an offset (top, right, bottom or left) against a size; zero when it is auto. */

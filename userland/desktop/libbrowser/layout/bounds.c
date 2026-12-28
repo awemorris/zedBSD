@@ -35,6 +35,9 @@ struct bounds_memo {
 	layout_unit ascent[BOUNDS_FONTS];
 	layout_unit descent[BOUNDS_FONTS];
 	size_t fonts;
+	/* The block whose lines are looked at from a later line than the first (NULL: none), and that line: no line before it holds the node. */
+	const struct layout_box *from;
+	size_t from_line;
 };
 
 /*
@@ -72,6 +75,7 @@ static const struct layout_box *bounds_unit(struct bounds_memo *memo, const stru
 static void bounds_put(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_box *band, struct layout_rect *rect, struct layout_rect *rects, size_t max, size_t *count);
 static int bounds_same_font(const struct css_style *a, const struct css_style *b);
 static int bounds_is_wbr(const struct layout_box *box);
+static int bounds_hollow(const struct layout_box *box, int depth);
 static int bounds_before(const struct layout_box *a, const struct layout_box *b, const struct layout_box *block);
 static int bounds_has_wbr(const struct layout_box *box);
 static int bounds_fragment_before(const struct layout_fragment *a, const struct layout_fragment *b, const struct layout_box *block);
@@ -635,6 +639,74 @@ layout_node_line_rects(
 	return count;
 }
 
+/*
+ * Lists the rectangles of an inline box that has a box of its own as layout_node_line_rects does, for the inline boxes
+ * of one block taken in tree order: line holds the first line the box can be on, and takes the line it was found on,
+ * where the next box is looked for.
+ */
+size_t
+layout_inline_line_rects(
+	const struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct layout_box *box,
+	size_t *line,
+	struct layout_rect *rects,
+	size_t max)
+{
+	struct bounds_memo memo;
+	size_t count;
+	int hollow;
+
+	/* The answers kept for this box, and the line to look from. */
+	count = 0;
+	memset(&memo, 0, sizeof(memo));
+	memo.tree = tree;
+	memo.from = block;
+	memo.from_line = *line;
+
+	/* Its pieces on the lines (a box with nothing in the flow and no edges has none), else its place among them. */
+	hollow = bounds_hollow(box, 0);
+	if (!hollow)
+		bounds_line_walk(&memo, block, box->node, box, 0, 0, rects, max, &count, 0);
+	if (count == 0)
+		bounds_empty_place(&memo, box, rects, max, &count);
+	*line = memo.from_line;
+
+	/* Succeeded: the rectangles of its lines. */
+	return count;
+}
+
+/* Tells whether an inline box has nothing in the flow and no edges. */
+static int
+bounds_hollow(
+	const struct layout_box *box,
+	int depth)
+{
+	const struct layout_box *child;
+	int hollow;
+	int side;
+
+	/* Its edges take room on a line. */
+	for (side = 0; side < 4; side++) {
+		if (box->margin[side] != 0 || box->border[side] != 0 || box->padding[side] != 0)
+			return 0;
+	}
+
+	/* Its children in the flow are inline boxes with nothing either. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			continue;
+		if (child->kind != LAYOUT_INLINE || depth > LAYOUT_DEPTH_MAX)
+			return 0;
+		hollow = bounds_hollow(child, depth + 1);
+		if (!hollow)
+			return 0;
+	}
+
+	/* Succeeded: hollow. */
+	return 1;
+}
+
 /* Reports the inline advance of an inside list marker on line 0 when content follows it in the positive direction. */
 static layout_unit
 bounds_inside_marker_shift(
@@ -706,6 +778,7 @@ bounds_empty_place(
 	layout_unit left;
 	layout_unit top;
 	layout_unit start;
+	size_t looked;
 	size_t first;
 	size_t last;
 	size_t index;
@@ -738,7 +811,10 @@ bounds_empty_place(
 	after_line = NULL;
 	next = NULL;
 	solid = 0;
-	for (index = 0; index < holder->line_count && after == NULL; index++) {
+	looked = 0;
+	if (memo->from == holder)
+		looked = memo->from_line;
+	for (index = looked; index < holder->line_count && after == NULL; index++) {
 		line = &holder->lines[index];
 		reordered = bounds_reordered(line);
 		for (item = 0; item < line->fragment_count && (after == NULL || reordered); item++) {
@@ -768,9 +844,9 @@ bounds_empty_place(
 	 * first line a forced break after it ends (line_count: to the last line).  Pieces on other lines do not count,
 	 * but for one before it in a vertical block with no line after its forced break.
 	 */
-	first = 0;
+	first = looked;
 	last = holder->line_count;
-	for (index = 0; index < holder->line_count; index++) {
+	for (index = first; index < holder->line_count && last == holder->line_count; index++) {
 		line = &holder->lines[index];
 		if (line->break_box == NULL)
 			continue;
@@ -785,6 +861,10 @@ bounds_empty_place(
 		after = NULL;
 		after_line = NULL;
 	}
+
+	/* The next box is looked for from there on. */
+	if (memo->from == holder && at_line != NULL)
+		memo->from_line = (size_t)(at_line - holder->lines);
 
 	/* It goes with the content before it, else with that after it. */
 	end = 1;
@@ -1035,6 +1115,7 @@ bounds_inline_boxed(
 	layout_unit descent;
 	layout_unit child_ascent;
 	layout_unit child_descent;
+	int holder;
 	int measured;
 	int side;
 
@@ -1048,8 +1129,9 @@ bounds_inline_boxed(
 			return 1;
 	}
 
-	/* Positioned, or in a layer of its own. */
-	if (box->style->position != CSS_POSITION_STATIC || box->style->opacity < 1.0f || box->style->filter_count > 0)
+	/* Positioned or otherwise the containing block of positioned boxes, or in a layer of its own. */
+	holder = layout_contains_absolute(box);
+	if (holder || box->style->opacity < 1.0f || box->style->filter_count > 0)
 		return 1;
 
 	/*
@@ -1798,6 +1880,7 @@ bounds_line_walk(
 	layout_unit pushed;
 	layout_unit pulled;
 	layout_unit length;
+	size_t looked;
 	size_t index;
 	size_t item;
 	size_t next;
@@ -1813,7 +1896,10 @@ bounds_line_walk(
 	if (box->children_inline) {
 		left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
 		top = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
-		for (index = 0; index < box->line_count; index++) {
+		looked = 0;
+		if (memo->from == box)
+			looked = memo->from_line;
+		for (index = looked; index < box->line_count; index++) {
 			line = &box->lines[index];
 			found = 0;
 			previous = NULL;
@@ -1870,6 +1956,14 @@ bounds_line_walk(
 				x = left + line->left + fragment->x + shift;
 				y = top + line->y + line->baseline + fragment->shift - fragment->ascent;
 				bounds_add(&rect, &found, x, y, length, fragment->ascent + fragment->descent);
+			}
+
+			/* The first line found is where the next box is looked for from, and past the last one nothing more follows. */
+			if (memo->from == box) {
+				if (found != 0 && *count == 0)
+					memo->from_line = index;
+				else if (found == 0 && *count != 0 && line->fragment_count != 0)
+					return;
 			}
 			if (found != 0)
 				bounds_put(tree, box, line, culled ? previous : own, &rect, rects, max, count);
