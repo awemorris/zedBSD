@@ -1610,11 +1610,11 @@ page_paint_for_timing(
 	if (!waiting)
 		return;
 
-	/* Checks an already-painted display list once when a previously hidden document becomes visible. */
+	/* Checks an already-painted display list once when a previously hidden document or child frame becomes visible. */
 	needs_layout = page_needs_layout(page);
 	needs_paint = page_needs_paint(page);
 	if (!needs_layout && !needs_paint) {
-		if (page->paint_skipped_hidden && page->painted && !page->paint_taken)
+		if ((page->paint_skipped_hidden || page->frame_paint_skipped_hidden) && page->painted && !page->paint_taken)
 			page_paint_timing_record(page, &page->paint);
 		page_paint_timing_mark_checked(page);
 		return;
@@ -6317,8 +6317,14 @@ page_paint_candidates(
 	paint.largest = largest;
 	geometry_paint_walk(&paint, page->layout.root, NULL, 0);
 
-	/* Succeeded: the list, and whether a background picture is still to come. */
-	*waiting = paint.waiting;
+	/* Succeeded: the list, background picture wait bit (bit 0), and post-FCP image change bit (bit 1). */
+	*waiting = 0;
+	if (paint.waiting != 0)
+		*waiting = 1;
+	if (page->images_generation != page->fcp_images_generation ||
+	    page->images_pixels_generation != page->fcp_images_pixels_generation) {
+		*waiting |= 2;
+	}
 	return paint.error;
 }
 

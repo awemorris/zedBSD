@@ -612,6 +612,14 @@ struct bind_window {
 	int paint_recorded;
 	/* Set by a frame's display list paint when contentful items were drawn and await recording on the script thread. */
 	int paint_pending;
+	/* Document, resource, scroll, and viewport snapshot taken when first-contentful-paint was recorded. */
+	uint32_t paint_doc_generation;
+	uint32_t paint_images_generation;
+	uint64_t paint_sheets_generation;
+	double paint_scroll_x;
+	double paint_scroll_y;
+	int paint_viewport_width;
+	int paint_viewport_height;
 	/* Snapshot of an unrecorded child frame's last no-content check in virtual-clock mode. */
 	int paint_checked;
 	const struct dom_document *paint_checked_document;

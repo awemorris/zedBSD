@@ -180,6 +180,7 @@ frame_cache_at(
 
 static void frame_cache_drop(struct frame_cache_entry *entry);
 static struct layout_tree *frame_cache_tree(const struct page *page, const struct frame_cache_entry *entry, const struct dom_element *element);
+static void frame_collect_hidden_frame(struct page *page, const struct paint_frame *frame, int depth, int *still_hidden);
 static void frame_scroll_note(struct page *page, struct dom_node *node);
 static void frame_scroll_settle(struct page *page, const struct layout_tree *tree);
 static uint64_t frame_document_sum(struct dom_document *document, int depth, size_t *iframes);
@@ -5983,9 +5984,13 @@ frame_make_held(
 	has_content = 0;
 	if (!window->paint_recorded) {
 		has_content = page_paint_list_has_content(&frame->list, frame->scroll_x, frame->scroll_y, width, height);
-		if (has_content && !page->gate_verifying && !window->hidden && !window->paint_pending) {
-			window->paint_pending = 1;
-			page->frame_paint_due = 1;
+		if (has_content && !page->gate_verifying) {
+			if (window->hidden) {
+				page->frame_paint_skipped_hidden = 1;
+			} else if (!window->paint_pending) {
+				window->paint_pending = 1;
+				page->frame_paint_due = 1;
+			}
 		}
 	}
 
@@ -6073,9 +6078,13 @@ frame_cache_see(
 				entry->seen = 1;
 				if (entry->has_content && !page->gate_verifying && entry->element != NULL) {
 					window = bind_frame_child(&entry->element->node);
-					if (window != NULL && !window->detached && !window->hidden && !window->paint_recorded && !window->paint_pending) {
-						window->paint_pending = 1;
-						page->frame_paint_due = 1;
+					if (window != NULL && !window->detached && !window->paint_recorded) {
+						if (window->hidden) {
+							page->frame_paint_skipped_hidden = 1;
+						} else if (!window->paint_pending) {
+							window->paint_pending = 1;
+							page->frame_paint_due = 1;
+						}
 					}
 				}
 				frame_cache_see(page, held, depth + 1);
@@ -6171,9 +6180,13 @@ page_frame_paint(
 		frame_paint_key_read(page, entry, window, width, height, zoom, &key);
 		if (entry->keyed && frame_cache_tree(page, entry, element) != NULL && memcmp(&key, &entry->key, sizeof(key)) == 0) {
 			entry->seen = 1;
-			if (entry->has_content && !page->gate_verifying && !window->hidden && !window->paint_recorded && !window->paint_pending) {
-				window->paint_pending = 1;
-				page->frame_paint_due = 1;
+			if (entry->has_content && !page->gate_verifying && !window->paint_recorded) {
+				if (window->hidden) {
+					page->frame_paint_skipped_hidden = 1;
+				} else if (!window->paint_pending) {
+					window->paint_pending = 1;
+					page->frame_paint_due = 1;
+				}
 			}
 			frame_cache_see(page, entry->frame, 0);
 			portable_atomic_fetch_add(&entry->frame->refs, 1U, PORTABLE_RELAXED);
@@ -6200,6 +6213,90 @@ page_frame_paint(
 		entry->keyed = 1;
 	}
 	return status;
+}
+
+/*
+ * Promotes contentful child iframes painted into a display list while hidden
+ * to pending script-thread recording once their windows become visible.
+ */
+void
+page_frames_collect_hidden_paint(
+	struct page *page,
+	const struct paint_list *list)
+{
+	const struct paint_frame_slot *slot;
+	const struct paint_frame *frame;
+	size_t index;
+	int still_hidden;
+
+	/* Requires an active page and painted display list. */
+	if (page == NULL || list == NULL)
+		return;
+
+	/* Walks every child frame currently painted in the display list or scene. */
+	still_hidden = 0;
+	if (list->slots.count > 0U) {
+		for (index = 0U; index < list->slots.count; index++) {
+			slot = wb_vector_at(&list->slots, index);
+			if (slot->frame != NULL)
+				frame_collect_hidden_frame(page, slot->frame, 0, &still_hidden);
+		}
+	} else {
+		for (index = 0U; index < list->frames.count; index++) {
+			frame = *(struct paint_frame *const *)wb_vector_at(&list->frames, index);
+			if (frame != NULL)
+				frame_collect_hidden_frame(page, frame, 0, &still_hidden);
+		}
+	}
+
+	/* Clears the hidden-frame flag once no painted contentful child frame remains hidden. */
+	if (!still_hidden)
+		page->frame_paint_skipped_hidden = 0;
+}
+
+/* Checks one painted child frame and its nested child frames for newly visible unrecorded windows. */
+static void
+frame_collect_hidden_frame(
+	struct page *page,
+	const struct paint_frame *frame,
+	int depth,
+	int *still_hidden)
+{
+	const struct paint_frame *nested;
+	struct frame_cache_entry *entry;
+	struct bind_window *window;
+	size_t at;
+	size_t index;
+
+	/* Guards recursion depth to match frame_cache_see. */
+	if (depth > 64 || frame == NULL)
+		return;
+
+	/* Matches the painted frame against the page's frame cache to inspect its contentful flag. */
+	for (at = 0U; at < page->frame_cache.count; at++) {
+		entry = frame_cache_at(page, at);
+		if (entry->frame != frame)
+			continue;
+		if (entry->has_content && entry->element != NULL) {
+			window = bind_frame_child(&entry->element->node);
+			if (window != NULL && !window->detached && !window->paint_recorded) {
+				if (window->hidden) {
+					*still_hidden = 1;
+				} else if (!window->paint_pending) {
+					window->paint_pending = 1;
+					page->frame_paint_due = 1;
+				}
+			}
+		}
+		break;
+	}
+
+	/* Visits nested same-agent child frames painted inside this frame. */
+	for (index = 0U; index < frame->list.frames.count; index++) {
+		nested = *(struct paint_frame *const *)wb_vector_at(&frame->list.frames, index);
+		if (nested != NULL)
+			frame_collect_hidden_frame(page, nested, depth + 1, still_hidden);
+	}
 }
 
 /* Paints the document an <iframe> shows as it is now and keeps it (the frame is then asked to hold it). */

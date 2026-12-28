@@ -5610,6 +5610,18 @@ bind_performance_paint(
 		timeline->first_contentful_paint = time;
 	window->paint_recorded = 1;
 
+	/* Snapshots the document state at FCP so initial LCP timing never rewinds later changes. */
+	if (window->document != NULL) {
+		window->paint_doc_generation = window->document->generation;
+		window->paint_images_generation = window->document->images_generation;
+	}
+	window->paint_sheets_generation = 0U;
+	if (window->host.sheets_generation != NULL)
+		window->paint_sheets_generation = window->host.sheets_generation(window->host.context);
+	bind_window_scroll(window, &window->paint_scroll_x, &window->paint_scroll_y);
+	window->paint_viewport_width = window->viewport_width;
+	window->paint_viewport_height = window->viewport_height;
+
 	/* Defers entry object allocation until something queries the buffer or observes paint. */
 	observed = environment_timeline_observed(timeline, ENVIRONMENT_ENTRY_PAINT);
 	if (!observed)

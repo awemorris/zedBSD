@@ -8042,7 +8042,9 @@ page_paint_list_scan(
 					slot_index++;
 					while (slot_index < slot_count && slots[slot_index].count == 0U)
 						slot_index++;
-					next_slot_first = slot_index < slot_count ? slots[slot_index].first : SIZE_MAX;
+					next_slot_first = SIZE_MAX;
+					if (slot_index < slot_count)
+						next_slot_first = slots[slot_index].first;
 					continue;
 				}
 				next_slot_first = slot->first;
@@ -8072,7 +8074,9 @@ page_paint_list_scan(
 						*has_candidate = 1;
 						index = span->end - 1U;
 						span_index++;
-						next_span_first = span_index < list->span_count ? list->spans[span_index].first : SIZE_MAX;
+						next_span_first = SIZE_MAX;
+						if (span_index < list->span_count)
+							next_span_first = list->spans[span_index].first;
 						continue;
 					}
 				}
@@ -8430,7 +8434,9 @@ page_paint_filter_expand(
 			*right += pad;
 			*bottom += pad;
 		} else if (filter->kind == CSS_FILTER_DROP_SHADOW) {
-			pad = filter->blur > 0.0f ? (int64_t)ceil((double)filter->blur * 3.0 * (double)LAYOUT_UNIT) : 0;
+			pad = 0;
+			if (filter->blur > 0.0f)
+				pad = (int64_t)ceil((double)filter->blur * 3.0 * (double)LAYOUT_UNIT);
 			dx = (int64_t)ceil(fabs((double)filter->dx) * (double)LAYOUT_UNIT) + pad;
 			dy = (int64_t)ceil(fabs((double)filter->dy) * (double)LAYOUT_UNIT) + pad;
 			*left -= dx;
@@ -8570,7 +8576,7 @@ page_paint_timing_record(
 	main_needed = 0;
 	if (page->window != NULL && !page->window->detached && !page->window->paint_recorded)
 		main_needed = 1;
-	if (!main_needed && !page->frame_paint_due)
+	if (!main_needed && !page->frame_paint_due && !page->frame_paint_skipped_hidden)
 		return;
 
 	/* Defers paint recording while parsing or render-blocking stylesheets are still active. */
@@ -8619,6 +8625,8 @@ page_paint_timing_record(
 				if (has_content) {
 					page->paint_timing_checked = 0;
 					page->paint_timing_no_candidate = 0;
+					page->fcp_images_generation = page->images_generation;
+					page->fcp_images_pixels_generation = page->images_pixels_generation;
 					now = bind_window_current_time(page->window);
 					(void)bind_performance_paint(page->window, now);
 				} else {
@@ -8636,6 +8644,10 @@ page_paint_timing_record(
 			}
 		}
 	}
+
+	/* Promotes child iframes painted while hidden once their windows become visible. */
+	if (page->frame_paint_skipped_hidden && list != NULL)
+		page_frames_collect_hidden_paint(page, list);
 
 	/* Records paint timing for any child iframe windows marked during display list construction. */
 	if (page->frame_paint_due) {
@@ -8669,7 +8681,7 @@ page_paint_timing_waiting(
 		return 0;
 	if (page->window != NULL && !page->window->detached && !page->window->hidden && !page->window->paint_recorded)
 		return 1;
-	if (page->paint_skipped_hidden || page->frame_paint_due)
+	if (page->paint_skipped_hidden || page->frame_paint_skipped_hidden || page->frame_paint_due)
 		return 1;
 
 	/* Checks child iframe windows that have not recorded and changed since last checked. */
@@ -8709,17 +8721,25 @@ page_paint_timing_mark_checked(
 			continue;
 		window->paint_checked = 1;
 		window->paint_checked_document = window->document;
-		window->paint_checked_generation = window->document != NULL ? window->document->generation : 0U;
-		window->paint_checked_images = window->document != NULL ? window->document->images_generation : 0U;
-		window->paint_checked_sheets = window->host.sheets_generation != NULL ? window->host.sheets_generation(window->host.context) : 0U;
+		window->paint_checked_generation = 0U;
+		window->paint_checked_images = 0U;
+		window->paint_checked_scroll_x = 0.0;
+		window->paint_checked_scroll_y = 0.0;
+		if (window->document != NULL) {
+			window->paint_checked_generation = window->document->generation;
+			window->paint_checked_images = window->document->images_generation;
+			window->paint_checked_scroll_x = window->document->scroll_x;
+			window->paint_checked_scroll_y = window->document->scroll_y;
+		}
+		window->paint_checked_sheets = 0U;
+		if (window->host.sheets_generation != NULL)
+			window->paint_checked_sheets = window->host.sheets_generation(window->host.context);
 		window->paint_checked_page_images = page->images_whole_generation;
 		window->paint_checked_canvas = page->canvas_generation;
 		window->paint_checked_media = page->media_generation;
 		window->paint_checked_media_picture = page->media_picture_generation;
 		window->paint_checked_fonts = page->fonts_generation;
 		window->paint_checked_fonts_hidden = page->fonts_hidden_generation;
-		window->paint_checked_scroll_x = window->document != NULL ? window->document->scroll_x : 0.0;
-		window->paint_checked_scroll_y = window->document != NULL ? window->document->scroll_y : 0.0;
 		if (window->frame != NULL && window->frame->node.document == page->document && page->laid_out) {
 			page_frame_box_state(page, &window->frame->node, &visible, &width, &height);
 			window->paint_checked_frame_visible = visible;
@@ -8828,7 +8848,9 @@ page_paint_child_changed(
 			return 1;
 		}
 	}
-	sheets = window->host.sheets_generation != NULL ? window->host.sheets_generation(window->host.context) : 0U;
+	sheets = 0U;
+	if (window->host.sheets_generation != NULL)
+		sheets = window->host.sheets_generation(window->host.context);
 	if (sheets != window->paint_checked_sheets)
 		return 1;
 	if (page->images_whole_generation != window->paint_checked_page_images ||
@@ -9450,6 +9472,7 @@ page_paint_drop(
 	paint_release(&page->paint);
 	page->painted = 0;
 	page->paint_skipped_hidden = 0;
+	page->frame_paint_skipped_hidden = 0;
 	page->paint_timing_checked = 0;
 	page->paint_timing_no_candidate = 0;
 	page_paint_moved_clear(page);

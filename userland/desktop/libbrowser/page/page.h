@@ -877,6 +877,11 @@ struct page {
 	int frame_paint_due;
 	/* Set when a display list was built while the document was hidden, so visibility changes can check it once. */
 	int paint_skipped_hidden;
+	/* Set when a contentful same-agent child frame was painted while hidden, so visibility changes can promote it. */
+	int frame_paint_skipped_hidden;
+	/* Image generations captured when top-level first-contentful-paint was recorded. */
+	uint64_t fcp_images_generation;
+	uint64_t fcp_images_pixels_generation;
 	/* Memo of the last display list verified to have no visible contentful items for the main document. */
 	int paint_timing_checked;
 	int paint_timing_no_candidate;
@@ -2232,6 +2237,7 @@ int page_document_shown(const struct page *page, const struct dom_document *docu
 uint64_t page_frames_generation(struct page *page);
 uint64_t page_frames_generation_count(struct page *page, size_t *iframes);
 int page_frame_paint(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom, struct paint_frame **out);
+void page_frames_collect_hidden_paint(struct page *page, const struct paint_list *list);
 int page_node_rects(void *context, struct dom_node *node, struct bind_rect *rects, size_t max, size_t *count);
 int page_paint_candidates(void *context, const struct dom_document *document, double scroll_x, double scroll_y, double width, double height, double largest, struct wb_vector *list, int *waiting);
 int page_caret_rect(void *context, struct dom_node *node, uint32_t offset, int painted, struct bind_rect *rect);

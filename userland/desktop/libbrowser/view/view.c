@@ -6311,9 +6311,13 @@ view_commit_scene(
 		view->scene_generation = view->page->paint_generation;
 	}
 
-	/* Checks an existing scene once when a previously hidden document is committed while visible. */
-	if (view->page->paint_skipped_hidden && view->scene != NULL)
+	/* Checks an existing scene when hidden documents or frames become visible, or when an unrecorded page scrolls. */
+	if (view->scene != NULL &&
+	    (view->page->paint_skipped_hidden ||
+	     view->page->frame_paint_skipped_hidden ||
+	     (view->page->window != NULL && !view->page->window->detached && !view->page->window->paint_recorded))) {
 		page_paint_timing_record(view->page, &view->scene->list);
+	}
 
 	/* Succeeded: the scene, held for the frame, and where the page is. */
 	paint_scene_retain(view->scene);

@@ -35,12 +35,14 @@
     var WALKER_NEXT = walkerProto && walkerProto.nextNode ? UNCURRY(walkerProto.nextNode) : function (w) { return w.nextNode(); };
     var WALKER_LAST_CHILD = walkerProto && walkerProto.lastChild ? UNCURRY(walkerProto.lastChild) : function (w) { return w.lastChild(); };
     var nativeTypes = ARRAY_SLICE(Native.supportedEntryTypes);
+    var NATIVE_OBSERVE = UNCURRY(Native.prototype.observe);
+    var NATIVE_DISCONNECT = UNCURRY(Native.prototype.disconnect);
     var perfProto = g.Performance && g.Performance.prototype;
     var PERF_BY_NAME = perfProto && perfProto.getEntriesByName ? UNCURRY(perfProto.getEntriesByName) : null;
     var PERF = g.performance;
     var ORIG_START_TIME = null;
-    var buffer = [], observers = new SAFE_SET(), largest = 0, active = false, scheduled = false, visibilityWatched = false;
-    var startedAt = 0, hadBuffered = false, mutatedAfterFcp = false;
+    var buffer = [], observers = new SAFE_SET(), largest = 0, active = false, scheduled = false, visObserver = null;
+    var startedAt = 0, hadBuffered = false;
     // An input of the person (a trusted keydown, mousedown or pointerdown) ends the entries of the type (Event Timing's has
     // dispatched input event): no candidate is looked for after it.
     var ended = false;
@@ -220,7 +222,7 @@
         if (p && shown(e)) image(candidates, e, p.src, p);
       }
       for (i = 0; i < blocks.length; i += 2) consider(candidates, blocks[i], '', blocks[i + 1]);
-      return found[0] !== 0;
+      return (found[0] & 1) !== 0;
     }
     // The walk of the document by the elements' styles, for a window whose layout the native side cannot list (a frame's).
     function walk(candidates, texts) {
@@ -279,16 +281,15 @@
       }
       MAP_FOR_EACH(texts, function (rect, element) { consider(candidates, element, '', area(rect)); });
     }
-    function onVisible(event) {
-      if (!event.isTrusted || DOCUMENT_HIDDEN(document)) return;
-      visibilityWatched = false;
-      EVENT_TARGET_REMOVE(g, 'visibilitychange', onVisible);
+    function onVisible() {
+      if (DOCUMENT_HIDDEN(document)) return;
+      if (visObserver) { NATIVE_DISCONNECT(visObserver); visObserver = null; }
       schedule();
     }
     function watchVisible() {
-      if (visibilityWatched || !active || ended) return;
-      visibilityWatched = true;
-      EVENT_TARGET_ADD(g, 'visibilitychange', onVisible);
+      if (visObserver || !active || ended) return;
+      visObserver = new Native(onVisible);
+      NATIVE_OBSERVE(visObserver, { type: 'visibility-state' });
     }
     function scan() {
       scheduled = false;
@@ -303,6 +304,7 @@
         schedule();
         return;
       }
+      var fcpUnchanged = native.paintUnchanged() && (!found || (found[0] & 2) === 0);
       values = new SAFE_MAP(); paintedOnes = new SAFE_MAP();
       if (found) waiting = collect(candidates, found);
       else walk(candidates, new SAFE_MAP());
@@ -322,12 +324,11 @@
       if (best && !ended) {
         largest = best.size;
         var renderTime = now;
-        if (buffer.length === 0 && !mutatedAfterFcp && PERF_BY_NAME && PERF && ORIG_START_TIME) {
+        if (buffer.length === 0 && fcpUnchanged && PERF_BY_NAME && PERF && ORIG_START_TIME) {
           var fcps = PERF_BY_NAME(PERF, 'first-contentful-paint', 'paint');
           if (fcps.length > 0) {
             var fcpTime = REFLECT_APPLY(ORIG_START_TIME, fcps[0], []);
-            var bestLoad = best.url ? (WEAK_MAP_GET(loads, best.element) || 0) : 0;
-            if (fcpTime >= 0 && fcpTime <= now && (hadBuffered || fcpTime >= startedAt) && (!best.url || bestLoad <= fcpTime))
+            if (fcpTime >= 0 && fcpTime <= now && (hadBuffered || fcpTime >= startedAt))
               renderTime = fcpTime;
           }
         }
@@ -380,12 +381,13 @@
       scheduled = true;
       REQUEST_ANIMATION_FRAME(function () { var wait = rested - PERFORMANCE_NOW(); SET_TIMEOUT(scan, wait > 0 ? wait : 0); });
     }
-    function end(event) { if (event.isTrusted) ended = true; }
-    function onMutation() {
-      if (!mutatedAfterFcp && buffer.length === 0 && PERF_BY_NAME && PERF && PERF_BY_NAME(PERF, 'first-contentful-paint', 'paint').length > 0)
-        mutatedAfterFcp = true;
-      schedule();
+    function end(event) {
+      if (event.isTrusted) {
+        ended = true;
+        if (visObserver) { NATIVE_DISCONNECT(visObserver); visObserver = null; }
+      }
     }
+    function onMutation() { schedule(); }
     function start() {
       if (active) return;
       active = true;
