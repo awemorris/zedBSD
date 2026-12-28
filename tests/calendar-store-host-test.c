@@ -10,7 +10,8 @@
  * other programs put in its folders -- with an alarm inside, in a file not
  * named after the UID, without a UID, several in one file, too long to be
  * read whole -- are read, kept and removed without losing or doubling one,
- * and a write that fails leaves the file that was there.
+ * a change keeps the lines the store does not hold, and a write that fails
+ * leaves the file that was there.
  */
 
 #include "userland/desktop/calendar/calendar.h"
@@ -21,6 +22,7 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 /* The longest file the test reads back. */
@@ -150,12 +152,18 @@ test_find(
 	return -1;
 }
 
-/* Saves an item under a new title and calendar; returns the store's answer. */
+/*
+ * Saves an item under a title, a calendar and times (minutes of the day; -1
+ * keeps its own), as the editor does: an end before the start is the start.
+ * Returns the store's answer.
+ */
 static int
-test_save(
+test_change(
 	long index,
 	const char *title,
-	enum cal_list list)
+	enum cal_list list,
+	int start,
+	int end)
 {
 	const struct cal_item *items;
 	struct cal_item item;
@@ -169,7 +177,23 @@ test_save(
 	item.text = NULL;
 	item.list = list;
 	(void)snprintf(item.title, sizeof(item.title), "%s", title);
+	if (start >= 0)
+		item.start = start;
+	if (end >= 0)
+		item.end = end;
+	if (!item.all_day && item.end < item.start)
+		item.end = item.start;
 	return cal_store_save_event(index, &item, &kept);
+}
+
+/* Saves an item under a new title and calendar; returns the store's answer. */
+static int
+test_save(
+	long index,
+	const char *title,
+	enum cal_list list)
+{
+	return test_change(index, title, list, -1, -1);
 }
 
 /* An event's file as another program writes it. */
@@ -268,6 +292,277 @@ test_move(void)
 	CHECK(test_find("Of home") >= 0);
 }
 
+/* Reads a file under the case's root without its DTSTAMP lines (the time it was written). */
+static const char *
+test_read(
+	const char *name)
+{
+	static char read_back[TEST_FILE_MAX];
+	char *stamp;
+	char *after;
+	size_t length;
+	FILE *file;
+
+	read_back[0] = '\0';
+	file = fopen(test_path(name), "r");
+	if (file == NULL)
+		return read_back;
+	length = fread(read_back, 1U, sizeof(read_back) - 1U, file);
+	(void)fclose(file);
+	read_back[length] = '\0';
+	for (;;) {
+		stamp = strstr(read_back, "DTSTAMP:");
+		if (stamp == NULL)
+			break;
+		after = strchr(stamp, '\n');
+		if (after == NULL)
+			break;
+		memmove(stamp, after + 1, strlen(after + 1) + 1U);
+	}
+
+	return read_back;
+}
+
+/* Reports whether a file holds exactly a text, its DTSTAMP lines apart; prints it when not. */
+static int
+test_became(
+	const char *name,
+	const char *text)
+{
+	const char *read_back;
+
+	read_back = test_read(name);
+	if (strcmp(read_back, text) == 0)
+		return 1;
+	printf("--- %s holds:\n%s--- instead of:\n%s---\n", name, read_back, text);
+	return 0;
+}
+
+/* A calendar of one file around its components. */
+#define CALENDAR(body) "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Other//EN\r\n" body "END:VCALENDAR\r\n"
+
+/* A time zone as other programs put it in a file. */
+#define ZONE "BEGIN:VTIMEZONE\r\nTZID:Asia/Tokyo\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n" \
+	"TZOFFSETFROM:+0900\r\nTZOFFSETTO:+0900\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+
+/* The lines of an event the store does not hold, before its alarm, and the alarm. */
+#define OTHERS "DESCRIPTION:A long line that another program folded in two so that it\r\n  stays short\r\n" \
+	"LOCATION:Room 1\r\nATTENDEE;CN=\"A: B\":mailto:a@example.org\r\nX-EXTRA:1\r\nSEQUENCE:3\r\n"
+#define ALARM "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nSUMMARY:Alarm\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n"
+
+/* A change keeps every line the store does not hold, and the lines of values not changed. */
+static void
+test_kept_lines(void)
+{
+	test_begin("kept");
+	test_put("Work/invite.ics", CALENDAR(ZONE
+		"BEGIN:VEVENT\r\nUID:kept\r\nDTSTAMP:20000101T000000Z\r\nDTSTART;TZID=Asia/Tokyo:20270108T140000\r\n"
+		"DTEND;TZID=Asia/Tokyo:20270108T150000\r\nSUMMARY;LANGUAGE=ja:Old\r\nCATEGORIES:Work,Project\r\n" OTHERS ALARM "END:VEVENT\r\n"));
+	CHECK(test_open() == 1U);
+
+	/* The title changed: only the SUMMARY is written anew, ahead of the alarm. */
+	CHECK(test_save(0, "New", CAL_WORK) == 0);
+	CHECK(test_became("Work/invite.ics", CALENDAR(ZONE
+		"BEGIN:VEVENT\r\nUID:kept\r\nDTSTART;TZID=Asia/Tokyo:20270108T140000\r\n"
+		"DTEND;TZID=Asia/Tokyo:20270108T150000\r\nCATEGORIES:Work,Project\r\n" OTHERS "SUMMARY:New\r\n" ALARM "END:VEVENT\r\n")));
+	CHECK(strstr(test_read("Work/invite.ics"), "20000101") == NULL);
+
+	/* The times changed: the zone's name stays with them, the rest stays. */
+	CHECK(test_change(0, "New", CAL_WORK, 16 * 60, 17 * 60 + 30) == 0);
+	CHECK(test_became("Work/invite.ics", CALENDAR(ZONE
+		"BEGIN:VEVENT\r\nUID:kept\r\nCATEGORIES:Work,Project\r\n" OTHERS "SUMMARY:New\r\n"
+		"DTSTART;TZID=Asia/Tokyo:20270108T160000\r\nDTEND;TZID=Asia/Tokyo:20270108T173000\r\n" ALARM "END:VEVENT\r\n")));
+
+	/* Moved: the category is the new calendar, the file goes with everything in it. */
+	CHECK(test_save(0, "New", CAL_FAMILY) == 0);
+	CHECK(!test_there("Work/invite.ics"));
+	CHECK(test_became("Family/invite.ics", CALENDAR(ZONE
+		"BEGIN:VEVENT\r\nUID:kept\r\n" OTHERS "SUMMARY:New\r\n"
+		"DTSTART;TZID=Asia/Tokyo:20270108T160000\r\nDTEND;TZID=Asia/Tokyo:20270108T173000\r\nCATEGORIES:Family\r\n" ALARM "END:VEVENT\r\n")));
+	CHECK(test_open() == 1U);
+}
+
+/* A time in UTC is written back in UTC (the test's zone is nine hours east). */
+static void
+test_utc(void)
+{
+	const struct cal_item *items;
+	size_t count;
+
+	test_begin("utc");
+	test_put("Work/utc.ics", "BEGIN:VEVENT\r\nUID:utc\r\nDTSTART:20270108T050000Z\r\nDTEND:20270108T060000Z\r\nSUMMARY:U\r\nEND:VEVENT\r\n");
+	CHECK(test_open() == 1U);
+	items = cal_items(&count);
+	CHECK(count == 1U && items[0].start == 14 * 60);
+	CHECK(test_change(0, "U", CAL_WORK, 16 * 60, 17 * 60) == 0);
+	CHECK(test_became("Work/utc.ics", "BEGIN:VEVENT\r\nUID:utc\r\nSUMMARY:U\r\nDTSTART:20270108T070000Z\r\nDTEND:20270108T080000Z\r\nEND:VEVENT\r\n"));
+	CHECK(test_open() == 1U);
+	items = cal_items(&count);
+	CHECK(count == 1U && items[0].start == 16 * 60 && items[0].end == 17 * 60);
+}
+
+/* A file whose times cannot be changed: the title and the calendar can, the times cannot. */
+static void
+test_times_refused(
+	const char *name,
+	const char *lines)
+{
+	static char text[4096];
+
+	test_begin(name);
+	(void)snprintf(text, sizeof(text), "BEGIN:VEVENT\r\nUID:r\r\n%sSUMMARY:R\r\nEND:VEVENT\r\n", lines);
+	test_put("Work/r.ics", text);
+	CHECK(test_open() == 1U);
+	CHECK(test_change(0, "R", CAL_WORK, 16 * 60, 17 * 60) > 0);
+	CHECK(test_holds("Work/r.ics", text));
+	CHECK(test_save(0, "Renamed", CAL_WORK) == 0);
+	CHECK(strstr(test_read("Work/r.ics"), lines) != NULL);
+	CHECK(test_save(0, "Renamed", CAL_STUDY) == 0);
+	CHECK(strstr(test_read("Study/r.ics"), lines) != NULL);
+	CHECK(test_open() == 1U);
+}
+
+/* A repeating event, and one whose end is not on its day. */
+static void
+test_refused_times(void)
+{
+	test_times_refused("rrule", "DTSTART:20270108T140000\r\nDTEND:20270108T150000\r\nRRULE:FREQ=WEEKLY\r\n");
+	test_times_refused("rdate", "DTSTART:20270108T140000\r\nDTEND:20270108T150000\r\nRDATE:20270120T140000\r\n");
+	test_times_refused("exdate", "DTSTART:20270108T140000\r\nDTEND:20270108T150000\r\nEXDATE:20270115T140000\r\n");
+	test_times_refused("recurrence-id", "DTSTART:20270108T140000\r\nDTEND:20270108T150000\r\nRECURRENCE-ID:20270108T100000\r\n");
+	test_times_refused("duration", "DTSTART:20270108T140000\r\nDURATION:PT2H\r\n");
+	test_times_refused("days", "DTSTART:20270108T140000\r\nDTEND:20270110T100000\r\n");
+}
+
+/* A file that became another event's after it was read is not touched. */
+static void
+test_identity(void)
+{
+	static const char other[] = EVENT("other-uid", "Other");
+	static const char later[] = "BEGIN:VEVENT\r\nDTSTART:20270109\r\nSUMMARY:Later\r\nEND:VEVENT\r\n";
+
+	test_begin("identity");
+	test_put("Work/a.ics", EVENT("mine", "Mine"));
+	CHECK(test_open() == 1U);
+	test_put("Work/a.ics", other);
+	CHECK(test_save(0, "Changed", CAL_WORK) > 0);
+	CHECK(test_save(0, "Changed", CAL_STUDY) > 0);
+	CHECK(cal_store_delete(0) > 0);
+	CHECK(test_holds("Work/a.ics", other));
+	CHECK(!test_there("Study/a.ics"));
+
+	/* Without a UID: the day it is on. */
+	test_begin("identity-no-uid");
+	test_put("Work/a.ics", "BEGIN:VEVENT\r\nDTSTART:20270108\r\nSUMMARY:First\r\nEND:VEVENT\r\n");
+	CHECK(test_open() == 1U);
+	test_put("Work/a.ics", later);
+	CHECK(test_save(0, "Changed", CAL_WORK) > 0);
+	CHECK(cal_store_delete(0) > 0);
+	CHECK(test_holds("Work/a.ics", later));
+}
+
+/* Deleting takes the event and its changed days out of its file, and nothing else. */
+static void
+test_delete(void)
+{
+	static char text[8192];
+	static char expected[8192];
+	char prefix[121];
+
+#define SERIES "BEGIN:VEVENT\r\nUID:series\r\nDTSTART:20270108T100000\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\n"
+#define CHANGED "BEGIN:VEVENT\r\nUID:series\r\nRECURRENCE-ID:20270115T100000\r\nDTSTART:20270115T110000\r\nSUMMARY:Later\r\nEND:VEVENT\r\n"
+#define APART "BEGIN:VEVENT\r\nUID:apart\r\nDTSTART:20270120\r\nSUMMARY:Apart\r\nEND:VEVENT\r\n"
+	test_begin("delete-series");
+	test_put("Work/s.ics", CALENDAR(ZONE SERIES APART CHANGED));
+	CHECK(test_open() == 1U);
+	CHECK(cal_store_delete(0) == 0);
+	CHECK(test_became("Work/s.ics", CALENDAR(ZONE APART)));
+	CHECK(test_open() == 1U);
+	CHECK(test_find("Apart") == 0);
+
+	/* Only the time zone left: the file goes. */
+	CHECK(cal_store_delete(0) == 0);
+	CHECK(!test_there("Work/s.ics"));
+	CHECK(test_open() == 0U);
+
+	/* Without a UID only the one read goes. */
+	test_begin("delete-no-uid");
+	test_put("Work/n.ics", CALENDAR("BEGIN:VEVENT\r\nDTSTART:20270108\r\nSUMMARY:One\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nDTSTART:20270108\r\nSUMMARY:Two\r\nEND:VEVENT\r\n"));
+	CHECK(test_open() == 1U);
+	CHECK(cal_store_delete(0) == 0);
+	CHECK(test_became("Work/n.ics", CALENDAR("BEGIN:VEVENT\r\nDTSTART:20270108\r\nSUMMARY:Two\r\nEND:VEVENT\r\n")));
+
+	/* UIDs that differ only far in are two events. */
+	test_begin("delete-long-uid");
+	memset(prefix, 'u', sizeof(prefix) - 1U);
+	prefix[sizeof(prefix) - 1U] = '\0';
+	(void)snprintf(text, sizeof(text), "BEGIN:VEVENT\r\nUID:%s-1\r\nDTSTART:20270108\r\nSUMMARY:One\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:%s-2\r\nDTSTART:20270109\r\nSUMMARY:Two\r\nEND:VEVENT\r\n", prefix, prefix);
+	(void)snprintf(expected, sizeof(expected), "BEGIN:VEVENT\r\nUID:%s-2\r\nDTSTART:20270109\r\nSUMMARY:Two\r\nEND:VEVENT\r\n", prefix);
+	test_put("Work/l.ics", text);
+	CHECK(test_open() == 1U);
+	CHECK(cal_store_delete(0) == 0);
+	CHECK(test_became("Work/l.ics", expected));
+}
+
+/* Added lines end as the file's do, and a file that would grow past what is read is left. */
+static void
+test_line_ends(void)
+{
+	static char long_text[TEST_FILE_MAX];
+	char title[128];
+	size_t at;
+
+	test_begin("line-ends");
+	test_put("Work/lf.ics", "BEGIN:VEVENT\nUID:lf\nDTSTART:20270108T140000\nDTEND:20270108T150000\nSUMMARY:L\nLOCATION:a\n b\nEND:VEVENT\n");
+	CHECK(test_open() == 1U);
+	CHECK(test_change(0, "Changed", CAL_WORK, 16 * 60, 17 * 60) == 0);
+	CHECK(test_became("Work/lf.ics", "BEGIN:VEVENT\nUID:lf\nLOCATION:a\n b\nDTSTART:20270108T160000\nDTEND:20270108T170000\nSUMMARY:Changed\nEND:VEVENT\n"));
+
+	/* A title longer than a line is folded with the file's line ends too. */
+	memset(title, 't', sizeof(title) - 1U);
+	title[sizeof(title) - 1U] = '\0';
+	CHECK(test_save(0, title, CAL_WORK) == 0);
+	CHECK(strchr(test_read("Work/lf.ics"), '\r') == NULL);
+	CHECK(test_open() == 1U);
+	CHECK(test_find(title) == 0);
+
+	test_begin("grown");
+	at = (size_t)snprintf(long_text, sizeof(long_text), "BEGIN:VEVENT\r\nUID:big\r\nDTSTART:20270108\r\nSUMMARY:B\r\n");
+	while (at < 65450U)
+		at += (size_t)snprintf(long_text + at, sizeof(long_text) - at, "X-A:0123456789012345678901234567890123456789\r\n");
+	(void)snprintf(long_text + at, sizeof(long_text) - at, "END:VEVENT\r\n");
+	test_put("Work/big.ics", long_text);
+	CHECK(test_open() == 1U);
+	CHECK(test_save(0, title, CAL_WORK) > 0);
+	CHECK(test_holds("Work/big.ics", long_text));
+}
+
+/* A rewrite that fails leaves a file of several events as it was. */
+static void
+test_failed_rewrite(void)
+{
+	static const char text[] = CALENDAR("BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20270108\r\nSUMMARY:A\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:b\r\nDTSTART:20270109\r\nSUMMARY:B\r\nEND:VEVENT\r\n");
+	struct rlimit limit;
+	struct rlimit small;
+
+	test_begin("failed-rewrite");
+	test_put("Work/two.ics", text);
+	CHECK(test_open() == 1U);
+	CHECK(getrlimit(RLIMIT_FSIZE, &limit) == 0);
+	small = limit;
+	small.rlim_cur = 20;
+	(void)signal(SIGXFSZ, SIG_IGN);
+	CHECK(setrlimit(RLIMIT_FSIZE, &small) == 0);
+	CHECK(cal_store_delete(0) > 0);
+	CHECK(test_save(0, "Changed", CAL_WORK) > 0);
+	CHECK(setrlimit(RLIMIT_FSIZE, &limit) == 0);
+	CHECK(test_holds("Work/two.ics", text));
+	CHECK(test_find("A") == 0);
+}
+
 /* A file the store would cut is left as it is: neither written over nor removed. */
 static void
 test_left(
@@ -294,21 +589,29 @@ test_several(void)
 	static char long_text[TEST_FILE_MAX];
 	size_t at;
 
-	test_left("two-events", "Work/calendar.ics",
-		"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:one\r\nDTSTART:20270108\r\nSUMMARY:One\r\nEND:VEVENT\r\n"
-		"BEGIN:VEVENT\r\nUID:two\r\nDTSTART:20270109\r\nSUMMARY:Two\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+#define FIRST_EVENT "BEGIN:VEVENT\r\nUID:one\r\nDTSTART:20270108\r\nSUMMARY:One\r\nEND:VEVENT\r\n"
+#define SECOND_EVENT "BEGIN:VEVENT\r\nUID:two\r\nDTSTART:20270109\r\nSUMMARY:Two\r\nX-B:2\r\nEND:VEVENT\r\n"
+#define TO_DO "BEGIN:VTODO\r\nUID:todo\r\nSUMMARY:Buy\r\nEND:VTODO\r\n"
+	test_begin("two-events");
+	test_put("Work/calendar.ics", CALENDAR(TO_DO FIRST_EVENT SECOND_EVENT));
+	CHECK(test_open() == 1U);
 
-	/* A repeating event with one day of it changed, named after its UID. */
-	test_left("exception", "Work/series.ics",
-		"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:series\r\nDTSTART:20270108T100000\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:Weekly\r\n"
-		"END:VEVENT\r\nBEGIN:VEVENT\r\nUID:series\r\nRECURRENCE-ID:20270115T100000\r\nDTSTART:20270115T110000\r\n"
-		"SUMMARY:Weekly, later\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+	/* Moving the file would move the others too: refused. */
+	CHECK(test_save(0, "One", CAL_PERSONAL) > 0);
+	CHECK(test_holds("Work/calendar.ics", CALENDAR(TO_DO FIRST_EVENT SECOND_EVENT)));
 
-	test_left("to-do", "Work/both.ics",
-		"BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:todo\r\nSUMMARY:Buy\r\nEND:VTODO\r\n"
-		"BEGIN:VEVENT\r\nUID:event\r\nDTSTART:20270108\r\nSUMMARY:One\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+	/* Changed: the others stay as they are. */
+	CHECK(test_save(0, "Changed", CAL_WORK) == 0);
+	CHECK(test_became("Work/calendar.ics", CALENDAR(TO_DO
+		"BEGIN:VEVENT\r\nUID:one\r\nDTSTART:20270108\r\nSUMMARY:Changed\r\nEND:VEVENT\r\n" SECOND_EVENT)));
 
-	/* An alarm never closed: the lines after it were not read. */
+	/* Deleted: the others stay, and the next is the file's event. */
+	CHECK(cal_store_delete(0) == 0);
+	CHECK(test_became("Work/calendar.ics", CALENDAR(TO_DO SECOND_EVENT)));
+	CHECK(test_open() == 1U);
+	CHECK(test_find("Two") == 0);
+
+	/* An alarm never closed: where the event ends is not known. */
 	test_left("open-alarm", "Work/broken.ics",
 		"BEGIN:VEVENT\r\nUID:broken\r\nDTSTART:20270108\r\nBEGIN:VALARM\r\nSUMMARY:Hidden\r\nEND:VEVENT\r\n");
 
@@ -398,6 +701,14 @@ test_memo(void)
 	CHECK(test_open() == 1U);
 	CHECK(cal_store_delete(0) == 0);
 	CHECK(test_open() == 0U);
+
+	/* A memo of another program: its words stay with a new title. */
+	test_put("Memos/other.ics", "BEGIN:VJOURNAL\r\nUID:m\r\nDTSTART;VALUE=DATE:20270108\r\nSUMMARY:M\r\n"
+		"DESCRIPTION:Words\r\nCATEGORIES:x\r\nEND:VJOURNAL\r\n");
+	CHECK(test_open() == 1U);
+	CHECK(test_save(0, "Renamed", CAL_WORK) == 0);
+	CHECK(test_became("Memos/other.ics", "BEGIN:VJOURNAL\r\nUID:m\r\nDTSTART;VALUE=DATE:20270108\r\n"
+		"DESCRIPTION:Words\r\nCATEGORIES:x\r\nSUMMARY:Renamed\r\nEND:VJOURNAL\r\n"));
 }
 
 /* Runs the cases in the folder given. */
@@ -410,6 +721,10 @@ main(
 		return 2;
 	test_folder = argv[1];
 
+	/* A zone nine hours east, so that the times in UTC are the same everywhere. */
+	(void)setenv("TZ", "JST-9", 1);
+	tzset();
+
 	test_alarm();
 	test_named();
 	test_no_uid();
@@ -417,6 +732,13 @@ main(
 	test_several();
 	test_failed_write();
 	test_memo();
+	test_kept_lines();
+	test_utc();
+	test_refused_times();
+	test_identity();
+	test_delete();
+	test_line_ends();
+	test_failed_rewrite();
 	cal_store_close();
 
 	if (test_failures != 0U) {
