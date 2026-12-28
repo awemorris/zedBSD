@@ -10,6 +10,11 @@
  * the host: the lease count and the return it plans, the flips that move the
  * console off the display, when a return is due, the walk's verdict from the
  * devices' answers, and the reasons logged once.
+ *
+ * Build and run from the top of the tree:
+ *
+ *   cc -std=gnu11 -Wall -Wextra -Werror -DKERN_USER_ABI_LP64 -Iinclude -Isrc \
+ *      src/drivers/gpu/tests/host-gpu-console-test.c src/drivers/gpu/gpu-console.c -o <out> && <out>
  */
 
 #include "../gpu-console.h"
