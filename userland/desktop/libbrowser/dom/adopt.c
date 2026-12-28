@@ -201,8 +201,10 @@ adopt_tree(
 {
 	struct dom_node *walk;
 	struct dom_element *element;
+	struct dom_shadow_root *shadow;
 	size_t index;
 	int status;
+	int related;
 	struct dom_document *target;
 	struct dom_element *host;
 
@@ -239,6 +241,16 @@ adopt_tree(
 				/* An image moving to another Document is scanned again when inserted into a live tree. */
 				if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) || dom_element_is(walk, DOM_NS_SVG, DOM_TAG_IMAGE))
 					dom_node_propagate_flags(walk, DOM_NODE_IMAGE_PENDING);
+			}
+
+			/* Adopting a shadow root to an unrelated Document clears its adoptedStyleSheets (template documents stay linked to their owner). */
+			if (walk->type == DOM_DOCUMENT_FRAGMENT && dom_shadow_host(walk) != NULL) {
+				shadow = (struct dom_shadow_root *)walk;
+				related = walk->document->template_owner == target || target->template_owner == walk->document;
+				if (shadow->adopted != NULL && !related) {
+					shadow->adopted = NULL;
+					shadow->sheets_stamp = dom_sheets_stamp_new();
+				}
 			}
 
 			/* Publish the owner only after all subscriptions follow the destination. */

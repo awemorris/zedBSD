@@ -294,6 +294,7 @@ static int prelude_css_animations(struct vm_realm *realm, vm_value this_value, c
 static int prelude_css_animation_control(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_mark(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_sheet_adopted_count(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fonts_declare(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fonts_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fonts_drop(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -9331,6 +9332,30 @@ prelude_sheet_adopt(
 	return status;
 }
 
+/* sheetAdoptedCount(root): the number of constructed sheets currently adopted by the document or shadow root. */
+static int
+prelude_sheet_adopted_count(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *root;
+	const struct dom_adopted *adopted;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_int32(0);
+	root = bind_node_of(js_argument(args, count, 0));
+	if (root == NULL)
+		return 0;
+	adopted = dom_adopted_sheets(root);
+	if (adopted != NULL)
+		*result = vm_value_int32((int32_t)adopted->count);
+	return 0;
+}
+
 /*
  * scriptAnimation(element, id, keyframes, duration, delay, iterations, direction, fill, easing, composite, current, state): sets what
  * an animation a script gave an element (Element.animate) of a number shows: the block of an @keyframes rule, its timing
@@ -12917,6 +12942,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "sheetAdopt", 1, prelude_sheet_adopt, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "sheetAdopt", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "sheetAdoptedCount", 1, prelude_sheet_adopted_count, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "sheetAdoptedCount", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fontsLoad", 4, prelude_fonts_load, NULL, &function);
 	if (status == 0)

@@ -6,6 +6,8 @@
   var mediaListOf = null;
   // The @import rule each sheet given by a rule.styleSheet came from (sheet to rule), for its ownerRule and media.
   var importRules = new SAFE_WEAK_MAP();
+  // The detached style elements backing constructed CSSStyleSheet instances (sheet to holder element).
+  var constructedHolders = new SAFE_WEAK_MAP();
 
   // ---- CSSOM rule objects.  The engine keeps each top-level rule of a sheet as source text (native.ruleInfo, native.ruleReplace);
   // the objects here are parsed from that text, and any change to one is written back as the rule's canonical text.
@@ -1807,7 +1809,10 @@
     });
     // A rule that cannot be one is refused here (the engine's list keeps what it can parse).
     SheetProto.insertRule = function insertRule(rule, index = undefined) {
-      var r = parseRule(String(rule));
+      var text = String(rule);
+      var r = parseRule(text);
+      if ((r.at === 'import' || /^\s*@import\b/i.test(withoutComments(text))) && WEAK_MAP_GET(constructedHolders, this) !== undefined)
+        throw new DOMException("Failed to execute 'insertRule' on 'CSSStyleSheet': @import rules are not allowed in constructed stylesheets.", 'SyntaxError');
       if (r.at === 'position-try' && !/^--[^\s,{}]+$/.test(r.prelude)) throw new DOMException('The input is not one supported CSS rule.', 'SyntaxError');
       return arguments.length > 1 ? REFLECT_APPLY(nativeInsert, this, [rule, index]) : REFLECT_APPLY(nativeInsert, this, [rule]);
     };
@@ -1958,7 +1963,7 @@
   // Constructed style sheets: new CSSStyleSheet() makes a detached style element's sheet, replaceSync() and replace() give it rules,
   // and a document's or shadow root's adoptedStyleSheets hands the sheets' holders to the engine (native.sheetAdopt).
   (function () {
-    var NativeSheet = g.CSSStyleSheet, proto, holders = new WeakMap(), C;
+    var NativeSheet = g.CSSStyleSheet, proto, C;
     if (typeof NativeSheet !== 'function' || !NativeSheet.prototype || !native.sheetMark) return;
     proto = NativeSheet.prototype;
     C = function CSSStyleSheet(options = undefined) {
@@ -1968,7 +1973,7 @@
       native.sheetMark(el);
       if (options && typeof options === 'object' && options.media !== undefined) el.setAttribute('media', String(options.media));
       sheet = el.sheet;
-      holders.set(sheet, el);
+      WEAK_MAP_SET(constructedHolders, sheet, el);
       if (options && typeof options === 'object' && options.disabled) sheet.disabled = true;
       return sheet;
     };
@@ -1977,7 +1982,7 @@
     def(g, 'CSSStyleSheet', C);
     function replaceSync(text) {
       var tmp, ts, n, i, info, a, b;
-      if (!holders.has(this)) throw new DOMException('Can only call replaceSync on constructed stylesheets', 'NotAllowedError');
+      if (WEAK_MAP_GET(constructedHolders, this) === undefined) throw new DOMException('Can only call replaceSync on constructed stylesheets', 'NotAllowedError');
       while (this.cssRules.length > 0) this.deleteRule(0);
       tmp = document.createElement('style');
       native.sheetMark(tmp);
@@ -2001,49 +2006,92 @@
     });
     // Only a sheet can be adopted (any other value throws error), and only one a script constructed for the root's document.
     function checkAdoptable(root, sheet, error) {
-      var el = holders.get(sheet);
+      var el = sheet && typeof sheet === 'object' ? WEAK_MAP_GET(constructedHolders, sheet) : undefined;
       if (el && el.ownerDocument === (root.nodeType === 9 ? root : root.ownerDocument)) return;
       if (!el) { try { native.ruleInfo(sheet, 0); } catch (e) { if (e instanceof TypeError) throw new TypeError(error); } }
       throw new DOMException(el ? 'a constructed style sheet can be adopted only by the document it was made in' : 'only a style sheet made with new CSSStyleSheet() can be adopted', 'NotAllowedError');
     }
-    function adopt(root, list) {
-      var els = [], i;
-      for (i = 0; i < list.length; i++) els.push(holders.get(list[i]));
-      REFLECT_APPLY(native.sheetAdopt, null, [root].concat(els));
+    // Writes an element directly as an own data property so Array.prototype indexed setters are never invoked.
+    function defineElem(t, idx, val) {
+      OBJECT_DEFINE_PROPERTY(t, String(idx), { __proto__: null, value: val, writable: true, enumerable: true, configurable: true });
     }
+    function adopt(root, list) {
+      var args = [], i;
+      defineElem(args, 0, root);
+      for (i = 0; i < list.length; i++) defineElem(args, i + 1, WEAK_MAP_GET(constructedHolders, list[i]));
+      REFLECT_APPLY(native.sheetAdopt, null, args);
+    }
+    // Synchronizes a backing array when native cross-document adoption cleared the shadow root's adopted sheets.
+    function syncAdopted(root, list) {
+      if (list.length > 0 && native.sheetAdoptedCount && native.sheetAdoptedCount(root) === 0) list.length = 0;
+    }
+    function isArrayIndex(k) { return typeof k === 'string' && /^(0|[1-9][0-9]*)$/.test(k); }
     function adoptedAccessor(P) {
       var store = new WeakMap(), views = new WeakMap();
       if (!P || Object.getOwnPropertyDescriptor(P, 'adoptedStyleSheets')) return;
       OBJECT_DEFINE_PROPERTY(P, 'adoptedStyleSheets', { __proto__: null,
         get: function () {
           var root = this, view = views.get(root), list;
-          if (view) return view;
+          if (view) {
+            syncAdopted(root, store.get(root));
+            return view;
+          }
           list = [];
           store.set(root, list);
           view = new SAFE_PROXY(list, {
             __proto__: null,
-            set: function (t, k, v) {
-              if (k !== 'length' && typeof k === 'string' && /^\d+$/.test(k)) checkAdoptable(root, v, "Failed to set an indexed property on 'ObservableArray': The provided value is not of type 'CSSStyleSheet'.");
-              t[k] = v;
-              adopt(root, t);
-              return true;
+            get: function (t, k, r) { syncAdopted(root, t); return REFLECT_GET(t, k, r); },
+            has: function (t, k) { syncAdopted(root, t); return REFLECT_HAS(t, k); },
+            getOwnPropertyDescriptor: function (t, k) { syncAdopted(root, t); return REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(t, k); },
+            ownKeys: function (t) { syncAdopted(root, t); return REFLECT_OWN_KEYS(t); },
+            set: function (t, k, v, r) {
+              syncAdopted(root, t);
+              if (k === 'length') { t.length = v; adopt(root, t); return true; }
+              if (isArrayIndex(k)) {
+                checkAdoptable(root, v, "Failed to set an indexed property on 'ObservableArray': The provided value is not of type 'CSSStyleSheet'.");
+                defineElem(t, k, v);
+                adopt(root, t);
+                return true;
+              }
+              return REFLECT_SET(t, k, v, r);
             },
-            deleteProperty: function (t, k) { delete t[k]; adopt(root, t); return true; }
+            defineProperty: function (t, k, desc) {
+              var ok;
+              syncAdopted(root, t);
+              if (k === 'length') {
+                if ('get' in desc || 'set' in desc) return false;
+                ok = REFLECT_DEFINE_PROPERTY(t, k, desc);
+                if (ok) adopt(root, t);
+                return ok;
+              }
+              if (isArrayIndex(k)) {
+                if ('get' in desc || 'set' in desc) return false;
+                if (!desc.configurable || !desc.enumerable || !desc.writable) return false;
+                checkAdoptable(root, desc.value, "Failed to set an indexed property on 'ObservableArray': The provided value is not of type 'CSSStyleSheet'.");
+                defineElem(t, k, desc.value);
+                adopt(root, t);
+                return true;
+              }
+              return REFLECT_DEFINE_PROPERTY(t, k, desc);
+            },
+            deleteProperty: function (t, k) { syncAdopted(root, t); delete t[k]; adopt(root, t); return true; }
           });
           views.set(root, view);
           return view;
         },
         set: function (v) {
-          var root = this, given = [...v], list = [], i, refused = null, view = this.adoptedStyleSheets;
+          var root = this, given = [], list = [], i, item, refused = null, view = this.adoptedStyleSheets, backing;
+          for (item of v) defineElem(given, given.length, item);
           // Any value that is not a sheet leaves the list as it was; one the document cannot adopt ends the new list.
           for (i = 0; i < given.length; i++) {
             try { checkAdoptable(root, given[i], "Failed to set the 'adoptedStyleSheets' property: Failed to convert value to 'CSSStyleSheet'."); }
             catch (e) { if (e instanceof TypeError) throw e; refused = refused || e; }
-            if (!refused) list.push(given[i]);
+            if (!refused) defineElem(list, list.length, given[i]);
           }
-          store.get(root).length = 0;
-          for (i = 0; i < list.length; i++) store.get(root).push(list[i]);
-          adopt(root, store.get(root));
+          backing = store.get(root);
+          backing.length = 0;
+          for (i = 0; i < list.length; i++) defineElem(backing, i, list[i]);
+          adopt(root, backing);
           if (refused) throw refused;
         },
         configurable: true, enumerable: true
