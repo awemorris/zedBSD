@@ -635,6 +635,7 @@ int ja_convert_open(struct ja_convert **convert, const struct ja_model *model);
 void ja_convert_free(struct ja_convert *convert);
 void ja_convert_clear_scratch(struct ja_convert *convert);
 size_t ja_convert_split(struct ja_core *core, const struct ja_text *text, size_t start, const struct ja_left *left, struct ja_span *spans, size_t max);
+size_t ja_convert_choose_spans(const struct ja_text *text, size_t start, const struct ja_left *left, const struct ja_span *dict_spans, size_t dict_count, const struct ja_span *table_spans, size_t table_count, struct ja_span *spans, size_t max);
 void ja_convert_candidates(struct ja_core *core, const struct ja_text *text, enum ja_span_source source, const struct ja_left *left, uint32_t right, size_t limit, struct ja_segment *segment);
 enum ja_span_source ja_convert_span_source(struct ja_core *core, const struct ja_text *text, size_t start, size_t end);
 bool ja_convert_add_candidate(struct ja_core *core, const struct ja_text *text, struct ja_segment *segment, const char *candidate, size_t length);
