@@ -121,6 +121,7 @@ kwl_settings_tick(struct kwl_server *server)
 }
 void kwl_system_tick(struct kwl_server *server) { (void)server; }
 void kwl_ime_tick(struct kwl_server *server, uint64_t now) { (void)server; (void)now; }
+void kwl_input_mode_tick(struct kwl_server *server) { (void)server; }
 int kwl_netdisp_rdp_fd(const struct kwl_server *server) { (void)server; return -1; }
 size_t kwl_os_poll_count(const struct kwl_server *server) { (void)server; return 0U; }
 void kwl_os_poll_fill(struct kwl_server *server, struct pollfd *descriptors) { (void)server; (void)descriptors; }

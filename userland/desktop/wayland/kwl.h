@@ -410,6 +410,9 @@ enum kwl_kind {
 	/* kl_security_key_manager_v1 and its requests (key-ask-request.c, key-ask.c). */
 	KWL_SECURITY_KEY_MANAGER,
 	KWL_SECURITY_KEY_REQUEST,
+	/* kl_input_mode_manager_v1 and a text input's kl_input_mode_v1 (input-mode.c). */
+	KWL_INPUT_MODE_MANAGER,
+	KWL_INPUT_MODE,
 };
 
 /*

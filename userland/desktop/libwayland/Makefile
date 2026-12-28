@@ -24,6 +24,7 @@ LIBWAYLAND_SOURCES := userland/desktop/libwayland/client.c \
 	userland/desktop/libwayland/virtual-keyboard-protocol.c \
 	userland/desktop/libwayland/ime-status-protocol.c \
 	userland/desktop/libwayland/keyboard-inset-protocol.c \
+	userland/desktop/libwayland/input-mode-protocol.c \
 	userland/desktop/libwayland/edit-protocol.c \
 	userland/desktop/libwayland/activation-protocol.c \
 	userland/desktop/libwayland/content-type-protocol.c \

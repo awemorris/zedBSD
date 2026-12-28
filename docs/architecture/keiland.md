@@ -112,8 +112,42 @@ extensions, for example:
 | `kl_edit_manager_v1` | Editing operations (copy, paste, select all) that the system UI can ask a window to perform |
 | `kl_keyboard_inset_manager_v1` | How much of a window the on-screen keyboard covers, so the window can keep the caret in view |
 | `kl_ime_status_manager_v1` | The input method's state (language, mode) for the system bar's indicator, and the on-screen keyboard's predictions: the compositor asks for the words a reading starts and has the word chosen learned (version 2) |
+| `kl_input_mode_manager_v1` | What the keys type in a text input now (the [input mode](#input-mode-of-a-text-input)), so that the application can show it |
 | `kl_theme_v1` | The desktop's appearance, light or dark, the accent the user chose (version 2) and the theme's colours (version 3): told when a client binds it and again whenever the user changes them, so that applications draw in them and redraw when they change |
 | `kl_security_key_manager_v1` | A sign-in or registration with a security key (WebAuthn): the compositor shows its own dialog and speaks to the key; the application gets only the result |
+
+### Input mode of a text input
+
+`kl_input_mode_manager_v1.get_mode` makes a `kl_input_mode_v1` for one of the
+client's `zwp_text_input_v3` objects. The compositor sends it `mode` when it is
+made (0 included) and then each time the value changes, compared once a pass of
+its main loop. A value a client does not know is to be taken as 0.
+
+| Value | What the keys type |
+| --- | --- |
+| 0, direct | The characters themselves |
+| 1, kana | Kana, which the input method converts |
+| 2, compose | Another language's input method composes |
+
+The value is 0 when there is no input method, it has not started or it is passed
+by, or it does not serve that text input (a secret field, the lock screen, App
+Home, or the compositor's own field having the keyboard). Otherwise the
+language chosen decides:
+
+| Language ID | Value |
+| --- | --- |
+| `direct`, `skk-wide`, `skk-latin` | 0 |
+| `ja`, `skk`, `skk-katakana` | 1 |
+| `zh` and every other | 2 |
+
+The language chosen is the one the compositor last asked the input method for
+(`kl_ime_status_v1.select`) while the answer is awaited, else the one the input
+method told. The input method answers each `select` with exactly one
+`language`, also for an ID it does not have and for the language it has
+already; the compositor relies on this.  An input method passed by is only
+late: its answers are still awaited, and are forgotten only when it is gone.
+
+The object is told nothing more once its text input is destroyed.
 
 **These extensions are not an application interface.** An application never
 binds them itself. libkeiland wraps every one of them, and the protocols are

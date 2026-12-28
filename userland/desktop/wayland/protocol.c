@@ -28,6 +28,7 @@
 #include "tablet.h"
 #include "ime.h"
 #include "activation.h"
+#include "input-mode.h"
 #include <unistd.h>
 #include <errno.h>
 #include <stdio.h>
@@ -113,6 +114,7 @@ static const struct kwl_global globals[] = {
 	{ 31, "wp_fractional_scale_manager_v1", 1, KWL_FRACTIONAL_SCALE_MANAGER },
 	{ 32, "zxdg_output_manager_v1", 3, KWL_XDG_OUTPUT_MANAGER },
 	{ 33, KL_SECURITY_KEY_MANAGER_NAME, KL_SECURITY_KEY_MANAGER_VERSION, KWL_SECURITY_KEY_MANAGER },
+	{ 34, "kl_input_mode_manager_v1", 1, KWL_INPUT_MODE_MANAGER },
 };
 
 static void global_identity(const struct kwl_global *global, const char **interface, uint32_t *version);
@@ -387,6 +389,11 @@ kwl_dispatch(
 	case KWL_KEYBOARD_INSET:
 		/* The keyboard inset (inset.c, ws102-p015). */
 		error = kwl_inset_request(object, opcode, bytes, size);
+		break;
+	case KWL_INPUT_MODE_MANAGER:
+	case KWL_INPUT_MODE:
+		/* What the keys type in a text input (input-mode.c). */
+		error = kwl_input_mode_request(object, opcode, bytes, size);
 		break;
 	case KWL_EDIT_MANAGER:
 	case KWL_EDIT:
