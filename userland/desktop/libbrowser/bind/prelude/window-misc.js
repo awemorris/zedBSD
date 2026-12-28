@@ -347,7 +347,7 @@
       'background-sync': ['granted', 'background_sync'], 'persistent-storage': ['prompt', 'durable_storage'],
       'accelerometer': ['granted', 'sensors'], 'gyroscope': ['granted', 'sensors'], 'magnetometer': ['granted', 'sensors'],
       'screen-wake-lock': ['granted', 'screen_wake_lock'], 'display-capture': ['prompt', 'display_capture'],
-      'clipboard-read': ['denied', 'clipboard_read'], 'clipboard-write': ['granted', 'clipboard_write'],
+      'clipboard-read': ['prompt', 'clipboard_read'], 'clipboard-write': ['granted', 'clipboard_write'],
       'payment-handler': ['granted', 'payment_handler'], 'idle-detection': ['prompt', 'idle_detection'],
       'periodic-background-sync': ['denied', 'periodic_background_sync'], 'storage-access': ['granted', 'storage-access'],
       'window-management': ['prompt', 'window-management'], 'local-fonts': ['prompt', 'local_fonts'],
@@ -361,6 +361,8 @@
     var FAILED = "Failed to execute 'query' on 'Permissions': ", READ_NAME = "Failed to read the 'name' property from 'PermissionDescriptor': ";
     var KEYS = REGISTRY, token = {}, permissions = null, SAFE_EVENT_TARGET = EventTarget;
     function Permissions() { throw illegalConstructor('Permissions', new.target); }
+    // The state of clipboard-read, which the person changes: a status of it asks its window each time it is read.
+    function clipboardReadState() { return native.clipboardReadState(); }
     function status(self) {
       var s = WEAK_MAP_GET(KEYS, self);
       if (s === undefined || s.kind !== 'PermissionStatus') throw new SAFE_TYPE_ERROR('Illegal invocation');
@@ -371,7 +373,7 @@
       var self;
       if (new.target === undefined || arguments[0] !== token) throw illegalConstructor('PermissionStatus', new.target);
       self = REFLECT_CONSTRUCT(SAFE_EVENT_TARGET, [], new.target);
-      WEAK_MAP_SET(KEYS, self, { kind: 'PermissionStatus', state: arguments[1], name: arguments[2] });
+      WEAK_MAP_SET(KEYS, self, { kind: 'PermissionStatus', state: arguments[1], name: arguments[2], live: arguments[3] || null });
       return self;
     }][0];
     OBJECT_DEFINE_PROPERTY(PermissionStatus, 'name', { __proto__: null, value: 'PermissionStatus' });
@@ -379,7 +381,7 @@
       __proto__: null,
       value: OBJECT_CREATE(SAFE_EVENT_TARGET.prototype, {
         name: { get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get name() { return status(this).name; } }, 'name').get, enumerable: true, configurable: true },
-        state: { get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get state() { return status(this).state; } }, 'state').get, enumerable: true, configurable: true }
+        state: { get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get state() { var s = status(this); return s.live === null ? s.state : s.live(); } }, 'state').get, enumerable: true, configurable: true }
       }),
       writable: false
     });
@@ -424,7 +426,9 @@
     NAVIGATOR_STATE.permissions = function () {
       if (permissions === null) {
         permissions = OBJECT_CREATE(Permissions.prototype);
-        WEAK_MAP_SET(KEYS, permissions, { kind: 'Permissions', status: function (state, name) { return new PermissionStatus(token, state, name); } });
+        WEAK_MAP_SET(KEYS, permissions, { kind: 'Permissions', status: function (state, name) {
+          return new PermissionStatus(token, state, name, name === 'clipboard_read' ? clipboardReadState : null);
+        } });
       }
       return permissions;
     };

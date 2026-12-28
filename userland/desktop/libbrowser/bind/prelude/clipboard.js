@@ -3,9 +3,10 @@
 // SPDX-License-Identifier: Zlib
 
   // ---- The clipboard: DataTransfer and its items, ClipboardEvent, ClipboardItem, navigator.clipboard, and the copy, cut and selectAll of
-  // execCommand.  What was pasted reaches a page only through the clipboardData of the paste event the person's own paste fires: the
-  // browser calls the hook below for the event, with what was pasted in a read-only DataTransfer, and once the dispatch has returned the
-  // DataTransfer is emptied and stays so.  Nothing here asks for the clipboard's contents: the natives have no call that gives them.
+  // execCommand.  What was pasted reaches a page through the clipboardData of the paste event the person's own paste fires: the browser
+  // calls the hook below for the event, with what was pasted in a read-only DataTransfer, and once the dispatch has returned the
+  // DataTransfer is emptied and stays so.  A script also reads the clipboard with navigator.clipboard.read and readText, once the person
+  // has let it (the native clipboardRead asks and gives what was read).
   // The system's clipboard has text/plain, text/html, image/png and image/svg+xml; every other type a page gives goes together into one
   // item of WEB_DATA (JSON: "event", what setData gave, by type; "web", the web custom formats of clipboard.write, one character for
   // each byte), so that a page cannot name a type of the system's own.
@@ -19,6 +20,16 @@
     // What decodes the picture of an image/png that clipboard.write is given.
     var BITMAP = g.createImageBitmap, BITMAP_CLOSE = typeof g.ImageBitmap === 'function' ? UNCURRY(g.ImageBitmap.prototype.close) : null;
     var WEB_DATA = 'application/x-keiland-web-data';
+    // What a read makes a web custom format's bytes of, and what it cleans HTML with, taken before a page can replace them.
+    var UINT8 = Uint8Array, CHAR_CODE_AT = UNCURRY(String.prototype.charCodeAt);
+    function nodeGet(name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, name).get); }
+    function elementGet(name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, name).get); }
+    var NODE_FIRST = nodeGet('firstChild'), NODE_NEXT = nodeGet('nextSibling');
+    var NODE_INSERT = UNCURRY(g.Node.prototype.insertBefore), NODE_REMOVE = UNCURRY(g.Node.prototype.removeChild);
+    var LOCAL_NAME = elementGet('localName'), INNER_HTML = elementGet('innerHTML');
+    var ATTRIBUTE_NAMES = UNCURRY(g.Element.prototype.getAttributeNames), GET_ATTRIBUTE = UNCURRY(g.Element.prototype.getAttribute);
+    var REMOVE_ATTRIBUTE = UNCURRY(g.Element.prototype.removeAttribute);
+    var DOCUMENT_BODY = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Document.prototype, 'body').get);
 
     function of(map, self) { var s = WEAK_MAP_GET(map, self); if (s === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation'); return s; }
     // Appends without a setter a page may have put on Array.prototype.
@@ -319,20 +330,142 @@
     tag(ClipboardItem, 'ClipboardItem');
     def(g, 'ClipboardItem', ClipboardItem);
 
+    // ---- The HTML a read gives a page, cleaned of what could run: the elements that load or run go (noscript too, whose content a
+    // page's own parse would read otherwise), a form leaves what it holds in its place, and the attributes that run script go.  The text
+    // is parsed into a document that runs nothing.
+    var DROPPED = { __proto__: null, script: 1, noscript: 1, object: 1, embed: 1, base: 1, link: 1, meta: 1, title: 1, template: 1 };
+    var URL_ATTRIBUTES = { __proto__: null, href: 1, 'xlink:href': 1, action: 1, formaction: 1 };
+    // The node after node in the tree of root, past node's own children.
+    function following(node, root) {
+      var next;
+      while (node !== root) {
+        next = NODE_NEXT(node);
+        if (next !== null) return next;
+        node = NODE_PARENT(node);
+      }
+      return null;
+    }
+    // Whether an attribute's value is a javascript: URL: the URL parser passes over spaces and controls, so they are not counted.
+    function scriptUrl(value) {
+      var text = '', i;
+      for (i = 0; i < value.length && text.length < 11; i++) if (value[i] > ' ') text += value[i];
+      return STRING_TO_LOWER_CASE(text) === 'javascript:';
+    }
+    function cleanAttributes(element, name) {
+      var names = ATTRIBUTE_NAMES(element), attribute, i;
+      for (i = 0; i < names.length; i++) {
+        attribute = STRING_TO_LOWER_CASE(names[i]);
+        if (STRING_SLICE(attribute, 0, 2) === 'on' || (name === 'iframe' && attribute === 'srcdoc') || (URL_ATTRIBUTES[attribute] === 1 && scriptUrl(GET_ATTRIBUTE(element, names[i]))))
+          REMOVE_ATTRIBUTE(element, names[i]);
+      }
+    }
+    // What the body of the text's document holds, cleaned.
+    function cleanHtml(text) {
+      var made = native.parseDocument(text, 'text/html', false), body, node, next, child, name;
+      body = made === null ? null : DOCUMENT_BODY(made);
+      if (body === null) return '';
+      for (node = NODE_FIRST(body); node !== null; node = next) {
+        if (NODE_KIND(node) !== 1) { next = following(node, body); continue; }
+        name = STRING_TO_LOWER_CASE(LOCAL_NAME(node));
+        if (DROPPED[name] === 1) {
+          next = following(node, body);
+          NODE_REMOVE(NODE_PARENT(node), node);
+        } else if (name === 'form') {
+          next = NODE_FIRST(node);
+          if (next === null) next = following(node, body);
+          while ((child = NODE_FIRST(node)) !== null) NODE_INSERT(NODE_PARENT(node), child, node);
+          NODE_REMOVE(NODE_PARENT(node), node);
+        } else {
+          cleanAttributes(node, name);
+          next = NODE_FIRST(node);
+          if (next === null) next = following(node, body);
+        }
+      }
+      return INNER_HTML(body);
+    }
+
+    // ---- What clipboard.read and readText give.
+    var READ_ORDER = ['text/plain', 'text/html', 'image/png'];
+    // Asks for the clipboard's forms (all of them, or the plain text) and gives what take makes of them, by type.
+    function ask(name, all, take) {
+      return new SAFE_PROMISE(function (resolve, reject) {
+        var why;
+        function settle(failure) {
+          var forms = { __proto__: null }, i;
+          if (failure !== null) { reject(refusal(name, failure)); return; }
+          for (i = 1; i + 1 < arguments.length; i += 2) forms[arguments[i]] = arguments[i + 1];
+          try { resolve(take(forms)); } catch (e) { reject(e); }
+        }
+        why = native.clipboardRead(settle, all);
+        if (why !== null) reject(refusal(name, why));
+      });
+    }
+    // The web custom formats of web data (its "web" member, one character for each byte), each handed to add.  Web data that does not
+    // read as such, and a member that is no web custom format or no string, are passed over.
+    function addWeb(form, add) {
+      var web, keys, value, bytes, i, j;
+      if (form === undefined) return;
+      try { web = own(JSON_PARSE(form), 'web'); } catch (e) { return; }
+      if (typeof web !== 'object' || web === null) return;
+      keys = REFLECT_OWN_KEYS(web);
+      for (i = 0; i < keys.length; i++) {
+        value = own(web, keys[i]);
+        if (typeof keys[i] !== 'string' || typeof value !== 'string' || STRING_SLICE(keys[i], 0, 4) !== 'web ' || !supported(keys[i])) continue;
+        bytes = new UINT8(value.length);
+        for (j = 0; j < value.length; j++) bytes[j] = CHAR_CODE_AT(value, j);
+        add(keys[i], bytes);
+      }
+    }
+    // The ClipboardItem of what a read found: the web custom formats, then the plain text, the HTML (cleaned, unless asked for
+    // unsanitized) and the picture, each a Blob of its type.  An empty clipboard makes an item with no type, which the constructor
+    // would refuse.
+    function itemFrom(forms, unsanitized) {
+      var item = OBJECT_CREATE(ClipboardItem.prototype), types = [], values = [], type, value, i;
+      function add(type, part) { push(types, type); push(values, PROMISE_RESOLVE(native.shared.makeBlob(part, type))); }
+      addWeb(forms[WEB_DATA], add);
+      for (i = 0; i < READ_ORDER.length; i++) {
+        type = READ_ORDER[i];
+        value = forms[type];
+        if (value === undefined) continue;
+        if (type === 'text/html' && !unsanitized) value = cleanHtml(value);
+        add(type, value);
+      }
+      WEAK_MAP_SET(CLIPS, item, { types: FREEZE(types), values: values });
+      return item;
+    }
+    // read's options, converted as Web IDL converts ClipboardReadOptions: whether the HTML is wanted unsanitized, the one format that
+    // may be.
+    function unsanitizedHtml(options) {
+      var prefix = "Failed to execute 'read' on 'Clipboard': ", list, type, html = false;
+      if (options === undefined || options === null) return false;
+      if (typeof options !== 'object' && typeof options !== 'function') throw new SAFE_TYPE_ERROR(prefix + "The provided value is not of type 'ClipboardReadOptions'.");
+      list = options.unsanitized;
+      if (list === undefined) return false;
+      if (list === null || (typeof list !== 'object' && typeof list !== 'function') || typeof list[ITERATOR] !== 'function')
+        throw new SAFE_TYPE_ERROR(prefix + 'The object must have a callable @@iterator property.');
+      for (type of list) {
+        type = `${type}`;
+        if (type !== 'text/html') throw refusal('read', 'The unsanitized type ' + type + ' is not supported.');
+        html = true;
+      }
+      return html;
+    }
+
     // navigator.clipboard: in a secure context only.  Writing needs the person's activation, the focus and the frame's permission, which
-    // the native checks; reading is refused, since the browser has no way to ask the person.
+    // the native checks; reading needs the focus, the frame's permission and the person's, which the browser asks for.
     var clipboard = null;
     function Clipboard() { throw illegalConstructor('Clipboard', new.target); }
     OBJECT_SET_PROTOTYPE_OF(Clipboard.prototype, EventTarget.prototype);
     function checked(self) { if (clipboard === null || self !== clipboard) throw new SAFE_TYPE_ERROR('Illegal invocation'); }
     function refusal(name, why) { return new SAFE_DOM_EXCEPTION("Failed to execute '" + name + "' on 'Clipboard': " + why, 'NotAllowedError'); }
-    def(Clipboard.prototype, 'read', function read() {
-      try { checked(this); } catch (e) { return PROMISE_REJECT(e); }
-      return PROMISE_REJECT(refusal('read', 'Read permission denied.'));
+    def(Clipboard.prototype, 'read', function read(options = undefined) {
+      var unsanitized;
+      try { checked(this); unsanitized = unsanitizedHtml(options); } catch (e) { return PROMISE_REJECT(e); }
+      return ask('read', true, function (forms) { return [itemFrom(forms, unsanitized)]; });
     });
     def(Clipboard.prototype, 'readText', function readText() {
       try { checked(this); } catch (e) { return PROMISE_REJECT(e); }
-      return PROMISE_REJECT(refusal('readText', 'Read permission denied.'));
+      return ask('readText', false, function (forms) { var text = forms['text/plain']; return text === undefined ? '' : text; });
     });
     def(Clipboard.prototype, 'writeText', function writeText(data) {
       var why, resolve, reject, promise;
