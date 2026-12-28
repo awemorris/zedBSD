@@ -65,7 +65,7 @@
     // text style into each of its children, so that small HTML can ask for millions of elements or characters.  Where the copies and
     // the blocks they go into would be more than WORK_LIMIT, the formatting stays around the blocks; past WRITTEN_LIMIT characters
     // of attributes, the formatting or the wrapper stays.
-    var WORK_LIMIT = 20000, WRITTEN_LIMIT = 1048576;
+    var WORK_LIMIT = 3000, WRITTEN_LIMIT = 204800;
 
     function camel(name) {
       var out = '', i, up = false;
@@ -783,11 +783,39 @@
 
     // ---- The styles of what went in that change nothing where they are.
 
+    // A value of the computed style of a parent, read once for all its children.  One cache is for one pass over the elements,
+    // which changes none of the properties read.
+    function parentValue(cache, parent, name) {
+      var values = WEAK_MAP_GET(cache, parent), value;
+      if (values === undefined) { values = { __proto__: null }; WEAK_MAP_SET(cache, parent, values); }
+      if (values[name] === undefined) {
+        value = style(parent)[name];
+        values[name] = `${value === undefined ? '' : value}`;
+      }
+      return values[name];
+    }
+    // What the style attribute of an element declares of the properties that are looked at: {names, values, priorities}.  It
+    // depends on the attribute's text alone, so that each text is read once into seen.
+    function checkedDeclarations(seen, element) {
+      var text = GET_ATTRIBUTE(element, 'style'), given = seen[text], declared, value, i;
+      if (given) return given;
+      given = seen[text] = { __proto__: null, names: nodeArray(), values: nodeArray(), priorities: nodeArray() };
+      declared = HTML_STYLE(element);
+      for (i = 0; i < CHECKED.length; i++) {
+        value = VALUE(declared, CHECKED[i]);
+        if (value === '') continue;
+        given.values[given.names.length] = value;
+        given.priorities[given.names.length] = PRIORITY(declared, CHECKED[i]);
+        given.names[given.names.length] = CHECKED[i];
+      }
+      return given;
+    }
     // Takes off the declarations that leave an element as it would be without them.  last is the last node put in; gives the node
     // that stands for it afterwards.
     function tidyStyles(host, roots, last) {
-      var found = nodeArray(), records = nodeArray(), spans = nodeArray(), total = 0, i, j, node, e, root, declared, names, record,
-          own, around, value, name, camelName, keep, written, c;
+      var found = nodeArray(), records = nodeArray(), spans = nodeArray(), total = 0, i, j, node, e, root, declared, given, record,
+          own, value, name, camelName, keep, written, c, seen = { __proto__: null }, before = new SAFE_WEAK_MAP(),
+          after = new SAFE_WEAK_MAP();
       for (i = 0; i < roots.length; i++) {
         root = roots[i];
         for (node = root; node; node = following(root, node, true)) {
@@ -802,19 +830,15 @@
         declared = HTML_STYLE(e);
         written = GET_ATTRIBUTE(e, 'style');
         if (NAME(e) === 'span' && VALUE(declared, 'display') === 'inline') { REMOVE_PROPERTY(declared, 'display'); written = null; }
-        names = nodeArray();
-        for (j = 0; j < CHECKED.length; j++) if (VALUE(declared, CHECKED[j]) !== '') names[names.length] = CHECKED[j];
-        if (names.length === 0) continue;
-        record = { __proto__: null, element: e, names: names, values: nodeArray(), priorities: nodeArray(), before: nodeArray(),
-            around: nodeArray(), written: written, kept: 0 };
+        given = checkedDeclarations(seen, e);
+        if (given.names.length === 0) continue;
+        record = { __proto__: null, element: e, names: given.names, values: given.values, priorities: given.priorities,
+            before: nodeArray(), around: nodeArray(), written: written, kept: 0 };
         own = style(e);
-        around = style(PARENT(e));
-        for (j = 0; j < names.length; j++) {
-          camelName = CAMEL[names[j]];
-          record.values[j] = VALUE(declared, names[j]);
-          record.priorities[j] = PRIORITY(declared, names[j]);
+        for (j = 0; j < given.names.length; j++) {
+          camelName = CAMEL[given.names[j]];
           record.before[j] = `${own[camelName] === undefined ? '' : own[camelName]}`;
-          record.around[j] = `${around[camelName] === undefined ? '' : around[camelName]}`;
+          record.around[j] = parentValue(before, PARENT(e), camelName);
         }
         records[records.length] = record;
       }
@@ -827,14 +851,13 @@
       for (i = 0; i < records.length; i++) {
         record = records[i];
         own = style(record.element);
-        around = style(PARENT(record.element));
         for (j = 0; j < record.names.length; j++) {
           name = record.names[j];
           camelName = CAMEL[name];
           if (record.before[j] === '') continue;
           value = `${own[camelName] === undefined ? '' : own[camelName]}`;
           // An element that only took its parent's value would take the value the parent keeps.
-          if (INHERITED[name] === 1 && value === `${around[camelName] === undefined ? '' : around[camelName]}`)
+          if (INHERITED[name] === 1 && value === parentValue(after, PARENT(record.element), camelName))
             value = record.around[j];
           if (value !== record.before[j]) {
             keep[keep.length] = { __proto__: null, element: record.element, name: name, value: record.values[j], priority: record.priorities[j] };
@@ -865,6 +888,13 @@
       pull(last);
       return true;
     }
+    // The children of a parsed document's body, moved into an element of their own that is in no tree.  What is taken apart
+    // there is not walked again for the document's lists at each move, however deep it is.
+    function detached(document, body) {
+      var box = NATIVE_CREATE_ELEMENT(document, 'div'), c;
+      while ((c = FIRST(body))) if (!put(box, c, null)) break;
+      return box;
+    }
     // Reads the HTML into a document that runs nothing, cleaned and made ready to move; {body, ends}, the body being null when
     // nothing is to be put in and ends saying that a paragraph ends after it; null when there is nothing at all.
     function prepare(html) {
@@ -877,6 +907,7 @@
       made = native.parseDocument('<body>' + clean, 'text/html', false);
       body = made === null ? null : DOCUMENT_BODY(made);
       if (body === null) return null;
+      body = detached(made, body);
       sweep(body);
       ends = lineEnd(body);
       spaces(body);

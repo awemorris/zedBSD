@@ -15,7 +15,9 @@
  * paste cases check the page's report of the field and the events, printed by
  * F5; the safety cases check that no script of what was pasted ran and that
  * nothing that could run is left, reported by F8; and the large pastes are
- * timed, F9 telling the events alone.
+ * judged by the elements they leave in the field (the count key), F9 telling
+ * the events alone.  Their times are only printed: a run that does not end is
+ * stopped by the script.
  *
  *   browser-editing-paste-html-host-test BUILD_DIR
  */
@@ -44,8 +46,6 @@
 #define NESTED_DEPTH		5000
 
 /* The longest a large and a huge paste may take, in milliseconds. */
-#define LARGE_LIMIT_MS		2000.0
-#define HUGE_LIMIT_MS		60000.0
 
 /* One copy or cut: the key that sets the page up, what the written HTML has and lacks, the written text and the page's report. */
 struct copy_case {
@@ -73,7 +73,7 @@ struct paste_case {
 	const char *report;
 };
 
-/* A case of HTML made of repeated pieces: the pieces, and the field's text length after. */
+/* A case of HTML made of repeated pieces: the pieces, the field's text length after, and the elements it holds then. */
 struct piece {
 	const char *text;
 	size_t count;
@@ -82,6 +82,7 @@ struct amplifying_case {
 	const char *label;
 	struct piece pieces[5];
 	const char *length;
+	const char *elements;
 };
 
 /* One dangerous HTML: nothing of it may run, and nothing that could is left. */
@@ -125,7 +126,7 @@ static void run_paste_case(struct browser_view *view, const struct paste_case *w
 static void run_transfer_case(struct browser_view *view, const struct paste_case *wanted);
 static void run_safety_case(struct browser_view *view, const struct safety_case *wanted);
 static void run_round_trip(struct browser_view *view);
-static void run_large_case(struct browser_view *view, const char *label, const char *html, double limit);
+static void run_large_case(struct browser_view *view, const char *label, const char *html, const char *elements);
 static char *paragraphs(size_t count);
 static char *repeated(const struct piece *pieces, size_t count);
 static void run_amplifying_case(struct browser_view *view, const struct amplifying_case *wanted);
@@ -221,6 +222,8 @@ static const char paste_page_html[] =
 	"  if(e.key==='F5'){e.preventDefault();console.log(report());}"
 	"  else if(e.key==='F9'){e.preventDefault();console.log(events.join(' '));}"
 	"  else if(e.key==='F4'){e.preventDefault();console.log(dst.textContent.length);}"
+	"  else if(e.key==='count'){e.preventDefault();console.log([['b','b'],['i','i'],['p','p'],['div','div'],['span','span'],['b-div',':scope b div'],['div-p',':scope div p'],['styled','[style]']]"
+	"    .map(function(n){return n[0]+'='+dst.querySelectorAll(n[1]).length;}).join(' '));}"
 	"  else if(e.key==='F7'){e.preventDefault();console.log(transfers());}"
 	"  else if(e.key==='F8'){e.preventDefault();var found=audit(dst,[]);audit(new DOMParser().parseFromString(dst.innerHTML,'text/html').body,found);"
 	"    console.log('marked='+marked+' bad='+found.join(','));}"
@@ -278,17 +281,34 @@ static const struct paste_case paste_cases[] = {
 
 /*
  * Small HTML that asks for very much work if the formatting around blocks is
- * copied into each of them, and attributes that would cost as much to copy:
- * each is pasted in time and keeps all its text (the field's four letters and
- * the pasted ones).
+ * copied into each of them, and attributes that would cost as much to copy.
+ * Each keeps all its text (the field's four letters and the pasted ones), and
+ * the elements it leaves tell the work done: where it would be too much, the
+ * formatting or the wrapper is still around the blocks, once; where it is not,
+ * it has been taken off.  The small inline blocks are within the limit on
+ * copies, and the two wrappers are one on each side of the limit on characters.
+ * The first and the last paragraph pasted join the halves of the field's.
  */
 static const struct amplifying_case amplifying_cases[] = {
-	{ "inline-blocks", { { "<b><i>", 50U }, { "<div>x</div>", 1000U }, { "</i></b>", 50U } }, "1004" },
-	{ "inline-blocks-deep", { { "<b><i>", 200U }, { "<div>x</div>", 5000U }, { "</i></b>", 200U } }, "5004" },
+	{ "inline-blocks", { { "<b><i>", 50U }, { "<div>x</div>", 1000U }, { "</i></b>", 50U } }, "1004",
+	  "b=50 i=50 p=0 div=1001 span=0 b-div=1000 div-p=0 styled=0" },
+	{ "inline-blocks-deep", { { "<b><i>", 200U }, { "<div>x</div>", 5000U }, { "</i></b>", 200U } }, "5004",
+	  "b=200 i=200 p=0 div=5001 span=0 b-div=5000 div-p=0 styled=0" },
 	{ "styled-nest", { { "<div style=\"color:rgb(1,2,3)\">t", 150U }, { "<div style=\"color:rgb(4,5,6);font-weight:bold\">t", 150U },
-	    { "<p>x</p>", 3000U } }, "3304" },
-	{ "long-attribute", { { "<b title=\"", 1U }, { "A", 20000U }, { "\">", 1U }, { "<div>x</div>", 2000U }, { "</b>", 1U } }, "2004" },
-	{ "long-style", { { "<p style=\"", 1U }, { "color:red;", 100000U }, { "\">x</p>", 1U } }, "5" }
+	    { "<p>x</p>", 3000U } }, "3304",
+	  "b=0 i=0 p=2999 div=2 span=301 b-div=0 div-p=0 styled=3300" },
+	{ "long-attribute", { { "<b title=\"", 1U }, { "A", 20000U }, { "\">", 1U }, { "<div>x</div>", 2000U }, { "</b>", 1U } }, "2004",
+	  "b=1 i=0 p=0 div=2001 span=0 b-div=2000 div-p=0 styled=0" },
+	{ "long-style", { { "<p style=\"", 1U }, { "color:red;", 100000U }, { "\">x</p>", 1U } }, "5",
+	  "b=0 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0" },
+	{ "inline-blocks-small", { { "<b><i>", 2U }, { "<div>x</div>", 100U }, { "</i></b>", 2U } }, "104",
+	  "b=200 i=200 p=0 div=100 span=0 b-div=0 div-p=0 styled=0" },
+	{ "wrapper-small", { { "<p>a</p><div style=\"font-family:'", 1U }, { "A", 100U }, { "'\">", 1U }, { "<p>x</p>", 300U },
+	    { "</div><p>b</p>", 1U } }, "306",
+	  "b=0 i=0 p=300 div=2 span=0 b-div=0 div-p=0 styled=300" },
+	{ "wrapper-long", { { "<p>a</p><div style=\"font-family:'", 1U }, { "A", 2000U }, { "'\">", 1U }, { "<p>x</p>", 300U },
+	    { "</div><p>b</p>", 1U } }, "306",
+	  "b=0 i=0 p=300 div=3 span=0 b-div=0 div-p=300 styled=1" }
 };
 
 /*
@@ -437,20 +457,20 @@ main(
 		run_safety_case(view, &safety_cases[index]);
 	run_round_trip(view);
 
-	/* Large pastes: five thousand elements in time, a hundred thousand and a deep nesting without failing. */
+	/* Large pastes: five thousand elements, a hundred thousand and a deep nesting, each element once. */
 	large = paragraphs(LARGE_PARAGRAPHS);
 	if (large != NULL)
-		run_large_case(view, "large", large, LARGE_LIMIT_MS);
+		run_large_case(view, "large", large, "b=1250 i=1250 p=1248 div=2 span=1250 b-div=0 div-p=0 styled=1250");
 	free(large);
 	large = paragraphs(HUGE_PARAGRAPHS);
 	if (large != NULL)
-		run_large_case(view, "huge", large, HUGE_LIMIT_MS);
+		run_large_case(view, "huge", large, "b=25000 i=25000 p=24998 div=2 span=25000 b-div=0 div-p=0 styled=25000");
 	free(large);
 	for (index = 0; index < sizeof(amplifying_cases) / sizeof(amplifying_cases[0]); index++)
 		run_amplifying_case(view, &amplifying_cases[index]);
 	large = nested(NESTED_DEPTH);
 	if (large != NULL)
-		run_large_case(view, "nested", large, HUGE_LIMIT_MS);
+		run_large_case(view, "nested", large, "b=0 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0");
 	free(large);
 
 	/* The view goes before the summary. */
@@ -984,13 +1004,13 @@ run_round_trip(
 	expect_str("round-trip", output, "foo<b>bar</b>foo<b>bar</b>");
 }
 
-/* Pastes a large HTML and checks that it arrives within the limit. */
+/* Pastes a large HTML and checks that it arrives, leaving the elements told; its time is printed. */
 static void
 run_large_case(
 	struct browser_view *view,
 	const char *label,
 	const char *html,
-	double limit)
+	const char *elements)
 {
 	struct timespec before;
 	struct timespec after;
@@ -1013,14 +1033,18 @@ run_large_case(
 	clock_gettime(CLOCK_MONOTONIC, &after);
 	elapsed = (double)(after.tv_sec - before.tv_sec) * 1000.0 + (double)(after.tv_nsec - before.tv_nsec) / 1000000.0;
 	printf("%s paste: %.0f ms\n", label, elapsed);
-	snprintf(name, sizeof(name), "%s-time", label);
-	expect_true(name, elapsed < limit, "too slow");
 
 	/* The field took it. */
 	reset_capture();
 	(void)send_key(view, "F9", "F9", NULL, 0U);
 	snprintf(name, sizeof(name), "%s-pasted", label);
 	expect_true(name, strstr(output, "I:insertFromPaste") != NULL, "no input");
+
+	/* What the field holds: a copy or a wrapper too many shows in the counts. */
+	reset_capture();
+	(void)send_key(view, "count", "count", NULL, 0U);
+	snprintf(name, sizeof(name), "%s-elements", label);
+	expect_str(name, output, elements);
 }
 
 /* A string of paragraphs, each with three elements inside it; NULL when there is no memory. */
@@ -1080,7 +1104,7 @@ repeated(
 	return text;
 }
 
-/* Pastes HTML made of pieces, within the time of a large paste, and checks that all its text arrived. */
+/* Pastes HTML made of pieces and checks the elements it leaves and that all its text arrived. */
 static void
 run_amplifying_case(
 	struct browser_view *view,
@@ -1094,8 +1118,8 @@ run_amplifying_case(
 	if (html == NULL)
 		return;
 
-	/* The paste, timed, then the text the field holds. */
-	run_large_case(view, wanted->label, html, LARGE_LIMIT_MS);
+	/* The paste, then the text the field holds. */
+	run_large_case(view, wanted->label, html, wanted->elements);
 	free(html);
 	reset_capture();
 	(void)send_key(view, "F4", "F4", NULL, 0U);

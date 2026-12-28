@@ -457,8 +457,9 @@ which would say that the person had refused or closed the question.
   change nothing where they arrive are taken off again (not past 10000
   elements). Small HTML may not ask for more than a paste can do: a `style`
   attribute past 8192 characters is dropped, and where taking the blocks out
-  of the inline elements around them would copy those past 20000 times, or
-  write past a million characters of attributes, the blocks stay inside them.
+  of the inline elements around them would copy those past 3000 times, or
+  write past 204800 characters of attributes, the blocks stay inside them (a
+  few pages of ordinary text stay well under both).
 - **What a copy puts**: a copy or a cut that no listener took over puts the
   selection's `text/plain`, and beside it its `text/html`
   ([selection-html.js](../../userland/desktop/libbrowser/bind/prelude/selection-html.js)):

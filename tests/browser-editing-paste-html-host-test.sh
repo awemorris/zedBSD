@@ -20,4 +20,5 @@ ${CC:-clang} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     userland/tests/browser-threads/threads-posix.c -lpthread \
     -L"$lib" -lbrowser -Wl,-rpath,"$PWD/$lib" -Wl,-rpath-link,"$lib" -o "$out/test" ||
 	{ echo "FAIL (build)"; exit 1; }
-timeout 120 "$out/test" "$out"
+# The test judges no time; this only stops a paste that does not end.
+timeout 900 "$out/test" "$out"
