@@ -216,6 +216,145 @@ wb_instance_icon_tried(
 }
 
 /*
+ * Makes an empty Blob to hold for an object URL.
+ */
+struct wb_instance_blob *
+wb_instance_blob_new(
+	const char *url)
+{
+	struct wb_instance_blob *blob;
+
+	/* The record, empty. */
+	blob = calloc(1, sizeof(*blob));
+	if (blob == NULL)
+		return NULL;
+	wb_buffer_init(&blob->bytes);
+	wb_buffer_init(&blob->type);
+	wb_buffer_init(&blob->policies);
+	wb_buffer_init(&blob->referrer);
+
+	/* Its URL. */
+	blob->url = strdup(url);
+	if (blob->url == NULL) {
+		wb_instance_blob_free(blob);
+		return NULL;
+	}
+
+	/* Succeeded: the Blob is the caller's. */
+	return blob;
+}
+
+/*
+ * Frees a Blob held or taken.
+ */
+void
+wb_instance_blob_free(
+	struct wb_instance_blob *blob)
+{
+	/* None. */
+	if (blob == NULL)
+		return;
+
+	wb_buffer_release(&blob->bytes);
+	wb_buffer_release(&blob->type);
+	wb_buffer_release(&blob->policies);
+	wb_buffer_release(&blob->referrer);
+	free(blob->url);
+	free(blob);
+}
+
+/*
+ * Has the instance hold the Blob, dropping the oldest when it is full.
+ */
+uint64_t
+wb_instance_blob_hold(
+	struct browser_instance *instance,
+	struct wb_instance_blob *blob)
+{
+	struct wb_instance_blob *oldest;
+	uint64_t serial;
+
+	wb_mutex_lock(&instance->storage_lock);
+
+	/* A full table lets the oldest go. */
+	oldest = NULL;
+	if (instance->blob_count == WB_INSTANCE_BLOBS) {
+		oldest = instance->blobs[0];
+		instance->blob_count--;
+		memmove(&instance->blobs[0], &instance->blobs[1], instance->blob_count * sizeof(instance->blobs[0]));
+	}
+
+	/* The new one goes after those held. */
+	instance->blob_serial++;
+	serial = instance->blob_serial;
+	blob->serial = serial;
+	instance->blobs[instance->blob_count] = blob;
+	instance->blob_count++;
+
+	wb_mutex_unlock(&instance->storage_lock);
+	wb_instance_blob_free(oldest);
+
+	/* Succeeded: the instance holds it under this serial. */
+	return serial;
+}
+
+/*
+ * Takes the oldest Blob held for the URL.
+ */
+struct wb_instance_blob *
+wb_instance_blob_take(
+	struct browser_instance *instance,
+	const char *url)
+{
+	struct wb_instance_blob *taken;
+	size_t i;
+	int differs;
+
+	wb_mutex_lock(&instance->storage_lock);
+
+	/* The first one of the URL leaves the table. */
+	taken = NULL;
+	for (i = 0; i < instance->blob_count && taken == NULL; i++) {
+		differs = strcmp(instance->blobs[i]->url, url);
+		if (differs != 0)
+			continue;
+		taken = instance->blobs[i];
+		instance->blob_count--;
+		memmove(&instance->blobs[i], &instance->blobs[i + 1U], (instance->blob_count - i) * sizeof(instance->blobs[0]));
+	}
+
+	wb_mutex_unlock(&instance->storage_lock);
+	return taken;
+}
+
+/*
+ * Drops the Blob of this serial, if the instance still holds it.
+ */
+void
+wb_instance_blob_drop(
+	struct browser_instance *instance,
+	uint64_t serial)
+{
+	struct wb_instance_blob *dropped;
+	size_t i;
+
+	wb_mutex_lock(&instance->storage_lock);
+
+	/* The one of the serial leaves the table. */
+	dropped = NULL;
+	for (i = 0; i < instance->blob_count && dropped == NULL; i++) {
+		if (instance->blobs[i]->serial != serial)
+			continue;
+		dropped = instance->blobs[i];
+		instance->blob_count--;
+		memmove(&instance->blobs[i], &instance->blobs[i + 1U], (instance->blob_count - i) * sizeof(instance->blobs[0]));
+	}
+
+	wb_mutex_unlock(&instance->storage_lock);
+	wb_instance_blob_free(dropped);
+}
+
+/*
  * Makes an instance: its queue over a backend (NULL for none), whose close
  * is called on failure, then its jar, its cache and its empty areas.
  */
@@ -298,9 +437,11 @@ instance_free(
 	/* Everything queued is written, and the backend closed. */
 	wb_storage_queue_close(instance->queue);
 
-	/* The memory of the cookies, of the Web Storage areas and of the icon locations. */
+	/* The memory of the cookies, of the Web Storage areas, of the icon locations and of the Blobs never taken. */
 	for (i = 0; i < WB_INSTANCE_ICONS; i++)
 		free(instance->icons[i]);
+	for (i = 0; i < instance->blob_count; i++)
+		wb_instance_blob_free(instance->blobs[i]);
 	net_cookie_jar_close(instance->cookies);
 	page_storage_release(&instance->storage_areas);
 	wb_vector_release(&instance->storage_areas);
