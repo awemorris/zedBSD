@@ -59,6 +59,7 @@
 #include "view/stats.h"
 #include "view/video.h"
 #include "view/worker.h"
+#include "userland/desktop/artwork/compose.h"
 #include "userland/desktop/libmedia/media.h"
 #include "base/os-error.h"
 #include "userland/desktop/portable.h"
@@ -4469,6 +4470,8 @@ browser_view_compose(
 	int cursor;
 	int error;
 	int windowed;
+	struct ka_compose_range range;
+	size_t length;
 
 	/* A view of its own threads: the program's thread only queues the composition. */
 	windowed = view_front_window(view);
@@ -4502,16 +4505,31 @@ browser_view_compose(
 	if (!meant)
 		return 0;
 
-	/* The cursor: its end, its begin, or none (the text's end); the chosen part runs from begin to end when both are given. */
-	cursor = end;
-	if (cursor < 0) {
-		cursor = begin;
-		begin = -1;
-	}
-
 	/* A missing text ends the composing. */
 	if (preedit == NULL)
 		preedit = "";
+
+	/* An end given alone is the cursor's place; neither given is a hidden cursor. */
+	if (begin < 0)
+		begin = end;
+
+	/* So is a begin given alone. */
+	if (end < 0)
+		end = begin;
+
+	/*
+	 * The offsets fitted to the text as every place that draws composed
+	 * text fits them: a chosen part from begin to cursor, a cursor's place
+	 * (both), or a hidden cursor (both -1).
+	 */
+	length = strlen(preedit);
+	ka_compose_range_of(preedit, length, begin, end, &range);
+	begin = -1;
+	cursor = -1;
+	if (range.focused || range.caret) {
+		begin = (int)range.begin;
+		cursor = (int)range.end;
+	}
 
 	/* The control shows it, drawn again. */
 	error = page_compose(view->page, preedit, begin, cursor);

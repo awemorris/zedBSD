@@ -1542,6 +1542,10 @@ page_paint_caret_in(
 	if (!types)
 		return 0;
 
+	/* Composed text on its grounds may show no caret. */
+	if (control->caret_off)
+		return 0;
+
 	/* A textarea's caret on a line out of its content box (scrolled away, or below what it shows) is not drawn, as that line is not. */
 	if (dom_control_kind(element) == DOM_CONTROL_TEXTAREA && (control->caret_top + control->caret_height <= control->content_y ||
 	    control->caret_top >= control->content_y + control->content_height))
@@ -2277,6 +2281,7 @@ form_compose(
 	size_t start;
 	size_t end;
 	int found;
+	int caret;
 	int differs;
 	int error;
 
@@ -2289,6 +2294,9 @@ form_compose(
 		wb_units_release(&composed);
 		return error;
 	}
+
+	/* The input method's cursor shows unless it hides it or a part is chosen. */
+	caret = cursor >= 0 && !(begin >= 0 && begin < cursor);
 
 	/* The cursor in units: as many as the bytes before it make (the end when it is hidden or past it). */
 	length = strlen(text);
@@ -2319,6 +2327,12 @@ form_compose(
 	if (error != 0 || (!control->composing && composed.length == 0)) {
 		wb_units_release(&composed);
 		return error;
+	}
+
+	/* Whether the cursor shows is only drawn: a change of it alone tells the page nothing. */
+	if (control->compose_caret != caret) {
+		control->compose_caret = caret;
+		page->focus_generation++;
 	}
 
 	/* Neither is the text composed already, with its cursor where it is. */

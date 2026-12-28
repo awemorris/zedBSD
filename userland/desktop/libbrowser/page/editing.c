@@ -45,6 +45,7 @@
 
 #include "page/page.h"
 #include "paint/paint.h"
+#include "userland/desktop/artwork/compose.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -100,7 +101,7 @@ static struct dom_node *editing_next(struct dom_node *node);
 static struct dom_node *editing_child(struct dom_node *node, uint32_t offset);
 static void editing_finder(struct page *page, const struct layout_tree *tree, struct layout_finder *find);
 static void editing_clamp(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_element *host, struct layout_rect *rect);
-static int editing_paint_caret(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, uint32_t offset);
+static int editing_paint_caret(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, uint32_t offset, uint32_t ink);
 static int editing_paint_range(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *start, uint32_t start_offset, struct dom_node *end, uint32_t end_offset, int underline);
 static int editing_paint_text(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, size_t from, size_t to, int underline, int *drawn);
 static const struct layout_box *editing_box_lookup(void *context, const struct dom_node *node);
@@ -163,6 +164,7 @@ page_editing_compose(
 	size_t to;
 	int differs;
 	int same;
+	int caret;
 	int error;
 
 	/* Only an editing host composes. */
@@ -185,6 +187,13 @@ page_editing_compose(
 	if (error != 0) {
 		wb_units_release(&composed);
 		return error;
+	}
+
+	/* The input method's cursor shows unless it hides it or a part is chosen; that alone is only drawn. */
+	caret = cursor >= 0 && !(begin >= 0 && from < to);
+	if (page->editing.caret != caret) {
+		page->editing.caret = caret;
+		page->focus_generation++;
 	}
 
 	/* Nothing composed and nothing to compose is no key at all, and neither is the text told already with its cursor where it is. */
@@ -641,10 +650,118 @@ page_editing_host_of_node(
 }
 
 /*
+ * Puts in a tree of a document the marks of the text an input method composes
+ * in its editing host: over each of its lines the grounds and ink that suit
+ * the text's colour, then those of the chosen part over that part.  None
+ * while the view has not its program's focus, or when the text is not in one
+ * text node, its colour does not show, or it takes more marks than a tree
+ * keeps; the composed text is then underlined (page_paint_editing).
+ */
+void
+page_compose_marks(
+	struct page *page,
+	struct layout_tree *tree,
+	const struct dom_document *document)
+{
+	struct layout_rect rects[LAYOUT_MARKS + 1];
+	const struct ka_compose_colors *colors;
+	const struct layout_box *box;
+	struct layout_finder find;
+	struct layout_mark *mark;
+	struct bind_window *window;
+	struct dom_node *start;
+	struct dom_node *end;
+	uint32_t start_offset;
+	uint32_t end_offset;
+	uint32_t color;
+	size_t chosen_from;
+	size_t chosen_to;
+	size_t whole;
+	size_t count;
+	size_t index;
+	int found;
+	int seen;
+	int light;
+
+	/* Nothing marked until the composed text is found. */
+	tree->mark_count = 0;
+	tree->composition_marked = 0;
+	if (!page->window_focused || !page->editing.composing)
+		return;
+
+	/* The composed text of the document's window, in one text node. */
+	window = page->window;
+	if (document != page->document) {
+		if (document == NULL)
+			return;
+		window = document->view;
+	}
+	found = bind_composition_points(window, &start, &start_offset, &end, &end_offset);
+	if (!found ||
+	    start != end ||
+	    start->type != DOM_TEXT ||
+	    start_offset >= end_offset)
+		return;
+
+	/* Its box, whose colour has to show. */
+	editing_finder(page, tree, &find);
+	box = find.lookup(find.context, start);
+	if (box == NULL)
+		return;
+	color = box->style->color;
+
+	/* The fill color takes its place where one is set. */
+	if (box->style->text_fill_set)
+		color = box->style->text_fill_color;
+
+	/* Text that does not show gets no ground, which would show it. */
+	seen = page_box_seen(box);
+	if ((color >> 24) == 0U || !seen)
+		return;
+
+	/* The set that suits the color. */
+	light = ka_compose_light(color);
+	colors = ka_compose_colors_of(light);
+
+	/* Where the whole of it lies, one rectangle a line. */
+	count = layout_text_rects(tree, &find, start, start_offset, end_offset, rects, LAYOUT_MARKS + 1U);
+	whole = count;
+
+	/* And the chosen part, within the composed text. */
+	chosen_from = start_offset + page->editing.cursor_begin;
+	chosen_to = start_offset + page->editing.cursor;
+
+	/* A part that runs past the composed text ends with it. */
+	if (chosen_to > end_offset)
+		chosen_to = end_offset;
+
+	/* Its rectangles go after the whole's. */
+	if (chosen_from < chosen_to)
+		count += layout_text_rects(tree, &find, start, chosen_from, chosen_to, rects + count, LAYOUT_MARKS + 1U - count);
+
+	/* Nothing laid out, or more lines than the tree keeps marks for: the underline is drawn. */
+	if (whole == 0 || count > LAYOUT_MARKS)
+		return;
+
+	/* One mark a rectangle, the chosen part's over the rest's. */
+	for (index = 0; index < count; index++) {
+		mark = &tree->marks[tree->mark_count++];
+		mark->node = start;
+		mark->rect = rects[index];
+		mark->ground = index < whole ? colors->ground : colors->focus_ground;
+		mark->ink = index < whole ? colors->ink : colors->focus_ink;
+	}
+	tree->composition_marked = 1;
+	tree->composition_ink = colors->ink;
+}
+
+/*
  * Adds to a display list just made of a document the line under the text an
  * input method composes in it, and the highlight of its selected text, or the
  * caret of a selection collapsed in the focused editing host, while the view
- * has its program's focus.
+ * has its program's focus.  Composed text the tree marks on its grounds
+ * (page_compose_marks) has no line and no highlight, and its caret takes its
+ * ink, or is left out where the input method shows none.
  */
 int
 page_paint_editing(
@@ -659,6 +776,8 @@ page_paint_editing(
 	uint32_t start_offset;
 	uint32_t end_offset;
 	size_t first;
+	uint32_t ink;
+	int marked;
 	int backward;
 	int found;
 	int error;
@@ -673,8 +792,9 @@ page_paint_editing(
 	if (!page->window_focused)
 		return 0;
 
-	/* The line under what is composed. */
-	if (page->editing.composing) {
+	/* The line under what is composed, unless it shows on its grounds. */
+	marked = tree->composition_marked;
+	if (page->editing.composing && !marked) {
 		found = bind_composition_points(window, &start, &start_offset, &end, &end_offset);
 		if (found) {
 			error = editing_paint_range(page, list, tree, start, start_offset, end, end_offset, 1);
@@ -690,8 +810,14 @@ page_paint_editing(
 
 	/* A caret, or a highlight. */
 	first = list->items.count;
-	if (start == end && start_offset == end_offset) {
-		error = editing_paint_caret(page, list, tree, start, start_offset);
+	error = 0;
+	if (marked) {
+		/* The chosen part shows by its ground; else the input method's cursor, if it shows. */
+		ink = tree->composition_ink;
+		if (start == end && start_offset == end_offset && page->editing.caret)
+			error = editing_paint_caret(page, list, tree, start, start_offset, ink);
+	} else if (start == end && start_offset == end_offset) {
+		error = editing_paint_caret(page, list, tree, start, start_offset, 0);
 	} else {
 		error = editing_paint_range(page, list, tree, start, start_offset, end, end_offset, 0);
 	}
@@ -1391,14 +1517,19 @@ editing_clamp(
 		rect->x = bounds.x;
 }
 
-/* Draws the caret of a selection collapsed in the focused editing host, a pixel wide in the text's color, cut as its element is. */
+/*
+ * Draws the caret of a selection collapsed in the focused editing host, a
+ * pixel wide in the text's color (ink when given and that color shows), cut
+ * as its element is.
+ */
 static int
 editing_paint_caret(
 	struct page *page,
 	struct paint_list *list,
 	const struct layout_tree *tree,
 	struct dom_node *node,
-	uint32_t offset)
+	uint32_t offset,
+	uint32_t ink)
 {
 	struct dom_element *element;
 	struct dom_element *host;
@@ -1408,6 +1539,7 @@ editing_paint_caret(
 	struct layout_rect rect;
 	struct paint_around around;
 	size_t first;
+	uint32_t color;
 	uint32_t pin;
 	int found;
 	int error;
@@ -1445,8 +1577,15 @@ editing_paint_caret(
 	error = paint_around_begin(list, tree, box, 1, &around);
 	if (error != 0)
 		return error;
+	color = box->style->color;
+
+	/* A caret on a ground takes its ink, unless it does not show at all. */
+	if (ink != 0U && (color >> 24) != 0U)
+		color = ink;
+
+	/* The line itself. */
 	first = list->items.count;
-	error = paint_add_rect(list, rect.x, rect.y, LAYOUT_UNIT, rect.height, box->style->color);
+	error = paint_add_rect(list, rect.x, rect.y, LAYOUT_UNIT, rect.height, color);
 	if (error != 0)
 		return error;
 	pin = layout_pin_of(tree, box);

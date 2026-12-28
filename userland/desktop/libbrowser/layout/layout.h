@@ -985,6 +985,21 @@ struct layout_rect {
 	layout_unit height;
 };
 
+/*
+ * What the painting lays on a part of a text node's glyphs: a ground over
+ * that part of one of its lines, and the glyphs drawn on it again in another
+ * colour (the text an input method composes in an editing host).
+ */
+struct layout_mark {
+	const struct dom_node *node;
+	struct layout_rect rect;
+	uint32_t ground;
+	uint32_t ink;
+};
+
+/* The marks a tree keeps: more would need a line narrower than any field's. */
+#define LAYOUT_MARKS 32
+
 struct paint_snapshot;
 
 /*
@@ -1416,6 +1431,15 @@ struct layout_tree {
 	const struct dom_element *focused;
 	/* The slider the main button is held on (NULL: none), which the painting shows pressed; set with focused. */
 	const struct dom_element *range_pressed;
+	/*
+	 * The marks the painting draws on text, in their painting order, set with
+	 * focused; composition_marked says they show the text composed in an
+	 * editing host, whose caret then takes composition_ink.
+	 */
+	struct layout_mark marks[LAYOUT_MARKS];
+	size_t mark_count;
+	int composition_marked;
+	uint32_t composition_ink;
 };
 
 /*

@@ -457,6 +457,8 @@ struct dom_control {
 	size_t compose_length;
 	size_t compose_begin;
 	size_t compose_cursor;
+	/* Whether the input method's cursor shows at compose_cursor: it does not with a chosen part, and an input method may hide it. */
+	int compose_caret;
 	/* What it took the place of, with the selection then and whether it may join the edit before: the undo's one entry is made of them when it ends. */
 	struct wb_units compose_replaced;
 	size_t compose_before_start;
@@ -481,6 +483,8 @@ struct dom_control {
 	int32_t caret_top;
 	int32_t caret_height;
 	uint32_t caret_color;
+	/* Set by the painting: no caret is drawn, as composed text on its grounds shows a chosen part or the input method hides its cursor. */
+	int caret_off;
 	/* The SameObject list of the control's labels, made when a script first asks for it. */
 	struct vm_object *labels_collection;
 };
