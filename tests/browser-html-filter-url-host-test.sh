@@ -519,7 +519,9 @@ PY
 done
 
 # Boxes of one size whose filters draw different pictures, mixed with a filter in a filter, a blend and a backdrop:
-# drawn together, each looks exactly as it does alone, though its passes draw where another's drew before.
+# drawn together, each looks exactly as it does alone, though its passes draw where another's drew before.  In some,
+# a filtered box holds a blend and filtered boxes of its own size, whose passes draw in the picture the box is drawn
+# into before the box's own blend and passes do; those look as the CPU renderer draws them.
 /usr/bin/python3 -I - "$work" <<'PY' || status=1
 import sys
 work = sys.argv[1]
@@ -531,6 +533,7 @@ head = ('<!DOCTYPE html>\n<meta charset="utf-8">\n<style>body { margin: 0; backg
         '<filter id="move"><feOffset in="SourceAlpha" dx="12" dy="10" result="m"/><feMerge><feMergeNode in="m"/><feMergeNode in="SourceGraphic"/></feMerge></filter>'
         '<filter id="tint"><feFlood flood-color="#fa0" result="f"/><feComposite in="f" in2="SourceAlpha" operator="in"/></filter>'
         '<filter id="mix"><feGaussianBlur stdDeviation="3" result="s"/><feOffset dx="8" dy="0" result="o"/><feBlend in="o" in2="SourceGraphic" mode="screen"/></filter>'
+        '<filter id="shift" color-interpolation-filters="sRGB"><feOffset in="SourceAlpha" dx="12" dy="10" result="m"/><feMerge><feMergeNode in="m"/><feMergeNode in="SourceGraphic"/></feMerge></filter>'
         '</svg>\n')
 stripes = '<div style="left:0;top:0;width:200px;height:200px;background:repeating-linear-gradient(45deg,#08f 0 14px,#fd0 14px 28px)"></div>'
 units = [
@@ -544,7 +547,16 @@ units = [
     stripes + '<div class="b" style="filter:url(#blur);mix-blend-mode:multiply"></div>',
     stripes + '<div class="b" style="background:rgba(255,255,255,.3);backdrop-filter:blur(6px)"></div>',
 ]
+inner = lambda style: '<div style="left:-6px;top:-6px;width:120px;height:90px;%s"></div>' % style
+blend = '<div style="left:20px;top:10px;width:70px;height:50px;background:#fc3;mix-blend-mode:multiply"></div>'
+plain = '<div style="left:50px;top:40px;width:60px;height:30px;background:rgba(255,255,255,.6)"></div>'
+box = inner('background:rgba(150,100,50,.6);filter:url(#blur)')
+other = inner('background:rgba(0,120,90,.5);filter:url(#tint)')
+chains = [blend + box + plain, box + blend + plain, blend + other + box + plain]
 units += list(reversed(units))
+first_chain = len(units)
+units += ['<div class="b" style="filter:url(#shift)">%s</div>' % held for held in chains]
+open(work + '/share.chains', 'w').write('%d %d' % (first_chain, len(units)))
 across = 9
 page = head
 for index, unit in enumerate(units):
@@ -553,12 +565,16 @@ for index, unit in enumerate(units):
     open('%s/share%d.html' % (work, index), 'w').write(head + cell)
 open(work + '/share.html', 'w').write(page)
 PY
-timeout 90 "$browser" --render-gpu --stats --output="$work/share.ppm" --width=1800 --height=400 "$work/share.html" > "$work/share.log" 2>&1 ||
+timeout 90 "$browser" --render-gpu --stats --output="$work/share.ppm" --width=1800 --height=600 "$work/share.html" > "$work/share.log" 2>&1 ||
 	{ echo "FAIL share (no picture)"; status=1; }
 gpu_alone "$work/share.log" share
-for index in $(seq 0 17); do
-	timeout 90 "$browser" --render-gpu --output="$work/share$index.ppm" --width=1800 --height=400 "$work/share$index.html" > "$work/share$index.log" 2>&1 ||
+for index in $(seq 0 20); do
+	timeout 90 "$browser" --render-gpu --output="$work/share$index.ppm" --width=1800 --height=600 "$work/share$index.html" > "$work/share$index.log" 2>&1 ||
 		{ echo "FAIL share $index (no picture)"; status=1; }
+done
+for index in $(seq 18 20); do
+	timeout 90 "$browser" --render --output="$work/share$index-cpu.ppm" --width=1800 --height=600 "$work/share$index.html" > "$work/share$index-cpu.log" 2>&1 ||
+		{ echo "FAIL share $index cpu (no picture)"; status=1; }
 done
 /usr/bin/python3 -I - "$work" <<'PY' || { echo "FAIL share"; status=1; }
 import sys
@@ -566,7 +582,15 @@ from PIL import Image, ImageChops
 work = sys.argv[1]
 full = Image.open(work + '/share.ppm').convert('RGB')
 wrong = 0
-for index in range(18):
+first_chain, count = [int(v) for v in open(work + '/share.chains').read().split()]
+for index in range(first_chain, count):
+    alone = Image.open('%s/share%d.ppm' % (work, index)).convert('RGB')
+    cpu = Image.open('%s/share%d-cpu.ppm' % (work, index)).convert('RGB')
+    worst = max(high for low, high in ImageChops.difference(alone, cpu).getextrema())
+    if worst > 3:
+        print('share: cell %d: cpu and gpu differ by %d' % (index, worst))
+        wrong += 1
+for index in range(count):
     alone = Image.open('%s/share%d.ppm' % (work, index)).convert('RGB')
     cell = (200 * (index % 9), 200 * (index // 9), 200 * (index % 9) + 200, 200 * (index // 9) + 200)
     if ImageChops.difference(full.crop(cell), alone.crop(cell)).getbbox() is not None:
