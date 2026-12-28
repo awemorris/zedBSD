@@ -416,6 +416,10 @@ flex_memo_context(
 		context = flex_hash(context, &limit_found, sizeof(limit_found));
 		context = flex_hash(context, &limit_basis, sizeof(limit_basis));
 	}
+
+	/* The repeated tracks of a grid read its percentage limits of the width of the box it is in, which may not be the room. */
+	if (child->parent != NULL && (css_length_relative(&child->style->min_width) || css_length_relative(&child->style->max_width)))
+		context = flex_hash(context, &child->parent->width, sizeof(child->parent->width));
 	free_widths = tree->max_content_level != 0 && tree->measuring == tree->max_content_level;
 	return flex_hash(context, &free_widths, sizeof(free_widths));
 }
@@ -1466,6 +1470,28 @@ flex_item_layout(
 		tree->memo_same++;
 	}
 	return 0;
+}
+
+/* Lays an item of a grid out as a block in the width of its area, through the record of its layouts. */
+int
+layout_grid_item(
+	struct layout_tree *tree,
+	struct layout_box *child,
+	layout_unit width)
+{
+	int error;
+
+	/* A subgrid is laid out by the tracks it is given, which the record does not say. */
+	if (child->subgrid_column_span > 0 || child->subgrid_row_span > 0)
+		return layout_block(tree, child, width);
+
+	/* The record of an earlier tree does not say where the grid placed the item. */
+	if (child->memo != NULL && child->memo->epoch / 4 != tree->serial)
+		layout_memo_clear(child);
+	error = flex_item_layout(tree, child, 0, width, 0, NULL);
+	if (error == 0)
+		flex_memo_keep_inner(tree, child);
+	return error;
 }
 
 /*
