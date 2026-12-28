@@ -300,6 +300,9 @@ MUTATIONS = [
     ("S88", SYNC, " &&\n\t\t\t\t    (object->flags & VM_OBJECT_RETAINED_WRITEBACK) == 0)",
      ")",
      "a background pass leaves a retained object with nothing dirty"),
+    ("S89", CONTENT, "\t\tif (error == ENOMEM) {\n",
+     "\t\tif (error == ENOMEM && done == 0) {\n",
+     "a read that copied a page does not wait for the next one"),
 ]
 
 bad = 0

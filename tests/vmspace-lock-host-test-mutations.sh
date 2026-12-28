@@ -33,6 +33,7 @@ LOCK = "vmspace-lock.c"
 TRACK = "page-track.c"
 RECLAIM = "reclaim.c"
 UNMAP = "vmspace-unmap.c"
+FAULT = "vmspace-fault.c"
 
 # (id, file, text to find exactly once, replacement, what the mistake is)
 MUTATIONS = [
@@ -259,6 +260,30 @@ MUTATIONS = [
      "\t\t\t\tvmspace_region_page_unlink(region, page);\n\t\t\t\tfree_vm_page(vm, page, 1);\n\t\t\t\tpage = vmspace_find_page(",
      "\t\t\t\tvmspace_region_page_unlink(region, page);\n\t\t\t\tfree_vm_page(vm, page, 0);\n\t\t\t\tpage = vmspace_find_page(",
      "a small shrink leaves the hardware mapping"),
+    ("F1", FAULT,
+     "\t\tif (waited != 0)\n\t\t\treturn 0;\n",
+     "\t\tif (waited != 0)\n\t\t\treturn error;\n",
+     "a user fault reports ENOMEM when its wait ends"),
+    ("F2", FAULT,
+     "\t/* Succeeded in naming the failure: the access cannot be served. */\n\treturn EFAULT;",
+     "\t/* Succeeded in naming the failure: the access cannot be served. */\n\treturn ENOMEM;",
+     "every failed map is taken for a lack of memory"),
+    ("F3", FAULT,
+     "thread->vm_fault_active = active;",
+     "thread->vm_fault_active = active & 0U;",
+     "a fault leaves the thread unmarked rather than as it was"),
+    ("F4", FAULT,
+     "thread->vm_fault_active = 1;",
+     "thread->vm_fault_active = active;",
+     "a fault does not mark the thread"),
+    ("F5", FAULT,
+     "\t\tdone += (size_t)count;\n",
+     "\t\tdone += (size_t)count;\n\t\tbreak;\n",
+     "a short file read is not read on"),
+    ("F6", FAULT,
+     "\tif (count == -(ssize_t)ENOMEM)\n\t\treturn ENOMEM;\n",
+     "",
+     "a file read short of memory is reported as a device error"),
 ]
 
 

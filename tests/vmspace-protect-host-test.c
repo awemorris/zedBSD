@@ -160,6 +160,16 @@ static unsigned zero_refused;
 /* The space whose next map at fail_map_address is refused for memory. */
 static uintptr_t fail_map_address;
 
+/* The status that refused map reports, 0 standing for a lack of memory. */
+static int fail_map_status;
+
+/* How many object faults report a lack of memory before one succeeds. */
+static unsigned object_fault_shortage;
+
+/* The most bytes one read gives, 0 for all asked, and an errno one read reports. */
+static size_t pread_short;
+static int pread_error;
+
 /* A space whose every map is refused for memory, but the one named. */
 static hal_space_t only_space_maps;
 
@@ -452,6 +462,8 @@ hal_space_map(
 	/* Refuses the map a case told to fail for want of memory. */
 	if (fail_map_address != 0 && (uintptr_t)address == fail_map_address) {
 		fail_map_address = 0;
+		if (fail_map_status != 0)
+			return fail_map_status;
 		return HAL_ERR_NOMEM;
 	}
 
@@ -910,6 +922,21 @@ vm_reclaim_wait_free(
 {
 }
 
+#ifndef VMSPACE_TEST_OWN_STUBS
+/* No case here runs short of memory for good: a wait gives up at once. */
+int
+vm_reclaim_wait_retry(
+	uint64_t *started,
+	enum vm_stall_site site,
+	unsigned flags)
+{
+	(void)started;
+	(void)site;
+	(void)flags;
+	return ENOMEM;
+}
+#endif
+
 /* Splitting a region keeps no System V attach: no case has one. */
 unsigned
 ipc_logic_shm_split_keeps(
@@ -1046,9 +1073,22 @@ file_pread(
 	size_t length,
 	off_t offset)
 {
+	int error;
+
 	CHECK(file == &fake_file);
+
+	/* Refuses the one read a case told to fail. */
+	if (pread_error != 0) {
+		error = pread_error;
+		pread_error = 0;
+		return -(ssize_t)error;
+	}
 	if (file_uncached) {
-		CHECK(offset >= 0 && offset % (off_t)PAGE_SIZE == 0 && length <= PAGE_SIZE);
+		/* A short read leaves the next one to go on in the middle of the page. */
+		CHECK(offset >= 0 && length <= PAGE_SIZE);
+		CHECK(pread_short != 0 || offset % (off_t)PAGE_SIZE == 0);
+		if (pread_short != 0 && length > pread_short)
+			length = pread_short;
 		kern_memset(buffer, (int)(offset / (off_t)PAGE_SIZE), length);
 		file_reads++;
 		return (ssize_t)length;
@@ -1136,6 +1176,10 @@ vm_object_fault(
 	struct vm_object_page *page;
 
 	(void)store;
+	if (object_fault_shortage != 0) {
+		object_fault_shortage--;
+		return ENOMEM;
+	}
 	page = object_page_at(object, offset);
 	page->hold_count++;
 	*result = page;

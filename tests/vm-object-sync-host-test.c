@@ -556,9 +556,56 @@ int vm_object_get_shared_internal(struct file *file, struct vm_object **result, 
 void vm_object_page_index_insert(struct vm_object *owner, struct vm_object_page *page) { (void)owner; (void)page; unexpected(__func__); }
 void vm_object_release_page_storage(struct vm_object_page *page) { (void)page; unexpected(__func__); }
 int vm_object_wait_registry_transition(struct vm_object *owner, uint64_t sequence) { (void)owner; (void)sequence; unexpected(__func__); return 0; }
-int vm_object_cache_read_missing(struct vm_object *owner, off_t offset, void *buffer, size_t length, ssize_t *result, int *handled, int *stop) { (void)owner; (void)offset; (void)buffer; (void)length; (void)result; (void)handled; (void)stop; unexpected(__func__); return 0; }
-int vm_object_fault(struct vm_object *owner, off_t offset, int store, struct vm_object_page **result) { (void)owner; (void)offset; (void)store; (void)result; unexpected(__func__); return 0; }
-size_t vm_object_prefetch_consume(struct vm_object_page *page, size_t start, size_t length) { (void)page; (void)start; (void)length; unexpected(__func__); return 0; }
+int vm_object_cache_read_missing(struct vm_object *owner, off_t offset, void *buffer, size_t length, ssize_t *result, int *handled, int *stop) { (void)owner; (void)offset; (void)buffer; (void)length; *result = 0; *handled = 0; *stop = 0; return 0; }
+
+/* How often a fault of a page reports a shortage, and what the wait for memory then answers. */
+static unsigned fault_short[TEST_PAGES];
+static int wait_answer;
+
+/* The waits for memory made, and how many started afresh. */
+static unsigned read_waits;
+static unsigned read_waits_fresh;
+
+/* Holds the page for a reader, unless the page is short of memory for now. */
+int
+vm_object_fault(
+	struct vm_object *owner,
+	off_t offset,
+	int store,
+	struct vm_object_page **result)
+{
+	unsigned index;
+
+	CHECK(owner == &object);
+	CHECK(!store);
+	index = (unsigned)(offset / PAGE_SIZE);
+	CHECK(index < TEST_PAGES);
+	if (fault_short[index] != 0) {
+		fault_short[index]--;
+		return ENOMEM;
+	}
+	pages[index].hold_count++;
+	*result = &pages[index];
+	return 0;
+}
+
+int
+vm_reclaim_wait_retry(
+	uint64_t *started,
+	enum vm_stall_site site,
+	unsigned flags)
+{
+	CHECK(site == VM_STALL_OBJECT_FRAME);
+	CHECK(flags == 0);
+	CHECK(locks_held == 0);
+	read_waits++;
+	if (*started == 0) {
+		read_waits_fresh++;
+		*started = now;
+	}
+	return wait_answer;
+}
+size_t vm_object_prefetch_consume(struct vm_object_page *page, size_t start, size_t length) { (void)page; (void)start; (void)length; return 0; }
 
 /* A sync that is about to sleep reads the sequence first. */
 uint64_t
@@ -2263,6 +2310,85 @@ test_part_ends(
 	CHECK(dirty_pages(0, TEST_PAGES) == 0);
 }
 
+/* Reads three pages through the object with shortages on some of them. */
+static int
+read_three(
+	unsigned short_second,
+	unsigned short_third,
+	int answer,
+	ssize_t *count)
+{
+	static char out[3 * PAGE_SIZE];
+	unsigned index;
+	int error;
+
+	setup(0);
+	kern_memset(out, 0, sizeof(out));
+	for (index = 0; index < 3; index++)
+		kern_memset(memory + index * PAGE_SIZE, 'a' + (int)index, PAGE_SIZE);
+	kern_memset(fault_short, 0, sizeof(fault_short));
+	fault_short[1] = short_second;
+	fault_short[2] = short_third;
+	wait_answer = answer;
+	read_waits = 0;
+	read_waits_fresh = 0;
+	*count = -1;
+	error = vm_object_read_coherent(&inode, 0, out, sizeof(out), count);
+	if (*count == (ssize_t)sizeof(out)) {
+		CHECK(out[0] == 'a');
+		CHECK(out[PAGE_SIZE] == 'b');
+		CHECK(out[2 * PAGE_SIZE] == 'c');
+	}
+	CHECK(locks_held == 0);
+	CHECK(object.active_operations == 0);
+	return error;
+}
+
+/*
+ * A read of a file that runs short of memory waits for it, also with bytes
+ * already copied, and times the wait afresh for every page that went on.
+ */
+static void
+test_read_waits(void)
+{
+	ssize_t count;
+
+	/* A page short twice after the first one was copied is waited for. */
+	CHECK(read_three(2, 0, 0, &count) == 0);
+	CHECK(count == 3 * PAGE_SIZE);
+	CHECK(read_waits == 2);
+	CHECK(read_waits_fresh == 1);
+
+	/* A later shortage times its own wait. */
+	CHECK(read_three(1, 1, 0, &count) == 0);
+	CHECK(count == 3 * PAGE_SIZE);
+	CHECK(read_waits == 2);
+	CHECK(read_waits_fresh == 2);
+
+	/* A wait that gives up leaves a short read of what was copied. */
+	CHECK(read_three(1, 0, ENOMEM, &count) == 0);
+	CHECK(count == PAGE_SIZE);
+	CHECK(read_waits == 1);
+}
+
+/* A wait that gives up before the first byte reports the shortage. */
+static void
+test_read_gives_up(void)
+{
+	ssize_t count;
+	static char out[PAGE_SIZE];
+
+	setup(0);
+	kern_memset(fault_short, 0, sizeof(fault_short));
+	fault_short[0] = 1;
+	wait_answer = ENOMEM;
+	read_waits = 0;
+	count = -1;
+	CHECK(vm_object_read_coherent(&inode, 0, out, sizeof(out), &count) == ENOMEM);
+	CHECK(read_waits == 1);
+	CHECK(object.active_operations == 0);
+}
+
 int
 main(void)
 {
@@ -2279,6 +2405,10 @@ main(void)
 	test_stopped_background();
 	test_stopped_clean_page();
 	test_stored_behind();
+
+	/* A read through the object that runs short of memory. */
+	test_read_waits();
+	test_read_gives_up();
 
 	/* What a mapping is told of bytes that another sync gave up. */
 	for (index = 0; index < sizeof(rounds) / sizeof(rounds[0]); index++) {

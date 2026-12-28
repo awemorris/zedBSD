@@ -254,6 +254,15 @@ signal_fatal_pending(
 	return SIGNAL_FATAL_NONE;
 }
 
+/* No copy runs short of memory: each result stands. */
+int
+signal_copy_again(
+	int error)
+{
+	(void)error;
+	return 0;
+}
+
 /* No stop of the process is pending. */
 int
 process_stop_requested(

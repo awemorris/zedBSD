@@ -9319,6 +9319,7 @@ sys_sigreturn_call(
 	unsigned long irq;
 	unsigned index;
 	int restart;
+	int copy_again;
 	int error;
 
 	/* Refuses a return without a token, a context or a handler to leave. */
@@ -9339,7 +9340,10 @@ sys_sigreturn_call(
 
 	/* Reads the context the handler hands back. */
 	level = &curthread->signal_levels[index];
-	error = copyin(args[1], &context, sizeof(context));
+	do {
+		error = copyin(args[1], &context, sizeof(context));
+		copy_again = signal_copy_again(error);
+	} while (copy_again != 0);
 	if (error != 0)
 		return -error;
 

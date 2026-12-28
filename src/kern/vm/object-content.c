@@ -668,12 +668,15 @@ vm_object_read_coherent_useful(
 	int handled;
 	int stop;
 	size_t consumed;
+	uint64_t started;
+	int waited;
 
 	if (useful != NULL)
 		*useful = 0;
 	bytes = buffer;
 	done = 0;
 	error = 0;
+	started = 0;
 
 	/* Rejects a missing inode, result, or buffer, or a negative offset. */
 	if (inode == NULL ||
@@ -752,6 +755,7 @@ retry_lookup:
 			done += (size_t)populated;
 			if (stop || populated == 0)
 				break;
+			started = 0;
 			continue;
 		}
 
@@ -760,6 +764,19 @@ retry_lookup:
 		 * it; a page under write-back is read without waiting for it.
 		 */
 		error = vm_object_fault(object, page_offset, 0, &page);
+		if (error == ENOMEM) {
+			/*
+			 * The fault gave up its frame and holds nothing: waits
+			 * for memory and faults the page again, rather than
+			 * cutting the read short.
+			 */
+			waited = vm_reclaim_wait_retry(&started,
+			    VM_STALL_OBJECT_FRAME, 0);
+			if (waited == 0) {
+				error = 0;
+				continue;
+			}
+		}
 		if (error != 0)
 			break;
 		irq = spin_lock_irqsave(&object->lock);
@@ -778,6 +795,7 @@ retry_lookup:
 		waitq_wake_all(&object->page_waitq);
 		spin_unlock_irqrestore(&object->lock, irq);
 		done += chunk;
+		started = 0;
 	}
 
 	/* Releases the device admission and the object this read held. */

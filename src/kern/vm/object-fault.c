@@ -164,9 +164,8 @@ vm_object_fault(
 	ssize_t count;
 	unsigned long irq;
 	unsigned read_retries;
-	unsigned waits;
+	unsigned reclaims;
 	int reclaimed;
-	int owned;
 	int busy_reader;
 	int error;
 	uint64_t sequence;
@@ -273,18 +272,17 @@ retry:
 		return ENXIO;
 
 	/*
-	 * Allocates a new busy page, reclaiming and then waiting while memory
-	 * is short.  A caller inside the metadata lock cannot wait.
+	 * Allocates a new busy page, reclaiming private memory while memory is
+	 * short.  It does not wait, since the callers may hold mappings and
+	 * holds: the outermost of them waits and faults again.
 	 */
 	page = vm_object_alloc_page(object, offset, 0);
-	for (waits = 0; page == NULL; waits++) {
-		reclaimed = vm_reclaim_one(NULL);
-		if (reclaimed != 0) {
-			owned = vm_metadata_owned();
-			if (owned || waits >= VM_OBJECT_FAULT_WAITS)
-				return ENOMEM;
-			vm_reclaim_wait_free();
-		}
+	for (reclaims = 0; page == NULL; reclaims++) {
+		if (reclaims >= VM_OBJECT_FAULT_ALLOC_RECLAIMS)
+			return ENOMEM;
+		reclaimed = vm_reclaim_direct(NULL);
+		if (reclaimed != 0)
+			return ENOMEM;
 		page = vm_object_alloc_page(object, offset, 0);
 	}
 

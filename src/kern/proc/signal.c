@@ -597,6 +597,30 @@ signal_terminating_pending(
 }
 
 /*
+ * Tests whether a copy to or from user memory that failed is worth making
+ * again: a copy that ran short of memory is, until the thread is sure to
+ * leave without returning to user mode.
+ */
+int
+signal_copy_again(
+	int error)
+{
+	enum signal_fatal fatal;
+
+	/* Only a lack of memory passes. */
+	if (error != ENOMEM)
+		return 0;
+
+	/* A thread on its way out does not wait for memory. */
+	fatal = signal_fatal_pending(curthread);
+	if (fatal != SIGNAL_FATAL_NONE)
+		return 0;
+
+	/* Succeeded: the copy is worth making again. */
+	return 1;
+}
+
+/*
  * Reports whether a SIGKILL is pending for the process as a whole.
  */
 int
@@ -1197,6 +1221,9 @@ signal_deliver_on_user_return(
 	int context_error;
 	int offer_stop;
 	int spared;
+	int copy_error;
+	int copy_again;
+	enum signal_fatal fatal;
 
 	/* Kernel threads and threads without a process deliver nothing. */
 	thread = curthread;
@@ -1489,7 +1516,28 @@ retry:
 	frame.head.context_pointer = context_pointer;
 	frame.info = user_info;
 	frame.context = user_context;
-	if (copyout(&frame, sp, sizeof(frame)) != 0)
+
+	/*
+	 * Writes the frame.  A shortage of memory is not the program's
+	 * mistake: the copy has waited for memory already, and is made again
+	 * until it succeeds or the thread is on its way out.
+	 */
+	do {
+		copy_error = copyout(&frame, sp, sizeof(frame));
+		copy_again = signal_copy_again(copy_error);
+	} while (copy_again != 0);
+
+	/* A thread that ran short on its way out leaves as that way says. */
+	if (copy_error == ENOMEM) {
+		fatal = signal_fatal_pending(thread);
+		if (fatal == SIGNAL_FATAL_KILL)
+			exit1_signal(SIGKILL);
+		if (fatal == SIGNAL_FATAL_RETIRE)
+			return;
+	}
+
+	/* A frame that cannot be written is fatal. */
+	if (copy_error != 0)
 		exit1_signal(SIGSEGV);
 	level->user_ucontext = context_pointer;
 

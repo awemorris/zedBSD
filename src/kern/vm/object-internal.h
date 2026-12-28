@@ -67,8 +67,8 @@ _Static_assert(VM_OBJECT_CACHE_OBJECTS >= 16U &&
 #define VM_OBJECT_HASH_BITS		10U
 #define VM_OBJECT_HASH_BUCKETS		(1U << VM_OBJECT_HASH_BITS)
 
-/* How many VM_FREE_WAIT_MS waits an object-page fault makes before it gives up, ten seconds. */
-#define VM_OBJECT_FAULT_WAITS		1000U
+/* How many pages an object-page fault reclaims for its frame before it reports the shortage. */
+#define VM_OBJECT_FAULT_ALLOC_RECLAIMS	16U
 
 /*
  * The registry of shared objects, in most-recently-published order.
