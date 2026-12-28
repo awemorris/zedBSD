@@ -67,20 +67,24 @@
 /*
  * The uniform buffer holds blocks a shader reads by dynamic offset (a blur's
  * sixty-four vectors of weights, or a composition's color functions): each
- * block LAYER_BLOCK_BYTES apart, and the frame has room for LAYER_BLOCKS_MAX.
+ * block LAYER_BLOCK_BYTES apart, and the frame has room for blocks_max of them
+ * (LAYER_BLOCKS_FEW, or LAYER_BLOCKS_MANY on the devices that are known to take
+ * the longer command buffer).
  */
 #define LAYER_BLOCK_BYTES	1024U
-#define LAYER_BLOCKS_MAX	64U
-#define LAYER_UNIFORM_BYTES	(LAYER_BLOCK_BYTES * LAYER_BLOCKS_MAX)
+#define LAYER_BLOCKS_FEW	64U
+#define LAYER_BLOCKS_MANY	256U
 
 /*
  * The most quads a frame holds, six vertices each: a composition for each
  * picture the frame draws (at most PAINT_GPU_LAYERS_FRAME) and a copy for each
  * that blends inside a picture (as many), and the quads of the passes of the
- * filters (LAYER_STAGE_QUADS_MAX).
+ * filters (stage_quads_max: LAYER_STAGE_QUADS_FEW, or LAYER_STAGE_QUADS_MANY as
+ * the blocks).
  */
-#define LAYER_STAGE_QUADS_MAX	160U
-#define LAYER_QUADS_MAX		(2U * PAINT_GPU_LAYERS_FRAME + LAYER_STAGE_QUADS_MAX)
+#define LAYER_COMPOSE_QUADS	(2U * PAINT_GPU_LAYERS_FRAME)
+#define LAYER_STAGE_QUADS_FEW	160U
+#define LAYER_STAGE_QUADS_MANY	1024U
 
 /* The most pictures a frame's filters take for their passes (between a group's own picture and its result). */
 #define LAYER_TEMPS_FRAME	128U
@@ -315,6 +319,8 @@ struct paint_gpu_layer {
 	int text;
 	int discard;
 	int temp;
+	/* A pass picture that the frame's filters draw in turn: a later group's passes may draw over it. */
+	int shared;
 };
 
 /*
@@ -324,8 +330,8 @@ struct paint_gpu_layer {
  * pictures that exist, kept under budget.  taken is how many pictures the
  * frame being staged took or found, kept under PAINT_GPU_LAYERS_FRAME.
  * temps, blocks and quads are how many pictures, uniform blocks and quads the
- * frame's filters have taken, kept under LAYER_TEMPS_FRAME, LAYER_BLOCKS_MAX
- * and LAYER_STAGE_QUADS_MAX.
+ * frame's filters have taken, kept under LAYER_TEMPS_FRAME, blocks_max and
+ * stage_quads_max.
  * disabled is set when the objects could not be made, or a picture could not
  * be: the renderer then draws without pictures (error is the Vulkan result of
  * the one that failed).  forget_text asks the next frame to drop the pictures
@@ -341,6 +347,8 @@ struct paint_gpu_layers {
 	size_t temps;
 	size_t blocks;
 	size_t quads;
+	size_t blocks_max;
+	size_t stage_quads_max;
 	int disabled;
 	int forget_text;
 	int forget_all;

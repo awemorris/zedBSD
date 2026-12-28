@@ -24,6 +24,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The PCI vendors whose GPUs take the longer command buffer of a frame's filters. */
+#define LAYER_VENDOR_INTEL	0x8086U
+#define LAYER_VENDOR_NVIDIA	0x10deU
+#define LAYER_VENDOR_AMD	0x1002U
+
 /* The bytes of the push constants the layer shaders share: the frame's size, a tint and the counts, and a backdrop's own shape. */
 #define LAYER_PUSH_BYTES	128U
 #define LAYER_PUSH_FLOATS	32U
@@ -32,7 +37,7 @@
 #define LAYER_BACKDROP_SIGMA	8.0f
 #define LAYER_BACKDROP_HALVES	4
 
-/* What a program's pass does (shaders/filter.frag's mode). */
+/* What a program's pass does (shaders/filter.glsl's mode). */
 #define LAYER_STEP_FLOOD	0
 #define LAYER_STEP_COMBINE	1
 #define LAYER_STEP_MATRIX	2
@@ -79,10 +84,12 @@ static VkResult layer_buffer(struct paint_gpu *gpu, VkDeviceSize size, VkBufferU
 static int layer_slot(struct paint_gpu *gpu, struct paint_gpu_layers *layers, size_t *index);
 static int layer_evict(struct paint_gpu *gpu, struct paint_gpu_layers *layers, int current);
 static uint32_t layer_round(uint32_t value);
+static void layer_limits(const struct paint_gpu *gpu, struct paint_gpu_layers *layers);
 static int layer_acquire(struct paint_gpu *gpu, uint64_t key, uint32_t width, uint32_t height, int text, int temp, size_t *index, int *cached);
 static int layer_rank(const struct paint_gpu_layer *layer);
 struct layer_build;
 static int build_temp(struct layer_build *build, uint32_t width, uint32_t height, size_t *index);
+static int build_shared(const struct layer_build *build, uint32_t width, uint32_t height, size_t *index);
 static int build_target(struct layer_build *build, int last, uint32_t width, uint32_t height, size_t *index);
 static int build_block(struct layer_build *build, uint32_t *offset, float **data);
 static int build_stage(struct layer_build *build, const struct paint_gpu_stage *stage);
@@ -147,6 +154,7 @@ layer_pool_open(
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	wb_vector_init(&layers->table, sizeof(struct paint_gpu_layer));
 	layers->budget = budget;
+	layer_limits(gpu, layers);
 	layers->target_scale = 1U;
 	gpu->layers = layers;
 
@@ -165,6 +173,32 @@ layer_pool_open(
 
 	/* Succeeded: pictures can be taken. */
 	return VK_SUCCESS;
+}
+
+/*
+ * Sets how many blocks and quads a frame's filters may take: the GPUs of
+ * Intel, NVIDIA and AMD, and a device on the CPU (llvmpipe, which the tests
+ * use), take a command buffer of as many passes as a full screen of filtered
+ * boxes needs.  Others keep the fewer: a driver may hold only so many render
+ * jobs in one command buffer, and its limits or speed are not known.
+ */
+static void
+layer_limits(
+	const struct paint_gpu *gpu,
+	struct paint_gpu_layers *layers)
+{
+	VkPhysicalDeviceProperties device;
+
+	layers->stage_quads_max = LAYER_STAGE_QUADS_FEW;
+	layers->blocks_max = LAYER_BLOCKS_FEW;
+	vkGetPhysicalDeviceProperties(gpu->physical, &device);
+	if (device.vendorID != LAYER_VENDOR_INTEL &&
+	    device.vendorID != LAYER_VENDOR_NVIDIA &&
+	    device.vendorID != LAYER_VENDOR_AMD &&
+	    device.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU)
+		return;
+	layers->stage_quads_max = LAYER_STAGE_QUADS_MANY;
+	layers->blocks_max = LAYER_BLOCKS_MANY;
 }
 
 /*
@@ -411,6 +445,7 @@ layer_acquire(
 	best->text = text;
 	best->discard = 0;
 	best->temp = temp;
+	best->shared = 0;
 	best->used = gpu->frame;
 	best->stamp = wb_stats_now_us();
 	best->state = LAYER_RESERVED;
@@ -521,6 +556,7 @@ layer_free(
 	layer->text = 0;
 	layer->discard = 0;
 	layer->temp = 0;
+	layer->shared = 0;
 }
 
 /*
@@ -1504,18 +1540,21 @@ layer_buffers(
 	VkDescriptorSetAllocateInfo allocate;
 	VkDescriptorBufferInfo block;
 	VkWriteDescriptorSet write;
+	VkDeviceSize bytes;
 	void *map;
 	VkResult error;
 
 	/* The uniform block: room for the largest block a shader reads (a blur's sixty-four vectors) at the first offset, and more for the offsets of the passes of a frame. */
-	error = layer_buffer(gpu, LAYER_UNIFORM_BYTES, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &layers->uniform_buffer, &layers->uniform_memory, &layers->uniform_memory_bytes, &map);
+	bytes = (VkDeviceSize)LAYER_BLOCK_BYTES * layers->blocks_max;
+	error = layer_buffer(gpu, bytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &layers->uniform_buffer, &layers->uniform_memory, &layers->uniform_memory_bytes, &map);
 	if (error != VK_SUCCESS)
 		return error;
-	memset(map, 0, LAYER_UNIFORM_BYTES);
+	memset(map, 0, (size_t)bytes);
 	layers->uniform_map = map;
 
 	/* The vertices: a quad of six for each composition the frame can hold. */
-	error = layer_buffer(gpu, (VkDeviceSize)LAYER_QUADS_MAX * 6U * LAYER_VERTEX_BYTES, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &layers->vertex_buffer, &layers->vertex_memory, &layers->vertex_memory_bytes, &layers->vertex_map);
+	bytes = (VkDeviceSize)(LAYER_COMPOSE_QUADS + layers->stage_quads_max) * 6U * LAYER_VERTEX_BYTES;
+	error = layer_buffer(gpu, bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &layers->vertex_buffer, &layers->vertex_memory, &layers->vertex_memory_bytes, &layers->vertex_map);
 	if (error != VK_SUCCESS)
 		return error;
 
@@ -1633,8 +1672,11 @@ struct layer_build {
 	struct paint_gpu *gpu;
 	struct paint_gpu_layers *layers;
 	struct paint_gpu_job *job;
+	/* The pictures the build draws in: fresh marks those it took itself, share lets it draw in those another build took. */
 	size_t held[LAYER_TEMPS_FRAME];
+	int fresh[LAYER_TEMPS_FRAME];
 	size_t held_count;
+	int share;
 	size_t stages;
 	size_t blocks;
 	size_t quads;
@@ -1648,15 +1690,70 @@ build_temp(
 	uint32_t height,
 	size_t *index)
 {
+	struct paint_gpu_layer *layer;
+	int found;
 	int error;
 
-	/* The picture, and a note of it. */
+	/*
+	 * The groups of a frame are drawn one after another, each group's passes all before the next's, so the passes of
+	 * this one can draw in a picture that another group's passes drew in (not this build's own: its passes read what
+	 * earlier ones drew).  A frame's groups then take a few pictures, however many they are.
+	 */
+	if (build->share) {
+		found = build_shared(build, layer_round(width), layer_round(height), index);
+		if (found) {
+			build->fresh[build->held_count] = 0;
+			build->held[build->held_count++] = *index;
+			return 0;
+		}
+	}
+
+	/* Another picture, and a note of it. */
 	error = layer_take_temp(build->gpu, width, height, index);
 	if (error != 0)
 		return error;
+	if (build->share) {
+		layer = wb_vector_at(&build->layers->table, *index);
+		layer->shared = 1;
+	}
+	build->fresh[build->held_count] = 1;
 	build->held[build->held_count++] = *index;
 
 	/* Succeeded: the picture. */
+	return 0;
+}
+
+/* Finds a shared pass picture of a rounded size that this build does not draw in yet: 1 with its place. */
+static int
+build_shared(
+	const struct layer_build *build,
+	uint32_t width,
+	uint32_t height,
+	size_t *index)
+{
+	const struct paint_gpu_layer *layer;
+	size_t slot;
+	size_t held;
+
+	/* Pictures are off. */
+	if (build->layers->disabled)
+		return 0;
+
+	for (slot = 0; slot < build->layers->table.count; slot++) {
+		layer = wb_vector_at(&build->layers->table, slot);
+		if (layer->state != LAYER_RESERVED || !layer->temp || !layer->shared)
+			continue;
+		if (layer->width != width || layer->height != height)
+			continue;
+		for (held = 0; held < build->held_count; held++) {
+			if (build->held[held] == slot)
+				break;
+		}
+		if (held < build->held_count)
+			continue;
+		*index = slot;
+		return 1;
+	}
 	return 0;
 }
 
@@ -1690,7 +1787,7 @@ build_block(
 
 	/* The frame has so many. */
 	layers = build->layers;
-	if (layers->blocks >= LAYER_BLOCKS_MAX)
+	if (layers->blocks >= layers->blocks_max)
 		return ENOMEM;
 	*offset = (uint32_t)(layers->blocks * LAYER_BLOCK_BYTES);
 	*data = layers->uniform_map + (size_t)*offset / sizeof(float);
@@ -1716,7 +1813,7 @@ build_stage(
 	quads = 1U;
 	if (stage->kind == LAYER_STAGE_SHADOW)
 		quads = 2U;
-	if (layers->quads + quads > LAYER_STAGE_QUADS_MAX)
+	if (layers->quads + quads > layers->stage_quads_max)
 		return ENOMEM;
 
 	/* The pass. */
@@ -1736,9 +1833,11 @@ build_undo(
 {
 	size_t index;
 
-	/* The pictures. */
-	for (index = 0; index < build->held_count; index++)
-		layer_give_back(build->gpu, build->held[index]);
+	/* The pictures it took (one it shares holds what another group draws, and is not this build's to give back). */
+	for (index = 0; index < build->held_count; index++) {
+		if (build->fresh[index])
+			layer_give_back(build->gpu, build->held[index]);
+	}
 	build->held_count = 0;
 
 	/* The passes, blocks and quads. */
@@ -2512,7 +2611,7 @@ program_alias(
 /*
  * Makes the pass that puts two pictures together: feMerge's layer over the
  * ones before, feComposite's operator or feBlend's mode, as the factors of
- * the one formula shaders/filter.frag works out (the first is in, the second
+ * the one formula shaders/filter.glsl works out (the first is in, the second
  * in2; a merge's layer is the first).
  */
 static int
@@ -3120,6 +3219,7 @@ layer_filters(
 	build.gpu = gpu;
 	build.layers = layers;
 	build.job = job;
+	build.share = 1;
 	build.stages = job->stages.count;
 	build.blocks = layers->blocks;
 	build.quads = layers->quads;
@@ -3269,6 +3369,7 @@ layer_stage(
 	size_t shapes;
 	size_t earlier;
 	size_t quad;
+	size_t limit;
 
 	/* No pool, no pictures to compose. */
 	layers = gpu->layers;
@@ -3293,12 +3394,13 @@ layer_stage(
 
 	/* A quad for each pass of a filter and each composition, within the room the buffer was made with. */
 	vertices = layers->vertex_map;
+	limit = LAYER_COMPOSE_QUADS + layers->stage_quads_max;
 	quad = 0;
 	for (index = 0; index < gpu->jobs.count; index++) {
 		job = wb_vector_at(&gpu->jobs, index);
 		for (pass = 0; pass < job->stages.count; pass++) {
 			stage = wb_vector_at(&job->stages, pass);
-			if (quad + (stage->kind == LAYER_STAGE_SHADOW ? 2U : 1U) > LAYER_QUADS_MAX)
+			if (quad + (stage->kind == LAYER_STAGE_SHADOW ? 2U : 1U) > limit)
 				return VK_ERROR_OUT_OF_HOST_MEMORY;
 			stage->quad = quad;
 
@@ -3314,7 +3416,7 @@ layer_stage(
 		}
 		/* A blend in a picture first copies the drawing so far into the picture the drawing goes on in. */
 		if (job->blend > PAINT_BLEND_PLUS_LIGHTER && job->parent_width > 0U) {
-			if (quad + 1U > LAYER_QUADS_MAX)
+			if (quad + 1U > limit)
 				return VK_ERROR_OUT_OF_HOST_MEMORY;
 			whole[0] = 0.0f;
 			whole[1] = 0.0f;
@@ -3324,7 +3426,7 @@ layer_stage(
 			layer_quad(vertices + quad * 6U * LAYER_VERTEX_BYTES / sizeof(float), whole, whole, wb_vector_at(&layers->table, job->under));
 			quad++;
 		}
-		if (quad + 1U > LAYER_QUADS_MAX)
+		if (quad + 1U > limit)
 			return VK_ERROR_OUT_OF_HOST_MEMORY;
 		job->quad = quad;
 		vertex = vertices + quad * 6U * LAYER_VERTEX_BYTES / sizeof(float);

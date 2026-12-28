@@ -6,7 +6,8 @@
 # lists of functions and urls, the color spaces, a replaced box, a frame, a
 # nested filter, a repeated drawing, a view transition's old image, two boxes of
 # one filter at different places, a huge scale, the CPU's budget of a frame and
-# the pipelines made only when a program needs them.  The
+# the pipelines made only when a program needs them, a screen of shadowed boxes
+# and the passes that share pictures.  The
 # GPU renderer draws the filters itself (no group drawn apart), and every
 # primitive looks as the CPU renderer draws it (a few pixels may differ by
 # the eight bits of the pictures between the GPU's passes).
@@ -449,6 +450,133 @@ transfer=$(pipelines "$work/pipelines-transfer.log")
 if [ "$flood" != "$((none + 1))" ] || [ "$transfer" != "$((none + 2))" ]; then
 	echo "FAIL pipelines: $none without a url(), $flood for a flood, $transfer for a transfer"; status=1
 fi
+
+# A screen full of boxes with the common drop shadow: the GPU draws every one in the first frame (the boxes' passes
+# draw in the same few pictures one after another), and it looks as the CPU renderer draws it a few at a time (a
+# screen of them is past the CPU's budget).
+/usr/bin/python3 -I - "$work" <<'PY' || status=1
+import sys
+work = sys.argv[1]
+head = ('<!DOCTYPE html>\n<meta charset="utf-8">\n<style>body { margin: 0; background: #fff; overflow: hidden; } '
+        '.f { position: absolute; background: #fff; border: 1px solid #ccc; box-sizing: border-box; filter: url(#f); } '
+        '.f i { display: block; height: 30px; margin: 20px; }</style>\n'
+        '<svg width="0" height="0" style="position:absolute"><filter id="f"><feGaussianBlur in="SourceAlpha" stdDeviation="6"/>'
+        '<feOffset dx="0" dy="6" result="o"/><feComponentTransfer><feFuncA type="linear" slope=".5"/></feComponentTransfer>'
+        '<feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter></svg>\n')
+
+
+def card(index, width, height, across):
+    left = 20 + (width + 40) * (index % across)
+    top = 20 + (height + 40) * (index // across)
+    return ('<div class="f" style="left:%dpx;top:%dpx;width:%dpx;height:%dpx"><i style="background:rgb(%d,%d,%d);width:%dpx"></i></div>\n'
+            % (left, top, width, height, (index * 67) % 256, (index * 131) % 256, (index * 29) % 256, 40 + index * 2))
+
+
+for name, width, height, across, count in (('cards', 248, 240, 10, 60), ('large', 380, 560, 7, 21)):
+    open('%s/%s.html' % (work, name), 'w').write(head + ''.join(card(i, width, height, across) for i in range(count)))
+    for part in range((count + 3) // 4):
+        cards = ''.join(card(i, width, height, across) for i in range(part * 4, min(count, part * 4 + 4)))
+        open('%s/%s-part%d.html' % (work, name, part), 'w').write(head + cards)
+    with open('%s/%s.layout' % (work, name), 'w') as out:
+        out.write('%d %d %d %d\n' % (width, height, across, count))
+PY
+for screen in cards large; do
+	for frames in 1 3; do
+		timeout 120 "$browser" --render-gpu --stats --render-frames=$frames --output="$work/$screen-gpu-$frames.ppm" --width=2880 --height=1800 "$work/$screen.html" > "$work/$screen-gpu-$frames.log" 2>&1 ||
+			{ echo "FAIL $screen $frames (no picture)"; status=1; }
+		gpu_alone "$work/$screen-gpu-$frames.log" "$screen $frames"
+	done
+	for part in $(seq 0 14); do
+		[ -f "$work/$screen-part$part.html" ] || continue
+		timeout 120 "$browser" --render --output="$work/$screen-part$part.ppm" --width=2880 --height=1800 "$work/$screen-part$part.html" > "$work/$screen-part$part.log" 2>&1 ||
+			{ echo "FAIL $screen part $part (no picture)"; status=1; }
+	done
+	/usr/bin/python3 -I - "$work" "$screen" <<'PY' || { echo "FAIL $screen"; status=1; }
+import sys
+from PIL import Image, ImageChops
+work, name = sys.argv[1], sys.argv[2]
+width, height, across, count = [int(v) for v in open('%s/%s.layout' % (work, name)).read().split()]
+full = Image.open('%s/%s-gpu-1.ppm' % (work, name)).convert('RGB')
+again = Image.open('%s/%s-gpu-3.ppm' % (work, name)).convert('RGB')
+wrong = 0
+for index in range(count):
+    cpu = Image.open('%s/%s-part%d.ppm' % (work, name, index // 4)).convert('RGB')
+    left = (width + 40) * (index % across)
+    top = (height + 40) * (index // across)
+    cell = (left, top, left + width + 40, top + height + 40)
+    worst = max(high for low, high in ImageChops.difference(full.crop(cell), cpu.crop(cell)).getextrema())
+    if worst > 3:
+        print('%s card %d: cpu and gpu differ by %d' % (name, index, worst))
+        wrong += 1
+    if full.getpixel((left + 20 + width // 2, top + 20 + height + 4)) == (255, 255, 255):
+        print('%s card %d has no shadow' % (name, index))
+        wrong += 1
+if ImageChops.difference(full, again).getbbox() is not None:
+    print('%s: the third frame is not the first' % name)
+    wrong += 1
+sys.exit(1 if wrong else 0)
+PY
+done
+
+# Boxes of one size whose filters draw different pictures, mixed with a filter in a filter, a blend and a backdrop:
+# drawn together, each looks exactly as it does alone, though its passes draw where another's drew before.
+/usr/bin/python3 -I - "$work" <<'PY' || status=1
+import sys
+work = sys.argv[1]
+head = ('<!DOCTYPE html>\n<meta charset="utf-8">\n<style>body { margin: 0; background: #fff; overflow: hidden; } '
+        'div { position: absolute; box-sizing: border-box; } '
+        '.b { left: 30px; top: 30px; width: 120px; height: 90px; border: 6px solid #248; background: linear-gradient(90deg, #e00, #0a0, #00c); }</style>\n'
+        '<svg width="0" height="0" style="position:absolute">'
+        '<filter id="blur"><feGaussianBlur stdDeviation="5"/></filter>'
+        '<filter id="move"><feOffset in="SourceAlpha" dx="12" dy="10" result="m"/><feMerge><feMergeNode in="m"/><feMergeNode in="SourceGraphic"/></feMerge></filter>'
+        '<filter id="tint"><feFlood flood-color="#fa0" result="f"/><feComposite in="f" in2="SourceAlpha" operator="in"/></filter>'
+        '<filter id="mix"><feGaussianBlur stdDeviation="3" result="s"/><feOffset dx="8" dy="0" result="o"/><feBlend in="o" in2="SourceGraphic" mode="screen"/></filter>'
+        '</svg>\n')
+stripes = '<div style="left:0;top:0;width:200px;height:200px;background:repeating-linear-gradient(45deg,#08f 0 14px,#fd0 14px 28px)"></div>'
+units = [
+    '<div class="b" style="filter:url(#blur)"></div>',
+    '<div class="b" style="filter:url(#move)"></div>',
+    '<div class="b" style="filter:url(#tint)"></div>',
+    '<div class="b" style="filter:url(#mix)"></div>',
+    '<div class="b" style="filter:blur(4px)"></div>',
+    '<div class="b" style="filter:drop-shadow(8px 8px 4px #000)"></div>',
+    '<div class="b" style="filter:url(#move)"><div style="left:10px;top:10px;width:60px;height:40px;background:#909;filter:url(#blur)"></div></div>',
+    stripes + '<div class="b" style="filter:url(#blur);mix-blend-mode:multiply"></div>',
+    stripes + '<div class="b" style="background:rgba(255,255,255,.3);backdrop-filter:blur(6px)"></div>',
+]
+units += list(reversed(units))
+across = 9
+page = head
+for index, unit in enumerate(units):
+    cell = '<div style="left:%dpx;top:%dpx;width:200px;height:200px">%s</div>\n' % (200 * (index % across), 200 * (index // across), unit)
+    page += cell
+    open('%s/share%d.html' % (work, index), 'w').write(head + cell)
+open(work + '/share.html', 'w').write(page)
+PY
+timeout 90 "$browser" --render-gpu --stats --output="$work/share.ppm" --width=1800 --height=400 "$work/share.html" > "$work/share.log" 2>&1 ||
+	{ echo "FAIL share (no picture)"; status=1; }
+gpu_alone "$work/share.log" share
+for index in $(seq 0 17); do
+	timeout 90 "$browser" --render-gpu --output="$work/share$index.ppm" --width=1800 --height=400 "$work/share$index.html" > "$work/share$index.log" 2>&1 ||
+		{ echo "FAIL share $index (no picture)"; status=1; }
+done
+/usr/bin/python3 -I - "$work" <<'PY' || { echo "FAIL share"; status=1; }
+import sys
+from PIL import Image, ImageChops
+work = sys.argv[1]
+full = Image.open(work + '/share.ppm').convert('RGB')
+wrong = 0
+for index in range(18):
+    alone = Image.open('%s/share%d.ppm' % (work, index)).convert('RGB')
+    cell = (200 * (index % 9), 200 * (index // 9), 200 * (index % 9) + 200, 200 * (index // 9) + 200)
+    if ImageChops.difference(full.crop(cell), alone.crop(cell)).getbbox() is not None:
+        print('share: cell %d differs from itself alone' % index)
+        wrong += 1
+    if full.crop(cell).getcolors(65536) is not None and len(full.crop(cell).getcolors(65536)) < 2:
+        print('share: cell %d is blank' % index)
+        wrong += 1
+sys.exit(1 if wrong else 0)
+PY
 
 if [ $status -eq 0 ]; then echo "$name: PASS"; else echo "$name: FAIL"; fi
 exit $status

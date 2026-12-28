@@ -2594,7 +2594,7 @@ gpu_layer_smaller(
 
 	/* Nor, for a group with filters, one that has taken all that filters may take (a group without them takes none of that). */
 	if (filtered && gpu->layers != NULL &&
-	    (gpu->layers->blocks >= LAYER_BLOCKS_MAX || gpu->layers->temps >= LAYER_TEMPS_FRAME || gpu->layers->quads >= LAYER_STAGE_QUADS_MAX))
+	    (gpu->layers->blocks >= gpu->layers->blocks_max || gpu->layers->temps >= LAYER_TEMPS_FRAME || gpu->layers->quads >= gpu->layers->stage_quads_max))
 		return 0;
 
 	/* The part that is seen looks the same. */
