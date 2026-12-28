@@ -4941,6 +4941,14 @@ i915_compile_skip_garbage(
 	for (word = 0; word < (int)COMPILE_SKIP_WORDS; word++)
 		garbage[word] = 0U;
 
+	/* A value outside the IR is refused where it is lowered; nothing is known of it here. */
+	if ((inst->op == DRV_GPU_IR_SELECT || inst->op == DRV_GPU_IR_AND || inst->op == DRV_GPU_IR_OR) &&
+	    (inst->src[0] >= state->ir->value_count || inst->src[1] >= state->ir->value_count)) {
+		for (word = 0; word < (int)COMPILE_SKIP_WORDS; word++)
+			garbage[word] = ~(uint64_t)0;
+		return 1;
+	}
+
 	/* A selection by a clean condition: the garbage of each side where it is taken. */
 	if (inst->op == DRV_GPU_IR_SELECT && state->skip_taint[inst->src[0]] == 0U) {
 		first = i915_compile_skip_value_garbage(state, inst->src[1]);
