@@ -45,6 +45,7 @@ static int model_at_type(const struct css_token *token);
 static int model_scope_valid(struct vm_heap *heap, const struct css_token *tokens, size_t count, size_t start, const uint16_t *units, size_t length);
 static int model_container_valid(const struct css_token *tokens, size_t count, size_t start, const uint16_t *units, size_t length, int *valid);
 static int model_layer_valid(const struct css_token *tokens, size_t start, size_t end);
+static int model_starting_style_valid(const struct css_token *tokens, size_t count, size_t start);
 static int model_scope_selector(struct vm_heap *heap, const uint16_t *units, size_t length);
 static int model_keep(struct css_rule_model *model, const uint16_t *units, size_t length, size_t start, int type, unsigned closing, int semicolon);
 static size_t model_written(const struct model_source *source);
@@ -708,6 +709,9 @@ model_parse(
 		} else if (type == 102) {
 			/* A scope rule's prelude must be its optional root and limit selector lists. */
 			valid = model_scope_valid(model->heap, tokens, count, index, units, length);
+		} else if (type == 103) {
+			/* A @starting-style rule takes no prelude before its block. */
+			valid = model_starting_style_valid(tokens, count, index);
 		} else if (type != 0) {
 			/* Recognized groups remain top-level sources even when their condition is false. */
 			valid = 1;
@@ -1091,6 +1095,28 @@ model_layer_valid(
 
 	/* Succeeded: whether the name reads. */
 	return valid;
+}
+
+/* Tells whether a @starting-style rule has an empty prelude before its opening brace. */
+static int
+model_starting_style_valid(
+	const struct css_token *tokens,
+	size_t count,
+	size_t start)
+{
+	size_t index;
+
+	/* Skips whitespace between @starting-style and its block. */
+	index = start + 1U;
+	while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+		index++;
+
+	/* Only an opening brace may follow @starting-style. */
+	if (index >= count || tokens[index].type != CSS_TOKEN_OPEN_CURLY)
+		return 0;
+
+	/* Succeeded: the prelude is empty. */
+	return 1;
 }
 
 /* Classifies supported top-level at-rule sources without claiming nested CSSOM interfaces. */

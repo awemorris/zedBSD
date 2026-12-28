@@ -325,7 +325,8 @@ static const struct parser_pseudo_name parser_pseudo_functions[] = {
 
 static size_t parser_skip_block(const struct css_token *tokens, size_t count, size_t index);
 static int parser_block_closer(int type);
-static int parser_declaration_value(struct token_range value);
+static int parser_declaration_value(struct token_range value, int custom);
+static int parser_whole_curly_decl(const struct css_token *tokens, size_t count, size_t start, size_t *end_out);
 static int parser_var_arguments(const struct css_token *tokens, size_t count, size_t index);
 static size_t parser_skip_at_rule(const struct css_token *tokens, size_t count, size_t index);
 static int parser_rules(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
@@ -1435,21 +1436,26 @@ parser_skip_block(
 }
 
 /*
- * Tells whether the tokens of a custom property's value (or of one with
- * var()) are a value the syntax allows: no bad string or URL, no closing
- * token that closes no block, and no "!" outside blocks.
+ * Tells whether the tokens of a custom property's value (custom nonzero) or
+ * of a standard property with late substitution (custom zero) are allowed:
+ * no bad string or URL, no closing token that closes no block, no "!" outside
+ * blocks, and for a standard property a top-level "{}" block only when that
+ * block is the entire value.
  */
 static int
 parser_declaration_value(
-	struct token_range value)
+	struct token_range value,
+	int custom)
 {
 	int closers[PARSER_NEST_MAX];
 	size_t depth;
 	size_t index;
+	size_t block_end;
 	int closer;
 	int type;
+	int valid_var;
 
-	/* Each token, with the blocks open around it. */
+	/* Inspects each token while tracking open delimiters. */
 	depth = 0;
 	for (index = 0; index < value.count; index++) {
 		type = value.tokens[index].type;
@@ -1458,7 +1464,17 @@ parser_declaration_value(
 		if (type == CSS_TOKEN_DELIM && value.tokens[index].delim == '!' && depth == 0)
 			return 0;
 		if (type == CSS_TOKEN_FUNCTION && css_ident_equal(&value.tokens[index], "var")) {
-			if (!parser_var_arguments(value.tokens, value.count, index))
+			valid_var = parser_var_arguments(value.tokens, value.count, index);
+			if (!valid_var)
+				return 0;
+		}
+
+		/* A standard property allows a top-level brace block only as its whole value. */
+		if (!custom && type == CSS_TOKEN_OPEN_CURLY && depth == 0) {
+			if (index != 0)
+				return 0;
+			block_end = parser_skip_block(value.tokens, value.count, index);
+			if (block_end < value.count)
 				return 0;
 		}
 		closer = parser_block_closer(type);
@@ -1475,6 +1491,68 @@ parser_declaration_value(
 
 	/* Succeeded: blocks the end leaves open are closed by it. */
 	return 1;
+}
+
+/* Tells whether a standard declaration at start has a single top-level brace block as its whole value. */
+static int
+parser_whole_curly_decl(
+	const struct css_token *tokens,
+	size_t count,
+	size_t start,
+	size_t *end_out)
+{
+	size_t pos;
+	size_t close;
+	size_t bang;
+	int is_important;
+
+	/* Expects an identifier, optional whitespace, and a colon. */
+	if (start >= count || tokens[start].type != CSS_TOKEN_IDENT)
+		return 0;
+	pos = start + 1U;
+	while (pos < count && tokens[pos].type == CSS_TOKEN_WHITESPACE)
+		pos++;
+	if (pos >= count || tokens[pos].type != CSS_TOKEN_COLON)
+		return 0;
+
+	/* Expects a top-level opening brace immediately after the colon and whitespace. */
+	pos++;
+	while (pos < count && tokens[pos].type == CSS_TOKEN_WHITESPACE)
+		pos++;
+	if (pos >= count || tokens[pos].type != CSS_TOKEN_OPEN_CURLY)
+		return 0;
+
+	/* Skips the single brace block and any trailing whitespace or !important. */
+	close = parser_skip_block(tokens, count, pos);
+	pos = close;
+	while (pos < count && tokens[pos].type == CSS_TOKEN_WHITESPACE)
+		pos++;
+	if (pos < count && tokens[pos].type == CSS_TOKEN_DELIM && tokens[pos].delim == '!') {
+		bang = pos + 1U;
+		while (bang < count && tokens[bang].type == CSS_TOKEN_WHITESPACE)
+			bang++;
+		if (bang < count && tokens[bang].type == CSS_TOKEN_IDENT) {
+			is_important = css_ident_equal(&tokens[bang], "important");
+			if (is_important) {
+				pos = bang + 1U;
+				while (pos < count && tokens[pos].type == CSS_TOKEN_WHITESPACE)
+					pos++;
+			}
+		}
+	}
+
+	/* Accepts only when nothing follows the block before the semicolon or end of block. */
+	if (pos >= count) {
+		*end_out = count;
+		return 1;
+	}
+	if (tokens[pos].type == CSS_TOKEN_SEMICOLON) {
+		*end_out = pos + 1U;
+		return 1;
+	}
+
+	/* Other tokens follow the brace block, so this is not a whole-value block declaration. */
+	return 0;
 }
 
 /*
@@ -2019,6 +2097,8 @@ parser_at_rule(
 		if (!valid)
 			return 0;
 	}
+	if (is_starting && prelude.count != 0)
+		return 0;
 
 	/* No @import may follow a block; an @scope or @container whose prelude does not read is as if it were not there. */
 	if (!is_scope && !is_container)
@@ -3081,7 +3161,23 @@ parser_add_rule(
 	const struct css_media *media)
 {
 	struct css_rule rule;
+	struct token_range trimmed;
+	size_t colon;
 	int error;
+
+	/* Drops qualified rules whose prelude begins like a custom property declaration (--name:). */
+	trimmed = parser_trim(prelude);
+	if (trimmed.count >= 2U &&
+	    trimmed.tokens[0].type == CSS_TOKEN_IDENT &&
+	    trimmed.tokens[0].length >= 2U &&
+	    trimmed.tokens[0].text[0] == '-' &&
+	    trimmed.tokens[0].text[1] == '-') {
+		colon = 1U;
+		while (colon < trimmed.count && trimmed.tokens[colon].type == CSS_TOKEN_WHITESPACE)
+			colon++;
+		if (colon < trimmed.count && trimmed.tokens[colon].type == CSS_TOKEN_COLON)
+			return EINVAL;
+	}
 
 	/* Reads the selectors (relative to the scope's root inside @scope); a selector list that does not parse drops the rule. */
 	memset(&rule, 0, sizeof(rule));
@@ -3194,6 +3290,7 @@ parser_style_rule(
 	size_t open;
 	size_t position;
 	int custom;
+	int whole_curly;
 	int error;
 
 	/* Splits the block into declarations (gathered in a buffer the declarations do not point into) and nested rules. */
@@ -3228,26 +3325,35 @@ parser_style_rule(
 			continue;
 		}
 
-		/* A custom property's value (after its colon) may hold braces; everything else is a rule when a block comes before its semicolon. */
+		/* A custom property's value (after its colon) may hold braces; a standard property may hold a single whole-value brace block. */
 		position = index + 1U;
 		while (position < block.count && block.tokens[position].type == CSS_TOKEN_WHITESPACE)
 			position++;
 		custom = position < block.count && block.tokens[position].type == CSS_TOKEN_COLON &&
 		    block.tokens[index].type == CSS_TOKEN_IDENT && block.tokens[index].length >= 2U &&
 		    block.tokens[index].text[0] == '-' && block.tokens[index].text[1] == '-';
-		position = index;
-		open = block.count;
-		while (position < block.count && block.tokens[position].type != CSS_TOKEN_SEMICOLON) {
-			if (block.tokens[position].type == CSS_TOKEN_OPEN_CURLY && !custom) {
-				open = position;
-				break;
+		end = 0;
+		whole_curly = 0;
+		if (!custom)
+			whole_curly = parser_whole_curly_decl(block.tokens, block.count, index, &end);
+		if (whole_curly) {
+			open = block.count;
+			position = end > 0 && block.tokens[end - 1U].type == CSS_TOKEN_SEMICOLON ? end - 1U : end;
+		} else {
+			position = index;
+			open = block.count;
+			while (position < block.count && block.tokens[position].type != CSS_TOKEN_SEMICOLON) {
+				if (block.tokens[position].type == CSS_TOKEN_OPEN_CURLY && !custom) {
+					open = position;
+					break;
+				}
+				if (block.tokens[position].type == CSS_TOKEN_OPEN_PAREN || block.tokens[position].type == CSS_TOKEN_OPEN_SQUARE ||
+				    block.tokens[position].type == CSS_TOKEN_FUNCTION || block.tokens[position].type == CSS_TOKEN_OPEN_CURLY) {
+					position = parser_skip_block(block.tokens, block.count, position);
+					continue;
+				}
+				position++;
 			}
-			if (block.tokens[position].type == CSS_TOKEN_OPEN_PAREN || block.tokens[position].type == CSS_TOKEN_OPEN_SQUARE ||
-			    block.tokens[position].type == CSS_TOKEN_FUNCTION || block.tokens[position].type == CSS_TOKEN_OPEN_CURLY) {
-				position = parser_skip_block(block.tokens, block.count, position);
-				continue;
-			}
-			position++;
 		}
 		if (open < block.count) {
 			end = parser_skip_block(block.tokens, block.count, open);
@@ -5164,7 +5270,7 @@ parser_special(
 	*made = 0;
 	memset(out, 0, sizeof(*out));
 	if (name->length > 2U && name->text[0] == '-' && name->text[1] == '-') {
-		if (!parser_declaration_value(value))
+		if (!parser_declaration_value(value, 1))
 			return EINVAL;
 		out->property = CSS_PROP_CUSTOM;
 		out->custom_name = css_atom_from_units(heap, name->text, name->length);
@@ -5384,7 +5490,7 @@ parser_keep_pending(
 
 	*made = 0;
 	memset(out, 0, sizeof(*out));
-	if (!parser_declaration_value(value))
+	if (!parser_declaration_value(value, 0))
 		return EINVAL;
 
 	/* The property must be one this pass knows. */

@@ -256,12 +256,66 @@
       }
       return null;
     }
+    // Advances i past whitespace and CSS comments.
+    function skipSpaceAndComments(s, i) {
+      while (i < s.length) {
+        if (RE_TEST(/\s/, s[i])) { i++; continue; }
+        if (s[i] === '/' && s[i + 1] === '*') { i = skipComment(s, i); continue; }
+        break;
+      }
+      return i;
+    }
+    // Scans a declaration value (respecting strings, comments, escapes, (), [] and {}) to the next top-level ';' or end of s.
+    function scanDeclEnd(s, i) {
+      var stack = [], c, top;
+      while (i < s.length) {
+        c = s[i];
+        if (c === '\\') { i += 2; continue; }
+        if (c === '"' || c === "'") { i = skipString(s, i); continue; }
+        if (c === '/' && s[i + 1] === '*') { i = skipComment(s, i); continue; }
+        if (c === '(') ARR_PUSH(stack, ')');
+        else if (c === '[') ARR_PUSH(stack, ']');
+        else if (c === '{') ARR_PUSH(stack, '}');
+        else if (c === ')' || c === ']' || c === '}') {
+          top = stack.length > 0 ? stack[stack.length - 1] : '';
+          if (top === c) stack.length--;
+        } else if (stack.length === 0 && c === ';') {
+          return i;
+        }
+        i++;
+      }
+      return s.length;
+    }
+    // Tells whether s[i..j] begins a custom property declaration (--name:).
+    function isCustomDeclStart(s, i, j) {
+      var head = trim(withoutComments(STR_SLICE(s, i, j)));
+      return RE_TEST(/^--(?:[-A-Za-z0-9_]|[^\x00-\x7f]|\\[\s\S])+\s*:/, head);
+    }
+    // Tells whether s[i..j] is a standard property name and ':' whose value is one whole '{...}' block up to ';' or end; returns that end or -1.
+    function wholeCurlyDeclEnd(s, i, j) {
+      var head = trim(withoutComments(STR_SLICE(s, i, j))), end, after, m;
+      if (!RE_TEST(/^-?(?:[A-Za-z_]|[^\x00-\x7f]|\\[\s\S])(?:[-A-Za-z0-9_]|[^\x00-\x7f]|\\[\s\S])*\s*:$/, head)) return -1;
+      end = matchBlock(s, j);
+      after = end < s.length ? end + 1 : s.length;
+      after = skipSpaceAndComments(s, after);
+      if (after < s.length && s[after] === '!') {
+        m = RE_EXEC(/^(?:\s|\/\*[\s\S]*?\*\/)*important(?![-A-Za-z0-9_]|[^\x00-\x7f])/i, STR_SLICE(s, after + 1));
+        if (m) after = skipSpaceAndComments(s, after + 1 + m[0].length);
+      }
+      if (after >= s.length) return s.length;
+      if (s[after] === ';') return after;
+      return -1;
+    }
     // The items of a block: declaration runs and nested rules, in order.
     function parseItems(body) {
       var items = [], i = 0, n = body.length, j, end, run = null;
       function flush() { if (run !== null) { ARR_PUSH(items, { decls: run }); run = null; } }
       while (i < n) {
-        while (i < n && (body[i] === ';' || RE_TEST(/\s/, body[i]))) i++;
+        while (i < n) {
+          if (body[i] === ';' || RE_TEST(/\s/, body[i])) { i++; continue; }
+          if (body[i] === '/' && body[i + 1] === '*') { i = skipComment(body, i); continue; }
+          break;
+        }
         if (i >= n) break;
         if (body[i] === '}') { i++; continue; }
         j = scanTo(body, i, '{;}');
@@ -274,15 +328,20 @@
           }
           break;
         }
-        if (body[j] === '{' && !RE_TEST(/^--[^:]*:/, STR_SLICE(body, i, j))) {
-          flush();
-          end = matchBlock(body, j);
-          ARR_PUSH(items, { rule: STR_SLICE(body, i, end + 1) });
-          i = end + 1;
-        } else if (body[j] === '{') {
-          end = matchBlock(body, j);
-          run = (run === null ? '' : run + ';') + STR_SLICE(body, i, end + 1);
-          i = end + 1;
+        if (body[j] === '{') {
+          if (body[i] !== '@' && isCustomDeclStart(body, i, j)) {
+            end = scanDeclEnd(body, i);
+            run = (run === null ? '' : run + ';') + STR_SLICE(body, i, end);
+            i = end < n ? end + 1 : n;
+          } else if (body[i] !== '@' && (end = wholeCurlyDeclEnd(body, i, j)) >= 0) {
+            run = (run === null ? '' : run + ';') + STR_SLICE(body, i, end);
+            i = end < n ? end + 1 : n;
+          } else {
+            flush();
+            end = matchBlock(body, j);
+            ARR_PUSH(items, { rule: STR_SLICE(body, i, end + 1) });
+            i = end + 1;
+          }
         } else if (body[j] === ';' && body[i] === '@') {
           flush();
           ARR_PUSH(items, { rule: STR_SLICE(body, i, j + 1) });
@@ -319,10 +378,9 @@
     }
     // Declarations as written: [name, value, important] (for the kinds whose descriptors the engine's element style does not know).
     function rawDecls(text) {
-      var out = [], i = 0, j, c, d, name, value, imp, m;
+      var out = [], i = 0, j, c, d, name, value, imp, m, isCustom, curly;
       while (i < text.length) {
-        j = scanTo(text, i, ';');
-        if (j < 0) j = text.length;
+        j = scanDeclEnd(text, i);
         c = STR_SLICE(text, i, j);
         i = j + 1;
         d = scanTo(c, 0, ':');
@@ -333,7 +391,12 @@
         m = RE_EXEC(/\s*!\s*important$/i, value);
         if (m) { imp = true; value = trim(STR_SLICE(value, 0, m.index)); }
         if (!name || value === '') continue;
-        ARR_PUSH(out, [RE_TEST(/^--/, name) ? name : STR_LOWER(name), value, imp]);
+        isCustom = RE_TEST(/^--/, name);
+        if (!isCustom && STR_LOWER(name) !== 'initial-value') {
+          curly = scanTo(value, 0, '{');
+          if (curly >= 0 && (curly !== 0 || matchBlock(value, 0) !== value.length - 1)) continue;
+        }
+        ARR_PUSH(out, [isCustom ? name : STR_LOWER(name), value, imp]);
       }
       return out;
     }
@@ -763,8 +826,12 @@
       for (i = 0; i + 1 < flat.length; i += 2) out.push([flat[i], flat[i + 1]]);
       return out;
     }
-    // Whether a rule inside another one is no rule: a group without a block, or an @container whose condition is not valid.
-    function droppedRule(rule) { return rule._bare === true || (rule._kind === 'container' && native.containerQueries(rule._prelude) === null); }
+    // Whether a rule inside another one is no rule: a group without a block, an @container whose condition is not valid, or an @starting-style with a prelude.
+    function droppedRule(rule) {
+      return rule._bare === true ||
+        (rule._kind === 'container' && native.containerQueries(rule._prelude) === null) ||
+        (rule._kind === 'starting-style' && trim(withoutComments(rule._prelude)) !== '');
+    }
     class CSSContainerRule extends CSSConditionRule {
       get conditionText() {
         return (containerQueries(this._prelude) || []).map(function (q) { return q[0] !== '' && q[1] !== '' ? q[0] + ' ' + q[1] : q[0] + q[1]; }).join(', ');
