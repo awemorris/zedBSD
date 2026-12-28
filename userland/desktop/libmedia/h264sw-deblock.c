@@ -198,6 +198,10 @@ struct deblock_mb {
 	unsigned mb_y;
 	int filter_left;
 	int filter_top;
+	int qp_q;
+	int qp_left;
+	int qp_top;
+	int chroma_ready;
 	struct deblock_thresholds thresholds[3][3];
 	int left_open;
 	int top_open;
@@ -231,9 +235,11 @@ static void chroma_pair(struct h264sw_dsp_chroma_edge *pair, const struct h264sw
 static void filter_chroma_lines(uint8_t (*rows)[16], const struct h264sw_dsp_chroma_edge *edge);
 static int picture_is_usable(const struct h264sw_picture_ctx *picture);
 static int neighbour_is_filtered(const struct h264sw_picture_ctx *picture, const struct h264sw_mb *q_mb, const struct h264sw_mb *neighbour, unsigned idc);
+static void macroblock_prepare_chroma_thresholds(struct deblock_mb *mb);
 static int macroblock_prepare_thresholds(struct deblock_mb *mb);
 static void macroblock_strengths(struct deblock_mb *mb);
 static int strengths_any(const struct deblock_mb *mb);
+static int chroma_strengths_any(const struct deblock_mb *mb);
 static void filter_luma_row(uint8_t *q0_pointer, int mode, int alpha, int beta, int tc0);
 static void filter_chroma_row(uint8_t *q0_pointer, int mode, int alpha, int beta, int tc0);
 static void chroma_half_prepare(struct h264sw_dsp_chroma_edge *pair, unsigned base, const uint8_t *bs, const struct deblock_thresholds *thresholds);
@@ -1143,20 +1149,23 @@ edge_strengths(
 		return;
 	}
 
-	/* Extracts the four segments' combined non-zero coefficient bits once from the edge table. */
-	orient = 0U;
-	if (vertical != 0)
-		orient = 1U;
-	info = &deblock_edge_table[orient][edge];
-	nz_mask = edge_nonzero_mask(p_mb->nonzero, q_mb->nonzero, vertical, info);
+	/* Extracts the four segments' combined non-zero coefficient bits only when either side has coefficients. */
+	nz_mask = 0U;
+	if ((p_mb->nonzero | q_mb->nonzero) != 0U) {
+		orient = 0U;
+		if (vertical != 0)
+			orient = 1U;
+		info = &deblock_edge_table[orient][edge];
+		nz_mask = edge_nonzero_mask(p_mb->nonzero, q_mb->nonzero, vertical, info);
 
-	/* When all four segments touch a non-zero coefficient block, every segment gets bS 2 without reading motion. */
-	if (nz_mask == 0x0fU) {
-		bs[0] = 2;
-		bs[1] = 2;
-		bs[2] = 2;
-		bs[3] = 2;
-		return;
+		/* When all four segments touch a non-zero coefficient block, every segment gets bS 2 without reading motion. */
+		if (nz_mask == 0x0fU) {
+			bs[0] = 2;
+			bs[1] = 2;
+			bs[2] = 2;
+			bs[3] = 2;
+			return;
+		}
 	}
 
 	/* When both macroblocks move as one, one motion comparison covers every segment without coefficients. */
@@ -1186,6 +1195,12 @@ edge_strengths(
 		/* Succeeded: all four segments derived from one motion comparison. */
 		return;
 	}
+
+	/* Looks up the block indices of this edge for the per-segment motion comparison. */
+	orient = 0U;
+	if (vertical != 0)
+		orient = 1U;
+	info = &deblock_edge_table[orient][edge];
 
 	/* Derives bS of each 4-sample segment along the edge, reading motion only where no coefficient bit is set. */
 	for (segment = 0U;
@@ -2018,15 +2033,14 @@ neighbour_is_filtered(
 }
 
 /*
- * Derives the thresholds of all three edge groups (left border, top border
- * and internal edges) for luma, Cb and Cr once per macroblock (8.7.2.2).
+ * Derives the Cb and Cr thresholds of all three edge groups from the QPY
+ * values already saved in mb (8.7.2.2).
  *
- * Returns 1 when at least one edge group has non-zero thresholds on a plane
- * that filters it, or 0 when every edge of the macroblock is closed so its
- * strengths need not be derived.
+ * Borders that are not filtered stay closed.  When both chroma components
+ * carry the same chroma_qp_index_offset, Cr copies Cb's thresholds.
  */
-static int
-macroblock_prepare_thresholds(
+static void
+macroblock_prepare_chroma_thresholds(
 	struct deblock_mb *mb)
 {
 	const struct h264sw_picture_ctx *picture;
@@ -2034,49 +2048,21 @@ macroblock_prepare_thresholds(
 	unsigned plane;
 	int offset_a;
 	int offset_b;
-	int qp_q;
-	int qp_left;
-	int qp_top;
 	int qp_av;
 	int qpc_q;
 	int qpc_left;
 	int qpc_top;
 
-	/* Starts with all groups closed; borders that are not filtered stay closed. */
-	memset(mb->thresholds, 0, sizeof(mb->thresholds));
+	/* Marks unfiltered chroma borders closed before filling the filtered ones. */
 	picture = mb->picture;
 	offset_a = mb->slice->filter_offset_a;
 	offset_b = mb->slice->filter_offset_b;
+	mb->thresholds[DEBLOCK_GROUP_LEFT][DEBLOCK_PLANE_CB].open = 0U;
+	mb->thresholds[DEBLOCK_GROUP_TOP][DEBLOCK_PLANE_CB].open = 0U;
+	mb->thresholds[DEBLOCK_GROUP_LEFT][DEBLOCK_PLANE_CR].open = 0U;
+	mb->thresholds[DEBLOCK_GROUP_TOP][DEBLOCK_PLANE_CR].open = 0U;
 
-	/* Derives luma thresholds: internal edges use the macroblock's own QPY. */
-	qp_q = luma_qp(mb->q_mb);
-	qp_left = qp_q;
-	qp_top = qp_q;
-	thresholds_derive(&mb->thresholds[DEBLOCK_GROUP_INTERNAL][DEBLOCK_PLANE_LUMA], qp_q, offset_a, offset_b);
-
-	/* Derives the left border's luma thresholds, reusing the internal ones when both macroblocks share QPY. */
-	if (mb->filter_left != 0) {
-		qp_left = luma_qp(mb->left_mb);
-		if (qp_left == qp_q) {
-			mb->thresholds[DEBLOCK_GROUP_LEFT][DEBLOCK_PLANE_LUMA] = mb->thresholds[DEBLOCK_GROUP_INTERNAL][DEBLOCK_PLANE_LUMA];
-		} else {
-			qp_av = (qp_left + qp_q + 1) >> 1;
-			thresholds_derive(&mb->thresholds[DEBLOCK_GROUP_LEFT][DEBLOCK_PLANE_LUMA], qp_av, offset_a, offset_b);
-		}
-	}
-
-	/* Derives the top border's luma thresholds the same way. */
-	if (mb->filter_top != 0) {
-		qp_top = luma_qp(mb->top_mb);
-		if (qp_top == qp_q) {
-			mb->thresholds[DEBLOCK_GROUP_TOP][DEBLOCK_PLANE_LUMA] = mb->thresholds[DEBLOCK_GROUP_INTERNAL][DEBLOCK_PLANE_LUMA];
-		} else {
-			qp_av = (qp_top + qp_q + 1) >> 1;
-			thresholds_derive(&mb->thresholds[DEBLOCK_GROUP_TOP][DEBLOCK_PLANE_LUMA], qp_av, offset_a, offset_b);
-		}
-	}
-
-	/* Derives Cb and Cr thresholds from the same QPY values; Cr copies Cb when both use the same chroma offset. */
+	/* Derives Cb and Cr thresholds from the saved QPY values; Cr copies Cb when both use the same chroma offset. */
 	for (component = 0U;
 	     component < 2U;
 	     component++) {
@@ -2089,15 +2075,15 @@ macroblock_prepare_thresholds(
 		}
 
 		/* Internal chroma edges use the macroblock's own QPC. */
-		qpc_q = chroma_qp_from_y(picture, qp_q, component);
+		qpc_q = chroma_qp_from_y(picture, mb->qp_q, component);
 		thresholds_derive(&mb->thresholds[DEBLOCK_GROUP_INTERNAL][plane], qpc_q, offset_a, offset_b);
 
 		/* Left chroma border averages with the left neighbour's QPC. */
 		if (mb->filter_left != 0) {
-			if (qp_left == qp_q) {
+			if (mb->qp_left == mb->qp_q) {
 				mb->thresholds[DEBLOCK_GROUP_LEFT][plane] = mb->thresholds[DEBLOCK_GROUP_INTERNAL][plane];
 			} else {
-				qpc_left = chroma_qp_from_y(picture, qp_left, component);
+				qpc_left = chroma_qp_from_y(picture, mb->qp_left, component);
 				if (qpc_left == qpc_q) {
 					mb->thresholds[DEBLOCK_GROUP_LEFT][plane] = mb->thresholds[DEBLOCK_GROUP_INTERNAL][plane];
 				} else {
@@ -2109,10 +2095,10 @@ macroblock_prepare_thresholds(
 
 		/* Top chroma border averages with the upper neighbour's QPC. */
 		if (mb->filter_top != 0) {
-			if (qp_top == qp_q) {
+			if (mb->qp_top == mb->qp_q) {
 				mb->thresholds[DEBLOCK_GROUP_TOP][plane] = mb->thresholds[DEBLOCK_GROUP_INTERNAL][plane];
 			} else {
-				qpc_top = chroma_qp_from_y(picture, qp_top, component);
+				qpc_top = chroma_qp_from_y(picture, mb->qp_top, component);
 				if (qpc_top == qpc_q) {
 					mb->thresholds[DEBLOCK_GROUP_TOP][plane] = mb->thresholds[DEBLOCK_GROUP_INTERNAL][plane];
 				} else {
@@ -2122,6 +2108,83 @@ macroblock_prepare_thresholds(
 			}
 		}
 	}
+
+	/* Records that the chroma thresholds are ready for filtering. */
+	mb->chroma_ready = 1;
+}
+
+/*
+ * Derives the luma thresholds of all three edge groups (left border, top
+ * border and internal edges) once per macroblock (8.7.2.2).
+ *
+ * When every filtered group is already open on luma, chroma thresholds are
+ * deferred until a chroma edge has a non-zero bS; otherwise chroma
+ * thresholds are derived immediately so each group's open flag and the
+ * macroblock's quiet check reflect all three planes.  Returns 1 when at
+ * least one edge group is open, or 0 when every edge is closed.
+ */
+static int
+macroblock_prepare_thresholds(
+	struct deblock_mb *mb)
+{
+	int offset_a;
+	int offset_b;
+	int qp_av;
+	int luma_all_open;
+
+	/* Derives luma thresholds: internal edges use the macroblock's own QPY. */
+	mb->chroma_ready = 0;
+	offset_a = mb->slice->filter_offset_a;
+	offset_b = mb->slice->filter_offset_b;
+	mb->qp_q = luma_qp(mb->q_mb);
+	mb->qp_left = mb->qp_q;
+	mb->qp_top = mb->qp_q;
+	thresholds_derive(&mb->thresholds[DEBLOCK_GROUP_INTERNAL][DEBLOCK_PLANE_LUMA], mb->qp_q, offset_a, offset_b);
+
+	/* Derives the left border's luma thresholds, reusing the internal ones when both macroblocks share QPY. */
+	mb->thresholds[DEBLOCK_GROUP_LEFT][DEBLOCK_PLANE_LUMA].open = 0U;
+	if (mb->filter_left != 0) {
+		mb->qp_left = luma_qp(mb->left_mb);
+		if (mb->qp_left == mb->qp_q) {
+			mb->thresholds[DEBLOCK_GROUP_LEFT][DEBLOCK_PLANE_LUMA] = mb->thresholds[DEBLOCK_GROUP_INTERNAL][DEBLOCK_PLANE_LUMA];
+		} else {
+			qp_av = (mb->qp_left + mb->qp_q + 1) >> 1;
+			thresholds_derive(&mb->thresholds[DEBLOCK_GROUP_LEFT][DEBLOCK_PLANE_LUMA], qp_av, offset_a, offset_b);
+		}
+	}
+
+	/* Derives the top border's luma thresholds the same way. */
+	mb->thresholds[DEBLOCK_GROUP_TOP][DEBLOCK_PLANE_LUMA].open = 0U;
+	if (mb->filter_top != 0) {
+		mb->qp_top = luma_qp(mb->top_mb);
+		if (mb->qp_top == mb->qp_q) {
+			mb->thresholds[DEBLOCK_GROUP_TOP][DEBLOCK_PLANE_LUMA] = mb->thresholds[DEBLOCK_GROUP_INTERNAL][DEBLOCK_PLANE_LUMA];
+		} else {
+			qp_av = (mb->qp_top + mb->qp_q + 1) >> 1;
+			thresholds_derive(&mb->thresholds[DEBLOCK_GROUP_TOP][DEBLOCK_PLANE_LUMA], qp_av, offset_a, offset_b);
+		}
+	}
+
+	/* Checks whether luma alone already opens every filtered edge group of the macroblock. */
+	mb->internal_luma_open = (int)mb->thresholds[DEBLOCK_GROUP_INTERNAL][DEBLOCK_PLANE_LUMA].open;
+	luma_all_open = 1;
+	if (mb->internal_luma_open == 0)
+		luma_all_open = 0;
+	if (mb->filter_left != 0 && mb->thresholds[DEBLOCK_GROUP_LEFT][DEBLOCK_PLANE_LUMA].open == 0U)
+		luma_all_open = 0;
+	if (mb->filter_top != 0 && mb->thresholds[DEBLOCK_GROUP_TOP][DEBLOCK_PLANE_LUMA].open == 0U)
+		luma_all_open = 0;
+
+	/* When luma opens every filtered group, chroma thresholds can wait until chroma edges need them. */
+	if (luma_all_open != 0) {
+		mb->left_open = mb->filter_left;
+		mb->top_open = mb->filter_top;
+		mb->internal_open = 1;
+		return 1;
+	}
+
+	/* Some group is closed on luma: derives chroma thresholds now to see whether Cb or Cr opens it. */
+	macroblock_prepare_chroma_thresholds(mb);
 
 	/* Summarises whether any plane opens the left border, top border or internal edges. */
 	mb->left_open = 0;
@@ -2136,7 +2199,6 @@ macroblock_prepare_thresholds(
 	     mb->thresholds[DEBLOCK_GROUP_TOP][DEBLOCK_PLANE_CR].open) != 0U)
 		mb->top_open = 1;
 
-	mb->internal_luma_open = (int)mb->thresholds[DEBLOCK_GROUP_INTERNAL][DEBLOCK_PLANE_LUMA].open;
 	mb->internal_open = 0;
 	if ((mb->thresholds[DEBLOCK_GROUP_INTERNAL][DEBLOCK_PLANE_LUMA].open |
 	     mb->thresholds[DEBLOCK_GROUP_INTERNAL][DEBLOCK_PLANE_CB].open |
@@ -2245,6 +2307,27 @@ strengths_any(
 		return 1;
 
 	/* Succeeded: every segment strength is 0. */
+	return 0;
+}
+
+/* Tells whether any of the four edges used by chroma (vertical and horizontal 0 and 2) has a non-zero strength. */
+static int
+chroma_strengths_any(
+	const struct deblock_mb *mb)
+{
+	unsigned any;
+
+	/* Combines the sixteen segments of the four edges that 4:2:0 chroma filters read. */
+	any = mb->vertical_bs[0][0] | mb->vertical_bs[0][1] | mb->vertical_bs[0][2] | mb->vertical_bs[0][3];
+	any |= mb->vertical_bs[2][0] | mb->vertical_bs[2][1] | mb->vertical_bs[2][2] | mb->vertical_bs[2][3];
+	any |= mb->horizontal_bs[0][0] | mb->horizontal_bs[0][1] | mb->horizontal_bs[0][2] | mb->horizontal_bs[0][3];
+	any |= mb->horizontal_bs[2][0] | mb->horizontal_bs[2][1] | mb->horizontal_bs[2][2] | mb->horizontal_bs[2][3];
+
+	/* At least one chroma edge has a non-zero strength. */
+	if (any != 0U)
+		return 1;
+
+	/* Succeeded: every chroma edge strength is 0. */
 	return 0;
 }
 
@@ -2826,6 +2909,15 @@ deblock_macroblock(
 	/* Filters the luma vertical edges, then the luma horizontal edges (8.7, steps 3.a to 3.d). */
 	deblock_luma_vertical(&mb);
 	deblock_luma_horizontal(&mb);
+
+	/* Leaves both chroma planes alone when none of their four corresponding edges has a non-zero strength. */
+	active = chroma_strengths_any(&mb);
+	if (active == 0)
+		return;
+
+	/* Derives the deferred chroma thresholds once before filtering Cb and Cr. */
+	if (mb.chroma_ready == 0)
+		macroblock_prepare_chroma_thresholds(&mb);
 
 	/* Filters Cb and Cr together, the vertical edges first (8.7, step 3.e): each component's edges keep their order and the two never read each other. */
 	deblock_chroma_vertical(&mb);
