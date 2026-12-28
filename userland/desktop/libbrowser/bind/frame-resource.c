@@ -573,6 +573,8 @@ bind_frame_install(
 		host.animation_elapsed = parent->host.animation_elapsed;
 		host.css_animations = parent->host.css_animations;
 		host.css_animation_control = parent->host.css_animation_control;
+		host.script_animation = parent->host.script_animation;
+		host.transition_change = parent->host.transition_change;
 		host.child_motions = parent->host.child_motions;
 		host.child_rendering = parent->host.child_rendering;
 		host.child_animation_tick = parent->host.child_animation_tick;

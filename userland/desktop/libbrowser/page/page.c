@@ -7564,8 +7564,8 @@ page_animation_time(
  * The last change of a property the prelude moves (by its CSS name) of an element of the page's document that the page's styles saw
  * (page_script_changes): 1 with its number, the seconds its transition has run by the page's time (a task between frames reads it as
  * at its own time, as getComputedStyle reads the motions' values; 0 until its first frame) and the value before it; 0
- * when none is kept, and for a property the page's motions move (its styles have the transition's value); -1 when the page does not
- * keep them (another document's element, another property).
+ * when none is kept, and for a property the motions move (its styles have the transition's value); -1 when they are not kept
+ * (an element of neither the page's nor a frame's document, another property).
  */
 int
 page_transition_change(
@@ -7578,21 +7578,32 @@ page_transition_change(
 	size_t *length)
 {
 	const struct dom_node *walk;
+	struct dom_document *document;
+	struct css_motions *motions;
+	struct bind_window *window;
 	struct page *page;
 	int index;
 
+	/* A frame's document has its window's table. */
 	page = page_of_document(context, element->node.document);
-	if (page->motions == NULL || page->document == NULL)
+	window = page_frame_window(element->node.document);
+	motions = page->motions;
+	document = page->document;
+	if (window != NULL) {
+		motions = window->motions_state != NULL ? window->motions_state->motions : NULL;
+		document = window->document;
+	}
+	if (motions == NULL || document == NULL)
 		return -1;
 	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
 		continue;
-	if (walk != &page->document->node)
+	if (walk != &document->node)
 		return -1;
 	if (css_motion_channel(name) >= 0)
 		return 0;
 	for (index = 0; index < CSS_MOTION_SCRIPTS; index++) {
 		if (strcmp(page_script_names[index], name) == 0)
-			return css_motions_script_find(page->motions, element, index, page->now / 1000.0, serial, elapsed, from, length);
+			return css_motions_script_find(motions, element, index, page->now / 1000.0, serial, elapsed, from, length);
 	}
 	return -1;
 }
@@ -7624,8 +7635,8 @@ page_animation_elapsed(
 
 /*
  * Sets an element's animation a script gave it (state 1 running, 2 held at current) from the block of an @keyframes rule, or ends it
- * (state 0).  An element of another document has none; one of the page's document out of its tree keeps it (it shows when it comes
- * back).  0 or ENOMEM.
+ * (state 0).  A frame's document keeps them in its window's table; an element of any other document has none; one of its
+ * document out of its tree keeps it (it shows when it comes back).  0 or ENOMEM.
  */
 int
 page_script_animation(
@@ -7640,6 +7651,11 @@ page_script_animation(
 	int state)
 {
 	static const char head[] = "@keyframes a{";
+	struct dom_document *document;
+	struct css_motions *motions;
+	struct bind_window *window;
+	struct bind_window *frames;
+	struct css_engine *engine;
 	struct css_sheet *sheet;
 	struct page *page;
 	uint16_t *units;
@@ -7648,14 +7664,30 @@ page_script_animation(
 	int error;
 
 	page = page_of_document(context, element->node.document);
-	if (page->motions == NULL || page->document == NULL)
+	motions = page->motions;
+	document = page->document;
+	window = page->window;
+
+	/* A frame's document has its window's table, which its cascade makes (made now for an animation given before any style). */
+	frames = page_frame_window(element->node.document);
+	if (frames != NULL) {
+		if (frames->motions_state == NULL && state != 0) {
+			error = bind_style_context_engine(frames, &engine);
+			if (error != 0)
+				return error == ENOMEM ? error : 0;
+		}
+		motions = frames->motions_state != NULL ? frames->motions_state->motions : NULL;
+		document = frames->document;
+		window = frames;
+	}
+	if (motions == NULL || document == NULL)
 		return 0;
 	if (state == 0) {
-		if (css_motions_scripted_remove(page->motions, element, id) && page->window != NULL)
-			return bind_rendering_request(page->window);
+		if (css_motions_scripted_remove(motions, element, id) && window != NULL)
+			return bind_rendering_request(window);
 		return 0;
 	}
-	if (element->node.document != page->document)
+	if (element->node.document != document)
 		return 0;
 
 	/* The keyframes as a sheet of one @keyframes rule. */
@@ -7681,13 +7713,16 @@ page_script_animation(
 		css_sheet_destroy(sheet);
 		return error == ENOMEM ? error : 0;
 	}
-	error = css_motions_scripted_set(page->motions, element, id, sheet, timing, easing, current, state == 1);
+	error = css_motions_scripted_set(motions, element, id, sheet, timing, easing, current, state == 1);
 	if (error != 0)
 		return error;
 
 	/* The next frame lays the page out with it (the clock leaps from timer to timer), and asks for the frames it runs in. */
-	page->motions_none = 0;
-	return page->window != NULL ? bind_rendering_request(page->window) : 0;
+	if (frames != NULL && frames->motions_state != NULL)
+		frames->motions_state->wake = 1;
+	else
+		page->motions_none = 0;
+	return window != NULL ? bind_rendering_request(window) : 0;
 }
 
 /*
@@ -10462,7 +10497,8 @@ page_change_scope(
  * Forgets what the layouts reported of the transitions of a subtree that went out of the document (the trees of its shadow roots
  * too): an element put back has no value to change from, as one made new (no layout has shown it), and its animation starts anew
  * when a layout names it.  A link or style element put back processes its sheet again, and has its load or error event once more
- * (unloaded: the node flags it loses for that; 0 for a frame's, which keeps them).  An open popover, a modal dialog and a fullscreen element are none any more.
+ * (unloaded: the node flags it loses for that; 0 for a frame's, which keeps them).  An open popover, a modal dialog and a
+ * fullscreen element are none any more.
  */
 static void
 page_transitions_drop_tree(
