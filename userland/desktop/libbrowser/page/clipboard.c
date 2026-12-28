@@ -34,6 +34,7 @@ struct page_press_mark {
 static int clipboard_run(struct page *page, struct bind_window *window, int command, int script, const struct wb_units *value, int *done);
 static int clipboard_take(struct page *page, struct dom_element *element, int command, int script, int *done);
 static int clipboard_take_editing(struct page *page, struct dom_element *host, int script, int *done);
+static int clipboard_add_html(struct page *page, struct dom_element *host, struct bind_clipboard_data *copied);
 static int clipboard_put(struct page *page, const struct bind_clipboard_data *data, int writer);
 static int clipboard_selects(struct dom_element *element, const char *text, size_t length, int *same);
 static int clipboard_editing_selects(struct page *page, struct dom_element *host, const struct dom_node *cut_start, uint32_t cut_start_offset, const struct dom_node *cut_end, uint32_t cut_end_offset, const char *text, size_t length, int *same);
@@ -692,6 +693,28 @@ clipboard_take_editing(
 	if (error != 0)
 		return error;
 
+	/* The nodes of the ends are kept while the prelude reads the selection for its HTML. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&start);
+	if (error != 0) {
+		bind_clipboard_data_release(&copied);
+		return error;
+	}
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&end);
+	if (error != 0) {
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&start);
+		bind_clipboard_data_release(&copied);
+		return error;
+	}
+
+	/* The HTML goes with the text, as a copy puts it. */
+	error = clipboard_add_html(page, host, &copied);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&end);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&start);
+	if (error != 0) {
+		bind_clipboard_data_release(&copied);
+		return error;
+	}
+
 	/* A user-initiated cut keeps the host and the endpoints until the clipboard answers. */
 	writer = PAGE_CLIPBOARD_CUT;
 	if (script)
@@ -743,6 +766,38 @@ clipboard_take_editing(
 	}
 
 	/* Succeeded: the text is on its way or deleted. */
+	return 0;
+}
+
+/* Adds the HTML of what is selected in an editing host to the forms of a cut; one too long for the clipboard is left out. */
+static int
+clipboard_add_html(
+	struct page *page,
+	struct dom_element *host,
+	struct bind_clipboard_data *copied)
+{
+	struct bind_clipboard_data selection;
+	const struct browser_clipboard_item *html;
+	int error;
+
+	/* The forms of the selection, of which only the HTML is added: the text is the one of the editing host. */
+	error = bind_clipboard_selection(page_input_window(page, &host->node), &selection);
+	if (error != 0) {
+		bind_clipboard_data_release(&selection);
+		return error;
+	}
+	html = bind_clipboard_data_find(&selection, bind_clipboard_types[BIND_CLIPBOARD_HTML]);
+	if (html != NULL)
+		error = bind_clipboard_data_add(copied, bind_clipboard_types[BIND_CLIPBOARD_HTML], html->data, html->length);
+	bind_clipboard_data_release(&selection);
+
+	/* One too long as it is leaves the text alone. */
+	if (error == EFBIG)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the forms have the HTML, if there is one. */
 	return 0;
 }
 

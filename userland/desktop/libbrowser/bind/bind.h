@@ -1764,6 +1764,13 @@ int bind_run_presented_frame(struct bind_window *window, int *ran);
 int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int command, const struct bind_clipboard_data *data, struct bind_clipboard_data *left, int *handled);
 
 /*
+ * Takes what a copy of the page's selection puts on the clipboard, its plain
+ * text and its HTML (nothing for an empty selection), into left, which the
+ * caller releases (clipboard.c).
+ */
+int bind_clipboard_selection(struct bind_window *window, struct bind_clipboard_data *left);
+
+/*
  * The edits of an editing host and the moves of the caret in it (the prelude's editing.js holds the same numbers).
  */
 #define BIND_EDIT_INSERT	0

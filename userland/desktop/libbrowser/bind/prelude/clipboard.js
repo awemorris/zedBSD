@@ -252,7 +252,7 @@
     // DataTransfer, a paste's when null is given and a copy's otherwise, which the browser keeps; a form of a paste for it, its type and
     // what it holds (a string, or a Uint8Array for a picture); the event with it, made without looking at what a page put in the way of
     // the interfaces; the end of the event, which hands what a listener of a copy left there to clipboardLeave and empties the
-    // DataTransfer; and the selection's text.
+    // DataTransfer; and the selection, left through clipboardLeave as its text and its HTML.
     var TARGET = 0, TRANSFER = 1, EVENT = 2, END = 3, TEXT = 4, ALL = 5, SELECTED = 6, ADD = 7;
     // A selection in text right in a shadow root has no element of its own there: the event goes to the root's host.
     var SHADOW_HOST = typeof g.ShadowRoot === 'function' ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.ShadowRoot.prototype, 'host').get) : null;
@@ -279,8 +279,17 @@
       }
       if (step === ALL) SELECTION.all(g.document);
       if (step === SELECTED) return !!SELECTION.focus(g.document);
-      return step === TEXT ? SELECTION.text(g.document) : null;
+      if (step === TEXT) leaveSelection(g.document);
+      return null;
     });
+    // What a copy of the selection puts on the clipboard: its text and its HTML.  A selection that shows no text is copied only for a
+    // picture in it, and one whose text the clipboard does not take gives no HTML either.
+    function leaveSelection(doc) {
+      var text = SELECTION.text(doc), html;
+      if (text !== '' && !native.clipboardLeave('text/plain', text)) return;
+      html = SELECTION.html(doc);
+      if (html !== '' && (text !== '' || STRING_INDEX_OF(html, '<img') >= 0)) native.clipboardLeave('text/html', html);
+    }
 
     // ---- ClipboardItem: what clipboard.write takes.  Its types are kept as they were given, in their order; which of them can be
     // written is write's to say.  A value is a promise of a Blob or of a string.

@@ -370,6 +370,15 @@ started answers its error.
   neither, the clipboard is read only when the page listens for `paste`. An
   editing host takes it as one edit (one `beforeinput` and one `input`, both
   `insertFromPaste`), each line becoming a paragraph.
+- **What a copy puts**: a copy or a cut that no listener took over puts the
+  selection's `text/plain`, and beside it its `text/html`
+  ([selection-html.js](../../userland/desktop/libbrowser/bind/prelude/selection-html.js)):
+  the selected nodes, inside the formatting elements, headings, lists and
+  tables that shape them, with the computed color, background, font,
+  underline, white space and alignment written in their `style`; event
+  handlers, `nonce`, scripts, styles, comments and what is not shown are left
+  out, and relative URLs are written whole (not in a `file:` document). A
+  text control copies `text/plain` alone, and a password nothing.
 - **What a paste reads**: when the page listens for `paste`, `text/html`,
   `image/png`, the web data and `text/plain`; with no listener, and for
   Ctrl+Shift+V, `text/plain` alone. The `DataTransfer` has `text/plain`,
