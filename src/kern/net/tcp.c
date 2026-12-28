@@ -6965,6 +6965,10 @@ tcp_maxunack_expired_locked(
 	if (endpoint->tcp.unack_since == 0)
 		return 0;
 
+	/* Queued after this pass read the clock (by another CPU). */
+	if (now < endpoint->tcp.unack_since)
+		return 0;
+
 	/* Not that long yet. */
 	if (now - endpoint->tcp.unack_since < endpoint->tcp.maxunack)
 		return 0;
