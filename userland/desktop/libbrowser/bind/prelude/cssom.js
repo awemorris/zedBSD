@@ -424,7 +424,7 @@
     }
     // A selector list in the canonical spacing.
     function selector(s) {
-      var out = '', i = 0, c, prev;
+      var out = '', i = 0, c, prev, atStart;
       s = collapse(withoutComments(s));
       while (i < s.length) {
         c = s[i];
@@ -449,6 +449,15 @@
           out = prev + (prev === '' || /\($/.test(prev) ? '' : ' ') + c + ' ';
           i++;
           while (s[i] === ' ') i++;
+          continue;
+        }
+        atStart = out === '' || /[\s,(>+~]$/.test(out);
+        if (atStart && c === '*' && s[i + 1] === '|') {
+          i += 2;
+          continue;
+        }
+        if (atStart && c === '*' && i + 1 < s.length && (s[i + 1] === ':' || s[i + 1] === '.' || s[i + 1] === '#' || s[i + 1] === '[')) {
+          i++;
           continue;
         }
         out += c;

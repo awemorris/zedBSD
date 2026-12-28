@@ -1622,6 +1622,7 @@ static int cascade_has_look(struct css_engine *engine, struct dom_element *eleme
 static int cascade_has_levels(const struct css_simple *simple);
 static int cascade_has_below(struct css_engine *engine, struct dom_node *node, const struct css_simple *simple, struct dom_element *anchor, int depth, int reach);
 static int cascade_any_relative(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple, struct dom_element *anchor);
+static int cascade_same_element_type(const struct dom_element *left, const struct dom_element *right);
 static int cascade_nth(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static void cascade_children_note(struct css_engine *engine, struct dom_element *element, uint32_t flags);
 static void cascade_children_note_parent(struct css_engine *engine, struct dom_node *parent, uint32_t flags);
@@ -10430,6 +10431,11 @@ cascade_presentational(
 		error = cascade_hint_ascii(&units, cascade_auto_direction(element) == CASCADE_DIR_RTL ? "direction:rtl;" : "direction:ltr;");
 	}
 
+	/* An HTML input[type=tel] without a valid dir attribute has LTR directionality per HTML rendering. */
+	if (error == 0 && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT &&
+	    cascade_dir_state(element) == CASCADE_DIR_NONE && dom_input_type(element) == DOM_INPUT_TEL)
+		error = cascade_hint_ascii(&units, "direction:ltr;");
+
 	/* A MathML element's dir attribute is a presentational hint that sets its direction. */
 	if (error == 0 && element->ns == DOM_NS_MATHML) {
 		value = dom_attribute_ascii(element, "dir");
@@ -18584,6 +18590,23 @@ cascade_any_relative(
 	return 0;
 }
 
+/* Tells whether two elements have the same expanded name (local name and namespace) for :*-of-type matching. */
+static int
+cascade_same_element_type(
+	const struct dom_element *left,
+	const struct dom_element *right)
+{
+	if (left->local_name != right->local_name || left->ns != right->ns)
+		return 0;
+	if (left->ns != DOM_NS_OTHER)
+		return 1;
+	if (left->namespace_uri == right->namespace_uri)
+		return 1;
+	if (left->namespace_uri == NULL || right->namespace_uri == NULL)
+		return 0;
+	return vm_string_equal(left->namespace_uri, right->namespace_uri);
+}
+
 /*
  * Tells whether an element's place among its siblings matches an
  * :nth-*() (an+b, counting from 1, of every element or of its type, from
@@ -18603,6 +18626,7 @@ cascade_nth(
 	int place;
 	int after;
 	int step;
+	int same_type;
 
 	/* What is counted, and from which end. */
 	of_type = 0;
@@ -18646,7 +18670,8 @@ cascade_nth(
 		other = (struct dom_element *)node;
 		if (of_selector && !cascade_any_matches(engine, other, simple))
 			continue;
-		if (!of_type || other->local_name == element->local_name)
+		same_type = !of_type || cascade_same_element_type(other, element);
+		if (same_type)
 			place++;
 	}
 
@@ -18658,7 +18683,8 @@ cascade_nth(
 		other = (struct dom_element *)node;
 		if (of_selector && !cascade_any_matches(engine, other, simple))
 			continue;
-		if (!of_type || other->local_name == element->local_name)
+		same_type = !of_type || cascade_same_element_type(other, element);
+		if (same_type)
 			after++;
 	}
 

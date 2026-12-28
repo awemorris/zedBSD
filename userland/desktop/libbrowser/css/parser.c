@@ -115,6 +115,9 @@ static PORTABLE_THREAD_LOCAL const struct parser_nest *parser_nest_parent;
 /* Nonzero while selector() of @supports is read: a forgiving list then fails on an argument it cannot read. */
 static PORTABLE_THREAD_LOCAL int parser_strict;
 
+/* Nesting depth inside :has(): nested :has() is disallowed by Selectors 4. */
+static PORTABLE_THREAD_LOCAL int parser_in_has;
+
 /*
  * Nonzero while the rules of the user agent's sheet are read (parser_sheet_back): its selectors alone may name
  * :-internal-native-look.  Zero for a page's sheets, querySelector and CSS.supports, to which the name is unknown.
@@ -384,6 +387,9 @@ static int parser_pseudo(struct vm_heap *heap, struct wb_arena *arena, const str
 static int parser_pseudo_element(const struct css_token *tokens, size_t count, size_t *index, struct css_simple *simple, int *after);
 static int parser_after_allows(const struct css_token *token, int after);
 static int parser_holds_pseudo_element(const struct css_selector *selector);
+static int parser_selector_contains_has(const struct css_selector *selector);
+static int parser_nth_integer(const struct css_token *token, int require_unsigned, int *value);
+static int parser_nth_digits(const uint16_t *text, size_t length, int *value);
 static int parser_shadow_pseudo(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct css_simple *simple, uint32_t *specificity);
 static int parser_type_list(struct vm_heap *heap, struct token_range arguments, struct css_simple *simple);
 static int parser_view_transition_argument(struct vm_heap *heap, const struct css_token *tokens, size_t count, size_t *index, struct css_compound *compound);
@@ -3957,15 +3963,19 @@ parser_compound(
 {
 	struct css_simple simples[32];
 	struct css_simple *simple;
+	struct css_selector *filtered;
 	const struct css_token *token;
 	const struct css_token *element;
 	size_t made;
 	size_t end;
+	size_t kept;
+	size_t parent_index;
 	int allowed;
 	int before;
 	int saved;
 	int error;
 	int rule;
+	int has_nested;
 
 	/*
 	 * Reads simple selectors until whitespace, a combinator or the end.  What may come after a pseudo-element
@@ -3984,8 +3994,26 @@ parser_compound(
 		before = rule;
 		allowed = 0;
 
-		/* A type selector (folded to lower case for an HTML document, kept as written for an XML one), or the universal selector. */
-		if (token->type == CSS_TOKEN_IDENT && made == 0) {
+		/* A type selector (with optional *| universal namespace prefix), or the universal selector. */
+		if (made == 0 && token->type == CSS_TOKEN_DELIM && token->delim == '*' &&
+		    *index + 1U < count && tokens[*index + 1U].type == CSS_TOKEN_DELIM && tokens[*index + 1U].delim == '|') {
+			if (*index + 2U >= count)
+				return EINVAL;
+			if (tokens[*index + 2U].type == CSS_TOKEN_DELIM && tokens[*index + 2U].delim == '*') {
+				simple->kind = CSS_SIMPLE_UNIVERSAL;
+				*index += 2U;
+			} else if (tokens[*index + 2U].type == CSS_TOKEN_IDENT) {
+				simple->kind = CSS_SIMPLE_TYPE;
+				simple->name = parser_atom(heap, &tokens[*index + 2U], 1);
+				simple->exact = parser_atom(heap, &tokens[*index + 2U], 0);
+				if (simple->name == NULL || simple->exact == NULL)
+					return ENOMEM;
+				*specificity += 1U;
+				*index += 2U;
+			} else {
+				return EINVAL;
+			}
+		} else if (token->type == CSS_TOKEN_IDENT && made == 0) {
 			simple->kind = CSS_SIMPLE_TYPE;
 			simple->name = parser_atom(heap, token, 1);
 			simple->exact = parser_atom(heap, token, 0);
@@ -3995,12 +4023,41 @@ parser_compound(
 		} else if (token->type == CSS_TOKEN_DELIM && token->delim == '*' && made == 0) {
 			simple->kind = CSS_SIMPLE_UNIVERSAL;
 		} else if (token->type == CSS_TOKEN_DELIM && token->delim == '&' && parser_nest_parent != NULL) {
-			/* The nesting selector inside a style rule: any of the parent rule's selectors. */
+			/* The nesting selector inside a style rule: any of the parent rule's selectors (filtering out :has() inside :has()). */
 			simple->kind = CSS_SIMPLE_PSEUDO_CLASS;
-			simple->pseudo = CSS_PSEUDO_IS;
-			simple->arguments = parser_nest_parent->selectors;
-			simple->argument_count = parser_nest_parent->count;
 			*specificity += parser_nest_parent->specificity;
+			if (parser_in_has > 0) {
+				kept = 0U;
+				for (parent_index = 0U; parent_index < parser_nest_parent->count; parent_index++) {
+					has_nested = parser_selector_contains_has(&parser_nest_parent->selectors[parent_index]);
+					if (!has_nested)
+						kept++;
+				}
+				if (kept == 0U) {
+					simple->pseudo = CSS_PSEUDO_NEVER;
+				} else if (kept == parser_nest_parent->count) {
+					simple->pseudo = CSS_PSEUDO_IS;
+					simple->arguments = parser_nest_parent->selectors;
+					simple->argument_count = parser_nest_parent->count;
+				} else {
+					filtered = wb_arena_alloc(arena, kept * sizeof(*filtered));
+					if (filtered == NULL)
+						return ENOMEM;
+					kept = 0U;
+					for (parent_index = 0U; parent_index < parser_nest_parent->count; parent_index++) {
+						has_nested = parser_selector_contains_has(&parser_nest_parent->selectors[parent_index]);
+						if (!has_nested)
+							filtered[kept++] = parser_nest_parent->selectors[parent_index];
+					}
+					simple->pseudo = CSS_PSEUDO_IS;
+					simple->arguments = filtered;
+					simple->argument_count = kept;
+				}
+			} else {
+				simple->pseudo = CSS_PSEUDO_IS;
+				simple->arguments = parser_nest_parent->selectors;
+				simple->argument_count = parser_nest_parent->count;
+			}
 		} else if (token->type == CSS_TOKEN_DELIM && token->delim == '&') {
 			/* The nesting selector: the scope's root (or the root element), adding no specificity. */
 			simple->kind = CSS_SIMPLE_PSEUDO_CLASS;
@@ -4375,8 +4432,12 @@ parser_pseudo(
 		}
 		return 0;
 	case CSS_PSEUDO_HAS:
-		/* Relative selectors. */
+		/* Relative selectors; :has() cannot be nested inside another :has(). */
+		if (parser_in_has > 0)
+			return EINVAL;
+		parser_in_has++;
 		error = parser_pseudo_arguments(heap, arena, arguments, 1, 0, simple, specificity);
+		parser_in_has--;
 
 		/* :has() is not forgiving: an argument it cannot read makes the selector invalid. */
 		return error;
@@ -4759,6 +4820,36 @@ parser_holds_pseudo_element(const struct css_selector *selector)
 	return 0;
 }
 
+/* Tells whether a selector or any nested functional pseudo-class within it contains :has(). */
+static int
+parser_selector_contains_has(
+	const struct css_selector *selector)
+{
+	const struct css_compound *compound;
+	const struct css_simple *simple;
+	size_t c;
+	size_t s;
+	size_t a;
+	int nested;
+
+	for (c = 0U; c < selector->count; c++) {
+		compound = &selector->compounds[c];
+		for (s = 0U; s < compound->count; s++) {
+			simple = &compound->simples[s];
+			if (simple->kind != CSS_SIMPLE_PSEUDO_CLASS)
+				continue;
+			if (simple->pseudo == CSS_PSEUDO_HAS)
+				return 1;
+			for (a = 0U; a < simple->argument_count; a++) {
+				nested = parser_selector_contains_has(&simple->arguments[a]);
+				if (nested)
+					return 1;
+			}
+		}
+	}
+	return 0;
+}
+
 /*
  * Reads the argument of a view transition pseudo-element, (name), (*), (name.class) or (.class): the name
  * (NULL for any) and up to two classes.  The index is the function token and ends on its closing parenthesis.
@@ -4955,10 +5046,53 @@ parser_pseudo_arguments(
 	return 0;
 }
 
+/* Extracts an integer value from a CSS_TOKEN_NUMBER (requiring non-negative when require_unsigned is nonzero). */
+static int
+parser_nth_integer(
+	const struct css_token *token,
+	int require_unsigned,
+	int *value)
+{
+	if (token->type != CSS_TOKEN_NUMBER || !token->integer)
+		return EINVAL;
+	if (!(token->number >= (double)INT_MIN && token->number <= (double)INT_MAX))
+		return EINVAL;
+	if (require_unsigned && token->number < 0.0)
+		return EINVAL;
+	*value = (int)token->number;
+	return 0;
+}
+
+/* Parses an unsigned ASCII digit sequence into a non-negative int (rejecting empty or overflow). */
+static int
+parser_nth_digits(
+	const uint16_t *text,
+	size_t length,
+	int *value)
+{
+	uint64_t total;
+	uint64_t digit;
+	size_t index;
+
+	if (length == 0U)
+		return EINVAL;
+	total = 0U;
+	for (index = 0U; index < length; index++) {
+		if (text[index] < '0' || text[index] > '9')
+			return EINVAL;
+		digit = (uint64_t)(text[index] - '0');
+		if (total > ((uint64_t)INT_MAX - digit) / 10U)
+			return EINVAL;
+		total = total * 10U + digit;
+	}
+	*value = (int)total;
+	return 0;
+}
+
 /*
- * Reads the an+b of an :nth-*() pseudo-class: odd, even, an integer, or
- * the forms the tokenizer splits in several ways (2n+1, -n+3, n, 2n-1,
- * 3n + 2).  A trailing "of S" is not read in this pass.
+ * Reads the An+B microsyntax of an :nth-*() pseudo-class per CSS Syntax Level 3:
+ * odd, even, <integer>, or the tokenized forms of An, An+B, An-B, +n, -n, n-B, etc.
+ * Any "of <selector-list>" clause must already have been split off by the caller.
  */
 static int
 parser_nth(
@@ -4966,166 +5100,153 @@ parser_nth(
 	int *a,
 	int *b)
 {
-	const struct css_token *token;
-	char text[64];
-	size_t length;
+	const struct css_token *parts[4];
+	const struct css_token *first;
+	const struct css_token *ident_tok;
+	const uint16_t *unit;
+	size_t unit_len;
+	size_t count;
 	size_t index;
-	size_t part;
-	uint64_t value;
-	uint64_t limit;
-	uint64_t digit;
-	int written;
+	size_t pos;
+	int step_a;
+	int offset_b;
 	int sign;
-	int number;
-	int has_digits;
-	int is_word;
-	int differs;
-	int after_sign;
+	int need_unsigned_b;
+	int have_b;
+	int error;
 
-	/* Spells the tokens out as ASCII, up to an "of". */
-	length = 0;
-	for (index = 0; index < arguments.count; index++) {
-		token = &arguments.tokens[index];
-		if (token->type == CSS_TOKEN_WHITESPACE)
+	/* Collects non-whitespace tokens (An+B has at most 4: e.g. '+' 'n' '+' '1'). */
+	count = 0U;
+	for (index = 0U; index < arguments.count; index++) {
+		if (arguments.tokens[index].type == CSS_TOKEN_WHITESPACE)
 			continue;
-		if (token->type == CSS_TOKEN_IDENT) {
-			is_word = css_ident_equal(token, "of");
-			if (is_word)
-				break;
-		}
-
-		/* A number after an n keeps its sign; after a + or - it is the operand. */
-		after_sign = 0;
-		if (length > 0 && (text[length - 1U] == '+' || text[length - 1U] == '-'))
-			after_sign = 1;
-
-		/* Numbers with their sign, then the text of identifiers and units. */
-		written = 0;
-		if (token->type == CSS_TOKEN_NUMBER || token->type == CSS_TOKEN_DIMENSION) {
-			if (!token->integer || !(token->number >= INT_MIN && token->number <= INT_MAX))
-				return EINVAL;
-			number = (int)token->number;
-			if (token->type == CSS_TOKEN_NUMBER && length > 0 && !after_sign) {
-				written = snprintf(text + length, sizeof(text) - length, "%+d", number);
-			} else {
-				written = snprintf(text + length, sizeof(text) - length, "%d", number);
-			}
-
-			/* The number must fit. */
-			if (written < 0 || (size_t)written >= sizeof(text) - length)
-				return EINVAL;
-			length += (size_t)written;
-		}
-
-		/* An operator's character. */
-		if (token->type == CSS_TOKEN_DELIM) {
-			if (length + 1U >= sizeof(text))
-				return EINVAL;
-			text[length] = (char)token->delim;
-			length++;
-		}
-
-		/* An identifier's or a unit's letters, in lower case. */
-		if (token->type == CSS_TOKEN_IDENT || token->type == CSS_TOKEN_DIMENSION) {
-			for (part = 0; part < token->length; part++) {
-				if (length + 1U >= sizeof(text) || token->text[part] > 0x7fU)
-					return EINVAL;
-				text[length] = (char)token->text[part];
-				if (text[length] >= 'A' && text[length] <= 'Z')
-					text[length] = (char)(text[length] + 0x20);
-				length++;
-			}
-		}
+		if (count >= 4U)
+			return EINVAL;
+		parts[count++] = &arguments.tokens[index];
 	}
+	if (count == 0U)
+		return EINVAL;
 
-	/* The spelling ends here. */
-	text[length] = '\0';
-
-	/* odd and even. */
-	differs = strcmp(text, "odd");
-	if (differs == 0) {
-		*a = 2;
-		*b = 1;
-		return 0;
-	}
-
-	/* even. */
-	differs = strcmp(text, "even");
-	if (differs == 0) {
-		*a = 2;
-		*b = 0;
-		return 0;
-	}
-
-	/* a: a signed number before n (a bare sign or none is one). */
-	index = 0;
-	sign = 1;
 	*a = 0;
 	*b = 0;
-	if (text[index] == '+' || text[index] == '-') {
-		if (text[index] == '-')
+	first = parts[0];
+
+	/* odd, even, or a bare <integer>. */
+	if (count == 1U) {
+		if (first->type == CSS_TOKEN_IDENT) {
+			if (css_ident_equal(first, "odd")) {
+				*a = 2;
+				*b = 1;
+				return 0;
+			}
+			if (css_ident_equal(first, "even")) {
+				*a = 2;
+				*b = 0;
+				return 0;
+			}
+		} else if (first->type == CSS_TOKEN_NUMBER) {
+			error = parser_nth_integer(first, 0, &offset_b);
+			if (error != 0)
+				return error;
+			*b = offset_b;
+			return 0;
+		}
+	}
+
+	/* Otherwise the expression begins with a DIMENSION (<a-int>n...), an IDENT (n... or -n...), or '+' adjacent to IDENT (n...). */
+	pos = 0U;
+	step_a = 0;
+	offset_b = 0;
+	have_b = 0;
+	need_unsigned_b = 0;
+
+	if (first->type == CSS_TOKEN_DIMENSION) {
+		if (!first->integer || !(first->number >= (double)INT_MIN && first->number <= (double)INT_MAX))
+			return EINVAL;
+		step_a = (int)first->number;
+		unit = first->text;
+		unit_len = first->length;
+		pos = 1U;
+	} else {
+		sign = 1;
+		if (first->type == CSS_TOKEN_DELIM && first->delim == '+') {
+			if (count < 2U || parts[1]->type != CSS_TOKEN_IDENT || first->source_end != parts[1]->source_start)
+				return EINVAL;
+			ident_tok = parts[1];
+			pos = 2U;
+		} else if (first->type == CSS_TOKEN_IDENT) {
+			ident_tok = first;
+			pos = 1U;
+		} else {
+			return EINVAL;
+		}
+		unit = ident_tok->text;
+		unit_len = ident_tok->length;
+		if (pos == 1U && unit_len > 0U && unit[0] == '-') {
 			sign = -1;
-		index++;
+			unit++;
+			unit_len--;
+		}
+		step_a = sign;
 	}
 
-	/* The digits of a. */
-	value = 0;
-	has_digits = 0;
-	limit = INT_MAX;
-	if (sign < 0)
-		limit = (uint64_t)INT_MAX + 1U;
-	while (text[index] >= '0' && text[index] <= '9') {
-		digit = (uint64_t)(text[index] - '0');
-		if (value > (limit - digit) / 10U)
-			return EINVAL;
-		value = value * 10U + digit;
-		has_digits = 1;
-		index++;
-	}
-
-	/* Without an n the number is b alone. */
-	if (text[index] != 'n') {
-		if (!has_digits || text[index] != '\0')
-			return EINVAL;
-		*b = (int)((int64_t)sign * (int64_t)value);
-		return 0;
-	}
-
-	/* A bare n is 1n. */
-	if (!has_digits)
-		value = 1;
-	*a = (int)((int64_t)sign * (int64_t)value);
-	index++;
-
-	/* b: an optional signed number after the n. */
-	if (text[index] == '\0')
-		return 0;
-	if (text[index] != '+' && text[index] != '-')
+	/* The unit/ident part must be "n", "n-", or "n-<digits>" (ASCII case-insensitive 'n'). */
+	if (unit_len == 0U || (unit[0] != 'n' && unit[0] != 'N'))
 		return EINVAL;
-	sign = 1;
-	if (text[index] == '-')
-		sign = -1;
-	index++;
-	value = 0;
-	has_digits = 0;
-	limit = INT_MAX;
-	if (sign < 0)
-		limit = (uint64_t)INT_MAX + 1U;
-	while (text[index] >= '0' && text[index] <= '9') {
-		digit = (uint64_t)(text[index] - '0');
-		if (value > (limit - digit) / 10U)
-			return EINVAL;
-		value = value * 10U + digit;
-		has_digits = 1;
-		index++;
+	if (unit_len == 1U) {
+		/* Plain "n": optionally followed by <signed-integer> or ('+' | '-') <unsigned-integer>. */
+		have_b = 0;
+	} else if (unit[1] == '-') {
+		if (unit_len == 2U) {
+			/* "n-": must be followed by an unsigned integer. */
+			need_unsigned_b = 1;
+		} else {
+			/* "n-<digits>": B is negative and no more tokens may follow. */
+			error = parser_nth_digits(unit + 2U, unit_len - 2U, &offset_b);
+			if (error != 0)
+				return error;
+			offset_b = -offset_b;
+			have_b = 1;
+		}
+	} else {
+		return EINVAL;
 	}
 
-	/* b must be digits to the end. */
-	if (!has_digits || text[index] != '\0')
-		return EINVAL;
-	*b = (int)((int64_t)sign * (int64_t)value);
+	/* Consumes the optional/required B part after the n-token. */
+	if (have_b) {
+		if (pos != count)
+			return EINVAL;
+	} else if (need_unsigned_b) {
+		if (pos + 1U != count)
+			return EINVAL;
+		error = parser_nth_integer(parts[pos], 1, &offset_b);
+		if (error != 0)
+			return error;
+		offset_b = -offset_b;
+	} else if (pos < count) {
+		if (pos + 1U == count) {
+			/* Single signed integer token (e.g. 2n+1 or 2n -1). */
+			if (parts[pos]->type != CSS_TOKEN_NUMBER)
+				return EINVAL;
+			error = parser_nth_integer(parts[pos], 0, &offset_b);
+			if (error != 0)
+				return error;
+		} else if (pos + 2U == count) {
+			/* Explicit '+' or '-' delim followed by an unsigned integer. */
+			if (parts[pos]->type != CSS_TOKEN_DELIM || (parts[pos]->delim != '+' && parts[pos]->delim != '-'))
+				return EINVAL;
+			sign = parts[pos]->delim == '-' ? -1 : 1;
+			error = parser_nth_integer(parts[pos + 1U], 1, &offset_b);
+			if (error != 0)
+				return error;
+			offset_b = sign * offset_b;
+		} else {
+			return EINVAL;
+		}
+	}
 
-	/* Succeeded: a and b are read. */
+	*a = step_a;
+	*b = offset_b;
 	return 0;
 }
 
