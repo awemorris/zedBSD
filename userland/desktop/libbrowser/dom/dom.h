@@ -36,8 +36,15 @@ struct paint_list;
  */
 #define DOM_NODE_LINK_LOADED 0x0004U
 
-/* Made by a document's parser (not a fragment's) and, for a script, not given up by it: a style sheet it links blocks the parser's scripts, and insertion does not prepare such a script. */
+/*
+ * Made by a document's parser (not a fragment's) and, for a script, not given up by it: a style sheet it links blocks the
+ * parser's scripts, and insertion does not prepare such a script.  A link loses it when its rel, href or media changes, or
+ * when its media did not hold as the first script of a frame asked: the sheet it names from then on blocks none.
+ */
 #define DOM_NODE_PARSER_CREATED 0x0008U
+
+/* A script of a frame's parser waited for the sheet the element names, whose media held then: it waits on, whatever they do later. */
+#define DOM_NODE_SHEET_AWAITED 0x400000U
 
 /* A script moved the node into a template's contents, or took it out of them, whose inert document it stays of until it moves out again: a script element runs no more there. */
 #define DOM_NODE_TEMPLATE_INERT 0x0010U
