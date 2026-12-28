@@ -413,6 +413,25 @@ done
 grep -q "refused a name" "$work/bad-absolute/log"
 check "the absolute name is printed" $?
 
+# The endless listing and the endless depth end within bounded memory (without the sanitizers, which reserve more).
+plain() {
+	name=$1
+	shift
+	timeout 600 $compiler -std=c89 -O1 -D_DEFAULT_SOURCE -I"$ssh_dir" -I"$work/include" "$@" -lcrypto -o "$work/bin/$name" > "$work/$name.log" 2>&1
+}
+plain test-xfer-plain "$script_dir/test-xfer.c" $parts $modules
+check "building test-xfer without the sanitizers" $?
+plain bad-sftp-server-plain "$script_dir/bad-sftp-server.c" $modules
+check "building bad-sftp-server without the sanitizers" $?
+for scenario in endless deep loop; do
+	B="$work/bad-$scenario"
+	mkdir -p "$B/plain"
+	printf '#!/bin/sh\nexec "%s" %s x\n' "$work/bin/bad-sftp-server-plain" "$scenario" > "$B/plain-server"
+	chmod 755 "$B/plain-server"
+	(ulimit -v 1048576; timeout 120 "$work/bin/test-xfer-plain" get -q -r -D "$B/plain-server" h:v "$B/plain") > "$B/plain.log" 2>&1
+	check "$scenario ends within 1 GiB" $([ $? = 1 ] && echo 0 || echo 1)
+done
+
 # A write the server refuses, with its words escaped; the destination is left.
 W="$work/bad-write"
 mkdir -p "$W"

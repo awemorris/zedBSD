@@ -275,7 +275,7 @@ bad_attrs(
 		if (bad_is("setuid"))
 			attrs->permissions = 0106755U;
 		if (bad_is("huge"))
-			attrs->size = (uint64_t)1 << 62;
+			attrs->size = (uint64_t)1 << 63;
 		if (bad_is("mid-die") || bad_is("hang"))
 			attrs->size = 1048576U;
 		if (bad_is("short-data"))
