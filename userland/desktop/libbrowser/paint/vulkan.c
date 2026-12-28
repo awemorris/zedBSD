@@ -319,6 +319,7 @@ static int gpu_stage_inside(struct gpu_stager *stager, size_t start, size_t end,
 static int gpu_stage_picture(struct paint_gpu *gpu, struct gpu_level *level, const struct img_bitmap *image, int x, int y, layout_unit group_scroll, VkExtent2D extent, const struct paint_clip *clip);
 static uint64_t gpu_group_hash(const uint32_t *pixels, size_t count);
 static uint64_t gpu_group_key(const struct paint_list *list, size_t start, size_t end, const struct paint_scroll *scroll, VkExtent2D extent, const struct paint_clip *clip, struct paint_group_picture *place);
+static int gpu_draws_program(void *context, const struct paint_item *group);
 static int gpu_group_held(struct paint_gpu *gpu, const struct img_bitmap *image);
 static VkResult gpu_commands(struct paint_gpu *gpu);
 static void gpu_prefetch_textures(struct paint_gpu *gpu, const struct paint_list *list, const struct paint_scroll *scroll, VkExtent2D extent);
@@ -409,6 +410,7 @@ paint_gpu_open(
 	wb_vector_init(&gpu->groups, sizeof(struct paint_gpu_group));
 	wb_vector_init(&gpu->replay_images, sizeof(struct gpu_replay_image));
 	wb_vector_init(&gpu->replay_dirty, sizeof(size_t));
+	paint_budget_init(&gpu->budget);
 
 	/* The measuring and checking modes the environment asks for, before the pipelines, one of which only a mode draws with. */
 	paint_diagnose_open(gpu);
@@ -1364,6 +1366,7 @@ paint_gpu_close(
 	wb_vector_release(&gpu->groups);
 	wb_vector_release(&gpu->replay_images);
 	wb_vector_release(&gpu->replay_dirty);
+	paint_budget_release(&gpu->budget);
 	free(gpu->slots);
 	memset(gpu, 0, sizeof(*gpu));
 }
@@ -2476,7 +2479,21 @@ gpu_key_video(
 	return picture->serial;
 }
 
-/* Reports whether a group has a filter that is drawn (a url is not). */
+/* Tells the frame's budget whether the GPU draws a group's filters itself (a masked group, or one whose filters it cannot make, the CPU draws). */
+static int
+gpu_draws_program(
+	void *context,
+	const struct paint_item *group)
+{
+	const struct paint_gpu *gpu;
+
+	gpu = context;
+	if (group->masked)
+		return 0;
+	return layer_filters_ready(gpu, group->filters, group->filter_count);
+}
+
+/* Reports whether a group has a filter that is drawn (a url without a program is not). */
 static int
 gpu_group_filtered(
 	const struct paint_item *group)
@@ -2997,7 +3014,7 @@ gpu_stage_layer(
 	grow_right = 0;
 	grow_bottom = 0;
 	if (filtered)
-		layer_filter_outset(group->filters, group->filter_count, &grow_left, &grow_top, &grow_right, &grow_bottom);
+		layer_filter_outset(group->filters, group->filter_count, 1, &grow_left, &grow_top, &grow_right, &grow_bottom);
 
 	/* The group's rectangle, grown, and where its corners go. */
 	rect_left = layout_to_px(group->x) - (float)grow_left;
@@ -3181,6 +3198,7 @@ retry:
 	context.shift_y = shift_y;
 	input.context = &context;
 	input.turned = group->transformed;
+	input.budget = stager->list->budget;
 	key = layer_key(stager->list, index, end, &input, &text);
 
 	/* The picture: the kept one of the key, or one to draw. */
@@ -3812,6 +3830,7 @@ gpu_stage(
 	VkExtent2D extent,
 	struct paint_video_state *video)
 {
+	struct paint_list budgeted;
 	struct gpu_stager stager;
 	struct gpu_level *level;
 	struct paint_item shifted;
@@ -3823,6 +3842,7 @@ gpu_stage(
 	size_t whole;
 	size_t cover;
 	size_t span;
+	size_t refused;
 	int outcome;
 	int skipped;
 	int status;
@@ -3839,6 +3859,14 @@ gpu_stage(
 	video_gpu_stage_begin(gpu);
 	if (video != NULL)
 		video->count = 0;
+
+	/* The url() programs the CPU will draw are counted in the frame's budget, started anew for each staging, on the frame's own copy of the list. */
+	paint_budget_release(&gpu->budget);
+	paint_budget_init(&gpu->budget);
+	budgeted = *list;
+	budgeted.budget = &gpu->budget;
+	list = &budgeted;
+	paint_budget_count(list, 0U, list->items.count, scroll, (int)extent.width, (int)extent.height, video, gpu_draws_program, gpu);
 
 	/* The page is the first level, drawn into the target; the pictures of groups are opened above it. */
 	stager.gpu = gpu;
@@ -3972,6 +4000,7 @@ gpu_stage(
 			/* Drawn apart: from the page's items, or in an open picture from a copy in the picture's coordinates. */
 			gpu->replay_blocked = 1;
 			skipped = 0;
+			refused = gpu->budget.refused;
 			if (stager.depth > 0)
 				status = gpu_stage_inside(&stager, index, whole, &skipped);
 			else
@@ -3979,8 +4008,8 @@ gpu_stage(
 			if (status != 0)
 				goto failed;
 
-			/* In a picture, a group drawn without its filter (no memory to draw it apart) or its blend leaves the pictures around it not to be kept. */
-			if (stager.depth > 0 && (skipped || used->blend != 0)) {
+			/* In a picture, a group drawn without its filter (no memory to draw it apart, or past the budget) or its blend leaves the pictures around it not to be kept. */
+			if (stager.depth > 0 && (skipped || used->blend != 0 || gpu->budget.refused > refused)) {
 				wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
 				gpu_levels_discard(&stager);
 			}
@@ -4371,6 +4400,7 @@ gpu_group_key(
 	int32_t box[4];
 	int32_t masked;
 	int grow[4];
+	int refused;
 	int round_index;
 	int corner;
 	int text;
@@ -4398,7 +4428,8 @@ gpu_group_key(
 	}
 
 	/* The pixels its rectangle touches, grown by its filters and cut to the clip and the target. */
-	layer_filter_outset(group->filters, group->filter_count, &grow[0], &grow[1], &grow[2], &grow[3]);
+	refused = paint_budget_refused(list->budget, group);
+	layer_filter_outset(group->filters, group->filter_count, !refused, &grow[0], &grow[1], &grow[2], &grow[3]);
 	edges[0] = fmaxf(fmaxf(layout_to_px(group->x) - (float)grow[0], clip->left), 0.0f);
 	edges[1] = fmaxf(fmaxf(layout_to_px(group->y - group_scroll) - (float)grow[1], clip->top), 0.0f);
 	edges[2] = fminf(fminf(layout_to_px(group->x + group->width) + (float)grow[2], clip->right), (float)extent.width);
@@ -4419,6 +4450,8 @@ gpu_group_key(
 	input.scale = 1.0f;
 	input.scroll_y = group_scroll;
 	input.turned = 1;
+	input.baked_fade = 1;
+	input.budget = list->budget;
 	hash = layer_key(list, start, end, &input, &text);
 
 	/* Its rectangle, whose part past the clip the filters read. */
@@ -4583,6 +4616,13 @@ gpu_stage_group(
 	*skipped = 0;
 	group = wb_vector_at(&list->items, start);
 
+	/* The url() programs it runs are counted in the frame's budget, first those of the page below one that paints the page again under it. */
+	if ((group->kind == PAINT_BACKDROP || group->blend != 0) && list->budget != NULL && start > list->budget->counted) {
+		paint_budget_count(list, list->budget->counted, start, scroll, (int)extent.width, (int)extent.height, video, NULL, NULL);
+		list->budget->counted = start;
+	}
+	paint_budget_group(list, start, end, scroll, (int)extent.width, (int)extent.height, clip, video);
+
 	/* A picture of the same key that the GPU still holds is staged as it is: its pixels are not drawn or read again. */
 	memset(&place, 0, sizeof(place));
 	group_scroll = paint_item_scroll(scroll, group);
@@ -4713,6 +4753,7 @@ gpu_stage_inside(
 	memset(&still, 0, sizeof(still));
 	memset(&shifted, 0, sizeof(shifted));
 	wb_vector_init(&shifted.items, sizeof(struct paint_item));
+	shifted.budget = stager->list->budget;
 	error = 0;
 	for (index = start; index <= end && error == 0; index++) {
 		item = *(const struct paint_item *)wb_vector_at(&stager->list->items, index);

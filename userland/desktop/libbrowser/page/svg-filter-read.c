@@ -86,6 +86,8 @@ struct filter_reader {
 	int value_count;
 	/* How far the steps so far read from a pixel, along x and along y. */
 	float reach[2];
+	/* Nonzero when the filter asks for more steps than a program has. */
+	int too_long;
 };
 
 /* The styles of the <filter> a box's url() names: the engine (NULL when the filter's document has none), the filter's own style and two to work in. */
@@ -261,6 +263,10 @@ page_svg_filter_compile(
 		result->step = reader->step_count - 1;
 		reader->count++;
 	}
+
+	/* A filter of too many steps (a merge of very many nodes) is not applied either. */
+	if (reader->too_long)
+		header.refused = 1;
 
 	/* The filter region in pixels, and how far the steps read. */
 	filter_span(reader, request->region[0], request->region[1], request->region[2], request->region[3], low, high);
@@ -1284,6 +1290,12 @@ filter_step_add(
 	const struct svg_filter_step *step)
 {
 	int error;
+
+	/* Past the most steps, only that there were more is kept. */
+	if (reader->step_count >= SVG_FILTER_STEPS_MAX) {
+		reader->too_long = 1;
+		return 0;
+	}
 
 	/* Its bytes after the ones before. */
 	error = wb_buffer_append(&reader->steps, step, sizeof(*step));

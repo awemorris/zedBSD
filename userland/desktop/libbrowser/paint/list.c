@@ -12103,10 +12103,11 @@ list_program_grow(
 		/* Not a number and negative ones spread nothing; a huge one is cut. */
 		if (!(grow > 0.0f))
 			grow = 0.0f;
-		if (grow > 16384.0f)
-			grow = 16384.0f;
+		if (grow > SVG_FILTER_GROW_MAX)
+			grow = SVG_FILTER_GROW_MAX;
 		program->grow[side] = grow;
 	}
+	svg_filter_program_seal(program);
 }
 
 /* Scales the programs of a group's filters with what they filter, into new copies in an arena; 0 or ENOMEM. */

@@ -758,7 +758,6 @@ watch_mix_group(
 	const struct svg_filter_program *program;
 	uint32_t bits;
 	unsigned index;
-	size_t at;
 
 	/* The fade, the blend and the number of filters. */
 	hash = watch_mix(hash, (uint64_t)item->color | (uint64_t)item->blend << 32);
@@ -769,8 +768,7 @@ watch_mix_group(
 		program = item->filters[index].program;
 		if (program == NULL)
 			continue;
-		for (at = 0; at < program->bytes; at++)
-			hash = watch_mix(hash, (uint64_t)((const unsigned char *)program)[at]);
+		hash = watch_mix(hash, program->hash);
 		hash = watch_mix(hash, (uint64_t)(uint32_t)item->filter_x | (uint64_t)(uint32_t)item->filter_y << 32);
 		memcpy(&bits, &item->filter_fade, sizeof(bits));
 		hash = watch_mix(hash, (uint64_t)bits);

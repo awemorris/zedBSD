@@ -10820,7 +10820,7 @@ svg_filter_css_function(
 	}
 
 	/* How far the scaled function reaches. */
-	layer_filter_outset(&scaled, 1, &grow_left, &grow_top, &grow_right, &grow_bottom);
+	layer_filter_outset(&scaled, 1, 1, &grow_left, &grow_top, &grow_right, &grow_bottom);
 
 	/* The picture widened, within the canvas. */
 	wider[0] = box[0] - grow_left > 0 ? box[0] - grow_left : 0;

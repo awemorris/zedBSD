@@ -4,7 +4,8 @@
 # clear boxes), the default and the userSpaceOnUse region, zoom and transform
 # scales, opacity on the box and around it, the cases that leave the box plain,
 # lists of functions and urls, the color spaces, a replaced box, a frame, a
-# nested filter, a repeated drawing and a view transition's old image.  The
+# nested filter, a repeated drawing, a view transition's old image, two boxes of
+# one filter at different places, a huge scale and the CPU's budget of a frame.  The
 # GPU renderer draws the filters itself (no group drawn apart), and every
 # primitive looks as the CPU renderer draws it (a few pixels may differ by
 # the eight bits of the pictures between the GPU's passes).
@@ -354,6 +355,80 @@ PY
 	fi
 done
 gpu_alone "$work/transition-render-gpu.log" transition
+
+# Two boxes of one filter of the same geometry at different places of the page draw their own parts of it, at
+# every frame (a kept picture of one is not the other's).
+cat > "$work/two.html" <<'HTML'
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>body { margin: 0; background: #fff; height: 8000px; overflow: hidden; }</style>
+<svg width="0" height="0" style="position:absolute">
+<filter id="bands" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="8000">
+<feFlood flood-color="#f00" x="0" y="0" width="100" height="8000" result="a"/>
+<feFlood flood-color="#00f" x="0" y="1300" width="100" height="100" result="b"/>
+<feMerge><feMergeNode in="a"/><feMergeNode in="b"/></feMerge></filter></svg>
+<div style="position:absolute;left:0;top:-1200px;width:100px;height:8000px;filter:url(#bands)"></div>
+<div style="position:absolute;left:150px;top:-1000px;width:100px;height:8000px;filter:url(#bands)"></div>
+HTML
+for frames in 1 3; do
+	for mode in render render-gpu; do
+		if timeout 90 "$browser" --$mode --stats --render-frames=$frames --output="$work/two-$mode-$frames.ppm" --width=300 --height=420 "$work/two.html" > "$work/two-$mode-$frames.log" 2>&1; then
+			/usr/bin/python3 -I - "$work/two-$mode-$frames.ppm" <<'PY' || { echo "FAIL two $mode $frames"; status=1; }
+import sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert('RGB')
+red, blue = (255, 0, 0), (0, 0, 255)
+# The blue band is at 1300..1400 of each box: 100..200 of the first (top -1200), 300..400 of the second (top -1000).
+ok = (image.getpixel((20, 150)) == blue and image.getpixel((20, 350)) == red and
+      image.getpixel((170, 150)) == red and image.getpixel((170, 350)) == blue)
+sys.exit(0 if ok else 1)
+PY
+		else
+			echo "FAIL two $mode $frames (no picture)"; status=1
+		fi
+	done
+done
+gpu_alone "$work/two-render-gpu-3.log" two
+
+# A filter's reach under an ancestor's huge scale stays in bounds (the page only has to be drawn).
+cat > "$work/grow.html" <<'HTML'
+<!doctype html><body style="margin:0"><svg width=0 height=0><filter id=f x="-10" y="-10" width="21" height="21"><feOffset dx="3000" dy="0"/><feGaussianBlur stdDeviation="90"/></filter></svg>
+<div style="transform:scale(100000000);transform-origin:0 0;width:100px;height:100px"><div style="filter:url(#f);width:50px;height:50px;background:red"></div></div>
+HTML
+for mode in render render-gpu; do
+	timeout 90 "$browser" --$mode --output="$work/grow-$mode.ppm" --width=300 --height=200 "$work/grow.html" > "$work/grow-$mode.log" 2>&1 ||
+		{ echo "FAIL grow $mode (no picture)"; status=1; }
+done
+
+# Past the frame's budget of pixels for url() programs on the CPU, the boxes later in the page are drawn without
+# their filters, the same at every frame.
+/usr/bin/python3 -I - "$work" <<'PY'
+import sys
+page = ('<!DOCTYPE html>\n<meta charset="utf-8">\n<style>body { margin: 0; background: #fff; overflow: hidden; } '
+        '.f { position: absolute; left: 0; width: 600px; height: 400px; background: #888; filter: url(#g); }</style>\n'
+        '<svg width="0" height="0" style="position:absolute"><filter id="g" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">'
+        '<feComponentTransfer><feFuncR type="gamma" exponent="2.2"/><feFuncG type="gamma" exponent="1.7"/><feFuncB type="gamma" exponent="1.3"/></feComponentTransfer></filter></svg>\n')
+page += ''.join('<div class="f" style="top:%dpx"></div>\n' % (index * 12) for index in range(24))
+open(sys.argv[1] + '/budget.html', 'w').write(page)
+PY
+for frames in 1 3; do
+	if ! timeout 120 "$browser" --render --render-frames=$frames --output="$work/budget-$frames.ppm" --width=600 --height=400 "$work/budget.html" > "$work/budget-$frames.log" 2>&1; then
+		echo "FAIL budget $frames (no picture)"; status=1
+	fi
+done
+/usr/bin/python3 -I - "$work/budget-1.ppm" "$work/budget-3.ppm" <<'PY' || { echo "FAIL budget"; status=1; }
+import sys
+from PIL import Image, ImageChops
+a = Image.open(sys.argv[1]).convert('RGB')
+b = Image.open(sys.argv[2]).convert('RGB')
+# Each box shows a 12 pixel strip: the first is filtered (#888 through the gammas), the last is plain #888, and the
+# filtered strips come before the plain ones.
+strips = [a.getpixel((100, index * 12 + 4)) for index in range(24)]
+plain = [pixel == (136, 136, 136) for pixel in strips]
+ok = not plain[0] and plain[23] and plain == sorted(plain)
+ok = ok and ImageChops.difference(a, b).getbbox() is None
+sys.exit(0 if ok else 1)
+PY
 
 if [ $status -eq 0 ]; then echo "$name: PASS"; else echo "$name: FAIL"; fi
 exit $status

@@ -233,6 +233,8 @@ struct paint_gpu {
 	/* Whether the frame staged last left a canvas out for want of memory: its group pictures are not kept. */
 	int image_missing;
 	struct wb_vector replay_images;
+	/* What the frame's url() programs cost on the CPU, for the groups it draws there (paint_budget). */
+	struct paint_budget budget;
 	struct wb_vector replay_dirty;
 	int replayed;
 	int vertices_current;

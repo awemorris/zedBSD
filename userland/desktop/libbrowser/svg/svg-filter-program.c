@@ -20,10 +20,15 @@
 /* The furthest a step's box reaches from the origin; a box past it is cut there, so that it stays a count of pixels. */
 #define PROGRAM_PIXELS_MAX	1.0e7f
 
+/* The start and the factor of the hash of a program's bytes (FNV-1a, 64 bits). */
+#define PROGRAM_HASH_START	0xcbf29ce484222325ULL
+#define PROGRAM_HASH_PRIME	0x100000001b3ULL
+
 /* How far a scaled edge may stand past a whole pixel and still be on it. */
 #define PROGRAM_EDGE_SLACK	0.001f
 
 static int program_pixel(float value);
+static uint32_t program_converted(const struct svg_filter_step *steps, int input, int linear);
 static const float *program_values(const struct svg_filter_program *program);
 static int program_step(const struct svg_filter_program *program, const struct svg_filter_step *step, struct svg_filter_image *made, const struct svg_filter_image *source, struct svg_filter_image *out);
 static int program_input(const struct svg_filter_program *program, int input, int linear, const struct svg_filter_image *made, const struct svg_filter_image *source, struct svg_filter_image *copy);
@@ -63,9 +68,30 @@ svg_filter_program_make(
 		memcpy(block + sizeof(*program), steps, step_bytes);
 	if (value_bytes != 0U)
 		memcpy(block + sizeof(*program) + step_bytes, values, value_bytes);
+	svg_filter_program_seal(program);
 
 	/* Succeeded: the program. */
 	return program;
+}
+
+/* Takes a program's hash again. */
+void
+svg_filter_program_seal(
+	struct svg_filter_program *program)
+{
+	const unsigned char *bytes;
+	uint64_t hash;
+	size_t index;
+
+	/* Every byte, the hash's own field as 0, so that equal programs hash alike. */
+	program->hash = 0U;
+	bytes = (const unsigned char *)program;
+	hash = PROGRAM_HASH_START;
+	for (index = 0U; index < program->bytes; index++) {
+		hash ^= (uint64_t)bytes[index];
+		hash *= PROGRAM_HASH_PRIME;
+	}
+	program->hash = hash;
 }
 
 /* The steps follow the header. */
@@ -87,9 +113,13 @@ svg_filter_program_run(
 	const struct svg_filter_step *steps;
 	struct svg_filter_image *made;
 	struct svg_filter_image *result;
+	int *last_read;
 	size_t size;
+	int source_read;
+	int alpha_read;
 	int box[4];
 	int index;
+	int other;
 	int error;
 
 	/* A program that is not applied leaves the picture. */
@@ -103,11 +133,16 @@ svg_filter_program_run(
 		return 0;
 	}
 
-	/* Each step's result is kept while the steps run. */
+	/* Each step's result is kept until the last step that reads it has run. */
 	steps = svg_filter_program_steps(program);
 	made = calloc((size_t)program->step_count, sizeof(*made));
-	if (made == NULL)
+	last_read = calloc((size_t)program->step_count, sizeof(*last_read));
+	if (made == NULL || last_read == NULL) {
+		free(made);
+		free(last_read);
 		return ENOMEM;
+	}
+	svg_filter_program_last_reads(program, last_read, &source_read, &alpha_read);
 
 	/* The steps in turn, each cut to its box. */
 	error = 0;
@@ -119,6 +154,12 @@ svg_filter_program_run(
 			box[2] = steps[index].box[2] + origin_x;
 			box[3] = steps[index].box[3] + origin_y;
 			svg_filter_crop(&made[index], box);
+		}
+
+		/* The results no later step reads go (the last one is the filter's). */
+		for (other = 0; other <= index; other++) {
+			if (other != program->step_count - 1 && last_read[other] <= index)
+				svg_filter_image_free(&made[other]);
 		}
 	}
 
@@ -134,6 +175,7 @@ svg_filter_program_run(
 	for (index = 0; index < program->step_count; index++)
 		svg_filter_image_free(&made[index]);
 	free(made);
+	free(last_read);
 
 	/* Reports what failed. */
 	if (error != 0)
@@ -141,6 +183,139 @@ svg_filter_program_run(
 
 	/* Succeeded: the picture is filtered. */
 	return 0;
+}
+
+/* The last step that reads each result and source. */
+void
+svg_filter_program_last_reads(
+	const struct svg_filter_program *program,
+	int *last_read,
+	int *source_read,
+	int *alpha_read)
+{
+	const struct svg_filter_step *steps;
+	const struct svg_filter_step *step;
+	int reads_two;
+	int index;
+
+	/* Nothing is read yet. */
+	*source_read = -1;
+	*alpha_read = -1;
+	for (index = 0; index < program->step_count; index++)
+		last_read[index] = -1;
+
+	/* Each step's inputs: a clear and a flood read none, a merge and the two-input steps two. */
+	steps = svg_filter_program_steps(program);
+	for (index = 0; index < program->step_count; index++) {
+		step = &steps[index];
+		if (step->kind == SVG_FILTER_STEP_CLEAR || step->kind == SVG_FILTER_STEP_FLOOD)
+			continue;
+		if (step->in >= 0)
+			last_read[step->in] = index;
+		else if (step->in == SVG_FILTER_SOURCE_GRAPHIC)
+			*source_read = index;
+		else
+			*alpha_read = index;
+		reads_two = step->kind == SVG_FILTER_STEP_OVER || step->kind == SVG_FILTER_STEP_COMPOSITE || step->kind == SVG_FILTER_STEP_BLEND;
+		if (!reads_two)
+			continue;
+		if (step->in2 >= 0)
+			last_read[step->in2] = index;
+		else if (step->in2 == SVG_FILTER_SOURCE_GRAPHIC)
+			*source_read = index;
+		else
+			*alpha_read = index;
+	}
+}
+
+/* What the CPU pays to run a program, a unit about ten nanoseconds a pixel as measured. */
+uint32_t
+svg_filter_program_weight(
+	const struct svg_filter_program *program)
+{
+	const struct svg_filter_step *steps;
+	const struct svg_filter_step *step;
+	uint32_t weight;
+	int index;
+	int channel;
+	int gamma;
+
+	/* A refused program is not run; one of no step only clears the picture. */
+	if (program->refused)
+		return 0U;
+	if (program->step_count == 0)
+		return 1U;
+
+	/* Each step by its kind. */
+	steps = svg_filter_program_steps(program);
+	weight = 0U;
+	for (index = 0; index < program->step_count; index++) {
+		step = &steps[index];
+		switch (step->kind) {
+		case SVG_FILTER_STEP_CLEAR:
+		case SVG_FILTER_STEP_OVER:
+		case SVG_FILTER_STEP_COPY:
+			weight += 1U;
+			break;
+		case SVG_FILTER_STEP_FLOOD:
+		case SVG_FILTER_STEP_COMPOSITE:
+		case SVG_FILTER_STEP_BLEND:
+		case SVG_FILTER_STEP_MATRIX:
+		case SVG_FILTER_STEP_FUNCTION:
+			weight += 2U;
+			break;
+		case SVG_FILTER_STEP_OFFSET:
+			weight += 3U;
+			break;
+		case SVG_FILTER_STEP_BLUR:
+			weight += 4U;
+			break;
+		case SVG_FILTER_STEP_SHADOW:
+			weight += 9U;
+			break;
+		default:
+			/* A transfer: a gamma channel's power costs far more than a table or a line. */
+			gamma = 0;
+			for (channel = 0; channel < 4; channel++) {
+				if (step->transfer[channel].kind == SVG_FILTER_GAMMA)
+					gamma = 1;
+			}
+			weight += gamma ? 10U : 3U;
+			break;
+		}
+
+		/* A copy of an input moved to or from linearRGB. */
+		if (step->kind == SVG_FILTER_STEP_CLEAR || step->kind == SVG_FILTER_STEP_FLOOD)
+			continue;
+		if (step->kind != SVG_FILTER_STEP_OVER)
+			weight += program_converted(steps, step->in, step->linear);
+		if (step->kind == SVG_FILTER_STEP_OVER || step->kind == SVG_FILTER_STEP_COMPOSITE || step->kind == SVG_FILTER_STEP_BLEND)
+			weight += program_converted(steps, step->in2, step->linear);
+	}
+
+	/* The result moved back to sRGB. */
+	if (steps[program->step_count - 1].linear)
+		weight += 2U;
+
+	/* Succeeded: the weight. */
+	return weight;
+}
+
+/* What a program's input costs to move between sRGB and linearRGB for a step that works in the other (SourceAlpha's black is the same in both). */
+static uint32_t
+program_converted(
+	const struct svg_filter_step *steps,
+	int input,
+	int linear)
+{
+	int from;
+
+	if (input == SVG_FILTER_SOURCE_ALPHA)
+		return 0U;
+	from = 0;
+	if (input >= 0)
+		from = steps[input].linear;
+	return from != linear ? 2U : 0U;
 }
 
 /* A copy of a program with every length scaled. */
@@ -167,6 +342,12 @@ svg_filter_program_scaled(
 		copy->region[side] *= (side & 1) != 0 ? sy : sx;
 		copy->reach[side] *= (side & 1) != 0 ? sy : sx;
 		copy->grow[side] *= (side & 1) != 0 ? sy : sx;
+
+		/* The spread keeps within its limit, however large the scale (one that is not a number spreads nothing). */
+		if (!(copy->grow[side] > 0.0f))
+			copy->grow[side] = 0.0f;
+		if (copy->grow[side] > SVG_FILTER_GROW_MAX)
+			copy->grow[side] = SVG_FILTER_GROW_MAX;
 	}
 	copy->scale[0] *= sx;
 	copy->scale[1] *= sy;
@@ -184,6 +365,7 @@ svg_filter_program_scaled(
 		step->shift[0] *= sx;
 		step->shift[1] *= sy;
 	}
+	svg_filter_program_seal(copy);
 
 	/* Succeeded: the scaled copy. */
 	return copy;
@@ -244,6 +426,7 @@ svg_filter_program_cut_region(
 		if (step->box[3] > region[3])
 			step->box[3] = region[3];
 	}
+	svg_filter_program_seal(program);
 }
 
 /* A coordinate in pixels as a count: the furthest one for a coordinate past it, 0 for one that is not a number. */

@@ -2102,7 +2102,6 @@ build_program(
 	size_t second;
 	int region[4];
 	int box[4];
-	int reads_two;
 	int index;
 	int error;
 
@@ -2117,30 +2116,7 @@ build_program(
 
 	/* The last step that reads each step's result, and each source. */
 	steps = svg_filter_program_steps(program);
-	run.source_read = -1;
-	run.alpha_read = -1;
-	for (index = 0; index < program->step_count; index++)
-		run.last_read[index] = -1;
-	for (index = 0; index < program->step_count; index++) {
-		step = &steps[index];
-		if (step->kind == SVG_FILTER_STEP_CLEAR || step->kind == SVG_FILTER_STEP_FLOOD)
-			continue;
-		reads_two = step->kind == SVG_FILTER_STEP_OVER || step->kind == SVG_FILTER_STEP_COMPOSITE || step->kind == SVG_FILTER_STEP_BLEND;
-		if (step->in >= 0)
-			run.last_read[step->in] = index;
-		else if (step->in == SVG_FILTER_SOURCE_GRAPHIC)
-			run.source_read = index;
-		else
-			run.alpha_read = index;
-		if (!reads_two)
-			continue;
-		if (step->in2 >= 0)
-			run.last_read[step->in2] = index;
-		else if (step->in2 == SVG_FILTER_SOURCE_GRAPHIC)
-			run.source_read = index;
-		else
-			run.alpha_read = index;
-	}
+	svg_filter_program_last_reads(program, run.last_read, &run.source_read, &run.alpha_read);
 
 	/* SourceGraphic is the picture cut to the filter region, and SourceAlpha its coverage. */
 	svg_filter_program_region_box(program, region);
@@ -2476,6 +2452,8 @@ program_blur(
 	uint32_t next_width;
 	uint32_t next_height;
 	int cut[4];
+	float deviation[2];
+	float limit;
 	int taps[2];
 	int first[2];
 	int halves;
@@ -2485,11 +2463,16 @@ program_blur(
 	int index;
 	int error;
 
+	/* The largest deviation is the CPU's, in the picture's texels. */
+	limit = LAYER_SIGMA_MAX / (float)run->build->job->scale;
+	for (axis = 0; axis < 2; axis++)
+		deviation[axis] = sigma[axis] < limit ? sigma[axis] : limit;
+
 	/* The kernels, of the smallest pictures they fit a pass in. */
 	halves = 0;
 	for (;;) {
 		for (axis = 0; axis < 2; axis++)
-			taps[axis] = svg_filter_kernel_weights(sigma[axis] / (float)(1 << halves), weights[axis], LAYER_KERNEL_TAPS, &first[axis]);
+			taps[axis] = svg_filter_kernel_weights(deviation[axis] / (float)(1 << halves), weights[axis], LAYER_KERNEL_TAPS, &first[axis]);
 		if ((taps[0] <= LAYER_KERNEL_TAPS && taps[1] <= LAYER_KERNEL_TAPS) || halves >= 4)
 			break;
 		halves++;
