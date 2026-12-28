@@ -19,6 +19,9 @@
 /* Maximum buffered frame or PDU size (16 MiB). */
 #define RDP_MAX_PDU_SIZE	(16U * 1024U * 1024U)
 
+/* Room taken at once for the packets that carry the password (under 1100). */
+#define RDP_INFO_ROOM		2048U
+
 /* Maximum number of AVC region rectangles accepted in one frame. */
 #define RDP_MAX_AVC_RECTS	1024U
 
@@ -294,8 +297,13 @@ int rdp_credssp_send_error(struct rdp_credssp *cs, uint32_t ntstatus,
 			   void *cb_user);
 
 /* Buffer and wire reader/writer helpers (tpkt.c). */
+/* The strings of the protocol are UTF-16LE; the library's callers use UTF-8. */
+int rdp_utf8_to_utf16le(struct rdp_buf *out, const char *utf8);
+int rdp_utf16le_to_utf8(const uint8_t *data, size_t len, char *out, size_t out_size);
+
 void rdp_buf_init(struct rdp_buf *buf);
 void rdp_buf_free(struct rdp_buf *buf);
+void rdp_buf_wipe(struct rdp_buf *buf);
 void rdp_buf_clear(struct rdp_buf *buf);
 int rdp_buf_reserve(struct rdp_buf *buf, size_t extra);
 int rdp_buf_append(struct rdp_buf *buf, const void *data, size_t len);

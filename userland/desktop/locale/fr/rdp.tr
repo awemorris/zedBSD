@@ -1,0 +1,127 @@
+# The rdp domain's texts in fr (mk/tools/tr.py update).
+# userland/desktop/locale/rdp.keys:3
+msg	Could not connect	Connexion impossible
+# userland/desktop/locale/rdp.keys:4
+msg	The connection has ended	La connexion est terminée
+# userland/desktop/locale/rdp.keys:5
+msg	The address of {1} was not found. Check the address.	L'adresse de {1} est introuvable. Vérifiez l'adresse.
+# userland/desktop/locale/rdp.keys:6
+msg	{1} refused the connection to port {2}. Check that its Remote Desktop is running and that the port is right.	{1} a refusé la connexion au port {2}. Vérifiez que son Bureau à distance fonctionne et que le port est le bon.
+# userland/desktop/locale/rdp.keys:7
+msg	{1} cannot be reached. Check the network.	{1} est injoignable. Vérifiez le réseau.
+# userland/desktop/locale/rdp.keys:8
+msg	{1} did not answer.	{1} n'a pas répondu.
+# userland/desktop/locale/rdp.keys:9
+msg	A secure connection to {1} could not be made.	Impossible d'établir une connexion sécurisée avec {1}.
+# userland/desktop/locale/rdp.keys:10
+msg	{1} asks for Network Level Authentication, which this version does not support yet.	{1} demande l'authentification au niveau du réseau (NLA), que cette version ne prend pas encore en charge.
+# userland/desktop/locale/rdp.keys:11
+msg	{1} does not offer a secure connection, so nothing was sent to it.	{1} ne propose pas de connexion sécurisée ; rien ne lui a donc été envoyé.
+# userland/desktop/locale/rdp.keys:12
+msg	This computer could not start its video decoder.	Cet ordinateur n'a pas pu démarrer son décodeur vidéo.
+# userland/desktop/locale/rdp.keys:13
+msg	{1} sent something this program does not understand.	{1} a envoyé des données que ce programme ne comprend pas.
+# userland/desktop/locale/rdp.keys:14
+msg	There is not enough memory.	La mémoire est insuffisante.
+# userland/desktop/locale/rdp.keys:15
+msg	{1} closed the connection.	{1} a fermé la connexion.
+# userland/desktop/locale/rdp.keys:17, userland/desktop/rdp/hosts-view.c:1233, userland/desktop/rdp/hosts-view.c:1240
+msg	Cancel	Annuler
+# userland/desktop/locale/rdp.keys:18
+msg	Close	Fermer
+# userland/desktop/locale/rdp.keys:19
+msg	Try Again	Réessayer
+# userland/desktop/locale/rdp.keys:20, userland/desktop/rdp/hosts-view.c:1079
+msg	Connect	Se connecter
+# userland/desktop/locale/rdp.keys:21
+msg	Remember and Connect	Mémoriser et se connecter
+# userland/desktop/locale/rdp.keys:22
+msg	Remember the New Certificate and Connect	Mémoriser le nouveau certificat et se connecter
+# userland/desktop/locale/rdp.keys:23
+msg	Do Not Connect	Ne pas se connecter
+# userland/desktop/rdp/hosts-view.c:335
+msg	This text has characters that cannot be used.	Ce texte contient des caractères qui ne peuvent pas être utilisés.
+# userland/desktop/rdp/hosts-view.c:352
+msg	The port must be from 1 to 65535.	Le port doit être compris entre 1 et 65535.
+# userland/desktop/rdp/hosts-view.c:661
+msg	Saved Connections	Connexions enregistrées
+# userland/desktop/rdp/hosts-view.c:692, userland/desktop/rdp/hosts-view.c:829
+msg	New Connection	Nouvelle connexion
+# userland/desktop/rdp/hosts-view.c:844
+msg	Enter the password and press Connect.	Saisissez le mot de passe puis appuyez sur « Se connecter ».
+# userland/desktop/rdp/hosts-view.c:848
+msg	Name	Nom
+# userland/desktop/rdp/hosts-view.c:850
+msg	User Name	Nom d'utilisateur
+# userland/desktop/rdp/hosts-view.c:851
+msg	Domain	Domaine
+# userland/desktop/rdp/hosts-view.c:851
+msg	None (only when needed)	Aucun (seulement si nécessaire)
+# userland/desktop/rdp/hosts-view.c:853, userland/desktop/rdp/session-view.c:359
+msg	Password	Mot de passe
+# userland/desktop/rdp/hosts-view.c:864
+msg	The password is not saved.	Le mot de passe n'est pas enregistré.
+# userland/desktop/rdp/hosts-view.c:942, userland/desktop/rdp/hosts-view.c:948
+msg	Address	Adresse
+# userland/desktop/rdp/hosts-view.c:943, userland/desktop/rdp/hosts-view.c:957
+msg	Port	Port
+# userland/desktop/rdp/hosts-view.c:1057, userland/desktop/rdp/hosts-view.c:1232
+msg	Delete	Supprimer
+# userland/desktop/rdp/hosts-view.c:1067, userland/desktop/rdp/hosts-view.c:1238
+msg	Save	Enregistrer
+# userland/desktop/rdp/hosts-view.c:1069
+msg	Save Changes	Enregistrer les modifications
+# userland/desktop/rdp/hosts-view.c:1230
+msg	Delete {1}?	Supprimer {1} ?
+# userland/desktop/rdp/hosts-view.c:1231
+msg	The saved connection is removed. The remembered certificate stays.	La connexion enregistrée est supprimée. Le certificat mémorisé est conservé.
+# userland/desktop/rdp/hosts-view.c:1236
+msg	Save the changes?	Enregistrer les modifications ?
+# userland/desktop/rdp/hosts-view.c:1239
+msg	Discard	Abandonner
+# userland/desktop/rdp/hosts-view.c:1465
+msg	Enter an address.	Saisissez une adresse.
+# userland/desktop/rdp/hosts-view.c:1474, userland/desktop/rdp/hosts-view.c:1484, userland/desktop/rdp/hosts-view.c:1489
+msg	The address cannot be used.	Cette adresse ne peut pas être utilisée.
+# userland/desktop/rdp/hosts-window.c:625
+msg	Up to {1} connections can be open at once.	Jusqu'à {1} connexions peuvent être ouvertes en même temps.
+# userland/desktop/rdp/hosts-window.c:629
+msg	The connection could not be opened: {1}	Impossible d'ouvrir la connexion : {1}
+# userland/desktop/rdp/hosts-window.c:667
+msg	The list of connections is full.	La liste des connexions est pleine.
+# userland/desktop/rdp/hosts-window.c:678, userland/desktop/rdp/hosts-window.c:715
+msg	The connections could not be saved: {1}	Impossible d'enregistrer les connexions : {1}
+# userland/desktop/rdp/hosts-window.c:732
+msg	The connections could not be read: {1}	Impossible de lire les connexions : {1}
+# userland/desktop/rdp/hosts-window.c:738
+msg	The list has more connections than this program can keep, so it cannot be changed.	La liste contient plus de connexions que ce programme ne peut en conserver ; elle ne peut donc pas être modifiée.
+# userland/desktop/rdp/session-view.c:279
+msg	Connecting to {1}...	Connexion à {1}...
+# userland/desktop/rdp/session-view.c:324
+msg	Could not sign in	Ouverture de session impossible
+# userland/desktop/rdp/session-view.c:325
+msg	The user name or the password is wrong.	Le nom d'utilisateur ou le mot de passe est incorrect.
+# userland/desktop/rdp/session-view.c:327
+msg	Sign in to {1}	Ouvrir une session sur {1}
+# userland/desktop/rdp/session-view.c:345
+msg	User name	Nom d'utilisateur
+# userland/desktop/rdp/session-view.c:385
+msg	This is the first connection to this computer	Première connexion à cet ordinateur
+# userland/desktop/rdp/session-view.c:386
+msg	Make sure that {1} is the computer you mean. It is safe to connect when that computer shows the same fingerprint.	Assurez-vous que {1} est bien l'ordinateur voulu. Vous pouvez vous connecter sans risque si cet ordinateur affiche la même empreinte.
+# userland/desktop/rdp/session-view.c:391
+msg	You will not be asked again for the same fingerprint.	La question ne sera plus posée pour la même empreinte.
+# userland/desktop/rdp/session-view.c:396
+msg	The certificate of this computer has changed	Le certificat de cet ordinateur a changé
+# userland/desktop/rdp/session-view.c:397
+msg	Another computer may be pretending to be {1}. Do not connect unless you know that its certificate was made again.	Un autre ordinateur se fait peut-être passer pour {1}. Ne vous connectez pas, sauf si vous savez que son certificat a été recréé.
+# userland/desktop/rdp/session-view.c:402
+msg	Before: {1}	Avant : {1}
+# userland/desktop/rdp/session-view.c:406
+msg	Now: {1}	Maintenant : {1}
+# userland/desktop/rdp/session-view.c:408
+msg	Your password has not been sent.	Votre mot de passe n'a pas été envoyé.
+# userland/desktop/rdp/session-view.c:431
+msg	The remembered certificates could not be read or written: {1}	Impossible de lire ou d'écrire les certificats mémorisés : {1}
+# userland/desktop/rdp/session-view.c:482
+msg	Code: {1}	Code : {1}

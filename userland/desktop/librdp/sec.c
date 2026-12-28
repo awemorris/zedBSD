@@ -71,6 +71,17 @@ rdp_sec_encode_info_pkt(
 	rdp_buf_init(&body);
 	rdp_buf_init(&strs);
 
+	/*
+	 * Takes the whole size at once: a buffer that grew would leave a copy
+	 * of the password in the memory it gave back.
+	 */
+	error = rdp_buf_reserve(&body, RDP_INFO_ROOM);
+	if (error != RDP_OK)
+		goto fail;
+	error = rdp_buf_reserve(&strs, RDP_INFO_ROOM);
+	if (error != RDP_OK)
+		goto fail;
+
 	/* Builds the UTF-16LE credential strings and records byte lengths. */
 	error = append_utf16le_z(&strs, cfg->domain, &cb_dom);
 	if (error != RDP_OK)
@@ -156,15 +167,15 @@ rdp_sec_encode_info_pkt(
 	error = rdp_buf_append(out, body.data, body.len);
 	if (error != RDP_OK)
 		goto fail;
-	rdp_buf_free(&body);
-	rdp_buf_free(&strs);
+	rdp_buf_wipe(&body);
+	rdp_buf_wipe(&strs);
 
 	/* Succeeded: TS_INFO_PACKET encoded. */
 	return RDP_OK;
 
 fail:
-	rdp_buf_free(&body);
-	rdp_buf_free(&strs);
+	rdp_buf_wipe(&body);
+	rdp_buf_wipe(&strs);
 	return error;
 }
 
@@ -867,20 +878,18 @@ append_utf16le_z(
 	const char *utf8,
 	size_t *out_cb)
 {
-	size_t i;
-	size_t slen;
+	size_t start;
 	int error;
-	if (utf8 == NULL || utf8[0] == '\0') {
-		*out_cb = 0U;
-		return rdp_buf_append_u16_le(buf, 0U);
-	}
-	slen = strlen(utf8);
-	for (i = 0; i < slen; i++) {
-		error = rdp_buf_append_u16_le(buf, (uint8_t)utf8[i]);
+
+	/* The length on the wire is counted after the conversion. */
+	start = buf->len;
+	if (utf8 != NULL) {
+		error = rdp_utf8_to_utf16le(buf, utf8);
 		if (error != RDP_OK)
 			return error;
 	}
-	*out_cb = slen * 2U;
+	*out_cb = buf->len - start;
+
 	return rdp_buf_append_u16_le(buf, 0U);
 }
 
@@ -892,26 +901,163 @@ read_utf16le_z(
 	char *out,
 	size_t out_sz)
 {
-	size_t nchars;
-	size_t i;
-	size_t pos;
-	uint16_t ch;
+	const uint8_t *data;
+	uint16_t terminator;
 	int error;
-	if ((cb & 1U) != 0U)
-		return RDP_ERR_PROTO;
-	nchars = cb / 2U;
-	pos = 0U;
-	for (i = 0; i < nchars; i++) {
-		error = rdp_read_u16_le(r, &ch);
-		if (error != RDP_OK)
-			return error;
-		if (pos + 1U < out_sz)
-			out[pos++] = (ch < 128U) ? (char)ch : '?';
-	}
-	out[pos] = '\0';
+
+	error = rdp_read_bytes(r, &data, cb);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_utf16le_to_utf8(data, cb, out, out_sz);
+	if (error != RDP_OK)
+		return error;
 
 	/* Consumes the mandatory 2-byte UTF-16LE NUL terminator. */
-	return rdp_read_u16_le(r, &ch);
+	return rdp_read_u16_le(r, &terminator);
+}
+
+/*
+ * Appends UTF-8 text as UTF-16LE code units, without a terminator; a
+ * character outside the Basic Multilingual Plane becomes a surrogate pair.
+ * RDP_ERR_INVAL for text that is not well-formed UTF-8.
+ */
+int
+rdp_utf8_to_utf16le(
+	struct rdp_buf *out,
+	const char *utf8)
+{
+	const uint8_t *text;
+	uint32_t code;
+	uint32_t least;
+	size_t count;
+	size_t at;
+	int error;
+
+	text = (const uint8_t *)utf8;
+	while (text[0] != 0U) {
+		/* The first byte says how long the character is and how small it may be. */
+		if (text[0] < 0x80U) {
+			code = text[0];
+			count = 1U;
+			least = 0U;
+		} else if ((text[0] & 0xE0U) == 0xC0U) {
+			code = text[0] & 0x1FU;
+			count = 2U;
+			least = 0x80U;
+		} else if ((text[0] & 0xF0U) == 0xE0U) {
+			code = text[0] & 0x0FU;
+			count = 3U;
+			least = 0x800U;
+		} else if ((text[0] & 0xF8U) == 0xF0U) {
+			code = text[0] & 0x07U;
+			count = 4U;
+			least = 0x10000U;
+		} else {
+			return RDP_ERR_INVAL;
+		}
+
+		/* The rest; the terminator is no continuation byte, so it ends a cut one. */
+		for (at = 1U; at < count; at++) {
+			if ((text[at] & 0xC0U) != 0x80U)
+				return RDP_ERR_INVAL;
+			code = (code << 6) | (text[at] & 0x3FU);
+		}
+
+		/* No longer form than needed, no surrogate, nothing past U+10FFFF. */
+		if (code < least || code > 0x10FFFFU ||
+		    (code >= 0xD800U && code <= 0xDFFFU))
+			return RDP_ERR_INVAL;
+
+		if (code < 0x10000U) {
+			error = rdp_buf_append_u16_le(out, (uint16_t)code);
+		} else {
+			code -= 0x10000U;
+			error = rdp_buf_append_u16_le(out, (uint16_t)(0xD800U | (code >> 10)));
+			if (error == RDP_OK)
+				error = rdp_buf_append_u16_le(out, (uint16_t)(0xDC00U | (code & 0x3FFU)));
+		}
+		if (error != RDP_OK)
+			return error;
+		text += count;
+	}
+
+	/* Succeeded. */
+	return RDP_OK;
+}
+
+/*
+ * Writes len bytes of UTF-16LE as NUL-terminated UTF-8, stopping at a NUL.
+ * RDP_ERR_PROTO for an odd length, a lone surrogate or text that does not
+ * fit: a name or password is never cut short.
+ */
+int
+rdp_utf16le_to_utf8(
+	const uint8_t *data,
+	size_t len,
+	char *out,
+	size_t out_size)
+{
+	uint8_t encoded[4];
+	uint32_t code;
+	uint32_t low;
+	size_t count;
+	size_t used;
+	size_t at;
+
+	if (out == NULL || out_size == 0U)
+		return RDP_ERR_INVAL;
+	out[0] = '\0';
+	if ((len & 1U) != 0U)
+		return RDP_ERR_PROTO;
+
+	used = 0U;
+	for (at = 0U; at < len; at += 2U) {
+		code = (uint32_t)data[at] | ((uint32_t)data[at + 1U] << 8);
+		if (code == 0U)
+			break;
+
+		/* A high surrogate takes the low one after it; a low one alone is wrong. */
+		if (code >= 0xDC00U && code <= 0xDFFFU)
+			return RDP_ERR_PROTO;
+		if (code >= 0xD800U && code <= 0xDBFFU) {
+			if (len - at < 4U)
+				return RDP_ERR_PROTO;
+			low = (uint32_t)data[at + 2U] | ((uint32_t)data[at + 3U] << 8);
+			if (low < 0xDC00U || low > 0xDFFFU)
+				return RDP_ERR_PROTO;
+			code = 0x10000U + ((code - 0xD800U) << 10) + (low - 0xDC00U);
+			at += 2U;
+		}
+
+		/* The character as UTF-8. */
+		if (code < 0x80U) {
+			encoded[0] = (uint8_t)code;
+			count = 1U;
+		} else if (code < 0x800U) {
+			encoded[0] = (uint8_t)(0xC0U | (code >> 6));
+			encoded[1] = (uint8_t)(0x80U | (code & 0x3FU));
+			count = 2U;
+		} else if (code < 0x10000U) {
+			encoded[0] = (uint8_t)(0xE0U | (code >> 12));
+			encoded[1] = (uint8_t)(0x80U | ((code >> 6) & 0x3FU));
+			encoded[2] = (uint8_t)(0x80U | (code & 0x3FU));
+			count = 3U;
+		} else {
+			encoded[0] = (uint8_t)(0xF0U | (code >> 18));
+			encoded[1] = (uint8_t)(0x80U | ((code >> 12) & 0x3FU));
+			encoded[2] = (uint8_t)(0x80U | ((code >> 6) & 0x3FU));
+			encoded[3] = (uint8_t)(0x80U | (code & 0x3FU));
+			count = 4U;
+		}
+		if (count >= out_size - used)
+			return RDP_ERR_PROTO;
+		memcpy(out + used, encoded, count);
+		used += count;
+		out[used] = '\0';
+	}
+
+	/* Succeeded. */
+	return RDP_OK;
 }
 
 /* Appends the General Capability Set (24 bytes). */

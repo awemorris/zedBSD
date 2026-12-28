@@ -14,6 +14,7 @@
 #include "userland/desktop/wayland/rdp-headless.h"
 
 #include <arpa/inet.h>
+#include <crypto/evp.h>
 #include <ssl/ssl.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -29,6 +30,12 @@
 #include <sys/wait.h>
 #include <syslog.h>
 #include <unistd.h>
+
+/* The error info sent when a user is refused: the server denied the connection (MS-RDPBCGR 2.2.5.1.1). */
+#define RDPD_ERRINFO_DENIED	0x00000007U
+
+/* The length of a SHA-256 digest, in bytes. */
+#define RDPD_DIGEST_BYTES	32U
 
 struct rdpd_client_ctx {
 	int sock;
@@ -63,6 +70,7 @@ static void cb_on_input_mouse(void *user, uint16_t flags, uint16_t x, uint16_t y
 static void cb_on_disconnect(void *user, uint32_t error_info);
 static int read_exact_fd(int fd, uint8_t *buf, size_t len);
 static void handle_client(int client_sock, SSL_CTX *ssl_ctx);
+static int cmd_fingerprint(int argc, char **argv);
 
 /* Records shutdown signal receipt for the accept/client loops. */
 static void
@@ -226,7 +234,7 @@ cb_on_auth_request(
 			}
 		}
 		fprintf(stderr, "RDPD: extend auth failed user=%s\n", user_name);
-		(void)rdp_server_reject_auth(ctx->srv, 0U);
+		(void)rdp_server_reject_auth(ctx->srv, RDPD_ERRINFO_DENIED);
 		ctx->running = 0;
 		return;
 	}
@@ -238,7 +246,7 @@ cb_on_auth_request(
 		ctx->authed = 1;
 		(void)rdp_server_accept_auth(ctx->srv);
 	} else {
-		(void)rdp_server_reject_auth(ctx->srv, 0U);
+		(void)rdp_server_reject_auth(ctx->srv, RDPD_ERRINFO_DENIED);
 		ctx->running = 0;
 	}
 }
@@ -920,8 +928,19 @@ main(
 	int b_ok;
 	int l_ok;
 	int client_fd;
+	int asked;
+	int printed;
 	pid_t pid;
 	pid_t wp;
+
+	/* Prints the certificate's fingerprint without starting the server. */
+	if (argc >= 2) {
+		asked = strcmp(argv[1], "--fingerprint");
+		if (asked == 0) {
+			printed = cmd_fingerprint(argc, argv);
+			return printed;
+		}
+	}
 
 	if (argc >= 3 && strcmp(argv[1], "--has-user") == 0)
 		return cmd_has_user(argv[2]);
@@ -1027,5 +1046,109 @@ main(
 	/* Cleans up listening socket and TLS context on shutdown. */
 	close(listen_fd);
 	SSL_CTX_free(ssl_ctx);
+	return 0;
+}
+
+/*
+ * Prints the SHA-256 fingerprint of the server's certificate for
+ * "rdpd --fingerprint [-c certificate]": one line of 64 small hexadecimal
+ * digits, and one in capitals in groups of four as the client's window shows
+ * it.  Only the certificate is read, and none is made.  Returns the exit
+ * status.
+ */
+static int
+cmd_fingerprint(
+	int argc,
+	char **argv)
+{
+	unsigned char digest[RDPD_DIGEST_BYTES];
+	const uint8_t *der;
+	const char *path;
+	SSL_CTX *context;
+	FILE *file;
+	size_t der_len;
+	size_t byte;
+	unsigned int digest_len;
+	int option;
+	int result;
+	int error;
+	int index;
+
+	/* The certificate the server serves, unless -c names another. */
+	path = RDPD_CERT_PATH;
+	for (index = 2; index < argc; index++) {
+		option = strcmp(argv[index], "-c");
+		if (option != 0)
+			continue;
+
+		/* -c without a file must not show the default certificate's fingerprint. */
+		if (index + 1 >= argc) {
+			fprintf(stderr, "usage: rdpd --fingerprint [-c certificate]\n");
+			return 1;
+		}
+		path = argv[++index];
+	}
+
+	/* A file that cannot be opened is reported with the system's reason. */
+	file = fopen(path, "r");
+	if (file == NULL) {
+		error = errno;
+		fprintf(stderr, "rdpd: %s: %s\n", path, strerror(error));
+		return 1;
+	}
+
+	/* Only its being there and readable was asked; the library reads it. */
+	(void)fclose(file);
+
+	/* A context to load the certificate into, as the server does. */
+	context = SSL_CTX_new(TLS_server_method());
+	if (context == NULL) {
+		fprintf(stderr, "rdpd: %s: cannot set up TLS\n", path);
+		return 1;
+	}
+
+	/* Loads the certificate from the file. */
+	result = SSL_CTX_use_certificate_file(context, path, SSL_FILETYPE_PEM);
+	if (result != 1) {
+		fprintf(stderr, "rdpd: %s: no PEM certificate can be read from it\n", path);
+		SSL_CTX_free(context);
+		return 1;
+	}
+
+	/* Digests the certificate as it is sent to a client. */
+	der = NULL;
+	der_len = 0U;
+	digest_len = 0U;
+	result = SSL_CTX_get0_certificate_ASN1(context, &der, &der_len);
+	if (result == 1)
+		result = EVP_Digest(der, der_len, digest, &digest_len, EVP_sha256(), NULL);
+	SSL_CTX_free(context);
+	if (result != 1 || digest_len != RDPD_DIGEST_BYTES) {
+		fprintf(stderr, "rdpd: %s: cannot compute the fingerprint\n", path);
+		return 1;
+	}
+
+	/* The first line: 64 small digits, as the client remembers it. */
+	for (byte = 0U; byte < RDPD_DIGEST_BYTES; byte++)
+		printf("%02x", digest[byte]);
+	printf("\n");
+
+	/* The second line: capitals in groups of four digits, two spaces apart. */
+	for (byte = 0U; byte < RDPD_DIGEST_BYTES; byte++) {
+		if (byte != 0U && byte % 2U == 0U)
+			printf("  ");
+		printf("%02X", digest[byte]);
+	}
+	printf("\n");
+
+	/* A fingerprint that did not reach the output is a failure. */
+	result = fflush(stdout);
+	if (result != 0) {
+		error = errno;
+		fprintf(stderr, "rdpd: cannot write the fingerprint: %s\n", strerror(error));
+		return 1;
+	}
+
+	/* Succeeded: the fingerprint is written. */
 	return 0;
 }

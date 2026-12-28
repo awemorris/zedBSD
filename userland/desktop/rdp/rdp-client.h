@@ -6,24 +6,64 @@
  */
 
 /*
- * Native zedBSD RDP client declarations: CLI parsing, input mapping, and
- * background protocol/media-decoder session management.
+ * The Remote Desktop client's session: input mapping and the background
+ * protocol and media-decoder thread.
  */
 
 #ifndef ZEDBSD_RDP_CLIENT_H
 #define ZEDBSD_RDP_CLIENT_H
+
+#include "userland/desktop/librdp/rdp-known.h"
 
 #include <keiland/keiland.h>
 
 #include <stddef.h>
 #include <stdint.h>
 
-/* Application post code sent from the RDP worker thread to the main window. */
+/*
+ * Application posts from the RDP worker thread.  The data of each is the
+ * session that sent it, so a program with several sessions can tell them
+ * apart; END is the session's last post.
+ */
 #define RDP_APP_POST_FRAME	0x72647066U
 #define RDP_APP_POST_END	0x72647065U
 
+/* Why a session ended: the first cause found. */
+enum rdp_end_reason {
+	RDP_END_NONE,		/* Not ended yet. */
+	RDP_END_CANCELLED,	/* The program stopped it. */
+	RDP_END_RESOLVE,	/* The host name gave no address. */
+	RDP_END_REFUSED,	/* The port is closed. */
+	RDP_END_UNREACHABLE,	/* The address could not be reached. */
+	RDP_END_TIMEOUT,	/* A step took too long. */
+	RDP_END_TLS,		/* The encrypted connection could not be made. */
+	RDP_END_CERT_UNKNOWN,	/* A certificate not verified, none remembered. */
+	RDP_END_CERT_CHANGED,	/* A certificate other than the remembered one. */
+	RDP_END_NEED_NLA,	/* The server asks for Network Level Authentication. */
+	RDP_END_NO_TLS,		/* The server does not do TLS. */
+	RDP_END_AUTH,		/* The name or password was not accepted. */
+	RDP_END_DECODER,	/* No H.264 decoder could be opened. */
+	RDP_END_PROTOCOL,	/* The server sent something not understood. */
+	RDP_END_CLOSED,		/* The server ended the session. */
+	RDP_END_MEMORY		/* Out of memory. */
+};
+
+/* How the server's certificate is checked before the password is sent. */
+#define RDP_VERIFY_NONE		0	/* Not checked: a one-time user made for this connection (Display Sink). */
+#define RDP_VERIFY_PIN		1	/* By the authorities, or by the fingerprint in pin. */
+
 /*
- * Connection target and initial geometry parsed from command-line arguments.
+ * How a session ended: the reason, the server's error info number when it sent
+ * one, and the certificate's fingerprint for CERT_UNKNOWN and CERT_CHANGED.
+ */
+struct rdp_app_end {
+	enum rdp_end_reason reason;
+	uint32_t error_info;
+	char fingerprint[RDP_KNOWN_FINGERPRINT];
+};
+
+/*
+ * A connection's target and initial geometry.
  */
 struct rdp_app_target {
 	char host[256];
@@ -33,11 +73,12 @@ struct rdp_app_target {
 	char password[128];
 	uint32_t width;
 	uint32_t height;
+	int verify;				/* RDP_VERIFY_NONE or RDP_VERIFY_PIN. */
+	char pin[RDP_KNOWN_FINGERPRINT];	/* The fingerprint remembered for the server, or "". */
 };
 
 struct rdp_app_session;
 
-int rdp_parse_args(int argc, char **argv, struct rdp_app_target *target);
 int rdp_evdev_to_scancode(uint32_t evdev_code, uint16_t *scancode,
 			  uint16_t *flags);
 
@@ -45,6 +86,9 @@ int rdp_app_session_start(struct kl_app *app, struct kl_window *window,
 			  const struct rdp_app_target *target,
 			  struct rdp_app_session **out);
 void rdp_app_session_stop(struct rdp_app_session *session);
+void rdp_app_session_cancel(struct rdp_app_session *session);
+int rdp_app_session_end(struct rdp_app_session *session, struct rdp_app_end *end);
+int rdp_app_session_connected(struct rdp_app_session *session);
 void rdp_app_session_send_key(struct rdp_app_session *session,
 			      uint16_t scancode, uint16_t flags);
 void rdp_app_session_send_unicode(struct rdp_app_session *session,

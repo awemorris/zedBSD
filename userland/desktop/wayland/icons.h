@@ -94,6 +94,8 @@ enum glass_icon {
 	GLASS_ICON_APP_PHOTOS,
 	/* The installer, on the installer's image alone. */
 	GLASS_ICON_APP_INSTALLER,
+	/* Remote Desktop. */
+	GLASS_ICON_APP_REMOTE,
 	GLASS_ICON_COUNT
 };
 

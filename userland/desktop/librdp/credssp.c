@@ -501,48 +501,21 @@ rdp_ntlm_nt_hash(
 	uint8_t out[16])
 {
 	struct rdp_buf u16;
-	size_t i;
 	size_t plen = (password != NULL) ? strlen(password) : 0U;
-
-	rdp_buf_init(&u16);
-	for (i = 0U; i < plen; i++)
-		(void)rdp_buf_append_u16_le(&u16, (uint8_t)password[i]);
-	md4_hash(u16.data != NULL ? u16.data : (const uint8_t *)"", u16.len, out);
-	rdp_buf_free(&u16);
-}
-
-/* ---------- UTF-16LE helpers ---------- */
-
-static int
-append_utf8_as_utf16le(struct rdp_buf *out, const char *s)
-{
-	size_t i;
-	size_t n = (s != NULL) ? strlen(s) : 0U;
 	int error;
 
-	for (i = 0U; i < n; i++) {
-		error = rdp_buf_append_u16_le(out, (uint8_t)s[i]);
-		if (error != RDP_OK)
-			return error;
-	}
-	return RDP_OK;
-}
+	/* The whole size at once, so no growth leaves a copy behind. */
+	rdp_buf_init(&u16);
+	error = rdp_buf_reserve(&u16, plen * 2U + 2U);
+	if (error == RDP_OK && password != NULL)
+		error = rdp_utf8_to_utf16le(&u16, password);
 
-static void
-utf16le_to_utf8(const uint8_t *src, size_t len, char *dst, size_t cap)
-{
-	size_t i;
-	size_t o = 0U;
-
-	if (cap == 0U)
-		return;
-	for (i = 0U; i + 1U < len && o + 1U < cap; i += 2U) {
-		uint16_t ch = (uint16_t)src[i] | ((uint16_t)src[i + 1U] << 8);
-		if (ch == 0U)
-			break;
-		dst[o++] = (ch < 0x80U) ? (char)ch : '?';
-	}
-	dst[o] = '\0';
+	/* A password that is not text gives a random hash, which no client can answer. */
+	if (error != RDP_OK)
+		random_bytes(out, 16U);
+	else
+		md4_hash(u16.data, u16.len, out);
+	rdp_buf_wipe(&u16);
 }
 
 /* ---------- ASN.1 DER helpers ---------- */
@@ -919,7 +892,7 @@ ntlm_build_challenge(
 	cs->ntlm_flags = flags;
 
 	/* TargetName: "ZEDBSD". */
-	error = append_utf8_as_utf16le(&tname, "ZEDBSD");
+	error = rdp_utf8_to_utf16le(&tname, "ZEDBSD");
 	if (error != RDP_OK)
 		goto fail;
 
@@ -1073,8 +1046,12 @@ ntlm_verify_authenticate(
 	if (error != RDP_OK)
 		return error;
 
-	utf16le_to_utf8(dom_raw, dom_len, dom, sizeof(dom));
-	utf16le_to_utf8(usr_raw, usr_len, usr, sizeof(usr));
+	error = rdp_utf16le_to_utf8(dom_raw, dom_len, dom, sizeof(dom));
+	if (error != RDP_OK)
+		return error;
+	error = rdp_utf16le_to_utf8(usr_raw, usr_len, usr, sizeof(usr));
+	if (error != RDP_OK)
+		return error;
 	if (lookup_cb == NULL || lookup_cb(cb_user, dom, usr, nt_hash) != 0)
 		return RDP_ERR_AUTH;
 
@@ -1441,11 +1418,13 @@ decode_ts_credentials(
 		if (error != RDP_OK)
 			return error;
 		if (tag == 0xA0U)
-			utf16le_to_utf8(ov, olen, domain, domain_cap);
+			error = rdp_utf16le_to_utf8(ov, olen, domain, domain_cap);
 		else if (tag == 0xA1U)
-			utf16le_to_utf8(ov, olen, user, user_cap);
+			error = rdp_utf16le_to_utf8(ov, olen, user, user_cap);
 		else if (tag == 0xA2U)
-			utf16le_to_utf8(ov, olen, password, pass_cap);
+			error = rdp_utf16le_to_utf8(ov, olen, password, pass_cap);
+		if (error != RDP_OK)
+			return error;
 	}
 	return RDP_OK;
 }

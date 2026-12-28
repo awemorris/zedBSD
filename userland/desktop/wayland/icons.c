@@ -626,6 +626,16 @@ static const struct icon_part icon_parts[GLASS_ICON_COUNT][ICON_PARTS] = {
 		{ ICON_SEGMENT | ICON_CUT, 6.4f, 17.5f, 12.4f, 17.5f, 1.6f, 0.0f },
 		{ ICON_DOT | ICON_CUT, 17.0f, 17.5f, 1.3f, 0.0f, 0.0f, 0.0f },
 		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
+	},
+	/* Remote Desktop: a display on its stand, an arrow to the upper right knocked out of it. */
+	{
+		{ ICON_BOX, 3.0f, 4.0f, 21.0f, 16.0f, 2.4f, 0.0f },
+		{ ICON_SEGMENT, 12.0f, 16.0f, 12.0f, 19.5f, 2.2f, 0.0f },
+		{ ICON_SEGMENT, 8.0f, 19.8f, 16.0f, 19.8f, 2.2f, 0.0f },
+		{ ICON_SEGMENT | ICON_CUT, 8.6f, 13.2f, 14.6f, 7.4f, 1.7f, 0.0f },
+		{ ICON_SEGMENT | ICON_CUT, 14.8f, 7.2f, 10.4f, 7.2f, 1.7f, 0.0f },
+		{ ICON_SEGMENT | ICON_CUT, 14.8f, 7.2f, 14.8f, 11.6f, 1.7f, 0.0f },
+		{ ICON_END, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
 	}
 };
 
@@ -654,7 +664,8 @@ static const char *const icon_app_names[GLASS_ICON_APPS] = {
 	"monitor",
 	"music",
 	"photos",
-	"installer"
+	"installer",
+	"remote"
 };
 
 /*
@@ -684,7 +695,8 @@ static const struct icon_bands icon_app_bands[GLASS_ICON_APPS] = {
 	{ 0xff9ec4U, 0xf06a9bU },
 	{ 0xffc933U, 0xf2a900U },
 	{ 0xffd27aU, 0xf59e2bU },
-	{ 0x8fd8ffU, 0x2f6fe0U }
+	{ 0x8fd8ffU, 0x2f6fe0U },
+	{ 0x9aa5ffU, 0x5b67f0U }
 };
 
 /* The known programs' windows, found by their exact application ID. */
@@ -707,7 +719,8 @@ static const struct icon_app_id icon_app_ids[] = {
 	{ "monitor", GLASS_ICON_APP_MONITOR },
 	{ "music", GLASS_ICON_APP_MUSIC },
 	{ "photos", GLASS_ICON_APP_PHOTOS },
-	{ "installer", GLASS_ICON_APP_INSTALLER }
+	{ "installer", GLASS_ICON_APP_INSTALLER },
+	{ "rdp", GLASS_ICON_APP_REMOTE }
 };
 
 static float icon_distance(const struct icon_part *part, float x, float y);

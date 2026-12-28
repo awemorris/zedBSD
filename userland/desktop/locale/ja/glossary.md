@@ -87,3 +87,8 @@ Esc).
 | Script (of a web page) | スクリプト | |
 | Wait (a button) | 待つ | the browser's question about a page that does not respond |
 | Isn't responding | 応答していません | |
+| Computer | コンピュータ | as the installer and Remote Desktop write it |
+| Connection (to another computer) | 接続 | Remote Desktop |
+| Certificate, fingerprint | 証明書, 指紋 | a server's, in Remote Desktop |
+| Try Again (a button) | やり直す | Remote Desktop's cards |
+| Remember (a certificate) | 覚える | Remote Desktop; not 記憶する |

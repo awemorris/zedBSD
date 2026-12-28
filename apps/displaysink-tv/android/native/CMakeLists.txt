@@ -107,6 +107,7 @@ set(DISPSINK_JNI_SOURCES
 add_library(displaysink SHARED ${DISPSINK_JNI_SOURCES}
 	${MIKUTERM_COMMON_DIR}/netdisp-proto.c
 	${MIKUTERM_COMMON_DIR}/netdisp-sink.c
+	${MIKUTERM_COMMON_DIR}/rdp-hosts.c
 	${MIKUTERM_COMMON_DIR}/rdp-tab.c
 	${MIKUTERM_COMMON_DIR}/rdp-thread.c
 	${MIKUTERM_COMMON_DIR}/rdp-h264sw.c

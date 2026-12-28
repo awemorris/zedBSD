@@ -143,6 +143,22 @@ rdpd_ps2_to_hid_usage(
 		}
 	}
 
+	/* The Japanese keyboard's own keys, which lie above the base table. */
+	switch (scancode) {
+	case 0x70U:
+		return 0x88U; /* Katakana/Hiragana */
+	case 0x73U:
+		return 0x87U; /* Ro */
+	case 0x79U:
+		return 0x8AU; /* Henkan */
+	case 0x7BU:
+		return 0x8BU; /* Muhenkan */
+	case 0x7DU:
+		return 0x89U; /* Yen */
+	default:
+		break;
+	}
+
 	/* Falls back to the base PS/2 Set 1 table. */
 	if (scancode < 0x59U)
 		return ps2_base_to_hid[scancode];

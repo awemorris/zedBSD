@@ -1,0 +1,127 @@
+# Remote Desktop's texts in Japanese (domain rdp). mk/tools/tr.py update keeps the translations.
+# userland/desktop/locale/rdp.keys:3
+msg	Could not connect	接続できませんでした
+# userland/desktop/locale/rdp.keys:4
+msg	The connection has ended	接続が終了しました
+# userland/desktop/locale/rdp.keys:5
+msg	The address of {1} was not found. Check the address.	{1} のアドレスが見つかりませんでした。アドレスを確認してください。
+# userland/desktop/locale/rdp.keys:6
+msg	{1} refused the connection to port {2}. Check that its Remote Desktop is running and that the port is right.	{1} のポート {2} が接続を断りました。相手のリモートデスクトップが動いているか、ポート番号が正しいか確かめてください。
+# userland/desktop/locale/rdp.keys:7
+msg	{1} cannot be reached. Check the network.	{1} に到達できません。ネットワークを確認してください。
+# userland/desktop/locale/rdp.keys:8
+msg	{1} did not answer.	{1} から応答がありませんでした。
+# userland/desktop/locale/rdp.keys:9
+msg	A secure connection to {1} could not be made.	{1} との安全な接続を確立できませんでした。
+# userland/desktop/locale/rdp.keys:10
+msg	{1} asks for Network Level Authentication, which this version does not support yet.	{1} はネットワークレベル認証を求めていますが、このバージョンはまだ対応していません。
+# userland/desktop/locale/rdp.keys:11
+msg	{1} does not offer a secure connection, so nothing was sent to it.	{1} は安全な接続に対応していないため、何も送信しませんでした。
+# userland/desktop/locale/rdp.keys:12
+msg	This computer could not start its video decoder.	このコンピュータで動画のデコーダを開始できませんでした。
+# userland/desktop/locale/rdp.keys:13
+msg	{1} sent something this program does not understand.	{1} から、このプログラムが理解できないデータが届きました。
+# userland/desktop/locale/rdp.keys:14
+msg	There is not enough memory.	メモリが足りません。
+# userland/desktop/locale/rdp.keys:15
+msg	{1} closed the connection.	{1} が接続を閉じました。
+# userland/desktop/locale/rdp.keys:17, userland/desktop/rdp/hosts-view.c:1233, userland/desktop/rdp/hosts-view.c:1240
+msg	Cancel	キャンセル
+# userland/desktop/locale/rdp.keys:18
+msg	Close	閉じる
+# userland/desktop/locale/rdp.keys:19
+msg	Try Again	やり直す
+# userland/desktop/locale/rdp.keys:20, userland/desktop/rdp/hosts-view.c:1079
+msg	Connect	接続
+# userland/desktop/locale/rdp.keys:21
+msg	Remember and Connect	覚えて接続
+# userland/desktop/locale/rdp.keys:22
+msg	Remember the New Certificate and Connect	新しい証明書を覚えて接続
+# userland/desktop/locale/rdp.keys:23
+msg	Do Not Connect	接続しない
+# userland/desktop/rdp/hosts-view.c:335
+msg	This text has characters that cannot be used.	使えない文字が含まれています。
+# userland/desktop/rdp/hosts-view.c:352
+msg	The port must be from 1 to 65535.	ポートは 1 から 65535 の数にしてください。
+# userland/desktop/rdp/hosts-view.c:661
+msg	Saved Connections	保存した接続
+# userland/desktop/rdp/hosts-view.c:692, userland/desktop/rdp/hosts-view.c:829
+msg	New Connection	新しい接続
+# userland/desktop/rdp/hosts-view.c:844
+msg	Enter the password and press Connect.	パスワードを入れて、接続を押してください。
+# userland/desktop/rdp/hosts-view.c:848
+msg	Name	名前
+# userland/desktop/rdp/hosts-view.c:850
+msg	User Name	ユーザー名
+# userland/desktop/rdp/hosts-view.c:851
+msg	Domain	ドメイン
+# userland/desktop/rdp/hosts-view.c:851
+msg	None (only when needed)	なし（必要な場合だけ）
+# userland/desktop/rdp/hosts-view.c:853, userland/desktop/rdp/session-view.c:359
+msg	Password	パスワード
+# userland/desktop/rdp/hosts-view.c:864
+msg	The password is not saved.	パスワードは保存しません。
+# userland/desktop/rdp/hosts-view.c:942, userland/desktop/rdp/hosts-view.c:948
+msg	Address	アドレス
+# userland/desktop/rdp/hosts-view.c:943, userland/desktop/rdp/hosts-view.c:957
+msg	Port	ポート
+# userland/desktop/rdp/hosts-view.c:1057, userland/desktop/rdp/hosts-view.c:1232
+msg	Delete	削除
+# userland/desktop/rdp/hosts-view.c:1067, userland/desktop/rdp/hosts-view.c:1238
+msg	Save	保存
+# userland/desktop/rdp/hosts-view.c:1069
+msg	Save Changes	変更を保存
+# userland/desktop/rdp/hosts-view.c:1230
+msg	Delete {1}?	{1} を削除しますか？
+# userland/desktop/rdp/hosts-view.c:1231
+msg	The saved connection is removed. The remembered certificate stays.	保存した接続を削除します。覚えた証明書は残ります。
+# userland/desktop/rdp/hosts-view.c:1236
+msg	Save the changes?	変更を保存しますか？
+# userland/desktop/rdp/hosts-view.c:1239
+msg	Discard	破棄
+# userland/desktop/rdp/hosts-view.c:1465
+msg	Enter an address.	アドレスを入力してください。
+# userland/desktop/rdp/hosts-view.c:1474, userland/desktop/rdp/hosts-view.c:1484, userland/desktop/rdp/hosts-view.c:1489
+msg	The address cannot be used.	このアドレスは使えません。
+# userland/desktop/rdp/hosts-window.c:620
+msg	Up to {1} connections can be open at once.	同時に開ける接続は {1} 個までです。
+# userland/desktop/rdp/hosts-window.c:624
+msg	The connection could not be opened: {1}	接続を開けませんでした: {1}
+# userland/desktop/rdp/hosts-window.c:662
+msg	The list of connections is full.	接続の一覧がいっぱいです。
+# userland/desktop/rdp/hosts-window.c:673, userland/desktop/rdp/hosts-window.c:710
+msg	The connections could not be saved: {1}	接続を保存できませんでした: {1}
+# userland/desktop/rdp/hosts-window.c:727
+msg	The connections could not be read: {1}	接続を読み込めませんでした: {1}
+# userland/desktop/rdp/hosts-window.c:733
+msg	The list has more connections than this program can keep, so it cannot be changed.	このプログラムが保持できる数を超える接続があるため、一覧は変更できません。
+# userland/desktop/rdp/session-view.c:279
+msg	Connecting to {1}...	{1} に接続しています...
+# userland/desktop/rdp/session-view.c:324
+msg	Could not sign in	サインインできませんでした
+# userland/desktop/rdp/session-view.c:325
+msg	The user name or the password is wrong.	ユーザー名かパスワードが違います。
+# userland/desktop/rdp/session-view.c:327
+msg	Sign in to {1}	{1} にサインイン
+# userland/desktop/rdp/session-view.c:345
+msg	User name	ユーザー名
+# userland/desktop/rdp/session-view.c:385
+msg	This is the first connection to this computer	この相手に接続するのは初めてです
+# userland/desktop/rdp/session-view.c:386
+msg	Make sure that {1} is the computer you mean. It is safe to connect when that computer shows the same fingerprint.	{1} が本物か確かめてください。相手のコンピュータに表示される指紋と同じなら、接続して問題ありません。
+# userland/desktop/rdp/session-view.c:391
+msg	You will not be asked again for the same fingerprint.	次からは、同じ指紋なら聞きません。
+# userland/desktop/rdp/session-view.c:396
+msg	The certificate of this computer has changed	相手の証明書が前と変わりました
+# userland/desktop/rdp/session-view.c:397
+msg	Another computer may be pretending to be {1}. Do not connect unless you know that its certificate was made again.	{1} になりすました別のコンピュータかもしれません。相手の証明書を作り直した覚えがない時は、接続しないでください。
+# userland/desktop/rdp/session-view.c:402
+msg	Before: {1}	前: {1}
+# userland/desktop/rdp/session-view.c:406
+msg	Now: {1}	今: {1}
+# userland/desktop/rdp/session-view.c:408
+msg	Your password has not been sent.	パスワードはまだ送っていません。
+# userland/desktop/rdp/session-view.c:431
+msg	The remembered certificates could not be read or written: {1}	覚えた証明書を読み書きできませんでした: {1}
+# userland/desktop/rdp/session-view.c:482
+msg	Code: {1}	コード: {1}
