@@ -23,6 +23,7 @@
 #ifndef CALENDAR_CALENDAR_H
 #define CALENDAR_CALENDAR_H
 
+#include "date.h"
 #include "scene.h"
 
 #include <keiland/keiland.h>
@@ -42,13 +43,6 @@ enum cal_list {
 	CAL_FAMILY,
 	CAL_STUDY,
 	CAL_LISTS
-};
-
-/* A day: the year, the month (1 to 12) and the day of the month. */
-struct cal_date {
-	int year;
-	int month;
-	int day;
 };
 
 /*
@@ -225,16 +219,6 @@ struct cal_view {
 	struct cal_date page_dates[SC_TEXTURES];
 	kl_color page_accents[SC_TEXTURES];
 };
-
-/* The days (date.c). */
-int cal_days_in_month(int year, int month);
-int cal_weekday(const struct cal_date *date);
-void cal_add_months(struct cal_date *date, int months);
-void cal_add_days(struct cal_date *date, int days);
-int cal_same_day(const struct cal_date *a, const struct cal_date *b);
-int cal_month_index(const struct cal_date *first, const struct cal_date *date);
-const char *cal_month_name(int month);
-const char *cal_weekday_name(int weekday);
 
 /* The events and memos kept (store.c). */
 int cal_store_open(const char *root);
