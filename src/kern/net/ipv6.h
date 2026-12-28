@@ -347,15 +347,20 @@ int ipv6_fragment_input(struct packet_buf **packet, uint8_t *next_header, size_t
 void icmp6_init(void);
 int icmp6_input(struct packet_buf *packet, const struct in6_addr *source, const struct in6_addr *destination);
 void icmp6_error(struct packet_buf *packet, uint8_t type, uint8_t code, uint32_t data);
-unsigned icmp6_path_mtu(const struct in6_addr *destination, unsigned link_mtu);
+unsigned icmp6_path_mtu(const struct in6_addr *destination, unsigned link_mtu, uint8_t next_header);
 void icmp6_path_mtu_purge(void);
 
-/* icmp.c: the raw ICMPv6 sockets, given a copy of every message (packet->data its first byte) */
+/* icmp.c: raw ICMPv6 sockets, given a copy of every message (packet->data its first byte) and checked for Packet Too Big */
 void icmp6_raw_deliver(struct packet_buf *packet, const struct in6_addr *source, const struct in6_addr *destination);
+int icmp6_raw_sends(const struct in6_addr *source, const struct in6_addr *destination);
 
 /* udp.c, tcp.c: an ICMPv6 error about a datagram or segment this host sent (its addresses and ports as sent) */
 void udp6_error(const struct in6_addr *source, const struct in6_addr *destination, uint16_t source_port, uint16_t destination_port, int error);
 void tcp6_error(const struct in6_addr *source, const struct in6_addr *destination, uint16_t source_port, uint16_t destination_port, int error);
+
+/* udp.c, tcp.c: whether a Packet Too Big's quoted ports (and sequence number) are of a datagram or segment this host sent */
+int udp6_path_mtu_quotes_datagram(const struct in6_addr *source, const struct in6_addr *destination, uint16_t source_port, uint16_t destination_port);
+int tcp6_path_mtu_quotes_segment(const struct in6_addr *source, const struct in6_addr *destination, uint16_t source_port, uint16_t destination_port, uint32_t sequence);
 
 /* tcp.c: a Packet Too Big lowered the MTU of the path to a destination; the connections to it cut their segments to it */
 void tcp6_path_mtu_lowered(const struct in6_addr *destination, unsigned mtu);
