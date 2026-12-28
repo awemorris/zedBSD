@@ -279,6 +279,7 @@ paint_damage_job_hash(
 	/* The values of its filters are in the uniform block. */
 	if (job->functions > 0)
 		mixed = layer_key_mix(mixed, gpu->layers->uniform_map + job->block / sizeof(float), (size_t)job->functions * LAYER_FUNCTION_FLOATS * sizeof(float));
+	mixed = layer_key_mix(mixed, &job->fade, sizeof(job->fade));
 	mixed = layer_key_mix(mixed, &job->backdrop, sizeof(job->backdrop));
 	mixed = layer_key_mix(mixed, &job->blend, sizeof(job->blend));
 

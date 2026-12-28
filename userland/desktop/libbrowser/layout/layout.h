@@ -78,6 +78,7 @@ enum layout_box_kind {
 typedef const struct img_bitmap *(*layout_image_lookup)(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, int mask_layer, float *density);
 
 struct layout_box;
+struct svg_filter_program;
 
 /*
  * Finds a vector picture drawn at the pixel size it is shown at (the picture
@@ -1107,6 +1108,16 @@ typedef size_t (*layout_overlay_lookup)(void *context, const struct dom_element 
 /* Finds the shape a clip-path url() of an element names for its border box of a size in pixels; 0 when it names no clipPath (nothing is clipped). */
 typedef int (*layout_clip_lookup)(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
 
+/*
+ * Makes the program of the <filter> a filter url() of an element names, for a box: its filter region's units are of
+ * box (x, y, width, height, from its border box's top left) and a userSpaceOnUse percentage is of view (width,
+ * height: its border box), both in layout pixels before the painting's scales, under a zoom.  The program's lengths
+ * are the pixels of a painting scaled by scale_x and scale_y from that top left; the caller gives it back with
+ * free().  NULL in program for a url() that names no <filter> with a primitive and a region; returns 0 or ENOMEM.
+ */
+typedef int (*layout_filter_lookup)(void *context, const struct dom_element *element, const struct vm_string *url, const float box[4], const float view[2],
+    float zoom, float scale_x, float scale_y, struct svg_filter_program **program);
+
 /* How many font-family lists a tree remembers the faces of (layout_font_of), a power of two. */
 #define LAYOUT_FONT_MEMO	64
 
@@ -1215,6 +1226,8 @@ struct layout_tree {
 	layout_frame_remote frame_remote;
 	/* Gives the shape a clip-path url() names, for the painting. */
 	layout_clip_lookup clip_lookup;
+	/* Makes the program of a filter url(), for the painting. */
+	layout_filter_lookup filter_lookup;
 	/* Gives what is drawn over the picture of a replaced element (a video's controls), for the painting. */
 	layout_overlay_lookup overlay_lookup;
 	struct wb_arena arena;

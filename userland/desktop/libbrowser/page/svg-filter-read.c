@@ -17,10 +17,15 @@
  * cut to its subregion when one is written.  Lengths are in user units, or
  * shares of the element's box (primitiveUnits="objectBoundingBox").
  * https://drafts.fxtf.org/filter-effects-1/
+ *
+ * page_svg_filter_lookup() makes the program of the <filter> an HTML box's
+ * filter: url() names, for the display list (paint/list.c).
  */
 
 #include "page/svg-filter-read.h"
 
+#include "bind/internal.h"
+#include "page/page.h"
 #include "svg/svg-values.h"
 
 #include <errno.h>
@@ -33,6 +38,9 @@
 
 /* The longest value of a color-interpolation-filters style declaration read. */
 #define FILTER_STYLE_WORD	32
+
+/* The deepest a <filter> named by an HTML box may stand, its ancestors styled from the document's element down. */
+#define FILTER_ANCESTORS_MAX	256
 
 /* The primitives, in the order of their names in filter_kind_names. */
 enum filter_kind {
@@ -78,6 +86,15 @@ struct filter_reader {
 	int value_count;
 	/* How far the steps so far read from a pixel, along x and along y. */
 	float reach[2];
+	/* Nonzero when the filter asks for more steps than a program has. */
+	int too_long;
+};
+
+/* The styles of the <filter> a box's url() names: the engine (NULL when the filter's document has none), the filter's own style and two to work in. */
+struct filter_box_styles {
+	struct css_engine *css;
+	struct css_style filter;
+	struct css_style scratch[2];
 };
 
 static const char *const filter_kind_names[] = {
@@ -116,6 +133,10 @@ static void filter_two(const struct filter_reader *reader, const struct dom_elem
 static void filter_color_matrix(const struct dom_element *primitive, struct svg_filter_step *step);
 static int filter_component_transfer(struct filter_reader *reader, const struct dom_element *primitive, struct svg_filter_step *step);
 static int filter_transfer_read(struct filter_reader *reader, const struct dom_element *element, struct svg_filter_step_transfer *function);
+static const struct dom_element *filter_box_target(const struct dom_element *element, const struct vm_string *url);
+static struct css_engine *filter_box_engine(struct page *page, const struct dom_element *filter);
+static int filter_box_style(struct filter_box_styles *styles, const struct dom_element *filter, int *hidden);
+static void filter_box_flood(void *context, const struct dom_element *primitive, uint32_t *color, float *opacity);
 
 /* Applies a <filter>'s primitives to a picture. */
 int
@@ -243,6 +264,10 @@ page_svg_filter_compile(
 		reader->count++;
 	}
 
+	/* A filter of too many steps (a merge of very many nodes) is not applied either. */
+	if (reader->too_long)
+		header.refused = 1;
+
 	/* The filter region in pixels, and how far the steps read. */
 	filter_span(reader, request->region[0], request->region[1], request->region[2], request->region[3], low, high);
 	header.region[0] = low[0];
@@ -275,6 +300,247 @@ page_svg_filter_compile(
 
 	/* Succeeded: the program. */
 	return 0;
+}
+
+/*
+ * The program of the <filter> a box's filter: url() names (layout_filter_lookup,
+ * layout/layout.h; context is the struct page).  The box is its border box's
+ * reference box and view its border box's size, both in layout pixels before
+ * the scales it is painted under; the program's lengths are in pixels of the
+ * painting, scaled by scale_x and scale_y, from the border box's top left.
+ * NULL (a box drawn as if the url were not there) for a url that names no
+ * <filter> that is shown and has a primitive and a region.  The caller gives
+ * the program back with free().  Returns 0 or ENOMEM.
+ */
+int
+page_svg_filter_lookup(
+	void *context,
+	const struct dom_element *element,
+	const struct vm_string *url,
+	const float box[4],
+	const float view[2],
+	float zoom,
+	float scale_x,
+	float scale_y,
+	struct svg_filter_program **program)
+{
+	struct svg_filter_request request;
+	struct svg_filter_program *compiled;
+	struct filter_box_styles *styles;
+	const struct dom_element *filter;
+	float font_size;
+	float zoom_eff;
+	int hidden;
+	int index;
+	int error;
+
+	/* The <filter> of that id in the element's document. */
+	*program = NULL;
+	filter = filter_box_target(element, url);
+	if (filter == NULL)
+		return 0;
+
+	/* Its document's style engine, and room for its styles. */
+	styles = calloc(1U, sizeof(*styles));
+	if (styles == NULL)
+		return ENOMEM;
+	styles->css = filter_box_engine(context, filter);
+
+	/* A <filter> under display: none, or with it itself, filters nothing; its em is of its own font size. */
+	font_size = 16.0f;
+	hidden = 0;
+	if (styles->css != NULL) {
+		error = filter_box_style(styles, filter, &hidden);
+		if (error == ENOMEM) {
+			free(styles);
+			return ENOMEM;
+		}
+		if (error != 0) {
+			styles->css = NULL;
+		} else {
+			zoom_eff = styles->filter.zoom_eff > 0.0f ? styles->filter.zoom_eff : 1.0f;
+			if (styles->filter.font_size > 0.0f)
+				font_size = styles->filter.font_size / zoom_eff;
+		}
+	}
+	if (hidden) {
+		free(styles);
+		return 0;
+	}
+
+	/* The box's user units are CSS pixels, zoomed; the picture's pixels are those scaled. */
+	if (!(zoom > 0.0f))
+		zoom = 1.0f;
+	memset(&request, 0, sizeof(request));
+	request.filter = filter;
+	request.matrix[0] = zoom * scale_x;
+	request.matrix[3] = zoom * scale_y;
+	for (index = 0; index < 4; index++)
+		request.box[index] = box[index] / zoom;
+	request.view_width = view[0] / zoom;
+	request.view_height = view[1] / zoom;
+	request.flood = filter_box_flood;
+	request.context = styles;
+	page_svg_filter_region(filter, request.box, font_size, request.view_width, request.view_height, request.region);
+
+	/* An empty region leaves the box as it is (so does a filter with no primitive, below). */
+	if (!(request.region[2] > 0.0f) || !(request.region[3] > 0.0f)) {
+		free(styles);
+		return 0;
+	}
+
+	/* The primitives, made ready to run. */
+	error = page_svg_filter_compile(&request, &compiled);
+	free(styles);
+	if (error != 0)
+		return error;
+
+	/* One that is not applied, or has no primitive, leaves the box as it is. */
+	if (compiled->refused || compiled->step_count == 0) {
+		free(compiled);
+		return 0;
+	}
+
+	/* The region cuts every step, the picture it is run on being larger. */
+	svg_filter_program_cut_region(compiled);
+
+	/* Succeeded: the program. */
+	*program = compiled;
+	return 0;
+}
+
+/* The <filter> a url() names, seen from an element: the first element of its id in the element's tree (NULL for none). */
+static const struct dom_element *
+filter_box_target(
+	const struct dom_element *element,
+	const struct vm_string *url)
+{
+	char reference[SVG_REF_MAX];
+	const struct dom_node *top;
+	const struct dom_element *filter;
+	struct dom_element *found;
+	int is_filter;
+	int missing;
+
+	/* The id the url's fragment names. */
+	svg_ref_from_atom(reference, element->node.document, url);
+
+	/* The tree the element is in. */
+	top = &element->node;
+	while (top->parent != NULL)
+		top = top->parent;
+
+	/* The document's table of ids answers for the document's own tree. */
+	missing = 1;
+	if (top == &element->node.document->node)
+		missing = dom_document_first_id(element->node.document, reference, &found);
+	if (missing)
+		filter = svg_find_id(top, reference, 0);
+	else
+		filter = found;
+
+	/* Only an SVG <filter> is one. */
+	if (filter == NULL || filter->ns != DOM_NS_SVG)
+		return NULL;
+	is_filter = filter_string_is(filter->local_name, "filter");
+	if (!is_filter)
+		return NULL;
+
+	/* Succeeded: the <filter>. */
+	return filter;
+}
+
+/* The style engine of the document a <filter> is in (NULL for none). */
+static struct css_engine *
+filter_box_engine(
+	struct page *page,
+	const struct dom_element *filter)
+{
+	struct css_engine *css;
+
+	/* The page's own document is styled by the page's engine, another's by its window's. */
+	css = NULL;
+	if (page != NULL && filter->node.document == page->document)
+		css = page->css;
+	else if (filter->node.document != NULL)
+		css = bind_style_context_current(filter->node.document->view);
+
+	/* Succeeded: the engine. */
+	return css;
+}
+
+/*
+ * Computes a <filter>'s style, from the document's element down, into
+ * styles->filter; hidden is set when it or an ancestor of it is not shown.
+ * The styles the engine keeps are left as they are.  Returns 0, ENOENT for a
+ * filter deeper than the limit, or an error of the engine's.
+ */
+static int
+filter_box_style(
+	struct filter_box_styles *styles,
+	const struct dom_element *filter,
+	int *hidden)
+{
+	struct dom_element *chain[FILTER_ANCESTORS_MAX];
+	const struct dom_node *up;
+	const struct css_style *parent;
+	int count;
+	int index;
+	int turn;
+	int error;
+
+	/* The elements from the filter up, the nearest first. */
+	count = 0;
+	for (up = &filter->node; up != NULL && up->type == DOM_ELEMENT; up = up->parent) {
+		if (count >= FILTER_ANCESTORS_MAX)
+			return ENOENT;
+		chain[count] = (struct dom_element *)up;
+		count++;
+	}
+
+	/* Each one's style from the top down, two styles taking turns so that a parent's is not overwritten. */
+	parent = NULL;
+	turn = 0;
+	for (index = count - 1; index >= 0; index--) {
+		error = css_engine_compute(styles->css, chain[index], parent, &styles->scratch[turn]);
+		if (error != 0)
+			return error;
+		parent = &styles->scratch[turn];
+		if (parent->display == CSS_DISPLAY_NONE)
+			*hidden = 1;
+		turn ^= 1;
+	}
+
+	/* The filter's own is kept for its primitives. */
+	if (parent != NULL)
+		memcpy(&styles->filter, parent, sizeof(styles->filter));
+
+	/* Succeeded: the style. */
+	return 0;
+}
+
+/* A primitive's flood color and opacity from its computed style (context is the struct filter_box_styles); left as given with none. */
+static void
+filter_box_flood(
+	void *context,
+	const struct dom_element *primitive,
+	uint32_t *color,
+	float *opacity)
+{
+	struct filter_box_styles *styles;
+	int error;
+
+	/* Without a style engine the flood stays black. */
+	styles = context;
+	if (styles->css == NULL)
+		return;
+
+	/* Its style under the filter's. */
+	error = css_engine_compute(styles->css, (struct dom_element *)primitive, &styles->filter, &styles->scratch[0]);
+	if (error != 0)
+		return;
+	*color = styles->scratch[0].flood_color;
+	*opacity = styles->scratch[0].flood_opacity;
 }
 
 /* The value of an attribute of an element that has no namespace (NULL for none). */
@@ -1024,6 +1290,12 @@ filter_step_add(
 	const struct svg_filter_step *step)
 {
 	int error;
+
+	/* Past the most steps, only that there were more is kept. */
+	if (reader->step_count >= SVG_FILTER_STEPS_MAX) {
+		reader->too_long = 1;
+		return 0;
+	}
 
 	/* Its bytes after the ones before. */
 	error = wb_buffer_append(&reader->steps, step, sizeof(*step));

@@ -37,6 +37,8 @@
 /* The most sources an @font-face rule keeps (the ones after are dropped). */
 #define CSS_FONT_SOURCES 4
 
+struct svg_filter_program;
+
 /* The most filter functions a style keeps (the ones after are dropped). */
 #define CSS_FILTERS 8
 
@@ -67,6 +69,11 @@ struct css_filter {
 	float blur;
 	uint32_t color;
 	const struct vm_string *url;
+	/*
+	 * The program of the <filter> a url() names, made for the box it is painted for (svg/svg-filter-program.h); a
+	 * style's functions have none: only a display list's do, its own or its snapshot's.
+	 */
+	const struct svg_filter_program *program;
 };
 
 /* The most box shadows a style keeps (the ones after are dropped). */

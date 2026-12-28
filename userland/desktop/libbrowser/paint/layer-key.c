@@ -12,6 +12,7 @@
 
 #include "paint/layer-key.h"
 #include "paint/layer-filter.h"
+#include "svg/svg-filter-program.h"
 
 #include <string.h>
 
@@ -25,6 +26,8 @@
 static uint64_t key_word(uint64_t hash, uint32_t word);
 static uint64_t key_float(uint64_t hash, float value);
 static uint64_t key_filters(uint64_t hash, const struct css_filter *filters, int count);
+static uint64_t key_program(uint64_t hash, const struct svg_filter_program *program);
+static uint64_t key_program_place(uint64_t hash, const struct paint_item *group, const struct layer_key_input *input, int fade);
 static uint64_t key_radius(uint64_t hash, const struct paint_item *item);
 static uint64_t key_item(uint64_t hash, const struct paint_item *item, const struct layer_key_input *input, int *text);
 
@@ -70,6 +73,7 @@ layer_key(
 	if (!input->turned)
 		count = layer_filter_lead(group->filters, count);
 	hash = key_filters(hash, group->filters, count);
+	hash = key_program_place(hash, group, input, input->baked_fade);
 
 	/* How the picture is drawn: its scale and size. */
 	hash = key_float(hash, input->scale);
@@ -120,7 +124,7 @@ key_float(
 
 /*
  * Mixes a filter list into a hash: each function's kind and numbers.  A
- * url() is not drawn, so only that it is there counts.
+ * url() without a program is not drawn, so only that it is there counts.
  */
 static uint64_t
 key_filters(
@@ -138,8 +142,11 @@ key_filters(
 	for (index = 0; index < count; index++) {
 		filter = &filters[index];
 		hash = key_word(hash, (uint32_t)filter->kind);
-		if (filter->kind == CSS_FILTER_URL)
+		if (filter->kind == CSS_FILTER_URL) {
+			if (filter->program != NULL)
+				hash = key_program(hash, filter->program);
 			continue;
+		}
 		hash = key_float(hash, filter->amount);
 		hash = key_float(hash, filter->dx);
 		hash = key_float(hash, filter->dy);
@@ -148,6 +155,57 @@ key_filters(
 	}
 
 	/* Succeeded: the hash with the filters in it. */
+	return hash;
+}
+
+/* Mixes a filter's program into a hash, by the hash of its bytes. */
+static uint64_t
+key_program(
+	uint64_t hash,
+	const struct svg_filter_program *program)
+{
+	hash = key_word(hash, (uint32_t)program->hash);
+	hash = key_word(hash, (uint32_t)(program->hash >> 32));
+
+	/* Succeeded: the hash with the program in it. */
+	return hash;
+}
+
+/*
+ * Mixes where the programs of a group's filters measure from, from the
+ * picture's top left (so that two boxes whose pictures hold the same items, or
+ * none, are told apart), and, when the picture has the opacity of their pixels
+ * drawn into it (fade), that opacity, into a hash.
+ */
+static uint64_t
+key_program_place(
+	uint64_t hash,
+	const struct paint_item *group,
+	const struct layer_key_input *input,
+	int fade)
+{
+	uint32_t origin_x;
+	uint32_t origin_y;
+	int programmed;
+	int refused;
+
+	programmed = paint_filters_programmed(group->filters, group->filter_count);
+	if (!programmed)
+		return hash;
+
+	/* Whether the frame's budget left the programs out. */
+	refused = paint_budget_refused(input->budget, group);
+	hash = key_word(hash, (uint32_t)refused);
+
+	/* The origin from the picture's, in the layout's units (unsigned words, as the items' places). */
+	origin_x = (uint32_t)input->origin_x * (uint32_t)LAYOUT_UNIT;
+	origin_y = (uint32_t)input->origin_y * (uint32_t)LAYOUT_UNIT;
+	hash = key_word(hash, (uint32_t)group->x + (uint32_t)group->filter_x - origin_x);
+	hash = key_word(hash, (uint32_t)group->y + (uint32_t)group->filter_y - (uint32_t)input->scroll_y - origin_y);
+	if (fade)
+		hash = key_float(hash, group->filter_fade);
+
+	/* Succeeded: the hash with the place in it. */
 	return hash;
 }
 
@@ -300,6 +358,7 @@ key_item(
 	/* A nested group: its filters, and the map that turns what it holds (about a point inside the picture). */
 	if (item->kind == PAINT_GROUP) {
 		hash = key_filters(hash, item->filters, item->filter_count);
+		hash = key_program_place(hash, item, input, 1);
 		hash = key_word(hash, (uint32_t)item->transformed);
 		hash = key_word(hash, (uint32_t)item->masked);
 		hash = key_word(hash, (uint32_t)item->blend | (uint32_t)item->isolate << 8);

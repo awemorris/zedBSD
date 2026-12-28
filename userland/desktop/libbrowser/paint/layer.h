@@ -67,20 +67,24 @@
 /*
  * The uniform buffer holds blocks a shader reads by dynamic offset (a blur's
  * sixty-four vectors of weights, or a composition's color functions): each
- * block LAYER_BLOCK_BYTES apart, and the frame has room for LAYER_BLOCKS_MAX.
+ * block LAYER_BLOCK_BYTES apart, and the frame has room for blocks_max of them
+ * (LAYER_BLOCKS_FEW, or LAYER_BLOCKS_MANY on the devices that are known to take
+ * the longer command buffer).
  */
 #define LAYER_BLOCK_BYTES	1024U
-#define LAYER_BLOCKS_MAX	64U
-#define LAYER_UNIFORM_BYTES	(LAYER_BLOCK_BYTES * LAYER_BLOCKS_MAX)
+#define LAYER_BLOCKS_FEW	64U
+#define LAYER_BLOCKS_MANY	256U
 
 /*
  * The most quads a frame holds, six vertices each: a composition for each
  * picture the frame draws (at most PAINT_GPU_LAYERS_FRAME) and a copy for each
  * that blends inside a picture (as many), and the quads of the passes of the
- * filters (LAYER_STAGE_QUADS_MAX).
+ * filters (stage_quads_max: LAYER_STAGE_QUADS_FEW, or LAYER_STAGE_QUADS_MANY as
+ * the blocks).
  */
-#define LAYER_STAGE_QUADS_MAX	160U
-#define LAYER_QUADS_MAX		(2U * PAINT_GPU_LAYERS_FRAME + LAYER_STAGE_QUADS_MAX)
+#define LAYER_COMPOSE_QUADS	(2U * PAINT_GPU_LAYERS_FRAME)
+#define LAYER_STAGE_QUADS_FEW	160U
+#define LAYER_STAGE_QUADS_MANY	1024U
 
 /* The most pictures a frame's filters take for their passes (between a group's own picture and its result). */
 #define LAYER_TEMPS_FRAME	128U
@@ -127,14 +131,33 @@ struct paint_gpu_command {
  * The kinds of pass the picture of a filtered group goes through before it is
  * composed over its parent: color functions (picture to picture), the picture
  * put as it is at a place and size of another (to reduce, enlarge or pad it),
- * one axis of a blur, a shadow laid under the picture, and one box of the
- * blur of a backdrop (its edges mirrored).
+ * one axis of a blur, a shadow laid under the picture, one box of the blur of a
+ * backdrop (its edges mirrored), and one pass of a <filter>'s program
+ * (shaders/filter.glsl, which reads two pictures).
  */
 #define LAYER_STAGE_COLOR	0
 #define LAYER_STAGE_COPY	1
 #define LAYER_STAGE_BLUR	2
 #define LAYER_STAGE_SHADOW	3
 #define LAYER_STAGE_BOX		4
+#define LAYER_STAGE_STEP	5
+
+/* The push constants of a program's pass (the frame's words that shaders/filter.glsl reads), and the most steps of a program drawn by the device. */
+#define LAYER_STEP_PARAMS	24U
+#define LAYER_PROGRAM_STEPS_MAX	32
+
+/* The parts a program's passes are drawn by, a shader and a pipeline each (filter.glsl's FILTER_PART). */
+#define LAYER_FILTER_POINT	0
+#define LAYER_FILTER_COMBINE	1
+#define LAYER_FILTER_TRANSFER	2
+#define LAYER_FILTER_BLUR	3
+#define LAYER_FILTER_MOVE	4
+#define LAYER_FILTER_PARTS	5
+
+/* What a pipeline made when first needed is: not made yet, made, or one the device cannot make. */
+#define LAYER_PART_UNMADE	0
+#define LAYER_PART_MADE		1
+#define LAYER_PART_REFUSED	2
 
 /*
  * One pass of the filters: draws a quad over the part rect (x0, y0, x1, y1, in
@@ -145,8 +168,10 @@ struct paint_gpu_command {
  * is the offset in the uniform buffer of the color functions (functions of
  * them) or the blur's weights (functions vectors of them), tap the offset of a
  * blur's first tap and vertical says its axis.  A box has functions taps from
- * the offset tap, over a region of width by height texels.  quad is the first of the
- * stage's quads in the frame's vertices (a shadow has two).
+ * the offset tap, over a region of width by height texels.  A program's pass
+ * reads the pictures source and shade (both of the target's size) and takes its
+ * push constants from params (its block, if any, at block).  quad is the first
+ * of the stage's quads in the frame's vertices (a shadow has two).
  */
 struct paint_gpu_stage {
 	int kind;
@@ -164,6 +189,7 @@ struct paint_gpu_stage {
 	float tap;
 	int vertical;
 	size_t quad;
+	float params[LAYER_STEP_PARAMS];
 };
 
 /*
@@ -255,6 +281,9 @@ struct paint_gpu_job {
 	size_t copy_quad;
 	int chained;
 	size_t first;
+	/* The opacity the composition is drawn with (1 but for a group with a filter's program), and where its box's border box's top left is from the picture's, in the parent's pixels. */
+	float fade;
+	float filter_origin[2];
 };
 
 /*
@@ -290,6 +319,8 @@ struct paint_gpu_layer {
 	int text;
 	int discard;
 	int temp;
+	/* A pass picture that the frame's filters draw in turn: a later group's passes may draw over it. */
+	int shared;
 };
 
 /*
@@ -299,8 +330,8 @@ struct paint_gpu_layer {
  * pictures that exist, kept under budget.  taken is how many pictures the
  * frame being staged took or found, kept under PAINT_GPU_LAYERS_FRAME.
  * temps, blocks and quads are how many pictures, uniform blocks and quads the
- * frame's filters have taken, kept under LAYER_TEMPS_FRAME, LAYER_BLOCKS_MAX
- * and LAYER_STAGE_QUADS_MAX.
+ * frame's filters have taken, kept under LAYER_TEMPS_FRAME, blocks_max and
+ * stage_quads_max.
  * disabled is set when the objects could not be made, or a picture could not
  * be: the renderer then draws without pictures (error is the Vulkan result of
  * the one that failed).  forget_text asks the next frame to drop the pictures
@@ -316,6 +347,8 @@ struct paint_gpu_layers {
 	size_t temps;
 	size_t blocks;
 	size_t quads;
+	size_t blocks_max;
+	size_t stage_quads_max;
 	int disabled;
 	int forget_text;
 	int forget_all;
@@ -338,6 +371,11 @@ struct paint_gpu_layers {
 	VkPipeline mix;
 	/* One box of a backdrop's blur, mirroring the pixels at the edges of the region (none when it could not be made). */
 	VkPipeline mirror;
+	/* The passes of a <filter>'s program, a part each, made when a program first needs it (LAYER_PART_*). */
+	VkPipeline filter[LAYER_FILTER_PARTS];
+	int filter_state[LAYER_FILTER_PARTS];
+	/* The vertex stage of the layer pipelines, kept for the ones made later. */
+	VkShaderModule vertex;
 	/* The pictures can be copied into (a backdrop's pixels are). */
 	int transfer;
 
@@ -361,6 +399,7 @@ void layer_pool_close(struct paint_gpu *gpu);
 int layer_take(struct paint_gpu *gpu, uint64_t key, uint32_t width, uint32_t height, int text, size_t *index, int *cached);
 int layer_take_temp(struct paint_gpu *gpu, uint32_t width, uint32_t height, size_t *index);
 void layer_give_back(struct paint_gpu *gpu, size_t index);
+void layer_filters_prepare(struct paint_gpu *gpu, const struct css_filter *filters, int count);
 int layer_filters_ready(const struct paint_gpu *gpu, const struct css_filter *filters, int count);
 int layer_filters(struct paint_gpu *gpu, struct paint_gpu_job *job, const struct css_filter *filters, int count, int turned);
 void layer_frame_begin(struct paint_gpu *gpu);

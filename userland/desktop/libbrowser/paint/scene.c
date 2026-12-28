@@ -2596,7 +2596,7 @@ scene_reach(
 		/* Its rectangle, grown by how far its filters spread it; a turned one may be anywhere. */
 		if (item->transformed)
 			return 0;
-		layer_filter_outset(item->filters, item->filter_count, &left, &up, &right, &down);
+		layer_filter_outset(item->filters, item->filter_count, 1, &left, &up, &right, &down);
 		*top = (int64_t)item->y - (int64_t)up * LAYOUT_UNIT;
 		*bottom = (int64_t)item->y + item->height + (int64_t)down * LAYOUT_UNIT;
 		return 1;
