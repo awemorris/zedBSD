@@ -26,7 +26,11 @@
  * with a double click or tap on its pill in the months, or a click on its
  * row in the card of the day, the week or the day (ws155-p006); a click or
  * tap on a day where it has no item -- in the months, the week or the day
- * -- opens the editor on a new event of that day, as a drop of a kind does.
+ * -- opens the editor on a new event of that day.  A kind of event dropped
+ * on a day -- a cell of the months, a grey day of the month before or
+ * after, or a column of the week or the day -- is kept there at once as an
+ * event of the whole day and opened in the editor; Cancel leaves it kept,
+ * Delete removes it.
  * A window too narrow for the panel shows the editor as a card over the
  * months, which takes every click on them while it is open.
  *
@@ -232,6 +236,11 @@ static size_t view_day(const struct cal_view *view, const struct cal_date *date,
 static void view_select(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
 static void view_show(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
 static void view_drop(struct cal_view *view, enum cal_list list, const struct cal_date *date, uint64_t now_us);
+static int view_add(struct cal_view *view, const struct cal_item *item, uint64_t now_us, long *kept);
+static void view_unsaved(struct cal_view *view, const struct cal_item *item);
+static const struct cal_cell *view_target(const struct cal_view *view, double x, double y);
+static void view_target_mark(const struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *rect);
+static void view_reveal(struct cal_view *view, const struct cal_date *date);
 static void view_notice(struct cal_view *view, const char *message, uint64_t now_us);
 static int view_month_top(const struct cal_view *view, int index, int cell_height);
 static int view_month_rows(const struct cal_view *view, int index, struct cal_date *first);
@@ -366,8 +375,7 @@ cal_view_action(
 	case CAL_ACTION_TODAY:
 		/* Today chosen, its month brought into view. */
 		view_select(view, &view->today, now_us);
-		view->scroll_to = CAL_MONTHS / 2 + 1;
-		view->scroll_glide = 1;
+		view_reveal(view, &view->today);
 		break;
 	case CAL_ACTION_PREVIOUS:
 	case CAL_ACTION_NEXT:
@@ -687,7 +695,9 @@ cal_view_desk_only(
 
 /*
  * Finds the cell of a day of the months the last frame drew at a point:
- * 1 with its part in the window, 0 when there is none there.
+ * 1 with its part in the window, 0 when there is none there (a grey day
+ * of another month and the columns of the week and the day are none, as
+ * the window draws such a cell alone again).
  */
 int
 cal_view_cell_at(
@@ -699,8 +709,16 @@ cal_view_cell_at(
 	const struct kl_rect *cell;
 	size_t index;
 
+	/* Only the months have cells that are drawn alone. */
+	if (view->mode != CAL_MODE_MONTH)
+		return 0;
+
 	/* Each cell of the last frame. */
 	for (index = 0; index < view->cell_count; index++) {
+		/* A grey day of another month. */
+		if (!view->cells[index].inside)
+			continue;
+
 		/* A cell away from the point. */
 		cell = &view->cells[index].rect;
 		if (x < (double)cell->x || x >= (double)(cell->x + cell->width))
@@ -1360,7 +1378,8 @@ view_grid(
  * Draws one cell: its ground (Sunday's and Saturday's, today's, sinking
  * after a drop), its number, its events as pills, the ring of the day
  * chosen or of a drop's target; a day of the month takes clicks (a
- * double click or tap on a pill opens its item in the editor).
+ * double click or tap on a pill opens its item in the editor), and a grey
+ * day of another month takes a drop alone.
  */
 static void
 view_cell(
@@ -1386,8 +1405,6 @@ view_cell(
 	int sinking;
 	int chosen;
 	int shown;
-	double px;
-	double py;
 	float depth;
 	unsigned hit;
 	size_t count;
@@ -1405,13 +1422,6 @@ view_cell(
 	else if (weekday == 6)
 		kl_canvas_fill(style->canvas, &ground, CAL_COLOR_SATURDAY);
 
-	/* A day of the month before or after: its number, grey. */
-	(void)snprintf(number, sizeof(number), "%d", date->day);
-	if (!inside) {
-		(void)kl_text_draw(style->text, style->canvas, cell->x + 10, cell->y + 21, number, strlen(number), 13U, 0, style->theme->text_faint);
-		return;
-	}
-
 	/* The part of it within the months' band, which alone takes input. */
 	seen = *cell;
 	if (seen.y < band->y) {
@@ -1423,7 +1433,23 @@ view_cell(
 	if (seen.y + seen.height > band->y + band->height)
 		seen.height = band->y + band->height - seen.y;
 
-	/* Its input, and where a drop finds it. */
+	/* Where a drop finds it. */
+	if (view->cell_count < CAL_CELLS_MAX && seen.height > 0) {
+		view->cells[view->cell_count].rect = seen;
+		view->cells[view->cell_count].date = *date;
+		view->cells[view->cell_count].inside = inside;
+		view->cell_count++;
+	}
+
+	/* A day of the month before or after: its number, grey, and a drag's target. */
+	(void)snprintf(number, sizeof(number), "%d", date->day);
+	if (!inside) {
+		(void)kl_text_draw(style->text, style->canvas, cell->x + 10, cell->y + 21, number, strlen(number), 13U, 0, style->theme->text_faint);
+		view_target_mark(view, ui, style, cell);
+		return;
+	}
+
+	/* Its input. */
 	hit = 0;
 	if (seen.height > 0)
 		hit = kl_ui_hit(ui, CAL_ID_CELL, (uint32_t)(date->year * 10000 + date->month * 100 + date->day), &seen);
@@ -1449,13 +1475,6 @@ view_cell(
 			view_edit(view, index, now_us);
 	} else if (under == VIEW_PILL_NONE && (hit & KL_HIT_CLICKED) != 0U) {
 		view_blank(view, date, now_us);
-	}
-
-	/* Where a drop finds it. */
-	if (view->cell_count < CAL_CELLS_MAX && seen.height > 0) {
-		view->cells[view->cell_count].rect = seen;
-		view->cells[view->cell_count].date = *date;
-		view->cell_count++;
 	}
 
 	/* Today's cell, logged when it moves (the tests drop on it). */
@@ -1552,22 +1571,41 @@ view_cell(
 		kl_canvas_round_border(style->canvas, (float)ground.x + 2.0f, (float)ground.y + 2.0f, (float)ground.width - 4.0f, (float)ground.height - 4.0f, 8.0f, 2.0f, style->theme->accent);
 
 	/* The target of a drag: a ring and a tint. */
-	if (view->dragging >= 0 && view->drag_moved) {
-		/* The cell under the pointer or active touch. */
-		if (view->touch_drag) {
-			px = view->drag_x;
-			py = view->drag_y;
-		} else {
-			kl_ui_pointer(ui, &px, &py);
-		}
-		if (px >= cell->x &&
-		    px < cell->x + cell->width &&
-		    py >= cell->y &&
-		    py < cell->y + cell->height) {
-			kl_canvas_round(style->canvas, (float)cell->x + 2.0f, (float)cell->y + 2.0f, (float)cell->width - 4.0f, (float)cell->height - 4.0f, 8.0f, KL_RGBA(style->theme->accent, 24));
-			kl_canvas_round_border(style->canvas, (float)cell->x + 2.0f, (float)cell->y + 2.0f, (float)cell->width - 4.0f, (float)cell->height - 4.0f, 8.0f, 2.0f, KL_RGBA(style->theme->accent, 160));
-		}
+	view_target_mark(view, ui, style, cell);
+}
+
+/* Draws the ring and tint of a drag's target over a part when the point of the drag is in it. */
+static void
+view_target_mark(
+	const struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *rect)
+{
+	double px;
+	double py;
+
+	/* Only a drag that has moved. */
+	if (view->dragging < 0 || !view->drag_moved)
+		return;
+
+	/* The point of the pointer or the active touch. */
+	if (view->touch_drag) {
+		px = view->drag_x;
+		py = view->drag_y;
+	} else {
+		kl_ui_pointer(ui, &px, &py);
 	}
+
+	/* Another part. */
+	if (px < rect->x || px >= rect->x + rect->width)
+		return;
+	if (py < rect->y || py >= rect->y + rect->height)
+		return;
+
+	/* The tint and the ring. */
+	kl_canvas_round(style->canvas, (float)rect->x + 2.0f, (float)rect->y + 2.0f, (float)rect->width - 4.0f, (float)rect->height - 4.0f, 8.0f, KL_RGBA(style->theme->accent, 24));
+	kl_canvas_round_border(style->canvas, (float)rect->x + 2.0f, (float)rect->y + 2.0f, (float)rect->width - 4.0f, (float)rect->height - 4.0f, 8.0f, 2.0f, KL_RGBA(style->theme->accent, 160));
 }
 
 /*
@@ -2078,8 +2116,7 @@ view_let_go(
 	double y,
 	uint64_t now_us)
 {
-	const struct kl_rect *rect;
-	size_t i;
+	const struct cal_cell *cell;
 
 	/* A click: what to do. */
 	if (!view->drag_moved && kind == CAL_DRAG_MEMO) {
@@ -2091,20 +2128,42 @@ view_let_go(
 	}
 
 	/* The day under the point, among the cells of the frame. */
+	cell = view_target(view, x, y);
+	if (cell == NULL)
+		return;
+
+	/* The memo kept there, or an event added. */
+	if (kind == CAL_DRAG_MEMO)
+		view_memo_drop(view, &cell->date, now_us);
+	else
+		view_drop(view, view_kind_lists[kind], &cell->date, now_us);
+}
+
+/*
+ * Finds the cell of the frame drawn that holds a point, a grey day of the
+ * months and a column of the week or the day too; NULL when none does.
+ */
+static const struct cal_cell *
+view_target(
+	const struct cal_view *view,
+	double x,
+	double y)
+{
+	const struct kl_rect *rect;
+	size_t i;
+
+	/* Each cell of the frame. */
 	for (i = 0; i < view->cell_count; i++) {
-		/* A cell holding the point: the memo kept there, or an event added. */
 		rect = &view->cells[i].rect;
 		if (x >= rect->x &&
 		    x < rect->x + rect->width &&
 		    y >= rect->y &&
-		    y < rect->y + rect->height) {
-			if (kind == CAL_DRAG_MEMO)
-				view_memo_drop(view, &view->cells[i].date, now_us);
-			else
-				view_drop(view, view_kind_lists[kind], &view->cells[i].date, now_us);
-			return;
-		}
+		    y < rect->y + rect->height)
+			return &view->cells[i];
 	}
+
+	/* No cell there. */
+	return NULL;
 }
 
 /*
@@ -2598,6 +2657,8 @@ view_redraw_day(
 	/* The cell of the day chosen before. */
 	view->redraw_count = 0;
 	for (index = 0; index < view->cell_count; index++) {
+		if (!view->cells[index].inside)
+			continue;
 		same = cal_same_day(&view->cells[index].date, before);
 		if (same) {
 			view->redraw[view->redraw_count] = view->cells[index].rect;
@@ -2657,8 +2718,11 @@ view_show(
 }
 
 /*
- * Starts a new event of a calendar on a day: the cell sinks a moment, the
- * day is chosen, and the editor opens with a title and the hour from 9.
+ * Keeps a kind of event dropped on a day: an event of the whole day of its
+ * calendar, with the title of a new one (and the hour from 9 for when the
+ * whole day is turned off), opened in the editor; a drag by the mouse
+ * gives the title the keyboard.  A grey day of another month whose own
+ * cell is not in view brings that month into view.
  */
 static void
 view_drop(
@@ -2667,27 +2731,154 @@ view_drop(
 	const struct cal_date *date,
 	uint64_t now_us)
 {
+	struct cal_item item;
+	size_t i;
+	long kept;
+	int seen;
+	int same;
+	int error;
+
 	/* The log the tests read. */
 	cal_log("DROP list=%s date=%04d-%02d-%02d", cal_list_name(list), date->year, date->month, date->day);
+
+	/* The new event: all day, its title by its calendar. */
+	memset(&item, 0, sizeof(item));
+	item.list = list;
+	item.date = *date;
+	item.all_day = 1;
+	item.start = CAL_NEW_START;
+	item.end = CAL_NEW_END;
+	(void)snprintf(item.title, sizeof(item.title), "%s", view_new_titles[list]);
+
+	/* Whether a cell of the day itself is drawn (a grey day's own month may not be). */
+	seen = 0;
+	for (i = 0; i < view->cell_count; i++) {
+		same = cal_same_day(&view->cells[i].date, &item.date);
+		if (same && view->cells[i].inside)
+			seen = 1;
+	}
+
+	/* Its month brought into view when it is not. */
+	if (!seen)
+		view_reveal(view, &item.date);
+
+	/* Kept and opened; a failure opens it unsaved. */
+	error = view_add(view, &item, now_us, &kept);
+	if (error != 0)
+		return;
+
+	/* Typed over at once after a drag of the mouse; a finger keeps the keyboard down. */
+	if (!view->touch_drag)
+		view->edit_focus = CAL_ID_EDIT_TITLE;
+}
+
+/*
+ * Keeps a new event made by a drop and shows it: its calendar brought back
+ * if hidden, its day's cell sinking a moment, its day chosen and the event
+ * opened in the editor, with a notice.  Returns 0 with its index in *kept,
+ * or an errno value with the editor open on it unsaved.
+ */
+static int
+view_add(
+	struct cal_view *view,
+	const struct cal_item *item,
+	uint64_t now_us,
+	long *kept)
+{
+	char message[128];
+	int error;
+
+	/* Kept at once. */
+	error = cal_store_save_event(-1L, item, kept);
+	cal_log("EVENT added index=%ld list=%s date=%04d-%02d-%02d all_day=%d start=%d end=%d error=%d", *kept, cal_list_name(item->list), item->date.year, item->date.month, item->date.day, item->all_day, item->start, item->end, error);
+	if (error != 0) {
+		view_select(view, &item->date, now_us);
+		view_unsaved(view, item);
+		cal_log("EDIT new list=%s", cal_list_name(item->list));
+		view_notice(view, "The event could not be kept.", now_us);
+		return error;
+	}
+
+	/* A hidden calendar is shown again: what was made must be seen. */
+	if ((view->hidden & (1U << item->list)) != 0U) {
+		view->hidden &= ~(1U << item->list);
+		cal_log("LIST %s shown=1", cal_list_name(item->list));
+	}
 
 	/* The cell sinks (not with the motion reduced). */
 	if (!view->reduce_motion) {
 		view->sinking = 1;
 		view->sink_us = now_us;
-		view->sink_date = *date;
+		view->sink_date = item->date;
 	}
 
-	/* The day chosen. */
-	view_select(view, date, now_us);
+	/* The day chosen, the event in the editor, and a word of it. */
+	view_select(view, &item->date, now_us);
+	view_edit(view, *kept, now_us);
+	(void)snprintf(message, sizeof(message), "Added to %s %d.", cal_month_name(item->date.month), item->date.day);
+	view_notice(view, message, now_us);
 
-	/* The new event in the editor. */
-	view_new(view, list, date);
+	/* Succeeded: the event is kept and open. */
+	return 0;
+}
+
+/*
+ * Opens the editor on an event that is not kept yet, with what it holds:
+ * its title, day, whether all day, times and calendar.
+ */
+static void
+view_unsaved(
+	struct cal_view *view,
+	const struct cal_item *item)
+{
+	char text[16];
+
+	/* The new event's fields. */
+	view->edit = *item;
+	view->edit.memo = 0;
+	view->edit.text = NULL;
+	view->edit_index = -1;
+	view->editing = 1;
+	kl_field_set(&view->edit_title, item->title);
+	(void)snprintf(text, sizeof(text), "%02d:%02d", item->start / 60, item->start % 60);
+	kl_field_set(&view->edit_start, text);
+	(void)snprintf(text, sizeof(text), "%02d:%02d", item->end / 60, item->end % 60);
+	kl_field_set(&view->edit_end, text);
+}
+
+/*
+ * Brings the month of a day into view: a glide within the months shown;
+ * beyond them the months are moved around it, without a glide.  The week
+ * and the day keep it for when the months are drawn next.
+ */
+static void
+view_reveal(
+	struct cal_view *view,
+	const struct cal_date *date)
+{
+	int index;
+
+	/* Among the months of the scroll. */
+	index = cal_month_index(&view->first_month, date);
+	if (index >= 0 && index < CAL_MONTHS) {
+		view->scroll_to = index + 1;
+		view->scroll_glide = 1;
+		return;
+	}
+
+	/* The months moved around it. */
+	view->first_month = *date;
+	view->first_month.day = 1;
+	cal_add_months(&view->first_month, -(CAL_MONTHS / 2));
+	view->scroll_to = CAL_MONTHS / 2 + 1;
+	view->scroll_glide = 0;
 }
 
 /*
  * Starts a new event on a day clicked or tapped where it has no item (the
- * months, the week or the day): the day is chosen, and the editor opens as
- * after a drop, on the first calendar shown (Work when all are hidden).
+ * months, the week or the day): the day is chosen, and the editor opens on
+ * the new event, not kept yet, of the first calendar shown (Work when all
+ * are hidden).
  */
 static void
 view_blank(
@@ -2752,6 +2943,8 @@ view_edit(
 	const struct cal_item *items;
 	char text[16];
 	size_t count;
+	int start;
+	int end;
 
 	UNUSED_PARAMETER(now_us);
 
@@ -2766,9 +2959,19 @@ view_edit(
 	view->edit_index = index;
 	view->editing = 1;
 	kl_field_set(&view->edit_title, items[index].title);
-	(void)snprintf(text, sizeof(text), "%02d:%02d", items[index].start / 60, items[index].start % 60);
+
+	/* An event of the whole day shows the hour from 9 for when it is turned off. */
+	start = items[index].start;
+	end = items[index].end;
+	if (items[index].all_day) {
+		start = CAL_NEW_START;
+		end = CAL_NEW_END;
+	}
+
+	/* The times in their fields. */
+	(void)snprintf(text, sizeof(text), "%02d:%02d", start / 60, start % 60);
 	kl_field_set(&view->edit_start, text);
-	(void)snprintf(text, sizeof(text), "%02d:%02d", items[index].end / 60, items[index].end % 60);
+	(void)snprintf(text, sizeof(text), "%02d:%02d", end / 60, end % 60);
 	kl_field_set(&view->edit_end, text);
 	cal_log("EDIT open index=%ld memo=%d", index, items[index].memo);
 }
@@ -2796,6 +2999,14 @@ view_editor(
 	int x;
 	int y;
 	int i;
+
+	/* The field asked to take the keyboard, its text all selected (typing replaces it). */
+	if (view->edit_focus == CAL_ID_EDIT_TITLE) {
+		view->edit_title.anchor = 0U;
+		view->edit_title.caret = view->edit_title.length;
+		kl_ui_set_focus(ui, view->edit_focus, 0U);
+		view->edit_focus = 0U;
+	}
 
 	/* The title of the editor and the day. */
 	x = area->x + 4;
@@ -3117,7 +3328,7 @@ view_list(
 		/*
 		 * Under its name, where it has no item, a click or tap starts a new
 		 * event of the day (the items' rows, recorded after, take theirs);
-		 * the list has no hours, so the new event is from 9 as after a drop.
+		 * the list has no hours, so the new event is from 9.
 		 */
 		blank = column;
 		blank.y = column.y + 34;
@@ -3158,6 +3369,17 @@ view_list(
 		/* A day without items. */
 		if (count == 0U && days == 1)
 			(void)kl_text_draw(style->text, style->canvas, column.x + 10, column.y + 60, "Nothing on this day.", strlen("Nothing on this day."), 12U, 0, style->theme->text_faint);
+
+		/* The whole column takes a drop (the list has no hours). */
+		if (view->cell_count < CAL_CELLS_MAX) {
+			view->cells[view->cell_count].rect = column;
+			view->cells[view->cell_count].date = day;
+			view->cells[view->cell_count].inside = 1;
+			view->cell_count++;
+		}
+
+		/* A drag's target over it, then the next day. */
+		view_target_mark(view, ui, style, &column);
 		cal_add_days(&day, 1);
 	}
 }

@@ -100,10 +100,15 @@ struct cal_item {
 /* The colours the picture of the ground and the cards is made of (the window's ground, the cards' veils, shadow, ground and edge). */
 #define CAL_GROUND_COLORS	7U
 
-/* A cell of the frame drawn: where it is and its day (the drop of a drag finds it). */
+/*
+ * A cell of the frame drawn: where it is, its day (the drop of a drag
+ * finds it), and whether it is a day of its month's block or a column of
+ * the week or the day (0 for a grey day of the month before or after).
+ */
 struct cal_cell {
 	struct kl_rect rect;
 	struct cal_date date;
+	int inside;
 };
 
 /* A card of the frame drawn that may be dragged onto a date. */
@@ -133,7 +138,9 @@ struct cal_drag_source {
  * The view of the middle (CAL_MODE_*), and an event being edited: whether
  * the editor shows (in the panel), the store's index of the item (-1 for a
  * new event), the item as it is being edited (its day, calendar, whether
- * all day; a memo is only deleted), and the fields of its title and times.
+ * all day; a memo is only deleted), the fields of its title and times,
+ * and the editor's widget that takes the keyboard when it is next drawn
+ * (0 for none).
  *
  * The cells of the last frame, where today's cell was last logged, the notice shown at the
  * bottom until a time (empty for none), whether the window stands on glass, whether
@@ -192,6 +199,7 @@ struct cal_view {
 	struct kl_field edit_title;
 	struct kl_field edit_start;
 	struct kl_field edit_end;
+	uint32_t edit_focus;
 
 	struct cal_cell cells[CAL_CELLS_MAX];
 	size_t cell_count;
