@@ -18,7 +18,8 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -L"$lib" -lbrowser -Wl,-rpath,"$PWD/$lib" -Wl,-rpath-link,"$lib" -o "$out/test" ||
 	{ echo "FAIL (build)"; exit 1; }
 
-# The pages and the list of what to check of each (the colours are what a browser draws).
+# The pages and the list of what to check of each (the colours are what a browser draws, but that a
+# definition in a display:none svg is painted).
 /usr/bin/python3 -I - "$out" <<'PY' || { echo "FAIL (pages)"; exit 1; }
 import sys
 
