@@ -154,6 +154,9 @@
  */
 #define VIEW_SCROLL_FRAME_NS	100000000U
 
+/* The longest code of a key (KeyboardEvent.code) whose keydown is kept for its release, with its NUL. */
+#define VIEW_KEY_CODE_MAX	32U
+
 /* How the document being fetched is read: no head yet, a head whose document may be read as it comes, being parsed as it comes, or read whole at its end. */
 #define VIEW_ARRIVAL_AWAITED	0
 #define VIEW_ARRIVAL_HEAD	1
@@ -565,6 +568,16 @@ struct browser_view {
 	uint64_t owner_frame;
 	struct bind_origin owner_origin;
 	int64_t owner_since_us;
+	/*
+	 * The last keydown a document heard, so that its release reaches the same
+	 * one (view_key_release): the key's code (empty: none), the frame of
+	 * another agent it went to (0: the page), and for the page the origin of
+	 * the document and the pages shown before it.
+	 */
+	char down_code[VIEW_KEY_CODE_MAX];
+	uint64_t down_frame;
+	struct bind_origin down_origin;
+	uint32_t down_serial;
 	/* The frame of another agent the mouse's last input went to (0: the page), which is told when the mouse leaves it. */
 	uint64_t hover_frame;
 	struct paint_scene *scene;
@@ -901,6 +914,9 @@ static int view_refuses_top_data(struct browser_view *view, const char *href);
 static int view_link_runs_script(const char *href);
 static void view_before_unload(struct browser_view *view);
 static int view_key_default(struct browser_view *view, const char *key, const char *text, uint32_t modifiers);
+static void view_key_down_note(struct browser_view *view, uint64_t frame, const char *code);
+static int view_key_down_is(const struct browser_view *view, const char *code);
+static int view_key_release(struct browser_view *view, const char *key, const char *code, const char *text, int repeat, uint32_t modifiers);
 static void view_focus_chosen(struct browser_view *view, int into_frame);
 static int view_input_meant(const struct browser_view *view);
 static int view_text_send(struct browser_view *view, uint64_t frame, int what, const char *text, int begin, int cursor, uint32_t before, uint32_t after);
@@ -3926,6 +3942,7 @@ browser_view_key(
 	int entering;
 	int armed;
 	int meant;
+	int down;
 	int error;
 	int windowed;
 
@@ -3952,11 +3969,30 @@ browser_view_key(
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
 
-	/* A key that waited from before the document that has the focus got it was meant for another: it is nobody's now. */
+	/*
+	 * A key that waited from before the document that has the focus got it was
+	 * meant for another: it is nobody's now, but for a release, which goes to
+	 * the document that heard the key go down.
+	 */
 	frame = view_focus_settle(view);
 	meant = view_input_meant(view);
-	if (!meant)
+	if (!meant) {
+		if (!pressed) {
+			error = view_key_release(view, key, code, text, repeat, modifiers);
+			return error;
+		}
+
+		/* A new keydown nobody hears ends the one kept for this key; a repeat of the key held does not. */
+		down = view_key_down_is(view, code);
+		if (down && !repeat)
+			view->down_code[0] = '\0';
 		return 0;
+	}
+
+	/* A release the document hears now ends the keydown kept for this key. */
+	down = view_key_down_is(view, code);
+	if (down && !pressed)
+		view->down_code[0] = '\0';
 
 	/* The frame of another agent that has the focus takes the keys, and the page hears nothing of them. */
 	if (frame != 0) {
@@ -3965,6 +4001,8 @@ browser_view_key(
 			type = "keydown";
 		error = view_remotes_key(view_frames_remotes(view_front_frames(view->front)), frame, type, key, code, text, repeat,
 		    view_bind_modifiers(modifiers), view_history_of_key(key != NULL ? key : "", modifiers));
+		if (error == 0 && pressed)
+			view_key_down_note(view, frame, code);
 		if (error != ENOENT)
 			return 0;
 	}
@@ -3983,10 +4021,13 @@ browser_view_key(
 	/* keydown or keyup, at the focused element (there is no page to tell before the first). */
 	canceled = 0;
 	if (view->page != NULL) {
-		if (pressed)
+		/* The document that hears a key go down is noted before its listeners move the focus. */
+		if (pressed) {
+			view_key_down_note(view, 0, code);
 			error = page_key_event(view->page, "keydown", &event, &canceled);
-		else
+		} else {
 			error = page_key_event(view->page, "keyup", &event, &canceled);
+		}
 		if (error != 0)
 			return error;
 		view_changed(view);
@@ -4070,6 +4111,110 @@ browser_view_key(
 	}
 
 	/* Succeeded: the key is carried out. */
+	return 0;
+}
+
+/* Keeps the keydown a document is about to hear: the frame of another agent (0: the page's document that has the focus). */
+static void
+view_key_down_note(
+	struct browser_view *view,
+	uint64_t frame,
+	const char *code)
+{
+	size_t length;
+
+	/* A key without a code, or with one too long to keep, has no release to follow. */
+	view->down_code[0] = '\0';
+	if (code == NULL)
+		return;
+	length = strlen(code);
+	if (length >= sizeof(view->down_code))
+		return;
+	memcpy(view->down_code, code, length + 1U);
+
+	/* Who hears it (the page's origin is what view_focus_settle noted). */
+	view->down_frame = frame;
+	view->down_origin = view->owner_origin;
+	view->down_serial = view->page_serial;
+}
+
+/* Tells whether a key's code is the one of the keydown kept. */
+static int
+view_key_down_is(
+	const struct browser_view *view,
+	const char *code)
+{
+	int order;
+
+	/* No keydown is kept, or the key has no code. */
+	if (view->down_code[0] == '\0')
+		return 0;
+	if (code == NULL)
+		return 0;
+	order = strcmp(view->down_code, code);
+	return order == 0;
+}
+
+/*
+ * A release that was made before the document that has the focus got it goes
+ * to the document that heard the key go down, so that it does not take the key
+ * for held: the frame of another agent, or the page while its focused document
+ * is of the same origin and the page was not replaced.  It has no default
+ * action.
+ */
+static int
+view_key_release(
+	struct browser_view *view,
+	const char *key,
+	const char *code,
+	const char *text,
+	int repeat,
+	uint32_t modifiers)
+{
+	const struct bind_origin *origin;
+	struct dom_document *document;
+	struct bind_key event;
+	int canceled;
+	int same;
+	int down;
+	int error;
+
+	/* Only the release of the keydown kept, once. */
+	down = view_key_down_is(view, code);
+	if (!down)
+		return 0;
+	view->down_code[0] = '\0';
+
+	/* The frame of another agent that heard it (one that is gone hears nothing). */
+	if (view->down_frame != 0) {
+		(void)view_remotes_key(view_frames_remotes(view_front_frames(view->front)), view->down_frame, "keyup", key, code, text, repeat,
+		    view_bind_modifiers(modifiers), view_history_of_key(key != NULL ? key : "", modifiers));
+		return 0;
+	}
+
+	/* The page, unless it was replaced or another origin's document has the focus now. */
+	if (view->page == NULL)
+		return 0;
+	if (view->down_serial != view->page_serial)
+		return 0;
+	document = page_focused_document(view->page);
+	origin = page_document_origin(view->page, document);
+	same = bind_origin_same(&view->down_origin, origin);
+	if (!same)
+		return 0;
+	memset(&event, 0, sizeof(event));
+	event.key = "";
+	if (key != NULL)
+		event.key = key;
+	event.code = code;
+	event.repeat = repeat;
+	event.modifiers = view_bind_modifiers(modifiers);
+	error = page_key_event(view->page, "keyup", &event, &canceled);
+	if (error != 0)
+		return error;
+	view_changed(view);
+
+	/* Succeeded: the page heard of the release. */
 	return 0;
 }
 
@@ -4159,8 +4304,11 @@ view_focus_settle(
 	if (view->front != NULL) {
 		frame = view_remotes_focus(view_frames_remotes(view_front_frames(view->front)), view->page, view->has_focus);
 		moved_us = view_remotes_moved(view_frames_remotes(view_front_frames(view->front)));
-		if (moved_us != 0)
+		/* A frame given another agent's document did not hear the keydown kept. */
+		if (moved_us != 0) {
 			view->owner_since_us = moved_us;
+			view->down_code[0] = '\0';
+		}
 	}
 
 	/* Another frame has the keys. */
@@ -4219,6 +4367,8 @@ view_input_meant(
  * with the session of its field as the program was told it.  A frame whose
  * field the program was not told yet (a press it has not answered, a frame just
  * moved to) takes none; what was composed where the program was told ends there.
+ * An empty composition ends it too rather than cancels it: the press has ended
+ * it already where it moved the focus, and the composition that follows is old.
  */
 static int
 view_text_send(

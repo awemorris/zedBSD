@@ -11,8 +11,10 @@
  * serves them from two origins).  The test stands for the program's text
  * input as a shell does: it reads the target, the value around the caret and
  * the session the view publishes, composes, and commits for the session it
- * read.  The positions expected are those of the pages' style sheets and a
- * 16px monospaced font (9.6px a character).
+ * read.  Keys, compositions and commits are also queued without waiting, to
+ * meet a page or a frame that has not answered yet.  The positions expected
+ * are those of the pages' style sheets and a 16px monospaced font (9.6px a
+ * character).
  *
  *   browser-remote-frame-compose-host-test http://127.0.0.1:PORT/
  */
@@ -83,6 +85,25 @@ static void test_password(void);
 static void test_quiet(void);
 static void test_inner_frame(void);
 static void test_from_frame(void);
+static int count_lines(size_t from, const char *prefix, const char *text);
+static void load_acts(void);
+static void enter(const char *label, float x, float y, const char *value);
+static void commit_old(uint64_t session, const char *text);
+static void commit_around(const char *text, uint32_t before, uint32_t after);
+static void press_key(const char *key, const char *code, uint32_t modifiers);
+static void check_caret(const char *label, const char *page, float x, float y, const char *value, float left, float top, float height);
+static void test_gone(void);
+static void test_focus_window(void);
+static void test_moved(void);
+static void test_waiting(void);
+static void test_declined(void);
+static void test_queued(void);
+static void test_editing(void);
+static void test_kinds(void);
+static void test_script_value(void);
+static void test_nested(void);
+static void test_carets(void);
+static void test_release(void);
 
 int
 main(
@@ -145,6 +166,18 @@ main(
 	test_quiet();
 	test_inner_frame();
 	test_from_frame();
+	test_gone();
+	test_focus_window();
+	test_moved();
+	test_waiting();
+	test_declined();
+	test_queued();
+	test_editing();
+	test_kinds();
+	test_script_value();
+	test_nested();
+	test_carets();
+	test_release();
 	browser_view_destroy(view);
 
 	/* Reports summary and exit status. */
@@ -213,7 +246,7 @@ truth(
 	const char *label,
 	int holds)
 {
-	/* Reports a failure with the log, which tells what the documents heard. */
+	/* Reports a failure by the check's name. */
 	checks++;
 	if (holds)
 		return;
@@ -729,4 +762,541 @@ test_from_frame(void)
 	pump(REST_MS);
 	taken = log_holds(from, "F ", "H");
 	truth("from-old-commit", !taken);
+}
+
+/* Counts the lines of the log from a place that begin with a prefix and hold a text. */
+static int
+count_lines(
+	size_t from,
+	const char *prefix,
+	const char *text)
+{
+	const char *at;
+	const char *end;
+	const char *found;
+	size_t length;
+	int order;
+	int count;
+
+	count = 0;
+	length = strlen(prefix);
+	for (at = console_log + from; *at != '\0'; at = end + 1) {
+		end = strchr(at, '\n');
+		if (end == NULL)
+			break;
+		order = strncmp(at, prefix, length);
+		if (order != 0)
+			continue;
+		found = strstr(at, text);
+		if (found != NULL && found < end)
+			count++;
+	}
+	return count;
+}
+
+/* Loads the page of the fields and its two other frames. */
+static void
+load_acts(void)
+{
+	int ready;
+
+	load("acts.html", "F ready");
+	ready = wait_log("G ready");
+	truth("acts-side", ready);
+	ready = wait_log("H ready");
+	truth("acts-side-two", ready);
+	pump(REST_MS);
+}
+
+/* Presses a place and waits for the value around the caret there. */
+static void
+enter(
+	const char *label,
+	float x,
+	float y,
+	const char *value)
+{
+	int found;
+
+	click(x, y);
+	found = wait_context(value);
+	truth(label, found);
+}
+
+/* Commits text for a session that is not the one now, and waits. */
+static void
+commit_old(
+	uint64_t session,
+	const char *text)
+{
+	(void)browser_view_commit_text_in(view, session, text, 0U, 0U);
+	pump(REST_MS);
+}
+
+/* Commits text, deleting around the caret, for the session the program sees. */
+static void
+commit_around(
+	const char *text,
+	uint32_t before,
+	uint32_t after)
+{
+	uint64_t session;
+
+	session = browser_view_text_session(view);
+	(void)browser_view_commit_text_in(view, session, text, before, after);
+	pump(REST_MS);
+}
+
+/* Presses and releases a key that types nothing, with modifiers. */
+static void
+press_key(
+	const char *key,
+	const char *code,
+	uint32_t modifiers)
+{
+	(void)browser_view_key(view, key, code, NULL, 1, 0, modifiers);
+	(void)browser_view_key(view, key, code, NULL, 0, 0, modifiers);
+	pump(REST_MS);
+}
+
+/*
+ * The frame's page goes away while a text is composed in it: the iframe
+ * removed, another page of its own origin or of the parent's shown in it, or
+ * the parent's page itself replaced.  What the input method sends after that
+ * goes into no field.
+ */
+static void
+test_gone(void)
+{
+	static const char *const actions[] = { "act:remove", "act:same", "act:cross", "act:away" };
+	static const char *const waits[] = { "T message remove", "O ready", "O ready", "B ready" };
+	uint64_t session;
+	size_t from;
+	size_t index;
+	int found;
+	int length;
+	int heard;
+
+	for (index = 0; index < sizeof(actions) / sizeof(actions[0]); index++) {
+		load_acts();
+		enter("gone-field", 150.0f, 80.0f, "xy");
+		session = browser_view_text_session(view);
+		length = (int)strlen(actions[index]);
+		ime(actions[index], length, length);
+		found = wait_log(waits[index]);
+		truth("gone-action", found);
+		pump(REST_MS);
+		from = console_used;
+
+		/* The old session's commit, and the composing that follows it. */
+		commit_old(session, "漢");
+		ime("", 0, 0);
+		heard = count_lines(from, "", "漢");
+		truth("gone-old-text", heard == 0);
+		heard = count_lines(from, "", "compositionstart");
+		truth("gone-no-composition", heard == 0);
+	}
+}
+
+/* The window loses the focus while a text is composed in the frame: it stays once, and nothing is added when the focus comes back. */
+static void
+test_focus_window(void)
+{
+	size_t from;
+	int found;
+	int heard;
+
+	load_acts();
+	enter("window-field", 150.0f, 80.0f, "xy");
+	ime("かん", 6, 6);
+	from = console_used;
+	(void)browser_view_focus(view, 0);
+	pump(REST_MS);
+	heard = count_lines(from, "F compositionend@p", "v=xyかん");
+	truth("window-ended-once", heard == 1);
+
+	/* The input method's tidy-up, then the focus back and a key. */
+	ime("", 0, 0);
+	(void)browser_view_focus(view, 1);
+	pump(REST_MS);
+	type("z");
+	found = wait_context("xyかんz");
+	truth("window-value", found);
+}
+
+/* A text is composed in a field and the person presses another: the parent's, another frame's of another origin, another of the frame's origin. */
+static void
+test_moved(void)
+{
+	static const float places[3][2] = { { 50.0f, 10.0f }, { 60.0f, 295.0f }, { 60.0f, 355.0f } };
+	static const char *const values[] = { "A", "side", "two" };
+	uint64_t session;
+	size_t from;
+	size_t index;
+	int found;
+	int heard;
+
+	for (index = 0; index < 3; index++) {
+		load_acts();
+		enter("moved-field", 150.0f, 80.0f, "xy");
+		session = browser_view_text_session(view);
+		from = console_used;
+		ime("かん", 6, 6);
+		enter("moved-target", places[index][0], places[index][1], values[index]);
+		heard = count_lines(from, "F compositionend@p", "v=xyかん");
+		truth("moved-ended-once", heard == 1);
+
+		/* The old session's commit goes nowhere, and the new field takes what is composed there. */
+		from = console_used;
+		commit_old(session, "漢");
+		heard = count_lines(from, "", "漢");
+		truth("moved-old-text", heard == 0);
+		commit("字");
+		found = count_lines(from, "", "字");
+		truth("moved-new-text", found > 0);
+		enter("moved-back", 150.0f, 80.0f, "xyかん");
+	}
+}
+
+/*
+ * A press is waiting for the answer of a page or a frame whose mousedown
+ * takes long, and the input method sends text meanwhile.  What was composed
+ * where the program was told ends there, once; the text sent meanwhile goes
+ * into no field.
+ */
+static void
+test_waiting(void)
+{
+	uint64_t session;
+	size_t from;
+	int pass;
+	int found;
+	int heard;
+
+	/* The parent's field composes, the press goes into the frame's slow field; the second pass cancels, then commits. */
+	for (pass = 0; pass < 2; pass++) {
+		load_acts();
+		enter("waiting-parent", 50.0f, 10.0f, "A");
+		ime("かん", 6, 6);
+		session = browser_view_text_session(view);
+		from = console_used;
+		click(150.0f, 235.0f);
+		usleep(50000);
+		if (pass != 0)
+			(void)browser_view_compose(view, "", 0, 0);
+		else
+			(void)browser_view_compose(view, "かんじ", 9, 9);
+		(void)browser_view_commit_text_in(view, session, "漢", 0U, 0U);
+		pump(REST_MS);
+		found = wait_context("S");
+		truth("waiting-frame-field", found);
+		heard = count_lines(from, "T compositionend@a", "v=Aかん");
+		truth("waiting-parent-ended", heard == 1);
+		heard = count_lines(from, "", "漢");
+		truth("waiting-commit-dropped", heard == 0);
+		heard = count_lines(from, "F ", "composition");
+		truth("waiting-frame-nothing", heard == 0);
+		heard = count_lines(from, "", "かんじ");
+		truth("waiting-composing-dropped", heard == 0);
+	}
+
+	/* The frame's field composes, the press goes into the parent's slow field. */
+	load_acts();
+	enter("waiting-frame", 150.0f, 80.0f, "xy");
+	ime("か", 3, 3);
+	session = browser_view_text_session(view);
+	from = console_used;
+	click(160.0f, 10.0f);
+	usleep(50000);
+	(void)browser_view_compose(view, "かんじ", 9, 9);
+	(void)browser_view_commit_text_in(view, session, "漢", 0U, 0U);
+	pump(REST_MS);
+	found = wait_context("M");
+	truth("waiting-parent-field", found);
+	heard = count_lines(from, "F compositionend@p", "v=xyか");
+	truth("waiting-frame-ended", heard == 1);
+	heard = count_lines(from, "", "漢");
+	truth("waiting-frame-commit-dropped", heard == 0);
+	heard = count_lines(from, "T ", "composition");
+	truth("waiting-parent-nothing", heard == 0);
+}
+
+/* A press the frame refuses (preventDefault) keeps the parent's composing going when the input method sends nothing meanwhile. */
+static void
+test_declined(void)
+{
+	size_t from;
+	int found;
+	int heard;
+
+	load_acts();
+	enter("declined-parent", 50.0f, 10.0f, "A");
+	ime("かん", 6, 6);
+	from = console_used;
+	click(270.0f, 80.0f);
+	pump(REST_MS);
+	ime("かんじ", 9, 9);
+	commit("漢字");
+	found = wait_context("A漢字");
+	truth("declined-value", found);
+	heard = count_lines(from, "T compositionstart", "");
+	truth("declined-no-restart", heard == 0);
+}
+
+/*
+ * Keys, a composition and a commit queued with nothing read in between keep
+ * their order in the frame; after a commit the value around the caret is not
+ * told until the frame answered it.
+ */
+static void
+test_queued(void)
+{
+	const char *composed;
+	const char *tabbed;
+	const char *typed;
+	uint64_t session;
+	double end;
+	int found;
+	int stale;
+
+	load_acts();
+	enter("queued-field", 150.0f, 80.0f, "xy");
+	session = browser_view_text_session(view);
+	(void)browser_view_key(view, "a", "KeyA", "a", 1, 0, 0U);
+	(void)browser_view_key(view, "a", "KeyA", NULL, 0, 0, 0U);
+	(void)browser_view_compose(view, "か", 3, 3);
+	(void)browser_view_commit_text_in(view, session, "蚊", 0U, 0U);
+	(void)browser_view_key(view, "Tab", "Tab", NULL, 1, 0, 0U);
+	(void)browser_view_key(view, "Tab", "Tab", NULL, 0, 0, 0U);
+	(void)browser_view_key(view, "b", "KeyB", "b", 1, 0, 0U);
+	(void)browser_view_key(view, "b", "KeyB", NULL, 0, 0, 0U);
+	pump(REST_MS);
+	found = wait_context("b");
+	truth("queued-second-field", found);
+	composed = strstr(console_log, "F compositionend@p \"蚊\" v=xya蚊");
+	truth("queued-composed", composed != NULL);
+	tabbed = strstr(console_log, "F keydown@p Tab");
+	truth("queued-tab-after", composed != NULL && tabbed != NULL && composed < tabbed);
+	typed = strstr(console_log, "F input@q \"b\" v=b");
+	truth("queued-typed-after", tabbed != NULL && typed != NULL && tabbed < typed);
+
+	/* The frame's answer takes long (a listener of the commit): no value is told until it came. */
+	session = browser_view_text_session(view);
+	(void)browser_view_commit_text_in(view, session, "W", 0U, 0U);
+	stale = 0;
+	end = now_ms() + 150.0;
+	while (now_ms() < end) {
+		browser_view_process(view);
+		found = context_is("b");
+		if (found)
+			stale = 1;
+		usleep(5000);
+	}
+	truth("queued-context-held", !stale);
+	found = wait_context("bW");
+	truth("queued-context-after", found);
+}
+
+/* The deletion around the caret and a selection replaced, in a text field. */
+static void
+test_editing(void)
+{
+	int found;
+
+	load_acts();
+	enter("editing-field", 150.0f, 80.0f, "xy");
+	commit_around("z", 1U, 0U);
+	found = wait_context("xz");
+	truth("editing-before", found);
+	press_key("ArrowLeft", "ArrowLeft", 0U);
+	commit_around("", 0U, 1U);
+	found = wait_context("x");
+	truth("editing-after", found);
+	commit("yz");
+	found = wait_context("xyz");
+	truth("editing-typed", found);
+	press_key("ArrowLeft", "ArrowLeft", BROWSER_MOD_SHIFT);
+	press_key("ArrowLeft", "ArrowLeft", BROWSER_MOD_SHIFT);
+	commit("Q");
+	found = wait_context("xQ");
+	truth("editing-selection", found);
+}
+
+/* A textarea, an editing host and a number field take compositions and commits. */
+static void
+test_kinds(void)
+{
+	float caret[4];
+	int target;
+	int found;
+
+	load_acts();
+	enter("kinds-textarea", 150.0f, 140.0f, "ab");
+	ime("か", 3, 3);
+	commit("蚊");
+	found = wait_context("ab蚊");
+	truth("kinds-textarea-value", found);
+
+	/* An editing host tells no value around the caret; its events carry what it holds. */
+	click(150.0f, 185.0f);
+	pump(REST_MS);
+	target = browser_view_text_target(view, caret);
+	truth("kinds-editing-target", target == 1);
+	ime("か", 3, 3);
+	commit("蚊");
+	found = wait_log("F compositionend@c \"蚊\" v=ce蚊");
+	truth("kinds-editing-value", found);
+	commit_around("", 3U, 0U);
+	found = wait_log("F input@c null v=ce\n");
+	truth("kinds-editing-delete", found);
+
+	click(150.0f, 210.0f);
+	pump(REST_MS);
+	found = wait_context("");
+	truth("kinds-number-context", found);
+	target = browser_view_text_target(view, caret);
+	truth("kinds-number-target", target == 1);
+	commit("12");
+	found = wait_log("F input@n \"12\" v=12");
+	truth("kinds-number-value", found);
+	if (!found)
+		printf("%s", console_log);
+}
+
+/* A script that replaces the value starts a new session: the old one's text is dropped. */
+static void
+test_script_value(void)
+{
+	uint64_t session;
+	size_t from;
+	int found;
+	int heard;
+
+	load_acts();
+	enter("script-field", 150.0f, 80.0f, "xy");
+	session = browser_view_text_session(view);
+	ime("Z", 1, 1);
+	found = wait_context("reset");
+	truth("script-value", found);
+	from = console_used;
+	commit_old(session, "漢");
+	heard = count_lines(from, "F ", "漢");
+	truth("script-old-text", heard == 0);
+	commit("字");
+	found = wait_context("reset字");
+	truth("script-new-text", found);
+}
+
+/* A frame of another origin inside the frame's page takes the composing and tells its place. */
+static void
+test_nested(void)
+{
+	float caret[4];
+	int target;
+	int found;
+
+	load("three.html", "L ready");
+	enter("nested-field", 100.0f, 120.0f, "leaf");
+	target = browser_view_text_target(view, caret);
+	truth("nested-target", target == 1);
+	truth("nested-caret-x", caret[0] > 77.4f && caret[0] < 79.4f);
+	truth("nested-caret-y", caret[1] >= 109.0f && caret[1] <= 115.0f);
+	ime("か", 3, 3);
+	commit("蚊");
+	found = wait_context("leaf蚊");
+	truth("nested-value", found);
+}
+
+/* Checks the caret told for the field a press finds on a page: its left edge, top and height, in the view. */
+static void
+check_caret(
+	const char *label,
+	const char *page,
+	float x,
+	float y,
+	const char *value,
+	float left,
+	float top,
+	float height)
+{
+	float caret[4];
+	unsigned before;
+	int target;
+	int found;
+
+	before = failures;
+	load(page, "F ready");
+	click(x, y);
+	pump(REST_MS);
+	if (value != NULL) {
+		found = wait_context(value);
+		truth(label, found);
+	}
+	target = browser_view_text_target(view, caret);
+	truth(label, target == 1);
+	truth(label, caret[0] > left - 1.0f && caret[0] < left + 1.0f);
+	truth(label, caret[1] >= top - 1.0f && caret[1] <= top + 5.0f * height / 20.0f);
+	truth(label, caret[3] > height / 2.0f && caret[3] <= height * 1.1f);
+	if (failures != before)
+		printf("%s: caret %.2f %.2f %.2f %.2f\n", label, caret[0], caret[1], caret[2], caret[3]);
+}
+
+/* The caret's place in the view follows the parent's scroll, the frame's own scroll and the iframe's box. */
+static void
+test_carets(void)
+{
+	/* The field at (10, 10) of the frame, or (10, 40) scrolled by 30, holds "xy" (19.2px). */
+	check_caret("caret-parent-scroll", "scrolled.html", 150.0f, 50.0f, "xy", 49.2f, 40.0f, 20.0f);
+	check_caret("caret-frame-scroll", "down.html", 150.0f, 80.0f, "xy", 49.2f, 70.0f, 20.0f);
+	check_caret("caret-frame-scroll-editing", "down.html", 150.0f, 120.0f, NULL, 49.2f, 110.0f, 20.0f);
+	check_caret("caret-translated", "moved.html", 150.0f, 80.0f, "xy", 49.2f, 70.0f, 20.0f);
+	check_caret("caret-scaled", "scaled.html", 150.0f, 120.0f, "xy", 109.6f, 115.0f, 10.0f);
+	check_caret("caret-bordered", "bordered.html", 150.0f, 92.0f, "xy", 61.2f, 82.0f, 20.0f);
+	check_caret("caret-wrapped", "wrapped.html", 180.0f, 100.0f, "xy", 79.2f, 90.0f, 20.0f);
+}
+
+/*
+ * A release that waited while the focus moved reaches the document that heard
+ * the key go down: the parent's page, whose keydown listener took long and
+ * moved the focus into the frame, and a frame whose key the parent answered
+ * by taking the focus back.
+ */
+static void
+test_release(void)
+{
+	size_t from;
+	int found;
+	int heard;
+	int pass;
+
+	/* The parent's field; the second pass holds the key, whose repeat waited too. */
+	for (pass = 0; pass < 2; pass++) {
+		load("slow.html", "T ready");
+		found = wait_log("F ready");
+		truth("release-frame", found);
+		enter("release-parent", 50.0f, 10.0f, "A");
+		from = console_used;
+		(void)browser_view_key(view, "a", "KeyA", "a", 1, 0, 0U);
+		if (pass != 0)
+			(void)browser_view_key(view, "a", "KeyA", "a", 1, 1, 0U);
+		(void)browser_view_key(view, "a", "KeyA", NULL, 0, 0, 0U);
+		pump(REST_MS);
+		heard = count_lines(from, "T keyup@", " a ");
+		truth("release-parent-once", heard == 1);
+		heard = count_lines(from, "F keyup@", "");
+		truth("release-parent-not-frame", heard == 0);
+	}
+
+	/* The frame's field: the release is sent while the parent's page takes long before it takes the focus. */
+	load_acts();
+	enter("release-field", 150.0f, 80.0f, "xy");
+	from = console_used;
+	(void)browser_view_key(view, "K", "KeyK", NULL, 1, 0, 0U);
+	pump(150.0);
+	(void)browser_view_key(view, "K", "KeyK", NULL, 0, 0, 0U);
+	pump(REST_MS * 2.0);
+	heard = count_lines(from, "F keyup@", " K ");
+	truth("release-frame-once", heard == 1);
+	heard = count_lines(from, "T keyup@", "");
+	truth("release-frame-not-parent", heard == 0);
 }

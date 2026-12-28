@@ -80,11 +80,113 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 	def log_message(self, *args):
 		pass
 
-# Two origins: the parent page's, and the frame's.
-servers = [http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) for _ in range(2)]
+# Three origins: the parent page's, the frame's and a frame's inside the frame's.
+servers = [http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) for _ in range(3)]
 for server in servers:
 	threading.Thread(target=server.serve_forever, daemon=True).start()
-page, frame = (server.server_port for server in servers)
+page, frame, third = (server.server_port for server in servers)
+
+def write(name, text):
+	with open(work + '/' + name, 'w') as out:
+		out.write('<!DOCTYPE html><meta charset=utf-8>' + text)
+
+def url(port, name):
+	return 'http://127.0.0.1:%d/%s' % (port, name)
+
+def box(ident, left, top, width, height, more=''):
+	return ('id=%s style="position:absolute;left:%dpx;top:%dpx;width:%dpx;height:%dpx;padding:0;border:0;'
+		'background:#eee;outline:0;font:16px/20px monospace%s"' % (ident, left, top, width, height, more))
+
+def iframe(ident, src, left, top, width, height, more=''):
+	return ('<iframe id=%s src="%s" style="position:absolute;left:%dpx;top:%dpx;width:%dpx;height:%dpx;border:0%s"></iframe>'
+		% (ident, src, left, top, width, height, more))
+
+# What a document hears, one line each, with a mark before it and the value or text of its element.
+def hear(mark, types):
+	return ('<script>function busy(ms){var t=Date.now();while(Date.now()-t<ms){}}'
+		"['%s'].forEach(function(type){addEventListener(type,function(e){"
+		"if(e.key==='Process')return;"
+		"var el=e.target;var v=typeof el.value==='string'?el.value:el.textContent;"
+		"var d=/^key/.test(type)?e.key:JSON.stringify(e.data);"
+		"console.log('%s '+type+'@'+el.id+' '+d+' v='+v)},true)});</script>") % ("','".join(types), mark)
+
+heard = ['compositionstart', 'compositionend', 'input', 'keydown', 'keypress', 'keyup']
+
+# The fields of the frame of another origin that the second set of checks types into.
+write('act.html', '<body style="margin:0;font:16px/20px monospace">'
+	'<input %s value=xy>' % box('p', 10, 10, 200, 20) +
+	'<input %s>' % box('q', 10, 40, 200, 20) +
+	'<textarea %s>ab</textarea>' % box('t', 10, 70, 200, 40) +
+	'<div contenteditable %s>ce</div>' % box('c', 10, 115, 200, 20) +
+	'<input type=number %s>' % box('n', 10, 140, 200, 20) +
+	'<input %s value=S>' % box('s', 10, 165, 200, 20) +
+	'<button id=deny style="position:absolute;left:220px;top:10px;width:60px;height:20px">no</button>' +
+	hear('F', heard) +
+	'<script>'
+	"addEventListener('compositionupdate',function(e){if(/^act:/.test(e.data))parent.postMessage(e.data.slice(4),'*')},true);"
+	"addEventListener('keydown',function(e){if(e.key==='K')parent.postMessage('take','*')},true);"
+	"s.addEventListener('mousedown',function(){busy(300)});"
+	"deny.addEventListener('mousedown',function(e){e.preventDefault()});"
+	"p.addEventListener('input',function(e){if(e.data==='Z')p.value='reset'});"
+	"q.addEventListener('input',function(e){if(e.data==='W')busy(300)});"
+	"console.log('F ready')</script>")
+
+write('side.html', '<body style="margin:0"><input %s value=side>' % box('g', 10, 10, 120, 20) + hear('G', heard) +
+	"<script>console.log('G ready')</script>")
+write('side2.html', '<body style="margin:0"><input %s value=two>' % box('h', 10, 10, 120, 20) + hear('H', heard) +
+	"<script>console.log('H ready')</script>")
+write('other.html', '<body style="margin:0"><input %s value=O autofocus>' % box('o', 10, 10, 120, 20) + hear('O', heard) +
+	"<script>console.log('O ready')</script>")
+write('away.html', '<body style="margin:0"><input %s value=B>' % box('b', 0, 0, 100, 20) + hear('B', heard) +
+	"<script>b.focus();console.log('B ready')</script>")
+
+# The parent of the fields, which acts on what the frame asks of it.
+write('acts.html', '<body style="margin:0;font:16px/20px monospace">'
+	'<input %s value=A>' % box('a', 0, 0, 100, 20) +
+	'<input %s value=M>' % box('m', 120, 0, 100, 20) +
+	iframe('f', url(frame, 'act.html'), 20, 60, 300, 210) +
+	iframe('g', url(third, 'side.html'), 20, 280, 300, 40) +
+	iframe('h', url(frame, 'side2.html'), 20, 340, 300, 40) +
+	hear('T', heard) +
+	'<script>'
+	"addEventListener('message',function(e){console.log('T message '+e.data);"
+	"if(e.data==='remove')f.remove();"
+	"if(e.data==='same')f.src='%s';"
+	"if(e.data==='cross')f.src='other.html';"
+	"if(e.data==='away')location.href='away.html';"
+	"if(e.data==='take'){busy(500);a.focus()}});"
+	"m.addEventListener('mousedown',function(){busy(300)});"
+	'</script>' % url(frame, 'other.html'))
+
+# The keydown listener of a field that takes long and then moves the focus into the frame.
+write('slow.html', '<body style="margin:0;font:16px/20px monospace">'
+	'<input %s value=A>' % box('a', 0, 0, 100, 20) +
+	iframe('f', url(frame, 'act.html'), 20, 60, 300, 210) +
+	hear('T', heard) +
+	"<script>a.addEventListener('keydown',function(){busy(300);f.focus()});console.log('T ready')</script>")
+
+# The same frame where the parent is scrolled, the iframe is moved, scaled or bordered, or inside an iframe of the parent's origin.
+write('scrolled.html', '<body style="margin:0;height:1000px">' + iframe('f', url(frame, 'act.html'), 20, 60, 300, 210) +
+	'<script>onload=function(){scrollTo(0,30)}</script>')
+write('tall.html', '<body style="margin:0;height:1000px;font:16px/20px monospace">'
+	'<input %s value=xy>' % box('p', 10, 40, 200, 20) +
+	'<div contenteditable %s>ce</div>' % box('c', 10, 80, 200, 20) +
+	hear('F', heard) + "<script>onload=function(){scrollTo(0,30);console.log('F ready')}</script>")
+write('down.html', '<body style="margin:0">' + iframe('f', url(frame, 'tall.html'), 20, 60, 300, 200))
+write('moved.html', '<body style="margin:0">' +
+	iframe('f', url(frame, 'act.html'), 170, 165, 300, 210, ';transform:translate(-50%,-50%)'))
+write('scaled.html', '<body style="margin:0">' + iframe('f', url(frame, 'act.html'), 20, 60, 300, 200, ';transform:scale(0.5)'))
+write('bordered.html', '<body style="margin:0">' +
+	'<iframe id=f src="%s" style="position:absolute;left:20px;top:60px;width:300px;height:210px;border:5px solid;padding:7px"></iframe>'
+	% url(frame, 'act.html'))
+write('wrap.html', '<body style="margin:0">' + iframe('f', url(frame, 'act.html'), 30, 20, 260, 210))
+write('wrapped.html', '<body style="margin:0">' + iframe('w', 'wrap.html', 20, 60, 320, 260))
+
+# A frame of another origin inside the frame's page.
+write('leaf.html', '<body style="margin:0;font:16px/20px monospace"><input %s value=leaf>' % box('l', 10, 10, 120, 20) +
+	hear('L', heard) + "<script>console.log('L ready')</script>")
+write('mid.html', '<body style="margin:0">' + iframe('i', url(third, 'leaf.html'), 10, 40, 260, 80))
+write('three.html', '<body style="margin:0">' + iframe('f', url(frame, 'mid.html'), 20, 60, 300, 200))
 
 def top(name, src, extra):
 	with open(work + '/' + name, 'w') as out:
