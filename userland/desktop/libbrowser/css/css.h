@@ -2828,6 +2828,8 @@ int css_media_text_canonical(const uint16_t *units, size_t length, struct wb_uni
  * that drops its rule.  Returns 0, or ENOMEM.
  */
 int css_container_text_canonical(const uint16_t *units, size_t length, struct wb_units *out, struct wb_vector *ends, int *valid);
+/* Parses an @property rule's prelude and body into its CSSOM descriptors; *valid is 0 when the rule is invalid. Returns 0, or ENOMEM. */
+int css_property_rule_parse(struct vm_heap *heap, const uint16_t *prelude, size_t prelude_length, const uint16_t *body, size_t body_length, struct wb_units *name_out, struct wb_units *syntax_out, int *inherits_out, struct wb_units *initial_out, int *has_initial_out, int *valid_out);
 /* Reads a sizes attribute written as text and gives the width in pixels of the source size it names for the environment (0, or ENOMEM). */
 int css_sizes_text_width(const uint16_t *units, size_t length, const struct css_media_env *env, float *width);
 void css_engine_set_viewport(struct css_engine *engine, float width, float height);

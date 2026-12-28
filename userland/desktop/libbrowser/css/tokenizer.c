@@ -868,6 +868,7 @@ lex_numeric(
 	char text[LEX_NUMBER_MAX + 8U];
 	size_t used;
 	int integer;
+	int has_sign;
 	int32_t c;
 	int32_t next;
 	double value;
@@ -877,8 +878,10 @@ lex_numeric(
 	/* The sign and the integer digits. */
 	used = 0;
 	integer = 1;
+	has_sign = 0;
 	c = lex_peek(lexer, 0);
 	if (c == '+' || c == '-') {
+		has_sign = 1;
 		text[used++] = (char)c;
 		lexer->position++;
 	}
@@ -918,6 +921,8 @@ lex_numeric(
 	if (starts) {
 		lex_name(lexer, &lexer->scratch);
 		lex_emit(lexer, CSS_TOKEN_DIMENSION, &lexer->scratch, value, integer, 0);
+		if (!lexer->failed && lexer->token_count > 0U)
+			lexer->tokens[lexer->token_count - 1U].signed_number = has_sign;
 		return;
 	}
 
@@ -926,11 +931,15 @@ lex_numeric(
 	if (c == '%') {
 		lexer->position++;
 		lex_emit(lexer, CSS_TOKEN_PERCENTAGE, NULL, value, 0, 0);
+		if (!lexer->failed && lexer->token_count > 0U)
+			lexer->tokens[lexer->token_count - 1U].signed_number = has_sign;
 		return;
 	}
 
 	/* A plain number. */
 	lex_emit(lexer, CSS_TOKEN_NUMBER, NULL, value, integer, 0);
+	if (!lexer->failed && lexer->token_count > 0U)
+		lexer->tokens[lexer->token_count - 1U].signed_number = has_sign;
 }
 
 /* Copies the digits at the position into text (as far as there is room); returns the new length. */
