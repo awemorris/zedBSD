@@ -810,15 +810,14 @@ static const char prelude_net_source_2[] =
 	"        });\n"
 	"      }\n"
 	"      return PROMISE_RESOLVE(self._body);\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_net_source_3[] =
 	"    OBJECT_DEFINE_PROPERTY(P, 'bodyUsed', { __proto__: null, get: function () { return this._body !== null && (!!this._used || (!!this._stream && this._stream._disturbed)); }, configurable: true });\n"
 	"    OBJECT_DEFINE_PROPERTY(P, 'body', { __proto__: null,\n"
 	"      get: function () {\n"
-	"        if (this._body === null) return null;\n";
-static const char prelude_net_source_3[] =
+	"        if (this._body === null) return null;\n"
 	"        if (!this._stream) {\n"
-	"          hidden(this, '_stream', bodyStream(this));\n";
-static const char prelude_net_source_3[] =
+	"          hidden(this, '_stream', bodyStream(this));\n"
 	"          if (this._used) { this._stream.getReader(); this._stream._disturbed = true; }\n"
 	"        }\n"
 	"        return this._stream;\n"
@@ -1061,7 +1060,8 @@ static const char prelude_net_source_3[] =
 	"        if (givenBody === undefined && src._body === STREAM_BODY) {\n"
 	"          this._stream = src._stream;\n"
 	"          src._stream = null;\n"
-	"          src._body = '';\n"
+	"          src._body = '';\n";
+static const char prelude_net_source_4[] =
 	"        } else if (src._stream) {\n"
 	"          if (!src._stream.locked) src._stream.getReader();\n"
 	"          src._stream._disturbed = true;\n"
@@ -1071,8 +1071,7 @@ static const char prelude_net_source_3[] =
 	"    }\n"
 	"    get url() { return this._url; }\n"
 	"    get method() { return this._method; }\n"
-	"    get headers() { return this._headers; }\n";
-static const char prelude_net_source_4[] =
+	"    get headers() { return this._headers; }\n"
 	"    get credentials() { return this._credentials; }\n"
 	"    get mode() { return this._mode; }\n"
 	"    get cache() { return this._cache; }\n"
@@ -1359,12 +1358,12 @@ static const char prelude_net_source_4[] =
 	"    get error() { return this._error; }\n"
 	"    _read(blob, kind, label) {\n"
 	"      var self = this, run;\n"
-	"      if (!(blob instanceof Blob)) throw new TypeError(\"Failed to execute 'read' on 'FileReader': parameter 1 is not of type 'Blob'.\");\n"
+	"      if (!(blob instanceof Blob)) throw new TypeError(\"Failed to execute 'read' on 'FileReader': parameter 1 is not of type 'Blob'.\");\n";
+static const char prelude_net_source_5[] =
 	"      if (this._state === 1) throw new DOMException(\"Failed to execute 'read' on 'FileReader': The object is already busy reading Blobs.\", 'InvalidStateError');\n"
 	"      this._state = 1; this._result = null; this._error = null;\n"
 	"      run = ++this._run;\n"
-	"      SET_TIMEOUT(function () {\n";
-static const char prelude_net_source_5[] =
+	"      SET_TIMEOUT(function () {\n"
 	"        var bytes = blob._bytes, n = bytes.length, result;\n"
 	"        if (self._run !== run) return;\n"
 	"        fire(self, 'loadstart', 0);\n"
@@ -1670,7 +1669,8 @@ static const char prelude_net_source_5[] =
 	"    _onChunk(id, bytes) {\n"
 	"      var now, loading = false;\n"
 	"      if (!this._headed || this._chunks === null) return;\n"
-	"      this._chunks.push(bytes);\n"
+	"      this._chunks.push(bytes);\n";
+static const char prelude_net_source_6[] =
 	"      this._received += bytes.length;\n"
 	"      this._body = null; this._textCache = null; this._responseCache = null;\n"
 	"      if (this._state === 2) {\n"
@@ -1678,8 +1678,7 @@ static const char prelude_net_source_5[] =
 	"        setState(this, 3);\n"
 	"        if (this._id !== id) return;\n"
 	"      }\n"
-	"      now = DATE_NOW();\n";
-static const char prelude_net_source_6[] =
+	"      now = DATE_NOW();\n"
 	"      if (!loading && now - this._lastBeat < 50) return;\n"
 	"      this._lastBeat = now;\n"
 	"      if (!loading) {\n"
