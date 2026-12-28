@@ -571,11 +571,13 @@ struct browser_view {
 	/*
 	 * The last keydown a document heard, so that its release reaches the same
 	 * one (view_key_release): the key's code (empty: none), the frame of
-	 * another agent it went to (0: the page), and for the page the origin of
-	 * the document and the pages shown before it.
+	 * another agent it went to (0: the page) with the documents of another
+	 * agent its iframe was given then (view_remotes_moves), and for the page
+	 * the origin of the document and the pages shown before it.
 	 */
 	char down_code[VIEW_KEY_CODE_MAX];
 	uint64_t down_frame;
+	uint32_t down_moves;
 	struct bind_origin down_origin;
 	uint32_t down_serial;
 	/* The frame of another agent the mouse's last input went to (0: the page), which is told when the mouse leaves it. */
@@ -4134,6 +4136,9 @@ view_key_down_note(
 
 	/* Who hears it (the page's origin is what view_focus_settle noted). */
 	view->down_frame = frame;
+	view->down_moves = 0;
+	if (frame != 0)
+		view->down_moves = view_remotes_moves(view_frames_remotes(view_front_frames(view->front)), frame);
 	view->down_origin = view->owner_origin;
 	view->down_serial = view->page_serial;
 }
@@ -4158,9 +4163,9 @@ view_key_down_is(
 /*
  * A release that was made before the document that has the focus got it goes
  * to the document that heard the key go down, so that it does not take the key
- * for held: the frame of another agent, or the page while its focused document
- * is of the same origin and the page was not replaced.  It has no default
- * action.
+ * for held: the frame of another agent while its iframe was not given another
+ * agent's document, or the page while its focused document is of the same
+ * origin and the page was not replaced.  It has no default action.
  */
 static int
 view_key_release(
@@ -4174,6 +4179,7 @@ view_key_release(
 	const struct bind_origin *origin;
 	struct dom_document *document;
 	struct bind_key event;
+	uint32_t moves;
 	int canceled;
 	int same;
 	int down;
@@ -4185,8 +4191,11 @@ view_key_release(
 		return 0;
 	view->down_code[0] = '\0';
 
-	/* The frame of another agent that heard it (one that is gone hears nothing). */
+	/* The frame of another agent that heard it (one gone, or whose iframe shows another agent's document, hears nothing). */
 	if (view->down_frame != 0) {
+		moves = view_remotes_moves(view_frames_remotes(view_front_frames(view->front)), view->down_frame);
+		if (moves != view->down_moves)
+			return 0;
 		(void)view_remotes_key(view_frames_remotes(view_front_frames(view->front)), view->down_frame, "keyup", key, code, text, repeat,
 		    view_bind_modifiers(modifiers), view_history_of_key(key != NULL ? key : "", modifiers));
 		return 0;
@@ -4304,11 +4313,8 @@ view_focus_settle(
 	if (view->front != NULL) {
 		frame = view_remotes_focus(view_frames_remotes(view_front_frames(view->front)), view->page, view->has_focus);
 		moved_us = view_remotes_moved(view_frames_remotes(view_front_frames(view->front)));
-		/* A frame given another agent's document did not hear the keydown kept. */
-		if (moved_us != 0) {
+		if (moved_us != 0)
 			view->owner_since_us = moved_us;
-			view->down_code[0] = '\0';
-		}
 	}
 
 	/* Another frame has the keys. */

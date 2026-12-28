@@ -158,6 +158,22 @@ write('acts.html', '<body style="margin:0;font:16px/20px monospace">'
 	"m.addEventListener('mousedown',function(){busy(300)});"
 	'</script>' % url(frame, 'other.html'))
 
+# A frame's page of the third origin that takes the focus and says so.
+write('new.html', '<body style="margin:0;font:16px/20px monospace"><input %s value=new>' % box('p', 10, 10, 200, 20) +
+	hear('N', heard) + "<script>p.focus();console.log('N ready');parent.postMessage('there','*')</script>")
+
+# A frame whose key the parent answers by taking the focus and giving the iframe another origin's page, then moving the focus on late.
+write('swap.html', '<body style="margin:0;font:16px/20px monospace">'
+	'<input %s value=A>' % box('a', 0, 0, 100, 20) +
+	iframe('f', url(frame, 'act.html'), 20, 60, 300, 210) +
+	iframe('g', url(third, 'side.html'), 20, 280, 300, 40) +
+	hear('T', heard) +
+	'<script>'
+	"addEventListener('message',function(e){"
+	"if(e.data==='take'){a.focus();f.src='%s'}"
+	"if(e.data==='there'){console.log('T busy');setTimeout(function(){busy(600);g.focus();console.log('T moved')},20)}});"
+	"console.log('T ready')</script>" % url(third, 'new.html'))
+
 # The keydown listener of a field that takes long and then moves the focus into the frame.
 write('slow.html', '<body style="margin:0;font:16px/20px monospace">'
 	'<input %s value=A>' % box('a', 0, 0, 100, 20) +

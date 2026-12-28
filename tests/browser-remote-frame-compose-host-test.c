@@ -1159,8 +1159,6 @@ test_kinds(void)
 	commit("12");
 	found = wait_log("F input@n \"12\" v=12");
 	truth("kinds-number-value", found);
-	if (!found)
-		printf("%s", console_log);
 }
 
 /* A script that replaces the value starts a new session: the old one's text is dropped. */
@@ -1259,7 +1257,8 @@ test_carets(void)
  * A release that waited while the focus moved reaches the document that heard
  * the key go down: the parent's page, whose keydown listener took long and
  * moved the focus into the frame, and a frame whose key the parent answered
- * by taking the focus back.
+ * by taking the focus back.  It reaches no document of another origin that the
+ * frame's iframe was given meanwhile, whoever had the keys then.
  */
 static void
 test_release(void)
@@ -1299,4 +1298,29 @@ test_release(void)
 	truth("release-frame-once", heard == 1);
 	heard = count_lines(from, "T keyup@", "");
 	truth("release-frame-not-parent", heard == 0);
+
+	/*
+	 * The frame's field again, but the iframe is given another origin's page
+	 * while the parent has the keys, and the release is sent while the parent
+	 * takes long before it moves the focus on to another frame.
+	 */
+	load("swap.html", "T ready");
+	found = wait_log("F ready");
+	truth("release-swap-frame", found);
+	found = wait_log("G ready");
+	truth("release-swap-side", found);
+	enter("release-swap-field", 150.0f, 80.0f, "xy");
+	from = console_used;
+	(void)browser_view_key(view, "K", "KeyK", NULL, 1, 0, 0U);
+	found = wait_log("T busy");
+	truth("release-swap-busy", found);
+	pump(100.0);
+	(void)browser_view_key(view, "K", "KeyK", NULL, 0, 0, 0U);
+	pump(REST_MS * 2.0);
+	found = wait_log("T moved");
+	truth("release-swap-moved", found);
+	heard = count_lines(from, "N keyup@", "");
+	truth("release-swap-not-new", heard == 0);
+	heard = count_lines(from, "G keyup@", "");
+	truth("release-swap-not-side", heard == 0);
 }

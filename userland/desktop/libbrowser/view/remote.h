@@ -217,6 +217,7 @@ void view_remotes_page_pressed(struct view_remotes *remotes);
 
 /* Reports, once, when the frame that has the keys was given another agent's document (wb_stats_now_us's clock), 0 when it was not. */
 int64_t view_remotes_moved(struct view_remotes *remotes);
+uint32_t view_remotes_moves(struct view_remotes *remotes, uint64_t frame);
 
 /*
  * Hands an authenticator's answer to the frame whose window made the request, on the page's own thread.  Reports 0,
