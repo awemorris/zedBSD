@@ -26,9 +26,14 @@
  *     waited for; after that it starts no new DMA.
  *   - Its ring heads go back to 0 only on a reset, so every start reads the
  *     heads and builds the rings from there.
- *   - It is told to keep the frame check sequence in memory, and the driver
- *     checks it again in software, so that a frame damaged on its way into
- *     memory is never passed on as good.
+ *   - It checks the frame check sequence of every received frame, and throws
+ *     away and counts a frame whose sequence is wrong before it takes a
+ *     descriptor (CTRL bit 5; the receive state machine of mp_eth_gmii.v and
+ *     its end-of-frame case in mp_eth_dma.v).  The driver does not compute
+ *     the sequence again, which would cost about a third of the time to
+ *     receive a frame; the TCP and UDP checksums cover the way from the MAC
+ *     into memory.  The sequence is stored after the frame and is left out
+ *     of the packet.
  *   - It cuts a frame at the descriptor's length, so the buffers are 2048
  *     bytes on 2048-byte boundaries.
  *   - It raises a transmit or receive interrupt only for a descriptor that
@@ -201,9 +206,8 @@
 /*
  * The waits and the intervals: how long the DMA may take to stop and how often
  * it is looked at, the service thread's period, how long the transmitter may
- * make no progress, the window the restarts are counted in and the count that
- * gives the interface up, and the shortest time between two reports of damaged
- * frames.
+ * make no progress, the window the restarts are counted in, and the count that
+ * gives the interface up.
  */
 #define MP1_ETHERNET_QUIESCE_MS		20U
 #define MP1_ETHERNET_QUIESCE_SLEEP_US	100U
@@ -211,10 +215,6 @@
 #define MP1_ETHERNET_STALL_MS		2000U
 #define MP1_ETHERNET_RESTART_WINDOW_MS	60000U
 #define MP1_ETHERNET_RESTART_LIMIT	4U
-#define MP1_ETHERNET_DAMAGE_LOG_MS	60000U
-
-/* The reflected polynomial of the Ethernet frame check sequence (IEEE 802.3). */
-#define MP1_ETHERNET_CRC_POLYNOMIAL	0xedb88320U
 
 /* The interface's name. */
 #define MP1_ETHERNET_NAME		"en0"
@@ -230,7 +230,7 @@ enum mp1_ethernet_receive {
 	/* A descriptor was taken off the ring, and its frame was thrown away. */
 	MP1_ETHERNET_RECEIVE_DROPPED,
 
-	/* A frame was copied into a packet; its check sequence is still to be checked. */
+	/* A frame was copied into a packet. */
 	MP1_ETHERNET_RECEIVE_FRAME
 };
 
@@ -297,14 +297,9 @@ struct mp1_ethernet {
 	uint64_t restart_window_tick;
 
 	/* Received frames thrown away, by why, and the interrupts that found nothing to do. */
-	uint64_t bad_fcs;
 	uint64_t bad_length;
 	uint64_t bad_status;
 	uint64_t empty_interrupts;
-
-	/* When damaged frames were last reported; damage_reported says they were. */
-	uint64_t damage_log_tick;
-	bool damage_reported;
 
 	bool irq_registered;
 	uint8_t mac[6];
@@ -317,12 +312,6 @@ static struct mp1_ethernet mp1_ethernet_state;
 
 /* Nonzero once an attach was tried; set by the boot thread alone. */
 static int mp1_ethernet_tried;
-
-/*
- * The tables of the frame check sequence, four bytes at a time.  Filled by
- * the attach before the interface exists, then only read.
- */
-static uint32_t mp1_ethernet_crc_table[4][256];
 
 static int mp1_ethernet_open(struct net_device *net);
 static void mp1_ethernet_close(struct net_device *net);
@@ -342,8 +331,6 @@ static const struct net_device_ops mp1_ethernet_operations = {
 
 static uint32_t read_register(const struct mp1_ethernet *device, uint32_t offset);
 static void write_register(struct mp1_ethernet *device, uint32_t offset, uint32_t value);
-static void build_crc_table(void);
-static uint32_t frame_crc(const uint8_t *data, size_t length);
 static int allocate_memory(struct mp1_ethernet *device, int coherent);
 static int check_reach(const struct drv_dma_buffer *buffer);
 static void release_unpublished(struct mp1_ethernet *device);
@@ -361,8 +348,7 @@ static void start_running(struct mp1_ethernet *device);
 static void restart(struct mp1_ethernet *device);
 static unsigned reclaim_transmitted(struct mp1_ethernet *device);
 static void report_tx_errors(struct net_device *net, unsigned errors);
-static enum mp1_ethernet_receive receive_one(struct mp1_ethernet *device, struct packet_buf **packet, uint32_t *check_sequence);
-static void report_damage(struct mp1_ethernet *device);
+static enum mp1_ethernet_receive receive_one(struct mp1_ethernet *device, struct packet_buf **packet);
 static void mp1_ethernet_interrupt(int irq, kern_irq_ack_t acknowledge, void *argument);
 static void service_once(struct mp1_ethernet *device);
 static void service_worker(void *argument);
@@ -490,9 +476,6 @@ drv_mp1_ethernet_attach(
 	if (error != 0)
 		goto fail;
 
-	/* Readies the tables that check the received frames. */
-	build_crc_table();
-
 	/* Holds the interrupt off at the PLIC until the interface opens. */
 	stage = "interrupt";
 	kern_irq_mask((int)device->irq);
@@ -575,74 +558,6 @@ write_register(
 {
 	/* Writes it with device ordering. */
 	kern_mmio_write32(device->registers + offset, value);
-}
-
-/* Fills the tables of the frame check sequence. */
-static void
-build_crc_table(
-	void)
-{
-	uint32_t value;
-	unsigned byte;
-	unsigned bit;
-	unsigned table;
-
-	/* The first table is the check sequence of each single byte, a bit at a time. */
-	for (byte = 0; byte < 256U; byte++) {
-		value = byte;
-		for (bit = 0; bit < 8U; bit++) {
-			if ((value & 1U) != 0) {
-				value = MP1_ETHERNET_CRC_POLYNOMIAL ^ (value >> 1);
-			} else {
-				value >>= 1;
-			}
-		}
-
-		/* Records the byte's check sequence. */
-		mp1_ethernet_crc_table[0][byte] = value;
-	}
-
-	/* Each further table carries the one before it over one more byte of zeros. */
-	for (table = 1; table < 4U; table++) {
-		for (byte = 0; byte < 256U; byte++) {
-			value = mp1_ethernet_crc_table[table - 1U][byte];
-			mp1_ethernet_crc_table[table][byte] = (value >> 8) ^ mp1_ethernet_crc_table[0][value & 0xffU];
-		}
-	}
-}
-
-/* Computes the Ethernet frame check sequence of a frame, as it goes on the wire. */
-static uint32_t
-frame_crc(
-	const uint8_t *data,
-	size_t length)
-{
-	uint32_t crc;
-
-	/* Takes four bytes at a time, low byte first. */
-	crc = 0xffffffffU;
-	while (length >= 4U) {
-		crc ^= (uint32_t)data[0];
-		crc ^= (uint32_t)data[1] << 8;
-		crc ^= (uint32_t)data[2] << 16;
-		crc ^= (uint32_t)data[3] << 24;
-		crc = mp1_ethernet_crc_table[3][crc & 0xffU] ^
-		      mp1_ethernet_crc_table[2][(crc >> 8) & 0xffU] ^
-		      mp1_ethernet_crc_table[1][(crc >> 16) & 0xffU] ^
-		      mp1_ethernet_crc_table[0][crc >> 24];
-		data += 4;
-		length -= 4U;
-	}
-
-	/* Takes the bytes left over one at a time. */
-	while (length != 0) {
-		crc = mp1_ethernet_crc_table[0][(crc ^ *data) & 0xffU] ^ (crc >> 8);
-		data++;
-		length--;
-	}
-
-	/* Reports the complement, which is what the sender appended. */
-	return ~crc;
 }
 
 /*
@@ -1391,8 +1306,6 @@ mp1_ethernet_poll(
 	unsigned long irq;
 	unsigned errors;
 	unsigned count;
-	uint32_t check_sequence;
-	uint32_t computed;
 
 	/* Takes back what the MAC has sent. */
 	device = net->driver_data;
@@ -1411,8 +1324,7 @@ mp1_ethernet_poll(
 	/* Takes at most the budget's frames off the ring, the dropped ones counted too. */
 	for (count = 0; count < budget; count++) {
 		packet = NULL;
-		check_sequence = 0;
-		outcome = receive_one(device, &packet, &check_sequence);
+		outcome = receive_one(device, &packet);
 		if (outcome == MP1_ETHERNET_RECEIVE_EMPTY)
 			break;
 
@@ -1426,19 +1338,8 @@ mp1_ethernet_poll(
 			continue;
 		}
 
-		/*
-		 * Checks the copy, not the uncached buffer, and outside the lock:
-		 * the computation is long, and a damaged frame is dropped.
-		 */
-		computed = frame_crc(packet->data, packet->length);
-		if (computed != check_sequence) {
-			net->rx_errors++;
-			net->rx_dropped++;
-			packet_buf_free(packet);
-			report_damage(device);
-		} else {
-			net_device_receive(net, packet);
-		}
+		/* Passes the frame on, outside the lock. */
+		net_device_receive(net, packet);
 	}
 
 	/* A drained ring lets the MAC interrupt again; a closed or stuck one stays quiet. */
@@ -1525,15 +1426,13 @@ report_tx_errors(
  * Copies the oldest received frame into a packet and gives a descriptor back
  * to the MAC.  Takes the lock.
  *
- * The frame check sequence the MAC stored after the frame is returned for the
- * caller to check.  A packet that was allocated but not filled is returned too,
- * for the caller to free.
+ * A packet that was allocated but not filled is returned too, for the caller to
+ * free.
  */
 static enum mp1_ethernet_receive
 receive_one(
 	struct mp1_ethernet *device,
-	struct packet_buf **packet,
-	uint32_t *check_sequence)
+	struct packet_buf **packet)
 {
 	struct mp1_ethernet_descriptor *descriptor;
 	enum mp1_ethernet_receive outcome;
@@ -1593,7 +1492,7 @@ receive_one(
 		good = 1;
 	}
 
-	/* Copies the frame without its check sequence into a packet, and the sequence aside. */
+	/* Copies the frame without its check sequence into a packet. */
 	outcome = MP1_ETHERNET_RECEIVE_DROPPED;
 	if (good) {
 		buffer = (const uint8_t *)device->rx_buffers.address + index * MP1_ETHERNET_BUFFER_BYTES;
@@ -1610,10 +1509,6 @@ receive_one(
 		/* Copies the frame out of the uncached buffer. */
 		if (payload != NULL) {
 			kern_memcpy(payload, buffer, length - MP1_ETHERNET_FCS_BYTES);
-			*check_sequence = (uint32_t)buffer[length - 4U];
-			*check_sequence |= (uint32_t)buffer[length - 3U] << 8;
-			*check_sequence |= (uint32_t)buffer[length - 2U] << 16;
-			*check_sequence |= (uint32_t)buffer[length - 1U] << 24;
 			outcome = MP1_ETHERNET_RECEIVE_FRAME;
 		}
 	} else {
@@ -1640,31 +1535,6 @@ receive_one(
 
 	/* Succeeded: a descriptor was taken off the ring. */
 	return outcome;
-}
-
-/* Counts a frame damaged on its way to memory, and says so at most once a minute. */
-static void
-report_damage(
-	struct mp1_ethernet *device)
-{
-	uint64_t now;
-	uint64_t interval;
-
-	/* Counts the frame. */
-	device->bad_fcs++;
-
-	/* Stays quiet for a while after a report. */
-	now = clock_ticks();
-	interval = kern_ms_to_ticks(MP1_ETHERNET_DAMAGE_LOG_MS);
-	if (device->damage_reported && now - device->damage_log_tick < interval)
-		return;
-
-	/* Reports the count so far. */
-	device->damage_reported = true;
-	device->damage_log_tick = now;
-	kern_logf("mp1-ethernet: %s: %llu received frames were damaged in the MAC and dropped\n",
-		  MP1_ETHERNET_NAME,
-		  (unsigned long long)device->bad_fcs);
 }
 
 /*

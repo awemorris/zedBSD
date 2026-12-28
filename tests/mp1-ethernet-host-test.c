@@ -17,8 +17,8 @@
  * written back and the head moves; a frame is cut at the descriptor's length;
  * clearing TX_EN and RX_EN lets the frame in progress finish, keeps BUSY set
  * for a few reads and then throws later frames away; the interrupt line is
- * IRQ_STAT and IRQ_EN.  The model's own frame check sequence is computed a bit
- * at a time, not with the driver's tables.
+ * IRQ_STAT and IRQ_EN.  A frame with a wrong check sequence never reaches the
+ * rings of the MAC, so the model has none.
  *
  * Every rule a driver must keep with this MAC is watched in every scenario:
  * no control value but 0xB8 and 0xBB (so no software reset), no start while
@@ -78,8 +78,6 @@ struct tree_options {
 
 /* What a wire frame may suffer on its way. */
 struct wire_damage {
-	int flip_bit;
-	int drop_byte;
 	int bad_status;
 	int ok_status;
 };
@@ -376,12 +374,6 @@ wire_receive(
 	image[length + 3] = (uint8_t)(crc >> 24);
 	total = length + 4;
 	status = 1U;
-	if (damage != NULL && damage->flip_bit >= 0)
-		image[total - 4] ^= 1U;
-	if (damage != NULL && damage->drop_byte >= 0) {
-		memmove(image + damage->drop_byte, image + damage->drop_byte + 1, total - (size_t)damage->drop_byte - 1);
-		total--;
-	}
 	capacity = control & 0xffffU;
 	if (capacity == 0 || capacity > 2048U)
 		capacity = 2048U;
@@ -1525,27 +1517,6 @@ traffic(
 /* ------------------------------------------------------------- scenarios */
 
 static void
-scenario_crc(
-	void)
-{
-	static uint8_t data[1600];
-	size_t length;
-	size_t index;
-	int good;
-
-	build_crc_table();
-	check(frame_crc((const uint8_t *)"123456789", 9) == 0xcbf43926U, "the check value of 123456789");
-	good = 1;
-	for (length = 0; length <= 1522U; length++) {
-		for (index = 0; index < length; index++)
-			data[index] = (uint8_t)next_random();
-		if (frame_crc(data, length) != model_crc(data, length))
-			good = 0;
-	}
-	check(good, "every length from 0 to 1522 agrees with the bitwise sequence");
-}
-
-static void
 scenario_no_node(
 	void)
 {
@@ -1874,32 +1845,6 @@ receive_one_good(
 }
 
 static void
-scenario_rx_bad_fcs(
-	void)
-{
-	uint8_t frame[500];
-	struct wire_damage damage;
-
-	open_at(10, 20);
-	make_frame(frame, 500, 1);
-	memset(&damage, 0, sizeof(damage));
-	damage.flip_bit = 0;
-	damage.drop_byte = -1;
-	check(wire_receive(frame, 500, &damage) == 1, "the MAC writes a frame with a bad bit");
-	(void)poll_all(64);
-	damage.flip_bit = -1;
-	damage.drop_byte = 250;
-	check(wire_receive(frame, 500, &damage) == 1, "the MAC writes a frame with a byte missing");
-	(void)poll_all(64);
-	check(delivered_count == 0, "neither is passed up");
-	check(mp1_ethernet_state.bad_fcs == 2 && interface->rx_errors == 2 && interface->rx_dropped == 2,
-	      "both are counted as bad, errored and dropped");
-	check(packets_live == 0, "their packets are given back");
-	check(log_lines >= 2 && strstr(log_text, "received frames were damaged") != NULL, "the damage is reported");
-	receive_one_good(3);
-}
-
-static void
 scenario_rx_bad_length(
 	void)
 {
@@ -1909,8 +1854,6 @@ scenario_rx_bad_length(
 
 	open_at(0, 100);
 	memset(&damage, 0, sizeof(damage));
-	damage.flip_bit = -1;
-	damage.drop_byte = -1;
 	make_frame(frame, 59, 1);
 	check(wire_receive(frame, 59, &damage) == 1, "a 63-byte frame");
 	make_frame(frame, 1519, 2);
@@ -2402,7 +2345,6 @@ static const struct {
 	const char *name;
 	void (*run)(void);
 } scenarios[] = {
-	{ "crc", scenario_crc },
 	{ "no-node", scenario_no_node },
 	{ "disabled", scenario_disabled },
 	{ "absent", scenario_absent },
@@ -2422,7 +2364,6 @@ static const struct {
 	{ "tx-sizes", scenario_tx_sizes },
 	{ "tx-full", scenario_tx_full },
 	{ "tx-error", scenario_tx_error },
-	{ "rx-bad-fcs", scenario_rx_bad_fcs },
 	{ "rx-bad-length", scenario_rx_bad_length },
 	{ "rx-no-packet", scenario_rx_no_packet },
 	{ "rx-full", scenario_rx_full },
