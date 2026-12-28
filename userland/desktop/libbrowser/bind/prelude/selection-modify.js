@@ -607,8 +607,8 @@
       return wordAt(r, index, lo, hi);
     };
     // Where modify() takes a selection's focus: {forward, anchor, focus, column} (focus is null when it does not move), or
-    // null without a place.  The column is the document's x a move by lines, paragraphs or pages keeps: the one given (null:
-    // none is kept), else the focus's.
+    // null without a place.  The column is the document's x a move by lines or paragraphs keeps: the one given (null: none
+    // is kept), else the focus's.  A move by pages is given none.
     SELECTION.modify = function (doc, anchorNode, anchorOffset, focusNode, focusOffset, direction, granularity, column) {
       var v = view(doc, focusNode), p, from, to = null, forward;
       if (!v.root) return null;

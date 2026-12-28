@@ -248,7 +248,8 @@
       var move, b, to, at, column = null;
       at = ends(r, st.backward);
       // The column is kept only while the selection is the one it was left with (a script may have moved the range itself).
-      if (st.column && sameEnds(st.column.ends, at)) column = st.column.x;
+      // A move by pages takes none, and leaves none: it starts from where the caret is, as Chromium does.
+      if (unit !== 'page' && st.column && sameEnds(st.column.ends, at)) column = st.column.x;
       // A page move of a range goes from its end toward which it moves.
       if (unit === 'page' && a === 'move') at = d === 'forward' ? [at[0], at[1], END_NODE(r), END_OFFSET(r)] : [at[0], at[1], START_NODE(r), START_OFFSET(r)];
       to = SELECTION.modify(st.doc, at[0], at[1], at[2], at[3], d, unit, column);
@@ -264,7 +265,8 @@
         if (!b) return;
         set(st, b[0], b[1]);
       }
-      if ((unit === 'line' || unit === 'paragraph' || unit === 'page') && st.range) st.column = { x: to.column, ends: ends(st.range, st.backward) };
+      if (unit === 'page') st.column = null;
+      else if ((unit === 'line' || unit === 'paragraph') && st.range) st.column = { x: to.column, ends: ends(st.range, st.backward) };
     }
     // containsNode(node, allowPartialContainment): whether the selection holds all of the node (both of its places in its parent lie
     // within the range, or for character data both ends of its characters do), or with allowPartialContainment any of it.
