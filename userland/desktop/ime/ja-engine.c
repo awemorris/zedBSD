@@ -70,6 +70,8 @@ static bool engine_append_units(struct ja_core *core, const struct ja_romaji_res
 static void engine_unread(struct ja_core *core);
 static bool engine_commit_composition(struct ja_core *core, struct ime_output *out);
 static void engine_output_conversion(const struct ja_core *core, struct ime_output *out);
+static uint32_t engine_span_right(const struct ja_span *spans, size_t count, size_t index);
+static void engine_fill_segment(struct ja_core *core, const struct ja_text *text, size_t index, size_t start, size_t end, enum ja_span_source source, uint32_t right);
 static size_t engine_split_from(struct ja_core *core, const struct ja_text *text, size_t first, size_t start);
 static bool engine_after_digit(const struct ja_core *core);
 static void engine_key(struct ime_engine *engine, const struct ime_key *key, struct ime_output *out);
@@ -316,6 +318,10 @@ ja_core_close(
 		(void)kl_thread_join(core->touch_thread);
 		core->touch_thread = NULL;
 	}
+
+	/* Wipes secret-field scratch before freeing the conversion state. */
+	if (!core->learning)
+		ja_convert_clear_scratch(core->convert);
 
 	/* Closes the conversion state before the table it points into, then the dictionaries and segments. */
 	ja_convert_free(core->convert);
@@ -610,6 +616,10 @@ ja_core_clear(
 	core->restored = false;
 	memset(&core->left, 0, sizeof(core->left));
 	ja_romaji_reset(&core->romaji);
+
+	/* Drops conversion scratch in a secret field without adding memset overhead to normal fields. */
+	if (!core->learning)
+		ja_convert_clear_scratch(core->convert);
 }
 
 /*
@@ -645,6 +655,10 @@ ja_core_convert(
 	core->segment_count = engine_split_from(core, text, 0, 0);
 	free(text);
 
+	/* Drops conversion scratch as soon as a secret-field conversion finishes. */
+	if (!core->learning)
+		ja_convert_clear_scratch(core->convert);
+
 	/* Succeeded: the conversion shows its first candidates. */
 	core->focus = 0;
 	core->converting = true;
@@ -665,6 +679,10 @@ ja_core_cancel_conversion(
 	core->segment_count = 0;
 	core->focus = 0;
 	core->caret = core->unit_count;
+
+	/* Drops conversion scratch when leaving conversion inside a secret field. */
+	if (!core->learning)
+		ja_convert_clear_scratch(core->convert);
 }
 
 /*
@@ -880,6 +898,10 @@ ja_core_resize_focus(
 	ja_engine_fill_segment(core, text, core->focus, segment->start, new_end);
 	core->segment_count = engine_split_from(core, text, core->focus + 1U, new_end);
 	free(text);
+
+	/* Drops conversion scratch as soon as a secret-field resize finishes. */
+	if (!core->learning)
+		ja_convert_clear_scratch(core->convert);
 
 	/* They show the characters typed until they are converted again. */
 	for (i = core->focus; i < core->segment_count; i++)
@@ -1119,8 +1141,15 @@ ja_core_set_learning(
 	struct ja_core *core,
 	bool learning)
 {
-	/* Read by each commit; nothing kept may outlive a secret field's start. */
+	bool was_learning;
+
+	/* Read by each commit; clears conversion scratch on entering, staying in, or leaving a secret field. */
+	was_learning = core->learning;
 	core->learning = learning;
+	if (!was_learning || !learning)
+		ja_convert_clear_scratch(core->convert);
+
+	/* Drops undo history and context when entering a secret field. */
 	if (!learning) {
 		ja_undo_discard(core);
 		memset(&core->left, 0, sizeof(core->left));
@@ -1343,26 +1372,28 @@ ja_engine_set_left(
 	const char *surface,
 	size_t length)
 {
-	/* Clears any prior word so a rejected writing leaves the start of a sentence. */
-	memset(&core->left, 0, sizeof(core->left));
+	struct ja_core_left next;
 
-	/* Falls back to the start of a sentence for secret text, a boundary, empty text, or text too long to hold. */
-	if (!core->learning ||
-	    lexeme == 0U ||
-	    surface == NULL ||
-	    length == 0U ||
-	    length >= sizeof(core->left.surface))
-		return;
+	/* Builds into a separate copy so passing core->left.surface as surface stays valid. */
+	memset(&next, 0, sizeof(next));
+	if (core->learning &&
+	    lexeme != 0U &&
+	    surface != NULL &&
+	    length != 0U &&
+	    length < sizeof(next.surface)) {
+		next.present = true;
+		next.lexeme = lexeme;
+		memcpy(next.surface, surface, length);
+		next.surface[length] = '\0';
+	}
 
-	/* Keeps the word's number and writing for subsequent conversions. */
-	core->left.present = true;
-	core->left.lexeme = lexeme;
-	memcpy(core->left.surface, surface, length);
-	core->left.surface[length] = '\0';
+	/* Replaces the kept word as a whole. */
+	core->left = next;
 }
 
 /*
- * Makes one segment over a span, with its candidates.
+ * Makes one segment over a span whose source was not given by a split,
+ * deciding its source from the span itself.
  */
 void
 ja_engine_fill_segment(
@@ -1372,38 +1403,20 @@ ja_engine_fill_segment(
 	size_t start,
 	size_t end)
 {
-	struct ja_segment *segment;
-	struct ja_left left;
-	char left_buffer[IME_CANDIDATE_MAX];
-	char written[IME_CANDIDATE_MAX];
-	size_t length;
-	size_t i;
-	uint32_t code;
+	enum ja_span_source source;
+	uint32_t right;
 
-	/* The span, then its candidates. */
-	segment = &core->segments[index];
-	segment->start = start;
-	segment->end = end;
-	segment->reading = false;
-	segment->form = JA_FORM_NONE;
-	segment->form_count = 0;
-	segment->unchosen = false;
-	ja_convert_left(core, index, &left, left_buffer);
-	ja_convert_candidates(core, text, JA_SPAN_DICTIONARY, &left, UINT32_MAX, ENGINE_CANDIDATES_LIMIT, segment);
+	/* Recomputes the span's source and closes the sentence when the span reaches the end. */
+	source = ja_convert_span_source(core, text, start, end);
+	right = UINT32_MAX;
+	if (end >= text->unit_count)
+		right = 0U;
 
-	/* Writes the span with its full-width marks in half width. */
-	length = 0;
-	for (i = start; i < end; i++) {
-		/* A span too long for a candidate has no such form. */
-		if (length + 4U >= sizeof(written))
-			return;
+	engine_fill_segment(core, text, index, start, end, source, right);
 
-		code = ja_engine_half_mark(core->units[i].code);
-		length += ja_utf8_encode(code, written + length);
-	}
-
-	/* It is the last candidate; a span without such marks is in the list already. */
-	(void)ja_segment_add_candidate(segment, written, length);
+	/* Drops conversion scratch after rebuilding a segment inside a secret field. */
+	if (!core->learning)
+		ja_convert_clear_scratch(core->convert);
 }
 
 /*
@@ -1484,6 +1497,80 @@ engine_unread(
 }
 
 /*
+ * Gives the right-side word number for span index in a split of count spans.
+ */
+static uint32_t
+engine_span_right(
+	const struct ja_span *spans,
+	size_t count,
+	size_t index)
+{
+	/* The last span closes the sentence. */
+	if (index + 1U >= count)
+		return 0U;
+
+	/* Adjacent table spans pass the next span's first word when known. */
+	if (spans[index].source == JA_SPAN_TABLE &&
+	    spans[index + 1U].source == JA_SPAN_TABLE &&
+	    spans[index + 1U].first_lexeme != 0U)
+		return spans[index + 1U].first_lexeme;
+
+	/* Otherwise leaves the right-side word undecided. */
+	return UINT32_MAX;
+}
+
+/*
+ * Makes one segment over a span with its source and right-side word context.
+ */
+static void
+engine_fill_segment(
+	struct ja_core *core,
+	const struct ja_text *text,
+	size_t index,
+	size_t start,
+	size_t end,
+	enum ja_span_source source,
+	uint32_t right)
+{
+	struct ja_segment *segment;
+	struct ja_left left;
+	char left_buffer[IME_CANDIDATE_MAX];
+	char written[IME_CANDIDATE_MAX];
+	size_t length;
+	size_t i;
+	uint32_t code;
+
+	/* Resets the segment's state and lists its candidates with left and right context. */
+	segment = &core->segments[index];
+	segment->start = start;
+	segment->end = end;
+	segment->reading = false;
+	segment->form = JA_FORM_NONE;
+	segment->form_count = 0;
+	segment->unchosen = false;
+	ja_convert_left(core, index, &left, left_buffer);
+	ja_convert_candidates(core, text, source, &left, right, ENGINE_CANDIDATES_LIMIT, segment);
+
+	/* With an open table, ja_convert_candidates already includes the half-width form. */
+	if (core->convert != NULL)
+		return;
+
+	/* Writes the span with its full-width marks in half width. */
+	length = 0;
+	for (i = start; i < end; i++) {
+		/* A span too long for a candidate has no such form. */
+		if (length + 4U >= sizeof(written))
+			return;
+
+		code = ja_engine_half_mark(core->units[i].code);
+		length += ja_utf8_encode(code, written + length);
+	}
+
+	/* Adds the half-width form as the last candidate when it is not already listed. */
+	(void)ja_convert_add_candidate(core, text, segment, written, length);
+}
+
+/*
  * Splits the composition from a unit to its end into segments, written
  * from a segment index on.
  *
@@ -1501,16 +1588,25 @@ engine_split_from(
 	char left_buffer[IME_CANDIDATE_MAX];
 	size_t count;
 	size_t i;
+	uint32_t right;
 
 	/* Nothing is left after the start. */
 	if (start >= core->unit_count)
 		return first;
 
-	/* Splits the rest and makes each span a segment. */
+	/* Splits the rest and fills each segment from left to right with its source and right word. */
 	ja_convert_left(core, first, &left, left_buffer);
 	count = ja_convert_split(core, text, start, &left, spans, JA_UNITS_MAX - first);
-	for (i = 0; i < count; i++)
-		ja_engine_fill_segment(core, text, first + i, spans[i].start, spans[i].end);
+	for (i = 0; i < count; i++) {
+		right = engine_span_right(spans, count, i);
+		engine_fill_segment(core,
+				    text,
+				    first + i,
+				    spans[i].start,
+				    spans[i].end,
+				    (enum ja_span_source)spans[i].source,
+				    right);
+	}
 
 	/* The segments before the first, and the new ones. */
 	return first + count;
@@ -1798,6 +1894,10 @@ engine_convert_reading(
 	free(text);
 	free(units);
 
+	/* Drops conversion scratch after an on-screen keyboard lookup inside a secret field. */
+	if (!core->learning)
+		ja_convert_clear_scratch(core->convert);
+
 	/* Succeeded: the conversions written. */
 	return count;
 }
@@ -1818,6 +1918,8 @@ engine_convert_units(
 	size_t max)
 {
 	struct ja_span spans[JA_UNITS_MAX];
+	struct ja_left left;
+	char left_surface[IME_CANDIDATE_MAX];
 	char sentence[IME_CANDIDATE_MAX];
 	const char *first;
 	size_t length;
@@ -1829,6 +1931,7 @@ engine_convert_units(
 	size_t word;
 	size_t i;
 	uint32_t code;
+	uint32_t right;
 	bool kana;
 	int order;
 
@@ -1876,10 +1979,13 @@ engine_convert_units(
 
 	/* More: each segment's first candidate (its kana without one) after the others; a sentence too long is not offered. */
 	used = 0;
+	left.lexeme = 0;
+	left.surface = NULL;
 	for (i = 0; i < span_count; i++) {
+		right = engine_span_right(spans, span_count, i);
 		segment->start = spans[i].start;
 		segment->end = spans[i].end;
-		ja_convert_candidates(core, text, (enum ja_span_source)spans[i].source, NULL, 0U, ENGINE_KEYBOARD_MULTI_LIMIT, segment);
+		ja_convert_candidates(core, text, (enum ja_span_source)spans[i].source, &left, right, ENGINE_KEYBOARD_MULTI_LIMIT, segment);
 		first = text->bytes + text->offsets[segment->start];
 		word = text->offsets[segment->end] - text->offsets[segment->start];
 		if (segment->candidate_count != 0U) {
@@ -1892,6 +1998,10 @@ engine_convert_units(
 			return 0;
 		memcpy(sentence + used, first, word);
 		used += word;
+
+		/* Carries this segment's final word forward to the next span. */
+		if (i + 1U < span_count)
+			ja_convert_segment_left(text, segment, &left, left_surface);
 	}
 
 	/* The sentence, unless it is the reading as typed. */
