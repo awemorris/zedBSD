@@ -2443,7 +2443,8 @@ int page_control_history_input(struct page *page, struct dom_element *element, c
 int page_control_restore(void *context, struct dom_element *element, size_t at, size_t count, const uint16_t *text, size_t length, size_t start, size_t end, int backward, uint32_t serial);
 
 /* The undo and redo of the user's edits (history-edit.c). */
-int page_history(struct page *page, int redo, int script, int *handled);
+int page_history(struct page *page, struct dom_document *document, int redo, int script, int *handled);
+int page_history_enabled(struct page *page, struct dom_document *document, int redo);
 int page_control_types(const struct dom_element *element);
 void page_set_script_time(struct page *page, page_script_time script_time, void *context);
 const char *page_failure_reason(const struct page *page);

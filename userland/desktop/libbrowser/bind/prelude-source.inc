@@ -21525,7 +21525,7 @@ static const char prelude_source_73[] =
 	"  // each byte), so that a page cannot name a type of the system's own.\n"
 	"  if (g.navigator && typeof g.Document === 'function') (function () {\n"
 	"    var OWN = 0, WRITE = 1, READ = 2, GONE = 3;      // what a script may do with a DataTransfer: its own, a copy's, a paste's, one whose event is over\n"
-	"    var COPY = 0, CUT = 1, PASTE = 2, SELECT_ALL = 3, DELETE = 4, FORWARD_DELETE = 5, INSERT_TEXT = 6, INSERT_HTML = 7;\n"
+	"    var COPY = 0, CUT = 1, PASTE = 2, SELECT_ALL = 3, DELETE = 4, FORWARD_DELETE = 5, INSERT_TEXT = 6, INSERT_HTML = 7, HISTORY_UNDO = 8, HISTORY_REDO = 9;\n"
 	"    var TOKEN = {}, TRANSFERS = new SAFE_WEAK_MAP(), LISTS = new SAFE_WEAK_MAP(), ITEMS = new SAFE_WEAK_MAP(), DATA = new SAFE_WEAK_MAP();\n"
 	"    var CLIPS = new SAFE_WEAK_MAP();\n"
 	"    var FREEZE = Object.freeze, SPLICE = UNCURRY(Array.prototype.splice);\n"
@@ -21746,10 +21746,10 @@ static const char prelude_source_73[] =
 	"\n"
 	"    var ClipboardEvent = class ClipboardEvent extends SAFE_EVENT {\n"
 	"      constructor(type, init = undefined) {\n"
-	"        var d;\n"
-	"        if (arguments.length < 1) throw new SAFE_TYPE_ERROR(\"Failed to construct 'ClipboardEvent': 1 argument required, but only 0 present.\");\n"
-	"        super(type, init);\n";
+	"        var d;\n";
 static const char prelude_source_74[] =
+	"        if (arguments.length < 1) throw new SAFE_TYPE_ERROR(\"Failed to construct 'ClipboardEvent': 1 argument required, but only 0 present.\");\n"
+	"        super(type, init);\n"
 	"        d = init === undefined || init === null ? null : init.clipboardData;\n"
 	"        if (d === undefined || d === null) d = null;\n"
 	"        else if (WEAK_MAP_GET(TRANSFERS, d) === undefined) throw new SAFE_TYPE_ERROR(\"Failed to construct 'ClipboardEvent': Failed to read the 'clipboardData' property from 'ClipboardEventInit': Failed to convert value to 'DataTransfer'.\");\n"
@@ -22025,10 +22025,10 @@ static const char prelude_source_74[] =
 	"      return item;\n"
 	"    }\n"
 	"    // read's options, converted as Web IDL converts ClipboardReadOptions: whether the HTML is wanted unsanitized, the one format that\n"
-	"    // may be.\n"
-	"    function unsanitizedHtml(options) {\n"
-	"      var prefix = \"Failed to execute 'read' on 'Clipboard': \", list, type, html = false;\n";
+	"    // may be.\n";
 static const char prelude_source_75[] =
+	"    function unsanitizedHtml(options) {\n"
+	"      var prefix = \"Failed to execute 'read' on 'Clipboard': \", list, type, html = false;\n"
 	"      if (options === undefined || options === null) return false;\n"
 	"      if (typeof options !== 'object' && typeof options !== 'function') throw new SAFE_TYPE_ERROR(prefix + \"The provided value is not of type 'ClipboardReadOptions'.\");\n"
 	"      list = options.unsanitized;\n"
@@ -22176,8 +22176,8 @@ static const char prelude_source_75[] =
 	"      configurable: true, enumerable: true\n"
 	"    });\n"
 	"\n"
-	"    // execCommand and its queries, of the clipboard's commands, selectAll and editing commands (a script cannot paste).\n"
-	"    var COMMANDS = { __proto__: null, copy: COPY, cut: CUT, selectall: SELECT_ALL, delete: DELETE, forwarddelete: FORWARD_DELETE, inserttext: INSERT_TEXT, inserthtml: INSERT_HTML }, running = false;\n"
+	"    // execCommand and its queries, of the clipboard's commands, selectAll, editing commands, undo and redo (a script cannot paste).\n"
+	"    var COMMANDS = { __proto__: null, copy: COPY, cut: CUT, selectall: SELECT_ALL, delete: DELETE, forwarddelete: FORWARD_DELETE, inserttext: INSERT_TEXT, inserthtml: INSERT_HTML, undo: HISTORY_UNDO, redo: HISTORY_REDO }, running = false;\n"
 	"    function command(name) { return COMMANDS[STRING_TO_LOWER_CASE(`${name}`)]; }\n"
 	"    function method(name, f) { if (!(name in g.Document.prototype)) def(g.Document.prototype, name, f); }\n"
 	"    method('execCommand', { execCommand(name) {\n"
@@ -22325,10 +22325,10 @@ static const char prelude_source_75[] =
 	"    function rcError(c, e) {\n"
 	"      if (c._stream._state === 'readable') rsError(c._stream, e);\n"
 	"    }\n"
-	"    function method(source, name) {\n"
-	"      var f = source[name];\n"
-	"      if (f !== undefined && typeof f !== 'function') throw new TypeError(\"Failed to construct 'ReadableStream': '\" + name + \"' must be a function\");\n";
+	"    function method(source, name) {\n";
 static const char prelude_source_76[] =
+	"      var f = source[name];\n"
+	"      if (f !== undefined && typeof f !== 'function') throw new TypeError(\"Failed to construct 'ReadableStream': '\" + name + \"' must be a function\");\n"
 	"      return f;\n"
 	"    }\n"
 	"\n"
@@ -22633,11 +22633,11 @@ static const char prelude_source_76[] =
 	"      if (state === 'closed' || state === 'errored') return PROMISE_RESOLVE(undefined);\n"
 	"      abort(s._controller._abort._s, reason);\n"
 	"      state = s._state;\n"
-	"      if (state === 'closed' || state === 'errored') return PROMISE_RESOLVE(undefined);\n"
+	"      if (state === 'closed' || state === 'errored') return PROMISE_RESOLVE(undefined);\n";
+static const char prelude_source_77[] =
 	"      if (s._pendingAbortRequest !== null) return s._pendingAbortRequest.d.promise;\n"
 	"      if (state === 'erroring') { wasAlreadyErroring = true; reason = undefined; }\n"
-	"      d = dNew();\n";
-static const char prelude_source_77[] =
+	"      d = dNew();\n"
 	"      s._pendingAbortRequest = { d: d, reason: reason, wasAlreadyErroring: wasAlreadyErroring };\n"
 	"      if (!wasAlreadyErroring) wsStartErroring(s, reason);\n"
 	"      return d.promise;\n"
@@ -22951,12 +22951,12 @@ static const char prelude_source_77[] =
 	"        }, { __proto__: null, highWaterMark: rs.hwm, size: rs.size }));\n"
 	"        tsSetBackpressure(this, true);\n"
 	"        dResolve(startD, start ? native.callAs(by, start, obj, c) : undefined);\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_78[] =
 	"      get readable() { checkBrand(this, B_TS); return this._readable; }\n"
 	"      get writable() { checkBrand(this, B_TS); return this._writable; }\n"
 	"    }\n"
-	"    tag(TransformStream, 'TransformStream');\n";
-static const char prelude_source_78[] =
+	"    tag(TransformStream, 'TransformStream');\n"
 	"    def(g, 'TransformStream', TransformStream);\n"
 	"\n"
 	"    // ---- Piping\n"
@@ -23275,10 +23275,10 @@ static const char prelude_source_78[] =
 	"\n"
 	"    // ---- The checks of a chunk of bytes, as they are before a page's scripts run\n"
 	"    var IS_VIEW = ArrayBuffer.isView,\n"
-	"        AB_BYTE_LENGTH = UNCURRY(Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get),\n"
-	"        TA_BUFFER = UNCURRY(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'buffer').get),\n"
-	"        DV_BUFFER = UNCURRY(Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer').get),\n";
+	"        AB_BYTE_LENGTH = UNCURRY(Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get),\n";
 static const char prelude_source_79[] =
+	"        TA_BUFFER = UNCURRY(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'buffer').get),\n"
+	"        DV_BUFFER = UNCURRY(Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer').get),\n"
 	"        OBJECT_TO_STRING = UNCURRY(Object.prototype.toString),\n"
 	"        SAFE_UINT8 = Uint8Array;\n"
 	"    // Whether a value is an ArrayBuffer (of any realm, not a SharedArrayBuffer) or a view on one.\n"
@@ -23581,12 +23581,12 @@ static const char prelude_source_79[] =
 	"      function () {\n"
 	"        var value = this.getAttribute('preload');\n"
 	"        if (value === null) return 'metadata';\n"
-	"        value = value.toLowerCase();\n"
+	"        value = value.toLowerCase();\n";
+static const char prelude_source_80[] =
 	"        return value === 'none' || value === 'metadata' ? value : 'auto';\n"
 	"      },\n"
 	"      function (value) { this.setAttribute('preload', String(value)); });\n"
-	"    mediaAccessor(P, 'networkState', function () { return mediaState(this)[1]; });\n";
-static const char prelude_source_80[] =
+	"    mediaAccessor(P, 'networkState', function () { return mediaState(this)[1]; });\n"
 	"    mediaAccessor(P, 'readyState', function () { return mediaState(this)[2]; });\n"
 	"    mediaAccessor(P, 'seeking', function () { return mediaState(this)[5] !== 0; });\n"
 	"    mediaAccessor(P, 'paused', function () { return mediaState(this)[3] !== 0; });\n"
@@ -23874,9 +23874,9 @@ static const char prelude_source_80[] =
 	"      if (mode === 'sequence') throw mseDOM(\"Failed to set the 'mode' property on 'SourceBuffer': The 'sequence' mode is not supported.\", 'NotSupportedError');\n"
 	"    }\n"
 	"    get updating() { return this._updating; }\n"
-	"    get buffered() {\n"
-	"      if (this._id === 0) throw mseDOM(\"Failed to read the 'buffered' property from 'SourceBuffer': This SourceBuffer has been removed from the parent media source.\", 'InvalidStateError');\n";
+	"    get buffered() {\n";
 static const char prelude_source_81[] =
+	"      if (this._id === 0) throw mseDOM(\"Failed to read the 'buffered' property from 'SourceBuffer': This SourceBuffer has been removed from the parent media source.\", 'InvalidStateError');\n"
 	"      return new TimeRanges(mediaRangesToken, native.mseBuffered(this._parent._id, this._id));\n"
 	"    }\n"
 	"    get timestampOffset() { return this._offset; }\n"
@@ -24159,14 +24159,14 @@ static const char prelude_source_81[] =
 	"      buffers[i]._parent = null;\n"
 	"    }\n"
 	"    if (ms._active._items.length > 0) {\n"
-	"      ms._active._items.splice(0, ms._active._items.length);\n"
+	"      ms._active._items.splice(0, ms._active._items.length);\n";
+static const char prelude_source_82[] =
 	"      mseListSync(ms._active);\n"
 	"      mseFire(ms._active, 'removesourcebuffer');\n"
 	"    }\n"
 	"    if (ms._sb._items.length > 0) {\n"
 	"      ms._sb._items.splice(0, ms._sb._items.length);\n"
-	"      mseListSync(ms._sb);\n";
-static const char prelude_source_82[] =
+	"      mseListSync(ms._sb);\n"
 	"      mseFire(ms._sb, 'removesourcebuffer');\n"
 	"    }\n"
 	"    mseFire(ms, 'sourceclose');\n"
@@ -24465,13 +24465,13 @@ static const char prelude_source_82[] =
 	"  }\n"
 	"  function waDerLength(n) {\n"
 	"    if (n < 128) return [n];\n"
-	"    if (n < 256) return [0x81, n];\n"
+	"    if (n < 256) return [0x81, n];\n";
+static const char prelude_source_83[] =
 	"    return [0x82, n >> 8, n & 255];\n"
 	"  }\n"
 	"  function waDer(tag, content) { return [tag].concat(waDerLength(content.length), content); }\n"
 	"  function waDerInteger(bytes) {\n"
-	"    var a = Array.from(bytes);\n";
-static const char prelude_source_83[] =
+	"    var a = Array.from(bytes);\n"
 	"    while (a.length > 1 && a[0] === 0) a.shift();\n"
 	"    if (a[0] & 128) a.unshift(0);\n"
 	"    return waDer(2, a);\n"

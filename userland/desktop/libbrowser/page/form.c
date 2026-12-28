@@ -1022,7 +1022,7 @@ page_edit_key(
 		redo = 1;
 	}
 	if (redo >= 0) {
-		error = page_history(page, redo, 0, handled);
+		error = page_history(page, NULL, redo, 0, handled);
 		if (error != 0)
 			return error;
 		if (*handled)

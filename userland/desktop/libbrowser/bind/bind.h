@@ -653,7 +653,7 @@ struct bind_authenticator_calls {
 	void (*cancel)(void *context, struct bind_window *window, uint64_t id);
 };
 
-/* The commands of the clipboard and document editing, as keys, menus and execCommand give them. */
+/* The commands of the clipboard, document editing and the history of edits, as keys, menus and execCommand give them. */
 #define BIND_CLIPBOARD_COPY		0
 #define BIND_CLIPBOARD_CUT		1
 #define BIND_CLIPBOARD_PASTE		2
@@ -662,6 +662,8 @@ struct bind_authenticator_calls {
 #define BIND_CLIPBOARD_FORWARD_DELETE	5
 #define BIND_CLIPBOARD_INSERT_TEXT	6
 #define BIND_CLIPBOARD_INSERT_HTML	7
+#define BIND_CLIPBOARD_UNDO		8
+#define BIND_CLIPBOARD_REDO		9
 
 /* The longest form of what goes to the clipboard or comes from it, in bytes (and so, for a text, in UTF-16 units). */
 #define BIND_CLIPBOARD_LIMIT	((size_t)16 * 1024 * 1024)
