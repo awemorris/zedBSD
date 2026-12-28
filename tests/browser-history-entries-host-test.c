@@ -31,6 +31,9 @@
 /* The time given to the page to come to rest, in milliseconds. */
 #define TEST_SETTLE_MS	500.0
 
+/* How many more times a check waits, a twentieth of a second each, for a view of its own threads to show what is expected. */
+#define TEST_WAITS	40
+
 /* What a test keeps of one view: the console's lines since they were last looked at, and whether a load failed. */
 struct test_view {
 	struct browser_view *view;
@@ -199,7 +202,8 @@ test_go(
 
 /*
  * Checks what the buttons can do, what the location ends with, and that the console's lines since the last check are
- * those expected; the lines are then forgotten.
+ * those expected; the lines are then forgotten.  A view of its own threads tells its state as it goes, so the check
+ * waits a while for what is expected before it fails.
  */
 static void
 test_check(
@@ -217,24 +221,35 @@ test_check(
 	int forward;
 	int ended;
 	int order;
+	int matched;
+	int waited;
 
-	/* What the view says now. */
-	back = browser_view_can_go(test->view, -1);
-	forward = browser_view_can_go(test->view, 1);
-	url = browser_view_url(test->view);
-	if (url == NULL)
-		url = "";
+	/* What the view says, looked at until it is what is expected or the waits run out. */
+	for (waited = 0; ; waited++) {
+		back = browser_view_can_go(test->view, -1);
+		forward = browser_view_can_go(test->view, 1);
+		url = browser_view_url(test->view);
+		if (url == NULL)
+			url = "";
 
-	/* The location's end. */
-	url_length = strlen(url);
-	end_length = strlen(url_end);
-	ended = 0;
-	if (url_length >= end_length)
-		ended = strcmp(url + url_length - end_length, url_end) == 0;
+		/* The location's end. */
+		url_length = strlen(url);
+		end_length = strlen(url_end);
+		ended = 0;
+		if (url_length >= end_length)
+			ended = strcmp(url + url_length - end_length, url_end) == 0;
 
-	/* The check. */
-	order = strcmp(test->log, logged);
-	if (back == can_back && forward == can_forward && ended && order == 0 && !test->failed) {
+		/* The check. */
+		order = strcmp(test->log, logged);
+		matched = back == can_back && forward == can_forward && ended && order == 0 && !test->failed;
+		if (matched || waited == TEST_WAITS)
+			break;
+
+		(void)usleep(50000);
+		test_turn(test);
+	}
+
+	if (matched) {
 		printf("PASS %s\n", what);
 	} else {
 		printf("FAIL %s: back %d (%d) forward %d (%d) url %s (%s) log [%s] ([%s])\n",

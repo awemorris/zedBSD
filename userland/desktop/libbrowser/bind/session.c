@@ -109,19 +109,29 @@ struct bind_session {
 
 /*
  * A top-level window's history entries as they were handed over, for the
- * document loaded in its place: a tape, which points into no heap, and
- * whether that window's document had an opaque origin.  Whoever asked for the
- * copy releases it.
+ * document loaded in its place: a tape, which points into no heap, whether
+ * that window's document had an opaque origin, and the URL of each entry,
+ * which the program reads to load the entry it goes to.  urls holds count of
+ * the document's own entries, after the first that were cut off (a document
+ * hands over at most so many), and current is the one among them the document
+ * was at.  Whoever asked for the copy releases it.
  */
 struct bind_history_copy {
 	struct bind_tape tape;
 	int opaque;
+	char **urls;
+	size_t count;
+	size_t current;
+	size_t first;
 };
 
 static const char *const session_types[] = { "push", "push", "replace", "reload", "traverse" };
 
 static size_t session_tape_bytes(const struct bind_tape *tape);
-static int session_history_write(struct bind_window *window, int states, struct bind_tape *tape, int *given, int *has);
+static int session_history_write(struct bind_window *window, int states, struct bind_history_copy *copy, int *given, int *has);
+static int session_history_urls(struct vm_realm *realm, vm_value handed, struct bind_history_copy *copy);
+static void session_history_urls_release(struct bind_history_copy *copy);
+static int session_string_field(struct vm_realm *realm, vm_value item, int index, size_t max, char **out);
 
 static void
 session_entry_release(
@@ -618,24 +628,25 @@ session_tape_bytes(
 }
 
 /*
- * Writes into tape what the window's document hands to one loaded in its place
+ * Writes into copy what the window's document hands to one loaded in its place
  * (its joint hook as (9)), with the entries' states when states is nonzero.
  * *given is nonzero when the document handed something over, and *has when
- * tape holds it: a copy that cannot be made or holds too much is left out, the
- * console told.  tape is to be released only when *has is nonzero.  Returns 0,
- * or ENOMEM.
+ * copy holds it: a copy that cannot be made or holds too much is left out, the
+ * console told.  copy holds something to release only when *has is nonzero.
+ * Returns 0, or ENOMEM.
  */
 static int
 session_history_write(
 	struct bind_window *window,
 	int states,
-	struct bind_tape *tape,
+	struct bind_history_copy *copy,
 	int *given,
 	int *has)
 {
 	vm_value arguments[2];
 	vm_value handed;
 	size_t bytes;
+	size_t index;
 	size_t mark;
 	int object;
 	int status;
@@ -664,22 +675,125 @@ session_history_write(
 	*given = 1;
 
 	/* Copies the entries out of the window's heap. */
-	status = session_tape_of(window->realm, window, handed, tape, has);
+	status = session_tape_of(window->realm, window, handed, &copy->tape, has);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
+	if (!*has)
+		return vm_pin_return(window->realm->heap, mark, 0);
+
+	/* Their URLs, which the program reads. */
+	status = session_history_urls(window->realm, handed, copy);
+	if (status != 0) {
+		bind_tape_release(&copy->tape);
+		*has = 0;
+		return vm_pin_return(window->realm->heap, mark, status);
+	}
 
 	/* A copy too large is not kept. */
-	if (*has) {
-		bytes = session_tape_bytes(tape);
-		if (bytes > SESSION_COPY_MAX) {
-			bind_tape_release(tape);
-			*has = 0;
-			bind_console(window, BIND_CONSOLE_ERROR, SESSION_STATE_LOST);
-		}
+	bytes = session_tape_bytes(&copy->tape);
+	for (index = 0; index < copy->count; index++)
+		bytes += sizeof(copy->urls[0]) + strlen(copy->urls[index]) + 1U;
+	if (bytes > SESSION_COPY_MAX) {
+		bind_tape_release(&copy->tape);
+		session_history_urls_release(copy);
+		*has = 0;
+		bind_console(window, BIND_CONSOLE_ERROR, SESSION_STATE_LOST);
 	}
 
 	/* Succeeded: the copy, or none. */
 	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/*
+ * Reads into copy the URL of each entry of what a document handed over, [the current entry's number among them, the
+ * entries, the number of those cut off before them].  A list that cannot be read leaves the copy without URLs.
+ * Returns 0, or ENOMEM.
+ */
+static int
+session_history_urls(
+	struct vm_realm *realm,
+	vm_value handed,
+	struct bind_history_copy *copy)
+{
+	vm_value values[3];
+	double current;
+	double first;
+	double length;
+	size_t index;
+	size_t mark;
+	size_t slot;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect: the list, an entry of it, and a number. */
+	mark = vm_pin_enter(realm->heap);
+	for (slot = 0; slot < 3U; slot++)
+		values[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_argument(realm->heap, &handed);
+	vm_pin_local_values(realm->heap, values, 3U);
+
+	/* The current entry's number, the entries and the number cut off. */
+	current = 0.0;
+	first = 0.0;
+	length = 0.0;
+	status = vm_get(realm, handed, vm_value_int32(0), &values[2]);
+	if (status == 0)
+		status = vm_to_number(realm, values[2], &current);
+	if (status == 0)
+		status = vm_get(realm, handed, vm_value_int32(1), &values[0]);
+	if (status == 0)
+		status = vm_get(realm, handed, vm_value_int32(2), &values[2]);
+	if (status == 0)
+		status = vm_to_number(realm, values[2], &first);
+	if (status == 0)
+		status = vm_get(realm, values[0], vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &values[2]);
+	if (status == 0)
+		status = vm_to_number(realm, values[2], &length);
+	if (status == 0 && !(length >= 1.0 && length <= (double)SESSION_MAX && current >= 0.0 && current < length && first >= 0.0))
+		status = EINVAL;
+
+	/* The URL of each entry. */
+	if (status == 0) {
+		copy->urls = calloc((size_t)length, sizeof(copy->urls[0]));
+		if (copy->urls == NULL)
+			status = ENOMEM;
+	}
+	for (index = 0; status == 0 && index < (size_t)length; index++) {
+		status = vm_get(realm, values[0], vm_value_int32((int32_t)index), &values[1]);
+		if (status == 0)
+			status = session_string_field(realm, values[1], 0, 0, &copy->urls[index]);
+		if (status == 0)
+			copy->count = index + 1U;
+	}
+
+	/* Without them the copy still holds the entries. */
+	if (status != 0) {
+		if (status == VM_THROWN)
+			realm->exception = VM_VALUE_UNDEFINED;
+		session_history_urls_release(copy);
+		if (status != ENOMEM)
+			status = 0;
+		return vm_pin_return(realm->heap, mark, status);
+	}
+	copy->current = (size_t)current;
+	copy->first = (size_t)first;
+
+	/* Succeeded: the copy knows its entries' URLs. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Lets go of the URLs of a copy. */
+static void
+session_history_urls_release(
+	struct bind_history_copy *copy)
+{
+	size_t index;
+
+	/* Each URL, then the list. */
+	for (index = 0; index < copy->count; index++)
+		free(copy->urls[index]);
+	free(copy->urls);
+	copy->urls = NULL;
+	copy->count = 0;
 }
 
 static int
@@ -1788,9 +1902,9 @@ bind_window_history_copy(
 		return ENOMEM;
 
 	/* The entries with their states; a copy that fails is made once more without them, which keeps the rest. */
-	status = session_history_write(window, 1, &made->tape, &given, &has);
+	status = session_history_write(window, 1, made, &given, &has);
 	if (status == 0 && given && !has)
-		status = session_history_write(window, 0, &made->tape, &given, &has);
+		status = session_history_write(window, 0, made, &given, &has);
 
 	/* Nothing was copied. */
 	if (status != 0 || !has) {
@@ -1808,7 +1922,9 @@ bind_window_history_copy(
  * Has the document of a new top-level window, before any of its scripts runs,
  * take the entries copied from the one it is loaded in place of (copy NULL:
  * none).  traverse is nonzero for a step of the history gone to and zero for a
- * reload.  whole is zero to take only the current entry's scroll restoration
+ * reload.  The document is at the entry of number entry among its own (from
+ * 0), or at the one the copy was made at when entry is negative or is none of
+ * those copied.  whole is zero to take only the current entry's scroll restoration
  * mode, with no entry and no state, and so is it taken when either document
  * has an opaque origin, which is the same as no other document's.  An
  * exception the prelude throws is its own.  Returns 0, or ENOMEM.
@@ -1818,11 +1934,13 @@ bind_window_history_adopt(
 	struct bind_window *window,
 	const struct bind_history_copy *copy,
 	int traverse,
-	int whole)
+	int whole,
+	int entry)
 {
-	vm_value arguments[4];
+	vm_value arguments[5];
 	vm_value returned;
 	size_t mark;
+	int at;
 	int status;
 
 	/* A window that is gone, or has no hook yet, stays as it is. */
@@ -1833,13 +1951,19 @@ bind_window_history_adopt(
 	if (copy != NULL && (copy->opaque || window->opaque))
 		whole = 0;
 
+	/* The entry asked for, numbered among those copied. */
+	at = -1;
+	if (copy != NULL && entry >= 0 && (size_t)entry >= copy->first && (size_t)entry - copy->first < copy->count)
+		at = (int)((size_t)entry - copy->first);
+
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
 	arguments[0] = vm_value_int32(10);
 	arguments[1] = VM_VALUE_NULL;
 	arguments[2] = vm_value_boolean(traverse);
 	arguments[3] = vm_value_boolean(whole);
-	vm_pin_local_values(window->realm->heap, arguments, 4U);
+	arguments[4] = vm_value_int32(at);
+	vm_pin_local_values(window->realm->heap, arguments, 5U);
 	vm_pin_local(window->realm->heap, &returned);
 
 	/* Reads the copy into the new window's heap. */
@@ -1849,7 +1973,7 @@ bind_window_history_adopt(
 
 	/* Hands it to the document. */
 	if (status == 0)
-		status = vm_call(window->realm, vm_value_cell(window->joint_hook), VM_VALUE_UNDEFINED, arguments, 4, &returned);
+		status = vm_call(window->realm, vm_value_cell(window->joint_hook), VM_VALUE_UNDEFINED, arguments, 5, &returned);
 	if (status == VM_THROWN)
 		window->realm->exception = VM_VALUE_UNDEFINED;
 	status = status == ENOMEM ? status : 0;
@@ -1867,9 +1991,36 @@ bind_history_copy_release(
 	if (copy == NULL)
 		return;
 
-	/* The tape, then the copy. */
+	/* The tape and the URLs, then the copy. */
 	bind_tape_release(&copy->tape);
+	session_history_urls_release(copy);
 	free(copy);
+}
+
+/* Gives the URL of a copied entry, by its number among the document's entries (from 0); NULL when it is none of them, or there is no copy. */
+const char *
+bind_history_copy_url(
+	const struct bind_history_copy *copy,
+	uint32_t entry)
+{
+	/* No copy, or an entry before or after those copied. */
+	if (copy == NULL || entry < copy->first || entry - copy->first >= copy->count)
+		return NULL;
+	return copy->urls[entry - copy->first];
+}
+
+/* Tells whether the document the copy was made of was at the entry of that number among its own. */
+int
+bind_history_copy_current(
+	const struct bind_history_copy *copy,
+	uint32_t entry)
+{
+	/* No copy was at any. */
+	if (copy == NULL || copy->count == 0)
+		return 0;
+	if (entry != copy->first + copy->current)
+		return 0;
+	return 1;
 }
 
 /*

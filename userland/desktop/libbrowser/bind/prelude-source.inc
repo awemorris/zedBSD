@@ -4337,18 +4337,20 @@ static const char prelude_source_14[] =
 	"        listAdd(list, [urlOf(e), e.key, e.id, states ? e.classic : null, states ? e.navState : null, e.scrollMode === 'manual', e.noRef,\n"
 	"          e.rewritten, e.scroll, e.atTarget === true]);\n"
 	"      }\n"
-	"      return [current - lo, list];\n"
+	"      return [current - lo, list, lo];\n"
 	"    }\n"
 	"    // Makes this document's entries those the document it is loaded in place of handed over (h is what giveHistory() gave,\n"
-	"    // read into this window before any of its scripts ran; null: none).  All of them are of this document now, so that a\n"
+	"    // read into this window before any of its scripts ran; null: none).  at is the entry among them this document is at\n"
+	"    // (negative: the one handed over as current).  All of them are of this document now, so that a\n"
 	"    // step among them fires popstate and loads nothing.  type is the activation's navigation type: a reload's activation\n"
 	"    // comes from the current entry itself, a traversal's from no entry it knows.  When whole is false, only the scroll\n"
 	"    // restoration mode of the current entry is taken, and the document's entries and activation stay its own.\n"
-	"    function takeHistory(h, type, whole) {\n"
-	"      var made = [], i, r, e;\n"
+	"    function takeHistory(h, type, whole, at) {\n"
+	"      var made = [], i, r, e, k;\n"
 	"      if (framed) return;\n"
+	"      k = h === null ? 0 : at >= 0 && at < h[1].length ? at : h[0];\n"
 	"      if (!whole) {\n"
-	"        if (h !== null && h[1][h[0]][5]) entries[current].scrollMode = 'manual';\n"
+	"        if (h !== null && h[1][k][5]) entries[current].scrollMode = 'manual';\n"
 	"        return;\n"
 	"      }\n"
 	"      if (h !== null) {\n"
@@ -4366,7 +4368,7 @@ static const char prelude_source_14[] =
 	"        }\n"
 	"        // All are made before any takes the place of the document's own, whose current one follows its URL.\n"
 	"        entries = made;\n"
-	"        current = h[0];\n"
+	"        current = k;\n"
 	"        e = entries[current];\n"
 	"        e.url = null;\n"
 	"        classicState = e.classic ? deserialize(e.classic) : null;\n"
@@ -4382,9 +4384,9 @@ static const char prelude_source_14[] =
 	"    // shown again from the program's history at its entry of that number, (6) in one left for a new step of it, (7) for\n"
 	"    // the number of its entries up to the current one, (8) for whether its current entry restores the scroll by hand\n"
 	"    // (scrollRestoration 'manual'), (9, states) for what a document loaded in this one's place is handed, (10, handed,\n"
-	"    // traversed, whole) in that document, to take it (traversed: it is a step of the history gone to, not a reload; whole\n"
-	"    // false: only its scroll restoration mode).\n"
-	"    native.setJointHook(function (op, a, b, c) {\n"
+	"    // traversed, whole, at) in that document, to take it (traversed: it is a step of the history gone to, not a reload;\n"
+	"    // whole false: only its scroll restoration mode; at: the entry among those handed it is at, or -1).\n"
+	"    native.setJointHook(function (op, a, b, c, d) {\n"
 	"      var e;\n"
 	"      if (op === 3) {\n"
 	"        adoptRemote();\n"
@@ -4409,14 +4411,14 @@ static const char prelude_source_14[] =
 	"        return;\n"
 	"      }\n"
 	"      if (op === 7) return current + jointDone(true) + 1;\n"
-	"      if (op === 8) return entries[current].scrollMode === 'manual';\n"
+	"      if (op === 8) return entries[current].scrollMode === 'manual';\n";
+static const char prelude_source_15[] =
 	"      if (op === 9) return giveHistory(a === true);\n"
 	"      if (op === 10) {\n"
-	"        takeHistory(a, b === true ? 'traverse' : 'reload', c === true);\n"
+	"        takeHistory(a, b === true ? 'traverse' : 'reload', c === true, d);\n"
 	"        return;\n"
 	"      }\n"
-	"      e = findHandle(a);\n";
-static const char prelude_source_15[] =
+	"      e = findHandle(a);\n"
 	"      if (e && native.fullyActive()) traverse(function () { return findHandle(a); });\n"
 	"    });\n"
 	"    // History's steps over this window's session history.  A History object keeps its window's steps, so that a method of another\n"
@@ -4671,13 +4673,13 @@ static const char prelude_source_15[] =
 	"      carried = source || formData || post ? { __proto__: null, url: u, sourceElement: source || undefined, formData: formData, post: post } : null;\n"
 	"      // Entries and a body that cannot be handed over are not sent as a GET in their place.\n"
 	"      if (carried && !native.giveNavigation(w, carried) && (formData || post)) return false;\n"
-	"      // Whatever the navigation does with it, the window's next one is not this one.\n"
+	"      // Whatever the navigation does with it, the window's next one is not this one.\n";
+static const char prelude_source_16[] =
 	"      try { w.location.assign(u); } catch (e) { return false; } finally { if (carried) native.giveNavigation(w, null); }\n"
 	"      return true;\n"
 	"    }\n"
 	"    (function () {\n"
-	"      var nativeOpen = g.open;\n";
-static const char prelude_source_16[] =
+	"      var nativeOpen = g.open;\n"
 	"      def(g, 'open', function open() {\n"
 	"        var url = arguments[0], name = arguments[1], features = arguments[2];\n"
 	"        var w, u, out = { navigated: false };\n"
@@ -4957,14 +4959,14 @@ static const char prelude_source_16[] =
 	"        }\n"
 	"        begin(element, holder, key, name, delay, duration, iterations, paused);\n"
 	"        return;\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_17[] =
 	"      // The end of a layout: the animations it did not report are gone, and then the ones it named anew start.\n"
 	"      MAP_FOR_EACH(active, takeHolder);\n"
 	"      stopTaken();\n"
 	"      release();\n"
 	"    });\n"
-	"  })();\n";
-static const char prelude_source_17[] =
+	"  })();\n"
 	"  // CSS transition events (transitionrun, transitionstart, transitionend, transitioncancel): after each layout the page compares, natively, the value of\n"
 	"  // each property of the elements that have a transition with the one the layout before gave; only a property that changed calls this (op 1), and a layout\n"
 	"  // ends with a call (op 2) only while transitions run, to drop the ones whose property the layout no longer gives (no value is moved between: the events\n"
@@ -5225,12 +5227,12 @@ static const char prelude_source_17[] =
 	"          if (k === 'length') return 0;\n"
 	"          if (k === 'parent' || k === 'top' || k === 'opener') return null;\n"
 	"          if (k === 'location') return location(null);\n"
-	"          if (k === 'focus' || k === 'blur' || k === 'close') return viewNoop;\n"
+	"          if (k === 'focus' || k === 'blur' || k === 'close') return viewNoop;\n";
+static const char prelude_source_18[] =
 	"          if (k === 'then') return undefined;\n"
 	"          if (k === SYMBOL_TO_STRING_TAG) return 'Window';\n"
 	"          throw viewBlocked();\n"
-	"        }\n";
-static const char prelude_source_18[] =
+	"        }\n"
 	"        // Each trap asks for the window first; a proxy of another agent's window is copied at once, as later reads may run script.\n"
 	"        proxy = new SAFE_PROXY(OBJECT_CREATE(null), {\n"
 	"          __proto__: null,\n"
@@ -5492,9 +5494,9 @@ static const char prelude_source_18[] =
 	"    })();\n"
 	"    var activation = null;\n"
 	"    if (session) {\n"
-	"      try { activation = adoptSession(session); } catch (e) { entries = []; current = 0; docId = uuid(); classicState = null; activation = null; }\n"
-	"      // The step a frame of another agent left for a push is this document's to record (the frame's own queue to the top ended with it).\n";
+	"      try { activation = adoptSession(session); } catch (e) { entries = []; current = 0; docId = uuid(); classicState = null; activation = null; }\n";
 static const char prelude_source_19[] =
+	"      // The step a frame of another agent left for a push is this document's to record (the frame's own queue to the top ended with it).\n"
 	"      if (session[4]) jointRecord(session[4][0], session[4][1]);\n"
 	"    }\n"
 	"    if (!entries.length) {\n"
@@ -5770,9 +5772,9 @@ static const char prelude_source_19[] =
 	"    NAVIGATOR_STATE.plugins = function () { made(); return plugins; };\n"
 	"    NAVIGATOR_STATE.mimeTypes = function () { made(); return types; };\n"
 	"    // navigator.deviceMemory: the machine's memory in GiB as Chrome approximates it (undefined outside a secure context, its window's).\n"
-	"    NAVIGATOR_STATE.deviceMemory = function () { return secureContext() ? native.deviceMemory() : undefined; };\n"
-	"    OBJECT_DEFINE_PROPERTY(navigatorPrototype, 'plugins', {\n";
+	"    NAVIGATOR_STATE.deviceMemory = function () { return secureContext() ? native.deviceMemory() : undefined; };\n";
 static const char prelude_source_20[] =
+	"    OBJECT_DEFINE_PROPERTY(navigatorPrototype, 'plugins', {\n"
 	"      __proto__: null, get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get plugins() { return navigatorState(this).plugins(); } }, 'plugins').get,\n"
 	"      enumerable: true, configurable: true\n"
 	"    });\n"

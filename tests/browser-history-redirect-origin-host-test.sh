@@ -1,7 +1,9 @@
 #!/bin/sh
 # Checks that the history entries and states of a document are not handed to a document of another origin loaded for the
-# same step of the history: a step whose URL was redirected to another origin and then is not, and a document whose
-# sandbox comes or goes between two loads of its URL.  The same origin's are handed over.  Uses a local server on two ports.
+# same step of the history: a step a reload redirected to another origin (the step is then at the redirected URL, so that
+# Back comes to the other origin's document and its own entries, and the first URL is not loaded again), and a document
+# whose sandbox comes or goes between two loads of its URL.  The same origin's are handed over.  Uses a local server on
+# two ports.
 # Last line: browser-history-redirect-origin-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-history-redirect-origin-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -94,7 +96,7 @@ check() {
 	done
 }
 new='script next web null foreign 0'
-check redirect away a,ctrl+r,a,p,n,b,z,b,z "script away web null foreign 0,script other web null foreign 0,$new,script away web null foreign 0"
+check redirect away a,ctrl+r,a,p,n,b,z,b,z "script away web null foreign 0,script other web null foreign 0,$new,popstate other web first-other foreign 0"
 check boxed_reload boxed a,p,ctrl+r,z 'script boxed web null foreign 0,script boxed opaque null foreign 0'
 check boxed_back boxed a,n,b,z "script boxed web null foreign 0,$new,script boxed opaque null foreign 0"
 check unboxed_reload unboxed a,p,ctrl+r,z 'script unboxed opaque null foreign 0,script unboxed web null foreign 0'
