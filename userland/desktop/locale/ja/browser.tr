@@ -9,5 +9,13 @@ msg	Wait	待つ
 msg	Stop script	スクリプトを止める
 # userland/desktop/locale/browser.keys:8
 msg	this page	このページ
-# userland/desktop/browser/shell/tabs.c:470
+# userland/desktop/locale/browser.keys:10
+msg	{1} wants to read your clipboard	{1} がクリップボードの読み取りを求めています
+# userland/desktop/locale/browser.keys:11
+msg	Copied text and images will be given to this site.	コピーした文字と画像がこのサイトに渡ります。
+# userland/desktop/locale/browser.keys:12
+msg	Allow	許可
+# userland/desktop/locale/browser.keys:13
+msg	Block	ブロック
+# userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	新しいタブ

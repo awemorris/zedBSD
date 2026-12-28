@@ -513,6 +513,7 @@ static void shell_script_error(void *context, struct browser_view *view, int err
 static void shell_field(void *context, struct browser_view *view, int error, const float *caret);
 static void shell_authenticate(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
 static int shell_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
+static void shell_clipboard_asked(void *context, int error);
 static void shell_touch_round(struct shell_state *state);
 static int shell_wheel(struct shell_state *state, const struct shell_event *event, uint32_t modifiers);
 static void shell_wheel_hand(struct shell_state *state);
@@ -4234,6 +4235,7 @@ shell_surface_fallback(
 
 	/* The pages' requests that wait on this window are answered, as cancelled, and what was held on it is forgotten. */
 	shell_keys_abort(&state->keys, NULL);
+	shell_prompt_dismiss(&state->prompt, &state->render);
 	shell_clipboard_fail(&state->clipboard, state->window.kui);
 	shell_held_forget(state, SHELL_FORGET_ALL);
 
@@ -4485,8 +4487,9 @@ shell_release(
 			open->from_window = NULL;
 	}
 
-	/* The reads of the clipboard, whose pastes are let go while the window is there; the view hears no more of them. */
+	/* The reads of the clipboard, whose pastes are let go while the window is there; the view hears no more of them but the answer of a card that goes here. */
 	state->window.clipboard = NULL;
+	shell_prompt_dismiss(&state->prompt, &state->render);
 	shell_clipboard_close(&state->clipboard, state->window.kui);
 
 	/* The drawing thread, stopped before what it draws with goes, the row of tabs and the question it drew. */
@@ -4826,16 +4829,22 @@ shell_authenticate(
 	shell_keys_start(&state->keys, window, view, request);
 }
 
-/* The view's callback: the page writes the clipboard or a paste reads it, over the window the page is in. */
+/*
+ * The view's callback: the page writes the clipboard, a paste reads it, or a
+ * script asks to read it (the person is asked with the card), over the window
+ * the page is in.
+ */
 static int
 shell_clipboard(
 	void *context,
 	struct browser_view *view,
 	const struct browser_clipboard_request *request)
 {
+	struct browser_clipboard_request over;
 	struct shell_tab *tab;
 	struct shell_state *state;
 	int front;
+	int waiting;
 	int error;
 
 	/* A page not in front has not the keyboard: it can neither write the clipboard nor read it (ending a read is let through). */
@@ -4850,8 +4859,42 @@ shell_clipboard(
 	if (error != 0)
 		return error;
 
+	/* A read that waits for the person: nothing stays held on the page, and the card asks. */
+	if (request->operation == BROWSER_CLIPBOARD_ASK_READ) {
+		shell_page_release(state);
+		error = shell_prompt_clipboard(&state->prompt, view, &state->render, shell_clipboard_asked, state, shell_clock());
+		if (error != 0) {
+			/* Not asked: the read's place is freed, and the engine takes the error as its answer. */
+			memset(&over, 0, sizeof(over));
+			over.operation = BROWSER_CLIPBOARD_CANCEL;
+			over.id = request->id;
+			(void)shell_clipboard_ask(&state->clipboard, state->window.kui, view, &over);
+			return error;
+		}
+	}
+
+	/* The read the question was about was given up: the card goes. */
+	if (request->operation == BROWSER_CLIPBOARD_CANCEL) {
+		waiting = shell_clipboard_asking(&state->clipboard);
+		if (!waiting)
+			shell_prompt_dismiss(&state->prompt, &state->render);
+	}
+
 	/* Succeeded: the request is answered, or will be. */
 	return 0;
+}
+
+/* Takes the person's answer of the card that asked whether a page may read the clipboard. */
+static void
+shell_clipboard_asked(
+	void *context,
+	int error)
+{
+	struct shell_state *state;
+
+	/* The read that waits for it goes on, or is answered. */
+	state = context;
+	shell_clipboard_permit(&state->clipboard, state->window.kui, error);
 }
 
 /* Reports a string the view published, or "" before it published one. */

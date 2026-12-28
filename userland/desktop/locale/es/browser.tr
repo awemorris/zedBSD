@@ -9,5 +9,13 @@ msg	Wait	Esperar
 msg	Stop script	Detener script
 # userland/desktop/locale/browser.keys:8
 msg	this page	esta página
-# userland/desktop/browser/shell/tabs.c:470
+# userland/desktop/locale/browser.keys:10
+msg	{1} wants to read your clipboard	{1} quiere leer su portapapeles
+# userland/desktop/locale/browser.keys:11
+msg	Copied text and images will be given to this site.	El texto y las imágenes copiados se entregarán a este sitio.
+# userland/desktop/locale/browser.keys:12
+msg	Allow	Permitir
+# userland/desktop/locale/browser.keys:13
+msg	Block	Bloquear
+# userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	Nueva pestaña

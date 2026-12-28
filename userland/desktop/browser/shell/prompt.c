@@ -34,6 +34,13 @@
  * one button, OK, which Enter and Esc choose too.  It takes the input as the
  * question does.  The question comes first: the About card does not open
  * while it shows, and gives its place to it when a page stops responding.
+ *
+ * The same card asks whether a page's script may read the clipboard
+ * (shell_prompt_clipboard), with Allow (the main button) and Block.  It
+ * names the page's host and not its title, which the page chooses.  Enter
+ * chooses nothing on it, so that one typed at the page does not allow; Esc
+ * closes it with no answer; a press in the first half second is not taken.
+ * The answer is told exactly once as the card goes, however it goes.
  */
 
 #include "shell/internal.h"
@@ -72,6 +79,12 @@
 /* The longest page's name the explanation takes, in bytes. */
 #define PROMPT_NAME_MAX		96U
 
+/* The most lines the clipboard card's title takes, which names a host. */
+#define PROMPT_TITLE_LINES	3
+
+/* How long after the clipboard card came a press on it is not taken, in milliseconds. */
+#define PROMPT_ASK_GUARD_MS	500U
+
 /* The texts of the card, in English, which are the translations' keys (locale/browser.keys lists them). */
 enum prompt_text {
 	PROMPT_TEXT_TITLE,
@@ -79,19 +92,27 @@ enum prompt_text {
 	PROMPT_TEXT_WAIT,
 	PROMPT_TEXT_STOP,
 	PROMPT_TEXT_THIS_PAGE,
+	PROMPT_TEXT_CLIPBOARD_TITLE,
+	PROMPT_TEXT_CLIPBOARD_BODY,
+	PROMPT_TEXT_ALLOW,
+	PROMPT_TEXT_BLOCK,
 	PROMPT_TEXTS
 };
 
-/* The English of each text of the card ({1} the page's name, {2} the seconds). */
+/* The English of each text of the card ({1} the page's name or host, {2} the seconds). */
 static const char *const prompt_english[PROMPT_TEXTS] = {
 	"This page isn't responding",
 	"A script on {1} has been running for {2} seconds. You can wait for it or stop it.",
 	"Wait",
 	"Stop script",
-	"this page"
+	"this page",
+	"{1} wants to read your clipboard",
+	"Copied text and images will be given to this site.",
+	"Allow",
+	"Block"
 };
 
-/* What a drawing of the card says was chosen: nothing, Wait, or Stop script. */
+/* What a drawing of the card says was chosen: nothing, its main button (Wait, OK, Allow) or the other (Stop script, Block). */
 enum prompt_choice {
 	PROMPT_NONE,
 	PROMPT_WAIT,
@@ -110,6 +131,8 @@ static void prompt_finger(struct shell_prompt *prompt, struct browser_view *view
     uint64_t now_ms);
 static void prompt_finger_let_go(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render, uint64_t now_ms);
 static void prompt_name(struct browser_view *view, char *name, size_t size);
+static void prompt_host_name(struct browser_view *view, char *name, size_t size);
+static size_t prompt_host(const char *url, const char **host);
 static const char *prompt_tr(enum prompt_text text);
 static void prompt_fill(char *out, size_t size, const char *pattern, const char *first, const char *second);
 static int prompt_inside(const struct shell_prompt *prompt, int x, int y);
@@ -228,13 +251,13 @@ shell_prompt_round(
 	busy = browser_view_script_busy(view, &task, &milliseconds);
 	waiting = browser_view_input_waiting(view, &waited);
 	change = shell_unresponsive_step(&prompt->rule, busy, task, milliseconds, waiting, &timeout);
-	if (change == SHELL_UNRESPONSIVE_HIDE && !prompt->about)
+	if (change == SHELL_UNRESPONSIVE_HIDE && prompt->kind == SHELL_PROMPT_PAGE)
 		prompt_hide(prompt, render, "ended");
-	if (change == SHELL_UNRESPONSIVE_HIDE_INPUT && !prompt->about)
+	if (change == SHELL_UNRESPONSIVE_HIDE_INPUT && prompt->kind == SHELL_PROMPT_PAGE)
 		prompt_hide(prompt, render, "input-answered");
 	if (change == SHELL_UNRESPONSIVE_SHOW) {
-		/* The question takes the place of the card that shows: an older task's, or the About card. */
-		if (prompt->shown)
+		/* The question takes the place of the card that shows: an older task's, the About card, or the clipboard card (which its answer may bring back once). */
+		while (prompt->shown)
 			prompt_hide(prompt, render, "ended");
 		prompt->task = task;
 		prompt_show(prompt, view, render, milliseconds, waited, now_ms);
@@ -254,9 +277,10 @@ shell_prompt_round(
 }
 
 /*
- * Takes an input of the window while the question (or the About card)
- * shows: the pointer over the card to its buttons (over the rest of the
- * content it is dropped), and Enter and Esc to Wait (the About card's OK).
+ * Takes an input of the window while a card shows: the pointer over the card
+ * to its buttons (over the rest of the content it is dropped), and Enter and
+ * Esc to Wait (the About card's OK); on the clipboard card Enter does nothing
+ * and Esc closes it.
  * Returns 1 when the input was the card's (taken or dropped), 0 when the
  * window goes on with it (a key the shell's shortcuts may take, the focus,
  * a later start's location).
@@ -295,6 +319,9 @@ shell_prompt_input(
 
 		/* A left button over the card presses or lets go of what is under it. */
 		if (event->type == SHELL_EVENT_BUTTON && inside && event->button == SHELL_BUTTON_LEFT) {
+			/* A press just after the clipboard card came may be one meant for the page. */
+			if (prompt->kind == SHELL_PROMPT_CLIPBOARD && event->pressed && now_ms - prompt->shown_ms < PROMPT_ASK_GUARD_MS)
+				break;
 			pressed = kl_ui_pointer_button(prompt->ui, event->pressed, now_ms * 1000U);
 			if (pressed)
 				changed = 1;
@@ -314,6 +341,12 @@ shell_prompt_input(
 		/* Enter and Esc choose Wait; the other keys go to the shell's shortcuts. */
 		if (event->key != KL_KEY_ENTER && event->key != KL_KEY_ESC)
 			return 0;
+		if (prompt->kind == SHELL_PROMPT_CLIPBOARD) {
+			/* Enter chooses nothing; Esc closes with no answer. */
+			if (event->key == KL_KEY_ESC && event->pressed)
+				prompt_hide(prompt, render, "closed");
+			break;
+		}
 		if (event->pressed)
 			choice = PROMPT_WAIT;
 		break;
@@ -450,7 +483,7 @@ shell_prompt_about(
 		return;
 
 	/* The lines about the program, the name as the title, and the one button. */
-	prompt->about = 1;
+	prompt->kind = SHELL_PROMPT_ABOUT;
 	prompt->about_count = shell_about_lines(prompt->about_lines);
 	(void)snprintf(prompt->title, sizeof(prompt->title), "%s", prompt->about_lines[0]);
 	(void)snprintf(prompt->wait_label, sizeof(prompt->wait_label), "%s", "OK");
@@ -461,6 +494,85 @@ shell_prompt_about(
 	prompt->shown = 1;
 	(void)prompt_draw(prompt, render, now_ms);
 	prompt_about_line(prompt);
+}
+
+/*
+ * Asks in the card whether the page of a view may read the clipboard, naming
+ * its host.  The About card gives its place; while the question about a page
+ * that does not respond (or an earlier such card) shows, or without a font,
+ * nothing is asked and EPERM is returned.  asked is called exactly once, with
+ * context: 0 allowed, EACCES refused, ECANCELED when the card went without
+ * an answer.
+ *
+ * Returns 0 when the card shows, or EPERM.
+ */
+int
+shell_prompt_clipboard(
+	struct shell_prompt *prompt,
+	struct browser_view *view,
+	struct shell_render *render,
+	void (*asked)(void *context, int error),
+	void *context,
+	uint64_t now_ms)
+{
+	struct kl_rect allow;
+	struct kl_rect block;
+
+	/* A card that cannot be drawn asks nothing. */
+	if (prompt->ui == NULL)
+		return EPERM;
+
+	/* The question about a page comes first, and one card asks at a time. */
+	if (prompt->shown && prompt->kind != SHELL_PROMPT_ABOUT)
+		return EPERM;
+
+	/* The About card gives its place. */
+	prompt_hide(prompt, render, "replaced");
+
+	/* Who waits for the answer, which is "none" until a button is chosen. */
+	prompt->kind = SHELL_PROMPT_CLIPBOARD;
+	prompt->asked = asked;
+	prompt->asked_context = context;
+	prompt->asked_error = ECANCELED;
+	prompt->shown_ms = now_ms;
+
+	/* The host, the card's words and its place. */
+	prompt_host_name(view, prompt->name, sizeof(prompt->name));
+	prompt_compose(prompt);
+	prompt_layout(prompt);
+
+	/* The card, drawn with nothing under the pointer yet, and shown. */
+	(void)kl_ui_pointer_leave(prompt->ui);
+	prompt->shown = 1;
+	(void)prompt_draw(prompt, render, now_ms);
+
+	/* The line the tests read: the card and its buttons in the window, in its pixels. */
+	prompt_pixel_rect(prompt, &prompt->wait, &allow);
+	prompt_pixel_rect(prompt, &prompt->stop, &block);
+	printf("ZBROWSER ASK clipboard shown x=%d y=%d width=%d height=%d allow=%d,%d,%d,%d block=%d,%d,%d,%d\n", prompt->x,
+	    prompt->y, prompt->pixel_width, prompt->pixel_height, prompt->x + allow.x, prompt->y + allow.y, allow.width, allow.height,
+	    prompt->x + block.x, prompt->y + block.y, block.width, block.height);
+	fflush(stdout);
+
+	/* Succeeded: the person is asked. */
+	return 0;
+}
+
+/*
+ * Takes the clipboard card away, while it shows, with no answer (the read it
+ * asked for was given up, or its window goes); other cards stay.
+ */
+void
+shell_prompt_dismiss(
+	struct shell_prompt *prompt,
+	struct shell_render *render)
+{
+	/* Only the clipboard card. */
+	if (!prompt->shown || prompt->kind != SHELL_PROMPT_CLIPBOARD)
+		return;
+
+	/* It goes; the answer says that there was none. */
+	prompt_hide(prompt, render, "dismissed");
 }
 
 /*
@@ -515,7 +627,7 @@ shell_prompt_language(
 	struct shell_render *render)
 {
 	/* A question that shows, in the new words (the About card's words do not change). */
-	if (render == NULL || !prompt->shown || prompt->about)
+	if (render == NULL || !prompt->shown || prompt->kind == SHELL_PROMPT_ABOUT)
 		return;
 	prompt_compose(prompt);
 	prompt_layout(prompt);
@@ -533,10 +645,10 @@ shell_prompt_switch(
 	struct shell_render *render)
 {
 	/* The About card is not about a page. */
-	if (prompt->about)
+	if (prompt->kind == SHELL_PROMPT_ABOUT)
 		return;
 
-	/* The question and what its rule watched. */
+	/* The question (or the clipboard card) and what the rule watched. */
 	prompt_hide(prompt, render, "switched");
 	shell_unresponsive_init(&prompt->rule);
 }
@@ -595,13 +707,18 @@ prompt_show(
 	fflush(stdout);
 }
 
-/* Takes the card away, and says why in the line the tests read. */
+/* Takes the card away, says why in the line the tests read, and gives the clipboard card's answer. */
 static void
 prompt_hide(
 	struct shell_prompt *prompt,
 	struct shell_render *render,
 	const char *reason)
 {
+	void (*asked)(void *context, int error);
+	enum shell_prompt_kind kind;
+	void *context;
+	int error;
+
 	/* The drawing thread draws the page alone again. */
 	if (!prompt->shown)
 		return;
@@ -613,11 +730,28 @@ prompt_hide(
 	(void)kl_ui_pointer_cancel(prompt->ui);
 	shell_render_overlay(render, NULL, 0U, 0U);
 
+	/* No card is of a kind any more. */
+	kind = prompt->kind;
+	prompt->kind = SHELL_PROMPT_PAGE;
+
 	/* The About card's line. */
-	if (prompt->about) {
-		prompt->about = 0;
+	if (kind == SHELL_PROMPT_ABOUT) {
 		printf("ZBROWSER ABOUT hidden reason=%s\n", reason);
 		fflush(stdout);
+		return;
+	}
+
+	/* The clipboard card's line, and its answer last: what the answer does may show another card. */
+	if (kind == SHELL_PROMPT_CLIPBOARD) {
+		printf("ZBROWSER ASK clipboard hidden reason=%s\n", reason);
+		fflush(stdout);
+		asked = prompt->asked;
+		context = prompt->asked_context;
+		error = prompt->asked_error;
+		prompt->asked = NULL;
+		prompt->asked_context = NULL;
+		if (asked != NULL)
+			asked(context, error);
 		return;
 	}
 
@@ -640,7 +774,18 @@ prompt_answer(
 	int error;
 
 	/* The About card's button only takes it away: no task and no rule are about it. */
-	if (prompt->about) {
+	if (prompt->kind == SHELL_PROMPT_ABOUT) {
+		prompt_hide(prompt, render, "answered");
+		return;
+	}
+
+	/* Allow or Block: the answer goes with the card. */
+	if (prompt->kind == SHELL_PROMPT_CLIPBOARD) {
+		if (choice == PROMPT_STOP) {
+			prompt->asked_error = EACCES;
+		} else {
+			prompt->asked_error = 0;
+		}
 		prompt_hide(prompt, render, "answered");
 		return;
 	}
@@ -677,6 +822,15 @@ prompt_compose(
 	name = prompt->name;
 	if (name[0] == '\0')
 		name = prompt_tr(PROMPT_TEXT_THIS_PAGE);
+
+	/* The clipboard card's words, which name the host in the title. */
+	if (prompt->kind == SHELL_PROMPT_CLIPBOARD) {
+		prompt_fill(prompt->title, sizeof(prompt->title), prompt_tr(PROMPT_TEXT_CLIPBOARD_TITLE), name, "");
+		(void)snprintf(prompt->body, sizeof(prompt->body), "%s", prompt_tr(PROMPT_TEXT_CLIPBOARD_BODY));
+		(void)snprintf(prompt->wait_label, sizeof(prompt->wait_label), "%s", prompt_tr(PROMPT_TEXT_ALLOW));
+		(void)snprintf(prompt->stop_label, sizeof(prompt->stop_label), "%s", prompt_tr(PROMPT_TEXT_BLOCK));
+		return;
+	}
 	(void)snprintf(seconds, sizeof(seconds), "%u", (unsigned)prompt->seconds);
 	prompt_fill(prompt->body, sizeof(prompt->body), prompt_tr(PROMPT_TEXT_BODY), name, seconds);
 
@@ -714,9 +868,25 @@ prompt_layout(
 	if (width < PROMPT_WIDTH_MIN)
 		width = PROMPT_WIDTH_MIN;
 
+	/* The title is one line, cut where too long, but the clipboard card's, which names a host and takes the lines it needs. */
+	prompt->title_lines = 1;
+	if (prompt->kind == SHELL_PROMPT_CLIPBOARD) {
+		done = 0U;
+		for (lines = 0; prompt->title[done] != '\0' && lines < PROMPT_TITLE_LINES; lines++) {
+			length = kl_text_break(&prompt->text, prompt->title + done, PROMPT_TITLE_PX, 1, width - 2 * PROMPT_PAD);
+			if (length == 0U)
+				break;
+			done += length;
+			while (prompt->title[done] == ' ')
+				done++;
+		}
+		if (lines > 1)
+			prompt->title_lines = lines;
+	}
+
 	/* How many lines the explanation takes at that width; the About card's lines under its title are one each. */
 	done = 0U;
-	for (lines = 0; !prompt->about && prompt->body[done] != '\0' && lines < PROMPT_LINES; lines++) {
+	for (lines = 0; prompt->kind != SHELL_PROMPT_ABOUT && prompt->body[done] != '\0' && lines < PROMPT_LINES; lines++) {
 		length = kl_text_break(&prompt->text, prompt->body + done, PROMPT_BODY_PX, 0, width - 2 * PROMPT_PAD);
 		if (length == 0U)
 			break;
@@ -724,7 +894,7 @@ prompt_layout(
 		while (prompt->body[done] == ' ')
 			done++;
 	}
-	if (prompt->about)
+	if (prompt->kind == SHELL_PROMPT_ABOUT)
 		lines = (int)prompt->about_count - 1;
 	prompt->lines = lines;
 
@@ -732,8 +902,8 @@ prompt_layout(
 	theme = kl_theme_default();
 	kl_text_metrics(&prompt->text, PROMPT_TITLE_PX, &title);
 	prompt->width = width;
-	prompt->height = PROMPT_PAD + title.height + PROMPT_GAP + lines * PROMPT_BODY_LINE + 2 * PROMPT_GAP + theme->control_height +
-	    PROMPT_PAD;
+	prompt->height = PROMPT_PAD + prompt->title_lines * title.height + PROMPT_GAP + lines * PROMPT_BODY_LINE + 2 * PROMPT_GAP +
+	    theme->control_height + PROMPT_PAD;
 
 	/* Its size in pixels, and its place in the middle of the window (the drawing thread puts it there in its frame too). */
 	prompt->pixel_width = prompt_pixels(prompt, prompt->width);
@@ -745,7 +915,7 @@ prompt_layout(
 	if (prompt->y < 0)
 		prompt->y = 0;
 
-	/* The buttons from the right: Wait (the About card's OK), the main one, then Stop script. */
+	/* The buttons from the right: Wait (the About card's OK, the clipboard card's Allow), the main one, then Stop script (Block). */
 	memset(&style, 0, sizeof(style));
 	style.text = &prompt->text;
 	style.theme = theme;
@@ -827,14 +997,29 @@ prompt_draw(
 	/* The title, bold, on its line under the padding. */
 	kl_text_metrics(&prompt->text, PROMPT_TITLE_PX, &title);
 	kl_text_metrics(&prompt->text, PROMPT_BODY_PX, &body);
-	(void)kl_text_draw_fit(&prompt->text, &canvas, PROMPT_PAD, PROMPT_PAD + title.ascent, prompt->title, PROMPT_TITLE_PX, 1,
-	    prompt->width - 2 * PROMPT_PAD, theme->text);
+	if (prompt->kind == SHELL_PROMPT_CLIPBOARD) {
+		/* The clipboard card's title, broken into its lines. */
+		done = 0U;
+		for (line = 0; line < prompt->title_lines; line++) {
+			length = kl_text_break(&prompt->text, prompt->title + done, PROMPT_TITLE_PX, 1, prompt->width - 2 * PROMPT_PAD);
+			if (length == 0U)
+				break;
+			(void)kl_text_draw(&prompt->text, &canvas, PROMPT_PAD, PROMPT_PAD + line * title.height + title.ascent, prompt->title + done,
+			    length, PROMPT_TITLE_PX, 1, theme->text);
+			done += length;
+			while (prompt->title[done] == ' ')
+				done++;
+		}
+	} else {
+		(void)kl_text_draw_fit(&prompt->text, &canvas, PROMPT_PAD, PROMPT_PAD + title.ascent, prompt->title, PROMPT_TITLE_PX, 1,
+		    prompt->width - 2 * PROMPT_PAD, theme->text);
+	}
 
 	/* The explanation, broken into its lines under the title; the About card's lines are cut where they are too long. */
 	done = 0U;
-	top = PROMPT_PAD + title.height + PROMPT_GAP;
+	top = PROMPT_PAD + prompt->title_lines * title.height + PROMPT_GAP;
 	for (line = 0; line < prompt->lines; line++) {
-		if (prompt->about) {
+		if (prompt->kind == SHELL_PROMPT_ABOUT) {
 			baseline = top + line * PROMPT_BODY_LINE + (PROMPT_BODY_LINE - body.height) / 2 + body.ascent;
 			(void)kl_text_draw_fit(&prompt->text, &canvas, PROMPT_PAD, baseline, prompt->about_lines[line + 1], PROMPT_BODY_PX, 0,
 			    prompt->width - 2 * PROMPT_PAD, theme->text_secondary);
@@ -855,7 +1040,7 @@ prompt_draw(
 	choice = PROMPT_NONE;
 	kl_ui_begin(prompt->ui, now_ms * 1000U);
 	clicked = 0;
-	if (!prompt->about)
+	if (prompt->kind != SHELL_PROMPT_ABOUT)
 		clicked = kl_button(prompt->ui, &style, PROMPT_ID_STOP, &prompt->stop, prompt->stop_label, 0U);
 	if (clicked)
 		choice = PROMPT_STOP;
@@ -921,7 +1106,7 @@ prompt_about_line(
 	fflush(stdout);
 }
 
-/* Writes the page's name for the explanation: its title, else its location's host, else its location (empty: none). */
+/* Writes the name of the view's page for the question: its title, or its host where it has no title of its own. */
 static void
 prompt_name(
 	struct browser_view *view,
@@ -940,14 +1125,9 @@ prompt_name(
 	if (title != NULL && title[0] != '\0' && (url == NULL || strcmp(title, url) != 0)) {
 		(void)snprintf(name, size, "%s", title);
 	} else if (url != NULL) {
-		/* The host, between "//" and the path. */
-		host = strstr(url, "://");
-		length = 0U;
-		if (host != NULL) {
-			host += 3;
-			length = strcspn(host, "/?#");
-		}
-		if (host != NULL && length != 0U) {
+		/* The host, or the whole location where there is none. */
+		length = prompt_host(url, &host);
+		if (length != 0U) {
 			(void)snprintf(name, size, "%.*s", (int)length, host);
 		} else {
 			(void)snprintf(name, size, "%s", url);
@@ -962,6 +1142,76 @@ prompt_name(
 	while (length > 0U && ((unsigned char)name[length] & 0xc0U) == 0x80U)
 		length--;
 	name[length] = '\0';
+}
+
+/*
+ * Writes the host of the view's page for the clipboard card, "" where it has
+ * none.  A host too long for it keeps its end, which says whose it is.
+ */
+static void
+prompt_host_name(
+	struct browser_view *view,
+	char *name,
+	size_t size)
+{
+	const char *url;
+	const char *host;
+	size_t length;
+
+	/* The host of the location shown (the title is the page's words, and names nothing). */
+	name[0] = '\0';
+	url = browser_view_url(view);
+	if (url == NULL)
+		return;
+	length = prompt_host(url, &host);
+	if (length == 0U)
+		return;
+
+	/* A short one, whole. */
+	if (length <= PROMPT_NAME_MAX) {
+		(void)snprintf(name, size, "%.*s", (int)length, host);
+		return;
+	}
+
+	/* The end of a long one, from the start of a character, after an ellipsis (three bytes). */
+	host += length - (PROMPT_NAME_MAX - 3U);
+	length = PROMPT_NAME_MAX - 3U;
+	while (length > 0U && ((unsigned char)*host & 0xc0U) == 0x80U) {
+		host++;
+		length--;
+	}
+	(void)snprintf(name, size, "\xe2\x80\xa6%.*s", (int)length, host);
+}
+
+/* Finds the host (with its port) of a location, between "//" and the path and after any user's "@"; reports its length, 0 for none. */
+static size_t
+prompt_host(
+	const char *url,
+	const char **host)
+{
+	const char *start;
+	size_t length;
+	size_t index;
+
+	/* Without "//" there is no authority. */
+	start = strstr(url, "://");
+	if (start == NULL)
+		return 0U;
+	start += 3;
+	length = strcspn(start, "/?#");
+
+	/* What stands before the last "@" is a user's name, not the host. */
+	for (index = length; index > 0U; index--) {
+		if (start[index - 1U] == '@') {
+			start += index;
+			length -= index;
+			break;
+		}
+	}
+
+	/* Succeeded: the host and its length. */
+	*host = start;
+	return length;
 }
 
 /* Gives a text of the card in the language read (the English where there is no translation). */

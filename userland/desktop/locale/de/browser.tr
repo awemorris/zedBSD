@@ -9,5 +9,13 @@ msg	Wait	Warten
 msg	Stop script	Skript anhalten
 # userland/desktop/locale/browser.keys:8
 msg	this page	dieser Seite
-# userland/desktop/browser/shell/tabs.c:470
+# userland/desktop/locale/browser.keys:10
+msg	{1} wants to read your clipboard	Auf {1} soll die Zwischenablage gelesen werden
+# userland/desktop/locale/browser.keys:11
+msg	Copied text and images will be given to this site.	Kopierter Text und Bilder werden an diese Website weitergegeben.
+# userland/desktop/locale/browser.keys:12
+msg	Allow	Zulassen
+# userland/desktop/locale/browser.keys:13
+msg	Block	Blockieren
+# userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	Neuer Tab

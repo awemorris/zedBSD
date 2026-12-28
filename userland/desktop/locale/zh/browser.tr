@@ -9,5 +9,13 @@ msg	Wait	等待
 msg	Stop script	停止脚本
 # userland/desktop/locale/browser.keys:8
 msg	this page	此页面
-# userland/desktop/browser/shell/tabs.c:470
+# userland/desktop/locale/browser.keys:10
+msg	{1} wants to read your clipboard	{1} 想要读取您的剪贴板
+# userland/desktop/locale/browser.keys:11
+msg	Copied text and images will be given to this site.	复制的文字和图片将提供给此网站。
+# userland/desktop/locale/browser.keys:12
+msg	Allow	允许
+# userland/desktop/locale/browser.keys:13
+msg	Block	阻止
+# userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	新建标签页
