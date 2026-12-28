@@ -153,6 +153,9 @@ static int input_compare_stops(const struct input_stop *left, const struct input
 static int input_order(struct page *page, struct dom_document *document, struct input_stop *stops, size_t *count, int depth);
 static int input_scope_order(struct page *page, struct layout_tree *tree, struct dom_node *scope, struct input_stop *stops, size_t *count, int depth, int nesting);
 static int input_activate_control(struct page *page, struct dom_element *element, int space, struct wb_buffer *href, int *found);
+static int input_press_control(struct page *page, struct dom_element *element, int *canceled, int *changed);
+static int input_radio_stops(const struct input_stop *stops, size_t count, const struct dom_element *current, struct dom_element *element);
+static struct dom_element *input_radio_next(struct page *page, struct dom_element *element, int backward);
 static int input_activate_link(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
 static int input_click_activate(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found, int *activated);
 static int input_element_at(struct page *page, int x, int y, int deep, int make, struct dom_node **target, int *blank);
@@ -701,7 +704,8 @@ page_focus_pressed(
  * iframe that shows a frame of another agent is one stop: the focus goes into
  * that frame (focus_enter).  Past either end nothing is focused (*left is
  * set, for a frame that hands the focus back to its parent), and the next move
- * starts again from that end.
+ * starts again from that end.  The radio buttons of a group are one stop: the
+ * others are passed by (input_radio_stops).
  */
 int
 page_focus_move(
@@ -716,7 +720,9 @@ page_focus_move(
 	size_t count;
 	size_t index;
 	size_t place;
+	size_t next;
 	int remote;
+	int stops_here;
 	int error;
 
 	/* The room for the order's elements. */
@@ -750,23 +756,41 @@ page_focus_move(
 			place = index;
 	}
 
-	/* The next stop: from nothing, the first (or the last going back); past an end, nothing. */
-	chosen = NULL;
+	/*
+	 * The next stop: from nothing, the first (or the last going back); past an end, nothing.  Past the start the index
+	 * wraps to SIZE_MAX, which is past the end too.
+	 */
 	if (index == count && place != count) {
 		/* A document without its own stop: forward its first, back the one before it. */
 		if (!backward)
-			chosen = &stops[place];
-		else if (place > 0)
-			chosen = &stops[place - 1U];
-	} else if (count != 0 && index == count) {
-		if (backward)
-			chosen = &stops[count - 1U];
+			next = place;
 		else
-			chosen = &stops[0];
-	} else if (!backward && index + 1U < count) {
-		chosen = &stops[index + 1U];
-	} else if (backward && index > 0) {
-		chosen = &stops[index - 1U];
+			next = place - 1U;
+	} else if (index == count) {
+		if (backward)
+			next = count - 1U;
+		else
+			next = 0;
+	} else if (!backward) {
+		next = index + 1U;
+	} else {
+		next = index - 1U;
+	}
+
+	/* Radio buttons of a group that are not its stop are passed by. */
+	chosen = NULL;
+	while (next < count) {
+		stops_here = 1;
+		if (stops[next].document == NULL)
+			stops_here = input_radio_stops(stops, count, current, stops[next].element);
+		if (stops_here) {
+			chosen = &stops[next];
+			break;
+		}
+		if (backward)
+			next--;
+		else
+			next++;
 	}
 
 	/* The keyboard gives the focus now: a press that later leaves nothing focused does not make it the mouse's. */
@@ -3169,15 +3193,12 @@ input_activate_control(
 	struct wb_buffer *href,
 	int *found)
 {
-	struct bind_click_state state;
-	struct bind_mouse mouse;
 	int handled;
 	int canceled;
 	int pressable;
 	int picker;
 	int kind;
 	int error;
-	int ended;
 
 	/* A field submits its form as Enter in it does; so does Enter on a checkbox or a radio button, which does not change it. */
 	*found = 0;
@@ -3204,34 +3225,9 @@ input_activate_control(
 	if (kind == DOM_CONTROL_RADIO && dom_control_checked(element))
 		return 0;
 
-	/* What a checkbox or a radio button changes before the click stays while the listeners run. */
-	memset(&state, 0, sizeof(state));
-	error = vm_heap_add_root(page->heap, (struct vm_cell **)&state.element);
-	if (error != 0)
-		return error;
-	error = vm_heap_add_root(page->heap, (struct vm_cell **)&state.previous);
-	if (error != 0) {
-		vm_heap_remove_root(page->heap, (struct vm_cell **)&state.element);
-		return error;
-	}
-
-	/* The click, from the keyboard: no place and the main button; a checkbox or a radio button changes before its listeners, and back when one cancels it. */
+	/* The click, from the keyboard. */
 	canceled = 0;
-	error = bind_click_pre_activate(&state, element);
-	if (state.element != NULL)
-		page->focus_generation++;
-	memset(&mouse, 0, sizeof(mouse));
-	if (error == 0)
-		error = bind_fire_pointer_event(page_input_window(page, &element->node), &element->node, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, NULL, NULL, &canceled);
-	if (state.element != NULL) {
-		ended = bind_click_post_activate(page_input_window(page, &state.element->node), &state, error != 0 || canceled);
-		if (error == 0)
-			error = ended;
-		page->focus_generation++;
-	}
-	handled = state.element != NULL;
-	vm_heap_remove_root(page->heap, (struct vm_cell **)&state.previous);
-	vm_heap_remove_root(page->heap, (struct vm_cell **)&state.element);
+	error = input_press_control(page, element, &canceled, &handled);
 	if (error != 0)
 		return error;
 	if (canceled)
@@ -3254,6 +3250,285 @@ input_activate_control(
 		return error;
 
 	/* Succeeded: the control is activated. */
+	return 0;
+}
+
+/*
+ * Clicks a control from the keyboard, with no place and the main button: a checkbox or a radio button changes before
+ * the listeners of the click, and back when one cancels it.  *changed says one did (it then heard input and change).
+ */
+static int
+input_press_control(
+	struct page *page,
+	struct dom_element *element,
+	int *canceled,
+	int *changed)
+{
+	struct bind_click_state state;
+	struct bind_mouse mouse;
+	int error;
+	int ended;
+
+	/* What a checkbox or a radio button changes before the click stays while the listeners run. */
+	memset(&state, 0, sizeof(state));
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&state.element);
+	if (error != 0)
+		return error;
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&state.previous);
+	if (error != 0) {
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&state.element);
+		return error;
+	}
+
+	/* The click, around which a checkbox or a radio button changes. */
+	*canceled = 0;
+	error = bind_click_pre_activate(&state, element);
+	if (state.element != NULL)
+		page->focus_generation++;
+	memset(&mouse, 0, sizeof(mouse));
+	if (error == 0)
+		error = bind_fire_pointer_event(page_input_window(page, &element->node), &element->node, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, NULL, NULL, canceled);
+	if (state.element != NULL) {
+		ended = bind_click_post_activate(page_input_window(page, &state.element->node), &state, error != 0 || *canceled);
+		if (error == 0)
+			error = ended;
+		page->focus_generation++;
+	}
+	*changed = state.element != NULL;
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&state.previous);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&state.element);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the click is dispatched. */
+	return 0;
+}
+
+/*
+ * Tells whether Tab stops at an element of the order (stops).  A radio button with a name is one stop for its group:
+ * the checked one, else none while the focus is in the group, else the one of the group that had the focus last, else
+ * the one the move meets first.
+ */
+static int
+input_radio_stops(
+	const struct input_stop *stops,
+	size_t count,
+	const struct dom_element *current,
+	struct dom_element *element)
+{
+	const struct dom_control *control;
+	const struct dom_element *entered;
+	const struct vm_string *name;
+	uint64_t latest;
+	size_t index;
+	int radio;
+	int same;
+	int checked;
+
+	/* Every other element, and a radio button without a name, is a stop of its own. */
+	radio = dom_input_is_radio(element);
+	if (!radio)
+		return 1;
+	name = dom_attribute_ascii(element, "name");
+	if (name == NULL || name->length == 0)
+		return 1;
+
+	/* The group's buttons in the order: a checked one is the stop, else the one focused last is noted. */
+	entered = NULL;
+	latest = 0;
+	for (index = 0; index < count; index++) {
+		if (stops[index].document != NULL)
+			continue;
+		radio = dom_input_is_radio(stops[index].element);
+		if (!radio)
+			continue;
+		same = dom_input_same_radio_group(element, stops[index].element);
+		if (!same)
+			continue;
+		checked = dom_control_checked(stops[index].element);
+		if (checked)
+			return stops[index].element == element;
+		control = stops[index].element->control;
+		if (control != NULL && control->radio_entered > latest) {
+			latest = control->radio_entered;
+			entered = stops[index].element;
+		}
+	}
+
+	/* With the focus in the group, its other buttons are passed by. */
+	if (current != NULL) {
+		same = dom_input_same_radio_group(element, (struct dom_element *)current);
+		if (same)
+			return 0;
+	}
+	if (entered != NULL)
+		return entered == element;
+
+	/* Nothing to go by: the first one met. */
+	return 1;
+}
+
+/*
+ * Finds the radio button the arrows move to from element: the group's next (backward: previous) one in tree order that
+ * can take the focus, round the ends (NULL: there is no other).
+ */
+static struct dom_element *
+input_radio_next(
+	struct page *page,
+	struct dom_element *element,
+	int backward)
+{
+	struct dom_element *other;
+	struct dom_element *first;
+	struct dom_element *last;
+	struct dom_element *before;
+	struct dom_element *after;
+	struct dom_node *root;
+	struct dom_node *node;
+	int passed;
+	int same;
+	int takes;
+
+	/* The group's other buttons in the tree: the ends of them, and those just around the element. */
+	first = NULL;
+	last = NULL;
+	before = NULL;
+	after = NULL;
+	passed = 0;
+	root = dom_tree_root(&element->node);
+	for (node = root; node != NULL; node = input_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		other = (struct dom_element *)node;
+		if (other == element) {
+			passed = 1;
+			continue;
+		}
+		same = dom_input_same_radio_group(element, other);
+		if (!same)
+			continue;
+		takes = input_takes_focus(page, other, 1);
+		if (!takes)
+			continue;
+		if (first == NULL)
+			first = other;
+		last = other;
+		if (!passed)
+			before = other;
+		else if (after == NULL)
+			after = other;
+	}
+
+	/* The neighbour, else the other end. */
+	if (backward) {
+		if (before != NULL)
+			return before;
+		return last;
+	}
+	if (after != NULL)
+		return after;
+	return first;
+}
+
+/*
+ * What a key does to the radio button that has the focus: the arrows move the focus to the group's next or previous
+ * button, round its ends (Left and Right turn about in right-to-left text), and click it.  A key with Ctrl, Alt or
+ * Meta is left to the program.  *handled says whether the key was the button's: not when the group has no other one to
+ * go to (the page then scrolls).
+ */
+int
+page_radio_key(
+	struct page *page,
+	const char *key,
+	unsigned modifiers,
+	int *handled)
+{
+	struct dom_element *element;
+	struct dom_element *next;
+	struct css_style *style;
+	int canceled;
+	int changed;
+	int backward;
+	int sideways;
+	int radio;
+	int disabled;
+	int connected;
+	int error;
+
+	/* A key held with Ctrl, Alt or Meta is a command. */
+	*handled = 0;
+	if ((modifiers & (BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META)) != 0U)
+		return 0;
+
+	/* Only the four arrows move in a group. */
+	sideways = 0;
+	if (strcmp(key, "ArrowUp") == 0) {
+		backward = 1;
+	} else if (strcmp(key, "ArrowDown") == 0) {
+		backward = 0;
+	} else if (strcmp(key, "ArrowLeft") == 0) {
+		backward = 1;
+		sideways = 1;
+	} else if (strcmp(key, "ArrowRight") == 0) {
+		backward = 0;
+		sideways = 1;
+	} else {
+		return 0;
+	}
+
+	/* Only an enabled radio button with the focus takes them. */
+	element = page_focused_element(page);
+	if (element == NULL)
+		return 0;
+	radio = dom_input_is_radio(element);
+	if (!radio)
+		return 0;
+	disabled = page_input_disabled_around(&element->node);
+	if (disabled)
+		return 0;
+
+	/* In right-to-left text Left goes on and Right goes back. */
+	(void)page_layout_current(page);
+	if (sideways) {
+		style = malloc(sizeof(*style));
+		if (style == NULL)
+			return ENOMEM;
+		error = page_computed_style(page, element, style);
+		if (error == 0 && style->direction == CSS_DIRECTION_RTL)
+			backward = !backward;
+		free(style);
+		if (error != 0 && error != ENOENT)
+			return error;
+	}
+
+	/* The button to go to; none leaves the key to the page. */
+	next = input_radio_next(page, element, backward);
+	if (next == NULL)
+		return 0;
+	*handled = 1;
+
+	/* The listeners of blur and focus may take it out, so it stays a root while they run. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&next);
+	if (error != 0)
+		return error;
+
+	/* The focus, with its ring, and the button in view. */
+	page->focus_by_mouse = 0;
+	error = input_set_focus_in(page, next->node.document, next, 1);
+	if (error == 0) {
+		input_reveal(page);
+
+		/* The click, which checks it, even when a listener of the focus moved the focus on. */
+		connected = dom_is_connected(&next->node);
+		disabled = page_input_disabled_around(&next->node);
+		if (connected && !disabled)
+			error = input_press_control(page, next, &canceled, &changed);
+	}
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&next);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the key was the radio button's. */
 	return 0;
 }
 
@@ -3915,6 +4190,8 @@ input_move_focus(
 	int remote;
 	int hushed;
 	int blocked;
+	int radio;
+	struct dom_control *control;
 	long order;
 	int error;
 
@@ -4067,6 +4344,16 @@ input_move_focus(
 	/* No new element hears nothing more. */
 	if (element == NULL)
 		return 0;
+
+	/* A radio button keeps the number of the last time it had the focus (input_radio_stops). */
+	radio = dom_input_is_radio(element);
+	if (radio) {
+		control = dom_control_of(element);
+		if (control != NULL) {
+			page->radio_entered++;
+			control->radio_entered = page->radio_entered;
+		}
+	}
 
 	/* The new element has the focus while it hears of it. */
 	page->focused = element;

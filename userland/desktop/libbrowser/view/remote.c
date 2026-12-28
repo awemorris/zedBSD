@@ -6508,13 +6508,15 @@ remote_key(
 			return;
 	}
 
-	/* The focused text control, then a closed select or a slider, takes the text and the keys that are its own. */
+	/* The focused text control, then a closed select, a slider or a radio button, takes the text and the keys that are its own. */
 	handled = 0;
 	if (page_edit_key(page, entry->key, entry->code, entry->text, entry->modifiers, &handled) != 0 || handled)
 		return;
 	if (page_select_key(page, entry->key, entry->text, entry->modifiers, &handled) != 0 || handled)
 		return;
 	if (page_range_key(page, entry->key, entry->modifiers, &handled) != 0 || handled)
+		return;
+	if (page_radio_key(page, entry->key, entry->modifiers, &handled) != 0 || handled)
 		return;
 
 	/* The view's own action of the key, which the view does. */

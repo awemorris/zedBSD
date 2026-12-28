@@ -1345,6 +1345,8 @@ struct page {
 	void *focus_claim_context;
 	uint32_t focus_generation;
 	uint32_t painted_focus;
+	/* The last number given to a radio button that got the focus (struct dom_control radio_entered). */
+	uint64_t radio_entered;
 	/*
 	 * The input method's session (page_compose_session): the count it reports,
 	 * and what it was last made of: the document that had the focus (only
@@ -1975,6 +1977,7 @@ int page_range_touch_move(struct page *page, struct page_pointer_state *state, c
 int page_range_touch_up(struct page *page, struct page_pointer_state *state);
 unsigned page_range_pan(struct page *page, const struct dom_element *element, int x, int y);
 int page_range_key(struct page *page, const char *key, unsigned modifiers, int *handled);
+int page_radio_key(struct page *page, const char *key, unsigned modifiers, int *handled);
 int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_any(struct page *page);
 int page_focus_field(struct page *page, const char *token);
