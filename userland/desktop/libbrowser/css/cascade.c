@@ -331,6 +331,28 @@ struct cascade_custom_memo {
 	const struct css_custom *node;
 };
 
+/* How many places the memo of the lists that custom properties start from has (a power of two). */
+#define CASCADE_START_MEMO 512U
+
+/* One place of that memo: a list of the engine's and the list a child of an element with it starts from (list NULL: the place is free). */
+struct cascade_start_place {
+	const struct css_custom *list;
+	const struct css_custom *start;
+};
+
+/*
+ * What a lane (or the engine's own cascade) remembers of where the custom properties of children start: from the parent's list, the registered
+ * properties that do not inherit put back to their initial values.  It stands for one table of the registrations (serial); base, made
+ * when first asked (base_known), is the list of the initial values, and marks, one byte a registration, is used while a start is found.
+ */
+struct cascade_start_memo {
+	uint64_t serial;
+	int base_known;
+	const struct css_custom *base;
+	struct cascade_start_place places[CASCADE_START_MEMO];
+	unsigned char marks[];
+};
+
 /* One place of the engine's table of custom property nodes: the node (NULL: the place is free) and its hash. */
 struct cascade_custom_slot {
 	const struct css_custom *node;
@@ -747,6 +769,8 @@ struct cascade_work {
 	uint64_t lock_count;
 	/* The memo of the names looked up in the custom property lists, which a lane keeps of its own (cascade_custom_cached; NULL before the first). */
 	struct cascade_custom_memo *custom_memo;
+	/* The memo of the lists the custom properties start from, which a lane keeps of its own too (cascade_customs_start; NULL before the first). */
+	struct cascade_start_memo *start_memo;
 	/*
 	 * The texts the lane's cascades parsed while the engine was shared and its tables lacked them, for the lane's other
 	 * elements; the engine's tables get them when the lane closes (cascade_hints_give).
@@ -938,6 +962,8 @@ struct css_engine {
 	size_t custom_count;
 	/* The memo of the names looked up in those lists (cascade_custom_cached; NULL before the first). */
 	struct cascade_custom_memo *custom_memo;
+	/* The memo of the lists the custom properties start from (cascade_customs_start; NULL before the first). */
+	struct cascade_start_memo *start_memo;
 	/* Told of an element whose style came out different from the one kept (or that had none kept): the layout must be made again for it. */
 	void (*changed)(void *context, struct dom_element *element);
 	void *changed_context;
@@ -1072,6 +1098,18 @@ struct css_engine {
 	int layers_valid;
 	/* The @property rules of the sheets, in the order of the sheets (struct cascade_registration; the last that holds of a name wins). */
 	struct wb_vector registry;
+	/*
+	 * The registrations that hold now, made when first asked (registered_valid) and again after the list of sheets or the environment the
+	 * media queries are tested in changes.  registered lists the winning rule of each name, the last registered first;
+	 * registered_places is a table of open addressing (registered_capacity places, a power of two) over the addresses of their names,
+	 * a taken place holding a number in registered plus one.  registered_serial moves on with each table made.  A lane only reads them.
+	 */
+	const struct css_property_rule **registered;
+	size_t registered_count;
+	uint32_t *registered_places;
+	size_t registered_capacity;
+	uint64_t registered_serial;
+	int registered_valid;
 	/* What the layout's computing ahead learned of this engine's styles (css_engine_ahead_memo), and how many styles the engine's own cascade took from style sharing. */
 	struct css_ahead_memo ahead_memo;
 	uint64_t share_hit_count;
@@ -1485,6 +1523,10 @@ static void cascade_held_drop(struct css_engine *engine, const struct css_sheet 
 static void cascade_numbers_move(struct css_engine *engine, size_t from, size_t to);
 static size_t cascade_held_place(const struct cascade_held *held, size_t capacity, const struct css_sheet *sheet);
 static int cascade_registry_base(struct css_engine *engine, const struct css_custom **base);
+static int cascade_registry_make(struct css_engine *engine);
+static size_t cascade_registered_place(const struct css_engine *engine, const struct vm_string *name);
+static int cascade_custom_at_initial(const struct css_property_rule *rule, const struct css_custom *node);
+static int cascade_customs_start(struct css_engine *engine, const struct css_custom *list, const struct css_custom **start);
 static void cascade_custom_unset(struct css_engine *engine, const struct css_property_rule *rule, const struct css_custom *inherited, struct css_custom *node);
 static const struct css_property_rule *cascade_registration_find(const struct css_engine *engine, const struct vm_string *name);
 static int cascade_write_tokens(const struct css_token *tokens, size_t count, struct wb_units *out);
@@ -1895,6 +1937,7 @@ cascade_work_release(
 	free(work->filter);
 	free(work->scope_memo);
 	free(work->custom_memo);
+	free(work->start_memo);
 	free(work->dir_memo);
 	free(work->validity_memo);
 	work->filter = NULL;
@@ -1902,6 +1945,7 @@ cascade_work_release(
 	work->dir_memo = NULL;
 	work->validity_memo = NULL;
 	work->custom_memo = NULL;
+	work->start_memo = NULL;
 	cascade_hints_release(&work->hints[CASCADE_HINT_PRESENTATIONAL]);
 	cascade_hints_release(&work->hints[CASCADE_HINT_STYLE]);
 	cascade_hints_release(&work->hints[CASCADE_HINT_STYLE_QUIRKS]);
@@ -2137,6 +2181,8 @@ css_engine_destroy(
 	free(engine->tree_sheets);
 	free(engine->distinct);
 	wb_vector_release(&engine->registry);
+	free(engine->registered);
+	free(engine->registered_places);
 	wb_vector_release(&engine->layered);
 	wb_vector_release(&engine->layer_runs);
 	wb_vector_release(&engine->layer_ranks);
@@ -2170,6 +2216,7 @@ css_engine_destroy(
 	wb_vector_release(&engine->home->kept_names);
 	free(engine->home->custom_slots);
 	free(engine->home->custom_memo);
+	free(engine->home->start_memo);
 	if (engine->lanes_mutex != NULL) {
 		wb_mutex_destroy(engine->lanes_mutex);
 		free(engine->lanes_mutex);
@@ -2659,6 +2706,7 @@ css_engine_remove_scopes(
 	engine->features_valid = 0;
 	engine->share_names_valid = 0;
 	engine->trees_valid = 0;
+	engine->registered_valid = 0;
 	engine->share_epoch++;
 
 	/* Succeeded: the trees' sheets take no part in the cascade. */
@@ -2719,17 +2767,127 @@ cascade_registration_find(
 	const struct css_engine *engine,
 	const struct vm_string *name)
 {
-	const struct cascade_registration *registrations;
 	size_t index;
 
-	registrations = engine->registry.items;
-	for (index = engine->registry.count; index > 0; index--) {
-		if (registrations[index - 1U].rule->name != name && !vm_string_equal(registrations[index - 1U].rule->name, name))
-			continue;
-		if (cascade_registration_holds(engine, &registrations[index - 1U]))
-			return registrations[index - 1U].rule;
+	/* The name's place in the table of the ones that hold. */
+	index = cascade_registered_place(engine, name);
+	if (index == engine->registered_count)
+		return NULL;
+
+	/* Succeeded: the winning rule of the name. */
+	return engine->registered[index];
+}
+
+/*
+ * Makes the table of the registrations that hold now, unless it stands: for each name the last registration that holds.  Returns 0, or
+ * ENOMEM with the table made before kept and none standing.
+ */
+static int
+cascade_registry_make(
+	struct css_engine *engine)
+{
+	const struct cascade_registration *registrations;
+	const struct css_property_rule **registered;
+	const struct css_property_rule *rule;
+	uint32_t *places;
+	size_t capacity;
+	size_t count;
+	size_t place;
+	size_t index;
+	int holds;
+
+	/* It stands. */
+	if (engine->registered_valid)
+		return 0;
+
+	/* A lane only reads the table, which is made before any lane opens. */
+	assert(engine->work.ahead == 0);
+
+	/* The list is as long as there are registrations, and the places are at least twice as many; none is made for none. */
+	registered = NULL;
+	places = NULL;
+	capacity = 0U;
+	count = 0U;
+	if (engine->registry.count != 0) {
+		/* The places are a power of two. */
+		capacity = 16U;
+		while (capacity < engine->registry.count * 2U)
+			capacity *= 2U;
+
+		/* Takes both, or neither. */
+		registered = calloc(engine->registry.count, sizeof(*registered));
+		places = calloc(capacity, sizeof(*places));
+		if (registered == NULL || places == NULL) {
+			free(registered);
+			free(places);
+			return ENOMEM;
+		}
 	}
-	return NULL;
+
+	/* From the last to the first: a later registration of a name wins, and one that does not hold leaves the name to an earlier one. */
+	registrations = engine->registry.items;
+	for (index = engine->registry.count; index-- > 0;) {
+		rule = registrations[index].rule;
+
+		/* The name's place, or the free one it would take. */
+		place = cascade_pointer_place((uintptr_t)rule->name, capacity);
+		while (places[place] != 0U && registered[places[place] - 1U]->name != rule->name)
+			place = (place + 1U) & (capacity - 1U);
+
+		/* The name is taken by a later one. */
+		if (places[place] != 0U)
+			continue;
+
+		/* One that does not hold now is no registration. */
+		holds = cascade_registration_holds(engine, &registrations[index]);
+		if (!holds)
+			continue;
+
+		/* The next of the list. */
+		registered[count] = rule;
+		count++;
+		places[place] = (uint32_t)count;
+	}
+
+	/* The table takes the place of the one made before. */
+	free(engine->registered);
+	free(engine->registered_places);
+	engine->registered = registered;
+	engine->registered_count = count;
+	engine->registered_places = places;
+	engine->registered_capacity = capacity;
+	engine->registered_serial++;
+	engine->registered_valid = 1;
+
+	/* Succeeded: the table stands until the sheets or the media environment change. */
+	return 0;
+}
+
+/* The number in registered of the rule that holds of a name (an atom), or registered_count when the name is not registered. */
+static size_t
+cascade_registered_place(
+	const struct css_engine *engine,
+	const struct vm_string *name)
+{
+	size_t place;
+	size_t number;
+
+	/* The table was made for this cascade. */
+	assert(engine->registered_valid);
+	if (engine->registered_count == 0)
+		return 0;
+
+	/* Probes from the name's place; the names are atoms, so their addresses tell them apart. */
+	place = cascade_pointer_place((uintptr_t)name, engine->registered_capacity);
+	while (engine->registered_places[place] != 0U) {
+		number = engine->registered_places[place] - 1U;
+		if (engine->registered[number]->name == name)
+			return number;
+		place = (place + 1U) & (engine->registered_capacity - 1U);
+	}
+
+	/* Not registered. */
+	return engine->registered_count;
 }
 
 /*
@@ -2843,6 +3001,7 @@ css_engine_add_layered(
 		engine->features_valid = 0;
 		engine->share_names_valid = 0;
 		engine->trees_valid = 0;
+		engine->registered_valid = 0;
 		engine->share_epoch++;
 		error = wb_vector_push(&engine->sheets, &entry);
 	}
@@ -3051,6 +3210,7 @@ css_engine_set_owner(
 	sheets[engine->sheets.count - 1U].owner = owner;
 	sheets[engine->sheets.count - 1U].scope = owner != NULL ? cascade_tree_scope(owner) : NULL;
 	engine->trees_valid = 0;
+	engine->registered_valid = 0;
 	engine->share_epoch++;
 }
 
@@ -3191,6 +3351,7 @@ css_engine_set_owner_from(
 		sheets[index].scope = owner != NULL ? cascade_tree_scope(owner) : NULL;
 	}
 	engine->trees_valid = 0;
+	engine->registered_valid = 0;
 	engine->share_epoch++;
 }
 
@@ -3207,6 +3368,7 @@ css_engine_set_scope(
 	sheets = engine->sheets.items;
 	sheets[engine->sheets.count - 1U].scope = scope;
 	engine->trees_valid = 0;
+	engine->registered_valid = 0;
 	engine->share_epoch++;
 }
 
@@ -4983,11 +5145,14 @@ css_lane_open(
 	struct css_lane *opened;
 	int error;
 
-	/* The order of the layers and the sheets by tree, which the lanes only read. */
+	/* The order of the layers, the sheets by tree and the registrations that hold, which the lanes only read. */
 	error = cascade_layers_order(engine);
 	if (error != 0)
 		return error;
 	error = cascade_trees_make(engine);
+	if (error != 0)
+		return error;
+	error = cascade_registry_make(engine);
 	if (error != 0)
 		return error;
 
@@ -7223,10 +7388,12 @@ cascade_compute(
 	engine->work.pseudo_wanted = pseudo;
 	engine->work.pseudo_seen = 0;
 	engine->work.pseudo_rules_seen = 0U;
-	/* The order of the layers comes first: the matching rules are weighed by it.  The sheets by tree tell which are tried. */
+	/* The order of the layers comes first: the matching rules are weighed by it.  The sheets by tree tell which are tried, and the registrations that hold are found for the custom properties. */
 	error = cascade_layers_order(engine);
 	if (error == 0)
 		error = cascade_trees_make(engine);
+	if (error == 0)
+		error = cascade_registry_make(engine);
 	if (error == 0)
 		error = cascade_collect(engine, element, &list, &scratch);
 	if (engine->work.times != NULL) {
@@ -13126,18 +13293,17 @@ cascade_registry_base(
 	struct css_engine *engine,
 	const struct css_custom **base)
 {
-	const struct cascade_registration *registrations;
 	const struct css_property_rule *rule;
 	struct css_custom draft;
 	const struct css_custom *kept;
 	size_t index;
 	int error;
 
+	/* The registrations that hold, in the order they were registered. */
 	kept = NULL;
-	registrations = engine->registry.items;
-	for (index = 0; index < engine->registry.count; index++) {
-		rule = registrations[index].rule;
-		if (rule->initial_count == 0 || cascade_registration_find(engine, rule->name) != rule)
+	for (index = engine->registered_count; index-- > 0;) {
+		rule = engine->registered[index];
+		if (rule->initial_count == 0)
 			continue;
 		memset(&draft, 0, sizeof(draft));
 		draft.name = rule->name;
@@ -13149,6 +13315,137 @@ cascade_registry_base(
 			return error;
 	}
 	*base = kept;
+	return 0;
+}
+
+/* Tells whether a node of a registered custom property holds what the property has unset: its initial value, or nothing when it has none. */
+static int
+cascade_custom_at_initial(
+	const struct css_property_rule *rule,
+	const struct css_custom *node)
+{
+	/* A property with no initial value is unset when it is invalid. */
+	if (rule->initial_count == 0)
+		return node->invalid;
+
+	/* Otherwise it is unset when it is valid and holds the initial tokens. */
+	return !node->invalid && node->count == rule->initial_count && cascade_tokens_same(node->tokens, rule->initial, rule->initial_count);
+}
+
+/*
+ * Gives the list a child of an element with a list (NULL: none) starts its custom properties from: the list with the registered ones that do not
+ * inherit put back to their initial values (the list itself when none differs).  The answer is one of the engine's lists and depends only on the
+ * list and the table of registrations, so it is kept in a memo.  A list found to be its own start ends the walk of the lists built on it: only the
+ * names in front of it can differ.  A page with no registration costs nothing.
+ */
+static int
+cascade_customs_start(
+	struct css_engine *engine,
+	const struct css_custom *list,
+	const struct css_custom **start)
+{
+	struct cascade_start_memo **memo;
+	struct cascade_start_memo *held;
+	struct cascade_start_place *slot;
+	const struct css_property_rule *rule;
+	const struct css_custom *node;
+	const struct css_custom *kept;
+	struct css_custom draft;
+	size_t number;
+	size_t index;
+	int whole;
+	int error;
+
+	/* With nothing registered the child starts from the parent's list. */
+	*start = list;
+	if (engine->registered_count == 0)
+		return 0;
+
+	/* The engine's memo, or the lane's own (the engine's is written at every answer), made for the table that stands. */
+	memo = &engine->home->start_memo;
+	if (engine->work.ahead != 0)
+		memo = &engine->work.start_memo;
+	if (*memo == NULL || (*memo)->serial != engine->registered_serial) {
+		free(*memo);
+		*memo = calloc(1, sizeof(**memo) + engine->registered_count);
+		if (*memo == NULL)
+			return ENOMEM;
+		(*memo)->serial = engine->registered_serial;
+	}
+	held = *memo;
+
+	/* The initial values, made once for the table. */
+	if (!held->base_known) {
+		error = cascade_registry_base(engine, &held->base);
+		if (error != 0)
+			return error;
+		held->base_known = 1;
+	}
+
+	/* An element with no parent, or with the initial values, starts from them. */
+	if (list == NULL || list == held->base) {
+		*start = held->base;
+		return 0;
+	}
+
+	/* A list met before has its answer. */
+	slot = &held->places[cascade_pointer_place((uintptr_t)list, CASCADE_START_MEMO)];
+	if (slot->list == list) {
+		*start = slot->start;
+		return 0;
+	}
+
+	/*
+	 * Walks the list from its front, noting for each registered name whether its first node holds the initial value (1) or another (2), until the
+	 * initial values or a list that is its own start: what is behind is at the initial values.
+	 */
+	memset(held->marks, 0, engine->registered_count);
+	for (node = list; node != NULL && node != held->base; node = node->next) {
+		slot = &held->places[cascade_pointer_place((uintptr_t)node, CASCADE_START_MEMO)];
+		if (slot->list == node && slot->start == node)
+			break;
+
+		/* Only the first node of a registered name counts. */
+		number = cascade_registered_place(engine, node->name);
+		if (number == engine->registered_count || held->marks[number] != 0U)
+			continue;
+		held->marks[number] = cascade_custom_at_initial(engine->registered[number], node) ? 1U : 2U;
+	}
+
+	/* A walk to the end that never met the initial values (a list made before the table) has to give the names it did not see theirs. */
+	whole = node == NULL && held->base != NULL;
+
+	/* Puts the initial value of each that differs in front, in the order they were registered. */
+	kept = list;
+	for (index = engine->registered_count; index-- > 0;) {
+		rule = engine->registered[index];
+		if (rule->inherits)
+			continue;
+		if (held->marks[index] != 2U && !(whole && held->marks[index] == 0U && rule->initial_count != 0))
+			continue;
+
+		/* A node of the initial value (invalid when there is none). */
+		memset(&draft, 0, sizeof(draft));
+		draft.name = rule->name;
+		draft.tokens = rule->initial;
+		draft.count = rule->initial_count;
+		draft.invalid = rule->initial_count == 0;
+		draft.next = kept;
+		error = cascade_custom_intern(engine, &draft, &kept);
+		if (error != 0)
+			return error;
+	}
+
+	/* The answer is kept for the list, and it is its own start. */
+	slot = &held->places[cascade_pointer_place((uintptr_t)list, CASCADE_START_MEMO)];
+	slot->list = list;
+	slot->start = kept;
+	slot = &held->places[cascade_pointer_place((uintptr_t)kept, CASCADE_START_MEMO)];
+	slot->list = kept;
+	slot->start = kept;
+
+	/* Succeeded: the list the child starts from. */
+	*start = kept;
 	return 0;
 }
 
@@ -13176,11 +13473,12 @@ cascade_custom_unset(
 }
 
 /*
- * Gives the element its custom properties: its parent's list, with the
+ * Gives the element its custom properties: the list it starts from (its parent's,
+ * with the registered ones that do not inherit at their initial values), with the
  * ones it declares in front (the last declaration of a name found first),
  * each with its var() references replaced; a property whose references
  * cannot be replaced is invalid.  The element's nodes are first made in a
- * draft arena; then, one by one from the parent's list on, each is replaced
+ * draft arena; then, one by one from the starting list on, each is replaced
  * by the node of the engine's arena that has the same content and the same
  * next node, or made there when there is none.  An element that is styled
  * again to the same properties so gets the same list.
@@ -13193,20 +13491,26 @@ cascade_customs(
 	size_t count)
 {
 	const struct css_custom *inherited;
+	const struct css_custom *start;
 	struct wb_arena drafts;
 	struct wb_vector owned;
 	struct wb_vector made;
 	struct wb_vector tokens;
 	int error;
 
-	/* The buffers of the work; an element with no parent starts from the initial values of the registered custom properties. */
+	/*
+	 * The element's own properties go on the list it starts from, which is its parent's with the registered ones that do not inherit back at their
+	 * initial values; the parent's own list is what inherit and unset take (an element with no parent has the initial values for it).
+	 */
+	error = cascade_customs_start(engine, style->custom, &start);
+	if (error != 0)
+		return error;
 	inherited = style->custom;
-	if (inherited == NULL && engine->registry.count != 0) {
-		error = cascade_registry_base(engine, &inherited);
-		if (error != 0)
-			return error;
-		style->custom = inherited;
-	}
+	if (inherited == NULL)
+		inherited = start;
+	style->custom = start;
+
+	/* The buffers of the work. */
 	wb_arena_init(&drafts, 0);
 	wb_vector_init(&owned, sizeof(struct css_custom *));
 	wb_vector_init(&made, sizeof(struct css_custom *));
@@ -13310,45 +13614,22 @@ cascade_customs_make(
 	struct wb_vector *tokens)
 {
 	const struct css_custom *kept;
+	const struct css_custom *start;
 	struct css_custom *node;
 	struct css_custom **own;
 	struct css_custom **drafted;
 	struct css_token *copy;
 	const struct css_declaration *shown;
-	const struct cascade_registration *registrations;
 	const struct css_property_rule *rule;
-	const struct css_custom *parent;
 	size_t index;
 	size_t at;
 	int held;
 	int error;
 
-	/* A registered property that does not inherit takes its initial value where the parent's is another. */
-	registrations = engine->registry.items;
-	for (index = 0; index < engine->registry.count; index++) {
-		rule = registrations[index].rule;
-		if (rule->inherits || cascade_registration_find(engine, rule->name) != rule)
-			continue;
-		parent = cascade_custom_first(engine, inherited, rule->name);
-		if (parent == NULL ? rule->initial_count == 0 :
-		    (rule->initial_count == 0 ? parent->invalid :
-		    !parent->invalid && parent->count == rule->initial_count && cascade_tokens_same(parent->tokens, rule->initial, rule->initial_count)))
-			continue;
-		node = wb_arena_zalloc(drafts, sizeof(*node));
-		if (node == NULL)
-			return ENOMEM;
-		node->name = rule->name;
-		node->tokens = rule->initial;
-		node->count = rule->initial_count;
-		node->invalid = rule->initial_count == 0;
-		node->next = style->custom;
-		style->custom = node;
-		error = wb_vector_push(made, &node);
-		if (error != 0)
-			return ENOMEM;
-	}
+	/* The list the element's own properties go on (cascade_customs_start). */
+	start = style->custom;
 
-	/* The element's own properties go in front of the inherited list, in cascade order. */
+	/* The element's own properties go in front of that list, in cascade order. */
 	for (index = 0; index < count; index++) {
 		if (matches[index].declaration->property != CSS_PROP_CUSTOM)
 			continue;
@@ -13374,8 +13655,8 @@ cascade_customs_make(
 			return error;
 	}
 
-	/* An element that declares none shares its parent's list. */
-	if (style->custom == inherited)
+	/* An element that declares none shares the list it starts from. */
+	if (style->custom == start)
 		return 0;
 
 	/* Each own property's tokens, with their references replaced, copied into the draft arena. */
@@ -13383,7 +13664,7 @@ cascade_customs_make(
 	for (index = 0; index < owned->count; index++) {
 		node = own[index];
 		wb_vector_clear(tokens);
-		error = cascade_substitute(engine, style->custom, inherited, node->tokens, node->count, 0, drafts, tokens);
+		error = cascade_substitute(engine, style->custom, start, node->tokens, node->count, 0, drafts, tokens);
 		if (error == ENOMEM)
 			return error;
 
@@ -13414,9 +13695,9 @@ cascade_customs_make(
 		node->count = tokens->count;
 	}
 
-	/* The nodes of the engine's arena, from the parent's list on: the first draft is next to it, each next is the one before. */
+	/* The nodes of the engine's arena, from the starting list on: the first draft is next to it, each next is the one before. */
 	drafted = made->items;
-	kept = inherited;
+	kept = start;
 	for (index = 0; index < made->count; index++) {
 		drafted[index]->next = kept;
 		error = cascade_custom_intern(engine, drafted[index], &kept);
@@ -21634,8 +21915,9 @@ cascade_style_forget(
 	/* The styles the entries of the shared styles stand for, and the tokens, go with them. */
 	engine->share_epoch++;
 
-	/* The environment the media queries are tested in may be another, and with it the layers that are named. */
+	/* The environment the media queries are tested in may be another, and with it the layers that are named and the registrations that hold. */
 	engine->layers_valid = 0;
+	engine->registered_valid = 0;
 
 	/* Nothing is kept for any element: the walk that brings styles current visits them all. */
 	engine->restyle_whole = 1;

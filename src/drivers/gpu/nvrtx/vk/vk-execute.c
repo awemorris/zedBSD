@@ -662,6 +662,9 @@ nvrtx_vk_execute(
 	kern_memset(state, 0, sizeof(*state));
 	state->push_bytes = command->push_bytes;
 
+	/* A status query opened by an earlier command buffer's execution is not open here. */
+	session->video_open_pool = NULL;
+
 	/*
 	 * A push buffer begun before and never submitted (its command buffer
 	 * failed) is begun again in its place; else one goes on after the last

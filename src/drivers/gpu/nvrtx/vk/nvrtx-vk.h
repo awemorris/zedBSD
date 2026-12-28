@@ -45,6 +45,7 @@
 
 struct nvrtx_vk_object;
 struct nvrtx_vk_execute;
+struct video_pool;
 
 /*
  * One executor session.
@@ -79,6 +80,14 @@ struct nvrtx_vk_session {
 	uint32_t queue_ran;
 	uint32_t queue_accepted;
 	uint32_t gpu_sends;
+	/*
+	 * The status query a coding scope has open while the session's command
+	 * buffers run (vk-video.c): its pool's payload, or NULL, and its query.
+	 * It is the session's own because a decode lets other sessions'
+	 * commands run while it waits.
+	 */
+	struct video_pool *video_open_pool;
+	uint32_t video_open_query;
 };
 
 /*

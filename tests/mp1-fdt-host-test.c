@@ -6,7 +6,7 @@
  */
 
 /*
- * Host check of the Moonphaser SoC v1 device tree (lumiere-gpu's
+ * Host check of the Moonphaser SoC v1 device tree (moonphaser-soc's
  * fw/mp1-bootloader/dts/mp1.dts).
  *
  * The tree is read by the two readers the kernel uses, the riscv64 HAL's

@@ -424,6 +424,16 @@ struct bind_window {
 	int document_parser_close;
 	/* The document's parser was aborted: from then on its document.open and document.write do nothing. */
 	int parser_aborted;
+	/*
+	 * A frame's stream a script opened and closed, whose document's load its element has not heard: 0: none; 1: closed,
+	 * the next scan of the page's frames makes a task that fires it; 2: the page holds the load that fires the
+	 * document's events (that task, or the load under way of the document the stream replaced).
+	 */
+	int stream_ended;
+	/* How many streams scripts opened for this window's documents (a script that sees it change knows one did). */
+	unsigned stream_opens;
+	/* The stream was opened in a listener of a load of this document or its element: it ends at DOMContentLoaded, with no load. */
+	int stream_quiet;
 	/* How many of the window's beforeunload, pagehide, visibilitychange (to hidden) and unload events are being dispatched (the document's unload counter). */
 	unsigned unload_depth;
 	/* How many of a frame's scripts that run after its parse are running: a write of theirs has no insertion point and is ignored. */
@@ -752,6 +762,9 @@ struct bind_window {
 	struct vm_cell *composition_range;
 	/* The writes of the clipboard the window's scripts wait for (clipboard.c). */
 	struct bind_clipboard_pending *clipboard_writes;
+
+	/* Where clipboardLeave puts what a copy's listener left, while the data of an event ends (NULL otherwise; clipboard.c). */
+	struct bind_clipboard_data *clipboard_left;
 	/* What the script asks of the window's full screen and the view has not taken yet: 0 nothing, 1 go fullscreen, 2 leave it. */
 	int fullscreen_request;
 	/* Whether an enter the view took is not answered yet (the program has not told PAGE or REFUSED). */
@@ -1409,6 +1422,12 @@ int bind_port_adopt(struct vm_realm *realm, vm_value this_value, const vm_value 
 void bind_port_forget(struct bind_window *window);
 int bind_run_inline_script(struct bind_window *window, struct dom_element *script);
 int bind_run_inline_script_at(struct bind_window *window, struct dom_element *script, uint32_t line, uint32_t column);
+/*
+ * Around a script that a script-created parser stopped at and waited for: it runs between the two with the parser's
+ * insertion point where the parser stopped, and the parser goes on after it (and ends its input when a close waits).
+ */
+void bind_stream_script_begin(struct bind_window *window);
+int bind_stream_script_end(struct bind_window *window);
 int bind_reflection_base(struct dom_document *document, struct net_url *base);
 /* The realm's check of a string made into code (eval, Function): throws an EvalError when the Content-Security-Policy refuses it. */
 int bind_csp_compile_strings(struct vm_realm *realm, const struct vm_string *source);
@@ -2046,7 +2065,7 @@ void bind_image_bitmap_detach(struct vm_heap *heap, struct bind_image_bitmap *im
 int bind_image_bitmap_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the Media Source Extensions natives (mseAttach, mseAppend, ...) to the object the prelude is given (mse.c). */
 int bind_mse_natives(struct vm_realm *realm, struct vm_object *natives);
-/* Adds the clipboard's natives (setClipboardHook, clipboardWrite, clipboardCommand, clipboardSelected) to the object the prelude is given (clipboard.c). */
+/* Adds the clipboard's natives (setClipboardHook, clipboardWrite, clipboardRefusal, clipboardLeave, clipboardCommand, clipboardSelected) to the object the prelude is given (clipboard.c). */
 int bind_clipboard_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Lets go of the writes of the clipboard a window's scripts wait for, as the window goes: their promises never settle. */
 void bind_clipboard_end(struct bind_window *window);

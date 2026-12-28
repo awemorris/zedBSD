@@ -736,6 +736,9 @@ window_text(
 		return;
 	(void)snprintf(input->text, sizeof(input->text), "%s", event->text);
 	input->before = event->before;
+	input->begin = event->begin;
+	input->end = event->end;
+	input->code = event->code;
 }
 
 /* Turns a place or a distance in the window's pixels into units (the same at 100 %). */

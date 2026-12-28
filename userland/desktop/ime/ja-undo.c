@@ -311,9 +311,9 @@ ja_core_undo(
 	if (record->unit_count + core->unit_count - record->rest_count > JA_UNITS_MAX)
 		return false;
 
-	/* The application must be able to show it all: what is shown now, and the commit's text. */
+	/* It must fit one message: what is shown now, and the commit's text. */
 	ja_core_output(core, out);
-	if (out->preedit_length + record->given_length > JA_UNDO_SHOWN_MAX)
+	if (out->preedit_length + record->given_length >= IME_TEXT_MAX)
 		return false;
 
 	/* Memory is taken before anything changes. */

@@ -654,7 +654,7 @@ test_memory_make(
 		return ENOMEM;
 	for (page = 0U; page < count; page++)
 		pages[page] = hole.dma.device_address + (uint64_t)page * NVRTX_GSP_PAGE_SIZE;
-	hole_error = nvrtx_work_map_system(gpu, pages, count, &hole_va);
+	hole_error = nvrtx_space_map_system(gpu, &gpu->work.space, pages, count, NVRTX_SPACE_WRITE, &hole_va);
 	kern_free(pages);
 
 	/* Makes and maps each buffer in turn. */
@@ -680,7 +680,7 @@ test_memory_make(
 			pages[page] = memory->buffer.dma.device_address + (uint64_t)page * NVRTX_GSP_PAGE_SIZE;
 
 		/* Maps the pages into the work space. */
-		error = nvrtx_work_map_system(gpu, pages, count, &memory->va);
+		error = nvrtx_space_map_system(gpu, &gpu->work.space, pages, count, NVRTX_SPACE_WRITE, &memory->va);
 		kern_free(pages);
 		if (error != 0) {
 			/* Memory that may stay mapped is not given back. */
@@ -713,7 +713,7 @@ test_memory_make(
 		kern_memset(memory->bo_cpu, 0, memory->buffer.dma.size);
 
 		/* Maps the twin into the work space. */
-		error = nvrtx_work_map_vram(gpu, memory->bo.vram, memory->bo.size, &memory->bo_va);
+		error = nvrtx_space_map_vram(gpu, &gpu->work.space, memory->bo.vram, memory->bo.size, NVRTX_SPACE_WRITE, &memory->bo_va);
 		if (error != 0) {
 			/* VRAM that may stay mapped is not given back. */
 			if (error == EBUSY)
@@ -728,7 +728,7 @@ test_memory_make(
 
 	/* Gives the run above the first buffer back, so nothing is mapped there. */
 	if (hole_error == 0) {
-		hole_error = nvrtx_work_unmap(gpu, hole_va, TEST_HOLE_BYTES);
+		hole_error = nvrtx_space_unmap(gpu, &gpu->work.space, hole_va, TEST_HOLE_BYTES);
 		nvrtx_stage_mark("nvenc-test: the run %llx above the first input (%llx) is free (%d)", (unsigned long long)hole_va,
 		    (unsigned long long)state->memory[TEST_INPUT_I].va, hole_error);
 	}
@@ -755,7 +755,7 @@ test_memory_free(
 
 		/* Gives the addresses back; on a failure the memory stays, as the work space may still name it. */
 		if (memory->mapped != 0) {
-			error = nvrtx_work_unmap(gpu, memory->va, (uint64_t)memory->buffer.dma.size);
+			error = nvrtx_space_unmap(gpu, &gpu->work.space, memory->va, (uint64_t)memory->buffer.dma.size);
 			if (error != 0) {
 				nvrtx_stage_mark("nvenc-test: buffer %u not unmapped (%d); its memory stays", (unsigned)index, error);
 				continue;
@@ -768,7 +768,7 @@ test_memory_free(
 
 		/* The twin's addresses, then its VRAM; on a failure the VRAM stays. */
 		if (memory->bo_mapped != 0) {
-			error = nvrtx_work_unmap(gpu, memory->bo_va, memory->bo.size);
+			error = nvrtx_space_unmap(gpu, &gpu->work.space, memory->bo_va, memory->bo.size);
 			if (error != 0) {
 				nvrtx_stage_mark("nvenc-test: buffer %u's VRAM not unmapped (%d); it stays", (unsigned)index, error);
 				continue;

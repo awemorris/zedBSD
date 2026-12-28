@@ -79,7 +79,7 @@ struct page;
 
 /*
  * The program's clipboard, as the embedder gives it to a page
- * (page_set_clipboard).  write puts a text there for a writer (a
+ * (page_set_clipboard).  write puts the forms of data there for a writer (a
  * PAGE_CLIPBOARD_*; window is whose writeText it is, NULL for the others):
  * 0, with the write's number in *id (put there before any answer of the
  * write), or an errno value when it does not begin.  The answer to a cut
@@ -88,7 +88,7 @@ struct page;
  * writeText's window is gone.
  */
 struct page_clipboard_host {
-	int (*write)(void *context, struct page *page, int writer, struct bind_window *window, const uint16_t *text, size_t length, uint64_t *id);
+	int (*write)(void *context, struct page *page, int writer, struct bind_window *window, const struct bind_clipboard_data *data, uint64_t *id);
 	void (*forget)(void *context, uint64_t id);
 };
 
@@ -116,6 +116,8 @@ struct js_prepared;
 struct page_sheet_job;
 struct net_url;
 struct page_modules;
+/* The import maps of a module state, merged, and what was resolved under them (importmap.c). */
+struct page_import_map;
 
 /* A request's callback, as the loader calls it (net_request_done). */
 typedef void (*page_request_done)(void *context, struct net_request *request);
@@ -571,6 +573,8 @@ struct page_modules {
 	unsigned ahead_scan;
 	/* The entries that came are being made into modules now (a callback during that waits for it to go on). */
 	int ahead_running;
+	/* The import maps of the window's document and what was resolved under them (NULL until either). */
+	struct page_import_map *import_map;
 };
 
 /* A base URL of a child frame document and the url_epoch it was first seen at. */
@@ -1166,8 +1170,6 @@ struct page {
 	int end_events;
 	/* How many script-created parses of the document have ended (one that ends in a listener runs the rest of the end). */
 	unsigned stream_ends;
-	/* How many script-created parses of the document have been opened (a deferred script or module that opened one stops the run of the rest). */
-	unsigned stream_opens;
 	/* A script opened the document before the page's own end reached DOMContentLoaded: that end runs no more scripts and fires no events (the end of the script-created parse does). */
 	int end_dropped;
 	struct wb_vector fonts;
@@ -1643,8 +1645,8 @@ int page_modules_run(struct page *page, struct bind_window *window);
 int page_modules_of(struct page *page, struct bind_window *window, int create, struct page_modules **modules);
 /* Runs the parser-inserted modules of a window among the first end of its list that have not run (module.c). */
 int page_modules_run_before(struct page *page, struct bind_window *window, size_t end);
-/* Drops the page's own parser-inserted modules that have not run (module.c). */
-void page_modules_drop(struct page *page);
+/* Drops a window's parser-inserted modules that have not run (module.c). */
+void page_modules_drop(struct page_modules *m);
 void page_modules_prune(struct page *page);
 int page_modules_fetch(struct page *page);
 int page_modules_prefetched(struct page *page, const char *location);
@@ -1654,6 +1656,19 @@ void page_modules_preload_end(struct page_modules *m, struct page_prefetched *en
 void page_modules_cancel(struct page *page);
 int page_script_module(const struct dom_element *script);
 int page_script_classic(const struct dom_element *script);
+int page_script_importmap(const struct dom_element *script);
+/* Registers a script element's import map, or fires error at an external one, which is not fetched (script.c). */
+int page_import_map_prepare(struct page *page, struct bind_window *window, struct dom_element *script);
+/* Writes the serialized base URL of a module state's document (module.c). */
+int page_modules_base_url(const struct page_modules *modules, struct wb_buffer *out);
+/* Merges a map's text into a module state's maps; a text that is no map is reported to the window (importmap.c). */
+int page_import_map_register(struct page_modules *modules, struct bind_window *window, const uint16_t *text, size_t length, const char *base);
+/* Resolves a specifier against a base under a module state's maps: 0 with the URL written, EINVAL (*why says what a map refused), or ENOMEM (importmap.c). */
+int page_import_map_resolve(struct page_modules *modules, const char *base, const char *specifier, struct wb_buffer *url, const char **why);
+/* Tells whether a module's bytes match the integrity the maps give for its URL (importmap.c). */
+int page_import_map_integrity_ok(const struct page_import_map *map, const char *url, const unsigned char *bytes, size_t length);
+/* Frees a module state's maps (NULL is none). */
+void page_import_map_release(struct page_import_map *map);
 
 /*
  * Decodes the bytes of a classic script: a byte order mark, else the charset of the Content-Type
@@ -1666,8 +1681,16 @@ int page_integrity_matches(const char *metadata, const unsigned char *data, size
 int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
 /* Keeps a parser-inserted deferred script of a window, with its src, until the document is parsed (script.c). */
 int page_script_defer(struct page *page, struct bind_window *window, struct dom_element *script, struct vm_string *src);
-/* Queues an external classic script on the page's script queue (script.c). */
-int page_script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int parser_async);
+/*
+ * How an external script is queued: one a script added (or a frame's async one), the page's parser-inserted async one,
+ * which the window's load waits for and which runs after the parse, or one a script-written document's parser stopped
+ * at, which goes on once it ran.
+ */
+#define PAGE_SCRIPT_ADDED	0
+#define PAGE_SCRIPT_ASYNC	1
+#define PAGE_SCRIPT_BLOCKING	2
+/* Queues an external classic script on the page's script queue, as the PAGE_SCRIPT_* kind says (script.c). */
+int page_script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int kind);
 /* Runs a window's deferred scripts and parser-inserted modules, in document order, once its document is parsed (script.c). */
 int page_deferred_run(struct page *page, struct bind_window *window);
 /* Drops the deferred scripts still waiting, with their roots (script.c). */
@@ -1676,6 +1699,10 @@ void page_deferred_release(struct page_modules *m);
 int page_frame_script_run(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int *failed);
 int page_parse_abort(struct page *page);
 void page_scripts_abort(struct page *page);
+/* Gives up what waits for the parse of a window's document that a script's open replaces (script.c). */
+int page_stream_drop(struct page *page, struct bind_window *window);
+/* Gives a script-created parser of a frame's document the hooks the frame's own parser has (frame-load.c). */
+int page_frame_stream_start(struct page *page, struct bind_window *window, struct html_parser *parser);
 /* Runs the parser-inserted async scripts that waited for the parse to end, and tells whether a document still waits for a script (script.c). */
 int page_scripts_run_ready(struct page *page);
 int page_scripts_pending(const struct page *page, const struct dom_document *document);
@@ -2274,11 +2301,16 @@ int page_set_window_name(struct page *page, const char *name);
 void page_set_authenticator(struct page *page, const struct bind_authenticator_calls *calls, void *context);
 extern const struct bind_authenticator_calls page_authenticator_calls;
 
+/* What a paste now would reach: nobody, a control or an editing host that takes the plain text, or a listener of the paste event, which takes every type. */
+#define PAGE_CLIPBOARD_WANTS_NOTHING	0
+#define PAGE_CLIPBOARD_WANTS_TEXT	1
+#define PAGE_CLIPBOARD_WANTS_ALL	2
+
 /*
  * The clipboard (clipboard.c).  page_clipboard_command carries out a BIND_CLIPBOARD_* of the person's (not a paste) in
  * the document with the focus.  A paste takes two calls: page_clipboard_expect notes the document with the focus, and
- * page_clipboard_paste gives it the text the program read (NULL: none), unless the focus has left it;
- * page_clipboard_wants_paste tells before whether anybody there takes one.  A cut is two as well: the command writes the
+ * page_clipboard_paste gives it the forms the program read (NULL: none), unless the focus has left it;
+ * page_clipboard_wants_paste tells before what anybody there takes (a PAGE_CLIPBOARD_WANTS_*).  A cut is two as well: the command writes the
  * text, and page_clipboard_cut_finish, once the program has it, takes it out of the control when it is the text (UTF-8)
  * that is selected there still.  page_clipboard_drop forgets either (page_destroy does too).
  */
@@ -2286,7 +2318,7 @@ void page_set_clipboard(struct page *page, const struct page_clipboard_host *hos
 int page_clipboard_command(struct page *page, int command);
 int page_clipboard_wants_paste(struct page *page, int *wanted);
 int page_clipboard_expect(struct page *page);
-int page_clipboard_paste(struct page *page, const struct wb_units *text);
+int page_clipboard_paste(struct page *page, const struct bind_clipboard_data *data);
 int page_clipboard_cut_finish(struct page *page, const char *text, size_t length);
 void page_clipboard_drop(struct page *page);
 extern const struct bind_clipboard_calls page_clipboard_calls;

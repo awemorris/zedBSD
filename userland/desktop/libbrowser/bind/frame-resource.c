@@ -593,6 +593,9 @@ bind_frame_install(
 		/* Its Web Storage is the page's too, the areas of its document's origin. */
 		host.storage = parent->host.storage;
 
+		/* The page sets up the parsers its scripts' streams make, as it does the parent's. */
+		host.document_stream_start = parent->host.document_stream_start;
+
 		/* Where frames have threads of their own, its frames get threads too. */
 		if (parent->host.frame_attach != NULL) {
 			host.frame_attach = parent->host.frame_attach;

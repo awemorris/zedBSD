@@ -1160,6 +1160,7 @@ grid_layout(
 		frame = grid_clamp_unit((int64_t)child->border[CSS_TOP] + child->padding[CSS_TOP] +
 		    child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM]);
 		if (align == CSS_ALIGN_STRETCH && child->style->height.unit == CSS_UNIT_AUTO &&
+		    child->style->display != CSS_DISPLAY_TABLE && child->style->display != CSS_DISPLAY_INLINE_TABLE &&
 		    (!grid_ratio_stretched(child, box, &ratio_fit) || !ratio_fit)) {
 			child->height = grid_area_content(child, area_height, frame);
 			if (child->height < 0)
@@ -5123,6 +5124,7 @@ grid_relay_item(
 	int auto_floor;
 	int stretched;
 	int limited;
+	int table;
 	int nested;
 	int justify;
 	int fit;
@@ -5133,12 +5135,14 @@ grid_relay_item(
 	frame = item->border[CSS_TOP] + item->padding[CSS_TOP] +
 	    item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
 	limited = 0;
+	table = item->style->display == CSS_DISPLAY_TABLE || item->style->display == CSS_DISPLAY_INLINE_TABLE;
 	if (item->subgrid_row_span > 0) {
 		content = grid_area_content(item, height, frame);
 	} else if (css_length_relative(&item->style->height)) {
 		content = layout_length_percent(height, &item->style->height);
 		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			content -= frame;
+		content = grid_clamp_unit((int64_t)content + item->table_caption_top + item->table_caption_bottom);
 	} else if (item->style->height.unit == CSS_UNIT_STRETCH) {
 		content = grid_area_content(item, height, frame);
 	} else if (item->style->height.unit == CSS_UNIT_AUTO && align == CSS_ALIGN_STRETCH) {
@@ -5170,8 +5174,8 @@ grid_relay_item(
 		if (nested)
 			return 0;
 
-		/* A height that was auto or an intrinsic keyword is held by its limits for the second layout. */
-		limited = item->style->height.unit != CSS_UNIT_PX;
+		/* A height that was auto or an intrinsic keyword is held by its limits for the second layout (a table's rows share it). */
+		limited = item->style->height.unit != CSS_UNIT_PX && !table;
 	} else {
 		return 0;
 	}
@@ -5436,9 +5440,8 @@ grid_relay_item(
 	own->margin[CSS_RIGHT].value = layout_to_px(item->margin[CSS_RIGHT]);
 	own->margin[CSS_RIGHT].offset = 0;
 
-	/* A stretched auto-height table receives the grid area's wrapper height (captions included). */
-	item->table_wrapper_height = !limited && saved.height.unit == CSS_UNIT_AUTO &&
-	    (own->display == CSS_DISPLAY_TABLE || own->display == CSS_DISPLAY_INLINE_TABLE);
+	/* The height found for a table has its captions in it. */
+	item->table_wrapper_height = table;
 	error = layout_block(tree, item, width);
 	item->table_wrapper_height = 0;
 
@@ -5497,7 +5500,10 @@ grid_area_content(
 	return grid_clamp_unit((int64_t)area - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame);
 }
 
-/* Keeps a definite content height within the item's max-height and min-height (lengths and percentages of the area). */
+/*
+ * Keeps a definite content height within the item's max-height and min-height (lengths and percentages of the area).
+ * A table's height here has its captions in it, which those lengths leave out.
+ */
 static layout_unit
 grid_clamp_height(
 	const struct layout_box *item,
@@ -5513,6 +5519,7 @@ grid_clamp_height(
 			limit = layout_from_px(item->style->max_height.value);
 		else
 			limit = layout_length_percent(area, &item->style->max_height);
+		limit = grid_clamp_unit((int64_t)limit + item->table_caption_top + item->table_caption_bottom);
 		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			limit -= frame;
 		if (limit < 0)
@@ -5533,6 +5540,7 @@ grid_clamp_height(
 			limit = layout_from_px(item->style->min_height.value);
 		else
 			limit = layout_length_percent(area, &item->style->min_height);
+		limit = grid_clamp_unit((int64_t)limit + item->table_caption_top + item->table_caption_bottom);
 		if (item->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			limit -= frame;
 		if (limit > content)

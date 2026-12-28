@@ -1062,19 +1062,19 @@ test_zcc_options(void)
 		const char *line;
 		uint32_t passes;
 	} rows[] = {
-		{ "-fzcc-pass=slot-share -O2 a.c", IR_PASS_SLOT_SHARE | IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_LOOP_TEST },
-		{ "-O2 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE | IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_LOOP_TEST },
+		{ "-fzcc-pass=slot-share -O2 a.c", IR_PASS_SLOT_SHARE | IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE },
+		{ "-O2 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE | IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE },
 		/* A pass of the level is taken out, wherever the option is. */
 		{ "-O1 a.c", 0 },
-		{ "-O2 -fno-zcc-pass=push-saves a.c", IR_PASS_SHORT_BRANCH | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_LOOP_TEST },
-		{ "-fno-zcc-pass=short-branch -O2 a.c", IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_LOOP_TEST },
-		{ "-O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves a.c", IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_LOOP_TEST },
-		{ "-O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves -fno-zcc-pass=slot-share -fno-zcc-pass=const-arith -fno-zcc-pass=place -fno-zcc-pass=loop-test a.c", 0 },
-		{ "-Os a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN },
-		{ "-Os -fno-zcc-pass=size-inline -fno-zcc-pass=no-function-align a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_PLACE },
+		{ "-O2 -fno-zcc-pass=push-saves a.c", IR_PASS_SHORT_BRANCH | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE },
+		{ "-fno-zcc-pass=short-branch -O2 a.c", IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE },
+		{ "-O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves a.c", IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE },
+		{ "-O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves -fno-zcc-pass=slot-share -fno-zcc-pass=const-arith -fno-zcc-pass=place -fno-zcc-pass=loop-test -fno-zcc-pass=schedule a.c", 0 },
+		{ "-Os a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN | IR_PASS_SCHEDULE },
+		{ "-Os -fno-zcc-pass=size-inline -fno-zcc-pass=no-function-align a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_SCHEDULE },
 		{ "-O0 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE },
-		{ "-fno-zcc-pass=slot-share -O2 a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_LOOP_TEST },
-		{ "-Os -fno-zcc-pass=slot-share a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN },
+		{ "-fno-zcc-pass=slot-share -O2 a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE },
+		{ "-Os -fno-zcc-pass=slot-share a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN | IR_PASS_SCHEDULE },
 		{ "-fzcc-pass=place -fzcc-pass=address a.c", IR_PASS_PLACE | IR_PASS_ADDRESS },
 		{ "-fzcc-pass=place -fno-zcc-pass=place a.c", 0 },
 		{ "-fno-zcc-pass=place -fzcc-pass=place a.c", IR_PASS_PLACE },
@@ -1082,8 +1082,8 @@ test_zcc_options(void)
 		{ "-fno-zcc-pass=fold-load a.c", 0 },
 		{ "-fzcc-pass=short-branch -fzcc-pass=push-saves -fzcc-pass=size-inline -fzcc-pass=no-function-align -fzcc-pass=slot-share -fzcc-pass=const-arith a.c",
 		  IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH },
-		{ "-fzcc-pass=copy-target -fzcc-pass=wide-copy -fzcc-pass=drop-extend -fzcc-pass=place -fzcc-pass=address -fzcc-pass=fold-load -fzcc-pass=loop-test a.c",
-		  IR_PASS_COPY_TARGET | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD | IR_PASS_LOOP_TEST }
+		{ "-fzcc-pass=copy-target -fzcc-pass=wide-copy -fzcc-pass=drop-extend -fzcc-pass=place -fzcc-pass=address -fzcc-pass=fold-load -fzcc-pass=loop-test -fzcc-pass=schedule a.c",
+		  IR_PASS_COPY_TARGET | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE }
 	};
 	static const struct {
 		const char *word;
@@ -1609,6 +1609,72 @@ test_riscv64_compressed_choice(void)
 	expect_riscv64_features("-mtune=sukuna", 0);
 	expect_riscv64_features("-march=rv64g -mcpu=sifive-u74", ZC_FEAT_RISCV_NO_C);
 	expect_riscv64_features("-mcpu=sukuna -mabi=lp64", ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY | ZC_FEAT_RISCV_NO_C);
+}
+
+/* Checks that a command line leaves the CPU the instructions of a compile are ordered for. */
+static void
+expect_riscv64_tune(
+	const char *words,
+	enum zc_tune tune)
+{
+	struct session session;
+	char line[512];
+	int status;
+
+	/* The words after the sysroot and the target. */
+	snprintf(line, sizeof(line), "--sysroot=/s --target riscv64 %s a.c", words);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, line);
+	CHECK_I64(status, 0);
+	if (session.options.tune != tune)
+		printf("  the CPU of `%s'\n", words);
+	CHECK_I64(session.options.tune, tune);
+	session_stop(&session);
+}
+
+/* Checks which command lines choose the CPU the instructions are ordered for. */
+static void
+test_riscv64_tune_choice(void)
+{
+	struct session session;
+	int status;
+
+	/* -mcpu= or -mtune= of the CPU with issue rules chooses them, and no other CPU does. */
+	expect_riscv64_tune("", ZC_TUNE_NONE);
+	expect_riscv64_tune("-mcpu=sukuna", ZC_TUNE_SUKUNA);
+	expect_riscv64_tune("-mtune=sukuna", ZC_TUNE_SUKUNA);
+	expect_riscv64_tune("-mcpu=sifive-u74", ZC_TUNE_NONE);
+	expect_riscv64_tune("-mcpu=generic-rv64", ZC_TUNE_NONE);
+	expect_riscv64_tune("-mtune=spacemit-x60", ZC_TUNE_NONE);
+
+	/* -mtune= decides over -mcpu=, wherever the two are on the line. */
+	expect_riscv64_tune("-mcpu=sukuna -mtune=generic-rv64", ZC_TUNE_NONE);
+	expect_riscv64_tune("-mtune=generic-rv64 -mcpu=sukuna", ZC_TUNE_NONE);
+	expect_riscv64_tune("-mcpu=generic-rv64 -mtune=sukuna", ZC_TUNE_SUKUNA);
+	expect_riscv64_tune("-mtune=sukuna -mcpu=generic-rv64", ZC_TUNE_SUKUNA);
+
+	/* Of two words of one option the last wins. */
+	expect_riscv64_tune("-mtune=sukuna -mtune=generic-rv64", ZC_TUNE_NONE);
+	expect_riscv64_tune("-mtune=generic-rv64 -mtune=sukuna", ZC_TUNE_SUKUNA);
+	expect_riscv64_tune("-mcpu=sukuna -mcpu=sifive-u74", ZC_TUNE_NONE);
+	expect_riscv64_tune("-mcpu=sifive-u74 -mcpu=sukuna", ZC_TUNE_SUKUNA);
+
+	/* A -mtune= of no CPU is accepted and chooses none, even beside a -mcpu= that would. */
+	expect_riscv64_tune("-mtune=anything", ZC_TUNE_NONE);
+	expect_riscv64_tune("-mcpu=sukuna -mtune=anything", ZC_TUNE_NONE);
+	expect_riscv64_tune("-march=rv64g -mtune=sukuna", ZC_TUNE_SUKUNA);
+
+	/* The other targets have no CPU to order for. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s --target arm64 -mtune=sukuna a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.tune, ZC_TUNE_NONE);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s --target x86_64 -mtune=sukuna a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.tune, ZC_TUNE_NONE);
+	session_stop(&session);
 }
 
 /* Checks the defaults of c89 and the difference between it and cc. */
@@ -7063,6 +7129,7 @@ main(void)
 	test_zcc_options();
 	test_cpu_options();
 	test_riscv64_compressed_choice();
+	test_riscv64_tune_choice();
 	test_c89_defaults();
 	test_std_c99_c17_accepted();
 	test_ansi_refused_by_later_utilities();

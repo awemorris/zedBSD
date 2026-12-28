@@ -135,7 +135,8 @@ ir_module_init(
 	module->diag = diag;
 	module->features = target->default_features;
 
-	/* No pass is chosen yet, and the range that limits one covers every function. */
+	/* No pass and no CPU are chosen yet, and the range that limits a pass covers every function. */
+	module->tune = ZC_TUNE_NONE;
 	module->opt_first = 1;
 	module->opt_last = IR_NONE;
 

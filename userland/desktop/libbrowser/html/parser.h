@@ -167,6 +167,8 @@ struct html_parser {
 	size_t insertion_point;
 	/* Reentrant writes on the C stack; the parser refuses excessive nesting. */
 	unsigned write_depth;
+	/* Whether a script stopped the token loop until another one it waits for has run; input given meanwhile waits. */
+	int blocked;
 
 	/* Whether parsing stopped, and how many parse errors the tree builder saw. */
 	int stopped;

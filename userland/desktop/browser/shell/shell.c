@@ -2552,9 +2552,11 @@ shell_open_rescue(
 		if (!taken)
 			break;
 
-		/* Only a later start's URL holds anything, and is kept. */
-		if (event.type != SHELL_EVENT_OPEN)
+		/* Only a later start's URL is kept; a composed text's whole is let go. */
+		if (event.type != SHELL_EVENT_OPEN) {
+			free(event.data);
 			continue;
+		}
 
 		/* As if typed, said as when the window takes it. */
 		if (event.data != NULL && event.data[0] != '\0') {
@@ -3113,8 +3115,12 @@ shell_input(
 	/* While the question about a page that does not respond shows, its card takes the input, and the keys it leaves go to the shortcuts only. */
 	if (state->prompt.shown) {
 		taken = shell_prompt_input(&state->prompt, state->tab->view, &state->render, event, shell_clock());
-		if (taken)
+		if (taken) {
+			/* The input goes no further, with what it holds. */
+			free(event->data);
 			return;
+		}
+
 		if (event->type == SHELL_EVENT_KEY) {
 			(void)shell_shortcut(state, event);
 			return;
@@ -3187,6 +3193,7 @@ shell_input(
 	case SHELL_EVENT_TEXT_PREEDIT:
 	case SHELL_EVENT_TEXT_DELETE:
 		error = shell_text(state, event);
+		free(event->data);
 		break;
 	case SHELL_EVENT_OPEN:
 		/* A later start's first URL opens in a new tab here, as if typed; the list is freed. */
@@ -3301,6 +3308,7 @@ shell_text(
 	struct shell_state *state,
 	const struct shell_event *event)
 {
+	const char *composed;
 	int error;
 
 	/* Whether text is composed from now on, which a switch of tabs drops. */
@@ -3317,7 +3325,10 @@ shell_text(
 		error = browser_view_commit_text_in(state->tab->view, state->tab->text_session, event->text, 0U, 0U);
 		break;
 	case SHELL_EVENT_TEXT_PREEDIT:
-		error = browser_view_compose(state->tab->view, event->text, event->begin, event->end);
+		composed = event->text;
+		if (event->data != NULL)
+			composed = event->data;
+		error = browser_view_compose(state->tab->view, composed, event->begin, event->end);
 		break;
 	default:
 		error = browser_view_commit_text_in(state->tab->view, state->tab->text_session, "", event->before, event->after);

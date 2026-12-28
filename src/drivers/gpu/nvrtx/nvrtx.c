@@ -383,7 +383,7 @@ nvrtx_keep(
 	/* The locks of the VRAM's register window, of the VRAM allocator, of the work space and its channel and of the GSP's calls. */
 	(void)mutex_init(&gpu->window_lock, LOCK_RANK_DEVICE, "nvrtx window");
 	(void)mutex_init(&gpu->memory_state.lock, LOCK_RANK_DEVICE, "nvrtx memory");
-	(void)mutex_init(&gpu->work.lock, LOCK_RANK_DEVICE, "nvrtx work");
+	(void)mutex_init(&gpu->work.space.lock, LOCK_RANK_DEVICE, "nvrtx work");
 	(void)mutex_init(&gpu->work.driver.lock, LOCK_RANK_DEVICE, "nvrtx work channel");
 	(void)mutex_init(&gpu->rpc_lock, LOCK_RANK_DEVICE, "nvrtx rpc");
 
@@ -507,7 +507,7 @@ nvrtx_give_back(
 	/* Gives back the records the range allocators grew. */
 	nvrtx_heap_fini(&gpu->memory_state.vram);
 	nvrtx_heap_fini(&gpu->memory_state.bar1);
-	nvrtx_heap_fini(&gpu->work.va);
+	nvrtx_space_fini(gpu, &gpu->work.space);
 
 	/* Frees the state. */
 	kern_free(gpu);

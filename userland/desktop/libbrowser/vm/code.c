@@ -211,7 +211,8 @@ const struct vm_opcode_info vm_opcodes[VM_OPCODE_COUNT] = {
 	{ "f64.mul", 3, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
 	{ "box_i32", 2, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
 	{ "box_f64", 2, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
-	{ "is_nullish", 2, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } }
+	{ "is_nullish", 2, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
+	{ "template_object", 3, { VM_OPERAND_REGISTER, VM_OPERAND_CONSTANT, VM_OPERAND_IMMEDIATE } }
 };
 
 /*
@@ -793,7 +794,7 @@ code_trace(
 	if (code->constants != NULL)
 		vm_visit_values(visitor, code->constants, code->constant_count);
 
-	/* The compiled patterns of the regular expression literals. */
+	/* The compiled patterns of the regular expression literals, and the tagged templates' strings. */
 	if (code->literals != NULL)
 		vm_visit_values(visitor, code->literals, code->constant_count);
 
@@ -987,6 +988,14 @@ code_check_operands(
 		default:
 			break;
 		}
+	}
+
+	/* A tagged template's constants are pairs inside the table (divided, so that nothing overflows). */
+	if (code->words[offset] == VM_OP_TEMPLATE_OBJECT) {
+		first = code->words[offset + 2U];
+		count = code->words[offset + 3U];
+		if (count < 1U || count > (code->constant_count - first) / 2U)
+			return EINVAL;
 	}
 
 	/* Succeeded: the operands are sound. */

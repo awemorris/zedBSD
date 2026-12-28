@@ -96,6 +96,13 @@ that keeps its sheets does not force this.
   noticed.
 - The list of sheets changes only while no lane reads the engine
   (`EBUSY` otherwise).
+- The `@property` registrations that hold are kept in a table by name, made
+  again after the list of sheets or the environment of the media queries
+  changes. Lanes only read it. A node of a custom property is never changed
+  once made. The list that a child's custom properties start from (the
+  parent's list with the registered properties that do not inherit at their
+  initial values) is remembered for each list, in a memo each lane keeps of its
+  own.
 
 ## What is computed again
 

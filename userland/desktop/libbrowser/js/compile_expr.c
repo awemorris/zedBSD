@@ -1466,10 +1466,12 @@ expr_tagged_template(
 }
 
 /*
- * Makes a tagged template's array of strings: the cooked strings
- * (undefined for one whose escapes are not valid), with the array of the
- * raw texts as its raw property.  A new array is made at each call (the
- * standard keeps one per place in the source, frozen).
+ * Compiles the loading of a tagged template's array of strings: the cooked strings (undefined
+ * for one whose escapes are not valid), with the array of the raw texts as
+ * its raw property.  The standard keeps one frozen array per place in the
+ * source (GetTemplateObject), which the instruction makes when it first runs
+ * from constants of the place's own: each part's cooked and raw text, in
+ * pairs that follow one another.
  */
 static void
 expr_template_strings(
@@ -1477,46 +1479,36 @@ expr_template_strings(
 	struct js_node *template,
 	uint32_t target)
 {
-	static const uint16_t raw_name[] = { 'r', 'a', 'w' };
 	struct js_node *part;
-	uint32_t mark;
-	uint32_t raw;
-	uint32_t value;
+	uint32_t first;
+	uint32_t count;
 	uint32_t constant;
 
-	/* The two arrays. */
-	mark = fc->temp_top;
-	raw = js_temp(fc);
-	value = js_temp(fc);
-	js_emit1(fc, VM_OP_NEW_ARRAY, target);
-	js_emit1(fc, VM_OP_NEW_ARRAY, raw);
-
-	/* Each string's cooked and raw text. */
+	/* Each string's cooked and raw text (a template has at least one, empty when it has no text). */
+	first = 0;
+	count = 0;
 	for (part = template->first; part != NULL; part = part->next) {
 		if (part->kind != JS_NODE_TEMPLATE_STRING)
 			continue;
 
 		/* The cooked text, or undefined. */
 		if ((part->flags & JS_FLAG_INVALID_COOKED) != 0U) {
-			js_load_value(fc, value, VM_VALUE_UNDEFINED);
+			constant = js_constant_append(fc, VM_VALUE_UNDEFINED);
 		} else {
-			constant = js_constant_string(fc, part->text, part->text_length);
-			js_emit2(fc, VM_OP_LOAD_CONST, value, constant);
+			constant = js_constant_append_string(fc, part->text, part->text_length);
 		}
 
-		/* At the end of the strings. */
-		js_emit2(fc, VM_OP_ARRAY_PUSH, target, value);
+		/* The first part's constant begins the run. */
+		if (count == 0)
+			first = constant;
 
-		/* The raw text. */
-		constant = js_constant_string(fc, part->raw, part->raw_length);
-		js_emit2(fc, VM_OP_LOAD_CONST, value, constant);
-		js_emit2(fc, VM_OP_ARRAY_PUSH, raw, value);
+		/* The raw text follows it. */
+		(void)js_constant_append_string(fc, part->raw, part->raw_length);
+		count++;
 	}
 
-	/* The raw texts on the strings. */
-	constant = js_constant_key(fc, raw_name, 3);
-	js_emit3(fc, VM_OP_DEFINE_PROP, target, constant, raw);
-	fc->temp_top = mark;
+	/* The strings of this place. */
+	js_emit3(fc, VM_OP_TEMPLATE_OBJECT, target, first, count);
 }
 
 /* Writes a value to one name (or, for an assignment, one target) of a pattern. */

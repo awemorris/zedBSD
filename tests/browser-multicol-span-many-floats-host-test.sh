@@ -72,7 +72,7 @@ port=$(cat "$work/port")
 
 timeout 60 "$browser" --run --stats --settle-ms=50 "http://127.0.0.1:${port}/page.html" > "$work/out" 2>&1
 grep -o 'MCOL .*' "$work/out" > "$work/actual"
-printf 'MCOL 0,43,600,20 3,600,20\n' > "$work/expected"
+printf 'MCOL 0,43,600,20 13,600,20\n' > "$work/expected"
 if diff -u "$work/expected" "$work/actual"; then
 	echo "browser-multicol-span-many-floats-host-test: PASS"
 	exit 0

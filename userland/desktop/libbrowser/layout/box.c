@@ -8441,9 +8441,9 @@ box_static_line(
 	    block->style->white_space != CSS_WHITE_SPACE_NOWRAP) {
 		line = &block->lines[found];
 		limit = block->vertical_inline == 0 ? block->width : block->height;
-		if (!rtl && line->left + along > limit)
+		if (!rtl && line->left - line->column_x + along > limit)
 			broke = 1;
-		else if (rtl && (line->left < 0 || (box_line_right(line, block, &edge) && edge > limit)))
+		else if (rtl && (line->left < line->column_x || (box_line_right(line, block, &edge) && edge > limit)))
 			broke = 1;
 	}
 
@@ -8466,7 +8466,7 @@ box_static_line(
 		line = &block->lines[found];
 		if (rtl) {
 			end = 1;
-			pos = block->vertical_inline == 0 ? block->width : block->height;
+			pos = block->vertical_inline == 0 ? line->column_x + block->width : block->height;
 			if (inline_level && box_line_right(line, block, &edge))
 				pos = line->left + edge;
 		} else if (inline_level && line->fragment_count != 0) {
@@ -8502,7 +8502,7 @@ box_static_line(
 	}
 	line = &block->lines[found];
 	if (empty)
-		pos = box_empty_line_start(block, 0, &end);
+		pos = line->column_x + box_empty_line_start(block, 0, &end);
 	else if (!end)
 		pos = line->left + along;
 
@@ -8517,9 +8517,9 @@ box_static_line(
 	if (!inline_level) {
 		/* A box that was block-level starts at the content's start edge, whatever the alignment. */
 		end = rtl;
-		pos = 0;
+		pos = line->column_x;
 		if (rtl)
-			pos = block->vertical_inline == 0 ? block->width : block->height;
+			pos += block->vertical_inline == 0 ? block->width : block->height;
 	} else if (rtl && !end && count != 0 && fragments[0].level != 0 && first < count) {
 		at = first;
 		if ((fragments[at].level & 1) == 0) {
@@ -8540,7 +8540,7 @@ box_static_line(
 		pos = line->left + fragment->x - dx + (end ? 0 : fragment->width);
 	} else if (rtl && !end && count != 0 && block->vertical_inline == 0) {
 		/* A line left in its order keeps the right edge. */
-		pos = block->width;
+		pos = line->column_x + block->width;
 		end = 1;
 	}
 

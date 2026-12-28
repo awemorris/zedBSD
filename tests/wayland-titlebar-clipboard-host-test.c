@@ -179,6 +179,7 @@ static void test_copy(void);
 static void test_cut(void);
 static void test_self(void);
 static void test_undo(void);
+static void test_composed(void);
 static void test_lines(void);
 static void test_log(const char *path);
 static void test_teardown(void);
@@ -449,6 +450,13 @@ kwl_ime_field_changed(
 	(void)server;
 }
 
+void
+kwl_key_ask_pressed(
+	struct kwl_object *surface)
+{
+	(void)surface;
+}
+
 int
 kwl_menu_keysym(
 	uint32_t key,
@@ -661,6 +669,7 @@ main(
 	test_followed();
 	test_wiped();
 	test_tools();
+	test_composed();
 	test_teardown();
 	test_check(test_chunks_seen > 0U && test_blocks_seen > 0U && test_lines_seen > 0U, "wiped: the buffers were looked at");
 	test_check(test_secrets_left == 0U, "wiped: no buffer keeps a text once it is used");
@@ -1393,6 +1402,13 @@ test_drawn(void)
 	test_check(test_drawn_length == KWL_TITLEBAR_TEXT_MAX + FIELD_PREEDIT_MAX, "drawn: the whole text and the preedit");
 	test_check(test_drawn_text[4000] == 'p' && test_drawn_text[4000U + FIELD_PREEDIT_MAX] == 'a', "drawn: the preedit at the cursor");
 
+	/* A preedit wider than the box: the text before it scrolls away, and none after it is shown. */
+	shell_draw_field_text(&test_server, NULL, 0, 20, 700, ink, 1.0f);
+	test_check(test_drawn_length == FIELD_PREEDIT_MAX && shell_titlebar.field.scroll == 4000U, "drawn: a narrow box with a long preedit");
+
+	/* A short one: a part of the text around the cursor. */
+	test_fill(shell_titlebar.field.preedit, 20U, 'p');
+	shell_titlebar.field.preedit_caret = 10U;
 	shell_draw_field_text(&test_server, NULL, 0, 20, 700, ink, 1.0f);
 	test_check(test_drawn_length < 1200U && shell_titlebar.field.scroll <= 4000U, "drawn: a narrow box shows a part");
 }
@@ -1611,6 +1627,73 @@ test_suggested(void)
 	test_check(test_closed(test_sends[0]), "suggestion: the pipe is closed");
 	test_answer(test_sends[0], "late");
 	test_expect("suggestion: nothing pasted", "chosen", 6, 6);
+}
+
+/* What the input method composes in the field is kept when the field ends, as a commit would keep it. */
+static void
+test_composed(void)
+{
+	static const char *const strings[] = { "label", "chosen" };
+	static char kana[1201];
+	unsigned index;
+
+	/* A composed text longer than 1023 bytes. */
+	for (index = 0U; index < 400U; index++)
+		memcpy(kana + 3U * index, "\xe3\x81\x82", 3U);
+	kana[1200] = '\0';
+
+	/* Left: all of it goes in at the cursor, and the client hears it. */
+	test_reset();
+	test_field("ab");
+	kwl_titlebar_field_input(&test_server, kana, 1200, 1200, NULL, 0U, 0U);
+	test_check(strlen(shell_titlebar.field.preedit) == 1200U, "composed: a long preedit is kept whole");
+	shell_field_done(&test_server, KWL_TEXT_LEFT);
+	test_check(strlen(test_text_last) == 1202U && strncmp(test_text_last, "ab", 2) == 0 && test_text_done_count == 1U && test_text_how == KWL_TEXT_LEFT, "composed: left keeps all of it");
+
+	/* Submitted: in the text, in place of the selection. */
+	test_reset();
+	test_field("ab");
+	test_cursor(0U, 2U);
+	kwl_titlebar_field_input(&test_server, "kana", 4, 4, NULL, 0U, 0U);
+	shell_field_done(&test_server, KWL_TEXT_SUBMITTED);
+	test_check(strcmp(test_text_last, "kana") == 0 && test_text_how == KWL_TEXT_SUBMITTED, "composed: submitted takes it");
+
+	/* Cancelled: it goes nowhere. */
+	test_reset();
+	test_field("ab");
+	kwl_titlebar_field_input(&test_server, "kana", 4, 4, NULL, 0U, 0U);
+	shell_field_done(&test_server, KWL_TEXT_CANCELLED);
+	test_check(strcmp(test_text_last, "ab") == 0 && test_text_how == KWL_TEXT_CANCELLED, "composed: cancelled drops it");
+
+	/* One that does not fit the field leaves the text as it is. */
+	test_reset();
+	test_field("ab");
+	shell_titlebar.field.most = 4U;
+	kwl_titlebar_field_input(&test_server, "kana", 4, 4, NULL, 0U, 0U);
+	shell_field_done(&test_server, KWL_TEXT_LEFT);
+	test_check(strcmp(test_text_last, "ab") == 0, "composed: one too long leaves the text");
+
+	/* A suggestion pressed: its text alone. */
+	test_reset();
+	test_field("ab");
+	kwl_titlebar_field_input(&test_server, "kana", 4, 4, NULL, 0U, 0U);
+	kwl_titlebar_suggestions(&test_server, &test_titlebar, test_control.id, strings, 1U);
+	shell_titlebar.suggestions.drawn = 1U;
+	shell_titlebar.suggestions.x = 0;
+	shell_titlebar.suggestions.y = 0;
+	shell_titlebar.suggestions.width = 100;
+	test_server.pointer_x = 10;
+	test_server.pointer_y = SUGGEST_PADDING + 1;
+	(void)kwl_titlebar_button(&test_server, KWL_BUTTON_LEFT, 1U);
+	test_check(strcmp(test_text_last, "chosen") == 0 && test_text_how == KWL_TEXT_SUBMITTED, "composed: a suggestion pressed takes its text alone");
+
+	/* The keyboard went to another window first: the commit still comes into the field. */
+	test_reset();
+	test_field("ab");
+	kwl_titlebar_field_input(&test_server, "kana", 4, 4, NULL, 0U, 0U);
+	test_server.focus = &test_other_surface;
+	kwl_titlebar_field_input(&test_server, NULL, 0, 0, "kana", 0U, 0U);
+	test_check(strcmp(shell_titlebar.field.text, "abkana") == 0 && shell_titlebar.field.preedit[0] == '\0', "composed: committed after the focus moved");
 }
 
 /* A breadcrumb's path that changes while a paste waits is not followed. */

@@ -124,7 +124,8 @@ const struct cg_target_ops cg_fake_ops = {
 	fake_spill_code,
 	fake_finish_frame,
 	fake_emit_body,
-	fake_register_name
+	fake_register_name,
+	NULL
 };
 
 /*

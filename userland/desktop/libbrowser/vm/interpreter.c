@@ -150,6 +150,7 @@ static int interpreter_operator(struct vm_realm *realm, const uint32_t *words, c
 static PORTABLE_ALWAYS_INLINE int interpreter_unary_body(struct vm_realm *realm, uint32_t opcode, vm_value operand, vm_value *value);
 static PORTABLE_ALWAYS_INLINE int interpreter_property_body(struct interpreter *run, uint32_t opcode, const uint32_t *words, vm_value *registers);
 static int interpreter_property(struct interpreter *run, const uint32_t *words, vm_value *registers);
+static PORTABLE_NOINLINE int interpreter_template_object(struct interpreter *run, const uint32_t *words);
 static PORTABLE_ALWAYS_INLINE int interpreter_scope_body(struct interpreter *run, uint32_t opcode, const uint32_t *words, vm_value *registers);
 static int interpreter_scope(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static int interpreter_env(vm_value value, uint32_t hops, uint32_t slot, vm_value **place, struct vm_env **owner);
@@ -2518,7 +2519,7 @@ interpreter_step(
 		break;
 	default:
 		/* The Wasm instructions: br_if sets the pc itself when it jumps. */
-		if (words[0] >= VM_OP_I32_CONST) {
+		if (words[0] >= VM_OP_I32_CONST && words[0] <= VM_OP_BOX_F64) {
 			status = interpreter_step_wasm(run, words, registers);
 			return status;
 		}
@@ -2615,6 +2616,7 @@ interpreter_step_js(
 	case VM_OP_FOR_IN_START:
 	case VM_OP_TO_PROPERTY_KEY:
 	case VM_OP_NEW_REGEXP:
+	case VM_OP_TEMPLATE_OBJECT:
 	case VM_OP_TO_STRING:
 	case VM_OP_LOAD_EMPTY:
 		status = interpreter_property(run, words, registers);
@@ -3042,6 +3044,10 @@ interpreter_property_body(
 		if (status == 0 && value != run->code->literals[words[2]])
 			vm_write(realm->heap, run->code, &run->code->literals[words[2]], value);
 		break;
+	case VM_OP_TEMPLATE_OBJECT:
+		/* A tagged template's strings, the same object each time the place runs. */
+		status = interpreter_template_object(run, words);
+		break;
 	case VM_OP_TO_STRING:
 		/* ToString: a template's substitution. */
 		status = vm_value_to_string(realm, registers[words[2]], &run->slots[0]);
@@ -3075,6 +3081,93 @@ interpreter_property(
 
 	/* The body with the instruction's opcode. */
 	status = interpreter_property_body(run, words[0], words, registers);
+	return status;
+}
+
+/*
+ * A tagged template's strings (VM_OP_TEMPLATE_OBJECT, GetTemplateObject):
+ * one array for the instruction's place, with the raw texts as its raw
+ * property and both frozen, made when the instruction first runs and kept at
+ * literals[first].  The array is left in the run's slot 0; the other slots
+ * are emptied again.
+ */
+static PORTABLE_NOINLINE int
+interpreter_template_object(
+	struct interpreter *run,
+	const uint32_t *words)
+{
+	struct vm_realm *realm;
+	struct vm_heap *heap;
+	vm_key key;
+	uint32_t first;
+	uint32_t count;
+	uint32_t index;
+	uint32_t half;
+	int done;
+	int status;
+
+	/* The one made before, without an allocation. */
+	realm = run->realm;
+	heap = realm->heap;
+	first = words[2];
+	count = words[3];
+	if (run->code->literals != NULL && run->code->literals[first] != VM_VALUE_EMPTY) {
+		run->slots[0] = run->code->literals[first];
+		return 0;
+	}
+
+	/* The table that keeps it: without memory there is no object, since another run would make another. */
+	if (run->code->literals == NULL)
+		run->code->literals = calloc((size_t)run->code->constant_count + 1U, sizeof(vm_value));
+	if (run->code->literals == NULL)
+		return ENOMEM;
+
+	/* The arrays of the cooked strings (slot 0) and of the raw ones (slot 1). */
+	status = vm_array_new(heap, realm->array_prototype, &run->slots[0]);
+	if (status == 0)
+		status = vm_array_new(heap, realm->array_prototype, &run->slots[1]);
+
+	/*
+	 * Each part's cooked and raw text, which are never written or removed: the
+	 * attributes of a frozen array from the start.  Slot 2 has the text.
+	 */
+	for (index = 0; status == 0 && index < count; index++) {
+		for (half = 0; status == 0 && half < 2U; half++) {
+			run->slots[2] = run->code->constants[first + 2U * index + half];
+			status = vm_property_put_own(heap, &run->slots[half], vm_value_int32((int32_t)index), &run->slots[2],
+			    VM_PROPERTY_ENUMERABLE);
+		}
+	}
+
+	/* The lengths as they are, no longer writable. */
+	for (half = 0; status == 0 && half < 2U; half++) {
+		run->slots[2] = vm_value_int32((int32_t)count);
+		key = vm_common_key(heap, VM_COMMON_KEY_LENGTH);
+		status = vm_property_put_own(heap, &run->slots[half], key, &run->slots[2], 0);
+	}
+
+	/* The raw texts on the strings; slot 2 holds the property's name. */
+	if (status == 0) {
+		key = vm_key_from_ascii(heap, "raw");
+		if (key == VM_VALUE_EMPTY) {
+			status = ENOMEM;
+		} else {
+			run->slots[2] = key;
+			status = vm_property_put_own(heap, &run->slots[0], key, &run->slots[1], 0);
+		}
+	}
+
+	/* No property can be added to either. */
+	if (status == 0)
+		status = vm_object_prevent_extensions(vm_object_of(run->slots[1]), &done);
+	if (status == 0)
+		status = vm_object_prevent_extensions(vm_object_of(run->slots[0]), &done);
+
+	/* Kept only when whole (the code cell may be old). */
+	if (status == 0)
+		vm_write(heap, run->code, &run->code->literals[first], run->slots[0]);
+	run->slots[1] = VM_VALUE_UNDEFINED;
+	run->slots[2] = VM_VALUE_UNDEFINED;
 	return status;
 }
 
@@ -5739,6 +5832,7 @@ INTERPRETER_OP3(define_elem, VM_OP_DEFINE_ELEM, property)
 INTERPRETER_OP3(define_getter, VM_OP_DEFINE_GETTER, property)
 INTERPRETER_OP3(define_setter, VM_OP_DEFINE_SETTER, property)
 INTERPRETER_OP3(new_regexp, VM_OP_NEW_REGEXP, property)
+INTERPRETER_OP3(template_object, VM_OP_TEMPLATE_OBJECT, property)
 INTERPRETER_OP1(define_global_var, VM_OP_DEFINE_GLOBAL_VAR, scope)
 INTERPRETER_OP1(load_callee, VM_OP_LOAD_CALLEE, scope)
 INTERPRETER_OP2(put_global, VM_OP_PUT_GLOBAL, scope)
@@ -6123,6 +6217,7 @@ static const struct interpreter_op interpreter_ops[VM_OPCODE_COUNT] = {
 	[VM_OP_DEFINE_GETTER] = { 3U, { .f3 = interpreter_op_define_getter } },
 	[VM_OP_DEFINE_SETTER] = { 3U, { .f3 = interpreter_op_define_setter } },
 	[VM_OP_NEW_REGEXP] = { 3U, { .f3 = interpreter_op_new_regexp } },
+	[VM_OP_TEMPLATE_OBJECT] = { 3U, { .f3 = interpreter_op_template_object } },
 	[VM_OP_DEFINE_GLOBAL_VAR] = { 1U, { .f1 = interpreter_op_define_global_var } },
 	[VM_OP_LOAD_CALLEE] = { 1U, { .f1 = interpreter_op_load_callee } },
 	[VM_OP_PUT_GLOBAL] = { 2U, { .f2 = interpreter_op_put_global } },

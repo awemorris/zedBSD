@@ -245,6 +245,7 @@ layout_block_beside(
 	int stretch_height_definite;
 	int saved_height_definite;
 	int limits_written;
+	int table;
 	int wanted;
 	int error;
 
@@ -437,7 +438,11 @@ layout_block_beside(
 		}
 	}
 
-	/* A definite specified size becomes the nonnegative content height, held within a definite minimum and maximum. */
+	/*
+	 * A definite specified size becomes the nonnegative content height, held within a definite minimum and maximum (a
+	 * stretched minimum of a table has its captions in it, and is left to the finished box).
+	 */
+	table = box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE;
 	if (height_definite) {
 		layout_unit bound;
 
@@ -455,7 +460,7 @@ layout_block_beside(
 			bound = layout_from_px(box->style->min_height.value);
 		else if (css_length_relative(&box->style->min_height) && tree->containing_height_definite)
 			bound = layout_length_percent(tree->containing_height, &box->style->min_height);
-		else if (box->style->min_height.unit == CSS_UNIT_STRETCH && stretch_height_definite)
+		else if (box->style->min_height.unit == CSS_UNIT_STRETCH && stretch_height_definite && !table)
 			bound = layout_stretch_height(box, tree->containing_height) + sizing;
 		if (bound >= 0 && specified_height < bound)
 			specified_height = bound;
@@ -476,10 +481,10 @@ layout_block_beside(
 	 */
 	written = NULL;
 	/*
-	 * A flex or a grid container shares its space within its minimum and maximum, and sees those that are percentages as
-	 * pixels too (not a wrapping column, which breaks its lines at a maximum in pixels).
+	 * A flex or a grid container shares its space within its minimum and maximum, as a table does among its rows, and sees
+	 * those that are percentages as pixels too (not a wrapping column, which breaks its lines at a maximum in pixels).
 	 */
-	limits_written = box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID;
+	limits_written = table || box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID;
 	if ((box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX) &&
 	    (box->style->flex_wrap == CSS_FLEX_NOWRAP || box->style->flex_direction == CSS_FLEX_ROW || box->style->flex_direction == CSS_FLEX_ROW_REVERSE))
 		limits_written = 1;
@@ -489,11 +494,7 @@ layout_block_beside(
 	     !(stretch_height_definite &&
 	       (box->style->min_height.unit == CSS_UNIT_STRETCH || box->style->max_height.unit == CSS_UNIT_STRETCH))))
 		limits_written = 0;
-	if (!height_definite && stretch_height_definite &&
-	    (box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE) &&
-	    box->style->min_height.unit == CSS_UNIT_STRETCH)
-		limits_written = 1;
-	if (css_length_relative(&box->style->height) || box->style->height.unit == CSS_UNIT_STRETCH || limits_written) {
+	if ((table && box->style->height.unit == CSS_UNIT_PX) || css_length_relative(&box->style->height) || box->style->height.unit == CSS_UNIT_STRETCH || limits_written) {
 		written = layout_style_w(tree, box);
 		if (written == NULL)
 			return ENOMEM;
@@ -508,9 +509,10 @@ layout_block_beside(
 		tree->containing_height_definite = height_definite && !box->height_indefinite;
 	}
 
-	/* Descendants see a resolved percentage or stretch height as pixels, or an indefinite one as auto. */
+	/* Descendants see a resolved percentage or stretch height as pixels, or an indefinite one as auto (a table's rows see it within its limits). */
 	saved_style_height = box->style->height;
-	if (height_definite && (css_length_relative(&saved_style_height) || saved_style_height.unit == CSS_UNIT_STRETCH)) {
+	if (height_definite && (css_length_relative(&saved_style_height) || saved_style_height.unit == CSS_UNIT_STRETCH ||
+	    (table && saved_style_height.unit == CSS_UNIT_PX))) {
 		written->height.unit = CSS_UNIT_PX;
 		written->height.value = layout_to_px(specified_height + sizing);
 		written->height.offset = 0;
@@ -612,8 +614,8 @@ layout_block_beside(
 	if (legend != NULL)
 		legend->out_of_flow = 0;
 
-	/* A box its line clamp cut does not grow to hold the floats in it. */
-	if (error == 0 && own_context && !box->clamped) {
+	/* A box its line clamp cut does not grow to hold the floats in it; a box with columns has the columns' height, floats and all. */
+	if (error == 0 && own_context && !box->clamped && !layout_multicol_wanted(box)) {
 		height = layout_floats_bottom(tree);
 		if (height > box->height)
 			box->height = height;
@@ -660,11 +662,6 @@ layout_block_beside(
 	content_height = box->height;
 	if (height_definite) {
 		box->height = specified_height;
-
-		/* A table's height is the least its rows and captions leave. */
-		if ((box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE) &&
-		    content_height > specified_height)
-			box->height = content_height;
 	}
 
 	/* An aspect-ratio height is the least a box that shows its overflow has. */
@@ -702,6 +699,10 @@ layout_block_beside(
 		if (box->height < height)
 			box->height = height;
 	}
+
+	/* A table is never shorter than its rows and captions, whatever its height and maximum say. */
+	if (table && box->height < content_height)
+		box->height = content_height;
 
 	/* A <button> centers its content in the height it was given beyond it. */
 	layout_center_button(box, content_height);

@@ -569,7 +569,7 @@ struct te_app {
 	 * end are the preedit's cursor in bytes: the segment being converted
 	 * when they differ, the caret when they are equal, none when negative.
 	 */
-	char preedit[KL_WINDOW_TEXT_MAX];
+	char preedit[KL_WINDOW_PREEDIT_MAX];
 	int32_t preedit_begin;
 	int32_t preedit_end;
 };

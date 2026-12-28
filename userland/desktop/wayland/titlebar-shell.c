@@ -104,8 +104,8 @@
 #define SEARCH_LEAST		150
 #define CRUMB_LEAST		120
 
-/* The most bytes of a preedit the field keeps (an input method's is longer only by mistake). */
-#define FIELD_PREEDIT_MAX	1023U
+/* The most bytes of a preedit the field keeps: the longest an input method composes. */
+#define FIELD_PREEDIT_MAX	(KWL_IME_TEXT_MAX - 1U)
 
 /* A breadcrumb part's padding, and the room of the arrow between two. */
 #define CRUMB_PADDING		8
@@ -653,6 +653,9 @@ kwl_titlebar_button(
 		shell_titlebar.field.cursor = length;
 		shell_titlebar.field.anchor = length;
 		shell_titlebar.suggestion_pressed = 1;
+
+		/* What was composed does not join the chosen text when the field ends. */
+		shell_titlebar.field.preedit[0] = '\0';
 
 		/* Choosing a suggestion is the person's press in the field's window (key-ask.c). */
 		if (shell_titlebar.field.surface != NULL)
@@ -1390,7 +1393,6 @@ kwl_titlebar_field_input(
 	uint32_t after)
 {
 	struct shell_field *field;
-	struct kwl_object *surface;
 	char commit_room[TYPED_LOG_ROOM];
 	char preedit_room[TYPED_LOG_ROOM];
 	char text_room[TYPED_LOG_ROOM];
@@ -1400,10 +1402,13 @@ kwl_titlebar_field_input(
 	size_t length;
 	unsigned changed;
 
-	/* Only the field with the keyboard. */
+	/*
+	 * Only the field being edited: the input method gives to it only while it
+	 * serves it, and what it composed there is committed to it even after the
+	 * keyboard left its window.
+	 */
 	field = &shell_titlebar.field;
-	surface = kwl_titlebar_field_surface(server);
-	if (surface == NULL)
+	if (field->surface == NULL)
 		return;
 
 	/* The text around the cursor (within the text) goes. */
@@ -4450,7 +4455,7 @@ shell_key_repeats(
 	return 1;
 }
 
-/* Ends the field's editing and tells the client how. */
+/* Ends the field's editing and tells the client how; unless cancelled, what the input method composes in it is put into the text first. */
 static void
 shell_field_done(
 	struct kwl_server *server,
@@ -4464,6 +4469,10 @@ shell_field_done(
 	shell_paste_drop(server);
 	shell_repeat_stop();
 	surface = shell_titlebar.field.surface;
+
+	/* What is being composed is kept, as a commit would keep it (all of it or none of it goes in). */
+	if (how != KWL_TEXT_CANCELLED && surface != NULL && shell_titlebar.field.preedit[0] != '\0')
+		shell_field_insert(shell_titlebar.field.preedit, strlen(shell_titlebar.field.preedit));
 	shell_titlebar.field.surface = NULL;
 	shell_titlebar.field.preedit[0] = '\0';
 	shell_suggest_clear(server);

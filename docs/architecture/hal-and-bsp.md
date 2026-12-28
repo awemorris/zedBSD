@@ -763,13 +763,13 @@ The addresses and interrupts of the SoC come from the device tree; the BSP
 (`src/hal/riscv64/bsp-mp1/`) names only the two the tree does not describe to
 it, the system controller's capability register and the uncached window of the
 DDR (below). The boot loader and the SBI
-firmware are lumiere-gpu's, which the build takes from a fixed commit of it
+firmware are moonphaser-soc's, which the build takes from a fixed commit of it
 (`mk/platform-mp1/firmware.mk`). The boot ROM starts stage 1 of the loader
-(lumiere-gpu's `fw/mp1-bootloader/`) from the SD card; stage 2 loads the SBI
-firmware (lumiere-gpu's `fw/mp1-sbi/`), the device tree, the kernel and the
+(moonphaser-soc's `fw/mp1-bootloader/`) from the SD card; stage 2 loads the SBI
+firmware (moonphaser-soc's `fw/mp1-sbi/`), the device tree, the kernel and the
 initial ramdisk from the card's FAT32 partition and enters the firmware, which
 enters the kernel in supervisor mode. The card has a GPT or an MBR, and the
-loader lies between the GPT's entries and block 2048 (lumiere-gpu's
+loader lies between the GPT's entries and block 2048 (moonphaser-soc's
 `fw/mp1-bootloader/README.md` gives the layout).
 
 The SoC is built with more than one CPU clock, and its time counter runs at

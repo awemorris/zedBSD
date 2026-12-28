@@ -20,7 +20,7 @@ from it.
 | PC-98 (i386) | NEC BIOS | `pc98/` (four stages) | PC-98 handoff, from the loader |
 | Raspberry Pi 4 (arm64) | Pi boot firmware | none | the device tree |
 | riscv64 virt | OpenSBI | none | the device tree |
-| riscv64 Moonphaser SoC v1 | boot ROM, then lumiere-gpu's SBI firmware (`fw/mp1-sbi/`) | lumiere-gpu's `fw/mp1-bootloader/` (two stages), fetched by the build | the device tree |
+| riscv64 Moonphaser SoC v1 | boot ROM, then moonphaser-soc's SBI firmware (`fw/mp1-sbi/`) | moonphaser-soc's `fw/mp1-bootloader/` (two stages), fetched by the build | the device tree |
 | riscv64 VisionFive 2 | (planned) | (planned) | (planned) |
 | riscv32 virt | OpenSBI | none | the device tree |
 | ppc32 mac99 | OpenBIOS | none | Open Firmware client calls |
@@ -38,7 +38,7 @@ ELF test kernels that the BIOS loader tests boot instead of `vmunix`.
 
 The Moonphaser SoC v1's boot loader and SBI firmware are not in this tree.
 The build fetches their source from one commit of
-[lumiere-gpu](https://github.com/awemorris/lumiere-gpu)
+[moonphaser-soc](https://github.com/awemorris/moonphaser-soc)
 (`mk/platform-mp1/firmware.mk`; `mk/README.md` describes it).
 
 amd64 PC/AT

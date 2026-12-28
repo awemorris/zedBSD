@@ -219,5 +219,14 @@ int html_parser_aborted(const struct html_parser *parser);
 int html_parser_active(const struct html_parser *parser);
 size_t html_parser_errors(const struct html_parser *parser);
 int html_parser_running_script(const struct html_parser *parser);
+/*
+ * A script hook stops the parser at a script it waits for (block); the script then runs between unblock, which puts
+ * the insertion point where the parser stopped, and resume, which parses on.
+ */
+void html_parser_block(struct html_parser *parser);
+int html_parser_blocked(const struct html_parser *parser);
+int html_parser_written(const struct html_parser *parser);
+void html_parser_unblock(struct html_parser *parser);
+int html_parser_resume(struct html_parser *parser);
 
 #endif

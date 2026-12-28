@@ -110,6 +110,11 @@ fm_rename_input(
 	text.before = event->before;
 	text.begin = -1;
 	text.end = -1;
+	if (event->type == FM_EVENT_PREEDIT) {
+		text.begin = event->begin;
+		text.end = event->end;
+		text.code = event->code;
+	}
 
 	/* Succeeded: the field takes it in its next frame. */
 	(void)kl_ui_text(app->ui, &text);

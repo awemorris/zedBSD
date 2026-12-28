@@ -35,7 +35,7 @@
 /*
  * The size in bytes of the line the cache-block operations work on.
  *
- * Values referenced: lumiere-gpu fw/mp1-bootloader/dts/mp1.dts (each cpu
+ * Values referenced: moonphaser-soc fw/mp1-bootloader/dts/mp1.dts (each cpu
  * node: riscv,cbom-block-size 64).
  */
 #define MP1_CACHE_LINE_SIZE		64U
@@ -44,8 +44,8 @@
  * The physical address of the system controller's capability register, and
  * the bit of it that says the SoC has the uncached alias of its DDR.
  *
- * Values referenced: lumiere-gpu fw/mp1-bootloader/dts/mp1.dts (the
- * system-controller@10010000 node) and rtl/soc/mp1/sysregs/mp_sysregs.v
+ * Values referenced: moonphaser-soc fw/mp1-bootloader/dts/mp1.dts (the
+ * system-controller@10010000 node) and rtl/mp1/sysregs/mp_sysregs.v
  * (CAPS at offset 0x40).
  */
 #define MP1_SYSREGS_CAPS		0x10010040U
@@ -55,8 +55,8 @@
  * The DDR, and the window the harts see the same DDR through without
  * caching: one gigabyte each, byte for byte.
  *
- * Values referenced: lumiere-gpu fw/mp1-bootloader/dts/mp1.dts (the memory
- * node) and rtl/soc/mp1/axi/mp_soc_xbar.v (the DDR alias window).
+ * Values referenced: moonphaser-soc fw/mp1-bootloader/dts/mp1.dts (the memory
+ * node) and rtl/mp1/axi/mp_soc_xbar.v (the DDR alias window).
  */
 #define MP1_DDR_BASE			0x80000000ULL
 #define MP1_UNCACHED_WINDOW_BASE	0x840000000ULL

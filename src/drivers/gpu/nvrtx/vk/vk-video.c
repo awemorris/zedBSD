@@ -456,17 +456,6 @@ struct video_chain {
 	struct nvrtx_video_h265_reference h265_reference;
 };
 
-/*
- * The status query a coding scope has open while the executor runs a
- * command buffer: its pool's payload and its query, or NULL.  The records
- * run one command buffer at a time under the node's lock; a begin of a
- * coding scope clears it, a begin query sets it, an end query clears it.
- */
-static struct video_pool *video_open_pool;
-
-/* The open status query's index in video_open_pool; meaningful only while video_open_pool is not NULL. */
-static uint32_t video_open_query;
-
 /* The skipped pictures logged so far (guarded by the node's lock). */
 static uint32_t video_skip_lines;
 
@@ -536,7 +525,7 @@ static int video_record_copy_queries(struct nvrtx_vk_session *session, struct i9
 static int video_hold(struct nvrtx_vk_session *session, enum i915_vk_object_kind kind, uint64_t identity, struct nvrtx_vk_object **holder);
 static int video_scope(struct nvrtx_vk_command_buffer *command, struct video_record *video);
 static void video_release(struct video_record *video);
-static void video_run_begin(const struct video_record *video);
+static void video_run_begin(struct nvrtx_vk_session *session, const struct video_record *video);
 static void video_run_control(const struct video_record *video);
 static int video_run_decode(struct nvrtx_vk_session *session, const struct video_record *video);
 static int video_run_decode_h265(struct nvrtx_vk_session *session, const struct video_record *video);
@@ -549,7 +538,7 @@ static const char *video_check(const struct video_record *video, const struct vi
 static const char *video_check_picture(const struct nvrtx_vk_object *view_object, const struct video_session *state, const struct nvrtx_vk_image **image_out);
 static int video_plane_addresses(const struct nvrtx_vk_image *image, uint64_t *luma, uint64_t *chroma);
 static int video_binding_address(const struct video_session *state, uint32_t index, uint64_t *va);
-static void video_status(int32_t status);
+static void video_status(struct nvrtx_vk_session *session, int32_t status);
 static void video_skip(const char *reason);
 static void video_trace(const char *what, uint32_t serial, const uint8_t *bytes, size_t length);
 static uint32_t video_mbs(uint32_t pixels);
@@ -776,7 +765,7 @@ nvrtx_vk_video_run(
 	/* Runs the command. */
 	switch (video->opcode) {
 	case GPU_OP_CMD_BEGIN_VIDEO_CODING:
-		video_run_begin(video);
+		video_run_begin(session, video);
 		break;
 	case GPU_OP_CMD_CONTROL_VIDEO_CODING:
 		video_run_control(video);
@@ -794,14 +783,14 @@ nvrtx_vk_video_run(
 		break;
 	case GPU_OP_CMD_BEGIN_QUERY:
 		/* The decodes of the scope report into the query from now on. */
-		video_open_pool = pool;
-		video_open_query = video->query;
+		session->video_open_pool = pool;
+		session->video_open_query = video->query;
 		break;
 	case GPU_OP_CMD_END_QUERY:
 		/* The query is available with what the decodes reported. */
 		if (pool != NULL)
 			pool->available[video->query] = 1U;
-		video_open_pool = NULL;
+		session->video_open_pool = NULL;
 		break;
 	default:
 		break;
@@ -3140,6 +3129,7 @@ video_release(
 /* Runs a begin: the slots the scope binds keep their reference entries, the others lose them. */
 static void
 video_run_begin(
+	struct nvrtx_vk_session *session,
 	const struct video_record *video)
 {
 	struct video_session *state;
@@ -3148,7 +3138,7 @@ video_run_begin(
 	int32_t slot;
 
 	/* No query is open at the start of a scope. */
-	video_open_pool = NULL;
+	session->video_open_pool = NULL;
 
 	/* A begin that kept no session binds nothing. */
 	if (video->session == NULL)
@@ -3243,7 +3233,7 @@ video_run_decode(
 		reason = video_check(video, state, parameters, &sps, &pps);
 	if (reason != NULL) {
 		video_skip(reason);
-		video_status(VIDEO_STATUS_ERROR);
+		video_status(session, VIDEO_STATUS_ERROR);
 		return 0;
 	}
 
@@ -3269,7 +3259,7 @@ video_run_decode(
 		/* Refuses a decode whose reference has no entry or no memory. */
 		if (error != 0) {
 			video_skip("a reference has no entry or no memory");
-			video_status(VIDEO_STATUS_ERROR);
+			video_status(session, VIDEO_STATUS_ERROR);
 			return 0;
 		}
 
@@ -3303,7 +3293,7 @@ video_run_decode(
 	error = video_plane_addresses(image, &frame.luma[description.surface], &frame.chroma[description.surface]);
 	if (error != 0) {
 		video_skip("the output has no memory");
-		video_status(VIDEO_STATUS_ERROR);
+		video_status(session, VIDEO_STATUS_ERROR);
 		return 0;
 	}
 
@@ -3312,7 +3302,7 @@ video_run_decode(
 	error = nvrtx_vk_buffer_address(buffer, &bitstream, &buffer_cpu);
 	if (error != 0) {
 		video_skip("the bitstream has no memory");
-		video_status(VIDEO_STATUS_ERROR);
+		video_status(session, VIDEO_STATUS_ERROR);
 		return 0;
 	}
 
@@ -3338,7 +3328,7 @@ video_run_decode(
 		error = video_binding_address(state, 2U, &frame.history);
 	if (error != 0) {
 		video_skip("the session's memory is not bound");
-		video_status(VIDEO_STATUS_ERROR);
+		video_status(session, VIDEO_STATUS_ERROR);
 		return 0;
 	}
 
@@ -3357,12 +3347,12 @@ video_run_decode(
 	/* The decoder's status: macroblocks in error make the picture's result an error. */
 	errors = nvrtx_get32(state->run_cpu + VIDEO_RUN_STATUS_AT, NVRTX_NVDEC_STATUS_ERRORS_AT);
 	if (errors != 0U) {
-		video_status(VIDEO_STATUS_ERROR);
+		video_status(session, VIDEO_STATUS_ERROR);
 		return 0;
 	}
 
 	/* Succeeded: the picture is in its image. */
-	video_status(VIDEO_STATUS_COMPLETE);
+	video_status(session, VIDEO_STATUS_COMPLETE);
 	return 0;
 }
 
@@ -3560,17 +3550,18 @@ video_binding_address(
 	return 0;
 }
 
-/* Gives the open status query, if any, a decode's result. */
+/* Gives the session's open status query, if any, a decode's result. */
 static void
 video_status(
+	struct nvrtx_vk_session *session,
 	int32_t status)
 {
 	/* No query is open. */
-	if (video_open_pool == NULL)
+	if (session->video_open_pool == NULL)
 		return;
 
 	/* The query's status. */
-	video_open_pool->status[video_open_query] = status;
+	session->video_open_pool->status[session->video_open_query] = status;
 }
 
 /* Logs a skipped picture's reason, the first few times. */
@@ -4425,7 +4416,7 @@ video_run_decode_h265(
 		reason = video_check_h265(video, state, parameters, &sps, &pps);
 	if (reason != NULL) {
 		video_skip(reason);
-		video_status(VIDEO_STATUS_ERROR);
+		video_status(session, VIDEO_STATUS_ERROR);
 		return 0;
 	}
 
@@ -4441,7 +4432,7 @@ video_run_decode_h265(
 		slot = &video->slots[index];
 		if (!slot->has_h265_reference || count >= NVRTX_VIDEO_H265_REFERENCES) {
 			video_skip("a reference without its H.265 information, or too many");
-			video_status(VIDEO_STATUS_ERROR);
+			video_status(session, VIDEO_STATUS_ERROR);
 			return 0;
 		}
 		references[count].slot = (uint32_t)slot->index;
@@ -4461,7 +4452,7 @@ video_run_decode_h265(
 	error = nvrtx_video_h265_references(&video->h265_picture, references, count, &description, &substitute);
 	if (error != 0) {
 		video_skip("a reference picture set names a slot the decode does not reference");
-		video_status(VIDEO_STATUS_ERROR);
+		video_status(session, VIDEO_STATUS_ERROR);
 		return 0;
 	}
 
@@ -4474,7 +4465,7 @@ video_run_decode_h265(
 		error = video_plane_addresses(image, &frame.luma[slot->index], &frame.chroma[slot->index]);
 		if (error != 0) {
 			video_skip("a reference has no memory");
-			video_status(VIDEO_STATUS_ERROR);
+			video_status(session, VIDEO_STATUS_ERROR);
 			return 0;
 		}
 		named[slot->index] = true;
@@ -4485,7 +4476,7 @@ video_run_decode_h265(
 	error = video_plane_addresses(image, &frame.luma[description.surface], &frame.chroma[description.surface]);
 	if (error != 0) {
 		video_skip("the output has no memory");
-		video_status(VIDEO_STATUS_ERROR);
+		video_status(session, VIDEO_STATUS_ERROR);
 		return 0;
 	}
 	named[description.surface] = true;
@@ -4503,7 +4494,7 @@ video_run_decode_h265(
 	error = nvrtx_vk_buffer_address(buffer, &bitstream, &buffer_cpu);
 	if (error != 0) {
 		video_skip("the bitstream has no memory");
-		video_status(VIDEO_STATUS_ERROR);
+		video_status(session, VIDEO_STATUS_ERROR);
 		return 0;
 	}
 
@@ -4522,7 +4513,7 @@ video_run_decode_h265(
 			error = nvrtx_vk_buffer_cpu(session, buffer, &buffer_cpu);
 			if (error != 0) {
 				video_skip("the bitstream cannot be put in the CPU's view");
-				video_status(VIDEO_STATUS_ERROR);
+				video_status(session, VIDEO_STATUS_ERROR);
 				return 0;
 			}
 		}
@@ -4537,7 +4528,7 @@ video_run_decode_h265(
 		error = nvrtx_video_h265_skip_bits(state->header, (size_t)header_bytes, sps, pps, &video->h265_picture, &bits);
 		if (error != 0) {
 			video_skip("a slice segment header the driver cannot read");
-			video_status(VIDEO_STATUS_ERROR);
+			video_status(session, VIDEO_STATUS_ERROR);
 			return 0;
 		}
 		description.skip_bits = bits;
@@ -4573,7 +4564,7 @@ video_run_decode_h265(
 		error = video_binding_address(state, 1U, &hevc.filter);
 	if (error != 0) {
 		video_skip("the session's memory is not bound");
-		video_status(VIDEO_STATUS_ERROR);
+		video_status(session, VIDEO_STATUS_ERROR);
 		return 0;
 	}
 
@@ -4624,12 +4615,12 @@ video_run_decode_h265(
 				  (unsigned)description.skip_bits,
 				  (unsigned)description.reference_count);
 		}
-		video_status(VIDEO_STATUS_ERROR);
+		video_status(session, VIDEO_STATUS_ERROR);
 		return 0;
 	}
 
 	/* Succeeded: the picture is in its image. */
-	video_status(VIDEO_STATUS_COMPLETE);
+	video_status(session, VIDEO_STATUS_COMPLETE);
 	return 0;
 }
 
@@ -4725,7 +4716,7 @@ video_decoded(
 
 	/* Reports a picture the decoder did not finish. */
 	if (error != 0) {
-		video_status(VIDEO_STATUS_ERROR);
+		video_status(session, VIDEO_STATUS_ERROR);
 		kern_logf("nvrtx: vk: video: the decoder did not finish a picture (%d)\n", error);
 		return EIO;
 	}

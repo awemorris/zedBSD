@@ -31,6 +31,7 @@
 #include "drivers/gpu/nvrtx/nvrtx-gsp.h"
 #include "drivers/gpu/nvrtx/nvrtx-mem.h"
 #include "drivers/gpu/nvrtx/nvrtx-private.h"
+#include "drivers/gpu/nvrtx/nvrtx-space.h"
 #include "drivers/gpu/nvrtx/nvrtx-work.h"
 
 struct nvrtx_nvdec_state;
@@ -368,6 +369,11 @@ struct nvrtx_bo {
  * semaphore, the fences' push buffers (one slot per ring entry) and the
  * method buffer.  The made flags say which resources exist, so the stop and
  * the close free only those.
+ * kept is set once the resource manager may still hold the channel or one of
+ * its objects (a free that failed, a creation that got no answer, or a
+ * channel nothing took off): it is not freed again, so no handle is freed
+ * twice, and its memory, its number and this record stay the device's.
+ * The node's channel_lock serializes the writers of a session's.
  *
  * lock serializes the submissions: put is the next ring entry, fence the
  * last value a submission asked the semaphore to reach (also read without
@@ -421,6 +427,7 @@ struct nvrtx_work_channel {
 	int scheduled;
 	int ready;
 	int timed;
+	int kept;
 	uint32_t state;
 	uint32_t rc_type;
 	int lost_reason;
@@ -433,24 +440,18 @@ struct nvrtx_work_channel {
  *
  * The arena is a buffer object of the VRAM allocator holding the space's
  * page tables, the driver's channel's instance block and USERD, and its own
- * context buffers (the global ones are the golden context's).  lock
- * serializes the space's mappings: va hands out the addresses of the runs
- * mapped for users and of the sessions' channels' regions.  ready is set
- * once the driver's channel ran its first fence (the space takes mappings
- * and channels from then on, even after that channel was stopped), and
- * cleared by the stop.  timed is set at the start when the boot asks for the
- * counts (nvrtx.vk.perf=1); every channel made afterwards times its runs as
- * well.
+ * context buffers (the global ones are the golden context's).  space is the
+ * driver's address space, which the runs mapped for users and the sessions'
+ * channels' regions are in.  ready is set once the driver's channel ran its
+ * first fence (channels are made from then on, even after that channel was
+ * stopped), and cleared by the stop; space.ready is set and cleared with it.
+ * timed is set at the start when the boot asks for the counts
+ * (nvrtx.vk.perf=1); every channel made afterwards times its runs as well.
  */
 struct nvrtx_work_state {
 	struct nvrtx_bo arena;
-	/* How many times a full space for the users' runs was told. */
-	uint32_t va_full_marks;
-	struct nvrtx_heap va;
-	struct mutex lock;
+	struct nvrtx_space space;
 	int arena_made;
-	int space_made;
-	int root_set;
 	int ready;
 	int timed;
 	/*
@@ -1061,12 +1062,7 @@ int nvrtx_compute_wait(struct nvrtx_gpu *gpu, uint32_t value, uint32_t *waited);
 int nvrtx_work_start(struct nvrtx_gpu *gpu);
 void nvrtx_work_stop(struct nvrtx_gpu *gpu);
 void nvrtx_work_release(struct nvrtx_gpu *gpu);
-int nvrtx_work_map_vram(struct nvrtx_gpu *gpu, uint64_t physical, uint64_t size, uint64_t *va);
-int nvrtx_work_map_system(struct nvrtx_gpu *gpu, const uint64_t *pages, size_t count, uint64_t *va);
-int nvrtx_work_unmap(struct nvrtx_gpu *gpu, uint64_t va, uint64_t size);
 int nvrtx_work_clear(struct nvrtx_gpu *gpu, uint64_t physical, uint64_t size);
-int nvrtx_work_remap_vram(struct nvrtx_gpu *gpu, uint64_t va, uint64_t physical, uint64_t size, uint32_t kind);
-uint64_t nvrtx_work_root(const struct nvrtx_gpu *gpu);
 int nvrtx_work_channel_open(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel, uint32_t chid);
 int nvrtx_work_channel_close(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel);
 void nvrtx_work_channel_look(struct nvrtx_work_channel *channel, struct nvrtx_recover_view *view);

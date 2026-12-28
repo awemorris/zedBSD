@@ -983,13 +983,15 @@ window_text_preedit(
 {
 	char room[TYPED_LOG_ROOM];
 	const char *said;
+	const char *composed;
 
 	/* A secret's composition is neither shown nor logged. */
 	if (window->text_secret)
 		return;
 
-	/* The text and its segment; the main loop draws them. */
-	(void)snprintf(window->preedit, sizeof(window->preedit), "%s", event->text);
+	/* All of the text and its segment; the main loop draws them. */
+	composed = kl_window_preedit_text(window->kui, event);
+	(void)snprintf(window->preedit, sizeof(window->preedit), "%s", composed);
 	window->preedit_begin = event->begin;
 	window->preedit_end = event->end;
 	window->preedit_changed = 1;

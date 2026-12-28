@@ -501,7 +501,8 @@ enum ir_pass {
 	IR_PASS_PLACE = 1 << 9,			/* "place": the order of the blocks and which successor is reached by falling through */
 	IR_PASS_ADDRESS = 1 << 10,		/* "address": base, index and scale in one address */
 	IR_PASS_FOLD_LOAD = 1 << 11,		/* "fold-load": a load folded into the instruction that uses it */
-	IR_PASS_LOOP_TEST = 1 << 12		/* "loop-test": the test of a loop copied to where the loop goes round (ir_rotate.c) */
+	IR_PASS_LOOP_TEST = 1 << 12,		/* "loop-test": the test of a loop copied to where the loop goes round (ir_rotate.c) */
+	IR_PASS_SCHEDULE = 1 << 13		/* "schedule": the order of the instructions inside a block, for the CPU of ir_module.tune */
 };
 
 /*
@@ -710,6 +711,7 @@ struct ir_module {
 	int no_inline;			/* -fno-inline: the body of one function is never copied into another; 0 by default */
 	struct zc_vec toplevel_asm;	/* const char *, arena-owned, file-scope asm texts in source order */
 	uint32_t passes;		/* IR_PASS_* the level and the options chose; 0 by default */
+	enum zc_tune tune;		/* the CPU the "schedule" pass orders instructions for; ZC_TUNE_NONE by default */
 	uint32_t opt_first;		/* the first function, counted from 1 among the functions with a body in symbol order, that gets the set of passes; 1 by default */
 	uint32_t opt_last;		/* the last one; IR_NONE (every function) by default.  A range whose first is above its last gives no function the set */
 	int opt_list;			/* 1 to write the number and name of every function with a body to the standard error; 0 by default */
