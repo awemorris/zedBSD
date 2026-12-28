@@ -175,6 +175,7 @@ static int thresholds_close(int qp_av, int offset_a, int offset_b);
 static int largest_qp_av(const struct deblock_mb *mb, int qp_q, int qp_left, int qp_top);
 static int macroblock_is_quiet(const struct deblock_mb *mb);
 static void macroblock_strengths(struct deblock_mb *mb);
+static int strengths_any(const struct deblock_mb *mb);
 static void filter_luma_row(uint8_t *q0_pointer, int mode, int alpha, int beta, int tc0);
 static void filter_chroma_row(uint8_t *q0_pointer, int mode, int alpha, int beta, int tc0);
 static int chroma_edges_prepare(const struct deblock_mb *mb, const struct h264sw_mb *p_mb, const uint8_t *bs, struct h264sw_dsp_chroma_edge *pair);
@@ -2063,6 +2064,33 @@ macroblock_strengths(
 	}
 }
 
+/* Tells whether any edge of the macroblock has a non-zero boundary strength. */
+static int
+strengths_any(
+	const struct deblock_mb *mb)
+{
+	unsigned edge;
+	unsigned any;
+
+	/* Combines all thirty-two segment strengths into one mask. */
+	any = 0U;
+	for (edge = 0U;
+	     edge < 4U;
+	     edge++) {
+		any |= mb->vertical_bs[edge][0] | mb->vertical_bs[edge][1] |
+		       mb->vertical_bs[edge][2] | mb->vertical_bs[edge][3];
+		any |= mb->horizontal_bs[edge][0] | mb->horizontal_bs[edge][1] |
+		       mb->horizontal_bs[edge][2] | mb->horizontal_bs[edge][3];
+	}
+
+	/* At least one segment needs filtering. */
+	if (any != 0U)
+		return 1;
+
+	/* Succeeded: every segment strength is 0. */
+	return 0;
+}
+
 /*
  * Filters one line of a luma vertical edge (8.7.2.3 and 8.7.2.4), a line
  * being a row of the picture and the edge a column.
@@ -2387,6 +2415,10 @@ chroma_edges_prepare(
 	int qp_p;
 	int qp_q;
 
+	/* An edge whose four segments all have bS 0 changes neither chroma plane. */
+	if ((bs[0] | bs[1] | bs[2] | bs[3]) == 0U)
+		return 0;
+
 	/* Derives each component's edge with its own chroma quantization parameters (8-453) and the offsets of the slice holding q0. */
 	for (component = 0;
 	     component < 2U;
@@ -2397,17 +2429,15 @@ chroma_edges_prepare(
 		edge_prepare(&edges[component], bs, 2U, qp_av, mb->slice->filter_offset_a, mb->slice->filter_offset_b);
 	}
 
+	/* Leaves both planes alone when neither component has an active line. */
+	if (edges[0].active == 0 && edges[1].active == 0)
+		return 0;
+
 	/* Puts Cb's and Cr's lines side by side. */
 	chroma_pair(pair, &edges[0], &edges[1]);
 
-	/* A line of either component can change. */
-	if (edges[0].active != 0)
-		return 1;
-	if (edges[1].active != 0)
-		return 1;
-
-	/* Succeeded: no line of either can. */
-	return 0;
+	/* Succeeded: at least one component has a line to filter. */
+	return 1;
 }
 
 /*
@@ -2530,6 +2560,7 @@ deblock_macroblock(
 	struct deblock_mb mb;
 	unsigned idc;
 	int quiet;
+	int active;
 
 	/* Finds the macroblock and its position. */
 	mb.picture = picture;
@@ -2575,6 +2606,11 @@ deblock_macroblock(
 
 	/* Derives bS of every edge. */
 	macroblock_strengths(&mb);
+
+	/* Leaves the macroblock alone when all thirty-two edge strengths are 0. */
+	active = strengths_any(&mb);
+	if (active == 0)
+		return;
 
 	/* Filters the luma vertical edges, then the luma horizontal edges (8.7, steps 3.a to 3.d). */
 	deblock_luma_vertical(&mb);
