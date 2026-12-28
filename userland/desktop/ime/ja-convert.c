@@ -186,13 +186,20 @@ ja_convert_split(
 
 	/* Produces the table split from start to the end of the reading. */
 	table_count = 0;
-	split_ok = ja_lattice_split(convert->lattice, text, start, text->unit_count,
-				    left, NULL, convert->table_spans, &table_count);
+	split_ok = ja_lattice_split(convert->lattice,
+				    text,
+				    start,
+				    text->unit_count,
+				    left,
+				    NULL,
+				    convert->table_spans,
+				    &table_count);
 	if (!split_ok || table_count == 0U) {
 		count = dict_count;
 		if (count > max)
 			count = max;
 
+		/* Copies the dictionary spans as a fallback. */
 		for (i = 0; i < count; i++) {
 			spans[i] = convert->dict_spans[i];
 			spans[i].first_lexeme = 0;
@@ -201,6 +208,7 @@ ja_convert_split(
 			spans[i].user_choice = false;
 		}
 
+		/* Extends the last fallback span to the end of the reading. */
 		if (count != 0U)
 			spans[count - 1U].end = text->unit_count;
 
@@ -209,8 +217,15 @@ ja_convert_split(
 	}
 
 	/* Chooses per aligned range between the dictionary split and the table split. */
-	count = ja_convert_choose_spans(text, start, left, convert->dict_spans, dict_count,
-					convert->table_spans, table_count, spans, max);
+	count = ja_convert_choose_spans(text,
+					start,
+					left,
+					convert->dict_spans,
+					dict_count,
+					convert->table_spans,
+					table_count,
+					spans,
+					max);
 
 	/* Succeeded: merged spans covering start through text->unit_count. */
 	return count;
@@ -218,17 +233,15 @@ ja_convert_split(
 
 /*
  * Merges a dictionary split and a table split over [start, text->unit_count)
- * by selecting, for each smallest aligned range, between the two splits:
+ * by selecting, for each smallest aligned range, between the two splits.
  *
- * 1. Table spans containing a user_choice span whose exact range does not
- *    exist in the dictionary split keep the table split.
- * 2. Dictionary spans that are all everyday keep the dictionary split.
- * 3. A single dictionary span covering a full piece between sentence-ending
- *    marks (or edges) keeps the dictionary split.
- * 4. Every other range keeps the table split.
- *
- * Spans made solely of sentence-ending marks always receive
- * JA_SPAN_DICTIONARY.  Returns the number of spans written, up to max.
+ * A table range containing a user_choice span whose exact boundary is absent
+ * from the dictionary split stays with the table; otherwise a range whose
+ * dictionary spans are all everyday, or a single dictionary span spanning an
+ * entire piece between sentence-ending marks or edges, stays with the
+ * dictionary; every other range stays with the table.  Spans made solely of
+ * sentence-ending marks always receive JA_SPAN_DICTIONARY.  Returns the
+ * number of spans written, up to max.
  */
 size_t
 ja_convert_choose_spans(
@@ -321,10 +334,10 @@ ja_convert_choose_spans(
 			continue;
 		}
 
-		/* Rule 1: a user-chosen table span whose boundary differs from the dictionary wins. */
+		/* Checks whether a user-chosen table span introduces a boundary absent from the dictionary. */
 		unique_choice = convert_has_unique_choice(dict_spans, o_from, o_to, table_spans, n_from, n_to);
 
-		/* Rule 2: all dictionary spans in the aligned range being everyday keeps the dictionary. */
+		/* Checks whether every dictionary span in the aligned range is everyday. */
 		all_everyday = true;
 		for (i = o_from; i < o_to; i++) {
 			if (!dict_spans[i].everyday) {
@@ -333,7 +346,7 @@ ja_convert_choose_spans(
 			}
 		}
 
-		/* Rule 3: a single dictionary span spanning an entire piece between boundaries keeps the dictionary. */
+		/* Checks whether one dictionary span covers an entire piece between sentence boundaries. */
 		whole_piece = false;
 		if (o_to - o_from == 1U) {
 			at_start = false;
@@ -355,11 +368,12 @@ ja_convert_choose_spans(
 				whole_piece = true;
 		}
 
-		/* Chooses dictionary spans for rules 2 and 3 unless rule 1 overrides them. */
+		/* Keeps the dictionary split for everyday ranges and standalone pieces unless a user boundary overrides it. */
 		use_dict = false;
 		if (!unique_choice && (all_everyday || whole_piece))
 			use_dict = true;
 
+		/* Copies the chosen side's spans into the output with their source tags. */
 		if (use_dict) {
 			for (i = o_from; i < o_to; i++) {
 				if (out_count >= max) {
@@ -404,6 +418,7 @@ ja_convert_choose_spans(
 			}
 		}
 
+		/* Stops scanning once the caller's span array is full. */
 		if (truncated)
 			break;
 	}
@@ -448,6 +463,7 @@ ja_convert_candidates(
 	size_t span_length;
 	size_t half_length;
 	size_t candidate_length;
+	size_t first_length;
 	size_t work_end;
 	size_t target_pos;
 	size_t before;
@@ -481,17 +497,25 @@ ja_convert_candidates(
 		if (half_length != 0U)
 			(void)ja_segment_add_candidate(segment, half, half_length);
 
+		/* Describes every listed candidate so marks carry sentence-end word metadata. */
 		for (i = 0; i < segment->candidate_count; i++)
 			ja_lattice_describe(convert->lattice, text, segment, i);
 
 		return;
 	}
 
-	/* Step 1: lists the lattice's candidates up to limit (may be zero). */
-	ja_lattice_candidates(convert->lattice, text, segment->start, segment->end,
-			      left, right, NULL, limit, segment);
+	/* Lists the lattice's candidates up to limit (which may be zero). */
+	ja_lattice_candidates(convert->lattice,
+			      text,
+			      segment->start,
+			      segment->end,
+			      left,
+			      right,
+			      NULL,
+			      limit,
+			      segment);
 
-	/* Step 2: lists the dictionary's candidates without the user dictionary into scratch. */
+	/* Lists the dictionary's candidates without the user dictionary into scratch. */
 	dict_lexicon = core->lexicon;
 	dict_lexicon.user = NULL;
 	work = &convert->work;
@@ -499,7 +523,7 @@ ja_convert_candidates(
 	work->end = segment->end;
 	ja_segment_candidates(&dict_lexicon, text, work);
 
-	/* Step 3: decides whether the dictionary's first candidate belongs at index 0. */
+	/* Decides whether the dictionary's first candidate belongs at the front. */
 	promote_dict = false;
 	if (work->candidate_count != 0U) {
 		if (source == JA_SPAN_EVERYDAY &&
@@ -514,18 +538,21 @@ ja_convert_candidates(
 		}
 	}
 
+	/* Places the chosen dictionary candidate at index 0 after describing it at the back. */
 	if (promote_dict) {
 		candidate = work->candidates[0];
-		convert_place_candidate(convert->lattice, text, segment, candidate, strlen(candidate), 0U);
+		candidate_length = strlen(candidate);
+		convert_place_candidate(convert->lattice, text, segment, candidate, candidate_length, 0U);
 	}
 
-	/* Step 4: places the newest differing entry from the existing user dictionary second (or first if empty). */
+	/* Looks up the span's reading in the existing user dictionary by key. */
 	span_bytes = text->bytes + text->offsets[segment->start];
 	span_length = text->offsets[segment->end] - text->offsets[segment->start];
 	learned = NULL;
 	if (core->lexicon.user != NULL)
 		learned = ja_user_find(core->lexicon.user, span_bytes, span_length);
 
+	/* Places the newest differing entry from the existing user dictionary second (or first if empty). */
 	if (learned != NULL) {
 		for (i = 0; i < learned->candidate_count; i++) {
 			candidate = learned->candidates[i];
@@ -534,8 +561,8 @@ ja_convert_candidates(
 				continue;
 
 			if (segment->candidate_count != 0U) {
-				same = ja_bytes_equal(segment->candidates[0], strlen(segment->candidates[0]),
-						      candidate, candidate_length);
+				first_length = strlen(segment->candidates[0]);
+				same = ja_bytes_equal(segment->candidates[0], first_length, candidate, candidate_length);
 				if (same)
 					continue;
 			}
@@ -549,14 +576,15 @@ ja_convert_candidates(
 		}
 	}
 
-	/* Step 5: collects the distinct fallback forms (hiragana, katakana, half-width) whose slots stay reserved. */
+	/* Collects the distinct fallback forms (hiragana, katakana, half-width) whose slots stay reserved. */
 	tail_count = convert_collect_tails(text, segment->start, segment->end, tails, tail_lengths);
 
 	/* Defers trailing hiragana/katakana fallback entries from work until after the user dictionary's remaining entries. */
 	work_end = work->candidate_count;
 	while (work_end > 0U) {
 		candidate = work->candidates[work_end - 1U];
-		is_tail = convert_matches_tail(candidate, strlen(candidate), tails, tail_lengths, tail_count);
+		candidate_length = strlen(candidate);
+		is_tail = convert_matches_tail(candidate, candidate_length, tails, tail_lengths, tail_count);
 		if (!is_tail)
 			break;
 
@@ -566,16 +594,30 @@ ja_convert_candidates(
 	/* Appends the dictionary's remaining candidates while leaving room for missing tail forms. */
 	for (i = 0; i < work_end; i++) {
 		candidate = work->candidates[i];
-		convert_append_body(convert->lattice, text, segment, candidate, strlen(candidate),
-				    tails, tail_lengths, tail_count);
+		candidate_length = strlen(candidate);
+		convert_append_body(convert->lattice,
+				    text,
+				    segment,
+				    candidate,
+				    candidate_length,
+				    tails,
+				    tail_lengths,
+				    tail_count);
 	}
 
 	/* Appends the remaining choices from the existing user dictionary while leaving room for tail forms. */
 	if (learned != NULL) {
 		for (i = 0; i < learned->candidate_count; i++) {
 			candidate = learned->candidates[i];
-			convert_append_body(convert->lattice, text, segment, candidate, strlen(candidate),
-					    tails, tail_lengths, tail_count);
+			candidate_length = strlen(candidate);
+			convert_append_body(convert->lattice,
+					    text,
+					    segment,
+					    candidate,
+					    candidate_length,
+					    tails,
+					    tail_lengths,
+					    tail_count);
 		}
 	}
 
@@ -1322,13 +1364,14 @@ convert_find_candidate(
 	const char *candidate,
 	size_t length)
 {
+	size_t existing_length;
 	size_t i;
 	bool same;
 
 	/* Searches the segment's current candidates linearly. */
 	for (i = 0; i < segment->candidate_count; i++) {
-		same = ja_bytes_equal(segment->candidates[i], strlen(segment->candidates[i]),
-				      candidate, length);
+		existing_length = strlen(segment->candidates[i]);
+		same = ja_bytes_equal(segment->candidates[i], existing_length, candidate, length);
 		if (same)
 			return i;
 	}

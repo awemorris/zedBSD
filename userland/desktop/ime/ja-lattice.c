@@ -1915,6 +1915,7 @@ lattice_is_user_choice(
 	char written[IME_CANDIDATE_MAX];
 	size_t reading_length;
 	size_t written_length;
+	size_t choice_length;
 	bool fits;
 	bool same;
 
@@ -1937,16 +1938,16 @@ lattice_is_user_choice(
 	reading = lattice_reading(lattice, entry->start, entry->end, &reading_length);
 	left_choices = lattice_left_choices(lattice, left, reading, reading_length);
 	if (left_choices != NULL && left_choices->candidate_count != 0U) {
-		same = ja_bytes_equal(left_choices->candidates[0], strlen(left_choices->candidates[0]),
-				      written, written_length);
+		choice_length = strlen(left_choices->candidates[0]);
+		same = ja_bytes_equal(left_choices->candidates[0], choice_length, written, written_length);
 		if (same)
 			return true;
 	}
 
 	/* Matches the newest reading-only candidate only for a user-only word absent from the table. */
 	if (entry->user_word != 0U && reading_choices->candidate_count != 0U) {
-		same = ja_bytes_equal(reading_choices->candidates[0], strlen(reading_choices->candidates[0]),
-				      written, written_length);
+		choice_length = strlen(reading_choices->candidates[0]);
+		same = ja_bytes_equal(reading_choices->candidates[0], choice_length, written, written_length);
 		if (same)
 			return true;
 	}
