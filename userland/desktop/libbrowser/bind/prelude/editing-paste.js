@@ -17,6 +17,7 @@
         DATA = EDITING.DATA, NAME = EDITING.NAME, OWNER = EDITING.OWNER, CREATE_TEXT = EDITING.CREATE_TEXT;
     var KIND = NODE_KIND;
     var DOCUMENT_BODY = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Document.prototype, 'body').get);
+    var TEMPLATE_CONTENT = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLTemplateElement.prototype, 'content').get);
     var TEXT_CONTENT = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'textContent').get);
     var ATTRIBUTE_NAMES = UNCURRY(g.Element.prototype.getAttributeNames), GET_ATTRIBUTE = UNCURRY(g.Element.prototype.getAttribute),
         SET_ATTRIBUTE = UNCURRY(g.Element.prototype.setAttribute), REMOVE_ATTRIBUTE = UNCURRY(g.Element.prototype.removeAttribute);
@@ -69,8 +70,8 @@
     // HTML past any of these is not pasted with its form: the plain text goes instead.  The length and the start tags are counted
     // before the HTML is parsed, for a parser takes the square of the depth of the elements it opens; the nesting, the elements
     // and the attributes after one parse, before anything is made of them.  Each is several times that of a few pages of an
-    // ordinary document.
-    var LENGTH_LIMIT = 393216, ELEMENT_LIMIT = 6000, DEPTH_LIMIT = 128, ATTRIBUTE_LIMIT = 20000, OWN_ATTRIBUTE_LIMIT = 256,
+    // ordinary document, and a table of some hundreds of rows is within them.
+    var LENGTH_LIMIT = 393216, ELEMENT_LIMIT = 10000, DEPTH_LIMIT = 128, ATTRIBUTE_LIMIT = 40000, OWN_ATTRIBUTE_LIMIT = 256,
         START_TAG = /<[a-zA-Z]/g;
 
     function camel(name) {
@@ -307,15 +308,15 @@
       }
     }
     // The style declarations of an element's text: {name, text, important}.
-    function textDeclarations(element) {
+    function textDeclarations(element, bare) {
       var out = nodeArray(), declared, value, important, i;
       if (!isHtml(element)) return out;
       declared = HTML_STYLE(element);
       for (i = 0; i < TEXT_STYLE.length; i++) {
         value = VALUE(declared, TEXT_STYLE[i]);
         if (value === '') continue;
-        important = PRIORITY(declared, TEXT_STYLE[i]) !== '';
-        out[out.length] = { __proto__: null, name: TEXT_STYLE[i], important: important,
+        important = !bare && PRIORITY(declared, TEXT_STYLE[i]) !== '';
+        out[out.length] = { __proto__: null, name: TEXT_STYLE[i],
                             text: TEXT_STYLE[i] + ': ' + value + (important ? ' !important' : '') + ';' };
       }
       return out;
@@ -332,11 +333,11 @@
       SET_ATTRIBUTE(made, 'style', text);
       return made;
     }
-    // Carries an element's text style into its children, so that it can be taken off.  A child keeps what it declares itself, so
-    // that nesting does not repeat a declaration.  False past the characters that may be written; what was carried stays, and the
+    // Carries an element's text style into its children, so that it can be taken off.  A child keeps what it declares itself: a
+    // parent's priority ranks among its own declarations and is not inherited, so it is not handed down either.  False past the characters that may be written; what was carried stays, and the
     // element is not to be taken off.
     function carryStyle(element, budget) {
-      var given = textDeclarations(element), all, kids, own, declared, prefix, wrap, i, j, c;
+      var given = textDeclarations(element, true), all, kids, own, declared, prefix, wrap, i, j, c;
       if (given.length === 0) return true;
       all = joined(given);
       kids = childrenOf(element);
@@ -347,7 +348,7 @@
           declared = HTML_STYLE(c);
           prefix = '';
           for (j = 0; j < given.length; j++) {
-            if (VALUE(declared, given[j].name) !== '' && (!given[j].important || PRIORITY(declared, given[j].name) !== '')) continue;
+            if (VALUE(declared, given[j].name) !== '') continue;
             prefix += (prefix === '' ? '' : ' ') + given[j].text;
           }
           if (prefix === '') continue;
@@ -901,9 +902,9 @@
       while ((c = FIRST(body))) if (!put(box, c, null)) break;
       return box;
     }
-    // Whether the HTML of a paste is past the limits above; nothing is walked further once it is.
+    // Whether the HTML of a paste is past the limits above, what templates hold included; nothing is walked further once it is.
     function tooMuch(html) {
-      var made, body, node, depth = 0, tags = 0, elements = 0, attributes = 0, own;
+      var made, body, root, node, depth, held = nodeArray(), i, tags = 0, elements = 0, attributes = 0, own;
       if (html.length > LENGTH_LIMIT) return true;
       START_TAG.lastIndex = 0;
       while (REGEXP_EXEC(START_TAG, html) !== null) if (++tags > ELEMENT_LIMIT) return true;
@@ -911,19 +912,27 @@
       made = native.parseDocument('<body>' + html, 'text/html', false);
       body = made === null ? null : DOCUMENT_BODY(made);
       if (body === null) return false;
-      for (node = body; ;) {
-        if (FIRST(node)) { node = FIRST(node); depth++; }
-        else {
-          while (node !== body && !NEXT(node)) { node = PARENT(node); depth--; }
-          if (node === body) return false;
-          node = NEXT(node);
+      // The body, and then the content of each template found, at the depth the template is at.
+      held[0] = { __proto__: null, root: body, depth: 0 };
+      for (i = 0; i < held.length; i++) {
+        root = held[i].root;
+        depth = held[i].depth;
+        for (node = root; ;) {
+          if (FIRST(node)) { node = FIRST(node); depth++; }
+          else {
+            while (node !== root && !NEXT(node)) { node = PARENT(node); depth--; }
+            if (node === root) break;
+            node = NEXT(node);
+          }
+          if (!isElement(node)) continue;
+          own = ATTRIBUTE_NAMES(node).length;
+          attributes += own;
+          // What is done with one element's attributes takes the square of their number.
+          if (++elements > ELEMENT_LIMIT || depth > DEPTH_LIMIT || attributes > ATTRIBUTE_LIMIT || own > OWN_ATTRIBUTE_LIMIT) return true;
+          if (isHtml(node) && NAME(node) === 'template') held[held.length] = { __proto__: null, root: TEMPLATE_CONTENT(node), depth: depth };
         }
-        if (!isElement(node)) continue;
-        own = ATTRIBUTE_NAMES(node).length;
-        attributes += own;
-        // What is done with one element's attributes takes the square of their number.
-        if (++elements > ELEMENT_LIMIT || depth > DEPTH_LIMIT || attributes > ATTRIBUTE_LIMIT || own > OWN_ATTRIBUTE_LIMIT) return true;
       }
+      return false;
     }
     // Reads the HTML into a document that runs nothing, cleaned and made ready to move; {body, ends}, the body being null when
     // nothing is to be put in and ends saying that a paragraph ends after it; null when there is nothing at all, or too much.

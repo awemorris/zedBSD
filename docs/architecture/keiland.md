@@ -502,8 +502,8 @@ which would say that the person had refused or closed the question.
   it; blocks split the paragraph, its halves joining the first and the last of
   them, and in a list item or a cell they join it with line breaks. Styles that
   change nothing where they arrive are taken off again (not past 10000
-  elements). HTML past 393216 characters, 6000 start tags or elements, a
-  nesting 128 deep, 20000 attributes, or 256 attributes on one element is not
+  elements). HTML past 393216 characters, 10000 start tags or elements, a
+  nesting 128 deep, 40000 attributes, or 256 attributes on one element is not
   pasted with its form: the plain text goes in, and nothing when there is
   none (the lengths are told before the HTML is parsed, the rest after one
   parse). Small HTML may not ask for more than a paste can do: a `style`

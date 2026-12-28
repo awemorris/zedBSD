@@ -279,7 +279,10 @@ static const struct paste_case paste_cases[] = {
 	{ "raw-text-in-select", "mid", "<select><iframe></select><img src=x onerror=\"marked=1\"></iframe></select>", 0U, "", 0,
 	  "<div id=\"a\">ab<select><iframe></iframe></select>cd</div>" RICH_EVENTS },
 	{ "nested-wrappers", "mid", "<div style=\"color: red;\"><div style=\"color: blue;\"><p>x</p></div></div><p>y</p>", 0U, "x\ny", 0,
-	  "<div id=\"a\">ab<span style=\"color: blue;\">x</span></div><div id=\"a\">ycd</div>" RICH_EVENTS }
+	  "<div id=\"a\">ab<span style=\"color: blue;\">x</span></div><div id=\"a\">ycd</div>" RICH_EVENTS },
+	{ "important-wrapper", "mid", "<div style=\"color: red !important;\"><p style=\"color: blue;\">x</p><p>y</p></div><p>z</p>", 0U,
+	  "x\ny\nz", 0,
+	  "<div id=\"a\">ab<span style=\"color: blue;\">x</span></div><p style=\"color: red;\">y</p><div id=\"a\">zcd</div>" RICH_EVENTS }
 };
 
 /*
@@ -296,7 +299,10 @@ static const struct paste_case paste_cases[] = {
  * text ("zz") goes in instead; each limit is met at it and one past it.  The
  * sample document is well within them and keeps its form: its thirty spans,
  * and its headings, which take the normal weight of the wrapper around them
- * (the paragraphs have it anyway and drop it).
+ * (the paragraphs have it anyway and drop it).  So is the table of the shape
+ * a spreadsheet puts, 800 rows of 10 cells: its 8000 cells go in, with the
+ * style of its column, of each row and of each row's first cell.  What
+ * templates hold counts too, though none of it goes in.
  * The first and the last paragraph pasted join the halves of the field's.
  */
 /* The elements of a field that took the plain text alone. */
@@ -322,8 +328,11 @@ static const struct amplifying_case amplifying_cases[] = {
 	  "b=0 i=0 p=300 div=3 span=0 b-div=0 div-p=300 styled=1 h2=0 li=0 td=0" },
 	{ "depth-at-limit", { { "<b>", 128U }, { "x", 1U } }, "5", "b=128 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0 h2=0 li=0 td=0" },
 	{ "depth-over", { { "<b>", 129U }, { "x", 1U } }, "6", PLAIN_ONLY },
-	{ "elements-at-limit", { { "<b>x</b>", 6000U } }, "6004", "b=6000 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0 h2=0 li=0 td=0" },
-	{ "elements-over", { { "<b>x</b>", 6001U } }, "6", PLAIN_ONLY },
+	{ "elements-at-limit", { { "<b>x</b>", 10000U } }, "10004", "b=10000 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0 h2=0 li=0 td=0" },
+	{ "elements-over", { { "<b>x</b>", 10001U } }, "6", PLAIN_ONLY },
+	{ "template-depth-at-limit", { { "<b>x</b><template>", 1U }, { "<i>", 127U }, { "</template>", 1U } }, "5",
+	  "b=1 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0 h2=0 li=0 td=0" },
+	{ "template-depth-over", { { "<b>x</b><template>", 1U }, { "<i>", 128U }, { "</template>", 1U } }, "6", PLAIN_ONLY },
 	{ "length-at-limit", { { "<p title=\"", 1U }, { "A", 393199U }, { "\">x</p>", 1U } }, "5", "b=0 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0 h2=0 li=0 td=0" },
 	{ "length-over", { { "<p title=\"", 1U }, { "A", 393200U }, { "\">x</p>", 1U } }, "6", PLAIN_ONLY },
 	{ "sample-document", { { "<b style=\"font-weight:normal\">", 1U },
@@ -331,7 +340,14 @@ static const struct amplifying_case amplifying_cases[] = {
 	      "<ul><li><p><span style=\"font-style:italic\">c</span></p></li></ul>"
 	      "<div><table><tbody><tr><td><p><span style=\"color:rgb(0,0,1)\">d</span></p></td></tr></tbody></table></div>", 6U },
 	    { "</b>", 1U } }, "34",
-	  "b=0 i=0 p=18 div=2 span=30 b-div=0 div-p=0 styled=36 h2=6 li=6 td=6" }
+	  "b=0 i=0 p=18 div=2 span=30 b-div=0 div-p=0 styled=36 h2=6 li=6 td=6" },
+	{ "sample-spreadsheet", { { "<table border=0 cellpadding=0 cellspacing=0 width=640><col width=64 span=10 style='width:48pt'>", 1U },
+	    { "<tr height=20 style='height:15.0pt'><td class=xl65 align=right style='color:#c00000'>1</td>"
+	      "<td class=xl65 align=right>1</td><td class=xl65 align=right>1</td><td class=xl65 align=right>1</td>"
+	      "<td class=xl65 align=right>1</td><td class=xl65 align=right>1</td><td class=xl65 align=right>1</td>"
+	      "<td class=xl65 align=right>1</td><td class=xl65 align=right>1</td><td class=xl65 align=right>1</td></tr>", 800U },
+	    { "</table>", 1U } }, "8004",
+	  "b=0 i=0 p=0 div=2 span=0 b-div=0 div-p=0 styled=1601 h2=0 li=0 td=8000" }
 };
 
 /*
@@ -494,9 +510,9 @@ main(
 	run_attributed_case(view, "attributes-own-at-limit", 1U, 256U, 256U, "5",
 	    "b=1 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0 h2=0 li=0 td=0");
 	run_attributed_case(view, "attributes-own-over", 1U, 257U, 257U, "6", PLAIN_ONLY);
-	run_attributed_case(view, "attributes-at-limit", 79U, 256U, 32U, "83",
-	    "b=79 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0 h2=0 li=0 td=0");
-	run_attributed_case(view, "attributes-over", 79U, 256U, 33U, "6", PLAIN_ONLY);
+	run_attributed_case(view, "attributes-at-limit", 157U, 256U, 64U, "161",
+	    "b=157 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0 h2=0 li=0 td=0");
+	run_attributed_case(view, "attributes-over", 157U, 256U, 65U, "6", PLAIN_ONLY);
 	run_refused_case(view);
 	large = nested(NESTED_DEPTH);
 	if (large != NULL)
