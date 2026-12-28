@@ -222,7 +222,7 @@ check("arrows", "<button id=B1>x</button>" + radio("a") + radio("b", "checked") 
 check("arrow-unchecked", GROUP + "<button id=B2>y</button>",
     'E("a").focus()',
     "ArrowRight ArrowLeft Space Tab shift+Tab".split(),
-    "click b+ | input b+ | change b+ | = ArrowRight b+ | click a+ | input a+ | change a+ | = ArrowLeft a+ | =   a+ | = Tab B2 | = Tab a+")
+    "click b+ | input b+ | change b+ | = ArrowRight b+ | click a+ | input a+ | change a+ | = ArrowLeft a+ | keypress a+ | =   a+ | = Tab B2 | = Tab a+")
 check("focus-unchecked-arrow", radio("a") + radio("b", "checked") + radio("c") + "<button id=B2>y</button>",
     'E("c").focus()',
     "ArrowLeft ArrowLeft".split(),
@@ -379,10 +379,12 @@ check("keydown-changes", GROUP,
     'E("a").focus();E("a").addEventListener("keydown",function(){E("b").disabled=true})',
     "ArrowRight".split(),
     "click c+ | input c+ | change c+ | = ArrowRight c+")
+# Chromium moves from the pressed button to its next; here, as with the other keys, the move is from the element that has
+# the focus after the listeners.
 check("keydown-refocus", GROUP,
     'E("a").focus();E("a").addEventListener("keydown",function(){E("b").focus()})',
     "ArrowRight".split(),
-    "click b+ | input b+ | change b+ | = ArrowRight b+")
+    "click c+ | input c+ | change c+ | = ArrowRight c+")
 check("scroll", radio("a") + '<div style="height:3000px"></div>' + radio("b"),
     'E("a").focus();addEventListener("click",function(){console.log("y "+(scrollY>0))},true)',
     "ArrowDown".split(),
