@@ -20,6 +20,7 @@
 /* The signals during one wait after which the wait is given up. */
 #define REMOTE_GIVE_UP		2U
 
+static int remote_match(struct xfer_link *link, const char *pattern, struct xfer_list *list, int as_glob);
 static int remote_wait(struct xfer_link *link, uint32_t id, struct sftp_client_reply *reply);
 static int remote_answer(struct xfer_link *link, int queued, uint32_t id, uint8_t type, struct sftp_client_reply *reply);
 static int remote_take_entries(struct xfer_link *link, struct xfer_list *list);
@@ -502,13 +503,48 @@ xfer_remote_list(
 }
 
 /*
- * Finds the paths a pattern names.
+ * Finds the paths a pattern names, a name there as written before the
+ * pattern.
  */
 int
 xfer_remote_match(
 	struct xfer_link *link,
 	const char *pattern,
 	struct xfer_list *list)
+{
+	int error;
+
+	/* The name itself wins (scp). */
+	error = remote_match(link, pattern, list, 0);
+	return error;
+}
+
+/*
+ * Finds the paths a pattern names as glob(3) does.
+ */
+int
+xfer_remote_glob(
+	struct xfer_link *link,
+	const char *pattern,
+	struct xfer_list *list)
+{
+	int error;
+
+	/* A wildcard is matched even when a name is written the same (sftp). */
+	error = remote_match(link, pattern, list, 1);
+	return error;
+}
+
+/*
+ * Finds the paths of a pattern; as_glob matches a pattern that has
+ * wildcards or quotes without asking for a name written the same first.
+ */
+static int
+remote_match(
+	struct xfer_link *link,
+	const char *pattern,
+	struct xfer_list *list,
+	int as_glob)
 {
 	struct ssh_sftp_attrs attrs;
 	struct xfer_list bases;
@@ -529,21 +565,23 @@ xfer_remote_match(
 	if (length > XFER_PATH_MAX)
 		return ENAMETOOLONG;
 
-	/* A name that is there as written is taken as it is. */
-	error = xfer_remote_stat(link, pattern, 0, &attrs);
-	if (error == 0)
-		return xfer_list_add(list, (const uint8_t *)pattern, length, NULL, 0, &attrs);
-	if (error == EPIPE || error == EINTR)
-		return error;
-
-	/* A plain path reports its own failure. */
+	/* What the pattern holds. */
 	wildcard = remote_is_wildcard(pattern);
 	quoted = 0;
 	backslash = strchr(pattern, '\\');
 	if (backslash != NULL)
 		quoted = 1;
-	if (!wildcard && !quoted)
-		return error;
+
+	/* A name that is there as written is taken as it is; a plain path reports its own failure. */
+	if (!as_glob || (!wildcard && !quoted)) {
+		error = xfer_remote_stat(link, pattern, 0, &attrs);
+		if (error == 0)
+			return xfer_list_add(list, (const uint8_t *)pattern, length, NULL, 0, &attrs);
+		if (error == EPIPE || error == EINTR)
+			return error;
+		if (!wildcard && !quoted)
+			return error;
+	}
 
 	/* Starts at the root or at the starting directory. */
 	memset(&bases, 0, sizeof(bases));

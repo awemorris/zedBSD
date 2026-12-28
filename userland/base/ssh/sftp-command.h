@@ -45,8 +45,8 @@ struct sftp_words {
  * One session.  home is the server's directory at the start and pwd the
  * current one, both absolute.  silent leaves out the lines that tell what
  * a command does (a batch file); progress shows the progress line.
- * preserve, recurse and append are the -p, -r and -a of the command line.
- * copy holds the other settings of the transfers.
+ * quiet, preserve, recurse and append are the -q, -p, -r and -a of the
+ * command line.  copy holds the other settings of the transfers.
  */
 struct sftp_session {
 	struct xfer_link *link;
@@ -54,6 +54,7 @@ struct sftp_session {
 	char pwd[XFER_PATH_MAX + 1U];
 	struct xfer_copy_options copy;
 	int silent;
+	int quiet;
 	int progress;
 	int preserve;
 	int recurse;

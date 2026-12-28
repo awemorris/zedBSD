@@ -420,6 +420,7 @@ main_run(
 
 	/* How the session copies. */
 	session->copy.follow_links = 0;
+	session->copy.pass_special = 1;
 	session->copy.limit_bytes = options->limit_bytes;
 	session->copy.requests = options->requests;
 	session->copy.chunk = options->chunk;
@@ -427,6 +428,7 @@ main_run(
 	session->append = options->append;
 	session->preserve = options->preserve;
 	session->recurse = options->recurse;
+	session->quiet = options->quiet;
 	session->silent = options->quiet || (batch != NULL && !options->shown);
 	session->progress = !session->silent;
 

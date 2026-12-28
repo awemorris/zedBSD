@@ -111,6 +111,9 @@ int xfer_remote_list(struct xfer_link *link, const char *path, struct xfer_list 
  */
 int xfer_remote_match(struct xfer_link *link, const char *pattern, struct xfer_list *list);
 
+/* The same, but a pattern with wildcards is matched even when a name is written so. */
+int xfer_remote_glob(struct xfer_link *link, const char *pattern, struct xfer_list *list);
+
 /*
  * Turns the status of a reply into an errno value (0 for SSH_FX_OK) and
  * keeps its text.  A reply of another kind is EPROTO.

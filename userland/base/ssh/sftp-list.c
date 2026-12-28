@@ -138,7 +138,7 @@ sftp_list_command(
 		return SFTP_FAILED;
 	}
 	memset(&matches, 0, sizeof(matches));
-	error = xfer_remote_match(session->link, pattern, &matches);
+	error = xfer_remote_glob(session->link, pattern, &matches);
 	if (error == ENOENT) {
 		xfer_list_free(&matches);
 		length = strlen(literal);
@@ -168,6 +168,13 @@ sftp_list_command(
 	if (result == SFTP_DONE) {
 		list_sort(&items, seen);
 		list_print(&items, seen);
+	}
+
+	/* Names the server sent that may not be used fail the command. */
+	if (!directory && matches.refused) {
+		fprintf(stderr, "refused a name the server sent\n");
+		if (result == SFTP_DONE)
+			result = SFTP_FAILED;
 	}
 	list_free(&items);
 	xfer_list_free(&matches);
@@ -606,6 +613,7 @@ list_print_long(
 	char size[24];
 	char when[32];
 	size_t prefix;
+	size_t end;
 	int numeric;
 	int human;
 	int same;
@@ -617,7 +625,10 @@ list_print_long(
 	human = found != NULL;
 	if (!numeric && !human && item->long_name != NULL && item->long_size >= item->name_size) {
 		prefix = item->long_size - item->name_size;
-		same = memcmp(item->long_name + prefix, item->shown + item->shown_size - item->name_size, item->name_size);
+		end = item->shown_size;
+		if (end > item->name_size && item->shown[end - 1U] == '/')
+			end--;
+		same = memcmp(item->long_name + prefix, item->shown + end - item->name_size, item->name_size);
 		if (same == 0) {
 			xfer_print_name(stdout, (const uint8_t *)item->long_name, prefix);
 			xfer_print_name(stdout, (const uint8_t *)item->shown, item->shown_size);

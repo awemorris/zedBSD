@@ -17,6 +17,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -123,6 +124,7 @@ static void copy_source(struct copy_context *context, const char *from, const ch
 static void copy_entry(struct copy_context *context, const char *from, const char *to, const struct ssh_sftp_attrs *attrs, unsigned depth);
 static void copy_directory(struct copy_context *context, const char *from, const char *to, const struct ssh_sftp_attrs *attrs, unsigned depth);
 static void copy_child(struct copy_context *context, const char *from, const char *to, const struct xfer_entry *entry, char *child_from, char *child_to, unsigned depth);
+static void copy_pass_over(struct copy_context *context, const char *path);
 static void copy_directory_attrs(struct copy_context *context, const char *to, const struct ssh_sftp_attrs *attrs, int created, uint32_t mode);
 static void copy_file(struct copy_context *context, const char *from, const char *to, const struct ssh_sftp_attrs *attrs);
 static int copy_open_source(struct copy_context *context, struct copy_file *file, struct ssh_sftp_attrs *attrs);
@@ -429,6 +431,8 @@ copy_entry(
 		copy_directory(context, from, to, attrs, depth);
 	} else if (kind == COPY_FILE) {
 		copy_file(context, from, to, attrs);
+	} else if (depth > 0) {
+		copy_pass_over(context, from);
 	} else {
 		copy_report_text(context, from, "not a regular file", NULL, 0);
 	}
@@ -506,6 +510,14 @@ copy_directory(
 		free(child_to);
 		copy_report(context, NULL, from, ENOMEM);
 		return;
+	}
+
+	/* Says which directory is being copied. */
+	if (context->options->entering != NULL) {
+		printf("%s ", context->options->entering);
+		xfer_print_name(stdout, (const uint8_t *)from, strlen(from));
+		fputc('\n', stdout);
+		(void)fflush(stdout);
 	}
 
 	/* Lists the source; a listing that failed is not copied. */
@@ -586,7 +598,7 @@ copy_child(
 	/* A link is followed (scp) or left (sftp); none is ever made here. */
 	if (kind == COPY_LINK) {
 		if (!context->options->follow_links) {
-			copy_report_text(context, child_from, "not a regular file", NULL, 0);
+			copy_pass_over(context, child_from);
 			return;
 		}
 
@@ -1672,6 +1684,18 @@ copy_report_text(
 	/* The copy goes on with the rest and ends with a failure. */
 	context->failed = 1;
 	xfer_print_error(context->options->program, path, reason, detail, detail_size);
+}
+
+/* Names an entry of a tree that is not copied; it fails the copy unless pass_special. */
+static void
+copy_pass_over(
+	struct copy_context *context,
+	const char *path)
+{
+	/* The line is the same either way. */
+	if (!context->options->pass_special)
+		context->failed = 1;
+	xfer_print_error(context->options->program, path, "not a regular file", NULL, 0);
 }
 
 /* Reads the attributes of a path on either side; follow follows a symbolic link. */

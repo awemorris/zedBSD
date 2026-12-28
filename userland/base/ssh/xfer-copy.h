@@ -30,7 +30,10 @@
 
 /*
  * How the copies are made.  follow_links follows the symbolic links found
- * in a source tree (scp), else they are passed over (sftp).  append
+ * in a source tree (scp), else they are passed over (sftp).  pass_special
+ * makes an entry of a tree that is neither a file nor a directory, and is
+ * not followed, be named without failing the copy (sftp).  entering, when
+ * not NULL, is printed with each directory of the source on stdout.  append
  * continues a destination that is shorter than its source.  limit_bytes
  * is bytes a second, 0 for no limit; requests and chunk are the requests
  * in flight and the size of each, 0 for the defaults.  program begins the
@@ -40,6 +43,8 @@ struct xfer_copy_options {
 	int recurse;
 	int preserve;
 	int follow_links;
+	int pass_special;
+	const char *entering;
 	int append;
 	int quiet;
 	uint64_t limit_bytes;

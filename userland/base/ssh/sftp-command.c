@@ -709,6 +709,12 @@ command_transfer(
 	options.preserve = session->preserve || strchr(seen, 'p') != NULL || strchr(seen, 'P') != NULL;
 	options.recurse = session->recurse || strchr(seen, 'r') != NULL || strchr(seen, 'R') != NULL;
 	options.quiet = !session->progress;
+	options.entering = NULL;
+	if (!session->quiet) {
+		options.entering = "Entering";
+		if (id == COMMAND_GET || id == COMMAND_REGET)
+			options.entering = "Retrieving";
+	}
 
 	/* At least the source. */
 	if (index >= words->count) {
@@ -761,6 +767,8 @@ command_get(
 	result = command_match(session, pattern, literal, "File", &matches);
 	if (result != SFTP_DONE)
 		return result;
+	if (matches.refused)
+		result = SFTP_FAILED;
 
 	/* Where the copies go; several need a directory. */
 	local = NULL;
@@ -936,7 +944,7 @@ command_copy_result(
 	return result;
 }
 
-/* Finds the paths of a pattern, saying why when there are none. */
+/* Finds the paths of a pattern, saying why when there are none or some were refused. */
 static int
 command_match(
 	struct sftp_session *session,
@@ -952,7 +960,7 @@ command_match(
 
 	/* Asks the server. */
 	memset(matches, 0, sizeof(*matches));
-	error = xfer_remote_match(session->link, pattern, matches);
+	error = xfer_remote_glob(session->link, pattern, matches);
 	if (matches->refused)
 		fprintf(stderr, "refused a name the server sent\n");
 	if (error == 0)
@@ -1058,6 +1066,8 @@ command_remote_one(
 	result = command_match(session, absolute, absolute, "remote delete", &matches);
 	if (result != SFTP_DONE)
 		return result;
+	if (matches.refused)
+		result = SFTP_FAILED;
 	for (match = 0; match < matches.count; match++) {
 		if (!session->silent)
 			command_print_paths("Removing ", matches.entries[match].name, NULL, NULL);
@@ -1178,6 +1188,8 @@ command_change(
 	result = command_match(session, pattern, pattern, "remote setstat", &matches);
 	if (result != SFTP_DONE)
 		return result;
+	if (matches.refused)
+		result = SFTP_FAILED;
 	for (match = 0; match < matches.count; match++) {
 		outcome = command_change_one(session, id, matches.entries[match].name, value);
 		if (outcome != SFTP_DONE)
