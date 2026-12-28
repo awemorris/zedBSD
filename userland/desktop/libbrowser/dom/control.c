@@ -521,7 +521,8 @@ dom_control_selection(
 /*
  * Writes a button's current native label into cleared output storage.
  *
- * The value attribute overrides Submit, Reset or the plain button's empty label.
+ * The value attribute overrides Submit, Reset or the plain button's empty label.  An image button without its picture
+ * shows its alt attribute, even an empty one, or else its title, before the value.
  */
 int
 dom_control_label(
@@ -535,9 +536,16 @@ dom_control_label(
 	int kind;
 	int error;
 
-	/* A value attribute is the label. */
+	/* A value attribute is the label, but for an image button's alternative text. */
 	wb_units_clear(out);
-	attribute = dom_attribute_ascii(element, "value");
+	attribute = NULL;
+	if (element->tag == DOM_TAG_INPUT && dom_input_type(element) == DOM_INPUT_IMAGE) {
+		attribute = dom_attribute_ascii(element, "alt");
+		if (attribute == NULL)
+			attribute = dom_attribute_ascii(element, "title");
+	}
+	if (attribute == NULL)
+		attribute = dom_attribute_ascii(element, "value");
 	if (attribute != NULL) {
 		/* Copies the complete content value instead of a default button-kind label. */
 		for (index = 0; index < attribute->length; index++) {

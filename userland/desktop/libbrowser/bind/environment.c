@@ -1354,6 +1354,20 @@ bind_environment_attribute_mutation(
 			exclusive = 0;
 	}
 
+	/* An image button whose source changed, or a button that became one, loads it as an <img> does. */
+	if (window != NULL && ns == DOM_NS_NONE &&
+	    element->ns == DOM_NS_HTML &&
+	    element->tag == DOM_TAG_INPUT &&
+	    dom_input_type(element) == DOM_INPUT_IMAGE &&
+	    window->host.image != NULL &&
+	    (vm_string_equal_ascii(name, "src") ||
+	     (vm_string_equal_ascii(name, "type") && (old_value == NULL || !vm_string_equal(old_value, dom_attribute_ascii(element, "type"))))) &&
+	    !bind_template_inert(&element->node)) {
+		status = bind_image_update_queue(window, element);
+		if (status != 0)
+			return status;
+	}
+
 	/*
 	 * An image whose source or CORS mode changed loads it again, its load or error event to follow, once the script is done.
 	 * One of a template's inert contents document does not load.
