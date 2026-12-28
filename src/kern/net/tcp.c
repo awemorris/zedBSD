@@ -17138,6 +17138,20 @@ tcp_segment_input(
 			    timestamp_echo, &retransmit);
 
 			/*
+			 * An entry resent in this recovery, cut to a segment size
+			 * smaller than when it was made, whose first pieces alone
+			 * are acknowledged: a lost later piece shows nowhere (the
+			 * entry is never held whole, and nothing resent after it
+			 * need be), so its rest goes again as well.
+			 */
+			if (endpoint->tcp.recovery != 0 && tcp_sent_count_locked(endpoint) != 0) {
+				oldest = &endpoint->tcp.send_queue[endpoint->tcp.send_first];
+				before = tcp_sequence_before(oldest->sequence, acknowledgement);
+				if (before && oldest->resent != 0 && previous_unacknowledged != acknowledgement)
+					rewound_part = 1;
+			}
+
+			/*
 			 * What is left of an entry the acknowledgement stopped in the
 			 * middle of goes now, from SND.UNA, as the timer's resend:
 			 * the entry counts as sent and nothing else would send the
