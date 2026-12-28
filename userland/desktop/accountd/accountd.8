@@ -10,7 +10,9 @@ It runs as several processes. The one that starts it stays root, holds nothing a
 .PP
 The daemon stays in the foreground and writes to the system log.
 .PP
-This version does not yet serve requests: each ends as failed.
+It serves \fBroot\fR and users with a uid of 1000 or more, each only the user's own accounts and secrets: at most 16 connections of one user and 64 in all.
+.PP
+This version keeps the named secrets, lists the accounts and gives the password of an Apple account. It does not yet sign in, renew a token (the service is reported as out of reach), change the uses of an account or remove one.
 .SH OPTIONS
 .TP
 \fB\-d\fR

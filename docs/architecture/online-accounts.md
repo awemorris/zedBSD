@@ -5,9 +5,12 @@ service (Microsoft, Google and Apple) so that mail, calendar and storage
 programs can use them, and of the per-user store of named secrets.
 
 State of the tree: the public headers, the protocol module
-(`userland/desktop/accountd/protocol.c`) and the library's calls exist. The
-daemon does not exist yet, and every call answers `ENOTSUP`
-(`kl_online_accounts_take` answers 0: there is never an answer).
+(`userland/desktop/accountd/protocol.c`) and the library's calls exist; the
+library's calls still answer `ENOTSUP` (`kl_online_accounts_take` answers 0:
+there is never an answer). The daemon keeps the named secrets and serves the
+list of accounts, cached tokens and Apple passwords. It does not yet sign in,
+renew a token, change an account's uses or remove an account, and it offers no
+service to add.
 
 ## Scope
 
@@ -53,7 +56,9 @@ parsed in the process that holds every user's secrets.
 
 The net side is forked before the key is read, so the key is never in its
 memory. Each child closes every descriptor but its job's and the standard
-three. A job has a time limit (60 seconds; a sign-in 900), and at most 8 jobs
+three. The store holds the only write end of a pipe whose read end the net
+parent watches, so the net parent and its children end when the store does,
+even if the starting process is not there to end them. A job has a time limit (60 seconds; a sign-in 900), and at most 8 jobs
 run at once, 4 for one user.
 
 ## What is protected

@@ -187,6 +187,8 @@ run_token(
 		send_end(connection, request, KL_ONLINE_USE_OFF);
 		return;
 	}
+
+	/* An account that is not in order gives nothing until the user signs in again. */
 	if (account->state != KL_ONLINE_OK) {
 		send_end(connection, request, KL_ONLINE_SIGN_IN);
 		return;
@@ -196,16 +198,23 @@ run_token(
 
 	/* A service with a password gives the one it keeps, unless that very one was refused. */
 	if (account->service == KL_ONLINE_SERVICE_APPLE) {
+		/* Without a password kept, only signing in again gives one. */
 		if (account->secret[0] == '\0') {
 			send_end(connection, request, KL_ONLINE_SIGN_IN);
 			return;
 		}
+
+		/* The password is named by one serial from the first time it is given. */
 		if (token->serial == 0)
 			token->serial = next_serial(store);
+
+		/* The one refused is checked again with the service before it is given. */
 		if (rejected == token->serial) {
 			refresh(store, connection, request, live, index);
 			return;
 		}
+
+		/* The password, with the name to use it with. */
 		send_secret(connection, request, account->secret, strlen(account->secret), account->user, token->serial, 0);
 		return;
 	}
