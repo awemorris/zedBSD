@@ -179,9 +179,12 @@ struct deblock_thresholds {
  * q_mb holds q0; left_mb and top_mb are its neighbours across the
  * macroblock edges (NULL on the picture's border); slice is its slice's
  * parameters.  filter_left and filter_top are filterLeftMbEdgeFlag and
- * filterTopMbEdgeFlag.  thresholds holds the precomputed indexA, alpha,
- * beta and open flag per edge group (left, top, internal) and plane (luma,
- * Cb, Cr); left_open, top_open, internal_luma_open and internal_open tell
+ * filterTopMbEdgeFlag.  qp_q, qp_left and qp_top are QPY of the macroblock
+ * and of its filtered neighbours.  thresholds holds the precomputed indexA,
+ * alpha, beta and open flag per edge group (left, top, internal) and plane
+ * (luma, Cb, Cr); its Cb and Cr entries are valid only once chroma_ready is
+ * non-zero, and only the open flag of a group that is not filtered is.
+ * left_open, top_open, internal_luma_open and internal_open tell
  * which groups have non-zero thresholds on any plane that reads their bS.
  * vertical_bs and horizontal_bs are bS of each segment of each edge (index
  * edge, then segment).  dsp is the table whose edge entries filter the
@@ -2069,8 +2072,10 @@ macroblock_prepare_chroma_thresholds(
 		plane = DEBLOCK_PLANE_CB + component;
 		if (component == 1U && picture->chroma_qp_offset[1] == picture->chroma_qp_offset[0]) {
 			mb->thresholds[DEBLOCK_GROUP_INTERNAL][DEBLOCK_PLANE_CR] = mb->thresholds[DEBLOCK_GROUP_INTERNAL][DEBLOCK_PLANE_CB];
-			mb->thresholds[DEBLOCK_GROUP_LEFT][DEBLOCK_PLANE_CR] = mb->thresholds[DEBLOCK_GROUP_LEFT][DEBLOCK_PLANE_CB];
-			mb->thresholds[DEBLOCK_GROUP_TOP][DEBLOCK_PLANE_CR] = mb->thresholds[DEBLOCK_GROUP_TOP][DEBLOCK_PLANE_CB];
+			if (mb->filter_left != 0)
+				mb->thresholds[DEBLOCK_GROUP_LEFT][DEBLOCK_PLANE_CR] = mb->thresholds[DEBLOCK_GROUP_LEFT][DEBLOCK_PLANE_CB];
+			if (mb->filter_top != 0)
+				mb->thresholds[DEBLOCK_GROUP_TOP][DEBLOCK_PLANE_CR] = mb->thresholds[DEBLOCK_GROUP_TOP][DEBLOCK_PLANE_CB];
 			break;
 		}
 
@@ -2893,7 +2898,7 @@ deblock_macroblock(
 		mb.filter_top = neighbour_is_filtered(picture, mb.q_mb, mb.top_mb, idc);
 	}
 
-	/* Prepares the thresholds once for all three edge groups and planes; leaves the macroblock alone when every edge is closed (8-460). */
+	/* Prepares luma's thresholds, and chroma's when luma leaves an edge group closed; leaves the macroblock alone when every edge is closed (8-460). */
 	open = macroblock_prepare_thresholds(&mb);
 	if (open == 0)
 		return;

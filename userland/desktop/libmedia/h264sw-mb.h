@@ -149,8 +149,8 @@ struct h264sw_sub_mb_type {
  *   for the CABAC contexts of ref_idx and mvd (9.3.3.1.1.6, 9.3.3.1.1.7).
  * uniform: 1 when the reconstruction has already checked that all sixteen
  *   4x4 blocks of an inter macroblock share one motion (same reference
- *   lists, reference indices and motion vectors); 0 when unknown or not
- *   uniform.
+ *   lists, reference indices, reference pictures and motion vectors); 0
+ *   when unknown or not uniform.
  * mvd: the absolute mvd of each 4x4 block, [list][luma4x4BlkIdx][0
  *   horizontal, 1 vertical], capped at 255, for the CABAC context of mvd
  *   (9.3.3.1.1.7); 0 where no mvd was sent (skip, direct, intra).

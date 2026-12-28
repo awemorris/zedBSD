@@ -479,7 +479,7 @@ recon_prepare_refs(
 	int uniform;
 	int error;
 
-	/* Takes the entry being read and the type it was parsed as. */
+	/* Takes the current entry and the type it was parsed as. */
 	mb = ctx->n.current;
 	type = &ctx->syntax.type;
 
