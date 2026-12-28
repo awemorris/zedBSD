@@ -14,12 +14,16 @@
  *   memo.txt                                 the application's memo
  *
  * One file for each thing, so that a folder synchronized with the cloud
- * rarely has two machines write the same file; a change writes the file
- * beside it and renames it over it, a deletion removes it.  The files are
- * read when the store opens.  Times are the local time without a zone
- * (iCalendar's floating times); a time in UTC ("Z") from another program
- * is read into the local time.  Only the window's thread touches the
- * store.
+ * rarely has two machines write the same file; a change writes a file
+ * beside it and renames it over it, a deletion removes it.  Another program
+ * may put files of any name there: an item is written back to, and removed
+ * from, the file it was read from.  A change reads that file again and
+ * writes anew only the lines of the values changed, so that what the store
+ * does not hold (other lines, other components) stays; a change that cannot
+ * be written so is refused.  The files are read when the store opens.
+ * Times are the local time without a zone (iCalendar's floating times); a
+ * time in UTC ("Z") from another program is read into the local time.  Only
+ * the window's thread touches the store.
  */
 
 #include "calendar.h"
@@ -39,12 +43,60 @@
 #define STORE_LINE_MAX		4096U
 #define STORE_FILE_MAX		65536U
 
+/*
+ * The longest UID and time zone's name a change compares and keeps, with
+ * their NUL, the longest name of a component, and how deep they nest.
+ */
+#define STORE_UID_MAX		1024U
+#define STORE_ZONE_MAX		128U
+#define STORE_KIND_MAX		24U
+#define STORE_DEPTH_MAX		8
+
 /* The folder of the memos kept on days, and the application's memo's file. */
 #define STORE_MEMOS		"Memos"
 #define STORE_MEMO_FILE		"memo.txt"
 
 /* The longest line of an iCalendar file before it is folded (RFC 5545 section 3.1). */
 #define STORE_FOLD		75U
+
+/* How a file wrote a time, so that a changed one is written the same way. */
+struct store_form {
+	char zone[STORE_ZONE_MAX];
+	int utc;
+};
+
+/*
+ * One component of a file's text (an event, a memo, a time zone): where it
+ * stands, where new lines of it go (before its first part, else before its
+ * end), and what a change of it must know.  It is filled by one reading of
+ * the text and lives no longer than that text.
+ */
+struct store_part {
+	size_t begin;
+	size_t insert;
+	size_t end;
+	char kind[STORE_KIND_MAX];
+	char uid[STORE_UID_MAX];
+	struct cal_date date;
+	struct cal_date end_date;
+	int all_day;
+	int end_all_day;
+	int minute;
+	int has_start;
+	int has_end;
+	int has_duration;
+	int repeats;
+	struct store_form start_form;
+	struct store_form end_form;
+};
+
+/* Which of an item's values are written anew: its day and times, title, calendar and words. */
+struct store_change {
+	int time;
+	int title;
+	int list;
+	int words;
+};
 
 /* The folders of the calendars, in their order, and their colors. */
 static const char *const store_lists[CAL_LISTS] = { "Work", "Personal", "Family", "Study" };
@@ -72,12 +124,31 @@ static unsigned long store_serial;
 static int store_load_folder(const char *folder, int memo, enum cal_list list);
 static int store_load_file(const char *path, int memo, enum cal_list list);
 static int store_parse(char *text, struct cal_item *item);
-static void store_parse_line(char *line, struct cal_item *item, int *inside, int *start_set);
+static void store_parse_line(char *line, struct cal_item *item, int *inside, int *nested, int *start_set);
 static int store_parse_time(const char *name, const char *value, struct cal_date *date, int *minute, int *all_day);
 static int store_write(const struct cal_item *item);
+static int store_read(const char *path, char *text, size_t *length);
+static void store_compare(const struct cal_item *old, const struct cal_item *made, struct store_change *change);
+static int store_rewrite(const struct cal_item *old, const struct cal_item *made, const struct store_change *change, const char *from, const char *to);
+static int store_remove(const struct cal_item *item, const char *path);
+static void store_line(const char *text, size_t length, size_t *at, char *line, size_t size);
+static int store_property(char *line, char **parameters, char **value);
+static int store_scan(const char *text, size_t length, size_t *at, int *calendars, struct store_part *part);
+static int store_scan_property(const char *name, const char *parameters, const char *value, struct store_part *part);
+static void store_form_of(const char *parameters, const char *value, struct store_form *form);
+static int store_target(const char *text, size_t length, const struct cal_item *item, struct store_part *target);
+static int store_others(const char *text, size_t length, const struct store_part *target, int *repeats, int *foreign);
+static int store_same_event(const struct store_part *part, const struct store_part *target);
+static int store_spans(const struct store_part *part);
+static int store_replaces(const char *name, const struct store_change *change);
+static size_t store_put_fields(char *text, size_t at, size_t size, const struct cal_item *item, const struct store_change *change, const struct store_part *form);
+static void store_time_line(char *line, size_t size, const char *name, const struct cal_date *date, int minute, const struct store_form *form);
+static int store_copy(char *out, size_t *at, const char *from, size_t length);
 static size_t store_put(char *text, size_t at, size_t size, const char *line);
 static size_t store_put_escaped(char *text, size_t at, size_t size, const char *name, const char *value);
 static void store_unescape(char *value);
+static int store_words_copy(const char *words, char **copy);
+static int store_reserve(void);
 static int store_append(const struct cal_item *item);
 static void store_free_item(struct cal_item *item);
 static void store_path(const struct cal_item *item, char *path, size_t size);
@@ -170,7 +241,10 @@ cal_items(
 /*
  * Keeps an event: a new one (index -1) gets a UID and is added, an old
  * one is written again (moved to its calendar's folder when its calendar
- * changed).  *kept is its index.  Returns 0 or an errno value.
+ * changed).  item->text is the event's DESCRIPTION (NULL or empty for
+ * none; it may be the kept item's own), copied before anything is written;
+ * a memo's words stay as kept.  *kept is its index.  Returns 0 or an errno
+ * value; on an error the file and the kept item are as they were.
  */
 int
 cal_store_save_event(
@@ -178,26 +252,47 @@ cal_store_save_event(
 	const struct cal_item *item,
 	long *kept)
 {
+	struct store_change change;
 	struct cal_item made;
 	struct cal_item *old;
+	struct stat found;
 	char old_path[STORE_PATH_MAX];
-	char *text;
+	char new_path[STORE_PATH_MAX];
+	char *words;
+	int moved;
 	int status;
 	int error;
 
-	/* A new event: a UID, then added and written. */
+	/* The index asked about, until the event is kept. */
+	*kept = index;
+
+	/* A new event: its words and its place made first (a failure after the file is written would keep it twice), then written and added. */
 	if (index < 0) {
 		made = *item;
 		made.memo = 0;
-		made.text = NULL;
+		error = store_words_copy(item->text, &words);
+		if (error != 0)
+			return error;
+		made.text = words;
+		error = store_reserve();
+		if (error != 0) {
+			free(words);
+			return error;
+		}
+
+		/* Its UID and its file's name. */
 		store_serial++;
 		(void)snprintf(made.uid, sizeof(made.uid), "%lld-%lu-%ld@keiland", (long long)time(NULL), store_serial, (long)getpid());
+		(void)snprintf(made.file, sizeof(made.file), "%s.ics", made.uid);
 		error = store_write(&made);
-		if (error != 0)
+		if (error != 0) {
+			free(words);
 			return error;
-		error = store_append(&made);
-		if (error != 0)
-			return error;
+		}
+
+		/* Succeeded: the event is kept, with its words. */
+		store_items[store_count] = made;
+		store_count++;
 		*kept = (long)store_count - 1L;
 		return 0;
 	}
@@ -208,24 +303,60 @@ cal_store_save_event(
 	old = &store_items[index];
 	store_path(old, old_path, sizeof(old_path));
 
-	/* Its new fields (its UID and memo's words stay). */
-	text = old->text;
+	/* Its new fields (its UID and file stay; a memo's words too). */
 	made = *item;
 	(void)snprintf(made.uid, sizeof(made.uid), "%s", old->uid);
 	made.memo = old->memo;
-	made.text = text;
-	error = store_write(&made);
-	if (error != 0)
+	(void)snprintf(made.file, sizeof(made.file), "%s", old->file);
+
+	/* An event's words are copied before anything is written: they may be the kept ones. */
+	words = NULL;
+	made.text = old->text;
+	if (!old->memo) {
+		error = store_words_copy(item->text, &words);
+		if (error != 0)
+			return error;
+		made.text = words;
+	}
+
+	/* What changed from what was read; times not changed stay as they were read. */
+	store_compare(old, &made, &change);
+	if (!change.time) {
+		made.date = old->date;
+		made.all_day = old->all_day;
+		made.start = old->start;
+		made.end = old->end;
+	}
+
+	/* A calendar changed: the file keeps its name, unless the other folder has something of that name. */
+	moved = change.list;
+	if (moved) {
+		store_path(&made, new_path, sizeof(new_path));
+		status = lstat(new_path, &found);
+		if (status == 0) {
+			store_serial++;
+			(void)snprintf(made.file, sizeof(made.file), "%lld-%lu-%ld@keiland.ics", (long long)time(NULL), store_serial, (long)getpid());
+		}
+	}
+
+	/* The file written again; a failure leaves the old file and the kept item as they were. */
+	store_path(&made, new_path, sizeof(new_path));
+	error = store_rewrite(old, &made, &change, old_path, new_path);
+	if (error != 0) {
+		free(words);
 		return error;
+	}
 
 	/* A calendar changed: the file in the old folder goes (a file already gone does not matter). */
-	if (made.list != old->list && !made.memo) {
+	if (moved) {
 		status = unlink(old_path);
 		if (status != 0)
 			(void)status;
 	}
 
-	/* The kept item takes the new fields. */
+	/* The kept item takes the new fields, and an event its new words. */
+	if (!old->memo)
+		free(old->text);
 	*old = made;
 
 	/* Succeeded: the event is kept. */
@@ -242,17 +373,17 @@ cal_store_delete(
 	long index)
 {
 	char path[STORE_PATH_MAX];
-	int status;
+	int error;
 
 	/* An item that is there. */
 	if (index < 0 || (size_t)index >= store_count)
 		return EINVAL;
 
-	/* Its file. */
+	/* Its lines out of its file, or the file when nothing else is in it. */
 	store_path(&store_items[index], path, sizeof(path));
-	status = unlink(path);
-	if (status != 0 && errno != ENOENT)
-		return errno;
+	error = store_remove(&store_items[index], path);
+	if (error != 0)
+		return error;
 
 	/* Its place. */
 	store_free_item(&store_items[index]);
@@ -283,6 +414,7 @@ cal_store_add_memo(
 	made.all_day = 1;
 	store_serial++;
 	(void)snprintf(made.uid, sizeof(made.uid), "%lld-%lu-%ld-memo@keiland", (long long)time(NULL), store_serial, (long)getpid());
+	(void)snprintf(made.file, sizeof(made.file), "%s.ics", made.uid);
 	length = strcspn(text, "\n");
 	if (length >= sizeof(made.title))
 		length = sizeof(made.title) - 1U;
@@ -429,31 +561,30 @@ store_load_file(
 	enum cal_list list)
 {
 	struct cal_item item;
+	const char *name;
 	size_t length;
-	FILE *file;
 	char *text;
 	int parsed;
 	int error;
 
 	/* The file's bytes. */
-	file = fopen(path, "r");
-	if (file == NULL)
-		return 0;
 	text = malloc(STORE_FILE_MAX);
-	if (text == NULL) {
-		fclose(file);
+	if (text == NULL)
 		return ENOMEM;
+
+	/* A file not read whole still shows what was read; one not read at all is skipped. */
+	error = store_read(path, text, &length);
+	if (error != 0 && error != ENOTSUP) {
+		free(text);
+		return 0;
 	}
 
-	/* Up to the most a file keeps. */
-	length = fread(text, 1U, STORE_FILE_MAX - 1U, file);
-	fclose(file);
-	text[length] = '\0';
-
-	/* Its event or memo, of the folder's calendar. */
+	/* Its event or memo, of the folder's calendar, and its file's name. */
 	memset(&item, 0, sizeof(item));
 	item.memo = memo;
 	item.list = list;
+	name = strrchr(path, '/') + 1;
+	(void)snprintf(item.file, sizeof(item.file), "%s", name);
 	parsed = store_parse(text, &item);
 	if (!parsed) {
 		free(text);
@@ -483,6 +614,7 @@ store_parse(
 	char *line;
 	char *next;
 	int inside;
+	int nested;
 	int start_set;
 
 	/* Unfolded: a line end followed by a space or a tab joins the lines. */
@@ -512,6 +644,7 @@ store_parse(
 
 	/* Each line of the first VEVENT or VJOURNAL. */
 	inside = 0;
+	nested = 0;
 	start_set = 0;
 	for (line = text; line != NULL && *line != '\0'; line = next) {
 		next = strchr(line, '\n');
@@ -522,7 +655,7 @@ store_parse(
 
 		/* Without its CR. */
 		line[strcspn(line, "\r")] = '\0';
-		store_parse_line(line, item, &inside, &start_set);
+		store_parse_line(line, item, &inside, &nested, &start_set);
 		if (inside < 0)
 			break;
 	}
@@ -535,12 +668,16 @@ store_parse(
 	return 1;
 }
 
-/* Reads one line of an item: inside is 1 within its VEVENT or VJOURNAL, -1 after its end. */
+/*
+ * Reads one line of an item: inside is 1 within its VEVENT or VJOURNAL, -1
+ * after its end; nested counts the parts (such as an alarm) open within it.
+ */
 static void
 store_parse_line(
 	char *line,
 	struct cal_item *item,
 	int *inside,
+	int *nested,
 	int *start_set)
 {
 	struct cal_date end;
@@ -552,6 +689,23 @@ store_parse_line(
 	int minute;
 	int same;
 	int error;
+
+	/* A part within the item begins: none of its lines, nor of the parts within it, is the item's. */
+	if (*inside == 1) {
+		same = strncmp(line, "BEGIN:", 6U);
+		if (same == 0) {
+			(*nested)++;
+			return;
+		}
+
+		/* The part's lines, to its end. */
+		if (*nested > 0) {
+			same = strncmp(line, "END:", 4U);
+			if (same == 0)
+				(*nested)--;
+			return;
+		}
+	}
 
 	/* The start and the end of the component. */
 	same = strcmp(line, "BEGIN:VEVENT");
@@ -602,7 +756,7 @@ store_parse_line(
 		return;
 	}
 
-	/* A memo's words. */
+	/* Its words. */
 	same = strcmp(line, "DESCRIPTION");
 	if (same == 0) {
 		store_unescape(colon);
@@ -702,19 +856,17 @@ store_parse_time(
 	return 0;
 }
 
-/* Writes an item's file (an event as a VEVENT, a memo as a VJOURNAL). */
+/* Writes a new item's file (an event as a VEVENT, a memo as a VJOURNAL). */
 static int
 store_write(
 	const struct cal_item *item)
 {
-	struct cal_date next;
+	struct store_change change;
 	const char *component;
 	char path[STORE_PATH_MAX];
 	char line[256];
 	char *text;
 	size_t length;
-	time_t now;
-	struct tm stamp;
 	int error;
 
 	/* The text. */
@@ -733,37 +885,12 @@ store_write(
 	(void)snprintf(line, sizeof(line), "UID:%s", item->uid);
 	length = store_put(text, length, STORE_FILE_MAX, line);
 
-	/* When it was written, in UTC. */
-	now = time(NULL);
-	(void)gmtime_r(&now, &stamp);
-	(void)snprintf(line, sizeof(line), "DTSTAMP:%04d%02d%02dT%02d%02d%02dZ", stamp.tm_year + 1900, stamp.tm_mon + 1, stamp.tm_mday, stamp.tm_hour, stamp.tm_min, stamp.tm_sec);
-	length = store_put(text, length, STORE_FILE_MAX, line);
-
-	/* Its day, or its start and end in the local time. */
-	if (item->all_day) {
-		(void)snprintf(line, sizeof(line), "DTSTART;VALUE=DATE:%04d%02d%02d", item->date.year, item->date.month, item->date.day);
-		length = store_put(text, length, STORE_FILE_MAX, line);
-		if (!item->memo) {
-			next = item->date;
-			cal_add_days(&next, 1);
-			(void)snprintf(line, sizeof(line), "DTEND;VALUE=DATE:%04d%02d%02d", next.year, next.month, next.day);
-			length = store_put(text, length, STORE_FILE_MAX, line);
-		}
-	} else {
-		(void)snprintf(line, sizeof(line), "DTSTART:%04d%02d%02dT%02d%02d00", item->date.year, item->date.month, item->date.day, item->start / 60, item->start % 60);
-		length = store_put(text, length, STORE_FILE_MAX, line);
-		(void)snprintf(line, sizeof(line), "DTEND:%04d%02d%02dT%02d%02d00", item->date.year, item->date.month, item->date.day, item->end / 60, item->end % 60);
-		length = store_put(text, length, STORE_FILE_MAX, line);
-	}
-
-	/* Its title and a memo's words. */
-	length = store_put_escaped(text, length, STORE_FILE_MAX, "SUMMARY", item->title);
-	if (item->memo && item->text != NULL)
-		length = store_put_escaped(text, length, STORE_FILE_MAX, "DESCRIPTION", item->text);
-	if (!item->memo) {
-		(void)snprintf(line, sizeof(line), "CATEGORIES:%s", store_lists[item->list]);
-		length = store_put(text, length, STORE_FILE_MAX, line);
-	}
+	/* Every value of the item: a memo has no calendar. */
+	change.time = 1;
+	change.title = 1;
+	change.list = !item->memo;
+	change.words = 1;
+	length = store_put_fields(text, length, STORE_FILE_MAX, item, &change, NULL);
 
 	/* The ends. */
 	(void)snprintf(line, sizeof(line), "END:%s", component);
@@ -780,6 +907,941 @@ store_write(
 		return error;
 
 	/* Succeeded: the file holds the item. */
+	return 0;
+}
+
+/*
+ * Reads a file into a room of STORE_FILE_MAX bytes, with a NUL after them.
+ * Returns 0, ENOTSUP when the text is not the whole file (more bytes, a
+ * failed read, or a NUL within), or the errno of a file that is not opened.
+ */
+static int
+store_read(
+	const char *path,
+	char *text,
+	size_t *length)
+{
+	size_t as_text;
+	FILE *file;
+	int past;
+	int failed;
+
+	/* The file. */
+	*length = 0;
+	text[0] = '\0';
+	file = fopen(path, "r");
+	if (file == NULL)
+		return errno;
+
+	/* Up to the most a file keeps, and whether anything is past that. */
+	*length = fread(text, 1U, STORE_FILE_MAX - 1U, file);
+	text[*length] = '\0';
+	past = fgetc(file);
+	failed = ferror(file);
+	fclose(file);
+
+	/* Not all of the file is in the text. */
+	as_text = strlen(text);
+	if (past != EOF || failed != 0 || as_text != *length)
+		return ENOTSUP;
+
+	/* Succeeded: the text is the file. */
+	return 0;
+}
+
+/* Finds which values of an item differ from what was read. */
+static void
+store_compare(
+	const struct cal_item *old,
+	const struct cal_item *made,
+	struct store_change *change)
+{
+	const char *old_words;
+	const char *words;
+	int old_end;
+	int end;
+	int same;
+
+	/* The day, and whether it lasts all of it. */
+	memset(change, 0, sizeof(*change));
+	same = cal_same_day(&old->date, &made->date);
+	if (!same || old->all_day != made->all_day)
+		change->time = 1;
+
+	/* The times; an end before the start is the start, as the editor has it. */
+	old_end = old->end;
+	if (old_end < old->start)
+		old_end = old->start;
+	end = made->end;
+	if (end < made->start)
+		end = made->start;
+	if (!made->all_day && (old->start != made->start || old_end != end))
+		change->time = 1;
+
+	/* The title. */
+	same = strcmp(old->title, made->title);
+	if (same != 0)
+		change->title = 1;
+
+	/* The calendar (a memo has none). */
+	if (!made->memo && old->list != made->list)
+		change->list = 1;
+
+	/* The words. */
+	old_words = old->text != NULL ? old->text : "";
+	words = made->text != NULL ? made->text : "";
+	same = strcmp(old_words, words);
+	if (same != 0)
+		change->words = 1;
+}
+
+/*
+ * Writes an item's changed values into the file it was read from, keeping
+ * every other line byte for byte, and puts the result at its (perhaps new)
+ * place.  Returns 0, ENOTSUP for a change that cannot be written without
+ * losing something (the file is then not touched), or another errno value.
+ */
+static int
+store_rewrite(
+	const struct cal_item *old,
+	const struct cal_item *made,
+	const struct store_change *change,
+	const char *from,
+	const char *to)
+{
+	struct store_part target;
+	char line[STORE_LINE_MAX];
+	char *text;
+	char *out;
+	char *block;
+	char *parameters;
+	char *value;
+	const char *first_end;
+	size_t length;
+	size_t block_length;
+	size_t at;
+	size_t line_at;
+	size_t next;
+	size_t i;
+	int bare;
+	int depth;
+	int property;
+	int begins;
+	int ends;
+	int replaced;
+	int repeats;
+	int foreign;
+	int spans;
+	int error;
+
+	/* The file as it is now, the new lines' room and the result's. */
+	text = malloc(STORE_FILE_MAX);
+	out = malloc(STORE_FILE_MAX);
+	block = malloc(STORE_FILE_MAX);
+	error = ENOMEM;
+	if (text == NULL || out == NULL || block == NULL)
+		goto done;
+	error = store_read(from, text, &length);
+	if (error != 0)
+		goto done;
+
+	/* The item's component in it, and what else the file holds. */
+	error = store_target(text, length, old, &target);
+	if (error != 0)
+		goto done;
+	error = store_others(text, length, &target, &repeats, &foreign);
+	if (error != 0)
+		goto done;
+
+	/* A repeating event's days, and an end not on the start's day, would not follow new times. */
+	error = ENOTSUP;
+	spans = store_spans(&target);
+	if (change->time && (repeats || spans))
+		goto done;
+
+	/* Moving the file would move other events with it. */
+	if (change->list && foreign)
+		goto done;
+
+	/* The new lines, ended as the file's first line is. */
+	block_length = store_put_fields(block, 0, STORE_FILE_MAX, made, change, &target);
+	error = ENOSPC;
+	if (block_length >= STORE_FILE_MAX)
+		goto done;
+	first_end = strchr(text, '\n');
+	bare = first_end != NULL && (first_end == text || first_end[-1] != '\r');
+	if (bare) {
+		at = 0;
+		for (i = 0; i < block_length; i++) {
+			if (block[i] == '\r')
+				continue;
+			block[at] = block[i];
+			at++;
+		}
+
+		/* Shorter by the CRs. */
+		block_length = at;
+	}
+
+	/* What stands before the component. */
+	at = 0;
+	error = store_copy(out, &at, text, target.begin);
+	if (error != 0)
+		goto done;
+
+	/* The component, line by line: the changed values' own lines give way to the new ones. */
+	depth = 0;
+	for (line_at = target.begin; line_at < target.end; line_at = next) {
+		next = line_at;
+		store_line(text, length, &next, line, sizeof(line));
+		if (line_at == target.insert) {
+			error = store_copy(out, &at, block, block_length);
+			if (error != 0)
+				goto done;
+		}
+
+		/* Whether the line opens or closes a part, or is a value of the component itself. */
+		property = store_property(line, &parameters, &value);
+		begins = property && strcmp(line, "BEGIN") == 0;
+		ends = property && strcmp(line, "END") == 0;
+		replaced = 0;
+		if (depth == 1 && property && !begins && !ends)
+			replaced = store_replaces(line, change);
+		if (begins)
+			depth++;
+		if (ends)
+			depth--;
+		if (replaced)
+			continue;
+
+		/* Kept byte for byte, its folds with it. */
+		error = store_copy(out, &at, text + line_at, next - line_at);
+		if (error != 0)
+			goto done;
+	}
+
+	/* What stands after it, then the file in place. */
+	error = store_copy(out, &at, text + target.end, length - target.end);
+	if (error != 0)
+		goto done;
+	error = store_write_file(to, out, at);
+
+done:
+	free(text);
+	free(out);
+	free(block);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file holds the change. */
+	return 0;
+}
+
+/*
+ * Takes an item out of its file: its component, and with a UID every other
+ * one of its kind with that UID (a repeating event's changed days).  A file
+ * then holding only time zones is removed; one holding more is written again.
+ * A file already gone is no error.  Returns 0 or an errno value.
+ */
+static int
+store_remove(
+	const struct cal_item *item,
+	const char *path)
+{
+	struct store_part target;
+	struct store_part part;
+	char *text;
+	char *out;
+	size_t length;
+	size_t scan_at;
+	size_t copied;
+	size_t at;
+	int calendars;
+	int found;
+	int removed;
+	int zone;
+	int others;
+	int status;
+	int error;
+
+	/* The file as it is now, and the result's room. */
+	text = malloc(STORE_FILE_MAX);
+	out = malloc(STORE_FILE_MAX);
+	error = ENOMEM;
+	if (text == NULL || out == NULL)
+		goto done;
+	error = store_read(path, text, &length);
+	if (error == ENOENT) {
+		error = 0;
+		goto done;
+	}
+
+	/* A file not read whole is left. */
+	if (error != 0)
+		goto done;
+	error = store_target(text, length, item, &target);
+	if (error != 0)
+		goto done;
+
+	/* Each component: the item's are left out of the result. */
+	calendars = 0;
+	others = 0;
+	scan_at = 0;
+	copied = 0;
+	at = 0;
+	for (;;) {
+		found = store_scan(text, length, &scan_at, &calendars, &part);
+		if (found == 0)
+			break;
+
+		/* A text not understood to its end is left as it is. */
+		error = ENOTSUP;
+		if (found < 0)
+			goto done;
+		removed = store_same_event(&part, &target);
+		if (!removed) {
+			zone = strcmp(part.kind, "VTIMEZONE") == 0;
+			if (!zone)
+				others = 1;
+			continue;
+		}
+
+		/* What stands between the last one removed and this one. */
+		error = store_copy(out, &at, text + copied, part.begin - copied);
+		if (error != 0)
+			goto done;
+		copied = part.end;
+	}
+
+	/* Nothing else in it: the file goes. */
+	if (!others) {
+		error = 0;
+		status = unlink(path);
+		if (status != 0 && errno != ENOENT)
+			error = errno;
+		goto done;
+	}
+
+	/* The rest written again. */
+	error = store_copy(out, &at, text + copied, length - copied);
+	if (error != 0)
+		goto done;
+	error = store_write_file(path, out, at);
+
+done:
+	free(text);
+	free(out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the item is out of the file. */
+	return 0;
+}
+
+/*
+ * Reads the line at *at with the lines folded onto it, without their ends,
+ * into a room (cut to it), and moves *at past them.
+ */
+static void
+store_line(
+	const char *text,
+	size_t length,
+	size_t *at,
+	char *line,
+	size_t size)
+{
+	size_t used;
+
+	/* Each physical line of it. */
+	used = 0;
+	for (;;) {
+		while (*at < length && text[*at] != '\n') {
+			if (text[*at] != '\r' && used + 1U < size) {
+				line[used] = text[*at];
+				used++;
+			}
+
+			(*at)++;
+		}
+
+		/* Its line feed. */
+		if (*at < length)
+			(*at)++;
+
+		/* A line starting with a space or a tab goes on with it. */
+		if (*at >= length || (text[*at] != ' ' && text[*at] != '\t'))
+			break;
+		(*at)++;
+	}
+
+	/* The line's end. */
+	line[used] = '\0';
+}
+
+/*
+ * Splits a line in place into its name (left in line), its parameters (NULL
+ * for none) and its value; a colon or semicolon within quotes is not one.
+ * Returns 0 for a line without a value.
+ */
+static int
+store_property(
+	char *line,
+	char **parameters,
+	char **value)
+{
+	size_t at;
+	int quoted;
+
+	/* The first colon outside quotes ends the name and parameters. */
+	*parameters = NULL;
+	*value = NULL;
+	quoted = 0;
+	for (at = 0; line[at] != '\0'; at++) {
+		if (line[at] == '"')
+			quoted = !quoted;
+		if (quoted)
+			continue;
+
+		/* The first semicolon ends the name. */
+		if (line[at] == ';' && *parameters == NULL) {
+			line[at] = '\0';
+			*parameters = line + at + 1U;
+		} else if (line[at] == ':') {
+			line[at] = '\0';
+			*value = line + at + 1U;
+			return 1;
+		}
+	}
+
+	/* No value. */
+	return 0;
+}
+
+/*
+ * Reads the next component of a file's text from *at (the VCALENDAR around
+ * them counted in *calendars).  Returns 1 for one, 0 at the text's end, -1
+ * for a text whose components are not closed as they were opened.
+ */
+static int
+store_scan(
+	const char *text,
+	size_t length,
+	size_t *at,
+	int *calendars,
+	struct store_part *part)
+{
+	char open[STORE_DEPTH_MAX][STORE_KIND_MAX];
+	char line[STORE_LINE_MAX];
+	char *parameters;
+	char *value;
+	size_t line_at;
+	size_t kind_length;
+	int property;
+	int begins;
+	int ends;
+	int calendar;
+	int differs;
+	int depth;
+	int error;
+
+	/* The next component's first line. */
+	memset(part, 0, sizeof(*part));
+	depth = 0;
+	while (*at < length) {
+		line_at = *at;
+		store_line(text, length, at, line, sizeof(line));
+		property = store_property(line, &parameters, &value);
+		begins = property && strcmp(line, "BEGIN") == 0;
+		ends = property && strcmp(line, "END") == 0;
+
+		/* The calendar around the components. */
+		calendar = depth == 0 && (begins || ends) && strcmp(value, "VCALENDAR") == 0;
+		if (calendar) {
+			*calendars += begins ? 1 : -1;
+			if (*calendars < 0)
+				return -1;
+			continue;
+		}
+
+		/* A component or a part of it opens. */
+		if (begins) {
+			kind_length = strlen(value);
+			if (depth == STORE_DEPTH_MAX || kind_length >= STORE_KIND_MAX)
+				return -1;
+			if (depth == 0) {
+				part->begin = line_at;
+				memcpy(part->kind, value, kind_length + 1U);
+			} else if (depth == 1 && part->insert == 0U) {
+				part->insert = line_at;
+			}
+
+			/* Its name, for its end. */
+			memcpy(open[depth], value, kind_length + 1U);
+			depth++;
+			continue;
+		}
+
+		/* One closes: the one opened last. */
+		if (ends) {
+			if (depth == 0)
+				return -1;
+			depth--;
+			differs = strcmp(value, open[depth]);
+			if (differs != 0)
+				return -1;
+			if (depth != 0)
+				continue;
+			if (part->insert == 0U)
+				part->insert = line_at;
+			part->end = *at;
+			return 1;
+		}
+
+		/* A value of the component itself. */
+		if (depth != 1 || !property)
+			continue;
+		error = store_scan_property(line, parameters, value, part);
+		if (error != 0)
+			return -1;
+	}
+
+	/* The text's end: nothing may be open. */
+	if (depth != 0 || *calendars != 0)
+		return -1;
+
+	/* No more components. */
+	return 0;
+}
+
+/* Takes one value of a component into what a change must know of it; nonzero for one too long to keep. */
+static int
+store_scan_property(
+	const char *name,
+	const char *parameters,
+	const char *value,
+	struct store_part *part)
+{
+	size_t length;
+	int end_minute;
+	int same;
+	int error;
+
+	/* The UID, whole. */
+	same = strcmp(name, "UID");
+	if (same == 0) {
+		length = strlen(value);
+		if (length >= sizeof(part->uid))
+			return ENOTSUP;
+		memcpy(part->uid, value, length + 1U);
+		return 0;
+	}
+
+	/* The start. */
+	same = strcmp(name, "DTSTART");
+	if (same == 0) {
+		error = store_parse_time(name, value, &part->date, &part->minute, &part->all_day);
+		if (error == 0) {
+			part->has_start = 1;
+			store_form_of(parameters, value, &part->start_form);
+		}
+
+		/* An end not written takes the start's way. */
+		if (!part->has_end)
+			part->end_form = part->start_form;
+		return 0;
+	}
+
+	/* The end. */
+	same = strcmp(name, "DTEND");
+	if (same == 0) {
+		part->has_end = 1;
+		store_form_of(parameters, value, &part->end_form);
+		error = store_parse_time(name, value, &part->end_date, &end_minute, &part->end_all_day);
+		if (error != 0)
+			part->has_duration = 1;
+		return 0;
+	}
+
+	/* A length instead of an end. */
+	same = strcmp(name, "DURATION");
+	if (same == 0) {
+		part->has_duration = 1;
+		return 0;
+	}
+
+	/* A repeating event, or one day of one. */
+	same = strcmp(name, "RRULE");
+	if (same != 0)
+		same = strcmp(name, "RDATE");
+	if (same != 0)
+		same = strcmp(name, "EXDATE");
+	if (same != 0)
+		same = strcmp(name, "RECURRENCE-ID");
+	if (same == 0)
+		part->repeats = 1;
+
+	/* A value a change need not know. */
+	return 0;
+}
+
+/* Takes the time zone's name (TZID) and whether the time is in UTC from a time's line. */
+static void
+store_form_of(
+	const char *parameters,
+	const char *value,
+	struct store_form *form)
+{
+	const char *at;
+	size_t length;
+	int quoted;
+	int differs;
+
+	/* In UTC. */
+	memset(form, 0, sizeof(*form));
+	form->utc = strchr(value, 'Z') != NULL;
+
+	/* Each parameter, to the zone's. */
+	at = parameters;
+	while (at != NULL && *at != '\0') {
+		quoted = 0;
+		for (length = 0; at[length] != '\0'; length++) {
+			if (at[length] == '"')
+				quoted = !quoted;
+			if (at[length] == ';' && !quoted)
+				break;
+		}
+
+		/* The zone's name, as it stands. */
+		differs = strncmp(at, "TZID=", 5U);
+		if (differs == 0 && length - 5U < sizeof(form->zone)) {
+			memcpy(form->zone, at + 5, length - 5U);
+			form->zone[length - 5U] = '\0';
+			return;
+		}
+
+		/* The next. */
+		at += length;
+		if (*at == ';')
+			at++;
+	}
+}
+
+/*
+ * Finds the component an item was read from: the first event or memo of the
+ * file, which must still be that item (its UID, or without one its start).
+ * Returns 0, or ENOTSUP for another one or a text not understood.
+ */
+static int
+store_target(
+	const char *text,
+	size_t length,
+	const struct cal_item *item,
+	struct store_part *target)
+{
+	size_t at;
+	int calendars;
+	int found;
+	int event;
+	int memo;
+	int differs;
+	int same;
+
+	/* The first event or memo. */
+	at = 0;
+	calendars = 0;
+	for (;;) {
+		found = store_scan(text, length, &at, &calendars, target);
+		if (found <= 0)
+			return ENOTSUP;
+		event = strcmp(target->kind, "VEVENT") == 0;
+		memo = strcmp(target->kind, "VJOURNAL") == 0;
+		if (event || memo)
+			break;
+	}
+
+	/* The same UID, as much of it as the item holds. */
+	if (item->uid[0] != '\0') {
+		differs = strncmp(target->uid, item->uid, sizeof(item->uid) - 1U);
+		if (differs != 0)
+			return ENOTSUP;
+		return 0;
+	}
+
+	/* Without one: no UID, and the same start. */
+	same = cal_same_day(&target->date, &item->date);
+	if (target->uid[0] != '\0' || !target->has_start || !same)
+		return ENOTSUP;
+	if (target->all_day != item->all_day || (!item->all_day && target->minute != item->start))
+		return ENOTSUP;
+
+	/* Succeeded: it is the item's. */
+	return 0;
+}
+
+/*
+ * Reads all the components: whether the item's event repeats, and whether
+ * the file holds anything else than it and time zones.  Returns 0, or
+ * ENOTSUP for a text not understood to its end.
+ */
+static int
+store_others(
+	const char *text,
+	size_t length,
+	const struct store_part *target,
+	int *repeats,
+	int *foreign)
+{
+	struct store_part part;
+	size_t at;
+	int calendars;
+	int found;
+	int ours;
+	int zone;
+
+	/* Each component. */
+	*repeats = 0;
+	*foreign = 0;
+	at = 0;
+	calendars = 0;
+	for (;;) {
+		found = store_scan(text, length, &at, &calendars, &part);
+		if (found < 0)
+			return ENOTSUP;
+		if (found == 0)
+			break;
+		ours = store_same_event(&part, target);
+		zone = strcmp(part.kind, "VTIMEZONE") == 0;
+		if (ours && part.repeats)
+			*repeats = 1;
+		if (!ours && !zone)
+			*foreign = 1;
+	}
+
+	/* Succeeded: all are read. */
+	return 0;
+}
+
+/* Reports whether a component is the item's: itself, or one of its kind with its UID. */
+static int
+store_same_event(
+	const struct store_part *part,
+	const struct store_part *target)
+{
+	int differs;
+
+	/* Itself. */
+	if (part->begin == target->begin)
+		return 1;
+
+	/* Another of the same UID. */
+	if (target->uid[0] == '\0')
+		return 0;
+	differs = strcmp(part->kind, target->kind);
+	if (differs != 0)
+		return 0;
+	differs = strcmp(part->uid, target->uid);
+	return differs == 0;
+}
+
+/* Reports whether a component's end is one the store cannot write again: a length, or another day. */
+static int
+store_spans(
+	const struct store_part *part)
+{
+	struct cal_date next;
+	int same;
+	int follows;
+
+	/* A length, or no end at all. */
+	if (part->has_duration)
+		return 1;
+	if (!part->has_end)
+		return 0;
+	if (part->all_day != part->end_all_day)
+		return 1;
+
+	/* On the start's day, or for all day the day after it. */
+	same = cal_same_day(&part->date, &part->end_date);
+	if (same)
+		return 0;
+	next = part->date;
+	cal_add_days(&next, 1);
+	follows = cal_same_day(&next, &part->end_date);
+	if (part->all_day && follows)
+		return 0;
+
+	/* Another day. */
+	return 1;
+}
+
+/*
+ * Reports whether a line of the item's component is one the store writes
+ * anew for a change; every other line is kept.
+ */
+static int
+store_replaces(
+	const char *name,
+	const struct store_change *change)
+{
+	int same;
+
+	/* When it was written. */
+	same = strcmp(name, "DTSTAMP");
+	if (same == 0)
+		return 1;
+
+	/* Its start and end. */
+	same = strcmp(name, "DTSTART");
+	if (same != 0)
+		same = strcmp(name, "DTEND");
+	if (same != 0)
+		same = strcmp(name, "DURATION");
+	if (same == 0)
+		return change->time;
+
+	/* Its title. */
+	same = strcmp(name, "SUMMARY");
+	if (same == 0)
+		return change->title;
+
+	/* Its calendar. */
+	same = strcmp(name, "CATEGORIES");
+	if (same == 0)
+		return change->list;
+
+	/* Its words. */
+	same = strcmp(name, "DESCRIPTION");
+	if (same == 0)
+		return change->words;
+
+	/* A line the store does not hold. */
+	return 0;
+}
+
+/*
+ * Appends the lines of an item's changed values (and when they were written);
+ * times take the way the form's component wrote them (NULL: local times).
+ * Returns the length after.
+ */
+static size_t
+store_put_fields(
+	char *text,
+	size_t at,
+	size_t size,
+	const struct cal_item *item,
+	const struct store_change *change,
+	const struct store_part *form)
+{
+	const struct store_form *start_form;
+	const struct store_form *end_form;
+	struct cal_date next;
+	char line[256];
+	time_t now;
+	struct tm stamp;
+
+	/* When it was written, in UTC. */
+	now = time(NULL);
+	(void)gmtime_r(&now, &stamp);
+	(void)snprintf(line, sizeof(line), "DTSTAMP:%04d%02d%02dT%02d%02d%02dZ", stamp.tm_year + 1900, stamp.tm_mon + 1, stamp.tm_mday, stamp.tm_hour, stamp.tm_min, stamp.tm_sec);
+	at = store_put(text, at, size, line);
+
+	/* Its day, or its start and end. */
+	start_form = NULL;
+	end_form = NULL;
+	if (form != NULL) {
+		start_form = &form->start_form;
+		end_form = &form->end_form;
+	}
+
+	/* A memo's day has no end. */
+	if (change->time && item->all_day) {
+		(void)snprintf(line, sizeof(line), "DTSTART;VALUE=DATE:%04d%02d%02d", item->date.year, item->date.month, item->date.day);
+		at = store_put(text, at, size, line);
+		if (!item->memo) {
+			next = item->date;
+			cal_add_days(&next, 1);
+			(void)snprintf(line, sizeof(line), "DTEND;VALUE=DATE:%04d%02d%02d", next.year, next.month, next.day);
+			at = store_put(text, at, size, line);
+		}
+	} else if (change->time) {
+		store_time_line(line, sizeof(line), "DTSTART", &item->date, item->start, start_form);
+		at = store_put(text, at, size, line);
+		store_time_line(line, sizeof(line), "DTEND", &item->date, item->end, end_form);
+		at = store_put(text, at, size, line);
+	}
+
+	/* Its title and words. */
+	if (change->title)
+		at = store_put_escaped(text, at, size, "SUMMARY", item->title);
+	if (change->words &&
+	    item->text != NULL &&
+	    (item->memo || item->text[0] != '\0'))
+		at = store_put_escaped(text, at, size, "DESCRIPTION", item->text);
+
+	/* Its calendar. */
+	if (change->list) {
+		(void)snprintf(line, sizeof(line), "CATEGORIES:%s", store_lists[item->list]);
+		at = store_put(text, at, size, line);
+	}
+
+	/* The length with them. */
+	return at;
+}
+
+/* Makes a timed DTSTART or DTEND line: local, in a zone by name, or in UTC. */
+static void
+store_time_line(
+	char *line,
+	size_t size,
+	const char *name,
+	const struct cal_date *date,
+	int minute,
+	const struct store_form *form)
+{
+	struct tm parts;
+	struct tm utc;
+	time_t moment;
+
+	/* In UTC: the local day and time turned back, as they were read. */
+	if (form != NULL && form->utc) {
+		memset(&parts, 0, sizeof(parts));
+		parts.tm_year = date->year - 1900;
+		parts.tm_mon = date->month - 1;
+		parts.tm_mday = date->day;
+		parts.tm_hour = minute / 60;
+		parts.tm_min = minute % 60;
+		parts.tm_isdst = -1;
+		moment = mktime(&parts);
+		(void)gmtime_r(&moment, &utc);
+		(void)snprintf(line, size, "%s:%04d%02d%02dT%02d%02d00Z", name, utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min);
+		return;
+	}
+
+	/* In a zone: its name kept with the time. */
+	if (form != NULL && form->zone[0] != '\0') {
+		(void)snprintf(line, size, "%s;TZID=%s:%04d%02d%02dT%02d%02d00", name, form->zone, date->year, date->month, date->day, minute / 60, minute % 60);
+		return;
+	}
+
+	/* The local time without a zone. */
+	(void)snprintf(line, size, "%s:%04d%02d%02dT%02d%02d00", name, date->year, date->month, date->day, minute / 60, minute % 60);
+}
+
+/* Appends bytes to a file's text being made; ENOSPC when it would be longer than is read. */
+static int
+store_copy(
+	char *out,
+	size_t *at,
+	const char *from,
+	size_t length)
+{
+	/* Past the most a file keeps. */
+	if (*at + length >= STORE_FILE_MAX)
+		return ENOSPC;
+
+	/* The bytes. */
+	memcpy(out + *at, from, length);
+	*at += length;
 	return 0;
 }
 
@@ -829,7 +1891,10 @@ store_put(
 	return at + 2U;
 }
 
-/* Appends a property with its text escaped (backslash, semicolon, comma, line ends). */
+/*
+ * Appends a property with its text escaped (backslash, semicolon, comma,
+ * line ends), however long; size (no room) when it cannot be made.
+ */
 static size_t
 store_put_escaped(
 	char *text,
@@ -838,13 +1903,21 @@ store_put_escaped(
 	const char *name,
 	const char *value)
 {
-	char line[STORE_LINE_MAX];
+	char *line;
 	size_t length;
 	size_t index;
 
-	/* The name and the escaped value. */
-	length = (size_t)snprintf(line, sizeof(line), "%s:", name);
-	for (index = 0; value[index] != '\0' && length + 3U < sizeof(line); index++) {
+	/* Room for the name, the colon, every byte escaped and the NUL. */
+	line = malloc(strlen(value) * 2U + strlen(name) + 2U);
+	if (line == NULL)
+		return size;
+
+	/* The name, then the escaped value. */
+	length = strlen(name);
+	memcpy(line, name, length);
+	line[length] = ':';
+	length++;
+	for (index = 0; value[index] != '\0'; index++) {
 		/* A line end as \n. */
 		if (value[index] == '\n') {
 			line[length] = '\\';
@@ -871,8 +1944,10 @@ store_put_escaped(
 	/* The line's end. */
 	line[length] = '\0';
 
-	/* The line. */
-	return store_put(text, at, size, line);
+	/* The line, folded into the file's text. */
+	at = store_put(text, at, size, line);
+	free(line);
+	return at;
 }
 
 /* Takes the escapes of an iCalendar text away in place. */
@@ -905,36 +1980,79 @@ store_unescape(
 	value[write_at] = '\0';
 }
 
-/* Appends an item (a memo's words copied). */
+/* Copies an event's words for the store: NULL for none; ENOMEM. */
+static int
+store_words_copy(
+	const char *words,
+	char **copy)
+{
+	size_t size;
+
+	/* No words. */
+	*copy = NULL;
+	if (words == NULL || words[0] == '\0')
+		return 0;
+
+	/* A copy of them. */
+	size = strlen(words) + 1U;
+	*copy = malloc(size);
+	if (*copy == NULL)
+		return ENOMEM;
+	memcpy(*copy, words, size);
+
+	/* Succeeded: the copy is the store's. */
+	return 0;
+}
+
+/* Makes room in the array for one item more; ENOMEM. */
+static int
+store_reserve(void)
+{
+	struct cal_item *grown;
+	size_t capacity;
+
+	/* Room already. */
+	if (store_count < store_capacity)
+		return 0;
+
+	/* Twice as many. */
+	capacity = store_capacity * 2U;
+	if (capacity == 0U)
+		capacity = 64U;
+	grown = realloc(store_items, capacity * sizeof(grown[0]));
+	if (grown == NULL)
+		return ENOMEM;
+	store_items = grown;
+	store_capacity = capacity;
+
+	/* Succeeded: one more fits. */
+	return 0;
+}
+
+/* Appends an item (its words copied). */
 static int
 store_append(
 	const struct cal_item *item)
 {
-	struct cal_item *grown;
 	struct cal_item *kept;
-	size_t capacity;
+	size_t length;
+	int error;
 
 	/* Room for one more. */
-	if (store_count == store_capacity) {
-		capacity = store_capacity * 2U;
-		if (capacity == 0U)
-			capacity = 64U;
-		grown = realloc(store_items, capacity * sizeof(grown[0]));
-		if (grown == NULL)
-			return ENOMEM;
-		store_items = grown;
-		store_capacity = capacity;
-	}
+	error = store_reserve();
+	if (error != 0)
+		return error;
 
 	/* The item, its words of its own. */
 	kept = &store_items[store_count];
 	*kept = *item;
 	kept->text = NULL;
 	if (item->text != NULL) {
-		kept->text = malloc(strlen(item->text) + 1U);
+		length = strlen(item->text) + 1U;
+		kept->text = malloc(length);
 		if (kept->text == NULL)
 			return ENOMEM;
-		memcpy(kept->text, item->text, strlen(item->text) + 1U);
+		memcpy(kept->text, item->text, length);
 	}
 
 	/* Succeeded: one more item. */
@@ -947,61 +2065,71 @@ static void
 store_free_item(
 	struct cal_item *item)
 {
-	/* A memo's words. */
+	/* Its words. */
 	free(item->text);
 	item->text = NULL;
 }
 
-/* Makes an item's file's path: its calendar's folder (Memos for a memo) and its UID. */
+/* Makes an item's file's path: its calendar's folder (Memos for a memo) and its file's name. */
 static void
 store_path(
 	const struct cal_item *item,
 	char *path,
 	size_t size)
 {
-	char name[sizeof(item->uid)];
-	size_t index;
-
-	/* The UID with the characters a file's name cannot have made "_". */
-	(void)snprintf(name, sizeof(name), "%s", item->uid);
-	for (index = 0; name[index] != '\0'; index++) {
-		if (name[index] == '/' || name[index] == '\\')
-			name[index] = '_';
-	}
-
 	/* The folder and the name. */
 	if (item->memo)
-		(void)snprintf(path, size, "%s/%s/%s.ics", store_root, STORE_MEMOS, name);
+		(void)snprintf(path, size, "%s/%s/%s", store_root, STORE_MEMOS, item->file);
 	else
-		(void)snprintf(path, size, "%s/%s/%s.ics", store_root, store_lists[item->list], name);
+		(void)snprintf(path, size, "%s/%s/%s", store_root, store_lists[item->list], item->file);
 }
 
-/* Writes a file beside its place and renames it over it. */
+/*
+ * Writes a file beside its place, on the disk before it is renamed over it,
+ * so that a failure leaves the file that was there.  The new file's name is
+ * short, as the name it replaces may be as long as a name may be.
+ */
 static int
 store_write_file(
 	const char *path,
 	const char *text,
 	size_t length)
 {
-	char fresh[STORE_PATH_MAX + 8U];
+	char fresh[STORE_PATH_MAX + 32U];
+	const char *slash;
 	size_t written;
 	FILE *file;
+	int closed;
 	int status;
+	int error;
 
-	/* The new file. */
-	(void)snprintf(fresh, sizeof(fresh), "%s.new", path);
+	/* The new file, in the same folder. */
+	slash = strrchr(path, '/');
+	if (slash == NULL)
+		return EINVAL;
+	(void)snprintf(fresh, sizeof(fresh), "%.*s/.calendar-%ld.new", (int)(slash - path), path, (long)getpid());
 	file = fopen(fresh, "w");
 	if (file == NULL)
 		return errno;
+
+	/* Its bytes, onto the disk. */
 	written = fwrite(text, 1U, length, file);
-	status = fclose(file);
-	if (written != length || status != 0)
+	status = fflush(file);
+	if (status == 0)
+		status = fsync(fileno(file));
+	closed = fclose(file);
+	if (written != length || status != 0 || closed != 0) {
+		(void)unlink(fresh);
 		return EIO;
+	}
 
 	/* In place. */
 	status = rename(fresh, path);
-	if (status != 0)
-		return errno;
+	if (status != 0) {
+		error = errno;
+		(void)unlink(fresh);
+		return error;
+	}
 
 	/* Succeeded: the file is written. */
 	return 0;
