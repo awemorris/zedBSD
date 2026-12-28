@@ -12,6 +12,12 @@
     if (typeof Native !== 'function' || g.LargestContentfulPaint) return;
     var TYPE = 'largest-contentful-paint';
     var buffer = [], observers = new SAFE_SET(), largest = 0, active = false, scheduled = false;
+    var paintRecorded = false, probeScheduled = false, visibilityWatched = false;
+    var docProto = g.Document && g.Document.prototype;
+    var docReadyDesc = docProto && REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(docProto, 'readyState');
+    var docHiddenDesc = docProto && REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(docProto, 'hidden');
+    var DOCUMENT_READY_STATE = docReadyDesc && docReadyDesc.get ? UNCURRY(docReadyDesc.get) : function () { return 'complete'; };
+    var DOCUMENT_HIDDEN = docHiddenDesc && docHiddenDesc.get ? UNCURRY(docHiddenDesc.get) : function () { return false; };
     // An input of the person (a trusted keydown, mousedown or pointerdown) ends the entries of the type (Event Timing's has
     // dispatched input event): no candidate is looked for after it, except for the paint timing while it has none.
     var ended = false;
@@ -54,16 +60,6 @@
     }
     if (Entry) OBJECT_SET_PROTOTYPE_OF(LargestContentfulPaint.prototype, Entry.prototype);
     tag(LargestContentfulPaint, 'LargestContentfulPaint');
-    // Paint Timing: first-paint and first-contentful-paint, both at the frame that first shows content (the first candidate of the LCP).
-    class PerformancePaintTiming {
-      constructor(key = undefined) { if (key !== KEY) throw new TypeError('Illegal constructor'); }
-      get paintTime() { return this._t; }
-      get presentationTime() { return this._t; }
-      toJSON() { return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration }; }
-    }
-    if (Entry) OBJECT_SET_PROTOTYPE_OF(PerformancePaintTiming.prototype, Entry.prototype);
-    tag(PerformancePaintTiming, 'PerformancePaintTiming');
-    var paints = [];
     function list(entries) {
       var l = Object.create(g.PerformanceObserverEntryList ? g.PerformanceObserverEntryList.prototype : Object.prototype);
       hidden(l, 'getEntries', function getEntries() { return entries.slice(); });
@@ -236,11 +232,14 @@
       texts.forEach(function (rect, element) { consider(candidates, element, '', area(rect)); });
     }
     function scan() {
-      scheduled = false;
-      if (ended && paints.length) return;
-      if (!document.body) return schedule();
+      if (active) scheduled = false;
+      if (ended && paintRecorded) return;
       var began = PERFORMANCE_NOW();
       var candidates = [], found = native.paintCandidates(largest), waiting = false;
+      if (!found && !document.body) {
+        if (active) schedule();
+        return;
+      }
       values = new SAFE_MAP(); paintedOnes = new SAFE_MAP();
       if (found) waiting = collect(candidates, found);
       else walk(candidates, new Map());
@@ -248,7 +247,7 @@
       rested = PERFORMANCE_NOW();
       rested += 3 * (rested - began);
       // A background picture on its way is looked for again.
-      if (waiting) SET_TIMEOUT(schedule, 250);
+      if (waiting && active) SET_TIMEOUT(schedule, 250);
       var now = PERFORMANCE_NOW(), best = null;
       candidates.forEach(function (c) {
         var done = reported.get(c.element) || [];
@@ -256,14 +255,9 @@
         reported.set(c.element, done);
         if (c.size > largest && (!best || c.size > best.size)) best = c;
       });
-      if (best && !paints.length) {
-        ['first-paint', 'first-contentful-paint'].forEach(function (n) {
-          var pe = new PerformancePaintTiming(KEY);
-          hidden(pe, '_n', n); hidden(pe, '_t', now);
-          WEAK_MAP_SET(ENTRY_FIELDS, pe, { __proto__: null, name: n, entryType: 'paint', startTime: now, duration: 0 });
-          paints.push(pe);
-          SET_FOR_EACH(observers, function (o) { if (o._paintWanted) { o._lcpPending.push(pe); deliver(o); } });
-        });
+      if (best && !paintRecorded && !DOCUMENT_HIDDEN(document)) {
+        paintRecorded = true;
+        native.performancePaint(now);
       }
       if (best && !ended) {
         largest = best.size;
@@ -311,14 +305,58 @@
     // (the scans take at most a quarter of the thread).
     var rested = 0;
     function schedule() {
-      if (scheduled || !active || (ended && paints.length)) return;
+      if (scheduled || !active || (ended && paintRecorded)) return;
       scheduled = true;
       REQUEST_ANIMATION_FRAME(function () { var wait = rested - PERFORMANCE_NOW(); SET_TIMEOUT(scan, wait > 0 ? wait : 0); });
+    }
+    // Without an LCP observer, probes for first content once on the first frame after parsing completes, then every 250 ms
+    // until content is found; hidden documents wait until they become visible.
+    function onVisibilityChange() {
+      if (paintRecorded || active || DOCUMENT_HIDDEN(document)) return;
+      visibilityWatched = false;
+      EVENT_TARGET_REMOVE(document, 'visibilitychange', onVisibilityChange);
+      scheduleProbe();
+    }
+    function probeTick() {
+      probeScheduled = false;
+      if (paintRecorded || active) return;
+      scheduleProbe();
+    }
+    function probeFrame() {
+      probeScheduled = false;
+      if (paintRecorded || active) return;
+      if (DOCUMENT_HIDDEN(document)) { scheduleProbe(); return; }
+      if (DOCUMENT_READY_STATE(document) === 'loading') return;
+      scan();
+      if (!paintRecorded && !active) {
+        probeScheduled = true;
+        SET_TIMEOUT(probeTick, 250);
+      }
+    }
+    function scheduleProbe() {
+      if (paintRecorded || active || probeScheduled) return;
+      if (DOCUMENT_HIDDEN(document)) {
+        if (!visibilityWatched) {
+          visibilityWatched = true;
+          EVENT_TARGET_ADD(document, 'visibilitychange', onVisibilityChange);
+        }
+        return;
+      }
+      probeScheduled = true;
+      REQUEST_ANIMATION_FRAME(probeFrame);
+    }
+    function onLoaded() {
+      EVENT_TARGET_REMOVE(document, 'DOMContentLoaded', onLoaded);
+      scheduleProbe();
     }
     function end(event) { if (event.isTrusted) ended = true; }
     function start() {
       if (active) return;
       active = true;
+      if (visibilityWatched) {
+        visibilityWatched = false;
+        EVENT_TARGET_REMOVE(document, 'visibilitychange', onVisibilityChange);
+      }
       MUTATION_OBSERVER_OBSERVE(new SAFE_MUTATION_OBSERVER(schedule), document, { childList: true, subtree: true, attributes: true, characterData: true });
       EVENT_TARGET_ADD(g, 'keydown', end, true);
       EVENT_TARGET_ADD(g, 'mousedown', end, true);
@@ -351,6 +389,7 @@
       if (value !== undefined) init.type = `${value}`;
       return init;
     }
+    var supportedTypes = Object.freeze(Native.supportedEntryTypes.concat([TYPE]).filter(function (t, i, a) { return a.indexOf(t) === i; }).sort());
     class PerformanceObserver extends Native {
       constructor(callback) {
         super(callback);
@@ -358,7 +397,6 @@
         hidden(this, '_lcpPending', []);
         hidden(this, '_lcpQueued', false);
         hidden(this, '_lcpWanted', false);
-        hidden(this, '_paintWanted', false);
       }
       observe(options = undefined) {
         // A receiver that is no observer and options that are no object are the native's to refuse.
@@ -367,25 +405,23 @@
         options = readOptions(options);
         // The native checks the options and the mode, and leaves out the types it does not have.
         super.observe(options);
-        var types = options.type !== undefined ? [options.type] : options.entryTypes, mine = this;
-        if (types.indexOf(TYPE) < 0 && types.indexOf('paint') < 0) return;
+        var types = options.type !== undefined ? [options.type] : options.entryTypes;
+        if (types.indexOf(TYPE) < 0) {
+          if (options.entryTypes !== undefined) { SET_DELETE(observers, this); this._lcpPending = []; this._lcpWanted = false; }
+          return;
+        }
         var fresh = !SET_HAS(observers, this);
         SET_ADD(observers, this);
-        if (types.indexOf(TYPE) >= 0) {
-          this._lcpWanted = true;
-          if (fresh && options.buffered && buffer.length) { REFLECT_APPLY(this._lcpPending.push, this._lcpPending, buffer); deliver(this); }
-        }
-        if (types.indexOf('paint') >= 0) {
-          this._paintWanted = true;
-          if (options.buffered && paints.length) { paints.forEach(function (pe) { if (mine._lcpPending.indexOf(pe) < 0) mine._lcpPending.unshift(pe); }); deliver(this); }
-        }
+        this._lcpWanted = true;
+        if (fresh && options.buffered && buffer.length) { REFLECT_APPLY(this._lcpPending.push, this._lcpPending, buffer); deliver(this); }
         start();
       }
-      disconnect() { SET_DELETE(observers, this); this._lcpPending = []; this._lcpWanted = false; this._paintWanted = false; return super.disconnect(); }
+      disconnect() { SET_DELETE(observers, this); this._lcpPending = []; this._lcpWanted = false; return super.disconnect(); }
       takeRecords() { var mine = this._lcpPending; this._lcpPending = []; return super.takeRecords().concat(mine); }
-      static get supportedEntryTypes() { return Object.freeze(Native.supportedEntryTypes.concat([TYPE, 'paint']).filter(function (t, i, a) { return a.indexOf(t) === i; }).sort()); }
+      static get supportedEntryTypes() { return supportedTypes; }
     }
     def(g, 'PerformanceObserver', PerformanceObserver);
     def(g, 'LargestContentfulPaint', LargestContentfulPaint);
-    def(g, 'PerformancePaintTiming', PerformancePaintTiming);
+    EVENT_TARGET_ADD(document, 'DOMContentLoaded', onLoaded);
+    scheduleProbe();
   })();

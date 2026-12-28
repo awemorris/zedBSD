@@ -127,6 +127,7 @@ enum bind_interface_index {
 	BIND_HTML_TEXT_AREA_ELEMENT,
 	BIND_PERFORMANCE_ENTRY,
 	BIND_PERFORMANCE_MARK,
+	BIND_PERFORMANCE_PAINT_TIMING,
 	BIND_PERFORMANCE_OBSERVER,
 	BIND_PERFORMANCE_OBSERVER_ENTRY_LIST,
 	BIND_HTML_DIALOG_ELEMENT,
@@ -1270,6 +1271,7 @@ extern const struct bind_interface bind_screen_interface;
 extern const struct bind_interface bind_performance_interface;
 extern const struct bind_interface bind_performance_entry_interface;
 extern const struct bind_interface bind_performance_mark_interface;
+extern const struct bind_interface bind_performance_paint_timing_interface;
 extern const struct bind_interface bind_performance_observer_interface;
 
 /* The observer interfaces (mutation.c, environment.c). */
