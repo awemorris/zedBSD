@@ -1,0 +1,62 @@
+.TH SCP 1
+.SH NAME
+scp \- secure copy of files between machines
+.SH SYNOPSIS
+\fBscp\fR [\fB\-346BCpqrsTv\fR] [\fB\-D\fR \fIsftp_server_path\fR] [\fB\-F\fR \fIssh_config\fR] [\fB\-i\fR \fIidentity_file\fR] [\fB\-l\fR \fIlimit\fR] [\fB\-o\fR \fIssh_option\fR] [\fB\-P\fR \fIport\fR] [\fB\-S\fR \fIprogram\fR] \fIsource\fR... \fItarget\fR
+.SH DESCRIPTION
+Copy files between this machine and other machines, or between two other machines, over the SFTP protocol of an SSH connection.
+.PP
+A path on another machine is written [\fIuser\fR@]\fIhost\fR:[\fIpath\fR], with an IPv6 address in brackets, or as a URI \fBscp://\fR[\fIuser\fR@]\fIhost\fR[:\fIport\fR][/\fIpath\fR]. A path that is not absolute is from the directory the server starts in, usually the home directory; \fB~\fR and \fB~/\fIpath\fR mean the same, and \fB~\fIuser\fR is not understood. In a URI one slash after the host is from that directory and two slashes are an absolute path. An argument whose first \fB:\fR follows a \fB/\fR is a path on this machine, so a file with a \fB:\fR in its name is written \fB./a:b\fR.
+.PP
+A remote source may hold the wildcards \fB*\fR, \fB?\fR and \fB[\fR; a name that starts with a period is matched only by a pattern that does, and a backslash quotes. With more than one source the target must be a directory; a missing one is made when the sources are on this machine.
+.PP
+A copy between two paths of this machine is done by \fBcp\fR(1). A copy between two other machines goes through this machine, without a file being written here.
+.PP
+An existing destination file is written over in place and cut to the new length at the end, so it keeps its owner, its mode and its other names. Symbolic links in a source tree are followed. Special files are not copied.
+.SH OPTIONS
+.TP
+\fB\-r\fR
+Copy directories and everything in them. A source that ends in \fB.\fR or \fB..\fR gives its contents; \fIdirectory\fB/\fR is copied as the directory itself.
+.TP
+\fB\-p\fR
+Keep the modification times, access times and modes. The set-user-ID, set-group-ID and sticky bits are never copied.
+.TP
+\fB\-q\fR
+Show no progress and pass \fB\-q\fR to ssh.
+.TP
+\fB\-v\fR
+Pass \fB\-v\fR to ssh.
+.TP
+\fB\-B\fR
+Ask for no password or passphrase (\fBBatchMode=yes\fR).
+.TP
+\fB\-l\fR \fIlimit\fR
+Use at most \fIlimit\fR Kbit/s, from 1 to 100000000.
+.TP
+\fB\-P\fR \fIport\fR
+The port to connect to; the port of a URI wins.
+.TP
+\fB\-i\fR \fIidentity_file\fR, \fB\-F\fR \fIssh_config\fR, \fB\-o\fR \fIssh_option\fR
+Passed to ssh.
+.TP
+\fB\-S\fR \fIprogram\fR
+The program that makes the connection instead of \fBssh\fR.
+.TP
+\fB\-D\fR \fIsftp_server_path\fR
+Run this SFTP server here instead of connecting; the host of a remote path is then not used.
+.TP
+\fB\-C\fR
+Accepted; the data is not compressed.
+.TP
+\fB\-3\fR, \fB\-s\fR, \fB\-T\fR
+Accepted; what they ask for is what is always done.
+.PP
+The options \fB\-4\fR, \fB\-6\fR, \fB\-A\fR, \fB\-c\fR, \fB\-J\fR, \fB\-O\fR, \fB\-R\fR and \fB\-X\fR of other implementations are not supported.
+.SH EXIT STATUS
+0 when everything was copied; 1 for a wrong command line or when something was not copied; 255 when a connection could not be made or was lost.
+.SH NOTES
+Holes of a sparse file are not kept.
+.SH SEE ALSO
+.BR ssh (1),
+.BR sftp-server (8),
+.BR cp (1)
