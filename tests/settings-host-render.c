@@ -13,14 +13,18 @@
  *
  * Options:
  *   --font=PATH        font file (default userland/desktop/fonts/mahora/Mahora-Regular.ttf)
+ *   --fallback=PATH    font for the glyphs the font lacks (a host CJK font; none by default)
  *   --size=WxH         canvas dimensions (default SE_WIDTH x SE_HEIGHT)
  *   --page=WORD        initial page word (default home)
  *   --network=SCENARIO fake network scenario (wifi, down; default wifi)
+ *   --cloud=SCENE      fake online accounts (settings-host-stubs.c; default three)
+ *   --cloud-result=R   how a change of an account's uses ends (ok, sign-in, failed, offline, hold)
+ *   --lang=CODE        draw in a language of userland/desktop/locale (default English)
  *   --dark             select dark appearance
  *
  * Actions:
  *   move=X,Y  click=X,Y  scroll=PIXELS  key=CODE[:MODS]  control=N
- *   action=N  draw=PATH  hits  state
+ *   action=N  draw=PATH  hits  state  cloud=EVENT (settings-host-stubs.c)
  */
 
 #include "settings.h"
@@ -33,6 +37,8 @@
 
 void host_network_fake(struct se_app *app, const char *scenario);
 void host_set_appearance(unsigned mode);
+void host_cloud_fake(const char *scene, const char *result);
+void host_cloud_event(const char *name);
 
 static void
 host_event(
@@ -95,7 +101,11 @@ main(int argc, char **argv)
 	struct se_menu_state menu;
 	const struct se_page *page;
 	const char *font;
+	const char *fallback;
 	const char *scenario;
+	const char *cloud_scene;
+	const char *cloud_result;
+	const char *language;
 	const char *env_home;
 	char home[1024];
 	uint32_t *pixels;
@@ -110,17 +120,29 @@ main(int argc, char **argv)
 	int error;
 
 	font = "userland/desktop/fonts/mahora/Mahora-Regular.ttf";
+	fallback = NULL;
 	width = SE_WIDTH;
 	height = SE_HEIGHT;
 	start = SE_PAGE_HOME;
 	scenario = "wifi";
+	cloud_scene = "three";
+	cloud_result = "ok";
+	language = NULL;
 	for (index = 1; index < argc && strncmp(argv[index], "--", 2) == 0; index++) {
 		if (strncmp(argv[index], "--font=", 7) == 0)
 			font = argv[index] + 7;
+		if (strncmp(argv[index], "--fallback=", 11) == 0)
+			fallback = argv[index] + 11;
 		if (strncmp(argv[index], "--size=", 7) == 0)
 			(void)sscanf(argv[index] + 7, "%dx%d", &width, &height);
 		if (strncmp(argv[index], "--network=", 10) == 0)
 			scenario = argv[index] + 10;
+		if (strncmp(argv[index], "--lang=", 7) == 0)
+			language = argv[index] + 7;
+		if (strncmp(argv[index], "--cloud=", 8) == 0)
+			cloud_scene = argv[index] + 8;
+		if (strncmp(argv[index], "--cloud-result=", 15) == 0)
+			cloud_result = argv[index] + 15;
 		if (strcmp(argv[index], "--dark") == 0) {
 			host_set_appearance(KL_APPEARANCE_DARK);
 			se_palette_set();
@@ -135,7 +157,7 @@ main(int argc, char **argv)
 	kl_text_companions(
 		"userland/desktop/fonts/mahora/Mahora-Bold.ttf",
 		"userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf");
-	error = kl_text_open(&text, font, NULL);
+	error = kl_text_open(&text, font, fallback);
 	if (error != 0) {
 		fprintf(stderr, "font %s: %d\n", font, error);
 		return 1;
@@ -154,6 +176,10 @@ main(int argc, char **argv)
 	(void)snprintf(app.about.display, sizeof(app.about.display), "%dx%d", width, height);
 	app.now = 3723000U;
 	host_network_fake(&app, scenario);
+	host_cloud_fake(cloud_scene, cloud_result);
+
+	/* The colours of the appearance chosen, as Settings takes them at its start. */
+	se_palette_set();
 
 	env_home = getenv("HOST_HOME");
 	if (env_home != NULL && env_home[0] != '\0') {
@@ -168,6 +194,8 @@ main(int argc, char **argv)
 
 	se_look_open(&app, NULL);
 	se_ui_init(&app, &text, start);
+	if (language != NULL)
+		(void)kl_tr_open_directory("userland/desktop/locale", "settings", language);
 	if (getenv("HOST_ADMIN") != NULL) {
 		app.system = (struct kl_system *)&app;
 		app.kl_app = (struct kl_app *)&app;
@@ -177,6 +205,9 @@ main(int argc, char **argv)
 	for (; index < argc; index++) {
 		if (app.system != NULL)
 			se_system_poll(&app);
+		se_cloud_poll(&app);
+		if (app.dirty != 0)
+			se_ui_draw(&app, &canvas);
 		if (sscanf(argv[index], "move=%d,%d", &x, &y) == 2) {
 			host_event(&app, SE_EVENT_MOTION, x, y, 0, 0, 0, 0);
 		} else if (sscanf(argv[index], "click=%d,%d", &x, &y) == 2) {
@@ -217,6 +248,7 @@ main(int argc, char **argv)
 				(void)usleep(10000);
 				se_look_poll(&app, app.now);
 			}
+			se_cloud_poll(&app);
 			se_storage_poll(&app, app.now);
 			while (se_storage_wait(&app) >= 0) {
 				(void)usleep(10000);
@@ -235,6 +267,9 @@ main(int argc, char **argv)
 					app.hits[x].kind, app.hits[x].index,
 					app.hits[x].rect.x, app.hits[x].rect.y,
 					app.hits[x].rect.width, app.hits[x].rect.height);
+		} else if (strncmp(argv[index], "cloud=", 6) == 0) {
+			host_cloud_event(argv[index] + 6);
+			se_cloud_poll(&app);
 		} else if (strcmp(argv[index], "state") == 0) {
 			se_ui_titlebar_state(&app, &titlebar);
 			se_ui_menu_state(&app, &menu);
@@ -252,6 +287,7 @@ main(int argc, char **argv)
 
 	se_look_close(&app);
 	se_storage_close(&app);
+	se_cloud_close(&app);
 	kl_canvas_release(&canvas);
 	free(pixels);
 	kl_text_close(&text);

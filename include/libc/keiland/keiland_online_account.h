@@ -41,7 +41,8 @@ extern "C" {
  *   before the connection is established and holds queued requests until the
  *   daemon answers; if no connection succeeds within 5 seconds, pending
  *   requests end with KL_ONLINE_FAILED while the library keeps trying to
- *   reconnect.
+ *   reconnect.  When a list ended that way, one KL_ONLINE_ANSWER_CHANGED is
+ *   queued once a connection succeeds, and the application lists again.
  * - A failed kl_online_accounts_list or kl_online_accounts_token still
  *   delivers an answer of kind KL_ONLINE_ANSWER_ACCOUNTS or
  *   KL_ONLINE_ANSWER_TOKEN respectively, with a non-zero result,

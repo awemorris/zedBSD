@@ -23,7 +23,10 @@ LIBKEILAND_SOURCES := userland/desktop/libkeiland/version.c userland/desktop/lib
 	userland/desktop/libkeiland/security-key/security-key-protocol.c \
 	userland/desktop/libkeiland/security-key/security-key-rules.c \
 	userland/desktop/libkeiland/online-account/online-account.c \
+	userland/desktop/libkeiland/online-account/connection.c \
+	userland/desktop/libkeiland/online-account/answer.c \
 	userland/desktop/libkeiland/online-account/secret.c \
+	userland/desktop/accountd/protocol.c \
 	userland/desktop/libkeiland/ui/canvas.c \
 	userland/desktop/libkeiland/ui/drop-look.c \
 	userland/desktop/libkeiland/ui/text.c \

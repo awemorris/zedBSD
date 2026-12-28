@@ -242,6 +242,13 @@ se_glyph_draw(
 		/* A chevron pointing right. */
 		glyph_polyline(&pen, chevron, 3);
 		break;
+	case SE_GLYPH_CLOUD:
+		/* A cloud: a left, a top and a right bump over a flat base. */
+		glyph_arc(&pen, 0.28f, 0.58f, 0.16f, GLYPHS_PI, 2.0f * GLYPHS_PI);
+		glyph_arc(&pen, 0.50f, 0.46f, 0.22f, -0.44f * GLYPHS_PI, 0.50f * GLYPHS_PI);
+		glyph_arc(&pen, 0.72f, 0.60f, 0.14f, 0.0f, GLYPHS_PI);
+		glyph_segment(&pen, 0.28f, 0.74f, 0.72f, 0.74f);
+		break;
 	default:
 		break;
 	}
