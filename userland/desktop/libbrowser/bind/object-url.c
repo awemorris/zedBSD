@@ -418,6 +418,9 @@ object_url_record_ask(
 	void *argument)
 {
 	struct object_url_record_question *question;
+	struct vm_heap *heap;
+	vm_value found;
+	size_t mark;
 	int reachable;
 	int status;
 
@@ -431,13 +434,19 @@ object_url_record_ask(
 	if (!reachable)
 		return ENOENT;
 
-	/* Asks this reachable frame's table for the record. */
-	status = object_url_record_of(each, question->url, question->record);
-	if (status != 0)
-		return status;
+	/* Pins a local slot for the reader result before copying into the caller's slot. */
+	heap = each->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &found);
 
-	/* Succeeded: this frame holds the Blob record. */
-	return 0;
+	/* Asks this reachable frame's table for the record. */
+	status = object_url_record_of(each, question->url, &found);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* Succeeded: publishes the record into the caller's pinned slot. */
+	*question->record = found;
+	return vm_pin_return(heap, mark, 0);
 }
 
 /* Finds the [bytes, type] record across window, its frames, and the page's top window and frames (all reachable). */
