@@ -148,7 +148,50 @@ page('mask-half', (head % '') + each + '<svg width=0 height=0>%s</svg>' % masks 
      '<script>setTimeout(function(){document.getElementById("r1").setAttribute("fill","#888")},800)</script>',
      'half mask-half')
 
+# A box's mask that draws a picture, which comes after the box was drawn.
+page('late-mask', (head % '') + '<div style="width:80px;height:80px;background:#00f;mask:url(#m)"></div><svg width=0 height=0>'
+     '<mask id=m maskUnits=userSpaceOnUse x=0 y=0 width=80 height=80><image href="late.svg" width=80 height=80 /></mask></svg>',
+     'late late-mask 0000ff')
+with open(out + '/late.svg', 'w') as file:
+    file.write('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="#fff"/></svg>')
+
 with open(out + '/cases.txt', 'w') as file:
     file.write('\n'.join(cases) + '\n')
 PY
-timeout 300 "$out/test" "$out"
+
+# The web server of the late picture, which it sends once the file the test makes is there.
+gate=gate.$$
+port=$out/port.$$
+: >"$port"
+/usr/bin/python3 -I - "$out" "$gate" >"$port" 2>"$out/server.log" <<'PY' &
+import http.server
+import os
+import sys
+import time
+
+os.chdir(sys.argv[1])
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == '/late.svg':
+            for _ in range(3000):
+                if os.path.exists(sys.argv[2]):
+                    break
+                time.sleep(0.01)
+        super().do_GET()
+
+
+server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+print(server.server_address[1], flush=True)
+server.serve_forever()
+PY
+server=$!
+trap 'kill "$server" 2>/dev/null; wait "$server" 2>/dev/null' EXIT
+tries=0
+while [ ! -s "$port" ] && [ "$tries" -lt 100 ]; do
+	sleep 0.1
+	tries=$((tries + 1))
+done
+[ -s "$port" ] || { echo "FAIL (server, see $out/server.log)"; exit 1; }
+timeout 300 "$out/test" "$out" "http://127.0.0.1:$(cat "$port")" "$out/$gate"
