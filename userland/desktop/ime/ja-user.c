@@ -74,6 +74,7 @@ static int user_add_candidate(struct ja_user_entry *entry, const char *candidate
 static void user_evict_oldest(struct ja_user *user);
 static void user_free_entry(struct ja_user_entry *entry);
 static bool user_is_storable(const char *text, size_t length, bool allow_tab);
+static bool user_is_readable(const char *text, size_t length);
 static uint32_t user_hash(const char *text, size_t length);
 static int user_compare_stamps(const void *left, const void *right);
 static int user_write_all(int descriptor, const char *bytes, size_t length);
@@ -859,9 +860,12 @@ user_read_file(
 			return error;
 		}
 
-		/* Stops early if the file ended before the size reported by fstat. */
-		if (count == 0)
-			break;
+		/* A file that became shorter while it was read is not taken for the whole of it. */
+		if (count == 0) {
+			free(buffer);
+			close(descriptor);
+			return EIO;
+		}
 
 		done += (size_t)count;
 	}
@@ -997,6 +1001,7 @@ user_parse_line(
 	size_t end;
 	size_t added;
 	bool storable;
+	bool readable;
 	int error;
 
 	/* A carriage return at the end is not part of the line. */
@@ -1018,7 +1023,7 @@ user_parse_line(
 	if (!storable)
 		return EINVAL;
 
-	/* Adds each storable candidate in the file's order, inserting the reading on the first valid one. */
+	/* Adds each readable candidate in the file's order, inserting the reading on the first one. */
 	entry = NULL;
 	added = 0;
 	start = space + 2U;
@@ -1027,9 +1032,9 @@ user_parse_line(
 		while (end < length && line[end] != '/')
 			end++;
 
-		/* Skips empty candidates and candidates that cannot be stored. */
-		storable = user_is_storable(line + start, end - start, false);
-		if (storable) {
+		/* Skips empty candidates and candidates that cannot be kept; an annotation or a space stays part of one. */
+		readable = user_is_readable(line + start, end - start);
+		if (readable) {
 			/* Finds or makes the reading's entry on the first valid candidate. */
 			if (entry == NULL) {
 				slot = user_slot(user, line, space);
@@ -1051,7 +1056,7 @@ user_parse_line(
 		start = end + 1U;
 	}
 
-	/* Discards a line that left no storable candidate. */
+	/* Discards a line that left no candidate. */
 	if (added == 0U)
 		return EINVAL;
 
@@ -1299,6 +1304,35 @@ user_is_storable(
 	}
 
 	/* The text can be written as it is. */
+	return true;
+}
+
+/*
+ * Tells whether a candidate read from the file can be kept: not empty, not
+ * too long, and without control characters.  An annotation after a
+ * semicolon and spaces, which a file written by hand or by another SKK
+ * program may hold, are kept as they are, and are written back.
+ */
+static bool
+user_is_readable(
+	const char *text,
+	size_t length)
+{
+	unsigned char byte;
+	size_t i;
+
+	/* An empty text, or one longer than a candidate. */
+	if (length == 0U || length >= IME_CANDIDATE_MAX)
+		return false;
+
+	/* Refuses ASCII control characters. */
+	for (i = 0; i < length; i++) {
+		byte = (unsigned char)text[i];
+		if (byte < 0x20U || byte == 0x7fU)
+			return false;
+	}
+
+	/* The candidate can be written back as it is. */
 	return true;
 }
 
