@@ -194,6 +194,7 @@ static int frame_unload_fire(struct page *page, struct wb_vector *windows, struc
 static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator);
 static int frame_load_note_policies(struct frame_load *load, const char *location, const struct bind_origin *initiator);
 static int frame_load_send(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator, const struct bind_post *post);
+static int frame_load_blob(struct frame_load *load, const char *location, const struct bind_origin *initiator);
 static int frame_load_blank(const struct vm_string *source);
 static int frame_load_is_object(const struct dom_element *element);
 static int frame_srcdoc_again(struct dom_element *element, const struct bind_origin *initiator);
@@ -1749,6 +1750,7 @@ frame_load_send(
 	int malformed;
 	int script;
 	int blank_loaded;
+	int object_url;
 	int error;
 
 	/* Whether this load is a reload, taken by it alone. */
@@ -1953,6 +1955,7 @@ release_urls:
 
 	/* Real asynchronous web loading is required; no synchronous HTTP fallback blocks the Page. */
 	remote = page_net_is_remote(wb_buffer_string(&location));
+	object_url = strncmp(wb_buffer_string(&location), "blob:", 5U) == 0;
 	if (!blank && !srcdoc)
 		error = wb_buffer_append(&load->requested, location.data, location.length);
 	if (error != 0) {
@@ -2090,6 +2093,14 @@ release_urls:
 			frame_load_release(load);
 			return error;
 		}
+	} else if (object_url && post == NULL) {
+		/* An object URL's Blob is in the documents' own tables: nothing is fetched. */
+		error = frame_load_blob(load, wb_buffer_string(&location), initiator);
+		if (error != 0) {
+			wb_buffer_release(&location);
+			frame_load_release(load);
+			return error;
+		}
 	} else if (!remote && post == NULL) {
 		error = page_fetch_response(page_cookies(load->page), "about:blank", wb_buffer_string(&location), &load->response);
 		if (error != 0) {
@@ -2117,6 +2128,98 @@ release_urls:
 	}
 
 	/* Succeeded: the actual response will be consumed at an outer checkpoint. */
+	return 0;
+}
+
+/*
+ * Gives the load of an object URL (blob:...) the Blob it names as its
+ * response, read now from the tables the document that holds the frame may
+ * read: one of another origin than the URL's maker reads nothing.  A frame
+ * that navigates itself to a URL its own document made has its own tables
+ * read too, which the holder cannot see when the frame's origin is opaque.
+ * A URL that names nothing leaves the load's error.  initiator is the origin
+ * of the window that navigated the frame (NULL: the URL is the element's
+ * attribute).  Returns 0 with the load ready, or ENOMEM.
+ */
+static int
+frame_load_blob(
+	struct frame_load *load,
+	const char *location,
+	const struct bind_origin *initiator)
+{
+	struct dom_element *element;
+	struct bind_window *holder;
+	struct bind_window *own;
+	struct wb_buffer text;
+	const char *referrer;
+	int policy;
+	int named;
+	int same;
+	int error;
+
+	/* The document that holds the frame is asked first. */
+	element = load->element;
+	holder = element->node.document->view;
+	error = ENOENT;
+	if (holder != NULL) {
+		error = page_script_fetch_blob(load->page, holder, location, &load->response.body, &load->response.url,
+		    &load->response.content_type, &load->response.status);
+	}
+
+	/* Then the frame's own document, when it is the one that navigates. */
+	own = NULL;
+	if (error == ENOENT && initiator != NULL)
+		own = bind_frame_child(&element->node);
+	if (own != NULL) {
+		same = bind_origin_same(initiator, bind_window_origin(own));
+		if (same) {
+			error = page_script_fetch_blob(load->page, own, location, &load->response.body, &load->response.url,
+			    &load->response.content_type, &load->response.status);
+		}
+	}
+
+	/* A Blob with no type is text, whatever it holds. */
+	if (error == 0 && load->response.content_type.length == 0)
+		error = wb_buffer_append_string(&load->response.content_type, "text/plain");
+
+	/*
+	 * What document.referrer reads is decided as for a fetched document: the holder's URL under the iframe's
+	 * referrerpolicy for the element's attribute, and what the navigating document gave for a navigation.
+	 */
+	wb_buffer_init(&text);
+	referrer = NULL;
+	policy = 0;
+	if (error == 0 && holder != NULL)
+		policy = bind_window_referrer_policy(holder);
+	if (error == 0 && holder != NULL && initiator == NULL) {
+		error = bind_window_referrer_url(holder, &text);
+		if (error == 0 && text.length != 0)
+			referrer = wb_buffer_string(&text);
+		named = 0;
+		if (element->tag == DOM_TAG_IFRAME)
+			named = bind_element_referrer_policy(element);
+		if (named != 0)
+			policy = named;
+	} else if (error == 0 && initiator != NULL) {
+		referrer = element->child_referrer;
+		if (element->child_referrer_policy != 0)
+			policy = element->child_referrer_policy;
+	}
+
+	/* The load keeps a copy, as the load of a fetched document does. */
+	if (error == 0 && referrer != NULL) {
+		load->referrer = strdup(referrer);
+		if (load->referrer == NULL)
+			error = ENOMEM;
+	}
+	load->referrer_policy = policy;
+	wb_buffer_release(&text);
+	if (error == ENOMEM)
+		return error;
+
+	/* Succeeded: the Blob, or why there is none, is the outcome of the load's task. */
+	load->error = error;
+	load->ready = 1;
 	return 0;
 }
 
@@ -2199,7 +2302,9 @@ frame_load_note_policies(
 /*
  * Checks actual native origin before requests and again against their final redirect URL; with foreign
  * (an iframe), a web page may also embed a web page of another origin, whose Window its scripts reach
- * only across origins, and any page may embed a data: document, which has an opaque origin.
+ * only across origins, and any page may embed a data: document, which has an opaque origin.  Any page
+ * may name a blob: URL, whose Blob only the documents that may read it give (frame_load_blob), and a
+ * blob: owner of a web origin embeds as a web page of that origin does.
  */
 static int
 frame_load_allowed(
@@ -2215,6 +2320,9 @@ frame_load_allowed(
 	struct net_url child;
 	int parent_file;
 	int child_file;
+	int parent_blob;
+	int child_blob;
+	int opaque;
 	int web;
 	int same;
 	int error;
@@ -2244,15 +2352,21 @@ frame_load_allowed(
 	parent_file = strcmp(parent.scheme, "file");
 	child_file = strcmp(child.scheme, "file");
 	web = net_http_is_web(parent.scheme);
-	if (parent_file == 0 && child_file == 0) {
-		*allowed = 1;
-	} else if (web) {
-		/* A web owner may expose only its actual tuple origin. */
+	parent_blob = strcmp(parent.scheme, "blob");
+
+	/* The owner's origin; a blob: owner's is the one its URL names, a web one or an opaque one (null). */
+	if (web || parent_blob == 0) {
 		error = net_url_component(&parent, NET_URL_ORIGIN, &parent_origin);
 		if (error != 0)
 			goto release_origins;
+		opaque = strcmp(wb_buffer_string(&parent_origin), "null");
+		web = opaque != 0;
+	}
 
-		/* Compares an independently copied child origin, including default-port normalization. */
+	if (parent_file == 0 && child_file == 0) {
+		*allowed = 1;
+	} else if (web) {
+		/* A web owner may expose only its actual tuple origin: compares an independently copied child origin, including default-port normalization. */
 		error = net_url_component(&child, NET_URL_ORIGIN, &child_origin);
 		if (error != 0)
 			goto release_origins;
@@ -2271,6 +2385,11 @@ frame_load_allowed(
 
 	/* A data: document is embedded under any owner, with an opaque origin of its own (frame_document_origin), never the owner's. */
 	if (foreign && strcmp(child.scheme, "data") == 0)
+		*allowed = 1;
+
+	/* What a blob: URL may load is decided by the tables of object URLs, an object's as well. */
+	child_blob = strcmp(child.scheme, "blob");
+	if (child_blob == 0)
 		*allowed = 1;
 
 release_origins:
