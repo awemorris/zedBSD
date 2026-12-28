@@ -690,20 +690,17 @@ recon_motion_pskip(
 	return 0;
 }
 
-/* Derives the motion of a B_Skip or B_Direct_16x16 macroblock by the direct prediction of each of its four quadrants (8.4.1.2). */
+/* Derives the motion of a B_Skip or B_Direct_16x16 macroblock in direct mode (8.4.1.2). */
 static int
 recon_motion_direct(
 	struct h264sw_slice_ctx *ctx)
 {
-	unsigned quadrant;
 	int error;
 
-	/* Derives the quadrants in increasing order, as the direct prediction requires. */
-	for (quadrant = 0; quadrant < 4U; quadrant++) {
-		error = h264sw_direct_quadrant(ctx, quadrant);
-		if (error != 0)
-			return error;
-	}
+	/* Derives all four quadrants at once. */
+	error = h264sw_direct_macroblock(ctx, NULL);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: all four quadrants are derived. */
 	return 0;
