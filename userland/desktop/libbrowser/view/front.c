@@ -188,7 +188,7 @@ struct front_item {
 	char *typed;
 	struct front_call *call;
 	struct browser_authenticator_result *answer;
-	struct browser_clipboard_item *clipboard;
+	struct bind_clipboard_data *clipboard;
 	struct browser_open_request *open;
 	int64_t pushed_us;
 	int64_t stamp_us;
@@ -406,6 +406,7 @@ static void front_authenticate(void *context, struct browser_view *view, const s
 static int front_open_window(void *context, struct browser_view *view, const struct browser_open_request *request);
 static int front_fullscreen(void *context, struct browser_view *view, int on);
 static int front_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
+static void front_clipboard_tell(struct browser_view *view, const struct front_item *item);
 static void front_clipboard_supersede(struct view_front *front, struct browser_view *view, int scripted, uint64_t waiting);
 static struct browser_open_request *front_open_copy(const struct browser_open_request *request);
 static void front_tell(struct view_front *front, struct front_note *note);
@@ -1312,17 +1313,18 @@ view_front_authenticator_answer(
 	return 0;
 }
 
-/* Queues the answer to a request of the clipboard, for the script thread: its error, and a copy of the plain text of a read (NULL: none). */
+/* Queues the answer to a request of the clipboard, for the script thread: its error, and a copy of the forms of a read (NULL: none). */
 int
 view_front_clipboard_answer(
 	struct browser_view *view,
 	uint64_t id,
 	int error,
-	const struct browser_clipboard_item *plain)
+	const struct bind_clipboard_data *data)
 {
 	struct front_item item;
-	struct browser_clipboard_item *copy;
-	char *data;
+	struct bind_clipboard_data *copy;
+	size_t index;
+	int copied;
 	int pushed;
 
 	/* The entry. */
@@ -1331,28 +1333,42 @@ view_front_clipboard_answer(
 	item.sequence = id;
 	item.number = error;
 
-	/* The item and its bytes in one block; without room for them the request ends with that. */
+	/* The forms, copied; without room for them the request ends with that. */
 	copy = NULL;
-	if (plain != NULL) {
-		copy = malloc(sizeof(*copy) + plain->length + 1U);
-		if (copy == NULL)
-			item.number = ENOMEM;
-	}
-	if (copy != NULL) {
-		data = (char *)(copy + 1);
-		if (plain->length != 0)
-			memcpy(data, plain->data, plain->length);
-		data[plain->length] = '\0';
-		copy->type = "text/plain";
-		copy->data = data;
-		copy->length = plain->length;
+	copied = 0;
+	if (data != NULL && data->count != 0) {
+		copy = malloc(sizeof(*copy));
+		if (copy == NULL) {
+			copied = ENOMEM;
+		} else {
+			bind_clipboard_data_init(copy);
+			for (index = 0; index < data->count && copied == 0; index++)
+				copied = bind_clipboard_data_add(copy, data->items[index].type, data->items[index].data, data->items[index].length);
+		}
+
+		/* A copy that is not whole is let go. */
+		if (copied != 0 && copy != NULL) {
+			bind_clipboard_data_release(copy);
+			free(copy);
+			copy = NULL;
+		}
+
+		/* The entry has the forms, or why there are none. */
+		if (copied != 0)
+			item.number = copied;
+
+		/* The record goes with the entry. */
 		item.clipboard = copy;
 	}
+
+	/* The entry goes to the script thread, which lets it go. */
 	pushed = front_push(view, &item);
 	if (pushed != 0)
 		return pushed;
-	if (plain != NULL && copy == NULL)
-		return ENOMEM;
+
+	/* The program hears that there was no memory. */
+	if (copied != 0)
+		return copied;
 
 	/* Succeeded: the answer is queued. */
 	return 0;
@@ -2746,7 +2762,7 @@ front_execute(
 		break;
 	case FRONT_CLIPBOARD:
 		/* The program's answer about the clipboard (a request given up by now takes nothing). */
-		(void)browser_view_clipboard_answer(view, item->sequence, item->number, item->clipboard, item->clipboard != NULL ? 1U : 0U);
+		front_clipboard_tell(view, item);
 		break;
 	case FRONT_IMAGE:
 		/* The image, copied for the program, or why there is none. */
@@ -3903,6 +3919,10 @@ front_item_free(
 	free(item->typed);
 	free(item->answer);
 	item->answer = NULL;
+	if (item->clipboard != NULL)
+		bind_clipboard_data_release(item->clipboard);
+
+	/* The record itself. */
 	free(item->clipboard);
 	item->clipboard = NULL;
 	free(item->open);
@@ -4360,6 +4380,22 @@ front_fullscreen(
 	note.kind = FRONT_NOTE_FULLSCREEN;
 	note.state = on;
 	return front_note(context, &note);
+}
+
+/* Gives the program's answer about the clipboard, queued in an entry, to the view (on the script thread). */
+static void
+front_clipboard_tell(
+	struct browser_view *view,
+	const struct front_item *item)
+{
+	/* An answer without forms: a write's, or a read's error. */
+	if (item->clipboard == NULL) {
+		(void)browser_view_clipboard_answer(view, item->sequence, item->number, NULL, 0U);
+		return;
+	}
+
+	/* A read's forms. */
+	(void)browser_view_clipboard_answer(view, item->sequence, item->number, item->clipboard->items, item->clipboard->count);
 }
 
 /*

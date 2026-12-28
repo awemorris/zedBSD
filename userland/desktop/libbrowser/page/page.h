@@ -79,7 +79,7 @@ struct page;
 
 /*
  * The program's clipboard, as the embedder gives it to a page
- * (page_set_clipboard).  write puts a text there for a writer (a
+ * (page_set_clipboard).  write puts the forms of data there for a writer (a
  * PAGE_CLIPBOARD_*; window is whose writeText it is, NULL for the others):
  * 0, with the write's number in *id (put there before any answer of the
  * write), or an errno value when it does not begin.  The answer to a cut
@@ -88,7 +88,7 @@ struct page;
  * writeText's window is gone.
  */
 struct page_clipboard_host {
-	int (*write)(void *context, struct page *page, int writer, struct bind_window *window, const uint16_t *text, size_t length, uint64_t *id);
+	int (*write)(void *context, struct page *page, int writer, struct bind_window *window, const struct bind_clipboard_data *data, uint64_t *id);
 	void (*forget)(void *context, uint64_t id);
 };
 
@@ -2270,11 +2270,16 @@ int page_set_window_name(struct page *page, const char *name);
 void page_set_authenticator(struct page *page, const struct bind_authenticator_calls *calls, void *context);
 extern const struct bind_authenticator_calls page_authenticator_calls;
 
+/* What a paste now would reach: nobody, a control or an editing host that takes the plain text, or a listener of the paste event, which takes every type. */
+#define PAGE_CLIPBOARD_WANTS_NOTHING	0
+#define PAGE_CLIPBOARD_WANTS_TEXT	1
+#define PAGE_CLIPBOARD_WANTS_ALL	2
+
 /*
  * The clipboard (clipboard.c).  page_clipboard_command carries out a BIND_CLIPBOARD_* of the person's (not a paste) in
  * the document with the focus.  A paste takes two calls: page_clipboard_expect notes the document with the focus, and
- * page_clipboard_paste gives it the text the program read (NULL: none), unless the focus has left it;
- * page_clipboard_wants_paste tells before whether anybody there takes one.  A cut is two as well: the command writes the
+ * page_clipboard_paste gives it the forms the program read (NULL: none), unless the focus has left it;
+ * page_clipboard_wants_paste tells before what anybody there takes (a PAGE_CLIPBOARD_WANTS_*).  A cut is two as well: the command writes the
  * text, and page_clipboard_cut_finish, once the program has it, takes it out of the control when it is the text (UTF-8)
  * that is selected there still.  page_clipboard_drop forgets either (page_destroy does too).
  */
@@ -2282,7 +2287,7 @@ void page_set_clipboard(struct page *page, const struct page_clipboard_host *hos
 int page_clipboard_command(struct page *page, int command);
 int page_clipboard_wants_paste(struct page *page, int *wanted);
 int page_clipboard_expect(struct page *page);
-int page_clipboard_paste(struct page *page, const struct wb_units *text);
+int page_clipboard_paste(struct page *page, const struct bind_clipboard_data *data);
 int page_clipboard_cut_finish(struct page *page, const char *text, size_t length);
 void page_clipboard_drop(struct page *page);
 extern const struct bind_clipboard_calls page_clipboard_calls;

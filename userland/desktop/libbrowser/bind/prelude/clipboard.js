@@ -190,24 +190,24 @@
 
     // What the browser asks for its own command, a step at a time (the browser fires the events itself, so that the jobs of each listener
     // run before the next one): where the event goes when no control has the focus, null for a cut or copy of nothing; the event's
-    // DataTransfer, a paste's when text or null is given and a copy's otherwise, which the browser keeps; the event with it, made without
-    // looking at what a page put in the way of the interfaces; the end of the event, which empties the DataTransfer and gives the plain
-    // text a listener of a copy left there (null: none); and the selection's text.
-    var TARGET = 0, TRANSFER = 1, EVENT = 2, END = 3, TEXT = 4, ALL = 5, SELECTED = 6;
+    // DataTransfer, a paste's when null is given and a copy's otherwise, which the browser keeps; a form of a paste for it, its type and
+    // what it holds; the event with it, made without looking at what a page put in the way of the interfaces; the end of the event, which
+    // hands what a listener of a copy left there to clipboardLeave and empties the DataTransfer; and the selection's text.
+    var TARGET = 0, TRANSFER = 1, EVENT = 2, END = 3, TEXT = 4, ALL = 5, SELECTED = 6, ADD = 7;
     // A selection in text right in a shadow root has no element of its own there: the event goes to the root's host.
     var SHADOW_HOST = typeof g.ShadowRoot === 'function' ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.ShadowRoot.prototype, 'host').get) : null;
-    native.setClipboardHook(function (step, value, data) {
-      var n, dt, s, i, e;
+    native.setClipboardHook(function (step, value, data, form) {
+      var n, s, i, e;
       if (step === TARGET) {
         n = SELECTION.focus(g.document);
         if (n && NODE_KIND(n) !== 1) n = NODE_PARENT(n);
         if (n && SHADOW_HOST && NODE_KIND(n) === 11) n = SHADOW_HOST(n);
         return n && NODE_KIND(n) === 1 ? n : g.document.activeElement || g.document.body || g.document.documentElement;
       }
-      if (step === TRANSFER) {
-        dt = create(value === undefined ? WRITE : READ);
-        if (typeof value === 'string') push(WEAK_MAP_GET(TRANSFERS, dt).entries, { kind: 'string', type: 'text/plain', text: value, file: null, item: null });
-        return dt;
+      if (step === TRANSFER) return create(value === undefined ? WRITE : READ);
+      if (step === ADD) {
+        if (data === 'text/plain') push(WEAK_MAP_GET(TRANSFERS, value).entries, { kind: 'string', type: data, text: form, file: null, item: null });
+        return null;
       }
       if (step === EVENT) {
         e = REFLECT_CONSTRUCT(SAFE_EVENT, [value, { __proto__: null, bubbles: true, cancelable: true, composed: true }], ClipboardEvent);
@@ -217,9 +217,9 @@
       if (step === END) {
         s = WEAK_MAP_GET(TRANSFERS, value);
         i = s.mode === WRITE ? find(s, 'text/plain') : -1;
-        data = i < 0 ? null : s.entries[i].text;
+        if (i >= 0) native.clipboardLeave('text/plain', s.entries[i].text);
         end(value);
-        return data;
+        return null;
       }
       if (step === ALL) SELECTION.all(g.document);
       if (step === SELECTED) return !!SELECTION.focus(g.document);
@@ -242,7 +242,7 @@
       try { checked(this); need(arguments, 1, 'writeText', 'Clipboard'); data = `${data}`; } catch (e) { return PROMISE_REJECT(e); }
       promise = new SAFE_PROMISE(function (yes, no) { resolve = yes; reject = no; });
       function settle(why) { if (why === null) resolve(); else reject(refusal('writeText', why)); }
-      why = native.clipboardWrite(data, settle);
+      why = native.clipboardWrite(settle, false, 'text/plain', data);
       if (why !== null) settle(why === true ? null : why);
       return promise;
     });
