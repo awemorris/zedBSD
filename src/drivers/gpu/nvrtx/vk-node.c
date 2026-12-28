@@ -17,9 +17,8 @@
  * nvrtx_vk_node_run_wait(), which the renderer's completer calls without
  * them; nvrtx_vk_gpu_wait() lets the node's lock go while it waits, and,
  * when each session has a space of its own, so does the wait before a
- * memory's or a run's storage is given back.  Every
- * run is mapped once in the session's space: the VA it gets lives as long as
- * the run.
+ * memory's or a run's storage is given back.  Every run is mapped once in
+ * the session's space: the VA it gets lives as long as the run.
  *
  * A push buffer is put on the session's channel (its own, or the shared
  * work channel) without waiting for it: the session keeps its newest run's
