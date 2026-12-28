@@ -3308,9 +3308,13 @@ subpass_begin(
 		if ((exec->pass.area[2] == 0U || exec->pass.area[3] == 0U) &&
 		    load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR)
 			load = (uint32_t)VK_ATTACHMENT_LOAD_OP_LOAD;
-		desc.depth_stencil.ops |= (load << 4) | (stencil_store << 6);
+
+		/* A format without stencil ignores the stencil's clear: the command processor would write the whole texel for it, the depth included. */
 		stencil = attachment->format >= (uint32_t)VK_FORMAT_S8_UINT && attachment->format <= (uint32_t)VK_FORMAT_D32_SFLOAT_S8_UINT;
-		if (load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR && stencil)
+		if (!stencil && load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR)
+			load = (uint32_t)VK_ATTACHMENT_LOAD_OP_LOAD;
+		desc.depth_stencil.ops |= (load << 4) | (stencil_store << 6);
+		if (load == (uint32_t)VK_ATTACHMENT_LOAD_OP_CLEAR)
 			flags |= GHCI_CLEAR_STENCIL;
 
 		/* A cleared depth with a stencil that is not cleared, in a subpass with colour 0 (the draw's colour goes nowhere), on a device the draw serves: the driver's draw writes the depth (the stencil keeps its bits), and the attachment loads. */
