@@ -424,6 +424,11 @@ struct bind_window {
 	int document_parser_close;
 	/* The document's parser was aborted: from then on its document.open and document.write do nothing. */
 	int parser_aborted;
+	/*
+	 * A frame's stream a script opened and closed, whose document's load its element has not heard: 0: none; 1: closed,
+	 * the next scan of the page's frames makes a task that fires it; 2: the page has that task.
+	 */
+	int stream_ended;
 	/* How many of the window's beforeunload, pagehide, visibilitychange (to hidden) and unload events are being dispatched (the document's unload counter). */
 	unsigned unload_depth;
 	/* How many of a frame's scripts that run after its parse are running: a write of theirs has no insertion point and is ignored. */

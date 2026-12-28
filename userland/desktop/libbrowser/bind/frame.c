@@ -1729,6 +1729,8 @@ frame_create(
 {
 	struct dom_document *document;
 	struct vm_cell *root;
+	uint64_t loaded_epoch;
+	int pending;
 	int loaded;
 	int status;
 
@@ -1765,6 +1767,12 @@ frame_create(
 	/* A blank document its insertion already loaded gets a context that ended its load, before installing records the epoch. */
 	loaded = bind_frame_blank_waits(element);
 
+	/* An attempt that has given no document yet goes on: a context made meanwhile does not show its document. */
+	pending = 0;
+	if (element->child_load_seen && element->child_loaded_epoch != element->child_epoch)
+		pending = 1;
+	loaded_epoch = element->child_loaded_epoch;
+
 	/* The protected Document owns each node as soon as it is attached. */
 	root = &document->node.cell;
 	document->quirks = DOM_QUIRKS;
@@ -1774,6 +1782,10 @@ frame_create(
 	vm_heap_remove_root(caller->heap, &root);
 	if (status != 0)
 		return status;
+
+	/* Installing recorded the context as the attempt's document, which an attempt under way has yet to give. */
+	if (pending)
+		element->child_loaded_epoch = loaded_epoch;
 
 	/* What its insertion kept for it is taken. */
 	free(element->frame_blank);

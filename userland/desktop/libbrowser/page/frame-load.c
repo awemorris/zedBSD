@@ -60,6 +60,8 @@ struct frame_load {
 	int in_place;
 	/* The document is parsed and its DOMContentLoaded fired; its load waits for its own frames. */
 	int parsed;
+	/* The load of a document a script wrote into the frame and closed: nothing is fetched, only its events fire. */
+	int stream;
 	/* The URL of the document its request was sent from (allocated; NULL: none) and the referrer policy it was sent under, which document.referrer reads. */
 	char *referrer;
 	int referrer_policy;
@@ -160,6 +162,8 @@ static void frame_load_release(struct frame_load *load);
 static void frame_load_done(void *context, struct net_request *request);
 static int frame_load_drain(struct page *page, int error);
 static int frame_load_scan(struct page *page, struct bind_window *window, struct wb_vector *asked);
+static int frame_load_stream_queue(struct page *page, struct dom_element *element, struct bind_window *window);
+static int frame_load_stream(struct frame_load *load);
 static int frame_load_asks(struct dom_element *element, struct vm_string *target);
 static int frame_load_ask_unload(struct page *page, struct wb_vector *asked);
 static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *remotes, struct bind_window *window, int with_root);
@@ -1073,6 +1077,8 @@ frame_iframe_inserted(
 {
 	struct bind_window *owner;
 	struct bind_window *child;
+	struct bind_window *shown;
+	struct bind_window *written;
 	struct vm_string *source;
 	int blank;
 	int canceled;
@@ -1131,7 +1137,22 @@ frame_iframe_inserted(
 	}
 
 	/* Only the element hears the event: the blank document was complete from its start. */
-	return bind_fire_event(owner, &element->node, "load", 0, &canceled);
+	shown = bind_frame_child(&element->node);
+	error = bind_fire_event(owner, &element->node, "load", 0, &canceled);
+	if (error != 0)
+		return error;
+
+	/*
+	 * A stream a load listener opens and closes brings no further load, which would go round for ever.  The blank
+	 * document is the one shown before the event, or the one a listener's first look made; a listener may have taken
+	 * it away, or put another in its place, which is left alone.
+	 */
+	written = bind_frame_child(&element->node);
+	if (written != NULL && (shown == NULL || written == shown))
+		written->stream_ended = 0;
+
+	/* Succeeded: the blank document's load was told. */
+	return 0;
 }
 
 /*
@@ -1503,6 +1524,14 @@ frame_load_scan(
 		if (child != NULL) {
 			nested = child->host;
 			if (nested != NULL) {
+				/* A script closed the stream of a written document whose load its element has not heard. */
+				if (!starts && nested->stream_ended == 1 && element->child_loaded_epoch == element->child_epoch) {
+					error = frame_load_stream_queue(page, element, nested);
+					if (error != 0)
+						return error;
+				}
+
+				/* Walks the frames of the document shown. */
 				error = frame_load_scan(page, nested, asked);
 				if (error != 0)
 					return error;
@@ -1511,6 +1540,57 @@ frame_load_scan(
 	}
 
 	/* Succeeded: connected changed sources now have native pending records. */
+	return 0;
+}
+
+/* Makes the task that fires the load of a written document whose stream was closed. */
+static int
+frame_load_stream_queue(
+	struct page *page,
+	struct dom_element *element,
+	struct bind_window *window)
+{
+	struct frame_load *load;
+	int error;
+
+	/* A stable allocated slot owns the temporary embedding element root. */
+	load = calloc(1, sizeof(*load));
+	if (load == NULL)
+		return ENOMEM;
+
+	/* It takes the generation of the written document, and has nothing to wait for. */
+	load->page = page;
+	load->element = element;
+	load->epoch = element->child_epoch;
+	load->stream = 1;
+	load->ready = 1;
+	load->navigation_type = "navigate";
+
+	/* The buffers every record releases. */
+	net_response_init(&load->response);
+	wb_buffer_init(&load->ancestor_origins);
+	wb_buffer_init(&load->requested);
+	wb_buffer_init(&load->stopped);
+
+	/* The element stays while the task does. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&load->element);
+	if (error != 0) {
+		net_response_release(&load->response);
+		free(load);
+		return error;
+	}
+
+	/* Publishes the task for the next checkpoint. */
+	error = wb_vector_push(&page->frame_loads, &load);
+	if (error != 0) {
+		frame_load_release(load);
+		return error;
+	}
+
+	/* The page holds the load now, so no scan makes another. */
+	window->stream_ended = 2;
+
+	/* Succeeded: the task is queued. */
 	return 0;
 }
 
@@ -2916,6 +2996,14 @@ frame_load_activate(
 	int image_waiting;
 	int error;
 
+	/* A written document's load fetched nothing: only its events are left to fire. */
+	if (load->stream) {
+		error = frame_load_stream(load);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
 	/* A javascript: URL runs first; the load goes on only for a blank document it leaves in place. */
 	if (load->script) {
 		error = frame_load_javascript(load, &shown);
@@ -3152,6 +3240,9 @@ frame_load_activate(
 	/* Existing initial blank ownership is distinct from replacement of a loaded resource. */
 	if (load->blank && window != NULL) {
 		load->in_place = 1;
+
+		/* The document shown is the one of this attempt from now on: nothing is to replace it. */
+		load->element->child_loaded_epoch = load->epoch;
 		realm = (struct vm_realm *)load->element->child_context;
 		window = realm->host;
 		document = window->document;
@@ -3386,6 +3477,59 @@ release_roots:
 		return error;
 
 	/* Succeeded: only an actual supported current resource could produce a load event. */
+	return 0;
+}
+
+/* Fires the events of a written document whose stream was closed, its DOMContentLoaded first and its load once what it waits for is in. */
+static int
+frame_load_stream(
+	struct frame_load *load)
+{
+	struct bind_window *window;
+	struct vm_cell *root;
+	int current;
+	int waiting;
+	int error;
+
+	/* The frame still shows the window the stream was written into. */
+	window = bind_frame_child(&load->element->node);
+	if (window == NULL || window->detached)
+		return 0;
+
+	/* Its realm stays while its scripts run, which may take the frame away. */
+	root = &window->realm->cell;
+	error = vm_heap_add_root(load->page->heap, &root);
+	if (error != 0)
+		return error;
+
+	/* The sheets and images the written document names start loading; its load waits for them. */
+	error = page_sheets_frame_start(load->page, window->document);
+	if (error == 0)
+		error = page_images_frame_start(load->page, window->document);
+
+	/* The document was complete at its close, and only its event is left. */
+	if (error == 0)
+		error = bind_fire_dom_content_loaded(window);
+
+	/* Its frames start now, and its load waits for them and for what else is on its way. */
+	current = frame_load_current(load);
+	if (error == 0 && current && !window->detached) {
+		error = frame_load_scan(load->page, window, NULL);
+		if (error == 0) {
+			waiting = frame_load_waiting(load->page, load, window);
+			if (waiting)
+				load->parsed = 1;
+			else
+				error = frame_load_finish(load, window);
+		}
+	}
+
+	/* The scripts are done with the realm. */
+	vm_heap_remove_root(load->page->heap, &root);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the written document heard its events or waits for them. */
 	return 0;
 }
 
@@ -4190,10 +4334,14 @@ frame_load_finish(
 	struct bind_window *window)
 {
 	struct bind_window *parent;
+	struct bind_window *child;
 	int canceled;
 	int current;
 	int present;
 	int error;
+
+	/* This load fires for what was written, so no stream waits for one. */
+	window->stream_ended = 0;
 
 	/* A callback may have removed or superseded the native attempt since the document was parsed. */
 	current = frame_load_current(load);
@@ -4234,6 +4382,14 @@ frame_load_finish(
 	error = bind_fire_event(parent, &load->element->node, "load", 0, &canceled);
 	if (error != 0)
 		return error;
+
+	/*
+	 * A stream a load listener of the element opens and closes brings no further load, which would go round for
+	 * ever.  The window is touched only while the element still holds it (the listener may have taken it away).
+	 */
+	child = bind_frame_child(&load->element->node);
+	if (child == window)
+		window->stream_ended = 0;
 
 	/* From then on its page is showing: a document that loaded hears pageshow (not persisted), after its element's load. */
 	current = frame_load_current(load);
