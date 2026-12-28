@@ -118,6 +118,20 @@ static struct ipv6_interface ipv6_interfaces[NET_DEVICE_MAX];
 /* The routes. */
 static struct in6_route_table ipv6_routes;
 
+/*
+ * The records and the routes have nothing due before this, in milliseconds
+ * (0: a run of the timer looks at them at once).  A run sets it to the
+ * earliest time it finds, or the next look at the carrier; whatever sets a
+ * time meanwhile makes it 0, under the lock.
+ */
+static uint64_t ipv6_due_ms;
+
+/*
+ * 1 when a device came or its carrier changed since the timer last looked at
+ * the devices.  Set without a lock, from any context; the timer clears it.
+ */
+static atomic_uint_t ipv6_devices_moved;
+
 /* The registered next headers (set at boot, read without the lock). */
 static struct ipv6_protocol ipv6_protocols[IPV6_PROTOCOL_MAX];
 static unsigned ipv6_protocol_count;
@@ -138,6 +152,7 @@ static void ipv6_interfaces_ensure(void);
 static void ipv6_interface_ensure(struct net_device *device);
 static struct ipv6_interface *ipv6_interface_locked(const struct net_device *device);
 static unsigned ipv6_interface_tick_locked(struct ipv6_interface *interface, uint64_t now_ms, struct ipv6_work *work, unsigned count);
+static uint64_t ipv6_next_due_locked(void);
 static void ipv6_work_do(const struct ipv6_work *work, unsigned count);
 static unsigned ipv6_groups_locked(const struct ipv6_interface *interface, struct in6_addr *groups, unsigned capacity);
 static void ipv6_connected_locked(struct ipv6_interface *interface, const struct in6_addr *address, unsigned prefixlen, int add);
@@ -158,6 +173,7 @@ ipv6_init(
 	kern_memset(&ipv6_routes, 0, sizeof(ipv6_routes));
 	kern_memset(ipv6_protocols, 0, sizeof(ipv6_protocols));
 	ipv6_protocol_count = 0U;
+	ipv6_due_ms = 0U;
 
 	/* ICMPv6's path MTUs, and neighbor discovery's cache. */
 	icmp6_init();
@@ -833,6 +849,9 @@ ipv6_address_add(
 		ipv6_connected_locked(interface, address, prefixlen, 1);
 	}
 
+	/* The timer looks at the times set here on its next run. */
+	ipv6_due_ms = 0U;
+
 	spin_unlock_irqrestore(&ipv6_lock, irq);
 
 	/* Not added. */
@@ -959,6 +978,9 @@ ipv6_enable(
 			(void)in6_route_purge(&ipv6_routes, interface->ifindex, removed, IN6_ROUTES_MAX);
 		}
 	}
+
+	/* The timer looks at the times set here on its next run. */
+	ipv6_due_ms = 0U;
 
 	spin_unlock_irqrestore(&ipv6_lock, irq);
 
@@ -1090,6 +1112,9 @@ ipv6_route_add(
 		error = in6_route_add(&ipv6_routes, &copy, &replaced);
 	}
 
+	/* The timer looks at the times set here on its next run. */
+	ipv6_due_ms = 0U;
+
 	spin_unlock_irqrestore(&ipv6_lock, irq);
 
 	/* Not added. */
@@ -1154,6 +1179,9 @@ ipv6_route_redirect(
 		error = in6_route_add(&ipv6_routes, &route, &replaced);
 	}
 
+	/* The timer looks at the times set here on its next run. */
+	ipv6_due_ms = 0U;
+
 	spin_unlock_irqrestore(&ipv6_lock, irq);
 
 	/* Not taken. */
@@ -1170,7 +1198,7 @@ ipv6_route_redirect(
  * their records; a device whose carrier came back detects its addresses
  * again; the addresses' detection and lifetimes, the router solicitations
  * and the listener reports move on; routes that ran out go; and the
- * neighbors' timers run.
+ * neighbors' timers run.  A pass before anything is due does none of it.
  */
 void
 ipv6_timer_run(
@@ -1183,13 +1211,40 @@ ipv6_timer_run(
 	unsigned count;
 	unsigned index;
 	unsigned told;
+	unsigned expected;
 	uint64_t now;
+	uint64_t due_ms;
+	int due;
+
+	/* Takes the news of the devices before looking at them: later news stays for the next run. */
+	now = ipv6_now_ms();
+	expected = 1U;
+	due = atomic_compare_exchange(&ipv6_devices_moved, &expected, 0U);
+
+	/*
+	 * Decides whether this run looks at the records.  One that does puts
+	 * the time off to the next look at the carrier first, so that a time
+	 * set while it works is not lost.
+	 */
+	irq = spin_lock_irqsave(&ipv6_lock);
+
+	if (now >= ipv6_due_ms)
+		due = 1;
+	if (due)
+		ipv6_due_ms = now + IPV6_CARRIER_POLL_MS;
+
+	spin_unlock_irqrestore(&ipv6_lock, irq);
+
+	/* Nothing of the records and the routes is due: only the neighbors' timers. */
+	if (!due) {
+		nd6_timer_run(now);
+		return;
+	}
 
 	/* Every device has its record. */
 	ipv6_interfaces_ensure();
 
 	/* Each record's due work, and the routes run out. */
-	now = ipv6_now_ms();
 	irq = spin_lock_irqsave(&ipv6_lock);
 
 	count = 0U;
@@ -1201,6 +1256,11 @@ ipv6_timer_run(
 
 	/* The routes run out. */
 	expired_count = in6_route_expire(&ipv6_routes, now, expired, 8U);
+
+	/* The next time anything of them is due. */
+	due_ms = ipv6_next_due_locked();
+	if (due_ms != 0U && due_ms < ipv6_due_ms)
+		ipv6_due_ms = due_ms;
 
 	spin_unlock_irqrestore(&ipv6_lock, irq);
 
@@ -1223,64 +1283,48 @@ ipv6_timer_run(
 }
 
 /*
- * Gives the tick at which IPv6's timers are next due (0 for none): the
- * earliest of the addresses', the solicitations', the reports', the
- * routes' and the neighbors' times, and the next look at the carrier
- * while a device has IPv6.
+ * Gives the tick at which IPv6's timers are next to run: the time the last
+ * run found for the records and the routes (at once when something was set
+ * since), the next look at the carrier, or the neighbors' time.
  */
 uint64_t
 ipv6_timer_next_deadline(
 	void)
 {
-	struct ipv6_interface *interface;
 	unsigned long irq;
-	unsigned index;
 	uint64_t deadline;
 	uint64_t candidate;
-	uint64_t now;
-	int any;
 
-	/* The earliest time of every record and of the routes. */
-	now = ipv6_now_ms();
-	deadline = 0U;
-	any = 0;
+	/* The records' and the routes'. */
 	irq = spin_lock_irqsave(&ipv6_lock);
 
-	for (index = 0U; index < NET_DEVICE_MAX; index++) {
-		interface = &ipv6_interfaces[index];
-		if (interface->device == NULL)
-			continue;
-		any = 1;
-		candidate = in6_address_deadline(&interface->addresses);
-		if (candidate != 0U && (deadline == 0U || candidate < deadline))
-			deadline = candidate;
-		if (interface->solicitations != 0U && (deadline == 0U || interface->solicit_ms < deadline))
-			deadline = interface->solicit_ms;
-		if (interface->report_ms != 0U && (deadline == 0U || interface->report_ms < deadline))
-			deadline = interface->report_ms;
-	}
-
-	/* The routes'. */
-	candidate = in6_route_deadline(&ipv6_routes);
-	if (candidate != 0U && (deadline == 0U || candidate < deadline))
-		deadline = candidate;
+	deadline = ipv6_due_ms;
 
 	spin_unlock_irqrestore(&ipv6_lock, irq);
 
-	/* The neighbors' and the carrier's look. */
+	/* The neighbors'. */
 	candidate = nd6_timer_next_deadline();
-	if (candidate != 0U && (deadline == 0U || candidate < deadline))
-		deadline = candidate;
-	candidate = now + IPV6_CARRIER_POLL_MS;
-	if (any && (deadline == 0U || candidate < deadline))
+	if (candidate != 0U && candidate < deadline)
 		deadline = candidate;
 
-	/* Nothing due. */
+	/* At once is a time that has passed, not 0, which says never. */
 	if (deadline == 0U)
-		return 0U;
+		deadline = 1U;
 
 	/* Succeeded: the time in ticks. */
 	return kern_ms_to_ticks(deadline);
+}
+
+/*
+ * Takes the news that a device came or its carrier changed: the network
+ * worker's next pass looks at the devices.  Safe from any context.
+ */
+void
+ipv6_devices_changed(
+	void)
+{
+	/* The next run of the timer sees it. */
+	atomic_store_release(&ipv6_devices_moved, 1U);
 }
 
 /*
@@ -1947,6 +1991,41 @@ ipv6_interface_locked(
 
 	/* None. */
 	return NULL;
+}
+
+/*
+ * Gives the earliest time of the records and the routes in milliseconds (0
+ * for none), the lock held.  A record whose times do not move on (IPv6
+ * off, no carrier at the last look, the loopback device) gives none.
+ */
+static uint64_t
+ipv6_next_due_locked(
+	void)
+{
+	const struct ipv6_interface *interface;
+	unsigned index;
+	uint64_t deadline;
+	uint64_t candidate;
+
+	/* The routes'. */
+	deadline = in6_route_deadline(&ipv6_routes);
+
+	/* Each record's addresses, solicitations and report. */
+	for (index = 0U; index < NET_DEVICE_MAX; index++) {
+		interface = &ipv6_interfaces[index];
+		if (interface->device == NULL || !interface->enabled || !interface->carrier)
+			continue;
+		candidate = in6_address_deadline(&interface->addresses);
+		if (candidate != 0U && (deadline == 0U || candidate < deadline))
+			deadline = candidate;
+		if (interface->solicitations != 0U && (deadline == 0U || interface->solicit_ms < deadline))
+			deadline = interface->solicit_ms;
+		if (interface->report_ms != 0U && (deadline == 0U || interface->report_ms < deadline))
+			deadline = interface->report_ms;
+	}
+
+	/* Succeeded: the earliest, or none. */
+	return deadline;
 }
 
 /*

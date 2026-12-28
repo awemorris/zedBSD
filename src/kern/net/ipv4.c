@@ -226,8 +226,8 @@ ipv4_output_sourced(
  *
  * A TCP segment that left its checksum to the device
  * (PACKET_BUF_TX_CSUM_TCP) leaves the header's too when the device the
- * frame goes out of computes both; through any other device (the
- * loopback, one without the capability) both are computed here.
+ * frame goes out of answers for both; through a device without the
+ * capability both are computed here.
  */
 static void
 ipv4_header_checksum(

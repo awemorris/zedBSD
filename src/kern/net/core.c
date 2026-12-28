@@ -535,12 +535,28 @@ loopback_close(
 	(void)net_device_set_carrier(device, 0);
 }
 
-/* Receives a transmitted packet straight back on the loopback device. */
+/*
+ * Receives a transmitted packet straight back on the loopback device.
+ *
+ * The packet never leaves this host's memory, so nothing can damage it on
+ * the way.  A segment that left its checksums to the device is received as
+ * one whose checksums were found right, and nobody computes them.
+ */
 static int
 loopback_transmit(
 	struct net_device *device,
 	struct packet_buf *packet)
 {
+	uint32_t left;
+
+	/* The TCP checksum left to the device, with the IPv4 header's. */
+	left = PACKET_BUF_TX_CSUM_IPV4 | PACKET_BUF_TX_CSUM_TCP;
+	if ((packet->flags & left) == left) {
+		packet->flags &= ~left;
+		packet->flags |= PACKET_BUF_RX_CSUM_IPV4 | PACKET_BUF_RX_CSUM_L4;
+	}
+
+	/* Received. */
 	net_device_receive(device, packet);
 
 	/* Reports the transmitted packet. */
@@ -563,6 +579,7 @@ loopback_init(
 	loopback_device->hwaddr_len = 6;
 	loopback_device->hwaddr[5] = 1;
 	loopback_device->flags = NET_DEVICE_LOOPBACK;
+	loopback_device->capabilities |= NET_DEVICE_CAP_TX_CSUM_IPV4_TCP;
 	loopback_device->ops = &loopback_ops;
 
 	/* Registers it, destroying it again on failure. */
@@ -620,13 +637,14 @@ poll_devices(
 
 	total = 0;
 
-	/* No device asked for a poll: nothing to walk. */
-	wanted = net_device_poll_wanted();
-	if (wanted == 0)
-		return 0;
-
-	/* Polls the devices in registry order until the budget is spent. */
+	/* Polls the devices in registry order until the budget is spent or none waits. */
 	for (index = 0; total < NET_WORK_BUDGET; index++) {
+		/* The devices left have asked for none. */
+		wanted = net_device_poll_wanted();
+		if (wanted == 0)
+			break;
+
+		/* The next device. */
 		device = net_device_at_ref(index);
 		if (device == NULL)
 			break;
