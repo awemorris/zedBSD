@@ -51,24 +51,27 @@ run_net(
 {
 	struct ac_ids ids;
 	int channel[2];
+	int life[2];
 	int job[2];
-	int kept[1];
+	int kept[2];
 	pid_t child;
 
 	if (ac_ids_choose(&ids) != 0 || !ids.drop)
 		return 1;
-	if (socketpair(AF_UNIX, SOCK_DGRAM, 0, channel) != 0)
+	if (socketpair(AF_UNIX, SOCK_DGRAM, 0, channel) != 0 || pipe(life) != 0)
 		return 1;
 	child = fork();
 	if (child < 0)
 		return 1;
 	if (child == 0) {
 		kept[0] = channel[1];
-		ac_keep_only(kept, 1U);
+		kept[1] = life[0];
+		ac_keep_only(kept, 2U);
 		ac_drop(ids.net_uid, ids.net_gid);
-		ac_net_run(kept[0]);
+		ac_net_run_with_store(kept[0], kept[1]);
 		_exit(0);
 	}
+	(void)close(life[0]);
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, job) != 0)
 		return 1;
 	if (ac_job_send(channel[0], 1U, 300U, job[1]) != 0)

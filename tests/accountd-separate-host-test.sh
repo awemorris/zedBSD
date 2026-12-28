@@ -141,13 +141,18 @@ separated "$net" 83 "the workers' parent"
 
 [ "$(standard_numbers "$daemon")" = "0 1 2 " ] || fail "the starting process holds $(standard_numbers "$daemon")"
 above_two "$net" > /mnt/net.fds
-[ "$(grep -c . /mnt/net.fds)" = 3 ] && [ "$(grep -c ' socket:' /mnt/net.fds)" = 1 ] &&
-	[ "$(grep -c ' pipe:' /mnt/net.fds)" = 2 ] || fail "the workers' parent holds: $(tr '\n' ' ' < /mnt/net.fds)"
+[ "$(grep -c . /mnt/net.fds)" = 4 ] && [ "$(grep -c ' socket:' /mnt/net.fds)" = 1 ] &&
+	[ "$(grep -c ' pipe:' /mnt/net.fds)" = 3 ] || fail "the workers' parent holds: $(tr '\n' ' ' < /mnt/net.fds)"
 above_two "$store" > /mnt/store.fds
-# The listening socket, the channel and the client, and perhaps the log's socket; the users' directory.
+# The listening socket, the channel and the client, and perhaps the log's socket; the users'
+# directory; the write end of the pipe whose read end the workers' parent has.
 sockets=$(grep -c ' socket:' /mnt/store.fds)
 [ "$sockets" -ge 3 ] && [ "$sockets" -le 4 ] && [ "$(grep -c ' /mnt/db/users$' /mnt/store.fds)" = 1 ] &&
-	[ "$(grep -c . /mnt/store.fds)" = $((sockets + 1)) ] || fail "the store holds: $(tr '\n' ' ' < /mnt/store.fds)"
+	[ "$(grep -c ' pipe:' /mnt/store.fds)" = 1 ] &&
+	[ "$(grep -c . /mnt/store.fds)" = $((sockets + 2)) ] || fail "the store holds: $(tr '\n' ' ' < /mnt/store.fds)"
+
+life=$(grep ' pipe:' /mnt/store.fds | awk '{ print $2 }')
+[ -n "$life" ] && grep -qF " $life" /mnt/net.fds || fail "the workers' parent does not have the store's pipe"
 
 [ "$(stat -c '%a %u %g' /mnt/db/users)" = "700 82 82" ] || fail "users is $(stat -c '%a %u %g' /mnt/db/users)"
 [ "$(stat -c '%a %u %g' /mnt/db/key)" = "600 0 0" ] || fail "key is $(stat -c '%a %u %g' /mnt/db/key)"

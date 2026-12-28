@@ -15,6 +15,11 @@
  * seconds, both little endian) with one socket.  The parent forks a worker
  * that keeps that socket and nothing else, and kills a worker that runs past
  * its limit.
+ *
+ * The store also holds the write end of a pipe nobody writes to, and no other
+ * process keeps that end.  The parent reads the other end, whose end of file
+ * tells it that the store is gone, whatever way it went: the channel is a
+ * datagram socket, and not every system reports that its peer closed.
  */
 
 #ifndef ACCOUNTD_PRIVSEP_H
@@ -50,6 +55,7 @@ void ac_keep_only(int *descriptors, unsigned count);	/* moves them to 3, 4, ...;
 void ac_keep_with_standard(int *descriptors, unsigned count);	/* as ac_keep_only, but 0 to 2 stay */
 int ac_job_send(int channel, uint32_t serial, uint32_t seconds, int job);	/* 0 or errno; does not wait */
 void ac_net_run(int channel);				/* the parent of the workers; ends when the channel does */
+void ac_net_run_with_store(int channel, int life);	/* as ac_net_run, and ends when the pipe the store holds does (-1: none) */
 
 #ifdef __cplusplus
 }

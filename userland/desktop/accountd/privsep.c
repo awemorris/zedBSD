@@ -8,11 +8,12 @@
 /*
  * accountd's process separation (privsep.h).
  *
- * The parent of the workers looks at two things: the store's channel, where
- * jobs come, and a pipe of its own, which its signal handler writes when a
- * worker ended or the parent itself was told to end.  It reads no secret: a
- * job's content goes over the job's socket between the store and the worker.
- * When it ends, it kills the workers that are left.
+ * The parent of the workers looks at three things: the store's channel, where
+ * jobs come; a pipe of its own, which its signal handler writes when a worker
+ * ended or the parent itself was told to end; and the read end of the pipe
+ * whose only write end the store holds, which ends when the store does.  It
+ * reads no secret: a job's content goes over the job's socket between the
+ * store and the worker.  When it ends, it kills the workers that are left.
  */
 
 #include "privsep.h"
@@ -278,10 +279,23 @@ void
 ac_net_run(
 	int channel)
 {
+	/* No pipe of a store to watch. */
+	ac_net_run_with_store(channel, -1);
+}
+
+/*
+ * Runs the parent of the workers until the channel ends, the store's pipe
+ * ends or it is told to end, and then kills the workers that are left.
+ */
+void
+ac_net_run_with_store(
+	int channel,
+	int life)
+{
 	static const int signals[] = { SIGCHLD, SIGTERM, SIGINT };
 	struct ac_job_child children[AC_JOBS_MAX];
 	struct sigaction action;
-	struct pollfd watched[2];
+	struct pollfd watched[3];
 	char drained[64];
 	ssize_t got;
 	int wake[2];
@@ -321,14 +335,17 @@ ac_net_run(
 		net_reap(children);
 		timeout = net_expire(children);
 
-		/* Waits for a job, a signal or the next limit. */
+		/* Waits for a job, a signal, the store's end or the next limit. */
 		watched[0].fd = channel;
 		watched[0].events = POLLIN;
 		watched[0].revents = 0;
 		watched[1].fd = wake[0];
 		watched[1].events = POLLIN;
 		watched[1].revents = 0;
-		status = poll(watched, 2U, timeout);
+		watched[2].fd = life;
+		watched[2].events = POLLIN;
+		watched[2].revents = 0;
+		status = poll(watched, 3U, timeout);
 		if (status < 0) {
 			if (errno == EINTR)
 				continue;
@@ -343,6 +360,13 @@ ac_net_run(
 				if (got <= 0)
 					break;
 			}
+		}
+
+		/* The store is gone: nothing is ever written to its pipe. */
+		if (watched[2].revents != 0) {
+			got = read(life, drained, sizeof(drained));
+			if (got == 0 || (got < 0 && errno != EAGAIN && errno != EINTR))
+				break;
 		}
 
 		/* Takes a job, or learns that the store went. */

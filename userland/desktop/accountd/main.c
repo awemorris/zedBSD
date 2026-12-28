@@ -18,6 +18,11 @@
  * descriptor but the standard three, keeps no key, and only waits: when either
  * child ends it ends the other and fails, so that the service manager starts
  * the daemon again.
+ *
+ * Besides the channel, a pipe is made before the two forks: the store alone
+ * keeps its write end and the workers' parent alone its read end, so that the
+ * parent and its workers end when the store does, even if the starting
+ * process is not there to end them.
  */
 
 #include "key.h"
@@ -60,7 +65,7 @@ static void standard_descriptors(void);
 static int parse_options(int argc, char **argv, struct ac_options *options);
 static int prepare_directories(const char *directory, const struct ac_ids *ids, int *base, int *users);
 static int open_socket(const char *path);
-static pid_t start_net(int *channel, const struct ac_ids *ids, int debug);
+static pid_t start_net(int *channel, const int *life, const struct ac_ids *ids, int debug);
 static pid_t start_store(int *descriptors, const unsigned char *key, const struct ac_ids *ids, int debug);
 static void child_signals(void);
 static void wake(int number);
@@ -85,7 +90,8 @@ main(
 	unsigned char key[AC_KEY_SIZE];
 	sigset_t blocked;
 	int channel[2];
-	int kept[3];
+	int life[2];
+	int kept[4];
 	int base;
 	int users;
 	int listener;
@@ -133,13 +139,24 @@ main(
 		return 1;
 	}
 
-	/* The channel between the store and the workers' parent, which is forked first. */
+	/*
+	 * The channel between the store and the workers' parent, and the pipe
+	 * whose end tells that parent that the store is gone; the parent is
+	 * forked first.
+	 */
 	status = socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, channel);
 	if (status != 0) {
 		syslog(LOG_ERR, "no channel: %m");
 		return 1;
 	}
-	net = start_net(channel, &ids, options.debug);
+	status = pipe(life);
+	if (status != 0) {
+		syslog(LOG_ERR, "no pipe for the store's end: %m");
+		return 1;
+	}
+	(void)fcntl(life[0], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(life[1], F_SETFD, FD_CLOEXEC);
+	net = start_net(channel, life, &ids, options.debug);
 	if (net < 0) {
 		syslog(LOG_ERR, "the workers' parent could not start: %m");
 		return 1;
@@ -161,10 +178,11 @@ main(
 		return 1;
 	}
 
-	/* The store, with the socket, its end of the channel and the users' directory. */
+	/* The store, with the socket, its end of the channel, the users' directory and the pipe's write end. */
 	kept[0] = listener;
 	kept[1] = channel[0];
 	kept[2] = users;
+	kept[3] = life[1];
 	store = start_store(kept, key, &ids, options.debug);
 	pk_crypto_wipe(key, sizeof(key));
 	if (store < 0) {
@@ -361,32 +379,38 @@ open_socket(
 static pid_t
 start_net(
 	int *channel,
+	const int *life,
 	const struct ac_ids *ids,
 	int debug)
 {
-	int kept[1];
+	int kept[2];
 	pid_t child;
 
 	child = fork();
 	if (child != 0)
 		return child;
 
-	/* The workers' parent: its end of the channel and nothing else. */
+	/*
+	 * The workers' parent: its end of the channel and the pipe's read end,
+	 * and nothing else; the write end goes, or the pipe would never end.
+	 */
 	closelog();
 	kept[0] = channel[1];
+	kept[1] = life[0];
 	if (debug)
-		ac_keep_with_standard(kept, 1U);
+		ac_keep_with_standard(kept, 2U);
 	else
-		ac_keep_only(kept, 1U);
+		ac_keep_only(kept, 2U);
 	if (ids->drop)
 		ac_drop(ids->net_uid, ids->net_gid);
-	ac_net_run(kept[0]);
+	ac_net_run_with_store(kept[0], kept[1]);
 	_exit(0);
 }
 
 /*
- * Forks the store with its three descriptors (the socket, the channel and the
- * users' directory); the parent process gets its ID, or -1.
+ * Forks the store with its four descriptors (the socket, the channel, the
+ * users' directory and the pipe's write end, which it only holds); the parent
+ * process gets its ID, or -1.
  */
 static pid_t
 start_store(
@@ -401,12 +425,12 @@ start_store(
 	if (child != 0)
 		return child;
 
-	/* The store: its three descriptors and nothing else. */
+	/* The store: its four descriptors and nothing else. */
 	closelog();
 	if (debug)
-		ac_keep_with_standard(descriptors, 3U);
+		ac_keep_with_standard(descriptors, 4U);
 	else
-		ac_keep_only(descriptors, 3U);
+		ac_keep_only(descriptors, 4U);
 	if (ids->drop)
 		ac_drop(ids->store_uid, ids->store_gid);
 	child_signals();

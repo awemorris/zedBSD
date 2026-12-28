@@ -705,6 +705,76 @@ job_limits(
 		(void)close(jobs[i]);
 	(void)close(channel[0]);
 }
+
+/*
+ * A process that stands for the store holds the pipe's only write end and the
+ * channel; when it is killed, the parent of the workers ends and takes its
+ * workers with it, though nobody tells it to.
+ */
+static void
+store_gone(
+	void)
+{
+	pid_t workers[4];
+	unsigned count;
+	pid_t parent;
+	pid_t holder;
+	int channel[2];
+	int report[2];
+	int life[2];
+	int kept[2];
+	int status;
+	int job;
+	char byte;
+
+	CHECK(socketpair(AF_UNIX, SOCK_DGRAM, 0, channel) == 0);
+	CHECK(pipe(life) == 0);
+	CHECK(pipe(report) == 0);
+	(void)fflush(stdout);
+	parent = fork();
+	if (parent == 0) {
+		(void)close(report[0]);
+		(void)close(report[1]);
+		kept[0] = channel[1];
+		kept[1] = life[0];
+		ac_keep_with_standard(kept, 2U);
+		ac_net_run_with_store(kept[0], kept[1]);
+		_exit(0);
+	}
+	holder = fork();
+	if (holder == 0) {
+		(void)close(channel[1]);
+		(void)close(life[0]);
+		(void)close(report[0]);
+		job = send_job(channel[0], 1U, 60U);
+		(void)job;
+		(void)!write(report[1], "", 1);
+		for (;;)
+			(void)pause();
+	}
+	(void)close(channel[0]);
+	(void)close(channel[1]);
+	(void)close(life[0]);
+	(void)close(life[1]);
+	(void)close(report[1]);
+	CHECK(read(report[0], &byte, 1) == 1);
+	sleep_milliseconds(300);
+	count = children_of(parent, workers, 4U);
+	CHECK(count == 1U);
+	status = waitpid(parent, NULL, WNOHANG);
+	CHECK(status == 0);
+
+	/* The stand-in goes without a word. */
+	CHECK(kill(holder, SIGKILL) == 0);
+	(void)waitpid(holder, NULL, 0);
+	status = wait_exit(parent);
+	CHECK(status >= 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	if (status < 0)
+		(void)kill(parent, SIGKILL);
+	if (count == 1U)
+		CHECK(gone(workers[0]));
+	(void)close(report[0]);
+}
 #endif
 
 #ifndef SLEEPING_WORKER
@@ -861,9 +931,16 @@ daemon_life(
 		CHECK(standard_alone(process));
 		CHECK(waitpid(process, &status, WNOHANG) == 0);
 
-		/* The store goes, the workers' parent goes, or the daemon is told to end. */
+		/*
+		 * The store goes, the workers' parent goes, or the daemon is told to
+		 * end.  The first time the starting process is stopped, so that the
+		 * workers' parent has to learn of the store's end by itself.
+		 */
 		if (round == 0) {
+			CHECK(kill(process, SIGSTOP) == 0);
 			CHECK(store > 0 && kill(store, SIGKILL) == 0);
+			CHECK(net > 0 && gone(net));
+			CHECK(kill(process, SIGCONT) == 0);
 		} else if (round == 1) {
 			CHECK(net > 0 && kill(net, SIGKILL) == 0);
 		} else {
@@ -914,6 +991,7 @@ main(
 	if (strcmp(argv[1], "limits") != 0)
 		return 2;
 	job_limits();
+	store_gone();
 #endif
 	printf("%s: %u failures\n", argv[1], failures);
 	return failures == 0 ? 0 : 1;
