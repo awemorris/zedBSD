@@ -211,6 +211,7 @@ static int form_row_near(struct dom_element *element, const struct form_rows *ro
 static int form_caret_tell(struct page *page, struct dom_element *element, unsigned what);
 static int form_select_all(struct page *page, struct dom_element *element);
 static int form_compose(struct page *page, struct dom_element *element, const char *text, int begin, int cursor);
+static int form_compose_update(struct page *page, struct dom_element *element, const struct wb_units *composed, size_t begin_units, size_t cursor_units);
 static int form_compose_start(struct page *page, struct dom_element *element);
 static int form_compose_told(struct page *page, struct dom_element *element, const struct wb_units *text);
 static int form_compose_over(struct page *page, struct dom_element *element);
@@ -225,6 +226,7 @@ static int form_compose_enter(struct page *page, struct dom_element *element, co
 static int form_compose_cut_short(struct dom_element *element, struct wb_units *composed, int *cut);
 static int form_cut(struct page *page, struct dom_element *element, int script);
 static int form_commit(struct page *page, struct dom_element *element, const char *text, uint32_t before, uint32_t after);
+static int form_commit_text(struct page *page, struct dom_element *element, const char *text, uint32_t before, uint32_t after);
 static int form_remove_around(struct page *page, struct dom_element *element, uint32_t before, uint32_t after);
 static int form_compose_finish(struct page *page, struct dom_element *element);
 static int form_edit(struct page *page, struct dom_element *element, int edit);
@@ -2253,7 +2255,8 @@ form_edit_key(
 /*
  * Shows the text an input method composes in a control (page_compose): it
  * stands in the value, in place of what was composed before or else of what is
- * selected, with its cursor and its chosen part selected.
+ * selected, with its cursor and its chosen part selected. The page hears of
+ * it between the keydown and keyup of the key an input method takes.
  */
 static int
 form_compose(
@@ -2264,6 +2267,7 @@ form_compose(
 	int cursor)
 {
 	struct dom_control *control;
+	struct dom_element *composes;
 	struct wb_units composed;
 	struct wb_units before;
 	struct wb_units chosen;
@@ -2274,9 +2278,6 @@ form_compose(
 	size_t end;
 	int found;
 	int differs;
-	int canceled;
-	int refused;
-	int goes;
 	int error;
 
 	/* The text as UTF-16, without line breaks (it shows on one line). */
@@ -2332,7 +2333,42 @@ form_compose(
 		}
 	}
 
+	/* The key; a listener of it that set the value ends the composition told so far, as between two updates. */
+	error = page_process_key(page, "keydown");
+	if (error == 0)
+		error = page_compose_settle(page);
+
+	/* The composition, while the control still takes it and there is something to tell, then the key's release. */
+	composes = page_compose_element(page);
+	if (error == 0 && composes == element && (control->composing || composed.length != 0))
+		error = form_compose_update(page, element, &composed, begin_units, cursor_units);
+	if (error == 0)
+		error = page_process_key(page, "keyup");
+	wb_units_release(&composed);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard of the text. */
+	return 0;
+}
+
+/* Carries out the composition of a text in a control, between the key's events (form_compose, form_commit_text). */
+static int
+form_compose_update(
+	struct page *page,
+	struct dom_element *element,
+	const struct wb_units *composed,
+	size_t begin_units,
+	size_t cursor_units)
+{
+	struct dom_control *control;
+	int canceled;
+	int refused;
+	int goes;
+	int error;
+
 	/* The first text starts a composition; a later one replaces what is composed, which is selected meanwhile as the browsers have it. */
+	control = element->control;
 	if (!control->composing) {
 		error = form_compose_start(page, element);
 	} else {
@@ -2342,22 +2378,19 @@ form_compose(
 	/* The page hears of the text, then of the edit, unless a listener ended the composition. */
 	goes = form_compose_goes(page, element);
 	if (error == 0 && goes)
-		error = form_compose_told(page, element, &composed);
+		error = form_compose_told(page, element, composed);
 	goes = form_compose_goes(page, element);
 	if (error == 0 && goes)
-		error = form_before(page, element, "insertCompositionText", &composed, 1, &canceled);
+		error = form_before(page, element, "insertCompositionText", composed, 1, &canceled);
 	goes = form_compose_goes(page, element);
 	if (error != 0 || !goes) {
-		wb_units_release(&composed);
 		return error;
 	}
 
 	/* The text goes into the value, its chosen part selected; maxlength and a number's filter wait for the commit. */
-	error = form_compose_put(page, element, composed.data, composed.length);
-	if (error != 0) {
-		wb_units_release(&composed);
+	error = form_compose_put(page, element, composed->data, composed->length);
+	if (error != 0)
 		return error;
-	}
 	if (cursor_units > control->compose_length)
 		cursor_units = control->compose_length;
 	if (begin_units > cursor_units)
@@ -2368,23 +2401,21 @@ form_compose(
 	form_textarea_reveal(page, element);
 
 	/* No text ends the composing: it is offered as an empty one, and input carries none. */
-	if (composed.length == 0) {
+	if (composed->length == 0) {
 		error = form_compose_note(page, element);
 		if (error == 0)
-			error = form_offer(page, element, &composed, &refused);
+			error = form_offer(page, element, composed, &refused);
 		goes = form_compose_goes(page, element);
 		if (error == 0 && goes) {
 			error = form_changed(page, element, "insertCompositionText", NULL, 0, 1);
 			if (error == 0)
 				error = form_compose_over(page, element);
 		}
-		wb_units_release(&composed);
 		return error;
 	}
 
 	/* The page hears of the change. */
-	error = form_changed(page, element, "insertCompositionText", composed.data, composed.length, 1);
-	wb_units_release(&composed);
+	error = form_changed(page, element, "insertCompositionText", composed->data, composed->length, 1);
 	if (error != 0)
 		return error;
 
@@ -2909,7 +2940,7 @@ form_compose_cut_short(
 	return 0;
 }
 
-/* Commits an input method's text to a control (page_commit_text). */
+/* Commits an input method's text to a control (page_commit_text), between the key's events. */
 static int
 form_commit(
 	struct page *page,
@@ -2919,8 +2950,47 @@ form_commit(
 	uint32_t after)
 {
 	struct dom_control *control;
+	int error;
+
+	/* A deletion around the caret alone is no key's, as in an editing host. */
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+	if (text[0] == '\0' && !control->composing) {
+		error = form_commit_text(page, element, text, before, after);
+		return error;
+	}
+
+	/* The key; a listener of it that set the value ends the composition told so far. */
+	error = page_process_key(page, "keydown");
+	if (error == 0)
+		error = page_compose_settle(page);
+
+	/* The commit, then the key's release. */
+	if (error == 0)
+		error = form_commit_text(page, element, text, before, after);
+	if (error == 0)
+		error = page_process_key(page, "keyup");
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is committed. */
+	return 0;
+}
+
+/* Carries out the commit of a text to a control, between the key's events (form_commit). */
+static int
+form_commit_text(
+	struct page *page,
+	struct dom_element *element,
+	const char *text,
+	uint32_t before,
+	uint32_t after)
+{
+	struct dom_control *control;
 	struct dom_element *composes;
 	struct wb_units committed;
+	struct wb_units nothing;
 	int deletes;
 	int error;
 
@@ -2931,8 +3001,10 @@ form_commit(
 	deletes = 0;
 	if (before != 0U || after != 0U)
 		deletes = 1;
-	if (control->composing && (text[0] == '\0' || deletes)) {
-		error = form_compose(page, element, "", -1, -1);
+	composes = page_compose_element(page);
+	if (control->composing && composes == element && (text[0] == '\0' || deletes)) {
+		wb_units_init(&nothing);
+		error = form_compose_update(page, element, &nothing, 0, 0);
 		if (error != 0)
 			return error;
 	}
