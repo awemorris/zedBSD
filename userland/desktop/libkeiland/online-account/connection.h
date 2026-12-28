@@ -81,7 +81,7 @@ struct kl_online_accounts {
 	unsigned char *output;		/* the frame being written, or NULL */
 	size_t output_length;
 	size_t output_offset;
-	int lost;			/* a connection was lost and none made since */
+	int owes_changed;		/* the next connection tells a program that listed to list again */
 	int heard;			/* the daemon sent a frame on this connection */
 	unsigned delay;			/* seconds before the next try */
 	int64_t retry_at;

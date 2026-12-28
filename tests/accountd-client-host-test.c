@@ -565,12 +565,31 @@ test_waiting(void)
 	took = now_ms() - start;
 	check(took >= 4900 && took < 6500, "after 5 seconds");
 
-	/* A daemon that comes is connected to; nothing was lost, so no CHANGED. */
+	/* The list failed, so the first connection tells to list again, once. */
 	start_fake();
+	answer = expect(accounts, KL_ONLINE_ANSWER_CHANGED, 0, KL_ONLINE_OK, 10000, "CHANGED after a list that failed");
+	kl_online_answer_free(answer);
 	check(kl_online_accounts_list(accounts, 0, &again) == 0, "list again");
 	answer = expect(accounts, KL_ONLINE_ANSWER_ACCOUNTS, again, KL_ONLINE_OK, 8000, "served once the daemon is there");
 	kl_online_answer_free(answer);
-	quiet(accounts, 300, "no CHANGED for a first connection");
+	quiet(accounts, 300, "one CHANGED");
+	kl_online_accounts_close(accounts);
+
+	/* Without a list that failed, a first connection tells nothing. */
+	stop_fake();
+	accounts = open_handle();
+	check(kl_online_accounts_list(accounts, 0, &cancelled) == 0, "list");
+	check(kl_online_accounts_cancel(accounts, cancelled) == 0, "cancel");
+	answer = expect(accounts, KL_ONLINE_ANSWER_ACCOUNTS, cancelled, KL_ONLINE_CANCELLED, 2000, "a cancelled list");
+	kl_online_answer_free(answer);
+	check(kl_online_accounts_token(accounts, ID_A, 1, 0, &token) == 0, "token");
+	answer = expect(accounts, KL_ONLINE_ANSWER_TOKEN, token, KL_ONLINE_FAILED, 8000, "a token that failed");
+	kl_online_answer_free(answer);
+	start_fake();
+	quiet(accounts, 9000, "no CHANGED without a list that failed");
+	check(kl_online_accounts_list(accounts, 0, &again) == 0, "list");
+	answer = expect(accounts, KL_ONLINE_ANSWER_ACCOUNTS, again, KL_ONLINE_OK, 8000, "served");
+	kl_online_answer_free(answer);
 	kl_online_accounts_close(accounts);
 }
 

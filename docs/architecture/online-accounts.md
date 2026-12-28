@@ -117,7 +117,8 @@ against the protocol's limits, waits in one of 64 slots and is sent when there
 is a connection; one that waits 5 seconds without a connection ends with
 `KL_ONLINE_FAILED`. A lost connection is told once (`KL_ONLINE_ANSWER_LOST`),
 drops every request waiting on it and is made again after 1, 2, 4, ... up to
-60 seconds; after that a program that had listed gets `CHANGED`. A frame that
+60 seconds. After that, or after a list that failed for want of a connection,
+a program that had listed gets one `CHANGED` when a connection is made. A frame that
 is not a possible answer loses the connection. Each answer is one allocation,
 wiped when it is freed.
 

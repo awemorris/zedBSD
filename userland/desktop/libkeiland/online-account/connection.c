@@ -12,8 +12,9 @@
  * answers, and keeps the connection: a lost one is told once with LOST, every
  * request waiting on it is dropped, and it is made again after 1, 2, 4, ...
  * up to 60 seconds.  A request that waits 5 seconds while there is no
- * connection ends with FAILED.  A frame that is not a possible answer loses
- * the connection, so that no request waits for ever.
+ * connection ends with FAILED.  After a loss, or a list that ended so, the
+ * next connection tells with CHANGED to list again.  A frame that is not a
+ * possible answer loses the connection, so that no request waits for ever.
  */
 
 #include "connection.h"
@@ -383,6 +384,10 @@ link_expire(
 				result = KL_ONLINE_CANCELLED;
 			} else if (accounts->descriptor < 0 && now - slot->queued >= ONLINE_WAIT_MS) {
 				due = 1;
+
+				/* The program is told when listing can work again. */
+				if (slot->op == ACP_OP_LIST)
+					accounts->owes_changed = 1;
 			}
 		}
 
@@ -414,7 +419,7 @@ slot_clear(
 	memset(slot, 0, sizeof(*slot));
 }
 
-/* Tries to connect; on a connection made again, tells the program to list again. */
+/* Tries to connect; on a connection that is owed, tells the program to list again. */
 static void
 link_try(
 	struct kl_online_accounts *accounts,
@@ -437,9 +442,9 @@ link_try(
 	accounts->heard = 0;
 	accounts->connected_at = now;
 
-	/* After a loss the program lists again. */
-	again = accounts->lost;
-	accounts->lost = 0;
+	/* After a loss or a failed list, the program lists again. */
+	again = accounts->owes_changed;
+	accounts->owes_changed = 0;
 	if (again)
 		link_changed(accounts);
 }
@@ -787,7 +792,7 @@ link_drop(
 	explicit_bzero(accounts->input, ACP_FRAME_MAX);
 	accounts->input_length = 0;
 	link_output_free(accounts);
-	accounts->lost = 1;
+	accounts->owes_changed = 1;
 
 	/* Every request open goes with the connection. */
 	keiui_lock_take(&accounts->lock);
