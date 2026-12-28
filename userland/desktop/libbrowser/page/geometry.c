@@ -161,6 +161,7 @@ static void geometry_child_trim(struct page *page);
 static void geometry_child_remove(struct page *page, size_t index);
 static void geometry_child_clear(struct page_child_tree *record);
 static void geometry_child_return(struct page *page, struct geometry_child_lease *lease);
+static int geometry_child_animations(struct page *page, struct bind_window *window, const struct dom_node *root, struct wb_vector *out);
 static const struct layout_tree *geometry_text_tree(struct page *page, struct dom_document *document, struct geometry_child_lease *lease, struct layout_finder *find, double *zoom);
 static const struct layout_box *geometry_lease_lookup(void *context, const struct dom_node *node);
 static const struct layout_box *geometry_lease_box(struct page *page, const struct geometry_child_lease *lease, const struct dom_node *node);
@@ -2294,6 +2295,7 @@ page_css_animations(
 	const struct dom_node *root,
 	struct wb_vector *out)
 {
+	struct bind_window *window;
 	struct page *page;
 	struct css_style *style;
 	struct dom_node *walk_root;
@@ -2305,6 +2307,11 @@ page_css_animations(
 		page = context;
 	if (page == NULL)
 		return 0;
+
+	/* A frame's document has its window's table: its layout first, which makes and updates it. */
+	window = root != NULL ? page_frame_window(root->document) : NULL;
+	if (window != NULL)
+		return geometry_child_animations(page, window, root, out);
 
 	/* Brings style and layout up to date before reading active motions (which also creates page->motions). */
 	if (!geometry_layout(page)) {
@@ -2323,6 +2330,37 @@ page_css_animations(
 }
 
 /*
+ * Lists what moves under a node of a frame's document (page_css_animations for one): the frame laid out first, which brings
+ * its styles and its window's table up to now.
+ */
+static int
+geometry_child_animations(
+	struct page *page,
+	struct bind_window *window,
+	const struct dom_node *root,
+	struct wb_vector *out)
+{
+	struct geometry_child_lease lease;
+	struct bind_box box;
+	double zoom;
+	int width;
+	int height;
+	int shown;
+
+	/* A frame that shows nothing has no layout to make, and only what was kept of it. */
+	shown = geometry_child_tree(page, window, &lease, &width, &height, &zoom);
+	if (shown)
+		geometry_child_return(page, &lease);
+	if (window->detached || window->motions_state == NULL)
+		return 0;
+
+	/* A frame of no box (display: none, or below one) has no CSS animation or transition, as nothing of it is shown. */
+	if (window->frame == NULL || !page_node_box(page, &window->frame->node, &box))
+		return 0;
+	return css_motions_list(window->motions_state->motions, root, out);
+}
+
+/*
  * Controls a CSS animation or transition by serial on the page owning document,
  * asking for a rendering update when its clock or state changes.
  */
@@ -2335,8 +2373,24 @@ page_css_animation_control(
 	double time,
 	double *elapsed)
 {
+	struct bind_window *window;
 	struct page *page;
 	int error;
+
+	/* A frame's document has its window's table, whose rendering update tells an operation's change. */
+	window = page_frame_window(document);
+	if (window != NULL) {
+		if (window->motions_state == NULL)
+			return ENOENT;
+		error = css_motions_animation_control(window->motions_state->motions, serial, operation, time, elapsed);
+		if (error != 0)
+			return error;
+		if (operation != 0) {
+			window->motions_state->wake = 1;
+			(void)bind_rendering_request(window);
+		}
+		return 0;
+	}
 
 	/* Resolves the page that owns document. */
 	if (document != NULL)
@@ -2694,6 +2748,84 @@ page_scroll_clamp(
 		*value = low;
 	if (*value > high)
 		*value = high;
+}
+
+/*
+ * Tells the events of the transitions and animations of a frame's document after a rendering update of its window, as the
+ * frame shows it now (bind_host.child_rendering): those of a shown frame from its layout, those of one not shown end.
+ */
+void
+page_child_rendering(
+	void *context,
+	struct bind_window *window)
+{
+	struct page *page;
+	struct dom_document *document;
+	struct css_engine *engine;
+	struct bind_style_context *styles;
+	struct bind_motions *state;
+	struct geometry_child_lease lease;
+	struct bind_box box;
+	struct vm_cell *root;
+	double zoom;
+	int width;
+	int height;
+	int shown;
+	int status;
+
+	/* A window with something to tell (a frame with nothing moving is not laid out for it). */
+	page = context;
+	state = window->motions_state;
+	if (state == NULL || (!state->active && !bind_window_motions_due(state)))
+		return;
+
+	/* Its document and cascade, after the page's own layout (which sizes the frame). */
+	document = bind_window_child_document(window);
+	if (document == NULL || !geometry_layout(page))
+		return;
+	status = bind_window_child_styles(window, &engine, &width, &height);
+	if (status != 0 || engine == NULL || bind_window_child_document(window) != document)
+		return;
+
+	/* The table stays while it is used, even when the window lets it go meanwhile. */
+	state = bind_window_motions_hold(window);
+	if (state == NULL)
+		return;
+	state->wake = 0;
+
+	/* A frame of no box (display: none, or below one) shows nothing of its document. */
+	shown = window->frame != NULL && page_node_box(page, &window->frame->node, &box);
+	if (!shown) {
+		page_child_animations_hidden(state);
+		bind_window_motions_let_go(state);
+		return;
+	}
+
+	/* The document laid out in the pixels of its zoom, at a viewport of no width or height too. */
+	zoom = (double)css_engine_base_zoom(engine);
+	if (width < 0 || height < 0 || !geometry_child_size(window, zoom, &width, &height)) {
+		bind_window_motions_let_go(state);
+		return;
+	}
+	root = &document->node.cell;
+	status = vm_heap_add_root(page->heap, &root);
+	if (status != 0) {
+		bind_window_motions_let_go(state);
+		return;
+	}
+
+	/* The events of what the layout shows. */
+	styles = bind_window_child_styles_hold(window, engine);
+	if (styles != NULL) {
+		status = geometry_child_lend(page, document, engine, width, height, zoom, &lease);
+		if (status == 0) {
+			page_child_animations_sync(state, engine, lease.tree);
+			geometry_child_return(page, &lease);
+		}
+		bind_window_child_styles_discard(styles);
+	}
+	vm_heap_remove_root(page->heap, &root);
+	bind_window_motions_let_go(state);
 }
 
 /*
@@ -4010,6 +4142,12 @@ page_child_tree_make(
 	if (status != 0)
 		return status;
 
+	/* The styles the engine's changed from are of no use once a layout shows the new ones, and what changed is told next frame. */
+	if (document->view != NULL) {
+		bind_window_child_styles_settle(document->view, engine);
+		bind_window_motions_wake(document->view);
+	}
+
 	/* Succeeded: the caller has the reference. */
 	return 0;
 }
@@ -4121,6 +4259,10 @@ geometry_child_make(
 		if (shared)
 			(void)geometry_child_enter(page, record);
 	}
+
+	/* The animations made while it is computed are of this layout. */
+	if (window != NULL && window->motions_state != NULL)
+		css_motions_layout_begin(window->motions_state->motions);
 
 	/* Its nodes are all alive from now on when the document keeps what is taken out of it. */
 	readable = record->readable;
