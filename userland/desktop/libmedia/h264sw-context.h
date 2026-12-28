@@ -89,6 +89,10 @@ struct h264sw_slice_params {
  *   H264SW_JOB_* neighbours available for intra prediction (6.4.11, and
  *   not an inter macroblock under constrained_intra_pred_flag).
  * layout: how an inter macroblock is cut into predicted blocks.
+ * intra16x16_mode is written only for I_16X16, chroma_pred_mode only for
+ * an intra macroblock other than I_PCM, and layout only for an inter
+ * macroblock; for the other kinds they keep an earlier macroblock's value
+ * and must not be read.
  * coded: the H264SW_JOB_* bits of the blocks that have a level not zero:
  *   bits 0..15 the luma 4x4 blocks by luma4x4BlkIdx, or with an 8x8
  *   transform bits 0..3 the 8x8 blocks; bit 16 the Intra_16x16 DC; bits
