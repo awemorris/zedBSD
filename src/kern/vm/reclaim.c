@@ -149,12 +149,44 @@ vm_reclaim_init(
 	spin_init(&pageout_lock, LOCK_RANK_VM_OBJECT, "VM page-out");
 	waitq_init(&pageout_waitq, "VM page-out");
 	waitq_init(&free_waitq, "VM free memory");
+	waitq_init(&retry_waitq, "vm retry");
 	pageout_started = 0;
 	pageout_requested = 0;
 
 	kern_memset(&stats, 0, sizeof(stats));
 
 	(void)mutex_init(&reclaim_lock, LOCK_RANK_VMSPACE, "VM reclaim");
+}
+
+/*
+ * Takes one page back without writing back a file's object page and without
+ * waiting for memory: disposable cache first, then one private page, swapped
+ * out or dropped as a clean copy of its file.
+ *
+ * Reports 0 when a page was given back, EAGAIN when no private page could be
+ * taken, and otherwise why the reclaim of one failed.
+ */
+int
+vm_reclaim_direct(
+	struct vm_page *avoid)
+{
+	size_t released;
+	int error;
+
+	/* Returns disposable cache before initiating private-page swap. */
+	released = 0;
+	if (cache_memory_reclaim != NULL)
+		released = cache_memory_reclaim(PAGE_SIZE);
+	if (released != 0)
+		return 0;
+
+	/* Reclaims one private page. */
+	error = vm_reclaim_private_one(avoid);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -166,12 +198,8 @@ vm_reclaim_one(
 {
 	int result;
 
-	/* Returns disposable cache before initiating private-page swap or writeback. */
-	if (cache_memory_reclaim != NULL && cache_memory_reclaim(PAGE_SIZE) != 0)
-		return 0;
-
-	/* A private page is the first choice. */
-	result = vm_reclaim_private_one(avoid);
+	/* Disposable cache and private pages are the first choice. */
+	result = vm_reclaim_direct(avoid);
 	if (result == 0)
 		return 0;
 	if (result != EAGAIN)

@@ -144,6 +144,7 @@ struct test_case {
 struct spinlock pageout_lock;
 struct wait_queue pageout_waitq;
 struct wait_queue free_waitq;
+struct wait_queue retry_waitq;
 int pageout_started;
 int pageout_requested;
 

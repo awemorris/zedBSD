@@ -255,6 +255,13 @@ swap_set_system_backend(
 struct swap_backend *
 swap_system_backend(void);
 
+/*
+ * Reports whether a page can be written to swap now: the system backend has
+ * an active source with a free slot.  Takes the swap lock.
+ */
+int
+swap_can_store(void);
+
 int
 swap_get_stats(
 	struct swap_backend *backend,

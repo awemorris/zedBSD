@@ -55,7 +55,7 @@
 #define VM_OOM_DYING_WAITS		3U
 
 /*
- * Guards the page-out worker's state and the two wait queues below.
+ * Guards the page-out worker's state and the wait queues below.
  */
 struct spinlock pageout_lock;
 
@@ -70,6 +70,12 @@ struct wait_queue pageout_waitq;
  * worker or a free makes room.
  */
 struct wait_queue free_waitq;
+
+/*
+ * Where a caller short of memory sleeps out its short time when free memory
+ * already reached the worker's target; nothing wakes this queue.
+ */
+struct wait_queue retry_waitq;
 
 /*
  * Whether the page-out worker has been started, and whether it has been
@@ -99,6 +105,14 @@ static struct thread *pageout_thread;
  */
 static size_t free_snapshot_pages;
 static size_t free_snapshot_taken;
+
+/*
+ * The waits for memory made since the start, and how many of them reached
+ * the time limit, for the stall report.  Added to atomically, without a
+ * lock; 32 bits, which every port adds to without a library.
+ */
+static uint32_t shortage_waits;
+static uint32_t shortage_timeouts;
 
 /*
  * When the out-of-memory killer last decided, in scheduler ticks, whether
@@ -137,6 +151,139 @@ vm_reclaim_wait_free(
 	(void)waitq_sleep(&free_waitq, &pageout_lock, sequence,
 	    sched_ticks() + kern_ms_to_ticks(VM_FREE_WAIT_MS), 0);
 	spin_unlock_irqrestore(&pageout_lock, irq);
+}
+
+/*
+ * Waits once for memory that a caller found short, and says whether it may
+ * try again.
+ *
+ * The caller holds no mark of the VM or of an object: no BUSY mapping, no
+ * region hold, no backing ownership, and no lock that the frees it waits
+ * for could need.  It keeps *started, zero at first, across the tries of
+ * one operation.  After VM_STALL_REPORT_MS of them the wait gives up, so
+ * that a caller holding something of its own (a driver's mutex, a read
+ * lease) gives it back, and the stall is reported once.
+ *
+ * Reports 0 to try again, EINTR when an interruptible sleep was cut, and
+ * ENOMEM when the caller must give up: inside the metadata lock, without a
+ * thread, inside a fault, in the page-out worker, for a thread that is going
+ * to die or be retired, and after the time limit.
+ */
+int
+vm_reclaim_wait_retry(
+	uint64_t *started,
+	enum vm_stall_site site,
+	unsigned flags)
+{
+	struct thread *thread;
+	struct wait_queue *queue;
+	uint64_t now;
+	uint64_t limit;
+	uint64_t sequence;
+	uint64_t deadline;
+	size_t free_pages;
+	size_t target;
+	unsigned long irq;
+	int owned;
+	int worker;
+	int killed;
+	int error;
+
+	/* A caller inside the metadata lock must not sleep while others wait on it. */
+	owned = vm_metadata_owned();
+	if (owned)
+		return ENOMEM;
+
+	/* Without a thread there is nothing to put to sleep. */
+	thread = thread_current();
+	if (thread == NULL)
+		return ENOMEM;
+
+	/* A fault holds a BUSY mapping and a region, which must not wait. */
+	if (thread->vm_fault_active != 0)
+		return ENOMEM;
+
+	/* The worker is who makes the room, and would wait for itself. */
+	worker = vm_reclaim_current_is_pageout();
+	if (worker)
+		return ENOMEM;
+
+	/* A thread on its way out does not wait, so that its memory comes back. */
+	killed = signal_kill_pending(thread);
+	if (killed || thread->terminate_requested)
+		return ENOMEM;
+
+	/* Times the operation from its first try and gives up after the limit. */
+	now = sched_ticks();
+	if (*started == 0)
+		*started = now;
+	limit = kern_ms_to_ticks(VM_STALL_REPORT_MS);
+	if (now - *started >= limit) {
+		__atomic_fetch_add(&shortage_timeouts, 1U, __ATOMIC_RELAXED);
+		vm_commit_stall_note(site, kern_ticks_to_ms(now - *started));
+		return ENOMEM;
+	}
+
+	/*
+	 * Waits for the worker to free memory when it has work to do.  With
+	 * the free memory already at its target it frees nothing and would
+	 * wake the queue at once: the shortage is not of frames then (the
+	 * kernel's commit, say), and the sleep is taken whole on a queue
+	 * nothing wakes.
+	 */
+	free_pages = vm_free_pages_exact();
+	target = 3U * vm_free_min_pages();
+	queue = &free_waitq;
+	if (free_pages >= target)
+		queue = &retry_waitq;
+	else
+		vm_reclaim_pageout_kick();
+
+	/* Sleeps briefly, or until memory is freed. */
+	irq = spin_lock_irqsave(&pageout_lock);
+
+	sequence = waitq_sequence(queue);
+	deadline = sched_ticks() + kern_ms_to_ticks(VM_FREE_WAIT_MS);
+	error = waitq_sleep(queue, &pageout_lock, sequence, deadline, flags);
+
+	spin_unlock_irqrestore(&pageout_lock, irq);
+
+	/* Counts the wait that was made. */
+	__atomic_fetch_add(&shortage_waits, 1U, __ATOMIC_RELAXED);
+
+	/* A signal cuts an interruptible wait. */
+	if ((flags & WAITQ_INTERRUPTIBLE) != 0 && error == EINTR)
+		return EINTR;
+
+	/* A thread killed or retired while it slept stops here. */
+	killed = signal_kill_pending(thread);
+	if (killed || thread->terminate_requested)
+		return ENOMEM;
+
+	/* Succeeded: the caller may try again. */
+	return 0;
+}
+
+/*
+ * Copies what the shortages of memory have cost since the start.
+ */
+void
+vm_reclaim_get_shortage_stats(
+	struct vm_shortage_stats *output)
+{
+	/* Ignores a missing result. */
+	if (output == NULL)
+		return;
+
+	/* Takes each wait counter; no lock keeps them still. */
+	output->waits = __atomic_load_n(&shortage_waits, __ATOMIC_RELAXED);
+	output->timeouts = __atomic_load_n(&shortage_timeouts, __ATOMIC_RELAXED);
+
+	/* The walks over the private pages are not counted. */
+	output->scans = 0;
+	output->scanned = 0;
+	output->scan_us = 0;
+	output->scan_us_max = 0;
 }
 
 /*

@@ -16,7 +16,7 @@
  * these declarations belongs in the public headers under include/kern.
  *
  * reclaim_lock guards the reclaim queue; pageout_lock guards the page-out
- * worker's state and its two wait queues.  Function bodies and the order
+ * worker's state and the wait queues.  Function bodies and the order
  * they take these locks are as they were in vm.c.
  */
 
@@ -225,7 +225,7 @@ vm_reclaim_class_update(
 }
 
 /*
- * Guards the page-out worker's state and the two wait queues below
+ * Guards the page-out worker's state and the wait queues below
  * (defined in pageout.c).
  */
 extern struct spinlock pageout_lock;
@@ -241,6 +241,13 @@ extern struct wait_queue pageout_waitq;
  * worker or a free makes room.
  */
 extern struct wait_queue free_waitq;
+
+/*
+ * Where a caller short of memory sleeps when free memory already reached
+ * the worker's target, so that nothing would wake it from the queue above:
+ * the shortage is then not of frames, and the sleep runs its whole time.
+ */
+extern struct wait_queue retry_waitq;
 
 /*
  * Whether the page-out worker has been started, and whether it has been

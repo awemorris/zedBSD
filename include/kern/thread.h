@@ -297,6 +297,15 @@ struct thread {
 	unsigned vm_pin_spare;
 	struct vm_phys_shortage vm_last_shortage;
 
+	/*
+	 * Nonzero while the thread runs one attempt of a page fault: it may
+	 * hold a BUSY mapping and a region then, so a wait for memory inside it
+	 * (a file read of the fault, say) reports ENOMEM instead of sleeping.
+	 * A nested attempt puts back the value it found.  Only the thread
+	 * itself reads and writes it.
+	 */
+	unsigned vm_fault_active;
+
 #if CONFIG_KERN_DESKTOP_BALANCER
 	/*
 	 * What the desktop thread balancer remembers of the thread between its

@@ -12,6 +12,7 @@
 #ifndef KERN_KERN_VM_RECLAIM_H
 #define KERN_KERN_VM_RECLAIM_H
 
+#include "kern/vm-commit.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -36,6 +37,20 @@ struct vm_reclaim_stats {
 };
 
 extern struct vm_reclaim_stats vm_reclaim_counters;
+
+/*
+ * What a shortage of memory has cost since the start: the waits callers
+ * made and the ones that reached their time limit, and the walks reclaim
+ * made over the private pages with how long they took.
+ */
+struct vm_shortage_stats {
+	uint64_t waits;
+	uint64_t timeouts;
+	uint64_t scans;
+	uint64_t scanned;
+	uint64_t scan_us;
+	uint64_t scan_us_max;
+};
 
 void
 vm_reclaim_init(void);
@@ -119,6 +134,36 @@ vm_page_untrack(
 int
 vm_reclaim_one(
 	struct vm_page *avoid);
+
+/*
+ * Gives back one page without writing back a file's object page and without
+ * waiting for memory: disposable cache first, then one private page.
+ * Reports 0 when a page was given back and EAGAIN when no private page could
+ * be taken.  The avoided mapping is left alone.
+ */
+int
+vm_reclaim_direct(
+	struct vm_page *avoid);
+
+/*
+ * Waits once for memory and says whether the caller may try again.
+ *
+ * The caller holds nothing of the VM or of an object.  *started is zero
+ * before the first try of an operation and is kept across its tries; the
+ * site names the place in the report of a long stall; flags are those of
+ * waitq_sleep().  Reports 0 to try again, EINTR when an interruptible sleep
+ * was cut, and ENOMEM when the caller must give up.
+ */
+int
+vm_reclaim_wait_retry(
+	uint64_t *started,
+	enum vm_stall_site site,
+	unsigned flags);
+
+/* Copies what the shortages of memory have cost. */
+void
+vm_reclaim_get_shortage_stats(
+	struct vm_shortage_stats *output);
 
 /*
  * Allocates one page frame for a fault, reclaiming until one is free.
