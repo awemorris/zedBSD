@@ -45,6 +45,9 @@
 /* The most actual milliseconds one settle waits for the network. */
 #define SCRIPT_SETTLE_NETWORK_MS	30000.0
 
+/* The time between the frames of a page that no window presents, in milliseconds. */
+#define SCRIPT_FRAME_MS	16.0
+
 /* What a script element's type says it is (script_kind). */
 #define SCRIPT_KIND_NONE	0
 #define SCRIPT_KIND_CLASSIC	1
@@ -8056,6 +8059,7 @@ script_settle_rounds(
 	double network_waited;
 	double limit;
 	double next;
+	double timed;
 	int rounds;
 	int found;
 	int images;
@@ -8065,6 +8069,7 @@ script_settle_rounds(
 
 	/* Only actual child work slows virtual jumps; ordinary timer-only settling stays fast. */
 	network_waited = 0;
+	timed = page->now;
 	for (rounds = 0; rounds < SCRIPT_SETTLE_ROUNDS; rounds++) {
 		/* Discover newly connected sources and dispatch already copied native response tasks. */
 		error = page_frames_checkpoint(page);
@@ -8097,9 +8102,18 @@ script_settle_rounds(
 			if (error != 0)
 				return error;
 		}
-		if (!page->frames_presented)
-			page_paint_for_timing(page);
 		found = page_next_timer(page, &due);
+
+		/*
+		 * The paint times are looked for where a frame would come: before a gap of a frame or more, or once in a frame
+		 * among the timers.  A timer due at once runs first, as no frame comes between a task and the zero timer it set.
+		 */
+		if (!page->frames_presented &&
+		    (!found || due - page->now >= SCRIPT_FRAME_MS || (page->now - timed >= SCRIPT_FRAME_MS && due - page->now > 1.0))) {
+			timed = page->now;
+			page_paint_for_timing(page);
+			found = page_next_timer(page, &due);
+		}
 
 		/* An image, a style sheet or a web font on its way is waited for within the bound, but does not keep the page unsettled past it. */
 		images = page_images_waiting(page) || page->load_pending || page_sheets_pending(page) || page_fonts_fetching(page) || page_fonts_decoding(page);

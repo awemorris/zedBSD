@@ -18,16 +18,20 @@ work=$(cd "$work" && pwd)
 failures=0
 
 # One layout of a frame, then a change that has its styles computed by another engine, without another layout.
+# Both documents show text, and the change comes after their first contentful paint: a document that waits for that
+# paint is laid out again.
 cat > "$work/kept.html" <<'HTML'
-<!DOCTYPE html><meta charset=utf-8>
+<!DOCTYPE html><meta charset=utf-8><p>text</p>
 <iframe id=f srcdoc='<!DOCTYPE html><style id=s>p{color:red}</style><p id=p>text</p>'></iframe>
 <script>
 onload = function() {
 	var d = f.contentDocument, w = f.contentWindow;
 	var p = d.getElementById("p");
 	p.offsetWidth;
-	d.getElementById("s").textContent = "p{color:blue}";
-	console.log("ENGINE color " + w.getComputedStyle(p).color);
+	setTimeout(function() {
+		d.getElementById("s").textContent = "p{color:blue}";
+		console.log("ENGINE color " + w.getComputedStyle(p).color);
+	}, 100);
 };
 </script>
 HTML
