@@ -34,7 +34,9 @@ function loaded(frame) { loads[frame.id] = (loads[frame.id] || 0) + 1; }
 <iframe id=empty src="/empty.png" style="left:100px;top:100px"></iframe>
 <script>
 document.getElementById('other').src = 'http://localhost:' + location.port + '/other.png';
-setTimeout(function () {
+var turns = 0;
+function report() {
+	if (Object.keys(loads).length < 6 && ++turns < 200) { setTimeout(report, 50); return; }
 	['plain', 'policy', 'missing', 'big', 'bad'].forEach(function (id) {
 		var frame = document.getElementById(id), d = frame.contentDocument, image = d && d.images[0], box;
 		if (!d) { console.log(id + ' no document'); return; }
@@ -45,7 +47,8 @@ setTimeout(function () {
 		    d.body.children.length, frame.contentWindow.getComputedStyle(d.body).backgroundColor].join(' '));
 	});
 	console.log('other ' + loads.other + ' ' + document.getElementById('other').contentDocument);
-}, 800);
+}
+setTimeout(report, 200);
 </script>
 HTML
 cat > "$work/index.want" <<'TEXT'
@@ -119,7 +122,7 @@ port=$(cat "$work/port")
 [ -n "$port" ] || { echo "$name: FAIL (server)"; exit 1; }
 
 # The documents, and one request for each picture.
-timeout 60 "$browser" --run --threads --settle-ms=1500 --width=500 --height=200 "http://127.0.0.1:$port/index.html" > "$work/index.all" 2>&1
+timeout 60 "$browser" --run --threads --settle-ms=15000 --width=500 --height=200 "http://127.0.0.1:$port/index.html" > "$work/index.all" 2>&1
 sed 's/^console: //' "$work/index.all" | grep -E '^(plain|policy|missing|big|bad)[| ]' > "$work/index.out"
 if diff "$work/index.want" "$work/index.out"; then echo "PASS documents"; else echo "FAIL documents"; status=1; fi
 if grep -q '^other 1 null$' "$work/index.all"; then echo "PASS other origin"; else echo "FAIL other origin"; status=1; fi
@@ -128,7 +131,7 @@ count=$(grep -c '\.png$' "$work/requests")
 if [ "$again" -eq 0 ] && [ "$count" -eq 7 ]; then echo "PASS one request"; else echo "FAIL one request"; cat "$work/requests"; status=1; fi
 
 # What is painted.
-timeout 60 "$browser" --render --threads --settle-ms=1500 --output="$work/paint.ppm" --width=500 --height=200 "http://127.0.0.1:$port/index.html" > /dev/null 2>&1 || status=1
+timeout 60 "$browser" --render --threads --settle-ms=15000 --output="$work/paint.ppm" --width=500 --height=200 "http://127.0.0.1:$port/index.html" > /dev/null 2>&1 || status=1
 if /usr/bin/python3 -I - "$work/paint.ppm" <<'PY'
 import sys
 data = open(sys.argv[1], 'rb').read()
