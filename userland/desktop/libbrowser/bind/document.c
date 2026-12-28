@@ -1663,7 +1663,7 @@ bind_stream_script_end(
 	return status;
 }
 
-/* Runs the shared inline preparation through the parser callback contract. */
+/* Runs the inline script of a stream whose host sets no script hook of its own, through the shared preparation. */
 static int
 document_stream_script(
 	void *context,
