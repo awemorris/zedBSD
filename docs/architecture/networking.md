@@ -1142,7 +1142,9 @@ the reach of the path.  Each step builds and is checked on its own.
   entries against the window PRR sets, and woken for each segment's room, so a
   resend lost again is found by RACK from the segments sent after it (RFC 8985
   section 6.2) rather than by the timeout (RFC 6675 section 4, NextSeg rules
-  (1) and (2)).
+  (1) and (2)).  With nothing sent outstanding one unsent segment
+  goes whatever the allowance, as without PRR
+  (`tcp_unsent_fits_cwnd_locked`).
 - **D-SACK undo (RFC 3708, Linux's `undo_retrans`).**  At the start of a
   recovery the window and threshold before the cut are kept (`undo_cwnd`,
   `undo_ssthresh`, `undo_marker`), and `undo_retrans` counts the resends.
