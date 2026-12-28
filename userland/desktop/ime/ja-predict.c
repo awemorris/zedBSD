@@ -48,12 +48,13 @@ struct predict_list {
 };
 
 static bool predict_has_okuri(const char *key, size_t length);
+static bool predict_key_reading(const char *key, const char **reading, size_t *length);
 static int predict_compare_entries(const void *left, const void *right);
 static int predict_compare_stamps(const void *left, const void *right);
 static int predict_compare_matches(const void *left, const void *right);
 static bool predict_starts_with(const char *key, size_t key_length, const char *prefix, size_t length);
 static size_t predict_lower_bound(const struct ja_predict_index *index, const char *prefix, size_t length);
-static void predict_user(const struct ja_user *user, const char *reading, size_t length, bool exact, struct predict_list *list);
+static void predict_user(const struct ja_user *user, const char *reading, size_t length, bool exact, bool strip_tabs, struct predict_list *list);
 static void predict_dicts(const struct ja_predict_index *const *indexes, size_t index_count, const char *reading, size_t length, bool exact, struct predict_list *list);
 static void predict_entries(const struct predict_match *matches, size_t count, struct predict_list *list);
 static void predict_add(struct predict_list *list, const char *text, size_t text_length, const char *reading, size_t reading_length);
@@ -147,11 +148,11 @@ ja_predict(
 	list.max = max;
 
 	/* The longer readings: the user's words, then the dictionaries'. */
-	predict_user(user, reading, length, false, &list);
+	predict_user(user, reading, length, false, false, &list);
 	predict_dicts(indexes, index_count, reading, length, false, &list);
 
 	/* The reading itself last, the user's first again. */
-	predict_user(user, reading, length, true, &list);
+	predict_user(user, reading, length, true, false, &list);
 	predict_dicts(indexes, index_count, reading, length, true, &list);
 
 	/* The count. */
@@ -159,13 +160,15 @@ ja_predict(
 }
 
 /*
- * Gives the on-screen keyboard's words for a reading (ws166-p002): the
- * words of the reading itself first (the user's, then the dictionaries'),
- * then up to max in all whose readings are longer, in ja_predict's order.
- * Returns how many there are.
+ * Gives the on-screen keyboard's words for a reading: the words of the
+ * reading itself first (chosen, then user, then the dictionaries), then up
+ * to max in all whose readings are longer, in the same order.  Keys
+ * starting with a tab strip the tab to obtain their reading, and keys with
+ * a tab in the middle are skipped.  Returns how many there are.
  */
 size_t
 ja_predict_keyboard(
+	const struct ja_user *chosen,
 	const struct ja_user *user,
 	const struct ja_predict_index *const *indexes,
 	size_t index_count,
@@ -185,12 +188,14 @@ ja_predict_keyboard(
 	list.count = 0;
 	list.max = max;
 
-	/* The reading itself: the user's words, then the dictionaries'. */
-	predict_user(user, reading, length, true, &list);
+	/* The reading itself: table-mode choices, existing user choices, then the dictionaries. */
+	predict_user(chosen, reading, length, true, true, &list);
+	predict_user(user, reading, length, true, true, &list);
 	predict_dicts(indexes, index_count, reading, length, true, &list);
 
-	/* Then the longer readings, the user's first again. */
-	predict_user(user, reading, length, false, &list);
+	/* Then the longer readings, in the same order. */
+	predict_user(chosen, reading, length, false, true, &list);
+	predict_user(user, reading, length, false, true, &list);
 	predict_dicts(indexes, index_count, reading, length, false, &list);
 
 	/* The count. */
@@ -221,6 +226,41 @@ predict_has_okuri(
 
 	/* No okurigana. */
 	return false;
+}
+
+/*
+ * Extracts the plain reading from a user-dictionary key: keys without a tab
+ * stay as they are, keys starting with a single tab drop it, and keys with
+ * a tab in the middle (left-context keys) are skipped.
+ */
+static bool
+predict_key_reading(
+	const char *key,
+	const char **reading,
+	size_t *length)
+{
+	const char *start;
+	const char *tab;
+	size_t key_length;
+
+	/* Strips one leading tab from a prediction-only key. */
+	start = key;
+	if (start[0] == '\t')
+		start++;
+
+	/* Skips empty readings and any key with an internal tab separator. */
+	key_length = strlen(start);
+	if (key_length == 0U)
+		return false;
+
+	tab = memchr(start, '\t', key_length);
+	if (tab != NULL)
+		return false;
+
+	/* Succeeded: exposes the plain reading without any leading tab. */
+	*reading = start;
+	*length = key_length;
+	return true;
 }
 
 /*
@@ -397,6 +437,8 @@ predict_lower_bound(
 /*
  * Adds the user's words whose readings start with the reading (exact:
  * whose readings are the reading), the most recently chosen first.
+ * When strip_tabs is true, keys starting with a tab strip it for their
+ * reading and keys with an internal tab are skipped.
  */
 static void
 predict_user(
@@ -404,20 +446,73 @@ predict_user(
 	const char *reading,
 	size_t length,
 	bool exact,
+	bool strip_tabs,
 	struct predict_list *list)
 {
 	const struct ja_user_entry **found;
+	const struct ja_user_entry *exact_entries[2];
+	const struct ja_user_entry *swap_entry;
 	const struct ja_user_entry *entry;
+	const char *entry_reading;
+	const char *tab;
+	char tab_key[IME_CANDIDATE_MAX];
 	size_t entry_length;
 	size_t count;
 	size_t i;
 	size_t j;
+	bool usable;
 	bool starts;
 	bool okuri;
 
 	/* No user dictionary, or nothing it could add. */
 	if (user == NULL || user->slots == NULL || user->entry_count == 0 || list->count == list->max)
 		return;
+
+	/* Exact matches look up the reading and optional leading-tab key directly by hash. */
+	if (exact) {
+		okuri = predict_has_okuri(reading, length);
+		if (okuri)
+			return;
+
+		if (strip_tabs) {
+			tab = memchr(reading, '\t', length);
+			if (tab != NULL)
+				return;
+		}
+
+		/* Looks up the plain reading key and, when enabled, the tab-prefixed prediction key. */
+		count = 0;
+		entry = ja_user_find(user, reading, length);
+		if (entry != NULL) {
+			exact_entries[count] = entry;
+			count++;
+		}
+
+		if (strip_tabs && 1U + length < sizeof(tab_key)) {
+			tab_key[0] = '\t';
+			memcpy(tab_key + 1U, reading, length);
+			entry = ja_user_find(user, tab_key, 1U + length);
+			if (entry != NULL) {
+				exact_entries[count] = entry;
+				count++;
+			}
+		}
+
+		/* Orders the two possible keys with the most recent stamp first. */
+		if (count == 2U && exact_entries[0]->stamp < exact_entries[1]->stamp) {
+			swap_entry = exact_entries[0];
+			exact_entries[0] = exact_entries[1];
+			exact_entries[1] = swap_entry;
+		}
+
+		/* Adds each matching key's candidates under the plain reading. */
+		for (i = 0; i < count; i++) {
+			for (j = 0; j < exact_entries[i]->candidate_count; j++)
+				predict_add(list, exact_entries[i]->candidates[j], strlen(exact_entries[i]->candidates[j]), reading, length);
+		}
+
+		return;
+	}
 
 	/* Room for every entry. */
 	found = calloc(user->entry_count, sizeof(found[0]));
@@ -432,26 +527,40 @@ predict_user(
 		if (entry->reading == NULL || entry->candidate_count == 0U)
 			continue;
 
-		/* Its reading starts with the reading, without okurigana. */
-		entry_length = strlen(entry->reading);
-		starts = predict_starts_with(entry->reading, entry_length, reading, length);
-		okuri = predict_has_okuri(entry->reading, entry_length);
+		/* Extracts the plain reading, skipping left-context keys when tab rules apply. */
+		if (strip_tabs) {
+			usable = predict_key_reading(entry->reading, &entry_reading, &entry_length);
+			if (!usable)
+				continue;
+		} else {
+			entry_reading = entry->reading;
+			entry_length = strlen(entry_reading);
+		}
+
+		/* Its reading is strictly longer than the prefix and without okurigana. */
+		if (entry_length <= length)
+			continue;
+
+		starts = predict_starts_with(entry_reading, entry_length, reading, length);
+		okuri = predict_has_okuri(entry_reading, entry_length);
 		if (!starts || okuri)
 			continue;
 
-		/* The longer readings, or the reading itself. */
-		if ((entry_length == length) == exact) {
-			found[count] = entry;
-			count++;
-		}
+		found[count] = entry;
+		count++;
 	}
 
 	/* The most recent first, each entry's candidates in its order (the latest choice first). */
 	qsort(found, count, sizeof(found[0]), predict_compare_stamps);
 	for (i = 0; i < count; i++) {
+		entry_reading = found[i]->reading;
+		if (strip_tabs && entry_reading[0] == '\t')
+			entry_reading++;
+		entry_length = strlen(entry_reading);
+
 		/* Each candidate of the entry. */
 		for (j = 0; j < found[i]->candidate_count; j++)
-			predict_add(list, found[i]->candidates[j], strlen(found[i]->candidates[j]), found[i]->reading, strlen(found[i]->reading));
+			predict_add(list, found[i]->candidates[j], strlen(found[i]->candidates[j]), entry_reading, entry_length);
 	}
 
 	/* The list of entries goes. */

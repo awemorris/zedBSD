@@ -86,6 +86,7 @@ static size_t engine_predict(struct ime_engine *engine, const char *reading, cha
 static void engine_learn(struct ime_engine *engine, const char *reading, const char *word);
 static size_t engine_convert_reading(struct ja_core *core, const char *reading, struct ja_prediction *out, size_t max);
 static size_t engine_convert_units(struct ja_core *core, const char *reading, struct ja_unit *units, struct ja_text *text, struct ja_segment *segment, struct ja_prediction *out, size_t max);
+static bool engine_first_conversion(struct ja_core *core, const char *reading, char *first, size_t size);
 static void engine_word_add(struct ja_prediction *list, size_t *count, size_t max, const char *text, const char *reading);
 static void engine_touch_model(void *argument);
 
@@ -2019,6 +2020,7 @@ engine_predict(
 	struct ja_prediction conversions[JA_PREDICT_KEYBOARD_MAX];
 	struct ja_prediction words[JA_PREDICT_KEYBOARD_MAX];
 	const struct ja_predict_index *indexes[2];
+	const struct ja_user *chosen;
 	struct ja_core *core;
 	size_t count;
 	size_t converted;
@@ -2044,10 +2046,20 @@ engine_predict(
 		}
 	}
 
-	/* The words. */
+	/* The words, preferring the table's choices ahead of the existing user dictionary. */
 	for (i = 0; i < core->index_count; i++)
 		indexes[i] = &core->indexes[i];
-	count = ja_predict_keyboard(core->lexicon.user, indexes, core->index_count, reading, strlen(reading), predictions, JA_PREDICT_KEYBOARD_MAX);
+	chosen = NULL;
+	if (core->convert != NULL && core->chosen_words.slots != NULL)
+		chosen = &core->chosen_words;
+	count = ja_predict_keyboard(chosen,
+				    core->lexicon.user,
+				    indexes,
+				    core->index_count,
+				    reading,
+				    strlen(reading),
+				    predictions,
+				    JA_PREDICT_KEYBOARD_MAX);
 
 	/*
 	 * The reading converted whole as the Space key converts it (ws102-p026:
@@ -2248,6 +2260,128 @@ engine_convert_units(
 }
 
 /*
+ * Computes the first conversion text for a reading into first (size bytes),
+ * carrying left and right word context across spans, to tell whether a
+ * keyboard choice differs from the default conversion.
+ */
+static bool
+engine_first_conversion(
+	struct ja_core *core,
+	const char *reading,
+	char *first,
+	size_t size)
+{
+	struct ja_span spans[JA_UNITS_MAX];
+	struct ja_unit *units;
+	struct ja_text *text;
+	struct ja_segment *segment;
+	struct ja_left left;
+	char left_surface[IME_CANDIDATE_MAX];
+	const char *piece;
+	size_t length;
+	size_t at;
+	size_t used;
+	size_t unit_count;
+	size_t span_count;
+	size_t written;
+	size_t piece_length;
+	size_t i;
+	uint32_t code;
+	uint32_t right;
+	bool kana;
+	bool ok;
+
+	/* Allocates working state away from the stack. */
+	units = calloc(JA_UNITS_MAX, sizeof(*units));
+	if (units == NULL)
+		return false;
+
+	text = malloc(sizeof(*text));
+	if (text == NULL) {
+		free(units);
+		return false;
+	}
+
+	segment = malloc(sizeof(*segment));
+	if (segment == NULL) {
+		free(text);
+		free(units);
+		return false;
+	}
+
+	/* Decodes the reading into units, marking hiragana and the long vowel mark as kana. */
+	ok = false;
+	length = strlen(reading);
+	unit_count = 0;
+	for (at = 0; at < length; at += used) {
+		used = ja_utf8_decode(reading + at, length - at, &code);
+		if (used == 0U || unit_count >= JA_UNITS_MAX) {
+			unit_count = 0;
+			break;
+		}
+		kana = ja_is_hiragana(code);
+		units[unit_count].code = code;
+		if (kana || code == 0x30fcU) {
+			units[unit_count].kind = JA_UNIT_KANA;
+		} else {
+			units[unit_count].kind = JA_UNIT_LITERAL;
+		}
+		unit_count++;
+	}
+
+	/* Splits the reading and collects each span's first candidate. */
+	if (unit_count != 0U) {
+		ja_text_build(text, units, unit_count);
+		span_count = ja_convert_split(core, text, 0, NULL, spans, JA_UNITS_MAX);
+		if (span_count != 0U) {
+			written = 0;
+			left.lexeme = 0;
+			left.surface = NULL;
+			ok = true;
+			for (i = 0; i < span_count; i++) {
+				right = engine_span_right(spans, span_count, i);
+				segment->start = spans[i].start;
+				segment->end = spans[i].end;
+				ja_convert_candidates(core,
+						      text,
+						      (enum ja_span_source)spans[i].source,
+						      &left,
+						      right,
+						      ENGINE_KEYBOARD_MULTI_LIMIT,
+						      segment);
+				piece = text->bytes + text->offsets[segment->start];
+				piece_length = text->offsets[segment->end] - text->offsets[segment->start];
+				if (segment->candidate_count != 0U) {
+					piece = segment->candidates[0];
+					piece_length = strlen(piece);
+				}
+				if (written + piece_length >= size) {
+					ok = false;
+					break;
+				}
+				memcpy(first + written, piece, piece_length);
+				written += piece_length;
+				if (i + 1U < span_count)
+					ja_convert_segment_left(text, segment, &left, left_surface);
+			}
+			if (ok)
+				first[written] = '\0';
+		}
+	}
+
+	free(segment);
+	free(text);
+	free(units);
+
+	/* Reports failure when the reading could not be converted into first. */
+	if (!ok)
+		return false;
+
+	/* Succeeded: first holds the default conversion of reading. */
+	return true;
+}
+
+/*
  * Adds a word of the on-screen keyboard to a list unless it is there
  * already (one there without a reading takes the reading given) or the
  * list is full.
@@ -2301,23 +2435,72 @@ engine_learn(
 	const char *word)
 {
 	struct ja_core *core;
+	char first[IME_CANDIDATE_MAX];
+	char key[IME_CANDIDATE_MAX];
+	const char *tab;
+	size_t reading_length;
 	bool composing;
+	bool has_first;
+	bool same_first;
+	int differs;
 	int error;
 
-	/* Without a user dictionary nothing is learned. */
+	/* Never learns in a secret field, nor while characters typed in one are composed. */
 	core = engine->state;
-	if (core->lexicon.user == NULL)
-		return;
-
-	/* Nor in a secret field, nor while characters typed in one are composed. */
 	composing = ja_core_composing(core);
 	if (core->learning != core->field_learning && !composing)
 		engine_forget_secret(core);
 	if (!core->learning)
 		return;
 
+	/* Refuses missing or empty inputs. */
+	if (reading == NULL || word == NULL)
+		return;
+
+	reading_length = strlen(reading);
+	if (reading_length == 0U)
+		return;
+
+	/* With an open table, writes chosen_words under reading or prediction-only <TAB>reading. */
+	if (core->convert != NULL) {
+		if (core->chosen_words.slots == NULL)
+			return;
+
+		tab = memchr(reading, '\t', reading_length);
+		if (tab != NULL)
+			return;
+
+		/* Checks whether the chosen word matches the default conversion of reading. */
+		has_first = engine_first_conversion(core, reading, first, sizeof(first));
+		same_first = false;
+		if (has_first) {
+			differs = strcmp(first, word);
+			if (differs == 0)
+				same_first = true;
+		}
+
+		/* Uses a tab-prefixed key for the default conversion so conversion stays unchanged. */
+		if (same_first) {
+			if (1U + reading_length >= sizeof(key))
+				return;
+			key[0] = '\t';
+			memcpy(key + 1U, reading, reading_length);
+			error = ja_user_learn(&core->chosen_words, key, 1U + reading_length, word, NULL);
+		} else {
+			error = ja_user_learn(&core->chosen_words, reading, reading_length, word, NULL);
+		}
+
+		if (error == 0)
+			core->user_unsaved = true;
+		return;
+	}
+
+	/* Without a table, learns into the existing user dictionary when it is open. */
+	if (core->lexicon.user == NULL)
+		return;
+
 	/* The choice first for its reading. */
-	error = ja_user_learn(&core->user, reading, strlen(reading), word, NULL);
+	error = ja_user_learn(&core->user, reading, reading_length, word, NULL);
 	if (error == 0)
 		core->user_unsaved = true;
 }

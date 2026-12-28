@@ -734,6 +734,6 @@ void ja_keys_handle(struct ja_core *core, const struct ime_key *key, struct ime_
 int ja_predict_index(const struct ja_dict *dict, struct ja_predict_index *index);
 void ja_predict_index_free(struct ja_predict_index *index);
 size_t ja_predict(const struct ja_user *user, const struct ja_predict_index *const *indexes, size_t index_count, const char *reading, size_t length, struct ja_prediction *out, size_t max);
-size_t ja_predict_keyboard(const struct ja_user *user, const struct ja_predict_index *const *indexes, size_t index_count, const char *reading, size_t length, struct ja_prediction *out, size_t max);
+size_t ja_predict_keyboard(const struct ja_user *chosen, const struct ja_user *user, const struct ja_predict_index *const *indexes, size_t index_count, const char *reading, size_t length, struct ja_prediction *out, size_t max);
 
 #endif
