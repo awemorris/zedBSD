@@ -29,6 +29,11 @@
  * commit or a deletion the text is told once more when it was carried out,
  * even when it did not change: the input method follows what it gave the
  * field, and learns from that answer when the field did not take it.  A
+ * done that answers a state older than the last time the text input came on,
+ * or went between an ordinary and a secret field, was made for the field
+ * before: that one kept what was composed in it, so all of the done is
+ * dropped (on Keiland's own compositor, whose count can be relied on); one
+ * that is late within the same field is taken.  A
  * commit longer than one input's text is given as several inputs, all of
  * them or none.  A composed text longer than one input's text is kept whole
  * aside for kl_window_preedit_text, and the input carries its number.
@@ -294,6 +299,7 @@ kl_window_text_context(
 	size_t start;
 	int same;
 	int secret;
+	int was_secret;
 	int changed;
 	int gone;
 	int owed;
@@ -341,6 +347,9 @@ kl_window_text_context(
 	/* Another kind of content is told by enabling again, as its field is another one. */
 	changed = window->text_hint != hint || window->text_purpose != purpose;
 
+	/* Another field, not the same one told in another way, when only one of the two is secret. */
+	was_secret = text_is_secret(window->text_hint, window->text_purpose);
+
 	/* Whether a text told before is none now. */
 	gone = window->text_context_set && text == NULL;
 
@@ -366,6 +375,10 @@ kl_window_text_context(
 
 	zwp_text_input_v3_commit(window->text_input);
 	window->text_commits++;
+
+	/* What is still on its way was made for the field before. */
+	if (secret != was_secret)
+		window->text_since = window->text_commits;
 
 	/* The answer is given. */
 	if (owed)
@@ -482,21 +495,28 @@ text_done(
 	struct kl_window_event *event;
 	struct kl_window *window;
 	size_t length;
+	int late;
 
-	/* The serial is the compositor's count of the window's commits; a text for an older state is still taken. */
+	/*
+	 * The serial is the compositor's count of the window's commits: one from
+	 * before the text input came on is another field's.  Only Keiland's own
+	 * compositor is known to count the commits made after a leave, so another
+	 * one's serial, which may stay behind for good, drops nothing.
+	 */
 	(void)input;
-	(void)serial;
 	window = data;
+	late = window->input_mode != NULL && (int32_t)(serial - window->text_since) < 0;
 
 	/* The bytes to delete around the caret, then the text to commit. */
-	text_queue_edit(window);
+	if (!late)
+		text_queue_edit(window);
 
 	/*
 	 * The text being composed, when it came or when one shown goes; none
 	 * once the text input is off (a done already on its way then would
 	 * leave a composed text that nothing ends).
 	 */
-	if (window->text_enabled && window->text_preedit_set && (window->text_preedit[0] != '\0' || window->text_preedit_shown)) {
+	if (!late && window->text_enabled && window->text_preedit_set && (window->text_preedit[0] != '\0' || window->text_preedit_shown)) {
 		event = keiui_window_push(window, KL_WINDOW_TEXT_PREEDIT);
 		if (event != NULL) {
 			text_copy(event->text, sizeof(event->text), window->text_preedit);
@@ -554,6 +574,10 @@ text_state(
 	/* The new state, counted. */
 	zwp_text_input_v3_commit(window->text_input);
 	window->text_commits++;
+
+	/* What answers a state before this one was made for the field before. */
+	if (enabled)
+		window->text_since = window->text_commits;
 
 	/* A mode that was told before the text input came on (or goes with it) counts now. */
 	text_mode_changed(window, before);

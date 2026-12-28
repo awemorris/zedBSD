@@ -6072,6 +6072,9 @@ remote_round_page(
 		/* The media's engines: their states and the pictures due. */
 		page_media_process(remote->own);
 	}
+
+	/* A composition a script ended is over now, not at the next text: the text input is told of it once. */
+	(void)page_compose_settle(remote->own);
 	vm_agent_task_end(agent);
 
 	/* What the round left for the parent's agent. */
