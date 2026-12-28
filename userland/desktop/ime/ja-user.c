@@ -6,8 +6,7 @@
  */
 
 /*
- * The user dictionary: the candidates the user chose, most recent first
- * (plan/ws095/design.md section 7.4).
+ * The user dictionary: the candidates the user chose, most recent first.
  *
  * It is an SKK file of readings and candidates, like the system
  * dictionary, and is looked in before it.  Each save rewrites the file
@@ -18,13 +17,13 @@
  * directory it lives in is made by the input method before the engine
  * starts.
  *
- * The choices learned while typing are not written at each commit
- * (BUG-143): the engine saves once no key has come for a while, and when
- * it closes.  That save goes by a thread of its own (ja_user_save_later):
- * the file's text is made at once, and the write, its sync and the rename
- * happen away from the keys, which on a slow disk took long enough that
- * the compositor passed the input method by.  Only the newest text waits to be
- * written; freeing the dictionary waits for the last write.
+ * The choices learned while typing are not written at each commit: the
+ * engine saves once no key has come for a while, and when it closes.
+ * That save goes by a thread of its own (ja_user_save_later): the file's
+ * text is made at once, and the write, its sync and the rename happen
+ * away from the keys, which on a slow disk took long enough that the
+ * compositor passed the input method by.  Only the newest text waits to
+ * be written; freeing the dictionary waits for the last write.
  */
 
 #include "ja.h"
@@ -66,6 +65,7 @@ struct user_writer {
 	char path[1024];
 };
 
+static int user_read_file(const char *path, size_t size_max, char **data, size_t *size, bool *truncated);
 static int user_load(struct ja_user *user);
 static int user_parse_line(struct ja_user *user, const char *line, size_t length, uint64_t stamp);
 static struct ja_user_entry *user_slot(struct ja_user *user, const char *reading, size_t length);
@@ -73,10 +73,12 @@ static int user_insert(struct ja_user *user, const char *reading, size_t length,
 static int user_add_candidate(struct ja_user_entry *entry, const char *candidate, size_t length, bool to_front);
 static void user_evict_oldest(struct ja_user *user);
 static void user_free_entry(struct ja_user_entry *entry);
-static bool user_is_storable(const char *text, size_t length);
+static bool user_is_storable(const char *text, size_t length, bool allow_tab);
+static bool user_is_readable(const char *text, size_t length);
 static uint32_t user_hash(const char *text, size_t length);
 static int user_compare_stamps(const void *left, const void *right);
 static int user_write_all(int descriptor, const char *bytes, size_t length);
+static bool user_entry_line_length(const struct ja_user_entry *entry, size_t remaining, size_t *length);
 static int user_serialize(const struct ja_user *user, char **text, size_t *length);
 static int user_write_file(const char *path, const char *text, size_t length);
 static void user_writer_run(void *argument);
@@ -116,6 +118,10 @@ ja_user_open(
 
 	memset(user, 0, sizeof(*user));
 
+	/* Refuses a missing path. */
+	if (path == NULL)
+		return EINVAL;
+
 	/* Keeps where the file is written back to. */
 	path_length = strlen(path);
 	if (path_length >= sizeof(user->path))
@@ -129,11 +135,11 @@ ja_user_open(
 	if (user->slots == NULL)
 		return ENOMEM;
 
-	/* Reads what was learned before; a missing or damaged file is no failure. */
+	/* Reads what was learned before; an unreadable file disables saving rather than failing open. */
 	error = user_load(user);
-	if (error == ENOMEM) {
-		ja_user_free(user);
-		return error;
+	if (error != 0) {
+		user->load_error = error;
+		user->save_refused = true;
 	}
 
 	/* Succeeded: the dictionary can be looked in and learned into. */
@@ -220,11 +226,11 @@ ja_user_learn(
 
 	/* Refuses what the file's lines cannot hold. */
 	candidate_length = strlen(candidate);
-	storable = user_is_storable(reading, length);
+	storable = user_is_storable(reading, length, true);
 	if (!storable)
 		return EINVAL;
 
-	storable = user_is_storable(candidate, candidate_length);
+	storable = user_is_storable(candidate, candidate_length, false);
 	if (!storable)
 		return EINVAL;
 
@@ -337,6 +343,14 @@ ja_user_save(
 	size_t length;
 	int error;
 
+	/* Refuses to overwrite a file that could not be read when opened. */
+	if (user->save_refused) {
+		if (user->load_error != 0)
+			return user->load_error;
+
+		return EIO;
+	}
+
 	/* The file's text. */
 	error = user_serialize(user, &text, &length);
 	if (error != 0)
@@ -377,6 +391,14 @@ ja_user_save_later(
 	struct kl_thread_options options;
 	int ready;
 	int error;
+
+	/* Refuses to overwrite a file that could not be read when opened. */
+	if (user->save_refused) {
+		if (user->load_error != 0)
+			return user->load_error;
+
+		return EIO;
+	}
 
 	/* The file's text. */
 	error = user_serialize(user, &text, &length);
@@ -440,6 +462,45 @@ ja_user_save_later(
 }
 
 /*
+ * Computes the serialized byte length of one entry ("reading /c0/.../\n")
+ * when it fits within remaining bytes without integer overflow.
+ */
+static bool
+user_entry_line_length(
+	const struct ja_user_entry *entry,
+	size_t remaining,
+	size_t *length)
+{
+	size_t reading_length;
+	size_t candidate_length;
+	size_t total;
+	size_t i;
+
+	/* Checks the reading and the three fixed separator bytes (" /" and "\n"). */
+	reading_length = strlen(entry->reading);
+	if (reading_length > remaining)
+		return false;
+
+	if (remaining - reading_length < 3U)
+		return false;
+
+	total = reading_length + 3U;
+
+	/* Adds each candidate and its trailing slash, refusing any overflow past remaining. */
+	for (i = 0; i < entry->candidate_count; i++) {
+		candidate_length = strlen(entry->candidates[i]);
+		if (candidate_length >= remaining - total)
+			return false;
+
+		total += candidate_length + 1U;
+	}
+
+	/* Succeeded: reports the exact line length that fits in remaining. */
+	*length = total;
+	return true;
+}
+
+/*
  * Makes the file's text: the header, then one line per reading, most
  * recent first.  Returns 0 with a text the caller frees, or ENOMEM.
  */
@@ -450,16 +511,17 @@ user_serialize(
 	size_t *length)
 {
 	const struct ja_user_entry **order;
-	char *line;
 	char *grown;
 	char *buffer;
-	size_t line_size;
 	size_t line_length;
+	size_t reading_length;
+	size_t candidate_length;
 	size_t capacity;
 	size_t used;
 	size_t count;
 	size_t i;
 	size_t j;
+	bool fits;
 
 	/* A dictionary that could not be opened has nothing to save. */
 	if (user->slots == NULL)
@@ -480,52 +542,75 @@ user_serialize(
 
 	qsort(order, count, sizeof(order[0]), user_compare_stamps);
 
-	/* Room for the longest line. */
-	line_size = JA_HEADWORD_MAX * 4U * 4U + JA_USER_CANDIDATES_MAX * (IME_CANDIDATE_MAX + 1U) + 8U;
-	line = malloc(line_size);
-	if (line == NULL) {
+	/* The text starts with the header. */
+	used = strlen(USER_HEADER);
+	if (used > JA_USER_SIZE_MAX) {
 		free(order);
-		return ENOMEM;
+		return EFBIG;
 	}
 
-	/* The text starts with the header. */
-	capacity = strlen(USER_HEADER) + 4096U;
+	capacity = used + 4096U;
+	if (capacity > JA_USER_SIZE_MAX)
+		capacity = JA_USER_SIZE_MAX;
+
 	buffer = malloc(capacity);
 	if (buffer == NULL) {
-		free(line);
 		free(order);
 		return ENOMEM;
 	}
-	used = strlen(USER_HEADER);
+
 	memcpy(buffer, USER_HEADER, used);
 
-	/* One line per reading, the buffer grown when a line does not fit. */
+	/* One line per reading, stopping before the file would exceed the size limit. */
 	for (i = 0; i < count; i++) {
-		line_length = 0;
-		line_length += (size_t)snprintf(line + line_length, line_size - line_length, "%s /", order[i]->reading);
-		for (j = 0; j < order[i]->candidate_count; j++)
-			line_length += (size_t)snprintf(line + line_length, line_size - line_length, "%s/", order[i]->candidates[j]);
-		line_length += (size_t)snprintf(line + line_length, line_size - line_length, "\n");
+		/* Measures the full line first so no write ever overflows the limit or buffer. */
+		fits = user_entry_line_length(order[i], JA_USER_SIZE_MAX - used, &line_length);
+		if (!fits)
+			break;
 
-		/* A line that does not fit doubles the buffer. */
-		if (used + line_length > capacity) {
-			capacity = (capacity + line_length) * 2U;
+		/* A line that does not fit grows the buffer up to the file size limit. */
+		if (line_length > capacity - used) {
+			if (capacity > JA_USER_SIZE_MAX / 2U) {
+				capacity = JA_USER_SIZE_MAX;
+			} else {
+				capacity = capacity * 2U;
+			}
+			if (capacity < used + line_length)
+				capacity = used + line_length;
+			if (capacity > JA_USER_SIZE_MAX)
+				capacity = JA_USER_SIZE_MAX;
+
 			grown = realloc(buffer, capacity);
 			if (grown == NULL) {
 				free(buffer);
-				free(line);
 				free(order);
 				return ENOMEM;
 			}
 			buffer = grown;
 		}
 
-		/* The line after the ones before it. */
-		memcpy(buffer + used, line, line_length);
-		used += line_length;
+		/* Writes the reading, each candidate in slashes, and the trailing newline. */
+		reading_length = strlen(order[i]->reading);
+		memcpy(buffer + used, order[i]->reading, reading_length);
+		used += reading_length;
+		buffer[used] = ' ';
+		used++;
+		buffer[used] = '/';
+		used++;
+
+		/* Writes each candidate followed by its slash. */
+		for (j = 0; j < order[i]->candidate_count; j++) {
+			candidate_length = strlen(order[i]->candidates[j]);
+			memcpy(buffer + used, order[i]->candidates[j], candidate_length);
+			used += candidate_length;
+			buffer[used] = '/';
+			used++;
+		}
+
+		buffer[used] = '\n';
+		used++;
 	}
 
-	free(line);
 	free(order);
 
 	/* Succeeded: the caller owns the text. */
@@ -690,47 +775,197 @@ user_writer_ready(
 }
 
 /*
+ * Reads up to size_max bytes of a regular file into a buffer with a
+ * terminating NUL, setting truncated when more bytes remain past size_max.
+ */
+static int
+user_read_file(
+	const char *path,
+	size_t size_max,
+	char **data,
+	size_t *size,
+	bool *truncated)
+{
+	struct stat status;
+	char *buffer;
+	char extra;
+	size_t want;
+	size_t done;
+	ssize_t count;
+	int descriptor;
+	int error;
+	bool is_directory;
+	bool regular;
+
+	*data = NULL;
+	*size = 0;
+	*truncated = false;
+
+	/* Opens the file for reading. */
+	descriptor = open(path, O_RDONLY);
+	if (descriptor < 0)
+		return errno;
+
+	/* Checks the file type and size before allocating a buffer. */
+	error = fstat(descriptor, &status);
+	if (error != 0) {
+		error = errno;
+		close(descriptor);
+		return error;
+	}
+
+	/* Refuses directories so a directory path never gets replaced. */
+	is_directory = S_ISDIR(status.st_mode);
+	if (is_directory) {
+		close(descriptor);
+		return EISDIR;
+	}
+
+	/* Refuses non-regular files and negative file sizes. */
+	regular = S_ISREG(status.st_mode);
+	if (!regular || status.st_size < 0) {
+		close(descriptor);
+		return EINVAL;
+	}
+
+	/* Caps the read at size_max bytes while keeping smaller allocations tight. */
+	want = size_max;
+	if ((unsigned long long)status.st_size <= (unsigned long long)size_max)
+		want = (size_t)status.st_size;
+
+	/* Refuses a limit that leaves no room for a terminating NUL. */
+	if (want == SIZE_MAX) {
+		close(descriptor);
+		return ENOMEM;
+	}
+
+	/* Allocates room for the bytes read and a terminating NUL. */
+	buffer = malloc(want + 1U);
+	if (buffer == NULL) {
+		close(descriptor);
+		return ENOMEM;
+	}
+
+	/* Reads up to want bytes, retrying after signals. */
+	done = 0;
+	while (done < want) {
+		count = read(descriptor, buffer + done, want - done);
+		if (count < 0) {
+			if (errno == EINTR)
+				continue;
+
+			error = errno;
+			free(buffer);
+			close(descriptor);
+			return error;
+		}
+
+		/* A file that became shorter while it was read is not taken for the whole of it. */
+		if (count == 0) {
+			free(buffer);
+			close(descriptor);
+			return EIO;
+		}
+
+		done += (size_t)count;
+	}
+
+	/* Probes one byte past size_max to know whether the file was truncated. */
+	if (done == size_max) {
+		for (;;) {
+			count = read(descriptor, &extra, 1U);
+			if (count < 0) {
+				if (errno == EINTR)
+					continue;
+
+				error = errno;
+				free(buffer);
+				close(descriptor);
+				return error;
+			}
+
+			/* Marks the read as truncated when any byte follows size_max. */
+			if (count > 0)
+				*truncated = true;
+
+			break;
+		}
+	}
+
+	/* Closes the file descriptor. */
+	close(descriptor);
+
+	/* Succeeded: the caller owns the bytes read. */
+	buffer[done] = '\0';
+	*data = buffer;
+	*size = done;
+	return 0;
+}
+
+/*
  * Reads the file's lines into the table; the first line is the newest.
  */
 static int
 user_load(
 	struct ja_user *user)
 {
-	struct ja_dict file;
+	char *data;
+	size_t size;
 	size_t position;
 	size_t end;
+	size_t line_length;
 	size_t lines;
 	uint64_t stamp;
+	bool truncated;
 	int error;
 
-	/* Reads the file; a missing or unreadable file leaves the table empty. */
-	error = ja_dict_load(&file, user->path, JA_USER_SIZE_MAX);
-	if (error == ENOMEM)
+	/* Reads up to the size limit; a missing file starts empty and writable. */
+	error = user_read_file(user->path, JA_USER_SIZE_MAX, &data, &size, &truncated);
+	if (error == ENOENT)
+		return 0;
+
+	/* Reports any read failure other than a missing file so saving stays disabled. */
+	if (error != 0)
 		return error;
 
-	if (error != 0)
+	/* Discards an incomplete trailing line when the file exceeded the limit. */
+	if (truncated) {
+		while (size > 0U && data[size - 1U] != '\n')
+			size--;
+	}
+
+	/* Leaves the table empty when no complete bytes remain. */
+	if (size == 0U) {
+		free(data);
 		return 0;
+	}
 
 	/* Counts the lines so that the first gets the newest stamp. */
 	lines = 1;
-	for (position = 0; position < file.size; position++) {
-		if (file.data[position] == '\n')
+	for (position = 0; position < size; position++) {
+		if (data[position] == '\n')
 			lines++;
 	}
 
 	/* Adds each line in turn. */
 	stamp = lines;
 	position = 0;
-	while (position < file.size) {
+	while (position < size) {
 		end = position;
-		while (end < file.size && file.data[end] != '\n')
+		while (end < size && data[end] != '\n')
 			end++;
 
+		/* Strips a trailing carriage return before checking for empty or comment lines. */
+		line_length = end - position;
+		if (line_length != 0U && data[position + line_length - 1U] == '\r')
+			line_length--;
+
 		/* Comments and empty lines hold no entry. */
-		if (end != position && file.data[position] != ';') {
-			error = user_parse_line(user, file.data + position, end - position, stamp);
+		if (line_length != 0U && data[position] != ';') {
+			error = user_parse_line(user, data + position, line_length, stamp);
 			if (error == ENOMEM) {
-				ja_dict_free(&file);
+				user->stamp = lines;
+				free(data);
 				return error;
 			}
 
@@ -743,7 +978,7 @@ user_load(
 	}
 
 	user->stamp = lines;
-	ja_dict_free(&file);
+	free(data);
 
 	/* Succeeded: what the file held is in the table. */
 	return 0;
@@ -759,11 +994,14 @@ user_parse_line(
 	size_t length,
 	uint64_t stamp)
 {
+	struct ja_user_entry *slot;
 	struct ja_user_entry *entry;
 	size_t space;
 	size_t start;
 	size_t end;
+	size_t added;
 	bool storable;
+	bool readable;
 	int error;
 
 	/* A carriage return at the end is not part of the line. */
@@ -775,37 +1013,52 @@ user_parse_line(
 	while (space < length && line[space] != ' ')
 		space++;
 
-	if (space == 0U || space + 2U >= length)
+	if (space == 0U || length < 3U || space >= length - 2U)
 		return EINVAL;
 
 	if (line[space + 1U] != '/' || line[length - 1U] != '/')
 		return EINVAL;
 
-	storable = user_is_storable(line, space);
+	storable = user_is_storable(line, space, true);
 	if (!storable)
 		return EINVAL;
 
-	/* Finds or makes the reading's entry. */
-	error = user_insert(user, line, space, stamp, &entry);
-	if (error != 0)
-		return error;
-
-	/* Adds each candidate in the file's order. */
+	/* Adds each readable candidate in the file's order, inserting the reading on the first one. */
+	entry = NULL;
+	added = 0;
 	start = space + 2U;
 	while (start < length) {
 		end = start;
 		while (end < length && line[end] != '/')
 			end++;
 
-		/* An empty candidate adds nothing. */
-		if (end > start) {
+		/* Skips empty candidates and candidates that cannot be kept; an annotation or a space stays part of one. */
+		readable = user_is_readable(line + start, end - start);
+		if (readable) {
+			/* Finds or makes the reading's entry on the first valid candidate. */
+			if (entry == NULL) {
+				slot = user_slot(user, line, space);
+				if (slot->reading == NULL && user->entry_count >= JA_USER_ENTRIES_MAX)
+					return 0;
+
+				error = user_insert(user, line, space, stamp, &entry);
+				if (error != 0)
+					return error;
+			}
+
 			error = user_add_candidate(entry, line + start, end - start, false);
 			if (error == ENOMEM)
 				return error;
+
+			added++;
 		}
 
 		start = end + 1U;
 	}
+
+	/* Discards a line that left no candidate. */
+	if (added == 0U)
+		return EINVAL;
 
 	/* Succeeded: the line is in the table. */
 	return 0;
@@ -1024,26 +1277,62 @@ user_free_entry(
 
 /*
  * Tells whether a text can be a reading or a candidate in the file: not
- * empty, not too long, and without the characters that separate them.
+ * empty, not too long, and without line separators or control characters
+ * (a tab is allowed only in a reading, where it separates a left word).
  */
 static bool
 user_is_storable(
 	const char *text,
-	size_t length)
+	size_t length,
+	bool allow_tab)
 {
+	unsigned char byte;
 	size_t i;
 
 	/* An empty text, or one longer than a candidate. */
 	if (length == 0U || length >= IME_CANDIDATE_MAX)
 		return false;
 
-	/* The separators of the file's lines. */
+	/* Refuses line separators and ASCII control characters. */
 	for (i = 0; i < length; i++) {
-		if (text[i] == '/' || text[i] == ';' || text[i] == '\n' || text[i] == '\r' || text[i] == ' ' || text[i] == '\0')
+		byte = (unsigned char)text[i];
+		if (byte == '/' || byte == ';' || byte == ' ' || byte == 0x7fU)
+			return false;
+
+		if (byte < 0x20U && (!allow_tab || byte != '\t'))
 			return false;
 	}
 
 	/* The text can be written as it is. */
+	return true;
+}
+
+/*
+ * Tells whether a candidate read from the file can be kept: not empty, not
+ * too long, and without control characters.  An annotation after a
+ * semicolon and spaces, which a file written by hand or by another SKK
+ * program may hold, are kept as they are, and are written back.
+ */
+static bool
+user_is_readable(
+	const char *text,
+	size_t length)
+{
+	unsigned char byte;
+	size_t i;
+
+	/* An empty text, or one longer than a candidate. */
+	if (length == 0U || length >= IME_CANDIDATE_MAX)
+		return false;
+
+	/* Refuses ASCII control characters. */
+	for (i = 0; i < length; i++) {
+		byte = (unsigned char)text[i];
+		if (byte < 0x20U || byte == 0x7fU)
+			return false;
+	}
+
+	/* The candidate can be written back as it is. */
 	return true;
 }
 

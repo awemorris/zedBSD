@@ -29,8 +29,9 @@
 
 #include <stddef.h>
 
-/* The most SM75 instructions one IR instruction becomes, and the end of the program (EXIT, BRA and the padding). */
+/* The most SM75 instructions one IR instruction becomes, a compute program's start, and the end of the program (EXIT, BRA and the padding). */
 #define NVRTX_SM75_EXPANSION		40U
+#define NVRTX_SM75_START		20U
 #define NVRTX_SM75_TAIL			10U
 
 /* The instructions in one 128-byte line of code, to which the program is padded. */
@@ -299,6 +300,10 @@ nvrtx_sm75_compile_ir_sm(
 	/* A fragment program's 1 / w first. */
 	if (error == 0)
 		error = nvrtx_sm75_prologue(&lowering);
+
+	/* A compute program's shared memory starts at zero. */
+	if (error == 0)
+		error = nvrtx_sm75_clear_shared(&lowering);
 
 	/* Lowers every instruction in order. */
 	for (index = 0U; error == 0 && index < ir->instruction_count; index++) {
@@ -628,8 +633,8 @@ nvrtx_sm75_prepare(
 	if (error != 0)
 		return error;
 
-	/* The code: every instruction's largest expansion and the end. */
-	lowering->capacity = ir->instruction_count * NVRTX_SM75_EXPANSION + NVRTX_SM75_TAIL;
+	/* The code: the start, every instruction's largest expansion and the end. */
+	lowering->capacity = NVRTX_SM75_START + ir->instruction_count * NVRTX_SM75_EXPANSION + NVRTX_SM75_TAIL;
 	binary->code = kern_calloc(lowering->capacity, NVRTX_SM75_INSTRUCTION_BYTES);
 	if (binary->code == NULL)
 		return ENOMEM;

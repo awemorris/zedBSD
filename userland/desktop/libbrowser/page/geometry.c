@@ -907,6 +907,51 @@ page_frame_seen(
 }
 
 /*
+ * Moves a rectangle in the viewport of the frame of another agent that an
+ * iframe element shows (layout units) to where the page draws it: into the
+ * iframe's content box, under the transforms of the box and what is around
+ * it, and by the place of the iframe's document.  The page is not laid out;
+ * returns 0 (the rectangle untouched) when the box has no place in the last
+ * layout.
+ */
+int
+page_frame_rect(
+	struct page *page,
+	struct dom_element *element,
+	struct layout_rect *rect)
+{
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	layout_unit left;
+	layout_unit top;
+	layout_unit origin_x;
+	layout_unit origin_y;
+	int found;
+	int placed;
+
+	/* The layout of the iframe's document and the iframe's box in it. */
+	found = page_frame_tree(page, element->node.document, &tree, &left, &top);
+	if (!found)
+		return 0;
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL)
+		return 0;
+	placed = page_box_content_origin(tree, box, &element->node, &origin_x, &origin_y);
+	if (!placed)
+		return 0;
+
+	/* The rectangle in the box's content, as the painting maps the box, on the page. */
+	rect->x += origin_x;
+	rect->y += origin_y;
+	geometry_scale_rect(box, rect);
+	rect->x += left;
+	rect->y += top;
+
+	/* Succeeded: the rectangle is in the page's coordinates. */
+	return 1;
+}
+
+/*
  * Finds how an IntersectionObserver's targets meet its root for bind_host.intersections: each target's border
  * box cut by the clipping boxes between it and the root (as the painting clips it), then by the root's rectangle
  * grown by the margins.  Coordinates are those of the document's viewport.
@@ -6384,6 +6429,12 @@ geometry_root_flow(
 	int is_body;
 	int error;
 
+	/* Containment on the root element stops writing-mode and direction propagation from the body. */
+	if (style->contain != 0 ||
+	    style->container_type != CSS_CONTAINER_NORMAL ||
+	    style->content_visibility != 0)
+		return 0;
+
 	/* The children's styles (on the heap: they are large). */
 	child_style = malloc(sizeof(*child_style));
 	if (child_style == NULL)
@@ -6408,10 +6459,18 @@ geometry_root_flow(
 			break;
 		}
 
-		/* The first body's flow is the root's. */
-		is_body = vm_string_equal_ascii(element->local_name, "body");
+		/* Only an HTML body child supplies the root's flow. */
+		is_body = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY);
 		if (!is_body)
 			continue;
+
+		/* Containment on the first HTML body stops writing-mode and direction propagation. */
+		if (child_style->contain != 0 ||
+		    child_style->container_type != CSS_CONTAINER_NORMAL ||
+		    child_style->content_visibility != 0)
+			break;
+
+		/* Copies the body's writing mode and direction onto the root style. */
 		style->writing_mode = child_style->writing_mode;
 		style->writing_sideways = child_style->writing_sideways;
 		style->direction = child_style->direction;

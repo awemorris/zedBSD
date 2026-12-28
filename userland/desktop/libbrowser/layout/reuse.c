@@ -982,6 +982,10 @@ layout_reuse_take(
 	if ((element->node.change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U)
 		return NULL;
 
+	/* Nor a scrolled HTML body: the containment of its parent alone decides whether it scrolls itself. */
+	if ((element->scroll_x != 0.0 || element->scroll_y != 0.0) && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY))
+		return NULL;
+
 	/* Not one in a shadow tree: the marks there do not tell of what its slots show, which changes on the host. */
 	if (dom_tree_root(&element->node) != &document->node)
 		return NULL;
