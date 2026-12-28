@@ -14,7 +14,8 @@
  * knows how verbs and adjectives end; ja-segment.c splits a reading into
  * segments and lists each one's candidates; ja-model.c reads the table of
  * words and of what it costs for one to follow another; ja-lattice.c splits
- * and lists candidates through that table; ja-engine.c holds what is being
+ * and lists candidates through that table; ja-convert.c joins the table and
+ * the dictionaries for the engine; ja-engine.c holds what is being
  * composed and the operations on it, ja-edit.c those on one character or
  * segment and the forms, and ja-undo.c keeps the commits that can be taken
  * back; ja-keys.c binds keys to those operations.  Only ja-keys.c knows
@@ -304,6 +305,17 @@ struct ja_segment {
 };
 
 /*
+ * How a span of a split was made: from the dictionaries alone, from the
+ * table of words, or from everyday words of the dictionaries kept ahead of
+ * the table.
+ */
+enum ja_span_source {
+	JA_SPAN_DICTIONARY,
+	JA_SPAN_TABLE,
+	JA_SPAN_EVERYDAY
+};
+
+/*
  * A span of a split, as the segmenter hands it back.  A split through the
  * table of words also gives the numbers of its first and last words.
  */
@@ -312,6 +324,7 @@ struct ja_span {
 	size_t end;
 	uint32_t first_lexeme;
 	uint32_t last_lexeme;
+	uint8_t source;
 };
 
 /*
@@ -324,8 +337,24 @@ struct ja_left {
 	const char *surface;
 };
 
+/*
+ * The word left of the first segment, kept after a part of the composition
+ * was committed and cleared when the composition ends.
+ */
+struct ja_core_left {
+	bool present;
+	uint32_t lexeme;
+	char surface[IME_CANDIDATE_MAX];
+};
+
 /* The lattice of one table of words and its working memory; only ja-lattice.c sees inside. */
 struct ja_lattice;
+
+/* The conversion state over a table of words and its working memory; only ja-convert.c sees inside. */
+struct ja_convert;
+
+/* The thread handle that touches the table's pages away from the keys. */
+struct kl_thread;
 
 /*
  * How a word of the table is written: a string of the table, the reading
@@ -428,7 +457,8 @@ struct ja_undo_segment {
  * the commit left of that segment at the front of the composition, which
  * must still be there unchanged for the commit to be taken back.  A
  * composition committed without a conversion has no segments.  given is the
- * text the application was given.
+ * text the application was given.  left is the word before the first
+ * segment before the commit.
  */
 struct ja_undo_record {
 	struct ja_unit units[JA_UNITS_MAX];
@@ -441,6 +471,7 @@ struct ja_undo_record {
 	size_t segment_count;
 	size_t shown_length;
 	size_t given_length;
+	struct ja_core_left left;
 };
 
 /*
@@ -480,6 +511,10 @@ struct ja_core {
 	bool has_supplement;
 	struct ja_user user;
 	struct ja_lexicon lexicon;
+	struct ja_model model;
+	struct ja_convert *convert;
+	struct kl_thread *touch_thread;
+	struct ja_core_left left;
 	struct ja_predict_index indexes[2];
 	size_t index_count;
 	bool indexed;
@@ -505,6 +540,7 @@ struct ja_core {
 	int system_error;
 	int supplement_error;
 	int user_error;
+	int model_error;
 };
 
 /* ja-kana.c */
@@ -586,9 +622,17 @@ bool ja_lattice_split(struct ja_lattice *lattice, const struct ja_text *text, si
 void ja_lattice_candidates(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, uint32_t right, const struct ja_user *chosen, size_t limit, struct ja_segment *segment);
 void ja_lattice_describe(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, size_t index);
 
+/* ja-convert.c */
+int ja_convert_open(struct ja_convert **convert, const struct ja_model *model);
+void ja_convert_free(struct ja_convert *convert);
+size_t ja_convert_split(struct ja_core *core, const struct ja_text *text, size_t start, const struct ja_left *left, struct ja_span *spans, size_t max);
+void ja_convert_candidates(struct ja_core *core, const struct ja_text *text, enum ja_span_source source, const struct ja_left *left, uint32_t right, size_t limit, struct ja_segment *segment);
+void ja_convert_left(const struct ja_core *core, size_t index, struct ja_left *left, char *buffer);
+
 /* ja-engine.c */
 int ja_core_open(struct ja_core *core, const struct ja_config *config);
 void ja_core_close(struct ja_core *core);
+void ja_core_touch_model(struct ja_core *core);
 bool ja_core_composing(const struct ja_core *core);
 bool ja_core_type(struct ja_core *core, char letter);
 bool ja_core_type_literal(struct ja_core *core, char letter);
@@ -621,6 +665,7 @@ size_t ja_engine_segment_text(const struct ja_core *core, const struct ja_segmen
 void ja_engine_flush_romaji(struct ja_core *core);
 void ja_engine_remove_unit(struct ja_core *core, size_t at);
 void ja_engine_fill_segment(struct ja_core *core, const struct ja_text *text, size_t index, size_t start, size_t end);
+void ja_engine_set_left(struct ja_core *core, uint32_t lexeme, const char *surface, size_t length);
 uint32_t ja_engine_half_mark(uint32_t code);
 
 /* ja-undo.c: each commit is recorded between ja_undo_begin and ja_undo_end. */

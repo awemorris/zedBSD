@@ -192,19 +192,22 @@ struct ime_engine {
 };
 
 /*
- * Where the Japanese engine finds its dictionaries.
+ * Where the Japanese engine finds its dictionaries and its optional table
+ * of words.
  *
  * The user dictionary is read at start and rewritten when the engine is
- * told to save and when it is destroyed, not at each learned choice
- * (BUG-143); the supplement is optional (NULL for none) and is looked in
- * before the system dictionary.  Without one, the system dictionary may be
- * the system's own file of two parts (SKK-JISYO.ja), whose first part is
- * the supplement; the input method gives that one file alone.
+ * told to save and when it is destroyed, not at each learned choice; the
+ * supplement is optional (NULL for none) and is looked in before the system
+ * dictionary.  Without one, the system dictionary may be the system's own
+ * file of two parts (SKK-JISYO.ja), whose first part is the supplement; the
+ * input method gives that one file alone.  model is optional (NULL for
+ * none) and names the table of words.
  */
 struct ja_config {
 	const char *system_dictionary;
 	const char *supplement_dictionary;
 	const char *user_dictionary;
+	const char *model;
 };
 
 void ime_output_clear(struct ime_output *out);
@@ -212,6 +215,8 @@ int ime_output_append_commit(struct ime_output *out, const char *text, size_t le
 
 int ime_direct_create(struct ime_engine *engine);
 int ja_engine_create(struct ime_engine *engine, const struct ja_config *config);
+int ja_engine_model_error(const struct ime_engine *engine);
+void ja_engine_touch_model(struct ime_engine *engine);
 int zh_engine_create(struct ime_engine *engine);
 
 #endif
