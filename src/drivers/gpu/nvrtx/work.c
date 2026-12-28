@@ -2421,9 +2421,14 @@ work_spaces_fault(
 	size_t table;
 	size_t index;
 
-	/* Nothing to show without a report on this channel. */
+	/*
+	 * Nothing to show without a report on this channel; others' reports, or
+	 * one the stop could not read, may still hold the fault.
+	 */
 	if (gpu->rc_notices == notices || gpu->rc_last_chid != channel->chid) {
-		nvrtx_stage_mark("spaces-test (2): no fault reported");
+		nvrtx_stage_mark("spaces-test (2): no report on this channel (%u since it began, last on %u)",
+		    (unsigned)(gpu->rc_notices - notices),
+		    (unsigned)gpu->rc_last_chid);
 		return;
 	}
 
