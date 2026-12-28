@@ -1068,7 +1068,10 @@ the reach of the path.  Each step builds and is checked on its own.
   ring (the unsent ones go in order by themselves).  An acknowledgement
   that stops in the middle of an entry the go-back-N had made unsent
   counts the entry as sent, and what is left of it goes at once from
-  `SND.UNA`, as the timer's resend, rather than waiting for the timeout.  With RACK on a partial acknowledgement resends the new oldest only
+  `SND.UNA`, as the timer's resend, rather than waiting for the timeout.  So
+  does what is left of an entry resent in the recovery: one cut to a smaller
+  segment size, whose later piece is lost, is never SACKed whole, and nothing
+  sent after it need show the loss.  With RACK on a partial acknowledgement resends the new oldest only
   when it is marked lost.  SetPipe counts a lost entry as out of the
   network.  Each send also takes the connection's next send number
   (`tx_order`), which breaks RACK's ties between equal send times: a resend
