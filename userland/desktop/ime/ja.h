@@ -54,13 +54,6 @@
 #define JA_UNDO_MAX		8U
 
 /*
- * The most bytes shown after a commit is taken back.  An application may
- * keep no more of what is being composed, and would lose the rest when the
- * focus moves.
- */
-#define JA_UNDO_SHOWN_MAX	255U
-
-/*
  * The numbers every table of words gives the same meaning: the word that
  * stands for one the table does not have, and that word's class.
  */
