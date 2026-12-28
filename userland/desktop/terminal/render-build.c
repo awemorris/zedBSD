@@ -17,6 +17,8 @@
 
 #include "terminal.h"
 
+#include "../artwork/compose.h"
+
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -562,10 +564,11 @@ build_range_add(
 
 /*
  * Writes the vertices of the input method's text being composed: from the
- * cursor's cell rightward, a wide character over two cells, on the
- * selection's background with the segment being converted in reverse, cut
- * at the right edge of the grid.  The cursor's block is drawn over.  An
- * input method's cursor (preedit_begin equal to preedit_end) is a thin bar
+ * cursor's cell rightward, a wide character over two cells, on a tinted
+ * ground with the segment being converted on a deeper one
+ * (artwork/compose.h; the high-contrast theme keeps the selection's
+ * background and reverse), cut at the right edge of the grid.  The cursor's
+ * block is drawn over.  An input method's cursor (no segment) is a thin bar
  * before the character it is at, or after the last.
  * Returns where the next quad goes.
  */
@@ -579,6 +582,9 @@ build_preedit(
 	int first_row,
 	int last_row)
 {
+	const struct terminal_theme *theme;
+	const struct ka_compose_colors *colors;
+	struct ka_compose_range range;
 	const float *start;
 	uint32_t codepoint;
 	uint32_t foreground;
@@ -594,6 +600,7 @@ build_preedit(
 	int in_segment;
 	int wide;
 	int caret_found;
+	int contrast;
 	float caret_width;
 	float x;
 	float y;
@@ -615,6 +622,12 @@ build_preedit(
 		column = screen->cursor_column;
 	}
 
+	/* The segment being converted or the cursor, and the colours: the composed text's set for the theme's text, or the high-contrast theme's own. */
+	ka_compose_range_of(window->preedit, strlen(window->preedit), window->preedit_begin, window->preedit_end, &range);
+	theme = terminal_build_theme(window);
+	colors = ka_compose_colors_of(ka_compose_light(theme->foreground));
+	contrast = theme == &build_themes[TERMINAL_THEME_CONTRAST];
+
 	/* Each character, from there, while it fits the grid and the vertex buffer. */
 	start = build->vertices;
 	at = 0U;
@@ -622,19 +635,14 @@ build_preedit(
 	caret_column = column;
 	while (window->preedit[at] != '\0') {
 		/* Where the input method's cursor is, when this character is at it. */
-		if (window->preedit_begin >= 0 &&
-		    window->preedit_end == window->preedit_begin &&
-		    at == (size_t)window->preedit_begin) {
+		if (range.caret && at == range.begin) {
 			caret_found = 1;
 			caret_column = column;
 		}
 
 		/* The character, and where the next one starts. */
 		in_segment = 0;
-		if (window->preedit_begin >= 0 &&
-		    window->preedit_end > window->preedit_begin &&
-		    at >= (size_t)window->preedit_begin &&
-		    at < (size_t)window->preedit_end)
+		if (range.focused && at >= range.begin && at < range.end)
 			in_segment = 1;
 		codepoint = build_text_next(window->preedit, &at, &marks);
 
@@ -656,13 +664,19 @@ build_preedit(
 		/* The glyph: two slots for a wide character, with its combining characters over it. */
 		slot = build_slot(font, codepoint, marks, cells);
 
-		/* The segment being converted in reverse, the rest on the selection's background. */
-		if (in_segment) {
-			foreground = terminal_build_theme(window)->background;
-			background = terminal_build_theme(window)->foreground;
+		/* The segment being converted stands out from the rest of the composed text. */
+		if (contrast && in_segment) {
+			foreground = theme->background;
+			background = theme->foreground;
+		} else if (contrast) {
+			foreground = theme->foreground;
+			background = theme->selection;
+		} else if (in_segment) {
+			foreground = colors->focus_ink & 0xffffffU;
+			background = colors->focus_ground & 0xffffffU;
 		} else {
-			foreground = terminal_build_theme(window)->foreground;
-			background = terminal_build_theme(window)->selection;
+			foreground = colors->ink & 0xffffffU;
+			background = colors->ground & 0xffffffU;
 		}
 
 		/* The character's quad, and the next cell. */
@@ -672,10 +686,7 @@ build_preedit(
 	}
 
 	/* The cursor after the last character, when the whole text was walked. */
-	if (window->preedit_begin >= 0 &&
-	    window->preedit_end == window->preedit_begin &&
-	    window->preedit[at] == '\0' &&
-	    at == (size_t)window->preedit_begin) {
+	if (range.caret && window->preedit[at] == '\0' && at == range.begin) {
 		caret_found = 1;
 		caret_column = column;
 	}
@@ -688,7 +699,9 @@ build_preedit(
 		if (caret_column >= screen->columns)
 			x -= caret_width;
 		slot = terminal_font_slot(font, ' ');
-		foreground = terminal_build_theme(window)->foreground;
+		foreground = colors->ink & 0xffffffU;
+		if (contrast)
+			foreground = theme->foreground;
 		vertex = build_quad(vertex, font, x, y, caret_width, (float)font->cell_height, slot, foreground, foreground);
 	}
 

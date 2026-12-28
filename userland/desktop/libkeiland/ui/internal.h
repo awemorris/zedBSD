@@ -15,6 +15,8 @@
 
 #include <keiland/keiland.h>
 
+#include "userland/desktop/artwork/compose.h"
+
 struct wl_display;
 struct wl_registry;
 struct wl_event_queue;
@@ -345,8 +347,50 @@ size_t keiui_edit_word(const char *text, size_t length, size_t at, int forward);
 /* Ties a window's input to its window for the clipboard (text-input.c, which links the window's calls). */
 void keiui_ui_set_window(struct kl_ui *ui, struct kl_window *window, void (*copy)(struct kl_window *, const char *, size_t), size_t (*paste)(struct kl_window *, char *, size_t));
 
-/* Reports the text being composed for a widget, or NULL; a widget drawn without the focus drops it (ui.c). */
-const char *keiui_ui_preedit(struct kl_ui *ui, uint32_t id, uint32_t index, int focused, int32_t *begin, int32_t *end);
+/* Reports the text being composed for a widget, with its cursor's or segment's range, or NULL; a widget drawn without the focus drops it (ui.c). */
+const char *keiui_ui_preedit(struct kl_ui *ui, uint32_t id, uint32_t index, int focused, struct ka_compose_range *range);
+
+/*
+ * Draws part of a line's characters (the bytes from to to) over a ground of
+ * composed text: the ground across the part, from y down height, and the
+ * line's characters in the ink, clipped to it.  x and baseline are where the
+ * whole line was drawn.
+ */
+static inline void
+keiui_compose_draw(
+	const struct kl_style *style,
+	const char *text,
+	size_t length,
+	int x,
+	int baseline,
+	int y,
+	int height,
+	size_t from,
+	size_t to,
+	uint32_t ground,
+	uint32_t ink,
+	unsigned size)
+{
+	struct kl_rect part;
+	int left;
+	int right;
+
+	/* Where the part stands across. */
+	left = kl_text_width(style->text, text, from, size, 0);
+	right = kl_text_width(style->text, text, to, size, 0);
+	if (right <= left)
+		return;
+
+	/* The ground, then the line over it, only within the part. */
+	part.x = x + left;
+	part.y = y;
+	part.width = right - left;
+	part.height = height;
+	kl_canvas_clip_push(style->canvas, &part);
+	kl_canvas_fill(style->canvas, &part, ground);
+	(void)kl_text_draw(style->text, style->canvas, x, baseline, text, length, size, 0, ink);
+	kl_canvas_clip_pop(style->canvas);
+}
 
 /* Notes that the focused widget being drawn takes text from an input method, with its caret's rectangle in the window, whether it is secret, and its text with the caret's and the anchor's offsets (NULL for none; never kept for a secret one) (ui.c). */
 void keiui_ui_text_caret(struct kl_ui *ui, const struct kl_rect *caret, int secret, const char *text, size_t cursor, size_t anchor);
