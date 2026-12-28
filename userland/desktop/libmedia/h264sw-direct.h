@@ -114,4 +114,26 @@ void h264sw_direct_setup(struct h264sw_direct *direct, const struct h264sw_refli
  */
 int h264sw_direct_quadrant(struct h264sw_slice_ctx *ctx, unsigned quadrant);
 
+/*
+ * Derives the motion of all four 8x8 quadrants of the current macroblock
+ * in direct mode (8.4.1.2), for B_Skip and B_Direct_16x16.
+ *
+ * Writes the same motion in ctx->n.current->motion and sets the same
+ * four bits (0..3) in ctx->n.current->direct as calling
+ * h264sw_direct_quadrant for quadrants 0..3 in order, while performing
+ * the context checks, the spatial neighbour derivation and the reference
+ * picture lookup once for the whole macroblock.
+ *
+ * When uniform is not NULL, *uniform receives 1 when the derivation
+ * proved that all sixteen 4x4 blocks share one motion (same reference
+ * lists, reference indices, reference frames and motion vectors), and 0
+ * when they differ or were not checked (temporal mode).
+ *
+ * Returns 0, or EINVAL when the derivation cannot proceed (missing
+ * context or co-located frame, empty reference list, or an out-of-range
+ * reference index); nothing is written on a refused spatial macroblock
+ * or a context check failure.
+ */
+int h264sw_direct_macroblock(struct h264sw_slice_ctx *ctx, int *uniform);
+
 #endif

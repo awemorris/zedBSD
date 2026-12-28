@@ -333,7 +333,7 @@ static int script_settle_rounds(struct page *page, double budget);
 static int script_requests_waiting(const struct page *page);
 static int page_fire_load_events(struct page *page);
 static void script_layout_fonts(struct page *page);
-static int script_needs_layout(struct page *page, int frames_too);
+static int script_needs_layout(struct page *page, int frames_too, int allow_control_only);
 static int script_prefetched_same_sheet(const struct page *page, const struct page_prefetched *entry);
 static void script_console(void *context, int level, const char *text, size_t length);
 static void script_time(void *context, const char *name, int known_inline, int64_t microseconds);
@@ -2109,7 +2109,9 @@ page_start_scripts(
 	host.animation_time = page_animation_time;
 	host.animation_elapsed = page_animation_elapsed;
 	host.css_animations = page_css_animations;
+	host.css_animation_sync = page_css_animation_sync;
 	host.css_animation_control = page_css_animation_control;
+	host.css_transition_endpoints = page_css_transition_endpoints;
 	host.script_animation = page_script_animation;
 	host.transition_change = page_transition_change;
 	host.view_transition_time_of = page_view_transition_time_of;
@@ -8282,18 +8284,25 @@ script_requests_waiting(
 static int
 script_needs_layout(
 	struct page *page,
-	int frames_too)
+	int frames_too,
+	int allow_control_only)
 {
 	uint64_t frames;
+	uint32_t generation;
 	int pending;
 
 	/* A page never laid out needs it. */
 	if (!page->laid_out)
 		return 1;
 
-	/* A change since the layout. */
-	if (page->laid_out_generation != page_generation(page))
-		return 1;
+	/* A change since the layout, optionally allowing changes caused solely by animation control operations. */
+	generation = page_generation(page);
+	if (page->laid_out_generation != generation) {
+		if (!allow_control_only ||
+		    !page->motions_control_clean ||
+		    page->motions_control_generation != generation)
+			return 1;
+	}
 	if (page->laid_out_visits != page->visits_generation)
 		return 1;
 
@@ -8340,7 +8349,7 @@ int
 page_needs_layout(
 	struct page *page)
 {
-	return script_needs_layout(page, 1);
+	return script_needs_layout(page, 1, 0);
 }
 
 /* Tells whether the boxes of the page's own document may have changed since the page was laid out (a frame's document aside). */
@@ -8348,7 +8357,30 @@ int
 page_needs_layout_boxes(
 	struct page *page)
 {
-	return script_needs_layout(page, 0);
+	return script_needs_layout(page, 0, 0);
+}
+
+/*
+ * Tells whether the page needs a layout flush before reading CSS animation state.
+ *
+ * Returns 0 when the layout is clean or dirty solely because of CSS animation
+ * control operations applied since the last clean layout; returns 1 otherwise.
+ */
+int
+page_needs_layout_for_motions(
+	struct page *page)
+{
+	int needed;
+
+	/* Evaluates layout staleness while treating control-only document generations as clean. */
+	needed = script_needs_layout(page, 0, 1);
+
+	/* Reports whether a layout flush is required. */
+	if (needed != 0)
+		return 1;
+
+	/* Succeeded: no layout flush is needed before reading motion state. */
+	return 0;
 }
 
 /* Writes a console line to the embedder's console, or to standard error. */

@@ -282,6 +282,9 @@ page_sheets_add(
 	page->styling++;
 	page->styled_sheets = page->sheets_generation;
 
+	/* Starts tracking which @font-face rules this gathering pass meets. */
+	page_fonts_gather_begin(page);
+
 	/* The document's sheets in tree order, then the constructed ones it adopted, those of the shadow trees too. */
 	memset(&gathering, 0, sizeof(gathering));
 	gathering.page = page;
@@ -297,6 +300,9 @@ page_sheets_add(
 	wb_vector_release(&gathering.pending);
 	if (error != 0)
 		return error;
+
+	/* Reconciles the document's active web font list with what this pass met. */
+	(void)page_fonts_gather_end(page, page->document);
 
 	/* The custom properties the page's scripts registered come last: such a registration wins over an @property rule. */
 	if (page->window != NULL && page->window->document == page->document) {

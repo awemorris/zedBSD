@@ -24,6 +24,12 @@
 #define DIRECT_MV_MIN (-32768)
 #define DIRECT_MV_MAX 32767
 
+/* The direct bit mask of all four 8x8 quadrants of a macroblock. */
+#define DIRECT_QUADRANT_ALL 0x0fU
+
+/* The bit mask of all sixteen 4x4 blocks of a macroblock. */
+#define DIRECT_BLOCK_ALL 0xffffU
+
 /*
  * The luma4x4BlkIdx of the co-located macroblock whose vector stands for
  * a whole 8x8 quadrant when direct_8x8_inference_flag is 1, by mbPartIdx.
@@ -55,10 +61,15 @@ static int64_t direct_floor_shift(int64_t value, unsigned shift);
 static int direct_clip(int value, int low, int high);
 static int16_t direct_clamp_mv(int value);
 static int direct_min_positive(int first, int second);
+static int direct_check(const struct h264sw_slice_ctx *ctx);
 static int direct_colocated(const struct h264sw_slice_ctx *ctx, unsigned blk, struct direct_col *colocated);
+static int direct_col_zero_list(const struct h264sw_motion *col, unsigned quadrant);
+static int direct_col_block_zero(const struct h264sw_motion *col, unsigned list, unsigned blk);
+static void direct_write_mb(struct h264sw_motion *motion, const int ref_idx[2], const uint32_t ref_id[2], const int16_t mv_x[2], const int16_t mv_y[2], unsigned zero_mask);
 static int direct_neighbour_ref(const struct h264sw_mvpred_abc *abc, unsigned index, unsigned list);
 static void direct_spatial_prepare(struct h264sw_slice_ctx *ctx);
 static int direct_ref_id(const struct h264sw_slice_ctx *ctx, unsigned list, int ref_idx, uint32_t *ref_id);
+static int direct_mb_spatial(struct h264sw_slice_ctx *ctx, int inference, int *uniform);
 static int direct_quadrant_spatial(struct h264sw_slice_ctx *ctx, unsigned quadrant, int inference);
 static int direct_quadrant_temporal(struct h264sw_slice_ctx *ctx, unsigned quadrant, int inference);
 
@@ -180,34 +191,13 @@ h264sw_direct_quadrant(
 	int inference;
 	int error;
 
-	/* Refuses a missing context and the parts of it that the derivation reads. */
-	if (ctx == NULL)
-		return EINVAL;
-	if (ctx->picture == NULL)
-		return EINVAL;
-	if (ctx->picture->sps == NULL)
-		return EINVAL;
-	if (ctx->header == NULL)
-		return EINVAL;
-	if (ctx->n.current == NULL)
-		return EINVAL;
+	/* Refuses a missing context, missing co-located frame or empty reference list. */
+	error = direct_check(ctx);
+	if (error != 0)
+		return error;
 
 	/* Refuses a quadrant that a macroblock does not have. */
 	if (quadrant > 3U)
-		return EINVAL;
-
-	/* Refuses the derivation when the slice has no co-located frame or the frame holds no motion for this macroblock. */
-	if (ctx->direct.col == NULL)
-		return EINVAL;
-	if (ctx->direct.col->motion == NULL)
-		return EINVAL;
-	if (ctx->mb_addr >= ctx->direct.col->size_mbs)
-		return EINVAL;
-
-	/* Refuses a slice whose lists lack the entry that every direct block refers to. */
-	if (ctx->lists.count[0] == 0U)
-		return EINVAL;
-	if (ctx->lists.count[1] == 0U)
 		return EINVAL;
 
 	/* Takes direct_8x8_inference_flag, which chooses the co-located block of each 4x4 block. */
@@ -228,6 +218,60 @@ h264sw_direct_quadrant(
 	ctx->n.current->direct |= (uint8_t)(1U << quadrant);
 
 	/* Succeeded: the motion of the quadrant is in the current macroblock. */
+	return 0;
+}
+
+/*
+ * Derives the motion of all four 8x8 quadrants of the current macroblock in direct mode (8.4.1.2).
+ *
+ * The specification is the comment of the declaration in
+ * h264sw-direct.h.
+ */
+int
+h264sw_direct_macroblock(
+	struct h264sw_slice_ctx *ctx,
+	int *uniform)
+{
+	unsigned quadrant;
+	int inference;
+	int error;
+
+	/* Refuses a missing context, missing co-located frame or empty reference list before writing anything. */
+	error = direct_check(ctx);
+	if (error != 0)
+		return error;
+
+	/* Takes direct_8x8_inference_flag, which chooses the co-located block of each 4x4 block. */
+	inference = ctx->picture->sps->direct_8x8_inference;
+
+	/* Spatial mode derives all four quadrants at once and reports whether they share one motion. */
+	if (ctx->header->direct_spatial != 0) {
+		error = direct_mb_spatial(ctx, inference, uniform);
+		if (error != 0)
+			return error;
+
+		/* Marks all four quadrants as predicted in direct mode, for the contexts of ref_idx and mvd. */
+		ctx->n.current->direct |= DIRECT_QUADRANT_ALL;
+
+		/* Succeeded: the motion of all four quadrants is in the current macroblock. */
+		return 0;
+	}
+
+	/* Temporal mode derives the four quadrants in order through the quadrant path. */
+	for (quadrant = 0U; quadrant < 4U; quadrant++) {
+		error = direct_quadrant_temporal(ctx, quadrant, inference);
+		if (error != 0)
+			return error;
+
+		/* Marks the quadrant as predicted in direct mode. */
+		ctx->n.current->direct |= (uint8_t)(1U << quadrant);
+	}
+
+	/* Temporal mode leaves uniform unknown so the caller checks the quadrants as before. */
+	if (uniform != NULL)
+		*uniform = 0;
+
+	/* Succeeded: the motion of all four quadrants is in the current macroblock. */
 	return 0;
 }
 
@@ -301,6 +345,41 @@ direct_min_positive(
 	return second;
 }
 
+/* Checks that the slice context holds a current macroblock, a co-located motion entry and non-empty reference lists. */
+static int
+direct_check(
+	const struct h264sw_slice_ctx *ctx)
+{
+	/* Refuses a missing context and the parts of it that the derivation reads. */
+	if (ctx == NULL)
+		return EINVAL;
+	if (ctx->picture == NULL)
+		return EINVAL;
+	if (ctx->picture->sps == NULL)
+		return EINVAL;
+	if (ctx->header == NULL)
+		return EINVAL;
+	if (ctx->n.current == NULL)
+		return EINVAL;
+
+	/* Refuses the derivation when the slice has no co-located frame or the frame holds no motion for this macroblock. */
+	if (ctx->direct.col == NULL)
+		return EINVAL;
+	if (ctx->direct.col->motion == NULL)
+		return EINVAL;
+	if (ctx->mb_addr >= ctx->direct.col->size_mbs)
+		return EINVAL;
+
+	/* Refuses a slice whose lists lack the entry that every direct block refers to. */
+	if (ctx->lists.count[0] == 0U)
+		return EINVAL;
+	if (ctx->lists.count[1] == 0U)
+		return EINVAL;
+
+	/* Succeeded: the context can be derived from. */
+	return 0;
+}
+
 /*
  * Derives mvCol and refIdxCol of the co-located 4x4 block (8.4.1.2.1).
  *
@@ -361,6 +440,124 @@ direct_colocated(
 
 	/* Succeeded: the co-located block's vector and reference. */
 	return 0;
+}
+
+/* Gives the list (0 or 1) that supplies refIdxCol 0 for a co-located quadrant, or -1 when colZeroFlag cannot hold (8.4.1.2.1). */
+static int
+direct_col_zero_list(
+	const struct h264sw_motion *col,
+	unsigned quadrant)
+{
+	/* List 0 takes precedence when the co-located quadrant used it. */
+	if (col->ref_idx[0][quadrant] >= 0) {
+		if (col->ref_idx[0][quadrant] == 0)
+			return 0;
+		return -1;
+	}
+
+	/* Otherwise list 1 supplies refIdxCol when its index is 0. */
+	if (col->ref_idx[1][quadrant] == 0)
+		return 1;
+
+	/* Neither list has reference index 0. */
+	return -1;
+}
+
+/* Tells whether the co-located 4x4 block's vector lies within -1..1 in both components (8.4.1.2.2). */
+static int
+direct_col_block_zero(
+	const struct h264sw_motion *col,
+	unsigned list,
+	unsigned blk)
+{
+	int mv_x;
+	int mv_y;
+
+	/* Reads the block's vector from the active co-located list. */
+	mv_x = col->mv[list][blk][0];
+	mv_y = col->mv[list][blk][1];
+
+	/* Rejects a horizontal component outside -1..1. */
+	if (mv_x < -1 || mv_x > 1)
+		return 0;
+
+	/* Rejects a vertical component outside -1..1. */
+	if (mv_y < -1 || mv_y > 1)
+		return 0;
+
+	/* Succeeded: both components lie within -1..1. */
+	return 1;
+}
+
+/*
+ * Writes the spatial direct motion of a whole macroblock in the storage
+ * order of struct h264sw_motion: sixteen vectors, four reference indices
+ * and four frame ids for each list.
+ *
+ * mv_x and mv_y hold the base vector of each list (0 when unused); bit
+ * blk of zero_mask is 1 when 4x4 block blk has colZeroFlag 1, which
+ * zeroes the vector of any list whose reference index is 0.
+ */
+static void
+direct_write_mb(
+	struct h264sw_motion *motion,
+	const int ref_idx[2],
+	const uint32_t ref_id[2],
+	const int16_t mv_x[2],
+	const int16_t mv_y[2],
+	unsigned zero_mask)
+{
+	unsigned list;
+	unsigned blk;
+	unsigned quadrant;
+	int16_t vx;
+	int16_t vy;
+
+	/* Writes the sixteen 4x4 vectors of each list in storage order. */
+	for (list = 0U; list < 2U; list++) {
+		/* Fills all sixteen blocks at once when they share one vector for this list. */
+		if (ref_idx[list] != 0 ||
+		    zero_mask == 0U ||
+		    zero_mask == DIRECT_BLOCK_ALL) {
+			vx = mv_x[list];
+			vy = mv_y[list];
+			if (ref_idx[list] == 0 && zero_mask == DIRECT_BLOCK_ALL) {
+				vx = 0;
+				vy = 0;
+			}
+
+			/* Writes the single vector across all sixteen blocks. */
+			for (blk = 0U; blk < 16U; blk++) {
+				motion->mv[list][blk][0] = vx;
+				motion->mv[list][blk][1] = vy;
+			}
+		} else {
+			/* Zeroes only the blocks whose colZeroFlag bit is set. */
+			vx = mv_x[list];
+			vy = mv_y[list];
+			for (blk = 0U; blk < 16U; blk++) {
+				if ((zero_mask & (1U << blk)) != 0U) {
+					motion->mv[list][blk][0] = 0;
+					motion->mv[list][blk][1] = 0;
+				} else {
+					motion->mv[list][blk][0] = vx;
+					motion->mv[list][blk][1] = vy;
+				}
+			}
+		}
+	}
+
+	/* Writes the four quadrant reference indices of each list in storage order. */
+	for (list = 0U; list < 2U; list++) {
+		for (quadrant = 0U; quadrant < 4U; quadrant++)
+			motion->ref_idx[list][quadrant] = (int8_t)ref_idx[list];
+	}
+
+	/* Writes the four quadrant frame ids of each list in storage order. */
+	for (list = 0U; list < 2U; list++) {
+		for (quadrant = 0U; quadrant < 4U; quadrant++)
+			motion->ref_id[list][quadrant] = ref_id[list];
+	}
 }
 
 /*
@@ -485,6 +682,122 @@ direct_ref_id(
 
 	/* Succeeded: the id of the frame. */
 	*ref_id = entry->frame->id;
+	return 0;
+}
+
+/*
+ * Derives all four quadrants in the spatial direct mode (8.4.1.2.2).
+ *
+ * Derives the macroblock's reference indices and predicted vectors once,
+ * inspects the co-located macroblock only when colZeroFlag can alter a
+ * vector, and writes the whole macroblock's motion in one pass.
+ */
+static int
+direct_mb_spatial(
+	struct h264sw_slice_ctx *ctx,
+	int inference,
+	int *uniform)
+{
+	const struct h264sw_motion *col;
+	unsigned list;
+	unsigned quadrant;
+	unsigned sub;
+	unsigned blk;
+	unsigned zero_mask;
+	int ref_idx[2];
+	uint32_t ref_id[2];
+	int16_t base_x[2];
+	int16_t base_y[2];
+	int col_matters;
+	int col_list;
+	int col_zero;
+	int is_uniform;
+	int error;
+
+	/* Derives the macroblock's reference indices and predicted vectors once. */
+	if (!ctx->direct.spatial_ready)
+		direct_spatial_prepare(ctx);
+
+	/* Resolves the frames of the two reference indices, refusing an index the lists do not hold. */
+	for (list = 0U; list < 2U; list++) {
+		ref_idx[list] = ctx->direct.spatial_ref[list];
+		error = direct_ref_id(ctx, list, ref_idx[list], &ref_id[list]);
+		if (error != 0)
+			return error;
+	}
+
+	/* Takes the base vector of each list, forcing an unused list to zero. */
+	for (list = 0U; list < 2U; list++) {
+		base_x[list] = ctx->direct.spatial_mv[list][0];
+		base_y[list] = ctx->direct.spatial_mv[list][1];
+		if (ref_idx[list] < 0) {
+			base_x[list] = 0;
+			base_y[list] = 0;
+		}
+	}
+
+	/* colZeroFlag can change a vector only with a short-term colPic and a non-zero vector on a list whose index is 0. */
+	col_matters = 0;
+	if (ctx->direct.col_long_term == 0) {
+		if (ref_idx[0] == 0 &&
+		    (base_x[0] != 0 ||
+		     base_y[0] != 0))
+			col_matters = 1;
+		if (ref_idx[1] == 0 &&
+		    (base_x[1] != 0 ||
+		     base_y[1] != 0))
+			col_matters = 1;
+	}
+
+	/* Starts with no block zeroed by colZeroFlag and all sixteen blocks sharing one motion. */
+	zero_mask = 0U;
+	is_uniform = 1;
+
+	/* Inspects the co-located macroblock only when colZeroFlag can alter a vector. */
+	if (col_matters != 0) {
+		col = &ctx->direct.col->motion[ctx->mb_addr];
+
+		/* An intra co-located macroblock gives colZeroFlag 0 everywhere without reading its vectors. */
+		if (col->intra == 0U) {
+			if (inference != 0) {
+				/* With direct_8x8_inference_flag, each quadrant depends only on its corner 4x4 block. */
+				for (quadrant = 0U; quadrant < 4U; quadrant++) {
+					col_list = direct_col_zero_list(col, quadrant);
+					if (col_list < 0)
+						continue;
+					col_zero = direct_col_block_zero(col, (unsigned)col_list, direct_corner_blk[quadrant]);
+					if (col_zero != 0)
+						zero_mask |= 0x0fU << (4U * quadrant);
+				}
+			} else {
+				/* Without inference, each 4x4 block reads its own co-located block. */
+				for (quadrant = 0U; quadrant < 4U; quadrant++) {
+					col_list = direct_col_zero_list(col, quadrant);
+					if (col_list < 0)
+						continue;
+					for (sub = 0U; sub < 4U; sub++) {
+						blk = 4U * quadrant + sub;
+						col_zero = direct_col_block_zero(col, (unsigned)col_list, blk);
+						if (col_zero != 0)
+							zero_mask |= 1U << blk;
+					}
+				}
+			}
+
+			/* Blocks differ when colZeroFlag zeroes some blocks and leaves others unchanged. */
+			if (zero_mask != 0U && zero_mask != DIRECT_BLOCK_ALL)
+				is_uniform = 0;
+		}
+	}
+
+	/* Writes the whole macroblock's motion into the current macroblock's record. */
+	direct_write_mb(ctx->n.current->motion, ref_idx, ref_id, base_x, base_y, zero_mask);
+
+	/* Reports whether all sixteen blocks share one motion. */
+	if (uniform != NULL)
+		*uniform = is_uniform;
+
+	/* Succeeded: all four quadrants are derived. */
 	return 0;
 }
 

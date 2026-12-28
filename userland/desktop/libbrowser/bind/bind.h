@@ -94,6 +94,7 @@ struct canvas_spares;
 struct css_animation;
 struct css_canvas_font;
 struct css_engine;
+struct css_motion_listed;
 struct css_style;
 struct html_parser;
 struct js_prepared;
@@ -1093,8 +1094,12 @@ struct bind_host {
 	int (*animation_elapsed)(void *context, struct dom_element *element, int index, double *elapsed);
 	/* Lists the CSS transitions and animations the page runs under root (in composite order), after bringing style and layout up to date. 0 or ENOMEM (may be NULL). */
 	int (*css_animations)(void *context, const struct dom_node *root, struct wb_vector *out);
-	/* Controls a CSS animation or transition by serial: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel. 0, ENOENT or EINVAL (may be NULL). */
+	/* Syncs a single CSS animation or transition by serial (or queries the current stamp when serial is 0): 0 unchanged, 1 found in *out, -1 gone (may be NULL). */
+	int (*css_animation_sync)(void *context, struct dom_node *root, uint32_t serial, uint32_t *revision, double *motion_time, struct css_motion_listed *out);
+	/* Controls a CSS animation or transition by serial: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel, 6 hold, 7 start. 0, ENOENT or EINVAL (may be NULL). */
 	int (*css_animation_control)(void *context, struct dom_document *document, uint32_t serial, int operation, double time, double *elapsed);
+	/* Populates from and to styles with the start and end values of the active CSS transition identified by serial, and reports its property name. 0 or ENOENT (may be NULL). */
+	int (*css_transition_endpoints)(void *context, struct dom_document *document, uint32_t serial, struct css_style *from, struct css_style *to, const char **property);
 	/*
 	 * Sets an element's animation a script gave it (Element.animate) of a number: its keyframes (the text of an @keyframes rule's
 	 * block), its timing (no name, no timing function), the easing of its whole iteration, and the time it is at (seconds), which runs
@@ -1767,6 +1772,15 @@ int bind_run_presented_frame(struct bind_window *window, int *ran);
 int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int command, const struct bind_clipboard_data *data, struct bind_clipboard_data *left, int *handled);
 
 /*
+ * Takes what a copy of the page's selection puts on the clipboard, its plain
+ * text and its HTML (nothing for an empty selection), into left, which the
+ * caller releases (clipboard.c).
+ */
+int bind_clipboard_selection(struct bind_window *window, struct bind_clipboard_data *left);
+/* Makes the read-only DataTransfer of the forms given, for the input events of a paste; *transfer stays NULL where the window has no hook.  The caller keeps it alive. */
+int bind_clipboard_transfer(struct bind_window *window, const struct bind_clipboard_data *given, struct vm_cell **transfer);
+
+/*
  * The edits of an editing host and the moves of the caret in it (the prelude's editing.js holds the same numbers).
  */
 #define BIND_EDIT_INSERT	0
@@ -1782,6 +1796,8 @@ int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int
 /* The edits of a text control alone, which its undo keeps apart (an input method's text, and the bytes it deletes around the caret). */
 #define BIND_EDIT_COMPOSE	10
 #define BIND_EDIT_AROUND	11
+/* A paste of the clipboard's HTML into a rich editing host; data is the HTML. */
+#define BIND_EDIT_PASTE_HTML	12
 #define BIND_CARET_LEFT		0
 #define BIND_CARET_RIGHT	1
 #define BIND_CARET_HOME		2
@@ -1909,6 +1925,7 @@ struct bind_input {
 	int composing;
 	int cancelable;
 	struct vm_cell *target_range;
+	struct vm_cell *transfer; /* a paste's dataTransfer, or NULL */
 };
 /* The events of a text control the user edits: beforeinput and input, textInput, and an input method's composition events (surface-event.c). */
 int bind_fire_input_event(struct bind_window *window, struct dom_node *target, const struct bind_input *input, int *canceled);

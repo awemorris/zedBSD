@@ -69,6 +69,20 @@
  * is an entry apart from the sheets' faces, with a number that drops it
  * again.  The script faces of the same sources share the file the first of
  * them got, so a face loaded and then added is not fetched twice.
+ *
+ * The active sheet faces of each document are tracked in cascade order by
+ * their rank (place) across sheet gatherings: a face whose rule leaves the
+ * document's sheets stays in the page's table with place zero rather than
+ * being freed, so a rule that returns reuses its loaded entry without
+ * fetching again, and a settled failed or expired entry is reset and tried
+ * anew without growing the table.  Faces entering or leaving the active list
+ * queue a family-wide layout invalidation (coalesced per family) so boxes
+ * outside a face's unicode-range still pick up weight or style changes, while
+ * a change in the relative order of kept faces invalidates the whole layout.
+ * When the listed faces or their order change, the text system receives the
+ * full ordered list of active sheet faces followed by live script faces
+ * (text_order_faces), so script faces take precedence over sheet faces of the
+ * same family.
  */
 
 #include "page/page.h"
@@ -153,8 +167,48 @@ struct page_font {
 	int asked;
 	/* Whether no page text names it (a script's load of a face that is not in document.fonts): the document's set does not wait for it. */
 	int quiet;
+	/* How many times it failed before it was reset to be tried anew: the count of failures a script's set compares never goes down. */
+	int failures;
 	/* Whether text_fail_face has already been notified for this face. */
 	int failed_in_text;
+	/* Whether a settled failed or expired entry was reset and must be reset in the text system on the next open pass. */
+	int reset_in_text;
+	/* The last gathering pass that met this sheet face, its 1-based rank in that pass, and its current rank (0: unlisted). */
+	uint32_t gathering;
+	uint32_t met;
+	uint32_t place;
+	/* The rule's source atoms when every source resolves independent of document base changes (written_count 0 otherwise). */
+	struct vm_string *written[CSS_FONT_SOURCES];
+	int written_count;
+};
+
+/*
+ * One queued web font change awaiting the next layout pass: the face whose
+ * state or list membership changed, and whether every box naming its family
+ * in its document scope must be invalidated regardless of unicode-range.
+ */
+struct fonts_change {
+	struct page_font *font;
+	int whole_family;
+};
+
+/*
+ * One kept face's old and new ranks during page_fonts_gather_end, sorted by
+ * new_place to test whether the relative cascade order of kept faces changed.
+ */
+struct fonts_pair {
+	uint32_t new_place;
+	uint32_t old_place;
+};
+
+/*
+ * One active sheet face queued for text_order_faces, sorted by cascade rank
+ * (with scope and entry breaking ties deterministically across documents).
+ */
+struct fonts_order_entry {
+	uint32_t place;
+	uint32_t scope;
+	int entry;
 };
 
 /*
@@ -247,6 +301,17 @@ enum fonts_state {
 
 static int fonts_open_arrived(struct page *page, int declare);
 static void fonts_number(struct page *page, struct dom_document *document);
+static int fonts_unlisted(const struct page_font *font);
+static int fonts_reusable(const struct page *page, const struct page_font *font);
+static void fonts_reset_entry(struct page_font *font);
+static void fonts_meet(struct page *page, struct page_font *font, size_t index);
+static int fonts_matches_fast(const struct page *page, const struct page_font *candidate, uint32_t scope, const struct css_font_face *face);
+static uint32_t fonts_family_hash(const struct vm_string *family);
+static int fonts_family_table_init(const struct page *page, uint32_t scope, size_t toggled, size_t **slots_out, size_t *mask_out);
+static int fonts_family_table_add(struct page *page, struct page_font *font, size_t *slots, size_t mask);
+static int fonts_pair_order(const void *first, const void *second);
+static int fonts_order_entry_compare(const void *first, const void *second);
+static int fonts_reorder(struct page *page);
 static int fonts_add_face(struct page *page, struct dom_document *document, const struct css_font_face *face, uint32_t script_id, struct page_font **added);
 static int fonts_sources_same(const struct page_font *left, const struct page_font *right);
 static int fonts_share_allowed(const struct page_font *left, const struct page_font *right);
@@ -282,11 +347,13 @@ static void fonts_keep(struct page_font *font);
 static int fonts_scope_coming(const struct page *page, uint32_t scope, int quiet_too);
 static int fonts_scope_started(const struct page *page, uint32_t scope);
 static int fonts_announce_window(struct page *page, struct bind_window *window, unsigned depth, int *told);
-static void fonts_queue_changed(struct page *page, struct page_font *font);
-static void fonts_note_changed(struct page *page, struct page_font *font);
+static void fonts_queue_changed(struct page *page, struct page_font *font, int whole_family);
+static void fonts_note_changed(struct page *page, struct page_font *font, int whole_family);
 static int fonts_style_uses_family(const struct css_style *style, const void *family);
 static int fonts_utf16_covered(const struct page_font *font, const uint16_t *text, size_t length);
 static int fonts_box_matches(const struct layout_box *box, const struct page_font *font);
+static int fonts_style_matches_hashed(const struct page *page, const struct layout_box *box, const struct css_style *style, const size_t *buckets, const size_t *next, size_t mask);
+static int fonts_box_matches_hashed(const struct page *page, const struct layout_box *box, const size_t *buckets, const size_t *next, size_t mask);
 static int fonts_owner_push(const struct layout_box *box, struct wb_vector *owners);
 static int fonts_owner_order(const void *first, const void *second);
 static int fonts_owner_found(const struct wb_vector *owners, const struct dom_node *node);
@@ -300,7 +367,7 @@ page_fonts_init(
 {
 	/* No font yet. */
 	wb_vector_init(&page->fonts, sizeof(struct page_font *));
-	wb_vector_init(&page->fonts_changed, sizeof(struct page_font *));
+	wb_vector_init(&page->fonts_changed, sizeof(struct fonts_change));
 	page->fonts_marking = 0;
 	page->fonts_generation = 0;
 	page->fonts_whole_generation = 0;
@@ -312,6 +379,231 @@ page_fonts_init(
 	page->fonts_script_id = 0;
 	page->fonts_watched = 0;
 	page->fonts_start_due = 0;
+	page->fonts_gathering = 0U;
+	page->fonts_met = 0U;
+	page->fonts_expected = 0U;
+	page->fonts_apart = 0;
+	page->fonts_reorder = 0;
+}
+
+/*
+ * Starts a sheet-gathering pass that records which @font-face rules are still
+ * present and their cascade rank.  Does nothing while gathering for a scratch
+ * engine (fonts_apart).
+ */
+void
+page_fonts_gather_begin(
+	struct page *page)
+{
+	/* Scratch engines must not disturb the page's active face list. */
+	if (page->fonts_apart)
+		return;
+
+	/* Advances the gathering stamp, skipping zero which means never met. */
+	page->fonts_gathering++;
+	if (page->fonts_gathering == 0U)
+		page->fonts_gathering = 1U;
+	page->fonts_met = 0U;
+	page->fonts_expected = 0U;
+}
+
+/*
+ * Finishes a sheet-gathering pass for one document: updates each sheet face's
+ * active rank (place), notes added, removed, or reordered faces for layout,
+ * and marks the text system's face order for update.  Returns 1 when the
+ * listed faces or their relative order changed, 0 otherwise.
+ */
+int
+page_fonts_gather_end(
+	struct page *page,
+	struct dom_document *document)
+{
+	struct fonts_pair stack_pairs[64];
+	struct fonts_pair *heap_pairs;
+	struct fonts_pair *pairs;
+	struct page_font *font;
+	size_t *slots;
+	size_t mask;
+	size_t tail_start;
+	size_t tail_count;
+	uint32_t scope;
+	uint32_t old_place;
+	uint32_t new_place;
+	uint32_t prev_new;
+	uint32_t prev_old;
+	size_t index;
+	size_t toggled;
+	size_t kept;
+	size_t filled;
+	int any_diff;
+	int in_order;
+	int reordered;
+	int changed;
+	int whole;
+	int error;
+
+	/* Scratch engines must not disturb the page's active face list. */
+	if (page->fonts_apart)
+		return 0;
+
+	/* Documents that never declared a sheet face have nothing to reconcile. */
+	scope = document->font_scope;
+	if (scope == 0U)
+		return 0;
+
+	/* Counts rank differences, entries toggled on or off, and kept entries. */
+	any_diff = 0;
+	toggled = 0U;
+	kept = 0U;
+	in_order = 1;
+	prev_new = 0U;
+	prev_old = 0U;
+	for (index = 0U; index < page->fonts.count; index++) {
+		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		if (font->scope != scope || font->script_id != 0U)
+			continue;
+
+		/* Computes the face's rank in this gathering pass (0 when absent). */
+		old_place = font->place;
+		new_place = 0U;
+		if (font->gathering == page->fonts_gathering)
+			new_place = font->met;
+
+		/* Tracks whether any rank changed, toggled, or stayed out of monotone order. */
+		if (new_place != old_place)
+			any_diff = 1;
+		if ((old_place == 0U) != (new_place == 0U))
+			toggled++;
+		if (old_place != 0U && new_place != 0U) {
+			if (kept != 0U && (new_place <= prev_new || old_place <= prev_old))
+				in_order = 0;
+			prev_new = new_place;
+			prev_old = old_place;
+			kept++;
+		}
+	}
+
+	/* Nothing changed in this document's sheet faces. */
+	if (!any_diff)
+		return 0;
+
+	/* Checks whether the relative cascade order of faces present in both passes changed. */
+	reordered = 0;
+	if (kept >= 2U && !in_order) {
+		/* Uses the stack buffer for small face counts and allocates only for large sheets. */
+		heap_pairs = NULL;
+		pairs = stack_pairs;
+		if (kept > 64U) {
+			heap_pairs = malloc(kept * sizeof(*heap_pairs));
+			pairs = heap_pairs;
+		}
+
+		/* Sorts kept pairs by new rank, or falls back conservatively on allocation failure. */
+		if (pairs == NULL) {
+			reordered = 1;
+		} else {
+			/* Collects (new_place, old_place) pairs for faces present in both passes. */
+			filled = 0U;
+			for (index = 0U; index < page->fonts.count; index++) {
+				font = *(struct page_font **)wb_vector_at(&page->fonts, index);
+				if (font->scope != scope || font->script_id != 0U)
+					continue;
+				if (font->place == 0U || font->gathering != page->fonts_gathering)
+					continue;
+
+				pairs[filled].new_place = font->met;
+				pairs[filled].old_place = font->place;
+				filled++;
+			}
+
+			/* Sorts the pairs by their new cascade rank. */
+			qsort(pairs, filled, sizeof(*pairs), fonts_pair_order);
+
+			/* Any non-increasing old_place in new_place order means relative order changed. */
+			for (index = 1U; index < filled; index++) {
+				if (pairs[index].old_place <= pairs[index - 1U].old_place) {
+					reordered = 1;
+					break;
+				}
+			}
+
+			/* Releases the heap buffer when one was allocated. */
+			free(heap_pairs);
+		}
+	}
+
+	/* Decides whether the active set or order changed; only relative reordering falls back to a whole layout. */
+	changed = 0;
+	if (reordered || toggled != 0U)
+		changed = 1;
+	whole = 0;
+	if (reordered)
+		whole = 1;
+
+	/* Prepares O(1) family deduplication when many faces toggled or queued changes already wait. */
+	slots = NULL;
+	mask = 0U;
+	if (!whole && toggled != 0U) {
+		page->fonts_generation++;
+		tail_start = page->fonts_marking;
+		if (tail_start > page->fonts_changed.count)
+			tail_start = page->fonts_changed.count;
+		tail_count = page->fonts_changed.count - tail_start;
+		if (toggled > 8U || tail_count > 8U) {
+			error = fonts_family_table_init(page, scope, toggled, &slots, &mask);
+			if (error != 0) {
+				page->fonts_whole_generation++;
+				whole = 1;
+			}
+		}
+	}
+
+	/* Commits the new ranks, resets returning failed or expired entries, and queues one invalidation per toggled family. */
+	for (index = 0U; index < page->fonts.count; index++) {
+		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		if (font->scope != scope || font->script_id != 0U)
+			continue;
+
+		/* Computes the old and new ranks and commits the new rank. */
+		old_place = font->place;
+		new_place = 0U;
+		if (font->gathering == page->fonts_gathering)
+			new_place = font->met;
+		font->place = new_place;
+
+		/* Resets a settled failed or expired face returning to the active list. */
+		if (old_place == 0U && new_place != 0U) {
+			if (font->state == FONTS_FAILED || font->given_up)
+				fonts_reset_entry(font);
+		}
+
+		/* Queues a family-wide layout invalidation for each face entering or leaving the list. */
+		if (!whole && ((old_place == 0U) != (new_place == 0U))) {
+			if (slots != NULL) {
+				error = fonts_family_table_add(page, font, slots, mask);
+				if (error != 0) {
+					page->fonts_whole_generation++;
+					whole = 1;
+				}
+			} else {
+				fonts_queue_changed(page, font, 1);
+			}
+		}
+	}
+
+	/* Releases the temporary family hash table when one was allocated. */
+	free(slots);
+
+	/* Marks a whole layout invalidation when relative cascade order changed. */
+	if (reordered)
+		fonts_note_changed(page, NULL, 0);
+
+	/* Requests the text system's composite chains to be rebuilt on the next open/install pass. */
+	if (changed)
+		page->fonts_reorder = 1;
+
+	/* Succeeded: reports whether the active face list or order changed. */
+	return changed;
 }
 
 /*
@@ -327,6 +619,10 @@ page_fonts_add_sheet(
 	size_t count;
 	size_t index;
 	int error;
+
+	/* Scratch engines must not disturb the page's active web font list. */
+	if (page->fonts_apart)
+		return 0;
 
 	/* Nothing to declare. */
 	count = css_sheet_font_face_count(sheet);
@@ -345,25 +641,6 @@ page_fonts_add_sheet(
 
 	/* Succeeded: the sheet's faces are declared. */
 	return 0;
-}
-
-/*
- * Notes the faces from number first on in the page's table as changed, so
- * that the next layout lays out again the boxes that use one.
- */
-void
-page_fonts_note_from(
-	struct page *page,
-	size_t first)
-{
-	struct page_font *font;
-	size_t index;
-
-	/* Each face that came. */
-	for (index = first; index < page->fonts.count; index++) {
-		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
-		fonts_note_changed(page, font);
-	}
 }
 
 /*
@@ -435,7 +712,7 @@ page_fonts_declare(
 	/* The page is laid out again with it (not for a face no text names), and the script gets its number. */
 	font->quiet = quiet;
 	if (!quiet)
-		fonts_note_changed(page, font);
+		fonts_note_changed(page, font, 1);
 	*id = font->script_id;
 
 	/* Succeeded: the face is declared. */
@@ -509,7 +786,7 @@ page_fonts_drop(
 	}
 
 	/* The next layout picks the family again. */
-	fonts_note_changed(page, font);
+	fonts_note_changed(page, font, 1);
 }
 
 /*
@@ -587,7 +864,7 @@ page_fonts_watch(
 	page = page_of_document(context, document);
 	page->fonts_watched = 1;
 
-	/* The sheets' faces of the document that no source gave. */
+	/* The failures of the sheets' faces of the document so far: a face that left the sheets still counts, so that a new failure always adds one. */
 	failed = 0;
 	if (document->font_scope == 0)
 		return failed;
@@ -595,6 +872,7 @@ page_fonts_watch(
 		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
 		if (font->scope != document->font_scope || font->script_id != 0U || font->dropped)
 			continue;
+		failed += font->failures;
 		if (font->state == FONTS_FAILED)
 			failed++;
 	}
@@ -738,9 +1016,9 @@ page_fonts_add_frame(
 	struct dom_document *document,
 	const struct css_engine *engine)
 {
-	size_t before;
 	size_t count;
 	size_t index;
+	int changed;
 	int error;
 
 	/* The sheets of this generation were declared already. */
@@ -748,21 +1026,24 @@ page_fonts_add_frame(
 	if (document->font_sheets == document->generation + 1U && document->font_sheet_count == count)
 		return 0;
 
-	/* Each sheet's faces. */
-	before = page->fonts.count;
+	/* Gathers every sheet's faces of the frame's engine and reconciles the active list. */
+	page_fonts_gather_begin(page);
 	for (index = 0; index < count; index++) {
 		error = page_fonts_add_sheet(page, document, css_engine_sheet(engine, index));
 		if (error != 0)
 			return error;
 	}
+	changed = page_fonts_gather_end(page, document);
 	document->font_sheets = document->generation + 1U;
 	document->font_sheet_count = count;
 
-	/* New faces: the page is laid out again. */
-	if (page->fonts.count != before) {
+	/* Active face list changed: the page is laid out again. */
+	if (changed) {
 		page->fonts_generation++;
 		page->fonts_whole_generation++;
 	}
+
+	/* Succeeded: the frame's sheets are accounted for. */
 	return 0;
 }
 
@@ -826,6 +1107,8 @@ fonts_open_arrived(
 {
 	struct page_font *font;
 	size_t index;
+	int should_declare;
+	int unlisted;
 	int declared;
 	int framed;
 	int error;
@@ -842,8 +1125,13 @@ fonts_open_arrived(
 	for (index = 0; index < page->fonts.count; index++) {
 		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
 
-		/* A face the text system does not know is declared (one it cannot hold fails). */
+		/* A face the text system does not know is declared (unlisted idle sheet faces stay undeclared). */
+		should_declare = 0;
 		if (declare && font->entry < 0 && font->state != FONTS_FAILED) {
+			if (font->script_id != 0U || font->place != 0U || font->state != FONTS_DECLARED)
+				should_declare = 1;
+		}
+		if (should_declare) {
 			error = text_declare_face(&page->text, font->scope, font->family, font->weight_min, font->weight_max, font->italic, font->ranges, font->range_count, &font->entry);
 			if (error != 0) {
 				fonts_drop_job(font);
@@ -854,6 +1142,11 @@ fonts_open_arrived(
 				fonts_settle_followers(font);
 			} else {
 				declared = 1;
+
+				/* An unlisted face declared to finish an in-flight load must be unlinked from its composite. */
+				unlisted = fonts_unlisted(font);
+				if (unlisted)
+					page->fonts_reorder = 1;
 				if (font->scope != page->document->font_scope)
 					framed = 1;
 				if (font->weight_auto)
@@ -864,6 +1157,17 @@ fonts_open_arrived(
 				font->hidden = fonts_period(font, page->now) == FONTS_BLOCK;
 				(void)text_hide_face(&page->text, font->entry, font->hidden);
 			}
+		}
+
+		/* Resets a reused text entry back to unloaded before opening, failing, or reordering it. */
+		if (declare && font->reset_in_text && font->entry >= 0) {
+			text_reset_face(&page->text, font->entry);
+			font->reset_in_text = 0;
+			declared = 1;
+			if (font->scope != page->document->font_scope)
+				framed = 1;
+			font->hidden = fonts_period(font, page->now) == FONTS_BLOCK;
+			(void)text_hide_face(&page->text, font->entry, font->hidden);
 		}
 
 		/* A font read while a script ran is not opened or failed before the page's next turn. */
@@ -913,6 +1217,13 @@ fonts_open_arrived(
 	/* The glyphs drawn before the faces were declared may now come from them. */
 	if (declared)
 		text_faces_declared(&page->text);
+
+	/* Rebuilds the text system's composite lists in active cascade and script order. */
+	if (declare && page->fonts_reorder && result == 0) {
+		error = fonts_reorder(page);
+		if (error != 0)
+			result = error;
+	}
 
 	/* A frame's document laid out since its sheets named the faces asked for none of them: that layout no longer stands. */
 	if (framed)
@@ -1007,6 +1318,7 @@ fonts_scan(
 	const struct page_font *best;
 	size_t member;
 	size_t index;
+	int unlisted;
 
 	/* Each family's best composite, then its faces for the text. */
 	for (index = 0; index < font->family_count; index++) {
@@ -1016,7 +1328,8 @@ fonts_scan(
 		best = NULL;
 		for (member = 0; member < page->fonts.count; member++) {
 			face = *(struct page_font **)wb_vector_at(&page->fonts, member);
-			if (face->dropped || face->scope != document->font_scope || !fonts_family_units(face->family, font->family[index], font->family_length[index]))
+			unlisted = fonts_unlisted(face);
+			if (face->dropped || unlisted || face->scope != document->font_scope || !fonts_family_units(face->family, font->family[index], font->family_length[index]))
 				continue;
 			if (best == NULL || (face->italic == font->italic && best->italic != font->italic) ||
 			    (face->italic == best->italic && text_weight_distance(face->weight_min, face->weight_max, font->weight) < text_weight_distance(best->weight_min, best->weight_max, font->weight)))
@@ -1026,7 +1339,8 @@ fonts_scan(
 			continue;
 		for (member = 0; member < page->fonts.count; member++) {
 			face = *(struct page_font **)wb_vector_at(&page->fonts, member);
-			if (face->dropped || face->scope != best->scope || !page_fonts_family_same(face->family, best->family) || face->italic != best->italic)
+			unlisted = fonts_unlisted(face);
+			if (face->dropped || unlisted || face->scope != best->scope || !page_fonts_family_same(face->family, best->family) || face->italic != best->italic)
 				continue;
 			if (face->weight_min != best->weight_min || face->weight_max != best->weight_max)
 				continue;
@@ -1157,7 +1471,7 @@ page_fonts_fetch_wanted(
 
 		/* A declared face the text system wants, or a face whose next source waits. */
 		taken = 0;
-		if (font->state == FONTS_DECLARED && font->entry >= 0)
+		if (font->state == FONTS_DECLARED && font->entry >= 0 && !font->reset_in_text)
 			taken = text_take_wanted(&page->text, font->entry);
 		if (!taken && font->state != FONTS_WANTED)
 			continue;
@@ -1216,7 +1530,7 @@ page_fonts_release_held(
 			font = *(struct page_font **)wb_vector_at(&page->fonts, index);
 			if (font->held) {
 				font->held = 0;
-				fonts_note_changed(page, font);
+				fonts_note_changed(page, font, 0);
 			}
 		}
 	}
@@ -1302,12 +1616,16 @@ page_fonts_unlaid_scope(
 {
 	const struct page_font *font;
 	size_t index;
+	int unlisted;
 
 	if (scope == 0)
 		return 0;
 	for (index = 0; index < page->fonts.count; index++) {
 		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
-		if (font->scope == scope && font->state == FONTS_DECLARED && font->entry < 0)
+		unlisted = fonts_unlisted(font);
+		if (unlisted)
+			continue;
+		if (font->scope == scope && font->state == FONTS_DECLARED && (font->entry < 0 || font->reset_in_text))
 			return 1;
 	}
 	return 0;
@@ -1350,6 +1668,324 @@ fonts_number(
 	document->font_scope = page->font_scopes;
 }
 
+/* Tells whether a sheet face is currently outside its document's active face list. */
+static int
+fonts_unlisted(
+	const struct page_font *font)
+{
+	/* Script faces are tracked by dropped rather than place. */
+	if (font->script_id != 0U)
+		return 0;
+
+	/* A sheet face with place zero is not in the current list. */
+	if (font->place == 0U)
+		return 1;
+
+	/* The sheet face is active. */
+	return 0;
+}
+
+/* Tells whether an existing sheet face entry may be matched and reused in a gathering pass. */
+static int
+fonts_reusable(
+	const struct page *page,
+	const struct page_font *font)
+{
+	const struct page_font *other;
+	size_t index;
+
+	/* An active face is always matched in place. */
+	if (font->place != 0U)
+		return 1;
+
+	/* An unlisted face that neither failed nor expired keeps its entry across removal. */
+	if (font->state != FONTS_FAILED && !font->given_up)
+		return 1;
+
+	/* An unlisted failed or expired face is reused only once settled with no active references. */
+	if (font->state != FONTS_FAILED && font->state != FONTS_UNUSED)
+		return 0;
+
+	/* Rejects an entry that still owns a network request, preload wait, decode job, or leader. */
+	if (font->request != NULL || font->waiting_on != NULL || font->job != NULL || font->leader != NULL)
+		return 0;
+
+	/* Rejects an entry that any other face still follows. */
+	for (index = 0U; index < page->fonts.count; index++) {
+		other = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
+		if (other->leader == font)
+			return 0;
+	}
+
+	/* Succeeded: the settled failed or expired entry can be reset and reused. */
+	return 1;
+}
+
+/* Resets a settled failed or expired sheet face so it is fetched anew after re-entering the active list. */
+static void
+fonts_reset_entry(
+	struct page_font *font)
+{
+	/* A failure that is forgotten here stays counted. */
+	if (font->state == FONTS_FAILED)
+		font->failures++;
+
+	/* Discards any leftover payload and restores initial fetch and display state. */
+	wb_buffer_release(&font->data);
+	text_bytes_release(font->bytes);
+	font->bytes = NULL;
+	font->source = 0;
+	font->state = FONTS_DECLARED;
+	font->held = 0;
+	font->just_started = 0;
+	font->started = -1.0;
+	font->timed = 0;
+	font->drawn = 0;
+	font->hidden = 0;
+	font->given_up = 0;
+	font->asked = 0;
+	font->failed_in_text = 0;
+	font->keep_ms = 0U;
+
+	/* Schedules a reset of the text system entry on the next open pass. */
+	if (font->entry >= 0)
+		font->reset_in_text = 1;
+}
+
+/* Records that the current gathering pass met font at table index and advances fonts_expected. */
+static void
+fonts_meet(
+	struct page *page,
+	struct page_font *font,
+	size_t index)
+{
+	/* Stamps the gathering number and 1-based rank; repeated rules keep the later rank. */
+	font->gathering = page->fonts_gathering;
+	page->fonts_met++;
+	font->met = page->fonts_met;
+	page->fonts_expected = index + 1U;
+}
+
+/* Tells whether candidate matches face without resolving URLs or allocating memory. */
+static int
+fonts_matches_fast(
+	const struct page *page,
+	const struct page_font *candidate,
+	uint32_t scope,
+	const struct css_font_face *face)
+{
+	size_t index;
+	int reusable;
+	int readable;
+	int same;
+
+	/* Only a sheet face of the same document matches. */
+	if (candidate->scope != scope || candidate->script_id != 0U)
+		return 0;
+
+	/* Requires cached source atoms matching the rule's source count. */
+	if (candidate->written_count <= 0 || (size_t)candidate->written_count != face->source_count)
+		return 0;
+
+	/* Checks weight, style, display, range count, and metric overrides. */
+	if (candidate->weight_min != face->weight_min || candidate->weight_max != face->weight_max)
+		return 0;
+	if (candidate->weight_auto != face->weight_auto || candidate->italic != face->italic)
+		return 0;
+	if (candidate->display != face->display || candidate->range_count != face->range_count)
+		return 0;
+	if (candidate->adjust.ascent != face->ascent_override ||
+	    candidate->adjust.descent != face->descent_override ||
+	    candidate->adjust.line_gap != face->line_gap_override ||
+	    candidate->adjust.size != face->size_adjust)
+		return 0;
+
+	/* Checks family name match. */
+	same = page_fonts_family_same(candidate->family, face->family);
+	if (!same)
+		return 0;
+
+	/* Verifies every source is still readable and points to the exact same source atom. */
+	for (index = 0U; index < face->source_count; index++) {
+		readable = fonts_source_readable(face, index);
+		if (!readable)
+			return 0;
+		if (candidate->written[index] != face->sources[index])
+			return 0;
+	}
+
+	/* Verifies every unicode-range entry matches. */
+	for (index = 0U; index < face->range_count; index++) {
+		if (candidate->ranges[index].first != face->ranges[index].first)
+			return 0;
+		if (candidate->ranges[index].last != face->ranges[index].last)
+			return 0;
+	}
+
+	/* The same face is met only when its entry may be used again (last, as it may look at every face). */
+	reusable = fonts_reusable(page, candidate);
+	if (!reusable)
+		return 0;
+
+	/* Succeeded: candidate is the exact same face. */
+	return 1;
+}
+
+/* Orders two kept-face rank pairs by ascending new_place for relative-order comparison. */
+static int
+fonts_pair_order(
+	const void *first,
+	const void *second)
+{
+	const struct fonts_pair *one;
+	const struct fonts_pair *other;
+
+	/* Compares the two new cascade ranks. */
+	one = first;
+	other = second;
+	if (one->new_place < other->new_place)
+		return -1;
+	if (one->new_place > other->new_place)
+		return 1;
+
+	/* Reports equal ranks. */
+	return 0;
+}
+
+/* Orders active sheet faces by ascending cascade rank, breaking ties deterministically. */
+static int
+fonts_order_entry_compare(
+	const void *first,
+	const void *second)
+{
+	const struct fonts_order_entry *one;
+	const struct fonts_order_entry *other;
+
+	/* Orders by cascade rank first, then document scope and text entry index. */
+	one = first;
+	other = second;
+	if (one->place < other->place)
+		return -1;
+	if (one->place > other->place)
+		return 1;
+	if (one->scope < other->scope)
+		return -1;
+	if (one->scope > other->scope)
+		return 1;
+	if (one->entry < other->entry)
+		return -1;
+	if (one->entry > other->entry)
+		return 1;
+
+	/* Reports identical entries. */
+	return 0;
+}
+
+/* Pushes the ordered list of active sheet faces followed by live script faces to the text system. */
+static int
+fonts_reorder(
+	struct page *page)
+{
+	struct fonts_order_entry *ordered;
+	const struct page_font *font;
+	int *entries;
+	size_t sheet_count;
+	size_t script_count;
+	size_t total;
+	size_t index;
+	size_t pos;
+	int error;
+
+	/* Counts declared active sheet faces and live script faces. */
+	sheet_count = 0U;
+	script_count = 0U;
+	for (index = 0U; index < page->fonts.count; index++) {
+		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
+		if (font->entry < 0)
+			continue;
+
+		if (font->script_id == 0U) {
+			if (font->place != 0U)
+				sheet_count++;
+		} else if (!font->dropped) {
+			script_count++;
+		}
+	}
+
+	/* Empties every composite list when no declared face remains active. */
+	total = sheet_count + script_count;
+	if (total == 0U) {
+		error = text_order_faces(&page->text, NULL, 0U);
+		if (error != 0)
+			return error;
+
+		page->fonts_reorder = 0;
+
+		/* Succeeded: all composite lists are now empty. */
+		return 0;
+	}
+
+	/* Allocates the flat entry list passed to text_order_faces. */
+	entries = malloc(total * sizeof(*entries));
+	if (entries == NULL)
+		return ENOMEM;
+
+	/* Sorts active sheet faces by cascade rank and appends their text entries first. */
+	pos = 0U;
+	if (sheet_count != 0U) {
+		/* Allocates the sortable array of active sheet faces. */
+		ordered = malloc(sheet_count * sizeof(*ordered));
+		if (ordered == NULL) {
+			free(entries);
+			return ENOMEM;
+		}
+
+		/* Gathers every declared active sheet face with its rank and scope. */
+		for (index = 0U; index < page->fonts.count; index++) {
+			font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
+			if (font->entry < 0 || font->script_id != 0U || font->place == 0U)
+				continue;
+
+			ordered[pos].place = font->place;
+			ordered[pos].scope = font->scope;
+			ordered[pos].entry = font->entry;
+			pos++;
+		}
+
+		/* Sorts active sheet faces in ascending cascade order. */
+		qsort(ordered, pos, sizeof(*ordered), fonts_order_entry_compare);
+
+		/* Copies the sorted sheet entries into the output array. */
+		for (index = 0U; index < pos; index++)
+			entries[index] = ordered[index].entry;
+
+		/* Releases the temporary sorting buffer. */
+		free(ordered);
+	}
+
+	/* Appends live script faces in table order so they win over sheet faces of the same family. */
+	for (index = 0U; index < page->fonts.count; index++) {
+		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
+		if (font->entry < 0 || font->script_id == 0U || font->dropped)
+			continue;
+
+		entries[pos] = font->entry;
+		pos++;
+	}
+
+	/* Applies the new order to the text system and frees the entry list. */
+	error = text_order_faces(&page->text, entries, pos);
+	free(entries);
+	if (error != 0)
+		return error;
+
+	/* Marks the text system synchronized with the active face list. */
+	page->fonts_reorder = 0;
+
+	/* Succeeded: the text system reflects the active face list and order. */
+	return 0;
+}
+
 /*
  * Declares one @font-face rule's face of a document (script_id 0 for a
  * sheet's, the number of a script's face otherwise): nothing when it has
@@ -1366,15 +2002,35 @@ fonts_add_face(
 	struct page_font **added)
 {
 	struct wb_buffer resolved;
+	struct page_font *candidate;
 	struct page_font *font;
 	struct page_font *other;
 	struct wb_buffer location;
 	struct net_send send;
+	const char *chosen;
+	const char *written_text;
 	size_t index;
+	int matched;
+	int blank;
+	int file_url;
+	int written_ok;
+	int resolve_error;
+	int differs;
+	int reusable;
 	int same;
 	int readable;
 	int own;
 	int error;
+
+	/* Fast path for unchanged or returning sheet faces: checks the expected table slot without allocating or resolving URLs. */
+	if (script_id == 0U && page->fonts_expected < page->fonts.count) {
+		candidate = *(struct page_font **)wb_vector_at(&page->fonts, page->fonts_expected);
+		matched = fonts_matches_fast(page, candidate, document->font_scope, face);
+		if (matched) {
+			fonts_meet(page, candidate, page->fonts_expected);
+			return 0;
+		}
+	}
 
 	/* The new entry, for the face's family, weights, style and unicode-range. */
 	own = document == page->document;
@@ -1415,10 +2071,13 @@ fonts_add_face(
 	}
 
 	/* The locations of its sources this pass reads, in the rule's order (resolved with the sheet's URLs already). */
+	written_ok = 1;
 	for (index = 0; index < face->source_count; index++) {
 		readable = fonts_source_readable(face, index);
-		if (!readable)
+		if (!readable) {
+			written_ok = 0;
 			continue;
+		}
 		wb_buffer_init(&location);
 		error = vm_string_to_utf8(face->sources[index], &location);
 		if (error != 0) {
@@ -1426,26 +2085,48 @@ fonts_add_face(
 			fonts_free(font);
 			return error;
 		}
+		written_text = wb_buffer_string(&location);
+
 		/* A source that names nothing is not the document's own bytes. */
-		if (page_url_blank(wb_buffer_string(&location))) {
+		blank = page_url_blank(written_text);
+		if (blank) {
+			written_ok = 0;
 			wb_buffer_release(&location);
 			continue;
 		}
 
 		/* A source of the page's own document is made absolute against the document's base URL (a frame's was by its own sheets). */
 		wb_buffer_init(&resolved);
-		if (own && page_resolve_href(page, wb_buffer_string(&location), &resolved) == 0)
-			font->sources[font->source_count] = strdup(wb_buffer_string(&resolved));
-		else
-			font->sources[font->source_count] = strdup(wb_buffer_string(&location));
+		chosen = written_text;
+		if (own) {
+			resolve_error = page_resolve_href(page, written_text, &resolved);
+			if (resolve_error == 0) {
+				chosen = wb_buffer_string(&resolved);
+				differs = strcmp(chosen, written_text);
+				file_url = strncmp(written_text, "file:///", 8U);
+				if (differs != 0 && file_url != 0)
+					written_ok = 0;
+			} else {
+				written_ok = 0;
+			}
+		}
+		font->sources[font->source_count] = strdup(chosen);
 		wb_buffer_release(&resolved);
 		wb_buffer_release(&location);
 		if (font->sources[font->source_count] == NULL) {
 			fonts_free(font);
 			return ENOMEM;
 		}
+		if (written_ok)
+			font->written[font->source_count] = face->sources[index];
 		font->source_count++;
 	}
+
+	/* Records the written source atoms only when every rule source kept a base-independent location. */
+	if (written_ok && font->source_count == (int)face->source_count)
+		font->written_count = font->source_count;
+	else
+		font->written_count = 0;
 
 	/* A face without a source this pass reads is not kept. */
 	if (font->source_count == 0) {
@@ -1453,11 +2134,17 @@ fonts_add_face(
 		return 0;
 	}
 
-	/* A sheet's face the page has already is not declared again (a script's faces are each their own). */
-	for (index = 0; index < page->fonts.count && script_id == 0; index++) {
+	/* A sheet's face the page has already is reused unless it is still busy after expiring. */
+	for (index = 0; index < page->fonts.count && script_id == 0U; index++) {
 		other = *(struct page_font **)wb_vector_at(&page->fonts, index);
-		same = other->script_id == 0 && fonts_same(other, font);
-		if (same) {
+		if (other->script_id != 0U)
+			continue;
+		same = fonts_same(other, font);
+		if (!same)
+			continue;
+		reusable = fonts_reusable(page, other);
+		if (reusable) {
+			fonts_meet(page, other, index);
 			fonts_free(font);
 			return 0;
 		}
@@ -1495,6 +2182,11 @@ fonts_add_face(
 		fonts_free(font);
 		return error;
 	}
+
+	/* Records the new sheet face in the current gathering pass. */
+	if (script_id == 0U)
+		fonts_meet(page, font, page->fonts.count - 1U);
+
 	/* The caller that keeps track of the entry gets it. */
 	if (added != NULL)
 		*added = font;
@@ -1652,7 +2344,7 @@ fonts_source_readable(
 	return 0;
 }
 
-/* Tells whether two fonts are the same face: the family, weights, style, unicode-range and first source are the same. */
+/* Tells whether two fonts are the same face: the family, weights, style, display, unicode-range, overrides and sources are the same. */
 static int
 fonts_same(
 	const struct page_font *left,
@@ -1660,12 +2352,13 @@ fonts_same(
 {
 	size_t index;
 	int differs;
+	int same;
 
 	if (left->scope != right->scope || !page_fonts_family_same(left->family, right->family) || left->italic != right->italic)
 		return 0;
 	if (left->weight_min != right->weight_min || left->weight_max != right->weight_max)
 		return 0;
-	if (left->weight_auto != right->weight_auto)
+	if (left->weight_auto != right->weight_auto || left->display != right->display)
 		return 0;
 	if (left->range_count != right->range_count)
 		return 0;
@@ -1681,10 +2374,12 @@ fonts_same(
 	if (differs != 0)
 		return 0;
 
-	/* The same face: the first source decides. */
-	differs = strcmp(left->sources[0], right->sources[0]);
-	if (differs != 0)
+	/* Compares every readable source in order. */
+	same = fonts_sources_same(left, right);
+	if (!same)
 		return 0;
+
+	/* Succeeded: both faces match in every descriptor and source. */
 	return 1;
 }
 
@@ -1759,10 +2454,10 @@ fonts_settle_followers(
 			portable_atomic_fetch_add(&leader->bytes->refs, 1U, PORTABLE_RELAXED);
 			other->bytes = leader->bytes;
 			other->state = FONTS_ARRIVED;
-			fonts_queue_changed(page, other);
+			fonts_queue_changed(page, other, 0);
 		} else if (leader->state == FONTS_WANTED || leader->state == FONTS_FAILED) {
 			fonts_next_source(other);
-			fonts_queue_changed(page, other);
+			fonts_queue_changed(page, other, 0);
 		} else if (other->given_up) {
 			other->state = FONTS_UNUSED;
 		} else {
@@ -1910,7 +2605,7 @@ fonts_start(
 			page->fonts_held = 1;
 			return;
 		}
-		fonts_note_changed(page, font);
+		fonts_note_changed(page, font, 0);
 		return;
 	}
 
@@ -1982,7 +2677,7 @@ fonts_start(
 		wb_buffer_release(&bytes);
 		if (error != 0) {
 			fonts_next_source(font);
-			fonts_note_changed(page, font);
+			fonts_note_changed(page, font, 0);
 		}
 		return;
 	} else if (remote) {
@@ -2063,7 +2758,7 @@ fonts_start(
 	}
 
 	/* The page was laid out before this font was read: it is laid out again. */
-	fonts_note_changed(page, font);
+	fonts_note_changed(page, font, 0);
 }
 
 /* An ASCII upper-case letter as its lower case (a family name is matched ignoring ASCII case). */
@@ -2250,7 +2945,7 @@ fonts_arrived(
 
 	/* The page is laid out again with it (a file the font threads unpack, once it comes in). */
 	if (font->state != FONTS_DECODING)
-		fonts_note_changed(font->page, font);
+		fonts_note_changed(font->page, font, 0);
 }
 
 /*
@@ -2292,7 +2987,7 @@ page_fonts_preload_end(
 	fonts_read(font, (const unsigned char *)entry->bytes.data, entry->bytes.length);
 	wb_buffer_release(&entry->bytes);
 	if (font->state != FONTS_DECODING)
-		fonts_note_changed(font->page, font);
+		fonts_note_changed(font->page, font, 0);
 }
 
 /* Tells whether a face is on its way: its fetch started and it neither came nor failed (nor was given up). */
@@ -2363,7 +3058,7 @@ page_fonts_periods(
 		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
 
 		/* A face nothing fetches yet hides as its period says when it starts (text drawn as nothing while it was wanted is painted again). */
-		if (font->state == FONTS_DECLARED && font->entry >= 0 && page->text_open) {
+		if (font->state == FONTS_DECLARED && font->entry >= 0 && !font->reset_in_text && page->text_open) {
 			font->hidden = fonts_period(font, page->now) == FONTS_BLOCK;
 			if (text_hide_face(&page->text, font->entry, font->hidden)) {
 				page->fonts_hidden_generation++;
@@ -2384,7 +3079,7 @@ page_fonts_periods(
 		/* Given up: its text falls to the next family at the next layout, and what comes later is not used (a file that came is not given up while it is unpacked). */
 		if (period == FONTS_FAILURE && font->state != FONTS_DECODING) {
 			font->given_up = 1;
-			fonts_note_changed(page, font);
+			fonts_note_changed(page, font, 1);
 			continue;
 		}
 
@@ -2768,7 +3463,7 @@ page_fonts_take(
 		fonts_job_free(job);
 
 		/* The page is laid out again with it. */
-		fonts_note_changed(page, font);
+		fonts_note_changed(page, font, 0);
 	}
 }
 
@@ -3021,28 +3716,210 @@ fonts_keep(
 	wb_static_mutex_unlock(&fonts_kept_lock);
 }
 
+/* Computes a case-folded 32-bit FNV-1a hash of a font family atom. */
+static uint32_t
+fonts_family_hash(
+	const struct vm_string *family)
+{
+	uint32_t hash;
+	size_t index;
+	uint16_t unit;
+
+	/* Folds ASCII upper-case units so equivalent family names hash identically. */
+	hash = 2166136261U;
+	for (index = 0U; index < family->length; index++) {
+		unit = fonts_fold(vm_string_at(family, index));
+		hash ^= (uint32_t)(unit & 0xffU);
+		hash *= 16777619U;
+		if (unit > 0xffU) {
+			hash ^= (uint32_t)(unit >> 8U);
+			hash *= 16777619U;
+		}
+	}
+
+	/* Succeeded: reports the folded hash value. */
+	return hash;
+}
+
+/* Builds an open-addressed table of queued families in scope for O(1) deduplication during gather_end. */
+static int
+fonts_family_table_init(
+	const struct page *page,
+	uint32_t scope,
+	size_t toggled,
+	size_t **slots_out,
+	size_t *mask_out)
+{
+	const struct fonts_change *existing;
+	const struct fonts_change *queued;
+	size_t *slots;
+	size_t tail_start;
+	size_t tail_count;
+	size_t max_size;
+	size_t need;
+	size_t capacity;
+	size_t mask;
+	size_t index;
+	size_t slot;
+	int same;
+
+	/* Bounds the capacity calculation against size_t overflow. */
+	tail_start = page->fonts_marking;
+	if (tail_start > page->fonts_changed.count)
+		tail_start = page->fonts_changed.count;
+	tail_count = page->fonts_changed.count - tail_start;
+	max_size = (size_t)-1;
+	if (toggled > max_size / 2U - tail_count)
+		return ENOMEM;
+
+	/* Picks a power-of-two capacity keeping load factor at or below one half. */
+	need = (tail_count + toggled) * 2U;
+	capacity = 32U;
+	while (capacity < need) {
+		if (capacity > max_size / 2U)
+			return ENOMEM;
+		capacity *= 2U;
+	}
+
+	/* Allocates zeroed slots holding 1-based indices into page->fonts_changed. */
+	slots = calloc(capacity, sizeof(*slots));
+	if (slots == NULL)
+		return ENOMEM;
+
+	/* Seeds the table with un-marked entries already queued for this scope. */
+	mask = capacity - 1U;
+	for (index = tail_start; index < page->fonts_changed.count; index++) {
+		queued = (const struct fonts_change *)wb_vector_at(&page->fonts_changed, index);
+		if (queued->font->scope != scope)
+			continue;
+
+		/* Inserts the first un-marked entry for each family into its probe slot. */
+		slot = (size_t)fonts_family_hash(queued->font->family) & mask;
+		for (;;) {
+			if (slots[slot] == 0U) {
+				slots[slot] = index + 1U;
+				break;
+			}
+
+			/* Stops if an earlier entry already represents this family. */
+			existing = (const struct fonts_change *)wb_vector_at(&page->fonts_changed, slots[slot] - 1U);
+			same = page_fonts_family_same(existing->font->family, queued->font->family);
+			if (same)
+				break;
+
+			/* Advances to the next open-addressed slot. */
+			slot = (slot + 1U) & mask;
+		}
+	}
+
+	/* Succeeded: publishes the initialized hash table and mask. */
+	*slots_out = slots;
+	*mask_out = mask;
+	return 0;
+}
+
+/* Coalesces one toggled face into page->fonts_changed as a whole-family change using the hash table. */
+static int
+fonts_family_table_add(
+	struct page *page,
+	struct page_font *font,
+	size_t *slots,
+	size_t mask)
+{
+	struct fonts_change *existing;
+	struct fonts_change entry;
+	size_t slot;
+	int same;
+	int error;
+
+	/* Probes for an existing un-marked entry of the same family or an empty slot. */
+	slot = (size_t)fonts_family_hash(font->family) & mask;
+	for (;;) {
+		if (slots[slot] == 0U) {
+			entry.font = font;
+			entry.whole_family = 1;
+			error = wb_vector_push(&page->fonts_changed, &entry);
+			if (error != 0)
+				return error;
+
+			slots[slot] = page->fonts_changed.count;
+
+			/* Succeeded: queued a new whole-family change. */
+			return 0;
+		}
+
+		/* Upgrades an existing un-marked entry for the same family in place. */
+		existing = (struct fonts_change *)wb_vector_at(&page->fonts_changed, slots[slot] - 1U);
+		same = page_fonts_family_same(existing->font->family, font->family);
+		if (same) {
+			existing->whole_family = 1;
+
+			/* Succeeded: coalesced into the existing family entry. */
+			return 0;
+		}
+
+		/* Advances to the next open-addressed slot. */
+		slot = (slot + 1U) & mask;
+	}
+}
+
 /* Queues a changed face for selective layout marking without advancing fonts_generation (ENOMEM falls back to whole-tree discard). */
 static void
 fonts_queue_changed(
 	struct page *page,
-	struct page_font *font)
+	struct page_font *font,
+	int whole_family)
 {
-	struct page_font *existing;
+	struct fonts_change *existing;
+	struct fonts_change entry;
 	size_t index;
+	int same;
+	int error;
 
+	/* NULL requests whole-tree invalidation. */
 	if (font == NULL) {
 		page->fonts_whole_generation++;
 		return;
 	}
+
+	/* Failed, expired, or dropped faces can change composite selection across their whole family. */
+	if (font->state == FONTS_FAILED || font->given_up || font->dropped)
+		whole_family = 1;
+
+	/* Deduplicates against un-marked entries, preserving or upgrading whole_family marks. */
 	index = page->fonts_marking;
 	if (index > page->fonts_changed.count)
 		index = page->fonts_changed.count;
 	for (; index < page->fonts_changed.count; index++) {
-		existing = *(struct page_font **)wb_vector_at(&page->fonts_changed, index);
-		if (existing == font)
+		existing = (struct fonts_change *)wb_vector_at(&page->fonts_changed, index);
+		if (whole_family) {
+			if (existing->font->scope == font->scope) {
+				same = page_fonts_family_same(existing->font->family, font->family);
+				if (same) {
+					existing->whole_family = 1;
+					return;
+				}
+			}
+			continue;
+		}
+
+		/* Keeps an already-queued entry for the exact same face without weakening whole_family. */
+		if (existing->font == font)
 			return;
+
+		/* Skips a range-only update already covered by a queued whole-family entry. */
+		if (existing->whole_family && existing->font->scope == font->scope) {
+			same = page_fonts_family_same(existing->font->family, font->family);
+			if (same)
+				return;
+		}
 	}
-	if (wb_vector_push(&page->fonts_changed, &font) != 0)
+
+	/* Appends the new queued change or falls back to whole-tree invalidation on OOM. */
+	entry.font = font;
+	entry.whole_family = whole_family;
+	error = wb_vector_push(&page->fonts_changed, &entry);
+	if (error != 0)
 		page->fonts_whole_generation++;
 }
 
@@ -3050,11 +3927,12 @@ fonts_queue_changed(
 static void
 fonts_note_changed(
 	struct page *page,
-	struct page_font *font)
+	struct page_font *font,
+	int whole_family)
 {
 	/* Always advances fonts_generation so layout, paint keys, and document.fonts stay notified. */
 	page->fonts_generation++;
-	fonts_queue_changed(page, font);
+	fonts_queue_changed(page, font, whole_family);
 }
 
 /* Tells whether a computed style's font-family list names family (ignoring generic slots). */
@@ -3192,9 +4070,11 @@ fonts_box_matches(
 	static const uint32_t metric_points[5] = { 0x0020U, 0x0030U, 0x0078U, 0x002dU, 0x2026U };
 	const struct css_style *emphasis;
 	uint32_t mark_point;
+	int unlisted;
 
-	/* A newly declared, failed, dropped, or expired face can change family composite liveness outside its unicode-range. */
-	if (font->entry < 0 || font->state == FONTS_FAILED || font->dropped || font->given_up)
+	/* A newly declared, reset, failed, dropped, unlisted, or expired face can change family composite liveness outside its unicode-range. */
+	unlisted = fonts_unlisted(font);
+	if (font->entry < 0 || font->reset_in_text || font->state == FONTS_FAILED || font->dropped || font->given_up || unlisted)
 		return 1;
 
 	/* A face covering any of the five metric/synthesized characters invalidates every box of its family. */
@@ -3228,6 +4108,87 @@ fonts_box_matches(
 		if (mark_point != 0U && fonts_covers(font, &mark_point, 1U))
 			return 1;
 	}
+	return 0;
+}
+
+/* Tells whether any named family of style hits a matching queued change in the bucket table. */
+static int
+fonts_style_matches_hashed(
+	const struct page *page,
+	const struct layout_box *box,
+	const struct css_style *style,
+	const size_t *buckets,
+	const size_t *next,
+	size_t mask)
+{
+	const struct fonts_change *change;
+	size_t entry;
+	size_t slot;
+	int family_index;
+	int same;
+	int matched;
+
+	/* Styles with no named families cannot match any queued change. */
+	if (style == NULL)
+		return 0;
+
+	/* Checks each non-generic family in the style against its hash bucket. */
+	for (family_index = 0; family_index < style->family_count; family_index++) {
+		if (((style->family_generics >> family_index) & 1U) != 0)
+			continue;
+
+		/* Skips empty family slots. */
+		if (style->families[family_index] == NULL)
+			continue;
+
+		/* Walks queued changes hashed to this family's bucket. */
+		slot = (size_t)fonts_family_hash(style->families[family_index]) & mask;
+		entry = buckets[slot];
+		while (entry != 0U) {
+			change = (const struct fonts_change *)wb_vector_at(&page->fonts_changed, entry - 1U);
+			same = page_fonts_family_same(style->families[family_index], change->font->family);
+			if (same) {
+				if (change->whole_family)
+					return 1;
+
+				/* Checks whether this box's content falls within the face's unicode-range. */
+				matched = fonts_box_matches(box, change->font);
+				if (matched)
+					return 1;
+			}
+
+			/* Advances to the next queued change in this hash bucket. */
+			entry = next[entry - 1U];
+		}
+	}
+
+	/* Reports no matching change in this style. */
+	return 0;
+}
+
+/* Tells whether any of a box's styles hits a matching queued change in the bucket table. */
+static int
+fonts_box_matches_hashed(
+	const struct page *page,
+	const struct layout_box *box,
+	const size_t *buckets,
+	const size_t *next,
+	size_t mask)
+{
+	int matched;
+
+	/* Checks the box's main, first-line, and marker styles in turn. */
+	matched = fonts_style_matches_hashed(page, box, box->style, buckets, next, mask);
+	if (matched)
+		return 1;
+	matched = fonts_style_matches_hashed(page, box, box->first_line_style, buckets, next, mask);
+	if (matched)
+		return 1;
+	matched = fonts_style_matches_hashed(page, box, box->marker_style, buckets, next, mask);
+	if (matched)
+		return 1;
+
+	/* Reports no match for this box. */
 	return 0;
 }
 
@@ -3290,13 +4251,24 @@ page_fonts_mark_changed(
 	const struct layout_tree *tree)
 {
 	const struct layout_box *box;
+	const struct fonts_change *change;
 	const struct page_font *font;
 	struct dom_node *walk;
 	const struct dom_element *element;
 	struct wb_vector owners;
+	size_t *buckets;
+	size_t *next;
+	size_t bucket_count;
+	size_t mask;
+	size_t max_size;
+	size_t need;
+	size_t slot;
 	size_t count;
+	size_t doc_count;
 	size_t index;
-	int any_doc;
+	int matched;
+	int has_named;
+	int uses_family;
 	int error;
 
 	/* Nothing queued, or whole-tree discard is already requested. */
@@ -3312,36 +4284,111 @@ page_fonts_mark_changed(
 		return count;
 	}
 
-	/* Checks whether any queued face belongs to the main document's font scope. */
-	any_doc = 0;
-	for (index = 0; index < count; index++) {
-		font = *(const struct page_font *const *)wb_vector_at(&page->fonts_changed, index);
-		if (font->scope == page->document->font_scope) {
-			any_doc = 1;
-			break;
+	/* Counts queued changes belonging to the main document's font scope. */
+	doc_count = 0U;
+	for (index = 0U; index < count; index++) {
+		change = (const struct fonts_change *)wb_vector_at(&page->fonts_changed, index);
+		if (change->font->scope == page->document->font_scope)
+			doc_count++;
+	}
+	if (doc_count == 0U)
+		return count;
+
+	/* Builds a chaining hash table by folded family name when many changes are queued. */
+	buckets = NULL;
+	next = NULL;
+	mask = 0U;
+	if (doc_count > 16U) {
+		/* Guards bucket count calculation against size_t overflow. */
+		max_size = (size_t)-1;
+		if (doc_count > max_size / 2U) {
+			page->fonts_whole_generation++;
+			return count;
+		}
+
+		/* Selects a power-of-two bucket count keeping load factor at or below one half. */
+		need = doc_count * 2U;
+		bucket_count = 64U;
+		while (bucket_count < need) {
+			if (bucket_count > max_size / 2U) {
+				page->fonts_whole_generation++;
+				return count;
+			}
+			bucket_count *= 2U;
+		}
+
+		/* Allocates bucket heads for the chaining hash table. */
+		buckets = calloc(bucket_count, sizeof(*buckets));
+		if (buckets == NULL) {
+			page->fonts_whole_generation++;
+			return count;
+		}
+
+		/* Allocates per-entry chain links matching page->fonts_changed indices. */
+		next = calloc(count, sizeof(*next));
+		if (next == NULL) {
+			free(buckets);
+			page->fonts_whole_generation++;
+			return count;
+		}
+
+		/* Inserts every queued change of the main document into its family hash bucket. */
+		mask = bucket_count - 1U;
+		for (index = 0U; index < count; index++) {
+			change = (const struct fonts_change *)wb_vector_at(&page->fonts_changed, index);
+			if (change->font->scope != page->document->font_scope)
+				continue;
+
+			slot = (size_t)fonts_family_hash(change->font->family) & mask;
+			next[index] = buckets[slot];
+			buckets[slot] = index + 1U;
 		}
 	}
-	if (!any_doc)
-		return count;
 
 	/* Collects affected owner element addresses from the previous layout tree. */
 	wb_vector_init(&owners, sizeof(const struct dom_node *));
 	for (box = tree->root; box != NULL; ) {
-		if (fonts_box_has_named_family(box)) {
-			for (index = 0; index < count; index++) {
-				font = *(const struct page_font *const *)wb_vector_at(&page->fonts_changed, index);
-				if (font->scope != page->document->font_scope)
-					continue;
-				if (!fonts_box_uses_family(box, font->family))
-					continue;
-				if (fonts_box_matches(box, font)) {
-					error = fonts_owner_push(box, &owners);
-					if (error != 0) {
-						wb_vector_release(&owners);
-						page->fonts_whole_generation++;
-						return count;
+		has_named = fonts_box_has_named_family(box);
+		if (has_named) {
+			/* Matches the box against queued changes using either the hash table or linear scan. */
+			matched = 0;
+			if (buckets != NULL) {
+				matched = fonts_box_matches_hashed(page, box, buckets, next, mask);
+			} else {
+				/* Scans the small queued list for any matching family and range. */
+				for (index = 0U; index < count; index++) {
+					change = (const struct fonts_change *)wb_vector_at(&page->fonts_changed, index);
+					font = change->font;
+					if (font->scope != page->document->font_scope)
+						continue;
+
+					/* Skips changes whose family this box does not name. */
+					uses_family = fonts_box_uses_family(box, font->family);
+					if (!uses_family)
+						continue;
+
+					/* Whole-family changes match every box naming that family. */
+					if (change->whole_family) {
+						matched = 1;
+						break;
 					}
-					break;
+
+					/* Per-face changes match only boxes affected by the face's range or state. */
+					matched = fonts_box_matches(box, font);
+					if (matched)
+						break;
+				}
+			}
+
+			/* Records the matched box's owning element address for live DOM marking. */
+			if (matched) {
+				error = fonts_owner_push(box, &owners);
+				if (error != 0) {
+					free(buckets);
+					free(next);
+					wb_vector_release(&owners);
+					page->fonts_whole_generation++;
+					return count;
 				}
 			}
 		}
@@ -3355,6 +4402,8 @@ page_fonts_mark_changed(
 			box = box->parent;
 		box = box == tree->root ? NULL : box->next;
 	}
+	free(buckets);
+	free(next);
 	if (owners.count != 0)
 		qsort(owners.items, owners.count, owners.item_size, fonts_owner_order);
 
@@ -3369,6 +4418,8 @@ page_fonts_mark_changed(
 			dom_changes_mark_paint(walk);
 	}
 	wb_vector_release(&owners);
+
+	/* Succeeded: reports the number of queued changes covered by this marking pass. */
 	return count;
 }
 

@@ -4,9 +4,9 @@
 
   // ---- Selection, getSelection() of Window and Document: the window's document has one selection, empty or holding one live Range (the object a
   // script gave to addRange, or one made here) and its direction; the Range's own repair keeps it right through the changes of the tree.
-  // What clipboard.js asks of the selection of a document: the node its focus is in (or null), its text, and to select everything.
+  // What clipboard.js asks of the selection of a document: the node its focus is in (or null), its text and HTML, and to select everything.
   // editing.js asks it too for the selection's ends, puts the caret where an edit left it and moves it for the keys.
-  var SELECTION = { focus: function () { return null; }, text: function () { return ''; }, all: function () { }, rendered: null, modify: null,
+  var SELECTION = { focus: function () { return null; }, text: function () { return ''; }, html: function () { return ''; }, all: function () { }, rendered: null, modify: null,
                     points: function () { return null; }, put: function () { }, span: function () { }, move: function () { },
                     range: function () { return null; }, host: function () { return null; }, pointer: null, unit: null,
                     anchor: function () { return null; } };

@@ -250,6 +250,7 @@ enum computed_property {
 	COMPUTED_TEXT_STROKE_COLOR,
 	COMPUTED_TEXT_FILL_COLOR,
 	COMPUTED_ACCENT_COLOR,
+	COMPUTED_CARET_COLOR,
 	COMPUTED_OUTLINE_OFFSET,
 	COMPUTED_BORDER_SPACING,
 	COMPUTED_OBJECT_POSITION,
@@ -588,6 +589,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "-webkit-text-stroke-color", COMPUTED_TEXT_STROKE_COLOR },
 	{ "-webkit-text-fill-color", COMPUTED_TEXT_FILL_COLOR },
 	{ "accent-color", COMPUTED_ACCENT_COLOR },
+	{ "caret-color", COMPUTED_CARET_COLOR },
 	{ "color-scheme", COMPUTED_COLOR_SCHEME },
 	{ "touch-action", COMPUTED_TOUCH_ACTION },
 	{ "fill", COMPUTED_FILL },
@@ -4272,6 +4274,9 @@ computed_hash_fields(
 		value = computed_hash_bytes(value, &style->accent_set, sizeof(style->accent_set));
 		*hash = computed_hash_color(value, style->accent_color, style->accent_color == CSS_CURRENT_COLOR);
 		return 1;
+	case COMPUTED_CARET_COLOR:
+		*hash = computed_hash_color(value, style->caret_color, !style->caret_set || style->caret_color == CSS_CURRENT_COLOR);
+		return 1;
 	case COMPUTED_FILL:
 	case COMPUTED_STROKE:
 		/* none, currentcolor or a color (a paint of a url has its text hashed). */
@@ -4501,6 +4506,58 @@ bind_computed_style_text(
 	memset(&box, 0, sizeof(box));
 	computed_zoom = style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f;
 	return computed_write_used(style, &box, 0, property, out) == 0;
+}
+
+/*
+ * Writes the computed value of a property (a number bind_computed_property gave) of a style
+ * for serializing CSS transition endpoint values, using box only for transform and origin percentages.
+ */
+int
+bind_computed_property_text(
+	const struct css_style *style,
+	const struct bind_box *box,
+	int property,
+	struct wb_units *out)
+{
+	struct bind_box fallback_box;
+	const struct bind_box *use_box;
+	int found;
+	int error;
+
+	/* Uses the caller's layout box when available, or a zeroed box otherwise. */
+	memset(&fallback_box, 0, sizeof(fallback_box));
+	use_box = &fallback_box;
+	found = 0;
+	if (box != NULL) {
+		use_box = box;
+		found = 1;
+	}
+
+	/* Restores the style's effective zoom for unzoomed pixel serialization. */
+	computed_zoom = style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f;
+
+	/* Serializes transform as a matrix whenever transform_set is active, even without a layout box. */
+	if (property == COMPUTED_TRANSFORM) {
+		error = computed_write_transform(style, use_box, 1, out);
+		if (error != 0)
+			return 0;
+
+		/* Succeeded: out holds the serialized transform matrix or none. */
+		return 1;
+	}
+
+	/* Restricts box usage to origin properties so other endpoints never read current used layout sizes. */
+	if (property != COMPUTED_TRANSFORM_ORIGIN &&
+	    property != COMPUTED_PERSPECTIVE_ORIGIN)
+		found = 0;
+
+	/* Serializes the property using endpoint style values. */
+	error = computed_write_used(style, use_box, found, property, out);
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: out holds the serialized computed value. */
+	return 1;
 }
 
 _Static_assert(CSS_SHADOWS <= 8 && CSS_FILTERS <= 8, "a list's kind has four bits for each item");
@@ -4771,6 +4828,7 @@ computed_write_keyword(
 	struct wb_units *out)
 {
 	unsigned dash_index;
+	uint32_t color;
 	int error;
 
 	/* Chooses by the property. */
@@ -4888,6 +4946,11 @@ computed_write_keyword(
 			error = computed_ascii("auto", out);
 		else
 			error = computed_color(style->accent_color != CSS_CURRENT_COLOR ? style->accent_color : style->color, out);
+		break;
+	case COMPUTED_CARET_COLOR:
+		/* auto is the color too, as other browsers report it. */
+		color = css_caret_color(style);
+		error = computed_color(color, out);
 		break;
 	case COMPUTED_STROKE_WIDTH:
 		error = computed_length(&style->stroke_width, out);

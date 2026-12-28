@@ -331,6 +331,7 @@ test_textarea(void)
 {
 	const struct item *first;
 	const struct item *second;
+	float below;
 
 	/* Five characters a line: the reading's ground on each line it wraps to. */
 	load("<textarea class=h style='" BARE ";width:50px;height:100px'></textarea>", "");
@@ -340,7 +341,10 @@ test_textarea(void)
 	truth("area-second", count_rects(LIGHT_GROUND, 0.0f, 28.8f) == 1);
 	first = find_rect(LIGHT_GROUND, 0);
 	second = find_rect(LIGHT_GROUND, 1);
-	truth("area-lines", first != NULL && second != NULL && second->y - first->y > 19.0f && second->y - first->y < 21.0f);
+	below = 0.0f;
+	if (first != NULL && second != NULL)
+		below = second->y + second->height - first->y - first->height;
+	truth("area-lines", below > 19.0f && below < 21.0f && second->y > first->y + first->height - 0.1f);
 	truth("area-caret", count_carets(LIGHT_INK) == 1);
 
 	/* A part being converted across the lines: the focus ground on both. */
