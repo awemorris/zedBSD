@@ -150,7 +150,7 @@ dom_control_of(
 	/* Clean native text state starts without an independently owned value buffer. */
 	wb_units_init(&control->value);
 	wb_units_init(&control->unedited);
-	wb_units_init(&control->preedit);
+	wb_units_init(&control->compose_replaced);
 	wb_units_init(&control->composed);
 
 	/* The element owns it from now on. */
@@ -362,6 +362,9 @@ dom_control_set_value(
 	control->user_edited = 1;
 	dom_control_collapse(control, control->value.length);
 
+	/* What an input method composed is not where it was in a new value; the input method puts its range back itself. */
+	control->compose_length = 0;
+
 	/*
 	 * The styles are computed again only when a selector that reads the
 	 * value can answer otherwise now: most keys change none, and the caller
@@ -519,6 +522,34 @@ dom_control_selection(
 	*start = caret < anchor ? caret : anchor;
 	*end = caret < anchor ? anchor : caret;
 	*backward = control->backward;
+}
+
+/*
+ * Finds the part of a value length units long that an input method composes:
+ * 1 with its start and end, 0 when it composes none or the part is not within
+ * the value.
+ */
+int
+dom_control_composed(
+	const struct dom_control *control,
+	size_t length,
+	size_t *start,
+	size_t *end)
+{
+	/* No composed text. */
+	*start = 0;
+	*end = 0;
+	if (control->compose_length == 0)
+		return 0;
+
+	/* A range past the value is not read. */
+	if (control->compose_start > length || control->compose_length > length - control->compose_start)
+		return 0;
+
+	/* Succeeded: the composed part of the value. */
+	*start = control->compose_start;
+	*end = control->compose_start + control->compose_length;
+	return 1;
 }
 
 /*
@@ -772,7 +803,7 @@ dom_control_free(
 	/* The value's units, those before the user's edits and the text being composed and the one last told of, then the state. */
 	wb_units_release(&element->control->value);
 	wb_units_release(&element->control->unedited);
-	wb_units_release(&element->control->preedit);
+	wb_units_release(&element->control->compose_replaced);
 	wb_units_release(&element->control->composed);
 	if (element->control->check_cache_free != NULL)
 		element->control->check_cache_free(element->control->check_cache);
@@ -864,7 +895,6 @@ dom_input_set_value(
 	struct wb_units prepared;
 	struct wb_units previous;
 	int same;
-	int had_preedit;
 	int status;
 
 	/* The old value stays intact if preparing complete replacement storage fails. */
@@ -908,22 +938,20 @@ dom_input_set_value(
 
 		/* The edits of the value before cannot be undone in the new one. */
 		control->text_serial++;
+
+		/*
+		 * Another value ends what an input method was composing; the session's
+		 * change tells the program that the input method's own composing must go too.
+		 */
+		if (control->compose_length != 0) {
+			element->node.document->compose_session++;
+			control->compose_length = 0;
+		}
 	}
 	wb_units_release(&previous);
 
-	/*
-	 * A script's value ends what an input method was composing; the session's
-	 * change tells the program that the input method's own composing must go too.
-	 */
-	had_preedit = control->preedit.length != 0;
-	if (had_preedit)
-		element->node.document->compose_session++;
-	wb_units_clear(&control->preedit);
-	control->preedit_cursor = 0;
-	control->preedit_begin = 0;
-
-	/* Painting and submission only need a state change when the visible text or preedit changed. */
-	if (!same || had_preedit)
+	/* Painting and submission only need a state change when the visible text changed. */
+	if (!same)
 		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
 
 	/* Succeeded: replacement storage is owned by the input and the old value is released. */
@@ -1085,6 +1113,7 @@ dom_input_range_after_attribute(
 	if (status == 0) {
 		wb_units_release(&control->value);
 		control->value = sanitized;
+		control->compose_length = 0;
 	} else {
 		wb_units_release(&sanitized);
 	}
