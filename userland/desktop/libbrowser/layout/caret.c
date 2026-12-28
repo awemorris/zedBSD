@@ -867,6 +867,79 @@ layout_text_rects_in(
 	return count;
 }
 
+/*
+ * Finds how far down the glyphs of the line above reach, for a rectangle of a
+ * text node's line (one layout_text_rects gives).  Returns 0 when it is on the
+ * block's first line, or the line above has no text.
+ */
+int
+layout_line_above_reach(
+	const struct layout_tree *tree,
+	const struct layout_finder *find,
+	const struct dom_node *node,
+	const struct layout_rect *rect,
+	layout_unit *reach)
+{
+	const struct layout_box *text_box;
+	const struct layout_box *block;
+	const struct layout_line *line;
+	const struct layout_fragment *fragment;
+	layout_unit left;
+	layout_unit top;
+	layout_unit middle;
+	layout_unit bottom;
+	size_t index;
+	size_t item;
+	int text;
+	int found;
+
+	/* The block of the node's text. */
+	if (tree->root == NULL || node->type != DOM_TEXT)
+		return 0;
+	text_box = caret_box(tree, find, node);
+	if (text_box == NULL || text_box->kind != LAYOUT_TEXT)
+		return 0;
+	block = caret_block_of(text_box);
+	if (block == NULL || block->vertical_inline)
+		return 0;
+	caret_origin(block, &left, &top);
+
+	/* The line whose band holds the rectangle's middle. */
+	middle = rect->y + rect->height / 2;
+	for (index = 1; index < block->line_count; index++) {
+		line = &block->lines[index];
+
+		/* The bands follow one another without overlap. */
+		if (middle >= top + line->y && middle < top + line->y + line->height)
+			break;
+	}
+
+	/* The first line, or none, has no line above. */
+	if (index >= block->line_count)
+		return 0;
+
+	/* The lowest of the glyphs of the line above. */
+	line = &block->lines[index - 1U];
+	found = 0;
+	for (item = 0; item < line->fragment_count; item++) {
+		fragment = &line->fragments[item];
+
+		/* Only text has glyphs. */
+		text = caret_is_text(fragment);
+		if (!text)
+			continue;
+
+		/* The lowest of them so far. */
+		bottom = top + line->y + line->baseline + fragment->shift + fragment->descent;
+		if (!found || bottom > *reach)
+			*reach = bottom;
+		found = 1;
+	}
+
+	/* Succeeded: whether the line above has any. */
+	return found;
+}
+
 /* Finds the line of a block whose band is nearest a y (the one holding it, when one does). */
 static void
 caret_nearest(

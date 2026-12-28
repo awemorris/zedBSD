@@ -554,7 +554,7 @@ static void list_inline_decoration_vertical(struct list_walk *walk, const struct
 static int list_push_text(struct list_walk *walk, const struct paint_item *item);
 static float list_larger_size(struct list_walk *walk, const struct text_font *font, int face);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
-static void list_fragment_marks(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, float opacity);
+static void list_fragment_marks(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, float opacity, int hidden);
 static uint32_t list_faded_color(uint32_t color, float opacity);
 static int list_emphasis(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *text, const uint8_t *starts, float opacity, struct paint_item *marks);
 static const struct css_style *list_shadow_style(const struct list_walk *walk, const struct layout_fragment *fragment);
@@ -608,8 +608,8 @@ static void list_select(struct list_walk *walk, const struct layout_box *box, st
 static void list_control_record(struct list_walk *walk, const struct layout_box *box, struct dom_control *control, const struct list_area *content, const struct text_font *font, layout_unit text_x, layout_unit caret_x, layout_unit line_top, layout_unit ascent);
 static int list_composing(const struct layout_box *box, const struct dom_control *control, size_t length);
 static void list_preedit_underline(struct list_walk *walk, const struct layout_units_line *line, const struct dom_control *control, const struct layout_shown *shown, layout_unit text_x, layout_unit baseline, uint32_t color);
-static void list_compose_ground(struct list_walk *walk, const struct layout_units_line *line, const struct dom_control *control, const struct layout_shown *shown, layout_unit text_x, layout_unit baseline, uint32_t color);
-static void list_compose_part(struct list_walk *walk, const struct layout_units_line *line, size_t start, size_t end, layout_unit text_x, layout_unit baseline, const struct text_metrics *metrics, uint32_t ground, uint32_t ink);
+static void list_compose_ground(struct list_walk *walk, const struct layout_units_line *line, const struct dom_control *control, const struct layout_shown *shown, layout_unit text_x, layout_unit baseline, layout_unit pitch, uint32_t color);
+static void list_compose_part(struct list_walk *walk, const struct layout_units_line *line, size_t start, size_t end, layout_unit text_x, layout_unit baseline, const struct list_area *band, uint32_t ground, uint32_t ink);
 static void list_compose_caret(struct dom_control *control, uint32_t color);
 static void list_style_font(struct list_walk *walk, const struct css_style *style, struct text_font *font);
 static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, size_t start, size_t end, layout_unit x, layout_unit baseline, int turned);
@@ -6553,9 +6553,9 @@ list_fragment(
 		}
 	}
 
-	/* What an input method composes in it, on its grounds. */
-	if (!hidden && !vertical)
-		list_fragment_marks(walk, fragment, &item, opacity);
+	/* What an input method composes in it, on its grounds (the grounds alone while its font is waited for). */
+	if (!vertical)
+		list_fragment_marks(walk, fragment, &item, opacity, hidden);
 
 	/* The lines of its text decoration. */
 	if (fragment->underline != 0)
@@ -6569,14 +6569,16 @@ list_fragment(
 /*
  * Draws a fragment's glyphs again where its text node's marks lie on it: each
  * mark's ground over the part of the fragment it covers, then the glyphs in
- * the mark's ink, cut to that part, both faded as the fragment is.
+ * the mark's ink, cut to that part, both faded as the fragment is; a hidden
+ * fragment gets the grounds alone.
  */
 static void
 list_fragment_marks(
 	struct list_walk *walk,
 	const struct layout_fragment *fragment,
 	const struct paint_item *item,
-	float opacity)
+	float opacity,
+	int hidden)
 {
 	const struct layout_tree *tree;
 	const struct layout_mark *mark;
@@ -6615,8 +6617,10 @@ list_fragment_marks(
 		area.width = right - area.x;
 		area.height = mark->rect.height;
 
-		/* The ground, and the glyphs over it. */
+		/* The ground, and the glyphs over it unless the fragment's do not show yet. */
 		list_rect(walk, area.x, area.y, area.width, area.height, list_faded_color(mark->ground, opacity));
+		if (hidden)
+			continue;
 		list_clip_rect(walk, &area);
 		marked = *item;
 		marked.image = NULL;
@@ -9136,7 +9140,7 @@ list_control_text(
 	list_clip_rect(walk, &clip);
 	list_units_line(walk, &ordered, color, left, top + ascent);
 	if (grounded)
-		list_compose_ground(walk, &ordered, control, &shown, left, top + ascent, color);
+		list_compose_ground(walk, &ordered, control, &shown, left, top + ascent, 0, color);
 	else if (composing)
 		list_preedit_underline(walk, &ordered, control, &shown, left, top + ascent, color);
 	list_unclip(walk);
@@ -9360,6 +9364,7 @@ list_textarea(
 	layout_unit left;
 	layout_unit place;
 	layout_unit edge;
+	layout_unit pitch;
 	size_t caret;
 	size_t directed;
 	size_t paragraph;
@@ -9503,8 +9508,13 @@ list_textarea(
 
 		/* The line's text, with what of the composed text is on it on its grounds or underlined. */
 		list_units_line(walk, &ordered, color, left, y + row_ascent);
+
+		/* A row after the first stands under another, whose glyphs its grounds are not to hide. */
+		pitch = 0;
+		if (row.start > 0)
+			pitch = row_line;
 		if (grounded)
-			list_compose_ground(walk, &ordered, control, &shown, left, y + row_ascent, color);
+			list_compose_ground(walk, &ordered, control, &shown, left, y + row_ascent, pitch, color);
 		else if (composing)
 			list_preedit_underline(walk, &ordered, control, &shown, left, y + row_ascent, color);
 		layout_units_line_end(&ordered);
@@ -9803,7 +9813,7 @@ list_control_record(
 	control->caret_x = caret_x;
 	control->caret_top = line_top + ascent - (layout_unit)metrics.ascent * LAYOUT_UNIT;
 	control->caret_height = (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT;
-	control->caret_color = box->style->color;
+	control->caret_color = css_caret_color(box->style);
 	control->caret_off = 0;
 }
 
@@ -9901,10 +9911,14 @@ list_compose_ground(
 	const struct layout_shown *shown,
 	layout_unit text_x,
 	layout_unit baseline,
+	layout_unit pitch,
 	uint32_t color)
 {
 	const struct ka_compose_colors *colors;
 	struct text_metrics metrics;
+	struct list_area band;
+	layout_unit descent;
+	layout_unit above;
 	size_t start;
 	size_t end;
 	size_t begin;
@@ -9919,6 +9933,18 @@ list_compose_ground(
 		return;
 	}
 
+	/* The band they fill, above and below the baseline. */
+	descent = (layout_unit)metrics.descent * LAYOUT_UNIT;
+	band.y = baseline - (layout_unit)metrics.ascent * LAYOUT_UNIT;
+	band.height = baseline + descent - band.y;
+
+	/* Under a line above (a pitch up), it starts no higher than that line's glyphs reach, which it would hide. */
+	above = baseline - pitch + descent;
+	if (pitch > 0 && above > band.y) {
+		band.height = baseline + descent - above;
+		band.y = above;
+	}
+
 	/* The set that suits the color. */
 	light = ka_compose_light(color);
 	colors = ka_compose_colors_of(light);
@@ -9926,14 +9952,14 @@ list_compose_ground(
 	/* The whole composed text. */
 	start = layout_shown_unit(shown, control->compose_start);
 	end = layout_shown_unit(shown, control->compose_start + control->compose_length);
-	list_compose_part(walk, line, start, end, text_x, baseline, &metrics, colors->ground, colors->ink);
+	list_compose_part(walk, line, start, end, text_x, baseline, &band, colors->ground, colors->ink);
 
 	/* The chosen part over it. */
 	if (control->compose_begin >= control->compose_cursor)
 		return;
 	begin = layout_shown_unit(shown, control->compose_start + control->compose_begin);
 	cursor = layout_shown_unit(shown, control->compose_start + control->compose_cursor);
-	list_compose_part(walk, line, begin, cursor, text_x, baseline, &metrics, colors->focus_ground, colors->focus_ink);
+	list_compose_part(walk, line, begin, cursor, text_x, baseline, &band, colors->focus_ground, colors->focus_ink);
 }
 
 /*
@@ -9948,7 +9974,7 @@ list_compose_part(
 	size_t end,
 	layout_unit text_x,
 	layout_unit baseline,
-	const struct text_metrics *metrics,
+	const struct list_area *band,
 	uint32_t ground,
 	uint32_t ink)
 {
@@ -9959,9 +9985,8 @@ list_compose_part(
 	int error;
 
 	/* Run by run: the units may span runs of both directions. */
-	area.y = baseline - (layout_unit)metrics->ascent * LAYOUT_UNIT;
-	area.height = (layout_unit)(metrics->ascent + metrics->descent) * LAYOUT_UNIT;
-	for (index = 0; index < line->count && walk->error == 0; index++) {
+	area = *band;
+	for (index = 0; index < line->count && walk->error == 0 && area.height > 0; index++) {
 		error = layout_units_run_span(line, index, start, end, &left, &right);
 		if (error != 0) {
 			walk->error = error;

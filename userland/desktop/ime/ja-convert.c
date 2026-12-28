@@ -53,7 +53,6 @@ static bool convert_code_is_symbol(uint32_t code);
 static uint32_t convert_code_lexeme(uint32_t code);
 static uint32_t convert_unit_code(const struct ja_text *text, size_t unit);
 static bool convert_unit_is_mark(const struct ja_text *text, size_t unit);
-static bool convert_range_all_marks(const struct ja_text *text, size_t start, size_t end);
 static bool convert_range_has_mark(const struct ja_text *text, size_t start, size_t end);
 static uint32_t convert_last_code(const char *text, size_t length);
 static bool convert_has_unique_choice(const struct ja_span *dict_spans, size_t o_from, size_t o_to, const struct ja_span *table_spans, size_t n_from, size_t n_to);
@@ -156,6 +155,7 @@ ja_convert_split(
 {
 	struct ja_convert *convert;
 	struct ja_lexicon dict_lexicon;
+	const struct ja_user *chosen;
 	size_t dict_count;
 	size_t table_count;
 	size_t count;
@@ -189,6 +189,11 @@ ja_convert_split(
 	dict_lexicon.user = NULL;
 	dict_count = ja_segment_split(&dict_lexicon, text, start, convert->dict_spans, JA_UNITS_MAX);
 
+	/* Uses the table-mode learning dictionary when it is open. */
+	chosen = NULL;
+	if (core->chosen_words.slots != NULL)
+		chosen = &core->chosen_words;
+
 	/* Produces the table split from start to the end of the reading. */
 	table_count = 0;
 	split_ok = ja_lattice_split(convert->lattice,
@@ -196,7 +201,7 @@ ja_convert_split(
 				    start,
 				    text->unit_count,
 				    left,
-				    NULL,
+				    chosen,
 				    convert->table_spans,
 				    &table_count);
 	if (!split_ok || table_count == 0U) {
@@ -329,7 +334,7 @@ ja_convert_choose_spans(
 		range_end = o_end;
 
 		/* A span made solely of sentence-ending marks stays on the dictionary path. */
-		range_marks = convert_range_all_marks(text, range_start, range_end);
+		range_marks = ja_convert_range_all_marks(text, range_start, range_end);
 		if (o_to - o_from == 1U && n_to - n_from == 1U && range_marks) {
 			/* Stops when the caller's span array has no room left. */
 			if (out_count >= max) {
@@ -407,7 +412,7 @@ ja_convert_choose_spans(
 				chosen.first_lexeme = 0;
 				chosen.last_lexeme = 0;
 				chosen.user_choice = false;
-				span_marks = convert_range_all_marks(text, chosen.start, chosen.end);
+				span_marks = ja_convert_range_all_marks(text, chosen.start, chosen.end);
 				if (span_marks) {
 					chosen.source = JA_SPAN_DICTIONARY;
 				} else {
@@ -426,7 +431,7 @@ ja_convert_choose_spans(
 
 				chosen = table_spans[j];
 				chosen.everyday = false;
-				span_marks = convert_range_all_marks(text, chosen.start, chosen.end);
+				span_marks = ja_convert_range_all_marks(text, chosen.start, chosen.end);
 				if (span_marks) {
 					chosen.first_lexeme = 0;
 					chosen.last_lexeme = 0;
@@ -452,7 +457,7 @@ ja_convert_choose_spans(
 		spans[out_count - 1U].last_lexeme = 0;
 		spans[out_count - 1U].everyday = false;
 		spans[out_count - 1U].user_choice = false;
-		span_marks = convert_range_all_marks(text, spans[out_count - 1U].start, spans[out_count - 1U].end);
+		span_marks = ja_convert_range_all_marks(text, spans[out_count - 1U].start, spans[out_count - 1U].end);
 		if (span_marks) {
 			spans[out_count - 1U].source = JA_SPAN_DICTIONARY;
 		} else {
@@ -488,6 +493,7 @@ ja_convert_candidates(
 	struct ja_convert *convert;
 	struct ja_lexicon dict_lexicon;
 	struct ja_segment *work;
+	const struct ja_user *chosen;
 	const struct ja_user_entry *learned;
 	const char *span_bytes;
 	const char *candidate;
@@ -503,6 +509,7 @@ ja_convert_candidates(
 	size_t flipped_length;
 	size_t first_length;
 	size_t target_pos;
+	size_t found;
 	size_t before;
 	size_t kept;
 	size_t i;
@@ -528,12 +535,42 @@ ja_convert_candidates(
 		return;
 	}
 
-	/* Mark-only spans stay on the dictionary candidate order and describe every candidate. */
+	/* Uses the table-mode learning dictionary when it is open. */
+	chosen = NULL;
+	if (core->chosen_words.slots != NULL)
+		chosen = &core->chosen_words;
+
+	/* Mark-only spans stay on the dictionary candidate order, with the newest learned mark first. */
 	if (source == JA_SPAN_DICTIONARY) {
 		ja_segment_candidates(&core->lexicon, text, segment);
 		half_length = convert_build_half(text, segment->start, segment->end, half, sizeof(half));
 		if (half_length != 0U)
 			(void)ja_segment_add_candidate(segment, half, half_length);
+
+		/* Puts the newest choice from the table's learning dictionary first for mark-only spans. */
+		if (chosen != NULL) {
+			span_bytes = text->bytes + text->offsets[segment->start];
+			span_length = text->offsets[segment->end] - text->offsets[segment->start];
+			learned = ja_user_find(chosen, span_bytes, span_length);
+			if (learned != NULL && learned->candidate_count != 0U) {
+				candidate = learned->candidates[0];
+				candidate_length = strlen(candidate);
+				if (candidate_length != 0U && candidate_length < IME_CANDIDATE_MAX) {
+					found = convert_find_candidate(segment, candidate, candidate_length);
+					if (found < segment->candidate_count) {
+						if (found > 0U)
+							convert_move_candidate(segment, found, 0U);
+					} else {
+						if (segment->candidate_count >= IME_CANDIDATES_MAX)
+							segment->candidate_count = IME_CANDIDATES_MAX - 1U;
+						before = segment->candidate_count;
+						added = ja_segment_add_candidate(segment, candidate, candidate_length);
+						if (added && segment->candidate_count > before && before > 0U)
+							convert_move_candidate(segment, before, 0U);
+					}
+				}
+			}
+		}
 
 		/* Keeps only the first candidate when the caller asked for one. */
 		if (limit == 1U && segment->candidate_count > 1U)
@@ -553,7 +590,7 @@ ja_convert_candidates(
 			      segment->end,
 			      left,
 			      right,
-			      NULL,
+			      chosen,
 			      limit,
 			      segment);
 
@@ -816,7 +853,7 @@ ja_convert_span_source(
 		return JA_SPAN_DICTIONARY;
 
 	/* A span made solely of sentence-ending marks uses the dictionary path. */
-	all_marks = convert_range_all_marks(text, start, end);
+	all_marks = ja_convert_range_all_marks(text, start, end);
 	if (all_marks)
 		return JA_SPAN_DICTIONARY;
 
@@ -1114,6 +1151,34 @@ ja_convert_text_lexeme(
 }
 
 /*
+ * Tells whether every unit in [start, end) is a sentence-ending mark in the
+ * table's lattice.
+ */
+bool
+ja_convert_range_all_marks(
+	const struct ja_text *text,
+	size_t start,
+	size_t end)
+{
+	size_t unit;
+	bool is_mark;
+
+	/* An empty range or one past the composition has no marks. */
+	if (start >= end || end > text->unit_count)
+		return false;
+
+	/* Checks each unit in the range. */
+	for (unit = start; unit < end; unit++) {
+		is_mark = convert_unit_is_mark(text, unit);
+		if (!is_mark)
+			return false;
+	}
+
+	/* Succeeded: every unit in the range is a sentence-ending mark. */
+	return true;
+}
+
+/*
  * Tells whether a non-mark, non-digit code point is a symbol or a letter of
  * another script rather than Japanese kana or kanji.
  */
@@ -1222,33 +1287,6 @@ convert_unit_is_mark(
 
 	/* Not a sentence-ending mark. */
 	return false;
-}
-
-/*
- * Tells whether every unit in [start, end) is a sentence-ending mark.
- */
-static bool
-convert_range_all_marks(
-	const struct ja_text *text,
-	size_t start,
-	size_t end)
-{
-	size_t unit;
-	bool is_mark;
-
-	/* An empty range has no marks. */
-	if (start >= end)
-		return false;
-
-	/* Checks each unit in the range. */
-	for (unit = start; unit < end; unit++) {
-		is_mark = convert_unit_is_mark(text, unit);
-		if (!is_mark)
-			return false;
-	}
-
-	/* Every unit in the range is a sentence-ending mark. */
-	return true;
 }
 
 /*

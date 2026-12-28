@@ -113,6 +113,12 @@ static int page_pdf_found;
 #define PAGE_STYLE_ARENA_MAX	(32ULL * 1024ULL * 1024ULL)
 #define PAGE_STYLE_KEPT_MAX	100000ULL
 
+/* The pass (transition_box_pass) of an element no layout has shown whose style came from display: none since the last one. */
+#define PAGE_TRANSITION_CAME	UINT32_MAX
+
+/* The engines kept between two layouts for what the styles changed from. */
+#define PAGE_STYLE_RETIRED_MAX	3
+
 /* The slack of the tree of a frame's document (layout_build_reusing's): smaller than the page's own, as every frame the page keeps has its tree. */
 #define PAGE_FRAME_REUSE_SLACK	((size_t)4 << 20)
 
@@ -280,15 +286,16 @@ static int page_family_drawn(const void *family);
 static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void page_change_removed(void *context, struct dom_node *node);
 static struct bind_motions *page_child_motions_make(struct page *page, struct bind_window *window);
-static void page_child_motions_clock(struct page *page, struct bind_motions *state);
 static void page_child_motion_scope(struct bind_motions *state, struct css_engine *engine, const struct layout_tree *layout, int *none, struct page_motion_scope *scope);
 static void page_child_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
+static int page_motion_unseen(struct css_engine *css, const struct dom_element *element, uint32_t pass);
 static int page_child_motion_was_shown(void *context, const struct dom_element *element);
 static int page_motion_none_shown(void *context, const struct dom_element *element);
 static void page_transitions_drop_tree(struct dom_node *root, unsigned depth, uint32_t unloaded);
 static int page_control_validity(void *context, struct dom_element *element);
 static const char *page_styles_refusal(const struct page *page);
 static void page_styles_settle(struct page *page);
+static void page_styles_retired_release(struct page *page);
 static int page_engine_fresh(struct page *page, struct css_engine **made);
 static void page_style_changed(void *context, struct dom_element *element);
 static void page_style_painted(void *context, struct dom_element *element);
@@ -895,7 +902,7 @@ page_destroy(
 		page->document->control_validity = NULL;
 	}
 	css_engine_destroy(page->css);
-	css_engine_destroy(page->retired_css);
+	page_styles_retired_release(page);
 	css_engine_destroy(page->query_css);
 	css_motions_destroy(page->motions);
 	page_box_index_release(page);
@@ -3313,10 +3320,13 @@ page_layout_run(
 	old_laid_out_fonts = page->laid_out_fonts;
 	old_laid_out_fonts_whole = page->laid_out_fonts_whole;
 
-	/* No layout is the last one again until the gate says so. */
+	/* No layout is the last one again until the gate says so; any control-only fast-path state is superseded. */
 	page->layout_gated = 0;
-	if (page->motions != NULL)
+	page->motions_control_clean = 0;
+	if (page->motions != NULL) {
 		css_motions_layout_begin(page->motions);
+		page->motions_generation = page_generation(page);
+	}
 
 	/*
 	 * The layout: the old one is kept while the new one is made, for the
@@ -4864,7 +4874,9 @@ page_engine_fresh(
 
 		/* Its shadow trees are noted apart: the page's table says what page->css has, which a verification must not set right. */
 		memset(&trees, 0, sizeof(trees));
+		page->fonts_apart = 1;
 		error = page_sheets_add(page, &trees);
+		page->fonts_apart = 0;
 		bind_style_trees_release(&trees);
 	}
 	*made = page->css;
@@ -6786,6 +6798,10 @@ page_restyle_note(
 	int moved;
 	int added;
 
+	/* What is below an element that begins to be displayed was not, and has no style to change from (page_motion_unseen). */
+	if (element->transition_box_pass == 0U && before->display == CSS_DISPLAY_NONE && after->display != CSS_DISPLAY_NONE)
+		element->transition_box_pass = PAGE_TRANSITION_CAME;
+
 	/* A change the animations alone made (their own or inherited) starts no transition. */
 	if (scope->window != NULL) {
 		if (ticked)
@@ -6801,7 +6817,8 @@ page_restyle_note(
 	if (scope->window == NULL || !bind_transition_enabled(scope->window))
 		return;
 	pass = scope->window->transition_pass;
-	if ((element->transition_box_pass != pass && element->transition_box_pass != 0U) || *scope->syncing)
+	if ((element->transition_box_pass != pass && element->transition_box_pass != 0U && element->transition_box_pass != PAGE_TRANSITION_CAME) ||
+	    *scope->syncing)
 		return;
 	if (before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
 		return;
@@ -7035,8 +7052,41 @@ page_motion_shown(
 }
 
 /*
- * Whether the last layout showed an element (the motions' test of a style to change from): without the transition events' walk,
- * every element is taken as shown; before the first walk, none is.
+ * Whether an element is one no layout has shown yet (pass: the last one's, 0 for none) whose style, computed for a script, is one to
+ * change from: every element above it, up to one the last layout showed or the document, is displayed and was so when that style was
+ * computed.  An element above that has a shadow tree, or a parent that is not an element, gives no answer and counts as not.
+ */
+static int
+page_motion_unseen(
+	struct css_engine *css,
+	const struct dom_element *element,
+	uint32_t pass)
+{
+	const struct css_style *kept;
+	const struct dom_node *up;
+	int depth;
+
+	if (element->transition_box_pass != 0U && element->transition_box_pass != PAGE_TRANSITION_CAME)
+		return 0;
+	for (depth = 0; depth <= LAYOUT_DEPTH_MAX; depth++) {
+		up = element->node.parent;
+		if (up != NULL && up->type == DOM_DOCUMENT)
+			return 1;
+		if (up == NULL || up->type != DOM_ELEMENT || ((const struct dom_element *)up)->shadow_root != NULL)
+			return 0;
+		element = (const struct dom_element *)up;
+		if (pass != 0U && element->transition_box_pass == pass)
+			return 1;
+		kept = css_engine_kept_style(css, element);
+		if (element->transition_box_pass != 0U || kept == NULL || kept->display == CSS_DISPLAY_NONE)
+			return 0;
+	}
+	return 0;
+}
+
+/*
+ * Whether an element has a style to change from (the motions' test): the last layout showed it, or none has yet and a script read its
+ * style (page_motion_unseen).  Without the transition events' walk, every element has.
  */
 static int
 page_motion_was_shown(
@@ -7052,7 +7102,9 @@ page_motion_was_shown(
 	if (scope.window == NULL || !bind_transition_enabled(scope.window))
 		return 1;
 	pass.number = scope.window->transition_pass;
-	return pass.number != 0U && page_motion_shown(&pass, element);
+	if (pass.number != 0U && page_motion_shown(&pass, element))
+		return 1;
+	return page_motion_unseen(scope.css, element, pass.number);
 }
 
 /* The scope of the page's own document. */
@@ -7151,6 +7203,12 @@ page_child_motions_make(
 	state->window = window;
 	state->context = page;
 	state->now = page->motion_time;
+
+	/* Seeds the document generation baseline so standalone child cascades advance transition generation on changes. */
+	if (window->document != NULL)
+		state->doc_generation = window->document->generation - window->document->quiet_generation;
+
+	/* Connects the frame's motions table to the page clock and shown-state callback. */
 	css_motions_set_clock(state->motions, page_motion_clock, page);
 	css_motions_set_shown(state->motions, page_child_motion_was_shown, state);
 	window->motions_state = state;
@@ -7159,8 +7217,12 @@ page_child_motions_make(
 	return state;
 }
 
-/* Brings the table of a frame's window to the page's animation time, computing its moving elements' styles again. */
-static void
+/*
+ * Brings the table of a frame's window to the page's animation time.
+ *
+ * Moving elements and animations due to change take their values at the new time.
+ */
+void
 page_child_motions_clock(
 	struct page *page,
 	struct bind_motions *state)
@@ -7228,7 +7290,7 @@ page_child_motion_was_shown(
 	struct css_engine *engine;
 	int none;
 
-	/* Without the transition events' walk every element is taken as shown; before the first walk, none is. */
+	/* Without the transition events' walk every element is taken as shown. */
 	state = context;
 	if (!bind_transition_enabled(state->window))
 		return 1;
@@ -7237,13 +7299,13 @@ page_child_motion_was_shown(
 	memset(&pass, 0, sizeof(pass));
 	pass.scope = &scope;
 	pass.number = state->window->transition_pass;
-	if (pass.number == 0U)
-		return 0;
 
 	/* Without an engine only the walk's marks tell. */
 	if (engine == NULL)
-		return element->transition_box_pass == pass.number;
-	return page_motion_shown(&pass, element);
+		return pass.number != 0U && element->transition_box_pass == pass.number;
+	if (pass.number != 0U && page_motion_shown(&pass, element))
+		return 1;
+	return page_motion_unseen(engine, element, pass.number);
 }
 
 /*
@@ -9274,7 +9336,6 @@ page_styles_again(
 	struct bind_style_trees now;
 	struct css_ahead_memo empty;
 	int64_t started;
-	size_t fonts;
 	size_t retired;
 	size_t styles;
 	unsigned refused;
@@ -9306,7 +9367,6 @@ page_styles_again(
 	/* Adds them as they are now; the engine is not known to have the noted trees' sheets until all of it is done. */
 	page->style_trees_stale = 1;
 	memset(&now, 0, sizeof(now));
-	fonts = page->fonts.count;
 	error = page_sheets_add(page, &now);
 
 	/* Makes the kept styles the differing sheets may reach old (also after a failed add, which must be closed too). */
@@ -9337,9 +9397,6 @@ page_styles_again(
 	bind_style_trees_release(&page->style_trees);
 	page->style_trees = now;
 	page->style_trees_stale = 0;
-
-	/* The boxes that use a face that came are laid out again. */
-	page_fonts_note_from(page, fonts);
 
 	/*
 	 * Styles gathered outside a layout ask for one (gathered), and the boxes of the last layout may still be taken over when
@@ -9420,8 +9477,21 @@ page_styles_settle(
 {
 	if (page->css != NULL)
 		css_engine_settle(page->css);
-	css_engine_destroy(page->retired_css);
-	page->retired_css = NULL;
+	page_styles_retired_release(page);
+}
+
+/* Destroys the engines kept for what the styles changed from, the newest first. */
+static void
+page_styles_retired_release(
+	struct page *page)
+{
+	struct css_engine *previous;
+
+	while (page->retired_css != NULL) {
+		previous = css_engine_previous(page->retired_css);
+		css_engine_destroy(page->retired_css);
+		page->retired_css = previous;
+	}
 }
 
 /* Reports whether an SVG element is inside a mask, gradient, pattern, marker, filter (1) or clipPath (2) definition. */
@@ -11187,9 +11257,11 @@ page_gather_styles(
 	const char *why)
 {
 	struct css_ahead_memo memo;
+	const struct css_engine *retired;
 	uint64_t arena;
 	uint64_t kept;
 	int64_t started;
+	int count;
 	int carried;
 	int error;
 
@@ -11216,8 +11288,14 @@ page_gather_styles(
 
 	/* A new engine with the user agent's sheet. */
 	page_cache_fold(page);
-	if (page->retired_css == NULL && page->css != NULL) {
-		/* The styles of the last layout stay, for what the new ones change from. */
+	count = 0;
+	for (retired = page->retired_css; retired != NULL; retired = css_engine_previous(retired))
+		count++;
+	if (page->css != NULL && count < PAGE_STYLE_RETIRED_MAX) {
+		/*
+		 * The styles of the last layout, and those a script read since of what no layout has shown yet, stay for what the
+		 * new ones change from (the engine goes on naming the one it took the place of).
+		 */
 		css_engine_set_restyling(page->css, NULL, NULL);
 		css_engine_set_marks(page->css, 0);
 		page->retired_css = page->css;

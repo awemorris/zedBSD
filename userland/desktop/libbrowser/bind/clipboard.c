@@ -59,7 +59,6 @@ static const char *clipboard_read_refusal(struct bind_window *window);
 static int clipboard_read_begin(struct bind_window *window, int all, vm_value settle, int *failed);
 static int clipboard_read(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int clipboard_read_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int clipboard_take(vm_value value, struct bind_clipboard_data *data);
 static int clipboard_form(struct bind_clipboard_data *data, vm_value type, vm_value value);
 static int clipboard_type_number(const char *type);
 static vm_value clipboard_message(struct vm_realm *realm, const char *text);
@@ -106,7 +105,7 @@ const char *const bind_clipboard_types[BIND_CLIPBOARD_TYPES] = {
 static const char *const clipboard_events[] = { "copy", "cut", "paste" };
 static const char *const clipboard_before[] = { "beforecopy", "beforecut", NULL };
 
-/* The steps the prelude's hook is asked: the event's target, the event's data, the event, the data's end, the selection's text, select all, whether there is a selection, and a form of a paste for the data. */
+/* The steps the prelude's hook is asked: the event's target, the event's data, the event, the data's end, the selection's forms, select all, whether there is a selection, and a form of a paste for the data. */
 #define CLIPBOARD_TARGET	0
 #define CLIPBOARD_DATA		1
 #define CLIPBOARD_EVENT		2
@@ -266,15 +265,92 @@ bind_clipboard_fire(
 	if (command == BIND_CLIPBOARD_PASTE || command == BIND_CLIPBOARD_CUT)
 		return vm_pin_return(window->realm->heap, mark, 0);
 	*handled = 1;
-	status = clipboard_call(window, CLIPBOARD_TEXT, VM_VALUE_NULL, VM_VALUE_NULL, VM_VALUE_NULL, &returned);
-	if (status == 0)
-		status = clipboard_take(returned, left);
+	status = bind_clipboard_selection(window, left);
 
 	/* A failure of the reading. */
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* Succeeded: the page heard of the command. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/* Takes the forms of the page's selection (bind.h). */
+int
+bind_clipboard_selection(
+	struct bind_window *window,
+	struct bind_clipboard_data *left)
+{
+	struct bind_clipboard_data *outer;
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	/* A window without the prelude's hook has no selection to give. */
+	bind_clipboard_data_init(left);
+	if (window == NULL || window->detached || window->clipboard_hook == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* The hook leaves the forms through clipboardLeave, as at the end of a copy's event. */
+	outer = window->clipboard_left;
+	window->clipboard_left = left;
+	status = clipboard_call(window, CLIPBOARD_TEXT, VM_VALUE_NULL, VM_VALUE_NULL, VM_VALUE_NULL, &returned);
+	window->clipboard_left = outer;
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* Succeeded: the forms of the selection, or none. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/*
+ * Makes the DataTransfer that the input events of a paste carry: the forms
+ * pasted, to be read only.  It is not the paste event's clipboardData, and it
+ * is not emptied after any event, so a listener may keep it.  *transfer is
+ * left NULL for a window without the prelude's hook.
+ */
+int
+bind_clipboard_transfer(
+	struct bind_window *window,
+	const struct bind_clipboard_data *given,
+	struct vm_cell **transfer)
+{
+	vm_value data;
+	int object;
+	size_t mark;
+	int status;
+
+	/* A window without the prelude's hook has no data to make. */
+	*transfer = NULL;
+	if (window == NULL || window->detached || window->clipboard_hook == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	data = VM_VALUE_UNDEFINED;
+	vm_pin_local(window->realm->heap, &data);
+
+	/* The hook makes a read-only one. */
+	status = clipboard_call(window, CLIPBOARD_DATA, VM_VALUE_NULL, VM_VALUE_NULL, VM_VALUE_NULL, &data);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* A hook that gave none leaves the events without it. */
+	object = vm_value_is_object(data);
+	if (!object)
+		return vm_pin_return(window->realm->heap, mark, 0);
+
+	/* The forms of the paste. */
+	status = clipboard_give(window, &data, given);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	*transfer = vm_value_as_cell(data);
+
+	/* Succeeded: the data has the forms. */
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
@@ -895,48 +971,6 @@ clipboard_call(
 
 	/* Gives the answer back. */
 	return status;
-}
-
-/* Takes the plain text of the page's selection, a string, into data (another value, an empty text or one over the limit gives none). */
-static int
-clipboard_take(
-	vm_value value,
-	struct bind_clipboard_data *data)
-{
-	struct vm_string *string;
-	struct wb_units units;
-	int text;
-	int error;
-
-	/* No text. */
-	text = vm_value_is_string(value);
-	if (!text)
-		return 0;
-
-	/* An empty selection is no copy. */
-	string = (struct vm_string *)vm_value_as_cell(value);
-	if (string->length == 0)
-		return 0;
-
-	/* One that is too long is not even copied. */
-	if (string->length > BIND_CLIPBOARD_LIMIT) {
-		data->left_out = 1;
-		return 0;
-	}
-
-	/* Its text. */
-	wb_units_init(&units);
-	error = vm_string_append_units(string, &units);
-	if (error == 0)
-		error = bind_clipboard_data_add_units(data, bind_clipboard_types[BIND_CLIPBOARD_PLAIN], units.data, units.length);
-
-	/* One too long as UTF-8 is left out. */
-	wb_units_release(&units);
-	if (error == EFBIG)
-		return 0;
-
-	/* What is left is the memory's failure, or success. */
-	return error;
 }
 
 /* Reads a type and its form (a string, or the bytes of a typed array) into data: EINVAL for another type or form, EFBIG, or ENOMEM. */

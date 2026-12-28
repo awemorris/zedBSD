@@ -303,6 +303,18 @@ struct bind_motions {
 	int active;
 	/* The transitions cancelled at the last telling of the events (css_motions_cancels). */
 	uint32_t cancels;
+	/* The document generation at which the transition generation was last advanced. */
+	uint32_t doc_generation;
+	/*
+	 * Whether the only document changes in this child frame since its last
+	 * clean layout were CSS animation control operations, along with the
+	 * document generation right after control, the child tree's laid
+	 * generation, and the page's frame_sheets_generation then.
+	 */
+	int control_clean;
+	uint32_t control_generation;
+	uint32_t control_laid_generation;
+	uint32_t control_frame_sheets;
 	/* The time of the animations' clock the table was last brought to. */
 	double now;
 };
@@ -1989,6 +2001,8 @@ int bind_computed_key(const struct css_style *style, int property, double *key);
 int bind_computed_zoomless(int property);
 /* Writes the resolved value of such a property of a style when the layout does not decide it (computed.c): 1, or 0 for one it decides (or no memory). */
 int bind_computed_style_text(const struct css_style *style, int property, struct wb_units *out);
+/* Writes the computed value of such a property of a style without a layout box (computed.c): 1 on success, or 0 on failure. */
+int bind_computed_property_text(const struct css_style *style, const struct bind_box *box, int property, struct wb_units *out);
 /* The kind of the value of such a property for a transition (computed.c): 0, or two kinds that do not agree, give none unless it allows the discrete. */
 uint32_t bind_computed_smooth(const struct css_style *style, int property);
 /* Whether a transition moves such a property between values of two kinds bind_computed_smooth gave (computed.c). */

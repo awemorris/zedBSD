@@ -91,8 +91,8 @@ struct media_threads;
  * subMbPartIdx order, each setting its 4x4 blocks' bits in
  * ctx->decoded_4x4 so later partitions see it: P_Skip by
  * h264sw_mvpred_pskip, with ref_idx[0][0..3] 0 and ref_id[0][0..3] the
- * id of RefPicList0[ 0 ]'s frame (list 1 stays unused, -1); B_Skip and B_Direct_16x16 by
- * h264sw_direct_quadrant for quadrants 0..3; a B_Direct_8x8
+ * id of RefPicList0[ 0 ]'s frame (list 1 stays unused, -1); B_Skip and
+ * B_Direct_16x16 by h264sw_direct_macroblock; a B_Direct_8x8
  * sub-macroblock by h264sw_direct_quadrant; others mvLX = mvpLX + mvdLX
  * (8-172, 8-173, with mvp from h264sw_mvpred) for each list the
  * partition uses; the sum is computed in int and wrapped to -32768..32767

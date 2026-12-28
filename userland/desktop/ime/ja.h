@@ -51,8 +51,9 @@
  */
 #define JA_SEGMENT_TEXT_MAX	(JA_UNITS_MAX * 4U + 1U)
 
-/* How many commits can be taken back. */
+/* How many commits can be taken back, and room for left-word surfaces across one commit. */
 #define JA_UNDO_MAX		8U
+#define JA_UNDO_LEFT_MAX	(IME_TEXT_MAX + IME_CANDIDATE_MAX + JA_UNITS_MAX)
 
 /*
  * The numbers every table of words gives the same meaning: the word that
@@ -308,6 +309,8 @@ struct ja_segment {
 	unsigned int form_count;
 	/* What it shows was left by taking a character, not chosen: it is not learned until chosen again. */
 	bool unchosen;
+	/* Whether the user changed this segment's candidate, form, or boundary since it was made. */
+	bool chosen;
 };
 
 /*
@@ -443,7 +446,9 @@ struct ja_model {
 /*
  * One segment of a commit that can be taken back: its characters among the
  * record's, what it showed (in the record's shown text, NUL terminated),
- * how it was shown, and what committing it taught.
+ * how it was shown, whether the user explicitly chose it, and what
+ * committing it taught (one key in user, or reading and optional left key
+ * in chosen_words).
  */
 struct ja_undo_segment {
 	size_t start;
@@ -454,7 +459,14 @@ struct ja_undo_segment {
 	unsigned int form_count;
 	bool reading;
 	bool unchosen;
+	bool chosen;
+	bool learned_chosen;
+	uint8_t content_bytes;
+	uint8_t content_units;
+	uint16_t left_at;
+	uint16_t left_length;
 	struct ja_user_change change;
+	struct ja_user_change left_change;
 };
 
 /*
@@ -474,11 +486,13 @@ struct ja_undo_record {
 	struct ja_undo_segment segments[JA_UNITS_MAX];
 	char shown[IME_TEXT_MAX];
 	char given[IME_TEXT_MAX];
+	char left_texts[JA_UNDO_LEFT_MAX];
 	size_t unit_count;
 	size_t rest_count;
 	size_t segment_count;
 	size_t shown_length;
 	size_t given_length;
+	size_t left_texts_length;
 	struct ja_core_left left;
 };
 
@@ -498,8 +512,10 @@ struct ja_undo {
  *
  * It lives for the input method's lifetime.  An empty composition with
  * nothing pending is the resting state between inputs.  user_unsaved
- * says the user dictionary's file is behind its table: set when a commit
- * learns a choice, cleared when ja_core_save hands the text to the writer.
+ * says the active learning dictionary's file (chosen_words when a table of
+ * words is open, else user) is behind its table: set when a choice is
+ * learned or taken back, cleared when ja_core_save hands the text to the
+ * writer.
  */
 struct ja_core {
 	struct ja_unit units[JA_UNITS_MAX];
@@ -518,6 +534,7 @@ struct ja_core {
 	struct ja_dict supplement;
 	bool has_supplement;
 	struct ja_user user;
+	struct ja_user chosen_words;
 	struct ja_lexicon lexicon;
 	struct ja_model model;
 	struct ja_convert *convert;
@@ -554,6 +571,7 @@ struct ja_core {
 	int system_error;
 	int supplement_error;
 	int user_error;
+	int chosen_error;
 	int model_error;
 };
 
@@ -651,6 +669,7 @@ bool ja_convert_add_candidate(struct ja_core *core, const struct ja_text *text, 
 void ja_convert_left(const struct ja_core *core, size_t index, struct ja_left *left, char *buffer);
 void ja_convert_segment_left(const struct ja_text *text, const struct ja_segment *segment, struct ja_left *left, char *buffer);
 uint32_t ja_convert_text_lexeme(const char *text, size_t length);
+bool ja_convert_range_all_marks(const struct ja_text *text, size_t start, size_t end);
 
 /* ja-engine.c */
 int ja_core_open(struct ja_core *core, const struct ja_config *config);
@@ -715,6 +734,6 @@ void ja_keys_handle(struct ja_core *core, const struct ime_key *key, struct ime_
 int ja_predict_index(const struct ja_dict *dict, struct ja_predict_index *index);
 void ja_predict_index_free(struct ja_predict_index *index);
 size_t ja_predict(const struct ja_user *user, const struct ja_predict_index *const *indexes, size_t index_count, const char *reading, size_t length, struct ja_prediction *out, size_t max);
-size_t ja_predict_keyboard(const struct ja_user *user, const struct ja_predict_index *const *indexes, size_t index_count, const char *reading, size_t length, struct ja_prediction *out, size_t max);
+size_t ja_predict_keyboard(const struct ja_user *chosen, const struct ja_user *user, const struct ja_predict_index *const *indexes, size_t index_count, const char *reading, size_t length, struct ja_prediction *out, size_t max);
 
 #endif

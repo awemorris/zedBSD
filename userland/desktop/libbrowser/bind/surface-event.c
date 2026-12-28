@@ -359,8 +359,9 @@ bind_surface_event_attach(
 /*
  * Fires beforeinput or input for an edit of the user's: an InputEvent that
  * bubbles and is composed, with the kind of the edit, the text put in (NULL:
- * none) and whether an input method composes it.  Only a beforeinput that
- * says so can be canceled; *canceled says whether one was.
+ * none), the DataTransfer of a paste into rich text and whether an input
+ * method composes it.  Only a beforeinput that says so can be canceled;
+ * *canceled says whether one was.
  */
 int
 bind_fire_input_event(
@@ -421,6 +422,10 @@ bind_fire_input_event(
 		status = bind_units(window->realm, input->data, input->length, &text);
 	if (status == 0)
 		status = surface_event_put(window, event, "data", text);
+
+	/* The forms of a paste into rich text, or null. */
+	if (status == 0 && input->transfer != NULL)
+		status = surface_event_put(window, event, "dataTransfer", vm_value_cell(input->transfer));
 
 	/* The range of an editing host's edit. */
 	start = NULL;

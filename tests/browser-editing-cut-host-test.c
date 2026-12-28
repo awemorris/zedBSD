@@ -243,7 +243,10 @@ clipboard_cb(
 	struct browser_view *view,
 	const struct browser_clipboard_request *request)
 {
+	const struct browser_clipboard_item *plain;
 	size_t copy_len;
+	size_t index;
+	int differs;
 
 	(void)context;
 
@@ -251,11 +254,19 @@ clipboard_cb(
 	if (request->operation != BROWSER_CLIPBOARD_WRITE)
 		return ENOTSUP;
 
+	/* The plain text of what is written: a cut of an editing host puts its HTML before it. */
+	plain = &request->items[0];
+	for (index = 0; index < request->item_count; index++) {
+		differs = strcmp(request->items[index].type, "text/plain");
+		if (differs == 0)
+			plain = &request->items[index];
+	}
+
 	/* Records the written payload for assertion checks. */
-	copy_len = request->items[0].length;
+	copy_len = plain->length;
 	if (copy_len >= sizeof(mock.data))
 		copy_len = sizeof(mock.data) - 1;
-	memcpy(mock.data, request->items[0].data, copy_len);
+	memcpy(mock.data, plain->data, copy_len);
 	mock.data[copy_len] = '\0';
 	mock.length = copy_len;
 	mock.writes++;
