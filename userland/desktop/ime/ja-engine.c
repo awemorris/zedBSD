@@ -45,8 +45,8 @@
 
 /*
  * How many conversions of the whole reading come before the predictions in
- * the on-screen keyboard's words (ws102-p026); more follow them when the
- * predictions leave room.
+ * the on-screen keyboard's words; more follow them when the predictions
+ * leave room.
  */
 #define ENGINE_KEYBOARD_CONVERSIONS	6U
 
@@ -2075,7 +2075,7 @@ engine_destroy(
 }
 
 /*
- * Gives the on-screen keyboard's words for a reading (ws166-p002): the
+ * Gives the on-screen keyboard's words for a reading: the
  * dictionaries' indexes are made the first time, and the words, the
  * reading's own first, go into the list as "WORD\tREADING" lines.
  * Returns the list's length (0 for none; a word that does not fit ends
@@ -2134,8 +2134,8 @@ engine_predict(
 				    JA_PREDICT_KEYBOARD_MAX);
 
 	/*
-	 * The reading converted whole as the Space key converts it (ws102-p026:
-	 * with its okurigana, which the predictions leave out), the first few
+	 * The reading converted whole as the Space key converts it (with its
+	 * okurigana, which the predictions leave out), the first few
 	 * before the predictions and the rest after them; a word in both is
 	 * offered once, with the prediction's reading so that it is learned.
 	 */
@@ -2167,7 +2167,7 @@ engine_predict(
 
 /*
  * Converts a reading of the on-screen keyboard whole, as the Space key
- * converts a composition (ws102-p026): split into segments, each with its
+ * converts a composition: split into segments, each with its
  * okurigana and particles (engine_convert_units).  The readings given are
  * empty (a conversion is not learned as a word).  Returns how many were
  * written into out, 0 for a reading that is not all kana, does not fit,
@@ -2497,7 +2497,7 @@ engine_word_add(
 
 /*
  * Learns the word the on-screen keyboard's user chose for a reading, as a
- * choice of the conversion is learned (ws166-p002); the file is written
+ * choice of the conversion is learned; the file is written
  * with the others' later.
  */
 static void

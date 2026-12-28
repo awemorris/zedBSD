@@ -6,8 +6,7 @@
  */
 
 /*
- * The system's input method, /usr/libexec/keiland-ime (ws095-p004,
- * plan/ws095/design.md section 5).
+ * The system's input method, /usr/libexec/keiland-ime.
  *
  * The compositor starts it on a socket pair named by WAYLAND_SOCKET and starts it
  * again if it dies.  It binds the seat and the three globals only it is
@@ -33,23 +32,23 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* Where the Japanese dictionary is installed (the package ime-dict-ja): one file, the supplement and the system dictionary (ws095-p017). */
+/* Where the Japanese dictionary is installed (the package ime-dict-ja): one file, the supplement and the system dictionary. */
 #define MAIN_DICTIONARY			KEILAND_DATADIR "/keiland/ime/ja/SKK-JISYO.ja"
 
 /* Where the Japanese table of words is installed, beside the dictionary. */
 #define MAIN_MODEL			KEILAND_DATADIR "/keiland/ime/ja/ja.model"
 
-/* Where the SKK engine's dictionaries are installed (the package ime-dict-skk, WS154): the fuller, then the compact. */
+/* Where the SKK engine's dictionaries are installed (the package ime-dict-skk): the fuller, then the compact. */
 #define MAIN_SKK_DICTIONARY		KEILAND_DATADIR "/keiland/ime/skk/SKK-JISYO.X"
 #define MAIN_SKK_COMPACT		KEILAND_DATADIR "/keiland/ime/skk/SKK-JISYO.remacs"
 
-/* The input methods the Languages page offers (ime.method, WS154): none, Japanese, SKK, Chinese Pinyin. */
+/* The input methods the Languages page offers (ime.method): none, Japanese, SKK, Chinese Pinyin. */
 #define MAIN_METHOD_NONE		0
 #define MAIN_METHOD_JA			1
 #define MAIN_METHOD_SKK			2
 #define MAIN_METHOD_ZH			3
 
-/* The version of the compositor's status with the on-screen keyboard's predictions (ws166-p002). */
+/* The version of the compositor's status with the on-screen keyboard's predictions. */
 #define MAIN_STATUS_VERSION		2U
 
 /*
@@ -244,7 +243,7 @@ main_global(
 		return;
 	}
 
-	/* The compositor's status: version 2 for the on-screen keyboard's predictions (ws166-p002) when the compositor has it. */
+	/* The compositor's status: version 2 for the on-screen keyboard's predictions when the compositor has it. */
 	order = strcmp(interface, "kl_ime_status_manager_v1");
 	if (order == 0) {
 		wanted = 1U;

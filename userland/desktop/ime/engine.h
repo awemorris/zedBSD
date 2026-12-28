@@ -156,11 +156,11 @@ struct ime_output {
  * come for a while), and is NULL for an engine that learns nothing;
  * destroy writes what is still unsaved and frees the
  * engine.  An engine with modes that are languages of their own to the
- * desktop (SKK's kana, katakana, Latin and wide Latin, WS154) gives the ID
+ * desktop (SKK's kana, katakana, Latin and wide Latin) gives the ID
  * and label of the mode it is in (mode), and takes a mode by its ID
  * (select: true when the ID is one of its modes); the others leave both
  * NULL and are one language, id and label.  An engine that predicts words
- * for the on-screen keyboard (the Japanese one, ws166-p002) gives the
+ * for the on-screen keyboard (the Japanese one) gives the
  * words a reading of kana starts as "WORD\tREADING" lines in list
  * (predict: the list's length, 0 for none) and learns the word chosen for
  * a reading (learn); the others leave both NULL.

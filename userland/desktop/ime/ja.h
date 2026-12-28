@@ -234,12 +234,12 @@ struct ja_user {
 /* The most predictions offered for a reading (one page of the candidate window), and the longest reading kept with one. */
 #define JA_PREDICT_MAX		9U
 
-/* The most words offered to the on-screen keyboard for a reading (its candidates' tab, ws166-p002). */
+/* The most words offered to the on-screen keyboard for a reading (its candidates' tab). */
 #define JA_PREDICT_KEYBOARD_MAX	12U
 #define JA_PREDICT_READING_MAX	(JA_HEADWORD_MAX * 4U + 1U)
 
 /*
- * One prediction (ws166-p002): a word whose reading starts with what is
+ * One prediction: a word whose reading starts with what is
  * typed, and that reading (so that the choice can be learned).
  */
 struct ja_prediction {
@@ -250,7 +250,7 @@ struct ja_prediction {
 /*
  * A dictionary's headwords without okurigana, in the byte order of their
  * readings, for finding every reading that starts with a prefix by a binary
- * search (ws166-p002).  The entries are the dictionary's own and live as
+ * search.  The entries are the dictionary's own and live as
  * long as it does.
  */
 struct ja_predict_index {

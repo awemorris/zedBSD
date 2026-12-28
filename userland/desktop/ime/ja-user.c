@@ -6,8 +6,7 @@
  */
 
 /*
- * The user dictionary: the candidates the user chose, most recent first
- * (plan/ws095/design.md section 7.4).
+ * The user dictionary: the candidates the user chose, most recent first.
  *
  * It is an SKK file of readings and candidates, like the system
  * dictionary, and is looked in before it.  Each save rewrites the file
@@ -18,13 +17,13 @@
  * directory it lives in is made by the input method before the engine
  * starts.
  *
- * The choices learned while typing are not written at each commit
- * (BUG-143): the engine saves once no key has come for a while, and when
- * it closes.  That save goes by a thread of its own (ja_user_save_later):
- * the file's text is made at once, and the write, its sync and the rename
- * happen away from the keys, which on a slow disk took long enough that
- * the compositor passed the input method by.  Only the newest text waits to be
- * written; freeing the dictionary waits for the last write.
+ * The choices learned while typing are not written at each commit: the
+ * engine saves once no key has come for a while, and when it closes.
+ * That save goes by a thread of its own (ja_user_save_later): the file's
+ * text is made at once, and the write, its sync and the rename happen
+ * away from the keys, which on a slow disk took long enough that the
+ * compositor passed the input method by.  Only the newest text waits to
+ * be written; freeing the dictionary waits for the last write.
  */
 
 #include "ja.h"
