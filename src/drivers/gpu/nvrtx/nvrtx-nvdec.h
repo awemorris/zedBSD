@@ -8,11 +8,12 @@
 /*
  * The video decoder (NVDEC) of the nvrtx driver.
  *
- * The decoder runs on a channel of its own (nvdec.c) in the work channel's
- * address space, so the memory the executor's users bind is at the same
- * GPU address for the decoder as for the graphics engine.  The firmware the
+ * The decoder runs on channels of its own (nvdec.c) in the address space
+ * the pictures' memory is mapped in (the work channel's, or each decoding
+ * session's), so the memory the executor's users bind is at the same GPU
+ * address for the decoder as for the graphics engine.  The firmware the
  * decoder runs is the GSP's: the driver only has the resource manager make
- * the channel, its engine context and the decoder's object.
+ * each channel, its engine context and the decoder's object.
  *
  * The decoder is stateless.  Each picture is one push buffer that names the
  * picture's parameters (a structure in memory, filled by
@@ -33,6 +34,8 @@
 #include "drivers/gpu/nvrtx/nvrtx-private.h"
 
 struct nvrtx_gpu;
+struct nvrtx_space;
+struct nvrtx_nvdec_channel;
 
 /*
  * The decoder's classes: Turing's (TU10x and TU11x), Ampere's GA10x and
@@ -417,5 +420,10 @@ void nvrtx_nvdec_release(struct nvrtx_gpu *gpu);
 bool nvrtx_nvdec_ready(const struct nvrtx_gpu *gpu);
 uint32_t nvrtx_nvdec_class_of(const struct nvrtx_gpu *gpu);
 int nvrtx_nvdec_run(struct nvrtx_gpu *gpu, uint64_t push_va, size_t length, uint32_t timeout_us);
+
+/* A session's channel of the decoder in the session's own space (nvrtx.spaces=1). */
+int nvrtx_nvdec_channel_open(struct nvrtx_gpu *gpu, struct nvrtx_space *space, uint32_t number, struct nvrtx_nvdec_channel **opened);
+int nvrtx_nvdec_channel_run(struct nvrtx_gpu *gpu, struct nvrtx_nvdec_channel *channel, uint64_t push_va, size_t length, uint32_t timeout_us, bool may_stop);
+int nvrtx_nvdec_channel_close(struct nvrtx_gpu *gpu, struct nvrtx_nvdec_channel *channel);
 
 #endif
