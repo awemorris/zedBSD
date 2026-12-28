@@ -3,7 +3,8 @@
 # insets that were inline-level (an inline box, an inline block) next to a
 # block-level one: after content on a line, before it, after a forced break,
 # inside an inline box, on no line, and before lines that follow a block, in
-# left to right and right to left blocks.
+# left to right and right to left blocks.  Also checks safe alignments with
+# room, without it and with a box larger than the containing block.
 # Last line: browser-abspos-inline-level-self-align-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-abspos-inline-level-self-align-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -57,6 +58,42 @@ names.forEach(function (name, n) {
 		return Math.round(r.left - t.left) + ',' + Math.round(r.top - t.top);
 	});
 	console.log('SSA ' + name + ' ' + line.join(' '));
+});
+
+// Safe alignments: one gives up only when the box does not fit between the edge it is aligned to and the far edge of the containing block.
+var S = ['safe start', 'safe center', 'safe end', 'safe left', 'safe right', 'safe self-end', 'unsafe end'];
+var D = {
+	start: '#', near: '<i></i>#', far: '<i style="width:100px"></i>#', second: '<i></i><br>#',
+	turned: '<div style="width:50px;margin-left:80px" dir="OPP"><p><i></i></p>#</div>'
+};
+var F = {
+	b: '<b class="m" style="@"></b>', tall: '<b class="m" style="width:130px;height:30px;@"></b>',
+	huge: '<div class="m" style="width:250px;height:70px;@"></div>'
+};
+var safeNames = [], safeHtml = '';
+['ltr', 'rtl'].forEach(function (dir) {
+	Object.keys(D).forEach(function (c) {
+		Object.keys(F).forEach(function (e) {
+			safeNames.push(dir + ' ' + c + ' ' + e);
+			S.forEach(function (s) {
+				var box = F[e].replace('@', 'justify-self:' + s + ';align-self:' + s);
+				// The turned block takes block-level boxes: an inline-level one on no line is not aligned yet.
+				if (c == 'turned')
+					box = box.replace('<b ', '<div ').replace('</b>', '</div>');
+				safeHtml += '<div class="t s" dir="' + dir + '">' + D[c].replace('OPP', dir == 'ltr' ? 'rtl' : 'ltr').replace('#', box) + '</div>';
+			});
+		});
+	});
+});
+document.body.insertAdjacentHTML('beforeend', safeHtml);
+var safeBoxes = document.querySelectorAll('.s');
+safeNames.forEach(function (name, n) {
+	var line = S.map(function (s, k) {
+		var t = safeBoxes[n * S.length + k].getBoundingClientRect();
+		var r = safeBoxes[n * S.length + k].querySelector('.m').getBoundingClientRect();
+		return Math.round(r.left - t.left) + ',' + Math.round(r.top - t.top);
+	});
+	console.log('SSA safe ' + name + ' ' + line.join(' '));
 });
 </script>
 PAGE
@@ -131,6 +168,36 @@ SSA rtl before div 160,20 180,25 200,30 160,20 200,20 200,20 160,30
 SSA rtl text b 181,0 161,5 141,10 181,0 141,0 141,0 181,10
 SSA rtl text inlineblock 181,0 161,5 141,10 181,0 141,0 141,0 181,10
 SSA rtl text div 160,20 180,25 200,30 160,20 200,20 200,20 160,30
+SSA safe ltr start b 0,0 0,0 0,0 0,0 0,0 0,0 0,0
+SSA safe ltr start tall 0,0 0,0 0,0 0,0 0,0 0,0 0,0
+SSA safe ltr start huge 0,0 0,0 0,0 0,0 0,0 0,0 -50,-70
+SSA safe ltr near b 30,0 10,5 0,10 30,0 0,0 0,10 -10,10
+SSA safe ltr near tall 30,0 0,0 0,0 30,0 0,0 0,0 -100,-10
+SSA safe ltr near huge 0,20 0,0 0,0 0,20 0,20 0,0 -250,-30
+SSA safe ltr far b 100,0 80,5 60,10 100,0 60,0 60,10 60,10
+SSA safe ltr far tall 100,0 35,0 0,0 100,0 0,0 0,0 -30,-10
+SSA safe ltr far huge 0,20 0,0 0,0 0,20 0,20 0,0 -250,-30
+SSA safe ltr second b 0,20 0,15 0,10 0,20 0,20 0,10 -40,10
+SSA safe ltr second tall 0,20 0,5 0,0 0,20 0,20 0,0 -130,-10
+SSA safe ltr second huge 0,20 0,0 0,0 0,20 0,20 0,0 -250,-50
+SSA safe ltr turned b 90,20 85,15 80,10 90,20 80,20 80,10 80,10
+SSA safe ltr turned tall 0,20 40,5 80,0 0,20 80,20 80,0 80,-10
+SSA safe ltr turned huge 0,20 10,0 80,0 0,20 80,20 80,0 80,-50
+SSA safe rtl start b 160,0 160,0 160,0 160,0 160,0 160,0 160,0
+SSA safe rtl start tall 70,0 70,0 70,0 70,0 70,0 70,0 70,0
+SSA safe rtl start huge -50,0 -50,0 -50,0 -50,0 -50,0 -50,0 0,-70
+SSA safe rtl near b 130,0 150,5 160,10 130,0 160,0 130,10 170,10
+SSA safe rtl near tall 40,0 70,0 70,0 40,0 70,0 40,0 170,-10
+SSA safe rtl near huge -50,20 -50,0 -50,0 -50,20 -50,20 -50,0 200,-30
+SSA safe rtl far b 60,0 80,5 100,10 60,0 100,0 60,10 100,10
+SSA safe rtl far tall -30,0 35,0 70,0 -30,0 70,0 -30,0 100,-10
+SSA safe rtl far huge -50,20 -50,0 -50,0 -50,20 -50,20 -50,0 200,-30
+SSA safe rtl second b 160,20 160,15 160,10 160,20 160,20 160,10 200,10
+SSA safe rtl second tall 70,20 70,5 70,0 70,20 70,20 70,0 200,-10
+SSA safe rtl second huge -50,20 -50,0 -50,0 -50,20 -50,20 -50,0 200,-50
+SSA safe rtl turned b 150,20 155,15 160,10 150,20 160,20 160,10 160,10
+SSA safe rtl turned tall 70,20 70,5 70,0 70,20 70,20 70,0 70,-10
+SSA safe rtl turned huge -50,20 -50,0 -50,0 -50,20 -50,20 -50,0 -50,-50
 EXPECTED
 if [ $rc -eq 0 ] && cmp -s "$work/expected" "$work/actual"; then
 	echo "browser-abspos-inline-level-self-align-host-test: PASS"
