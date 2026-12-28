@@ -72,10 +72,6 @@
 #define LATTICE_KIND_ATTACHED	4U
 #define LATTICE_KIND_COUNTER	6U
 
-/* The fixed words for a number and a symbol. */
-#define LATTICE_WORD_NUMBER	2U
-#define LATTICE_WORD_SYMBOL	3U
-
 /* The most words one node of the trie is read for. */
 #define LATTICE_NODE_PAIRS_MAX	256U
 
@@ -646,12 +642,59 @@ ja_lattice_describe(
 	}
 
 	if (same_type && type == LATTICE_DIGITS) {
-		words->last_lexeme = LATTICE_WORD_NUMBER;
+		words->last_lexeme = JA_MODEL_WORD_NUMBER;
 		words->content_known = true;
 	} else if (same_type && type == LATTICE_OTHER) {
-		words->last_lexeme = LATTICE_WORD_SYMBOL;
+		words->last_lexeme = JA_MODEL_WORD_SYMBOL;
 		words->content_known = true;
 	}
+}
+
+/*
+ * Tells whether a code point is one of the sentence-ending marks in the
+ * table's lattice.
+ */
+bool
+ja_lattice_is_mark(
+	uint32_t code)
+{
+	/* The marks that end a sentence: 、 。 ， ． ！ ？ ! ? */
+	switch (code) {
+	case 0x3001U:
+	case 0x3002U:
+	case 0xff0cU:
+	case 0xff0eU:
+	case 0xff01U:
+	case 0xff1fU:
+	case '!':
+	case '?':
+		return true;
+	default:
+		break;
+	}
+
+	/* Not a sentence-ending mark. */
+	return false;
+}
+
+/*
+ * Tells whether a code point is an ASCII or full-width digit in the
+ * table's lattice.
+ */
+bool
+ja_lattice_is_digit(
+	uint32_t code)
+{
+	/* Narrow ASCII digits. */
+	if (code >= '0' && code <= '9')
+		return true;
+
+	/* Full-width digits. */
+	if (code >= LATTICE_FULL_ZERO && code <= LATTICE_FULL_NINE)
+		return true;
+
+	/* Not a digit. */
+	return false;
 }
 
 /*
@@ -679,6 +722,9 @@ static enum lattice_type
 lattice_type_of(
 	uint32_t code)
 {
+	bool is_digit;
+	bool is_mark;
+
 	/* The kana words are made of. */
 	if (code >= LATTICE_KANA_FIRST && code <= LATTICE_KANA_LAST)
 		return LATTICE_KANA;
@@ -686,25 +732,14 @@ lattice_type_of(
 		return LATTICE_KANA;
 
 	/* The digits, narrow and full width. */
-	if (code >= '0' && code <= '9')
-		return LATTICE_DIGITS;
-	if (code >= LATTICE_FULL_ZERO && code <= LATTICE_FULL_NINE)
+	is_digit = ja_lattice_is_digit(code);
+	if (is_digit)
 		return LATTICE_DIGITS;
 
-	/* The marks that end a sentence: 、 。 ， ． ！ ？ ! ? */
-	switch (code) {
-	case 0x3001U:
-	case 0x3002U:
-	case 0xff0cU:
-	case 0xff0eU:
-	case 0xff01U:
-	case 0xff1fU:
-	case '!':
-	case '?':
+	/* The marks that end a sentence. */
+	is_mark = ja_lattice_is_mark(code);
+	if (is_mark)
 		return LATTICE_MARK;
-	default:
-		break;
-	}
 
 	/* Any other character. */
 	return LATTICE_OTHER;
@@ -941,9 +976,9 @@ lattice_literal_word(
 	uint32_t kind;
 
 	/* The table's numbers for a number and a symbol are fixed. */
-	lexeme = LATTICE_WORD_SYMBOL;
+	lexeme = JA_MODEL_WORD_SYMBOL;
 	if (lattice->token_type[position] == LATTICE_DIGITS)
-		lexeme = LATTICE_WORD_NUMBER;
+		lexeme = JA_MODEL_WORD_NUMBER;
 
 	word = lattice_new_word(lattice, position, position + 1U);
 	word_class = ja_model_lexeme_class(lattice->model, lexeme);
@@ -1180,9 +1215,9 @@ lattice_extra_word(
 	/* Only a single token of digits or of other characters is a number or a symbol. */
 	type = (enum lattice_type)lattice->token_type[position];
 	if (end == position + 1U && type != LATTICE_KANA) {
-		lexeme = LATTICE_WORD_SYMBOL;
+		lexeme = JA_MODEL_WORD_SYMBOL;
 		if (type == LATTICE_DIGITS)
-			lexeme = LATTICE_WORD_NUMBER;
+			lexeme = JA_MODEL_WORD_NUMBER;
 
 		word_class = ja_model_lexeme_class(lattice->model, lexeme);
 		word->word_cost = ja_model_lexeme_cost(lattice->model, lexeme);

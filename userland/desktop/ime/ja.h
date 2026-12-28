@@ -630,6 +630,8 @@ void ja_lattice_clear(struct ja_lattice *lattice);
 bool ja_lattice_split(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, const struct ja_user *chosen, struct ja_span *spans, size_t *count);
 void ja_lattice_candidates(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, uint32_t right, const struct ja_user *chosen, size_t limit, struct ja_segment *segment);
 void ja_lattice_describe(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, size_t index);
+bool ja_lattice_is_mark(uint32_t code);
+bool ja_lattice_is_digit(uint32_t code);
 
 /* ja-convert.c */
 int ja_convert_open(struct ja_convert **convert, const struct ja_model *model);

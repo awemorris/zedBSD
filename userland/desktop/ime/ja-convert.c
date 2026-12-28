@@ -29,9 +29,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Full-width digits, matching the table's number class. */
-#define CONVERT_FULL_ZERO	0xff10U
-#define CONVERT_FULL_NINE	0xff19U
+/* Printable ASCII and full-width ASCII ranges used to classify literal symbols. */
+#define CONVERT_ASCII_FIRST	0x20U
+#define CONVERT_ASCII_LAST	0x7eU
+#define CONVERT_FULL_FIRST	0xff01U
+#define CONVERT_FULL_LAST	0xff5eU
 
 /* The three tail fallback forms kept at the end of a candidate list: hiragana, katakana, half-width. */
 #define CONVERT_TAILS_MAX	3U
@@ -51,8 +53,7 @@ struct ja_convert {
 	struct ja_segment work;
 };
 
-static bool convert_code_is_mark(uint32_t code);
-static bool convert_code_is_digit(uint32_t code);
+static bool convert_code_is_symbol(uint32_t code);
 static uint32_t convert_code_lexeme(uint32_t code);
 static uint32_t convert_unit_code(const struct ja_text *text, size_t unit);
 static bool convert_unit_is_mark(const struct ja_text *text, size_t unit);
@@ -164,6 +165,7 @@ ja_convert_split(
 	size_t count;
 	size_t i;
 	bool split_ok;
+	bool truncated;
 
 	/* Nothing to split when the range is empty or no output room was given. */
 	if (max == 0U || start >= text->unit_count)
@@ -173,6 +175,8 @@ ja_convert_split(
 	convert = core->convert;
 	if (convert == NULL) {
 		count = ja_segment_split(&core->lexicon, text, start, spans, max);
+
+		/* Clears table-specific metadata on each dictionary span. */
 		for (i = 0; i < count; i++) {
 			spans[i].first_lexeme = 0;
 			spans[i].last_lexeme = 0;
@@ -200,9 +204,12 @@ ja_convert_split(
 				    convert->table_spans,
 				    &table_count);
 	if (!split_ok || table_count == 0U) {
+		truncated = false;
 		count = dict_count;
-		if (count > max)
+		if (count > max) {
 			count = max;
+			truncated = true;
+		}
 
 		/* Copies the dictionary spans as a fallback. */
 		for (i = 0; i < count; i++) {
@@ -213,9 +220,12 @@ ja_convert_split(
 			spans[i].user_choice = false;
 		}
 
-		/* Extends the last fallback span to the end of the reading. */
-		if (count != 0U)
+		/* Extends the last fallback span to the end of the reading and drops everyday when truncated. */
+		if (count != 0U) {
 			spans[count - 1U].end = text->unit_count;
+			if (truncated)
+				spans[count - 1U].everyday = false;
+		}
 
 		/* Succeeded: fell back to dictionary spans when the lattice produced none. */
 		return count;
@@ -325,11 +335,13 @@ ja_convert_choose_spans(
 		/* A span made solely of sentence-ending marks stays on the dictionary path. */
 		range_marks = convert_range_all_marks(text, range_start, range_end);
 		if (o_to - o_from == 1U && n_to - n_from == 1U && range_marks) {
+			/* Stops when the caller's span array has no room left. */
 			if (out_count >= max) {
 				truncated = true;
 				break;
 			}
 
+			/* Emits the mark span on the dictionary path with no table word numbers. */
 			chosen = dict_spans[o_from];
 			chosen.first_lexeme = 0;
 			chosen.last_lexeme = 0;
@@ -437,9 +449,20 @@ ja_convert_choose_spans(
 			break;
 	}
 
-	/* Extends the last span to the end of the text when max truncated the list. */
-	if (truncated && out_count != 0U)
+	/* Extends the last span to the end of the text and updates fields invalidated by truncation. */
+	if (truncated && out_count != 0U) {
 		spans[out_count - 1U].end = text->unit_count;
+		spans[out_count - 1U].first_lexeme = 0;
+		spans[out_count - 1U].last_lexeme = 0;
+		spans[out_count - 1U].everyday = false;
+		spans[out_count - 1U].user_choice = false;
+		span_marks = convert_range_all_marks(text, spans[out_count - 1U].start, spans[out_count - 1U].end);
+		if (span_marks) {
+			spans[out_count - 1U].source = JA_SPAN_DICTIONARY;
+		} else {
+			spans[out_count - 1U].source = JA_SPAN_TABLE;
+		}
+	}
 
 	/* Succeeded: the chosen spans in reading order. */
 	return out_count;
@@ -452,7 +475,9 @@ ja_convert_choose_spans(
  * an open table, merges lattice candidates, dictionary candidates, existing
  * user-dictionary choices, and the hiragana, katakana, and half-width forms,
  * reserving the final slots for the fallback forms and describing every
- * non-lattice candidate through the lattice.
+ * non-lattice candidate through the lattice.  When limit is 1, stops as soon
+ * as candidate 0 and its words are settled so multi-segment keyboard
+ * conversions skip unused trailing candidates.
  */
 void
 ja_convert_candidates(
@@ -510,6 +535,10 @@ ja_convert_candidates(
 		if (half_length != 0U)
 			(void)ja_segment_add_candidate(segment, half, half_length);
 
+		/* Keeps only the first candidate when the caller asked for one. */
+		if (limit == 1U && segment->candidate_count > 1U)
+			segment->candidate_count = 1U;
+
 		/* Describes every listed candidate so marks carry sentence-end word metadata. */
 		for (i = 0; i < segment->candidate_count; i++)
 			ja_lattice_describe(convert->lattice, text, segment, i);
@@ -527,6 +556,13 @@ ja_convert_candidates(
 			      NULL,
 			      limit,
 			      segment);
+
+	/* Stops early when only candidate 0 is needed and nothing later can displace it. */
+	if (limit == 1U &&
+	    segment->candidate_count != 0U &&
+	    ((source == JA_SPAN_TABLE && segment->words[0].content_known) ||
+	     (source == JA_SPAN_EVERYDAY && segment->words[0].user_choice)))
+		return;
 
 	/* Lists the dictionary's candidates without the user dictionary into scratch. */
 	dict_lexicon = core->lexicon;
@@ -558,6 +594,12 @@ ja_convert_candidates(
 		convert_place_candidate(convert->lattice, text, segment, candidate, candidate_length, 0U);
 	}
 
+	/* Stops early when only candidate 0 is needed and index 0 is already settled. */
+	if (limit == 1U && segment->candidate_count != 0U) {
+		segment->candidate_count = 1U;
+		return;
+	}
+
 	/* Looks up the span's reading in the existing user dictionary by key. */
 	span_bytes = text->bytes + text->offsets[segment->start];
 	span_length = text->offsets[segment->end] - text->offsets[segment->start];
@@ -587,6 +629,12 @@ ja_convert_candidates(
 			convert_place_candidate(convert->lattice, text, segment, candidate, candidate_length, target_pos);
 			break;
 		}
+	}
+
+	/* Stops early when only candidate 0 is needed and the user dictionary supplied it. */
+	if (limit == 1U && segment->candidate_count != 0U) {
+		segment->candidate_count = 1U;
+		return;
 	}
 
 	/* Collects the distinct fallback forms (hiragana, katakana, half-width) whose slots stay reserved. */
@@ -670,6 +718,10 @@ ja_convert_candidates(
 		if (added && segment->candidate_count > before)
 			ja_lattice_describe(convert->lattice, text, segment, before);
 	}
+
+	/* Keeps only candidate 0 when the caller asked for a single candidate after a zero-lattice fallback. */
+	if (limit == 1U && segment->candidate_count > 1U)
+		segment->candidate_count = 1U;
 }
 
 /*
@@ -713,6 +765,8 @@ ja_convert_span_source(
 	memmove(part->bytes, text->bytes + base, part->length);
 	part->bytes[part->length] = '\0';
 	part->unit_count = end - start;
+
+	/* Translates each unit's byte offset and kana flag into the isolated span. */
 	for (i = 0; i < part->unit_count; i++) {
 		part->offsets[i] = text->offsets[start + i] - base;
 		part->kana[i] = text->kana[start + i];
@@ -855,7 +909,7 @@ ja_convert_left(
 		if (length == 0U)
 			return;
 
-		/* Succeeded: exposes the encoded reading with the number or unknown word class. */
+		/* Succeeded: exposes the encoded reading with its fixed table word class. */
 		buffer[length] = '\0';
 		left->lexeme = lexeme;
 		left->surface = buffer;
@@ -873,7 +927,7 @@ ja_convert_left(
 
 	/* A segment whose reading ended in a sentence-ending mark starts a new sentence even without a table. */
 	if (segment->start < segment->end) {
-		is_mark = convert_code_is_mark(core->units[segment->end - 1U].code);
+		is_mark = ja_lattice_is_mark(core->units[segment->end - 1U].code);
 		if (is_mark)
 			return;
 	}
@@ -886,7 +940,7 @@ ja_convert_left(
 
 	/* A candidate whose own writing ends in a sentence-ending mark starts a new sentence. */
 	last_code = convert_last_code(candidate, length);
-	is_mark = convert_code_is_mark(last_code);
+	is_mark = ja_lattice_is_mark(last_code);
 	if (is_mark)
 		return;
 
@@ -956,7 +1010,7 @@ ja_convert_segment_left(
 		return;
 
 	last_code = convert_last_code(candidate, length);
-	is_mark = convert_code_is_mark(last_code);
+	is_mark = ja_lattice_is_mark(last_code);
 	if (is_mark)
 		return;
 
@@ -974,7 +1028,8 @@ ja_convert_segment_left(
 /*
  * Gives the fixed table word number for committed raw text based on its last
  * character: 0 for a sentence-ending mark, JA_MODEL_WORD_NUMBER for a digit,
- * or JA_MODEL_WORD_UNKNOWN otherwise.
+ * JA_MODEL_WORD_SYMBOL for a non-mark symbol or ASCII letter, or
+ * JA_MODEL_WORD_UNKNOWN otherwise.
  */
 uint32_t
 ja_convert_text_lexeme(
@@ -997,47 +1052,32 @@ ja_convert_text_lexeme(
 }
 
 /*
- * Tells whether a code point is a sentence-ending mark in the table's lattice.
+ * Tells whether a non-mark, non-digit code point is a literal symbol or Latin
+ * letter rather than Japanese kana or kanji.
  */
 static bool
-convert_code_is_mark(
+convert_code_is_symbol(
 	uint32_t code)
 {
-	/* Matches the lattice's sentence-ending marks: 、 。 ， ． ！ ？ ! ? */
-	switch (code) {
-	case 0x3001U:
-	case 0x3002U:
-	case 0xff0cU:
-	case 0xff0eU:
-	case 0xff01U:
-	case 0xff1fU:
-	case '!':
-	case '?':
-		return true;
-	default:
-		break;
-	}
-
-	/* Not a sentence-ending mark. */
-	return false;
-}
-
-/*
- * Tells whether a code point is an ASCII or full-width digit.
- */
-static bool
-convert_code_is_digit(
-	uint32_t code)
-{
-	/* Narrow ASCII digits. */
-	if (code >= '0' && code <= '9')
+	/* Printable ASCII characters (marks and digits were handled earlier). */
+	if (code >= CONVERT_ASCII_FIRST && code <= CONVERT_ASCII_LAST)
 		return true;
 
-	/* Full-width digits. */
-	if (code >= CONVERT_FULL_ZERO && code <= CONVERT_FULL_NINE)
+	/* Full-width ASCII characters (marks and digits were handled earlier). */
+	if (code >= CONVERT_FULL_FIRST && code <= CONVERT_FULL_LAST)
 		return true;
 
-	/* Not a digit. */
+	/* Japanese spaces, brackets, and middle dot typed as literals. */
+	if (code == 0x3000U || code == 0x30fbU)
+		return true;
+	if (code >= 0x3008U && code <= 0x303fU)
+		return true;
+
+	/* Half-width Japanese punctuation. */
+	if (code >= 0xff61U && code <= 0xff65U)
+		return true;
+
+	/* Kana, kanji, and other script characters remain unknown words. */
 	return false;
 }
 
@@ -1050,18 +1090,24 @@ convert_code_lexeme(
 {
 	bool is_mark;
 	bool is_digit;
+	bool is_symbol;
 
 	/* A sentence-ending mark resets context to the start of a sentence. */
-	is_mark = convert_code_is_mark(code);
+	is_mark = ja_lattice_is_mark(code);
 	if (is_mark)
 		return 0U;
 
 	/* A digit uses the table's fixed number word. */
-	is_digit = convert_code_is_digit(code);
+	is_digit = ja_lattice_is_digit(code);
 	if (is_digit)
 		return JA_MODEL_WORD_NUMBER;
 
-	/* Any other character stands as an unknown word. */
+	/* A literal symbol or Latin letter uses the table's fixed symbol word. */
+	is_symbol = convert_code_is_symbol(code);
+	if (is_symbol)
+		return JA_MODEL_WORD_SYMBOL;
+
+	/* Any other character (kana, kanji) stands as an unknown word. */
 	return JA_MODEL_WORD_UNKNOWN;
 }
 
@@ -1078,7 +1124,8 @@ convert_unit_code(
 	/* Decodes the UTF-8 character at unit. */
 	code = 0;
 	(void)ja_utf8_decode(text->bytes + text->offsets[unit],
-			     text->offsets[unit + 1U] - text->offsets[unit], &code);
+			     text->offsets[unit + 1U] - text->offsets[unit],
+			     &code);
 
 	/* Succeeded: the decoded code point. */
 	return code;
@@ -1097,7 +1144,7 @@ convert_unit_is_mark(
 
 	/* Decodes the unit and tests it against the sentence-ending marks. */
 	code = convert_unit_code(text, unit);
-	is_mark = convert_code_is_mark(code);
+	is_mark = ja_lattice_is_mark(code);
 	if (is_mark)
 		return true;
 
@@ -1475,7 +1522,7 @@ convert_move_candidate(
 		segment->words[i] = segment->words[i - 1U];
 	}
 
-	/* Writes the saved candidate and its words into target_pos. */
+	/* Writes the saved candidate and its words into to. */
 	memcpy(segment->candidates[to], saved_text, sizeof(segment->candidates[to]));
 	segment->words[to] = saved_words;
 }

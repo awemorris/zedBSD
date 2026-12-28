@@ -70,6 +70,7 @@ static bool engine_append_units(struct ja_core *core, const struct ja_romaji_res
 static void engine_unread(struct ja_core *core);
 static bool engine_commit_composition(struct ja_core *core, struct ime_output *out);
 static void engine_output_conversion(const struct ja_core *core, struct ime_output *out);
+static uint32_t engine_span_right(const struct ja_span *spans, size_t count, size_t index);
 static void engine_fill_segment(struct ja_core *core, const struct ja_text *text, size_t index, size_t start, size_t end, enum ja_span_source source, uint32_t right);
 static size_t engine_split_from(struct ja_core *core, const struct ja_text *text, size_t first, size_t start);
 static bool engine_after_digit(const struct ja_core *core);
@@ -1496,6 +1497,29 @@ engine_unread(
 }
 
 /*
+ * Gives the right-side word number for span index in a split of count spans.
+ */
+static uint32_t
+engine_span_right(
+	const struct ja_span *spans,
+	size_t count,
+	size_t index)
+{
+	/* The last span closes the sentence. */
+	if (index + 1U >= count)
+		return 0U;
+
+	/* Adjacent table spans pass the next span's first word when known. */
+	if (spans[index].source == JA_SPAN_TABLE &&
+	    spans[index + 1U].source == JA_SPAN_TABLE &&
+	    spans[index + 1U].first_lexeme != 0U)
+		return spans[index + 1U].first_lexeme;
+
+	/* Otherwise leaves the right-side word undecided. */
+	return UINT32_MAX;
+}
+
+/*
  * Makes one segment over a span with its source and right-side word context.
  */
 static void
@@ -1526,6 +1550,10 @@ engine_fill_segment(
 	segment->unchosen = false;
 	ja_convert_left(core, index, &left, left_buffer);
 	ja_convert_candidates(core, text, source, &left, right, ENGINE_CANDIDATES_LIMIT, segment);
+
+	/* With an open table, ja_convert_candidates already includes the half-width form. */
+	if (core->convert != NULL)
+		return;
 
 	/* Writes the span with its full-width marks in half width. */
 	length = 0;
@@ -1570,16 +1598,14 @@ engine_split_from(
 	ja_convert_left(core, first, &left, left_buffer);
 	count = ja_convert_split(core, text, start, &left, spans, JA_UNITS_MAX - first);
 	for (i = 0; i < count; i++) {
-		if (i + 1U == count) {
-			right = 0U;
-		} else if (spans[i].source == JA_SPAN_TABLE && spans[i + 1U].source == JA_SPAN_TABLE) {
-			right = spans[i + 1U].first_lexeme;
-		} else {
-			right = UINT32_MAX;
-		}
-
-		engine_fill_segment(core, text, first + i, spans[i].start, spans[i].end,
-				    (enum ja_span_source)spans[i].source, right);
+		right = engine_span_right(spans, count, i);
+		engine_fill_segment(core,
+				    text,
+				    first + i,
+				    spans[i].start,
+				    spans[i].end,
+				    (enum ja_span_source)spans[i].source,
+				    right);
 	}
 
 	/* The segments before the first, and the new ones. */
@@ -1956,14 +1982,7 @@ engine_convert_units(
 	left.lexeme = 0;
 	left.surface = NULL;
 	for (i = 0; i < span_count; i++) {
-		if (i + 1U == span_count) {
-			right = 0U;
-		} else if (spans[i].source == JA_SPAN_TABLE && spans[i + 1U].source == JA_SPAN_TABLE) {
-			right = spans[i + 1U].first_lexeme;
-		} else {
-			right = UINT32_MAX;
-		}
-
+		right = engine_span_right(spans, span_count, i);
 		segment->start = spans[i].start;
 		segment->end = spans[i].end;
 		ja_convert_candidates(core, text, (enum ja_span_source)spans[i].source, &left, right, ENGINE_KEYBOARD_MULTI_LIMIT, segment);
