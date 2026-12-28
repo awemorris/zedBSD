@@ -121,16 +121,38 @@ static const uint8_t deblock_tc0[3][52] = {
 };
 
 /*
- * luma4x4BlkIdx of the 4x4 block at row r and column c of a macroblock,
- * in 4-sample units (6-38: 8 * ( y / 8 ) + 4 * ( x / 8 ) + 2 * ( ( y % 8 ) /
- * 4 ) + ( ( x % 8 ) / 4 )).  The table is constant and shared by every
- * decoder.
+ * The four luma 4x4 blocks on each side of one edge of a macroblock, and
+ * the shifts that align their bits in struct h264sw_mb's nonzero onto the
+ * fixed positions of edge 0's q side (bits 0, 1, 4, 5 for a horizontal
+ * edge; bits 0, 2, 8, 10 for a vertical edge).  Each entry lives in the
+ * constant deblock_edge_table indexed by [vertical != 0][edge].
  */
-static const uint8_t deblock_blk_at[4][4] = {
-	{ 0, 1, 4, 5 },
-	{ 2, 3, 6, 7 },
-	{ 8, 9, 12, 13 },
-	{ 10, 11, 14, 15 }
+struct deblock_edge_blocks {
+	uint8_t q_blk[4];
+	uint8_t p_blk[4];
+	uint8_t q_shift;
+	uint8_t p_shift;
+};
+
+/*
+ * The block indices and nonzero bit shifts of each edge, indexed by
+ * [0 horizontal, 1 vertical][edge 0..3], derived from equation 6-38
+ * (8 * ( y / 8 ) + 4 * ( x / 8 ) + 2 * ( ( y % 8 ) / 4 ) + ( ( x % 8 ) / 4 )).
+ * The table is constant and shared by every decoder.
+ */
+static const struct deblock_edge_blocks deblock_edge_table[2][4] = {
+	{
+		{ { 0, 1, 4, 5 }, { 10, 11, 14, 15 }, 0, 10 },
+		{ { 2, 3, 6, 7 }, { 0, 1, 4, 5 }, 2, 0 },
+		{ { 8, 9, 12, 13 }, { 2, 3, 6, 7 }, 8, 2 },
+		{ { 10, 11, 14, 15 }, { 8, 9, 12, 13 }, 10, 8 }
+	},
+	{
+		{ { 0, 2, 8, 10 }, { 5, 7, 13, 15 }, 0, 5 },
+		{ { 1, 3, 9, 11 }, { 0, 2, 8, 10 }, 1, 0 },
+		{ { 4, 6, 12, 14 }, { 1, 3, 9, 11 }, 4, 1 },
+		{ { 5, 7, 13, 15 }, { 4, 6, 12, 14 }, 5, 4 }
+	}
 };
 
 /*
@@ -200,7 +222,7 @@ static int motion_differs(const struct h264sw_motion *p_motion, unsigned p_blk, 
 static int same_motion(const struct h264sw_motion *p_motion, unsigned p_blk, const struct h264sw_motion *q_motion, unsigned q_blk);
 static int motion_is_uniform(const struct h264sw_motion *motion);
 static int motion_strength(const struct h264sw_motion *p_motion, unsigned p_blk, const struct h264sw_motion *q_motion, unsigned q_blk);
-static int segment_strength(const struct h264sw_mb *p_mb, const struct h264sw_mb *q_mb, unsigned p_blk, unsigned q_blk);
+static unsigned edge_nonzero_mask(uint16_t p_nonzero, uint16_t q_nonzero, int vertical, const struct deblock_edge_blocks *info);
 static void edge_strengths(const struct h264sw_mb *p_mb, const struct h264sw_mb *q_mb, int p_intra, int q_intra, int vertical, unsigned edge, uint8_t *bs);
 static void edge_prepare(struct h264sw_dsp_edge *edge, const uint8_t *bs, unsigned lines_per_segment, const struct deblock_thresholds *thresholds);
 static void filter_luma_lines(uint8_t (*rows)[16], const struct h264sw_dsp_edge *edge);
@@ -1057,35 +1079,28 @@ motion_strength(
 }
 
 /*
- * Derives bS of one 4-sample segment of an edge between inter macroblocks (8.7.2.1, frames): 2, 1 or 0.
- *
- * p_blk and q_blk are the luma4x4BlkIdx of the blocks holding p0 and q0
- * of the segment's first line.  A transform block with a non-zero
- * coefficient on either side gives 2; else different reference pictures,
- * a different number of vectors or vectors that differ enough give 1.
+ * Packs the four segments' non-zero coefficient flags of one edge into
+ * bits 0..3: bit s is 1 when either p0's or q0's 4x4 block in segment s
+ * has a non-zero transform coefficient (8.7.2.1).
  */
-static int
-segment_strength(
-	const struct h264sw_mb *p_mb,
-	const struct h264sw_mb *q_mb,
-	unsigned p_blk,
-	unsigned q_blk)
+static unsigned
+edge_nonzero_mask(
+	uint16_t p_nonzero,
+	uint16_t q_nonzero,
+	int vertical,
+	const struct deblock_edge_blocks *info)
 {
-	int strength;
+	unsigned combined;
 
-	/* A transform block with a non-zero coefficient on either side gives bS 2. */
-	if (((p_mb->nonzero >> p_blk) & 1U) != 0U)
-		return 2;
-	if (((q_mb->nonzero >> q_blk) & 1U) != 0U)
-		return 2;
+	/* Shifts both macroblocks' masks onto the bit positions of edge 0's q side and combines them. */
+	combined = ((unsigned)p_nonzero >> info->p_shift) | ((unsigned)q_nonzero >> info->q_shift);
 
-	/* Compares the motion of the two blocks. */
-	strength = motion_strength(p_mb->motion, p_blk, q_mb->motion, q_blk);
-	if (strength != 0)
-		return strength;
+	/* Packs a vertical edge's bit positions (0, 2, 8, 10) into bits 0..3. */
+	if (vertical != 0)
+		return (combined & 1U) | ((combined >> 1) & 2U) | ((combined >> 6) & 4U) | ((combined >> 7) & 8U);
 
-	/* Succeeded: the partitions do not differ. */
-	return 0;
+	/* Packs a horizontal edge's bit positions (0, 1, 4, 5) into bits 0..3. */
+	return (combined & 3U) | ((combined >> 2) & 0x0cU);
 }
 
 /*
@@ -1106,9 +1121,10 @@ edge_strengths(
 	unsigned edge,
 	uint8_t *bs)
 {
+	const struct deblock_edge_blocks *info;
+	unsigned orient;
+	unsigned nz_mask;
 	unsigned segment;
-	unsigned q_blk;
-	unsigned p_blk;
 	int motion_bs;
 	int strength;
 
@@ -1127,14 +1143,30 @@ edge_strengths(
 		return;
 	}
 
-	/* When both macroblocks move as one, one motion comparison covers all four segments (and an internal edge is 0). */
+	/* Extracts the four segments' combined non-zero coefficient bits once from the edge table. */
+	orient = 0U;
+	if (vertical != 0)
+		orient = 1U;
+	info = &deblock_edge_table[orient][edge];
+	nz_mask = edge_nonzero_mask(p_mb->nonzero, q_mb->nonzero, vertical, info);
+
+	/* When all four segments touch a non-zero coefficient block, every segment gets bS 2 without reading motion. */
+	if (nz_mask == 0x0fU) {
+		bs[0] = 2;
+		bs[1] = 2;
+		bs[2] = 2;
+		bs[3] = 2;
+		return;
+	}
+
+	/* When both macroblocks move as one, one motion comparison covers every segment without coefficients. */
 	if (p_mb->uniform != 0U && q_mb->uniform != 0U) {
 		motion_bs = 0;
 		if (p_mb != q_mb)
 			motion_bs = motion_strength(p_mb->motion, 0U, q_mb->motion, 0U);
 
-		/* With no non-zero coefficients on either side, every segment gets the single motion result. */
-		if (p_mb->nonzero == 0U && q_mb->nonzero == 0U) {
+		/* With no non-zero coefficients along this edge, all four segments take that motion bS. */
+		if (nz_mask == 0U) {
 			bs[0] = (uint8_t)motion_bs;
 			bs[1] = (uint8_t)motion_bs;
 			bs[2] = (uint8_t)motion_bs;
@@ -1142,21 +1174,12 @@ edge_strengths(
 			return;
 		}
 
-		/* Overrides segments that touch a non-zero coefficient block with bS 2. */
-		for (segment = 0;
+		/* Segments with a coefficient get bS 2 and the remaining segments take the single motion result. */
+		for (segment = 0U;
 		     segment < 4U;
 		     segment++) {
-			if (vertical != 0) {
-				q_blk = deblock_blk_at[segment][edge];
-				p_blk = deblock_blk_at[segment][(edge + 3U) % 4U];
-			} else {
-				q_blk = deblock_blk_at[edge][segment];
-				p_blk = deblock_blk_at[(edge + 3U) % 4U][segment];
-			}
-
-			/* A coefficient on either side gives bS 2; otherwise the single motion result applies. */
 			bs[segment] = (uint8_t)motion_bs;
-			if (((p_mb->nonzero >> p_blk) & 1U) != 0U || ((q_mb->nonzero >> q_blk) & 1U) != 0U)
+			if ((nz_mask & (1U << segment)) != 0U)
 				bs[segment] = 2;
 		}
 
@@ -1164,25 +1187,18 @@ edge_strengths(
 		return;
 	}
 
-	/* Derives bS of each 4-sample segment along the edge. */
-	for (segment = 0;
+	/* Derives bS of each 4-sample segment along the edge, reading motion only where no coefficient bit is set. */
+	for (segment = 0U;
 	     segment < 4U;
 	     segment++) {
-		/*
-		 * Locates the 4x4 blocks holding q0 and p0 of the segment's
-		 * first line: p0 is the sample before q0 across the edge, in
-		 * the neighbour's last row or column for a macroblock edge.
-		 */
-		if (vertical != 0) {
-			q_blk = deblock_blk_at[segment][edge];
-			p_blk = deblock_blk_at[segment][(edge + 3U) % 4U];
-		} else {
-			q_blk = deblock_blk_at[edge][segment];
-			p_blk = deblock_blk_at[(edge + 3U) % 4U][segment];
+		/* A non-zero coefficient on either side gives bS 2. */
+		if ((nz_mask & (1U << segment)) != 0U) {
+			bs[segment] = 2;
+			continue;
 		}
 
-		/* Derives bS of the segment from the coefficients and the motion of the two blocks. */
-		strength = segment_strength(p_mb, q_mb, p_blk, q_blk);
+		/* Compares the motion of the two blocks when neither has a coefficient. */
+		strength = motion_strength(p_mb->motion, info->p_blk[segment], q_mb->motion, info->q_blk[segment]);
 		bs[segment] = (uint8_t)strength;
 	}
 }
