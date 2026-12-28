@@ -429,6 +429,11 @@ static const char prelude_net_source_1[] =
 	"  tag(Blob, 'Blob');\n"
 	"  if (!g.Blob) def(g, 'Blob', Blob);\n"
 	"  if (!g.File) def(g, 'File', File);\n"
+	"  // What clipboard.js makes a Blob or a File with, its bytes put in directly: not through a sequence of parts, which a page's Array\n"
+	"  // could change.\n"
+	"  function filled(blob, part, type) { blob._bytes = copyBytes(partBytes(part)); blob._type = blobType(type); return blob; }\n"
+	"  native.shared.makeBlob = function (part, type) { return filled(new Blob(), part, type); };\n"
+	"  native.shared.makeFile = function (part, name, type) { return filled(new File(undefined, name), part, type); };\n"
 	"\n"
 	"  // ---- FormData\n"
 	"  var HTML_NS = 'http://www.w3.org/1999/xhtml';\n"
@@ -516,7 +521,8 @@ static const char prelude_net_source_1[] =
 	"  function copyEntries(entries) {\n"
 	"    var out = [], i, n, e, v;\n"
 	"    if (entries === null || typeof entries !== 'object') return out;\n"
-	"    n = entries.length;\n"
+	"    n = entries.length;\n";
+static const char prelude_net_source_2[] =
 	"    for (i = 0; i < n; i++) {\n"
 	"      e = entries[i];\n"
 	"      if (e === null || typeof e !== 'object') continue;\n"
@@ -526,8 +532,7 @@ static const char prelude_net_source_1[] =
 	"    return out;\n"
 	"  }\n"
 	"  // The HTML Standard's \"constructing the entry list\" of a form with a submitter (null for none): the entries of its submittable\n"
-	"  // controls in tree order, then the formdata event, whose FormData the listeners may change.  charset is the encoding's name a hidden\n";
-static const char prelude_net_source_2[] =
+	"  // controls in tree order, then the formdata event, whose FormData the listeners may change.  charset is the encoding's name a hidden\n"
 	"  // control named _charset_ gives.  Returns null when the form's list is being constructed already (the native mark, which the\n"
 	"  // submission and requestSubmit() ask too); the mark is held by the native that fires the formdata event, which takes it off\n"
 	"  // whatever happens there (a script the browser stops runs no finally clause).\n"
@@ -810,15 +815,15 @@ static const char prelude_net_source_2[] =
 	"      configurable: true\n"
 	"    });\n"
 	"    def(P, 'text', function text() { return PROMISE_THEN(consume(this), bodyText); });\n"
-	"    def(P, 'json', function json() { return PROMISE_THEN(consume(this), function (src) { return JSON.parse(bodyText(src)); }); });\n"
+	"    def(P, 'json', function json() { return PROMISE_THEN(consume(this), function (src) { return JSON.parse(bodyText(src)); }); });\n";
+static const char prelude_net_source_3[] =
 	"    def(P, 'arrayBuffer', function arrayBuffer() { return PROMISE_THEN(consume(this), function (src) { return bodyBytes(src).buffer; }); });\n"
 	"    def(P, 'bytes', function bytes() { return PROMISE_THEN(consume(this), bodyBytes); });\n"
 	"    def(P, 'blob', function blob() {\n"
 	"      var type = this.headers.get('content-type') || '';\n"
 	"      return PROMISE_THEN(consume(this), function (src) { return new Blob([src === null ? '' : src], { type: type }); });\n"
 	"    });\n"
-	"    def(P, 'formData', function formData() {\n";
-static const char prelude_net_source_3[] =
+	"    def(P, 'formData', function formData() {\n"
 	"      var type = lower(this.headers.get('content-type') || '');\n"
 	"      return PROMISE_THEN(consume(this), function (src) {\n"
 	"        var fd = new FormData(), p;\n"
@@ -1068,7 +1073,8 @@ static const char prelude_net_source_3[] =
 	"    get integrity() { return ''; }\n"
 	"    clone() {\n"
 	"      var r, branches;\n"
-	"      if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed)))\n"
+	"      if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed)))\n";
+static const char prelude_net_source_4[] =
 	"        throw new SAFE_TYPE_ERROR(\"Failed to execute 'clone' on 'Request': Request body is already used\");\n"
 	"      r = OBJECT_CREATE(Request.prototype);\n"
 	"      hidden(r, '_url', this._url);\n"
@@ -1080,8 +1086,7 @@ static const char prelude_net_source_3[] =
 	"      hidden(r, '_owned', false);\n"
 	"      hidden(r, '_cloned', this._body !== null);\n"
 	"      hidden(r, '_aborted', false);\n"
-	"      hidden(r, '_abortReason', undefined);\n";
-static const char prelude_net_source_4[] =
+	"      hidden(r, '_abortReason', undefined);\n"
 	"      hidden(r, '_credentials', this._credentials);\n"
 	"      hidden(r, '_mode', this._mode);\n"
 	"      hidden(r, '_cache', this._cache);\n"
@@ -1363,7 +1368,8 @@ static const char prelude_net_source_4[] =
 	"    }\n"
 	"  }\n"
 	"  [['EMPTY', 0], ['LOADING', 1], ['DONE', 2]].forEach(function (c) {\n"
-	"    OBJECT_DEFINE_PROPERTY(FileReader, c[0], { value: c[1], enumerable: true });\n"
+	"    OBJECT_DEFINE_PROPERTY(FileReader, c[0], { value: c[1], enumerable: true });\n";
+static const char prelude_net_source_5[] =
 	"    OBJECT_DEFINE_PROPERTY(FileReader.prototype, c[0], { value: c[1], enumerable: true });\n"
 	"  });\n"
 	"  tag(FileReader, 'FileReader');\n"
@@ -1380,8 +1386,7 @@ static const char prelude_net_source_4[] =
 	"  tag(XMLHttpRequestUpload, 'XMLHttpRequestUpload');\n"
 	"  ownHandlers(XMLHttpRequestEventTarget.prototype, XHR_EVENTS);\n"
 	"  class XMLHttpRequest extends XMLHttpRequestEventTarget {\n"
-	"    constructor() {\n";
-static const char prelude_net_source_5[] =
+	"    constructor() {\n"
 	"      super();\n"
 	"      hidden(this, '_state', 0);\n"
 	"      hidden(this, '_method', 'GET');\n"
@@ -1683,7 +1688,8 @@ static const char prelude_net_source_5[] =
 	"        this._head(status, finalUrl, lines);\n"
 	"        if (this._async) setState(this, 2);\n"
 	"      }\n"
-	"      this._body = new Uint8Array(buffer);\n"
+	"      this._body = new Uint8Array(buffer);\n";
+static const char prelude_net_source_6[] =
 	"      this._chunks = null; this._textCache = null; this._responseCache = null;\n"
 	"      length = this._body.length;\n"
 	"      if (this._async) {\n"
@@ -1695,8 +1701,7 @@ static const char prelude_net_source_5[] =
 	"          if (this._state !== 3) return;\n"
 	"          this._told = length;\n"
 	"          fire(this, 'progress', length, this._contentLength);\n"
-	"        }\n";
-static const char prelude_net_source_6[] =
+	"        }\n"
 	"        if (this._state !== 2 && this._state !== 3) return;\n"
 	"      }\n"
 	"      setState(this, 4);\n"

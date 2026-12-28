@@ -2,15 +2,23 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- The clipboard: DataTransfer and its items, ClipboardEvent, navigator.clipboard, and the copy, cut and selectAll of execCommand.
-  // What was pasted reaches a page only through the clipboardData of the paste event the person's own paste fires: the browser calls the
-  // hook below for the event, with the text in a read-only DataTransfer, and once the dispatch has returned the DataTransfer is
-  // emptied and stays so.  Nothing here asks for the clipboard's text: the natives have no call that gives it.
+  // ---- The clipboard: DataTransfer and its items, ClipboardEvent, ClipboardItem, navigator.clipboard, and the copy, cut and selectAll of
+  // execCommand.  What was pasted reaches a page only through the clipboardData of the paste event the person's own paste fires: the
+  // browser calls the hook below for the event, with what was pasted in a read-only DataTransfer, and once the dispatch has returned the
+  // DataTransfer is emptied and stays so.  Nothing here asks for the clipboard's contents: the natives have no call that gives them.
+  // The system's clipboard has text/plain, text/html, image/png and image/svg+xml; every other type a page gives goes together into one
+  // item of WEB_DATA (JSON: "event", what setData gave, by type; "web", the web custom formats of clipboard.write, one character for
+  // each byte), so that a page cannot name a type of the system's own.
   if (g.navigator && typeof g.Document === 'function') (function () {
     var OWN = 0, WRITE = 1, READ = 2, GONE = 3;      // what a script may do with a DataTransfer: its own, a copy's, a paste's, one whose event is over
     var COPY = 0, CUT = 1, PASTE = 2, SELECT_ALL = 3, DELETE = 4, FORWARD_DELETE = 5, INSERT_TEXT = 6, INSERT_HTML = 7;
     var TOKEN = {}, TRANSFERS = new SAFE_WEAK_MAP(), LISTS = new SAFE_WEAK_MAP(), ITEMS = new SAFE_WEAK_MAP(), DATA = new SAFE_WEAK_MAP();
+    var CLIPS = new SAFE_WEAK_MAP();
     var FREEZE = Object.freeze, SPLICE = UNCURRY(Array.prototype.splice);
+    var JSON_PARSE = JSON.parse, JSON_STRINGIFY = JSON.stringify, FROM_CHAR_CODE = String.fromCharCode, ITERATOR = Symbol.iterator;
+    // What decodes the picture of an image/png that clipboard.write is given.
+    var BITMAP = g.createImageBitmap, BITMAP_CLOSE = typeof g.ImageBitmap === 'function' ? UNCURRY(g.ImageBitmap.prototype.close) : null;
+    var WEB_DATA = 'application/x-keiland-web-data';
 
     function of(map, self) { var s = WEAK_MAP_GET(map, self); if (s === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation'); return s; }
     // Appends without a setter a page may have put on Array.prototype.
@@ -26,6 +34,42 @@
     }
     function isFile(v) { return typeof g.File === 'function' && v instanceof g.File; }
     function find(s, type) { for (var i = 0; i < s.entries.length; i++) if (s.entries[i].kind === 'string' && s.entries[i].type === type) return i; return -1; }
+    // An object's own property value: a property of its prototype, which a page may have put there, is not looked at.
+    function own(o, key) {
+      var d;
+      if (typeof o !== 'object' || o === null) return undefined;
+      d = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(o, key);
+      return d === undefined ? undefined : d.value;
+    }
+    function addString(s, type, text) { if (find(s, type) < 0) push(s.entries, { kind: 'string', type: type, text: text, file: null, item: null }); }
+    // A form of a paste for its DataTransfer: a text as an entry of its type, the picture as a file, the web data's "event" member as an
+    // entry for each of its types.  Web data that does not read as such is passed over.
+    function addForm(s, type, form) {
+      var event, keys, value, i;
+      if (type === 'image/png') {
+        push(s.entries, { kind: 'file', type: type, text: '', file: native.shared.makeFile(form, 'image.png', type), item: null });
+        return;
+      }
+      if (type !== WEB_DATA) { addString(s, type, form); return; }
+      try { event = own(JSON_PARSE(form), 'event'); } catch (e) { return; }
+      if (typeof event !== 'object' || event === null) return;
+      keys = REFLECT_OWN_KEYS(event);
+      for (i = 0; i < keys.length; i++) {
+        value = own(event, keys[i]);
+        if (typeof keys[i] === 'string' && typeof value === 'string') addString(s, STRING_TO_LOWER_CASE(keys[i]), value);
+      }
+    }
+    // What a listener of a copy or cut left: the text and the HTML as they are, every other type's text in one item of web data.
+    function leave(s) {
+      var i, e, event = null;
+      for (i = 0; i < s.entries.length; i++) {
+        e = s.entries[i];
+        if (e.kind !== 'string') continue;
+        if (e.type === 'text/plain' || e.type === 'text/html') native.clipboardLeave(e.type, e.text);
+        else { if (event === null) event = { __proto__: null }; event[e.type] = e.text; }
+      }
+      if (event !== null) native.clipboardLeave(WEB_DATA, JSON_STRINGIFY({ __proto__: null, event: event }));
+    }
     function writable(s) { return s.mode === OWN || s.mode === WRITE; }
     // The entries changed: the types and files are made again, and the list's numbered items are the entries of now.
     function changed(s) {
@@ -191,13 +235,14 @@
     // What the browser asks for its own command, a step at a time (the browser fires the events itself, so that the jobs of each listener
     // run before the next one): where the event goes when no control has the focus, null for a cut or copy of nothing; the event's
     // DataTransfer, a paste's when null is given and a copy's otherwise, which the browser keeps; a form of a paste for it, its type and
-    // what it holds; the event with it, made without looking at what a page put in the way of the interfaces; the end of the event, which
-    // hands what a listener of a copy left there to clipboardLeave and empties the DataTransfer; and the selection's text.
+    // what it holds (a string, or a Uint8Array for a picture); the event with it, made without looking at what a page put in the way of
+    // the interfaces; the end of the event, which hands what a listener of a copy left there to clipboardLeave and empties the
+    // DataTransfer; and the selection's text.
     var TARGET = 0, TRANSFER = 1, EVENT = 2, END = 3, TEXT = 4, ALL = 5, SELECTED = 6, ADD = 7;
     // A selection in text right in a shadow root has no element of its own there: the event goes to the root's host.
     var SHADOW_HOST = typeof g.ShadowRoot === 'function' ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.ShadowRoot.prototype, 'host').get) : null;
     native.setClipboardHook(function (step, value, data, form) {
-      var n, s, i, e;
+      var n, s, e;
       if (step === TARGET) {
         n = SELECTION.focus(g.document);
         if (n && NODE_KIND(n) !== 1) n = NODE_PARENT(n);
@@ -205,10 +250,7 @@
         return n && NODE_KIND(n) === 1 ? n : g.document.activeElement || g.document.body || g.document.documentElement;
       }
       if (step === TRANSFER) return create(value === undefined ? WRITE : READ);
-      if (step === ADD) {
-        if (data === 'text/plain') push(WEAK_MAP_GET(TRANSFERS, value).entries, { kind: 'string', type: data, text: form, file: null, item: null });
-        return null;
-      }
+      if (step === ADD) { addForm(WEAK_MAP_GET(TRANSFERS, value), data, form); return null; }
       if (step === EVENT) {
         e = REFLECT_CONSTRUCT(SAFE_EVENT, [value, { __proto__: null, bubbles: true, cancelable: true, composed: true }], ClipboardEvent);
         WEAK_MAP_SET(DATA, e, { data: data });
@@ -216,8 +258,7 @@
       }
       if (step === END) {
         s = WEAK_MAP_GET(TRANSFERS, value);
-        i = s.mode === WRITE ? find(s, 'text/plain') : -1;
-        if (i >= 0) native.clipboardLeave('text/plain', s.entries[i].text);
+        if (s.mode === WRITE) leave(s);
         end(value);
         return null;
       }
@@ -226,6 +267,49 @@
       return step === TEXT ? SELECTION.text(g.document) : null;
     });
 
+    // ---- ClipboardItem: what clipboard.write takes.  Its types are kept as they were given, in their order; which of them can be
+    // written is write's to say.  A value is a promise of a Blob or of a string.
+    function supported(type) {
+      if (type === 'text/plain' || type === 'text/html' || type === 'image/png' || type === 'image/svg+xml') return true;
+      return REGEXP_TEST(/^web [!#$%&'*+\-.^_`|~0-9A-Za-z]+\/[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, type);
+    }
+    function ignore() { }
+    function isBlob(v) { return native.shared.blobBytes(v) !== null; }
+    function ClipboardItem(items, options = undefined) {
+      var prefix = "Failed to construct 'ClipboardItem': ", keys, d, i, value, types = [], values = [];
+      if (new.target === undefined)
+        throw new SAFE_TYPE_ERROR(prefix + "Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+      if (arguments.length < 1) throw new SAFE_TYPE_ERROR(prefix + '1 argument required, but only 0 present.');
+      if (items === null || (typeof items !== 'object' && typeof items !== 'function'))
+        throw new SAFE_TYPE_ERROR(prefix + 'Only objects can be converted to record<K,V> types');
+      keys = REFLECT_OWN_KEYS(items);
+      for (i = 0; i < keys.length; i++) {
+        d = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(items, keys[i]);
+        if (d === undefined || !d.enumerable) continue;
+        push(types, `${keys[i]}`);
+        value = PROMISE_RESOLVE(items[keys[i]]);
+        PROMISE_THEN(value, undefined, ignore);   // a value nobody asks for is no unhandled rejection
+        push(values, value);
+      }
+      if (types.length === 0) throw new SAFE_TYPE_ERROR(prefix + 'Empty dictionary argument');
+      WEAK_MAP_SET(CLIPS, this, { types: FREEZE(types), values: values });
+    }
+    accessor(ClipboardItem, 'types', function () { return of(CLIPS, this).types; }, undefined);
+    def(ClipboardItem.prototype, 'getType', function getType(type) {
+      var s, t, i;
+      try { s = of(CLIPS, this); need(arguments, 1, 'getType', 'ClipboardItem'); t = `${type}`; } catch (e) { return PROMISE_REJECT(e); }
+      for (i = 0; i < s.types.length; i++) {
+        if (s.types[i] === t) return PROMISE_THEN(s.values[i], function (v) { return isBlob(v) ? v : native.shared.makeBlob(`${v}`, t); });
+      }
+      return PROMISE_REJECT(new SAFE_DOM_EXCEPTION("Failed to execute 'getType' on 'ClipboardItem': The type was not found", 'NotFoundError'));
+    });
+    def(ClipboardItem, 'supports', function supports(type) {
+      need(arguments, 1, 'supports', 'ClipboardItem');
+      return supported(`${type}`);
+    });
+    tag(ClipboardItem, 'ClipboardItem');
+    def(g, 'ClipboardItem', ClipboardItem);
+
     // navigator.clipboard: in a secure context only.  Writing needs the person's activation, the focus and the frame's permission, which
     // the native checks; reading is refused, since the browser has no way to ask the person.
     var clipboard = null;
@@ -233,6 +317,10 @@
     OBJECT_SET_PROTOTYPE_OF(Clipboard.prototype, EventTarget.prototype);
     function checked(self) { if (clipboard === null || self !== clipboard) throw new SAFE_TYPE_ERROR('Illegal invocation'); }
     function refusal(name, why) { return new SAFE_DOM_EXCEPTION("Failed to execute '" + name + "' on 'Clipboard': " + why, 'NotAllowedError'); }
+    def(Clipboard.prototype, 'read', function read() {
+      try { checked(this); } catch (e) { return PROMISE_REJECT(e); }
+      return PROMISE_REJECT(refusal('read', 'Read permission denied.'));
+    });
     def(Clipboard.prototype, 'readText', function readText() {
       try { checked(this); } catch (e) { return PROMISE_REJECT(e); }
       return PROMISE_REJECT(refusal('readText', 'Read permission denied.'));
@@ -245,6 +333,100 @@
       why = native.clipboardWrite(settle, false, 'text/plain', data);
       if (why !== null) settle(why === true ? null : why);
       return promise;
+    });
+    // The items of clipboard.write, converted as Web IDL converts a sequence of ClipboardItem: the state of each.
+    function itemsOf(value) {
+      var prefix = "Failed to execute 'write' on 'Clipboard': ", items = [], item, state;
+      if (value === null || (typeof value !== 'object' && typeof value !== 'function'))
+        throw new SAFE_TYPE_ERROR(prefix + 'The provided value cannot be converted to a sequence.');
+      if (typeof value[ITERATOR] !== 'function') throw new SAFE_TYPE_ERROR(prefix + 'The object must have a callable @@iterator property.');
+      for (item of value) {
+        state = WEAK_MAP_GET(CLIPS, item);
+        if (state === undefined) throw new SAFE_TYPE_ERROR(prefix + "Failed to convert value to 'ClipboardItem'.");
+        push(items, state);
+      }
+      return items;
+    }
+    // A MIME type without its parameters and without "web ", in lower case: what an item's type and its Blob's type are compared by.
+    function essence(type) {
+      var i = STRING_INDEX_OF(type, ';');
+      if (i >= 0) type = STRING_SLICE(type, 0, i);
+      while (type.length > 0 && type[type.length - 1] === ' ') type = STRING_SLICE(type, 0, type.length - 1);
+      type = STRING_TO_LOWER_CASE(type);
+      return STRING_SLICE(type, 0, 4) === 'web ' ? STRING_SLICE(type, 4) : type;
+    }
+    // A web custom format's bytes, one character for each.
+    function bytesText(value, type) {
+      var bytes = native.shared.blobBytes(isBlob(value) ? value : native.shared.makeBlob(`${value}`, type)), text = '', i;
+      for (i = 0; i < bytes.length; i++) text += FROM_CHAR_CODE(bytes[i]);
+      return text;
+    }
+    // Writes the values of an item's types in one call.  The permission was looked at when write was called.
+    function writeValues(types, values, resolve, reject) {
+      var args = [null, true], web = null, why, i, type, value, bytes;
+      function settle(why) { if (why === null) resolve(); else reject(refusal('write', why)); }
+      try {
+        for (i = 0; i < types.length; i++) {
+          type = types[i];
+          value = values[i];
+          if (STRING_SLICE(type, 0, 4) === 'web ') {
+            if (web === null) web = { __proto__: null };
+            web[type] = bytesText(value, type);
+            continue;
+          }
+          bytes = native.shared.blobBytes(value);
+          push(args, type);
+          push(args, bytes !== null ? bytes : `${value}`);
+        }
+        if (web !== null) { push(args, WEB_DATA); push(args, JSON_STRINGIFY({ __proto__: null, web: web })); }
+        args[0] = settle;
+        why = REFLECT_APPLY(native.clipboardWrite, native, args);
+      } catch (e) { reject(e); return; }
+      if (why !== null) settle(why === true ? null : why);
+    }
+    // The values of the one item, all of them there: each Blob has to be of its type, and a picture has to decode (it is written with
+    // the bytes it has).
+    function writeChecked(types, values, resolve, reject) {
+      var png = -1, i;
+      function fail(name, message) { reject(new SAFE_DOM_EXCEPTION("Failed to execute 'write' on 'Clipboard': " + message, name)); }
+      function unreadable() { fail('DataError', 'Failed to read or decode ClipboardItemData for type image/png.'); }
+      for (i = 0; i < types.length; i++) {
+        if (types[i] === 'image/png') png = i;
+        if (isBlob(values[i]) && essence(values[i]._type) !== essence(types[i])) {
+          fail('NotAllowedError', 'Type ' + types[i] + " does not match the blob's type " + values[i]._type);
+          return;
+        }
+      }
+      if (png < 0) { writeValues(types, values, resolve, reject); return; }
+      if (!isBlob(values[png]) || BITMAP === undefined) { unreadable(); return; }
+      PROMISE_THEN(REFLECT_APPLY(BITMAP, g, [values[png]]), function (bitmap) {
+        if (BITMAP_CLOSE !== null) BITMAP_CLOSE(bitmap);
+        writeValues(types, values, resolve, reject);
+      }, unreadable);
+    }
+    // The values are waited for; the first that is refused refuses the write with its reason.
+    function writeItem(item, resolve, reject) {
+      var values = [], left = item.types.length, i;
+      function take(at) {
+        PROMISE_THEN(item.values[at], function (v) {
+          REFLECT_DEFINE_PROPERTY(values, at, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });
+          if (--left === 0) { try { writeChecked(item.types, values, resolve, reject); } catch (e) { reject(e); } }
+        }, reject);
+      }
+      for (i = 0; i < item.types.length; i++) take(i);
+    }
+    def(Clipboard.prototype, 'write', function write(data) {
+      var items, item, why, i;
+      try { checked(this); need(arguments, 1, 'write', 'Clipboard'); items = itemsOf(data); } catch (e) { return PROMISE_REJECT(e); }
+      if (items.length === 0) return PROMISE_RESOLVE(undefined);
+      if (items.length > 1) return PROMISE_REJECT(refusal('write', 'Support for multiple ClipboardItems is not implemented.'));
+      why = native.clipboardRefusal();
+      if (why !== null) return PROMISE_REJECT(refusal('write', why));
+      item = items[0];
+      for (i = 0; i < item.types.length; i++) {
+        if (!supported(item.types[i])) return PROMISE_REJECT(refusal('write', 'Type ' + item.types[i] + ' not supported on write.'));
+      }
+      return new SAFE_PROMISE(function (resolve, reject) { writeItem(item, resolve, reject); });
     });
     tag(Clipboard, 'Clipboard');
     def(g, 'Clipboard', Clipboard);
