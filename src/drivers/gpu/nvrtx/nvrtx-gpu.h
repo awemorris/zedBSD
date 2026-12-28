@@ -135,6 +135,12 @@ struct nvrtx_node;
 #define NVRTX_HANDLE_WORK_COPY		0xc5b50004U
 
 /*
+ * The address spaces with tables of their own (space.c): the first handle,
+ * each space's the next one after it.
+ */
+#define NVRTX_HANDLE_SESSION_SPACE	0x90f10010U
+
+/*
  * The first draw's place in the compute launch's range: its system-memory
  * pages from NVRTX_DRAW_VA_PAGES (after the launch's own), and its VRAM
  * colour target at NVRTX_DRAW_VA_VRAM.
@@ -333,20 +339,6 @@ struct nvrtx_compute_state {
 };
 
 /*
- * One run of the VRAM the driver handed out (a buffer object).
- *
- * The VRAM run is whole 4 KiB pages; while bar1_mapped is set the run is
- * also mapped at bar1 in the CPU's window, so the CPU reads and writes it
- * there.  The owner frees it with nvrtx_bo_free(), which unmaps it first.
- */
-struct nvrtx_bo {
-	uint64_t vram;
-	uint64_t size;
-	uint64_t bar1;
-	int bar1_mapped;
-};
-
-/*
  * One graphics channel of the work space (nvrtx-work.h has its layout):
  * the driver's own work channel, or a channel of one session's.
  *
@@ -388,6 +380,12 @@ struct nvrtx_bo {
  * adds an end stamp after it, so the GPU's own time for a run can be read
  * after later runs.
  *
+ * space is the address space the channel runs in, where its region, its
+ * instance block's root and its promoted buffers are.  guarded is set for a
+ * channel whose ring and push buffers its own work may only read (the
+ * spaces' boot test); else they are written and read alike, as the semaphore
+ * always is.
+ *
  * state, rc_type and lost_reason are the renderer's (under its node's
  * queue_lock, read without it where a racy look is harmless): the channel's
  * state, the GSP's error report on it (its kind plus one, 0 before any) and
@@ -403,6 +401,7 @@ struct nvrtx_work_channel {
 	uint64_t instance;
 	uint64_t userd;
 	struct nvrtx_bo userd_window;
+	struct nvrtx_space *space;
 	uint64_t physical[NVRTX_GR_BUFFER_MAX];
 	uint64_t virtual_address[NVRTX_GR_BUFFER_MAX];
 	uint64_t region;
@@ -428,6 +427,7 @@ struct nvrtx_work_channel {
 	int ready;
 	int timed;
 	int kept;
+	int guarded;
 	uint32_t state;
 	uint32_t rc_type;
 	int lost_reason;
@@ -447,11 +447,16 @@ struct nvrtx_work_channel {
  * stopped), and cleared by the stop; space.ready is set and cleared with it.
  * timed is set at the start when the boot asks for the counts
  * (nvrtx.vk.perf=1); every channel made afterwards times its runs as well.
+ * shared is the VRAM of the tables every space with tables of its own names,
+ * made (shared_made) only when such a space is wanted, and kept until the
+ * release.
  */
 struct nvrtx_work_state {
 	struct nvrtx_bo arena;
 	struct nvrtx_space space;
 	int arena_made;
+	struct nvrtx_bo shared;
+	int shared_made;
 	int ready;
 	int timed;
 	/*
@@ -852,6 +857,15 @@ struct nvrtx_gpu {
 	 */
 	int rpc_unanswered;
 	/*
+	 * The answers to the frees that carried a status, how many of those
+	 * were not 0 and the newest such one (written under rpc_lock).  A free
+	 * is taken as done whatever its status says; the spaces' boot test
+	 * tells the counts.
+	 */
+	uint32_t free_answers;
+	uint32_t free_refusals;
+	uint32_t free_status;
+	/*
 	 * Serializes the calls to the resource manager and the reading of the
 	 * GSP's messages once more than one thread reaches the GSP (the
 	 * message drain, a session's channel, the recovery): gpu->call and
@@ -872,11 +886,12 @@ struct nvrtx_gpu {
 	/*
 	 * The record of the channel errors the GSP reported (written under
 	 * rpc_lock by the thread that read the message): how many came, and the
-	 * channel number and kind of the newest.
+	 * channel number, kind and faulting address of the newest.
 	 */
 	uint32_t rc_notices;
 	uint32_t rc_last_chid;
 	uint32_t rc_last_type;
+	uint64_t rc_last_fault;
 	/*
 	 * Set by a diagnostic (the encoder's self-test) so the reads of the
 	 * GSP's messages show the prints and crash records they otherwise
@@ -1063,6 +1078,8 @@ int nvrtx_work_start(struct nvrtx_gpu *gpu);
 void nvrtx_work_stop(struct nvrtx_gpu *gpu);
 void nvrtx_work_release(struct nvrtx_gpu *gpu);
 int nvrtx_work_clear(struct nvrtx_gpu *gpu, uint64_t physical, uint64_t size);
+int nvrtx_work_shared_tables(struct nvrtx_gpu *gpu);
+int nvrtx_work_spaces_test(struct nvrtx_gpu *gpu);
 int nvrtx_work_channel_open(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel, uint32_t chid);
 int nvrtx_work_channel_close(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel);
 void nvrtx_work_channel_look(struct nvrtx_work_channel *channel, struct nvrtx_recover_view *view);

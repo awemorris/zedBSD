@@ -30,6 +30,20 @@
 #define NVRTX_HEAP_EXTENTS_MAX		(1U << 20)
 
 /*
+ * One run of the VRAM the driver handed out (a buffer object).
+ *
+ * The VRAM run is whole 4 KiB pages; while bar1_mapped is set the run is
+ * also mapped at bar1 in the CPU's window, so the CPU reads and writes it
+ * there.  The owner frees it with nvrtx_bo_free(), which unmaps it first.
+ */
+struct nvrtx_bo {
+	uint64_t vram;
+	uint64_t size;
+	uint64_t bar1;
+	int bar1_mapped;
+};
+
+/*
  * One free run of a range: its first address and its length.
  */
 struct nvrtx_extent {

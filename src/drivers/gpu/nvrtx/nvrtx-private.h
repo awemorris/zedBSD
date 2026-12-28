@@ -636,6 +636,13 @@ bool
 nvrtx_stage_nvenc_test_wanted(void);
 
 /*
+ * Reports whether the boot asked for the test of the address spaces with
+ * tables of their own (nvrtx.spaces.test=1).
+ */
+bool
+nvrtx_stage_spaces_test_wanted(void);
+
+/*
  * Reports whether the boot asked the video decoder to parse an H.265
  * slice header's reference picture sets itself (nvrtx.hevc.dxva=1).
  */

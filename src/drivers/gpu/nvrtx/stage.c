@@ -83,6 +83,10 @@
  *   nvrtx.nvenc.test=1    with nvrtx.video=1, the video encoder's
  *                         self-test after its channel (nvenc-test, a test):
  *                         two pictures encoded and what came back logged
+ *   nvrtx.spaces.test=1   after the work channel, a test of the address
+ *                         spaces with tables of their own (spaces-test):
+ *                         64 spaces made and closed, a temporary channel's
+ *                         fence in one, and what came back logged
  */
 
 #include <stdarg.h>
@@ -140,6 +144,9 @@
 
 /* The whole token that asks for the video encoder's self-test. */
 #define STAGE_NVENC_TEST_TOKEN		"nvrtx.nvenc.test=1"
+
+/* The whole token that asks for the boot test of the address spaces. */
+#define STAGE_SPACES_TEST_TOKEN		"nvrtx.spaces.test=1"
 
 /*
  * The whole token that has the video decoder parse an H.265 slice header's
@@ -454,6 +461,24 @@ nvrtx_stage_nvenc_test_wanted(void)
 		return true;
 
 	/* Without it the encoder encodes nothing at boot. */
+	return false;
+}
+
+/*
+ * Reports whether the boot asked for the test of the address spaces with
+ * tables of their own (nvrtx.spaces.test=1).
+ */
+bool
+nvrtx_stage_spaces_test_wanted(void)
+{
+	bool present;
+
+	/* Looks for nvrtx.spaces.test=1 among the boot parameters. */
+	present = stage_token_present(STAGE_SPACES_TEST_TOKEN);
+	if (present)
+		return true;
+
+	/* Without it the boot makes no space with tables of its own. */
 	return false;
 }
 

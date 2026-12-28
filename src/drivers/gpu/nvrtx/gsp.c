@@ -364,6 +364,19 @@ nvrtx_gsp_start(
 		}
 	}
 
+	/* Tests the address spaces with tables of their own when the boot asks (nvrtx.spaces.test=1) and the work channel runs. */
+	wanted = nvrtx_stage_spaces_test_wanted();
+	allowed = nvrtx_stage_allowed("spaces-test");
+	if (wanted && !allowed)
+		nvrtx_stage_mark("spaces-test skipped (nvrtx.stop=spaces-test)");
+	if (wanted && allowed && gpu->work.ready == 0)
+		nvrtx_stage_mark("spaces-test skipped: no work channel");
+	if (wanted && allowed && gpu->work.ready != 0) {
+		error = nvrtx_work_spaces_test(gpu);
+		if (error != 0)
+			nvrtx_stage_mark("spaces-test: failed (%d); the boot goes on", error);
+	}
+
 	/* Asks whether the boot wants the video decoder's channel (nvrtx.video=1); without it the GPU decodes no video. */
 	wanted = nvrtx_stage_video_wanted();
 	allowed = nvrtx_stage_allowed("nvdec-channel");
