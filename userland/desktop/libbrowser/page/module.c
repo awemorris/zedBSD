@@ -40,6 +40,8 @@ struct page_inline_module {
 	char *rules;
 	/* Run at the end of a parse: the end of a later script-created parse does not run it again. */
 	int ran;
+	/* The element had async: in a frame it waits for no style sheet. */
+	int async;
 };
 
 /* Where a module fetched ahead is: on its way, come (not yet made into a module), or done with. */
@@ -542,6 +544,7 @@ module_add(
 		return ENOMEM;
 	}
 	entry->dynamic = dynamic;
+	entry->async = dom_attribute_ascii(script, "async") != NULL;
 	wb_units_init(&entry->source);
 	wb_buffer_init(&url);
 	status = 0;
@@ -841,6 +844,18 @@ page_modules_coming(
 	m->ahead_scan++;
 	result = module_ahead_scan(m, module_ahead_find(m, entry->url), NULL);
 	return result == AHEAD_WAIT;
+}
+
+/* Tells whether a queued module's element had async. */
+int
+page_modules_async(
+	const struct page_modules *m,
+	size_t index)
+{
+	const struct page_inline_module *entry;
+
+	entry = *(struct page_inline_module *const *)wb_vector_at(&m->scripts, index);
+	return entry->async;
 }
 
 /* Drops a window's parser-inserted modules that have not run: a script opened its document before they did. */

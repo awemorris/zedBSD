@@ -109,6 +109,7 @@ struct net_cache;
 struct browser_instance;
 struct view_video;
 struct net_response;
+struct frame_load;
 struct bind_csp_set;
 struct page_box_slot;
 struct page_transition_cache;
@@ -1104,6 +1105,8 @@ struct page {
 	int script_jobs_ended;
 	/* Pending child responses own temporary native roots until task completion. */
 	struct wb_vector frame_loads;
+	/* The child loads being activated, innermost first: each is out of frame_loads while its scripts run. */
+	struct frame_load *frame_activating;
 	/* The URLs of the documents of another agent that embed this page's document, fragments excluded, nearest first, each ended by LF (empty for a top-level page). */
 	struct wb_buffer embedder_urls;
 	/* The origins of the documents of another agent that embed this page's document, nearest first, each ended by LF (empty for a top-level page). */
@@ -1645,9 +1648,10 @@ int page_modules_run(struct page *page, struct bind_window *window);
 int page_modules_of(struct page *page, struct bind_window *window, int create, struct page_modules **modules);
 /* Runs the parser-inserted modules of a window among the first end of its list that have not run (module.c). */
 int page_modules_run_before(struct page *page, struct bind_window *window, size_t end);
-/* The first parser module of a state before end that has not run (SIZE_MAX: none), and whether one's graph is still on its way (module.c). */
+/* The first parser module of a state before end that has not run (SIZE_MAX: none), whether one's graph is still on its way, and whether it is async (module.c). */
 size_t page_modules_next(const struct page_modules *m, size_t end);
 int page_modules_coming(struct page_modules *m, size_t index);
+int page_modules_async(const struct page_modules *m, size_t index);
 /* Drops a window's parser-inserted modules that have not run (module.c). */
 void page_modules_drop(struct page_modules *m);
 void page_modules_prune(struct page *page);

@@ -10098,7 +10098,8 @@ page_deferred_release(
 
 /*
  * Tells whether the next of what waits for the parse of a frame's document
- * cannot run yet (*waits): a sheet before it is on its way, or it is not in.
+ * cannot run yet (*waits): a sheet before it is on its way (an async module
+ * waits for none), or it is not in.
  * The next is the first parser module before end that has not run, else
  * entry (NULL: none).
  *
@@ -10124,7 +10125,10 @@ script_deferred_waits(
 		return 0;
 
 	/* The sheets before it, then itself. */
-	error = page_sheets_frame_blocking(page, window->document, &blocking);
+	blocking = 0;
+	error = 0;
+	if (next == SIZE_MAX || !page_modules_async(m, next))
+		error = page_sheets_frame_blocking(page, window->document, &blocking);
 	if (error != 0)
 		return error;
 	if (blocking)

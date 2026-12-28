@@ -8,7 +8,8 @@
 # linked); deferred scripts and parser modules run in order as each comes, then
 # DOMContentLoaded and the load.  What the parent does meanwhile (write, open,
 # close, stop, removing the sheet, the script or the frame, navigating it) acts
-# as on the parser's own wait, and a stream it opens keeps the frame's load
+# as on the parser's own wait (a javascript: URL leaves the document loading; an
+# async module waits for no sheet), and a stream it opens keeps the frame's load
 # until it is closed, removed or navigated away.  The lines follow Chromium 156
 # and the HTML standard, leaving out the times and the order of DOMContentLoaded
 # against document.close() in a written document, and telling only loading (l)
@@ -172,7 +173,8 @@ async function t(name, mk, o) {
       d.write(html);
       d.close();
     } else {
-      f.srcdoc = html;
+      if (how == 'src') f.src = 'echo.html?h=' + encodeURIComponent(html);
+      else f.srcdoc = html;
       document.body.append(f);
     }
     if (o.fn) {
@@ -224,6 +226,9 @@ var CSP = '<meta http-equiv=Content-Security-Policy content="script-src \'nonce-
   await t('defer navigates', deferred, { fn: (d, w, f) => { f.srcdoc = '<p>nav'; } });
   await t('defer removes frame', deferred, { fn: (d, w, f) => { f.remove(); } });
   await t('defer stops', deferred, { fn: (d, w) => { w.stop(); } });
+  await t('defer js url', () => H + S('n=1&slow400', 'defer') + M('m') + A, { how: ['write', 'src'], fn: (d, w, f) => { f.src = 'javascript:void parent.ev.push("js")'; } });
+  await t('js url from inside', () => H + J('frameElement.src=\'javascript:void parent.ev.push("js")\'') + S('n=1&slow100', 'defer') + A, { how: ['write', 'src'] });
+  await t('async module', () => H + K(u(300)) + '<script type=module async>parent.E(window,"am")<\/script>' + S('n=1&slow600', 'defer') + A, { how: ['src'] });
   await t('defer removed', deferred, { fn: d => { d.querySelectorAll('script')[1].remove(); } });
   await t('defer moved away', deferred, { fn: d => { d.implementation.createHTMLDocument().body.append(d.querySelectorAll('script')[1]); } });
   await t('defer opens', () => H + S('n=1&slow100&o=%3Cp%3Eopened', 'defer onload="parent.ev.push(&quot;ol&quot;)"') + S('n=2', 'defer') + A);
@@ -540,6 +545,11 @@ CHK defer removes frame [write] | - | /do | -
 CHK defer removes frame [srcdoc] | - | /do | -
 CHK defer stops [write] | complete | /do | a
 CHK defer stops [srcdoc] | complete | /do | a
+CHK defer js url [write] | complete | /do js E1(-,p,after) m(-,p,after,nocur) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | a
+CHK defer js url [src] | complete | /do js E1(-,p,after) m(-,p,after,nocur) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | a
+CHK js url from inside [write] | complete | js E1(-,p,after) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | a
+CHK js url from inside [src] | complete | js E1(-,p,after) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | a
+CHK async module [src] | complete | am(-,p,after,nocur) E1(1,p,after) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
 CHK defer removed [write] | complete | /do E1(-,p,after) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | a
 CHK defer removed [srcdoc] | complete | /do E1(-,p,after) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | a
 CHK defer moved away [write] | complete | /do DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | a

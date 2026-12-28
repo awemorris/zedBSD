@@ -92,6 +92,8 @@ struct frame_load {
 	const char *navigation_type;
 	/* The policies a data:, blob: or navigated blank document takes from the document that started its load (bind_csp_carry's lines; NULL: it takes none here). */
 	char *inherited;
+	/* The load whose activation this load's runs inside, while it is in page->frame_activating. */
+	struct frame_load *outer;
 };
 
 /*
@@ -214,6 +216,7 @@ static int frame_load_form_refused(struct frame_load *load);
 static int frame_load_csp(struct dom_element *element, int document, const char *url, const char *asked, int *allowed);
 static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
 static int frame_load_current(struct frame_load *load);
+static void frame_load_carry_shown(struct page *page, struct dom_element *element);
 static void frame_load_drop_handover(struct frame_load *load);
 static void frame_load_unshown(const struct frame_load *load, const char *type);
 static int frame_load_object_failed(struct frame_load *load);
@@ -1299,7 +1302,11 @@ frame_load_drain(
 			/* Remove the task's public slot before execution can cause another checkpoint. */
 			*slot = NULL;
 			if (current && error == 0) {
+				/* Its scripts may ask about it while it is out of the list. */
+				load->outer = page->frame_activating;
+				page->frame_activating = load;
 				error = frame_load_activate(load);
+				page->frame_activating = load->outer;
 				if (error != 0) {
 					frame_load_release(load);
 					continue;
@@ -1823,6 +1830,10 @@ frame_load_send(
 	 */
 	if (script && blank_loaded)
 		element->child_loaded_epoch = element->child_epoch;
+
+	/* Nor does it take the document shown out of the frame: what of it still waits goes on in this attempt. */
+	if (script)
+		frame_load_carry_shown(page, element);
 	allowed = blank || srcdoc || script;
 	if (!blank && !srcdoc && !script) {
 		error = vm_string_to_utf8(source, &raw);
@@ -2788,6 +2799,46 @@ frame_load_form_refused(
 	return 0;
 }
 
+/*
+ * A javascript: URL just moved an iframe to a new generation but leaves the
+ * document shown: that document stays the element's loaded one, and the
+ * loads of it under way (its parse, what runs after it, its load) go on in
+ * the new generation.
+ */
+static void
+frame_load_carry_shown(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct frame_load *load;
+	uint64_t previous;
+	size_t index;
+
+	/* Only what belongs to the generation just left is of the document shown; older records stay superseded. */
+	previous = element->child_epoch - 1U;
+
+	/* Those whose activation runs now are out of the list; only one that has installed its document goes on. */
+	for (load = page->frame_activating; load != NULL; load = load->outer) {
+		if (load->element == element && load->epoch == previous && element->child_loaded_epoch == previous)
+			load->epoch = element->child_epoch;
+	}
+
+	/* Those that wait are in the list. */
+	for (index = 0; index < page->frame_loads.count; index++) {
+		load = *(struct frame_load **)wb_vector_at(&page->frame_loads, index);
+		if (load == NULL || load->element != element || load->step == FRAME_STEP_NONE || load->epoch != previous)
+			continue;
+		load->epoch = element->child_epoch;
+	}
+
+	/*
+	 * A written stream has no record: its end is taken only while its document is the element's loaded one.  A frame
+	 * that never loaded one (its first attempt is this) has none.
+	 */
+	if (previous != 0U && element->child_loaded_epoch == previous)
+		element->child_loaded_epoch = element->child_epoch;
+}
+
 /* Validates generation, actual source, active owner and connection without running script. */
 static int
 frame_load_current(
@@ -2798,6 +2849,7 @@ frame_load_current(
 	struct vm_string *source;
 	int connected;
 	int same;
+	int script;
 
 	/* Removal increments generation even when reinsertion happens before completion. */
 	element = load->element;
@@ -2823,14 +2875,24 @@ frame_load_current(
 	/* Absence remains a real distinct source state. */
 	if (source == element->child_attribute)
 		return 1;
-	if (source == NULL || element->child_attribute == NULL)
+	if (source != NULL && element->child_attribute != NULL) {
+		same = vm_string_equal(source, element->child_attribute);
+		if (same)
+			return 1;
+	}
+
+	/*
+	 * A javascript: URL given as the source leaves the document shown, so the loads of one the frame has go on; the
+	 * next scan takes the URL and runs it.
+	 */
+	if (element->tag != DOM_TAG_IFRAME || source == NULL || element->child_loaded_epoch != load->epoch ||
+	    dom_attribute_ascii(element, "srcdoc") != NULL)
 		return 0;
-	same = vm_string_equal(source, element->child_attribute);
-	if (!same)
+	if (frame_source_script(element, source, NULL, &script) != 0)
 		return 0;
 
-	/* Succeeded: the pending task still belongs to the current connected attempt. */
-	return 1;
+	/* Succeeded: it belongs to the current attempt only as a javascript: URL. */
+	return script;
 }
 
 /* A load that ends with no document drops the history its frame's document left for it, unless a later navigation of the frame waits. */
