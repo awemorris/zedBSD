@@ -11,19 +11,38 @@ set -u
 cd "$(dirname -- "$0")/.."
 root=$(pwd)
 browser=${BROWSER:-$root/build/browser-linux/bin/browser}
+case "$browser" in
+/*) ;;
+*) browser="$root/$browser" ;;
+esac
+font=${BROWSER_FONT:-}
+if [ -z "$font" ]; then
+	for f in "$root/userland/desktop/fonts/mahora/Mahora-Regular.ttf" \
+	    /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
+	    /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf; do
+		if [ -f "$f" ]; then
+			font=$f
+			break
+		fi
+	done
+fi
+case "$font" in
+""|/*) ;;
+*) font="$root/$font" ;;
+esac
 work=${1:-$root/build/tmp/browser-font-face-remove}
 python=${PYTHON:-/usr/bin/python3}
 [ -x "$browser" ] || { echo "browser-font-face-remove-host-test: FAIL (build)"; exit 1; }
 mkdir -p "$work" || exit 1
 work=$(cd "$work" && pwd)
 
-"$python" -I - "$work" "$browser" <<'PY'
+"$python" -I - "$work" "$browser" "$font" <<'PY'
 import functools, http.server, os, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 
-work, browser = sys.argv[1], sys.argv[2]
+work, browser, default_font = sys.argv[1], sys.argv[2], sys.argv[3]
 
 def font(path, advance):
     pen = TTGlyphPen(None)
@@ -34,7 +53,7 @@ def font(path, advance):
     pen.closePath()
     builder = FontBuilder(1000, isTTF=True)
     builder.setupGlyphOrder([".notdef", "space", "a"])
-    builder.setupCharacterMap({32: "space", 97: "a"})
+    builder.setupCharacterMap({32: "space", 97: "a", 0x430: "a"})
     builder.setupGlyf({".notdef": TTGlyphPen(None).glyph(), "space": TTGlyphPen(None).glyph(), "a": pen.glyph()})
     builder.setupHorizontalMetrics({".notdef": (500, 0), "space": (300, 0), "a": (advance, 20)})
     builder.setupHorizontalHeader(ascent=800, descent=-200)
@@ -234,6 +253,35 @@ PAGES = {
         ["script 950", "after 950", "END"],
         {"/now.ttf?sw": 1},
     ),
+    "range-weight-restore": (
+        later(
+            "document.body.appendChild(document.createElement('p')).textContent = 'zz';"
+            "t.style.fontFamily = 'F,B'; t.style.fontWeight = '700';"
+            "W(); await wait(200); L('init ' + W());"
+            "var s = CSS('@font-face{font-family:F;font-weight:700;src:url(two.ttf?rwr);unicode-range:U+400-4FF}');"
+            "W(); await wait(200); L('add ' + W());"
+            "s.remove(); L('rm ' + W());"
+            "await wait(100); document.head.appendChild(s); L('back ' + W());"
+            "await wait(300); L('later ' + W());"
+        ),
+        "<style>@font-face{font-family:F;font-weight:400;src:url(now.ttf?rwr)}</style>",
+        ["init 950", "add 400", "rm 950", "back 400", "later 400", "END"],
+        {"/now.ttf?rwr": 1, "/two.ttf?rwr": 0},
+    ),
+    "load-after-add": (
+        later(
+            "document.body.appendChild(document.createElement('p')).textContent = 'zz';"
+            "t.style.fontFamily = 'F,B'; t.style.fontWeight = '700';"
+            "W(); await wait(200); L('init ' + W());"
+            "CSS('@font-face{font-family:F;font-weight:700;src:url(two.ttf?laa);unicode-range:U+400-4FF}');"
+            "document.fonts.load('700 16px F', '\\u0430');"
+            "L('sync ' + W());"
+            "await wait(300); L('later ' + W());"
+        ),
+        "<style>@font-face{font-family:F;font-weight:400;src:url(now.ttf?laa)}</style>",
+        ["init 950", "sync 400", "later 400", "END"],
+        {"/now.ttf?laa": 1, "/two.ttf?laa": 1},
+    ),
 }
 
 for name, (js, extra, _want, _reqs) in PAGES.items():
@@ -274,16 +322,25 @@ def check(case):
     url = "http://127.0.0.1:%d/%s.html" % (server.server_address[1], name)
     with req_lock:
         start_idx = len(req_log)
+    cmd = [browser, "--run", mode, "--width=1000", "--height=200"]
+    if default_font:
+        cmd.append("--font=" + default_font)
+    cmd.append(url)
     result = subprocess.run(
-        [browser, "--run", mode, "--width=1000", "--height=200", url],
+        cmd,
         cwd=work, capture_output=True, text=True, errors="replace", timeout=90
     )
     with req_lock:
         seen = req_log[start_idx:]
-    got = [line[1:] for line in (result.stdout + result.stderr).splitlines() if line.startswith("@")]
+    all_lines = (result.stdout + result.stderr).splitlines()
+    got = [line[1:] for line in all_lines if line.startswith("@")]
     bad = []
     if result.returncode != 0:
         bad.append("exit %d" % result.returncode)
+    for line in all_lines:
+        if not line.startswith("@") and "mismatch" in line.lower():
+            bad.append(line[:120])
+            break
     if name == "remove-inflight":
         # ready and load may fire in either order once the in-flight font finishes.
         expected_set = {"ready 400", "load 400"}

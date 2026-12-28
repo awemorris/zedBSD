@@ -1198,6 +1198,56 @@ text_fail_face(
 }
 
 /*
+ * Resets a declared face that has not opened a font slot back to unloaded,
+ * so a returning rule can reuse the entry without allocating a new slot.
+ * Restores composite availability when the face is currently listed,
+ * advances the selection and preparation serials, and clears cached glyphs.
+ */
+void
+text_reset_face(
+	struct text_system *system,
+	int entry)
+{
+	struct text_family *member;
+	int was_failed;
+
+	/* Only a declared face that has not opened a font slot can be reset. */
+	if (entry < 0 || entry >= system->family_count)
+		return;
+	member = &system->families[entry];
+	if (member->state == TEXT_DECLARED_LOADED)
+		return;
+
+	/* Adjusts the system's wanted count and remembers whether live must be restored. */
+	was_failed = 0;
+	if (member->state == TEXT_DECLARED_FAILED) {
+		was_failed = 1;
+	} else if (member->state == TEXT_DECLARED_WANTED) {
+		system->wanted--;
+	}
+
+	/* Counts the entry as unloaded again whenever it had moved past unloaded. */
+	if (member->state != TEXT_DECLARED_UNLOADED)
+		system->unloaded++;
+
+	/* Restores the member to a clean unloaded state. */
+	member->state = TEXT_DECLARED_UNLOADED;
+	member->used = 0;
+	member->hidden = 0;
+	member->drawn_hidden = 0;
+
+	/* Restores composite availability when a previously failed face is still listed. */
+	if (was_failed && member->listed)
+		system->composites[member->composite].live++;
+
+	/* Invalidates cached font selections, box font preparation, and glyph bitmaps. */
+	portable_atomic_store(&system->select_serial, font_generation_next(), PORTABLE_RELEASE);
+	portable_atomic_store(&system->prepare_serial, font_generation_next(), PORTABLE_RELEASE);
+	if (system->chain_count > 0)
+		font_cache_clear(system);
+}
+
+/*
  * Takes a wanted face for the page to fetch: reports 1 and marks it as
  * being loaded when it was wanted, 0 otherwise.
  */

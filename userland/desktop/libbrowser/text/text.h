@@ -491,9 +491,9 @@ struct text_system {
 	 * places of glyph bitmaps keeps them only while the number is the same.
 	 */
 	uint64_t generation;
-	/* A number no other text system had, taken anew each time what text_select_families picks may change (a face declared, opened, reordered or given up). */
+	/* A number no other text system had, taken anew each time what text_select_families picks may change (a face declared, opened, reordered, reset or given up). */
 	uint64_t select_serial;
-	/* A number taken anew when a face is declared, given auto-weight, reordered or failed (not when one opens, whose range's boxes are rebuilt and re-prepared). */
+	/* A number taken anew when a face is declared, given auto-weight, reordered, reset or failed (not when one opens, whose range's boxes are rebuilt and re-prepared). */
 	uint64_t prepare_serial;
 	/* The fallback font's path while it is not opened yet (NULL: none, or opened or tried). */
 	char *fallback_path;
@@ -545,6 +545,7 @@ int text_load_face_bytes(struct text_system *system, int entry, struct text_byte
 int text_open_wanted(struct text_system *system, int entry, struct text_bytes *bytes);
 int text_bytes_make(struct wb_buffer *data, struct text_bytes **bytes);
 void text_fail_face(struct text_system *system, int entry);
+void text_reset_face(struct text_system *system, int entry);
 int text_take_wanted(struct text_system *system, int entry);
 int text_hide_face(struct text_system *system, int entry, int hidden);
 int text_glyph_hidden(struct text_system *system, const struct text_glyph *glyph);
@@ -570,7 +571,7 @@ struct text_glyph_l1 *text_glyph_l1_enter(struct text_glyph_l1 *l1);
 /* What the layout asks of a text system while other threads may change it: how many faces are declared, the number text_select_families' picks hold under, whether a face is open. */
 int text_family_count(const struct text_system *system);
 uint64_t text_select_serial(const struct text_system *system);
-/* Reports the serial under which reused boxes need no font re-preparation (advances on face declare, auto-weight, reorder, or fail). */
+/* Reports the serial under which reused boxes need no font re-preparation (advances on face declare, auto-weight, reorder, reset, or fail). */
 uint64_t text_prepare_serial(const struct text_system *system);
 int text_face_open(const struct text_system *system, int face);
 

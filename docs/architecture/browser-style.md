@@ -65,7 +65,7 @@ No step between 1 and 3 may read the engine's list or compute a style.
 | The differing sheets have | What happens |
 | --- | --- |
 | nothing a style can see (an empty sheet, a link not there yet, a preload) | No style is made old. |
-| only `@font-face` | The new faces are noted as changed (`page_fonts_note_from`), so the boxes that use their family are laid out again. |
+| only `@font-face` | `page_fonts_gather_end` reconciles the document's active list of faces with the sheets just gathered: faces that enter or leave mark their families so boxes naming them are laid out again, a change in relative order marks the whole layout, and the text system's face order is updated to match. |
 | style rules | The kept styles whose element has an id, type or class that a rule of them is looked up by are made old. |
 | `@keyframes` | The kept styles that name an animation are made old, and the document's node is marked for layout (a pseudo-element's animation shows only there). |
 | `@property`, `@layer` (also through an `@import`) or `@position-try` | A new engine is made. |
@@ -200,6 +200,40 @@ deleted.
   frame's engine asks for them through the host's `link_sheet`, and the frame's
   load waits for them (`sheets_frame_walk`). A `<style>` without an import is
   parsed by the frame's window alone.
+
+## Web fonts
+
+Each document's active `@font-face` rules are tracked in cascade order across
+sheet gatherings (`page/fonts.c`, `page_fonts_gather_begin` and
+`page_fonts_gather_end`, called by `page_sheets_add` for the page and by
+`page_fonts_add_frame` for a frame; scratch engines skip this under
+`fonts_apart`). Each sheet face records its 1-based rank (`place`) in the
+current list; duplicate rules in the same document share one entry and keep
+the later rank. Unchanged or returning sheet faces whose source URLs are
+base-independent match their expected slot by cached source atoms without
+resolving URLs or allocating.
+
+- **Unlisted faces stay in the table**: When a rule leaves a document's
+  sheets, its entry is not freed; `place` becomes zero, so font matching and
+  `document.fonts.load` ignore it while any fetch already under way finishes.
+  When the same rule returns, it reuses the loaded entry without fetching
+  again. A settled failed or expired unlisted entry is reset
+  (`text_reset_face`) and tried anew on return without allocating a new slot.
+- **Invalidation**: Faces entering or leaving the active list (`0` to nonzero
+  or back) queue a family-wide change (coalesced per family) so every box
+  naming that family is laid out again, including characters outside the
+  face's `unicode-range`, because adding or removing a face can change which
+  weight or style composite the family picks. Only a change in the relative
+  order of faces present both before and after triggers a whole layout.
+- **Order and `FontFace`**: Whenever the active list or its order changes,
+  `fonts_reorder` sends the full ordered list to `text_order_faces`
+  (`text/font.c`): active sheet faces in ascending `place` order first,
+  followed by live script-added `FontFace` entries (`document.fonts.add`) in
+  declaration order. Later entries take precedence within each composite, so
+  script `FontFace` entries win over sheet `@font-face` rules of the same
+  family even when a sheet is added later. Script `FontFace` entries are kept
+  apart from sheet entries (`script_id != 0`) and tracked by `dropped` rather
+  than `place`.
 
 ## Where an SVG shape is placed
 
