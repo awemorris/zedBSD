@@ -514,17 +514,20 @@ predict_user(
 		return;
 	}
 
-	/* Room for every entry. */
-	found = calloc(user->entry_count, sizeof(found[0]));
-	if (found == NULL)
-		return;
-
-	/* The entries that match. */
+	/* Scans the slots for entries strictly longer than the prefix, allocating only if one matches. */
+	found = NULL;
 	count = 0;
 	for (i = 0; i < user->slot_count && count < user->entry_count; i++) {
 		/* An entry with a reading and a choice. */
 		entry = &user->slots[i];
 		if (entry->reading == NULL || entry->candidate_count == 0U)
+			continue;
+
+		/* Rejects entries whose first reading byte differs before scanning the rest of the key. */
+		entry_reading = entry->reading;
+		if (strip_tabs && entry_reading[0] == '\t')
+			entry_reading++;
+		if (entry_reading[0] != reading[0])
 			continue;
 
 		/* Extracts the plain reading, skipping left-context keys when tab rules apply. */
@@ -546,9 +549,19 @@ predict_user(
 		if (!starts || okuri)
 			continue;
 
+		if (found == NULL) {
+			found = malloc(user->entry_count * sizeof(found[0]));
+			if (found == NULL)
+				return;
+		}
+
 		found[count] = entry;
 		count++;
 	}
+
+	/* Nothing matched. */
+	if (count == 0U)
+		return;
 
 	/* The most recent first, each entry's candidates in its order (the latest choice first). */
 	qsort(found, count, sizeof(found[0]), predict_compare_stamps);
