@@ -25,6 +25,10 @@
  * limit (KL_VERSION 64, ws177-p004) is the most bytes its text holds: a
  * key or a commit past it puts in nothing more, or what fits.
  *
+ * In kana input (KL_VERSION 132) the caret of an ordinary field with nothing
+ * selected or composed is a block over the next character, one full-width
+ * character at the end; the character shows reversed in it.
+ *
  * KL_VERSION 67 (ws177-p013): Ctrl+Z takes the last change back and
  * Ctrl+Shift+Z or Ctrl+Y does it again (one change a key or a commit,
  * the window's input keeping the history), Ctrl+C, Ctrl+X and Ctrl+V copy,
@@ -58,6 +62,7 @@ static void field_erase(struct kl_field *field);
 static size_t field_prev(const struct kl_field *field, size_t at);
 static size_t field_next(const struct kl_field *field, size_t at);
 static size_t field_shown(const struct kl_field *field, char *out, size_t size, size_t through);
+static int field_caret_block(struct kl_ui *ui, const struct kl_style *style, const struct kl_field *field, const char *shown, int caret_x);
 static size_t field_at(const struct kl_style *style, const struct kl_field *field, int x);
 static unsigned field_input(struct kl_field *field, const struct keiui_input *input);
 static unsigned field_take(struct kl_ui *ui, uint32_t id, struct kl_field *field, const struct keiui_input *input);
@@ -159,6 +164,7 @@ kl_field(
 	struct keiui_input input;
 	struct kl_rect inside;
 	struct kl_rect caret;
+	struct kl_rect block;
 	char shown[KL_FIELD_MAX * 3U + KL_WINDOW_PREEDIT_MAX];
 	unsigned changes;
 	unsigned state;
@@ -173,6 +179,7 @@ kl_field(
 	int right_x;
 	int focus_x;
 	int baseline;
+	int cell;
 	int width;
 	int taken;
 	int focused;
@@ -277,8 +284,15 @@ kl_field(
 	left_x = kl_text_width(style->text, shown, field_shown(field, NULL, 0U, start), FIELD_TEXT, 0);
 	right_x = kl_text_width(style->text, shown, field_shown(field, NULL, 0U, end), FIELD_TEXT, 0);
 
-	/* The text scrolls across just enough to keep the caret inside (a finger dragging a handle scrolls it itself). */
+	/* In kana input the caret is a block over the next character (0: a bar). */
+	cell = 0;
+	if (focused && preedit == NULL)
+		cell = field_caret_block(ui, style, field, shown, caret_x);
+
+	/* The text scrolls across just enough to keep the caret inside (a finger dragging a handle scrolls it itself); a block needs its own width at the right. */
 	width = rect->width - 2 * FIELD_SIDE;
+	if (cell > 0)
+		width -= cell - FIELD_SIDE / 2;
 
 	/* A segment being converted is kept in sight: its end first, then its start, which wins when it is wider than the field. */
 	if (!holding && preedit != NULL && range.focused) {
@@ -317,8 +331,20 @@ kl_field(
 			    field->caret + range.begin, field->caret + range.end, colors->focus_ground, colors->focus_ink, FIELD_TEXT);
 	}
 
-	/* The caret, while it has the keyboard and the input method does not hide it (in the composed text's ink over its ground). */
-	if (caret_shown)
+	/* In kana input, the block over the next character, over the placeholder while the field is empty. */
+	if (cell > 0) {
+		block.x = rect->x + FIELD_SIDE + caret_x - field->scroll;
+		block.y = rect->y + 8;
+		block.width = cell;
+		block.height = rect->height - 16;
+		if (field->length == 0 && placeholder != NULL)
+			keiui_caret_block_draw(style, &block, placeholder, strlen(placeholder), rect->x + FIELD_SIDE, baseline, FIELD_TEXT, theme->accent, theme->panel);
+		else
+			keiui_caret_block_draw(style, &block, shown, length, rect->x + FIELD_SIDE - field->scroll, baseline, FIELD_TEXT, theme->accent, theme->panel);
+	}
+
+	/* The bar, while it has the keyboard and the input method does not hide it (in the composed text's ink over its ground). */
+	if (caret_shown && cell == 0)
 		kl_canvas_line(style->canvas, (float)(rect->x + FIELD_SIDE + caret_x - field->scroll) + 0.75f, (float)rect->y + 8.0f, (float)(rect->x + FIELD_SIDE + caret_x - field->scroll) + 0.75f, (float)(rect->y + rect->height) - 8.0f, 1.5f, preedit != NULL ? colors->ink : theme->accent);
 	kl_canvas_clip_pop(style->canvas);
 
@@ -473,6 +499,48 @@ field_key(
 
 	/* Succeeded: the text changed. */
 	return KL_FIELD_CHANGED;
+}
+
+/*
+ * Gives the width of the block that covers the next character in kana input,
+ * or 0 where the caret stays a bar.  shown is the field's text as shown and
+ * caret_x the caret's place in it; no composed text is in it.
+ */
+static int
+field_caret_block(
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_field *field,
+	const char *shown,
+	int caret_x)
+{
+	size_t next;
+	int kana;
+	int cell;
+
+	/* A field that takes no input method keeps its bar, as one with a selection does. */
+	if (field->secret || field->plain)
+		return 0;
+	if (field->caret != field->anchor)
+		return 0;
+
+	/* Only kana input shows a block. */
+	kana = keiui_ui_kana(ui);
+	if (!kana)
+		return 0;
+
+	/* At the end of the text, and in an empty field, one full-width character. */
+	if (field->caret >= field->length)
+		return (int)FIELD_TEXT;
+
+	/* Else the next character's width; one of none (a combining mark) keeps the bar. */
+	next = field_next(field, field->caret);
+	cell = kl_text_width(style->text, shown, next, FIELD_TEXT, 0) - caret_x;
+	if (cell < 1)
+		return 0;
+
+	/* Reports the block's width. */
+	return cell;
 }
 
 /* Erases the selection (nothing when the caret and the anchor meet). */

@@ -268,6 +268,7 @@ static void main_bar_log(void);
 static int main_dialog_event(const struct kl_window_event *event);
 static void main_text_caret(void);
 static void main_text_surrounding(void);
+static void main_text_mode(void);
 static int main_resize(void);
 static void main_chosen(void *data, struct kl_file_chooser *chooser, unsigned result, const char *path, size_t filter);
 static void main_appearance_changed(void);
@@ -722,6 +723,9 @@ main_loop(
 		/* The text input is asked for where the body's text is edited: not while the chooser is open (a dialog's fields ask after its frame). */
 		if (main_app.dialog == TE_DIALOG_NONE)
 			kl_window_text_input(main_window.kui, !main_app.choosing);
+
+		/* What the keys type, read once a round: the cursor is a block in kana input. */
+		main_text_mode();
 
 		/* The fingers at this time: their selection, taps and menus, and the view's scroll. */
 		main_fingers(kl_clock_us());
@@ -1830,6 +1834,29 @@ main_window_event(
 	default:
 		break;
 	}
+}
+
+/*
+ * Keeps whether the keys type kana (the input method's mode), and draws the
+ * cursor anew when it changes; its blink starts again, so that the new shape
+ * shows at once.
+ */
+static void
+main_text_mode(
+	void)
+{
+	unsigned mode;
+	int kana;
+
+	/* The mode in the window's text input. */
+	mode = kl_window_text_mode(main_window.kui);
+	kana = mode == KL_TEXT_MODE_KANA;
+	if (kana == main_app.kana)
+		return;
+
+	main_app.kana = kana;
+	main_app.blink_start = main_app.now;
+	main_app.dirty = 1;
 }
 
 /*

@@ -472,14 +472,14 @@ recon_prepare_refs(
 	struct h264sw_slice_ctx *ctx,
 	struct h264sw_mb_job *job)
 {
-	const struct h264sw_mb *mb;
+	struct h264sw_mb *mb;
 	const struct h264sw_mb_type *type;
 	unsigned quadrant;
 	unsigned blocks;
 	int uniform;
 	int error;
 
-	/* Takes the entry being read and the type it was parsed as. */
+	/* Takes the current entry and the type it was parsed as. */
 	mb = ctx->n.current;
 	type = &ctx->syntax.type;
 
@@ -497,6 +497,9 @@ recon_prepare_refs(
 		error = recon_prepare_quadrant(ctx, job, 0U, 1U);
 		if (error != 0)
 			return error;
+
+		/* Records that all sixteen blocks share one motion for the deblocking filter. */
+		mb->uniform = 1;
 
 		/* Succeeded: the macroblock is one block. */
 		return 0;

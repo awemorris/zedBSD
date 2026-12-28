@@ -477,6 +477,9 @@ struct te_app {
 	int focused;
 	uint64_t blink_start;
 
+	/* Whether the keys type kana (kl_window_text_mode, read once a round): the cursor is a block then. */
+	int kana;
+
 	/* The pointer: where it is, a selection being dragged (by characters, words or lines), and clicks counted. */
 	int pointer_x;
 	int pointer_y;

@@ -107,6 +107,9 @@
 #define HOME_KEY_PAGE_UP	104U
 #define HOME_KEY_PAGE_DOWN	109U
 
+/* The block caret of kana input after the search text: one full-width character of its size (SIZE_SEARCH). */
+#define HOME_SEARCH_EM		24
+
 /* The applications' list, and how many it may hold. */
 #define HOME_APPS_PATH		KEILAND_SYSCONFDIR "/keiland/apps.conf"
 #define HOME_APPS_MAX		48U
@@ -2686,7 +2689,11 @@ home_draw_tile(
 	glass_shape_draw(server, command, &shape);
 }
 
-/* Draws the search text at the top, on a faint pill (no search box). */
+/*
+ * Draws the search text at the top, on a faint pill (no search box).  In
+ * kana input a block follows the text (the search's cursor is always at its
+ * end); nothing else draws a cursor here.
+ */
 static void
 home_draw_search(
 	struct kwl_server *server,
@@ -2700,6 +2707,7 @@ home_draw_search(
 	int32_t width;
 	int32_t typed;
 	int32_t composed;
+	int32_t cell;
 	int32_t x;
 	int32_t y;
 
@@ -2709,14 +2717,23 @@ home_draw_search(
 	width = typed + composed;
 	x = ((int32_t)server->width - width) / 2;
 	y = KWL_GLASS_BAR + 44;
+
+	/* The block of kana input, one full-width character after the text typed; the pill covers it, the text stays. */
+	cell = 0;
+	if (server->ime != NULL && server->ime->field_mode == KWL_IME_MODE_KANA &&
+	    server->home_query_length != 0U && server->home_preedit[0] == '\0')
+		cell = HOME_SEARCH_EM;
+
 	memcpy(color, pill, sizeof(color));
 	color[3] = pill[3] * opacity;
-	glass_draw_solid(server, command, (float)(x - 22), (float)y, (float)(width + 44), 40.0f, 20.0f, color);
+	glass_draw_solid(server, command, (float)(x - 22), (float)y, (float)(width + cell + 44), 40.0f, 20.0f, color);
 
 	/* The text itself, and the composed text after it on its ground. */
 	memcpy(color, ink, sizeof(color));
 	color[3] = opacity;
 	glass_draw_text(server, command, SIZE_SEARCH, x, y + 28, server->home_query, (int32_t)server->width, color);
+	if (cell > 0)
+		glass_draw_solid(server, command, (float)(x + typed), (float)(y + 28 - 17), (float)cell, 19.0f, 0.0f, color);
 	if (composed > 0) {
 		place.size = SIZE_SEARCH;
 		place.x = x + typed;

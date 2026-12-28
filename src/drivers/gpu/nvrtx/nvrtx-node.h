@@ -165,7 +165,16 @@ struct nvrtx_resource {
  * channel is where the session's runs go, made by its first frame (under
  * the node's channel_lock, NULL before): a channel of its own, or the
  * driver's work channel when shared is set (no channel of its own could be
- * made, or the boot asked for none), whose runs all sessions share.
+ * made, or the boot asked for none), whose runs all sessions share.  When
+ * each session has an address space of its own (the node's spaces_wanted),
+ * space is that space, made with the channel under channel_lock and
+ * published before it (atomically; NULL before and once the close took
+ * it): the session's memory is mapped in it, and the channel runs in it.
+ * No session shares a channel then.  space_error, set under channel_lock,
+ * is the error of a making that failed (the session does not try again),
+ * and space_told is set once the session's refusal was logged.
+ * stop_wait_end_us (the session's executor's) is when the session's frees
+ * stop waiting for the recovery to stop its channel; 0 before the first.
  * quarantined (under queue_lock) is set by the core's isolate: the
  * session's channel and memory are kept the device's (never given back).
  * lane is the renderer's lane its frames and markers go through (set with
@@ -189,6 +198,10 @@ struct nvrtx_session {
 	uint64_t quiet_mark;
 	uint64_t quiet_epoch;
 	struct nvrtx_work_channel *channel;
+	struct nvrtx_space *space;
+	int space_error;
+	int space_told;
+	uint64_t stop_wait_end_us;
 	int shared;
 	int quarantined;
 	struct nvrtx_lane *lane;
@@ -344,7 +357,11 @@ struct nvrtx_node_perf {
  * reused at once), and channels names the session of each number (under
  * queue_lock as well, for the GSP's error reports).  channels_wanted is set
  * at the start unless the boot asked for no channel of the sessions' own
- * (nvrtx.channels=0).
+ * (nvrtx.channels=0).  spaces_wanted is set at the start when the boot asked
+ * for an address space of each session's own (nvrtx.spaces=1) and never
+ * changes: the sessions' channels then run in spaces with tables of their
+ * own.  spaces_kept (under channel_lock) counts the sessions' spaces that
+ * stay the device's, with their numbers, until the GPU is started again.
  *
  * The recovery (runtime.c): the reaper thread looks at the channels every
  * period, or when reaper_wake wakes it, and stops the one that holds the
@@ -359,7 +376,9 @@ struct nvrtx_node_perf {
  * channel stuck (no other channel is stopped then: the device faults),
  * bus_lost (atomically) once the GSP reported the GPU off the bus,
  * reaper_stop (under queue_lock) by the stop for the reboot, after which
- * the reaper stops nothing, and reaper_busy while it calls the GSP.
+ * the reaper stops nothing and a session with an address space of its own
+ * keeps its channel and space at its close (the GSP is about to stop), and
+ * reaper_busy while it calls the GSP.
  *
  * The message drain (node.c): drain_running is set while its thread runs,
  * drain_stop asks it to end at its next turn (the reboot's stop, which
@@ -418,6 +437,8 @@ struct nvrtx_node {
 	struct nvrtx_work_channel *view_channels[NVRTX_NODE_VIEWS];
 	struct nvrtx_session *view_owners[NVRTX_NODE_VIEWS];
 	int channels_wanted;
+	int spaces_wanted;
+	uint32_t spaces_kept;
 	struct wait_queue reaper_wake;
 	uint64_t kill_end_us;
 	int kills_wanted;
@@ -513,6 +534,7 @@ void nvrtx_runtime_start(struct nvrtx_node *node);
 void nvrtx_runtime_stop(struct nvrtx_node *node);
 void nvrtx_runtime_session_close(struct nvrtx_node *node, struct nvrtx_session *session);
 void nvrtx_runtime_reaper_wake(struct nvrtx_node *node);
+bool nvrtx_runtime_channel_stopping(struct nvrtx_node *node, struct nvrtx_session *session);
 
 int nvrtx_vk_node_run_wait(struct nvrtx_session *session, uint32_t fence, uint64_t submitted_us);
 bool nvrtx_vk_node_run_passed(struct nvrtx_session *session, uint32_t fence);

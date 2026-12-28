@@ -443,6 +443,7 @@ static void run_text_cursor(void);
 static void run_secret_follow(struct terminal_connection *connection);
 static void run_target_display_apply(int active);
 static void run_text_apply(enum run_text_state state);
+static void run_text_mode_follow(void);
 static void run_text_secret_set(int secret);
 static void run_text_picture(void);
 static void run_text_surrounding(void);
@@ -1005,6 +1006,9 @@ run_loop(
 			run_screen->changed = 1;
 		}
 
+		/* What the keys type, read once a round: the cursor's shape and colour follow it. */
+		run_text_mode_follow();
+
 		/* The settings' page is drawn in the grid's place while its tab is active. */
 		if (run_window.page_active) {
 			status = run_page_frame(run);
@@ -1242,6 +1246,27 @@ run_target_display_apply(
 			terminal_window_set_fullscreen(&run_window, 0);
 #endif
 	}
+}
+
+/*
+ * Keeps whether the keys type kana (the input method's mode), and draws the
+ * grid again when it changes: the cursor is a blue block then.
+ */
+static void
+run_text_mode_follow(
+	void)
+{
+	unsigned mode;
+	int kana;
+
+	/* The mode in the window's text input. */
+	mode = kl_window_text_mode(run_window.kui);
+	kana = mode == KL_TEXT_MODE_KANA;
+	if (kana == run_window.kana)
+		return;
+
+	run_window.kana = kana;
+	run_screen->changed = 1;
 }
 
 /*

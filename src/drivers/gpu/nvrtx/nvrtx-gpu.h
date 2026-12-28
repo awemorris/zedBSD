@@ -449,12 +449,15 @@ struct nvrtx_work_channel {
  * (nvrtx.vk.perf=1); every channel made afterwards times its runs as well.
  * shared is the VRAM of the tables every space with tables of its own names,
  * made (shared_made) only when such a space is wanted, and kept until the
- * release.
+ * release; shared_lock serializes the check and the making, since sessions
+ * ask for them side by side (it is taken before the VRAM allocator's and
+ * the register window's locks).
  */
 struct nvrtx_work_state {
 	struct nvrtx_bo arena;
 	struct nvrtx_space space;
 	int arena_made;
+	struct mutex shared_lock;
 	struct nvrtx_bo shared;
 	int shared_made;
 	int ready;
@@ -1080,7 +1083,7 @@ void nvrtx_work_release(struct nvrtx_gpu *gpu);
 int nvrtx_work_clear(struct nvrtx_gpu *gpu, uint64_t physical, uint64_t size);
 int nvrtx_work_shared_tables(struct nvrtx_gpu *gpu);
 int nvrtx_work_spaces_test(struct nvrtx_gpu *gpu);
-int nvrtx_work_channel_open(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel, uint32_t chid);
+int nvrtx_work_channel_open(struct nvrtx_gpu *gpu, struct nvrtx_space *space, struct nvrtx_work_channel *channel, uint32_t chid);
 int nvrtx_work_channel_close(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel);
 void nvrtx_work_channel_look(struct nvrtx_work_channel *channel, struct nvrtx_recover_view *view);
 bool nvrtx_work_channel_resident(struct nvrtx_gpu *gpu, const struct nvrtx_work_channel *channel);

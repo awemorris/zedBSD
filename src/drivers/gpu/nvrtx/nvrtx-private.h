@@ -692,6 +692,13 @@ bool
 nvrtx_stage_channels_wanted(void);
 
 /*
+ * Reports whether each session gets an address space of its own
+ * (nvrtx.spaces=1).
+ */
+bool
+nvrtx_stage_spaces_wanted(void);
+
+/*
  * Reports whether a session's channel whose work did not end is stopped
  * (nvrtx.kill=0 only reports the loss).
  */

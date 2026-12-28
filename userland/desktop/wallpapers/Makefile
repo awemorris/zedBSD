@@ -24,13 +24,14 @@ KEILAND_WALLPAPER_WORK      := $(BUILD)/wallpapers
 
 # The pictures as DESTINATION=SOURCE, and those the image takes: all
 # of them, less any the root's extra files (ROOTFS_EXTRA_FILES) name.
-# Tokyo-Dawn.jpg, Tokyo-Morning.jpg: Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+# Tokyo-Dawn.jpg, Tokyo-Morning.jpg, Tokyo-Night.jpg: Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 KEILAND_WALLPAPER_DATA := \
 	/usr/share/keiland/wallpaper.png=$(WALLPAPERS_DIR)$(KEILAND_WALLPAPER_DEFAULT).png \
 	/usr/share/keiland/wallpapers/Birch-Lake.png=$(WALLPAPERS_DIR)Birch-Lake.png \
 	/usr/share/keiland/wallpapers/Lakeside.png=$(WALLPAPERS_DIR)Lakeside.png \
 	/usr/share/keiland/wallpapers/Tokyo-Dawn.jpg=$(WALLPAPERS_DIR)Tokyo-Dawn.jpg \
 	/usr/share/keiland/wallpapers/Tokyo-Morning.jpg=$(WALLPAPERS_DIR)Tokyo-Morning.jpg \
+	/usr/share/keiland/wallpapers/Tokyo-Night.jpg=$(WALLPAPERS_DIR)Tokyo-Night.jpg \
 	$(foreach name,$(KEILAND_WALLPAPER_NAMES),/usr/share/keiland/wallpapers/$(name).png=$(WALLPAPERS_DIR)$(name).png)
 
 KEILAND_WALLPAPER_TAKEN := \

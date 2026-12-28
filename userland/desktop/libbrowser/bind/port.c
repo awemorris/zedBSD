@@ -27,10 +27,11 @@
  * - portClaim(end): makes this window the home of an end and gives the number
  *   of the message it receives first; 0 when the end is closed.
  * - portPost(end, value, transfer, source, what): sends a message from an end.
- * - portCopy(value, transfer, source): a message as the port's own window
+ * - portCopy(value, transfer, source, what): a message as the port's own window
  *   would receive it, [value, ports]: what the list transfers leaves the
  *   sender, and the rest is copied; null for a message that is to go as it
- *   is (the copy cannot carry it), undefined for one that goes nowhere.
+ *   is (the copy cannot carry it), undefined for one that goes nowhere.  what
+ *   is the interface the errors name (MessagePort when there is none).
  * - portRequeue(end, seq, value, transfer, failed): sends a message again to
  *   an end under its number (an unwritable one as a gap that is filled);
  *   true when it went as written, false when it went as an empty tape.
@@ -82,7 +83,7 @@ static const struct port_native port_natives[] = {
 	{ "portOpen", 1, port_open },
 	{ "portClaim", 1, port_claim },
 	{ "portPost", 5, port_post },
-	{ "portCopy", 3, port_copy },
+	{ "portCopy", 4, port_copy },
 	{ "portRequeue", 5, port_requeue },
 	{ "portMove", 2, port_move },
 	{ "portClose", 1, port_close }
@@ -739,7 +740,7 @@ port_post(
 	return window->host.remote->port_send(window->host.remote_context, id, &tape);
 }
 
-/* portCopy(value, transfer, source): a message between two ports of this heap, copied as one that crosses agents is. */
+/* portCopy(value, transfer, source, what): a message between two ports of this heap, copied as one that crosses agents is. */
 static int
 port_copy(
 	struct vm_realm *realm,
@@ -773,7 +774,7 @@ port_copy(
 	arguments[0] = js_argument(args, count, 0);
 	arguments[1] = js_argument(args, count, 1);
 	arguments[2] = js_argument(args, count, 2);
-	arguments[3] = VM_VALUE_UNDEFINED;
+	arguments[3] = js_argument(args, count, 3);
 	arguments[4] = VM_VALUE_TRUE;
 	items[0] = VM_VALUE_UNDEFINED;
 	items[1] = VM_VALUE_UNDEFINED;
@@ -781,9 +782,11 @@ port_copy(
 	vm_pin_local_values(realm->heap, items, 2U);
 
 	/* Written with the transfer list and read back at once; a message that cannot be written throws and transfers nothing. */
-	status = js_builtin_string(realm, "MessagePort", &arguments[3]);
-	if (status != 0)
-		return vm_pin_return(realm->heap, mark, status);
+	if (!vm_value_is_string(arguments[3])) {
+		status = js_builtin_string(realm, "MessagePort", &arguments[3]);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+	}
 	holder = NULL;
 	status = vm_heap_add_root(realm->heap, &holder);
 	if (status != 0)
