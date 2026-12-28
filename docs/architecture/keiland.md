@@ -166,7 +166,18 @@ draws its own caret follows:
   ground's colour.  Its top and height are the bar's.
 
 libkeiland's field and text area draw it (rounded by 1.5 px), from
-`kl_window_text_mode`.
+`kl_window_text_mode`, and so do:
+
+- Text Editor: over the next character's cells (two at a line's end, two at
+  most over a tab), the character in the current line's ground; its blink
+  starts again when the mode changes.
+- The compositor's own fields, from the mode kept for its drawing: a title
+  bar's field in the ink, the character in the ink's opposite; App Home's
+  search, one full-width block after the text typed.
+- Terminal: the block cursor turns blue and covers the next character, two
+  cells where only blanks follow (one at the right edge).  It stays the
+  ordinary cursor while text is composed, something is selected or the search
+  bar takes the keys.
 
 **These extensions are not an application interface.** An application never
 binds them itself. libkeiland wraps every one of them, and the protocols are
