@@ -720,6 +720,10 @@ bind_frame_install(
 		element->child_loaded_epoch = element->child_epoch;
 		*window = made;
 
+		/* An <object> or <embed> that shows a document is a replaced box from now on, no longer that of its fallback: it is laid out again. */
+		if (element->tag != DOM_TAG_IFRAME)
+			dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+
 		/* The window kept of the former document now shows this one, through a proxy. */
 		frame_follow_finish(element, &follow);
 
