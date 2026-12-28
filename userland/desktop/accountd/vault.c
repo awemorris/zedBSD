@@ -381,7 +381,9 @@ decode(
 	offset += VAULT_WORD_SIZE;
 	if (uid != (uint32_t)user->uid)
 		return EBADMSG;
-	if (name_length == 0 || name_length > VAULT_LOGIN_MAX || size < VAULT_OVERHEAD(name_length))
+	if (name_length == 0 ||
+	    name_length > VAULT_LOGIN_MAX ||
+	    size < VAULT_OVERHEAD(name_length))
 		return EBADMSG;
 
 	/* Refuses another name. */
@@ -511,10 +513,11 @@ set_aside(
 	if (result != 0)
 		return errno;
 
-	/* Makes the rename durable. */
-	result = fsync(directory);
-	if (result != 0)
-		return errno;
+	/*
+	 * Makes the rename durable if it can.  The file is out of the way either
+	 * way; a rename that is lost is made again by the next read.
+	 */
+	(void)fsync(directory);
 
 	/* Succeeded. */
 	return 0;

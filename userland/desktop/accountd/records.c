@@ -652,7 +652,9 @@ read_account_item(
 		break;
 	case ACP_TAG_SERVICE:
 		error = acp_u32(item, &number);
-		if (error == 0 && (number < ACP_SERVICE_MIN || number > ACP_SERVICE_MAX))
+		if (error == 0 &&
+		    (number < ACP_SERVICE_MIN ||
+		     number > ACP_SERVICE_MAX))
 			error = EINVAL;
 		account->service = number;
 		break;

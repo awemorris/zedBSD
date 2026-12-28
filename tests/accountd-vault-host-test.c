@@ -895,14 +895,30 @@ refuse_scenario(
 	for (step = 0; step < 8U; step++) {
 		*account = keep;
 		switch (step) {
-		case 0: account->service = 0; break;
-		case 1: account->service = 5U; break;
-		case 2: account->uses = 8U; break;
-		case 3: memset(account->name, 'n', sizeof(account->name)); break;
-		case 4: (void)strcpy(account->name, "\xc0\xaf"); break;
-		case 5: account->created = -1; break;
-		case 6: account->id[0] = 'G'; break;
-		default: memset(account->secret, 's', sizeof(account->secret)); break;
+		case 0:
+			account->service = 0;
+			break;
+		case 1:
+			account->service = 5U;
+			break;
+		case 2:
+			account->uses = 8U;
+			break;
+		case 3:
+			memset(account->name, 'n', sizeof(account->name));
+			break;
+		case 4:
+			(void)strcpy(account->name, "\xc0\xaf");
+			break;
+		case 5:
+			account->created = -1;
+			break;
+		case 6:
+			account->id[0] = 'G';
+			break;
+		default:
+			memset(account->secret, 's', sizeof(account->secret));
+			break;
 		}
 		CHECK(ac_vault_write(directory, machine_key, &user, 0) == EINVAL);
 		after = get_file(directory, USER_FILE, &after_size);
@@ -1069,20 +1085,48 @@ limit_scenario(
 		plain.length = 0;
 		craft = good;
 		switch (step) {
-		case 0: craft.subject = filled(256U, 'a'); break;
-		case 1: craft.address = filled(256U, 'a'); break;
-		case 2: craft.name = filled(129U, 'a'); break;
-		case 3: craft.user = filled(256U, 'a'); break;
-		case 4: craft.secret = filled(8193U, 'a'); break;
-		case 5: craft.scopes = filled(2048U, 'a'); break;
-		case 6: craft.claims = filled(4097U, 'a'); break;
-		case 7: craft.service = 0; break;
-		case 8: craft.service = 5U; break;
-		case 9: craft.uses = 8U; break;
-		case 10: craft.id = "00112233445566778899aabbccddeef"; break;
-		case 11: craft.id = "00112233445566778899AABBCCDDEEFF"; break;
-		case 12: craft.id = NULL; break;
-		default: craft.name = "a\tb"; break;
+		case 0:
+			craft.subject = filled(256U, 'a');
+			break;
+		case 1:
+			craft.address = filled(256U, 'a');
+			break;
+		case 2:
+			craft.name = filled(129U, 'a');
+			break;
+		case 3:
+			craft.user = filled(256U, 'a');
+			break;
+		case 4:
+			craft.secret = filled(8193U, 'a');
+			break;
+		case 5:
+			craft.scopes = filled(2048U, 'a');
+			break;
+		case 6:
+			craft.claims = filled(4097U, 'a');
+			break;
+		case 7:
+			craft.service = 0;
+			break;
+		case 8:
+			craft.service = 5U;
+			break;
+		case 9:
+			craft.uses = 8U;
+			break;
+		case 10:
+			craft.id = "00112233445566778899aabbccddeef";
+			break;
+		case 11:
+			craft.id = "00112233445566778899AABBCCDDEEFF";
+			break;
+		case 12:
+			craft.id = NULL;
+			break;
+		default:
+			craft.name = "a\tb";
+			break;
 		}
 		append_account(&plain, &craft);
 		(void)snprintf(label, sizeof(label), "account step %u", step);
@@ -1177,10 +1221,18 @@ limit_scenario(
 		file.length = 0;
 		memset(padded, 16, sizeof(padded));
 		switch (step) {
-		case 0: padded[15] = 0; break;
-		case 1: padded[15] = 17; break;
-		case 2: padded[15] = 2; padded[14] = 3; break;
-		default: break;
+		case 0:
+			padded[15] = 0;
+			break;
+		case 1:
+			padded[15] = 17;
+			break;
+		case 2:
+			padded[15] = 2;
+			padded[14] = 3;
+			break;
+		default:
+			break;
 		}
 		make_file(&file, USER_ID, USER_NAME, machine_key, padded, step == 3U ? 17U : 16U);
 		expect_damaged(directory, file.bytes, file.length, step == 3U ? "17 bytes of ciphertext" : "bad padding");
