@@ -124,6 +124,7 @@ history_carry_out(
 	int canceled;
 	int connected;
 	int restored;
+	int takes;
 	int same;
 	int error;
 
@@ -144,10 +145,15 @@ history_carry_out(
 			return error;
 	}
 
+	/* A control that takes no typing now (read-only, disabled) is not given the focus. */
+	takes = 1;
+	if (element->control != NULL)
+		takes = page_control_types(element);
+
 	/* The focus goes to the element from another text control or editing host; from anything else it stays. */
 	editable = page_control_editable(page);
 	host = page_editing_host(page);
-	if ((editable != NULL && editable != element) || host != NULL) {
+	if (takes && ((editable != NULL && editable != element) || host != NULL)) {
 		error = page_focus_host(page, element, BIND_FOCUS_SCRIPT);
 		if (error != 0)
 			return error;

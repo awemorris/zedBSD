@@ -729,6 +729,14 @@ test_field_states(void)
 	undo();
 	check("read-only-spent", "a=ab|2,2");
 
+	/* A read-only field is not given the focus another field has. */
+	load("a.focus();steps.F1=function(){a.readOnly=true;b.focus();};steps.F2=function(){log.push('at='+act());};");
+	type("ab");
+	named("F1", 0U);
+	undo();
+	named("F2", 0U);
+	check("read-only-other-focus", "a=ab|2,2 bi:Undo@a/b in:Undo@a at=b");
+
 	/* So does a field that is not drawn. */
 	load("a.focus();nosel=true;noact=true;steps.F1=function(){a.style.display='none';};");
 	type("ab");
