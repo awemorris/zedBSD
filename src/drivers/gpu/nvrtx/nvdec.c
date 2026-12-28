@@ -29,9 +29,11 @@
  * puts a push buffer segment on it followed by a fence and waits for it.
  * With them (nvrtx.spaces=1) each session that decodes has a channel of its
  * own in its space (nvrtx_nvdec_channel_open()), and in it the ring and
- * push buffers are read-only to the channel's work, the semaphore has a page
- * of its own and the engine context is privileged; the start makes one such
- * channel in the work space to see that the decoder runs it, and closes it.
+ * push buffers are read-only to the channel's work and the semaphore has a
+ * page of its own; the start makes one such channel in the work space to see
+ * that the decoder runs it, and closes it.  The engine context is a written
+ * page of the channel's space: the decoder reaches it as a user, so on a
+ * privileged page its first access faults.
  *
  * The decoder runs one picture at a time, of any channel.  Its firmware is
  * the GSP's; the driver loads none.  The stop undoes 3 of the driver's
@@ -101,8 +103,8 @@
  *
  * guarded is set for a channel of a session's own space (and for the one the
  * start checks it with): its ring and push buffers are read-only to its
- * work, its semaphore is a page of its own and its engine context is
- * privileged.  Else they all lie in one written page.  kept is set once a
+ * work and its semaphore is a page of its own.  Else they all lie in one
+ * written page.  kept is set once a
  * call or an unmap left the channel's memory within the GPU's or the
  * resource manager's reach: nothing of it is given back and its record
  * stays.  dead is set once a picture did not finish: the channel takes no
@@ -859,9 +861,9 @@ nvdec_memory(
 }
 
 /*
- * Makes the engine context (cleared) and maps it into the space, privileged
- * for a channel of a session's kind.  A map that may have left entries keeps
- * the channel.
+ * Makes the engine context (cleared) and maps it written into the space (the
+ * decoder reaches it as a user, not privileged).  A map that may have left
+ * entries keeps the channel.
  */
 static int
 nvdec_context_memory(
@@ -869,7 +871,6 @@ nvdec_context_memory(
 	struct nvrtx_nvdec_state *nvdec,
 	struct nvrtx_nvdec_channel *channel)
 {
-	enum nvrtx_space_access access;
 	uint64_t context_size;
 	int error;
 
@@ -891,11 +892,14 @@ nvdec_context_memory(
 	if (error != 0)
 		return error;
 
-	/* Maps the context into the space; only the engine reaches a session's kind's. */
-	access = NVRTX_SPACE_WRITE;
-	if (channel->guarded != 0)
-		access = NVRTX_SPACE_PRIVILEGED;
-	error = nvrtx_space_map_vram(gpu, channel->space, channel->context.vram, context_size, access, &channel->context_va);
+	/* Maps the context into the space. */
+	error = nvrtx_space_map_vram(
+		gpu,
+		channel->space,
+		channel->context.vram,
+		context_size,
+		NVRTX_SPACE_WRITE,
+		&channel->context_va);
 	if (error == EBUSY)
 		channel->kept = 1;
 	if (error != 0)
