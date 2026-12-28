@@ -43,13 +43,13 @@
       if (v === null) return null;
       return lower(v) === 'use-credentials' ? 'use-credentials' : 'anonymous';
     }, function (v) { if (v === null) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', v); });
-    // Classic scripts and modules run when a script is inserted by a script.
+    // Classic scripts, modules and import maps run when a script is inserted by a script.
     if (!('supports' in C)) OBJECT_DEFINE_PROPERTY(C, 'supports', {
       value: function supports(type) {
         if (arguments.length < 1) throw new TypeError("Failed to execute 'supports' on 'HTMLScriptElement': 1 argument required, but only 0 present.");
         if (typeof type === 'symbol') throw new TypeError("Failed to execute 'supports' on 'HTMLScriptElement': Cannot convert a Symbol value to a string");
         type = String(type);
-        return type === 'classic' || type === 'module';
+        return type === 'classic' || type === 'module' || type === 'importmap';
       },
       writable: true, configurable: true, enumerable: true
     });

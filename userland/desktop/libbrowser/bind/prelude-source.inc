@@ -6819,13 +6819,13 @@ static const char prelude_source_23[] =
 	"      if (v === null) return null;\n"
 	"      return lower(v) === 'use-credentials' ? 'use-credentials' : 'anonymous';\n"
 	"    }, function (v) { if (v === null) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', v); });\n"
-	"    // Classic scripts and modules run when a script is inserted by a script.\n"
+	"    // Classic scripts, modules and import maps run when a script is inserted by a script.\n"
 	"    if (!('supports' in C)) OBJECT_DEFINE_PROPERTY(C, 'supports', {\n"
 	"      value: function supports(type) {\n"
 	"        if (arguments.length < 1) throw new TypeError(\"Failed to execute 'supports' on 'HTMLScriptElement': 1 argument required, but only 0 present.\");\n"
 	"        if (typeof type === 'symbol') throw new TypeError(\"Failed to execute 'supports' on 'HTMLScriptElement': Cannot convert a Symbol value to a string\");\n"
 	"        type = String(type);\n"
-	"        return type === 'classic' || type === 'module';\n"
+	"        return type === 'classic' || type === 'module' || type === 'importmap';\n"
 	"      },\n"
 	"      writable: true, configurable: true, enumerable: true\n"
 	"    });\n"
@@ -6835,9 +6835,9 @@ static const char prelude_source_23[] =
 	"  (function () {\n"
 	"    var REFERRER = ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin',\n"
 	"      'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'];\n"
-	"    [g.HTMLImageElement, g.HTMLLinkElement, g.HTMLIFrameElement].forEach(function (C) {\n"
-	"      if (typeof C !== 'function' || 'referrerPolicy' in C.prototype) return;\n";
+	"    [g.HTMLImageElement, g.HTMLLinkElement, g.HTMLIFrameElement].forEach(function (C) {\n";
 static const char prelude_source_24[] =
+	"      if (typeof C !== 'function' || 'referrerPolicy' in C.prototype) return;\n"
 	"      OBJECT_DEFINE_PROPERTY(C.prototype, 'referrerPolicy', {\n"
 	"        get: function () {\n"
 	"          var v = this.getAttribute('referrerpolicy'), i;\n"
@@ -7127,9 +7127,9 @@ static const char prelude_source_24[] =
 	"        largest = best.size;\n"
 	"        var e = new LargestContentfulPaint(KEY);\n"
 	"        hidden(e, '_t', now); hidden(e, '_s', best.size); hidden(e, '_i', best.element.id || '');\n"
-	"        hidden(e, '_u', best.url); hidden(e, '_e', best.element);\n"
-	"        hidden(e, '_l', best.url ? Math.min(loads.get(best.element) || now, now) : 0);\n";
+	"        hidden(e, '_u', best.url); hidden(e, '_e', best.element);\n";
 static const char prelude_source_25[] =
+	"        hidden(e, '_l', best.url ? Math.min(loads.get(best.element) || now, now) : 0);\n"
 	"        WEAK_MAP_SET(ENTRY_FIELDS, e, { __proto__: null, name: '', entryType: TYPE, startTime: now, duration: 0 });\n"
 	"        if (buffer.length < 150) buffer.push(e);\n"
 	"        SET_FOR_EACH(observers, function (o) { if (o._lcpWanted) { o._lcpPending.push(e); deliver(o); } });\n"
@@ -7374,9 +7374,9 @@ static const char prelude_source_25[] =
 	"    // stays built.\n"
 	"    function make(element, sync) {\n"
 	"      var definition = byName.get(element.localName), stack = WEAK_MAP_GET(CE_PRIVATE, definition).stack, made, error, threw = false, prefix, failed;\n"
-	"      hidden(element, '_ce', definition);\n"
-	"      native.setCustomState(element, true);\n";
+	"      hidden(element, '_ce', definition);\n";
 static const char prelude_source_26[] =
+	"      native.setCustomState(element, true);\n"
 	"      REFLECT_DEFINE_PROPERTY(stack, stack.length, { __proto__: null, value: element, writable: true, enumerable: true, configurable: true });\n"
 	"      try { made = new definition.ctor(); } catch (e) { threw = true; error = e; }\n"
 	"      stack.length = stack.length - 1;\n"

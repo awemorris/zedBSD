@@ -49,6 +49,7 @@
 #define SCRIPT_KIND_NONE	0
 #define SCRIPT_KIND_CLASSIC	1
 #define SCRIPT_KIND_MODULE	2
+#define SCRIPT_KIND_IMPORTMAP	3
 
 /* The deepest inserted subtree searched for scripts. */
 #define SCRIPT_INSERT_DEPTH	512
@@ -436,6 +437,8 @@ static void script_mark_inert(struct dom_node *node, int inert, int depth);
 static int script_prepare_dynamic(struct page *page, struct bind_window *window, struct dom_element *script);
 static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int parser_async);
 static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src);
+static int script_entry_queue(struct page *page, struct page_script *entry);
+static int script_import_map_refuse(struct page *page, struct dom_element *script);
 static int script_decode(struct page_script *entry, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int script_run_ready(struct page *page);
 static int script_run_queued(struct page *page);
@@ -4693,6 +4696,7 @@ page_run_script_element(
 	char *owned;
 	int runs;
 	int module;
+	int importmap;
 	int empty;
 	int svg;
 	int failed;
@@ -4705,6 +4709,7 @@ page_run_script_element(
 	page = context;
 	runs = page_script_classic(script);
 	module = !runs && page_script_module(script);
+	importmap = page_script_importmap(script);
 	svg = script->ns == DOM_NS_SVG;
 	src = dom_script_source(script);
 	empty = src == NULL;
@@ -4713,7 +4718,7 @@ page_run_script_element(
 		    ((const struct dom_character_data *)child)->data.length != 0)
 			empty = 0;
 	}
-	if (empty || (!runs && !module)) {
+	if (empty || (!runs && !module && !importmap)) {
 		script->node.flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
 		return 0;
 	}
@@ -4728,6 +4733,12 @@ page_run_script_element(
 	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 	if (module)
 		return page_module_enqueue(page, NULL, script);
+
+	/* An import map is in force at once, for the modules after it. */
+	if (importmap) {
+		error = page_import_map_prepare(page, page->window, script);
+		return error;
+	}
 
 	/* A classic script for browsers without modules does not run (nomodule means nothing on an SVG one). */
 	if (!svg && dom_attribute_ascii(script, "nomodule") != NULL)
@@ -5484,6 +5495,7 @@ script_prepare_dynamic(
 	char *owned;
 	int runs;
 	int module;
+	int importmap;
 	int allowed;
 	int trusted;
 	int connected;
@@ -5513,10 +5525,11 @@ script_prepare_dynamic(
 		return error;
 	}
 
-	/* A type that is neither a classic script nor a module leaves it unstarted. */
+	/* A type that is neither a classic script, a module nor an import map leaves it unstarted. */
 	runs = page_script_classic(script);
 	module = !runs && page_script_module(script);
-	if (!runs && !module) {
+	importmap = page_script_importmap(script);
+	if (!runs && !module && !importmap) {
 		wb_units_release(&text);
 		return 0;
 	}
@@ -5526,6 +5539,13 @@ script_prepare_dynamic(
 	if (window == NULL || (window->sandbox & BIND_SANDBOX_SCRIPTS) != 0) {
 		wb_units_release(&text);
 		return 0;
+	}
+
+	/* An import map is in force at once; its text is read again from the children. */
+	if (importmap) {
+		wb_units_release(&text);
+		error = page_import_map_prepare(page, window, script);
+		return error;
 	}
 
 	/* A module (nomodule does not stop it) runs as a task of its own; its source is read again from the children. */
@@ -6116,7 +6136,6 @@ script_prepare_module(
 	const struct vm_string *src)
 {
 	struct page_script *entry;
-	struct page_script *last;
 	int error;
 
 	/* A stable entry roots its element and its document while pending. */
@@ -6139,8 +6158,29 @@ script_prepare_module(
 	/* A src that names no URL is an error event, not a run. */
 	if (error == 0 && entry->location == NULL)
 		entry->failed = 1;
-	if (error == 0)
-		error = wb_vector_push(&page->scripts, &entry);
+	if (error != 0) {
+		script_release(entry);
+		return error;
+	}
+
+	/* The module runs as a task of its own. */
+	error = script_entry_queue(page, entry);
+	return error;
+}
+
+/*
+ * Puts an entry into the page's table, keeping its element and its document, and queues it to run in a separate task
+ * turn rather than during the current checkpoint.  An entry that cannot be kept is released.
+ */
+static int
+script_entry_queue(
+	struct page *page,
+	struct page_script *entry)
+{
+	struct page_script *last;
+	int error;
+
+	error = wb_vector_push(&page->scripts, &entry);
 	if (error == 0)
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&entry->element);
 	if (error == 0)
@@ -6158,10 +6198,102 @@ script_prepare_module(
 		script_release(entry);
 		return error;
 	}
-	/* Queues the module script to run in a separate task turn rather than during the current checkpoint. */
+
+	/* Succeeded: it waits for its task. */
 	entry->queued = 1;
 	page->scripts_queued++;
 	return 0;
+}
+
+/*
+ * Prepares a script element that is an import map, whose text is in force at
+ * once for the modules of its window that have not resolved yet; a src is not
+ * fetched, and the element hears error in a task.  The caller has marked it
+ * started.
+ *
+ * Returns 0, or an errno value.
+ */
+int
+page_import_map_prepare(
+	struct page *page,
+	struct bind_window *window,
+	struct dom_element *script)
+{
+	struct page_modules *m;
+	struct dom_node *child;
+	const struct dom_character_data *data;
+	struct wb_units text;
+	struct wb_buffer base;
+	const struct vm_string *src;
+	int allowed;
+	int trusted;
+	int error;
+
+	/* An external map is not allowed. */
+	src = dom_script_source(script);
+	if (src != NULL) {
+		error = script_import_map_refuse(page, script);
+		return error;
+	}
+
+	/* Its text, which the window's policies may refuse. */
+	wb_units_init(&text);
+	wb_buffer_init(&base);
+	error = 0;
+	for (child = script->node.first_child; child != NULL && error == 0; child = child->next) {
+		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
+			continue;
+		data = (const struct dom_character_data *)child;
+		error = wb_units_append(&text, data->data.data, data->data.length);
+	}
+	allowed = 1;
+	trusted = 0;
+	if (error == 0)
+		error = bind_csp_check_script(window, script, NULL, text.data, text.length, 0, &allowed, &trusted);
+
+	/* The window's module state takes it, resolved against the document's base URL as it is now. */
+	m = NULL;
+	if (error == 0 && allowed) {
+		error = page_modules_of(page, window, 1, &m);
+		if (error == ENOENT) {
+			m = NULL;
+			error = 0;
+		}
+	}
+	if (error == 0 && m != NULL)
+		error = page_modules_base_url(m, &base);
+	if (error == 0 && m != NULL)
+		error = page_import_map_register(m, window, text.data, text.length, wb_buffer_string(&base));
+	wb_buffer_release(&base);
+	wb_units_release(&text);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the map is in force, or was left out. */
+	return 0;
+}
+
+/* Queues the error event of an import map named by a src, which fetches nothing. */
+static int
+script_import_map_refuse(
+	struct page *page,
+	struct dom_element *script)
+{
+	struct page_script *entry;
+	int error;
+
+	/* A failed module entry hears error and runs nothing. */
+	entry = calloc(1, sizeof(*entry));
+	if (entry == NULL)
+		return ENOMEM;
+	entry->page = page;
+	entry->element = script;
+	entry->document = script->node.document;
+	entry->module = SCRIPT_MODULE_EXTERNAL;
+	entry->failed = 1;
+	wb_units_init(&entry->source);
+	error = script_entry_queue(page, entry);
+	return error;
 }
 
 /* Decodes one external script in the encoding its bytes, its Content-Type, its element and its document give it. */
@@ -8070,6 +8202,8 @@ script_kind(
 		}
 		if (script_range_equal_folded(type, start, end, "module"))
 			return SCRIPT_KIND_MODULE;
+		if (script->ns != DOM_NS_SVG && script_range_equal_folded(type, start, end, "importmap"))
+			return SCRIPT_KIND_IMPORTMAP;
 		return SCRIPT_KIND_NONE;
 	}
 
@@ -8114,6 +8248,14 @@ page_script_module(
 	const struct dom_element *script)
 {
 	return script_kind(script) == SCRIPT_KIND_MODULE;
+}
+
+/* Tells whether a script element is an import map. */
+int
+page_script_importmap(
+	const struct dom_element *script)
+{
+	return script_kind(script) == SCRIPT_KIND_IMPORTMAP;
 }
 
 /* Tells whether a script element's type attribute asks for a classic script. */

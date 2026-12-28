@@ -304,6 +304,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/script.c \
 	$(LIBBROWSER_DIR)/page/integrity.c \
 	$(LIBBROWSER_DIR)/page/module.c \
+	$(LIBBROWSER_DIR)/page/importmap.c \
 	$(LIBBROWSER_DIR)/page/geometry.c \
 	$(LIBBROWSER_DIR)/page/storage.c \
 	$(LIBBROWSER_DIR)/page/images.c \
