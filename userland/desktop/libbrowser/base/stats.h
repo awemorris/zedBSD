@@ -381,6 +381,8 @@ enum wb_stat {
 	WB_STAT_STYLE_FRAME_SHEETS_COUNT,
 	/* The style engines made for the pages' own documents (not the ones a verification makes). */
 	WB_STAT_STYLE_PAGE_ENGINES_COUNT,
+	/* The times a page's engine was kept and brought up to sheets that changed or arrived. */
+	WB_STAT_STYLE_PAGE_SHEETS_KEPT_COUNT,
 	/* The times shadow trees' sheets were taken out of and put in a kept engine, and the times one was made again instead, by why. */
 	WB_STAT_STYLE_SHADOW_SWAPS_COUNT,
 	WB_STAT_STYLE_SHADOW_KEYFRAMES_COUNT,

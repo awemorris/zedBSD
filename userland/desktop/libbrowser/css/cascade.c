@@ -212,6 +212,8 @@ struct cascade_sheet {
 	size_t media_count;
 	/* The element whose sheet it is (a <style>; NULL for none), whose parent an implicit @scope's root is. */
 	struct dom_element *owner;
+	/* The node the owner was in when it was recorded, where an implicit @scope's root is (only compared, never read). */
+	const struct dom_node *place;
 	/* The shadow root whose tree the sheet's selectors stay in (NULL for the document's). */
 	struct dom_node *scope;
 	/* The number from 1 of its layers' entry (struct cascade_layered); 0 for a sheet whose rules are in no layer. */
@@ -1098,6 +1100,8 @@ struct css_engine {
 	int layers_valid;
 	/* The @property rules of the sheets, in the order of the sheets (struct cascade_registration; the last that holds of a name wins). */
 	struct wb_vector registry;
+	/* The list of sheets as css_engine_sheets_begin found it, for css_engine_sheets_end to compare with (empty otherwise). */
+	struct wb_vector sheets_before;
 	/*
 	 * The registrations that hold now, made when first asked (registered_valid) and again after the list of sheets or the environment the
 	 * media queries are tested in changes.  registered lists the winning rule of each name, the last registered first;
@@ -1520,6 +1524,10 @@ static size_t cascade_distinct(const struct css_engine *engine, const size_t **n
 static int cascade_held_reserve(struct css_engine *engine);
 static void cascade_held_take(struct css_engine *engine, struct css_sheet *sheet);
 static void cascade_held_drop(struct css_engine *engine, const struct css_sheet *sheet);
+static unsigned cascade_sheet_asks(const struct cascade_sheet *entry);
+static int cascade_sheet_same(const struct cascade_sheet *left, const struct cascade_sheet *right);
+static int cascade_sheets_keyed(const struct css_engine *engine, const struct cascade_sheet *sheets, size_t count, const struct vm_string *id, const struct vm_string *type);
+static void cascade_sheets_retire(struct css_engine *engine, const struct cascade_sheet *had, size_t had_count, const struct cascade_sheet *has, size_t has_count, unsigned asks, size_t *retired);
 static void cascade_numbers_move(struct css_engine *engine, size_t from, size_t to);
 static size_t cascade_held_place(const struct cascade_held *held, size_t capacity, const struct css_sheet *sheet);
 static int cascade_registry_base(struct css_engine *engine, const struct css_custom **base);
@@ -1670,6 +1678,7 @@ static int cascade_class_atoms(struct css_engine *engine, struct vm_string *clas
 static int cascade_class_grow(struct css_engine *engine);
 static struct cascade_classes *cascade_class_slot(struct css_engine *engine, struct vm_string *classes);
 static size_t cascade_class_home(size_t capacity, uint32_t hash);
+static void cascade_classes_forget(struct css_engine *engine);
 static const void *cascade_class_text(const struct vm_string *classes, size_t *bytes);
 static uint32_t cascade_class_flags(const struct vm_string *classes);
 static struct cascade_cached *cascade_style_slot(struct css_engine *engine, const struct dom_element *element);
@@ -2105,6 +2114,7 @@ css_engine_create(
 	created->viewport_width = CASCADE_DEFAULT_VIEWPORT_WIDTH;
 	created->viewport_height = CASCADE_DEFAULT_VIEWPORT_HEIGHT;
 	wb_vector_init(&created->sheets, sizeof(struct cascade_sheet));
+	wb_vector_init(&created->sheets_before, sizeof(struct cascade_sheet));
 	wb_vector_init(&created->media_texts, sizeof(struct cascade_media_text));
 	wb_vector_init(&created->registry, sizeof(struct cascade_registration));
 	wb_vector_init(&created->layered, sizeof(struct cascade_layered));
@@ -2176,6 +2186,7 @@ css_engine_destroy(
 	cascade_query_cache_release(engine->query_cache);
 	engine->query_cache = NULL;
 	wb_vector_release(&engine->sheets);
+	wb_vector_release(&engine->sheets_before);
 	wb_vector_release(&engine->media_texts);
 	free(engine->trees);
 	free(engine->tree_sheets);
@@ -2713,6 +2724,303 @@ css_engine_remove_scopes(
 	return 0;
 }
 
+/*
+ * Takes the author's sheets out of an engine, so that the caller adds the page's sheets to it again as they are now.  The list
+ * as it was is noted for css_engine_sheets_end, which must follow: between the two the list is half made and nothing may look
+ * at it or compute a style.  The engine holds the sheets taken out until it goes.  Returns 0, EBUSY while a lane is open or the
+ * engine is shared, EINVAL when a sheet of the user agent's is in a layer, or ENOMEM; on an error the engine is as it was.
+ */
+int
+css_engine_sheets_begin(
+	struct css_engine *engine)
+{
+	const struct cascade_sheet *sheets;
+	const struct cascade_registration *registrations;
+	size_t agent;
+	size_t index;
+	size_t kept;
+	int error;
+
+	/* The lanes read the list. */
+	if (engine->lanes_open != 0U)
+		return EBUSY;
+
+	/* So does a shared engine. */
+	if (engine->lanes_lock != NULL)
+		return EBUSY;
+
+	/* The user agent's sheets come first and stay; one in a layer would lose its layers with the others. */
+	sheets = engine->sheets.items;
+	for (agent = 0; agent < engine->sheets.count && sheets[agent].sheet->origin != CSS_ORIGIN_AUTHOR; agent++) {
+		if (sheets[agent].layered != 0)
+			return EINVAL;
+	}
+
+	/* The list as it is. */
+	wb_vector_clear(&engine->sheets_before);
+	for (index = 0; index < engine->sheets.count; index++) {
+		error = wb_vector_push(&engine->sheets_before, &sheets[index]);
+		if (error != 0) {
+			wb_vector_clear(&engine->sheets_before);
+			return ENOMEM;
+		}
+	}
+
+	/* The author's sheets leave the list. */
+	for (index = agent; index < engine->sheets.count; index++)
+		cascade_held_drop(engine, sheets[index].sheet);
+	engine->sheets.count = agent;
+
+	/* So does what was noted of them: their @property rules (noted in the order of the sheets) and every sheet's layers. */
+	registrations = engine->registry.items;
+	for (kept = 0; kept < engine->registry.count && registrations[kept].sheet < agent; kept++)
+		continue;
+	engine->registry.count = kept;
+	engine->layered.count = 0;
+	engine->layer_runs.count = 0;
+
+	/* What was made of the list is made again, and no style is shared with one made of it. */
+	engine->layers_valid = 0;
+	engine->features_valid = 0;
+	engine->share_names_valid = 0;
+	engine->trees_valid = 0;
+	engine->registered_valid = 0;
+	engine->share_epoch++;
+
+	/* Succeeded: the engine is ready for the page's sheets. */
+	return 0;
+}
+
+/*
+ * Compares the sheets the engine has now with those it had when css_engine_sheets_begin took them out, and makes old the kept
+ * styles that the sheets which came, went or moved may reach (those are computed again and compared with the kept ones).  It
+ * follows every css_engine_sheets_begin that succeeded, also when adding a sheet failed.  *styles gets how many styles the
+ * engine kept and *retired how many of them were made old.  Returns what the sheets that differ ask: CSS_SHEET_WIDE_* of what
+ * reaches past their trees and CSS_SHEET_HAS_RULES when one has a style rule (0: nothing differs that a style can see).
+ */
+unsigned
+css_engine_sheets_end(
+	struct css_engine *engine,
+	size_t *retired,
+	size_t *styles)
+{
+	const struct cascade_sheet *had;
+	const struct cascade_sheet *has;
+	size_t had_end;
+	size_t has_end;
+	size_t first;
+	size_t index;
+	unsigned asks;
+	int same;
+
+	/* Finds where the two lists begin to differ. */
+	had = engine->sheets_before.items;
+	has = engine->sheets.items;
+	had_end = engine->sheets_before.count;
+	has_end = engine->sheets.count;
+	for (first = 0; first < had_end && first < has_end; first++) {
+		same = cascade_sheet_same(&had[first], &has[first]);
+		if (!same)
+			break;
+	}
+
+	/* Leaves out the end the two share too, so that the sheets between are those that differ. */
+	while (had_end > first && has_end > first) {
+		same = cascade_sheet_same(&had[had_end - 1U], &has[has_end - 1U]);
+		if (!same)
+			break;
+		had_end--;
+		has_end--;
+	}
+
+	/* What the sheets there ask, those that were and those that are. */
+	asks = 0U;
+	for (index = first; index < had_end; index++)
+		asks |= cascade_sheet_asks(&had[index]);
+	for (index = first; index < has_end; index++)
+		asks |= cascade_sheet_asks(&has[index]);
+
+	/* The kept styles they may reach are computed again. */
+	*styles = engine->style_count;
+	*retired = 0;
+	if ((asks & (CSS_SHEET_HAS_RULES | CSS_SHEET_WIDE_KEYFRAMES)) != 0U)
+		cascade_sheets_retire(engine, had + first, had_end - first, has + first, has_end - first, asks, retired);
+
+	/* The list noted at the beginning has served. */
+	wb_vector_clear(&engine->sheets_before);
+
+	/* Succeeded: what the differing sheets ask. */
+	return asks;
+}
+
+/* Tells what a sheet that came into an engine or left it asks (CSS_SHEET_WIDE_*, CSS_SHEET_HAS_RULES). */
+static unsigned
+cascade_sheet_asks(
+	const struct cascade_sheet *entry)
+{
+	unsigned asks;
+
+	/* What reaches past its tree, and a layer an @import puts it in. */
+	asks = css_sheet_wide(entry->sheet);
+	if (entry->layered != 0)
+		asks |= CSS_SHEET_WIDE_LAYER;
+
+	/* Its style rules. */
+	if (entry->sheet->rule_count != 0)
+		asks |= CSS_SHEET_HAS_RULES;
+
+	/* Succeeded: what it asks. */
+	return asks;
+}
+
+/* Tells whether two places of a list of sheets are the same sheet of the same element, in the same tree and under the same media. */
+static int
+cascade_sheet_same(
+	const struct cascade_sheet *left,
+	const struct cascade_sheet *right)
+{
+	size_t index;
+
+	/* The sheet and its element. */
+	if (left->sheet != right->sheet || left->owner != right->owner)
+		return 0;
+
+	/* Where it is: a <style> moved under another parent has another implicit @scope root. */
+	if (left->place != right->place || left->scope != right->scope)
+		return 0;
+
+	/* The media lists (the same text is the same list in one engine). */
+	if (left->media_count != right->media_count)
+		return 0;
+	for (index = 0; index < left->media_count; index++) {
+		if (left->media[index] != right->media[index])
+			return 0;
+	}
+
+	/* Succeeded: the same place. */
+	return 1;
+}
+
+/* Tells whether one of a run of sheets has a rule looked up by a key of an element (its id, its type or one of its classes). */
+static int
+cascade_sheets_keyed(
+	const struct css_engine *engine,
+	const struct cascade_sheet *sheets,
+	size_t count,
+	const struct vm_string *id,
+	const struct vm_string *type)
+{
+	const struct css_rule_index *rules;
+	const struct css_index_bucket *bucket;
+	struct vm_string *const *classes;
+	size_t index;
+	size_t word;
+
+	/* The classes are those cascade_element_keys left of the element. */
+	classes = engine->work.class_keys.items;
+	for (index = 0; index < count; index++) {
+		rules = &sheets[index].sheet->index;
+
+		/* A rule for its id. */
+		bucket = css_index_find(&rules->ids, id);
+		if (bucket != NULL)
+			return 1;
+
+		/* A rule for its type. */
+		bucket = css_index_find(&rules->tags, type);
+		if (bucket != NULL)
+			return 1;
+
+		/* A rule for one of its classes. */
+		for (word = 0; word < engine->work.class_keys.count; word++) {
+			bucket = css_index_find(&rules->classes, classes[word]);
+			if (bucket != NULL)
+				return 1;
+		}
+	}
+
+	/* Succeeded: no rule of the run is looked up by the element's keys. */
+	return 0;
+}
+
+/*
+ * Makes old the kept styles that the sheets which differ (had, those that were; has, those that are) may reach: those whose
+ * element has a key one of their rules is looked up by (no selector is matched, so more may be chosen than match), and, when
+ * an @keyframes differs, those that animate.  A universal rule, or so many chosen that sharing would not work, makes every
+ * kept style old.  *retired gets how many were made old.
+ */
+static void
+cascade_sheets_retire(
+	struct css_engine *engine,
+	const struct cascade_sheet *had,
+	size_t had_count,
+	const struct cascade_sheet *has,
+	size_t has_count,
+	unsigned asks,
+	size_t *retired)
+{
+	struct cascade_cached *kept;
+	struct vm_string *id;
+	struct vm_string *type;
+	size_t index;
+	size_t chosen;
+	int animates;
+	int keyed;
+	int every;
+	int error;
+
+	/* A rule under no key may match any element. */
+	every = 0;
+	for (index = 0; index < had_count && !every; index++) {
+		if (had[index].sheet->index.universal_count != 0)
+			every = 1;
+	}
+	for (index = 0; index < has_count && !every; index++) {
+		if (has[index].sheet->index.universal_count != 0)
+			every = 1;
+	}
+
+	/* Chooses the kept styles the rules may reach, one element at a time. */
+	chosen = 0;
+	for (index = 0; index < engine->style_capacity && !every; index++) {
+		kept = &engine->style_table[index];
+		if (kept->element == NULL || kept->stale)
+			continue;
+
+		/* The element's id, type and classes; one that cannot be read may be reached by anything. */
+		error = cascade_element_keys(engine, kept->element, &id, &type);
+		if (error != 0) {
+			every = 1;
+			break;
+		}
+
+		/* An @keyframes that came or went starts or stops the animations of a style that names one. */
+		keyed = 0;
+		if ((asks & CSS_SHEET_WIDE_KEYFRAMES) != 0U) {
+			animates = css_style_animates(kept->style);
+			if (animates)
+				keyed = 1;
+		}
+
+		/* A rule that was there or is there now is looked up by one of its keys. */
+		if (!keyed)
+			keyed = cascade_sheets_keyed(engine, had, had_count, id, type);
+		if (!keyed)
+			keyed = cascade_sheets_keyed(engine, has, has_count, id, type);
+		if (keyed) {
+			cascade_style_retire(engine, kept->element, 0, 0);
+			chosen++;
+		}
+	}
+
+	/* A few old styles here and there cannot share with the others, so past an eighth of them every one is made old. */
+	if (every || chosen * 8U > engine->style_count) {
+		css_engine_invalidate(engine, NULL, CSS_RESTYLE_RETIRE_ALL);
+		chosen = engine->style_count;
+	}
+	*retired = chosen;
+}
+
 /* Notes the @property rules of the sheet the engine added last; on an error none of them is noted. */
 static int
 cascade_registry_add(
@@ -3017,6 +3325,10 @@ css_engine_add_layered(
 	if (error == 0)
 		cascade_held_take(engine, sheet);
 
+	/* The class attributes split before are split again: a word no sheet named may be an atom of this one. */
+	if (error == 0)
+		cascade_classes_forget(engine);
+
 	/* A sheet not taken may be freed: what was noted here is forgotten (the caller forgets what it noted). */
 	if (error != 0) {
 		if (number == 0)
@@ -3208,6 +3520,7 @@ css_engine_set_owner(
 		return;
 	sheets = engine->sheets.items;
 	sheets[engine->sheets.count - 1U].owner = owner;
+	sheets[engine->sheets.count - 1U].place = owner != NULL ? owner->node.parent : NULL;
 	sheets[engine->sheets.count - 1U].scope = owner != NULL ? cascade_tree_scope(owner) : NULL;
 	engine->trees_valid = 0;
 	engine->registered_valid = 0;
@@ -3348,6 +3661,7 @@ css_engine_set_owner_from(
 	sheets = engine->sheets.items;
 	for (index = first; index < engine->sheets.count; index++) {
 		sheets[index].owner = owner;
+		sheets[index].place = owner != NULL ? owner->node.parent : NULL;
 		sheets[index].scope = owner != NULL ? cascade_tree_scope(owner) : NULL;
 	}
 	engine->trees_valid = 0;
@@ -8131,11 +8445,7 @@ css_engine_query_begin(
 	struct css_engine *engine)
 {
 	/* No class attribute is split any more, and :scope is the root element until a query names its element. */
-	if (engine->home->class_table != NULL)
-		memset(engine->home->class_table, 0, engine->home->class_capacity * sizeof(*engine->home->class_table));
-	engine->home->class_count = 0;
-	engine->home->class_atoms.count = 0;
-	wb_buffer_clear(&engine->home->class_text);
+	cascade_classes_forget(engine);
 	engine->work.scope_root = NULL;
 }
 
@@ -19101,6 +19411,19 @@ cascade_class_grow(
 
 	/* Succeeded: the table has room. */
 	return 0;
+}
+
+/* Forgets every class attribute split so far (a word of one may have become an atom since). */
+static void
+cascade_classes_forget(
+	struct css_engine *engine)
+{
+	/* The table of the strings, the run of atoms and the copies of their texts. */
+	if (engine->home->class_table != NULL)
+		memset(engine->home->class_table, 0, engine->home->class_capacity * sizeof(*engine->home->class_table));
+	engine->home->class_count = 0;
+	engine->home->class_atoms.count = 0;
+	wb_buffer_clear(&engine->home->class_text);
 }
 
 /* Finds the slot of the style table an element's probe starts at. */

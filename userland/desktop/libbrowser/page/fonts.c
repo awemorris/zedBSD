@@ -348,6 +348,25 @@ page_fonts_add_sheet(
 }
 
 /*
+ * Notes the faces from number first on in the page's table as changed, so
+ * that the next layout lays out again the boxes that use one.
+ */
+void
+page_fonts_note_from(
+	struct page *page,
+	size_t first)
+{
+	struct page_font *font;
+	size_t index;
+
+	/* Each face that came. */
+	for (index = first; index < page->fonts.count; index++) {
+		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		fonts_note_changed(page, font);
+	}
+}
+
+/*
  * Declares one face a script made for a document, from the text of an
  * @font-face rule.  *id is the number that drops it again.  The face waits
  * for a character to need it, or takes the file of another script face of

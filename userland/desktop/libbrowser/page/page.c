@@ -230,6 +230,8 @@ static void page_pdf_timed(uint64_t began);
 static void page_pdf_look(void *argument);
 static int page_local_pdf(const char *name, int url, const unsigned char *bytes, size_t length);
 static int page_gather_styles(struct page *page, const char *why);
+static const char *page_styles_again(struct page *page, unsigned *asks);
+static int page_sheets_anew(void);
 static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
 static void page_viewport_engine(struct page *page);
@@ -9105,8 +9107,10 @@ page_update_styles(
 	struct page *page)
 {
 	const char *why;
+	unsigned asks;
 	int synced;
 	int pending;
+	int sheets_changed;
 	int error;
 
 	/* What left the page loses the states of the user's doings before anything reads them, and the focus's follow what moved. */
@@ -9120,7 +9124,7 @@ page_update_styles(
 
 	/*
 	 * An engine or a table of transitions that made much of a nearly full table of kept calculations is made again: the
-	 * entries only its old styles hold go with it (not while sheets are on their way, which make the engine again anyway).
+	 * entries only its old styles hold go with it (not while sheets are on their way: it is done once they are in).
 	 * The transitions hold again only what their values have now, and the engine, whose styles hold their mixes too, is
 	 * made again with them.
 	 */
@@ -9146,12 +9150,28 @@ page_update_styles(
 	    page->styled_visits == page->visits_generation && pending)
 		return 0;
 
-	/* The shadow trees whose sets of sheets changed: theirs alone are taken out of the engine and put in anew. */
+	/* Whether a sheet arrived, or the document's own set of sheets may have changed. */
+	sheets_changed = 0;
+	if (page->styled_sheets != page->sheets_generation)
+		sheets_changed = 1;
+	else if (dom_change_needs_every_sheet(page->document))
+		sheets_changed = 1;
+
+	/*
+	 * A kept engine is brought up to the sheets as they are now; when only shadow trees' sets of sheets changed, theirs
+	 * alone are taken out of the engine and put in anew.
+	 */
 	synced = 0;
+	asks = 0U;
 	why = page_styles_refusal(page);
-	if (why == NULL && page->document->change_shadow_sheets != 0U) {
+	if (why == NULL && sheets_changed) {
+		why = page_styles_again(page, &asks);
+		if (why == NULL)
+			synced = 1;
+	} else if (why == NULL && page->document->change_shadow_sheets != 0U) {
 		page_sheets_sync(page, &why);
-		synced = why == NULL;
+		if (why == NULL)
+			synced = 1;
 	}
 
 	/* A new engine with the sheets as they are now. */
@@ -9171,6 +9191,13 @@ page_update_styles(
 	/* The kept styles the changes reach go, and any meta color-scheme change is applied to the engine. */
 	page_update_color_scheme(page);
 	css_engine_take_changes(page->css, page->document);
+
+	/*
+	 * An @keyframes that came or went starts and ends animations of styles that come out the same (a pseudo-element's
+	 * among them), which only a layout finds.
+	 */
+	if ((asks & CSS_SHEET_WIDE_KEYFRAMES) != 0U)
+		dom_changes_mark_layout(&page->document->node);
 	page->styled_generation = page_generation(page);
 	if (!synced)
 		return 0;
@@ -9184,10 +9211,130 @@ page_update_styles(
 }
 
 /*
+ * Brings the page's engine up to the document's sheets as they are now: the
+ * author's sheets are taken out and added again, and the kept styles the
+ * differing sheets may reach are made old.  Returns NULL when the engine was
+ * brought up, or why a new engine is to be made instead ("late" for a sheet
+ * that arrived, "sheets" for the document's own set).  *asks gets what the
+ * differing sheets ask (CSS_SHEET_WIDE_*, CSS_SHEET_HAS_RULES).
+ */
+static const char *
+page_styles_again(
+	struct page *page,
+	unsigned *asks)
+{
+	const char *why;
+	struct bind_style_trees now;
+	struct css_ahead_memo empty;
+	int64_t started;
+	size_t fonts;
+	size_t retired;
+	size_t styles;
+	unsigned refused;
+	int anew;
+	int same;
+	int error;
+
+	/* Why the engine would be made again. */
+	why = "sheets";
+	if (page->styled_sheets != page->sheets_generation)
+		why = "late";
+
+	/* BROWSER_SHEETS=anew asks for a new engine at every change. */
+	anew = page_sheets_anew();
+	if (anew)
+		return why;
+
+	/* An engine not known to have just the noted trees' sheets is made again. */
+	if (page->style_trees_stale)
+		return why;
+
+	/* Takes the author's sheets out; the engine is as it was when this fails. */
+	started = wb_stats_now_us();
+	error = css_engine_sheets_begin(page->css);
+	if (error != 0)
+		return why;
+
+	/* Adds them as they are now; the engine is not known to have the noted trees' sheets until all of it is done. */
+	page->style_trees_stale = 1;
+	memset(&now, 0, sizeof(now));
+	fonts = page->fonts.count;
+	error = page_sheets_add(page, &now);
+
+	/* Makes the kept styles the differing sheets may reach old (also after a failed add, which must be closed too). */
+	*asks = css_engine_sheets_end(page->css, &retired, &styles);
+	if (wb_watch_on())
+		wb_watch_line("page sheets at=%lld why=%s asks=%x retired=%llu of=%llu", (long long)started, why, *asks, (unsigned long long)retired, (unsigned long long)styles);
+
+	/* A rule that registers a property, orders layers or names a place to try reaches further than the engine can take in. */
+	refused = *asks & (CSS_SHEET_WIDE_PROPERTY | CSS_SHEET_WIDE_LAYER | CSS_SHEET_WIDE_POSITION_TRY);
+
+	/*
+	 * The layout learns the time of the styles again when rules differ; a new engine must not take over what was learned
+	 * either, as the sheets that arrived count as styled from here on.
+	 */
+	if (error != 0 || refused != 0U || (*asks & CSS_SHEET_HAS_RULES) != 0U) {
+		memset(&empty, 0, sizeof(empty));
+		*css_engine_ahead_memo(page->css) = empty;
+	}
+
+	/* A new engine is made: the noted trees stay stale until it is. */
+	if (error != 0 || refused != 0U) {
+		bind_style_trees_release(&now);
+		return why;
+	}
+
+	/* The table it was brought up to takes the old one's place. */
+	bind_style_trees_release(&page->style_trees);
+	page->style_trees = now;
+	page->style_trees_stale = 0;
+
+	/* The boxes that use a face that came are laid out again. */
+	page_fonts_note_from(page, fonts);
+
+	/*
+	 * Styles gathered outside a layout ask for one (gathered), and the boxes of the last layout may still be taken over when
+	 * they could be before: the styles that differ are marked one by one.
+	 */
+	same = 0;
+	if (page->reuse_gathered == page->gathered)
+		same = 1;
+	page->gathered++;
+	if (same)
+		page->reuse_gathered = page->gathered;
+	wb_stats_add(WB_STAT_STYLE_PAGE_SHEETS_KEPT_COUNT, 1);
+
+	/* Succeeded: the engine has the sheets as they are now. */
+	return NULL;
+}
+
+/* Tells whether BROWSER_SHEETS=anew asks for a new engine at every change of the sheets (read once for the process). */
+static int
+page_sheets_anew(
+	void)
+{
+	static int anew = -1;
+	const char *value;
+	int made;
+
+	/* Read once (a race writes the same value). */
+	made = portable_atomic_load(&anew, PORTABLE_RELAXED);
+	if (made >= 0)
+		return made;
+	made = 0;
+	value = getenv("BROWSER_SHEETS");
+	if (value != NULL && strcmp(value, "anew") == 0)
+		made = 1;
+	portable_atomic_store(&anew, made, PORTABLE_RELAXED);
+
+	/* Succeeded: what was asked. */
+	return made;
+}
+
+/*
  * Tells why the engine's kept styles cannot be used after the changes since
  * they were made, the ones the changes reach dropped (NULL when they can: the
- * cache is on, no sheet of the document may have changed, and the engine has
- * not kept too much).
+ * cache is on and the engine has not kept too much).
  */
 static const char *
 page_styles_refusal(
@@ -9204,14 +9351,6 @@ page_styles_refusal(
 	/* Other links are visited. */
 	if (page->styled_visits != page->visits_generation)
 		return "visits";
-
-	/* A fetched sheet arrived. */
-	if (page->styled_sheets != page->sheets_generation)
-		return "late";
-
-	/* The changes since: no sheet of the document may be new or gone (one that asks for every style retires them). */
-	if (dom_change_needs_every_sheet(page->document))
-		return "sheets";
 
 	/* An engine that kept a lot is made again (the values the engine keeps stay until it goes). */
 	if (css_engine_arena_bytes(page->css) > PAGE_STYLE_ARENA_MAX || css_engine_kept_styles(page->css) > PAGE_STYLE_KEPT_MAX)

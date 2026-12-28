@@ -2592,6 +2592,8 @@ int css_rule_model_rewrite_import(struct css_rule_model *model, const uint16_t *
 #define CSS_SHEET_WIDE_IMPORT		0x20U
 #define CSS_SHEET_WIDE_COUNTERS		0x40U
 #define CSS_SHEET_WIDE_LINK		0x80U
+/* Told with those by css_engine_sheets_end: a sheet that differs has a style rule. */
+#define CSS_SHEET_HAS_RULES		0x100U
 
 /* Sheets (parser.c). */
 int css_sheet_create(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length);
@@ -2773,6 +2775,17 @@ void css_engine_set_scope(struct css_engine *engine, struct dom_node *scope);
  * EBUSY while a lane is open or the engine is shared, or ENOMEM, with the engine as it was.
  */
 int css_engine_remove_scopes(struct css_engine *engine, const struct dom_node *const *scopes, size_t count);
+/*
+ * Brings a kept engine up to the page's sheets as they are now.  begin takes the author's sheets out; the caller adds the
+ * page's sheets again (with css_engine_add_* and the calls that note their owner and scope), and end, which must follow every
+ * begin that returned 0, also after a failed add, compares the two lists.  Between them the list is half made: nothing may
+ * read it or compute a style.  begin returns 0, or EBUSY (a lane is open or the engine is shared), EINVAL (a user agent's
+ * sheet in a layer) or ENOMEM with the engine as it was.  end makes old the kept styles the differing sheets may reach, gives
+ * how many styles the engine kept (*styles) and how many of them it made old (*retired), and returns the CSS_SHEET_WIDE_*
+ * and CSS_SHEET_HAS_RULES bits of the differing sheets (0: nothing a style can see differs).
+ */
+int css_engine_sheets_begin(struct css_engine *engine);
+unsigned css_engine_sheets_end(struct css_engine *engine, size_t *retired, size_t *styles);
 int css_engine_parse_media(struct css_engine *engine, const uint16_t *units, size_t length, const struct css_media **media);
 /* Tells whether a media list (with its parents; NULL for none) holds in the engine's environment now. */
 int css_engine_media_holds(const struct css_engine *engine, const struct css_media *media);
