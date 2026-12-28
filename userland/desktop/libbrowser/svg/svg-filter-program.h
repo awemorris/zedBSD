@@ -1,0 +1,126 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * A <filter> made ready to run (Filter Effects 1): its primitives as steps
+ * over pictures, with nothing left to ask the document.  The program is one
+ * block with no pointer in it, so that a copy of it is a copy of its bytes
+ * and two are compared by them: the header, the steps after it and the
+ * values of the transfer functions' tables after those.  Lengths are in
+ * pixels, measured from an origin the program's maker chose.
+ */
+
+#ifndef KEILAND_BROWSER_SVG_FILTER_PROGRAM_H
+#define KEILAND_BROWSER_SVG_FILTER_PROGRAM_H
+
+#include "svg/svg-filter.h"
+
+#include <stddef.h>
+
+/* What a step does. */
+enum svg_filter_step_kind {
+	/* A transparent picture, which a feMerge starts from. */
+	SVG_FILTER_STEP_CLEAR,
+	/* A color over the whole picture. */
+	SVG_FILTER_STEP_FLOOD,
+	/* in2 over in, in's picture taken over: in is the step before, which no other step reads. */
+	SVG_FILTER_STEP_OVER,
+	/* in and in2 put together by an operator, or blended by a mode. */
+	SVG_FILTER_STEP_COMPOSITE,
+	SVG_FILTER_STEP_BLEND,
+	/* in blurred, moved, or with a drop shadow under it. */
+	SVG_FILTER_STEP_BLUR,
+	SVG_FILTER_STEP_OFFSET,
+	SVG_FILTER_STEP_SHADOW,
+	/* in's colors by a matrix, a CSS color function or the four channels' transfer functions. */
+	SVG_FILTER_STEP_MATRIX,
+	SVG_FILTER_STEP_FUNCTION,
+	SVG_FILTER_STEP_TRANSFER,
+	/* A primitive not known passes in on. */
+	SVG_FILTER_STEP_COPY
+};
+
+/* The inputs that are not a step's result (a step's result is named by its index). */
+#define SVG_FILTER_SOURCE_GRAPHIC	(-1)
+#define SVG_FILTER_SOURCE_ALPHA		(-2)
+
+/* One channel's transfer function: its kind and numbers, a table's values count values from first of the program's. */
+struct svg_filter_step_transfer {
+	int kind;
+	int first;
+	int count;
+	float slope;
+	float intercept;
+	float amplitude;
+	float exponent;
+	float offset;
+};
+
+/* One step: what it does, what it reads and the numbers it takes. */
+struct svg_filter_step {
+	/* An svg_filter_step_kind. */
+	int kind;
+	/* Nonzero when it works in, and leaves, linearRGB (a flood leaves sRGB). */
+	int linear;
+	/* What it reads: SVG_FILTER_SOURCE_GRAPHIC, SVG_FILTER_SOURCE_ALPHA or an earlier step. */
+	int in;
+	int in2;
+	/* Nonzero when its result is cut to box (left, top, right, bottom). */
+	int cropped;
+	int box[4];
+	/* A blur's and a shadow's deviations, and a move's and a shadow's offset (x, y). */
+	float sigma[2];
+	float shift[2];
+	/* A flood's and a shadow's color, not premultiplied, in the space the step leaves. */
+	float color[4];
+	/* A composite's operator, a blend's mode or a CSS color function's kind, and that function's amount. */
+	int operation;
+	float amount;
+	/* An arithmetic composite's k1 to k4. */
+	float k[4];
+	/* A matrix's rows. */
+	float matrix[4][5];
+	/* The transfer functions of r, g, b and a. */
+	struct svg_filter_step_transfer transfer[4];
+};
+
+/* The header of a program. */
+struct svg_filter_program {
+	/* The bytes of the whole block. */
+	size_t bytes;
+	/* The steps (the last one's result is the filter's; none makes a transparent picture) and the table values. */
+	int step_count;
+	int value_count;
+	/* Nonzero when the filter asks for more results than one may name: it is not applied. */
+	int refused;
+	/* The filter region (x, y, width, height) from the origin. */
+	float region[4];
+	/* How far from a pixel its input is read (left, top, right, bottom). */
+	float reach[4];
+	/* How far the filter's result may spread past the picture's rectangle it is applied to (left, top, right, bottom). */
+	float grow[4];
+	/* The factors the lengths have been scaled by (x, y). */
+	float scale[2];
+};
+
+/* Makes a program of its steps and table values, the header's other fields copied from header; NULL when memory runs out. */
+struct svg_filter_program *svg_filter_program_make(const struct svg_filter_program *header, const struct svg_filter_step *steps, const float *values);
+
+/* The steps of a program. */
+const struct svg_filter_step *svg_filter_program_steps(const struct svg_filter_program *program);
+
+/*
+ * Runs a program on a picture (the SourceGraphic, sRGB), whose pixel (0, 0)
+ * is at (-origin_x, -origin_y) from the program's origin; the picture becomes
+ * the result, in sRGB.  Returns 0 or ENOMEM (the picture left as it is).
+ */
+int svg_filter_program_run(const struct svg_filter_program *program, struct svg_filter_image *picture, int origin_x, int origin_y);
+
+/* A copy of a program with every length scaled by sx and sy; the caller gives it back with free(); NULL when memory runs out. */
+struct svg_filter_program *svg_filter_program_scaled(const struct svg_filter_program *program, float sx, float sy);
+
+#endif
