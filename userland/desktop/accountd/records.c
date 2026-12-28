@@ -44,7 +44,9 @@
 static int account_room(struct ac_user *user, struct ac_account **account);
 static int check_label(const char *label);
 static int read_account(const void *body, size_t length, struct ac_user *user);
-static int read_account_item(const struct acp_item *item, struct ac_account *account);
+static int read_account_items(const void *body, size_t length, struct ac_account *account, int *foreign);
+static int take_account(const struct ac_account *parsed, struct ac_user *user);
+static int read_account_item(const struct acp_item *item, struct ac_account *account, int *foreign);
 static int read_account_id(const struct acp_item *item, struct ac_account *account);
 static int read_account_secret(const struct acp_item *item, struct ac_account *account);
 static int read_time(const struct acp_item *item, int64_t *value);
@@ -568,28 +570,64 @@ check_label(
 	return 0;
 }
 
-/* Reads one account record and adds the account to the state. */
+/*
+ * Reads one account record.  An account of a service, or with a use, that this
+ * version does not know is kept as it came, like a record of an unknown kind:
+ * it is not one of the state's accounts and is written back unchanged.
+ */
 static int
 read_account(
 	const void *body,
 	size_t length,
 	struct ac_user *user)
 {
+	struct ac_account *parsed;
+	int foreign;
+	int error;
+
+	/* Takes the room the record is read into, before it is known where it goes. */
+	parsed = calloc(1, sizeof(*parsed));
+	if (parsed == NULL)
+		return ENOMEM;
+
+	/* Reads the items, checking their form. */
+	foreign = 0;
+	error = read_account_items(body, length, parsed, &foreign);
+
+	/* Keeps a later version's account, or adds the account to the state. */
+	if (error == 0) {
+		if (foreign)
+			error = keep_unknown(user, AC_RECORD_ACCOUNT, body, length);
+		else
+			error = take_account(parsed, user);
+	}
+
+	/* Wipes the secret read into the room. */
+	pk_crypto_wipe(parsed, sizeof(*parsed));
+	free(parsed);
+
+	/* Reports a record that could not be taken. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Reads the items of an account record into a zeroed account. */
+static int
+read_account_items(
+	const void *body,
+	size_t length,
+	struct ac_account *account,
+	int *foreign)
+{
 	struct acp_reader reader;
 	struct acp_item item;
-	struct ac_account *account;
-	struct ac_account *same;
 	uint32_t seen;
 	uint32_t bit;
 	int found;
 	int error;
-
-	/* Finds the room of the account; more than the limit is damage. */
-	error = account_room(user, &account);
-	if (error == ENOSPC)
-		return EINVAL;
-	if (error != 0)
-		return error;
 
 	/* Takes the record's items one by one. */
 	seen = 0;
@@ -614,7 +652,7 @@ read_account(
 		seen |= bit;
 
 		/* Fills in the field of the tag. */
-		error = read_account_item(&item, account);
+		error = read_account_item(&item, account, foreign);
 		if (error != 0)
 			return error;
 	}
@@ -623,23 +661,46 @@ read_account(
 	if ((seen & AC_BIT(ACP_TAG_ID)) == 0 || (seen & AC_BIT(ACP_TAG_SERVICE)) == 0)
 		return EINVAL;
 
+	/* Succeeded. */
+	return 0;
+}
+
+/* Adds an account that was read to the state. */
+static int
+take_account(
+	const struct ac_account *parsed,
+	struct ac_user *user)
+{
+	struct ac_account *account;
+	struct ac_account *same;
+	int error;
+
 	/* Refuses a second account with the same id. */
-	same = ac_account_find(user, account->id);
+	same = ac_account_find(user, parsed->id);
 	if (same != NULL)
 		return EINVAL;
 
-	/* Counts the account in. */
+	/* Finds the room of the account; more than the limit is damage. */
+	error = account_room(user, &account);
+	if (error == ENOSPC)
+		return EINVAL;
+	if (error != 0)
+		return error;
+
+	/* Copies the account in and counts it. */
+	memcpy(account, parsed, sizeof(*account));
 	user->account_count++;
 
 	/* Succeeded. */
 	return 0;
 }
 
-/* Reads one item of an account record into its field. */
+/* Reads one item of an account record into its field; foreign is set for a service or a use this version does not know. */
 static int
 read_account_item(
 	const struct acp_item *item,
-	struct ac_account *account)
+	struct ac_account *account,
+	int *foreign)
 {
 	uint32_t number;
 	int error;
@@ -655,13 +716,13 @@ read_account_item(
 		if (error == 0 &&
 		    (number < ACP_SERVICE_MIN ||
 		     number > ACP_SERVICE_MAX))
-			error = EINVAL;
+			*foreign = 1;
 		account->service = number;
 		break;
 	case ACP_TAG_USES:
 		error = acp_u32(item, &number);
-		if (error == 0 && number > ACP_USES_MASK)
-			error = EINVAL;
+		if (error == 0 && (number & ~ACP_USES_MASK) != 0)
+			*foreign = 1;
 		account->uses = number;
 		break;
 	case ACP_TAG_STATE:
@@ -1011,6 +1072,12 @@ write_account(
 	if (error != 0)
 		return error;
 	if (account->created < 0 || account->used < 0)
+		return EINVAL;
+
+	/* Refuses a service or a use that the next read would not count as an account. */
+	if (account->service < ACP_SERVICE_MIN || account->service > ACP_SERVICE_MAX)
+		return EINVAL;
+	if ((account->uses & ~ACP_USES_MASK) != 0)
 		return EINVAL;
 
 	/* Puts the items together with the protocol's writer. */

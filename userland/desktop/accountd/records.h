@@ -13,7 +13,9 @@
  * length, then the content, all little endian.  The content of an account
  * record and of a named secret record is TLV items as the protocol writes
  * them.  A record of a kind this version does not know is kept and written
- * back as it came.  Encrypting the records into a user's file is vault.c.
+ * back as it came, and so is an account record of a service, or with a use,
+ * that this version does not know.  Encrypting the records into a user's file
+ * is vault.c.
  */
 
 #ifndef ACCOUNTD_RECORDS_H
@@ -54,8 +56,8 @@ struct ac_account {
 struct ac_secret { char *label; unsigned char *data; size_t size; };
 
 /*
- * One record of a kind this version does not know, kept so that writing the
- * file again does not lose it.
+ * One record this version does not know (another kind, or an account of another
+ * service or use), kept so that writing the file again does not lose it.
  */
 struct ac_unknown { uint16_t kind; unsigned char *data; size_t size; };
 

@@ -108,6 +108,7 @@ static void flip_scenario(const char *base);
 static void other_scenario(const char *base);
 static void limit_scenario(const char *base);
 static void unknown_scenario(const char *base);
+static void foreign_scenario(const char *base);
 static void disk_scenario(const char *base);
 static void size_scenario(const char *base);
 static void unreadable_scenario(const char *base);
@@ -147,6 +148,7 @@ main(
 		{ "other", other_scenario },
 		{ "limit", limit_scenario },
 		{ "unknown", unknown_scenario },
+		{ "foreign", foreign_scenario },
 		{ "disk", disk_scenario },
 		{ "size", size_scenario },
 		{ "unreadable", unreadable_scenario },
@@ -1107,14 +1109,9 @@ limit_scenario(
 			craft.claims = filled(4097U, 'a');
 			break;
 		case 7:
-			craft.service = 0;
-			break;
 		case 8:
-			craft.service = 5U;
-			break;
 		case 9:
-			craft.uses = 8U;
-			break;
+			continue;
 		case 10:
 			craft.id = "00112233445566778899aabbccddeef";
 			break;
@@ -1307,6 +1304,108 @@ unknown_scenario(
 	free(plain.bytes);
 	free(file.bytes);
 	free(later.bytes);
+	free(record.bytes);
+	free(content.bytes);
+}
+
+/*
+ * An account of a service or a use of a later version is not listed and is
+ * written back as it came, beside as many accounts as are allowed; a broken
+ * record of one is still damage.
+ */
+static void
+foreign_scenario(
+	const char *base)
+{
+	static const struct {
+		const char *id;
+		uint32_t service;
+		uint32_t uses;
+	} later[3] = {
+		{ "a0000000000000000000000000000001", 5U, 1U },
+		{ "a0000000000000000000000000000002", 0U, 1U },
+		{ "a0000000000000000000000000000003", 2U, 8U },
+	};
+	struct buffer plain = { NULL, 0 };
+	struct buffer file = { NULL, 0 };
+	struct buffer record = { NULL, 0 };
+	struct buffer content = { NULL, 0 };
+	struct ac_user user;
+	struct ac_account *account;
+	struct craft craft;
+	unsigned char *written;
+	unsigned char *opened;
+	size_t size;
+	size_t length;
+	size_t ends[3];
+	size_t starts[3];
+	unsigned i;
+	int directory;
+
+	directory = make_directory(base, "users");
+	CHECK(ac_vault_read(directory, machine_key, USER_ID, USER_NAME, &user) == 0);
+	for (i = 0; i < AC_ACCOUNTS_MAX; i++) {
+		CHECK(ac_account_add(&user, &account) == 0);
+		fill_account(account, i);
+	}
+	CHECK(ac_vault_write(directory, machine_key, &user, 1) == 0);
+	ac_user_free(&user);
+	written = get_file(directory, USER_FILE, &size);
+	opened = malloc(ROOM);
+	length = open_file(written, size, USER_NAME, opened);
+	CHECK(length != 0);
+	append(&plain, opened, length);
+	free(written);
+
+	/* Three accounts of a later version after the sixteen. */
+	for (i = 0; i < 3U; i++) {
+		memset(&craft, 0, sizeof(craft));
+		craft.id = later[i].id;
+		craft.service = later[i].service;
+		craft.uses = later[i].uses;
+		craft.secret = "a later secret";
+		starts[i] = plain.length;
+		append_account(&plain, &craft);
+		ends[i] = plain.length;
+	}
+	append(&record, plain.bytes, plain.length);
+	make_padded_file(&file, &plain);
+	put_file(directory, USER_FILE, file.bytes, file.length, 0600);
+	CHECK(ac_vault_read(directory, machine_key, USER_ID, USER_NAME, &user) == 0);
+	CHECK(user.account_count == AC_ACCOUNTS_MAX && user.unknown_count == 3U);
+	for (i = 0; i < 3U; i++)
+		CHECK(ac_account_find(&user, later[i].id) == NULL);
+	CHECK(ac_account_add(&user, &account) == ENOSPC);
+	CHECK(ac_vault_write(directory, machine_key, &user, 0) == 0);
+	ac_user_free(&user);
+	written = get_file(directory, USER_FILE, &size);
+	length = open_file(written, size, USER_NAME, opened);
+	CHECK(length != 0);
+	for (i = 0; i < 3U; i++)
+		CHECK(search(opened, length, record.bytes + starts[i], ends[i] - starts[i]) != NULL);
+	CHECK(ac_vault_read(directory, machine_key, USER_ID, USER_NAME, &user) == 0);
+	CHECK(user.account_count == AC_ACCOUNTS_MAX && user.unknown_count == 3U);
+	ac_user_free(&user);
+	free(written);
+	free(opened);
+
+	/* A later service's record with a tag twice, or without its id, is damage. */
+	for (i = 0; i < 2U; i++) {
+		plain.length = 0;
+		content.length = 0;
+		if (i == 0) {
+			append_text(&content, ACP_TAG_ID, later[0].id);
+			append_number(&content, ACP_TAG_SERVICE, 5U);
+			append_number(&content, ACP_TAG_SERVICE, 5U);
+		} else {
+			append_number(&content, ACP_TAG_SERVICE, 5U);
+		}
+		append_record(&plain, 1U, &content);
+		expect_damaged_plain(directory, &plain, i == 0 ? "a later service twice" : "a later service without an id");
+	}
+
+	free(plain.bytes);
+	free(file.bytes);
 	free(record.bytes);
 	free(content.bytes);
 }
