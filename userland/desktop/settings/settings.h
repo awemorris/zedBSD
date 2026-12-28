@@ -1857,6 +1857,7 @@ void se_cloud_set_use(struct se_app *app, unsigned index, unsigned use);
 int se_cloud_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_cloud_press(struct se_app *app, int index);
 int se_cloud_key(struct se_app *app, const struct se_event *event);
+int se_cloud_welcome_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 const struct se_page *se_cloud_header(void);
 const char *se_cloud_service_name(unsigned service);
 void se_cloud_dialog_add(struct se_app *app, unsigned service);
@@ -2037,6 +2038,7 @@ int se_welcome_press(struct se_app *app, int index);
 int se_welcome_key(struct se_app *app, const struct se_event *event);
 void se_welcome_files_failed(struct se_app *app, int error);
 void se_welcome_install_failed(struct se_app *app, int error);
+int se_welcome_offline(const struct se_app *app);
 
 /* Whether the system runs from its install image with the installer in it (media.c). */
 int se_install_offered(void);

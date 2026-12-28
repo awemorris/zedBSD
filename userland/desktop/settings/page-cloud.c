@@ -15,6 +15,10 @@
  *   Add account  one tile for each service that can be added, and where
  *                other mail is added (Mail).
  *
+ * The Welcome's Accounts step draws the same accounts card without Details,
+ * and under it a card with a row for each service in place of the tiles
+ * (se_cloud_welcome_draw); without a network no service can be added there.
+ *
  * A switch moves at once and the system is asked to change it; the row
  * waits for the answer (cloud.c).  Tab gives the keyboard to the page's
  * controls, Tab, Shift+Tab and the arrows move among them, Enter and Space
@@ -62,6 +66,10 @@
 #define CLOUD_NOTE		22
 #define CLOUD_ROW_END		6
 
+/* A row of the Welcome's services, and the room between its words and the button. */
+#define CLOUD_ROW		62
+#define CLOUD_ROW_GAP		12
+
 /* A switch's size (widgets.c), and the space between the switches. */
 #define CLOUD_TOGGLE_WIDTH	44
 #define CLOUD_TOGGLE_HEIGHT	24
@@ -94,7 +102,7 @@
 #define CLOUD_TEXT_SMALL	13U
 
 static int cloud_message_card(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const char *message);
-static int cloud_accounts_card(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+static int cloud_accounts_card(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const char *title);
 static void cloud_account(struct se_app *app, struct kl_canvas *canvas, unsigned index, int x, int top, int width);
 static int cloud_account_height(struct se_app *app, const struct se_cloud_account *account, int width);
 static int cloud_state_text(const struct se_cloud_account *account, char *text, size_t size);
@@ -103,6 +111,11 @@ static int cloud_buttons_width(struct se_app *app, const struct se_cloud_account
 static int cloud_switches_fit(struct se_app *app, const struct se_cloud_account *account, int width);
 static void cloud_switches(struct se_app *app, struct kl_canvas *canvas, unsigned index, int x, int top, int width);
 static int cloud_add_card(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+static int cloud_choose_card(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+static void cloud_choose_row(struct se_app *app, struct kl_canvas *canvas, unsigned service, int x, int top, int width, int height);
+static const char *cloud_row_about(const struct se_app *app, unsigned service, char *words, size_t size);
+static int cloud_row_room(struct se_app *app, int width);
+static int cloud_addable(const struct se_app *app, unsigned service);
 static const char *cloud_about(const struct se_app *app, unsigned service, char *words, size_t size);
 static void cloud_tile(struct se_app *app, struct kl_canvas *canvas, unsigned service, const struct kl_rect *rect);
 static int cloud_lines(struct se_app *app, struct kl_canvas *canvas, const char *text, int x, int top, int width, kl_color color);
@@ -150,10 +163,39 @@ se_cloud_draw(
 	/* The accounts, when there are any, and adding one. */
 	bottom = top;
 	if (cloud->count != 0U) {
-		bottom = cloud_accounts_card(app, canvas, x, bottom, width);
+		bottom = cloud_accounts_card(app, canvas, x, bottom, width, kl_tr("Accounts"));
 		bottom += CLOUD_GAP;
 	}
 	bottom = cloud_add_card(app, canvas, x, bottom, width);
+
+	/* The edge below the cards. */
+	return bottom;
+}
+
+/*
+ * Draws the Welcome's cards of the accounts from a top edge: the accounts
+ * added, when there are any, and the services to add one of.  Returns the
+ * edge below them.
+ */
+int
+se_cloud_welcome_draw(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	int x,
+	int top,
+	int width)
+{
+	int bottom;
+
+	/* The accounts added, when there are any. */
+	bottom = top;
+	if (app->cloud.count != 0U) {
+		bottom = cloud_accounts_card(app, canvas, x, bottom, width, kl_tr("Added accounts"));
+		bottom += CLOUD_GAP;
+	}
+
+	/* The services. */
+	bottom = cloud_choose_card(app, canvas, x, bottom, width);
 
 	/* The edge below the cards. */
 	return bottom;
@@ -170,6 +212,7 @@ se_cloud_press(
 	unsigned account;
 	unsigned part;
 	unsigned service;
+	int addable;
 
 	/* The link to Mail. */
 	if (index == CLOUD_MAIL) {
@@ -181,7 +224,8 @@ se_cloud_press(
 	if (index > CLOUD_ADD_FIRST && index <= CLOUD_ADD_FIRST + (int)KL_ONLINE_SERVICE_APPLE) {
 		service = (unsigned)(index - CLOUD_ADD_FIRST);
 		se_log("CLOUD add service=%u", service);
-		if ((app->cloud.services & (1U << service)) != 0U)
+		addable = cloud_addable(app, service);
+		if (addable != 0)
 			se_cloud_dialog_add(app, service);
 		return;
 	}
@@ -219,6 +263,10 @@ se_cloud_key(
 {
 	int direction;
 	int taken;
+
+	/* In the Welcome, Alt with the arrows walks its steps. */
+	if (app->welcome != 0 && (event->modifiers & SE_MOD_ALT) != 0U)
+		return 0;
 
 	/* Tab moves on, Shift+Tab back. */
 	if (event->key == SE_KEY_TAB) {
@@ -300,14 +348,15 @@ cloud_message_card(
 	return top + height;
 }
 
-/* Draws the card of the accounts; returns the edge below it. */
+/* Draws the card of the accounts under a title; returns the edge below it. */
 static int
 cloud_accounts_card(
 	struct se_app *app,
 	struct kl_canvas *canvas,
 	int x,
 	int top,
-	int width)
+	int width,
+	const char *title)
 {
 	const struct se_cloud *cloud;
 	struct kl_rect rule;
@@ -321,7 +370,7 @@ cloud_accounts_card(
 	height = CLOUD_TITLE + CLOUD_PAD - CLOUD_ROW_END;
 	for (index = 0U; index < cloud->count; index++)
 		height += cloud_account_height(app, &cloud->accounts[index], width);
-	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Accounts"), NULL);
+	y = se_card_begin(app, canvas, x, top, width, height, title, NULL);
 
 	/* Each block, under a line. */
 	for (index = 0U; index < cloud->count; index++) {
@@ -375,17 +424,21 @@ cloud_account(
 	/* The service's badge. */
 	cloud_badge(app, canvas, account->service, x + CLOUD_PAD, top + 10, CLOUD_BADGE);
 
-	/* The buttons at the right: Sign in when the service wants it, and Details. */
+	/* The buttons at the right: Sign in when the service wants it, and Details (not in the Welcome). */
 	right = x + width - CLOUD_PAD;
 	buttons = cloud_buttons_width(app, account);
-	details = se_button_width(app, kl_tr("Details"));
-	button_x = right - details;
-	cloud_ring(app, canvas, first + CLOUD_PART_DETAILS, button_x, top + 12, details, CLOUD_BUTTON_HEIGHT, 8.0f);
-	(void)se_button_draw(app, canvas, button_x, top + 12, kl_tr("Details"), 0, 1, first + CLOUD_PART_DETAILS);
+	button_x = right;
+	if (app->welcome == 0) {
+		details = se_button_width(app, kl_tr("Details"));
+		button_x = right - details;
+		cloud_ring(app, canvas, first + CLOUD_PART_DETAILS, button_x, top + 12, details, CLOUD_BUTTON_HEIGHT, 8.0f);
+		(void)se_button_draw(app, canvas, button_x, top + 12, kl_tr("Details"), 0, 1, first + CLOUD_PART_DETAILS);
+		button_x -= CLOUD_BUTTON_GAP;
+	}
 	wrong = account->state == KL_ONLINE_SIGN_IN;
 	if (wrong != 0) {
 		sign_in = se_button_width(app, kl_tr("Sign in"));
-		button_x -= CLOUD_BUTTON_GAP + sign_in;
+		button_x -= sign_in;
 		cloud_ring(app, canvas, first + CLOUD_PART_SIGN_IN, button_x, top + 12, sign_in, CLOUD_BUTTON_HEIGHT, 8.0f);
 		(void)se_button_draw(app, canvas, button_x, top + 12, kl_tr("Sign in"), 1, 1, first + CLOUD_PART_SIGN_IN);
 	}
@@ -519,14 +572,18 @@ cloud_buttons_width(
 	int width;
 	int sign_in;
 
-	/* Details, and Sign in when the account asks for it. */
-	width = se_button_width(app, kl_tr("Details"));
+	/* Details (not in the Welcome), and Sign in when the account asks for it. */
+	width = 0;
+	if (app->welcome == 0)
+		width = se_button_width(app, kl_tr("Details"));
 	if (account->state == KL_ONLINE_SIGN_IN) {
 		sign_in = se_button_width(app, kl_tr("Sign in"));
-		width += CLOUD_BUTTON_GAP + sign_in;
+		if (width != 0)
+			width += CLOUD_BUTTON_GAP;
+		width += sign_in;
 	}
 
-	/* The width of one or two. */
+	/* The width of none, one or two. */
 	return width;
 }
 
@@ -715,6 +772,168 @@ cloud_add_card(
 
 	/* The edge below the card. */
 	return top + height;
+}
+
+/*
+ * Draws the Welcome's card of the services: a line on the password, then a
+ * row for each service with its Add button.  Returns the edge below it.
+ */
+static int
+cloud_choose_card(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	int x,
+	int top,
+	int width)
+{
+	const char *password;
+	const char *about;
+	char words[SE_MESSAGE];
+	int rows[KL_ONLINE_SERVICE_APPLE + 1U];
+	unsigned service;
+	int height;
+	int about_lines;
+	int lines;
+	int room;
+	int y;
+
+	/* Each row as tall as its words need. */
+	room = cloud_row_room(app, width);
+	password = kl_tr("Microsoft and Google sign in with your browser. The password is not kept on this computer.");
+	lines = cloud_lines(app, NULL, password, 0, 0, width - 2 * CLOUD_PAD, 0U);
+	height = CLOUD_TITLE + lines * CLOUD_LINE + 4 + CLOUD_PAD / 2;
+	for (service = KL_ONLINE_SERVICE_MICROSOFT_WORK; service <= KL_ONLINE_SERVICE_APPLE; service++) {
+		about = cloud_row_about(app, service, words, sizeof(words));
+		about_lines = cloud_lines(app, NULL, about, 0, 0, room, 0U);
+		rows[service] = CLOUD_ROW + (about_lines - 1) * CLOUD_LINE;
+		height += rows[service];
+	}
+
+	/* The card, its title and the words about the password. */
+	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Choose a service"), NULL);
+	(void)cloud_lines(app, canvas, password, x + CLOUD_PAD + 2, y - 4, width - 2 * CLOUD_PAD, SE_COLOR_TEXT_SECONDARY);
+	y += lines * CLOUD_LINE + 4;
+
+	/* The rows, in the services' order. */
+	for (service = KL_ONLINE_SERVICE_MICROSOFT_WORK; service <= KL_ONLINE_SERVICE_APPLE; service++) {
+		cloud_choose_row(app, canvas, service, x, y, width, rows[service]);
+		y += rows[service];
+	}
+
+	/* The edge below the card. */
+	return top + height;
+}
+
+/* Draws one service's row under a line: its badge, name, what it gives and its Add button. */
+static void
+cloud_choose_row(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	unsigned service,
+	int x,
+	int top,
+	int width,
+	int height)
+{
+	struct kl_text_line line;
+	struct kl_rect rule;
+	char words[SE_MESSAGE];
+	const char *name;
+	const char *about;
+	kl_color ink;
+	kl_color faint;
+	int addable;
+	int add_width;
+	int button_x;
+	int button_y;
+	int left;
+	int room;
+
+	/* The line over the row. */
+	rule.x = x + CLOUD_PAD;
+	rule.y = top;
+	rule.width = width - 2 * CLOUD_PAD;
+	rule.height = 1;
+	kl_canvas_fill(canvas, &rule, SE_COLOR_SEPARATOR);
+
+	/* The words are faint for a service this system cannot add. */
+	ink = SE_COLOR_TEXT;
+	faint = SE_COLOR_TEXT_SECONDARY;
+	if ((app->cloud.services & (1U << service)) == 0U) {
+		ink = SE_COLOR_TEXT_FAINT;
+		faint = SE_COLOR_TEXT_FAINT;
+	}
+
+	/* The badge, the name and what it gives. */
+	cloud_badge(app, canvas, service, x + CLOUD_PAD, top + (height - CLOUD_BADGE) / 2, CLOUD_BADGE);
+	left = x + CLOUD_TEXT_LEFT;
+	room = cloud_row_room(app, width);
+	name = se_cloud_service_name(service);
+	kl_text_metrics(app->text, CLOUD_TEXT, &line);
+	(void)kl_text_draw_fit(app->text, canvas, left, top + 12 + line.ascent, name, CLOUD_TEXT, 1, room, ink);
+	about = cloud_row_about(app, service, words, sizeof(words));
+	(void)cloud_lines(app, canvas, about, left, top + 34, room, faint);
+
+	/* Add, greyed when the service cannot be added now. */
+	addable = cloud_addable(app, service);
+	add_width = se_button_width(app, kl_tr("Add"));
+	button_x = x + width - CLOUD_PAD - add_width;
+	button_y = top + (height - CLOUD_BUTTON_HEIGHT) / 2;
+	cloud_ring(app, canvas, CLOUD_ADD_FIRST + (int)service, button_x, button_y, add_width, CLOUD_BUTTON_HEIGHT, 8.0f);
+	(void)se_button_draw(app, canvas, button_x, button_y, kl_tr("Add"), 0, addable, CLOUD_ADD_FIRST + (int)service);
+}
+
+/* Gives the words of a service's row: a tile's, and for Apple how it signs in. */
+static const char *
+cloud_row_about(
+	const struct se_app *app,
+	unsigned service,
+	char *words,
+	size_t size)
+{
+	const char *about;
+
+	/* Apple's takes a password of its own, said on the row. */
+	if (service == KL_ONLINE_SERVICE_APPLE && (app->cloud.services & (1U << service)) != 0U)
+		return kl_tr("iCloud Mail and Calendar (with an app-specific password)");
+
+	/* The others say what a tile says. */
+	about = cloud_about(app, service, words, size);
+	return about;
+}
+
+/* Reports the room of a row's words, between its badge and its button. */
+static int
+cloud_row_room(
+	struct se_app *app,
+	int width)
+{
+	int add_width;
+
+	/* What the badge and the button leave. */
+	add_width = se_button_width(app, kl_tr("Add"));
+	return width - CLOUD_TEXT_LEFT - CLOUD_PAD - add_width - CLOUD_ROW_GAP;
+}
+
+/* Tells whether an account of a service can be added now: this system can, and the Welcome has a network. */
+static int
+cloud_addable(
+	const struct se_app *app,
+	unsigned service)
+{
+	int offline;
+
+	/* A service this system has no way to add. */
+	if ((app->cloud.services & (1U << service)) == 0U)
+		return 0;
+
+	/* The Welcome offers none without a network. */
+	offline = 0;
+	if (app->welcome != 0)
+		offline = se_welcome_offline(app);
+
+	/* Succeeded: with one, or on the page. */
+	return offline == 0;
 }
 
 /*
@@ -982,6 +1201,7 @@ cloud_controls(
 	unsigned index;
 	unsigned part;
 	unsigned service;
+	int addable;
 	int first;
 
 	/* A page without a list has none. */
@@ -990,25 +1210,28 @@ cloud_controls(
 	if (cloud->listing != SE_CLOUD_LISTED)
 		return count;
 
-	/* Each account's Sign in and Details, then its switches. */
+	/* Each account's Sign in and Details (not in the Welcome), then its switches. */
 	for (index = 0U; index < cloud->count; index++) {
 		account = &cloud->accounts[index];
 		first = CLOUD_ACCOUNT_FIRST + (int)index * CLOUD_ACCOUNT_PARTS;
 		if (account->state == KL_ONLINE_SIGN_IN)
 			controls[count++] = first + CLOUD_PART_SIGN_IN;
-		controls[count++] = first + CLOUD_PART_DETAILS;
+		if (app->welcome == 0)
+			controls[count++] = first + CLOUD_PART_DETAILS;
 		for (part = 0U; part < CLOUD_USES; part++) {
 			if ((account->offered & (1U << part)) != 0U)
 				controls[count++] = first + (int)part;
 		}
 	}
 
-	/* The services that can be added, and Mail. */
+	/* The services that can be added, and Mail (not in the Welcome). */
 	for (service = KL_ONLINE_SERVICE_MICROSOFT_WORK; service <= KL_ONLINE_SERVICE_APPLE; service++) {
-		if ((cloud->services & (1U << service)) != 0U)
+		addable = cloud_addable(app, service);
+		if (addable != 0)
 			controls[count++] = CLOUD_ADD_FIRST + (int)service;
 	}
-	controls[count++] = CLOUD_MAIL;
+	if (app->welcome == 0)
+		controls[count++] = CLOUD_MAIL;
 	return count;
 }
 

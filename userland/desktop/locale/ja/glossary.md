@@ -68,6 +68,8 @@ Esc).
 | Sound | サウンド | the page and the service |
 | Mute, Muted | 消音 | |
 | Storage | ストレージ | |
+| Online Accounts (the heading of the Cloud page) | 外部アカウント | |
+| Cloud (the page of Settings) | クラウド | named 「設定」の「クラウド」 in a sentence |
 | Battery | バッテリー | |
 | User, account | ユーザー, アカウント | |
 | Administrator | 管理者 | |

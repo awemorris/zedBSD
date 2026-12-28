@@ -8,9 +8,9 @@
 /*
  * The Welcome of Settings (ws164-p002, plan/ws164/phase001/phase.md
  * section 3): the steps a person takes at the first login of an account --
- * Welcome, Languages, Time zone, Display, Network, Look, Keys, Done -- in
- * Settings' window without its list of pages.  The Display, Network, Look,
- * Languages and Time zone steps are Settings' own pages' cards (the Display
+ * Welcome, Languages, Time zone, Display, Network, Accounts, Look, Keys,
+ * Done -- in Settings' window without its list of pages.  The Display,
+ * Network, Look, Languages and Time zone steps are Settings' own pages' cards (the Display
  * page's Scale card, applied at once; Wi-Fi when the machine has the radio,
  * else Ethernet; Wallpaper and Appearance; Languages; the Date & Time page's
  * Time zone card), whose controls work as they do there; Welcome, Keys and
@@ -19,7 +19,10 @@
  * pressed, not when the step is left.  The Display step
  * stands right after Welcome (the rest is then read at the size chosen) and
  * is left out when the desktop has no displays to tell or none offers a
- * choice of scale.  The Welcome step offers "Install to this PC" when the
+ * choice of scale.  The Accounts step draws the Cloud page's accounts and a
+ * row to add one for each service; it is left out until the list of the
+ * accounts has come and when no service can be added, and leaving it gives
+ * up a sign-in's popup.  The Welcome step offers "Install to this PC" when the
  * system runs from its install image (media.c), before the person sets
  * anything up in a system that is not going to be kept.  A bar at the foot of the page's pane holds a dot a
  * step, Back, and Next (on the last step "Start using" and the system's
@@ -64,7 +67,8 @@
 #define WELCOME_STEP_DONE	5
 #define WELCOME_STEP_DISPLAY	6
 #define WELCOME_STEP_TIMEZONE	7
-#define WELCOME_STEPS		8
+#define WELCOME_STEP_CLOUD	8
+#define WELCOME_STEPS		9
 
 /* The bar at the foot of the pane: its height, the dots' size and gap, the buttons' inset from its edges. */
 #define WELCOME_BAR		64
@@ -97,11 +101,11 @@
 #define WELCOME_LANG_COUNT	6
 
 /* The steps' words for the log and the tests, by step number. */
-static const char *const welcome_words[WELCOME_STEPS] = { "welcome", "network", "look", "languages", "keys", "done", "display", "timezone" };
+static const char *const welcome_words[WELCOME_STEPS] = { "welcome", "network", "look", "languages", "keys", "done", "display", "timezone", "cloud" };
 
-/* The order the steps are shown in (Language on first page, then Languages/Input and the Time zone, Display, Network, Look, Keys, Done). */
+/* The order the steps are shown in (Language on first page, then Languages/Input and the Time zone, Display, Network, Accounts, Look, Keys, Done). */
 static const int welcome_order[WELCOME_STEPS] = {
-	WELCOME_STEP_WELCOME, WELCOME_STEP_LANGUAGES, WELCOME_STEP_TIMEZONE, WELCOME_STEP_DISPLAY, WELCOME_STEP_NETWORK, WELCOME_STEP_LOOK, WELCOME_STEP_KEYS, WELCOME_STEP_DONE
+	WELCOME_STEP_WELCOME, WELCOME_STEP_LANGUAGES, WELCOME_STEP_TIMEZONE, WELCOME_STEP_DISPLAY, WELCOME_STEP_NETWORK, WELCOME_STEP_CLOUD, WELCOME_STEP_LOOK, WELCOME_STEP_KEYS, WELCOME_STEP_DONE
 };
 
 /* The Keys step: the desktop's main keys and what they do. */
@@ -128,7 +132,7 @@ static void welcome_finish(struct se_app *app, int skipped);
 static void welcome_name(const struct se_app *app, char *name, size_t size);
 static int welcome_lines(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const char *text, unsigned pixels, int bold, kl_color color, int most);
 static int welcome_network_note(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
-static int welcome_no_network(const struct se_app *app);
+static int welcome_accounts(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int skip_width);
 
 /*
  * Starts the Welcome at its first step: the list of pages goes, the
@@ -138,6 +142,11 @@ void
 se_welcome_start(
 	struct se_app *app)
 {
+	/* The accounts are asked for now, so their step knows whether it applies when it comes. */
+	se_cloud_dialog_end(app);
+	se_cloud_open(app);
+	app->cloud.focus = 0;
+
 	/* The first step, without the list. */
 	app->welcome = 1;
 	app->welcome_step = WELCOME_STEP_WELCOME;
@@ -191,6 +200,8 @@ se_welcome_draw(
 		y = welcome_header(app, canvas, x, top, width - skip_width - 16, title, summary);
 		y = welcome_network_note(app, canvas, x, y, width);
 		return page->draw(app, canvas, x, y + WELCOME_CARD_GAP, width);
+	case WELCOME_STEP_CLOUD:
+		return welcome_accounts(app, canvas, x, top, width, skip_width);
 	case WELCOME_STEP_LOOK:
 		/* The wallpaper, then the windows' look. */
 		y = welcome_header(app, canvas, x, top, width - skip_width - 16, "Choose your look", "A picture for the desktop, and how clear the windows are.");
@@ -452,8 +463,9 @@ se_welcome_install_failed(
 
 /*
  * Tells whether a step is shown now: all of them but Display, which needs a
- * display whose scale can be chosen, and Time zone, which only an
- * administrator of a desktop that administers the accounts can change.
+ * display whose scale can be chosen, Time zone, which only an administrator
+ * of a desktop that administers the accounts can change, and Accounts, which
+ * needs the list of the online accounts and a service that can be added.
  */
 static int
 welcome_applies(
@@ -461,6 +473,13 @@ welcome_applies(
 	int step)
 {
 	int administer;
+	int offered;
+
+	/* Accounts: once the list has come (never without the accounts) and a service can be added. */
+	if (step == WELCOME_STEP_CLOUD) {
+		offered = app->cloud.listing == SE_CLOUD_LISTED && app->cloud.services != 0U;
+		return offered;
+	}
 
 	/* Display: only with a choice of scale. */
 	if (step == WELCOME_STEP_DISPLAY)
@@ -524,6 +543,11 @@ welcome_go(
 	if (!app->welcome_files_failed && !app->welcome_unsaved)
 		app->welcome_message[0] = '\0';
 
+	/* A sign-in's popup is the Accounts step's: leaving it gives the sign-in up. */
+	if (app->welcome_step == WELCOME_STEP_CLOUD && step != WELCOME_STEP_CLOUD)
+		se_cloud_dialog_end(app);
+	app->cloud.focus = 0;
+
 	/* The step and its page. */
 	app->welcome_step = step;
 	app->page = (unsigned)welcome_page(app, step);
@@ -533,7 +557,7 @@ welcome_go(
 	se_log("WELCOME step=%d name=%s", step, welcome_words[step]);
 }
 
-/* Gives the page whose controls a step's are: Display, Wi-Fi or Ethernet, Appearance (with Wallpaper), Languages, Date & Time, else Home (none). */
+/* Gives the page whose controls a step's are: Display, Wi-Fi or Ethernet, Cloud, Appearance (with Wallpaper), Languages, Date & Time, else Home (none). */
 static int
 welcome_page(
 	const struct se_app *app,
@@ -545,6 +569,10 @@ welcome_page(
 			return SE_PAGE_WIFI;
 		return SE_PAGE_ETHERNET;
 	}
+
+	/* The accounts: the Cloud page's controls. */
+	if (step == WELCOME_STEP_CLOUD)
+		return SE_PAGE_CLOUD;
 
 	/* The display: the Display page's controls (its Scale card). */
 	if (step == WELCOME_STEP_DISPLAY)
@@ -672,6 +700,36 @@ welcome_display(
 
 	/* The edge below the card. */
 	return below;
+}
+
+/*
+ * Draws the Accounts step: its header, a line without a network (no service
+ * can be added then) and the accounts' cards.  Returns the edge below.
+ */
+static int
+welcome_accounts(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	int x,
+	int top,
+	int width,
+	int skip_width)
+{
+	int offline;
+	int y;
+
+	/* The header. */
+	y = welcome_header(app, canvas, x, top, width - skip_width - 16, "Add your accounts",
+			   "Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.");
+
+	/* Why Add is greyed. */
+	offline = se_welcome_offline(app);
+	if (offline != 0)
+		y = welcome_lines(app, canvas, x, y + WELCOME_CARD_GAP, width, kl_tr("Not connected to a network. You can add accounts later in Settings."),
+				  WELCOME_TEXT, 0, SE_COLOR_TEXT_SECONDARY, WELCOME_SUMMARY_LINES);
+
+	/* The accounts added and the services. */
+	return se_cloud_welcome_draw(app, canvas, x, y + WELCOME_CARD_GAP, width);
 }
 
 /* Draws the Keys step's card: a row a key; returns the edge below it. */
@@ -823,7 +881,7 @@ welcome_network_note(
 	}
 
 	/* No network at all: Next goes on without one. */
-	none = welcome_no_network(app);
+	none = se_welcome_offline(app);
 	if (none) {
 		bottom = welcome_lines(app, canvas, x, top + WELCOME_CARD_GAP, width,
 				       kl_tr("No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later."),
@@ -836,8 +894,8 @@ welcome_network_note(
 }
 
 /* Tells whether the machine has no network to join now: no Wi-Fi radio and no wired interface with its cable in. */
-static int
-welcome_no_network(
+int
+se_welcome_offline(
 	const struct se_app *app)
 {
 	const struct kl_network_link *link;
