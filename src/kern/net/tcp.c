@@ -17845,9 +17845,11 @@ tcp_input_fast(
 	if (facts->payload_length == 0)
 		return 0;
 
-	/* Only an ACK, at most with a PSH, and no AE bit (GRO merged only segments with these, a PSH on the last). */
+	/* Only an ACK, at most with a PSH (GRO merged only segments with these, a PSH on the last). */
 	if ((facts->flags & (uint8_t)~TCP_PSH) != TCP_ACK)
 		return 0;
+
+	/* Nor with the AE bit, which is in the data offset byte. */
 	if ((tcp->data_offset & TCP_AE_BIT) != 0)
 		return 0;
 
@@ -17855,6 +17857,8 @@ tcp_input_fast(
 	if (facts->header_length != sizeof(*tcp)) {
 		if (facts->header_length != sizeof(*tcp) + TCP_TIMESTAMP_BYTES)
 			return 0;
+
+		/* The usual layout of the timestamps. */
 		options = (const uint8_t *)(tcp + 1);
 		if (options[0] != TCP_OPTION_NOP ||
 		    options[1] != TCP_OPTION_NOP ||
@@ -18058,24 +18062,32 @@ tcp_input_fast_takes_locked(
 	int old;
 	int takes;
 
-	/* An established connection, accepted, with its file open and reading. */
+	/* An established connection. */
 	socket = &endpoint->tcp.inet.socket;
 	if (endpoint->tcp.state != TCP_ESTABLISHED)
 		return 0;
+
+	/* Accepted, and with its file open. */
 	if (endpoint->orphaned != 0 || endpoint->tcp.listener != NULL)
 		return 0;
+
+	/* Still reading. */
 	if (socket->read_shutdown != 0 || socket->lifecycle != SOCKET_OPEN)
 		return 0;
 
-	/* The next data in order, with nothing kept past a gap or to report. */
+	/* The next data in order. */
 	if (facts->sequence != endpoint->tcp.receive_next)
 		return 0;
+
+	/* With nothing kept past a gap, and no duplicate to report. */
 	if (endpoint->tcp.reorder_count != 0 || endpoint->tcp.dsack_pending != 0)
 		return 0;
 
-	/* It acknowledges what was, with nothing of this end's to send or out. */
+	/* It acknowledges what was acknowledged already. */
 	if (facts->acknowledgement != endpoint->tcp.send_unacknowledged)
 		return 0;
+
+	/* This end has nothing to send or out. */
 	if (endpoint->tcp.send_count != 0)
 		return 0;
 
@@ -18084,15 +18096,23 @@ tcp_input_fast_takes_locked(
 	if (window != endpoint->tcp.peer_window)
 		return 0;
 
-	/* No ECN, and no loss recovery or probe under way. */
+	/* No ECN. */
 	if (endpoint->tcp.ecn_on != TCP_ECN_STATE_NONE)
 		return 0;
+
+	/* No loss recovery under way. */
 	if (endpoint->tcp.recovery != 0 || endpoint->tcp.prr_on != 0)
 		return 0;
+
+	/* No F-RTO or tail loss probe waiting for its answer. */
 	if (endpoint->tcp.frto_state != 0 || endpoint->tcp.tlp_out != 0)
 		return 0;
+
+	/* No Limited Transmit, and no resend due at once. */
 	if (endpoint->tcp.limited_transmit != 0 || endpoint->tcp.retransmit_immediate != 0)
 		return 0;
+
+	/* No Eifel detection running. */
 	if (endpoint->tcp.eifel_state != TCP_EIFEL_NONE)
 		return 0;
 
@@ -18100,6 +18120,8 @@ tcp_input_fast_takes_locked(
 	if (endpoint->tcp.ts_on != 0) {
 		if (!facts->timestamped)
 			return 0;
+
+		/* An old duplicate is the long way's to refuse. */
 		old = tcp_paws_old_locked(endpoint, facts->timestamp, now);
 		if (old)
 			return 0;

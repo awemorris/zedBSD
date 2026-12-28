@@ -910,9 +910,11 @@ socket_enqueue_stream_locked(
 	/* The caller keeps the packet unless it is queued whole. */
 	*copied = 0;
 
-	/* Takes nothing on a closed socket or past the byte limit. */
+	/* Takes nothing on a closed socket. */
 	if (socket->lifecycle != SOCKET_OPEN)
 		return EPIPE;
+
+	/* Nor past the byte limit. */
 	if (packet->length > socket->receive_hiwat_bytes ||
 	    socket->receive_bytes > socket->receive_hiwat_bytes - packet->length)
 		return ENOBUFS;
@@ -994,9 +996,11 @@ socket_stream_takes_locked(
 {
 	size_t room;
 
-	/* Nothing on a closed socket or past the byte limit. */
+	/* Nothing on a closed socket. */
 	if (socket->lifecycle != SOCKET_OPEN)
 		return 0;
+
+	/* Nor past the byte limit. */
 	if (length > socket->receive_hiwat_bytes ||
 	    socket->receive_bytes > socket->receive_hiwat_bytes - length)
 		return 0;
@@ -1465,10 +1469,12 @@ socket_stream_tail_room_locked(
 	size_t used;
 	unsigned references;
 
-	/* No waiting packet, or one shared with another owner. */
+	/* No packet waits. */
 	tail = socket->receive_tail;
 	if (tail == NULL)
 		return 0;
+
+	/* One shared with another owner is not written to. */
 	references = refcount_load(&tail->refcount);
 	if (references != 1U)
 		return 0;
