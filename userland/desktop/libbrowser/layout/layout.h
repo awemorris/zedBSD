@@ -481,6 +481,9 @@ struct layout_svg_fo {
 	/* The rectangle's x, y, width and height from the element's computed style, and the zoom they are under. */
 	struct css_length geometry[4];
 	float zoom;
+	/* Written by the layout of the svg: the rectangle and the viewport its percentages are of, in user units. */
+	float rect[4];
+	float view[2];
 	const struct layout_svg_fo_step *step;
 	struct css_transform_op op;
 	int cover;

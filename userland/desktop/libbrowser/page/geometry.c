@@ -2376,7 +2376,8 @@ geometry_computed_style(
 	box = NULL;
 	if (laid_out && !css_animation_is_off())
 		box = geometry_first_box(page, &element->node);
-	if (box != NULL) {
+	/* A foreignObject's box has a style made to place it, which is not the element's: it takes the cascade's. */
+	if (box != NULL && box->svg_fo == NULL) {
 		*style = box->split_style != NULL ? *box->split_style : *box->style;
 		return 0;
 	}
@@ -2385,6 +2386,10 @@ geometry_computed_style(
 	error = geometry_cascade(page, element, style, NULL);
 	if (error != 0)
 		return error;
+
+	/* A foreignObject is a block, as its box is (its own display stays when it asks for none). */
+	if (box != NULL && box->svg_fo != NULL && style->display == CSS_DISPLAY_INLINE)
+		style->display = CSS_DISPLAY_BLOCK;
 
 	/* Succeeded: the style. */
 	return 0;
@@ -3332,6 +3337,7 @@ geometry_tree_box_layout(
 	int block;
 	int fixed;
 	int held;
+	int index;
 
 	/* A block's own border box differs from the union of ordinary inline fragments. */
 	own = geometry_own_place(first);
@@ -3376,6 +3382,15 @@ geometry_tree_box_layout(
 
 	/* How far transforms and scrolling moved it. */
 	geometry_box_moved(first, box);
+
+	/* A foreignObject's box is placed by its svg, whose viewport its own computed values are of. */
+	if (first != NULL && first->svg_fo != NULL) {
+		box->svg_known = 1;
+		for (index = 0; index < 4; index++)
+			box->svg_box[index] = (double)first->svg_fo->rect[index];
+		box->svg_view[0] = (double)first->svg_fo->view[0];
+		box->svg_view[1] = (double)first->svg_fo->view[1];
+	}
 
 	/* The first box: a block (or a replaced or atomic box) has a client area and borders, an inline box (one cut around its blocks too) not. */
 	block = 0;

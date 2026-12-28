@@ -420,7 +420,10 @@ static int computed_write_used(const struct css_style *style, const struct bind_
 static int computed_write_keyword(const struct css_style *style, int property, struct wb_units *out);
 static int computed_write_transform(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
 static int computed_write_origin(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
+static int computed_write_svg(const struct dom_element *element, const struct css_style *style, const struct bind_box *box, int property, struct wb_units *out, int *handled);
 static int computed_write_pair(const struct css_length *pair, struct wb_units *out);
+static int computed_write_origin_depth(const struct css_style *style, struct wb_units *out);
+static int computed_write_matrix(const double *matrix, struct wb_units *out);
 static int computed_overflow_axis(int own, int other);
 /* The zoom the style being written was laid out in (lengths are reported without it); each thread's own, as above. */
 static PORTABLE_THREAD_LOCAL float computed_zoom = 1.0f;
@@ -3112,8 +3115,6 @@ computed_write(
 	} else if (layout_bound && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LETTER && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LINE &&
 	    computed_pseudo != CSS_PSEUDO_ELEMENT_MARKER && window->host.node_box != NULL) {
 		found = window->host.node_box(window->host.context, &element->node, &box);
-		if (box.svg_known)
-			found = 0;
 	}
 
 	/*
@@ -3127,6 +3128,16 @@ computed_write(
 			free(style);
 			return computed_pixels(0.0, out);
 		}
+	}
+
+	/* What an svg places has its sizes and its transform against the svg's viewport. */
+	error = 0;
+	handled = 0;
+	if (computed_pseudo == 0)
+		error = computed_write_svg(element, style, &box, property, out, &handled);
+	if (error != 0 || handled) {
+		free(style);
+		return error;
 	}
 
 	/* Serialize the ordinary resolved value before releasing its style copy. */
@@ -3806,6 +3817,98 @@ computed_write_used(
 
 	/* Succeeded: the value is written. */
 	return 0;
+}
+
+/*
+ * Writes the width, height, transform or transform-origin of an element inside
+ * an svg against the svg's viewport, which box gives (svg_known): a percentage
+ * of a rect's, an image's or a foreignObject's size is of it, auto is 0, and a
+ * transform is a matrix with no box of its own, its percentages of the viewport
+ * or, for another transform-box, of the element's bounding box.  handled stays
+ * 0 for every other case, which writes its ordinary value.
+ */
+static int
+computed_write_svg(
+	const struct dom_element *element,
+	const struct css_style *style,
+	const struct bind_box *box,
+	int property,
+	struct wb_units *out,
+	int *handled)
+{
+	const struct dom_node *parent;
+	const struct css_length *length;
+	const struct css_length *origin;
+	double matrix[16];
+	double width;
+	double height;
+	double basis;
+	double value;
+	int sized;
+	int relative;
+	int axis;
+	int error;
+
+	/* Only an element inside another SVG element, not the outermost svg, whose viewport is known. */
+	parent = element->node.parent;
+	if (element->ns != DOM_NS_SVG || parent == NULL || parent->type != DOM_ELEMENT ||
+	    ((const struct dom_element *)parent)->ns != DOM_NS_SVG || !box->svg_known)
+		return 0;
+
+	/* The width and height of the shapes that take them as CSS properties. */
+	if (property == COMPUTED_WIDTH || property == COMPUTED_HEIGHT) {
+		sized = vm_string_equal_ascii(element->local_name, "rect") ||
+		    vm_string_equal_ascii(element->local_name, "image") ||
+		    element->tag == DOM_TAG_FOREIGNOBJECT;
+		if (!sized)
+			return 0;
+		length = property == COMPUTED_WIDTH ? &style->width : &style->height;
+		basis = property == COMPUTED_WIDTH ? box->svg_view[0] : box->svg_view[1];
+		relative = css_length_relative(length);
+		if (length->unit != CSS_UNIT_AUTO && length->unit != CSS_UNIT_PX && !relative)
+			return 0;
+		value = 0.0;
+		if (length->unit != CSS_UNIT_AUTO)
+			value = (double)css_length_at(length, (float)(basis * computed_zoom));
+		if (value < 0.0)
+			value = 0.0;
+		*handled = 1;
+		return computed_pixels(value, out);
+	}
+	if (property != COMPUTED_TRANSFORM && property != COMPUTED_TRANSFORM_ORIGIN)
+		return 0;
+	if (property == COMPUTED_TRANSFORM && !style->transform_set)
+		return 0;
+
+	/* What the percentages are of, in the style's lengths. */
+	width = box->svg_view[0];
+	height = box->svg_view[1];
+	if (style->transform_box != CSS_TRANSFORM_BOX_VIEW) {
+		width = box->svg_box[2];
+		height = box->svg_box[3];
+	}
+	width *= computed_zoom;
+	height *= computed_zoom;
+	*handled = 1;
+	if (property == COMPUTED_TRANSFORM) {
+		css_transform_list_matrix3d(style->transform_ops, style->transform_op_count, (float)width, (float)height, matrix);
+		error = computed_write_matrix(matrix, out);
+		if (error == 0)
+			error = computed_ascii(")", out);
+		return error;
+	}
+	error = 0;
+	for (axis = 0; error == 0 && axis < 2; axis++) {
+		origin = &style->transform_origin[axis];
+		value = origin->value;
+		if (origin->unit == CSS_UNIT_PERCENT)
+			value = origin->value * (axis == 0 ? width : height) / 100.0 + origin->offset;
+		if (axis != 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_pixels(value, out);
+	}
+	return error != 0 ? error : computed_write_origin_depth(style, out);
 }
 
 /* Writes two computed lengths (a position's x and y) with a space between them. */

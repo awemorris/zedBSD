@@ -154,3 +154,9 @@ since a computed style may be a scratch one that the next element overwrites.
 A picture that was drawn is drawn again when the digest of the lengths changes
 (`svg_hash_paint`).  Only a `foreignObject` has a layout box of its own; its box
 takes the same lengths from its style (`layout_svg_foreign_style`).
+
+An element inside an svg has no layout box.  For a script, its rectangle is
+where the picture puts it: only the elements from the svg down to it are styled
+and transformed, and its bounding box is mapped into the svg's box
+(`page_svg_element_place`).  Its computed width, height and transform are taken
+against the same viewport.
