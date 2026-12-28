@@ -979,8 +979,8 @@ static int environment_navigation_number(const struct environment_timeline *time
 static int environment_record_make(struct environment_timeline *timeline, const char *name, const struct vm_native_operations *brand, struct vm_object **record);
 static int environment_timeline_clear(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, int kind, vm_value *result);
 static int environment_detail_clone(struct vm_realm *realm, const struct bind_window *window, vm_value detail, vm_value *result);
-static int environment_measure_options(struct vm_realm *realm, vm_value options, struct vm_cell **roots, vm_value *detail, int *has_duration, double *duration, vm_value *end, vm_value *start);
-static int environment_measure_mark(struct vm_realm *realm, vm_value value, struct vm_cell **root, vm_value *mark);
+static int environment_measure_options(struct vm_realm *realm, vm_value options, vm_value *detail, int *has_duration, double *duration, vm_value *end, vm_value *start);
+static int environment_measure_mark(struct vm_realm *realm, vm_value value, vm_value *mark);
 static int environment_measure_time(struct vm_realm *realm, const struct environment_timeline *timeline, const struct vm_string *measure, vm_value value, double *time);
 static int environment_measure_legacy(struct vm_realm *realm, const struct environment_timeline *timeline, size_t index, double *time);
 static int environment_measure_throw(struct vm_realm *realm, const char *exception, const char *before, const struct vm_string *name, const char *after);
@@ -2613,9 +2613,7 @@ environment_part_accessor(
 	struct vm_accessor *accessor;
 	char getter_name[80];
 	char setter_name[80];
-	struct vm_cell *roots[3];
 	vm_value set_value;
-	unsigned registered;
 	struct vm_function *made;
 	vm_value object_value;
 	size_t mark;
@@ -2634,12 +2632,6 @@ environment_part_accessor(
 		return vm_pin_return(realm->heap, mark, error);
 	function = vm_value_cell(made);
 	vm_function_of(function)->data = vm_value_int32(part);
-	roots[0] = vm_value_as_cell(function);
-	registered = 0U;
-	error = vm_heap_add_root(realm->heap, &roots[0]);
-	if (error != 0)
-		return vm_pin_return(realm->heap, mark, error);
-	registered++;
 
 	/* A second function allocation must retain the first until publication. */
 	set_value = VM_VALUE_UNDEFINED;
@@ -2647,36 +2639,20 @@ environment_part_accessor(
 		snprintf(setter_name, sizeof(setter_name), "set %s", name);
 		error = js_builtin_function(realm, setter_name, 1, setter, NULL, &set_function);
 		if (error != 0)
-			goto cleanup;
-		roots[1] = &set_function->object.cell;
-		error = vm_heap_add_root(realm->heap, &roots[1]);
-		if (error != 0)
-			goto cleanup;
-		registered++;
+			return vm_pin_return(realm->heap, mark, error);
 		set_value = vm_value_cell(set_function);
 	}
 
 	/* The accessor, with a setter only when this part changes. */
 	accessor = vm_accessor_create(realm->heap, function, set_value);
-	if (accessor == NULL) {
-		error = ENOMEM;
-		goto cleanup;
-	}
-	roots[registered] = &accessor->cell;
-	error = vm_heap_add_root(realm->heap, &roots[registered]);
-	if (error != 0)
-		goto cleanup;
-	registered++;
+	if (accessor == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	error = js_builtin_value(realm, vm_object_of(object_value), name, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
-
-cleanup:
-	while (registered > 0U) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: the accessor is defined. */
-	return vm_pin_return(realm->heap, mark, error);
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Makes a new empty array (a list with nothing in it). */
@@ -6983,11 +6959,11 @@ environment_performance_measure(
 	second = js_argument(args, count, 1);
 	is_object = vm_value_is_object(second);
 	if (is_object) {
-		status = environment_measure_options(realm, second, &roots[1], &detail, &has_duration, &duration, &end_value, &start_value);
+		status = environment_measure_options(realm, second, &detail, &has_duration, &duration, &end_value, &start_value);
 		if (status != 0)
 			goto cleanup;
 	} else if (second != VM_VALUE_UNDEFINED && second != VM_VALUE_NULL) {
-		status = environment_measure_mark(realm, second, &roots[4], &start_mark);
+		status = environment_measure_mark(realm, second, &start_mark);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -6995,7 +6971,7 @@ environment_performance_measure(
 	/* The end mark's name, when given. */
 	third = js_argument(args, count, 2);
 	if (third != VM_VALUE_UNDEFINED) {
-		status = environment_measure_mark(realm, third, &roots[5], &end_mark);
+		status = environment_measure_mark(realm, third, &end_mark);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -7105,15 +7081,13 @@ cleanup:
 
 /*
  * Reads a PerformanceMeasureOptions in the order WebIDL converts it (detail,
- * duration, end, start), keeping what it reads in roots[0] to roots[2].  end
- * and start are a number or the name of a mark; a member that is not given
- * stays undefined.
+ * duration, end, start) into caller-pinned slots.  end and start are a number
+ * or the name of a mark; a member that is not given stays undefined.
  */
 static int
 environment_measure_options(
 	struct vm_realm *realm,
 	vm_value options,
-	struct vm_cell **roots,
 	vm_value *detail,
 	int *has_duration,
 	double *duration,
@@ -7143,16 +7117,12 @@ environment_measure_options(
 	status = bind_get_option(realm, options, "detail", &present, detail);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
-	if (vm_value_is_cell(*detail))
-		roots[0] = vm_value_as_cell(*detail);
 
 	/* The duration, a finite number. */
 	status = bind_get_option(realm, options, "duration", &present, &value);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 	if (present) {
-		if (vm_value_is_cell(value))
-			roots[1] = vm_value_as_cell(value);
 		status = vm_to_number(realm, value, duration);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
@@ -7183,9 +7153,7 @@ environment_measure_options(
 			*member = value;
 			continue;
 		}
-		if (vm_value_is_cell(value))
-			roots[1U + index] = vm_value_as_cell(value);
-		status = environment_measure_mark(realm, value, &roots[1U + index], member);
+		status = environment_measure_mark(realm, value, member);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 	}
@@ -7194,12 +7162,11 @@ environment_measure_options(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
-/* Converts a value to the name of a mark, kept in the root. */
+/* Converts a value to the name of a mark, written into the caller-pinned slot. */
 static int
 environment_measure_mark(
 	struct vm_realm *realm,
 	vm_value value,
-	struct vm_cell **root,
 	vm_value *mark)
 {
 	struct vm_string *name;
@@ -7209,7 +7176,6 @@ environment_measure_mark(
 	status = vm_to_string(realm, value, &name);
 	if (status != 0)
 		return status;
-	*root = &name->cell;
 	*mark = vm_value_cell(name);
 
 	/* Succeeded: the name stands for the moment. */
@@ -7780,7 +7746,6 @@ environment_image_construct(
 	struct vm_string *value;
 	struct vm_object *object;
 	struct vm_object *prototype;
-	struct vm_cell *root;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -7824,16 +7789,11 @@ environment_image_construct(
 	status = bind_wrap(window, &element->node, result);
 	if (status != 0)
 		return status;
-	root = vm_value_as_cell(*result);
-	status = vm_heap_add_root(realm->heap, &root);
-	if (status != 0)
-		return status;
-	object = vm_object_now((struct vm_object *)root);
+	object = vm_object_of(*result);
 	status = vm_construct_prototype(realm, realm->new_target, vm_object_prototype(object), &prototype);
-	object = vm_object_now((struct vm_object *)root);
-	vm_heap_remove_root(realm->heap, &root);
 	if (status != 0)
 		return status;
+	object = vm_object_of(*result);
 	vm_object_put_prototype(realm->heap, object, prototype);
 	*result = vm_value_cell(&object->cell);
 
@@ -7960,11 +7920,10 @@ environment_option_construct(
 	/* Its object, with new.target's prototype when subclassed. */
 	status = bind_wrap(window, &element->node, result);
 	if (status == 0) {
-		roots[0] = vm_value_as_cell(*result);
-		object = vm_object_now((struct vm_object *)roots[0]);
+		object = vm_object_of(*result);
 		status = vm_construct_prototype(realm, realm->new_target, vm_object_prototype(object), &prototype);
 		if (status == 0) {
-			object = vm_object_now((struct vm_object *)roots[0]);
+			object = vm_object_of(*result);
 			vm_object_put_prototype(realm->heap, object, prototype);
 			*result = vm_value_cell(&object->cell);
 		}
@@ -9774,6 +9733,7 @@ environment_layout_deliver(
 {
 	struct vm_incumbent_saved saved;
 	struct vm_realm *realm;
+	struct vm_realm *incumbent;
 	struct vm_cell *root;
 	vm_value arguments[2];
 	vm_value array;
@@ -9803,10 +9763,11 @@ environment_layout_deliver(
 	/* The callback gets the entries and the observer, which is its this; the script that made the observer is the incumbent. */
 	arguments[0] = array;
 	arguments[1] = vm_value_cell(observer->wrapper);
-	if (observer->incumbent != NULL)
-		vm_incumbent_enter(realm->heap, observer->incumbent, &saved);
+	incumbent = observer->incumbent;
+	if (incumbent != NULL)
+		vm_incumbent_enter(realm->heap, incumbent, &saved);
 	status = vm_call(realm, observer->callback, arguments[1], arguments, 2, &ignored);
-	if (observer->incumbent != NULL)
+	if (incumbent != NULL)
 		vm_incumbent_leave(realm->heap, &saved);
 	vm_heap_remove_root(realm->heap, &root);
 
@@ -11839,6 +11800,7 @@ environment_performance_dispatch(
 	vm_value snapshot;
 	vm_value list;
 	vm_value wrapper;
+	struct vm_realm *incumbent;
 	struct vm_incumbent_saved saved;
 	vm_value callback_args[3];
 	vm_value returned;
@@ -11944,10 +11906,11 @@ environment_performance_dispatch(
 		callback_args[0] = list;
 		callback_args[1] = wrapper;
 		callback_args[2] = options;
-		if (observer->incumbent != NULL)
-			vm_incumbent_enter(realm->heap, observer->incumbent, &saved);
+		incumbent = observer->incumbent;
+		if (incumbent != NULL)
+			vm_incumbent_enter(realm->heap, incumbent, &saved);
 		status = vm_call(realm, observer->callback, wrapper, callback_args, 3U, &returned);
-		if (observer->incumbent != NULL)
+		if (incumbent != NULL)
 			vm_incumbent_leave(realm->heap, &saved);
 		status = bind_callback_status(window, status, "a PerformanceObserver");
 

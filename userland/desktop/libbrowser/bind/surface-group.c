@@ -483,9 +483,8 @@ surface_group_forward(
 
 /*
  * Calls a function with *first (when first is not NULL) and then the
- * arguments.  A longer list than the C stack's is allocated: the arguments it
- * copies stay where the caller keeps them, so a collection that runs during
- * the call pins the cells they refer to and the copies stay right.
+ * arguments.  A longer list than the C stack's is allocated, and whichever
+ * buffer holds the arguments is pinned across the call.
  */
 static int
 surface_group_run(
@@ -496,13 +495,14 @@ surface_group_run(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_pin_vector pin;
 	vm_value fixed[SURFACE_GROUP_ARGUMENTS];
 	vm_value *list;
+	size_t filled;
 	unsigned total;
 	unsigned index;
 	unsigned offset;
 	size_t mark;
-	size_t slot;
 	int error;
 
 	/* The list's length: the arguments and the first value. */
@@ -513,18 +513,12 @@ surface_group_run(
 		return ENOMEM;
 	total = count + offset;
 
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(realm->heap);
-	for (slot = 0; slot < SURFACE_GROUP_ARGUMENTS; slot++)
-		fixed[slot] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(realm->heap, fixed, SURFACE_GROUP_ARGUMENTS);
-
 	/* Takes the C stack's list, or allocates one that is long enough. */
 	list = fixed;
 	if (total > SURFACE_GROUP_ARGUMENTS) {
 		list = malloc((size_t)total * sizeof(*list));
 		if (list == NULL)
-			return vm_pin_return(realm->heap, mark, ENOMEM);
+			return ENOMEM;
 	}
 
 	/* The first value and the arguments, in order. */
@@ -533,15 +527,20 @@ surface_group_run(
 	for (index = 0; index < count; index++)
 		list[offset + index] = args[index];
 
-	/* Calls the function with the list. */
+	/* Pins the argument list across the call and clears the pin before freeing. */
+	filled = (size_t)total;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_vector(realm->heap, &pin, &list, &filled);
 	error = vm_call(realm, function, VM_VALUE_UNDEFINED, list, total, result);
+	filled = 0U;
+	vm_pin_leave(realm->heap, mark);
 	if (list != fixed)
 		free(list);
 	if (error != 0)
-		return vm_pin_return(realm->heap, mark, error);
+		return error;
 
 	/* Succeeded: the function's result. */
-	return vm_pin_return(realm->heap, mark, 0);
+	return 0;
 }
 
 /*

@@ -118,15 +118,15 @@ js_builtin_install_iterator(
 		return vm_pin_return(realm->heap, mark, error);
 	realm->intrinsics[VM_INTRINSIC_STRING_ITERATOR_PROTOTYPE] = prototype;
 	realm->intrinsics[VM_INTRINSIC_STRING_ITERATOR_NEXT] = &function->object;
-	error = iterator_family_prototype(realm, vm_object_of(iterator_prototype), "Map Iterator", iterator_map_next, &prototype, NULL);
+	error = iterator_family_prototype(realm, vm_object_of(iterator_prototype), "Map Iterator", iterator_map_next, &prototype, &function);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 	realm->intrinsics[VM_INTRINSIC_MAP_ITERATOR_PROTOTYPE] = prototype;
-	error = iterator_family_prototype(realm, vm_object_of(iterator_prototype), "Set Iterator", iterator_set_next, &prototype, NULL);
+	error = iterator_family_prototype(realm, vm_object_of(iterator_prototype), "Set Iterator", iterator_set_next, &prototype, &function);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 	realm->intrinsics[VM_INTRINSIC_SET_ITERATOR_PROTOTYPE] = prototype;
-	error = iterator_family_prototype(realm, vm_object_of(iterator_prototype), "RegExp String Iterator", iterator_regexp_string_next, &prototype, NULL);
+	error = iterator_family_prototype(realm, vm_object_of(iterator_prototype), "RegExp String Iterator", iterator_regexp_string_next, &prototype, &function);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 	realm->intrinsics[VM_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE] = prototype;
@@ -773,10 +773,9 @@ iterator_family_prototype(
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
-	/* Succeeded: the prototype, and its next for a caller that keeps it. */
-	*prototype = vm_object_now(vm_object_of(made));
-	if (next_function != NULL)
-		*next_function = vm_function_now(vm_function_of(function));
+	/* Succeeded: the prototype and its next method. */
+	*prototype = vm_object_of(made);
+	*next_function = vm_function_of(function);
 	return vm_pin_return(realm->heap, mark, 0);
 }
 

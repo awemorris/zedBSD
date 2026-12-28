@@ -337,9 +337,9 @@ static int mutation_observer_of(struct vm_realm *realm, vm_value receiver, struc
 static struct bind_window *mutation_window_for(struct vm_realm *realm, struct dom_node *node);
 static int mutation_record_list(struct vm_realm *realm, struct mutation_record *record, int removed, vm_value *result);
 static int mutation_observe(struct mutation_observer *observer, struct dom_node *node, const struct mutation_settings *settings);
-static int mutation_options(struct vm_realm *realm, vm_value options, struct mutation_settings *settings, struct vm_cell **filter);
+static int mutation_options(struct vm_realm *realm, vm_value options, struct mutation_settings *settings, vm_value *filter);
 static int mutation_boolean(struct vm_realm *realm, vm_value options, const char *name, int *present, int *enabled);
-static int mutation_filter(struct vm_realm *realm, vm_value source, struct vm_cell **filter);
+static int mutation_filter(struct vm_realm *realm, vm_value source, vm_value *filter);
 static int mutation_compare_priority(const void *left, const void *right);
 static int mutation_notify(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int mutation_notify_queue(struct bind_window *window);
@@ -709,20 +709,17 @@ bind_mutation_custom(
 	struct bind_window *window;
 	vm_value source;
 	vm_value array;
-	struct vm_cell *roots[3];
 	vm_value member;
-	vm_value made;
 	uint32_t index;
-	unsigned registered;
 	size_t mark;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &array);
-	vm_pin_local(realm->heap, &made);
 	vm_pin_argument(realm->heap, &names);
 	vm_pin_local(realm->heap, &source);
+	array = VM_VALUE_EMPTY;
 	source = VM_VALUE_EMPTY;
 
 	/* Only a MutationObserver of a window that still takes records. */
@@ -734,7 +731,6 @@ bind_mutation_custom(
 		return vm_pin_return(realm->heap, mark, 0);
 
 	/* The names are a dense array of strings, or nothing. */
-	source = VM_VALUE_EMPTY;
 	if (names != VM_VALUE_NULL && names != VM_VALUE_UNDEFINED) {
 		if (!vm_value_is_object(names)) {
 			status = vm_throw_type_error(realm, "The custom element attribute names are not an array.");
@@ -747,61 +743,32 @@ bind_mutation_custom(
 		}
 	}
 
-	/* The observer, the names and their copy stay alive while the copy is made (making it may collect). */
-	memset(roots, 0, sizeof(roots));
-	roots[0] = &observer->cell;
-	if (source != VM_VALUE_EMPTY)
-		roots[1] = vm_value_as_cell(source);
-	registered = 0;
-	status = 0;
-	for (index = 0; index < 3U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			break;
-		registered++;
-	}
-
 	/* The names are copied (as observe copies attributeFilter), each checked to be a string. */
-	if (status == 0 && source != VM_VALUE_EMPTY) {
-		do {
-			status = js_builtin_array(realm, NULL, 0, &made);
-			if (status != 0)
-				break;
-			roots[2] = vm_value_as_cell(made);
-			array = vm_value_cell(vm_object_of(vm_value_cell(roots[2])));
-			for (index = 0; index < vm_object_now(vm_object_of(source))->length; index++) {
-				member = index < vm_object_now(vm_object_of(source))->element_capacity ? vm_object_elements(vm_object_now(vm_object_of(source)))[index] : VM_VALUE_EMPTY;
-				if (member == VM_VALUE_EMPTY || !vm_value_is_string(member)) {
-					status = vm_throw_type_error(realm, "A custom element attribute name is not a string.");
-					break;
-				}
-				if (index > INT32_MAX) {
-					status = EOVERFLOW;
-					break;
-				}
-				status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)index), member, VM_PROPERTY_DEFAULT);
-				if (status != 0)
-					break;
+	status = 0;
+	if (source != VM_VALUE_EMPTY) {
+		status = js_builtin_array(realm, NULL, 0, &array);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+		for (index = 0; index < vm_object_of(source)->length; index++) {
+			member = index < vm_object_of(source)->element_capacity ? vm_object_elements(vm_object_of(source))[index] : VM_VALUE_EMPTY;
+			if (member == VM_VALUE_EMPTY || !vm_value_is_string(member)) {
+				status = vm_throw_type_error(realm, "A custom element attribute name is not a string.");
+				return vm_pin_return(realm->heap, mark, status);
 			}
-		} while (0);
+			if (index > INT32_MAX)
+				return vm_pin_return(realm->heap, mark, EOVERFLOW);
+			status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)index), member, VM_PROPERTY_DEFAULT);
+			if (status != 0)
+				return vm_pin_return(realm->heap, mark, status);
+		}
 	}
 
 	/* The window's custom elements report to the observer only once the copy is whole. */
-	if (status == 0) {
-		window->custom_observer = &observer->cell;
-		observer->custom = 1;
-		window->custom_names = roots[2];
-	}
-
-	/* Every temporary root is retired before this call returns. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* Conversion and allocation failures keep their status. */
-	if (status != 0)
-		return vm_pin_return(realm->heap, mark, status);
+	window->custom_observer = &observer->cell;
+	observer->custom = 1;
+	window->custom_names = NULL;
+	if (array != VM_VALUE_EMPTY)
+		window->custom_names = &vm_object_of(array)->cell;
 
 	/* Succeeded: the window's custom elements report to the observer. */
 	return vm_pin_return(realm->heap, mark, 0);
@@ -1343,6 +1310,7 @@ mutation_notify(
 	vm_value *result)
 {
 	struct vm_incumbent_saved saved;
+	struct vm_realm *incumbent;
 	struct bind_mutation_agent *agent;
 	struct bind_window *window;
 	struct bind_window *owner;
@@ -1448,10 +1416,11 @@ mutation_notify(
 		 */
 		arguments[0] = array;
 		arguments[1] = vm_value_cell(observer->wrapper);
-		if (observer->incumbent != NULL)
-			vm_incumbent_enter(realm->heap, observer->incumbent, &saved);
+		incumbent = observer->incumbent;
+		if (incumbent != NULL)
+			vm_incumbent_enter(realm->heap, incumbent, &saved);
 		status = vm_call(callback->realm, observer->callback, arguments[1], arguments, 2, &ignored);
-		if (observer->incumbent != NULL)
+		if (incumbent != NULL)
 			vm_incumbent_leave(realm->heap, &saved);
 		vm_heap_remove_root(realm->heap, &array_root);
 
@@ -3000,12 +2969,13 @@ mutation_observer_observe(
 	struct mutation_observer *observer;
 	struct mutation_settings settings;
 	struct dom_node *node;
-	struct vm_cell *roots[4];
 	vm_value target;
 	vm_value options;
-	unsigned index;
-	unsigned registered;
+	vm_value filter;
 	int status;
+
+	/* Keeps the copied attribute filter array alive while later option getters run. */
+	vm_pin_local(realm->heap, &filter);
 
 	/* Reject a borrowed receiver before running any option getter. */
 	*result = VM_VALUE_UNDEFINED;
@@ -3019,37 +2989,13 @@ mutation_observer_observe(
 	if (node == NULL)
 		return vm_throw_type_error(realm, "The observation target is not a Node.");
 
-	/* Getter and iterator calls keep the target, the dictionary, the unpublished filter and the observer alive. */
+	/* An invalid dictionary changes nothing: the options are read before any registration is touched. */
 	options = js_argument(args, count, 1);
 	memset(&settings, 0, sizeof(settings));
-	memset(roots, 0, sizeof(roots));
-	roots[0] = vm_value_as_cell(target);
-	if (vm_value_is_cell(options))
-		roots[1] = vm_value_as_cell(options);
-	roots[3] = &observer->cell;
-	registered = 0;
-	status = 0;
-	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			break;
-		registered++;
-	}
-
-	/* An invalid dictionary changes nothing: the options are read before any registration is touched. */
-	if (status == 0) {
-		status = mutation_options(realm, options, &settings, &roots[2]);
-		if (status == 0)
-			status = mutation_observe(observer, node, &settings);
-	}
-
-	/* Every temporary root is retired before this call returns. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* Conversion, allocation and property failures keep their status. */
+	status = mutation_options(realm, options, &settings, &filter);
+	if (status != 0)
+		return status;
+	status = mutation_observe(observer, node, &settings);
 	if (status != 0)
 		return status;
 
@@ -3206,7 +3152,7 @@ mutation_options(
 	struct vm_realm *realm,
 	vm_value options,
 	struct mutation_settings *settings,
-	struct vm_cell **filter)
+	vm_value *filter)
 {
 	vm_value value;
 	int filter_present;
@@ -3321,7 +3267,7 @@ mutation_options(
 	/* Succeeded: every flag is valid and the caller still roots the copied sequence. */
 	settings->attribute_filter = NULL;
 	if (filter_present)
-		settings->attribute_filter = *filter;
+		settings->attribute_filter = &vm_object_of(*filter)->cell;
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
@@ -3361,18 +3307,14 @@ static int
 mutation_filter(
 	struct vm_realm *realm,
 	vm_value source,
-	struct vm_cell **filter)
+	vm_value *filter)
 {
-	struct vm_cell *roots[4];
 	vm_value array;
 	struct vm_string *name;
 	vm_value iterator;
 	vm_value member;
-	vm_value made;
-	unsigned index;
-	unsigned registered;
+	uint32_t length;
 	int object;
-	int cell;
 	int done;
 	size_t mark;
 	int status;
@@ -3384,82 +3326,46 @@ mutation_filter(
 		return status;
 	}
 
-	/* The source, iterator, yielded value and converted string survive callbacks. */
-	memset(roots, 0, sizeof(roots));
-	roots[0] = vm_value_as_cell(source);
-	registered = 0;
-	status = 0;
-	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			break;
-		registered++;
-	}
-
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &array);
 	vm_pin_local(realm->heap, &iterator);
-	vm_pin_local(realm->heap, &made);
 	vm_pin_local(realm->heap, &member);
 
 	/* Conversion publishes only a private caller-rooted array, never the original sequence. */
-	if (status == 0) {
-		do {
-			status = vm_iter_start(realm, source, &iterator);
-			if (status != 0)
-				break;
-			roots[1] = vm_value_as_cell(iterator);
-
-			/* The copied sequence becomes rooted before converting its first member. */
-			status = js_builtin_array(realm, NULL, 0, &made);
-			if (status != 0)
-				break;
-			*filter = vm_value_as_cell(made);
-			array = vm_value_cell((struct vm_object *)*filter);
-
-			/* Each member becomes a string before the next observable iterator step. */
-			for (;;) {
-				roots[2] = NULL;
-				roots[3] = NULL;
-				status = vm_iter_next(realm, iterator, &member, &done);
-				if (status != 0 || done)
-					break;
-				cell = vm_value_is_cell(member);
-				if (cell)
-					roots[2] = vm_value_as_cell(member);
-
-				/* A user conversion may allocate, mutate the original sequence, or throw. */
-				status = vm_to_string(realm, member, &name);
-				if (status != 0)
-					break;
-				roots[3] = &name->cell;
-
-				/* The private array uses the VM's bounded integer-index representation. */
-				if (vm_object_now(vm_object_of(array))->length > INT32_MAX) {
-					status = EOVERFLOW;
-					break;
-				}
-
-				/* Store the converted string, not the original mutable member. */
-				status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)vm_object_now(vm_object_of(array))->length), vm_value_cell(name), VM_PROPERTY_DEFAULT);
-				if (status != 0)
-					break;
-			}
-		} while (0);
-	}
-
-	/* Every root has stable storage until the iteration or conversion has ended. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* Preserve conversion, iteration and allocation failures precisely. */
+	status = vm_iter_start(realm, source, &iterator);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = js_builtin_array(realm, NULL, 0, &array);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
+	/* Each member becomes a string before the next observable iterator step. */
+	for (;;) {
+		status = vm_iter_next(realm, iterator, &member, &done);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+		if (done)
+			break;
+
+		/* A user conversion may allocate, mutate the original sequence, or throw. */
+		status = vm_to_string(realm, member, &name);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+
+		/* The private array uses the VM's bounded integer-index representation. */
+		length = vm_object_of(array)->length;
+		if (length > INT32_MAX)
+			return vm_pin_return(realm->heap, mark, EOVERFLOW);
+
+		/* Store the converted string, not the original mutable member. */
+		status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32((int32_t)length), vm_value_cell(name), VM_PROPERTY_DEFAULT);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+	}
+
 	/* Succeeded: the caller owns an independent sequence of converted names. */
+	*filter = vm_value_cell(vm_object_of(array));
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
@@ -3549,6 +3455,7 @@ mutation_reactions(
 	int deferred)
 {
 	struct vm_incumbent_saved saved;
+	struct vm_realm *incumbent;
 	struct bind_mutation_agent *agent;
 	struct bind_window *window;
 	struct bind_window *owner;
@@ -3605,10 +3512,11 @@ mutation_reactions(
 			return vm_pin_return(realm->heap, mark, status);
 		arguments[0] = array;
 		arguments[1] = vm_value_cell(observer->wrapper);
-		if (observer->incumbent != NULL)
-			vm_incumbent_enter(realm->heap, observer->incumbent, &saved);
+		incumbent = observer->incumbent;
+		if (incumbent != NULL)
+			vm_incumbent_enter(realm->heap, incumbent, &saved);
 		status = vm_call(callback->realm, observer->callback, arguments[1], arguments, 2, &ignored);
-		if (observer->incumbent != NULL)
+		if (incumbent != NULL)
 			vm_incumbent_leave(realm->heap, &saved);
 		vm_heap_remove_root(realm->heap, &array_root);
 

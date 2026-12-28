@@ -152,27 +152,31 @@ encoding_encoder_construct(
 {
 	struct bind_window *window;
 	struct vm_cell *mark;
-	struct vm_object *object;
+	struct vm_object *made;
+	vm_value object;
 
 	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The mark that says what the object is. */
+	/* The object with TextEncoder's prototype, pinned across the mark allocation. */
 	window = bind_window_of(realm);
+	vm_pin_local(realm->heap, &object);
+	made = vm_object_create(realm->heap, window->prototypes[BIND_TEXT_ENCODER]);
+	if (made == NULL)
+		return ENOMEM;
+	object = vm_value_cell(made);
+
+	/* The mark that says what the object is. */
 	mark = vm_heap_alloc(realm->heap, &encoding_encoder_type, sizeof(*mark));
 	if (mark == NULL)
 		return ENOMEM;
-
-	/* The object with TextEncoder's prototype. */
-	object = vm_object_create(realm->heap, window->prototypes[BIND_TEXT_ENCODER]);
-	if (object == NULL)
-		return ENOMEM;
-	object->kind = VM_KIND_PLATFORM;
-	object->internal = vm_value_cell(mark);
+	made = vm_object_of(object);
+	made->kind = VM_KIND_PLATFORM;
+	vm_write(realm->heap, made, &made->internal, vm_value_cell(mark));
 
 	/* Succeeded: the encoder. */
-	*result = vm_value_cell(object);
+	*result = object;
 	return 0;
 }
 

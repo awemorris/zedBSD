@@ -1135,52 +1135,60 @@ map_get_own(
 	vm_value key,
 	struct vm_property *property)
 {
+	struct vm_heap *heap;
 	struct dom_element *element;
 	struct dom_attribute *record;
 	struct vm_string *name;
+	vm_value object_value;
 	uint32_t index;
 	uint32_t attributes;
+	size_t mark;
 	int visible;
 	int status;
 
 	/* An index takes precedence; a missing one never falls through to the names. */
-	element = (struct dom_element *)vm_value_as_cell(vm_object_now(object)->internal);
+	object = vm_object_now(object);
+	element = (struct dom_element *)vm_value_as_cell(object->internal);
+	heap = element->node.document->heap;
+	mark = vm_pin_enter(heap);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(heap, &object_value);
 	attributes = VM_PROPERTY_CONFIGURABLE;
 	if (bind_legacy_index_key(key, &index)) {
 		if ((size_t)index >= element->attribute_count)
-			return 0;
+			return vm_pin_return(heap, mark, 0);
 		record = &element->attributes[index];
 		attributes |= VM_PROPERTY_ENUMERABLE;
 	} else {
 		/* Symbols and other keys are ordinary expandos. */
 		if (!vm_value_is_string(key))
-			return 0;
+			return vm_pin_return(heap, mark, 0);
 		name = (struct vm_string *)vm_value_as_cell(key);
 		if (name->length == 0)
-			return 0;
+			return vm_pin_return(heap, mark, 0);
 
 		/* The first attribute whose qualified name this is (an HTML element folds the key's case). */
 		record = dom_element_find_attribute_qualified(element, name,
 		    element->ns == DOM_NS_HTML && element->node.document->content == DOM_CONTENT_HTML);
 		if (record == NULL)
-			return 0;
+			return vm_pin_return(heap, mark, 0);
 
 		/* A property of the object or its prototypes hides the name. */
-		visible = bind_legacy_name_visible(element->node.document->heap, object, key);
+		visible = bind_legacy_name_visible(heap, vm_object_of(object_value), key);
 		if (visible <= 0)
-			return visible;
+			return vm_pin_return(heap, mark, visible);
 	}
 
 	/* The Attr and its object. */
 	status = attr_wrap_record(NULL, element, record, NULL, &property->temporary);
 	if (status != 0)
-		return -status;
-	property->holder = object;
+		return vm_pin_return(heap, mark, -status);
+	property->holder = vm_object_of(object_value);
 	property->value = &property->temporary;
 	property->attributes = attributes;
 
 	/* Succeeded: the descriptor owns its value until the caller consumes it. */
-	return 1;
+	return vm_pin_return(heap, mark, 1);
 }
 
 /* Lists the indices of the attributes, then their qualified names. */

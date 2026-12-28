@@ -377,6 +377,8 @@ bind_fire_input_event(
 	struct vm_cell *target_root;
 	vm_value event_value;
 	vm_value target_value;
+	vm_value transfer;
+	vm_value target_range;
 	vm_value kind;
 	vm_value text;
 	unsigned flags;
@@ -387,8 +389,16 @@ bind_fire_input_event(
 	mark = vm_pin_enter(target->document->heap);
 	vm_pin_local(target->document->heap, &event_value);
 	vm_pin_local(target->document->heap, &kind);
+	vm_pin_local(target->document->heap, &target_range);
 	vm_pin_local(target->document->heap, &target_value);
 	vm_pin_local(target->document->heap, &text);
+	vm_pin_local(target->document->heap, &transfer);
+
+	/* Copies optional caller objects into pinned slots before preparation can collect. */
+	if (input->transfer != NULL)
+		transfer = vm_value_cell(input->transfer);
+	if (input->target_range != NULL)
+		target_range = vm_value_cell(input->target_range);
 
 	/* The event; its view stays null, as browsers leave it for the user's edits. */
 	*canceled = 0;
@@ -424,15 +434,15 @@ bind_fire_input_event(
 		status = surface_event_put(window, event, "data", text);
 
 	/* The forms of a paste into rich text, or null. */
-	if (status == 0 && input->transfer != NULL)
-		status = surface_event_put(window, event, "dataTransfer", vm_value_cell(input->transfer));
+	if (status == 0 && transfer != VM_VALUE_UNDEFINED)
+		status = surface_event_put(window, event, "dataTransfer", transfer);
 
 	/* The range of an editing host's edit. */
 	start = NULL;
-	if (status == 0 && input->target_range != NULL) {
-		event->target_range = input->target_range;
-		vm_heap_barrier(window->realm->heap, &event->cell, input->target_range);
-		status = bind_editing_range_start(window, target, input->target_range, &start);
+	if (status == 0 && target_range != VM_VALUE_UNDEFINED) {
+		event->target_range = vm_value_as_cell(target_range);
+		vm_heap_barrier(window->realm->heap, &event->cell, event->target_range);
+		status = bind_editing_range_start(window, target, vm_value_as_cell(target_range), &start);
 	}
 
 	/* The tree the range starts in, as it is when the event is made, tells who may be given the range. */

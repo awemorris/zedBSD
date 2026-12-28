@@ -16,7 +16,7 @@ static int click_html(const struct dom_element *element, int tag);
 static int click_kind(struct dom_element *element);
 struct click_activation;
 struct click_place;
-static int click_event(struct bind_window *window, struct dom_element *element, const char *type, int interface, unsigned flags, struct vm_cell **root, int *canceled);
+static int click_event(struct bind_window *window, struct dom_element *element, const char *type, int interface, unsigned flags, int *canceled);
 static struct dom_element *click_target(struct dom_node *node, int bubbles, int composed);
 static int click_activates(struct dom_element *element, struct dom_node *origin, int composed);
 static int click_input_activates(struct dom_element *element);
@@ -39,7 +39,7 @@ static int click_space(char c);
 static struct vm_string *click_base_target(struct dom_document *document);
 static int click_dangling(const struct vm_string *target);
 static int click_target_kind(struct dom_element *element, struct dom_element *submitter);
-static int click_notify(struct bind_window *window, struct dom_element *element, int old_checked, int user, struct vm_cell **root);
+static int click_notify(struct bind_window *window, struct dom_element *element, int old_checked, int user);
 
 /* The kinds of target: none (empty or _self), a keyword that is not a frame's name, a frame's name. */
 #define CLICK_TARGET_NONE 0
@@ -66,8 +66,8 @@ struct click_place {
 	double screen_y;
 };
 
-/* What an activation keeps from the collector: its element, the radio before, the event being fired, the click's node, and the realm of the window it runs in. */
-#define CLICK_ROOTS		5U
+/* What an activation keeps from the collector: its element, the radio before, the click's node, and the realm of the window it runs in. */
+#define CLICK_ROOTS		4U
 
 /* One click's activation: its target, the radio it may uncheck, and the state a cancellation restores. */
 struct click_activation {
@@ -592,13 +592,12 @@ click_begin(
 	activation->roots[1] = NULL;
 	if (activation->previous != NULL)
 		activation->roots[1] = &activation->previous->node.cell;
-	activation->roots[2] = NULL;
-	activation->roots[3] = &origin->cell;
+	activation->roots[2] = &origin->cell;
 
 	/* The window is freed with a managed realm, which a listener can cut off from the element and its document. */
-	activation->roots[4] = NULL;
+	activation->roots[3] = NULL;
 	if (window->realm->managed)
-		activation->roots[4] = &window->realm->cell;
+		activation->roots[3] = &window->realm->cell;
 
 	for (index = 0; index < CLICK_ROOTS; index++) {
 		status = vm_heap_add_root(window->realm->heap, &activation->roots[index]);
@@ -666,7 +665,7 @@ click_end(
 	}
 
 	/* A checkbox or radio notifies its change. */
-	status = click_notify(window, element, activation->checked, activation->place.trusted, &activation->roots[2]);
+	status = click_notify(window, element, activation->checked, activation->place.trusted);
 
 	/* A submit button submits its form, a reset button resets it.  A trusted click (a label's for the user's) is the user's: the submission or the link followed says so. */
 	submitted = 0;
@@ -815,7 +814,6 @@ bind_click_post_activate(
 	struct bind_click_state *state,
 	int canceled)
 {
-	struct vm_cell *root;
 	int status;
 
 	/* Nothing changed before the dispatch. */
@@ -829,13 +827,12 @@ bind_click_post_activate(
 	/* The notifications, in the window of the element's document. */
 	if (state->element->node.document->view != NULL)
 		window = state->element->node.document->view;
-	root = NULL;
-	status = vm_heap_add_root(window->realm->heap, &root);
+	status = click_notify(window, state->element, state->checked, 1);
 	if (status != 0)
 		return status;
-	status = click_notify(window, state->element, state->checked, 1, &root);
-	vm_heap_remove_root(window->realm->heap, &root);
-	return status;
+
+	/* Succeeded: activation notifications are delivered. */
+	return 0;
 }
 
 /*
@@ -1130,7 +1127,7 @@ click_kind(
 	return kind;
 }
 
-/* Prepares and roots one event before native dispatch can invoke arbitrary callbacks. */
+/* Prepares and pins one event before native dispatch can invoke arbitrary callbacks. */
 static int
 click_event(
 	struct bind_window *window,
@@ -1138,7 +1135,6 @@ click_event(
 	const char *type,
 	int interface,
 	unsigned flags,
-	struct vm_cell **root,
 	int *canceled)
 {
 	struct bind_event *event;
@@ -1157,9 +1153,6 @@ click_event(
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 
-	/* The registered slot retains the prepared event across listener callbacks. */
-	*root = vm_value_as_cell(value);
-
 	/* Script click is untrusted; activation-generated input/change retain trusted defaults. */
 	if (bind_event_is_mouse(interface)) {
 		event->trusted = 0;
@@ -1167,7 +1160,7 @@ click_event(
 		vm_heap_barrier(window->realm->heap, &event->cell, window->realm->global);
 	}
 
-	/* The root slot follows this event through every listener and dispatcher checkpoint. */
+	/* The pinned value follows this event through every listener and dispatcher checkpoint. */
 	status = bind_dispatch(window, target, value, canceled);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
@@ -1228,8 +1221,7 @@ click_notify(
 	struct bind_window *window,
 	struct dom_element *element,
 	int old_checked,
-	int user,
-	struct vm_cell **root)
+	int user)
 {
 	int connected;
 	int kind;
@@ -1255,7 +1247,7 @@ click_notify(
 		return 0;
 
 	/* Input precedes change; both bubble and neither can cancel completed activation; only input is composed. */
-	status = click_event(window, element, "input", BIND_EVENT, BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, root, &canceled);
+	status = click_event(window, element, "input", BIND_EVENT, BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, &canceled);
 	if (status != 0)
 		return status;
 
@@ -1264,7 +1256,7 @@ click_notify(
 		dom_control_set_user_validity(element, 1);
 
 	/* Delivers change only after input listeners finish successfully. */
-	status = click_event(window, element, "change", BIND_EVENT, BIND_EVENT_BUBBLES, root, &canceled);
+	status = click_event(window, element, "change", BIND_EVENT, BIND_EVENT_BUBBLES, &canceled);
 	if (status != 0)
 		return status;
 

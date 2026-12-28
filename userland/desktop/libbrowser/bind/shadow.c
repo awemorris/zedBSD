@@ -335,6 +335,10 @@ bind_attach_shadow(
 	/* The mode is required, and one of two words. */
 	if (!vm_value_is_object(js_argument(args, count, 0)))
 		return vm_throw_type_error(realm, "Failed to execute 'attachShadow' on 'Element': The provided value is not of type 'ShadowRootInit'.");
+
+	/* Pins the option slot before reading members that may run getters and collect. */
+	vm_pin_local(realm->heap, &value);
+
 	/* The members in the dictionary's order: clonable, delegatesFocus, mode, then serializable. */
 	status = bind_get_option(realm, js_argument(args, count, 0), "clonable", &present, &value);
 	if (status != 0)

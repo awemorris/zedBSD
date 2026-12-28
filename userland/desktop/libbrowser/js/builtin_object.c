@@ -791,14 +791,11 @@ object_get_own_property_descriptors(
 	struct wb_vector keys;
 	struct vm_descriptor descriptor;
 	vm_value made;
-	struct vm_cell *roots[3];
 	vm_value object;
 	vm_value key;
 	vm_value value;
 	size_t item;
-	unsigned registered;
 	int found;
-	int traced;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -816,42 +813,16 @@ object_get_own_property_descriptors(
 	status = vm_to_object(realm, js_argument(args, count, 0), &object);
 	if (status != 0)
 		return status;
-	roots[0] = vm_value_as_cell(object);
-	status = vm_heap_add_root(realm->heap, &roots[0]);
-	if (status != 0)
-		return status;
 	made = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
-	if (made == VM_VALUE_EMPTY) {
-		vm_heap_remove_root(realm->heap, &roots[0]);
+	if (made == VM_VALUE_EMPTY)
 		return ENOMEM;
-	}
 
-	/* The new descriptor map stays live until every property is published. */
-	roots[1] = vm_value_as_cell(made);
-	roots[2] = NULL;
-	registered = 1;
-
-	/* Empty native vectors make root-registration failures share the same ownership cleanup. */
+	/* Collects the object's own keys before inspecting each descriptor. */
 	wb_vector_init(&keys, sizeof(vm_value));
 	vm_pin_wb_vector(realm->heap, &keys);
-	traced = 0;
-
-	/* Register each temporary input slot before any callback can collect it. */
-	while (registered < 3U) {
-		status = vm_heap_add_root(realm->heap, &roots[registered]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
-
-	/* Each own property's descriptor. */
-	status = vm_heap_add_tracer(realm->heap, object_trace_values, &keys);
-	if (status != 0)
-		goto cleanup;
-	traced = 1;
 	status = object_own_keys(realm, vm_object_of(object), 1, &keys);
 
-	/* Each still-existing own property contributes one independently rooted descriptor representation. */
+	/* Each still-existing own property contributes one descriptor representation. */
 	for (item = 0; status == 0 && item < keys.count; item++) {
 		key = *(vm_value *)wb_vector_at(&keys, item);
 		status = vm_get_own_property(realm, vm_object_of(object), key, &descriptor, &found);
@@ -862,23 +833,12 @@ object_get_own_property_descriptors(
 		if (!found)
 			continue;
 		status = object_from_descriptor(realm, &descriptor, &value);
-		if (status == 0) {
-			roots[2] = vm_value_as_cell(value);
+		if (status == 0)
 			status = vm_object_define(realm->heap, vm_object_of(made), key, value, VM_PROPERTY_DEFAULT);
-		}
 	}
 
-cleanup:
-	/* The native key list stops tracing after the definitions finish. */
-	if (traced)
-		vm_heap_remove_tracer(realm->heap, object_trace_values, &keys);
+	/* Releases the temporary key list before returning. */
 	wb_vector_release(&keys);
-
-	/* The converted source and unpublished result no longer need roots. */
-	while (registered != 0U) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
 
 	/* A failed descriptor conversion leaves no published map. */
 	if (status != 0)
@@ -1484,12 +1444,10 @@ object_is_prototype_of(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *roots[2];
 	vm_value value;
 	vm_value object;
+	vm_value current;
 	vm_value prototype;
-	unsigned registered;
-	unsigned index;
 	int is_object;
 	int status;
 
@@ -1501,55 +1459,31 @@ object_is_prototype_of(
 		return 0;
 
 	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &current);
 	vm_pin_local(realm->heap, &object);
 	vm_pin_local(realm->heap, &prototype);
 
-	/* The target receiver and the current chain link remain owned across every internal-method callback. */
-	memset(roots, 0, sizeof(roots));
-	roots[1] = vm_value_as_cell(value);
-	registered = 0;
-	for (index = 0; index < 2U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
-
 	/* Receiver boxing happens only after the object argument is retained. */
+	current = value;
 	status = vm_to_object(realm, this_value, &object);
 	if (status != 0)
-		goto cleanup;
-	roots[0] = vm_value_as_cell(object);
+		return status;
 
 	/* Each actual prototype method decides the next link, including repeated links with changing traps. */
-	while (roots[1] != NULL) {
-		status = vm_get_prototype(realm, vm_object_of(vm_value_cell(roots[1])), &prototype);
+	for (;;) {
+		status = vm_get_prototype(realm, vm_object_of(current), &prototype);
 		if (status != 0)
-			goto cleanup;
+			return status;
 		if (prototype == VM_VALUE_NULL)
 			break;
 
 		/* Retain a freshly returned object before any later trap can collect it. */
-		roots[1] = vm_value_as_cell(prototype);
+		current = prototype;
 		if (vm_same_object(prototype, object)) {
 			*result = VM_VALUE_TRUE;
 			break;
 		}
 	}
-
-	/* A chain ending without a matching prototype is a successful false result. */
-	status = 0;
-
-cleanup:
-	/* Partial root registration and abrupt prototype methods retire exactly their acquired ownership. */
-	while (registered != 0U) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* A trap exception or allocation error remains the operation's status. */
-	if (status != 0)
-		return status;
 
 	/* Succeeded: the actual prototype chain supplied the Boolean. */
 	return 0;
@@ -2536,13 +2470,9 @@ object_lookup_half(
 	vm_value *result)
 {
 	struct vm_descriptor descriptor;
-	struct vm_cell *roots[3];
 	vm_value object;
 	vm_value key;
 	vm_value prototype;
-	unsigned registered;
-	unsigned index;
-	int is_cell;
 	int found;
 	size_t mark;
 	int status;
@@ -2562,31 +2492,16 @@ object_lookup_half(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
-	/* Preserve the boxed receiver, current link and any fresh key throughout descriptor and prototype traps. */
-	memset(roots, 0, sizeof(roots));
-	roots[0] = vm_value_as_cell(object);
-	roots[1] = roots[0];
-	registered = 0;
-	for (index = 0; index < 3U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
-
 	/* Key conversion may run script and return a Symbol with no other remaining owner. */
 	status = vm_to_key(realm, js_argument(args, count, 0), &key);
 	if (status != 0)
-		goto cleanup;
-	is_cell = vm_value_is_cell(key);
-	if (is_cell)
-		roots[2] = vm_value_as_cell(key);
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* The nearest actual own descriptor decides without invoking its accessor or reading another prototype. */
-	while (roots[1] != NULL) {
-		status = vm_get_own_property(realm, vm_object_of(vm_value_cell(roots[1])), key, &descriptor, &found);
+	for (;;) {
+		status = vm_get_own_property(realm, vm_object_of(object), key, &descriptor, &found);
 		if (status != 0)
-			goto cleanup;
+			return vm_pin_return(realm->heap, mark, status);
 		if (found) {
 			/* Data properties shadow inherited accessors; complete accessor descriptors contain both halves. */
 			if ((descriptor.has & VM_HAS_GET) != 0U) {
@@ -2600,27 +2515,13 @@ object_lookup_half(
 		}
 
 		/* Only descriptor absence follows the actual prototype method. */
-		status = vm_get_prototype(realm, vm_object_of(vm_value_cell(roots[1])), &prototype);
+		status = vm_get_prototype(realm, vm_object_of(object), &prototype);
 		if (status != 0)
-			goto cleanup;
+			return vm_pin_return(realm->heap, mark, status);
 		if (prototype == VM_VALUE_NULL)
 			break;
-		roots[1] = vm_value_as_cell(prototype);
+		object = prototype;
 	}
-
-	/* Exhaustion and a nearest data descriptor both successfully return undefined. */
-	status = 0;
-
-cleanup:
-	/* Retire every acquired root even when coercion, own inspection or prototype traversal throws. */
-	while (registered != 0U) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* Preserve the original abrupt completion or native errno. */
-	if (status != 0)
-		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the nearest descriptor supplied the requested half or undefined. */
 	return vm_pin_return(realm->heap, mark, 0);

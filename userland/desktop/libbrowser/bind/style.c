@@ -420,7 +420,10 @@ int
 bind_style_install(
 	struct bind_window *window)
 {
+	struct vm_object *made;
 	vm_value css;
+	vm_value existing;
+	vm_value key;
 	size_t mark;
 	int status;
 
@@ -434,23 +437,23 @@ bind_style_install(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
 	vm_pin_local(window->realm->heap, &css);
+	vm_pin_local(window->realm->heap, &existing);
 	css = VM_VALUE_EMPTY;
 
-	/* The CSS namespace consults the same declaration parser as inline style. */
-	css = VM_VALUE_EMPTY;
-	{
-		/* The prelude may have made the namespace already (it adds methods written in the page's own language). */
-		vm_value existing;
-		vm_value key;
-
-		key = vm_key_from_ascii(window->realm->heap, "CSS");
-		if (key != VM_VALUE_EMPTY && vm_object_get(window->realm->heap, window->realm->global, key, &existing) == 0 && vm_value_is_object(existing))
+	/* The prelude may have made the CSS namespace already (it adds methods written in the page's own language). */
+	key = vm_key_from_ascii(window->realm->heap, "CSS");
+	if (key != VM_VALUE_EMPTY) {
+		status = vm_object_get(window->realm->heap, window->realm->global, key, &existing);
+		if (status == 0 && vm_value_is_object(existing))
 			css = vm_value_cell(vm_object_of(existing));
 	}
+
+	/* The CSS namespace consults the same declaration parser as inline style. */
 	if (css == VM_VALUE_EMPTY) {
-		css = vm_value_cell(vm_object_create(window->realm->heap, window->realm->object_prototype));
-		if (css == VM_VALUE_EMPTY)
+		made = vm_object_create(window->realm->heap, window->realm->object_prototype);
+		if (made == NULL)
 			return vm_pin_return(window->realm->heap, mark, ENOMEM);
+		css = vm_value_cell(made);
 		status = js_builtin_value(window->realm, window->realm->global, "CSS", css, JS_BUILTIN_METHOD);
 		if (status != 0)
 			return vm_pin_return(window->realm->heap, mark, status);
@@ -9539,9 +9542,13 @@ style_get_own(
 	vm_value key,
 	struct vm_property *property)
 {
+	struct dom_node *node;
+	struct vm_heap *heap;
 	uint32_t length;
 	uint32_t index;
+	vm_value object_value;
 	vm_value name;
+	size_t mark;
 	int is_index;
 	int status;
 
@@ -9549,18 +9556,32 @@ style_get_own(
 	is_index = bind_legacy_index_key(key, &index);
 	if (!is_index)
 		return 0;
-	status = style_native_name(object, index, &name, &length);
-	if (status != 0)
-		return -status;
-	if (name == VM_VALUE_EMPTY)
+
+	/* Resolves the element's heap before pinning the object and name across style_native_name. */
+	node = bind_node_of(vm_object_now(object)->internal);
+	if (node == NULL || node->type != DOM_ELEMENT || node->document == NULL || node->document->heap == NULL)
 		return 0;
+	heap = node->document->heap;
+
+	/* Keeps the declaration object and returned name pinned while reading declarations. */
+	mark = vm_pin_enter(heap);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(heap, &object_value);
+	vm_pin_local(heap, &name);
+
+	/* Looks up the declared property name at the index. */
+	status = style_native_name(vm_object_of(object_value), index, &name, &length);
+	if (status != 0)
+		return vm_pin_return(heap, mark, -status);
+	if (name == VM_VALUE_EMPTY)
+		return vm_pin_return(heap, mark, 0);
 
 	/* Succeeded: the name, as an entry that is not writable. */
 	property->temporary = name;
-	property->holder = object;
+	property->holder = vm_object_of(object_value);
 	property->value = &property->temporary;
 	property->attributes = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
-	return 1;
+	return vm_pin_return(heap, mark, 1);
 }
 
 /* Lists the indices of the declarations before the ordinary keys. */

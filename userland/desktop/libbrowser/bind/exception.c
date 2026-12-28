@@ -551,14 +551,13 @@ exception_define_stack(
 	struct vm_function *getter;
 	struct vm_function *setter;
 	struct vm_accessor *accessor;
-	struct vm_cell *roots[3];
 	vm_value kept;
+	vm_value getter_value;
+	vm_value setter_value;
 	vm_value acc_value;
 	vm_key key;
 	uint32_t limit;
 	int has_limit;
-	unsigned registered;
-	unsigned slot;
 	size_t mark;
 	int status;
 
@@ -567,37 +566,24 @@ exception_define_stack(
 	if (realm->intrinsics[VM_INTRINSIC_ERROR] == NULL)
 		return 0;
 
-	/* Keeps in slots what is read after a call that may collect. */
+	/* Keeps the exception, the accessor functions, and the shared accessor pinned across collections. */
 	mark = vm_pin_enter(realm->heap);
+	kept = vm_value_cell(vm_object_now(object));
+	vm_pin_argument(realm->heap, &kept);
+	vm_pin_local(realm->heap, &getter_value);
+	vm_pin_local(realm->heap, &setter_value);
 	vm_pin_local(realm->heap, &acc_value);
-	vm_pin_local(realm->heap, &kept);
-
-	/* Roots the exception and the new functions across the capture of the frames and the making of the accessor. */
-	roots[0] = &vm_object_now(object)->cell;
-	roots[1] = NULL;
-	roots[2] = NULL;
-	registered = 0;
-	status = 0;
-	for (slot = 0; slot < 3U; slot++) {
-		status = vm_heap_add_root(realm->heap, &roots[slot]);
-		if (status != 0)
-			break;
-		registered++;
-	}
-	if (status != 0)
-		goto cleanup;
 
 	/* Captures only raw call-stack frames without allocating an Error or formatting text. */
 	status = vm_stack_limit(realm, &limit, &has_limit);
 	if (status != 0)
-		goto cleanup;
+		return vm_pin_return(realm->heap, mark, status);
 	if (has_limit) {
 		trace = NULL;
 		status = vm_stack_capture(realm, limit, VM_VALUE_UNDEFINED, 0U, &trace);
 		if (status != 0)
-			goto cleanup;
-		object = vm_object_of(vm_value_cell(roots[0]));
-		state = (struct exception_state *)vm_value_as_cell(object->internal);
+			return vm_pin_return(realm->heap, mark, status);
+		state = (struct exception_state *)vm_value_as_cell(vm_object_of(kept)->internal);
 		state->trace = trace;
 		if (trace != NULL)
 			vm_heap_barrier(realm->heap, &state->cell, &trace->cell);
@@ -607,40 +593,29 @@ exception_define_stack(
 	if (window->stack_accessor == NULL) {
 		status = js_builtin_function(realm, "", 0, exception_stack_get, NULL, &getter);
 		if (status != 0)
-			goto cleanup;
-		roots[1] = &getter->object.cell;
+			return vm_pin_return(realm->heap, mark, status);
+		getter_value = vm_value_cell(getter);
 		status = js_builtin_function(realm, "", 1, exception_stack_set, NULL, &setter);
 		if (status != 0)
-			goto cleanup;
-		roots[2] = &setter->object.cell;
-		accessor = vm_accessor_create(realm->heap, vm_value_cell(roots[1]), vm_value_cell(roots[2]));
-		if (accessor == NULL) {
-			status = ENOMEM;
-			goto cleanup;
-		}
+			return vm_pin_return(realm->heap, mark, status);
+		setter_value = vm_value_cell(setter);
+		accessor = vm_accessor_create(realm->heap, getter_value, setter_value);
+		if (accessor == NULL)
+			return vm_pin_return(realm->heap, mark, ENOMEM);
 		window->stack_accessor = accessor;
 	}
 
 	/* Defines the own non-enumerable configurable stack accessor using the shared accessor cell. */
 	key = vm_key_from_ascii(realm->heap, "stack");
-	if (key == VM_VALUE_EMPTY) {
-		status = ENOMEM;
-		goto cleanup;
-	}
-	kept = vm_value_cell(roots[0]);
+	if (key == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	acc_value = vm_value_cell(window->stack_accessor);
 	status = vm_property_put_own(realm->heap, &kept, key, &acc_value, VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
 
-cleanup:
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* Gives the slots back. */
-	vm_pin_leave(realm->heap, mark);
-
-	return status;
+	/* Succeeded: the exception owns the shared stack accessor. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Formats and caches the captured call stack on first read of an engine-created DOMException. */

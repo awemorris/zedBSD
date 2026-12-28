@@ -2242,12 +2242,10 @@ document_fonts(
 	vm_value *result)
 {
 	struct dom_document *document;
-	vm_value set;
+	struct vm_object *made;
 	struct vm_string *key;
-	struct vm_cell *roots[3];
+	vm_value set;
 	vm_value promise;
-	unsigned registered;
-	unsigned index;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -2264,60 +2262,46 @@ document_fonts(
 	vm_pin_local(realm->heap, &promise);
 	vm_pin_local(realm->heap, &set);
 
-	set = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
-	if (set == VM_VALUE_EMPTY)
+	/* Creates the FontFaceSet object and stores it in the pinned slot. */
+	made = vm_object_create(realm->heap, realm->object_prototype);
+	if (made == NULL)
 		return ENOMEM;
-	roots[0] = vm_value_as_cell(set);
-	roots[1] = NULL;
-	roots[2] = NULL;
-	registered = 0;
-	for (index = 0; index < 3U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
+	set = vm_value_cell(made);
 
 	/* The set takes listeners: the prelude gives it the interface of a set of faces, an event target's. */
 	status = bind_event_target_init(realm, vm_object_of(set));
 	if (status != 0)
-		goto cleanup;
+		return status;
 
+	/* Allocates the initial ready promise and installs it as a configurable property. */
 	status = vm_promise_create(realm, NULL, &promise);
 	if (status != 0)
-		goto cleanup;
-	roots[1] = vm_value_as_cell(promise);
+		return status;
 	key = vm_atom_from_ascii(realm->heap, "ready");
-	if (key == NULL) {
-		status = ENOMEM;
-		goto cleanup;
-	}
-	roots[2] = &key->cell;
+	if (key == NULL)
+		return ENOMEM;
+
 	/* Configurable: the prelude puts its own ready in its place, released after the load() calls it settles. */
 	status = vm_object_define(realm->heap, vm_object_of(set), vm_value_cell(key), promise,
 	                          VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 	if (status != 0)
-		goto cleanup;
+		return status;
 
 	/* Publish only a complete, GC-traced SameObject graph. */
 	document->font_set = vm_object_of(set);
-	document->font_ready = roots[1];
+	document->font_ready = &vm_object_of(promise)->cell;
 	if (document->view == NULL || document->fonts_settled) {
 		status = vm_promise_resolve(realm, promise, set);
 		if (status != 0) {
 			document->font_set = NULL;
 			document->font_ready = NULL;
-			goto cleanup;
+			return status;
 		}
 	}
-	*result = set;
 
-cleanup:
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-	return status;
+	/* Succeeded: returns the document's FontFaceSet object. */
+	*result = set;
+	return 0;
 }
 
 /* A completed page layout releases the pending initial ready promise. */

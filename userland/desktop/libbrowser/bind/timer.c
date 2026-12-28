@@ -1850,6 +1850,7 @@ timer_run(
 	const struct bind_timer *timer)
 {
 	struct vm_realm *realm;
+	struct vm_realm *incumbent;
 	struct vm_object *array;
 	struct wb_units source;
 	vm_value arguments[TIMER_ARGUMENTS_MAX];
@@ -1911,10 +1912,11 @@ timer_run(
 	 * could not report is said and the timer's microtasks still run; running
 	 * out of memory or a request to end stops.
 	 */
-	if (timer->incumbent != NULL)
-		vm_incumbent_enter(realm->heap, timer->incumbent, &saved);
+	incumbent = timer->incumbent;
+	if (incumbent != NULL)
+		vm_incumbent_enter(realm->heap, incumbent, &saved);
 	status = vm_call(realm, timer->callback, vm_value_cell(realm->shown), arguments, count, &returned);
-	if (timer->incumbent != NULL)
+	if (incumbent != NULL)
 		vm_incumbent_leave(realm->heap, &saved);
 	status = bind_callback_status(window, status, timer->animation ? "an animation frame" : "a timer");
 	if (status != 0)

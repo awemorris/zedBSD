@@ -16,17 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* What a window made to follow its frame is held by: its realm (NULL: none prepared), itself and the proxy. */
-struct frame_follow {
-	struct vm_heap *heap;
-	struct vm_realm *realm;
-	struct vm_cell *roots[3];
-	unsigned registered;
-};
-
-static void frame_follow_prepare(struct bind_window *parent, struct dom_element *element, struct bind_window *retired, struct frame_follow *follow);
-static void frame_follow_finish(struct dom_element *element, const struct frame_follow *follow);
-static void frame_follow_drop(struct frame_follow *follow);
+static void frame_follow_prepare(struct bind_window *parent, struct dom_element *element, struct bind_window *retired, struct vm_realm **follow_realm, vm_value *follow_proxy);
+static void frame_follow_finish(struct dom_element *element, struct vm_realm *realm, vm_value proxy);
 static struct vm_object *frame_kept_window(const struct dom_element *element);
 static void frame_hand_on(struct bind_window *parent, struct dom_element *element, struct vm_realm *previous, int reached, struct vm_realm *realm);
 static int frame_document_base(struct dom_document *document, struct wb_buffer *out);
@@ -384,17 +375,28 @@ bind_frame_retire(
 	struct dom_element *element)
 {
 	struct vm_realm *previous;
+	struct vm_realm *follow_realm;
 	struct bind_window *retired;
-	struct frame_follow follow;
+	vm_value follow_kept;
+	vm_value follow_proxy;
+	size_t mark;
 
 	/* The window, if there is one, goes as a replaced one does. */
 	previous = (struct vm_realm *)element->child_context;
 	if (previous == NULL)
 		return;
 
+	/* Keeps the retired realm and its following proxy pinned while the window detaches. */
+	mark = vm_pin_enter(parent->realm->heap);
+	vm_pin_local(parent->realm->heap, &follow_kept);
+	vm_pin_local(parent->realm->heap, &follow_proxy);
+	follow_realm = NULL;
+
 	/* The window the parent's scripts may hold is made ready to follow the frame. */
 	retired = previous->host;
-	frame_follow_prepare(parent, element, retired, &follow);
+	frame_follow_prepare(parent, element, retired, &follow_realm, &follow_proxy);
+	if (follow_realm != NULL)
+		vm_keep(&follow_kept, follow_realm);
 	element->child_context = NULL;
 
 	/* A proxy the element's scripts were given goes on as the frame's window. */
@@ -409,8 +411,8 @@ bind_frame_retire(
 		retired->realm->job_target = parent->realm;
 		bind_window_detach(retired);
 	}
-	frame_follow_finish(element, &follow);
-	frame_follow_drop(&follow);
+	frame_follow_finish(element, follow_realm, follow_proxy);
+	vm_pin_leave(parent->realm->heap, mark);
 }
 
 /*
@@ -444,8 +446,11 @@ bind_frame_install(
 	struct bind_origin origin;
 	struct wb_buffer base;
 	const struct bind_frame_blank *kept;
-	struct frame_follow follow;
+	struct vm_realm *follow_realm;
 	struct vm_object *former;
+	vm_value follow_kept;
+	vm_value follow_proxy;
+	size_t mark;
 	unsigned index;
 	unsigned registered;
 	int reached;
@@ -462,6 +467,10 @@ bind_frame_install(
 
 	/* Prepare root slots before any allocation can collect the parent, frame or Document. */
 	heap = parent->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &follow_kept);
+	vm_pin_local(heap, &follow_proxy);
+	follow_realm = NULL;
 	roots[0] = &parent->document->node.cell;
 	roots[1] = &element->node.cell;
 	roots[2] = &document->node.cell;
@@ -688,10 +697,12 @@ bind_frame_install(
 		error = bind_csp_inherit(made, parent, parent->csp_count);
 
 	/* A window the parent's scripts hold of the document shown goes on into one the parent cannot reach. */
-	memset(&follow, 0, sizeof(follow));
 	previous = (struct vm_realm *)element->child_context;
-	if (error == 0 && previous != NULL && !bind_window_reachable(parent, made))
-		frame_follow_prepare(parent, element, previous->host, &follow);
+	if (error == 0 && previous != NULL && !bind_window_reachable(parent, made)) {
+		frame_follow_prepare(parent, element, previous->host, &follow_realm, &follow_proxy);
+		if (follow_realm != NULL)
+			vm_keep(&follow_kept, follow_realm);
+	}
 
 	/* Publish only after all fallible ownership initialization has succeeded. */
 	if (error == 0) {
@@ -746,7 +757,7 @@ bind_frame_install(
 			dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
 
 		/* The window kept of the former document now shows this one, through a proxy. */
-		frame_follow_finish(element, &follow);
+		frame_follow_finish(element, follow_realm, follow_proxy);
 
 		/* A document the parent reaches is the window those scripts hold from now on. */
 		if (bind_window_reachable(parent, made))
@@ -758,7 +769,7 @@ bind_frame_install(
 		bind_window_detach(made);
 
 	/* Unwind only successfully registered temporary roots on every exit. */
-	frame_follow_drop(&follow);
+	vm_pin_leave(heap, mark);
 	wb_buffer_release(&base);
 
 	/* Remove each registered slot in reverse order; zero means no temporary owner remains rooted. */
@@ -786,17 +797,19 @@ frame_follow_prepare(
 	struct bind_window *parent,
 	struct dom_element *element,
 	struct bind_window *retired,
-	struct frame_follow *follow)
+	struct vm_realm **follow_realm,
+	vm_value *follow_proxy)
 {
 	vm_value arguments[2];
+	vm_value kept_realm;
 	vm_value proxy;
 	int is_object;
 	size_t mark;
 	int status;
-	int error;
 
 	/* A frame followed already, or one whose proxy the scripts were given, keeps that. */
-	memset(follow, 0, sizeof(*follow));
+	*follow_realm = NULL;
+	*follow_proxy = VM_VALUE_UNDEFINED;
 	if (retired == NULL || parent->frame_proxy_maker == NULL || element->frame_window != NULL || element->frame_proxy != NULL)
 		return;
 
@@ -804,42 +817,32 @@ frame_follow_prepare(
 	if (!vm_same_object_at(retired->realm->shown, retired->realm->global) || !bind_window_reachable(parent, retired))
 		return;
 
-	/* The realm and its window are held while the proxy is made. */
-	follow->heap = parent->realm->heap;
-	follow->roots[0] = &retired->realm->cell;
-	follow->roots[1] = &vm_object_now(retired->realm->shown)->cell;
-	while (follow->registered < 3U) {
-		error = vm_heap_add_root(follow->heap, &follow->roots[follow->registered]);
-		if (error != 0)
-			return;
-		follow->registered++;
-	}
-
-	/* The maker's arguments and result are pinned while it is made. */
-	mark = vm_pin_enter(follow->heap);
-	vm_pin_local(follow->heap, &arguments[0]);
-	vm_pin_local(follow->heap, &arguments[1]);
-	vm_pin_local(follow->heap, &proxy);
+	/* Keeps the realm, the maker's arguments, and its result pinned while the proxy is made. */
+	mark = vm_pin_enter(parent->realm->heap);
+	vm_pin_local(parent->realm->heap, &kept_realm);
+	vm_pin_local(parent->realm->heap, &arguments[0]);
+	vm_pin_local(parent->realm->heap, &arguments[1]);
+	vm_pin_local(parent->realm->heap, &proxy);
+	vm_keep(&kept_realm, retired->realm);
 
 	/* The parent's prelude makes it, of the element and the window it follows. */
 	status = bind_wrap(parent, &element->node, &arguments[0]);
 	if (status == 0) {
-		arguments[1] = vm_value_cell(retired->realm->shown);
+		arguments[1] = vm_value_cell(vm_object_now(retired->realm->shown));
 		status = vm_call(parent->realm, vm_value_cell(parent->frame_proxy_maker), VM_VALUE_UNDEFINED, arguments, 2, &proxy);
 	}
 
 	/* The load goes on without it when it cannot be made. */
-	is_object = status == 0 && vm_value_is_object(proxy);
-	if (is_object)
-		follow->roots[2] = vm_value_as_cell(proxy);
-	vm_pin_leave(follow->heap, mark);
+	is_object = 0;
+	if (status == 0 && vm_value_is_object(proxy))
+		is_object = 1;
+	if (is_object) {
+		*follow_proxy = proxy;
+		*follow_realm = retired->realm;
+	}
+	vm_pin_leave(parent->realm->heap, mark);
 	if (status != 0)
 		parent->realm->exception = VM_VALUE_UNDEFINED;
-	if (!is_object)
-		return;
-
-	/* Succeeded: the window can be turned into the proxy. */
-	follow->realm = retired->realm;
 }
 
 /*
@@ -849,21 +852,22 @@ frame_follow_prepare(
 static void
 frame_follow_finish(
 	struct dom_element *element,
-	const struct frame_follow *follow)
+	struct vm_realm *realm,
+	vm_value proxy)
 {
 	int error;
 
 	/* Nothing was prepared. */
-	if (follow->realm == NULL)
+	if (realm == NULL)
 		return;
 
 	/* The realm keeps a new global with all it held, and the old cell becomes the proxy. */
-	error = vm_realm_give_over(follow->realm, vm_value_cell(follow->roots[2]));
+	error = vm_realm_give_over(realm, proxy);
 	if (error != 0)
 		return;
 
 	/* Succeeded: what held the old window now follows the frame. */
-	element->frame_window = &vm_object_now(follow->realm->shown)->cell;
+	element->frame_window = &vm_object_now(realm->shown)->cell;
 	dom_node_barrier(&element->node, element->frame_window);
 }
 
@@ -928,18 +932,6 @@ frame_hand_on(
 	/* Succeeded: what held the proxy holds the window, and the element keeps neither. */
 	element->frame_window = NULL;
 	element->frame_proxy = NULL;
-}
-
-/* Lets go of what a followed window was held by. */
-static void
-frame_follow_drop(
-	struct frame_follow *follow)
-{
-	/* The roots that were registered, the last first. */
-	while (follow->registered != 0U) {
-		follow->registered--;
-		vm_heap_remove_root(follow->heap, &follow->roots[follow->registered]);
-	}
 }
 
 /*

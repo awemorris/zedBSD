@@ -127,6 +127,7 @@ vm_generator_call(
 	vm_value *result)
 {
 	vm_value generator;
+	vm_value promise;
 	vm_value value;
 	int suspended;
 	vm_value function_value;
@@ -138,6 +139,7 @@ vm_generator_call(
 	function_value = vm_value_cell(function);
 	vm_pin_argument(realm->heap, &function_value);
 	vm_pin_local(realm->heap, &generator);
+	vm_pin_local(realm->heap, &promise);
 	vm_pin_argument(realm->heap, &this_value);
 	vm_pin_local(realm->heap, &value);
 
@@ -149,10 +151,10 @@ vm_generator_call(
 
 	/* An async function: its promise, then its code up to the first await (whatever it throws rejects the promise). */
 	if ((vm_function_of(function_value)->code->flags & VM_CODE_ASYNC) != 0U && (vm_function_of(function_value)->code->flags & VM_CODE_GENERATOR) == 0U) {
-		status = vm_promise_create(realm, NULL, &vm_generator_of(generator)->promise);
+		status = vm_promise_create(realm, NULL, &promise);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
-		vm_heap_barrier_value(realm->heap, vm_value_as_cell(generator), vm_generator_of(generator)->promise);
+		vm_write(realm->heap, vm_generator_of(generator), &vm_generator_of(generator)->promise, promise);
 		status = vm_interpret_start(realm, vm_function_of(function_value), this_value, args, count, vm_generator_of(generator), &value, &suspended);
 		status = generator_settle(realm, vm_generator_of(generator), status, value, suspended);
 		if (status != 0)
@@ -490,10 +492,12 @@ vm_delegate_start(
 	vm_value iterable,
 	vm_value *result)
 {
-	struct generator_delegate *state;
+	struct generator_delegate *created;
+	vm_value state;
 	struct vm_cell *roots[4];
 	vm_value method;
 	vm_value made;
+	vm_value next;
 	vm_value key;
 	unsigned index;
 	unsigned registered;
@@ -508,6 +512,8 @@ vm_delegate_start(
 	vm_pin_argument(realm->heap, &iterable);
 	vm_pin_local(realm->heap, &made);
 	vm_pin_local(realm->heap, &method);
+	vm_pin_local(realm->heap, &next);
+	vm_pin_local(realm->heap, &state);
 
 	/* Retain the realm, operand, fetched method and unpublished record across user code. */
 	roots[0] = NULL;
@@ -542,21 +548,21 @@ vm_delegate_start(
 
 	/* A getter may have created the method without storing it anywhere else. */
 	roots[2] = vm_value_as_cell(method);
-	state = vm_heap_alloc(realm->heap, &generator_delegate_type, sizeof(*state));
-	if (state == NULL) {
+	created = vm_heap_alloc(realm->heap, &generator_delegate_type, sizeof(*created));
+	if (created == NULL) {
 		status = ENOMEM;
 		goto cleanup;
 	}
 
 	/* Initialize every traced edge before the iterator method can collect. */
-	roots[3] = &state->cell;
-	state->iterator = VM_VALUE_UNDEFINED;
-	state->next = VM_VALUE_UNDEFINED;
+	created->iterator = VM_VALUE_UNDEFINED;
+	created->next = VM_VALUE_UNDEFINED;
+	state = vm_value_cell(created);
+	roots[3] = vm_value_as_cell(state);
 	status = vm_call(realm, method, iterable, NULL, 0, &made);
 	if (status != 0)
 		goto cleanup;
-	state->iterator = made;
-	vm_heap_barrier_value(realm->heap, &state->cell, made);
+	vm_write(realm->heap, generator_delegate_cast(state), &generator_delegate_cast(state)->iterator, made);
 	is_object = vm_value_is_object(made);
 	if (!is_object) {
 		status = vm_throw_type_error(realm, "yield* iterator is not an object");
@@ -571,13 +577,13 @@ vm_delegate_start(
 	}
 
 	/* Cache the iterator method before exposing the record to compiled code. */
-	status = vm_get(realm, made, key, &state->next);
+	status = vm_get(realm, made, key, &next);
 	if (status != 0)
 		goto cleanup;
-	vm_heap_barrier_value(realm->heap, &state->cell, state->next);
+	vm_write(realm->heap, generator_delegate_cast(state), &generator_delegate_cast(state)->next, next);
 
 	/* Publish the complete record only after both protocol reads succeeded. */
-	*result = vm_value_cell(state);
+	*result = state;
 
 cleanup:
 	/* Release only registrations acquired before a possible failure. */

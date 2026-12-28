@@ -139,7 +139,10 @@ bind_document_window(
 	struct dom_document *document)
 {
 	struct vm_object *global;
+	struct vm_realm *realm;
 	vm_value entry;
+	size_t mark;
+	int status;
 
 	/* A document with a view makes its objects in its own realm. */
 	if (document->view != NULL)
@@ -152,14 +155,25 @@ bind_document_window(
 	/* A factory's document has none either; its snapshot keeps, past the prototypes, the anchor of their window. */
 	if (document->binding_prototypes == NULL)
 		return NULL;
-	if (vm_object_get(document->heap, document->binding_prototypes, vm_value_int32(BIND_INTERFACES), &entry) != 0 || !vm_value_is_object(entry))
+
+	/* Pins the slot that receives the window anchor across the lookup. */
+	mark = vm_pin_enter(document->heap);
+	vm_pin_local(document->heap, &entry);
+	status = vm_object_get(document->heap, document->binding_prototypes, vm_value_int32(BIND_INTERFACES), &entry);
+	if (status != 0 || !vm_value_is_object(entry)) {
+		vm_pin_leave(document->heap, mark);
 		return NULL;
+	}
 	global = vm_object_of(entry);
-	if (!vm_value_is_cell(global->internal))
+	if (!vm_value_is_cell(global->internal)) {
+		vm_pin_leave(document->heap, mark);
 		return NULL;
+	}
+	realm = (struct vm_realm *)vm_value_as_cell(global->internal);
+	vm_pin_leave(document->heap, mark);
 
 	/* Succeeded: the window of the anchor's realm (NULL once it released its host). */
-	return bind_window_of((struct vm_realm *)vm_value_as_cell(global->internal));
+	return bind_window_of(realm);
 }
 
 /*

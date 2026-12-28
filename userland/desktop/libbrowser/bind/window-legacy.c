@@ -882,6 +882,7 @@ legacy_object_make(
 {
 	const struct vm_cell_type *type;
 	vm_value prototype;
+	vm_value made_value;
 	struct vm_object *made;
 	struct vm_cell *state;
 	const char *name;
@@ -893,6 +894,7 @@ legacy_object_make(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
 	vm_pin_local(window->realm->heap, &prototype);
+	vm_pin_local(window->realm->heap, &made_value);
 
 	/* The interface's prototype. */
 	name = number < BIND_BAR_PROPS ? "BarProp" : "External";
@@ -905,15 +907,17 @@ legacy_object_make(
 		return vm_pin_return(window->realm->heap, mark, error);
 	prototype = vm_value_cell(made_object);
 
-	/* The cell that says which interface the object is, then the object. */
-	state = vm_heap_alloc(window->realm->heap, type, sizeof(*state));
-	if (state == NULL)
-		return vm_pin_return(window->realm->heap, mark, ENOMEM);
+	/* The object, then the cell that says which interface it is. */
 	made = vm_object_create(window->realm->heap, vm_object_of(prototype));
 	if (made == NULL)
 		return vm_pin_return(window->realm->heap, mark, ENOMEM);
+	made_value = vm_value_cell(made);
+	state = vm_heap_alloc(window->realm->heap, type, sizeof(*state));
+	if (state == NULL)
+		return vm_pin_return(window->realm->heap, mark, ENOMEM);
+	made = vm_object_of(made_value);
 	made->kind = VM_KIND_PLATFORM;
-	made->internal = vm_value_cell(state);
+	vm_write(window->realm->heap, made, &made->internal, vm_value_cell(state));
 
 	/* Succeeded: the object is made. */
 	*object = made;

@@ -1233,7 +1233,7 @@ surface_order_install(
 	struct bind_window *window)
 {
 	struct vm_realm *realm;
-	vm_value *keys;
+	vm_key *keys;
 	vm_value *fill;
 	uint32_t *attributes;
 	const struct surface_interface *entry;
@@ -1243,7 +1243,7 @@ surface_order_install(
 
 	/* The three arrays the engine's ordering takes, in one allocation. */
 	realm = window->realm;
-	keys = malloc((size_t)SURFACE_ORDER_COUNT * (2U * sizeof(*keys) + sizeof(*attributes)));
+	keys = malloc((size_t)SURFACE_ORDER_COUNT * (sizeof(*keys) + sizeof(*fill) + sizeof(*attributes)));
 	if (keys == NULL)
 		return ENOMEM;
 	fill = keys + SURFACE_ORDER_COUNT;

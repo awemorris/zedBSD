@@ -492,6 +492,7 @@ port_find_one(
 	struct port_question *question)
 {
 	vm_value kind;
+	vm_value carried;
 	size_t mark;
 	int status;
 
@@ -501,6 +502,7 @@ port_find_one(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(each->realm->heap);
 	vm_pin_local(each->realm->heap, &kind);
+	vm_pin_local(each->realm->heap, &carried);
 
 	/* A failing hook counts as no port. */
 	status = port_call(each, "kind", &question->port, 1, &kind);
@@ -513,13 +515,15 @@ port_find_one(
 	if (!vm_value_is_int32(kind) || vm_value_as_int32(kind) == 0)
 		return vm_pin_return(each->realm->heap, mark, ENOENT);
 	if (question->carry) {
-		status = port_call(each, "carry", &question->port, 1, question->result);
+		status = port_call(each, "carry", &question->port, 1, &carried);
 
 		/* The exception stays with the caller's realm, which reports it. */
 		if (status == VM_THROWN && each->realm != question->skip[0]->realm) {
 			question->skip[0]->realm->exception = each->realm->exception;
 			each->realm->exception = VM_VALUE_UNDEFINED;
 		}
+		if (status == 0)
+			*question->result = carried;
 		return vm_pin_return(each->realm->heap, mark, status);
 	}
 	*question->result = kind;

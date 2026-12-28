@@ -1357,18 +1357,19 @@ window_fire_svg_loads(
 	struct dom_document *document;
 	struct dom_node *node;
 	struct dom_node *above;
-	struct vm_object *found;
+	struct vm_object *made;
+	vm_value found;
 	size_t index;
+	size_t mark;
 	int canceled;
 	int heard;
 	int status;
 
 	/* The elements are gathered before any listener changes the tree; the array keeps them. */
 	document = window->document;
-	found = NULL;
-	status = vm_heap_add_root(window->realm->heap, (struct vm_cell **)&found);
-	if (status != 0)
-		return status;
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &found);
+	status = 0;
 	for (node = document->node.first_child; status == 0 && node != NULL; node = dom_shadow_following(node, &document->node)) {
 		above = node->parent;
 		if (!dom_element_is(node, DOM_NS_SVG, DOM_TAG_SVG) || (above->type == DOM_ELEMENT &&
@@ -1382,20 +1383,30 @@ window_fire_svg_loads(
 			for (index = 0; !heard && listeners != NULL && index < listeners->count; index++)
 				heard = (above == node || listeners->items[index].capture) && vm_string_equal_ascii(listeners->items[index].type, "load");
 		}
-		if (heard && found == NULL)
-			found = vm_array_create(window->realm->heap, window->realm->array_prototype);
-		if (heard)
-			status = found == NULL ? ENOMEM : bind_array_push_node(window, found, node);
+		if (heard && found == VM_VALUE_UNDEFINED) {
+			made = vm_array_create(window->realm->heap, window->realm->array_prototype);
+			if (made == NULL)
+				status = ENOMEM;
+			else
+				found = vm_value_cell(made);
+		}
+		if (heard && status == 0)
+			status = bind_array_push_node(window, vm_object_of(found), node);
 	}
 
 	/* Each hears it, unless a listener before took it or the document away. */
-	for (index = 0; status == 0 && found != NULL && index < vm_object_now(found)->length && !window->detached && window->document == document; index++) {
-		node = bind_node_of(vm_object_elements(vm_object_now(found))[index]);
+	for (index = 0; status == 0 && found != VM_VALUE_UNDEFINED && index < vm_object_of(found)->length && !window->detached && window->document == document; index++) {
+		node = bind_node_of(vm_object_elements(vm_object_of(found))[index]);
 		if (dom_is_connected(node) && node->document == document)
 			status = bind_fire_event(window, node, "load", 0, &canceled);
 	}
-	vm_heap_remove_root(window->realm->heap, (struct vm_cell **)&found);
-	return status;
+
+	/* Reports any collection or dispatch failure after releasing the array pin. */
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* Succeeded: every matching SVG element heard its load event. */
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /*
@@ -4636,14 +4647,12 @@ bind_window_post(
 	event->trusted = 1;
 
 	/* The ports transferred with the message (the second argument's transfer list, or the options' transfer). */
-	if (copied) {
-		event->ports = message_ports;
-	} else {
-		status = window_message_ports(realm, window->realm, list, &event->ports);
+	if (!copied) {
+		status = window_message_ports(realm, window->realm, list, &message_ports);
+		if (status != 0)
+			goto cleanup;
 	}
-	vm_heap_barrier_value(realm->heap, &event->cell, event->ports);
-	if (status != 0)
-		goto cleanup;
+	vm_write(realm->heap, &event->cell, &event->ports, message_ports);
 
 	/* A zero-delay timer supplies the task boundary and keeps the event alive. */
 	deliver = vm_function_create_native(window->realm, "deliver message", 0, window_deliver_message);

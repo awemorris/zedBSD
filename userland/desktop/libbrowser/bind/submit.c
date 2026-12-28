@@ -41,10 +41,12 @@ bind_submit_event(
 	struct dom_element *submitter,
 	int *canceled)
 {
+	struct vm_heap *heap;
 	struct bind_event *event;
 	struct vm_cell *roots[3];
 	vm_value value;
 	vm_value target;
+	vm_value submitter_value;
 	unsigned index;
 	size_t mark;
 	int error;
@@ -57,6 +59,7 @@ bind_submit_event(
 	/* Uses the actual current form Document's view when it owns one. */
 	if (form->node.document->view != NULL)
 		window = form->node.document->view;
+	heap = window->realm->heap;
 
 	/* The form and input must survive removal while the original dispatch remains in progress. */
 	roots[0] = &form->node.cell;
@@ -67,35 +70,39 @@ bind_submit_event(
 
 	/* Registers each original participant before event preparation may collect. */
 	for (index = 0; index < 3U; index++) {
-		error = vm_heap_add_root(window->realm->heap, &roots[index]);
+		error = vm_heap_add_root(heap, &roots[index]);
 		if (error != 0) {
-			error = submit_release(window->realm->heap, roots, index, error);
+			error = submit_release(heap, roots, index, error);
 			return error;
 		}
 	}
 
 	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(form->node.document->heap);
-	vm_pin_local(form->node.document->heap, &target);
-	vm_pin_local(form->node.document->heap, &value);
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &target);
+	vm_pin_local(heap, &value);
+	vm_pin_local(heap, &submitter_value);
 
 	/* Preparing an event has no script callbacks, so the guard starts only after preparation succeeds. */
 	error = bind_event_prepare(window, &form->node, BIND_SUBMIT_EVENT, "submit", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE, &value, &target, &event);
 	if (error != 0) {
-		error = submit_release(window->realm->heap, roots, 3U, error);
-		return vm_pin_return(form->node.document->heap, mark, error);
+		error = submit_release(heap, roots, 3U, error);
+		return vm_pin_return(heap, mark, error);
 	}
 
 	/* Roots the event object before constructing its independently traced submitter wrapper. */
 	roots[2] = vm_value_as_cell(value);
 	error = 0;
 	if (submitter != NULL) {
-		error = bind_wrap(window, &submitter->node, &event->submitter);
-		vm_heap_barrier_value(window->realm->heap, &event->cell, event->submitter);
+		error = bind_wrap(window, &submitter->node, &submitter_value);
+		if (error == 0) {
+			event = (struct bind_event *)vm_value_as_cell(vm_object_of(value)->internal);
+			vm_write(heap, &event->cell, &event->submitter, submitter_value);
+		}
 	}
 	if (error != 0) {
-		error = submit_release(window->realm->heap, roots, 3U, error);
-		return vm_pin_return(form->node.document->heap, mark, error);
+		error = submit_release(heap, roots, 3U, error);
+		return vm_pin_return(heap, mark, error);
 	}
 
 	/* Native state carries the actual submitter while the form rejects nested event attempts. */
@@ -106,12 +113,12 @@ bind_submit_event(
 	form->firing_submission_events = 0;
 
 	/* Releases all original participant slots before reporting this dispatch outcome. */
-	error = submit_release(window->realm->heap, roots, 3U, error);
+	error = submit_release(heap, roots, 3U, error);
 	if (error != 0)
-		return vm_pin_return(form->node.document->heap, mark, error);
+		return vm_pin_return(heap, mark, error);
 
 	/* Succeeded: this native submission dispatch and all temporary roots are finished. */
-	return vm_pin_return(form->node.document->heap, mark, 0);
+	return vm_pin_return(heap, mark, 0);
 }
 
 /* Converts a SubmitEvent's native dictionary before publishing its newly allocated object. */

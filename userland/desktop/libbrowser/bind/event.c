@@ -2124,6 +2124,8 @@ bind_event_prepare(
 	struct vm_string *name;
 	struct vm_cell *event_root;
 	struct vm_cell *target_root;
+	vm_value override_value;
+	size_t mark;
 	int status;
 
 	/* The type's atom and the event. */
@@ -2167,10 +2169,14 @@ bind_event_prepare(
 
 	/* The window's load reports the document as its target. */
 	if ((flags & BIND_EVENT_DOCUMENT) != 0) {
-		status = bind_wrap(window, &window->document->node, &(*event)->target_override);
+		mark = vm_pin_enter(window->realm->heap);
+		vm_pin_local(window->realm->heap, &override_value);
+		status = bind_wrap(window, &window->document->node, &override_value);
+		if (status == 0)
+			vm_write(window->realm->heap, &(*event)->cell, &(*event)->target_override, override_value);
+		vm_pin_leave(window->realm->heap, mark);
 		if (status != 0)
 			goto cleanup;
-		vm_heap_barrier_value(window->realm->heap, &(*event)->cell, (*event)->target_override);
 	}
 
 	/* Both values are handed to dispatch after wrapping is complete. */
@@ -3109,13 +3115,12 @@ event_construct_message(
 	if (status != 0)
 		goto cleanup;
 	if (present) {
-		event->ports = value;
-		vm_heap_barrier_value(realm->heap, &event->cell, value);
+		vm_write(realm->heap, &event->cell, &event->ports, value);
 	} else {
-		status = js_builtin_array(realm, NULL, 0, &event->ports);
+		status = js_builtin_array(realm, NULL, 0, &value);
 		if (status != 0)
 			goto cleanup;
-		vm_heap_barrier_value(realm->heap, &event->cell, event->ports);
+		vm_write(realm->heap, &event->cell, &event->ports, value);
 	}
 
 	/* The message fields are now stored on its traced event state. */
