@@ -1352,7 +1352,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/ghci/vk/vk-execute.c \
 	src/drivers/gpu/ghci/vk/vk-meta.c
 ifneq ($(filter y,$(CONFIG_GPU_NATIVE_COMPUTE)),)
-KERN_SOURCES += $(wildcard src/drivers/gpu/ghci/vk/vk-native.c)
+KERN_SOURCES += src/drivers/gpu/ghci/vk/vk-native.c
 endif
 KERN_MANPAGES += ghci
 endif

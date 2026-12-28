@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ghci.h"
 #include "ghci-words.h"
 
 /*
@@ -29,7 +30,8 @@
  * pass's creation and vkCmdDispatchBase) and the Vulkan 1.2 ones
  * (VULKAN_NATIVE_CAPSET_CORE12_QUERIES: the same with
  * VkPhysicalDeviceVulkan12Features and Properties, the 1.2 chain of a
- * device's creation and vkCreateRenderPass2).
+ * device's creation and vkCreateRenderPass2).  A device with a page-table
+ * walker and shader units also declares native compute when enabled.
  *
  * Values referenced: zedBSD userland/desktop/libvulkan/context.c
  * (vulkan_context_open: the capset id 4 and the words it reads).
@@ -48,6 +50,7 @@
 #define CAPSET_VENDOR_FLAGS		7U
 #define CAPSET_NATIVE_MAGIC		0x5a4e4154U
 #define CAPSET_NATIVE_FLAGS		24U
+#define CAPSET_NATIVE_COMPUTE		64U
 
 static void put32(uint8_t *bytes, uint32_t at, uint32_t value);
 
@@ -56,9 +59,11 @@ static void put32(uint8_t *bytes, uint32_t at, uint32_t value);
  */
 void
 ghci_capset_fill(
+	const struct ghci_device *device,
 	uint8_t *data)
 {
 	uint32_t index;
+	uint32_t native_flags;
 
 	/* Every byte the record does not name is zero. */
 	for (index = 0U; index < GHCI_CAPSET_BYTES; index++)
@@ -75,9 +80,18 @@ ghci_capset_fill(
 	put32(data, CAPSET_VENDOR_MAGIC_AT, CAPSET_VENDOR_MAGIC);
 	put32(data, CAPSET_VENDOR_FLAGS_AT, CAPSET_VENDOR_FLAGS);
 
-	/* The native renderer's own word: no optional queue family, the Vulkan 1.1 and 1.2 queries. */
+	/* The native renderer's own word: Vulkan 1.1 and 1.2 queries, plus native compute when supported. */
+	native_flags = CAPSET_NATIVE_FLAGS;
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	if (device != NULL &&
+	    ghci_caps_has(&device->caps, GHCI_HAS_HW_WALKER) &&
+	    ghci_caps_has(&device->caps, GHCI_HAS_SHADER_UNITS))
+		native_flags |= CAPSET_NATIVE_COMPUTE;
+#else
+	(void)device;
+#endif
 	put32(data, CAPSET_NATIVE_MAGIC_AT, CAPSET_NATIVE_MAGIC);
-	put32(data, CAPSET_NATIVE_FLAGS_AT, CAPSET_NATIVE_FLAGS);
+	put32(data, CAPSET_NATIVE_FLAGS_AT, native_flags);
 }
 
 /* Stores a 32-bit word into bytes at an offset, the lowest byte first. */

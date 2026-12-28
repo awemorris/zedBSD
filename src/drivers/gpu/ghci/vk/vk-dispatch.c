@@ -43,6 +43,9 @@ static const ghci_vk_route dispatch_routes[] = {
 	ghci_vk_pipeline_route,
 	ghci_vk_pass_route,
 	ghci_vk_query_route
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	, ghci_vk_native_route
+#endif
 };
 
 /*

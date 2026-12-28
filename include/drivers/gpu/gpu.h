@@ -359,4 +359,15 @@ int
 drv_gpu_unregister(
 	struct drv_gpu_device *device);
 
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+/*
+ * Reports whether another open session on the device belongs to a user
+ * other than the owner of the session identified by backend.
+ */
+int
+drv_gpu_other_user_open(
+	struct drv_gpu_device *device,
+	const void *backend);
+#endif
+
 #endif
