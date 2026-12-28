@@ -264,6 +264,32 @@ reported (the Windows and Android backends keep no whole text). The widgets
 (`kl_ui`) take the whole text, and when the keyboard's focus leaves a widget
 while something is composed in it, they commit all of it there.
 
+### How composed text looks
+
+Every program and the compositor show composed text on a background colour,
+with no underline: one ground for the reading being typed and for the segments
+not being converted, a deeper one for the segment being converted (the range
+between `begin` and `end`; `begin` equal to `end` is the input method's cursor,
+a thin bar, and negative offsets hide it). The ground and the ink of a state
+are always used together, so that a theme's or a page's own text colour never
+stays on them:
+
+| State | Light text: ground / ink | Dark text: ground / ink |
+| --- | --- | --- |
+| Reading, or a segment not converted | `3a5a98` / `dcdfe6` | `b6d2f5` / `1f2328` |
+| Segment being converted | `93c5fd` / `101828` | `2563eb` / `ffffff` |
+
+The set is chosen by the colour of the field's text as it shows on screen
+(a light text takes the first column), not by the appearance. The table, the
+choice and the rule that fits the offsets to the text a program holds (cut to
+its length, moved back to a character's first byte) are the header
+`userland/desktop/artwork/compose.h`, which the compositor, libkeiland, Text
+Editor and Terminal share. The compositor draws its own fields (the title
+bar's text field and Home's search) with `wayland/compose-text.c`, which turns
+the choice over where the dark appearance turns a grey ink over. Terminal's
+high-contrast theme keeps its own colours (the selection's background, the
+segment reversed).
+
 ### Clipboard
 
 `kl_window_copy` and `kl_window_paste` deal in text. `kl_window_paste` waits

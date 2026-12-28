@@ -5727,7 +5727,8 @@ keyboard_reading_add(
 
 /*
  * Shows the reading, or the candidate the conversion has chosen, as the
- * preedit of the field it is typed into, the cursor at its end.
+ * preedit of the field it is typed into: the reading with the cursor at its
+ * end, the candidate as the segment being converted.
  */
 static void
 keyboard_reading_show(
@@ -5736,6 +5737,7 @@ keyboard_reading_show(
 	struct kwl_text_input *input;
 	const char *shown;
 	size_t length;
+	int32_t begin;
 	int detailed;
 	char room[TYPED_LOG_ROOM];
 	const char *said;
@@ -5750,7 +5752,10 @@ keyboard_reading_show(
 	if (keyboard.converting && keyboard.chosen < keyboard.prediction_count)
 		shown = keyboard.predictions[keyboard.chosen];
 	length = strlen(shown);
-	kwl_text_input_deliver(input, shown, (int32_t)length, (int32_t)length, NULL, 0, 0);
+	begin = (int32_t)length;
+	if (shown != keyboard.reading)
+		begin = 0;
+	kwl_text_input_deliver(input, shown, begin, (int32_t)length, NULL, 0, 0);
 
 	/* The log line the tests read (and the key's latency). */
 	detailed = keyboard_detailed(server);
