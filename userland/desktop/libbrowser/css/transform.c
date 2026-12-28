@@ -108,19 +108,6 @@ css_matrix_is_scale(
 	return fabsf(matrix->b) < (float)TRANSFORM_SHEAR && fabsf(matrix->c) < (float)TRANSFORM_SHEAR;
 }
 
-/* Resolves a length of a translation: pixels, or a percentage of the whole with the pixels a calculation adds. */
-static float
-transform_length(
-	const struct css_length *length,
-	float whole)
-{
-	if (length->unit == CSS_UNIT_PX)
-		return length->value;
-	if (length->unit == CSS_UNIT_PERCENT)
-		return whole * length->value / 100.0f + length->offset;
-	return 0.0f;
-}
-
 /* Gives the sine and cosine of an angle in degrees, exact for the quarter turns. */
 static void
 transform_sincos(
@@ -191,8 +178,8 @@ transform_op_matrix(
 	css_matrix_identity(out);
 	switch (op->kind) {
 	case CSS_TRANSFORM_TRANSLATE:
-		out->e = transform_length(&op->length[0], width);
-		out->f = transform_length(&op->length[1], height);
+		out->e = css_length_at(&op->length[0], width);
+		out->f = css_length_at(&op->length[1], height);
 		break;
 	case CSS_TRANSFORM_SCALE:
 		out->a = op->number[0];
@@ -348,8 +335,8 @@ transform_own_parts(
 
 	/* translate, then rotate, then scale, then offset, then the functions of transform. */
 	if ((parts->own & CSS_OWN_TRANSLATE) != 0) {
-		out->e = transform_length(&parts->translate[0], width);
-		out->f = transform_length(&parts->translate[1], height);
+		out->e = css_length_at(&parts->translate[0], width);
+		out->f = css_length_at(&parts->translate[1], height);
 	}
 	if ((parts->own & CSS_OWN_ROTATE) != 0) {
 		transform_rotation((double)parts->rotate[0], (double)parts->rotate[1], (double)parts->rotate[2],
@@ -447,8 +434,8 @@ transform_op_matrix3d(
 	transform_identity3d(out);
 	switch (op->kind) {
 	case CSS_TRANSFORM_TRANSLATE:
-		out[12] = (double)transform_length(&op->length[0], width);
-		out[13] = (double)transform_length(&op->length[1], height);
+		out[12] = (double)css_length_at(&op->length[0], width);
+		out[13] = (double)css_length_at(&op->length[1], height);
 		out[14] = (double)op->number[0];
 		break;
 	case CSS_TRANSFORM_SCALE:

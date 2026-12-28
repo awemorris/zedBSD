@@ -42,7 +42,7 @@
 #define CASCADE_BASIS_LAYOUT_NONNEGATIVE	(-3.0f)
 
 /* How many lengths of a style cascade_style_hold looks at. */
-#define CASCADE_HOLD_LENGTHS 25
+#define CASCADE_HOLD_LENGTHS 31
 
 /* The font size of the root before any style sets it, in pixels. */
 #define CASCADE_DEFAULT_FONT_SIZE	16.0f
@@ -16071,6 +16071,11 @@ cascade_style_hold(
 		lengths[count++] = &style->offset[side];
 		lengths[count++] = &style->clip_edges[side];
 	}
+	for (side = 0; side < 2; side++) {
+		lengths[count++] = &style->transform_origin[side];
+		lengths[count++] = &style->perspective_origin[side];
+		lengths[count++] = &style->translate_own[side];
+	}
 
 	/* The ones that hold an entry. */
 	for (index = 0; index < count; index++) {
@@ -23977,11 +23982,11 @@ cascade_apply(
 		break;
 	case CSS_PROP_TRANSFORM_ORIGIN_X:
 	case CSS_PROP_TRANSFORM_ORIGIN_Y:
-		style->transform_origin[property - CSS_PROP_TRANSFORM_ORIGIN_X] = cascade_length(engine, value, style->font_size);
+		style->transform_origin[property - CSS_PROP_TRANSFORM_ORIGIN_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_PERSPECTIVE_ORIGIN_X:
 	case CSS_PROP_PERSPECTIVE_ORIGIN_Y:
-		style->perspective_origin[property - CSS_PROP_PERSPECTIVE_ORIGIN_X] = cascade_length(engine, value, style->font_size);
+		style->perspective_origin[property - CSS_PROP_PERSPECTIVE_ORIGIN_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_TRANSFORM_ORIGIN_Z:
 		/* Only a length in pixels sets the depth. */
@@ -23998,12 +24003,13 @@ cascade_apply(
 			style->translate_own[0] = cascade_zero_length();
 			style->transform_own &= ~CSS_OWN_TRANSLATE;
 		} else {
-			style->translate_own[0] = cascade_length(engine, value, style->font_size);
+			style->translate_own[0] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 			style->transform_own |= CSS_OWN_TRANSLATE;
 		}
 		break;
 	case CSS_PROP_TRANSLATE_Y:
-		style->translate_own[1] = value->kind == CSS_VALUE_KEYWORD ? cascade_zero_length() : cascade_length(engine, value, style->font_size);
+		style->translate_own[1] = value->kind == CSS_VALUE_KEYWORD ? cascade_zero_length() :
+		    cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_TRANSLATE_Z:
 		/* Only a length in pixels moves in depth. */
