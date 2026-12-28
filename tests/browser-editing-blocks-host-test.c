@@ -223,6 +223,12 @@ static const struct edit_case cases[] = {
 	{ "blankpart", HOST "ab<br>xy<h1 id=a>cdef</h1>" END, "R(h.childNodes[2],0,T('a'),2)", "key:x:x",
 	  "ab<br><h1 id='a'>xef</h1>|'xef'@1|bt1 it" },
 
+	/* The caret beside a rule in a box of its own, and a table's box with no cells. */
+	{ "rulebox", HOST "<p>ab</p><div><hr></div><img width=20 height=20>cd" END, "R(h,2)", "key:Backspace|key:x:x",
+	  "<p>ab</p>x<img width='20' height='20'>cd|'x'@1|bB1 iB bt1 it" },
+	{ "tablebox", HOST "<div style='display:table'>cd</div><p id=b>ef</p>" END, "R(T('b'),0)", "key:Backspace",
+	  "<div style='display:table'>cdef</div>|'cdef'@2|bB1 iB" },
+
 	{ "joincallback", HOST "<div id=a>ab</div><div id=b>cd<x-move>M</x-move></div>" END "<div id=out></div>",
 	  "var moved=false;customElements.define('x-move',class extends HTMLElement{disconnectedCallback(){if(!moved){moved=true;document.getElementById('out').appendChild(this)}}});R(T('b'),0)",
 	  "key:Backspace", "<div id='a'>abcd</div>|'abcd'@2|bB1 iB" },

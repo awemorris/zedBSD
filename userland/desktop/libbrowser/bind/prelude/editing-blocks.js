@@ -474,10 +474,10 @@
           break;
         }
         display = style(cur).display;
-        if (display === 'table' || display === 'inline-table') {
+        // A box laid out as a table with no cells is a block as any other.
+        last = display === 'table' || display === 'inline-table' ? lastCell(cur) : null;
+        if (last) {
           if (forward || !vacant(block)) return null;
-          last = lastCell(cur);
-          if (!last) return null;
           child = lastShown(last);
           at = child ? lineEnd(child) : [last, 0];
           return [at[0], at[1], node, offset, TABLE];

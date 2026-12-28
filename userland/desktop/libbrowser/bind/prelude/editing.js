@@ -870,24 +870,26 @@
     // Makes an edit: replaces what is selected (or what the key takes) with the text, or splits the paragraph or breaks the line
     // there (as a pasted line is split when pasted says so), keeps the line and places the caret; false when nothing changed.
     function apply(host, kind, text, pasted) {
-      var t, at, collapsed, split = kind === PARAGRAPH || kind === LINE_BREAK;
+      var t, at, after, collapsed, split = kind === PARAGRAPH || kind === LINE_BREAK;
       if (kind === INSERT_HTML) return insertHtml(host, text);
       if (kind === PASTE) return paste(host, text);
       t = plan(host, kind);
       placed = null;
       if (!t) return false;
       collapsed = t[0] === t[2] && t[1] === t[3];
-      if (collapsed && kind === BACKWARD) {
+      if (collapsed && (kind === BACKWARD || kind === WORD_BACKWARD)) {
         at = EDITING.start(host, t[0], t[1]);
         if (at) SELECTION.put(g.document, at[0], at[1]);
         return at !== undefined;
       }
       if (collapsed && kind !== INSERT && !split) return false;
       if (collapsed && kind === INSERT && text === '') return false;
+      after = taken(t) === UNIT ? childAt(t[5], t[6]) : null;
       if (!collapsed) erase(host, t, kind !== INSERT || text === '');
       if (!collapsed && taken(t) === UNIT) {
-        // The caret stays where it was before the thing taken whole, which may have stood before it in its parent.
-        at = held(host, t[5], t[5] === t[0] && t[6] > t[1] ? t[6] - 1 : t[6]);
+        // The caret stays where it was, before the node that followed it; the thing taken whole may have stood before it.
+        if (after && PARENT(after) === t[5]) at = held(host, t[5], index(after));
+        else at = held(host, t[5], t[5] === t[0] && t[6] > t[1] ? t[6] - 1 : t[6]);
         if (at) SELECTION.put(g.document, at[0], at[1]);
         return true;
       }
