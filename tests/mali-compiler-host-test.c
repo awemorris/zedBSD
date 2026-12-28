@@ -26,6 +26,18 @@
  *
  * usage: mali-compiler-host-test OUTDIR [--cases assembler-cases.txt]
  *        [--trials N] MODULE.(vert|frag|comp).spv...
+ *        mali-compiler-host-test
+ *
+ * Without an argument only the encoder's words are checked (step 1's built
+ * words); the assembler cases and the modules are skipped.
+ *
+ * Build and run from the top of the tree:
+ *
+ *   cc -std=gnu11 -Wall -Wextra -Werror -DKERN_USER_ABI_LP64 -Iinclude -Isrc -I. \
+ *      tests/mali-compiler-host-test.c tests/mali-compiler-model.c \
+ *      src/drivers/gpu/mali/compiler/va-compile.c src/drivers/gpu/mali/compiler/va-encode.c \
+ *      src/drivers/gpu/mali/compiler/va-schedule.c src/drivers/gpu/compiler/spirv.c \
+ *      src/drivers/gpu/compiler/optimize.c -lm -o <out> && <out>
  *
  * Nothing here is evidence about the GPU.
  */
@@ -124,6 +136,13 @@ main(
 	unsigned trials;
 	int failed;
 	int index;
+
+	/* Without an argument there are no cases and no modules to read. */
+	if (argc == 1) {
+		failed = check_encoder();
+		printf("SKIP assembler cases and modules: none given\n");
+		return failed;
+	}
 
 	if (argc < 2) {
 		fprintf(stderr, "usage: %s OUTDIR [--cases FILE] [--trials N] MODULE.spv...\n", argv[0]);

@@ -14,6 +14,13 @@
  * and computed timings, the link limits at their edges, and the mode list
  * with its default.  The ThinkPad X9 panel's EDID, whose timings are in a
  * DisplayID section only, and the DisplayID sections built case by case.
+ *
+ * Build and run from the top of the tree:
+ *
+ *   cc -std=gnu11 -Wall -Wextra -Werror -DKERN_USER_ABI_LP64 -DKERN_UAPI_NATIVE -Iinclude -Isrc -I. \
+ *      src/drivers/gpu/tests/host-display-modes-test.c src/drivers/gpu/display/edid.c \
+ *      src/drivers/gpu/display/timing.c src/drivers/gpu/display/link.c src/drivers/gpu/display/modes.c \
+ *      -o <out> && <out>
  */
 
 #include "drivers/gpu/display/edid.h"

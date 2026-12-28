@@ -11,6 +11,11 @@
  * for a backend that shows a 180-degree turn and for one that does not,
  * and for one that stacks an overlay below the primary and one that does
  * not (also the overlay flags the core reports for each).
+ *
+ * Build and run from the top of the tree:
+ *
+ *   cc -std=gnu11 -Wall -Wextra -Werror -DKERN_USER_ABI_LP64 -Iinclude -Isrc \
+ *      src/drivers/gpu/tests/host-display-flags-test.c -o <out> && <out>
  */
 
 #include "../gpu-display-flags.h"
