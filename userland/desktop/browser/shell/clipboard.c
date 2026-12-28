@@ -14,7 +14,9 @@
  * offers; their ends come as the window's KL_WINDOW_PASTE inputs, and the
  * last one answers the view with what came and lets the pastes go.  A type
  * that failed is left out.  A read the view gives up (CANCEL), or whose
- * window closes, is let go without an answer.
+ * window closes, is let go without an answer.  A read a page's script asks
+ * before the person has said it may (ASK_READ) starts no paste until
+ * shell_clipboard_permit gives the person's answer; one at a time waits so.
  *
  * What is copied and pasted, and how long it is, never goes to the log.
  */
@@ -39,6 +41,9 @@ static const char *const shell_clipboard_types[SHELL_CLIPBOARD_TYPES] = {
 
 static int shell_clipboard_write(struct kl_window *window, struct browser_view *view, const struct browser_clipboard_request *request);
 static int shell_clipboard_read(struct shell_clipboard *clipboard, struct kl_window *window, struct browser_view *view, const struct browser_clipboard_request *request);
+static int shell_clipboard_ask_read(struct shell_clipboard *clipboard, struct browser_view *view, const struct browser_clipboard_request *request);
+static int shell_clipboard_take(struct shell_clipboard *clipboard, const struct browser_clipboard_request *request, struct shell_clipboard_read **taken);
+static int shell_clipboard_start(struct shell_clipboard_read *read, struct kl_window *window);
 static void shell_clipboard_cancel(struct shell_clipboard *clipboard, struct kl_window *window, const struct browser_view *view, uint64_t id);
 static void shell_clipboard_answer(struct shell_clipboard_read *read);
 static void shell_clipboard_release(struct shell_clipboard_read *read, struct kl_window *window);
@@ -72,6 +77,9 @@ shell_clipboard_ask(
 		shell_clipboard_cancel(clipboard, window, view, request->id);
 		error = 0;
 		break;
+	case BROWSER_CLIPBOARD_ASK_READ:
+		error = shell_clipboard_ask_read(clipboard, view, request);
+		break;
 	default:
 		error = ENOTSUP;
 		break;
@@ -83,6 +91,76 @@ shell_clipboard_ask(
 
 	/* Succeeded: the request is answered, or will be. */
 	return 0;
+}
+
+/*
+ * Reports whether a read waits for the person to say whether its page may
+ * read the clipboard.
+ */
+int
+shell_clipboard_asking(
+	const struct shell_clipboard *clipboard)
+{
+	size_t index;
+
+	/* Each read that waits. */
+	for (index = 0U;
+	     index < SHELL_CLIPBOARD_READS;
+	     index++) {
+		if (clipboard->reads[index].used && clipboard->reads[index].asking)
+			return 1;
+	}
+
+	/* Succeeded: none waits for the person. */
+	return 0;
+}
+
+/*
+ * Gives the person's answer to the read that waits for it: 0 starts its
+ * pastes over the window, any other error (or a paste that cannot start)
+ * answers the view with it.  Without such a read nothing happens.
+ */
+void
+shell_clipboard_permit(
+	struct shell_clipboard *clipboard,
+	struct kl_window *window,
+	int error)
+{
+	struct shell_clipboard_read *read;
+	struct browser_view *view;
+	uint64_t id;
+	size_t index;
+
+	/* The read that waits for the person. */
+	read = NULL;
+	for (index = 0U;
+	     index < SHELL_CLIPBOARD_READS;
+	     index++) {
+		if (clipboard->reads[index].used && clipboard->reads[index].asking) {
+			read = &clipboard->reads[index];
+			break;
+		}
+	}
+
+	/* None: it was given up. */
+	if (read == NULL)
+		return;
+
+	/* Allowed: the types asked for are pasted now. */
+	if (error == 0)
+		error = shell_clipboard_start(read, window);
+	if (error == 0) {
+		read->asking = 0;
+		return;
+	}
+
+	/* The place is free before the answer, which may make the view ask again. */
+	view = read->view;
+	id = read->id;
+	shell_clipboard_release(read, window);
+
+	/* The view hears why nothing is read. */
+	(void)browser_view_clipboard_answer(view, id, error, NULL, 0U);
 }
 
 /*
@@ -274,13 +352,70 @@ shell_clipboard_read(
 	const struct browser_clipboard_request *request)
 {
 	struct shell_clipboard_read *slot;
+	int error;
+
+	/* A place for the read, with the types asked for that the program takes. */
+	error = shell_clipboard_take(clipboard, request, &slot);
+	if (error != 0)
+		return error;
+
+	/* A paste of each of them; with none started the place is not used. */
+	error = shell_clipboard_start(slot, window);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the read waits for its pastes. */
+	slot->used = 1;
+	slot->id = request->id;
+	slot->view = view;
+	return 0;
+}
+
+/* Keeps a script's read until the person says whether its page may read the clipboard; nothing is pasted before. */
+static int
+shell_clipboard_ask_read(
+	struct shell_clipboard *clipboard,
+	struct browser_view *view,
+	const struct browser_clipboard_request *request)
+{
+	struct shell_clipboard_read *slot;
+	int waiting;
+	int error;
+
+	/* One question at a time: a second is not asked. */
+	waiting = shell_clipboard_asking(clipboard);
+	if (waiting)
+		return EPERM;
+
+	/* A place for the read; a person is not asked about a read the program cannot do. */
+	error = shell_clipboard_take(clipboard, request, &slot);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the read waits for the person. */
+	slot->used = 1;
+	slot->asking = 1;
+	slot->id = request->id;
+	slot->view = view;
+	return 0;
+}
+
+/*
+ * Finds a free place for a read and marks in it the types asked for that the
+ * program takes (WANTED).  Reports ENOMEM when no place is free and ENOTSUP
+ * when the program takes none of the types; the place stays free.
+ */
+static int
+shell_clipboard_take(
+	struct shell_clipboard *clipboard,
+	const struct browser_clipboard_request *request,
+	struct shell_clipboard_read **taken)
+{
+	struct shell_clipboard_read *slot;
 	struct shell_clipboard_part *part;
 	size_t index;
 	size_t type;
-	size_t started;
-	int32_t number;
-	int first_error;
-	int error;
+	size_t wanted;
 
 	/* A free place for the read. */
 	slot = NULL;
@@ -295,10 +430,10 @@ shell_clipboard_read(
 	if (slot == NULL)
 		return ENOMEM;
 
-	/* A paste of each type asked for that the program takes, of at most the longest the engine takes; libkeiland reads them in the window's dispatches. */
+	/* Each type asked for that the program takes, of at most the longest the engine takes. */
 	memset(slot, 0, sizeof(*slot));
-	started = 0U;
-	first_error = 0;
+	slot->limit = request->limit;
+	wanted = 0U;
 	for (index = 0U;
 	     index < request->item_count;
 	     index++) {
@@ -308,33 +443,71 @@ shell_clipboard_read(
 		part = &slot->parts[type];
 		if (part->state != SHELL_CLIPBOARD_NONE)
 			continue;
+		part->type = shell_clipboard_types[type];
+		part->state = SHELL_CLIPBOARD_WANTED;
+		wanted++;
+	}
 
-		/* A type that cannot be started (the clipboard has none, say) is left out. */
-		error = kl_window_paste_start(window, KL_SELECTION_CLIPBOARD, shell_clipboard_types[type], request->limit, &number);
+	/* The engine takes no type the program has. */
+	if (wanted == 0U)
+		return ENOTSUP;
+
+	/* Succeeded: the place holds what to paste. */
+	*taken = slot;
+	return 0;
+}
+
+/*
+ * Starts the paste of each type a read wants; libkeiland reads them in the
+ * window's dispatches.  A type that cannot be started (the clipboard has
+ * none, say) is left out.  Reports 0 when one started, else why the first did
+ * not.
+ */
+static int
+shell_clipboard_start(
+	struct shell_clipboard_read *read,
+	struct kl_window *window)
+{
+	struct shell_clipboard_part *part;
+	size_t type;
+	size_t started;
+	int32_t number;
+	int first_error;
+	int error;
+
+	/* Each type wanted, in the table's order. */
+	started = 0U;
+	first_error = 0;
+	for (type = 0U;
+	     type < SHELL_CLIPBOARD_TYPES;
+	     type++) {
+		part = &read->parts[type];
+		if (part->state != SHELL_CLIPBOARD_WANTED)
+			continue;
+
+		/* A paste that cannot start leaves its type out. */
+		error = kl_window_paste_start(window, KL_SELECTION_CLIPBOARD, shell_clipboard_types[type], read->limit, &number);
 		if (error != 0) {
+			part->state = SHELL_CLIPBOARD_NONE;
 			if (first_error == 0)
 				first_error = error;
 			continue;
 		}
 
 		/* The part waits for its paste's end. */
-		part->type = shell_clipboard_types[type];
 		part->number = number;
 		part->state = SHELL_CLIPBOARD_READING;
 		started++;
 	}
 
-	/* Nothing to wait for: the engine takes no type the program has, or none could be started. */
+	/* Nothing to wait for. */
 	if (started == 0U) {
 		if (first_error == 0)
 			return ENOTSUP;
 		return first_error;
 	}
 
-	/* Succeeded: the read waits for its pastes. */
-	slot->used = 1;
-	slot->id = request->id;
-	slot->view = view;
+	/* Succeeded: the pastes run. */
 	return 0;
 }
 
@@ -418,18 +591,20 @@ shell_clipboard_release(
 {
 	size_t type;
 
-	/* Each paste that was started, over or not. */
+	/* Each paste that was started, over or not; a type still wanted has none. */
 	for (type = 0U;
 	     type < SHELL_CLIPBOARD_TYPES;
 	     type++) {
 		if (read->parts[type].state == SHELL_CLIPBOARD_NONE)
 			continue;
-		kl_window_paste_end(window, read->parts[type].number);
+		if (read->parts[type].state != SHELL_CLIPBOARD_WANTED)
+			kl_window_paste_end(window, read->parts[type].number);
 		read->parts[type].state = SHELL_CLIPBOARD_NONE;
 	}
 
 	/* The place is free. */
 	read->used = 0;
+	read->asking = 0;
 }
 
 /* The table's index of a type, or SHELL_CLIPBOARD_TYPES for one the program does not paste. */

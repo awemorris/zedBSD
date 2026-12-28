@@ -5,7 +5,8 @@
 # of a document no page was kept of loads that entry's own URL and gives its state.  The values expected are what HTML
 # says and Chromium does (but that an entry's scroll is restored for the one the document was left at only).  Also that a
 # script's reload of a page a form's POST brought posts it again, from where it was posted first.  Uses a local server on
-# two ports.  tests/browser-history-entries-host-test.c checks the program's browser_view_go and browser_view_can_go.
+# two ports.  tests/browser-history-entries-host-test.c checks the program's browser_view_go and browser_view_can_go,
+# and what a history of the most steps it holds lets go of.
 # Last line: browser-history-entries-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser LINUX_BUILD=dir sh tests/browser-history-entries-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -130,6 +131,25 @@ RELOADER = """<!DOCTYPE html><script>
 try { top.location.reload(); } catch (e) { console.log('frame ' + e.name); }
 </script>"""
 
+# The program's test's page of a full history: its query names it, and it can push two entries of its own ("s") and
+# replace itself ("r").
+NUMBERED = """<!DOCTYPE html><meta charset="utf-8"><title>k</title><script>
+var k = location.search.slice(1).split('&')[0];
+function say(what) {
+	console.log('k ' + location.search + ' ' + what + ' ' + (history.state === null ? 'null' : history.state.p) + ' ' + history.length);
+}
+say('script');
+addEventListener('popstate', function () { say('popstate'); });
+addEventListener('pageshow', function (e) { if (e.persisted) say('shown'); });
+addEventListener('keydown', function (e) {
+	if (e.key === 's') {
+		var p = location.search.indexOf('&p=1') < 0 ? 1 : 2;
+		history.pushState({ p: p === 1 ? 'one' : 'two' }, '', '?' + k + '&p=' + p);
+	}
+	if (e.key === 'r') location.replace('k.html?' + k + 'r');
+});
+</script>"""
+
 def full(name, next='/second', tall=False):
     return FULL % {'name': name, 'next': next, 'tall': tall, 'style': 'body { margin: 0; height: 6000px }' if tall else ''}
 
@@ -144,7 +164,7 @@ PAGES = {'/first': (full('first'), False), '/second': (full('second'), False), '
          '/nsfirst': (full('first'), True), '/nsboth': (full('first', '/nssecond'), True), '/nssecond': (full('second'), True),
          '/turn': (full('first'), True), '/stay': (full('stay'), False), '/away': (full('first'), True),
          '/tall': (full('tall', tall=True), True), '/other': (OTHER, False),
-         '/a.html': (SHORT % {'name': 'a'}, False), '/b.html': (SHORT % {'name': 'b'}, False)}
+         '/a.html': (SHORT % {'name': 'a'}, False), '/b.html': (SHORT % {'name': 'b'}, False), '/k.html': (NUMBERED, False)}
 visits = {}
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -253,7 +273,7 @@ restart_server() {
 start_server
 
 failed=0
-timeout 120 "$work/view-test" "http://127.0.0.1:$port" > "$work/view.out" 2>&1 || failed=1
+timeout 400 "$work/view-test" "http://127.0.0.1:$port" > "$work/view.out" 2>&1 || failed=1
 cat "$work/view.out"
 
 # Gives a page keys, one after the other, and compares what the pages say with the lines expected, with a server that has

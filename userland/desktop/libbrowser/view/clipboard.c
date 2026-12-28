@@ -19,6 +19,14 @@
  * shares one wait of CLIPBOARD_WAIT_US.  A page that is no longer shown when
  * the answer comes gets nothing.
  *
+ * A script's read asks the person first, through the program, unless the
+ * person has answered for this page already: the record of that answer is
+ * the view's, in memory only.  An allowed origin is read without a question
+ * while the tab shows a page of that origin; a blocked page stays blocked
+ * until it is left or reloaded, as does one whose question the person closed
+ * three times.  Reads are asked of the program one at a time, in their
+ * order; the program's question has no time limit.
+ *
  * Nothing here logs what is copied or pasted, nor how long it is.
  */
 
@@ -36,6 +44,9 @@
 #define CLIPBOARD_WAIT_US	2000000
 #define CLIPBOARD_HELD_MAX	1024U
 
+/* How many questions the person closes without an answer before a page is taken to be blocked. */
+#define CLIPBOARD_DISMISS_MAX	3
+
 /* The types a paste asks for when a listener of the paste event is there, the one liked most first (the picture of another format is not read). */
 static const int clipboard_reads[] = { BIND_CLIPBOARD_HTML, BIND_CLIPBOARD_PNG, BIND_CLIPBOARD_WEB, BIND_CLIPBOARD_PLAIN };
 
@@ -45,7 +56,14 @@ static int clipboard_spent(const struct view_clipboard *clipboard);
 static void clipboard_wait(struct view_clipboard *clipboard, struct page *page, uint64_t id, int cutting);
 static int clipboard_ask(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks, int wanted);
 static int clipboard_finish(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, int error, const struct bind_clipboard_data *data);
-static int clipboard_settle(struct view_clipboard *clipboard, const struct page *page, size_t index, int error);
+static int clipboard_settle(struct view_clipboard *clipboard, const struct page *page, size_t index, int error, const struct bind_clipboard_data *data);
+static void clipboard_settle_answered(struct view_clipboard *clipboard, const struct page *page);
+static void clipboard_remove(struct view_clipboard *clipboard, uint64_t id);
+static size_t clipboard_read_items(struct browser_clipboard_item *items, int all);
+static void clipboard_read_next(struct view_clipboard *clipboard, struct browser_view *view, const struct browser_callbacks *callbacks);
+static int clipboard_read_answer(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks, size_t index, int error, const struct bind_clipboard_data *data);
+static void clipboard_read_record(struct view_clipboard *clipboard, struct page *page, int error);
+static void clipboard_read_leave(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks);
 static void clipboard_cancel(struct browser_view *view, const struct browser_callbacks *callbacks, uint64_t id);
 static int clipboard_is_down(const struct view_held *input);
 static int clipboard_is_press(const struct view_held *input);
@@ -245,26 +263,109 @@ view_clipboard_put(
 	return 0;
 }
 
-/* Forgets a write whose promise is gone with its window. */
+/*
+ * Forgets a write or a read whose promise is gone with its window.  A read
+ * the program was asked is cancelled, so that its question goes, and the
+ * next is asked.
+ */
 void
 view_clipboard_forget(
 	struct view_clipboard *clipboard,
+	struct browser_view *view,
+	const struct browser_callbacks *callbacks,
 	uint64_t id)
 {
-	struct view_clipboard_promise *promise;
-	struct view_clipboard_promise *last;
+	const struct view_clipboard_promise *promise;
 	size_t index;
+	int out;
 
-	/* The last takes its place, as the order does not matter. */
+	/* Whether it is a read the program was asked. */
+	out = 0;
 	for (index = 0; index < clipboard->promises.count; index++) {
 		promise = wb_vector_at(&clipboard->promises, index);
-		if (promise->id == id) {
-			last = wb_vector_at(&clipboard->promises, clipboard->promises.count - 1U);
-			*promise = *last;
-			wb_vector_pop(&clipboard->promises);
-			return;
-		}
+		if (promise->id == id && promise->kind == VIEW_CLIPBOARD_READ && promise->out && !promise->answered)
+			out = 1;
 	}
+	clipboard_remove(clipboard, id);
+
+	/* The program lets it go, and the next one is asked. */
+	if (out) {
+		clipboard_cancel(view, callbacks, id);
+		clipboard_read_next(clipboard, view, callbacks);
+	}
+}
+
+/*
+ * Keeps a script's read for a window of the page shown (all: every form,
+ * not the plain text alone), and asks the program for it when its turn
+ * comes: *id is its number, and its answer settles the promise
+ * (bind_clipboard_read_done).  An error here says that there is nothing to
+ * wait for.
+ */
+int
+view_clipboard_read(
+	struct view_clipboard *clipboard,
+	struct browser_view *view,
+	struct page *page,
+	const struct browser_callbacks *callbacks,
+	struct bind_window *window,
+	int all,
+	uint64_t *id)
+{
+	struct view_clipboard_promise promise;
+	int error;
+
+	/* A program without a clipboard. */
+	*id = 0;
+	if (callbacks->clipboard == NULL)
+		return ENOTSUP;
+
+	/* A page being left asks nobody: what it asked now would be answered for the page shown after it. */
+	if (clipboard->leaving)
+		return EPERM;
+
+	/* The read waits in line. */
+	*id = ++clipboard->last;
+	memset(&promise, 0, sizeof(promise));
+	promise.id = *id;
+	promise.window = window;
+	promise.page = page;
+	promise.kind = VIEW_CLIPBOARD_READ;
+	promise.all = all;
+	error = wb_vector_push(&clipboard->promises, &promise);
+	if (error != 0)
+		return error;
+
+	/* The program is asked, when no other read is. */
+	clipboard_read_next(clipboard, view, callbacks);
+
+	/* Succeeded: the answer comes, or came. */
+	return 0;
+}
+
+/* Tells whether the person has let the page shown read the clipboard (a BIND_CLIPBOARD_STATE_*). */
+int
+view_clipboard_read_state(
+	struct view_clipboard *clipboard,
+	struct page *page)
+{
+	const struct bind_origin *origin;
+	int same;
+
+	/* A page being left may not read. */
+	if (clipboard->leaving)
+		return BIND_CLIPBOARD_STATE_DENIED;
+
+	/* An answer for another origin is none for this page. */
+	origin = bind_window_origin(page->window);
+	same = bind_origin_same(&clipboard->read_origin, origin);
+	if (!same) {
+		clipboard->read_origin = *origin;
+		clipboard->read_state = BIND_CLIPBOARD_STATE_PROMPT;
+	}
+
+	/* Succeeded: what the person answered. */
+	return clipboard->read_state;
 }
 
 /*
@@ -358,6 +459,8 @@ view_clipboard_hold(
  * none) are pasted, a cut's text leaves its field, then what was held is
  * carried out; or a script's promise is settled.  The answer to a request
  * that is over is dropped.
+ *
+ * The callbacks of the view are needed to ask for the next script's read.
  */
 int
 view_clipboard_answer(
@@ -369,6 +472,7 @@ view_clipboard_answer(
 	const struct bind_clipboard_data *data)
 {
 	const struct view_clipboard_promise *promise;
+	const struct browser_callbacks *callbacks;
 	size_t index;
 
 	/* The person's paste or cut. */
@@ -384,7 +488,12 @@ view_clipboard_answer(
 		promise = wb_vector_at(&clipboard->promises, index);
 		if (promise->id != id)
 			continue;
-		error = clipboard_settle(clipboard, page, index, error);
+		if (promise->kind == VIEW_CLIPBOARD_READ) {
+			callbacks = view_clipboard_callbacks(view);
+			error = clipboard_read_answer(clipboard, view, page, callbacks, index, error, data);
+		} else {
+			error = clipboard_settle(clipboard, page, index, error, NULL);
+		}
 		if (error == ENOMEM)
 			return ENOMEM;
 		return 0;
@@ -414,7 +523,7 @@ view_clipboard_timeout(
 	}
 	for (index = 0; index < clipboard->promises.count; index++) {
 		promise = wb_vector_at(&clipboard->promises, index);
-		if (promise->answered)
+		if (promise->answered || promise->due_us == 0)
 			continue;
 		if (!waits || promise->due_us < due_us)
 			due_us = promise->due_us;
@@ -443,14 +552,21 @@ view_clipboard_expire(
 	int64_t now;
 	size_t index;
 	int cutting;
+	int read;
 
 	/* The scripts' (one that is settled may ask for another, which has its own time). */
 	now = wb_stats_now_us();
 	index = 0;
 	while (index < clipboard->promises.count) {
 		promise = wb_vector_at(&clipboard->promises, index);
-		if (!promise->answered && now >= promise->due_us) {
-			(void)clipboard_settle(clipboard, page, index, ETIMEDOUT);
+		if (!promise->answered && promise->due_us != 0 && now >= promise->due_us) {
+			/* The program lets a read go, and the next one is asked. */
+			read = promise->kind == VIEW_CLIPBOARD_READ;
+			if (read)
+				clipboard_cancel(view, callbacks, promise->id);
+			(void)clipboard_settle(clipboard, page, index, ETIMEDOUT, NULL);
+			if (read)
+				clipboard_read_next(clipboard, view, callbacks);
 			index = 0;
 		} else {
 			index++;
@@ -484,23 +600,15 @@ view_clipboard_resume(
 	struct view_clipboard *clipboard,
 	struct page *page)
 {
-	const struct view_clipboard_promise *promise;
-	size_t index;
-
-	/* Each of the page's (one that is settled may ask for another). */
-	index = 0;
-	while (index < clipboard->promises.count) {
-		promise = wb_vector_at(&clipboard->promises, index);
-		if (promise->answered && promise->page == page) {
-			(void)clipboard_settle(clipboard, page, index, promise->error);
-			index = 0;
-		} else {
-			index++;
-		}
-	}
+	/* Each of the page's answered ones. */
+	clipboard_settle_answered(clipboard, page);
 }
 
-/* The page shown is about to be left: the paste or the cut that waits was for it, and so was what is held. */
+/*
+ * The page shown is about to be left: the paste or the cut that waits was for
+ * it, and so was what is held, and it reads no more until another page is
+ * shown (view_clipboard_shown).
+ */
 void
 view_clipboard_abandon(
 	struct view_clipboard *clipboard,
@@ -517,6 +625,10 @@ view_clipboard_abandon(
 		clipboard_held_free(wb_vector_at(&clipboard->held, index), page);
 	clipboard_rest(clipboard);
 
+	/* The scripts' reads, and what the person answered for the page; no more of them until another is shown. */
+	clipboard->leaving = 1;
+	clipboard_read_leave(clipboard, view, page, callbacks);
+
 	/* Nothing waits. */
 	id = clipboard->waiting;
 	if (id == 0)
@@ -532,6 +644,14 @@ view_clipboard_abandon(
 		page_clipboard_drop(page);
 	if (!cutting)
 		clipboard_cancel(view, callbacks, id);
+}
+
+/* Another page is shown: its scripts may read. */
+void
+view_clipboard_shown(
+	struct view_clipboard *clipboard)
+{
+	clipboard->leaving = 0;
 }
 
 /* Copies the forms of the engine's types among an answer's items, and checks the answer (clipboard.h). */
@@ -801,7 +921,7 @@ clipboard_ask(
 	struct browser_clipboard_request request;
 	struct browser_clipboard_item items[BIND_CLIPBOARD_TYPES];
 	size_t count;
-	size_t index;
+	int all;
 	int error;
 
 	/* The document the paste is for, which the page keeps. */
@@ -813,14 +933,10 @@ clipboard_ask(
 	clipboard->last++;
 	clipboard_wait(clipboard, page, clipboard->last, 0);
 	/* The types it takes, the one it likes most first; the plain text alone without a listener. */
-	memset(items, 0, sizeof(items));
-	count = 1;
-	items[0].type = bind_clipboard_types[BIND_CLIPBOARD_PLAIN];
-	if (wanted == PAGE_CLIPBOARD_WANTS_ALL) {
-		count = sizeof(clipboard_reads) / sizeof(clipboard_reads[0]);
-		for (index = 0; index < count; index++)
-			items[index].type = bind_clipboard_types[clipboard_reads[index]];
-	}
+	all = 0;
+	if (wanted == PAGE_CLIPBOARD_WANTS_ALL)
+		all = 1;
+	count = clipboard_read_items(items, all);
 
 	/* The request, of which the program is told once. */
 	memset(&request, 0, sizeof(request));
@@ -906,13 +1022,14 @@ clipboard_finish(
 	return 0;
 }
 
-/* Settles the promise of a script's write at an index of the promises, or notes the answer for a page that is not the one shown. */
+/* Settles the promise of a script's write or read at an index of the promises, or notes the answer for a page that is not the one shown. */
 static int
 clipboard_settle(
 	struct view_clipboard *clipboard,
 	const struct page *page,
 	size_t index,
-	int error)
+	int error,
+	const struct bind_clipboard_data *data)
 {
 	struct view_clipboard_promise *kept;
 	struct view_clipboard_promise promise;
@@ -926,15 +1043,309 @@ clipboard_settle(
 		return 0;
 	}
 
-	/* It is off the list before the script runs, which may write again. */
+	/* It is off the list before the script runs, which may write or read again. */
 	promise = *kept;
-	view_clipboard_forget(clipboard, promise.id);
-	status = bind_clipboard_written(promise.window, promise.id, error);
+	clipboard_remove(clipboard, promise.id);
+	if (promise.kind == VIEW_CLIPBOARD_READ) {
+		status = bind_clipboard_read_done(promise.window, promise.id, error, data);
+	} else {
+		status = bind_clipboard_written(promise.window, promise.id, error);
+	}
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the script knows. */
 	return 0;
+}
+
+/* Settles each answered write and read of the page shown (one that is settled may ask for another, so the list is read from the start). */
+static void
+clipboard_settle_answered(
+	struct view_clipboard *clipboard,
+	const struct page *page)
+{
+	const struct view_clipboard_promise *promise;
+	size_t index;
+
+	/* Each of the page's answered ones. */
+	index = 0;
+	while (index < clipboard->promises.count) {
+		promise = wb_vector_at(&clipboard->promises, index);
+		if (promise->answered && promise->page == page) {
+			(void)clipboard_settle(clipboard, page, index, promise->error, NULL);
+			index = 0;
+		} else {
+			index++;
+		}
+	}
+}
+
+/* Takes a promise of a number off the list, keeping the others in their order (the reads are asked in it). */
+static void
+clipboard_remove(
+	struct view_clipboard *clipboard,
+	uint64_t id)
+{
+	struct view_clipboard_promise *promise;
+	struct view_clipboard_promise *next;
+	size_t index;
+	size_t moved;
+
+	/* The one of that number, and those after it move up. */
+	for (index = 0; index < clipboard->promises.count; index++) {
+		promise = wb_vector_at(&clipboard->promises, index);
+		if (promise->id != id)
+			continue;
+		for (moved = index + 1U; moved < clipboard->promises.count; moved++) {
+			next = wb_vector_at(&clipboard->promises, moved);
+			*promise = *next;
+			promise = next;
+		}
+		wb_vector_pop(&clipboard->promises);
+		return;
+	}
+}
+
+/* Writes the types a read asks for, the one liked most first, or with all 0 the plain text alone, and returns how many. */
+static size_t
+clipboard_read_items(
+	struct browser_clipboard_item *items,
+	int all)
+{
+	size_t count;
+	size_t index;
+
+	/* The plain text alone, without all. */
+	memset(items, 0, sizeof(items[0]) * BIND_CLIPBOARD_TYPES);
+	count = 1;
+	items[0].type = bind_clipboard_types[BIND_CLIPBOARD_PLAIN];
+	if (all) {
+		count = sizeof(clipboard_reads) / sizeof(clipboard_reads[0]);
+		for (index = 0; index < count; index++)
+			items[index].type = bind_clipboard_types[clipboard_reads[index]];
+	}
+
+	/* Succeeded: the count of types. */
+	return count;
+}
+
+/*
+ * Asks the program for the oldest waiting read of the page shown, when none
+ * is asked: the person first, unless they have answered for this page, and
+ * a blocked page is told at once.
+ */
+static void
+clipboard_read_next(
+	struct view_clipboard *clipboard,
+	struct browser_view *view,
+	const struct browser_callbacks *callbacks)
+{
+	struct view_clipboard_promise *promise;
+	struct browser_clipboard_request request;
+	struct browser_clipboard_item items[BIND_CLIPBOARD_TYPES];
+	struct page *page;
+	size_t index;
+	size_t found;
+	int state;
+	int error;
+
+	/* Without a page or a clipboard, or while the page is left, there is nothing to ask. */
+	page = view_clipboard_page(view);
+	if (page == NULL || callbacks->clipboard == NULL || clipboard->leaving)
+		return;
+
+	/* A blocked page's reads are settled here one after another, until one is asked or none waits. */
+	for (;;) {
+		/* One asked at a time; the oldest waiting of the page shown is next. */
+		found = clipboard->promises.count;
+		for (index = 0; index < clipboard->promises.count; index++) {
+			promise = wb_vector_at(&clipboard->promises, index);
+			if (promise->kind != VIEW_CLIPBOARD_READ || promise->answered)
+				continue;
+			if (promise->out)
+				return;
+			if (found == clipboard->promises.count && promise->page == page)
+				found = index;
+		}
+
+		/* None waits. */
+		if (found == clipboard->promises.count)
+			return;
+
+		/* What the person answered for this page. */
+		state = view_clipboard_read_state(clipboard, page);
+		if (state != BIND_CLIPBOARD_STATE_DENIED)
+			break;
+		(void)clipboard_settle(clipboard, page, found, EACCES, NULL);
+	}
+
+	/* The request: the person is asked unless they allowed it; a question waits for them with no time limit. */
+	promise = wb_vector_at(&clipboard->promises, found);
+	promise->out = 1;
+	memset(&request, 0, sizeof(request));
+	request.id = promise->id;
+	request.operation = BROWSER_CLIPBOARD_READ;
+	if (state == BIND_CLIPBOARD_STATE_PROMPT) {
+		request.operation = BROWSER_CLIPBOARD_ASK_READ;
+		promise->asked = 1;
+	} else {
+		promise->due_us = wb_stats_now_us() + CLIPBOARD_WAIT_US;
+	}
+	request.item_count = clipboard_read_items(items, promise->all);
+	request.items = items;
+	request.limit = VIEW_CLIPBOARD_LIMIT;
+
+	/* The program takes it, or what it returns is the answer (a promise pointer is not used after this). */
+	error = callbacks->clipboard(callbacks->context, view, &request);
+	if (error != 0)
+		(void)view_clipboard_answer(clipboard, view, page, request.id, error, NULL);
+}
+
+/*
+ * Takes the program's answer to a script's read at an index of the promises.
+ * The person's answer to a question is recorded, and one that closed it
+ * answers the reads that waited for it too; then the next read is asked.
+ */
+static int
+clipboard_read_answer(
+	struct view_clipboard *clipboard,
+	struct browser_view *view,
+	struct page *page,
+	const struct browser_callbacks *callbacks,
+	size_t index,
+	int error,
+	const struct bind_clipboard_data *data)
+{
+	struct view_clipboard_promise *promise;
+	struct view_clipboard_promise *other;
+	size_t waiting;
+	int dismissed;
+	int status;
+
+	/* One that was not asked, or is answered already, has no answer to take. */
+	promise = wb_vector_at(&clipboard->promises, index);
+	if (!promise->out || promise->answered)
+		return 0;
+
+	/* One of another page's than the one shown is over without its answer, and the next is asked. */
+	if (promise->page != page) {
+		promise->out = 0;
+		promise->answered = 1;
+		promise->error = ECANCELED;
+		clipboard_read_next(clipboard, view, callbacks);
+		return 0;
+	}
+
+	/* The person's answer to the question. */
+	dismissed = 0;
+	if (promise->asked) {
+		clipboard_read_record(clipboard, page, error);
+		if (error == ECANCELED)
+			dismissed = 1;
+	}
+
+	/* A closed question answers the reads that waited for it, so that no question follows it; marked before any script runs. */
+	if (dismissed) {
+		for (waiting = 0; waiting < clipboard->promises.count; waiting++) {
+			other = wb_vector_at(&clipboard->promises, waiting);
+			if (other->kind != VIEW_CLIPBOARD_READ || other->out || other->answered || other->page != page)
+				continue;
+			other->answered = 1;
+			other->error = ECANCELED;
+		}
+	}
+
+	/* The read's own, then theirs, then the next. */
+	status = clipboard_settle(clipboard, page, index, error, data);
+	if (dismissed)
+		clipboard_settle_answered(clipboard, page);
+	clipboard_read_next(clipboard, view, callbacks);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the scripts know. */
+	return 0;
+}
+
+/*
+ * Records what the person answered when asked whether the page may read:
+ * EACCES blocks, ECANCELED counts a closed question, a read's own results
+ * mean that they allowed it, and anything else says nobody was asked.
+ */
+static void
+clipboard_read_record(
+	struct view_clipboard *clipboard,
+	struct page *page,
+	int error)
+{
+	/* The record is this page's origin's from now on. */
+	(void)view_clipboard_read_state(clipboard, page);
+
+	/* By the answer. */
+	switch (error) {
+	case EACCES:
+		clipboard->read_state = BIND_CLIPBOARD_STATE_DENIED;
+		break;
+	case ECANCELED:
+		clipboard->read_dismissed++;
+		if (clipboard->read_dismissed >= CLIPBOARD_DISMISS_MAX)
+			clipboard->read_state = BIND_CLIPBOARD_STATE_DENIED;
+		break;
+	case 0:
+	case ENOENT:
+	case EFBIG:
+	case ETIMEDOUT:
+		clipboard->read_state = BIND_CLIPBOARD_STATE_GRANTED;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * The page shown is left: the read the program was asked is cancelled, each
+ * of the page's reads is answered ECANCELED (its scripts hear it if the page
+ * is shown again), and what the person refused of it is forgotten.  An
+ * allowance stays only while the tab shows its origin: leaving a page of
+ * another drops it.
+ */
+static void
+clipboard_read_leave(
+	struct view_clipboard *clipboard,
+	struct browser_view *view,
+	struct page *page,
+	const struct browser_callbacks *callbacks)
+{
+	struct view_clipboard_promise *promise;
+	const struct bind_origin *origin;
+	uint64_t id;
+	size_t index;
+	int same;
+
+	/* Each read; one asked is cancelled. */
+	for (index = 0; index < clipboard->promises.count; index++) {
+		promise = wb_vector_at(&clipboard->promises, index);
+		if (promise->kind != VIEW_CLIPBOARD_READ || promise->answered)
+			continue;
+		id = promise->id;
+		promise->answered = 1;
+		promise->error = ECANCELED;
+		if (promise->out) {
+			promise->out = 0;
+			clipboard_cancel(view, callbacks, id);
+		}
+	}
+
+	/* A block and the closed questions are the page's; an allowance goes with its origin. */
+	clipboard->read_dismissed = 0;
+	if (clipboard->read_state == BIND_CLIPBOARD_STATE_DENIED)
+		clipboard->read_state = BIND_CLIPBOARD_STATE_PROMPT;
+	if (page == NULL)
+		return;
+	origin = bind_window_origin(page->window);
+	same = bind_origin_same(&clipboard->read_origin, origin);
+	if (!same)
+		clipboard->read_state = BIND_CLIPBOARD_STATE_PROMPT;
 }
 
 /* Tells the program that a read is over without its answer. */

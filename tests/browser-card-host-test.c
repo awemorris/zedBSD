@@ -6,10 +6,11 @@
  */
 
 /*
- * The browser shell's cards (prompt.c: the About card and the question
- * about a page that does not respond) with the real libkeiland widgets and
- * gestures: how the two cards give way to each other, and what fingers do
- * while a card shows.  The fingers' round is the shell's own: the card
+ * The browser shell's cards (prompt.c: the About card, the question about a
+ * page that does not respond and the question whether a page may read the
+ * clipboard) with the real libkeiland widgets and gestures: how the cards
+ * give way to each other, what answers the clipboard's one, and what fingers
+ * do while a card shows.  The fingers' round is the shell's own: the card
  * takes over the fingers the page has, then each input goes to the card or
  * to the page's scroller (touch.c).
  *
@@ -18,6 +19,7 @@
 
 #include "shell/internal.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +41,9 @@ static uint32_t view_ran;
 static int view_waits;
 static int view_stops;
 static unsigned overlays;
+static const char *view_url = "https://example.invalid/";
+static int asked_count;
+static int asked_error;
 static uint64_t now_us;
 static int failures;
 
@@ -54,6 +59,13 @@ static void test_states(void);
 static void test_fingers(void);
 static void test_slides(void);
 static void mouse_release_ok(void);
+static void asked(void *context, int error);
+static int ask_clipboard(void);
+static void click(const struct kl_rect *button);
+static void key(uint32_t code);
+static void test_clipboard(void);
+static void test_clipboard_narrow(void);
+static int title_drawn(void);
 
 /* The view's running task, as the test sets it. */
 int
@@ -106,7 +118,7 @@ browser_view_url(
 	const struct browser_view *view)
 {
 	(void)view;
-	return "https://example.invalid/";
+	return view_url;
 }
 
 /* The card's copy to the drawing thread: counted. */
@@ -262,20 +274,20 @@ test_states(void)
 
 	/* About shows with its one button. */
 	shell_prompt_about(&prompt, &render, shell_clock());
-	check(prompt.shown && prompt.about, "About shows");
+	check(prompt.shown && prompt.kind == SHELL_PROMPT_ABOUT, "About shows");
 	check(strcmp(prompt.wait_label, "OK") == 0, "About's button is OK");
 
 	/* A page stops responding: the question takes its place, with its own words. */
 	now_us += 1000000U;
 	ask();
-	check(prompt.shown && !prompt.about, "the question takes About's place");
+	check(prompt.shown && prompt.kind != SHELL_PROMPT_ABOUT, "the question takes About's place");
 	check(strcmp(prompt.wait_label, "Wait") == 0, "the question's main button is Wait");
 	check(prompt.title[0] != '\0' && strcmp(prompt.title, "Browser") != 0 && strcmp(prompt.title, "Mikuscape") != 0,
 	    "the question's title");
 
 	/* About does not open over the question. */
 	shell_prompt_about(&prompt, &render, shell_clock());
-	check(prompt.shown && !prompt.about, "About does not replace the question");
+	check(prompt.shown && prompt.kind != SHELL_PROMPT_ABOUT, "About does not replace the question");
 
 	/* The task ends while the question shows: it goes. */
 	view_busy = 0;
@@ -285,7 +297,7 @@ test_states(void)
 	/* Asked again and answered with Enter (Wait), no script stopped. */
 	now_us += 1000000U;
 	ask();
-	check(prompt.shown && !prompt.about, "the question again");
+	check(prompt.shown && prompt.kind != SHELL_PROMPT_ABOUT, "the question again");
 	memset(&event, 0, sizeof(event));
 	event.type = SHELL_EVENT_KEY;
 	event.key = KL_KEY_ENTER;
@@ -298,11 +310,11 @@ test_states(void)
 	view_busy = 0;
 	view_waits = 0;
 	shell_prompt_about(&prompt, &render, shell_clock());
-	check(prompt.shown && prompt.about, "About shows again");
+	check(prompt.shown && prompt.kind == SHELL_PROMPT_ABOUT, "About shows again");
 	check(strcmp(prompt.wait_label, "OK") == 0, "its button is OK again");
 	event.key = KL_KEY_ESC;
 	(void)shell_prompt_input(&prompt, NULL, &render, &event, shell_clock());
-	check(!prompt.shown && !prompt.about, "Esc closes About");
+	check(!prompt.shown && prompt.kind != SHELL_PROMPT_ABOUT, "Esc closes About");
 
 	/* A card replaced under the pressed mouse button: the release on the new card's button clicks nothing. */
 	shell_prompt_about(&prompt, &render, shell_clock());
@@ -315,9 +327,9 @@ test_states(void)
 	(void)shell_prompt_input(&prompt, NULL, &render, &event, shell_clock());
 	now_us += 1000000U;
 	ask();
-	check(prompt.shown && !prompt.about, "the question replaces About under the button");
+	check(prompt.shown && prompt.kind != SHELL_PROMPT_ABOUT, "the question replaces About under the button");
 	mouse_release_ok();
-	check(prompt.shown && !prompt.about, "the press on About does not answer the question");
+	check(prompt.shown && prompt.kind != SHELL_PROMPT_ABOUT, "the press on About does not answer the question");
 }
 
 /* The fingers while a card shows. */
@@ -408,7 +420,7 @@ test_fingers(void)
 	feed(SHELL_TOUCH_DOWN, 6, ok_x(), ok_y());
 	now_us += 1000000U;
 	ask();
-	check(prompt.shown && !prompt.about, "the question replaces About under the finger");
+	check(prompt.shown && prompt.kind != SHELL_PROMPT_ABOUT, "the question replaces About under the finger");
 	feed(SHELL_TOUCH_UP, 6, 0.0f, 0.0f);
 	check(prompt.shown, "the finger that pressed About presses nothing on the question");
 	feed(SHELL_TOUCH_DOWN, 7, ok_x(), ok_y());
@@ -499,6 +511,211 @@ test_slides(void)
 	check(page_events(kinds, 32U) == 0U, "no slide reaches the page");
 }
 
+/* Records the clipboard card's answer. */
+static void
+asked(
+	void *context,
+	int error)
+{
+	(void)context;
+	asked_count++;
+	asked_error = error;
+}
+
+/* Asks the clipboard's question, with no answer taken yet. */
+static int
+ask_clipboard(void)
+{
+	asked_count = 0;
+	asked_error = -1;
+	return shell_prompt_clipboard(&prompt, NULL, &render, asked, NULL, shell_clock());
+}
+
+/* The mouse's primary button pressed and let go over a button of the card. */
+static void
+click(
+	const struct kl_rect *button)
+{
+	struct shell_event event;
+
+	memset(&event, 0, sizeof(event));
+	event.type = SHELL_EVENT_BUTTON;
+	event.button = SHELL_BUTTON_LEFT;
+	event.x = prompt.x + button->x + button->width / 2;
+	event.y = prompt.y + button->y + button->height / 2;
+	event.pressed = 1;
+	(void)shell_prompt_input(&prompt, NULL, &render, &event, shell_clock());
+	now_us += 10000U;
+	event.pressed = 0;
+	(void)shell_prompt_input(&prompt, NULL, &render, &event, shell_clock());
+}
+
+/* A key pressed. */
+static void
+key(
+	uint32_t code)
+{
+	struct shell_event event;
+
+	memset(&event, 0, sizeof(event));
+	event.type = SHELL_EVENT_KEY;
+	event.key = code;
+	event.pressed = 1;
+	(void)shell_prompt_input(&prompt, NULL, &render, &event, shell_clock());
+}
+
+/* The card that asks whether a page may read the clipboard: its words, its answers and how it gives way. */
+static void
+test_clipboard(void)
+{
+	static char long_url[320];
+	int error;
+	size_t index;
+
+	/* The host names it (not the title), with Allow and Block. */
+	error = ask_clipboard();
+	check(error == 0 && prompt.shown && prompt.kind == SHELL_PROMPT_CLIPBOARD, "the clipboard card shows");
+	check(strstr(prompt.title, "example.invalid") != NULL && strstr(prompt.title, "A page") == NULL, "it names the host");
+	check(strcmp(prompt.wait_label, "Allow") == 0 && strcmp(prompt.stop_label, "Block") == 0, "Allow and Block");
+	check(prompt.title_lines >= 1, "its title has lines");
+
+	/* A press too soon after it came is not taken, and neither is Enter. */
+	click(&prompt.wait);
+	check(prompt.shown && asked_count == 0, "a press just after it came is not taken");
+	key(KL_KEY_ENTER);
+	check(prompt.shown && asked_count == 0, "Enter chooses nothing");
+
+	/* Later a press on Allow allows, once. */
+	now_us += 600000U;
+	click(&prompt.wait);
+	check(!prompt.shown && asked_count == 1 && asked_error == 0, "Allow answers 0");
+
+	/* Block refuses. */
+	(void)ask_clipboard();
+	now_us += 600000U;
+	click(&prompt.stop);
+	check(!prompt.shown && asked_count == 1 && asked_error == EACCES, "Block answers EACCES");
+
+	/* Esc closes it with no answer. */
+	(void)ask_clipboard();
+	key(KL_KEY_ESC);
+	check(!prompt.shown && asked_count == 1 && asked_error == ECANCELED, "Esc answers ECANCELED");
+
+	/* Dismissed, and the tab's switch: the same, once. */
+	(void)ask_clipboard();
+	shell_prompt_dismiss(&prompt, &render);
+	shell_prompt_dismiss(&prompt, &render);
+	check(!prompt.shown && asked_count == 1 && asked_error == ECANCELED, "a dismissed card answers once");
+	(void)ask_clipboard();
+	shell_prompt_switch(&prompt, &render);
+	check(!prompt.shown && asked_count == 1 && asked_error == ECANCELED, "another page takes it away");
+
+	/* About gives its place; a second question and About do not take its. */
+	shell_prompt_about(&prompt, &render, shell_clock());
+	error = ask_clipboard();
+	check(error == 0 && prompt.kind == SHELL_PROMPT_CLIPBOARD, "it takes About's place");
+	error = shell_prompt_clipboard(&prompt, NULL, &render, asked, NULL, shell_clock());
+	check(error == EPERM && asked_count == 0, "one question at a time");
+	shell_prompt_about(&prompt, &render, shell_clock());
+	check(prompt.kind == SHELL_PROMPT_CLIPBOARD, "About does not replace it");
+
+	/* A page that does not respond takes its place, and it is not asked while that shows. */
+	now_us += 1000000U;
+	ask();
+	check(prompt.shown && prompt.kind == SHELL_PROMPT_PAGE, "the question about the page replaces it");
+	check(asked_count == 1 && asked_error == ECANCELED, "and it answers ECANCELED");
+	error = ask_clipboard();
+	check(error == EPERM && asked_count == 0, "nothing asked over the question");
+	shell_prompt_dismiss(&prompt, &render);
+	check(prompt.shown, "dismiss leaves the question");
+	view_busy = 0;
+	view_waits = 0;
+	(void)shell_prompt_round(&prompt, NULL, &render, shell_clock());
+	check(!prompt.shown, "the question goes");
+
+	/* A user's name in the location is not the host; a long host keeps its end. */
+	view_url = "https://good.example@evil.invalid:8443/path";
+	(void)ask_clipboard();
+	check(strcmp(prompt.name, "evil.invalid:8443") == 0, "the host without the user's name");
+	shell_prompt_dismiss(&prompt, &render);
+	(void)snprintf(long_url, sizeof(long_url), "https://");
+	for (index = 0U; index < 20U; index++)
+		(void)snprintf(long_url + strlen(long_url), sizeof(long_url) - strlen(long_url), "sub%02u.", (unsigned)index);
+	(void)snprintf(long_url + strlen(long_url), sizeof(long_url) - strlen(long_url), "evil.invalid/");
+	view_url = long_url;
+	(void)ask_clipboard();
+	check(strlen(prompt.name) <= 96U && strstr(prompt.name, "evil.invalid") != NULL, "a long host keeps its end");
+	check(strncmp(prompt.name, "\xe2\x80\xa6", 3) == 0 && prompt.title_lines >= 2, "with an ellipsis, on several lines");
+	shell_prompt_dismiss(&prompt, &render);
+
+	/* A location without a host. */
+	view_url = "about:blank";
+	(void)ask_clipboard();
+	check(prompt.name[0] == '\0' && strstr(prompt.title, "this page") != NULL, "this page without a host");
+	shell_prompt_dismiss(&prompt, &render);
+	view_url = "https://example.invalid/";
+}
+
+/* Whether the card's lines draw the whole of its title (17 px, bold, within the card's padding, as it draws it). */
+static int
+title_drawn(void)
+{
+	size_t done;
+	size_t length;
+	int line;
+
+	done = 0U;
+	for (line = 0; line < prompt.title_lines; line++) {
+		length = kl_text_break(&prompt.text, prompt.title + done, 17U, 1, prompt.width - 40);
+		if (length == 0U)
+			break;
+		done += length;
+		while (prompt.title[done] == ' ')
+			done++;
+	}
+	return prompt.title[done] == '\0';
+}
+
+/* In the narrowest window, in every language, the title is drawn whole and keeps the end of the host, which says whose it is. */
+static void
+test_clipboard_narrow(void)
+{
+	static const char *const languages[] = { "en", "ja", "de", "fr", "es", "zh" };
+	static const char *const urls[] = {
+		"https://accounts.google.com-signin-v2-session-check.evil.invalid/",
+		"https://accounts.google.com.mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm.evil.invalid/",
+		"https://example.invalid/"
+	};
+	size_t language;
+	size_t url;
+	size_t length;
+	int error;
+
+	shell_prompt_resize(&prompt, &render, 200U, TEST_HEIGHT, KL_SCALE_BASE, shell_clock());
+	for (language = 0U; language < sizeof(languages) / sizeof(languages[0]); language++) {
+		kl_tr_close();
+		if (language != 0U) {
+			error = kl_tr_open_directory("userland/desktop/locale", "browser", languages[language]);
+			check(error == 0, "the catalog is read");
+		}
+		for (url = 0U; url < sizeof(urls) / sizeof(urls[0]); url++) {
+			view_url = urls[url];
+			(void)ask_clipboard();
+			length = strlen(prompt.title);
+			printf("card %s width=%d lines=%d title=%s\n", languages[language], prompt.width, prompt.title_lines, prompt.title);
+			check(prompt.shown && prompt.title_lines <= 4 && title_drawn(), "a narrow card draws its whole title");
+			check(length > 8U && strcmp(prompt.title + length - 8U, ".invalid") != 0, "a narrow card still asks its question");
+			check(length != 0U && strstr(prompt.title, ".invalid") != NULL, "a narrow card keeps the end of the host");
+			if (url != 2U)
+				check(strstr(prompt.title, "evil.invalid") != NULL, "a narrow card keeps whose the host is");
+			shell_prompt_dismiss(&prompt, &render);
+		}
+	}
+	kl_tr_close();
+	view_url = "https://example.invalid/";
+	shell_prompt_resize(&prompt, &render, TEST_WIDTH, TEST_HEIGHT, KL_SCALE_BASE, shell_clock());
+}
+
 /* Runs the tests. */
 int
 main(
@@ -516,6 +733,10 @@ main(
 	test_fingers();
 	reset(argv[1]);
 	test_slides();
+	reset(argv[1]);
+	test_clipboard();
+	reset(argv[1]);
+	test_clipboard_narrow();
 	shell_prompt_close(&prompt);
 	shell_touch_close(&touch);
 	if (failures != 0) {

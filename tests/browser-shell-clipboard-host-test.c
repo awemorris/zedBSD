@@ -11,7 +11,8 @@
  * libkeiland's clipboard and the view's answer: a read asks for several
  * types, its pastes end in any order and some fail or cannot start, the
  * answer may ask for the next read, and a read that is given up lets every
- * paste go once.  The stand-ins count each paste started and let go.
+ * paste go once.  A script's read waits for the person's answer before any
+ * paste starts.  The stand-ins count each paste started and let go.
  *
  * Run it with browser-shell-clipboard-host-test.sh.
  */
@@ -64,6 +65,10 @@ static struct browser_view *const fake_other_view = (struct browser_view *)&fake
 
 static int checks;
 static int failures;
+
+static void reset(struct shell_clipboard *clipboard);
+static void all_let_go(const char *what);
+static void end(struct shell_clipboard *clipboard, const char *type, int code, const char *data);
 
 /* The engine's types, in the order it likes them. */
 static const struct browser_clipboard_item fake_wanted[] = {
@@ -223,6 +228,112 @@ ask(
 	request.item_count = count;
 	request.limit = 1000U;
 	return shell_clipboard_ask(clipboard, fake_window, view, &request);
+}
+
+/* Asks a script's read of the four types, which waits for the person. */
+static int
+ask_read(
+	struct shell_clipboard *clipboard,
+	struct browser_view *view,
+	uint64_t id)
+{
+	struct browser_clipboard_request request;
+
+	memset(&request, 0, sizeof(request));
+	request.operation = BROWSER_CLIPBOARD_ASK_READ;
+	request.id = id;
+	request.items = fake_wanted;
+	request.item_count = 4U;
+	request.limit = 1000U;
+	return shell_clipboard_ask(clipboard, fake_window, view, &request);
+}
+
+/* A script's read: asked, allowed, refused, given up, and the next one. */
+static void
+test_ask_read(
+	struct shell_clipboard *clipboard)
+{
+	static const struct browser_clipboard_item unknown[] = { { "text/uri-list", NULL, 0U } };
+	struct browser_clipboard_request request;
+	int error;
+
+	/* Nothing is pasted before the person says yes; then each type is. */
+	reset(clipboard);
+	error = ask_read(clipboard, fake_view, 1U);
+	check(error == 0 && fake_paste_count == 0 && fake_answers == 0, "no paste before the answer");
+	check(shell_clipboard_asking(clipboard), "the read waits for the person");
+	error = ask_read(clipboard, fake_view, 2U);
+	check(error == EPERM && fake_answers == 0, "a second question is not asked");
+	shell_clipboard_permit(clipboard, fake_window, 0);
+	check(!shell_clipboard_asking(clipboard) && fake_paste_count == 4, "allowed: a paste of each type");
+	end(clipboard, "text/html", 0, "<b>w</b>");
+	end(clipboard, "image/png", 0, "PNG");
+	end(clipboard, "application/x-keiland-web-data", 0, "{}");
+	end(clipboard, "text/plain", 0, "words");
+	check(fake_last.id == 1U && fake_last.error == 0 && fake_last.count == 4U, "the answer of four");
+	all_let_go("an allowed read's pastes let go");
+
+	/* A refusal is the answer, and nothing was pasted. */
+	reset(clipboard);
+	(void)ask_read(clipboard, fake_view, 3U);
+	shell_clipboard_permit(clipboard, fake_window, EACCES);
+	check(fake_answers == 1 && fake_last.id == 3U && fake_last.error == EACCES && fake_paste_count == 0, "a refused read");
+	check(!shell_clipboard_asking(clipboard), "nothing waits after it");
+	shell_clipboard_permit(clipboard, fake_window, 0);
+	check(fake_answers == 1 && fake_paste_count == 0, "no read waits: nothing happens");
+
+	/* An empty clipboard: the start's failure is the answer. */
+	reset(clipboard);
+	fake_html_start = ENOENT;
+	fake_png_start = ENOENT;
+	fake_web_start = ENOENT;
+	fake_plain_start = ENOENT;
+	(void)ask_read(clipboard, fake_view, 4U);
+	shell_clipboard_permit(clipboard, fake_window, 0);
+	check(fake_answers == 1 && fake_last.error == ENOENT && !shell_clipboard_asking(clipboard), "an empty clipboard");
+
+	/* Given up while it waits: cancelled, the view's, the window's or the window's replaced; no paste is let go. */
+	reset(clipboard);
+	(void)ask_read(clipboard, fake_view, 5U);
+	memset(&request, 0, sizeof(request));
+	request.operation = BROWSER_CLIPBOARD_CANCEL;
+	request.id = 5U;
+	(void)shell_clipboard_ask(clipboard, fake_window, fake_view, &request);
+	check(!shell_clipboard_asking(clipboard) && fake_answers == 0, "a cancel ends the question");
+	(void)ask_read(clipboard, fake_view, 6U);
+	shell_clipboard_drop(clipboard, fake_window, fake_view);
+	check(!shell_clipboard_asking(clipboard) && fake_answers == 0, "a view that goes ends it");
+	(void)ask_read(clipboard, fake_view, 7U);
+	shell_clipboard_close(clipboard, fake_window);
+	check(!shell_clipboard_asking(clipboard) && fake_answers == 0, "a window that closes ends it");
+	(void)ask_read(clipboard, fake_view, 8U);
+	shell_clipboard_fail(clipboard, fake_window);
+	check(!shell_clipboard_asking(clipboard) && fake_answers == 1 && fake_last.error == ECANCELED, "a replaced window fails it");
+	check(fake_paste_count == 0, "no paste for a read that was never allowed");
+
+	/* A read the program takes no type of is not asked about. */
+	reset(clipboard);
+	memset(&request, 0, sizeof(request));
+	request.operation = BROWSER_CLIPBOARD_ASK_READ;
+	request.id = 9U;
+	request.items = unknown;
+	request.item_count = 1U;
+	error = shell_clipboard_ask(clipboard, fake_window, fake_view, &request);
+	check(error == ENOTSUP && !shell_clipboard_asking(clipboard), "no type to paste");
+
+	/* The answer of a refusal asks for the next read, which runs on its own. */
+	reset(clipboard);
+	(void)ask_read(clipboard, fake_view, 10U);
+	fake_again = clipboard;
+	fake_again_id = 11U;
+	shell_clipboard_permit(clipboard, fake_window, EACCES);
+	check(fake_answers == 1 && fake_paste_count == 4, "the next read started from the answer");
+	end(clipboard, "text/html", 0, "a");
+	end(clipboard, "image/png", 0, "b");
+	end(clipboard, "application/x-keiland-web-data", 0, "c");
+	end(clipboard, "text/plain", 0, "d");
+	check(fake_answers == 2 && fake_last.id == 11U, "the next read answered");
+	all_let_go("the next read's pastes let go");
 }
 
 /* Ends the paste of a type that was last started, with data or a failure. */
@@ -411,6 +522,9 @@ main(void)
 	shell_clipboard_fail(&clipboard, fake_window);
 	check(fake_answers == 1 && fake_last.error == ECANCELED && fake_last.id == 12U, "a replaced window's read fails");
 	all_let_go("a failed read lets every paste go");
+
+	/* A script's read. */
+	test_ask_read(&clipboard);
 
 	printf("browser-shell-clipboard-host-test: %d checks, %d failures\n", checks, failures);
 	if (failures != 0) {

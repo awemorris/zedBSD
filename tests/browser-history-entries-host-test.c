@@ -11,9 +11,11 @@
  * of the caller's thread and in one of its own threads: an entry a page
  * pushed without changing its location can be gone back to, a step among a
  * document's entries loads nothing and stops none of the page's work, and a
- * step past them goes to the other document.  The pages are a.html and
- * b.html of the server whose address is the argument; the lines they write
- * on the console tell what happened.
+ * step past them goes to the other document; a full history lets go of its
+ * oldest step, and of others when a replaced document's entries become steps
+ * of their own.  The pages are a.html, b.html and k.html of the server whose
+ * address is the argument; the lines they write on the console tell what
+ * happened.
  */
 
 #include <browser/browser.h>
@@ -51,7 +53,13 @@ static void test_turn(struct test_view *test);
 static void test_key(struct test_view *test, const char *key);
 static void test_go(struct test_view *test, int steps);
 static void test_check(struct test_view *test, const char *what, int can_back, int can_forward, const char *url_end, const char *logged);
+static int test_open(struct test_view *test, int threading, const void *stack_base);
 static void test_run(const char *base, int threading, const void *stack_base);
+static void test_pages(struct test_view *test, const char *base, int first, int last);
+static void test_full_newest(const char *base, int threading, const void *stack_base);
+static void test_full_replaced_newest(const char *base, int threading, const void *stack_base);
+static void test_full_replaced_oldest(const char *base, int threading, const void *stack_base);
+static void test_full_replaced_middle(const char *base, int threading, const void *stack_base);
 
 /*
  * Runs the checks in a view of the caller's thread, then in one of its own threads.
@@ -62,7 +70,9 @@ main(
 	char **argv)
 {
 	int stack = 0;
+	int threading;
 	int error;
+	int i;
 
 	/* The server's address. */
 	if (argc < 2) {
@@ -78,8 +88,19 @@ main(
 	}
 
 	/* Each kind of view. */
-	test_run(argv[1], BROWSER_THREADING_CALLER, &stack);
-	test_run(argv[1], BROWSER_THREADING_OWN, &stack);
+	for (i = 0; i < 2; i++) {
+		threading = i == 0 ? BROWSER_THREADING_CALLER : BROWSER_THREADING_OWN;
+		test_run(argv[1], threading, &stack);
+		test_full_newest(argv[1], threading, &stack);
+	}
+
+	/*
+	 * A full history and a replaced document's entries: in a view of its own threads only, as a view of the caller's
+	 * thread gives an http page loaded again none of its entries (where a redirect ends is not known before it).
+	 */
+	test_full_replaced_newest(argv[1], BROWSER_THREADING_OWN, &stack);
+	test_full_replaced_oldest(argv[1], BROWSER_THREADING_OWN, &stack);
+	test_full_replaced_middle(argv[1], BROWSER_THREADING_OWN, &stack);
 
 	/* The report. */
 	if (test_failures != 0) {
@@ -259,25 +280,22 @@ test_check(
 	test->log[0] = '\0';
 }
 
-/* Runs the checks in one kind of view. */
-static void
-test_run(
-	const char *base,
+/* Makes a view of one kind for a test; returns 0 when it cannot, which counts as a failure. */
+static int
+test_open(
+	struct test_view *test,
 	int threading,
 	const void *stack_base)
 {
 	struct browser_callbacks callbacks;
 	struct browser_view_options options;
 	struct browser_fonts fonts;
-	struct test_view test;
-	char location[512];
 	int error;
 
-	/* The view. */
-	printf("-- %s\n", threading == BROWSER_THREADING_OWN ? "own threads" : "caller's thread");
-	memset(&test, 0, sizeof(test));
+	/* What the view tells the test. */
+	memset(test, 0, sizeof(*test));
 	memset(&callbacks, 0, sizeof(callbacks));
-	callbacks.context = &test;
+	callbacks.context = test;
 	callbacks.console = test_console;
 	callbacks.load = test_load;
 	if (threading == BROWSER_THREADING_OWN)
@@ -297,12 +315,33 @@ test_run(
 	options.fetch = BROWSER_FETCH_AT_ONCE;
 	if (threading == BROWSER_THREADING_OWN)
 		options.fetch = BROWSER_FETCH_BACKGROUND;
-	error = browser_view_create(&options, &test.view);
+	error = browser_view_create(&options, &test->view);
 	if (error != 0) {
 		printf("FAIL create: %d\n", error);
 		test_failures++;
-		return;
+		return 0;
 	}
+
+	/* Succeeded: the view is made. */
+	return 1;
+}
+
+/* Runs the checks of the entries in one kind of view. */
+static void
+test_run(
+	const char *base,
+	int threading,
+	const void *stack_base)
+{
+	struct test_view test;
+	char location[512];
+	int made;
+
+	/* The view. */
+	printf("-- %s\n", threading == BROWSER_THREADING_OWN ? "own threads" : "caller's thread");
+	made = test_open(&test, threading, stack_base);
+	if (!made)
+		return;
 
 	/* The first page: nothing before its only entry. */
 	snprintf(location, sizeof(location), "%s/a.html", base);
@@ -348,5 +387,225 @@ test_run(
 		test_check(&test, "back while the page works", 0, 1, "/a.html", "a done\na popstate null\n");
 	}
 
+	browser_view_destroy(test.view);
+}
+
+/* Loads k.html with each number from first to last as its query, one step each, waiting for each to run. */
+static void
+test_pages(
+	struct test_view *test,
+	const char *base,
+	int first,
+	int last)
+{
+	char location[512];
+	char ran[32];
+	const char *found;
+	int number;
+	int waited;
+
+	/* Each page in turn. */
+	for (number = first; number <= last; number++) {
+		snprintf(location, sizeof(location), "%s/k.html?%d", base, number);
+		snprintf(ran, sizeof(ran), "k ?%d script ", number);
+		(void)browser_view_load(test->view, location);
+		test_turn(test);
+
+		/* A view of its own threads may still be loading it. */
+		for (waited = 0; ; waited++) {
+			found = strstr(test->log, ran);
+			if (found != NULL || waited == TEST_WAITS)
+				break;
+			(void)usleep(50000);
+			test_turn(test);
+		}
+		if (found == NULL) {
+			printf("FAIL load ?%d: log [%s]\n", number, test->log);
+			test_failures++;
+		}
+		test->log[0] = '\0';
+	}
+}
+
+/*
+ * One step more than the history holds: the oldest goes, and the pages kept stay with their steps.  A page reports at most
+ * 50 entries, as browsers do, in this and the tests of a full history below.
+ */
+static void
+test_full_newest(
+	const char *base,
+	int threading,
+	const void *stack_base)
+{
+	struct test_view test;
+	char location[512];
+	int made;
+
+	/* The view. */
+	made = test_open(&test, threading, stack_base);
+	if (!made)
+		return;
+
+	/* 65 steps: the history holds 64. */
+	test_pages(&test, base, 1, 64);
+	snprintf(location, sizeof(location), "%s/k.html?65", base);
+	(void)browser_view_load(test.view, location);
+	test_turn(&test);
+	test_check(&test, "full: the 65th step", 1, 0, "?65", "k ?65 script null 50\n");
+
+	/* The three pages left last are kept, at their steps. */
+	test_go(&test, -1);
+	test_check(&test, "full: back to a kept page", 1, 1, "?64", "k ?64 shown null 50\n");
+	test_go(&test, -1);
+	test_check(&test, "full: back to the next kept page", 1, 1, "?63", "k ?63 shown null 50\n");
+	test_go(&test, -1);
+	test_check(&test, "full: back to the last kept page", 1, 1, "?62", "k ?62 shown null 50\n");
+	test_go(&test, -1);
+	test_check(&test, "full: back to a page not kept", 1, 1, "?61", "k ?61 script null 50\n");
+
+	/* The first step is the second page; there is nothing before it. */
+	test_go(&test, -59);
+	test_check(&test, "full: the first step", 0, 1, "?2", "k ?2 script null 50\n");
+	test_go(&test, -1);
+	test_check(&test, "full: nothing before it", 0, 1, "?2", "");
+	test_go(&test, 63);
+	test_check(&test, "full: the last step again", 1, 0, "?65", "k ?65 script null 50\n");
+
+	/* The view goes with its history full. */
+	browser_view_destroy(test.view);
+}
+
+/* The newest of a full history's documents replaces one of its entries: the ones around it take the oldest steps' places. */
+static void
+test_full_replaced_newest(
+	const char *base,
+	int threading,
+	const void *stack_base)
+{
+	struct test_view test;
+	int made;
+
+	/* The view. */
+	made = test_open(&test, threading, stack_base);
+	if (!made)
+		return;
+
+	/* 64 steps, the newest document with three entries, shown at its second. */
+	test_pages(&test, base, 1, 64);
+	test_key(&test, "s");
+	test_key(&test, "s");
+	test_turn(&test);
+	test.log[0] = '\0';
+	test_go(&test, -1);
+	test_check(&test, "full, newest: the second entry", 1, 1, "?64&p=1", "k ?64&p=1 popstate one 50\n");
+
+	/* The replacement: the two entries around it become steps, and the two oldest go. */
+	test_key(&test, "r");
+	test_turn(&test);
+	test_check(&test, "full, newest: location.replace", 1, 1, "?64r", "k ?64r script null 50\n");
+	test_go(&test, -2);
+	test_check(&test, "full, newest: two back to a kept page", 1, 1, "?63", "k ?63 shown null 50\n");
+	test_go(&test, -1);
+	test_check(&test, "full, newest: another kept page", 1, 1, "?62", "k ?62 shown null 50\n");
+	test_go(&test, 2);
+	test_check(&test, "full, newest: the entry before", 1, 1, "?64", "k ?64 script null 50\n");
+	test_go(&test, 1);
+	test_check(&test, "full, newest: the new document", 1, 1, "?64r", "k ?64r shown null 50\n");
+	test_go(&test, 1);
+	test_check(&test, "full, newest: the entry after", 1, 0, "?64&p=2", "k ?64&p=2 script two 50\n");
+	test_go(&test, -2);
+	test_check(&test, "full, newest: two back again", 1, 1, "?64", "k ?64 shown null 50\n");
+
+	/* The view goes with its history full. */
+	browser_view_destroy(test.view);
+}
+
+/* The oldest of a full history's documents replaces one of its entries: the newest steps go. */
+static void
+test_full_replaced_oldest(
+	const char *base,
+	int threading,
+	const void *stack_base)
+{
+	struct test_view test;
+	int made;
+
+	/* The view. */
+	made = test_open(&test, threading, stack_base);
+	if (!made)
+		return;
+
+	/* 64 steps, the oldest document with three entries, shown again at its second. */
+	test_pages(&test, base, 1, 1);
+	test_key(&test, "s");
+	test_key(&test, "s");
+	test_turn(&test);
+	test.log[0] = '\0';
+	test_pages(&test, base, 2, 64);
+	test_go(&test, -64);
+	test_check(&test, "full, oldest: the second entry", 1, 1, "?1&p=1", "k ?1&p=1 script one 50\n");
+
+	/* The replacement: the two newest steps go, and the page kept for the third newest moves to the end. */
+	test_key(&test, "r");
+	test_turn(&test);
+	test_check(&test, "full, oldest: location.replace", 1, 1, "?1r", "k ?1r script null 50\n");
+	test_go(&test, 62);
+	test_check(&test, "full, oldest: the last step, kept", 1, 0, "?62", "k ?62 shown null 50\n");
+	test_go(&test, -62);
+	test_check(&test, "full, oldest: back to the new document", 1, 1, "?1r", "k ?1r shown null 50\n");
+	test_go(&test, -1);
+	test_check(&test, "full, oldest: the entry before", 0, 1, "?1", "k ?1 script null 50\n");
+	test_go(&test, 2);
+	test_check(&test, "full, oldest: the entry after", 1, 1, "?1&p=2", "k ?1&p=2 script two 50\n");
+	test_go(&test, 1);
+	test_check(&test, "full, oldest: the next document", 1, 1, "?2", "k ?2 script null 50\n");
+
+	/* The view goes with its history full. */
+	browser_view_destroy(test.view);
+}
+
+/* A document in the middle of a full history replaces one of its entries: the two oldest steps go. */
+static void
+test_full_replaced_middle(
+	const char *base,
+	int threading,
+	const void *stack_base)
+{
+	struct test_view test;
+	int made;
+
+	/* The view. */
+	made = test_open(&test, threading, stack_base);
+	if (!made)
+		return;
+
+	/* 64 steps, the 32nd document with three entries, shown again at its second. */
+	test_pages(&test, base, 1, 32);
+	test_key(&test, "s");
+	test_key(&test, "s");
+	test_turn(&test);
+	test.log[0] = '\0';
+	test_pages(&test, base, 33, 64);
+	test_go(&test, -33);
+	test_check(&test, "full, middle: the second entry", 1, 1, "?32&p=1", "k ?32&p=1 script one 50\n");
+
+	/* The replacement: the two oldest steps go; the pages kept after it stay with theirs. */
+	test_key(&test, "r");
+	test_turn(&test);
+	test_check(&test, "full, middle: location.replace", 1, 1, "?32r", "k ?32r script null 50\n");
+	test_go(&test, 33);
+	test_check(&test, "full, middle: the last step, kept", 1, 0, "?64", "k ?64 shown null 50\n");
+	test_go(&test, -1);
+	test_check(&test, "full, middle: the kept page before it", 1, 1, "?63", "k ?63 shown null 50\n");
+	test_go(&test, -1);
+	test_check(&test, "full, middle: the kept page before that", 1, 1, "?62", "k ?62 shown null 50\n");
+	test_go(&test, -32);
+	test_check(&test, "full, middle: the entry before", 1, 1, "?32", "k ?32 script null 50\n");
+	test_go(&test, -29);
+	test_check(&test, "full, middle: the first step", 0, 1, "?3", "k ?3 script null 50\n");
+	test_go(&test, 31);
+	test_check(&test, "full, middle: the entry after", 1, 1, "?32&p=2", "k ?32&p=2 script two 50\n");
+
+	/* The view goes with its history full. */
 	browser_view_destroy(test.view);
 }

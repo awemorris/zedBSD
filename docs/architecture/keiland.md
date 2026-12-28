@@ -322,10 +322,17 @@ How each system carries them out:
 #### The clipboard in the browser engine
 
 `libbrowser` reaches the clipboard only through its program: the `clipboard`
-callback asks (`BROWSER_CLIPBOARD_READ`, `WRITE`, `CANCEL`) and
+callback asks (`BROWSER_CLIPBOARD_READ`, `ASK_READ`, `WRITE`, `CANCEL`) and
 `browser_view_clipboard_answer` answers, at once or later. The contract is in
 [browser.h](../../include/libc/browser/browser.h). Without the callback the
 keys of the clipboard do nothing and scripts are refused.
+
+`ASK_READ` is a script's read that the person has not allowed yet: the program
+asks them, and if they allow it, answers with what a read gives. The answer
+tells what they did: `EACCES` they refused; `ECANCELED` the question went away
+without an answer; `0`, `ENOENT`, `EFBIG` and `ETIMEDOUT` they allowed it;
+anything else (`ENOTSUP` from a program that cannot ask, `EPERM`) nobody was
+asked.
 
 The types between the engine and its program are `text/html`, `image/png`,
 `image/svg+xml`, `application/x-keiland-web-data` and `text/plain`, the
@@ -349,6 +356,16 @@ a type that failed is left out, and with none the error is `text/plain`'s,
 else the first type's. A read the view cancels, and every read of a window
 that closes, lets its pastes go without an answer.
 
+For `ASK_READ` it shows a card in the window that names the page's host and
+asks to allow or block
+([shell/prompt.c](../../userland/desktop/browser/shell/prompt.c)). A host too
+long for the card is cut at its start, never at its end. Only the
+front tab's page is asked, one question at a time. The card ignores Enter,
+closes on Escape (`ECANCELED`), ignores a press or a tap in its first 500 ms,
+and goes when the view cancels the question, the tab is left or the window is
+rebuilt or closed. Allowing starts the pastes above; a paste that cannot be
+started answers its error.
+
 - **Where a paste goes**: into the focused text control or editing host; with
   neither, the clipboard is read only when the page listens for `paste`. An
   editing host takes it as one edit (one `beforeinput` and one `input`, both
@@ -366,12 +383,35 @@ that closes, lets its pastes go without an answer.
   meanwhile; `page/clipboard.c` the focused document and its text control;
   `bind/clipboard.c` with `bind/prelude/clipboard.js` the events,
   `DataTransfer`, `navigator.clipboard` and `execCommand`.
-- **A script never reads the clipboard by asking.** What is pasted is asked
-  for only by the person's own paste, and reaches scripts only through the
-  `clipboardData` of that one trusted `paste` event, which is emptied when the
-  dispatch ends. No native function gives the clipboard's contents,
-  `execCommand("paste")` does nothing, and `read` and `readText` are refused
-  until there is a way to ask the person.
+- **A paste** reaches scripts through the `clipboardData` of that one trusted
+  `paste` event, which is emptied when the dispatch ends.
+  `execCommand("paste")` does nothing.
+- **A script reads** (`read`, `readText`) only when the document has the
+  focus, the Permissions Policy feature `clipboard-read` allows its frame
+  (the same origin as the top by default, or an `allow` attribute; a frame of
+  another agent never reads) and the person has allowed it. No activation is
+  needed. What the person answered is the top page's origin's, kept by the
+  view in memory only: an allowance lasts while the tab stays on that origin,
+  a block and three closed questions until the page is left or loaded again,
+  after which they are asked again. Reads made while a question waits join it
+  (one card): allowed, they are read one after another; closed, they are all
+  refused. The question has no time limit; a read after the person's answer
+  has two seconds. Leaving the page cancels what is asked or read, and a frame
+  that goes cancels its own. Only the page shown is asked: a read made before
+  the page is shown is refused. `navigator.permissions.query` of
+  `clipboard-read` says `prompt`, `granted` or `denied` (no `change` event).
+- **What a script reads**: `readText` the `text/plain` (empty for an empty
+  clipboard). `read` gives one `ClipboardItem`: the web custom formats of the
+  web data, then `text/plain`, `text/html` and `image/png`, each a Blob of its
+  type (an empty clipboard: an item with no type); the web data's `event` is
+  not given. The HTML is cleaned of what could run (scripts and the elements
+  that load things, `on*` attributes, `javascript:` URLs, `iframe` `srcdoc`,
+  SVG animations of a link's URL, raw-text elements inside `math` or `svg`
+  that hold `<`, comments inside `math` or `svg`; a form leaves its contents),
+  with no style inlining, unless `unsanitized: ['text/html']` asks for it as
+  it was written. What is cleaned is parsed again, as a page's own parse
+  would, and cleaned again until it stays the same (empty when it does not
+  after eight times).
 - **A script writes** (`write`, `writeText`, `execCommand("copy")` and
   `"cut"`) only with the person's activation and the focus, and not from a
   frame of another origin's agent or a sandboxed opaque one. `write` takes one

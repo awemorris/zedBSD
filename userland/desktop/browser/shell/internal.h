@@ -34,7 +34,7 @@
 /* The code of the event a security key's operation posts to the application (KL_APP_POST): it may have ended. */
 #define SHELL_POST_KEY		3U
 
-/* How many reads of the clipboard a window has under way at once: a view asks for one at a time, and one it gives up is let go before the next. */
+/* How many reads of the clipboard a window has under way at once: a view asks for one of the person's and one of its scripts' at a time, and one it gives up is let go before the next. */
 #define SHELL_CLIPBOARD_READS	4U
 
 /* How many types a read asks the clipboard for at most: the ones the engine takes (clipboard.c's table). */
@@ -523,14 +523,28 @@ struct shell_render {
  * size it was laid out in), the lines of its explanation, its buttons in the
  * card (units), and whether they still move (drawn again soon).
  *
- * The same card is the About card (about set, while it shows): the lines
- * about the program (about.c) with one button, OK.  The question about a
- * page takes its place when it is needed.
+ * The same card is the About card (kind SHELL_PROMPT_ABOUT, while it shows):
+ * the lines about the program (about.c) with one button, OK.  The question
+ * about a page takes its place when it is needed.
+ *
+ * The same card asks whether a page may read the clipboard (kind
+ * SHELL_PROMPT_CLIPBOARD), with Allow (wait) and Block (stop).  asked is
+ * called exactly once with the answer as the card goes, with asked_context:
+ * 0 allowed, EACCES refused, ECANCELED (asked_error's first value) when it
+ * went without one.  shown_ms is when the card came: a press sooner than a
+ * short while after it is not taken.
  *
  * finger_down says a finger presses the card as the pointer's button does:
  * finger is its wl_touch id, finger_x and finger_y (window pixels) where it
  * is (where it last moved to), which is where it lifts.
  */
+/* What the card asks or says (struct shell_prompt's kind). */
+enum shell_prompt_kind {
+	SHELL_PROMPT_PAGE,		/* the question about a page that does not respond */
+	SHELL_PROMPT_ABOUT,		/* the lines about the program */
+	SHELL_PROMPT_CLIPBOARD		/* whether a page may read the clipboard */
+};
+
 struct shell_prompt {
 	struct shell_unresponsive rule;
 	struct kl_ui *ui;
@@ -560,7 +574,12 @@ struct shell_prompt {
 	struct kl_rect wait;
 	struct kl_rect stop;
 	int moving;
-	int about;
+	enum shell_prompt_kind kind;
+	void (*asked)(void *context, int error);
+	void *asked_context;
+	int asked_error;
+	uint64_t shown_ms;
+	int title_lines;
 	char about_lines[SHELL_ABOUT_LINES][SHELL_ABOUT_LINE];
 	unsigned about_count;
 	int finger_down;
@@ -877,6 +896,7 @@ struct shell_keys {
 /* Where the paste of one type of a read is (clipboard.c). */
 enum shell_clipboard_state {
 	SHELL_CLIPBOARD_NONE,		/* not asked for, or it could not be started */
+	SHELL_CLIPBOARD_WANTED,		/* asked for, and waits for the person to allow the read */
 	SHELL_CLIPBOARD_READING,	/* libkeiland's paste runs */
 	SHELL_CLIPBOARD_DONE		/* the paste is over, its data lent until it is let go */
 };
@@ -898,10 +918,14 @@ struct shell_clipboard_part {
 /*
  * One read of the clipboard under way (clipboard.c): the view that asked,
  * its request's number, and libkeiland's paste of each type that carries it
- * out.  It is answered once every paste is over.
+ * out.  It is answered once every paste is over.  While asking is set, no
+ * paste has started: the types wait (WANTED, of at most limit bytes) for the
+ * person to say whether the page may read.
  */
 struct shell_clipboard_read {
 	int used;
+	int asking;
+	size_t limit;
 	uint64_t id;
 	struct browser_view *view;
 	struct shell_clipboard_part parts[SHELL_CLIPBOARD_TYPES];
@@ -985,6 +1009,8 @@ enum browser_authenticator_status shell_keys_status(unsigned error);
 
 /* The view's clipboard requests (clipboard.c). */
 int shell_clipboard_ask(struct shell_clipboard *clipboard, struct kl_window *window, struct browser_view *view, const struct browser_clipboard_request *request);
+int shell_clipboard_asking(const struct shell_clipboard *clipboard);
+void shell_clipboard_permit(struct shell_clipboard *clipboard, struct kl_window *window, int error);
 void shell_clipboard_paste(struct shell_clipboard *clipboard, struct kl_window *window, int32_t number, int code);
 void shell_clipboard_close(struct shell_clipboard *clipboard, struct kl_window *window);
 void shell_clipboard_fail(struct shell_clipboard *clipboard, struct kl_window *window);
@@ -1057,6 +1083,9 @@ void shell_prompt_resize(struct shell_prompt *prompt, struct shell_render *rende
     uint64_t now_ms);
 void shell_prompt_redraw(struct shell_prompt *prompt, struct shell_render *render, uint64_t now_ms);
 void shell_prompt_about(struct shell_prompt *prompt, struct shell_render *render, uint64_t now_ms);
+int shell_prompt_clipboard(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render,
+    void (*asked)(void *context, int error), void *context, uint64_t now_ms);
+void shell_prompt_dismiss(struct shell_prompt *prompt, struct shell_render *render);
 void shell_prompt_language(struct shell_prompt *prompt, struct shell_render *render);
 void shell_prompt_take_fingers(struct shell_prompt *prompt, struct shell_touch *touch);
 int shell_prompt_touch(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render,

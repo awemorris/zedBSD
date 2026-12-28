@@ -6,3 +6,8 @@ msg	A script on {1} has been running for {2} seconds. You can wait for it or sto
 msg	Wait
 msg	Stop script
 msg	this page
+# The card that asks whether a page may read the clipboard: its title ({1} the page's host), its explanation and its buttons.
+msg	{1} wants to read your clipboard
+msg	Copied text and images will be given to this site.
+msg	Allow
+msg	Block

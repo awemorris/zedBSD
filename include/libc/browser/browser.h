@@ -649,7 +649,14 @@ enum browser_clipboard_operation {
 	/* Read the clipboard for a paste the person made, and answer with what it holds. */
 	BROWSER_CLIPBOARD_READ,
 	/* The read of that number is over without its answer (it took too long, or the page went away); this is not answered. */
-	BROWSER_CLIPBOARD_CANCEL
+	BROWSER_CLIPBOARD_CANCEL,
+	/*
+	 * A script of the page asks to read the clipboard, and the person has not said whether it may: ask the person (naming the
+	 * page's host, browser_view_url), and when they allow it answer as a READ.  EACCES: the person refused; ECANCELED: the
+	 * question went away without an answer; 0, ENOENT, EFBIG and ETIMEDOUT: the person allowed it, and this is what the read
+	 * gave; anything else: it was not asked.
+	 */
+	BROWSER_CLIPBOARD_ASK_READ
 	/* A later library may ask more under the same BROWSER_API_VERSION: a program returns ENOTSUP for one it does not know. */
 };
 
@@ -665,21 +672,23 @@ struct browser_clipboard_item {
  * during the call only.
  *
  * - id: the request's number, which its answer names (never 0).  It is the
- *   view's own: another view may use the same.  A view has one read out at
- *   a time.
+ *   view's own: another view may use the same.  A view has one read of the
+ *   person's and one of its scripts' out at a time.
  * - items, item_count: what to write, the richest form first (a program
  *   writes the types it can, and answers ENOTSUP when it can none); for a
- *   read, the types the engine takes, the one it likes most first, with
- *   data NULL and length 0 (the program reads no other).
+ *   read (READ or ASK_READ), the types the engine takes, the one it likes
+ *   most first, with data NULL and length 0 (the program reads no other).
  * - limit: the longest an item of the answer may be, in bytes; a longer one
  *   is answered with EFBIG, and never cut (0 but for a read).
  *
- * BROWSER_CLIPBOARD_READ comes only for a paste the person asked for (the
- * keys, or the program's menu), never for a script; BROWSER_CLIPBOARD_WRITE
- * for the person's copy and cut, and for a script within the person's
- * activation.  The program must not wait for the clipboard's owner in the
- * callback: it answers when it knows, from inside the callback or later.
- * The engine waits two seconds for either's answer, and holds the person's
+ * BROWSER_CLIPBOARD_READ comes for a paste the person asked for (the keys,
+ * or the program's menu), and for a script of a page the person allowed
+ * (the answer to an ASK_READ); BROWSER_CLIPBOARD_WRITE for the person's
+ * copy and cut, and for a script within the person's activation.  The
+ * program must not wait for the clipboard's owner in the callback: it
+ * answers when it knows, from inside the callback or later.  The engine
+ * waits two seconds for either's answer (an ASK_READ's, until the person
+ * answers, and a CANCEL ends it when the page goes), and holds the person's
  * further input for no longer: a read is then cancelled, and a write taken
  * as failed without a word (what was being cut stays in its field, and an
  * answer that comes later is dropped).
@@ -748,8 +757,9 @@ struct browser_clipboard_request {
  *   later, and returns 0, or an errno value when it cannot (the page's
  *   request then fails).  The engine asks only within a page's user
  *   activation.  NULL: the program cannot, and the page sees no full screen.
- * - clipboard: the person or a page writes the clipboard, or the person
- *   pastes (see struct browser_clipboard_request); the program returns 0
+ * - clipboard: the person or a page writes the clipboard, the person
+ *   pastes, or a page asks to read it (see struct
+ *   browser_clipboard_request); the program returns 0
  *   and answers the request (browser_view_clipboard_answer), or returns an
  *   errno value, which is the answer unless it gave one already.  NULL:
  *   nothing is copied or cut, and a paste finds nothing.
@@ -1141,8 +1151,9 @@ int browser_view_authenticator_answer(struct browser_view *view, uint64_t id, co
  * is the request's number, and error 0 or why it could not be done (ENOENT:
  * nothing of the types asked for, EFBIG, ETIMEDOUT, EBUSY, ...).
  *
- * For a read with error 0, items are what the clipboard holds of the types
- * asked for, and count how many; they are copied.  An item of another type
+ * For a read (a READ or an ASK_READ) with error 0, items are what the
+ * clipboard holds of the types asked for, and count how many; they are
+ * copied.  An item of another type
  * is passed over, one longer than the limit makes the answer EFBIG, and none
  * at all is ENOENT.  For a write, and with an error, items is NULL and
  * count 0.  The text the person cuts leaves its field once its write is

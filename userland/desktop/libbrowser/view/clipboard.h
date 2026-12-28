@@ -8,9 +8,10 @@
 /*
  * The clipboard of a view (clipboard.c): the keys that copy, cut, paste and
  * select all, what the view asks the program (the clipboard callback of
- * browser.h), and the person's paste or cut that waits for the program's
- * answer, during which the person's further input is held so that it reaches
- * the page after the paste or the cut.
+ * browser.h), the person's paste or cut that waits for the program's answer,
+ * during which the person's further input is held so that it reaches the
+ * page after the paste or the cut, and the scripts' writes and reads, with
+ * the person's answer to whether the page may read.
  */
 
 #ifndef VIEW_CLIPBOARD_H
@@ -68,12 +69,20 @@ struct view_held {
 	struct page_press_mark *mark;
 };
 
+/* What a script waits for: a write's answer or a read's. */
+enum view_clipboard_kind {
+	VIEW_CLIPBOARD_WRITE,
+	VIEW_CLIPBOARD_READ
+};
+
 /*
- * A script's writeText that is not settled: its number, the window whose
+ * A script's write or read that is not settled: its number, the window whose
  * promise it is, the page of that window (compared only), and when it is
- * given up.  One of a page that is kept for Back and Forward runs no script
- * until it is shown again: answered then says that the answer came, with
- * error.
+ * given up (0: never).  One of a page that is kept for Back and Forward runs
+ * no script until it is shown again: answered then says that the answer
+ * came, with error.  A read (all: every form, not the plain text alone)
+ * waits its turn until out says that the program was asked, one at a time;
+ * asked says that the person was asked too, whether the page may read.
  */
 struct view_clipboard_promise {
 	uint64_t id;
@@ -82,6 +91,10 @@ struct view_clipboard_promise {
 	int64_t due_us;
 	int answered;
 	int error;
+	enum view_clipboard_kind kind;
+	int all;
+	int asked;
+	int out;
 };
 
 /*
@@ -102,7 +115,10 @@ struct view_clipboard_promise {
  * out; dropped has the buttons whose press was dropped, and astray says
  * that text goes nowhere until the next press, as the last one was dropped.
  *
- * promises are the writes scripts wait for (struct view_clipboard_promise).
+ * promises are the writes and reads scripts wait for (struct
+ * view_clipboard_promise).  read_state is a BIND_CLIPBOARD_STATE_*: whether
+ * the person has let the page of origin read_origin read; read_dismissed
+ * counts the questions of this page closed with no answer.
  */
 struct view_clipboard {
 	uint64_t waiting;
@@ -122,19 +138,28 @@ struct view_clipboard {
 	uint32_t dropped;
 	int astray;
 	struct wb_vector promises;
+	struct bind_origin read_origin;
+	int read_state;
+	int read_dismissed;
+
+	/* The page shown is being left (from view_clipboard_abandon until view_clipboard_shown): it asks and reads nothing. */
+	int leaving;
 };
 
 void view_clipboard_init(struct view_clipboard *clipboard);
 void view_clipboard_release(struct view_clipboard *clipboard, struct page *page);
 int view_clipboard_key(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks, const char *key, const char *code, int repeat, uint32_t modifiers, int *handled);
 int view_clipboard_put(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks, int writer, struct bind_window *window, const struct bind_clipboard_data *data, uint64_t *id);
-void view_clipboard_forget(struct view_clipboard *clipboard, uint64_t id);
+void view_clipboard_forget(struct view_clipboard *clipboard, struct browser_view *view, const struct browser_callbacks *callbacks, uint64_t id);
+int view_clipboard_read(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks, struct bind_window *window, int all, uint64_t *id);
+int view_clipboard_read_state(struct view_clipboard *clipboard, struct page *page);
 int view_clipboard_hold(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct view_held *input, int *held);
 int view_clipboard_answer(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, uint64_t id, int error, const struct bind_clipboard_data *data);
 int view_clipboard_timeout(const struct view_clipboard *clipboard);
 void view_clipboard_expire(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks);
 void view_clipboard_resume(struct view_clipboard *clipboard, struct page *page);
 void view_clipboard_abandon(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks);
+void view_clipboard_shown(struct view_clipboard *clipboard);
 
 /* Copies the forms of the engine's types among an answer's items into data, which the caller releases (empty with an error); reports the answer's error, EINVAL for an answer browser.h does not allow, EFBIG for a form over the limit, or ENOMEM. */
 int view_clipboard_accept(int error, const struct browser_clipboard_item *items, size_t count, struct bind_clipboard_data *data);
@@ -144,6 +169,7 @@ struct browser_clipboard_request *view_clipboard_request_copy(const struct brows
 
 /* What the clipboard asks of its view (view.c): the clipboard, the page shown, when the input that runs was made (0: it did not wait), and the place of the document a point of the view is over, once the page is laid out. */
 struct view_clipboard *view_clipboard_of(struct browser_view *view);
+const struct browser_callbacks *view_clipboard_callbacks(struct browser_view *view);
 struct page *view_clipboard_page(struct browser_view *view);
 int64_t view_input_time(const struct browser_view *view);
 void view_clipboard_spot(struct browser_view *view, float x, float y, int *page_x, int *page_y);

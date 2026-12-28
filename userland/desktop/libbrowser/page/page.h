@@ -85,11 +85,17 @@ struct page;
  * write), or an errno value when it does not begin.  The answer to a cut
  * comes to page_clipboard_cut_finish, and one to a writeText to
  * bind_clipboard_written, maybe before write returns; forget says that a
- * writeText's window is gone.
+ * writeText's or a read's window is gone.  read starts a script's read for a
+ * window (all: every form, not the plain text alone): 0 with the read's
+ * number in *id (put there before any answer), which comes to
+ * bind_clipboard_read_done, maybe before read returns; or an errno value.
+ * read_state tells a BIND_CLIPBOARD_STATE_* of the page.
  */
 struct page_clipboard_host {
 	int (*write)(void *context, struct page *page, int writer, struct bind_window *window, const struct bind_clipboard_data *data, uint64_t *id);
 	void (*forget)(void *context, uint64_t id);
+	int (*read)(void *context, struct page *page, struct bind_window *window, int all, uint64_t *id);
+	int (*read_state)(void *context, struct page *page);
 };
 
 /*

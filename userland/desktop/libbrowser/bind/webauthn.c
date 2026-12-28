@@ -55,13 +55,14 @@
 #define WEBAUTHN_TIMEOUT_MIN		10000U
 #define WEBAUTHN_TIMEOUT_MAX		600000U
 
-/* The features of the permissions policy WebAuthn asks, and their names. */
+/* The features of the permissions policy WebAuthn and the clipboard's reads ask, and their names. */
 static const struct {
 	unsigned permission;
 	const char *feature;
 } webauthn_features[] = {
 	{ BIND_PERMISSION_CREDENTIALS_GET, "publickey-credentials-get" },
-	{ BIND_PERMISSION_CREDENTIALS_CREATE, "publickey-credentials-create" }
+	{ BIND_PERMISSION_CREDENTIALS_CREATE, "publickey-credentials-create" },
+	{ BIND_PERMISSION_CLIPBOARD_READ, "clipboard-read" }
 };
 
 /* The items of a request. */
@@ -140,7 +141,6 @@ static void webauthn_options_release(struct webauthn_options *options);
 static char *webauthn_text(const unsigned char *bytes, size_t length);
 static int webauthn_failure(struct webauthn_bytes *out, const char *name, const char *message);
 static int webauthn_permission(struct bind_window *window, unsigned permission, int *cross_origin, struct wb_buffer *top_origin, const char **refusal);
-static int webauthn_enabled(struct bind_window *window, unsigned permission);
 static int webauthn_policy_origin(const char *text, size_t length, struct webauthn_bytes *out);
 static int webauthn_allow_normalize(const char *allow, size_t length, struct wb_buffer *out);
 static int webauthn_frame_source(struct bind_window *parent, struct dom_element *frame, struct wb_buffer *out);
@@ -443,7 +443,7 @@ webauthn_permission(
 	/* The feature, as the document was given it. */
 	*cross_origin = 0;
 	*refusal = NULL;
-	enabled = webauthn_enabled(window, permission);
+	enabled = bind_window_permitted(window, permission);
 	if (!enabled)
 		*refusal = "The feature is not enabled in this document: the permissions policy does not allow it.";
 
@@ -690,7 +690,7 @@ bind_frame_permissions(
 
 	/* Each feature the parent may use and does not keep from the origin: as the attribute says, else for the parent's origin. */
 	for (index = 0; error == 0 && index < sizeof(webauthn_features) / sizeof(webauthn_features[0]); index++) {
-		enabled = webauthn_enabled(parent, webauthn_features[index].permission);
+		enabled = bind_window_permitted(parent, webauthn_features[index].permission);
 		if (!enabled)
 			continue;
 		if (parent->declared_policy != NULL) {
@@ -708,6 +708,37 @@ bind_frame_permissions(
 	wb_buffer_release(&allow);
 	wb_buffer_release(&source);
 	return error;
+}
+
+/*
+ * Tells whether a window's document may use a feature (BIND_PERMISSION_*):
+ * its frames give it, and its own declaration does not keep it out.
+ */
+int
+bind_window_permitted(
+	struct bind_window *window,
+	unsigned permission)
+{
+	const char *own;
+	size_t index;
+	int permitted;
+
+	/* The frames' part. */
+	if ((window->permissions & permission) == 0)
+		return 0;
+
+	/* The document's own, which its own origin has to pass. */
+	if (window->declared_policy == NULL)
+		return 1;
+	own = bind_window_origin(window)->text;
+	for (index = 0; index < sizeof(webauthn_features) / sizeof(webauthn_features[0]); index++) {
+		if (webauthn_features[index].permission != permission)
+			continue;
+		permitted = webauthn_policy_permits(window->declared_policy, strlen(window->declared_policy), webauthn_features[index].feature, own, own);
+		if (permitted == 0)
+			return 0;
+	}
+	return 1;
 }
 
 /*
@@ -744,34 +775,6 @@ bind_window_declare_policy(
 
 	/* Succeeded: the document is under its declarations. */
 	return 0;
-}
-
-/* Tells whether a window's document may use a feature: its frames give it, and its own declaration does not keep it out. */
-static int
-webauthn_enabled(
-	struct bind_window *window,
-	unsigned permission)
-{
-	const char *own;
-	size_t index;
-	int permitted;
-
-	/* The frames' part. */
-	if ((window->permissions & permission) == 0)
-		return 0;
-
-	/* The document's own, which its own origin has to pass. */
-	if (window->declared_policy == NULL)
-		return 1;
-	own = bind_window_origin(window)->text;
-	for (index = 0; index < sizeof(webauthn_features) / sizeof(webauthn_features[0]); index++) {
-		if (webauthn_features[index].permission != permission)
-			continue;
-		permitted = webauthn_policy_permits(window->declared_policy, strlen(window->declared_policy), webauthn_features[index].feature, own, own);
-		if (permitted == 0)
-			return 0;
-	}
-	return 1;
 }
 
 /* Writes the origin of a URL a Permissions-Policy names (EINVAL: it is no URL, or one of an opaque origin). */
