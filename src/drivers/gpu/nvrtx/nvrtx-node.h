@@ -173,6 +173,8 @@ struct nvrtx_resource {
  * No session shares a channel then.  space_error, set under channel_lock,
  * is the error of a making that failed (the session does not try again),
  * and space_told is set once the session's refusal was logged.
+ * stop_wait_end_us (the session's executor's) is when the session's frees
+ * stop waiting for the recovery to stop its channel; 0 before the first.
  * quarantined (under queue_lock) is set by the core's isolate: the
  * session's channel and memory are kept the device's (never given back).
  * lane is the renderer's lane its frames and markers go through (set with
@@ -199,6 +201,7 @@ struct nvrtx_session {
 	struct nvrtx_space *space;
 	int space_error;
 	int space_told;
+	uint64_t stop_wait_end_us;
 	int shared;
 	int quarantined;
 	struct nvrtx_lane *lane;
@@ -531,6 +534,7 @@ void nvrtx_runtime_start(struct nvrtx_node *node);
 void nvrtx_runtime_stop(struct nvrtx_node *node);
 void nvrtx_runtime_session_close(struct nvrtx_node *node, struct nvrtx_session *session);
 void nvrtx_runtime_reaper_wake(struct nvrtx_node *node);
+bool nvrtx_runtime_channel_stopping(struct nvrtx_node *node, struct nvrtx_session *session);
 
 int nvrtx_vk_node_run_wait(struct nvrtx_session *session, uint32_t fence, uint64_t submitted_us);
 bool nvrtx_vk_node_run_passed(struct nvrtx_session *session, uint32_t fence);

@@ -1808,6 +1808,52 @@ runtime_channel_error(
 }
 
 /*
+ * Reports whether the recovery is still stopping a session's own channel: it
+ * was lost or is being stopped, and the reaper goes on with it (stops are
+ * allowed, none left a channel stuck, the device and the renderer run on).
+ * The channel's state is read as the recovery writes it.
+ */
+bool
+nvrtx_runtime_channel_stopping(
+	struct nvrtx_node *node,
+	struct nvrtx_session *session)
+{
+	struct nvrtx_work_channel *channel;
+	unsigned long enabled;
+	uint32_t state;
+	int goes_on;
+
+	/* Only a channel of the session's own is stopped for it. */
+	channel = __atomic_load_n(&session->channel, __ATOMIC_ACQUIRE);
+	if (channel == NULL || session->shared != 0)
+		return false;
+
+	/* The state, and whether the reaper still acts on it. */
+	enabled = spin_lock_irqsave(&node->queue_lock);
+
+	state = channel->state;
+	goes_on = 1;
+	if (node->kills_wanted == 0 ||
+	    node->recovery_stuck != 0 ||
+	    node->faulted != 0 ||
+	    node->reaper_stop != 0)
+		goes_on = 0;
+
+	spin_unlock_irqrestore(&node->queue_lock, enabled);
+
+	/* Nothing changes any more. */
+	if (goes_on == 0)
+		return false;
+
+	/* A channel lost or being stopped is on its way. */
+	if (state == NVRTX_WORK_CHANNEL_LOST || state == NVRTX_WORK_CHANNEL_KILLING)
+		return true;
+
+	/* Succeeded: no stop is under way. */
+	return false;
+}
+
+/*
  * Reports whether a session's runs no longer run on the GPU: its channel
  * (or the shared work channel) was freed or stopped, it has none, or its
  * newest run has ended.

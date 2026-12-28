@@ -34,6 +34,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <drivers/kapi/clock.h>
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/kmem.h>
 #include <drivers/kapi/lock.h>
@@ -46,6 +47,12 @@
 
 /* How long each wait past a run's time lasts while the recovery looks for what holds the GPU up. */
 #define VK_NODE_LATE_SLICE_US		50000U
+
+/*
+ * The most a session's frees wait, all together, for the recovery to stop
+ * its channel: shorter than the core's wait for a session's stop.
+ */
+#define VK_NODE_STOP_WAIT_US		8000000U
 
 /*
  * How long before a run is expected to end (as the session's last run
@@ -92,6 +99,7 @@ static uint8_t *vk_node_backing_view(struct nvrtx_node *node, const struct nvrtx
 static void vk_node_backing_drop(struct nvrtx_node *node, struct nvrtx_backing *backing);
 static struct nvrtx_space *vk_node_space(struct nvrtx_session *session);
 static int vk_node_free_idle(struct nvrtx_session *session);
+static void vk_node_stop_wait(struct nvrtx_session *session);
 static int vk_node_unmap(struct nvrtx_session *session, uint64_t va, uint64_t bytes);
 static int vk_node_map_system(struct nvrtx_node *node, struct nvrtx_space *space, const struct nvrtx_backing *backing, uint64_t *va);
 static int vk_node_wait(struct nvrtx_session *session, uint32_t fence, uint64_t submitted_us, uint64_t *waited_us);
@@ -1287,7 +1295,9 @@ vk_node_space(
  * session has a space of its own, the node's lock is let go while the wait
  * lasts, as in nvrtx_vk_gpu_wait(): the run and the storage are the
  * session's, the session's exec_lock keeps its executor meanwhile, and the
- * caller holds nothing of the node's across it.  Returns as
+ * caller holds nothing of the node's across it.  A failed wait then also
+ * waits for the recovery to finish with the session's channel, so that a
+ * freed channel is seen before the storage is judged.  Returns as
  * nvrtx_vk_gpu_idle().
  */
 static int
@@ -1310,6 +1320,10 @@ vk_node_free_idle(
 	/* Waits for the session's runs. */
 	error = nvrtx_vk_gpu_idle(session);
 
+	/* Runs given up while their channel is being stopped: what the stop leaves decides what may go. */
+	if (node->spaces_wanted != 0 && error == EIO)
+		vk_node_stop_wait(session);
+
 	/* Takes the node's lock back for the rest of the caller's work. */
 	if (held != 0)
 		mutex_lock(&node->lock);
@@ -1318,6 +1332,44 @@ vk_node_free_idle(
 
 	/* Succeeded: the session's runs have ended. */
 	return 0;
+}
+
+/*
+ * Waits, after a wait for the session's runs failed, while the recovery is
+ * still stopping the session's channel: once it is freed the GPU no longer
+ * reaches what the runs read (vk_node_quiet()).  All of a session's waits
+ * here end by one time, set by the first.  The node's lock is not held; the
+ * reaper takes neither it nor the session's executor.
+ */
+static void
+vk_node_stop_wait(
+	struct nvrtx_session *session)
+{
+	uint64_t now;
+	bool stopping;
+
+	/* Nothing to wait for unless the recovery goes on with the channel. */
+	stopping = nvrtx_runtime_channel_stopping(session->node, session);
+	if (!stopping)
+		return;
+
+	/* The first such wait sets the end of all of them. */
+	if (session->stop_wait_end_us == 0U) {
+		now = nvrtx_now_us();
+		session->stop_wait_end_us = now + VK_NODE_STOP_WAIT_US;
+	}
+
+	/* The reaper looks at once; then the channel is looked at a slice at a time. */
+	nvrtx_runtime_reaper_wake(session->node);
+	for (;;) {
+		now = nvrtx_now_us();
+		if (now >= session->stop_wait_end_us)
+			break;
+		kern_usleep_range(VK_NODE_LATE_SLICE_US, VK_NODE_LATE_SLICE_US);
+		stopping = nvrtx_runtime_channel_stopping(session->node, session);
+		if (!stopping)
+			break;
+	}
 }
 
 /*
@@ -1466,7 +1518,8 @@ nvrtx_vk_video_available(
  * A session whose runs are lost decodes nothing; a decoder that does not
  * finish loses the session's runs (and is taken out of use by the
  * decoder's channel).  Returns EIO for the first, ETIMEDOUT for the
- * second (the decoder may still write what the push buffer names).
+ * second (the decoder may still write what the push buffer names), and
+ * ENODEV for a session with an address space of its own.
  */
 int
 nvrtx_vk_video_decode(
@@ -1483,6 +1536,10 @@ nvrtx_vk_video_decode(
 	/* Takes the session and its node. */
 	session = owner;
 	node = session->node;
+
+	/* The decoder runs in the work space, so a session with a space of its own gives it nothing. */
+	if (node->spaces_wanted != 0)
+		return ENODEV;
 
 	/* A session whose runs are lost (or whose channel the recovery lost) puts nothing more on the GPU. */
 	lost = vk_node_lost(session);

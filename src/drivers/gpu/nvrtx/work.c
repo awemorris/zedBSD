@@ -426,10 +426,11 @@ nvrtx_work_release(
 
 /*
  * Makes a session's own channel in space (the work space, or the session's
- * own), numbered chid on the graphics runlist (NVRTX_WORK_SESSION_CHID_FIRST onward): its arena and
- * system-memory buffers, its region of the space with its own context
- * buffers and pages mapped there, the channel with both classes, its
- * promote and its first fence.  channel is all zero before the call.
+ * own), numbered chid on the graphics runlist
+ * (NVRTX_WORK_SESSION_CHID_FIRST onward): its arena and system-memory
+ * buffers, its region of the space with its own context buffers and pages
+ * mapped there, the channel with both classes, its promote and its first
+ * fence.  channel is all zero before the call.
  *
  * A failure gives back whatever was made (or keeps it, when the resource
  * manager would not free it) and is returned: EINVAL for a number outside
