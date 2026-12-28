@@ -1772,6 +1772,15 @@ int bind_run_presented_frame(struct bind_window *window, int *ran);
 int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int command, const struct bind_clipboard_data *data, struct bind_clipboard_data *left, int *handled);
 
 /*
+ * Takes what a copy of the page's selection puts on the clipboard, its plain
+ * text and its HTML (nothing for an empty selection), into left, which the
+ * caller releases (clipboard.c).
+ */
+int bind_clipboard_selection(struct bind_window *window, struct bind_clipboard_data *left);
+/* Makes the read-only DataTransfer of the forms given, for the input events of a paste; *transfer stays NULL where the window has no hook.  The caller keeps it alive. */
+int bind_clipboard_transfer(struct bind_window *window, const struct bind_clipboard_data *given, struct vm_cell **transfer);
+
+/*
  * The edits of an editing host and the moves of the caret in it (the prelude's editing.js holds the same numbers).
  */
 #define BIND_EDIT_INSERT	0
@@ -1787,6 +1796,8 @@ int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int
 /* The edits of a text control alone, which its undo keeps apart (an input method's text, and the bytes it deletes around the caret). */
 #define BIND_EDIT_COMPOSE	10
 #define BIND_EDIT_AROUND	11
+/* A paste of the clipboard's HTML into a rich editing host; data is the HTML. */
+#define BIND_EDIT_PASTE_HTML	12
 #define BIND_CARET_LEFT		0
 #define BIND_CARET_RIGHT	1
 #define BIND_CARET_HOME		2
@@ -1914,6 +1925,7 @@ struct bind_input {
 	int composing;
 	int cancelable;
 	struct vm_cell *target_range;
+	struct vm_cell *transfer; /* a paste's dataTransfer, or NULL */
 };
 /* The events of a text control the user edits: beforeinput and input, textInput, and an input method's composition events (surface-event.c). */
 int bind_fire_input_event(struct bind_window *window, struct dom_node *target, const struct bind_input *input, int *canceled);

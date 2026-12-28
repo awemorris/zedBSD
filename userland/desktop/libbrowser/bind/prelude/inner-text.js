@@ -912,6 +912,11 @@
       if (limits && out === '' && sawBrPlaceholder) out = '\n';
       return out;
     };
+    // The light children of a shadow host that its slots show; null where an element hosts no shadow tree.
+    SELECTION.slotted = function (element) {
+      var sr = shadowRootOf(element);
+      return sr ? slottedSet(sr) : null;
+    };
     // The text of a selection's range as it is rendered (Selection.toString() and what a copy takes).
     SELECTION.rendered = function (sn, so, en, eo, root) {
       var first, stop, endAtBlockTail = false, path = new SAFE_MAP(), startAncestors = new SAFE_SET(), endAncestors = new SAFE_SET(), firstAncestors = new SAFE_SET(), exitedStart = bare([]), n;

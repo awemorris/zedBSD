@@ -1247,6 +1247,8 @@ struct page {
 	struct dom_node *clipboard_cut_end;
 	uint32_t clipboard_cut_start_offset;
 	uint32_t clipboard_cut_end_offset;
+	/* The DataTransfer the input events of a paste under way carry (NULL: none), a root while a paste runs. */
+	struct vm_cell *paste_transfer;
 	/* Whether the program opens new windows for the page's requests (a request opens in place of the top-level document otherwise). */
 	int window_opener;
 	/* Whether the program can make its window fullscreen for the page's requests. */
@@ -2069,7 +2071,7 @@ int page_editing_press_ends(struct page *page, int x, int y);
 struct dom_element *page_editing_host_of_node(const struct dom_node *node);
 int page_editing_selection(struct page *page, struct dom_element *host, struct wb_units *text, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset);
 int page_editing_cut(struct page *page, struct dom_element *host, int script);
-int page_editing_paste(struct page *page, struct dom_element *host, const struct wb_units *text);
+int page_editing_paste(struct page *page, struct dom_element *host, const struct bind_clipboard_data *data);
 struct dom_element *page_editing_target_host(struct page *page, const struct dom_document *document);
 int page_editing_exec_delete(struct page *page, struct dom_element *host, int edit, int *done);
 int page_editing_exec_insert_text(struct page *page, struct dom_element *host, const struct wb_units *text, int *done);

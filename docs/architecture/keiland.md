@@ -482,22 +482,64 @@ which would say that the person had refused or closed the question.
 - **Where a paste goes**: into the focused text control or editing host; with
   neither, the clipboard is read only when the page listens for `paste`. An
   editing host takes it as one edit (one `beforeinput` and one `input`, both
-  `insertFromPaste`), each line becoming a paragraph.
+  `insertFromPaste`, their `data` null in a rich host). A rich host takes
+  the `text/html`, and the `text/plain` (each line a paragraph) when nothing of
+  the HTML can be put in; a `plaintext-only` host, a text control and
+  Ctrl+Shift+V take the text. In a rich host both input events also carry one
+  read-only `DataTransfer` of the forms pasted (`dataTransfer`, the text
+  alone for Ctrl+Shift+V): it is not the `paste` event's `clipboardData`, is
+  not emptied after the events, and is not made when nobody listens to
+  `beforeinput` or `input`. A `plaintext-only` host and a control give the
+  text in `data` and no `dataTransfer`.
+- **HTML pasted into a rich host**
+  ([editing-paste.js](../../userland/desktop/libbrowser/bind/prelude/editing-paste.js)):
+  cleaned as a read cleans it, and more strictly (`data:` URLs of links, frames
+  and forms, style declarations that load a URL or bind a behavior, `style`
+  elements, comments, custom elements, `is` and raw text inside a `select`
+  go), then read into a document
+  that runs nothing and moved into the host node by node, never written into
+  its markup. Inline content goes at the caret, out of the formatting around
+  it; blocks split the paragraph, its halves joining the first and the last of
+  them, and in a list item or a cell they join it with line breaks. Styles that
+  change nothing where they arrive are taken off again (not past 10000
+  elements). HTML past 393216 characters, 10000 start tags or elements, a
+  nesting 128 deep, 40000 attributes, or 256 attributes on one element is not
+  pasted with its form: the plain text goes in, and nothing when there is
+  none (the lengths are told before the HTML is parsed, the rest after one
+  parse). Small HTML may not ask for more than a paste can do: a `style`
+  attribute past 8192 characters is dropped, and where taking the blocks out
+  of the inline elements around them would copy those past 3000 times, or
+  write past 204800 characters of attributes, the blocks stay inside them (a
+  few pages of ordinary text stay well under both).
+- **What a copy puts**: a copy or a cut that no listener took over puts the
+  selection's `text/plain`, and beside it its `text/html`
+  ([selection-html.js](../../userland/desktop/libbrowser/bind/prelude/selection-html.js)):
+  the selected nodes, inside the formatting elements, headings, lists and
+  tables that shape them, with the computed color, background, font,
+  underline, white space and alignment written in their `style`; event
+  handlers, `nonce`, scripts, styles, comments and what is not shown (a
+  shadow host's child that no slot takes, the fallback of `video`, `audio`
+  and `canvas`) are left out, and relative URLs are written whole (not where
+  the document's URL or base is `file:`). A
+  selection that ends where the next paragraph starts ends with
+  `<br class="Apple-interchange-newline">`, and a paste of it ends its line
+  there. A text control copies `text/plain` alone, and a password nothing.
 - **What a paste reads**: when the page listens for `paste`, `text/html`,
   `image/png`, the web data and `text/plain`; with no listener, and for
   Ctrl+Shift+V, `text/plain` alone. The `DataTransfer` has `text/plain`,
   `text/html`, the types of the web data's `event` and then the picture as a
   `File` named `image.png` (`Files` in its types). The HTML is given as it was
   read, scripts and handlers in it included: a page that puts it into its
-  document filters it. The engine's own paste into a control or an editing
-  host takes the `text/plain` only.
+  document filters it. A rich editing host asks for every form, listener or
+  not.
 - **Layers**: [view/clipboard.c](../../userland/desktop/libbrowser/view/clipboard.c)
   has the keys, the requests, the time they may take and the input held
   meanwhile; `page/clipboard.c` the focused document and its text control;
   `bind/clipboard.c` with `bind/prelude/clipboard.js` the events,
   `DataTransfer`, `navigator.clipboard` and `execCommand`.
 - **A paste** reaches scripts through the `clipboardData` of that one trusted
-  `paste` event, which is emptied when the dispatch ends.
+  `paste` event, which is emptied when the dispatch ends, and through the
+  `dataTransfer` of the input events of a rich editing host.
   `execCommand("paste")` does nothing.
 - **A script reads** (`read`, `readText`) only when the document has the
   focus, the Permissions Policy feature `clipboard-read` allows its frame
