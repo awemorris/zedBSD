@@ -44,6 +44,8 @@ static unsigned overlays;
 static const char *view_url = "https://example.invalid/";
 static int asked_count;
 static int asked_error;
+static int asked_again;
+static int asked_again_error;
 static uint64_t now_us;
 static int failures;
 
@@ -511,7 +513,7 @@ test_slides(void)
 	check(page_events(kinds, 32U) == 0U, "no slide reaches the page");
 }
 
-/* Records the clipboard card's answer. */
+/* Records the clipboard card's answer, and asks again from inside it when the test says so. */
 static void
 asked(
 	void *context,
@@ -520,6 +522,10 @@ asked(
 	(void)context;
 	asked_count++;
 	asked_error = error;
+	if (asked_again) {
+		asked_again = 0;
+		asked_again_error = shell_prompt_clipboard(&prompt, NULL, &render, asked, NULL, shell_clock());
+	}
 }
 
 /* Asks the clipboard's question, with no answer taken yet. */
@@ -605,10 +611,21 @@ test_clipboard(void)
 	(void)ask_clipboard();
 	shell_prompt_dismiss(&prompt, &render);
 	shell_prompt_dismiss(&prompt, &render);
-	check(!prompt.shown && asked_count == 1 && asked_error == ECANCELED, "a dismissed card answers once");
+	check(!prompt.shown && asked_count == 1 && asked_error == EPERM, "a dismissed card answers once");
 	(void)ask_clipboard();
 	shell_prompt_switch(&prompt, &render);
-	check(!prompt.shown && asked_count == 1 && asked_error == ECANCELED, "another page takes it away");
+	check(!prompt.shown && asked_count == 1 && asked_error == EPERM, "another tab takes it away, which is not closing it");
+
+	/* A read asked from the answer: refused when the card gives way, asked when the person answered. */
+	(void)ask_clipboard();
+	asked_again = 1;
+	shell_prompt_switch(&prompt, &render);
+	check(!prompt.shown && asked_again_error == EPERM, "nothing is asked while the tab leaves");
+	(void)ask_clipboard();
+	asked_again = 1;
+	key(KL_KEY_ESC);
+	check(prompt.shown && asked_error == ECANCELED && asked_again_error == 0, "a closed card's answer may ask");
+	key(KL_KEY_ESC);
 
 	/* About gives its place; a second question and About do not take its. */
 	shell_prompt_about(&prompt, &render, shell_clock());
@@ -623,7 +640,7 @@ test_clipboard(void)
 	now_us += 1000000U;
 	ask();
 	check(prompt.shown && prompt.kind == SHELL_PROMPT_PAGE, "the question about the page replaces it");
-	check(asked_count == 1 && asked_error == ECANCELED, "and it answers ECANCELED");
+	check(asked_count == 1 && asked_error == EPERM, "and the person closed nothing");
 	error = ask_clipboard();
 	check(error == EPERM && asked_count == 0, "nothing asked over the question");
 	shell_prompt_dismiss(&prompt, &render);

@@ -530,8 +530,9 @@ struct shell_render {
  * The same card asks whether a page may read the clipboard (kind
  * SHELL_PROMPT_CLIPBOARD), with Allow (wait) and Block (stop).  asked is
  * called exactly once with the answer as the card goes, with asked_context:
- * 0 allowed, EACCES refused, ECANCELED (asked_error's first value) when it
- * went without one.  shown_ms is when the card came: a press sooner than a
+ * 0 allowed, EACCES refused, ECANCELED closed by the person, EPERM
+ * (asked_error's first value) when it went for another reason.  giving_way
+ * is set while such an answer is told: nothing is asked meanwhile.  shown_ms is when the card came: a press sooner than a
  * short while after it is not taken.
  *
  * finger_down says a finger presses the card as the pointer's button does:
@@ -578,6 +579,7 @@ struct shell_prompt {
 	void (*asked)(void *context, int error);
 	void *asked_context;
 	int asked_error;
+	int giving_way;
 	uint64_t shown_ms;
 	int title_lines;
 	char about_lines[SHELL_ABOUT_LINES][SHELL_ABOUT_LINE];

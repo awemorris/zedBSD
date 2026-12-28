@@ -40,7 +40,8 @@
  * names the page's host and not its title, which the page chooses.  Enter
  * chooses nothing on it, so that one typed at the page does not allow; Esc
  * closes it with no answer; a press in the first half second is not taken.
- * The answer is told exactly once as the card goes, however it goes.
+ * The answer is told exactly once as the card goes, however it goes; one that
+ * goes for another tab, question or window was not closed by the person.
  */
 
 #include "shell/internal.h"
@@ -259,9 +260,8 @@ shell_prompt_round(
 	if (change == SHELL_UNRESPONSIVE_HIDE_INPUT && prompt->kind == SHELL_PROMPT_PAGE)
 		prompt_hide(prompt, render, "input-answered");
 	if (change == SHELL_UNRESPONSIVE_SHOW) {
-		/* The question takes the place of the card that shows: an older task's, the About card, or the clipboard card (which its answer may bring back once). */
-		while (prompt->shown)
-			prompt_hide(prompt, render, "ended");
+		/* The question takes the place of the card that shows: an older task's, the About card, or the clipboard card. */
+		prompt_hide(prompt, render, "ended");
 		prompt->task = task;
 		prompt_show(prompt, view, render, milliseconds, waited, now_ms);
 	}
@@ -346,8 +346,10 @@ shell_prompt_input(
 			return 0;
 		if (prompt->kind == SHELL_PROMPT_CLIPBOARD) {
 			/* Enter chooses nothing; Esc closes with no answer. */
-			if (event->key == KL_KEY_ESC && event->pressed)
+			if (event->key == KL_KEY_ESC && event->pressed) {
+				prompt->asked_error = ECANCELED;
 				prompt_hide(prompt, render, "closed");
+			}
 			break;
 		}
 		if (event->pressed)
@@ -504,8 +506,9 @@ shell_prompt_about(
  * its host.  The About card gives its place; while the question about a page
  * that does not respond (or an earlier such card) shows, or without a font,
  * nothing is asked and EPERM is returned.  asked is called exactly once, with
- * context: 0 allowed, EACCES refused, ECANCELED when the card went without
- * an answer.
+ * context: 0 allowed, EACCES refused, ECANCELED when the person closed the
+ * card, EPERM when it went for another reason (another tab came to the front,
+ * say), which is no answer of theirs.
  *
  * Returns 0 when the card shows, or EPERM.
  */
@@ -529,14 +532,18 @@ shell_prompt_clipboard(
 	if (prompt->shown && prompt->kind != SHELL_PROMPT_ABOUT)
 		return EPERM;
 
+	/* A card that goes for something else is not followed by one its answer asks for. */
+	if (prompt->giving_way)
+		return EPERM;
+
 	/* The About card gives its place. */
 	prompt_hide(prompt, render, "replaced");
 
-	/* Who waits for the answer, which is "none" until a button is chosen. */
+	/* Who waits for the answer, which is that nobody answered until a button is chosen or the card is closed. */
 	prompt->kind = SHELL_PROMPT_CLIPBOARD;
 	prompt->asked = asked;
 	prompt->asked_context = context;
-	prompt->asked_error = ECANCELED;
+	prompt->asked_error = EPERM;
 	prompt->shown_ms = now_ms;
 
 	/* The host, the card's words and its place. */
@@ -753,8 +760,11 @@ prompt_hide(
 		error = prompt->asked_error;
 		prompt->asked = NULL;
 		prompt->asked_context = NULL;
+		if (error == EPERM)
+			prompt->giving_way = 1;
 		if (asked != NULL)
 			asked(context, error);
+		prompt->giving_way = 0;
 		return;
 	}
 
