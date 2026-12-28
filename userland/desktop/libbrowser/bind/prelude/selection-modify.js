@@ -137,13 +137,15 @@
       for (node = PREVIOUS(p.n); node; node = PREVIOUS(node)) index++;
       return [parent, index];
     }
-    function startOf(node) { return { n: node, o: 0 }; }
-    function endOf(node) { return { n: node, o: size(node) }; }
+    // (r is the caret's rectangle there once rectOf has asked for it.)
+    function place(node, offset) { return { n: node, o: offset, r: undefined }; }
+    function startOf(node) { return place(node, 0); }
+    function endOf(node) { return place(node, size(node)); }
     // The place a boundary point stands for, or null when the root has none.
     function placeOf(v, node, offset) {
       var child, i, found, last;
       if (KIND(node) !== 1 && KIND(node) !== 9 && KIND(node) !== 11) {
-        if (reached(v, node)) return { n: node, o: offset };
+        if (reached(v, node)) return place(node, offset);
         found = nextLeaf(v, node);
         if (found) return startOf(found);
         found = previousLeaf(v, node);
@@ -176,24 +178,33 @@
     }
     // The next or previous offset or leaf, whether or not it draws the caret elsewhere.
     function neighbor(v, p, forward) {
-      var list, i, leaf;
+      var list, low, high, middle, leaf;
       if (isText(p.n) && (forward ? p.o < size(p.n) : p.o > 0)) {
+        // The first offset after the place, or the last one before it, of the offsets in order (0 and the text's length among them).
         list = clusters(v, p.n);
-        if (forward) {
-          for (i = 0; list[i] <= p.o; i++);
-          return { n: p.n, o: list[i] };
+        low = 0;
+        high = list.length - 1;
+        while (low < high) {
+          middle = low + high + (forward ? 0 : 1) >> 1;
+          if (forward) {
+            if (list[middle] > p.o) high = middle; else low = middle + 1;
+          } else if (list[middle] < p.o) low = middle; else high = middle - 1;
         }
-        for (i = list.length - 1; list[i] >= p.o; i--);
-        return { n: p.n, o: list[i] };
+        return place(p.n, list[low]);
       }
       leaf = forward ? nextLeaf(v, p.n) : previousLeaf(v, p.n);
       if (!leaf) return null;
       return forward ? startOf(leaf) : endOf(leaf);
     }
-    // The caret's [x, y, height] at a place, or null.
+    // The caret's [x, y, height] at a place, or null; kept with the place, as the layout walks the paragraph's lines for each
+    // and does not change while a move is found.
     function rectOf(p) {
-      var b = boundary(p);
-      return native.caretRect ? native.caretRect(b[0], b[1]) : null;
+      var b;
+      if (p.r === undefined) {
+        b = boundary(p);
+        p.r = native.caretRect ? native.caretRect(b[0], b[1]) : null;
+      }
+      return p.r;
     }
     // Two caret rectangles on one line are less than half the shorter one's height apart.
     function sameLine(a, b) { return ABS(a[1] - b[1]) < (a[2] < b[2] ? a[2] : b[2]) / 2; }
@@ -258,13 +269,13 @@
     // The place before the character at an index of a paragraph's text (before a line break: the end of the text it ends).
     function before(r, index) {
       var i = leafAt(r, index), leaf = r.leaves[i];
-      if (isText(leaf)) return { n: leaf, o: index - r.starts[i] };
+      if (isText(leaf)) return place(leaf, index - r.starts[i]);
       return i > 0 && isText(r.leaves[i - 1]) ? endOf(r.leaves[i - 1]) : startOf(leaf);
     }
     // The place after the character at an index (after a line break: the start of the next leaf).
     function after(r, index) {
       var i = leafAt(r, index), leaf = r.leaves[i];
-      if (isText(leaf)) return { n: leaf, o: index - r.starts[i] + 1 };
+      if (isText(leaf)) return place(leaf, index - r.starts[i] + 1);
       return i + 1 < r.leaves.length ? startOf(r.leaves[i + 1]) : startOf(leaf);
     }
     // Whether the white space of a leaf collapses (its line breaks are then spaces).
@@ -573,7 +584,7 @@
       if (KIND(node) !== 3 || offset !== DATA(node).length || !reached(v, node)) return [node, offset];
       next = nextLeaf(v, node);
       if (!next || !isText(next) || blockOf(v, next) !== blockOf(v, node)) return [node, offset];
-      a = rectOf({ n: node, o: offset });
+      a = rectOf(place(node, offset));
       b = rectOf(startOf(next));
       return a && b && samePlace(a, b) ? [next, 0] : [node, offset];
     }
