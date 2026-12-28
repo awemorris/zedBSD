@@ -199,6 +199,7 @@ static int mv_differs(const int16_t *first, const int16_t *second);
 static int motion_differs(const struct h264sw_motion *p_motion, unsigned p_blk, const struct h264sw_motion *q_motion, unsigned q_blk);
 static int same_motion(const struct h264sw_motion *p_motion, unsigned p_blk, const struct h264sw_motion *q_motion, unsigned q_blk);
 static int motion_is_uniform(const struct h264sw_motion *motion);
+static int motion_strength(const struct h264sw_motion *p_motion, unsigned p_blk, const struct h264sw_motion *q_motion, unsigned q_blk);
 static int segment_strength(const struct h264sw_mb *p_mb, const struct h264sw_mb *q_mb, unsigned p_blk, unsigned q_blk);
 static void edge_strengths(const struct h264sw_mb *p_mb, const struct h264sw_mb *q_mb, int p_intra, int q_intra, int vertical, unsigned edge, uint8_t *bs);
 static void edge_prepare(struct h264sw_dsp_edge *edge, const uint8_t *bs, unsigned lines_per_segment, const struct deblock_thresholds *thresholds);
@@ -1028,6 +1029,34 @@ motion_is_uniform(
 }
 
 /*
+ * Derives bS (1 or 0) of one pair of inter blocks when neither carries a
+ * non-zero transform coefficient (8.7.2.1, frames).
+ */
+static int
+motion_strength(
+	const struct h264sw_motion *p_motion,
+	unsigned p_blk,
+	const struct h264sw_motion *q_motion,
+	unsigned q_blk)
+{
+	int vectors_equal;
+	int differs;
+
+	/* Two blocks with the same motion are one partition: bS 0 without gathering the motion. */
+	vectors_equal = same_motion(p_motion, p_blk, q_motion, q_blk);
+	if (vectors_equal != 0)
+		return 0;
+
+	/* Different reference pictures, a different number of vectors, or vectors that differ enough give bS 1; the rest 0. */
+	differs = motion_differs(p_motion, p_blk, q_motion, q_blk);
+	if (differs != 0)
+		return 1;
+
+	/* Succeeded: the partitions do not differ. */
+	return 0;
+}
+
+/*
  * Derives bS of one 4-sample segment of an edge between inter macroblocks (8.7.2.1, frames): 2, 1 or 0.
  *
  * p_blk and q_blk are the luma4x4BlkIdx of the blocks holding p0 and q0
@@ -1042,8 +1071,7 @@ segment_strength(
 	unsigned p_blk,
 	unsigned q_blk)
 {
-	int vectors_equal;
-	int differs;
+	int strength;
 
 	/* A transform block with a non-zero coefficient on either side gives bS 2. */
 	if (((p_mb->nonzero >> p_blk) & 1U) != 0U)
@@ -1051,15 +1079,10 @@ segment_strength(
 	if (((q_mb->nonzero >> q_blk) & 1U) != 0U)
 		return 2;
 
-	/* Two blocks with the same motion are one partition: bS 0 without gathering the motion. */
-	vectors_equal = same_motion(p_mb->motion, p_blk, q_mb->motion, q_blk);
-	if (vectors_equal != 0)
-		return 0;
-
-	/* Different reference pictures, a different number of vectors, or vectors that differ enough give bS 1; the rest 0. */
-	differs = motion_differs(p_mb->motion, p_blk, q_mb->motion, q_blk);
-	if (differs != 0)
-		return 1;
+	/* Compares the motion of the two blocks. */
+	strength = motion_strength(p_mb->motion, p_blk, q_mb->motion, q_blk);
+	if (strength != 0)
+		return strength;
 
 	/* Succeeded: the partitions do not differ. */
 	return 0;
@@ -1086,6 +1109,7 @@ edge_strengths(
 	unsigned segment;
 	unsigned q_blk;
 	unsigned p_blk;
+	int motion_bs;
 	int strength;
 
 	/* An intra macroblock on either side gives bS 4 on a macroblock edge and bS 3 on an internal one, in every segment. */
@@ -1100,6 +1124,43 @@ edge_strengths(
 		}
 
 		/* Succeeded: an intra edge needs no look at the blocks. */
+		return;
+	}
+
+	/* When both macroblocks move as one, one motion comparison covers all four segments (and an internal edge is 0). */
+	if (p_mb->uniform != 0U && q_mb->uniform != 0U) {
+		motion_bs = 0;
+		if (p_mb != q_mb)
+			motion_bs = motion_strength(p_mb->motion, 0U, q_mb->motion, 0U);
+
+		/* With no non-zero coefficients on either side, every segment gets the single motion result. */
+		if (p_mb->nonzero == 0U && q_mb->nonzero == 0U) {
+			bs[0] = (uint8_t)motion_bs;
+			bs[1] = (uint8_t)motion_bs;
+			bs[2] = (uint8_t)motion_bs;
+			bs[3] = (uint8_t)motion_bs;
+			return;
+		}
+
+		/* Overrides segments that touch a non-zero coefficient block with bS 2. */
+		for (segment = 0;
+		     segment < 4U;
+		     segment++) {
+			if (vertical != 0) {
+				q_blk = deblock_blk_at[segment][edge];
+				p_blk = deblock_blk_at[segment][(edge + 3U) % 4U];
+			} else {
+				q_blk = deblock_blk_at[edge][segment];
+				p_blk = deblock_blk_at[(edge + 3U) % 4U][segment];
+			}
+
+			/* A coefficient on either side gives bS 2; otherwise the single motion result applies. */
+			bs[segment] = (uint8_t)motion_bs;
+			if (((p_mb->nonzero >> p_blk) & 1U) != 0U || ((q_mb->nonzero >> q_blk) & 1U) != 0U)
+				bs[segment] = 2;
+		}
+
+		/* Succeeded: all four segments derived from one motion comparison. */
 		return;
 	}
 
@@ -2120,6 +2181,11 @@ macroblock_strengths(
 
 	/* An inter macroblock with one motion and no coefficient has bS 0 on every internal edge. */
 	if (q_intra == 0 && q_mb->nonzero == 0U) {
+		/* Uses the flag set during reconstruction when available, without scanning the motion. */
+		if (q_mb->uniform != 0U)
+			return;
+
+		/* Falls back to scanning the motion when the flag was not set. */
 		uniform = motion_is_uniform(q_mb->motion);
 		if (uniform != 0)
 			return;

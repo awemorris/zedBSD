@@ -147,6 +147,10 @@ struct h264sw_sub_mb_type {
  * direct: bit n is 1 when 8x8 quadrant n was predicted in direct mode
  *   (B_Skip and B_Direct_16x16: all four; B_Direct_8x8 sub-macroblocks),
  *   for the CABAC contexts of ref_idx and mvd (9.3.3.1.1.6, 9.3.3.1.1.7).
+ * uniform: 1 when the reconstruction has already checked that all sixteen
+ *   4x4 blocks of an inter macroblock share one motion (same reference
+ *   lists, reference indices and motion vectors); 0 when unknown or not
+ *   uniform.
  * mvd: the absolute mvd of each 4x4 block, [list][luma4x4BlkIdx][0
  *   horizontal, 1 vertical], capped at 255, for the CABAC context of mvd
  *   (9.3.3.1.1.7); 0 where no mvd was sent (skip, direct, intra).
@@ -163,6 +167,7 @@ struct h264sw_mb {
 	uint8_t qp;
 	uint8_t chroma_pred_mode;
 	uint8_t direct;
+	uint8_t uniform;
 	uint8_t intra4x4_mode[16];
 	uint8_t total_coeff[24];
 	uint32_t coded_flags;
@@ -199,7 +204,7 @@ extern const uint8_t h264sw_blk4x4_y[16];
  * slice is the slice number (or -1).  Every field is set to the value
  * that the rules of its comment give a macroblock that has written
  * nothing yet: kind 0, cbp 0, transform_8x8 0, qp 0, chroma_pred_mode
- * 0, direct 0, intra4x4_mode all 2, total_coeff all 0, coded_flags 0,
+ * 0, direct 0, uniform 0, intra4x4_mode all 2, total_coeff all 0, coded_flags 0,
  * nonzero 0, mvd all 0, and the record motion points at with mv all 0,
  * ref_idx all -1, ref_id all 0 and intra 0.  The caller sets motion
  * before the call; the pointer itself is kept.  (Zeroing the entry is
