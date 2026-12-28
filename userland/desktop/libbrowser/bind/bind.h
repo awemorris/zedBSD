@@ -920,6 +920,11 @@ struct bind_host {
 	void (*frame_removed)(void *context, struct dom_element *element);
 	double (*frame_view_transition_duration)(void *context, struct dom_element *element);
 	/*
+	 * An object URL of a window that names a Blob is about to be revoked: the page starts the loads of its frames
+	 * that point to it now, so that they read it as they were pointed to it.  It runs no script of the page.
+	 */
+	void (*object_url_leaves)(void *context, struct bind_window *window, const char *url);
+	/*
 	 * Lists the rectangles of an inline node's lines (one for each line it takes part in): returns 1 and the count
 	 * when the node is laid out as inline content, 0 when its one box is its rectangle.  Writes the first max; the
 	 * count is of them all, more than max when rects has too little room.
@@ -1559,6 +1564,12 @@ int bind_media_notify(struct bind_window *window, struct dom_element *element, i
 int bind_object_url_bytes(struct bind_window *window, const char *url, struct wb_buffer *out);
 /* Appends the type of the Blob an object URL names to *out, as bind_object_url_bytes does its bytes. */
 int bind_object_url_type(struct bind_window *window, const char *url, struct wb_buffer *out);
+/*
+ * The Blob a top-level window keeps for the navigation or the new window it asked for before its object URL was
+ * revoked: appends its bytes and type when url names it, else returns ENOENT.  Releasing lets it go.
+ */
+int bind_object_url_kept(const struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *type);
+void bind_object_url_kept_release(struct bind_window *window);
 /* Borrows active child cascade/viewport until its next DOM mutation; caller roots its Document. */
 int bind_window_child_styles(struct bind_window *window, struct css_engine **engine, int *width, int *height);
 /* A child's cascade made from nothing apart from its window's own, for a verification; the holder goes with bind_window_child_styles_discard. */

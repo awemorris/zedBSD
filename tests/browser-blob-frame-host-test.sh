@@ -160,6 +160,51 @@ var cases = {
     frame(u, function (f) { f.name = 'gone'; });
     later('DONE');
   },
+  // Pointed to the URL just before it is revoked: the URL was read as it was pointed to.
+  departing: function () {
+    var u = url(html, 'text/html');
+    frame(u);
+    URL.revokeObjectURL(u);
+  },
+  moved: function () {
+    var f = frame(null);
+    setTimeout(function () {
+      var u = url(html, 'text/html');
+      f.contentWindow.location = u;
+      URL.revokeObjectURL(u);
+    }, 100);
+  },
+  clicked: function () {
+    frame(null, function (f) { f.name = 'named'; });
+    var a = document.createElement('a');
+    a.target = 'named';
+    document.body.append(a);
+    setTimeout(function () {
+      var u = url(html, 'text/html');
+      a.href = u;
+      a.click();
+      URL.revokeObjectURL(u);
+    }, 100);
+  },
+  // An object reads its data after the script: the URL revoked in the meantime names nothing.
+  embedded: function () {
+    var u = url(html, 'text/html'), o = document.createElement('object');
+    o.type = 'text/html';
+    o.onload = function () { console.log('OBJECT load'); };
+    o.onerror = function () { console.log('OBJECT error'); };
+    o.data = u;
+    document.body.append(o);
+    URL.revokeObjectURL(u);
+  },
+  after: function () {
+    var f = frame(null);
+    setTimeout(function () {
+      var u = url(html, 'text/html');
+      URL.revokeObjectURL(u);
+      f.contentWindow.location = u;
+      later('DONE');
+    }, 100);
+  },
   refused: function () {
     var m = document.createElement('meta');
     m.httpEquiv = 'Content-Security-Policy';
@@ -268,6 +313,11 @@ wanted = {
     'crossed': ['RAN http://L', 'GOT blob:', 'USER about:blank'],
     'mine': ['RAN http://L', 'GOT blob:', 'RAN blob:http://H/ID http://H ' + page % 'mine', 'USER SecurityError'],
     'revoked': ['DONE'],
+    'departing': [ran('departing'), load()],
+    'moved': [blank, ran('moved'), load()],
+    'clicked': [blank, ran('clicked'), load()],
+    'embedded': ['OBJECT error'],
+    'after': [blank, 'DONE'],
     'refused': ['DONE'],
     'inherited': [load()],
 }

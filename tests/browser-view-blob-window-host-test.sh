@@ -46,7 +46,21 @@ var made = kind === 'pdf' ? url(pdf, 'application/pdf') : kind === 'image' ? ima
 var button = document.createElement(kind === 'link' ? 'a' : 'div');
 button.textContent = 'open';
 button.style.cssText = 'display:block;width:300px;height:100px';
-if (kind === 'link') {
+if (kind === 'departed' || kind === 'pressed') {
+  // The URL is revoked at once, after the window is asked for.
+  button.onclick = function () {
+    if (kind === 'departed') {
+      window.open(made);
+    } else {
+      var a = document.createElement('a');
+      a.href = made;
+      a.target = '_blank';
+      document.body.append(a);
+      a.click();
+    }
+    URL.revokeObjectURL(made);
+  };
+} else if (kind === 'link') {
   button.href = made;
   button.target = '_blank';
 } else {

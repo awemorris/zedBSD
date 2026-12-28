@@ -13,7 +13,7 @@
  * and an HTML Blob are each shown (a build without the PDF viewer says it
  * cannot show the PDF, as for one from a server); the HTML one has the opener's origin and
  * referrer (none under noreferrer) and no opener, loads again, and is gone
- * back to.  A document of another origin neither opens a Blob it was given
+ * back to.  A URL revoked just after its window was asked for still opens.  A document of another origin neither opens a Blob it was given
  * nor navigates the new view to it, and a window the program refuses keeps
  * no Blob.  One case runs both views on their own threads.
  *
@@ -333,7 +333,7 @@ test_html(void)
 	browser_view_destroy(opener.view);
 }
 
-/* window.open with noreferrer, and a _blank link: each runs in the new view. */
+/* window.open with noreferrer, a _blank link, and either with its URL revoked at once: each runs in the new view. */
 static void
 test_ran(const char *what, int referred)
 {
@@ -445,6 +445,8 @@ main(int argc, char **argv)
 	test_html();
 	test_ran("noreferrer", 0);
 	test_ran("link", 1);
+	test_ran("departed", 1);
+	test_ran("pressed", 1);
 	test_refused();
 	test_given();
 	test_own();

@@ -177,7 +177,8 @@ struct shell_state;
  *
  * label is the name the row of tabs shows for the page, and marks the
  * marks of its navigation the counters wrote (stats.c).  close_asked says
- * the tab is to be closed once no switch of tabs is under way.
+ * the tab is to be closed once no switch of tabs is under way.  typed is
+ * what was typed into the location's field and left there, not opened.
  */
 struct shell_tab {
 	struct shell_state *window;
@@ -200,6 +201,7 @@ struct shell_tab {
 	char label[SHELL_TABS_LABEL_MAX];
 	struct shell_marks marks;
 	int close_asked;
+	struct shell_typed typed;
 };
 
 /*
@@ -414,6 +416,8 @@ struct shell_text {
 
 static void shell_show_state(struct shell_state *state);
 static void shell_show_titlebar(struct shell_state *state);
+static const char *shell_tab_location(const struct shell_tab *tab);
+static void shell_typed_leave(struct shell_state *state, struct shell_tab *tab, const char *text);
 static void shell_show_url(struct shell_state *state, int line);
 static void shell_follow_history(struct shell_state *state);
 static void shell_input(struct shell_state *state, const struct shell_event *event);
@@ -901,6 +905,10 @@ shell_tab_destroy(
 	state = tab->window;
 	browser_view_destroy(tab->view);
 
+	/* The titlebar forgets it: an editing that began on it gives its text to no other tab; what was typed on it goes. */
+	shell_titlebar_tab_gone(&state->titlebar, tab);
+	shell_typed_drop(&tab->typed);
+
 	/* A request that waits from this tab takes nothing from it (its sessionStorage is not copied) and opens without it. */
 	for (open = state->program->opens; open != NULL; open = open->next) {
 		if (open->source == tab)
@@ -1293,6 +1301,7 @@ shell_tab_enter(
 	VkResult result;
 	int fell;
 	int status;
+	int error;
 
 	/* The window shows it; the drawing's state of the frames before is forgotten. */
 	view = tab->view;
@@ -1364,12 +1373,22 @@ shell_tab_enter(
 	fflush(stdout);
 	if (tab->started) {
 		shell_show_state(state);
-		return;
+	} else {
+		/* A page not committed yet shows the program's name. */
+		shell_window_title(&state->window, SHELL_PRODUCT_NAME);
+		shell_show_titlebar(state);
 	}
 
-	/* A page not committed yet shows the program's name. */
-	shell_window_title(&state->window, SHELL_PRODUCT_NAME);
-	shell_show_titlebar(state);
+	/*
+	 * A field still edited holds the text of the tab before: it is edited
+	 * anew, which ends the old editing (its text is that tab's) and starts
+	 * one with this tab's, shown just above.
+	 */
+	if (state->titlebar.typing) {
+		error = shell_titlebar_edit_location(&state->titlebar);
+		if (error != 0 && error != ENOTSUP)
+			printf("ZBROWSER ERROR location-edit error=%d\n", error);
+	}
 }
 
 /* Ends the front page's full screen at once, for its view too: the window goes out unless it was fullscreen before the page asked. */
@@ -2190,6 +2209,19 @@ shell_window_after(
 	uint32_t item;
 	int fullscreen;
 	int taken;
+
+	/*
+	 * What the location's field did comes first: an input of the page's (a
+	 * press on another tab, say) changes the tab in front, and the field's
+	 * text belongs to the tab it was typed on.
+	 */
+	while (!state->window.closed) {
+		taken = shell_titlebar_take_field(&state->titlebar, &titlebar_event);
+		if (!taken)
+			break;
+		shell_titlebar_input(state, &titlebar_event);
+		free(titlebar_event.text);
+	}
 
 	/* Hands the view the inputs that arrived (none more once the window is lost). */
 	while (!state->window.closed) {
@@ -3022,30 +3054,78 @@ shell_show_titlebar(
 {
 	struct shell_tab *tab;
 	const char *url;
+	const char *typed;
 	int can_back;
 	int can_forward;
-	int shown;
 	int error;
 
-	/* The titlebar shows the start page that did not open in the place of the page that says why, and a load under way's location in the place of the page's. */
+	/* The location, and what was typed over it and left, which another location drops. */
 	tab = state->tab;
-	shown = shell_failure_shown(tab);
-	url = shell_string(browser_view_url(tab->view));
-	if (shown)
-		url = tab->failure_location;
-	if (tab->loading != NULL)
-		url = tab->loading;
+	url = shell_tab_location(tab);
+	typed = shell_typed_shown(&tab->typed, url);
 
 	/* The titlebar; a refusal is reported and the titlebar stays as it was. */
 	can_back = browser_view_can_go(tab->view, -1);
 	can_forward = browser_view_can_go(tab->view, 1);
 	state->history_back = can_back;
 	state->history_forward = can_forward;
-	error = shell_titlebar_show(&state->titlebar, can_back, can_forward, url);
+	error = shell_titlebar_show(&state->titlebar, can_back, can_forward, url, typed);
 	if (error != 0) {
 		printf("ZBROWSER ERROR titlebar-state error=%d\n", error);
 		fflush(stdout);
 	}
+}
+
+/*
+ * The location a tab's titlebar shows: the start page that did not open in
+ * the place of the page that says why, and a load under way's location in the
+ * place of the page's.  The text is the tab's or its view's.
+ */
+static const char *
+shell_tab_location(
+	const struct shell_tab *tab)
+{
+	const char *url;
+	int shown;
+
+	/* The page's location, or the one the page that says why stands for. */
+	shown = shell_failure_shown(tab);
+	url = shell_string(browser_view_url(tab->view));
+	if (shown)
+		url = tab->failure_location;
+
+	/* A load under way's location in its place. */
+	if (tab->loading != NULL)
+		url = tab->loading;
+
+	/* Succeeded: the location. */
+	return url;
+}
+
+/*
+ * Keeps what was typed into a tab's field and left there (NULL to drop what
+ * it holds), and shows the field again when the tab is in front.
+ */
+static void
+shell_typed_leave(
+	struct shell_state *state,
+	struct shell_tab *tab,
+	const char *text)
+{
+	const char *location;
+	int changed;
+	int front;
+
+	/* Held over the location the tab shows now. */
+	location = shell_tab_location(tab);
+	changed = shell_typed_keep(&tab->typed, location, text);
+	if (!changed)
+		return;
+
+	/* Another tab shows what it holds when it comes to the front. */
+	front = shell_tab_shown(tab);
+	if (front)
+		shell_show_titlebar(state);
 }
 
 /* Shows the titlebar again when what Back and Forward can do changed (a push may leave the location as it was). */
@@ -3712,12 +3792,43 @@ shell_titlebar_input(
 	struct shell_state *state,
 	const struct shell_titlebar_event *event)
 {
+	struct shell_tab *tab;
+	const char *left;
+	int typing;
 	int error;
 
-	/* The location's editing ended: Enter opens the URL typed; Esc and leaving change nothing. */
+	/* The location field's text changed: the editing under way belongs to the tab in front as it does. */
+	if (event->kind == SHELL_TITLEBAR_TYPED) {
+		if (event->id == SHELL_CONTROL_LOCATION)
+			shell_titlebar_typing(&state->titlebar, state->tab);
+		return;
+	}
+
+	/*
+	 * The location's editing ended.  A text left there is kept for the tab
+	 * it was typed on; Enter and Esc keep none, and Enter opens the URL
+	 * typed.
+	 */
 	if (event->kind == SHELL_TITLEBAR_DONE) {
 		if (event->id != SHELL_CONTROL_LOCATION)
 			return;
+
+		/* The tab of the editing that ended (none when it closed meanwhile), and whether anything was typed in it. */
+		typing = state->titlebar.typing;
+		tab = shell_titlebar_typing_end(&state->titlebar, state->tab);
+		left = NULL;
+		if (event->detail == KL_TEXT_LEFT)
+			left = event->text;
+
+		/* An empty end of a field nothing was typed into. */
+		if (!typing &&
+		    event->detail == KL_TEXT_LEFT &&
+		    event->text[0] == '\0')
+			tab = NULL;
+		if (tab != NULL)
+			shell_typed_leave(state, tab, left);
+
+		/* Enter opens what was typed. */
 		if (event->detail != KL_TEXT_SUBMITTED)
 			return;
 		shell_follow_typed(state, event->text);
@@ -3834,6 +3945,9 @@ shell_go(
 	struct shell_state *state,
 	int steps)
 {
+	/* A move in the history gives up what was typed and left. */
+	shell_typed_leave(state, state->tab, NULL);
+
 	/* A failure was reported by the load callback; the history stays where it was. */
 	(void)browser_view_go(state->tab->view, steps);
 }
@@ -3848,6 +3962,9 @@ shell_reload(
 	struct shell_state *state)
 {
 	int shown;
+
+	/* A reload gives up what was typed and left. */
+	shell_typed_leave(state, state->tab, NULL);
 
 	/* The start page again in the place of the page that says why it did not open (a failure is reported by the load callback). */
 	shown = shell_failure_shown(state->tab);

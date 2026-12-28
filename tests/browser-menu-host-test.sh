@@ -13,4 +13,12 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=addre
     -Iapps/keiland/include -I. -Iuserland/desktop/browser tests/browser-menu-host-test.c \
     "$shell/menu.c" "$shell/window.c" "$shell/titlebar.c" -o "$out/test" ||
 	{ echo "FAIL (build)"; exit 1; }
-timeout 60 "$out/test"
+timeout 60 "$out/test" >"$out/log" 2>&1
+status=$?
+cat "$out/log"
+# The words typed into the location (their mark) are written in no line.
+if grep -q zqsecret "$out/log"; then
+	echo "FAIL (a typed text was written)"
+	exit 1
+fi
+exit $status
