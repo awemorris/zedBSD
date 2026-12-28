@@ -1168,8 +1168,6 @@ struct page {
 	int end_events;
 	/* How many script-created parses of the document have ended (one that ends in a listener runs the rest of the end). */
 	unsigned stream_ends;
-	/* How many script-created parses of the document have been opened (a deferred script or module that opened one stops the run of the rest). */
-	unsigned stream_opens;
 	/* A script opened the document before the page's own end reached DOMContentLoaded: that end runs no more scripts and fires no events (the end of the script-created parse does). */
 	int end_dropped;
 	struct wb_vector fonts;
@@ -1643,8 +1641,8 @@ int page_modules_run(struct page *page, struct bind_window *window);
 int page_modules_of(struct page *page, struct bind_window *window, int create, struct page_modules **modules);
 /* Runs the parser-inserted modules of a window among the first end of its list that have not run (module.c). */
 int page_modules_run_before(struct page *page, struct bind_window *window, size_t end);
-/* Drops the page's own parser-inserted modules that have not run (module.c). */
-void page_modules_drop(struct page *page);
+/* Drops a window's parser-inserted modules that have not run (module.c). */
+void page_modules_drop(struct page_modules *m);
 void page_modules_prune(struct page *page);
 int page_modules_fetch(struct page *page);
 int page_modules_prefetched(struct page *page, const char *location);
@@ -1679,8 +1677,16 @@ int page_integrity_matches(const char *metadata, const unsigned char *data, size
 int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
 /* Keeps a parser-inserted deferred script of a window, with its src, until the document is parsed (script.c). */
 int page_script_defer(struct page *page, struct bind_window *window, struct dom_element *script, struct vm_string *src);
-/* Queues an external classic script on the page's script queue (script.c). */
-int page_script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int parser_async);
+/*
+ * How an external script is queued: one a script added (or a frame's async one), the page's parser-inserted async one,
+ * which the window's load waits for and which runs after the parse, or one a script-written document's parser stopped
+ * at, which goes on once it ran.
+ */
+#define PAGE_SCRIPT_ADDED	0
+#define PAGE_SCRIPT_ASYNC	1
+#define PAGE_SCRIPT_BLOCKING	2
+/* Queues an external classic script on the page's script queue, as the PAGE_SCRIPT_* kind says (script.c). */
+int page_script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int kind);
 /* Runs a window's deferred scripts and parser-inserted modules, in document order, once its document is parsed (script.c). */
 int page_deferred_run(struct page *page, struct bind_window *window);
 /* Drops the deferred scripts still waiting, with their roots (script.c). */
@@ -1689,6 +1695,10 @@ void page_deferred_release(struct page_modules *m);
 int page_frame_script_run(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int *failed);
 int page_parse_abort(struct page *page);
 void page_scripts_abort(struct page *page);
+/* Gives up what waits for the parse of a window's document that a script's open replaces (script.c). */
+int page_stream_drop(struct page *page, struct bind_window *window);
+/* Gives a script-created parser of a frame's document the hooks the frame's own parser has (frame-load.c). */
+int page_frame_stream_start(struct page *page, struct bind_window *window, struct html_parser *parser);
 /* Runs the parser-inserted async scripts that waited for the parse to end, and tells whether a document still waits for a script (script.c). */
 int page_scripts_run_ready(struct page *page);
 int page_scripts_pending(const struct page *page, const struct dom_document *document);

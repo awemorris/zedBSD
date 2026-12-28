@@ -737,6 +737,72 @@ html_parser_running_script(
 }
 
 /*
+ * Stops the token loop at the script whose hook is running, which the parser
+ * waits for: the input is kept, and nothing more is parsed until the parser
+ * goes on.
+ */
+void
+html_parser_block(
+	struct html_parser *p)
+{
+	/* The loop sees it once the hook returns. */
+	p->blocked = 1;
+}
+
+/* Tells whether the parser waits for a script. */
+int
+html_parser_blocked(
+	const struct html_parser *p)
+{
+	/* Set between the block and the unblock. */
+	return p->blocked;
+}
+
+/* Tells whether the parser's whole input is written by scripts (a document.open stream). */
+int
+html_parser_written(
+	const struct html_parser *p)
+{
+	/* Set when the stream's parser is made. */
+	return p->all_written;
+}
+
+/*
+ * Ends the wait just before the script waited for runs: it writes where the
+ * parser stopped.
+ */
+void
+html_parser_unblock(
+	struct html_parser *p)
+{
+	/* The text kept since the block is after the point. */
+	p->blocked = 0;
+	p->insertion_point = p->input.position;
+}
+
+/*
+ * Parses on after the script waited for ran.  A script it wrote may have
+ * stopped the parser again, and then nothing is parsed.
+ */
+int
+html_parser_resume(
+	struct html_parser *p)
+{
+	int error;
+
+	/* The script's insertion point goes with it. */
+	p->insertion_point = (size_t)-1;
+
+	/* The input kept while the parser waited is parsed. */
+	error = parser_run(p);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the input is used up or waits for the next script. */
+	return 0;
+}
+
+/*
  * Processes a token by the rules the standard's dispatcher picks: the
  * insertion mode's, or those for foreign content.
  */
@@ -2423,8 +2489,8 @@ parser_run(
 	/* Counts the nesting, so an abort inside a hook waits for the outer run. */
 	p->run_depth++;
 
-	/* Takes one token after another. */
-	while (!p->stopped && !p->failed) {
+	/* Takes one token after another, until a script the parser waits for stops it. */
+	while (!p->stopped && !p->failed && !p->blocked) {
 		/* A CDATA section may only open in foreign content. */
 		adjusted = tb_adjusted_current(p);
 		p->tokenizer.allow_cdata = 0;

@@ -971,8 +971,11 @@ struct bind_host {
 	 * document's own parse goes on outside its scripts (may be NULL: ENOTSUP).
 	 */
 	int (*document_open)(void *context, int *replace);
-	/* Sets up a script-created parser of the document (its script and image hooks); NULL: it runs inline scripts only. */
-	int (*document_stream_start)(void *context, struct html_parser *parser);
+	/*
+	 * Sets up a script-created parser of a window's document (the page's own, or a frame's, whose parser then already
+	 * has the hooks that run inline scripts and load images); NULL: it runs inline scripts only.
+	 */
+	int (*document_stream_start)(void *context, struct bind_window *window, struct html_parser *parser);
 	/* Runs what follows the end of a script-created parser's input (DOMContentLoaded, the window's load); NULL: none. */
 	int (*document_stream_end)(void *context);
 	/* Aborts the parse of the window's document that the host runs: 1 when one was running and is aborted, 0 when none was; NULL: none. */
