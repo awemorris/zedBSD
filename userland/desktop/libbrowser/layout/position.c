@@ -4382,16 +4382,12 @@ position_static_self_block(
 	const struct layout_box *block;
 	int in_inline;
 
-	/* Top-layer boxes, originally inline-level boxes and those at the start of lines do not use a block static-position rectangle. */
-	if (layout_in_top_layer(box) || box->static_before_lines)
-		return 0;
-	if (own->display == CSS_DISPLAY_INLINE || own->display == CSS_DISPLAY_INLINE_BLOCK ||
-	    own->display == CSS_DISPLAY_INLINE_TABLE || own->display == CSS_DISPLAY_INLINE_GRID ||
-	    own->display == CSS_DISPLAY_INLINE_FLEX)
+	/* Top-layer boxes do not use a static-position rectangle. */
+	if (layout_in_top_layer(box))
 		return 0;
 
-	/* Walks past inline wrappers to inspect the enclosing formatting context container. */
-	in_inline = 0;
+	/* Walks past inline wrappers to inspect the enclosing formatting context container; a box right before lines is on the first. */
+	in_inline = box->static_before_lines;
 	parent = box->parent;
 	block = parent;
 	while (block != NULL && block->kind == LAYOUT_INLINE) {
@@ -4411,6 +4407,12 @@ position_static_self_block(
 	/* Reports whether the box aligns in an inline or block static-position rectangle. */
 	if (in_inline)
 		return 2;
+
+	/* A box that was inline-level and is on no line stays where it is. */
+	if (own->display == CSS_DISPLAY_INLINE || own->display == CSS_DISPLAY_INLINE_BLOCK ||
+	    own->display == CSS_DISPLAY_INLINE_TABLE || own->display == CSS_DISPLAY_INLINE_GRID ||
+	    own->display == CSS_DISPLAY_INLINE_FLEX)
+		return 0;
 
 	/* Succeeded: horizontal block static-position rectangle. */
 	return 1;
@@ -4433,9 +4435,10 @@ position_static_self_x(
 	int align;
 	int parent_rtl;
 	int self_rtl;
+	int start_right;
 	int safe;
 
-	/* Only horizontal block or inline static positions, not inline-level boxes, top-layer, or flex/grid children. */
+	/* Only horizontal block or inline static positions, not top-layer, or flex/grid children. */
 	if (!position_self_aligned(own->justify_self))
 		return 0;
 	kind = position_static_self_block(box, own);
@@ -4469,6 +4472,14 @@ position_static_self_x(
 	    (kind == 2 && (own->justify_self == CSS_ALIGN_SELF_START || own->justify_self == CSS_ALIGN_SELF_END))))
 		align = align == CSS_ALIGN_LEFT ? CSS_ALIGN_RIGHT : CSS_ALIGN_LEFT;
 
+	/* After a left to right run on a line of a right to left flow the box goes on to the right from there: its start is its left. */
+	start_right = parent_rtl;
+	if (kind == 2 && parent_rtl && !box->static_x_from_right) {
+		start_right = 0;
+		if (align != CSS_ALIGN_CENTER)
+			align = align == CSS_ALIGN_LEFT ? CSS_ALIGN_RIGHT : CSS_ALIGN_LEFT;
+	}
+
 	/* Uses a zero-width static-position rectangle in inline flow, or the parent block's content width in block flow. */
 	if (kind == 2) {
 		static_width = 0;
@@ -4483,20 +4494,20 @@ position_static_self_x(
 	/* Places the box at the center, right, or left of the static-position rectangle. */
 	if (align == CSS_ALIGN_CENTER) {
 		if (free_width < 0 && safe)
-			*x = parent_rtl ? static_left + static_width - box->margin[CSS_RIGHT] - (box->width + frame) : static_left + box->margin[CSS_LEFT];
+			*x = start_right ? static_left + static_width - box->margin[CSS_RIGHT] - (box->width + frame) : static_left + box->margin[CSS_LEFT];
 		else
 			*x = static_left + box->margin[CSS_LEFT] + free_width / 2;
 		return 1;
 	}
 	if (align == CSS_ALIGN_RIGHT) {
-		if (free_width < 0 && safe && !parent_rtl)
+		if (free_width < 0 && safe && !start_right)
 			*x = static_left + box->margin[CSS_LEFT];
 		else
 			*x = static_left + static_width - box->margin[CSS_RIGHT] - (box->width + frame);
 		return 1;
 	}
 	if (align == CSS_ALIGN_LEFT) {
-		if (free_width < 0 && safe && parent_rtl)
+		if (free_width < 0 && safe && start_right)
 			*x = static_left + static_width - box->margin[CSS_RIGHT] - (box->width + frame);
 		else
 			*x = static_left + box->margin[CSS_LEFT];
@@ -4515,6 +4526,7 @@ position_static_self_y(
 	const struct css_style *own,
 	layout_unit *y)
 {
+	const struct layout_box *lines;
 	layout_unit static_height;
 	layout_unit outer_height;
 	layout_unit free_height;
@@ -4523,7 +4535,7 @@ position_static_self_y(
 	int align_self;
 	int upwards;
 
-	/* Only horizontal block or inline static positions, not inline-level boxes, top-layer, or flex/grid children. */
+	/* Only horizontal block or inline static positions, not top-layer, or flex/grid children. */
 	if (!position_self_aligned(own->align_self))
 		return 0;
 	kind = position_static_self_block(box, own);
@@ -4534,6 +4546,15 @@ position_static_self_y(
 	static_height = kind == 2 ? box->static_line_height : 0;
 	if (static_height < 0)
 		static_height = layout_empty_line_height(tree, box);
+
+	/* A box right before lines has the height of the first of them. */
+	if (box->static_before_lines) {
+		lines = box->next;
+		while (lines != NULL && lines->out_of_flow)
+			lines = lines->next;
+		if (lines != NULL && lines->line_count != 0)
+			static_height = lines->lines[0].height;
+	}
 	outer_height = position_outer_height(box);
 	free_height = static_height - box->margin[CSS_TOP] - outer_height - box->margin[CSS_BOTTOM];
 	safe = (own->flex_keywords & 128u) != 0;

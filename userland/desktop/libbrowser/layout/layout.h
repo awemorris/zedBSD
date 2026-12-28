@@ -183,6 +183,8 @@ struct layout_line {
 	layout_unit height;
 	layout_unit baseline;
 	layout_unit left;
+	/* How far the line went across when it was moved to its column (in left too), 0 outside columns. */
+	layout_unit column_x;
 	/* How far relatively positioned inline boxes move the line's fragments across the line, at most upward (<= 0) and downward (>= 0). */
 	layout_unit relative_low;
 	layout_unit relative_high;

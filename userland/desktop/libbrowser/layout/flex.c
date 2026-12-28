@@ -2759,6 +2759,7 @@ flex_base_size(
 	int end_side;
 	int cyclic;
 	int scrolls;
+	int given;
 	int error;
 
 	/* The item's box model against the container's width. */
@@ -2850,6 +2851,9 @@ flex_base_size(
 			resolved = 0;
 		item->base = resolved;
 	}
+
+	/* A height given to a table leaves its captions out: they are added once they are measured. */
+	given = item->base >= 0;
 
 	/* A definite cross size supplies the content basis through the ratio. */
 	if (item->base < 0) {
@@ -2957,9 +2961,10 @@ flex_base_size(
 	} else if (item->base < 0) {
 		struct css_length saved_min_height;
 
-		/* The content's height is measured without the item's own minimum height, which only clamps the result. */
+		/* The content's height is measured without the item's own minimum height, which only clamps the result (a table's rows would share it). */
 		saved_min_height = own->min_height;
-		if (!child->replaced && own->min_height.unit == CSS_UNIT_PX) {
+		if (!child->replaced && (own->min_height.unit == CSS_UNIT_PX ||
+		    own->display == CSS_DISPLAY_TABLE || own->display == CSS_DISPLAY_INLINE_TABLE)) {
 			own->min_height.unit = CSS_UNIT_AUTO;
 			own->min_height.value = 0.0f;
 		}
@@ -3140,18 +3145,26 @@ flex_base_size(
 		struct layout_context table_context;
 		struct wb_vector table_floats;
 		struct css_length table_height;
+		struct css_length table_minimum;
 
-		/* Laid out with its height auto, its height is what its rows and captions need. */
+		/* Laid out with its height and its minimum auto, its height is what its rows and captions need. */
 		table_height = own->height;
+		table_minimum = own->min_height;
 		own->height.unit = CSS_UNIT_AUTO;
+		own->min_height.unit = CSS_UNIT_AUTO;
 		tree->measuring++;
 		layout_context_begin(tree, &table_context, &table_floats);
 		error = layout_block(tree, child, box->width);
 		layout_context_end(tree, &table_context);
 		tree->measuring--;
 		own->height = table_height;
+		own->min_height = table_minimum;
 		if (error != 0)
 			return error;
+
+		/* The item is the table with its captions: the height given to it leaves them out, its minimum and maximum hold them. */
+		if (given && item->base < INT32_MAX - child->height)
+			item->base += child->table_caption_top + child->table_caption_bottom;
 		if (item->minimum < child->height)
 			item->minimum = child->height;
 	}
@@ -4761,11 +4774,9 @@ flex_lay_item(
 	ratio = own->aspect_ratio;
 	memcpy(saved.margin, own->margin, sizeof(saved.margin));
 
-	/* The layout at the flexed size (a column flex container gives a table its wrapper height unless an unflexed pixel height came from the author). */
-	child->table_wrapper_height = !row &&
-	    (own->display == CSS_DISPLAY_TABLE || own->display == CSS_DISPLAY_INLINE_TABLE) &&
-	    (item->size != item->base || own->flex_basis.unit != CSS_UNIT_AUTO ||
-	    saved.height.unit != CSS_UNIT_PX);
+	/* The layout at the flexed size (a column gives a table its height with the captions, unless the table counts at its own height). */
+	child->table_wrapper_height = !row && !flex_own_height(tree, child) &&
+	    (own->display == CSS_DISPLAY_TABLE || own->display == CSS_DISPLAY_INLINE_TABLE);
 	error = flex_lay_sized(tree, box, item, row);
 	child->table_wrapper_height = 0;
 	child->height_indefinite = 0;
@@ -5165,6 +5176,7 @@ flex_relay_cross_item(
 	layout_unit frame;
 	layout_unit height;
 	layout_unit limit;
+	layout_unit captions;
 	layout_unit ratio_cross;
 	struct flex_pack before;
 	struct flex_pack after;
@@ -5235,9 +5247,16 @@ flex_relay_cross_item(
 		return 0;
 	}
 
+	/* A height the line gives a table holds its captions, which the lengths of its limits leave out. */
+	captions = 0;
+	if (!css_length_relative(&child->style->height))
+		captions = child->table_caption_top + child->table_caption_bottom;
+
 	/* Its maximum and then its minimum hold it (percentages only of a definite container height; stretch against the line). */
 	if (child->style->max_height.unit == CSS_UNIT_PX || (percentage_basis >= 0 && css_length_relative(&child->style->max_height))) {
 		limit = flex_length(&child->style->max_height, percentage_basis);
+		if (limit < INT32_MAX - captions)
+			limit += captions;
 		if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			limit -= frame;
 		if (height > limit)
@@ -5251,6 +5270,8 @@ flex_relay_cross_item(
 	}
 	if (child->style->min_height.unit == CSS_UNIT_PX || (percentage_basis >= 0 && css_length_relative(&child->style->min_height))) {
 		limit = flex_length(&child->style->min_height, percentage_basis);
+		if (limit < INT32_MAX - captions)
+			limit += captions;
 		if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			limit -= frame;
 		if (height < limit)
@@ -5331,7 +5352,7 @@ flex_relay_cross_item(
 	own->min_height.unit = CSS_UNIT_PX;
 	own->min_height.value = 0;
 	own->max_height.unit = CSS_UNIT_NONE;
-	child->table_wrapper_height = saved.height.unit == CSS_UNIT_AUTO &&
+	child->table_wrapper_height = !css_length_relative(&saved.height) &&
 	    (own->display == CSS_DISPLAY_TABLE || own->display == CSS_DISPLAY_INLINE_TABLE);
 	error = flex_item_layout(tree, child, 0, box->width, 0, NULL);
 	child->table_wrapper_height = 0;
