@@ -1,8 +1,9 @@
 #!/bin/sh
 # Checks on the Linux host that document.execCommand("undo") and ("redo"), and queryCommandEnabled of them, work with
 # the history of the user's edits of the document's text controls: the newest edit first, whatever has the focus, with
-# input told and beforeinput not.  What is expected is what Chromium 156 does, but for the focus in an editing host,
-# whose edits have no history here: the commands then do nothing.
+# input told and beforeinput not.  What is expected is what Chromium 156 does, but for the edits of editing hosts,
+# which have no history here: while the newest edit of the document was in one, the commands do nothing (Chromium
+# undoes the host's edit).
 # Last line: browser-editing-execcommand-undo-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-editing-execcommand-undo-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -118,10 +119,20 @@ check("removed", "<input id=i>",
     'E("i").focus();STEPS=[function(){var k=E("i");k.remove();console.log(q());document.body.append(k);x("undo")}];',
     "a Escape".split(),
     '= "a"/ @i 1,0 | 0,0 | undo false "a"/ @BODY 0,0')
+# A host with the focus and nothing typed in it leaves the field's edit the newest.
 check("editing-host", "<input id=i><div id=ce contenteditable>z</div>",
-    'E("i").focus();STEPS=[function(){E("ce").focus();x("undo")}];',
+    'E("i").focus();STEPS=[function(){E("ce").focus();console.log(q());x("undo");console.log(E("ce").textContent)}];',
     "a Escape".split(),
-    '= "a"/ @i 1,0 | undo false "a"/ @ce 0,0')
+    '= "a"/ @i 1,0 | 1,0 | input i historyUndo null true false true | undo true ""/ @i 0,1 | z')
+EDITS = '<input id=i><div id=ce contenteditable>z</div><button id=u>u</button>'
+check("field-then-host", EDITS,
+    'E("i").focus();STEPS=[function(){E("ce").focus()},function(){E("u").focus();console.log(q());x("undo");console.log(E("ce").textContent)}];',
+    "a b Escape q Escape".split(),
+    '= "a"/ @i 1,0 | = "ab"/ @i 1,0 | = "ab"/ @ce 0,0 | 0,0 | undo false "ab"/ @u 0,0 | qz')
+check("host-then-field", EDITS,
+    'E("ce").focus();STEPS=[function(){E("i").focus()},function(){E("u").focus();console.log(q());x("undo");console.log(E("ce").textContent)}];',
+    "q Escape a Escape".split(),
+    '= ""/ @ce 0,0 | = "a"/ @i 1,0 | 1,0 | input i historyUndo null true false true | undo true ""/ @u 0,1 | qz')
 
 # Each document has a history of its own.
 check("other-document", "<input id=i>",

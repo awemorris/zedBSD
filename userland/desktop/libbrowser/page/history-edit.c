@@ -74,17 +74,17 @@ page_history_enabled(
 {
 	struct bind_window *window;
 	struct dom_element *element;
-	struct dom_element *host;
+	int host_newest;
 	int error;
-
-	/* The edits of an editing host are not recorded yet: its document's commands do nothing while it has the focus. */
-	host = page_editing_host(page);
-	if (host != NULL && host->node.document == document)
-		return 0;
 
 	/* A document without a window has no history. */
 	window = history_window(page, document);
 	if (window == NULL)
+		return 0;
+
+	/* The edits of an editing host are not recorded yet: nothing while one of them is the newest. */
+	host_newest = bind_undo_host_newest(window);
+	if (host_newest)
 		return 0;
 
 	/* The element whose edit comes next, if any. */
@@ -109,6 +109,7 @@ history_of_document(
 	struct bind_window *window;
 	struct dom_element *element;
 	struct dom_element *host;
+	int host_newest;
 	int error;
 
 	/* A document without a window has no history. */
@@ -116,9 +117,13 @@ history_of_document(
 	if (window == NULL)
 		return 0;
 
-	/* The edits of an editing host are not recorded yet, so its undo is left alone. */
+	/*
+	 * The edits of an editing host are not recorded yet: the keys leave the
+	 * undo alone while such a host has the focus, and a command below, while
+	 * an edit of one is the newest.
+	 */
 	host = page_editing_host(page);
-	if (host != NULL && host->node.document == document)
+	if (!script && host != NULL && host->node.document == document)
 		return 0;
 
 	/* What an input method composes becomes an edit of its own first. */
@@ -133,6 +138,11 @@ history_of_document(
 		*handled = 1;
 		return 0;
 	}
+
+	/* A command takes back no edit made before the newest one of a host, which it cannot take back. */
+	host_newest = bind_undo_host_newest(window);
+	if (script && host_newest)
+		return 0;
 
 	/* The element whose edit comes next; none is nothing to do, and a key has had its say. */
 	element = NULL;
