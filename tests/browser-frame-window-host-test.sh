@@ -3,13 +3,14 @@
 # documents, on the Linux host, with the frames on the page's thread and on
 # their own (--threads), and with each mode of the JavaScript compiler.  The window of a blank, this origin's, a data: and a
 # sandboxed document goes on being the frame's window when the frame moves to a
-# page of another origin, and takes messages wherever the frame goes; once the
-# frame is removed it is closed, keeps one Location and takes only a location.
-# Chromium 156 answers differently in these lines: at a page of this origin
-# (...>X>S) the kept window is the current window again there (same, frames and
-# source-is-kept are true); a removed window of another origin has no self
-# (false); and a removed window last at this origin still gives its href and
-# takes a property.
+# page of another origin, and takes messages wherever the frame goes, and is
+# the frame's window again at a page of this origin; once the frame is removed it
+# is closed and keeps one Location; removed at a page of another origin it takes
+# only a location, and at a page of this origin it still gives its href and takes
+# a property.
+# Chromium 156 answers differently in these lines: a removed window of another
+# origin has no self (false); and a removed window last at this origin has a
+# parent of null (here: the window of the parent's document).
 # Last line: browser-frame-window-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-frame-window-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -195,18 +196,18 @@ cat > "$work/expected" <<'EOF'
 CHK data same true frames true answer data source-is-current true source-is-kept true closed false
 CHK data>X same true frames true answer c1 source-is-current true source-is-kept true closed false
 CHK data>X>X same true frames true answer c2 source-is-current true source-is-kept true closed false
-CHK data>X>S same false frames false answer c3 source-is-current true source-is-kept false closed false
+CHK data>X>S same true frames true answer c3 source-is-current true source-is-kept true closed false
 CHK at S document true tag c3
 CHK data>X>S>X same true frames true answer c4 source-is-current true source-is-kept true closed false
 CHK data removed closed true location-same true href throws SecurityError self true length 0 parent null post sent set throws SecurityError go set
 CHK sandbox same true frames true answer c5 source-is-current true source-is-kept true closed false
 CHK sandbox>X same true frames true answer c6 source-is-current true source-is-kept true closed false
-CHK sandbox>X>S same false frames false answer c7 source-is-current true source-is-kept false closed false
-CHK sandbox removed closed true location-same true href throws SecurityError self true length 0 parent null post sent set throws SecurityError go set
+CHK sandbox>X>S same true frames true answer c7 source-is-current true source-is-kept true closed false
+CHK sandbox removed closed true location-same true href S/child.html?7 self true length 0 parent [object Window] post sent set set go set
 CHK blank>X same true frames true answer c8 source-is-current true source-is-kept true closed false
 CHK S>X same true frames true answer c10 source-is-current true source-is-kept true closed false
 CHK S>X>X same true frames true answer c11 source-is-current true source-is-kept true closed false
-CHK S>X>S same false frames false answer c12 source-is-current true source-is-kept false closed false
+CHK S>X>S same true frames true answer c12 source-is-current true source-is-kept true closed false
 CHK S>X>S>X same true frames true answer c13 source-is-current true source-is-kept true closed false
 CHK S>X location same true frames true answer c14 source-is-current true source-is-kept true closed false
 CHK S removed closed true location-same true href throws SecurityError self true length 0 parent null post sent set throws SecurityError go set
@@ -221,7 +222,8 @@ run() {
 	name=$1
 	shift
 	timeout 90 "$browser" --run --async --settle-ms=20000 "$@" "http://127.0.0.1:$port/top.html" > "$work/$name.out" 2>&1
-	grep '^CHK ' "$work/$name.out" > "$work/$name.lines"
+	# The address of this origin, whose port is new in each run, reads S/.
+	grep '^CHK ' "$work/$name.out" | sed "s#http://127.0.0.1:$port/#S/#g" > "$work/$name.lines"
 	if cmp -s "$work/expected" "$work/$name.lines"; then
 		echo "$name: PASS"
 	else
