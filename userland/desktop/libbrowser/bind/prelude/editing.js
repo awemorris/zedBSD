@@ -611,12 +611,11 @@
     function endsLine(node) {
       return isText(node) && DATA(node)[length(node) - 1] === '\n' && broken(node);
     }
-    // Whether the line at an offset of a text has only just been opened: at the block's start, after a line break, or after a
-    // kept line break.
+    // Whether a boundary is where its line opens: at the block's start, after a line break, or after a kept line break.
     function opened(host, node, offset) {
       var near;
-      if (offset > 0) return DATA(node)[offset - 1] === '\n' && broken(node);
-      near = adjacent(host, node, 0, false);
+      if (isText(node) && offset > 0) return DATA(node)[offset - 1] === '\n' && broken(node);
+      near = adjacent(host, node, offset, false, true);
       return !near || isBreak(near) || endsLine(near);
     }
     // What held an empty line open goes now that the line has the text put up to an offset: the block's last line break, or the
@@ -683,7 +682,8 @@
       a = EDITING.blockOf(host, t[0]);
       b = EDITING.blockOf(host, t[2]);
       cells = what === TABLE || EDITING.cellOf(host, t[0]) === EDITING.cellOf(host, t[2]);
-      front = nothing(host, t[0], t[1], false);
+      // A block inside the start's own, as one after bare lines, is not taken into a line that opened after a line break either.
+      front = nothing(host, t[0], t[1], false) || (within(a, b) && opened(host, t[0], t[1]));
       keep = !within(a, b) && !within(b, a) && !EDITING.marked(host, a, b) && EDITING.marked(host, b, a);
       display = style(a).display;
       if (what === TABLE || CELLS[display] === 1 || display === 'table-caption') keep = false;

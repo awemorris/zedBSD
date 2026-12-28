@@ -17159,12 +17159,11 @@ static const char prelude_source_58[] =
 	"    function endsLine(node) {\n"
 	"      return isText(node) && DATA(node)[length(node) - 1] === '\\n' && broken(node);\n"
 	"    }\n"
-	"    // Whether the line at an offset of a text has only just been opened: at the block's start, after a line break, or after a\n"
-	"    // kept line break.\n"
+	"    // Whether a boundary is where its line opens: at the block's start, after a line break, or after a kept line break.\n"
 	"    function opened(host, node, offset) {\n"
 	"      var near;\n"
-	"      if (offset > 0) return DATA(node)[offset - 1] === '\\n' && broken(node);\n"
-	"      near = adjacent(host, node, 0, false);\n"
+	"      if (isText(node) && offset > 0) return DATA(node)[offset - 1] === '\\n' && broken(node);\n"
+	"      near = adjacent(host, node, offset, false, true);\n"
 	"      return !near || isBreak(near) || endsLine(near);\n"
 	"    }\n"
 	"    // What held an empty line open goes now that the line has the text put up to an offset: the block's last line break, or the\n"
@@ -17231,7 +17230,8 @@ static const char prelude_source_58[] =
 	"      a = EDITING.blockOf(host, t[0]);\n"
 	"      b = EDITING.blockOf(host, t[2]);\n"
 	"      cells = what === TABLE || EDITING.cellOf(host, t[0]) === EDITING.cellOf(host, t[2]);\n"
-	"      front = nothing(host, t[0], t[1], false);\n"
+	"      // A block inside the start's own, as one after bare lines, is not taken into a line that opened after a line break either.\n"
+	"      front = nothing(host, t[0], t[1], false) || (within(a, b) && opened(host, t[0], t[1]));\n"
 	"      keep = !within(a, b) && !within(b, a) && !EDITING.marked(host, a, b) && EDITING.marked(host, b, a);\n"
 	"      display = style(a).display;\n"
 	"      if (what === TABLE || CELLS[display] === 1 || display === 'table-caption') keep = false;\n"
@@ -17255,13 +17255,13 @@ static const char prelude_source_58[] =
 	"      // Where the range began at its line's start and the line it ended in has something left, one block may stay whole.\n"
 	"      end = held(host, end[0], end[1]);\n"
 	"      if (end && front && what !== TABLE && !nothing(host, end[0], end[1], true)) {\n"
-	"        // A block that holds the other, or that has something of its own before the range, is not taken apart.\n"
+	"        // A block that holds the other, or that has something of its own before the range, is not taken apart.\n";
+static const char prelude_source_59[] =
 	"        if (within(a, b) || filled(a) || holds(a)) prune(host, t[0]);\n"
 	"        else if (keep) {\n"
 	"          up = PARENT(a);\n"
 	"          pull(a);\n"
-	"          clearEnd(host, up, end[0]);\n";
-static const char prelude_source_59[] =
+	"          clearEnd(host, up, end[0]);\n"
 	"        } else {\n"
 	"          EDITING.join(host, t, a, b, last);\n"
 	"          return;\n"
@@ -17618,10 +17618,10 @@ static const char prelude_source_59[] =
 	"      var a = around(host, before, after, composing), t, at;\n"
 	"      if (!a || !reached(a, composing)) return false;\n"
 	"      t = a.held;\n"
-	"      if (composing && standing(host)) {\n"
-	"        // Its Range is made anew first, as the page may have replaced the nodes it was in.\n"
-	"        keep(host, t);\n";
+	"      if (composing && standing(host)) {\n";
 static const char prelude_source_60[] =
+	"        // Its Range is made anew first, as the page may have replaced the nodes it was in.\n"
+	"        keep(host, t);\n"
 	"        // Each side of the composed text apart, the later one first, so that the earlier one's places hold.\n"
 	"        if (a.to[0] !== t[2] || a.to[1] !== t[3]) erase(host, [t[2], t[3], a.to[0], a.to[1]], false);\n"
 	"        if (a.from[0] !== t[0] || a.from[1] !== t[1]) erase(host, [a.from[0], a.from[1], t[0], t[1]], false);\n"
@@ -17901,11 +17901,11 @@ static const char prelude_source_60[] =
 	"      }\n"
 	"      br = CREATE_ELEMENT(OWNER(host), 'br');\n"
 	"      put(made, br, null);\n"
-	"      if (rest.length) {\n"
+	"      if (rest.length) {\n";
+static const char prelude_source_61[] =
 	"        copy = shell(list, false);\n"
 	"        if (nested) put(made, copy, null);\n"
-	"        else put(PARENT(made), copy, NEXT(made));\n";
-static const char prelude_source_61[] =
+	"        else put(PARENT(made), copy, NEXT(made));\n"
 	"        for (i = 0; i < rest.length; i++) if (!carry(host, rest[i], copy, null)) break;\n"
 	"      }\n"
 	"      pull(li);\n"
@@ -18243,9 +18243,9 @@ static const char prelude_source_61[] =
 	"      if (!within(host, t[0])) return;\n"
 	"      clearEnd(host, within(host, last) ? last : b, t[0]);\n"
 	"      clearEnd(host, b, t[0]);\n"
-	"      var movedShown = false;\n"
-	"      for (i = 0; i < moves.length; i++) if (shows(moves[i])) { movedShown = true; break; }\n";
+	"      var movedShown = false;\n";
 static const char prelude_source_62[] =
+	"      for (i = 0; i < moves.length; i++) if (shows(moves[i])) { movedShown = true; break; }\n"
 	"      // When the original selection ended at a block boundary after an emptied b, join what follows b into a.\n"
 	"      if (!within(host, b) && !movedShown && endedAfterB && orig.afterEnd && within(host, orig.afterEnd)) {\n"
 	"        if (inside) {\n"
@@ -18512,11 +18512,11 @@ static const char prelude_source_62[] =
 	"    METRIC_NAMES.forEach(function (name, index) {\n"
 	"      OBJECT_DEFINE_PROPERTY(TextMetrics.prototype, name, {\n"
 	"        get: function () {\n"
-	"          var numbers = metricsState.get(this);\n"
+	"          var numbers = metricsState.get(this);\n";
+static const char prelude_source_63[] =
 	"          if (numbers === undefined) illegal();\n"
 	"          return numbers[index];\n"
-	"        },\n";
-static const char prelude_source_63[] =
+	"        },\n"
 	"        configurable: true, enumerable: true\n"
 	"      });\n"
 	"    });\n"
@@ -18752,9 +18752,9 @@ static const char prelude_source_63[] =
 	"        if (list !== null) call(this, OP.setTransform, list);\n"
 	"      },\n"
 	"      getTransform() {\n"
-	"        var list = [], i;\n"
-	"        native.canvasAttributes(this);\n";
+	"        var list = [], i;\n";
 static const char prelude_source_64[] =
+	"        native.canvasAttributes(this);\n"
 	"        for (i = 0; i < 6; i++) list[i] = native.canvasOp(this, OP.getTransform, i);\n"
 	"        return new g.DOMMatrix(list);\n"
 	"      },\n"
@@ -19016,10 +19016,10 @@ static const char prelude_source_64[] =
 	"      var prev = activeEl();\n"
 	"      if (prev && prev !== document.body && prev !== document.documentElement && prev !== d) WEAK_MAP_SET(PREV_FOCUS, d, prev);\n"
 	"      else WEAK_MAP_DELETE(PREV_FOCUS, d);\n"
-	"    }\n"
-	"    function canRestoreFocus(el) {\n"
-	"      var n, s;\n";
+	"    }\n";
 static const char prelude_source_65[] =
+	"    function canRestoreFocus(el) {\n"
+	"      var n, s;\n"
 	"      if (!el || !el.isConnected) return false;\n"
 	"      if (ELEMENT_HAS_ATTRIBUTE(el, 'disabled') || ELEMENT_HAS_ATTRIBUTE(el, 'inert')) return false;\n"
 	"      for (n = el; n && NODE_KIND(n) === 1; n = NODE_PARENT(n)) {\n"
@@ -19299,9 +19299,9 @@ static const char prelude_source_65[] =
 	"  // DataTransfer is emptied and stays so.  Nothing here asks for the clipboard's contents: the natives have no call that gives them.\n"
 	"  // The system's clipboard has text/plain, text/html, image/png and image/svg+xml; every other type a page gives goes together into one\n"
 	"  // item of WEB_DATA (JSON: \"event\", what setData gave, by type; \"web\", the web custom formats of clipboard.write, one character for\n"
-	"  // each byte), so that a page cannot name a type of the system's own.\n"
-	"  if (g.navigator && typeof g.Document === 'function') (function () {\n";
+	"  // each byte), so that a page cannot name a type of the system's own.\n";
 static const char prelude_source_66[] =
+	"  if (g.navigator && typeof g.Document === 'function') (function () {\n"
 	"    var OWN = 0, WRITE = 1, READ = 2, GONE = 3;      // what a script may do with a DataTransfer: its own, a copy's, a paste's, one whose event is over\n"
 	"    var COPY = 0, CUT = 1, PASTE = 2, SELECT_ALL = 3, DELETE = 4, FORWARD_DELETE = 5, INSERT_TEXT = 6, INSERT_HTML = 7;\n"
 	"    var TOKEN = {}, TRANSFERS = new SAFE_WEAK_MAP(), LISTS = new SAFE_WEAK_MAP(), ITEMS = new SAFE_WEAK_MAP(), DATA = new SAFE_WEAK_MAP();\n"

@@ -213,6 +213,16 @@ static const struct edit_case cases[] = {
 	{ "spacekept", "<div class=h contenteditable style='white-space:pre-wrap'><p>ab  <img width=20 height=20>  cd</p></div>",
 	  "R(h.firstChild,2)", "key:Backspace", "<p>ab    cd</p>|'ab  '@4|bB1 iB" },
 
+	/* A blank bare line before a block goes alone, the block staying as it is. */
+	{ "blankheading", HOST "ab<br><br><h1 id=a>cd</h1>" END, "R(T('a'),0)", "key:Backspace|key:x:x",
+	  "ab<br><h1 id='a'>xcd</h1>|'xcd'@1|bB1 iB bt1 it" },
+	{ "blankdelete", HOST "ab<br><br><ul><li>cd</li></ul>" END, "R(h,2)", "key:Delete",
+	  "ab<br><ul><li>cd</li></ul>|'cd'@0|bF1 iF" },
+	{ "blankjoin", HOST "ab<br><br><p id=a>cd<br>ef</p>" END, "R(T('a'),0)", "key:Backspace|key:Backspace",
+	  "abcd<p id='a'>ef</p>|'abcd'@2|bB1 iB bB1 iB" },
+	{ "blankpart", HOST "ab<br>xy<h1 id=a>cdef</h1>" END, "R(h.childNodes[2],0,T('a'),2)", "key:x:x",
+	  "ab<br><h1 id='a'>xef</h1>|'xef'@1|bt1 it" },
+
 	{ "joincallback", HOST "<div id=a>ab</div><div id=b>cd<x-move>M</x-move></div>" END "<div id=out></div>",
 	  "var moved=false;customElements.define('x-move',class extends HTMLElement{disconnectedCallback(){if(!moved){moved=true;document.getElementById('out').appendChild(this)}}});R(T('b'),0)",
 	  "key:Backspace", "<div id='a'>abcd</div>|'abcd'@2|bB1 iB" },
