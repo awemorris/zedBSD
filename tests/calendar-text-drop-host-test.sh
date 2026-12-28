@@ -1,0 +1,45 @@
+#!/bin/sh
+# Builds tests/calendar-text-drop-host-test.c over Calendar's view, store,
+# dates and reader of text, its 3D renderer, and libkeiland's drawing, text
+# and widgets, and runs it under AddressSanitizer and UndefinedBehaviorSanitizer
+# on a folder of its own.  It checks what a text dropped from another window
+# does and that nothing of an event is lost.
+#
+#   sh tests/calendar-text-drop-host-test.sh [WORKDIR]
+#
+# The last line is `calendar-text-drop-host-test: PASS` or a failure; exits 2
+# if it cannot build.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+WORK=${1:-$ROOT/build/tmp/calendar-text-drop}
+CC=${CC:-cc}
+
+mkdir -p "$WORK/inc/truetype" "$WORK/inc/keiland" || exit 2
+cp "$ROOT/include/libc/truetype/truetype.h" "$WORK/inc/truetype/" || exit 2
+cp "$ROOT"/include/libc/keiland/keiland*.h "$WORK/inc/keiland/" || exit 2
+for name in crypto ssl png zlib webp jpeglib.h gif_lib.h; do
+	ln -sfn "$ROOT/include/libc/$name" "$WORK/inc/$name" || exit 2
+done
+
+# GCC's sanitized build reports a "may be used uninitialized" in the view's
+# panel that cannot happen (one of the two branches always sets the value),
+# so that one warning is left off.
+cd "$ROOT" || exit 2
+U=userland/desktop
+K=$U/libkeiland/ui
+L=$U/libkeiland
+C=$U/calendar
+timeout 600 $CC -std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-uninitialized -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+	-I"$WORK/inc" -I. -I$K -I$U/libtruetype \
+	tests/calendar-text-drop-host-test.c $C/view.c $C/store.c $C/date.c $C/event-text.c $C/scene.c $C/render3d.c \
+	$K/canvas.c $K/text.c $K/icons.c $K/icons-line.c $K/theme.c $K/input.c $K/scroll.c $K/scroll-bar.c \
+	$K/text-touch.c $K/text-bar.c $K/text-select.c $K/ui.c $K/widgets.c $K/field.c $K/text-area.c $K/list.c $K/cards.c \
+	$L/gesture.c $L/motion.c $L/scroll.c \
+	$U/libtruetype/*.c $U/picture/color-glyph.c \
+	$L/translate.c userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c userland/base/libz/checksum.c \
+	$U/libpng/read.c -lm -o "$WORK/calendar-text-drop-host-test" || exit 2
+
+folder=$(mktemp -d "$WORK/data.XXXXXX") || exit 2
+F=$U/fonts
+exec timeout 300 "$WORK/calendar-text-drop-host-test" $F/mahora/Mahora-Regular.ttf $F/droid-sans-fallback/DroidSansFallbackFull.ttf "$folder/Calendar"
