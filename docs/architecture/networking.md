@@ -1057,7 +1057,11 @@ the reach of the path.  Each step builds and is checked on its own.
   immediate resend (the fast retransmit, a partial acknowledgement, or the
   oldest found lost in a recovery by whichever detection, at once and
   outside the window, as RFC 6675's step (4.3)), and the SACK resends pass
-  it by.  This holds in the recovery a timeout started as well: a timeout
+  it by.  They wait while that resend is due and has not gone, and follow it
+  in the same pass of the timer, so that the lowest hole always goes first:
+  a receiver whose store of segments ahead of the gap is full drops every
+  hole that comes before the lowest, and with the lowest sent last each
+  round trip would fill one hole only.  This holds in the recovery a timeout started as well: a timeout
   clears the marks, so a mark set after it is a loss of the go-back-N's
   own resend (RFC 8985 section 6.2 step 5, RFC 6675 section 5.1), and the
   entries sent again by the go-back-N are the ones in the sent part of the
