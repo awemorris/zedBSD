@@ -1575,7 +1575,7 @@ static int tcp_input(struct packet_buf *packet, uint32_t source, uint32_t destin
 static int tcp6_input(struct packet_buf *packet, const struct in6_addr *source, const struct in6_addr *destination);
 static int tcp_segment_input(struct packet_buf *packet, const struct tcp_segment_addresses *addresses);
 static int tcp_input_fast(struct tcp_endpoint *endpoint, struct packet_buf *packet, const struct tcp_wire *tcp, const struct tcp_input_facts *facts);
-static int tcp_input_fast_takes_locked(const struct tcp_endpoint *endpoint, const struct tcp_wire *tcp, const struct tcp_input_facts *facts, uint64_t now);
+static int tcp_input_fast_takes_locked(const struct tcp_endpoint *endpoint, const struct tcp_wire *tcp, const struct tcp_input_facts *facts, uint64_t *now);
 static size_t tcp_input_fast_queue_locked(struct tcp_endpoint *endpoint, struct packet_buf *packet, struct packet_buf **spent, unsigned *refused);
 static int tcp_gro_split_input(struct packet_buf *packet, const struct tcp_segment_addresses *addresses);
 static int tcp_enqueue_merged(struct tcp_endpoint *endpoint, struct packet_buf *packet, size_t *bytes, unsigned *refused);
@@ -17814,9 +17814,8 @@ fin_done:
  * an established connection that has nothing of its own out, with nothing
  * that any step of tcp_segment_input would have to decide, and does in one
  * hold of the socket lock what those steps would do to it.  A packet GRO
- * merged is taken whole the same way.  Reports whether
- * it took it, the packet then consumed; 0 leaves the packet and the
- * connection as they were.
+ * merged is taken whole the same way.  Reports whether it took it, the
+ * packet then consumed; 0 leaves the packet and the connection as they were.
  */
 static int
 tcp_input_fast(
@@ -17871,8 +17870,7 @@ tcp_input_fast(
 	socket = &endpoint->tcp.inet.socket;
 	irq = spin_lock_irqsave(&socket->lock);
 
-	now = sched_ticks();
-	takes = tcp_input_fast_takes_locked(endpoint, tcp, facts, now);
+	takes = tcp_input_fast_takes_locked(endpoint, tcp, facts, &now);
 	if (!takes) {
 		spin_unlock_irqrestore(&socket->lock, irq);
 		return 0;
@@ -18048,14 +18046,16 @@ tcp_input_fast_queue_locked(
 /*
  * Reports whether the connection is in the state the receive fast path asks
  * for, for a segment tcp_input_fast has found of the right shape; changes
- * nothing.  The caller holds the socket lock.
+ * nothing of the connection.  *now gets the time (sched_ticks) when it is,
+ * read only once the cheaper tests have passed.  The caller holds the
+ * socket lock.
  */
 static int
 tcp_input_fast_takes_locked(
 	const struct tcp_endpoint *endpoint,
 	const struct tcp_wire *tcp,
 	const struct tcp_input_facts *facts,
-	uint64_t now)
+	uint64_t *now)
 {
 	const struct socket *socket;
 	uint32_t window;
@@ -18116,13 +18116,16 @@ tcp_input_fast_takes_locked(
 	if (endpoint->tcp.eifel_state != TCP_EIFEL_NONE)
 		return 0;
 
+	/* The time it came. */
+	*now = sched_ticks();
+
 	/* With timestamps on, it carries them and PAWS does not refuse it. */
 	if (endpoint->tcp.ts_on != 0) {
 		if (!facts->timestamped)
 			return 0;
 
 		/* An old duplicate is the long way's to refuse. */
-		old = tcp_paws_old_locked(endpoint, facts->timestamp, now);
+		old = tcp_paws_old_locked(endpoint, facts->timestamp, *now);
 		if (old)
 			return 0;
 	}
