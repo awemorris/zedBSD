@@ -788,7 +788,6 @@ expr_arrow(
 	int super_property;
 	int super_call;
 	int new_target;
-	int field;
 	int no_arguments;
 	int no_in;
 
@@ -797,7 +796,7 @@ expr_arrow(
 		js_fail(parser, "no line break is allowed before =>");
 	js_expect(parser, JS_P_ARROW);
 
-	/* The function, which keeps the super, new.target and field context of where it is. */
+	/* The function, which keeps the super, new.target and arguments context of where it is (a field's own ban of await stays outside: an async arrow awaits). */
 	function = js_node_new(parser, JS_NODE_FUNCTION);
 	function->flags = flags | JS_FLAG_ARROW;
 	function->offset = start;
@@ -811,12 +810,10 @@ expr_arrow(
 	super_property = parser->context.super_property;
 	super_call = parser->context.super_call;
 	new_target = parser->context.new_target;
-	field = parser->context.in_class_field;
 	no_arguments = parser->context.no_arguments;
 	js_enter_function(parser, &saved, flags, super_property);
 	parser->context.super_call = super_call;
 	parser->context.new_target = new_target;
-	parser->context.in_class_field = field;
 	parser->context.no_arguments = no_arguments;
 
 	/* A block body, or an expression. */
