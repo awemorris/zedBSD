@@ -43,11 +43,10 @@
  * its helper and killed lanes 0, and what they compute can reach a
  * derivative, an implicit level of detail, an address or a loop's
  * condition of a live lane.  So lw.x reads the words whose address those
- * lanes may use too: the resource and the driver's tables, a uniform
- * block at a constant or bounded offset, and storage buffers and images
- * that are clamped or predicated.  An indirect load of a uniform block
- * that is not clamped stays lw: only a live lane is known to have a
- * mapped address there.
+ * lanes may use too: the resource and the driver's tables, uniform
+ * blocks, storage buffers and images.  A helper lane may compute any
+ * offset, so there every load of a uniform block or a storage buffer at an
+ * offset that is not constant is clamped to the buffer.
  */
 
 #include "gsi1-private.h"
@@ -929,9 +928,15 @@ lower_uniform_word(
 		if (error != 0)
 			return error;
 
-		/* Clamped with robustBufferAccess, and for the lanes a padded group runs past its workgroup. */
+		/*
+		 * Clamped with robustBufferAccess, for the helper lanes that
+		 * load too, and for the lanes a padded group runs past its
+		 * workgroup.
+		 */
 		clamp = 0;
 		if (lowering->options.robust_buffer_access != 0U)
+			clamp = 1;
+		if (sub != GSI1_LD_PLAIN)
 			clamp = 1;
 		if (lowering->padded_active != GSI1_NO_OPERAND)
 			clamp = 1;
@@ -941,7 +946,6 @@ lower_uniform_word(
 			error = gsi1_buffer_address(lowering, binding, index, 0, &address);
 			if (error != 0)
 				return error;
-			/* Only a live lane is known to have a mapped address. */
 			error = emit_load_word_offset(lowering, dst, address, place, GSI1_LD_PLAIN);
 			return error;
 		}
@@ -1080,14 +1084,20 @@ lower_storage(
 	/*
 	 * The clamp: always with robustBufferAccess, for a load a graphics
 	 * stage does not predicate (its lanes outside the block may hold any
-	 * offset), and for any load of a padded group that keeps the lanes past
+	 * offset), for any load the helper lanes make too (they may hold any
+	 * offset where the predicate is true), and for any load of a padded group that keeps the lanes past
 	 * its workgroup on (they may hold any offset, predicated or not).
 	 */
 	predicated = 0;
 	if (instruction->component != 0U)
 		predicated = 1;
+	sub = GSI1_LD_PLAIN;
+	if (instruction->op == DRV_GPU_IR_LOAD_STORAGE)
+		sub = gsi1_helper_load_sub(lowering);
 	clamp = 0;
 	if (lowering->options.robust_buffer_access != 0U)
+		clamp = 1;
+	if (sub != GSI1_LD_PLAIN)
 		clamp = 1;
 	if (instruction->op == DRV_GPU_IR_LOAD_STORAGE && predicated == 0 && lowering->ir->stage != DRV_GPU_STAGE_COMPUTE)
 		clamp = 1;
@@ -1122,14 +1132,6 @@ lower_storage(
 		if (error != 0)
 			return error;
 	}
-
-	/*
-	 * A load that is clamped, or predicated (the predicate narrows EXEC to
-	 * the lanes that take the block), is one the helper lanes make too.
-	 */
-	sub = GSI1_LD_PLAIN;
-	if (clamp != 0 || predicated != 0)
-		sub = gsi1_helper_load_sub(lowering);
 
 	/* The access. */
 	if (instruction->op == DRV_GPU_IR_LOAD_STORAGE) {

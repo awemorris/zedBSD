@@ -81,9 +81,9 @@ static void add_output(struct test_program *test, uint32_t value);
 static struct ghci_gsi1_program *compile(const char *name, const struct test_program *test, const struct ghci_gsi1_options *options);
 static void count_loads(const struct ghci_gsi1_program *program, struct load_count *count);
 static void check_difference(const char *name, const struct ghci_gsi1_program *without, const struct ghci_gsi1_program *with);
-static void check_program(const char *name, const struct test_program *test, const struct ghci_gsi1_options *base, const struct load_count *want_with);
-static void check_uniform(const char *name, uint32_t robust, uint32_t checked, int indirect, uint32_t want_lw, uint32_t want_lw_x);
-static void check_storage(const char *name, enum drv_gpu_shader_stage stage, int predicated, uint32_t want_lw, uint32_t want_lw_x);
+static void check_program(const char *name, const struct test_program *test, const struct ghci_gsi1_options *base, const struct load_count *want_with, int clamps);
+static void check_uniform(const char *name, uint32_t robust, uint32_t checked, int indirect, uint32_t want_lw, uint32_t want_lw_x, int clamps);
+static void check_storage(const char *name, enum drv_gpu_shader_stage stage, int predicated, uint32_t want_lw, uint32_t want_lw_x, int clamps);
 static void check_image(void);
 static void check_fetch(const char *name, uint32_t shape, uint32_t want_lw_x);
 static void check_sample(void);
@@ -394,14 +394,17 @@ check_difference(
 
 /*
  * Compiles a program without and with load_exec: the second has the forms
- * of *want_with, the first the same accesses all in the plain forms.
+ * of *want_with, the first the same accesses all in the plain forms.  With
+ * `clamps` the second also bounds an offset that the first does not, for
+ * which it reads the buffer's range.
  */
 static void
 check_program(
 	const char *name,
 	const struct test_program *test,
 	const struct ghci_gsi1_options *base,
-	const struct load_count *want_with)
+	const struct load_count *want_with,
+	int clamps)
 {
 	struct ghci_gsi1_options options;
 	struct ghci_gsi1_program *without;
@@ -431,7 +434,7 @@ check_program(
 	snprintf(label, sizeof(label), "%s cap 0: texf.x", name);
 	expect(label, count.texf_x, 0U);
 	snprintf(label, sizeof(label), "%s cap 0: lw", name);
-	expect(label, count.lw, (uint64_t)want_with->lw + want_with->lw_x);
+	expect(label, count.lw, (uint64_t)want_with->lw + want_with->lw_x - (clamps != 0 ? 1U : 0U));
 	snprintf(label, sizeof(label), "%s cap 0: texf", name);
 	expect(label, count.texf, (uint64_t)want_with->texf + want_with->texf_x);
 
@@ -446,8 +449,9 @@ check_program(
 	snprintf(label, sizeof(label), "%s cap 1: texf.x", name);
 	expect(label, count.texf_x, want_with->texf_x);
 
-	/* Nothing else differs. */
-	check_difference(name, without, with);
+	/* Nothing else differs, but for the clamp's instructions. */
+	if (clamps == 0)
+		check_difference(name, without, with);
 
 	/* The programs are done with. */
 	ghci_gsi1_program_free(with);
@@ -462,7 +466,8 @@ check_uniform(
 	uint32_t checked,
 	int indirect,
 	uint32_t want_lw,
-	uint32_t want_lw_x)
+	uint32_t want_lw_x,
+	int clamps)
 {
 	static struct test_program test;
 	struct ghci_gsi1_options options;
@@ -496,7 +501,7 @@ check_uniform(
 	memset(&want, 0, sizeof(want));
 	want.lw = want_lw;
 	want.lw_x = want_lw_x;
-	check_program(name, &test, &options, &want);
+	check_program(name, &test, &options, &want, clamps);
 }
 
 /* A program that loads a word of a storage buffer, predicated or not, and keeps it. */
@@ -506,7 +511,8 @@ check_storage(
 	enum drv_gpu_shader_stage stage,
 	int predicated,
 	uint32_t want_lw,
-	uint32_t want_lw_x)
+	uint32_t want_lw_x,
+	int clamps)
 {
 	static struct test_program test;
 	struct ghci_gsi1_options options;
@@ -546,7 +552,7 @@ check_storage(
 	memset(&want, 0, sizeof(want));
 	want.lw = want_lw;
 	want.lw_x = want_lw_x;
-	check_program(name, &test, &options, &want);
+	check_program(name, &test, &options, &want, clamps);
 }
 
 /* A fragment program that reads a texel of a storage image. */
@@ -578,7 +584,7 @@ check_image(void)
 	memset(&options, 0, sizeof(options));
 	memset(&want, 0, sizeof(want));
 	want.lw_x = 6U;
-	check_program("storage image read", &test, &options, &want);
+	check_program("storage image read", &test, &options, &want, 0);
 }
 
 /* A fragment program that fetches a texel: of a 2D image, or of a uniform texel buffer. */
@@ -614,7 +620,7 @@ check_fetch(
 	memset(&want, 0, sizeof(want));
 	want.lw_x = want_lw_x;
 	want.texf_x = 1U;
-	check_program(name, &test, &options, &want);
+	check_program(name, &test, &options, &want, 0);
 }
 
 /* A fragment program that samples with an implicit level: nothing of it changes. */
@@ -643,7 +649,7 @@ check_sample(void)
 	/* No load and no texf. */
 	memset(&options, 0, sizeof(options));
 	memset(&want, 0, sizeof(want));
-	check_program("implicit sample", &test, &options, &want);
+	check_program("implicit sample", &test, &options, &want, 0);
 }
 
 /*
@@ -843,24 +849,24 @@ main(void)
 {
 	/*
 	 * Uniform blocks in a fragment program: a constant offset reads the
-	 * block's address and the word; a clamp also reads the range; an
-	 * unclamped indirect word stays lw.
+	 * block's address and the word; a clamp also reads the range.  An
+	 * indirect word is clamped when the helper lanes load it.
 	 */
-	check_uniform("uniform constant", 0U, 0U, 0, 0U, 2U);
-	check_uniform("uniform constant robust", 1U, 0U, 0, 0U, 3U);
-	check_uniform("uniform constant checked", 1U, 1U, 0, 0U, 2U);
-	check_uniform("uniform indirect", 0U, 0U, 1, 1U, 1U);
-	check_uniform("uniform indirect robust", 1U, 0U, 1, 0U, 3U);
-	check_uniform("uniform indirect checked", 1U, 1U, 1, 0U, 3U);
+	check_uniform("uniform constant", 0U, 0U, 0, 0U, 2U, 0);
+	check_uniform("uniform constant robust", 1U, 0U, 0, 0U, 3U, 0);
+	check_uniform("uniform constant checked", 1U, 1U, 0, 0U, 2U, 0);
+	check_uniform("uniform indirect", 0U, 0U, 1, 0U, 3U, 1);
+	check_uniform("uniform indirect robust", 1U, 0U, 1, 0U, 3U, 0);
+	check_uniform("uniform indirect checked", 1U, 1U, 1, 0U, 3U, 0);
 
 	/*
 	 * Storage buffers: a fragment's unpredicated load is clamped (range,
-	 * address, word), a predicated one is not (address, word); a compute
+	 * address, word), a predicated one when the helper lanes load it; a compute
 	 * program's loads and its store's address are lw.
 	 */
-	check_storage("fragment storage", DRV_GPU_STAGE_FRAGMENT, 0, 0U, 3U);
-	check_storage("fragment storage predicated", DRV_GPU_STAGE_FRAGMENT, 1, 0U, 2U);
-	check_storage("compute storage predicated", DRV_GPU_STAGE_COMPUTE, 1, 3U, 0U);
+	check_storage("fragment storage", DRV_GPU_STAGE_FRAGMENT, 0, 0U, 3U, 0);
+	check_storage("fragment storage predicated", DRV_GPU_STAGE_FRAGMENT, 1, 0U, 3U, 1);
+	check_storage("compute storage predicated", DRV_GPU_STAGE_COMPUTE, 1, 3U, 0U, 0);
 
 	/* Images and texture fetches. */
 	check_image();
