@@ -91,6 +91,7 @@ static int multicol_pack(struct multicol_leaf *leaves, size_t count, size_t firs
 static layout_unit multicol_limit(struct multicol_leaf *leaves, size_t count, layout_unit start_gap, int wanted, layout_unit definite, int balance);
 static void multicol_apply(struct layout_tree *tree, struct layout_box *box, const struct multicol_leaf *leaves, const struct multicol_piece *pieces, size_t count, size_t *next, layout_unit parent_dx, layout_unit parent_dy, layout_unit origin, int container, int depth);
 static void multicol_cut_block(struct layout_tree *tree, struct layout_box *box, const struct multicol_leaf *leaf, const struct multicol_piece *pieces, layout_unit parent_dx, layout_unit parent_dy);
+static void multicol_move_static(struct layout_box *box, const struct multicol_leaf *leaves, const struct multicol_piece *pieces, size_t count, size_t next, int after, layout_unit parent_dx, layout_unit parent_dy);
 static void multicol_move_line(struct layout_line *line, layout_unit dx, layout_unit dy);
 
 /* Tells whether a block is a multicol container: columns asked for, and a block that lays its content out as a flow. */
@@ -606,6 +607,7 @@ multicol_move_line(
 
 	line->y += dy;
 	line->left += dx;
+	line->column_x += dx;
 	for (index = 0; index < line->fragment_count; index++) {
 		if (line->fragments[index].box != NULL && line->fragments[index].box->atomic &&
 		    line->fragments[index].box->kind == LAYOUT_BLOCK) {
@@ -613,6 +615,45 @@ multicol_move_line(
 			line->fragments[index].box->y += dy;
 		}
 	}
+}
+
+/*
+ * Moves the static position of a block's child that is out of the flow with
+ * the content before it (the leaf before next), or, when it stands before
+ * all the block's content or right after a box across all the columns (after
+ * is 0), with the leaf that follows it.
+ */
+static void
+multicol_move_static(
+	struct layout_box *box,
+	const struct multicol_leaf *leaves,
+	const struct multicol_piece *pieces,
+	size_t count,
+	size_t next,
+	int after,
+	layout_unit parent_dx,
+	layout_unit parent_dy)
+{
+	const struct multicol_leaf *leaf;
+	const struct multicol_piece *piece;
+	layout_unit dx;
+	layout_unit dy;
+
+	/* Nothing in the columns to move with. */
+	if (!after && next >= count)
+		return;
+	leaf = after ? &leaves[next - 1U] : &leaves[next];
+	dx = leaf->dx;
+	dy = leaf->dy;
+
+	/* What follows a leaf that was cut stands under its last part. */
+	if (after && leaf->piece_count > 1U) {
+		piece = &pieces[leaf->piece_first + leaf->piece_count - 1U];
+		dx = piece->dx;
+		dy = piece->abs_top + piece->height - leaf->bottom;
+	}
+	box->static_x += dx - parent_dx;
+	box->static_y += dy - parent_dy;
 }
 
 /*
@@ -727,6 +768,7 @@ multicol_apply(
 	size_t last;
 	int split;
 	int span_float;
+	int after;
 
 	if (depth > MULTICOL_DEPTH)
 		return;
@@ -739,12 +781,20 @@ multicol_apply(
 		return;
 	}
 	memset(&span_scan, 0, sizeof(span_scan));
+	after = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow) {
+			multicol_move_static(child, leaves, pieces, count, *next, after, parent_dx, parent_dy);
+			continue;
+		}
 		span_float = container ? multicol_span_float_step(&span_scan, child) : 0;
 		if (!multicol_in_flow(child) && !span_float)
 			continue;
-		if (container && child->style->multicol_span == 1)
+		if (container && child->style->multicol_span == 1) {
+			after = 0;
 			continue;
+		}
+		after = 1;
 		first = *next;
 		if (first >= count)
 			return;
