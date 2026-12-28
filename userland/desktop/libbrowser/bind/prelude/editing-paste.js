@@ -647,16 +647,28 @@
     }
     // Before which child of a block what joins its end goes: before its last line break.
     function endOf(block) { return isBreak(LAST(block)) ? LAST(block) : null; }
-    // The list items of a list element given as a unit.
+    // The items a list element given as a unit puts into a list: its items and the lists written right in it, as they are, each
+    // other block in an item of its own, and each run of text and inline elements between them in one item.
     function itemsOf(unit) {
-      var list = childrenOf(unit.el), out = nodeArray(), i, item;
+      var list = childrenOf(unit.el), out = nodeArray(), i, c, item = null;
       for (i = 0; i < list.length; i++) {
-        if (!isElement(list[i])) continue;
-        if (NAME(list[i]) === 'li') out[out.length] = list[i];
-        else {
+        c = list[i];
+        if (isElement(c) && (NAME(c) === 'li' || NAME(c) === 'ul' || NAME(c) === 'ol')) {
+          out[out.length] = c;
+          item = null;
+        } else if (blockish(c)) {
           item = NATIVE_CREATE_ELEMENT(OWNER(unit.el), 'li');
-          put(item, list[i], null);
+          put(item, c, null);
           out[out.length] = item;
+          item = null;
+        } else {
+          // White space alone starts no item.
+          if (!item && isText(c) && blank(DATA(c))) continue;
+          if (!item) {
+            item = NATIVE_CREATE_ELEMENT(OWNER(unit.el), 'li');
+            out[out.length] = item;
+          }
+          put(item, c, null);
         }
       }
       return out;
