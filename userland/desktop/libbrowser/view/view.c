@@ -7379,7 +7379,7 @@ view_open_page(
 
 	/* The location: an object URL is the page shown's to read, anything else is fetched. */
 	loaded->navigation_type = view_navigation_type(step, view->navigation_revalidate);
-	if (view->page != NULL && strncmp(path, "blob:", 5U) == 0)
+	if (view->page != NULL && view->page->window != NULL && strncmp(path, "blob:", 5U) == 0)
 		error = view_load_blob(view, loaded, path);
 	else
 		error = page_load_location(loaded, path);
