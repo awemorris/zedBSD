@@ -1189,10 +1189,15 @@ static const char prelude_net_source_4[] =
 	"        if (error !== 0) { if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort); reject(networkError()); return; }\n"
 	"        // A request with integrity metadata takes only a response that may be read and whose whole body matches it (Subresource\n"
 	"        // Integrity); one without a body is judged as of no bytes.\n"
-	"        if (request._integrity !== '' && (type === 2 || type === 3 || !native.integrityMatches(request._integrity, new Uint8Array(buffer)))) {\n"
-	"          if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort);\n"
-	"          reject(networkError());\n"
-	"          return;\n"
+	"        if (request._integrity !== '') {\n"
+	"          // The buffer itself is judged, and a judging that cannot be made (no memory) is no match.\n"
+	"          var matched = false;\n"
+	"          try { matched = type !== 2 && type !== 3 && native.integrityMatches(request._integrity, buffer); } catch (e) { }\n"
+	"          if (!matched) {\n"
+	"            if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort);\n"
+	"            reject(networkError());\n"
+	"            return;\n"
+	"          }\n"
 	"        }\n"
 	"        if (type === 2 || type === 3) {\n"
 	"          // Another origin's response to a no-cors request (opaque), or a redirect of the manual mode (opaqueredirect, its\n"
@@ -1357,10 +1362,10 @@ static const char prelude_net_source_4[] =
 	"        fire(self, 'loadstart', 0);\n"
 	"        if (self._run !== run) return;\n"
 	"        switch (kind) {\n"
-	"          case 'buffer': result = copyBytes(bytes).buffer; break;\n"
-	"          case 'binary': result = latin1(bytes); break;\n"
-	"          case 'url': result = 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + g.btoa(latin1(bytes)); break;\n";
+	"          case 'buffer': result = copyBytes(bytes).buffer; break;\n";
 static const char prelude_net_source_5[] =
+	"          case 'binary': result = latin1(bytes); break;\n"
+	"          case 'url': result = 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + g.btoa(latin1(bytes)); break;\n"
 	"          default: result = native.decodeText(bytes, label === undefined ? null : String(label), 0)[0]; break;\n"
 	"        }\n"
 	"        fire(self, 'progress', n);\n"
@@ -1675,10 +1680,10 @@ static const char prelude_net_source_5[] =
 	"      }\n"
 	"      this._told = this._received;\n"
 	"      fire(this, 'progress', this._received, this._contentLength);\n"
-	"    }\n"
-	"    _finish(error, status, finalUrl, lines, buffer) {\n"
-	"      var length, id = this._id;\n";
+	"    }\n";
 static const char prelude_net_source_6[] =
+	"    _finish(error, status, finalUrl, lines, buffer) {\n"
+	"      var length, id = this._id;\n"
 	"      // A response whose head did not come before its end tells of the body's being sent first (a handler may end the request).\n"
 	"      if (error === 0 && this._async && !this._headed) {\n"
 	"        this._uploadEnd();\n"

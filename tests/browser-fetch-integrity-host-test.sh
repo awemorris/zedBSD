@@ -122,10 +122,12 @@ CASES = [
     ['digest-marks', '/body', {'integrity': 'sha256-!?x'}, OK],
     ['upper-wrong', '/body', {'integrity': 'SHA256-' + BAD256[7:]}, OK],
     ['strong-unread-good', '/body', {'integrity': 'sha512-! ' + GOOD}, OK],
-    ['strong-unread-wrong', '/body', {'integrity': 'sha512-! ' + BAD256}, FAILS]]
+    ['strong-unread-wrong', '/body', {'integrity': 'sha512-! ' + BAD256}, FAILS],
+    ['dash-wrong', '/body', {'integrity': 'sha-256-' + BAD256[7:]}, FAILS]]
 WANT = {c[0]: c[3] for c in CASES}
 WANT.update({'member': 'sha256-abc|sha256-abc|sha256-abc||', 'request': 'TypeError', 'stream': OK,
-    'abort': 'Error stopped', 'abort-after': 'Error stopped', 'kept-good': 'ok', 'kept-wrong': 'TypeError'})
+    'abort': 'Error stopped', 'abort-after': 'Error stopped', 'kept-good': 'ok', 'kept-wrong': 'TypeError',
+    'replaced-other': 'TypeError', 'replaced-good': 'resolved'})
 PAGE = '''<!DOCTYPE html><meta charset="utf-8"><script>
 var R = {}, all = %s.map(function (c) {
   return fetch(c[1], c[2]).then(function (r) {
@@ -162,8 +164,16 @@ all.push(fetch('/kept').then(function (r) { return r.text(); }).then(function ()
     fetch('/kept', { cache: 'force-cache', integrity: '%s' }).then(function () { R['kept-good'] = 'ok'; }, function (e) { R['kept-good'] = e.name; }),
     fetch('/kept', { cache: 'force-cache', integrity: '%s' }).then(function () { R['kept-wrong'] = 'ok'; }, function (e) { R['kept-wrong'] = e.name; })]);
 }));
-Promise.all(all).then(function () { console.log('RES ' + JSON.stringify(R)); });
-</script>''' % (json.dumps([c[:3] for c in CASES]), BAD256, GOOD, GOOD, GOOD, GOOD, BAD256)
+// A page that replaces Uint8Array does not change which bytes are judged.
+function replaced(name, integrity) {
+  var real = window.Uint8Array;
+  window.Uint8Array = function () { return new real([101, 118, 105, 108]); };
+  var asked = fetch('/body', { integrity: integrity });
+  return asked.then(function () { R[name] = 'resolved'; }, function (e) { R[name] = e.name; }).then(function () { window.Uint8Array = real; });
+}
+Promise.all(all).then(function () { return replaced('replaced-other', '%s'); }).then(function () { return replaced('replaced-good', '%s'); })
+  .then(function () { console.log('RES ' + JSON.stringify(R)); });
+</script>''' % (json.dumps([c[:3] for c in CASES]), BAD256, GOOD, GOOD, GOOD, GOOD, BAD256, digest('sha256', b'evil'), GOOD)
 
 failed = 0
 for mode, extra in [('sync', []), ('async', ['--async']), ('threads', ['--threads'])]:

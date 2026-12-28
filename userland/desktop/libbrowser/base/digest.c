@@ -62,8 +62,11 @@ static const uint64_t digest_h384[8] = {
 	0x67332667ffc00b31ULL, 0x8eb44a8768581511ULL, 0xdb0c2e0d64f98fa7ULL, 0x47b5481dbefa4fa4ULL,
 };
 
-/* The algorithms integrity metadata may name, weakest first, and the length of their digests in bytes. */
-static const char *const digest_integrity_names[3] = { "sha256", "sha384", "sha512" };
+/*
+ * The algorithms integrity metadata may name, weakest first, with and without a dash after "sha", each with the dash
+ * that ends it, and the length of their digests in bytes.
+ */
+static const char *const digest_integrity_names[3][2] = { { "sha256-", "sha-256-" }, { "sha384-", "sha-384-" }, { "sha512-", "sha-512-" } };
 static const size_t digest_integrity_sizes[3] = { 32, 48, 64 };
 
 static int integrity_token(const char **cursor, int *algorithm, const char **value, size_t *value_length);
@@ -367,9 +370,9 @@ wb_integrity_matches(
 
 /*
  * Reads the next token of integrity metadata at *cursor, and moves the cursor past it; returns 0 when none is left.
- * A token is usable when it is a supported algorithm's name in lower case, '-', and at least one byte of either base64
- * alphabet or '=', up to its end or a '?'.  algorithm receives its index (-1 for a token that is not usable), value
- * and value_length the digest of a usable one.
+ * A token is usable when it begins with a supported algorithm's name in lower case and '-', followed by at least one
+ * byte of either base64 alphabet or '=', up to its end or a '?'.  algorithm receives its index (-1 for a token that
+ * is not usable), value and value_length the digest of a usable one.
  */
 static int
 integrity_token(
@@ -381,54 +384,62 @@ integrity_token(
 	const char *start;
 	const char *end;
 	const char *at;
-	const char *dash;
+	const char *digest;
+	const char *name;
 	size_t name_length;
 	int index;
+	int spelling;
+	int matched;
 	int usable;
 	int differs;
 
 	/* The white space before the token. */
 	start = *cursor;
-	while (*start == ' ' || *start == '\t' || *start == '\n' || *start == '\r' || *start == '\f')
+	while (*start == ' ' || *start == '\t' || *start == '\n' || *start == '\v' || *start == '\r' || *start == '\f')
 		start++;
 
 	/* The token runs to the next white space. */
 	end = start;
-	while (*end != '\0' && *end != ' ' && *end != '\t' && *end != '\n' && *end != '\r' && *end != '\f')
+	while (*end != '\0' && *end != ' ' && *end != '\t' && *end != '\n' && *end != '\v' && *end != '\r' && *end != '\f')
 		end++;
 	*cursor = end;
 	if (end == start)
 		return 0;
 
-	/* Its algorithm is named before the first '-'. */
+	/* It begins with its algorithm's name. */
 	*algorithm = -1;
-	dash = memchr(start, '-', (size_t)(end - start));
-	if (dash == NULL)
-		return 1;
-	name_length = (size_t)(dash - start);
-	for (index = 0; index < 3; index++) {
-		if (strlen(digest_integrity_names[index]) != name_length)
-			continue;
-		differs = strncmp(start, digest_integrity_names[index], name_length);
-		if (differs == 0)
-			break;
+	matched = -1;
+	digest = NULL;
+	for (index = 0; index < 3 && matched < 0; index++) {
+		for (spelling = 0; spelling < 2; spelling++) {
+			name = digest_integrity_names[index][spelling];
+			name_length = strlen(name);
+			if ((size_t)(end - start) < name_length)
+				continue;
+			differs = strncmp(start, name, name_length);
+			if (differs == 0) {
+				digest = start + name_length;
+				matched = index;
+				break;
+			}
+		}
 	}
-	if (index == 3)
+	if (matched < 0)
 		return 1;
 
 	/* The digest runs to the end or to an option. */
-	for (at = dash + 1; at < end && *at != '?'; at++) {
+	for (at = digest; at < end && *at != '?'; at++) {
 		usable = integrity_value_byte(*at);
 		if (!usable)
 			return 1;
 	}
-	if (at == dash + 1)
+	if (at == digest)
 		return 1;
 
 	/* A usable token. */
-	*algorithm = index;
-	*value = dash + 1;
-	*value_length = (size_t)(at - dash - 1);
+	*algorithm = matched;
+	*value = digest;
+	*value_length = (size_t)(at - digest);
 	return 1;
 }
 

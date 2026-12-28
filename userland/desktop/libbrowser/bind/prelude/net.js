@@ -1187,10 +1187,15 @@
         if (error !== 0) { if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort); reject(networkError()); return; }
         // A request with integrity metadata takes only a response that may be read and whose whole body matches it (Subresource
         // Integrity); one without a body is judged as of no bytes.
-        if (request._integrity !== '' && (type === 2 || type === 3 || !native.integrityMatches(request._integrity, new Uint8Array(buffer)))) {
-          if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
-          reject(networkError());
-          return;
+        if (request._integrity !== '') {
+          // The buffer itself is judged, and a judging that cannot be made (no memory) is no match.
+          var matched = false;
+          try { matched = type !== 2 && type !== 3 && native.integrityMatches(request._integrity, buffer); } catch (e) { }
+          if (!matched) {
+            if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
+            reject(networkError());
+            return;
+          }
         }
         if (type === 2 || type === 3) {
           // Another origin's response to a no-cors request (opaque), or a redirect of the manual mode (opaqueredirect, its

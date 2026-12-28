@@ -162,7 +162,12 @@ for case, make, result in [
         ('digest-marks', lambda b: 'sha256-!?x', RUNS),
         ('upper-wrong', lambda b: 'SHA256-' + BAD256[7:], RUNS),
         ('strong-unread-good', lambda b: 'sha512-! ' + digest('sha256', b), RUNS),
-        ('strong-unread-wrong', lambda b: 'sha512-! ' + BAD256, REFUSED)]:
+        ('strong-unread-wrong', lambda b: 'sha512-! ' + BAD256, REFUSED),
+        # An algorithm's name may have a dash, and a vertical tab separates tokens as other white space does.
+        ('dash-good', lambda b: 'sha-256-' + digest('sha256', b)[7:], RUNS),
+        ('dash-wrong', lambda b: 'sha-256-' + BAD256[7:], REFUSED),
+        ('dash-512-wrong', lambda b: 'sha-512-' + BAD512[7:], REFUSED),
+        ('vertical-tab-wrong', lambda b: 'x\x0b' + BAD256, REFUSED)]:
     name = 'm-' + case
     want[name] = result
     page += tag(name, make(text(name)))
