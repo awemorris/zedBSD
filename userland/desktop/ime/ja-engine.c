@@ -191,6 +191,8 @@ ja_core_open(
 	struct ja_core *core,
 	const struct ja_config *config)
 {
+	char chosen_path[1024];
+	int written;
 	int error;
 	bool split;
 
@@ -268,6 +270,24 @@ ja_core_open(
 		}
 	}
 
+	/* Opens the table-mode learning dictionary beside the existing user dictionary when a table is open. */
+	if (core->convert != NULL && config->user_dictionary != NULL) {
+		written = snprintf(chosen_path, sizeof(chosen_path), "%s.words", config->user_dictionary);
+		if (written < 0 || (size_t)written >= sizeof(chosen_path)) {
+			core->chosen_error = ENAMETOOLONG;
+		} else {
+			error = ja_user_open(&core->chosen_words, chosen_path);
+			core->chosen_error = error;
+			if (error == ENOMEM) {
+				/* Without memory for the table's choices, falls back to the dictionary path. */
+				ja_convert_free(core->convert);
+				core->convert = NULL;
+				ja_model_close(&core->model);
+				core->model_error = ENOMEM;
+			}
+		}
+	}
+
 	/* Succeeded: the engine rests with nothing composed, and learns. */
 	ja_romaji_reset(&core->romaji);
 	core->learning = true;
@@ -330,6 +350,8 @@ ja_core_close(
 	ja_model_close(&core->model);
 	ja_predict_index_free(&core->indexes[0]);
 	ja_predict_index_free(&core->indexes[1]);
+	if (core->chosen_words.slots != NULL)
+		ja_user_free(&core->chosen_words);
 	ja_user_free(&core->user);
 	ja_dict_free(&core->supplement);
 	ja_dict_free(&core->system);
@@ -740,6 +762,7 @@ ja_core_next_candidate(
 	segment->presses++;
 	segment->form = JA_FORM_NONE;
 	segment->unchosen = false;
+	segment->chosen = true;
 }
 
 /*
@@ -775,6 +798,7 @@ ja_core_select_on_page(
 	segment->selected = target;
 	segment->form = JA_FORM_NONE;
 	segment->unchosen = false;
+	segment->chosen = true;
 	return true;
 }
 
@@ -822,6 +846,7 @@ ja_core_next_page(
 	segment->selected = page * ENGINE_PAGE_SIZE;
 	segment->form = JA_FORM_NONE;
 	segment->unchosen = false;
+	segment->chosen = true;
 
 	/* Each move counts towards opening the window. */
 	segment->presses++;
@@ -912,6 +937,9 @@ ja_core_resize_focus(
 	ja_engine_fill_segment(core, text, core->focus, segment->start, new_end);
 	core->segment_count = engine_split_from(core, text, core->focus + 1U, new_end);
 	free(text);
+
+	/* Marks only the resized segment in focus as chosen; segments split to its right were not chosen. */
+	core->segments[core->focus].chosen = true;
 
 	/* Drops conversion scratch as soon as a secret-field resize finishes. */
 	if (!core->learning)
@@ -1578,6 +1606,7 @@ engine_fill_segment(
 	segment->form = JA_FORM_NONE;
 	segment->form_count = 0;
 	segment->unchosen = false;
+	segment->chosen = false;
 	ja_convert_left(core, index, &left, left_buffer);
 	ja_convert_candidates(core, text, source, &left, right, ENGINE_CANDIDATES_LIMIT, segment);
 

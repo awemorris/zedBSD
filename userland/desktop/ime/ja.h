@@ -308,6 +308,8 @@ struct ja_segment {
 	unsigned int form_count;
 	/* What it shows was left by taking a character, not chosen: it is not learned until chosen again. */
 	bool unchosen;
+	/* Whether the user changed this segment's candidate, form, or boundary since it was made. */
+	bool chosen;
 };
 
 /*
@@ -518,6 +520,7 @@ struct ja_core {
 	struct ja_dict supplement;
 	bool has_supplement;
 	struct ja_user user;
+	struct ja_user chosen_words;
 	struct ja_lexicon lexicon;
 	struct ja_model model;
 	struct ja_convert *convert;
@@ -554,6 +557,7 @@ struct ja_core {
 	int system_error;
 	int supplement_error;
 	int user_error;
+	int chosen_error;
 	int model_error;
 };
 

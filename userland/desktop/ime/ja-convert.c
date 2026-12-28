@@ -156,6 +156,7 @@ ja_convert_split(
 {
 	struct ja_convert *convert;
 	struct ja_lexicon dict_lexicon;
+	const struct ja_user *chosen;
 	size_t dict_count;
 	size_t table_count;
 	size_t count;
@@ -189,6 +190,11 @@ ja_convert_split(
 	dict_lexicon.user = NULL;
 	dict_count = ja_segment_split(&dict_lexicon, text, start, convert->dict_spans, JA_UNITS_MAX);
 
+	/* Uses the table-mode learning dictionary when it is open. */
+	chosen = NULL;
+	if (core->chosen_words.slots != NULL)
+		chosen = &core->chosen_words;
+
 	/* Produces the table split from start to the end of the reading. */
 	table_count = 0;
 	split_ok = ja_lattice_split(convert->lattice,
@@ -196,7 +202,7 @@ ja_convert_split(
 				    start,
 				    text->unit_count,
 				    left,
-				    NULL,
+				    chosen,
 				    convert->table_spans,
 				    &table_count);
 	if (!split_ok || table_count == 0U) {
@@ -488,6 +494,7 @@ ja_convert_candidates(
 	struct ja_convert *convert;
 	struct ja_lexicon dict_lexicon;
 	struct ja_segment *work;
+	const struct ja_user *chosen;
 	const struct ja_user_entry *learned;
 	const char *span_bytes;
 	const char *candidate;
@@ -503,6 +510,7 @@ ja_convert_candidates(
 	size_t flipped_length;
 	size_t first_length;
 	size_t target_pos;
+	size_t found;
 	size_t before;
 	size_t kept;
 	size_t i;
@@ -528,12 +536,42 @@ ja_convert_candidates(
 		return;
 	}
 
-	/* Mark-only spans stay on the dictionary candidate order and describe every candidate. */
+	/* Uses the table-mode learning dictionary when it is open. */
+	chosen = NULL;
+	if (core->chosen_words.slots != NULL)
+		chosen = &core->chosen_words;
+
+	/* Mark-only spans stay on the dictionary candidate order, with the newest learned mark first. */
 	if (source == JA_SPAN_DICTIONARY) {
 		ja_segment_candidates(&core->lexicon, text, segment);
 		half_length = convert_build_half(text, segment->start, segment->end, half, sizeof(half));
 		if (half_length != 0U)
 			(void)ja_segment_add_candidate(segment, half, half_length);
+
+		/* Puts the newest choice from the table's learning dictionary first for mark-only spans. */
+		if (chosen != NULL) {
+			span_bytes = text->bytes + text->offsets[segment->start];
+			span_length = text->offsets[segment->end] - text->offsets[segment->start];
+			learned = ja_user_find(chosen, span_bytes, span_length);
+			if (learned != NULL && learned->candidate_count != 0U) {
+				candidate = learned->candidates[0];
+				candidate_length = strlen(candidate);
+				if (candidate_length != 0U && candidate_length < IME_CANDIDATE_MAX) {
+					found = convert_find_candidate(segment, candidate, candidate_length);
+					if (found < segment->candidate_count) {
+						if (found > 0U)
+							convert_move_candidate(segment, found, 0U);
+					} else {
+						if (segment->candidate_count >= IME_CANDIDATES_MAX)
+							segment->candidate_count = IME_CANDIDATES_MAX - 1U;
+						before = segment->candidate_count;
+						added = ja_segment_add_candidate(segment, candidate, candidate_length);
+						if (added && segment->candidate_count > before && before > 0U)
+							convert_move_candidate(segment, before, 0U);
+					}
+				}
+			}
+		}
 
 		/* Keeps only the first candidate when the caller asked for one. */
 		if (limit == 1U && segment->candidate_count > 1U)
@@ -553,7 +591,7 @@ ja_convert_candidates(
 			      segment->end,
 			      left,
 			      right,
-			      NULL,
+			      chosen,
 			      limit,
 			      segment);
 
