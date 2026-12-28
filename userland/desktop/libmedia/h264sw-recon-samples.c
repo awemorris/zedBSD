@@ -36,8 +36,9 @@
 #define RECON_SCALE8_INTRA_Y 0U
 #define RECON_SCALE8_INTER_Y 1U
 
-/* The coded bits of the sixteen luma blocks. */
+/* The coded bits of the sixteen luma blocks and of the two chroma components. */
 #define RECON_CODED_LUMA 0xffffU
+#define RECON_CODED_CHROMA ((uint32_t)3U << H264SW_JOB_CHROMA)
 
 /* Forward declarations of the static functions. */
 static int recon_floor_div(int value, int divisor);
@@ -423,8 +424,9 @@ recon_samples_intra_chroma(
 		recon_put_block(dst, frame->stride[plane], pred, 8U);
 	}
 
-	/* Adds the DC and AC residual of both components. */
-	recon_samples_chroma_residual(dsp, picture, job, 1);
+	/* Adds the DC and AC residual of both components when either has levels. */
+	if ((job->coded & RECON_CODED_CHROMA) != 0U)
+		recon_samples_chroma_residual(dsp, picture, job, 1);
 }
 
 /* Adds the chroma residual of both components to the prediction already in the frame (8.5.4, 8.5.8, 8.5.11). */
@@ -572,11 +574,17 @@ recon_samples_inter(
 		}
 	}
 
-	/* Adds the luma residual. */
-	recon_samples_luma_residual(dsp, picture, job);
+	/* Skips both residual stages when no block has a non-zero coefficient. */
+	if (job->coded == 0U)
+		return;
 
-	/* Adds the chroma residual. */
-	recon_samples_chroma_residual(dsp, picture, job, 0);
+	/* Adds the luma residual when any luma block has levels. */
+	if ((job->coded & RECON_CODED_LUMA) != 0U)
+		recon_samples_luma_residual(dsp, picture, job);
+
+	/* Adds the chroma residual when either chroma component has levels. */
+	if ((job->coded & RECON_CODED_CHROMA) != 0U)
+		recon_samples_chroma_residual(dsp, picture, job, 0);
 }
 
 /*
