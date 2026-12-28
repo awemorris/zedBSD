@@ -1002,6 +1002,13 @@ void nvrtx_mmu_gr_entries_vram(uint8_t *entries, uint64_t physical, uint64_t pag
 void nvrtx_mmu_gr_entries_vram_kind(uint8_t *entries, uint64_t physical, uint64_t pages, uint32_t kind);
 void nvrtx_mmu_gr_entries_privileged(uint8_t *entries, uint64_t physical, uint64_t pages, int read_only);
 void nvrtx_mmu_gr_entries_system(uint8_t *entries, const uint64_t *pages, size_t count);
+void nvrtx_mmu_gr_entries_system_access(uint8_t *entries, const uint64_t *pages, size_t count, int privileged, int read_only);
+void nvrtx_mmu_gr_entries_vram_read_only(uint8_t *entries, uint64_t physical, uint64_t pages);
+size_t nvrtx_mmu_space_directories_bytes(uint64_t va_bytes);
+int nvrtx_mmu_space_directories(uint8_t *image, uint64_t block, uint64_t va_base, uint64_t va_bytes);
+size_t nvrtx_mmu_space_dir0_at(uint64_t va_base, uint64_t va_bytes, uint64_t va);
+void nvrtx_mmu_space_dir0_entry(uint8_t *entry, uint64_t table);
+size_t nvrtx_mmu_pte_at(uint64_t va);
 
 int nvrtx_vbios_walk(const uint8_t *rom, size_t size, struct nvrtx_vbios *vbios);
 int nvrtx_vbios_fwsec(const struct nvrtx_vbios *vbios, struct nvrtx_fwsec *fwsec);

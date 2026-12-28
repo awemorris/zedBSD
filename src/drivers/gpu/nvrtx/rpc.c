@@ -77,6 +77,15 @@
 #define RPC_STEP_US			10U
 
 /*
+ * The status in the parameters of the free call's answer, after the client,
+ * the parent and the object.
+ *
+ * Value referenced: NVIDIA open-gpu-kernel-modules 570.144
+ * src/common/sdk/nvidia/inc/nvos.h (NVOS00_PARAMETERS).
+ */
+#define RPC_FREE_STATUS_AT		12U
+
+/*
  * The firmware error report's fields: its kind, and its text of up to 256
  * bytes, shown whole: an exception's kind and the registers that tell it
  * stand at the end of the text.
@@ -367,6 +376,8 @@ nvrtx_rpc_wait_result(
 			gpu->rc_notices++;
 			gpu->rc_last_chid = nvrtx_get32(gpu->reply, RPC_ERROR_CHANNEL_AT);
 			gpu->rc_last_type = nvrtx_get32(gpu->reply, RPC_ERROR_TYPE_AT);
+			gpu->rc_last_fault = (uint64_t)nvrtx_get32(gpu->reply, RPC_ERROR_FAULT_HIGH_AT) << 32;
+			gpu->rc_last_fault |= nvrtx_get32(gpu->reply, RPC_ERROR_FAULT_LOW_AT);
 
 			/* The renderer loses the channel's session. */
 			if (gpu->channel_error != NULL)
@@ -829,6 +840,7 @@ rpc_free(
 	uint32_t object)
 {
 	size_t reply_length;
+	uint32_t status;
 	int error;
 
 	/* Builds the call and waits for its reply. */
@@ -836,6 +848,16 @@ rpc_free(
 	error = rpc_exchange(gpu, NVRTX_CALL_FREE, NVRTX_FREE_PARAMS_BYTES, &reply_length);
 	if (error != 0)
 		return error;
+
+	/* Records the status the parameters carry back (the object is taken as gone either way). */
+	if (reply_length >= NVRTX_FREE_PARAMS_BYTES) {
+		status = nvrtx_get32(gpu->reply, RPC_FREE_STATUS_AT);
+		gpu->free_answers++;
+		if (status != 0U) {
+			gpu->free_refusals++;
+			gpu->free_status = status;
+		}
+	}
 
 	/* Succeeded: the object is gone. */
 	return 0;

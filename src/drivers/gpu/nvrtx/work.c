@@ -38,6 +38,11 @@
  * mapped; the global context buffers, the page tables and the users' runs
  * stay the space's.  So work that never ends holds up its own channel only,
  * and the channel can be freed without the others.
+ *
+ * Asked for with nvrtx.spaces.test=1, a boot test (nvrtx_work_spaces_test())
+ * makes address spaces with tables of their own (space.c) and one channel in
+ * such a space, over the tables of the global context buffers every such
+ * space shares.
  */
 
 #include <stdbool.h>
@@ -171,6 +176,17 @@
  */
 #define WORK_BUFFER_UNRESTRICTED_MAP	11U
 
+/*
+ * The boot test of the spaces: how many it holds at once, and its temporary
+ * channel's number and handles, which no session, decoder or encoder has.
+ */
+#define WORK_SPACES_TEST_COUNT		64U
+#define WORK_TEST_CHID			15U
+#define WORK_TEST_HANDLE_CHANNEL	0xf1f000e0U
+#define WORK_TEST_HANDLE_THREED		0x970000e0U
+#define WORK_TEST_HANDLE_COMPUTE	0xc5c000e0U
+#define WORK_TEST_HANDLE_COPY		0xc5b500e0U
+
 /* How long the first fence and a free ring entry are waited for, and how often the CPU looks. */
 #define WORK_FIRST_FENCE_US		2000000U
 #define WORK_ENTRY_WAIT_US		2000000U
@@ -191,6 +207,13 @@ static int work_tables(struct nvrtx_gpu *gpu);
 static int work_space(struct nvrtx_gpu *gpu);
 static int work_session_arena(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel);
 static int work_session_region(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel);
+static int work_session_pages(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel, const uint64_t *pages);
+static int work_session_make(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel);
+static int work_spaces_many(struct nvrtx_gpu *gpu, unsigned *spaces_kept);
+static int work_spaces_channel(struct nvrtx_gpu *gpu, unsigned *spaces_kept, unsigned *channels_kept);
+static void work_spaces_fault(struct nvrtx_gpu *gpu, const struct nvrtx_work_channel *channel, uint32_t notices);
+static void work_spaces_drop(struct nvrtx_space *space, unsigned *spaces_kept);
+static uint64_t work_vram_free(struct nvrtx_gpu *gpu);
 static int work_channel(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel);
 static int work_objects(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel);
 static void work_copy_object(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel);
@@ -242,6 +265,7 @@ nvrtx_work_start(
 	driver->ring_va = WORK_RING_VA;
 	driver->semaphore_va = WORK_SEMAPHORE_VA;
 	driver->fences_va = WORK_FENCES_VA;
+	driver->space = &gpu->work.space;
 	driver->timed = gpu->work.timed;
 
 	/* The channel's context comes from the golden context. */
@@ -377,6 +401,12 @@ nvrtx_work_release(
 	/* Frees each buffer that was allocated. */
 	work_buffers_free(gpu, &work->driver);
 
+	/* Returns the shared tables, when they were made. */
+	if (work->shared_made != 0) {
+		nvrtx_bo_free(gpu, &work->shared);
+		work->shared_made = 0;
+	}
+
 	/* Returns the arena to the VRAM allocator. */
 	if (work->arena_made != 0) {
 		nvrtx_bo_free(gpu, &work->arena);
@@ -426,21 +456,10 @@ nvrtx_work_channel_open(
 	channel->handle_compute = WORK_SESSION_HANDLE_COMPUTE + number;
 	channel->handle_copy = WORK_SESSION_HANDLE_COPY + number;
 	channel->timed = gpu->work.timed;
+	channel->space = &gpu->work.space;
 
-	/* Its arena, its buffers and its region of the space. */
-	error = work_session_arena(gpu, channel);
-	if (error == 0)
-		error = work_buffers(gpu, channel);
-	if (error == 0)
-		error = work_session_region(gpu, channel);
-
-	/* The channel with its context and both classes, and its first fence. */
-	if (error == 0)
-		error = work_channel(gpu, channel);
-	if (error == 0)
-		error = work_objects(gpu, channel);
-	if (error == 0)
-		error = work_first(gpu, channel, false);
+	/* The channel with all it holds, up to its first submission. */
+	error = work_session_make(gpu, channel);
 	if (error != 0) {
 		nvrtx_stage_mark("channel %u: no session channel (%d)", (unsigned)chid, error);
 		(void)nvrtx_work_channel_close(gpu, channel);
@@ -479,7 +498,7 @@ nvrtx_work_channel_close(
 
 	/* Its region of the space: the entries cleared, the addresses given back. */
 	if (channel->region_made != 0) {
-		error = nvrtx_space_unmap(gpu, &gpu->work.space, channel->region, WORK_REGION_BYTES);
+		error = nvrtx_space_unmap(gpu, channel->space, channel->region, WORK_REGION_BYTES);
 		if (error != 0) {
 			nvrtx_stage_mark("channel %u: its region stayed mapped (%d); its memory stays", (unsigned)channel->chid, error);
 			return EBUSY;
@@ -814,6 +833,150 @@ nvrtx_work_clear(
 		return error;
 
 	/* Succeeded: the run reads as zero. */
+	return 0;
+}
+
+/*
+ * Makes the tables of the graphics context's global buffers that every space
+ * with tables of its own names, once: the first NVRTX_SPACE_SHARED_TABLES
+ * 2 MiB of the range, their tables one after another, the buffers privileged
+ * at the golden context's addresses (the access map read-only, the
+ * unrestricted one left out, as the work space maps them).  They stay until
+ * nvrtx_work_release().  Returns ENODEV before the work channel runs, ENOMEM,
+ * ERANGE for a buffer outside them, or the VRAM's error.
+ */
+int
+nvrtx_work_shared_tables(
+	struct nvrtx_gpu *gpu)
+{
+	struct nvrtx_gr_state *gr;
+	struct nvrtx_gr_buffer *buffer;
+	uint64_t va;
+	uint64_t size;
+	uint8_t *image;
+	size_t length;
+	size_t index;
+	size_t at;
+	int error;
+
+	/* Made once. */
+	if (gpu->work.shared_made != 0)
+		return 0;
+
+	/* The context buffers come from the golden context, the space from the work channel. */
+	if (gpu->work.ready == 0)
+		return ENODEV;
+
+	gr = &gpu->gr;
+	length = NVRTX_SPACE_SHARED_TABLES * NVRTX_GSP_PAGE_SIZE;
+
+	/* Their VRAM, and the entries in memory. */
+	error = nvrtx_bo_alloc(gpu, length, NVRTX_GSP_PAGE_SIZE, &gpu->work.shared);
+	if (error != 0)
+		return error;
+	image = kern_calloc(1U, length);
+	if (image == NULL) {
+		nvrtx_bo_free(gpu, &gpu->work.shared);
+		return ENOMEM;
+	}
+
+	/* Each global buffer's entries: the tables lie in page order, so an address's entry follows from its place in the range. */
+	error = 0;
+	for (index = 0U; error == 0 && index < gr->buffer_count; index++) {
+		buffer = &gr->buffers[index];
+		if (!buffer->global || buffer->buffer_id == WORK_BUFFER_UNRESTRICTED_MAP)
+			continue;
+		va = gr->virtual_address[index];
+		size = work_align(buffer->size, 12U);
+		if (va < NVRTX_WORK_VA_BASE || va + size > NVRTX_WORK_VA_DRIVER) {
+			error = ERANGE;
+			break;
+		}
+		at = (size_t)((va - NVRTX_WORK_VA_BASE) / NVRTX_GSP_PAGE_SIZE) * 8U;
+		nvrtx_mmu_gr_entries_privileged(image + at, gr->golden_physical[index], size / NVRTX_GSP_PAGE_SIZE, buffer->read_only);
+	}
+
+	/* Into the VRAM. */
+	if (error == 0)
+		error = nvrtx_vram_write(gpu, gpu->work.shared.vram, image, length);
+	kern_free(image);
+	if (error != 0) {
+		nvrtx_bo_free(gpu, &gpu->work.shared);
+		return error;
+	}
+
+	/* Succeeded: the spaces name them from now on. */
+	gpu->work.shared_made = 1;
+	return 0;
+}
+
+/*
+ * The boot test of the address spaces with tables of their own
+ * (nvrtx.spaces.test=1), after the work channel runs: makes the shared tables,
+ * holds WORK_SPACES_TEST_COUNT spaces at once and closes them, then runs a
+ * temporary channel's first fence in a space of its own with its ring and
+ * push buffers read-only.
+ *
+ * Each result is a line in the kernel log, then the GSP's answers to the
+ * frees, and whether the VRAM free and nothing kept are as before.  Returns
+ * 0 when all passed, EIO when one did not, or the shared tables' error.
+ */
+int
+nvrtx_work_spaces_test(
+	struct nvrtx_gpu *gpu)
+{
+	uint64_t before;
+	uint64_t after;
+	uint32_t answers;
+	uint32_t refusals;
+	unsigned spaces_kept;
+	unsigned channels_kept;
+	int many;
+	int one;
+	int same;
+	int error;
+
+	/* The tables every space shares, made once; what they take stays. */
+	error = nvrtx_work_shared_tables(gpu);
+	if (error != 0) {
+		nvrtx_stage_mark("spaces-test: no shared tables (%d): FAIL", error);
+		return error;
+	}
+
+	/* What is free, and what the GSP answered, before the test. */
+	before = work_vram_free(gpu);
+	answers = gpu->free_answers;
+	refusals = gpu->free_refusals;
+	spaces_kept = 0U;
+	channels_kept = 0U;
+
+	/* The two checks. */
+	many = work_spaces_many(gpu, &spaces_kept);
+	one = work_spaces_channel(gpu, &spaces_kept, &channels_kept);
+
+	/* The statuses the frees' answers carried. */
+	nvrtx_stage_mark("spaces-test (frees): %u of %u GSP answers not 0, last %08x",
+	    (unsigned)(gpu->free_refusals - refusals),
+	    (unsigned)(gpu->free_answers - answers),
+	    (unsigned)gpu->free_status);
+
+	/* Everything given back. */
+	after = work_vram_free(gpu);
+	same = 0;
+	if (after == before && spaces_kept == 0U && channels_kept == 0U)
+		same = 1;
+	nvrtx_stage_mark("spaces-test (after): VRAM %llu of %llu KiB free, kept %u+%u: %s",
+	    (unsigned long long)(after >> 10),
+	    (unsigned long long)(before >> 10),
+	    spaces_kept,
+	    channels_kept,
+	    same != 0 ? "PASS" : "FAIL");
+
+	/* Reports a test that did not pass. */
+	if (many != 0 || one != 0 || same == 0)
+		return EIO;
+
+	/* Succeeded: the spaces work on this GPU. */
 	return 0;
 }
 
@@ -1391,6 +1554,42 @@ work_session_arena(
 }
 
 /*
+ * Gives a channel whose number, handles and space are set all it holds: its
+ * arena, its buffers, its region of the space, the channel with its context
+ * and classes, and its first submission.  The caller closes it after an
+ * error.
+ */
+static int
+work_session_make(
+	struct nvrtx_gpu *gpu,
+	struct nvrtx_work_channel *channel)
+{
+	int error;
+
+	/* Its arena, its buffers and its region of the space. */
+	error = work_session_arena(gpu, channel);
+	if (error == 0)
+		error = work_buffers(gpu, channel);
+	if (error == 0)
+		error = work_session_region(gpu, channel);
+
+	/* The channel with its context and both classes, and its first fence. */
+	if (error == 0)
+		error = work_channel(gpu, channel);
+	if (error == 0)
+		error = work_objects(gpu, channel);
+	if (error == 0)
+		error = work_first(gpu, channel, false);
+
+	/* Reports the step that failed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the channel has its first work. */
+	return 0;
+}
+
+/*
  * Takes a session's channel's region of the space and maps it: its own
  * context buffers privileged from the region's start (the access map
  * read-only, the unrestricted one left out, as the space's tables map the
@@ -1401,7 +1600,6 @@ work_session_region(
 	struct nvrtx_gpu *gpu,
 	struct nvrtx_work_channel *channel)
 {
-	struct nvrtx_work_state *work;
 	struct nvrtx_gr_state *gr;
 	struct nvrtx_gr_buffer *buffer;
 	enum nvrtx_space_access access;
@@ -1414,11 +1612,10 @@ work_session_region(
 	unsigned page;
 	int error;
 
-	work = &gpu->work;
 	gr = &gpu->gr;
 
 	/* Takes 2 MiB of the space on its own boundary; a full space, or one that takes no new mapping, is reported. */
-	error = nvrtx_space_reserve(gpu, &work->space, WORK_REGION_BYTES, WORK_REGION_BYTES, &region);
+	error = nvrtx_space_reserve(gpu, channel->space, WORK_REGION_BYTES, WORK_REGION_BYTES, &region);
 	if (error != 0)
 		return error;
 
@@ -1445,7 +1642,7 @@ work_session_region(
 		access = NVRTX_SPACE_PRIVILEGED;
 		if (buffer->read_only)
 			access = NVRTX_SPACE_PRIVILEGED_READ_ONLY;
-		error = nvrtx_space_fill_vram(gpu, &work->space, channel->virtual_address[index], channel->physical[index], size, access);
+		error = nvrtx_space_fill_vram(gpu, channel->space, channel->virtual_address[index], channel->physical[index], size, access);
 		if (error != 0)
 			return error;
 	}
@@ -1461,11 +1658,55 @@ work_session_region(
 		pages[2U + page] = channel->fences.dma.device_address + (uint64_t)page * NVRTX_GSP_PAGE_SIZE;
 
 	/* Their coherent entries. */
-	error = nvrtx_space_fill_system(gpu, &work->space, channel->ring_va, pages, WORK_DRIVER_PAGES, NVRTX_SPACE_WRITE);
+	error = work_session_pages(gpu, channel, pages);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the channel reaches its buffers and pages. */
+	return 0;
+}
+
+/*
+ * Puts the entries of a session's channel's pages (the ring, the semaphore,
+ * the fences' push buffers, in this order) at their addresses.  A guarded
+ * channel's ring and push buffers are read-only to its work, which the CPU
+ * alone writes; the semaphore, which the host writes with the channel's own
+ * rights, and every page of another channel are written and read alike.
+ */
+static int
+work_session_pages(
+	struct nvrtx_gpu *gpu,
+	struct nvrtx_work_channel *channel,
+	const uint64_t *pages)
+{
+	int error;
+
+	/* All of them at once. */
+	if (channel->guarded == 0) {
+		error = nvrtx_space_fill_system(gpu, channel->space, channel->ring_va, pages, WORK_DRIVER_PAGES, NVRTX_SPACE_WRITE);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the pages are mapped. */
+		return 0;
+	}
+
+	/* The ring. */
+	error = nvrtx_space_fill_system(gpu, channel->space, channel->ring_va, pages, 1U, NVRTX_SPACE_READ_ONLY);
+	if (error != 0)
+		return error;
+
+	/* The semaphore. */
+	error = nvrtx_space_fill_system(gpu, channel->space, channel->semaphore_va, pages + 1U, 1U, NVRTX_SPACE_WRITE);
+	if (error != 0)
+		return error;
+
+	/* The fences' push buffers. */
+	error = nvrtx_space_fill_system(gpu, channel->space, channel->fences_va, pages + 2U, WORK_DRIVER_PAGES - 2U, NVRTX_SPACE_READ_ONLY);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the pages are mapped. */
 	return 0;
 }
 
@@ -1481,20 +1722,17 @@ work_channel(
 	struct nvrtx_gpu *gpu,
 	struct nvrtx_work_channel *channel)
 {
-	struct nvrtx_work_state *work;
 	struct nvrtx_channel_setup setup;
 	uint8_t *params;
 	uint8_t *instance;
 	int error;
-
-	work = &gpu->work;
 
 	/* The instance block names the space's tables. */
 	instance = kern_calloc(1U, NVRTX_INSTANCE_BYTES);
 	if (instance == NULL)
 		return ENOMEM;
 
-	nvrtx_mmu_instance(instance, work->space.root, WORK_VA_LIMIT);
+	nvrtx_mmu_instance(instance, channel->space->root, WORK_VA_LIMIT);
 	error = nvrtx_vram_write(gpu, channel->instance, instance, NVRTX_INSTANCE_BYTES);
 	kern_free(instance);
 	if (error != 0)
@@ -1504,7 +1742,7 @@ work_channel(
 	setup.ring_va = channel->ring_va;
 	setup.ring_entries = NVRTX_WORK_RING_ENTRIES;
 	setup.chid = channel->chid;
-	setup.space = work->space.handle;
+	setup.space = channel->space->handle;
 	setup.engine = NVRTX_ENGINE_GRAPHICS;
 	setup.privileged = 0U;
 	setup.instance = channel->instance;
@@ -1955,6 +2193,281 @@ work_semaphore_timer(
 
 	/* Succeeded: the timer in nanoseconds. */
 	return (high << 32) | low;
+}
+
+/*
+ * The spaces test's first check: WORK_SPACES_TEST_COUNT spaces held at once,
+ * each under a handle of its own, then all closed.  Counts in *spaces_kept
+ * those that could not be given back.
+ */
+static int
+work_spaces_many(
+	struct nvrtx_gpu *gpu,
+	unsigned *spaces_kept)
+{
+	struct nvrtx_space **spaces;
+	struct nvrtx_space *space;
+	uint64_t start;
+	uint64_t spent;
+	unsigned opened;
+	unsigned closed;
+	unsigned index;
+	int passed;
+	int error;
+
+	spaces = kern_calloc(WORK_SPACES_TEST_COUNT, sizeof(*spaces));
+	if (spaces == NULL) {
+		nvrtx_stage_mark("spaces-test (1): no memory: FAIL");
+		return ENOMEM;
+	}
+
+	/* Opens until one fails. */
+	start = nvrtx_now_us();
+	opened = 0U;
+	for (index = 0U; index < WORK_SPACES_TEST_COUNT; index++) {
+		space = kern_calloc(1U, sizeof(*space));
+		if (space == NULL)
+			break;
+		error = nvrtx_space_open(gpu, space, NVRTX_HANDLE_SESSION_SPACE + index);
+		if (error != 0) {
+			nvrtx_stage_mark("spaces-test (1): space %u not made (%d)", index, error);
+			work_spaces_drop(space, spaces_kept);
+			break;
+		}
+		spaces[index] = space;
+		opened++;
+	}
+
+	/* Closes every one that was made. */
+	closed = 0U;
+	for (index = 0U; index < opened; index++) {
+		error = nvrtx_space_close(gpu, spaces[index]);
+		if (error != 0) {
+			(*spaces_kept)++;
+			continue;
+		}
+		kern_free(spaces[index]);
+		closed++;
+	}
+	kern_free(spaces);
+
+	/* The result, with the time of the whole. */
+	spent = nvrtx_now_us() - start;
+	passed = 0;
+	if (opened == WORK_SPACES_TEST_COUNT && closed == opened)
+		passed = 1;
+	nvrtx_stage_mark("spaces-test (1): opened %u of %u, closed %u, %u ms: %s",
+	    opened,
+	    WORK_SPACES_TEST_COUNT,
+	    closed,
+	    (unsigned)(spent / 1000U),
+	    passed != 0 ? "PASS" : "FAIL");
+
+	/* Reports a count short. */
+	if (passed == 0)
+		return EIO;
+
+	/* Succeeded: the GPU holds them all. */
+	return 0;
+}
+
+/*
+ * The spaces test's second check: a temporary channel in a space of its own,
+ * whose ring and push buffers are read-only, and whether its first fence
+ * comes.  A channel whose fence did not come is stopped before it is freed,
+ * and what its fault reached is shown; one no stop takes off keeps its memory.
+ */
+static int
+work_spaces_channel(
+	struct nvrtx_gpu *gpu,
+	unsigned *spaces_kept,
+	unsigned *channels_kept)
+{
+	struct nvrtx_space *space;
+	struct nvrtx_work_channel *channel;
+	uint32_t notices;
+	uint32_t fence;
+	uint32_t semaphore;
+	int stopped;
+	int closed;
+	int error;
+
+	space = kern_calloc(1U, sizeof(*space));
+	channel = kern_calloc(1U, sizeof(*channel));
+	if (space == NULL || channel == NULL) {
+		kern_free(space);
+		kern_free(channel);
+		nvrtx_stage_mark("spaces-test (2): no memory: FAIL");
+		return ENOMEM;
+	}
+
+	/* The space, after the handles of the first check. */
+	error = nvrtx_space_open(gpu, space, NVRTX_HANDLE_SESSION_SPACE + WORK_SPACES_TEST_COUNT);
+	if (error != 0) {
+		nvrtx_stage_mark("spaces-test (2): no space (%d): FAIL", error);
+		work_spaces_drop(space, spaces_kept);
+		kern_free(channel);
+		return error;
+	}
+
+	/* The channel in it, guarded. */
+	(void)mutex_init(&channel->lock, LOCK_RANK_DEVICE, "nvrtx test channel");
+	channel->chid = WORK_TEST_CHID;
+	channel->handle_channel = WORK_TEST_HANDLE_CHANNEL;
+	channel->handle_threed = WORK_TEST_HANDLE_THREED;
+	channel->handle_compute = WORK_TEST_HANDLE_COMPUTE;
+	channel->handle_copy = WORK_TEST_HANDLE_COPY;
+	channel->space = space;
+	channel->guarded = 1;
+	notices = gpu->rc_notices;
+	error = work_session_make(gpu, channel);
+
+	/* Its first fence, which the host releases into the semaphore. */
+	fence = 0U;
+	if (error == 0) {
+		fence = channel->fence;
+		error = nvrtx_work_channel_wait(channel, fence, WORK_FIRST_FENCE_US);
+	}
+	semaphore = 0U;
+	if (fence != 0U)
+		semaphore = work_semaphore(channel);
+	nvrtx_stage_mark("spaces-test (2): fence %u, semaphore %08x (%d): %s",
+	    (unsigned)fence,
+	    (unsigned)semaphore,
+	    error,
+	    error == 0 ? "PASS" : "FAIL");
+
+	/* A channel the GPU may still run is stopped first. */
+	if (error != 0 && channel->channel_made != 0) {
+		stopped = nvrtx_work_channel_stop(gpu, channel);
+		if (stopped != 0)
+			channel->kept = 1;
+
+		/* The stop read the GSP's report of the fault, if there was one. */
+		work_spaces_fault(gpu, channel, notices);
+	}
+
+	/* The channel, then the space, each given back once nothing holds it. */
+	closed = nvrtx_work_channel_close(gpu, channel);
+	if (closed == 0)
+		kern_free(channel);
+	else
+		(*channels_kept)++;
+	closed = nvrtx_space_close(gpu, space);
+	if (closed == 0)
+		kern_free(space);
+	else
+		(*spaces_kept)++;
+
+	/* Reports a fence that did not come. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the GPU runs a channel whose pages are guarded. */
+	return 0;
+}
+
+/*
+ * Shows what the address of the test channel's fault belongs to, in two
+ * lines: the channel's page or context buffer that holds it, then where that
+ * run lies and the entry the space's table has for the address (0 when it has
+ * none).  notices is the count of the GSP's reports before the channel ran.
+ */
+static void
+work_spaces_fault(
+	struct nvrtx_gpu *gpu,
+	const struct nvrtx_work_channel *channel,
+	uint32_t notices)
+{
+	static const char *const names[WORK_DRIVER_PAGES] = { "ring", "semaphore" };
+	const struct nvrtx_gr_buffer *buffer;
+	const char *name;
+	uint64_t fault;
+	uint64_t base;
+	uint64_t size;
+	uint32_t entry[2];
+	size_t table;
+	size_t index;
+
+	/* Nothing to show without a report on this channel. */
+	if (gpu->rc_notices == notices || gpu->rc_last_chid != channel->chid) {
+		nvrtx_stage_mark("spaces-test (2): no fault reported");
+		return;
+	}
+
+	/* One of the channel's own pages; an address below them wraps to a large index. */
+	fault = gpu->rc_last_fault;
+	name = "no run";
+	base = 0U;
+	size = 0U;
+	index = (size_t)((fault - channel->ring_va) / NVRTX_GSP_PAGE_SIZE);
+	if (index < WORK_DRIVER_PAGES) {
+		name = "fences' push buffers";
+		if (names[index] != NULL)
+			name = names[index];
+		base = channel->ring_va + index * NVRTX_GSP_PAGE_SIZE;
+		size = NVRTX_GSP_PAGE_SIZE;
+	}
+
+	/* Or a context buffer, its own or one every space shares. */
+	for (index = 0U; size == 0U && index < gpu->gr.buffer_count; index++) {
+		buffer = &gpu->gr.buffers[index];
+		if (fault - channel->virtual_address[index] >= work_align(buffer->size, 12U))
+			continue;
+		name = "own context buffer";
+		if (buffer->global)
+			name = "shared context buffer";
+		base = channel->virtual_address[index];
+		size = work_align(buffer->size, 12U);
+	}
+
+	/* The entry itself; the test alone uses the space, so its tables stand still. */
+	entry[0] = 0U;
+	entry[1] = 0U;
+	table = (size_t)((fault - NVRTX_WORK_VA_BASE) / NVRTX_MMU_RANGE_BYTES);
+	if (table < NVRTX_SPACE_TABLES && channel->space->table[table] != 0U) {
+		(void)nvrtx_vram_read32(gpu, channel->space->table[table] + nvrtx_mmu_pte_at(fault), &entry[0]);
+		(void)nvrtx_vram_read32(gpu, channel->space->table[table] + nvrtx_mmu_pte_at(fault) + 4U, &entry[1]);
+	}
+
+	/* The two lines. */
+	nvrtx_stage_mark("spaces-test (2): fault %llx in %s", (unsigned long long)fault, name);
+	nvrtx_stage_mark("spaces-test (2): run %llx+%llx, entry %08x%08x",
+	    (unsigned long long)base,
+	    (unsigned long long)size,
+	    (unsigned)entry[1],
+	    (unsigned)entry[0]);
+}
+
+/* Gives back the record of a space that was not made, unless the GPU or the resource manager may still use what it holds. */
+static void
+work_spaces_drop(
+	struct nvrtx_space *space,
+	unsigned *spaces_kept)
+{
+	/* A record holding VRAM stays for good. */
+	if (space->directories_made != 0) {
+		(*spaces_kept)++;
+		return;
+	}
+
+	kern_free(space);
+}
+
+/* Reports the bytes of the VRAM allocator that are free. */
+static uint64_t
+work_vram_free(
+	struct nvrtx_gpu *gpu)
+{
+	uint64_t bytes;
+
+	/* Read under the allocator's lock. */
+	mutex_lock(&gpu->memory_state.lock);
+	bytes = gpu->memory_state.vram.free_bytes;
+	mutex_unlock(&gpu->memory_state.lock);
+
+	/* Succeeded: what is free now. */
+	return bytes;
 }
 
 /* Rounds a value up to a power-of-two boundary given as its log 2. */

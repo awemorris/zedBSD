@@ -14,8 +14,10 @@
  * points at the 4 KiB-page table, and that table of 512 entries (bits
  * 20:12).  The driver's address space is small: one table covers 2 MiB, so
  * the five pages are built in memory here and copied into the VRAM by the
- * caller.  The instance block of a channel names the root; this file writes
- * that part of it too.  Nothing here touches the hardware.
+ * caller.  A space with a table of its own for each 2 MiB gets its upper
+ * levels built here, and the entry that names a table one at a time.  The
+ * instance block of a channel names the root; this file writes that part of
+ * it too.  Nothing here touches the hardware.
  */
 
 #include <stddef.h>
@@ -132,6 +134,7 @@
 #define MMU_BLOCK_ALIGN			0x100000ULL
 
 static void mmu_clear(uint8_t *bytes, size_t length);
+static uint64_t mmu_directory_entry(uint64_t address);
 static int mmu_region_usable(const uint8_t *static_info, size_t at);
 static int mmu_gr_range_valid(uint64_t va_base, uint64_t va_bytes);
 static size_t mmu_gr_dir0_at(uint64_t tables, uint64_t directory);
@@ -641,6 +644,27 @@ nvrtx_mmu_gr_entries_vram(
 }
 
 /*
+ * Writes the entries of a run of VRAM pages that work may only read, one
+ * after another: each a valid VRAM page that is not privileged and is
+ * read-only; entries is pages * 8 bytes long.
+ */
+void
+nvrtx_mmu_gr_entries_vram_read_only(
+	uint8_t *entries,
+	uint64_t physical,
+	uint64_t pages)
+{
+	uint64_t page;
+	uint64_t entry;
+
+	/* Writes each page's entry. */
+	for (page = 0U; page < pages; page++) {
+		entry = ((physical + page * NVRTX_GSP_PAGE_SIZE) >> MMU_ADDRESS_SHIFT) | MMU_PTE_VALID | MMU_PTE_READ_ONLY;
+		nvrtx_put64(entries, (size_t)page * 8U, entry);
+	}
+}
+
+/*
  * Writes the entries of a run of VRAM pages for work of a memory kind
  * (NVRTX_MMU_KIND_*), one after another, as nvrtx_mmu_gr_entries_vram()
  * does otherwise; entries is pages * 8 bytes long.
@@ -704,14 +728,172 @@ nvrtx_mmu_gr_entries_system(
 	const uint64_t *pages,
 	size_t count)
 {
+	/* Neither privileged nor read-only. */
+	nvrtx_mmu_gr_entries_system_access(entries, pages, count, 0, 0);
+}
+
+/*
+ * Writes the entries of system-memory pages, one after another: each a
+ * valid, coherent, volatile system-memory page, privileged when asked and
+ * read-only when asked; entries is count * 8 bytes long.
+ */
+void
+nvrtx_mmu_gr_entries_system_access(
+	uint8_t *entries,
+	const uint64_t *pages,
+	size_t count,
+	int privileged,
+	int read_only)
+{
+	uint64_t flags;
 	uint64_t entry;
 	size_t index;
 
+	/* A coherent system page, with the limits asked. */
+	flags = MMU_PTE_VALID | MMU_PTE_SYSTEM | MMU_PTE_VOLATILE;
+	if (privileged)
+		flags |= MMU_PTE_PRIVILEGED;
+	if (read_only)
+		flags |= MMU_PTE_READ_ONLY;
+
 	/* Writes each page's entry. */
 	for (index = 0U; index < count; index++) {
-		entry = (pages[index] >> MMU_ADDRESS_SHIFT) | MMU_PTE_VALID | MMU_PTE_SYSTEM | MMU_PTE_VOLATILE;
+		entry = (pages[index] >> MMU_ADDRESS_SHIFT) | flags;
 		nvrtx_put64(entries, index * 8U, entry);
 	}
+}
+
+/*
+ * Reports how many bytes the upper levels of a space with a table of its
+ * own for each 2 MiB take for a range: the root and the two upper
+ * directories, then one double-entry directory for each 512 MiB.
+ */
+size_t
+nvrtx_mmu_space_directories_bytes(
+	uint64_t va_bytes)
+{
+	size_t directories;
+
+	/* One double-entry directory for each 512 MiB, or part of one. */
+	directories = (size_t)((va_bytes + MMU_GR_DIRECTORY1_SPAN - 1U) / MMU_GR_DIRECTORY1_SPAN);
+
+	/* Reports the length of the image. */
+	return MMU_DIR0_AT + directories * NVRTX_GSP_PAGE_SIZE;
+}
+
+/*
+ * Builds the upper levels of an address space whose 2 MiB each have a table
+ * of their own, made later.
+ *
+ * The root, the two upper directories and one double-entry directory for
+ * each 512 MiB of the range lie in this order in the VRAM at block; every
+ * double entry starts invalid (nvrtx_mmu_space_dir0_entry() names a table
+ * in one).  The image is nvrtx_mmu_space_directories_bytes() long.  Returns
+ * EINVAL for a range the tables cannot hold (see mmu_gr_range_valid()).
+ */
+int
+nvrtx_mmu_space_directories(
+	uint8_t *image,
+	uint64_t block,
+	uint64_t va_base,
+	uint64_t va_bytes)
+{
+	uint64_t entry;
+	uint64_t directory;
+	uint64_t directories;
+	size_t at;
+	int valid;
+
+	/* The range must suit the tables. */
+	valid = mmu_gr_range_valid(va_base, va_bytes);
+	if (!valid)
+		return EINVAL;
+
+	/* Starts with every entry invalid. */
+	mmu_clear(image, nvrtx_mmu_space_directories_bytes(va_bytes));
+
+	/* The root points at the second directory, which points at the first. */
+	entry = mmu_directory_entry(block + MMU_DIR2_AT);
+	nvrtx_put64(image, MMU_ROOT_AT + ((va_base >> 47) & 0x3U) * 8U, entry);
+	entry = mmu_directory_entry(block + MMU_DIR1_AT);
+	nvrtx_put64(image, MMU_DIR2_AT + ((va_base >> 38) & 0x1ffU) * 8U, entry);
+
+	/* The first directory points at each 512 MiB's double-entry directory. */
+	directories = (va_bytes + MMU_GR_DIRECTORY1_SPAN - 1U) / MMU_GR_DIRECTORY1_SPAN;
+	for (directory = 0U; directory < directories; directory++) {
+		at = MMU_DIR0_AT + (size_t)directory * NVRTX_GSP_PAGE_SIZE;
+		entry = mmu_directory_entry(block + at);
+		nvrtx_put64(image, MMU_DIR1_AT + (size_t)(((va_base >> 29) + directory) & 0x1ffU) * 8U, entry);
+	}
+
+	/* Succeeded: the upper levels cover the range. */
+	return 0;
+}
+
+/*
+ * Reports where the double entry of an address's 2 MiB lies in the upper
+ * levels nvrtx_mmu_space_directories() builds, or 0 for an address outside
+ * the range (the root lies at offset 0, so 0 is never an entry's place).
+ */
+size_t
+nvrtx_mmu_space_dir0_at(
+	uint64_t va_base,
+	uint64_t va_bytes,
+	uint64_t va)
+{
+	uint64_t directory;
+	int valid;
+
+	/* The range must suit the tables, and hold the address. */
+	valid = mmu_gr_range_valid(va_base, va_bytes);
+	if (!valid)
+		return 0U;
+	if (va < va_base || va - va_base >= va_bytes)
+		return 0U;
+
+	/* The 512 MiB's directory, then the 2 MiB's entry of 16 bytes in it. */
+	directory = (va >> 29) - (va_base >> 29);
+	return MMU_DIR0_AT + (size_t)directory * NVRTX_GSP_PAGE_SIZE + (size_t)((va >> 21) & 0xffU) * 16U;
+}
+
+/*
+ * Builds the double entry that names a 2 MiB's table of 4 KiB pages in the
+ * VRAM: its lower half (64 KiB pages) stays invalid.  entry is 16 bytes long.
+ *
+ * Procedure referenced: Linux v6.19
+ * drivers/gpu/drm/nouveau/nvkm/subdev/mmu/vmmgp100.c (gp100_vmm_pd0_pde).
+ */
+void
+nvrtx_mmu_space_dir0_entry(
+	uint8_t *entry,
+	uint64_t table)
+{
+	uint64_t pointer;
+
+	/* The lower half is invalid, the upper names the table. */
+	pointer = mmu_directory_entry(table);
+	nvrtx_put64(entry, 0U, 0U);
+	nvrtx_put64(entry, 8U, pointer);
+}
+
+/*
+ * Reports where the entry of an address's page lies in its 2 MiB's table.
+ */
+size_t
+nvrtx_mmu_pte_at(
+	uint64_t va)
+{
+	/* Succeeded: bits 20:12 of the address count the entry of 8 bytes. */
+	return (size_t)((va >> 12) & 0x1ffU) * 8U;
+}
+
+/* Encodes a directory entry that points at a page of the tables in the VRAM. */
+static uint64_t
+mmu_directory_entry(
+	uint64_t address)
+{
+	/* The address in the entry's address field, and the VRAM target. */
+	return (address >> MMU_ADDRESS_SHIFT) | MMU_PDE_VRAM;
 }
 
 /* Clears a range of bytes. */
