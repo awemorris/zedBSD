@@ -332,6 +332,7 @@ struct ssh_engine {
 	unsigned height;
 	struct ssh_buf modes;
 	struct ssh_buf command;
+	int subsystem;
 	struct ssh_channels channels;
 	struct ssh_channel *channel;
 	enum engine_reply_kind replies[ENGINE_REPLIES_MAX];
@@ -1632,6 +1633,7 @@ engine_check_options(
 	const struct ssh_engine_options *options)
 {
 	size_t length;
+	size_t index;
 
 	/* The user must be named, within the protocol's limit. */
 	if (options == NULL || options->user == NULL)
@@ -1662,6 +1664,18 @@ engine_check_options(
 		return EINVAL;
 	if (options->modes_size > 0 && options->modes == NULL)
 		return EINVAL;
+
+	/* A subsystem needs a session without a terminal, and a name that may go in its request. */
+	if (options->subsystem) {
+		if (!options->session || options->pty)
+			return EINVAL;
+		if (options->command_size == 0 || options->command_size > SSH_CHANNEL_ENV_NAME_MAX)
+			return EINVAL;
+		for (index = 0; index < options->command_size; index++) {
+			if (options->command[index] < 0x21U || options->command[index] > 0x7eU)
+				return EINVAL;
+		}
+	}
 
 	/* X11 forwarding needs the session it is asked on, and its cookie in hexadecimal. */
 	if (options->x11) {
@@ -1731,7 +1745,8 @@ engine_copy_options(
 	if (error != 0)
 		return error;
 
-	/* The command, or none for the shell. */
+	/* The command, or none for the shell; with subsystem it is the subsystem's name. */
+	engine->subsystem = options->subsystem;
 	if (options->command_size > 0) {
 		ssh_buf_put_bytes(&engine->command, options->command, options->command_size);
 		error = ssh_buf_error(&engine->command);
@@ -2453,6 +2468,7 @@ static int
 engine_opened(
 	struct ssh_engine *engine)
 {
+	char name[SSH_CHANNEL_ENV_NAME_MAX + 1];
 	int error;
 
 	/* Asks for a terminal of the type, size and modes given (RFC 4254 6.2). */
@@ -2485,9 +2501,13 @@ engine_opened(
 			return error;
 	}
 
-	/* Starts the command, or the shell when there is none (RFC 4254 6.5). */
+	/* Starts the subsystem or the command, or the shell when there is neither (RFC 4254 6.5). */
 	ssh_buf_reset(&engine->out);
-	if (engine->command.size > 0) {
+	if (engine->subsystem) {
+		memcpy(name, engine->command.data, engine->command.size);
+		name[engine->command.size] = '\0';
+		ssh_channel_put_subsystem(engine->channel, name, &engine->out);
+	} else if (engine->command.size > 0) {
 		ssh_channel_put_exec(engine->channel, engine->command.data, engine->command.size, &engine->out);
 	} else {
 		ssh_channel_put_shell(engine->channel, &engine->out);
@@ -2786,9 +2806,11 @@ engine_take_reply(
 		return 0;
 	}
 
-	/* A refused shell or command ends the session: the channel is closed. */
+	/* A refused subsystem, shell or command ends the session: the channel is closed. */
 	if (!success) {
-		if (engine->command.size > 0) {
+		if (engine->subsystem) {
+			engine_copy_text(engine->session_reason, sizeof(engine->session_reason), "subsystem request failed");
+		} else if (engine->command.size > 0) {
 			engine_copy_text(engine->session_reason, sizeof(engine->session_reason), "exec request failed");
 		} else {
 			engine_copy_text(engine->session_reason, sizeof(engine->session_reason), "shell request failed");

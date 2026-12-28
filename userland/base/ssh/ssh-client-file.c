@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pwd.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +27,34 @@
 /* The terminal of the process, where questions are asked. */
 #define CLIENT_TERMINAL		"/dev/tty"
 
+/* How many signals are caught while a question waits for its answer. */
+#define CLIENT_ASK_SIGNALS	7U
+
+/* The place of SIGTTOU in that list. */
+#define CLIENT_ASK_TTOU		6U
+
+/*
+ * The signals caught while a question waits for its answer, so that the
+ * terminal gets its echo back before they act: the ones that end the
+ * program and the job control stops.
+ */
+static const int client_ask_signals[CLIENT_ASK_SIGNALS] = {
+	SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU
+};
+
+/*
+ * Which of client_ask_signals arrived while a question waited, by its
+ * place in that list.  ssh_client_ask clears it before each try, and only
+ * client_ask_handler sets it.
+ */
+static volatile sig_atomic_t client_ask_arrived[CLIENT_ASK_SIGNALS];
+
 static int client_copy(char *out, size_t capacity, const char *first, const char *second);
+static int client_ask_once(int descriptor, const char *prompt, int echo, char *out, size_t capacity);
+static void client_ask_catch(struct sigaction *saved, int *caught);
+static void client_ask_release(const struct sigaction *saved, const int *caught);
+static void client_ask_handler(int number);
+static int client_ask_signalled(void);
 static int client_read_line(int descriptor, char *out, size_t capacity);
 
 /*
@@ -201,6 +229,11 @@ ssh_client_log(
 
 /*
  * Asks the user on the controlling terminal.
+ *
+ * A signal that comes while the answer is waited for does not act until
+ * the terminal is as it was: the handlers found are put back, what was
+ * typed so far is wiped and the signal is raised again.  A program that
+ * was only stopped asks again once it goes on.
  */
 int
 ssh_client_ask(
@@ -209,11 +242,12 @@ ssh_client_ask(
 	char *out,
 	size_t capacity)
 {
-	struct termios saved;
-	struct termios quiet;
-	ssize_t written;
+	struct sigaction saved[CLIENT_ASK_SIGNALS];
+	int caught[CLIENT_ASK_SIGNALS];
+	unsigned index;
 	int descriptor;
-	int status;
+	int signalled;
+	int ended;
 	int error;
 
 	/* Opens the terminal of the process; without one nobody can be asked. */
@@ -221,42 +255,40 @@ ssh_client_ask(
 	if (descriptor < 0)
 		return ENXIO;
 
-	/* Shows the question. */
-	written = write(descriptor, prompt, strlen(prompt));
-	if (written < 0) {
-		error = errno;
-		close(descriptor);
-		return error;
-	}
+	/* Asks, and asks again after a stop. */
+	for (;;) {
+		/* Asks once with the signals caught. */
+		for (index = 0; index < CLIENT_ASK_SIGNALS; index++)
+			client_ask_arrived[index] = 0;
+		client_ask_catch(saved, caught);
+		error = client_ask_once(descriptor, prompt, echo, out, capacity);
+		client_ask_release(saved, caught);
 
-	/* Turns the echo off for a secret answer, keeping the settings to put back. */
-	if (!echo) {
-		status = tcgetattr(descriptor, &saved);
-		if (status != 0) {
-			error = errno;
-			close(descriptor);
-			return error;
+		/* Is done when no signal came. */
+		signalled = client_ask_signalled();
+		if (!signalled)
+			break;
+
+		/* Wipes what was typed, then lets each signal act as it would have. */
+		ssh_wipe(out, capacity);
+		ended = 0;
+		for (index = 0; index < CLIENT_ASK_SIGNALS; index++) {
+			if (!client_ask_arrived[index])
+				continue;
+
+			/* Any signal but a stop gives up the question when the program goes on after it. */
+			if (client_ask_signals[index] != SIGTSTP &&
+			    client_ask_signals[index] != SIGTTIN &&
+			    client_ask_signals[index] != SIGTTOU)
+				ended = 1;
+			(void)raise(client_ask_signals[index]);
 		}
 
-		/* Builds the settings without echo from the saved ones. */
-		quiet = saved;
-		quiet.c_lflag &= ~(tcflag_t)ECHO;
-		status = tcsetattr(descriptor, TCSAFLUSH, &quiet);
-		if (status != 0) {
-			error = errno;
-			close(descriptor);
-			return error;
+		/* Reports a question a signal ended. */
+		if (ended) {
+			error = EINTR;
+			break;
 		}
-	}
-
-	/* Reads the answer. */
-	error = client_read_line(descriptor, out, capacity);
-
-	/* Puts the echo back and ends the line the user could not see. */
-	if (!echo) {
-		(void)tcsetattr(descriptor, TCSAFLUSH, &saved);
-		written = write(descriptor, "\n", 1);
-		(void)written;
 	}
 
 	/* Closes the terminal. */
@@ -326,8 +358,165 @@ client_copy(
 }
 
 /*
+ * Shows prompt on the terminal and reads the answer into out, with the
+ * echo off when echo is 0.  The terminal gets its settings back on every
+ * way out.  Returns 0, EINTR (a caught signal came), EMSGSIZE or the
+ * error of the system.
+ */
+static int
+client_ask_once(
+	int descriptor,
+	const char *prompt,
+	int echo,
+	char *out,
+	size_t capacity)
+{
+	struct termios saved;
+	struct termios quiet;
+	ssize_t written;
+	int quieted;
+	int status;
+	int error;
+
+	/* Shows the question. */
+	error = 0;
+	quieted = 0;
+	written = write(descriptor, prompt, strlen(prompt));
+	if (written < 0)
+		error = errno;
+
+	/* Turns the echo off for a secret answer, keeping the settings to put back. */
+	if (error == 0 && !echo) {
+		status = tcgetattr(descriptor, &saved);
+		if (status == 0) {
+			quiet = saved;
+			quiet.c_lflag &= ~(tcflag_t)ECHO;
+			status = tcsetattr(descriptor, TCSAFLUSH, &quiet);
+		}
+
+		/* A terminal that keeps echoing is not asked for a secret. */
+		if (status != 0)
+			error = errno;
+		else
+			quieted = 1;
+	}
+
+	/* Reads the answer. */
+	if (error == 0)
+		error = client_read_line(descriptor, out, capacity);
+
+	/* Puts the echo back and ends the line the user could not see. */
+	if (quieted) {
+		for (;;) {
+			status = tcsetattr(descriptor, TCSAFLUSH, &saved);
+			if (status == 0 || errno != EINTR)
+				break;
+
+			/* A program in the background cannot set the terminal until it is continued. */
+			if (client_ask_arrived[CLIENT_ASK_TTOU])
+				break;
+		}
+
+		/* Ends the line. */
+		written = write(descriptor, "\n", 1);
+		(void)written;
+	}
+
+	/* Reports a question that was not answered. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: out holds the answer. */
+	return 0;
+}
+
+/*
+ * Installs client_ask_handler for each of client_ask_signals that is not
+ * ignored, noting in saved what was there and in caught which were taken.
+ * The handler does not restart the read it interrupts.
+ */
+static void
+client_ask_catch(
+	struct sigaction *saved,
+	int *caught)
+{
+	struct sigaction action;
+	unsigned index;
+	int status;
+
+	/* The handler only notes the signal. */
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = client_ask_handler;
+	sigemptyset(&action.sa_mask);
+	action.sa_flags = 0;
+
+	/* Takes each signal the program was not started to ignore. */
+	for (index = 0; index < CLIENT_ASK_SIGNALS; index++) {
+		caught[index] = 0;
+		status = sigaction(client_ask_signals[index], NULL, &saved[index]);
+		if (status != 0 || saved[index].sa_handler == SIG_IGN)
+			continue;
+		status = sigaction(client_ask_signals[index], &action, NULL);
+		if (status == 0)
+			caught[index] = 1;
+	}
+}
+
+/*
+ * Puts back what client_ask_catch replaced.
+ */
+static void
+client_ask_release(
+	const struct sigaction *saved,
+	const int *caught)
+{
+	unsigned index;
+
+	/* Restores each signal that was taken. */
+	for (index = 0; index < CLIENT_ASK_SIGNALS; index++) {
+		if (caught[index])
+			(void)sigaction(client_ask_signals[index], &saved[index], NULL);
+	}
+}
+
+/*
+ * Notes that a signal of client_ask_signals arrived.
+ */
+static void
+client_ask_handler(
+	int number)
+{
+	unsigned index;
+
+	/* Marks the signal's place in the list. */
+	for (index = 0; index < CLIENT_ASK_SIGNALS; index++) {
+		if (client_ask_signals[index] == number)
+			client_ask_arrived[index] = 1;
+	}
+}
+
+/*
+ * Reports whether a caught signal arrived.
+ */
+static int
+client_ask_signalled(void)
+{
+	unsigned index;
+
+	/* Looks for any mark. */
+	for (index = 0; index < CLIENT_ASK_SIGNALS; index++) {
+		if (client_ask_arrived[index])
+			return 1;
+	}
+
+	/* None came. */
+	return 0;
+}
+
+/*
  * Reads one line from the terminal into out, without its LF; a line that
- * does not fit is read to its end and refused.
+ * does not fit is read to its end and refused.  A caught signal stops the
+ * reading (EINTR).
  */
 static int
 client_read_line(
@@ -338,15 +527,23 @@ client_read_line(
 	char byte;
 	ssize_t count;
 	size_t length;
+	int signalled;
 	int too_long;
 
 	/* Reads byte by byte up to the end of the line. */
 	length = 0;
 	too_long = 0;
 	for (;;) {
+		/* Stops for a signal that is waiting to act. */
+		signalled = client_ask_signalled();
+		if (signalled) {
+			ssh_wipe(out, capacity);
+			return EINTR;
+		}
+
 		count = read(descriptor, &byte, 1);
 
-		/* Retries a read that a signal cut short; the end of input ends the line. */
+		/* Takes a read a signal cut short again, from the check above; the end of input ends the line. */
 		if (count < 0 && errno == EINTR)
 			continue;
 		if (count <= 0)
