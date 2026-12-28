@@ -39,6 +39,13 @@
  * failures have taken their time or the disk refuses every write
  * (buf_write_left()), and what is still dirty is then given up
  * (buf_discard_dirty()).
+ *
+ * A journal may set lines of its disk aside (buf_reserve_open()), so that
+ * its metadata goes on when memory is refused.  A thread that entered the
+ * reserve takes one only then; the line is an ordinary line of the disk in
+ * the same hash, so a block still has one copy.  It is never taken over or
+ * reclaimed, and it goes back to the reserve as soon as only the cache holds
+ * it and it is clean, unpinned and not being written.  No view keeps it.
  */
 
 #include "kern/backing-claim.h"
@@ -228,6 +235,24 @@ struct buf_cluster {
 };
 
 /*
+ * The lines a journal set aside of one leaf disk (buf_reserve_open()).
+ *
+ * Each line is a header and a page of kernel memory.  A line is on the free
+ * list of its share, linked by b_hash_next, or in the cache; busy counts the
+ * lines of a share that are away.  Once closing, the last line to return
+ * frees them all and the reserve.  The cache lock guards everything but the
+ * disk, which does not change.
+ */
+struct buf_reserve {
+	struct disk *disk;
+	struct buf *free[BUF_RESERVE_SHARES];
+	unsigned busy[BUF_RESERVE_SHARES];
+	unsigned closing;
+	/* Waiters for a line to return; guarded by the cache lock. */
+	struct wait_queue returned;
+};
+
+/*
  * What one pass of a sync carries from line to line: the leaf disk, the
  * sync's tries (NULL for a plain sync), the time its failed lines took
  * (in tries, or in alone_failing without them), the block after the first
@@ -306,6 +331,10 @@ struct thread;
  * XXX: 説明を入れる。
  */
 static struct spinlock cache_lock;
+
+/* The writes past the cache under way, and the threads they keep from a line (both under cache_lock). */
+static struct buf_direct *direct_writes;
+static struct wait_queue direct_ended;
 
 /*
  * XXX: 説明を入れる。
@@ -462,6 +491,11 @@ static volatile uint64_t stat_write_bios;
  */
 static volatile uint64_t stat_evictions;
 
+#ifndef KERN_TEST_CHECKPOINTS
+/* Whether an empty reserve share was logged: once for the life of the system. */
+static atomic_uint_t reserve_exhausted;
+#endif
+
 /* Counts hard-cap admission and physical allocation failures independently. */
 static volatile uint64_t stat_capacity_failures;
 static volatile uint64_t stat_physical_failures;
@@ -615,11 +649,21 @@ static int slab_grow(int needed);
 static struct buf * alloc_metadata(int needed);
 static void free_metadata(struct buf *buffer);
 static void free_buffer(struct buf *buffer);
+static struct buf *reserve_take(const struct disk *disk);
+static void reserve_broken(const struct disk *disk);
+static void reserve_give_back(struct buf *buffer);
+static void reserve_destroy(struct buf_reserve *reserve);
+static int reserve_return_locked(struct buf *buffer);
+static int reserve_idle(struct buf *buffer);
+static void put_reference_locked(struct buf *buffer, struct buf **returned);
+static void release_returned(struct buf *returned);
 static int busy_acquire(struct buf *buffer);
 static void drop_caller_reference(struct buf *buffer);
 static int read_buffer(struct buf *buffer);
 static int acquire_line(struct disk *disk, uint64_t block, int read_data, struct buf **result);
 static int reference_line(struct disk *disk, uint64_t block, int needed, struct buf **result);
+static int direct_claims_locked(const struct disk *disk, uint64_t block);
+static int direct_wait_locked(unsigned long *irq);
 static void relieve_needed_line(struct disk *disk, size_t line_bytes, int *writeback_failed);
 static struct buf *relief_dirty_reference(struct disk *disk);
 static int transfer_run(struct disk *disk, uint64_t block, uint64_t remaining, void *data, int write, uint32_t *transferred, const struct io_context *context);
@@ -733,6 +777,8 @@ buf_init(
 
 	/* Sets up the spin locks and the flusher's hook registry. */
 	spin_init(&cache_lock, LOCK_RANK_BUFCACHE, "buffer cache");
+	waitq_init(&direct_ended, "buffer direct write");
+	direct_writes = NULL;
 	spin_init(&dirty_index_lock, LOCK_RANK_DIRTY_INDEX, "dirty buffer index");
 	spin_init(&readahead_lock, LOCK_RANK_DISK, "buffer read-ahead");
 	waitq_init(&readahead_work, "buffer read-ahead work");
@@ -831,12 +877,7 @@ buf_release(
 	spin_unlock_irqrestore(&buffer->b_lock, irq);
 
 	/* Drops the reference, making the buffer evictable when it was the last. */
-	irq = spin_lock_irqsave(&cache_lock);
-
-	if (refcount_put_not_last(&buffer->b_refs) == 1)
-		lru_add_locked(buffer);
-
-	spin_unlock_irqrestore(&cache_lock, irq);
+	drop_caller_reference(buffer);
 }
 
 /*
@@ -1163,6 +1204,12 @@ buf_read_view(
 		error = reference_line(leaf, mapped, view->count == 0, &buffer);
 		if (error != 0)
 			break;
+
+		/* A reserved line is not kept in a view: the range is only copied. */
+		if (buffer->b_reserve != NULL) {
+			drop_caller_reference(buffer);
+			break;
+		}
 		view->lines[view->count++] = buffer;
 		mapped = buffer->b_block + buffer->b_block_count;
 	}
@@ -2434,10 +2481,29 @@ buf_unpin(
 	end = mapped + count;
 	line_start = mapped - mapped % line_blocks;
 	while (line_start < end) {
-		/* Takes the line. */
-		error = reference_line(leaf, line_start, 0, &buffer);
-		if (error != 0)
-			return error;
+		/*
+		 * Takes the line only if the cache holds it: a pinned line is
+		 * dirty and stays cached, so one that is missing has no pin, and
+		 * looking it up needs no memory.
+		 */
+		irq = spin_lock_irqsave(&cache_lock);
+
+		buffer = hash_find_locked(leaf, line_start);
+		if (buffer != NULL) {
+			refcount_get(&buffer->b_refs);
+			lru_remove_locked(buffer);
+		}
+
+		spin_unlock_irqrestore(&cache_lock, irq);
+
+		/* A missing line of a medium that is gone reports it, as reading it would. */
+		if (buffer == NULL) {
+			error = disk_media_status(leaf);
+			if (error != 0)
+				return ENXIO;
+			line_start += line_blocks;
+			continue;
+		}
 
 		/*
 		 * Clears the pin: write-back and the flusher, which left the
@@ -2944,6 +3010,145 @@ buf_direct_prepare(
 }
 
 /*
+ * Holds a range for a write past the cache (struct buf_direct).
+ *
+ * The write is listed first, under cache_lock, so that from then on no line
+ * of the range can be brought in; the lines already there are referenced in
+ * the same hold.  They are then owned one after another in ascending block
+ * order, the order every such write takes them in, so that two of them over
+ * the same lines cannot wait for each other; a line's other owners never
+ * wait for a second line while they own one.  Each is written as
+ * buf_direct_prepare() writes it and left invalid.
+ */
+int
+buf_direct_begin(
+	struct disk *disk,
+	uint64_t block,
+	uint32_t count,
+	struct buf_direct *direct)
+{
+	struct buf *buffer;
+	struct disk *leaf;
+	uint64_t mapped;
+	uint64_t line_blocks;
+	uint64_t line_start;
+	uint64_t sequence;
+	unsigned long irq;
+	unsigned index;
+	int error;
+
+	if (direct == NULL || count == 0)
+		return EINVAL;
+	kern_memset(direct, 0, sizeof(*direct));
+
+	/* Resolves the range to the leaf disk, and to whole lines. */
+	error = disk_resolve_range(disk, block, count, &leaf, &mapped);
+	if (error != 0)
+		return error;
+	line_blocks = KERN_PAGE_SIZE / leaf->d_block_size;
+	if (leaf->d_block_size > KERN_PAGE_SIZE)
+		line_blocks = 1;
+	direct->disk = leaf;
+	direct->first = mapped - mapped % line_blocks;
+	direct->end = mapped + count;
+	if ((direct->end - direct->first + line_blocks - 1U) / line_blocks > BUF_DIRECT_LINES)
+		return EINVAL;
+
+	/* Lists the write and references the lines that are there, in one hold. */
+	irq = spin_lock_irqsave(&cache_lock);
+	direct->next = direct_writes;
+	direct_writes = direct;
+	for (line_start = direct->first; line_start < direct->end; line_start += line_blocks) {
+		buffer = hash_find_locked(leaf, line_start);
+		if (buffer != NULL) {
+			refcount_get(&buffer->b_refs);
+			lru_remove_locked(buffer);
+			direct->lines[direct->found++] = buffer;
+		}
+	}
+	spin_unlock_irqrestore(&cache_lock, irq);
+
+	/* Owns each line, writes what it holds, and drops it. */
+	for (index = 0; index < direct->found && error == 0; index++) {
+		buffer = direct->lines[index];
+		error = busy_acquire(buffer);
+		if (error != 0)
+			break;
+		direct->owned = index + 1U;
+
+		irq = spin_lock_irqsave(&buffer->b_lock);
+		while (buffer->b_io_inflight) {
+			sequence = waitq_sequence(&buffer->b_waitq);
+			(void)waitq_sleep(&buffer->b_waitq, &buffer->b_lock, sequence, 0, 0);
+		}
+		spin_unlock_irqrestore(&buffer->b_lock, irq);
+
+		error = buf_writeback(buffer);
+		if (error == 0)
+			error = unjournaled_write_line(buffer, mapped, direct->end);
+		if (error == 0) {
+			irq = spin_lock_irqsave(&buffer->b_lock);
+			if ((buffer->b_flags & BUF_DIRTY) != 0) {
+				error = EBUSY;
+			} else {
+				buffer->b_flags &= ~(BUF_VALID | BUF_ERROR);
+				if (buffer->b_generation == UINT64_MAX)
+					buffer->b_flags |= BUF_GENERATION_EXHAUSTED;
+				buffer->b_generation++;
+				if (buffer->b_generation == 0)
+					buffer->b_generation++;
+			}
+			spin_unlock_irqrestore(&buffer->b_lock, irq);
+		}
+	}
+
+	/* A line that cannot be dropped lets the whole range go. */
+	if (error != 0) {
+		buf_direct_end(direct);
+		return error;
+	}
+
+	/* Succeeded: the range is the caller's to write. */
+	return 0;
+}
+
+/*
+ * Lets go of the lines of a write past the cache, unlists it and wakes the
+ * threads it kept from bringing a line in; they read the disk's new bytes.
+ */
+void
+buf_direct_end(
+	struct buf_direct *direct)
+{
+	struct buf_direct **link;
+	unsigned long irq;
+	unsigned index;
+
+	if (direct == NULL || direct->disk == NULL)
+		return;
+
+	/* Releases the owned lines and drops the references of the rest. */
+	for (index = 0; index < direct->found; index++) {
+		if (index < direct->owned)
+			buf_release(direct->lines[index]);
+		else
+			drop_caller_reference(direct->lines[index]);
+	}
+
+	/* Unlists the write. */
+	irq = spin_lock_irqsave(&cache_lock);
+	for (link = &direct_writes; *link != NULL; link = &(*link)->next) {
+		if (*link == direct) {
+			*link = direct->next;
+			break;
+		}
+	}
+	waitq_wake_all(&direct_ended);
+	spin_unlock_irqrestore(&cache_lock, irq);
+	direct->disk = NULL;
+}
+
+/*
  * Records a completed read of an open block device and reads ahead of a
  * sequential reader.
  *
@@ -3357,6 +3562,277 @@ buf_readahead_resume(
 		leaf->d_readahead_stops--;
 
 	spin_unlock_irqrestore(&readahead_lock, irq);
+}
+
+/*
+ * Sets lines of a disk aside for a journal.
+ *
+ * The lines are kernel memory, counted as pinned, and no part of the
+ * cache's cap until one is taken.
+ */
+int
+buf_reserve_open(
+	struct disk *disk,
+	unsigned operation,
+	unsigned commit,
+	struct buf_reserve **result)
+{
+	struct disk *leaf;
+	struct buf_reserve *reserve;
+	struct buf *line;
+	uint64_t mapped;
+	unsigned counts[BUF_RESERVE_SHARES];
+	unsigned share;
+	unsigned index;
+	int error;
+
+	/* Rejects a missing disk or result. */
+	if (disk == NULL || result == NULL)
+		return EINVAL;
+	*result = NULL;
+
+	/* The lines are of the leaf disk that holds the blocks, and a page each. */
+	error = disk_resolve_range(disk, 0, 1, &leaf, &mapped);
+	if (error != 0)
+		return error;
+	if (leaf->d_block_size == 0 || leaf->d_block_size > KERN_PAGE_SIZE ||
+	    KERN_PAGE_SIZE % leaf->d_block_size != 0)
+		return EOPNOTSUPP;
+
+	/* Makes the reserve with no line yet. */
+	reserve = kern_calloc(1, sizeof(*reserve));
+	if (reserve == NULL)
+		return ENOMEM;
+	reserve->disk = leaf;
+	waitq_init(&reserve->returned, "buffer reserve");
+
+	/* Allocates each share's lines, a header and a page at a time; a failure frees what was made. */
+	counts[BUF_RESERVE_OPERATION] = operation;
+	counts[BUF_RESERVE_COMMIT] = commit;
+	for (share = 0; share < BUF_RESERVE_SHARES; share++) {
+		for (index = 0; index < counts[share]; index++) {
+			line = kern_calloc(1, sizeof(*line));
+			if (line == NULL) {
+				reserve_destroy(reserve);
+				return ENOMEM;
+			}
+
+			error = kern_pmem_alloc(KERN_PAGE_SIZE, KERN_PAGE_SIZE, &line->b_memory);
+			if (error != 0) {
+				kern_free(line);
+				reserve_destroy(reserve);
+				return ENOMEM;
+			}
+
+			line->b_data = hal_pmem_to_kernel(line->b_memory.paddr);
+			line->b_reserve = reserve;
+			line->b_reserve_share = share;
+			line->b_hash_next = reserve->free[share];
+			reserve->free[share] = line;
+		}
+	}
+
+	*result = reserve;
+
+	/* Succeeded: every line is in the reserve. */
+	return 0;
+}
+
+/*
+ * Gives a reserve up, freeing it now when every line is back, and otherwise
+ * when the last one returns.
+ */
+void
+buf_reserve_close(
+	struct buf_reserve *reserve)
+{
+	unsigned long irq;
+	unsigned away;
+
+	/* Ignores a missing reserve. */
+	if (reserve == NULL)
+		return;
+
+	/* Marks it closing, so that the last line to return frees it. */
+	irq = spin_lock_irqsave(&cache_lock);
+
+	reserve->closing = 1;
+	away = reserve->busy[BUF_RESERVE_OPERATION] + reserve->busy[BUF_RESERVE_COMMIT];
+
+	spin_unlock_irqrestore(&cache_lock, irq);
+
+	/* Frees it at once when no line is away. */
+	if (away == 0)
+		reserve_destroy(reserve);
+}
+
+/*
+ * Lets the calling thread take lines of a share of a reserve, or none.
+ */
+void
+buf_reserve_enter(
+	struct buf_reserve_use *use,
+	struct buf_reserve *reserve,
+	enum buf_reserve_share share)
+{
+	struct thread *thread;
+
+	/* Records what the thread may take from now on. */
+	use->reserve = reserve;
+	use->share = share;
+	use->taken = 0;
+	use->outer = NULL;
+
+	/* Before there are threads nothing is taken. */
+	thread = thread_current();
+	if (thread == NULL)
+		return;
+
+	/* Puts it over the thread's use before. */
+	use->outer = thread->buf_reserve_use;
+	thread->buf_reserve_use = use;
+}
+
+/*
+ * Ends a use and restores the thread's use before it.
+ */
+void
+buf_reserve_leave(
+	struct buf_reserve_use *use)
+{
+	struct thread *thread;
+
+	/* Before there are threads nothing was entered. */
+	thread = thread_current();
+	if (thread == NULL)
+		return;
+
+	thread->buf_reserve_use = use->outer;
+}
+
+/*
+ * Reports how many lines of a share are away from a reserve.
+ */
+unsigned
+buf_reserve_busy(
+	struct buf_reserve *reserve,
+	enum buf_reserve_share share)
+{
+	unsigned long irq;
+	unsigned busy;
+
+	/* A missing reserve has no line away. */
+	if (reserve == NULL)
+		return 0;
+
+	/* Reads the count under the lock that changes it. */
+	irq = spin_lock_irqsave(&cache_lock);
+
+	busy = reserve->busy[share];
+
+	spin_unlock_irqrestore(&cache_lock, irq);
+
+	/* Reports the lines away. */
+	return busy;
+}
+
+#ifdef KERN_TEST_CHECKPOINTS
+/*
+ * Stops a test build that left in the cache a reserved line which only the
+ * cache holds and which is clean, unpinned and not being written: it has to
+ * go back to its reserve at once.
+ */
+void
+buf_reserve_check(
+	struct buf_reserve *reserve)
+{
+	struct buf *buffer;
+	unsigned long irq;
+	unsigned long references;
+	unsigned bucket;
+	int idle;
+
+	/* A missing reserve has no lines. */
+	if (reserve == NULL)
+		return;
+
+	irq = spin_lock_irqsave(&cache_lock);
+
+	for (bucket = 0; bucket < BUF_HASH_BUCKETS; bucket++) {
+		for (buffer = cache_hash[bucket]; buffer != NULL; buffer = buffer->b_hash_next) {
+			if (buffer->b_reserve != reserve || (buffer->b_flags & BUF_INVALID) != 0)
+				continue;
+			references = hal_atomic_load_relaxed(&buffer->b_refs.value);
+			if (references != 1U)
+				continue;
+			idle = reserve_idle(buffer);
+			if (idle)
+				HAL_FATAL("an idle reserved line stayed in the cache");
+		}
+	}
+
+	spin_unlock_irqrestore(&cache_lock, irq);
+}
+#endif
+
+/*
+ * Reads the sequence of a reserve's waits, before the caller looks at what
+ * it would wait for.
+ */
+uint64_t
+buf_reserve_sequence(
+	struct buf_reserve *reserve)
+{
+	uint64_t sequence;
+
+	/* Reads it; returns and wakes advance it under the cache lock. */
+	sequence = waitq_sequence(&reserve->returned);
+
+	/* Reports the sequence. */
+	return sequence;
+}
+
+/*
+ * Sleeps until a line returns to the reserve, buf_reserve_wake() is called
+ * or the deadline passes, unless one of the first two happened since the
+ * sequence observed.
+ */
+void
+buf_reserve_sleep(
+	struct buf_reserve *reserve,
+	uint64_t observed,
+	uint64_t deadline)
+{
+	unsigned long irq;
+
+	/* Sleeps under the lock the returns wake under; a later sequence refuses the sleep. */
+	irq = spin_lock_irqsave(&cache_lock);
+
+	(void)waitq_sleep(&reserve->returned, &cache_lock, observed, deadline, 0);
+
+	spin_unlock_irqrestore(&cache_lock, irq);
+}
+
+/*
+ * Wakes the threads waiting for a reserve's lines, for a change they wait
+ * for that returns no line.
+ */
+void
+buf_reserve_wake(
+	struct buf_reserve *reserve)
+{
+	unsigned long irq;
+
+	/* Ignores a missing reserve. */
+	if (reserve == NULL)
+		return;
+
+	/* Advances the sequence and wakes under the cache lock. */
+	irq = spin_lock_irqsave(&cache_lock);
+
+	waitq_wake_all(&reserve->returned);
+
+	spin_unlock_irqrestore(&cache_lock, irq);
 }
 
 /*
@@ -3830,6 +4306,12 @@ free_buffer(
 	struct disk *disk;
 	unsigned long irq;
 
+	/* A reserved line keeps its header and page for its reserve. */
+	if (buffer->b_reserve != NULL) {
+		reserve_give_back(buffer);
+		return;
+	}
+
 	memory = buffer->b_memory;
 	size = memory.size;
 	disk = buffer->b_disk;
@@ -3893,14 +4375,18 @@ static void
 drop_caller_reference(
 	struct buf *buffer)
 {
+	struct buf *returned;
 	unsigned long irq;
 
+	returned = NULL;
 	irq = spin_lock_irqsave(&cache_lock);
 
-	if (refcount_put_not_last(&buffer->b_refs) == 1)
-		lru_add_locked(buffer);
+	put_reference_locked(buffer, &returned);
 
 	spin_unlock_irqrestore(&cache_lock, irq);
+
+	/* A reserved line left idle goes back to its reserve. */
+	release_returned(returned);
 }
 
 /* Reads a buffer's data from the disk unless it is already valid. */
@@ -3952,6 +4438,53 @@ read_buffer(
 		return error;
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Reports whether a write past the cache holds the line that begins at a
+ * block of a disk.  The caller holds cache_lock.
+ */
+static int
+direct_claims_locked(
+	const struct disk *disk,
+	uint64_t block)
+{
+	const struct buf_direct *direct;
+
+	for (direct = direct_writes; direct != NULL; direct = direct->next) {
+		if (direct->disk == disk && block >= direct->first && block < direct->end)
+			return 1;
+	}
+
+	/* No write holds it. */
+	return 0;
+}
+
+/*
+ * Waits for a write past the cache to end; early boot spins.  The caller
+ * holds cache_lock with *irq, and holds it again on return.
+ */
+static int
+direct_wait_locked(
+	unsigned long *irq)
+{
+	uint64_t sequence;
+	int error;
+
+	stat_add(&stat_waits, 1);
+	if (thread_current() == NULL) {
+		spin_unlock_irqrestore(&cache_lock, *irq);
+		hal_compiler_barrier();
+		*irq = spin_lock_irqsave(&cache_lock);
+		return 0;
+	}
+	sequence = waitq_sequence(&direct_ended);
+	error = waitq_sleep(&direct_ended, &cache_lock, sequence, 0, 0);
+	if (error != 0 && error != EAGAIN)
+		return error;
+
+	/* Succeeded: a write ended. */
 	return 0;
 }
 
@@ -4017,6 +4550,7 @@ reference_line(
 	unsigned long irq;
 	struct kern_pmem memory;
 	int pressed;
+	int reserved;
 	unsigned relief;
 	int writeback_failed;
 
@@ -4059,6 +4593,18 @@ reference_line(
 			return 0;
 		}
 
+		/* A write past the cache holds the line's place: no copy of it is made until it ends. */
+		if (direct_claims_locked(disk, line_block)) {
+			error = direct_wait_locked(&irq);
+			spin_unlock_irqrestore(&cache_lock, irq);
+			if (error != 0) {
+				if (candidate != NULL)
+					free_buffer(candidate);
+				return error;
+			}
+			continue;
+		}
+
 		/*
 		 * A miss in a full cache takes over the least recently used
 		 * idle line of the same disk and size instead of freeing one
@@ -4080,13 +4626,23 @@ reference_line(
 		/*
 		 * A miss: prepares a candidate line unlocked.  A needed line
 		 * refused for memory goes around once more under pressure, to
-		 * take over an idle line or to allocate past the cap.
+		 * take over an idle line or to allocate past the cap.  A thread
+		 * that entered a journal's reserve takes one of its lines, header
+		 * and memory, when both are refused.
 		 */
 		if (candidate == NULL) {
+			reserved = 0;
 			candidate = alloc_metadata(pressed);
 			if (candidate == NULL && needed && !pressed) {
 				pressed = 1;
 				continue;
+			}
+
+			/* A needed line refused a header under pressure takes a reserved line, if the thread may. */
+			if (candidate == NULL && needed) {
+				candidate = reserve_take(disk);
+				if (candidate != NULL)
+					reserved = 1;
 			}
 
 			/* A needed line refused a header even under pressure makes memory and looks again, a bounded number of times. */
@@ -4100,23 +4656,35 @@ reference_line(
 			if (candidate == NULL)
 				return ENOMEM;
 
-			/* Allocates the memory the line will hold. */
-			error = alloc_pmem(
-				(size_t)(line_blocks * disk->d_block_size),
-				&memory,
-				0,
-				pressed);
+			/* A reserved line has its memory; another allocates the memory it will hold. */
+			error = 0;
+			if (!reserved) {
+				error = alloc_pmem(
+					(size_t)(line_blocks * disk->d_block_size),
+					&memory,
+					0,
+					pressed);
 
-			/* Gives the header back when the line's memory could not be had. */
-			if (error != 0) {
-				free_metadata(candidate);
-				candidate = NULL;
+				/* Gives the header back when the line's memory could not be had. */
+				if (error != 0) {
+					free_metadata(candidate);
+					candidate = NULL;
+				}
 			}
 
 			/* A needed line refused for memory goes around once more under pressure. */
 			if (error == ENOMEM && needed && !pressed) {
 				pressed = 1;
 				continue;
+			}
+
+			/* A needed line refused memory under pressure takes a reserved line, if the thread may. */
+			if (error == ENOMEM && needed) {
+				candidate = reserve_take(disk);
+				if (candidate != NULL) {
+					reserved = 1;
+					error = 0;
+				}
 			}
 
 			/* A needed line refused memory even under pressure makes memory and looks again, a bounded number of times. */
@@ -4130,12 +4698,16 @@ reference_line(
 			if (error != 0)
 				return error;
 
-			commit_reservation(memory.size, 0);
+			/* Accounts the memory of an ordinary line; a reserved line's is its reserve's. */
+			if (!reserved) {
+				commit_reservation(memory.size, 0);
+				candidate->b_size = memory.size;
+				candidate->b_memory = memory;
+				candidate->b_data = hal_pmem_to_kernel(memory.paddr);
+			}
+
 			candidate->b_block = line_block;
 			candidate->b_block_count = (uint32_t)line_blocks;
-			candidate->b_size = memory.size;
-			candidate->b_memory = memory;
-			candidate->b_data = hal_pmem_to_kernel(memory.paddr);
 			error = disk_buffer_acquire(disk);
 			if (error != 0) {
 				free_buffer(candidate);
@@ -4149,9 +4721,10 @@ reference_line(
 			candidate->b_busy = 0;
 		}
 
-		/* Inserts the candidate unless another thread won the race. */
+		/* Inserts the candidate unless another thread won the race or a write past the cache came. */
 		irq = spin_lock_irqsave(&cache_lock);
-		if (hash_find_locked(disk, line_block) != NULL) {
+		if (hash_find_locked(disk, line_block) != NULL ||
+		    direct_claims_locked(disk, line_block)) {
 			spin_unlock_irqrestore(&cache_lock, irq);
 			continue;
 		}
@@ -4861,6 +5434,7 @@ evict_one(
 	unsigned bucket;
 	unsigned scanned;
 	int taken;
+	int kept;
 
 	candidate = NULL;
 	irq = spin_lock_irqsave(&cache_lock);
@@ -4884,9 +5458,21 @@ evict_one(
 		    buffer->b_block + buffer->b_block_count <= start))
 			continue;
 
+		/*
+		 * A reserved line is left for its reserve, unless its range is
+		 * given up.  It goes to the head, as a dirty line does: pinned
+		 * reserved lines at the tail would otherwise end every walk
+		 * before it reached a line it can take.
+		 */
+		kept = 0;
+		if (buffer->b_reserve != NULL && !range && (flags & BUF_INVALIDATE_DISCARD) == 0) {
+			kept = 1;
+			lru_add_locked(buffer);
+		}
+
 		/* Takes the line when nobody holds, writes or needs it. */
 		taken = 0;
-		if (refcount_load(&buffer->b_refs) == 1)
+		if (!kept && refcount_load(&buffer->b_refs) == 1)
 			taken = evict_take_locked(buffer, flags, range);
 		if (taken) {
 			candidate = buffer;
@@ -8448,6 +9034,7 @@ copy_cached_lines(
 	uint64_t remaining,
 	uint8_t *out)
 {
+	struct buf *returned;
 	struct buf *lines[BUF_RUN_LINES];
 	uint64_t line_blocks;
 	unsigned count;
@@ -8515,14 +9102,16 @@ copy_cached_lines(
 		return 0;
 
 	/* Gives every reference back under one hold. */
+	returned = NULL;
 	irq = spin_lock_irqsave(&cache_lock);
 
-	for (index = 0; index < found; index++) {
-		if (refcount_put_not_last(&lines[index]->b_refs) == 1)
-			lru_add_locked(lines[index]);
-	}
+	for (index = 0; index < found; index++)
+		put_reference_locked(lines[index], &returned);
 
 	spin_unlock_irqrestore(&cache_lock, irq);
+
+	/* Reserved lines left idle go back to their reserve. */
+	release_returned(returned);
 
 	/* Succeeded: the blocks of the lines copied. */
 	stat_add(&stat_hits, copied);
@@ -8551,6 +9140,7 @@ write_cached_lines(
 	const uint8_t *in,
 	uint64_t owner)
 {
+	struct buf *returned;
 	struct buf *lines[BUF_RUN_LINES];
 	uint64_t line_blocks;
 	uint64_t line_block;
@@ -8605,6 +9195,10 @@ write_cached_lines(
 			refcount_get(&lines[index]->b_refs);
 			lru_remove_locked(lines[index]);
 		} else {
+			/* A write past the cache holds the line's place: the run ends before it. */
+			if (direct_claims_locked(leaf, line_block))
+				break;
+
 			/* A miss: an idle line of a full cache comes back hashed, invalid and referenced. */
 			lines[index] = recycle_line_locked(leaf, line_block, line_blocks, KERN_PAGE_SIZE, 0);
 			if (lines[index] == NULL)
@@ -8665,14 +9259,16 @@ write_cached_lines(
 	 * not written stays hashed, invalid and idle, as a line whose read
 	 * has not started would.
 	 */
+	returned = NULL;
 	irq = spin_lock_irqsave(&cache_lock);
 
-	for (index = 0; index < found; index++) {
-		if (refcount_put_not_last(&lines[index]->b_refs) == 1)
-			lru_add_locked(lines[index]);
-	}
+	for (index = 0; index < found; index++)
+		put_reference_locked(lines[index], &returned);
 
 	spin_unlock_irqrestore(&cache_lock, irq);
+
+	/* Reserved lines left idle go back to their reserve. */
+	release_returned(returned);
 
 	/* Succeeded: the blocks of the lines written. */
 	return (uint32_t)(taken * line_blocks);
@@ -8724,6 +9320,11 @@ recycle_line_locked(
 	for (buffer = lru_tail; buffer != NULL && looked < BUF_RECYCLE_LOOK; buffer = previous) {
 		previous = buffer->b_lru_prev;
 		looked++;
+		/* A reserved line stays for its reserve, and goes out of the next look's way. */
+		if (buffer->b_reserve != NULL) {
+			lru_add_locked(buffer);
+			continue;
+		}
 		if (buffer->b_disk != disk ||
 		    buffer->b_block_count != line_blocks ||
 		    buffer->b_memory.size != line_bytes ||
@@ -8797,4 +9398,261 @@ readahead_account(
 	*sum += value;
 
 	spin_unlock_irqrestore(&readahead_lock, irq);
+}
+
+/*
+ * Takes a free line of the share the calling thread may take, for a line of
+ * the disk refused memory, or NULL.  The header is made fresh, keeping the
+ * line's memory, reserve and generation.
+ */
+static struct buf *
+reserve_take(
+	const struct disk *disk)
+{
+	struct thread *thread;
+	struct buf_reserve_use *use;
+	struct buf_reserve *reserve;
+	struct buf *line;
+	struct buf saved;
+	unsigned long irq;
+
+	/* Only a thread that entered this disk's reserve takes from it. */
+	thread = thread_current();
+	if (thread == NULL)
+		return NULL;
+	use = thread->buf_reserve_use;
+	if (use == NULL)
+		return NULL;
+	reserve = use->reserve;
+	if (reserve == NULL || reserve->disk != disk)
+		return NULL;
+
+	/* Takes a free line of the share. */
+	irq = spin_lock_irqsave(&cache_lock);
+
+	line = reserve->free[use->share];
+	if (line != NULL) {
+		reserve->free[use->share] = line->b_hash_next;
+		reserve->busy[use->share]++;
+		use->taken++;
+	}
+
+	spin_unlock_irqrestore(&cache_lock, irq);
+
+	/* The journal counts its lines before it takes them, so an empty share is a fault. */
+	if (line == NULL) {
+		reserve_broken(disk);
+		return NULL;
+	}
+
+	/* Makes the header fresh, as a line taken over is (recycle_line_locked()). */
+	saved = *line;
+	kern_memset(line, 0, sizeof(*line));
+	line->b_memory = saved.b_memory;
+	line->b_size = saved.b_memory.size;
+	line->b_data = saved.b_data;
+	line->b_reserve = reserve;
+	line->b_reserve_share = saved.b_reserve_share;
+	line->b_generation = saved.b_generation;
+	line->b_flags = saved.b_flags & BUF_GENERATION_EXHAUSTED;
+
+	/* Succeeded: the caller publishes it as a new line. */
+	return line;
+}
+
+/* Reports that a journal's share of reserved lines ran out; a test build stops. */
+static void
+reserve_broken(
+	const struct disk *disk)
+{
+#ifdef KERN_TEST_CHECKPOINTS
+	HAL_FATAL("buffer reserve exhausted");
+	(void)disk;
+#else
+	unsigned expected;
+	int first;
+
+	/* Says it once; the line then waits for memory as an unreserved one does. */
+	expected = 0;
+	first = atomic_compare_exchange(&reserve_exhausted, &expected, 1U);
+	if (first)
+		kern_logf("buf: %s: the journal's reserved buffers ran out\n", disk->d_name);
+#endif
+}
+
+/* Puts a line the cache no longer holds back on its reserve's free list. */
+static void
+reserve_give_back(
+	struct buf *buffer)
+{
+	struct buf_reserve *reserve;
+	unsigned long irq;
+	unsigned share;
+	int destroy;
+
+	reserve = buffer->b_reserve;
+	share = buffer->b_reserve_share;
+
+	/* Drops the disk pin a published line took. */
+	if (buffer->b_disk != NULL) {
+		disk_buffer_release(buffer->b_disk);
+		buffer->b_disk = NULL;
+	}
+
+	/* Returns it and wakes the waiters; a closing reserve's last line frees it. */
+	irq = spin_lock_irqsave(&cache_lock);
+
+	buffer->b_hash_next = reserve->free[share];
+	reserve->free[share] = buffer;
+	reserve->busy[share]--;
+	destroy = 0;
+	if (reserve->closing &&
+	    reserve->busy[BUF_RESERVE_OPERATION] == 0 &&
+	    reserve->busy[BUF_RESERVE_COMMIT] == 0)
+		destroy = 1;
+	waitq_wake_all(&reserve->returned);
+
+	spin_unlock_irqrestore(&cache_lock, irq);
+
+	/* Frees the closed reserve. */
+	if (destroy)
+		reserve_destroy(reserve);
+}
+
+/* Frees a reserve's free lines and the reserve; no line is away. */
+static void
+reserve_destroy(
+	struct buf_reserve *reserve)
+{
+	struct buf *line;
+	unsigned share;
+	int error;
+
+	/* Frees each line's page and header. */
+	for (share = 0; share < BUF_RESERVE_SHARES; share++) {
+		while (reserve->free[share] != NULL) {
+			line = reserve->free[share];
+			reserve->free[share] = line->b_hash_next;
+			error = kern_pmem_free(&line->b_memory);
+			if (error != 0)
+				HAL_FATAL("buffer reserve retirement failed");
+			kern_free(line);
+		}
+	}
+
+	kern_free(reserve);
+}
+
+/*
+ * Takes a reserved line that only the cache still holds out of the cache when
+ * it is clean, unpinned and not being written, and reports 1; the caller
+ * gives it back after the lock.  cache_lock is held.
+ */
+static int
+reserve_return_locked(
+	struct buf *buffer)
+{
+	int idle;
+
+	/* An ordinary line stays for the LRU. */
+	if (buffer->b_reserve == NULL)
+		return 0;
+
+	/* A line still in use or unwritten stays cached. */
+	idle = reserve_idle(buffer);
+	if (!idle)
+		return 0;
+
+	/* Takes it out of every index and drops the cache's reference. */
+	lru_remove_locked(buffer);
+	hash_remove_locked(buffer);
+	(void)refcount_put(&buffer->b_refs);
+
+	/* Succeeded: the line is the caller's to give back. */
+	return 1;
+}
+
+/*
+ * Reports whether a line only the cache holds may go back to its reserve: it
+ * is not busy, not being read or written, clean and unpinned.  An idle one is
+ * marked invalid, so that no lookup finds it.  cache_lock is held.
+ */
+static int
+reserve_idle(
+	struct buf *buffer)
+{
+	unsigned long birq;
+	unsigned long dirty_irq;
+	int idle;
+
+	/* Looks at the line's state under its own lock and the dirty index's. */
+	birq = spin_lock_irqsave(&buffer->b_lock);
+	dirty_irq = spin_lock_irqsave(&dirty_index_lock);
+
+	/*
+	 * The references are looked at again under the dirty index's lock: a
+	 * holder of the index takes one without cache_lock.
+	 */
+	idle = 1;
+	if (refcount_load(&buffer->b_refs) != 1 ||
+	    buffer->b_busy ||
+	    buffer->b_io_inflight ||
+	    (buffer->b_flags & BUF_DIRTY) != 0 ||
+	    buffer->b_dirty_linked ||
+	    buffer->b_journal_pin != 0)
+		idle = 0;
+	if (idle)
+		buffer->b_flags |= BUF_INVALID;
+
+	spin_unlock_irqrestore(&dirty_index_lock, dirty_irq);
+	spin_unlock_irqrestore(&buffer->b_lock, birq);
+
+	/* Reports what was found. */
+	return idle;
+}
+
+/*
+ * Drops a caller's reference; a line only the cache holds then goes to the
+ * LRU, or, an idle reserved one, onto the list returned (by b_hash_next).
+ * cache_lock is held.
+ */
+static void
+put_reference_locked(
+	struct buf *buffer,
+	struct buf **returned)
+{
+	int only;
+	int back;
+
+	/* Only the last caller's reference changes where the line is. */
+	only = refcount_put_not_last(&buffer->b_refs);
+	if (only != 1)
+		return;
+
+	/* An idle reserved line leaves the cache. */
+	back = reserve_return_locked(buffer);
+	if (back) {
+		buffer->b_hash_next = *returned;
+		*returned = buffer;
+		return;
+	}
+
+	lru_add_locked(buffer);
+}
+
+/* Gives back the reserved lines taken out of the cache; no lock is held. */
+static void
+release_returned(
+	struct buf *returned)
+{
+	struct buf *buffer;
+
+	/* Counts each out of the cache and returns it. */
+	while (returned != NULL) {
+		buffer = returned;
+		returned = buffer->b_hash_next;
+		buffer->b_hash_next = NULL;
+		stat_add(&stat_buffers, UINT64_MAX);
+		free_buffer(buffer);
+	}
 }

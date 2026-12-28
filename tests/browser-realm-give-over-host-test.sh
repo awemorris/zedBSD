@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the browser engine for the Linux host (apps/browser/linux/Makefile),
 # links tests/browser-realm-give-over-host-test.c with the engine's objects and
-# runs it, from the top of the tree.  Last line: PASS or FAIL.
+# runs it in each mode of the compilers, from the top of the tree.  Last line: PASS or FAIL.
 #   sh tests/browser-realm-give-over-host-test.sh [OUT_DIR]
 # BUILD is the engine's build directory (build/browser-linux); SANITIZE=address
 # builds with the sanitizer (give it a build directory of its own).
@@ -41,10 +41,21 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $extra \
     -L"$build/lib" -ltruetype -ljpeg -lpng -lz -lgif -l:libvulkan.so.1 -Wl,-rpath,"$PWD/$build/lib" \
     -Wl,-rpath-link,"$build/lib" -lm -ldl -lpthread -o "$out/test" 2>"$out/link.log" ||
 	{ echo "FAIL (build, see $out/link.log)"; exit 1; }
-timeout 600 "$out/test"
-status=$?
-# A run that ended without its own last line still says it failed.
-if [ "$status" -gt 1 ]; then
-	echo "FAIL (the test ended with status $status)"
+# The compilers' mode is read once in a process: each mode, the optimizing one at its first call too, runs the whole program.
+result=0
+for mode in 0:0 1:0 2:0 2:1; do
+	echo "== BROWSER_JIT=${mode%:*} BROWSER_JIT_EAGER=${mode#*:}"
+	BROWSER_JIT=${mode%:*} BROWSER_JIT_EAGER=${mode#*:} timeout 600 "$out/test"
+	status=$?
+	# A run that ended without its own last line still says it failed.
+	if [ "$status" -gt 1 ]; then
+		echo "FAIL (the test ended with status $status)"
+	fi
+	[ "$status" -eq 0 ] || result=$status
+done
+if [ "$result" -eq 0 ]; then
+	echo PASS
+else
+	echo FAIL
 fi
-exit "$status"
+exit "$result"

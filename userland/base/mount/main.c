@@ -49,6 +49,7 @@ static int run_unmount(int argc, char **argv);
 static int mount_all(void);
 static int mount_fstab_entry(const char *source, const char *target, const char *type, char *options);
 static const char *kernel_type_name(const char *type);
+static void explain_mount_error(int error, const char *type, int flags);
 
 static int
 list_mounts(void)
@@ -190,9 +191,11 @@ main(
 	/* Handles a failed mount operation. */
 	if (mount(type, target, flags, source != NULL ? &arguments : NULL) !=
 	    0) {
+		error = errno;
 		fprintf(stderr, "mount: %s on %s: %s\n",
 			source != NULL ? source : type, target,
-			strerror(errno));
+			strerror(error));
+		explain_mount_error(error, type, flags);
 
 		/* Reports operation failure. */
 		return 1;
@@ -341,6 +344,24 @@ program_name(
 	return slash != NULL ? slash + 1 : path;
 }
 
+/*
+ * Says why a writable UFS mount may be refused for want of memory: it sets
+ * memory aside for its journal before it writes anything.
+ */
+static void
+explain_mount_error(
+	int error,
+	const char *type,
+	int flags)
+{
+	if (error != ENOMEM || strcmp(type, "ufs") != 0)
+		return;
+	if ((flags & (MNT_RDONLY | MNT_WRITETHRU | MNT_NOJOURNAL)) != 0)
+		return;
+	fprintf(stderr, "mount: a writable mount sets memory aside for its journal; "
+		"the kernel log says how much\n");
+}
+
 /* Supports the run unmount operation. */
 static int
 run_unmount(
@@ -435,6 +456,7 @@ mount_fstab_entry(
 	char *option;
 	int flags, nofail;
 	int flag;
+	int error;
 
 	flags = 0;
 	nofail = 0;
@@ -485,8 +507,10 @@ mount_fstab_entry(
 
 		/* Reports successful completion. */
 		return 0;
+	error = errno;
 	fprintf(stderr, "mount: %s on %s: %s\n", source, target,
-		strerror(errno));
+		strerror(error));
+	explain_mount_error(error, type, flags);
 
 	/* Reports operation failure. */
 	return -1;

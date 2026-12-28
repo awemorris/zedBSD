@@ -29,6 +29,13 @@
  * the depth of the indirect tree.  A block term costs B sectors and two
  * ranges (a block can be written at two sizes), and every budget adds the
  * superblock once.
+ *
+ * A budget also counts buffer lines: the journal sets lines aside at the
+ * mount, so that an operation that began never lacks one.  Each block of
+ * a budget, the superblock's summaries and one block only read cost their
+ * lines, one more each on a partition that does not start on a line.  The
+ * reserve holds UFS_RESERVE_OPERATIONS times the lines of a rename, the
+ * largest budget, on an aligned partition.
  */
 
 #ifndef DRIVERS_FS_UFS_J3_GATE_H
@@ -48,6 +55,12 @@
  */
 #define J3_GATE_TRUNC_STEP_MAX	8192U
 
+/* The renames' worth of lines the reserve holds for operations. */
+#define UFS_RESERVE_OPERATIONS	6U
+
+/* The lines the reserve holds for a commit: a 64 KiB copy, the record, the ends. */
+#define J3_GATE_COMMIT_LINES	20U
+
 
 /* The kinds of operation, each with a budget of its own. */
 enum ufs_j3_op_kind {
@@ -62,11 +75,15 @@ enum ufs_j3_op_kind {
 	J3_OP_KINDS
 };
 
-/* An amount of a transaction's room: payload sectors, descriptor ranges, freed blocks. */
+/*
+ * An amount of a transaction's room: payload sectors, descriptor ranges,
+ * freed blocks, and lines of the reserve.
+ */
 struct ufs_j3_budget {
 	uint32_t sectors;
 	uint32_t ranges;
 	uint32_t freed;
+	uint32_t lines;
 };
 
 /* The shape of a journal that the budgets are worked out from. */
@@ -79,6 +96,11 @@ struct ufs_j3_geometry {
 	uint32_t ranges_max;
 	/* The most blocks a transaction's set of freed blocks takes (half its slots). */
 	uint32_t freed_capacity;
+	/* The lines of one file system block, and of the superblock's summaries, on this partition. */
+	uint32_t block_lines;
+	uint32_t super_lines;
+	/* The lines the reserve holds for operations. */
+	uint32_t lines_max;
 };
 
 /* What a begin finds when it asks whether its budget fits. */
@@ -89,6 +111,8 @@ enum ufs_j3_admit {
 	J3_ADMIT_EMPTY,
 	/* It fits once the reservations of the operations in flight come back. */
 	J3_ADMIT_WAIT,
+	/* Nothing is in flight and the transaction is empty, but lines of the reserve have to return first. */
+	J3_ADMIT_RETURN,
 	/* It does not fit even then: the transaction has to be closed first. */
 	J3_ADMIT_CLOSE
 };
@@ -183,7 +207,42 @@ j3_gate_terms(
 	}
 }
 
-/* Converts a count of blocks into the sectors and ranges a budget holds. */
+/*
+ * Works out the lines a block, the superblock's summaries and the reserve
+ * take.  block_bytes is a file system block, line_bytes a buffer line, and
+ * aligned whether the partition starts on a line.
+ */
+static inline void
+j3_gate_lines_shape(
+	struct ufs_j3_geometry *geometry,
+	uint32_t block_bytes,
+	uint32_t line_bytes,
+	int aligned)
+{
+	struct ufs_j3_terms terms;
+	uint32_t block_lines;
+	uint32_t super_lines;
+
+	/* A block is at least a line; the summaries are whole lines. */
+	block_lines = block_bytes / line_bytes;
+	if (block_lines == 0)
+		block_lines = 1U;
+	super_lines = (J3_GATE_SUPER_SECTORS * 512U + line_bytes - 1U) / line_bytes;
+
+	/* The reserve is sized by a rename on an aligned partition. */
+	j3_gate_terms(J3_OP_RENAME, &terms);
+	geometry->lines_max = UFS_RESERVE_OPERATIONS * (terms.blocks * block_lines + super_lines + block_lines);
+
+	/* A partition off a line spreads each of them over one line more. */
+	if (!aligned) {
+		block_lines++;
+		super_lines++;
+	}
+	geometry->block_lines = block_lines;
+	geometry->super_lines = super_lines;
+}
+
+/* Converts a count of blocks into the sectors, ranges and lines a budget holds. */
 static inline void
 j3_gate_blocks(
 	const struct ufs_j3_geometry *geometry,
@@ -193,6 +252,9 @@ j3_gate_blocks(
 	/* Each block costs a block of sectors and two ranges; the superblock comes once. */
 	budget->sectors = blocks * geometry->block_sectors + J3_GATE_SUPER_SECTORS;
 	budget->ranges = 2U * blocks + 2U;
+
+	/* Lines: the blocks, the summaries, and one block that is only read. */
+	budget->lines = blocks * geometry->block_lines + geometry->super_lines + geometry->block_lines;
 }
 
 /* Works out the least a truncate step needs: one step with its chain. */
@@ -261,6 +323,9 @@ j3_gate_spare(
 	if (spare->ranges < 32U)
 		spare->ranges = 32U;
 	spare->freed = geometry->freed_capacity / 16U;
+
+	/* No write takes lines past a budget. */
+	spare->lines = 0;
 }
 
 /* Asks whether an amount is within a limit in every dimension. */
@@ -269,6 +334,7 @@ j3_gate_within(
 	uint64_t sectors,
 	uint64_t ranges,
 	uint64_t freed,
+	uint64_t lines,
 	const struct ufs_j3_budget *limit)
 {
 	/* Each dimension on its own. */
@@ -277,6 +343,8 @@ j3_gate_within(
 	if (ranges > limit->ranges)
 		return 0;
 	if (freed > limit->freed)
+		return 0;
+	if (lines > limit->lines)
 		return 0;
 
 	/* The amount fits. */
@@ -302,6 +370,7 @@ j3_gate_admit_limit(
 	limit->freed = 0;
 	if (geometry->freed_capacity > spare.freed)
 		limit->freed = geometry->freed_capacity - spare.freed;
+	limit->lines = geometry->lines_max;
 }
 
 /* Works out the physical room of a transaction: all of it. */
@@ -314,6 +383,7 @@ j3_gate_physical_limit(
 	limit->sectors = geometry->payload_max;
 	limit->ranges = geometry->ranges_max;
 	limit->freed = geometry->freed_capacity;
+	limit->lines = geometry->lines_max;
 }
 
 /*
@@ -333,7 +403,8 @@ j3_gate_fits(
 
 	/* A shape without room for anything does not fit. */
 	if (geometry->block_sectors == 0 || geometry->payload_max == 0 ||
-	    geometry->ranges_max == 0 || geometry->freed_capacity == 0)
+	    geometry->ranges_max == 0 || geometry->freed_capacity == 0 ||
+	    geometry->lines_max == 0)
 		return 0;
 
 	/* Finds the largest fixed budget in each dimension, the truncate step's floor among them. */
@@ -349,11 +420,14 @@ j3_gate_fits(
 			largest.ranges = budget.ranges;
 		if (budget.freed > largest.freed)
 			largest.freed = budget.freed;
+		if (budget.lines > largest.lines)
+			largest.lines = budget.lines;
 	}
 
 	/* Twice the largest beside the spare room. */
 	j3_gate_admit_limit(geometry, &limit);
-	if (!j3_gate_within(2ULL * largest.sectors, 2ULL * largest.ranges, 2ULL * largest.freed, &limit))
+	if (!j3_gate_within(2ULL * largest.sectors, 2ULL * largest.ranges, 2ULL * largest.freed,
+			    2ULL * largest.lines, &limit))
 		return 0;
 
 	/* The journal fits its budgets. */
@@ -361,10 +435,10 @@ j3_gate_fits(
 }
 
 /*
- * Decides a begin: used is the room the running transaction takes,
- * reserved what the operations in flight hold back, ahead the budget of
- * a waiter ahead of this begin (zero for the first waiter), ops the
- * operations in flight.
+ * Decides a begin: used is the room the running transaction takes (and
+ * the reserve's lines that are away), reserved what the operations in
+ * flight hold back, ahead the budget of a waiter ahead of this begin (zero
+ * for the first waiter), ops the operations in flight.
  */
 static inline enum ufs_j3_admit
 j3_gate_decide(
@@ -386,21 +460,30 @@ j3_gate_decide(
 	fits = j3_gate_within((uint64_t)used->sectors + reserved->sectors + ahead->sectors + budget->sectors,
 			      (uint64_t)used->ranges + reserved->ranges + ahead->ranges + budget->ranges,
 			      (uint64_t)used->freed + reserved->freed + ahead->freed + budget->freed,
+			      (uint64_t)used->lines + reserved->lines + ahead->lines + budget->lines,
 			      &limit);
 	if (fits)
 		return J3_ADMIT;
 
-	/* An empty transaction with nothing held back admits anything, so nothing waits forever. */
+	/*
+	 * An empty transaction with nothing held back admits any room, so
+	 * nothing waits forever, but it cannot make lines: those that are
+	 * away return on their own.
+	 */
 	empty = 0;
 	if (used->sectors == 0 && used->ranges == 0 && used->freed == 0)
 		empty = 1;
-	if (ops == 0 && empty)
+	if (ops == 0 && empty) {
+		if ((uint64_t)used->lines + budget->lines > limit.lines)
+			return J3_ADMIT_RETURN;
 		return J3_ADMIT_EMPTY;
+	}
 
 	/* Fits once the operations in flight give their reservations back. */
 	fits = j3_gate_within((uint64_t)used->sectors + budget->sectors,
 			      (uint64_t)used->ranges + budget->ranges,
 			      (uint64_t)used->freed + budget->freed,
+			      (uint64_t)used->lines + budget->lines,
 			      &limit);
 	if (fits && ops != 0)
 		return J3_ADMIT_WAIT;
@@ -497,8 +580,8 @@ j3_gate_trunc_next_fits(
 	sectors = (uint64_t)(new_blocks + 1U) * geometry->block_sectors + J3_GATE_SUPER_SECTORS;
 	ranges = 2ULL * (new_blocks + 1U) + 2U;
 
-	/* Fits in what is left, in every dimension. */
-	return j3_gate_within(sectors, ranges, freed, left);
+	/* Fits in what is left, in every dimension; lines are held to the end. */
+	return j3_gate_within(sectors, ranges, freed, 0, left);
 }
 
 #endif

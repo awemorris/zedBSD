@@ -82,7 +82,7 @@ echo "unmutated: PASS"
 
 # The stop is not recorded against the mount.
 mutate no-record $U 's/\tif \(io_error_record != NULL\)\n\t\tio_error_record\(&mountp->m_write_error, EIO\);\n//' \
-    commit-hook tail
+    commit-hook tail truncate-flusher
 # The stop is recorded only after it has been logged.
 mutate record-after-log $U 's/\tif \(io_error_record != NULL\)\n\t\tio_error_record\(&mountp->m_write_error, EIO\);\n\n// or die "no match\n"; s/(\t\t  reason,\n\t\t  error\);\n)\}/$1\tif (io_error_record != NULL)\n\t\tio_error_record(&mountp->m_write_error, EIO);\n}/ or die "no match\n"' \
     in-log
@@ -93,10 +93,10 @@ mutate no-stop-on-erofs $U 's/if \(\(error == EROFS \|\| written == EROFS\) && !
 mutate stop-after-stopped $U 's/if \(\(error == EROFS \|\| written == EROFS\) && !stopped\)/if (error == EROFS || written == EROFS)/' \
     readonly-log
 # The line about the writes is left out for a medium that is gone.
-mutate skip-line-when-gone $U 's/(\tif \(!was_writable\)\n\t\treturn;\n\n)(\t\/\* Names the disk the volume lives on\. \*\/\n)/$1\tif (mountp->m_disk != NULL \&\& disk_media_status(mountp->m_disk) != 0)\n\t\treturn;\n\n$2/' \
+mutate skip-line-when-gone $U 's/(\tif \(!was_writable\)\n\t\treturn;\n\n)(\t\/\* A begin waiting for lines sees the stop at once\. \*\/\n)/$1\tif (mountp->m_disk != NULL \&\& disk_media_status(mountp->m_disk) != 0)\n\t\treturn;\n\n$2/' \
     stop-gone
 # The line about the writes is never logged.
-mutate never-said $U 's/(\tif \(!was_writable\)\n\t\treturn;\n\n)(\t\/\* Names the disk the volume lives on\. \*\/\n)/$1\tif (error != -1)\n\t\treturn;\n\n$2/' \
+mutate never-said $U 's/(\tif \(!was_writable\)\n\t\treturn;\n\n)(\t\/\* A begin waiting for lines sees the stop at once\. \*\/\n)/$1\tif (error != -1)\n\t\treturn;\n\n$2/' \
     stop-said stop-gone
 # A read-only mount is said to have stopped.
 mutate no-readonly-line $U 's/if \(\(mountp->m_flags & MOUNT_READ_ONLY\) != 0\) \{\n(\t\t\t\tkern_logf\("ufs: %s: a sync of the read-only)/if ((mountp->m_flags \& MOUNT_READ_ONLY) != 0 \&\& error < 0) {\n$1/' \
@@ -119,9 +119,12 @@ mutate no-fsync-check $U 's/if \(!writable && \(mountp->m_flags & MOUNT_READ_ONL
 # A file's sync on a read-only mount fails.
 mutate fsync-ignores-ro $U 's/if \(!writable && \(mountp->m_flags & MOUNT_READ_ONLY\) == 0\)/if (!writable)/' \
     readonly
-# A failed truncate is judged by its errno and not by the volume.
-mutate truncate-by-errno $U 's/if \(error != 0 && changed && writable\) \{/if (error != 0 \&\& changed \&\& error != EROFS \&\& (writable || 1)) {/' \
-    truncate
+# A truncate that could not record the new size succeeds for a refused write.
+mutate truncate-by-errno $U 's/if \(error != 0 && !run\.settled\)/if (error != 0 \&\& !run.settled \&\& error != EROFS)/' \
+    truncate-through
+# A size that was not recorded stays in the cache's line, to be written later.
+mutate truncate-no-restore $U 's/(\t\t \*\/\n)\t\t\(void\)persist_inode\(inode\);\n(\t\treturn error;\n\t\}\n\t\*settled = 1;\n)/$1$2/' \
+    truncate-through truncate-tail
 # A failure met while the sync wrote, and told to another sync, is forgotten.
 mutate no-before-compare $V 's/if \(error == 0 && snapshot.sequence != before.sequence\)/if (error == 0 \&\& snapshot.sequence != before.sequence \&\& 0)/' \
     two-syncs

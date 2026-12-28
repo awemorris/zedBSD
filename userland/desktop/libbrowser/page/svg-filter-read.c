@@ -7,7 +7,8 @@
 
 /*
  * A <filter> element applied to a picture (svg-filter-read.h).  The filter's
- * children are the primitives, done in order: feGaussianBlur, feOffset,
+ * children are the primitives, read in order into a program's steps
+ * (svg-filter-program.h), which is then run on the picture: feGaussianBlur, feOffset,
  * feFlood, feMerge, feComposite, feColorMatrix, feDropShadow, feBlend and
  * feComponentTransfer; another primitive passes its input on.  Each takes its
  * inputs by name (in, in2) from the SourceGraphic, its alpha and the results
@@ -55,23 +56,28 @@ enum filter_matrix_type {
 	FILTER_LUMINANCE_TO_ALPHA
 };
 
-/* What a primitive left: its name (NULL for none), its pixels and the space they are in. */
+/* What a primitive left: its name (NULL for none) and the step that made it. */
 struct filter_result {
 	const struct vm_string *name;
-	struct svg_filter_image image;
-	int linear;
+	int step;
 };
 
-/* A filter being applied: the request, the SourceGraphic, the results so far and the sizes of a length. */
+/* A filter being read: the request, the results so far, the sizes of a length and the program's steps and table values. */
 struct filter_reader {
 	const struct svg_filter_request *request;
-	const struct svg_filter_image *source;
 	struct filter_result results[FILTER_RESULTS_MAX];
 	int count;
 	/* Lengths in primitive units are shares of the box (1: userSpaceOnUse's user units). */
 	int boxed;
 	float unit_x;
 	float unit_y;
+	/* The steps and the table values so far, and how many there are of each. */
+	struct wb_buffer steps;
+	struct wb_buffer values;
+	int step_count;
+	int value_count;
+	/* How far the steps so far read from a pixel, along x and along y. */
+	float reach[2];
 };
 
 static const char *const filter_kind_names[] = {
@@ -94,20 +100,22 @@ static int filter_is_primitive(const struct dom_element *element);
 static int filter_is_linear(const struct dom_element *element);
 static int filter_style_interpolation(const struct dom_element *element, char *word, size_t capacity);
 static int filter_is_space(char letter);
-static int filter_input(struct filter_reader *reader, const struct vm_string *name, int linear, struct svg_filter_image *copy);
+static int filter_input(const struct filter_reader *reader, const struct vm_string *name);
 static int filter_result_named(const struct filter_reader *reader, const struct vm_string *name);
 static void filter_shift(const struct filter_reader *reader, float dx, float dy, float *shift_x, float *shift_y);
 static void filter_deviation(const struct filter_reader *reader, const struct dom_element *primitive, float fallback, float *sigma_x, float *sigma_y);
+static void filter_span(const struct filter_reader *reader, float x, float y, float width, float height, float low[2], float high[2]);
 static int filter_subregion(const struct filter_reader *reader, const struct dom_element *primitive, int box[4]);
 static float filter_coordinate(const struct filter_reader *reader, const struct dom_element *primitive, const char *name, int across, int extent, float fallback);
 static void filter_flood_color(const struct filter_reader *reader, const struct dom_element *primitive, int linear, float color[4]);
-static int filter_primitive(struct filter_reader *reader, const struct dom_element *primitive, int linear, struct svg_filter_image *out, int *out_linear);
-static int filter_one(struct filter_reader *reader, const struct dom_element *primitive, int kind, int linear, struct svg_filter_image *image);
-static int filter_merge(struct filter_reader *reader, const struct dom_element *primitive, int linear, struct svg_filter_image *out);
-static int filter_two(struct filter_reader *reader, const struct dom_element *primitive, int kind, int linear, struct svg_filter_image *out);
-static void filter_color_matrix(const struct dom_element *primitive, struct svg_filter_image *image);
-static int filter_component_transfer(const struct dom_element *primitive, struct svg_filter_image *image);
-static void filter_transfer_read(const struct dom_element *element, struct svg_filter_transfer *function);
+static int filter_step_add(struct filter_reader *reader, const struct svg_filter_step *step);
+static int filter_primitive(struct filter_reader *reader, const struct dom_element *primitive, int linear, struct svg_filter_step *step);
+static int filter_one(struct filter_reader *reader, const struct dom_element *primitive, int kind, int linear, struct svg_filter_step *step);
+static int filter_merge(struct filter_reader *reader, const struct dom_element *primitive, int linear, struct svg_filter_step *step);
+static void filter_two(const struct filter_reader *reader, const struct dom_element *primitive, int kind, int linear, struct svg_filter_step *step);
+static void filter_color_matrix(const struct dom_element *primitive, struct svg_filter_step *step);
+static int filter_component_transfer(struct filter_reader *reader, const struct dom_element *primitive, struct svg_filter_step *step);
+static int filter_transfer_read(struct filter_reader *reader, const struct dom_element *element, struct svg_filter_step_transfer *function);
 
 /* Applies a <filter>'s primitives to a picture. */
 int
@@ -115,33 +123,76 @@ page_svg_filter_apply(
 	const struct svg_filter_request *request,
 	struct svg_filter_image *picture)
 {
+	struct svg_filter_program *program;
+	unsigned long size;
+	int given_up;
+	int index;
+	int error;
+
+	/* The primitives, made ready to run. */
+	error = page_svg_filter_compile(request, &program);
+	if (error != 0)
+		return error;
+
+	/* Each step makes a picture: a filter past its share of results or pixels is not applied. */
+	size = (unsigned long)picture->width * (unsigned long)picture->height;
+	given_up = program->refused;
+	for (index = 0; index < program->step_count; index++) {
+		if (size > request->pixels_max || *request->pixels > request->pixels_max - size) {
+			given_up = 1;
+			break;
+		}
+		*request->pixels += size;
+	}
+
+	/* The program on the picture, its lengths from the picture's corner. */
+	if (!given_up)
+		error = svg_filter_program_run(program, picture, 0, 0);
+	free(program);
+
+	/* Reports what failed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picture is the filter's result. */
+	return 0;
+}
+
+/* Reads a <filter>'s primitives into the steps of a program. */
+int
+page_svg_filter_compile(
+	const struct svg_filter_request *request,
+	struct svg_filter_program **program)
+{
 	struct filter_reader *reader;
+	struct svg_filter_program header;
+	struct svg_filter_step step;
 	const struct dom_node *child;
 	const struct dom_element *primitive;
 	const struct vm_string *units;
 	struct filter_result *result;
-	unsigned long size;
-	int box[4];
+	float low[2];
+	float high[2];
 	int linear;
-	int out_linear;
-	int cut;
-	int given_up;
 	int primitive_found;
 	int boxed;
-	int index;
+	int side;
 	int error;
 
 	/* The reader of the filter's primitives. */
+	*program = NULL;
 	reader = calloc(1U, sizeof(*reader));
 	if (reader == NULL)
 		return ENOMEM;
 
-	/* It reads the request's filter over the picture, in user units at first. */
+	/* It reads the request's filter, in user units at first. */
 	reader->request = request;
-	reader->source = picture;
 	reader->boxed = 0;
 	reader->unit_x = 1.0f;
 	reader->unit_y = 1.0f;
+	wb_buffer_init(&reader->steps);
+	wb_buffer_init(&reader->values);
+	memset(&header, 0, sizeof(header));
 
 	/* Units of the box make a length of 1 its width or height. */
 	units = filter_attribute(request->filter, "primitiveUnits");
@@ -158,8 +209,6 @@ page_svg_filter_apply(
 
 	/* Each primitive in turn, its result kept under its name. */
 	error = 0;
-	given_up = 0;
-	size = (unsigned long)picture->width * (unsigned long)picture->height;
 	for (child = request->filter->node.first_child; child != NULL; child = child->next) {
 		/* Only the primitives do anything. */
 		if (child->type != DOM_ELEMENT)
@@ -171,67 +220,60 @@ page_svg_filter_apply(
 		if (!primitive_found)
 			continue;
 
-		/* A filter past its share of results or pixels is not applied. */
-		if (reader->count >= FILTER_RESULTS_MAX || size > request->pixels_max || *request->pixels > request->pixels_max - size) {
-			given_up = 1;
+		/* A filter past its share of results is not applied. */
+		if (reader->count >= FILTER_RESULTS_MAX) {
+			header.refused = 1;
 			break;
 		}
-		*request->pixels += size;
 
-		/* The primitive's result. */
-		result = &reader->results[reader->count];
+		/* The primitive's steps, the last one cut to its subregion. */
 		linear = filter_is_linear(primitive);
-		out_linear = linear;
-		error = filter_primitive(reader, primitive, linear, &result->image, &out_linear);
-		if (error == ENOBUFS) {
-			/* A merge past the share of pixels: the filter is not applied. */
-			error = 0;
-			given_up = 1;
+		error = filter_primitive(reader, primitive, linear, &step);
+		if (error != 0)
 			break;
-		}
-
-		/* Any other failure ends the filter. */
+		step.cropped = filter_subregion(reader, primitive, step.box);
+		error = filter_step_add(reader, &step);
 		if (error != 0)
 			break;
 
-		/* Cut to its subregion and kept under its name. */
-		cut = filter_subregion(reader, primitive, box);
-		if (cut)
-			svg_filter_crop(&result->image, box);
-
-		/* Its space and its name. */
-		result->linear = out_linear;
+		/* Its result under its name. */
+		result = &reader->results[reader->count];
 		result->name = filter_attribute(primitive, "result");
+		result->step = reader->step_count - 1;
 		reader->count++;
 	}
 
-	/* The last result is the filter's, in sRGB; none is transparent. */
-	if (error == 0 && !given_up) {
-		if (reader->count == 0) {
-			memset(picture->pixels, 0, (size_t)size * 4U * sizeof(float));
-		} else {
-			/* A result in linear light goes back to sRGB. */
-			result = &reader->results[reader->count - 1];
-			if (result->linear)
-				svg_filter_to_srgb(&result->image);
+	/* The filter region in pixels, and how far the steps read. */
+	filter_span(reader, request->region[0], request->region[1], request->region[2], request->region[3], low, high);
+	header.region[0] = low[0];
+	header.region[1] = low[1];
+	header.region[2] = high[0] - low[0];
+	header.region[3] = high[1] - low[1];
+	for (side = 0; side < 4; side++)
+		header.reach[side] = reader->reach[side & 1];
+	header.scale[0] = 1.0f;
+	header.scale[1] = 1.0f;
 
-			/* It is the picture now. */
-			memcpy(picture->pixels, result->image.pixels, (size_t)size * 4U * sizeof(float));
-		}
+	/* The program's block. */
+	header.step_count = reader->step_count;
+	header.value_count = reader->value_count;
+	if (error == 0) {
+		*program = svg_filter_program_make(&header, (const struct svg_filter_step *)reader->steps.data,
+		    (const float *)reader->values.data);
+		if (*program == NULL)
+			error = ENOMEM;
 	}
 
-	/* The results go. */
-	for (index = 0; index < reader->count; index++)
-		svg_filter_image_free(&reader->results[index].image);
-
 	/* The reader goes. */
+	wb_buffer_release(&reader->steps);
+	wb_buffer_release(&reader->values);
 	free(reader);
 
 	/* Reports what failed. */
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the picture is the filter's result. */
+	/* Succeeded: the program. */
 	return 0;
 }
 
@@ -648,81 +690,38 @@ filter_is_space(
 }
 
 /*
- * A copy of the input a name says, in the space wanted: SourceGraphic,
- * SourceAlpha or a result's name; the last result (the SourceGraphic with
- * none) for no name or one that names nothing.
+ * The input a name says: SourceGraphic, SourceAlpha or a result's step; the
+ * last result (the SourceGraphic with none) for no name or one that names
+ * nothing.
  */
 static int
 filter_input(
-	struct filter_reader *reader,
-	const struct vm_string *name,
-	int linear,
-	struct svg_filter_image *copy)
+	const struct filter_reader *reader,
+	const struct vm_string *name)
 {
-	const struct svg_filter_image *from;
-	size_t size;
-	size_t index;
-	int from_linear;
-	int alpha_only;
 	int graphic;
 	int alpha;
 	int entry;
-	int error;
 
-	/* The default: the last result, or the source. */
-	from = reader->source;
-	from_linear = 0;
-	alpha_only = 0;
-	if (reader->count > 0) {
-		from = &reader->results[reader->count - 1].image;
-		from_linear = reader->results[reader->count - 1].linear;
-	}
-
-	/* The source and its alpha by their names, or the result of the name. */
+	/* The source and its alpha by their names, then the result of the name. */
 	if (name != NULL) {
 		graphic = filter_string_is(name, "SourceGraphic");
+		if (graphic)
+			return SVG_FILTER_SOURCE_GRAPHIC;
 		alpha = filter_string_is(name, "SourceAlpha");
+		if (alpha)
+			return SVG_FILTER_SOURCE_ALPHA;
 		entry = filter_result_named(reader, name);
-		if (graphic || alpha) {
-			from = reader->source;
-			from_linear = 0;
-			alpha_only = alpha;
-		} else if (entry >= 0) {
-			from = &reader->results[entry].image;
-			from_linear = reader->results[entry].linear;
-		}
+		if (entry >= 0)
+			return reader->results[entry].step;
 	}
 
-	/* The copy. */
-	error = svg_filter_image_make(copy, reader->source->width, reader->source->height);
-	if (error != 0)
-		return error;
+	/* The default: the last result, or the source. */
+	if (reader->count > 0)
+		return reader->results[reader->count - 1].step;
 
-	/* Every pixel of it. */
-	size = (size_t)copy->width * (size_t)copy->height;
-	memcpy(copy->pixels, from->pixels, size * 4U * sizeof(float));
-
-	/* SourceAlpha is the source's coverage alone, its colors black. */
-	if (alpha_only) {
-		for (index = 0U; index < size; index++) {
-			copy->pixels[index * 4U] = 0.0f;
-			copy->pixels[index * 4U + 1U] = 0.0f;
-			copy->pixels[index * 4U + 2U] = 0.0f;
-		}
-
-		/* SourceAlpha has no colors to move between spaces. */
-		return 0;
-	}
-
-	/* The colors into the space the primitive works in. */
-	if (linear && !from_linear) {
-		svg_filter_to_linear(copy);
-	} else if (!linear && from_linear) {
-		svg_filter_to_srgb(copy);
-	}
-
-	/* Succeeded: the input. */
-	return 0;
+	/* Succeeded: the source. */
+	return SVG_FILTER_SOURCE_GRAPHIC;
 }
 
 /* Which result has a name, the latest first; -1 for none. */
@@ -809,6 +808,50 @@ filter_deviation(
 	*sigma_y = values[1] * reader->unit_y * hypotf(matrix[2], matrix[3]);
 }
 
+/* The pixels the corners of a box of user space span (x low, y low and x high, y high). */
+static void
+filter_span(
+	const struct filter_reader *reader,
+	float x,
+	float y,
+	float width,
+	float height,
+	float low[2],
+	float high[2])
+{
+	const float *matrix;
+	float corner_x;
+	float corner_y;
+	float mapped_x;
+	float mapped_y;
+	int corner;
+
+	/* Each corner into pixels, kept at the extremes. */
+	matrix = reader->request->matrix;
+	low[0] = INFINITY;
+	low[1] = INFINITY;
+	high[0] = -INFINITY;
+	high[1] = -INFINITY;
+	for (corner = 0; corner < 4; corner++) {
+		corner_x = x;
+		if ((corner & 1) != 0)
+			corner_x += width;
+
+		/* Its y. */
+		corner_y = y;
+		if ((corner & 2) != 0)
+			corner_y += height;
+
+		/* The corner in pixels, kept at the extremes. */
+		mapped_x = matrix[0] * corner_x + matrix[2] * corner_y + matrix[4];
+		mapped_y = matrix[1] * corner_x + matrix[3] * corner_y + matrix[5];
+		low[0] = fminf(low[0], mapped_x);
+		low[1] = fminf(low[1], mapped_y);
+		high[0] = fmaxf(high[0], mapped_x);
+		high[1] = fmaxf(high[1], mapped_y);
+	}
+}
+
 /*
  * The pixels of a primitive's subregion (left, top, right, bottom), from the
  * x, y, width and height written on it, the filter region's for the others;
@@ -824,21 +867,13 @@ filter_subregion(
 	const struct vm_string *written_y;
 	const struct vm_string *written_width;
 	const struct vm_string *written_height;
-	const float *matrix;
 	const float *region;
 	float x;
 	float y;
 	float width;
 	float height;
-	float corner_x;
-	float corner_y;
-	float low_x;
-	float low_y;
-	float high_x;
-	float high_y;
-	float mapped_x;
-	float mapped_y;
-	int corner;
+	float low[2];
+	float high[2];
 
 	/* A primitive with none of the four takes the region. */
 	written_x = filter_attribute(primitive, "x");
@@ -863,41 +898,18 @@ filter_subregion(
 	if (!(width > 0.0f) || !(height > 0.0f))
 		return 1;
 
-	/* Each corner into pixels, kept at the extremes. */
-	matrix = reader->request->matrix;
-	low_x = INFINITY;
-	low_y = INFINITY;
-	high_x = -INFINITY;
-	high_y = -INFINITY;
-	for (corner = 0; corner < 4; corner++) {
-		corner_x = x;
-		if ((corner & 1) != 0)
-			corner_x += width;
-
-		/* Its y. */
-		corner_y = y;
-		if ((corner & 2) != 0)
-			corner_y += height;
-
-		/* The corner in pixels, kept at the extremes. */
-		mapped_x = matrix[0] * corner_x + matrix[2] * corner_y + matrix[4];
-		mapped_y = matrix[1] * corner_x + matrix[3] * corner_y + matrix[5];
-
-		low_x = fminf(low_x, mapped_x);
-		low_y = fminf(low_y, mapped_y);
-		high_x = fmaxf(high_x, mapped_x);
-		high_y = fmaxf(high_y, mapped_y);
-	}
+	/* The corners of it in pixels. */
+	filter_span(reader, x, y, width, height, low, high);
 
 	/* A subregion too far off to count in pixels is not applied. */
-	if (!(high_x - low_x < 1e7f) || !(high_y - low_y < 1e7f) || !(fabsf(low_x) < 1e7f) || !(fabsf(low_y) < 1e7f))
+	if (!(high[0] - low[0] < 1e7f) || !(high[1] - low[1] < 1e7f) || !(fabsf(low[0]) < 1e7f) || !(fabsf(low[1]) < 1e7f))
 		return 0;
 
 	/* The pixels they span. */
-	box[0] = (int)floorf(low_x + 0.001f);
-	box[1] = (int)floorf(low_y + 0.001f);
-	box[2] = (int)ceilf(high_x - 0.001f);
-	box[3] = (int)ceilf(high_y - 0.001f);
+	box[0] = (int)floorf(low[0] + 0.001f);
+	box[1] = (int)floorf(low[1] + 0.001f);
+	box[2] = (int)ceilf(high[0] - 0.001f);
+	box[3] = (int)ceilf(high[1] - 0.001f);
 
 	/* Succeeded: the subregion. */
 	return 1;
@@ -1005,164 +1017,158 @@ filter_flood_color(
 	}
 }
 
+/* Adds a step to the program being read. */
+static int
+filter_step_add(
+	struct filter_reader *reader,
+	const struct svg_filter_step *step)
+{
+	int error;
+
+	/* Its bytes after the ones before. */
+	error = wb_buffer_append(&reader->steps, step, sizeof(*step));
+	if (error != 0)
+		return error;
+	reader->step_count++;
+
+	/* Succeeded: the step is added. */
+	return 0;
+}
+
 /*
- * Makes a primitive's result (the whole picture's size) into out; out_linear
- * is the space it is in (sRGB for a flood, which is given in it).
+ * Makes the last step of a primitive into step, adding the ones it needs
+ * before it; a flood is given in sRGB and leaves it.
  */
 static int
 filter_primitive(
 	struct filter_reader *reader,
 	const struct dom_element *primitive,
 	int linear,
-	struct svg_filter_image *out,
-	int *out_linear)
+	struct svg_filter_step *step)
 {
-	struct svg_filter_image input;
 	const struct vm_string *named;
-	float color[4];
 	float shift_x;
 	float shift_y;
-	int whole[4];
 	int kind;
 	int error;
 
 	/* Which primitive it is. */
 	kind = filter_word(primitive->local_name, filter_kind_names, FILTER_OTHER, FILTER_OTHER);
+	memset(step, 0, sizeof(*step));
+	step->linear = linear;
 
 	/* A flood takes no input and is in sRGB as given. */
 	if (kind == FILTER_FLOOD) {
-		error = svg_filter_image_make(out, reader->source->width, reader->source->height);
-		if (error != 0)
-			return error;
-
-		/* The whole picture in the color. */
-		filter_flood_color(reader, primitive, 0, color);
-		whole[0] = 0;
-		whole[1] = 0;
-		whole[2] = out->width;
-		whole[3] = out->height;
-		svg_filter_flood(out, color, whole);
-		*out_linear = 0;
+		step->kind = SVG_FILTER_STEP_FLOOD;
+		step->linear = 0;
+		filter_flood_color(reader, primitive, 0, step->color);
 		return 0;
 	}
 
 	/* feMerge takes the inputs of its nodes. */
 	if (kind == FILTER_MERGE) {
-		error = filter_merge(reader, primitive, linear, out);
+		error = filter_merge(reader, primitive, linear, step);
 		return error;
 	}
 
 	/* feComposite and feBlend take two inputs. */
 	if (kind == FILTER_COMPOSITE || kind == FILTER_BLEND) {
-		error = filter_two(reader, primitive, kind, linear, out);
-		return error;
+		filter_two(reader, primitive, kind, linear, step);
+		return 0;
 	}
 
-	/* The rest change their one input, which becomes the result. */
+	/* The rest change their one input. */
 	named = filter_attribute(primitive, "in");
-	error = filter_input(reader, named, linear, &input);
-	if (error != 0)
-		return error;
+	step->in = filter_input(reader, named);
 
-	/* feOffset moves it onto a picture of its own. */
+	/* feOffset moves it. */
 	if (kind == FILTER_OFFSET) {
-		error = svg_filter_image_make(out, input.width, input.height);
-		if (error == 0) {
-			shift_x = filter_number(primitive, "dx", 0.0f);
-			shift_y = filter_number(primitive, "dy", 0.0f);
-			filter_shift(reader, shift_x, shift_y, &shift_x, &shift_y);
-			svg_filter_offset(&input, shift_x, shift_y, out);
-		}
-
-		/* The input goes. */
-		svg_filter_image_free(&input);
-		return error;
+		step->kind = SVG_FILTER_STEP_OFFSET;
+		shift_x = filter_number(primitive, "dx", 0.0f);
+		shift_y = filter_number(primitive, "dy", 0.0f);
+		filter_shift(reader, shift_x, shift_y, &step->shift[0], &step->shift[1]);
+		reader->reach[0] += fabsf(step->shift[0]);
+		reader->reach[1] += fabsf(step->shift[1]);
+		return 0;
 	}
 
-	/* The others work in place. */
-	error = filter_one(reader, primitive, kind, linear, &input);
-	if (error != 0) {
-		svg_filter_image_free(&input);
-		return error;
-	}
-
-	/* Succeeded: the changed input is the result. */
-	*out = input;
-	return 0;
+	/* The others work on it in place. */
+	error = filter_one(reader, primitive, kind, linear, step);
+	return error;
 }
 
-/* Changes a primitive's one input in place; an unknown primitive leaves it as it is. */
+/* The step of a primitive that changes its one input in place; an unknown primitive passes it on. */
 static int
 filter_one(
 	struct filter_reader *reader,
 	const struct dom_element *primitive,
 	int kind,
 	int linear,
-	struct svg_filter_image *image)
+	struct svg_filter_step *step)
 {
-	float color[4];
-	float sigma_x;
-	float sigma_y;
 	float shift_x;
 	float shift_y;
 	int error;
 
 	/* What each primitive does. */
 	error = 0;
+	step->kind = SVG_FILTER_STEP_COPY;
 	switch (kind) {
 	case FILTER_BLUR:
-		filter_deviation(reader, primitive, 0.0f, &sigma_x, &sigma_y);
-		error = svg_filter_blur(image, sigma_x, sigma_y);
+		step->kind = SVG_FILTER_STEP_BLUR;
+		filter_deviation(reader, primitive, 0.0f, &step->sigma[0], &step->sigma[1]);
 		break;
 	case FILTER_SHADOW:
-		filter_deviation(reader, primitive, 2.0f, &sigma_x, &sigma_y);
+		step->kind = SVG_FILTER_STEP_SHADOW;
+		filter_deviation(reader, primitive, 2.0f, &step->sigma[0], &step->sigma[1]);
 		shift_x = filter_number(primitive, "dx", 2.0f);
 		shift_y = filter_number(primitive, "dy", 2.0f);
-		filter_shift(reader, shift_x, shift_y, &shift_x, &shift_y);
-		filter_flood_color(reader, primitive, linear, color);
-		error = svg_filter_shadow(image, color, sigma_x, sigma_y, shift_x, shift_y);
+		filter_shift(reader, shift_x, shift_y, &step->shift[0], &step->shift[1]);
+		filter_flood_color(reader, primitive, linear, step->color);
 		break;
 	case FILTER_COLOR_MATRIX:
-		filter_color_matrix(primitive, image);
+		filter_color_matrix(primitive, step);
 		break;
 	case FILTER_TRANSFER:
-		error = filter_component_transfer(primitive, image);
+		error = filter_component_transfer(reader, primitive, step);
 		break;
 	default:
 		break;
 	}
 
+	/* A blur and a shadow read three deviations away, a shadow moved too. */
+	reader->reach[0] += 3.0f * step->sigma[0] + fabsf(step->shift[0]);
+	reader->reach[1] += 3.0f * step->sigma[1] + fabsf(step->shift[1]);
+
 	/* Reports what failed. */
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the input is changed. */
+	/* Succeeded: the step. */
 	return 0;
 }
 
-/* feMerge: the inputs of its merge nodes, each over the ones before; ENOBUFS when they are past the share of pixels. */
+/*
+ * feMerge: a transparent picture, then the inputs of its merge nodes each
+ * over the ones before; the last of these steps is left in step.
+ */
 static int
 filter_merge(
 	struct filter_reader *reader,
 	const struct dom_element *primitive,
 	int linear,
-	struct svg_filter_image *out)
+	struct svg_filter_step *step)
 {
 	const struct dom_node *child;
 	const struct dom_element *node;
 	const struct vm_string *named;
-	struct svg_filter_image input;
-	unsigned long size;
 	int same;
 	int error;
 
 	/* A transparent picture to merge onto. */
-	error = svg_filter_image_make(out, reader->source->width, reader->source->height);
-	if (error != 0)
-		return error;
+	step->kind = SVG_FILTER_STEP_CLEAR;
 
 	/* Each feMergeNode's input, over the ones before. */
-	size = (unsigned long)out->width * (unsigned long)out->height;
 	for (child = primitive->node.first_child; child != NULL; child = child->next) {
 		if (child->type != DOM_ELEMENT)
 			continue;
@@ -1173,105 +1179,67 @@ filter_merge(
 		if (!same)
 			continue;
 
-		/* Each node is another picture's work, counted as one. */
-		if (*reader->request->pixels > reader->request->pixels_max - size) {
-			svg_filter_image_free(out);
-			return ENOBUFS;
-		}
-		*reader->request->pixels += size;
-
-		/* The node's input. */
-		named = filter_attribute(node, "in");
-		error = filter_input(reader, named, linear, &input);
-		if (error != 0) {
-			svg_filter_image_free(out);
+		/* The step before goes in, and this node's goes over it. */
+		error = filter_step_add(reader, step);
+		if (error != 0)
 			return error;
-		}
-
-		/* Over the ones before. */
-		svg_filter_over(out, &input);
-		svg_filter_image_free(&input);
+		memset(step, 0, sizeof(*step));
+		step->kind = SVG_FILTER_STEP_OVER;
+		step->linear = linear;
+		step->in = reader->step_count - 1;
+		named = filter_attribute(node, "in");
+		step->in2 = filter_input(reader, named);
 	}
 
-	/* Succeeded: the merged picture. */
+	/* Succeeded: the last step of the merge. */
 	return 0;
 }
 
 /* feComposite and feBlend: in put together with in2. */
-static int
+static void
 filter_two(
-	struct filter_reader *reader,
+	const struct filter_reader *reader,
 	const struct dom_element *primitive,
 	int kind,
 	int linear,
-	struct svg_filter_image *out)
+	struct svg_filter_step *step)
 {
 	/* The operators and modes, in the order of their enums. */
 	static const char *const operators[] = { "over", "in", "out", "atop", "xor", "lighter", "arithmetic" };
 	static const char *const modes[] = { "normal", "multiply", "screen", "darken", "lighten" };
-	struct svg_filter_image first;
-	struct svg_filter_image second;
 	const struct vm_string *named;
-	int operation;
-	int mode;
-	float k[4];
-	int error;
 
-	/* The two inputs and a picture for the result. */
+	/* The two inputs. */
 	named = filter_attribute(primitive, "in");
-	error = filter_input(reader, named, linear, &first);
-	if (error != 0)
-		return error;
-
-	/* The second input. */
+	step->in = filter_input(reader, named);
 	named = filter_attribute(primitive, "in2");
-	error = filter_input(reader, named, linear, &second);
-	if (error != 0) {
-		svg_filter_image_free(&first);
-		return error;
-	}
-
-	/* The picture they make. */
-	error = svg_filter_image_make(out, first.width, first.height);
-	if (error != 0) {
-		svg_filter_image_free(&first);
-		svg_filter_image_free(&second);
-		return error;
-	}
+	step->in2 = filter_input(reader, named);
+	step->linear = linear;
 
 	/* The operator or the mode, "over" and "normal" for one not known. */
 	if (kind == FILTER_COMPOSITE) {
+		step->kind = SVG_FILTER_STEP_COMPOSITE;
 		named = filter_attribute(primitive, "operator");
-		operation = filter_word(named, operators, (int)(sizeof(operators) / sizeof(operators[0])), SVG_FILTER_OVER);
-		k[0] = filter_number(primitive, "k1", 0.0f);
-		k[1] = filter_number(primitive, "k2", 0.0f);
-		k[2] = filter_number(primitive, "k3", 0.0f);
-		k[3] = filter_number(primitive, "k4", 0.0f);
-		svg_filter_composite(&first, &second, (enum svg_filter_composite_kind)operation, k, out);
+		step->operation = filter_word(named, operators, (int)(sizeof(operators) / sizeof(operators[0])), SVG_FILTER_OVER);
+		step->k[0] = filter_number(primitive, "k1", 0.0f);
+		step->k[1] = filter_number(primitive, "k2", 0.0f);
+		step->k[2] = filter_number(primitive, "k3", 0.0f);
+		step->k[3] = filter_number(primitive, "k4", 0.0f);
 	} else {
+		step->kind = SVG_FILTER_STEP_BLEND;
 		named = filter_attribute(primitive, "mode");
-		mode = filter_word(named, modes, (int)(sizeof(modes) / sizeof(modes[0])), SVG_FILTER_NORMAL);
-		svg_filter_blend(&first, &second, (enum svg_filter_blend_kind)mode, out);
+		step->operation = filter_word(named, modes, (int)(sizeof(modes) / sizeof(modes[0])), SVG_FILTER_NORMAL);
 	}
-
-	/* The inputs go. */
-	svg_filter_image_free(&first);
-	svg_filter_image_free(&second);
-
-	/* Succeeded: the two together. */
-	return 0;
 }
 
 /* feColorMatrix: matrix, saturate, hueRotate or luminanceToAlpha. */
 static void
 filter_color_matrix(
 	const struct dom_element *primitive,
-	struct svg_filter_image *image)
+	struct svg_filter_step *step)
 {
-	struct css_filter function;
 	const struct vm_string *named;
 	float values[20];
-	float rows[4][5];
 	size_t count;
 	int type;
 	int row;
@@ -1282,62 +1250,53 @@ filter_color_matrix(
 	type = filter_word(named, filter_matrix_names, (int)(sizeof(filter_matrix_names) / sizeof(filter_matrix_names[0])), FILTER_MATRIX);
 
 	/* saturate and hueRotate are the CSS functions', of one number (an angle in degrees). */
-	memset(&function, 0, sizeof(function));
 	if (type == FILTER_SATURATE || type == FILTER_HUE_ROTATE) {
-		function.kind = CSS_FILTER_HUE_ROTATE;
-		function.amount = filter_number(primitive, "values", 0.0f);
+		step->kind = SVG_FILTER_STEP_FUNCTION;
+		step->operation = CSS_FILTER_HUE_ROTATE;
+		step->amount = filter_number(primitive, "values", 0.0f);
 		if (type == FILTER_SATURATE) {
-			function.kind = CSS_FILTER_SATURATE;
-			function.amount = filter_number(primitive, "values", 1.0f);
+			step->operation = CSS_FILTER_SATURATE;
+			step->amount = filter_number(primitive, "values", 1.0f);
 		}
-
-		/* Applied as the CSS function. */
-		svg_filter_function(image, &function);
 		return;
 	}
 
 	/* The identity, the luminance into the alpha, or the twenty numbers. */
-	memset(rows, 0, sizeof(rows));
+	step->kind = SVG_FILTER_STEP_MATRIX;
 	if (type == FILTER_LUMINANCE_TO_ALPHA) {
-		rows[3][0] = 0.2125f;
-		rows[3][1] = 0.7154f;
-		rows[3][2] = 0.0721f;
-	} else {
-		for (row = 0; row < 4; row++)
-			rows[row][row] = 1.0f;
-
-		/* Twenty numbers replace the identity; another count leaves it. */
-		count = filter_numbers(primitive, "values", values, 20U);
-		if (count == 20U) {
-			for (row = 0; row < 4; row++) {
-				for (column = 0; column < 5; column++)
-					rows[row][column] = values[5 * row + column];
-			}
-		}
+		step->matrix[3][0] = 0.2125f;
+		step->matrix[3][1] = 0.7154f;
+		step->matrix[3][2] = 0.0721f;
+		return;
 	}
+	for (row = 0; row < 4; row++)
+		step->matrix[row][row] = 1.0f;
 
-	/* The matrix on every pixel. */
-	svg_filter_matrix(image, rows);
+	/* Twenty numbers replace the identity; another count leaves it. */
+	count = filter_numbers(primitive, "values", values, 20U);
+	if (count != 20U)
+		return;
+	for (row = 0; row < 4; row++) {
+		for (column = 0; column < 5; column++)
+			step->matrix[row][column] = values[5 * row + column];
+	}
 }
 
 /* feComponentTransfer: each channel's function from its feFunc child (the last one's), the identity with none. */
 static int
 filter_component_transfer(
+	struct filter_reader *reader,
 	const struct dom_element *primitive,
-	struct svg_filter_image *image)
+	struct svg_filter_step *step)
 {
 	static const char *const names[4] = { "feFuncR", "feFuncG", "feFuncB", "feFuncA" };
-	struct svg_filter_transfer *functions;
 	const struct dom_node *child;
 	const struct dom_element *element;
 	int channel;
+	int error;
 
-	/* The four identities. */
-	functions = calloc(4U, sizeof(*functions));
-	if (functions == NULL)
-		return ENOMEM;
-
-	/* The last feFunc of each channel is its function. */
+	/* The four identities, and the last feFunc of each channel. */
+	step->kind = SVG_FILTER_STEP_TRANSFER;
 	for (child = primitive->node.first_child; child != NULL; child = child->next) {
 		if (child->type != DOM_ELEMENT)
 			continue;
@@ -1345,37 +1304,53 @@ filter_component_transfer(
 		/* A feFunc child for a channel. */
 		element = (const struct dom_element *)child;
 		channel = filter_word(element->local_name, names, 4, -1);
-		if (channel >= 0)
-			filter_transfer_read(element, &functions[channel]);
+		if (channel < 0)
+			continue;
+		error = filter_transfer_read(reader, element, &step->transfer[channel]);
+		if (error != 0)
+			return error;
 	}
 
-	/* The four functions on every pixel. */
-	svg_filter_transfer_channels(image, functions);
-	free(functions);
-
-	/* Succeeded: the channels are mapped. */
+	/* Succeeded: the functions are read. */
 	return 0;
 }
 
-/* Reads one channel's transfer function. */
-static void
+/* Reads one channel's transfer function, its table's values after the program's others. */
+static int
 filter_transfer_read(
+	struct filter_reader *reader,
 	const struct dom_element *element,
-	struct svg_filter_transfer *function)
+	struct svg_filter_step_transfer *function)
 {
 	/* The types, in the order of their enum. */
 	static const char *const types[] = { "identity", "table", "discrete", "linear", "gamma" };
+	float values[SVG_FILTER_TABLE_MAX];
 	const struct vm_string *named;
+	size_t count;
+	int error;
 
 	/* The type by name, the identity for one not known. */
 	named = filter_attribute(element, "type");
-	function->kind = (enum svg_filter_transfer_kind)filter_word(named, types, (int)(sizeof(types) / sizeof(types[0])), SVG_FILTER_IDENTITY);
+	function->kind = filter_word(named, types, (int)(sizeof(types) / sizeof(types[0])), SVG_FILTER_IDENTITY);
 
 	/* Its numbers, each with its default. */
-	function->count = (int)filter_numbers(element, "tableValues", function->values, SVG_FILTER_TABLE_MAX);
+	count = filter_numbers(element, "tableValues", values, SVG_FILTER_TABLE_MAX);
 	function->slope = filter_number(element, "slope", 1.0f);
 	function->intercept = filter_number(element, "intercept", 0.0f);
 	function->amplitude = filter_number(element, "amplitude", 1.0f);
 	function->exponent = filter_number(element, "exponent", 1.0f);
 	function->offset = filter_number(element, "offset", 0.0f);
+
+	/* The table's values. */
+	function->first = reader->value_count;
+	function->count = (int)count;
+	if (count == 0U)
+		return 0;
+	error = wb_buffer_append(&reader->values, values, count * sizeof(values[0]));
+	if (error != 0)
+		return error;
+	reader->value_count += (int)count;
+
+	/* Succeeded: the function. */
+	return 0;
 }

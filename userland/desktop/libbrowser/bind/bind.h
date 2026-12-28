@@ -1167,7 +1167,8 @@ struct bind_host {
 	 * URL); a location met the first time is fetched, and the sheets it adds nothing of yet because they are still on
 	 * their way (itself, or one it imports) are noted in waits.  sheets_generation changes whenever such a sheet came or
 	 * failed; sheets_came then tells whether one of the numbers waits noted did (the frame's cascade is then made again).
-	 * All may be NULL: a frame's links name no sheet.
+	 * A <style> element is asked for too: its own sheet goes in after those its @import rules name, or ENOENT tells that it
+	 * may have none.  All may be NULL: a frame's links and @import rules name no sheet.
 	 */
 	int (*link_sheet)(void *context, struct css_engine *engine, struct dom_element *element, const char *base, struct bind_sheet_waits *waits);
 	uint32_t (*sheets_generation)(void *context);

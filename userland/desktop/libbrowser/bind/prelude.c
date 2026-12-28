@@ -4308,6 +4308,7 @@ prelude_frame_holds(
 	struct dom_element *element;
 	struct dom_node *node;
 	struct vm_cell *cell;
+	const struct vm_realm *context;
 	vm_value element_value;
 	vm_value window_value;
 
@@ -4331,6 +4332,11 @@ prelude_frame_holds(
 	element = (struct dom_element *)node;
 	cell = vm_value_as_cell(window_value);
 	if (vm_same_object(vm_value_cell(cell), vm_value_cell(element->frame_window)) || vm_same_object(vm_value_cell(cell), vm_value_cell(element->frame_proxy)))
+		*result = VM_VALUE_TRUE;
+
+	/* A window that has become the window of the document shown is the frame's too; an element out of its document has none. */
+	context = (const struct vm_realm *)element->child_context;
+	if (context != NULL && context->shown != NULL && vm_same_object(vm_value_cell(cell), vm_value_cell(&context->shown->cell)))
 		*result = VM_VALUE_TRUE;
 
 	/* Succeeded: the answer is reported. */

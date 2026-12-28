@@ -279,6 +279,7 @@ static int file_regular_io_lock(struct inode *inode, unsigned internal_flags);
 static int file_io_regular_locks_reacquire(struct file_io *io);
 static void file_io_regular_locks_drop(struct file_io *io);
 static ssize_t file_io_once(struct file *file, enum file_io_kind kind, void *buffer, size_t length, off_t offset, unsigned internal_flags);
+static int file_io_start(struct file *file, enum file_io_kind kind, off_t offset, unsigned internal_flags, const struct ucred *credential, struct file_io *io, int position_held);
 static int file_open_lookup_or_create(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct path *found, int *created);
 static int file_openat_common(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct file **result, int exec_image);
 static int file_open_create_locked(const struct path *parent, const struct componentname *last, const struct ucred *cred, int flags, mode_t mode, struct path *found);
@@ -1729,15 +1730,18 @@ file_content_lease_end(
  * The transaction takes the shared position for stream reads and
  * writes, the inode I/O lock of a regular file, the content inode's
  * lock for a stacked write, and the backing mutation guard for a write.
+ * With position_held the caller holds the file's position lock and keeps
+ * it past the transaction.
  */
-int
-file_io_begin_cred(
+static int
+file_io_start(
 	struct file *file,
 	enum file_io_kind kind,
 	off_t offset,
 	unsigned internal_flags,
 	const struct ucred *credential,
-	struct file_io *io)
+	struct file_io *io,
+	int position_held)
 {
 	int flags;
 	unsigned long context_irq;
@@ -1838,12 +1842,13 @@ file_io_begin_cred(
 	if (internal_flags == 0 && io->content_inode != NULL &&
 	    file->f_backing_claim == NULL && file->f_format_claim == NULL &&
 	    readahead_demand_begin != NULL && readahead_demand_end != NULL) {
-		if (mutex_trylock(&file->f_lock)) {
+		if (position_held || mutex_trylock(&file->f_lock)) {
 			if (writing)
 				file_readahead_reset_owned(file);
 			io->readahead_generation = file->f_readahead.generation;
 			io->readahead_observer = 1;
-			mutex_unlock(&file->f_lock);
+			if (!position_held)
+				mutex_unlock(&file->f_lock);
 		}
 
 		if (readahead_demand_begin() == 0)
@@ -1866,8 +1871,10 @@ file_io_begin_cred(
 	if (!positional && file->f_inode != NULL &&
 	    (file->f_inode->i_type == INODE_REG ||
 	     file->f_inode->i_type == INODE_BLOCK)) {
-		mutex_lock(&file->f_lock);
+		if (!position_held)
+			mutex_lock(&file->f_lock);
 		io->held_position = 1;
+		io->position_borrowed = (unsigned)position_held;
 	}
 
 	/* Pins cached reads before any speculative backend can serialize them. */
@@ -1879,7 +1886,7 @@ file_io_begin_cred(
 	    io->read_object == NULL) {
 		error = file_regular_io_lock(file->f_inode, internal_flags);
 		if (error != 0) {
-			if (io->held_position)
+			if (io->held_position && !io->position_borrowed)
 				mutex_unlock(&file->f_lock);
 			file_io_resources_release(io);
 			kern_memset(io, 0, sizeof(*io));
@@ -1894,7 +1901,7 @@ file_io_begin_cred(
 			error = vm_object_content_read_begin(file->f_inode);
 			if (error != 0) {
 				mutex_unlock(&file->f_inode->i_io_lock);
-				if (io->held_position)
+				if (io->held_position && !io->position_borrowed)
 					mutex_unlock(&file->f_lock);
 				file_io_resources_release(io);
 				kern_memset(io, 0, sizeof(*io));
@@ -1917,7 +1924,7 @@ file_io_begin_cred(
 				if (error != 0) {
 					if (io->held_visible_gate)
 						vm_object_content_read_end(file->f_inode);
-					if (io->held_position)
+					if (io->held_position && !io->position_borrowed)
 						mutex_unlock(&file->f_lock);
 					file_io_resources_release(io);
 					kern_memset(io, 0, sizeof(*io));
@@ -1945,7 +1952,7 @@ file_io_begin_cred(
 				mutex_unlock(&io->content_inode->i_io_lock);
 			if (io->held_inode_io)
 				mutex_unlock(&file->f_inode->i_io_lock);
-			if (io->held_position)
+			if (io->held_position && !io->position_borrowed)
 				mutex_unlock(&file->f_lock);
 			file_io_resources_release(io);
 			kern_memset(io, 0, sizeof(*io));
@@ -1964,6 +1971,52 @@ file_io_begin_cred(
 	}
 
 	io->readahead_start = io->offset;
+	return 0;
+}
+
+/*
+ * Starts a read or write transaction on a file with a credential, taking
+ * the position lock itself.
+ */
+int
+file_io_begin_cred(
+	struct file *file,
+	enum file_io_kind kind,
+	off_t offset,
+	unsigned internal_flags,
+	const struct ucred *credential,
+	struct file_io *io)
+{
+	int error;
+
+	/* Reports the failure. */
+	error = file_io_start(file, kind, offset, internal_flags, credential, io, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Starts one write transaction of several on a file whose position lock the
+ * caller holds, so that the transactions follow one another at the shared
+ * position without another writer of this open file between them.
+ */
+int
+file_io_begin_held(
+	struct file *file,
+	const struct ucred *credential,
+	struct file_io *io)
+{
+	int error;
+
+	/* Reports the failure. */
+	error = file_io_start(file, FILE_IO_WRITE, 0, 0, credential, io, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
 	return 0;
 }
 
@@ -2818,7 +2871,7 @@ file_io_end(
 
 	if (io->held_inode_io)
 		mutex_unlock(&file->f_inode->i_io_lock);
-	if (io->held_position)
+	if (io->held_position && !io->position_borrowed)
 		mutex_unlock(&file->f_lock);
 	backing_mutation_end(&io->backing_guard);
 	file_io_resources_release(io);

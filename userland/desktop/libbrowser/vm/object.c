@@ -72,6 +72,8 @@ static int object_key_is_private(vm_value key);
 static void object_proxy_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void object_symbol_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void object_accessor_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static int object_global_taken(struct vm_realm *realm, struct vm_object **result);
+static void object_make_stale(struct vm_heap *heap, struct vm_object *old, struct vm_object *newer);
 
 /* The cell type of plain objects: they hold their shape, prototype, slots and elements. */
 const struct vm_cell_type vm_object_type = {
@@ -634,30 +636,16 @@ vm_realm_give_over(
 	if (object_proxy_type.finalize != vm_object_type.finalize || object_proxy_type.flags != vm_object_type.flags)
 		goto cleanup;
 
-	/* The new global, made old as a global is, with the room the old one has; nothing below allocates or collects. */
-	global = realm->global;
-	vm_heap_pretenure_begin(heap);
-	taken = vm_heap_alloc(heap, &vm_object_type, object_bytes(VM_SLOT_BASE(struct vm_object), object_slot_capacity(global), global->element_capacity));
-	vm_heap_pretenure_end(heap);
-	if (taken == NULL) {
-		error = ENOMEM;
+	/* The new global, which takes what the old one holds before the Proxy's fields are written where it was. */
+	error = object_global_taken(realm, &taken);
+	if (error != 0)
 		goto cleanup;
-	}
 	vm_no_gc_begin(heap);
 
 	/* The cells are read only now, after the last collection. */
 	global = realm->global;
 	turned = (struct vm_proxy *)global;
 	from = (struct vm_proxy *)(void *)vm_object_of(proxy);
-
-	/*
-	 * The new global takes what the old one holds, its slots and its elements
-	 * too, before the Proxy's fields are written where they were; it starts with
-	 * no identity, which stays with the cell scripts hold.
-	 */
-	memcpy((unsigned char *)taken + sizeof(struct vm_cell), (const unsigned char *)global + sizeof(struct vm_cell),
-	    global->elements_at - sizeof(struct vm_cell) + (size_t)global->element_capacity * sizeof(vm_value));
-	taken->identity = 0;
 
 	/* The old cell takes every field of a new Proxy but its identity, keeping nothing of the old global; the rest of the cell is not used. */
 	turned->object.shape = from->object.shape;
@@ -698,6 +686,101 @@ cleanup:
 		return error;
 
 	/* Succeeded: realm->global is the new cell, realm->shown the Proxy. */
+	return 0;
+}
+
+/*
+ * Hands the window a realm shows on to another realm's global: what holds the
+ * old cell from now on holds window.  The new cell takes what the old global
+ * held and becomes realm->global, and realm->shown is window; the old cell is
+ * stale, standing for window.  The caller keeps window.  Reports 0, EINVAL
+ * when the realm's window is not the one it shows or either is not a plain
+ * object, or ENOMEM; a failure changes nothing.
+ */
+int
+vm_realm_hand_on(
+	struct vm_realm *realm,
+	struct vm_object *window)
+{
+	struct vm_heap *heap;
+	struct vm_object *old;
+	struct vm_object *taken;
+	vm_value given;
+	size_t mark;
+	int error;
+
+	/* The window given is read again after the allocation below. */
+	heap = realm->heap;
+	mark = vm_pin_enter(heap);
+	given = vm_value_cell(window);
+	vm_pin_argument(heap, &given);
+	error = EINVAL;
+
+	/* Only a plain global that is still the shown one is handed on, to another plain object. */
+	realm->global = vm_object_now(realm->global);
+	realm->shown = vm_object_now(realm->shown);
+	window = vm_object_of(given);
+	if (realm->shown != realm->global || realm->global == window)
+		goto cleanup;
+	if (realm->global->cell.type != &vm_object_type || window->cell.type != &vm_object_type)
+		goto cleanup;
+
+	/* The new global, which takes what the old one holds. */
+	error = object_global_taken(realm, &taken);
+	if (error != 0)
+		goto cleanup;
+	vm_no_gc_begin(heap);
+
+	/* The cells are read only now, after the last collection. */
+	old = realm->global;
+	window = vm_object_of(given);
+
+	/* The old global stands for the window, and the realm goes on with what it held. */
+	realm->global = taken;
+	realm->shown = window;
+	error = vm_object_stand_for(heap, old, window);
+	assert(error == 0);
+	vm_no_gc_end(heap);
+
+cleanup:
+	/* The window given is held by what holds it now, or nothing changed. */
+	vm_pin_leave(heap, mark);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the realm's old window is the one given. */
+	return 0;
+}
+
+/*
+ * Makes a plain object or a Proxy stale, so that what refers to it from now on
+ * refers to window; the old object's own properties and, of a Proxy, its target
+ * and handler are gone.  It makes no cell and does not collect.  0 (also when
+ * they are one object already), or EINVAL when old is neither.
+ */
+int
+vm_object_stand_for(
+	struct vm_heap *heap,
+	struct vm_object *old,
+	struct vm_object *window)
+{
+	/* The objects in use, for the caller may have ones that were replaced. */
+	old = vm_object_now(old);
+	window = vm_object_now(window);
+	if (old == window)
+		return 0;
+
+	/* Only an object whose own state no script keeps apart from the cell can be given up. */
+	if (old->cell.type != &vm_object_type && old->cell.type != &object_proxy_type)
+		return EINVAL;
+
+	/* The old cell stands for the window; the reference is recorded, and the running script takes the window where it has the old value. */
+	object_make_stale(heap, old, window);
+	vm_heap_barrier_value(heap, &old->cell, old->link.newer);
+	if (!vm_heap_grows_always(heap))
+		vm_interpreter_follow(heap, vm_value_cell(old), vm_value_cell(window));
+
+	/* Succeeded: old stands for window. */
 	return 0;
 }
 
@@ -925,37 +1008,8 @@ vm_object_replace(
 	made->element_capacity = elements;
 	memcpy(vm_object_elements(made), vm_object_elements(old), (size_t)old->element_capacity * sizeof(vm_value));
 
-#if VM_GC_TEST_STACK
-	/* The old slots and elements are none of the object's any more, which a test that replaces every object shows to who still uses them. */
-	if (vm_heap_grows_always(heap))
-		vm_heap_fill_stale(heap, &old->cell, vm_object_slots(old), (size_t)object_slot_capacity(old) + old->element_capacity);
-#endif
-
 	/* The old cell stands for the new one; no shape or element of it is found any more. */
-	old->shape = &vm_shape_stale;
-	old->element_capacity = 0U;
-	old->link.newer = vm_value_cell(made);
-	old->cell.gc |= VM_GC_STALE;
-
-#if VM_GC_TEST_STACK
-	/* Nor are the fields. */
-	if (vm_heap_grows_always(heap)) {
-		old->internal = VM_VALUE_EMPTY;
-		old->length = OBJECT_STALE_FILL;
-		old->flags = (uint16_t)OBJECT_STALE_FILL;
-		old->identity = OBJECT_STALE_FILL;
-		old->reserved = OBJECT_STALE_FILL;
-		old->native_operations = NULL;
-		if (old->cell.type == &vm_function_type) {
-			((struct vm_function *)old)->data = VM_VALUE_EMPTY;
-			((struct vm_function *)old)->source = VM_VALUE_EMPTY;
-			((struct vm_function *)old)->bound_target = VM_VALUE_EMPTY;
-		} else if (old->cell.type == &object_proxy_type) {
-			((struct vm_proxy *)old)->target = VM_VALUE_EMPTY;
-			((struct vm_proxy *)old)->handler = VM_VALUE_EMPTY;
-		}
-	}
-#endif
+	object_make_stale(heap, old, made);
 
 	/* Either may be old and refer to a young cell now. */
 	vm_heap_barrier_owner(heap, &made->cell);
@@ -2406,6 +2460,29 @@ vm_object_identity(
 }
 
 /*
+ * Gives an object that has no identity yet the one of another, which it is to
+ * stand in for (vm_object_stand_for): what was hashed by the old object is
+ * found by the new one.  Two objects may have one identity for a while, which
+ * only makes two of them hash alike.
+ */
+void
+vm_object_adopt_identity(
+	struct vm_heap *heap,
+	struct vm_object *made,
+	struct vm_object *old)
+{
+	uint32_t identity;
+
+	/* Only an object nothing has hashed yet can take another's number. */
+	made = vm_object_now(made);
+	assert(made->identity == 0U);
+
+	/* The old object's number, given to it now when it had none. */
+	identity = vm_object_identity(heap, old);
+	made->identity = identity;
+}
+
+/*
  * Finds the slot of a number, as vm_shape_keys gives the numbers, for a caller
  * that lists an object's own properties itself.
  */
@@ -3342,4 +3419,86 @@ object_key_is_private(
 	if (((struct vm_symbol *)cell)->private_name)
 		return 1;
 	return 0;
+}
+
+/*
+ * Makes a new cell, old as a global is, that holds what a realm's global holds,
+ * its slots and elements too, with the room it has and no identity (which stays
+ * with the cell scripts hold).  0, or ENOMEM with nothing changed.  It may
+ * collect, and nothing does from its return until the caller lets it.
+ */
+static int
+object_global_taken(
+	struct vm_realm *realm,
+	struct vm_object **result)
+{
+	struct vm_heap *heap;
+	struct vm_object *global;
+	struct vm_object *taken;
+
+	/* The cell, made among the old ones with the room the old global has. */
+	heap = realm->heap;
+	global = realm->global;
+	vm_heap_pretenure_begin(heap);
+	taken = vm_heap_alloc(heap, &vm_object_type, object_bytes(VM_SLOT_BASE(struct vm_object), object_slot_capacity(global), global->element_capacity));
+	vm_heap_pretenure_end(heap);
+	if (taken == NULL)
+		return ENOMEM;
+
+	/* The global is read only now, after the last collection. */
+	global = realm->global;
+	memcpy((unsigned char *)taken + sizeof(struct vm_cell), (const unsigned char *)global + sizeof(struct vm_cell),
+	    global->elements_at - sizeof(struct vm_cell) + (size_t)global->element_capacity * sizeof(vm_value));
+	taken->identity = 0;
+
+	/* Succeeded: the caller has the new global. */
+	*result = taken;
+	return 0;
+}
+
+/*
+ * Makes an object stale: newer is the object in use from now on, and the old
+ * cell has room for no slot or element and no shape any object has.  It does
+ * not collect and cannot fail; the caller records the reference (the write
+ * barrier) and has the running script take newer where it has old.
+ */
+static void
+object_make_stale(
+	struct vm_heap *heap,
+	struct vm_object *old,
+	struct vm_object *newer)
+{
+	UNUSED_PARAMETER(heap);
+
+#if VM_GC_TEST_STACK
+	/* The old slots and elements are none of the object's any more, which a test that replaces every object shows to who still uses them. */
+	if (vm_heap_grows_always(heap))
+		vm_heap_fill_stale(heap, &old->cell, vm_object_slots(old), (size_t)object_slot_capacity(old) + old->element_capacity);
+#endif
+
+	/* The old cell stands for the new one; no shape or element of it is found any more. */
+	old->shape = &vm_shape_stale;
+	old->element_capacity = 0U;
+	old->link.newer = vm_value_cell(newer);
+	old->cell.gc |= VM_GC_STALE;
+
+#if VM_GC_TEST_STACK
+	/* Nor are the fields. */
+	if (vm_heap_grows_always(heap)) {
+		old->internal = VM_VALUE_EMPTY;
+		old->length = OBJECT_STALE_FILL;
+		old->flags = (uint16_t)OBJECT_STALE_FILL;
+		old->identity = OBJECT_STALE_FILL;
+		old->reserved = OBJECT_STALE_FILL;
+		old->native_operations = NULL;
+		if (old->cell.type == &vm_function_type) {
+			((struct vm_function *)old)->data = VM_VALUE_EMPTY;
+			((struct vm_function *)old)->source = VM_VALUE_EMPTY;
+			((struct vm_function *)old)->bound_target = VM_VALUE_EMPTY;
+		} else if (old->cell.type == &object_proxy_type) {
+			((struct vm_proxy *)old)->target = VM_VALUE_EMPTY;
+			((struct vm_proxy *)old)->handler = VM_VALUE_EMPTY;
+		}
+	}
+#endif
 }

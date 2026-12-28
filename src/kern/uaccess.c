@@ -41,6 +41,7 @@ _Static_assert(_Alignof(struct vmspace_pinned_page) <= _Alignof(uint64_t),
 
 static struct vmspace *current_vmspace(void);
 static UACCESS_EXT int pinned_range(const struct uaccess_pin *pin, size_t offset, size_t size, uint32_t prot, size_t *position);
+static UACCESS_EXT int pin_range(struct vmspace *vm, uintptr_t address, size_t size, uint32_t prot, struct vmspace_pinned_page *records, size_t capacity, struct uaccess_pin *pin);
 
 /*
  * Checks that a user range is mapped with the requested protection.
@@ -139,14 +140,18 @@ off_add_size(
  *
  * The pin holds its own page references, so the vmspace reference taken
  * for the lookup is dropped before returning.  An empty range pins nothing
- * and leaves the pin inactive.
+ * and leaves the pin inactive.  A range of more than two pages keeps its
+ * records in the caller's room when it gave some (capacity records), and
+ * takes none from the heap.
  */
-UACCESS_EXT int
-uaccess_pin_vmspace(
+static UACCESS_EXT int
+pin_range(
 	struct vmspace *vm,
 	uintptr_t address,
 	size_t size,
 	uint32_t prot,
+	struct vmspace_pinned_page *records,
+	size_t capacity,
 	struct uaccess_pin *pin)
 {
 	struct vmspace_pinned_page *pages;
@@ -181,10 +186,21 @@ uaccess_pin_vmspace(
 		return ENOMEM;
 	}
 
-	/* A small range keeps its records inside the pin; a larger one allocates them. */
+	/*
+	 * A small range keeps its records inside the pin; a larger one takes
+	 * the caller's room, or allocates them.
+	 */
 	if (page_count <= UACCESS_PIN_INLINE_PAGES) {
 		pages = (struct vmspace_pinned_page *)pin->inline_pages;
 		kern_memset(pages, 0, page_count * sizeof(*pages));
+	} else if (records != NULL) {
+		if (page_count > capacity) {
+			vmspace_put(vm);
+			return ENOMEM;
+		}
+		pages = records;
+		kern_memset(pages, 0, page_count * sizeof(*pages));
+		pin->borrowed = 1;
 	} else {
 		pages = kern_calloc(page_count, sizeof(*pages));
 		if (pages == NULL) {
@@ -198,8 +214,9 @@ uaccess_pin_vmspace(
 	vmspace_put(vm);
 	if (error != 0) {
 		/* Frees the records only when they were allocated. */
-		if (pages != (struct vmspace_pinned_page *)pin->inline_pages)
+		if (pages != (struct vmspace_pinned_page *)pin->inline_pages && !pin->borrowed)
 			kern_free(pages);
+		pin->borrowed = 0;
 
 		if (error == ENOMEM)
 			return ENOMEM;
@@ -216,6 +233,54 @@ uaccess_pin_vmspace(
 	pin->active = 1;
 
 	/* Reports the active pin. */
+	return 0;
+}
+
+/*
+ * Pins the pages behind a user range of a vmspace, allocating the records
+ * of a range of more than two pages.
+ */
+UACCESS_EXT int
+uaccess_pin_vmspace(
+	struct vmspace *vm,
+	uintptr_t address,
+	size_t size,
+	uint32_t prot,
+	struct uaccess_pin *pin)
+{
+	int error;
+
+	/* Reports why the pin failed. */
+	error = pin_range(vm, address, size, prot, NULL, 0, pin);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Pins the pages behind a user range of the current vmspace in records the
+ * caller holds, which take capacity pages.  The records stay the caller's
+ * own until uaccess_unpin().
+ */
+UACCESS_EXT int
+uaccess_pin_records(
+	uintptr_t address,
+	size_t size,
+	uint32_t prot,
+	struct vmspace_pinned_page *records,
+	size_t capacity,
+	struct uaccess_pin *pin)
+{
+	int error;
+
+	/* Reports why the pin failed. */
+	error = pin_range(current_vmspace(), address, size, prot, records, capacity, pin);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
 	return 0;
 }
 
@@ -259,7 +324,7 @@ uaccess_unpin(
 	vmspace_unpin_user_pages(pin->pages, pin->page_count);
 
 	/* Frees the records only when they were allocated. */
-	if (pin->pages != (struct vmspace_pinned_page *)pin->inline_pages)
+	if (pin->pages != (struct vmspace_pinned_page *)pin->inline_pages && !pin->borrowed)
 		kern_free(pin->pages);
 
 	kern_memset(pin, 0, sizeof(*pin));
