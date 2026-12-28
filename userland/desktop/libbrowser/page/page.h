@@ -725,7 +725,8 @@ struct page_heap {
  * What an input method composes in an editing host (editing.c): the host, set
  * while composing is (the page was told compositionstart and is owed the
  * end), the text last told and its cursor, from cursor_begin to cursor, in
- * units.
+ * units; caret says the input method's cursor shows at cursor (it does not
+ * with a chosen part, and an input method may hide it).
  */
 struct page_editing {
 	struct dom_element *host;
@@ -733,6 +734,7 @@ struct page_editing {
 	struct wb_units composed;
 	size_t cursor_begin;
 	size_t cursor;
+	int caret;
 };
 
 /*
@@ -2046,6 +2048,7 @@ int page_selecting_press(struct page *page, const struct page_pointer *pointer, 
 int page_selecting_drag(struct page *page, const struct page_pointer *pointer);
 int page_selecting_release(struct page *page, const struct page_pointer *pointer);
 void page_selecting_forget(struct page *page);
+void page_compose_marks(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 void page_selection_changed(void *context);
 

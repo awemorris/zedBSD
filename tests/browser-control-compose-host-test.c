@@ -571,7 +571,7 @@ paint_rects(
 	return count;
 }
 
-/* Counts the rectangles of a color with a height (and a width unless it is negative), to half a pixel. */
+/* Counts the rectangles of a color with a height and a width (either unless it is negative), to half a pixel. */
 static size_t
 count_rects(
 	const struct rect *rects,
@@ -588,7 +588,9 @@ count_rects(
 	found = 0;
 	for (index = 0; index < count; index++) {
 		differs = strcmp(rects[index].color, color);
-		if (differs != 0 || rects[index].height < height - 0.5f || rects[index].height > height + 0.5f)
+		if (differs != 0)
+			continue;
+		if (height >= 0.0f && (rects[index].height < height - 0.5f || rects[index].height > height + 0.5f))
 			continue;
 		if (width >= 0.0f && (rects[index].width < width - 0.5f || rects[index].width > width + 0.5f))
 			continue;
@@ -1304,30 +1306,32 @@ test_painting(void)
 	float first;
 	float second;
 
-	/* One underline as wide as the composed text (9.6px a character), and the caret after it. */
+	/* One ground as wide as the composed text (9.6px a character), no underline, and the caret after it in the ground's ink. */
 	load("<input class=h style='color:#123456;border:0;padding:0;outline:0;width:300px;height:20px;font:16px/20px monospace'>",
 	    "");
 	ime("knj");
 	count = paint_rects(rects);
+	found = count_rects(rects, count, "#ffb6d2f5", -1.0f, 28.8f);
+	truth("paint-ground", found == 1);
 	found = count_rects(rects, count, "#ff123456", 1.0f, 28.8f);
-	truth("paint-underline", found == 1);
-	found = count_rects(rects, count, "#ff123456", 3.0f, -1.0f);
+	truth("paint-no-underline", found == 0);
+	found = count_rects(rects, count, "#ff2563eb", -1.0f, -1.0f);
 	truth("paint-no-clause", found == 0);
 	found = 0;
 	for (index = 0; index < count; index++) {
-		if (strcmp(rects[index].color, "#ff123456") == 0 && rects[index].width < 1.5f && rects[index].height > 10.0f &&
+		if (strcmp(rects[index].color, "#ff1f2328") == 0 && rects[index].width < 1.5f && rects[index].height > 10.0f &&
 		    rects[index].x > 28.0f && rects[index].x < 29.6f)
 			found++;
 	}
 	truth("paint-caret", found == 1);
 
-	/* A chosen part is under a line three times as thick, and the selection of it is not highlighted. */
+	/* A chosen part stands on the focus ground over the whole, and the selection of it is not highlighted. */
 	ime_at("knj", 0, 2);
 	count = paint_rects(rects);
-	found = count_rects(rects, count, "#ff123456", 1.0f, 28.8f);
-	truth("paint-clause-underline", found == 1);
-	found = count_rects(rects, count, "#ff123456", 3.0f, 19.2f);
-	truth("paint-clause-thick", found == 1);
+	found = count_rects(rects, count, "#ffb6d2f5", -1.0f, 28.8f);
+	truth("paint-clause-whole", found == 1);
+	found = count_rects(rects, count, "#ff2563eb", -1.0f, 19.2f);
+	truth("paint-clause-ground", found == 1);
 	found = 0;
 	for (index = 0; index < count; index++) {
 		if (strcmp(rects[index].color, "#59338fff") == 0)
@@ -1335,14 +1339,14 @@ test_painting(void)
 	}
 	truth("paint-clause-no-highlight", found == 0);
 
-	/* Committed, there is no underline, and a selection is highlighted again. */
+	/* Committed, there is no ground, and a selection is highlighted again. */
 	load("<input class=h style='color:#123456;border:0;padding:0;outline:0;width:300px;height:20px;font:16px/20px monospace'>",
 	    "steps=[function(){h.select()}];");
 	ime("knj");
 	commit("knj");
 	named("F2");
 	count = paint_rects(rects);
-	found = count_rects(rects, count, "#ff123456", 1.0f, -1.0f);
+	found = count_rects(rects, count, "#ffb6d2f5", -1.0f, -1.0f);
 	truth("paint-committed", found == 0);
 	found = 0;
 	for (index = 0; index < count; index++) {
@@ -1351,7 +1355,7 @@ test_painting(void)
 	}
 	truth("paint-highlight", found == 1);
 
-	/* A textarea underlines the composed text on each line it wraps to. */
+	/* A textarea puts the composed text on its ground on each line it wraps to. */
 	load("<textarea class=h style='color:#123456;border:0;padding:0;outline:0;width:50px;height:100px;font:16px/20px monospace'></textarea>",
 	    "");
 	ime("abcdefgh");
@@ -1360,7 +1364,7 @@ test_painting(void)
 	second = -1.0f;
 	found = 0;
 	for (index = 0; index < count; index++) {
-		if (strcmp(rects[index].color, "#ff123456") != 0 || rects[index].height > 1.5f)
+		if (strcmp(rects[index].color, "#ffb6d2f5") != 0)
 			continue;
 		found++;
 		if (found == 1)
@@ -1374,6 +1378,6 @@ test_painting(void)
 	load("<input class=h type=password style='color:#123456;border:0;padding:0;outline:0;width:300px;height:20px'>", "");
 	ime("knj");
 	count = paint_rects(rects);
-	found = count_rects(rects, count, "#ff123456", 1.0f, -1.0f);
+	found = count_rects(rects, count, "#ffb6d2f5", -1.0f, -1.0f);
 	truth("paint-password", found == 0);
 }
