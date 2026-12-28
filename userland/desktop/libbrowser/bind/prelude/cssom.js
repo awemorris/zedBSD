@@ -54,7 +54,8 @@
       __proto__: null,
       media: 1, supports: 1, container: 1, scope: 1, 'starting-style': 1, layer: 1,
       'font-face': 1, keyframes: 1, '-webkit-keyframes': 1, page: 1, property: 1,
-      'counter-style': 1, 'position-try': 1, 'view-transition': 1
+      'counter-style': 1, 'position-try': 1, 'view-transition': 1,
+      'font-palette-values': 1, 'font-feature-values': 1
     };
     var DOC_CREATE_ELEMENT = g.Document && typeof g.Document.prototype.createElement === 'function' ? UNCURRY(g.Document.prototype.createElement) : null;
     var EL_STYLE_DESC = g.HTMLElement ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLElement.prototype, 'style') : null;
@@ -393,26 +394,30 @@
       }
       return trim(out);
     }
-    // Whether a selector part contains an unquoted nesting selector '&'.
+    // Whether a selector part contains an unquoted nesting selector '&' outside attribute brackets.
     function hasNestingAmp(s) {
-      var i = 0, c;
+      var i = 0, c, bracket = 0;
       while (i < s.length) {
         c = s[i];
         if (c === '\\') { i += 2; continue; }
         if (c === '"' || c === "'") { i = skipString(s, i); continue; }
-        if (c === '&') return true;
+        if (c === '[') { bracket++; i++; continue; }
+        if (c === ']') { if (bracket > 0) bracket--; i++; continue; }
+        if (bracket === 0 && c === '&') return true;
         i++;
       }
       return false;
     }
-    // Replaces unquoted '&' with ':is(*)' so the engine's selector parser can validate a nested selector.
+    // Replaces unquoted '&' outside attribute brackets with ':is(*)' so the engine's selector parser can validate a nested selector.
     function replaceNestingAmp(s) {
-      var out = '', i = 0, c, e;
+      var out = '', i = 0, c, e, bracket = 0;
       while (i < s.length) {
         c = s[i];
         if (c === '\\') { out += STR_SLICE(s, i, i + 2); i += 2; continue; }
         if (c === '"' || c === "'") { e = skipString(s, i); out += STR_SLICE(s, i, e); i = e; continue; }
-        out += c === '&' ? ':is(*)' : c;
+        if (c === '[') bracket++;
+        else if (c === ']' && bracket > 0) bracket--;
+        out += bracket === 0 && c === '&' ? ':is(*)' : c;
         i++;
       }
       return out;
@@ -433,14 +438,15 @@
     }
     // A nested rule's relative selectors are shown with their implicit nesting selector.
     function relative(text, parent) {
-      var out = [], pos = 0, comma, part;
+      var out = [], pos = 0, comma, part, leading;
       while (parent && parent._kind !== 'style' && parent._kind !== 'scope') parent = parent._parent;
       if (!parent || parent._kind === 'scope') return text;
       while (pos <= text.length) {
         comma = scanTo(text, pos, ',');
         part = trim(comma < 0 ? STR_SLICE(text, pos) : STR_SLICE(text, pos, comma));
         pos = comma < 0 ? text.length + 1 : comma + 1;
-        ARR_PUSH(out, part === '' || hasNestingAmp(part) ? part : '& ' + part);
+        leading = part !== '' && (part[0] === '>' || part[0] === '+' || part[0] === '~');
+        ARR_PUSH(out, part === '' || (!leading && hasNestingAmp(part)) ? part : '& ' + part);
       }
       return ARR_JOIN(out, ', ');
     }
@@ -717,8 +723,11 @@
     class CSSStyleRule extends CSSGroupingRule {
       get selectorText() { return this._prelude; }
       set selectorText(v) {
-        var old = this._prelude;
-        this._prelude = relative(selector(String(v)), this._parent);
+        var old = this._prelude, p = this._parent, inStyle = false, inScope = false, next;
+        while (p) { if (p._kind === 'style') inStyle = true; else if (p._kind === 'scope') inScope = true; p = p._parent; }
+        next = relative(selector(SAFE_STRING(v)), this._parent);
+        if (this._parent && !validSelector(next, inStyle || inScope)) return;
+        this._prelude = next;
         if (!this._commit()) this._prelude = old;
       }
       get style() { if (!this._proxy) hidden(this, '_proxy', declProxy(this)); return this._proxy; }
@@ -728,6 +737,7 @@
     tag(CSSStyleRule, 'CSSStyleRule');
     class CSSNestedDeclarations extends CSSRule {
       get style() { if (!this._proxy) hidden(this, '_proxy', declProxy(this)); return this._proxy; }
+      set style(v) { this.style.cssText = SAFE_STRING(v); }
     }
     tag(CSSNestedDeclarations, 'CSSNestedDeclarations');
     class CSSMediaRule extends CSSConditionRule {
@@ -1502,7 +1512,8 @@
               own = own === undefined ? items[i].decls : own + ';' + items[i].decls;
               scratchStyle(rule, own);
             } else if (C === CSSStyleRule || C === CSSScopeRule || inStyle) {
-              ARR_PUSH(rule._children, makeDecls(items[i].decls, sheet, rule));
+              child = makeDecls(items[i].decls, sheet, rule);
+              if (declsText(child) !== '') ARR_PUSH(rule._children, child);
             }
           }
           if (C === CSSStyleRule && rule._declText === undefined) scratchStyle(rule, '');
@@ -1559,14 +1570,17 @@
     // --- Serialization
     function declsText(rule) { return rule._declText !== undefined ? scratchOf(rule).style.cssText : ''; }
     function serialize() {
-      var rule = this, kind = rule._kind, head, parts, i, inner;
+      var rule = this, kind = rule._kind, head, parts, i, inner, ct;
       switch (kind) {
         case 'nested-declarations': return declsText(rule);
         case 'style':
           if (rule._children.length > 0) {
             inner = '';
             if (declsText(rule) !== '') inner += '  ' + declsText(rule) + '\n';
-            for (i = 0; i < rule._children.length; i++) inner += '  ' + rule._children[i].cssText + '\n';
+            for (i = 0; i < rule._children.length; i++) {
+              ct = rule._children[i].cssText;
+              if (ct !== '') inner += '  ' + ct + '\n';
+            }
             return rule._prelude + ' {\n' + inner + '}';
           }
           return rule._prelude + ' { ' + (declsText(rule) !== '' ? declsText(rule) + ' ' : '') + '}';
@@ -1595,7 +1609,10 @@
             head += ' ' + rule._prelude;
           }
           inner = '';
-          for (i = 0; i < rule._children.length; i++) inner += '  ' + rule._children[i].cssText + '\n';
+          for (i = 0; i < rule._children.length; i++) {
+            ct = rule._children[i].cssText;
+            if (ct !== '') inner += '  ' + ct + '\n';
+          }
           return head + ' {\n' + inner + '}';
         case 'import': return importText(importParts(rule._prelude), rule.media.mediaText);
         default:
@@ -1686,7 +1703,7 @@
     def(SheetProto, 'insertRule', SheetProto.insertRule);
     // The object of a rule taken out, when a script has it, learns that it is in no sheet.
     var nativeDelete = SheetProto.deleteRule;
-    SheetProto.deleteRule = function deleteRule(index) {
+    var sheetDeleteRule = function deleteRule(index) {
       var map = sheets.get(this), info, id, rule;
       if (map && map.size > 0 && arguments.length > 0) {
         index = index >>> 0;
@@ -1696,7 +1713,20 @@
       REFLECT_APPLY(nativeDelete, this, arguments.length > 0 ? [index] : []);
       if (rule) { hidden(rule, '_gone', true); map.delete(id); }
     };
+    SheetProto.deleteRule = sheetDeleteRule;
     def(SheetProto, 'deleteRule', SheetProto.deleteRule);
+    SheetProto.removeRule = function removeRule(index = 0) {
+      REFLECT_APPLY(sheetDeleteRule, this, [arguments.length > 0 && index !== undefined ? index >>> 0 : 0]);
+    };
+    def(SheetProto, 'removeRule', SheetProto.removeRule);
+    SheetProto.addRule = function addRule(selector = 'undefined', style = 'undefined', index = undefined) {
+      var sel = arguments.length > 0 && selector !== undefined ? SAFE_STRING(selector) : 'undefined';
+      var body = arguments.length > 1 && style !== undefined ? SAFE_STRING(style) : 'undefined';
+      var pos = arguments.length > 2 && index !== undefined ? index >>> 0 : lengthOf(this);
+      REFLECT_APPLY(SheetProto.insertRule, this, [sel + ' { ' + body + ' }', pos]);
+      return -1;
+    };
+    def(SheetProto, 'addRule', SheetProto.addRule);
 
     [['CSSRule', CSSRule], ['CSSGroupingRule', CSSGroupingRule], ['CSSConditionRule', CSSConditionRule], ['CSSStyleRule', CSSStyleRule],
       ['CSSNestedDeclarations', CSSNestedDeclarations], ['CSSMediaRule', CSSMediaRule], ['CSSSupportsRule', CSSSupportsRule],
