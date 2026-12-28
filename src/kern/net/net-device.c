@@ -45,6 +45,7 @@ extern void inet_interface_purge_device(struct net_device *)
     __attribute__((weak));
 extern void arp_purge_device(struct net_device *) __attribute__((weak));
 extern void ipv6_purge_device(struct net_device *) __attribute__((weak));
+extern void ipv6_devices_changed(void) __attribute__((weak));
 extern void reassembly_purge_device(struct net_device *) __attribute__((weak));
 extern void route_socket_notify(unsigned, uint64_t, unsigned, unsigned)
     __attribute__((weak));
@@ -216,6 +217,10 @@ net_device_create(
 	event_generation = device->generation;
 	event_flags = device->flags;
 	device_unlock(enabled);
+
+	/* IPv6 makes the device its record. */
+	if (ipv6_devices_changed != NULL)
+		ipv6_devices_changed();
 
 	/*
 	 * Announces the device.  Without this a daemon learns of an adapter
@@ -658,7 +663,10 @@ net_device_release(
 	struct device_finalizer finalizer;
 	bool enabled;
 
-	kern_memset(&finalizer, 0, sizeof(finalizer));
+	/* Nothing to finalize yet.  Field by field: every packet and pass releases a device. */
+	finalizer.device = NULL;
+	finalizer.release = NULL;
+	finalizer.driver_data = NULL;
 
 	/* Ignores a missing device. */
 	if (device == NULL)
@@ -767,6 +775,10 @@ net_device_set_carrier(
 	}
 
 	device_unlock(enabled);
+
+	/* IPv6 checks the addresses again when the carrier came back. */
+	if (transition != 0U && ipv6_devices_changed != NULL)
+		ipv6_devices_changed();
 
 	/* Announces a change. */
 	if (transition != 0U && route_socket_notify != NULL)

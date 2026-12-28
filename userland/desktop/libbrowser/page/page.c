@@ -201,6 +201,7 @@ struct page_tree_lookups {
 	layout_frame_paint frame_paint;
 	layout_frame_remote frame_remote;
 	layout_clip_lookup clip_lookup;
+	layout_filter_lookup filter_lookup;
 	layout_overlay_lookup overlay_lookup;
 };
 
@@ -4146,6 +4147,7 @@ page_layout_work(
 	page->layout.frame_paint = page_frame_paint;
 	page->layout.frame_remote = page_frame_remote;
 	page->layout.clip_lookup = page_svg_clip_shape;
+	page->layout.filter_lookup = page_svg_filter_lookup;
 	page->layout.overlay_lookup = page_media_overlay;
 	page_layout_count(page);
 	if (error != 0)
@@ -4228,6 +4230,7 @@ page_layout_work(
 		page->layout.frame_paint = page_frame_paint;
 		page->layout.frame_remote = page_frame_remote;
 		page->layout.clip_lookup = page_svg_clip_shape;
+		page->layout.filter_lookup = page_svg_filter_lookup;
 		page->layout.overlay_lookup = page_media_overlay;
 		page_layout_count(page);
 		if (error != 0)
@@ -4913,6 +4916,7 @@ page_layout_whole(
 	whole->frame_paint = page_frame_paint;
 	whole->frame_remote = page_frame_remote;
 	whole->clip_lookup = page_svg_clip_shape;
+	whole->filter_lookup = page_svg_filter_lookup;
 	whole->overlay_lookup = page_media_overlay;
 
 	/* Succeeded: the tree and its engine are the caller's. */
@@ -5271,12 +5275,14 @@ page_tree_lookups_plain(
 	kept->frame_paint = tree->frame_paint;
 	kept->frame_remote = tree->frame_remote;
 	kept->clip_lookup = tree->clip_lookup;
+	kept->filter_lookup = tree->filter_lookup;
 	kept->overlay_lookup = tree->overlay_lookup;
 	tree->image_variant = NULL;
 	tree->image_pending = NULL;
 	tree->frame_paint = NULL;
 	tree->frame_remote = NULL;
 	tree->clip_lookup = page_svg_clip_shape;
+	tree->filter_lookup = page_svg_filter_lookup;
 	tree->overlay_lookup = NULL;
 }
 
@@ -5291,6 +5297,7 @@ page_tree_lookups_restore(
 	tree->frame_paint = kept->frame_paint;
 	tree->frame_remote = kept->frame_remote;
 	tree->clip_lookup = kept->clip_lookup;
+	tree->filter_lookup = kept->filter_lookup;
 	tree->overlay_lookup = kept->overlay_lookup;
 }
 

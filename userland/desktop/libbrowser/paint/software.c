@@ -21,6 +21,7 @@
 
 #include "paint/paint.h"
 #include "canvas/canvas-log.h"
+#include "svg/svg-filter-program.h"
 #include "vector/vec-rrect.h"
 
 #include <errno.h>
@@ -46,6 +47,14 @@
 /* The farthest a drop shadow's offset grows a group's rectangle, in pixels (a farther one is off any screen). */
 #define SOFTWARE_SHIFT_MAX	16384.0f
 
+/*
+ * What the url() programs a frame runs on the CPU may cost: pixels times the steps' weights (svg_filter_program_weight,
+ * a unit about ten nanoseconds a pixel, so about a third of a second a frame at most).  A program counts no fewer pixels
+ * than the least, as its tables and pictures cost that much however small its box.
+ */
+#define SOFTWARE_BUDGET_MAX		(1ULL << 25)
+#define SOFTWARE_PROGRAM_PIXELS_LEAST	4096ULL
+
 /* The turns in a radian, for a conic ramp's place (as the gradient shader's). */
 #define SOFTWARE_TURNS_PER_RADIAN	0.15915494309189535f
 
@@ -68,6 +77,38 @@ struct software_memo {
 	struct wb_vector entries;
 	/* What the pass is drawn over where nothing is yet: 0 black, 1 white. */
 	int ground;
+};
+
+/* Whether a frame runs one group's url() programs, as its budget decided. */
+struct software_budget_group {
+	const struct css_filter *filters;
+	int run;
+};
+
+/*
+ * Where a group drawn apart goes in the result (first_x, first_y, width, height) and the part drawn apart that its
+ * filters take pixels from (source_x, ...); turned says both are by the group's map, run that its url() programs run.
+ */
+struct software_place {
+	int turned;
+	int run;
+	int first_x;
+	int first_y;
+	int width;
+	int height;
+	int source_x;
+	int source_y;
+	int source_width;
+	int source_height;
+};
+
+/* What a walk that counts a frame's budget keeps: the list, its video, what the GPU draws itself and where counting starts. */
+struct software_budget_walk {
+	const struct paint_list *list;
+	const struct paint_video_state *video;
+	paint_budget_gpu gpu_draws;
+	void *context;
+	size_t from;
 };
 
 /* A blurred shadow's rounded rectangle for the coverage sum: its Gaussian's scale, how far it reaches, and the bands where a window meets no corner. */
@@ -130,11 +171,20 @@ static void software_group_split(const struct paint_bitmap *dark, const struct p
 static int software_group_single(const struct paint_list *list, size_t start, size_t end, uint32_t *color);
 static int software_group_front(const struct paint_list *fronts, struct text_system *text, const struct paint_scroll *scroll, struct paint_video_state *video, int width, int height, float *colors);
 static float software_mask_join(int composite, float layer, float under);
-static int software_group_turned(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, const struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, int *first_x, int *first_y, int *width, int *height, float **colors, float **coverage, int *flat);
+static int software_group_turned(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, const struct paint_clip *clip, const struct paint_video_state *video, const struct software_place *place, float **colors, float **coverage);
+static const struct software_budget_group *software_budget_find(const struct paint_budget *budget, const struct css_filter *filters);
+static int software_budget_admit(struct paint_budget *budget, const struct paint_item *group, uint64_t pixels);
+static void software_budget_items(const struct software_budget_walk *walk, size_t first, size_t last, const struct paint_scroll *scroll, layout_unit shift_x, layout_unit shift_y, const struct paint_bitmap *bitmap, int cpu, int counting);
+static void software_budget_inside(const struct software_budget_walk *walk, const struct paint_item *group, size_t start, size_t end, const struct paint_scroll *scroll, layout_unit shift_x, layout_unit shift_y, const struct paint_bitmap *bitmap, const struct software_place *place, int cpu, int counting);
+static int software_group_place(const struct paint_list *list, const struct paint_item *group, const struct paint_scroll *scroll, const struct paint_bitmap *bitmap, const struct paint_clip *clip, int decide, struct software_place *place);
+static int software_place_at(const struct paint_item *group, const struct paint_scroll *scroll, const struct paint_bitmap *bitmap, const struct paint_clip *clip, int run, struct software_place *place);
+static int software_place_turned(const struct paint_item *group, const struct paint_scroll *scroll, const struct paint_bitmap *bitmap, const struct paint_clip *clip, int run, struct software_place *place);
 static int software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, struct software_memo *memo);
 static void software_group_over(struct paint_bitmap *bitmap, int first_x, int first_y, int width, int height, const float *pixels, const float *alpha);
-static int software_filter_colors(float *pixels, float *alpha, int width, int height, const struct css_filter *filters, int filter_count);
-static void software_filter_outset(const struct css_filter *filters, int filter_count, int *left, int *top, int *right, int *bottom);
+static int software_filter_colors(float *pixels, float *alpha, int width, int height, const struct css_filter *filters, int filter_count, int run, float origin_x, float origin_y);
+static int software_filter_program(float *pixels, float *alpha, int width, int height, const struct svg_filter_program *program, float origin_x, float origin_y);
+static void software_filter_fade(const struct paint_item *group, float *alpha, size_t count);
+static void software_filter_outset(const struct css_filter *filters, int filter_count, int run, int *left, int *top, int *right, int *bottom);
 static float software_sigma(float length);
 static int software_blur_boxes(float sigma, int boxes[3][2]);
 static int software_blur_gaussian(float sigma, float weights[7], int *radius);
@@ -347,6 +397,8 @@ paint_software_at(
 	struct paint_bitmap *bitmap,
 	struct paint_video_state *video)
 {
+	struct paint_budget budget;
+	struct paint_list frame;
 	uint32_t canvas;
 	size_t count;
 	size_t index;
@@ -362,8 +414,16 @@ paint_software_at(
 	if (video != NULL)
 		video->count = 0;
 
+	/* What the url() programs of the frame may cost, counted before anything is drawn. */
+	frame = *list;
+	paint_budget_init(&budget);
+	frame.budget = &budget;
+	paint_budget_count(&frame, 0, frame.items.count, scroll, bitmap->width, bitmap->height, video, NULL, NULL);
+
 	/* Draws each item in painting order, inside the clips the list starts and ends. */
-	error = software_items(list, text, 0, list->items.count, scroll, bitmap, video, NULL, NULL);
+	error = software_items(&frame, text, 0, frame.items.count, scroll, bitmap, video, NULL, NULL);
+	bitmap->left_out = budget.refused != 0U;
+	paint_budget_release(&budget);
 	if (error != 0)
 		return error;
 
@@ -386,10 +446,27 @@ paint_software_part(
 	struct paint_video_state *video,
 	const struct paint_clip *part)
 {
+	struct paint_budget budget;
+	struct paint_list frame;
 	uint32_t canvas;
 	size_t at;
+	int error;
 	int x;
 	int y;
+
+	/*
+	 * The budget is the whole frame's, as if it were drawn whole.  Past it, or past it in the kept picture, a part
+	 * outside may show a url() the part inside does not, so the whole is drawn.
+	 */
+	frame = *list;
+	paint_budget_init(&budget);
+	frame.budget = &budget;
+	paint_budget_count(&frame, 0, frame.items.count, scroll, bitmap->width, bitmap->height, video, NULL, NULL);
+	if (budget.refused != 0U || bitmap->left_out) {
+		paint_budget_release(&budget);
+		error = paint_software_at(list, text, scroll, bitmap, video);
+		return error;
+	}
 
 	/* The part: its color laid over white, as the whole canvas starts. */
 	canvas = paint_canvas_pixel(list->canvas_color);
@@ -404,7 +481,9 @@ paint_software_part(
 		video->count = 0;
 
 	/* Each item in painting order, inside the part. */
-	return software_items(list, text, 0, list->items.count, scroll, bitmap, video, NULL, part);
+	error = software_items(&frame, text, 0, frame.items.count, scroll, bitmap, video, NULL, part);
+	paint_budget_release(&budget);
+	return error;
 }
 
 /*
@@ -595,7 +674,9 @@ software_region_touched(
  * after row), as the filter effects module defines them.  With alphas (a group) an opacity() function scales them, a
  * blur spreads the colors over transparent pixels around and a drop shadow is laid under them; without (a backdrop,
  * opaque) a blur mirrors the pixels at the rectangle's edges, as the other browsers do, and a drop shadow is hidden
- * under the opaque pixels.  A url() is not drawn.
+ * under the opaque pixels.  A url() with a program is run on a group (its lengths from origin_x, origin_y, the box's
+ * border box's top left in the pixels) when run is nonzero (the frame's budget has room for it); one without, and any
+ * on a backdrop, is not drawn.
  */
 static int
 software_filter_colors(
@@ -604,7 +685,10 @@ software_filter_colors(
 	int width,
 	int height,
 	const struct css_filter *filters,
-	int filter_count)
+	int filter_count,
+	int run,
+	float origin_x,
+	float origin_y)
 {
 	const struct css_filter *filter;
 	float amount;
@@ -680,9 +764,15 @@ software_filter_colors(
 			continue;
 		}
 
-		/* A url() is not drawn. */
-		if (filter->kind == CSS_FILTER_URL)
+		/* A url() is its <filter>'s program, over a group; one without, or over a backdrop, is not drawn. */
+		if (filter->kind == CSS_FILTER_URL) {
+			if (filter->program == NULL || alpha == NULL || !run)
+				continue;
+			error = software_filter_program(pixels, alpha, width, height, filter->program, origin_x, origin_y);
+			if (error != 0)
+				return error;
 			continue;
+		}
 		if (filter->kind == CSS_FILTER_OPACITY) {
 			/* Over a group it makes the group translucent. */
 			if (alpha != NULL) {
@@ -756,13 +846,124 @@ software_filter_colors(
 }
 
 /*
+ * Runs a <filter>'s program on a group's pixels (colors not premultiplied, and
+ * alphas), the SourceGraphic cut to the filter region, the result cut to it.
+ * origin_x and origin_y are where the program's lengths start in the pixels.
+ */
+static int
+software_filter_program(
+	float *pixels,
+	float *alpha,
+	int width,
+	int height,
+	const struct svg_filter_program *program,
+	float origin_x,
+	float origin_y)
+{
+	struct svg_filter_image picture;
+	float *pixel;
+	size_t count;
+	size_t index;
+	float cover;
+	float value;
+	int region[4];
+	int at_x;
+	int at_y;
+	int channel;
+	int error;
+
+	/* A picture of no pixel has nothing to filter (the frame's budget keeps a large one out). */
+	count = (size_t)width * (size_t)height;
+	if (count == 0U)
+		return 0;
+
+	/* The origin on a whole pixel, kept within what a picture's place may be. */
+	if (!(origin_x > -1.0e7f && origin_x < 1.0e7f) || !(origin_y > -1.0e7f && origin_y < 1.0e7f))
+		return 0;
+	at_x = (int)lroundf(origin_x);
+	at_y = (int)lroundf(origin_y);
+
+	/* The pixels as the program's picture: premultiplied. */
+	error = svg_filter_image_make(&picture, width, height);
+	if (error != 0)
+		return error;
+	for (index = 0; index < count; index++) {
+		pixel = &picture.pixels[4U * index];
+		for (channel = 0; channel < 3; channel++)
+			pixel[channel] = pixels[3U * index + (size_t)channel] * alpha[index];
+		pixel[3] = alpha[index];
+	}
+
+	/* The SourceGraphic is what is inside the filter region. */
+	svg_filter_program_region_box(program, region);
+	region[0] += at_x;
+	region[1] += at_y;
+	region[2] += at_x;
+	region[3] += at_y;
+	svg_filter_crop(&picture, region);
+	error = svg_filter_program_run(program, &picture, at_x, at_y);
+	if (error != 0) {
+		svg_filter_image_free(&picture);
+		return error;
+	}
+
+	/* Back to colors that are not premultiplied, every value in 0..1. */
+	for (index = 0; index < count; index++) {
+		pixel = &picture.pixels[4U * index];
+		cover = pixel[3];
+		if (!(cover > 0.0f))
+			cover = 0.0f;
+		if (cover > 1.0f)
+			cover = 1.0f;
+		alpha[index] = cover;
+		for (channel = 0; channel < 3; channel++) {
+			value = cover > 0.0f ? pixel[channel] / cover : 0.0f;
+			if (!(value > 0.0f))
+				value = 0.0f;
+			if (value > 1.0f)
+				value = 1.0f;
+			pixels[3U * index + (size_t)channel] = value;
+		}
+	}
+	svg_filter_image_free(&picture);
+
+	/* Succeeded: the pixels are the filter's result. */
+	return 0;
+}
+
+/* Applies the opacity of a group with a filter's program to its filtered pixels' alphas (its items are not faded). */
+static void
+software_filter_fade(
+	const struct paint_item *group,
+	float *alpha,
+	size_t count)
+{
+	float fade;
+	size_t index;
+	int programmed;
+
+	programmed = paint_filters_programmed(group->filters, group->filter_count);
+	if (!programmed)
+		return;
+	fade = group->filter_fade;
+	if (!(fade > 0.0f))
+		fade = 0.0f;
+	if (fade > 1.0f)
+		fade = 1.0f;
+	for (index = 0; index < count; index++)
+		alpha[index] *= fade;
+}
+
+/*
  * Finds how far the filter functions spread a group's pixels past its rectangle, in whole pixels on each side: a
- * blur by three standard deviations, a drop shadow by its offset and its blur's.
+ * blur by three standard deviations, a drop shadow by its offset and its blur's, a url()'s program (when run is
+ * nonzero) by what it grows.
  */
 static void
 software_filter_outset(
 	const struct css_filter *filters,
 	int filter_count,
+	int run,
 	int *left,
 	int *top,
 	int *right,
@@ -779,7 +980,13 @@ software_filter_outset(
 	*right = 0;
 	*bottom = 0;
 	for (index = 0; index < filter_count; index++) {
-		if (filters[index].kind == CSS_FILTER_BLUR) {
+		if (filters[index].kind == CSS_FILTER_URL && filters[index].program != NULL && run) {
+			/* A program's growth is kept within a limit when it is made. */
+			*left += (int)ceilf(filters[index].program->grow[0]);
+			*top += (int)ceilf(filters[index].program->grow[1]);
+			*right += (int)ceilf(filters[index].program->grow[2]);
+			*bottom += (int)ceilf(filters[index].program->grow[3]);
+		} else if (filters[index].kind == CSS_FILTER_BLUR) {
 			reach = ceilf(3.0f * software_sigma(filters[index].amount));
 			*left += (int)reach;
 			*top += (int)reach;
@@ -1502,7 +1709,7 @@ software_backdrop(
 		pixels[3 * index + 1] = (float)((pixel >> 8) & 0xffU) / 255.0f;
 		pixels[3 * index + 2] = (float)(pixel & 0xffU) / 255.0f;
 	}
-	error = software_filter_colors(pixels, NULL, read_width, read_height, item->filters, item->filter_count);
+	error = software_filter_colors(pixels, NULL, read_width, read_height, item->filters, item->filter_count, 0, 0.0f, 0.0f);
 	if (error != 0) {
 		free(pixels);
 		return error;
@@ -1843,6 +2050,595 @@ software_mask_join(
 	return layer + under - layer * under;
 }
 
+/* Starts a frame's budget: nothing spent, nothing decided. */
+void
+paint_budget_init(
+	struct paint_budget *budget)
+{
+	memset(budget, 0, sizeof(*budget));
+	wb_vector_init(&budget->groups, sizeof(struct software_budget_group));
+}
+
+/* Lets go of what a frame's budget decided. */
+void
+paint_budget_release(
+	struct paint_budget *budget)
+{
+	wb_vector_release(&budget->groups);
+	budget->spent = 0U;
+	budget->refused = 0U;
+	budget->counted = 0U;
+}
+
+/* Reports whether a frame's budget left a group's url() programs out. */
+int
+paint_budget_refused(
+	const struct paint_budget *budget,
+	const struct paint_item *group)
+{
+	const struct software_budget_group *known;
+
+	if (budget == NULL)
+		return 0;
+	known = software_budget_find(budget, group->filters);
+	return known != NULL && !known->run;
+}
+
+/*
+ * Counts in the list's budget, in list order, the url() programs of the groups from index from up to index to (and the
+ * groups inside them) that the CPU draws, as drawing the list over a target of width by height pixels at the scroll
+ * would place them.  gpu_draws (or NULL for the CPU renderer) says which groups the GPU draws itself: they cost the CPU
+ * nothing.  A group already decided keeps its answer, so a frame may count a group when it finds it drawn on the CPU.
+ */
+void
+paint_budget_count(
+	const struct paint_list *list,
+	size_t from,
+	size_t to,
+	const struct paint_scroll *scroll,
+	int width,
+	int height,
+	const struct paint_video_state *video,
+	paint_budget_gpu gpu_draws,
+	void *context)
+{
+	struct software_budget_walk walk;
+	struct paint_bitmap target;
+	const struct paint_item *item;
+	size_t index;
+	int programmed;
+
+	/* A list with no url() program spends nothing. */
+	if (list->budget == NULL)
+		return;
+	programmed = 0;
+	for (index = 0U; index < list->items.count && !programmed; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_GROUP)
+			programmed = paint_filters_programmed(item->filters, item->filter_count);
+	}
+	if (!programmed)
+		return;
+
+	/* The walk over the items up to to, so that the clips before from are there. */
+	memset(&walk, 0, sizeof(walk));
+	walk.list = list;
+	walk.video = video;
+	walk.gpu_draws = gpu_draws;
+	walk.context = context;
+	walk.from = from;
+	memset(&target, 0, sizeof(target));
+	target.width = width;
+	target.height = height;
+	if (to > list->items.count)
+		to = list->items.count;
+	software_budget_items(&walk, 0U, to, scroll, 0, 0, &target, 0, 0);
+}
+
+/*
+ * Counts in the list's budget the url() programs of the group that starts at start and ends at end, and of the groups
+ * inside it, all drawn on the CPU over a target of width by height pixels inside a clip, as software_group_colors
+ * would place it.
+ */
+void
+paint_budget_group(
+	const struct paint_list *list,
+	size_t start,
+	size_t end,
+	const struct paint_scroll *scroll,
+	int width,
+	int height,
+	const struct paint_clip *clip,
+	const struct paint_video_state *video)
+{
+	struct software_budget_walk walk;
+	struct software_place place;
+	struct paint_bitmap target;
+	const struct paint_item *group;
+	int found;
+	int draws;
+
+	/* Only a group drawn apart costs anything. */
+	if (list->budget == NULL || start >= list->items.count)
+		return;
+	group = wb_vector_at(&list->items, start);
+	if (group->kind != PAINT_GROUP)
+		return;
+	draws = paint_group_draws(group);
+	if (!draws)
+		return;
+
+	/* It, then what it holds. */
+	memset(&target, 0, sizeof(target));
+	target.width = width;
+	target.height = height;
+	found = software_group_place(list, group, scroll, &target, clip, 1, &place);
+	if (!found)
+		return;
+	memset(&walk, 0, sizeof(walk));
+	walk.list = list;
+	walk.video = video;
+	software_budget_inside(&walk, group, start, end, scroll, 0, 0, &target, &place, 1, 1);
+}
+
+/* Finds what a budget decided for the groups of a filter list, or NULL. */
+static const struct software_budget_group *
+software_budget_find(
+	const struct paint_budget *budget,
+	const struct css_filter *filters)
+{
+	const struct software_budget_group *known;
+	size_t index;
+
+	for (index = 0U; index < budget->groups.count; index++) {
+		known = wb_vector_at(&budget->groups, index);
+		if (known->filters == filters)
+			return known;
+	}
+	return NULL;
+}
+
+/* Counts a group's url() programs over pixels of it and tells whether they run; the first answer for a group stands. */
+static int
+software_budget_admit(
+	struct paint_budget *budget,
+	const struct paint_item *group,
+	uint64_t pixels)
+{
+	const struct software_budget_group *known;
+	struct software_budget_group entry;
+	uint64_t weight;
+	uint64_t cost;
+	int index;
+	int error;
+
+	/* Decided already. */
+	known = software_budget_find(budget, group->filters);
+	if (known != NULL)
+		return known->run;
+
+	/* What its programs cost over the pixels. */
+	weight = 0U;
+	for (index = 0; index < group->filter_count; index++) {
+		if (group->filters[index].program != NULL)
+			weight += svg_filter_program_weight(group->filters[index].program);
+	}
+	if (pixels < SOFTWARE_PROGRAM_PIXELS_LEAST)
+		pixels = SOFTWARE_PROGRAM_PIXELS_LEAST;
+	cost = pixels * weight;
+
+	/* Run while the frame has room for it. */
+	entry.filters = group->filters;
+	entry.run = cost <= SOFTWARE_BUDGET_MAX - budget->spent;
+	error = wb_vector_push(&budget->groups, &entry);
+	if (error != 0)
+		return 0;
+	if (entry.run)
+		budget->spent += cost;
+	else
+		budget->refused++;
+	return entry.run;
+}
+
+/*
+ * Walks the items from first up to last as software_items would draw them into a bitmap (moved by shift, at scroll),
+ * counting the url() programs of the groups the CPU draws (cpu: the groups around are drawn by it; counting: they are
+ * past the walk's start).
+ */
+static void
+software_budget_items(
+	const struct software_budget_walk *walk,
+	size_t first,
+	size_t last,
+	const struct paint_scroll *scroll,
+	layout_unit shift_x,
+	layout_unit shift_y,
+	const struct paint_bitmap *bitmap,
+	int cpu,
+	int counting)
+{
+	struct software_place place;
+	struct paint_clips clips;
+	struct paint_item item;
+	layout_unit item_scroll;
+	size_t index;
+	size_t end;
+	int shows;
+	int mine;
+	int count;
+	int found;
+	int draws;
+
+	paint_clips_init(&clips, bitmap->width, bitmap->height);
+	for (index = first; index < last; index++) {
+		item = *(const struct paint_item *)wb_vector_at(&walk->list->items, index);
+		if (item.masking)
+			continue;
+		item.x -= shift_x;
+		item.y -= shift_y;
+		if (item.kind == PAINT_GROUP) {
+			item.map_x -= shift_x;
+			item.map_y -= shift_y;
+		}
+		item_scroll = paint_item_scroll(scroll, &item);
+
+		/* The clips the items are drawn inside. */
+		if (item.kind == PAINT_CLIP) {
+			paint_clips_push(&clips, &item, item_scroll);
+			continue;
+		}
+		if (item.kind == PAINT_UNCLIP) {
+			paint_clips_pop(&clips);
+			continue;
+		}
+
+		/* A group drawn apart, as software_items would. */
+		if (item.kind != PAINT_GROUP)
+			continue;
+		draws = paint_group_draws(&item);
+		if (!draws)
+			continue;
+		end = software_group_end(walk->list, index, last);
+		shows = paint_group_shows_layer(walk->list, index, end, walk->video);
+		if (shows)
+			continue;
+
+		/* One that ends before the walk's start holds nothing to count. */
+		if (!counting && end < walk->from) {
+			index = end;
+			continue;
+		}
+		mine = cpu;
+		if (!mine)
+			mine = walk->gpu_draws == NULL || !walk->gpu_draws(walk->context, &item);
+		count = counting || index >= walk->from;
+		found = software_group_place(walk->list, &item, scroll, bitmap, paint_clips_top(&clips), count && mine, &place);
+
+		/* Its items, in the part drawn apart. */
+		if (found)
+			software_budget_inside(walk, &item, index, end, scroll, shift_x, shift_y, bitmap, &place, mine, count);
+		index = end;
+	}
+}
+
+/*
+ * Walks the items of a group placed over a bitmap (moved by shift, at scroll) as software_group_colors draws them: from
+ * the top left of the part drawn apart, those of a turned group at its scroll.
+ */
+static void
+software_budget_inside(
+	const struct software_budget_walk *walk,
+	const struct paint_item *group,
+	size_t start,
+	size_t end,
+	const struct paint_scroll *scroll,
+	layout_unit shift_x,
+	layout_unit shift_y,
+	const struct paint_bitmap *bitmap,
+	const struct software_place *place,
+	int cpu,
+	int counting)
+{
+	struct paint_scroll child_scroll;
+	struct paint_bitmap child;
+	layout_unit child_x;
+	layout_unit child_y;
+
+	child = *bitmap;
+	child.width = place->source_width;
+	child.height = place->source_height;
+	child_x = shift_x + layout_from_px((float)place->source_x);
+	child_y = shift_y;
+	child_scroll = *scroll;
+	if (place->turned) {
+		child_y += layout_from_px((float)place->source_y) + paint_item_scroll(scroll, group);
+		memset(&child_scroll, 0, sizeof(child_scroll));
+	} else {
+		child_scroll.scroll_y += layout_from_px((float)place->source_y);
+	}
+	software_budget_items(walk, start + 1U, end, &child_scroll, child_x, child_y, &child, cpu, counting);
+}
+
+/*
+ * Finds where a group drawn apart goes and what it takes, its url() programs run or left out as the list's budget says
+ * (decide: a group not yet decided is counted now, over the part it takes).  Returns 0 for a group that reaches nothing.
+ */
+static int
+software_group_place(
+	const struct paint_list *list,
+	const struct paint_item *group,
+	const struct paint_scroll *scroll,
+	const struct paint_bitmap *bitmap,
+	const struct paint_clip *clip,
+	int decide,
+	struct software_place *place)
+{
+	int programmed;
+	int refused;
+	int found;
+	int run;
+
+	/* A group with no url() program is placed as it is. */
+	programmed = paint_filters_programmed(group->filters, group->filter_count);
+	refused = 0;
+	if (programmed)
+		refused = paint_budget_refused(list->budget, group);
+	found = software_place_at(group, scroll, bitmap, clip, !refused, place);
+	if (!found || !programmed || refused || !decide || list->budget == NULL)
+		return found;
+
+	/* Counted over the part its programs run on; one left out is placed again as with no filter. */
+	run = software_budget_admit(list->budget, group, (uint64_t)place->source_width * (uint64_t)place->source_height);
+	if (!run)
+		found = software_place_at(group, scroll, bitmap, clip, 0, place);
+	return found;
+}
+
+/*
+ * Places a group drawn apart over a bitmap inside a clip, its url() programs run (run) or not: the result's pixels it
+ * reaches and the part drawn apart its filters take pixels from.  Returns 0 for a group that reaches nothing.
+ */
+static int
+software_place_at(
+	const struct paint_item *group,
+	const struct paint_scroll *scroll,
+	const struct paint_bitmap *bitmap,
+	const struct paint_clip *clip,
+	int run,
+	struct software_place *place)
+{
+	struct paint_item grown;
+	layout_unit group_scroll;
+	int source_x;
+	int source_y;
+	int source_right;
+	int source_bottom;
+	int left;
+	int top;
+	int right;
+	int bottom;
+	int turned;
+	int found;
+
+	memset(place, 0, sizeof(*place));
+	place->run = run;
+
+	/* A group that turns what it holds, unless it is too large to draw apart turned. */
+	if (group->transformed) {
+		turned = software_place_turned(group, scroll, bitmap, clip, run, place);
+		if (turned != 2)
+			return turned;
+		memset(place, 0, sizeof(*place));
+		place->run = run;
+	}
+
+	/* The rectangle the filters spread the group's pixels over, and the part of it in the result. */
+	grown = *group;
+	group_scroll = paint_item_scroll(scroll, group);
+	software_filter_outset(group->filters, group->filter_count, run, &left, &top, &right, &bottom);
+	grown.x -= layout_from_px((float)left);
+	grown.y -= layout_from_px((float)top);
+	grown.width += layout_from_px((float)(left + right));
+	grown.height += layout_from_px((float)(top + bottom));
+	found = software_region_touched(bitmap, &grown, group_scroll, clip, &place->first_x, &place->first_y, &place->width, &place->height);
+	if (!found)
+		return 0;
+
+	/*
+	 * The part drawn apart: the result's as wide again as the filters take pixels from (a side by how far they spread
+	 * toward the other, as a drop shadow comes from away from its offset), cut to the rectangle only.  One too large
+	 * to draw is the result's.
+	 */
+	source_x = (int)floorf(layout_to_px(grown.x));
+	source_y = (int)floorf(layout_to_px(grown.y - group_scroll));
+	source_right = (int)ceilf(layout_to_px(grown.x + grown.width));
+	source_bottom = (int)ceilf(layout_to_px(grown.y - group_scroll + grown.height));
+	if (source_x < place->first_x - right)
+		source_x = place->first_x - right;
+	if (source_y < place->first_y - bottom)
+		source_y = place->first_y - bottom;
+	if (source_right > place->first_x + place->width + left)
+		source_right = place->first_x + place->width + left;
+	if (source_bottom > place->first_y + place->height + top)
+		source_bottom = place->first_y + place->height + top;
+	if (source_x > place->first_x || source_y > place->first_y || source_right < place->first_x + place->width ||
+	    source_bottom < place->first_y + place->height ||
+	    (double)(source_right - source_x) * (double)(source_bottom - source_y) > 4096.0 * 4096.0) {
+		source_x = place->first_x;
+		source_y = place->first_y;
+		source_right = place->first_x + place->width;
+		source_bottom = place->first_y + place->height;
+	}
+	place->source_x = source_x;
+	place->source_y = source_y;
+	place->source_width = source_right - source_x;
+	place->source_height = source_bottom - source_y;
+	return 1;
+}
+
+/*
+ * Places a turned group as software_place_at does: the bounds its map draws it in and the part of its rectangle that
+ * maps there.  Returns 0 for one that reaches nothing, 1 for one placed and 2 for one too large to draw turned.
+ */
+static int
+software_place_turned(
+	const struct paint_item *group,
+	const struct paint_scroll *scroll,
+	const struct paint_bitmap *bitmap,
+	const struct paint_clip *clip,
+	int run,
+	struct software_place *place)
+{
+	layout_unit group_scroll;
+	float map_a;
+	float map_b;
+	float map_c;
+	float map_d;
+	float origin_x;
+	float origin_y;
+	float determinant;
+	float corner_x[4];
+	float corner_y[4];
+	float rect_left;
+	float rect_top;
+	float rect_right;
+	float rect_bottom;
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float mapped_x;
+	float mapped_y;
+	int bounds_x;
+	int bounds_y;
+	int bounds_right;
+	int bounds_bottom;
+	int grow_left;
+	int grow_top;
+	int grow_right;
+	int grow_bottom;
+	int k;
+
+	/* The map: x' = a x + c y, y' = b x + d y about the origin, in the target's pixels. */
+	group_scroll = paint_item_scroll(scroll, group);
+	map_a = group->map[0];
+	map_b = group->map[1];
+	map_c = group->map[2];
+	map_d = group->map[3];
+	origin_x = layout_to_px(group->map_x);
+	origin_y = layout_to_px(group->map_y - group_scroll);
+	determinant = map_a * map_d - map_b * map_c;
+	if (fabsf(determinant) < 1e-6f)
+		return 0;
+
+	/* The group's rectangle, and the bounds of where it is drawn, cut to the clip and the target. */
+	rect_left = layout_to_px(group->x);
+	rect_top = layout_to_px(group->y - group_scroll);
+	rect_right = layout_to_px(group->x + group->width);
+	rect_bottom = layout_to_px(group->y - group_scroll + group->height);
+
+	/* The filters spread the pixels past the rectangle: it grows by how far, before it is mapped. */
+	software_filter_outset(group->filters, group->filter_count, run, &grow_left, &grow_top, &grow_right, &grow_bottom);
+	rect_left -= (float)grow_left;
+	rect_top -= (float)grow_top;
+	rect_right += (float)grow_right;
+	rect_bottom += (float)grow_bottom;
+	corner_x[0] = rect_left;
+	corner_y[0] = rect_top;
+	corner_x[1] = rect_right;
+	corner_y[1] = rect_top;
+	corner_x[2] = rect_left;
+	corner_y[2] = rect_bottom;
+	corner_x[3] = rect_right;
+	corner_y[3] = rect_bottom;
+	for (k = 0; k < 4; k++) {
+		mapped_x = origin_x + map_a * (corner_x[k] - origin_x) + map_c * (corner_y[k] - origin_y);
+		mapped_y = origin_y + map_b * (corner_x[k] - origin_x) + map_d * (corner_y[k] - origin_y);
+		if (k == 0 || mapped_x < left)
+			left = mapped_x;
+		if (k == 0 || mapped_x > right)
+			right = mapped_x;
+		if (k == 0 || mapped_y < top)
+			top = mapped_y;
+		if (k == 0 || mapped_y > bottom)
+			bottom = mapped_y;
+	}
+	bounds_x = (int)floorf(left);
+	bounds_y = (int)floorf(top);
+	bounds_right = (int)ceilf(right);
+	bounds_bottom = (int)ceilf(bottom);
+	if (bounds_x < (int)floorf(clip->left))
+		bounds_x = (int)floorf(clip->left);
+	if (bounds_y < (int)floorf(clip->top))
+		bounds_y = (int)floorf(clip->top);
+	if (bounds_right > (int)ceilf(clip->right))
+		bounds_right = (int)ceilf(clip->right);
+	if (bounds_bottom > (int)ceilf(clip->bottom))
+		bounds_bottom = (int)ceilf(clip->bottom);
+	if (bounds_x < 0)
+		bounds_x = 0;
+	if (bounds_y < 0)
+		bounds_y = 0;
+	if (bounds_right > bitmap->width)
+		bounds_right = bitmap->width;
+	if (bounds_bottom > bitmap->height)
+		bounds_bottom = bitmap->height;
+	if (bounds_right <= bounds_x || bounds_bottom <= bounds_y)
+		return 0;
+
+	/* The part of the rectangle that maps into the result: the corners put back by the inverse, cut to the rectangle, a pixel wider. */
+	corner_x[0] = (float)bounds_x;
+	corner_y[0] = (float)bounds_y;
+	corner_x[1] = (float)bounds_right;
+	corner_y[1] = (float)bounds_y;
+	corner_x[2] = (float)bounds_x;
+	corner_y[2] = (float)bounds_bottom;
+	corner_x[3] = (float)bounds_right;
+	corner_y[3] = (float)bounds_bottom;
+	for (k = 0; k < 4; k++) {
+		mapped_x = origin_x + (map_d * (corner_x[k] - origin_x) - map_c * (corner_y[k] - origin_y)) / determinant;
+		mapped_y = origin_y + (map_a * (corner_y[k] - origin_y) - map_b * (corner_x[k] - origin_x)) / determinant;
+		if (k == 0 || mapped_x < left)
+			left = mapped_x;
+		if (k == 0 || mapped_x > right)
+			right = mapped_x;
+		if (k == 0 || mapped_y < top)
+			top = mapped_y;
+		if (k == 0 || mapped_y > bottom)
+			bottom = mapped_y;
+	}
+
+	/* The part is as wide again as the filters take pixels from: a side by how far they spread toward the other (a drop shadow comes from away from its offset). */
+	left -= (float)grow_right;
+	top -= (float)grow_bottom;
+	right += (float)grow_left;
+	bottom += (float)grow_top;
+	if (left < rect_left)
+		left = rect_left;
+	if (top < rect_top)
+		top = rect_top;
+	if (right > rect_right)
+		right = rect_right;
+	if (bottom > rect_bottom)
+		bottom = rect_bottom;
+	if (right <= left || bottom <= top)
+		return 0;
+	place->source_x = (int)floorf(left) - 1;
+	place->source_y = (int)floorf(top) - 1;
+	place->source_width = (int)ceilf(right) + 1 - place->source_x;
+	place->source_height = (int)ceilf(bottom) + 1 - place->source_y;
+	if (place->source_width <= 0 || place->source_height <= 0)
+		return 0;
+	if ((double)place->source_width * (double)place->source_height > 4096.0 * 4096.0)
+		return 2;
+	place->turned = 1;
+	place->first_x = bounds_x;
+	place->first_y = bounds_y;
+	place->width = bounds_right - bounds_x;
+	place->height = bounds_bottom - bounds_y;
+	return 1;
+}
+
 /*
  * Draws the items of a filtered group apart from the page: twice, over black and over white, which gives each pixel's
  * color and coverage (the bitmaps have no alpha).  The filter functions work on that color.  The result is the group's
@@ -1870,11 +2666,11 @@ software_group_colors(
 	const struct paint_item *group;
 	const struct software_memo_entry *entry;
 	struct software_memo memo;
+	struct software_place place;
 	struct paint_list shifted;
 	struct paint_list masks;
 	struct paint_list fronts;
 	struct paint_scroll moved;
-	struct paint_item grown;
 	struct paint_item item;
 	struct paint_video_state inner;
 	struct paint_bitmap dark;
@@ -1889,18 +2685,12 @@ software_group_colors(
 	size_t mask_end;
 	int source_x;
 	int source_y;
-	int source_right;
-	int source_bottom;
 	int source_width;
 	int source_height;
 	int count;
 	int index;
 	int error;
-	int left;
-	int top;
-	int right;
-	int bottom;
-	int flat;
+	int found;
 	int single;
 	uint32_t single_color;
 	int x;
@@ -1912,55 +2702,29 @@ software_group_colors(
 	*coverage = NULL;
 	group = wb_vector_at(&list->items, start);
 
-	/* A group that turns what it holds is drawn by its map (one too large to draw apart is drawn as it is, not turned). */
-	if (group->transformed) {
-		flat = 0;
-		error = software_group_turned(list, text, start, end, scroll, bitmap, clip, video, first_x, first_y, width, height, colors, coverage, &flat);
-		if (error != 0 || !flat)
-			return error;
-	}
-
-	/* The rectangle the filters spread the group's pixels over, and the part of it in the result. */
-	grown = *group;
-	group_scroll = paint_item_scroll(scroll, group);
-	software_filter_outset(group->filters, group->filter_count, &left, &top, &right, &bottom);
-	grown.x -= layout_from_px((float)left);
-	grown.y -= layout_from_px((float)top);
-	grown.width += layout_from_px((float)(left + right));
-	grown.height += layout_from_px((float)(top + bottom));
-	if (!software_region_touched(bitmap, &grown, group_scroll, clip, first_x, first_y, width, height))
+	/* Where the group goes and the part drawn apart, the frame's budget deciding whether its url() programs run. */
+	found = software_group_place(list, group, scroll, bitmap, clip, 1, &place);
+	if (!found)
 		return 0;
+	*first_x = place.first_x;
+	*first_y = place.first_y;
+	*width = place.width;
+	*height = place.height;
+
+	/* A group that turns what it holds is drawn by its map (one too large to draw apart is drawn as it is, not turned). */
+	if (place.turned) {
+		error = software_group_turned(list, text, start, end, scroll, clip, video, &place, colors, coverage);
+		return error;
+	}
+	group_scroll = paint_item_scroll(scroll, group);
+	source_x = place.source_x;
+	source_y = place.source_y;
+	source_width = place.source_width;
+	source_height = place.source_height;
 
 	/* Whether only the coverage needs drawing: asked once the group is known to reach the result (it reads every item the group holds). */
 	single_color = 0;
 	single = software_group_single(list, start, end, &single_color);
-
-	/*
-	 * The part drawn apart: the result's as wide again as the filters take pixels from (a side by how far they spread
-	 * toward the other, as a drop shadow comes from away from its offset), cut to the rectangle only.  One too large
-	 * to draw is the result's.
-	 */
-	source_x = (int)floorf(layout_to_px(grown.x));
-	source_y = (int)floorf(layout_to_px(grown.y - group_scroll));
-	source_right = (int)ceilf(layout_to_px(grown.x + grown.width));
-	source_bottom = (int)ceilf(layout_to_px(grown.y - group_scroll + grown.height));
-	if (source_x < *first_x - right)
-		source_x = *first_x - right;
-	if (source_y < *first_y - bottom)
-		source_y = *first_y - bottom;
-	if (source_right > *first_x + *width + left)
-		source_right = *first_x + *width + left;
-	if (source_bottom > *first_y + *height + top)
-		source_bottom = *first_y + *height + top;
-	if (source_x > *first_x || source_y > *first_y || source_right < *first_x + *width || source_bottom < *first_y + *height ||
-	    (double)(source_right - source_x) * (double)(source_bottom - source_y) > 4096.0 * 4096.0) {
-		source_x = *first_x;
-		source_y = *first_y;
-		source_right = *first_x + *width;
-		source_bottom = *first_y + *height;
-	}
-	source_width = source_right - source_x;
-	source_height = source_bottom - source_y;
 
 	/* What the group holds, moved so that the part's top left is the origin (each item keeps its own scroll). */
 	shift_x = layout_from_px((float)source_x);
@@ -1970,6 +2734,9 @@ software_group_colors(
 	wb_vector_init(&masks.items, sizeof(struct paint_item));
 	memset(&fronts, 0, sizeof(fronts));
 	wb_vector_init(&fronts.items, sizeof(struct paint_item));
+	shifted.budget = list->budget;
+	masks.budget = list->budget;
+	fronts.budget = list->budget;
 	mask_end = group->masked ? software_mask_end(list, start, end) : start + 1;
 	for (index = (int)start + 1; (size_t)index < end; index++) {
 		item = *(const struct paint_item *)wb_vector_at(&list->items, (size_t)index);
@@ -2065,7 +2832,10 @@ software_group_colors(
 		error = software_blur_cover(dark.pixels, source_alpha, source_width, source_height, software_sigma(group->filters[0].amount));
 	} else if (error == 0) {
 		software_group_split(&dark, &light, 0, 0, source_width, source_height, source_colors, source_alpha);
-		error = software_filter_colors(source_colors, source_alpha, source_width, source_height, group->filters, group->filter_count);
+		error = software_filter_colors(source_colors, source_alpha, source_width, source_height, group->filters, group->filter_count,
+		    place.run, layout_to_px(group->x + group->filter_x) - (float)source_x, layout_to_px(group->y + group->filter_y - group_scroll) - (float)source_y);
+		if (error == 0)
+			software_filter_fade(group, source_alpha, (size_t)source_width * (size_t)source_height);
 	}
 	if (error == 0 && group->masked && source_colors != NULL)
 		error = software_group_front(&fronts, text, &moved, &inner, source_width, source_height, source_colors);
@@ -2112,11 +2882,10 @@ software_group_colors(
 
 /*
  * Draws a group that turns what it holds (a transform's map, PAINT_GROUP's transformed) apart from the page, as
- * software_group_colors gives a group: its rectangle mapped (cut to the clip) as colors and a coverage for each pixel.
- * What the group holds is drawn unmapped into a bitmap of the part of its rectangle that maps into the result (over
- * black and over white), and each pixel of the result takes the color where the map's inverse puts it there, by the
- * four pixels around that point.  A rectangle that maps to nothing gives a width of 0; one whose part is too large
- * to draw apart gives a width of 0 and sets flat (the caller draws the group as it is).
+ * software_group_colors gives a group, at the place software_place_turned found: its rectangle mapped (cut to the clip)
+ * as colors and a coverage for each pixel.  What the group holds is drawn unmapped into a bitmap of the part of its
+ * rectangle that maps into the result (over black and over white), and each pixel of the result takes the color where
+ * the map's inverse puts it there, by the four pixels around that point.
  */
 static int
 software_group_turned(
@@ -2125,16 +2894,11 @@ software_group_turned(
 	size_t start,
 	size_t end,
 	const struct paint_scroll *scroll,
-	const struct paint_bitmap *bitmap,
 	const struct paint_clip *clip,
 	const struct paint_video_state *video,
-	int *first_x,
-	int *first_y,
-	int *width,
-	int *height,
+	const struct software_place *place,
 	float **colors,
-	float **coverage,
-	int *flat)
+	float **coverage)
 {
 	const struct paint_item *group;
 	const struct software_memo_entry *entry;
@@ -2157,18 +2921,8 @@ software_group_turned(
 	float origin_x;
 	float origin_y;
 	float determinant;
-	float corner_x[4];
-	float corner_y[4];
-	float rect_left;
-	float rect_top;
-	float rect_right;
-	float rect_bottom;
-	float left;
-	float top;
-	float right;
-	float bottom;
-	float mapped_x;
-	float mapped_y;
+	float center_x;
+	float center_y;
 	float u;
 	float v;
 	float cover;
@@ -2186,10 +2940,6 @@ software_group_turned(
 	int bounds_y;
 	int bounds_right;
 	int bounds_bottom;
-	int grow_left;
-	int grow_top;
-	int grow_right;
-	int grow_bottom;
 	int source_x;
 	int source_y;
 	int source_width;
@@ -2203,7 +2953,7 @@ software_group_turned(
 	int j;
 	int k;
 
-	/* The map: x' = a x + c y, y' = b x + d y about the origin, in the target's pixels. */
+	/* The map: x' = a x + c y, y' = b x + d y about the origin, in the target's pixels (its determinant not 0, as the place was found). */
 	group = wb_vector_at(&list->items, start);
 	group_scroll = paint_item_scroll(scroll, group);
 	map_a = group->map[0];
@@ -2213,111 +2963,16 @@ software_group_turned(
 	origin_x = layout_to_px(group->map_x);
 	origin_y = layout_to_px(group->map_y - group_scroll);
 	determinant = map_a * map_d - map_b * map_c;
-	if (fabsf(determinant) < 1e-6f)
-		return 0;
 
-	/* The group's rectangle, and the bounds of where it is drawn, cut to the clip and the target. */
-	rect_left = layout_to_px(group->x);
-	rect_top = layout_to_px(group->y - group_scroll);
-	rect_right = layout_to_px(group->x + group->width);
-	rect_bottom = layout_to_px(group->y - group_scroll + group->height);
-
-	/* The filters spread the pixels past the rectangle: it grows by how far, before it is mapped. */
-	software_filter_outset(group->filters, group->filter_count, &grow_left, &grow_top, &grow_right, &grow_bottom);
-	rect_left -= (float)grow_left;
-	rect_top -= (float)grow_top;
-	rect_right += (float)grow_right;
-	rect_bottom += (float)grow_bottom;
-	corner_x[0] = rect_left;
-	corner_y[0] = rect_top;
-	corner_x[1] = rect_right;
-	corner_y[1] = rect_top;
-	corner_x[2] = rect_left;
-	corner_y[2] = rect_bottom;
-	corner_x[3] = rect_right;
-	corner_y[3] = rect_bottom;
-	for (k = 0; k < 4; k++) {
-		mapped_x = origin_x + map_a * (corner_x[k] - origin_x) + map_c * (corner_y[k] - origin_y);
-		mapped_y = origin_y + map_b * (corner_x[k] - origin_x) + map_d * (corner_y[k] - origin_y);
-		if (k == 0 || mapped_x < left)
-			left = mapped_x;
-		if (k == 0 || mapped_x > right)
-			right = mapped_x;
-		if (k == 0 || mapped_y < top)
-			top = mapped_y;
-		if (k == 0 || mapped_y > bottom)
-			bottom = mapped_y;
-	}
-	bounds_x = (int)floorf(left);
-	bounds_y = (int)floorf(top);
-	bounds_right = (int)ceilf(right);
-	bounds_bottom = (int)ceilf(bottom);
-	if (bounds_x < (int)floorf(clip->left))
-		bounds_x = (int)floorf(clip->left);
-	if (bounds_y < (int)floorf(clip->top))
-		bounds_y = (int)floorf(clip->top);
-	if (bounds_right > (int)ceilf(clip->right))
-		bounds_right = (int)ceilf(clip->right);
-	if (bounds_bottom > (int)ceilf(clip->bottom))
-		bounds_bottom = (int)ceilf(clip->bottom);
-	if (bounds_x < 0)
-		bounds_x = 0;
-	if (bounds_y < 0)
-		bounds_y = 0;
-	if (bounds_right > bitmap->width)
-		bounds_right = bitmap->width;
-	if (bounds_bottom > bitmap->height)
-		bounds_bottom = bitmap->height;
-	if (bounds_right <= bounds_x || bounds_bottom <= bounds_y)
-		return 0;
-
-	/* The part of the rectangle that maps into the result: the corners put back by the inverse, cut to the rectangle, a pixel wider. */
-	corner_x[0] = (float)bounds_x;
-	corner_y[0] = (float)bounds_y;
-	corner_x[1] = (float)bounds_right;
-	corner_y[1] = (float)bounds_y;
-	corner_x[2] = (float)bounds_x;
-	corner_y[2] = (float)bounds_bottom;
-	corner_x[3] = (float)bounds_right;
-	corner_y[3] = (float)bounds_bottom;
-	for (k = 0; k < 4; k++) {
-		mapped_x = origin_x + (map_d * (corner_x[k] - origin_x) - map_c * (corner_y[k] - origin_y)) / determinant;
-		mapped_y = origin_y + (map_a * (corner_y[k] - origin_y) - map_b * (corner_x[k] - origin_x)) / determinant;
-		if (k == 0 || mapped_x < left)
-			left = mapped_x;
-		if (k == 0 || mapped_x > right)
-			right = mapped_x;
-		if (k == 0 || mapped_y < top)
-			top = mapped_y;
-		if (k == 0 || mapped_y > bottom)
-			bottom = mapped_y;
-	}
-
-	/* The part is as wide again as the filters take pixels from: a side by how far they spread toward the other (a drop shadow comes from away from its offset). */
-	left -= (float)grow_right;
-	top -= (float)grow_bottom;
-	right += (float)grow_left;
-	bottom += (float)grow_top;
-	if (left < rect_left)
-		left = rect_left;
-	if (top < rect_top)
-		top = rect_top;
-	if (right > rect_right)
-		right = rect_right;
-	if (bottom > rect_bottom)
-		bottom = rect_bottom;
-	if (right <= left || bottom <= top)
-		return 0;
-	source_x = (int)floorf(left) - 1;
-	source_y = (int)floorf(top) - 1;
-	source_width = (int)ceilf(right) + 1 - source_x;
-	source_height = (int)ceilf(bottom) + 1 - source_y;
-	if (source_width <= 0 || source_height <= 0)
-		return 0;
-	if ((double)source_width * (double)source_height > 4096.0 * 4096.0) {
-		*flat = 1;
-		return 0;
-	}
+	/* Where it is drawn, and the part drawn apart. */
+	bounds_x = place->first_x;
+	bounds_y = place->first_y;
+	bounds_right = place->first_x + place->width;
+	bounds_bottom = place->first_y + place->height;
+	source_x = place->source_x;
+	source_y = place->source_y;
+	source_width = place->source_width;
+	source_height = place->source_height;
 
 	/* What the group holds, moved so that the part's top left is the origin, apart from the scroll. */
 	shift_x = layout_from_px((float)source_x);
@@ -2328,6 +2983,9 @@ software_group_turned(
 	wb_vector_init(&masks.items, sizeof(struct paint_item));
 	memset(&fronts, 0, sizeof(fronts));
 	wb_vector_init(&fronts.items, sizeof(struct paint_item));
+	shifted.budget = list->budget;
+	masks.budget = list->budget;
+	fronts.budget = list->budget;
 	mask_end = group->masked ? software_mask_end(list, start, end) : start + 1;
 	for (index = (int)start + 1; (size_t)index < end; index++) {
 		item = *(const struct paint_item *)wb_vector_at(&list->items, (size_t)index);
@@ -2417,7 +3075,10 @@ software_group_turned(
 		return error;
 	}
 	software_group_split(&dark, &light, 0, 0, source_width, source_height, source_colors, source_alpha);
-	error = software_filter_colors(source_colors, source_alpha, source_width, source_height, group->filters, group->filter_count);
+	error = software_filter_colors(source_colors, source_alpha, source_width, source_height, group->filters, group->filter_count,
+	    place->run, layout_to_px(group->x + group->filter_x) - (float)source_x, layout_to_px(group->y + group->filter_y - group_scroll) - (float)source_y);
+	if (error == 0)
+		software_filter_fade(group, source_alpha, (size_t)source_width * (size_t)source_height);
 	if (error == 0 && group->masked)
 		error = software_group_front(&fronts, text, &still, &inner, source_width, source_height, source_colors);
 	if (error == 0 && group->masked)
@@ -2435,17 +3096,13 @@ software_group_turned(
 	}
 
 	/* Each pixel of the result: the part at the point the inverse puts the pixel's center, by the four pixels around it. */
-	*first_x = bounds_x;
-	*first_y = bounds_y;
-	*width = bounds_right - bounds_x;
-	*height = bounds_bottom - bounds_y;
-	for (y = 0; y < *height; y++) {
-		for (x = 0; x < *width; x++) {
-			index = y * *width + x;
-			corner_x[0] = (float)(bounds_x + x) + 0.5f;
-			corner_y[0] = (float)(bounds_y + y) + 0.5f;
-			u = origin_x + (map_d * (corner_x[0] - origin_x) - map_c * (corner_y[0] - origin_y)) / determinant - (float)source_x - 0.5f;
-			v = origin_y + (map_a * (corner_y[0] - origin_y) - map_b * (corner_x[0] - origin_x)) / determinant - (float)source_y - 0.5f;
+	for (y = 0; y < bounds_bottom - bounds_y; y++) {
+		for (x = 0; x < bounds_right - bounds_x; x++) {
+			index = y * (bounds_right - bounds_x) + x;
+			center_x = (float)(bounds_x + x) + 0.5f;
+			center_y = (float)(bounds_y + y) + 0.5f;
+			u = origin_x + (map_d * (center_x - origin_x) - map_c * (center_y - origin_y)) / determinant - (float)source_x - 0.5f;
+			v = origin_y + (map_a * (center_y - origin_y) - map_b * (center_x - origin_x)) / determinant - (float)source_y - 0.5f;
 			i = (int)floorf(u);
 			j = (int)floorf(v);
 			sum = 0.0f;
@@ -2875,7 +3532,7 @@ software_group_mix(
 
 /*
  * Reports whether a group's mark changes what is drawn: whether it turns what it holds, or has a filter the CPU renderer
- * draws (a url is not drawn).  A group that has none is only its items, drawn as they are by every renderer.
+ * draws (a url without a program is not drawn).  A group that has none is only its items, drawn as they are by every renderer.
  */
 int
 paint_group_draws(
@@ -2887,7 +3544,7 @@ paint_group_draws(
 	if (group->transformed || group->masked || group->blend != 0 || group->isolate)
 		return 1;
 	for (index = 0; index < group->filter_count; index++) {
-		if (group->filters[index].kind != CSS_FILTER_URL)
+		if (group->filters[index].kind != CSS_FILTER_URL || group->filters[index].program != NULL)
 			return 1;
 	}
 	return 0;

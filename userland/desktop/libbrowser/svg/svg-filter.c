@@ -157,6 +157,44 @@ svg_filter_blur(
 	return 0;
 }
 
+/* The kernel svg_filter_blur puts along an axis, as one pass's weights. */
+int
+svg_filter_kernel_weights(
+	float sigma,
+	float *weights,
+	int capacity,
+	int *first)
+{
+	struct svg_filter_kernel kernel;
+	int blurs;
+	int taps;
+	int index;
+
+	/* A deviation that keeps the line has no kernel. */
+	*first = 0;
+	svg_filter_kernel_of(sigma, &kernel);
+	blurs = svg_filter_kernel_blurs(&kernel);
+	if (!blurs)
+		return 0;
+
+	/* The three boxes are the renderers' one kernel of them. */
+	if (kernel.boxed) {
+		taps = layer_blur_kernel(layer_sigma(sigma), weights, capacity, first);
+		return taps;
+	}
+
+	/* The short kernel, out to its radius either way. */
+	taps = 2 * kernel.radius + 1;
+	*first = -kernel.radius;
+	if (taps > capacity)
+		return taps;
+	for (index = 0; index < taps; index++)
+		weights[index] = kernel.weights[index];
+
+	/* Succeeded: the weights. */
+	return taps;
+}
+
 /* Moves a picture by dx and dy pixels into another of the same size. */
 void
 svg_filter_offset(
