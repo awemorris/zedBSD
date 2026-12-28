@@ -681,6 +681,24 @@ struct tcp_syn_offer {
 };
 
 /*
+ * What tcp_segment_input has read of a segment on an established
+ * connection, for the receive fast path (tcp_input_fast): its sequence and
+ * acknowledgement numbers, flags, header length, payload bytes (all of
+ * them, for a packet GRO merged), segments (1 unless merged) and whether it
+ * carries timestamps, with its TSval.
+ */
+struct tcp_input_facts {
+	uint32_t sequence;
+	uint32_t acknowledgement;
+	uint8_t flags;
+	size_t header_length;
+	size_t payload_length;
+	unsigned segments;
+	int timestamped;
+	uint32_t timestamp;
+};
+
+/*
  * How many packets a socket's receive queue may hold.  The window is
  * SOCKET_STREAM_PACKET_BYTES for each one still free (the queue fills a
  * packet to at least that before it takes another), so this is what bounds
@@ -1351,7 +1369,8 @@ static int tcp_timestamp_option(const struct tcp_wire *tcp, size_t header_length
 static uint32_t tcp_timestamp_offset(const struct tcp_endpoint *endpoint);
 static uint32_t tcp_timestamp_now(const struct tcp_endpoint *endpoint);
 static uint32_t tcp_timestamp_stamp(struct tcp_endpoint *endpoint);
-static int tcp_paws_rejects_locked(struct tcp_endpoint *endpoint, uint32_t sequence, uint32_t value);
+static int tcp_paws_old_locked(const struct tcp_endpoint *endpoint, uint32_t value, uint64_t now);
+static int tcp_paws_rejects_locked(struct tcp_endpoint *endpoint, uint32_t sequence, uint32_t value, uint64_t now);
 static uint32_t tcp_segment_window_locked(const struct tcp_endpoint *endpoint, const struct tcp_wire *tcp);
 static uint32_t tcp_initial_window(uint32_t mss);
 static void tcp_start_sending(struct tcp_endpoint *endpoint, uint32_t offered_mss);
@@ -1395,6 +1414,8 @@ static void tcp_cubic_grow_locked(struct tcp_endpoint *endpoint, uint32_t acked,
 static void tcp_cubic_loss_locked(struct tcp_endpoint *endpoint, uint32_t flight, int timeout);
 static void tcp_cc_set_locked(struct tcp_endpoint *endpoint, unsigned cc);
 static void tcp_ack_delay(struct tcp_endpoint *endpoint, unsigned segments);
+static unsigned tcp_ack_owe_locked(struct tcp_endpoint *endpoint, unsigned segments, int *listing);
+static void tcp_ack_owed_send(struct tcp_endpoint *endpoint, unsigned owed, int listing);
 static int tcp_send_wake_due_locked(const struct tcp_endpoint *endpoint);
 static void tcp_prr_writer_wake(struct tcp_endpoint *endpoint);
 
@@ -1549,6 +1570,8 @@ static void tcp_child_addresses(struct tcp_endpoint *child, const struct tcp_end
 static int tcp_input(struct packet_buf *packet, uint32_t source, uint32_t destination);
 static int tcp6_input(struct packet_buf *packet, const struct in6_addr *source, const struct in6_addr *destination);
 static int tcp_segment_input(struct packet_buf *packet, const struct tcp_segment_addresses *addresses);
+static int tcp_input_fast(struct tcp_endpoint *endpoint, struct packet_buf *packet, const struct tcp_wire *tcp, const struct tcp_input_facts *facts);
+static int tcp_input_fast_takes_locked(const struct tcp_endpoint *endpoint, const struct tcp_wire *tcp, const struct tcp_input_facts *facts, uint64_t now);
 static int tcp_gro_split_input(struct packet_buf *packet, const struct tcp_segment_addresses *addresses);
 static int tcp_enqueue_merged(struct tcp_endpoint *endpoint, struct packet_buf *packet, size_t *bytes, unsigned *refused);
 static int tcp6_route(struct tcp_endpoint *endpoint, struct net_device **device, struct in6_addr *source);
@@ -7383,24 +7406,23 @@ static int
 tcp_paws_rejects_locked(
 	struct tcp_endpoint *endpoint,
 	uint32_t sequence,
-	uint32_t value)
+	uint32_t value,
+	uint64_t now)
 {
-	uint64_t now;
-	int too_old;
+	int rejected;
 	int older;
 	int stale;
 	int renews;
 
 	/* A TSval older by more than the window against a TS.Recent still valid. */
-	now = sched_ticks();
-	too_old = tcp_sequence_before(value + TCP_PAWS_WINDOW, endpoint->tcp.ts_recent);
-	stale = now - endpoint->tcp.ts_recent_ticks > TCP_PAWS_IDLE;
-	if (too_old && !stale) {
+	rejected = tcp_paws_old_locked(endpoint, value, now);
+	if (rejected) {
 		endpoint->tcp.counters.paws_drops++;
 		return 1;
 	}
 
 	/* TS.Recent from the segment the next acknowledgement answers, not set back. */
+	stale = now - endpoint->tcp.ts_recent_ticks > TCP_PAWS_IDLE;
 	older = tcp_sequence_before(value, endpoint->tcp.ts_recent);
 	renews = tcp_sequence_at_or_before(sequence, endpoint->tcp.receive_next);
 	if (renews && (!older || stale)) {
@@ -7410,6 +7432,32 @@ tcp_paws_rejects_locked(
 
 	/* Succeeded: the segment goes on. */
 	return 0;
+}
+
+/*
+ * Reports whether a TSval is that of an old duplicate (PAWS): older by more
+ * than the window than a TS.Recent still valid at now.  Changes nothing.
+ * The caller holds the socket lock.
+ */
+static int
+tcp_paws_old_locked(
+	const struct tcp_endpoint *endpoint,
+	uint32_t value,
+	uint64_t now)
+{
+	int too_old;
+
+	/* Not older than the window. */
+	too_old = tcp_sequence_before(value + TCP_PAWS_WINDOW, endpoint->tcp.ts_recent);
+	if (!too_old)
+		return 0;
+
+	/* TS.Recent too old itself to say anything (section 5.5). */
+	if (now - endpoint->tcp.ts_recent_ticks > TCP_PAWS_IDLE)
+		return 0;
+
+	/* Succeeded: an old one. */
+	return 1;
 }
 
 /*
@@ -9845,21 +9893,61 @@ tcp_ack_delay(
 	unsigned long irq;
 	unsigned owed;
 	int listing;
-	int referenced;
 
-	/* One more owed, and whether this call puts the connection on the list. */
+	/* Counts them as owed under the lock. */
 	socket = &endpoint->tcp.inet.socket;
 	irq = spin_lock_irqsave(&socket->lock);
 
-	endpoint->tcp.ack_owed += segments;
-	owed = endpoint->tcp.ack_owed;
-	listing = 0;
-	if (owed < TCP_ACK_SEGMENTS && endpoint->tcp.ack_listed == 0) {
-		endpoint->tcp.ack_listed = 1;
-		listing = 1;
-	}
+	owed = tcp_ack_owe_locked(endpoint, segments, &listing);
 
 	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* Acknowledges now, or puts the connection on the list. */
+	tcp_ack_owed_send(endpoint, owed, listing);
+}
+
+/*
+ * Counts segments more as owed an acknowledgement and reports how many are
+ * owed then; *listing is set when the caller is to put the connection on the
+ * list of delayed acknowledgements (tcp_ack_owed_send).  The caller holds
+ * the socket lock.
+ */
+static unsigned
+tcp_ack_owe_locked(
+	struct tcp_endpoint *endpoint,
+	unsigned segments,
+	int *listing)
+{
+	unsigned owed;
+
+	/* The count with these. */
+	endpoint->tcp.ack_owed += segments;
+	owed = endpoint->tcp.ack_owed;
+
+	/* A first one waits on the list, once. */
+	*listing = 0;
+	if (owed < TCP_ACK_SEGMENTS && endpoint->tcp.ack_listed == 0) {
+		endpoint->tcp.ack_listed = 1;
+		*listing = 1;
+	}
+
+	/* Succeeded: how many are owed. */
+	return owed;
+}
+
+/*
+ * Does what tcp_ack_owe_locked's answer asks, without the socket lock: the
+ * acknowledgement now, or the connection on the list.
+ */
+static void
+tcp_ack_owed_send(
+	struct tcp_endpoint *endpoint,
+	unsigned owed,
+	int listing)
+{
+	struct socket *socket;
+	unsigned long irq;
+	int referenced;
 
 	/* The second segment (or the TCP_ACK_SEGMENTS-th) is acknowledged now. */
 	if (owed >= TCP_ACK_SEGMENTS) {
@@ -9872,6 +9960,7 @@ tcp_ack_delay(
 		return;
 
 	/* A socket that is closing gets its acknowledgement now rather than a reference. */
+	socket = &endpoint->tcp.inet.socket;
 	referenced = socket_tryref(socket);
 	if (!referenced) {
 		irq = spin_lock_irqsave(&socket->lock);
@@ -16313,6 +16402,7 @@ tcp_segment_input(
 	size_t last_payload;
 	size_t queued_bytes;
 	int whole;
+	struct tcp_input_facts facts;
 #if CONFIG_TCP_TEST_LOSS
 	int dropped;
 #endif
@@ -16448,6 +16538,27 @@ tcp_segment_input(
 		return 0;
 	}
 #endif
+
+	/*
+	 * Most segments of a transfer to this end are the next data in order
+	 * with nothing else to decide: those are taken here, under one hold
+	 * of the lock.  Any other goes the long way below, unchanged.
+	 */
+	if (state == TCP_ESTABLISHED) {
+		facts.sequence = sequence;
+		facts.acknowledgement = acknowledgement;
+		facts.flags = flags;
+		facts.header_length = header_length;
+		facts.payload_length = payload_length;
+		facts.segments = segments;
+		facts.timestamped = timestamped;
+		facts.timestamp = timestamp;
+		taken = tcp_input_fast(endpoint, packet, tcp, &facts);
+		if (taken) {
+			socket_release(&endpoint->tcp.inet.socket);
+			return 0;
+		}
+	}
 
 	/*
 	 * A listener answers a bare SYN with a half-open child, and an
@@ -16872,7 +16983,7 @@ tcp_segment_input(
 	socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 	paws = 0;
 	if (timestamped && endpoint->tcp.ts_on != 0)
-		paws = tcp_paws_rejects_locked(endpoint, sequence, timestamp);
+		paws = tcp_paws_rejects_locked(endpoint, sequence, timestamp, sched_ticks());
 
 	/* Answers with an acknowledgement when the segment carried data. */
 	if (paws) {
@@ -17689,6 +17800,235 @@ fin_done:
 		packet_buf_free(packet);
 	socket_release(&endpoint->tcp.inet.socket);
 	return 0;
+}
+
+/*
+ * The receive fast path: takes a segment carrying the next data in order on
+ * an established connection that has nothing of its own out, with nothing
+ * that any step of tcp_segment_input would have to decide, and does in one
+ * hold of the socket lock what those steps would do to it.  Reports whether
+ * it took it, the packet then consumed; 0 leaves the packet and the
+ * connection as they were.
+ */
+static int
+tcp_input_fast(
+	struct tcp_endpoint *endpoint,
+	struct packet_buf *packet,
+	const struct tcp_wire *tcp,
+	const struct tcp_input_facts *facts)
+{
+	struct socket *socket;
+	const uint8_t *options;
+	unsigned long irq;
+	uint64_t now;
+	uint64_t prior_delivered;
+	unsigned owed;
+	void *pulled;
+	int listing;
+	int allowed;
+	int copied;
+	int takes;
+	int error;
+
+	/* Only one segment with data. */
+	if (facts->segments != 1U || facts->payload_length == 0)
+		return 0;
+
+	/* Only an ACK, at most with a PSH, and no AE bit. */
+	if ((facts->flags & (uint8_t)~TCP_PSH) != TCP_ACK)
+		return 0;
+	if ((tcp->data_offset & TCP_AE_BIT) != 0)
+		return 0;
+
+	/* No options, or NOP, NOP and the timestamps alone. */
+	if (facts->header_length != sizeof(*tcp)) {
+		if (facts->header_length != sizeof(*tcp) + TCP_TIMESTAMP_BYTES)
+			return 0;
+		options = (const uint8_t *)(tcp + 1);
+		if (options[0] != TCP_OPTION_NOP ||
+		    options[1] != TCP_OPTION_NOP ||
+		    options[2] != TCP_OPTION_TIMESTAMP ||
+		    options[3] != TCP_TIMESTAMP_LENGTH)
+			return 0;
+	}
+
+	/* The connection judges it and takes it in one hold of its lock. */
+	socket = &endpoint->tcp.inet.socket;
+	irq = spin_lock_irqsave(&socket->lock);
+
+	now = sched_ticks();
+	takes = tcp_input_fast_takes_locked(endpoint, tcp, facts, now);
+	if (!takes) {
+		spin_unlock_irqrestore(&socket->lock, irq);
+		return 0;
+	}
+
+	/* The header comes off; nothing below declines. */
+	pulled = packet_buf_pull(packet, facts->header_length);
+	if (pulled == NULL) {
+		spin_unlock_irqrestore(&socket->lock, irq);
+		return 0;
+	}
+
+	/* TS.Recent renews from it (PAWS was asked and does not refuse it). */
+	if (endpoint->tcp.ts_on != 0)
+		(void)tcp_paws_rejects_locked(endpoint, facts->sequence, facts->timestamp, now);
+
+	/* The peer is alive: the keepalive's idle time starts over. */
+	if (socket->keepalive != 0) {
+		endpoint->tcp.keepalive_probes = 0;
+		endpoint->tcp.keepalive_deadline = now + endpoint->tcp.keepalive_idle;
+	}
+
+	/* Counted as a segment and an acknowledgement in; without ECN it says nothing of marks. */
+	endpoint->tcp.counters.segments_in += facts->segments;
+	endpoint->tcp.counters.acks_in += facts->segments;
+	(void)tcp_ecn_receive_locked(endpoint, packet->ecn, facts->flags, facts->payload_length, facts->segments);
+	endpoint->tcp.last_receive = now;
+
+	/* The acknowledgement's rate sample starts empty, as for any. */
+	tcp_rate_check_app_limited_locked(endpoint);
+	endpoint->tcp.rs_have_sample = 0;
+	endpoint->tcp.ack_rtt_us = 0;
+	endpoint->tcp.ack_newly_lost = 0;
+	endpoint->tcp.delivered_valid = 0;
+	endpoint->tcp.delivered_retransmitted = 0;
+	endpoint->tcp.delivered_reordered = 0;
+	prior_delivered = endpoint->tcp.rs_delivered;
+
+	/* It acknowledges nothing new, nothing being out: the peer answers, so the attempts start over. */
+	endpoint->tcp.retransmit_count = 0;
+	endpoint->tcp.retransmit_since = 0;
+	endpoint->tcp.retransmit_refused = 0;
+
+	/* The window is the one already held; a newer segment moves the point it came from. */
+	allowed = tcp_send_window_update_allowed_locked(endpoint, facts->sequence, facts->acknowledgement);
+	if (allowed) {
+		endpoint->tcp.send_window_sequence = facts->sequence;
+		endpoint->tcp.send_window_acknowledgement = facts->acknowledgement;
+
+		/* A closed window is counted for net.tcpstats. */
+		if (endpoint->tcp.peer_window == 0)
+			endpoint->tcp.counters.zero_windows_in++;
+	}
+
+	/* RACK's state, and the end of a rate sample that delivered nothing. */
+	if (endpoint->tcp.sack_on != 0)
+		(void)tcp_rack_detect_locked(endpoint, 0);
+	tcp_rate_ack_locked(endpoint, prior_delivered);
+
+	/* The payload goes on the queue, receive_next past it; the queue was asked whether it takes it. */
+	tcp_receive_segment_note_locked(endpoint, (uint32_t)facts->payload_length, facts->flags);
+	owed = 0;
+	listing = 0;
+	error = socket_enqueue_stream_locked(socket, packet, &endpoint->tcp.receive_next, &copied);
+	if (error == 0) {
+		endpoint->tcp.counters.data_bytes_in += facts->payload_length;
+		endpoint->tcp.last_data_in_ticks = now;
+		endpoint->tcp.ecn_handshake_ace = 0;
+
+		/* It may end a measurement of the receive buffer's sizing. */
+		tcp_receive_tune_locked(endpoint);
+
+		/* It is owed an acknowledgement. */
+		owed = tcp_ack_owe_locked(endpoint, facts->segments, &listing);
+	} else {
+		/* Refused after all: freed, and the peer sends it again. */
+		copied = 1;
+		endpoint->tcp.counters.receive_refused += facts->segments;
+	}
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* A packet the queue did not keep. */
+	if (copied)
+		packet_buf_free(packet);
+
+	/* A refusal is answered at once with what was taken so far. */
+	if (error != 0) {
+		(void)tcp_send_ack(endpoint, 0);
+		return 1;
+	}
+
+	/* Tells the pollers, then acknowledges or delays the acknowledgement. */
+	socket_poll_notify(socket);
+	tcp_ack_owed_send(endpoint, owed, listing);
+
+	/* Succeeded: taken. */
+	return 1;
+}
+
+/*
+ * Reports whether the connection is in the state the receive fast path asks
+ * for, for a segment tcp_input_fast has found of the right shape; changes
+ * nothing.  The caller holds the socket lock.
+ */
+static int
+tcp_input_fast_takes_locked(
+	const struct tcp_endpoint *endpoint,
+	const struct tcp_wire *tcp,
+	const struct tcp_input_facts *facts,
+	uint64_t now)
+{
+	const struct socket *socket;
+	uint32_t window;
+	int old;
+	int takes;
+
+	/* An established connection, accepted, with its file open and reading. */
+	socket = &endpoint->tcp.inet.socket;
+	if (endpoint->tcp.state != TCP_ESTABLISHED)
+		return 0;
+	if (endpoint->orphaned != 0 || endpoint->tcp.listener != NULL)
+		return 0;
+	if (socket->read_shutdown != 0 || socket->lifecycle != SOCKET_OPEN)
+		return 0;
+
+	/* The next data in order, with nothing kept past a gap or to report. */
+	if (facts->sequence != endpoint->tcp.receive_next)
+		return 0;
+	if (endpoint->tcp.reorder_count != 0 || endpoint->tcp.dsack_pending != 0)
+		return 0;
+
+	/* It acknowledges what was, with nothing of this end's to send or out. */
+	if (facts->acknowledgement != endpoint->tcp.send_unacknowledged)
+		return 0;
+	if (endpoint->tcp.send_count != 0)
+		return 0;
+
+	/* The window is the one held. */
+	window = tcp_segment_window_locked(endpoint, tcp);
+	if (window != endpoint->tcp.peer_window)
+		return 0;
+
+	/* No ECN, and no loss recovery or probe under way. */
+	if (endpoint->tcp.ecn_on != TCP_ECN_STATE_NONE)
+		return 0;
+	if (endpoint->tcp.recovery != 0 || endpoint->tcp.prr_on != 0)
+		return 0;
+	if (endpoint->tcp.frto_state != 0 || endpoint->tcp.tlp_out != 0)
+		return 0;
+	if (endpoint->tcp.limited_transmit != 0 || endpoint->tcp.retransmit_immediate != 0)
+		return 0;
+	if (endpoint->tcp.eifel_state != TCP_EIFEL_NONE)
+		return 0;
+
+	/* With timestamps on, it carries them and PAWS does not refuse it. */
+	if (endpoint->tcp.ts_on != 0) {
+		if (!facts->timestamped)
+			return 0;
+		old = tcp_paws_old_locked(endpoint, facts->timestamp, now);
+		if (old)
+			return 0;
+	}
+
+	/* The receive queue takes it. */
+	takes = socket_stream_takes_locked(socket, facts->payload_length, facts->segments);
+	if (!takes)
+		return 0;
+
+	/* Succeeded: the fast path's. */
+	return 1;
 }
 
 /*

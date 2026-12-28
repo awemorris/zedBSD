@@ -42,6 +42,7 @@ static struct spinlock socket_registry_lock;
 static atomic_uint_t socket_datagram_jumbo;
 
 static void socket_wake_queue(struct socket *socket, struct wait_queue *queue);
+static size_t socket_stream_tail_room_locked(const struct socket *socket);
 static unsigned socket_datagram_packet_limit(const struct socket *socket);
 static unsigned socket_jumbo_limit(void);
 static int socket_jumbo_take(unsigned limit);
@@ -851,15 +852,8 @@ socket_enqueue_stream_advance(
 	struct packet_buf *packet,
 	uint32_t *next)
 {
-	struct packet_buf *tail;
 	unsigned long irq;
-	size_t room;
-	size_t limit;
-	size_t used;
-	size_t fill;
-	size_t queued;
-	unsigned references;
-	int jumbo;
+	int copied;
 	int error;
 
 	/* Rejects a missing socket or packet. */
@@ -868,44 +862,67 @@ socket_enqueue_stream_advance(
 		return EINVAL;
 	}
 
+	/* Queues it under the socket lock. */
 	irq = spin_lock_irqsave(&socket->lock);
 
-	/* Takes nothing on a closed socket or past the byte limit. */
-	if (socket->lifecycle != SOCKET_OPEN ||
-	    packet->length > socket->receive_hiwat_bytes ||
-	    socket->receive_bytes > socket->receive_hiwat_bytes - packet->length) {
-		if (socket->lifecycle != SOCKET_OPEN)
-			error = EPIPE;
-		else
-			error = ENOBUFS;
-		spin_unlock_irqrestore(&socket->lock, irq);
+	error = socket_enqueue_stream_locked(socket, packet, next, &copied);
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* A packet the queue did not take is freed. */
+	if (error != 0) {
 		packet_buf_free(packet);
 		return error;
 	}
 
+	/* A packet whose bytes were all copied into the waiting one is done with. */
+	if (copied)
+		packet_buf_free(packet);
+
+	/* Tells the pollers of the socket that data arrived. */
+	socket_poll_notify(socket);
+
+	/* Reports the queued data. */
+	return 0;
+}
+
+/*
+ * The part of socket_enqueue_stream_advance done under the socket lock, for
+ * a caller that holds it already: queues the payload (waking one reader) and
+ * moves *next, or takes nothing and reports why.  The caller frees a refused
+ * packet, and, when *copied is set, a taken one whose bytes were all copied
+ * into the waiting packet; after the lock is released, it tells the pollers
+ * (socket_poll_notify).
+ */
+int
+socket_enqueue_stream_locked(
+	struct socket *socket,
+	struct packet_buf *packet,
+	uint32_t *next,
+	int *copied)
+{
+	struct packet_buf *tail;
+	size_t room;
+	size_t fill;
+	size_t queued;
+	int jumbo;
+
+	/* The caller keeps the packet unless it is queued whole. */
+	*copied = 0;
+
+	/* Takes nothing on a closed socket or past the byte limit. */
+	if (socket->lifecycle != SOCKET_OPEN)
+		return EPIPE;
+	if (packet->length > socket->receive_hiwat_bytes ||
+	    socket->receive_bytes > socket->receive_hiwat_bytes - packet->length)
+		return ENOBUFS;
+
 	/* The bytes the count moves by once they are queued. */
 	queued = packet->length;
 
-	/*
-	 * The room at the end of the waiting packet, when it is unshared: up to
-	 * one frame's storage, so that a jumbo packet's larger storage does not
-	 * gather every segment into a copy under the lock.
-	 */
+	/* All of it fits at the end of the waiting packet. */
 	tail = socket->receive_tail;
-	room = 0;
-	if (tail != NULL) {
-		references = refcount_load(&tail->refcount);
-		if (references == 1U) {
-			limit = tail->capacity;
-			if (limit > PACKET_BUF_FRAME_STORAGE_SIZE)
-				limit = PACKET_BUF_FRAME_STORAGE_SIZE;
-			used = (size_t)(tail->data - tail->storage) + tail->length;
-			if (used < limit)
-				room = limit - used;
-		}
-	}
-
-	/* All of it there. */
+	room = socket_stream_tail_room_locked(socket);
 	if (packet->length <= room) {
 		kern_memcpy(tail->data + tail->length, packet->data,
 		    packet->length);
@@ -918,19 +935,14 @@ socket_enqueue_stream_advance(
 
 		/* Wakes one reader. */
 		waitq_wake_one(&socket->receive_waitq);
-		spin_unlock_irqrestore(&socket->lock, irq);
-		packet_buf_free(packet);
-		socket_poll_notify(socket);
+		*copied = 1;
 		return 0;
 	}
 
 	/* Else a packet of its own, when the queue takes one more. */
 	if (socket->receive_packet_limit != 0 &&
-	    socket->receive_packets >= socket->receive_packet_limit) {
-		spin_unlock_irqrestore(&socket->lock, irq);
-		packet_buf_free(packet);
+	    socket->receive_packets >= socket->receive_packet_limit)
 		return ENOBUFS;
-	}
 
 	/* The waiting packet filled first while it holds too few bytes. */
 	fill = 0;
@@ -943,7 +955,7 @@ socket_enqueue_stream_advance(
 		(void)packet_buf_pull(packet, fill);
 	}
 
-	/* The rest appended, and one receiver woken. */
+	/* The rest appended. */
 	jumbo = packet->capacity > PACKET_BUF_STORAGE_SIZE;
 	packet->next = NULL;
 	if (socket->receive_tail != NULL)
@@ -963,13 +975,44 @@ socket_enqueue_stream_advance(
 	/* Wakes one reader. */
 	waitq_wake_one(&socket->receive_waitq);
 
-	spin_unlock_irqrestore(&socket->lock, irq);
-
-	/* Tells the pollers of the socket that data arrived. */
-	socket_poll_notify(socket);
-
-	/* Reports the queued data. */
+	/* Succeeded: the queue holds the packet now. */
 	return 0;
+}
+
+/*
+ * Reports whether the receive queue would take length bytes of stream data
+ * in packets packets (socket_enqueue_stream_locked, one after another): a
+ * caller that must not be refused asks first.  It may say no for packets
+ * that would still fit by being copied together, never yes for ones that
+ * would be refused.  The caller holds the socket lock.
+ */
+int
+socket_stream_takes_locked(
+	const struct socket *socket,
+	size_t length,
+	unsigned packets)
+{
+	size_t room;
+
+	/* Nothing on a closed socket or past the byte limit. */
+	if (socket->lifecycle != SOCKET_OPEN)
+		return 0;
+	if (length > socket->receive_hiwat_bytes ||
+	    socket->receive_bytes > socket->receive_hiwat_bytes - length)
+		return 0;
+
+	/* What all fits at the end of the waiting packet needs no packet. */
+	room = socket_stream_tail_room_locked(socket);
+	if (length <= room)
+		return 1;
+
+	/* Else the queue must take each as a packet of its own. */
+	if (socket->receive_packet_limit != 0 &&
+	    socket->receive_packets + packets > socket->receive_packet_limit)
+		return 0;
+
+	/* Succeeded: the queue takes it. */
+	return 1;
 }
 
 /*
@@ -1405,6 +1448,41 @@ socket_wake_queue(
 
 	/* Tells the pollers of the socket that its state changed. */
 	socket_poll_notify(socket);
+}
+
+/*
+ * Reports the room at the end of the packet waiting last on a stream's
+ * receive queue, when it is unshared: up to one frame's storage, so that a
+ * jumbo packet's larger storage does not gather every segment into a copy
+ * under the lock.  The caller holds the socket lock.
+ */
+static size_t
+socket_stream_tail_room_locked(
+	const struct socket *socket)
+{
+	const struct packet_buf *tail;
+	size_t limit;
+	size_t used;
+	unsigned references;
+
+	/* No waiting packet, or one shared with another owner. */
+	tail = socket->receive_tail;
+	if (tail == NULL)
+		return 0;
+	references = refcount_load(&tail->refcount);
+	if (references != 1U)
+		return 0;
+
+	/* What its storage, within one frame's, holds past its data. */
+	limit = tail->capacity;
+	if (limit > PACKET_BUF_FRAME_STORAGE_SIZE)
+		limit = PACKET_BUF_FRAME_STORAGE_SIZE;
+	used = (size_t)(tail->data - tail->storage) + tail->length;
+	if (used >= limit)
+		return 0;
+
+	/* Succeeded: the bytes that fit. */
+	return limit - used;
 }
 
 /*
