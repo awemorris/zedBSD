@@ -1166,7 +1166,7 @@ clipboard_refuse(
 	return 0;
 }
 
-/* clipboardLeave(type, form): keeps a form a copy's listener left, while the data of its event ends; one that is too long is left out. */
+/* clipboardLeave(type, form): keeps a form a copy's listener left, while the data of its event ends; whether it did (one that is too long is left out). */
 static int
 clipboard_leave(
 	struct vm_realm *realm,
@@ -1180,7 +1180,7 @@ clipboard_leave(
 
 	UNUSED_PARAMETER(this_value);
 	window = bind_window_of(realm);
-	*result = VM_VALUE_UNDEFINED;
+	*result = VM_VALUE_FALSE;
 
 	/* Nothing takes a form outside the end of an event. */
 	if (window->clipboard_left == NULL)
@@ -1188,10 +1188,15 @@ clipboard_leave(
 
 	/* A form the clipboard does not carry, or one too long, is left out. */
 	error = clipboard_form(window->clipboard_left, js_argument(args, count, 0), js_argument(args, count, 1));
-	if (error != 0 && error != EINVAL && error != EFBIG)
+	if (error == EINVAL || error == EFBIG)
+		return 0;
+
+	/* The other failure is the memory's. */
+	if (error != 0)
 		return error;
 
-	/* Succeeded: the form is kept, or left out. */
+	/* Succeeded: the form is kept. */
+	*result = VM_VALUE_TRUE;
 	return 0;
 }
 

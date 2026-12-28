@@ -19267,7 +19267,7 @@ static const char prelude_source_65[] =
 	"    var TOKEN = {}, TRANSFERS = new SAFE_WEAK_MAP(), LISTS = new SAFE_WEAK_MAP(), ITEMS = new SAFE_WEAK_MAP(), DATA = new SAFE_WEAK_MAP();\n"
 	"    var CLIPS = new SAFE_WEAK_MAP();\n"
 	"    var FREEZE = Object.freeze, SPLICE = UNCURRY(Array.prototype.splice);\n"
-	"    var JSON_PARSE = JSON.parse, JSON_STRINGIFY = JSON.stringify, FROM_CHAR_CODE = String.fromCharCode, ITERATOR = Symbol.iterator;\n"
+	"    var JSON_PARSE = JSON.parse, JSON_STRINGIFY = JSON.stringify, FROM_CHAR_CODE = String.fromCharCode, ITERATOR = Symbol.iterator, IS_VIEW = ArrayBuffer.isView;\n"
 	"    // What decodes the picture of an image/png that clipboard.write is given.\n"
 	"    var BITMAP = g.createImageBitmap, BITMAP_CLOSE = typeof g.ImageBitmap === 'function' ? UNCURRY(g.ImageBitmap.prototype.close) : null;\n"
 	"    var WEB_DATA = 'application/x-keiland-web-data';\n"
@@ -19295,9 +19295,9 @@ static const char prelude_source_65[] =
 	"    }\n"
 	"    function addString(s, type, text) { if (find(s, type) < 0) push(s.entries, { kind: 'string', type: type, text: text, file: null, item: null }); }\n"
 	"    // A form of a paste for its DataTransfer: a text as an entry of its type, the picture as a file, the web data's \"event\" member as an\n"
-	"    // entry for each of its types.  Web data that does not read as such is passed over.\n"
-	"    function addForm(s, type, form) {\n";
+	"    // entry for each of its types.  Web data that does not read as such is passed over.\n";
 static const char prelude_source_66[] =
+	"    function addForm(s, type, form) {\n"
 	"      var event, keys, value, i;\n"
 	"      if (type === 'image/png') {\n"
 	"        push(s.entries, { kind: 'file', type: type, text: '', file: native.shared.makeFile(form, 'image.png', type), item: null });\n"
@@ -19312,13 +19312,15 @@ static const char prelude_source_66[] =
 	"        if (typeof keys[i] === 'string' && typeof value === 'string') addString(s, STRING_TO_LOWER_CASE(keys[i]), value);\n"
 	"      }\n"
 	"    }\n"
-	"    // What a listener of a copy or cut left: the text and the HTML as they are, every other type's text in one item of web data.\n"
+	"    // What a listener of a copy or cut left: the text and the HTML as they are, every other type's text in one item of web data.  A copy\n"
+	"    // whose text is too long leaves nothing, so that the clipboard keeps what it has.\n"
 	"    function leave(s) {\n"
-	"      var i, e, event = null;\n"
+	"      var i = find(s, 'text/plain'), e, event = null;\n"
+	"      if (i >= 0 && !native.clipboardLeave('text/plain', s.entries[i].text)) return;\n"
 	"      for (i = 0; i < s.entries.length; i++) {\n"
 	"        e = s.entries[i];\n"
-	"        if (e.kind !== 'string') continue;\n"
-	"        if (e.type === 'text/plain' || e.type === 'text/html') native.clipboardLeave(e.type, e.text);\n"
+	"        if (e.kind !== 'string' || e.type === 'text/plain') continue;\n"
+	"        if (e.type === 'text/html') native.clipboardLeave(e.type, e.text);\n"
 	"        else { if (event === null) event = { __proto__: null }; event[e.type] = e.text; }\n"
 	"      }\n"
 	"      if (event !== null) native.clipboardLeave(WEB_DATA, JSON_STRINGIFY({ __proto__: null, event: event }));\n"
@@ -19527,7 +19529,14 @@ static const char prelude_source_66[] =
 	"      return REGEXP_TEST(/^web [!#$%&'*+\\-.^_`|~0-9A-Za-z]+\\/[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/, type);\n"
 	"    }\n"
 	"    function ignore() { }\n"
-	"    function isBlob(v) { return native.shared.blobBytes(v) !== null; }\n"
+	"    // Whether a value is a Blob of another window (a frame's): its bytes are in the same hidden property, but it is no instance of this one's.\n"
+	"    function isForeignBlob(v) {\n"
+	"      var d;\n"
+	"      if (typeof v !== 'object' || v === null || native.shared.blobBytes(v) !== null) return false;\n"
+	"      d = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(v, '_bytes');\n"
+	"      return d !== undefined && !d.enumerable && IS_VIEW(d.value);\n"
+	"    }\n"
+	"    function isBlob(v) { return native.shared.blobBytes(v) !== null || isForeignBlob(v); }\n"
 	"    function ClipboardItem(items, options = undefined) {\n"
 	"      var prefix = \"Failed to construct 'ClipboardItem': \", keys, d, i, value, types = [], values = [];\n"
 	"      if (new.target === undefined)\n"
@@ -19563,7 +19572,8 @@ static const char prelude_source_66[] =
 	"    tag(ClipboardItem, 'ClipboardItem');\n"
 	"    def(g, 'ClipboardItem', ClipboardItem);\n"
 	"\n"
-	"    // navigator.clipboard: in a secure context only.  Writing needs the person's activation, the focus and the frame's permission, which\n"
+	"    // navigator.clipboard: in a secure context only.  Writing needs the person's activation, the focus and the frame's permission, which\n";
+static const char prelude_source_67[] =
 	"    // the native checks; reading is refused, since the browser has no way to ask the person.\n"
 	"    var clipboard = null;\n"
 	"    function Clipboard() { throw illegalConstructor('Clipboard', new.target); }\n"
@@ -19573,8 +19583,7 @@ static const char prelude_source_66[] =
 	"    def(Clipboard.prototype, 'read', function read() {\n"
 	"      try { checked(this); } catch (e) { return PROMISE_REJECT(e); }\n"
 	"      return PROMISE_REJECT(refusal('read', 'Read permission denied.'));\n"
-	"    });\n";
-static const char prelude_source_67[] =
+	"    });\n"
 	"    def(Clipboard.prototype, 'readText', function readText() {\n"
 	"      try { checked(this); } catch (e) { return PROMISE_REJECT(e); }\n"
 	"      return PROMISE_REJECT(refusal('readText', 'Read permission denied.'));\n"
@@ -19646,6 +19655,7 @@ static const char prelude_source_67[] =
 	"      function unreadable() { fail('DataError', 'Failed to read or decode ClipboardItemData for type image/png.'); }\n"
 	"      for (i = 0; i < types.length; i++) {\n"
 	"        if (types[i] === 'image/png') png = i;\n"
+	"        if (isForeignBlob(values[i])) values[i] = native.shared.makeBlob(values[i]._bytes, values[i]._type);   // as one of this window's\n"
 	"        if (isBlob(values[i]) && essence(values[i]._type) !== essence(types[i])) {\n"
 	"          fail('NotAllowedError', 'Type ' + types[i] + \" does not match the blob's type \" + values[i]._type);\n"
 	"          return;\n"
@@ -19870,7 +19880,8 @@ static const char prelude_source_67[] =
 	"      close() {\n"
 	"        if (!rcCanCloseOrEnqueue(this)) throw new TypeError('Failed to execute \\'close\\' on \\'ReadableStreamDefaultController\\': The stream is not in a state that permits close');\n"
 	"        rcClose(this);\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_68[] =
 	"      error(e = undefined) { rcError(this, e); }\n"
 	"    }\n"
 	"    tag(ReadableStreamDefaultController, 'ReadableStreamDefaultController');\n"
@@ -19884,8 +19895,7 @@ static const char prelude_source_67[] =
 	"        hidden(this, '_stream', stream);\n"
 	"        hidden(this, '_requests', []);\n"
 	"        hidden(this, '_closedResolve', undefined);\n"
-	"        hidden(this, '_closedReject', undefined);\n";
-static const char prelude_source_68[] =
+	"        hidden(this, '_closedReject', undefined);\n"
 	"        hidden(this, '_closedPromise', new SAFE_PROMISE(function (resolve, reject) { self._closedResolve = resolve; self._closedReject = reject; }));\n"
 	"        PROMISE_THEN(this._closedPromise, undefined, noop);\n"
 	"        stream._reader = this;\n"
@@ -20174,7 +20184,8 @@ static const char prelude_source_68[] =
 	"      var s = w._stream, c, size, state, d;\n"
 	"      if (!s) return rsReject(new TypeError('Failed to execute \\'write\\' on \\'WritableStreamDefaultWriter\\': This writer has released its stream, and cannot write to it'));\n"
 	"      c = s._controller;\n"
-	"      size = wcChunkSize(c, chunk);\n"
+	"      size = wcChunkSize(c, chunk);\n";
+static const char prelude_source_69[] =
 	"      if (s !== w._stream) return rsReject(new TypeError('Failed to execute \\'write\\' on \\'WritableStreamDefaultWriter\\': This writer has released its stream, and cannot write to it'));\n"
 	"      state = s._state;\n"
 	"      if (state === 'errored') return rsReject(s._storedError);\n"
@@ -20191,8 +20202,7 @@ static const char prelude_source_68[] =
 	"      e = new TypeError('This writer has released its stream, and no longer learns what becomes of it');\n"
 	"      wrEnsureRejected(w, '_ready', e);\n"
 	"      wrEnsureRejected(w, '_closed', e);\n"
-	"      s._writer = null;\n";
-static const char prelude_source_69[] =
+	"      s._writer = null;\n"
 	"      w._stream = null;\n"
 	"    }\n"
 	"    function wrDesiredSize(w) {\n"
@@ -20490,7 +20500,8 @@ static const char prelude_source_69[] =
 	"      return o;\n"
 	"    }\n"
 	"    function rsPipe(source, dest, o) {\n"
-	"      var reader = new ReadableStreamDefaultReader(source), writer = new WritableStreamDefaultWriter(dest), d = dNew(), shuttingDown = false,\n"
+	"      var reader = new ReadableStreamDefaultReader(source), writer = new WritableStreamDefaultWriter(dest), d = dNew(), shuttingDown = false,\n";
+static const char prelude_source_70[] =
 	"          currentWrite = PROMISE_RESOLVE(undefined), signal = o.signal, onAbort, rclosed = reader._closedPromise, wclosed = writer._closed.promise;\n"
 	"      source._disturbed = true;\n"
 	"      function finalize(isError, error) {\n"
@@ -20509,8 +20520,7 @@ static const char prelude_source_69[] =
 	"        shuttingDown = true;\n"
 	"        if (dest._state === 'writable' && !wsCloseQueuedOrInFlight(dest)) PROMISE_THEN(waitWrites(), function () { finalize(isError, error); });\n"
 	"        else finalize(isError, error);\n"
-	"      }\n";
-static const char prelude_source_70[] =
+	"      }\n"
 	"      function shutdownWithAction(action, isError, error) {\n"
 	"        if (shuttingDown) return;\n"
 	"        shuttingDown = true;\n"
@@ -20815,7 +20825,8 @@ static const char prelude_source_70[] =
 	"    if (typeof g.TextDecoder === 'function' && typeof g.TextEncoder === 'function') (function () {\n"
 	"      var NATIVE_DECODER = g.TextDecoder, NATIVE_ENCODER = g.TextEncoder,\n"
 	"          DECODE = UNCURRY(NATIVE_DECODER.prototype.decode), ENCODE = UNCURRY(NATIVE_ENCODER.prototype.encode),\n"
-	"          DEC_ENCODING = UNCURRY(Object.getOwnPropertyDescriptor(NATIVE_DECODER.prototype, 'encoding').get),\n"
+	"          DEC_ENCODING = UNCURRY(Object.getOwnPropertyDescriptor(NATIVE_DECODER.prototype, 'encoding').get),\n";
+static const char prelude_source_71[] =
 	"          DEC_FATAL = UNCURRY(Object.getOwnPropertyDescriptor(NATIVE_DECODER.prototype, 'fatal').get),\n"
 	"          DEC_IGNORE_BOM = UNCURRY(Object.getOwnPropertyDescriptor(NATIVE_DECODER.prototype, 'ignoreBOM').get),\n"
 	"          SAFE_STRING = String, UINT8_ARRAY = Uint8Array, DECODER_STATES = new SAFE_WEAK_MAP(), ENCODER_STATES = new SAFE_WEAK_MAP();\n"
@@ -20831,8 +20842,7 @@ static const char prelude_source_70[] =
 	"            if (e instanceof RangeError) throw new RangeError(\"Failed to construct 'TextDecoderStream': The encoding label provided ('\" + String(label) + \"') is invalid.\");\n"
 	"            throw e;\n"
 	"          }\n"
-	"          ts = new TransformStream({\n";
-static const char prelude_source_71[] =
+	"          ts = new TransformStream({\n"
 	"            __proto__: null,\n"
 	"            transform: function (chunk, controller) {\n"
 	"              var text;\n"
@@ -21117,7 +21127,8 @@ static const char prelude_source_71[] =
 	"      function () { return mediaState(this)[8]; },\n"
 	"      function (value) { native.mediaCall(this, MEDIA_RATE, mediaDouble(value, 'HTMLMediaElement', 'playbackRate')); });\n"
 	"    mediaAccessor(P, 'defaultPlaybackRate',\n"
-	"      function () { return mediaState(this)[9]; },\n"
+	"      function () { return mediaState(this)[9]; },\n";
+static const char prelude_source_72[] =
 	"      function (value) { native.mediaCall(this, MEDIA_DEFAULT_RATE, mediaDouble(value, 'HTMLMediaElement', 'defaultPlaybackRate')); });\n"
 	"    mediaAccessor(P, 'preservesPitch',\n"
 	"      function () { return mediaState(this)[12] !== 0; },\n"
@@ -21136,8 +21147,7 @@ static const char prelude_source_71[] =
 	"        var state = mediaState(this);\n"
 	"        return state[0] === 0 ? this.hasAttribute('muted') : state[11] !== 0;\n"
 	"      },\n"
-	"      function (value) { native.mediaCall(this, MEDIA_MUTED, value ? 1 : 0); });\n";
-static const char prelude_source_72[] =
+	"      function (value) { native.mediaCall(this, MEDIA_MUTED, value ? 1 : 0); });\n"
 	"    mediaReflectBool(P, 'autoplay', 'autoplay');\n"
 	"    mediaReflectBool(P, 'loop', 'loop');\n"
 	"    mediaReflectBool(P, 'controls', 'controls');\n"
@@ -21407,7 +21417,8 @@ static const char prelude_source_72[] =
 	"        mseFire(ms, 'sourceopen');\n"
 	"        native.mseEnd(ms._id, -1);\n"
 	"      }\n"
-	"      if (this._inSegment) throw mseDOM(\"Failed to set the 'timestampOffset' property on 'SourceBuffer': The timestamp offset may not be changed while the parser is within a media segment.\", 'InvalidStateError');\n"
+	"      if (this._inSegment) throw mseDOM(\"Failed to set the 'timestampOffset' property on 'SourceBuffer': The timestamp offset may not be changed while the parser is within a media segment.\", 'InvalidStateError');\n";
+static const char prelude_source_73[] =
 	"      this._offset = offset;\n"
 	"    }\n"
 	"    get appendWindowStart() { return this._windowStart; }\n"
@@ -21422,8 +21433,7 @@ static const char prelude_source_72[] =
 	"    get appendWindowEnd() { return this._windowEnd; }\n"
 	"    set appendWindowEnd(value) {\n"
 	"      var end = Number(value);\n"
-	"      if (isNaN(end) || end <= this._windowStart) {\n";
-static const char prelude_source_73[] =
+	"      if (isNaN(end) || end <= this._windowStart) {\n"
 	"        throw new TypeError(\"Failed to set the 'appendWindowEnd' property on 'SourceBuffer': The provided value is not a number above the append window's start.\");\n"
 	"      }\n"
 	"      if (this._id === 0 || this._updating) throw mseDOM(\"Failed to set the 'appendWindowEnd' property on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation, or has been removed.\", 'InvalidStateError');\n"
@@ -21701,7 +21711,8 @@ static const char prelude_source_73[] =
 	"  var waVerification = { discouraged: 0, preferred: 1, required: 2 };\n"
 	"  var waAttachments = { 'platform': 1, 'cross-platform': 2 };\n"
 	"  var waAttestations = { none: 0, indirect: 1, direct: 2, enterprise: 3 };\n"
-	"\n"
+	"\n";
+static const char prelude_source_74[] =
 	"  function waAvailable() { return secureContext() && !!native.webauthnAvailable(); }\n"
 	"  function waError(name, message) { return new DOMException(message, name); }\n"
 	"\n"
@@ -21717,8 +21728,7 @@ static const char prelude_source_73[] =
 	"      throw new TypeError(\"The '\" + what + \"' member is not a sequence.\");\n"
 	"    return Array.from(v);\n"
 	"  }\n"
-	"  function waDictionary(v, what) {\n";
-static const char prelude_source_74[] =
+	"  function waDictionary(v, what) {\n"
 	"    if (v === undefined || v === null) return {};\n"
 	"    if (typeof v !== 'object' && typeof v !== 'function') throw new TypeError(what + ' is not an object.');\n"
 	"    return v;\n"
@@ -22007,7 +22017,8 @@ static const char prelude_source_74[] =
 	"      } else if (key[1] === 1 && key[-1] === 6) {\n"
 	"        spki = [0x30, 0x2a, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 3, 0x21, 0].concat(Array.from(key[-2]));\n"
 	"      } else if (key[1] === 3) {\n"
-	"        var rsa = waDer(0x30, waDerInteger(key[-1]).concat(waDerInteger(key[-2])));\n"
+	"        var rsa = waDer(0x30, waDerInteger(key[-1]).concat(waDerInteger(key[-2])));\n";
+static const char prelude_source_75[] =
 	"        spki = waDer(0x30, [0x30, 0x0d, 6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1, 5, 0].concat(waDer(3, [0].concat(rsa))));\n"
 	"      } else {\n"
 	"        return { alg: alg, key: null };\n"
@@ -22033,8 +22044,7 @@ static const char prelude_source_74[] =
 	"  class AuthenticatorAttestationResponse extends AuthenticatorResponse {\n"
 	"    get attestationObject() { return this._attestation; }\n"
 	"    getTransports() {\n"
-	"      var bits = this._transports, names = [], n;\n";
-static const char prelude_source_75[] =
+	"      var bits = this._transports, names = [], n;\n"
 	"      for (n in waTransportBits) if (bits & waTransportBits[n]) names.push(n);\n"
 	"      return names.sort();\n"
 	"    }\n"

@@ -15,7 +15,7 @@
     var TOKEN = {}, TRANSFERS = new SAFE_WEAK_MAP(), LISTS = new SAFE_WEAK_MAP(), ITEMS = new SAFE_WEAK_MAP(), DATA = new SAFE_WEAK_MAP();
     var CLIPS = new SAFE_WEAK_MAP();
     var FREEZE = Object.freeze, SPLICE = UNCURRY(Array.prototype.splice);
-    var JSON_PARSE = JSON.parse, JSON_STRINGIFY = JSON.stringify, FROM_CHAR_CODE = String.fromCharCode, ITERATOR = Symbol.iterator;
+    var JSON_PARSE = JSON.parse, JSON_STRINGIFY = JSON.stringify, FROM_CHAR_CODE = String.fromCharCode, ITERATOR = Symbol.iterator, IS_VIEW = ArrayBuffer.isView;
     // What decodes the picture of an image/png that clipboard.write is given.
     var BITMAP = g.createImageBitmap, BITMAP_CLOSE = typeof g.ImageBitmap === 'function' ? UNCURRY(g.ImageBitmap.prototype.close) : null;
     var WEB_DATA = 'application/x-keiland-web-data';
@@ -59,13 +59,15 @@
         if (typeof keys[i] === 'string' && typeof value === 'string') addString(s, STRING_TO_LOWER_CASE(keys[i]), value);
       }
     }
-    // What a listener of a copy or cut left: the text and the HTML as they are, every other type's text in one item of web data.
+    // What a listener of a copy or cut left: the text and the HTML as they are, every other type's text in one item of web data.  A copy
+    // whose text is too long leaves nothing, so that the clipboard keeps what it has.
     function leave(s) {
-      var i, e, event = null;
+      var i = find(s, 'text/plain'), e, event = null;
+      if (i >= 0 && !native.clipboardLeave('text/plain', s.entries[i].text)) return;
       for (i = 0; i < s.entries.length; i++) {
         e = s.entries[i];
-        if (e.kind !== 'string') continue;
-        if (e.type === 'text/plain' || e.type === 'text/html') native.clipboardLeave(e.type, e.text);
+        if (e.kind !== 'string' || e.type === 'text/plain') continue;
+        if (e.type === 'text/html') native.clipboardLeave(e.type, e.text);
         else { if (event === null) event = { __proto__: null }; event[e.type] = e.text; }
       }
       if (event !== null) native.clipboardLeave(WEB_DATA, JSON_STRINGIFY({ __proto__: null, event: event }));
@@ -274,7 +276,14 @@
       return REGEXP_TEST(/^web [!#$%&'*+\-.^_`|~0-9A-Za-z]+\/[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, type);
     }
     function ignore() { }
-    function isBlob(v) { return native.shared.blobBytes(v) !== null; }
+    // Whether a value is a Blob of another window (a frame's): its bytes are in the same hidden property, but it is no instance of this one's.
+    function isForeignBlob(v) {
+      var d;
+      if (typeof v !== 'object' || v === null || native.shared.blobBytes(v) !== null) return false;
+      d = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(v, '_bytes');
+      return d !== undefined && !d.enumerable && IS_VIEW(d.value);
+    }
+    function isBlob(v) { return native.shared.blobBytes(v) !== null || isForeignBlob(v); }
     function ClipboardItem(items, options = undefined) {
       var prefix = "Failed to construct 'ClipboardItem': ", keys, d, i, value, types = [], values = [];
       if (new.target === undefined)
@@ -392,6 +401,7 @@
       function unreadable() { fail('DataError', 'Failed to read or decode ClipboardItemData for type image/png.'); }
       for (i = 0; i < types.length; i++) {
         if (types[i] === 'image/png') png = i;
+        if (isForeignBlob(values[i])) values[i] = native.shared.makeBlob(values[i]._bytes, values[i]._type);   // as one of this window's
         if (isBlob(values[i]) && essence(values[i]._type) !== essence(types[i])) {
           fail('NotAllowedError', 'Type ' + types[i] + " does not match the blob's type " + values[i]._type);
           return;

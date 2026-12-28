@@ -11,9 +11,10 @@
  * (its errors in their order, the forms it writes and the web data), read and
  * readText refused, the types a copy's setData writes and a paste's
  * DataTransfer gives back, the types a paste asks for, a picture, web data
- * that does not read, a form longer than the limit, and a view of its own
- * threads.  The clipboard is a mock that keeps what is written and answers a
- * read with what it offers.
+ * that does not read, a form longer than the limit, a copy whose text is
+ * longer than that, a Blob of a frame's, a document that is not in a secure
+ * context, and a view of its own threads.  The clipboard is a mock that keeps
+ * what is written and answers a read with what it offers.
  *
  *   browser-clipboard-items-host-test BUILD_DIR
  */
@@ -22,10 +23,14 @@
 #include "userland/desktop/portable.h"
 #include "userland/tests/browser-threads/threads-posix.h"
 
+#include <arpa/inet.h>
 #include <errno.h>
+#include <netinet/in.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 /* Settle duration in milliseconds and buffer capacities. */
@@ -164,6 +169,34 @@ static const char field_page_html[] =
 	"<script>addEventListener('keydown',function(e){if(e.key==='F5'){e.preventDefault();console.log('ta '+ta.value);}},true);</script>"
 	"</body></html>";
 
+/* A page whose copies leave forms longer than the limit, and that writes Blobs of a frame's. */
+static const char edge_page_html[] =
+	PAGE_HEAD
+	"var big='x'.repeat(16*1024*1024+1),forms=null,frame=document.createElement('iframe');"
+	"frame.style.cssText='position:fixed;left:10px;top:200px';document.body.appendChild(frame);"
+	"document.addEventListener('copy',function(e){for(var t in forms)e.clipboardData.setData(t,forms[t]);e.preventDefault();});"
+	"function copy(n,f){forms=f;L(n,document.execCommand('copy'));}"
+	"function other(b,t){return new frame.contentWindow.Blob([b],{type:t});}"
+	"var steps=["
+	"function(){copy('bigtext',{'text/plain':big,'text/html':'small','a/b':'c'});},"
+	"function(){copy('bightml',{'text/html':big,'text/plain':'small'});},"
+	"function(){copy('bigown',{'a/b':big,'text/html':'h','text/plain':'small'});},"
+	"function(){L('foreign',other('x','text/plain') instanceof Blob);"
+	" T('frblob',function(){return write({'text/html':other('<b>x</b>','text/html'),'image/png':other(PNG,'image/png'),"
+	" 'web a/b':other('w','a/b'),'text/plain':Promise.resolve('str')});});},"
+	"function(){T('frmism',function(){return write({'text/plain':other('x','text/html')});});},"
+	"function(){T('frget',function(){return item({'text/plain':other('abc','text/plain')}).getType('text/plain').then(function(b){return b.size;});});},"
+	"function(){T('plainobj',function(){return write({'text/plain':{a:1}});});}"
+	"];var next=0;"
+	"go.addEventListener('click',function(){steps[next++]();});"
+	"</script></body></html>";
+
+/* A page that says what a document has of the clipboard. */
+static const char context_page_html[] =
+	"<!doctype html><html><body><script>"
+	"console.log('context '+[isSecureContext,typeof ClipboardItem,'ClipboardItem' in window,typeof navigator.clipboard]);"
+	"</script></body></html>";
+
 /* The page of the view of its own threads. */
 static const char thread_page_html[] =
 	PAGE_HEAD
@@ -194,6 +227,9 @@ static void test_write(struct browser_view *view);
 static void test_copy_paste(struct browser_view *view);
 static void test_pasted_forms(struct browser_view *view);
 static void test_field(struct browser_view *view, const char *dir);
+static void test_edges(struct browser_view *view, const char *dir);
+static void test_context(struct browser_view *view, const char *dir);
+static void *serve_context_page(void *argument);
 static void test_threads(const char *dir, void *stack_base);
 
 int
@@ -238,6 +274,8 @@ main(
 	test_copy_paste(view);
 	test_pasted_forms(view);
 	test_field(view, argv[1]);
+	test_edges(view, argv[1]);
+	test_context(view, argv[1]);
 	browser_view_destroy(view);
 
 	/* A view of its own threads. */
@@ -963,6 +1001,140 @@ test_field(
 	press(view, "F5", "F5", 0U);
 	expect_str("field-asked", mock.asked, "text/plain");
 	expect_line("field-value", "ta field");
+}
+
+/* Copies with a form longer than the limit, and writes of a frame's Blobs. */
+static void
+test_edges(
+	struct browser_view *view,
+	const char *dir)
+{
+	int error;
+
+	/* The page with the frame. */
+	reset_capture();
+	error = load_page(view, dir, "edge.html", edge_page_html);
+	expect_uint("edge-load", (size_t)error, 0U);
+
+	/* A copy whose text is too long writes nothing of it, and says so. */
+	step(view, 0);
+	expect_line("copy-long-text", "bigtext false");
+	expect_uint("copy-long-text-writes", mock.writes, 0U);
+
+	/* One whose HTML, or whose own type, is too long writes the others. */
+	step(view, 0);
+	expect_line("copy-long-html", "bightml true");
+	expect_uint("copy-long-html-count", mock.written_count, 1U);
+	expect_written("copy-long-html-plain", 0, "text/plain", "small", 5);
+	step(view, 0);
+	expect_line("copy-long-own", "bigown true");
+	expect_uint("copy-long-own-count", mock.written_count, 2U);
+	expect_written("copy-long-own-html", 0, "text/html", "h", 1);
+	expect_written("copy-long-own-plain", 1, "text/plain", "small", 5);
+
+	/* A frame's Blobs are written with their bytes. */
+	step(view, 0);
+	expect_line("frame-blob-other", "foreign false");
+	expect_line("frame-blob", "frblob OK undefined");
+	expect_uint("frame-blob-count", mock.written_count, 4U);
+	expect_written("frame-blob-html", 0, "text/html", "<b>x</b>", 8);
+	expect_written("frame-blob-png", 1, "image/png", png_bytes, sizeof(png_bytes));
+	expect_written("frame-blob-web", 2, "application/x-keiland-web-data", "{\"web\":{\"web a/b\":\"w\"}}", 23);
+	expect_written("frame-blob-plain", 3, "text/plain", "str", 3);
+
+	/* Their type is looked at, and getType gives them. */
+	step(view, 0);
+	expect_line("frame-blob-mismatch",
+	            "frmism REJ NotAllowedError: Failed to execute 'write' on 'Clipboard': Type text/plain does not match the blob's type text/html");
+	expect_uint("frame-blob-mismatch-writes", mock.writes, 0U);
+	step(view, 0);
+	expect_line("frame-blob-get", "frget OK 3");
+
+	/* Another object is its string still. */
+	step(view, 0);
+	expect_line("object-value", "plainobj OK undefined");
+	expect_written("object-value-plain", 0, "text/plain", "[object Object]", 15);
+}
+
+/* A document in a secure context has ClipboardItem, and one that is not has none. */
+static void
+test_context(
+	struct browser_view *view,
+	const char *dir)
+{
+	struct sockaddr_in address;
+	pthread_t thread;
+	socklen_t size;
+	char url[64];
+	int listener;
+	int error;
+
+	/* A file is in one. */
+	reset_capture();
+	error = load_page(view, dir, "context.html", context_page_html);
+	expect_uint("context-file-load", (size_t)error, 0U);
+	expect_line("context-file", "context true,function,true,object");
+
+	/* A server of this machine. */
+	memset(&address, 0, sizeof(address));
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	size = sizeof(address);
+	listener = socket(AF_INET, SOCK_STREAM, 0);
+	error = listener < 0 || bind(listener, (struct sockaddr *)&address, size) != 0 || listen(listener, 8) != 0 ||
+	        getsockname(listener, (struct sockaddr *)&address, &size) != 0 ||
+	        pthread_create(&thread, NULL, serve_context_page, &listener) != 0;
+	expect_uint("context-server", (size_t)error, 0U);
+	if (error != 0)
+		return;
+
+	/* 0.0.0.0 reaches this machine, and is not one of the names that are taken for it. */
+	reset_capture();
+	snprintf(url, sizeof(url), "http://0.0.0.0:%u/", (unsigned)ntohs(address.sin_port));
+	error = browser_view_load(view, url);
+	expect_uint("context-http-load", (size_t)error, 0U);
+	(void)browser_view_settle(view, SETTLE_MS, BROWSER_SETTLE_LAYOUT);
+	expect_line("context-http", "context false,undefined,false,undefined");
+
+	/* The server ends with its socket. */
+	(void)shutdown(listener, SHUT_RDWR);
+	(void)pthread_join(thread, NULL);
+	close(listener);
+}
+
+/* Answers every connection with the page that says what a document has, until the socket is shut down. */
+static void *
+serve_context_page(
+	void *argument)
+{
+	char request[4096];
+	char head[128];
+	size_t length;
+	int listener;
+	int peer;
+
+	/* One connection at a time. */
+	listener = *(int *)argument;
+	length = strlen(context_page_html);
+	for (;;) {
+		peer = accept(listener, NULL, NULL);
+		if (peer < 0)
+			break;
+
+		/* The request is not looked at. */
+		if (read(peer, request, sizeof(request)) > 0) {
+			snprintf(head, sizeof(head), "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+			         length);
+			(void)send(peer, head, strlen(head), MSG_NOSIGNAL);
+			(void)send(peer, context_page_html, length, MSG_NOSIGNAL);
+		}
+
+		/* The connection is over. */
+		close(peer);
+	}
+
+	/* Nothing to give back. */
+	return NULL;
 }
 
 /* A view of its own threads gives every form, both ways. */

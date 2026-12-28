@@ -365,7 +365,8 @@ that closes, lets its pastes go without an answer.
   `ClipboardItem` of `text/plain`, `text/html`, `image/png`, `image/svg+xml`
   and web custom formats; it looks at the permission when it is called, and
   writes once all the values are there (a Blob has to be of its type and a PNG
-  has to decode; its bytes are written as they are).
+  has to decode; its bytes are written as they are). A document that is not
+  in a secure context has no `ClipboardItem` and no `navigator.clipboard`.
 - **The title bar's field keeps the window's menu.** While a field of the
   window's title bar is edited (the location), a Cut, Copy or Paste of the
   window's menu (or of its shortcut) is not sent to the window: its program
@@ -386,8 +387,8 @@ that closes, lets its pastes go without an answer.
   nowhere. All that is held shares one wait of two seconds, after which the
   paste is given up. A cut leaves its field only once the program has it.
 - **Limits**: 16 MiB for each form, whole or not at all (a `copy` leaves a
-  longer one out, `write` and `writeText` are refused, a read with one is
-  `EFBIG`); 1024 inputs held.
+  longer one out, and writes nothing when that is its text; `write` and
+  `writeText` are refused, a read with one is `EFBIG`); 1024 inputs held.
 - What is copied or pasted, and how long it is, is never written to a log, a
   trace or the statistics.
 
