@@ -15,10 +15,11 @@
  * keyboard and puts the caret at the character nearest the point.  A
  * secret field shows its characters as dots.
  *
- * Since BUG-203 a field that is not secret also takes the text an input
- * method or the on-screen keyboard sends (kl_ui_text): a commit goes in
- * place of the selection, the bytes around the caret are deleted, and the
- * text being composed shows underlined at the caret until it is committed.
+ * A field that is not secret also takes the text an input method or the
+ * on-screen keyboard sends (kl_ui_text): a commit goes in place of the
+ * selection, the bytes around the caret are deleted, and the text being
+ * composed shows at the caret on a tinted ground, the segment being
+ * converted on a deeper one, until it is committed (artwork/compose.h).
  * A plain field (KL_VERSION 47: an address, a key shown as typed) shows
  * its characters but takes no input method, as a secret one.  A field's
  * limit (KL_VERSION 64, ws177-p004) is the most bytes its text holds: a
@@ -152,7 +153,9 @@ kl_field(
 	const char *placeholder)
 {
 	const struct kl_theme *theme;
+	const struct ka_compose_colors *colors;
 	const char *preedit;
+	struct ka_compose_range range;
 	struct keiui_input input;
 	struct kl_rect inside;
 	struct kl_rect caret;
@@ -164,14 +167,11 @@ kl_field(
 	size_t caret_offset;
 	size_t start;
 	size_t end;
-	int32_t preedit_begin;
-	int32_t preedit_end;
 	int caret_x;
 	int caret_shown;
 	int left_x;
 	int right_x;
-	int preedit_x;
-	int preedit_right;
+	int focus_x;
 	int baseline;
 	int width;
 	int taken;
@@ -213,9 +213,8 @@ kl_field(
 	holding = field_select_check(ui, id, field);
 
 	/* The text an input method is composing for it (a secret field's characters do not show, so neither does it). */
-	preedit_begin = -1;
-	preedit_end = -1;
-	preedit = keiui_ui_preedit(ui, id, 0U, focused, &preedit_begin, &preedit_end);
+	memset(&range, 0, sizeof(range));
+	preedit = keiui_ui_preedit(ui, id, 0U, focused, &range);
 	if (field->secret || field->plain)
 		preedit = NULL;
 
@@ -260,19 +259,17 @@ kl_field(
 	}
 
 	/*
-	 * The caret's offset in the text as shown: at the composed text's
-	 * cursor while one is composed, and hidden when the input method hides
-	 * that cursor (the end of the composed text is kept in sight then).
+	 * The caret's offset in the text as shown: while one is composed, at its
+	 * cursor or the start of the segment being converted (where the input
+	 * method's list opens), or at the composed text's end.  A bar is drawn
+	 * only where the input method has a cursor.
 	 */
 	caret_offset = field_shown(field, NULL, 0U, field->caret);
 	caret_shown = focused;
 	if (preedit != NULL) {
-		if (preedit_begin < 0 || (size_t)preedit_begin > preedit_length) {
-			caret_offset += preedit_length;
+		caret_offset += range.begin;
+		if (!range.caret)
 			caret_shown = 0;
-		} else {
-			caret_offset += (size_t)preedit_begin;
-		}
 	}
 
 	/* Where the caret and the selection's ends stand across. */
@@ -282,6 +279,15 @@ kl_field(
 
 	/* The text scrolls across just enough to keep the caret inside (a finger dragging a handle scrolls it itself). */
 	width = rect->width - 2 * FIELD_SIDE;
+
+	/* A segment being converted is kept in sight: its end first, then its start, which wins when it is wider than the field. */
+	if (!holding && preedit != NULL && range.focused) {
+		focus_x = kl_text_width(style->text, shown, field->caret + range.end, FIELD_TEXT, 0);
+		if (focus_x - field->scroll > width)
+			field->scroll = focus_x - width;
+		if (focus_x < field->scroll)
+			field->scroll = focus_x;
+	}
 	if (!holding && caret_x - field->scroll > width)
 		field->scroll = caret_x - width;
 	if (!holding && caret_x < field->scroll)
@@ -301,16 +307,19 @@ kl_field(
 	else
 		(void)kl_text_draw(style->text, style->canvas, rect->x + FIELD_SIDE - field->scroll, baseline, shown, length, FIELD_TEXT, 0, theme->text);
 
-	/* The text being composed is underlined, so that it reads as not yet written. */
+	/* The text being composed stands on its ground, and the segment being converted on the deeper one, so that it reads as not yet written. */
+	colors = ka_compose_colors_of(ka_compose_light(theme->text));
 	if (preedit != NULL) {
-		preedit_x = kl_text_width(style->text, shown, field->caret, FIELD_TEXT, 0);
-		preedit_right = kl_text_width(style->text, shown, field->caret + preedit_length, FIELD_TEXT, 0);
-		kl_canvas_line(style->canvas, (float)(rect->x + FIELD_SIDE + preedit_x - field->scroll), (float)baseline + 3.5f, (float)(rect->x + FIELD_SIDE + preedit_right - field->scroll), (float)baseline + 3.5f, 1.0f, theme->text);
+		keiui_compose_draw(style, shown, length, rect->x + FIELD_SIDE - field->scroll, baseline, rect->y + 7, rect->height - 14,
+		    field->caret, field->caret + preedit_length, colors->ground, colors->ink, FIELD_TEXT);
+		if (range.focused)
+			keiui_compose_draw(style, shown, length, rect->x + FIELD_SIDE - field->scroll, baseline, rect->y + 7, rect->height - 14,
+			    field->caret + range.begin, field->caret + range.end, colors->focus_ground, colors->focus_ink, FIELD_TEXT);
 	}
 
-	/* The caret, while it has the keyboard and the input method does not hide it. */
+	/* The caret, while it has the keyboard and the input method does not hide it (in the composed text's ink over its ground). */
 	if (caret_shown)
-		kl_canvas_line(style->canvas, (float)(rect->x + FIELD_SIDE + caret_x - field->scroll) + 0.75f, (float)rect->y + 8.0f, (float)(rect->x + FIELD_SIDE + caret_x - field->scroll) + 0.75f, (float)(rect->y + rect->height) - 8.0f, 1.5f, theme->accent);
+		kl_canvas_line(style->canvas, (float)(rect->x + FIELD_SIDE + caret_x - field->scroll) + 0.75f, (float)rect->y + 8.0f, (float)(rect->x + FIELD_SIDE + caret_x - field->scroll) + 0.75f, (float)(rect->y + rect->height) - 8.0f, 1.5f, preedit != NULL ? colors->ink : theme->accent);
 	kl_canvas_clip_pop(style->canvas);
 
 	/*

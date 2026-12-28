@@ -2178,8 +2178,8 @@ keiui_ui_take_input(
 
 /*
  * Reports the text an input method is composing for a widget, with its
- * cursor's byte offsets (-1 when hidden), or NULL when none is composed
- * for it.  A widget drawn without the focus drops what was being composed
+ * cursor or the segment being converted fitted to it (artwork/compose.h),
+ * or NULL when none is composed for it.  A widget drawn without the focus drops what was being composed
  * for it, so that it does not come back with the focus.
  */
 const char *
@@ -2188,8 +2188,7 @@ keiui_ui_preedit(
 	uint32_t id,
 	uint32_t index,
 	int focused,
-	int32_t *begin,
-	int32_t *end)
+	struct ka_compose_range *range)
 {
 	int same;
 
@@ -2208,9 +2207,8 @@ keiui_ui_preedit(
 		return NULL;
 	}
 
-	/* Succeeded: the text and its cursor. */
-	*begin = ui->preedit_begin;
-	*end = ui->preedit_end;
+	/* Succeeded: the text and its cursor's range. */
+	ka_compose_range_of(ui->preedit, strlen(ui->preedit), ui->preedit_begin, ui->preedit_end, range);
 	return ui->preedit;
 }
 

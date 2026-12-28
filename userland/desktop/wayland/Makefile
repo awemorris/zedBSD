@@ -120,6 +120,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/glass-map.c \
 	userland/desktop/wayland/layer-cache.c \
 	userland/desktop/wayland/compose-bind.c \
+	userland/desktop/wayland/compose-text.c \
 	userland/desktop/wayland/draw-list.c \
 	userland/desktop/wayland/render-thread.c \
 	userland/desktop/wayland/display-thread.c \

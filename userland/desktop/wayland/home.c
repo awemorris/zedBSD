@@ -25,10 +25,10 @@
  *
  * Typing while it is open searches: the text shows at the top and only the
  * applications whose name, command or keywords contain it stay, centred.
- * The search takes an input method's text too (ws090-p022): while Home is
- * open the input method serves it as the compositor's own field (input-method.c,
+ * The search takes an input method's text too: while Home is open the input
+ * method serves it as the compositor's own field (input-method.c,
  * kwl_home_field_state and kwl_home_field_input), its composed text shown
- * underlined after the search.
+ * after the search on its ground (compose-text.c).
  * Enter starts the selected (at first the first) one; the arrow keys and
  * Tab move the selection; Backspace and Esc clear the search.
  *
@@ -51,6 +51,7 @@
  */
 
 #include "glass.h"
+#include "compose-text.h"
 #include "edge.h"
 #include "touchpad.h"
 #include "activation.h"
@@ -1428,11 +1429,10 @@ kwl_home_field_state(
 }
 
 /*
- * Takes what the input method made for the search (ws090-p022): bytes to
- * delete before the caret (its end), the text it committed (without
- * control characters, as much as fits), and the text being composed, shown
- * after the search, with its cursor (begin equal to end, else none is
- * drawn).
+ * Takes what the input method made for the search: bytes to delete before
+ * the caret (its end), the text it committed (without control characters, as
+ * much as fits), and the text being composed, shown after the search, with
+ * its cursor or segment (artwork/compose.h).
  */
 void
 kwl_home_field_input(
@@ -1481,16 +1481,9 @@ kwl_home_field_input(
 	if (preedit != NULL)
 		(void)snprintf(server->home_preedit, sizeof(server->home_preedit), "%s", preedit);
 
-	/* Its cursor, within what fitted and on a character boundary; none for a range. */
-	server->home_preedit_caret = -1;
-	length = strlen(server->home_preedit);
-	if (begin >= 0 && begin == end) {
-		if ((size_t)begin < length)
-			length = (size_t)begin;
-		while (length > 0U && ((unsigned char)server->home_preedit[length] & 0xc0U) == 0x80U)
-			length--;
-		server->home_preedit_caret = (int32_t)length;
-	}
+	/* Its cursor or segment, fitted to what was kept (a character the room cut short goes). */
+	length = ka_compose_trim(server->home_preedit);
+	ka_compose_range_of(server->home_preedit, length, begin, end, &server->home_preedit_range);
 
 	server->dirty = 1;
 
@@ -2702,12 +2695,11 @@ home_draw_search(
 {
 	static const float pill[4] = { 1.0f, 1.0f, 1.0f, 0.55f };
 	static const float ink[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
-	char head[sizeof(server->home_preedit)];
+	struct kwl_compose_place place;
 	float color[4];
 	int32_t width;
 	int32_t typed;
 	int32_t composed;
-	int32_t caret;
 	int32_t x;
 	int32_t y;
 
@@ -2721,21 +2713,20 @@ home_draw_search(
 	color[3] = pill[3] * opacity;
 	glass_draw_solid(server, command, (float)(x - 22), (float)y, (float)(width + 44), 40.0f, 20.0f, color);
 
-	/* The text itself, and the composed text after it, underlined. */
+	/* The text itself, and the composed text after it on its ground. */
 	memcpy(color, ink, sizeof(color));
 	color[3] = opacity;
 	glass_draw_text(server, command, SIZE_SEARCH, x, y + 28, server->home_query, (int32_t)server->width, color);
 	if (composed > 0) {
-		glass_draw_text(server, command, SIZE_SEARCH, x + typed, y + 28, server->home_preedit, (int32_t)server->width, color);
-		glass_draw_solid(server, command, (float)(x + typed), (float)(y + 32), (float)composed, 1.5f, 0.0f, color);
-	}
-
-	/* The input method's cursor within the composed text. */
-	if (composed > 0 && server->home_preedit_caret >= 0) {
-		memcpy(head, server->home_preedit, (size_t)server->home_preedit_caret);
-		head[server->home_preedit_caret] = '\0';
-		caret = glass_text_width(server, SIZE_SEARCH, head);
-		glass_draw_solid(server, command, (float)(x + typed + caret), (float)(y + 11), 1.5f, 19.0f, 0.0f, color);
+		place.size = SIZE_SEARCH;
+		place.x = x + typed;
+		place.baseline = y + 28;
+		place.room = (int32_t)server->width - (x + typed);
+		place.ground_above = 19;
+		place.ground_height = 25;
+		place.caret_above = 17;
+		place.caret_height = 19;
+		(void)kwl_compose_text_draw(server, command, &place, server->home_preedit, &server->home_preedit_range, color);
 	}
 }
 
