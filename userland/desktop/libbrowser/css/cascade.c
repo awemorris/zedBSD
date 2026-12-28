@@ -402,7 +402,7 @@ struct cascade_ancestor {
 #define CASCADE_PSEUDO_UNKNOWN \
 	((1 << CSS_PSEUDO_ELEMENT_BEFORE) | (1 << CSS_PSEUDO_ELEMENT_AFTER) | (1 << CSS_PSEUDO_ELEMENT_FIRST_LETTER) | \
 	    (1 << CSS_PSEUDO_ELEMENT_FIRST_LINE) | (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT) | (1 << CSS_PSEUDO_ELEMENT_BACKDROP) | \
-	    (1 << CSS_PSEUDO_ELEMENT_SLIDER_THUMB) | (1 << CSS_PSEUDO_ELEMENT_SLIDER_TRACK) | \
+	    (1 << CSS_PSEUDO_ELEMENT_SLIDER_THUMB) | (1 << CSS_PSEUDO_ELEMENT_SLIDER_TRACK) | (1 << CSS_PSEUDO_ELEMENT_PLACEHOLDER) | \
 	    CASCADE_PSEUDO_PROGRESS | CASCADE_PSEUDO_METER)
 
 /* Those of the boxes inside a <progress> and inside a <meter>, which no other element has. */
@@ -7097,6 +7097,14 @@ cascade_compute(
 				style->paint_color = body->paint_color;
 			}
 		}
+
+		/* The user agent makes a field's placeholder gray; a page's declarations come after. */
+		if (pseudo == CSS_PSEUDO_ELEMENT_PLACEHOLDER) {
+			style->color = 0xff757575U;
+			style->color_target = style->color;
+			style->paint_color = style->color;
+		}
+
 		style->fill_color = parent->fill_color;
 		style->fill_kind = parent->fill_kind;
 		style->stroke_color = parent->stroke_color;
@@ -16779,6 +16787,13 @@ cascade_candidate_matches(
 	if (pseudo == CSS_PSEUDO_ELEMENT_SLIDER_THUMB || pseudo == CSS_PSEUDO_ELEMENT_SLIDER_TRACK) {
 		kind = dom_control_kind(element);
 		if (kind != DOM_CONTROL_RANGE)
+			return 0;
+	}
+
+	/* Only a text field and a textarea have a placeholder. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_PLACEHOLDER) {
+		kind = dom_control_kind(element);
+		if (kind != DOM_CONTROL_TEXT && kind != DOM_CONTROL_PASSWORD && kind != DOM_CONTROL_TEXTAREA)
 			return 0;
 	}
 

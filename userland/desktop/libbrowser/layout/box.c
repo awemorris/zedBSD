@@ -107,7 +107,7 @@ static int box_details_content(struct layout_tree *tree, struct layout_box *box,
 static int box_first_letter(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_first_line(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_marker_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
-static int box_range_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, const struct css_style *parent, struct layout_box *box, int pseudo, const struct layout_box **out);
+static int box_control_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, const struct css_style *parent, struct layout_box *box, int pseudo, const struct layout_box **out);
 static int box_build_gauge(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_gauge_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent, int pseudo, struct layout_box **out);
 static int box_first_letter_in(struct layout_tree *tree, struct layout_box *parent, const struct css_style *style, int depth, int *done);
@@ -3045,7 +3045,7 @@ box_build_element(
 
 		/* A slider's track and thumb that rules name have boxes of their own, which its size needs. */
 		if (style->pseudo_elements != 0) {
-			error = box_range_part(tree, css, element, style, style, box, CSS_PSEUDO_ELEMENT_SLIDER_TRACK, &box->range_track);
+			error = box_control_part(tree, css, element, style, style, box, CSS_PSEUDO_ELEMENT_SLIDER_TRACK, &box->range_track);
 			if (error != 0)
 				goto done;
 
@@ -3053,7 +3053,12 @@ box_build_element(
 			thumb_parent = style;
 			if (box->range_track != NULL)
 				thumb_parent = box->range_track->style;
-			error = box_range_part(tree, css, element, style, thumb_parent, box, CSS_PSEUDO_ELEMENT_SLIDER_THUMB, &box->range_thumb);
+			error = box_control_part(tree, css, element, style, thumb_parent, box, CSS_PSEUDO_ELEMENT_SLIDER_THUMB, &box->range_thumb);
+			if (error != 0)
+				goto done;
+
+			/* A placeholder that rules name has a style of its own, which the painting reads. */
+			error = box_control_part(tree, css, element, style, style, box, CSS_PSEUDO_ELEMENT_PLACEHOLDER, &box->placeholder);
 			if (error != 0)
 				goto done;
 		}
@@ -3563,12 +3568,12 @@ box_gauge_part(
 }
 
 /*
- * Makes the box of a slider's track or thumb some rule names (pseudo), in *out: it inherits from parent (the slider's
- * style, or for a thumb the track's), hangs from the slider's box and is in no list of children, as the slider's painting
- * draws it where the value puts it.
+ * Makes the box of a part of a control that some rule names (pseudo: a slider's track or thumb, a field's placeholder),
+ * in *out: it inherits from parent (the control's style, or for a thumb the track's), hangs from the control's box and is
+ * in no list of children, as the control's painting draws it itself.
  */
 static int
-box_range_part(
+box_control_part(
 	struct layout_tree *tree,
 	struct css_engine *css,
 	struct dom_element *element,
@@ -3582,7 +3587,7 @@ box_range_part(
 	struct layout_box *part;
 	int error;
 
-	/* Only one some rule names (the cascade marks a slider's alone). */
+	/* Only one some rule names (the cascade marks the controls that have the part). */
 	if ((style->pseudo_elements & (1 << pseudo)) == 0)
 		return 0;
 
@@ -3609,7 +3614,7 @@ box_range_part(
 	part->parent = box;
 	*out = part;
 
-	/* Succeeded: the slider's box has the part. */
+	/* Succeeded: the control's box has the part. */
 	return 0;
 }
 
