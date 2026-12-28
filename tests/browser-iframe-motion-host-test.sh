@@ -140,7 +140,8 @@ async function opened(style) {
 
   // A frame of display: none starts none.
   x = await opened('display:none'); e = move(x.D, x.W); k = turn(x.D, x.W);
-  await wait(1500); say('none ' + x.ev.sort().join(' '));
+  var none = e.getAnimations().length + ' ' + k.getAnimations().length;
+  await wait(1500); say('none n=' + none + ' ' + x.ev.sort().join(' '));
   x.f.remove();
 
   // A frame in a frame.
@@ -246,7 +247,7 @@ CHK element end Astart Trun Tstart
 CHK frame end Astart Trun Tstart
 CHK write 500 mid
 CHK write end end Tend Trun Tstart
-CHK none 
+CHK none n=0 0 
 CHK nested 500 mid n=1
 CHK nested end end Tend Trun Tstart
 CHK order page frame

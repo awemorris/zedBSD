@@ -2341,6 +2341,7 @@ geometry_child_animations(
 	struct wb_vector *out)
 {
 	struct geometry_child_lease lease;
+	struct bind_box box;
 	double zoom;
 	int width;
 	int height;
@@ -2351,6 +2352,10 @@ geometry_child_animations(
 	if (shown)
 		geometry_child_return(page, &lease);
 	if (window->detached || window->motions_state == NULL)
+		return 0;
+
+	/* A frame of no box (display: none, or below one) has no CSS animation or transition, as nothing of it is shown. */
+	if (window->frame == NULL || !page_node_box(page, &window->frame->node, &box))
 		return 0;
 	return css_motions_list(window->motions_state->motions, root, out);
 }
