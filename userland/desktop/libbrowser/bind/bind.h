@@ -1577,6 +1577,8 @@ char *bind_take_navigation(struct bind_window *window, int *replace, int *policy
 int bind_navigation_initiator(const struct bind_window *window, struct bind_origin *origin);
 /* Tells whether the navigation a top-level window has not handed over yet was asked for by a script without a user's activation (1), else 0. */
 int bind_navigation_scripted(const struct bind_window *window);
+/* Tells whether it is the window's document's reload by a script, not another navigation (1), else 0. */
+int bind_navigation_reload(const struct bind_window *window);
 /* Appends the referrer URL given with that navigation (1; empty: none), else 0 (the window's own document's applies). */
 int bind_navigation_referrer(const struct bind_window *window, struct wb_buffer *out);
 int bind_window_referrer_url(const struct bind_window *window, struct wb_buffer *out);
@@ -1651,8 +1653,9 @@ int bind_navigation_pending(const struct bind_window *window);
  * into a copy that points into neither window's heap (*copy NULL: the new document would start the same without them),
  * and adopt gives them to the new window before any of its scripts runs (traverse: it is a step of the history gone
  * to, not a reload; whole zero: only the current entry's scroll restoration mode; entry: the one among the document's
- * own the new window is at, or -1 for the one it was copied at).  The copy is the caller's, to release; url and
- * current tell the URL of one of its entries and whether it was the one the document was at.
+ * own the new window is at, or -1 for the one it was copied at).  copy_part copies only the entries before the current
+ * one (side -1) or after it (side 1).  The copy is the caller's, to release; count, url and current tell how many
+ * entries it holds, the URL of one and whether it was the one the document was at.
  */
 struct bind_history_copy;
 void bind_window_set_history(struct bind_window *window, uint32_t before, uint32_t after);
@@ -1665,6 +1668,8 @@ int bind_window_history_leave(struct bind_window *window);
 uint32_t bind_window_history_kept(struct bind_window *window);
 int bind_window_history_manual(struct bind_window *window);
 int bind_window_history_copy(struct bind_window *window, struct bind_history_copy **copy);
+int bind_window_history_copy_part(struct bind_window *window, int side, struct bind_history_copy **copy);
+uint32_t bind_history_copy_count(const struct bind_history_copy *copy);
 int bind_window_history_adopt(struct bind_window *window, const struct bind_history_copy *copy, int traverse, int whole, int entry);
 const char *bind_history_copy_url(const struct bind_history_copy *copy, uint32_t entry);
 int bind_history_copy_current(const struct bind_history_copy *copy, uint32_t entry);
