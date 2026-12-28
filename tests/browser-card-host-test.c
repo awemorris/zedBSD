@@ -41,6 +41,9 @@ static uint32_t view_ran;
 static int view_waits;
 static int view_stops;
 static unsigned overlays;
+static int card_given;
+static int card_late;
+static uint64_t card_us;
 static const char *view_url = "https://example.invalid/";
 static int asked_count;
 static int asked_error;
@@ -125,7 +128,7 @@ browser_view_url(
 	return view_url;
 }
 
-/* The card's copy to the drawing thread: counted. */
+/* The card's copy to the drawing thread: counted.  A card after none is in the window at once, unless the test keeps its frame back. */
 void
 shell_render_overlay(
 	struct shell_render *target,
@@ -134,10 +137,21 @@ shell_render_overlay(
 	uint32_t height)
 {
 	(void)target;
-	(void)pixels;
 	(void)width;
 	(void)height;
 	overlays++;
+	if (pixels != NULL && !card_given)
+		card_us = card_late ? 0U : now_us;
+	card_given = pixels != NULL;
+}
+
+/* When the first frame with the card was shown. */
+uint64_t
+shell_render_card_us(
+	struct shell_render *target)
+{
+	(void)target;
+	return card_us;
 }
 
 /* The shell's clock, the test's time. */
@@ -597,6 +611,21 @@ test_clipboard(void)
 	now_us += 600000U;
 	click(&prompt.wait);
 	check(!prompt.shown && asked_count == 1 && asked_error == 0, "Allow answers 0");
+
+	/* A page whose frame takes a second: the half second starts with the card's first frame. */
+	card_late = 1;
+	(void)ask_clipboard();
+	card_late = 0;
+	now_us += 1000000U;
+	click(&prompt.wait);
+	check(prompt.shown && asked_count == 0, "a press on a card not in the window yet is not taken");
+	card_us = now_us;
+	now_us += 400000U;
+	click(&prompt.wait);
+	check(prompt.shown && asked_count == 0, "nor one just after it is");
+	now_us += 200000U;
+	click(&prompt.wait);
+	check(!prompt.shown && asked_count == 1 && asked_error == 0, "and one half a second later is");
 
 	/* Block refuses. */
 	(void)ask_clipboard();

@@ -39,7 +39,8 @@
  * (shell_prompt_clipboard), with Allow (the main button) and Block.  It
  * names the page's host and not its title, which the page chooses.  Enter
  * chooses nothing on it, so that one typed at the page does not allow; Esc
- * closes it with no answer; a press in the first half second is not taken.
+ * closes it with no answer; a press before the card was in the window for
+ * half a second is not taken.
  * The answer is told exactly once as the card goes, however it goes; one that
  * goes for another tab, question or window was not closed by the person.
  */
@@ -87,7 +88,7 @@
 /* The most lines the clipboard card's title takes, which names a host: the narrowest card's words take three in some languages. */
 #define PROMPT_TITLE_LINES	4
 
-/* How long after the clipboard card came a press on it is not taken, in milliseconds. */
+/* How long after the first frame with the clipboard card a press on it is not taken, in milliseconds. */
 #define PROMPT_ASK_GUARD_MS	500U
 
 /* The texts of the card, in English, which are the translations' keys (locale/browser.keys lists them). */
@@ -302,6 +303,7 @@ shell_prompt_input(
 	uint64_t now_ms)
 {
 	enum prompt_choice choice;
+	uint64_t shown_us;
 	int changed;
 	int pressed;
 	int inside;
@@ -327,9 +329,13 @@ shell_prompt_input(
 
 		/* A left button over the card presses or lets go of what is under it. */
 		if (event->type == SHELL_EVENT_BUTTON && inside && event->button == SHELL_BUTTON_LEFT) {
-			/* A press just after the clipboard card came may be one meant for the page. */
-			if (prompt->kind == SHELL_PROMPT_CLIPBOARD && event->pressed && now_ms - prompt->shown_ms < PROMPT_ASK_GUARD_MS)
+			/* A press before the clipboard card was seen, or just after, may be one meant for the page. */
+			shown_us = shell_render_card_us(render);
+			if (prompt->kind == SHELL_PROMPT_CLIPBOARD && event->pressed &&
+			    (shown_us == 0U || now_ms < shown_us / 1000U + PROMPT_ASK_GUARD_MS))
 				break;
+
+			/* The widgets' press or release. */
 			pressed = kl_ui_pointer_button(prompt->ui, event->pressed, now_ms * 1000U);
 			if (pressed)
 				changed = 1;
@@ -549,7 +555,6 @@ shell_prompt_clipboard(
 	prompt->asked = asked;
 	prompt->asked_context = context;
 	prompt->asked_error = EPERM;
-	prompt->shown_ms = now_ms;
 
 	/* The host, the card's words and its place. */
 	prompt_host_name(view, prompt->name, sizeof(prompt->name));
