@@ -169,7 +169,7 @@ static const struct parser_pseudo_element_name parser_pseudo_elements[] = {
 	{ "first-line", CSS_PSEUDO_ELEMENT_FIRST_LINE, PARSER_FORM_NAME, PARSER_AFTER_NONE },
 	{ "marker", CSS_PSEUDO_ELEMENT_MARKER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
 	{ "backdrop", CSS_PSEUDO_ELEMENT_BACKDROP, PARSER_FORM_NAME, PARSER_AFTER_NONE },
-	{ "placeholder", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
+	{ "placeholder", CSS_PSEUDO_ELEMENT_PLACEHOLDER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
 	{ "selection", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SELECTION },
 	{ "file-selector-button", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
 	{ "cue", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME | PARSER_FORM_FUNCTION, PARSER_AFTER_ACTION },
@@ -195,6 +195,7 @@ static const struct parser_pseudo_element_name parser_pseudo_elements[] = {
 	{ "-webkit-scrollbar-track", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
 	{ "-webkit-scrollbar-track-piece", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
 	{ "-webkit-resizer", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
+	{ "-webkit-input-placeholder", CSS_PSEUDO_ELEMENT_PLACEHOLDER, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
 	{ "-webkit-slider-thumb", CSS_PSEUDO_ELEMENT_SLIDER_THUMB, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
 	{ "-webkit-slider-runnable-track", CSS_PSEUDO_ELEMENT_SLIDER_TRACK, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
 	{ "-webkit-progress-inner-element", CSS_PSEUDO_ELEMENT_PROGRESS_INNER, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
@@ -210,7 +211,7 @@ static const struct parser_pseudo_element_name parser_pseudo_elements[] = {
 
 /* The other -webkit- pseudo-elements of form controls and media controls that selector() supports (without -webkit-). */
 static const char *const parser_webkit_elements[] = {
-	"input-placeholder", "file-upload-button", "calendar-picker-indicator", "color-swatch", "color-swatch-wrapper",
+	"file-upload-button", "calendar-picker-indicator", "color-swatch", "color-swatch-wrapper",
 	"date-and-time-value", "datetime-edit", "datetime-edit-ampm-field", "datetime-edit-day-field",
 	"datetime-edit-fields-wrapper", "datetime-edit-hour-field", "datetime-edit-millisecond-field",
 	"datetime-edit-minute-field", "datetime-edit-month-field", "datetime-edit-second-field", "datetime-edit-text",

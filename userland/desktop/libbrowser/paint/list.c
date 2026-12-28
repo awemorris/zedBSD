@@ -579,7 +579,9 @@ static void list_range_theme(struct list_walk *walk, const struct layout_box *bo
 static int list_part_begin(struct list_walk *walk, struct layout_box *part, struct list_part *begun);
 static void list_part_end(struct list_walk *walk, const struct layout_box *part, const struct list_part *begun);
 static void list_control_text(struct list_walk *walk, const struct layout_box *box);
-static int list_control_shown(const struct layout_box *box, struct dom_element *element, const struct dom_control *control, struct layout_shown *shown, uint32_t *color);
+static int list_control_shown(const struct layout_box *box, struct dom_element *element, const struct dom_control *control, struct layout_shown *shown, uint32_t *color, int *hinted);
+static const struct css_style *list_placeholder_style(const struct layout_box *box);
+static uint32_t list_placeholder_color(const struct layout_box *box);
 static int list_caret_offset(const struct layout_units_line *line, const struct layout_box *box, struct dom_element *element, struct dom_control *control, const struct layout_shown *shown, layout_unit *offset);
 static void list_textarea(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
 static int list_textarea_placeholder(struct dom_element *element, struct wb_units *shown);
@@ -8782,6 +8784,8 @@ list_control_text(
 	struct list_area content;
 	struct list_area clip;
 	struct text_font font;
+	struct text_font shown_font;
+	const struct css_style *shown_style;
 	struct layout_shown shown;
 	struct layout_units_line ordered;
 	struct wb_units value;
@@ -8802,6 +8806,7 @@ list_control_text(
 	uint32_t color;
 	int editable;
 	int composing;
+	int hinted;
 	int empty;
 	int rtl;
 	int error;
@@ -8858,9 +8863,18 @@ list_control_text(
 	/* The text shown, and its color. */
 	layout_shown_init(&shown);
 	color = box->style->color;
-	error = list_control_shown(box, element, control, &shown, &color);
+	error = list_control_shown(box, element, control, &shown, &color, &hinted);
+
+	/* A placeholder is set in its own style's font and alignment, on the field's line. */
+	shown_style = box->style;
+	shown_font = font;
+	if (error == 0 && hinted) {
+		shown_style = list_placeholder_style(box);
+		list_style_font(walk, shown_style, &shown_font);
+	}
+
 	if (error == 0)
-		error = layout_units_width(walk->text, &font, shown.text.data, shown.text.length, &width);
+		error = layout_units_width(walk->text, &shown_font, shown.text.data, shown.text.length, &width);
 	if (error != 0) {
 		layout_shown_release(&shown);
 		walk->error = error;
@@ -8913,7 +8927,7 @@ list_control_text(
 	wb_units_release(&value);
 
 	/* The line shown, its runs in the order they show from the left. */
-	error = layout_units_line_begin(&ordered, walk->text, &font, shown.text.data, shown.text.length, 0, shown.text.length, rtl);
+	error = layout_units_line_begin(&ordered, walk->text, &shown_font, shown.text.data, shown.text.length, 0, shown.text.length, rtl);
 	if (error != 0) {
 		layout_shown_release(&shown);
 		walk->error = error;
@@ -8930,7 +8944,7 @@ list_control_text(
 	}
 
 	/* The line's place in the box.  An empty field's caret stands where a line of no width would, not by its placeholder. */
-	lead = layout_control_lead(box->style, rtl, content.width, indent, width, 0);
+	lead = layout_control_lead(shown_style, rtl, content.width, indent, width, 0);
 	caret_lead = lead;
 	if (empty)
 		caret_lead = layout_control_lead(box->style, rtl, content.width, indent, 0, 0);
@@ -8988,8 +9002,8 @@ list_control_text(
 
 /*
  * Writes the text a field or a button shows: a button's label, a field's
- * value (a password's as bullets), or the placeholder in gray when the
- * field is empty.
+ * value (a password's as bullets), or the placeholder in its own color
+ * when the field is empty (hinted).
  */
 static int
 list_control_shown(
@@ -8997,9 +9011,11 @@ list_control_shown(
 	struct dom_element *element,
 	const struct dom_control *control,
 	struct layout_shown *shown,
-	uint32_t *color)
+	uint32_t *color,
+	int *hinted)
 {
 	struct vm_string *placeholder;
+	int transform;
 	struct wb_units value;
 	size_t index;
 	uint16_t unit;
@@ -9017,11 +9033,11 @@ list_control_shown(
 		if (error == 0 && list_composing(box, control))
 			error = list_insert_preedit(control, &value);
 
-		/* An empty field shows its placeholder in gray. */
+		/* An empty field shows its placeholder. */
 		placeholder = dom_attribute_ascii(element, "placeholder");
 		if (error == 0 && value.length == 0 && placeholder != NULL) {
 			hint = 1;
-			*color = LIST_PLACEHOLDER_COLOR;
+			*color = list_placeholder_color(box);
 			for (index = 0; index < placeholder->length && error == 0; index++) {
 				unit = vm_string_at(placeholder, index);
 				error = wb_units_append(&value, &unit, 1);
@@ -9030,8 +9046,12 @@ list_control_shown(
 	}
 
 	/* The text as its text-transform makes it. */
+	*hinted = hint;
+	transform = box->style->text_transform;
+	if (hint)
+		transform = list_placeholder_style(box)->text_transform;
 	if (error == 0)
-		error = layout_shown_transform(box->style->text_transform, value.data, value.length, shown);
+		error = layout_shown_transform(transform, value.data, value.length, shown);
 	wb_units_release(&value);
 	if (error != 0)
 		return error;
@@ -9044,6 +9064,57 @@ list_control_shown(
 
 	/* Succeeded: the text is written. */
 	return 0;
+}
+
+/*
+ * Finds the style a field's placeholder is drawn in: its ::placeholder's when
+ * rules name one, the field's own otherwise.
+ */
+static const struct css_style *
+list_placeholder_style(
+	const struct layout_box *box)
+{
+	if (box->placeholder != NULL)
+		return box->placeholder->style;
+	return box->style;
+}
+
+/*
+ * Finds the color of a field's placeholder: when no rule names it, the
+ * field's fill color if it has one and gray otherwise; else the color its
+ * ::placeholder fills text with, faded by its opacity, transparent when hidden.
+ */
+static uint32_t
+list_placeholder_color(
+	const struct layout_box *box)
+{
+	const struct css_style *style;
+	uint32_t color;
+	uint32_t alpha;
+
+	/* With no rules it takes the field's fill color, which it inherits, or the user agent's gray. */
+	if (box->placeholder == NULL) {
+		if (box->style->text_fill_set)
+			return box->style->text_fill_color;
+		return LIST_PLACEHOLDER_COLOR;
+	}
+
+	/* A hidden one paints nothing. */
+	style = box->placeholder->style;
+	if (style->visibility == LIST_VISIBILITY_HIDDEN)
+		return 0U;
+
+	/* The color as the page's text takes it: the fill color when one is set. */
+	color = style->paint_color;
+	if (style->text_fill_set)
+		color = style->text_fill_color;
+
+	/* Its opacity scales the alpha. */
+	if (style->opacity < 1.0f) {
+		alpha = (uint32_t)((float)(color >> 24) * style->opacity + 0.5f);
+		color = (color & 0x00ffffffU) | (alpha << 24);
+	}
+	return color;
 }
 
 /*
@@ -9093,7 +9164,7 @@ list_caret_offset(
 }
 
 /*
- * Draws a textarea's value (or its placeholder in gray while it is empty)
+ * Draws a textarea's value (or its placeholder while it is empty)
  * line by line from its content box's top, moved up and to the left by how
  * far it is scrolled, clipped to the content box, and records its caret; its
  * lines wrap at the content box's width when its white-space lets them.
@@ -9114,6 +9185,11 @@ list_textarea(
 	struct layout_text_lines lines;
 	struct layout_text_line row;
 	struct layout_units_line ordered;
+	struct text_font shown_font;
+	const struct css_style *shown_style;
+	const struct layout_tree *tree;
+	layout_unit row_line;
+	layout_unit row_ascent;
 	layout_unit caret_x;
 	layout_unit caret_top;
 	layout_unit shift_x;
@@ -9167,11 +9243,28 @@ list_textarea(
 		caret += control->preedit_cursor;
 	}
 
-	/* An empty textarea shows its placeholder in gray, the caret staying at the start. */
+	/* An empty textarea shows its placeholder, the caret staying at the start. */
+	tree = walk->source != NULL ? walk->source : walk->tree;
 	color = box->style->color;
+	shown_style = box->style;
+	shown_font = *font;
+	row_line = line;
+	row_ascent = ascent;
 	hinted = value.length == 0;
 	if (hinted) {
-		color = LIST_PLACEHOLDER_COLOR;
+		color = list_placeholder_color(box);
+		shown_style = list_placeholder_style(box);
+		list_style_font(walk, shown_style, &shown_font);
+
+		/* Its lines are as tall as its own style's. */
+		if (box->placeholder != NULL) {
+			error = layout_control_text_line(tree, box->placeholder, &row_line, &row_ascent);
+			if (error != 0) {
+				wb_units_release(&value);
+				walk->error = error;
+				return;
+			}
+		}
 		error = list_textarea_placeholder(element, &value);
 		if (error != 0) {
 			wb_units_release(&value);
@@ -9182,7 +9275,7 @@ list_textarea(
 
 	/* The text as its text-transform makes it, and the caret's place in it. */
 	layout_shown_init(&shown);
-	error = layout_shown_transform(box->style->text_transform, value.data, value.length, &shown);
+	error = layout_shown_transform(shown_style->text_transform, value.data, value.length, &shown);
 	wb_units_release(&value);
 	if (error != 0) {
 		layout_shown_release(&shown);
@@ -9202,7 +9295,7 @@ list_textarea(
 	list_clip_rect(walk, content);
 	y = content->y - shift_y;
 	placed = 0;
-	layout_text_lines_begin(&lines, walk->source != NULL ? walk->source : walk->tree, box->style, content->width, shown.text.data, shown.text.length);
+	layout_text_lines_begin(&lines, tree, shown_style, content->width, shown.text.data, shown.text.length);
 	while (walk->error == 0) {
 		error = layout_text_lines_next(&lines, &row, &found);
 		if (error != 0) {
@@ -9220,12 +9313,12 @@ list_textarea(
 			paragraph = 0;
 		}
 		rtl = layout_control_rtl(element, box->style, shown.text.data, directed, paragraph);
-		error = layout_units_line_begin(&ordered, walk->text, font, shown.text.data, shown.text.length, row.start, row.end, rtl);
+		error = layout_units_line_begin(&ordered, walk->text, &shown_font, shown.text.data, shown.text.length, row.start, row.end, rtl);
 		if (error != 0) {
 			walk->error = error;
 			break;
 		}
-		lead = layout_control_row_lead(box->style, &ordered, content->width, row.soft, lines.wrap);
+		lead = layout_control_row_lead(shown_style, &ordered, content->width, row.soft, lines.wrap);
 		left = content->x - shift_x + lead;
 
 		/* The caret is on one line, the first it falls within (at a wrap, the line after, or the line before when it shows at that one's end). */
@@ -9253,13 +9346,13 @@ list_textarea(
 		}
 
 		/* The line's text, with the composed text underlined when it is on it. */
-		list_units_line(walk, &ordered, color, left, y + ascent);
+		list_units_line(walk, &ordered, color, left, y + row_ascent);
 		if (composing && on)
-			list_preedit_underline(walk, &ordered, control, &shown, left, y + ascent, box->style->color);
+			list_preedit_underline(walk, &ordered, control, &shown, left, y + row_ascent, box->style->color);
 		layout_units_line_end(&ordered);
 
 		/* The next line below it. */
-		y += line;
+		y += row_line;
 	}
 
 	/* The clip ends with the lines, and the text is no longer needed. */

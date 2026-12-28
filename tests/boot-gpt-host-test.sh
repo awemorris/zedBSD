@@ -5,13 +5,13 @@
 # SPDX-License-Identifier: Zlib
 #
 # Builds and runs tests/boot-gpt-host-test.c: the GPT reader of the
-# Moonphaser SoC v1 loader (lumiere-gpu's fw/mp1-bootloader/gpt-read.c) beside
-# the kernel's readers (src/drivers/disklabel/{pcat,gpt,mbr}.c).
+# Moonphaser SoC v1 loader (moonphaser-soc's fw/mp1-bootloader/gpt-read.c)
+# beside the kernel's readers (src/drivers/disklabel/{pcat,gpt,mbr}.c).
 #
 #     sh tests/boot-gpt-host-test.sh [OUTDIR]
 #     GPT_READ_C=/path/to/gpt-read.c sh tests/boot-gpt-host-test.sh [OUTDIR]
 #
-# lumiere-gpu's source is taken from MP1_LUMIERE_DIR, or from the cache of the
+# moonphaser-soc's source is taken from MP1_SOC_DIR, or from the cache of the
 # build (make PLATFORM=mp1 firmware).  GPT_READ_C names another gpt-read.c to
 # test instead.  It builds with gcc and with clang, both with the address and
 # undefined behaviour sanitizers.  The disks of sgdisk and sfdisk are read when
@@ -23,19 +23,19 @@ ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 SGDISK=${SGDISK:-/usr/sbin/sgdisk}
 SFDISK=${SFDISK:-/usr/sbin/sfdisk}
 
-# lumiere-gpu's source: MP1_LUMIERE_DIR, or the cache of the commit
+# moonphaser-soc's source: MP1_SOC_DIR, or the cache of the commit
 # firmware.mk names (make PLATFORM=mp1 firmware).
-lumiere=${MP1_LUMIERE_DIR:-}
-if [ -z "$lumiere" ]; then
-	revision=$(sed -n 's/^override MP1_LUMIERE_REVISION := //p' "$ROOT/mk/platform-mp1/firmware.mk")
-	lumiere=$ROOT/build/sources/firmware/lumiere-gpu/$revision
+soc=${MP1_SOC_DIR:-}
+if [ -z "$soc" ]; then
+	revision=$(sed -n 's/^override MP1_SOC_REVISION := //p' "$ROOT/mk/platform-mp1/firmware.mk")
+	soc=$ROOT/build/sources/firmware/moonphaser-soc/$revision
 fi
-if [ ! -d "$lumiere/fw/mp1-bootloader" ]; then
-	echo "SKIP: no lumiere-gpu source in $lumiere; run \"make PLATFORM=mp1 firmware\" or set MP1_LUMIERE_DIR"
+if [ ! -d "$soc/fw/mp1-bootloader" ]; then
+	echo "SKIP: no moonphaser-soc source in $soc; run \"make PLATFORM=mp1 firmware\" or set MP1_SOC_DIR"
 	exit 77
 fi
-lumiere=$(cd "$lumiere" && pwd)
-READER=${GPT_READ_C:-$lumiere/fw/mp1-bootloader/gpt-read.c}
+soc=$(cd "$soc" && pwd)
+READER=${GPT_READ_C:-$soc/fw/mp1-bootloader/gpt-read.c}
 
 for tool in gcc clang truncate; do
 	command -v "$tool" >/dev/null 2>&1 || { echo "skip: $tool is not on this host"; exit 77; }
@@ -81,8 +81,8 @@ fi
 
 KERNEL="$ROOT/src/drivers/disklabel/pcat.c $ROOT/src/drivers/disklabel/gpt.c $ROOT/src/drivers/disklabel/mbr.c"
 # The readers' result names.
-NAMES="$lumiere/fw/mp1-bootloader/fat32-read.c $lumiere/fw/mp1-bootloader/fat-directory.c"
-FLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$ROOT/include -I$lumiere/fw"
+NAMES="$soc/fw/mp1-bootloader/fat32-read.c $soc/fw/mp1-bootloader/fat-directory.c"
+FLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$ROOT/include -I$soc/fw"
 
 for cc in gcc clang; do
 	$cc $FLAGS "$ROOT/tests/boot-gpt-host-test.c" "$READER" $NAMES $KERNEL -o "$WORK/test-$cc" || fail "BUILD FAILED ($cc)"

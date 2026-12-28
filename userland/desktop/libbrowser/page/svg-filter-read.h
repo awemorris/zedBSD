@@ -7,8 +7,8 @@
 
 /*
  * A <filter> element applied to a picture (Filter Effects 1): its primitives
- * are read one after another and done with the pixel operations of
- * svg-filter.c.  The drawing of the svg gives what only it knows (the
+ * are read one after another into a program (svg-filter-program.h) that is
+ * run with the pixel operations of svg-filter.c.  The drawing of the svg gives what only it knows (the
  * element's box, the matrix to the picture, the primitives' computed flood).
  */
 
@@ -16,6 +16,7 @@
 #define KEILAND_BROWSER_PAGE_SVG_FILTER_READ_H
 
 #include "dom/dom.h"
+#include "svg/svg-filter-program.h"
 #include "svg/svg-filter.h"
 
 #include <stdint.h>
@@ -54,5 +55,13 @@ struct svg_filter_request {
  * more pictures than a drawing may make.  Returns 0 or ENOMEM.
  */
 int page_svg_filter_apply(const struct svg_filter_request *request, struct svg_filter_image *picture);
+
+/*
+ * Makes the program of a <filter>'s primitives, their lengths in pixels as
+ * the request's matrix maps them, free of the document; the request's pixel
+ * counts are not looked at.  The caller gives it back with free().  Returns
+ * 0 or ENOMEM.
+ */
+int page_svg_filter_compile(const struct svg_filter_request *request, struct svg_filter_program **program);
 
 #endif

@@ -7,11 +7,11 @@
 
 """Tests the ramdisk of the Moonphaser SoC v1 card on the host:
 mk/platform-mp1/tools/make-mp1-image.py, and what the kernel's GPT readers
-find on a card lumiere-gpu's mp1-card.py makes with zedBSD's partitions.
+find on a card moonphaser-soc's mp1-card.py makes with zedBSD's partitions.
 
     /usr/bin/python3 -I tests/mp1-image-host-test.py WORKDIR
 
-lumiere-gpu's source is taken from MP1_LUMIERE_DIR, or from the cache of the
+moonphaser-soc's source is taken from MP1_SOC_DIR, or from the cache of the
 build (make PLATFORM=mp1 firmware).  WORKDIR is made if it is missing and
 nothing is removed from it: each run makes a directory of its own in it.  The
 test makes every input itself and checks the images against block numbers and
@@ -43,20 +43,20 @@ MIB = 1048576
 FILE_LIMIT = 2 << 30
 
 
-def lumiere_directory():
-    """Returns where lumiere-gpu's source is: MP1_LUMIERE_DIR, or the build's
+def soc_directory():
+    """Returns where moonphaser-soc's source is: MP1_SOC_DIR, or the build's
     cache of the commit firmware.mk names."""
-    named = os.environ.get("MP1_LUMIERE_DIR")
+    named = os.environ.get("MP1_SOC_DIR")
     if named:
         return Path(named).resolve()
     text = (ROOT / "mk/platform-mp1/firmware.mk").read_text()
-    revision = re.search(r"^override MP1_LUMIERE_REVISION := ([0-9a-f]{40})$", text, re.MULTILINE).group(1)
-    return ROOT / "build/sources/firmware/lumiere-gpu" / revision
+    revision = re.search(r"^override MP1_SOC_REVISION := ([0-9a-f]{40})$", text, re.MULTILINE).group(1)
+    return ROOT / "build/sources/firmware/moonphaser-soc" / revision
 
 
-LUMIERE = lumiere_directory()
-STAGE_TOOL = LUMIERE / "fw/mp1-bootloader/tools/mp1-stage.py"
-CARD_TOOL = LUMIERE / "fw/mp1-bootloader/tools/mp1-card.py"
+SOC = soc_directory()
+STAGE_TOOL = SOC / "fw/mp1-bootloader/tools/mp1-stage.py"
+CARD_TOOL = SOC / "fw/mp1-bootloader/tools/mp1-card.py"
 
 # GUIDs as their 16 bytes lie in a GPT: the first three fields little-endian.
 TYPE_UFS = "b67c6e51cf6ed6118ff800022d09712b"
@@ -92,7 +92,7 @@ def tool(*arguments):
 
 
 def card(*arguments):
-    """Runs lumiere-gpu's card tool."""
+    """Runs moonphaser-soc's card tool."""
     return run([PYTHON, "-I", CARD_TOOL, *arguments])
 
 
@@ -520,8 +520,8 @@ def main():
         if shutil.which(name) is None:
             print("SKIP: no %s" % name)
             return 77
-    if not (LUMIERE / "fw/mp1-bootloader").is_dir():
-        print("SKIP: no lumiere-gpu source in %s; run \"make PLATFORM=mp1 firmware\" or set MP1_LUMIERE_DIR" % LUMIERE)
+    if not (SOC / "fw/mp1-bootloader").is_dir():
+        print("SKIP: no moonphaser-soc source in %s; run \"make PLATFORM=mp1 firmware\" or set MP1_SOC_DIR" % SOC)
         return 77
 
     # Every file the test and the tools write is limited.

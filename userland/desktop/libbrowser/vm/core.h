@@ -178,6 +178,12 @@ int vm_object_new_arguments(struct vm_heap *heap, struct vm_object *prototype, u
 int vm_object_new_window(struct vm_heap *heap, struct vm_object *prototype, vm_value *result);
 /* Gives a realm a new global holding what its old one held, whose cell becomes the Proxy given; the caller keeps the realm. */
 int vm_realm_give_over(struct vm_realm *realm, vm_value proxy);
+/* Hands a realm's window on: a new global takes what the old one held, whose cell from then on stands for window; the caller keeps the realm and window. */
+int vm_realm_hand_on(struct vm_realm *realm, struct vm_object *window);
+/* Makes a plain object or a Proxy stale, standing for window from then on; it makes no cell. */
+int vm_object_stand_for(struct vm_heap *heap, struct vm_object *old, struct vm_object *window);
+/* Gives an object that has no identity yet the identity of old, which it is to stand in for. */
+void vm_object_adopt_identity(struct vm_heap *heap, struct vm_object *made, struct vm_object *old);
 /* Makes an empty array with a prototype. */
 int vm_array_new(struct vm_heap *heap, struct vm_object *prototype, vm_value *result);
 /* Makes a pending promise with a prototype (NULL for the realm's own). */

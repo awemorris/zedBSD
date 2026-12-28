@@ -301,6 +301,105 @@ ufs_ordered_unsettled(
 }
 
 /*
+ * Adds to *map the pages of a range of sectors that a page run still needs
+ * bytes for, bit n the n-th page of the range, and reports how many pages
+ * it added.  A page being written still needs them.  The range begins on a
+ * page and covers one block at most, so that its pages fit the map.
+ */
+static __inline unsigned
+ufs_ordered_unwritten_map(
+	const struct ufs_ordered *runs,
+	unsigned count,
+	uint64_t sector,
+	uint64_t sectors,
+	uint32_t *map)
+{
+	uint64_t at;
+	uint32_t bit;
+	unsigned added;
+	unsigned first;
+	unsigned end;
+	unsigned page;
+	unsigned n;
+
+	/* Takes every touched page that is not settled. */
+	added = 0;
+	for (n = 0; n < count; n++) {
+		if (!ufs_ordered_pages_touched(&runs[n], sector, sectors, &first, &end))
+			continue;
+		for (page = first; page < end; page++) {
+			if (ufs_ordered_bit(runs[n].settled, page))
+				continue;
+
+			/* The page's place in the range, counted once. */
+			at = runs[n].sector + (uint64_t)page * UFS_ORDERED_PAGE_SECTORS;
+			bit = (uint32_t)((at - sector) / UFS_ORDERED_PAGE_SECTORS);
+			if ((*map & ((uint32_t)1U << bit)) != 0)
+				continue;
+			*map |= (uint32_t)1U << bit;
+			added++;
+		}
+	}
+
+	/* Reports the pages added. */
+	return added;
+}
+
+/*
+ * Finds the first pages of a range of sectors that a page run still needs
+ * bytes for: *skip sectors of the range lie before them and they cover
+ * *length.  The caller starts with the whole range skipped and no length,
+ * and asks each table in turn; the nearer pages win.
+ */
+static __inline void
+ufs_ordered_unwritten_stretch(
+	const struct ufs_ordered *runs,
+	unsigned count,
+	uint64_t sector,
+	uint64_t sectors,
+	uint64_t *skip,
+	uint64_t *length)
+{
+	uint64_t at;
+	uint64_t from;
+	uint64_t to;
+	unsigned first;
+	unsigned end;
+	unsigned page;
+	unsigned n;
+
+	/* Looks at every page run the range touches. */
+	for (n = 0; n < count; n++) {
+		if (!ufs_ordered_pages_touched(&runs[n], sector, sectors, &first, &end))
+			continue;
+
+		/* The first touched page that is not settled, if there is one. */
+		page = first;
+		while (page < end && ufs_ordered_bit(runs[n].settled, page))
+			page++;
+		if (page >= end)
+			continue;
+
+		/* Where it begins in the range; a range that begins inside it skips nothing. */
+		at = runs[n].sector + (uint64_t)page * UFS_ORDERED_PAGE_SECTORS;
+		from = 0;
+		if (at > sector)
+			from = at - sector;
+		if (from >= *skip)
+			continue;
+
+		/* The unsettled pages that follow, clipped to the range. */
+		while (page < end && !ufs_ordered_bit(runs[n].settled, page))
+			page++;
+		to = runs[n].sector + (uint64_t)page * UFS_ORDERED_PAGE_SECTORS - sector;
+		if (to > sectors)
+			to = sectors;
+		*skip = from;
+		*length = to - from;
+	}
+}
+
+/*
  * Adds a cache run of sectors to a table, into the last run when the range
  * continues it; 0 when it was taken, -1 when the table is full.
  */

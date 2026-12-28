@@ -4140,6 +4140,7 @@ page_frame_script_run(
 	struct bind_window *window,
 	struct dom_element *script,
 	const struct vm_string *src,
+	const char *integrity,
 	int *failed)
 {
 	struct net_url base;
@@ -4210,6 +4211,11 @@ page_frame_script_run(
 	}
 	if (error == 0 && (status < 200 || status > 299))
 		error = EINVAL;
+
+	/* The bytes have to be what the element's integrity asks for. */
+	if (error == 0)
+		error = page_script_integrity(page, window, integrity, page_cors_mode(script),
+		    final.length != 0 ? wb_buffer_string(&final) : wb_buffer_string(&location), origin_changes, bytes.data, bytes.length);
 	if (error == 0)
 		error = page_script_decode_text(script, wb_buffer_string(&content_type), content_type.length, bytes.data, bytes.length, &units);
 
@@ -4250,6 +4256,7 @@ frame_load_inline(
 	struct vm_string *defer;
 	struct vm_string *async;
 	struct bind_script_scope scope;
+	char *integrity;
 	int empty;
 	int failed;
 	int written;
@@ -4375,17 +4382,21 @@ frame_load_inline(
 
 		/* The element hears load after the script ran, or error when it could not be fetched; it is rooted for the run, which may remove it. */
 		failed = 0;
-		error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
+		integrity = NULL;
+		error = page_integrity_attribute(script, &integrity);
+		if (error == 0)
+			error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
 		if (error == 0) {
 			error = bind_window_enter_script(window, script, &scope);
 			if (error == 0) {
-				error = page_frame_script_run(page, window, script, source, &failed);
+				error = page_frame_script_run(page, window, script, source, integrity, &failed);
 				bind_window_leave_script(window, &scope);
 			}
 			if (error == 0 && !window->detached)
 				error = bind_fire_event(window, &script->node, failed ? "error" : "load", 0, &canceled);
 			vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
 		}
+		free(integrity);
 
 		/* A script that cannot be fetched, or fails, is only that script's failure. */
 		if (error == ENOMEM)

@@ -35,7 +35,18 @@
  *   fsync-race       that volume stops in the middle of an fsync
  *   refused-hook     the first failure of the flush reaches only the flusher
  *   tail             the tail journal is poisoned
- *   truncate         the disk refuses writes in the middle of a truncate
+ *   truncate         the disk refuses writes once a truncate has recorded the
+ *                    new size
+ *   truncate-umount  the unmount is the first to hear of that
+ *   truncate-flusher the commit of a truncate fails with only the flusher there
+ *   truncate-through the disk refuses the write of the new size, on a volume
+ *                    that writes through
+ *   truncate-pinned  the journal cannot take one write of a truncate, each in
+ *                    turn
+ *   truncate-tail    the disk of a volume with the tail journal fails at each
+ *                    write or flush of a truncate, once or for good
+ *   allocate-through the disk refuses one write of an allocation past the end,
+ *                    each in turn, on a volume that writes through
  *   readonly         a read-only mount whose disk fails a flush
  *   failing          a disk that goes on failing without refusing: told each time
  *   two-syncs        another sync hears of the stop while this one writes the pages
@@ -59,10 +70,28 @@
  */
 
 #include "volume-host-harness.inc"
-
+#include "volume-host-vm-resize.inc"
 
 /* The most tries a call is given before it is said never to end. */
 #define TEST_TRIES	12U
+
+/* The size the truncates cut a file to, inside its first block. */
+#define CUT_SIZE	100
+
+/* The size a cut file is grown back to. */
+#define GROWN_SIZE	12288
+
+/* The byte the first block of a file to be cut is filled with. */
+#define CUT_PATTERN	0xa5U
+
+/* The most places a truncate is given a fault at before it is said never to end. */
+#define CUT_FAULTS	256U
+
+/* The pinned writes the journal takes before one is refused (negative: every one). */
+static int pinned_left = -1;
+
+int __real_buf_write_pinned(struct disk *disk, uint64_t block, uint32_t count, const void *data, uint64_t pin);
+int __wrap_buf_write_pinned(struct disk *disk, uint64_t block, uint32_t count, const void *data, uint64_t pin);
 
 static void scenario_healthy(void);
 static void scenario_commit_sync(void);
@@ -80,6 +109,20 @@ static void scenario_fsync_race(void);
 static void scenario_refused_hook(void);
 static void scenario_tail(void);
 static void scenario_truncate(void);
+static void scenario_truncate_umount(void);
+static void scenario_truncate_flusher(void);
+static void scenario_truncate_through(void);
+static void scenario_truncate_pinned(void);
+static void scenario_truncate_tail(void);
+static void scenario_allocate_through(void);
+static int allocate_through_at(unsigned place);
+static struct inode *repattern(void);
+static void check_grown(const char *what, size_t pattern);
+static int truncate_pinned_at(unsigned place);
+static int truncate_tail_at(unsigned place, int for_good);
+static void make_patterned(struct inode **result);
+static void check_cut(const char *what, struct inode *file, off_t size, size_t pattern);
+static struct inode *find_file(const char *name);
 static void scenario_readonly(void);
 static void scenario_failing(void);
 static void scenario_two_syncs(void);
@@ -126,6 +169,12 @@ static const struct scenario scenarios[] = {
 	{ "refused-hook", scenario_refused_hook },
 	{ "tail", scenario_tail },
 	{ "truncate", scenario_truncate },
+	{ "truncate-umount", scenario_truncate_umount },
+	{ "truncate-flusher", scenario_truncate_flusher },
+	{ "truncate-through", scenario_truncate_through },
+	{ "truncate-pinned", scenario_truncate_pinned },
+	{ "truncate-tail", scenario_truncate_tail },
+	{ "allocate-through", scenario_allocate_through },
 	{ "readonly", scenario_readonly },
 	{ "failing", scenario_failing },
 	{ "two-syncs", scenario_two_syncs },
@@ -390,28 +439,375 @@ scenario_tail(void)
 	unmount_ends();
 }
 
-/* A truncate the disk refuses while the volume goes on leaves the file its size. */
+/*
+ * A truncate has the file's new size once it has recorded it: a disk that
+ * refuses what comes after, the zeroes past the new end among it, does not
+ * fail the call.  The fsyncs and the next sync(2) say what was not kept, and
+ * the unmount seals the commit left over once the disk takes writes again.
+ */
 static void
 scenario_truncate(void)
 {
 	struct inode *file;
-	off_t before;
-	int error;
 
 	volume_mount(0);
-	CHECK(make_file("file", &file) == 0);
-	ANSWER(mount_sync_all(), 0);
-	before = file->i_size;
-	CHECK(before != 0);
+	make_patterned(&file);
 
-	/* The new end lies inside a block, whose tail the truncate clears on the disk itself. */
+	/* The call succeeds, and the file reads as cut. */
 	refused = 1;
-	error = file->i_op->truncate(file, 100);
-	printf("the truncate answered %d, the size is %lld\n",
-	    error, (long long)file->i_size);
-	CHECK(error == EROFS);
-	CHECK(file->i_size == before);
+	ANSWER(vm_resize_truncate(file, CUT_SIZE), 0);
+	check_cut("after the truncate", file, CUT_SIZE, CUT_SIZE);
+
+	/* The loss is told to every fsync, and to one sync(2). */
+	ANSWER(fsync_inode(file), EROFS);
+	ANSWER(fsync_inode(file), EROFS);
+	ANSWER(mount_sync_all(), EROFS);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(fsync_inode(file), EROFS);
 	inode_release(file);
+
+	/* The disk works again; an fsync after the sync is told once more. */
+	disk_works();
+	unmount_ends();
+	volume_mount(0);
+	file = find_file("file");
+	check_cut("after the next mount", file, CUT_SIZE, CUT_SIZE);
+
+	/* Grown back, it reads zeroes past the cut. */
+	ANSWER(vm_resize_truncate(file, GROWN_SIZE), 0);
+	check_cut("grown back", file, GROWN_SIZE, CUT_SIZE);
+	inode_release(file);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
+ * With no sync before it, the unmount says what a truncate could not keep,
+ * once.  The disk took none of it, so the next mount finds the file as before.
+ */
+static void
+scenario_truncate_umount(void)
+{
+	struct inode *file;
+	off_t before;
+
+	volume_mount(0);
+	make_patterned(&file);
+	before = file->i_size;
+	refused = 1;
+	ANSWER(vm_resize_truncate(file, CUT_SIZE), 0);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), EIO);
+	ANSWER(unmount("/vol", 0), 0);
+
+	disk_works();
+	volume_mount(0);
+	file = find_file("file");
+	check_cut("after the next mount", file, before, 4096U);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
+ * A truncate whose commit only the flusher makes, and fails: the call had
+ * succeeded, and the next sync(2) says that something was lost.
+ */
+static void
+scenario_truncate_flusher(void)
+{
+	struct inode *file;
+
+	volume_mount(0);
+	make_patterned(&file);
+	ANSWER(vm_resize_truncate(file, CUT_SIZE), 0);
+	flush_error = EIO;
+
+	/* Far past any pacing of the interval commits, so that this one is made. */
+	ticks += 1000000;
+	hook(hook_argument);
+
+	/* The disk works again, and the failure is told all the same. */
+	disk_works();
+	ANSWER(mount_sync_all(), EIO);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(fsync_inode(file), EROFS);
+	inode_release(file);
+	unmount_ends();
+
+	volume_mount(0);
+	file = find_file("file");
+	check_cut("after the next mount", file, CUT_SIZE, CUT_SIZE);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
+ * A volume that writes through meets the refusal as it records the new size:
+ * the truncate fails, and the file is as it was.
+ */
+static void
+scenario_truncate_through(void)
+{
+	struct inode *file;
+	off_t before;
+
+	volume_mount(MOUNT_WRITE_THROUGH);
+	make_patterned(&file);
+	before = file->i_size;
+
+	refused = 1;
+	ANSWER(vm_resize_truncate(file, CUT_SIZE), EROFS);
+	check_cut("after the truncate", file, before, 4096U);
+	inode_release(file);
+
+	/* Nothing of it reaches the disk. */
+	disk_works();
+	unmount_ends();
+	volume_mount(0);
+	file = find_file("file");
+	check_cut("after the next mount", file, before, 4096U);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
+ * The batched journal refused one of a truncate's writes, each in turn: a
+ * truncate that fails leaves the file as it was, and one that succeeds has
+ * the new size at the next mount too.
+ */
+static void
+scenario_truncate_pinned(void)
+{
+	unsigned place;
+	int met;
+
+	met = 1;
+	for (place = 0; met && place < CUT_FAULTS; place++)
+		met = truncate_pinned_at(place);
+	CHECK(!met);
+	CHECK(place > 1U);
+}
+
+/* One truncate whose journal refuses the pinned write of the given place. */
+static int
+truncate_pinned_at(
+	unsigned place)
+{
+	struct inode *file;
+	int error;
+	int met;
+
+	volume_mount(0);
+	file = repattern();
+	pinned_left = (int)place;
+	error = vm_resize_truncate(file, CUT_SIZE);
+	met = pinned_left < 0;
+	pinned_left = -1;
+	printf("write %u refused: the truncate answered %d\n", place, error);
+	if (error != 0)
+		check_cut("after the truncate", file, 4096, 4096U);
+	if (error == 0)
+		check_cut("after the truncate", file, CUT_SIZE, CUT_SIZE);
+	inode_release(file);
+	unmount_ends();
+
+	volume_mount(0);
+	if (error != 0)
+		check_grown("after the next mount", 4096U);
+	if (error == 0)
+		check_grown("after the next mount", CUT_SIZE);
+	return met;
+}
+
+/*
+ * A volume with the tail journal whose disk fails at each write or flush of a
+ * truncate in turn.  A failure that passes leaves a failed truncate's file as
+ * it was.  One that stays leaves what the journal took for the next mount to
+ * finish: the old size or the new one, and nothing else.
+ */
+static void
+scenario_truncate_tail(void)
+{
+	unsigned place;
+	int for_good;
+	int met;
+
+	for (for_good = 0; for_good <= 1; for_good++) {
+		met = 1;
+		for (place = 0; met && place < CUT_FAULTS; place++)
+			met = truncate_tail_at(place, for_good);
+		CHECK(!met);
+		CHECK(place > 1U);
+	}
+}
+
+/* One truncate whose disk fails from the given write or flush on, or at it alone. */
+static int
+truncate_tail_at(
+	unsigned place,
+	int for_good)
+{
+	struct inode *file;
+	off_t size;
+	int error;
+	int met;
+
+	volume_mount(0);
+	file = repattern();
+	if (for_good)
+		writes_left = (int)place;
+	if (!for_good) {
+		fail_once = EIO;
+		fail_after = (int)place;
+	}
+	error = vm_resize_truncate(file, CUT_SIZE);
+	met = for_good ? write_error != 0 : fail_after < 0;
+	fail_after = -1;
+	disk_works();
+	printf("%s at %u: the truncate answered %d\n", for_good ? "stopped" : "failed once", place, error);
+	inode_release(file);
+	unmount_ends();
+
+	/* What the next mount finds is the old file or the new one, whole. */
+	volume_mount(0);
+	file = find_file("file");
+	size = file->i_size;
+	inode_release(file);
+	printf("the next mount finds the size %lld\n", (long long)size);
+	if (error == 0)
+		CHECK(size == CUT_SIZE);
+	if (error != 0 && !for_good)
+		CHECK(size == 4096);
+	CHECK(size == CUT_SIZE || size == 4096);
+	check_grown("after the next mount", size == CUT_SIZE ? CUT_SIZE : 4096U);
+	return met;
+}
+
+/*
+ * A volume that writes through meets the refusal as an allocation records the
+ * new size: it fails, and the file has the size it had.  Every write of the
+ * allocation is refused in turn.
+ */
+static void
+scenario_allocate_through(void)
+{
+	unsigned place;
+	int met;
+
+	met = 1;
+	for (place = 0; met && place < CUT_FAULTS; place++)
+		met = allocate_through_at(place);
+	CHECK(!met);
+	CHECK(place > 1U);
+}
+
+/*
+ * One allocation of less than a block past the end of a file of one block,
+ * whose disk refuses the write or flush of the given place, once.
+ */
+static int
+allocate_through_at(
+	unsigned place)
+{
+	struct inode_data_extent extent;
+	struct inode *file;
+	off_t wanted;
+	int error;
+	int met;
+
+	volume_mount(0);
+	file = repattern();
+	ANSWER(vm_resize_truncate(file, 8192), 0);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+
+	volume_mount(MOUNT_WRITE_THROUGH);
+	file = find_file("file");
+	fail_once = EIO;
+	fail_after = (int)place;
+	error = vm_resize_data_map(file, 8192, 4096, INODE_DATA_ALLOCATE, NULL, &extent);
+	met = fail_after < 0;
+	fail_after = -1;
+	disk_works();
+	printf("write %u refused: the allocation answered %d\n", place, error);
+	wanted = error == 0 ? 12288 : 8192;
+	CHECK(file->i_size == wanted);
+	inode_release(file);
+	unmount_ends();
+
+	volume_mount(0);
+	file = find_file("file");
+	printf("the next mount finds the size %lld\n", (long long)file->i_size);
+	CHECK(file->i_size == wanted);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+	return met;
+}
+
+/*
+ * Gives the volume's file, made on the first use, a first block of the pattern
+ * again, on the disk, and returns it referenced.
+ */
+static struct inode *
+repattern(void)
+{
+	static uint8_t data[4096];
+	struct componentname component;
+	struct inode *found;
+	struct file file;
+	int error;
+
+	component.cn_nameptr = "file";
+	component.cn_namelen = 4;
+	component.cn_flags = 0;
+	error = inode_lookup(volume->m_root, &component, &found);
+	if (error != 0)
+		CHECK(make_file("file", &found) == 0);
+	ANSWER(found->i_op->truncate(found, 0), 0);
+	kern_memset(&file, 0, sizeof(file));
+	file.f_inode = found;
+	file.f_ops = found->i_fop;
+	kern_memset(data, CUT_PATTERN, sizeof(data));
+	CHECK(file.f_ops->pwrite(&file, data, sizeof(data), 0) == (ssize_t)sizeof(data));
+	ANSWER(mount_sync_all(), 0);
+	return found;
+}
+
+/*
+ * Grows the file of the mounted volume, checks that it holds pattern bytes of
+ * the pattern and zeroes after them, and unmounts.
+ */
+static void
+check_grown(
+	const char *what,
+	size_t pattern)
+{
+	struct inode *file;
+
+	file = find_file("file");
+	ANSWER(vm_resize_truncate(file, GROWN_SIZE), 0);
+	check_cut(what, file, GROWN_SIZE, pattern);
+	inode_release(file);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* The journal's write into the cache, which a scenario may have refused once. */
+int
+__wrap_buf_write_pinned(
+	struct disk *disk,
+	uint64_t block,
+	uint32_t count,
+	const void *data,
+	uint64_t pin)
+{
+	if (pinned_left == 0) {
+		pinned_left = -1;
+		return ENOMEM;
+	}
+	if (pinned_left > 0)
+		pinned_left--;
+	return __real_buf_write_pinned(disk, block, count, data, pin);
 }
 
 /* A volume mounted read-only has nothing to lose, whatever its disk's flush says. */
@@ -737,6 +1133,73 @@ make_file(
 			return EIO;
 	}
 	return 0;
+}
+
+/* Makes a file whose first block holds a pattern, and has it on the disk. */
+static void
+make_patterned(
+	struct inode **result)
+{
+	static uint8_t data[4096];
+	struct file file;
+
+	CHECK(make_file("file", result) == 0);
+	kern_memset(&file, 0, sizeof(file));
+	file.f_inode = *result;
+	file.f_ops = (*result)->i_fop;
+	kern_memset(data, CUT_PATTERN, sizeof(data));
+	CHECK(file.f_ops->pwrite(&file, data, sizeof(data), 0) == (ssize_t)sizeof(data));
+	ANSWER(mount_sync_all(), 0);
+}
+
+/*
+ * Checks that a file has size, begins with pattern bytes of the pattern and
+ * reads zeroes from there on, as far as GROWN_SIZE.
+ */
+static void
+check_cut(
+	const char *what,
+	struct inode *file,
+	off_t size,
+	size_t pattern)
+{
+	static uint8_t data[GROWN_SIZE];
+	struct file open_file;
+	ssize_t expected;
+	size_t n;
+	uint8_t byte;
+
+	printf("%s: the size is %lld\n", what, (long long)file->i_size);
+	CHECK(file->i_size == size);
+	expected = GROWN_SIZE;
+	if (size < (off_t)GROWN_SIZE)
+		expected = (ssize_t)size;
+	kern_memset(&open_file, 0, sizeof(open_file));
+	open_file.f_inode = file;
+	open_file.f_ops = file->i_fop;
+	kern_memset(data, 0x3c, sizeof(data));
+	CHECK(open_file.f_ops->pread(&open_file, data, sizeof(data), 0) == expected);
+	for (n = 0; n < (size_t)expected; n++) {
+		byte = 0;
+		if (n < pattern)
+			byte = CUT_PATTERN;
+		CHECK(data[n] == byte);
+	}
+}
+
+/* The file of a name in the volume's root, referenced. */
+static struct inode *
+find_file(
+	const char *name)
+{
+	struct componentname component;
+	struct inode *found;
+
+	component.cn_nameptr = name;
+	component.cn_namelen = kern_strlen(name);
+	component.cn_flags = 0;
+	CHECK(inode_lookup(volume->m_root, &component, &found) == 0);
+	return found;
 }
 
 /* Calls the kernel's fsync on an inode, through a description of its own. */

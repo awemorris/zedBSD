@@ -46,6 +46,9 @@ struct uaccess_pin {
 	size_t page_count;
 	struct vmspace_pinned_page *pages;
 	unsigned active;
+
+	/* The records are the caller's (uaccess_pin_records()), not freed. */
+	unsigned borrowed;
 	uint64_t inline_pages[UACCESS_PIN_INLINE_WORDS];
 };
 #endif
@@ -76,6 +79,15 @@ size_add_checked(
 
 #ifndef KERN_HEADER_DRIVER_ONLY
 /* Kernel-internal; drivers do not see these. */
+int
+uaccess_pin_records(
+	uintptr_t address,
+	size_t size,
+	uint32_t prot,
+	struct vmspace_pinned_page *records,
+	size_t capacity,
+	struct uaccess_pin *pin);
+
 int
 uaccess_pin_vmspace(
 	struct vmspace *vm,

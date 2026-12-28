@@ -63,6 +63,7 @@ fi
 if ! "$CC" -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
     -isystem "$("$CC" -print-resource-dir)/include" -DKERN_UAPI_NATIVE \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--wrap=buf_flusher_hook -Wl,--wrap=shutdown_limit_begin \
+    -Wl,--wrap=buf_write_pinned \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$TREE/include" -I"$TREE/include/libc" -I"$TREE/src" -I"$TREE/src/kern/fs" \
     "$UFS" "$TREE/src/kern/block/buf.c" "$TREE/src/kern/block/disk.c" \
@@ -79,7 +80,7 @@ fi
 failed=0
 for name in $("$WORK/test"); do
 	volume=plain
-	if [ "$name" = tail ]; then
+	if [ "$name" = tail ] || [ "$name" = truncate-tail ]; then
 		volume=tail
 	fi
 	if ASAN_OPTIONS=detect_leaks=0 timeout 120 "$WORK/test" "$name" "$WORK/$volume.img" >"$WORK/$name.log" 2>&1; then

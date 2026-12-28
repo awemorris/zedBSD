@@ -1048,6 +1048,8 @@ struct page {
 	uint32_t laid_out_images_whole;
 	/* The document's svg_reference_generation the inline svg elements were last marked at (page_svg_references_mark). */
 	uint32_t svg_reference_seen;
+	/* How many times a picture an inline svg may draw, or an SVG document it may name, came (images.c). */
+	uint32_t svg_pictures_generation;
 	struct wb_vector sheets;
 	struct wb_vector link_events;
 	uint32_t sheets_generation;
@@ -1550,7 +1552,9 @@ int page_lend_layout(struct page *page, struct layout_tree *tree, struct css_eng
 int page_lend_child_restyle(struct page *page, struct css_engine *engine, struct dom_document *document);
 /* Gives an engine the measure of the digit 0 and forgets its styles when a width it kept changed (1; else 0).  context is the page. */
 int page_zero_refresh(void *context, struct css_engine *engine, struct dom_document *document);
-void page_svg_references_mark(struct dom_document *document, uint32_t *seen, const struct layout_tree *tree);
+void page_svg_references_mark(struct page *page, struct dom_document *document, uint32_t *seen, const struct layout_tree *tree);
+/* Adds the inline svg elements of a document whose pictures what ids name may draw otherwise now (images.c). */
+int page_images_svg_named(const struct page *page, const struct dom_document *document, struct wb_vector *elements);
 int page_lend_paint(struct page *page, struct paint_list *list, const struct layout_tree *tree);
 int page_update_styles(struct page *page);
 uint32_t page_generation(const struct page *page);
@@ -1676,7 +1680,14 @@ void page_import_map_release(struct page_import_map *map);
  */
 int page_script_decode_text(const struct dom_element *element, const char *mime, size_t mime_length,
     const unsigned char *bytes, size_t length, struct wb_units *out);
-int page_integrity_matches(const char *metadata, const unsigned char *data, size_t length);
+/* Copies an element's integrity attribute as UTF-8 (*metadata is NULL when it has none, or an empty one); the caller frees it.  Returns 0 or ENOMEM (integrity.c). */
+int page_integrity_attribute(const struct dom_element *element, char **metadata);
+/*
+ * Judges the bytes of a script or a style sheet by the integrity metadata asked for (NULL: none).  readable tells whether
+ * the response may be read (of its origin's own, or allowed by CORS); url is what the message names.  Returns 0, or
+ * EACCES with the reason on the window's console (a NULL window says nothing) (integrity.c).
+ */
+int page_integrity_judge(struct bind_window *window, const char *metadata, int readable, const char *url, const unsigned char *data, size_t length);
 int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
 /* Keeps a parser-inserted deferred script of a window, with its src, until the document is parsed (script.c). */
 int page_script_defer(struct page *page, struct bind_window *window, struct dom_element *script, struct vm_string *src);
@@ -1706,7 +1717,7 @@ int page_frame_stop(struct page *page, const struct bind_window *window);
 /* Drops the deferred scripts still waiting, with their roots (script.c). */
 void page_deferred_release(struct page_modules *m);
 /* Fetches and runs a frame's external classic script, in the script scope the caller entered (frame-load.c). */
-int page_frame_script_run(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int *failed);
+int page_frame_script_run(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, const char *integrity, int *failed);
 int page_parse_abort(struct page *page);
 void page_scripts_abort(struct page *page);
 /* Gives up what waits for the parse of a window's document that a script's open replaces (script.c). */
@@ -2388,7 +2399,14 @@ struct page_svg_paint {
 	/* The page whose SVG documents a <use> may name by URL (page_svg_resource; NULL: a use names an element of its own tree only). */
 	struct page *page;
 };
-uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint, int *kept, int *has_text);
+/* What the picture of an inline svg names by id (page_svg_style_digest). */
+#define PAGE_SVG_NAMES_OUTSIDE	1	/* an id that no element of the svg answers to first */
+#define PAGE_SVG_NAMES_PICTURE	2	/* an <image>'s picture, or an element of another document */
+#define PAGE_SVG_NAMES_INSIDE	4	/* an id of one of its own elements, which an element before it may take */
+uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint, int *kept, int *has_text, int *names);
+/* A digest of what a <mask> draws and names, styled as under the box's element (owner; paint its style). */
+uint64_t page_svg_definition_digest(const struct dom_element *definition, const struct dom_element *owner, const struct page_svg_paint *paint,
+    int *has_text, int *names);
 uint64_t page_svg_markup_digest(const struct dom_element *svg);
 int page_svg_has_references(const struct dom_element *svg);
 int page_svg_clip_shape(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
@@ -2699,6 +2717,12 @@ int page_script_cors_fill(const char *origin, int cors, const char *location, st
 int page_script_fetch_cors_now(struct page *page, struct bind_window *window, struct dom_element *element, int cors, const char *location, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
 /* What the page may be told of a classic script's errors (a BIND_SCRIPT_*): cors its CORS mode, location where it was fetched from, origin_changes net_response's count. */
 int page_script_disclosure(int cors, const char *location, int origin_changes);
+/*
+ * Judges the bytes of a classic script by the integrity its element asked for (NULL: none).  cors is its CORS mode, url
+ * the URL its response came from and origin_changes the redirects that changed origin: one of another origin that was
+ * not asked for with CORS cannot be judged.  Returns 0, EACCES or ENOMEM.
+ */
+int page_script_integrity(struct page *page, struct bind_window *window, const char *metadata, int cors, const char *url, int origin_changes, const unsigned char *data, size_t length);
 /* The Blob of an object URL (blob:...) as a classic script's response: its bytes, the URL, its type and the status. */
 int page_script_fetch_blob(struct page *page, struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
 /* Declared MIME essence selects a supported native document kind; failures preserve content. */

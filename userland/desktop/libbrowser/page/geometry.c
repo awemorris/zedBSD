@@ -4088,7 +4088,7 @@ geometry_child_make(
 
 		/* An inline svg that names an element by id, and the boxes of masks, are marked when what they draw may have changed. */
 		if (restyled && record != NULL && record->on)
-			page_svg_references_mark(document, &record->svg_reference_seen, &record->tree);
+			page_svg_references_mark(page, document, &record->svg_reference_seen, &record->tree);
 	}
 
 	/* The table's tree stands when nothing that reaches a box changed. */

@@ -898,6 +898,8 @@ struct layout_box {
 	/* The boxes of a slider's track and thumb that the page has rules for (NULL: no rules), which stand outside the tree: only their styles and images are read (layout_range_place). */
 	const struct layout_box *range_track;
 	const struct layout_box *range_thumb;
+	/* A text field's placeholder that the page has rules for (NULL: no rules), outside the tree as above: only its style is read. */
+	const struct layout_box *placeholder;
 	/* A table whose borders collapse, or one of its cells: the borders as resolved (NULL otherwise). */
 	struct layout_collapsed *collapsed;
 
