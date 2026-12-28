@@ -194,6 +194,8 @@ static int form_type(struct page *page, struct dom_element *element, const struc
 static int form_new_line(struct page *page, struct dom_element *element);
 static int form_offer(struct page *page, struct dom_element *element, const struct wb_units *text, int *refused);
 static int form_insert(struct page *page, struct dom_element *element, const struct wb_units *text, int how);
+static int form_fit(struct dom_element *element, const struct wb_units *value, size_t start, size_t end, struct wb_units *typed);
+static int form_splice(struct dom_element *element, struct wb_units *value, size_t start, size_t end, const uint16_t *data, size_t length);
 static int form_exec_insert_chunk(struct page *page, struct dom_element *element, const uint16_t *data, size_t length, int is_newline);
 static int form_collect_fragment_text(const struct dom_node *root, struct wb_units *out);
 static int form_edit_key(struct page *page, struct dom_element *element, const char *key, const char *text, unsigned modifiers, int edit, int *handled);
@@ -3439,20 +3441,12 @@ form_insert(
 	struct dom_control *control;
 	struct wb_units value;
 	struct wb_units typed;
-	struct wb_units rest;
-	size_t limit;
-	size_t room;
-	size_t index;
-	size_t kept;
 	size_t caret;
 	size_t end;
 	const char *input_type;
 	int edit;
 	int backward;
 	int composing;
-	int single_line;
-	int number;
-	int kind;
 	int error;
 
 	/* Whether an input method composed the text. */
@@ -3460,31 +3454,13 @@ form_insert(
 	if (how == FORM_TEXT_COMPOSED)
 		composing = 1;
 
-	/* The text, without line breaks in a single-line field. */
+	/* The text. */
 	wb_units_init(&typed);
 	error = wb_units_append(&typed, text->data, text->length);
 	if (error != 0) {
 		wb_units_release(&typed);
 		return error;
 	}
-
-	/* A textarea keeps the line breaks; another field drops them. */
-	single_line = 1;
-	kind = dom_control_kind(element);
-	if (kind == DOM_CONTROL_TEXTAREA)
-		single_line = 0;
-	kept = 0;
-	for (index = 0; index < typed.length; index++) {
-		if (single_line && typed.data[index] == 0x0aU)
-			continue;
-		if (single_line && typed.data[index] == 0x0dU)
-			continue;
-		typed.data[kept] = typed.data[index];
-		kept++;
-	}
-
-	/* The text is as long as what was kept. */
-	typed.length = kept;
 
 	/* The value as it is, with its caret. */
 	control = dom_control_of(element);
@@ -3501,33 +3477,13 @@ form_insert(
 	/* What is selected goes first: the text takes its place (an empty selection is the caret). */
 	dom_control_selection(control, value.length, &caret, &end, &backward);
 
-	/* What the value keeps once the selection is gone, which the new text is counted against. */
-	wb_units_init(&rest);
-	error = 0;
-	if (caret > 0)
-		error = wb_units_append(&rest, value.data, caret);
-	if (error == 0 && value.length > end)
-		error = wb_units_append(&rest, value.data + end, value.length - end);
+	/* No more of it than the control takes. */
+	error = form_fit(element, &value, caret, end, &typed);
 	if (error != 0) {
-		wb_units_release(&rest);
 		wb_units_release(&typed);
 		wb_units_release(&value);
 		return error;
 	}
-
-	/* A number input takes only what can make a number. */
-	number = form_number(element);
-	if (number)
-		form_number_keep(&rest, caret, &typed);
-
-	/* No more than maxlength leaves room for. */
-	limit = form_limit(element);
-	room = 0;
-	if (rest.length < limit)
-		room = limit - rest.length;
-	if (typed.length > room)
-		typed.length = room;
-	wb_units_release(&rest);
 
 	/* Nothing to put in and nothing selected is no change, and no input. */
 	if (typed.length == 0 && end == caret) {
@@ -3580,6 +3536,117 @@ form_insert(
 	return 0;
 }
 
+/*
+ * Leaves in typed what a control takes of it in place of the units from start
+ * to end of value: a single-line field takes no line break, a number input
+ * only what can make a number, and no control more than its maxlength leaves
+ * room for.
+ */
+static int
+form_fit(
+	struct dom_element *element,
+	const struct wb_units *value,
+	size_t start,
+	size_t end,
+	struct wb_units *typed)
+{
+	struct wb_units rest;
+	size_t limit;
+	size_t room;
+	size_t index;
+	size_t kept;
+	int single_line;
+	int number;
+	int kind;
+	int error;
+
+	/* A textarea keeps the line breaks; another field drops them. */
+	single_line = 1;
+	kind = dom_control_kind(element);
+	if (kind == DOM_CONTROL_TEXTAREA)
+		single_line = 0;
+	kept = 0;
+	for (index = 0; index < typed->length; index++) {
+		if (single_line && typed->data[index] == 0x0aU)
+			continue;
+		if (single_line && typed->data[index] == 0x0dU)
+			continue;
+		typed->data[kept] = typed->data[index];
+		kept++;
+	}
+
+	/* The text is as long as what was kept. */
+	typed->length = kept;
+
+	/* What the value keeps once the replaced part is gone, which the new text is counted against. */
+	wb_units_init(&rest);
+	error = 0;
+	if (start > 0)
+		error = wb_units_append(&rest, value->data, start);
+	if (error == 0 && value->length > end)
+		error = wb_units_append(&rest, value->data + end, value->length - end);
+	if (error != 0) {
+		wb_units_release(&rest);
+		return error;
+	}
+
+	/* A number input takes only what can make a number. */
+	number = form_number(element);
+	if (number)
+		form_number_keep(&rest, start, typed);
+
+	/* No more than maxlength leaves room for. */
+	limit = form_limit(element);
+	room = 0;
+	if (rest.length < limit)
+		room = limit - rest.length;
+	if (typed->length > room)
+		typed->length = room;
+	wb_units_release(&rest);
+
+	/* Succeeded: typed holds what goes in. */
+	return 0;
+}
+
+/*
+ * Puts data in place of the units from start to end of a control's value (value
+ * holds the value as it is, and is changed here), the caret after what went in.
+ */
+static int
+form_splice(
+	struct dom_element *element,
+	struct wb_units *value,
+	size_t start,
+	size_t end,
+	const uint16_t *data,
+	size_t length)
+{
+	size_t kept;
+	int error;
+
+	/* The new value: the part before, data, the part after. */
+	kept = value->length - (end - start);
+	error = 0;
+	if (length > end - start)
+		error = wb_units_reserve(value, length - (end - start));
+	if (error != 0)
+		return error;
+	if (value->length > end)
+		memmove(value->data + start + length, value->data + end, (value->length - end) * sizeof(uint16_t));
+	if (length > 0)
+		memcpy(value->data + start, data, length * sizeof(uint16_t));
+	value->length = kept + length;
+
+	/* The control takes it (which puts the caret at the end), and the caret goes after what went in. */
+	error = dom_control_set_value(element, value->data, value->length);
+	if (error != 0)
+		return error;
+	dom_control_collapse(element->control, start + length);
+
+	/* Succeeded: the control holds the value. */
+	return 0;
+}
+
 /* Inserts one text chunk into a text control for execCommand('insertText'). */
 static int
 form_exec_insert_chunk(
@@ -3593,15 +3660,11 @@ form_exec_insert_chunk(
 	struct dom_control *control;
 	struct wb_units value;
 	struct wb_units typed;
-	struct wb_units rest;
-	size_t limit;
-	size_t room;
 	size_t caret;
 	size_t end;
 	size_t inserted;
 	const uint16_t *event_data;
 	int backward;
-	int number;
 	int error;
 
 	/* Copies the chunk into a mutable buffer for filtering and truncation. */
@@ -3627,31 +3690,13 @@ form_exec_insert_chunk(
 	}
 	dom_control_selection(control, value.length, &caret, &end, &backward);
 
-	/* What the value keeps once the selection is gone, which the new text is counted against. */
-	wb_units_init(&rest);
-	error = 0;
-	if (caret > 0)
-		error = wb_units_append(&rest, value.data, caret);
-	if (error == 0 && value.length > end)
-		error = wb_units_append(&rest, value.data + end, value.length - end);
+	/* Applies number-input filtering and maxlength truncation. */
+	error = form_fit(element, &value, caret, end, &typed);
 	if (error != 0) {
-		wb_units_release(&rest);
 		wb_units_release(&typed);
 		wb_units_release(&value);
 		return error;
 	}
-
-	/* Applies number-input filtering and maxlength truncation. */
-	number = form_number(element);
-	if (number)
-		form_number_keep(&rest, caret, &typed);
-	limit = form_limit(element);
-	room = 0;
-	if (rest.length < limit)
-		room = limit - rest.length;
-	if (typed.length > room)
-		typed.length = room;
-	wb_units_release(&rest);
 
 	/* Skips mutation and input event when nothing is inserted and nothing was selected. */
 	if (typed.length == 0 && end == caret) {
@@ -4967,28 +5012,13 @@ form_replace(
 		}
 	}
 
-	/* The new value: the part before, data, the part after. */
+	/* The new value goes into the control, the caret after what went in. */
 	kept = value->length - (end - start);
-	error = 0;
-	if (length > end - start)
-		error = wb_units_reserve(value, length - (end - start));
+	error = form_splice(element, value, start, end, data, length);
 	if (error != 0) {
 		wb_units_release(&removed);
 		return error;
 	}
-	if (value->length > end)
-		memmove(value->data + start + length, value->data + end, (value->length - end) * sizeof(uint16_t));
-	if (length > 0)
-		memcpy(value->data + start, data, length * sizeof(uint16_t));
-	value->length = kept + length;
-
-	/* The control takes it (which puts the caret at the end), and the caret goes after what went in. */
-	error = dom_control_set_value(element, value->data, value->length);
-	if (error != 0) {
-		wb_units_release(&removed);
-		return error;
-	}
-	dom_control_collapse(control, start + length);
 
 	/* What went in, as the control keeps it (a textarea's line breaks are all made line feeds). */
 	inserted = 0;
