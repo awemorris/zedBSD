@@ -53,9 +53,11 @@ static bool convert_code_is_symbol(uint32_t code);
 static uint32_t convert_code_lexeme(uint32_t code);
 static uint32_t convert_unit_code(const struct ja_text *text, size_t unit);
 static bool convert_unit_is_mark(const struct ja_text *text, size_t unit);
-static bool convert_range_has_mark(const struct ja_text *text, size_t start, size_t end);
 static uint32_t convert_last_code(const char *text, size_t length);
 static bool convert_has_unique_choice(const struct ja_span *dict_spans, size_t o_from, size_t o_to, const struct ja_span *table_spans, size_t n_from, size_t n_to);
+static const struct ja_user_entry *convert_recall(const struct ja_core *core, const struct ja_text *text, size_t start, size_t end, const char *clause, bool resized);
+static size_t convert_recall_end(const struct ja_core *core, const struct ja_text *text, const struct ja_convert_walk *walk, const char *clause);
+static uint32_t convert_span_right(const struct ja_span *spans, size_t count, size_t index);
 static bool convert_is_kana_copy(const struct ja_text *text, size_t start, size_t end, const char *candidate, size_t length);
 static size_t convert_build_katakana(const struct ja_text *text, size_t start, size_t end, char *out, size_t size);
 static size_t convert_build_half(const struct ja_text *text, size_t start, size_t end, char *out, size_t size);
@@ -369,7 +371,7 @@ ja_convert_choose_spans(
 		/* Checks whether one dictionary span covers an unbroken piece between sentence boundaries. */
 		whole_piece = false;
 		if (o_to - o_from == 1U) {
-			has_mark = convert_range_has_mark(text, range_start, range_end);
+			has_mark = ja_convert_range_has_mark(text, range_start, range_end);
 
 			/* A range containing a sentence-ending mark is not one unbroken piece. */
 			if (!has_mark) {
@@ -496,6 +498,10 @@ ja_convert_candidates(
 	struct ja_segment *work;
 	const struct ja_user *chosen;
 	const struct ja_user_entry *learned;
+	const struct ja_user_entry *recalled;
+	const struct ja_user_entry *recalled_resized;
+	const char *clause;
+	const char *recalled_text;
 	const char *span_bytes;
 	const char *candidate;
 	char tails[CONVERT_TAILS_MAX][IME_CANDIDATE_MAX];
@@ -504,6 +510,7 @@ ja_convert_candidates(
 	struct ja_candidate_words flipped_words;
 	size_t tail_lengths[CONVERT_TAILS_MAX];
 	size_t tail_count;
+	size_t recalled_length;
 	size_t span_length;
 	size_t half_length;
 	size_t candidate_length;
@@ -584,6 +591,27 @@ ja_convert_candidates(
 		return;
 	}
 
+	/* Looks up both clause-key forms before calling the lattice and keeps the newer choice. */
+	clause = NULL;
+	if (left != NULL && left->surface != NULL)
+		clause = left->clause;
+
+	recalled = convert_recall(core, text, segment->start, segment->end, clause, false);
+	recalled_resized = convert_recall(core, text, segment->start, segment->end, clause, true);
+	if (recalled_resized != NULL && (recalled == NULL || recalled_resized->stamp > recalled->stamp))
+		recalled = recalled_resized;
+
+	recalled_text = NULL;
+	recalled_length = 0;
+	if (recalled != NULL && recalled->candidate_count != 0U) {
+		recalled_text = recalled->candidates[0];
+		recalled_length = strlen(recalled_text);
+		if (recalled_length == 0U || recalled_length >= IME_CANDIDATE_MAX) {
+			recalled_text = NULL;
+			recalled_length = 0;
+		}
+	}
+
 	/* Lists the lattice's candidates up to limit (which may be zero). */
 	ja_lattice_candidates(convert->lattice,
 			      text,
@@ -604,6 +632,7 @@ ja_convert_candidates(
 
 	/* Stops early when only candidate 0 is needed and nothing later can displace it. */
 	if (limit == 1U &&
+	    recalled_length == 0U &&
 	    segment->candidate_count != 0U &&
 	    ((source == JA_SPAN_TABLE && segment->words[0].content_known) ||
 	     (source == JA_SPAN_EVERYDAY && segment->words[0].user_choice)))
@@ -653,6 +682,10 @@ ja_convert_candidates(
 		candidate_length = strlen(candidate);
 		convert_place_candidate(convert->lattice, text, segment, candidate, candidate_length, 0U);
 	}
+
+	/* Places a recalled clause-key choice ahead of both the lattice and the everyday candidate. */
+	if (recalled_length != 0U)
+		convert_place_candidate(convert->lattice, text, segment, recalled_text, recalled_length, 0U);
 
 	/* Stops early when only candidate 0 is needed and index 0 is already settled. */
 	if (limit == 1U && segment->candidate_count != 0U) {
@@ -966,6 +999,7 @@ ja_convert_left(
 	/* Defaults to the start of a sentence until a prior word is found. */
 	left->lexeme = 0;
 	left->surface = NULL;
+	left->clause = NULL;
 
 	/* At the first segment, takes the word kept from an earlier partial commit. */
 	if (index == 0U) {
@@ -975,6 +1009,8 @@ ja_convert_left(
 		    core->left.surface[0] != '\0') {
 			left->lexeme = core->left.lexeme;
 			left->surface = core->left.surface;
+			if (core->left.clause[0] != '\0')
+				left->clause = core->left.clause;
 		}
 
 		/* Succeeded: gave the word left of the first segment, or the start of a sentence. */
@@ -1020,6 +1056,7 @@ ja_convert_left(
 		buffer[length] = '\0';
 		left->lexeme = lexeme;
 		left->surface = buffer;
+		left->clause = buffer;
 		return;
 	}
 
@@ -1051,15 +1088,16 @@ ja_convert_left(
 	if (is_mark)
 		return;
 
-	/* Succeeded: exposes the last word of the previous segment's chosen candidate. */
+	/* Succeeded: exposes the last word and full clause of the previous segment's chosen candidate. */
 	left->lexeme = words->last_lexeme;
 	left->surface = candidate + words->last_start;
+	left->clause = candidate;
 }
 
 /*
- * Copies the word left of the next segment from a standalone segment's first
- * candidate into buffer (IME_CANDIDATE_MAX bytes), for keyboard conversion
- * where one working segment is reused across spans.
+ * Copies the word and clause left of the next segment from a standalone
+ * segment's first candidate into buffer (IME_CANDIDATE_MAX bytes), for
+ * keyboard conversion where one working segment is reused across spans.
  */
 void
 ja_convert_segment_left(
@@ -1072,7 +1110,6 @@ ja_convert_segment_left(
 	const char *candidate;
 	const char *reading;
 	size_t length;
-	size_t tail_length;
 	uint32_t last_code;
 	uint32_t lexeme;
 	bool is_mark;
@@ -1080,6 +1117,7 @@ ja_convert_segment_left(
 	/* Defaults to the start of a sentence until a usable word is copied. */
 	left->lexeme = 0;
 	left->surface = NULL;
+	left->clause = NULL;
 	if (buffer == NULL)
 		return;
 
@@ -1102,6 +1140,7 @@ ja_convert_segment_left(
 		buffer[length] = '\0';
 		left->lexeme = lexeme;
 		left->surface = buffer;
+		left->clause = buffer;
 		return;
 	}
 
@@ -1110,9 +1149,12 @@ ja_convert_segment_left(
 	if (words->last_lexeme == 0U)
 		return;
 
-	/* Copies the last word's writing into the caller's buffer so the segment can be reused. */
+	/* Copies the whole candidate into the caller's buffer so surface and clause both stay valid. */
 	candidate = segment->candidates[0];
 	length = strlen(candidate);
+	if (length == 0U || length >= IME_CANDIDATE_MAX)
+		return;
+
 	if ((size_t)words->last_start >= length)
 		return;
 
@@ -1121,15 +1163,12 @@ ja_convert_segment_left(
 	if (is_mark)
 		return;
 
-	tail_length = length - (size_t)words->last_start;
-	if (tail_length == 0U || tail_length >= IME_CANDIDATE_MAX)
-		return;
-
-	/* Succeeded: exposes the copied last word of candidate 0. */
-	memcpy(buffer, candidate + words->last_start, tail_length);
-	buffer[tail_length] = '\0';
+	/* Succeeded: exposes the copied candidate as clause and its tail as the last word. */
+	memcpy(buffer, candidate, length);
+	buffer[length] = '\0';
 	left->lexeme = words->last_lexeme;
-	left->surface = buffer;
+	left->surface = buffer + words->last_start;
+	left->clause = buffer;
 }
 
 /*
@@ -1183,6 +1222,302 @@ ja_convert_range_all_marks(
 	}
 
 	/* Succeeded: every unit in the range is a sentence-ending mark. */
+	return true;
+}
+
+/*
+ * Tells whether any unit in [start, end) is a sentence-ending mark in the
+ * table's lattice.
+ */
+bool
+ja_convert_range_has_mark(
+	const struct ja_text *text,
+	size_t start,
+	size_t end)
+{
+	size_t unit;
+	bool is_mark;
+
+	/* Checks each unit in the range for a sentence-ending mark. */
+	for (unit = start; unit < end; unit++) {
+		is_mark = convert_unit_is_mark(text, unit);
+		if (is_mark)
+			return true;
+	}
+
+	/* No unit in the range is a sentence-ending mark. */
+	return false;
+}
+
+/*
+ * Writes the trailing bytes appended after a segment's reading in a clause key
+ * into tail (JA_CLAUSE_TAIL_MAX bytes, NUL terminated).
+ *
+ * A resized segment carries a TAB followed by up to JA_CLAUSE_FOLLOW_UNITS
+ * characters from end, stopping at the end of the text or a sentence-ending
+ * mark.  An unresized standalone segment at the start of a sentence carries a
+ * single TAB; every other segment carries an empty tail.
+ */
+void
+ja_convert_clause_tail(
+	const struct ja_text *text,
+	const char *clause,
+	size_t end,
+	bool resized,
+	char *tail)
+{
+	const char *unit_bytes;
+	size_t unit;
+	size_t limit;
+	size_t unit_length;
+	size_t used;
+	bool at_end;
+
+	/* Starts with an empty tail. */
+	tail[0] = '\0';
+
+	/* A resized segment records a TAB and up to two following reading characters before a mark or end. */
+	if (resized) {
+		tail[0] = '\t';
+		used = 1U;
+		limit = end + JA_CLAUSE_FOLLOW_UNITS;
+		if (limit > text->unit_count)
+			limit = text->unit_count;
+
+		/* Copies each following character until a sentence-ending mark or the limit. */
+		for (unit = end; unit < limit; unit++) {
+			at_end = convert_unit_is_mark(text, unit);
+			if (at_end)
+				break;
+
+			unit_bytes = text->bytes + text->offsets[unit];
+			unit_length = text->offsets[unit + 1U] - text->offsets[unit];
+			if (used + unit_length >= JA_CLAUSE_TAIL_MAX)
+				break;
+
+			memcpy(tail + used, unit_bytes, unit_length);
+			used += unit_length;
+		}
+
+		tail[used] = '\0';
+		return;
+	}
+
+	/* An unresized segment after another clause needs no standalone marker. */
+	if (clause != NULL)
+		return;
+
+	/* At the start of a sentence, marks a single-segment piece ending at input end or a mark. */
+	at_end = true;
+	if (end < text->unit_count)
+		at_end = convert_unit_is_mark(text, end);
+
+	if (at_end) {
+		tail[0] = '\t';
+		tail[1] = '\0';
+	}
+}
+
+/*
+ * Builds a clause key into key (IME_CANDIDATE_MAX bytes) and stores its byte
+ * length in *length.
+ *
+ * A NULL clause stands for the start of a sentence ("^").  Returns false when
+ * the reading is empty, clause or reading contains a TAB, or the assembled key
+ * does not fit in IME_CANDIDATE_MAX bytes including the terminating NUL.
+ */
+bool
+ja_convert_clause_key(
+	const char *clause,
+	const char *reading,
+	size_t reading_length,
+	bool resized,
+	const char *tail,
+	char *key,
+	size_t *length)
+{
+	const char *left_text;
+	const char *tab;
+	size_t left_length;
+	size_t tab_count;
+	size_t tail_length;
+	size_t total;
+	size_t offset;
+
+	/* Rejects an empty reading or one containing a tab separator. */
+	if (reading == NULL || reading_length == 0U)
+		return false;
+
+	tab = memchr(reading, '\t', reading_length);
+	if (tab != NULL)
+		return false;
+
+	/* Uses "^" at the start of a sentence, and rejects an empty or tab-bearing clause string. */
+	if (clause == NULL) {
+		left_text = "^";
+		left_length = 1U;
+	} else {
+		left_text = clause;
+		left_length = strlen(left_text);
+		if (left_length == 0U)
+			return false;
+
+		tab = memchr(left_text, '\t', left_length);
+		if (tab != NULL)
+			return false;
+	}
+
+	/* Measures the separator tabs and optional tail and verifies the whole key fits. */
+	tab_count = 2U;
+	if (resized)
+		tab_count = 3U;
+
+	tail_length = 0U;
+	if (tail != NULL)
+		tail_length = strlen(tail);
+
+	if (left_length >= IME_CANDIDATE_MAX ||
+	    reading_length >= IME_CANDIDATE_MAX ||
+	    tail_length >= IME_CANDIDATE_MAX)
+		return false;
+
+	total = left_length + tab_count + reading_length + tail_length;
+	if (total >= IME_CANDIDATE_MAX)
+		return false;
+
+	/* Writes the left clause, separator tabs, reading, and tail into key. */
+	offset = 0U;
+	memcpy(key + offset, left_text, left_length);
+	offset += left_length;
+	memset(key + offset, '\t', tab_count);
+	offset += tab_count;
+	memcpy(key + offset, reading, reading_length);
+	offset += reading_length;
+	if (tail_length != 0U) {
+		memcpy(key + offset, tail, tail_length);
+		offset += tail_length;
+	}
+
+	key[offset] = '\0';
+	if (length != NULL)
+		*length = offset;
+
+	/* Succeeded: key holds the assembled clause key. */
+	return true;
+}
+
+/*
+ * Initializes a conversion walk beginning at unit start with the full
+ * re-splitting budget.
+ */
+void
+ja_convert_walk_begin(
+	struct ja_convert_walk *walk,
+	size_t start)
+{
+	/* Starts with no buffered spans and the full re-splitting character budget. */
+	walk->count = 0U;
+	walk->next = 0U;
+	walk->start = start;
+	walk->budget = JA_UNITS_MAX;
+}
+
+/*
+ * Advances a conversion walk by one segment, writing the next span and its
+ * right-side word number into span and right.
+ *
+ * Splits the remaining reading when needed, checks whether a learned clause
+ * key overrides the current segment's end, and invalidates the buffered tail
+ * so the next call re-splits from the new boundary when a resized key lands
+ * outside the current split's boundaries.  Returns false when no units remain.
+ */
+bool
+ja_convert_walk_next(
+	struct ja_core *core,
+	const struct ja_text *text,
+	struct ja_convert_walk *walk,
+	const struct ja_left *left,
+	size_t max,
+	struct ja_span *span,
+	uint32_t *right)
+{
+	const char *clause;
+	size_t split_max;
+	size_t recalled_end;
+	size_t remaining;
+	size_t i;
+	bool found_boundary;
+
+	/* Stops when the walk reached the end of the text or no segments may be added. */
+	if (max == 0U || walk->start >= text->unit_count)
+		return false;
+
+	/* Splits the remaining text when no buffered spans are left. */
+	if (walk->next >= walk->count) {
+		split_max = max;
+		if (split_max > JA_UNITS_MAX)
+			split_max = JA_UNITS_MAX;
+
+		walk->count = ja_convert_split(core, text, walk->start, left, walk->spans, split_max);
+		walk->next = 0U;
+		if (walk->count == 0U)
+			return false;
+	}
+
+	/* Resolves the preceding clause string and looks for a learned boundary from walk->start. */
+	clause = NULL;
+	if (left != NULL && left->surface != NULL)
+		clause = left->clause;
+
+	recalled_end = convert_recall_end(core, text, walk, clause);
+
+	/* Keeps the buffered span and its right-side word when no recalled key changes its end. */
+	if (recalled_end == 0U || recalled_end == walk->spans[walk->next].end) {
+		*span = walk->spans[walk->next];
+		*right = convert_span_right(walk->spans, walk->count, walk->next);
+		walk->next++;
+		walk->start = span->end;
+
+		/* Succeeded: returned the next span from the current split. */
+		return true;
+	}
+
+	/* Builds a span ending at the recalled boundary with its own source and right-side word. */
+	memset(span, 0, sizeof(*span));
+	span->start = walk->start;
+	span->end = recalled_end;
+	span->source = (uint8_t)ja_convert_span_source(core, text, walk->start, recalled_end);
+	if (recalled_end >= text->unit_count) {
+		*right = 0U;
+	} else {
+		*right = UINT32_MAX;
+	}
+
+	/* Reuses the remaining buffered spans when recalled_end aligns with an existing boundary. */
+	found_boundary = false;
+	for (i = walk->next; i < walk->count; i++) {
+		if (walk->spans[i].end == recalled_end) {
+			walk->next = i + 1U;
+			found_boundary = true;
+			break;
+		}
+	}
+
+	/* Otherwise spends budget for the remaining units and clears the buffer to re-split next. */
+	if (!found_boundary) {
+		remaining = text->unit_count - recalled_end;
+		if (remaining <= walk->budget) {
+			walk->budget -= remaining;
+		} else {
+			walk->budget = 0U;
+		}
+		walk->count = 0U;
+		walk->next = 0U;
+	}
+
+	walk->start = recalled_end;
+
+	/* Succeeded: returned the recalled span. */
 	return true;
 }
 
@@ -1298,29 +1633,6 @@ convert_unit_is_mark(
 }
 
 /*
- * Tells whether any unit in [start, end) is a sentence-ending mark.
- */
-static bool
-convert_range_has_mark(
-	const struct ja_text *text,
-	size_t start,
-	size_t end)
-{
-	size_t unit;
-	bool is_mark;
-
-	/* Checks each unit in the range for a sentence-ending mark. */
-	for (unit = start; unit < end; unit++) {
-		is_mark = convert_unit_is_mark(text, unit);
-		if (is_mark)
-			return true;
-	}
-
-	/* No unit in the range is a sentence-ending mark. */
-	return false;
-}
-
-/*
  * Decodes the last UTF-8 code point in a byte range.
  */
 static uint32_t
@@ -1384,6 +1696,168 @@ convert_has_unique_choice(
 
 	/* No table user_choice span introduced a boundary absent from the dictionary split. */
 	return false;
+}
+
+/*
+ * Looks up one clause key form for [start, end) after clause in chosen_words.
+ */
+static const struct ja_user_entry *
+convert_recall(
+	const struct ja_core *core,
+	const struct ja_text *text,
+	size_t start,
+	size_t end,
+	const char *clause,
+	bool resized)
+{
+	const struct ja_user_entry *entry;
+	const char *reading;
+	char tail[JA_CLAUSE_TAIL_MAX];
+	char key[IME_CANDIDATE_MAX];
+	size_t reading_length;
+	size_t key_length;
+	bool has_mark;
+	bool built;
+
+	/* Requires an open table and a non-empty learning dictionary. */
+	if (core->convert == NULL || core->chosen_words.slots == NULL || core->chosen_words.entry_count == 0U)
+		return NULL;
+
+	/* Guards against an empty or out-of-range span. */
+	if (start >= end || end > text->unit_count)
+		return NULL;
+
+	/* Clause keys never span a sentence-ending mark. */
+	has_mark = ja_convert_range_has_mark(text, start, end);
+	if (has_mark)
+		return NULL;
+
+	/* Builds the tail and full clause key for this span. */
+	ja_convert_clause_tail(text, clause, end, resized, tail);
+	reading = text->bytes + text->offsets[start];
+	reading_length = text->offsets[end] - text->offsets[start];
+	built = ja_convert_clause_key(clause, reading, reading_length, resized, tail, key, &key_length);
+	if (!built)
+		return NULL;
+
+	/* Looks up the assembled key in the learning dictionary. */
+	entry = ja_user_find(&core->chosen_words, key, key_length);
+	if (entry == NULL || entry->candidate_count == 0U)
+		return NULL;
+
+	/* Succeeded: found a recalled clause entry. */
+	return entry;
+}
+
+/*
+ * Finds the end unit of the newest learned clause key starting at walk->start,
+ * returning 0 when none applies.
+ */
+static size_t
+convert_recall_end(
+	const struct ja_core *core,
+	const struct ja_text *text,
+	const struct ja_convert_walk *walk,
+	const char *clause)
+{
+	const struct ja_user_entry *plain_entry;
+	const struct ja_user_entry *resized_entry;
+	const struct ja_user_entry *best_entry;
+	const char *reading;
+	char tail[JA_CLAUSE_TAIL_MAX];
+	char key[IME_CANDIDATE_MAX];
+	size_t reading_length;
+	size_t key_length;
+	size_t span_index;
+	size_t end;
+	size_t best_end;
+	uint64_t best_stamp;
+	bool is_mark;
+	bool fits;
+	bool on_boundary;
+	bool can_resized;
+
+	/* Requires an open table and at least one entry in chosen_words. */
+	if (core->convert == NULL || core->chosen_words.slots == NULL || core->chosen_words.entry_count == 0U)
+		return 0U;
+
+	/* Scans candidate end positions one character at a time from walk->start. */
+	span_index = walk->next;
+	best_end = 0U;
+	best_stamp = 0U;
+	for (end = walk->start + 1U; end <= text->unit_count; end++) {
+		/* Stops as soon as a sentence-ending mark enters the span. */
+		is_mark = convert_unit_is_mark(text, end - 1U);
+		if (is_mark)
+			break;
+
+		/* Stops when even the shorter unresized key can no longer fit. */
+		ja_convert_clause_tail(text, clause, end, false, tail);
+		reading = text->bytes + text->offsets[walk->start];
+		reading_length = text->offsets[end] - text->offsets[walk->start];
+		fits = ja_convert_clause_key(clause, reading, reading_length, false, tail, key, &key_length);
+		if (!fits)
+			break;
+
+		/* Advances the span cursor to test whether end sits on a current split boundary. */
+		while (span_index < walk->count && walk->spans[span_index].end < end)
+			span_index++;
+
+		on_boundary = false;
+		if (span_index < walk->count && walk->spans[span_index].end == end)
+			on_boundary = true;
+
+		/* Looks up the unresized form only on existing boundaries. */
+		plain_entry = NULL;
+		if (on_boundary)
+			plain_entry = ja_user_find(&core->chosen_words, key, key_length);
+
+		/* Looks up the resized form on boundaries or while re-splitting budget suffices. */
+		can_resized = false;
+		if (on_boundary || text->unit_count - end <= walk->budget)
+			can_resized = true;
+
+		resized_entry = NULL;
+		if (can_resized)
+			resized_entry = convert_recall(core, text, walk->start, end, clause, true);
+
+		/* Picks the newer of the two forms as this end position's candidate. */
+		best_entry = plain_entry;
+		if (resized_entry != NULL && (best_entry == NULL || resized_entry->stamp > best_entry->stamp))
+			best_entry = resized_entry;
+
+		/* Keeps the end position whose representative entry has the newest stamp. */
+		if (best_entry != NULL && (best_end == 0U || best_entry->stamp > best_stamp)) {
+			best_end = end;
+			best_stamp = best_entry->stamp;
+		}
+	}
+
+	/* Succeeded: reports the newest recalled end, or 0 when none matched. */
+	return best_end;
+}
+
+/*
+ * Gives the right-side word number for span index in a split of count spans.
+ */
+static uint32_t
+convert_span_right(
+	const struct ja_span *spans,
+	size_t count,
+	size_t index)
+{
+	/* The last span closes the sentence. */
+	if (index + 1U >= count)
+		return 0U;
+
+	/* Adjacent table spans pass the next span's first word when known. */
+	if (spans[index].source == JA_SPAN_TABLE &&
+	    spans[index + 1U].source == JA_SPAN_TABLE &&
+	    spans[index + 1U].first_lexeme != 0U)
+		return spans[index + 1U].first_lexeme;
+
+	/* Otherwise leaves the right-side word undecided. */
+	return UINT32_MAX;
 }
 
 /*
@@ -1734,7 +2208,10 @@ convert_place_candidate(
 		return;
 	}
 
-	/* Appends at the back, describes before moving, then shifts into target_pos. */
+	/* Appends at the back (freeing the last slot when full), describes, then shifts into target_pos. */
+	if (segment->candidate_count >= IME_CANDIDATES_MAX && target_pos < IME_CANDIDATES_MAX)
+		segment->candidate_count = IME_CANDIDATES_MAX - 1U;
+
 	before = segment->candidate_count;
 	added = ja_segment_add_candidate(segment, candidate, length);
 	if (!added || segment->candidate_count <= before)

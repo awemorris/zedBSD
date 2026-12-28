@@ -55,6 +55,10 @@
 #define JA_UNDO_MAX		8U
 #define JA_UNDO_LEFT_MAX	(IME_TEXT_MAX + IME_CANDIDATE_MAX + JA_UNITS_MAX)
 
+/* The characters of the reading after a resized segment that its key holds, and the room for a TAB, them and the NUL. */
+#define JA_CLAUSE_FOLLOW_UNITS	2U
+#define JA_CLAUSE_TAIL_MAX	(JA_CLAUSE_FOLLOW_UNITS * 4U + 2U)
+
 /*
  * The numbers every table of words gives the same meaning: the word that
  * stands for one the table does not have, the fixed words for a number and
@@ -316,6 +320,8 @@ struct ja_segment {
 	bool unchosen;
 	/* Whether the user changed this segment's candidate, form, or boundary since it was made. */
 	bool chosen;
+	/* Whether the user changed this segment's boundary since it was made. */
+	bool resized;
 };
 
 /*
@@ -344,23 +350,39 @@ struct ja_span {
 };
 
 /*
- * The word left of a range that is converted: its number, and its writing for
- * the user's own choices.  A NULL writing is the start of a sentence, and the
- * number is then 0.
+ * The context left of a range that is converted: the last word's number and
+ * writing for the lattice, and the whole preceding segment's writing for
+ * clause-key learning.  A NULL surface is the start of a sentence, and both
+ * lexeme (0) and clause (NULL) are then empty.
  */
 struct ja_left {
 	uint32_t lexeme;
 	const char *surface;
+	const char *clause;
 };
 
 /*
- * The word left of the first segment, kept after a part of the composition
+ * The context left of the first segment, kept after a part of the composition
  * was committed and cleared when the composition ends.
  */
 struct ja_core_left {
 	bool present;
 	uint32_t lexeme;
 	char surface[IME_CANDIDATE_MAX];
+	char clause[IME_CANDIDATE_MAX];
+};
+
+/*
+ * State of a left-to-right walk over a split that recalls learned clause
+ * boundaries and re-splits the remainder when a resized boundary is recalled
+ * outside the current split's boundaries.
+ */
+struct ja_convert_walk {
+	struct ja_span spans[JA_UNITS_MAX];
+	size_t count;	/* how many of spans are filled */
+	size_t next;	/* the span to use next */
+	size_t start;	/* where the next segment begins */
+	size_t budget;	/* how many characters may still be split again */
 };
 
 /* The lattice of one table of words and its working memory; only ja-lattice.c sees inside. */
@@ -465,11 +487,13 @@ struct ja_undo_segment {
 	bool reading;
 	bool unchosen;
 	bool chosen;
+	bool resized;
 	bool learned_chosen;
 	uint8_t content_bytes;
 	uint8_t content_units;
 	uint16_t left_at;
 	uint16_t left_length;
+	char key_tail[JA_CLAUSE_TAIL_MAX];
 	struct ja_user_change change;
 	struct ja_user_change left_change;
 };
@@ -675,6 +699,11 @@ void ja_convert_left(const struct ja_core *core, size_t index, struct ja_left *l
 void ja_convert_segment_left(const struct ja_text *text, const struct ja_segment *segment, struct ja_left *left, char *buffer);
 uint32_t ja_convert_text_lexeme(const char *text, size_t length);
 bool ja_convert_range_all_marks(const struct ja_text *text, size_t start, size_t end);
+bool ja_convert_range_has_mark(const struct ja_text *text, size_t start, size_t end);
+void ja_convert_clause_tail(const struct ja_text *text, const char *clause, size_t end, bool resized, char *tail);
+bool ja_convert_clause_key(const char *clause, const char *reading, size_t reading_length, bool resized, const char *tail, char *key, size_t *length);
+void ja_convert_walk_begin(struct ja_convert_walk *walk, size_t start);
+bool ja_convert_walk_next(struct ja_core *core, const struct ja_text *text, struct ja_convert_walk *walk, const struct ja_left *left, size_t max, struct ja_span *span, uint32_t *right);
 
 /* ja-engine.c */
 int ja_core_open(struct ja_core *core, const struct ja_config *config);
