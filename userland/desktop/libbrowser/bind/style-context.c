@@ -286,6 +286,13 @@ bind_style_context_engine(
 		window->style_context = context;
 		style_context_told(old, why, started);
 
+		/* The retired engine, which a layout may still hold, computes without the window's transitions from now on. */
+		if (old != NULL) {
+			css_engine_set_restyling(old->engine, NULL, NULL);
+			css_engine_set_marks(old->engine, 0);
+			css_engine_set_motions(old->engine, NULL);
+		}
+
 		/*
 		 * A Document other than the retired one's starts with no transitions or animations.  Otherwise what runs goes on,
 		 * and the new engine's styles change from those the last layout was made of (the retired cascade's, or the one it
@@ -294,9 +301,6 @@ bind_style_context_engine(
 		if (old != NULL && old->document != window->document) {
 			bind_window_motions_release(window);
 		} else if (old != NULL) {
-			css_engine_set_restyling(old->engine, NULL, NULL);
-			css_engine_set_marks(old->engine, 0);
-			css_engine_set_motions(old->engine, NULL);
 			if (old->previous != NULL) {
 				context->previous = old->previous;
 				old->previous = NULL;
