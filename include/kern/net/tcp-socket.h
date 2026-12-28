@@ -820,7 +820,9 @@ struct tcp_socket {
 	 * with SACK (prr_on): the flight when it started (RecoverFS), the
 	 * bytes the peer has delivered since and the bytes sent since, and
 	 * prr_pipe, the bytes in the network after the last acknowledgement
-	 * plus what went since (the window the output compares against).
+	 * plus what went since (the window the output compares against).  cwnd
+	 * less prr_pipe is what was allowed and has not gone, which the next
+	 * acknowledgement keeps.
 	 */
 	unsigned prr_on;
 	/* The bytes of the segments sent that the peer has SACKed (kept with the marks). */

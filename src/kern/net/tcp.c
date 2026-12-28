@@ -19770,6 +19770,9 @@ tcp_recovery_enter_locked(
 		endpoint->tcp.prr_delivered = 0;
 		endpoint->tcp.prr_out = 0;
 		endpoint->tcp.prr_pipe = tcp_sack_pipe_locked(endpoint);
+
+		/* Nothing is allowed yet: the PRR step of an acknowledgement allows it. */
+		endpoint->tcp.cwnd = endpoint->tcp.prr_pipe;
 	}
 
 	/* The recovery ends when everything sent so far is acknowledged. */
@@ -20230,8 +20233,13 @@ tcp_rack_timer_locked(
 		return 0;
 
 	/* A recovery for them, unless one runs. */
-	if (endpoint->tcp.recovery == 0)
+	if (endpoint->tcp.recovery == 0) {
 		tcp_recovery_enter_locked(endpoint, 0);
+
+		/* No acknowledgement runs PRR here: the window is the threshold, so that the lost ones go now. */
+		if (endpoint->tcp.prr_on != 0 && endpoint->tcp.cwnd < endpoint->tcp.ssthresh)
+			endpoint->tcp.cwnd = endpoint->tcp.ssthresh;
+	}
 
 	/* No new data passes the lost ones before they are resent. */
 	endpoint->tcp.resend_waits = TCP_RESEND_WAITS_WINDOW;
@@ -20300,8 +20308,11 @@ tcp_sack_pipe_locked(
 
 /*
  * Takes an acknowledgement within a recovery into PRR (RFC 6937, PRR-SSRB):
- * the bytes it delivered, then the window for what may go now, pipe plus
- * sndcnt.  The caller holds the socket lock.
+ * the bytes it delivered, then the window for what may go now.  What an
+ * earlier acknowledgement allowed and has not gone yet (cwnd less prr_pipe)
+ * counts as sent and in the network, so what is allowed does not depend on
+ * whether anything went between two acknowledgements.  The caller holds the
+ * socket lock.
  */
 static void
 tcp_prr_ack_locked(
@@ -20311,13 +20322,23 @@ tcp_prr_ack_locked(
 	uint64_t share;
 	int64_t sndcnt;
 	int64_t limit;
+	int64_t out;
+	uint32_t credit;
+	uint32_t in_network;
 	uint32_t pipe;
 	uint32_t mss;
 	uint32_t ssthresh;
 
-	/* The delivered bytes, and what is in the network now. */
+	/* What was allowed and has not gone: the window above what is counted in the network. */
+	credit = 0;
+	if (endpoint->tcp.cwnd > endpoint->tcp.prr_pipe)
+		credit = endpoint->tcp.cwnd - endpoint->tcp.prr_pipe;
+
+	/* The delivered bytes, what is in the network now, and both pipe and what went with the credit. */
 	endpoint->tcp.prr_delivered += delivered;
-	pipe = tcp_sack_pipe_locked(endpoint);
+	in_network = tcp_sack_pipe_locked(endpoint);
+	pipe = in_network + credit;
+	out = (int64_t)endpoint->tcp.prr_out + (int64_t)credit;
 	mss = tcp_segment_size_locked(endpoint);
 	ssthresh = endpoint->tcp.ssthresh;
 
@@ -20330,10 +20351,10 @@ tcp_prr_ack_locked(
 		}
 
 		/* What may go is the share, less what already went. */
-		sndcnt = (int64_t)share - (int64_t)endpoint->tcp.prr_out;
+		sndcnt = (int64_t)share - out;
 	} else {
 		/* At or below it: slow start up to it, no faster than the deliveries (SSRB). */
-		limit = (int64_t)endpoint->tcp.prr_delivered - (int64_t)endpoint->tcp.prr_out;
+		limit = (int64_t)endpoint->tcp.prr_delivered - out;
 		if (limit < (int64_t)delivered)
 			limit = (int64_t)delivered;
 
@@ -20348,8 +20369,8 @@ tcp_prr_ack_locked(
 	if (sndcnt < 0)
 		sndcnt = 0;
 
-	/* The window for the output: what is in the network and what may join it. */
-	endpoint->tcp.prr_pipe = pipe;
+	/* The window for the output: what is in the network, the credit and what may join them. */
+	endpoint->tcp.prr_pipe = in_network;
 	endpoint->tcp.cwnd = pipe + (uint32_t)sndcnt;
 }
 
@@ -21343,6 +21364,9 @@ tcp_ecn_react_locked(
 		endpoint->tcp.prr_delivered = 0;
 		endpoint->tcp.prr_out = 0;
 		endpoint->tcp.prr_pipe = tcp_sack_pipe_locked(endpoint);
+
+		/* Nothing is allowed yet: the PRR step of this acknowledgement allows it. */
+		endpoint->tcp.cwnd = endpoint->tcp.prr_pipe;
 	}
 
 	/* Succeeded: the window is cut. */
