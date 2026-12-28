@@ -4252,6 +4252,8 @@ frame_load_inline(
 	int empty;
 	int failed;
 	int written;
+	int blocking;
+	int kept;
 	int canceled;
 	int error;
 
@@ -4352,6 +4354,10 @@ frame_load_inline(
 		 * the script that wrote it does not wait for the network.
 		 */
 		if (written) {
+			/* The sheets before it start loading beside it. */
+			error = page_sheets_frame_blocking(page, window->document, &blocking);
+			if (error != 0)
+				return error;
 			error = page_script_prepare_external(page, window, script, source, PAGE_SCRIPT_BLOCKING);
 			if (error == 0)
 				html_parser_block(window->document_parser);
@@ -4378,6 +4384,21 @@ frame_load_inline(
 		if (error == ENOMEM)
 			return error;
 		return 0;
+	}
+
+	/* A written document's parser stops at an inline script while a sheet before it is on its way. */
+	if (written && window->host.context != NULL && !frame_load_script_empty(script, source)) {
+		error = page_sheets_frame_blocking(window->host.context, window->document, &blocking);
+		if (error != 0)
+			return error;
+		if (blocking) {
+			error = page_script_prepare_inline(window->host.context, window, script, line, column, &kept);
+			if (error != 0)
+				return error;
+			if (kept)
+				html_parser_block(window->document_parser);
+			return 0;
+		}
 	}
 
 	/* The shared hook preserves document.write insertion and ordinary child globals. */

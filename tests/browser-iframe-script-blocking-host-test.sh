@@ -1,0 +1,393 @@
+#!/bin/sh
+# Checks on the Linux host that the scripts of an iframe's document wait for the
+# style sheets before them, without stopping the page's thread, with the frames
+# on the page's thread and on their own (--threads).  The frames are written
+# into with document.write.  A parser-inserted classic script runs once the
+# sheets of the parser's link and style elements before it are in (not those of
+# other media, alternate ones or ones a script linked); what the parent does
+# meanwhile (write, open, close, stop, removing the sheet, the script or the
+# frame) acts as on the parser's own wait.  The lines follow Chromium 156 and
+# the HTML standard, leaving out the times and the order of DOMContentLoaded
+# against document.close() in a written document, and telling only loading (l)
+# from parsed (p) for the readyState.  /blocked tells that close() returned with
+# the document still loading; STALL (checked with --threads) that a 10 ms timer
+# of the parent was held for 200 ms or more.
+# Last line: browser-iframe-script-blocking-host-test: PASS or FAIL.
+#   BROWSER=path/to/browser sh tests/browser-iframe-script-blocking-host-test.sh [WORK_DIR]
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+cd "$(dirname -- "$0")/.."
+root=$(pwd)
+browser=${BROWSER:-$root/build/browser-linux/bin/browser}
+work=${1:-$root/build/tmp/browser-iframe-script-blocking}
+[ -x "$browser" ] || { echo "browser-iframe-script-blocking-host-test: FAIL (build)"; exit 1; }
+mkdir -p "$work" || exit 1
+server=
+failed=0
+
+# Stops the web server this script started (only its own process).
+cleanup() {
+	if [ -n "$server" ]; then
+		kill "$server" 2>/dev/null
+		wait "$server" 2>/dev/null
+	fi
+}
+trap cleanup EXIT
+
+# The server: the pages, the scripts and sheets they name, and a delay a query asks for.
+: > "$work/port"
+/usr/bin/python3 -I - "$work/port" 2> "$work/server.log" <<'PY' &
+import http.server
+import re
+import sys
+import time
+import urllib.parse
+
+PORT_FILE = sys.argv[1]
+
+# What the pages share: the log, the events a frame tells and the pieces of the documents written into it.
+COMMON = r"""<!DOCTYPE html><meta charset=utf-8><body><script>
+var L = (...a) => console.log(a.map(String).join(' '));
+var wait = ms => new Promise(r => setTimeout(r, ms));
+var ev = [];
+// An event of a frame: the value of --v there, loading (l) or parsed (p), the paragraph after the script and no current script.
+function E(w, n) {
+  var d = w.document;
+  ev.push(n + '(' + (w.getComputedStyle(d.documentElement).getPropertyValue('--v').trim() || '-') + ',' +
+    (d.readyState[0] == 'l' ? 'l' : 'p') + (d.getElementById('after') ? ',after' : '') + (d.currentScript ? '' : ',nocur') + ')');
+}
+function hook(w) {
+  w.document.addEventListener('DOMContentLoaded', () => E(w, 'DCL'));
+  w.addEventListener('load', () => E(w, 'load'));
+}
+var H = '<script>parent.hook(window)<\/script>';
+var K = (q, a) => '<link rel=stylesheet href="s.css?' + q + '" ' + (a || '') + '>';
+var S = (q, a) => '<script ' + (a || '') + ' src="e.js?' + q + '"><\/script>';
+var I = n => '<script>parent.E(window,"' + n + '")<\/script>';
+var J = c => '<script>' + c + '<\/script>';
+var A = '<p id=after>a';
+var n = 0;
+// A sheet of its own URL: the value it gives --v and how late it comes.
+var u = (ms, v) => 'u=' + (++n) + '&v=' + (v || 1) + '&slow' + ms;
+function text(doc) {
+  if (!doc || !doc.body) return '-';
+  var copy = doc.body.cloneNode(true);
+  copy.querySelectorAll('script').forEach(s => s.remove());
+  return copy.textContent || '-';
+}
+var part = +(location.search.slice(1) || 0), ti = 0;
+// Whether the scenario is of this part of the page, ten a part.
+function mine() { var my = ti++; return !part || (my >= (part - 1) * 10 && my < part * 10); }
+var HOW = ['write'];
+"""
+
+# The sheets before the scripts, one scenario for each way the document comes.
+SHEETS = COMMON + r"""
+async function t(name, mk, o) {
+  o = o || {};
+  if (!mine()) return;
+  for (var how of HOW) {
+    var html = mk();
+    ev = [];
+    var f = document.createElement('iframe');
+    var mx = 0, last, iv;
+    var tick = () => { last = performance.now(); iv = setInterval(() => { var now = performance.now(); mx = Math.max(mx, now - last); last = now; }, 10); };
+    if (how == 'write') {
+      document.body.append(f);
+      await wait(60);
+      ev = [];
+      tick();
+      f.onload = () => ev.push('LOAD');
+      var d = f.contentDocument;
+      d.open();
+      d.write(html);
+      d.close();
+      if (d.readyState == 'loading') ev.push('/blocked');
+    } else {
+      tick();
+      f.onload = () => ev.push('LOAD');
+      if (how == 'srcdoc') f.srcdoc = html;
+      else f.src = 'echo.html?h=' + encodeURIComponent(html);
+      document.body.append(f);
+    }
+    await wait(o.ms || 800);
+    clearInterval(iv);
+    var late = f.contentWindow.getComputedStyle(f.contentDocument.documentElement).getPropertyValue('--v').trim() || '-';
+    L('CHK', name, '[' + how + ']', '|', ev.join(' '), '| late', late);
+    L('STALL', name, '[' + how + ']', mx >= 200 ? 'yes' : 'no');
+    f.onload = null;
+    f.remove();
+    await wait(30);
+  }
+}
+(async () => {
+  await wait(100);
+  await t('link inline', () => H + K(u(300)) + I('a') + A + I('b'));
+  await t('link ext', () => H + K(u(300)) + S('n=1') + A + I('b'));
+  await t('link ext slow', () => H + K(u(200)) + S('n=1&slow400') + A + I('b'), { ms: 1100 });
+  await t('two links', () => H + K(u(200, 1)) + I('a') + K(u(200, 2)) + I('b') + A);
+  await t('import', () => H + '<link rel=stylesheet href="imp.css?u=' + (++n) + '_v=5_slow300">' + I('a') + A);
+  await t('style import', () => H + '<style>@import "s.css?' + u(300, 6) + '";</style>' + I('a') + A);
+  await t('media print', () => H + K(u(300), 'media=print') + I('a') + A);
+  await t('alternate', () => H + K(u(300)).replace('rel=stylesheet', 'rel="alternate stylesheet" title=x') + I('a') + A);
+  await t('404', () => H + K(u(300)).replace('s.css', 'none.css') + I('a') + A);
+  await t('dom link', () => H + J('var l=document.createElement("link");l.rel="stylesheet";l.href="s.css?' + u(300) + '";document.head.append(l)') + I('a') + A);
+  await t('written link', () => H + J('document.write(\'<link rel=stylesheet href="s.css?' + u(300) + '">\')') + I('a') + A);
+  await t('no script', () => H + K(u(300)) + A);
+  await t('async', () => H + K(u(300)) + S('n=1', 'async') + A);
+  await t('ext slow', () => H + S('n=1&slow300') + I('b') + A);
+  await t('body link', () => H + '<p>x' + K(u(300)) + '<p>y' + I('a') + A);
+  await t('empty script', () => H + K(u(300)) + '<script></' + 'script>' + A + J('parent.ev.push("after")'));
+  L('CHK end');
+})();
+</script>"""
+
+# What the parent does while a frame's script waits for a sheet.
+ACTIONS = COMMON + r"""
+async function t(name, mk, o) {
+  o = o || {};
+  if (!mine()) return;
+  for (var how of HOW) {
+    var html = mk();
+    ev = [];
+    var f = document.createElement('iframe');
+    f.onload = () => ev.push('LOAD');
+    if (how == 'write') {
+      document.body.append(f);
+      await wait(60);
+      ev = [];
+      var d = f.contentDocument;
+      d.open();
+      d.write(html);
+      d.close();
+    } else {
+      f.srcdoc = html;
+      document.body.append(f);
+    }
+    if (o.fn) {
+      await wait(100);
+      ev.push('/do');
+      try { await o.fn(f.contentDocument, f.contentWindow, f); } catch (e) { ev.push('throws ' + e.name); }
+    }
+    await wait(o.ms || 700);
+    var doc = f.contentDocument;
+    L('CHK', name, '[' + how + ']', '|', doc ? doc.readyState : '-', '|', ev.join(' '), '|', text(doc));
+    f.onload = null;
+    f.remove();
+    await wait(30);
+  }
+}
+var N = c => '<script nonce=abc>' + c + '<\/script>';
+var CSP = '<meta http-equiv=Content-Security-Policy content="script-src \'nonce-abc\'">';
+(async () => {
+  await wait(100);
+  var waiting = () => H + K(u(300)) + I('a') + A;
+  await t('p writes', waiting, { fn: d => { d.write('<p>new' + I('w')); } });
+  await t('p opens', waiting, { fn: d => { d.open(); d.write(H + '<p>new' + I('w')); d.close(); } });
+  await t('p closes', waiting, { fn: d => { d.close(); } });
+  await t('p stops', waiting, { fn: (d, w) => { w.stop(); } });
+  await t('p removes link', waiting, { fn: d => { d.querySelector('link').remove(); } });
+  await t('p disables link', waiting, { fn: d => { d.querySelector('link').disabled = true; } });
+  await t('p removes script', waiting, { fn: d => { d.querySelectorAll('script')[1].remove(); } });
+  await t('p edits script', waiting, { fn: d => { d.querySelectorAll('script')[1].textContent = 'parent.ev.push("edited")'; } });
+  await t('p moves script', waiting, { fn: d => { d.implementation.createHTMLDocument().body.append(d.querySelectorAll('script')[1]); } });
+  await t('p navigates', waiting, { fn: (d, w, f) => { f.srcdoc = '<p>nav'; } });
+  await t('p removes frame', waiting, { fn: (d, w, f) => { f.remove(); } });
+  await t('p adds link', () => H + K(u(200)) + I('a') + A, { fn: d => { var l = d.createElement('link'); l.rel = 'stylesheet'; l.href = 's.css?' + u(400, 9); d.head.append(l); } });
+  await t('async meanwhile', () => H + S('n=1&w=zzz', 'async') + K(u(300)) + I('a') + A);
+  await t('timer meanwhile', () => H + J('setTimeout(()=>{parent.E(window,"tm");document.write("<p>tw")},100)') + K(u(300)) + I('a') + A);
+  await t('timer alone', () => H + J('setTimeout(()=>{parent.E(window,"tm")},100)') + K(u(300)) + I('a') + A);
+  await t('ext opens slow', () => H + S('n=1&slow100&o=%3Cp%3Eopened') + I('b') + A);
+  await t('inline writes', () => H + K(u(300)) + J('document.write("<i>wr</i>");parent.ev.push("i:"+!!document.querySelector("i"))') + A);
+  await t('csp refused', () => CSP + N('parent.hook(window)') + K(u(300)) + '<script nonce=zz>parent.E(window,"refused")<\/script>' + N('parent.E(window,"b")') + A);
+  await t('csp nonce changed', () => CSP + N('parent.hook(window)') + K(u(300)) + N('parent.E(window,"a")') + A, { fn: d => { var s = d.querySelectorAll('script')[1]; s.setAttribute('nonce', 'zz'); s.nonce = 'zz'; } });
+
+  // A script that waited reports its element and its error's place as one that ran at once does.
+  if (part != 2) { L('CHK end'); return; }
+  var told = [];
+  var W = '<script id=cs>window.onerror=function(m,s,l,c){parent.ev.push("error at "+s+":"+l+":"+c)};parent.ev.push("current "+(document.currentScript&&document.currentScript.id));parent.ev.push("own "+(this===window&&window!==parent));\n\nthrow new Error("x")<\/script>';
+  for (var media of ['print', 'all']) {
+    ev = [];
+    var f = document.createElement('iframe');
+    document.body.append(f);
+    await wait(60);
+    var d = f.contentDocument;
+    d.open();
+    d.write(K(u(200), 'media=' + media) + W + A);
+    d.close();
+    await wait(600);
+    told.push(ev.join(' '));
+    f.remove();
+    await wait(30);
+  }
+  L('CHK where | at once:', told[0].replace(/error at .*/, 'error told'), '| waited the same:', told[0] === told[1]);
+  L('CHK end');
+})();
+</script>"""
+
+# The classic script: its name, its sheet's value and where it ran, and what its query asks it to do.
+E = r"""(function(){var u=new URL(document.currentScript?document.currentScript.src:location.href);var n=u.searchParams.get('n');
+parent.E(window,'E'+n);
+var w=u.searchParams.get('w');if(w)document.write(w);
+var o=u.searchParams.get('o');if(o){document.open();document.write(o);document.close()}
+})();"""
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        path, _, query = self.path.partition("?")
+        delay = re.search("slow([0-9]+)", query)
+        if delay and path not in ("/echo.html", "/imp.css"):
+            time.sleep(int(delay.group(1)) / 1000)
+        kind = "text/html"
+        if path == "/sheets.html":
+            body = SHEETS
+        elif path == "/actions.html":
+            body = ACTIONS
+        elif path == "/echo.html":
+            body = urllib.parse.parse_qs(query)["h"][0]
+        elif path == "/s.css":
+            value = re.search("v=([0-9a-z]+)", query)
+            body = "html{--v:%s} p{width:77px}" % (value.group(1) if value else "1")
+            kind = "text/css"
+        elif path == "/imp.css":
+            body = '@import "s.css?%s";' % query.replace("_", "&")
+            kind = "text/css"
+        elif path == "/e.js":
+            body = E
+            kind = "text/javascript"
+        else:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = body.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", kind + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except OSError:
+            pass
+
+    def log_message(self, *args):
+        pass
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+with open(PORT_FILE, "w") as stream:
+    stream.write("%d\n" % server.server_port)
+server.serve_forever()
+PY
+server=$!
+port=
+for unused in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+	port=$(cat "$work/port")
+	[ -n "$port" ] && break
+	sleep 0.2
+done
+[ -n "$port" ] || { echo "browser-iframe-script-blocking-host-test: FAIL (server)"; exit 1; }
+
+# The lines of the pages (the STALL lines are compared with --threads only, where the frames have their own threads).
+cat > "$work/expected-sheets" <<'EOF'
+CHK link inline [write] | /blocked a(1,l) b(1,l,after) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL link inline [write] no
+CHK link ext [write] | /blocked E1(1,l) b(1,l,after) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL link ext [write] no
+CHK link ext slow [write] | /blocked E1(1,l) b(1,l,after) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL link ext slow [write] no
+CHK two links [write] | /blocked a(1,l) b(2,l) DCL(2,p,after,nocur) load(2,p,after,nocur) LOAD | late 2
+STALL two links [write] no
+CHK import [write] | /blocked a(5,l) DCL(5,p,after,nocur) load(5,p,after,nocur) LOAD | late 5
+STALL import [write] no
+CHK style import [write] | /blocked a(6,l) DCL(6,p,after,nocur) load(6,p,after,nocur) LOAD | late 6
+STALL style import [write] no
+CHK media print [write] | a(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | late -
+STALL media print [write] no
+CHK alternate [write] | a(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | late -
+STALL alternate [write] no
+CHK 404 [write] | /blocked a(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | late -
+STALL 404 [write] no
+CHK dom link [write] | a(-,l) DCL(-,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL dom link [write] no
+CHK written link [write] | /blocked a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL written link [write] no
+CHK no script [write] | DCL(-,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL no script [write] no
+CHK async [write] | DCL(-,p,after,nocur) E1(-,p,after) load(1,p,after,nocur) LOAD | late 1
+STALL async [write] no
+CHK ext slow [write] | /blocked E1(-,l) b(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | late -
+STALL ext slow [write] no
+CHK body link [write] | /blocked a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL body link [write] no
+CHK empty script [write] | /blocked after DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | late 1
+STALL empty script [write] no
+CHK end
+EOF
+cat > "$work/expected-actions" <<'EOF'
+CHK p writes [write] | loading | /do w(-,l) | new
+CHK p opens [write] | complete | /do w(-,l) DCL(-,p,nocur) load(-,p,nocur) LOAD | new
+CHK p closes [write] | complete | /do a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
+CHK p stops [write] | complete | /do | -
+CHK p removes link [write] | complete | /do a(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | a
+CHK p disables link [write] | complete | /do a(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | a
+CHK p removes script [write] | complete | /do a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
+CHK p edits script [write] | complete | /do a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
+CHK p moves script [write] | complete | /do DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
+CHK p navigates [write] | complete | /do LOAD | nav
+CHK p removes frame [write] | - | /do | -
+CHK p adds link [write] | complete | /do a(1,l) DCL(1,p,after,nocur) load(9,p,after,nocur) LOAD | a
+CHK async meanwhile [write] | complete | E1(-,l) a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
+CHK timer meanwhile [write] | loading | tm(-,l,nocur) | tw
+CHK timer alone [write] | complete | tm(-,l,nocur) a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
+CHK ext opens slow [write] | complete | E1(-,l) b(-,l) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | openeda
+CHK inline writes [write] | complete | i:true DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | wra
+CHK csp refused [write] | complete | b(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
+CHK csp nonce changed [write] | complete | /do a(1,l) DCL(1,p,after,nocur) load(1,p,after,nocur) LOAD | a
+CHK where | at once: current cs own true error told | waited the same: true
+CHK end
+EOF
+
+# Runs a page once one way, in as many parts as it takes, and compares its lines.
+run() {
+	page=$1
+	parts=$2
+	name=$3
+	shift 3
+	: > "$work/$page-$name.lines"
+	for part in $(seq 1 "$parts"); do
+		timeout 120 "$browser" --run --async --settle-ms=60000 "$@" "http://127.0.0.1:$port/$page.html?$part" > "$work/$page-$name-$part.out" 2>&1
+		grep -E '^(CHK|STALL) ' "$work/$page-$name-$part.out" >> "$work/$page-$name.lines"
+	done
+	# Every part ends with its own end line; one is kept.
+	ends=$(grep -c '^CHK end$' "$work/$page-$name.lines")
+	grep -v '^CHK end$' "$work/$page-$name.lines" > "$work/$page-$name.cmp"
+	[ "$ends" -eq "$parts" ] && echo 'CHK end' >> "$work/$page-$name.cmp"
+	if [ "$name" = threads ]; then
+		cp "$work/expected-$page" "$work/$page-$name.expected"
+	else
+		grep -v '^STALL ' "$work/expected-$page" > "$work/$page-$name.expected"
+		grep -v '^STALL ' "$work/$page-$name.cmp" > "$work/$page-$name.tmp"
+		cp "$work/$page-$name.tmp" "$work/$page-$name.cmp"
+	fi
+	if cmp -s "$work/$page-$name.expected" "$work/$page-$name.cmp"; then
+		echo "$page $name: PASS"
+	else
+		echo "$page $name: FAIL"
+		diff "$work/$page-$name.expected" "$work/$page-$name.cmp"
+		failed=1
+	fi
+}
+run sheets 2 one-thread
+run sheets 2 threads --threads
+run actions 2 one-thread
+run actions 2 threads --threads
+
+if [ "$failed" -eq 0 ]; then
+	echo "browser-iframe-script-blocking-host-test: PASS"
+	exit 0
+fi
+echo "browser-iframe-script-blocking-host-test: FAIL"
+exit 1

@@ -1687,6 +1687,8 @@ int page_script_defer(struct page *page, struct bind_window *window, struct dom_
 #define PAGE_SCRIPT_BLOCKING	2
 /* Queues an external classic script on the page's script queue, as the PAGE_SCRIPT_* kind says (script.c). */
 int page_script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int kind);
+/* Prepares an inline script a frame's parser stops at, which waits for the sheets before it; *kept tells whether it waits (script.c). */
+int page_script_prepare_inline(struct page *page, struct bind_window *window, struct dom_element *script, uint32_t line, uint32_t column, int *kept);
 /* Runs a window's deferred scripts and parser-inserted modules, in document order, once its document is parsed (script.c). */
 int page_deferred_run(struct page *page, struct bind_window *window);
 /* Drops the deferred scripts still waiting, with their roots (script.c). */
@@ -1754,6 +1756,8 @@ int page_sheets_came(void *context, const struct wb_vector *numbers);
 void page_sheets_fetch_deferred(struct page *page);
 int page_sheets_frame_start(struct page *page, struct dom_document *document);
 int page_sheets_frame_pending(struct page *page, struct dom_document *document);
+/* Tells whether a sheet the scripts of a frame's document wait for is on its way, starting the links' sheets (sheets.c). */
+int page_sheets_frame_blocking(struct page *page, struct dom_document *document, int *blocking);
 int page_images_frame_start(struct page *page, struct dom_document *document);
 int page_images_frame_pending(const struct page *page, const struct dom_document *document);
 int page_sheets_frame_fire(struct page *page, struct bind_window *window);

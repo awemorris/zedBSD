@@ -88,6 +88,11 @@ struct page_script {
 	/* A script-written document's parser stopped at it: the parser goes on once it ran (or is given up). */
 	int blocks_parser;
 
+	/* An inline script a frame's parser stopped at for the sheets before it: source is its text then, at line and column. */
+	int inline_text;
+	uint32_t line;
+	uint32_t column;
+
 	/* Why a failed entry failed (an errno value; 0 is not known), for the console. */
 	int fail_error;
 
@@ -441,10 +446,12 @@ static int script_prepare_dynamic(struct page *page, struct bind_window *window,
 static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int kind);
 static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src);
 static int script_entry_queue(struct page *page, struct page_script *entry);
+static int script_entry_keep(struct page *page, struct page_script *entry);
 static int script_import_map_refuse(struct page *page, struct dom_element *script);
 static int script_decode(struct page_script *entry, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int script_run_ready(struct page *page);
 static int script_resume_stream(struct page_script *entry, struct bind_window *window);
+static int script_finish_inline(struct page_script *entry, struct bind_window *window);
 static int script_run_queued(struct page *page);
 static void script_load_resume(struct page *page);
 static int script_finish(struct page_script *entry, struct bind_window *window);
@@ -6184,12 +6191,9 @@ script_prepare_module(
 	return error;
 }
 
-/*
- * Puts an entry into the page's table, keeping its element and its document, and queues it to run in a separate task
- * turn rather than during the current checkpoint.  An entry that cannot be kept is released.
- */
+/* Puts an entry into the page's table, keeping its element and its document.  An entry that cannot be kept is released. */
 static int
-script_entry_queue(
+script_entry_keep(
 	struct page *page,
 	struct page_script *entry)
 {
@@ -6215,9 +6219,103 @@ script_entry_queue(
 		return error;
 	}
 
+	/* Succeeded: the table holds it. */
+	return 0;
+}
+
+/*
+ * Keeps an entry and queues it to run in a separate task turn rather than
+ * during the current checkpoint.
+ */
+static int
+script_entry_queue(
+	struct page *page,
+	struct page_script *entry)
+{
+	int error;
+
+	error = script_entry_keep(page, entry);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: it waits for its task. */
 	entry->queued = 1;
 	page->scripts_queued++;
+	return 0;
+}
+
+/*
+ * Prepares an inline classic script that a frame's parser stops at because a
+ * sheet before it is on its way: its window's policies judge it now, and its
+ * text as it is now runs, where the parser stopped, once the sheets are in.
+ * *kept tells whether it waits (the caller then blocks the parser); one the
+ * policies refuse never runs.
+ */
+int
+page_script_prepare_inline(
+	struct page *page,
+	struct bind_window *window,
+	struct dom_element *script,
+	uint32_t line,
+	uint32_t column,
+	int *kept)
+{
+	const struct dom_character_data *data;
+	const struct dom_node *child;
+	struct page_script *entry;
+	int allowed;
+	int trusted;
+	int error;
+
+	/* A stable entry owns the text and roots its element while it waits; it is ready but for the sheets. */
+	*kept = 0;
+	entry = calloc(1, sizeof(*entry));
+	if (entry == NULL)
+		return ENOMEM;
+	entry->page = page;
+	entry->element = script;
+	entry->document = script->node.document;
+	entry->blocks_parser = 1;
+	entry->inline_text = 1;
+	entry->line = line;
+	entry->column = column;
+	entry->ready = 1;
+	wb_units_init(&entry->source);
+
+	/* The text is taken as the script is prepared: what changes its element meanwhile does not change what runs. */
+	for (child = script->node.first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
+			continue;
+		data = (const struct dom_character_data *)child;
+		error = wb_units_append(&entry->source, data->data.data, data->data.length);
+		if (error != 0) {
+			script_release(entry);
+			return error;
+		}
+	}
+
+	/* The policies are asked as it is prepared, and a later change of them or of the nonce does not count. */
+	allowed = 1;
+	trusted = 0;
+	error = bind_csp_check_script(window, script, NULL, entry->source.data, entry->source.length, 0, &allowed, &trusted);
+	if (error != 0) {
+		script_release(entry);
+		return error;
+	}
+	entry->csp_trusted = trusted;
+
+	/* The script is started, so nothing prepares it again; a refused one is given up. */
+	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+	if (!allowed) {
+		script_release(entry);
+		return 0;
+	}
+
+	/* The table keeps it. */
+	error = script_entry_keep(page, entry);
+	if (error != 0)
+		return error;
+	*kept = 1;
 	return 0;
 }
 
@@ -6410,6 +6508,7 @@ script_run_ready(
 	void *runner;
 	void *own;
 	int progress;
+	int blocking;
 	int error;
 
 	/* A script's checkpoint may recurse while this loop runs. */
@@ -6447,6 +6546,15 @@ script_run_ready(
 			/* One its parser waits for runs once that parser is off the stack (the script that wrote it may still run). */
 			if (waiting != NULL && waiting->document_parser_depth != 0)
 				continue;
+
+			/* It waits for the sheets before it (stays ready, and is asked again at the next checkpoint). */
+			if (waiting != NULL && !waiting->parser_aborted) {
+				error = page_sheets_frame_blocking(page, entry->document, &blocking);
+				if (error != 0)
+					break;
+				if (blocking)
+					continue;
+			}
 			if (window == NULL && waiting == NULL) {
 				script_complete(entry);
 				progress = 1;
@@ -6654,6 +6762,37 @@ script_resume_stream(
 	return error;
 }
 
+/*
+ * Runs the inline script a frame's parser waited for, where the parser
+ * stopped, as one run at once is.
+ */
+static int
+script_finish_inline(
+	struct page_script *entry,
+	struct bind_window *window)
+{
+	struct bind_script_scope scope;
+	int status;
+	int error;
+
+	/* The parser is at the script again. */
+	bind_stream_script_begin(window);
+	error = bind_window_enter_script(window, entry->element, &scope);
+	if (error == 0) {
+		error = bind_run_script_at(window, entry->source.data, entry->source.length, "(document stream)", 1, entry->csp_trusted, entry->line, entry->column);
+		bind_window_leave_script(window, &scope);
+	}
+
+	/* The parser goes on after it, however the script ended. */
+	status = bind_stream_script_end(window);
+	if (error == 0)
+		error = status;
+
+	/* Completion releases the text and the roots. */
+	script_complete(entry);
+	return error;
+}
+
 /* Runs a fetched script in its window, fires load or error, and lets its element be collected. */
 static int
 script_finish(
@@ -6685,6 +6824,12 @@ script_finish(
 	if (entry->module == SCRIPT_MODULE_INLINE && entry->failed) {
 		script_complete(entry);
 		return 0;
+	}
+
+	/* An inline script its parser waited for has no element event. */
+	if (entry->inline_text) {
+		error = script_finish_inline(entry, window);
+		return error;
 	}
 
 	/* A script its parser waits for runs, and its element hears it, where the parser stopped. */
@@ -6965,7 +7110,7 @@ page_scripts_pending(
 		if (!entry->blocks_parser)
 			continue;
 		view = entry->document->view;
-		if (view != NULL && !view->detached && view->frame != NULL && view->frame->node.document == document)
+		if (view != NULL && !view->detached && !view->parser_aborted && view->frame != NULL && view->frame->node.document == document)
 			return 1;
 	}
 	return 0;
@@ -7591,6 +7736,11 @@ page_set_time(
 			return error;
 	}
 	error = page_frames_fonts_settle(page);
+	if (error != 0)
+		return error;
+
+	/* A frame's script that waited for its sheets runs once a response brought them (a sheet's arrival runs none). */
+	error = script_run_ready(page);
 	if (error != 0)
 		return error;
 
