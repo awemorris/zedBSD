@@ -1111,6 +1111,7 @@ video_session_create(
 	uint32_t std_version;
 	const char *std_name;
 	int32_t result;
+	bool available;
 	int different;
 	int error;
 
@@ -1164,8 +1165,12 @@ video_session_create(
 
 	/* Checks the session against what the decoder takes; the first reason is the result. */
 	different = kern_strcmp(name, std_name);
+	available = nvrtx_vk_video_available(session->owner);
 	if (result != 0) {
 		/* The profile's own reason. */
+	} else if (!available) {
+		/* A device that decodes no video for this session takes no session. */
+		result = VIDEO_ERROR_OPERATION;
 	} else if (family != 0U) {
 		result = VK_ERROR_INITIALIZATION_FAILED;
 	} else if (flags != 0U) {

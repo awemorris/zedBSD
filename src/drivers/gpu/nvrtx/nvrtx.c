@@ -380,10 +380,11 @@ nvrtx_keep(
 	if (gpu == NULL)
 		return ENOMEM;
 
-	/* The locks of the VRAM's register window, of the VRAM allocator, of the work space and its channel and of the GSP's calls. */
+	/* The locks of the VRAM's register window, of the VRAM allocator, of the work space, the shared tables and the channel, and of the GSP's calls. */
 	(void)mutex_init(&gpu->window_lock, LOCK_RANK_DEVICE, "nvrtx window");
 	(void)mutex_init(&gpu->memory_state.lock, LOCK_RANK_DEVICE, "nvrtx memory");
 	(void)mutex_init(&gpu->work.space.lock, LOCK_RANK_DEVICE, "nvrtx work");
+	(void)mutex_init(&gpu->work.shared_lock, LOCK_RANK_DEVICE, "nvrtx shared tables");
 	(void)mutex_init(&gpu->work.driver.lock, LOCK_RANK_DEVICE, "nvrtx work channel");
 	(void)mutex_init(&gpu->rpc_lock, LOCK_RANK_DEVICE, "nvrtx rpc");
 

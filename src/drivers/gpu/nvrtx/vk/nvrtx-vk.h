@@ -295,7 +295,9 @@ void nvrtx_vk_gpu_drawn(void *owner, uint32_t draws, uint32_t quads);
  * out with; nvrtx_vk_video_decode() runs a decoder push buffer of bytes
  * at va (in the executor's memory) and waits for it, returning ETIMEDOUT
  * when the decoder did not finish (it may still write what the push buffer
- * names) and EIO when it is not there or the session's runs are lost.
+ * names), EIO when it is not there or the session's runs are lost, and
+ * ENODEV for a session with an address space of its own, which decodes no
+ * video.
  * nvrtx_vk_video_hevc_dxva() tells whether the boot asked the decoder to
  * parse an H.265 slice header's reference sets itself, and
  * nvrtx_vk_video_hevc_trace() whether it asked for the log of what the
