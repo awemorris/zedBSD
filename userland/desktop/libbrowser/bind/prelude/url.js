@@ -151,6 +151,8 @@
     static revokeObjectURL(url) {
       if (arguments.length < 1) throw new TypeError("Failed to execute 'revokeObjectURL' on 'URL': 1 argument required, but only 0 present.");
       var key = SAFE_STRING(url);
+      // What was pointed to the Blob before this is let read it (the URL was read then).
+      if (objectUrlBlobs[key] !== undefined) native.objectUrlLeaves(key);
       objectUrls.delete(key);
       delete objectUrlBlobs[key];
     }

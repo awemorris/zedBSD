@@ -4846,6 +4846,7 @@ window_release(
 	free(window->form_rules_url);
 	free(window->form_post);
 	free(window->form_post_url);
+	bind_object_url_kept_release(window);
 	if (window->open_request != NULL) {
 		bind_open_request_release(window->open_request);
 		free(window->open_request);

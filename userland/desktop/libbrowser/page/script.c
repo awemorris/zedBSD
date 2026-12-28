@@ -2019,6 +2019,7 @@ page_start_scripts(
 	host.frame_capture = page_frame_capture;
 	host.frame_view_transition = page_frame_view_transition;
 	host.frame_removed = page_frame_removed;
+	host.object_url_leaves = page_object_url_leaves;
 	host.frame_view_transition_duration = page_frame_view_transition_duration;
 	host.node_rects = page_node_rects;
 	host.paint_candidates = page_paint_candidates;

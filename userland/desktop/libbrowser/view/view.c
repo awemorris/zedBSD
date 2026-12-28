@@ -2027,6 +2027,7 @@ view_process_round(
 {
 	void *phase;
 	uint64_t budget;
+	struct page *shown;
 	int changed;
 	int error;
 
@@ -2108,7 +2109,11 @@ view_process_round(
 		return;
 	}
 	view_script_fullscreen(view);
+	shown = view->page;
 	view_script_navigation(view);
+	/* What the scripts asked for is under way: a Blob kept for it is let go (one read for a new page is already). */
+	if (view->page == shown && shown != NULL)
+		bind_object_url_kept_release(shown->window);
 	view_front_unit_end(phase);
 	if (view->page == NULL)
 		return;
@@ -7467,6 +7472,16 @@ view_load_blob(
 		error = page_script_fetch_blob(view->page, maker, location, &response.body, &response.url, &response.content_type, &response.status);
 	}
 
+	/* Or the copy the page shown keeps of one revoked after it asked for this navigation. */
+	if (error == ENOENT && maker != NULL) {
+		error = bind_object_url_kept(maker, location, &response.body, &response.content_type);
+		if (error == 0) {
+			response.status = 200;
+			error = wb_buffer_append_string(&response.url, location);
+			bind_object_url_kept_release(maker);
+		}
+	}
+
 	/* Else the Blob the view was opened at, when it may be reached. */
 	opened = NULL;
 	usable = 0;
@@ -11675,8 +11690,11 @@ view_hold_blob(
 	}
 
 	/* The bytes and the type, and the policies its document takes. */
-	if (error == 0)
+	if (error == 0) {
 		error = page_script_fetch_blob(view->page, view->page->window, asked->url, &blob->bytes, &url, &blob->type, &status);
+		if (error == ENOENT)
+			error = bind_object_url_kept(view->page->window, asked->url, &blob->bytes, &blob->type);
+	}
 	if (error == 0)
 		error = bind_csp_carry(view->page->window, &blob->policies);
 

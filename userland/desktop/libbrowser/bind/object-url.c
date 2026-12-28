@@ -15,12 +15,19 @@
  * per realm; the host asks the window it gives, then the in-process frames
  * below it whose origin that window may reach (an object URL names its Blob
  * for the documents of its own origin only).
+ *
+ * A URL a script points something at is read as the script does it, not as it
+ * is carried out: before one that names a Blob is revoked (native
+ * objectUrlLeaves), the page starts the loads of the frames that point to it,
+ * and the top-level window keeps a copy of the Blob for a navigation or a new
+ * window it asked for with it.
  */
 
 #include "bind/internal.h"
 #include "js/builtin.h"
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* What each frame's window is asked: an object URL, for which window, and where its answer goes. */
@@ -31,14 +38,17 @@ struct object_url_question {
 };
 
 static int object_url_native_set_reader(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int object_url_native_leaves(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int object_url_leaves(struct vm_realm *realm, const char *url);
+static int object_url_names(const char *location, const char *url);
 static int object_url_bytes_of(struct bind_window *window, const char *url, struct wb_buffer *out);
 static int object_url_type_of(struct bind_window *window, const char *url, struct wb_buffer *out);
 static int object_url_bytes_ask(struct bind_window *each, void *argument);
 static int object_url_type_ask(struct bind_window *each, void *argument);
 
 /*
- * Adds the object URL natives (setObjectUrlReader) to the object the prelude
- * is given.  Returns 0, or the error of making one.
+ * Adds the object URL natives (setObjectUrlReader, objectUrlLeaves) to the
+ * object the prelude is given.  Returns 0, or the error of making one.
  */
 int
 bind_object_url_natives(
@@ -59,6 +69,12 @@ bind_object_url_natives(
 	status = js_builtin_function(realm, "setObjectUrlReader", 1, object_url_native_set_reader, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives_value), "setObjectUrlReader", vm_value_cell(function), JS_BUILTIN_METHOD);
+
+	/* objectUrlLeaves(url): the URL is about to be revoked. */
+	if (status == 0)
+		status = js_builtin_function(realm, "objectUrlLeaves", 1, object_url_native_leaves, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives_value), "objectUrlLeaves", vm_value_cell(function), JS_BUILTIN_METHOD);
 
 	/* Gives the slots back. */
 	vm_pin_leave(realm->heap, mark);
@@ -298,4 +314,156 @@ object_url_native_set_reader(
 	window = bind_window_of(realm);
 	window->object_url_reader = vm_value_as_cell(reader);
 	return 0;
+}
+
+/*
+ * Appends the bytes and type of the Blob the window keeps when url names it.
+ * Returns 0; ENOENT when it keeps none for it; or ENOMEM.
+ */
+int
+bind_object_url_kept(
+	const struct bind_window *window,
+	const char *url,
+	struct wb_buffer *bytes,
+	struct wb_buffer *type)
+{
+	int names;
+	int error;
+
+	/* The one kept, if the URL names it. */
+	if (window->object_url_kept == NULL)
+		return ENOENT;
+	names = object_url_names(url, window->object_url_kept);
+	if (!names)
+		return ENOENT;
+
+	/* Its bytes and its type. */
+	error = wb_buffer_append(bytes, window->object_url_kept_bytes.data, window->object_url_kept_bytes.length);
+	if (error == 0)
+		error = wb_buffer_append(type, window->object_url_kept_type.data, window->object_url_kept_type.length);
+	return error;
+}
+
+/*
+ * Lets the Blob the window keeps go.
+ */
+void
+bind_object_url_kept_release(
+	struct bind_window *window)
+{
+	free(window->object_url_kept);
+	window->object_url_kept = NULL;
+	wb_buffer_release(&window->object_url_kept_bytes);
+	wb_buffer_release(&window->object_url_kept_type);
+}
+
+/* objectUrlLeaves(url): what points to the Blob the URL names is let read it, before the URL is revoked. */
+static int
+object_url_native_leaves(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_buffer url;
+	vm_value argument;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* A string. */
+	*result = VM_VALUE_UNDEFINED;
+	argument = js_argument(args, count, 0);
+	if (!vm_value_is_string(argument))
+		return 0;
+
+	/* Its text, and what is done with it. */
+	wb_buffer_init(&url);
+	status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(argument), &url);
+	if (status == 0)
+		status = object_url_leaves(realm, wb_buffer_string(&url));
+	wb_buffer_release(&url);
+	return status;
+}
+
+/*
+ * Starts the loads of the page's frames that point to the URL, and has the
+ * top-level window keep the Blob when the navigation or the new window it
+ * asked for names the URL and is of this window's origin.  The caller has
+ * found that the URL names a Blob of this window's.  Returns 0 or ENOMEM; a
+ * Blob that cannot be read is left as it is.
+ */
+static int
+object_url_leaves(
+	struct vm_realm *realm,
+	const char *url)
+{
+	struct bind_window *window;
+	struct bind_window *top;
+	struct wb_buffer bytes;
+	struct wb_buffer type;
+	int named;
+	int same;
+	int status;
+
+	/* The frames that point to it start reading now. */
+	window = bind_window_of(realm);
+	if (window->host.object_url_leaves != NULL)
+		window->host.object_url_leaves(window->host.context, window, url);
+
+	/* The top-level window, when it is one this agent reaches and of the same origin. */
+	top = window;
+	if (window->top_global != NULL && bind_window_of_global(realm, vm_value_cell(window->top_global), &top) != 0)
+		top = NULL;
+	same = 0;
+	if (top != NULL)
+		same = bind_origin_same(bind_window_origin(window), bind_window_origin(top));
+
+	/* Only what it asked for with the URL keeps the Blob. */
+	named = 0;
+	if (same && top->top_navigation != NULL)
+		named = object_url_names(top->top_navigation, url);
+	if (same && !named && top->open_request != NULL)
+		named = object_url_names(top->open_request->url, url);
+	if (!named)
+		return 0;
+
+	/* The Blob's bytes and type, copied. */
+	wb_buffer_init(&bytes);
+	wb_buffer_init(&type);
+	status = object_url_bytes_of(window, url, &bytes);
+	if (status == 0)
+		status = object_url_type_of(window, url, &type);
+	if (status == 0) {
+		bind_object_url_kept_release(top);
+		top->object_url_kept = strdup(url);
+		if (top->object_url_kept != NULL) {
+			top->object_url_kept_bytes = bytes;
+			top->object_url_kept_type = type;
+			return 0;
+		}
+		status = ENOMEM;
+	}
+
+	/* Nothing keeps it. */
+	wb_buffer_release(&bytes);
+	wb_buffer_release(&type);
+	return status == ENOMEM ? ENOMEM : 0;
+}
+
+/* Tells whether a location names the object URL: it is the URL, or the URL with a fragment. */
+static int
+object_url_names(
+	const char *location,
+	const char *url)
+{
+	size_t length;
+	int differs;
+
+	length = strlen(url);
+	differs = strncmp(location, url, length);
+	if (differs != 0)
+		return 0;
+	return location[length] == '\0' || location[length] == '#';
 }

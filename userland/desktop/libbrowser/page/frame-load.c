@@ -185,6 +185,9 @@ static void frame_load_release(struct frame_load *load);
 static void frame_load_done(void *context, struct net_request *request);
 static int frame_load_drain(struct page *page, int error);
 static int frame_load_scan(struct page *page, struct bind_window *window, struct wb_vector *asked);
+static int frame_load_due(struct dom_element *element, struct vm_string **source, struct vm_string **target, int *same);
+static int frame_load_begin(struct page *page, struct dom_element *element, struct vm_string *source, int same);
+static void frame_load_leaving(struct page *page, struct bind_window *window, const char *url);
 static int frame_load_stream_queue(struct page *page, struct dom_element *element, struct bind_window *window);
 static int frame_load_stream(struct frame_load *load);
 static int frame_load_asks(struct dom_element *element, struct vm_string *target);
@@ -821,6 +824,25 @@ page_frame_stop(
 			return 1;
 	}
 	return 0;
+}
+
+/*
+ * A window of the page (context) is about to revoke an object URL: the loads of the page's frames that point to it
+ * start now, so that they read it (bind_host.object_url_leaves).
+ */
+void
+page_object_url_leaves(
+	void *context,
+	struct bind_window *window,
+	const char *url)
+{
+	struct page *page;
+
+	/* Every frame of the page, whichever window revokes: the URL is read as its holder may read it. */
+	UNUSED_PARAMETER(window);
+	page = context;
+	if (page->window != NULL)
+		frame_load_leaving(page, page->window, url);
 }
 
 /*
@@ -1486,7 +1508,6 @@ frame_load_scan(
 	struct vm_string *source;
 	struct vm_realm *child;
 	struct bind_window *nested;
-	struct bind_origin unknown;
 	int same;
 	int error;
 
@@ -1496,37 +1517,8 @@ frame_load_scan(
 
 	/* No script executes during source scanning, so the list of the document's frames stays as it is. */
 	for (element = dom_embedder_first(&cursor, window->document); element != NULL; element = dom_embedder_next(&cursor)) {
-		/* Only real HTML embedding interfaces are listed.  Object data and iframe src are ordinary live native attributes. */
-		if (element->tag == DOM_TAG_IFRAME) {
-			source = dom_attribute_ascii(element, "srcdoc");
-			if (source == NULL)
-				source = dom_attribute_ascii(element, "src");
-		} else if (element->tag == DOM_TAG_EMBED) {
-			source = dom_attribute_ascii(element, "src");
-		} else {
-			source = dom_attribute_ascii(element, "data");
-		}
-
-		/* String equality prevents reloading when an unchanged attribute has a new allocation. */
-		same = 0;
-		if (source == element->child_attribute) {
-			same = 1;
-		} else if (source != NULL && element->child_attribute != NULL) {
-			same = vm_string_equal(source, element->child_attribute);
-		}
-
-		/* The source a load would start from now, if one would (the branches below). */
-		starts = 0;
-		target = source;
-		if (!element->child_load_seen && element->child_navigation != NULL) {
-			starts = 1;
-			target = element->child_navigation;
-		} else if (!element->child_load_seen || !same) {
-			starts = 1;
-		} else if (element->child_navigation != NULL && element->child_navigation != element->child_source) {
-			starts = 1;
-			target = element->child_navigation;
-		}
+		/* What a load of the element would start from now, if one would. */
+		starts = frame_load_due(element, &source, &target, &same);
 
 		/* The documents it would replace hear beforeunload first: it waits for the next scan, its documents not walked. */
 		if (starts && asked != NULL) {
@@ -1539,27 +1531,9 @@ frame_load_scan(
 			}
 		}
 
-		/* A frame a script navigated before its first load starts at that location: its initial about:blank never loads. */
-		if (!element->child_load_seen && element->child_navigation != NULL) {
-			element->child_attribute = source;
-			dom_node_barrier(&element->node, source);
-			error = frame_load_start(page, element, element->child_navigation, frame_load_scripted(element, &unknown));
-			if (error != 0)
-				return error;
-		} else if (!element->child_load_seen || !same) {
-			/* A changed attribute replaces where a script in the child navigated it. */
-			element->child_attribute = source;
-			dom_node_barrier(&element->node, source);
-			element->child_navigation = NULL;
-			free(element->child_post);
-			element->child_post = NULL;
-			bind_session_ask(element, 0);
-			error = frame_load_start(page, element, source, NULL);
-			if (error != 0)
-				return error;
-		} else if (element->child_navigation != NULL && element->child_navigation != element->child_source) {
-			/* The child navigated itself: its new location loads, the attribute unchanged. */
-			error = frame_load_start(page, element, element->child_navigation, frame_load_scripted(element, &unknown));
+		/* The load starts. */
+		if (starts) {
+			error = frame_load_begin(page, element, source, same);
 			if (error != 0)
 				return error;
 		}
@@ -1588,6 +1562,152 @@ frame_load_scan(
 
 	/* Succeeded: connected changed sources now have native pending records. */
 	return 0;
+}
+
+/*
+ * Tells whether a load of an iframe, an object or an embed would start now: its source attribute changed, or a script
+ * navigated it.  Gives the attribute it shows (NULL for none), the source the load would start from, and whether the
+ * attribute is the one it was loaded from.
+ */
+static int
+frame_load_due(
+	struct dom_element *element,
+	struct vm_string **source,
+	struct vm_string **target,
+	int *same)
+{
+	struct vm_string *attribute;
+
+	/* Only real HTML embedding interfaces are listed.  Object data and iframe src are ordinary live native attributes. */
+	if (element->tag == DOM_TAG_IFRAME) {
+		attribute = dom_attribute_ascii(element, "srcdoc");
+		if (attribute == NULL)
+			attribute = dom_attribute_ascii(element, "src");
+	} else if (element->tag == DOM_TAG_EMBED) {
+		attribute = dom_attribute_ascii(element, "src");
+	} else {
+		attribute = dom_attribute_ascii(element, "data");
+	}
+
+	/* String equality prevents reloading when an unchanged attribute has a new allocation. */
+	*same = 0;
+	if (attribute == element->child_attribute) {
+		*same = 1;
+	} else if (attribute != NULL && element->child_attribute != NULL) {
+		*same = vm_string_equal(attribute, element->child_attribute);
+	}
+	*source = attribute;
+
+	/* The source a load would start from now (frame_load_begin's branches). */
+	*target = attribute;
+	if (!element->child_load_seen && element->child_navigation != NULL) {
+		*target = element->child_navigation;
+		return 1;
+	}
+	if (!element->child_load_seen || !*same)
+		return 1;
+	if (element->child_navigation != NULL && element->child_navigation != element->child_source) {
+		*target = element->child_navigation;
+		return 1;
+	}
+
+	/* Nothing to load. */
+	return 0;
+}
+
+/*
+ * Starts the load frame_load_due tells of, taking in the attribute it was
+ * given.  Returns 0 or an errno value.
+ */
+static int
+frame_load_begin(
+	struct page *page,
+	struct dom_element *element,
+	struct vm_string *source,
+	int same)
+{
+	struct bind_origin unknown;
+	int error;
+
+	/* A frame a script navigated before its first load starts at that location: its initial about:blank never loads. */
+	if (!element->child_load_seen && element->child_navigation != NULL) {
+		element->child_attribute = source;
+		dom_node_barrier(&element->node, source);
+		error = frame_load_start(page, element, element->child_navigation, frame_load_scripted(element, &unknown));
+		return error;
+	}
+
+	/* A changed attribute replaces where a script in the child navigated it. */
+	if (!element->child_load_seen || !same) {
+		element->child_attribute = source;
+		dom_node_barrier(&element->node, source);
+		element->child_navigation = NULL;
+		free(element->child_post);
+		element->child_post = NULL;
+		bind_session_ask(element, 0);
+		error = frame_load_start(page, element, source, NULL);
+		return error;
+	}
+
+	/* The child navigated itself: its new location loads, the attribute unchanged. */
+	error = frame_load_start(page, element, element->child_navigation, frame_load_scripted(element, &unknown));
+	return error;
+}
+
+/*
+ * Starts, in a window's document and its frames', each load of an iframe whose source names the object URL (an
+ * object or embed reads its data after the script, as other browsers do).  One whose documents would hear
+ * beforeunload first is left to the scan, which asks them (and then reads the URL as it finds it).
+ */
+static void
+frame_load_leaving(
+	struct page *page,
+	struct bind_window *window,
+	const char *url)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *element;
+	struct vm_string *source;
+	struct vm_string *target;
+	struct vm_realm *child;
+	struct wb_buffer text;
+	size_t length;
+	int starts;
+	int same;
+	int asks;
+	int differs;
+	int named;
+
+	/* Retired owners and maximum-depth contexts create no further child tasks. */
+	if (window->detached || window->context_depth >= 64U)
+		return;
+
+	length = strlen(url);
+	for (element = dom_embedder_first(&cursor, window->document); element != NULL; element = dom_embedder_next(&cursor)) {
+		/* A load about to start from the URL (with or without a fragment) starts now. */
+		starts = frame_load_due(element, &source, &target, &same);
+		named = 0;
+		if (starts && target != NULL && element->tag == DOM_TAG_IFRAME) {
+			wb_buffer_init(&text);
+			if (vm_string_to_utf8(target, &text) == 0 && text.length >= length) {
+				differs = strncmp(wb_buffer_string(&text), url, length);
+				named = differs == 0 && (text.length == length || wb_buffer_string(&text)[length] == '#');
+			}
+			wb_buffer_release(&text);
+		}
+		if (named) {
+			asks = frame_load_asks(element, target);
+			if (asks && element->frame_remote == NULL)
+				asks = bind_windows_hear_unload(page->windows);
+			if (!asks && frame_load_begin(page, element, source, same) != 0)
+				return;
+		}
+
+		/* The frames of the document shown. */
+		child = (struct vm_realm *)element->child_context;
+		if (child != NULL && child->host != NULL)
+			frame_load_leaving(page, child->host, url);
+	}
 }
 
 /* Makes the task that fires the load of a written document whose stream was closed. */
