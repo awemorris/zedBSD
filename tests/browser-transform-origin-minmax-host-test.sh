@@ -3,6 +3,8 @@
 # box in transform-origin, translate and perspective-origin (CSS Values 4 section 10),
 # at once, after a change of the box, in a transition, and added to the value under an
 # animation (composite add and accumulate), in translate and in transform's translate().
+# Chromium differs only in the row of transform's accumulate, where it counts a calculation as 0; it adds
+# the same values in the other three rows, so the sum is expected in all four.
 # Last line: browser-transform-origin-minmax-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-transform-origin-minmax-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
