@@ -12,6 +12,11 @@ browser=${BROWSER:-$root/build/browser-linux/bin/browser}
 work=${1:-$root/build/tmp/browser-canvas-path2d-memory}
 name=browser-canvas-path2d-memory-host-test
 [ -x "$browser" ] || { echo "$name: FAIL (build)"; exit 1; }
+# A sanitizer keeps its own records in far more addresses than the program may have here.
+if ldd "$browser" 2>/dev/null | grep -qE 'lib(clang_rt\.)?[atm]san'; then
+	echo "$name: SKIP (a build with a sanitizer cannot run in 3 GiB of addresses)"
+	exit 0
+fi
 mkdir -p "$work" || exit 1
 
 cat > "$work/test.html" <<'HTML'
