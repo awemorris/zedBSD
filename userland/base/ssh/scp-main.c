@@ -119,6 +119,7 @@ main(
 	struct scp_options options;
 	struct scp_run run;
 	struct xfer_place *places;
+	const char *reason;
 	unsigned count;
 	unsigned index;
 	size_t capacity;
@@ -164,7 +165,10 @@ main(
 	for (index = 0; index < count; index++) {
 		error = xfer_place_parse(argv[optind + (int)index], SCP_NAME, &places[index]);
 		if (error != 0) {
-			xfer_print_error(SCP_NAME, argv[optind + (int)index], strerror(error), NULL, 0);
+			reason = strerror(error);
+			if (error == EINVAL)
+				reason = "not a valid user, host or URI";
+			xfer_print_error(SCP_NAME, argv[optind + (int)index], reason, NULL, 0);
 			status = SCP_EXIT_FAILURE;
 			break;
 		}
