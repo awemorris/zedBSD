@@ -402,9 +402,8 @@ struct dom_attr {
  * selection runs between them, none when they are equal; backward says the
  * caret is at its start, as setSelectionRange can ask of an empty one too).  checked is a checkbox's or radio
  * button's checkedness once checked_dirty says it no longer follows the
- * checked attribute.  preedit is the text an input method is composing
- * at the caret (UTF-16, not part of the value; empty when none), drawn
- * underlined there with its own cursor preedit_cursor units into it.
+ * checked attribute.  The text an input method composes stands in the value
+ * (compose_start and compose_length, below), drawn underlined there.
  *
  * The rest is what the display list last drew (drawn says it did), in
  * layout units in the document's coordinates: the text's unscrolled origin
@@ -446,16 +445,25 @@ struct dom_control {
 	/* What the page's validity check keeps of the control (its compiled pattern and its last answers), and how to free it (NULL: nothing). */
 	void *check_cache;
 	void (*check_cache_free)(void *cache);
-	struct wb_units preedit;
-	size_t preedit_cursor;
-	/* Where the composed text's chosen part (an input method's clause) starts, in units; the part runs to preedit_cursor, none when it is not before it. */
-	size_t preedit_begin;
+	/* The text an input method composes stands in the value: compose_length units at compose_start (none: 0), its chosen part from compose_begin to compose_cursor units into it. */
+	size_t compose_start;
+	size_t compose_length;
+	size_t compose_begin;
+	size_t compose_cursor;
+	/* What it took the place of, with the selection then and whether it may join the edit before: the undo's one entry is made of them when it ends. */
+	struct wb_units compose_replaced;
+	size_t compose_before_start;
+	size_t compose_before_end;
+	int compose_before_backward;
+	int compose_open;
 	/*
 	 * Whether the page was told that an input method composes here (compositionstart) and not yet that it ended, and the
 	 * text it was last told of, which compositionend tells again.
 	 */
 	int composing;
 	struct wb_units composed;
+	/* Whether a commit of the composition is being told to the page, whose listeners may end the composition again (which then commits nothing more). */
+	int compose_ending;
 	int drawn;
 	int32_t scroll_x;
 	int32_t content_x;
@@ -1605,6 +1613,7 @@ void dom_control_select(struct dom_control *control, size_t start, size_t end, i
 void dom_control_collapse(struct dom_control *control, size_t offset);
 void dom_control_clamp(struct dom_control *control, size_t length);
 void dom_control_selection(const struct dom_control *control, size_t length, size_t *start, size_t *end, int *backward);
+int dom_control_composed(const struct dom_control *control, size_t length, size_t *start, size_t *end);
 int dom_control_label(const struct dom_element *element, struct wb_units *out);
 int dom_option_text(const struct dom_element *option, struct wb_units *out);
 struct dom_element *dom_select_chosen(struct dom_element *select);
