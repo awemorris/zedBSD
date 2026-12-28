@@ -688,7 +688,8 @@ field_at(
 /*
  * Takes one input in a field: an editing command of the window's input
  * (field_edit), or a key, a text or a deletion, each change recorded in
- * the history.  Reports what happened (KL_FIELD_* bits).
+ * the history.  A secret field has no history, as that would keep its text
+ * after the field is emptied.  Reports what happened (KL_FIELD_* bits).
  */
 static unsigned
 field_take(
@@ -710,6 +711,12 @@ field_take(
 		command = keiui_edit_command(input->code, input->modifiers);
 	if (command != KEIUI_EDIT_NONE) {
 		changes = field_edit(ui, id, field, command, input->modifiers);
+		return changes;
+	}
+
+	/* A secret field's text is copied nowhere. */
+	if (field->secret) {
+		changes = field_input(field, input);
 		return changes;
 	}
 
@@ -762,9 +769,12 @@ field_edit(
 		end = field->anchor;
 	}
 
-	/* What the field had, for the history of a cut or a paste. */
-	memcpy(before, field->text, field->length + 1U);
-	before_length = field->length;
+	/* What the field had, for the history of a cut or a paste; a secret field has none. */
+	before_length = 0U;
+	if (!field->secret) {
+		memcpy(before, field->text, field->length + 1U);
+		before_length = field->length;
+	}
 	caret = field->caret;
 	anchor = field->anchor;
 
@@ -772,7 +782,9 @@ field_edit(
 	switch (command) {
 	case KEIUI_EDIT_UNDO:
 	case KEIUI_EDIT_REDO:
-		/* The history's change, within the field's room. */
+		/* The history's change, within the field's room; a secret field has no history. */
+		if (field->secret)
+			return 0;
 		redo = 0;
 		if (command == KEIUI_EDIT_REDO)
 			redo = 1;
@@ -813,8 +825,9 @@ field_edit(
 		return 0;
 	}
 
-	/* A cut or a paste goes in the history. */
-	keiui_edit_record(ui, id, before, before_length, caret, anchor, field->text, field->length);
+	/* A cut or a paste goes in the history, never a secret field's. */
+	if (!field->secret)
+		keiui_edit_record(ui, id, before, before_length, caret, anchor, field->text, field->length);
 
 	/* Succeeded: the text changed. */
 	return KL_FIELD_CHANGED;
