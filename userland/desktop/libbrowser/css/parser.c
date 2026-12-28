@@ -349,7 +349,6 @@ static size_t parser_component_span(const struct css_token *tokens, size_t count
 static int parser_ident_disallowed_custom(const struct css_token *token);
 static int parser_is_math_function(const struct css_token *token);
 static int parser_matches_url(const struct css_token *tokens, size_t count);
-static int parser_matches_transform_fn(const struct css_token *tokens, size_t count);
 static int parser_units_exact_ascii(const uint16_t *units, size_t length, const char *ascii);
 static int parser_syntax_parse(struct wb_arena *arena, const uint16_t *text, size_t length, int *kind_out, const struct css_syntax_component **components_out, size_t *count_out);
 static int parser_syntax_matches_single(const struct css_syntax_component *component, const struct css_token *tokens, size_t count);
@@ -387,7 +386,7 @@ static int parser_pseudo_element(const struct css_token *tokens, size_t count, s
 static int parser_after_allows(const struct css_token *token, int after);
 static int parser_holds_pseudo_element(const struct css_selector *selector);
 static int parser_selector_contains_has(const struct css_selector *selector);
-static int parser_nth_integer(const struct css_token *token, int require_unsigned, int *value);
+static int parser_nth_integer(const struct css_token *token, int sign_mode, int *value);
 static int parser_nth_digits(const uint16_t *text, size_t length, int *value);
 static int parser_shadow_pseudo(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct css_simple *simple, uint32_t *specificity);
 static int parser_type_list(struct vm_heap *heap, struct token_range arguments, struct css_simple *simple);
@@ -1544,6 +1543,20 @@ parser_skip_block(
 
 	/* The block runs to the end. */
 	return index;
+}
+
+/*
+ * Returns the index immediately after the balanced CSS block starting at tokens[index],
+ * or index + 1 when tokens[index] does not open a block.
+ */
+size_t
+css_skip_block(
+	const struct css_token *tokens,
+	size_t count,
+	size_t index)
+{
+	/* Delegates to the sheet parser's balanced block scanner. */
+	return parser_skip_block(tokens, count, index);
 }
 
 /*
@@ -6815,9 +6828,6 @@ static const char *const parser_absolute_units[] = { "px", "cm", "mm", "q", "in"
 static const char *const parser_angle_units[] = { "deg", "rad", "grad", "turn", NULL };
 static const char *const parser_time_units[] = { "s", "ms", NULL };
 static const char *const parser_resolution_units[] = { "dpi", "dpcm", "dppx", "x", NULL };
-static const char *const parser_transform_names[] = { "matrix", "matrix3d", "translate", "translatex", "translatey", "translatez", "translate3d",
-    "scale", "scalex", "scaley", "scalez", "scale3d", "rotate", "rotatex", "rotatey", "rotatez", "rotate3d", "skew", "skewx", "skewy",
-    "perspective", NULL };
 static const char *const parser_image_functions[] = { "linear-gradient", "repeating-linear-gradient", "radial-gradient", "repeating-radial-gradient",
     "conic-gradient", "repeating-conic-gradient", "image-set", "-webkit-image-set", "cross-fade", "image", NULL };
 
@@ -6937,33 +6947,6 @@ parser_matches_url(
 	return index == count - 1U;
 }
 
-/* Tells whether tokens match a single <transform-function>. */
-static int
-parser_matches_transform_fn(
-	const struct css_token *tokens,
-	size_t count)
-{
-	size_t index;
-	size_t span;
-	int known_name;
-	int has_arg;
-
-	if (count < 3U || tokens[0].type != CSS_TOKEN_FUNCTION)
-		return 0;
-	known_name = parser_unit_among(&tokens[0], parser_transform_names);
-	if (!known_name)
-		return 0;
-	span = parser_component_span(tokens, count);
-	if (span != count || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
-		return 0;
-	has_arg = 0;
-	for (index = 1U; index < count - 1U; index++) {
-		if (tokens[index].type != CSS_TOKEN_WHITESPACE)
-			has_arg = 1;
-	}
-	return has_arg;
-}
-
 /* Tells whether a trimmed token slice matches one single (unmultiplied) syntax component. */
 static int
 parser_syntax_matches_single(
@@ -7000,8 +6983,10 @@ parser_syntax_matches_single(
 		return tokens[0].type == CSS_TOKEN_FUNCTION && parser_unit_among(&tokens[0], parser_image_functions) &&
 		    parser_component_span(tokens, count) == count;
 	}
-	if (component->kind == CSS_SYNTAX_TRANSFORM_FUNCTION)
-		return parser_matches_transform_fn(tokens, count);
+	if (component->kind == CSS_SYNTAX_TRANSFORM_FUNCTION) {
+		matched = css_transform_fn_valid(tokens, count);
+		return matched;
+	}
 	if (component->kind == CSS_SYNTAX_TRANSFORM_LIST) {
 		index = 0U;
 		functions = 0U;
@@ -7013,7 +6998,7 @@ parser_syntax_matches_single(
 			span = parser_component_span(tokens + index, count - index);
 			if (span == 0U || index + span > count)
 				return 0;
-			matched = parser_matches_transform_fn(tokens + index, span);
+			matched = css_transform_fn_valid(tokens + index, span);
 			if (!matched)
 				return 0;
 			functions++;
@@ -7420,18 +7405,22 @@ parser_initial_computed(
 	struct wb_arena *arena,
 	struct css_property_rule *rule)
 {
-	struct css_token computed[CSS_CUSTOM_COMPUTED_TOKENS];
 	struct css_token *kept;
 	size_t count;
-	int made;
+	int converted;
+	int error;
 
-	made = css_custom_computed_rule(rule, rule->initial, rule->initial_count, NULL, arena, computed, &count);
-	if (!made)
+	/* Computes the initial value directly into the sheet arena when element-independent. */
+	kept = NULL;
+	count = 0U;
+	converted = 0;
+	error = css_custom_computed_rule(rule, rule->initial, rule->initial_count, NULL, arena, &kept, &count, &converted);
+	if (error != 0)
+		return error;
+	if (!converted)
 		return 0;
-	kept = wb_arena_alloc(arena, count * sizeof(*kept));
-	if (kept == NULL)
-		return ENOMEM;
-	memcpy(kept, computed, count * sizeof(*kept));
+
+	/* Succeeded: keeps the computed tokens on the rule. */
 	rule->initial = kept;
 	rule->initial_count = count;
 	return 0;

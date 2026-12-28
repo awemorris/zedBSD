@@ -13786,7 +13786,7 @@ cascade_customs_computed(
 {
 	const struct css_custom *few[CASCADE_CUSTOMS_COMPUTED];
 	const struct css_custom **nodes;
-	struct css_token computed[CSS_CUSTOM_COMPUTED_TOKENS];
+	struct css_token *computed;
 	struct css_custom_metrics metrics;
 	const struct css_property_rule *rule;
 	const struct css_custom *node;
@@ -13797,6 +13797,7 @@ cascade_customs_computed(
 	size_t made;
 	size_t index;
 	int converted;
+	int alike;
 	int changed;
 	int error;
 
@@ -13831,11 +13832,22 @@ cascade_customs_computed(
 	error = 0;
 	for (index = count; index-- > 0 && error == 0;) {
 		node = nodes[index];
-		rule = node->invalid ? NULL : cascade_registration_find(engine, node->name);
-		made = 0;
-		converted = rule != NULL && rule->syntax != CSS_SYNTAX_ANY &&
-		    css_custom_computed_rule(rule, node->tokens, node->count, &metrics, &arena, computed, &made) &&
-		    !cascade_tokens_alike(computed, made, node->tokens, node->count);
+		rule = NULL;
+		if (!node->invalid)
+			rule = cascade_registration_find(engine, node->name);
+		computed = NULL;
+		made = 0U;
+		converted = 0;
+		if (rule != NULL && rule->syntax != CSS_SYNTAX_ANY) {
+			error = css_custom_computed_rule(rule, node->tokens, node->count, &metrics, &arena, &computed, &made, &converted);
+			if (error != 0)
+				break;
+			if (converted) {
+				alike = cascade_tokens_alike(computed, made, node->tokens, node->count);
+				if (alike)
+					converted = 0;
+			}
+		}
 		if (!converted && !changed) {
 			kept = node;
 			continue;

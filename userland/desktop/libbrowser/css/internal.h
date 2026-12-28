@@ -1707,6 +1707,8 @@ int css_system_color(const struct css_token *token, int dark, uint32_t *color);
 int css_syntax_matches(int syntax, const struct css_token *tokens, size_t count);
 int css_syntax_matches_component(const struct css_syntax_component *component, const struct css_token *tokens, size_t count);
 int css_syntax_matches_rule(const struct css_property_rule *rule, const struct css_token *tokens, size_t count);
+int css_transform_fn_valid(const struct css_token *tokens, size_t count);
+size_t css_skip_block(const struct css_token *tokens, size_t count, size_t index);
 int css_property_text_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid_out);
 int css_unit_known(const struct css_token *token);
 
@@ -1727,13 +1729,13 @@ struct css_custom_metrics {
 	float zoom;
 };
 
-/* The most tokens the computed value of a registered custom property takes (css_custom_computed). */
-#define CSS_CUSTOM_COMPUTED_TOKENS 64
+/* The most tokens a single-component computed custom property value takes (css_custom_computed). */
+#define CSS_CUSTOM_COMPUTED_TOKENS 16
 
 int css_custom_computed(int syntax, const struct css_token *in, size_t count, const struct css_custom_metrics *metrics, struct wb_arena *arena,
     struct css_token *out, size_t *out_count);
 int css_custom_computed_rule(const struct css_property_rule *rule, const struct css_token *in, size_t count, const struct css_custom_metrics *metrics,
-    struct wb_arena *arena, struct css_token *out, size_t *out_count);
+    struct wb_arena *arena, struct css_token **out_tokens, size_t *out_count, int *converted_out);
 
 /* The color spaces a color converts to and from (color-space.c); the rgb ones come first. */
 enum css_color_space {
