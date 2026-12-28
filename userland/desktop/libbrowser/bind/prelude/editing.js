@@ -302,9 +302,19 @@
       out = r.lead || r.trail ? '' : ' ';
       if (STRING_SLICE(DATA(node), r.s, r.e) === out) return;
       write(node, r.s, r.e - r.s, out);
-      for (k = 0; k < 4; k += 2) {
+      for (k = 0; k < t.length && k < 4; k += 2) {
         if (t[k] === node && t[k + 1] > r.s) t[k + 1] = t[k + 1] >= r.e ? t[k + 1] - (r.e - r.s) + out.length : r.s + out.length;
       }
+    }
+    // The text a boundary touches on one side when it is another than the boundary's own; null for none.
+    function touched(host, node, offset, forward) {
+      var near = isText(node) && offset !== (forward ? length(node) : 0) ? null : adjacent(host, node, offset, forward);
+      return near && isText(near) ? near : null;
+    }
+    // Squeezes the white space of the text before (after) a boundary, up to the boundary.
+    function squeezeBeside(host, node, offset, forward) {
+      var near = touched(host, node, offset, forward);
+      if (near) squeeze(host, [near, forward ? 0 : length(near)], 0);
     }
     // What Backspace (Delete) takes of a text at an offset: one character, or a run of white space as it is drawn; null when
     // the text has nothing to give on that side.
@@ -666,6 +676,8 @@
       var last, end, a, b, cells, front, keep, up, display, what = taken(t);
       squeeze(host, t, 2);
       squeeze(host, t, 0);
+      squeezeBeside(host, t[0], t[1], false);
+      squeezeBeside(host, t[2], t[3], true);
       last = t[2];
       // What is looked at before anything goes: the blocks of the two ends and which of them is to stay.
       a = EDITING.blockOf(host, t[0]);
@@ -714,13 +726,18 @@
       }
       EDITING.join(host, t, a, b, last);
     }
-    // What a deletion leaves at its boundary: the empty elements gone, the line kept; the caret's boundary, or null when the
-    // page's own code took it out of the host.
+    // What a deletion leaves at its boundary: the empty elements gone, the line and the spaces kept; the caret's boundary, or
+    // null when the page's own code took it out of the host.
     function tidy(host, node, offset) {
-      var point = prune(host, node), at;
+      var point = prune(host, node), at, near;
       if (point) { node = point[0]; offset = point[1]; }
       at = held(host, node, offset);
       if (!at) return null;
+      // The spaces of two texts that meet here are written so that both stay drawn, the later one's first.
+      near = touched(host, at[0], at[1], true);
+      if (near) rebalance(host, near, 0, 0);
+      near = touched(host, at[0], at[1], false);
+      if (near) rebalance(host, near, length(near), length(near));
       rebalance(host, at[0], at[1], at[1]);
       at = holdLine(host, at[0], at[1]);
       // A line among the blocks of its own block, emptied, keeps its place.

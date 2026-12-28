@@ -201,6 +201,18 @@ static const struct edit_case cases[] = {
 	{ "pictureback", HOST "<img width=20 height=20><div>b</div>" END, "R(h,1)", "key:Backspace",
 	  "<div>b</div>|'b'@0|bB1 iB" },
 
+	/* The spaces on both sides of an inline thing that goes are kept drawn. */
+	{ "spacebold", HOST "<p>ab <b id=a>cd</b> ef</p>" END, "R(T('a'),0,T('a'),2)", "key:Backspace",
+	  "<p>ab &nbsp;ef</p>|'ab '@3|bB1 iB" },
+	{ "spacepicture", HOST "<p>ab   <img width=20 height=20>   cd</p>" END, "R(h.firstChild,2)", "key:Backspace|key:x:x",
+	  "<p>ab x&nbsp;cd</p>|'ab x'@4|bB1 iB bt1 it" },
+	{ "spacechip", HOST "<div>hi <span contenteditable=false>@jo</span></div>" END, "R(h.firstChild,2)", "key:Backspace|key:x:x",
+	  "<div>hi x</div>|'hi x'@4|bB1 iB bt1 it" },
+	{ "spacefront", HOST "<p><b id=a>ab</b> cd</p>" END, "R(T('a'),0,T('a'),2)", "key:Backspace",
+	  "<p>&nbsp;cd</p>|'\xc2\xa0" "cd'@0|bB1 iB" },
+	{ "spacekept", "<div class=h contenteditable style='white-space:pre-wrap'><p>ab  <img width=20 height=20>  cd</p></div>",
+	  "R(h.firstChild,2)", "key:Backspace", "<p>ab    cd</p>|'ab  '@4|bB1 iB" },
+
 	{ "joincallback", HOST "<div id=a>ab</div><div id=b>cd<x-move>M</x-move></div>" END "<div id=out></div>",
 	  "var moved=false;customElements.define('x-move',class extends HTMLElement{disconnectedCallback(){if(!moved){moved=true;document.getElementById('out').appendChild(this)}}});R(T('b'),0)",
 	  "key:Backspace", "<div id='a'>abcd</div>|'abcd'@2|bB1 iB" },
