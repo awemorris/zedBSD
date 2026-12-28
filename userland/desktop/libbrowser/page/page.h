@@ -116,6 +116,8 @@ struct js_prepared;
 struct page_sheet_job;
 struct net_url;
 struct page_modules;
+/* The import maps of a module state, merged, and what was resolved under them (importmap.c). */
+struct page_import_map;
 
 /* A request's callback, as the loader calls it (net_request_done). */
 typedef void (*page_request_done)(void *context, struct net_request *request);
@@ -571,6 +573,8 @@ struct page_modules {
 	unsigned ahead_scan;
 	/* The entries that came are being made into modules now (a callback during that waits for it to go on). */
 	int ahead_running;
+	/* The import maps of the window's document and what was resolved under them (NULL until either). */
+	struct page_import_map *import_map;
 };
 
 /* A base URL of a child frame document and the url_epoch it was first seen at. */
@@ -1650,6 +1654,19 @@ void page_modules_preload_end(struct page_modules *m, struct page_prefetched *en
 void page_modules_cancel(struct page *page);
 int page_script_module(const struct dom_element *script);
 int page_script_classic(const struct dom_element *script);
+int page_script_importmap(const struct dom_element *script);
+/* Registers a script element's import map, or fires error at an external one, which is not fetched (script.c). */
+int page_import_map_prepare(struct page *page, struct bind_window *window, struct dom_element *script);
+/* Writes the serialized base URL of a module state's document (module.c). */
+int page_modules_base_url(const struct page_modules *modules, struct wb_buffer *out);
+/* Merges a map's text into a module state's maps; a text that is no map is reported to the window (importmap.c). */
+int page_import_map_register(struct page_modules *modules, struct bind_window *window, const uint16_t *text, size_t length, const char *base);
+/* Resolves a specifier against a base under a module state's maps: 0 with the URL written, EINVAL (*why says what a map refused), or ENOMEM (importmap.c). */
+int page_import_map_resolve(struct page_modules *modules, const char *base, const char *specifier, struct wb_buffer *url, const char **why);
+/* Tells whether a module's bytes match the integrity the maps give for its URL (importmap.c). */
+int page_import_map_integrity_ok(const struct page_import_map *map, const char *url, const unsigned char *bytes, size_t length);
+/* Frees a module state's maps (NULL is none). */
+void page_import_map_release(struct page_import_map *map);
 
 /*
  * Decodes the bytes of a classic script: a byte order mark, else the charset of the Content-Type

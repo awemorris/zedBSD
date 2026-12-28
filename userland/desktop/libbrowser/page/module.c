@@ -128,7 +128,8 @@ static int module_url_same(const char *final_url, const char *url, int *same);
 static int module_integrity_ok(const struct page_modules *m, const char *url, const unsigned char *bytes, size_t length);
 static int module_root_credentials(const struct page_modules *m, const char *url);
 static int module_request_origin(struct page_modules *m, const char *url, struct wb_buffer *origin, int *own);
-static int module_resolve_url(const char *base, const char *href, struct wb_buffer *url);
+static int module_resolve_url(struct page_modules *m, const char *base, const char *href, struct wb_buffer *url, const char **why);
+static const char *module_base_of(const struct page_modules *m, const char *url);
 static struct page_module_ahead *module_ahead_find(const struct page_modules *m, const char *url);
 static void module_ahead_clear(struct page_modules *m);
 static void module_ahead_leave(struct page_modules *m);
@@ -238,6 +239,39 @@ modules_base(
 }
 
 /*
+ * Writes the serialized base URL of a module state's document (a local
+ * file's as its file: URL), which its import maps resolve against.
+ *
+ * Returns 0, or ENOMEM.
+ */
+int
+page_modules_base_url(
+	const struct page_modules *modules,
+	struct wb_buffer *out)
+{
+	struct wb_buffer text;
+	int absolute;
+	int status;
+
+	/* The base as the module state keeps it, a local file by its path. */
+	wb_buffer_init(&text);
+	status = modules_base(modules, &text);
+	if (status == 0) {
+		absolute = wb_os_path_is_absolute(wb_buffer_string(&text));
+		if (absolute)
+			status = net_url_from_file_path(wb_buffer_string(&text), out);
+		else
+			status = wb_buffer_append_string(out, wb_buffer_string(&text));
+	}
+	wb_buffer_release(&text);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the URL is written. */
+	return 0;
+}
+
+/*
  * Finds the module state of a window (the page's own for NULL or the page's
  * window), making one for a frame when create is set.
  *
@@ -314,6 +348,8 @@ modules_release(
 	wb_vector_release(&m->ahead);
 	js_module_graph_release(m->graph);
 	m->graph = NULL;
+	page_import_map_release(m->import_map);
+	m->import_map = NULL;
 	for (index = 0; index < m->scripts.count; index++) {
 		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
 		wb_units_release(&entry->source);
@@ -893,13 +929,11 @@ module_meta(
 	const char *url,
 	struct vm_object *meta)
 {
-	struct page_inline_module *entry;
 	struct vm_function *resolve;
 	struct vm_string *text;
 	struct page_modules *m;
 	struct vm_realm *realm;
 	const char *base;
-	size_t index;
 	vm_value meta_value;
 	size_t mark;
 	int status;
@@ -907,14 +941,7 @@ module_meta(
 	/* An inline module's base is the document's; any other module is at its URL. */
 	m = context;
 	realm = modules_realm(m);
-	base = url;
-	for (index = 0; index < m->scripts.count; index++) {
-		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
-		if (!entry->external && entry->base != NULL && strcmp(entry->url, url) == 0) {
-			base = entry->base;
-			break;
-		}
-	}
+	base = module_base_of(m, url);
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
@@ -941,7 +968,7 @@ module_meta(
 	return vm_pin_return(realm->heap, mark, status);
 }
 
-/* import.meta.resolve: resolves a module specifier as an import does (no import map), throwing a TypeError when it names no URL. */
+/* import.meta.resolve: resolves a module specifier as an import does, import maps and all, throwing a TypeError when it names no URL. */
 static int
 module_meta_resolve(
 	struct vm_realm *realm,
@@ -950,13 +977,15 @@ module_meta_resolve(
 	unsigned count,
 	vm_value *result)
 {
-	struct net_url base_url;
-	struct net_url resolved;
+	struct bind_window *window;
+	struct page_modules *m;
 	struct wb_buffer base;
 	struct wb_buffer text;
 	struct wb_buffer out;
+	struct wb_buffer message;
 	struct vm_string *specifier;
 	struct vm_string *made;
+	const char *why;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -975,28 +1004,31 @@ module_meta_resolve(
 	if (status != 0)
 		goto done;
 
-	/* Relative to the module for a specifier that starts with /, ./ or ../; any other must be absolute. */
-	memset(&base_url, 0, sizeof(base_url));
-	memset(&resolved, 0, sizeof(resolved));
-	if (module_specifier_relative(wb_buffer_string(&text))) {
-		status = net_url_parse(wb_buffer_string(&base), base.length, NULL, &base_url);
-		if (status == 0) {
-			status = net_url_parse(wb_buffer_string(&text), text.length, &base_url, &resolved);
-			net_url_release(&base_url);
+	/* The maps of the realm's window apply; a window that is gone has none. */
+	m = NULL;
+	window = bind_window_of(realm);
+	if (window != NULL && window->host.context != NULL) {
+		status = page_modules_of(window->host.context, window, 1, &m);
+		if (status == ENOENT) {
+			m = NULL;
+			status = 0;
 		}
-	} else {
-		status = net_url_parse(wb_buffer_string(&text), text.length, NULL, &resolved);
-	}
-	if (status != 0 && status != ENOMEM) {
-		status = vm_throw_error(realm, VM_ERROR_TYPE, "Failed to resolve module specifier");
-		goto done;
 	}
 	if (status != 0)
 		goto done;
 
-	/* The URL, serialized. */
-	status = net_url_serialize(&resolved, 0, &out);
-	net_url_release(&resolved);
+	/* The URL, resolved as an import of the module's would be. */
+	status = page_import_map_resolve(m, wb_buffer_string(&base), wb_buffer_string(&text), &out, &why);
+	if (status != 0 && status != ENOMEM) {
+		wb_buffer_init(&message);
+		status = wb_buffer_append_string(&message, "Failed to resolve module specifier");
+		if (status == 0 && why != NULL)
+			status = wb_buffer_printf(&message, ": %s", why);
+		if (status == 0)
+			status = vm_throw_error(realm, VM_ERROR_TYPE, wb_buffer_string(&message));
+		wb_buffer_release(&message);
+		goto done;
+	}
 	if (status != 0)
 		goto done;
 	made = vm_string_from_utf8(realm->heap, wb_buffer_string(&out), out.length);
@@ -1196,9 +1228,10 @@ page_import_module(
 }
 
 /*
- * Resolves a dependency against its owning module: with no import map, a
- * specifier that starts with "/", "./" or "../" is relative to the module, any
- * other must be an absolute URL.  One that names no URL throws a TypeError.
+ * Resolves a dependency against its owning module, under the window's import
+ * maps: a specifier that starts with "/", "./" or "../" is relative to the
+ * module, any other must be an absolute URL or be named by a map.  One that
+ * names no URL throws a TypeError.
  */
 static int
 module_resolve(
@@ -1228,12 +1261,15 @@ module_resolve_text(
 	struct wb_buffer *url)
 {
 	struct wb_buffer message;
+	const char *why;
 	int status;
 
-	status = module_resolve_url(base, href, url);
+	status = module_resolve_url(m, base, href, url, &why);
 	if (status != 0 && status != ENOMEM) {
 		wb_buffer_init(&message);
 		status = wb_buffer_printf(&message, "Failed to resolve module specifier \"%s\"", href);
+		if (status == 0 && why != NULL)
+			status = wb_buffer_printf(&message, ": %s", why);
 		if (status == 0)
 			status = vm_throw_error(modules_realm(m), VM_ERROR_TYPE, wb_buffer_string(&message));
 		wb_buffer_release(&message);
@@ -1241,26 +1277,75 @@ module_resolve_text(
 	return status;
 }
 
-/* Resolves a specifier (UTF-8) against a base as module_resolve_text does, and throws nothing: an errno value (not ENOMEM) says it names no URL. */
+/*
+ * Resolves a specifier (UTF-8) against the name of a module as module_resolve_text
+ * does, and throws nothing: an errno value (not ENOMEM) says it names no URL.
+ * The URL is written as the graph names modules (a local file's by its path).
+ */
 static int
 module_resolve_url(
+	struct page_modules *m,
 	const char *base,
 	const char *href,
-	struct wb_buffer *url)
+	struct wb_buffer *url,
+	const char **why)
 {
-	struct net_url parsed;
+	struct wb_buffer serialized;
+	struct wb_buffer drive;
+	const char *specifier;
+	int relative;
+	int absolute;
+	int local;
 	int status;
 
+	/* A drive's path names that file of a local page, as page_resolve_location reads it. */
+	*why = NULL;
+	base = module_base_of(m, base);
+	wb_buffer_init(&serialized);
+	wb_buffer_init(&drive);
+	specifier = href;
 	status = 0;
-	if (!module_specifier_relative(href)) {
-		memset(&parsed, 0, sizeof(parsed));
-		status = net_url_parse(href, strlen(href), NULL, &parsed);
-		if (status == 0)
-			net_url_release(&parsed);
+	relative = module_specifier_relative(href);
+	absolute = wb_os_path_is_absolute(href);
+	local = wb_os_path_is_absolute(base);
+	if (!local)
+		local = strncmp(base, "file:", 5U) == 0;
+	if (!relative && absolute && local) {
+		status = net_url_from_file_path(href, &drive);
+		specifier = wb_buffer_string(&drive);
 	}
+
+	/* The specifier under the maps, then as the graph names modules. */
 	if (status == 0)
-		status = page_resolve_location(base, href, url);
-	return status;
+		status = page_import_map_resolve(m, base, specifier, &serialized, why);
+	if (status == 0)
+		status = page_resolve_location(wb_buffer_string(&serialized), wb_buffer_string(&serialized), url);
+	wb_buffer_release(&drive);
+	wb_buffer_release(&serialized);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the name is written. */
+	return 0;
+}
+
+/* Tells the base URL of the module the graph names url: an inline root's is the document's, any other its name. */
+static const char *
+module_base_of(
+	const struct page_modules *m,
+	const char *url)
+{
+	const struct page_inline_module *entry;
+	size_t index;
+
+	for (index = 0; index < m->scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
+		if (!entry->external && entry->base != NULL && strcmp(entry->url, url) == 0)
+			return entry->base;
+	}
+
+	/* Succeeded: any other module is at its name. */
+	return url;
 }
 
 /* Supplies an inline root or fetches an HTTP JavaScript dependency. */
@@ -1381,7 +1466,10 @@ module_fetch_checked(
 	return 0;
 }
 
-/* Tells whether the integrity metadata of every root that names a URL matches the bytes fetched from it. */
+/*
+ * Tells whether the bytes fetched from a URL match its integrity metadata: that of the integrity attributes of the
+ * roots that name it, or, when none has the attribute (an empty one is one), that of the import maps.
+ */
 static int
 module_integrity_ok(
 	const struct page_modules *m,
@@ -1391,14 +1479,26 @@ module_integrity_ok(
 {
 	const struct page_inline_module *entry;
 	size_t index;
+	int attributed;
+	int matches;
 
+	/* Every attribute of a root that names the URL must match. */
+	attributed = 0;
 	for (index = 0; index < m->scripts.count; index++) {
 		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
-		if (entry->external && entry->integrity != NULL && strcmp(entry->url, url) == 0 &&
-		    !page_integrity_matches(entry->integrity, bytes, length))
+		if (!entry->external || entry->integrity == NULL || strcmp(entry->url, url) != 0)
+			continue;
+		attributed = 1;
+		matches = page_integrity_matches(entry->integrity, bytes, length);
+		if (!matches)
 			return 0;
 	}
-	return 1;
+	if (attributed)
+		return 1;
+
+	/* A module with no attribute of its own has what the maps say of its URL. */
+	matches = page_import_map_integrity_ok(m->import_map, url, bytes, length);
+	return matches;
 }
 
 /* Tells whether a root that names a URL asked for it with credentials (crossorigin="use-credentials"). */
@@ -2362,6 +2462,7 @@ module_ahead_parse(
 	struct js_module *module;
 	struct wb_buffer spec;
 	struct wb_buffer url;
+	const char *why;
 	size_t index;
 	int json;
 	int status;
@@ -2392,7 +2493,7 @@ module_ahead_parse(
 		wb_buffer_init(&spec);
 		wb_buffer_init(&url);
 		status = wb_units_to_utf8(info.specifier, info.specifier_length, &spec);
-		if (status == 0 && (module_resolve_url(base, wb_buffer_string(&spec), &url) != 0 || url.length == 0))
+		if (status == 0 && (module_resolve_url(m, base, wb_buffer_string(&spec), &url, &why) != 0 || url.length == 0))
 			child = &module_ahead_failure;
 		else if (status == 0)
 			status = module_ahead_start(m, wb_buffer_string(&url), json, a->trusted, 0, &child);
