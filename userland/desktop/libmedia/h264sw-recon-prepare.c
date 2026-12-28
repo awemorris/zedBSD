@@ -75,7 +75,6 @@ h264sw_recon_prepare(
 {
 	const struct h264sw_mb *mb;
 	unsigned kind;
-	unsigned mode;
 	unsigned concealed_before;
 	int error;
 
@@ -89,9 +88,8 @@ h264sw_recon_prepare(
 	/* Remembers how many macroblocks were concealed, so that this one adds at most one however many of its steps fall back. */
 	concealed_before = ctx->concealed;
 
-	/* Starts the record with no intra neighbour and no inter layout; the parsing left its levels and coded there. */
+	/* Starts the record with no intra neighbour (the threaded stage checks this field for every kind). */
 	job->neighbours = 0;
-	job->layout = 0;
 
 	/* Prepares the macroblock the way its kind says. */
 	kind = ctx->syntax.type.kind;
@@ -124,8 +122,11 @@ h264sw_recon_prepare(
 	if (error != 0)
 		return error;
 
-	/* Notes the blocks with coefficients for the deblocking filter; I_PCM and intra DC have their own rule. */
-	recon_prepare_nonzero(ctx->n.current, job);
+	/* Notes the blocks with coefficients for the deblocking filter; skipped and uncoded macroblocks leave nonzero as reset. */
+	if (kind != H264SW_MB_P_SKIP &&
+	    kind != H264SW_MB_B_SKIP &&
+	    job->coded != 0U)
+		recon_prepare_nonzero(ctx->n.current, job);
 
 	/* Counts the macroblock once if any of its steps used a stand-in. */
 	if (ctx->concealed > concealed_before)
@@ -140,13 +141,6 @@ h264sw_recon_prepare(
 	job->kind = (uint8_t)kind;
 	job->qp = (uint8_t)recon_qp(mb);
 	job->transform_8x8 = mb->transform_8x8;
-	job->chroma_pred_mode = mb->chroma_pred_mode;
-
-	/* Records the Intra_16x16 mode; a value too large for the byte stays one its predictor refuses. */
-	mode = ctx->syntax.type.intra16x16_mode;
-	if (mode > RECON_MODE_MAX)
-		mode = RECON_MODE_MAX;
-	job->intra16x16_mode = (uint8_t)mode;
 
 	/* Succeeded: the work is recorded. */
 	return 0;
@@ -303,6 +297,9 @@ recon_prepare_intra(
 	else
 		recon_prepare_intra16x16(ctx, job);
 
+	/* Records the chroma prediction mode, which only intra sample reconstruction reads. */
+	job->chroma_pred_mode = mb->chroma_pred_mode;
+
 	/* A chroma mode whose samples are not available gives a flat prediction; the stream is broken. */
 	parts = h264sw_intra_parts(job->neighbours, 16U, 0U);
 	usable = h264sw_intra_usable(H264SW_INTRA_CHROMA, mb->chroma_pred_mode, parts);
@@ -382,18 +379,23 @@ recon_prepare_intra8x8(
 	}
 }
 
-/* Checks the mode of an Intra_16x16 macroblock (8.3.3). */
+/* Checks and records the mode of an Intra_16x16 macroblock (8.3.3). */
 static void
 recon_prepare_intra16x16(
 	struct h264sw_slice_ctx *ctx,
 	struct h264sw_mb_job *job)
 {
 	const struct h264sw_mb_syntax *syntax;
+	unsigned mode;
 	unsigned parts;
 	int usable;
 
-	/* Takes the syntax. */
+	/* Takes the syntax and records the Intra_16x16 mode; a value too large for the byte stays one its predictor refuses. */
 	syntax = &ctx->syntax;
+	mode = syntax->type.intra16x16_mode;
+	if (mode > RECON_MODE_MAX)
+		mode = RECON_MODE_MAX;
+	job->intra16x16_mode = (uint8_t)mode;
 
 	/* A mode whose samples are not available gives a flat prediction; the stream is broken. */
 	parts = h264sw_intra_parts(job->neighbours, 16U, 0U);
@@ -502,6 +504,7 @@ recon_prepare_refs(
 	}
 
 	/* Otherwise each quadrant that moves as one is one block, and the others four blocks. */
+	job->layout = 0;
 	for (quadrant = 0; quadrant < 4U; quadrant++) {
 		blocks = 4U;
 		uniform = recon_uniform(mb, 8U * (quadrant % 2U), 8U * (quadrant / 2U), 8U);
