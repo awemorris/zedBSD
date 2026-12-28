@@ -460,7 +460,7 @@ xe_compile_atomic(
 
 	/* The old value is asked for only when a later instruction reads it; the result gets its register either way. */
 	returns = 0;
-	if (state->last_use[inst->dst] > state->index)
+	if (inst->dst < state->ir->value_count && state->last_use[inst->dst] > state->index)
 		returns = 1;
 	dst = xe_compile_define(state, inst->dst);
 
@@ -710,7 +710,7 @@ xe_compile_atomic_shared(
 
 	/* The old value is asked for only when a later instruction reads it; the result gets its register either way. */
 	returns = 0;
-	if (state->last_use[inst->dst] > state->index)
+	if (inst->dst < state->ir->value_count && state->last_use[inst->dst] > state->index)
 		returns = 1;
 	dst = xe_compile_define(state, inst->dst);
 

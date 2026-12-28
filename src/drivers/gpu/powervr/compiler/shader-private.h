@@ -47,6 +47,9 @@
 #define SHADER_SPIRV_DEPTH		32U
 #define SHADER_SPIRV_CALL_DEPTH		2U
 
+/* How deep a type may nest: every walk of a type goes at most this deep. */
+#define SHADER_SPIRV_TYPE_DEPTH		16U
+
 /*
  * The most machine operations and temporaries of the back end.
  *
@@ -70,7 +73,7 @@
 /*
  * What one SPIR-V id stands for while the reader works.
  *
- * A type keeps its shape (an image type its sampled type, its SPIR-V
+ * A type keeps its shape and how deep it nests (an image type its sampled type, its SPIR-V
  * Dim and whether it is arrayed; a sampled image type its image type);
  * a constant or a computed result keeps its scalar words as pooled
  * operands; a pointer keeps the variable it points into and where (with
@@ -82,6 +85,7 @@
 struct shader_spirv_id {
 	uint8_t kind;
 	uint8_t type_kind;
+	uint8_t type_depth;
 	uint8_t is_signed;
 	uint8_t flags;
 	uint8_t linear;

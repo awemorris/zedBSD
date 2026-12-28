@@ -167,7 +167,7 @@ shader_spirv_reader_instruction(
 		return 0;
 	case OP_VARIABLE:
 		/* A function variable: values for its words, set to its initializer if it has one. */
-		if (length < 4 || words[2] >= reader->bound)
+		if (length < 4 || words[2] >= reader->bound || reader->ids[words[2]].kind == ID_TYPE)
 			return EINVAL;
 		if (words[3] != STORAGE_FUNCTION || words[1] >= reader->bound)
 			return ENOTSUP;
@@ -232,10 +232,13 @@ shader_spirv_reader_instruction(
 			return EINVAL;
 		at = function->word + (reader->words[function->word] >> 16);
 		for (argument = 4; argument < length; argument++) {
-			if ((reader->words[at] & 0xffffU) != OP_FUNCTION_PARAMETER)
+			/* The next instruction of the module, a parameter with its result id. */
+			if (at >= reader->count)
+				return EINVAL;
+			if ((reader->words[at] & 0xffffU) != OP_FUNCTION_PARAMETER || (reader->words[at] >> 16) < 3U)
 				return EINVAL;
 			parameter = reader->words[at + 2];
-			if (parameter >= reader->bound || words[argument] >= reader->bound)
+			if (parameter >= reader->bound || words[argument] >= reader->bound || reader->ids[parameter].kind == ID_TYPE)
 				return EINVAL;
 			reader->ids[parameter] = reader->ids[words[argument]];
 			at += reader->words[at] >> 16;
@@ -243,7 +246,7 @@ shader_spirv_reader_instruction(
 		error = shader_spirv_reader_function(reader, words[3], &result);
 		if (error != 0)
 			return error;
-		if (words[2] >= reader->bound)
+		if (words[2] >= reader->bound || reader->ids[words[2]].kind == ID_TYPE)
 			return EINVAL;
 		if (reader->result_value != 0) {
 			/* The values every return of the function left its result in. */
@@ -270,6 +273,8 @@ shader_spirv_reader_instruction(
 			return EINVAL;
 		if (reader->ids[words[3]].kind != ID_SAMPLED_IMAGE)
 			return ENOTSUP;
+		if (reader->ids[words[2]].kind == ID_TYPE)
+			return EINVAL;
 		reader->ids[words[2]] = reader->ids[words[3]];
 		reader->ids[words[2]].type = words[1];
 		return 0;
@@ -428,7 +433,7 @@ reader_access_chain(
 	int error;
 
 	/* Starts from the base pointer. */
-	if (length < 4 || words[2] >= reader->bound || words[3] >= reader->bound)
+	if (length < 4 || words[2] >= reader->bound || words[3] >= reader->bound || reader->ids[words[2]].kind == ID_TYPE)
 		return EINVAL;
 	base = &reader->ids[words[3]];
 	if (base->kind != ID_POINTER)
@@ -527,6 +532,10 @@ reader_access_chain(
 		}
 
 		if (index.kind == POWERVR_IR_OPERAND_CONSTANT) {
+			/* A constant index into registers names one of the elements. */
+			if (memory == 0 && (type->type_kind == TYPE_RUNTIME_ARRAY || literal >= type->count))
+				return EINVAL;
+
 			pointer.offset += literal * stride;
 		} else if (memory != 0 && (pointer.flags & FLAG_HAS_INDEX) == 0 && pointer.storage != STORAGE_PUSH_CONSTANT) {
 			/* One run-time index into memory. */
@@ -621,7 +630,11 @@ layout_scalar_offsets(
 
 	if (type_id >= reader->bound)
 		return EINVAL;
+
+	/* A type with words: a part without any would add no offset. */
 	id = &reader->ids[type_id];
+	if (id->kind != ID_TYPE || id->scalars == 0)
+		return ENOTSUP;
 	switch (id->type_kind) {
 	case TYPE_BOOL:
 	case TYPE_INT:
@@ -698,7 +711,7 @@ reader_load(
 	int error;
 
 	/* The pointer and the words to read. */
-	if (pointer >= reader->bound || result >= reader->bound || type >= reader->bound)
+	if (pointer >= reader->bound || result >= reader->bound || type >= reader->bound || reader->ids[result].kind == ID_TYPE)
 		return EINVAL;
 	source = &reader->ids[pointer];
 	if (source->kind != ID_POINTER)
@@ -1161,8 +1174,9 @@ reader_composite(
 		if (error != 0)
 			return error;
 		count = shader_spirv_scalar_count(reader, words[1]);
-		if (offset + count > parts)
+		if (count > parts || offset > parts - count)
 			return EINVAL;
+
 		for (index = 0; index < count; index++)
 			gathered[total++] = part[offset + index];
 	} else if (opcode == OP_COMPOSITE_INSERT) {
@@ -1179,8 +1193,9 @@ reader_composite(
 		error = shader_spirv_id_operands(reader, words[3], &part, &parts);
 		if (error != 0)
 			return error;
-		if (offset + parts > total)
+		if (parts > total || offset > total - parts)
 			return EINVAL;
+
 		for (index = 0; index < parts; index++)
 			gathered[offset + index] = part[index];
 	} else if (opcode == OP_VECTOR_SHUFFLE) {
