@@ -394,6 +394,7 @@ static int script_fetch_sync(void *context, const char *href, struct wb_buffer *
 static void script_fetch_sync_done(void *context, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
 static int script_local_headers(const char *url, const char *mime, struct wb_buffer *out);
+static int script_request_blob(struct page *page, const struct bind_request *request, const char *location, bind_request_done done, void *done_context);
 static void script_fetch_arrived(void *context, struct net_request *request);
 static void script_fetch_progress(void *context, struct net_request *request);
 static int script_access_readable(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *url, const char *headers, size_t length, int *opaque, int *cors);
@@ -3966,6 +3967,62 @@ script_local_headers(
 }
 
 /*
+ * Answers a script's request of an object URL (blob:...) with the Blob it
+ * names, read now: only a GET, which the connect-src of the document that
+ * asks has to allow, and only of a Blob of its origin.  Any other location
+ * is left to the caller.  Returns whether done was called.
+ */
+static int
+script_request_blob(
+	struct page *page,
+	const struct bind_request *request,
+	const char *location,
+	bind_request_done done,
+	void *done_context)
+{
+	struct bind_csp_request check;
+	struct bind_window *window;
+	struct net_response response;
+	int allowed;
+	int error;
+
+	/* Another scheme's. */
+	if (strncmp(location, "blob:", 5U) != 0)
+		return 0;
+
+	/* The policies of the document that asks. */
+	window = request->window != NULL ? request->window : page->window;
+	memset(&check, 0, sizeof(check));
+	check.kind = BIND_CSP_CONNECT;
+	check.url = location;
+	error = bind_csp_check(window, &check, &allowed, NULL);
+	if (error == 0 && !allowed)
+		error = EACCES;
+	if (error == 0 && request->method != NULL && strcmp(request->method, "GET") != 0)
+		error = ENOTSUP;
+
+	/* The Blob, with its length and its type (one without a type has an empty Content-Type). */
+	net_response_init(&response);
+	if (error == 0)
+		error = page_script_fetch_blob(page, window, location, &response.body, &response.url, &response.content_type, &response.status);
+	if (error == 0)
+		error = wb_buffer_printf(&response.headers, "Content-Length: %lu\r\nContent-Type: %s\r\n",
+		    (unsigned long)response.body.length, wb_buffer_string(&response.content_type));
+
+	/* A response's URL has no fragment. */
+	if (error == 0) {
+		wb_buffer_clear(&response.url);
+		error = wb_buffer_append(&response.url, location, strcspn(location, "#"));
+	}
+
+	/* The binding copies the bytes before they go. */
+	done(done_context, error, response.status, wb_buffer_string(&response.url), wb_buffer_string(&response.headers),
+	    response.body.data, response.body.length, BIND_RESPONSE_BASIC);
+	net_response_release(&response);
+	return 1;
+}
+
+/*
  * Makes a script's request and waits for it (a synchronous XMLHttpRequest):
  * the method, headers and body go with it, done is called before this
  * returns, with the response or the error.  A local or data resource is
@@ -3986,6 +4043,7 @@ script_request_sync(
 	struct wb_buffer location;
 	struct wb_buffer exposed;
 	int64_t begun;
+	int answered;
 	int opaque;
 	int cors;
 	int remote;
@@ -4004,7 +4062,10 @@ script_request_sync(
 		error = script_access_start(page, request, wb_buffer_string(&location), &access);
 	if (error == 0 && remote)
 		error = script_hop_init(&hop, wb_buffer_string(&location), request);
-	if (error != 0) {
+	answered = 0;
+	if (error == 0)
+		answered = script_request_blob(page, request, wb_buffer_string(&location), done, done_context);
+	if (error != 0 || answered) {
 		wb_buffer_release(&location);
 		return error;
 	}
@@ -4075,6 +4136,7 @@ script_request(
 	struct net_response local_response;
 	const char *response_url;
 	int response_status;
+	int answered;
 	int kept;
 	int remote;
 	int plain;
@@ -4092,6 +4154,15 @@ script_request(
 	memset(&access, 0, sizeof(access));
 	if (error == 0 && remote)
 		error = script_access_start(page, request, wb_buffer_string(&location), &access);
+
+	/* An object URL's Blob is read at once, so that one revoked after the script asked still answers. */
+	answered = 0;
+	if (error == 0)
+		answered = script_request_blob(page, request, wb_buffer_string(&location), done, done_context);
+	if (answered) {
+		wb_buffer_release(&location);
+		return 0;
+	}
 
 	/* A web resource runs with the same loader as images and inserted scripts, hop by hop. */
 	if (error == 0 && page->loader != NULL && remote) {

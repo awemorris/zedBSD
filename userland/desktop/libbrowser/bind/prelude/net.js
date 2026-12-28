@@ -1748,8 +1748,8 @@
         if (this._state !== 1 || !this._sent || this._id !== 0) return;
       }
       if (!this._async) {
-        // A web resource is requested with its method, headers and body, and its status and headers are reported.
-        if (native.syncSend && isWebURL(this._url, g.location.href)) {
+        // A web resource, or an object URL's Blob, is requested with its method, headers and body, and its status and headers are reported.
+        if (native.syncSend && (isWebURL(this._url, g.location.href) || REGEXP_TEST(/^blob:/i, this._url))) {
           got = native.syncSend(this._method, this._url, lines, b.src, this._withCredentials ? 'include' : 'same-origin', 'cors');
           if (got === null) { this._finish(1); throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + this._url + "'.", 'NetworkError'); }
           this._finish(0, got[0], got[1], got[2], got[3]);
@@ -1773,6 +1773,8 @@
         }, this._timeout);
       }
       id = this._id = startRequest(this._method, this._url, lines, b.src, function (error, status, finalUrl, lines, buffer) {
+        // One completed at once tells of its end in a microtask, before which a script may have ended it.
+        if (self._id !== id) return;
         self._finish(error, status, finalUrl, lines, buffer);
       }, this._withCredentials ? 'include' : 'same-origin', 'cors', undefined, undefined, undefined, undefined, function (kind, a, b, c) {
         // A script that ended or began another request in a handler hears no more of this one.
