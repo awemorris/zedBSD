@@ -2203,7 +2203,11 @@ vm_heap_set_verify(
 {
 	/* The end: the barrier's ranges are what they are without the check (empty with no young cells), and the threshold the usual one. */
 	if (mode == VM_GC_VERIFY_OFF) {
-		memset(&heap->head, 0, sizeof(heap->head));
+		heap->head.target_base = 0;
+		heap->head.target_size = 0;
+		heap->head.owner_base = 0;
+		heap->head.owner_size = 0;
+		heap->head.slow_flags = 0;
 		heap_reach_all(heap);
 		if (heap->pool_count != 0U)
 			heap_barrier_range(heap);

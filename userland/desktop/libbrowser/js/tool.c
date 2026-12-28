@@ -275,6 +275,7 @@ tool_run(
 	struct vm_heap *heap;
 	struct vm_realm *realm;
 	vm_value completion;
+	size_t mark;
 	int exit_status;
 	int status;
 
@@ -324,6 +325,7 @@ tool_run(
 	}
 
 	/* The run, or the dump of the code. */
+	mark = vm_pin_enter(heap);
 	vm_pin_local(heap, &completion);
 	if (dump_code != 0)
 		status = tool_dump_code(realm, &units, how, dump_code == 2, &error);
@@ -333,6 +335,7 @@ tool_run(
 	/* The microtasks the script queued (its promises' reactions and awaits, ws074-p086). */
 	if (dump_code == 0 && status == 0)
 		status = vm_run_jobs(realm, tool_report_job, NULL, NULL);
+	vm_pin_leave(heap, mark);
 
 	/* The C code that pinned slots has returned. */
 	vm_pin_round_end(heap);

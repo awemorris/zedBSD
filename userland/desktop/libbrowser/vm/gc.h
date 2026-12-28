@@ -562,7 +562,7 @@ vm_object_now(
 {
 #if VM_GC_TEST_STACK
 	/* The programs of the test of moving see to it that there is an object. */
-	assert(object != NULL);
+	assert(object != NULL && vm_value_is_object(vm_value_cell(object)));
 #endif
 
 	/* A larger object may have been replaced by a larger one in its turn. */
@@ -580,7 +580,7 @@ vm_const_object_now(
 {
 #if VM_GC_TEST_STACK
 	/* The programs of the test of moving see to it that there is an object. */
-	assert(object != NULL);
+	assert(object != NULL && vm_value_is_object(vm_value_cell(object)));
 #endif
 
 	/* A larger object may have been replaced by a larger one in its turn. */
@@ -643,7 +643,7 @@ vm_object_of(
 {
 #if VM_GC_TEST_STACK
 	/* The programs of the test of moving see to it that there is an object. */
-	assert(vm_value_is_cell(value));
+	assert(vm_value_is_object(value));
 #endif
 
 	/* An object begins with its cell, and the value may be that of a stale one. */
@@ -831,7 +831,7 @@ vm_same_object(
 	/* The other is no object, or it is the object that one of them stands for. */
 	if (!vm_value_is_cell(left) || !vm_value_is_cell(right))
 		return 0;
-	return vm_object_of(left) == vm_object_of(right);
+	return vm_value_newest(left) == vm_value_newest(right);
 }
 
 /* The same of two objects C code holds by their addresses, each of which may be NULL, unlike what vm_object_now is given. */

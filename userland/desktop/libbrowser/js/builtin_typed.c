@@ -1166,6 +1166,7 @@ typed_make_view(
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
+	assert(prototype != NULL);
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &view_value);
 	vm_pin_argument(realm->heap, &buffer_object);
@@ -1177,9 +1178,7 @@ typed_make_view(
 	roots[0] = NULL;
 	if (realm->managed)
 		roots[0] = &realm->cell;
-	roots[1] = NULL;
-	if (prototype_value != VM_VALUE_EMPTY)
-		roots[1] = &vm_object_now(vm_object_of(prototype_value))->cell;
+	roots[1] = &vm_object_now(vm_object_of(prototype_value))->cell;
 	roots[2] = vm_value_as_cell(buffer_object);
 	registered = 0;
 	for (index = 0; index < 3U; index++) {
