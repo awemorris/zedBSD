@@ -4287,8 +4287,18 @@ frame_load_inline(
 		return error == ENOMEM ? error : 0;
 	}
 
+	/* Whether a script's stream wrote what is parsed, and not the frame's own source. */
+	written = 0;
+	if (window->document_parser != NULL)
+		written = html_parser_written(window->document_parser);
+
 	/* A type that is neither a classic script nor a module is not run, whatever its src. */
 	if (!page_script_classic(script)) {
+		/* A written one is given up as the page's own parser gives it up, so that a later change can prepare it. */
+		if (written) {
+			script->node.flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
+			return 0;
+		}
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 		return 0;
 	}
@@ -4341,9 +4351,6 @@ frame_load_inline(
 		 * A script-written document's parser stops at it until it came and ran: the page's queue fetches it, so that
 		 * the script that wrote it does not wait for the network.
 		 */
-		written = 0;
-		if (window->document_parser != NULL)
-			written = html_parser_written(window->document_parser);
 		if (written) {
 			error = page_script_prepare_external(page, window, script, source, PAGE_SCRIPT_BLOCKING);
 			if (error == 0)

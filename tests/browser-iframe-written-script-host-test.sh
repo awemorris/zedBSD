@@ -151,7 +151,7 @@ mk('PAGE');
 function w(id, i, h) { var d = document.getElementById(id).contentDocument; d.open(); d.write(H(i) + h + '<p>x'); d.close(); }
 </script>
 <iframe id=f1 onload="after(1)"></iframe><script>mk('static ext'); w('f1', 1, S(1, 'n=1&slow300'))</script>
-<iframe id=f2 onload="after(2)"></iframe><script>mk('static async'); w('f2', 2, S(2, 'n=2&slow300&bare=1', 'async'))</script>
+<iframe id=f2 onload="after(2)"></iframe><script>mk('static async'); w('f2', 2, S(2, 'n=2&slow1200&bare=1', 'async'))</script>
 <iframe id=f3 onload="after(3)"></iframe><script>mk('static defer'); w('f3', 3, S(3, 'n=3&slow300&bare=1', 'defer') + M(3))</script>
 <iframe id=f4 src="about:blank" onload="after(4)"></iframe><script>mk('static about ext'); w('f4', 4, S(4, 'n=4&slow300'))</script>
 <iframe id=f5 onload="after(5)"></iframe><script>mk('static noclose'); (d => { d.open(); d.write(H(5) + '<p>x'); })(document.getElementById('f5').contentDocument)</script>
