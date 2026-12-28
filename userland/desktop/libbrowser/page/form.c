@@ -1556,7 +1556,7 @@ page_paint_caret_in(
 	if (error != 0)
 		return error;
 
-	/* The caret, a pixel wide, in the text's color. */
+	/* The caret, a pixel wide, in its color (caret-color, or the text's). */
 	first = list->items.count;
 	error = paint_add_rect(list, control->caret_x, control->caret_top, LAYOUT_UNIT, control->caret_height, control->caret_color);
 	if (error != 0)

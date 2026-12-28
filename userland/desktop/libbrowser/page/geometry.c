@@ -4875,6 +4875,8 @@ geometry_child_stand(
 	if (page_cache_mode() == PAGE_CACHE_VERIFY) {
 		record->tree.focused = NULL;
 		record->tree.range_pressed = NULL;
+		record->tree.mark_count = 0;
+		record->tree.composition_marked = 0;
 		page_child_verify(page, document, engine, &record->tree, laid->width, laid->height, laid->scroll_x, laid->scroll_y);
 	}
 

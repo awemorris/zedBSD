@@ -5927,6 +5927,8 @@ css_style_paint_only(
 	mixed.text_stroke_set = kept->text_stroke_set;
 	mixed.accent_color = kept->accent_color;
 	mixed.accent_set = kept->accent_set;
+	mixed.caret_color = kept->caret_color;
+	mixed.caret_set = kept->caret_set;
 	memcpy(mixed.text_shadows, kept->text_shadows, sizeof(mixed.text_shadows));
 	mixed.text_shadow_count = kept->text_shadow_count;
 	mixed.shadows = kept->shadows;
@@ -5999,6 +6001,22 @@ cascade_painted_reads_same(
 
 	/* All of it is the same. */
 	return 1;
+}
+
+/*
+ * Gives the color a style's text caret is drawn in: what caret-color sets, or the
+ * color where it is auto or currentcolor.
+ */
+uint32_t
+css_caret_color(
+	const struct css_style *style)
+{
+	/* A color of its own. */
+	if (style->caret_set && style->caret_color != CSS_CURRENT_COLOR)
+		return style->caret_color;
+
+	/* Else the color of the text. */
+	return style->color;
 }
 
 /*
@@ -7702,6 +7720,8 @@ cascade_compute(
 		style->text_stroke_set = parent->text_stroke_set;
 		style->accent_color = parent->accent_color;
 		style->accent_set = parent->accent_set;
+		style->caret_color = parent->caret_color;
+		style->caret_set = parent->caret_set;
 		memcpy(style->text_shadows, parent->text_shadows, sizeof(style->text_shadows));
 		style->text_shadow_count = parent->text_shadow_count;
 		style->custom = parent->custom;
@@ -24169,6 +24189,7 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_STROKE_WIDTH ||
 		    property == CSS_PROP_TEXT_STROKE_COLOR ||
 		    property == CSS_PROP_ACCENT_COLOR ||
+		    property == CSS_PROP_CARET_COLOR ||
 		    property == CSS_PROP_TEXT_DECORATION_SKIP_INK ||
 		    property == CSS_PROP_TEXT_UNDERLINE_OFFSET ||
 		    property == CSS_PROP_CURSOR ||
@@ -25255,6 +25276,15 @@ cascade_apply(
 			style->accent_color = value->color;
 		}
 		break;
+	case CSS_PROP_CARET_COLOR:
+		/* The same for the caret's. */
+		style->caret_set = 0;
+		style->caret_color = 0U;
+		if (value->kind == CSS_VALUE_COLOR) {
+			style->caret_set = 1;
+			style->caret_color = value->color;
+		}
+		break;
 	case CSS_PROP_OUTLINE_STYLE:
 		style->outline_style = value->keyword == 10 ? CSS_BORDER_SOLID : value->keyword;
 		style->outline_style_auto = value->keyword == 10;
@@ -25651,6 +25681,10 @@ cascade_inherit(
 	case CSS_PROP_ACCENT_COLOR:
 		style->accent_color = parent->accent_color;
 		style->accent_set = parent->accent_set;
+		break;
+	case CSS_PROP_CARET_COLOR:
+		style->caret_color = parent->caret_color;
+		style->caret_set = parent->caret_set;
 		break;
 	case CSS_PROP_TEXT_STROKE_COLOR:
 		style->text_stroke_color = parent->text_stroke_color;
@@ -29212,6 +29246,14 @@ cascade_animation_mix(
 		style->accent_color = cascade_color_mix(from->accent_color != CSS_CURRENT_COLOR ? from->accent_color : style->color,
 		    to->accent_color != CSS_CURRENT_COLOR ? to->accent_color : style->color, share);
 		style->accent_set = 1;
+		return 1;
+	case CSS_PROP_CARET_COLOR:
+		/* Nor does the caret's auto. */
+		if (!from->caret_set || !to->caret_set)
+			return 0;
+		style->caret_color = cascade_color_mix(from->caret_color != CSS_CURRENT_COLOR ? from->caret_color : style->color,
+		    to->caret_color != CSS_CURRENT_COLOR ? to->caret_color : style->color, share);
+		style->caret_set = 1;
 		return 1;
 	case CSS_PROP_TEXT_STROKE_COLOR:
 		if (!from->text_stroke_set && !to->text_stroke_set)

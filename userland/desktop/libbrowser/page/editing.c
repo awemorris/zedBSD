@@ -674,6 +674,8 @@ page_compose_marks(
 	struct dom_node *end;
 	uint32_t start_offset;
 	uint32_t end_offset;
+	layout_unit reach;
+	layout_unit middle;
 	uint32_t color;
 	size_t chosen_from;
 	size_t chosen_to;
@@ -743,6 +745,24 @@ page_compose_marks(
 	/* Nothing laid out, or more lines than the tree keeps marks for: the underline is drawn. */
 	if (whole == 0 || count > LAYOUT_MARKS)
 		return;
+
+	/* A line's ground starts no higher than the glyphs of the line above reach, which it would hide. */
+	for (index = 0; index < count; index++) {
+		found = layout_line_above_reach(tree, &find, start, &rects[index], &reach);
+		if (!found)
+			continue;
+
+		/* Nor lower than its middle, so that its baseline stays within it. */
+		middle = rects[index].y + rects[index].height / 2;
+		if (reach > middle)
+			reach = middle;
+
+		/* Its ground starts where the glyphs above end, when they reach into it. */
+		if (reach <= rects[index].y)
+			continue;
+		rects[index].height -= reach - rects[index].y;
+		rects[index].y = reach;
+	}
 
 	/* One mark a rectangle, the chosen part's over the rest's. */
 	for (index = 0; index < count; index++) {
@@ -1607,7 +1627,7 @@ editing_clamp(
 
 /*
  * Draws the caret of a selection collapsed in the focused editing host, a
- * pixel wide in the text's color (ink when given and that color shows), cut
+ * pixel wide in the caret's color (ink when given and that color shows), cut
  * as its element is.
  */
 static int
@@ -1665,7 +1685,7 @@ editing_paint_caret(
 	error = paint_around_begin(list, tree, box, 1, &around);
 	if (error != 0)
 		return error;
-	color = box->style->color;
+	color = css_caret_color(box->style);
 
 	/* A caret on a ground takes its ink, unless it does not show at all. */
 	if (ink != 0U && (color >> 24) != 0U)

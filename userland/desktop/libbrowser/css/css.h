@@ -2042,6 +2042,9 @@ struct css_style {
 	/* accent-color, what a checked checkbox or radio button and a slider's value are filled with when set (CSS_CURRENT_COLOR: the color; not set: auto, the control's own). */
 	uint32_t accent_color;
 	int accent_set;
+	/* caret-color, what the text caret is drawn in (CSS_CURRENT_COLOR or not set: auto, the color). */
+	uint32_t caret_color;
+	int caret_set;
 	int outline_style;
 	/* Nonzero when outline-style was specified as auto (outline_style stays CSS_BORDER_SOLID for paint). */
 	int outline_style_auto;
@@ -2955,6 +2958,8 @@ int css_style_makes_context(const struct css_style *style, int contained);
  * made of); root: the element is the document's root; pseudo_takes: a pseudo-element of it took a value by an explicit inherit.
  */
 int css_style_paint_only(const struct css_style *kept, const struct css_style *style, int root, int pseudo_takes);
+/* The color a style's text caret is drawn in: caret-color's, or the color for auto and currentcolor. */
+uint32_t css_caret_color(const struct css_style *style);
 /* Tells whether a pseudo-element's box made of kept can take a style that differs from it only by properties that are only painted. */
 int css_style_paint_fits(const struct css_style *kept, const struct css_style *style);
 /* Gives a style another's fill and stroke and the properties that go with them (what an inline svg's picture is drawn of). */
