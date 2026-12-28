@@ -57,9 +57,19 @@ var cases = {
   stream: function (send) { var s = new ReadableStream(); return keeps(send, { rs: s }, [s], function () { return s.locked; }); },
   keptfunction: function (send) { return keeps(send, { bm: bitmap, f: function () { } }, []); },
   keptduplicate: function (send) { return keeps(send, { bm: bitmap }, [bitmap, bitmap]); },
+  bigint: function (send) { return keeps(send, { n: Object(1n) }, []); },
+  tagged: function (send) { return keeps(send, { t: new Tagged() }, []); },
+  emitter: function (send) { return keeps(send, { t: new Emitter() }, []); },
+  node: function (send) { return keeps(send, { t: document.body }, []); },
   once: function (send) { var n = 0; return keeps(send, { get o() { n++; return bitmap; } }, [], function () { return n; }); }
 };
+function Tagged() { this.z = 7; }
+Object.defineProperty(Tagged.prototype, Symbol.toStringTag, { value: 'Tagged' });
+function Emitter() { this.z = 8; }
+Emitter.prototype.addEventListener = Emitter.prototype.dispatchEvent = function () { };
 function show(d, e) {
+  if (d && d.n) return 'bigint ' + d.n + ' ' + bytes(d.b);
+  if (d && d.t) return 'object ' + d.t.z + ' ' + bytes(d.b);
   if (d && d.v) return 'v ' + d.v.constructor.name + ' ' + d.v.length + ' ' + bytes(d.v.buffer);
   if (d && d.d) return 'same ' + (d.a === d.c && d.d.buffer === d.a) + ' ' + bytes(d.a);
   if (d && d.p) { d.p.postMessage('back'); return 'port ' + (d.p === e.ports[0]) + ' ' + e.ports.length + ' ' + bytes(d.b); }
@@ -153,6 +163,10 @@ key | 4 | key secret [1,2,3,4]
 stream | 4 false | stream function [1,2,3,4]
 keptfunction | DataCloneError 4 | nothing
 keptduplicate | DataCloneError 4 | nothing
+bigint | 4 | bigint 1 [1,2,3,4]
+tagged | 4 | object 7 [1,2,3,4]
+emitter | 4 | object 8 [1,2,3,4]
+node | DataCloneError 4 | nothing
 once | 4 1 | once [1,2,3,4]
 EOT
 done
