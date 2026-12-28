@@ -1601,6 +1601,7 @@ static int cascade_has_index_build(struct css_engine *engine);
 struct cascade_has_word;
 static int cascade_name_may_match(struct css_engine *engine, const struct dom_element *element, const struct css_compound *compound, int is_class, const struct cascade_has_word *changed, size_t changed_count);
 static int cascade_has_user_may(struct css_engine *engine, const struct dom_element *element, const struct css_selector *selectors, size_t count, const struct css_compound *outer, unsigned states);
+static int cascade_has_mark_subtree(struct css_engine *engine, const struct css_has_entry *entry, struct dom_node *root, unsigned bits, size_t *budget);
 static int cascade_has_mark(struct css_engine *engine, const struct css_has_entry *entry, struct dom_element *start, int children, struct dom_node *child, unsigned bits, size_t *budget);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_children_mark(struct dom_element *element, struct dom_node *child, unsigned features);
@@ -21455,6 +21456,38 @@ cascade_has_lead_may_match(
 	return 0;
 }
 
+/* Marks any :has() anchor in root's subtree (including root itself), bounded by *budget. */
+static int
+cascade_has_mark_subtree(
+	struct css_engine *engine,
+	const struct css_has_entry *entry,
+	struct dom_node *root,
+	unsigned bits,
+	size_t *budget)
+{
+	struct dom_node *walk;
+	int error;
+
+	walk = root;
+	while (walk != NULL) {
+		if (walk->type == DOM_ELEMENT) {
+			error = cascade_has_try(engine, entry, walk, bits, budget);
+			if (error != 0)
+				return error;
+		}
+		if (walk->first_child != NULL) {
+			walk = walk->first_child;
+			continue;
+		}
+		while (walk != root && walk->next == NULL)
+			walk = walk->parent;
+		if (walk == root)
+			break;
+		walk = walk->next;
+	}
+	return 0;
+}
+
 /*
  * Marks for a new style the elements a :has() may be asked of that a change
  * reaches: from start (the element that changed, or the parent of child, the
@@ -21569,6 +21602,25 @@ cascade_has_mark(
 				if (error != 0)
 					return error;
 			}
+		}
+	}
+
+	/*
+	 * When an inner :is(), :where(), :not() or :nth-child(of) inside :has() has a complex selector, the anchor
+	 * can lie on or below start, or (when that complex selector uses + or ~) in or below a following sibling of start.
+	 */
+	if ((entry->flags & CSS_HAS_OUTER) != 0U) {
+		error = cascade_has_mark_subtree(engine, entry, &start->node, bits, budget);
+		if (error != 0)
+			return error;
+	}
+	if ((entry->flags & CSS_HAS_OUTER_SIBLING) != 0U) {
+		for (sibling = start->node.next; sibling != NULL; sibling = sibling->next) {
+			if (sibling->type != DOM_ELEMENT)
+				continue;
+			error = cascade_has_mark_subtree(engine, entry, sibling, bits, budget);
+			if (error != 0)
+				return error;
 		}
 	}
 	return 0;
