@@ -351,6 +351,23 @@ test_offsets(void)
 	read_list();
 	truth("reversed-no-focus", count_rects(LIGHT_FOCUS_GROUND, -1.0f, -1.0f) == 0);
 	truth("reversed-caret", count_carets(LIGHT_INK) == 1);
+
+	/* In a field that runs from the right, the first character converted is at the right of the whole. */
+	load("<input class=h dir=rtl style='" BARE ";width:300px;height:20px'>", "");
+	ime_at("\xd7\x90\xd7\x91", 0, 2);
+	read_list();
+	whole = find_rect(LIGHT_GROUND, 0);
+	focus = find_rect(LIGHT_FOCUS_GROUND, 0);
+	truth("rtl-field", whole != NULL && focus != NULL && focus->width < whole->width &&
+	    focus->x + focus->width > whole->x + whole->width - 0.5f && focus->x + focus->width < whole->x + whole->width + 0.5f);
+
+	/* A value longer than the field scrolls to the composed text's end, its ground with it. */
+	load("<input class=h value=abcdefghij style='" BARE ";width:50px;height:20px'>", "steps=[function(){h.setSelectionRange(10,10)}];");
+	named("F2");
+	ime("knj");
+	read_list();
+	whole = find_rect(LIGHT_GROUND, 0);
+	truth("long-value", whole != NULL && whole->x + whole->width > 40.0f && whole->x + whole->width < 50.5f);
 }
 
 /* Tests an editing host: the marks on its text, its caret, a wrap and a scroll. */
@@ -391,6 +408,17 @@ test_editing(void)
 	commit("knj");
 	read_list();
 	truth("edit-committed", count_compose() == 0);
+
+	/* A view without its program's focus marks nothing. */
+	load("<div class=h contenteditable style='" BARE "'>ab</div>", CARET_END);
+	named("F2");
+	ime("knj");
+	browser_view_focus(view, 0);
+	settle();
+	read_list();
+	truth("edit-unfocused", count_compose() == 0);
+	browser_view_focus(view, 1);
+	settle();
 
 	/* A light text takes the dark set. */
 	load("<div class=h contenteditable style='" BARE ";color:#eeeeee;background:#000000'>ab</div>", CARET_END);
