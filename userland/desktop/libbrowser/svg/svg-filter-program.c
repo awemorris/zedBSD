@@ -17,6 +17,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The furthest a step's box reaches from the origin; a box past it is cut there, so that it stays a count of pixels. */
+#define PROGRAM_PIXELS_MAX	1.0e7f
+
+/* How far a scaled edge may stand past a whole pixel and still be on it. */
+#define PROGRAM_EDGE_SLACK	0.001f
+
+static int program_pixel(float value);
 static const float *program_values(const struct svg_filter_program *program);
 static int program_step(const struct svg_filter_program *program, const struct svg_filter_step *step, struct svg_filter_image *made, const struct svg_filter_image *source, struct svg_filter_image *out);
 static int program_input(const struct svg_filter_program *program, int input, int linear, const struct svg_filter_image *made, const struct svg_filter_image *source, struct svg_filter_image *copy);
@@ -168,10 +175,10 @@ svg_filter_program_scaled(
 	steps = (struct svg_filter_step *)(copy + 1);
 	for (index = 0; index < copy->step_count; index++) {
 		step = &steps[index];
-		step->box[0] = (int)floorf((float)step->box[0] * sx);
-		step->box[1] = (int)floorf((float)step->box[1] * sy);
-		step->box[2] = (int)ceilf((float)step->box[2] * sx);
-		step->box[3] = (int)ceilf((float)step->box[3] * sy);
+		step->box[0] = program_pixel(floorf((float)step->box[0] * sx + PROGRAM_EDGE_SLACK));
+		step->box[1] = program_pixel(floorf((float)step->box[1] * sy + PROGRAM_EDGE_SLACK));
+		step->box[2] = program_pixel(ceilf((float)step->box[2] * sx - PROGRAM_EDGE_SLACK));
+		step->box[3] = program_pixel(ceilf((float)step->box[3] * sy - PROGRAM_EDGE_SLACK));
 		step->sigma[0] *= sx;
 		step->sigma[1] *= sy;
 		step->shift[0] *= sx;
@@ -180,6 +187,81 @@ svg_filter_program_scaled(
 
 	/* Succeeded: the scaled copy. */
 	return copy;
+}
+
+/* The whole pixels the filter region spans from the origin. */
+void
+svg_filter_program_region_box(
+	const struct svg_filter_program *program,
+	int box[4])
+{
+	const float *region;
+
+	/* An empty region (or one that is not a number) spans nothing. */
+	region = program->region;
+	box[0] = 0;
+	box[1] = 0;
+	box[2] = 0;
+	box[3] = 0;
+	if (!(region[2] > 0.0f) || !(region[3] > 0.0f))
+		return;
+
+	/* The pixels its edges touch. */
+	box[0] = program_pixel(floorf(region[0] + PROGRAM_EDGE_SLACK));
+	box[1] = program_pixel(floorf(region[1] + PROGRAM_EDGE_SLACK));
+	box[2] = program_pixel(ceilf(region[0] + region[2] - PROGRAM_EDGE_SLACK));
+	box[3] = program_pixel(ceilf(region[1] + region[3] - PROGRAM_EDGE_SLACK));
+}
+
+/* Cuts every step's result to the filter region. */
+void
+svg_filter_program_cut_region(
+	struct svg_filter_program *program)
+{
+	struct svg_filter_step *steps;
+	struct svg_filter_step *step;
+	int region[4];
+	int index;
+
+	/* The region's pixels. */
+	svg_filter_program_region_box(program, region);
+
+	/* Each step keeps the part of its box inside them, or the whole of them. */
+	steps = (struct svg_filter_step *)(program + 1);
+	for (index = 0; index < program->step_count; index++) {
+		step = &steps[index];
+		if (!step->cropped) {
+			step->cropped = 1;
+			memcpy(step->box, region, sizeof(region));
+			continue;
+		}
+		if (step->box[0] < region[0])
+			step->box[0] = region[0];
+		if (step->box[1] < region[1])
+			step->box[1] = region[1];
+		if (step->box[2] > region[2])
+			step->box[2] = region[2];
+		if (step->box[3] > region[3])
+			step->box[3] = region[3];
+	}
+}
+
+/* A coordinate in pixels as a count: the furthest one for a coordinate past it, 0 for one that is not a number. */
+static int
+program_pixel(float value)
+{
+	/* A coordinate that is not a number is no place at all. */
+	if (value != value)
+		return 0;
+
+	/* The furthest either way. */
+	if (value > PROGRAM_PIXELS_MAX)
+		return (int)PROGRAM_PIXELS_MAX;
+	if (value < -PROGRAM_PIXELS_MAX)
+		return -(int)PROGRAM_PIXELS_MAX;
+
+	/* Succeeded: the coordinate. */
+	return (int)value;
 }
 
 /* The table values follow the steps. */

@@ -52,6 +52,7 @@
 #include "paint/paint.h"
 #include "base/stats.h"
 #include "canvas/canvas-log.h"
+#include "svg/svg-filter-program.h"
 #include "vector/vec-rrect.h"
 #include "userland/desktop/portable.h"
 
@@ -267,6 +268,10 @@ struct list_walk {
 	size_t group_items[16];
 	/* How many clips were added around each open group (those of the boxes around its box, which cut it after it is filtered or turned). */
 	int group_clips[16];
+	/* Where an open group's box of a line (an inline replaced box) was placed by its line (group_placed: it was). */
+	layout_unit group_x[16];
+	layout_unit group_y[16];
+	int group_placed[16];
 	int group_depth;
 	/* Whether the walk gives the items the pins of their boxes (only the normal pass of paint_build_items; a copy of the walk and a walk without a source tree never do), the runs of items that have one pin, and the pin of the run now. */
 	int pinning;
@@ -423,7 +428,16 @@ static void list_flow(struct list_walk *walk, const struct layout_box *box, cons
 static const struct layout_box **list_children_ordered(const struct layout_box *box);
 static const struct layout_box *list_child(const struct layout_box *from, const struct layout_box **ordered, size_t index);
 static void list_backdrop(struct list_walk *walk, const struct layout_box *box);
-static void list_group_end(struct list_walk *walk, size_t start);
+static void list_group_end(struct list_walk *walk, size_t start, const struct layout_box *box, const struct layout_box *placed, int layered, float pending, float applied);
+static int list_filter_url(const struct layout_box *box);
+static int list_filter_programs(struct list_walk *walk, size_t start, const struct layout_box *box, const struct layout_box *placed, int layered);
+static int list_filter_bounds(struct list_walk *walk, size_t start, layout_unit bounds[4]);
+static void list_filter_unpainted(const struct layout_box *box, const float scale[2], const float offset[2], layout_unit bounds[4], int *found, int depth);
+static void list_filter_cover(layout_unit bounds[4], int *found, layout_unit left, layout_unit top, layout_unit right, layout_unit bottom);
+static void list_filter_scale(const struct layout_box *box, int layered, float scale[2], float offset[2]);
+static void list_program_grow(struct svg_filter_program *program, const struct paint_item *group, float origin_x, float origin_y);
+static int list_program_scale(struct wb_arena *arena, struct paint_item *group, float scale_x, float scale_y);
+static struct css_filter *list_filters_copy(struct wb_arena *arena, const struct css_filter *filters, int count);
 static void list_blur_begin(struct list_walk *walk, const struct paint_item *inside, float blur);
 static int list_text_shadows(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, layout_unit baseline, int vertical, float opacity);
 static int list_blur_join(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit baseline, int vertical, const struct paint_item *shadows, const float *blurs, int count);
@@ -1485,9 +1499,11 @@ paint_dump(
 	struct wb_buffer *out)
 {
 	const struct paint_item *item;
+	const struct svg_filter_program *program;
 	uint32_t code_point;
 	size_t index;
 	size_t glyph;
+	int index_filter;
 	int corner;
 	int error;
 
@@ -1557,8 +1573,17 @@ paint_dump(
 
 		/* A filtered group: its rectangle and the number of functions. */
 		if (item->kind == PAINT_GROUP) {
-			wb_buffer_printf(out, "group %.2f %.2f %.2f %.2f %d%s\n", (double)layout_to_px(item->x), (double)layout_to_px(item->y),
+			wb_buffer_printf(out, "group %.2f %.2f %.2f %.2f %d%s", (double)layout_to_px(item->x), (double)layout_to_px(item->y),
 			    (double)layout_to_px(item->width), (double)layout_to_px(item->height), item->filter_count, item->masked ? " mask" : "");
+			for (index_filter = 0; index_filter < item->filter_count; index_filter++) {
+				program = item->filters[index_filter].program;
+				if (program == NULL)
+					continue;
+				wb_buffer_printf(out, " program %d region %.2f %.2f %.2f %.2f from %.2f %.2f fade %.2f", program->step_count,
+				    (double)program->region[0], (double)program->region[1], (double)program->region[2], (double)program->region[3],
+				    (double)layout_to_px(item->filter_x), (double)layout_to_px(item->filter_y), (double)item->filter_fade);
+			}
+			wb_buffer_append_string(out, "\n");
 			continue;
 		}
 		if (item->kind == PAINT_GROUP_END) {
@@ -2187,6 +2212,7 @@ list_box_part(
 {
 	size_t first;
 	size_t group_at;
+	float pending;
 	int positioned;
 	int clipped;
 	int grouped;
@@ -2237,13 +2263,16 @@ list_box_part(
 	/* A transformed box scales what was painted for it. */
 	list_scale(walk, first, box);
 
-	/* A translucent box fades what was painted for it. */
-	if (box->style->opacity < 1.0f)
+	/* A translucent box fades what was painted for it (one whose group has a filter's program, its filtered pixels, at its end). */
+	pending = 1.0f;
+	if (grouped && list_filter_url(box))
+		pending = box->style->opacity;
+	else if (box->style->opacity < 1.0f)
 		list_fade(walk, first, box->style->opacity);
 
 	/* The box's filter group ends with its painting. */
 	if (grouped)
-		list_group_end(walk, group_at);
+		list_group_end(walk, group_at, box, box, 0, pending, 1.0f);
 }
 
 /* Tells whether a box's painting is its own filter group (a layer's is the loop's when the loop makes the groups). */
@@ -2319,9 +2348,11 @@ list_groups_close(
 	const struct layout_box *layer)
 {
 	const struct layout_box *up;
-	struct paint_item item;
+	const struct layout_box *box;
+	const struct layout_box *placed;
+	struct layout_box lined;
+	float applied;
 	int clips;
-	int error;
 
 	while (walk->group_depth > 0) {
 		for (up = layer; up != NULL; up = layout_above(up)) {
@@ -2333,12 +2364,20 @@ list_groups_close(
 		walk->group_depth--;
 		if (walk->error != 0)
 			continue;
-		list_group_fit(walk, walk->group_items[walk->group_depth], walk->list->items.count);
-		memset(&item, 0, sizeof(item));
-		item.kind = PAINT_GROUP_END;
-		error = wb_vector_push(&walk->list->items, &item);
-		if (error != 0)
-			walk->error = error;
+
+		/* The items of its layers are faded by its opacity and its ancestors' already, and scaled by their scales. */
+		box = walk->groups[walk->group_depth];
+		placed = NULL;
+		if (box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_ANONYMOUS_BLOCK) {
+			placed = box;
+		} else if (box->kind == LAYOUT_REPLACED && walk->group_placed[walk->group_depth]) {
+			lined = *box;
+			lined.x = walk->group_x[walk->group_depth];
+			lined.y = walk->group_y[walk->group_depth];
+			placed = &lined;
+		}
+		applied = box->style->opacity * list_layer_opacity(box, NULL);
+		list_group_end(walk, walk->group_items[walk->group_depth], box, placed, 1, 1.0f, applied);
 
 		/* The clips around a group that turns what is in it end after it. */
 		for (clips = walk->group_clips[walk->group_depth]; clips > 0; clips--)
@@ -3075,6 +3114,7 @@ list_layer_groups(
 		walk->group_clips[walk->group_depth] = list_layer_clips(walk, chain[count], NULL, 1);
 		list_pin_box(walk, chain[count]);
 		walk->group_items[walk->group_depth] = walk->list->items.count;
+		walk->group_placed[walk->group_depth] = 0;
 		list_group_begin(walk, chain[count]);
 		if (walk->error != 0)
 			return;
@@ -6734,7 +6774,7 @@ list_text_shadows(
 			return 0;
 		}
 		if (blurs[index] > 0.0f) {
-			list_group_end(walk, start);
+			list_group_end(walk, start, NULL, NULL, 0, 1.0f, 1.0f);
 			if (walk->error != 0)
 				return 0;
 		}
@@ -7521,6 +7561,7 @@ list_replaced(
 	size_t first;
 	size_t group_at;
 	float opacity;
+	float pending;
 	int rounded;
 	int clipped;
 	int grouped;
@@ -7549,6 +7590,13 @@ list_replaced(
 	placed.x = x + box->margin[CSS_LEFT];
 	placed.y = y + box->margin[CSS_TOP];
 
+	/* The group the loop over the layers opened for it measures from there when it ends. */
+	if (walk->loop_groups && box == walk->replaced_turn && walk->group_depth > 0 && walk->groups[walk->group_depth - 1] == box) {
+		walk->group_x[walk->group_depth - 1] = placed.x;
+		walk->group_y[walk->group_depth - 1] = placed.y;
+		walk->group_placed[walk->group_depth - 1] = 1;
+	}
+
 	/* Its clip-path cuts all it paints, measured from where its border box was placed. */
 	clipped = list_clip_path(walk, &placed);
 
@@ -7559,10 +7607,13 @@ list_replaced(
 		if (clipped)
 			list_unclip(walk);
 		list_scale(walk, first, box);
-		if (opacity < 1.0f)
+		pending = 1.0f;
+		if (grouped && list_filter_url(box))
+			pending = opacity;
+		else if (opacity < 1.0f)
 			list_fade(walk, first, opacity);
 		if (grouped)
-			list_group_end(walk, group_at);
+			list_group_end(walk, group_at, box, &placed, 0, pending, 1.0f);
 		return;
 	}
 
@@ -7600,10 +7651,13 @@ list_replaced(
 	if (clipped)
 		list_unclip(walk);
 	list_scale(walk, first, box);
-	if (opacity < 1.0f)
+	pending = 1.0f;
+	if (grouped && list_filter_url(box))
+		pending = opacity;
+	else if (opacity < 1.0f)
 		list_fade(walk, first, opacity);
 	if (grouped)
-		list_group_end(walk, group_at);
+		list_group_end(walk, group_at, box, &placed, 0, pending, 1.0f);
 }
 
 /*
@@ -8748,6 +8802,8 @@ list_part_end(
 	const struct layout_box *part,
 	const struct list_part *begun)
 {
+	float pending;
+
 	/* The clip-path ends first. */
 	if (begun->clipped)
 		list_unclip(walk);
@@ -8755,13 +8811,16 @@ list_part_end(
 	/* The part's scale applies to what it painted. */
 	list_scale(walk, begun->first, part);
 
-	/* So does its opacity. */
-	if (part->style->opacity < 1.0f)
+	/* So does its opacity (with a filter's program, to the filtered pixels). */
+	pending = 1.0f;
+	if (begun->grouped && list_filter_url(part))
+		pending = part->style->opacity;
+	else if (part->style->opacity < 1.0f)
 		list_fade(walk, begun->first, part->style->opacity);
 
 	/* Its group closes around it all. */
 	if (begun->grouped)
-		list_group_end(walk, begun->group_at);
+		list_group_end(walk, begun->group_at, part, part, 0, pending, 1.0f);
 }
 
 /*
@@ -11338,6 +11397,7 @@ list_remap_run(
 	layout_unit right;
 	layout_unit bottom;
 	size_t depth;
+	size_t inside;
 	size_t index;
 	size_t box;
 	float magnify;
@@ -11356,6 +11416,12 @@ list_remap_run(
 				for (box = 0; box < count; box++) {
 					if (item->turned_by != boxes[box])
 						continue;
+
+					/* Inside a group with a filter's program, what it draws moves the program's reference box: the list is painted again. */
+					for (inside = 0; inside < depth; inside++) {
+						if (paint_filters_programmed(items[open[inside]].filters, items[open[inside]].filter_count))
+							return EAGAIN;
+					}
 
 					/* Its vector pictures were drawn for the size of another step: the list is painted again. */
 					magnify = list_magnify(boxes[box]);
@@ -11403,10 +11469,15 @@ list_remap_run(
 			right = x + width;
 		if (y + height > bottom)
 			bottom = y + height;
-		if (x < parent->x)
+		/* A filter program's lengths stay where they are when its group's corner moves. */
+		if (x < parent->x) {
+			parent->filter_x += parent->x - x;
 			parent->x = x;
-		if (y < parent->y)
+		}
+		if (y < parent->y) {
+			parent->filter_y += parent->y - y;
 			parent->y = y;
+		}
 		parent->width = right - parent->x;
 		parent->height = bottom - parent->y;
 		error = paint_edit_add(edits, open[depth - 1], open[depth - 1] + 1U, 0);
@@ -11566,23 +11637,541 @@ list_group_fit(
 	item->height = bottom - top;
 }
 
-/* Ends the filter group of a box. */
+/*
+ * Ends the filter group of a box (NULL: a blur group of its own) at start: it
+ * is fitted to what it holds, and each url() of the box's filter is made into
+ * its program.  pending is the box's opacity not yet applied to what it holds,
+ * applied what has been (layered: by the loop over the layers, whose items the
+ * scales of the boxes around it are applied to as well); placed is the box
+ * where its border box was painted (NULL: a box of a line has none of its own).
+ */
 static void
 list_group_end(
 	struct list_walk *walk,
-	size_t start)
+	size_t start,
+	const struct layout_box *box,
+	const struct layout_box *placed,
+	int layered,
+	float pending,
+	float applied)
 {
+	struct paint_item *group;
 	struct paint_item item;
+	int programmed;
+	int url;
 	int error;
 
 	if (walk->error != 0)
 		return;
 	list_group_fit(walk, start, walk->list->items.count);
+
+	/* A url()'s program is made now that what its box draws is known. */
+	programmed = 0;
+	url = box != NULL && list_filter_url(box);
+	if (url)
+		programmed = list_filter_programs(walk, start, box, placed, layered);
+	if (walk->error != 0)
+		return;
+
+	/* The opacity of a group with a program is applied to its filtered pixels, not to what it holds. */
+	if (programmed) {
+		if (applied < 1.0f && applied > 0.0f)
+			list_fade(walk, start + 1U, 1.0f / applied);
+		group = wb_vector_at(&walk->list->items, start);
+		group->filter_fade = applied * pending;
+
+		/* What the program names may change with no box of the list changing: the list is painted again whole. */
+		walk->url_clips = 1;
+	} else if (pending < 1.0f) {
+		list_fade(walk, start + 1U, pending);
+	}
 	memset(&item, 0, sizeof(item));
 	item.kind = PAINT_GROUP_END;
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
+}
+
+/* Tells whether a box's filter has a url() and makes a group of its painting. */
+static int
+list_filter_url(
+	const struct layout_box *box)
+{
+	int grouped;
+	int index;
+
+	grouped = list_filter_grouped(box);
+	if (!grouped)
+		return 0;
+	for (index = 0; index < box->style->filter_count; index++) {
+		if (box->style->filters[index].kind == CSS_FILTER_URL && box->style->filters[index].url != NULL)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Gives each url() of the filter of a box's group (whose PAINT_GROUP is at
+ * start, the group being the rest of the list) its program, for the reference
+ * box the box's border box and what the group draws make (CSS Filter Effects 1,
+ * and as Chromium takes it).  The programs' lengths are in the pixels the items
+ * are in, from the border box's top left.  Reports whether a filter got one.
+ */
+static int
+list_filter_programs(
+	struct list_walk *walk,
+	size_t start,
+	const struct layout_box *box,
+	const struct layout_box *placed,
+	int layered)
+{
+	const struct layout_tree *tree;
+	const struct layout_box *owner;
+	const struct css_filter *styled;
+	struct svg_filter_program *program;
+	struct svg_filter_program *own;
+	struct css_filter *filters;
+	struct paint_item *group;
+	layout_unit bounds[4];
+	layout_unit width;
+	layout_unit height;
+	float scale[2];
+	float offset[2];
+	float origin_x;
+	float origin_y;
+	float reference[4];
+	float view[2];
+	float unit;
+	int found;
+	int programmed;
+	int index;
+	int error;
+
+	/* The element the url() is named from (a generated box has no node of its own) and the tree that finds it. */
+	owner = box;
+	while (owner != NULL && owner->node == NULL)
+		owner = owner->parent;
+	tree = walk->source != NULL ? walk->source : walk->tree;
+	if (tree == NULL || tree->filter_lookup == NULL || owner == NULL || owner->node->type != DOM_ELEMENT)
+		return 0;
+
+	/* The scales the items are painted under; one that takes a side to nothing draws nothing. */
+	list_filter_scale(box, layered, scale, offset);
+	if (!(scale[0] > 0.0f) || !(scale[1] > 0.0f))
+		return 0;
+
+	/* What the group draws, and the boxes of no opacity in it, which count though they draw nothing. */
+	found = list_filter_bounds(walk, start, bounds);
+	list_filter_unpainted(box, scale, offset, bounds, &found, 0);
+
+	/* The border box, painted where the scales put it; without one, what is drawn is all there is. */
+	if (placed != NULL) {
+		width = placed->border[CSS_LEFT] + placed->padding[CSS_LEFT] + placed->width + placed->padding[CSS_RIGHT] + placed->border[CSS_RIGHT];
+		height = placed->border[CSS_TOP] + placed->padding[CSS_TOP] + placed->height + placed->padding[CSS_BOTTOM] + placed->border[CSS_BOTTOM];
+		origin_x = scale[0] * (float)placed->x + offset[0];
+		origin_y = scale[1] * (float)placed->y + offset[1];
+		list_filter_cover(bounds, &found, (layout_unit)origin_x, (layout_unit)origin_y,
+		    (layout_unit)(origin_x + scale[0] * (float)width), (layout_unit)(origin_y + scale[1] * (float)height));
+	} else {
+		if (!found)
+			return 0;
+		origin_x = (float)bounds[0];
+		origin_y = (float)bounds[1];
+		width = (layout_unit)((float)(bounds[2] - bounds[0]) / scale[0]);
+		height = (layout_unit)((float)(bounds[3] - bounds[1]) / scale[1]);
+	}
+	if (!found) {
+		bounds[0] = (layout_unit)origin_x;
+		bounds[1] = (layout_unit)origin_y;
+		bounds[2] = bounds[0];
+		bounds[3] = bounds[1];
+	}
+
+	/* The reference box from the border box's top left, and its size, in layout pixels before the scales. */
+	unit = (float)LAYOUT_UNIT;
+	reference[0] = ((float)bounds[0] - origin_x) / scale[0] / unit;
+	reference[1] = ((float)bounds[1] - origin_y) / scale[1] / unit;
+	reference[2] = (float)(bounds[2] - bounds[0]) / scale[0] / unit;
+	reference[3] = (float)(bounds[3] - bounds[1]) / scale[1] / unit;
+	view[0] = (float)width / unit;
+	view[1] = (float)height / unit;
+
+	/* The group's filters are the list's copy, in the same order as the style's. */
+	group = wb_vector_at(&walk->list->items, start);
+	if (group->filter_count != box->style->filter_count)
+		return 0;
+	filters = list_filters_copy(&walk->list->arena, group->filters, group->filter_count);
+	if (filters == NULL) {
+		walk->error = ENOMEM;
+		return 0;
+	}
+
+	/* Each url()'s program, moved into the list's arena. */
+	programmed = 0;
+	for (index = 0; index < box->style->filter_count; index++) {
+		styled = &box->style->filters[index];
+		if (styled->kind != CSS_FILTER_URL || styled->url == NULL)
+			continue;
+		error = tree->filter_lookup(tree->image_context, (const struct dom_element *)owner->node, styled->url, reference, view,
+		    box->style->zoom_eff, scale[0], scale[1], &program);
+		if (error != 0) {
+			walk->error = error;
+			return 0;
+		}
+		if (program == NULL)
+			continue;
+		own = wb_arena_alloc(&walk->list->arena, program->bytes);
+		if (own == NULL) {
+			free(program);
+			walk->error = ENOMEM;
+			return 0;
+		}
+		memcpy(own, program, program->bytes);
+		free(program);
+		list_program_grow(own, group, origin_x, origin_y);
+		filters[index].program = own;
+		programmed = 1;
+	}
+	if (!programmed)
+		return 0;
+
+	/* The group has the programs and where their lengths are from. */
+	group->filters = filters;
+	group->filter_x = (layout_unit)origin_x - group->x;
+	group->filter_y = (layout_unit)origin_y - group->y;
+	return 1;
+}
+
+/*
+ * The rectangle around what the group at start draws (left, top, right,
+ * bottom): the items in it cut by the clips in it, a text by its line's ascent
+ * and descent over its advance, a group that turns what it holds by where its
+ * rectangle is drawn.  Items of no color and masks draw nothing.  Reports
+ * whether anything is drawn.
+ */
+static int
+list_filter_bounds(
+	struct list_walk *walk,
+	size_t start,
+	layout_unit bounds[4])
+{
+	layout_unit clips[PAINT_CLIP_DEPTH + 1][4];
+	const struct paint_item *item;
+	struct text_metrics metrics;
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit right;
+	layout_unit bottom;
+	layout_unit reach;
+	size_t index;
+	int depth;
+	int deeper;
+	int found;
+
+	/* Nothing cut yet. */
+	clips[0][0] = INT32_MIN;
+	clips[0][1] = INT32_MIN;
+	clips[0][2] = INT32_MAX;
+	clips[0][3] = INT32_MAX;
+	depth = 0;
+	deeper = 0;
+	found = 0;
+	bounds[0] = 0;
+	bounds[1] = 0;
+	bounds[2] = 0;
+	bounds[3] = 0;
+	for (index = start + 1U; index < walk->list->items.count; index++) {
+		item = wb_vector_at(&walk->list->items, index);
+
+		/* A clip inside cuts what comes until its end (on the axes it closes). */
+		if (item->kind == PAINT_CLIP) {
+			if (depth == PAINT_CLIP_DEPTH) {
+				deeper++;
+				continue;
+			}
+			memcpy(clips[depth + 1], clips[depth], sizeof(clips[0]));
+			depth++;
+			if ((item->open & PAINT_CLIP_OPEN_X) == 0U) {
+				if (item->x > clips[depth][0])
+					clips[depth][0] = item->x;
+				if (item->x + item->width < clips[depth][2])
+					clips[depth][2] = item->x + item->width;
+			}
+			if ((item->open & PAINT_CLIP_OPEN_Y) == 0U) {
+				if (item->y > clips[depth][1])
+					clips[depth][1] = item->y;
+				if (item->y + item->height < clips[depth][3])
+					clips[depth][3] = item->y + item->height;
+			}
+			continue;
+		}
+		if (item->kind == PAINT_UNCLIP) {
+			if (deeper > 0)
+				deeper--;
+			else if (depth > 0)
+				depth--;
+			continue;
+		}
+
+		/* Ends, masks and what has no color of its own to draw. */
+		if (item->kind == PAINT_GROUP_END || item->kind == PAINT_BACKDROP || item->masking)
+			continue;
+		if ((item->kind == PAINT_RECT || item->kind == PAINT_TEXT || item->kind == PAINT_IMAGE || item->kind == PAINT_VIDEO) &&
+		    (item->color >> 24) == 0U)
+			continue;
+		x = item->x;
+		y = item->y;
+		width = item->width;
+		height = item->height;
+
+		/* A group's items are measured one by one, but one that turns what it holds by where its rectangle is drawn. */
+		if (item->kind == PAINT_GROUP) {
+			if (!item->transformed)
+				continue;
+			list_group_turned_bounds(item, &x, &y, &width, &height);
+			index = paint_group_end(walk->list, index, walk->list->items.count);
+		}
+
+		/* A text's line box around its advance, from its baseline. */
+		if (item->kind == PAINT_TEXT) {
+			if (text_font_metrics(walk->text, &item->font, &metrics) != 0)
+				continue;
+			if (item->vertical) {
+				reach = layout_from_px((float)(metrics.ascent > metrics.descent ? metrics.ascent : metrics.descent));
+				if (item->vertical == 2)
+					y -= item->width;
+				x -= reach;
+				height = item->width;
+				width = 2 * reach;
+			} else {
+				y -= layout_from_px((float)metrics.ascent);
+				height = layout_from_px((float)(metrics.ascent + metrics.descent));
+			}
+		}
+		if (width <= 0 || height <= 0)
+			continue;
+
+		/* Cut by the clips it is in. */
+		right = x + width;
+		bottom = y + height;
+		if (x < clips[depth][0])
+			x = clips[depth][0];
+		if (y < clips[depth][1])
+			y = clips[depth][1];
+		if (right > clips[depth][2])
+			right = clips[depth][2];
+		if (bottom > clips[depth][3])
+			bottom = clips[depth][3];
+		if (right <= x || bottom <= y)
+			continue;
+		list_filter_cover(bounds, &found, x, y, right, bottom);
+	}
+
+	/* Succeeded: whether there is anything. */
+	return found;
+}
+
+/* The border boxes of the boxes of no opacity under a box, which paint nothing but are part of its reference box. */
+static void
+list_filter_unpainted(
+	const struct layout_box *box,
+	const float scale[2],
+	const float offset[2],
+	layout_unit bounds[4],
+	int *found,
+	int depth)
+{
+	const struct layout_box *child;
+	layout_unit width;
+	layout_unit height;
+	float left;
+	float top;
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->style->opacity > LIST_OPACITY_NONE) {
+			list_filter_unpainted(child, scale, offset, bounds, found, depth + 1);
+			continue;
+		}
+
+		/* A block has a place of its own; a box of a line does not. */
+		if ((child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK) || child->style->visibility == LIST_VISIBILITY_HIDDEN)
+			continue;
+		width = child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->width + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
+		height = child->border[CSS_TOP] + child->padding[CSS_TOP] + child->height + child->padding[CSS_BOTTOM] + child->border[CSS_BOTTOM];
+		if (width <= 0 || height <= 0)
+			continue;
+		left = scale[0] * (float)child->x + offset[0];
+		top = scale[1] * (float)child->y + offset[1];
+		list_filter_cover(bounds, found, (layout_unit)left, (layout_unit)top, (layout_unit)(left + scale[0] * (float)width),
+		    (layout_unit)(top + scale[1] * (float)height));
+	}
+}
+
+/* Grows bounds (left, top, right, bottom; found once they hold something) to cover a rectangle. */
+static void
+list_filter_cover(
+	layout_unit bounds[4],
+	int *found,
+	layout_unit left,
+	layout_unit top,
+	layout_unit right,
+	layout_unit bottom)
+{
+	if (right <= left || bottom <= top)
+		return;
+	if (!*found || left < bounds[0])
+		bounds[0] = left;
+	if (!*found || top < bounds[1])
+		bounds[1] = top;
+	if (!*found || right > bounds[2])
+		bounds[2] = right;
+	if (!*found || bottom > bounds[3])
+		bounds[3] = bottom;
+	*found = 1;
+}
+
+/*
+ * The scales (p' = scale p + offset, in layout units) the items of a box's
+ * group are painted under: its own, and for a group the loop over the layers
+ * made (layered), those of the boxes around it, the nearest first, as
+ * list_layer_scale applies them.
+ */
+static void
+list_filter_scale(
+	const struct layout_box *box,
+	int layered,
+	float scale[2],
+	float offset[2])
+{
+	const struct layout_box *up;
+	layout_unit origin_x;
+	layout_unit origin_y;
+	float scale_x;
+	float scale_y;
+
+	scale[0] = 1.0f;
+	scale[1] = 1.0f;
+	offset[0] = 0.0f;
+	offset[1] = 0.0f;
+	for (up = box; up != NULL; up = layered ? layout_above(up) : NULL) {
+		if (!layout_paint_scale(up, &scale_x, &scale_y, &origin_x, &origin_y))
+			continue;
+		scale[0] *= scale_x;
+		scale[1] *= scale_y;
+		offset[0] = (float)origin_x + (offset[0] - (float)origin_x) * scale_x;
+		offset[1] = (float)origin_y + (offset[1] - (float)origin_y) * scale_y;
+	}
+}
+
+/*
+ * Sets how far a program's result may spread past its group's rectangle, on
+ * each side the further of how far it reads and how far its region stands
+ * past the rectangle (origin: the border box's top left, in layout units).
+ */
+static void
+list_program_grow(
+	struct svg_filter_program *program,
+	const struct paint_item *group,
+	float origin_x,
+	float origin_y)
+{
+	int box[4];
+	float beyond[4];
+	float unit;
+	float grow;
+	int side;
+
+	svg_filter_program_region_box(program, box);
+	unit = (float)LAYOUT_UNIT;
+	beyond[0] = ((float)group->x - origin_x) / unit - (float)box[0];
+	beyond[1] = ((float)group->y - origin_y) / unit - (float)box[1];
+	beyond[2] = (float)box[2] - ((float)(group->x + group->width) - origin_x) / unit;
+	beyond[3] = (float)box[3] - ((float)(group->y + group->height) - origin_y) / unit;
+	for (side = 0; side < 4; side++) {
+		grow = program->reach[side] > beyond[side] ? program->reach[side] : beyond[side];
+
+		/* Not a number and negative ones spread nothing; a huge one is cut. */
+		if (!(grow > 0.0f))
+			grow = 0.0f;
+		if (grow > 16384.0f)
+			grow = 16384.0f;
+		program->grow[side] = grow;
+	}
+}
+
+/* Scales the programs of a group's filters with what they filter, into new copies in an arena; 0 or ENOMEM. */
+static int
+list_program_scale(
+	struct wb_arena *arena,
+	struct paint_item *group,
+	float scale_x,
+	float scale_y)
+{
+	struct svg_filter_program *scaled;
+	struct svg_filter_program *own;
+	struct css_filter *filters;
+	int index;
+
+	filters = list_filters_copy(arena, group->filters, group->filter_count);
+	if (filters == NULL)
+		return ENOMEM;
+	for (index = 0; index < group->filter_count; index++) {
+		if (filters[index].program == NULL)
+			continue;
+		scaled = svg_filter_program_scaled(filters[index].program, scale_x, scale_y);
+		if (scaled == NULL)
+			return ENOMEM;
+		own = wb_arena_alloc(arena, scaled->bytes);
+		if (own == NULL) {
+			free(scaled);
+			return ENOMEM;
+		}
+		memcpy(own, scaled, scaled->bytes);
+		free(scaled);
+		filters[index].program = own;
+	}
+	group->filters = filters;
+	group->filter_x = (layout_unit)((float)group->filter_x * scale_x);
+	group->filter_y = (layout_unit)((float)group->filter_y * scale_y);
+
+	/* Succeeded: the programs are scaled. */
+	return 0;
+}
+
+/*
+ * Copies a filter list into an arena, its programs too (a list points into
+ * nothing of another's arena); NULL without memory.
+ */
+static struct css_filter *
+list_filters_copy(
+	struct wb_arena *arena,
+	const struct css_filter *filters,
+	int count)
+{
+	struct svg_filter_program *program;
+	struct css_filter *copied;
+	int index;
+
+	copied = wb_arena_alloc(arena, (size_t)count * sizeof(*copied));
+	if (copied == NULL)
+		return NULL;
+	memcpy(copied, filters, (size_t)count * sizeof(*copied));
+	for (index = 0; index < count; index++) {
+		if (copied[index].program == NULL)
+			continue;
+		program = wb_arena_alloc(arena, copied[index].program->bytes);
+		if (program == NULL)
+			return NULL;
+		memcpy(program, copied[index].program, copied[index].program->bytes);
+		copied[index].program = program;
+	}
+
+	/* Succeeded: the copy. */
+	return copied;
 }
 
 /*
@@ -11661,9 +12250,11 @@ list_filter_items(
 			walk->error = ENOMEM;
 			return;
 		}
+		/* A url()'s program is given at the group's end (list_filter_programs). */
 		for (index = 0; index < filter_count; index++) {
 			copied[index] = filters[index];
 			copied[index].url = NULL;
+			copied[index].program = NULL;
 		}
 	}
 	item.filters = copied;
@@ -11702,6 +12293,13 @@ list_fade(
 	for (index = first; index < walk->list->items.count; index++) {
 		item = wb_vector_at(&walk->list->items, index);
 
+		/* A group with a filter's program fades its filtered pixels, not what it holds. */
+		if (item->kind == PAINT_GROUP && paint_filters_programmed(item->filters, item->filter_count)) {
+			item->filter_fade *= opacity;
+			index = paint_group_end(walk->list, index, walk->list->items.count);
+			continue;
+		}
+
 		/* A frame's videos are drawn by the page too when it is faded (its own items keep their alpha). */
 		if (item->kind == PAINT_FRAME)
 			item->layer_ok = 0;
@@ -11709,6 +12307,8 @@ list_fade(
 		    item->kind != PAINT_IMAGE && item->kind != PAINT_VIDEO))
 			continue;
 		alpha = (uint32_t)((float)(item->color >> 24) * opacity + 0.5f);
+		if (alpha > 255U)
+			alpha = 255U;
 		item->color = (item->color & 0x00ffffffU) | (alpha << 24);
 
 		/* A layer below the window shows a video opaque: a faded one is drawn by the page. */
@@ -11742,6 +12342,7 @@ list_scale(
 	size_t index;
 	size_t glyph;
 	int corner;
+	int error;
 
 	/* Only a box with a plain scale, about its origin in the document. */
 	if (!layout_paint_scale(box, &scale_x, &scale_y, &origin_x, &origin_y))
@@ -11779,6 +12380,15 @@ list_scale(
 		if (item->shadow != NULL) {
 			item->shadow_x = shadow_x - item->x;
 			item->shadow_y = shadow_y - item->y;
+		}
+
+		/* A group's filter program is scaled with what it filters. */
+		if (item->kind == PAINT_GROUP && paint_filters_programmed(item->filters, item->filter_count)) {
+			error = list_program_scale(&walk->list->arena, item, scale_x, scale_y);
+			if (error != 0) {
+				walk->error = error;
+				return;
+			}
 		}
 
 		/* A group's map is applied before this scale, so the scale goes through it: the same map as the scaled group draws it. */
@@ -14009,6 +14619,7 @@ list_vt_remap(
 	size_t index;
 	float scale_x;
 	float scale_y;
+	int error;
 
 	/* The scale on each axis (a map goes through it as list_scale has it). */
 	scale_x = from->width > 0 ? (float)dw / (float)from->width : 1.0f;
@@ -14037,6 +14648,11 @@ list_vt_remap(
 		if (item->shadow != NULL) {
 			item->shadow_x = shadow_x - item->x;
 			item->shadow_y = shadow_y - item->y;
+		}
+		if (item->kind == PAINT_GROUP && paint_filters_programmed(item->filters, item->filter_count) && scale_x > 0.0f && scale_y > 0.0f) {
+			error = list_program_scale(&list->arena, item, scale_x, scale_y);
+			if (error != 0)
+				return error;
 		}
 		if (item->kind == PAINT_GROUP && item->transformed) {
 			item->map_x = dx + list_vt_scale(item->map_x - from->x, dw, from->width);
@@ -14182,12 +14798,11 @@ list_vt_image(
 				item.image = record;
 			}
 			if (item.filter_count > 0 && item.filters != NULL) {
-				filters = wb_arena_alloc(&walk->list->arena, (size_t)item.filter_count * sizeof(*filters));
+				filters = list_filters_copy(&walk->list->arena, item.filters, item.filter_count);
 				if (filters == NULL) {
 					walk->error = ENOMEM;
 					return;
 				}
-				memcpy(filters, item.filters, (size_t)item.filter_count * sizeof(*filters));
 				item.filters = filters;
 			}
 
@@ -14218,6 +14833,14 @@ list_vt_image(
 	error = list_vt_remap(walk->list, first, &from, dx + left, dy + top, width, height);
 	if (error != 0)
 		walk->error = error;
+}
+
+/* The room a filter's program takes in a snapshot's block, each on a boundary its fields may stand on. */
+static size_t
+snapshot_program_bytes(
+	const struct svg_filter_program *program)
+{
+	return (program->bytes + 15U) & ~(size_t)15U;
 }
 
 /*
@@ -14280,6 +14903,9 @@ snapshot_own(
 	size_t images;
 	size_t filters;
 	size_t shadows;
+	size_t programs;
+	size_t programs_used;
+	size_t program;
 	size_t used;
 	size_t index;
 	size_t kept;
@@ -14290,29 +14916,39 @@ snapshot_own(
 	images = 0;
 	filters = 0;
 	shadows = 0;
+	programs = 0;
 	for (index = 0; index < snapshot->count; index++) {
 		item = &snapshot->items[index];
 		if (item->shadow != NULL)
 			shadows++;
 		if (item->image != NULL)
 			images++;
-		if (item->filters != NULL && item->filter_count > 0)
-			filters += (size_t)item->filter_count;
+		if (item->filters == NULL || item->filter_count <= 0)
+			continue;
+		filters += (size_t)item->filter_count;
+
+		/* The filters' programs, each on an alignment of its own. */
+		for (program = 0; program < (size_t)item->filter_count; program++) {
+			if (item->filters[program].program != NULL)
+				programs += snapshot_program_bytes(item->filters[program].program);
+		}
 	}
 	snapshot->images = calloc(images == 0 ? 1 : images, sizeof(*snapshot->images));
 	snapshot->filters = calloc(filters == 0 ? 1 : filters, sizeof(*snapshot->filters));
 	snapshot->shadows = calloc(shadows == 0 ? 1 : shadows, sizeof(*snapshot->shadows));
+	snapshot->programs = calloc(programs == 0 ? 1 : programs, 1U);
 
 	/* The bitmaps seen so far, by address (open addressing; a record NULL is a bitmap that could not be kept). */
 	slots = 16;
 	while (slots < images * 2)
 		slots *= 2;
 	seen = calloc(slots, sizeof(*seen));
-	if (snapshot->images == NULL || snapshot->filters == NULL || snapshot->shadows == NULL || seen == NULL) {
+	if (snapshot->images == NULL || snapshot->filters == NULL || snapshot->shadows == NULL || snapshot->programs == NULL || seen == NULL) {
 		free(seen);
 		return ENOMEM;
 	}
 	used = 0;
+	programs_used = 0;
 	kept = 0;
 	shadow_from = NULL;
 	shadow_to = NULL;
@@ -14331,6 +14967,14 @@ snapshot_own(
 		if (item->filters != NULL && item->filter_count > 0) {
 			memcpy(&snapshot->filters[used], item->filters, (size_t)item->filter_count * sizeof(*item->filters));
 			item->filters = &snapshot->filters[used];
+			for (program = 0; program < (size_t)item->filter_count; program++) {
+				if (snapshot->filters[used + program].program == NULL)
+					continue;
+				memcpy(snapshot->programs + programs_used, snapshot->filters[used + program].program,
+				    snapshot->filters[used + program].program->bytes);
+				snapshot->filters[used + program].program = (const struct svg_filter_program *)(const void *)(snapshot->programs + programs_used);
+				programs_used += snapshot_program_bytes(snapshot->filters[used + program].program);
+			}
 			used += (size_t)item->filter_count;
 			snapshot->filter_count = used;
 		}
@@ -14470,6 +15114,7 @@ paint_snapshot_release(
 		img_bitmap_release(&snapshot->images[index]);
 	free(snapshot->images);
 	free(snapshot->filters);
+	free(snapshot->programs);
 	free(snapshot->shadows);
 	free(snapshot->items);
 	free(snapshot->glyphs);

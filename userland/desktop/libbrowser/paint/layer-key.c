@@ -12,6 +12,7 @@
 
 #include "paint/layer-key.h"
 #include "paint/layer-filter.h"
+#include "svg/svg-filter-program.h"
 
 #include <string.h>
 
@@ -25,6 +26,8 @@
 static uint64_t key_word(uint64_t hash, uint32_t word);
 static uint64_t key_float(uint64_t hash, float value);
 static uint64_t key_filters(uint64_t hash, const struct css_filter *filters, int count);
+static uint64_t key_program(uint64_t hash, const struct svg_filter_program *program);
+static uint64_t key_program_place(uint64_t hash, const struct paint_item *group);
 static uint64_t key_radius(uint64_t hash, const struct paint_item *item);
 static uint64_t key_item(uint64_t hash, const struct paint_item *item, const struct layer_key_input *input, int *text);
 
@@ -70,6 +73,7 @@ layer_key(
 	if (!input->turned)
 		count = layer_filter_lead(group->filters, count);
 	hash = key_filters(hash, group->filters, count);
+	hash = key_program_place(hash, group);
 
 	/* How the picture is drawn: its scale and size. */
 	hash = key_float(hash, input->scale);
@@ -120,7 +124,7 @@ key_float(
 
 /*
  * Mixes a filter list into a hash: each function's kind and numbers.  A
- * url() is not drawn, so only that it is there counts.
+ * url() without a program is not drawn, so only that it is there counts.
  */
 static uint64_t
 key_filters(
@@ -138,8 +142,11 @@ key_filters(
 	for (index = 0; index < count; index++) {
 		filter = &filters[index];
 		hash = key_word(hash, (uint32_t)filter->kind);
-		if (filter->kind == CSS_FILTER_URL)
+		if (filter->kind == CSS_FILTER_URL) {
+			if (filter->program != NULL)
+				hash = key_program(hash, filter->program);
 			continue;
+		}
 		hash = key_float(hash, filter->amount);
 		hash = key_float(hash, filter->dx);
 		hash = key_float(hash, filter->dy);
@@ -148,6 +155,45 @@ key_filters(
 	}
 
 	/* Succeeded: the hash with the filters in it. */
+	return hash;
+}
+
+/* Mixes a filter's program's bytes into a hash. */
+static uint64_t
+key_program(
+	uint64_t hash,
+	const struct svg_filter_program *program)
+{
+	const unsigned char *bytes;
+	size_t index;
+
+	/* Each byte of the block, which has no pointer in it. */
+	bytes = (const unsigned char *)program;
+	for (index = 0; index < program->bytes; index++) {
+		hash ^= (uint64_t)bytes[index];
+		hash *= KEY_PRIME;
+	}
+
+	/* Succeeded: the hash with the program in it. */
+	return hash;
+}
+
+/* Mixes where the programs of a group's filters measure from, and the opacity their pixels are drawn with, into a hash. */
+static uint64_t
+key_program_place(
+	uint64_t hash,
+	const struct paint_item *group)
+{
+	int programmed;
+
+	programmed = paint_filters_programmed(group->filters, group->filter_count);
+	if (!programmed)
+		return hash;
+	hash = key_word(hash, (uint32_t)group->filter_x);
+	hash = key_word(hash, (uint32_t)group->filter_y);
+	hash = key_float(hash, group->filter_fade);
+
+	/* Succeeded: the hash with the place in it. */
 	return hash;
 }
 
@@ -300,6 +346,7 @@ key_item(
 	/* A nested group: its filters, and the map that turns what it holds (about a point inside the picture). */
 	if (item->kind == PAINT_GROUP) {
 		hash = key_filters(hash, item->filters, item->filter_count);
+		hash = key_program_place(hash, item);
 		hash = key_word(hash, (uint32_t)item->transformed);
 		hash = key_word(hash, (uint32_t)item->masked);
 		hash = key_word(hash, (uint32_t)item->blend | (uint32_t)item->isolate << 8);

@@ -165,9 +165,6 @@
 /* The most lengths of a stroke-dasharray kept. */
 #define SVG_DASHES_MAX		VEC_DASHES_MAX
 
-/* The longest paint server id kept (the text of its url() after the #; a space stands for a reference with no id). */
-#define SVG_REF_MAX		64
-
 /* The elements outside a picture its digest folds one by one, and the urls of one computed style besides its filters'. */
 #define SVG_NAMED_MAX		64
 #define SVG_NAMES_URLS		7
@@ -792,7 +789,6 @@ static int svg_css_style(struct svg_run *run, struct dom_element *node, struct c
 static const struct css_style *svg_css_of(struct svg_run *run, const struct dom_element *element, const struct css_style *parent, struct css_style **copy, const struct css_style **kept);
 static void svg_css_apply(struct svg_style *style, struct dom_document *document, const struct css_style *computed, int *hidden);
 static void svg_ref_copy(char *out, struct dom_document *document, const char *text);
-static void svg_ref_from_atom(char *out, struct dom_document *document, const struct vm_string *url);
 static uint64_t svg_hash_paint(uint64_t hash, const struct css_style *computed);
 static uint64_t svg_hash_bytes(uint64_t hash, const void *data, size_t length);
 static int svg_is_paint_def(const struct dom_element *element);
@@ -823,7 +819,6 @@ static int svg_image_sheets(struct page *page, struct dom_node *node, struct css
 static int svg_fast_style_handles(const struct vm_string *text, size_t name_start, size_t name_length, size_t value_start, size_t value_length, int root);
 static int svg_style_attr_needs_css(const struct vm_string *style, int root);
 static int svg_image_needs_css(const struct dom_node *node, int depth);
-static const struct dom_element *svg_find_id(const struct dom_node *node, const char *id, int depth);
 static enum svg_server svg_gradient_resolve(struct svg_run *run, const struct dom_element *root, const struct dom_element *named, uint32_t current_color, const float bbox[4], const struct svg_matrix *matrix, struct svg_gradient *gradient, struct svg_matrix *inverse, uint32_t *solid);
 static unsigned svg_template_chain(const struct dom_element *root, const struct dom_element *named, int (*is_kind)(const struct dom_element *element), const struct dom_element **chain);
 static int svg_is_gradient(const struct dom_element *element);
@@ -5192,7 +5187,7 @@ svg_gradient_at(
  * Finds the first element with an id under a node, in tree order.  Under a document or its outermost element the
  * document's table of ids answers (a page has many pictures that each name elements); elsewhere the tree is walked.
  */
-static const struct dom_element *
+const struct dom_element *
 svg_find_id(
 	const struct dom_node *node,
 	const char *identifier,
@@ -5792,7 +5787,7 @@ svg_ref_copy(
 }
 
 /* Keeps the id a computed style's paint server reference (an atom of the url as written) names: the text after its last #; a reference that has none, is not ASCII or is to another document is kept as a space. */
-static void
+void
 svg_ref_from_atom(
 	char *out,
 	struct dom_document *document,
@@ -10933,7 +10928,7 @@ svg_filter_reference(
 	}
 
 	/* The filter region's pixels, and the picture moved onto them. */
-	svg_mask_region_in(target, "filterUnits", bbox, style->font_size, region);
+	page_svg_filter_region(target, bbox, style->font_size, svg_view_width, svg_view_height, region);
 	svg_filter_region_pixels(layer, matrix, region, pixels);
 	error = svg_filter_resize(image->pixels, image->width, box, image, box, pixels);
 	if (error != 0 || image->pixels == NULL)
@@ -10973,6 +10968,35 @@ svg_filter_reference(
 
 	/* Succeeded: the picture is the filter's result. */
 	return 0;
+}
+
+/*
+ * A <filter>'s region in user units (x, y, width, height): shares of the
+ * element's bounding box, or with filterUnits="userSpaceOnUse" lengths, whose
+ * percentages are of a viewport of view_width by view_height.
+ */
+void
+page_svg_filter_region(
+	const struct dom_element *filter,
+	const float box[4],
+	float font_size,
+	float view_width,
+	float view_height,
+	float region[4])
+{
+	float saved_width;
+	float saved_height;
+
+	/* Percentages in user units are of the viewport given. */
+	saved_width = svg_view_width;
+	saved_height = svg_view_height;
+	svg_view_width = view_width;
+	svg_view_height = view_height;
+
+	/* The region, read as a mask's is (the same attributes and defaults). */
+	svg_mask_region_in(filter, "filterUnits", box, font_size, region);
+	svg_view_width = saved_width;
+	svg_view_height = saved_height;
 }
 
 /* The pixels of the canvas a filter region's corners span (left, top, right, bottom); none for an empty region. */

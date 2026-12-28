@@ -206,6 +206,14 @@ struct paint_item {
 	/* A backdrop item's filter functions (the box's style, kept by the page). */
 	const struct css_filter *filters;
 	int filter_count;
+	/*
+	 * A group with a filter's program (PAINT_GROUP): its box's border box's top left from the item's (x, y), from
+	 * which the program's lengths are measured, and the opacity its filtered pixels are drawn with (the items in it
+	 * are not faded by it).
+	 */
+	layout_unit filter_x;
+	layout_unit filter_y;
+	float filter_fade;
 	/* A backdrop's, a clip's or a rectangle's rounded corners (a rounded rectangle does not cover outside its curves; horizontal and vertical radius of each, clockwise from the top left), when it has any. */
 	int rounded;
 	layout_unit radius[4][2];
@@ -244,6 +252,22 @@ struct paint_item {
 	layout_unit fill_width;
 	layout_unit fill_height;
 };
+
+/* Whether a filter list has a filter's program (a display list's or a snapshot's, for a url() of a <filter>). */
+static inline int
+paint_filters_programmed(
+	const struct css_filter *filters,
+	int count)
+{
+	int index;
+
+	/* Any of them. */
+	for (index = 0; index < count; index++) {
+		if (filters[index].program != NULL)
+			return 1;
+	}
+	return 0;
+}
 
 /* Whether an image item names a rectangle of its image's texels, inside the image, to stretch over it (or else the whole image). */
 static inline int
@@ -431,6 +455,13 @@ struct paint_box {
 /*
  * A display list: the items in painting order, the arena their glyphs
  * live in, the color under everything and the size of the document.
+ *
+ * A group's filter list and the programs in it are never changed once an
+ * item points to them: they live in the list's arena, or in the arena of a
+ * frame's list, which the list keeps (frames) as long as its items.  Scaling
+ * or copying a group makes its own copy in the arena of the list it goes
+ * into, and a snapshot keeps its own (struct paint_snapshot), so nothing of
+ * a list released is pointed to by another list or a drawing.
  */
 struct paint_list {
 	struct wb_arena arena;
@@ -759,7 +790,8 @@ struct paint_clips {
  * with their glyphs, where they were and the size of the border box they belong to.  The items point only at
  * what the snapshot owns: every image record is one of images (items that showed the same bitmap share one) and
  * keeps its pixels by a hold (a record without a hold has no pixels either: a video's stand-in), every filter
- * list is a part of filters, every blurred shadow is one of shadows.
+ * list is a part of filters, every filter's program is a block of programs, every blurred shadow is one of
+ * shadows.
  */
 struct paint_snapshot {
 	struct paint_item *items;
@@ -770,6 +802,7 @@ struct paint_snapshot {
 	size_t image_count;
 	struct css_filter *filters;
 	size_t filter_count;
+	unsigned char *programs;
 	struct paint_shadow *shadows;
 	size_t shadow_count;
 	layout_unit x;

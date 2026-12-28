@@ -2483,9 +2483,9 @@ gpu_group_filtered(
 {
 	int index;
 
-	/* Any function but a url. */
+	/* Any function but a url without a program. */
 	for (index = 0; index < group->filter_count; index++) {
-		if (group->filters[index].kind != CSS_FILTER_URL)
+		if (group->filters[index].kind != CSS_FILTER_URL || group->filters[index].program != NULL)
 			return 1;
 	}
 	return 0;
@@ -2953,6 +2953,7 @@ gpu_stage_layer(
 	int text;
 	int cut;
 	int filtered;
+	int programmed;
 	int keep;
 	int error;
 	int k;
@@ -2964,8 +2965,9 @@ gpu_stage_layer(
 	clip = paint_clips_top(&parent->clips);
 	*outcome = GPU_LAYER_SKIP;
 
-	/* A group that holds nothing draws nothing: it takes no picture from the groups that do. */
-	if (group->width <= 0 || group->height <= 0)
+	/* A group that holds nothing draws nothing: it takes no picture from the groups that do (a <filter>'s program may draw from nothing). */
+	programmed = paint_filters_programmed(group->filters, group->filter_count);
+	if ((group->width <= 0 || group->height <= 0) && !programmed)
 		return 0;
 
 	/* The map about its origin, as the CPU renderer reads it (a group that only filters does not move what it holds); one that turns the group to a line draws nothing. */

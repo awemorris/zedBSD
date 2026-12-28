@@ -2387,6 +2387,17 @@ uint64_t page_svg_definition_digest(const struct dom_element *definition, const 
 uint64_t page_svg_markup_digest(const struct dom_element *svg);
 int page_svg_has_references(const struct dom_element *svg);
 int page_svg_clip_shape(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
+/* The program of a box's filter: url() (layout_filter_lookup; context is the struct page; page/svg-filter-read.c). */
+int page_svg_filter_lookup(void *context, const struct dom_element *element, const struct vm_string *url, const float box[4], const float view[2], float zoom, float scale_x, float scale_y, struct svg_filter_program **program);
+
+/* The longest paint server id kept (the text of its url() after the #; a space stands for a reference with no id). */
+#define SVG_REF_MAX		64
+
+/* What a url()'s reference names (page/svg.c): the id kept in out (SVG_REF_MAX bytes) and the first element of an id under a node. */
+void svg_ref_from_atom(char *out, struct dom_document *document, const struct vm_string *url);
+const struct dom_element *svg_find_id(const struct dom_node *node, const char *identifier, int depth);
+/* A <filter>'s region in user units (page/svg.c). */
+void page_svg_filter_region(const struct dom_element *filter, const float box[4], float font_size, float view_width, float view_height, float region[4]);
 int page_svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, const struct page_svg_paint *paint);
 /* The alpha of the part of a foreignObject's box its svg's picture shows, with the shapes painted over the box below it (page/svg.c). */
 int page_svg_cover(const struct dom_element *svg, const struct dom_element *foreign, struct img_bitmap *bitmap, int svg_width, int svg_height,

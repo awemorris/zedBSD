@@ -1974,7 +1974,13 @@ layer_filters_ready(
 	int count)
 {
 	const struct paint_gpu_layers *layers;
+	int programmed;
 	int index;
+
+	/* A <filter>'s program is run by the CPU renderer. */
+	programmed = paint_filters_programmed(filters, count);
+	if (programmed)
+		return 0;
 
 	layers = gpu->layers;
 	if (layers == NULL || layers->blur != VK_NULL_HANDLE)

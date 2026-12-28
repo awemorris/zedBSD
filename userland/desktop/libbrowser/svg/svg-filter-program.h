@@ -120,6 +120,15 @@ const struct svg_filter_step *svg_filter_program_steps(const struct svg_filter_p
  */
 int svg_filter_program_run(const struct svg_filter_program *program, struct svg_filter_image *picture, int origin_x, int origin_y);
 
+/* The whole pixels the filter region spans from the origin (left, top, right, bottom); none for an empty region. */
+void svg_filter_program_region_box(const struct svg_filter_program *program, int box[4]);
+
+/*
+ * Cuts every step's result to the filter region, as an element's filter does: a step with a box of its own keeps the
+ * part of it inside the region.  For a program made for a picture larger than the region.
+ */
+void svg_filter_program_cut_region(struct svg_filter_program *program);
+
 /* A copy of a program with every length scaled by sx and sy; the caller gives it back with free(); NULL when memory runs out. */
 struct svg_filter_program *svg_filter_program_scaled(const struct svg_filter_program *program, float sx, float sy);
 

@@ -21,6 +21,7 @@
 
 #include "paint/paint.h"
 #include "canvas/canvas-log.h"
+#include "svg/svg-filter-program.h"
 #include "vector/vec-rrect.h"
 
 #include <errno.h>
@@ -44,6 +45,9 @@
 #define SOFTWARE_SHADOW_RUN	256
 
 /* The farthest a drop shadow's offset grows a group's rectangle, in pixels (a farther one is off any screen). */
+/* The most pixels times steps a filter's program is run on (past it, a url() is not drawn). */
+#define SOFTWARE_PROGRAM_PIXELS_MAX	(1UL << 25)
+
 #define SOFTWARE_SHIFT_MAX	16384.0f
 
 /* The turns in a radian, for a conic ramp's place (as the gradient shader's). */
@@ -133,7 +137,9 @@ static float software_mask_join(int composite, float layer, float under);
 static int software_group_turned(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, const struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, int *first_x, int *first_y, int *width, int *height, float **colors, float **coverage, int *flat);
 static int software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, struct software_memo *memo);
 static void software_group_over(struct paint_bitmap *bitmap, int first_x, int first_y, int width, int height, const float *pixels, const float *alpha);
-static int software_filter_colors(float *pixels, float *alpha, int width, int height, const struct css_filter *filters, int filter_count);
+static int software_filter_colors(float *pixels, float *alpha, int width, int height, const struct css_filter *filters, int filter_count, float origin_x, float origin_y);
+static int software_filter_program(float *pixels, float *alpha, int width, int height, const struct svg_filter_program *program, float origin_x, float origin_y);
+static void software_filter_fade(const struct paint_item *group, float *alpha, size_t count);
 static void software_filter_outset(const struct css_filter *filters, int filter_count, int *left, int *top, int *right, int *bottom);
 static float software_sigma(float length);
 static int software_blur_boxes(float sigma, int boxes[3][2]);
@@ -595,7 +601,8 @@ software_region_touched(
  * after row), as the filter effects module defines them.  With alphas (a group) an opacity() function scales them, a
  * blur spreads the colors over transparent pixels around and a drop shadow is laid under them; without (a backdrop,
  * opaque) a blur mirrors the pixels at the rectangle's edges, as the other browsers do, and a drop shadow is hidden
- * under the opaque pixels.  A url() is not drawn.
+ * under the opaque pixels.  A url() with a program is run on a group (its lengths from origin_x, origin_y, the box's
+ * border box's top left in the pixels); one without, and any on a backdrop, is not drawn.
  */
 static int
 software_filter_colors(
@@ -604,7 +611,9 @@ software_filter_colors(
 	int width,
 	int height,
 	const struct css_filter *filters,
-	int filter_count)
+	int filter_count,
+	float origin_x,
+	float origin_y)
 {
 	const struct css_filter *filter;
 	float amount;
@@ -680,9 +689,15 @@ software_filter_colors(
 			continue;
 		}
 
-		/* A url() is not drawn. */
-		if (filter->kind == CSS_FILTER_URL)
+		/* A url() is its <filter>'s program, over a group; one without, or over a backdrop, is not drawn. */
+		if (filter->kind == CSS_FILTER_URL) {
+			if (filter->program == NULL || alpha == NULL)
+				continue;
+			error = software_filter_program(pixels, alpha, width, height, filter->program, origin_x, origin_y);
+			if (error != 0)
+				return error;
 			continue;
+		}
 		if (filter->kind == CSS_FILTER_OPACITY) {
 			/* Over a group it makes the group translucent. */
 			if (alpha != NULL) {
@@ -756,8 +771,119 @@ software_filter_colors(
 }
 
 /*
+ * Runs a <filter>'s program on a group's pixels (colors not premultiplied, and
+ * alphas), the SourceGraphic cut to the filter region, the result cut to it.
+ * origin_x and origin_y are where the program's lengths start in the pixels.
+ */
+static int
+software_filter_program(
+	float *pixels,
+	float *alpha,
+	int width,
+	int height,
+	const struct svg_filter_program *program,
+	float origin_x,
+	float origin_y)
+{
+	struct svg_filter_image picture;
+	float *pixel;
+	size_t count;
+	size_t index;
+	float cover;
+	float value;
+	int region[4];
+	int at_x;
+	int at_y;
+	int channel;
+	int steps;
+	int error;
+
+	/* A picture too large for the program's steps leaves the url undrawn. */
+	count = (size_t)width * (size_t)height;
+	steps = program->step_count > 0 ? program->step_count : 1;
+	if (count == 0U || count > SOFTWARE_PROGRAM_PIXELS_MAX / (size_t)steps)
+		return 0;
+
+	/* The origin on a whole pixel, kept within what a picture's place may be. */
+	if (!(origin_x > -1.0e7f && origin_x < 1.0e7f) || !(origin_y > -1.0e7f && origin_y < 1.0e7f))
+		return 0;
+	at_x = (int)lroundf(origin_x);
+	at_y = (int)lroundf(origin_y);
+
+	/* The pixels as the program's picture: premultiplied. */
+	error = svg_filter_image_make(&picture, width, height);
+	if (error != 0)
+		return error;
+	for (index = 0; index < count; index++) {
+		pixel = &picture.pixels[4U * index];
+		for (channel = 0; channel < 3; channel++)
+			pixel[channel] = pixels[3U * index + (size_t)channel] * alpha[index];
+		pixel[3] = alpha[index];
+	}
+
+	/* The SourceGraphic is what is inside the filter region. */
+	svg_filter_program_region_box(program, region);
+	region[0] += at_x;
+	region[1] += at_y;
+	region[2] += at_x;
+	region[3] += at_y;
+	svg_filter_crop(&picture, region);
+	error = svg_filter_program_run(program, &picture, at_x, at_y);
+	if (error != 0) {
+		svg_filter_image_free(&picture);
+		return error;
+	}
+
+	/* Back to colors that are not premultiplied, every value in 0..1. */
+	for (index = 0; index < count; index++) {
+		pixel = &picture.pixels[4U * index];
+		cover = pixel[3];
+		if (!(cover > 0.0f))
+			cover = 0.0f;
+		if (cover > 1.0f)
+			cover = 1.0f;
+		alpha[index] = cover;
+		for (channel = 0; channel < 3; channel++) {
+			value = cover > 0.0f ? pixel[channel] / cover : 0.0f;
+			if (!(value > 0.0f))
+				value = 0.0f;
+			if (value > 1.0f)
+				value = 1.0f;
+			pixels[3U * index + (size_t)channel] = value;
+		}
+	}
+	svg_filter_image_free(&picture);
+
+	/* Succeeded: the pixels are the filter's result. */
+	return 0;
+}
+
+/* Applies the opacity of a group with a filter's program to its filtered pixels' alphas (its items are not faded). */
+static void
+software_filter_fade(
+	const struct paint_item *group,
+	float *alpha,
+	size_t count)
+{
+	float fade;
+	size_t index;
+	int programmed;
+
+	programmed = paint_filters_programmed(group->filters, group->filter_count);
+	if (!programmed)
+		return;
+	fade = group->filter_fade;
+	if (!(fade > 0.0f))
+		fade = 0.0f;
+	if (fade > 1.0f)
+		fade = 1.0f;
+	for (index = 0; index < count; index++)
+		alpha[index] *= fade;
+}
+
+/*
  * Finds how far the filter functions spread a group's pixels past its rectangle, in whole pixels on each side: a
- * blur by three standard deviations, a drop shadow by its offset and its blur's.
+ * blur by three standard deviations, a drop shadow by its offset and its blur's, a url()'s program by what it grows.
  */
 static void
 software_filter_outset(
@@ -779,7 +905,13 @@ software_filter_outset(
 	*right = 0;
 	*bottom = 0;
 	for (index = 0; index < filter_count; index++) {
-		if (filters[index].kind == CSS_FILTER_BLUR) {
+		if (filters[index].kind == CSS_FILTER_URL && filters[index].program != NULL) {
+			/* A program's growth is kept within a limit when it is made. */
+			*left += (int)ceilf(filters[index].program->grow[0]);
+			*top += (int)ceilf(filters[index].program->grow[1]);
+			*right += (int)ceilf(filters[index].program->grow[2]);
+			*bottom += (int)ceilf(filters[index].program->grow[3]);
+		} else if (filters[index].kind == CSS_FILTER_BLUR) {
 			reach = ceilf(3.0f * software_sigma(filters[index].amount));
 			*left += (int)reach;
 			*top += (int)reach;
@@ -1502,7 +1634,7 @@ software_backdrop(
 		pixels[3 * index + 1] = (float)((pixel >> 8) & 0xffU) / 255.0f;
 		pixels[3 * index + 2] = (float)(pixel & 0xffU) / 255.0f;
 	}
-	error = software_filter_colors(pixels, NULL, read_width, read_height, item->filters, item->filter_count);
+	error = software_filter_colors(pixels, NULL, read_width, read_height, item->filters, item->filter_count, 0.0f, 0.0f);
 	if (error != 0) {
 		free(pixels);
 		return error;
@@ -2065,7 +2197,10 @@ software_group_colors(
 		error = software_blur_cover(dark.pixels, source_alpha, source_width, source_height, software_sigma(group->filters[0].amount));
 	} else if (error == 0) {
 		software_group_split(&dark, &light, 0, 0, source_width, source_height, source_colors, source_alpha);
-		error = software_filter_colors(source_colors, source_alpha, source_width, source_height, group->filters, group->filter_count);
+		error = software_filter_colors(source_colors, source_alpha, source_width, source_height, group->filters, group->filter_count,
+		    layout_to_px(group->x + group->filter_x) - (float)source_x, layout_to_px(group->y + group->filter_y - group_scroll) - (float)source_y);
+		if (error == 0)
+			software_filter_fade(group, source_alpha, (size_t)source_width * (size_t)source_height);
 	}
 	if (error == 0 && group->masked && source_colors != NULL)
 		error = software_group_front(&fronts, text, &moved, &inner, source_width, source_height, source_colors);
@@ -2417,7 +2552,10 @@ software_group_turned(
 		return error;
 	}
 	software_group_split(&dark, &light, 0, 0, source_width, source_height, source_colors, source_alpha);
-	error = software_filter_colors(source_colors, source_alpha, source_width, source_height, group->filters, group->filter_count);
+	error = software_filter_colors(source_colors, source_alpha, source_width, source_height, group->filters, group->filter_count,
+	    layout_to_px(group->x + group->filter_x) - (float)source_x, layout_to_px(group->y + group->filter_y - group_scroll) - (float)source_y);
+	if (error == 0)
+		software_filter_fade(group, source_alpha, (size_t)source_width * (size_t)source_height);
 	if (error == 0 && group->masked)
 		error = software_group_front(&fronts, text, &still, &inner, source_width, source_height, source_colors);
 	if (error == 0 && group->masked)
@@ -2875,7 +3013,7 @@ software_group_mix(
 
 /*
  * Reports whether a group's mark changes what is drawn: whether it turns what it holds, or has a filter the CPU renderer
- * draws (a url is not drawn).  A group that has none is only its items, drawn as they are by every renderer.
+ * draws (a url without a program is not drawn).  A group that has none is only its items, drawn as they are by every renderer.
  */
 int
 paint_group_draws(
@@ -2887,7 +3025,7 @@ paint_group_draws(
 	if (group->transformed || group->masked || group->blend != 0 || group->isolate)
 		return 1;
 	for (index = 0; index < group->filter_count; index++) {
-		if (group->filters[index].kind != CSS_FILTER_URL)
+		if (group->filters[index].kind != CSS_FILTER_URL || group->filters[index].program != NULL)
 			return 1;
 	}
 	return 0;
