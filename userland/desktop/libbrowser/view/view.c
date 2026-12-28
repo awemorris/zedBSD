@@ -7415,7 +7415,7 @@ view_load_blob(
 	const char *reason;
 	int error;
 
-	/* The Blob's bytes and type; one that is no document leaves the page shown. */
+	/* The Blob's bytes and type (text for one with none, whatever it holds); one that is no document leaves the page shown. */
 	net_response_init(&response);
 	wb_buffer_init(&policies);
 	wb_buffer_init(&referrer);
@@ -7424,6 +7424,8 @@ view_load_blob(
 	maker = view->page->window;
 	error = page_script_fetch_blob(view->page, maker, location, &response.body, &response.url, &response.content_type, &response.status);
 	timing.finished_us = wb_stats_now_us();
+	if (error == 0 && response.content_type.length == 0)
+		error = wb_buffer_append_string(&response.content_type, "text/plain");
 	if (error == 0)
 		error = view_keeps_page(view, &response, location, &reason);
 

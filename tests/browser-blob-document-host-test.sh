@@ -3,8 +3,9 @@
 # window: a script's location and location.replace, a link's click, an SVG
 # document with a script and a Blob a frame of the page made run at the Blob's
 # URL with their maker's origin, storage and referrer; the maker's Content
-# Security Policy holds there; a Blob that is no document, a revoked URL and the
-# URL of another origin's frame leave the page shown.
+# Security Policy holds there; markup without a type is text; a Blob that is no
+# document, a revoked URL and the URL of another origin's frame leave the page
+# shown.
 # Last line: browser-blob-document-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-blob-document-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -46,6 +47,7 @@ sessionStorage.mark = 'kept';
     document.head.append(m);
     location = url('<!doctype html><script nonce="x">console.log("NONCE")<\/script><script>console.log("INLINE")<\/script>');
   },
+  untyped: function () { stays(); location = URL.createObjectURL(new Blob([html])); },
   other: function () { stays(); location = url('bytes', 'application/octet-stream'); },
   revoked: function () { var u = url(html); URL.revokeObjectURL(u); stays(); location = u; },
   foreign: function () {
@@ -74,6 +76,7 @@ wanted = {
     'svg': ['RAN true true image/svg+xml true kept'],
     'frame': html,
     'policy': ['NONCE'],
+    'untyped': [],
     'other': ['STAYS'],
     'revoked': ['STAYS'],
     'foreign': ['GOT blob:', 'STAYS'],
