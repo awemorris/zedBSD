@@ -171,6 +171,7 @@ static int position_height_limit(const struct css_length *limit, layout_unit are
 static void position_content_width(struct css_length *length, layout_unit area_width, layout_unit frame);
 static void position_parent_area(const struct layout_tree *tree, struct layout_box *box);
 static int position_place_fallbacks(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing);
+static void position_forget(struct layout_box *box, int depth);
 static int position_restore(struct layout_tree *tree, struct layout_box *box, const struct layout_box *saved);
 static int position_fits(const struct layout_box *box, const struct position_block *containing);
 static int position_aligned(int alignment);
@@ -3463,6 +3464,28 @@ position_place_fallbacks(
 	return position_place_once(tree, box, containing);
 }
 
+/*
+ * Ends what the records of a box and of the boxes under it say their content is as: the last placing gave the content
+ * its absolute places, so the next layout makes it anew.  The sizes the records answer with stay good.
+ */
+static void
+position_forget(
+	struct layout_box *box,
+	int depth)
+{
+	struct layout_box *child;
+
+	/* No layout goes deeper either. */
+	if (depth > LAYOUT_DEPTH_MAX)
+		return;
+
+	/* The box's own record, then those of the boxes under it. */
+	if (box->memo != NULL)
+		box->memo->current = 0;
+	for (child = box->first_child; child != NULL; child = child->next)
+		position_forget(child, depth + 1);
+}
+
 /* Puts a box back as it was saved: its fields, and its own copy of the style with the saved one's contents.  Returns 0 or ENOMEM. */
 static int
 position_restore(
@@ -3477,6 +3500,9 @@ position_restore(
 	own = box->style;
 	*box = *saved;
 	box->style = own;
+
+	/* What is in it stands where the last placing put it. */
+	position_forget(box, 0);
 	style = layout_style_w(tree, box);
 	if (style == NULL)
 		return ENOMEM;
