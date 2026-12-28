@@ -757,6 +757,7 @@ static const struct svg_filter_use *svg_filter_of(const struct svg_run *run, con
 static int svg_draw_filtered(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, int is_viewport, float inner_width, float inner_height, const struct svg_matrix *matrix, const struct svg_style *style, const struct svg_filter_use *filter, float opacity, int depth);
 static int svg_filter_layer(struct svg_canvas *layer, const struct svg_style *style, const struct svg_filter_use *filter, const struct svg_matrix *matrix);
 static int svg_filter_resize(const float *from, int stride, const int from_box[4], struct svg_filter_image *image, int box[4], const int new_box[4]);
+static int svg_filter_move(const struct svg_canvas *layer, struct svg_filter_image *image, int box[4], const int new_box[4]);
 static int svg_filter_css_function(const struct svg_canvas *layer, const struct svg_filter_use *filter, const struct svg_matrix *matrix, const struct css_filter *function, struct svg_filter_image *image, int box[4]);
 static int svg_filter_reference(const struct svg_canvas *layer, const struct svg_style *style, const struct svg_filter_use *filter, const struct svg_matrix *matrix, const struct css_filter *function, struct svg_filter_image *image, int box[4]);
 static void svg_filter_region_pixels(const struct svg_canvas *layer, const struct svg_matrix *matrix, const float region[4], int box[4]);
@@ -10756,7 +10757,9 @@ svg_draw_filtered(
  * list in order, on a picture of the pixels it works on.  A CSS function's is
  * the pixels of the picture widened by what it spreads them (no other region
  * cuts them), a url()'s is its filter region.  What the last leaves takes the
- * place of what was drawn.
+ * place of what was drawn.  The picture is copied off the layer only when the
+ * first of the list to work on it needs one, so a list that changes nothing
+ * leaves the layer as it is.
  */
 static int
 svg_filter_layer(
@@ -10767,35 +10770,30 @@ svg_filter_layer(
 {
 	const struct css_filter *function;
 	struct svg_filter_image image;
-	int canvas[4];
-	int drawn[4];
 	int box[4];
+	int filled;
 	int index;
 	int row;
 	int error;
 
-	/* The picture of the pixels drawn; none for an element that drew nothing. */
+	/* The box of the pixels drawn, its picture not made yet; none for an element that drew nothing. */
 	memset(&image, 0, sizeof(image));
 	memset(box, 0, sizeof(box));
-	canvas[0] = 0;
-	canvas[1] = 0;
-	canvas[2] = layer->width;
-	canvas[3] = layer->height;
 	error = 0;
 	if (layer->top < layer->bottom && layer->left < layer->right) {
-		drawn[0] = layer->left;
-		drawn[1] = layer->top;
-		drawn[2] = layer->right;
-		drawn[3] = layer->bottom;
-		error = svg_filter_resize(layer->pixels, layer->width, canvas, &image, box, drawn);
+		box[0] = layer->left;
+		box[1] = layer->top;
+		box[2] = layer->right;
+		box[3] = layer->bottom;
 	}
 
 	/* Each of the list on what the ones before left; a CSS function makes nothing of nothing. */
 	for (index = 0; index < filter->count && error == 0; index++) {
 		function = &filter->filters[index];
+		filled = box[0] < box[2] && box[1] < box[3];
 		if (function->kind == CSS_FILTER_URL)
 			error = svg_filter_reference(layer, style, filter, matrix, function, &image, box);
-		else if (image.pixels != NULL)
+		else if (filled)
 			error = svg_filter_css_function(layer, filter, matrix, function, &image, box);
 	}
 
@@ -10804,6 +10802,11 @@ svg_filter_layer(
 		svg_filter_image_free(&image);
 		return error;
 	}
+
+	/* A list that made no picture of the pixels drawn leaves them where they are. */
+	filled = box[0] < box[2] && box[1] < box[3];
+	if (image.pixels == NULL && filled)
+		return 0;
 
 	/* What was drawn goes, and the filtered picture takes its place. */
 	for (row = layer->top; row < layer->bottom && layer->left < layer->right; row++)
@@ -10877,6 +10880,39 @@ svg_filter_resize(
 	return 0;
 }
 
+/*
+ * Makes the picture of a layer cover new_box (svg_filter_resize): one not made
+ * yet (no pixels, a box that is not empty) takes its pixels from the layer,
+ * which holds the box's.
+ */
+static int
+svg_filter_move(
+	const struct svg_canvas *layer,
+	struct svg_filter_image *image,
+	int box[4],
+	const int new_box[4])
+{
+	const float *from;
+	int stride;
+	int filled;
+	int error;
+
+	/* The picture's own pixels, or the layer's from the box's corner. */
+	from = image->pixels;
+	stride = image->width;
+	filled = box[0] < box[2] && box[1] < box[3];
+	if (from == NULL && filled) {
+		from = &layer->pixels[((size_t)box[1] * (size_t)layer->width + (size_t)box[0]) * 4U];
+		stride = layer->width;
+	}
+	error = svg_filter_resize(from, stride, box, image, box, new_box);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picture covers the box. */
+	return 0;
+}
+
 /* Applies one CSS filter function to the picture, widened first by what the function spreads it. */
 static int
 svg_filter_css_function(
@@ -10927,8 +10963,8 @@ svg_filter_css_function(
 	wider[2] = box[2] + grow_right < layer->width ? box[2] + grow_right : layer->width;
 	wider[3] = box[3] + grow_bottom < layer->height ? box[3] + grow_bottom : layer->height;
 	different = memcmp(wider, box, sizeof(wider));
-	if (different != 0) {
-		error = svg_filter_resize(image->pixels, image->width, box, image, box, wider);
+	if (different != 0 || image->pixels == NULL) {
+		error = svg_filter_move(layer, image, box, wider);
 		if (error != 0)
 			return error;
 	}
@@ -11023,13 +11059,13 @@ svg_filter_reference(
 
 		/* An element with no box, or an empty one, is not drawn. */
 		if (!found || !(bbox[2] > 0.0f) || !(bbox[3] > 0.0f))
-			return svg_filter_resize(image->pixels, image->width, box, image, box, pixels);
+			return svg_filter_move(layer, image, box, pixels);
 	}
 
 	/* The filter region's pixels, and the picture moved onto them. */
 	page_svg_filter_region(target, bbox, style->font_size, svg_view_width, svg_view_height, region);
 	svg_filter_region_pixels(layer, matrix, region, pixels);
-	error = svg_filter_resize(image->pixels, image->width, box, image, box, pixels);
+	error = svg_filter_move(layer, image, box, pixels);
 	if (error != 0 || image->pixels == NULL)
 		return error;
 
