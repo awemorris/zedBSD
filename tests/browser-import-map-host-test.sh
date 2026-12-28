@@ -203,19 +203,39 @@ FILES['/r/match.js'] = ran('match')
 FILES['/r/differ.js'] = ran('differ')
 FILES['/r/empty.js'] = ran('empty')
 
+# A JSON module's integrity is the map's too, imported by import() or by a module's import declaration.
+def data(tag):
+    return ('application/json', ('{ "who": "%s" }' % tag).encode())
+
+def uses(path):
+    return (JS, ('import value from "%s" with { type: "json" };\nres("json-static", value.who);' % path).encode())
+
+FILES['/j/good.json'] = data('json')
+FILES['/j/bad.json'] = data('json')
+FILES['/j/static-good.json'] = data('json')
+FILES['/j/static-bad.json'] = data('json')
+FILES['/r/uses-good.js'] = uses('/j/static-good.json')
+FILES['/r/uses-bad.js'] = uses('/j/static-bad.json')
+
 PAGES['/integrity'] = HEAD + '''<script type="importmap">
 { "integrity": { "/m/good.js": "%s", "/m/bad.js": "%s",
-  "/r/match.js": "%s", "/r/differ.js": "%s", "/r/empty.js": "%s" } }
+  "/r/match.js": "%s", "/r/differ.js": "%s", "/r/empty.js": "%s",
+  "/j/good.json": "%s", "/j/bad.json": "%s", "/j/static-good.json": "%s", "/j/static-bad.json": "%s" } }
 </script>
 <script type="module">
 await tried('good', '/m/good.js');
 await import('/m/bad.js').then(function () { res('bad', 'loaded'); }, function (e) { res('bad', e.name); });
+await import('/j/good.json', { with: { type: 'json' } }).then(function (ns) { res('json-good', ns.default.who); }, function (e) { res('json-good', e.name); });
+await import('/j/bad.json', { with: { type: 'json' } }).then(function () { res('json-bad', 'loaded'); }, function (e) { res('json-bad', e.name); });
 </script>
+<script type="module" src="/r/uses-good.js" onload="res('uses-good', 'load')" onerror="res('uses-good', 'error')"></script>
+<script type="module" src="/r/uses-bad.js" onload="res('uses-bad', 'load')" onerror="res('uses-bad', 'error')"></script>
 <script type="module" src="/r/match.js" onload="res('match', 'load')" onerror="res('match', 'error')"></script>
 <script type="module" src="/r/differ.js" onload="res('differ', 'load')" onerror="res('differ', 'error')"></script>
 <script type="module" src="/r/empty.js" integrity="" onload="res('empty', 'load')" onerror="res('empty', 'error')"></script>
 ''' % (integrity(who('good')[1]), integrity(b'another text'),
-       integrity(ran('match')[1]), integrity(b'another text'), integrity(b'another text'))
+       integrity(ran('match')[1]), integrity(b'another text'), integrity(b'another text'),
+       integrity(data('json')[1]), integrity(b'another text'), integrity(data('json')[1]), integrity(b'another text'))
 
 def failed(spec, why):
     return 'TypeError Failed to resolve module specifier "%s"%s' % (spec, why)
@@ -246,7 +266,8 @@ EXPECTED = {
     '/frame': ['child=bare,TypeError', 'parent-framed=' + failed('framed', ''), 'parent-own=bare'],
     '/csp-refused': ['csp=TypeError'],
     '/csp-allowed': ['csp=bare'],
-    '/integrity': ['good=good', 'bad=TypeError', 'ran=match', 'match=load', 'differ=error', 'ran=empty', 'empty=load'],
+    '/integrity': ['good=good', 'bad=TypeError', 'ran=match', 'match=load', 'differ=error', 'ran=empty', 'empty=load',
+        'json-good=json', 'json-bad=TypeError', 'json-static=json', 'uses-good=load', 'uses-bad=error'],
 }
 
 CSP = {'/csp-refused': "script-src 'self'", '/csp-allowed': "script-src 'self' 'unsafe-inline'"}

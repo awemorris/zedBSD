@@ -8,6 +8,9 @@
   // A port's state is a record in a private field of the port, which a page can neither read nor write; stateOf gives the record
   // of a port (and throws for what is not a port), isPort tells a port from anything else without running the page's code.
   var stateOf, isPort;
+  // Whether a value is an ArrayBuffer, of whichever window, without running the page's code.
+  var bufferLength = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(ArrayBuffer.prototype, 'byteLength').get);
+  function isBuffer(x) { try { bufferLength(x); return true; } catch (e) { return false; } }
   // Set by a worker's close(): the messages that wait are not delivered any more.
   var halted = false;
   // A port's messages wait in its queue until the port is started (start(), or an onmessage handler set), then
@@ -154,19 +157,30 @@
     get onmessageerror() { return this.#state.onmessageerror; }
     set onmessageerror(f) { this.#state.onmessageerror = typeof f === 'function' ? f : null; }
     postMessage(data, transfer = undefined) {
-      var s = this.#state, peer = s.peer, ports = [], i;
+      var s = this.#state, ports = [], own = false, copied, i;
       if (arguments.length === 0)
         throw new TypeError("Failed to execute 'postMessage' on 'MessagePort': 1 argument required, but only 0 present.");
       // The transfer list (an array, or the options' transfer).
       if (transfer !== null && typeof transfer === 'object' && typeof transfer[Symbol.iterator] !== 'function') transfer = transfer.transfer;
       // A port that was transferred, or closed, sends nothing.
       if (s.neutered || !s.open) return;
-      // An end of a pair that crosses agents sends over the embedder's registry.
+      if (s.id === 0) {
+        if (transfer) for (i of transfer) if (i !== null && typeof i === 'object') ports.push(i);
+        transfer = ports;
+        // A message that takes an ArrayBuffer away from the page goes as a copy, whose buffer has the bytes; one the copy cannot
+        // carry (null) goes as it is, and the page keeps its buffers.
+        for (i = 0; i < ports.length && !isBuffer(ports[i]); i++);
+        if (i < ports.length) {
+          copied = native.portCopy(data, ports, this);
+          if (copied === undefined) return;
+          if (copied !== null) { data = copied[0]; transfer = copied[1]; own = true; }
+        }
+      }
+      // An end of a pair that crosses agents (which the copy may have made of this port) sends over the embedder's registry.
       if (s.id !== 0) { native.portPost(s.id, data, transfer, this); return; }
-      if (!peer) return;
-      if (transfer) for (i = 0; i < transfer.length; i++) if (transfer[i] !== null && typeof transfer[i] === 'object') ports.push(transfer[i]);
-      stateOf(peer).queue.push({ data: data, ports: ports });
-      portFlush(peer);
+      if (!s.peer) return;
+      stateOf(s.peer).queue.push({ data: data, ports: transfer, own: own });
+      portFlush(s.peer);
     }
     start() { portStart(this); }
     close() { shut(this); }
