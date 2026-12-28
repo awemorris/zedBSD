@@ -383,7 +383,10 @@ scroll_collect(
 	return 0;
 }
 
-/* Tells whether a box is an element that scrolls its content and is scrolled, and by how much. */
+/*
+ * Tells whether a box is an element that scrolls its content and is scrolled,
+ * and by how much.
+ */
 int
 layout_scroll_offset(
 	const struct layout_box *box,
@@ -391,21 +394,39 @@ layout_scroll_offset(
 	double *y)
 {
 	const struct dom_element *element;
+	int clips;
 
+	/* Zeroes the output offsets before rejecting non-scrolling boxes. */
 	*x = 0.0;
 	*y = 0.0;
+
+	/* Only a non-root element box can scroll its content. */
 	if (box->parent == NULL || box->node == NULL || box->node->type != DOM_ELEMENT)
 		return 0;
+
+	/* Only block boxes apply an element scroll offset. */
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
 		return 0;
+
+	/* Visible overflow on both axes does not scroll. */
 	if (box->style->overflow_x == CSS_OVERFLOW_VISIBLE && box->style->overflow_y == CSS_OVERFLOW_VISIBLE)
 		return 0;
+
+	/* Unscrolled elements need no further clipping check. */
 	element = (const struct dom_element *)box->node;
 	if (element->scroll_x == 0.0 && element->scroll_y == 0.0)
 		return 0;
+
+	/* A box whose overflow propagates to the viewport (or a table that does not scroll) keeps no offset of its own. */
+	clips = layout_clips(box);
+	if (clips == 0)
+		return 0;
+
 	/* The element's scroll counts CSS pixels of its document; the layout counts the document's zoom times them. */
 	*x = element->scroll_x * box->style->zoom_base;
 	*y = element->scroll_y * box->style->zoom_base;
+
+	/* Succeeded: reports that the box is scrolled. */
 	return 1;
 }
 
