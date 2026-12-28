@@ -1,0 +1,134 @@
+# External online accounts
+
+This document records the design of the accounts a user registers once with a
+service (Microsoft, Google and Apple) so that mail, calendar and storage
+programs can use them, and of the per-user store of named secrets.
+
+State of the tree: the public headers, the protocol module
+(`userland/desktop/accountd/protocol.c`) and the library's calls exist. The
+daemon does not exist yet, and every call answers `ENOTSUP`
+(`kl_online_accounts_take` answers 0: there is never an answer).
+
+## Scope
+
+Four services: Microsoft work or school (Exchange Online, OneDrive for
+Business), Microsoft personal (Outlook.com, OneDrive), Google and Apple
+Account. Microsoft's data is reached through Microsoft Graph. Exchange servers
+installed on premises, national clouds, the services' data itself and general
+IMAP accounts are outside it. On other operating systems libkeiland answers
+`ENOTSUP`.
+
+## The shape
+
+One daemon, `accountd` (`/usr/sbin/accountd`), holds every secret. A program
+talks to it through libkeiland over `/run/accountd.sock` and receives only
+short-lived access tokens.
+
+```
+ Settings, Welcome ----+
+ Mail, Calendar -------+ libkeiland   +- store (_account) ---------------+
+ sync daemons ---------+------------->| secrets, files, cache, protocol  |
+ compositor (notices) -+   socket     +-------+--------------------------+
+                                              | one job's descriptor and
+                                              | only the secrets it needs
+                                      +- net (_accountnet) -------------+
+ starting process (root)              | parent: forks one child per job |
+ only sets up, forks and waits        | child: HTTPS, JSON, loopback    |
+                                      +-------+-------------------------+
+                                              v  the services' servers
+```
+
+The daemon is not part of the compositor, because synchronizing programs must
+work when there is no screen, and a refresh token held by a process of the
+same user could be read by that user's other programs. It is not one process,
+because the bytes of outside servers (TLS, HTTP, JSON, IMAP) must not be
+parsed in the process that holds every user's secrets.
+
+| Process | User | Holds | Never does |
+| --- | --- | --- | --- |
+| starting process | root | the key, only during setup | after setup it only waits for its children; it takes no input |
+| store | `_account` (82) | the listening socket, the machine key, each user's file, the access token cache (memory only), every connection | it has no network code and does not parse a server's reply |
+| net parent | `_accountnet` (83) | the channel to the store | it sees no secret; it passes a job's descriptor to a child |
+| net child | `_accountnet` | one job's secret (a refresh token, a code or a password) | it stores nothing, logs no value and ends after one job |
+
+The net side is forked before the key is read, so the key is never in its
+memory. Each child closes every descriptor but its job's and the standard
+three. A job has a time limit (60 seconds; a sign-in 900), and at most 8 jobs
+run at once, 4 for one user.
+
+## What is protected
+
+The other programs of the same user are not an adversary. They can receive the
+access token of every use that is turned on, the Apple app password and the
+named secrets. What they cannot receive is the refresh token of Microsoft and
+Google, which is the improvement over a plain file.
+
+| Thing | How long it works | Other users | Programs of the same user | While locked or logged out | Stolen disk or root |
+| --- | --- | --- | --- | --- | --- |
+| Microsoft and Google refresh token | 90 days to 6 months, extended by use | not given | **not given** | not given | readable |
+| Microsoft and Google access token | about 1 hour; one given out works until it expires, even after revocation | not given | given; with any use on, it works for **every use that is on** | given if a process of that user runs | the cache is memory only (but for swap) |
+| Apple app password | **until revoked**; all of mail and calendar | not given | given | given if a process of that user runs | readable |
+| Named secrets (for example mail or remote desktop passwords) | as the server allows | not given | given to whoever knows the label | given if a process of that user runs | readable |
+| The list of accounts (addresses, services) | | not given | given | given if a process of that user runs | readable |
+
+"Not given" rests on the peer's effective user id on the socket and on files
+only `_account` can read. A file whose user id or name does not match the
+asker is not opened, so a reused id or name does not inherit secrets.
+
+The switch for a use is the user's choice, not a protection: a token of one use
+that is on can read the data of the other uses that are on, and a token handed
+out before a use was turned off works until it expires.
+
+The key is 32 random bytes made at the first start, the same whatever way the
+user logs in, so that a PIN, a security key, automatic login and programs that
+run before login work. A stolen disk is covered by disk encryption; a service
+can also revoke its tokens.
+
+## Who may use it
+
+Every connection with the same effective user id is treated the same. Only
+user id 0 and ids of 1000 and above are accepted. A use that the user has not
+turned on is refused. The management requests (sign in, change the uses,
+remove) are also open to every program of that user. There is no permission
+prompt and no list of programs.
+
+## Public interface
+
+- `<keiland/keiland_secret.h>`: `kl_secret_save`, `kl_secret_load` and
+  `kl_secret_erase`, synchronous calls that wait up to 5 seconds. A program
+  falls back to another way of storing secrets only on `ENOTSUP`.
+- `<keiland/keiland_online_account.h>`: an asynchronous handle. Requests
+  return at once; answers are taken with `kl_online_accounts_take` after the
+  program is woken by `notify`, or waited for with
+  `kl_online_accounts_wait`. The header states the contract and how a mail,
+  calendar or storage program uses it.
+
+The protocol between the library and the daemon is private
+(`userland/desktop/accountd/protocol.h`): frames of a 12-byte header and
+tagged items, at most 64 KiB, with every item checked for its type, limit and
+the set each operation takes. A peer of another version is closed.
+
+## Handing out a token
+
+1. The use and the account's state are checked first.
+2. There is one token per account, used for every use. A cached token is
+   given while more than 5 minutes remain, measured by both the monotonic and
+   the real clock, whichever cuts first.
+3. Otherwise one refresh runs for the account and every request for it waits
+   for its result.
+4. A new refresh token in the reply is saved **before** the access token is
+   handed out. If saving fails, the access token is still given and the refresh
+   token is kept in memory until the next refresh saves it.
+5. After a failure the same answer is repeated for a while (5 seconds when
+   the service cannot be reached, its own waiting time when it asks to wait),
+   without asking the service again.
+6. Each token has a serial number that starts at a random value. A program
+   whose token is refused passes its serial; only the current one causes a
+   refresh. A second refusal of a new token within 5 minutes is answered as a
+   server failure and does not change the account's state.
+7. Each account has a version, raised when it is signed in again, its uses
+   change or it is removed. A result from an older version is dropped, so an
+   old refresh cannot overwrite a new sign-in.
+
+Apple has no refresh: the stored app password and user name are returned as
+they are.
