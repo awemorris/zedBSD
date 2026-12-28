@@ -371,6 +371,10 @@ check("remove-listener", GROUP + "<button id=B2>y</button>",
     'E("a").focus();E("b").addEventListener("focus",function(){E("b").remove()})',
     "ArrowRight".split(),
     "= ArrowRight BODY")
+check("iframe-remove-listener", '<iframe id=f srcdoc="<input type=radio id=a name=n><input type=radio id=b name=n>"></iframe><button id=B2>y</button>',
+    'onload=function(){var d=E("f").contentDocument;hook(d);d.getElementById("a").focus();var b=d.getElementById("b");b.addEventListener("focus",function(){E("f").remove()});addEventListener("keyup",function(){console.log("checked "+b.checked)})}',
+    "ArrowRight".split(),
+    "= ArrowRight BODY | checked false")
 check("dyn-reorder", "<button id=B1>x</button>" + GROUP + "<button id=B2>y</button>",
     'E("B1").focus();E("c").after(E("a"))',
     "Tab ArrowRight ArrowRight ArrowRight".split(),

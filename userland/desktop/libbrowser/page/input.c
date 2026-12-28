@@ -74,6 +74,21 @@ struct input_stop {
 	unsigned kind;
 };
 
+/*
+ * The groups of radio buttons a move of Tab has met, each with the button it
+ * stops at (NULL: none), so that a group is looked through once, not once for
+ * each of its buttons the move passes by.
+ */
+#define INPUT_RADIO_GROUPS	16U
+struct input_radio_group {
+	struct dom_element *member;
+	const struct dom_element *stop;
+};
+struct input_radio_groups {
+	struct input_radio_group met[INPUT_RADIO_GROUPS];
+	size_t count;
+};
+
 #define INPUT_STOP_FOCUS	0x1U
 #define INPUT_STOP_SCOPE	0x2U
 #define INPUT_DEPTH_SCOPES	128
@@ -154,7 +169,8 @@ static int input_order(struct page *page, struct dom_document *document, struct 
 static int input_scope_order(struct page *page, struct layout_tree *tree, struct dom_node *scope, struct input_stop *stops, size_t *count, int depth, int nesting);
 static int input_activate_control(struct page *page, struct dom_element *element, int space, struct wb_buffer *href, int *found);
 static int input_press_control(struct page *page, struct dom_element *element, int *canceled, int *changed);
-static int input_radio_stops(const struct input_stop *stops, size_t count, const struct dom_element *current, struct dom_element *element);
+static int input_radio_stops(struct input_radio_groups *groups, const struct input_stop *stops, size_t count, const struct dom_element *current, struct dom_element *element);
+static const struct dom_element *input_radio_group_stop(const struct input_stop *stops, size_t count, const struct dom_element *current, struct dom_element *element);
 static struct dom_element *input_radio_next(struct page *page, struct dom_element *element, int backward);
 static int input_activate_link(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
 static int input_click_activate(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found, int *activated);
@@ -715,6 +731,7 @@ page_focus_move(
 	int backward,
 	int *left)
 {
+	struct input_radio_groups groups;
 	struct input_stop *stops;
 	struct dom_document *focus_document;
 	struct dom_element *current;
@@ -801,6 +818,7 @@ page_focus_move(
 
 	/* Radio buttons of a group that are not its stop are passed by; from a negative tabindex, forward goes round once. */
 	chosen = NULL;
+	memset(&groups, 0, sizeof(groups));
 	while (next < count || (from_negative && !backward)) {
 		if (next >= count) {
 			from_negative = 0;
@@ -809,7 +827,7 @@ page_focus_move(
 		}
 		stops_here = 1;
 		if (stops[next].document == NULL)
-			stops_here = stops[next].element != current && input_radio_stops(stops, count, current, stops[next].element);
+			stops_here = stops[next].element != current && input_radio_stops(&groups, stops, count, current, stops[next].element);
 		if (stops_here) {
 			chosen = &stops[next];
 			break;
@@ -3334,25 +3352,23 @@ input_press_control(
 }
 
 /*
- * Tells whether Tab stops at an element of the order (stops).  A radio button with a name is one stop for its group:
- * the checked one, else none while the focus is in the group, else the one of the group that had the focus last, else
- * the one the move meets first.
+ * Tells whether Tab stops at an element of the order (stops).  A radio button with a name is one stop for its group
+ * (input_radio_group_stop); groups keeps the stops of the groups already met in this move.
  */
 static int
 input_radio_stops(
+	struct input_radio_groups *groups,
 	const struct input_stop *stops,
 	size_t count,
 	const struct dom_element *current,
 	struct dom_element *element)
 {
-	const struct dom_control *control;
-	const struct dom_element *entered;
 	const struct vm_string *name;
-	uint64_t latest;
+	struct input_radio_group *group;
+	size_t kept;
 	size_t index;
 	int radio;
 	int same;
-	int checked;
 
 	/* Every other element, and a radio button without a name, is a stop of its own. */
 	radio = dom_input_is_radio(element);
@@ -3361,6 +3377,41 @@ input_radio_stops(
 	name = dom_attribute_ascii(element, "name");
 	if (name == NULL || name->length == 0)
 		return 1;
+
+	/* A group met before has its stop already. */
+	kept = groups->count < INPUT_RADIO_GROUPS ? groups->count : INPUT_RADIO_GROUPS;
+	for (index = 0; index < kept; index++) {
+		same = dom_input_same_radio_group(groups->met[index].member, element);
+		if (same)
+			return groups->met[index].stop == element;
+	}
+
+	/* A new group: its stop is found and kept, in place of the oldest when there are many groups. */
+	group = &groups->met[groups->count % INPUT_RADIO_GROUPS];
+	group->member = element;
+	group->stop = input_radio_group_stop(stops, count, current, element);
+	groups->count++;
+	return group->stop == element;
+}
+
+/*
+ * The button of element's group that Tab stops at (NULL: none): the checked one, else none while the focus is in the
+ * group, else the one of the group that had the focus last, else element, the one the move meets first.
+ */
+static const struct dom_element *
+input_radio_group_stop(
+	const struct input_stop *stops,
+	size_t count,
+	const struct dom_element *current,
+	struct dom_element *element)
+{
+	const struct dom_control *control;
+	const struct dom_element *entered;
+	uint64_t latest;
+	size_t index;
+	int radio;
+	int same;
+	int checked;
 
 	/* The group's buttons in the order: a checked one is the stop, else the one focused last is noted. */
 	entered = NULL;
@@ -3376,7 +3427,7 @@ input_radio_stops(
 			continue;
 		checked = dom_control_checked(stops[index].element);
 		if (checked)
-			return stops[index].element == element;
+			return stops[index].element;
 		control = stops[index].element->control;
 		if (control != NULL && control->radio_entered > latest) {
 			latest = control->radio_entered;
@@ -3388,13 +3439,13 @@ input_radio_stops(
 	if (current != NULL) {
 		same = dom_input_same_radio_group(element, (struct dom_element *)current);
 		if (same)
-			return 0;
+			return NULL;
 	}
 	if (entered != NULL)
-		return entered == element;
+		return entered;
 
 	/* Nothing to go by: the first one met. */
-	return 1;
+	return element;
 }
 
 /*
@@ -3481,7 +3532,7 @@ page_radio_key(
 	int sideways;
 	int radio;
 	int disabled;
-	int connected;
+	int shown;
 	int error;
 
 	/* A key held with Ctrl, Alt or Meta is a command. */
@@ -3547,10 +3598,13 @@ page_radio_key(
 	if (error == 0) {
 		input_reveal(page);
 
-		/* The click, which checks it, even when a listener of the focus moved the focus on. */
-		connected = dom_is_connected(&next->node);
+		/*
+		 * The click, which checks it, even when a listener of the focus moved the focus on; not once a listener
+		 * took the button, or its whole iframe, out of what the page shows.
+		 */
+		shown = input_shown_document(page, next->node.document, next);
 		disabled = page_input_disabled_around(&next->node);
-		if (connected && !disabled)
+		if (shown && !disabled)
 			error = input_press_control(page, next, &canceled, &changed);
 	}
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&next);
