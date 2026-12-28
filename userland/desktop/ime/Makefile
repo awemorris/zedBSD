@@ -24,6 +24,9 @@ IME_SOURCES := \
 	userland/desktop/ime/ja-user.c \
 	userland/desktop/ime/ja-inflect.c \
 	userland/desktop/ime/ja-segment.c \
+	userland/desktop/ime/ja-model.c \
+	userland/desktop/ime/ja-lattice.c \
+	userland/desktop/ime/ja-convert.c \
 	userland/desktop/ime/ja-engine.c \
 	userland/desktop/ime/ja-edit.c \
 	userland/desktop/ime/ja-undo.c \

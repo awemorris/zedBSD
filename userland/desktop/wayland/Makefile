@@ -120,6 +120,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/glass-map.c \
 	userland/desktop/wayland/layer-cache.c \
 	userland/desktop/wayland/compose-bind.c \
+	userland/desktop/wayland/compose-text.c \
 	userland/desktop/wayland/draw-list.c \
 	userland/desktop/wayland/render-thread.c \
 	userland/desktop/wayland/display-thread.c \
@@ -191,6 +192,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/input-method.c \
 	userland/desktop/wayland/desktop.c \
 	userland/desktop/wayland/inset.c \
+	userland/desktop/wayland/input-mode.c \
 	userland/desktop/wayland/edit.c \
 	userland/desktop/wayland/clipboard.c \
 	userland/desktop/wayland/rdp-headless.c \

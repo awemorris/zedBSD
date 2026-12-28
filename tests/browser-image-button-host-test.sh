@@ -3,7 +3,8 @@
 # an <img> of the same attributes and style is, it follows a change of its
 # source and of its type, it paints the picture without a button's frame, and
 # one whose picture cannot be had shows its alternative text as its label.
-# Each source it takes up fires one load or error event.
+# Each source it takes up fires one load or error event.  What its form sends
+# of it is where it was last clicked.
 # Last line: browser-image-button-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-image-button-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -209,6 +210,47 @@ if bad:
 sys.exit(1 if bad else 0)
 PY
 then echo "PASS paint"; else echo "FAIL paint"; status=1; fi
+
+# The place of a click, from the padding edge in whole pixels: a form's entries have that of the last click not canceled.
+cat > "$work/place.html" <<'HTML'
+<!DOCTYPE html><style>body{margin:0}input[type=image]{position:absolute;border:5px solid;padding:3px;width:100px;height:50px}</style>
+<form id=f><input type=image name=n id=i src=size.svg style="left:20.5px;top:30.25px">
+<input type=image id=turned src=size.svg style="left:200px;top:100px;transform:scale(2);transform-origin:0 0"></form>
+<script>
+var f = document.getElementById('f'), i = document.getElementById('i'), turned = document.getElementById('turned');
+function show(name, button) {
+	console.log(name + ' ' + Array.from(new FormData(f, button || i)).map(function (e) { return e[0] + '=' + e[1]; }).join('&'));
+}
+function click(button, x, y) { button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y })); }
+function stop(e) { e.preventDefault(); }
+f.addEventListener('submit', function (e) { show('submit', e.submitter); e.preventDefault(); });
+show('none');
+click(i, 60.7, 70.9);
+click(i, 1, 2);
+i.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
+f.requestSubmit(i);
+i.addEventListener('click', stop);
+click(i, 90, 60);
+show('canceled');
+i.removeEventListener('click', stop);
+i.click();
+click(turned, 230, 150);
+show('other');
+</script>
+HTML
+cat > "$work/place.want" <<'TEXT'
+none n.x=0&n.y=0
+submit n.x=35&n.y=36
+submit n.x=-25&n.y=-33
+submit n.x=-25&n.y=-33
+canceled n.x=-25&n.y=-33
+submit n.x=0&n.y=0
+submit x=10&y=20
+other n.x=0&n.y=0
+submit n.x=52&n.y=31
+TEXT
+timeout 60 "$browser" --run --threads --settle-ms=300 --click=77,66 "$work/place.html" 2>&1 | sed 's/^console: //' | sed '/^$/d' > "$work/place.out"
+if diff "$work/place.want" "$work/place.out"; then echo "PASS place"; else echo "FAIL place"; status=1; fi
 
 if [ "$status" -eq 0 ]; then echo "$name: PASS"; else echo "$name: FAIL"; fi
 exit "$status"

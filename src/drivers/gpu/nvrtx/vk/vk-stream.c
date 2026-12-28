@@ -94,6 +94,9 @@ nvrtx_vk_stream_execute(
 	reader.base = wire;
 	reader.size = bytes;
 	error = stream_run(&frame, &reader);
+
+	/* The frame writes no more replies: it lets their blob go. */
+	(void)nvrtx_vk_blob_keep(session->owner, 0U);
 	if (error != 0)
 		return error;
 
@@ -231,6 +234,11 @@ stream_select(
 	if (offset > bytes || capacity > bytes - offset)
 		return EINVAL;
 	if (capacity < STREAM_REPLY_LEAST)
+		return EINVAL;
+
+	/* The frame keeps the blob until it ends or selects another. */
+	error = nvrtx_vk_blob_keep(frame->session->owner, resource_id);
+	if (error != 0)
 		return EINVAL;
 
 	/* The replies go there from its start, bounded by the capacity. */

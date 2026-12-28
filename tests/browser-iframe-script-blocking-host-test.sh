@@ -4,10 +4,11 @@
 # on the page's thread and on their own (--threads).  The frames are written
 # into with document.write, and loaded from srcdoc and src.  A parser-inserted
 # classic script runs once the sheets of the parser's link and style elements
-# before it are in (not those of other media, alternate ones or ones a script
-# linked); deferred scripts and parser modules run in order as each comes, then
-# DOMContentLoaded and the load.  What the parent does meanwhile (write, open,
-# close, stop, removing the sheet, the script or the frame, navigating it) acts
+# before it are in (not those of other media, alternate ones, ones a script
+# linked, ones a link names anew or ones whose media hold only since); deferred
+# scripts and parser modules run in order as each comes, then DOMContentLoaded
+# and the load.  What the parent does meanwhile (write, open, close, stop,
+# removing the sheet, the script or the frame, navigating it) acts
 # as on the parser's own wait (a javascript: URL leaves the document loading; an
 # async module waits for no sheet), and a stream it opens keeps the frame's load
 # until it is closed, removed or navigated away.  The lines follow Chromium 156
@@ -234,6 +235,11 @@ var CSP = '<meta http-equiv=Content-Security-Policy content="script-src \'nonce-
   await t('defer opens', () => H + S('n=1&slow100&o=%3Cp%3Eopened', 'defer onload="parent.ev.push(&quot;ol&quot;)"') + S('n=2', 'defer') + A);
   await t('404 defer', () => H + S('n=1', 'defer onerror="parent.ev.push(&quot;err&quot;)"').replace('e.js', 'none.js') + S('n=2', 'defer') + A);
   await t('rewritten while loading', () => H + K(u(600), 'media=print') + A, { fn: d => { d.open(); d.write(H + S('n=9', 'defer') + '<p>new' + I('w')); d.close(); }, ms: 900 });
+
+  // The sheet a link names anew is not waited for, nor one whose media did not hold as the script came; one whose media held is, whatever they do later.
+  await t('p changes href', waiting, { fn: d => { d.querySelector('link').href = 's.css?' + u(400, 2); } });
+  await t('p changes media', () => H + K(u(200, 2)) + K(u(500), 'media=print') + I('a') + A, { fn: d => { d.querySelectorAll('link')[1].media = 'all'; } });
+  await t('p widens', () => H + K(u(300), 'media="(max-width:400px)"') + K(u(500, 2), 'media="(min-width:500px)"') + I('a') + A, { fn: (d, w, f) => { f.style.width = '600px'; return mid(100)(); } });
 
   // A script that waited reports its element and its error's place as one that ran at once does.
   if (part != 4) { L('CHK end'); return; }
@@ -560,6 +566,12 @@ CHK 404 defer [write] | complete | err E2(-,p,after) DCL(-,p,after,nocur) load(-
 CHK 404 defer [srcdoc] | complete | err E2(-,p,after) DCL(-,p,after,nocur) load(-,p,after,nocur) LOAD | a
 CHK rewritten while loading [write] | complete | DCL(-,p,after,nocur) /do w(-,l) E9(-,p) DCL(-,p,nocur) load(-,p,nocur) LOAD | new
 CHK rewritten while loading [srcdoc] | complete | DCL(-,p,after,nocur) /do w(-,l) E9(-,p) DCL(-,p,nocur) load(-,p,nocur) LOAD | new
+CHK p changes href [write] | complete | /do a(-,l) DCL(-,p,after,nocur) load(2,p,after,nocur) LOAD | a
+CHK p changes href [srcdoc] | complete | /do a(-,l) DCL(-,p,after,nocur) load(2,p,after,nocur) LOAD | a
+CHK p changes media [write] | complete | /do a(2,l) DCL(2,p,after,nocur) load(1,p,after,nocur) LOAD | a
+CHK p changes media [srcdoc] | complete | /do a(2,l) DCL(2,p,after,nocur) load(1,p,after,nocur) LOAD | a
+CHK p widens [write] | complete | /do mid a(-,l) DCL(-,p,after,nocur) load(2,p,after,nocur) LOAD | a
+CHK p widens [srcdoc] | complete | /do mid a(-,l) DCL(-,p,after,nocur) load(2,p,after,nocur) LOAD | a
 CHK where | at once: current cs own true error told | waited the same: true
 CHK end
 EOF

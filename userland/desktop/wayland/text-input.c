@@ -64,7 +64,6 @@
  */
 static struct kwl_text_input *text_inputs;
 
-static struct kwl_text_input *input_find(struct kwl_object *object);
 static int manager_get_text_input(struct kwl_object *manager, const unsigned char *bytes, size_t size);
 static int input_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 static int input_set_surrounding(struct kwl_text_input *input, const unsigned char *bytes, size_t size);
@@ -378,10 +377,11 @@ kwl_text_input_deliver(
 }
 
 /*
- * Finds the record of a text input object.
+ * Gives the record of a text input object, or NULL when it has none (making
+ * it failed).
  */
-static struct kwl_text_input *
-input_find(
+struct kwl_text_input *
+kwl_text_input_of(
 	struct kwl_object *object)
 {
 	struct kwl_text_input *input;
@@ -463,7 +463,7 @@ input_request(
 	}
 
 	/* The other requests work on the record. */
-	input = input_find(object);
+	input = kwl_text_input_of(object);
 	if (input == NULL)
 		return ENOMEM;
 

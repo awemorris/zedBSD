@@ -1307,6 +1307,9 @@ shell_tab_enter(
 	view = tab->view;
 	shell_tab_select(state, tab);
 	state->cpu_waiting = 0;
+
+	/* A question the page before asked while it left goes: it is not about this one. */
+	shell_prompt_switch(&state->prompt, &state->render);
 	shell_row_sync(state);
 
 	/* The window's size, screen, colors and full screen of now, told even when the tab before had the same; the row with it. */

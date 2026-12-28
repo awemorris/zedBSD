@@ -2811,6 +2811,8 @@ struct page_document_choice {
 	/* The declared value it was read from, for its charset (in the caller's bytes; NULL when there is none). */
 	const char *declared;
 	size_t declared_length;
+	/* Whether the bytes to be parsed are markup the browser made itself (around a picture or a media). */
+	int own_markup;
 };
 
 /* The type a local file's extension declares, or application/octet-stream (link.c). */
@@ -2818,6 +2820,8 @@ const char *page_file_mime(const char *path);
 
 /* Decides how a response becomes a document, from its declared type and first bytes (resource.c). */
 void page_document_choose(const char *mime, size_t mime_length, int nosniff, const unsigned char *bytes, size_t length, struct page_document_choice *choice);
+/* Writes the document made around a picture (framed: in a frame) or a media, whose URL, type and size are given (page.c). */
+int page_media_markup(const char *url, const struct page_document_choice *choice, int framed, int player, int shown, int width, int height, struct wb_buffer *markup);
 /* Tells whether a type, lowercase and with no parameter, is one of JSON. */
 int page_json_type(const char *type);
 

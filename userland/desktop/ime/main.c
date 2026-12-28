@@ -36,6 +36,9 @@
 /* Where the Japanese dictionary is installed (the package ime-dict-ja): one file, the supplement and the system dictionary (ws095-p017). */
 #define MAIN_DICTIONARY			KEILAND_DATADIR "/keiland/ime/ja/SKK-JISYO.ja"
 
+/* Where the Japanese table of words is installed, beside the dictionary. */
+#define MAIN_MODEL			KEILAND_DATADIR "/keiland/ime/ja/ja.model"
+
 /* Where the SKK engine's dictionaries are installed (the package ime-dict-skk, WS154): the fuller, then the compact. */
 #define MAIN_SKK_DICTIONARY		KEILAND_DATADIR "/keiland/ime/skk/SKK-JISYO.X"
 #define MAIN_SKK_COMPACT		KEILAND_DATADIR "/keiland/ime/skk/SKK-JISYO.remacs"
@@ -333,6 +336,7 @@ main_engines(
 	struct skk_config skk;
 	char user[1024];
 	int error;
+	int model_error;
 
 	/* Direct input comes first: the program starts in it. */
 	error = ime_direct_create(&program->engines[0]);
@@ -372,20 +376,30 @@ main_engines(
 		return 0;
 	}
 
-	/* Japanese, with its one dictionary (the supplement and the system dictionary, ws095-p017) and the user's. */
+	/* Japanese, with its dictionary, optional table of words, and user dictionary. */
 	main_user_path(user, sizeof(user), "ja-user.dict");
+	memset(&config, 0, sizeof(config));
 	config.system_dictionary = MAIN_DICTIONARY;
 	config.supplement_dictionary = NULL;
 	config.user_dictionary = user;
+	config.model = MAIN_MODEL;
 	error = ja_engine_create(&program->engines[1], &config);
 	if (error != 0)
 		return -1;
+
+	/* Logs once when the table file is present but unusable, and goes on with the dictionaries. */
+	model_error = ja_engine_model_error(&program->engines[1]);
+	if (model_error != 0 && model_error != ENOENT)
+		printf("ZEDBSD-IME MODEL path=%s errno=%d reason=%s\n", MAIN_MODEL, model_error, strerror(model_error));
 
 	/* Direct input and Japanese. */
 	program->engine_count = 2;
 
 	/* A first conversion is made and dropped, so that the first key typed does not wait for the code to be read in. */
 	main_warm(program, &program->engines[1]);
+
+	/* Touches the table's pages on a thread of its own so that the first conversion need not wait for them. */
+	ja_engine_touch_model(&program->engines[1]);
 
 	/* Succeeded: the languages are ready. */
 	return 0;

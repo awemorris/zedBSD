@@ -403,6 +403,7 @@ implementation_document(
 	roots[1] = &document->node.cell;
 	document->binding_prototypes = state->prototypes;
 	document->attribute_changed = bind_environment_attribute_mutation;
+	document->style_admitted = state->document->style_admitted;
 	document->slot_changed = bind_mutation_slot_changed;
 	document->context = state->document->context;
 	dom_document_hooks_follow(document);
@@ -547,6 +548,7 @@ implementation_html_document(
 	roots[1] = &document->node.cell;
 	document->binding_prototypes = state->prototypes;
 	document->attribute_changed = bind_environment_attribute_mutation;
+	document->style_admitted = state->document->style_admitted;
 	document->slot_changed = bind_mutation_slot_changed;
 	document->context = state->document->context;
 	dom_document_hooks_follow(document);
@@ -980,9 +982,15 @@ implementation_parse(
 	/* Prototypes and context follow the page's; the view stays NULL, so scripting is off and defaultView is null. */
 	document->binding_prototypes = state->prototypes;
 	document->attribute_changed = bind_environment_attribute_mutation;
+	document->style_admitted = owner->style_admitted;
 	document->slot_changed = bind_mutation_slot_changed;
 	document->context = owner->context;
 	dom_document_hooks_follow(document);
+
+	/* The parse was done before the document was under the page's policy, so its style attributes are asked now. */
+	status = bind_csp_styles_made(&document->node);
+	if (status != 0)
+		goto cleanup;
 	document->resource_mime = mime != NULL ? mime : type;
 
 	/* The encoding the text was decoded from, when it is told; any other value is ignored. */
