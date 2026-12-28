@@ -1551,7 +1551,7 @@ int page_lend_child_restyle(struct page *page, struct css_engine *engine, struct
 /* Gives an engine the measure of the digit 0 and forgets its styles when a width it kept changed (1; else 0).  context is the page. */
 int page_zero_refresh(void *context, struct css_engine *engine, struct dom_document *document);
 void page_svg_references_mark(struct page *page, struct dom_document *document, uint32_t *seen, const struct layout_tree *tree);
-/* Adds the inline svg elements of a document whose pictures name ids besides their own elements (images.c). */
+/* Adds the inline svg elements of a document whose pictures what ids name may draw otherwise now (images.c). */
 int page_images_svg_named(const struct page *page, const struct dom_document *document, struct wb_vector *elements);
 int page_lend_paint(struct page *page, struct paint_list *list, const struct layout_tree *tree);
 int page_update_styles(struct page *page);
@@ -2344,9 +2344,10 @@ struct page_svg_paint {
 	/* The page whose SVG documents a <use> may name by URL (page_svg_resource; NULL: a use names an element of its own tree only). */
 	struct page *page;
 };
-/* What the picture of an inline svg names by id besides its own elements (page_svg_style_digest). */
+/* What the picture of an inline svg names by id (page_svg_style_digest). */
 #define PAGE_SVG_NAMES_OUTSIDE	1	/* an id that no element of the svg answers to first */
 #define PAGE_SVG_NAMES_PICTURE	2	/* an <image>'s picture, or an element of another document */
+#define PAGE_SVG_NAMES_INSIDE	4	/* an id of one of its own elements, which an element before it may take */
 uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint, int *kept, int *has_text, int *names);
 /* A digest of what a <mask> draws and names, styled as under the box's element (owner; paint its style). */
 uint64_t page_svg_definition_digest(const struct dom_element *definition, const struct dom_element *owner, const struct page_svg_paint *paint,

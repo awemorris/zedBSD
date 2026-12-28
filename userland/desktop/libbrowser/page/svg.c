@@ -804,6 +804,7 @@ static void svg_digest_names(struct svg_run *run, const struct dom_element *elem
 static void svg_digest_named(struct svg_run *run, const struct dom_element *element, const char *id, struct css_style *scratch, uint64_t *hash, int depth);
 static void svg_digest_unfollowed(struct svg_run *run, const struct dom_element *element, uint64_t *hash);
 static int svg_digest_counted(const struct svg_run *run, const struct dom_element *element);
+static void svg_clip_viewport(const struct dom_element *clip, float *view_width, float *view_height);
 static uint64_t svg_hash_string(uint64_t hash, const struct vm_string *string);
 static uint64_t svg_hash_markup(uint64_t hash, const struct dom_node *node, int depth);
 static int svg_value_references(const struct vm_string *value, int reference);
@@ -8606,7 +8607,8 @@ page_svg_style_digest(
 /*
  * Works out a digest of what a definition a box draws (a <mask>) draws: its
  * markup, the computed styles of it and of its content, and what they name by
- * id, folded as page_svg_style_digest folds what a picture names.  owner is
+ * id, folded as page_svg_style_digest folds what a picture names, and the
+ * viewport of the svg that holds it.  owner is
  * the box's element and paint holds its style and engine, as the drawing has
  * them (page_svg_mask).  0 when there is no engine.  has_text and names are
  * set as page_svg_style_digest sets them.
@@ -8624,6 +8626,7 @@ page_svg_definition_digest(
 	struct css_style *copy;
 	const struct css_style *block;
 	const struct css_style *kept;
+	float view[2];
 	uint64_t hash;
 
 	*has_text = 0;
@@ -8646,6 +8649,12 @@ page_svg_definition_digest(
 
 	/* The markup, then the definition's style and what it names, then its content's. */
 	hash = svg_hash_markup(14695981039346656037ULL, &definition->node, 0);
+
+	/* The viewport its content's percentages are of, which the viewBox or size of the svg that holds it gives. */
+	view[0] = 0.0f;
+	view[1] = 0.0f;
+	svg_clip_viewport(definition, &view[0], &view[1]);
+	hash = svg_hash_bytes(hash, view, sizeof(view));
 	copy = NULL;
 	block = svg_css_of(&run, definition, NULL, &copy, &kept);
 	if (block != NULL)
@@ -9085,6 +9094,7 @@ svg_digest_use(
 	const char *text;
 	const char *mark;
 	int counted;
+	int circular;
 	int found;
 
 	/* The target, as svg_draw_use finds it. */
@@ -9099,13 +9109,21 @@ svg_digest_use(
 			run->names |= PAGE_SVG_NAMES_OUTSIDE | PAGE_SVG_NAMES_PICTURE;
 		wb_buffer_release(&buffer);
 		if (target == NULL) {
+			/* An HTML element may have the id first, and its going moves nothing a digest is kept under. */
+			run->computed = 1;
 			run->names |= PAGE_SVG_NAMES_OUTSIDE;
 			*hash = svg_hash_bytes(*hash, "", 1);
 		} else {
 			counted = svg_digest_counted(run, target);
-			if (!counted) {
+			if (counted) {
+				run->names |= PAGE_SVG_NAMES_INSIDE;
+			} else {
 				run->names |= PAGE_SVG_NAMES_OUTSIDE;
-				*hash = svg_hash_markup(*hash, &target->node, 0);
+
+				/* One being drawn is folded already: many uses inside it would fold it each time. */
+				circular = svg_use_circular(run, use, target);
+				if (!circular)
+					*hash = svg_hash_markup(*hash, &target->node, 0);
 			}
 		}
 	}
@@ -9187,11 +9205,16 @@ svg_digest_names(
 			if (urls[index] == NULL)
 				continue;
 
-			/* One that names no element of the document itself is left as a space, which names none. */
+			/*
+			 * One the short form does not hold (not ASCII, too long, or of no element of the document) is left as
+			 * a space; the drawing of a clip path, a mask or a filter may still find it, so it is not followed.
+			 */
 			svg_ref_from_atom(ids[count], element->node.document, urls[index]);
 			other = strcmp(ids[count], " ");
 			if (other != 0 && ids[count][0] != '\0')
 				count++;
+			else
+				svg_digest_unfollowed(run, element, hash);
 		}
 	}
 	for (index = 0; index < count; index++)
@@ -9248,6 +9271,8 @@ svg_digest_named(
 
 	/* None yet: the id is folded, so the element's coming changes the digest. */
 	if (target == NULL || target->ns != DOM_NS_SVG) {
+		/* An HTML element may have the id first, and its going moves nothing a digest is kept under. */
+		run->computed = 1;
 		run->names |= PAGE_SVG_NAMES_OUTSIDE;
 		*hash = svg_hash_bytes(*hash, id, strlen(id) + 1U);
 		return;
@@ -9255,8 +9280,10 @@ svg_digest_named(
 
 	/* One whose markup and style the digest already folds. */
 	counted = svg_digest_counted(run, target);
-	if (counted)
+	if (counted) {
+		run->names |= PAGE_SVG_NAMES_INSIDE;
 		return;
+	}
 
 	/* One folded before is told by its place in the list (this also ends elements naming each other). */
 	run->names |= PAGE_SVG_NAMES_OUTSIDE;

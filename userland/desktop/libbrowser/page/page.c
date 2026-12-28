@@ -4540,8 +4540,8 @@ page_layout_previous(
 }
 
 /*
- * Marks every inline svg element whose picture names an id besides its own
- * elements (page_images_svg_named) for its picture to be looked at again,
+ * Marks every inline svg element whose picture a reference by id may draw
+ * otherwise (page_images_svg_named) for its picture to be looked at again,
  * when what such a reference draws may have changed since the last marking
  * (*seen, the document's svg_reference_generation then).  The mark is a paint one (dom_changes_mark_paint):
  * the box in the tree that stands draws its picture again (images.c) when the
@@ -4581,7 +4581,7 @@ page_svg_references_mark(
 		return;
 	}
 
-	/* The inline svgs whose pictures name elements besides their own. */
+	/* The inline svgs whose pictures a reference by id may draw otherwise. */
 	wb_vector_init(&named, sizeof(const struct dom_node *));
 	error = page_images_svg_named(page, document, &named);
 	if (error != 0) {
@@ -4605,7 +4605,7 @@ page_svg_references_mark(
 		if (walk->type != DOM_ELEMENT)
 			continue;
 
-		/* An inline svg that names an element besides its own looks at its picture again. */
+		/* Such an inline svg looks at its picture again. */
 		names = page_mask_owner(&named, walk);
 		if (names)
 			dom_changes_mark_paint(walk);

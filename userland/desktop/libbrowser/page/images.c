@@ -233,11 +233,13 @@ struct page_image {
 	uint64_t style_digest;
 	uint32_t reference_generation;
 	/*
-	 * An inline svg's: its svg element (only compared, never read), what its picture names by id besides its own elements
-	 * (PAGE_SVG_NAMES_*, as the style digest last found), and the page's svg_pictures_generation its bitmap was drawn at.
+	 * An inline svg's: its svg element (only compared, never read), what its picture names by id (PAGE_SVG_NAMES_*, as
+	 * the style digest last found), the document's svg_ids_generation it was last looked at under, and the page's
+	 * svg_pictures_generation its bitmap was drawn at.
 	 */
 	const struct dom_element *svg;
 	int names;
+	uint32_t ids_generation;
 	uint32_t pictures_generation;
 	/* The document and its svg_markup_generation the markup digest was last found right at (the digest is not worked out again while they stay). */
 	const struct dom_document *markup_document;
@@ -4529,9 +4531,10 @@ images_svg_paint(
 }
 
 /*
- * Adds the svg element of each inline svg record of a document whose picture
- * names an id besides its own elements: the ones a change of what ids name may
- * draw otherwise (page_svg_references_mark).  The elements are only compared
+ * Adds the svg element of each inline svg record of a document whose picture a
+ * change of what ids name may draw otherwise (page_svg_references_mark): one
+ * that names an id besides its own elements, or one that names its own, once
+ * which element an id names may have changed.  The elements are only compared
  * with the document's nodes, never read.  Returns 0 or ENOMEM.
  */
 int
@@ -4548,6 +4551,10 @@ page_images_svg_named(
 	for (index = 0; index < page->images.count; index++) {
 		image = *(struct page_image *const *)wb_vector_at(&page->images, index);
 		if (!image->inline_svg || image->mask != NULL || image->names == 0 || image->markup_document != document)
+			continue;
+
+		/* One that names its own elements alone, with no id come, gone or changed since it was looked at. */
+		if (image->names == PAGE_SVG_NAMES_INSIDE && image->ids_generation == document->svg_ids_generation)
 			continue;
 		node = (const struct dom_node *)image->svg;
 		error = wb_vector_push(elements, &node);
@@ -4820,6 +4827,8 @@ images_svg(
 	else
 		digest_markup = page_svg_markup_digest(element);
 	generation = document->svg_reference_generation;
+	if (image != NULL)
+		image->ids_generation = document->svg_ids_generation;
 
 	/* A picture that came for an svg of a frame's document is counted in the page's (images_note_settled); both only grow. */
 	if (document != page->document)
@@ -4910,6 +4919,7 @@ images_svg(
 	image->pictures_generation = page->svg_pictures_generation;
 	image->inline_svg = 1;
 	image->svg = element;
+	image->ids_generation = document->svg_ids_generation;
 	image->names = names;
 	image->has_text = has_text;
 	image->svg_css = css;

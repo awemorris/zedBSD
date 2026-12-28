@@ -28,7 +28,7 @@ cases = []
 
 
 def page(name, html, check):
-    with open('%s/%s.html' % (out, name), 'w') as file:
+    with open('%s/%s.html' % (out, name), 'w', encoding='utf-8') as file:
         file.write(html)
     cases.append(check)
 
@@ -105,6 +105,42 @@ page('later', (head % '.u{fill:url(#p)}') + '<svg width=80 height=80><rect class
      '<script>setTimeout(function(){document.getElementById("w").innerHTML='
      '"<svg width=0 height=0><linearGradient id=p><stop stop-color=#f00 /></linearGradient></svg>"},800)</script>',
      'color later ff0000')
+
+# Ids of another svg's definitions that the style's short ASCII form does not hold: a long one, and one not of ASCII.
+long = 'p' * 70
+page('long-id-filter', (head % '') + '<svg width=80 height=80><rect width=80 height=80 fill=#00f filter="url(#%s)" /></svg>' % long +
+     '<div id=w><svg width=0 height=0><filter id=%s x=0 y=0 width=1 height=1><feFlood class=k /></filter></svg></div>' % long + redden,
+     'color long-id-filter ff0000')
+page('wide-id-clip', (head % '#c{fill:#fff}.o #c{display:none}') +
+     '<svg width=80 height=80><rect width=80 height=80 fill=#00f clip-path="url(#\u5207)" /></svg>'
+     '<div id=w><svg width=0 height=0><clipPath id=\u5207><rect id=c width=80 height=80 /></clipPath></svg></div>' + redden,
+     'color wide-id-clip ffffff')
+
+# An HTML element has the id first, and so nothing is named until it goes or takes another id.
+blue = '<svg width=0 height=0><linearGradient id=p><stop stop-color=#00f /></linearGradient></svg>'
+filled = '<svg width=80 height=80><rect width=80 height=80 fill="url(#p)" /></svg>'
+later = '<script>setTimeout(function(){%s},800)</script>'
+page('html-id-removed', (head % '') + '<div id=p></div>' + filled + blue +
+     later % 'document.getElementById("p").remove()', 'color html-id-removed 0000ff')
+page('html-id-renamed', (head % '') + '<div id=p></div>' + filled + blue +
+     later % 'document.getElementById("p").id="q"', 'color html-id-renamed 0000ff')
+page('html-id-use', (head % '') + '<div id=p></div><svg width=80 height=80><use href="#p" /></svg>'
+     '<svg width=0 height=0><linearGradient id=g><stop /></linearGradient><rect id=p width=80 height=80 fill=#00f /></svg>' +
+     later % 'document.getElementById("p").remove()', 'color html-id-use 0000ff')
+
+# The target of a use in another svg goes away.
+page('use-target-gone', (head % '') + '<svg width=80 height=80><use href="#p" /></svg>'
+     '<div id=w><svg width=0 height=0><rect id=p width=80 height=80 fill=#00f /></svg></div>' +
+     later % 'document.getElementById("w").remove()', 'color use-target-gone ffffff')
+
+# A picture that names its own definition takes another of the same id that comes before it in the document.
+own = ('<svg width=80 height=80><linearGradient id=p><stop stop-color=#00f /></linearGradient>'
+       '<rect width=80 height=80 fill="url(#p)" /></svg>')
+red = '<svg width=0 height=0><linearGradient id=%s><stop stop-color=#f00 /></linearGradient></svg>'
+page('earlier-inserted', (head % '') + '<div id=w></div>' + own +
+     later % ('document.getElementById("w").innerHTML=\'%s\'' % (red % 'p')), 'color earlier-inserted ff0000')
+page('earlier-renamed', (head % '') + red % 'q' + own +
+     later % 'document.getElementById("q").id="p"', 'color earlier-renamed ff0000')
 
 # A change of one circle of a small svg redraws no other picture.
 plain = '<!DOCTYPE html><meta charset=utf-8><style>body{margin:0}</style>'
