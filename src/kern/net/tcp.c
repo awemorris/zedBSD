@@ -14411,14 +14411,24 @@ tcp_lookup(
 	struct tcp_endpoint *wildcard;
 	unsigned long irq;
 	unsigned long socket_irq;
+	uint16_t local_port;
 	int match;
 	int referenced;
 
 	wildcard = NULL;
 	irq = spin_lock_irqsave(&tcp_registry_lock);
 
-	/* A connection matches on the full four-tuple. */
+	/*
+	 * A connection matches on the full four-tuple.  The port is looked at
+	 * before the lock is taken: a socket on another port is passed by
+	 * without it, and its port is read again under the lock.
+	 */
 	for (endpoint = tcp_sockets; endpoint != NULL; endpoint = endpoint->next) {
+		local_port = __atomic_load_n(&endpoint->tcp.inet.local_port, __ATOMIC_RELAXED);
+		if (local_port != destination_port)
+			continue;
+
+		/* The addresses and the state, still. */
 		socket_irq = spin_lock_irqsave(
 		    &endpoint->tcp.inet.socket.lock);
 		match = tcp_connection_matches(endpoint, addresses, source_port, destination_port);
@@ -14429,6 +14439,11 @@ tcp_lookup(
 
 	/* A listener matches on the port, preferring an exact address. */
 	for (endpoint = tcp_sockets; endpoint != NULL; endpoint = endpoint->next) {
+		local_port = __atomic_load_n(&endpoint->tcp.inet.local_port, __ATOMIC_RELAXED);
+		if (local_port != destination_port)
+			continue;
+
+		/* The address and the state, still. */
 		socket_irq = spin_lock_irqsave(
 		    &endpoint->tcp.inet.socket.lock);
 		match = tcp_listener_matches(endpoint, addresses, destination_port);
