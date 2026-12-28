@@ -874,6 +874,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/nvrtx/draw-push.c \
 	src/drivers/gpu/nvrtx/draw.c \
 	src/drivers/gpu/nvrtx/heap.c \
+	src/drivers/gpu/nvrtx/space.c \
 	src/drivers/gpu/nvrtx/vram.c \
 	src/drivers/gpu/nvrtx/fault.c \
 	src/drivers/gpu/nvrtx/compute-launch.c \

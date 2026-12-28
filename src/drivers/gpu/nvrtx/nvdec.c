@@ -268,7 +268,7 @@ nvrtx_nvdec_stop(
 
 	/* Gives the page's address in the work space back. */
 	if (nvdec->page_mapped != 0) {
-		error = nvrtx_work_unmap(gpu, nvdec->page_va, NVRTX_GSP_PAGE_SIZE);
+		error = nvrtx_space_unmap(gpu, &gpu->work.space, nvdec->page_va, NVRTX_GSP_PAGE_SIZE);
 		if (error != 0)
 			failures++;
 		nvdec->page_mapped = 0;
@@ -276,7 +276,7 @@ nvrtx_nvdec_stop(
 
 	/* Unmaps the engine context from the work space. */
 	if (nvdec->context_mapped != 0) {
-		error = nvrtx_work_unmap(gpu, nvdec->context_va, nvdec->context.size);
+		error = nvrtx_space_unmap(gpu, &gpu->work.space, nvdec->context_va, nvdec->context.size);
 		if (error != 0)
 			failures++;
 		nvdec->context_mapped = 0;
@@ -542,7 +542,7 @@ nvdec_memory(
 		return ENOMEM;
 
 	/* Builds the instance block from the work channel's root and writes it. */
-	root = nvrtx_work_root(gpu);
+	root = gpu->work.space.root;
 	nvrtx_mmu_instance(instance, root, NVDEC_VA_LIMIT);
 	error = nvrtx_vram_write(gpu, nvdec->block.vram + NVDEC_INSTANCE_AT, instance, NVRTX_INSTANCE_BYTES);
 	kern_free(instance);
@@ -565,7 +565,7 @@ nvdec_memory(
 			return error;
 
 		/* Maps the context into the work space. */
-		error = nvrtx_work_map_vram(gpu, nvdec->context.vram, context_size, &nvdec->context_va);
+		error = nvrtx_space_map_vram(gpu, &gpu->work.space, nvdec->context.vram, context_size, NVRTX_SPACE_WRITE, &nvdec->context_va);
 		if (error != 0)
 			return error;
 
@@ -580,7 +580,7 @@ nvdec_memory(
 
 	/* Maps the page into the work space. */
 	page = nvdec->page.dma.device_address;
-	error = nvrtx_work_map_system(gpu, &page, 1U, &nvdec->page_va);
+	error = nvrtx_space_map_system(gpu, &gpu->work.space, &page, 1U, NVRTX_SPACE_WRITE, &nvdec->page_va);
 	if (error != 0)
 		return error;
 
