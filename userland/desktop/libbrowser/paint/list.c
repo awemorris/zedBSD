@@ -54,6 +54,7 @@
 #include "canvas/canvas-log.h"
 #include "svg/svg-filter-program.h"
 #include "vector/vec-rrect.h"
+#include "userland/desktop/artwork/compose.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -553,6 +554,8 @@ static void list_inline_decoration_vertical(struct list_walk *walk, const struct
 static int list_push_text(struct list_walk *walk, const struct paint_item *item);
 static float list_larger_size(struct list_walk *walk, const struct text_font *font, int face);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
+static void list_fragment_marks(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, float opacity);
+static uint32_t list_faded_color(uint32_t color, float opacity);
 static int list_emphasis(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *text, const uint8_t *starts, float opacity, struct paint_item *marks);
 static const struct css_style *list_shadow_style(const struct list_walk *walk, const struct layout_fragment *fragment);
 static int list_upright(struct list_walk *walk, const struct layout_fragment *fragment, uint32_t code_point, const struct text_glyph *measured);
@@ -605,6 +608,9 @@ static void list_select(struct list_walk *walk, const struct layout_box *box, st
 static void list_control_record(struct list_walk *walk, const struct layout_box *box, struct dom_control *control, const struct list_area *content, const struct text_font *font, layout_unit text_x, layout_unit caret_x, layout_unit line_top, layout_unit ascent);
 static int list_composing(const struct layout_box *box, const struct dom_control *control, size_t length);
 static void list_preedit_underline(struct list_walk *walk, const struct layout_units_line *line, const struct dom_control *control, const struct layout_shown *shown, layout_unit text_x, layout_unit baseline, uint32_t color);
+static void list_compose_ground(struct list_walk *walk, const struct layout_units_line *line, const struct dom_control *control, const struct layout_shown *shown, layout_unit text_x, layout_unit baseline, uint32_t color);
+static void list_compose_part(struct list_walk *walk, const struct layout_units_line *line, size_t start, size_t end, layout_unit text_x, layout_unit baseline, const struct text_metrics *metrics, uint32_t ground, uint32_t ink);
+static void list_compose_caret(struct dom_control *control, uint32_t color);
 static void list_style_font(struct list_walk *walk, const struct css_style *style, struct text_font *font);
 static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, size_t start, size_t end, layout_unit x, layout_unit baseline, int turned);
 static void list_units_line(struct list_walk *walk, const struct layout_units_line *line, uint32_t color, layout_unit x, layout_unit baseline);
@@ -6547,6 +6553,10 @@ list_fragment(
 		}
 	}
 
+	/* What an input method composes in it, on its grounds. */
+	if (!hidden && !vertical)
+		list_fragment_marks(walk, fragment, &item, opacity);
+
 	/* The lines of its text decoration. */
 	if (fragment->underline != 0)
 		list_text_decoration(walk, fragment, glyphs, count, x, baseline, decoration, opacity, vertical, item.middle);
@@ -6554,6 +6564,85 @@ list_fragment(
 	/* Where the box's next fragment on the line may join the layers of the shadows. */
 	if (joined)
 		walk->blur_tail = walk->list->items.count;
+}
+
+/*
+ * Draws a fragment's glyphs again where its text node's marks lie on it: each
+ * mark's ground over the part of the fragment it covers, then the glyphs in
+ * the mark's ink, cut to that part, both faded as the fragment is.
+ */
+static void
+list_fragment_marks(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	const struct paint_item *item,
+	float opacity)
+{
+	const struct layout_tree *tree;
+	const struct layout_mark *mark;
+	struct paint_item marked;
+	struct list_area area;
+	layout_unit right;
+	size_t index;
+	int error;
+
+	/* The tree the walk paints keeps the marks. */
+	tree = walk->source != NULL ? walk->source : walk->tree;
+	for (index = 0; index < tree->mark_count && walk->error == 0; index++) {
+		/* A mark of another node is not drawn here. */
+		mark = &tree->marks[index];
+		if (mark->node != fragment->box->node)
+			continue;
+
+		/* Nor one of a line the fragment's baseline is not in. */
+		if (item->y < mark->rect.y || item->y > mark->rect.y + mark->rect.height)
+			continue;
+
+		/* Its part across the fragment starts no earlier than the fragment. */
+		area.x = mark->rect.x;
+		if (area.x < item->x)
+			area.x = item->x;
+
+		/* And ends no later. */
+		right = mark->rect.x + mark->rect.width;
+		if (right > item->x + item->width)
+			right = item->x + item->width;
+
+		/* A mark of this line may lie wholly beside the fragment. */
+		if (right <= area.x)
+			continue;
+		area.y = mark->rect.y;
+		area.width = right - area.x;
+		area.height = mark->rect.height;
+
+		/* The ground, and the glyphs over it. */
+		list_rect(walk, area.x, area.y, area.width, area.height, list_faded_color(mark->ground, opacity));
+		list_clip_rect(walk, &area);
+		marked = *item;
+		marked.image = NULL;
+		marked.color = list_faded_color(mark->ink, opacity);
+		error = list_push_text(walk, &marked);
+		if (error != 0)
+			walk->error = error;
+		list_unclip(walk);
+	}
+}
+
+/* Fades a color's alpha by an opacity. */
+static uint32_t
+list_faded_color(
+	uint32_t color,
+	float opacity)
+{
+	uint32_t alpha;
+
+	/* A whole opacity keeps the color. */
+	if (opacity >= 1.0f)
+		return color;
+
+	/* The alpha, rounded. */
+	alpha = (uint32_t)((float)(color >> 24) * opacity + 0.5f);
+	return (color & 0x00ffffffU) | (alpha << 24);
 }
 
 /*
@@ -8865,6 +8954,7 @@ list_control_text(
 	uint32_t color;
 	int editable;
 	int composing;
+	int grounded;
 	int hinted;
 	int empty;
 	int rtl;
@@ -9034,14 +9124,20 @@ list_control_text(
 	if (control->scroll_x > most)
 		control->scroll_x = most;
 
-	/* The text, scrolled and clipped horizontally to the content box and vertically to the padding box, with what an input method composes underlined. */
+	/*
+	 * The text, scrolled and clipped horizontally to the content box and vertically to the padding box, with what an input
+	 * method composes on its grounds; underlined when the text's color does not show, so that no ground shows it either.
+	 */
+	grounded = composing && (color >> 24) != 0U;
 	left = content.x + lead - control->scroll_x;
 	clip = content;
 	clip.y -= box->padding[CSS_TOP];
 	clip.height += box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
 	list_clip_rect(walk, &clip);
 	list_units_line(walk, &ordered, color, left, top + ascent);
-	if (composing)
+	if (grounded)
+		list_compose_ground(walk, &ordered, control, &shown, left, top + ascent, color);
+	else if (composing)
 		list_preedit_underline(walk, &ordered, control, &shown, left, top + ascent, color);
 	list_unclip(walk);
 	layout_units_line_end(&ordered);
@@ -9057,6 +9153,8 @@ list_control_text(
 	 * and the caret stands at its offset, as tall as the font's glyphs.
 	 */
 	list_control_record(walk, box, control, &content, &font, content.x + lead, caret_x, top, ascent);
+	if (grounded)
+		list_compose_caret(control, color);
 }
 
 /*
@@ -9267,6 +9365,7 @@ list_textarea(
 	size_t paragraph;
 	uint32_t color;
 	int composing;
+	int grounded;
 	int hinted;
 	int found;
 	int rtl;
@@ -9342,6 +9441,9 @@ list_textarea(
 	shift_x = layout_from_px((float)(element->scroll_x * box->style->zoom_base));
 	shift_y = layout_from_px((float)(element->scroll_y * box->style->zoom_base));
 
+	/* What an input method composes shows on its grounds, unless the text's color does not show. */
+	grounded = composing && (color >> 24) != 0U;
+
 	/* Each line, and the caret on the line it is in. */
 	control->scroll_x = shift_x;
 	caret_x = content->x - shift_x;
@@ -9399,9 +9501,11 @@ list_textarea(
 				caret_x = edge;
 		}
 
-		/* The line's text, with what of the composed text is on it underlined. */
+		/* The line's text, with what of the composed text is on it on its grounds or underlined. */
 		list_units_line(walk, &ordered, color, left, y + row_ascent);
-		if (composing)
+		if (grounded)
+			list_compose_ground(walk, &ordered, control, &shown, left, y + row_ascent, color);
+		else if (composing)
 			list_preedit_underline(walk, &ordered, control, &shown, left, y + row_ascent, color);
 		layout_units_line_end(&ordered);
 
@@ -9415,6 +9519,8 @@ list_textarea(
 
 	/* What the page needs for the caret. */
 	list_control_record(walk, box, control, content, font, content->x, caret_x, caret_top, ascent);
+	if (grounded)
+		list_compose_caret(control, color);
 }
 
 /*
@@ -9698,6 +9804,7 @@ list_control_record(
 	control->caret_top = line_top + ascent - (layout_unit)metrics.ascent * LAYOUT_UNIT;
 	control->caret_height = (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT;
 	control->caret_color = box->style->color;
+	control->caret_off = 0;
 }
 
 /* Tells whether a field or a textarea, its value length units long, shows text an input method is composing (a password field never does). */
@@ -9779,6 +9886,124 @@ list_preedit_underline(
 		if (right > left)
 			list_rect(walk, text_x + left, baseline + LAYOUT_UNIT, right - left, 3 * LAYOUT_UNIT, color);
 	}
+}
+
+/*
+ * Draws what of a control's composed text is on a line over the grounds that
+ * suit its color: the whole of it, then the chosen part (an input method's
+ * clause) over that part.
+ */
+static void
+list_compose_ground(
+	struct list_walk *walk,
+	const struct layout_units_line *line,
+	const struct dom_control *control,
+	const struct layout_shown *shown,
+	layout_unit text_x,
+	layout_unit baseline,
+	uint32_t color)
+{
+	const struct ka_compose_colors *colors;
+	struct text_metrics metrics;
+	size_t start;
+	size_t end;
+	size_t begin;
+	size_t cursor;
+	int light;
+	int error;
+
+	/* The grounds are as tall as the font's glyphs, as the caret is. */
+	error = text_font_metrics(walk->text, line->font, &metrics);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+
+	/* The set that suits the color. */
+	light = ka_compose_light(color);
+	colors = ka_compose_colors_of(light);
+
+	/* The whole composed text. */
+	start = layout_shown_unit(shown, control->compose_start);
+	end = layout_shown_unit(shown, control->compose_start + control->compose_length);
+	list_compose_part(walk, line, start, end, text_x, baseline, &metrics, colors->ground, colors->ink);
+
+	/* The chosen part over it. */
+	if (control->compose_begin >= control->compose_cursor)
+		return;
+	begin = layout_shown_unit(shown, control->compose_start + control->compose_begin);
+	cursor = layout_shown_unit(shown, control->compose_start + control->compose_cursor);
+	list_compose_part(walk, line, begin, cursor, text_x, baseline, &metrics, colors->focus_ground, colors->focus_ink);
+}
+
+/*
+ * Draws a ground under what each run of a line shows of the units from start
+ * to end, and the line's text again in an ink, cut to it.
+ */
+static void
+list_compose_part(
+	struct list_walk *walk,
+	const struct layout_units_line *line,
+	size_t start,
+	size_t end,
+	layout_unit text_x,
+	layout_unit baseline,
+	const struct text_metrics *metrics,
+	uint32_t ground,
+	uint32_t ink)
+{
+	struct list_area area;
+	layout_unit left;
+	layout_unit right;
+	size_t index;
+	int error;
+
+	/* Run by run: the units may span runs of both directions. */
+	area.y = baseline - (layout_unit)metrics->ascent * LAYOUT_UNIT;
+	area.height = (layout_unit)(metrics->ascent + metrics->descent) * LAYOUT_UNIT;
+	for (index = 0; index < line->count && walk->error == 0; index++) {
+		error = layout_units_run_span(line, index, start, end, &left, &right);
+		if (error != 0) {
+			walk->error = error;
+			return;
+		}
+		/* The run shows none of them. */
+		if (right <= left)
+			continue;
+
+		/* The ground, and the glyphs over it. */
+		area.x = text_x + left;
+		area.width = right - left;
+		list_rect(walk, area.x, area.y, area.width, area.height, ground);
+		list_clip_rect(walk, &area);
+		list_units_line(walk, line, ink, text_x, baseline);
+		list_unclip(walk);
+	}
+}
+
+/*
+ * Gives a control's caret the look composed text on grounds of a text of a
+ * color has it: the ground's ink, or none while a part is chosen or the input
+ * method hides its cursor.  A caret that does not show stays so.
+ */
+static void
+list_compose_caret(
+	struct dom_control *control,
+	uint32_t color)
+{
+	const struct ka_compose_colors *colors;
+	int light;
+
+	/* None where the chosen part shows the place, or the input method shows no cursor. */
+	control->caret_off = control->compose_begin < control->compose_cursor || !control->compose_caret;
+
+	/* The set the grounds are of. */
+	light = ka_compose_light(color);
+	colors = ka_compose_colors_of(light);
+
+	/* The ink of the ground it stands on. */
+	if ((control->caret_color >> 24) != 0U)
+		control->caret_color = colors->ink;
 }
 
 /* Picks the font a style draws text with (as the layout picks it). */

@@ -5917,6 +5917,8 @@ frame_tree(
 	if (!built && transition == NULL && !apart && document->heap == page->heap && page_cache_mode() == PAGE_CACHE_VERIFY) {
 		record->tree.focused = NULL;
 		record->tree.range_pressed = NULL;
+		record->tree.mark_count = 0;
+		record->tree.composition_marked = 0;
 		page_child_verify(page, document, engine, &record->tree, viewport_width, viewport_height, record->laid.scroll_x, record->laid.scroll_y);
 	}
 	*out = record;
@@ -6020,6 +6022,7 @@ frame_make_held(
 	record->readers++;
 	tree->focused = page->window_focused ? page_focused_element(page) : NULL;
 	tree->range_pressed = page->range_pressed;
+	page_compose_marks(page, tree, window0 != NULL ? window0->document : NULL);
 
 	/* A touch-action or a slider in it is one the shell waits for the page's answer for. */
 	frame->touch_actions = page_touch_actions_find(tree);
