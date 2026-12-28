@@ -23645,6 +23645,7 @@ css_transform_fn_valid(
 	struct wb_arena scratch;
 	size_t span;
 	size_t found;
+	int too_deep;
 	int error;
 
 	*valid_out = 0;
@@ -23656,18 +23657,26 @@ css_transform_fn_valid(
 	if (span != count || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
 		return 0;
 
-	/* Splits arguments with the transform property's comma splitter. */
-	found = 0U;
-	error = values_transform_split(tokens + 1U, count - 2U, parts, &found);
-	if (error != 0)
+	/* Refuses a value that nests too deeply for the recursive math evaluator. */
+	too_deep = values_nests_too_deeply(tokens, count);
+	if (too_deep)
 		return 0;
 
-	/* Validates the function name, argument count, and argument values via the transform parser. */
+	/* Folds round(), abs() and the like into calc(), as every property value is before it is parsed. */
 	wb_arena_init(&scratch, 256U);
 	memset(&parse, 0, sizeof(parse));
 	parse.arena = &scratch;
+	error = values_math_fold(&parse, tokens, count, &tokens, &count);
+
+	/* Splits arguments with the transform property's comma splitter. */
+	found = 0U;
+	if (error == 0)
+		error = values_transform_split(tokens + 1U, count - 2U, parts, &found);
+
+	/* Validates the function name, argument count, and argument values via the transform parser. */
 	memset(&op, 0, sizeof(op));
-	error = values_transform_function(&parse, &tokens[0], parts, found, &op);
+	if (error == 0)
+		error = values_transform_function(&parse, &tokens[0], parts, found, &op);
 	wb_arena_release(&scratch);
 
 	/* Propagates allocation failure instead of reporting invalid syntax. */
@@ -25543,6 +25552,7 @@ values_computed_transform_fn(
 	struct values_part parts[VALUES_TRANSFORM_ARGUMENTS];
 	const struct values_transform_spec *spec;
 	struct css_token *dest;
+	struct css_parse parse;
 	size_t arg_count;
 	size_t index;
 	size_t made;
@@ -25550,7 +25560,9 @@ values_computed_transform_fn(
 	size_t span;
 	size_t remain;
 	int mode;
+	int too_deep;
 	int split_error;
+	int fold_error;
 	int arg_ok;
 
 	if (count < 3U || in[0].type != CSS_TOKEN_FUNCTION || in[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
@@ -25562,6 +25574,16 @@ values_computed_transform_fn(
 	/* Looks up the function and splits its comma-separated arguments with the transform property's rules. */
 	spec = values_transform_spec_find(&in[0]);
 	if (spec == NULL)
+		return 0;
+
+	/* Folds round(), abs() and the like into calc(), as the check of the value's syntax did. */
+	too_deep = values_nests_too_deeply(in, count);
+	if (too_deep)
+		return 0;
+	memset(&parse, 0, sizeof(parse));
+	parse.arena = arena;
+	fold_error = values_math_fold(&parse, in, count, &in, &count);
+	if (fold_error != 0)
 		return 0;
 	arg_count = 0U;
 	split_error = values_transform_split(in + 1U, count - 2U, parts, &arg_count);
