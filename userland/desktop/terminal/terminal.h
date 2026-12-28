@@ -612,9 +612,9 @@ struct terminal_render_range {
  * A row of the view as it was last drawn: the frame (row_frame) it was in,
  * where its vertices start and how many, and what they depend on besides
  * its cells: its place, the cursor's column on it (-1 for none), whether
- * the whole screen's selection covers it, and the columns of the
- * pointer's range on it (from past to for none).  valid is clear for a
- * row not kept.
+ * that cursor is the block of kana input, whether the whole screen's
+ * selection covers it, and the columns of the pointer's range on it (from
+ * past to for none).  valid is clear for a row not kept.
  */
 struct terminal_render_row {
 	int valid;
@@ -623,6 +623,7 @@ struct terminal_render_row {
 	size_t count;
 	float y;
 	long cursor;
+	int kana;
 	int selected;
 	unsigned long range_from;
 	unsigned long range_to;
@@ -632,7 +633,7 @@ struct terminal_render_row {
  * What every row's vertices depend on besides the row's own state: the
  * theme, the font, its face and sizes, how many glyphs its atlas holds
  * (fewer means the atlas started again), the blank's slot, the grid's and
- * the image's sizes, and whether the cursor is the block of kana input.
+ * the image's sizes.
  */
 struct terminal_render_key {
 	const void *theme;
@@ -649,7 +650,6 @@ struct terminal_render_key {
 	unsigned rows;
 	uint32_t width;
 	uint32_t height;
-	int kana;
 };
 
 /*

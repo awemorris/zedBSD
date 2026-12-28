@@ -84,6 +84,24 @@ draw(void)
 	(void)terminal_cpu_draw(&cpu, &screen, &font, &window, parts, &count);
 }
 
+/* Draws and tells whether what was painted lies on the grid's first row, and is not nothing. */
+static int
+draw_first_row(void)
+{
+	struct kl_rect parts[TERMINAL_CPU_BANDS];
+	unsigned count;
+	unsigned index;
+
+	count = 0U;
+	(void)terminal_cpu_draw(&cpu, &screen, &font, &window, parts, &count);
+	for (index = 0U; index < count; index++) {
+		if (parts[index].y < (int)font.padding ||
+		    parts[index].y + parts[index].height > (int)(font.padding + font.cell_height))
+			return 0;
+	}
+	return count != 0U;
+}
+
 static void
 write_text(const char *text)
 {
@@ -197,6 +215,16 @@ test_theme(unsigned theme)
 	memcpy(saved, cpu.pixels, sizeof(saved));
 	kana();
 	check(same(), "composing: as direct");
+
+	/* Composing begins and ends in kana: only the cursor's row is painted. */
+	open_screen("abc\r\ndef\r\nghi\033[1;4H");
+	kana();
+	snprintf(window.preedit, sizeof(window.preedit), "%s", "\xe3\x81\x82");
+	window.preedit_begin = 3;
+	window.preedit_end = 3;
+	check(draw_first_row(), "composing begins: its row alone");
+	window.preedit[0] = '\0';
+	check(draw_first_row(), "composing ends: its row alone");
 
 	/* A selection: the direct frame's pixels. */
 	open_screen("abc");

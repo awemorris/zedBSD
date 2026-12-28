@@ -25,7 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int build_rows_usable(struct terminal_build *build, const struct terminal_screen *screen, const struct terminal_font *font, const struct terminal_theme *theme, unsigned blank, int kana);
+static int build_rows_usable(struct terminal_build *build, const struct terminal_screen *screen, const struct terminal_font *font, const struct terminal_theme *theme, unsigned blank);
 static int build_kana_cursor(const struct terminal_screen *screen, const struct terminal_window *window);
 static unsigned build_kana_cells(struct terminal_screen *screen, unsigned long line);
 static void build_row_range(const struct terminal_screen *screen, unsigned long line, struct terminal_render_row *state);
@@ -164,7 +164,7 @@ terminal_build_frame(
 	build->row_frame++;
 	build->range_count = 0U;
 	kana = build_kana_cursor(screen, window);
-	keep = build_rows_usable(build, screen, font, theme, blank, kana);
+	keep = build_rows_usable(build, screen, font, theme, blank);
 	store = 1;
 	if (query_count != 0U ||
 	    (window != NULL &&
@@ -220,8 +220,10 @@ terminal_build_frame(
 		state.first = used;
 		state.y = y;
 		state.cursor = -1;
-		if (screen->cursor_visible && line == cursor_line)
+		if (screen->cursor_visible && line == cursor_line) {
 			state.cursor = (long)screen->cursor_column;
+			state.kana = kana;
+		}
 		state.selected = 0;
 		if (screen->selected && line >= screen->scrolled)
 			state.selected = 1;
@@ -425,8 +427,7 @@ build_rows_usable(
 	const struct terminal_screen *screen,
 	const struct terminal_font *font,
 	const struct terminal_theme *theme,
-	unsigned blank,
-	int kana)
+	unsigned blank)
 {
 	struct terminal_render_key key;
 	unsigned index;
@@ -448,7 +449,6 @@ build_rows_usable(
 	key.rows = screen->rows;
 	key.width = build->width;
 	key.height = build->height;
-	key.kana = kana;
 	same = 1;
 	if (key.theme != build->row_key.theme ||
 	    key.font != build->row_key.font ||
@@ -463,8 +463,7 @@ build_rows_usable(
 	    key.columns != build->row_key.columns ||
 	    key.rows != build->row_key.rows ||
 	    key.width != build->row_key.width ||
-	    key.height != build->row_key.height ||
-	    key.kana != build->row_key.kana)
+	    key.height != build->row_key.height)
 		same = 0;
 	build->row_key = key;
 
@@ -591,6 +590,7 @@ build_row_same(
 	if (kept->first != state->first ||
 	    kept->y != state->y ||
 	    kept->cursor != state->cursor ||
+	    kept->kana != state->kana ||
 	    kept->selected != state->selected ||
 	    kept->range_from != state->range_from ||
 	    kept->range_to != state->range_to)
