@@ -290,20 +290,24 @@ void nvrtx_vk_gpu_drawn(void *owner, uint32_t draws, uint32_t quads);
 
 /*
  * The GPU's video decoder, provided by the node (the caller holds the
- * node's lock).  nvrtx_vk_video_available() tells whether the device has
+ * node's lock, which nvrtx_vk_video_open() and nvrtx_vk_video_decode() let
+ * go while they wait).  nvrtx_vk_video_available() tells whether the device has
  * a decoder that takes pictures and the copy engine its pictures are read
  * out with; nvrtx_vk_video_decode() runs a decoder push buffer of bytes
  * at va (in the executor's memory) and waits for it, returning ETIMEDOUT
  * when the decoder did not finish (it may still write what the push buffer
- * names), EIO when it is not there or the session's runs are lost, and
- * ENODEV for a session with an address space of its own, which decodes no
- * video.
+ * names), EIO when it is not there or the session decodes no more, and
+ * ENODEV for a session with an address space of its own that has no decoder
+ * channel.  nvrtx_vk_video_open() makes that channel before a video session
+ * is made (a session in the work space needs none), and returns why when it
+ * cannot.
  * nvrtx_vk_video_hevc_dxva() tells whether the boot asked the decoder to
  * parse an H.265 slice header's reference sets itself, and
  * nvrtx_vk_video_hevc_trace() whether it asked for the log of what the
  * decoder is given for the first pictures of each H.265 session.
  */
 bool nvrtx_vk_video_available(void *owner);
+int nvrtx_vk_video_open(void *owner);
 int nvrtx_vk_video_decode(void *owner, uint64_t va, uint32_t bytes);
 bool nvrtx_vk_video_hevc_dxva(void *owner);
 bool nvrtx_vk_video_hevc_trace(void *owner);

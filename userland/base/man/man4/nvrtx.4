@@ -130,9 +130,10 @@ Hold the GPU at its highest performance state.
 .B nvrtx.spaces=1
 Give each renderer session a GPU address space of its own, which its channel
 runs in.
-No video is offered with it, and
+A session that decodes video gets a video decoder channel of its own there
+too.
 .B nvrtx.channels=0
-is ignored.
+is ignored with it.
 It is off by default.
 .TP
 .BI nvrtx.stop= stage
