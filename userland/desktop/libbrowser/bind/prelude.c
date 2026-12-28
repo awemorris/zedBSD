@@ -9684,6 +9684,10 @@ prelude_register_property(
 		memset(&url_context, 0, sizeof(url_context));
 		url_context.heap = realm->heap;
 		status = bind_reflection_base(window->document, &url_context.base);
+		if (status == ENOMEM) {
+			css_sheet_destroy(sheet);
+			return ENOMEM;
+		}
 		if (status == 0) {
 			status = css_sheet_resolve_urls(sheet, prelude_resolve_property_url, &url_context);
 			net_url_release(&url_context.base);

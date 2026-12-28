@@ -347,10 +347,11 @@ static int parser_initial_computed(struct wb_arena *arena, struct css_property_r
 static int parser_resolve_property_initial(struct css_sheet *sheet, struct css_property_rule *rule, css_url_resolver resolve, void *context);
 static size_t parser_component_span(const struct css_token *tokens, size_t count);
 static int parser_ident_disallowed_custom(const struct css_token *token);
+static int parser_color_with_current(const struct css_token *tokens, size_t count, int *matched_out);
 static int parser_matches_url(const struct css_token *tokens, size_t count);
 static int parser_units_exact_ascii(const uint16_t *units, size_t length, const char *ascii);
 static int parser_syntax_parse(struct wb_arena *arena, const uint16_t *text, size_t length, int *kind_out, const struct css_syntax_component **components_out, size_t *count_out);
-static int parser_syntax_matches_single(const struct css_syntax_component *component, const struct css_token *tokens, size_t count);
+static int parser_syntax_matches_single(const struct css_syntax_component *component, const struct css_token *tokens, size_t count, int *matched_out);
 static int parser_value_independent(const struct css_token *tokens, size_t count, int check_dimensions);
 static int parser_descriptor_important(struct token_range value);
 static int parser_position_try(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count);
@@ -6871,38 +6872,52 @@ parser_ident_disallowed_custom(
 /*
  * Tells whether a value is a color that has currentcolor where the color parser takes only a color known now (the origin of
  * a relative color, a color of color-mix()): it is read again with each currentcolor as another color, which a color
- * takes in the same places.
+ * takes in the same places.  Sets *matched_out and returns 0 or ENOMEM.
  */
 static int
 parser_color_with_current(
 	const struct css_token *tokens,
-	size_t count)
+	size_t count,
+	int *matched_out)
 {
 	static const uint16_t black[] = { 'b', 'l', 'a', 'c', 'k' };
 	struct css_token *copy;
 	uint32_t color;
 	size_t index;
 	int found;
-	int matched;
+	int status;
 
+	*matched_out = 0;
+
+	/* Looks for any currentcolor identifier before copying the token slice. */
 	found = 0;
-	for (index = 0; index < count && !found; index++)
-		found = tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "currentcolor");
+	for (index = 0; index < count && !found; index++) {
+		if (tokens[index].type == CSS_TOKEN_IDENT)
+			found = css_ident_equal(&tokens[index], "currentcolor");
+	}
 	if (!found)
 		return 0;
+
+	/* Allocates a temporary copy with currentcolor substituted by black. */
 	copy = malloc(count * sizeof(*copy));
 	if (copy == NULL)
-		return 0;
+		return ENOMEM;
 	memcpy(copy, tokens, count * sizeof(*copy));
+
+	/* Substitutes each currentcolor token and runs the color parser. */
 	for (index = 0; index < count; index++) {
 		if (copy[index].type == CSS_TOKEN_IDENT && css_ident_equal(&copy[index], "currentcolor")) {
 			copy[index].text = black;
 			copy[index].length = sizeof(black) / sizeof(black[0]);
 		}
 	}
-	matched = css_parse_color(copy, count, &color) == 0;
+	status = css_parse_color(copy, count, &color);
 	free(copy);
-	return matched;
+	if (status == 0)
+		*matched_out = 1;
+
+	/* Succeeded: reports whether the substituted tokens parsed as a color. */
+	return 0;
 }
 
 /* Tells whether tokens match a CSS <url> value (a url() token or url("...") function). */
@@ -6936,12 +6951,13 @@ parser_matches_url(
 	return index == count - 1U;
 }
 
-/* Tells whether a trimmed token slice matches one single (unmultiplied) syntax component. */
+/* Tells whether a trimmed token slice matches one single (unmultiplied) syntax component; returns 0 or ENOMEM. */
 static int
 parser_syntax_matches_single(
 	const struct css_syntax_component *component,
 	const struct css_token *tokens,
-	size_t count)
+	size_t count,
+	int *matched_out)
 {
 	const struct css_token *token;
 	uint32_t color;
@@ -6950,32 +6966,55 @@ parser_syntax_matches_single(
 	size_t functions;
 	int matched;
 	int is_math;
+	int status;
+	int error;
 
+	*matched_out = 0;
+
+	/* Trims leading and trailing whitespace around the single component. */
 	while (count > 0U && tokens[0].type == CSS_TOKEN_WHITESPACE) {
 		tokens++;
 		count--;
 	}
 	while (count > 0U && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
 		count--;
-	if (component->kind == CSS_SYNTAX_ANY || component->kind == CSS_SYNTAX_OTHER)
-		return 1;
+
+	/* Universal and opaque syntaxes accept any value. */
+	if (component->kind == CSS_SYNTAX_ANY || component->kind == CSS_SYNTAX_OTHER) {
+		*matched_out = 1;
+		return 0;
+	}
+
+	/* Empty token sequences match no typed syntax. */
 	if (count == 0U)
 		return 0;
+
+	/* Colors allow either direct parsing or currentcolor substitution. */
 	if (component->kind == CSS_SYNTAX_COLOR) {
-		matched = css_parse_color(tokens, count, &color) == 0;
-		if (matched)
-			return 1;
-		matched = parser_color_with_current(tokens, count);
-		return matched;
+		status = css_parse_color(tokens, count, &color);
+		if (status == 0) {
+			*matched_out = 1;
+			return 0;
+		}
+		error = parser_color_with_current(tokens, count, matched_out);
+		if (error != 0)
+			return error;
+		return 0;
 	}
+
+	/* URL values accept url tokens and url("...") functions. */
 	if (component->kind == CSS_SYNTAX_URL) {
-		matched = parser_matches_url(tokens, count);
-		return matched;
+		*matched_out = parser_matches_url(tokens, count);
+		return 0;
 	}
+
+	/* Image values accept URLs or a recognized image function. */
 	if (component->kind == CSS_SYNTAX_IMAGE) {
 		matched = parser_matches_url(tokens, count);
-		if (matched)
-			return 1;
+		if (matched) {
+			*matched_out = 1;
+			return 0;
+		}
 		if (tokens[0].type != CSS_TOKEN_FUNCTION)
 			return 0;
 		matched = css_is_image_function(&tokens[0]);
@@ -6983,13 +7022,19 @@ parser_syntax_matches_single(
 			return 0;
 		span = parser_component_span(tokens, count);
 		if (span == count)
-			return 1;
+			*matched_out = 1;
 		return 0;
 	}
+
+	/* Single transform function validation delegates to the transform parser. */
 	if (component->kind == CSS_SYNTAX_TRANSFORM_FUNCTION) {
-		matched = css_transform_fn_valid(tokens, count);
-		return matched;
+		error = css_transform_fn_valid(tokens, count, matched_out);
+		if (error != 0)
+			return error;
+		return 0;
 	}
+
+	/* Transform list requires one or more valid transform functions. */
 	if (component->kind == CSS_SYNTAX_TRANSFORM_LIST) {
 		index = 0U;
 		functions = 0U;
@@ -7001,36 +7046,49 @@ parser_syntax_matches_single(
 			span = parser_component_span(tokens + index, count - index);
 			if (span == 0U || index + span > count)
 				return 0;
-			matched = css_transform_fn_valid(tokens + index, span);
+			matched = 0;
+			error = css_transform_fn_valid(tokens + index, span, &matched);
+			if (error != 0)
+				return error;
 			if (!matched)
 				return 0;
 			functions++;
 			index += span;
 		}
 		if (functions > 0U)
-			return 1;
+			*matched_out = 1;
 		return 0;
 	}
+
+	/* Strings must be a single string token. */
 	if (component->kind == CSS_SYNTAX_STRING) {
 		if (count == 1U && tokens[0].type == CSS_TOKEN_STRING)
-			return 1;
+			*matched_out = 1;
 		return 0;
 	}
+
+	/* Custom identifiers exclude CSS-wide keywords and default. */
 	if (component->kind == CSS_SYNTAX_CUSTOM_IDENT) {
 		if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT)
 			return 0;
 		matched = parser_ident_disallowed_custom(&tokens[0]);
-		if (matched)
-			return 0;
-		return 1;
+		if (!matched)
+			*matched_out = 1;
+		return 0;
 	}
+
+	/* Literal keywords match case-sensitively against the registered ident. */
 	if (component->kind == CSS_SYNTAX_LITERAL) {
 		if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT || tokens[0].length != component->ident_length)
 			return 0;
-		if (component->ident_length == 0U)
-			return 1;
+		if (component->ident_length == 0U) {
+			*matched_out = 1;
+			return 0;
+		}
 		matched = memcmp(tokens[0].text, component->ident, component->ident_length * sizeof(uint16_t)) == 0;
-		return matched;
+		if (matched)
+			*matched_out = 1;
+		return 0;
 	}
 
 	/* Numeric, dimension, and percentage kinds accept one token or one math function. */
@@ -7038,43 +7096,84 @@ parser_syntax_matches_single(
 	is_math = css_is_math_function(token);
 	if (is_math) {
 		span = parser_component_span(tokens, count);
-		if (span == count)
-			return 1;
+		if (span == count) {
+			*matched_out = 1;
+			return 0;
+		}
 	}
 	if (count != 1U)
 		return 0;
+
+	/* Checks the single numeric or dimension token against the expected unit family. */
 	switch (component->kind) {
 	case CSS_SYNTAX_NUMBER:
-		return token->type == CSS_TOKEN_NUMBER;
+		if (token->type == CSS_TOKEN_NUMBER)
+			*matched_out = 1;
+		break;
 	case CSS_SYNTAX_INTEGER:
-		return token->type == CSS_TOKEN_NUMBER && token->integer;
+		if (token->type == CSS_TOKEN_NUMBER && token->integer)
+			*matched_out = 1;
+		break;
 	case CSS_SYNTAX_PERCENTAGE:
-		return token->type == CSS_TOKEN_PERCENTAGE;
-	case CSS_SYNTAX_LENGTH_PERCENTAGE:
 		if (token->type == CSS_TOKEN_PERCENTAGE)
-			return 1;
+			*matched_out = 1;
+		break;
+	case CSS_SYNTAX_LENGTH_PERCENTAGE:
+		if (token->type == CSS_TOKEN_PERCENTAGE) {
+			*matched_out = 1;
+			break;
+		}
 		/* FALLTHROUGH */
 	case CSS_SYNTAX_LENGTH:
-		if (token->type == CSS_TOKEN_NUMBER)
-			return token->number == 0.0;
-		return token->type == CSS_TOKEN_DIMENSION && parser_unit_among(token, parser_length_units);
+		if (token->type == CSS_TOKEN_NUMBER && token->number == 0.0) {
+			*matched_out = 1;
+		} else if (token->type == CSS_TOKEN_DIMENSION) {
+			matched = parser_unit_among(token, parser_length_units);
+			if (matched)
+				*matched_out = 1;
+		}
+		break;
 	case CSS_SYNTAX_ANGLE:
-		return token->type == CSS_TOKEN_DIMENSION && parser_unit_among(token, parser_angle_units);
+		if (token->type == CSS_TOKEN_DIMENSION) {
+			matched = parser_unit_among(token, parser_angle_units);
+			if (matched)
+				*matched_out = 1;
+		}
+		break;
 	case CSS_SYNTAX_TIME:
-		return token->type == CSS_TOKEN_DIMENSION && parser_unit_among(token, parser_time_units);
+		if (token->type == CSS_TOKEN_DIMENSION) {
+			matched = parser_unit_among(token, parser_time_units);
+			if (matched)
+				*matched_out = 1;
+		}
+		break;
 	case CSS_SYNTAX_RESOLUTION:
-		return token->type == CSS_TOKEN_DIMENSION && token->number >= 0.0 && parser_unit_among(token, parser_resolution_units);
+		if (token->type == CSS_TOKEN_DIMENSION && token->number >= 0.0) {
+			matched = parser_unit_among(token, parser_resolution_units);
+			if (matched)
+				*matched_out = 1;
+		}
+		break;
 	default:
-		return 1;
+		*matched_out = 1;
+		break;
 	}
+
+	/* Succeeded: *matched_out records whether the token matched. */
+	return 0;
 }
 
-/* Tells whether a token sequence matches one parsed syntax component (including + or # multipliers). */
+/*
+ * Tells whether a token sequence matches one parsed syntax component (including + or # multipliers).
+ *
+ * Sets *matched_out to 0 or 1 and returns ENOMEM on allocation failure.
+ */
 int
 css_syntax_matches_component(
 	const struct css_syntax_component *component,
 	const struct css_token *tokens,
-	size_t count)
+	size_t count,
+	int *matched_out)
 {
 	size_t index;
 	size_t start;
@@ -7082,7 +7181,11 @@ css_syntax_matches_component(
 	size_t depth;
 	size_t items;
 	int matched;
+	int error;
 
+	*matched_out = 0;
+
+	/* Trims whitespace around the token sequence. */
 	while (count > 0U && tokens[0].type == CSS_TOKEN_WHITESPACE) {
 		tokens++;
 		count--;
@@ -7091,8 +7194,14 @@ css_syntax_matches_component(
 		count--;
 	if (count == 0U)
 		return 0;
-	if (component->multiplier == 0)
-		return parser_syntax_matches_single(component, tokens, count);
+
+	/* Unmultiplied components check the single value directly. */
+	if (component->multiplier == 0) {
+		error = parser_syntax_matches_single(component, tokens, count, matched_out);
+		if (error != 0)
+			return error;
+		return 0;
+	}
 
 	/* Space-separated list (+). */
 	if (component->multiplier == '+') {
@@ -7106,13 +7215,18 @@ css_syntax_matches_component(
 			span = parser_component_span(tokens + index, count - index);
 			if (span == 0U || index + span > count)
 				return 0;
-			matched = parser_syntax_matches_single(component, tokens + index, span);
+			matched = 0;
+			error = parser_syntax_matches_single(component, tokens + index, span, &matched);
+			if (error != 0)
+				return error;
 			if (!matched)
 				return 0;
 			items++;
 			index += span;
 		}
-		return items > 0U;
+		if (items > 0U)
+			*matched_out = 1;
+		return 0;
 	}
 
 	/* Comma-separated list (#). */
@@ -7135,53 +7249,94 @@ css_syntax_matches_component(
 			if (depth != 0U || tokens[index].type != CSS_TOKEN_COMMA)
 				continue;
 		}
-		matched = parser_syntax_matches_single(component, tokens + start, index - start);
+		matched = 0;
+		error = parser_syntax_matches_single(component, tokens + start, index - start, &matched);
+		if (error != 0)
+			return error;
 		if (!matched)
 			return 0;
 		items++;
 		start = index + 1U;
 	}
-	return items > 0U;
+	if (items > 0U)
+		*matched_out = 1;
+
+	/* Succeeded: *matched_out records whether every list item matched. */
+	return 0;
 }
 
-/* Tells whether a token sequence matches a registered property rule's full syntax. */
+/*
+ * Tells whether a token sequence matches a registered property rule's full syntax.
+ *
+ * Sets *matched_out to 0 or 1 and returns ENOMEM on allocation failure.
+ */
 int
 css_syntax_matches_rule(
 	const struct css_property_rule *rule,
 	const struct css_token *tokens,
-	size_t count)
+	size_t count,
+	int *matched_out)
 {
 	size_t branch;
 	int matched;
+	int error;
 
-	if (rule == NULL || rule->syntax == CSS_SYNTAX_ANY)
-		return 1;
-	if (rule->component_count == 0U)
-		return css_syntax_matches(rule->syntax, tokens, count);
-	for (branch = 0U; branch < rule->component_count; branch++) {
-		matched = css_syntax_matches_component(&rule->components[branch], tokens, count);
-		if (matched)
-			return 1;
+	*matched_out = 0;
+
+	/* Universal or absent registrations accept every value. */
+	if (rule == NULL || rule->syntax == CSS_SYNTAX_ANY) {
+		*matched_out = 1;
+		return 0;
 	}
+
+	/* Falls back to the single syntax kind when no component table is present. */
+	if (rule->component_count == 0U) {
+		error = css_syntax_matches(rule->syntax, tokens, count, matched_out);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* Tests each |-separated branch in order until one matches. */
+	for (branch = 0U; branch < rule->component_count; branch++) {
+		matched = 0;
+		error = css_syntax_matches_component(&rule->components[branch], tokens, count, &matched);
+		if (error != 0)
+			return error;
+		if (matched) {
+			*matched_out = 1;
+			return 0;
+		}
+	}
+
+	/* Succeeded: no branch matched. */
 	return 0;
 }
 
 /*
  * Tells whether a value (whitespace around it allowed) is one of the kind a registered custom property's syntax takes (CSS_SYNTAX_*).
+ *
  * A math function stands for a value of any kind, and a syntax this does not tell apart (the universal one and CSS_SYNTAX_OTHER)
- * takes any value.
+ * takes any value.  Sets *matched_out to 0 or 1 and returns ENOMEM on allocation failure.
  */
 int
 css_syntax_matches(
 	int syntax,
 	const struct css_token *tokens,
-	size_t count)
+	size_t count,
+	int *matched_out)
 {
 	struct css_syntax_component component;
+	int error;
 
 	memset(&component, 0, sizeof(component));
 	component.kind = syntax;
-	return parser_syntax_matches_single(&component, tokens, count);
+	error = parser_syntax_matches_single(&component, tokens, count, matched_out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: *matched_out records whether the syntax matched. */
+	return 0;
 }
 
 /* Tells whether UTF-16 units equal an exact case-sensitive ASCII string. */
@@ -7526,13 +7681,16 @@ css_sheet_create_property(
 	if (error == 0 && rule->initial_count == 0U && rule->syntax != CSS_SYNTAX_ANY)
 		error = EINVAL;
 	if (error == 0 && rule->initial_count != 0U) {
-		match_ok = css_syntax_matches_rule(rule, rule->initial, rule->initial_count);
-		if (!match_ok) {
-			error = EINVAL;
-		} else {
-			indep_ok = parser_value_independent(rule->initial, rule->initial_count, rule->syntax != CSS_SYNTAX_ANY);
-			if (!indep_ok)
+		match_ok = 0;
+		error = css_syntax_matches_rule(rule, rule->initial, rule->initial_count, &match_ok);
+		if (error == 0) {
+			if (!match_ok) {
 				error = EINVAL;
+			} else {
+				indep_ok = parser_value_independent(rule->initial, rule->initial_count, rule->syntax != CSS_SYNTAX_ANY);
+				if (!indep_ok)
+					error = EINVAL;
+			}
 		}
 	}
 	if (error == 0 && rule->initial_count != 0U)
@@ -7739,7 +7897,10 @@ parser_property_parse(
 	if (parsed->rule.syntax != CSS_SYNTAX_ANY) {
 		if (!parsed->have_initial || parsed->initial.count == 0U)
 			return 0;
-		match_ok = css_syntax_matches_rule(&parsed->rule, parsed->initial.tokens, parsed->initial.count);
+		match_ok = 0;
+		error = css_syntax_matches_rule(&parsed->rule, parsed->initial.tokens, parsed->initial.count, &match_ok);
+		if (error != 0)
+			return error;
 		if (!match_ok)
 			return 0;
 		indep_ok = parser_value_independent(parsed->initial.tokens, parsed->initial.count, 1);

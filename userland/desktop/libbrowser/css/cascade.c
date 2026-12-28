@@ -13694,8 +13694,11 @@ cascade_customs_make(
 		/* A reference that cannot be replaced makes the property invalid (a registered one, or one its syntax does not take, unset). */
 		rule = engine->registry.count != 0 ? cascade_registration_find(engine, node->name) : NULL;
 		syntax_ok = 1;
-		if (rule != NULL && error == 0)
-			syntax_ok = css_syntax_matches_rule(rule, tokens->items, tokens->count);
+		if (rule != NULL && error == 0) {
+			error = css_syntax_matches_rule(rule, tokens->items, tokens->count, &syntax_ok);
+			if (error == ENOMEM)
+				return error;
+		}
 		if (rule != NULL && (error != 0 || !syntax_ok)) {
 			cascade_custom_unset(engine, rule, inherited, node);
 			continue;
@@ -14760,8 +14763,11 @@ cascade_substitute_attr(
 
 		/* A value of one of the syntaxes type() names (not one that would substitute again). */
 		matched = 0;
-		for (which = 0; kind == 2 && last > first && !matched && which < syntax_count; which++)
-			matched = css_syntax_matches(syntaxes[which], parsed + first, last - first);
+		for (which = 0; kind == 2 && last > first && !matched && which < syntax_count; which++) {
+			error = css_syntax_matches(syntaxes[which], parsed + first, last - first, &matched);
+			if (error != 0)
+				return error;
+		}
 		if (matched) {
 			for (index = first; index < last; index++) {
 				if (parsed[index].type == CSS_TOKEN_FUNCTION &&

@@ -2099,6 +2099,7 @@ static int values_calc_has_percent(const struct css_calc *calc);
 #define VALUES_FIXED_ANGLE 2
 #define VALUES_FIXED_TIME 3
 #define VALUES_FIXED_LENGTH 4
+#define VALUES_FIXED_RESOLUTION 5
 /*
  * The value of such a calculation: its type, and its number (a percentage as its percent, an angle in degrees, a time in
  * seconds).  The number is a double, so that an integer above 2^24 (a z-index or an order) is not rounded.
@@ -2116,6 +2117,7 @@ static int values_fixed_evaluate(const struct css_token *tokens, size_t count, s
 static int values_fixed_math(const struct css_token *tokens, size_t count, struct values_fixed *out);
 static double values_fixed_round(int strategy, double value, double step);
 static int values_fixed_length(const struct css_token *token, double *pixels);
+static int values_resolution_token(const struct css_token *token, double *dppx);
 static int values_math_extended(const struct css_token *token);
 static int values_nests_too_deeply(const struct css_token *tokens, size_t count);
 static int values_math_fold(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token **folded, size_t *folded_count);
@@ -16843,6 +16845,12 @@ values_fixed_value(
 			(*index)++;
 			return 0;
 		}
+		named = values_resolution_token(token, &out->value);
+		if (named) {
+			out->type = VALUES_FIXED_RESOLUTION;
+			(*index)++;
+			return 0;
+		}
 		if (!values_fixed_length(token, &out->value))
 			return EINVAL;
 		out->type = VALUES_FIXED_LENGTH;
@@ -16968,6 +16976,41 @@ values_fixed_length(
 	default:
 		return 0;
 	}
+}
+
+/* Reads a resolution dimension token into dppx, returning whether it is a resolution unit. */
+static int
+values_resolution_token(
+	const struct css_token *token,
+	double *dppx)
+{
+	int matched;
+
+	/* Requires a dimension token with a resolution unit. */
+	if (token->type != CSS_TOKEN_DIMENSION)
+		return 0;
+
+	/* Converts dppx/x, dpi, and dpcm to canonical dppx. */
+	matched = css_ident_equal(token, "dppx");
+	if (!matched)
+		matched = css_ident_equal(token, "x");
+	if (matched) {
+		*dppx = token->number;
+		return 1;
+	}
+	matched = css_ident_equal(token, "dpi");
+	if (matched) {
+		*dppx = token->number / 96.0;
+		return 1;
+	}
+	matched = css_ident_equal(token, "dpcm");
+	if (matched) {
+		*dppx = token->number * 2.54 / 96.0;
+		return 1;
+	}
+
+	/* Not a resolution dimension. */
+	return 0;
 }
 
 /* The math functions other than calc(), min(), max() and clamp(). */
@@ -17399,6 +17442,7 @@ values_math_put_constant(
 	static const uint16_t px[] = { 'p', 'x' };
 	static const uint16_t deg[] = { 'd', 'e', 'g' };
 	static const uint16_t seconds[] = { 's' };
+	static const uint16_t dppx[] = { 'd', 'p', 'p', 'x' };
 	struct css_token token;
 
 	token = *base;
@@ -17435,6 +17479,10 @@ values_math_put_constant(
 		token.type = CSS_TOKEN_DIMENSION;
 		token.text = deg;
 		token.length = 3;
+	} else if (fixed->type == VALUES_FIXED_RESOLUTION) {
+		token.type = CSS_TOKEN_DIMENSION;
+		token.text = dppx;
+		token.length = 4;
 	} else {
 		token.type = CSS_TOKEN_DIMENSION;
 		token.text = seconds;
@@ -17462,6 +17510,7 @@ values_math_put(
 	static const uint16_t px[] = { 'p', 'x' };
 	static const uint16_t deg[] = { 'd', 'e', 'g' };
 	static const uint16_t seconds[] = { 's' };
+	static const uint16_t dppx[] = { 'd', 'p', 'p', 'x' };
 	struct css_token base;
 	struct css_token token;
 	int finite;
@@ -17502,6 +17551,10 @@ values_math_put(
 			token.type = CSS_TOKEN_DIMENSION;
 			token.text = deg;
 			token.length = 3;
+		} else if (fixed->type == VALUES_FIXED_RESOLUTION) {
+			token.type = CSS_TOKEN_DIMENSION;
+			token.text = dppx;
+			token.length = 4;
 		} else {
 			token.type = CSS_TOKEN_DIMENSION;
 			token.text = seconds;
@@ -23576,11 +23629,15 @@ values_transform_function(
 /*
  * Tells whether a token span is a syntactically valid single CSS <transform-function>,
  * using the same splitter and argument parser as the transform property.
+ *
+ * Sets *valid_out to 1 when valid or 0 when syntactically invalid, and returns
+ * ENOMEM on allocation failure rather than misreporting it as invalid syntax.
  */
 int
 css_transform_fn_valid(
 	const struct css_token *tokens,
-	size_t count)
+	size_t count,
+	int *valid_out)
 {
 	struct values_part parts[VALUES_TRANSFORM_ARGUMENTS];
 	struct css_declared_transform op;
@@ -23589,6 +23646,8 @@ css_transform_fn_valid(
 	size_t span;
 	size_t found;
 	int error;
+
+	*valid_out = 0;
 
 	/* Requires a single complete function call token span. */
 	if (count < 3U || tokens[0].type != CSS_TOKEN_FUNCTION)
@@ -23610,11 +23669,18 @@ css_transform_fn_valid(
 	memset(&op, 0, sizeof(op));
 	error = values_transform_function(&parse, &tokens[0], parts, found, &op);
 	wb_arena_release(&scratch);
+
+	/* Propagates allocation failure instead of reporting invalid syntax. */
+	if (error == ENOMEM)
+		return ENOMEM;
+
+	/* Syntax rejection leaves *valid_out zero. */
 	if (error != 0)
 		return 0;
 
 	/* Succeeded: the tokens form a valid <transform-function>. */
-	return 1;
+	*valid_out = 1;
+	return 0;
 }
 
 /*
@@ -25165,7 +25231,7 @@ values_computed_fixed(
 		} else {
 			return 0;
 		}
-	} else if (values_computed_operation(&in[0]) < 0 || values_function_length(in, count) != count ||
+	} else if (!css_is_math_function(&in[0]) || values_function_length(in, count) != count ||
 	    values_fixed_calc(in, count, &fixed) != 0) {
 		return 0;
 	}
@@ -25285,7 +25351,7 @@ values_computed_length(
 	return 1;
 }
 
-/* Computes the canonical dppx value of a <resolution> token. */
+/* Computes the canonical dppx value of a <resolution> token or math function. */
 static int
 values_computed_resolution(
 	const struct css_token *in,
@@ -25293,30 +25359,35 @@ values_computed_resolution(
 	struct css_token *out,
 	size_t *out_count)
 {
+	struct values_fixed fixed;
 	double dppx;
-	int is_dppx;
-	int is_dpi;
-	int is_dpcm;
+	size_t span;
+	int matched;
+	int error;
 
-	/* Only a non-negative resolution dimension computes to dppx. */
-	if (count != 1U || in[0].type != CSS_TOKEN_DIMENSION || in[0].number < 0.0)
-		return 0;
-	is_dppx = css_ident_equal(&in[0], "dppx");
-	if (!is_dppx)
-		is_dppx = css_ident_equal(&in[0], "x");
-	if (is_dppx) {
-		dppx = in[0].number;
+	/* Handles a single non-negative resolution dimension or a math function evaluating to a resolution. */
+	if (count == 1U) {
+		if (in[0].type != CSS_TOKEN_DIMENSION || in[0].number < 0.0)
+			return 0;
+		matched = values_resolution_token(&in[0], &dppx);
+		if (!matched)
+			return 0;
 	} else {
-		is_dpi = css_ident_equal(&in[0], "dpi");
-		if (is_dpi) {
-			dppx = in[0].number / 96.0;
-		} else {
-			is_dpcm = css_ident_equal(&in[0], "dpcm");
-			if (!is_dpcm)
-				return 0;
-			dppx = in[0].number * 2.54 / 96.0;
-		}
+		matched = css_is_math_function(&in[0]);
+		if (!matched)
+			return 0;
+		span = values_function_length(in, count);
+		if (span != count)
+			return 0;
+		error = values_fixed_calc(in, count, &fixed);
+		if (error != 0 || fixed.type != VALUES_FIXED_RESOLUTION)
+			return 0;
+		dppx = fixed.value;
+		if (dppx < 0.0)
+			dppx = 0.0;
 	}
+
+	/* Emits the computed resolution in canonical dppx units. */
 	values_computed_token(&out[0], CSS_TOKEN_DIMENSION, values_computed_round(dppx), values_computed_dppx, 4U);
 	*out_count = 1U;
 	return 1;
@@ -25859,6 +25930,7 @@ css_custom_computed_rule(
 	size_t written;
 	int matched;
 	int ok;
+	int error;
 
 	/* Initializes outputs to the unchanged state. */
 	*out_tokens = NULL;
@@ -25881,7 +25953,10 @@ css_custom_computed_rule(
 	component = NULL;
 	if (rule->component_count > 0U) {
 		for (branch = 0U; branch < rule->component_count; branch++) {
-			matched = css_syntax_matches_component(&rule->components[branch], in, count);
+			matched = 0;
+			error = css_syntax_matches_component(&rule->components[branch], in, count, &matched);
+			if (error != 0)
+				return error;
 			if (matched) {
 				component = &rule->components[branch];
 				break;
