@@ -1989,7 +1989,7 @@ int bind_computed_zoomless(int property);
 /* Writes the resolved value of such a property of a style when the layout does not decide it (computed.c): 1, or 0 for one it decides (or no memory). */
 int bind_computed_style_text(const struct css_style *style, int property, struct wb_units *out);
 /* Writes the computed value of such a property of a style without a layout box (computed.c): 1 on success, or 0 on failure. */
-int bind_computed_property_text(const struct css_style *style, int property, struct wb_units *out);
+int bind_computed_property_text(const struct css_style *style, const struct bind_box *box, int property, struct wb_units *out);
 /* The kind of the value of such a property for a transition (computed.c): 0, or two kinds that do not agree, give none unless it allows the discrete. */
 uint32_t bind_computed_smooth(const struct css_style *style, int property);
 /* Whether a transition moves such a property between values of two kinds bind_computed_smooth gave (computed.c). */

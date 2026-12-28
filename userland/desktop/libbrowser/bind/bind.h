@@ -94,6 +94,7 @@ struct canvas_spares;
 struct css_animation;
 struct css_canvas_font;
 struct css_engine;
+struct css_motion_listed;
 struct css_style;
 struct html_parser;
 struct js_prepared;
@@ -1093,7 +1094,9 @@ struct bind_host {
 	int (*animation_elapsed)(void *context, struct dom_element *element, int index, double *elapsed);
 	/* Lists the CSS transitions and animations the page runs under root (in composite order), after bringing style and layout up to date. 0 or ENOMEM (may be NULL). */
 	int (*css_animations)(void *context, const struct dom_node *root, struct wb_vector *out);
-	/* Controls a CSS animation or transition by serial: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel. 0, ENOENT or EINVAL (may be NULL). */
+	/* Syncs a single CSS animation or transition by serial (or queries the current stamp when serial is 0): 0 unchanged, 1 found in *out, -1 gone (may be NULL). */
+	int (*css_animation_sync)(void *context, struct dom_node *root, uint32_t serial, uint32_t *revision, double *motion_time, struct css_motion_listed *out);
+	/* Controls a CSS animation or transition by serial: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel, 6 hold, 7 start. 0, ENOENT or EINVAL (may be NULL). */
 	int (*css_animation_control)(void *context, struct dom_document *document, uint32_t serial, int operation, double time, double *elapsed);
 	/* Populates from and to styles with the start and end values of the active CSS transition identified by serial, and reports its property name. 0 or ENOENT (may be NULL). */
 	int (*css_transition_endpoints)(void *context, struct dom_document *document, uint32_t serial, struct css_style *from, struct css_style *to, const char **property);

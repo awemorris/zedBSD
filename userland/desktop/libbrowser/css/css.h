@@ -3117,9 +3117,15 @@ struct css_motion_listed {
 	int finished;
 	int pending;
 };
-/* Lists the CSS transitions and animations the table runs under root (or all when root is NULL), in composite order. */
+/* Lists the CSS transitions and animations the table runs under root (or all when root is NULL), in composite order, appending to out. */
 int css_motions_list(const struct css_motions *motions, const struct dom_node *root, struct wb_vector *out);
-/* Controls a CSS animation or transition by serial: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel. */
+/* Queries the current state of one CSS animation or transition by serial; returns 1 when found, 0 otherwise. */
+int css_motions_query(const struct css_motions *motions, uint32_t serial, struct css_motion_listed *out);
+/* Reports the table's monotonic state revision (never 0 when non-NULL). */
+uint32_t css_motions_revision(const struct css_motions *motions);
+/* Advances the transition generation for a new style change event outside a full layout. */
+void css_motions_generation_advance(struct css_motions *motions);
+/* Controls a CSS animation or transition by serial: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel, 6 synchronous hold, 7 synchronous start. */
 int css_motions_animation_control(struct css_motions *motions, uint32_t serial, int operation, double time, double *elapsed);
 /* Populates from and to styles with the start and end values of a transition identified by serial, and reports its property name. */
 int css_motions_transition_endpoints(const struct css_motions *motions, uint32_t serial, struct css_style *from, struct css_style *to, const char **property);

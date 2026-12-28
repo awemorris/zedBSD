@@ -3270,8 +3270,10 @@ page_layout_run(
 
 	/* No layout is the last one again until the gate says so. */
 	page->layout_gated = 0;
-	if (page->motions != NULL)
+	if (page->motions != NULL) {
 		css_motions_layout_begin(page->motions);
+		page->motions_generation = page_generation(page);
+	}
 
 	/*
 	 * The layout: the old one is kept while the new one is made, for the

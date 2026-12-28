@@ -4505,21 +4505,49 @@ bind_computed_style_text(
 
 /*
  * Writes the computed value of a property (a number bind_computed_property gave) of a style
- * without consulting a layout box, for serializing CSS transition endpoint values.
+ * for serializing CSS transition endpoint values, using box only for transform and origin percentages.
  */
 int
 bind_computed_property_text(
 	const struct css_style *style,
+	const struct bind_box *box,
 	int property,
 	struct wb_units *out)
 {
-	struct bind_box box;
+	struct bind_box fallback_box;
+	const struct bind_box *use_box;
+	int found;
 	int error;
 
-	/* Serializes the property using computed values alone (no used layout box). */
-	memset(&box, 0, sizeof(box));
+	/* Uses the caller's layout box when available, or a zeroed box otherwise. */
+	memset(&fallback_box, 0, sizeof(fallback_box));
+	use_box = &fallback_box;
+	found = 0;
+	if (box != NULL) {
+		use_box = box;
+		found = 1;
+	}
+
+	/* Restores the style's effective zoom for unzoomed pixel serialization. */
 	computed_zoom = style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f;
-	error = computed_write_used(style, &box, 0, property, out);
+
+	/* Serializes transform as a matrix whenever transform_set is active, even without a layout box. */
+	if (property == COMPUTED_TRANSFORM) {
+		error = computed_write_transform(style, use_box, 1, out);
+		if (error != 0)
+			return 0;
+
+		/* Succeeded: out holds the serialized transform matrix or none. */
+		return 1;
+	}
+
+	/* Restricts box usage to origin properties so other endpoints never read current used layout sizes. */
+	if (property != COMPUTED_TRANSFORM_ORIGIN &&
+	    property != COMPUTED_PERSPECTIVE_ORIGIN)
+		found = 0;
+
+	/* Serializes the property using endpoint style values. */
+	error = computed_write_used(style, use_box, found, property, out);
 	if (error != 0)
 		return 0;
 

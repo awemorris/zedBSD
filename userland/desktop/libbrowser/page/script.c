@@ -2108,6 +2108,7 @@ page_start_scripts(
 	host.animation_time = page_animation_time;
 	host.animation_elapsed = page_animation_elapsed;
 	host.css_animations = page_css_animations;
+	host.css_animation_sync = page_css_animation_sync;
 	host.css_animation_control = page_css_animation_control;
 	host.css_transition_endpoints = page_css_transition_endpoints;
 	host.script_animation = page_script_animation;

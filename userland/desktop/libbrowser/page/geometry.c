@@ -2361,6 +2361,185 @@ geometry_child_animations(
 }
 
 /*
+ * Syncs a single CSS animation or transition by serial without scanning a subtree when style and
+ * motion state are unchanged since (*revision, *motion_time).  When serial is 0, writes the current
+ * clean stamp (0 when dirty) and returns 0.  Otherwise returns 0 when unchanged, 1 when *out holds
+ * the updated entry, or -1 when serial is no longer active.
+ */
+int
+page_css_animation_sync(
+	void *context,
+	struct dom_node *root,
+	uint32_t serial,
+	uint32_t *revision,
+	double *motion_time,
+	struct css_motion_listed *out)
+{
+	struct geometry_child_lease lease;
+	struct bind_window *window;
+	struct bind_box box;
+	struct page *page;
+	struct css_style *style;
+	uint32_t cur_revision;
+	double cur_time;
+	double zoom;
+	int width;
+	int height;
+	int dirty;
+	int shown;
+	int laid_out;
+	int found;
+	int has_box;
+
+	/* Resolves the page owning root's document. */
+	if (root != NULL && root->document != NULL)
+		page = page_of_document(context, root->document);
+	else
+		page = context;
+	if (page == NULL || revision == NULL || motion_time == NULL)
+		return -1;
+
+	/* Advances the frame clock when a long idle gap elapsed since the last frame. */
+	if (serial != 0U)
+		(void)page_animation_time(page);
+
+	/* Handles documents owned by a child frame through the frame window's motions table. */
+	window = NULL;
+	if (root != NULL)
+		window = page_frame_window(root->document);
+	if (window != NULL) {
+		/* Rejects a detached frame window. */
+		if (window->detached)
+			return -1;
+
+		/* Checks whether the child frame layout and motion state are unchanged. */
+		dirty = page_needs_layout(page);
+		if (!dirty &&
+		    window->motions_state != NULL &&
+		    window->motions_state->motions != NULL) {
+			cur_revision = css_motions_revision(window->motions_state->motions);
+			cur_time = window->motions_state->now;
+			if (serial == 0U) {
+				*revision = cur_revision;
+				*motion_time = cur_time;
+
+				/* Succeeded: reported current child frame stamp. */
+				return 0;
+			}
+			if (*revision != 0U &&
+			    *revision == cur_revision &&
+			    *motion_time == cur_time) {
+				/* Succeeded: child frame style and motion state unchanged. */
+				return 0;
+			}
+		} else if (serial == 0U) {
+			*revision = 0U;
+			*motion_time = 0.0;
+
+			/* Succeeded: child frame is dirty or has no motions table yet. */
+			return 0;
+		}
+
+		/* Brings the child frame layout and motions table up to date before querying serial. */
+		if (dirty || window->motions_state == NULL) {
+			shown = geometry_child_tree(page, window, &lease, &width, &height, &zoom);
+			if (shown)
+				geometry_child_return(page, &lease);
+		}
+
+		/* Stops when the child frame was detached or has no motions table. */
+		if (window->detached ||
+		    window->motions_state == NULL ||
+		    window->motions_state->motions == NULL ||
+		    window->frame == NULL) {
+			*revision = 0U;
+			*motion_time = 0.0;
+			return -1;
+		}
+
+		/* Stops when the iframe element has no layout box. */
+		has_box = page_node_box(page, &window->frame->node, &box);
+		if (!has_box) {
+			*revision = 0U;
+			*motion_time = 0.0;
+			return -1;
+		}
+
+		/* Records the updated child frame stamp and queries serial. */
+		dirty = page_needs_layout(page);
+		cur_revision = css_motions_revision(window->motions_state->motions);
+		*revision = dirty ? 0U : cur_revision;
+		*motion_time = window->motions_state->now;
+		found = css_motions_query(window->motions_state->motions, serial, out);
+		if (!found)
+			return -1;
+
+		/* Succeeded: child frame animation state synced. */
+		return 1;
+	}
+
+	/* Checks whether the main page is clean and unchanged since the caller's last sync. */
+	dirty = page_needs_layout_boxes(page);
+	if (!dirty && page->motions != NULL) {
+		cur_revision = css_motions_revision(page->motions);
+		cur_time = page->motion_time;
+		if (serial == 0U) {
+			*revision = cur_revision;
+			*motion_time = cur_time;
+
+			/* Succeeded: reported current page stamp. */
+			return 0;
+		}
+		if (*revision != 0U &&
+		    *revision == cur_revision &&
+		    *motion_time == cur_time) {
+			/* Succeeded: page style and motion state unchanged. */
+			return 0;
+		}
+	} else if (serial == 0U) {
+		*revision = 0U;
+		*motion_time = 0.0;
+
+		/* Succeeded: page is dirty or has no motions table yet. */
+		return 0;
+	}
+
+	/* Flushes style and layout only when dirty, cascading only root if full layout is unavailable. */
+	if (dirty) {
+		laid_out = geometry_layout(page);
+		if (!laid_out && root != NULL) {
+			style = malloc(sizeof(*style));
+			if (style != NULL) {
+				if (root->type == DOM_ELEMENT)
+					(void)geometry_cascade(page, (struct dom_element *)root, style, NULL);
+				else
+					geometry_cascade_subtree(page, root, style);
+				free(style);
+			}
+		}
+	}
+
+	/* Stops when the page still has no motions table. */
+	if (page->motions == NULL) {
+		*revision = 0U;
+		*motion_time = 0.0;
+		return -1;
+	}
+
+	/* Records the updated page stamp and queries serial. */
+	dirty = page_needs_layout_boxes(page);
+	cur_revision = css_motions_revision(page->motions);
+	*revision = dirty ? 0U : cur_revision;
+	*motion_time = page->motion_time;
+	found = css_motions_query(page->motions, serial, out);
+	if (!found)
+		return -1;
+
+	/* Succeeded: main page animation state synced. */
+	return 1;
+}
+
+/*
  * Controls a CSS animation or transition by serial on the page owning document,
  * asking for a rendering update when its clock or state changes.
  */
@@ -5794,6 +5973,12 @@ geometry_cascade(
 	error = page_update_styles(page);
 	if (error != 0)
 		return error;
+
+	/* Advances transition generation once per distinct document generation for standalone cascades. */
+	if (page->motions != NULL && page->motions_generation != page_generation(page)) {
+		page->motions_generation = page_generation(page);
+		css_motions_generation_advance(page->motions);
+	}
 
 	/* The cascade, on the style thread. */
 	args.page = page;
