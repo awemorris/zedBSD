@@ -902,8 +902,8 @@ void kl_backend_online_accounts_close(struct kl_backend_online_accounts *account
 
 /*
  * Reads what has arrived without waiting.  *changed is 1 when a list was
- * read since the last update (a list that was lost and read again is one
- * too), else 0.  Returns 0, or EINVAL.
+ * read since the last update, else 0 (a connection lost changes nothing;
+ * the list read after it is a new one).  Returns 0, or EINVAL.
  */
 int kl_backend_online_accounts_update(struct kl_backend_online_accounts *accounts, unsigned *changed);
 

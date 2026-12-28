@@ -429,6 +429,8 @@ accounts_read(
 		accounts_drop(accounts);
 		return;
 	}
+
+	/* The block joins what came before it. */
 	accounts->used += (size_t)got;
 
 	/* Each frame that is whole. */

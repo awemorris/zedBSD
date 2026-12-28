@@ -317,11 +317,13 @@ accounts_sequence(
 	size_t length;
 	size_t index;
 
-	/* The lead byte says how long the sequence is, and the smallest character that needs that length. */
+	/* A byte of ASCII is a character by itself. */
 	if (text[0] < 0x80U) {
 		*code = text[0];
 		return 1U;
 	}
+
+	/* The lead byte says how long the sequence is, and the smallest character that needs that length. */
 	if ((text[0] & 0xe0U) == 0xc0U) {
 		length = 2U;
 		value = text[0] & 0x1fU;
