@@ -126,10 +126,13 @@ xfer_link_open(
 		return error;
 	}
 
-	/* Starts the child. */
+	/* Starts the child; one that did start is waited for. */
 	error = link_spawn(options, place, made);
 	if (error != 0) {
-		link_free(made);
+		if (made->child > 0)
+			(void)xfer_link_close(made);
+		else
+			link_free(made);
 		return error;
 	}
 

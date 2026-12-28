@@ -524,7 +524,7 @@ copy_directory(
 	free(child_to);
 
 	/* The mode and the times go on once the contents are in. */
-	if (!context->broken)
+	if (!context->broken && !copy_abandoned(context))
 		copy_directory_attrs(context, to, attrs, created, mode);
 }
 
@@ -686,6 +686,7 @@ copy_file(
 	error = copy_open_target(context, file, &source_attrs);
 	if (error != 0) {
 		copy_close_source(context, file);
+		free(file->buffer);
 		free(file);
 		return;
 	}
@@ -845,7 +846,7 @@ copy_open_target(
 
 	/* A continued copy starts where the destination ends. */
 	if (context->options->append && file->original_known && file->target_regular != 0) {
-		if (file->size_known && file->original > file->size) {
+		if ((attrs->flags & SSH_FILEXFER_ATTR_SIZE) != 0 && file->original > attrs->size) {
 			copy_report_text(context, file->to, "larger than the source", NULL, 0);
 			if (context->target != NULL)
 				(void)xfer_remote_close(context->target, file->target_handle, file->target_handle_size);

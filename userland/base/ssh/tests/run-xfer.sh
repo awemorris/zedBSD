@@ -199,6 +199,15 @@ line' -dash; do
 	check "continued put content past 4 GiB ($number)" $?
 	rm -f "$S/src/huge" "$S/down/huge" "$S/up/huge"
 
+	# A copy is not continued onto a destination longer than its source, an empty one too.
+	: > "$S/src/none"
+	printf 'abc' > "$S/down/none"
+	run "$work/cont.log" get -q -a -D "$server" "h:$S/src/none" "$S/down/none"
+	check "no continued get onto a longer file ($number)" $([ $status = 1 ] && [ "$(cat "$S/down/none")" = abc ] && echo 0 || echo 1)
+	printf 'abc' > "$S/up/none"
+	run "$work/cont.log" put -q -a -D "$server" "$S/src/none" "h:$S/up/none"
+	check "no continued put onto a longer file ($number)" $([ $status = 1 ] && [ "$(cat "$S/up/none")" = abc ] && echo 0 || echo 1)
+
 	# S2: trees.
 	D="$S/tree/dir"
 	mkdir -p "$D/empty" "$D/sub/deeper"
@@ -434,6 +443,19 @@ for count, sig in ((2, signal.SIGINT), (2, signal.SIGTERM)):
         status = -1
     print("signal", sig, "status", status)
     ok = ok and status == 130
+# Two signals end a tree copy too, without waiting on the server again.
+p = subprocess.Popen([test, "get", "-q", "-r", "-p", "-D", server, "h:v", os.path.join(work, "hungtree")], stderr=subprocess.PIPE)
+time.sleep(1.0)
+for i in range(2):
+    p.send_signal(signal.SIGINT)
+    time.sleep(0.6)
+try:
+    status = p.wait(timeout=15)
+except subprocess.TimeoutExpired:
+    p.kill()
+    status = -1
+print("tree signals status", status)
+ok = ok and status == 130
 # One signal while data flows stops the copy, keeps a whole start and drains.
 dst = os.path.join(work, "stopped")
 p = subprocess.Popen([test, "get", "-q", "-l", "300000", "-D", sftp, "h:" + big, dst])
