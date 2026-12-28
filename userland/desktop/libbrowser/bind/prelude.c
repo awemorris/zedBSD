@@ -9715,7 +9715,8 @@ prelude_register_property(
 	if (window->document != NULL) {
 		memset(&url_context, 0, sizeof(url_context));
 		url_context.heap = realm->heap;
-		if (bind_reflection_base(window->document, &url_context.base) == 0) {
+		status = bind_reflection_base(window->document, &url_context.base);
+		if (status == 0) {
 			status = css_sheet_resolve_urls(sheet, prelude_resolve_property_url, &url_context);
 			net_url_release(&url_context.base);
 			if (status != 0) {

@@ -13639,6 +13639,7 @@ cascade_customs_make(
 	size_t index;
 	size_t at;
 	int held;
+	int syntax_ok;
 	int error;
 
 	/* The list the element's own properties go on (cascade_customs_start). */
@@ -13685,7 +13686,10 @@ cascade_customs_make(
 
 		/* A reference that cannot be replaced makes the property invalid (a registered one, or one its syntax does not take, unset). */
 		rule = engine->registry.count != 0 ? cascade_registration_find(engine, node->name) : NULL;
-		if (rule != NULL && (error != 0 || !css_syntax_matches_rule(rule, tokens->items, tokens->count))) {
+		syntax_ok = 1;
+		if (rule != NULL && error == 0)
+			syntax_ok = css_syntax_matches_rule(rule, tokens->items, tokens->count);
+		if (rule != NULL && (error != 0 || !syntax_ok)) {
 			cascade_custom_unset(engine, rule, inherited, node);
 			continue;
 		}

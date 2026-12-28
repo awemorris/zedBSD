@@ -25042,15 +25042,21 @@ values_computed_resolution(
 	size_t *out_count)
 {
 	double dppx;
+	int is_dppx;
+	int is_dpi;
+	int is_dpcm;
 
 	/* Only a non-negative resolution dimension computes to dppx. */
 	if (count != 1U || in[0].type != CSS_TOKEN_DIMENSION || in[0].number < 0.0)
 		return 0;
-	if (css_ident_equal(&in[0], "dppx") || css_ident_equal(&in[0], "x"))
+	is_dppx = css_ident_equal(&in[0], "dppx") || css_ident_equal(&in[0], "x");
+	is_dpi = css_ident_equal(&in[0], "dpi");
+	is_dpcm = css_ident_equal(&in[0], "dpcm");
+	if (is_dppx)
 		dppx = in[0].number;
-	else if (css_ident_equal(&in[0], "dpi"))
+	else if (is_dpi)
 		dppx = in[0].number / 96.0;
-	else if (css_ident_equal(&in[0], "dpcm"))
+	else if (is_dpcm)
 		dppx = in[0].number * 2.54 / 96.0;
 	else
 		return 0;
@@ -25071,14 +25077,22 @@ values_computed_url(
 	const uint16_t *text;
 	size_t length;
 	size_t index;
+	size_t span;
+	int is_url_fn;
 
 	if (out_cap < 3U)
 		return 0;
+	is_url_fn = 0;
+	span = 0U;
+	if (in[0].type == CSS_TOKEN_FUNCTION) {
+		is_url_fn = css_ident_equal(&in[0], "url");
+		if (is_url_fn)
+			span = values_function_length(in, count);
+	}
 	if (count == 1U && in[0].type == CSS_TOKEN_URL) {
 		text = in[0].text;
 		length = in[0].length;
-	} else if (in[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&in[0], "url") &&
-	    values_function_length(in, count) == count) {
+	} else if (is_url_fn && span == count) {
 		index = 1U;
 		while (index < count && in[index].type == CSS_TOKEN_WHITESPACE)
 			index++;
@@ -25116,6 +25130,7 @@ values_computed_transform_arg(
 	struct css_token temp[CSS_CUSTOM_COMPUTED_TOKENS];
 	size_t made;
 	int computed;
+	int is_none;
 
 	while (arg_count > 0U && arg[0].type == CSS_TOKEN_WHITESPACE) {
 		arg++;
@@ -25125,7 +25140,10 @@ values_computed_transform_arg(
 		arg_count--;
 	if (arg_count == 0U)
 		return 0;
-	if (mode == 5 && arg_count == 1U && arg[0].type == CSS_TOKEN_IDENT && css_ident_equal(&arg[0], "none")) {
+	is_none = 0;
+	if (mode == 5 && arg_count == 1U && arg[0].type == CSS_TOKEN_IDENT)
+		is_none = css_ident_equal(&arg[0], "none");
+	if (is_none) {
 		if (out_cap < 1U)
 			return 0;
 		out[0] = arg[0];
@@ -25183,7 +25201,9 @@ values_computed_transform_fn(
 	size_t depth;
 	size_t made;
 	size_t piece;
+	size_t span;
 	int mode;
+	int arg_ok;
 	int is_translate;
 	int is_translate3d;
 	int is_translatez;
@@ -25193,8 +25213,10 @@ values_computed_transform_fn(
 	int is_matrix;
 	int is_perspective;
 
-	if (count < 2U || in[0].type != CSS_TOKEN_FUNCTION || values_function_length(in, count) != count ||
-	    in[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+	if (count < 2U || in[0].type != CSS_TOKEN_FUNCTION || in[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+		return 0;
+	span = values_function_length(in, count);
+	if (span != count)
 		return 0;
 
 	/* Splits comma-separated top-level arguments inside the function call. */
@@ -25267,7 +25289,8 @@ values_computed_transform_fn(
 		else
 			mode = 5;
 		piece = 0U;
-		if (!values_computed_transform_arg(args[index], lengths[index], mode, metrics, arena, out + made, out_cap - made - 1U, &piece))
+		arg_ok = values_computed_transform_arg(args[index], lengths[index], mode, metrics, arena, out + made, out_cap - made - 1U, &piece);
+		if (!arg_ok)
 			return 0;
 		made += piece;
 	}
@@ -25295,6 +25318,7 @@ values_computed_transform(
 	size_t made;
 	size_t piece;
 	size_t functions;
+	int fn_ok;
 
 	index = 0U;
 	made = 0U;
@@ -25317,7 +25341,8 @@ values_computed_transform(
 			values_computed_token(&out[made++], CSS_TOKEN_WHITESPACE, 0.0, NULL, 0U);
 		}
 		piece = 0U;
-		if (!values_computed_transform_fn(in + index, span, metrics, arena, out + made, out_cap - made, &piece))
+		fn_ok = values_computed_transform_fn(in + index, span, metrics, arena, out + made, out_cap - made, &piece);
+		if (!fn_ok)
 			return 0;
 		made += piece;
 		functions++;
@@ -25490,6 +25515,7 @@ css_custom_computed_rule(
 	size_t piece;
 	size_t items;
 	int matched;
+	int item_ok;
 
 	*out_count = 0U;
 	if (rule == NULL || rule->syntax == CSS_SYNTAX_ANY)
@@ -25538,8 +25564,9 @@ css_custom_computed_rule(
 				values_computed_token(&out[made++], CSS_TOKEN_WHITESPACE, 0.0, NULL, 0U);
 			}
 			piece = 0U;
-			if (!values_computed_one(component->kind, in + index, span, metrics, arena, out + made,
-			    CSS_CUSTOM_COMPUTED_TOKENS - made, &piece))
+			item_ok = values_computed_one(component->kind, in + index, span, metrics, arena, out + made,
+			    CSS_CUSTOM_COMPUTED_TOKENS - made, &piece);
+			if (!item_ok)
 				return 0;
 			made += piece;
 			items++;
@@ -25577,8 +25604,9 @@ css_custom_computed_rule(
 			values_computed_token(&out[made++], CSS_TOKEN_WHITESPACE, 0.0, NULL, 0U);
 		}
 		piece = 0U;
-		if (!values_computed_one(component->kind, in + start, index - start, metrics, arena, out + made,
-		    CSS_CUSTOM_COMPUTED_TOKENS - made, &piece))
+		item_ok = values_computed_one(component->kind, in + start, index - start, metrics, arena, out + made,
+		    CSS_CUSTOM_COMPUTED_TOKENS - made, &piece);
+		if (!item_ok)
 			return 0;
 		made += piece;
 		items++;

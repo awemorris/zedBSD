@@ -244,12 +244,15 @@ adopt_tree(
 			}
 
 			/* Adopting a shadow root to an unrelated Document clears its adoptedStyleSheets (template documents stay linked to their owner). */
-			if (walk->type == DOM_DOCUMENT_FRAGMENT && dom_shadow_host(walk) != NULL) {
-				shadow = (struct dom_shadow_root *)walk;
-				related = walk->document->template_owner == target || target->template_owner == walk->document;
-				if (shadow->adopted != NULL && !related) {
-					shadow->adopted = NULL;
-					shadow->sheets_stamp = dom_sheets_stamp_new();
+			if (walk->type == DOM_DOCUMENT_FRAGMENT) {
+				host = dom_shadow_host(walk);
+				if (host != NULL) {
+					shadow = (struct dom_shadow_root *)walk;
+					related = walk->document->template_owner == target || target->template_owner == walk->document;
+					if (shadow->adopted != NULL && !related) {
+						shadow->adopted = NULL;
+						shadow->sheets_stamp = dom_sheets_stamp_new();
+					}
 				}
 			}
 
