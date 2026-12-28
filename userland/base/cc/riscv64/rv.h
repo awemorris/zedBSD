@@ -351,6 +351,14 @@ void rv_sched_check(const struct cg_inst *insts, uint32_t count, const uint32_t 
 int rv_sched_cost(const struct rv_tune *table, const struct cg_inst *insts, uint32_t count, const uint32_t *order, const struct cg_inst *branch);
 
 /*
+ * Chooses the order of one region, followed by the conditional branch branch
+ * (NULL when none follows), and writes it to order: order[i] is the
+ * instruction that comes i-th.  The original order is kept unless another is
+ * strictly cheaper.
+ */
+void rv_sched_choose(const struct rv_tune *table, const struct cg_inst *insts, uint32_t count, const struct cg_inst *branch, uint32_t *order);
+
+/*
  * Assembly text (rv_emit.c)
  */
 

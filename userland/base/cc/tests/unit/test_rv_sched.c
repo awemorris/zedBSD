@@ -9,7 +9,8 @@
  * Unit tests of the order of riscv64 instructions inside a block: which
  * instructions stay where they are, the class of every opcode, the registers
  * an instruction touches, the check of an order, the issue rules of the CPUs,
- * the cycles the model counts, and that the pass keeps every order as it is.
+ * the cycles the model counts, the orders it chooses and the pass over a
+ * function.
  *
  * Every expected value was worked out by hand from the rules of rv_sched.c
  * and from the timing of the CPU: a class and its cycles from the pipeline,
@@ -52,6 +53,7 @@ static struct cg_inst make_branch(cg_reg left, cg_reg right);
 static struct cg_inst make_constant(cg_reg dest, int64_t value);
 static struct cg_inst make_thread_local(uint32_t opcode, cg_reg dest);
 static void expect_cost(int line, const struct cg_inst *insts, uint32_t count, const struct cg_inst *branch, int expected);
+static void expect_choice(int line, const struct rv_tune *table, const struct cg_inst *insts, uint32_t count, const struct cg_inst *branch, const uint32_t *expected);
 static void expect_barrier(int line, const struct cg_inst *inst, int expected);
 static void expect_same_sets(int line, const struct cg_inst *inst);
 static void expect_order(int line, const struct cg_inst *first, const struct cg_inst *second, int may_exchange);
@@ -63,6 +65,8 @@ static void test_rv_sched_dependencies(void);
 static void test_rv_sched_order(void);
 static void test_rv_sched_tables(void);
 static void test_rv_sched_costs(void);
+static void test_rv_sched_choices(void);
+static void test_rv_sched_long_region(void);
 static void test_rv_sched_pass(void);
 
 /* Returns an instruction of an opcode without operands. */
@@ -241,6 +245,42 @@ expect_cost(
 	check_count++;
 	if (cost != expected)
 		check_fail_i64(__FILE__, line, "cycles", cost, expected);
+}
+
+/* Checks the order chosen for a region, and that choosing again gives the same. */
+static void
+expect_choice(
+	int line,
+	const struct rv_tune *table,
+	const struct cg_inst *insts,
+	uint32_t count,
+	const struct cg_inst *branch,
+	const uint32_t *expected)
+{
+	uint32_t order[RV_SCHED_REGION_LIMIT];
+	uint32_t again[RV_SCHED_REGION_LIMIT];
+	uint32_t index;
+	int valid;
+
+	/* Chooses twice. */
+	rv_sched_choose(table, insts, count, branch, order);
+	rv_sched_choose(table, insts, count, branch, again);
+
+	/* The chosen order keeps the dependencies. */
+	valid = rv_sched_order_is_valid(insts, count, order);
+	check_count++;
+	if (valid != 1)
+		check_fail_i64(__FILE__, line, "valid order", valid, 1);
+
+	/* Compares each place. */
+	for (index = 0; index < count; index++) {
+		check_count++;
+		if (order[index] != expected[index])
+			check_fail_u64(__FILE__, line, "instruction at a place", order[index], expected[index]);
+		check_count++;
+		if (again[index] != order[index])
+			check_fail_u64(__FILE__, line, "second choice", again[index], order[index]);
+	}
 }
 
 /* Checks whether an instruction stays where it is. */
@@ -831,7 +871,146 @@ test_rv_sched_costs(void)
 	expect_cost(__LINE__, insts, 2, NULL, 7);
 }
 
-/* Checks that the pass keeps every order, over barriers and a run longer than one region. */
+/* Checks the orders chosen, and a table whose floating point does not keep the pipeline. */
+static void
+test_rv_sched_choices(void)
+{
+	static const uint32_t as_written[] = { 0, 1, 2, 3 };
+	static const uint32_t loads_first[] = { 0, 2, 1, 3 };
+	static const uint32_t last_two_exchanged[] = { 0, 2, 1 };
+	struct rv_tune overtaking;
+	const struct rv_tune *table;
+	struct cg_inst insts[4];
+	unsigned kind;
+
+	table = rv_tune_for(ZC_TUNE_SUKUNA);
+	if (table == NULL)
+		return;
+
+	/* The second load goes between the first and its use: 6 cycles instead of 10. */
+	insts[0] = make_load(RV_LD, RV_X10, RV_S0);
+	insts[1] = make_reg3(RV_ADD, RV_X11, RV_X10, RV_X10);
+	insts[2] = make_load(RV_LD, RV_X12, RV_S0);
+	insts[3] = make_reg3(RV_ADD, RV_X13, RV_X12, RV_X12);
+	expect_choice(__LINE__, table, insts, 4, NULL, loads_first);
+
+	/* An independent integer operation goes between a load and its use: 5 instead of 6. */
+	insts[2] = make_addi(RV_X12, RV_X12, 1);
+	expect_choice(__LINE__, table, insts, 3, NULL, last_two_exchanged);
+
+	/* It also goes before a shift, which waits for the load: 6 instead of 7. */
+	insts[1] = make_reg3(RV_SLL, RV_X11, RV_X13, RV_X14);
+	expect_choice(__LINE__, table, insts, 3, NULL, last_two_exchanged);
+
+	/* The same after a store: 6 instead of 7. */
+	insts[0] = make_store(RV_SD, RV_S0, RV_X10);
+	insts[1] = make_reg3(RV_SLL, RV_X11, RV_X13, RV_X14);
+	expect_choice(__LINE__, table, insts, 3, NULL, last_two_exchanged);
+
+	/* An integer operation goes before a floating-point one that waits for the load: 27 instead of 28. */
+	insts[0] = make_load(RV_LD, RV_X10, RV_S0);
+	insts[1] = make_reg3(RV_FADD_D, RV_F0, RV_F1, RV_F2);
+	insts[2] = make_addi(RV_X12, RV_X12, 1);
+	expect_choice(__LINE__, table, insts, 3, NULL, last_two_exchanged);
+
+	/* A load before an independent addition stays first: no list prefers the addition. */
+	insts[1] = make_addi(RV_X11, RV_X11, 1);
+	expect_choice(__LINE__, table, insts, 2, NULL, as_written);
+
+	/* Nothing is cheaper than 11 cycles here, so the order stays. */
+	insts[0] = make_reg3(RV_MUL, RV_X11, RV_X12, RV_X13);
+	insts[1] = make_load(RV_LD, RV_X10, RV_S0);
+	insts[2] = make_reg3(RV_ADD, RV_X14, RV_X10, RV_X10);
+	expect_choice(__LINE__, table, insts, 3, NULL, as_written);
+
+	/* A dependent floating-point pair and a multiplication: the CPU's units stay busy, so no order is cheaper. */
+	insts[0] = make_reg3(RV_FADD_D, RV_F0, RV_F1, RV_F2);
+	insts[1] = make_reg3(RV_FADD_D, RV_F3, RV_F0, RV_F4);
+	insts[2] = make_reg3(RV_MUL, RV_X10, RV_X11, RV_X12);
+	expect_choice(__LINE__, table, insts, 3, NULL, as_written);
+
+	/* When an addition passes the next instruction, the multiplication fills the wait for its result: 20 instead of 26. */
+	overtaking = *table;
+	kind = RV_SC_FARITH;
+	overtaking.timing[kind].busy = 1;
+	overtaking.timing[kind].latency = 19;
+	overtaking.timing[kind].waits_memory = 0;
+	expect_choice(__LINE__, &overtaking, insts, 3, NULL, last_two_exchanged);
+}
+
+/* Checks that a run longer than one region is ordered region by region, keeping every dependency. */
+static void
+test_rv_sched_long_region(void)
+{
+	struct zc_arena arena;
+	struct cg_func func;
+	struct cg_block *block;
+	struct cg_inst original[100];
+	struct cg_inst *inst;
+	uint32_t order[RV_SCHED_REGION_LIMIT];
+	unsigned char seen[100];
+	uint32_t index;
+	uint32_t start;
+	uint32_t count;
+	uint32_t identity;
+	uint32_t moved;
+	int valid;
+
+	/* Twenty five groups of two loads, each with an addition that uses it at once; every instruction has a number. */
+	zc_arena_init(&arena, 0);
+	cg_func_init(&func, &arena, "long");
+	block = cg_block_new(&func);
+	for (index = 0; index < 100; index++) {
+		if ((index & 1U) == 0) {
+			inst = cg_append(block, RV_LD, 2, NULL);
+			inst->op[0] = cg_opd_reg(RV_X10 + (index & 2U), 8);
+			inst->op[1] = cg_opd_mem(RV_S0, CG_REG_NONE, 1, (int64_t)index, 8);
+		} else {
+			inst = cg_append(block, RV_ADDI, 3, NULL);
+			inst->op[0] = cg_opd_reg(RV_X11 + ((index - 1U) & 2U), 8);
+			inst->op[1] = cg_opd_reg(RV_X10 + ((index - 1U) & 2U), 8);
+			inst->op[2] = cg_opd_imm((int64_t)index, 8);
+		}
+
+		original[index] = *inst;
+	}
+
+	rv_schedule(&func, ZC_TUNE_SUKUNA);
+
+	/* Each region of 64 and of the rest holds its own instructions, in an order that keeps the dependencies. */
+	block = cg_block_at(&func, 0);
+	count = cg_inst_count(block);
+	CHECK_U64(count, 100);
+	moved = 0;
+	memset(seen, 0, sizeof(seen));
+	for (start = 0; start < count; start += RV_SCHED_REGION_LIMIT) {
+		for (index = start; index < count && index < start + RV_SCHED_REGION_LIMIT; index++) {
+			inst = cg_inst_at(block, index);
+			if (inst->opcode == RV_LD)
+				identity = (uint32_t)inst->op[1].u.mem.disp;
+			else
+				identity = (uint32_t)inst->op[2].u.imm;
+
+			CHECK(identity >= start && identity < start + RV_SCHED_REGION_LIMIT);
+			CHECK_U64(seen[identity], 0);
+			seen[identity] = 1;
+			order[index - start] = identity - start;
+			if (identity != index)
+				moved++;
+		}
+
+		valid = rv_sched_order_is_valid(&original[start], index - start, order);
+		CHECK_I64(valid, 1);
+	}
+
+	/* The loads moved away from their uses. */
+	CHECK(moved != 0);
+
+	cg_func_free(&func);
+	zc_arena_free(&arena);
+}
+
+/* Checks that the pass keeps the order of dependent instructions, over barriers and a run longer than one region. */
 static void
 test_rv_sched_pass(void)
 {
@@ -903,6 +1082,8 @@ main(void)
 	test_rv_sched_order();
 	test_rv_sched_tables();
 	test_rv_sched_costs();
+	test_rv_sched_choices();
+	test_rv_sched_long_region();
 	test_rv_sched_pass();
 
 	/* Prints the summary line the test runner reads. */

@@ -433,6 +433,7 @@ tests/run-divide.sh
 tests/run-host.sh
 tests/run-omp.sh
 tests/run-prog.sh
+tests/run-sched.sh
 tests/run-uefi-sweep.sh
 tests/rvcscan.c
 tests/rvdec.c
