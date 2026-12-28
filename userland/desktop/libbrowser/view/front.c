@@ -697,8 +697,10 @@ view_front_go(
 	struct browser_view *view,
 	int steps)
 {
+	const struct view_snapshot *shown;
 	struct front_item item;
 	int possible;
+	int within;
 	int error;
 
 	/* A step outside the history the program sees does nothing. */
@@ -706,11 +708,19 @@ view_front_go(
 	if (!possible)
 		return 0;
 
-	/* The entry; the page shown goes away, its work stops first. */
+	/* The entry. */
 	memset(&item, 0, sizeof(item));
 	item.kind = FRONT_GO;
 	item.number = steps;
-	front_navigation(view_front_of(view));
+
+	/*
+	 * A step among the page's own entries leaves the page and what it does;
+	 * one that leaves the document, or a reload, stops its work first.
+	 */
+	shown = view_front_snapshot(view);
+	within = view_reach_within(&shown->reach, steps);
+	if (!within)
+		front_navigation(view_front_of(view));
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
@@ -4025,6 +4035,9 @@ front_snapshot_same(
 
 	/* The numbers. */
 	if (left->history_index != right->history_index || left->history_count != right->history_count)
+		return 0;
+	order = memcmp(&left->reach, &right->reach, sizeof(left->reach));
+	if (order != 0)
 		return 0;
 	if (left->progress != right->progress || left->scroll_y != right->scroll_y || left->scroll_held != right->scroll_held)
 		return 0;

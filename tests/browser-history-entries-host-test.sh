@@ -1,0 +1,202 @@
+#!/bin/sh
+# Checks that Back and Forward go by the entries of the session history, not by documents: an entry a page pushed is
+# gone back to with popstate alone (by the keys and by history.back() alike), a step past a document's first or last
+# entry goes to the other document, and there is nothing before the first entry of the first one.  A step to an entry
+# of a document no page was kept of loads that entry's own URL and gives its state.  The values expected are what HTML
+# says and Chromium does (but that an entry's scroll is restored for the one the document was left at only).  Uses a local server.  tests/browser-history-entries-host-test.c checks the
+# program's browser_view_go and browser_view_can_go.  Last line: browser-history-entries-host-test: PASS or FAIL.
+#   BROWSER=path/to/browser LINUX_BUILD=dir sh tests/browser-history-entries-host-test.sh [WORK_DIR]
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+cd "$(dirname -- "$0")/.."
+root=$(pwd)
+linux=${LINUX_BUILD:-$root/build/browser-linux}
+browser=${BROWSER:-$linux/bin/browser}
+work=${1:-$root/build/tmp/browser-history-entries}
+name=browser-history-entries-host-test
+[ -x "$browser" ] || { echo "$name: FAIL (build)"; exit 1; }
+[ -f "$linux/lib/libbrowser.so" ] || { echo "$name: FAIL (build)"; exit 1; }
+mkdir -p "$work" || exit 1
+
+# The program's test, against the build's library.
+lib=$(cd "$linux/lib" && pwd)
+${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -Iapps/keiland/include -I. tests/browser-history-entries-host-test.c \
+    userland/tests/browser-threads/threads-posix.c -lpthread \
+    -L"$lib" -lbrowser -Wl,-rpath,"$lib" -Wl,-rpath-link,"$lib" -o "$work/view-test" || { echo "$name: FAIL (build)"; exit 1; }
+
+# Every page of the server says, as it is read, at each popstate and when it is shown again from the pages kept, which
+# page it is, its state, what follows its path, and the number of entries of the history.  "a.html" and "b.html" are
+# the program's test's, whose lines are shorter; "first", "second" and the others are the keys'.  A page sent with
+# Cache-Control: no-store is not kept for Back and Forward, so that it is loaded again: "nsfirst" and "nsboth" (and the
+# second page it goes to, "nssecond"), "tall", and "turn" and "away", whose second load is redirected (to "stay" of the
+# same origin, and to a page of another).
+cat > "$work/server.py" <<'PY'
+import http.server, sys, threading
+
+FULL = """<!DOCTYPE html><meta charset="utf-8"><title>%(name)s</title><style>%(style)s</style><script>
+function say(what) {
+	console.log('%(name)s ' + what + ' ' + (history.state === null ? 'null' : history.state.p) + ' ' + (location.search + location.hash || '-') + ' ' + history.length);
+}
+say('script');
+if (%(tall)d) addEventListener('load', function () { setTimeout(function () { console.log('y ' + scrollY); }, 50); });
+addEventListener('popstate', function () { say('popstate'); });
+addEventListener('pageshow', function (e) { if (e.persisted) say('shown'); });
+addEventListener('keydown', function (e) {
+	if (e.ctrlKey || e.altKey) return;
+	if (e.key === 'p') history.pushState({ p: 'one' }, '', '?one');
+	if (e.key === 'q') history.pushState({ p: 'two' }, '', '?two');
+	if (e.key === 'n') location.href = '%(next)s';
+	if (e.key === 'b') history.back();
+	if (e.key === 'f') history.forward();
+	if (e.key === 'a') history.replaceState({ p: 'zero' }, '');
+	if (e.key === 'g') history.go(-3);
+	if (e.key === 'h') history.go(-2);
+	if (e.key === 'j') history.go(2);
+	if (e.key === 'x') location.hash = 'x';
+	if (e.key === 'y') location.hash = 'y';
+	if (e.key === 's') scrollTo(0, 700);
+	if (e.key === 't') scrollTo(0, 300);
+});
+</script>"""
+
+SHORT = """<!DOCTYPE html><meta charset="utf-8"><title>%(name)s</title><script>
+function say(what) {
+	console.log('%(name)s ' + what + ' ' + (history.state === null ? 'null' : history.state.p));
+}
+say('script');
+addEventListener('popstate', function () { say('popstate'); });
+addEventListener('pageshow', function (e) { if (e.persisted) say('shown'); });
+addEventListener('keydown', function (e) {
+	if (e.key === 's') history.pushState({ p: 'same' }, '');
+	if (e.key === 'n') location.href = 'b.html';
+	if (e.key === 'w') {
+		var end = Date.now() + 600;
+		while (Date.now() < end);
+		console.log('%(name)s done');
+	}
+});
+</script>"""
+
+OTHER = """<!DOCTYPE html><meta charset="utf-8"><title>other</title><script>
+function say(what) {
+	console.log('other ' + what + ' ' + (history.state === null ? 'null' : history.state.p));
+}
+say('script');
+addEventListener('popstate', function () { say('popstate'); });
+addEventListener('pageshow', function (e) { if (e.persisted) say('shown'); });
+addEventListener('keydown', function (e) {
+	if (e.key === 'b') history.back();
+	if (e.key === 'f') history.forward();
+});
+</script>"""
+
+def full(name, next='/second', tall=False):
+    return FULL % {'name': name, 'next': next, 'tall': tall, 'style': 'body { margin: 0; height: 6000px }' if tall else ''}
+
+# Each path's page, and whether it is sent with no-store.
+PAGES = {'/first': (full('first'), False), '/second': (full('second'), False),
+         '/nsfirst': (full('first'), True), '/nsboth': (full('first', '/nssecond'), True), '/nssecond': (full('second'), True),
+         '/turn': (full('first'), True), '/stay': (full('stay'), False), '/away': (full('first'), True),
+         '/tall': (full('tall', tall=True), True), '/other': (OTHER, False),
+         '/a.html': (SHORT % {'name': 'a'}, False), '/b.html': (SHORT % {'name': 'b'}, False)}
+visits = {}
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = self.path.split('?')[0]
+        visits[path] = visits.get(path, 0) + 1
+        location = None
+        if path == '/turn' and visits[path] > 1:
+            location = '/stay'
+        if path == '/away' and visits[path] > 1:
+            location = 'http://127.0.0.1:%d/other' % second.server_port
+        page, store = PAGES.get(path, ('', False))
+        body = page.encode()
+        if location is not None:
+            body = b''
+            self.send_response(302)
+            self.send_header('Location', location)
+        else:
+            self.send_response(200 if body else 404)
+        if store:
+            self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Type', 'text/html')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+second = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+threading.Thread(target=second.serve_forever, daemon=True).start()
+with open(sys.argv[1], 'w') as out:
+    out.write('%d\n' % server.server_port)
+server.serve_forever()
+PY
+
+# The server, stopped however the test ends; a new one forgets the visits.
+server=
+trap 'kill "$server" 2>/dev/null; wait "$server" 2>/dev/null' EXIT
+trap 'exit 1' HUP INT TERM
+start_server() {
+	: > "$work/port"
+	/usr/bin/python3 -I "$work/server.py" "$work/port" > "$work/server.log" 2>&1 &
+	server=$!
+	tries=0
+	while [ ! -s "$work/port" ] && [ "$tries" -lt 50 ]; do tries=$((tries + 1)); sleep 0.1; done
+	port=$(cat "$work/port")
+	[ -n "$port" ] || { echo "$name: FAIL (server)"; exit 1; }
+}
+restart_server() {
+	kill "$server" 2>/dev/null
+	wait "$server" 2>/dev/null
+	start_server
+}
+start_server
+
+failed=0
+timeout 120 "$work/view-test" "http://127.0.0.1:$port" > "$work/view.out" 2>&1 || failed=1
+cat "$work/view.out"
+
+# Gives a page keys, one after the other, and compares what the pages say with the lines expected, with a server that has
+# seen no visit (the second load of a redirected page is one).
+check() {
+	for mode in --async --threads; do
+		restart_server
+		timeout 60 "$browser" --run $mode --follow=9 --settle-ms=500 --width=480 --height=360 --key="$2" "http://127.0.0.1:$port${4:-/first}" > "$work/$1$mode.out" 2>&1 ||
+			{ echo "FAIL $1 $mode (exit)"; failed=1; }
+		printf '%s\n' "$3" | tr ',' '\n' > "$work/$1.expected"
+		if diff "$work/$1.expected" "$work/$1$mode.out"; then echo "PASS $1 $mode"; else echo "FAIL $1 $mode"; failed=1; fi
+	done
+}
+read1='first script null - 1'
+steps='first popstate one ?one 3,first popstate null - 3,first popstate one ?one 3'
+check keys p,q,alt+ArrowLeft,z,alt+ArrowLeft,z,alt+ArrowRight,z "$read1,$steps"
+check script p,q,b,z,b,z,f,z "$read1,$steps"
+# Past the first entry of the second page is the first page, and past its last is the second again.
+check across n,p,alt+ArrowLeft,z,alt+ArrowLeft,z,alt+ArrowRight,z,alt+ArrowRight,z "$read1,second script null - 2,second popstate null - 3,first shown null - 3,second shown null - 3,second popstate one ?one 3"
+# The page before is left at its last entry; there is nothing before its first.
+check before p,n,alt+ArrowLeft,z,alt+ArrowLeft,z,alt+ArrowLeft,z,alt+ArrowRight,z,alt+ArrowRight,z "$read1,second script null - 3,first shown one ?one 3,first popstate null - 3,first popstate one ?one 3,second shown null - 3"
+
+
+# A kept page left at its third entry is shown, then goes to the first.
+check go3_kept a,p,q,n,g,z,f,z "$read1,second script null - 4,first shown two ?two 4,first popstate zero - 4,first popstate one ?one 4"
+# A page not kept is loaded at the entry gone to, with that entry's URL and state.
+check go3 a,p,q,n,g,z,f,z "$read1,second script null - 4,first script zero - 4,first popstate one ?one 4" /nsfirst
+check go2 a,p,q,n,h,z,b,z,j,z "$read1,second script null - 4,first script one ?one 4,first popstate zero - 4,first popstate two ?two 4" /nsfirst
+check forward n,a,p,h,z,f,z,f,z "$read1,second script null - 2,first script null - 3,second script zero - 3,second popstate one ?one 3" /nsboth
+check hash x,y,n,g,z,f,z "$read1,first popstate null #x 2,first popstate null #y 3,second script null - 4,first script null - 4,first popstate null #x 4" /nsfirst
+# A load redirected to another origin is given nothing of the step's entries, and no state of the first origin's shows
+# there on the way forward and back again either.
+check away a,p,q,n,g,z,f,z,b,z "$read1,second script null - 4,other script null,second shown null - 2,other shown null" /away
+# A load redirected within the origin is where its step is, and the page kept for it comes back.
+check turn n,b,z,f,z,b,z "$read1,second script null - 2,stay script null - 2,second shown null - 2,stay shown null - 2" /turn
+# The scroll kept for a step is that of the entry the document was left at.
+check scroll_left s,p,t,n,b,z "tall script null - 1,y 0,second script null - 3,tall script one ?one 3,y 300" /tall
+check scroll_other s,p,t,n,h,z "tall script null - 1,y 0,second script null - 3,tall script null - 3,y 0" /tall
+
+if [ "$failed" -eq 0 ]; then echo "$name: PASS"; exit 0; fi
+echo "$name: FAIL"
+exit 1

@@ -242,6 +242,10 @@ struct shell_tab {
  * localStorage in the user's data directory (shell_instance; nothing is kept
  * when the directory cannot be used); it outlives the views.
  *
+ * history_back and history_forward are what the titlebar was told of the
+ * page's history last (whether Back and Forward can be pressed), so that it
+ * is told again when the page's entries change without its location.
+ *
  * The row of tabs (tabs.c), shown while the window has two tabs or more.
  *
  * Switching tabs: switching says a switch is under way, and switch_next is
@@ -267,6 +271,8 @@ struct shell_state {
 	struct shell_state *next;
 	unsigned id;
 	int stats_due;
+	int history_back;
+	int history_forward;
 	struct shell_tab *tab;
 	struct shell_tab *tabs;
 	unsigned tab_count;
@@ -409,6 +415,7 @@ struct shell_text {
 static void shell_show_state(struct shell_state *state);
 static void shell_show_titlebar(struct shell_state *state);
 static void shell_show_url(struct shell_state *state, int line);
+static void shell_follow_history(struct shell_state *state);
 static void shell_input(struct shell_state *state, const struct shell_event *event);
 static void shell_button(struct shell_state *state, const struct shell_event *event);
 static void shell_image(void *context, struct browser_view *view, int error, struct browser_image *image);
@@ -2246,8 +2253,10 @@ shell_window_after(
 		if (shell_touch_asking(&state->touch) != 0U)
 			state->touch_due = 0;
 		shell_text_input(state);
-		if (state->ready && state->tab->started)
+		if (state->ready && state->tab->started) {
 			shell_show_url(state, 1);
+			shell_follow_history(state);
+		}
 	}
 }
 
@@ -3030,11 +3039,31 @@ shell_show_titlebar(
 	/* The titlebar; a refusal is reported and the titlebar stays as it was. */
 	can_back = browser_view_can_go(tab->view, -1);
 	can_forward = browser_view_can_go(tab->view, 1);
+	state->history_back = can_back;
+	state->history_forward = can_forward;
 	error = shell_titlebar_show(&state->titlebar, can_back, can_forward, url);
 	if (error != 0) {
 		printf("ZBROWSER ERROR titlebar-state error=%d\n", error);
 		fflush(stdout);
 	}
+}
+
+/* Shows the titlebar again when what Back and Forward can do changed (a push may leave the location as it was). */
+static void
+shell_follow_history(
+	struct shell_state *state)
+{
+	int can_back;
+	int can_forward;
+
+	/* What the page's history lets the buttons do now. */
+	can_back = browser_view_can_go(state->tab->view, -1);
+	can_forward = browser_view_can_go(state->tab->view, 1);
+	if (can_back == state->history_back && can_forward == state->history_forward)
+		return;
+
+	/* The buttons are told. */
+	shell_show_titlebar(state);
 }
 
 /*

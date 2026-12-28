@@ -707,6 +707,8 @@ struct bind_window {
 	uint32_t history_before;
 	uint32_t history_after;
 	uint32_t history_own;
+	/* The current one of them, counted from 1 (0: none told, the first). */
+	uint32_t history_at;
 	int history_pushed;
 	int history_go;
 	/* What that navigation posts (NULL: it is not a POST), owned until the program takes the navigation. */

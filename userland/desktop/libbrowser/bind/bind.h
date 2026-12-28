@@ -1660,11 +1660,14 @@ int bind_navigation_pending(const struct bind_window *window);
  * A document loaded in place of another (a reload) is handed the other's entries, with their states: copy reads them
  * into a copy that points into neither window's heap (*copy NULL: the new document would start the same without them),
  * and adopt gives them to the new window before any of its scripts runs (traverse: it is a step of the history gone
- * to, not a reload; whole zero: only the current entry's scroll restoration mode).  The copy is the caller's, to release.
+ * to, not a reload; whole zero: only the current entry's scroll restoration mode; entry: the one among the document's
+ * own the new window is at, or -1 for the one it was copied at).  The copy is the caller's, to release; url and
+ * current tell the URL of one of its entries and whether it was the one the document was at.
  */
 struct bind_history_copy;
 void bind_window_set_history(struct bind_window *window, uint32_t before, uint32_t after);
 uint32_t bind_window_history_own(const struct bind_window *window);
+uint32_t bind_window_history_at(const struct bind_window *window);
 int bind_take_history_pushed(struct bind_window *window);
 int bind_take_history_go(struct bind_window *window);
 int bind_window_history_land(struct bind_window *window, uint32_t entry);
@@ -1672,7 +1675,9 @@ int bind_window_history_leave(struct bind_window *window);
 uint32_t bind_window_history_kept(struct bind_window *window);
 int bind_window_history_manual(struct bind_window *window);
 int bind_window_history_copy(struct bind_window *window, struct bind_history_copy **copy);
-int bind_window_history_adopt(struct bind_window *window, const struct bind_history_copy *copy, int traverse, int whole);
+int bind_window_history_adopt(struct bind_window *window, const struct bind_history_copy *copy, int traverse, int whole, int entry);
+const char *bind_history_copy_url(const struct bind_history_copy *copy, uint32_t entry);
+int bind_history_copy_current(const struct bind_history_copy *copy, uint32_t entry);
 void bind_history_copy_release(struct bind_history_copy *copy);
 int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted);
 /* Runs it as bind_run_script_source does, its text starting on line and in column (1-based) of its document. */
