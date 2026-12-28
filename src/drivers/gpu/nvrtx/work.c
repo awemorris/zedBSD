@@ -125,6 +125,9 @@
  */
 #define WORK_CLEAR_PITCH_IN_AT		28U
 
+/* How many invalid entries an unmap writes at a time (a page of them). */
+#define WORK_INVALID_ENTRIES		512U
+
 /* The channel number on the graphics runlist (the golden context 1, the scrubber 2, the compute launch 3). */
 #define WORK_CHID			4U
 
@@ -184,6 +187,9 @@
  * work that ends soon is seen as it ends.
  */
 #define WORK_SPIN_US			2000U
+
+/* Invalid entries (all zero), so an unmap needs no memory of its own. */
+static const uint8_t work_invalid_entries[WORK_INVALID_ENTRIES * 8U];
 
 static int work_arena(struct nvrtx_gpu *gpu);
 static int work_buffers(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel);
@@ -677,7 +683,10 @@ nvrtx_work_channel_free(
  * privileged nor read-only; stale translations are dropped before the
  * call returns.  Returns the address in *va, ENOSPC when the space is
  * full, EINVAL for a run not on page boundaries, or ENODEV before the
- * channel runs.
+ * channel runs.  Returns EBUSY when the entries were not wholly written or
+ * the drop did not end: the run may be reachable, so its addresses stay
+ * taken and its memory must stay taken too, until the GPU is started
+ * again.  After any other error the caller may give the memory back.
  */
 int
 nvrtx_work_map_vram(
@@ -718,7 +727,7 @@ nvrtx_work_map_vram(
 	if (error == 0) {
 		error = work_entries_write(gpu, address, entries, pages);
 		if (error != 0)
-			(void)nvrtx_heap_free(&work->va, address, size);
+			error = EBUSY;
 	}
 
 	/* A full space is told, the first few times, with what is left of it. */
@@ -789,7 +798,7 @@ nvrtx_work_map_system(
 	if (error == 0) {
 		error = work_entries_write(gpu, address, entries, count);
 		if (error != 0)
-			(void)nvrtx_heap_free(&work->va, address, size);
+			error = EBUSY;
 	}
 
 	mutex_unlock(&work->lock);
@@ -811,7 +820,9 @@ nvrtx_work_map_system(
  * The caller has made sure no submitted work still reads the run (its
  * fence has passed).  The entries are cleared and stale translations
  * dropped before the addresses can be handed out again.  Returns EIO when
- * the entries could not be cleared; the addresses then stay taken.
+ * the entries could not be cleared or the drop did not end: the addresses
+ * then stay taken, and the run's memory must stay taken too, until the GPU
+ * is started again.  Only a return of 0 lets the caller give it back.
  */
 int
 nvrtx_work_unmap(
@@ -820,8 +831,6 @@ nvrtx_work_unmap(
 	uint64_t size)
 {
 	struct nvrtx_work_state *work;
-	uint8_t *entries;
-	uint64_t pages;
 	int error;
 
 	work = &gpu->work;
@@ -830,22 +839,14 @@ nvrtx_work_unmap(
 	if (size == 0U || (size & 0xfffU) != 0U || (va & 0xfffU) != 0U)
 		return EINVAL;
 
-	/* Invalid entries for the run. */
-	pages = size / NVRTX_GSP_PAGE_SIZE;
-	entries = kern_calloc((size_t)pages, 8U);
-	if (entries == NULL)
-		return ENOMEM;
-
-	/* Clears the entries, then gives the addresses back. */
+	/* Clears the entries (no memory is needed for it), then gives the addresses back. */
 	mutex_lock(&work->lock);
 
-	error = work_entries_write(gpu, va, entries, pages);
+	error = work_entries_write(gpu, va, NULL, size / NVRTX_GSP_PAGE_SIZE);
 	if (error == 0)
 		(void)nvrtx_heap_free(&work->va, va, size);
 
 	mutex_unlock(&work->lock);
-
-	kern_free(entries);
 
 	/* Reports entries that could not be cleared. */
 	if (error != 0)
@@ -916,11 +917,11 @@ nvrtx_work_remap_vram(
  * does not run or has no copy object, or the clears are off, EINVAL for a
  * run not on page boundaries, or the error of a step before the fill was
  * submitted: the run was not written, and may be cleared another way.
- * EBUSY when the fill was submitted but its fence did not come: the GPU
- * may still write the run, which must then stay taken for good.  A
- * submission or a fill that failed turns the clears off for good, so the
- * CPU clears from then on; the recovery stops the channel when the GPU
- * reports the fill's error.
+ * EBUSY when the fill was submitted but its fence did not come, or the
+ * run may have stayed mapped: the GPU may still reach the run, which must
+ * then stay taken for good.  A submission, a fill, a map or an unmap that
+ * failed so turns the clears off for good, so the CPU clears from then on;
+ * the recovery stops the channel when the GPU reports the fill's error.
  */
 int
 nvrtx_work_clear(
@@ -964,6 +965,13 @@ nvrtx_work_clear(
 		return error;
 	page = push.dma.device_address;
 	error = nvrtx_work_map_system(gpu, &page, 1U, &push_va);
+	if (error == EBUSY) {
+		/* The page stays taken; the run was not mapped, and may be cleared another way. */
+		__atomic_store_n(&gpu->work.clear_off, 1, __ATOMIC_RELEASE);
+		return EIO;
+	}
+
+	/* A page that was not mapped goes back. */
 	if (error != 0) {
 		nvrtx_buffer_free(gpu, &push);
 		return error;
@@ -972,6 +980,8 @@ nvrtx_work_clear(
 	/* The run, at addresses of its own. */
 	error = nvrtx_work_map_vram(gpu, physical, size, &target);
 	if (error != 0) {
+		if (error == EBUSY)
+			__atomic_store_n(&gpu->work.clear_off, 1, __ATOMIC_RELEASE);
 		unmapped = nvrtx_work_unmap(gpu, push_va, NVRTX_GSP_PAGE_SIZE);
 		if (unmapped == 0)
 			nvrtx_buffer_free(gpu, &push);
@@ -1020,13 +1030,19 @@ nvrtx_work_clear(
 		nvrtx_stage_mark("vram clear: not submitted (%d); the CPU clears from now on", error);
 	}
 
-	/* The run's and the page's addresses back; the page goes once nothing maps it. */
-	(void)nvrtx_work_unmap(gpu, target, size);
+	/* The run's and the page's addresses back; each goes once nothing maps it. */
+	unmapped = nvrtx_work_unmap(gpu, target, size);
+	if (unmapped != 0) {
+		__atomic_store_n(&gpu->work.clear_off, 1, __ATOMIC_RELEASE);
+		error = EBUSY;
+	}
+
+	/* The page. */
 	unmapped = nvrtx_work_unmap(gpu, push_va, NVRTX_GSP_PAGE_SIZE);
 	if (unmapped == 0)
 		nvrtx_buffer_free(gpu, &push);
 
-	/* A submission that failed wrote nothing. */
+	/* A submission that failed wrote nothing; a run that stayed mapped stays taken. */
 	if (error != 0)
 		return error;
 
@@ -1480,8 +1496,8 @@ work_tables(
 		return error;
 	}
 
-	/* Hands out the rest of the range to the runs mapped for users. */
-	nvrtx_heap_init(&work->va, NVRTX_WORK_VA_USER, NVRTX_WORK_VA_BASE + NVRTX_WORK_VA_BYTES);
+	/* Hands out the rest of the range, below the shader units' memory windows, to the runs mapped for users. */
+	nvrtx_heap_init(&work->va, NVRTX_WORK_VA_USER, NVRTX_WORK_VA_TOP);
 
 	/* Succeeded: the tables are in the VRAM. */
 	nvrtx_stage_mark("work-channel page tables at %llx", (unsigned long long)(work->arena.vram + WORK_TABLES_AT));
@@ -2034,7 +2050,11 @@ work_map_entries(
 	return 0;
 }
 
-/* Writes a run of page entries into the tables and drops the stale translations. */
+/*
+ * Writes a run of page entries into the tables, or invalid ones without
+ * entries (NULL), and drops the stale translations.  Only a return of 0
+ * says that the GPU reaches the run as written and no longer as before.
+ */
 static int
 work_entries_write(
 	struct nvrtx_gpu *gpu,
@@ -2043,23 +2063,37 @@ work_entries_write(
 	uint64_t pages)
 {
 	struct nvrtx_work_state *work;
+	uint64_t tables;
+	uint64_t done;
+	uint64_t piece;
 	size_t offset;
 	int error;
 
 	work = &gpu->work;
+	tables = work->arena.vram + WORK_TABLES_AT;
 
 	/* The run's first entry; the rest follow it (the tables lie in page order). */
 	offset = nvrtx_mmu_gr_pte_offset(NVRTX_WORK_VA_BASE, NVRTX_WORK_VA_BYTES, va);
 	if (offset == 0U)
 		return EINVAL;
 
-	/* Writes the entries. */
-	error = nvrtx_vram_write(gpu, work->arena.vram + WORK_TABLES_AT + offset, entries, (size_t)pages * 8U);
+	/* Writes the entries, or the invalid ones in pieces. */
+	error = 0;
+	if (entries != NULL)
+		error = nvrtx_vram_write(gpu, tables + offset, entries, (size_t)pages * 8U);
+	for (done = 0U; error == 0 && entries == NULL && done < pages; done += piece) {
+		piece = pages - done;
+		if (piece > WORK_INVALID_ENTRIES)
+			piece = WORK_INVALID_ENTRIES;
+		error = nvrtx_vram_write(gpu, tables + offset + done * 8U, work_invalid_entries, (size_t)piece * 8U);
+	}
+
+	/* Reports entries that were not wholly written. */
 	if (error != 0)
 		return error;
 
 	/* Drops what the GPU may have kept of the old entries. */
-	error = nvrtx_flush_tlb(gpu, work->arena.vram + WORK_TABLES_AT);
+	error = nvrtx_flush_tlb(gpu, tables);
 	if (error != 0)
 		return error;
 

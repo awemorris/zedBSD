@@ -37,6 +37,9 @@
 /* How many reads of the clipboard a window has under way at once: a view asks for one at a time, and one it gives up is let go before the next. */
 #define SHELL_CLIPBOARD_READS	4U
 
+/* How many types a read asks the clipboard for at most: the ones the engine takes (clipboard.c's table). */
+#define SHELL_CLIPBOARD_TYPES	4U
+
 /* How many requests for a security key a window has at once: as many as libkeiland takes. */
 #define SHELL_KEYS_MAX		KL_SECURITY_KEY_OPERATIONS_MAX
 
@@ -869,15 +872,37 @@ struct shell_keys {
 	struct shell_key_request requests[SHELL_KEYS_MAX];
 };
 
+/* Where the paste of one type of a read is (clipboard.c). */
+enum shell_clipboard_state {
+	SHELL_CLIPBOARD_NONE,		/* not asked for, or it could not be started */
+	SHELL_CLIPBOARD_READING,	/* libkeiland's paste runs */
+	SHELL_CLIPBOARD_DONE		/* the paste is over, its data lent until it is let go */
+};
+
+/*
+ * The paste of one type of a read: the type (a constant of clipboard.c),
+ * libkeiland's number, and how it ended (0 with the data libkeiland lends
+ * until the paste is let go, else why).
+ */
+struct shell_clipboard_part {
+	const char *type;
+	int32_t number;
+	enum shell_clipboard_state state;
+	int error;
+	const void *data;
+	size_t length;
+};
+
 /*
  * One read of the clipboard under way (clipboard.c): the view that asked,
- * its request's number, and libkeiland's paste that carries it out.
+ * its request's number, and libkeiland's paste of each type that carries it
+ * out.  It is answered once every paste is over.
  */
 struct shell_clipboard_read {
 	int used;
 	uint64_t id;
-	int32_t number;
 	struct browser_view *view;
+	struct shell_clipboard_part parts[SHELL_CLIPBOARD_TYPES];
 };
 
 /*

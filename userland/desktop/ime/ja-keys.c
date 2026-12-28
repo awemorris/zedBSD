@@ -37,11 +37,15 @@
  * on: katakana turns back to hiragana a character at a time from the end,
  * and the letters go to capitals and to a capital first letter.
  *
+ * With nothing composed, or in a conversion nothing was typed into since,
+ * Ctrl+Backspace takes back the newest commit; with nothing composed and
+ * nothing to take back it goes on to the application.
+ *
  * The keys of ATOK that have no operation here are swallowed while something
  * is composed, so that they do not reach the application; any other key with
  * Ctrl, Alt or Super commits and goes on.  Modifier keys themselves do
- * nothing.  This file binds keys to the operations of ja-engine.c and
- * ja-edit.c and nothing else, so that another way of converting replaces it
+ * nothing.  This file binds keys to the operations of ja-engine.c,
+ * ja-edit.c and ja-undo.c and nothing else, so that another way of converting replaces it
  * alone.
  */
 
@@ -104,6 +108,7 @@ static const struct keys_discarded keys_discarded_table[] = {
 	{ IME_KEY_F12, 0, IME_MOD_CTRL | IME_MOD_SHIFT }
 };
 
+static void keys_act(struct ja_core *core, const struct ime_key *key, struct ime_output *out);
 static void keys_type(struct ja_core *core, const struct ime_key *key, struct ime_output *out);
 static bool keys_modifier(uint32_t code);
 static bool keys_control(const struct ime_key *key, struct ime_key *stands_for);
@@ -124,26 +129,59 @@ ja_keys_handle(
 	const struct ime_key *key,
 	struct ime_output *out)
 {
-	struct ime_key stands_for;
-	uint32_t held;
 	bool composing;
-	bool printable;
 	bool modifier;
-	bool taken;
-
-	composing = ja_core_composing(core);
 
 	/* A modifier key does nothing of its own; with nothing composed the application hears it. */
 	modifier = keys_modifier(key->code);
 	if (modifier) {
+		composing = ja_core_composing(core);
 		if (!composing)
 			out->pass_key = true;
 
 		return;
 	}
 
+	keys_act(core, key, out);
+
+	/* A key that goes on to the application may change its text: no commit can be taken back after it. */
+	if (out->pass_key)
+		ja_undo_discard(core);
+}
+
+/*
+ * Acts on a key that is not a modifier.
+ */
+static void
+keys_act(
+	struct ja_core *core,
+	const struct ime_key *key,
+	struct ime_output *out)
+{
+	struct ime_key stands_for;
+	uint32_t held;
+	bool composing;
+	bool printable;
+	bool taken;
+
+	composing = ja_core_composing(core);
+
 	/* The modifiers held, which choose the table. */
 	held = key->modifiers & (IME_MOD_SHIFT | IME_MOD_CTRL | IME_MOD_ALT | IME_MOD_SUPER);
+
+	/*
+	 * Ctrl+Backspace takes back the last commit, one for each press; with
+	 * nothing to take back it goes on only with nothing composed.
+	 */
+	if (held == IME_MOD_CTRL && key->code == IME_KEY_BACKSPACE) {
+		taken = ja_core_undo(core, out);
+		if (taken)
+			out->no_repeat = true;
+		if (!taken && !composing)
+			out->pass_key = true;
+
+		return;
+	}
 
 	/* Ctrl alone with one of its keys acts as the key it stands for. */
 	if (composing && held == IME_MOD_CTRL) {
@@ -316,10 +354,6 @@ keys_control(
 			break;
 		case IME_KEY_RIGHT:
 			code = KEYS_CODE_EDGE_LAST;
-			break;
-		case IME_KEY_BACKSPACE:
-			/* No operation here: the undo of a commit. */
-			code = 0;
 			break;
 		default:
 			return false;

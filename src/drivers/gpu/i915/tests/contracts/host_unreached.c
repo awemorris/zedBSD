@@ -19,6 +19,7 @@
 #include "contract.h"
 
 #include "../../memory.h"
+#include "../../worker.h"
 
 #include <drivers/generic/dma.h>
 #include <drivers/pci/pci.h>
@@ -299,6 +300,21 @@ kern_calloc(
 
 	/* Only the PPGTT construction allocates. */
 	host_unreached("kern_calloc");
+}
+
+/*
+ * Stands in for the worker's wait for an address space to stop running.
+ */
+int
+drv_i915_worker_vm_wait(
+	struct i915_device *device,
+	struct i915_ppgtt *vm)
+{
+	UNUSED_PARAMETER(device);
+	UNUSED_PARAMETER(vm);
+
+	/* Only an address space with a device waits, and these tests make none. */
+	host_unreached("drv_i915_worker_vm_wait");
 }
 
 /*

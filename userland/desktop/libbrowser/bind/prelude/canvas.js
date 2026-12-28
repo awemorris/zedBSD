@@ -2,7 +2,14 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- Canvas: width and height reflect the attributes (300 by 150 when absent or not a number); setting one starts the 2D context again; toDataURL and toBlob give the picture as a PNG
+  // The quality (0 to 100) a picture asked for as a type is made as a JPEG with, or undefined for every other type, which is made as a PNG.
+  // A quality that is no number from 0 to 1 counts as 0.92.
+  function jpegQuality(type, quality) {
+    if (STRING_TO_LOWER_CASE(type) !== 'image/jpeg') return undefined;
+    return typeof quality === 'number' && quality >= 0 && quality <= 1 ? (quality * 100 + 0.5) | 0 : 92;
+  }
+
+  // ---- Canvas: width and height reflect the attributes (300 by 150 when absent or not a number); setting one starts the 2D context again; toDataURL and toBlob give the picture as a PNG or a JPEG
   if (typeof g.HTMLCanvasElement === 'function') (function () {
     var P = g.HTMLCanvasElement.prototype;
     [['width', 300], ['height', 150]].forEach(function (d) {
@@ -22,17 +29,19 @@
     });
     var exports = {
       toDataURL: function toDataURL(type = undefined, quality) {
-        // Only PNG is made: any other type is PNG too. A canvas with no area, or none that can have pixels, gives the empty data URL.
-        var url = native.canvasEncode(this, 0);
+        // A type that is not image/jpeg gives a PNG. A canvas with no area, or none that can have pixels, gives the empty data URL.
+        var url = native.canvasEncode(this, 0, jpegQuality(type === undefined ? '' : `${type}`, quality));
         return url === undefined ? 'data:,' : url;
       },
       toBlob: function toBlob(callback, type = undefined, quality) {
         if (arguments.length < 1) throw new TypeError("Failed to execute 'toBlob' on 'HTMLCanvasElement': 1 argument required, but only 0 present.");
         if (typeof callback !== 'function') throw new TypeError("Failed to execute 'toBlob' on 'HTMLCanvasElement': The callback provided as parameter 1 is not a function.");
         // The picture is taken now; the callback comes in a task of its own, with a Blob (null when there was no picture).
-        var buffer = native.canvasEncode(this, 1);
+        var jpeg = jpegQuality(type === undefined ? '' : `${type}`, quality);
+        var buffer = native.canvasEncode(this, 1, jpeg);
+        var made = jpeg === undefined ? 'image/png' : 'image/jpeg';
         SET_TIMEOUT(function () {
-          callback(buffer === undefined ? null : new g.Blob([new Uint8Array(buffer)], { type: 'image/png' }));
+          callback(buffer === undefined ? null : new g.Blob([new Uint8Array(buffer)], { type: made }));
         }, 0);
       }
     };
@@ -40,14 +49,14 @@
       OBJECT_DEFINE_PROPERTY(P, name, { value: exports[name], writable: true, configurable: true, enumerable: true });
     });
   })();
-  // ---- OffscreenCanvas: convertToBlob gives the picture as a PNG Blob in a task of its own, and the handlers of the context's loss.
+  // ---- OffscreenCanvas: convertToBlob gives the picture as a PNG or JPEG Blob in a task of its own, and the handlers of the context's loss.
   if (typeof g.OffscreenCanvas === 'function') (function () {
     var P = g.OffscreenCanvas.prototype;
     // The getter of width, which throws for a value that is no OffscreenCanvas.
     var WIDTH = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(P, 'width').get);
     def(P, 'convertToBlob', { convertToBlob: function convertToBlob(options = undefined) {
-      var buffer, quality, type;
-      // Every error rejects the promise.  Only PNG is made: any other type is PNG too.
+      var buffer, quality, type, jpeg, made;
+      // Every error rejects the promise.  A type that is not image/jpeg gives a PNG; a JPEG asked for without a quality is made at the best one.
       try {
         WIDTH(this);
         if (options !== undefined && options !== null) {
@@ -58,10 +67,12 @@
           if (type !== undefined) type = `${type}`;
         }
         // The picture is taken now; the promise is resolved in a task of its own.
-        buffer = native.canvasEncode(this, 1);
+        jpeg = jpegQuality(type === undefined ? '' : type, quality === undefined ? 1 : quality);
+        buffer = native.canvasEncode(this, 1, jpeg);
+        made = jpeg === undefined ? 'image/png' : 'image/jpeg';
       } catch (e) { return PROMISE_REJECT(e); }
       return new SAFE_PROMISE(function (resolve) {
-        SET_TIMEOUT(function () { resolve(new g.Blob([new Uint8Array(buffer)], { type: 'image/png' })); }, 0);
+        SET_TIMEOUT(function () { resolve(new g.Blob([new Uint8Array(buffer)], { type: made })); }, 0);
       });
     } }.convertToBlob);
     handlerAttributes(g.OffscreenCanvas, ['contextlost', 'contextrestored']);

@@ -6065,6 +6065,10 @@ drv_gpu_spirv_chain_block(
 			return error;
 		}
 
+		/* A storage buffer's elements are whole words apart. */
+		if (record->ptr_kind == PTR_SSBO && (pointee->stride & 3U) != 0U)
+			return EINVAL;
+
 		/* Resolves a constant index before choosing between fixed and dynamic addressing. */
 		if (constant != 0) {
 			if (pointee->length != 0U &&
@@ -7575,6 +7579,10 @@ drv_gpu_spirv_storage_offset(
 	uint32_t emitted_scalar;
 	uint32_t constant;
 	uint32_t scaled;
+
+	/* A word starts on a four-byte boundary. */
+	if ((byte & 3U) != 0U)
+		parser->error = EINVAL;
 
 	/* The constant part. */
 	constant = drv_gpu_spirv_integer_constant(parser, byte);

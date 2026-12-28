@@ -18,8 +18,9 @@
  * holds a GPT disk image whose only partition is the UFS root, so the
  * kernel's root search finds the root as on any GPT disk.  The card is
  * published beside the ramdisk as well.  The Ethernet MAC the device tree
- * describes is published as en0.  Halting, rebooting and powering off go
- * through the hardware layer.
+ * describes is published as en0.  The PCI Express root port the device tree
+ * describes is brought up, and the drivers of the device below it are bound.
+ * Halting, rebooting and powering off go through the hardware layer.
  */
 
 #include <stddef.h>
@@ -40,6 +41,9 @@
 #endif
 #if CONFIG_DRIVER_MP1_ETHERNET
 #include <drivers/platform/mp1/mp1-ethernet.h>
+#endif
+#if CONFIG_DRIVER_MP1_PCIE
+#include <drivers/platform/mp1/mp1-pcie.h>
 #endif
 #include <kern/boot.h>
 #include <kern/disk.h>
@@ -120,6 +124,9 @@ static void attach_sd_card(void);
 #if CONFIG_DRIVER_MP1_ETHERNET
 static void attach_ethernet(void);
 #endif
+#if CONFIG_DRIVER_MP1_PCIE
+static void attach_pcie(void);
+#endif
 #if CONFIG_DRIVER_FDT_GHCI
 static void attach_gpu(void);
 #endif
@@ -191,6 +198,11 @@ kern_platform_init(
 	attach_ethernet();
 #endif
 
+#if CONFIG_DRIVER_MP1_PCIE
+	/* Brings up the PCI Express root port the device tree describes, after the disks. */
+	attach_pcie();
+#endif
+
 #if CONFIG_DRIVER_FDT_GHCI
 	/* Starts the GPU the device tree describes, after the disks. */
 	attach_gpu();
@@ -219,8 +231,8 @@ kern_platform_init(
 }
 
 /*
- * Finishes device discovery once interrupts are enabled: the board has no
- * device that waits for it.
+ * Finishes device discovery once interrupts are enabled: what waits behind
+ * the PCI Express root port's USB ports and NVMe controllers is found now.
  */
 void
 kern_platform_refresh_devices(
@@ -229,6 +241,11 @@ kern_platform_refresh_devices(
 {
 	UNUSED_PARAMETER(devices);
 	UNUSED_PARAMETER(count);
+
+#if CONFIG_DRIVER_MP1_PCIE
+	/* Looks behind the root port now that its interrupts arrive. */
+	drv_mp1_pcie_refresh();
+#endif
 }
 
 /*
@@ -239,6 +256,11 @@ kern_platform_input_init(
 	void)
 {
 	int error;
+
+#if CONFIG_DRIVER_MP1_PCIE
+	/* Lets the USB keyboards and mice type, with or without a UART. */
+	drv_mp1_pcie_input_ready();
+#endif
 
 	/* A board without a UART in its tree has no input. */
 	if (!uart_present)
@@ -590,6 +612,27 @@ attach_ethernet(
 
 	/* The driver logs every failure but a tree without the MAC. */
 	(void)drv_mp1_ethernet_attach(&tree, MP1_DMA_DEFAULT_COHERENT);
+}
+#endif
+
+#if CONFIG_DRIVER_MP1_PCIE
+/*
+ * Brings up the PCI Express root port the device tree describes and binds the
+ * drivers of the device below it.
+ *
+ * A tree without one says nothing, and the driver reports a root port that
+ * does not start.  The boot goes on either way.
+ */
+static void
+attach_pcie(
+	void)
+{
+	/* Without the tree there is no root port to find. */
+	if (!tree_open)
+		return;
+
+	/* The driver logs every failure but a tree without the root port. */
+	(void)drv_mp1_pcie_init(&tree, MP1_DMA_DEFAULT_COHERENT);
 }
 #endif
 

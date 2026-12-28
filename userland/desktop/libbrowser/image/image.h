@@ -89,6 +89,37 @@ struct img_area_span {
 	int uniform;
 };
 
+/* The kinds of a color ramp (struct img_ramp). */
+#define IMG_RAMP_NONE	0
+#define IMG_RAMP_LINEAR	1
+#define IMG_RAMP_RADIAL	2
+#define IMG_RAMP_CONIC	3
+
+/* The texels of a ramp's row, and the most rows of one. */
+#define IMG_RAMP_WIDTH		512
+#define IMG_RAMP_ROWS_MAX	256
+
+/*
+ * A gradient's color ramp, kept in a bitmap of IMG_RAMP_WIDTH by rows texels, and the geometry that gives a place
+ * on a drawn rectangle its texel (paint/gradient.c makes it).  A bitmap with kind IMG_RAMP_NONE is a picture.
+ *
+ * With p the place measured from origin (a fraction of the rectangle's width and height) times scale (the units
+ * p covers across the whole width and height), t is p.x + p.y (linear), the length of p (radial) or the turns of
+ * atan2(p.x, -p.y) less turn, folded into 0 to 1 (conic); u = t * factor + bias, clamped to 0 to 1 or, when
+ * repeating, folded into it, is where the ramp is read.  The ramp's texels run row after row, each row's first
+ * repeating the row before's last, so that a row read between its texels needs no other row.
+ */
+struct img_ramp {
+	int kind;
+	int repeating;
+	int rows;
+	float origin[2];
+	float scale[2];
+	float factor;
+	float bias;
+	float turn;
+};
+
 struct img_bitmap {
 	uint32_t *pixels;
 	struct img_hold *hold;
@@ -139,7 +170,29 @@ struct img_bitmap {
 	struct canvas_log *record;
 	/* What a canvas showed when the record was last taken for a frame, in place of pixels (NULL for any other; the hold keeps it). */
 	const struct canvas_frame *drawn;
+	/* Set (kind not IMG_RAMP_NONE) for a gradient's color ramp, which is read by its geometry and not stretched. */
+	struct img_ramp ramp;
 };
+
+/*
+ * Gives what places a ramp on a rectangle of pixels (its left, top, width and height, whole and uncut): the
+ * pixel of p's origin (place x and y) and what one pixel adds to p (place z and w), so that
+ * p = (pixel + 0.5 - (x, y)) * (z, w), the same steps in both renderers.
+ */
+static inline void
+img_ramp_place(
+	const struct img_ramp *ramp,
+	float left,
+	float top,
+	float width,
+	float height,
+	float *place)
+{
+	place[0] = left + ramp->origin[0] * width;
+	place[1] = top + ramp->origin[1] * height;
+	place[2] = ramp->scale[0] / width;
+	place[3] = ramp->scale[1] / height;
+}
 
 /* The size layout gives a picture: its natural size when it has one apart from its bitmap's. */
 static inline int
@@ -193,6 +246,7 @@ struct img_hold *img_hold_retain(const struct img_bitmap *bitmap);
 void img_hold_release(struct img_hold *hold);
 struct img_hold *img_hold_owned(void *owner, void (*release)(void *owner));
 int img_png_encode(const uint32_t *pixels, int width, int height, struct wb_buffer *out);
+int img_jpeg_encode(const uint32_t *pixels, int width, int height, int quality, struct wb_buffer *out);
 int img_decode_jpeg(const unsigned char *bytes, size_t length, struct img_bitmap *bitmap);
 int img_jpeg_orientation(const unsigned char *bytes, size_t length);
 int img_decode_png(const unsigned char *bytes, size_t length, struct img_bitmap *bitmap);

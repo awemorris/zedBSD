@@ -14,12 +14,22 @@
 
 #include <uapi/errno.h>
 
+/*
+ * The predicates of the storage accesses' ranges, P1 to P5: an access takes
+ * one by its place in the program, so that accesses near each other seldom
+ * wait for one another's.  P0 is the comparisons'.
+ */
+#define NVRTX_SM75_INSIDE_FIRST		1U
+#define NVRTX_SM75_INSIDE_COUNT		5U
+
+static int nvrtx_sm75_storage_inside(struct nvrtx_sm75_lowering *lowering, uint32_t slot, uint32_t offset, const uint32_t *condition, uint32_t dst, uint32_t *inside);
 static int nvrtx_sm75_storage_address(struct nvrtx_sm75_lowering *lowering, uint32_t slot, uint32_t offset, uint32_t *address);
 
 /*
  * Lowers a storage buffer access: the buffer's address from the root
- * constant buffer plus the byte offset, then a global load or store, under
- * P0 when the access is predicated; or the buffer's size.
+ * constant buffer plus the byte offset, then a global load or store where the
+ * word is inside the buffer (and the access's predicate holds): a load
+ * outside gives zero, a store is dropped; or the buffer's size.
  */
 int
 nvrtx_sm75_lower_storage(
@@ -28,9 +38,8 @@ nvrtx_sm75_lower_storage(
 	uint32_t dst)
 {
 	struct nvrtx_sm75_word word;
-	struct nvrtx_sm75_src a;
-	struct nvrtx_sm75_src zero;
 	struct nvrtx_sm75_src size;
+	const uint32_t *condition;
 	uint32_t slot;
 	uint32_t address;
 	uint32_t guard;
@@ -63,19 +72,14 @@ nvrtx_sm75_lower_storage(
 	if (error != 0)
 		return error;
 
-	/* P0 from the predicate of a predicated access. */
-	guard = NVRTX_SM75_PT;
+	/* The predicate of a predicated access, and where the word is inside the buffer. */
+	condition = NULL;
 	if (instruction->component != 0U) {
-		guard = instruction->src[1];
+		condition = &instruction->src[1];
 		if (instruction->op == DRV_GPU_IR_STORE_STORAGE)
-			guard = instruction->src[2];
-		a = nvrtx_sm75_value(lowering, guard);
-		zero = nvrtx_sm75_reg(NVRTX_SM75_RZ);
-		nvrtx_sm75_begin(&word);
-		nvrtx_sm75_isetp(&word, NVRTX_SM75_P0, NVRTX_SM75_ICMP_NE, 0, &a, &zero);
-		error = nvrtx_sm75_emit(lowering, &word, NVRTX_SM75_FIXED_PREDICATE);
-		guard = NVRTX_SM75_P0;
+			condition = &instruction->src[2];
 	}
+	error = nvrtx_sm75_storage_inside(lowering, slot, lowering->reg[instruction->src[0]], condition, dst, &guard);
 
 	/* The load or the store, guarded. */
 	if (error == 0) {
@@ -86,7 +90,7 @@ nvrtx_sm75_lower_storage(
 			nvrtx_sm75_stg(&word, address, lowering->reg[instruction->src[1]]);
 		}
 
-		/* PT, or P0 for a predicated access. */
+		/* Only inside the buffer. */
 		nvrtx_sm75_guard(&word, guard, 0);
 
 		/* A load writes a result; a store only reads its sources. */
@@ -112,7 +116,7 @@ nvrtx_sm75_lower_storage(
 /*
  * Lowers a load of a word of a uniform buffer read through the storage
  * table: the buffer's address (LDC.64 from its entry), then LDG at the
- * word's constant offset.
+ * word's constant offset; a word outside the buffer is zero.
  */
 int
 nvrtx_sm75_lower_uniform_load(
@@ -121,8 +125,10 @@ nvrtx_sm75_lower_uniform_load(
 	uint32_t dst)
 {
 	struct nvrtx_sm75_word word;
+	struct nvrtx_sm75_src offset;
 	uint32_t slot;
 	uint32_t base;
+	uint32_t inside;
 	int error;
 
 	/* The buffer's entry of the storage table. */
@@ -133,16 +139,27 @@ nvrtx_sm75_lower_uniform_load(
 	if (error != 0)
 		return error;
 
-	/* The address from the entry. */
+	/* Whether the word is inside the buffer, its offset in the pair for the comparison. */
+	offset = nvrtx_sm75_imm(instruction->immediate);
 	nvrtx_sm75_begin(&word);
-	nvrtx_sm75_ldc(&word, base, NVRTX_SM75_CB_ROOT, NVRTX_SM75_CB_STORAGE + slot * NVRTX_SM75_CB_STORAGE_ENTRY, 1);
-	error = nvrtx_sm75_emit(lowering, &word, NVRTX_SM75_VARIABLE_WRITE);
+	nvrtx_sm75_mov(&word, base, &offset);
+	error = nvrtx_sm75_emit(lowering, &word, NVRTX_SM75_FIXED);
+	if (error == 0)
+		error = nvrtx_sm75_storage_inside(lowering, slot, base, NULL, dst, &inside);
+
+	/* The address from the entry. */
+	if (error == 0) {
+		nvrtx_sm75_begin(&word);
+		nvrtx_sm75_ldc(&word, base, NVRTX_SM75_CB_ROOT, NVRTX_SM75_CB_STORAGE + slot * NVRTX_SM75_CB_STORAGE_ENTRY, 1);
+		error = nvrtx_sm75_emit(lowering, &word, NVRTX_SM75_VARIABLE_WRITE);
+	}
 
 	/* The word at its offset from it. */
 	if (error == 0) {
 		nvrtx_sm75_begin(&word);
 		nvrtx_sm75_ldg(&word, dst, base);
 		nvrtx_sm75_set(&word, NVRTX_SM75_MEM_OFFSET_LOW, NVRTX_SM75_MEM_OFFSET_BITS, instruction->immediate);
+		nvrtx_sm75_guard(&word, inside, 0);
 		error = nvrtx_sm75_emit(lowering, &word, NVRTX_SM75_VARIABLE_WRITE);
 	}
 
@@ -160,7 +177,8 @@ nvrtx_sm75_lower_uniform_load(
  * Lowers an atomic on a storage buffer word (its address from the table)
  * or on a shared memory word (its offset), returning the old value; a
  * subtraction adds the negated value, a compare and exchange writes src[1]
- * where the word equals src[2].  A predicated one runs under P0.
+ * where the word equals src[2].  A predicated one runs under its predicate;
+ * one outside its storage buffer writes nothing and returns zero.
  */
 int
 nvrtx_sm75_lower_atomic(
@@ -175,7 +193,8 @@ nvrtx_sm75_lower_atomic(
 	uint32_t data;
 	uint32_t negated;
 	uint32_t operation;
-	uint32_t predicate;
+	uint32_t guard;
+	const uint32_t *condition;
 	int is_signed;
 	int shared;
 	int error;
@@ -253,12 +272,21 @@ nvrtx_sm75_lower_atomic(
 		}
 	}
 
-	/* P0 from the predicate, which follows the values. */
-	if (error == 0 && instruction->component == DRV_GPU_IR_ATOMIC_PREDICATED) {
-		predicate = instruction->src[2];
+	/* The predicate, which follows the values. */
+	condition = NULL;
+	if (instruction->component == DRV_GPU_IR_ATOMIC_PREDICATED) {
+		condition = &instruction->src[2];
 		if (instruction->immediate == DRV_GPU_IR_ATOMIC_CMPXCHG)
-			predicate = instruction->src[3];
-		error = nvrtx_sm75_predicate(lowering, predicate);
+			condition = &instruction->src[3];
+	}
+
+	/* A storage buffer's word is also inside the buffer; P0 from the predicate for shared memory. */
+	guard = NVRTX_SM75_PT;
+	if (error == 0 && shared == 0) {
+		error = nvrtx_sm75_storage_inside(lowering, lowering->slot[instruction->location], lowering->reg[instruction->src[0]], condition, dst, &guard);
+	} else if (error == 0 && condition != NULL) {
+		error = nvrtx_sm75_predicate(lowering, *condition);
+		guard = NVRTX_SM75_P0;
 	}
 
 	/* The atomic. */
@@ -270,11 +298,8 @@ nvrtx_sm75_lower_atomic(
 			nvrtx_sm75_atomic(&word, shared, dst, address, data, operation, is_signed);
 		}
 
-		/* A predicated one runs under P0. */
-		if (instruction->component == DRV_GPU_IR_ATOMIC_PREDICATED)
-			nvrtx_sm75_guard(&word, NVRTX_SM75_P0, 0);
-
-		/* Appends the atomic. */
+		/* Appends the atomic, guarded. */
+		nvrtx_sm75_guard(&word, guard, 0);
 		error = nvrtx_sm75_emit(lowering, &word, NVRTX_SM75_VARIABLE_WRITE);
 	}
 
@@ -418,6 +443,68 @@ nvrtx_sm75_lower_sync(
 		return error;
 
 	/* Succeeded: the workgroup has met. */
+	return 0;
+}
+
+/*
+ * Sets the predicate an access of a word of the storage table's buffer runs
+ * under (*inside): the access's own condition (a Boolean value, NULL for
+ * none), and the word's byte offset (a register) below the buffer's size.
+ * Both are whole words, so a word that starts below the size ends by it.
+ * The access's result dst (RZ for none) is made zero for a word outside; where
+ * the condition does not hold it is left as it was.
+ */
+static int
+nvrtx_sm75_storage_inside(
+	struct nvrtx_sm75_lowering *lowering,
+	uint32_t slot,
+	uint32_t offset,
+	const uint32_t *condition,
+	uint32_t dst,
+	uint32_t *inside)
+{
+	struct nvrtx_sm75_word word;
+	struct nvrtx_sm75_src a;
+	struct nvrtx_sm75_src b;
+	struct nvrtx_sm75_src zero;
+	uint32_t guard;
+	int error;
+
+	/* The access's predicate, first from its condition. */
+	*inside = NVRTX_SM75_INSIDE_FIRST + lowering->index % NVRTX_SM75_INSIDE_COUNT;
+	zero = nvrtx_sm75_reg(NVRTX_SM75_RZ);
+	guard = NVRTX_SM75_PT;
+	if (condition != NULL) {
+		a = nvrtx_sm75_value(lowering, *condition);
+		nvrtx_sm75_begin(&word);
+		nvrtx_sm75_isetp(&word, *inside, NVRTX_SM75_ICMP_NE, 0, &a, &zero);
+		error = nvrtx_sm75_emit(lowering, &word, NVRTX_SM75_FIXED_PREDICATE);
+		if (error != 0)
+			return error;
+		guard = *inside;
+	}
+
+	/* The result of a word outside, which a load or an atomic inside replaces. */
+	if (dst != NVRTX_SM75_RZ) {
+		nvrtx_sm75_begin(&word);
+		nvrtx_sm75_mov(&word, dst, &zero);
+		nvrtx_sm75_guard(&word, guard, 0);
+		error = nvrtx_sm75_emit(lowering, &word, NVRTX_SM75_FIXED);
+		if (error != 0)
+			return error;
+	}
+
+	/* The offset below the size; where the condition does not hold the predicate stays false. */
+	a = nvrtx_sm75_reg(offset);
+	b = nvrtx_sm75_cb(NVRTX_SM75_CB_ROOT, NVRTX_SM75_CB_STORAGE + slot * NVRTX_SM75_CB_STORAGE_ENTRY + NVRTX_SM75_CB_STORAGE_SIZE);
+	nvrtx_sm75_begin(&word);
+	nvrtx_sm75_isetp(&word, *inside, NVRTX_SM75_ICMP_LT, 0, &a, &b);
+	nvrtx_sm75_guard(&word, guard, 0);
+	error = nvrtx_sm75_emit(lowering, &word, NVRTX_SM75_FIXED_PREDICATE);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the predicate says whether the access is made. */
 	return 0;
 }
 

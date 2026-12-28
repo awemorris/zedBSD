@@ -102,6 +102,9 @@ struct powervr_resource {
 	uintptr_t origin;
 	unsigned shareable;
 	unsigned deferred;
+	/* Of a destroyed handle: the session's last work at its destroy, after which nothing reads it. */
+	unsigned point_kind;
+	uint32_t point_value;
 };
 
 /*
@@ -381,10 +384,13 @@ struct powervr_job_note {
  * imports by identifier, and vk is the Vulkan executor's session (made
  * by the first command frame); both change only in the session's own
  * ioctls, which the GPU core serializes; so does deferred, the handles
- * destroyed while work was in flight, still mapped (render.c
- * resource_unmake).  So do targets, the render
- * targets and free lists made by the first render, and abandoned, set
- * once a submission ran out of time while the core may still run it.
+ * destroyed while work was in flight or the session isolated, still mapped
+ * (render.c resource_unmake), each until its completion point is reached.
+ * Closing, set once the core runs none of the session's work (its close
+ * after the firmware cleaned it up, or a reset), ends that wait.  So do
+ * targets, the render targets and free lists made by the first render, and
+ * abandoned, set once a submission ran out of time while the core may
+ * still run it.
  * The program windows' spaces change under the core's lock.
  */
 struct powervr_session {
@@ -420,6 +426,7 @@ struct powervr_session {
 	unsigned lost;
 	unsigned isolated;
 	unsigned retained;
+	unsigned closing;
 	struct powervr_resource *blobs;
 	struct powervr_resource *deferred;
 	struct powervr_resource *all;
@@ -592,7 +599,10 @@ struct powervr_switch_shaders {
  * and the pool of freed buffers kept with their uncached views for reuse
  * (pool, newest first, pool_bytes in all).
  * Kept holds buffers and sessions that may still be reached by the core
- * after a fault or an isolation, until a reset frees them.  Lost, under
+ * after a fault or an isolation, until a reset frees them.  Quarantine_due,
+ * under the queue lock, holds the error of a failed MMU flush that armed
+ * the faulted flag while the core's lock was held, until the rest of the
+ * quarantine has run.  Lost, under
  * the core's lock, says a restart failed and the firmware is gone.
  * Table_memory is where sessions' page tables come from.  Running,
  * service_done, timing_done and spare_done, under the queue lock, tell
@@ -612,6 +622,13 @@ struct powervr_render {
 	struct drv_gpu_device *device;
 	struct drv_gpu_ops ops;
 	struct powervr_gpu_memory table_memory;
+
+	/*
+	 * Held by the service around each pass and by a reset from end to end,
+	 * before the core's lock, so that no pass acts on the firmware a reset
+	 * replaces.
+	 */
+	struct mutex service_guard;
 	struct spinlock queue_lock;
 	struct wait_queue service;
 	struct wait_queue retired;
@@ -637,6 +654,7 @@ struct powervr_render {
 	struct powervr_buffer *spare;
 	uint32_t next_free_list;
 	unsigned faulted;
+	int quarantine_due;
 	unsigned lost;
 	unsigned running;
 	unsigned service_done;
@@ -772,16 +790,39 @@ int powervr_session_firmware_create(struct powervr_render *render, struct powerv
 
 /*
  * Returns a session's firmware records, tables and fixed area's pages;
- * the firmware no longer uses them.
+ * the firmware no longer uses them.  Reports a failed MMU flush, after
+ * which they all stay for the caller to keep until a reset.
  */
-void powervr_session_firmware_destroy(struct powervr_render *render, struct powervr_session *session);
+int powervr_session_firmware_destroy(struct powervr_render *render, struct powervr_session *session);
 
 /*
  * Returns a kept session's records and tables once the firmware that knew
  * them is gone, without touching their old places in its heap; the fixed
  * area's pages join the node's kept buffers, which the caller frees next.
+ * powervr_session_work_free goes before it: handles freed here stay on the
+ * session's lists, which that walks.
  */
 void powervr_session_firmware_discard(struct powervr_session *session);
+
+/*
+ * Drops the handles a kept session still held mapped, which nothing
+ * reaches any more (render.c).
+ */
+void powervr_resources_discard(struct powervr_session *session);
+
+/*
+ * Gives back what a session's work held, once the core runs none of it:
+ * its jobs' and transfers' memory, the Vulkan executor and the destroyed
+ * handles (render.c).  A second call finds nothing.  The core's lock is
+ * not held.
+ */
+void powervr_session_work_free(struct powervr_render *render, struct powervr_session *session);
+
+/*
+ * Unmaps the destroyed handles whose work has since ended, or all of them
+ * when force is set (the session is going; render.c).
+ */
+void powervr_resources_drain(struct powervr_session *session, int force);
 
 /*
  * Has the firmware clean up a session's context and waits for it,
@@ -840,6 +881,13 @@ void powervr_session_fail_pending(struct powervr_render *render, struct powervr_
  * keeps what the core may reach.  Idempotent.
  */
 void powervr_render_quarantine(struct powervr_render *render, int error);
+
+/*
+ * Has the core drop what its MMU cached of every table and reports
+ * whether the firmware did; when it did not, the device is in quarantine
+ * on return.  The core's lock is held.
+ */
+int powervr_render_mmu_flush(struct powervr_render *render);
 void powervr_render_refusal_log(struct powervr_render *render, const struct powervr_session *session, const char *where);
 
 /* The queue and recovery operations the node's table points at. */
@@ -973,11 +1021,13 @@ uint32_t powervr_session_next_cleanup(const struct powervr_session *session, uns
 void powervr_session_cleaned(struct powervr_session *session, unsigned which);
 
 /*
- * What a render's kicks leave to wait on: the timeline words and the
- * values its geometry and fragment write, and what the firmware had
- * reported of the free lists before it ran.
+ * What a render's kicks leave to wait on: whether the firmware has any of
+ * the render (also after an error, when the core may still run a part of
+ * it), the timeline words and the values its geometry and fragment write,
+ * and what the firmware had reported of the free lists before it ran.
  */
 struct powervr_render_marks {
+	unsigned sent;
 	uint32_t geometry_value;
 	uint32_t fragment_value;
 	struct powervr_list_marks lists;

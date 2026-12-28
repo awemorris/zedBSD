@@ -1239,6 +1239,8 @@ struct page {
 	/* The scroller the person moved last (an element or a frame's document, a root of the heap; NULL: none), whose position the painting shows over it until scroll_shown_due (the page's time; 0: none). */
 	struct dom_node *scroll_shown;
 	double scroll_shown_due;
+	/* The node the person pressed last (a root of the heap; NULL: none), which a key's scroll starts at while no element of its document has the focus. */
+	struct dom_node *scroll_from;
 	size_t autofocus_count;
 	int autofocus_done;
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
@@ -1364,6 +1366,11 @@ struct page {
 	 * again (what loaded since may have moved it), unless the scroll moved in between. */
 	int fragment_pending;
 	double fragment_y;
+	/* A reload of the document: the scroll it was left at (device pixels), put back once the document reaches that far,
+	 * or at its load. */
+	int restore_pending;
+	double restore_x;
+	double restore_y;
 	/* Set while the page is laid out for a rendering update (the position options that last fit are remembered then). */
 	int rendering;
 	/* Asks the embedder whether a round of timers should end early (NULL: never), and the settle that must not (while it runs). */
@@ -1957,6 +1964,7 @@ int page_editing_press_ends(struct page *page, int x, int y);
 struct dom_element *page_editing_host_of_node(const struct dom_node *node);
 int page_editing_selection(struct page *page, struct dom_element *host, struct wb_units *text, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset);
 int page_editing_cut(struct page *page, struct dom_element *host, int script);
+int page_editing_paste(struct page *page, struct dom_element *host, const struct wb_units *text);
 struct dom_element *page_editing_target_host(struct page *page, const struct dom_document *document);
 int page_editing_exec_delete(struct page *page, struct dom_element *host, int edit, int *done);
 int page_editing_exec_insert_text(struct page *page, struct dom_element *host, const struct wb_units *text, int *done);
@@ -2163,6 +2171,7 @@ int page_custom_style(void *context, struct dom_element *element, struct css_sty
 void page_box_index_release(struct page *page);
 void page_unskipped_release(struct page *page);
 void page_scroll_to(void *context, double x, double y);
+int page_scroll_restore(struct page *page, int last);
 void page_rendering(void *context);
 int page_layout_current(struct page *page);
 int page_textarea_wrapped_value(void *context, struct dom_element *element, struct wb_units *out, int *wrapped);
@@ -2478,6 +2487,19 @@ int page_svg_coverage(const struct page_svg_picture *picture, const struct page_
 void page_svg_picture_retain(struct page_svg_picture *picture);
 void page_svg_picture_release(struct page_svg_picture *picture);
 const struct dom_element *page_svg_hit(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, float x, float y);
+
+/*
+ * Where an element inside an svg is: the rectangle around it in the picture's pixels, its bounding box in its own user
+ * space (x, y, width, height) and the size of the viewport its percentage lengths are of.
+ */
+struct page_svg_place {
+	float rect[4];
+	float box[4];
+	float view[2];
+};
+
+int page_svg_place(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, const struct dom_element *element, struct page_svg_place *place);
+int page_svg_element_place(const struct layout_tree *tree, const struct dom_element *element, struct layout_rect *rect, const struct layout_box **svg_box, struct page_svg_place *place);
 struct dom_node *page_hit_svg(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 int page_hit_target(struct page *page, int x, int y, int make, struct dom_node **node, int *blank);
 struct dom_node *page_hit_list_box(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);

@@ -66,8 +66,8 @@ struct i915_render_session;
  * The GPU core owns it from open to close.  The address space is a separate
  * allocation so a quarantined session can hand it to the device at close
  * without allocating on a path that cannot fail.  The device mutex protects
- * the object lists and counters; the IRQ lock protects quarantined, stopping
- * and pending_requests.
+ * the object lists and counters; the IRQ lock protects quarantined, stopping,
+ * pending_requests and batches_pending.
  */
 struct i915_session {
 	/* The device the session was opened on. */
@@ -113,6 +113,13 @@ struct i915_session {
 	 * returned yet.  Drain and stop wait for it to reach zero.
 	 */
 	unsigned pending_requests;
+
+	/*
+	 * The batches submitted whose completion has not been delivered yet
+	 * (markers and reservations are not counted).  A resource destroy
+	 * waits for it to reach zero (drv_i915_worker_batches_wait()).
+	 */
+	unsigned batches_pending;
 };
 
 void drv_i915_session_bind_ops(struct drv_gpu_ops *ops);

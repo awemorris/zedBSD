@@ -24,8 +24,8 @@
  * quarantine when the firmware stops answering.  A reset restarts the
  * firmware from the image kept in memory and frees what was kept.
  *
- * Lock order: the core's lock, then the queue lock; the buffer guard is
- * never held with either.
+ * Lock order: the service guard, the core's lock, then the queue lock; the
+ * buffer guard is never held with the core's lock or the queue lock.
  */
 
 #include <stddef.h>
@@ -373,13 +373,17 @@ powervr_session_firmware_create(
 
 /*
  * Returns a session's firmware records and tables; the firmware no
- * longer uses them.
+ * longer uses them.  When the core did not drop what it cached of the
+ * tables, reports the error and leaves the records and the tables, which
+ * the caller keeps for the reset.
  */
-void
+int
 powervr_session_firmware_destroy(
 	struct powervr_render *render,
 	struct powervr_session *session)
 {
+	int error;
+
 	/* Diagnostics: the session's firmware records go, which the firmware must no longer name. */
 	if (POWERVR_DEBUG)
 		kern_logf("powervr: session context 0x%x memory context 0x%x goes (render lost %u, session lost %u)\n",
@@ -391,31 +395,42 @@ powervr_session_firmware_destroy(
 	powervr_transfer_context_destroy(render, session);
 	powervr_compute_switch_destroy(render, session, 0);
 
-	/* Returns the records, unmapping each from the firmware's processor. */
+	/* Has the core drop anything it cached of the tables before they go. */
 	mutex_lock(&render->core->lock);
 
-	destroy_records(render, session);
-
-	/* Has the core drop anything it cached of the tables before they go. */
+	error = 0;
 	if (session->mmu.catalogue.view != NULL && !render->lost)
-		(void)powervr_command_mmu_flush(render->core);
+		error = powervr_render_mmu_flush(render);
+	if (error != 0) {
+		mutex_unlock(&render->core->lock);
+		return error;
+	}
+
+	/* Returns the records, unmapping each from the firmware's processor. */
+	destroy_records(render, session);
 
 	mutex_unlock(&render->core->lock);
 
 	/* Returns the tables, then the fixed area's pages they named. */
 	powervr_gpu_mmu_fini(&session->mmu);
 	powervr_session_fixed_drop(render, session);
+
+	/* Succeeded: nothing of the session is left to return. */
+	return 0;
 }
 
 /*
- * Returns a kept session's records and tables once the firmware that knew
- * them is gone; the records' old places in the firmware's heap are not
- * touched.
+ * Returns a kept session's records and tables, and the handles it kept
+ * mapped, once the firmware that knew them is gone; the records' old
+ * places in the firmware's heap are not touched.
  */
 void
 powervr_session_firmware_discard(
 	struct powervr_session *session)
 {
+	/* The handles whose unmapping never came; the core reaches none of their pages now. */
+	powervr_resources_discard(session);
+
 	/* The render context, the render targets and free lists, then each record's run. */
 	powervr_render_context_discard(session);
 	powervr_transfer_context_discard(session);
@@ -578,6 +593,7 @@ powervr_session_kick_compute(
 {
 	uint32_t sync[2];
 	uint32_t bytes;
+	uint32_t write;
 	int error;
 
 	/* No kick on a device in quarantine or a session that is stopping, lost or abandoned. */
@@ -591,6 +607,9 @@ powervr_session_kick_compute(
 	if (error != 0)
 		return error;
 
+	/* Where the commands start, should the kick not be sent. */
+	write = session->compute.write;
+
 	/* The compute command, then the update of the timeline once it is done. */
 	client_put(&session->compute, POWERVR_CLIENT_COMPUTE, words * 4U, command, words);
 	sync[0] = powervr_object_address(&session->compute.timeline, 0);
@@ -599,8 +618,11 @@ powervr_session_kick_compute(
 
 	/* Tells the firmware the buffer grew. */
 	error = send_kick(render, session);
-	if (error != 0)
+	if (error != 0) {
+		/* Not sent: the next kick must not name these commands. */
+		session->compute.write = write;
 		return error;
+	}
 
 	/* Succeeded: the command is the firmware's. */
 	session->kicked = 1;
@@ -619,7 +641,9 @@ powervr_session_kick_compute(
  * between).  A fragment command that names no background after a
  * partial render takes the context's stand-in.  The waits hold the whole
  * render back (from its geometry on); the fragment waits only the 3D
- * (the partial render and the fragment).
+ * (the partial render and the fragment).  When only the first kick was
+ * sent the marks say so with the error, and the session is abandoned: the
+ * render's memory then stays with the core.
  *
  * Procedure referenced:
  * Linux v7.3 drivers/gpu/drm/imagination/pvr_queue.c (pvr_queue_run_job:
@@ -653,8 +677,13 @@ powervr_session_kick_render(
 	uint32_t command[POWERVR_COMMAND_WORDS];
 	uint32_t cleanup;
 	uint32_t bytes;
+	uint32_t geometry_write;
+	uint32_t fragment_write;
 	uint64_t trace_started;
 	int error;
+
+	/* The firmware has nothing of the render yet. */
+	marks->sent = 0;
 
 	/* When the kick began, for the job trace; one small job's firmware trace is marked to be dumped. */
 	trace_started = 0;
@@ -725,6 +754,10 @@ powervr_session_kick_render(
 	/* What the firmware reported of the free lists before, for the render's end to compare. */
 	list_marks(render, &marks->lists);
 
+	/* Where the commands start in both buffers, should the kick not be sent. */
+	geometry_write = context->geometry.write;
+	fragment_write = context->fragment.write;
+
 	/* The geometry and the partial render, then their combined kick. */
 	cleanup = powervr_target_cleanup_address(target, half);
 	commands_put(&context->geometry, sequence->geometry_commands, sequence->geometry_count);
@@ -739,14 +772,19 @@ powervr_session_kick_render(
 	partial_kick.wrap_mask = POWERVR_CLIENT_CCB_BYTES - 1U;
 	partial_kick.cleanup_count = 0;
 	error = powervr_kick_combined_command(&geometry_kick, &partial_kick, command);
-	if (error != 0)
+	if (error == 0)
+		error = send_command(render, command);
+	if (error != 0) {
+		/* Not sent: the next kick must not name these commands. */
+		context->geometry.write = geometry_write;
+		context->fragment.write = fragment_write;
 		return error;
+	}
 
-	error = send_command(render, command);
-	if (error != 0)
-		return error;
-
-	/* From here the firmware has the context's jobs. */
+	/* From here the firmware has the context's jobs, and the render's end is the fragment's value. */
+	marks->sent = 1;
+	marks->geometry_value = request.geometry_value;
+	marks->fragment_value = request.fragment_value;
 	context->kicked = 1;
 	context->geometry.submitted = request.geometry_value;
 	context->fragment.submitted = request.fragment_value - 1U;
@@ -758,17 +796,16 @@ powervr_session_kick_render(
 	fragment_kick.cleanups[0] = cleanup;
 	fragment_kick.cleanup_count = 1;
 	error = powervr_kick_command(&fragment_kick, command);
-	if (error != 0)
+	if (error == 0)
+		error = send_command(render, command);
+	if (error != 0) {
+		/* The geometry runs without a fragment, so nothing tells the render's end: the session takes no more work. */
+		session->abandoned = 1;
 		return error;
+	}
 
-	error = send_command(render, command);
-	if (error != 0)
-		return error;
-
-	/* The render is the firmware's; its end is the fragment's value. */
+	/* The render is the firmware's. */
 	context->fragment.submitted = request.fragment_value;
-	marks->geometry_value = request.geometry_value;
-	marks->fragment_value = request.fragment_value;
 
 	/* The job trace waits for it and times its parts; the marked job's firmware trace is dumped. */
 	if (POWERVR_JOB_TRACE) {
@@ -1223,11 +1260,18 @@ powervr_render_quarantine(
 	unsigned long enabled;
 	unsigned already;
 
-	/* Sets the flag once; from here no kick goes out and nothing the core may reach is freed. */
+	/*
+	 * Sets the flag once; from here no kick goes out and nothing the core
+	 * may reach is freed.  A failed MMU flush sets it first and leaves
+	 * the rest to this call, so that does not count as done.
+	 */
 	enabled = spin_lock_irqsave(&render->queue_lock);
 
-	already = render->faulted;
+	already = 0;
+	if (render->faulted && render->quarantine_due == 0)
+		already = 1;
 	render->faulted = 1;
+	render->quarantine_due = 0;
 
 	spin_unlock_irqrestore(&render->queue_lock, enabled);
 
@@ -1254,6 +1298,60 @@ powervr_render_quarantine(
 	}
 
 	mutex_unlock(&render->core->lock);
+}
+
+/*
+ * Has the core drop what its MMU cached of every table, and arms the
+ * device's quarantine when the firmware did not do it: from then on no
+ * buffer is freed until a reset.  A device already in quarantine answers
+ * EIO without asking the firmware, which may not answer.  The core's lock
+ * is held, so ending the sessions' callbacks is left to the service.
+ */
+int
+powervr_render_mmu_flush(
+	struct powervr_render *render)
+{
+	unsigned long enabled;
+	unsigned faulted;
+	unsigned first;
+	int error;
+
+	/* In quarantine nothing is freed, so there is nothing to wait for. */
+	enabled = spin_lock_irqsave(&render->queue_lock);
+
+	faulted = render->faulted;
+
+	spin_unlock_irqrestore(&render->queue_lock, enabled);
+
+	if (faulted)
+		return EIO;
+
+	/* Has the firmware drop the cached entries, and waits for it. */
+	error = powervr_command_mmu_flush(render->core);
+	if (error != 0) {
+		/* Stops every free and kick at once, and wakes the service for the rest. */
+		enabled = spin_lock_irqsave(&render->queue_lock);
+
+		first = 0;
+		if (!render->faulted) {
+			first = 1;
+			render->faulted = 1;
+			render->quarantine_due = error;
+			waitq_wake_all(&render->service);
+		}
+
+		spin_unlock_irqrestore(&render->queue_lock, enabled);
+
+		/* Says so the first time. */
+		if (first)
+			kern_logf("powervr: MMU flush failed (%d); nothing is freed until a reset\n", error);
+
+		/* The entries may still be cached. */
+		return error;
+	}
+
+	/* Succeeded: the core holds nothing stale of the tables. */
+	return 0;
 }
 
 /*
@@ -1924,12 +2022,26 @@ powervr_render_reset(
 {
 	struct powervr_render *render;
 	struct powervr_session *session;
+	struct powervr_session *kept;
 	struct powervr_buffer *buffer;
 	unsigned long enabled;
 	int error;
 
-	/* Restarts the firmware: it stops the processor, powers the core off and on, and boots it. */
+	/* No service pass runs beside the reset. */
 	render = device;
+	mutex_lock(&render->service_guard);
+
+	/*
+	 * Until the reset ends, nothing is asked of the firmware but its
+	 * restart, and every buffer let go is kept, to be freed at the end.
+	 */
+	enabled = spin_lock_irqsave(&render->queue_lock);
+
+	render->faulted = 1;
+
+	spin_unlock_irqrestore(&render->queue_lock, enabled);
+
+	/* Restarts the firmware: it stops the processor, powers the core off and on, and boots it. */
 	mutex_lock(&render->core->lock);
 
 	error = powervr_firmware_restart(render->core);
@@ -1938,27 +2050,46 @@ powervr_render_reset(
 		kern_logf("powervr: device lost: firmware restart failed (%d)\n", error);
 	}
 
-	/* The kept sessions' records belonged to the stopped firmware: their runs go, their old places with it. */
-	while (render->kept_sessions != NULL) {
-		session = render->kept_sessions;
-		render->kept_sessions = session->next;
-		powervr_session_firmware_discard(session);
-		kern_free(session);
-	}
+	/* The kept sessions leave the node's list, which only this reset frees. */
+	kept = render->kept_sessions;
+	render->kept_sessions = NULL;
 
 	mutex_unlock(&render->core->lock);
+
+	/*
+	 * Each kept session: its work's memory first, which walks the session's
+	 * handles, then its records and tables, which belonged to the stopped
+	 * firmware and take handles with them.
+	 */
+	while (kept != NULL) {
+		session = kept;
+		kept = session->next;
+		powervr_session_work_free(render, session);
+
+		mutex_lock(&render->core->lock);
+
+		powervr_session_firmware_discard(session);
+
+		mutex_unlock(&render->core->lock);
+
+		kern_free(session);
+	}
 
 	/* The kept buffers: nothing reaches them any more. */
 	enabled = spin_lock_irqsave(&render->queue_lock);
 
 	buffer = render->kept_buffers;
 	render->kept_buffers = NULL;
-	if (error == 0)
+	if (error == 0) {
 		render->faulted = 0;
+		render->quarantine_due = 0;
+	}
 
 	spin_unlock_irqrestore(&render->queue_lock, enabled);
 
 	powervr_buffers_free(buffer);
+
+	mutex_unlock(&render->service_guard);
 
 	/* The firmware did not come back; the device stays lost. */
 	if (error != 0) {
@@ -2710,7 +2841,11 @@ service_thread(
 		unwoken = 0;
 		if (error == ETIMEDOUT)
 			unwoken = 1;
+		mutex_lock(&render->service_guard);
+
 		busy = service_pass(render, clock_ticks(), unwoken);
+
+		mutex_unlock(&render->service_guard);
 	}
 }
 
@@ -2874,6 +3009,14 @@ service_pass(
 	/* A flush that failed: the cache's state is not known. */
 	if (flush_error != 0 && error == 0)
 		error = flush_error;
+
+	/* An MMU flush that failed armed the quarantine and left the rest to this pass. */
+	enabled = spin_lock_irqsave(&render->queue_lock);
+
+	if (error == 0)
+		error = render->quarantine_due;
+
+	spin_unlock_irqrestore(&render->queue_lock, enabled);
 
 	/* Sessions whose work made no progress: the core stops each (it lives while its callbacks are pending). */
 	for (index = 0; index < stalled_count; index++) {

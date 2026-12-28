@@ -53,11 +53,12 @@
  * - canvasText(context, kind, text, x, y, maxWidth): the text filled (kind 0)
  *   or stroked (kind 1) at the point; a maxWidth above 0 squeezes a wider
  *   text to it.
- * - canvasEncode(canvas, kind): the picture of a canvas element or an
- *   OffscreenCanvas as a PNG, a data: URL (kind 0) or an ArrayBuffer (kind
- *   1); undefined for an element with no area.  A canvas that may not be
- *   read throws a SecurityError; an OffscreenCanvas that was transferred, has
- *   no area or is too large for pixels throws too.
+ * - canvasEncode(canvas, kind, quality): the picture of a canvas element or
+ *   an OffscreenCanvas as a PNG (quality undefined) or a JPEG (quality 0 to
+ *   100), a data: URL (kind 0) or an ArrayBuffer (kind 1); undefined for an
+ *   element with no area.  A canvas that may not be read throws a
+ *   SecurityError; an OffscreenCanvas that was transferred, has no area or is
+ *   too large for pixels throws too.
  * - canvasOp(context, operation, numbers...): one of the drawing state's
  *   and path's operations (the CANVAS_OP_ values), with the numbers the
  *   prelude has already converted and checked.
@@ -282,8 +283,9 @@ static int canvas_picture_source_of(vm_value value, struct canvas_picture_source
 static int canvas_draw_source(struct vm_realm *realm, const struct canvas_picture_source *source, const char *call, const struct img_bitmap **bitmap, unsigned *flags, int *skip);
 static int canvas_draw_offscreen(struct vm_realm *realm, struct canvas_offscreen *offscreen, const char *call, const struct img_bitmap **bitmap, unsigned *flags, int *skip);
 static int canvas_context_make(struct vm_realm *realm, struct dom_element *element, struct canvas_offscreen *offscreen, int alpha, int frequently, struct vm_object **made);
-static int canvas_encode_offscreen(struct vm_realm *realm, struct canvas_offscreen *offscreen, double kind, vm_value *result);
-static int canvas_encode_picture(struct vm_realm *realm, struct canvas_context *context, int width, int height, double kind, vm_value *result);
+static int canvas_encode_quality(struct vm_realm *realm, vm_value value, int *quality);
+static int canvas_encode_offscreen(struct vm_realm *realm, struct canvas_offscreen *offscreen, double kind, int quality, vm_value *result);
+static int canvas_encode_picture(struct vm_realm *realm, struct canvas_context *context, int width, int height, double kind, int quality, vm_value *result);
 static int canvas_offscreen_side(uint64_t size);
 static int canvas_context_style(struct vm_realm *realm, const struct canvas_context *context, struct css_style *style);
 static int canvas_computed_style(struct vm_realm *realm, struct dom_element *element, struct css_style *style);
@@ -329,7 +331,7 @@ static const struct canvas_native canvas_natives[] = {
 	{ "canvasAttributes", 1, canvas_native_attributes },
 	{ "canvasMeasure", 3, canvas_native_measure },
 	{ "canvasText", 6, canvas_native_text },
-	{ "canvasEncode", 2, canvas_native_encode },
+	{ "canvasEncode", 3, canvas_native_encode },
 	{ "canvasOp", 14, canvas_native_op },
 	{ "canvasPatternMatrix", 7, canvas_native_pattern_matrix },
 	{ "canvasIsPath", 1, canvas_native_is_path },
@@ -3919,11 +3921,12 @@ canvas_native_measure(
 }
 
 /*
- * Encodes the picture of a canvas element or an OffscreenCanvas as a PNG
- * (canvasEncode(canvas, kind)): a "data:image/png;base64," string for kind 0,
- * an ArrayBuffer for kind 1.  An element with no area, or one too large to
- * have pixels, gives undefined.  A canvas that something of another origin
- * was drawn on throws a SecurityError.
+ * Encodes the picture of a canvas element or an OffscreenCanvas as a PNG or a
+ * JPEG (canvasEncode(canvas, kind, quality), a PNG when the quality is
+ * undefined): a "data:" URL string for kind 0, an ArrayBuffer for kind 1.
+ * An element with no area, or one too large to have pixels, gives undefined.
+ * A canvas that something of another origin was drawn on throws a
+ * SecurityError.
  */
 static int
 canvas_native_encode(
@@ -3940,19 +3943,25 @@ canvas_native_encode(
 	double kind;
 	int width;
 	int height;
+	int quality;
 	int note;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
-	/* An OffscreenCanvas, which fails otherwise than an element. */
+	/* The format asked for, which both kinds of canvas are read the same way. */
 	*result = VM_VALUE_UNDEFINED;
+	status = canvas_encode_quality(realm, js_argument(args, count, 2), &quality);
+	if (status != 0)
+		return status;
+
+	/* An OffscreenCanvas, which fails otherwise than an element. */
 	offscreen = bind_canvas_offscreen_of(js_argument(args, count, 0));
 	if (offscreen != NULL) {
 		status = vm_to_number(realm, js_argument(args, count, 1), &kind);
 		if (status != 0)
 			return status;
-		status = canvas_encode_offscreen(realm, offscreen, kind, result);
+		status = canvas_encode_offscreen(realm, offscreen, kind, quality, result);
 		if (status != 0)
 			return status;
 		return 0;
@@ -3994,9 +4003,42 @@ canvas_native_encode(
 		return 0;
 
 	/* The picture. */
-	status = canvas_encode_picture(realm, context, width, height, kind, result);
+	status = canvas_encode_picture(realm, context, width, height, kind, quality, result);
 	if (status != 0)
 		return status;
+	return 0;
+}
+
+/*
+ * The quality of the JPEG asked for, from 0 to 100, or -1 for a PNG (the
+ * value is undefined).
+ */
+static int
+canvas_encode_quality(
+	struct vm_realm *realm,
+	vm_value value,
+	int *quality)
+{
+	double number;
+	int status;
+
+	/* No quality is a PNG. */
+	*quality = -1;
+	if (value == VM_VALUE_UNDEFINED)
+		return 0;
+
+	/* The prelude gives a whole number on the scale; another is brought onto it. */
+	status = vm_to_number(realm, value, &number);
+	if (status != 0)
+		return status;
+	if (!(number >= 0.0)) {
+		*quality = 0;
+	} else if (number > 100.0) {
+		*quality = 100;
+	} else {
+		*quality = (int)number;
+	}
+
 	return 0;
 }
 
@@ -4011,6 +4053,7 @@ canvas_encode_offscreen(
 	struct vm_realm *realm,
 	struct canvas_offscreen *offscreen,
 	double kind,
+	int quality,
 	vm_value *result)
 {
 	struct canvas_context *context;
@@ -4046,16 +4089,17 @@ canvas_encode_offscreen(
 	}
 
 	/* The picture. */
-	status = canvas_encode_picture(realm, context, width, height, kind, result);
+	status = canvas_encode_picture(realm, context, width, height, kind, quality, result);
 	if (status != 0)
 		return status;
 	return 0;
 }
 
 /*
- * Encodes a picture of width by height as a PNG: a context's pixels, or a
- * transparent picture for a canvas without a context or one nothing was
- * drawn on; a data: URL for kind 0, an ArrayBuffer for kind 1.
+ * Encodes a picture of width by height as a PNG (quality -1) or a JPEG (0 to
+ * 100): a context's pixels, or a transparent picture for a canvas without a
+ * context or one nothing was drawn on; a data: URL for kind 0, an
+ * ArrayBuffer for kind 1.
  */
 static int
 canvas_encode_picture(
@@ -4064,10 +4108,12 @@ canvas_encode_picture(
 	int width,
 	int height,
 	double kind,
+	int quality,
 	vm_value *result)
 {
-	struct wb_buffer png;
+	struct wb_buffer picture;
 	struct wb_buffer text;
+	const char *prefix;
 	const uint32_t *pixels;
 	size_t bytes;
 	int status;
@@ -4083,26 +4129,33 @@ canvas_encode_picture(
 	}
 	if (context != NULL && context->surface.bitmap.pixels != NULL && context->surface.bitmap.width == width && context->surface.bitmap.height == height)
 		pixels = context->surface.bitmap.pixels;
-	wb_buffer_init(&png);
-	status = img_png_encode(pixels, width, height, &png);
+	/* The file in the format asked for. */
+	wb_buffer_init(&picture);
+	if (quality < 0) {
+		status = img_png_encode(pixels, width, height, &picture);
+		prefix = "data:image/png;base64,";
+	} else {
+		status = img_jpeg_encode(pixels, width, height, quality, &picture);
+		prefix = "data:image/jpeg;base64,";
+	}
 	if (status != 0) {
-		wb_buffer_release(&png);
+		wb_buffer_release(&picture);
 		return status;
 	}
 
 	/* An ArrayBuffer of the bytes. */
 	if (kind == 1.0) {
-		status = js_typed_buffer_from(realm, png.data, png.length, result);
-		wb_buffer_release(&png);
+		status = js_typed_buffer_from(realm, picture.data, picture.length, result);
+		wb_buffer_release(&picture);
 		return status;
 	}
 
 	/* A data: URL of them. */
 	wb_buffer_init(&text);
-	status = wb_buffer_append_string(&text, "data:image/png;base64,");
+	status = wb_buffer_append_string(&text, prefix);
 	if (status == 0)
-		status = canvas_base64(&text, png.data, png.length);
-	wb_buffer_release(&png);
+		status = canvas_base64(&text, picture.data, picture.length);
+	wb_buffer_release(&picture);
 	if (status == 0)
 		status = bind_string(realm, wb_buffer_string(&text), result);
 	wb_buffer_release(&text);

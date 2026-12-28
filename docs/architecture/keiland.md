@@ -262,19 +262,26 @@ the comment in [keiland_window.h](../../include/libc/keiland/keiland_window.h):
 
 - `kl_window_copy_items` makes items of a type the clipboard and returns
   whether it did; a copy that fails leaves the last one (on Windows, a failure
-  after the clipboard was emptied leaves it empty). Only `text/plain` is
-  offered. `KL_COPY_SECRET` asks the clipboard's history not to keep the
-  copy, where the system can be asked: on Wayland the source also offers the
-  password managers' type `x-kde-passwordManagerHint` (whose data is the word
-  `secret`, never the text), which Keiland's history honours and other
-  compositors pass over; the Windows layer marks the copy, and fails it where
-  it cannot; the Android layer does not ask yet.
-- `kl_window_paste_start` gives the paste a number. Its end is a
-  `KL_WINDOW_PASTE` input (the number and 0 or an `errno` value) that a later
-  dispatch queues, never the call itself, and that is kept until the input
-  queue has room. `kl_window_paste_data` lends the bytes until
-  `kl_window_paste_end`, which also gives up a paste under way and takes its
-  input out of the queue.
+  after the clipboard was emptied leaves it empty). On Wayland every item is
+  offered under its own type (`KL_VERSION` 130): the first `text/plain` is the
+  text (offered as `text/plain;charset=utf-8` and `text/plain`, which
+  `kl_window_paste` and the drag's text use), and up to eight other types
+  beside it; a copy may have no text. A type that is empty or longer than 255
+  bytes, `text/plain;charset=utf-8` and the secret hint's name are left out.
+  Windows and Android offer `text/plain` only. `KL_COPY_SECRET` asks the
+  clipboard's history not to keep the copy, where the system can be asked: on
+  Wayland the source also offers the password managers' type
+  `x-kde-passwordManagerHint` (whose data is the word `secret`, never the
+  text), which Keiland's history honours and other compositors pass over; the
+  Windows layer marks the copy, and fails it where it cannot; the Android
+  layer does not ask yet.
+- `kl_window_paste_start` gives the paste a number; on Wayland the clipboard
+  is asked for any type it offers, by name (the primary selection, and Windows
+  and Android, for `text/plain` only). Its end is a `KL_WINDOW_PASTE` input
+  (the number and 0 or an `errno` value) that a later dispatch queues, never
+  the call itself, and that is kept until the input queue has room.
+  `kl_window_paste_data` lends the bytes until `kl_window_paste_end`, which
+  also gives up a paste under way and takes its input out of the queue.
 - The data comes whole or not at all: longer than the caller's limit is
   `EFBIG`; an owner that sends nothing for a second, or takes longer than
   ten, is `ETIMEDOUT` (on Windows a paste has one second from its start). A
@@ -310,10 +317,18 @@ keys of the clipboard do nothing and scripts are refused.
 The Browser App's callback is
 [shell/clipboard.c](../../userland/desktop/browser/shell/clipboard.c). It
 answers a write from inside the callback with what `kl_window_copy_items`
-returns, and answers a read when the paste's `KL_WINDOW_PASTE` input comes.
-A read the view cancels, and every read of a window that closes, lets its
-paste go without an answer.
+returns (which offers every item the engine wrote). A read starts a paste for
+each type the engine names among `text/html`, `image/png`,
+`application/x-keiland-web-data` and `text/plain` that the clipboard offers,
+and is answered once all their `KL_WINDOW_PASTE` inputs came, with what came;
+a type that failed is left out, and with none the error is `text/plain`'s,
+else the first type's. A read the view cancels, and every read of a window
+that closes, lets its pastes go without an answer.
 
+- **Where a paste goes**: into the focused text control or editing host; with
+  neither, the clipboard is read only when the page listens for `paste`. An
+  editing host takes it as one edit (one `beforeinput` and one `input`, both
+  `insertFromPaste`), each line becoming a paragraph.
 - **Layers**: [view/clipboard.c](../../userland/desktop/libbrowser/view/clipboard.c)
   has the keys, the requests, the time they may take and the input held
   meanwhile; `page/clipboard.c` the focused document and its text control;
@@ -765,6 +780,18 @@ environment variable `LIBVULKAN_COMPAT_WSI` can force the choice: `shm` or
 compositor builds for Linux and FreeBSD, where the compositor offers
 `zwp_linux_dmabuf_v1` and a hardware GPU keeps to the DMA-BUF path.
 
+## Text of other scripts
+
+Armenian, Georgian (Mkhedruli, Mtavruli, Asomtavruli and Nuskhuri), Ethiopic,
+Lao and Thaana are drawn with the desktop's Noto Sans of each
+(`keiland-armenian.ttf`, `keiland-georgian.ttf`, `keiland-ethiopic.ttf`,
+`keiland-lao.ttf`, `keiland-thaana.ttf`), looked in after every other font by
+libtruetype's script table. None of them is shaped and GPOS is not read: a
+mark stands where its glyph's outline puts it, so a tone mark over a Lao vowel
+mark overlaps it, and the Lao font stays at 2.002, whose marks are drawn so.
+Thaana runs from the right; in the browser its vowel marks stand at their
+consonant's left edge as the Arabic ones do (libbrowser `paint/list.c`).
+
 ## Text of Indic and Arabic scripts
 
 Devanagari and Bengali text is drawn with the desktop's Noto Sans Devanagari
@@ -1087,6 +1114,25 @@ not reach the application, nor do its repeats and its release. Any other
 hardware key confirms the reading and then acts. While the input method
 composes, the flick panel's keys go through it like the others', so its Enter
 confirms and its delete key shortens the composition.
+
+The hardware keys of the Japanese input method follow the operations of ATOK.
+Taking the last commit back (Ctrl+Backspace) depends on the surrounding text:
+the input method deletes what it committed only when the application says that
+it stands before the cursor, with no selection, and otherwise leaves the key to
+the application. So an application tells the text before the cursor, without
+what is being composed and never for a secret field, and tells none when it
+does not know it. libkeiland's widgets tell the field's text, Text Editor the
+cursor's line, the browser the page's field and the compositor its own fields.
+The terminal tells the commits made in a row, and only while nothing was typed
+or pasted after them, because it does not know the shell's line.
+
+A commit or a deletion from the input method is answered: after its field has
+taken it, the application tells the text once more, even when it did not change
+(a full field, for one, takes nothing), so that the input method does not go on
+from a text it only expects. A commit longer than one text event carries (255
+bytes in libkeiland) reaches the field as several texts cut between characters,
+all of them queued or none. The browser tells the page's text once the page has
+taken the commit.
 
 ### Secret fields
 

@@ -175,6 +175,8 @@ struct view_snapshot {
 	int purpose;
 	unsigned hints;
 	uint64_t scroll_done;
+	/* The program's commits the script thread has run (the text input's context is of the state after them). */
+	uint64_t commits_done;
 	struct view_touch_answer touch_answers[VIEW_TOUCH_ANSWERS];
 	unsigned touch_answer_next;
 	int touch_actions_used;

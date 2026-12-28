@@ -74,7 +74,7 @@
  * system opens has a place among them, so that no system reads such a file
  * again.
  */
-#define FONT_FILES		24U
+#define FONT_FILES		32U
 _Static_assert((unsigned)TEXT_PATHS <= FONT_FILES, "every default path has a place among the kept files");
 
 /*

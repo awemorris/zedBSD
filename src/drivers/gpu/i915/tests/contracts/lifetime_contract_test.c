@@ -1,0 +1,968 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The lifetime of the memory a session's requests use, checked on the host.
+ *
+ * Runs the real request worker, session, resource, command, job, request
+ * queue, memory and page table sources over an engine that walks the page
+ * tables of the request it runs (lifetime_host.c).  It checks that a page
+ * taken out of an address space goes back to the page manager only when the
+ * engine can no longer use it: after the running and queued requests end,
+ * after an engine reset, and never when no reset ended the engine's access.
+ * It also checks that nothing waits for work it need not wait for.
+ *
+ * Every case builds a new device and serves it from a thread of its own;
+ * the engine ends a request only when the case allows it, so no case
+ * depends on how long anything takes.
+ */
+
+#include "contract.h"
+#include "lifetime_host.h"
+
+#include "../../command.h"
+#include "../../i915.h"
+#include "../../job.h"
+#include "../../memory.h"
+#include "../../ppgtt.h"
+#include "../../request-queue.h"
+#include "../../resource.h"
+#include "../../session.h"
+#include "../../worker.h"
+
+#include <drivers/gpu/gpu.h>
+#include <drivers/gpu/gpu-share.h>
+
+#include <errno.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+/* The bytes of an ordinary object, and of one whose pages need two leaf tables. */
+#define SMALL_BYTES		8192U
+#define LARGE_BYTES		(4U * 1024U * 1024U)
+
+/* The timeline that names the render engine. */
+#define RENDER_TIMELINE		I915_TIMELINE_RCS0
+
+/* How many devices and sessions the cases keep, so that nothing is lost track of. */
+#define KEPT			256U
+
+/* The dword that ends a batch. */
+#define BATCH_END		0x05000000U
+
+/* One completion the core is owed. */
+struct completion {
+	int delivered;
+	int error;
+};
+
+/* One device, its node operations and the thread that serves it. */
+struct world {
+	struct i915_device *device;
+	struct drv_gpu_ops ops;
+	pthread_t server;
+};
+
+/* One call a probe makes. */
+struct call {
+	struct world *world;
+	struct i915_session *session;
+	void *object;
+	void *second;
+	int error;
+};
+
+/* The engines the worker finds. */
+static struct i915_engine_info render_info;
+static struct i915_engine_info video_info;
+
+/* What is kept reachable to the end. */
+static struct i915_device *devices[KEPT];
+static struct i915_session *sessions[KEPT];
+static unsigned device_count;
+static unsigned session_count;
+
+/* The completions of every case, never freed: a request may deliver late. */
+static struct completion completions[KEPT];
+static unsigned completion_count;
+
+/* The case being run, for the report of a hung test. */
+static const char *current_case = "start";
+
+void
+drv_gpu_complete(
+	struct drv_gpu_completion *completion,
+	int error)
+{
+	struct completion *record;
+
+	record = (struct completion *)(void *)completion;
+	__atomic_store_n(&record->error, error, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&record->delivered, 1, __ATOMIC_SEQ_CST);
+}
+
+/* A hung case ends the program with its name. */
+static void
+timed_out(
+	int signal_number)
+{
+	(void)signal_number;
+	printf("FAIL: the case \"%s\" did not end\n", current_case);
+	fflush(stdout);
+	_exit(1);
+}
+
+/* The thread that serves a device. */
+static void *
+serve_main(
+	void *argument)
+{
+	(void)drv_i915_worker_serve(argument);
+	return NULL;
+}
+
+/* Starts a case on a new device with a serving worker. */
+static void
+world_start(
+	struct world *world,
+	const char *name)
+{
+	struct i915_device *device;
+	unsigned index;
+	int error;
+
+	current_case = name;
+	contract_section(name);
+	alarm(30U);
+
+	lifetime_pool_reset();
+	lifetime_engine_reset_state();
+
+	device = calloc(1U, sizeof(*device));
+	if (device == NULL || device_count == KEPT)
+		abort();
+	devices[device_count++] = device;
+
+	for (index = 0U; index < I915_ENGINE_COUNT; index++) {
+		device->engines[index].device = device;
+		device->engines[index].index = index;
+		device->engines[index].initialized = 1U;
+	}
+	device->next_session = 1U;
+	waitq_init(&device->retire_waitq, "retire");
+
+	render_info.class = I915_RENDER_CLASS;
+	render_info.name = "rcs0";
+	video_info.class = I915_VIDEO_DECODE_CLASS;
+	video_info.name = "vcs0";
+	device->gt.engines.n = 2U;
+	device->gt.engines.ge[0].info = &render_info;
+	device->gt.engines.ge[1].info = &video_info;
+	device->gt.graphics_ver = 12U;
+	device->gt.mem.inited = 1;
+
+	memset(&world->ops, 0, sizeof(world->ops));
+	drv_i915_session_bind_ops(&world->ops);
+	drv_i915_resource_bind_ops(&world->ops);
+	drv_i915_command_bind_ops(&world->ops);
+	drv_i915_job_bind_ops(&world->ops);
+	world->device = device;
+
+	error = drv_i915_worker_create(device);
+	contract_check(error == 0, "the worker is created");
+	if (pthread_create(&world->server, NULL, serve_main, device) != 0)
+		abort();
+	contract_check(lifetime_wait_published() != 0, "the node is served");
+}
+
+/* Lets every running request end, stops the worker and waits for it. */
+static void
+world_end(
+	struct world *world)
+{
+	lifetime_engine_allow(1000U);
+	drv_i915_worker_stop(world->device);
+	pthread_join(world->server, NULL);
+	drv_i915_worker_destroy(world->device);
+	alarm(0U);
+}
+
+static struct i915_session *
+session_open(
+	struct world *world)
+{
+	void *session;
+	int error;
+
+	session = NULL;
+	error = world->ops.open(world->device, &session);
+	contract_check(error == 0, "a session opens");
+	if (error != 0 || session_count == KEPT)
+		abort();
+	sessions[session_count++] = session;
+	return session;
+}
+
+static struct i915_gem_object *
+object_create(
+	struct world *world,
+	struct i915_session *session,
+	uint64_t bytes,
+	uint64_t handle)
+{
+	struct gpu_resource_create request;
+	void *object;
+	int error;
+
+	memset(&request, 0, sizeof(request));
+	request.bytes = bytes;
+	request.usage = GPU_RESOURCE_USAGE_STORAGE;
+	request.handle = handle;
+	object = NULL;
+	error = world->ops.resource_create(world->device, session, &request, &object);
+	contract_check(error == 0, "an object is created");
+	if (error != 0)
+		abort();
+	return object;
+}
+
+/* Submits a batch whose relocations name one or two objects by handle. */
+static struct completion *
+submit(
+	struct world *world,
+	struct i915_session *session,
+	uint64_t first,
+	uint64_t second,
+	unsigned relocations)
+{
+	uint8_t stream[I915_STREAM_HEADER_BYTES + 2U * I915_STREAM_RELOCATION_BYTES + 6U * 4U];
+	struct completion *completion;
+	uint64_t handles[2];
+	uint32_t word;
+	uint32_t batch[6];
+	unsigned index;
+	unsigned bytes;
+	int error;
+
+	memset(stream, 0, sizeof(stream));
+	word = I915_STREAM_MAGIC;
+	memcpy(stream, &word, 4U);
+	word = I915_STREAM_VERSION;
+	memcpy(stream + 4U, &word, 4U);
+	word = I915_STREAM_ENGINE_RCS0;
+	memcpy(stream + 8U, &word, 4U);
+	word = relocations;
+	memcpy(stream + 12U, &word, 4U);
+	word = 6U;
+	memcpy(stream + 16U, &word, 4U);
+
+	handles[0] = first;
+	handles[1] = second;
+	for (index = 0U; index < relocations; index++) {
+		word = index * 2U;
+		memcpy(stream + I915_STREAM_HEADER_BYTES + index * I915_STREAM_RELOCATION_BYTES, &word, 4U);
+		memcpy(stream + I915_STREAM_HEADER_BYTES + index * I915_STREAM_RELOCATION_BYTES + 8U, &handles[index], 8U);
+	}
+
+	memset(batch, 0, sizeof(batch));
+	batch[5] = BATCH_END;
+	bytes = I915_STREAM_HEADER_BYTES + relocations * I915_STREAM_RELOCATION_BYTES;
+	memcpy(stream + bytes, batch, sizeof(batch));
+	bytes += sizeof(batch);
+
+	if (completion_count == KEPT)
+		abort();
+	completion = &completions[completion_count++];
+	error = world->ops.commands->submit(world->device, session, stream, bytes, 0U, RENDER_TIMELINE,
+	    (struct drv_gpu_completion *)(void *)completion);
+	contract_check(error == 0, "a batch is submitted");
+	return completion;
+}
+
+static void
+destroy_call(
+	void *argument)
+{
+	struct call *call;
+
+	call = argument;
+	call->world->ops.resource_destroy(call->world->device, call->session, call->object);
+}
+
+static void
+create_large_call(
+	void *argument)
+{
+	struct call *call;
+	struct gpu_resource_create request;
+	void *object;
+
+	call = argument;
+	memset(&request, 0, sizeof(request));
+	request.bytes = LARGE_BYTES;
+	request.usage = GPU_RESOURCE_USAGE_STORAGE;
+	request.handle = 9U;
+	object = NULL;
+	call->error = call->world->ops.resource_create(call->world->device, call->session, &request, &object);
+}
+
+static void
+drain_close_call(
+	void *argument)
+{
+	struct call *call;
+
+	call = argument;
+	call->world->ops.commands->drain(call->world->device, call->session);
+	call->world->ops.resource_destroy(call->world->device, call->session, call->object);
+	call->world->ops.resource_destroy(call->world->device, call->session, call->second);
+	call->world->ops.close(call->world->device, call->session);
+}
+
+static void
+run_sync_call(
+	void *argument)
+{
+	struct call *call;
+
+	call = argument;
+	call->error = drv_i915_worker_run_sync(call->world->device, &call->session->contexts[I915_ENGINE_RCS0], 0U);
+}
+
+/* Starts destroying an object on a thread of its own. */
+static void
+destroy_start(
+	struct lifetime_probe *probe,
+	struct call *call,
+	struct world *world,
+	struct i915_session *session,
+	void *object)
+{
+	memset(call, 0, sizeof(*call));
+	call->world = world;
+	call->session = session;
+	call->object = object;
+	lifetime_probe_start(probe, destroy_call, call);
+}
+
+/* One destroy while a batch that uses the object runs, and a second batch queued. */
+static void
+check_destroy_running(
+	unsigned batches)
+{
+	struct world world;
+	struct i915_session *session;
+	struct i915_gem_object *object;
+	struct lifetime_probe probe;
+	struct call call;
+	uint64_t physical;
+	unsigned index;
+
+	world_start(&world, batches == 1U ? "destroy while its batch runs" : "destroy with a batch running and one queued");
+	session = session_open(&world);
+	object = object_create(&world, session, SMALL_BYTES, 1U);
+	physical = object->run.paddr;
+	lifetime_engine_watch(0U, object->va);
+
+	for (index = 0U; index < batches; index++)
+		(void)submit(&world, session, 1U, 0U, 1U);
+	contract_check(lifetime_engine_wait_started(1U) != 0, "the engine runs the first batch");
+
+	destroy_start(&probe, &call, &world, session, object);
+	contract_check(lifetime_probe_settle(&probe) != 0, "the destroy blocks or returns");
+	contract_check(lifetime_probe_returned(&probe) == 0, "the destroy waits while the batch runs");
+	contract_check(lifetime_page_live(physical) != 0, "the page is not given back while the batch runs");
+
+	if (batches == 2U) {
+		lifetime_engine_allow(1U);
+		contract_check(lifetime_engine_wait_started(2U) != 0, "the engine runs the second batch");
+		contract_check(lifetime_probe_returned(&probe) == 0, "the destroy waits for the queued batch");
+		contract_check(lifetime_page_live(physical) != 0, "the page is kept for the queued batch");
+		contract_check(lifetime_engine_saw(1U, 0U) == physical, "the queued batch is given the object's page");
+	}
+
+	lifetime_engine_allow(1U);
+	lifetime_probe_join(&probe);
+	contract_check(lifetime_engine_saw(0U, 0U) == physical, "the batch is given the object's page");
+	contract_check(lifetime_page_returns(physical) == 1U, "the page is given back once");
+	contract_check(lifetime_engine_bad_writes() == 0U, "the engine writes to no page that was given back");
+	world_end(&world);
+}
+
+/* A request that never ends: the engine reset ends the engine's access. */
+static void
+check_hang_reset(void)
+{
+	struct world world;
+	struct i915_session *session;
+	struct i915_session *other;
+	struct i915_gem_object *object;
+	struct i915_gem_object *later;
+	struct completion *completion;
+	struct lifetime_probe probe;
+	struct call call;
+	uint64_t physical;
+	uint64_t later_physical;
+
+	world_start(&world, "a hung batch that the engine reset ends");
+	session = session_open(&world);
+	object = object_create(&world, session, SMALL_BYTES, 1U);
+	physical = object->run.paddr;
+	lifetime_engine_watch(0U, object->va);
+	completion = submit(&world, session, 1U, 0U, 1U);
+	contract_check(lifetime_engine_wait_started(1U) != 0, "the engine runs the batch");
+
+	destroy_start(&probe, &call, &world, session, object);
+	contract_check(lifetime_probe_settle(&probe) != 0, "the destroy blocks or returns");
+	contract_check(lifetime_probe_returned(&probe) == 0, "the destroy waits while the batch hangs");
+	contract_check(lifetime_page_live(physical) != 0, "the page is kept while the batch hangs");
+
+	lifetime_engine_hang();
+	lifetime_probe_join(&probe);
+	world.ops.commands->drain(world.device, session);
+	contract_check(lifetime_engine_resets() == 1U, "the engine is reset once");
+	contract_check(lifetime_page_returns(physical) == 1U, "the page is given back once");
+	contract_check(lifetime_page_resets_before_return(physical) == 1U, "the page is given back after the reset");
+	contract_check(__atomic_load_n(&completion->delivered, __ATOMIC_SEQ_CST) != 0, "the hung batch is completed");
+
+	/* The same session's next work ends, and its destroy does not wait for good. */
+	later = object_create(&world, session, SMALL_BYTES, 2U);
+	later_physical = later->run.paddr;
+	completion = submit(&world, session, 2U, 0U, 1U);
+	destroy_start(&probe, &call, &world, session, later);
+	lifetime_probe_join(&probe);
+	contract_check(__atomic_load_n(&completion->delivered, __ATOMIC_SEQ_CST) != 0, "the next batch is completed");
+	contract_check(lifetime_page_returns(later_physical) == 1U, "the next object's page is given back once");
+
+	/* The engine takes another session's work. */
+	lifetime_engine_allow(1U);
+	other = session_open(&world);
+	completion = submit(&world, other, 0U, 0U, 0U);
+	world.ops.commands->drain(world.device, other);
+	contract_check(__atomic_load_n(&completion->error, __ATOMIC_SEQ_CST) == 0, "another session's batch runs after the reset");
+	contract_check(lifetime_engine_bad_writes() == 0U, "the engine writes to no page that was given back");
+	world_end(&world);
+}
+
+/* A request that never ends and an engine reset that fails: everything it may use is kept. */
+static void
+check_hang_no_reset(void)
+{
+	struct world world;
+	struct i915_session *session;
+	struct i915_gem_object *object;
+	struct i915_gem_object *other;
+	struct gpu_resource_create request;
+	struct lifetime_probe probe;
+	struct call call;
+	void *created;
+	uint64_t physical;
+	uint64_t batch_physical;
+	uint64_t top;
+	int error;
+
+	world_start(&world, "a hung batch that no reset ends");
+	session = session_open(&world);
+	object = object_create(&world, session, SMALL_BYTES, 1U);
+	other = object_create(&world, session, SMALL_BYTES, 2U);
+	physical = object->run.paddr;
+	lifetime_engine_watch(0U, object->va);
+	lifetime_engine_fail_reset(ETIMEDOUT);
+	(void)submit(&world, session, 1U, 0U, 1U);
+	contract_check(lifetime_engine_wait_started(1U) != 0, "the engine runs the batch");
+
+	destroy_start(&probe, &call, &world, session, object);
+	contract_check(lifetime_probe_settle(&probe) != 0, "the destroy blocks or returns");
+	lifetime_engine_hang();
+	lifetime_probe_join(&probe);
+	world.ops.commands->drain(world.device, session);
+	contract_check(lifetime_engine_resets() == 1U, "a reset was tried");
+	contract_check(lifetime_page_live(physical) != 0, "the page is kept when no reset ended the engine's access");
+	contract_check(world.device->gem.quarantined_objects == 1U, "the object is retained on the registry");
+	lifetime_engine_write_late();
+	contract_check(lifetime_engine_bad_writes() == 0U, "a late write meets no returned page");
+
+	memset(&request, 0, sizeof(request));
+	request.bytes = SMALL_BYTES;
+	request.usage = GPU_RESOURCE_USAGE_STORAGE;
+	request.handle = 3U;
+	created = NULL;
+	error = world.ops.resource_create(world.device, session, &request, &created);
+	contract_check(error == EIO, "the session's address space takes no new object");
+
+	/* The close keeps the page tables, the batch and the context's image and timeline. */
+	top = session->vm->pml4.paddr;
+	batch_physical = session->batches->run.paddr;
+	world.ops.resource_destroy(world.device, session, other);
+	world.ops.commands->drain(world.device, session);
+	world.ops.close(world.device, session);
+	contract_check(lifetime_page_live(top) != 0, "the page tables are kept");
+	contract_check(lifetime_page_live(batch_physical) != 0, "the batch object is kept");
+	contract_check(lifetime_page_live(physical) != 0, "the object is kept after the close");
+	contract_check(world.device->quarantined_vms != NULL, "the address space waits on the device");
+	contract_check(lifetime_context_releases() == 0U, "the hung context's image and ring are kept");
+	contract_check(lifetime_vectors_freed() == 0U, "the hung context's timeline is kept");
+	lifetime_engine_write_late();
+	contract_check(lifetime_engine_bad_writes() == 0U, "a late write after the close meets no returned page");
+
+	created = NULL;
+	error = world.ops.open(world.device, &created);
+	contract_check(error == EIO, "the stopped engine takes no new session");
+	world_end(&world);
+}
+
+/* The hang past the limit: the engine is still reset before anything is given back. */
+static void
+check_hang_past_limit(
+	int reset_error)
+{
+	struct world world;
+	struct i915_session *session;
+	struct i915_gem_object *object;
+	struct lifetime_probe probe;
+	struct call call;
+	void *refused;
+	uint64_t physical;
+	unsigned hang;
+	int error;
+
+	world_start(&world, reset_error == 0 ? "the ninth hang, reset" : "the ninth hang, not reset");
+	for (hang = 0U; hang < 8U; hang++) {
+		session = session_open(&world);
+		(void)submit(&world, session, 0U, 0U, 0U);
+		contract_check(lifetime_engine_wait_started(hang + 1U) != 0, "the engine runs the batch");
+		lifetime_engine_hang();
+		world.ops.commands->drain(world.device, session);
+		world.ops.close(world.device, session);
+	}
+	contract_check(lifetime_engine_resets() == 8U, "each of the first hangs is reset");
+	contract_check(lifetime_context_releases() == 8U, "each of their contexts is freed");
+
+	session = session_open(&world);
+	object = object_create(&world, session, SMALL_BYTES, 1U);
+	physical = object->run.paddr;
+	lifetime_engine_watch(0U, object->va);
+	lifetime_engine_fail_reset(reset_error);
+	(void)submit(&world, session, 1U, 0U, 1U);
+	contract_check(lifetime_engine_wait_started(9U) != 0, "the engine runs the ninth batch");
+	destroy_start(&probe, &call, &world, session, object);
+	contract_check(lifetime_probe_settle(&probe) != 0, "the destroy blocks or returns");
+	contract_check(lifetime_probe_returned(&probe) == 0, "the destroy waits while the ninth batch hangs");
+	lifetime_engine_hang();
+	lifetime_probe_join(&probe);
+	world.ops.commands->drain(world.device, session);
+	contract_check(lifetime_engine_resets() == 9U, "the ninth hang is reset too");
+	if (reset_error == 0) {
+		contract_check(lifetime_page_returns(physical) == 1U, "the page is given back once");
+		contract_check(lifetime_page_resets_before_return(physical) == 9U, "the page is given back after the reset");
+	} else {
+		contract_check(lifetime_page_live(physical) != 0, "the page is kept");
+		lifetime_engine_write_late();
+		contract_check(lifetime_engine_bad_writes() == 0U, "a late write meets no returned page");
+	}
+
+	world.ops.commands->drain(world.device, session);
+	world.ops.close(world.device, session);
+	contract_check(lifetime_context_releases() == (reset_error == 0 ? 9U : 8U),
+	    "the ninth context is freed only when its hang was reset");
+	refused = NULL;
+	error = world.ops.open(world.device, &refused);
+	contract_check(error == EIO, "the engine stays stopped past the limit");
+	world_end(&world);
+}
+
+/* A job reserved, and one retained, do not use the object and are not waited for. */
+static void
+check_reservations(void)
+{
+	struct world world;
+	struct i915_session *session;
+	struct i915_gem_object *object;
+	struct lifetime_probe probe;
+	struct call call;
+	struct completion *first;
+	struct completion *second;
+	void *reserved;
+	void *retained;
+	uint64_t physical;
+	int error;
+
+	world_start(&world, "destroy with reservations that were never committed");
+	session = session_open(&world);
+	object = object_create(&world, session, SMALL_BYTES, 1U);
+	physical = object->run.paddr;
+	first = &completions[completion_count++];
+	second = &completions[completion_count++];
+	error = world.ops.jobs->reserve(world.device, session, RENDER_TIMELINE,
+	    (struct drv_gpu_completion *)(void *)first, &reserved);
+	contract_check(error == 0, "a job is reserved");
+	error = world.ops.jobs->reserve(world.device, session, RENDER_TIMELINE,
+	    (struct drv_gpu_completion *)(void *)second, &retained);
+	contract_check(error == 0, "a second job is reserved");
+	error = world.ops.jobs->cancel(world.device, session, retained,
+	    (struct drv_gpu_completion *)(void *)second, 1U);
+	contract_check(error == 0, "the second is retained");
+
+	destroy_start(&probe, &call, &world, session, object);
+	contract_check(lifetime_probe_settle(&probe) != 0 && lifetime_probe_returned(&probe) != 0, "the destroy returns");
+	lifetime_probe_join(&probe);
+	contract_check(lifetime_probe_sleeps(&probe) == 0U, "the destroy does not wait");
+	contract_check(lifetime_page_returns(physical) == 1U, "the page is given back once");
+	world_end(&world);
+}
+
+/* A close in the core's order while a batch runs gives everything back afterwards. */
+static void
+check_close(void)
+{
+	struct world world;
+	struct i915_session *session;
+	struct i915_gem_object *first;
+	struct i915_gem_object *second;
+	struct lifetime_probe probe;
+	struct call call;
+	uint64_t physical;
+	unsigned live;
+
+	world_start(&world, "close while a batch runs");
+	live = lifetime_pages_live();
+	session = session_open(&world);
+	first = object_create(&world, session, SMALL_BYTES, 1U);
+	second = object_create(&world, session, SMALL_BYTES, 2U);
+	physical = first->run.paddr;
+	lifetime_engine_watch(0U, first->va);
+	(void)submit(&world, session, 1U, 2U, 2U);
+	contract_check(lifetime_engine_wait_started(1U) != 0, "the engine runs the batch");
+
+	memset(&call, 0, sizeof(call));
+	call.world = &world;
+	call.session = session;
+	call.object = first;
+	call.second = second;
+	lifetime_probe_start(&probe, drain_close_call, &call);
+	contract_check(lifetime_probe_settle(&probe) != 0, "the close blocks or returns");
+	contract_check(lifetime_probe_returned(&probe) == 0, "the close waits while the batch runs");
+	contract_check(lifetime_page_live(physical) != 0, "the page is kept");
+	lifetime_engine_allow(1U);
+	lifetime_probe_join(&probe);
+	contract_check(lifetime_pages_live() == live, "every page is given back");
+	contract_check(lifetime_engine_bad_writes() == 0U, "the engine writes to no page that was given back");
+	world_end(&world);
+}
+
+/* A create that fails half way while a batch runs keeps what it mapped until the batch ends. */
+static void
+check_create_failure(void)
+{
+	struct world world;
+	struct i915_session *session;
+	struct i915_gem_object *object;
+	struct lifetime_probe probe;
+	struct call call;
+	uint64_t physical;
+
+	world_start(&world, "a create that fails while a batch runs");
+	session = session_open(&world);
+	object = object_create(&world, session, SMALL_BYTES, 1U);
+	lifetime_engine_watch(0U, object->va);
+	(void)submit(&world, session, 1U, 0U, 1U);
+	contract_check(lifetime_engine_wait_started(1U) != 0, "the engine runs the batch");
+
+	/* The second leaf table of the large object is refused. */
+	lifetime_fail_table_page(2U);
+	memset(&call, 0, sizeof(call));
+	call.world = &world;
+	call.session = session;
+	lifetime_probe_start(&probe, create_large_call, &call);
+	contract_check(lifetime_probe_settle(&probe) != 0, "the create blocks or returns");
+	physical = lifetime_last_large_run();
+	contract_check(physical != 0U, "the large run was allocated");
+	contract_check(lifetime_probe_returned(&probe) == 0, "the failed create waits for the batch");
+	contract_check(lifetime_page_live(physical) != 0, "the partly mapped pages are kept while the batch runs");
+	lifetime_engine_allow(1U);
+	lifetime_probe_join(&probe);
+	contract_check(call.error == ENOSPC, "the create reports the failure");
+	contract_check(lifetime_page_returns(physical) == 1U, "the pages are given back once");
+	world_end(&world);
+}
+
+/* An alias is the last thing that names an object's pages; a failed import takes no reference. */
+static void
+check_alias(void)
+{
+	struct world world;
+	struct i915_session *owner;
+	struct i915_session *importer;
+	struct i915_gem_object *source;
+	struct i915_gem_object *alias;
+	struct i915_gem_object *large;
+	struct lifetime_probe probe;
+	struct call call;
+	void *exported;
+	void *imported;
+	uint32_t resource_id;
+	uint64_t physical;
+	int error;
+
+	world_start(&world, "an alias destroyed while a batch uses it");
+	owner = session_open(&world);
+	importer = session_open(&world);
+	source = object_create(&world, owner, SMALL_BYTES, 1U);
+	physical = source->run.paddr;
+	exported = NULL;
+	error = world.ops.share->export_resource(world.device, owner, source, NULL, &exported);
+	contract_check(error == 0, "the object is exported");
+	imported = NULL;
+	error = world.ops.share->import_resource(world.device, importer, exported, 0U, &imported, &resource_id);
+	contract_check(error == 0, "the export is imported");
+	world.ops.share->release(world.device, exported);
+	world.ops.resource_destroy(world.device, owner, source);
+	contract_check(lifetime_page_live(physical) != 0, "the alias keeps the pages");
+
+	alias = imported;
+	alias->handle = 5U;
+	lifetime_engine_watch(0U, alias->va);
+	(void)submit(&world, importer, 5U, 0U, 1U);
+	contract_check(lifetime_engine_wait_started(1U) != 0, "the engine runs the batch");
+	destroy_start(&probe, &call, &world, importer, alias);
+	contract_check(lifetime_probe_settle(&probe) != 0, "the destroy blocks or returns");
+	contract_check(lifetime_probe_returned(&probe) == 0, "the alias's destroy waits");
+	contract_check(lifetime_page_live(physical) != 0, "the pages are kept while the batch runs");
+	lifetime_engine_allow(1U);
+	lifetime_probe_join(&probe);
+	contract_check(lifetime_engine_saw(0U, 0U) == physical, "the batch is given the shared page");
+	contract_check(lifetime_page_returns(physical) == 1U, "the pages are given back once");
+	contract_check(lifetime_engine_bad_writes() == 0U, "the engine writes to no page that was given back");
+
+	/* A failed import leaves the export's one reference. */
+	large = object_create(&world, owner, LARGE_BYTES, 2U);
+	physical = large->run.paddr;
+	exported = NULL;
+	error = world.ops.share->export_resource(world.device, owner, large, NULL, &exported);
+	contract_check(error == 0, "a large object is exported");
+	lifetime_fail_table_page(2U);
+	imported = NULL;
+	error = world.ops.share->import_resource(world.device, importer, exported, 0U, &imported, &resource_id);
+	contract_check(error == ENOSPC, "the import that cannot be mapped fails");
+	contract_check(large->share_refs == 1U, "the failed import takes no reference");
+	world.ops.share->release(world.device, exported);
+	world.ops.resource_destroy(world.device, owner, large);
+	contract_check(lifetime_page_returns(physical) == 1U, "the large pages are given back once");
+	world_end(&world);
+}
+
+/* A destroy does not wait for another session's running batch. */
+static void
+check_other_session(void)
+{
+	struct world world;
+	struct i915_session *running;
+	struct i915_session *idle;
+	struct i915_gem_object *object;
+	struct i915_gem_object *other;
+	struct lifetime_probe probe;
+	struct call call;
+	uint64_t physical;
+
+	world_start(&world, "destroy while another session's batch runs");
+	running = session_open(&world);
+	idle = session_open(&world);
+	object = object_create(&world, running, SMALL_BYTES, 1U);
+	other = object_create(&world, idle, SMALL_BYTES, 1U);
+	physical = other->run.paddr;
+	lifetime_engine_watch(0U, object->va);
+	(void)submit(&world, running, 1U, 0U, 1U);
+	contract_check(lifetime_engine_wait_started(1U) != 0, "the engine runs the batch");
+
+	destroy_start(&probe, &call, &world, idle, other);
+	contract_check(lifetime_probe_settle(&probe) != 0 && lifetime_probe_returned(&probe) != 0, "the destroy returns");
+	lifetime_probe_join(&probe);
+	contract_check(lifetime_probe_sleeps(&probe) == 0U, "the destroy does not wait");
+	contract_check(lifetime_page_returns(physical) == 1U, "the page is given back once");
+	world_end(&world);
+}
+
+/* Two threads destroy two objects of the batch that runs. */
+static void
+check_two_destroys(void)
+{
+	struct world world;
+	struct i915_session *session;
+	struct i915_gem_object *first;
+	struct i915_gem_object *second;
+	struct lifetime_probe probes[2];
+	struct call calls[2];
+	uint64_t first_physical;
+	uint64_t second_physical;
+
+	world_start(&world, "two threads destroy at once");
+	session = session_open(&world);
+	first = object_create(&world, session, SMALL_BYTES, 1U);
+	second = object_create(&world, session, SMALL_BYTES, 2U);
+	first_physical = first->run.paddr;
+	second_physical = second->run.paddr;
+	lifetime_engine_watch(0U, first->va);
+	lifetime_engine_watch(1U, second->va);
+	(void)submit(&world, session, 1U, 2U, 2U);
+	contract_check(lifetime_engine_wait_started(1U) != 0, "the engine runs the batch");
+
+	destroy_start(&probes[0], &calls[0], &world, session, first);
+	destroy_start(&probes[1], &calls[1], &world, session, second);
+	contract_check(lifetime_probe_settle(&probes[0]) != 0 && lifetime_probe_settle(&probes[1]) != 0, "both block or return");
+	contract_check(lifetime_probe_returned(&probes[0]) == 0 && lifetime_probe_returned(&probes[1]) == 0, "both wait");
+	contract_check(lifetime_page_live(first_physical) != 0 && lifetime_page_live(second_physical) != 0, "both pages are kept");
+	lifetime_engine_allow(1U);
+	lifetime_probe_join(&probes[0]);
+	lifetime_probe_join(&probes[1]);
+	contract_check(lifetime_page_returns(first_physical) == 1U && lifetime_page_returns(second_physical) == 1U,
+	    "both pages are given back once");
+	contract_check(lifetime_engine_bad_writes() == 0U, "the engine writes to no page that was given back");
+	world_end(&world);
+}
+
+/* A destroy while a synchronous batch runs, which no submission count covers. */
+static void
+check_synchronous(void)
+{
+	struct world world;
+	struct i915_session *session;
+	struct i915_gem_object *object;
+	struct lifetime_probe runner;
+	struct lifetime_probe probe;
+	struct call run;
+	struct call call;
+	uint64_t physical;
+
+	world_start(&world, "destroy while a synchronous batch runs");
+	session = session_open(&world);
+	object = object_create(&world, session, SMALL_BYTES, 1U);
+	physical = object->run.paddr;
+	lifetime_engine_watch(0U, object->va);
+	memset(&run, 0, sizeof(run));
+	run.world = &world;
+	run.session = session;
+	lifetime_probe_start(&runner, run_sync_call, &run);
+	contract_check(lifetime_engine_wait_started(1U) != 0, "the engine runs the batch");
+
+	destroy_start(&probe, &call, &world, session, object);
+	contract_check(lifetime_probe_settle(&probe) != 0, "the destroy blocks or returns");
+	contract_check(lifetime_probe_returned(&probe) == 0, "the destroy waits");
+	contract_check(lifetime_page_live(physical) != 0, "the page is kept");
+	lifetime_engine_allow(1U);
+	lifetime_probe_join(&runner);
+	lifetime_probe_join(&probe);
+	contract_check(run.error == 0, "the batch ran to its end");
+	contract_check(lifetime_page_returns(physical) == 1U, "the page is given back once");
+	contract_check(lifetime_engine_bad_writes() == 0U, "the engine writes to no page that was given back");
+	world_end(&world);
+}
+
+/* A refused submission and a failed status leave no address space marked as running. */
+static void
+check_refused(void)
+{
+	struct world world;
+	struct i915_session *session;
+	struct i915_gem_object *object;
+	struct completion *completion;
+	struct lifetime_probe probe;
+	struct call call;
+	uint64_t physical;
+
+	world_start(&world, "a submission the engine refuses and a status it cannot report");
+	session = session_open(&world);
+	object = object_create(&world, session, SMALL_BYTES, 1U);
+	physical = object->run.paddr;
+	lifetime_engine_fail_submit(1U);
+	completion = submit(&world, session, 1U, 0U, 1U);
+	world.ops.commands->drain(world.device, session);
+	contract_check(__atomic_load_n(&completion->error, __ATOMIC_SEQ_CST) != 0, "the refused batch fails");
+	destroy_start(&probe, &call, &world, session, object);
+	contract_check(lifetime_probe_settle(&probe) != 0 && lifetime_probe_returned(&probe) != 0, "the destroy returns");
+	lifetime_probe_join(&probe);
+	contract_check(lifetime_page_returns(physical) == 1U, "the page is given back once");
+
+	session = session_open(&world);
+	object = object_create(&world, session, SMALL_BYTES, 2U);
+	physical = object->run.paddr;
+	lifetime_engine_fail_status(1U);
+	completion = submit(&world, session, 2U, 0U, 1U);
+	world.ops.commands->drain(world.device, session);
+	contract_check(__atomic_load_n(&completion->error, __ATOMIC_SEQ_CST) == EIO, "the batch with a failed status fails");
+	destroy_start(&probe, &call, &world, session, object);
+	contract_check(lifetime_probe_settle(&probe) != 0 && lifetime_probe_returned(&probe) != 0, "the destroy returns");
+	lifetime_probe_join(&probe);
+	contract_check(lifetime_page_returns(physical) == 1U, "the page is given back once");
+	world_end(&world);
+}
+
+/* A stop asked for while a destroy waits: the batch ends, then the worker and the destroy. */
+static void
+check_stop(void)
+{
+	struct world world;
+	struct i915_session *session;
+	struct i915_gem_object *object;
+	struct lifetime_probe probe;
+	struct call call;
+	uint64_t physical;
+
+	world_start(&world, "a stop while a destroy waits");
+	session = session_open(&world);
+	object = object_create(&world, session, SMALL_BYTES, 1U);
+	physical = object->run.paddr;
+	lifetime_engine_watch(0U, object->va);
+	(void)submit(&world, session, 1U, 0U, 1U);
+	contract_check(lifetime_engine_wait_started(1U) != 0, "the engine runs the batch");
+	destroy_start(&probe, &call, &world, session, object);
+	contract_check(lifetime_probe_settle(&probe) != 0, "the destroy blocks or returns");
+	drv_i915_worker_stop(world.device);
+	contract_check(lifetime_probe_returned(&probe) == 0, "the destroy still waits for the running batch");
+	contract_check(lifetime_page_live(physical) != 0, "the page is kept");
+	lifetime_engine_allow(1U);
+	lifetime_probe_join(&probe);
+	contract_check(lifetime_page_returns(physical) == 1U, "the page is given back once");
+	contract_check(lifetime_engine_bad_writes() == 0U, "the engine writes to no page that was given back");
+	world_end(&world);
+}
+
+/*
+ * Runs the lifetime contract checks.
+ */
+int
+main(void)
+{
+	int status;
+
+	signal(SIGALRM, timed_out);
+	setvbuf(stdout, NULL, _IOLBF, 0U);
+	contract_begin("i915 memory lifetime contract tests (threads, GPU-free)");
+
+	check_destroy_running(1U);
+	check_destroy_running(2U);
+	check_hang_reset();
+	check_hang_no_reset();
+	check_hang_past_limit(0);
+	check_hang_past_limit(ETIMEDOUT);
+	check_reservations();
+	check_close();
+	check_create_failure();
+	check_alias();
+	check_other_session();
+	check_two_destroys();
+	check_synchronous();
+	check_refused();
+	check_stop();
+
+	status = contract_end();
+	return status;
+}

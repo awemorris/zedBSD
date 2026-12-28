@@ -163,7 +163,8 @@ ja_user_free(
 }
 
 /*
- * Finds the entry of a reading; NULL when the user has not converted it.
+ * Finds the entry of a reading; NULL when the user has not converted it, or
+ * every choice of it was taken back.
  */
 const struct ja_user_entry *
 ja_user_find(
@@ -179,7 +180,7 @@ ja_user_find(
 
 	/* Finds the reading's slot, which is empty when it has not been learned. */
 	slot = user_slot((struct ja_user *)user, reading, length);
-	if (slot->reading == NULL)
+	if (slot->reading == NULL || slot->candidate_count == 0U)
 		return NULL;
 
 	/* The learned entry. */
@@ -187,7 +188,8 @@ ja_user_find(
 }
 
 /*
- * Learns that a candidate was chosen for a reading: it is put first.
+ * Learns that a candidate was chosen for a reading: it is put first.  What
+ * changed is written to change, when it is given, for ja_user_unlearn.
  *
  * Returns 0, EINVAL for a reading or candidate that cannot be written in
  * the file's form, or ENOMEM.
@@ -197,12 +199,20 @@ ja_user_learn(
 	struct ja_user *user,
 	const char *reading,
 	size_t length,
-	const char *candidate)
+	const char *candidate,
+	struct ja_user_change *change)
 {
 	struct ja_user_entry *entry;
+	struct ja_user_change before;
 	size_t candidate_length;
+	size_t i;
 	bool storable;
+	bool same;
 	int error;
+
+	/* Nothing has changed yet. */
+	if (change != NULL)
+		memset(change, 0, sizeof(*change));
 
 	/* A dictionary that could not be opened learns nothing. */
 	if (user->slots == NULL)
@@ -218,6 +228,23 @@ ja_user_learn(
 	if (!storable)
 		return EINVAL;
 
+	/* Notes what the entry held, before it changes. */
+	memset(&before, 0, sizeof(before));
+	entry = user_slot(user, reading, length);
+	if (entry->reading != NULL) {
+		before.stamp = entry->stamp;
+
+		/* The candidate's place in the entry, when it already has it. */
+		for (i = 0; i < entry->candidate_count; i++) {
+			same = ja_bytes_equal(entry->candidates[i], strlen(entry->candidates[i]), candidate, candidate_length);
+			if (same) {
+				before.known = true;
+				before.position = i;
+				break;
+			}
+		}
+	}
+
 	/* Finds or makes the reading's entry, stamped as the newest. */
 	user->stamp++;
 	error = user_insert(user, reading, length, user->stamp, &entry);
@@ -232,7 +259,68 @@ ja_user_learn(
 		return error;
 
 	/* Succeeded: the choice is remembered. */
+	before.learned = true;
+	if (change != NULL)
+		*change = before;
+
 	return 0;
+}
+
+/*
+ * Takes back what one ja_user_learn changed: the candidate goes back to its
+ * place, or away when the entry did not have it, and the entry gets its old
+ * stamp.  An entry learned again since (the candidate no longer first) is
+ * left as it is.  An entry left without candidates stays in the table, and
+ * is neither found nor written.
+ */
+void
+ja_user_unlearn(
+	struct ja_user *user,
+	const char *reading,
+	size_t length,
+	const char *candidate,
+	const struct ja_user_change *change)
+{
+	struct ja_user_entry *entry;
+	char *first;
+	size_t position;
+	bool same;
+
+	/* Nothing to take back without a table or a change. */
+	if (user->slots == NULL || !change->learned)
+		return;
+
+	/* The reading's entry, which may have been forgotten since. */
+	entry = user_slot(user, reading, length);
+	if (entry->reading == NULL || entry->candidate_count == 0U)
+		return;
+
+	/* The candidate is first unless the entry was learned again. */
+	same = ja_bytes_equal(entry->candidates[0], strlen(entry->candidates[0]), candidate, strlen(candidate));
+	if (!same)
+		return;
+
+	/* Takes the candidate out. */
+	first = entry->candidates[0];
+	entry->candidate_count--;
+	memmove(&entry->candidates[0], &entry->candidates[1], entry->candidate_count * sizeof(entry->candidates[0]));
+
+	/* A candidate the entry had goes back to its place; a new one is freed. */
+	if (change->known) {
+		position = change->position;
+		if (position > entry->candidate_count)
+			position = entry->candidate_count;
+
+		memmove(&entry->candidates[position + 1U], &entry->candidates[position],
+			(entry->candidate_count - position) * sizeof(entry->candidates[0]));
+		entry->candidates[position] = first;
+		entry->candidate_count++;
+	} else {
+		free(first);
+	}
+
+	/* The entry is as old as it was. */
+	entry->stamp = change->stamp;
 }
 
 /*
@@ -384,7 +472,7 @@ user_serialize(
 
 	count = 0;
 	for (i = 0; i < user->slot_count; i++) {
-		if (user->slots[i].reading != NULL) {
+		if (user->slots[i].reading != NULL && user->slots[i].candidate_count != 0U) {
 			order[count] = &user->slots[i];
 			count++;
 		}

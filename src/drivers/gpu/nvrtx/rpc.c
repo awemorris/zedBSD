@@ -78,8 +78,8 @@
 
 /*
  * The firmware error report's fields: its kind, and its text of up to 256
- * bytes, of which the line shows what fits an 80-column screen after its
- * prefix ("Graphics Exception: Shader Program Header 17 Error" whole).
+ * bytes, shown whole: an exception's kind and the registers that tell it
+ * stand at the end of the text.
  *
  * Values referenced: NVIDIA open-gpu-kernel-modules 570.144
  * src/nvidia/generated/g_rpc-structures.h (rpc_os_error_log_v17_00).
@@ -87,7 +87,6 @@
 #define RPC_ERROR_LOG_KIND_AT		0U
 #define RPC_ERROR_LOG_TEXT_AT		12U
 #define RPC_ERROR_LOG_TEXT_BYTES	256U
-#define RPC_ERROR_LOG_SHOWN		54U
 
 /*
  * The channel-error event's fields: engine, channel, kind of exception,
@@ -960,13 +959,16 @@ rpc_sequencer(
 	return 0;
 }
 
-/* Shows one firmware error report: its kind and the printable start of its text. */
+/*
+ * Shows one firmware error report: its kind and its whole text in one record,
+ * which may take more than one row of the console.
+ */
 static void
 rpc_error_log(
 	const uint8_t *payload,
 	size_t length)
 {
-	char text[RPC_ERROR_LOG_SHOWN + 1U];
+	char text[RPC_ERROR_LOG_TEXT_BYTES + 1U];
 	size_t limit;
 	size_t index;
 	char c;
@@ -977,12 +979,10 @@ rpc_error_log(
 		return;
 	}
 
-	/* Copies the text up to its end, the payload's end or the shown length, keeping printable characters. */
+	/* Copies the text up to its end or the payload's end, keeping printable characters. */
 	limit = length - RPC_ERROR_LOG_TEXT_AT;
 	if (limit > RPC_ERROR_LOG_TEXT_BYTES)
 		limit = RPC_ERROR_LOG_TEXT_BYTES;
-	if (limit > RPC_ERROR_LOG_SHOWN)
-		limit = RPC_ERROR_LOG_SHOWN;
 	for (index = 0U; index < limit; index++) {
 		c = (char)payload[RPC_ERROR_LOG_TEXT_AT + index];
 		if (c == '\0')
@@ -993,8 +993,8 @@ rpc_error_log(
 	}
 	text[index] = '\0';
 
-	/* Shows the report. */
-	nvrtx_stage_mark("rpc: fw error %u: %s", (unsigned)nvrtx_get32(payload, RPC_ERROR_LOG_KIND_AT), text);
+	/* Shows the report, not cut at the width of a stage mark. */
+	kern_logf("nvrtx: rpc: fw error %u: %s\n", (unsigned)nvrtx_get32(payload, RPC_ERROR_LOG_KIND_AT), text);
 }
 
 /*

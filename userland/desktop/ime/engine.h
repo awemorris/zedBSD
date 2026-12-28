@@ -125,6 +125,8 @@ struct ime_key {
 struct ime_output {
 	char commit[IME_TEXT_MAX];
 	size_t commit_length;
+	/* Bytes of the application's text before the cursor to take away before the commit. */
+	size_t delete_before;
 	char preedit[IME_TEXT_MAX];
 	size_t preedit_length;
 	int32_t cursor_begin;
@@ -146,7 +148,9 @@ struct ime_output {
  * composed, either committing it into the output (on switching languages)
  * or dropping it (on deactivation, when the compositor has already committed the
  * preedit itself); surrounding tells the engine the text around the
- * cursor; content_type tells it what the field holds (the hints and the
+ * cursor and the selection's other end, in bytes (NULL when the
+ * application reports none), which the Japanese engine uses to take back
+ * a commit; content_type tells it what the field holds (the hints and the
  * purpose of text-input-v3); save writes what the engine has learned to
  * its file, away from the keys (the Wayland side calls it once no key has
  * come for a while), and is NULL for an engine that learns nothing;

@@ -1,0 +1,114 @@
+.TH MP1-PCIE 4
+.SH NAME
+mp1-pcie \- PCI Express root port of the Moonphaser SoC v1 (mp1)
+.SH SYNOPSIS
+.B CONFIG_DRIVER_MP1_PCIE=y
+.PP
+It is off in the default configuration of the mp1 platform.
+It depends on
+.BR CONFIG_DRIVER_PCI .
+A USB card also needs
+.BR CONFIG_DRIVER_USB ,
+.B CONFIG_DRIVER_PCI_XHCI
+and the USB class drivers that are wanted.
+.SH DESCRIPTION
+The
+.B mp1-pcie
+driver runs the PCI Express root port of the Moonphaser SoC v1: it waits for
+the link, gives the card below it its addresses and hands it to the PCI bus,
+where the xHCI and NVMe drivers bind it.
+.PP
+The root port is found in the device tree as the enabled node compatible with
+.BR lumiere,mp1-pcie .
+A tree without such a node, or with the node disabled, has no root port.
+Of the node the driver uses
+.TP
+.B reg
+with
+.BR reg-names ,
+the configuration space
+.RB ( config )
+and the control registers
+.RB ( csr ),
+.TP
+.B ranges
+its first 32-bit memory entry, where the card's memory windows go,
+.TP
+.B interrupts
+with
+.BR interrupt-names ,
+the eight message interrupts
+.RB ( msi0 " to " msi7 )
+and the four legacy interrupts
+.RB ( inta " to " intd ),
+.TP
+.B lumiere,msi-address
+the address the card writes its messages to, and
+.TP
+.BR dma-coherent " or " dma-noncoherent
+on the node or above it.
+.PP
+The status register of the node compatible with
+.B lumiere,mp1-sysregs
+says whether the link is up.
+Nothing of the root port is touched until it does, so a kernel with this
+driver also boots on a SoC that does not have the root port.
+A boot with no card, no reference clock or no root port waits one second
+for the link.
+.SS What is supported
+A card is found at boot only: taking it out, putting it in or a link that
+drops later is not followed.
+There is one device below the root port, so a card that carries a PCI
+Express switch cannot be used.
+MSI-X is not offered, and one message is given to a function.
+.PP
+The card's DMA reaches memory between 2 GiB and 3 GiB and does not see the
+CPU's caches, unless the device tree says
+.BR dma-coherent ,
+so the drivers above keep what the card reads and writes in uncached memory.
+.SH DIAGNOSTICS
+.TP
+.B mp1-pcie: no link: no card, no reference clock, or a SoC without the root port
+The link did not come up within a second.
+.TP
+.B mp1-pcie: no root port (id %08x)
+The control registers did not identify the root port.
+.TP
+.B mp1-pcie: link up, Gen%u x%u
+The speed and width the link trained at.
+.TP
+.B mp1-pcie: the link is up but no device answers
+The card did not answer within a second.
+.TP
+.B mp1-pcie: a PCI Express switch is not supported
+The card is a bridge; it is left unconfigured.
+.TP
+.B mp1-pcie: 01:00.%u BAR%u at %llx (%llu bytes)
+Where a memory window of the card was placed.
+.TP
+.B mp1-pcie: 01:00.%u BAR%u (%llu bytes) does not fit the window, left unassigned
+The card asks for more memory than the window holds.
+.TP
+.B mp1-pcie: errors: timeout %u, unsupported %u, abort %u, out of range %u, status %02x
+The root port counted errors: requests that got no answer, requests the card
+did not support or aborted, and DMA outside the memory it may reach.
+A count of unsupported requests can come from reading a function that is not
+there.
+The line follows the start of the root port and the later look behind it.
+.TP
+.B mp1-pcie: the device tree's node is incomplete (%d)
+A property is missing or unusable.
+.TP
+.B mp1-pcie: failed at %s (%d)
+The root port could not be brought up; the word names the step and the number
+is the error.
+.TP
+.B mp1-pcie: MSI %u still running after a second
+A driver's interrupt handler did not return, so its message could not be
+taken back.
+.SH SEE ALSO
+.BR pci (4),
+.BR xhci (4),
+.BR nvme (4),
+.BR mp1-ethernet (4),
+.BR mp1-mmc (4)

@@ -31,7 +31,7 @@
 #define EDIT_LETTER_WAYS	3U
 
 static void edit_take_first(struct ja_core *core, struct ime_output *out);
-static void edit_commit_before(struct ja_core *core, struct ime_output *out);
+static bool edit_commit_before(struct ja_core *core, struct ime_output *out, struct ja_undo_record *record);
 static void edit_rest_reading(struct ja_core *core, struct ja_text *text, size_t count);
 static void edit_rest_kana(struct ja_core *core, struct ja_text *text, size_t count, const char *rest, size_t length);
 static void edit_rest_shown(struct ja_core *core, const char *rest, size_t length);
@@ -57,11 +57,15 @@ ja_core_commit_char(
 	struct ja_core *core,
 	struct ime_output *out)
 {
+	struct ja_undo_record *record;
 	char bytes[8];
 	size_t used;
 	size_t count;
+	size_t start;
 	size_t i;
 	bool mark;
+	bool complete;
+	int error;
 
 	/* A conversion takes it from the segment in focus. */
 	if (core->converting) {
@@ -84,14 +88,21 @@ ja_core_commit_char(
 	}
 
 	/* Commits it as it is, and it leaves the composition. */
+	start = out->commit_length;
+	record = ja_undo_begin(core, 0, count);
+	complete = true;
 	for (i = 0; i < count; i++) {
 		used = ja_utf8_encode(core->units[0].code, bytes);
-		(void)ime_output_append_commit(out, bytes, used);
+		error = ime_output_append_commit(out, bytes, used);
+		if (error != 0)
+			complete = false;
+
 		ja_engine_remove_unit(core, 0);
 	}
 
 	/* The cursor stays where it was among the rest. */
 	core->caret = core->caret > count ? core->caret - count : 0U;
+	ja_undo_end(core, record, out, start, 0, complete);
 }
 
 /*
@@ -137,17 +148,23 @@ ja_core_commit_edge(
 	bool last,
 	struct ime_output *out)
 {
+	struct ja_undo_record *record;
 	char shown[JA_SEGMENT_TEXT_MAX];
 	size_t length;
 	size_t used;
 	size_t at;
+	size_t start;
+	bool complete;
+	int error;
 
 	/* Only a conversion has segments. */
 	if (!core->converting || core->segment_count == 0U)
 		return;
 
 	/* The segments before go first; the one in focus is then the first. */
-	edit_commit_before(core, out);
+	start = out->commit_length;
+	record = ja_undo_begin(core, core->focus + 1U, core->segments[core->focus].end);
+	complete = edit_commit_before(core, out, record);
 
 	/* Finds the character at that end of what the segment shows. */
 	length = ja_engine_segment_text(core, &core->segments[core->focus], shown);
@@ -162,8 +179,12 @@ ja_core_commit_edge(
 	}
 
 	/* Commits it alone, and drops the segment. */
-	(void)ime_output_append_commit(out, shown + at, used);
+	error = ime_output_append_commit(out, shown + at, used);
+	if (error != 0)
+		complete = false;
+
 	ja_core_delete_focus(core);
+	ja_undo_end(core, record, out, start, 0, complete);
 }
 
 /*
@@ -187,6 +208,7 @@ ja_core_apply_form(
 	bool same;
 
 	/* A composition becomes one segment first. */
+	core->restored = false;
 	if (!core->converting) {
 		ja_engine_flush_romaji(core);
 
@@ -248,14 +270,20 @@ edit_take_first(
 {
 	char shown[JA_SEGMENT_TEXT_MAX];
 	const struct ja_segment *segment;
+	struct ja_undo_record *record;
 	struct ja_text *text;
 	size_t length;
 	size_t first;
 	size_t first_units;
 	size_t units;
 	size_t rest_count;
+	size_t start;
+	size_t total;
+	size_t focus_end;
 	bool reading;
 	bool matched;
+	bool complete;
+	int error;
 
 	/* Only a conversion has segments. */
 	if (!core->converting || core->segment_count == 0U)
@@ -284,10 +312,21 @@ edit_take_first(
 	}
 
 	/* A commit takes the segments before first, and then its character. */
+	record = NULL;
+	complete = true;
+	start = 0;
 	if (out != NULL) {
-		edit_commit_before(core, out);
-		(void)ime_output_append_commit(out, shown, first);
+		start = out->commit_length;
+		record = ja_undo_begin(core, core->focus + 1U, segment->end);
+		complete = edit_commit_before(core, out, record);
+		error = ime_output_append_commit(out, shown, first);
+		if (error != 0)
+			complete = false;
 	}
+
+	/* What the segment in focus and those after it hold, for what of the former is left. */
+	total = core->unit_count;
+	focus_end = core->segments[core->focus].end;
 
 	/*
 	 * The last character takes the segment with it.  A reading keeps the
@@ -307,29 +346,36 @@ edit_take_first(
 	}
 
 	free(text);
+
+	/* Only the segment in focus changed; what it has left is at the front. */
+	if (out != NULL)
+		ja_undo_end(core, record, out, start, core->unit_count - (total - focus_end), complete);
 }
 
 /*
  * Commits the segments before the one in focus and drops them, which leaves
  * the focus on the first segment.
  */
-static void
+static bool
 edit_commit_before(
 	struct ja_core *core,
-	struct ime_output *out)
+	struct ime_output *out,
+	struct ja_undo_record *record)
 {
 	size_t count;
 	size_t units;
+	bool complete;
 
 	/* Nothing is before the first segment. */
 	count = core->focus;
 	if (count == 0U)
-		return;
+		return true;
 
 	/* Commits and learns them, then moves the rest to the front. */
-	ja_engine_commit_segments(core, count, out);
+	complete = ja_engine_commit_segments(core, count, out, record);
 	units = core->segments[count - 1U].end;
 	ja_engine_drop_front(core, count, units);
+	return complete;
 }
 
 /*

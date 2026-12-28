@@ -25,7 +25,7 @@
     var STYLE = g.getComputedStyle;
     var BOUNDS = UNCURRY(g.Element.prototype.getBoundingClientRect);
     // The edits and the moves of the engine (BIND_EDIT_* and BIND_CARET_*) and what it asks (the target, the change, the move).
-    var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, CUT = 5, INSERT_HTML = 6, WORD_BACKWARD = 7, WORD_FORWARD = 8;
+    var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, CUT = 5, INSERT_HTML = 6, WORD_BACKWARD = 7, WORD_FORWARD = 8, PASTE = 9;
     // How Selection.modify() is asked for each move, in the order of BIND_CARET_*.
     var MOVES = [['left', 'character'], ['right', 'character'], ['backward', 'lineboundary'], ['forward', 'lineboundary'], ['backward', 'line'], ['forward', 'line'],
                  ['left', 'word'], ['right', 'word'], ['backward', 'documentboundary'], ['forward', 'documentboundary']];
@@ -393,7 +393,7 @@
         if (splits(DATA(at[0]), at[1])) at = [at[0], at[1] + 1];
         at = [at[0], represent(host, at[0], at[1])];
       }
-      if (kind === INSERT || kind === PARAGRAPH || kind === LINE_BREAK) return [at[0], at[1], at[0], at[1]];
+      if (kind === INSERT || kind === PARAGRAPH || kind === LINE_BREAK || kind === PASTE) return [at[0], at[1], at[0], at[1]];
       if (kind === WORD_BACKWARD || kind === WORD_FORWARD) return wordDeletion(host, at[0], at[1], kind === WORD_FORWARD);
       return deletion(host, at[0], at[1], kind === FORWARD);
     }
@@ -829,11 +829,30 @@
       if (caret) SELECTION.put(g.document, caret[0], caret[1]);
       return true;
     }
+    // Puts a pasted text in place of what is selected: each run of characters is inserted, and each line break (CR LF, CR or
+    // LF) splits the paragraph (a heading stays a heading and no list is left), or breaks the line in plain text.  It stops
+    // when the selection is the host's no longer; true when anything changed.
+    function paste(host, text) {
+      var changed = false, from = 0, end;
+      while (from < text.length) {
+        for (end = from; end < text.length && text[end] !== '\n' && text[end] !== '\r'; end++);
+        if (end > from) {
+          if (!apply(host, INSERT, STRING_SLICE(text, from, end))) return changed;
+          from = end;
+        } else {
+          if (!apply(host, PARAGRAPH, '', true)) return changed;
+          from += text[from] === '\r' && from + 1 < text.length && text[from + 1] === '\n' ? 2 : 1;
+        }
+        changed = true;
+      }
+      return changed;
+    }
     // Makes an edit: replaces what is selected (or what the key takes) with the text, or splits the paragraph or breaks the line
-    // there, keeps the line and places the caret; false when nothing changed.
-    function apply(host, kind, text) {
+    // there (as a pasted line is split when pasted says so), keeps the line and places the caret; false when nothing changed.
+    function apply(host, kind, text, pasted) {
       var t, at, collapsed, split = kind === PARAGRAPH || kind === LINE_BREAK;
       if (kind === INSERT_HTML) return insertHtml(host, text);
+      if (kind === PASTE) return paste(host, text);
       t = plan(host, kind);
       placed = null;
       if (!t) return false;
@@ -857,7 +876,7 @@
       if (split) {
         // A line emptied by taking out the selection gets its line break before it is split.
         if (!collapsed) at = tidy(host, at[0], at[1]);
-        if (at) at = kind === PARAGRAPH ? EDITING.paragraph(host, at[0], at[1]) : EDITING.lineBreak(host, at[0], at[1]);
+        if (at) at = kind === PARAGRAPH ? EDITING.paragraph(host, at[0], at[1], pasted) : EDITING.lineBreak(host, at[0], at[1]);
       } else if (kind === INSERT && text === '') {
         at = tidy(host, at[0], at[1]);
       } else if (kind === INSERT) {

@@ -113,7 +113,12 @@
     "/usr/share/licenses/keiland-fonts/NotoSansBengali-OFL.txt",
     "/usr/share/licenses/keiland-fonts/NotoSansKannada-OFL.txt",
     "/usr/share/licenses/keiland-fonts/NotoSansCanadianAboriginal-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSerifTibetan-OFL.txt"
+    "/usr/share/licenses/keiland-fonts/NotoSerifTibetan-OFL.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSansArmenian-OFL.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSansGeorgian-OFL.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSansEthiopic-OFL.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSansLao-OFL.txt",
+    "/usr/share/licenses/keiland-fonts/NotoSansThaana-OFL.txt"
    ],
    "paths": [],
    "note": "DroidSansFallback-LICENSE.txt holds the full text of the Apache License 2.0."

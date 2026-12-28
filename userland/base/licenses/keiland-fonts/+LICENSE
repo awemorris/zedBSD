@@ -104,3 +104,33 @@ version=2.103
 license=OFL-1.1
 www=https://github.com/notofonts/tibetan
 files=NotoSerifTibetan-OFL.txt
+
+name=Noto Sans Armenian
+version=2.008
+license=OFL-1.1
+www=https://github.com/notofonts/armenian
+files=NotoSansArmenian-OFL.txt
+
+name=Noto Sans Georgian
+version=2.005
+license=OFL-1.1
+www=https://github.com/notofonts/georgian
+files=NotoSansGeorgian-OFL.txt
+
+name=Noto Sans Ethiopic
+version=2.102
+license=OFL-1.1
+www=https://github.com/notofonts/ethiopic
+files=NotoSansEthiopic-OFL.txt
+
+name=Noto Sans Lao
+version=2.002
+license=OFL-1.1
+www=https://github.com/notofonts/lao
+files=NotoSansLao-OFL.txt
+
+name=Noto Sans Thaana
+version=3.001
+license=OFL-1.1
+www=https://github.com/notofonts/thaana
+files=NotoSansThaana-OFL.txt

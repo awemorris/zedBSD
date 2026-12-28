@@ -240,6 +240,10 @@ ghci_caps_has(
 	case GHCI_HAS_INDIRECT_DRAW:
 		bit = caps->device_caps & GHCI_CAP_INDIRECT_DRAW;
 		break;
+	case GHCI_HAS_ISOLATION:
+		/* Sessions are kept apart by the page table walker or by the protection ranges. */
+		bit = caps->boot_caps & (GHCI_BOOT_HW_WALKER | GHCI_BOOT_PROT);
+		break;
 	case GHCI_HAS_DUAL_SOURCE:
 		bit = caps->device_caps & GHCI_CAP_DUAL_SOURCE;
 		break;

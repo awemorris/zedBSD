@@ -15,10 +15,11 @@
  * segments and lists each one's candidates; ja-model.c reads the table of
  * words and of what it costs for one to follow another; ja-lattice.c splits
  * and lists candidates through that table; ja-engine.c holds what is being
- * composed and the operations on it, and ja-edit.c those on one character or
- * segment and the forms; ja-keys.c binds keys to those operations.  Only
- * ja-keys.c knows which key does what, so that another way of converting
- * can replace it alone.
+ * composed and the operations on it, ja-edit.c those on one character or
+ * segment and the forms, and ja-undo.c keeps the commits that can be taken
+ * back; ja-keys.c binds keys to those operations.  Only ja-keys.c knows
+ * which key does what, so that another way of converting can replace it
+ * alone.
  */
 
 #ifndef IME_JA_H
@@ -48,6 +49,16 @@
  * the whole composition, or a candidate, which is shorter than that.
  */
 #define JA_SEGMENT_TEXT_MAX	(JA_UNITS_MAX * 4U + 1U)
+
+/* How many commits can be taken back. */
+#define JA_UNDO_MAX		8U
+
+/*
+ * The most bytes shown after a commit is taken back.  An application may
+ * keep no more of what is being composed, and would lose the rest when the
+ * focus moves.
+ */
+#define JA_UNDO_SHOWN_MAX	255U
 
 /*
  * The numbers every table of words gives the same meaning: the word that
@@ -186,6 +197,18 @@ struct ja_user_entry {
 	char *reading;
 	char *candidates[JA_USER_CANDIDATES_MAX];
 	size_t candidate_count;
+	uint64_t stamp;
+};
+
+/*
+ * What one ja_user_learn changed, for ja_user_unlearn to take it back:
+ * whether it recorded anything, whether the entry had the candidate and at
+ * what place, and the entry's stamp before.
+ */
+struct ja_user_change {
+	bool learned;
+	bool known;
+	size_t position;
 	uint64_t stamp;
 };
 
@@ -388,6 +411,56 @@ struct ja_model {
 };
 
 /*
+ * One segment of a commit that can be taken back: its characters among the
+ * record's, what it showed (in the record's shown text, NUL terminated),
+ * how it was shown, and what committing it taught.
+ */
+struct ja_undo_segment {
+	size_t start;
+	size_t end;
+	size_t shown_at;
+	size_t shown_length;
+	enum ja_form form;
+	unsigned int form_count;
+	bool reading;
+	bool unchosen;
+	struct ja_user_change change;
+};
+
+/*
+ * One commit that can be taken back.
+ *
+ * units and segments are what was composed, from the front as far as the
+ * commit reached; a segment committed in part is kept whole.  rest is what
+ * the commit left of that segment at the front of the composition, which
+ * must still be there unchanged for the commit to be taken back.  A
+ * composition committed without a conversion has no segments.  given is the
+ * text the application was given.
+ */
+struct ja_undo_record {
+	struct ja_unit units[JA_UNITS_MAX];
+	struct ja_unit rest[JA_UNITS_MAX];
+	struct ja_undo_segment segments[JA_UNITS_MAX];
+	char shown[IME_TEXT_MAX];
+	char given[IME_TEXT_MAX];
+	size_t unit_count;
+	size_t rest_count;
+	size_t segment_count;
+	size_t shown_length;
+	size_t given_length;
+};
+
+/*
+ * The commits that can be taken back, the newest before next: a ring of
+ * JA_UNDO_MAX records made when the engine opens (NULL without memory).
+ */
+struct ja_undo {
+	struct ja_undo_record *records;
+	size_t next;
+	size_t count;
+};
+
+/*
  * The Japanese engine's state: what is being composed, and, while it is
  * being converted, its segments.
  *
@@ -419,6 +492,23 @@ struct ja_core {
 	bool indexed;
 	bool learning;
 	bool user_unsaved;
+	/* The commits that can be taken back, and whether a character was typed since the last commit or undo. */
+	struct ja_undo undo;
+	bool typed;
+	/*
+	 * Whether what is composed is kana that an undo gave back and that
+	 * nothing has touched since, so that the commit before it can be taken
+	 * back too.
+	 */
+	bool restored;
+	/*
+	 * The application's text before the cursor, followed with what the
+	 * engine commits and takes back; known only while the application
+	 * reports its text with no selection.
+	 */
+	char before[IME_TEXT_MAX];
+	size_t before_length;
+	bool before_known;
 	int system_error;
 	int supplement_error;
 	int user_error;
@@ -456,7 +546,8 @@ bool ja_dict_next_conjugated(const struct ja_dict_entry *entry, size_t *position
 int ja_user_open(struct ja_user *user, const char *path);
 void ja_user_free(struct ja_user *user);
 const struct ja_user_entry *ja_user_find(const struct ja_user *user, const char *reading, size_t length);
-int ja_user_learn(struct ja_user *user, const char *reading, size_t length, const char *candidate);
+int ja_user_learn(struct ja_user *user, const char *reading, size_t length, const char *candidate, struct ja_user_change *change);
+void ja_user_unlearn(struct ja_user *user, const char *reading, size_t length, const char *candidate, const struct ja_user_change *change);
 int ja_user_save(const struct ja_user *user);
 int ja_user_save_later(const struct ja_user *user);
 
@@ -531,13 +622,23 @@ void ja_core_set_learning(struct ja_core *core, bool learning);
 void ja_core_save(struct ja_core *core);
 
 /* ja-engine.c, for ja-edit.c: the pieces its operations are made of. */
-void ja_engine_commit_segments(struct ja_core *core, size_t count, struct ime_output *out);
+bool ja_engine_commit_segments(struct ja_core *core, size_t count, struct ime_output *out, struct ja_undo_record *record);
 void ja_engine_drop_front(struct ja_core *core, size_t segments, size_t units);
 size_t ja_engine_segment_text(const struct ja_core *core, const struct ja_segment *segment, char *out);
 void ja_engine_flush_romaji(struct ja_core *core);
 void ja_engine_remove_unit(struct ja_core *core, size_t at);
 void ja_engine_fill_segment(struct ja_core *core, const struct ja_text *text, size_t index, size_t start, size_t end);
 uint32_t ja_engine_half_mark(uint32_t code);
+
+/* ja-undo.c: each commit is recorded between ja_undo_begin and ja_undo_end. */
+void ja_undo_open(struct ja_core *core);
+void ja_undo_close(struct ja_core *core);
+struct ja_undo_record *ja_undo_begin(struct ja_core *core, size_t segment_count, size_t unit_count);
+void ja_undo_end(struct ja_core *core, struct ja_undo_record *record, const struct ime_output *out, size_t start, size_t rest_count, bool complete);
+void ja_undo_discard(struct ja_core *core);
+void ja_undo_surrounding(struct ja_core *core, const char *text, uint32_t cursor, uint32_t anchor);
+void ja_undo_follow(struct ja_core *core, const struct ime_output *out);
+bool ja_core_undo(struct ja_core *core, struct ime_output *out);
 
 /* ja-edit.c */
 void ja_core_commit_char(struct ja_core *core, struct ime_output *out);

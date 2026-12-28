@@ -196,6 +196,13 @@ struct bind_box {
 	/* Whether the layout makes the box the containing block of the absolute (contains_absolute) or the fixed (contains_fixed) boxes inside it. */
 	int contains_absolute;
 	int contains_fixed;
+	/*
+	 * Set for an SVG element whose box is where its svg's picture draws it: its bounding box in its own user space (x, y,
+	 * width, height) and the size of the viewport its percentage lengths are of.
+	 */
+	int svg_known;
+	double svg_box[4];
+	double svg_view[2];
 	/* How the box is out of the flow: 0 (in the flow), CSS_POSITION_ABSOLUTE or CSS_POSITION_FIXED. */
 	int out_of_flow;
 	/* Whether the box, or a box around it, is fixed to the viewport: it stays where the viewport is as the document scrolls. */
@@ -1590,8 +1597,15 @@ int bind_navigation_pending(const struct bind_window *window);
  * entries the document would keep if it were left for a new step now, up to its current one (kept: 0 when it cannot
  * tell), has a document it leaves for a new step drop the entries after that one (leave), and, when it shows the document again at one
  * of its earlier or later entries, has it go there (land: the entry's number among the document's own, from 0; one
- * the document does not have is ignored).
+ * the document does not have is ignored).  manual tells whether the current entry restores the scroll by hand
+ * (scrollRestoration 'manual').
+ *
+ * A document loaded in place of another (a reload) is handed the other's entries, with their states: copy reads them
+ * into a copy that points into neither window's heap (*copy NULL: the new document would start the same without them),
+ * and adopt gives them to the new window before any of its scripts runs (traverse: it is a step of the history gone
+ * to, not a reload; whole zero: only the current entry's scroll restoration mode).  The copy is the caller's, to release.
  */
+struct bind_history_copy;
 void bind_window_set_history(struct bind_window *window, uint32_t before, uint32_t after);
 uint32_t bind_window_history_own(const struct bind_window *window);
 int bind_take_history_pushed(struct bind_window *window);
@@ -1599,6 +1613,10 @@ int bind_take_history_go(struct bind_window *window);
 int bind_window_history_land(struct bind_window *window, uint32_t entry);
 int bind_window_history_leave(struct bind_window *window);
 uint32_t bind_window_history_kept(struct bind_window *window);
+int bind_window_history_manual(struct bind_window *window);
+int bind_window_history_copy(struct bind_window *window, struct bind_history_copy **copy);
+int bind_window_history_adopt(struct bind_window *window, const struct bind_history_copy *copy, int traverse, int whole);
+void bind_history_copy_release(struct bind_history_copy *copy);
 int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted);
 /* Runs it as bind_run_script_source does, its text starting on line and in column (1-based) of its document. */
 int bind_run_script_at(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column);
@@ -1659,6 +1677,7 @@ int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int
 #define BIND_EDIT_INSERT_HTML	6
 #define BIND_EDIT_WORD_BACKWARD	7
 #define BIND_EDIT_WORD_FORWARD	8
+#define BIND_EDIT_PASTE		9
 #define BIND_CARET_LEFT		0
 #define BIND_CARET_RIGHT	1
 #define BIND_CARET_HOME		2
@@ -1675,8 +1694,8 @@ int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int
  * bind_editing_target gives the StaticRange an edit would reach in *range
  * (left alone when the selection is not the host's; the caller keeps the
  * slot a root), bind_editing_apply makes the edit (with the text of an
- * insert) and says whether the document changed, and bind_editing_move
- * moves the caret or, with extend, the selection's focus.
+ * insert or a paste) and says whether the document changed, and
+ * bind_editing_move moves the caret or, with extend, the selection's focus.
  */
 int bind_editing_target(struct bind_window *window, struct dom_node *host, int edit, struct vm_cell **range);
 int bind_editing_apply(struct bind_window *window, struct dom_node *host, int edit, const uint16_t *data, size_t length, int *changed);

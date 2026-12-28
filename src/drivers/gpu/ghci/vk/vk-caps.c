@@ -175,6 +175,22 @@ static const struct required_format required_formats[] = {
 static uint32_t usage_features(uint32_t usage);
 
 /*
+ * Reports whether the device takes draws whose arguments it reads from
+ * memory: it needs CAP_INDIRECT_DRAW and sessions kept apart.
+ */
+int
+ghci_vk_caps_indirect_draws(
+	const struct ghci_caps *caps)
+{
+	/* The command processor reads the records. */
+	if (!ghci_caps_has(caps, GHCI_HAS_INDIRECT_DRAW))
+		return 0;
+
+	/* And the sessions are kept apart. */
+	return ghci_caps_has(caps, GHCI_HAS_ISOLATION);
+}
+
+/*
  * Fills the features: those of Vulkan 1.0's required set the driver
  * provides on every GHCI GPU, and the optional ones the capability flags
  * give.
@@ -207,8 +223,8 @@ ghci_vk_caps_features(
 		features->vertexPipelineStoresAndAtomics = has_gfx ? VK_TRUE : VK_FALSE;
 		features->fragmentStoresAndAtomics = has_gfx ? VK_TRUE : VK_FALSE;
 
-		/* Indirect draws (CAP_INDIRECT_DRAW). */
-		indirect = ghci_caps_has(caps, GHCI_HAS_INDIRECT_DRAW);
+		/* Indirect draws. */
+		indirect = ghci_vk_caps_indirect_draws(caps);
 		if (has_gfx && indirect) {
 			features->multiDrawIndirect = VK_TRUE;
 			features->drawIndirectFirstInstance = VK_TRUE;
@@ -294,7 +310,7 @@ ghci_vk_caps_limits(
 	if (clock == 0U)
 		clock = LIMIT_DEFAULT_CLOCK_HZ;
 	dual = ghci_caps_has(caps, GHCI_HAS_DUAL_SOURCE);
-	indirect = ghci_caps_has(caps, GHCI_HAS_INDIRECT_DRAW);
+	indirect = ghci_vk_caps_indirect_draws(caps);
 
 	/* Images, buffers and allocations (bounded by CMD_QUERY_CAPS Words 27 & 31). */
 	limits->maxImageDimension1D = caps->max_tex_extent < LIMIT_IMAGE_EDGE ? caps->max_tex_extent : LIMIT_IMAGE_EDGE;
@@ -744,10 +760,10 @@ ghci_vk_caps_shortfalls(
 	count++;
 
 	/* Indirect draws, colour attachments, shared memory and multisampling below Vulkan 1.0's minimum. */
-	indirect = ghci_caps_has(caps, GHCI_HAS_INDIRECT_DRAW);
+	indirect = ghci_vk_caps_indirect_draws(caps);
 	msaa = ghci_caps_has(caps, GHCI_HAS_MSAA);
 	if (!indirect) {
-		found[count] = "indirect draws (CAP_INDIRECT_DRAW)";
+		found[count] = "indirect draws (CAP_INDIRECT_DRAW and sessions kept apart)";
 		count++;
 	}
 	if (caps->max_mrt < 4U) {

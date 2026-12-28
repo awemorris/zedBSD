@@ -407,6 +407,8 @@ static const struct vm_native_operations computed_native = {
 	computed_delete,
 	computed_prevent_extensions
 };
+static void computed_join_sides(const char *const sides[4], char *text, size_t size);
+static void computed_join_corners(char corners[4][160], char *text, size_t size);
 static int computed_box_shorthand(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result, int *found);
 static int computed_find(const struct vm_string *name, int *property);
 static int computed_value_of(struct vm_realm *realm, struct dom_element *element, int property, vm_value *result);
@@ -420,7 +422,10 @@ static int computed_write_used(const struct css_style *style, const struct bind_
 static int computed_write_keyword(const struct css_style *style, int property, struct wb_units *out);
 static int computed_write_transform(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
 static int computed_write_origin(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
+static int computed_write_svg(const struct dom_element *element, const struct css_style *style, const struct bind_box *box, int property, struct wb_units *out, int *handled);
 static int computed_write_pair(const struct css_length *pair, struct wb_units *out);
+static int computed_write_origin_depth(const struct css_style *style, struct wb_units *out);
+static int computed_write_matrix(const double *matrix, struct wb_units *out);
 static int computed_overflow_axis(int own, int other);
 /* The zoom the style being written was laid out in (lengths are reported without it); each thread's own, as above. */
 static PORTABLE_THREAD_LOCAL float computed_zoom = 1.0f;
@@ -896,7 +901,7 @@ static const struct computed_entry computed_entries[] = {
 };
 
 /* The names of background-attachment, by enum css_background_attachment. */
-static const char *const computed_attachments[] = { "scroll", "fixed" };
+static const char *const computed_attachments[] = { "scroll", "fixed", "local" };
 
 /* The names of background-clip, by the style's number for it. */
 static const char *const computed_clips[] = { "border-box", "padding-box", "content-box", "text" };
@@ -2181,7 +2186,7 @@ computed_trace(
 	VM_HEAP_TRACE_VALUE(visitor->heap, ref->element);
 }
 
-/* A box shorthand a computed declaration reports: its name, whether it is four-sided (4), two-sided (2) or a border (3: width style color), and its longhands. */
+/* A box shorthand a computed declaration reports: its name, whether it is four-sided (4), two-sided (2), a border (3: width style color) or the four corners' radii (5), and its longhands. */
 struct computed_box_shorthand {
 	const char *name;
 	int kind;
@@ -2195,6 +2200,7 @@ static const struct computed_box_shorthand computed_box_shorthands[] = {
 	{ "border-width", 4, { "border-top-width", "border-right-width", "border-bottom-width", "border-left-width" } },
 	{ "border-style", 4, { "border-top-style", "border-right-style", "border-bottom-style", "border-left-style" } },
 	{ "border-color", 4, { "border-top-color", "border-right-color", "border-bottom-color", "border-left-color" } },
+	{ "border-radius", 5, { "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius" } },
 	{ "margin-inline", 2, { "margin-inline-start", "margin-inline-end" } },
 	{ "margin-block", 2, { "margin-block-start", "margin-block-end" } },
 	{ "padding-inline", 2, { "padding-inline-start", "padding-inline-end" } },
@@ -2461,6 +2467,89 @@ computed_value_text(
 	return vm_pin_return(realm->heap, mark, status);
 }
 
+/*
+ * Writes the values of four sides (or corners) in their shortest form: a
+ * value left out is the one opposite, and one for all when all are alike.
+ */
+static void
+computed_join_sides(
+	const char *const sides[4],
+	char *text,
+	size_t size)
+{
+	int opposite;
+	int across;
+	int beside;
+
+	/* Which of them are alike. */
+	opposite = strcmp(sides[0], sides[2]);
+	across = strcmp(sides[1], sides[3]);
+	beside = strcmp(sides[0], sides[1]);
+
+	/* The fewest that say it. */
+	if (across != 0)
+		snprintf(text, size, "%s %s %s %s", sides[0], sides[1], sides[2], sides[3]);
+	else if (opposite != 0)
+		snprintf(text, size, "%s %s %s", sides[0], sides[1], sides[2]);
+	else if (beside != 0)
+		snprintf(text, size, "%s %s", sides[0], sides[1]);
+	else
+		snprintf(text, size, "%s", sides[0]);
+}
+
+/*
+ * Writes the four corners' radii as border-radius does: the horizontal
+ * ones, and after a slash the vertical ones when a corner has its own.
+ * Each corner is one radius, or two with a space between them; the text of
+ * a corner with two is cut there.
+ */
+static void
+computed_join_corners(
+	char corners[4][160],
+	char *text,
+	size_t size)
+{
+	const char *across[4];
+	const char *down[4];
+	char *at;
+	size_t index;
+	size_t length;
+	int depth;
+	int two;
+
+	/* Finds each corner's radii: a space inside a function's parentheses does not part them. */
+	two = 0;
+	for (index = 0; index < 4U; index++) {
+		across[index] = corners[index];
+		down[index] = corners[index];
+		depth = 0;
+		for (at = corners[index]; *at != '\0'; at++) {
+			if (*at == '(')
+				depth++;
+			if (*at == ')')
+				depth--;
+			if (*at == ' ' && depth == 0)
+				break;
+		}
+
+		/* The second radius. */
+		if (*at != '\0') {
+			*at = '\0';
+			down[index] = at + 1;
+			two = 1;
+		}
+	}
+
+	/* The horizontal radii, and the vertical ones when they differ. */
+	computed_join_sides(across, text, size);
+	if (!two)
+		return;
+	length = strlen(text);
+	snprintf(text + length, size - length, " / ");
+	length = strlen(text);
+	computed_join_sides(down, text + length, size - length);
+}
+
 /* Reports a shorthand of the sides of a box (margin, border-width, border-top, border-inline and the like) as its longhands' values put together. */
 static int
 computed_box_shorthand(
@@ -2470,11 +2559,13 @@ computed_box_shorthand(
 	vm_value *result,
 	int *found)
 {
+	const char *sides[4];
 	char value[4][160];
-	char text[700];
+	char text[1400];
 	uint32_t hash;
 	size_t family;
 	size_t index;
+	int kind;
 	int count;
 	int hashed;
 	int status;
@@ -2496,24 +2587,24 @@ computed_box_shorthand(
 		}
 	}
 	if (computed_box_shorthands[family].name != NULL) {
-		count = computed_box_shorthands[family].kind == 4 ? 4 : (computed_box_shorthands[family].kind == 2 ? 2 : 3);
+		kind = computed_box_shorthands[family].kind;
+		count = kind;
+		if (kind == 5)
+			count = 4;
+
+		/* Reads each longhand's text. */
 		for (index = 0; index < (size_t)count; index++) {
 			status = computed_value_text(realm, element, computed_box_shorthands[family].longhands[index], value[index], sizeof(value[index]));
 			if (status != 0)
 				return status;
 		}
 		*found = 1;
-		if (count == 4) {
-			if (strcmp(value[0], value[2]) == 0 && strcmp(value[1], value[3]) == 0) {
-				if (strcmp(value[0], value[1]) == 0)
-					snprintf(text, sizeof(text), "%s", value[0]);
-				else
-					snprintf(text, sizeof(text), "%s %s", value[0], value[1]);
-			} else if (strcmp(value[1], value[3]) == 0) {
-				snprintf(text, sizeof(text), "%s %s %s", value[0], value[1], value[2]);
-			} else {
-				snprintf(text, sizeof(text), "%s %s %s %s", value[0], value[1], value[2], value[3]);
-			}
+		if (kind == 5) {
+			computed_join_corners(value, text, sizeof(text));
+		} else if (kind == 4) {
+			for (index = 0; index < 4U; index++)
+				sides[index] = value[index];
+			computed_join_sides(sides, text, sizeof(text));
 		} else if (count == 2) {
 			if (strcmp(value[0], value[1]) == 0)
 				snprintf(text, sizeof(text), "%s", value[0]);
@@ -3125,6 +3216,16 @@ computed_write(
 			free(style);
 			return computed_pixels(0.0, out);
 		}
+	}
+
+	/* What an svg places has its sizes and its transform against the svg's viewport. */
+	error = 0;
+	handled = 0;
+	if (computed_pseudo == 0)
+		error = computed_write_svg(element, style, &box, property, out, &handled);
+	if (error != 0 || handled) {
+		free(style);
+		return error;
 	}
 
 	/* Serialize the ordinary resolved value before releasing its style copy. */
@@ -3804,6 +3905,98 @@ computed_write_used(
 
 	/* Succeeded: the value is written. */
 	return 0;
+}
+
+/*
+ * Writes the width, height, transform or transform-origin of an element inside
+ * an svg against the svg's viewport, which box gives (svg_known): a percentage
+ * of a rect's, an image's or a foreignObject's size is of it, auto is 0, and a
+ * transform is a matrix with no box of its own, its percentages of the viewport
+ * or, for another transform-box, of the element's bounding box.  handled stays
+ * 0 for every other case, which writes its ordinary value.
+ */
+static int
+computed_write_svg(
+	const struct dom_element *element,
+	const struct css_style *style,
+	const struct bind_box *box,
+	int property,
+	struct wb_units *out,
+	int *handled)
+{
+	const struct dom_node *parent;
+	const struct css_length *length;
+	const struct css_length *origin;
+	double matrix[16];
+	double width;
+	double height;
+	double basis;
+	double value;
+	int sized;
+	int relative;
+	int axis;
+	int error;
+
+	/* Only an element inside another SVG element, not the outermost svg, whose viewport is known. */
+	parent = element->node.parent;
+	if (element->ns != DOM_NS_SVG || parent == NULL || parent->type != DOM_ELEMENT ||
+	    ((const struct dom_element *)parent)->ns != DOM_NS_SVG || !box->svg_known)
+		return 0;
+
+	/* The width and height of the shapes that take them as CSS properties. */
+	if (property == COMPUTED_WIDTH || property == COMPUTED_HEIGHT) {
+		sized = vm_string_equal_ascii(element->local_name, "rect") ||
+		    vm_string_equal_ascii(element->local_name, "image") ||
+		    element->tag == DOM_TAG_FOREIGNOBJECT;
+		if (!sized)
+			return 0;
+		length = property == COMPUTED_WIDTH ? &style->width : &style->height;
+		basis = property == COMPUTED_WIDTH ? box->svg_view[0] : box->svg_view[1];
+		relative = css_length_relative(length);
+		if (length->unit != CSS_UNIT_AUTO && length->unit != CSS_UNIT_PX && !relative)
+			return 0;
+		value = 0.0;
+		if (length->unit != CSS_UNIT_AUTO)
+			value = (double)css_length_at(length, (float)(basis * computed_zoom));
+		if (value < 0.0)
+			value = 0.0;
+		*handled = 1;
+		return computed_pixels(value, out);
+	}
+	if (property != COMPUTED_TRANSFORM && property != COMPUTED_TRANSFORM_ORIGIN)
+		return 0;
+	if (property == COMPUTED_TRANSFORM && !style->transform_set)
+		return 0;
+
+	/* What the percentages are of, in the style's lengths. */
+	width = box->svg_view[0];
+	height = box->svg_view[1];
+	if (style->transform_box != CSS_TRANSFORM_BOX_VIEW) {
+		width = box->svg_box[2];
+		height = box->svg_box[3];
+	}
+	width *= computed_zoom;
+	height *= computed_zoom;
+	*handled = 1;
+	if (property == COMPUTED_TRANSFORM) {
+		css_transform_list_matrix3d(style->transform_ops, style->transform_op_count, (float)width, (float)height, matrix);
+		error = computed_write_matrix(matrix, out);
+		if (error == 0)
+			error = computed_ascii(")", out);
+		return error;
+	}
+	error = 0;
+	for (axis = 0; error == 0 && axis < 2; axis++) {
+		origin = &style->transform_origin[axis];
+		value = origin->value;
+		if (origin->unit == CSS_UNIT_PERCENT)
+			value = origin->value * (axis == 0 ? width : height) / 100.0 + origin->offset;
+		if (axis != 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_pixels(value, out);
+	}
+	return error != 0 ? error : computed_write_origin_depth(style, out);
 }
 
 /* Writes two computed lengths (a position's x and y) with a space between them. */
@@ -6371,7 +6564,7 @@ computed_background_entry(
 		return error;
 	}
 	if (property == COMPUTED_BACKGROUND_ATTACHMENT)
-		return computed_name(computed_attachments, 2, layer->attachment, out);
+		return computed_name(computed_attachments, 3, layer->attachment, out);
 	if (property == COMPUTED_BACKGROUND_CLIP)
 		return computed_name(computed_clips, 4, layer->clip, out);
 

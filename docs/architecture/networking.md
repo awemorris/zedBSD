@@ -1295,7 +1295,7 @@ the reach of the path.  Each step builds and is checked on its own.
 #### 1.3.8 Path and options
 
 - **IPv4 path MTU discovery (RFC 1191, `net.tcp.pmtud`, on by default).**
-  TCP sets DF on every IPv4 packet already (the stack does not fragment).
+  TCP sets DF on every IPv4 packet already, and a TCP segment is never fragmented on output (1.4).
   [`icmp.c`](../../src/kern/net/icmp.c) reads a destination unreachable,
   fragmentation needed (type 3, code 4): the quoted IPv4 header must be a
   TCP segment from one of this host's addresses, and the MTU must be
@@ -1399,7 +1399,7 @@ Each step is checked on its own. The last part of this section lists what each s
   - TCP keeps owning the two ECN bits; `IP_TOS` and `IPV6_TCLASS` still cannot set them.
 - Receiving a mark:
   - IPv4 and IPv6 input record the received ECN field (2 bits, `packet->ecn`) on every packet, not only for sockets that asked for the traffic class; packet copies keep it.
-  - IPv6 reassembly combines the field as RFC 3168 section 5.3 says, and IPv6 input reads it from the reassembled header. IPv4 input drops fragments today, so it needs nothing.
+  - Reassembly (1.4) combines the field of IPv4 and IPv6 fragments as RFC 3168 section 5.3 says, and input reads it from the reassembled header.
   - The receiver sets ECE on everything it sends from a CE packet until a segment with CWR arrives (`ecn_ece`, read by the output without the socket lock).
 - Reacting to ECE. The sender reacts at most once per round trip: not again before what was sent at the last cut (`ecn_recover`) is acknowledged. It cuts the window as for a loss: Reno halves the flight, CUBIC uses its beta, and with SACK, PRR spreads the reduction until `ecn_recover` is acknowledged (the window does not grow meanwhile). It resends nothing.
   - It sets CWR on the first sending of its next new data segment (`ecn_cwr`).
@@ -1586,6 +1586,72 @@ Each step is checked on its own. The last part of this section lists what each s
 - TCP Small Queues' limit, the bound by the device (set, grown, grown out, the floor, not doubled for resends) and holding are checked on the host with the functions taken from `tcp.c` (`tsq-limit-host`). The test also runs a model of a 255-frame ring at 1 Gbit/s, with and without the bound.
 - The congestion window's validation (full, the window of data, the growth rule, Reno and CUBIC, BBR left alone) is checked on the host with the functions taken from `tcp.c` (`cwnd-validate-host`). A model of a writer that keeps the ring full while the device holds 250 segments stops slow start at 500 segments; one the window alone limits grows two segments an acknowledgement.
 - TSO, BBR, TCP Small Queues and the speeds are checked on real machines only.
+
+### 1.4 IPv4 and IPv6 Fragments
+
+Reassembly is one core,
+[`reassembly.c`](../../src/kern/net/reassembly.c), shared by
+[`ipv4-frag.c`](../../src/kern/net/ipv4-frag.c) (RFC 791, RFC 1122) and
+[`ipv6-frag.c`](../../src/kern/net/ipv6-frag.c) (RFC 8200, RFC 5722).  A
+family checks its header, builds the key (the device, the family, the source,
+the destination, the identification and, for IPv4, the protocol) and hands
+over the fragment's data.  The core keeps the pieces, bounds them, drops
+overlaps and builds the whole packet; the family writes the header's lengths
+and checksum and sends the ICMP error.  The network worker runs its timer.
+
+- **Overlaps** drop the whole datagram; a piece equal in place, length and
+  bytes to one already kept is dropped alone.  The rest of a dropped
+  datagram's fragments are thrown away: for IPv6 until its deadline, for IPv4
+  for 1 second only, as its 16-bit identifications come round again soon
+  (RFC 4963).
+- **Timeouts**, from the first fragment: 30 seconds for IPv4, 60 for IPv6.
+  A datagram that runs out with its offset-zero fragment kept is answered
+  with an ICMP Time Exceeded (IPv4 type 11 code 1), at most ten a second.
+- **TCP** is put together only up to a 1984-byte IP packet.
+- **ECN** is combined as RFC 3168 section 5.3 says.
+
+The bounds (`reassembly.h`):
+
+| Bound | 64-bit | 32-bit |
+| --- | --- | --- |
+| Datagrams waited for, in all / per source | 64 / 32 | 2 / 2 |
+| Fragments of one datagram | 64 | 4 |
+| Fragments kept, in all / per source | 1024 / 512 | 4 / 4 |
+| Of which in jumbo packets | 12 | 0 |
+| Reassembled IP packet | 65535 bytes | 1984 bytes |
+
+A source is a family and a source address.  A source at its own bound gives up
+its own oldest dropped datagram, else its oldest one, however young.  At the
+bound on all, the oldest dropped datagram goes, else the oldest one at least a
+second old, else the source's own oldest, else the arriving fragment is
+dropped.
+
+**Sending.**  An IPv4 datagram larger than the MTU of the device it leaves by
+is cut into fragments, unless it is TCP's: only TCP carries DF, and TCP cuts
+its segments to the path itself.  The identifications of the datagrams with DF
+and of the others are counted apart.  UDP does not learn the path MTU; a
+router on the way may cut its fragments further.  A datagram must also fit
+one packet.  IPv6 output does not fragment.
+
+**The size of a datagram.**  On the 64-bit machines a jumbo packet's storage
+holds a 65535-byte IP datagram with its headroom (`packet-buf.h`); one frame,
+a 9000-byte one too, keeps to `PACKET_BUF_FRAME_STORAGE_SIZE`, which bounds
+the frames of a device, TCP's segments and the gathering of a stream's receive
+queue.  A UDP socket takes up to 65535 bytes there (IPv4 carries 65507 of
+data), an AF_UNIX datagram a standard packet, and the other families one
+frame.  The 32-bit machines keep to the standard packet.  A datagram socket
+keeps at most eight jumbo packets queued (`SOCKET_RECEIVE_JUMBO_MAX`), and
+all the sockets that are not streams together no more than the jumbo packets
+the pool got less the eight kept for the drivers' receive; a datagram past
+either bound is dropped.
+
+Limits of sending:
+
+- ARP holds four packets for a next hop it is resolving, so a send that does
+  not wait (`MSG_DONTWAIT`) loses the first datagram of five or more fragments
+  to an unresolved next hop.  A send that waits resolves the next hop first.
+- A device with a short transmit queue (USB CDC-ECM holds eight frames) may
+  refuse a datagram of more fragments than it holds with `ENOBUFS`.
 
 ---
 

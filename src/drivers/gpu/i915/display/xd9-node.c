@@ -178,6 +178,7 @@ static unsigned i915_xd9_node_lit(const struct i915_xd9_node *node);
 static void i915_xd9_node_end(struct i915_xd9_node *node, unsigned index);
 static int i915_xd9_node_map(struct i915_xd9_node *node, struct i915_xd9_screen *screen, struct i915_ppgtt *vm);
 static void i915_xd9_node_unmap(struct i915_xd9_node *node, struct i915_xd9_screen *screen);
+static void i915_xd9_node_clear(struct i915_xd9_screen *screen, struct i915_ppgtt *vm, unsigned index);
 static int i915_xd9_node_latch(struct i915_xd9_node *node, unsigned index);
 static void i915_xd9_node_failed(struct i915_xd9_node *node, const char *reason, int error);
 static void i915_xd9_node_withdraw(struct i915_xd9_node *node);
@@ -1483,7 +1484,7 @@ i915_xd9_node_map(
 		while (index > 0U) {
 			index--;
 			if (screen->map_va[index] != 0U)
-				drv_i915_ppgtt_clear(vm, screen->map_va[index], screen->buffer[index].obj->pages);
+				i915_xd9_node_clear(screen, vm, index);
 			screen->map_va[index] = 0U;
 		}
 
@@ -1516,7 +1517,7 @@ i915_xd9_node_unmap(
 	mutex_lock(&node->device->mutex);
 
 	for (index = 0; index < 2U; index++) {
-		drv_i915_ppgtt_clear(screen->map_vm, screen->map_va[index], screen->buffer[index].obj->pages);
+		i915_xd9_node_clear(screen, screen->map_vm, index);
 		screen->map_va[index] = 0U;
 	}
 
@@ -1524,6 +1525,25 @@ i915_xd9_node_unmap(
 
 	/* Succeeded: no space holds them. */
 	screen->map_vm = NULL;
+}
+
+/*
+ * Points one buffer's range back at scratch.  A buffer the engine may still
+ * write is kept for good: its pages and binding are never given back.
+ */
+static void
+i915_xd9_node_clear(
+	struct i915_xd9_screen *screen,
+	struct i915_ppgtt *vm,
+	unsigned index)
+{
+	struct i915_gt_object *object;
+	int error;
+
+	object = screen->buffer[index].obj;
+	error = drv_i915_ppgtt_clear(vm, screen->map_va[index], object->pages);
+	if (error != 0)
+		object->keep = 1;
 }
 
 /*

@@ -621,12 +621,13 @@ lease holder's first frame.
   reports an engine it could not reset). The reset refuses new work, stops
   the GuC, resets the whole GT, fails every context of the GT (the GuC forgot
   them all, and contexts their owners already gave up on are freed only
-  now), and runs the GT's start again from the memory attributes to the
-  GuC's load; the golden images recorded at the first start are reused.
+  now), gives back the memory that waited for this reset, and runs the GT's
+  start again from the memory attributes to the GuC's load; the golden images
+  recorded at the first start are reused.
   Three asked resets within ten seconds fail the device instead, as does a
-  reset that fails. A failed device refuses new work and fails every
-  context, but keeps every memory the GPU may still reach; only a device
-  reset (root's) brings it back.
+  reset that fails, or one asked for a device that cannot be woken. A failed
+  device refuses new work and fails every context, but keeps every memory
+  the GPU may still reach; only a device reset (root's) brings it back.
 - The driver's reports (`GPU_DIAGNOSE`, laid out in `<uapi/xe.h>`) are the
   device's state (each GT's GuC, transport, submission, resets and contexts
   by state), a GT's GuC log as the GuC wrote it (root's only: it holds the
@@ -676,7 +677,8 @@ lease holder's first frame.
   turns into state changes; the receiver never sends, and a sender waits
   for an answer without holding the lock other senders take, so the two
   never wait for each other. An answer that does not come leaves the
-  context lost until the GuC is loaded again.
+  context lost until the GT is reset; its ID, image and ring are kept until
+  then.
 - After its load each GT runs a first job (a copy engine stores a word
   that the driver reads back) and records each engine class's default
   context: a context made from nothing runs the class's setup, a second
@@ -685,7 +687,20 @@ lease holder's first frame.
   engine's state from it after a reset. The images are recorded once and
   copied into the GuC's data again after every load.
 - TLB invalidations go through the GuC once the GT's submission is on, and
-  through the GuC's registers before.
+  through the GuC's registers before (the GGTT's only). A GuC that does not
+  answer one is asked to be reset.
+- Memory goes back only once every GT that may hold its translations has
+  shown that it dropped them: its GuC answered an invalidation, or the whole
+  GT was reset. An invalidation that times out, a broken transport, a GT
+  stopped for a reset and a reset of the GuC alone show nothing. Memory
+  whose GT showed neither waits on the device's kept list, and the GT's next
+  reset gives it back.
+- A sleep shows nothing either. A GT that has a job ended before its
+  sequence number was written, a context the GuC did not take down or memory
+  that waits for its reset, or whose GuC did not stop, is reset on the way
+  into the sleep, where no job runs; any other GT sleeps without a reset. If
+  that reset cannot run, those contexts are lost and the memory stays on the
+  list.
 
 ### 4.2 Sessions
 
@@ -704,15 +719,20 @@ lease holder's first frame.
 - Addresses are never given twice in a session: the executor's own
   objects take them below 4 GiB, where a compute thread's 32-bit reads
   reach, and the program's memory from 4 GiB up. Every object starts on a
-  64 KiB boundary, where a Tile64 image may begin. Freeing memory drops the
-  GPU's translations of it through the GuC first; memory whose
-  translations could not be proven gone is never given back.
+  64 KiB boundary, where a Tile64 image may begin. A map that fails maps
+  nothing. Freeing memory drops the GPU's translations of it through the GuC
+  first; memory whose translations a GT did not drop waits until that GT is
+  reset.
+- Close takes the contexts down, frees the memory, and then has each GT drop
+  every translation of the address space before the page tables go. The
+  tables wait for a GT's reset when the GT did not drop them, or when a
+  context on it that the GuC did not take down may still walk them.
 - A blob can be shared with another open of the node, as with i915: an
   export holds the blob's pages, and an import maps the same pages into
   the importer's address space, at an address of its own with the page
   attribute the blob was made with. The pages go back when the blob, its
-  exports and its imports have all gone, and are kept for good if any of
-  them could not have its translations dropped. Nothing is shared with
+  exports and its imports have all gone, and, if a GT did not drop the
+  translations of any of them, once that GT is reset. Nothing is shared with
   another device. The node offers `GPU_CAP_ALLOCATION_SHARE` too: an export
   that names no image (libvulkan's `OPAQUE_FD` export, as of the video
   decoder's pictures) holds the pages as they are and records nothing, and

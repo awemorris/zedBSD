@@ -427,9 +427,9 @@ predict_user(
 	/* The entries that match. */
 	count = 0;
 	for (i = 0; i < user->slot_count && count < user->entry_count; i++) {
-		/* An entry with a reading. */
+		/* An entry with a reading and a choice. */
 		entry = &user->slots[i];
-		if (entry->reading == NULL)
+		if (entry->reading == NULL || entry->candidate_count == 0U)
 			continue;
 
 		/* Its reading starts with the reading, without okurigana. */

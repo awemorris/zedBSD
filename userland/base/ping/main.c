@@ -32,12 +32,19 @@ static int usage(void);
 
 /*
  * The echo's data bytes: the default (-s), the least (the time sent and
- * the bytes after the identifier and sequence must fit), and the most a
- * jumbo frame's IPv4 datagram carries (the kernel refuses a larger one).
+ * the bytes after the identifier and sequence must fit), and the most an
+ * IPv4 datagram carries (65535 less its header and the ICMP header), sent in
+ * fragments when larger than the MTU.
  */
 #define PING_DATA_DEFAULT 56U
 #define PING_DATA_MIN 8U
-#define PING_DATA_MAX 65000U
+#define PING_DATA_MAX 65507U
+
+/*
+ * The socket's receive buffer: room for the largest reply and, to an address
+ * of this host, the request that comes back first.
+ */
+#define PING_RECEIVE_BUFFER (256 * 1024)
 
 /* The room a reply's IP header (with options) takes ahead of the echo. */
 #define PING_IP_HEADER_MAX 60U
@@ -70,6 +77,7 @@ main(
 	struct addrinfo hints, *addresses;
 	struct sockaddr_in peer, source;
 	struct timeval receive_timeout;
+	int receive_buffer;
 	uint8_t *echo, *packet;
 	size_t data_size, echo_size, packet_size;
 	uint32_t count, interval_ms, timeout_ms;
@@ -254,6 +262,9 @@ main(
 	receive_timeout.tv_usec = (long)(timeout_ms % 1000U) * 1000L;
 	(void)setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &receive_timeout,
 			 sizeof(receive_timeout));
+	receive_buffer = PING_RECEIVE_BUFFER;
+	(void)setsockopt(descriptor, SOL_SOCKET, SO_RCVBUF, &receive_buffer,
+			 sizeof(receive_buffer));
 
 	/* The request's buffer (the ICMP header and the data) and the reply's (an IP header with options too). */
 	echo_size = 8U + data_size;
@@ -505,6 +516,7 @@ ping6(
 	int same;
 	int enabled;
 	int hop_limit;
+	int receive_buffer;
 
 	/* The peer as text, a link-local one with its interface. */
 	written = inet_ntop(AF_INET6, &peer->sin6_addr, numeric, sizeof(numeric));
@@ -533,6 +545,8 @@ ping6(
 	receive_timeout.tv_sec = (time_t)(timeout_ms / 1000U);
 	receive_timeout.tv_usec = (long)(timeout_ms % 1000U) * 1000L;
 	(void)setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &receive_timeout, sizeof(receive_timeout));
+	receive_buffer = PING_RECEIVE_BUFFER;
+	(void)setsockopt(descriptor, SOL_SOCKET, SO_RCVBUF, &receive_buffer, sizeof(receive_buffer));
 
 	/* The hop limit of each reply (ws177-p044); a kernel without it shows none. */
 	enabled = 1;

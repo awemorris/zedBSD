@@ -267,6 +267,7 @@ static void main_bar_press(unsigned button);
 static void main_bar_log(void);
 static int main_dialog_event(const struct kl_window_event *event);
 static void main_text_caret(void);
+static void main_text_surrounding(void);
 static int main_resize(void);
 static void main_chosen(void *data, struct kl_file_chooser *chooser, unsigned result, const char *path, size_t filter);
 static void main_appearance_changed(void);
@@ -1832,7 +1833,7 @@ main_window_event(
 /*
  * Tells the text input where the caret is after a frame: a dialog's field
  * with the keyboard asks for it there (or a dialog without one turns it
- * off), otherwise the body's caret (ws090-p022).
+ * off), otherwise the body's caret and the line around it.
  */
 static void
 main_text_caret(
@@ -1846,9 +1847,27 @@ main_text_caret(
 		return;
 	}
 
-	/* The body's caret. */
+	/* The body's line around the cursor, then its caret. */
+	main_text_surrounding();
 	te_app_caret_rect(&main_app, &caret);
 	kl_window_text_cursor(main_window.kui, caret.x, caret.y, caret.width, caret.height);
+}
+
+/*
+ * Tells the text input the body's line around the cursor, which an input
+ * method reads to take back what it committed; only a change is sent.
+ */
+static void
+main_text_surrounding(
+	void)
+{
+	static char text[TE_SURROUNDING_MAX];
+	size_t cursor;
+	size_t anchor;
+
+	/* The cursor's line. */
+	te_edit_surrounding(&main_app, text, &cursor, &anchor);
+	kl_window_text_context(main_window.kui, text, cursor, anchor, 0U, KL_TEXT_PURPOSE_NORMAL);
 }
 
 /* Gives the pointer's, the keys' and an input method's input to a dialog shown; 1 when it took it. */

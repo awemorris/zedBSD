@@ -85,6 +85,8 @@ static void window_search_key(struct terminal_window *window, const struct kl_wi
 static void window_search_append(struct terminal_window *window, const char *text, size_t length);
 static void window_text_preedit(struct terminal_window *window, const struct kl_window_event *event);
 static void window_text_delete(struct terminal_window *window, uint32_t before);
+static void window_commit_keep(struct terminal_window *window, const char *text, size_t length);
+static void window_search_delete(struct terminal_window *window, uint32_t before);
 static void window_wheel(struct terminal_window *window, double dy);
 static void window_pointer_event(struct terminal_window *window, unsigned kind, const struct kl_window_event *event);
 static void window_pad_push(struct terminal_window *window, unsigned type, const struct kl_window_event *event);
@@ -293,6 +295,10 @@ terminal_window_type(
 	/* The bytes after those typed before. */
 	memcpy(window->input + window->input_length, bytes, length);
 	window->input_length += length;
+
+	/* What was committed last is no longer before the cursor. */
+	if (length != 0U)
+		window->last_commit[0] = '\0';
 }
 
 /*
@@ -722,8 +728,8 @@ window_text_commit(
 	window->input_length += length;
 	terminal_perf_step("commit", (unsigned)length);
 
-	/* Kept for a deletion that replaces it. */
-	(void)snprintf(window->last_commit, sizeof(window->last_commit), "%s", text);
+	/* Kept, after those before it, for a deletion that replaces it. */
+	window_commit_keep(window, text, length);
 
 	/* The log line the tests read: the text only when asked for, for it may be a password asked at the far end of a connection. */
 	if (!window->text_secret) {
@@ -731,6 +737,39 @@ window_text_commit(
 		printf("ZTERM IME commit bytes=%u text=%s\n", (unsigned)length, said);
 		fflush(stdout);
 	}
+}
+
+/*
+ * Adds a committed text after the ones kept, dropping the oldest characters
+ * when the room is full.
+ */
+static void
+window_commit_keep(
+	struct terminal_window *window,
+	const char *text,
+	size_t length)
+{
+	size_t kept;
+	size_t drop;
+
+	/* A text longer than the whole room is not kept (and nothing before it stands before the cursor). */
+	if (length >= sizeof(window->last_commit)) {
+		window->last_commit[0] = '\0';
+		return;
+	}
+
+	/* The oldest characters go, whole, until it fits. */
+	kept = strlen(window->last_commit);
+	drop = 0U;
+	if (kept + length >= sizeof(window->last_commit))
+		drop = kept + length - (sizeof(window->last_commit) - 1U);
+	while (drop < kept && ((unsigned char)window->last_commit[drop] & 0xc0U) == 0x80U)
+		drop++;
+
+	/* The rest moves to the front, and the text goes after it. */
+	memmove(window->last_commit, window->last_commit + drop, kept - drop);
+	memcpy(window->last_commit + (kept - drop), text, length);
+	window->last_commit[kept - drop + length] = '\0';
 }
 
 /*
@@ -852,10 +891,10 @@ window_search_append(
 
 /*
  * Takes back bytes before the cursor that the input method or the
- * on-screen keyboard committed last, typing one Backspace for each
- * character among them.  A deletion reaching further back than the last
- * commit is not the terminal's to know (the shell owns the line) and is
- * ignored.
+ * on-screen keyboard committed, typing one Backspace for each character
+ * among them.  A deletion reaching further back than the commits kept is
+ * not the terminal's to know (the shell owns the line) and is ignored.
+ * While the search bar is open the bytes go from what it looks for.
  */
 static void
 window_text_delete(
@@ -871,7 +910,13 @@ window_text_delete(
 	if (before == 0U)
 		return;
 
-	/* A deletion longer than the last commit is ignored. */
+	/* The search bar takes the text while it is open, so also the deletion. */
+	if (window->search_open) {
+		window_search_delete(window, before);
+		return;
+	}
+
+	/* A deletion longer than what was committed is ignored. */
 	length = strlen(window->last_commit);
 	if ((size_t)before > length) {
 		if (!window->text_secret) {
@@ -889,10 +934,12 @@ window_text_delete(
 			characters++;
 	}
 
-	/* One Backspace (DEL, as the key types it) for each, while the buffer has room. */
+	/* All of them or none: a part deleted would leave the input method's text half there. */
+	if (characters > sizeof(window->input) - window->input_length)
+		return;
+
+	/* One Backspace (DEL, as the key types it) for each. */
 	for (index = 0U; index < characters; index++) {
-		if (window->input_length >= sizeof(window->input))
-			break;
 		window->input[window->input_length] = 0x7fU;
 		window->input_length++;
 	}
@@ -905,6 +952,27 @@ window_text_delete(
 		printf("ZTERM IME delete bytes=%u characters=%u\n", (unsigned)before, characters);
 		fflush(stdout);
 	}
+}
+
+/* Takes bytes off the end of what the search bar looks for, when they end at a character's start. */
+static void
+window_search_delete(
+	struct terminal_window *window,
+	uint32_t before)
+{
+	size_t length;
+
+	/* Only bytes it has, whole characters. */
+	if ((size_t)before > window->search_length)
+		return;
+	length = window->search_length - (size_t)before;
+	if (((unsigned char)window->search_query[length] & 0xc0U) == 0x80U)
+		return;
+
+	/* The text shorter; the main loop looks again. */
+	window->search_length = length;
+	window->search_query[length] = '\0';
+	window->search_edited = 1;
 }
 
 /* Keeps the input method's text being composed (empty when it goes) for the renderer to show at the cursor. */

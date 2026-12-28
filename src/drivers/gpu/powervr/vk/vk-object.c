@@ -61,12 +61,12 @@ powervr_vk_open(
 }
 
 /*
- * Closes an executor session: every identity is removed, every payload
- * destroyed, and the executor's own memory returned (or left with the
- * core when a submission was abandoned).
+ * Removes every identity of an executor session and destroys each
+ * payload; the executor's own memory stays, for the close.  Nothing
+ * without a session, and a second call finds no object.
  */
 void
-powervr_vk_close(
+powervr_vk_objects_close(
 	struct powervr_vk_session *session)
 {
 	struct powervr_vk_object *object;
@@ -90,6 +90,23 @@ powervr_vk_close(
 		(void)powervr_vk_object_release(object);
 		object = next;
 	}
+}
+
+/*
+ * Closes an executor session: every identity is removed, every payload
+ * destroyed, and the executor's own memory returned.  The core runs none
+ * of that memory.
+ */
+void
+powervr_vk_close(
+	struct powervr_vk_session *session)
+{
+	/* No session. */
+	if (session == NULL)
+		return;
+
+	/* The objects, which may already have been let go. */
+	powervr_vk_objects_close(session);
 
 	/* The executor's own memory, then the scratch and the session. */
 	powervr_vk_executor_free(session);

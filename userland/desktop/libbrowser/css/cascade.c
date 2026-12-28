@@ -979,7 +979,8 @@ struct css_engine {
 	void *container_context;
 	/*
 	 * How the digit 0 of a font is measured for the ch unit (NULL: ch is half an em), the widths measured (the first
-	 * zero_count places), whether one did not fit, and the serial of the text's faces they were last checked against.
+	 * zero_count places), the place the next one takes when all are taken, whether one a kept style may have been
+	 * measured with lost its place so, and the serial of the text's faces they were last checked against.
 	 * The home engine's are read and added under its lock; a lane reads them and adds none, and they are emptied when
 	 * the lookup or a width changes.
 	 */
@@ -987,6 +988,7 @@ struct css_engine {
 	void *zero_context;
 	struct cascade_zero zeros[CASCADE_ZEROS];
 	unsigned zero_count;
+	unsigned zero_next;
 	int zero_crowded;
 	uint64_t zero_serial;
 	struct vm_string *atom_part;
@@ -1346,25 +1348,28 @@ static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("dominant-baseline", 0), CASCADE_SVG_HINT("stop-color", 0), CASCADE_SVG_HINT("stop-opacity", 0),
 	CASCADE_SVG_HINT("flood-color", 0), CASCADE_SVG_HINT("flood-opacity", 0), CASCADE_SVG_HINT("lighting-color", 0),
 	CASCADE_SVG_HINT("overflow", 0), CASCADE_SVG_HINT("transform-origin", CASCADE_SVG_ORIGIN),
-	CASCADE_SVG_HINT("mask", 0), CASCADE_SVG_HINT("clip-path", 0), CASCADE_SVG_HINT("mask-type", 0),
+	CASCADE_SVG_HINT("mask", 0), CASCADE_SVG_HINT("clip-path", 0), CASCADE_SVG_HINT("mask-type", 0), CASCADE_SVG_HINT("filter", 0),
 	CASCADE_SVG_HINT("marker-start", 0), CASCADE_SVG_HINT("marker-mid", 0), CASCADE_SVG_HINT("marker-end", 0)
 };
 #define CASCADE_SVG_HINT_COUNT (sizeof(cascade_svg_hints) / sizeof(cascade_svg_hints[0]))
 
-/* The SVG elements whose geometry attributes (x, y, cx, cy, r, rx and ry) are presentation attributes, and the ones each has. */
+/*
+ * The SVG elements whose geometry attributes (x, y, cx, cy, r, rx, ry, width and height) are presentation attributes, and the
+ * ones each has.  An <svg>'s width and height are made before these.
+ */
 struct cascade_svg_geometry {
 	const char *element;
-	const char *attributes[4];
+	const char *attributes[6];
 };
 
 static const struct cascade_svg_geometry cascade_svg_geometries[] = {
-	{ "svg", { "x", "y", NULL, NULL } },
-	{ "rect", { "x", "y", "rx", "ry" } },
-	{ "image", { "x", "y", NULL, NULL } },
-	{ "use", { "x", "y", NULL, NULL } },
-	{ "foreignObject", { "x", "y", NULL, NULL } },
-	{ "circle", { "cx", "cy", "r", NULL } },
-	{ "ellipse", { "cx", "cy", "rx", "ry" } }
+	{ "svg", { "x", "y", NULL, NULL, NULL, NULL } },
+	{ "rect", { "x", "y", "rx", "ry", "width", "height" } },
+	{ "image", { "x", "y", "width", "height", NULL, NULL } },
+	{ "use", { "x", "y", NULL, NULL, NULL, NULL } },
+	{ "foreignObject", { "x", "y", "width", "height", NULL, NULL } },
+	{ "circle", { "cx", "cy", "r", NULL, NULL, NULL } },
+	{ "ellipse", { "cx", "cy", "rx", "ry", NULL, NULL } }
 };
 
 static int cascade_collect(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
@@ -3601,7 +3606,7 @@ css_engine_zero_refresh(
 	if (engine->zero_lookup == NULL)
 		return 0;
 
-	/* Each width is measured again; a table that could not keep one cannot tell, so it counts as changed. */
+	/* Each width is measured again; a table that gave up one cannot tell, so it counts as changed. */
 	changed = engine->zero_crowded;
 	for (index = 0; index < engine->zero_count; index++) {
 		width = engine->zero_lookup(engine->zero_context, document, &engine->zeros[index].font);
@@ -3685,6 +3690,10 @@ css_engine_zero_width(
 			home->zeros[home->zero_count].width = width;
 			home->zero_count++;
 		} else {
+			/* The one that came first gives its place: sizes that change over time (a zoom, an animation) leave theirs behind. */
+			home->zeros[home->zero_next].font = key;
+			home->zeros[home->zero_next].width = width;
+			home->zero_next = (home->zero_next + 1U) % CASCADE_ZEROS;
 			home->zero_crowded = 1;
 		}
 
@@ -10222,7 +10231,7 @@ cascade_presentational(
 		for (index = 0; error == 0 && index < sizeof(cascade_svg_geometries) / sizeof(cascade_svg_geometries[0]); index++) {
 			if (!vm_string_equal_ascii(element->local_name, cascade_svg_geometries[index].element))
 				continue;
-			for (hint = 0; error == 0 && hint < 4 && cascade_svg_geometries[index].attributes[hint] != NULL; hint++) {
+			for (hint = 0; error == 0 && hint < (int)(sizeof(cascade_svg_geometries[index].attributes) / sizeof(cascade_svg_geometries[index].attributes[0])) && cascade_svg_geometries[index].attributes[hint] != NULL; hint++) {
 				value = dom_attribute_ascii(element, cascade_svg_geometries[index].attributes[hint]);
 				if (value == NULL)
 					continue;
@@ -21614,6 +21623,9 @@ cascade_style_forget(
 	engine->svg_epoch++;
 	engine->serial++;
 
+	/* No kept style has a ch of a width that lost its place. */
+	engine->zero_crowded = 0;
+
 	/* The first time since the last layout, with someone told of the changes: the styles move aside, for what they change from. */
 	if (engine->restyling != NULL && engine->before_table == NULL && engine->style_count != 0) {
 		fresh = calloc(engine->style_capacity, sizeof(*fresh));
@@ -21887,7 +21899,7 @@ cascade_share_put_name(
 
 /*
  * Tells whether an attribute of an element may make one of its presentational hints (what cascade_presentational reads), by
- * its name: an HTML element's old attributes, an SVG element's presentation attributes (and an <svg>'s width and height), a
+ * its name: an HTML element's old attributes, an SVG element's presentation attributes (its geometry attributes among them), a
  * MathML element's dir.  Such an attribute is in the element's key, so the elements of one key make the same hints (one
  * whose value makes no declaration is in it too, which only parts keys).
  */
@@ -21902,7 +21914,7 @@ cascade_share_hint_named(
 		"text", "background", "link", "vlink", "alink",
 		"topmargin", "leftmargin", "marginwidth", "marginheight"
 	};
-	static const char *const geometry[] = { "x", "y", "cx", "cy", "r", "rx", "ry" };
+	static const char *const geometry[] = { "x", "y", "cx", "cy", "r", "rx", "ry", "width", "height" };
 	size_t at;
 
 	/* Only an attribute in no namespace makes a hint. */
@@ -21916,8 +21928,7 @@ cascade_share_hint_named(
 		}
 		if (vm_string_equal_ascii(attribute->name, "transform"))
 			return 1;
-		return cascade_svg_hint_of(attribute->name) >= 0 || (element->tag == DOM_TAG_SVG &&
-		    (vm_string_equal_ascii(attribute->name, "width") || vm_string_equal_ascii(attribute->name, "height")));
+		return cascade_svg_hint_of(attribute->name) >= 0;
 	}
 	if (element->ns == DOM_NS_MATHML)
 		return vm_string_equal_ascii(attribute->name, "dir");
@@ -26798,6 +26809,13 @@ static const struct {
 	{ CSS_PROP_COLOR, "color" },
 	{ CSS_PROP_BACKGROUND_COLOR, "background-color" },
 	{ CSS_PROP_STROKE_WIDTH, "stroke-width" },
+	{ CSS_PROP_SVG_X, "x" },
+	{ CSS_PROP_SVG_Y, "y" },
+	{ CSS_PROP_SVG_CX, "cx" },
+	{ CSS_PROP_SVG_CY, "cy" },
+	{ CSS_PROP_SVG_R, "r" },
+	{ CSS_PROP_SVG_RX, "rx" },
+	{ CSS_PROP_SVG_RY, "ry" },
 	{ CSS_PROP_FILL, "fill" },
 	{ CSS_PROP_STROKE, "stroke" },
 	{ CSS_PROP_FILL_OPACITY, "fill-opacity" },
@@ -27382,6 +27400,16 @@ cascade_animation_length(
 		return &style->column_gap;
 	case CSS_PROP_STROKE_WIDTH:
 		return &style->stroke_width;
+	case CSS_PROP_SVG_X:
+	case CSS_PROP_SVG_Y:
+	case CSS_PROP_SVG_CX:
+	case CSS_PROP_SVG_CY:
+		*nonnegative = 0;
+		return &style->svg_geometry[group - CSS_PROP_SVG_X];
+	case CSS_PROP_SVG_R:
+	case CSS_PROP_SVG_RX:
+	case CSS_PROP_SVG_RY:
+		return &style->svg_geometry[group - CSS_PROP_SVG_X];
 	case CSS_PROP_LINE_HEIGHT:
 		return &style->line_height;
 	case CSS_PROP_LETTER_SPACING:

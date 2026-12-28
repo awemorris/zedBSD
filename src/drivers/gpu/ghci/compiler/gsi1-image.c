@@ -22,7 +22,8 @@
  * image reads zero and is not written.  An input attachment is read at the
  * fragment's own pixel (FragCoord's integer part plus the offset) and, if
  * it is multisampled, at the sample asked for, in the multisampled layout:
- * pixel x's samples are consecutive.
+ * pixel x's samples are consecutive.  A pixel or a sample outside the
+ * attachment reads zero too.
  *
  * The formats are those Vulkan 1.0 requires for storage images without
  * shaderStorageImageExtendedFormats (read and written), and for input
@@ -176,9 +177,11 @@ static const struct gsi1_scale gsi1_snorm_scales[] = {
 };
 
 static const struct gsi1_format *find_format(uint32_t format);
+static void record_texel_bytes(struct gsi1_lowering *lowering, const struct gsi1_binding *binding, const struct gsi1_format *format);
 static int find_scale(const struct gsi1_scale *table, uint32_t count, uint32_t bits, const struct gsi1_scale **scale);
 static int image_address(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, const struct gsi1_binding *binding, const struct gsi1_format *format, uint32_t *address, uint32_t *inside);
-static int attachment_address(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, const struct gsi1_binding *binding, const struct gsi1_format *format, uint32_t *address);
+static int attachment_address(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, const struct gsi1_binding *binding, const struct gsi1_format *format, uint32_t *address, uint32_t *inside);
+static int extent_check(struct gsi1_lowering *lowering, const struct gsi1_binding *binding, uint32_t inside, uint32_t x, uint32_t y);
 static int bounds_check(struct gsi1_lowering *lowering, uint32_t inside, uint32_t coordinate, uint32_t limit, int first);
 static int multiply_add(struct gsi1_lowering *lowering, uint32_t sum, uint32_t factor, uint32_t multiplier, int multiplier_is_constant);
 static int load_texel(struct gsi1_lowering *lowering, const struct gsi1_format *format, uint32_t address, uint32_t *words);
@@ -243,11 +246,14 @@ gsi1_image_lower(
 		return error;
 	}
 
-	/* The texel's address, and for a storage image whether it is inside. */
+	/* The binding's view must have texels of the format's bytes. */
+	record_texel_bytes(lowering, binding, format);
+
+	/* The texel's address, and whether it is inside. */
 	address = GSI1_NO_OPERAND;
 	inside = GSI1_NO_OPERAND;
 	if (binding->kind == GSI1_BINDING_INPUT_ATTACHMENT) {
-		error = attachment_address(lowering, instruction, binding, format, &address);
+		error = attachment_address(lowering, instruction, binding, format, &address, &inside);
 	} else {
 		error = image_address(lowering, instruction, binding, format, &address, &inside);
 	}
@@ -351,6 +357,9 @@ gsi1_image_texel(
 		return error;
 	}
 
+	/* The binding's view must have texels of the format's bytes. */
+	record_texel_bytes(lowering, binding, format);
+
 	/* The texel's address and whether it is inside. */
 	error = image_address(lowering, instruction, binding, format, address, inside);
 	if (error != 0)
@@ -375,6 +384,31 @@ find_format(
 
 	/* No such format. */
 	return NULL;
+}
+
+/*
+ * Records in the binding's resource table entry the bytes of a texel of the
+ * format the program addresses the view with, keeping the most of them:
+ * the executor binds no view of smaller texels.
+ */
+static void
+record_texel_bytes(
+	struct gsi1_lowering *lowering,
+	const struct gsi1_binding *binding,
+	const struct gsi1_format *format)
+{
+	struct ghci_gsi1_resource *resource;
+	uint32_t index;
+
+	/* The entry at the binding's place in the table. */
+	for (index = 0U; index < lowering->bindings.resource_count; index++) {
+		resource = &lowering->bindings.resource[index];
+		if (resource->offset != binding->entry)
+			continue;
+		if (resource->texel_bytes < format->bytes)
+			resource->texel_bytes = format->bytes;
+		return;
+	}
 }
 
 /* Finds the divisor and reciprocal of a normalized width; EINVAL for one the tables lack. */
@@ -473,30 +507,10 @@ image_address(
 		return 0;
 	}
 
-	/* The width and the height from their packed word. */
-	mark = gsi1_scratch_mark(lowering);
-	error = gsi1_resource_field(lowering, binding, GSI1_FIELD_EXTENT, &word);
+	/* x below the width and y below the height. */
+	error = extent_check(lowering, binding, *inside, x, y);
 	if (error != 0)
 		return error;
-
-	/* Takes a register for each limit in turn. */
-	error = gsi1_scratch(lowering, &limit);
-	if (error != 0)
-		return error;
-
-	/* x below the width. */
-	gsi1_emit(lowering, gsi1_encode_shift(GSI1_F3_SLL, GSI1_F7_BASE, limit, word, 16U));
-	gsi1_emit(lowering, gsi1_encode_shift(GSI1_F3_SRL, GSI1_F7_BASE, limit, limit, 16U));
-	error = bounds_check(lowering, *inside, x, limit, 1);
-	if (error != 0)
-		return error;
-
-	/* y below the height. */
-	gsi1_emit(lowering, gsi1_encode_shift(GSI1_F3_SRL, GSI1_F7_BASE, limit, word, 16U));
-	error = bounds_check(lowering, *inside, y, limit, 0);
-	if (error != 0)
-		return error;
-	gsi1_scratch_release(lowering, mark);
 
 	/* The layer below the layers. */
 	mark = gsi1_scratch_mark(lowering);
@@ -547,10 +561,11 @@ image_address(
 }
 
 /*
- * Computes an input attachment's texel address into a scratch register:
- * the pixel is FragCoord's integer part plus the offset, and a
- * multisampled attachment's sample s of pixel x is texel x S + s of its
- * row.
+ * Computes an input attachment's texel address into a scratch register, and
+ * the Boolean of the pixel and the sample being inside it: the pixel is
+ * FragCoord's integer part plus the offset, and a multisampled
+ * attachment's sample s of pixel x is texel x S + s of its row.  The
+ * address of a texel outside is not used.
  */
 static int
 attachment_address(
@@ -558,7 +573,8 @@ attachment_address(
 	const struct drv_gpu_shader_ir_inst *instruction,
 	const struct gsi1_binding *binding,
 	const struct gsi1_format *format,
-	uint32_t *address)
+	uint32_t *address,
+	uint32_t *inside)
 {
 	uint32_t pixel_x;
 	uint32_t pixel_y;
@@ -568,6 +584,11 @@ attachment_address(
 	uint32_t reg;
 	uint32_t mark;
 	int error;
+
+	/* Takes the register of the Boolean. */
+	error = gsi1_scratch(lowering, inside);
+	if (error != 0)
+		return error;
 
 	/* Takes the registers of the pixel and of the address. */
 	error = gsi1_scratch(lowering, &pixel_x);
@@ -603,16 +624,24 @@ attachment_address(
 	gsi1_emit_alu(lowering, GSI1_F3_ADD, GSI1_F7_BASE, pixel_y, pixel_y, offset);
 	gsi1_scratch_release(lowering, mark);
 
-	/* A multisampled attachment: x S + s. */
+	/* The pixel inside the attachment: its width and height count pixels, before the samples widen x. */
+	error = extent_check(lowering, binding, *inside, pixel_x, pixel_y);
+	if (error != 0)
+		return error;
+
+	/* A multisampled attachment: s below the samples, and x S + s. */
 	if (binding->samples != 0U) {
 		mark = gsi1_scratch_mark(lowering);
 		error = gsi1_resource_field(lowering, binding, GSI1_FIELD_SAMPLES, &samples);
 		if (error != 0)
 			return error;
-		gsi1_emit_alu(lowering, GSI1_F3_MUL, GSI1_F7_MULDIV, pixel_x, pixel_x, samples);
 		error = gsi1_source(lowering, instruction->src[0] + 2U, &offset);
 		if (error != 0)
 			return error;
+		error = bounds_check(lowering, *inside, offset, samples, 0);
+		if (error != 0)
+			return error;
+		gsi1_emit_alu(lowering, GSI1_F3_MUL, GSI1_F7_MULDIV, pixel_x, pixel_x, samples);
 		gsi1_emit_alu(lowering, GSI1_F3_ADD, GSI1_F7_BASE, pixel_x, pixel_x, offset);
 		gsi1_scratch_release(lowering, mark);
 	}
@@ -642,6 +671,52 @@ attachment_address(
 
 	/* Succeeded: the attachment's address. */
 	*address = reg;
+	return 0;
+}
+
+/*
+ * Sets the Boolean `inside` to x < the width and y < the height (unsigned,
+ * so a negative one is outside), both from the image's packed extent word.
+ */
+static int
+extent_check(
+	struct gsi1_lowering *lowering,
+	const struct gsi1_binding *binding,
+	uint32_t inside,
+	uint32_t x,
+	uint32_t y)
+{
+	uint32_t word;
+	uint32_t limit;
+	uint32_t mark;
+	int error;
+
+	/* The width and the height from their packed word. */
+	mark = gsi1_scratch_mark(lowering);
+	error = gsi1_resource_field(lowering, binding, GSI1_FIELD_EXTENT, &word);
+	if (error != 0)
+		return error;
+
+	/* Takes a register for each limit in turn. */
+	error = gsi1_scratch(lowering, &limit);
+	if (error != 0)
+		return error;
+
+	/* x below the width. */
+	gsi1_emit(lowering, gsi1_encode_shift(GSI1_F3_SLL, GSI1_F7_BASE, limit, word, 16U));
+	gsi1_emit(lowering, gsi1_encode_shift(GSI1_F3_SRL, GSI1_F7_BASE, limit, limit, 16U));
+	error = bounds_check(lowering, inside, x, limit, 1);
+	if (error != 0)
+		return error;
+
+	/* y below the height. */
+	gsi1_emit(lowering, gsi1_encode_shift(GSI1_F3_SRL, GSI1_F7_BASE, limit, word, 16U));
+	error = bounds_check(lowering, inside, y, limit, 0);
+	if (error != 0)
+		return error;
+	gsi1_scratch_release(lowering, mark);
+
+	/* Succeeded: the Boolean holds both checks. */
 	return 0;
 }
 

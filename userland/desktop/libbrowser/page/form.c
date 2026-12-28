@@ -1444,7 +1444,8 @@ page_compose_element(
 /*
  * Gives what an input method reads around the focused control's caret
  * (ws177-p019): its value as UTF-8 into text, the caret's byte offset in
- * it, and what the control is for (PAGE_PURPOSE_*: by its inputmode, else
+ * it (no text and offset 0 while something is selected), and what the
+ * control is for (PAGE_PURPOSE_*: by its inputmode, else
  * by its type) with its hints (a textarea is PAGE_HINT_MULTILINE).  A
  * password field is told as one (a PIN with inputmode numeric), hidden and
  * sensitive, and its value is not read.  Returns 1 with them, 0 when the
@@ -1504,28 +1505,35 @@ page_compose_context(
 		return 1;
 	}
 
-	/* Its value (its own, or its default before it was changed). */
-	wb_units_init(&value);
-	error = dom_control_value(element, &value);
-	if (error != 0) {
+	/*
+	 * While something is selected no text is told: a deletion before the
+	 * caret would take the selection first and then more, so the input
+	 * method must find no text of its own before the caret.
+	 */
+	if (control->caret == control->anchor) {
+		/* Its value (its own, or its default before it was changed). */
+		wb_units_init(&value);
+		error = dom_control_value(element, &value);
+		if (error != 0) {
+			wb_units_release(&value);
+			return -error;
+		}
+
+		/* Before the caret, then the rest, as UTF-8. */
+		before = control->caret;
+		if (before > value.length)
+			before = value.length;
+		error = wb_units_to_utf8(value.data, before, text);
+		if (error == 0) {
+			*caret = text->length;
+			error = wb_units_to_utf8(value.data + before, value.length - before, text);
+		}
+
+		/* The value is not needed after. */
 		wb_units_release(&value);
-		return -error;
+		if (error != 0)
+			return -error;
 	}
-
-	/* Before the caret, then the rest, as UTF-8. */
-	before = control->caret;
-	if (before > value.length)
-		before = value.length;
-	error = wb_units_to_utf8(value.data, before, text);
-	if (error == 0) {
-		*caret = text->length;
-		error = wb_units_to_utf8(value.data + before, value.length - before, text);
-	}
-
-	/* The value is not needed after. */
-	wb_units_release(&value);
-	if (error != 0)
-		return -error;
 
 	/* A textarea is of several lines. */
 	if (kind == DOM_CONTROL_TEXTAREA)

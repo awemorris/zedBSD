@@ -91,8 +91,9 @@ struct ghci_gsi1_slot {
 
 /*
  * One entry of the resource table: what fills it, the Vulkan binding and
- * array element it comes from, and its byte offset from the table's
- * address.
+ * array element it comes from, its byte offset from the table's address,
+ * and the most bytes of one texel the programs address its view with (0
+ * for a buffer, or a view whose texels no program reads or writes).
  */
 struct ghci_gsi1_resource {
 	uint32_t kind;
@@ -100,6 +101,14 @@ struct ghci_gsi1_resource {
 	uint32_t binding;
 	uint32_t element;
 	uint32_t offset;
+	uint32_t texel_bytes;
+
+	/*
+	 * The fewest bytes of a uniform buffer the programs assume (0: none).
+	 * The executor does not run them on a smaller range, and gives the
+	 * table a range cut down to whole words.
+	 */
+	uint32_t range_bytes;
 };
 
 /*
@@ -144,8 +153,20 @@ struct ghci_gsi1_options {
 	/* A fragment program: the primitive it is compiled for (GHCI_GSI1_PRIMITIVE_*). */
 	uint32_t primitive;
 
-	/* Nonzero when the device was created with robustBufferAccess. */
+	/*
+	 * Nonzero to clamp every access of a storage or uniform buffer to its
+	 * descriptor's range: the device was created with robustBufferAccess,
+	 * or its GPU keeps no session apart.
+	 */
 	uint32_t robust_buffer_access;
+
+	/*
+	 * Nonzero when the executor holds every uniform buffer to the
+	 * range_bytes of its entry.  It means something only together with
+	 * robust_buffer_access, whose clamp of a uniform block's loads it
+	 * makes lighter.
+	 */
+	uint32_t checked_uniforms;
 
 	/*
 	 * Nonzero when the shader unit has no transcendental unit (XU): rcp,

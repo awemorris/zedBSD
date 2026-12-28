@@ -189,6 +189,9 @@ static int geometry_turn_in_view(struct page *page, const struct layout_box *fir
 static void geometry_edges(const struct layout_box *box, layout_unit margin[4], layout_unit padding[4]);
 static layout_unit geometry_side(const struct css_length *length, layout_unit width);
 static void geometry_scale_rect(const struct layout_box *box, struct layout_rect *rect);
+static int geometry_svg_box(const struct layout_tree *tree, struct dom_node *node, struct bind_box *box);
+static void geometry_box_moved(const struct layout_box *first, struct bind_box *box);
+static void geometry_box_unzoom(const struct layout_box *first, struct bind_box *box);
 static void geometry_offset_lines(const struct layout_tree *tree, const struct layout_box *first, const struct dom_node *node, struct bind_rect *offset);
 static const struct layout_box *geometry_box_lookup(void *context, const struct dom_node *node);
 static int geometry_index(struct page *page);
@@ -461,6 +464,10 @@ geometry_node_box(
 		if (first != NULL)
 			return geometry_tree_box(tree, first, node, box, scroll);
 	}
+
+	/* An SVG element drawn as part of a picture has no box of its own: it is where the picture puts it. */
+	if (first == NULL && geometry_svg_box(&page->layout, node, box))
+		return 1;
 
 	/* A successful layout distinguishes absent boxes from unavailable geometry. */
 	if (first == NULL)
@@ -2369,7 +2376,8 @@ geometry_computed_style(
 	box = NULL;
 	if (laid_out && !css_animation_is_off())
 		box = geometry_first_box(page, &element->node);
-	if (box != NULL) {
+	/* A foreignObject's box has a style made to place it, which is not the element's: it takes the cascade's. */
+	if (box != NULL && box->svg_fo == NULL) {
 		*style = box->split_style != NULL ? *box->split_style : *box->style;
 		return 0;
 	}
@@ -2378,6 +2386,10 @@ geometry_computed_style(
 	error = geometry_cascade(page, element, style, NULL);
 	if (error != 0)
 		return error;
+
+	/* A foreignObject is a block, as its box is (its own display stays when it asks for none). */
+	if (box != NULL && box->svg_fo != NULL && style->display == CSS_DISPLAY_INLINE)
+		style->display = CSS_DISPLAY_BLOCK;
 
 	/* Succeeded: the style. */
 	return 0;
@@ -2489,6 +2501,60 @@ page_custom_style(
 
 	/* Succeeded: the style. */
 	return 0;
+}
+
+/*
+ * Puts the page back at the place a reload left its document at (restore_x,
+ * restore_y), once: as soon as the document reaches that far, or with last
+ * nonzero (at its load) as far toward it as it goes.  A document that restores
+ * the scroll by hand is left alone.  Returns 1 when the page was put there,
+ * and 0 while it waits or when there is nothing to restore.
+ */
+int
+page_scroll_restore(
+	struct page *page,
+	int last)
+{
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	double zoom;
+	int manual;
+	int laid_out;
+
+	/* Nothing waits. */
+	if (!page->restore_pending)
+		return 0;
+
+	/* The document's scripts restore it themselves. */
+	manual = bind_window_history_manual(page->window);
+	if (manual) {
+		page->restore_pending = 0;
+		return 0;
+	}
+
+	/* A page that cannot be laid out has no range to wait for; at its load it gives up. */
+	laid_out = geometry_layout(page);
+	if (!laid_out) {
+		if (last)
+			page->restore_pending = 0;
+		return 0;
+	}
+
+	/* A document still too short is waited for until its load (a pixel of rounding is let pass). */
+	page_scroll_limits(&page->layout, page->viewport_width, page->viewport_height, &low_x, &high_x, &low_y, &high_y);
+	if (!last && (page->restore_y > high_y + 1.0 || page->restore_y < low_y - 1.0))
+		return 0;
+
+	/* The place is put back, over the scroll to the URL's fragment; the scroll is in CSS pixels. */
+	page->restore_pending = 0;
+	page->fragment_pending = 0;
+	zoom = geometry_page_zoom(page);
+	page_scroll_to(page, page->restore_x / zoom, page->restore_y / zoom);
+
+	/* Succeeded: the page is where the reload left it. */
+	return 1;
 }
 
 /*
@@ -3201,16 +3267,29 @@ geometry_tree_box(
 	struct bind_box *box,
 	int scroll)
 {
+	if (!geometry_tree_box_layout(tree, first, node, box, scroll))
+		return 0;
+	geometry_box_unzoom(first, box);
+	return 1;
+}
+
+/*
+ * Gives a box measured in the layout's pixels the zoom of the box first it was measured in, and turns its lengths into the
+ * CSS pixels of the document.
+ */
+static void
+geometry_box_unzoom(
+	const struct layout_box *first,
+	struct bind_box *box)
+{
 	double zoom;
 	unsigned index;
 
-	if (!geometry_tree_box_layout(tree, first, node, box, scroll))
-		return 0;
 	zoom = geometry_box_zoom(first);
 	box->device_zoom = (double)first->style->zoom_eff;
 	box->zoom = (double)first->style->zoom_eff / zoom;
 	if (zoom == 1.0)
-		return 1;
+		return;
 	box->x /= zoom;
 	box->y /= zoom;
 	box->width /= zoom;
@@ -3235,7 +3314,6 @@ geometry_tree_box(
 		box->inset[index] /= zoom;
 	box->scroll_width /= zoom;
 	box->scroll_height /= zoom;
-	return 1;
 }
 
 /*
@@ -3252,9 +3330,6 @@ geometry_tree_box_layout(
 {
 	struct layout_rect rect;
 	const struct layout_box *up;
-	const struct layout_box *next;
-	double sx;
-	double sy;
 	layout_unit margin[4];
 	layout_unit padding[4];
 	int own;
@@ -3262,6 +3337,7 @@ geometry_tree_box_layout(
 	int block;
 	int fixed;
 	int held;
+	int index;
 
 	/* A block's own border box differs from the union of ordinary inline fragments. */
 	own = geometry_own_place(first);
@@ -3304,21 +3380,16 @@ geometry_tree_box_layout(
 	box->drawn.width = layout_to_px(rect.width);
 	box->drawn.height = layout_to_px(rect.height);
 
-	/* How far the transforms of it and its ancestors moved it. */
-	for (up = first; up != NULL; up = layout_above(up)) {
-		box->moved_x += layout_to_px(up->transform_dx);
-		box->moved_y += layout_to_px(up->transform_dy);
-	}
+	/* How far transforms and scrolling moved it. */
+	geometry_box_moved(first, box);
 
-	/* How far scrolled ancestors along its containing-block chain shifted it. */
-	for (up = first; up != NULL; up = next) {
-		next = up->out_of_flow ? layout_containing_box(up) : layout_above(up);
-		if (next == NULL)
-			break;
-		if (layout_scroll_offset(next, &sx, &sy)) {
-			box->moved_x -= layout_to_px(layout_from_px((float)sx));
-			box->moved_y -= layout_to_px(layout_from_px((float)sy));
-		}
+	/* A foreignObject's box is placed by its svg, whose viewport its own computed values are of. */
+	if (first != NULL && first->svg_fo != NULL) {
+		box->svg_known = 1;
+		for (index = 0; index < 4; index++)
+			box->svg_box[index] = (double)first->svg_fo->rect[index];
+		box->svg_view[0] = (double)first->svg_fo->view[0];
+		box->svg_view[1] = (double)first->svg_fo->view[1];
 	}
 
 	/* The first box: a block (or a replaced or atomic box) has a client area and borders, an inline box (one cut around its blocks too) not. */
@@ -3688,6 +3759,13 @@ geometry_child_box(
 			goto release_roots;
 		}
 
+		/* An SVG element drawn as part of a picture is where the picture puts it. */
+		if (first == NULL && geometry_svg_box(lease.tree, node, box)) {
+			geometry_child_return(page, &lease);
+			found = 1;
+			goto release_roots;
+		}
+
 		/* Retains only a scalar absence proof after this child's layout is given back. */
 		if (first == NULL)
 			box->no_generated_box = 1;
@@ -3959,11 +4037,25 @@ geometry_child_make(
 	int readable;
 	int shared;
 	int cached;
+	uint32_t fonts;
 	int restyled;
 	int reuse;
 	int hold;
 	int same;
 	int status;
+
+	/*
+	 * The faces its sheets declare are known to the text before it is laid out, so that its text asks for them in this layout.
+	 * A painting, or a layout of the page, holds glyphs of the text: the page's next layout makes them known then.
+	 */
+	if (!page->laying_out && page->painting == 0 && !page->gate_verifying) {
+		fonts = page->fonts_generation;
+		status = page_fonts_add_frame(page, document, engine);
+		if (status != 0)
+			return status;
+		if (page->fonts_generation != fonts)
+			(void)page_fonts_open(page);
+	}
 
 	/* What the layout is made from, taken before it is made (what changes while it is made makes the next one again). */
 	geometry_child_laid(page, document, engine, width, height, scroll_x, scroll_y, &laid);
@@ -5123,6 +5215,92 @@ geometry_own_place(
 
 	/* Succeeded: a replaced box that stands as a block. */
 	return 1;
+}
+
+/*
+ * Reports the box of an SVG element that has none of its own in the layout of
+ * tree: the rectangle its svg's picture puts it in, in the svg's box, in the CSS
+ * pixels of the document.  The box is zeroed by the caller.
+ */
+static int
+geometry_svg_box(
+	const struct layout_tree *tree,
+	struct dom_node *node,
+	struct bind_box *box)
+{
+	const struct dom_element *element;
+	const struct layout_box *svg_box;
+	struct page_svg_place place;
+	struct layout_rect rect;
+	int found;
+	int index;
+
+	/* Only an SVG element is drawn as part of a picture. */
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)node;
+	if (element->ns != DOM_NS_SVG)
+		return 0;
+	found = page_svg_element_place(tree, element, &rect, &svg_box, &place);
+	if (!found)
+		return 0;
+
+	/* The rectangle where the layout places it, which is also what the offsets measure. */
+	box->x = layout_to_px(rect.x);
+	box->y = layout_to_px(rect.y);
+	box->width = layout_to_px(rect.width);
+	box->height = layout_to_px(rect.height);
+	box->offset.x = box->x;
+	box->offset.y = box->y;
+	box->offset.width = box->width;
+	box->offset.height = box->height;
+
+	/* Where it is painted, and how far transforms and scrolling moved it, as the svg's box is. */
+	geometry_scale_rect(svg_box, &rect);
+	box->drawn.x = layout_to_px(rect.x);
+	box->drawn.y = layout_to_px(rect.y);
+	box->drawn.width = layout_to_px(rect.width);
+	box->drawn.height = layout_to_px(rect.height);
+	geometry_box_moved(svg_box, box);
+
+	/* It is no box with borders: its margins and paddings are the style's. */
+	box->spacing_styled = 1;
+	box->svg_known = 1;
+	for (index = 0; index < 4; index++)
+		box->svg_box[index] = (double)place.box[index];
+	box->svg_view[0] = (double)place.view[0];
+	box->svg_view[1] = (double)place.view[1];
+	geometry_box_unzoom(svg_box, box);
+	return 1;
+}
+
+/* Adds how far the transforms of a box and its ancestors, and scrolled ancestors, moved what the layout placed. */
+static void
+geometry_box_moved(
+	const struct layout_box *first,
+	struct bind_box *box)
+{
+	const struct layout_box *up;
+	const struct layout_box *next;
+	double sx;
+	double sy;
+
+	/* How far the transforms of it and its ancestors moved it. */
+	for (up = first; up != NULL; up = layout_above(up)) {
+		box->moved_x += layout_to_px(up->transform_dx);
+		box->moved_y += layout_to_px(up->transform_dy);
+	}
+
+	/* How far scrolled ancestors along its containing-block chain shifted it. */
+	for (up = first; up != NULL; up = next) {
+		next = up->out_of_flow ? layout_containing_box(up) : layout_above(up);
+		if (next == NULL)
+			break;
+		if (layout_scroll_offset(next, &sx, &sy)) {
+			box->moved_x -= layout_to_px(layout_from_px((float)sx));
+			box->moved_y -= layout_to_px(layout_from_px((float)sy));
+		}
+	}
 }
 
 /*

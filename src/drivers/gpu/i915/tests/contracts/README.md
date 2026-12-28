@@ -6,7 +6,7 @@ and checks the contract the source promises (return conventions, ownership,
 ordering), not the hardware.
 
 ```
-src/drivers/gpu/i915/tests/contracts/run.sh          # all: mmio dma pci rpm pte sync rps memory forget reset
+src/drivers/gpu/i915/tests/contracts/run.sh          # all: mmio dma pci rpm pte sync rps memory forget reset lifetime
 src/drivers/gpu/i915/tests/contracts/run.sh mmio pte # a subset
 ```
 
@@ -27,6 +27,8 @@ variant held.
 | `host_kernel.[ch]` | single-threaded stand-in for spinlocks, wait queues, ticks and `kern_logf` (sync test only) |
 | `host_thread.c` | `kthread_create`/`thread_start` that never run the thread (sync test only) |
 | `host_render.[ch]` | the host's heap, counting mutexes and log for the render executor's tests (memory, forget) |
+| `lifetime_host.[ch]` | the lifetime test's threaded stand-ins: locks and wait queues over pthreads, a page pool that remembers what was given back, and an engine that walks the page tables of the request it runs |
+| `lifetime_unreached.c` | the driver calls the lifetime test links and never reaches; each aborts with its name |
 | `host_unreached.c` | the real-device calls the linked sources contain; each aborts with its name if reached |
 | `*_contract_test.c` | one program per contract |
 
@@ -41,6 +43,7 @@ variant held.
 | `rps` | `gt-power.c` (RPS: enable, start, interrupt, work, boost, stop), `workqueue.c`, `mmio.c`, `trace.c` |
 | `memory` | `vk/vk-memory.c` (vkFreeMemory before what is bound to it), `vk/vk-object.c`, `vk/vk-codec.c`, `vk/vk-reply.c` |
 | `forget` | `vk/vk-forget.c` (an object destroyed before the views, sets, framebuffers and command buffers that name it), `vk/vk-object.c`, `vk/vk-descriptor.c`, `vk/vk-codec.c`, `vk/vk-reply.c` |
+| `lifetime` | `memory.c`, `ppgtt.c`, `worker.c`, `command.c`, `request-queue.c`, `job.c`, `session.c`, `resource.c` (a page taken out of an address space goes back only when the engine can no longer use it: running and queued batches, hangs with and without a reset, a failed map, an alias, close and stop; nothing waits for work it need not) |
 | `reset` | `reset.c` (the reset of one engine: VCS0 through GEN11_GRDOM_MEDIA with the ready handshake and the converter lock; the checked reset's quarantine release with the retained video records), `mmio.c`, `trace.c` |
 
 ## Host build notes

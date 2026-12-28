@@ -16,6 +16,11 @@
  * it did, the failed one included, in the resume's order; a resume tries
  * every step and returns the first errno.
  *
+ * A sleep shows nothing about what a GT still reaches.  A GT that has a job
+ * ended before its seqno, a context the GuC did not take down or memory
+ * that waits for its reset, or whose GuC did not stop, is reset at the
+ * sleep, where no job runs; any other GT sleeps without a reset.
+ *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pm.c
  * (xe_pm_suspend(), xe_pm_resume(), xe_pm_runtime_suspend(),
  * xe_pm_runtime_resume()).
@@ -119,6 +124,7 @@ static void xe_pm_note(int *first, int error);
 static void xe_pm_log_failure(const char *step, int error);
 static unsigned xe_pm_has_display(const struct xe_device *device);
 static int xe_pm_c6_off(struct xe_gt *gt);
+static void xe_pm_gt_forget(struct xe_gt *gt);
 static int xe_pm_gt_down(struct xe_gt *gt, enum xe_pm_depth *depth);
 static int xe_pm_gt_up(struct xe_gt *gt, enum xe_pm_depth depth);
 static int xe_pm_display_after(struct xe_device *device);
@@ -574,6 +580,36 @@ xe_pm_c6_off(
 	return 0;
 }
 
+/* Forgets an awake GT's contexts for the sleep, resetting the GT first when something of it is not shown let go. */
+static void
+xe_pm_gt_forget(
+	struct xe_gt *gt)
+{
+	unsigned reset;
+	int wanted;
+	int error;
+
+	/* A GuC that did not stop may run anything. */
+	wanted = drv_xe_submission_unsettled(gt);
+	if (gt->guc.loaded != 0U)
+		wanted = 1;
+
+	reset = 0U;
+	if (wanted != 0) {
+		error = drv_xe_recovery_reset_idle(gt);
+		if (error == 0)
+			reset = 1U;
+		else
+			kern_logf("xe: pm: %s GT: the reset at the sleep failed: %d\n", gt->name, error);
+	}
+
+	drv_xe_submission_forget(gt, reset);
+
+	/* A reset asked for before is met. */
+	if (reset != 0U)
+		drv_xe_recovery_settled(gt);
+}
+
 /*
  * Takes one GT's power management and GuC out of the driver's state for
  * the sleep, with the GT awake, and records how far it went.
@@ -602,7 +638,7 @@ xe_pm_gt_down(
 	error = drv_xe_guc_park_for_sleep(gt);
 	if (error == 0) {
 		/* The GuC no longer knows the contexts; each registers again at its next submit. */
-		drv_xe_submission_forget(gt);
+		xe_pm_gt_forget(gt);
 		*depth = XE_PM_DEPTH_PARKED;
 	}
 
@@ -639,7 +675,7 @@ xe_pm_gt_up(
 	/* Brings a GuC the park left running to the state a parked one has. */
 	if (depth == XE_PM_DEPTH_STOPPED) {
 		drv_xe_guc_halt(gt);
-		drv_xe_submission_forget(gt);
+		xe_pm_gt_forget(gt);
 	}
 
 	/* Programs the GT's memory attributes, which the GuC's load relies on. */

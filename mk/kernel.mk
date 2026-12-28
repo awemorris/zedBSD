@@ -240,7 +240,8 @@ KERN_SOURCES += \
 	src/kern/net/unix-socket.c \
 	src/kern/net/net-device.c \
 	src/kern/net/checksum.c \
-	src/kern/net/route-socket.c
+	src/kern/net/route-socket.c \
+	src/kern/net/reassembly.c
 KERN_MANPAGES += net
 endif
 
@@ -249,6 +250,7 @@ ifneq ($(filter y,$(CONFIG_KERN_NET_IPV4)),)
 KERN_CPPFLAGS += -DCONFIG_KERN_NET_IPV4=1
 KERN_SOURCES += \
 	src/kern/net/ipv4.c \
+	src/kern/net/ipv4-frag.c \
 	src/kern/net/icmp.c \
 	src/kern/net/inet-socket.c \
 	src/kern/net/route.c \
@@ -410,6 +412,13 @@ ifneq ($(filter y,$(CONFIG_DRIVER_MP1_ETHERNET)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_MP1_ETHERNET=1
 KERN_SOURCES += src/drivers/platform/mp1/mp1-ethernet.c
 KERN_MANPAGES += mp1-ethernet
+endif
+
+# [Moonphaser SoC v1 PCI Express root port driver]
+ifneq ($(filter y,$(CONFIG_DRIVER_MP1_PCIE)),)
+KERN_CPPFLAGS += -DCONFIG_DRIVER_MP1_PCIE=1
+KERN_SOURCES += src/drivers/platform/mp1/mp1-pcie.c
+KERN_MANPAGES += mp1-pcie
 endif
 
 # [PC/AT NE2000-compatible ISA Ethernet driver]

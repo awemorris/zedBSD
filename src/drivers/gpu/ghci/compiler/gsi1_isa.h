@@ -337,7 +337,6 @@
 #define GSI1_F3_XU 3u
 #define GSI1_F3_VOTE 4u
 #define GSI1_F3_BALLOT 5u
-#define GSI1_F3_SACTL 6u
 #define GSI1_F3_NOP 7u
 #define GSI1_EXEC_SET 0u
 #define GSI1_EXEC_AND 1u

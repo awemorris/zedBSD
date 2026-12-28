@@ -12,7 +12,7 @@ Letters are typed in romaji and make hiragana. These keys apply to Japanese; the
 .PP
 The marks \fB\-\fR \fB,\fR \fB.\fR \fB[\fR \fB]\fR \fB/\fR type the Japanese long vowel mark, comma, full stop, corner brackets and middle dot. Every other ASCII mark, such as \fB?\fR and \fB!\fR, is typed in full width; digits stay in half width. The keys of the numeric keypad go to the application as they are while nothing is being composed, and join the text being composed otherwise (the digits with Num Lock on). The marks \fB:\fR \fB%\fR \fB/\fR \fB.\fR \fB,\fR typed right after a digit of the text being composed also stay in half width, as in 12:30, 50%, 12/25, 3.5 and 1,000. After a conversion the half\-width form of the marks is the last candidate. In a word begun with a capital letter, and in direct input, marks stay in half width.
 .PP
-The keys follow the default keys of ATOK. On a Japanese keyboard, Henkan chooses Japanese from direct input, and direct input from Japanese while nothing is composed and no Shift, Ctrl, Alt or Super key is held; Muhenkan turns between direct input and Japanese, committing what is composed; with Shift or Ctrl while Japanese text is composed, it does nothing. The keys listed below act while text is being composed or converted; while nothing is composed they go to the application.
+The keys follow the default keys of ATOK. On a Japanese keyboard, Henkan chooses Japanese from direct input, and direct input from Japanese while nothing is composed and no Shift, Ctrl, Alt or Super key is held; Muhenkan turns between direct input and Japanese, committing what is composed; with Shift or Ctrl while Japanese text is composed, it does nothing. The keys listed below act while text is being composed or converted; while nothing is composed they go to the application, except as said under \fBRight after a commit\fR.
 .SS While kana are being typed
 .TP
 Space, Henkan, Up, Ctrl+Up, Ctrl+Down
@@ -91,6 +91,10 @@ Escape
 Drops the text, as it does while kana are being typed.
 .PP
 A letter, or any other character typed, commits the conversion and starts a new text.
+.SS Right after a commit
+.TP
+Ctrl+Backspace
+Takes back the newest commit: its text is removed from the application's text, and what was typed is shown again as it was before the commit, with what the choices taught the input method taken back. Pressed again, it takes back the commit before, up to eight. It acts while nothing is composed, in a conversion nothing has been typed into since the last commit, and on kana an earlier Ctrl+Backspace gave back that nothing has touched since (so that kana committed one after another come back one at a press); while other kana are being typed it does nothing. Holding the key takes back only one commit. It needs an application that reports the text around its cursor, with that text still ending in what the commit gave it and no selection, what a commit of the first characters of a segment left still unchanged, and at most 255 bytes (85 kana) to show after it; otherwise, with nothing composed, the key goes to the application. A key that goes to the application, a change of the text field or of the language, and a field whose text is secret leave nothing to take back.
 .SS Forms
 These keys act on the whole text being typed, or on the segment in focus of a conversion. F7 pressed again turns the last character back to hiragana, one more each time; after all of them, katakana comes back. F9 and F10 pressed again write the letters in capitals, then with a capital first letter, then as typed. A character no letters were typed for (one kept from a word) stays as it is.
 .TP

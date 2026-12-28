@@ -24,10 +24,10 @@
  * storage (vk/vk.h): the executor says the allocation's memory type
  * before the blob is made and learns the blob once it is.
  *
- * Destroy unmaps the object, has the primary GT drop the session's
- * translations of it, and only then gives the memory back; when the GT
- * cannot confirm that, the memory is kept for good, since the GPU could
- * still reach it.
+ * Destroy unmaps the object, has each GT that may hold the session's
+ * translations of it drop them, and only then gives the memory back; a GT
+ * that does not confirm that has the memory wait for its reset, since the
+ * GPU could still reach it.
  *
  * Sharing is between the opens of this node only, as with i915: an export
  * is one more holder of the blob's pages, and an import is an alias, an
@@ -35,7 +35,8 @@
  * owner's page attribute, that holds the owner's pages and frees only
  * itself.  The pages go back when the last holder (the owner until its
  * destroy, an export until its release, an alias until its destroy) lets
- * go, unless a holder's translations could not be proven gone.
+ * go, and once every GT that did not drop a holder's translations of them
+ * was reset.
  *
  * The first export of a blob with an image's description records it with
  * the owner's pages, and every later export of them must give the same
@@ -75,6 +76,8 @@ static void xe_share_release(void *opaque, void *shared);
 static int xe_share_import(void *opaque, void *private_session, void *shared, uint32_t flags, void **result, uint32_t *resource_id);
 static void xe_object_hold(struct xe_user_object *owner);
 static void xe_object_let_go(struct xe_user_object *owner);
+static void xe_object_drop_translations(struct xe_user_object *object, struct xe_user_object *owner);
+static void xe_object_give_back(void *holder);
 static int xe_image_same(const struct gpu_image_descriptor *kept, const struct gpu_image_descriptor *image);
 static int xe_image_layout(void *opaque, const struct gpu_image_descriptor *image, uint64_t *bytes);
 static int xe_image_layouts(void *opaque, void *private_session, struct gpu_image_layouts *request);
@@ -192,6 +195,7 @@ drv_xe_user_object_create(
 
 	kern_memset(object->address, 0, (size_t)rounded);
 	object->session = session;
+	object->device = device;
 	object->bytes = rounded;
 	object->holders = 1U;
 	object->pat_index = device->gts[XE_GT_PRIMARY].graphics->pat_user_cached;
@@ -235,13 +239,7 @@ void
 drv_xe_user_object_destroy(
 	struct xe_user_object *object)
 {
-	struct xe_session *session;
 	struct xe_user_object *owner;
-	struct xe_gt *gt;
-	int error;
-
-	session = object->session;
-	gt = &session->device->gts[XE_GT_PRIMARY];
 
 	/* The object whose pages these are: an alias's owner, or the object itself. */
 	owner = object;
@@ -251,39 +249,9 @@ drv_xe_user_object_destroy(
 	/* The object leaves the session's memory whatever becomes of its pages. */
 	xe_object_unlink(object);
 
-	/* The GPU stops seeing it: empty entries, then its cached translations dropped. */
-	if (object->mapped != 0U) {
-		drv_xe_ppgtt_unmap(&session->ppgtt, object->gpu_address, object->bytes);
-		object->mapped = 0U;
-
-		error = drv_xe_tlb_invalidate_range(gt, session->address_space, object->gpu_address, object->bytes);
-		if (error != 0 && error != ENODEV)
-			object->retained = 1U;
-
-		/* The media GT may hold translations of the address space once the session had a video context. */
-		if (session->media_translations != 0U) {
-			error = drv_xe_tlb_invalidate_range(&session->device->gts[XE_GT_MEDIA],
-							    session->address_space,
-							    object->gpu_address,
-							    object->bytes);
-			if (error != 0 && error != ENODEV)
-				object->retained = 1U;
-		}
-	}
-
-	/*
-	 * A GT that could not confirm the invalidation may still hold a
-	 * translation of the pages, so they are never given back, by this
-	 * holder or any other.  (A GT whose submission is off holds none: it
-	 * was reset.)
-	 */
-	if (object->retained != 0U) {
-		kern_logf("xe: session %u: %llu bytes at 0x%llx kept: the GPU's translations of them were not dropped\n",
-		    session->identifier,
-		    (unsigned long long)object->bytes,
-		    (unsigned long long)object->gpu_address);
-		__atomic_store_n(&owner->pages_retained, 1U, __ATOMIC_RELAXED);
-	}
+	/* The GPU stops seeing it; a GT that may still do is noted on the pages' owner. */
+	if (object->mapped != 0U)
+		xe_object_drop_translations(object, owner);
 
 	/* An alias is freed now; it held the owner's pages, which it lets go of. */
 	if (owner != object)
@@ -358,8 +326,8 @@ xe_resource_destroy(
 	/*
 	 * The GPU's translations of the object are dropped through the GuC,
 	 * so the device is awake until the destroy is through.  A device that
-	 * cannot wake gives the memory back all the same (the pages stay with
-	 * the translations that were not proven gone).
+	 * cannot wake destroys it all the same; pages whose translations no GT
+	 * dropped wait for a reset.
 	 */
 	error = drv_xe_rpm_get(&device->rpm);
 	if (error != 0) {
@@ -683,6 +651,7 @@ xe_share_import(
 
 	/* The alias's pages and their attributes are the owner's, which no one changes after its creation. */
 	alias->session = session;
+	alias->device = device;
 	alias->run = owner->run;
 	alias->address = owner->address;
 	alias->bytes = owner->bytes;
@@ -777,27 +746,26 @@ xe_object_hold(
 
 /*
  * Lets one holder of an owner's pages go.  The last gives the pages back,
- * unless a holder's translations of them could not be proven gone, and
- * frees the owner.
+ * or, when a GT may still reach them, leaves them to that GT's reset.
  */
 static void
 xe_object_let_go(
 	struct xe_user_object *owner)
 {
 	uint32_t remaining;
-	uint32_t retained;
 
 	/* One holder fewer; the stores of every holder before its let-go are seen by the last. */
 	remaining = __atomic_sub_fetch(&owner->holders, 1U, __ATOMIC_ACQ_REL);
 	if (remaining != 0U)
 		return;
 
-	/* The last holder: the pages go back unless one holder could not drop the GPU's translations of them. */
-	retained = __atomic_load_n(&owner->pages_retained, __ATOMIC_RELAXED);
-	if (retained == 0U)
-		(void)kern_pmem_free(&owner->run);
+	/* A GT a holder noted keeps the pages until it was reset. */
+	if (owner->kept.gts != 0U) {
+		drv_xe_keep(owner->device, &owner->kept, owner, xe_object_give_back);
+		return;
+	}
 
-	kern_free(owner);
+	xe_object_give_back(owner);
 }
 
 /*
@@ -1021,4 +989,63 @@ drv_xe_cpu_flush(
 
 	/* Orders the flushes before what follows. */
 	__asm__ volatile("mfence" : : : "memory");
+}
+
+/* Unmaps an object and has every GT that may hold its translations drop them; notes the owner for each that did not. */
+static void
+xe_object_drop_translations(
+	struct xe_user_object *object,
+	struct xe_user_object *owner)
+{
+	struct xe_session *session;
+	struct xe_gt *gt;
+	uint32_t proof;
+	unsigned gts;
+	unsigned index;
+	unsigned kept;
+	int error;
+
+	session = object->session;
+
+	/* Empty entries first: what a GT is asked to drop is not walked again. */
+	drv_xe_ppgtt_unmap(&session->ppgtt, object->gpu_address, object->bytes);
+	object->mapped = 0U;
+
+	/* The media GT may hold translations of the address space once the session had a video context. */
+	gts = XE_GT_PRIMARY + 1U;
+	if (session->media_translations != 0U)
+		gts = XE_GT_MEDIA + 1U;
+
+	kept = 0U;
+	for (index = 0U; index < gts; index++) {
+		gt = &session->device->gts[index];
+
+		/* The count of resets is read after the entries are emptied, so a later reset proves them gone. */
+		proof = drv_xe_submission_proofs(gt);
+		error = drv_xe_tlb_invalidate_range(gt, session->address_space, object->gpu_address, object->bytes);
+		if (error != 0) {
+			drv_xe_kept_note(session->device, &owner->kept, index, proof);
+			kept = 1U;
+		}
+	}
+
+	if (kept != 0U) {
+		kern_logf("xe: session %u: %llu bytes at 0x%llx kept until the GT is reset: its translations were not dropped\n",
+		    session->identifier,
+		    (unsigned long long)object->bytes,
+		    (unsigned long long)object->gpu_address);
+	}
+}
+
+/* Gives an owner's pages back, which no GT reaches any more, and frees it. */
+static void
+xe_object_give_back(
+	void *holder)
+{
+	struct xe_user_object *owner;
+
+	owner = holder;
+
+	(void)kern_pmem_free(&owner->run);
+	kern_free(owner);
 }

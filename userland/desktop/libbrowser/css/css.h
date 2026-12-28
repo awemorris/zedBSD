@@ -946,7 +946,8 @@ enum css_repeat_axis {
 /* The values of background-attachment that affect painting. */
 enum css_background_attachment {
 	CSS_BACKGROUND_SCROLL,
-	CSS_BACKGROUND_FIXED
+	CSS_BACKGROUND_FIXED,
+	CSS_BACKGROUND_LOCAL
 };
 
 /*

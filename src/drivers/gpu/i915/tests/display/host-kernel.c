@@ -1169,7 +1169,7 @@ drv_i915_posting_read32(
 /*
  * Stands in for drv_i915_ppgtt_clear(): the PPGTT is not modelled on the host.
  */
-void
+int
 drv_i915_ppgtt_clear(
 	struct i915_ppgtt *vm,
 	uint64_t va,

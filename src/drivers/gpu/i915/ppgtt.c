@@ -18,9 +18,11 @@
 #include "ppgtt.h"
 #include "memory.h"
 #include "ggtt.h"
+#include "worker.h"
 #include <drivers/kapi/kcrt.h>
 
 #include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
 #include <drivers/kapi/kmem.h>
 #include <drivers/kapi/pmem.h>
 
@@ -553,7 +555,8 @@ drv_i915_ppgtt_destroy(
  *
  * Every range starts on a 2 MiB boundary so later huge-page use stays
  * possible; ranges are never reused within the space.  Returns 0, EINVAL
- * for an empty request, or ENOSPC when the space is exhausted.
+ * for an empty request, EIO for a held space, or ENOSPC when the space is
+ * exhausted.
  */
 int
 drv_i915_ppgtt_va_alloc(
@@ -568,6 +571,10 @@ drv_i915_ppgtt_va_alloc(
 	*va = 0U;
 	if (bytes == 0U)
 		return EINVAL;
+
+	/* A held space takes nothing new: nothing mapped in it could be given back. */
+	if (vm->held != 0U)
+		return EIO;
 
 	/* Refuses a range that does not fit below the top of the space. */
 	rounded = (bytes + I915_PPGTT_VA_ALIGN - 1ULL) & ~(I915_PPGTT_VA_ALIGN - 1ULL);
@@ -635,11 +642,22 @@ drv_i915_ppgtt_insert_uncached(
 
 /*
  * Points a mapped range of a session address space back at the scratch
- * page; the tables stay allocated.
+ * page, and waits until no engine can still use the old entries; the tables
+ * stay allocated.
  *
- * A range outside the space is ignored rather than walking garbage.
+ * The one rule every page taken out of a session space obeys: it goes back
+ * to the pool only once this returned 0.  The engine runs one request at a
+ * time, and each request starts by invalidating the engine's TLB, so once
+ * the request that ran the space when the entries were cleared has ended
+ * (or its engine was reset), every later one translates the range to
+ * scratch.  Returns 0, or EIO when the engine's use of the space could not
+ * be ended: the caller keeps the pages.
+ *
+ * The caller may sleep and holds no IRQ lock or spinlock.  A range outside
+ * the space is ignored rather than walking garbage, and returns 0: insert
+ * refuses such a range too, so nothing is mapped there.
  */
-void
+int
 drv_i915_ppgtt_clear(
 	struct i915_ppgtt *vm,
 	uint64_t va,
@@ -652,9 +670,9 @@ drv_i915_ppgtt_clear(
 
 	/* Ignores a range that is not page aligned or leaves the space. */
 	if ((va % I915_PAGE_BYTES) != 0U)
-		return;
+		return 0;
 	if (va + (uint64_t)pages * I915_PAGE_BYTES > (1ULL << I915_PPGTT_ADDRESS_BITS))
-		return;
+		return 0;
 
 	/* Points every mapped leaf at scratch; a leaf that was never allocated already resolves to it. */
 	for (index = 0U; index < pages; index++) {
@@ -666,6 +684,22 @@ drv_i915_ppgtt_clear(
 
 	/* Publishes the cleared entries. */
 	kern_io_write_barrier();
+
+	/* A space no engine runs has nothing to wait for. */
+	if (vm->device == NULL)
+		return 0;
+
+	/* Waits until the engine no longer runs this address space. */
+	error = drv_i915_worker_vm_wait(vm->device, vm);
+	if (error != 0) {
+		kern_logf("i915: ppgtt: %u pages at 0x%llx are kept: the engine's use of the address space did not end\n",
+			  pages,
+			  (unsigned long long)va);
+		return error;
+	}
+
+	/* Succeeded: no engine can reach the old pages through this space. */
+	return 0;
 }
 
 /* Fills every given entry of a kernel table page with one value, then flushes the page. */
@@ -893,10 +927,15 @@ i915_ppgtt_insert_bits(
 		page_va = va + (uint64_t)index * I915_PAGE_BYTES;
 		page_physical = physical + (uint64_t)index * I915_PAGE_BYTES;
 
-		/* Finds the leaf; a failed table allocation clears what was mapped so far. */
+		/*
+		 * Finds the leaf; a failed table allocation clears what was mapped
+		 * so far.  The clear's result is not needed here: a space whose
+		 * engine use could not be ended is marked held, which the caller
+		 * reads before it gives its pages back.
+		 */
 		error = i915_ppgtt_walk(vm, page_va, 1U, &entry);
 		if (error != 0) {
-			drv_i915_ppgtt_clear(vm, va, index);
+			(void)drv_i915_ppgtt_clear(vm, va, index);
 			return error;
 		}
 

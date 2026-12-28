@@ -14,7 +14,9 @@
  * engine makes becomes set_preedit_string, commit_string and a commit,
  * which is sent for every press so that compositor hears an answer.  A key
  * the engine does not use goes back on the virtual keyboard, and so does
- * its release.  Alt+Space (the compositor's next) commits what is composed and
+ * its release.  The text around the cursor the compositor reports goes to
+ * the engines, and a commit they take back deletes its text before the
+ * cursor (delete_surrounding_text).  Alt+Space (the compositor's next) commits what is composed and
  * chooses the next language; the compositor hears the language and whether text
  * is being composed on the status.  A deactivation drops what is composed:
  * The compositor has already committed the preedit to the application.  Nothing
@@ -342,7 +344,8 @@ method_deactivate(
 }
 
 /*
- * Takes the text around the cursor, which the engines do not use yet.
+ * Notes the text around the cursor, applied at done.  A text longer than the
+ * protocol allows is left out.
  */
 static void
 method_surrounding_text(
@@ -352,11 +355,21 @@ method_surrounding_text(
 	uint32_t cursor,
 	uint32_t anchor)
 {
-	UNUSED_PARAMETER(data);
+	struct program *program;
+	size_t length;
+
 	UNUSED_PARAMETER(method);
-	UNUSED_PARAMETER(text);
-	UNUSED_PARAMETER(cursor);
-	UNUSED_PARAMETER(anchor);
+
+	program = data;
+	program->surrounding_set = 0;
+	length = strlen(text);
+	if (length >= sizeof(program->surrounding))
+		return;
+
+	memcpy(program->surrounding, text, length + 1U);
+	program->surrounding_cursor = cursor;
+	program->surrounding_anchor = anchor;
+	program->surrounding_set = 1;
 }
 
 /*
@@ -404,6 +417,7 @@ method_done(
 	struct zwp_input_method_v2 *method)
 {
 	struct program *program;
+	const char *text;
 	unsigned i;
 
 	UNUSED_PARAMETER(method);
@@ -430,6 +444,25 @@ method_done(
 	/* A secret field teaches nothing (the engines' content_type). */
 	for (i = 0; i < program->engine_count; i++)
 		program->engines[i].ops->content_type(&program->engines[i], program->pending_hint, program->pending_purpose);
+
+	/* The text around the cursor this done brought, or none, for the engines that use it. */
+	text = NULL;
+	if (program->surrounding_set)
+		text = program->surrounding;
+
+	program->surrounding_set = 0;
+
+	for (i = 0; i < program->engine_count; i++) {
+		if (program->engines[i].ops->surrounding == NULL)
+			continue;
+
+		program->engines[i].ops->surrounding(&program->engines[i], text,
+						     program->surrounding_cursor, program->surrounding_anchor);
+	}
+
+	/* The application's text is not kept once the engines have it. */
+	if (text != NULL)
+		memset(program->surrounding, 0, sizeof(program->surrounding));
 }
 
 /*
@@ -633,6 +666,10 @@ method_send(
 	unsigned composing;
 
 	out = program->out;
+
+	/* A commit taken back removes its text before the cursor first. */
+	if (out->delete_before != 0U)
+		zwp_input_method_v2_delete_surrounding_text(program->method, (uint32_t)out->delete_before, 0);
 
 	/* The text to commit, when there is some. */
 	if (out->commit_length != 0U)

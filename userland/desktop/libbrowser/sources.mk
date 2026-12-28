@@ -308,6 +308,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/storage.c \
 	$(LIBBROWSER_DIR)/page/images.c \
 	$(LIBBROWSER_DIR)/page/svg.c \
+	$(LIBBROWSER_DIR)/page/svg-filter-read.c \
 	$(LIBBROWSER_DIR)/page/media.c \
 	$(LIBBROWSER_DIR)/page/media-range.c \
 	$(LIBBROWSER_DIR)/page/media-element.c \
@@ -352,6 +353,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/canvas/canvas-path.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-source.c \
 	$(LIBBROWSER_DIR)/image/png-encode.c \
+	$(LIBBROWSER_DIR)/image/jpeg-encode.c \
 	$(LIBBROWSER_DIR)/image/jpeg.c \
 	$(LIBBROWSER_DIR)/image/png.c \
 	$(LIBBROWSER_DIR)/image/gif.c \
@@ -414,6 +416,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/vector/vec-gradient.c \
 	$(LIBBROWSER_DIR)/vector/vec-rrect.c \
 	$(LIBBROWSER_DIR)/svg/svg-values.c \
+	$(LIBBROWSER_DIR)/svg/svg-filter.c \
 	$(LIBBROWSER_DIR)/svg/svg-pathdata.c \
 	$(LIBBROWSER_DIR)/svg/svg-style.c \
 	$(LIBBROWSER_DIR)/svg/svg-shape.c \

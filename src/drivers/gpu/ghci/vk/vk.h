@@ -162,7 +162,8 @@
 
 /*
  * The constant-bank words a draw or a dispatch loads: push constants in
- * c0-c23 and c32-c39, the dynamic offsets from c40.  c24-c31 hold the
+ * c0-c23 and c32-c39, and from c40 a word for each dynamic offset, which
+ * stays zero (the offset is in the buffer's descriptor).  c24-c31 hold the
  * hardware's mirror of the tables and are never loaded.
  */
 #define GHCI_VK_BANK_WORDS		(40U + GHCI_GSI1_DYNAMIC_OFFSETS)
@@ -785,7 +786,11 @@ struct ghci_vk_descriptor_pool {
  * buffer, and the identity of the VkDeviceMemory their address is in (0
  * for a sampler alone): once that memory is freed the descriptor is
  * unwritten again, its texture and buffer descriptors zero.  An unwritten
- * descriptor is zero (but for a layout's immutable sampler).
+ * descriptor is zero (but for a layout's immutable sampler).  room is the
+ * bytes from a uniform or storage buffer descriptor's address to its
+ * buffer's end, which bounds a dynamic offset.  texel_bytes is the bytes of
+ * a texel of the view of a storage image, input attachment or texel buffer
+ * descriptor (0 for the others), which bounds the format a program uses.
  */
 struct ghci_vk_descriptor {
 	uint32_t written;
@@ -793,6 +798,8 @@ struct ghci_vk_descriptor {
 	uint8_t texture[GHCI_TEXTURE_DESC_BYTES];
 	uint8_t sampler[GHCI_SAMPLER_DESC_BYTES];
 	uint8_t buffer[GHCI_BUFFER_DESC_BYTES];
+	uint64_t room;
+	uint32_t texel_bytes;
 };
 
 /* A VkDescriptorSet: its pool, its layout (held), and its descriptors. */
@@ -1190,6 +1197,7 @@ int ghci_vk_dispatch(struct ghci_vk_session *session, uint32_t opcode, uint32_t 
 int ghci_vk_stream_execute(struct ghci_vk_session *session, const void *wire, uint32_t bytes);
 
 /* vk-caps.c: the answers the capability block gives. */
+int ghci_vk_caps_indirect_draws(const struct ghci_caps *caps);
 void ghci_vk_caps_features(const struct ghci_caps *caps, VkPhysicalDeviceFeatures *features);
 void ghci_vk_caps_limits(const struct ghci_caps *caps, VkPhysicalDeviceLimits *limits);
 void ghci_vk_caps_memory(const struct ghci_caps *caps, uint64_t local_bytes, VkPhysicalDeviceMemoryProperties *memory);

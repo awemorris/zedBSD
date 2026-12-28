@@ -738,6 +738,7 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->snap.scroller);
 	page_trace_slot(heap, (struct vm_cell **)&page->motion.scroller);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_shown);
+	page_trace_slot(heap, (struct vm_cell **)&page->scroll_from);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_pressed);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_end);
@@ -2801,6 +2802,8 @@ page_set_device_scale(
 	page->scroll_y *= scale / old;
 	page->scroll_held *= scale / old;
 	page->fragment_y *= scale / old;
+	page->restore_x *= scale / old;
+	page->restore_y *= scale / old;
 	page->reuse_valid = 0;
 	if (page->document != NULL)
 		dom_note_change(&page->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
@@ -2983,6 +2986,10 @@ page_set_scroll(
 	page->scroll_y = y;
 	if (moved)
 		(void)bind_note_scroll(&page->document->node, user);
+
+	/* A person who scrolls before a reload put the old place back keeps the place they chose. */
+	if (moved && user)
+		page->restore_pending = 0;
 }
 
 /*
@@ -8798,7 +8805,7 @@ page_styles_settle(
 	page->retired_css = NULL;
 }
 
-/* Reports whether an SVG element is inside a mask, gradient, pattern (1) or clipPath (2) definition. */
+/* Reports whether an SVG element is inside a mask, gradient, pattern, filter (1) or clipPath (2) definition. */
 static int
 page_svg_paint_def_kind(
 	const struct dom_element *element)
@@ -8823,7 +8830,8 @@ page_svg_paint_def_kind(
 			if (vm_string_equal_ascii(current->local_name, "mask") ||
 			    vm_string_equal_ascii(current->local_name, "linearGradient") ||
 			    vm_string_equal_ascii(current->local_name, "radialGradient") ||
-			    vm_string_equal_ascii(current->local_name, "pattern"))
+			    vm_string_equal_ascii(current->local_name, "pattern") ||
+			    vm_string_equal_ascii(current->local_name, "filter"))
 				return 1;
 		}
 		up = up->parent;
@@ -8840,7 +8848,7 @@ page_svg_paint_def_changed(
 {
 	int kind;
 
-	/* Checks whether the element belongs to a mask, clipPath, gradient, or pattern. */
+	/* Checks whether the element belongs to a mask, clipPath, gradient, pattern, or filter. */
 	if (element->ns != DOM_NS_SVG || element->node.document == NULL)
 		return;
 	kind = page_svg_paint_def_kind(element);

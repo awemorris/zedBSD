@@ -4511,7 +4511,18 @@ rtl_rx_deliver(
 	struct rtl_adapter *adapter = argument;
 	struct packet_buf *packet;
 	void *destination;
+	size_t limit;
 	int error;
+
+	/*
+	 * A frame longer than the MTU allows, with its header and a VLAN tag,
+	 * is not one the device was set to take: it is dropped.
+	 */
+	limit = (size_t)adapter->net_device->mtu + RTL_FRAME_OVERHEAD - DRV_USB_RTL815X_FCS_SIZE;
+	if (length > limit) {
+		adapter->net_device->rx_errors++;
+		return 0;
+	}
 
 	/*
 	 * A packet of the class the frame needs (a driver's receive may take

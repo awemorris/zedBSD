@@ -119,6 +119,8 @@ uint32_t drv_i915_worker_video_mmio_base(struct i915_device *device);
 void drv_i915_worker_video_reclaim(struct i915_device *device);
 void drv_i915_worker_kick(struct i915_engine *engine);
 int drv_i915_worker_run_sync(struct i915_device *device, struct i915_context *context, uint64_t batch_va);
+int drv_i915_worker_vm_wait(struct i915_device *device, struct i915_ppgtt *vm);
+void drv_i915_worker_batches_wait(struct i915_device *device, struct i915_session *session);
 
 int drv_i915_worker_sync_display(struct i915_device *device, enum i915_worker_sync_kind kind, const struct i915_worker_present *present);
 void drv_i915_worker_serve_window(struct i915_device *device);

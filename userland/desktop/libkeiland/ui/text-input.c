@@ -22,6 +22,15 @@
  * and the text input asked for while one of their fields has the keyboard.
  * A secret field (KL_VERSION 125) is asked for with its content type and
  * sends no text, so that nothing composes or learns what is typed in it.
+ * An ordinary field's widgets tell the text around the caret, without what
+ * is being composed, which the input method reads to take back what it
+ * committed (it deletes it only when it finds it there); a text that goes
+ * is told as an empty one, since the compositor keeps the last.  After a
+ * commit or a deletion the text is told once more when it was carried out,
+ * even when it did not change: the input method follows what it gave the
+ * field, and learns from that answer when the field did not take it.  A
+ * commit longer than one input's text is given as several inputs, all of
+ * them or none.
  */
 
 #include "window.h"
@@ -39,11 +48,15 @@ static void text_commit(void *data, struct zwp_text_input_v3 *input, const char 
 static void text_delete(void *data, struct zwp_text_input_v3 *input, uint32_t before, uint32_t after);
 static void text_done(void *data, struct zwp_text_input_v3 *input, uint32_t serial);
 static void text_state(struct kl_window *window);
-static void text_copy(char *out, const char *text);
+static void text_copy(char *out, size_t size, const char *text);
+static size_t text_fit(const char *text, size_t length, size_t size);
+static void text_queue_edit(struct kl_window *window);
+static size_t text_room(const struct kl_window *window);
+static int text_queued(const struct kl_window *window);
+static int text_edit_kind(unsigned kind);
 static void text_send_context(struct kl_window *window);
 static void text_send_enable(struct kl_window *window);
 static int text_is_secret(unsigned hint, unsigned purpose);
-static size_t text_cut(const char *text, size_t *cursor, char *part, size_t size, size_t *part_length);
 
 /* The text input's events. */
 static const struct zwp_text_input_v3_listener text_listener = {
@@ -184,7 +197,8 @@ kl_window_text_cursor(
  * Tells what an input method reads around the caret: the field's text (NULL
  * for none; cut around the caret when it is too long; never a secret
  * field's), the caret's and the anchor's byte offsets, the hints and the
- * purpose; sent when it changes.
+ * purpose; sent when it changes, and once after a commit or a deletion the
+ * program has taken (the answer to it, the same or not).
  */
 void
 kl_window_text_context(
@@ -201,6 +215,9 @@ kl_window_text_context(
 	int same;
 	int secret;
 	int changed;
+	int gone;
+	int owed;
+	int queued;
 
 	/* A secret field's text is not kept or sent, whatever the caller passes. */
 	secret = text_is_secret(hint, purpose);
@@ -212,7 +229,7 @@ kl_window_text_context(
 	part_length = 0;
 	start = 0;
 	if (text != NULL) {
-		start = text_cut(text, &cursor, part, sizeof(part), &part_length);
+		start = keiui_text_cut(text, &cursor, part, sizeof(part), &part_length);
 	} else {
 		cursor = 0;
 	}
@@ -224,9 +241,17 @@ kl_window_text_context(
 		anchor -= start;
 	}
 
-	/* The same as before: nothing to say. */
+	/* An answer is owed once the program has taken the commit or the deletion. */
+	owed = window->text_reply_owed;
+	if (owed) {
+		queued = text_queued(window);
+		if (queued)
+			owed = 0;
+	}
+
+	/* The same as before and nothing owed: nothing to say. */
 	same = strcmp(part, window->text_surrounding);
-	if (window->text_context_set == (text != NULL) && same == 0 &&
+	if (!owed && window->text_context_set == (text != NULL) && same == 0 &&
 	    window->text_surrounding_cursor == (uint32_t)cursor &&
 	    window->text_surrounding_anchor == (uint32_t)anchor &&
 	    window->text_hint == hint &&
@@ -235,6 +260,9 @@ kl_window_text_context(
 
 	/* Another kind of content is told by enabling again, as its field is another one. */
 	changed = window->text_hint != hint || window->text_purpose != purpose;
+
+	/* Whether a text told before is none now. */
+	gone = window->text_context_set && text == NULL;
 
 	/* Kept for each time the text input is enabled. */
 	window->text_context_set = text != NULL;
@@ -250,11 +278,18 @@ kl_window_text_context(
 	if (changed) {
 		text_send_enable(window);
 	} else {
+		/* The compositor keeps the text told last: an empty one takes its place. */
+		if (gone)
+			zwp_text_input_v3_set_surrounding_text(window->text_input, "", 0, 0);
 		text_send_context(window);
 	}
 
 	zwp_text_input_v3_commit(window->text_input);
 	window->text_commits++;
+
+	/* The answer is given. */
+	if (owed)
+		window->text_reply_owed = 0;
 }
 
 /* The text input came to a surface of the program: the window's is enabled when the application asks. */
@@ -307,7 +342,7 @@ text_preedit(
 	/* Kept (none is an empty text). */
 	(void)input;
 	window = data;
-	text_copy(window->text_preedit, text);
+	text_copy(window->text_preedit, sizeof(window->text_preedit), text);
 	window->text_preedit_begin = begin;
 	window->text_preedit_end = end;
 	window->text_preedit_set = 1;
@@ -325,7 +360,7 @@ text_commit(
 	/* Kept. */
 	(void)input;
 	window = data;
-	text_copy(window->text_commit, text);
+	text_copy(window->text_commit, sizeof(window->text_commit), text);
 }
 
 /* The bytes to delete around the caret, kept for the done. */
@@ -360,21 +395,8 @@ text_done(
 	(void)serial;
 	window = data;
 
-	/* The bytes to delete around the caret. */
-	if (window->text_before != 0U || window->text_after != 0U) {
-		event = keiui_window_push(window, KL_WINDOW_TEXT_DELETE);
-		if (event != NULL) {
-			event->before = window->text_before;
-			event->after = window->text_after;
-		}
-	}
-
-	/* The text to commit. */
-	if (window->text_commit[0] != '\0') {
-		event = keiui_window_push(window, KL_WINDOW_TEXT_COMMIT);
-		if (event != NULL)
-			memcpy(event->text, window->text_commit, sizeof(event->text));
-	}
+	/* The bytes to delete around the caret, then the text to commit. */
+	text_queue_edit(window);
 
 	/* The text being composed, when it came or when one shown goes. */
 	if (window->text_preedit_set && (window->text_preedit[0] != '\0' || window->text_preedit_shown)) {
@@ -426,10 +448,157 @@ text_state(
 	window->text_commits++;
 }
 
-/* Copies a text into a window's buffer, cut at a character's start when it is too long (NULL is empty). */
+/*
+ * Queues the deletion and the commit a done carried, a commit longer than
+ * one input's text as several inputs cut at characters' starts.  A queue
+ * without room for all of them takes none, so that no part of a text is
+ * given alone.
+ */
+static void
+text_queue_edit(
+	struct kl_window *window)
+{
+	struct kl_window_event *event;
+	size_t length;
+	size_t piece;
+	size_t at;
+	size_t pieces;
+	size_t deletes;
+	size_t room;
+
+	/* What there is to queue: a deletion, and the commit's pieces. */
+	deletes = 0;
+	if (window->text_before != 0U || window->text_after != 0U)
+		deletes = 1;
+
+	length = strlen(window->text_commit);
+	pieces = 0;
+	for (at = 0; at < length; at += piece) {
+		piece = text_fit(window->text_commit + at, length - at, KL_WINDOW_TEXT_MAX);
+		pieces++;
+	}
+
+	if (deletes == 0U && pieces == 0U)
+		return;
+
+	/* The field answers with its text, even one that stays the same. */
+	window->text_reply_owed = 1;
+
+	/* Only whole. */
+	room = text_room(window);
+	if (deletes + pieces > room)
+		return;
+
+	/* The bytes to delete around the caret. */
+	if (deletes != 0U) {
+		event = keiui_window_push(window, KL_WINDOW_TEXT_DELETE);
+		if (event != NULL) {
+			event->before = window->text_before;
+			event->after = window->text_after;
+		}
+	}
+
+	/* The text, piece after piece. */
+	for (at = 0; at < length; at += piece) {
+		piece = text_fit(window->text_commit + at, length - at, KL_WINDOW_TEXT_MAX);
+		event = keiui_window_push(window, KL_WINDOW_TEXT_COMMIT);
+		if (event != NULL) {
+			memcpy(event->text, window->text_commit + at, piece);
+			event->text[piece] = '\0';
+		}
+	}
+}
+
+/* Counts the inputs a window's queue (its application's, when it has one) still takes. */
+static size_t
+text_room(
+	const struct kl_window *window)
+{
+	/* A window of an application queues on the application's queue. */
+	if (window->app != NULL)
+		return KEIUI_APP_EVENTS - window->app->event_count;
+
+	/* A window of its own. */
+	return KEIUI_WINDOW_EVENTS - window->event_count;
+}
+
+/* Tells whether a commit or a deletion of a window still waits in its queue for the program. */
+static int
+text_queued(
+	const struct kl_window *window)
+{
+	const struct kl_app_event *queued;
+	unsigned index;
+	unsigned slot;
+	int edit;
+
+	/* A window of an application: its inputs in the application's queue. */
+	if (window->app != NULL) {
+		for (index = 0; index < window->app->event_count; index++) {
+			slot = (window->app->event_first + index) % KEIUI_APP_EVENTS;
+			queued = &window->app->events[slot];
+			if (queued->kind != KL_APP_WINDOW || queued->window != window)
+				continue;
+
+			edit = text_edit_kind(queued->input.kind);
+			if (edit)
+				return 1;
+		}
+
+		return 0;
+	}
+
+	/* A window of its own: its own queue. */
+	for (index = 0; index < window->event_count; index++) {
+		slot = (window->event_first + index) % KEIUI_WINDOW_EVENTS;
+		edit = text_edit_kind(window->events[slot].kind);
+		if (edit)
+			return 1;
+	}
+
+	return 0;
+}
+
+/* Tells whether an input changes a field's text: a commit or a deletion. */
+static int
+text_edit_kind(
+	unsigned kind)
+{
+	/* The two the input method sends. */
+	if (kind == KL_WINDOW_TEXT_COMMIT || kind == KL_WINDOW_TEXT_DELETE)
+		return 1;
+
+	return 0;
+}
+
+/* Gives how many bytes of a text fit a room of size bytes with its end, cut at a character's start. */
+static size_t
+text_fit(
+	const char *text,
+	size_t length,
+	size_t size)
+{
+	size_t cut;
+
+	/* All of it fits. */
+	if (length < size)
+		return length;
+
+	/* What fits, back to a character's start (a run of bytes that start none is cut where the room ends). */
+	cut = size - 1U;
+	while (cut > 0U && ((unsigned char)text[cut] & 0xc0U) == 0x80U)
+		cut--;
+	if (cut == 0U)
+		cut = size - 1U;
+
+	return cut;
+}
+
+/* Copies a text into a window's buffer of size bytes, cut at a character's start when it is too long (NULL is empty). */
 static void
 text_copy(
 	char *out,
+	size_t size,
 	const char *text)
 {
 	size_t length;
@@ -441,12 +610,7 @@ text_copy(
 	}
 
 	/* What fits, back to a character's start. */
-	length = strlen(text);
-	if (length >= KL_WINDOW_TEXT_MAX) {
-		length = KL_WINDOW_TEXT_MAX - 1U;
-		while (length > 0U && ((unsigned char)text[length] & 0xc0U) == 0x80U)
-			length--;
-	}
+	length = text_fit(text, strlen(text), size);
 
 	/* The bytes, ended. */
 	memcpy(out, text, length);
@@ -577,9 +741,9 @@ keiui_ui_window_pointer(
 /*
  * Asks for a window's text input while the focused widget of the frame
  * shown takes text (a secret field with its content type), and tells where
- * its caret is, after each frame.  It
- * also ties the input to the window, whose clipboard the text widgets'
- * Ctrl+C, Ctrl+X and Ctrl+V use (KL_VERSION 67, ws177-p013).
+ * its caret is, after each frame, and an ordinary field's text around it
+ * (without what is composed).  It also ties the input to the window, whose
+ * clipboard the text widgets' Ctrl+C, Ctrl+X and Ctrl+V use (KL_VERSION 67).
  */
 void
 kl_ui_window_text(
@@ -587,6 +751,9 @@ kl_ui_window_text(
 	struct kl_window *window)
 {
 	struct kl_rect caret;
+	const char *surrounding;
+	size_t cursor;
+	size_t anchor;
 	unsigned scale;
 	uint32_t focus_id;
 	uint32_t focus_index;
@@ -595,6 +762,8 @@ kl_ui_window_text(
 	int focused;
 	int wanted;
 	int secret;
+	int waiting;
+	int owed;
 
 	/* The window, for the clipboard, and for the bar of the fingers' selection (ws190-p002). */
 	keiui_ui_set_window(ui, window, kl_window_copy, kl_window_paste);
@@ -626,13 +795,35 @@ kl_ui_window_text(
 	if (!wanted)
 		kl_window_text_input(window, 0);
 
-	/* The content type, told before the text input is turned on. */
+	/* An ordinary field's text around its caret. */
+	surrounding = NULL;
+	cursor = 0;
+	anchor = 0;
+	if (wanted && !secret)
+		surrounding = keiui_ui_surrounding(ui, &cursor, &anchor);
+
+	/* A commit or deletion the widgets have not carried out yet is answered after a later frame. */
+	waiting = keiui_ui_text_waiting(ui);
+	owed = window->text_reply_owed;
+	if (waiting)
+		window->text_reply_owed = 0;
+
+	/*
+	 * The content type and the text, told before the text input is turned
+	 * on.  A field's text the widgets told is taken back when no field has
+	 * one; what the application told itself is left alone.
+	 */
 	if (secret) {
 		kl_window_text_context(window, NULL, 0, 0, KL_TEXT_HINT_HIDDEN | KL_TEXT_HINT_SENSITIVE, KL_TEXT_PURPOSE_PASSWORD);
-	} else if (window->text_ui_secret) {
+	} else if (surrounding != NULL) {
+		kl_window_text_context(window, surrounding, cursor, anchor, 0U, KL_TEXT_PURPOSE_NORMAL);
+	} else if (window->text_ui_secret || window->text_ui_told) {
 		kl_window_text_context(window, NULL, 0, 0, 0U, KL_TEXT_PURPOSE_NORMAL);
 	}
 	window->text_ui_secret = secret;
+	window->text_ui_told = surrounding != NULL;
+	if (waiting)
+		window->text_reply_owed |= owed;
 
 	/* On while a field has the keyboard, off otherwise. */
 	kl_window_text_input(window, wanted);
@@ -713,53 +904,4 @@ text_is_secret(
 
 	/* An ordinary field. */
 	return 0;
-}
-
-/*
- * Copies the part of a text around its caret that fits a room, cut at
- * characters' starts: from up to half the room before the caret.  The
- * caret becomes its offset in the part.  Returns where the part starts in
- * the text.
- */
-static size_t
-text_cut(
-	const char *text,
-	size_t *cursor,
-	char *part,
-	size_t size,
-	size_t *part_length)
-{
-	size_t length;
-	size_t start;
-	size_t room;
-
-	/* The whole text, and the caret within it. */
-	length = strlen(text);
-	room = size - 1U;
-	if (*cursor > length)
-		*cursor = length;
-
-	/* Too long: the part around the caret, at characters' starts. */
-	start = 0;
-	if (length > room) {
-		if (*cursor > room / 2U)
-			start = *cursor - room / 2U;
-		if (start + room > length)
-			start = length - room;
-		while (start < *cursor && ((unsigned char)text[start] & 0xc0U) == 0x80U)
-			start++;
-		length = start + room;
-		while (length > *cursor && ((unsigned char)text[length] & 0xc0U) == 0x80U)
-			length--;
-		length -= start;
-	}
-
-	/* The part, and the caret in it. */
-	memcpy(part, text + start, length);
-	part[length] = '\0';
-	*part_length = length;
-	*cursor -= start;
-
-	/* Where it starts. */
-	return start;
 }

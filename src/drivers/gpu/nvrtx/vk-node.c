@@ -101,7 +101,9 @@ static void vk_node_gr_check(struct nvrtx_node *node);
  * Called by the blob's creation before the blob is published.
  *
  * Returns EINVAL when the session's executor has no such memory (the
- * mapping is then undone), ENODEV without the work channel.
+ * mapping is then undone), ENODEV without the work channel, or EBUSY when a
+ * mapping could not be undone: the backing's storage is then never given
+ * back.
  */
 int
 nvrtx_vk_node_blob_attach(
@@ -113,6 +115,7 @@ nvrtx_vk_node_blob_attach(
 {
 	uint8_t *cpu;
 	uint64_t va;
+	int unmapped;
 	int error;
 
 	/* Maps the run for the work channel: its VRAM, or its RAM's pages. */
@@ -137,9 +140,11 @@ nvrtx_vk_node_blob_attach(
 	mutex_unlock(&node->lock);
 	mutex_unlock(&session->exec_lock);
 
-	/* A blob no memory takes keeps no mapping. */
+	/* A blob no memory takes keeps no mapping; one that stays mapped keeps its storage. */
 	if (error != 0) {
-		(void)nvrtx_work_unmap(node->gpu, va, nvrtx_node_backing_size(backing));
+		unmapped = nvrtx_work_unmap(node->gpu, va, nvrtx_node_backing_size(backing));
+		if (unmapped != 0)
+			return EBUSY;
 		return error;
 	}
 
@@ -177,10 +182,12 @@ nvrtx_vk_memory_detach(
 		return;
 	}
 
-	/* The work channel no longer reads the run (the session's runs have ended). */
+	/* The work channel no longer reads the run (the session's runs have ended); a run that stays mapped keeps the reference for good. */
 	error = nvrtx_work_unmap(session->node->gpu, va, nvrtx_node_backing_size(held));
-	if (error != 0)
+	if (error != 0) {
 		nvrtx_stage_mark("executor: a memory's run at %llx stayed mapped (%d)", (unsigned long long)va, error);
+		return;
+	}
 
 	/* The memory's reference goes; the last one gives the VRAM back. */
 	vk_node_backing_drop(session->node, held);
@@ -317,8 +324,10 @@ nvrtx_vk_memory_import(
 	if (held->bo.size < bytes)
 		return EINVAL;
 
-	/* Maps the run for the work channel. */
+	/* Maps the run for the work channel; a map that could not be undone holds the backing for good. */
 	error = nvrtx_work_map_vram(session->node->gpu, held->bo.vram, held->bo.size, va);
+	if (error == EBUSY)
+		held->refs++;
 	if (error != 0)
 		return error;
 
@@ -332,8 +341,8 @@ nvrtx_vk_memory_import(
 }
 
 /*
- * Allocates a run of the executor's own GPU memory: VRAM the CPU writes
- * through its window and the work channel reads at *va.
+ * Allocates a run of the executor's own GPU memory: zeroed VRAM the CPU
+ * writes through its window and the work channel reads at *va.
  */
 int
 nvrtx_vk_gpu_alloc(
@@ -364,10 +373,20 @@ nvrtx_vk_gpu_alloc(
 		return error;
 	}
 
-	/* And in the work channel's space. */
+	/* Cleared before anything reads it; VRAM the copy engine may still write is not given back. */
+	error = nvrtx_bo_clear(session->node->gpu, &run->bo);
+	if (error != 0) {
+		if (error != EBUSY)
+			nvrtx_bo_free(session->node->gpu, &run->bo);
+		kern_free(run);
+		return error;
+	}
+
+	/* And in the work channel's space; VRAM that may stay mapped there is not given back. */
 	error = nvrtx_work_map_vram(session->node->gpu, run->bo.vram, run->bo.size, &run->va);
 	if (error != 0) {
-		nvrtx_bo_free(session->node->gpu, &run->bo);
+		if (error != EBUSY)
+			nvrtx_bo_free(session->node->gpu, &run->bo);
 		kern_free(run);
 		return error;
 	}
@@ -413,13 +432,13 @@ nvrtx_vk_gpu_alloc_system(
 		return ENOMEM;
 	}
 
-	/* The memory, page by page in the work channel's space. */
+	/* The memory, page by page in the work channel's space; pages that may stay mapped there are not given back. */
 	error = nvrtx_buffer_alloc(session->node->gpu, count * NVRTX_GSP_PAGE_SIZE, &run->pages);
 	if (error == 0) {
 		for (index = 0U; index < count; index++)
 			pages[index] = run->pages.dma.device_address + (uint64_t)index * NVRTX_GSP_PAGE_SIZE;
 		error = nvrtx_work_map_system(session->node->gpu, pages, count, &run->va);
-		if (error != 0)
+		if (error != 0 && error != EBUSY)
 			nvrtx_buffer_free(session->node->gpu, &run->pages);
 	}
 	kern_free(pages);

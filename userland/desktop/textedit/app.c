@@ -2208,7 +2208,7 @@ app_text(
 	if (app->dialog != TE_DIALOG_NONE || app->choosing)
 		return;
 
-	/* Bytes before and after the caret: selected, then deleted. */
+	/* Bytes before and after the caret, deleted as one step that keeps the cursor to go back to. */
 	if (event->type == TE_EVENT_TEXT_DELETE) {
 		total = te_buffer_length(&app->buffer);
 		start = 0;
@@ -2217,8 +2217,9 @@ app_text(
 		end = app->cursor + (size_t)event->button;
 		if (end > total)
 			end = total;
-		te_edit_select(app, start, end);
-		(void)te_edit_insert_text(app, "", 0U, TE_MERGE_NONE);
+		error = te_edit_delete(app, start, end, TE_MERGE_NONE);
+		if (error != 0)
+			te_app_message(app, "Not enough memory.");
 		te_edit_reveal(app);
 		app->dirty = 1;
 		te_log("TEXT delete before=%u after=%u", (unsigned)event->key, (unsigned)event->button);

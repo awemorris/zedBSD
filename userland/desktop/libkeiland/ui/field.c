@@ -323,7 +323,9 @@ kl_field(
 		caret.y = rect->y + 8;
 		caret.width = 2;
 		caret.height = rect->height - 16;
-		keiui_ui_text_caret(ui, &caret, field->secret);
+
+		/* Its text without the composed one, for the input method (a secret one's is not kept). */
+		keiui_ui_text_caret(ui, &caret, field->secret, field->text, field->caret, field->anchor);
 	}
 
 	/* The fingers' selection's copy of the field, drawn in this frame. */

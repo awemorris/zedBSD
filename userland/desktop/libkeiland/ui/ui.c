@@ -41,8 +41,11 @@
 /* The most gestures taken in one go. */
 #define UI_GESTURES		16
 
-/* The most keys waiting for the next frame's widgets. */
-#define UI_KEYS			32U
+/*
+ * The most keys waiting for the next frame's widgets, with the texts an
+ * input method sent (the longest commit comes as 16 of them).
+ */
+#define UI_KEYS			64U
 
 /*
  * What text the focused widget takes from an input method (struct kl_ui's
@@ -291,6 +294,21 @@ struct kl_ui {
 	struct kl_rect text_drawing_caret;
 	int text_shown;
 	struct kl_rect text_shown_caret;
+
+	/*
+	 * The part of that widget's text around its caret, which the input
+	 * method is told (the composed text is not in it, and a secret field's
+	 * text never is): whether there is one, the text and the caret's and
+	 * the anchor's byte offsets in it, of the frame being drawn and shown.
+	 */
+	int surrounding_drawing;
+	size_t surrounding_drawing_cursor;
+	size_t surrounding_drawing_anchor;
+	char surrounding_drawing_text[KL_TEXT_SURROUNDING_MAX];
+	int surrounding_shown;
+	size_t surrounding_shown_cursor;
+	size_t surrounding_shown_anchor;
+	char surrounding_shown_text[KL_TEXT_SURROUNDING_MAX];
 
 	/*
 	 * The parts of the window the next frame needs drawn again: the regions
@@ -1236,6 +1254,16 @@ kl_ui_end(
 	/* Whether the frame now shown has a focused widget that takes text, and where its caret is. */
 	ui->text_shown = ui->text_drawing;
 	ui->text_shown_caret = ui->text_drawing_caret;
+
+	/* And the text around that caret, when it has one to tell. */
+	ui->surrounding_shown = 0;
+	if (ui->text_drawing == UI_TEXT_ORDINARY)
+		ui->surrounding_shown = ui->surrounding_drawing;
+	if (ui->surrounding_shown) {
+		memcpy(ui->surrounding_shown_text, ui->surrounding_drawing_text, sizeof(ui->surrounding_shown_text));
+		ui->surrounding_shown_cursor = ui->surrounding_drawing_cursor;
+		ui->surrounding_shown_anchor = ui->surrounding_drawing_anchor;
+	}
 
 	/*
 	 * The oldest key no widget took is the application's; the keys after
@@ -2184,22 +2212,148 @@ keiui_ui_preedit(
 
 /*
  * Notes that the focused widget being drawn takes text from an input
- * method, with its caret's rectangle in the window, and whether it is secret
+ * method, with its caret's rectangle in the window and whether it is secret
  * (kl_ui_text_wanted or kl_ui_text_secret reports it once the frame is
- * shown).
+ * shown), and its text with the caret's and the anchor's byte offsets, which
+ * the input method is told around the caret.  text is NULL for none; a
+ * secret field's is never kept, whatever it is.
  */
 void
 keiui_ui_text_caret(
 	struct kl_ui *ui,
 	const struct kl_rect *caret,
-	int secret)
+	int secret,
+	const char *text,
+	size_t cursor,
+	size_t anchor)
 {
+	size_t length;
+	size_t start;
+
 	/* The frame being drawn has a widget that takes text, with its caret here. */
 	ui->text_drawing = UI_TEXT_ORDINARY;
 	if (secret)
 		ui->text_drawing = UI_TEXT_SECRET;
 
 	ui->text_drawing_caret = *caret;
+
+	/* A secret field's text is never kept. */
+	ui->surrounding_drawing = 0;
+	if (secret || text == NULL)
+		return;
+
+	/* The part of the text around the caret. */
+	start = keiui_text_cut(text, &cursor, ui->surrounding_drawing_text, sizeof(ui->surrounding_drawing_text), &length);
+
+	/*
+	 * The anchor in the part.  One outside it stays on its own side of the
+	 * caret (the part has the caret within it), so that a selection is
+	 * still told as one.
+	 */
+	if (anchor < start)
+		anchor = start;
+	anchor -= start;
+	if (anchor > length)
+		anchor = length;
+
+	ui->surrounding_drawing_cursor = cursor;
+	ui->surrounding_drawing_anchor = anchor;
+	ui->surrounding_drawing = 1;
+}
+
+/*
+ * Gives the focused widget's text around its caret in the frame shown, with
+ * the caret's and the anchor's byte offsets in it, or NULL when none is to
+ * be told (no focused widget takes ordinary text).
+ */
+const char *
+keiui_ui_surrounding(
+	const struct kl_ui *ui,
+	size_t *cursor,
+	size_t *anchor)
+{
+	/* No widget has the focus any more, or it takes no ordinary text. */
+	if (!ui->focus.valid)
+		return NULL;
+	if (ui->text_shown != UI_TEXT_ORDINARY || !ui->surrounding_shown)
+		return NULL;
+
+	/* The offsets in the part. */
+	*cursor = ui->surrounding_shown_cursor;
+	*anchor = ui->surrounding_shown_anchor;
+
+	/* Succeeded: the part kept for the frame shown. */
+	return ui->surrounding_shown_text;
+}
+
+/*
+ * Tells whether a text to commit or bytes to delete wait for a widget to
+ * carry them out.
+ */
+int
+keiui_ui_text_waiting(
+	const struct kl_ui *ui)
+{
+	unsigned slot;
+
+	/* Any input but a key that no widget took yet. */
+	for (slot = 0; slot < ui->key_count; slot++) {
+		if (ui->keys[slot].taken)
+			continue;
+		if (ui->keys[slot].kind != KEIUI_INPUT_KEY)
+			return 1;
+	}
+
+	return 0;
+}
+
+/*
+ * Copies the part of a text around its caret that fits a room, cut at
+ * characters' starts: from up to half the room before the caret.  The
+ * caret becomes its offset in the part.  Returns where the part starts in
+ * the text.
+ */
+size_t
+keiui_text_cut(
+	const char *text,
+	size_t *cursor,
+	char *part,
+	size_t size,
+	size_t *part_length)
+{
+	size_t length;
+	size_t start;
+	size_t room;
+
+	/* The whole text, and the caret within it. */
+	length = strlen(text);
+	room = size - 1U;
+	if (*cursor > length)
+		*cursor = length;
+
+	/* Too long: the part around the caret, at characters' starts. */
+	start = 0;
+	if (length > room) {
+		if (*cursor > room / 2U)
+			start = *cursor - room / 2U;
+		if (start + room > length)
+			start = length - room;
+		while (start < *cursor && ((unsigned char)text[start] & 0xc0U) == 0x80U)
+			start++;
+		length = start + room;
+		while (length > *cursor && ((unsigned char)text[length] & 0xc0U) == 0x80U)
+			length--;
+		length -= start;
+	}
+
+	/* The part, and the caret in it. */
+	memcpy(part, text + start, length);
+	part[length] = '\0';
+	*part_length = length;
+	*cursor -= start;
+
+	/* Where it starts. */
+	return start;
 }
 
 /*

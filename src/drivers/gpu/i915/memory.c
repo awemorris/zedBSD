@@ -116,12 +116,12 @@ drv_i915_gt_mem_fini(
 			continue;
 
 		/*
-		 * The display could not be shown to have stopped reading a kept
-		 * object, so it is leaked rather than freed under the display.
+		 * The display or the engine could not be shown to have stopped
+		 * using a kept object, so it is leaked rather than freed under it.
 		 */
 		if (object->keep != 0) {
 			gm->kept_objects++;
-			kern_logf("i915: gt memory: object at GGTT 0x%llx (%u pages) NOT released: still owned by the display\n",
+			kern_logf("i915: gt memory: object at GGTT 0x%llx (%u pages) NOT released: it may still be in use\n",
 				  (unsigned long long)object->ggtt_offset,
 				  object->pages);
 			continue;
@@ -499,7 +499,10 @@ drv_i915_gem_create(
 }
 
 /*
- * Releases a session object after its bindings retired.
+ * Releases a session object after its bindings retired.  A binding has
+ * retired once drv_i915_ppgtt_clear() waited for the engine to stop using
+ * it; drv_i915_gem_unbind_vm() marks the object quarantined when it could
+ * not.
  *
  * An object that is still bound, or quarantined, is retained on the
  * registry instead, because hardware may still address it until the next
@@ -589,8 +592,10 @@ drv_i915_gem_share_put(
 /*
  * Maps a session object into one session's private address space.
  *
- * Returns 0, EBUSY when the object is already bound, or the address
- * space's error.
+ * Returns 0, EBUSY when the object is already bound, EIO for a held
+ * address space, or the address space's error.  An object whose partial
+ * mapping could not be shown to be out of the engine's reach is
+ * quarantined, so destroying it keeps its pages.
  */
 int
 drv_i915_gem_bind_vm(
@@ -604,15 +609,19 @@ drv_i915_gem_bind_vm(
 	if (object->vm != NULL)
 		return EBUSY;
 
-	/* Reserves the object's own aligned range; ranges are never reused. */
+	/* Reserves the object's own aligned range; ranges are never reused, and a held space gives none. */
 	error = drv_i915_ppgtt_va_alloc(vm, object->bytes, &va);
 	if (error != 0)
 		return error;
 
 	/* Maps the run, growing the page tables as needed to cover it. */
 	error = drv_i915_ppgtt_insert(vm, va, (uint64_t)object->run.paddr, object->pages);
-	if (error != 0)
+	if (error != 0) {
+		/* The rolled-back mapping may still be in use when the space is held. */
+		if (vm->held != 0U)
+			object->quarantined = 1U;
 		return error;
+	}
 
 	/* Records the binding. */
 	object->vm = vm;
@@ -623,7 +632,9 @@ drv_i915_gem_bind_vm(
 }
 
 /*
- * Removes a session object's private address space mapping.
+ * Removes a session object's private address space mapping, waiting for the
+ * engine to stop using it.  An object whose use could not be ended is
+ * quarantined: drv_i915_gem_destroy() then keeps its pages.
  */
 void
 drv_i915_gem_unbind_vm(
@@ -634,7 +645,8 @@ drv_i915_gem_unbind_vm(
 		return;
 
 	/* Points the range back at scratch so a stale command reads zeros. */
-	drv_i915_ppgtt_clear(object->vm, object->va, object->pages);
+	if (drv_i915_ppgtt_clear(object->vm, object->va, object->pages) != 0)
+		object->quarantined = 1U;
 	object->vm = NULL;
 	object->va = 0U;
 }

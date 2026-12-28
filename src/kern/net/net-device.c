@@ -45,6 +45,7 @@ extern void inet_interface_purge_device(struct net_device *)
     __attribute__((weak));
 extern void arp_purge_device(struct net_device *) __attribute__((weak));
 extern void ipv6_purge_device(struct net_device *) __attribute__((weak));
+extern void reassembly_purge_device(struct net_device *) __attribute__((weak));
 extern void route_socket_notify(unsigned, uint64_t, unsigned, unsigned)
     __attribute__((weak));
 
@@ -373,6 +374,8 @@ net_device_gone(
 		arp_purge_device(device);
 	if (ipv6_purge_device != NULL)
 		ipv6_purge_device(device);
+	if (reassembly_purge_device != NULL)
+		reassembly_purge_device(device);
 
 	/*
 	 * Retires every open-derived reference before publishing completion.
@@ -1281,9 +1284,9 @@ net_device_frame_max(
 	if ((device->flags & NET_DEVICE_LOOPBACK) != 0)
 		return PACKET_BUF_STORAGE_SIZE - PACKET_BUF_DEFAULT_HEADROOM;
 
-	/* The header and the MTU, no more than the largest packet holds after its headroom. */
+	/* The header and the MTU, no more than one frame's storage holds after its headroom. */
 	frame = 14U + (size_t)device->mtu;
-	limit = PACKET_BUF_MAX_STORAGE_SIZE - PACKET_BUF_DEFAULT_HEADROOM;
+	limit = PACKET_BUF_FRAME_STORAGE_SIZE - PACKET_BUF_DEFAULT_HEADROOM;
 	if (frame > limit)
 		frame = limit;
 

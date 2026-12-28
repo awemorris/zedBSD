@@ -65,6 +65,8 @@ struct frame_load {
 	int referrer_policy;
 	/* A form's POST brought the response. */
 	int posted;
+	/* How the document is reached, for its navigation entry ("navigate", "reload" or "back_forward"). */
+	const char *navigation_type;
 	/* The policies a data:, blob: or navigated blank document takes from the document that started its load (bind_csp_carry's lines; NULL: it takes none here). */
 	char *inherited;
 };
@@ -1618,6 +1620,7 @@ frame_load_send(
 	int recursive;
 	int remote;
 	int revalidate;
+	int traversing;
 	int malformed;
 	int script;
 	int blank_loaded;
@@ -1797,6 +1800,16 @@ release_urls:
 		load->initiator = *initiator;
 		load->initiated = 1;
 	}
+
+	/* A reload of the frame, a step in its history, or any other load. */
+	traversing = bind_session_traversing(element);
+	load->navigation_type = "navigate";
+	if (revalidate)
+		load->navigation_type = "reload";
+	else if (traversing)
+		load->navigation_type = "back_forward";
+
+	/* The buffers its response fills. */
 	net_response_init(&load->response);
 	wb_buffer_init(&load->ancestor_origins);
 	wb_buffer_init(&load->requested);
@@ -3276,7 +3289,7 @@ frame_load_activate(
 
 			/* The fetch of the document, for its navigation entry. */
 			page_navigation_timing(window, wb_buffer_string(&load->response.url), load->response.status, (const char *)load->response.content_type.data,
-			    load->response.content_type.length, load->response.body.length, &load->timing, "navigate");
+			    load->response.content_type.length, load->response.body.length, &load->timing, load->navigation_type);
 		}
 
 		/* Roots the executing child realm before the parser can invoke scripts. */

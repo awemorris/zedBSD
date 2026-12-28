@@ -445,6 +445,7 @@ static void run_target_display_apply(int active);
 static void run_text_apply(enum run_text_state state);
 static void run_text_secret_set(int secret);
 static void run_text_picture(void);
+static void run_text_surrounding(void);
 static unsigned run_font_pixels(const struct run_state *run, unsigned pixels);
 static unsigned run_padding(const struct run_state *run);
 static void run_touch_queue(unsigned kind, const struct terminal_touch_pointer *made);
@@ -969,6 +970,9 @@ run_loop(
 		/* A password prompt in the active connection tells the text input it is secret until it is answered. */
 		run_secret_follow(run->connection);
 
+		/* What an input method may take back: the grid's commits, while nothing came after them. */
+		run_text_surrounding();
+
 		/* The deadline, when one was given, ends the terminal. */
 		now = terminal_clock();
 		if (options->timeout != 0U && now - started >= (uint64_t)options->timeout * 1000U) {
@@ -1301,12 +1305,43 @@ run_text_secret_set(
 		run_window.preedit_changed = 1;
 	}
 
-	/* So does the last text committed. */
-	if (!secret && run_window.text_secret)
+	/* So does the text committed, going into a secret or out of one. */
+	if ((secret != 0) != (run_window.text_secret != 0))
 		run_window.last_commit[0] = '\0';
 
 	/* The window shows and logs by it. */
 	run_window.text_secret = secret;
+}
+
+/*
+ * Tells the text input what stands before the cursor, which an input method
+ * reads to take back what it committed: the grid's commits, while nothing
+ * else was typed after them.  The screen's text is not told: the
+ * terminal cannot tell the shell's line from its prompt or a program's
+ * output.  A secret and a text input turned off are told by
+ * run_text_apply, and the settings' page tells its own fields'.
+ */
+static void
+run_text_surrounding(
+	void)
+{
+	const char *text;
+	size_t length;
+
+	/* Only while ordinary text is asked for. */
+	if (run_text_state != RUN_TEXT_NORMAL)
+		return;
+
+	/* Nothing to take back on a picture's or view's tab, or while the search bar takes the text. */
+	text = NULL;
+	length = 0U;
+	if (!run_window.picture_active && !run_window.view_active && !run_window.search_open && run_window.last_commit[0] != '\0') {
+		text = run_window.last_commit;
+		length = strlen(text);
+	}
+
+	/* Sent only when it changes. */
+	kl_window_text_context(run_window.kui, text, length, length, 0U, KL_TEXT_PURPOSE_NORMAL);
 }
 
 /* Tells a picture's or view's tab's text input: off while the user keeps it off, else ordinary (never the grid's secret). */
@@ -2334,6 +2369,9 @@ run_tab_switch(
 	}
 	run_secret_follow(run->connection);
 
+	/* The last commit was typed in the tab before, so no deletion takes it back in this one. */
+	run_window.last_commit[0] = '\0';
+
 	/* The keys not yet sent belonged to the tab before; its grid is drawn, without the other tab's search. */
 	run_window.input_length = 0;
 	run_window.search_open = 0;
@@ -2607,6 +2645,9 @@ run_paste_begin(
 	/* The main loop writes it from its start. */
 	run_paste_length = at;
 	run_paste_written = 0;
+
+	/* What was committed last is no longer before the cursor. */
+	run_window.last_commit[0] = '\0';
 }
 
 /* Takes the pointer's events: the left button selects, or drags the selected text out. */
