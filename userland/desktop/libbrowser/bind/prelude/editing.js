@@ -30,7 +30,7 @@
     var MOVES = [['left', 'character'], ['right', 'character'], ['backward', 'lineboundary'], ['forward', 'lineboundary'], ['backward', 'line'], ['forward', 'line'],
                  ['left', 'word'], ['right', 'word'], ['backward', 'documentboundary'], ['forward', 'documentboundary'],
                  ['backward', 'paragraph'], ['forward', 'paragraph'], ['backward', 'page'], ['forward', 'page']];
-    var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6, RANGE_START = 7;
+    var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6, RANGE_START = 7, NOTE = 8, HISTORY = 9, RESTORE = 10;
     // What a range a deletion takes is, in its fifth place (editing-blocks holds the same numbers): the empty paragraph after a
     // table, or one thing taken whole, the caret then staying where the sixth and seventh places say.
     var TABLE = 1, UNIT = 2;
@@ -1098,9 +1098,14 @@
       return true;
     }
     // What the engine asks of an editing host (bind_editing_target, _apply, _move, _composing_target, _compose and _around),
-    // and the start node of a range it gave (_range_start).
-    native.setEditingHook(function (what, host, kind, data, extra) {
+    // and the start node of a range it gave (_range_start).  The undo of the window's edits (editing-undo.js) is asked here too:
+    // a note of an edit, whose host is the control, data the offset and extra the units removed (bind_undo_note), the next
+    // element of the history and its restoring (bind_undo_next, bind_undo_apply).
+    native.setEditingHook(function (what, host, kind, data, extra, inserted, start, end, backward, serial, open) {
       var t, a;
+      if (what === NOTE) return UNDO.note(host, kind, data, extra, inserted, start, end, backward, serial, open);
+      if (what === HISTORY) return UNDO.next(host, kind);
+      if (what === RESTORE) return UNDO.restore(host, kind);
       if (what === RANGE_START) { t = WEAK_MAP_GET(ENDS, data); return t ? t[0] : null; }
       // What is asked only outside a composition lets go of one the page ended, which is still kept here.
       if (what === TARGET || what === APPLY || what === MOVE || ((what === AROUND_TARGET || what === AROUND) && !extra)) composition = null;

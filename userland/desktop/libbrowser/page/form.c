@@ -234,8 +234,12 @@ static int form_toggle(struct page *page, struct dom_element *element);
 static int form_mode_purpose(const struct dom_element *element, int *purpose);
 static const struct dom_node *form_next(const struct dom_node *node, const struct dom_node *root);
 static int form_equal_folded(const struct vm_string *string, const char *ascii);
-static int form_delete_around(struct dom_element *element, uint32_t before, uint32_t after, int *changed);
-static int form_cut_selection(struct dom_element *element, int *changed);
+static int form_delete_around(struct page *page, struct dom_element *element, uint32_t before, uint32_t after, int *changed);
+static int form_cut_selection(struct page *page, struct dom_element *element, int kind, int *changed);
+static int form_replace(struct page *page, struct dom_element *element, int kind, struct wb_units *value, size_t start, size_t end, const uint16_t *data, size_t length);
+static void form_collapse_unmoved(struct dom_control *control, size_t caret);
+static int form_drawn(struct page *page, const struct dom_element *element);
+static int form_undo_kind(int edit);
 static size_t form_utf8_length(const struct wb_units *units, size_t start, size_t end);
 static int form_line_at(const struct layout_tree *tree, const struct css_style *style, layout_unit room, const struct layout_shown *shown, layout_unit target, layout_unit line, struct layout_text_line *found_row, int *wraps, size_t *first, size_t *last);
 static int form_offset_near(const struct layout_units_line *line, const struct layout_shown *shown, const struct wb_units *value, int kind, size_t first, size_t last, layout_unit target, size_t *best, size_t *under);
@@ -402,7 +406,7 @@ page_control_cut(
 		return 0;
 
 	/* The selection goes, and the page hears of it. */
-	error = form_cut_selection(element, &changed);
+	error = form_cut_selection(page, element, BIND_EDIT_CUT, &changed);
 	if (error != 0)
 		return error;
 	form_textarea_reveal(page, element);
@@ -503,18 +507,16 @@ page_control_delete(
 	/* Removes the range and updates the control value when non-empty. */
 	changed = 0;
 	if (end > start) {
-		memmove(value.data + start, value.data + end, (value.length - end) * sizeof(uint16_t));
-		value.length -= end - start;
-		error = dom_control_set_value(element, value.data, value.length);
-		caret = start;
+		error = form_replace(page, element, forward ? BIND_EDIT_FORWARD : BIND_EDIT_BACKWARD, &value, start, end, NULL, 0);
 		changed = 1;
 	}
 	wb_units_release(&value);
 	if (error != 0)
 		return error;
 
-	/* Collapses the caret and schedules repaint. */
-	dom_control_collapse(control, caret);
+	/* A removal that found nothing collapses the caret where it is, and schedules repaint either way. */
+	if (!changed)
+		form_collapse_unmoved(control, caret);
 	page->focus_generation++;
 	form_textarea_reveal(page, element);
 	*done = 1;
@@ -779,6 +781,150 @@ page_control_paste(
 	return 0;
 }
 
+/* The focused element when it is a text control that takes typing (NULL otherwise). */
+struct dom_element *
+page_control_editable(
+	struct page *page)
+{
+	struct dom_element *element;
+
+	/* The same control the keys would type into. */
+	element = form_editable(page);
+	return element;
+}
+
+/* Tells a text control's page that an undo or a redo is about to change it (beforeinput); *canceled says that a listener refused it. */
+int
+page_control_history_before(
+	struct page *page,
+	struct dom_element *element,
+	const char *input_type,
+	int *canceled)
+{
+	int error;
+
+	/* The event, which carries no data. */
+	error = form_before(page, element, input_type, NULL, 0, canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard of the change to come. */
+	return 0;
+}
+
+/* Paints a text control again after an undo or a redo and tells its page (input). */
+int
+page_control_history_input(
+	struct page *page,
+	struct dom_element *element,
+	const char *input_type)
+{
+	int error;
+
+	/* The event, which carries no data. */
+	error = form_changed(page, element, input_type, NULL, 0, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard of the change. */
+	return 0;
+}
+
+/*
+ * Puts part of a text control's value back for an undo or a redo
+ * (bind_host.control_restore): count units at at become text, and the
+ * selection is set.  Nothing changes for a control that takes no typing now or
+ * is not drawn, for one whose value a script or a reset made another since the
+ * edit (serial), or for a range past the value's end.
+ */
+int
+page_control_restore(
+	void *context,
+	struct dom_element *element,
+	size_t at,
+	size_t count,
+	const uint16_t *text,
+	size_t length,
+	size_t start,
+	size_t end,
+	int backward,
+	uint32_t serial)
+{
+	struct page *page;
+	struct dom_control *control;
+	struct wb_units value;
+	struct wb_units next;
+	unsigned what;
+	int types;
+	int drawn;
+	int error;
+
+	/* The page of the control's document. */
+	page = page_of_document(context, element->node.document);
+
+	/* A value made another since the edit takes none of it back. */
+	control = element->control;
+	if (control == NULL || control->text_serial != serial)
+		return 0;
+
+	/* A control that takes no typing now, or is not drawn, stays as it is. */
+	types = form_types(element);
+	if (!types)
+		return 0;
+	drawn = form_drawn(page, element);
+	if (!drawn)
+		return 0;
+
+	/* The value the change is made in; a range past its end is not one of its edits. */
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+	if (error != 0) {
+		wb_units_release(&value);
+		return error;
+	}
+	if (at > value.length || count > value.length - at) {
+		wb_units_release(&value);
+		return 0;
+	}
+
+	/* The part before, the text given back, the part after. */
+	wb_units_init(&next);
+	error = 0;
+	if (at > 0)
+		error = wb_units_append(&next, value.data, at);
+	if (error == 0 && length > 0)
+		error = wb_units_append(&next, text, length);
+	if (error == 0 && value.length > at + count)
+		error = wb_units_append(&next, value.data + at + count, value.length - at - count);
+	wb_units_release(&value);
+	if (error == 0)
+		error = dom_control_set_value(element, next.data, next.length);
+	wb_units_release(&next);
+	if (error != 0)
+		return error;
+
+	/* The selection the edit had, within the value; it closes the joining of edits. */
+	control = element->control;
+	if (end > control->value.length)
+		end = control->value.length;
+	if (start > end)
+		start = end;
+	dom_control_select(control, start, end, backward);
+
+	/* The control is painted again, a textarea shows the caret's line, and the page hears of the selection. */
+	page->focus_generation++;
+	form_textarea_reveal(page, element);
+	what = BIND_TEXT_TELL_CHANGED;
+	if (end > start)
+		what |= BIND_TEXT_TELL_SELECT;
+	error = bind_text_selection_tell(page_input_window(page, &element->node), element, what);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value holds the change. */
+	return 0;
+}
+
 /* The focused element when it is a control whose value is a text the user edits, read-only and disabled ones too (NULL otherwise). */
 struct dom_element *
 page_focused_text(
@@ -840,24 +986,49 @@ page_is_editing(
  * Control the arrows go by words and Home and End to the value's ends) or
  * deletes (Backspace and Delete, a word with Control; Enter in a textarea
  * starts a new line).  Without a control, the focused editing host takes it
- * (editing.c).  *handled says whether the key was one of theirs; the others
- * keep their default action.
+ * (editing.c).  Control+Z, Control+Shift+Z and Control+Y undo and redo the
+ * edits (history-edit.c) wherever the focus is; code is the key's place, for a
+ * layout of other letters (NULL: unknown).  *handled says whether the key was
+ * one of theirs; the others keep their default action.
  */
 int
 page_edit_key(
 	struct page *page,
 	const char *key,
+	const char *code,
 	const char *text,
 	unsigned modifiers,
 	int *handled)
 {
 	struct dom_element *element;
+	unsigned held;
 	int typing;
+	int letter;
+	int redo;
 	int edit;
 	int error;
 
-	/* Only a text control or an editing host with the focus takes keys. */
+	/* Undo and redo are the window's, whatever has the focus. */
 	*handled = 0;
+	held = modifiers & (BIND_MOD_CTRL | BIND_MOD_SHIFT | BIND_MOD_ALT | BIND_MOD_META);
+	letter = 0;
+	if (key != NULL && (held == BIND_MOD_CTRL || held == (BIND_MOD_CTRL | BIND_MOD_SHIFT)))
+		letter = page_key_letter(key, code);
+	redo = -1;
+	if (letter == 'z' && held == BIND_MOD_CTRL) {
+		redo = 0;
+	} else if (letter == 'z' || (letter == 'y' && held == BIND_MOD_CTRL)) {
+		redo = 1;
+	}
+	if (redo >= 0) {
+		error = page_history(page, redo, 0, handled);
+		if (error != 0)
+			return error;
+		if (*handled)
+			return 0;
+	}
+
+	/* Only a text control or an editing host with the focus takes the other keys. */
 	element = form_editable(page);
 	if (element == NULL) {
 		error = page_editing_key(page, key, text, modifiers, handled);
@@ -2256,6 +2427,9 @@ form_compose_over(
 		return 0;
 	element->control->composing = 0;
 
+	/* A composition that ends, committed or not, is where the undo's joining of edits stops. */
+	element->control->undo_open = 0;
+
 	/* A control whose window is gone hears nothing. */
 	reachable = form_reachable(page, element);
 	if (!reachable)
@@ -2399,10 +2573,10 @@ form_remove_around(
 		return 0;
 
 	/* What is selected, then the bytes around the caret. */
-	error = form_cut_selection(element, &cut);
+	error = form_cut_selection(page, element, BIND_EDIT_AROUND, &cut);
 	if (error != 0)
 		return error;
-	error = form_delete_around(element, before, after, &changed);
+	error = form_delete_around(page, element, before, after, &changed);
 	if (error != 0)
 		return error;
 	if (!changed && !cut)
@@ -3023,6 +3197,9 @@ form_number_step(
 	wb_units_release(&next);
 	if (error != 0)
 		return error;
+
+	/* A step is not undone, and the edits before it no longer apply to the value. */
+	element->control->text_serial++;
 	wb_units_init(&ignored);
 	(void)dom_control_take_edit(element, &ignored);
 	wb_units_release(&ignored);
@@ -3262,14 +3439,15 @@ form_insert(
 	struct dom_control *control;
 	struct wb_units value;
 	struct wb_units typed;
+	struct wb_units rest;
 	size_t limit;
 	size_t room;
 	size_t index;
 	size_t kept;
 	size_t caret;
 	size_t end;
-	size_t inserted;
 	const char *input_type;
+	int edit;
 	int backward;
 	int composing;
 	int single_line;
@@ -3322,23 +3500,34 @@ form_insert(
 
 	/* What is selected goes first: the text takes its place (an empty selection is the caret). */
 	dom_control_selection(control, value.length, &caret, &end, &backward);
-	if (end > caret) {
-		memmove(value.data + caret, value.data + end, (value.length - end) * sizeof(uint16_t));
-		value.length -= end - caret;
+
+	/* What the value keeps once the selection is gone, which the new text is counted against. */
+	wb_units_init(&rest);
+	error = 0;
+	if (caret > 0)
+		error = wb_units_append(&rest, value.data, caret);
+	if (error == 0 && value.length > end)
+		error = wb_units_append(&rest, value.data + end, value.length - end);
+	if (error != 0) {
+		wb_units_release(&rest);
+		wb_units_release(&typed);
+		wb_units_release(&value);
+		return error;
 	}
 
 	/* A number input takes only what can make a number. */
 	number = form_number(element);
 	if (number)
-		form_number_keep(&value, caret, &typed);
+		form_number_keep(&rest, caret, &typed);
 
 	/* No more than maxlength leaves room for. */
 	limit = form_limit(element);
 	room = 0;
-	if (value.length < limit)
-		room = limit - value.length;
+	if (rest.length < limit)
+		room = limit - rest.length;
 	if (typed.length > room)
 		typed.length = room;
+	wb_units_release(&rest);
 
 	/* Nothing to put in and nothing selected is no change, and no input. */
 	if (typed.length == 0 && end == caret) {
@@ -3347,20 +3536,18 @@ form_insert(
 		return 0;
 	}
 
-	/* The new value: the part before the caret, the text, the part after. */
-	inserted = typed.length;
-	error = wb_units_reserve(&value, inserted);
-	if (error == 0) {
-		memmove(value.data + caret + inserted, value.data + caret, (value.length - caret) * sizeof(uint16_t));
-		memcpy(value.data + caret, typed.data, inserted * sizeof(uint16_t));
-		value.length += inserted;
+	/* How the undo keeps the edit: composed and pasted text apart, a lone line break as one. */
+	edit = BIND_EDIT_INSERT;
+	if (how == FORM_TEXT_COMPOSED) {
+		edit = BIND_EDIT_COMPOSE;
+	} else if (how == FORM_TEXT_PASTED) {
+		edit = BIND_EDIT_PASTE;
+	} else if (typed.length == 1 && (typed.data[0] == 0x0aU || typed.data[0] == 0x0dU)) {
+		edit = BIND_EDIT_LINE_BREAK;
 	}
 
-	/* The control takes it (which puts the caret at the end), and the caret goes after the text. */
-	if (error == 0)
-		error = dom_control_set_value(element, value.data, value.length);
-	if (error == 0)
-		dom_control_collapse(control, caret + inserted);
+	/* The new value: the part before the caret, the text, the part after, the caret after the text. */
+	error = form_replace(page, element, edit, &value, caret, end, typed.data, typed.length);
 	wb_units_release(&value);
 	if (error != 0) {
 		wb_units_release(&typed);
@@ -3406,6 +3593,7 @@ form_exec_insert_chunk(
 	struct dom_control *control;
 	struct wb_units value;
 	struct wb_units typed;
+	struct wb_units rest;
 	size_t limit;
 	size_t room;
 	size_t caret;
@@ -3438,21 +3626,32 @@ form_exec_insert_chunk(
 		return error;
 	}
 	dom_control_selection(control, value.length, &caret, &end, &backward);
-	if (end > caret) {
-		memmove(value.data + caret, value.data + end, (value.length - end) * sizeof(uint16_t));
-		value.length -= end - caret;
+
+	/* What the value keeps once the selection is gone, which the new text is counted against. */
+	wb_units_init(&rest);
+	error = 0;
+	if (caret > 0)
+		error = wb_units_append(&rest, value.data, caret);
+	if (error == 0 && value.length > end)
+		error = wb_units_append(&rest, value.data + end, value.length - end);
+	if (error != 0) {
+		wb_units_release(&rest);
+		wb_units_release(&typed);
+		wb_units_release(&value);
+		return error;
 	}
 
 	/* Applies number-input filtering and maxlength truncation. */
 	number = form_number(element);
 	if (number)
-		form_number_keep(&value, caret, &typed);
+		form_number_keep(&rest, caret, &typed);
 	limit = form_limit(element);
 	room = 0;
-	if (value.length < limit)
-		room = limit - value.length;
+	if (rest.length < limit)
+		room = limit - rest.length;
 	if (typed.length > room)
 		typed.length = room;
+	wb_units_release(&rest);
 
 	/* Skips mutation and input event when nothing is inserted and nothing was selected. */
 	if (typed.length == 0 && end == caret) {
@@ -3463,16 +3662,7 @@ form_exec_insert_chunk(
 
 	/* Writes the new value and collapses the caret after the inserted text. */
 	inserted = typed.length;
-	error = wb_units_reserve(&value, inserted);
-	if (error == 0) {
-		memmove(value.data + caret + inserted, value.data + caret, (value.length - caret) * sizeof(uint16_t));
-		if (inserted > 0)
-			memcpy(value.data + caret, typed.data, inserted * sizeof(uint16_t));
-		value.length += inserted;
-		error = dom_control_set_value(element, value.data, value.length);
-	}
-	if (error == 0)
-		dom_control_collapse(control, caret + inserted);
+	error = form_replace(page, element, is_newline ? BIND_EDIT_LINE_BREAK : BIND_EDIT_INSERT, &value, caret, end, typed.data, typed.length);
 	wb_units_release(&value);
 	if (error != 0) {
 		wb_units_release(&typed);
@@ -3556,9 +3746,11 @@ form_edit(
 	int changed;
 	int keeps;
 	int kind;
+	int pressed;
 	int error;
 
 	/* A removal is told by the key, before a selection changes what the key does. */
+	pressed = edit;
 	removal = form_removal(edit);
 	if (removal != NULL) {
 		error = form_before(page, element, removal, NULL, 0, &canceled);
@@ -3640,10 +3832,7 @@ form_edit(
 	/* A removal takes the range out, and the caret stays at its start. */
 	changed = 0;
 	if (end > start) {
-		memmove(value.data + start, value.data + end, (value.length - end) * sizeof(uint16_t));
-		value.length -= end - start;
-		error = dom_control_set_value(element, value.data, value.length);
-		caret = start;
+		error = form_replace(page, element, form_undo_kind(pressed), &value, start, end, NULL, 0);
 		changed = 1;
 	}
 
@@ -3652,8 +3841,9 @@ form_edit(
 	if (error != 0)
 		return error;
 
-	/* The caret's new place, which the page paints again (in view in a textarea). */
-	dom_control_collapse(control, caret);
+	/* The caret's new place, which the page paints again (in view in a textarea); a removal that took nothing moves no caret. */
+	if (!changed)
+		form_collapse_unmoved(control, caret);
 	page->focus_generation++;
 	form_textarea_reveal(page, element);
 
@@ -4616,6 +4806,7 @@ form_equal_folded(
  */
 static int
 form_delete_around(
+	struct page *page,
 	struct dom_element *element,
 	uint32_t before,
 	uint32_t after,
@@ -4669,13 +4860,9 @@ form_delete_around(
 
 	/* The range goes, and the caret stays at its start. */
 	if (end > start) {
-		memmove(value.data + start, value.data + end, (value.length - end) * sizeof(uint16_t));
-		value.length -= end - start;
-		error = dom_control_set_value(element, value.data, value.length);
-		if (error == 0) {
-			dom_control_collapse(control, start);
+		error = form_replace(page, element, BIND_EDIT_AROUND, &value, start, end, NULL, 0);
+		if (error == 0)
 			*changed = 1;
-		}
 	}
 
 	/* The value is the control's own again. */
@@ -4690,7 +4877,9 @@ form_delete_around(
 /* Takes what is selected in a control out of its value, the caret at its place; *changed says something went. */
 static int
 form_cut_selection(
+	struct page *page,
 	struct dom_element *element,
+	int kind,
 	int *changed)
 {
 	struct dom_control *control;
@@ -4719,13 +4908,9 @@ form_cut_selection(
 
 	/* The selection goes, and the caret stays at its start. */
 	if (end > start) {
-		memmove(value.data + start, value.data + end, (value.length - end) * sizeof(uint16_t));
-		value.length -= end - start;
-		error = dom_control_set_value(element, value.data, value.length);
-		if (error == 0) {
-			dom_control_collapse(control, start);
+		error = form_replace(page, element, kind, &value, start, end, NULL, 0);
+		if (error == 0)
 			*changed = 1;
-		}
 	} else {
 		dom_control_collapse(control, start);
 	}
@@ -4737,6 +4922,166 @@ form_cut_selection(
 
 	/* Succeeded: nothing is selected. */
 	return 0;
+}
+
+/*
+ * Puts data in place of the units from start to end of a control's value (value
+ * holds the value as it is, and is changed here), the caret after what went in,
+ * and records it as one edit of kind (a BIND_EDIT_*) for undo, before any
+ * listener of the page runs.
+ */
+static int
+form_replace(
+	struct page *page,
+	struct dom_element *element,
+	int kind,
+	struct wb_units *value,
+	size_t start,
+	size_t end,
+	const uint16_t *data,
+	size_t length)
+{
+	struct dom_control *control;
+	struct wb_units removed;
+	const uint16_t *went;
+	size_t before_start;
+	size_t before_end;
+	size_t kept;
+	size_t inserted;
+	int before_backward;
+	int open;
+	int error;
+
+	/* What the edit finds: whether it may join the one before, and what is selected. */
+	control = element->control;
+	open = control->undo_open;
+	dom_control_selection(control, value->length, &before_start, &before_end, &before_backward);
+
+	/* What goes, which the undo gives back. */
+	wb_units_init(&removed);
+	if (end > start) {
+		error = wb_units_append(&removed, value->data + start, end - start);
+		if (error != 0) {
+			wb_units_release(&removed);
+			return error;
+		}
+	}
+
+	/* The new value: the part before, data, the part after. */
+	kept = value->length - (end - start);
+	error = 0;
+	if (length > end - start)
+		error = wb_units_reserve(value, length - (end - start));
+	if (error != 0) {
+		wb_units_release(&removed);
+		return error;
+	}
+	if (value->length > end)
+		memmove(value->data + start + length, value->data + end, (value->length - end) * sizeof(uint16_t));
+	if (length > 0)
+		memcpy(value->data + start, data, length * sizeof(uint16_t));
+	value->length = kept + length;
+
+	/* The control takes it (which puts the caret at the end), and the caret goes after what went in. */
+	error = dom_control_set_value(element, value->data, value->length);
+	if (error != 0) {
+		wb_units_release(&removed);
+		return error;
+	}
+	dom_control_collapse(control, start + length);
+
+	/* What went in, as the control keeps it (a textarea's line breaks are all made line feeds). */
+	inserted = 0;
+	if (control->value.length > kept)
+		inserted = control->value.length - kept;
+	went = NULL;
+	if (inserted > 0)
+		went = control->value.data + start;
+
+	/* The edit goes into the window's history, unless it neither took nor put anything. */
+	error = 0;
+	if (removed.length != 0 || inserted != 0) {
+		error = bind_undo_note(page_input_window(page, &element->node), element, kind, start, removed.data, removed.length, went, inserted,
+		    before_start, before_end, before_backward, control->text_serial, open);
+	}
+	wb_units_release(&removed);
+	if (error != 0)
+		return error;
+
+	/* The next edit may join this one until the selection moves; a cut's and a paste's stay their own, and so does a composition's last text. */
+	control->undo_open = 1;
+	if (kind == BIND_EDIT_CUT || kind == BIND_EDIT_PASTE || kind == BIND_EDIT_COMPOSE)
+		control->undo_open = 0;
+
+	/* Succeeded: the value holds the edit, and the history too. */
+	return 0;
+}
+
+/* Puts the caret where a removal that found nothing to take leaves it; one that moves nothing still lets the next edit join the one before. */
+static void
+form_collapse_unmoved(
+	struct dom_control *control,
+	size_t caret)
+{
+	int open;
+
+	/* Only a caret already there, with nothing selected, keeps the edits joined. */
+	open = 0;
+	if (control->caret == caret && control->anchor == caret)
+		open = control->undo_open;
+	dom_control_collapse(control, caret);
+	control->undo_open = open;
+}
+
+/* Tells whether an element is drawn: it has a box, or its document has no layout to tell. */
+static int
+form_drawn(
+	struct page *page,
+	const struct dom_element *element)
+{
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	layout_unit left;
+	layout_unit top;
+	int laid_out;
+	int in_tree;
+
+	/* Without a layout nothing can be told. */
+	laid_out = page_layout_current(page);
+	if (!laid_out || !page->laid_out)
+		return 1;
+
+	/* The layout of the element's document. */
+	in_tree = page_frame_tree(page, element->node.document, &tree, &left, &top);
+	if (!in_tree)
+		return 1;
+
+	/* An element without a box is not drawn (display: none). */
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL)
+		return 0;
+
+	/* Succeeded: the element is drawn. */
+	return 1;
+}
+
+/* Gives the BIND_EDIT_* of the removal an editing key makes. */
+static int
+form_undo_kind(
+	int edit)
+{
+	/* By the key, whatever is selected. */
+	switch (edit) {
+	case FORM_EDIT_DELETE:
+		return BIND_EDIT_FORWARD;
+	case FORM_EDIT_WORD_BACKSPACE:
+	case FORM_EDIT_LINE_BACKSPACE:
+		return BIND_EDIT_WORD_BACKWARD;
+	case FORM_EDIT_WORD_DELETE:
+		return BIND_EDIT_WORD_FORWARD;
+	default:
+		return BIND_EDIT_BACKWARD;
+	}
 }
 
 /* Counts the bytes a run of UTF-16 units takes in UTF-8. */

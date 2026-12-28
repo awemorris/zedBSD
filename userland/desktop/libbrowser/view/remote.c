@@ -6305,7 +6305,7 @@ remote_key(
 
 	/* The focused text control, then a closed select or a slider, takes the text and the keys that are its own. */
 	handled = 0;
-	if (page_edit_key(page, entry->key, entry->text, entry->modifiers, &handled) != 0 || handled)
+	if (page_edit_key(page, entry->key, entry->code, entry->text, entry->modifiers, &handled) != 0 || handled)
 		return;
 	if (page_select_key(page, entry->key, entry->text, entry->modifiers, &handled) != 0 || handled)
 		return;

@@ -3252,6 +3252,38 @@ page_input_window(
 	return page->window;
 }
 
+/* Finds the small Latin letter a key stands for: its own, or for a key of a layout of other letters the one of its place (0: none). */
+int
+page_key_letter(
+	const char *key,
+	const char *code)
+{
+	unsigned char first;
+	int same;
+
+	/* A Latin letter, small or large. */
+	first = (unsigned char)key[0];
+	if (first < 0x80U) {
+		if (first == '\0' || key[1] != '\0')
+			return 0;
+		if (first >= 'A' && first <= 'Z')
+			return first - 'A' + 'a';
+		return first;
+	}
+
+	/* The place, KeyA to KeyZ. */
+	if (code == NULL)
+		return 0;
+	same = strncmp(code, "Key", 3);
+	if (same != 0)
+		return 0;
+	if (code[3] < 'A' || code[3] > 'Z' || code[4] != '\0')
+		return 0;
+
+	/* Succeeded: the letter of the key's place. */
+	return code[3] - 'A' + 'a';
+}
+
 /*
  * For a target in an iframe's document: the point's place in that document, measured from where the page shows that
  * document, the transforms on the iframe undone, so a point outside its iframe (the pointer leaving it, or captured by an

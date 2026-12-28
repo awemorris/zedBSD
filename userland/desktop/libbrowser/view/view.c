@@ -4039,7 +4039,7 @@ browser_view_key(
 
 	/* A focused text control takes the text and its editing keys. */
 	if (view->page != NULL) {
-		error = page_edit_key(view->page, event.key, text, event.modifiers, &handled);
+		error = page_edit_key(view->page, event.key, event.code, text, event.modifiers, &handled);
 		if (error != 0)
 			return error;
 		if (handled) {

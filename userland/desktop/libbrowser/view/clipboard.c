@@ -51,7 +51,6 @@
 static const int clipboard_reads[] = { BIND_CLIPBOARD_HTML, BIND_CLIPBOARD_PNG, BIND_CLIPBOARD_WEB, BIND_CLIPBOARD_PLAIN };
 
 static int clipboard_command_of(const char *key, const char *code, uint32_t modifiers, int *command);
-static int clipboard_letter(const char *key, const char *code);
 static int clipboard_spent(const struct view_clipboard *clipboard);
 static void clipboard_wait(struct view_clipboard *clipboard, struct page *page, uint64_t id, int cutting);
 static int clipboard_ask(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks, int wanted);
@@ -166,7 +165,7 @@ view_clipboard_key(
 		return 0;
 
 	/* Ctrl+Shift+V pastes the plain text alone. */
-	letter = clipboard_letter(key, code);
+	letter = page_key_letter(key, code);
 	if (letter == 'v' && (modifiers & BROWSER_MOD_SHIFT) != 0U)
 		wanted = PAGE_CLIPBOARD_WANTS_TEXT;
 
@@ -814,7 +813,7 @@ clipboard_command_of(
 	}
 
 	/* A letter with Ctrl alone; only V takes Shift too. */
-	letter = clipboard_letter(key, code);
+	letter = page_key_letter(key, code);
 	if (letter == 'v' && held == (BROWSER_MOD_CTRL | BROWSER_MOD_SHIFT)) {
 		*command = BIND_CLIPBOARD_PASTE;
 		return 1;
@@ -842,36 +841,6 @@ clipboard_command_of(
 
 	/* Another key. */
 	return 0;
-}
-
-/* Finds the small Latin letter a key stands for: its own, or for a key of a layout of other letters the one of its place (0: none). */
-static int
-clipboard_letter(
-	const char *key,
-	const char *code)
-{
-	unsigned char first;
-	int same;
-
-	/* A Latin letter, small or large. */
-	first = (unsigned char)key[0];
-	if (first < 0x80U) {
-		if (first == '\0' || key[1] != '\0')
-			return 0;
-		if (first >= 'A' && first <= 'Z')
-			return first - 'A' + 'a';
-		return first;
-	}
-
-	/* The place, KeyA to KeyZ. */
-	if (code == NULL)
-		return 0;
-	same = strncmp(code, "Key", 3);
-	if (same != 0)
-		return 0;
-	if (code[3] < 'A' || code[3] > 'Z' || code[4] != '\0')
-		return 0;
-	return code[3] - 'A' + 'a';
 }
 
 /* Tells whether the inputs held have used up the time that is theirs: what one of them asks is not waited for. */

@@ -114,6 +114,12 @@ struct prelude_open_features {
 #define PRELUDE_EDITING_AROUND_TARGET	5
 #define PRELUDE_EDITING_AROUND		6
 #define PRELUDE_EDITING_RANGE_START	7
+#define PRELUDE_EDITING_NOTE		8
+#define PRELUDE_EDITING_HISTORY		9
+#define PRELUDE_EDITING_RESTORE		10
+
+/* The arguments of the editing hook's note of a text control's edit. */
+#define PRELUDE_EDITING_NOTE_ARGUMENTS	11U
 
 static int prelude_compile(struct bind_window *window, const struct prelude_piece *pieces, size_t count, vm_value *function);
 static long prelude_feature_number(const char *value, size_t length);
@@ -246,6 +252,7 @@ static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_valu
 static int prelude_selection_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_selection_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_editing_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_control_restore(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_editing_call(struct bind_window *window, struct dom_node *host, int what, int kind, vm_value data, vm_value extra, vm_value *returned, int *called);
 static int prelude_editing_range(struct bind_window *window, struct dom_node *host, int what, int kind, vm_value data, vm_value extra, struct vm_cell **range);
 static int prelude_composition_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -6678,6 +6685,199 @@ prelude_set_editing_hook(
 }
 
 /*
+ * controlRestore(element, at, count, text, start, end, backward, serial):
+ * gives a text control back the part of its value an undo or a redo changes
+ * (bind_host.control_restore).
+ */
+static int
+prelude_control_restore(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct wb_units units;
+	double number[5];
+	static const unsigned places[5] = { 1U, 2U, 4U, 5U, 7U };
+	unsigned index;
+	int backward;
+	int status;
+
+	/* Only an element of a host that has an undo is given anything. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT || window->host.control_restore == NULL)
+		return 0;
+
+	/* The place, the count, the selection and the serial, which are offsets the history kept. */
+	for (index = 0; index < 5U; index++) {
+		status = vm_to_number(realm, js_argument(args, count, places[index]), &number[index]);
+		if (status != 0)
+			return status;
+		if (!(number[index] >= 0.0) || number[index] > 4294967295.0)
+			return 0;
+	}
+	backward = vm_to_boolean(js_argument(args, count, 6));
+
+	/* The text given back. */
+	wb_units_init(&units);
+	status = prelude_form_units(realm, js_argument(args, count, 3), &units);
+	if (status == 0) {
+		status = window->host.control_restore(window->host.context, (struct dom_element *)node, (size_t)number[0], (size_t)number[1],
+		    units.data, units.length, (size_t)number[2], (size_t)number[3], backward, (uint32_t)number[4]);
+	}
+	wb_units_release(&units);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the control has the value, or takes none. */
+	return 0;
+}
+
+/*
+ * Records one edit of a text control in its window's history.
+ */
+int
+bind_undo_note(
+	struct bind_window *window,
+	struct dom_element *element,
+	int kind,
+	size_t at,
+	const uint16_t *removed,
+	size_t removed_length,
+	const uint16_t *inserted,
+	size_t inserted_length,
+	size_t start,
+	size_t end,
+	int backward,
+	uint32_t serial,
+	int open)
+{
+	/* The text of a string of no units. */
+	static const uint16_t empty[1] = { 0 };
+	vm_value arguments[PRELUDE_EDITING_NOTE_ARGUMENTS];
+	vm_value returned;
+	size_t mark;
+	size_t slot;
+	int status;
+
+	/* A window without the hook keeps no history. */
+	if (window == NULL || window->detached || window->editing_hook == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	for (slot = 0; slot < PRELUDE_EDITING_NOTE_ARGUMENTS; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, PRELUDE_EDITING_NOTE_ARGUMENTS);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* The element, and the two texts of the edit. */
+	arguments[0] = vm_value_int32(PRELUDE_EDITING_NOTE);
+	status = bind_wrap(window, &element->node, &arguments[1]);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	status = bind_units(window->realm, removed_length == 0 ? empty : removed, removed_length, &arguments[4]);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	status = bind_units(window->realm, inserted_length == 0 ? empty : inserted, inserted_length, &arguments[5]);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* Where it was made, and what it found. */
+	arguments[2] = vm_value_int32(kind);
+	arguments[3] = vm_value_number((double)at);
+	arguments[6] = vm_value_number((double)start);
+	arguments[7] = vm_value_number((double)end);
+	arguments[8] = vm_value_boolean(backward);
+	arguments[9] = vm_value_number((double)serial);
+	arguments[10] = vm_value_boolean(open);
+
+	/* The hook (one that threw is reported and records nothing). */
+	status = vm_call(window->realm, vm_value_cell(window->editing_hook), VM_VALUE_UNDEFINED, arguments, PRELUDE_EDITING_NOTE_ARGUMENTS, &returned);
+	if (status != 0) {
+		status = bind_callback_status(window, status, "the editing");
+		return vm_pin_return(window->realm->heap, mark, status);
+	}
+
+	/* Succeeded: the history holds the edit. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/*
+ * The element whose edit the next undo or redo of a window takes.
+ */
+int
+bind_undo_next(
+	struct bind_window *window,
+	struct dom_document *document,
+	int redo,
+	struct dom_element **element)
+{
+	vm_value returned;
+	struct dom_node *node;
+	int called;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	*element = NULL;
+	if (window == NULL)
+		return 0;
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* The hook answers the element, or null. */
+	status = prelude_editing_call(window, &document->node, PRELUDE_EDITING_HISTORY, redo, VM_VALUE_UNDEFINED, VM_VALUE_UNDEFINED, &returned, &called);
+	if (status != 0 || !called)
+		return vm_pin_return(window->realm->heap, mark, status);
+	node = bind_node_of(returned);
+	if (node != NULL && node->type == DOM_ELEMENT)
+		*element = (struct dom_element *)node;
+
+	/* Succeeded: the element, or none. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/*
+ * Takes back the next edit of a window's history, or makes it again.
+ */
+int
+bind_undo_apply(
+	struct bind_window *window,
+	struct dom_element *element,
+	int redo,
+	int *applied)
+{
+	vm_value returned;
+	int called;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	*applied = 0;
+	if (window == NULL)
+		return 0;
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* The hook answers the element the edit was of, or null when another came next. */
+	status = prelude_editing_call(window, &element->node, PRELUDE_EDITING_RESTORE, redo, VM_VALUE_UNDEFINED, VM_VALUE_UNDEFINED, &returned, &called);
+	if (status != 0 || !called)
+		return vm_pin_return(window->realm->heap, mark, status);
+	if (bind_node_of(returned) != NULL)
+		*applied = 1;
+
+	/* Succeeded: the history is moved on. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/*
  * The StaticRange an edit of an editing host would reach.
  */
 int
@@ -12737,6 +12937,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setEditingHook", 1, prelude_set_editing_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setEditingHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "controlRestore", 8, prelude_control_restore, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "controlRestore", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setTransitionHook", 1, prelude_set_transition_hook, NULL, &function);
 	if (status == 0)

@@ -1905,6 +1905,7 @@ int page_input_target_at(struct page *page, int x, int y, int make, struct dom_n
  */
 struct dom_node *page_input_target_in_document(struct page *page, struct dom_document *document, int x, int y);
 struct bind_window *page_input_window(struct page *page, const struct dom_node *node);
+int page_key_letter(const char *key, const char *code);
 void page_input_frame_point(struct page *page, const struct dom_node *target, int x, int y, struct bind_mouse *mouse);
 /* Tells whether a node is a disabled form control (a fieldset is not one) or in one, in the flat tree: the user's mousedown, mouseup and click do not reach it. */
 int page_input_disabled_around(const struct dom_node *node);
@@ -1979,7 +1980,7 @@ int page_paint_focus(struct page *page);
 
 /* Forms (form.c). */
 int page_is_editing(struct page *page);
-int page_edit_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
+int page_edit_key(struct page *page, const char *key, const char *code, const char *text, unsigned modifiers, int *handled);
 int page_editing_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
 int page_activate_control(struct page *page, struct dom_element *element, int implicit, struct wb_buffer *href, int *found, int *handled);
 int page_text_press(struct page *page, struct dom_element *element, const struct page_pointer *pointer);
@@ -2392,6 +2393,13 @@ int page_control_insert_text(struct page *page, struct dom_element *element, con
 int page_control_insert_html(struct page *page, struct dom_element *element, const struct wb_units *html, int *done);
 int page_control_paste(struct page *page, const struct dom_document *document, const struct wb_units *text);
 struct dom_element *page_focused_text(struct page *page);
+struct dom_element *page_control_editable(struct page *page);
+int page_control_history_before(struct page *page, struct dom_element *element, const char *input_type, int *canceled);
+int page_control_history_input(struct page *page, struct dom_element *element, const char *input_type);
+int page_control_restore(void *context, struct dom_element *element, size_t at, size_t count, const uint16_t *text, size_t length, size_t start, size_t end, int backward, uint32_t serial);
+
+/* The undo and redo of the user's edits (history-edit.c). */
+int page_history(struct page *page, int redo, int script, int *handled);
 int page_control_types(const struct dom_element *element);
 void page_set_script_time(struct page *page, page_script_time script_time, void *context);
 const char *page_failure_reason(const struct page *page);
