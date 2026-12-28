@@ -1627,7 +1627,7 @@ module_url_string(
 	return text;
 }
 
-/* Fetches the text of a JSON module: a response with a JSON type that connect-src allows and the page may read. */
+/* Fetches the text of a JSON module: a response with a JSON type that connect-src allows, the page may read, and whose bytes match the integrity given for its URL. */
 static int
 module_fetch_json(
 	void *context,
@@ -1673,7 +1673,8 @@ module_fetch_json(
 		net_response_release(&response);
 		return status;
 	}
-	if (response.status < 200 || response.status > 299 || !module_json_mime(&response.content_type)) {
+	if (response.status < 200 || response.status > 299 || !module_json_mime(&response.content_type) ||
+	    !module_integrity_ok(m, url, response.body.data, response.body.length)) {
 		net_response_release(&response);
 		return EINVAL;
 	}
@@ -2734,7 +2735,7 @@ module_ahead_usable(
 	if (own && origin_changes != 0 &&
 	    !module_left_readable(m, wb_buffer_string(&origin), final_url, origin_tainted, a->json, headers, headers_length, credentials))
 		goto done;
-	usable = a->json || module_integrity_ok(m, a->url, *bytes, *length);
+	usable = module_integrity_ok(m, a->url, *bytes, *length);
 
 done:
 	wb_buffer_release(&origin);
