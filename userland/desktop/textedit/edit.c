@@ -276,6 +276,96 @@ te_edit_selection(
 }
 
 /*
+ * Gives the cursor's line around the cursor for an input method, at most
+ * TE_SURROUNDING_SIDE bytes on each side cut at characters' starts (the
+ * composed text is not in the buffer, so never in it), with the cursor's and
+ * the anchor's byte offsets in it.  A selection reaching past the line takes
+ * the newline beside it in, and an anchor further off is at the end on its
+ * side, so that a selection still reads as one.  text holds
+ * TE_SURROUNDING_MAX bytes (the document holds no NUL: such a file is
+ * not opened).
+ */
+void
+te_edit_surrounding(
+	const struct te_app *app,
+	char *text,
+	size_t *cursor,
+	size_t *anchor)
+{
+	size_t length;
+	size_t line;
+	size_t start;
+	size_t end;
+	size_t at;
+	unsigned byte;
+	int valid;
+
+	/* The cursor's line. */
+	length = te_buffer_length(&app->buffer);
+	line = te_buffer_line_of(&app->buffer, app->cursor);
+	start = te_buffer_line_start(&app->buffer, line);
+	end = te_buffer_line_end(&app->buffer, line);
+
+	/* At most so much before the cursor, from a character's start. */
+	if (app->cursor - start > TE_SURROUNDING_SIDE) {
+		start = app->cursor - TE_SURROUNDING_SIDE;
+		while (start < app->cursor) {
+			byte = te_buffer_byte(&app->buffer, start);
+			if ((byte & 0xc0U) != 0x80U)
+				break;
+			start++;
+		}
+	}
+
+	/* And after it, up to a character's start. */
+	if (end - app->cursor > TE_SURROUNDING_SIDE) {
+		end = app->cursor + TE_SURROUNDING_SIDE;
+		while (end > app->cursor) {
+			byte = te_buffer_byte(&app->buffer, end);
+			if ((byte & 0xc0U) != 0x80U)
+				break;
+			end--;
+		}
+	}
+
+	/* A selection past the line takes its newline in. */
+	at = app->anchor;
+	if (at < start && start > 0U) {
+		byte = te_buffer_byte(&app->buffer, start - 1U);
+		if (byte == '\n')
+			start--;
+	}
+	if (at > end && end < length) {
+		byte = te_buffer_byte(&app->buffer, end);
+		if (byte == '\n')
+			end++;
+	}
+
+	/* The anchor within the part, on its own side. */
+	if (at < start)
+		at = start;
+	if (at > end)
+		at = end;
+
+	/* The bytes. */
+	te_buffer_copy(&app->buffer, start, end, text);
+	text[end - start] = '\0';
+
+	/* A line of bytes that are not UTF-8 is not told: the protocol carries UTF-8 only. */
+	valid = te_file_valid_utf8(text, end - start);
+	if (!valid) {
+		text[0] = '\0';
+		*cursor = 0;
+		*anchor = 0;
+		return;
+	}
+
+	/* The offsets in the part. */
+	*cursor = app->cursor - start;
+	*anchor = at - start;
+}
+
+/*
  * Selects from an anchor to the cursor, and shows the cursor.
  */
 void

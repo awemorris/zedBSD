@@ -1124,6 +1124,63 @@ ir_op_is_terminator(
 }
 
 /*
+ * Tells whether an instruction is a pure computation, one whose result
+ * depends on its operands alone and that changes nothing else: 1 or 0.
+ *
+ * Constants and addresses of symbols and slots are left out: they cost one
+ * instruction to make again, and sharing them would hold a register for a
+ * long time.
+ */
+int
+ir_inst_is_pure(
+	const struct ir_inst *inst)
+{
+	/* Only operations that depend on their operands alone qualify, and only those that write a register. */
+	switch (inst->op) {
+	case IR_ADD:
+	case IR_SUB:
+	case IR_MUL:
+	case IR_SDIV:
+	case IR_UDIV:
+	case IR_SREM:
+	case IR_UREM:
+	case IR_AND:
+	case IR_OR:
+	case IR_XOR:
+	case IR_SHL:
+	case IR_LSHR:
+	case IR_ASHR:
+	case IR_NEG:
+	case IR_NOT:
+	case IR_MULHU:
+	case IR_MULHS:
+	case IR_FADD:
+	case IR_FSUB:
+	case IR_FMUL:
+	case IR_FDIV:
+	case IR_FNEG:
+	case IR_ICMP:
+	case IR_FCMP:
+	case IR_SEXT:
+	case IR_ZEXT:
+	case IR_TRUNC:
+	case IR_SITOFP:
+	case IR_UITOFP:
+	case IR_FPTOSI:
+	case IR_FPTOUI:
+	case IR_FPEXT:
+	case IR_FPTRUNC:
+		return inst->result != 0;
+
+	default:
+		break;
+	}
+
+	/* Everything else reads or writes something besides its operands, or is not worth sharing. */
+	return 0;
+}
+
+/*
  * Returns a new call description with arg_count zeroed arguments (module
  * arena).
  */

@@ -27,6 +27,9 @@
 #define PROGRAM_ENGINES_MAX	4U
 #define PROGRAM_KEYS		768U
 
+/* Room for the text around the cursor: the protocol sends at most 4000 bytes. */
+#define PROGRAM_SURROUNDING_MAX	4001U
+
 /*
  * How long no key may come before the engines save what they learned
  * (BUG-143, 2026-10-04 user: save when there has been no input for three
@@ -121,6 +124,11 @@ struct program {
 	unsigned pending_active_set;
 	uint32_t pending_hint;
 	uint32_t pending_purpose;
+	/* The text around the cursor received before the next done. */
+	char surrounding[PROGRAM_SURROUNDING_MAX];
+	unsigned surrounding_set;
+	uint32_t surrounding_cursor;
+	uint32_t surrounding_anchor;
 	uint32_t done_count;
 	uint32_t modifiers;
 	uint32_t locked;

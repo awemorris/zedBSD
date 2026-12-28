@@ -38,6 +38,14 @@
 #define TE_FILE_MAX		(16UL * 1024UL * 1024UL)
 #define TE_TEXT_MAX		(64UL * 1024UL * 1024UL)
 
+/*
+ * The most bytes of the cursor's line an input method is told on each side
+ * of the cursor, and the room for them with the newline beside each and the
+ * NUL (within KL_TEXT_SURROUNDING_MAX).
+ */
+#define TE_SURROUNDING_SIDE	1998U
+#define TE_SURROUNDING_MAX	(2U * TE_SURROUNDING_SIDE + 3U)
+
 /* The modifiers held with an input. */
 #define TE_MOD_SHIFT		0x01U
 #define TE_MOD_CTRL		0x02U
@@ -619,6 +627,7 @@ void te_undo_mark_saved(struct te_undo *undo);
 int te_undo_modified(const struct te_undo *undo);
 
 /* Files (file.c). */
+int te_file_valid_utf8(const char *text, size_t length);
 int te_file_read(const char *path, char **text, size_t *length, struct te_file_info *info);
 int te_file_write(const char *path, const struct te_buffer *buffer, struct te_file_info *info);
 int te_file_changed(const char *path, const struct te_file_info *info);
@@ -645,6 +654,7 @@ int te_edit_insert_text(struct te_app *app, const char *text, size_t length, int
 int te_edit_delete(struct te_app *app, size_t start, size_t end, int merge);
 int te_edit_key(struct te_app *app, const struct te_event *event);
 void te_edit_selection(const struct te_app *app, size_t *start, size_t *end);
+void te_edit_surrounding(const struct te_app *app, char *text, size_t *cursor, size_t *anchor);
 void te_edit_select(struct te_app *app, size_t anchor, size_t cursor);
 void te_edit_copy(struct te_app *app);
 void te_edit_cut(struct te_app *app);

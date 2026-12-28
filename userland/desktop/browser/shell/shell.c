@@ -3351,6 +3351,7 @@ shell_text_input(
 	int wanted;
 	int secret;
 	int known;
+	int same_field;
 
 	/* Whether the focus takes text, and whether it is a password's. */
 	tab = state->tab;
@@ -3369,6 +3370,7 @@ shell_text_input(
 	 * ordinary one.
 	 */
 	session = browser_view_text_session(tab->view);
+	same_field = session == tab->text_session && !tab->text_secret;
 	if (session != tab->text_session) {
 		if (!secret && !tab->text_secret)
 			kl_window_text_input(state->window.kui, 0);
@@ -3388,18 +3390,29 @@ shell_text_input(
 	 * text-input-v3's numbers, as libkeiland's are.  A password field is
 	 * told as one even when the rest could not be read, and another field
 	 * is then told as ordinary text (not the password's of a field before).
+	 * The same ordinary field's context not yet known (a commit the page
+	 * has not taken) leaves what was told: it is told when the page has
+	 * taken it, which publishes a new state even when the field did not
+	 * change.
 	 */
 	known = browser_view_text_context(tab->view, text, sizeof(text), &cursor, &purpose, &hints);
 	if (known) {
 		kl_window_text_context(state->window.kui, text, cursor, cursor, hints, (unsigned)purpose);
 	} else if (secret) {
 		kl_window_text_context(state->window.kui, NULL, 0U, 0U, KL_TEXT_HINT_HIDDEN | KL_TEXT_HINT_SENSITIVE, KL_TEXT_PURPOSE_PASSWORD);
-	} else {
+	} else if (!same_field) {
 		kl_window_text_context(state->window.kui, NULL, 0U, 0U, 0U, KL_TEXT_PURPOSE_NORMAL);
 	}
 
-	/* Where its caret is, for the candidates and the on-screen keyboard, and on. */
-	kl_window_text_cursor(state->window.kui, (int)caret[0], (int)caret[1] + (int)state->top, (int)caret[2], (int)caret[3]);
+	/*
+	 * Where its caret is, for the candidates and the on-screen keyboard.
+	 * It waits with a context not yet known: the input method would be
+	 * given the text told before along with it, which the commit made old.
+	 */
+	if (known || secret || !same_field)
+		kl_window_text_cursor(state->window.kui, (int)caret[0], (int)caret[1] + (int)state->top, (int)caret[2], (int)caret[3]);
+
+	/* The text input is on. */
 	kl_window_text_input(state->window.kui, 1);
 }
 

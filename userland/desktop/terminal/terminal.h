@@ -84,6 +84,9 @@ struct terminal_connection;
 #define TERMINAL_THEME_CONTRAST	2U
 #define TERMINAL_THEMES		3U
 
+/* The room for the bytes typed and committed that wait to be written to the shell. */
+#define TERMINAL_INPUT_BYTES	8192U
+
 /* The longest text Edit > Find looks for, in bytes and in characters. */
 #define TERMINAL_SEARCH_BYTES	128U
 #define TERMINAL_SEARCH_LENGTH	64U
@@ -735,8 +738,12 @@ struct terminal_window {
 	 */
 	unsigned key_modes;
 
-	/* The bytes the keys pressed since the last read produced, for the shell. */
-	unsigned char input[256];
+	/*
+	 * The bytes the keys pressed since the last read produced, for the
+	 * shell; room for the longest commit of an input method (4000 bytes,
+	 * given as several texts) with what was typed before it.
+	 */
+	unsigned char input[TERMINAL_INPUT_BYTES];
 	size_t input_length;
 
 	/*
@@ -761,11 +768,15 @@ struct terminal_window {
 	int text_secret;
 
 	/*
-	 * The input method's last committed text, kept so that a deletion
-	 * before the cursor (the on-screen keyboard's voice key replaces the
-	 * kana it sent last) can be typed as that many characters' Backspace.
+	 * The input method's committed texts, one after another while nothing
+	 * else went to the shell, kept so that a deletion before the cursor
+	 * (the on-screen keyboard's voice key replaces the kana it sent last,
+	 * an input method takes a commit back) can be typed as that many
+	 * characters' Backspace, and told to the text input as what stands
+	 * before the cursor; the oldest characters go when the room is full.
+	 * Empty once anything else went to the shell or another tab took over.
 	 */
-	char last_commit[KL_WINDOW_TEXT_MAX];
+	char last_commit[KL_TEXT_SURROUNDING_MAX];
 
 	/*
 	 * The view's scrolling the main loop has not yet carried out:

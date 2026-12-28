@@ -137,3 +137,26 @@ deleted.
   rules refuse an unreadable sheet; the prelude decides nothing.
 - A child's `href` is the URL the rule names, resolved, without its fragment,
   not where a redirect ended.
+
+## Where an SVG shape is placed
+
+The lengths that place a shape and size it (x, y, cx, cy, r, rx, ry, width and
+height) live in one place, the element's computed style.  The attributes are
+presentation attributes in the cascade, so a style sheet, a `style` attribute,
+a transition and an animation all reach them.  The drawing, the hit test, the
+bounding box and the computed value read the same fields
+(`svg_geometry_of` in `page/svg.c`).  Only a picture that no engine styles (an
+`<img>` of SVG) reads the attributes.
+
+A drawing keeps a copy of its element's lengths, not a pointer to the style,
+since a computed style may be a scratch one that the next element overwrites.
+
+A picture that was drawn is drawn again when the digest of the lengths changes
+(`svg_hash_paint`).  Only a `foreignObject` has a layout box of its own; its box
+takes the same lengths from its style (`layout_svg_foreign_style`).
+
+An element inside an svg has no layout box.  For a script, its rectangle is
+where the picture puts it: only the elements from the svg down to it are styled
+and transformed, and its bounding box is mapped into the svg's box
+(`page_svg_element_place`).  Its computed width, height and transform are taken
+against the same viewport.

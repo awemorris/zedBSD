@@ -45,6 +45,9 @@
 /* How many inputs wait at most (the oldest is dropped past it). */
 #define KEIUI_WINDOW_EVENTS	512U
 
+/* The most bytes one commit of an input method carries, with its end (text-input-v3's longest string). */
+#define KEIUI_TEXT_COMMIT	4001U
+
 /*
  * How many whole texts of field inputs a window keeps (window-declare.c):
  * slot 0 for the latest KL_WINDOW_CONTROL_TEXT, the others in turn for the
@@ -719,6 +722,9 @@ struct kl_window {
 	int text_wanted;
 	/* Whether kl_ui_window_text last asked for text in a secret field. */
 	int text_ui_secret;
+
+	/* Whether kl_ui_window_text last told a field's text around its caret. */
+	int text_ui_told;
 	int text_entered;
 	int text_enabled;
 	int text_focus_valid;
@@ -726,7 +732,14 @@ struct kl_window {
 	uint32_t text_focus_index;
 	uint32_t text_commits;
 	int32_t text_cursor[4];
-	char text_commit[KL_WINDOW_TEXT_MAX];
+	char text_commit[KEIUI_TEXT_COMMIT];
+	/*
+	 * A text to commit or a deletion came and the text around the caret
+	 * was not told since it was carried out: it is told once then, even
+	 * when it stays the same (an input method learns that the field did
+	 * not take what it gave).
+	 */
+	int text_reply_owed;
 	char text_preedit[KL_WINDOW_TEXT_MAX];
 	int32_t text_preedit_begin;
 	int32_t text_preedit_end;
