@@ -411,7 +411,6 @@ paint_gpu_open(
 	wb_vector_init(&gpu->groups, sizeof(struct paint_gpu_group));
 	wb_vector_init(&gpu->replay_images, sizeof(struct gpu_replay_image));
 	wb_vector_init(&gpu->replay_dirty, sizeof(size_t));
-	paint_budget_init(&gpu->budget);
 
 	/* The measuring and checking modes the environment asks for, before the pipelines, one of which only a mode draws with. */
 	paint_diagnose_open(gpu);
@@ -3887,14 +3886,16 @@ gpu_stage(
 			layer_filters_prepare(gpu, item->filters, item->filter_count);
 	}
 
-	/* The url() programs the CPU will draw are counted in the frame's budget, started anew for each staging, on the frame's own copy of the list. */
+	/*
+	 * The url() programs the CPU will draw are decided in the frame's budget, made anew for each staging, on the frame's
+	 * own copy of the list; a budget that cannot be made runs none.
+	 */
 	paint_budget_release(&gpu->budget);
-	paint_budget_init(&gpu->budget);
 	gpu->filters_left = 0U;
 	budgeted = *list;
 	budgeted.budget = &gpu->budget;
 	list = &budgeted;
-	paint_budget_count(list, 0U, list->items.count, scroll, (int)extent.width, (int)extent.height, video, gpu_draws_program, gpu);
+	(void)paint_budget_open(&gpu->budget, list, (int)extent.width, (int)extent.height, gpu_draws_program, gpu);
 
 	/* The page is the first level, drawn into the target; the pictures of groups are opened above it. */
 	stager.gpu = gpu;
@@ -4699,23 +4700,23 @@ gpu_stage_group(
 	*skipped = 0;
 	group = wb_vector_at(&list->items, start);
 
-	/* The url() programs it runs are counted in the frame's budget, first those of the page below one that paints the page again under it. */
+	/* The url() programs it runs are decided in the frame's budget, first those of the page below one that paints the page again under it. */
 	if ((group->kind == PAINT_BACKDROP || group->blend != 0) && list->budget != NULL && start > list->budget->counted) {
-		paint_budget_count(list, list->budget->counted, start, scroll, (int)extent.width, (int)extent.height, video, NULL, NULL);
+		paint_budget_decide(list, list->budget->counted, start);
 		list->budget->counted = start;
 	}
 
 	/*
 	 * A picture of the same key that the GPU still holds is staged as it is: its pixels are not drawn or read again,
-	 * and its filters cost nothing, so the frame's budget goes to the groups not drawn yet.  Another group is counted;
-	 * one the count refuses has the key of a picture without its filter, which the GPU may hold.  (A blend or a
+	 * and its filters cost nothing, so the frame's budget goes to the groups not drawn yet.  Another group is decided;
+	 * one it refuses has the key of a picture without its filter, which the GPU may hold.  (A blend or a
 	 * backdrop reads what is under it, so its key names nothing.)
 	 */
 	group_scroll = paint_item_scroll(scroll, group);
 	held = gpu_group_find(gpu, list, start, end, scroll, extent, clip, &place, &key, &unread, &image);
 	if (!held) {
 		refused = list->budget != NULL ? list->budget->refused : 0U;
-		paint_budget_group(list, start, end, scroll, (int)extent.width, (int)extent.height, clip, video);
+		paint_budget_decide(list, start, end + 1U);
 		if (list->budget != NULL && list->budget->refused > refused)
 			held = gpu_group_find(gpu, list, start, end, scroll, extent, clip, &place, &key, &unread, &image);
 	}

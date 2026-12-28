@@ -49,11 +49,31 @@
 
 /*
  * What the url() programs a frame runs on the CPU may cost: pixels times the steps' weights (svg_filter_program_weight,
- * a unit about ten nanoseconds a pixel, so about a third of a second a frame at most).  A program counts no fewer pixels
- * than the least, as its tables and pictures cost that much however small its box.
+ * a unit about ten nanoseconds a pixel, so about a third of a second a frame at most).  Which of them run is decided
+ * from the page and the window's size alone (paint_budget_open), so that a scroll changes none.  A program counts no
+ * fewer pixels than the least, as its tables and pictures cost that much however small its box.
  */
 #define SOFTWARE_BUDGET_MAX		(1ULL << 25)
 #define SOFTWARE_PROGRAM_PIXELS_LEAST	4096ULL
+
+/*
+ * The budget is kept for each band of scroll positions (by the window's bottom edge): a band is the window's height
+ * over the divisor, no lower than the least, in pixels, and wider where a page would need more bands than the most.
+ */
+#define SOFTWARE_BUDGET_BAND_DIVISOR	8
+#define SOFTWARE_BUDGET_BAND_LEAST	16
+#define SOFTWARE_BUDGET_BANDS_MAX	4096
+
+/* The most columns, rows and weight a group counts, so that their product stays within 64 bits. */
+#define SOFTWARE_BUDGET_SIDE_MAX	(1 << 20)
+
+/* The farthest a turned group's rows are taken to reach, in layout units (a farther one is off any page). */
+#define SOFTWARE_BUDGET_REACH_MAX	1.0e9
+
+/* A group's answer in a frame's budget. */
+#define SOFTWARE_BUDGET_UNDECIDED	0
+#define SOFTWARE_BUDGET_RUNS		1
+#define SOFTWARE_BUDGET_REFUSED		2
 
 /* The turns in a radian, for a conic ramp's place (as the gradient shader's). */
 #define SOFTWARE_TURNS_PER_RADIAN	0.15915494309189535f
@@ -79,10 +99,29 @@ struct software_memo {
 	int ground;
 };
 
-/* Whether a frame runs one group's url() programs, as its budget decided. */
+/*
+ * One group with a url() program in a frame's budget: the rows of the page it is seen in and what it costs there, and
+ * whether its programs run.  Rows are in layout units, so that a page moved by a part of a pixel counts the same.
+ */
 struct software_budget_group {
 	const struct css_filter *filters;
-	int run;
+	/* The rows it is seen in, and how far it reads past the window's bottom (before) and top (after). */
+	int64_t top;
+	int64_t bottom;
+	int64_t before;
+	int64_t after;
+	/* The most rows of it computed at once: its own height, which a turned group's rows may be more than. */
+	int64_t tall;
+	/* The columns it computes, in pixels, and its programs' weight a pixel. */
+	uint64_t width;
+	uint64_t weight;
+	/* Set for a box that stays with the window (fixed, sticky), seen at every scroll, and for one the CPU draws. */
+	int pinned;
+	int cpu;
+	int state;
+	/* Where the group is in the list, for the answers. */
+	layout_unit x;
+	layout_unit y;
 };
 
 /*
@@ -100,15 +139,6 @@ struct software_place {
 	int source_y;
 	int source_width;
 	int source_height;
-};
-
-/* What a walk that counts a frame's budget keeps: the list, its video, what the GPU draws itself and where counting starts. */
-struct software_budget_walk {
-	const struct paint_list *list;
-	const struct paint_video_state *video;
-	paint_budget_gpu gpu_draws;
-	void *context;
-	size_t from;
 };
 
 /* A blurred shadow's rounded rectangle for the coverage sum: its Gaussian's scale, how far it reaches, and the bands where a window meets no corner. */
@@ -172,11 +202,16 @@ static int software_group_single(const struct paint_list *list, size_t start, si
 static int software_group_front(const struct paint_list *fronts, struct text_system *text, const struct paint_scroll *scroll, struct paint_video_state *video, int width, int height, float *colors);
 static float software_mask_join(int composite, float layer, float under);
 static int software_group_turned(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, const struct paint_clip *clip, const struct paint_video_state *video, const struct software_place *place, float **colors, float **coverage);
-static const struct software_budget_group *software_budget_find(const struct paint_budget *budget, const struct css_filter *filters);
-static int software_budget_admit(struct paint_budget *budget, const struct paint_item *group, uint64_t pixels);
-static void software_budget_items(const struct software_budget_walk *walk, size_t first, size_t last, const struct paint_scroll *scroll, layout_unit shift_x, layout_unit shift_y, const struct paint_bitmap *bitmap, int cpu, int counting);
-static void software_budget_inside(const struct software_budget_walk *walk, const struct paint_item *group, size_t start, size_t end, const struct paint_scroll *scroll, layout_unit shift_x, layout_unit shift_y, const struct paint_bitmap *bitmap, const struct software_place *place, int cpu, int counting);
-static int software_group_place(const struct paint_list *list, const struct paint_item *group, const struct paint_scroll *scroll, const struct paint_bitmap *bitmap, const struct paint_clip *clip, int decide, struct software_place *place);
+static int software_budget_collect(struct paint_budget *budget, const struct paint_list *list, int width, paint_budget_gpu gpu_draws, void *context);
+static void software_budget_record(struct software_budget_group *record, const struct paint_item *group, const struct paint_item *turned, int width);
+static void software_budget_turned(struct software_budget_group *record, const struct paint_item *turned, int64_t left, int64_t top, int64_t right, int64_t bottom);
+static int software_budget_bands(struct paint_budget *budget, int height);
+static int software_budget_table(struct paint_budget *budget);
+static size_t software_budget_slot(const struct paint_budget *budget, const struct css_filter *filters);
+static struct software_budget_group *software_budget_find(const struct paint_budget *budget, const struct css_filter *filters);
+static uint64_t software_budget_cost(const struct paint_budget *budget, const struct software_budget_group *record, size_t band);
+static void software_budget_admit(struct paint_budget *budget, struct software_budget_group *record);
+static int software_group_place(const struct paint_list *list, const struct paint_item *group, const struct paint_scroll *scroll, const struct paint_bitmap *bitmap, const struct paint_clip *clip, struct software_place *place);
 static int software_place_at(const struct paint_item *group, const struct paint_scroll *scroll, const struct paint_bitmap *bitmap, const struct paint_clip *clip, int run, struct software_place *place);
 static int software_place_turned(const struct paint_item *group, const struct paint_scroll *scroll, const struct paint_bitmap *bitmap, const struct paint_clip *clip, int run, struct software_place *place);
 static int software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, struct software_memo *memo);
@@ -415,15 +450,14 @@ paint_software_at(
 	if (video != NULL)
 		video->count = 0;
 
-	/* What the url() programs of the frame may cost, counted before anything is drawn. */
+	/* Which url() programs the frame runs, decided before anything is drawn; a budget that cannot be made runs none. */
 	frame = *list;
-	paint_budget_init(&budget);
 	frame.budget = &budget;
-	paint_budget_count(&frame, 0, frame.items.count, scroll, bitmap->width, bitmap->height, video, NULL, NULL);
+	(void)paint_budget_open(&budget, &frame, bitmap->width, bitmap->height, NULL, NULL);
 
 	/* Draws each item in painting order, inside the clips the list starts and ends. */
 	error = software_items(&frame, text, 0, frame.items.count, scroll, bitmap, video, NULL, NULL);
-	bitmap->left_out = budget.refused != 0U;
+	bitmap->answers = budget.answers;
 	paint_budget_release(&budget);
 	if (error != 0)
 		return error;
@@ -456,14 +490,13 @@ paint_software_part(
 	int y;
 
 	/*
-	 * The budget is the whole frame's, as if it were drawn whole.  Past it, or past it in the kept picture, a part
-	 * outside may show a url() the part inside does not, so the whole is drawn.
+	 * The budget is the whole frame's, as if it were drawn whole.  Where it leaves out other url() programs than the
+	 * kept picture was drawn with, a part outside may not match the part inside, so the whole is drawn.
 	 */
 	frame = *list;
-	paint_budget_init(&budget);
 	frame.budget = &budget;
-	paint_budget_count(&frame, 0, frame.items.count, scroll, bitmap->width, bitmap->height, video, NULL, NULL);
-	if (budget.refused != 0U || bitmap->left_out) {
+	(void)paint_budget_open(&budget, &frame, bitmap->width, bitmap->height, NULL, NULL);
+	if (budget.answers != bitmap->answers) {
 		paint_budget_release(&budget);
 		error = paint_software_at(list, text, scroll, bitmap, video);
 		return error;
@@ -2160,24 +2193,84 @@ software_mask_join(
 	return layer + under - layer * under;
 }
 
-/* Starts a frame's budget: nothing spent, nothing decided. */
-void
-paint_budget_init(
-	struct paint_budget *budget)
+/*
+ * Makes a frame's budget for a list drawn in a window of width by height
+ * pixels, and decides, in list order, which url() programs the CPU runs.
+ * gpu_draws (or NULL for the CPU renderer) says which groups the GPU draws
+ * itself: those are decided when a frame finds them drawn on the CPU
+ * (paint_budget_decide).  A group's programs run when, at every scroll
+ * position it is seen at, what the programs run so far and they cost there
+ * stays within the budget; the scroll itself is not asked, so every one
+ * gives the same answers.  Returns 0 or ENOMEM (the budget then runs no
+ * program); either way paint_budget_release lets go of it.
+ */
+int
+paint_budget_open(
+	struct paint_budget *budget,
+	const struct paint_list *list,
+	int width,
+	int height,
+	paint_budget_gpu gpu_draws,
+	void *context)
 {
+	struct software_budget_group *record;
+	size_t index;
+	int error;
+
+	/* Nothing counted yet; a list with no url() program costs nothing. */
 	memset(budget, 0, sizeof(*budget));
 	wb_vector_init(&budget->groups, sizeof(struct software_budget_group));
+	error = software_budget_collect(budget, list, width, gpu_draws, context);
+	if (error == 0 && budget->groups.count != 0U)
+		error = software_budget_bands(budget, height);
+	if (error == 0 && budget->groups.count != 0U)
+		error = software_budget_table(budget);
+	if (error != 0) {
+		budget->failed = 1;
+		return error;
+	}
+
+	/* The groups the CPU draws, in list order. */
+	for (index = 0U; index < budget->groups.count; index++) {
+		record = wb_vector_at(&budget->groups, index);
+		if (record->cpu)
+			software_budget_admit(budget, record);
+	}
+
+	/* Succeeded: the frame's budget. */
+	return 0;
 }
 
-/* Lets go of what a frame's budget decided. */
+/*
+ * Decides in the list's budget, in list order, the url() programs of the
+ * groups from index from up to index to that are not decided yet, which a
+ * frame finds drawn on the CPU after all.
+ */
 void
-paint_budget_release(
-	struct paint_budget *budget)
+paint_budget_decide(
+	const struct paint_list *list,
+	size_t from,
+	size_t to)
 {
-	wb_vector_release(&budget->groups);
-	budget->spent = 0U;
-	budget->refused = 0U;
-	budget->counted = 0U;
+	const struct paint_item *item;
+	struct software_budget_group *record;
+	size_t index;
+
+	/* A budget that runs no program has nothing to decide. */
+	if (list->budget == NULL || list->budget->failed)
+		return;
+	if (to > list->items.count)
+		to = list->items.count;
+
+	/* Each group of the range with a program. */
+	for (index = from; index < to; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind != PAINT_GROUP)
+			continue;
+		record = software_budget_find(list->budget, item->filters);
+		if (record != NULL)
+			software_budget_admit(list->budget, record);
+	}
 }
 
 /* Reports whether a frame's budget left a group's url() programs out. */
@@ -2186,41 +2279,59 @@ paint_budget_refused(
 	const struct paint_budget *budget,
 	const struct paint_item *group)
 {
-	const struct software_budget_group *known;
+	const struct software_budget_group *record;
+	int programmed;
 
 	if (budget == NULL)
 		return 0;
-	known = software_budget_find(budget, group->filters);
-	return known != NULL && !known->run;
+
+	/* A budget that could not be made runs no program. */
+	if (budget->failed) {
+		programmed = paint_filters_programmed(group->filters, group->filter_count);
+		return programmed;
+	}
+	record = software_budget_find(budget, group->filters);
+	return record != NULL && record->state == SOFTWARE_BUDGET_REFUSED;
+}
+
+/* Lets go of what a frame's budget holds; one let go of already, or never made, is let be. */
+void
+paint_budget_release(
+	struct paint_budget *budget)
+{
+	wb_vector_release(&budget->groups);
+	free(budget->table);
+	free(budget->loads);
+	memset(budget, 0, sizeof(*budget));
 }
 
 /*
- * Counts in the list's budget, in list order, the url() programs of the groups from index from up to index to (and the
- * groups inside them) that the CPU draws, as drawing the list over a target of width by height pixels at the scroll
- * would place them.  gpu_draws (or NULL for the CPU renderer) says which groups the GPU draws itself: they cost the CPU
- * nothing.  A group already decided keeps its answer, so a frame may count a group when it finds it drawn on the CPU.
+ * Records in a budget each group of a list with a url() program, in list
+ * order, and whether the CPU draws it: every group when there is no GPU, one
+ * the GPU cannot draw, and every group inside one the CPU draws.  A group in
+ * a turned one is seen where the outermost turned group is.
  */
-void
-paint_budget_count(
+static int
+software_budget_collect(
+	struct paint_budget *budget,
 	const struct paint_list *list,
-	size_t from,
-	size_t to,
-	const struct paint_scroll *scroll,
 	int width,
-	int height,
-	const struct paint_video_state *video,
 	paint_budget_gpu gpu_draws,
 	void *context)
 {
-	struct software_budget_walk walk;
-	struct paint_bitmap target;
+	struct software_budget_group record;
 	const struct paint_item *item;
+	const struct paint_item *turned;
 	size_t index;
+	size_t depth;
+	size_t cpu_depth;
+	size_t turned_depth;
 	int programmed;
+	int draws;
+	int cpu;
+	int error;
 
-	/* A list with no url() program spends nothing. */
-	if (list->budget == NULL)
-		return;
+	/* A list with no url() program records nothing. */
 	programmed = 0;
 	for (index = 0U; index < list->items.count && !programmed; index++) {
 		item = wb_vector_at(&list->items, index);
@@ -2228,250 +2339,427 @@ paint_budget_count(
 			programmed = paint_filters_programmed(item->filters, item->filter_count);
 	}
 	if (!programmed)
-		return;
+		return 0;
 
-	/* The walk over the items up to to, so that the clips before from are there. */
-	memset(&walk, 0, sizeof(walk));
-	walk.list = list;
-	walk.video = video;
-	walk.gpu_draws = gpu_draws;
-	walk.context = context;
-	walk.from = from;
-	memset(&target, 0, sizeof(target));
-	target.width = width;
-	target.height = height;
-	if (to > list->items.count)
-		to = list->items.count;
-	software_budget_items(&walk, 0U, to, scroll, 0, 0, &target, 0, 0);
+	/* Each group, with the depths of the groups that make what is in them the CPU's or turned (0: none). */
+	depth = 0U;
+	cpu_depth = 0U;
+	turned_depth = 0U;
+	turned = NULL;
+	for (index = 0U; index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_GROUP_END) {
+			if (depth == 0U)
+				continue;
+			if (cpu_depth == depth)
+				cpu_depth = 0U;
+			if (turned_depth == depth)
+				turned_depth = 0U;
+			depth--;
+			continue;
+		}
+		if (item->kind != PAINT_GROUP)
+			continue;
+		depth++;
+		if (item->masking)
+			continue;
+		draws = paint_group_draws(item);
+		if (!draws)
+			continue;
+
+		/* The CPU draws it when a group around it is the CPU's, or the GPU does not draw it itself. */
+		cpu = cpu_depth != 0U;
+		if (!cpu) {
+			cpu = gpu_draws == NULL || !gpu_draws(context, item);
+			if (cpu)
+				cpu_depth = depth;
+		}
+		if (item->transformed && turned_depth == 0U) {
+			turned_depth = depth;
+			turned = item;
+		}
+		programmed = paint_filters_programmed(item->filters, item->filter_count);
+		if (!programmed)
+			continue;
+
+		/* One with a program is recorded. */
+		software_budget_record(&record, item, turned_depth != 0U ? turned : NULL, width);
+		record.cpu = cpu;
+		error = wb_vector_push(&budget->groups, &record);
+		if (error != 0)
+			return error;
+	}
+
+	return 0;
 }
 
 /*
- * Counts in the list's budget the url() programs of the group that starts at start and ends at end, and of the groups
- * inside it, all drawn on the CPU over a target of width by height pixels inside a clip, as software_group_colors
- * would place it.
+ * Measures a group's rows and columns for the budget, in a window width
+ * pixels wide: its rectangle grown by its filters and cut to the box its
+ * programs compute on, seen where the outermost turned group around it (or
+ * it itself, turned; NULL: none) is mapped to.
  */
-void
-paint_budget_group(
-	const struct paint_list *list,
-	size_t start,
-	size_t end,
-	const struct paint_scroll *scroll,
-	int width,
-	int height,
-	const struct paint_clip *clip,
-	const struct paint_video_state *video)
+static void
+software_budget_record(
+	struct software_budget_group *record,
+	const struct paint_item *group,
+	const struct paint_item *turned,
+	int width)
 {
-	struct software_budget_walk walk;
-	struct software_place place;
-	struct paint_bitmap target;
-	const struct paint_item *group;
-	int found;
-	int draws;
+	int64_t left;
+	int64_t top;
+	int64_t right;
+	int64_t bottom;
+	int64_t origin_x;
+	int64_t origin_y;
+	int64_t columns;
+	int box[4];
+	int joined[4];
+	int grow_left;
+	int grow_top;
+	int grow_right;
+	int grow_bottom;
+	int bounded;
+	int cut;
+	int index;
 
-	/* Only a group drawn apart costs anything. */
-	if (list->budget == NULL || start >= list->items.count)
-		return;
-	group = wb_vector_at(&list->items, start);
-	if (group->kind != PAINT_GROUP)
-		return;
-	draws = paint_group_draws(group);
-	if (!draws)
+	memset(record, 0, sizeof(*record));
+	record->filters = group->filters;
+	record->x = group->x;
+	record->y = group->y;
+	record->pinned = group->pin != 0U || (turned != NULL && turned->pin != 0U);
+
+	/* What the programs cost a pixel, and the box they compute on, from the group's origin. */
+	bounded = 1;
+	cut = 0;
+	memset(joined, 0, sizeof(joined));
+	for (index = 0; index < group->filter_count; index++) {
+		if (group->filters[index].program == NULL)
+			continue;
+		record->weight += svg_filter_program_weight(group->filters[index].program);
+		if (!software_program_box(group->filters[index].program, box)) {
+			bounded = 0;
+			continue;
+		}
+		if (!cut) {
+			memcpy(joined, box, sizeof(joined));
+			cut = 1;
+			continue;
+		}
+		if (box[0] < joined[0])
+			joined[0] = box[0];
+		if (box[1] < joined[1])
+			joined[1] = box[1];
+		if (box[2] > joined[2])
+			joined[2] = box[2];
+		if (box[3] > joined[3])
+			joined[3] = box[3];
+	}
+	if (record->weight > SOFTWARE_BUDGET_SIDE_MAX)
+		record->weight = SOFTWARE_BUDGET_SIDE_MAX;
+
+	/* The rectangle its filters spread it over, cut to the programs' box. */
+	software_filter_outset(group->filters, group->filter_count, 1, &grow_left, &grow_top, &grow_right, &grow_bottom);
+	left = (int64_t)group->x - (int64_t)grow_left * LAYOUT_UNIT;
+	top = (int64_t)group->y - (int64_t)grow_top * LAYOUT_UNIT;
+	right = (int64_t)group->x + (int64_t)group->width + (int64_t)grow_right * LAYOUT_UNIT;
+	bottom = (int64_t)group->y + (int64_t)group->height + (int64_t)grow_bottom * LAYOUT_UNIT;
+	if (bounded && cut) {
+		origin_x = (int64_t)group->x + (int64_t)group->filter_x;
+		origin_y = (int64_t)group->y + (int64_t)group->filter_y;
+		if (origin_x + (int64_t)joined[0] * LAYOUT_UNIT > left)
+			left = origin_x + (int64_t)joined[0] * LAYOUT_UNIT;
+		if (origin_y + (int64_t)joined[1] * LAYOUT_UNIT > top)
+			top = origin_y + (int64_t)joined[1] * LAYOUT_UNIT;
+		if (origin_x + (int64_t)joined[2] * LAYOUT_UNIT < right)
+			right = origin_x + (int64_t)joined[2] * LAYOUT_UNIT;
+		if (origin_y + (int64_t)joined[3] * LAYOUT_UNIT < bottom)
+			bottom = origin_y + (int64_t)joined[3] * LAYOUT_UNIT;
+	}
+
+	/* One cut to nothing costs nothing. */
+	if (right <= left || bottom <= top)
 		return;
 
-	/* It, then what it holds. */
-	memset(&target, 0, sizeof(target));
-	target.width = width;
-	target.height = height;
-	found = software_group_place(list, group, scroll, &target, clip, 1, &place);
-	if (!found)
-		return;
-	memset(&walk, 0, sizeof(walk));
-	walk.list = list;
-	walk.video = video;
-	software_budget_inside(&walk, group, start, end, scroll, 0, 0, &target, &place, 1, 1);
+	/* No wider than the window and what its filters take from past its sides (a sideways scroll is not asked). */
+	columns = (right - left + LAYOUT_UNIT - 1) / LAYOUT_UNIT;
+	if (columns > (int64_t)width + grow_left + grow_right)
+		columns = (int64_t)width + grow_left + grow_right;
+	if (columns > SOFTWARE_BUDGET_SIDE_MAX)
+		columns = SOFTWARE_BUDGET_SIDE_MAX;
+	record->width = (uint64_t)columns;
+
+	/* The rows: a window reads below itself by how far the filters spread up, and above by how far they spread down. */
+	record->before = (int64_t)grow_top * LAYOUT_UNIT;
+	record->after = (int64_t)grow_bottom * LAYOUT_UNIT;
+	record->tall = bottom - top;
+	record->top = top;
+	record->bottom = bottom;
+	if (turned == group)
+		software_budget_turned(record, turned, left, top, right, bottom);
+	else if (turned != NULL) {
+		software_filter_outset(turned->filters, turned->filter_count, 1, &grow_left, &grow_top, &grow_right, &grow_bottom);
+		software_budget_turned(record, turned,
+		    (int64_t)turned->x - (int64_t)grow_left * LAYOUT_UNIT, (int64_t)turned->y - (int64_t)grow_top * LAYOUT_UNIT,
+		    (int64_t)turned->x + (int64_t)turned->width + (int64_t)grow_right * LAYOUT_UNIT,
+		    (int64_t)turned->y + (int64_t)turned->height + (int64_t)grow_bottom * LAYOUT_UNIT);
+	}
 }
 
-/* Finds what a budget decided for the groups of a filter list, or NULL. */
-static const struct software_budget_group *
+/* Sets the rows a record is seen in to those a turned group's map takes a rectangle of it to. */
+static void
+software_budget_turned(
+	struct software_budget_group *record,
+	const struct paint_item *turned,
+	int64_t left,
+	int64_t top,
+	int64_t right,
+	int64_t bottom)
+{
+	double from_x;
+	double from_y;
+	double to;
+	double highest;
+	double lowest;
+	int corner;
+
+	/* Each corner's row after the map: y' = b x + d y about the map's point. */
+	highest = 0.0;
+	lowest = 0.0;
+	for (corner = 0; corner < 4; corner++) {
+		from_x = (double)((corner & 1) != 0 ? right : left) - (double)turned->map_x;
+		from_y = (double)((corner & 2) != 0 ? bottom : top) - (double)turned->map_y;
+		to = (double)turned->map[1] * from_x + (double)turned->map[3] * from_y;
+		if (corner == 0 || to < highest)
+			highest = to;
+		if (corner == 0 || to > lowest)
+			lowest = to;
+	}
+
+	/* Kept within what a page may reach (one that is not a number is at the map's point). */
+	if (!(highest > -SOFTWARE_BUDGET_REACH_MAX))
+		highest = highest < 0.0 ? -SOFTWARE_BUDGET_REACH_MAX : 0.0;
+	if (!(highest < SOFTWARE_BUDGET_REACH_MAX))
+		highest = SOFTWARE_BUDGET_REACH_MAX;
+	if (!(lowest < SOFTWARE_BUDGET_REACH_MAX))
+		lowest = lowest > 0.0 ? SOFTWARE_BUDGET_REACH_MAX : 0.0;
+	if (!(lowest > -SOFTWARE_BUDGET_REACH_MAX))
+		lowest = -SOFTWARE_BUDGET_REACH_MAX;
+	record->top = (int64_t)turned->map_y + (int64_t)floor(highest);
+	record->bottom = (int64_t)turned->map_y + (int64_t)ceil(lowest);
+}
+
+/*
+ * Lays out a budget's bands over the scroll positions of a window height
+ * pixels high at which its groups are seen, from the topmost group rather
+ * than the page's top, so that groups moved together count the same.
+ */
+static int
+software_budget_bands(
+	struct paint_budget *budget,
+	int height)
+{
+	const struct software_budget_group *record;
+	int64_t lowest;
+	int64_t span;
+	size_t index;
+	int any;
+
+	/* The rows the groups that move with the page stand in. */
+	any = 0;
+	lowest = 0;
+	for (index = 0U; index < budget->groups.count; index++) {
+		record = wb_vector_at(&budget->groups, index);
+		if (record->pinned || record->width == 0U || record->bottom <= record->top)
+			continue;
+		if (!any || record->top < budget->first)
+			budget->first = record->top;
+		if (!any || record->bottom > lowest)
+			lowest = record->bottom;
+		any = 1;
+	}
+
+	/* The window's bottom edge is within [first, lowest + window) wherever one of them is seen. */
+	budget->window = (int64_t)(height > 0 ? height : 1) * LAYOUT_UNIT;
+	budget->band = budget->window / SOFTWARE_BUDGET_BAND_DIVISOR;
+	if (budget->band < (int64_t)SOFTWARE_BUDGET_BAND_LEAST * LAYOUT_UNIT)
+		budget->band = (int64_t)SOFTWARE_BUDGET_BAND_LEAST * LAYOUT_UNIT;
+	span = any ? lowest + budget->window - budget->first : 0;
+	if (span / budget->band >= SOFTWARE_BUDGET_BANDS_MAX)
+		budget->band = span / SOFTWARE_BUDGET_BANDS_MAX + 1;
+	budget->bands = (size_t)(span / budget->band) + 1U;
+
+	/* Nothing is admitted in any of them yet. */
+	budget->loads = calloc(budget->bands, sizeof(*budget->loads));
+	if (budget->loads == NULL)
+		return ENOMEM;
+	return 0;
+}
+
+/* Makes the table that finds a budget's records by their filters: open addressing, twice as many slots as records at least. */
+static int
+software_budget_table(
+	struct paint_budget *budget)
+{
+	const struct software_budget_group *record;
+	size_t size;
+	size_t index;
+	size_t slot;
+
+	size = 2U;
+	while (size < 2U * budget->groups.count)
+		size *= 2U;
+	budget->table = calloc(size, sizeof(*budget->table));
+	if (budget->table == NULL)
+		return ENOMEM;
+	budget->table_size = size;
+
+	/* Each record at the first free slot from its filters' own, as its number plus one (the first of two alike is found). */
+	for (index = 0U; index < budget->groups.count; index++) {
+		record = wb_vector_at(&budget->groups, index);
+		slot = software_budget_slot(budget, record->filters);
+		while (budget->table[slot] != 0U)
+			slot = (slot + 1U) & (size - 1U);
+		budget->table[slot] = (uint32_t)index + 1U;
+	}
+
+	return 0;
+}
+
+/* The slot a filter list's record is first looked for in. */
+static size_t
+software_budget_slot(
+	const struct paint_budget *budget,
+	const struct css_filter *filters)
+{
+	uint64_t mixed;
+
+	/* The address's bits spread over the upper half (a multiplication by the golden ratio). */
+	mixed = (uint64_t)(uintptr_t)filters * 0x9e3779b97f4a7c15ULL;
+	return (size_t)(mixed >> 32) & (budget->table_size - 1U);
+}
+
+/* Finds a budget's record of a filter list, or NULL. */
+static struct software_budget_group *
 software_budget_find(
 	const struct paint_budget *budget,
 	const struct css_filter *filters)
 {
-	const struct software_budget_group *known;
-	size_t index;
+	struct software_budget_group *record;
+	size_t slot;
 
-	for (index = 0U; index < budget->groups.count; index++) {
-		known = wb_vector_at(&budget->groups, index);
-		if (known->filters == filters)
-			return known;
+	if (budget->table == NULL)
+		return NULL;
+	slot = software_budget_slot(budget, filters);
+	while (budget->table[slot] != 0U) {
+		record = wb_vector_at(&budget->groups, budget->table[slot] - 1U);
+		if (record->filters == filters)
+			return record;
+		slot = (slot + 1U) & (budget->table_size - 1U);
 	}
 	return NULL;
 }
 
-/* Counts a group's url() programs over pixels of it and tells whether they run; the first answer for a group stands. */
-static int
-software_budget_admit(
-	struct paint_budget *budget,
-	const struct paint_item *group,
-	uint64_t pixels)
+/* What a group costs at the scroll positions of one band: its programs' weight on the pixels of it seen or read there. */
+static uint64_t
+software_budget_cost(
+	const struct paint_budget *budget,
+	const struct software_budget_group *record,
+	size_t band)
 {
-	const struct software_budget_group *known;
-	struct software_budget_group entry;
-	uint64_t weight;
-	uint64_t cost;
-	int index;
-	int error;
+	int64_t edge;
+	int64_t low;
+	int64_t high;
+	int64_t seen;
+	uint64_t rows;
+	uint64_t pixels;
 
-	/* Decided already. */
-	known = software_budget_find(budget, group->filters);
-	if (known != NULL)
-		return known->run;
-
-	/* What its programs cost over the pixels. */
-	weight = 0U;
-	for (index = 0; index < group->filter_count; index++) {
-		if (group->filters[index].program != NULL)
-			weight += svg_filter_program_weight(group->filters[index].program);
+	/* A box that stays with the window is seen whole, or a window of it, at every one. */
+	seen = budget->window + budget->band + record->before + record->after;
+	if (!record->pinned) {
+		/* The window's bottom edge is in [edge, edge + band): the rows from a window above it to past it. */
+		edge = budget->first + (int64_t)band * budget->band;
+		low = edge - budget->window - record->after;
+		if (record->top > low)
+			low = record->top;
+		high = edge + budget->band + record->before;
+		if (record->bottom < high)
+			high = record->bottom;
+		seen = high - low;
 	}
+	if (seen > record->tall)
+		seen = record->tall;
+	if (seen <= 0 || record->width == 0U)
+		return 0U;
+
+	/* The pixels, no fewer than the least, weighed. */
+	rows = (uint64_t)((seen + LAYOUT_UNIT - 1) / LAYOUT_UNIT);
+	if (rows > SOFTWARE_BUDGET_SIDE_MAX)
+		rows = SOFTWARE_BUDGET_SIDE_MAX;
+	pixels = record->width * rows;
 	if (pixels < SOFTWARE_PROGRAM_PIXELS_LEAST)
 		pixels = SOFTWARE_PROGRAM_PIXELS_LEAST;
-	cost = pixels * weight;
+	return pixels * record->weight;
+}
 
-	/* Run while the frame has room for it. */
-	entry.filters = group->filters;
-	entry.run = cost <= SOFTWARE_BUDGET_MAX - budget->spent;
-	error = wb_vector_push(&budget->groups, &entry);
-	if (error != 0)
-		return 0;
-	if (entry.run)
-		budget->spent += cost;
-	else
+/*
+ * Decides a group not decided yet: its programs run when every band it is
+ * seen in has room for what they cost there, which is then taken.  One left
+ * out is counted and goes into the answers.
+ */
+static void
+software_budget_admit(
+	struct paint_budget *budget,
+	struct software_budget_group *record)
+{
+	uint64_t cost;
+	uint64_t answers;
+	int64_t first;
+	int64_t last;
+	int64_t band;
+
+	/* The first answer stands. */
+	if (record->state != SOFTWARE_BUDGET_UNDECIDED)
+		return;
+
+	/* The bands whose windows meet it: a box that stays with the window is in all of them. */
+	first = 0;
+	last = (int64_t)budget->bands - 1;
+	if (!record->pinned) {
+		first = (record->top - budget->first) / budget->band;
+		last = (record->bottom + budget->window - budget->first - 1) / budget->band;
+		if (first < 0)
+			first = 0;
+		if (last > (int64_t)budget->bands - 1)
+			last = (int64_t)budget->bands - 1;
+	}
+
+	/* Left out when any of them has no room. */
+	for (band = first; band <= last; band++) {
+		cost = software_budget_cost(budget, record, (size_t)band);
+		if (cost <= SOFTWARE_BUDGET_MAX && budget->loads[band] <= SOFTWARE_BUDGET_MAX - cost)
+			continue;
+		record->state = SOFTWARE_BUDGET_REFUSED;
 		budget->refused++;
-	return entry.run;
-}
 
-/*
- * Walks the items from first up to last as software_items would draw them into a bitmap (moved by shift, at scroll),
- * counting the url() programs of the groups the CPU draws (cpu: the groups around are drawn by it; counting: they are
- * past the walk's start).
- */
-static void
-software_budget_items(
-	const struct software_budget_walk *walk,
-	size_t first,
-	size_t last,
-	const struct paint_scroll *scroll,
-	layout_unit shift_x,
-	layout_unit shift_y,
-	const struct paint_bitmap *bitmap,
-	int cpu,
-	int counting)
-{
-	struct software_place place;
-	struct paint_clips clips;
-	struct paint_item item;
-	layout_unit item_scroll;
-	size_t index;
-	size_t end;
-	int shows;
-	int mine;
-	int count;
-	int found;
-	int draws;
-
-	paint_clips_init(&clips, bitmap->width, bitmap->height);
-	for (index = first; index < last; index++) {
-		item = *(const struct paint_item *)wb_vector_at(&walk->list->items, index);
-		if (item.masking)
-			continue;
-		item.x -= shift_x;
-		item.y -= shift_y;
-		if (item.kind == PAINT_GROUP) {
-			item.map_x -= shift_x;
-			item.map_y -= shift_y;
-		}
-		item_scroll = paint_item_scroll(scroll, &item);
-
-		/* The clips the items are drawn inside. */
-		if (item.kind == PAINT_CLIP) {
-			paint_clips_push(&clips, &item, item_scroll);
-			continue;
-		}
-		if (item.kind == PAINT_UNCLIP) {
-			paint_clips_pop(&clips);
-			continue;
-		}
-
-		/* A group drawn apart, as software_items would. */
-		if (item.kind != PAINT_GROUP)
-			continue;
-		draws = paint_group_draws(&item);
-		if (!draws)
-			continue;
-		end = software_group_end(walk->list, index, last);
-		shows = paint_group_shows_layer(walk->list, index, end, walk->video);
-		if (shows)
-			continue;
-
-		/* One that ends before the walk's start holds nothing to count. */
-		if (!counting && end < walk->from) {
-			index = end;
-			continue;
-		}
-		mine = cpu;
-		if (!mine)
-			mine = walk->gpu_draws == NULL || !walk->gpu_draws(walk->context, &item);
-		count = counting || index >= walk->from;
-		found = software_group_place(walk->list, &item, scroll, bitmap, paint_clips_top(&clips), count && mine, &place);
-
-		/* Its items, in the part drawn apart. */
-		if (found)
-			software_budget_inside(walk, &item, index, end, scroll, shift_x, shift_y, bitmap, &place, mine, count);
-		index = end;
+		/* Where it is goes into the answers (FNV-1a), which are never 0 once something is left out. */
+		answers = budget->answers != 0U ? budget->answers : 0xcbf29ce484222325ULL;
+		answers = (answers ^ (uint64_t)(uint32_t)record->x) * 0x100000001b3ULL;
+		answers = (answers ^ (uint64_t)(uint32_t)record->y) * 0x100000001b3ULL;
+		budget->answers = answers != 0U ? answers : 1U;
+		return;
 	}
+
+	/* Room in all of them: it runs, and takes it. */
+	for (band = first; band <= last; band++)
+		budget->loads[band] += software_budget_cost(budget, record, (size_t)band);
+	record->state = SOFTWARE_BUDGET_RUNS;
 }
 
 /*
- * Walks the items of a group placed over a bitmap (moved by shift, at scroll) as software_group_colors draws them: from
- * the top left of the part drawn apart, those of a turned group at its scroll.
- */
-static void
-software_budget_inside(
-	const struct software_budget_walk *walk,
-	const struct paint_item *group,
-	size_t start,
-	size_t end,
-	const struct paint_scroll *scroll,
-	layout_unit shift_x,
-	layout_unit shift_y,
-	const struct paint_bitmap *bitmap,
-	const struct software_place *place,
-	int cpu,
-	int counting)
-{
-	struct paint_scroll child_scroll;
-	struct paint_bitmap child;
-	layout_unit child_x;
-	layout_unit child_y;
-
-	child = *bitmap;
-	child.width = place->source_width;
-	child.height = place->source_height;
-	child_x = shift_x + layout_from_px((float)place->source_x);
-	child_y = shift_y;
-	child_scroll = *scroll;
-	if (place->turned) {
-		child_y += layout_from_px((float)place->source_y) + paint_item_scroll(scroll, group);
-		memset(&child_scroll, 0, sizeof(child_scroll));
-	} else {
-		child_scroll.scroll_y += layout_from_px((float)place->source_y);
-	}
-	software_budget_items(walk, start + 1U, end, &child_scroll, child_x, child_y, &child, cpu, counting);
-}
-
-/*
- * Finds where a group drawn apart goes and what it takes, its url() programs run or left out as the list's budget says
- * (decide: a group not yet decided is counted now, over the part it takes).  Returns 0 for a group that reaches nothing.
+ * Finds where a group drawn apart goes and what it takes, its url() programs
+ * run or left out as the list's budget says.  Returns 0 for a group that
+ * reaches nothing.
  */
 static int
 software_group_place(
@@ -2480,27 +2768,13 @@ software_group_place(
 	const struct paint_scroll *scroll,
 	const struct paint_bitmap *bitmap,
 	const struct paint_clip *clip,
-	int decide,
 	struct software_place *place)
 {
-	int programmed;
 	int refused;
 	int found;
-	int run;
 
-	/* A group with no url() program is placed as it is. */
-	programmed = paint_filters_programmed(group->filters, group->filter_count);
-	refused = 0;
-	if (programmed)
-		refused = paint_budget_refused(list->budget, group);
+	refused = paint_budget_refused(list->budget, group);
 	found = software_place_at(group, scroll, bitmap, clip, !refused, place);
-	if (!found || !programmed || refused || !decide || list->budget == NULL)
-		return found;
-
-	/* Counted over the part its programs run on; one left out is placed again as with no filter. */
-	run = software_budget_admit(list->budget, group, (uint64_t)place->source_width * (uint64_t)place->source_height);
-	if (!run)
-		found = software_place_at(group, scroll, bitmap, clip, 0, place);
 	return found;
 }
 
@@ -2813,7 +3087,7 @@ software_group_colors(
 	group = wb_vector_at(&list->items, start);
 
 	/* Where the group goes and the part drawn apart, the frame's budget deciding whether its url() programs run. */
-	found = software_group_place(list, group, scroll, bitmap, clip, 1, &place);
+	found = software_group_place(list, group, scroll, bitmap, clip, &place);
 	if (!found)
 		return 0;
 	*first_x = place.first_x;
