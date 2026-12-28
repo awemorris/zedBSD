@@ -16,7 +16,8 @@
 // headerLine(name, value) makes one line of a request's headers and throws a TypeError for a name or a value that would
 // make more than one,
 // decodeText(buffer, label, sniff) reads bytes in the encoding a label names (sniff 1: an HTML meta prescan, 2: an XML
-// declaration, when the label names none) as [text, encodingNumber], and
+// declaration, when the label names none) as [text, encodingNumber], integrityMatches(metadata, buffer) tells whether bytes
+// match integrity metadata, and
 // parseDocument(text, type, unsafe, url, mime, encodingNumber) makes the document of a response (null when the XML is not well formed).
 // The native send drops the forbidden request-headers of Fetch from a script's lines and adds the Referer (the host adds the Origin).
 // tools/gen-prelude.py makes bind/prelude-net.inc from this file.
@@ -936,8 +937,8 @@
   class Request {
     constructor(input, init = undefined) {
       var src = input instanceof Request ? input : null, b, stream = null, method, headers, mode, cache, credentials, redirect, referrer, referrerPolicy;
-      var givenBody, givenCache, givenCredentials, givenDuplex, givenHeaders, givenKeepalive, givenMethod, givenMode, givenRedirect, givenReferrer,
-          givenReferrerPolicy, givenSignal, baseSignal;
+      var givenBody, givenCache, givenCredentials, givenDuplex, givenHeaders, givenIntegrity, givenKeepalive, givenMethod, givenMode, givenRedirect,
+          givenReferrer, givenReferrerPolicy, givenSignal, baseSignal;
       if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value is not of type 'RequestInit'.");
       if (init === undefined || init === null) init = { __proto__: null };
       hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));
@@ -955,6 +956,8 @@
           throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Failed to read the 'duplex' property from 'RequestInit': The provided value '" + givenDuplex + "' is not a valid enum value of type RequestDuplex.");
       }
       givenHeaders = init.headers;
+      givenIntegrity = init.integrity;
+      if (givenIntegrity !== undefined) givenIntegrity = SAFE_STRING(givenIntegrity);
       givenKeepalive = init.keepalive;
       givenMethod = init.method;
       if (givenMethod !== undefined) givenMethod = SAFE_STRING(givenMethod);
@@ -1025,6 +1028,7 @@
       hidden(this, '_credentials', credentials);
       hidden(this, '_mode', mode);
       hidden(this, '_cache', cache);
+      hidden(this, '_integrity', givenIntegrity !== undefined ? givenIntegrity : (src ? SAFE_STRING(src._integrity) : ''));
       if (givenRedirect !== undefined && !oneOf(REDIRECTS, givenRedirect))
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value '" + givenRedirect + "' is not a valid enum value of type RequestRedirect.");
       redirect = givenRedirect !== undefined ? givenRedirect : (src ? SAFE_STRING(src._redirect) : 'follow');
@@ -1069,7 +1073,7 @@
     get keepalive() { return this._keepalive; }
     get duplex() { return 'half'; }
     get destination() { return ''; }
-    get integrity() { return ''; }
+    get integrity() { return this._integrity; }
     clone() {
       var r, branches;
       if (this._used || (this._stream && (this._stream.locked || this._stream._disturbed)))
@@ -1088,6 +1092,7 @@
       hidden(r, '_credentials', this._credentials);
       hidden(r, '_mode', this._mode);
       hidden(r, '_cache', this._cache);
+      hidden(r, '_integrity', this._integrity);
       hidden(r, '_redirect', this._redirect);
       hidden(r, '_referrer', this._referrer);
       hidden(r, '_referrerPolicy', this._referrerPolicy);
@@ -1163,7 +1168,8 @@
         r._headers._guard = 'immutable';
         return r;
       }
-      // A request that cannot start takes nothing of the limit.
+      // A request that cannot start takes nothing of the limit.  One with integrity metadata is told of its end alone: its
+      // response comes out once the whole body has been judged.
       try { id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer, type) {
         if (finished) return;
         finished = true;
@@ -1179,6 +1185,18 @@
           return;
         }
         if (error !== 0) { if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort); reject(networkError()); return; }
+        // A request with integrity metadata takes only a response that may be read and whose whole body matches it (Subresource
+        // Integrity); one without a body is judged as of no bytes.
+        if (request._integrity !== '') {
+          // The buffer itself is judged, and a judging that cannot be made (no memory) is no match.
+          var matched = false;
+          try { matched = type !== 2 && type !== 3 && native.integrityMatches(request._integrity, buffer); } catch (e) { }
+          if (!matched) {
+            if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
+            reject(networkError());
+            return;
+          }
+        }
         if (type === 2 || type === 3) {
           // Another origin's response to a no-cors request (opaque), or a redirect of the manual mode (opaqueredirect, its
           // URL kept): no status, headers or body.
@@ -1193,7 +1211,7 @@
         if (hasBody(status)) { response._body = new Uint8Array(buffer); response._owned = true; }
         if (signal && onabort && response._body === null) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
         resolve(response);
-      }, request._credentials, request._mode, request._referrer, request._referrerPolicy, request._redirect, request._cache, function (kind, a, b, c, d) {
+      }, request._credentials, request._mode, request._referrer, request._referrerPolicy, request._redirect, request._cache, request._integrity !== '' ? undefined : function (kind, a, b, c, d) {
         if (finished) return;
         // The head: the response is out, its body still coming.
         if (kind === 0) {
