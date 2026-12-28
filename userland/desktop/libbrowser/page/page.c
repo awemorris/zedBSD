@@ -1389,8 +1389,8 @@ page_parse_media(
 
 	/* Reads the markup, as HTML in UTF-8, whose inline styles the page's policy is not asked about. */
 	if (error == 0) {
-		page->document->style_admitted = NULL;
 		page_document_choose(declared, sizeof(declared) - 1U, 0, markup.data, markup.length, &markup_choice);
+		markup_choice.own_markup = 1;
 		error = page_parse_start(page, markup.data, markup.length, &markup_choice, &pieces);
 	}
 	if (error == 0)
@@ -1693,6 +1693,10 @@ page_parse_start(
 	html_parser_set_image_hook(parser, page_image_parsed, page);
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, page->window);
 	page->parser = parser;
+
+	/* The markup the browser made around a picture or a media keeps its own style. */
+	if (choice->own_markup)
+		html_parser_set_own_markup(parser);
 
 	/* No tag is read in a response that is not markup. */
 	error = page_parse_text(page, choice);

@@ -86,6 +86,36 @@ SVG = '''<!DOCTYPE html><body><svg width="200" height="60">
 FRAMED_TEXT = '''<iframe id=t src=/txt></iframe><script>onload=function(){var d=document.getElementById('t').contentDocument,p=d.querySelector('pre');
 console.log('OUT text pre: declared='+(p.style.length>0)+' ws='+d.defaultView.getComputedStyle(p).whiteSpace);p.setAttribute('style','color:red');console.log('OUT script on text pre: '+p.style.cssText)}</script>'''
 
+# A refused attribute whose own text the CSSOM then writes: the declarations change though the text does not.
+SAME = '''<body><div id=w></div><script>
+var w=document.getElementById('w');function mk(){var e=document.createElement('p');e.textContent='x';w.appendChild(e);return e}
+function C(e){return getComputedStyle(e).color}function H(e){return e.offsetHeight>0}
+var a=mk();a.setAttribute('style','color: red;');var s=C(a);a.style.color='red';console.log('OUT color again '+s+' -> '+C(a));
+var b=mk();b.setAttribute('style','display: none;');s=H(b);b.style.display='none';console.log('OUT display again '+s+' -> '+H(b));
+w.insertAdjacentHTML('beforeend','<p id=p style="display: none;">y</p>');var p=document.getElementById('p');s=H(p);p.style.display='none';console.log('OUT parsed display again '+s+' -> '+H(p));
+var c=mk();c.setAttribute('style','color: red;');s=C(c);c.style.cssText='color: red;';console.log('OUT cssText again '+s+' -> '+C(c));
+var d=mk();d.style.color='red';d.setAttribute('style','');s=C(d);d.style.color='';console.log('OUT emptied again '+s+' -> '+C(d));
+</script>'''
+
+# The same for a picture an SVG draws: a refused fill whose text the CSSOM writes after a frame drew it.
+SVG_SAME = '''<!DOCTYPE html><body><svg width="100" height="100"><rect id=r width="100" height="100" style="fill: red;"/></svg>
+<script>var r=document.getElementById('r');requestAnimationFrame(function(){setTimeout(function(){r.style.fill='red'},200)})</script>'''
+
+# Styles inside template contents and shadow trees of a parsed document, however deep.
+TEMPLATES = '''<body><script>
+var d=new DOMParser().parseFromString('<template><p style="color:rgb(1, 1, 1)">t</p><template><p style="color:rgb(1, 1, 2)">u</p></template></template>','text/html');
+var t=d.querySelector('template').content,p=t.firstElementChild,q=t.lastElementChild.content.firstElementChild;
+document.body.appendChild(p);console.log('OUT template '+getComputedStyle(p).color+' len='+p.style.length);console.log('OUT nested template len='+q.style.length);
+var s='';for(var i=0;i<600;i++)s+='<div><template shadowrootmode=open>';s+='<p style="color:rgb(1, 1, 3)">v</p>';
+var e=Document.parseHTMLUnsafe(s).body.firstElementChild,n=0;while(e&&e.shadowRoot){e=e.shadowRoot.firstElementChild;n++}
+console.log('OUT deep shadow levels='+n+' len='+(e?e.style.length:-1))</script>'''
+
+# A picture inside a frame: the browser's own markup keeps its style, and a script's later styles are refused.
+FRAMED_PNG = '''<iframe id=t src=/png></iframe><script>onload=function(){var d=document.getElementById('t').contentDocument,w=d.defaultView,b=d.body,m=d.images[0];
+console.log('OUT picture body: declared='+(b.style.length>0)+' margin='+w.getComputedStyle(b).marginTop+' img='+m.offsetWidth);
+var kept=b.style.cssText;b.setAttribute('style','margin:9px');var n=d.createElement('p');n.setAttribute('style','color:red');b.appendChild(n);b.insertAdjacentHTML('beforeend','<i style="color:red">i</i>');
+console.log('OUT script on picture: body kept='+(b.style.cssText===kept)+' new='+n.style.length+' inserted='+b.lastElementChild.style.length)}</script>'''
+
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==')
 DOCUMENT_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" style="fill:rgb(0, 255, 0)"/></svg>'
 
@@ -133,6 +163,14 @@ def page(path):
         return html, SVG, INLINE, False
     if path == '/framed-text':
         return html, FRAMED_TEXT, None, False
+    if path == '/framed-png':
+        return html, FRAMED_PNG, None, False
+    if path == '/same':
+        return html, SAME, NONE, False
+    if path == '/svg-same':
+        return html, SVG_SAME, NONE, False
+    if path == '/templates':
+        return html, TEMPLATES, NONE, False
     if path == '/txt':
         return 'text/plain', 'word ' * 200, "default-src 'none'", False
     if path == '/png':

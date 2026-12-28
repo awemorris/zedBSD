@@ -69,9 +69,6 @@ enum csp_directive {
 #define CSP_HAS_NONCE		0x20U
 #define CSP_HAS_HASH		0x40U
 
-/* How deep the shadow trees inside one another are walked for their style attributes. */
-#define CSP_SHADOW_DEPTH_MAX	512
-
 /* The longest chain of directives that answer one kind of action (the first one the policy has decides). */
 #define CSP_CHAIN_MAX		4
 
@@ -207,7 +204,7 @@ static int csp_console(struct bind_window *window, int level, const char *first,
 static int csp_parse(struct bind_window *window, const char *text, size_t length, int report_only, int from_meta, const char *self, struct bind_csp_policy **out);
 static int csp_append(struct bind_csp_policy ***table, size_t *count, struct bind_csp_policy *policy);
 static void csp_govern(struct bind_window *window);
-static int csp_styles_walk(struct dom_node *node, int depth);
+static int csp_styles_walk(struct dom_node *node);
 static int csp_carry_text(const char *text, struct wb_buffer *out);
 static int csp_add_value(struct bind_window *window, struct bind_csp_policy ***table, size_t *table_count, const char *text, size_t length, int report_only, int from_meta, const char *self);
 static int csp_list_nonce(const char *list, size_t length, const char *nonce, size_t nonce_length);
@@ -695,9 +692,9 @@ bind_csp_style_attribute(
 /*
  * Asks the policy about the style attributes of an element tree made without a
  * parser that asks them: the node, then every node after it to the end of its
- * tree, and the shadow trees of the elements on the way.  The caller keeps the
- * tree alive (the walk makes VM cells).  A document under no policy asks
- * nothing.  Returns 0, or ENOMEM.
+ * tree, and the shadow trees and template contents of the elements on the way.
+ * The caller keeps the tree alive (the walk makes VM cells).  A document under
+ * no policy asks nothing.  Returns 0, or ENOMEM.
  */
 int
 bind_csp_styles_made(
@@ -709,8 +706,8 @@ bind_csp_styles_made(
 	if (node->document->style_admitted == NULL)
 		return 0;
 
-	/* The nodes of this tree, and the shadow trees in it. */
-	error = csp_styles_walk(node, 0);
+	/* The nodes of this tree, and the trees inside its elements. */
+	error = csp_styles_walk(node);
 	if (error != 0)
 		return error;
 
@@ -2479,13 +2476,16 @@ csp_append(
 	return 0;
 }
 
-/* Makes a window's document ask the policies of its style attributes, once the window holds one. */
+/* Makes a window's document ask the policies of its style attributes, once one of them has a directive for them. */
 static void
 csp_govern(
 	struct bind_window *window)
 {
-	/* A value that held no policy of use leaves the document as it was. */
-	if (window->csp_count == 0)
+	uint64_t governed;
+
+	/* A window whose policies say nothing of style attributes leaves the document as it was. */
+	governed = bind_csp_governs(window, BIND_CSP_STYLE_ATTR);
+	if (governed == 0U)
 		return;
 
 	/* The hook, which the document of the templates' contents takes as well. */
@@ -2493,40 +2493,63 @@ csp_govern(
 	dom_document_hooks_follow(window->document);
 }
 
-/* Asks the policy about a node and every node after it in its tree, going into the shadow trees up to the parser's maximum nesting. */
+/*
+ * Asks the policy about a node and every node after it in its tree and, before what follows an element, about its shadow
+ * tree or its template's contents.  The walk comes back up by the trees' hosts, so no nesting of them is too deep for it.
+ */
 static int
 csp_styles_walk(
-	struct dom_node *node,
-	int depth)
+	struct dom_node *node)
 {
 	struct dom_node *walk;
+	struct dom_node *next;
 	struct dom_node *root;
+	struct dom_node *top;
+	struct dom_node *inner;
 	struct dom_element *element;
+	struct dom_element *host;
 	int error;
 
-	/* Stops at the parser's maximum nesting. */
-	if (depth > CSP_SHADOW_DEPTH_MAX)
-		return 0;
-
 	/* Goes through the nodes from the first one asked to the end of the tree. */
-	root = dom_tree_root(node);
-	for (walk = node; walk != NULL; walk = bind_following(walk, root)) {
-		if (walk->type != DOM_ELEMENT)
-			continue;
-		element = (struct dom_element *)walk;
-		error = dom_element_style_made(element);
-		if (error != 0)
-			return error;
-
-		/* A declarative shadow tree is not a part of the walk. */
-		if (element->shadow_root != NULL) {
-			error = csp_styles_walk(element->shadow_root, depth + 1);
+	top = dom_tree_root(node);
+	root = top;
+	walk = node;
+	while (walk != NULL) {
+		/* Asks about an element, and finds the tree inside it. */
+		inner = NULL;
+		if (walk->type == DOM_ELEMENT) {
+			element = (struct dom_element *)walk;
+			error = dom_element_style_made(element);
 			if (error != 0)
 				return error;
+			inner = element->shadow_root;
+			if (inner == NULL)
+				inner = element->content;
 		}
+
+		/* A tree inside an element is not a part of this one: it is walked before what follows the element. */
+		if (inner != NULL) {
+			root = inner;
+			walk = inner;
+			continue;
+		}
+
+		/* At the end of an inner tree, the walk goes on in its host's contents after its shadow tree, or after its host. */
+		next = bind_following(walk, root);
+		while (next == NULL && root != top) {
+			host = dom_fragment_host(root);
+			if (root == host->shadow_root && host->content != NULL) {
+				root = host->content;
+				next = root;
+			} else {
+				root = dom_tree_root(&host->node);
+				next = bind_following(&host->node, root);
+			}
+		}
+		walk = next;
 	}
 
-	/* Succeeded: the tree was asked. */
+	/* Succeeded: the trees were asked. */
 	return 0;
 }
 

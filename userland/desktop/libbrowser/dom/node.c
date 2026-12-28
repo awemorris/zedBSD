@@ -1017,11 +1017,15 @@ dom_element_set_style_attribute(
 	struct vm_heap *heap;
 	struct vm_string *old_source;
 	struct vm_string *name;
+	struct dom_attribute *attribute;
 	struct vm_cell *roots[5];
 	unsigned index;
 	unsigned registered;
 	int updating;
 	int committed;
+	int redeclared;
+	int kept_text;
+	int kept_declarations;
 	int status;
 
 	/* Bare native callers retain the owner and both fresh strings before key creation can collect. */
@@ -1051,6 +1055,16 @@ dom_element_set_style_attribute(
 		goto cleanup;
 	}
 
+	/* Declarations kept apart from the attribute's text (a policy refused it) may be replaced while the text stays the same. */
+	redeclared = 0;
+	attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
+	if (old_source != NULL && attribute != NULL) {
+		kept_text = vm_string_equal(attribute->value, value);
+		kept_declarations = vm_string_equal(old_source, source);
+		if (kept_text && !kept_declarations)
+			redeclared = 1;
+	}
+
 	/* The source is authoritative before the attribute hook observes the new serialized text. */
 	roots[4] = &name->cell;
 	updating = element->inline_style_updating;
@@ -1059,6 +1073,10 @@ dom_element_set_style_attribute(
 	element->inline_style_updating = 1;
 	status = node_set_attribute(element, name, value, &committed);
 	element->inline_style_updating = updating;
+
+	/* The same text does not show that the declarations changed: it is told here. */
+	if (committed && redeclared)
+		node_attribute_changed(element, DOM_NS_NONE, name, value);
 
 	/* Reentrant committed CSSOM changes own their later source; only an uncommitted failure restores the old model. */
 	if (!committed) {
@@ -2594,6 +2612,7 @@ node_attribute_notify(
 	int error;
 	int is_style;
 	int same;
+	int matches;
 	int judge;
 
 	/* External style changes reparse even when the exact serialized string object is assigned again. */
@@ -2606,24 +2625,26 @@ node_attribute_notify(
 	judge = 0;
 	if (is_style &&
 	    !element->inline_style_updating) {
-		if (document->style_admitted == NULL) {
-			element->inline_style_source = NULL;
-		} else {
-			attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
-			same = 0;
-			if (attribute != NULL && old_value != NULL)
-				same = vm_string_equal(old_value, attribute->value);
+		attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
+		same = 0;
+		if (attribute != NULL && old_value != NULL)
+			same = vm_string_equal(old_value, attribute->value);
 
-			/* A removal takes the declarations with it; the same text again is not asked about. */
-			if (attribute == NULL) {
-				element->inline_style_source = NULL;
-			} else if (!same) {
-				if (element->inline_style_source == NULL && old_value != NULL) {
-					element->inline_style_source = old_value;
-					dom_node_barrier(&element->node, old_value);
-				}
-				judge = 1;
+		/* A removal takes the declarations with it, as does a document under no policy; the same text again is not asked about. */
+		if (document->style_admitted == NULL || attribute == NULL) {
+			/* Declarations kept apart from the same text change back with it, which the text does not show. */
+			if (same && element->inline_style_source != NULL) {
+				matches = vm_string_equal(element->inline_style_source, attribute->value);
+				if (!matches)
+					node_attribute_changed(element, DOM_NS_NONE, name, old_value);
 			}
+			element->inline_style_source = NULL;
+		} else if (!same) {
+			if (element->inline_style_source == NULL && old_value != NULL) {
+				element->inline_style_source = old_value;
+				dom_node_barrier(&element->node, old_value);
+			}
+			judge = 1;
 		}
 	}
 

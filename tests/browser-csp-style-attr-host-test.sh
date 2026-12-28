@@ -125,6 +125,32 @@ run framed-text
 expect framed-text 'text pre: declared=true ws=pre-wrap
 script on text pre: color: red;'
 
+# violations PAGE: how many styles the console of a run page says were refused.
+violations() {
+	grep -c 'Applying inline style violates' "$work/$1.out"
+}
+
+# A picture in a frame keeps the style of the browser's markup, and only the script's three styles are refused.
+run framed-png
+expect framed-png 'picture body: declared=true margin=0px img=1
+script on picture: body kept=true new=0 inserted=0'
+[ "$(violations framed-png)" -eq 3 ] || fail "framed-png told $(violations framed-png) violations, not 3"
+
+# The CSSOM writing a refused attribute's own text changes the style.
+run same
+expect same 'color again rgb(0, 0, 0) -> rgb(255, 0, 0)
+display again true -> false
+parsed display again true -> false
+cssText again rgb(0, 0, 0) -> rgb(255, 0, 0)
+emptied again rgb(255, 0, 0) -> rgb(0, 0, 0)'
+
+# Template contents and shadow trees of a parsed document are asked, however deep.
+run templates
+expect templates 'template rgb(0, 0, 0) len=0
+nested template len=0
+deep shadow levels=600 len=0'
+[ "$(violations templates)" -eq 3 ] || fail "templates told $(violations templates) violations, not 3"
+
 # pixel PPM X Y: the pixel as "R G B".
 pixel() {
 	/usr/bin/python3 -I -c '
@@ -150,6 +176,10 @@ for spot in "svg-inline 18 18 0_255_0" "svg-inline 48 18 0_0_255" "svg-inline 78
 	got=$(pixel "$work/$1.ppm" "$2" "$3" | tr ' ' '_')
 	[ "$got" = "$4" ] || fail "$1 pixel $2,$3 is $got, not $4"
 done
+
+# A refused fill the CSSOM writes again, after the picture was drawn, is drawn.
+timeout 90 "$browser" --render --async --settle-ms=3000 --width=300 --height=200 --output="$work/svg-same.ppm" "$url/svg-same" > "$work/svg-same.out" 2>&1 || fail "svg-same did not render"
+[ "$(pixel "$work/svg-same.ppm" 50 50)" = "255 0 0" ] || fail "svg-same pixel is $(pixel "$work/svg-same.ppm" 50 50)"
 
 # An XML document without a script asks its styles too.
 render xmlplain-none

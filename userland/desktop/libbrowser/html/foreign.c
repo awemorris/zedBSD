@@ -708,8 +708,10 @@ foreign_add_attributes(
 		}
 	}
 
-	/* The document's policy is asked of the style attribute, now that every attribute is on. */
-	error = dom_element_style_made(element);
+	/* The document's policy is asked of the style attribute, now that every attribute is on, but of none of the browser's own. */
+	error = 0;
+	if (!p->own_markup)
+		error = dom_element_style_made(element);
 	if (error != 0) {
 		p->failed = 1;
 		return 1;

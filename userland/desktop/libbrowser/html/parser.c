@@ -279,6 +279,18 @@ html_parser_set_meta_hook(
 	p->meta_context = context;
 }
 
+/*
+ * Marks the parser's input as markup the browser made itself: the style attributes its elements come with are not asked of
+ * the document's policy.  What scripts set later, or another parser makes, still is.
+ */
+void
+html_parser_set_own_markup(
+	struct html_parser *p)
+{
+	/* Read where the parser asks about an element's style attribute. */
+	p->own_markup = 1;
+}
+
 /* Transfers stack tracing to an owner that participates in the GC graph. */
 void
 html_parser_transfer_ownership(
@@ -1539,8 +1551,10 @@ tb_create_element(
 		break;
 	}
 
-	/* The document's policy is asked of the style attribute, now that every attribute is on. */
-	error = dom_element_style_made(element);
+	/* The document's policy is asked of the style attribute, now that every attribute is on, but of none of the browser's own. */
+	error = 0;
+	if (!p->own_markup)
+		error = dom_element_style_made(element);
 	if (error != 0)
 		parser_nomem(p);
 
@@ -1812,7 +1826,7 @@ tb_add_missing_attributes(
 	}
 
 	/* Asks the document's policy about a style attribute this tag gave; one the element had is not asked again. */
-	if (styled) {
+	if (styled && !p->own_markup) {
 		error = dom_element_style_made(element);
 		if (error != 0)
 			parser_nomem(p);
@@ -2994,8 +3008,10 @@ parser_clone_element(
 		dom_node_barrier(&clone->node, clone->attributes[index].namespace_uri);
 	}
 
-	/* The copy asks the document's policy about its style attribute again. */
-	error = dom_element_style_made(clone);
+	/* The copy asks the document's policy about its style attribute again, but for the browser's own markup. */
+	error = 0;
+	if (!p->own_markup)
+		error = dom_element_style_made(clone);
 	if (error != 0)
 		parser_nomem(p);
 

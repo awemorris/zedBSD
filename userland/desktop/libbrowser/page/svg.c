@@ -8732,10 +8732,10 @@ page_svg_markup_digest(
 		if (same)
 			continue;
 
-		/* The style attribute's, but for its box's. */
+		/* The style attribute's declarations in effect, but for its box's. */
 		same = svg_same_name(svg->attributes[index].name, "style");
 		if (same) {
-			hash = svg_hash_root_style(hash, svg->attributes[index].value);
+			hash = svg_hash_root_style(hash, dom_element_style_text(svg));
 			continue;
 		}
 
@@ -8939,8 +8939,10 @@ svg_hash_markup(
 	const struct dom_element *element;
 	const struct dom_character_data *data;
 	const struct dom_node *child;
+	const struct vm_string *value;
 	size_t index;
 	int type;
+	int styled;
 
 	/* The kind of node; a comment is never drawn. */
 	type = (int)node->type;
@@ -8965,7 +8967,15 @@ svg_hash_markup(
 	for (index = 0; index < element->attribute_count; index++) {
 		hash = svg_hash_bytes(hash, &element->attributes[index].ns, sizeof(element->attributes[index].ns));
 		hash = svg_hash_string(hash, element->attributes[index].name);
-		hash = svg_hash_string(hash, element->attributes[index].value);
+
+		/* The style attribute draws by the declarations in effect, which a policy may keep apart from its text. */
+		value = element->attributes[index].value;
+		styled = 0;
+		if (element->attributes[index].ns == DOM_NS_NONE)
+			styled = svg_same_name(element->attributes[index].name, "style");
+		if (styled)
+			value = dom_element_style_text(element);
+		hash = svg_hash_string(hash, value);
 	}
 	if (depth > SVG_DEPTH)
 		return hash;

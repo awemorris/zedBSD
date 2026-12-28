@@ -4413,9 +4413,11 @@ frame_load_html(
 	html_parser_set_script_hook(parser, frame_load_inline, window);
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, window);
 
-	/* The element made around a picture is given the bytes that came, not a fetch. */
+	/* The element made around a picture is given the bytes that came, not a fetch, and its markup keeps its own style. */
 	if (choice == NULL || choice->kind != PAGE_DOCUMENT_IMAGE)
 		html_parser_set_image_hook(parser, page_image_parsed, window->host.context);
+	else
+		html_parser_set_own_markup(parser);
 	window->document_parser_depth++;
 	active = 1;
 	if (text_document) {

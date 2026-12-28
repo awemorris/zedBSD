@@ -2801,6 +2801,8 @@ struct page_document_choice {
 	/* The declared value it was read from, for its charset (in the caller's bytes; NULL when there is none). */
 	const char *declared;
 	size_t declared_length;
+	/* Whether the bytes to be parsed are markup the browser made itself (around a picture or a media). */
+	int own_markup;
 };
 
 /* The type a local file's extension declares, or application/octet-stream (link.c). */
