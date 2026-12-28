@@ -2,7 +2,8 @@
 # Checks <input type="image"> on the Linux host: its box is its picture's, as
 # an <img> of the same attributes and style is, it follows a change of its
 # source and of its type, it paints the picture without a button's frame, and
-# one whose picture cannot be had keeps a label.
+# one whose picture cannot be had shows its alternative text as its label.
+# Each source it takes up fires one load or error event.
 # Last line: browser-image-button-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-image-button-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -93,6 +94,100 @@ image 30x30
 TEXT
 timeout 60 "$browser" --run "$work/size.html" 2>&1 | sed 's/^console: //' | sed '/^$/d' > "$work/size.out"
 if diff "$work/size.want" "$work/size.out"; then echo "PASS size"; else echo "FAIL size"; status=1; fi
+
+# The label without a picture: alt, even an empty one, then title, then value, then a word of its own.
+cat > "$work/label.html" <<'HTML'
+<!DOCTYPE html><body><script>
+function make(attributes) {
+	var e = document.createElement('input'), name;
+	e.type = 'image';
+	for (name in attributes) e.setAttribute(name, attributes[name]);
+	document.body.appendChild(e);
+	return e;
+}
+function width(e) { return e.getBoundingClientRect().width; }
+var long = width(make({ value: 'A long alternative' })), title = width(make({ value: 'The title' })), value = width(make({ value: 'V' })), e;
+console.log('alt ' + (width(make({ alt: 'A long alternative', title: 'The title', value: 'V' })) === long));
+console.log('title ' + (width(make({ title: 'The title', value: 'V' })) === title));
+console.log('value ' + (value > 0 && value < title && title < long));
+console.log('empty alt ' + width(make({ alt: '', title: 'The title', value: 'V' })));
+console.log('empty title ' + width(make({ title: '', value: 'V' })));
+e = make({});
+console.log('own ' + (width(e) === width(make({ value: 'Submit' }))));
+e.alt = 'A long alternative';
+console.log('later ' + (width(e) === long));
+</script>
+HTML
+cat > "$work/label.want" <<'TEXT'
+alt true
+title true
+value true
+empty alt 0
+empty title 0
+own true
+later true
+TEXT
+timeout 60 "$browser" --run "$work/label.html" 2>&1 | sed 's/^console: //' | sed '/^$/d' > "$work/label.out"
+if diff "$work/label.want" "$work/label.out"; then echo "PASS label"; else echo "FAIL label"; status=1; fi
+
+# The events: one for each source taken up, none for a source of another type of button.
+cat > "$work/event.html" <<'HTML'
+<!DOCTYPE html><script>
+var log = [];
+function watch(e, name) {
+	e.addEventListener('load', function () { log.push(name + ':load'); });
+	e.addEventListener('error', function () { log.push(name + ':error'); });
+	return e;
+}
+</script>
+<input type=image src=size.svg onload="log.push('good')"><input type=image src=missing.svg onerror="log.push('bad')">
+<input type=image src="" onerror="log.push('empty')"><input type=image onerror="log.push('none')">
+<iframe id=frame srcdoc="<!DOCTYPE html><input type=image id=in src=size.svg onload='parent.log.push(&quot;frame&quot;)'>"></iframe>
+<script>
+onload = function () {
+	var made = watch(document.createElement('input'), 'made'), steps, at = 0;
+	console.log('start ' + log.sort().join(' '));
+	steps = [
+		['made', function () { made.type = 'image'; made.src = 'size.svg'; }],
+		['put in', function () { document.body.appendChild(made); }],
+		['same', function () { made.src = 'size.svg'; }],
+		['twice', function () { made.src = 'missing.svg'; made.src = 'ratio.svg'; }],
+		['missing', function () { made.src = 'missing.svg'; }],
+		['empty', function () { made.src = ''; }],
+		['removed', function () { made.removeAttribute('src'); }],
+		['submit', function () { made.type = 'submit'; made.src = 'size.svg'; }],
+		['image', function () { made.type = 'image'; }],
+		['image again', function () { made.setAttribute('type', 'image'); }],
+		['no type', function () { made.removeAttribute('type'); made.src = 'ratio.svg'; }],
+		['frame', function () { document.getElementById('frame').contentDocument.getElementById('in').src = 'ratio.svg'; }]
+	];
+	(function next() {
+		if (at === steps.length) return;
+		log = [];
+		steps[at][1]();
+		log.push('done');
+		setTimeout(function () { console.log(steps[at++][0] + ': ' + log.join(' ')); next(); }, 100);
+	})();
+};
+</script>
+HTML
+cat > "$work/event.want" <<'TEXT'
+start bad empty frame good
+made: done made:load
+put in: done
+same: done made:load
+twice: done made:load
+missing: done made:error
+empty: done made:error
+removed: done
+submit: done
+image: done made:load
+image again: done
+no type: done
+frame: done frame
+TEXT
+timeout 60 "$browser" --run "$work/event.html" 2>&1 | sed 's/^console: //' | sed '/^$/d' > "$work/event.out"
+if diff "$work/event.want" "$work/event.out"; then echo "PASS event"; else echo "FAIL event"; status=1; fi
 
 # What is painted: the whole picture and nothing around it, and one fitted into a taller box.
 cat > "$work/paint.html" <<'HTML'
