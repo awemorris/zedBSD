@@ -430,6 +430,11 @@
   tag(Blob, 'Blob');
   if (!g.Blob) def(g, 'Blob', Blob);
   if (!g.File) def(g, 'File', File);
+  // What clipboard.js makes a Blob or a File with, its bytes put in directly: not through a sequence of parts, which a page's Array
+  // could change.
+  function filled(blob, part, type) { blob._bytes = copyBytes(partBytes(part)); blob._type = blobType(type); return blob; }
+  native.shared.makeBlob = function (part, type) { return filled(new Blob(), part, type); };
+  native.shared.makeFile = function (part, name, type) { return filled(new File(undefined, name), part, type); };
 
   // ---- FormData
   var HTML_NS = 'http://www.w3.org/1999/xhtml';

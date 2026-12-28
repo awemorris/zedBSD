@@ -26,6 +26,8 @@
 #include "image/image.h"
 #include "js/js.h"
 
+#include <browser/browser.h>
+
 /*
  * The flags of bind_fire_event: the event bubbles; it can be canceled; its
  * target is the document although it is dispatched at the window (the
@@ -660,13 +662,54 @@ struct bind_authenticator_calls {
 #define BIND_CLIPBOARD_INSERT_TEXT	6
 #define BIND_CLIPBOARD_INSERT_HTML	7
 
-/* The longest text that goes to the clipboard or comes from it, in bytes (and so in UTF-16 units). */
+/* The longest form of what goes to the clipboard or comes from it, in bytes (and so, for a text, in UTF-16 units). */
 #define BIND_CLIPBOARD_LIMIT	((size_t)16 * 1024 * 1024)
+
+/*
+ * The types the clipboard carries, numbered in the order the program is
+ * offered them (the richest first): text/html, image/png, image/svg+xml,
+ * the one type that holds the page's own types and the plain text.
+ */
+#define BIND_CLIPBOARD_HTML		0
+#define BIND_CLIPBOARD_PNG		1
+#define BIND_CLIPBOARD_SVG		2
+#define BIND_CLIPBOARD_WEB		3
+#define BIND_CLIPBOARD_PLAIN		4
+#define BIND_CLIPBOARD_TYPES		5
+
+/* The MIME type of each of those numbers. */
+extern const char *const bind_clipboard_types[BIND_CLIPBOARD_TYPES];
+
+/*
+ * The forms of what is copied or pasted: one item of each type at most, in
+ * the order of the numbers above.  An item's type is the string of
+ * bind_clipboard_types, and its bytes are the holder's, with a NUL after
+ * them that the length does not count (bind_clipboard_data_release lets
+ * them go).  left_out says that a form was longer than the limit and is not
+ * among them.
+ */
+struct bind_clipboard_data {
+	struct browser_clipboard_item items[BIND_CLIPBOARD_TYPES];
+	size_t count;
+	int left_out;
+};
+
+/*
+ * Starts an empty one; adds a copy of a form, in place of one of the same
+ * type (EINVAL: the type is not carried; EFBIG: it is over the limit), from
+ * bytes or from UTF-16 units made UTF-8; finds the form of a type (NULL:
+ * none); and lets them all go.
+ */
+void bind_clipboard_data_init(struct bind_clipboard_data *data);
+int bind_clipboard_data_add(struct bind_clipboard_data *data, const char *type, const void *bytes, size_t length);
+int bind_clipboard_data_add_units(struct bind_clipboard_data *data, const char *type, const uint16_t *units, size_t length);
+const struct browser_clipboard_item *bind_clipboard_data_find(const struct bind_clipboard_data *data, const char *type);
+void bind_clipboard_data_release(struct bind_clipboard_data *data);
 
 /*
  * What a window asks of the program's clipboard (bind_host.clipboard; NULL: there is none).  There is no call that reads
  * it: what is pasted comes with the person's own command (bind_clipboard_fire).  focused tells whether the window's
- * document, or one of a frame in it, has the focus of the program's window.  write puts a text on the clipboard: 0, with
+ * document, or one of a frame in it, has the focus of the program's window.  write puts the forms of data on the clipboard: 0, with
  * the write's number in *id (put there before any answer of the write), or an errno value when it does not begin;
  * bind_clipboard_written gives its answer, maybe before write returns, and forget says that the window waits for it no more.  command carries out a copy, a cut, a
  * select-all, or an editing command a script asked for (*done 0: the command did not run); value is non-NULL for commands
@@ -674,7 +717,7 @@ struct bind_authenticator_calls {
  */
 struct bind_clipboard_calls {
 	int (*focused)(void *context, struct bind_window *window);
-	int (*write)(void *context, struct bind_window *window, const uint16_t *text, size_t length, uint64_t *id);
+	int (*write)(void *context, struct bind_window *window, const struct bind_clipboard_data *data, uint64_t *id);
 	void (*forget)(void *context, uint64_t id);
 	int (*command)(void *context, struct bind_window *window, int command, const struct wb_units *value, int *done);
 	int (*selected)(void *context, struct bind_window *window, int command);
@@ -1659,11 +1702,12 @@ int bind_run_presented_frame(struct bind_window *window, int *ran);
 
 /*
  * Fires the events of a clipboard's command (a BIND_CLIPBOARD_*) for the person (clipboard.c): target is the control the
- * command is for, or NULL (the page's selection, or its body).  text is what is pasted (NULL when there is no text), which
+ * command is for, or NULL (the page's selection, or its body).  data is what is pasted (NULL when there is nothing), which
  * the page can read only in the paste event.  *handled says that nothing is left for the host to do in the control;
- * *written that text holds what the page or its selection puts on the clipboard.
+ * *left has what the page or its selection puts on the clipboard (nothing when it has no forms), and is the caller's to
+ * release.
  */
-int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int command, const struct wb_units *text, struct wb_units *written_text, int *written, int *handled);
+int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int command, const struct bind_clipboard_data *data, struct bind_clipboard_data *left, int *handled);
 
 /*
  * The edits of an editing host and the moves of the caret in it (the prelude's editing.js holds the same numbers).

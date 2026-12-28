@@ -752,7 +752,7 @@ static void view_share_page(struct browser_view *view, struct page *page);
 static int view_authenticator_available(void *context);
 static int view_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void view_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
-static int view_clipboard_write(void *context, struct page *page, int writer, struct bind_window *window, const uint16_t *text, size_t length, uint64_t *id);
+static int view_clipboard_write(void *context, struct page *page, int writer, struct bind_window *window, const struct bind_clipboard_data *data, uint64_t *id);
 static void view_clipboard_gone(void *context, uint64_t id);
 
 /* The page's calls to the program's clipboard. */
@@ -10675,15 +10675,14 @@ view_clipboard_spot(
 	*page_y = pointer.y;
 }
 
-/* Puts a text a page copies on the program's clipboard (page_clipboard_host). */
+/* Puts the forms a page copies on the program's clipboard (page_clipboard_host). */
 static int
 view_clipboard_write(
 	void *context,
 	struct page *page,
 	int writer,
 	struct bind_window *window,
-	const uint16_t *text,
-	size_t length,
+	const struct bind_clipboard_data *data,
 	uint64_t *id)
 {
 	struct browser_view *view;
@@ -10693,7 +10692,9 @@ view_clipboard_write(
 	view = context;
 	if (page != view->page)
 		return EPERM;
-	error = view_clipboard_put(&view->clipboard, view, page, &view->callbacks, writer, window, text, length, id);
+
+	/* The view's clipboard. */
+	error = view_clipboard_put(&view->clipboard, view, page, &view->callbacks, writer, window, data, id);
 	if (error != 0)
 		return error;
 
@@ -10722,29 +10723,38 @@ browser_view_clipboard_answer(
 	const struct browser_clipboard_item *items,
 	size_t count)
 {
-	const struct browser_clipboard_item *plain;
+	struct bind_clipboard_data data;
 	int checked;
 	int windowed;
 	int status;
 
 	/* What the program says: an answer it may not give ends the request too. */
-	checked = view_clipboard_plain(error, items, count, &plain);
+	checked = view_clipboard_accept(error, items, count, &data);
 
 	/* A view of its own threads: the program's thread only queues the answer. */
 	windowed = view_front_window(view);
 	if (windowed) {
-		status = view_front_clipboard_answer(view, id, checked, plain);
+		status = view_front_clipboard_answer(view, id, checked, &data);
 	} else {
 		/* The paste or the cut, drawn with what it changed. */
 		view_page_time_sync(view);
-		status = view_clipboard_answer(&view->clipboard, view, view->page, id, checked, plain);
+		status = view_clipboard_answer(&view->clipboard, view, view->page, id, checked, &data);
 		if (view->page != NULL)
 			view_changed(view);
 	}
 
+	/* The forms were copied by whoever needed them. */
+	bind_clipboard_data_release(&data);
+
 	/* An answer that browser.h does not allow is said, and so is one there was no memory for. */
 	if (checked == EINVAL && error != EINVAL)
 		return EINVAL;
+
+	/* The forms could not be copied. */
+	if (checked == ENOMEM && error != ENOMEM)
+		return ENOMEM;
+
+	/* The answer could not be queued or carried out. */
 	if (status != 0)
 		return ENOMEM;
 

@@ -752,6 +752,9 @@ struct bind_window {
 	struct vm_cell *composition_range;
 	/* The writes of the clipboard the window's scripts wait for (clipboard.c). */
 	struct bind_clipboard_pending *clipboard_writes;
+
+	/* Where clipboardLeave puts what a copy's listener left, while the data of an event ends (NULL otherwise; clipboard.c). */
+	struct bind_clipboard_data *clipboard_left;
 	/* What the script asks of the window's full screen and the view has not taken yet: 0 nothing, 1 go fullscreen, 2 leave it. */
 	int fullscreen_request;
 	/* Whether an enter the view took is not answered yet (the program has not told PAGE or REFUSED). */
@@ -2046,7 +2049,7 @@ void bind_image_bitmap_detach(struct vm_heap *heap, struct bind_image_bitmap *im
 int bind_image_bitmap_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the Media Source Extensions natives (mseAttach, mseAppend, ...) to the object the prelude is given (mse.c). */
 int bind_mse_natives(struct vm_realm *realm, struct vm_object *natives);
-/* Adds the clipboard's natives (setClipboardHook, clipboardWrite, clipboardCommand, clipboardSelected) to the object the prelude is given (clipboard.c). */
+/* Adds the clipboard's natives (setClipboardHook, clipboardWrite, clipboardRefusal, clipboardLeave, clipboardCommand, clipboardSelected) to the object the prelude is given (clipboard.c). */
 int bind_clipboard_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Lets go of the writes of the clipboard a window's scripts wait for, as the window goes: their promises never settle. */
 void bind_clipboard_end(struct bind_window *window);

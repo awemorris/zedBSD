@@ -314,6 +314,17 @@ callback asks (`BROWSER_CLIPBOARD_READ`, `WRITE`, `CANCEL`) and
 [browser.h](../../include/libc/browser/browser.h). Without the callback the
 keys of the clipboard do nothing and scripts are refused.
 
+The types between the engine and its program are `text/html`, `image/png`,
+`image/svg+xml`, `application/x-keiland-web-data` and `text/plain`, the
+richest first. A page's other types travel in the web data, one item of UTF-8
+JSON, `{"event":{type:text},"web":{web type:bytes}}` (either member left out
+when empty): `event` holds what a `copy` or `cut` listener gave with
+`setData`, `web` the web custom formats (`web type/subtype`) of
+`navigator.clipboard.write`, one character U+0000 to U+00FF for each byte. So
+a page cannot give the system's clipboard a type by its own name (the password
+managers' hint, a list of files), and web data that does not read as such is
+passed over. Other browsers' own containers are not read.
+
 The Browser App's callback is
 [shell/clipboard.c](../../userland/desktop/browser/shell/clipboard.c). It
 answers a write from inside the callback with what `kl_window_copy_items`
@@ -329,20 +340,33 @@ that closes, lets its pastes go without an answer.
   neither, the clipboard is read only when the page listens for `paste`. An
   editing host takes it as one edit (one `beforeinput` and one `input`, both
   `insertFromPaste`), each line becoming a paragraph.
+- **What a paste reads**: when the page listens for `paste`, `text/html`,
+  `image/png`, the web data and `text/plain`; with no listener, and for
+  Ctrl+Shift+V, `text/plain` alone. The `DataTransfer` has `text/plain`,
+  `text/html`, the types of the web data's `event` and then the picture as a
+  `File` named `image.png` (`Files` in its types). The HTML is given as it was
+  read, scripts and handlers in it included: a page that puts it into its
+  document filters it. The engine's own paste into a control or an editing
+  host takes the `text/plain` only.
 - **Layers**: [view/clipboard.c](../../userland/desktop/libbrowser/view/clipboard.c)
   has the keys, the requests, the time they may take and the input held
   meanwhile; `page/clipboard.c` the focused document and its text control;
   `bind/clipboard.c` with `bind/prelude/clipboard.js` the events,
   `DataTransfer`, `navigator.clipboard` and `execCommand`.
-- **A script never reads the clipboard by asking.** The text of a paste is
-  asked for only by the person's own paste, and reaches scripts only through
-  the `clipboardData` of that one trusted `paste` event, which is emptied when
-  the dispatch ends. No native function gives the text, `execCommand("paste")`
-  does nothing, and `readText` is refused until there is a way to ask the
-  person.
-- **A script writes** (`writeText`, `execCommand("copy")` and `"cut"`) only
-  with the person's activation and the focus, and not from a frame of another
-  origin's agent or a sandboxed opaque one.
+- **A script never reads the clipboard by asking.** What is pasted is asked
+  for only by the person's own paste, and reaches scripts only through the
+  `clipboardData` of that one trusted `paste` event, which is emptied when the
+  dispatch ends. No native function gives the clipboard's contents,
+  `execCommand("paste")` does nothing, and `read` and `readText` are refused
+  until there is a way to ask the person.
+- **A script writes** (`write`, `writeText`, `execCommand("copy")` and
+  `"cut"`) only with the person's activation and the focus, and not from a
+  frame of another origin's agent or a sandboxed opaque one. `write` takes one
+  `ClipboardItem` of `text/plain`, `text/html`, `image/png`, `image/svg+xml`
+  and web custom formats; it looks at the permission when it is called, and
+  writes once all the values are there (a Blob has to be of its type and a PNG
+  has to decode; its bytes are written as they are). A document that is not
+  in a secure context has no `ClipboardItem` and no `navigator.clipboard`.
 - **The title bar's field keeps the window's menu.** While a field of the
   window's title bar is edited (the location), a Cut, Copy or Paste of the
   window's menu (or of its shortcut) is not sent to the window: its program
@@ -362,7 +386,9 @@ that closes, lets its pastes go without an answer.
   does not reach another's, and a press on something that has moved away goes
   nowhere. All that is held shares one wait of two seconds, after which the
   paste is given up. A cut leaves its field only once the program has it.
-- **Limits**: 16 MiB of UTF-8 each way, whole or not at all; 1024 inputs held.
+- **Limits**: 16 MiB for each form, whole or not at all (a `copy` leaves a
+  longer one out, and writes nothing when that is its text; `write` and
+  `writeText` are refused, a read with one is `EFBIG`); 1024 inputs held.
 - What is copied or pasted, and how long it is, is never written to a log, a
   trace or the statistics.
 
