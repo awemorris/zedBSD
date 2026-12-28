@@ -9150,12 +9150,10 @@ page_update_styles(
 	    page->styled_visits == page->visits_generation && pending)
 		return 0;
 
-	/* Whether a sheet arrived, or the document's own set of sheets may have changed. */
-	sheets_changed = 0;
-	if (page->styled_sheets != page->sheets_generation)
-		sheets_changed = 1;
-	else if (dom_change_needs_every_sheet(page->document))
-		sheets_changed = 1;
+	/* Whether a sheet arrived, or else whether the document's own set of sheets may have changed. */
+	sheets_changed = 1;
+	if (page->styled_sheets == page->sheets_generation)
+		sheets_changed = dom_change_needs_every_sheet(page->document);
 
 	/*
 	 * A kept engine is brought up to the sheets as they are now; when only shadow trees' sets of sheets changed, theirs
@@ -9232,6 +9230,7 @@ page_styles_again(
 	size_t styles;
 	unsigned refused;
 	int anew;
+	int watching;
 	int same;
 	int error;
 
@@ -9263,7 +9262,8 @@ page_styles_again(
 
 	/* Makes the kept styles the differing sheets may reach old (also after a failed add, which must be closed too). */
 	*asks = css_engine_sheets_end(page->css, &retired, &styles);
-	if (wb_watch_on())
+	watching = wb_watch_on();
+	if (watching)
 		wb_watch_line("page sheets at=%lld why=%s asks=%x retired=%llu of=%llu", (long long)started, why, *asks, (unsigned long long)retired, (unsigned long long)styles);
 
 	/* A rule that registers a property, orders layers or names a place to try reaches further than the engine can take in. */
@@ -9315,6 +9315,7 @@ page_sheets_anew(
 {
 	static int anew = -1;
 	const char *value;
+	int differs;
 	int made;
 
 	/* Read once (a race writes the same value). */
@@ -9323,8 +9324,11 @@ page_sheets_anew(
 		return made;
 	made = 0;
 	value = getenv("BROWSER_SHEETS");
-	if (value != NULL && strcmp(value, "anew") == 0)
-		made = 1;
+	if (value != NULL) {
+		differs = strcmp(value, "anew");
+		if (differs == 0)
+			made = 1;
+	}
 	portable_atomic_store(&anew, made, PORTABLE_RELAXED);
 
 	/* Succeeded: what was asked. */
