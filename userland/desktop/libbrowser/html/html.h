@@ -203,6 +203,8 @@ struct dom_element *html_parser_fragment_root(const struct html_parser *parser);
 void html_parser_set_script_hook(struct html_parser *parser, html_script_hook hook, void *context);
 void html_parser_set_image_hook(struct html_parser *parser, html_image_hook hook, void *context);
 void html_parser_set_meta_hook(struct html_parser *parser, html_meta_hook hook, void *context);
+/* Marks the input as markup the browser made itself, whose own style attributes no policy is asked about. */
+void html_parser_set_own_markup(struct html_parser *parser);
 void html_parser_set_shadow_roots(struct html_parser *parser, int allow);
 /* Marks the parser's whole input as written by scripts (a document.open stream), so that no script's text has a place in a source. */
 void html_parser_set_written(struct html_parser *parser);

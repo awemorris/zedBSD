@@ -1377,6 +1377,10 @@ markup_parse_xml(
 		}
 	}
 
+	/* The XML parser asks no policy, so the fragment's style attributes are asked while it is held. */
+	if (status == 0)
+		status = bind_csp_styles_made(made);
+
 	/* Releases temporary roots before returning. */
 	while (registered != 0) {
 		registered--;

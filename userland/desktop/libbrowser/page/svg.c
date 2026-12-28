@@ -710,6 +710,7 @@ static const char *const svg_box_properties[] = {
 };
 
 static const char *svg_attribute(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
+static const char *svg_style_text(const struct dom_element *element, struct wb_buffer *buffer);
 static int svg_name_is(const struct dom_element *element, const char *name);
 static int svg_same_name(const struct vm_string *string, const char *name);
 static int svg_number(const char **cursor, float *value);
@@ -5377,6 +5378,35 @@ svg_attribute(
 	return NULL;
 }
 
+/*
+ * Reads the text of an element's style declarations as UTF-8 in the buffer
+ * (NULL for none): what a policy's refusal or a script's own change of them
+ * kept apart from the style attribute, or else the attribute's value.
+ */
+static const char *
+svg_style_text(
+	const struct dom_element *element,
+	struct wb_buffer *buffer)
+{
+	const struct vm_string *declarations;
+	const char *text;
+	int error;
+
+	/* The declarations the element has. */
+	declarations = dom_element_style_text(element);
+	if (declarations == NULL)
+		return NULL;
+
+	/* The string's characters. */
+	error = vm_string_to_utf8(declarations, buffer);
+	if (error != 0)
+		return NULL;
+
+	/* Succeeded: the text. */
+	text = wb_buffer_string(buffer);
+	return text;
+}
+
 /* Compares a string with an ASCII name ignoring case. */
 static int
 svg_same_name(
@@ -6332,7 +6362,7 @@ svg_style_read(
 
 	/* The style attribute's declarations override. */
 	wb_buffer_init(&buffer);
-	text = svg_attribute(element, "style", &buffer);
+	text = svg_style_text(element, &buffer);
 	if (text == NULL) {
 		wb_buffer_release(&buffer);
 		return;
@@ -8702,10 +8732,10 @@ page_svg_markup_digest(
 		if (same)
 			continue;
 
-		/* The style attribute's, but for its box's. */
+		/* The style attribute's declarations in effect, but for its box's. */
 		same = svg_same_name(svg->attributes[index].name, "style");
 		if (same) {
-			hash = svg_hash_root_style(hash, svg->attributes[index].value);
+			hash = svg_hash_root_style(hash, dom_element_style_text(svg));
 			continue;
 		}
 
@@ -8909,8 +8939,10 @@ svg_hash_markup(
 	const struct dom_element *element;
 	const struct dom_character_data *data;
 	const struct dom_node *child;
+	const struct vm_string *value;
 	size_t index;
 	int type;
+	int styled;
 
 	/* The kind of node; a comment is never drawn. */
 	type = (int)node->type;
@@ -8935,7 +8967,15 @@ svg_hash_markup(
 	for (index = 0; index < element->attribute_count; index++) {
 		hash = svg_hash_bytes(hash, &element->attributes[index].ns, sizeof(element->attributes[index].ns));
 		hash = svg_hash_string(hash, element->attributes[index].name);
-		hash = svg_hash_string(hash, element->attributes[index].value);
+
+		/* The style attribute draws by the declarations in effect, which a policy may keep apart from its text. */
+		value = element->attributes[index].value;
+		styled = 0;
+		if (element->attributes[index].ns == DOM_NS_NONE)
+			styled = svg_same_name(element->attributes[index].name, "style");
+		if (styled)
+			value = dom_element_style_text(element);
+		hash = svg_hash_string(hash, value);
 	}
 	if (depth > SVG_DEPTH)
 		return hash;
@@ -11484,7 +11524,7 @@ svg_style_declaration(
 
 	/* The attribute's text. */
 	wb_buffer_init(&declarations);
-	cursor = svg_attribute(element, "style", &declarations);
+	cursor = svg_style_text(element, &declarations);
 	if (cursor == NULL) {
 		wb_buffer_release(&declarations);
 		return NULL;
@@ -14410,7 +14450,7 @@ svg_overflow_clips(
 	value = NULL;
 	clips = -1;
 	wb_buffer_init(&buffer);
-	text = svg_attribute(element, "style", &buffer);
+	text = svg_style_text(element, &buffer);
 	while (text != NULL && (text = strstr(text, "overflow")) != NULL) {
 		text += 8;
 		while (*text == ' ')

@@ -1166,6 +1166,13 @@ struct dom_document {
 	/* Ordinary attribute commits lend snapshots until this hook roots them before allocating. */
 	int (*attribute_changed)(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 	/*
+	 * Asks the content security policy of a document whether an element's style attribute may give it declarations:
+	 * *admitted is 0 when it is refused.  NULL says the document is under no policy, which is the only flag there is.
+	 * The binding installs it once its window holds a policy.  It may make VM cells and queues what it tells of a
+	 * violation, but runs no script.
+	 */
+	int (*style_admitted)(struct dom_document *document, struct dom_element *element, const struct vm_string *text, int *admitted);
+	/*
 	 * Told of a slot whose assigned nodes changed (the DOM standard's signal a slot change); NULL: nobody.  It is
 	 * called in the middle of a change of the tree: it may not allocate a VM cell, collect, run a script or change a tree.
 	 */
@@ -1275,6 +1282,10 @@ struct dom_node *dom_fragment_create(struct dom_document *document);
 struct dom_node *dom_template_content_create(struct dom_element *host);
 struct dom_document *dom_template_owner(struct dom_document *document);
 void dom_document_hooks_follow(struct dom_document *document);
+
+/* The style attribute of an element the parser made is asked of the document's policy, and the declarations an element has are read. */
+int dom_element_style_made(struct dom_element *element);
+const struct vm_string *dom_element_style_text(const struct dom_element *element);
 struct dom_element *dom_fragment_host(const struct dom_node *node);
 
 /* The bits of a node's change (change.c): STYLE is the node's own style, SUBTREE its descendants' as well. */

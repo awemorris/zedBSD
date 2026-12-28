@@ -1,0 +1,132 @@
+1 parser html: len=1 decl=color: rgb(1, 0, 1); attr=color:rgb(1, 0, 1) comp=rgb(1, 0, 1)/rgb(0, 0, 0)
+10 setAttribute detached: len=1 decl=color: rgb(10, 0, 1); attr=color:rgb(10, 0, 1)
+10 then append: len=1 decl=color: rgb(10, 0, 1); attr=color:rgb(10, 0, 1) comp=rgb(10, 0, 1)/rgb(0, 0, 0)
+11 setAttributeNS: len=1 decl=color: rgb(11, 0, 1); attr=color:rgb(11, 0, 1) comp=rgb(11, 0, 1)/rgb(0, 0, 0)
+12 setAttributeNode: len=1 decl=color: rgb(12, 0, 1); attr=color:rgb(12, 0, 1) comp=rgb(12, 0, 1)/rgb(0, 0, 0)
+12b attr.value: len=1 decl=color: rgb(12, 0, 2); attr=color:rgb(12, 0, 2) comp=rgb(12, 0, 2)/rgb(0, 0, 0)
+12c nodeValue: len=1 decl=color: rgb(12, 0, 3); attr=color:rgb(12, 0, 3) comp=rgb(12, 0, 3)/rgb(0, 0, 0)
+12d textContent: len=1 decl=color: rgb(12, 0, 4); attr=color:rgb(12, 0, 4) comp=rgb(12, 0, 4)/rgb(0, 0, 0)
+15 svg setAttribute: len=1 decl=fill: rgb(15, 0, 1); attr=fill:rgb(15, 0, 1) comp=rgb(0, 0, 0)/rgb(15, 0, 1)
+16 math setAttribute: len=1 decl=color: rgb(16, 0, 1); attr=color:rgb(16, 0, 1) comp=rgb(16, 0, 1)/rgb(0, 0, 0)
+17 0
+18 xml rgb(18, 0, 1)
+19 observer n=1 old=color:rgb(19, 0, 1) now=color:rgb(19, 0, 2)
+2 parser svg: len=1 decl=fill: rgb(2, 0, 1); attr=fill:rgb(2, 0, 1) comp=rgb(0, 0, 0)/rgb(2, 0, 1)
+20 innerHTML: len=1 decl=color: rgb(20, 0, 1); attr=color:rgb(20, 0, 1) comp=rgb(20, 0, 1)/rgb(0, 0, 0)
+20b insertAdjacentHTML: len=1 decl=color: rgb(20, 0, 2); attr=color:rgb(20, 0, 2) comp=rgb(20, 0, 2)/rgb(0, 0, 0)
+20c outerHTML: len=1 decl=color: rgb(20, 0, 3); attr=color:rgb(20, 0, 3) comp=rgb(20, 0, 3)/rgb(0, 0, 0)
+20d after: len=1 decl=color: rgb(20, 0, 4); attr=color:rgb(20, 0, 4) comp=rgb(20, 0, 4)/rgb(0, 0, 0)
+20d ctxfrag before: len=1 decl=color: rgb(20, 0, 4); attr=color:rgb(20, 0, 4)
+20e after: len=1 decl=color: rgb(20, 0, 5); attr=color:rgb(20, 0, 5) comp=rgb(20, 0, 5)/rgb(0, 0, 0)
+20e detached innerHTML: len=1 decl=color: rgb(20, 0, 5); attr=color:rgb(20, 0, 5)
+20f innerHTML svg: len=1 decl=fill: rgb(20, 0, 6); attr=fill:rgb(20, 0, 6) comp=rgb(0, 0, 0)/rgb(20, 0, 6)
+20g setHTMLUnsafe: len=1 decl=color: rgb(20, 0, 7); attr=color:rgb(20, 0, 7) comp=rgb(20, 0, 7)/rgb(0, 0, 0)
+27 shadow innerHTML: len=1 decl=color: rgb(27, 0, 1); attr=color:rgb(27, 0, 1) comp=rgb(27, 0, 1)/rgb(0, 0, 0)
+28 decl shadow: len=1 decl=color: rgb(28, 0, 1); attr=color:rgb(28, 0, 1) comp=rgb(28, 0, 1)/rgb(0, 0, 0)
+2b comp rgb(2, 0, 2)
+2b stop: len=1 decl=stop-color: rgb(2, 0, 2); attr=stop-color:rgb(2, 0, 2) comp=rgb(0, 0, 0)/rgb(0, 0, 0)
+3 math: len=1 decl=color: rgb(3, 0, 1); attr=color:rgb(3, 0, 1) comp=rgb(3, 0, 1)/rgb(0, 0, 0)
+30 importNode appended: len=1 decl=color: rgb(30, 0, 1); attr=color:rgb(30, 0, 1) comp=rgb(30, 0, 1)/rgb(0, 0, 0)
+30 importNode: len=1 decl=color: rgb(30, 0, 1); attr=color:rgb(30, 0, 1)
+30 in template: len=1 decl=color: rgb(30, 0, 1); attr=color:rgb(30, 0, 1)
+30b clone appended: len=1 decl=color: rgb(31, 0, 1); attr=color:rgb(31, 0, 1) comp=rgb(31, 0, 1)/rgb(0, 0, 0)
+30c content appended: len=1 decl=color: rgb(31, 0, 1); attr=color:rgb(31, 0, 1) comp=rgb(31, 0, 1)/rgb(0, 0, 0)
+32 appended: len=1 decl=color: rgb(32, 0, 1); attr=color:rgb(32, 0, 1) comp=rgb(32, 0, 1)/rgb(0, 0, 0)
+32 template.innerHTML: len=1 decl=color: rgb(32, 0, 1); attr=color:rgb(32, 0, 1)
+33 appended: len=1 decl=color: rgb(33, 0, 1); attr=color:rgb(33, 0, 1) comp=rgb(33, 0, 1)/rgb(0, 0, 0)
+33 setAttribute in template doc: len=1 decl=color: rgb(33, 0, 1); attr=color:rgb(33, 0, 1)
+4 second body rgb(4, 0, 1) background-color:rgb(4, 0, 1)
+40 adopt, not read before: len=1 decl=color: rgb(40, 0, 1); attr=color:rgb(40, 0, 1)
+40 appended: len=1 decl=color: rgb(40, 0, 1); attr=color:rgb(40, 0, 1) comp=rgb(40, 0, 1)/rgb(0, 0, 0)
+40b append (read before): len=1 decl=color: rgb(40, 0, 2); attr=color:rgb(40, 0, 2) comp=rgb(40, 0, 2)/rgb(0, 0, 0)
+40b in inert doc: len=1 decl=color: rgb(40, 0, 2); attr=color:rgb(40, 0, 2)
+40c import: len=1 decl=color: rgb(40, 0, 3); attr=color:rgb(40, 0, 3) comp=rgb(40, 0, 3)/rgb(0, 0, 0)
+40d cssom in inert: len=2 decl=color: rgb(40, 0, 6); top: 1px; attr=color: rgb(40, 0, 6); top: 1px; comp=rgb(40, 0, 6)/rgb(0, 0, 0)
+41 createHTMLDocument innerHTML: len=1 decl=color: rgb(41, 0, 1); attr=color:rgb(41, 0, 1) comp=rgb(41, 0, 1)/rgb(0, 0, 0)
+41b setAttribute in inert: len=1 decl=color: rgb(41, 0, 2); attr=color:rgb(41, 0, 2) comp=rgb(41, 0, 2)/rgb(0, 0, 0)
+42 xml: len=1 decl=color: rgb(42, 0, 1); attr=color:rgb(42, 0, 1) comp=rgb(42, 0, 1)/rgb(0, 0, 0)
+5 b0: len=1 decl=color: rgb(5, 0, 1); attr=color:rgb(5, 0, 1) comp=rgb(5, 0, 1)/rgb(0, 0, 0)
+5 b1: len=1 decl=color: rgb(5, 0, 1); attr=color:rgb(5, 0, 1) comp=rgb(5, 0, 1)/rgb(0, 0, 0)
+5 b: len=1 decl=color: rgb(5, 0, 1); attr=color:rgb(5, 0, 1) comp=rgb(5, 0, 1)/rgb(0, 0, 0)
+60 clone detached: len=1 decl=color: rgb(60, 0, 1); attr=color:rgb(60, 0, 1)
+60 clone: len=1 decl=color: rgb(60, 0, 1); attr=color:rgb(60, 0, 1) comp=rgb(60, 0, 1)/rgb(0, 0, 0)
+60 source: len=1 decl=color: rgb(60, 0, 1); attr=color:rgb(60, 0, 1) comp=rgb(60, 0, 1)/rgb(0, 0, 0)
+60b second clone: len=1 decl=color: rgb(60, 0, 1); attr=color:rgb(60, 0, 1)
+61 clone of cssom: len=1 decl=color: rgb(61, 0, 1); attr=color: rgb(61, 0, 1);
+62 cloneContents: len=1 decl=color: rgb(62, 0, 1); attr=color:rgb(62, 0, 1)
+62b extract: len=1 decl=color: rgb(62, 0, 1); attr=color:rgb(62, 0, 1)
+70 cssom then refused: len=1 decl=color: rgb(70, 0, 2); attr=color:rgb(70, 0, 2) comp=rgb(70, 0, 2)/rgb(0, 0, 0)
+70b then cssom: len=2 decl=color: rgb(70, 0, 2); top: 1px; attr=color: rgb(70, 0, 2); top: 1px; comp=rgb(70, 0, 2)/rgb(0, 0, 0)
+71 refused then cssom: len=2 decl=color: rgb(71, 0, 1); top: 1px; attr=color: rgb(71, 0, 1); top: 1px; comp=rgb(71, 0, 1)/rgb(0, 0, 0)
+72 removed: len=0 decl= attr=null comp=rgb(0, 0, 0)/rgb(0, 0, 0)
+73 empty, twice same: len=1 decl=color: rgb(73, 0, 1); attr=color:rgb(73, 0, 1) comp=rgb(73, 0, 1)/rgb(0, 0, 0)
+74 style=: len=1 decl=color: rgb(74, 0, 1); attr=color: rgb(74, 0, 1); comp=rgb(74, 0, 1)/rgb(0, 0, 0)
+75 same text as cssom: len=1 decl=color: rgb(75, 0, 1); attr=color: rgb(75, 0, 1); comp=rgb(75, 0, 1)/rgb(0, 0, 0)
+76 toggle: len=0 decl= attr= comp=rgb(0, 0, 0)/rgb(0, 0, 0)
+80 blank iframe: len=1 decl=color: rgb(80, 0, 1); attr=color:rgb(80, 0, 1) comp=rgb(80, 0, 1)/rgb(0, 0, 0)
+80b moved from blank iframe: len=1 decl=color: rgb(80, 0, 2); attr=color:rgb(80, 0, 2) comp=rgb(80, 0, 2)/rgb(0, 0, 0)
+81 in open frame: len=1 decl=color: rgb(81, 0, 1); attr=color:rgb(81, 0, 1) comp=rgb(81, 0, 1)/rgb(0, 0, 0)
+81 moved here, not reset: len=1 decl=color: rgb(81, 0, 1); attr=color:rgb(81, 0, 1) comp=rgb(81, 0, 1)/rgb(0, 0, 0)
+81b made there: len=1 decl=color: rgb(81, 0, 2); attr=color:rgb(81, 0, 2) comp=rgb(81, 0, 2)/rgb(0, 0, 0)
+82 refused here, moved to open frame: len=1 decl=color: rgb(82, 0, 1); attr=color:rgb(82, 0, 1) comp=rgb(82, 0, 1)/rgb(0, 0, 0)
+82b import there: len=1 decl=color: rgb(82, 0, 1); attr=color:rgb(82, 0, 1)
+83 srcdoc: len=1 decl=color: rgb(83, 0, 1); attr=color:rgb(83, 0, 1) comp=rgb(83, 0, 1)/rgb(0, 0, 0)
+90 document.write: len=1 decl=color: rgb(90, 0, 1); attr=color:rgb(90, 0, 1) comp=rgb(90, 0, 1)/rgb(0, 0, 0)
+91 reaction changes: len=2 decl=color: rgb(91, 0, 2); top: 1px; attr=color: rgb(91, 0, 2); top: 1px; comp=rgb(91, 0, 2)/rgb(0, 0, 0)
+92 reaction sets again: len=1 decl=color: rgb(92, 0, 3); attr=color:rgb(92, 0, 3) comp=rgb(92, 0, 3)/rgb(0, 0, 0)
+93 parsed declarative shadow: len=1 decl=color: rgb(93, 0, 1); attr=color:rgb(93, 0, 1)
+--viol
+IN80 color:rgb(80, 0, 1)
+IN80 color:rgb(80, 0, 2)
+background-color:rgb(4, 0, 1)|BODY|report|style-src-attr|inline
+color:rgb(1, 0, 1)|p1|report|style-src-attr|inline
+color:rgb(10, 0, 1)|a10|report|style-src-attr|inline
+color:rgb(11, 0, 1)|a11|report|style-src-attr|inline
+color:rgb(12, 0, 1)|a12|report|style-src-attr|inline
+color:rgb(12, 0, 2)|a12|report|style-src-attr|inline
+color:rgb(12, 0, 3)|a12|report|style-src-attr|inline
+color:rgb(12, 0, 4)|a12|report|style-src-attr|inline
+color:rgb(16, 0, 1)|a16|report|style-src-attr|inline
+color:rgb(18, 0, 1)|a18|report|style-src-attr|inline
+color:rgb(19, 0, 1)|a19|report|style-src-attr|inline
+color:rgb(19, 0, 2)|a19|report|style-src-attr|inline
+color:rgb(20, 0, 1)|#document|report|style-src-attr|inline
+color:rgb(20, 0, 2)|#document|report|style-src-attr|inline
+color:rgb(20, 0, 3)|#document|report|style-src-attr|inline
+color:rgb(20, 0, 4)|#document|report|style-src-attr|inline
+color:rgb(20, 0, 5)|#document|report|style-src-attr|inline
+color:rgb(20, 0, 7)|I|report|style-src-attr|inline
+color:rgb(27, 0, 1)|h27|report|style-src-attr|inline
+color:rgb(28, 0, 1)|host|report|style-src-attr|inline
+color:rgb(3, 0, 1)|p3|report|style-src-attr|inline
+color:rgb(30, 0, 1)|p30|report|style-src-attr|inline
+color:rgb(31, 0, 1)|p31|report|style-src-attr|inline
+color:rgb(32, 0, 1)|I|report|style-src-attr|inline
+color:rgb(33, 0, 1)|I|report|style-src-attr|inline
+color:rgb(40, 0, 1)|P|report|style-src-attr|inline
+color:rgb(40, 0, 2)|P|report|style-src-attr|inline
+color:rgb(40, 0, 3)|#document|report|style-src-attr|inline
+color:rgb(40, 0, 6)|P|report|style-src-attr|inline
+color:rgb(41, 0, 1)|P|report|style-src-attr|inline
+color:rgb(41, 0, 2)|P|report|style-src-attr|inline
+color:rgb(42, 0, 1)|P|report|style-src-attr|inline
+color:rgb(5, 0, 1)|p5|report|style-src-attr|inline
+color:rgb(5, 0, 1)|p5|report|style-src-attr|inline
+color:rgb(60, 0, 1)|a60|report|style-src-attr|inline
+color:rgb(62, 0, 1)|B|report|style-src-attr|inline
+color:rgb(70, 0, 2)|a70|report|style-src-attr|inline
+color:rgb(71, 0, 1)|a71|report|style-src-attr|inline
+color:rgb(72, 0, 2)|a72|report|style-src-attr|inline
+color:rgb(73, 0, 1)|a73|report|style-src-attr|inline
+color:rgb(82, 0, 1)|#document|report|style-src-attr|inline
+color:rgb(90, 0, 1)|p90|report|style-src-attr|inline
+color:rgb(91, 0, 2)|a91|report|style-src-attr|inline
+color:rgb(92, 0, 2)|a92|report|style-src-attr|inline
+color:rgb(92, 0, 3)|a92|report|style-src-attr|inline
+color:rgb(93, 0, 1)|#document|report|style-src-attr|inline
+fill:rgb(15, 0, 1)|a15|report|style-src-attr|inline
+fill:rgb(2, 0, 1)|p2|report|style-src-attr|inline
+fill:rgb(20, 0, 6)|#document|report|style-src-attr|inline
+stop-color:rgb(2, 0, 2)|p2b|report|style-src-attr|inline
+|a73|report|style-src-attr|inline
+|a76|report|style-src-attr|inline
