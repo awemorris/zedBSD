@@ -24,7 +24,7 @@
     var UINT8 = Uint8Array, CHAR_CODE_AT = UNCURRY(String.prototype.charCodeAt);
     function nodeGet(name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, name).get); }
     function elementGet(name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, name).get); }
-    var NODE_FIRST = nodeGet('firstChild'), NODE_NEXT = nodeGet('nextSibling'), NODE_TEXT = nodeGet('textContent');
+    var NODE_FIRST = nodeGet('firstChild'), NODE_NEXT = nodeGet('nextSibling');
     var NODE_INSERT = UNCURRY(g.Node.prototype.insertBefore), NODE_REMOVE = UNCURRY(g.Node.prototype.removeChild);
     var LOCAL_NAME = elementGet('localName'), INNER_HTML = elementGet('innerHTML');
     var ATTRIBUTE_NAMES = UNCURRY(g.Element.prototype.getAttributeNames), GET_ATTRIBUTE = UNCURRY(g.Element.prototype.getAttribute);
@@ -340,22 +340,14 @@
     // The SVG elements that set another element's attribute over time: one that sets a link's URL goes.
     var SETTERS = { __proto__: null, animate: 1, animatemotion: 1, animatetransform: 1, set: 1 };
     // The elements whose content a parse reads as text: inside math or svg, one whose text holds "<" goes, for another parse may read
-    // it as elements.
+    // it as elements.  A comment inside math or svg goes too, for such an element may end inside it.
     var TEXT_ELEMENTS = { __proto__: null, style: 1, xmp: 1, noembed: 1, noframes: 1, iframe: 1 };
     // The elements whose parse drops a newline at their start.
     var NEWLINE_DROPPERS = { __proto__: null, pre: 1, listing: 1, textarea: 1 };
+    // The elements whose content is math or svg.
+    var FOREIGN = { __proto__: null, math: 1, svg: 1 };
     // How many more times what was cleaned is parsed and cleaned again, at most, for it to stay as it is.
     var CLEAN_PASSES = 8;
-    // The node after node in the tree of root, past node's own children.
-    function following(node, root) {
-      var next;
-      while (node !== root) {
-        next = NODE_NEXT(node);
-        if (next !== null) return next;
-        node = NODE_PARENT(node);
-      }
-      return null;
-    }
     // An attribute's value without its spaces and controls (the URL parser passes over them), in lower case.
     function packed(value) {
       var text = '', i;
@@ -373,20 +365,18 @@
       }
       return false;
     }
-    // Whether an element is inside math or svg, within root.
-    function inForeign(node, root) {
-      var name;
-      for (node = NODE_PARENT(node); node !== null && node !== root; node = NODE_PARENT(node)) {
-        name = STRING_TO_LOWER_CASE(LOCAL_NAME(node));
-        if (name === 'math' || name === 'svg') return true;
-      }
+    // Whether a text of an element's own, not of an element inside it, holds "<".
+    function holdsLess(element) {
+      var node;
+      for (node = NODE_FIRST(element); node !== null; node = NODE_NEXT(node))
+        if (NODE_KIND(node) === 3 && STRING_INDEX_OF(TEXT_DATA(node), '<') >= 0) return true;
       return false;
     }
-    // Whether an element goes with what it holds.
-    function goes(element, name, root) {
+    // Whether an element goes with what it holds; foreign tells whether it is inside math or svg.
+    function goes(element, name, foreign) {
       if (DROPPED[name] === 1) return true;
       if (SETTERS[name] === 1) return setsLink(element);
-      return TEXT_ELEMENTS[name] === 1 && STRING_INDEX_OF(NODE_TEXT(element), '<') >= 0 && inForeign(element, root);
+      return foreign && TEXT_ELEMENTS[name] === 1 && holdsLess(element);
     }
     function cleanAttributes(element, name) {
       var names = ATTRIBUTE_NAMES(element), attribute, i;
@@ -403,25 +393,44 @@
     }
     // What the body of the text's document holds, cleaned and written again.
     function cleanOnce(text) {
-      var made = native.parseDocument(text, 'text/html', false), body, node, next, child, name;
+      var made = native.parseDocument(text, 'text/html', false), body, node, next, child, name, comment;
+      // How many math and svg elements the walk is inside, counted as it enters and leaves them.
+      var foreign = 0;
+      // The node after node in the body, past node's own children.
+      function following(node) {
+        var next;
+        while (node !== body) {
+          next = NODE_NEXT(node);
+          if (next !== null) return next;
+          node = NODE_PARENT(node);
+          if (node !== body && FOREIGN[STRING_TO_LOWER_CASE(LOCAL_NAME(node))] === 1) foreign--;
+        }
+        return null;
+      }
       body = made === null ? null : DOCUMENT_BODY(made);
       if (body === null) return '';
       for (node = NODE_FIRST(body); node !== null; node = next) {
-        if (NODE_KIND(node) !== 1) { next = following(node, body); continue; }
+        if (NODE_KIND(node) !== 1) {
+          comment = foreign > 0 && NODE_KIND(node) === 8;
+          next = following(node);
+          if (comment) NODE_REMOVE(NODE_PARENT(node), node);
+          continue;
+        }
         name = STRING_TO_LOWER_CASE(LOCAL_NAME(node));
-        if (goes(node, name, body)) {
-          next = following(node, body);
+        if (goes(node, name, foreign > 0)) {
+          next = following(node);
           NODE_REMOVE(NODE_PARENT(node), node);
         } else if (name === 'form') {
           next = NODE_FIRST(node);
-          if (next === null) next = following(node, body);
+          if (next === null) next = following(node);
           while ((child = NODE_FIRST(node)) !== null) NODE_INSERT(NODE_PARENT(node), child, node);
           NODE_REMOVE(NODE_PARENT(node), node);
         } else {
           cleanAttributes(node, name);
           if (NEWLINE_DROPPERS[name] === 1) keepNewline(node);
           next = NODE_FIRST(node);
-          if (next === null) next = following(node, body);
+          if (next === null) next = following(node);
+          else if (FOREIGN[name] === 1) foreign++;
         }
       }
       return INNER_HTML(body);

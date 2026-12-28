@@ -33,6 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Settle duration in milliseconds and buffer capacities. */
@@ -303,9 +304,16 @@ static const char cleaned_page_html[] =
 	" if(all[i].localName==='script')list.push('script');a=all[i].attributes;for(j=0;j<a.length;j++){"
 	"  v=a[j].value.replace(/[\\u0000-\\u0020]/g,'').toLowerCase();"
 	"  if(/^on/i.test(a[j].name)||v.indexOf('javascript:')===0)list.push(all[i].localName+' '+a[j].name);}}return list.join();}"
+	"function left(s){var w=['<table></table>','<table><tbody></tbody></table>','<table><tr></tr></table>'],n=['table','tbody','tr'],i,d,h,f,list=[];"
+	" other.body.innerHTML=s;f=found(other.body);if(f)list.push(f);"
+	" for(i=0;i<w.length;i++){d=other.createElement('div');d.innerHTML=w[i];h=d.querySelector(n[i]);h.innerHTML=s;f=found(h);if(f)list.push(n[i]+': '+f);}"
+	" return list.join();}"
 	"addEventListener('keydown',function(e){if(e.key!=='1')return;e.preventDefault();"
 	" T('html',function(){return navigator.clipboard.read().then(function(a){return a[0].getType('text/html');})"
-	"  .then(function(b){return b.text();}).then(function(s){other.body.innerHTML=s;L('left','['+found(other.body)+']');L('pre',s);return 'read';});});},true);"
+	"  .then(function(b){return b.text();}).then(function(s){L('left','['+left(s)+']');L('pre',s);return 'read';});});},true);"
+	"addEventListener('keydown',function(e){if(e.key!=='2')return;e.preventDefault();"
+	" T('long',function(){return navigator.clipboard.read().then(function(a){return a[0].getType('text/html');})"
+	"  .then(function(b){return 'read '+(b.size>0);});});},true);"
 	"</script></body></html>";
 
 /* HTML whose elements or attributes could run, some only once it is parsed again. */
@@ -319,7 +327,10 @@ static const char *const risky_html[] = {
 	"<math><mtext><form><malignmark><noframes></math><img src onerror=f()></noframes></malignmark></form></mtext></math>",
 	"<form><math><mtext></form><form><mglyph><style></math><img src onerror=f()></style></mglyph></form></mtext></math>",
 	"<svg></p><style><a id=\"</style><img src=1 onerror=f()>\">",
-	"<noembed><img title=\"</noembed><img src onerror=f()>\"></noembed>"
+	"<noembed><img title=\"</noembed><img src onerror=f()>\"></noembed>",
+	"<math><mo><table><caption></caption></table><mglyph><xmp><!--</xmp><img src=x onerror=f()>--></xmp></mglyph></mo></math>",
+	"<math><mo><table><tr><td></td></tr></table><mglyph><style><!--</style><img src=x onerror=f()>--></style></mglyph></mo></math>",
+	"<math><mo><table><tr><td></td></tr></table><mglyph><noembed><!--</noembed><img src=x onerror=f()>--></noembed></mglyph></mo></math>"
 };
 
 /* The page of the view of its own threads. */
@@ -369,6 +380,7 @@ static void test_read_forms(const char *dir, void *stack_base);
 static void test_read_waits(const char *dir, void *stack_base);
 static void test_read_frames(const char *dir, void *stack_base);
 static void test_read_policy(const char *dir, void *stack_base);
+static double read_long(struct browser_view *view, const char *open, const char *fill, const char *tail, size_t depth);
 static void test_read_threads(const char *dir, void *stack_base);
 static void test_read_leaving(const char *dir, void *stack_base, int threaded);
 static void test_read_cleaned(const char *dir, void *stack_base);
@@ -1963,6 +1975,8 @@ test_read_cleaned(
 {
 	static const char pre[] = "<pre>\n\ncode</pre>";
 	struct browser_view *view;
+	double plain;
+	double deep;
 	char label[32];
 	size_t index;
 
@@ -1988,5 +2002,68 @@ test_read_cleaned(
 	offer("text/html", pre);
 	key_step(view, "1", "Digit1");
 	expect_line("cleaned-pre", "pre <pre>\n\ncode</pre>");
+
+	/* Text elements deep inside take about the time of the same tree without them. */
+	plain = read_long(view, "<div>", "<style>x</style>", "", 1500);
+	expect_line("cleaned-long-plain", "long OK read true");
+	deep = read_long(view, "<div>", "<style><</style>", "", 1500);
+	expect_line("cleaned-long-deep", "long OK read true");
+	expect_uint("cleaned-long-deep-time", deep <= plain * 3 + 0.5, 1);
+	plain = read_long(view, "<g>", "", "x", 3000);
+	expect_line("cleaned-long-groups", "long OK read true");
+	deep = read_long(view, "<style>", "", "x", 3000);
+	expect_line("cleaned-long-styles", "long OK read true");
+	expect_uint("cleaned-long-styles-time", deep <= plain * 3 + 0.5, 1);
 	browser_view_destroy(view);
+}
+
+/*
+ * Reads HTML of depth times open, then depth times fill, then twenty times depth
+ * of tail; an open other than <div> goes inside <svg>.  Returns the seconds it took.
+ */
+static double
+read_long(
+	struct browser_view *view,
+	const char *open,
+	const char *fill,
+	const char *tail,
+	size_t depth)
+{
+	struct timespec before;
+	struct timespec after;
+	char *html;
+	size_t room;
+	size_t used;
+	size_t index;
+
+	/* Room for the start, each part's repeats and the end. */
+	room = 8 + depth * (strlen(open) + strlen(fill) + 20 * strlen(tail)) + 1;
+	html = malloc(room);
+	if (html == NULL)
+		return 0;
+
+	/* The elements inside svg are foreign ones. */
+	used = 0;
+	if (strcmp(open, "<div>") != 0)
+		used += (size_t)snprintf(html, room, "<svg>");
+
+	/* The nesting, what it holds, and the text at the bottom. */
+	for (index = 0; index < depth; index++)
+		used += (size_t)snprintf(html + used, room - used, "%s", open);
+	for (index = 0; index < depth; index++)
+		used += (size_t)snprintf(html + used, room - used, "%s", fill);
+	for (index = 0; index < 20 * depth; index++)
+		used += (size_t)snprintf(html + used, room - used, "%s", tail);
+	html[used] = '\0';
+
+	/* The read, timed. */
+	forms_clear(mock.offered, &mock.offered_count);
+	offer("text/html", html);
+	free(html);
+	clock_gettime(CLOCK_MONOTONIC, &before);
+	key_step(view, "2", "Digit2");
+	clock_gettime(CLOCK_MONOTONIC, &after);
+
+	/* Succeeded: the seconds. */
+	return (double)(after.tv_sec - before.tv_sec) + (double)(after.tv_nsec - before.tv_nsec) / 1e9;
 }
