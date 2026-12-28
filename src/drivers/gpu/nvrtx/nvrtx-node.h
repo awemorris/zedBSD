@@ -32,6 +32,7 @@
 
 #include "drivers/gpu/nvrtx/nvrtx-gpu.h"
 
+struct nvrtx_nvdec_channel;
 struct nvrtx_vk_session;
 
 /* The one display's identity and generation. */
@@ -173,6 +174,12 @@ struct nvrtx_resource {
  * No session shares a channel then.  space_error, set under channel_lock,
  * is the error of a making that failed (the session does not try again),
  * and space_told is set once the session's refusal was logged.
+ * decoder is the session's channel of the video decoder in its space, made
+ * by its first video session (NULL before, and in the work space where all
+ * sessions share the driver's) and written under channel_lock by the
+ * session's executor and its close; decoder_error, once set, means the
+ * session decodes no more (a picture of its did not finish, or what a
+ * making took stays).
  * stop_wait_end_us (the session's executor's) is when the session's frees
  * stop waiting for the recovery to stop its channel; 0 before the first.
  * quarantined (under queue_lock) is set by the core's isolate: the
@@ -201,6 +208,8 @@ struct nvrtx_session {
 	struct nvrtx_space *space;
 	int space_error;
 	int space_told;
+	struct nvrtx_nvdec_channel *decoder;
+	int decoder_error;
 	uint64_t stop_wait_end_us;
 	int shared;
 	int quarantined;
@@ -535,6 +544,8 @@ void nvrtx_runtime_stop(struct nvrtx_node *node);
 void nvrtx_runtime_session_close(struct nvrtx_node *node, struct nvrtx_session *session);
 void nvrtx_runtime_reaper_wake(struct nvrtx_node *node);
 bool nvrtx_runtime_channel_stopping(struct nvrtx_node *node, struct nvrtx_session *session);
+int nvrtx_runtime_decoder_open(struct nvrtx_node *node, struct nvrtx_session *session);
+int nvrtx_runtime_decoder_lost(struct nvrtx_node *node, struct nvrtx_session *session);
 
 int nvrtx_vk_node_run_wait(struct nvrtx_session *session, uint32_t fence, uint64_t submitted_us);
 bool nvrtx_vk_node_run_passed(struct nvrtx_session *session, uint32_t fence);
