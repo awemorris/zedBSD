@@ -49,6 +49,8 @@ _Static_assert(XE_DIAGNOSE_GTS == XE_GT_COUNT, "a status report entry per GT");
 _Static_assert(XE_DIAGNOSE_CONTEXT_STATES >= XE_CONTEXT_STATE_COUNT, "a count per context state");
 
 static void xe_recovery_thread(void *argument);
+static int xe_recovery_enter(struct xe_recovery *recovery);
+static void xe_recovery_leave(struct xe_recovery *recovery);
 static int xe_recovery_reset_gt(struct xe_gt *gt, const char *reason, unsigned asked);
 static int xe_recovery_too_often(struct xe_recovery *recovery);
 static int xe_recovery_full_reset(struct xe_gt *gt);
@@ -80,6 +82,8 @@ drv_xe_recovery_init(
 	recovery->requested = 0U;
 	recovery->stop = 0U;
 	recovery->armed = 0U;
+	recovery->holds = 0U;
+	recovery->busy = 0U;
 
 	/* The thread counts as running from here on, so the teardown always waits for it to leave. */
 	recovery->running = 1U;
@@ -125,7 +129,8 @@ drv_xe_recovery_arm(
 
 /*
  * Stops a device's recovery thread: no reset is asked for from now on,
- * and a reset the thread runs is finished first.
+ * and the resets that run, the thread's and the device's, are finished
+ * first.
  */
 void
 drv_xe_recovery_fini(
@@ -149,8 +154,8 @@ drv_xe_recovery_fini(
 	recovery->requested = 0U;
 	waitq_wake_all(&recovery->queue);
 
-	/* Sleeps until the thread reports that it has left its loop. */
-	while (recovery->running != 0U) {
+	/* Sleeps until the thread reports that it has left its loop, and no reset of the device runs. */
+	while (recovery->running != 0U || recovery->busy != 0U) {
 		observed = waitq_sequence(&recovery->queue);
 		(void)waitq_sleep(&recovery->queue, &recovery->request_lock, observed, 0U, 0U);
 	}
@@ -234,8 +239,8 @@ drv_xe_recovery_reset_idle(
 		return ENODEV;
 
 	/*
-	 * Never waited for: a reset that holds the lock may itself wait for
-	 * the wake that the sleep asking here holds back.
+	 * Never waited for: the sleep that asks here does not depend on how
+	 * long whoever holds the lock keeps it.
 	 */
 	taken = mutex_trylock(&recovery->lock);
 	if (taken == 0)
@@ -297,7 +302,8 @@ drv_xe_device_fault(
 
 /*
  * Resets both GTs of a device and sets them up again, then lets the
- * device take work.
+ * device take work.  It starts no reset while a sleep holds the recovery:
+ * it waits for the release first, with the recovery's lock free.
  */
 int
 drv_xe_device_reset(
@@ -311,9 +317,14 @@ drv_xe_device_reset(
 
 	recovery = &device->recovery;
 
-	/* A device that never started its GuCs has nothing to reset. */
-	if (recovery->initialized == 0U || recovery->armed == 0U)
+	/* A recovery that was never prepared has nothing to reset. */
+	if (recovery->initialized == 0U)
 		return ENODEV;
+
+	/* Waits for the end of a hold and counts this reset; a device that never started its GuCs, or stops, has nothing to reset. */
+	error = xe_recovery_enter(recovery);
+	if (error != 0)
+		return error;
 
 	/* Resets run one at a time. */
 	mutex_lock(&recovery->lock);
@@ -341,6 +352,9 @@ drv_xe_device_reset(
 	}
 
 	mutex_unlock(&recovery->lock);
+
+	/* The reset is through, however it ended. */
+	xe_recovery_leave(recovery);
 
 	/* A GT that was not set up again failed the device. */
 	if (error != 0)
@@ -494,6 +508,54 @@ drv_xe_device_flr(
 }
 
 /*
+ * Counts a device reset as running, once no sleep holds the recovery.
+ * Returns 0, or ENODEV for a recovery that is not armed or stops.
+ */
+static int
+xe_recovery_enter(
+	struct xe_recovery *recovery)
+{
+	uint64_t observed;
+	unsigned long enabled;
+	int error;
+
+	enabled = spin_lock_irqsave(&recovery->request_lock);
+
+	/* Sleeps until the holds end, or no reset can run any more. */
+	while (recovery->holds != 0U && recovery->stop == 0U && recovery->armed != 0U) {
+		observed = waitq_sequence(&recovery->queue);
+		(void)waitq_sleep(&recovery->queue, &recovery->request_lock, observed, 0U, 0U);
+	}
+
+	/* Counted under the lock the holds were looked at with, so that a hold from here on waits for the reset. */
+	error = ENODEV;
+	if (recovery->stop == 0U && recovery->armed != 0U) {
+		recovery->busy++;
+		error = 0;
+	}
+
+	spin_unlock_irqrestore(&recovery->request_lock, enabled);
+
+	/* Reports whether the reset may run. */
+	return error;
+}
+
+/* Ends a reset that was counted as running, and wakes whoever waits for it. */
+static void
+xe_recovery_leave(
+	struct xe_recovery *recovery)
+{
+	unsigned long enabled;
+
+	enabled = spin_lock_irqsave(&recovery->request_lock);
+
+	recovery->busy--;
+	waitq_wake_all(&recovery->queue);
+
+	spin_unlock_irqrestore(&recovery->request_lock, enabled);
+}
+
+/*
  * The recovery thread: sleeps until a GT reset is asked for, runs it, and
  * leaves when the recovery stops.
  */
@@ -558,7 +620,7 @@ xe_recovery_thread(
 			reason = recovery->reason[index];
 
 			/* A hold waits for this reset from here on, though it has not taken the lock yet. */
-			recovery->busy = 1U;
+			recovery->busy++;
 		}
 
 		spin_unlock_irqrestore(&recovery->request_lock, enabled);
@@ -595,12 +657,7 @@ xe_recovery_thread(
 		}
 
 		/* Tells a hold that waits that the reset is through. */
-		enabled = spin_lock_irqsave(&recovery->request_lock);
-
-		recovery->busy = 0U;
-		waitq_wake_all(&recovery->queue);
-
-		spin_unlock_irqrestore(&recovery->request_lock, enabled);
+		xe_recovery_leave(recovery);
 	}
 
 	/* Reports that the thread has left, so the teardown goes on. */
