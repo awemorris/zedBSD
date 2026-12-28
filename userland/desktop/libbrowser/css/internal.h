@@ -676,6 +676,8 @@ struct css_token {
 	size_t length;
 	double number;
 	int integer;
+	/* Nonzero when a numeric token began with an explicit '+' or '-' sign in the source. */
+	int signed_number;
 	uint32_t delim;
 	int hash_is_id;
 };

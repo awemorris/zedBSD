@@ -424,9 +424,37 @@
       }
       return out;
     }
+    // Returns the index immediately after a CSS <ident-token> starting at s[i], or -1.
+    function scanIdentEnd(s, i) {
+      var n = s.length, j = i, c;
+      if (j >= n) return -1;
+      c = s[j];
+      if (c === '-') {
+        j++;
+        if (j >= n) return -1;
+        c = s[j];
+        if (c !== '-' && !RE_TEST(/^(?:[A-Za-z_]|[^\x00-\x7f])/, c) &&
+            !(c === '\\' && j + 1 < n && s[j + 1] !== '\n' && s[j + 1] !== '\r' && s[j + 1] !== '\f'))
+          return -1;
+      } else if (!RE_TEST(/^(?:[A-Za-z_]|[^\x00-\x7f])/, c) &&
+          !(c === '\\' && j + 1 < n && s[j + 1] !== '\n' && s[j + 1] !== '\r' && s[j + 1] !== '\f')) {
+        return -1;
+      }
+      while (j < n) {
+        c = s[j];
+        if (c === '\\') {
+          if (j + 1 >= n || s[j + 1] === '\n' || s[j + 1] === '\r' || s[j + 1] === '\f') break;
+          j += 2;
+          continue;
+        }
+        if (RE_TEST(/^(?:[-A-Za-z0-9_]|[^\x00-\x7f])/, c)) { j++; continue; }
+        break;
+      }
+      return j;
+    }
     // A selector list in the canonical spacing.
     function selector(s) {
-      var out = '', i = 0, c, prev, atStart;
+      var out = '', i = 0, c, prev, atStart, strippedNs = false, afterNs, identEnd;
       s = collapse(withoutComments(s));
       while (i < s.length) {
         c = s[i];
@@ -444,24 +472,31 @@
           i = k;
           continue;
         }
-        if (c === ',') { out = out.replace(/\s+$/, '') + ', '; i++; while (s[i] === ' ') i++; continue; }
+        if (c === ',') { out = out.replace(/\s+$/, '') + ', '; strippedNs = false; i++; while (s[i] === ' ') i++; continue; }
         if (c === '\\') { out += s.slice(i, i + 2); i += 2; continue; }
         if (c === '>' || c === '+' || c === '~') {
           prev = out.replace(/\s+$/, '');
           out = prev + (prev === '' || /\($/.test(prev) ? '' : ' ') + c + ' ';
+          strippedNs = false;
           i++;
           while (s[i] === ' ') i++;
           continue;
         }
         atStart = out === '' || /[\s,(>+~]$/.test(out);
-        if (atStart && c === '*' && s[i + 1] === '|') {
-          i += 2;
-          continue;
+        if (atStart && !strippedNs && c === '*' && s[i + 1] === '|') {
+          afterNs = i + 2;
+          if ((afterNs < s.length && s[afterNs] === '*' && s[afterNs + 1] !== '|') ||
+              ((identEnd = scanIdentEnd(s, afterNs)) > afterNs && s[identEnd] !== '|')) {
+            strippedNs = true;
+            i += 2;
+            continue;
+          }
         }
         if (atStart && c === '*' && i + 1 < s.length && (s[i + 1] === ':' || s[i + 1] === '.' || s[i + 1] === '#' || s[i + 1] === '[')) {
           i++;
           continue;
         }
+        if (c === ' ') strippedNs = false;
         out += c;
         i++;
       }
@@ -2025,7 +2060,13 @@
     function syncAdopted(root, list) {
       if (list.length > 0 && native.sheetAdoptedCount && native.sheetAdoptedCount(root) === 0) list.length = 0;
     }
-    function isArrayIndex(k) { return typeof k === 'string' && /^(0|[1-9][0-9]*)$/.test(k); }
+    function isArrayIndex(k) { return typeof k === 'string' && REGEXP_TEST(/^(0|[1-9][0-9]*)$/, k) && Number(k) < 0xffffffff; }
+    // Converts a length value to a uint32 array length, throwing RangeError when out of range.
+    function toArrayLength(v) {
+      var num = Number(v), u32 = num >>> 0;
+      if (u32 !== num) throw new RangeError('Invalid array length');
+      return u32;
+    }
     function adoptedAccessor(P) {
       var store = new WeakMap(), views = new WeakMap();
       if (!P || Object.getOwnPropertyDescriptor(P, 'adoptedStyleSheets')) return;
@@ -2045,9 +2086,18 @@
             getOwnPropertyDescriptor: function (t, k) { syncAdopted(root, t); return REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(t, k); },
             ownKeys: function (t) { syncAdopted(root, t); return REFLECT_OWN_KEYS(t); },
             set: function (t, k, v, r) {
+              var nextLen, idx;
               syncAdopted(root, t);
-              if (k === 'length') { t.length = v; adopt(root, t); return true; }
+              if (k === 'length') {
+                nextLen = toArrayLength(v);
+                if (nextLen > t.length) return false;
+                t.length = nextLen;
+                adopt(root, t);
+                return true;
+              }
               if (isArrayIndex(k)) {
+                idx = Number(k);
+                if (idx > t.length) return false;
                 checkAdoptable(root, v, "Failed to set an indexed property on 'ObservableArray': The provided value is not of type 'CSSStyleSheet'.");
                 defineElem(t, k, v);
                 adopt(root, t);
@@ -2056,16 +2106,26 @@
               return REFLECT_SET(t, k, v, r);
             },
             defineProperty: function (t, k, desc) {
-              var ok;
+              var nextLen, idx;
               syncAdopted(root, t);
               if (k === 'length') {
-                if ('get' in desc || 'set' in desc) return false;
-                ok = REFLECT_DEFINE_PROPERTY(t, k, desc);
-                if (ok) adopt(root, t);
-                return ok;
+                if (OBJECT_HAS_OWN(desc, 'get') || OBJECT_HAS_OWN(desc, 'set')) return false;
+                if ((OBJECT_HAS_OWN(desc, 'configurable') && desc.configurable) ||
+                    (OBJECT_HAS_OWN(desc, 'enumerable') && desc.enumerable) ||
+                    (OBJECT_HAS_OWN(desc, 'writable') && !desc.writable))
+                  return false;
+                if (OBJECT_HAS_OWN(desc, 'value')) {
+                  nextLen = toArrayLength(desc.value);
+                  if (nextLen > t.length) return false;
+                  t.length = nextLen;
+                  adopt(root, t);
+                }
+                return true;
               }
               if (isArrayIndex(k)) {
-                if ('get' in desc || 'set' in desc) return false;
+                idx = Number(k);
+                if (idx > t.length) return false;
+                if (OBJECT_HAS_OWN(desc, 'get') || OBJECT_HAS_OWN(desc, 'set')) return false;
                 if (!desc.configurable || !desc.enumerable || !desc.writable) return false;
                 checkAdoptable(root, desc.value, "Failed to set an indexed property on 'ObservableArray': The provided value is not of type 'CSSStyleSheet'.");
                 defineElem(t, k, desc.value);
@@ -2074,7 +2134,18 @@
               }
               return REFLECT_DEFINE_PROPERTY(t, k, desc);
             },
-            deleteProperty: function (t, k) { syncAdopted(root, t); delete t[k]; adopt(root, t); return true; }
+            deleteProperty: function (t, k) {
+              var idx;
+              syncAdopted(root, t);
+              if (isArrayIndex(k)) {
+                idx = Number(k);
+                if (t.length === 0 || idx !== t.length - 1) return false;
+                t.length = idx;
+                adopt(root, t);
+                return true;
+              }
+              return REFLECT_DELETE_PROPERTY(t, k);
+            }
           });
           views.set(root, view);
           return view;

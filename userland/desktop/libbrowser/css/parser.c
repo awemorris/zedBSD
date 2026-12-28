@@ -5049,19 +5049,26 @@ parser_pseudo_arguments(
 	return 0;
 }
 
-/* Extracts an integer value from a CSS_TOKEN_NUMBER (requiring non-negative when require_unsigned is nonzero). */
+/* Extracts an integer value from a CSS_TOKEN_NUMBER (sign_mode: 0 any, 1 signless, 2 signed). */
 static int
 parser_nth_integer(
 	const struct css_token *token,
-	int require_unsigned,
+	int sign_mode,
 	int *value)
 {
+	/* Requires an integer number token within the int range. */
 	if (token->type != CSS_TOKEN_NUMBER || !token->integer)
 		return EINVAL;
 	if (!(token->number >= (double)INT_MIN && token->number <= (double)INT_MAX))
 		return EINVAL;
-	if (require_unsigned && token->number < 0.0)
+
+	/* Enforces the CSS Syntax 3 <signless-integer> or <signed-integer> production. */
+	if (sign_mode == 1 && token->signed_number != 0)
 		return EINVAL;
+	if (sign_mode == 2 && token->signed_number == 0)
+		return EINVAL;
+
+	/* Succeeded: reports the integer value. */
 	*value = (int)token->number;
 	return 0;
 }
@@ -5177,7 +5184,8 @@ parser_nth(
 	} else {
 		sign = 1;
 		if (first->type == CSS_TOKEN_DELIM && first->delim == '+') {
-			if (count < 2U || parts[1]->type != CSS_TOKEN_IDENT || first->source_end != parts[1]->source_start)
+			/* Rejects whitespace between '+' and the ident while allowing comments between them. */
+			if (count < 2U || parts[1]->type != CSS_TOKEN_IDENT || parts[1] != first + 1)
 				return EINVAL;
 			ident_tok = parts[1];
 			pos = 2U;
@@ -5201,11 +5209,11 @@ parser_nth(
 	if (unit_len == 0U || (unit[0] != 'n' && unit[0] != 'N'))
 		return EINVAL;
 	if (unit_len == 1U) {
-		/* Plain "n": optionally followed by <signed-integer> or ('+' | '-') <unsigned-integer>. */
+		/* Plain "n": optionally followed by <signed-integer> or ('+' | '-') <signless-integer>. */
 		have_b = 0;
 	} else if (unit[1] == '-') {
 		if (unit_len == 2U) {
-			/* "n-": must be followed by an unsigned integer. */
+			/* "n-": must be followed by a <signless-integer>. */
 			need_unsigned_b = 1;
 		} else {
 			/* "n-<digits>": B is negative and no more tokens may follow. */
@@ -5232,14 +5240,14 @@ parser_nth(
 		offset_b = -offset_b;
 	} else if (pos < count) {
 		if (pos + 1U == count) {
-			/* Single signed integer token (e.g. 2n+1 or 2n -1). */
+			/* Single <signed-integer> token (e.g. 2n+1 or 2n -1). */
 			if (parts[pos]->type != CSS_TOKEN_NUMBER)
 				return EINVAL;
-			error = parser_nth_integer(parts[pos], 0, &offset_b);
+			error = parser_nth_integer(parts[pos], 2, &offset_b);
 			if (error != 0)
 				return error;
 		} else if (pos + 2U == count) {
-			/* Explicit '+' or '-' delim followed by an unsigned integer. */
+			/* Explicit '+' or '-' delim followed by a <signless-integer>. */
 			if (parts[pos]->type != CSS_TOKEN_DELIM || (parts[pos]->delim != '+' && parts[pos]->delim != '-'))
 				return EINVAL;
 			sign = parts[pos]->delim == '-' ? -1 : 1;
@@ -7261,11 +7269,16 @@ parser_syntax_parse(
 		return 0;
 	}
 
-	/* Splits on top-level | and validates every component. */
+	/* Splits on unescaped top-level | and validates every component. */
 	wb_vector_init(&list, sizeof(struct css_syntax_component));
 	error = 0;
 	start = 0U;
 	for (index = 0U; index <= length && error == 0; index++) {
+		if (index < length && text[index] == '\\' && index + 1U < length &&
+		    text[index + 1U] != '\n' && text[index + 1U] != '\r' && text[index + 1U] != '\f') {
+			index++;
+			continue;
+		}
 		if (index != length && text[index] != '|')
 			continue;
 		end = index;
@@ -7311,11 +7324,18 @@ parser_syntax_parse(
 				disallowed = 1;
 				if (tok_count >= 1U && tokens[0].type == CSS_TOKEN_IDENT)
 					disallowed = parser_ident_disallowed_custom(&tokens[0]);
-				if (tok_count == 1U && !disallowed) {
+				if (tok_count == 1U && !disallowed &&
+				    tokens[0].leading_comments_length == 0U &&
+				    tokens[0].source_start == 0U &&
+				    tokens[0].source_end == part_len) {
 					item.kind = CSS_SYNTAX_LITERAL;
 				} else if (tok_count == 2U && !disallowed &&
+				    tokens[0].leading_comments_length == 0U &&
+				    tokens[1].leading_comments_length == 0U &&
+				    tokens[0].source_start == 0U &&
 				    tokens[1].type == CSS_TOKEN_DELIM && (tokens[1].delim == '+' || tokens[1].delim == '#') &&
-				    tokens[0].source_end == tokens[1].source_start) {
+				    tokens[0].source_end == tokens[1].source_start &&
+				    tokens[1].source_end == part_len) {
 					item.kind = CSS_SYNTAX_LITERAL;
 					item.multiplier = (int)tokens[1].delim;
 				} else {
