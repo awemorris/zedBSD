@@ -19,10 +19,11 @@
  * each cut into columns of its own, with the box across all of them.
  *
  * A float is not among the leaves: it is cut beside the flow.  It starts
- * where it stood by the leaf before it, no higher than the float before
- * it, and may go on into later columns without the flow following it.  An
- * empty float with a height is cut where a column ends; another goes to the
- * next column when it does not fit.
+ * where it stood by the leaf before it, no higher than the float before it
+ * (nor than it was stacked below that one), and may go on into later
+ * columns without the flow following it.  An empty float with a height is
+ * cut where a column ends; another goes to the next column when it does not
+ * fit.
  */
 
 #include "layout/layout.h"
@@ -34,6 +35,19 @@
 
 /* The most layout units a column can be (no limit). */
 #define MULTICOL_UNLIMITED	0x3fffffff
+
+/*
+ * How far the floats of a run have come: the next to put, where the last one
+ * was put and where it ends, and the last column one reaches.
+ */
+struct multicol_floated {
+	size_t next;
+	int column;
+	layout_unit top;
+	int last;
+	int end_column;
+	layout_unit end;
+};
 
 /* A piece of the flow: where it is in the flow, what is forced around it, and where the cut puts it. */
 struct multicol_leaf {
@@ -57,10 +71,7 @@ struct multicol_leaf {
 	/* How far down the columns reached before the cut put this leaf (taken back when a break moves above it). */
 	layout_unit deepest_before;
 	/* How far the floats had come then (taken back with it). */
-	size_t float_next;
-	int float_column;
-	layout_unit float_top;
-	int float_last;
+	struct multicol_floated floated;
 };
 
 /* A float in the flow: its margin box there, the number of leaves before it, and where the cut puts it. */
@@ -77,14 +88,6 @@ struct multicol_float {
 	/* A float that was cut between columns: its pieces in the pieces' list. */
 	size_t piece_first;
 	size_t piece_count;
-};
-
-/* How far the floats of a run have come: the next to put, where the last one was put, and the last column one reaches. */
-struct multicol_floated {
-	size_t next;
-	int column;
-	layout_unit top;
-	int last;
 };
 
 /* The flow of a container: its leaves and its floats, each in flow order. */
@@ -605,8 +608,9 @@ multicol_split(
  * Puts into the columns the floats of a run that come before the leaf at
  * index (all left, when index is the count of leaves), after the leaves
  * before it, which reach bottom in column.  Each starts as far below the
- * leaf before it as in the flow, no higher than the float before it, and in
- * the next column when the columns end above it.  An empty one is cut where
+ * leaf before it as in the flow, no higher than the float before it (and
+ * one stacked below that one in the flow no higher than as far below its
+ * end), and in the next column when the columns end above it.  An empty one is cut where
  * the column ends, and another that does not fit goes to the next column
  * unless it stands at a column's top.  Returns 0, or an errno value.
  */
@@ -621,8 +625,10 @@ multicol_place_floats(
 	struct multicol_floated *floated,
 	layout_unit *deepest)
 {
+	const struct multicol_float *previous;
 	struct multicol_float *placed;
 	layout_unit height;
+	layout_unit stacked;
 	layout_unit top;
 	layout_unit end;
 	int at;
@@ -645,6 +651,16 @@ multicol_place_floats(
 		if (at < floated->column || (at == floated->column && top < floated->top)) {
 			at = floated->column;
 			top = floated->top;
+		}
+
+		/* One stacked below the float before it in the flow is no higher than that far below where that one ends in the columns. */
+		previous = floated->next > 1U ? &run->floats[floated->next - 2U] : NULL;
+		if (previous != NULL && placed->top >= previous->bottom) {
+			stacked = floated->end + (placed->top - previous->bottom);
+			if (at < floated->end_column || (at == floated->end_column && top < stacked)) {
+				at = floated->end_column;
+				top = stacked;
+			}
 		}
 		if (top > 0 && top >= limit && height > 0) {
 			at++;
@@ -675,6 +691,8 @@ multicol_place_floats(
 		}
 		if (at > floated->last)
 			floated->last = at;
+		floated->end_column = at;
+		floated->end = end;
 	}
 	return 0;
 }
@@ -739,10 +757,7 @@ multicol_pack(
 			break;
 		height = leaves[index].bottom - leaves[index].top;
 		leaves[index].deepest_before = deepest;
-		leaves[index].float_next = floated.next;
-		leaves[index].float_column = floated.column;
-		leaves[index].float_top = floated.top;
-		leaves[index].float_last = floated.last;
+		leaves[index].floated = floated;
 		forced = index > 0 && (leaves[index].forced_before || leaves[index - 1U].forced_after);
 		if (forced && !first) {
 			column++;
@@ -775,10 +790,7 @@ multicol_pack(
 			if (at < index) {
 				index = at;
 				deepest = leaves[index].deepest_before;
-				floated.next = leaves[index].float_next;
-				floated.column = leaves[index].float_column;
-				floated.top = leaves[index].float_top;
-				floated.last = leaves[index].float_last;
+				floated = leaves[index].floated;
 				height = leaves[index].bottom - leaves[index].top;
 			}
 			column++;
@@ -836,6 +848,15 @@ multicol_limit(
 	for (index = 0; index < run->float_count; index++) {
 		if (!run->floats[index].splittable && run->floats[index].bottom - run->floats[index].top > low)
 			low = run->floats[index].bottom - run->floats[index].top;
+	}
+
+	/*
+	 * A column is never balanced lower than the tallest content that is not cut, a leaf beside the floats too: else an empty
+	 * float would be cut lower than that leaf.  A run without floats is balanced as before, its leaves overflowing.
+	 */
+	for (index = 0; run->float_count > 0 && index < run->count; index++) {
+		if (!run->leaves[index].splittable && run->leaves[index].bottom - run->leaves[index].top > low)
+			low = run->leaves[index].bottom - run->leaves[index].top;
 	}
 	if (low > high)
 		low = high;
