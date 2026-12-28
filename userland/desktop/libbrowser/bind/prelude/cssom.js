@@ -8,6 +8,8 @@
   var importRules = new SAFE_WEAK_MAP();
   // The detached style elements backing constructed CSSStyleSheet instances (sheet to holder element).
   var constructedHolders = new SAFE_WEAK_MAP();
+  // Parsed @property descriptors for CSSPropertyRule instances (rule to [name, syntax, inherits, initialValue] or null).
+  var propertyRuleData = new SAFE_WEAK_MAP();
 
   // ---- CSSOM rule objects.  The engine keeps each top-level rule of a sheet as source text (native.ruleInfo, native.ruleReplace);
   // the objects here are parsed from that text, and any change to one is written back as the rule's canonical text.
@@ -942,11 +944,17 @@
     delete CSSFontFaceRule.prototype.constructor;
     OBJECT_DEFINE_PROPERTY(CSSFontFaceRule.prototype, 'constructor', { __proto__: null, value: CSSFontFaceRule, writable: true, enumerable: false, configurable: true });
     tag(CSSFontFaceRule, 'CSSFontFaceRule');
+    // Checks that rule is a genuine CSSPropertyRule instance and returns its parsed descriptor array.
+    function propertyDataOf(rule) {
+      var data = rule && typeof rule === 'object' ? WEAK_MAP_GET(propertyRuleData, rule) : undefined;
+      if (data === undefined) throw new TypeError('Illegal invocation');
+      return data;
+    }
     class CSSPropertyRule extends CSSRule {
-      get name() { return this._prop ? this._prop[0] : this._prelude; }
-      get syntax() { return this._prop ? this._prop[1] : ''; }
-      get inherits() { return this._prop ? this._prop[2] : false; }
-      get initialValue() { return this._prop ? this._prop[3] : null; }
+      get name() { var d = propertyDataOf(this); return d ? d[0] : this._prelude; }
+      get syntax() { var d = propertyDataOf(this); return d ? d[1] : ''; }
+      get inherits() { var d = propertyDataOf(this); return d ? d[2] : false; }
+      get initialValue() { var d = propertyDataOf(this); return d ? d[3] : null; }
     }
     tag(CSSPropertyRule, 'CSSPropertyRule');
     class CSSCounterStyleRule extends CSSRule {
@@ -1683,7 +1691,9 @@
       } else if (C === CSSFontFaceRule) {
         hidden(rule, '_rawList', r.body === null ? [] : fontFaceDecls(r.body));
       } else if (C === CSSPropertyRule) {
-        hidden(rule, '_prop', r.body === null || typeof native.propertyRule !== 'function' ? null : native.propertyRule(r.prelude, r.body));
+        var propData = r.body === null || typeof native.propertyRule !== 'function' ? null : native.propertyRule(r.prelude, r.body);
+        hidden(rule, '_prop', propData);
+        WEAK_MAP_SET(propertyRuleData, rule, propData);
       } else {
         hidden(rule, '_rawList', r.body === null ? [] : rawDecls(r.body));
       }
@@ -2134,7 +2144,11 @@
                 idx = Number(k);
                 if (idx > t.length) return false;
                 if (OBJECT_HAS_OWN(desc, 'get') || OBJECT_HAS_OWN(desc, 'set')) return false;
-                if (!desc.configurable || !desc.enumerable || !desc.writable) return false;
+                if ((OBJECT_HAS_OWN(desc, 'configurable') && !desc.configurable) ||
+                    (OBJECT_HAS_OWN(desc, 'enumerable') && !desc.enumerable) ||
+                    (OBJECT_HAS_OWN(desc, 'writable') && !desc.writable))
+                  return false;
+                if (!OBJECT_HAS_OWN(desc, 'value')) return idx < t.length;
                 checkAdoptable(root, desc.value, "Failed to set an indexed property on 'ObservableArray': The provided value is not of type 'CSSStyleSheet'.");
                 defineElem(t, k, desc.value);
                 adopt(root, t);
@@ -2142,6 +2156,7 @@
               }
               return REFLECT_DEFINE_PROPERTY(t, k, desc);
             },
+            preventExtensions: function () { return false; },
             deleteProperty: function (t, k) {
               var idx;
               if (isShadow) syncAdopted(root, t);
