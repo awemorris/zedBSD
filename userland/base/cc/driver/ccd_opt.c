@@ -289,13 +289,14 @@ static const char *const x86_unused_off[] = {
 };
 
 /*
- * One CPU a riscv64 -mcpu= value may name, and whether it runs the
- * compressed instructions.  The table is constant for the life of the
- * program.
+ * One CPU a riscv64 -mcpu= or -mtune= value may name, whether it runs the
+ * compressed instructions, and the CPU whose issue rules instructions are
+ * ordered for.  The table is constant for the life of the program.
  */
 struct riscv64_cpu {
 	const char *name;
 	int has_c;
+	enum zc_tune tune;
 };
 
 /*
@@ -308,8 +309,8 @@ struct riscv64_cpu {
  * instructions.  The code the back end makes is RV64G (IMAFD).
  */
 static const struct riscv64_cpu riscv64_cpus[] = {
-	{ "generic-rv64", 1 }, { "sifive-u54", 1 }, { "sifive-u74", 1 }, { "sifive-p550", 1 },
-	{ "spacemit-x60", 1 }, { "sukuna", 0 }
+	{ "generic-rv64", 1, ZC_TUNE_NONE }, { "sifive-u54", 1, ZC_TUNE_NONE }, { "sifive-u74", 1, ZC_TUNE_NONE },
+	{ "sifive-p550", 1, ZC_TUNE_NONE }, { "spacemit-x60", 1, ZC_TUNE_NONE }, { "sukuna", 0, ZC_TUNE_SUKUNA }
 };
 
 /*
@@ -485,6 +486,7 @@ static void check_riscv64_march(const char *value, int soft_float, struct zc_dia
 static void check_riscv64_mcpu(const char *value, struct zc_diag *diag);
 static int riscv64_march_has_c(const char *value);
 static int riscv64_forbids_c(const struct ccd_options *options, const struct parse_state *state, struct zc_diag *diag);
+static enum zc_tune riscv64_tune(const struct ccd_options *options, const struct parse_state *state);
 static const char *skip_isa_version(const char *text);
 static int read_source_epoch(struct ccd_options *options);
 static int uses_target_files(const struct ccd_options *options);
@@ -674,6 +676,9 @@ ccd_parse_options(
 	forbids_c = riscv64_forbids_c(options, &state, diag);
 	if (forbids_c != 0)
 		options->features |= ZC_FEAT_RISCV_NO_C;
+
+	/* The CPU of -mtune= or -mcpu= chooses the order the instructions are put in. */
+	options->tune = riscv64_tune(options, &state);
 
 	/* The -f words that ask for another meaning are judged against the target too. */
 	check_meaning_words(options, &state, diag);
@@ -3882,6 +3887,71 @@ riscv64_forbids_c(
 
 	/* Succeeded: the architecture has no compressed instructions. */
 	return 1;
+}
+
+/*
+ * Decides from the whole command line the CPU the riscv64 instructions are
+ * ordered for.  The last -mtune= decides when there is one, else the last
+ * -mcpu=.  A -mtune= value that names no CPU of the table is accepted and
+ * chooses no CPU, and so does every CPU but the one with issue rules.
+ */
+static enum zc_tune
+riscv64_tune(
+	const struct ccd_options *options,
+	const struct parse_state *state)
+{
+	const struct machine_word *word;
+	const struct zc_target *target;
+	const char *mcpu;
+	const char *mtune;
+	const char *name;
+	size_t index;
+	size_t cpu;
+	int applies;
+	int matched;
+	int comparison;
+
+	/* The target of the command line, or the one this tool runs on; only riscv64 has CPUs to order for. */
+	target = options->target;
+	if (target == NULL)
+		target = zc_target_default();
+	if (target == NULL || target->arch != ZC_ARCH_RISCV64)
+		return ZC_TUNE_NONE;
+
+	/* Takes the last -mtune= and the last -mcpu= that count for the target. */
+	mcpu = NULL;
+	mtune = NULL;
+	for (index = 0; index < state->machine.count; index++) {
+		word = zc_vec_at(&state->machine, index);
+		applies = machine_word_applies(state, word, target);
+		if (applies == 0)
+			continue;
+
+		matched = has_prefix(word->text, "-mcpu=");
+		if (matched != 0)
+			mcpu = word->text + 6;
+
+		matched = has_prefix(word->text, "-mtune=");
+		if (matched != 0)
+			mtune = word->text + 7;
+	}
+
+	/* -mtune= names the CPU when it is given, and -mcpu= otherwise. */
+	name = mtune;
+	if (name == NULL)
+		name = mcpu;
+	if (name == NULL)
+		return ZC_TUNE_NONE;
+
+	/* Finds the CPU of that name; its entry holds the issue rules to use. */
+	for (cpu = 0; cpu < ZC_COUNTOF(riscv64_cpus); cpu++) {
+		comparison = strcmp(name, riscv64_cpus[cpu].name);
+		if (comparison == 0)
+			return riscv64_cpus[cpu].tune;
+	}
+
+	/* Succeeded: the name is of no CPU, so no order is chosen. */
+	return ZC_TUNE_NONE;
 }
 
 /* Reads SOURCE_DATE_EPOCH into the options; 0 when it is unset or good, -1 when it is not a number of seconds. */

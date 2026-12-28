@@ -211,7 +211,8 @@ const struct cg_target_ops rv_cg_target_ops = {
 	rv_spill_code,
 	rv_finish_frame,
 	rv_emit_body,
-	rv_register_name
+	rv_register_name,
+	rv_schedule
 };
 
 static void rv_count_uses(struct rv_isel *isel);

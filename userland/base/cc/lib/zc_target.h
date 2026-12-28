@@ -35,6 +35,15 @@ enum zc_arch {
 };
 
 /*
+ * The CPU whose issue rules the code generator orders instructions for, chosen by -mtune= or by -mcpu=.  It changes
+ * only the order of instructions, never which instructions the code may use (the ZC_FEAT_* bits say that).
+ */
+enum zc_tune {
+	ZC_TUNE_NONE,		/* no CPU: the order of the instructions is left as it is */
+	ZC_TUNE_SUKUNA		/* the Sukuna RISC processor, a riscv64 CPU */
+};
+
+/*
  * The C types whose size and alignment a target fixes.
  */
 enum zc_ctype {

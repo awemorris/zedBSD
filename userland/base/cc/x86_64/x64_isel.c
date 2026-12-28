@@ -221,7 +221,8 @@ const struct cg_target_ops x64_cg_target_ops = {
 	x64_spill_code,
 	x64_finish_frame,
 	x64_emit_body,
-	x64_register_name
+	x64_register_name,
+	NULL
 };
 
 /*

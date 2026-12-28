@@ -169,6 +169,8 @@ riscv64/rv_enc.c
 riscv64/rv_fp.c
 riscv64/rv_isel.c
 riscv64/rv_reloc.c
+riscv64/rv_sched.c
+riscv64/rv_tune.c
 tests/a64dec.c
 tests/a64dec.h
 tests/a64run-start.s
@@ -431,6 +433,7 @@ tests/run-divide.sh
 tests/run-host.sh
 tests/run-omp.sh
 tests/run-prog.sh
+tests/run-sched.sh
 tests/run-uefi-sweep.sh
 tests/rvcscan.c
 tests/rvdec.c
@@ -621,6 +624,7 @@ tests/unit/test_rv_enc.c
 tests/unit/test_rv_fp.c
 tests/unit/test_rv_frame.c
 tests/unit/test_rv_isel.c
+tests/unit/test_rv_sched.c
 tests/unit/test_rvcscan.c
 tests/unit/test_urun_printf.c
 tests/unit/test_urun_sys.c

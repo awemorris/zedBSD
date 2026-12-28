@@ -116,6 +116,7 @@ struct ccd_options {
 	enum ccd_link_kind link_kind;
 	const struct zc_target *target;	/* --target / -target, or zc_target_default() */
 	unsigned features;		/* ZC_FEAT_* the options choose (-march, -mcpu, -msoft-float), starting from the target's defaults and the platform's default flags; set by ccd_parse_options */
+	enum zc_tune tune;		/* the CPU the instructions are ordered for, by the last -mtune=, else by the last -mcpu= (riscv64 only); ZC_TUNE_NONE by default; set by ccd_parse_options */
 	const char *sysroot;		/* --sysroot, "" for the running system's root */
 	const char *output;		/* -o, or NULL */
 	struct zc_vec operands;		/* struct ccd_operand */
