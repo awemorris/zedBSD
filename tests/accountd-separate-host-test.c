@@ -16,6 +16,10 @@
  *   attachable PID ends with 0 when ptrace may attach to the process
  *   connect PATH  asks the daemon for a list and ends with 0 when it answers
  *   hold PATH     connects to the daemon and waits to be killed
+ *   refused PATH  ends with 0 when the daemon closes the connection at once
+ *   save PATH     saves a named secret and ends with 0 when it was saved
+ *   load PATH N   loads that secret and ends with 0 when the answer carries
+ *                 the protocol's error number N, and with 0 the secret saved
  */
 
 #include "userland/desktop/accountd/privsep.h"
@@ -23,6 +27,7 @@
 #include "userland/desktop/accountd/worker.h"
 
 #include <errno.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -143,6 +148,76 @@ ask_list(
 	return header.op == ACP_OP_ACCOUNTS && header.request == 5U ? 0 : 1;
 }
 
+/* Whether the daemon closes the connection without being asked anything. */
+static int
+is_refused(
+	const char *path)
+{
+	struct pollfd watched;
+	char byte;
+	int descriptor;
+	int ended;
+
+	descriptor = connect_daemon(path);
+	if (descriptor < 0)
+		return 1;
+	watched.fd = descriptor;
+	watched.events = POLLIN;
+	watched.revents = 0;
+	ended = poll(&watched, 1, 5000) > 0 && read(descriptor, &byte, 1) == 0;
+	(void)close(descriptor);
+	return ended ? 0 : 1;
+}
+
+/* Saves or loads the test's named secret; 0 when the answer is the expected one. */
+static int
+secret(
+	const char *path,
+	uint16_t op,
+	long expected)
+{
+	unsigned char frame[256];
+	struct acp_reader reader;
+	struct acp_writer writer;
+	struct acp_header header;
+	struct acp_item item;
+	uint32_t number;
+	size_t length;
+	ssize_t got;
+	long found;
+	int descriptor;
+	int same;
+
+	descriptor = connect_daemon(path);
+	if (descriptor < 0)
+		return 1;
+	acp_begin(&writer, frame, sizeof(frame), op, 9U);
+	acp_put_text(&writer, ACP_TAG_LABEL, "separate test");
+	if (op == ACP_OP_SECRET_SAVE)
+		acp_put_bytes(&writer, ACP_TAG_SECRET, "kept apart", 10U);
+	length = acp_end(&writer);
+	if (send(descriptor, frame, length, 0) != (ssize_t)length)
+		return 1;
+	got = read(descriptor, frame, sizeof(frame));
+	(void)close(descriptor);
+	if (got < (ssize_t)ACP_HEADER_SIZE || acp_header_read(frame, &header) != 0 || header.length != (uint32_t)got)
+		return 1;
+	found = -1;
+	same = 0;
+	acp_read(&reader, frame + ACP_HEADER_SIZE, header.length - ACP_HEADER_SIZE);
+	while (acp_next(&reader, &item) == 1) {
+		if (item.tag == ACP_TAG_ERRNO && acp_u32(&item, &number) == 0)
+			found = (long)number;
+		if (item.tag == ACP_TAG_SECRET)
+			same = item.length == 10U && memcmp(item.data, "kept apart", 10U) == 0;
+	}
+	if (found != expected)
+		return 1;
+	if (op == ACP_OP_SECRET_LOAD && expected == 0 && !same)
+		return 1;
+	return 0;
+}
+
 /* Runs one mode. */
 int
 main(
@@ -158,6 +233,12 @@ main(
 		return try_attach((pid_t)strtol(argv[2], NULL, 10)) == 0 ? 0 : 1;
 	if (argc == 3 && strcmp(argv[1], "connect") == 0)
 		return ask_list(argv[2]);
+	if (argc == 3 && strcmp(argv[1], "refused") == 0)
+		return is_refused(argv[2]);
+	if (argc == 3 && strcmp(argv[1], "save") == 0)
+		return secret(argv[2], ACP_OP_SECRET_SAVE, 0);
+	if (argc == 4 && strcmp(argv[1], "load") == 0)
+		return secret(argv[2], ACP_OP_SECRET_LOAD, strtol(argv[3], NULL, 10));
 	if (argc == 3 && strcmp(argv[1], "hold") == 0) {
 		if (connect_daemon(argv[2]) < 0)
 			return 1;

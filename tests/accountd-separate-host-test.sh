@@ -1,10 +1,11 @@
 #!/bin/sh
 # Checks that accountd's processes really run as users of their own: it builds
 # the daemon and tests/accountd-separate-host-test.c for the host, and runs
-# them as root of a new user namespace, where the users 82, 83 and 1000 are
-# real users the kernel keeps apart.  The programs and the daemon's directory
-# live on a new file system in memory, and /run is hidden so that the host's
-# log gets nothing.
+# them as root of a new user namespace, where the users 78, 82, 83, 1000 and
+# 1001 are real users the kernel keeps apart.  The programs and the daemon's
+# directory live on a new file system in memory, /run is hidden so that the
+# host's log gets nothing, and a password file of the test's own, with a name
+# for the two people, covers /etc/passwd inside the namespace.
 #
 #   sh tests/accountd-separate-host-test.sh OUTDIR
 #
@@ -73,6 +74,11 @@ cp "$OUT/accountd" "$OUT/accountd-separate-host-test" /mnt/bin/
 chmod 0755 /mnt /mnt/bin /mnt/bin/*
 HELPER=/mnt/bin/accountd-separate-host-test
 export ASAN_OPTIONS=detect_leaks=0
+
+# The people of the namespace, by name, without the daemon's users; only the namespace sees it.
+printf 'root:x:0:0:root:/root:/bin/sh\nfirst:x:1000:1000::/:/bin/sh\nsecond:x:1001:1001::/:/bin/sh\n' > /mnt/passwd
+chmod 0644 /mnt/passwd
+mount --bind /mnt/passwd /etc/passwd || { echo "accountd-separate: not run (no user namespace)"; exit 77; }
 
 # as_user UID COMMAND...: runs the command as that user and group, with no other group.
 as_user() {
@@ -172,6 +178,15 @@ as_user 1000 "$HELPER" attach "$net" || fail "a person traces the workers' paren
 as_user 82 "$HELPER" attach "$net" || fail "the store's user traces the workers' parent"
 as_user 83 "$HELPER" attach "$net" || fail "the network user traces the workers' parent"
 as_user 1000 "$HELPER" connect /mnt/sock || fail "a person cannot connect"
+
+# Each person has secrets of their own, and the services' users are not served.
+as_user 1000 "$HELPER" save /mnt/sock || fail "a person cannot save a secret"
+as_user 1000 "$HELPER" load /mnt/sock 0 || fail "a person cannot load the saved secret"
+as_user 1001 "$HELPER" load /mnt/sock 1 || fail "another person sees the secret"
+[ -f /mnt/db/users/1000 ] && [ ! -e /mnt/db/users/1001 ] || fail "the users' files are not as saved"
+[ "$(stat -c '%a %u' /mnt/db/users/1000)" = "600 82" ] || fail "the user's file is $(stat -c '%a %u' /mnt/db/users/1000)"
+as_user 78 "$HELPER" refused /mnt/sock || fail "the greeter's user is served"
+as_user 82 "$HELPER" refused /mnt/sock || fail "the store's user is served"
 
 # That attaching is possible here at all.
 setpriv --reuid 82 --regid 82 --clear-groups sleep 30 &
