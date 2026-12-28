@@ -1347,6 +1347,8 @@ struct page {
 	uint32_t painted_focus;
 	/* The last number given to a radio button that got the focus (struct dom_control radio_entered). */
 	uint64_t radio_entered;
+	/* While Tab's order is gathered again, in the tree's order (input.c): the focused element with a negative tabindex (NULL otherwise). */
+	const struct dom_element *tab_start;
 	/*
 	 * The input method's session (page_compose_session): the count it reports,
 	 * and what it was last made of: the document that had the focus (only

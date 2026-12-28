@@ -705,7 +705,9 @@ page_focus_pressed(
  * that frame (focus_enter).  Past either end nothing is focused (*left is
  * set, for a frame that hands the focus back to its parent), and the next move
  * starts again from that end.  The radio buttons of a group are one stop: the
- * others are passed by (input_radio_stops).
+ * others are passed by (input_radio_stops).  From a focused element with a
+ * negative tabindex the move goes on from where it stands, in the tree's
+ * order; forward with no stop after it, it goes round to the first one.
  */
 int
 page_focus_move(
@@ -721,6 +723,8 @@ page_focus_move(
 	size_t index;
 	size_t place;
 	size_t next;
+	long order;
+	int from_negative;
 	int remote;
 	int stops_here;
 	int error;
@@ -756,6 +760,24 @@ page_focus_move(
 			place = index;
 	}
 
+	/* A focused element with a negative tabindex is no stop: the order again, with it in its place in the tree. */
+	from_negative = current != NULL && index == count && input_focusable(page, current, &order) && order < 0;
+	if (from_negative) {
+		page->tab_start = current;
+		count = 0;
+		error = input_order(page, page->document, stops, &count, 0);
+		page->tab_start = NULL;
+		if (error != 0) {
+			free(stops);
+			return error;
+		}
+		for (index = 0; index < count; index++) {
+			if (stops[index].document == NULL && stops[index].element == current)
+				break;
+		}
+		place = count;
+	}
+
 	/*
 	 * The next stop: from nothing, the first (or the last going back); past an end, nothing.  Past the start the index
 	 * wraps to SIZE_MAX, which is past the end too.
@@ -777,12 +799,17 @@ page_focus_move(
 		next = index - 1U;
 	}
 
-	/* Radio buttons of a group that are not its stop are passed by. */
+	/* Radio buttons of a group that are not its stop are passed by; from a negative tabindex, forward goes round once. */
 	chosen = NULL;
-	while (next < count) {
+	while (next < count || (from_negative && !backward)) {
+		if (next >= count) {
+			from_negative = 0;
+			next = 0;
+			continue;
+		}
 		stops_here = 1;
 		if (stops[next].document == NULL)
-			stops_here = input_radio_stops(stops, count, current, stops[next].element);
+			stops_here = stops[next].element != current && input_radio_stops(stops, count, current, stops[next].element);
 		if (stops_here) {
 			chosen = &stops[next];
 			break;
@@ -928,6 +955,8 @@ input_scope_gather(
 		element = (struct dom_element *)node;
 		focusable = input_focusable(page, element, &order);
 		stop = focusable && order >= 0 && input_rendered(page, tree, node);
+		if (element == page->tab_start)
+			stop = 1;
 		owner = input_scope_owner(element);
 
 		/* An owner of a scope takes its tabindex's place, or the first when it has none; a negative one leaves its scope out too. */
@@ -1040,7 +1069,7 @@ input_scope_order(
 	}
 
 	/* The order: tabindex 1 and up first, in their order, then the others; ties in the scope's order. */
-	for (index = 1; index < own_count; index++) {
+	for (index = 1; index < own_count && page->tab_start == NULL; index++) {
 		stop = own[index];
 
 		/* The element moves back past every one that goes after it. */
