@@ -23,6 +23,21 @@
  * it, paints and commits a scene of its own, which the view's drawing
  * finds by its number (view_remotes_scene) where its parent's list has its
  * frame item.
+ *
+ * The field's state: what the program's text input is told of a frame's
+ * focused field (struct view_text_state) comes from the frame's thread
+ * after its commit, only when it changed, under the frames' lock: always
+ * the latest one, never a queue.  The view reads it as it publishes a state
+ * (view_remotes_text), and counts each change of frame or session into the
+ * view's text input session, so that the program starts its input method
+ * again for a field of another document.  The frame keeps its own session
+ * and drops an entry made for another; a script sees none of it.
+ *
+ * The text entry: an input method's composing, commit or end of composing
+ * goes to the frame through its inbox, in order with its keys and presses
+ * (view_remotes_send_text), with the session it was made for.  The state
+ * answers each (done), so that the value around the caret is not told again
+ * until the frame ran what was sent.
  */
 
 #ifndef KEILAND_BROWSER_VIEW_REMOTE_H
@@ -155,6 +170,38 @@ int view_remotes_scroll_target(struct view_remotes *remotes, uint32_t gesture, s
  * much to do yet) or ENOMEM when the key is lost: it is not the page's then.
  */
 int view_remotes_key(struct view_remotes *remotes, uint64_t frame, const char *type, const char *key, const char *code, const char *text, int repeat, unsigned modifiers, int history);
+
+/* What a text entry does in a frame's focused field. */
+#define VIEW_TEXT_COMPOSE	0
+#define VIEW_TEXT_COMMIT	1
+#define VIEW_TEXT_FINISH	2
+
+/*
+ * Hands an input method's text to a frame, on the page's own thread: what (a
+ * VIEW_TEXT_), the text (NULL for none), the composing's cursor's byte
+ * offsets, the bytes a commit deletes before and after the caret, and the
+ * session of the field it was made for (the end of composing is not held to
+ * it).  Reports 0, ENOENT when the frame has ended, and ENOBUFS or ENOMEM
+ * when the text is lost: it is not the page's then.
+ */
+int view_remotes_send_text(struct view_remotes *remotes, uint64_t frame, int what, const char *text, int begin, int cursor, uint32_t before, uint32_t after, uint64_t session);
+
+/*
+ * The field of the frame that the page's focus is on, as the view's text
+ * input is told of it (the page's own thread).  view_remotes_text takes the
+ * latest state of the frame that shows the page's focused iframe (none: an
+ * empty one) before the view reads it.  view_remotes_shown gives what was
+ * taken and its frame's number (0: none); view_remotes_shown_focused tells
+ * whether the page's focus is still on that frame's iframe,
+ * view_remotes_shown_answered whether the frame ran every text sent to it,
+ * and view_remotes_text_changes how many times the frame or its session
+ * changed.
+ */
+void view_remotes_text(struct view_remotes *remotes, struct page *page);
+const struct view_text_state *view_remotes_shown(const struct view_remotes *remotes, uint64_t *frame);
+int view_remotes_shown_focused(const struct view_remotes *remotes, struct page *page);
+int view_remotes_shown_answered(struct view_remotes *remotes);
+uint32_t view_remotes_text_changes(const struct view_remotes *remotes);
 
 /*
  * Tells the frames which of them has the keys, on the page's own thread: the

@@ -866,6 +866,51 @@ page_frame_seen(
 }
 
 /*
+ * Moves a rectangle in the viewport of the frame of another agent that an
+ * iframe element shows (layout units) to where the page draws it: into the
+ * iframe's content box, under the transforms of the box and what is around
+ * it, and by the place of the iframe's document.  The page is not laid out;
+ * returns 0 (the rectangle untouched) when the box has no place in the last
+ * layout.
+ */
+int
+page_frame_rect(
+	struct page *page,
+	struct dom_element *element,
+	struct layout_rect *rect)
+{
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	layout_unit left;
+	layout_unit top;
+	layout_unit origin_x;
+	layout_unit origin_y;
+	int found;
+	int placed;
+
+	/* The layout of the iframe's document and the iframe's box in it. */
+	found = page_frame_tree(page, element->node.document, &tree, &left, &top);
+	if (!found)
+		return 0;
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL)
+		return 0;
+	placed = page_box_content_origin(tree, box, &element->node, &origin_x, &origin_y);
+	if (!placed)
+		return 0;
+
+	/* The rectangle in the box's content, as the painting maps the box, on the page. */
+	rect->x += origin_x;
+	rect->y += origin_y;
+	geometry_scale_rect(box, rect);
+	rect->x += left;
+	rect->y += top;
+
+	/* Succeeded: the rectangle is in the page's coordinates. */
+	return 1;
+}
+
+/*
  * Finds how an IntersectionObserver's targets meet its root for bind_host.intersections: each target's border
  * box cut by the clipping boxes between it and the root (as the painting clips it), then by the root's rectangle
  * grown by the margins.  Coordinates are those of the document's viewport.

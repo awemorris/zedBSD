@@ -356,8 +356,9 @@ struct view_prefetch_script {
  * held down (buttons_down: the DOM's bit for each), and whether the
  * caller's program has the
  * focus (a new page starts with it).  page_serial counts the pages shown,
- * which with the document's compose_session makes the text input's
- * session (browser_view_text_session).  The page's answers to the fingers
+ * which with the document's compose_session and the changes of a frame's
+ * field (view_remotes_text_changes) makes the text input's session
+ * (browser_view_text_session).  The page's answers to the fingers
  * that went down (touch_answers, a ring that touch_answer_next counts the
  * places of) are kept for browser_view_touch_action.
  */
@@ -902,6 +903,10 @@ static void view_before_unload(struct browser_view *view);
 static int view_key_default(struct browser_view *view, const char *key, const char *text, uint32_t modifiers);
 static void view_focus_chosen(struct browser_view *view, int into_frame);
 static int view_input_meant(const struct browser_view *view);
+static int view_text_send(struct browser_view *view, uint64_t frame, int what, const char *text, int begin, int cursor, uint32_t before, uint32_t after);
+static int view_text_finish(struct browser_view *view);
+static void view_frame_text_target(struct browser_view *view, float caret[4]);
+static void view_text_cut(const char *value, size_t length, size_t caret, char *text, size_t size, size_t *cursor);
 static int view_key_named(const char *key);
 static int view_move_focus(struct browser_view *view, int backward);
 static int view_activate(struct browser_view *view, int space);
@@ -4210,6 +4215,152 @@ view_input_meant(
 }
 
 /*
+ * Sends an input method's text to the frame of another agent that has the keys,
+ * with the session of its field as the program was told it.  A frame whose
+ * field the program was not told yet (a press it has not answered, a frame just
+ * moved to) takes none; what was composed where the program was told ends there.
+ */
+static int
+view_text_send(
+	struct browser_view *view,
+	uint64_t frame,
+	int what,
+	const char *text,
+	int begin,
+	int cursor,
+	uint32_t before,
+	uint32_t after)
+{
+	const struct view_text_state *shown;
+	struct view_remotes *remotes;
+	uint64_t shown_frame;
+	int error;
+
+	/* The field the program was told of. */
+	remotes = view_frames_remotes(view_front_frames(view->front));
+	shown = view_remotes_shown(remotes, &shown_frame);
+	if (frame == shown_frame && shown->target != 0) {
+		/* A text that could not be queued is lost, and is not the page's. */
+		(void)view_remotes_send_text(remotes, frame, what, text, begin, cursor, before, after, shown->session);
+		return 0;
+	}
+
+	/* The one who has the composing ends it. */
+	error = view_text_finish(view);
+	return error;
+}
+
+/*
+ * Ends what an input method composes where the program was last told it
+ * composes: in the frame's field, or in the page's focused control.  Nothing
+ * happens when nothing is composed.
+ */
+static int
+view_text_finish(
+	struct browser_view *view)
+{
+	struct view_remotes *remotes;
+	uint64_t shown_frame;
+	int error;
+
+	/* A frame's field. */
+	remotes = view_frames_remotes(view_front_frames(view->front));
+	(void)view_remotes_shown(remotes, &shown_frame);
+	if (shown_frame != 0) {
+		(void)view_remotes_send_text(remotes, shown_frame, VIEW_TEXT_FINISH, NULL, 0, 0, 0U, 0U, 0U);
+		return 0;
+	}
+
+	/* The page's. */
+	error = page_compose_commit(view->page, page_focused_element(view->page));
+	view_changed(view);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: nothing is composed. */
+	return 0;
+}
+
+/*
+ * Gives the caret of the field of the frame that has the page's focus, in the
+ * view's pixels as the last drawing placed the iframe (zero when it has no
+ * place).
+ */
+static void
+view_frame_text_target(
+	struct browser_view *view,
+	float caret[4])
+{
+	const struct view_text_state *shown;
+	struct view_remotes *remotes;
+	struct dom_element *element;
+	struct layout_rect rect;
+	uint64_t frame;
+	int placed;
+
+	/* The frame's caret, in its viewport. */
+	remotes = view_frames_remotes(view_front_frames(view->front));
+	shown = view_remotes_shown(remotes, &frame);
+	if (!shown->placed)
+		return;
+
+	/* Where the page draws it, below the scroll the page is drawn at. */
+	element = page_focused_element(view->page);
+	rect = shown->caret;
+	placed = page_frame_rect(view->page, element, &rect);
+	if (!placed)
+		return;
+	caret[0] = layout_to_px(rect.x);
+	caret[1] = layout_to_px(rect.y - view_drawn_scroll(view));
+	caret[2] = 1.0f;
+	caret[3] = layout_to_px(rect.height);
+}
+
+/*
+ * Copies the part of a value around the caret that fits a size (which is not
+ * 0): from up to half the room before the caret, at a character's start, and
+ * the caret's byte offset in that part.
+ */
+static void
+view_text_cut(
+	const char *value,
+	size_t length,
+	size_t caret,
+	char *text,
+	size_t size,
+	size_t *cursor)
+{
+	const unsigned char *bytes;
+	size_t start;
+	size_t kept;
+
+	/* The part that fits. */
+	bytes = (const unsigned char *)value;
+	start = 0;
+	kept = length;
+	if (kept > size - 1U) {
+		if (caret > (size - 1U) / 2U)
+			start = caret - (size - 1U) / 2U;
+		if (start + size - 1U > kept)
+			start = kept - (size - 1U);
+		while (start < caret && (bytes[start] & 0xc0U) == 0x80U)
+			start++;
+		kept = start + size - 1U;
+		if (kept > length)
+			kept = length;
+		while (kept > caret && kept < length && (bytes[kept] & 0xc0U) == 0x80U)
+			kept--;
+		kept -= start;
+	}
+
+	/* Given to the caller. */
+	if (kept != 0U)
+		memcpy(text, value + start, kept);
+	text[kept] = '\0';
+	*cursor = caret - start;
+}
+
+/*
  * Moves the focus to the first control that takes text and whose
  * autocomplete attribute holds a token ("one-time-code"), with its ring,
  * and scrolls it into view.  Returns 0 when one has the focus, ENOENT
@@ -4274,7 +4425,12 @@ browser_view_text_context(
 	int *purpose,
 	unsigned *hints)
 {
+	const struct view_text_state *shown;
+	struct view_remotes *remotes;
+	uint64_t frame;
 	int found;
+	int focused;
+	int answered;
 	int windowed;
 	int taken;
 
@@ -4293,6 +4449,22 @@ browser_view_text_context(
 		text[0] = '\0';
 	if (view->page == NULL || size == 0U)
 		return 0;
+
+	/* A frame of another agent has the page's focus: its field's value, once it ran the text sent to it. */
+	if (view->front != NULL) {
+		remotes = view_frames_remotes(view_front_frames(view->front));
+		focused = view_remotes_shown_focused(remotes, view->page);
+		if (focused) {
+			shown = view_remotes_shown(remotes, &frame);
+			answered = view_remotes_shown_answered(remotes);
+			if (!shown->has_context || !answered)
+				return 0;
+			view_text_cut(shown->text, strlen(shown->text), shown->cursor, text, size, cursor);
+			*purpose = shown->purpose;
+			*hints = shown->hints;
+			return 1;
+		}
+	}
 
 	/* The page's control. */
 	found = view_text_context_of(view->page, text, size, cursor, purpose, hints);
@@ -4316,8 +4488,6 @@ view_text_context_of(
 {
 	struct wb_buffer value;
 	size_t caret;
-	size_t start;
-	size_t length;
 	int page_purpose;
 	unsigned page_hints;
 	int found;
@@ -4330,29 +4500,8 @@ view_text_context_of(
 		return 0;
 	}
 
-	/* The part around the caret that fits: from up to half the room before it, at a character's start. */
-	start = 0;
-	length = value.length;
-	if (length > size - 1U) {
-		if (caret > (size - 1U) / 2U)
-			start = caret - (size - 1U) / 2U;
-		if (start + size - 1U > length)
-			start = length - (size - 1U);
-		while (start < caret && (value.data[start] & 0xc0U) == 0x80U)
-			start++;
-		length = start + size - 1U;
-		if (length > value.length)
-			length = value.length;
-		while (length > caret && length < value.length && (value.data[length] & 0xc0U) == 0x80U)
-			length--;
-		length -= start;
-	}
-
-	/* Given to the caller. */
-	if (length != 0U)
-		memcpy(text, value.data + start, length);
-	text[length] = '\0';
-	*cursor = caret - start;
+	/* The part around the caret that fits, given to the caller. */
+	view_text_cut((const char *)value.data, value.length, caret, text, size, cursor);
 	*purpose = page_purpose;
 	*hints = page_hints;
 	wb_buffer_release(&value);
@@ -4373,6 +4522,7 @@ browser_view_text_session(
 	const struct browser_view *view)
 {
 	uint64_t session;
+	uint32_t count;
 	int windowed;
 	const struct view_snapshot *shown;
 
@@ -4386,9 +4536,13 @@ browser_view_text_session(
 	/* The pages shown, in the upper half. */
 	session = (uint64_t)view->page_serial << 32;
 
-	/* The changes within the page shown, in the lower half. */
-	if (view->page != NULL)
-		session |= page_compose_session(view->page);
+	/* The changes within the page shown and of a frame's field, in the lower half. */
+	if (view->page != NULL) {
+		count = page_compose_session(view->page);
+		if (view->front != NULL)
+			count += view_remotes_text_changes(view_frames_remotes(view_front_frames(view->front)));
+		session |= count;
+	}
 
 	/* Reports the session. */
 	return session;
@@ -4408,7 +4562,11 @@ browser_view_text_target(
 	struct browser_view *view,
 	float caret[4])
 {
+	const struct view_text_state *taken;
 	struct view_text_state state;
+	struct view_remotes *remotes;
+	uint64_t frame;
+	int focused;
 	int windowed;
 	const struct view_snapshot *shown;
 
@@ -4427,6 +4585,17 @@ browser_view_text_target(
 	caret[3] = 0.0f;
 	if (view->page == NULL)
 		return 0;
+
+	/* A frame of another agent has the page's focus: its field's. */
+	if (view->front != NULL) {
+		remotes = view_frames_remotes(view_front_frames(view->front));
+		focused = view_remotes_shown_focused(remotes, view->page);
+		if (focused) {
+			view_frame_text_target(view, caret);
+			taken = view_remotes_shown(remotes, &frame);
+			return taken->target;
+		}
+	}
 
 	/* The page's focus, its caret below the scroll the page is drawn at. */
 	view_text_target_of(view->page, 0, view_drawn_scroll(view), &state);
@@ -4506,8 +4675,9 @@ view_text_target_of(
 
 /*
  * Shows the text an input method is composing at the focused control's
- * caret, underlined, in its value; an editing host takes it into its
- * document (editing.c).  An empty text ends it.  begin and end are
+ * caret, marked on a ground that suits the field's colors, in its value; an
+ * editing host takes it into its document (editing.c).  A frame of another
+ * agent that has the keys composes it in its own field.  An empty text ends it.  begin and end are
  * its cursor's byte offsets, -1 when hidden (the caret is drawn at end, or
  * at the text's end when hidden).
  */
@@ -4548,14 +4718,12 @@ browser_view_compose(
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
 
-	/* No page has nothing to compose in, and a frame of another agent that has the keys has the text too: it is not the page's. */
+	/* No page has nothing to compose in. */
 	if (view->page == NULL)
 		return 0;
 	frame = view_focus_settle(view);
-	if (frame != 0)
-		return 0;
 
-	/* What was composed before the page got the focus was meant for the frame that had it. */
+	/* What was composed before the focus got where it is was meant for the one that had it. */
 	meant = view_input_meant(view);
 	if (!meant)
 		return 0;
@@ -4584,6 +4752,12 @@ browser_view_compose(
 	if (range.focused || range.caret) {
 		begin = (int)range.begin;
 		cursor = (int)range.end;
+	}
+
+	/* A frame of another agent that has the keys composes it: it is not the page's. */
+	if (frame != 0) {
+		error = view_text_send(view, frame, VIEW_TEXT_COMPOSE, preedit, begin, cursor, 0U, 0U);
+		return error;
 	}
 
 	/* The control shows it, drawn again. */
@@ -4636,14 +4810,12 @@ browser_view_commit_text(
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
 
-	/* No page has nothing to commit to, and a frame of another agent that has the keys has the text too: it is not the page's. */
+	/* No page has nothing to commit to. */
 	if (view->page == NULL)
 		return 0;
 	frame = view_focus_settle(view);
-	if (frame != 0)
-		return 0;
 
-	/* What was composed before the page got the focus was meant for the frame that had it. */
+	/* What was composed before the focus got where it is was meant for the one that had it. */
 	meant = view_input_meant(view);
 	if (!meant)
 		return 0;
@@ -4651,6 +4823,12 @@ browser_view_commit_text(
 	/* A missing text commits only the deletion. */
 	if (text == NULL)
 		text = "";
+
+	/* A frame of another agent that has the keys takes it: it is not the page's. */
+	if (frame != 0) {
+		error = view_text_send(view, frame, VIEW_TEXT_COMMIT, text, 0, 0, delete_before, delete_after);
+		return error;
+	}
 
 	/* The control takes it, drawn again with what its input listeners did. */
 	error = page_commit_text(view->page, text, delete_before, delete_after);
@@ -7039,6 +7217,10 @@ view_fill_snapshot(
 
 	/* The page's answers to the fingers that went down, whether it has a touch-action, and the view's answers to the program's scroll gestures. */
 	view_fill_answers(view, snapshot);
+
+	/* What the text input is told of a frame of another agent that has the page's focus, as it is now. */
+	if (view->front != NULL)
+		view_remotes_text(view_frames_remotes(view_front_frames(view->front)), view->page);
 
 	/* The text input: its session, its caret, and the value around the caret. */
 	snapshot->text_session = browser_view_text_session(view);
