@@ -85,6 +85,10 @@ struct cal_item {
 #define CAL_MODE_WEEK		1
 #define CAL_MODE_DAY		2
 
+/* What a text dragged over the window gets (cal_view_text_over's bits). */
+#define CAL_TEXT_TAKEN		1U	/* the window takes the drag there */
+#define CAL_TEXT_REDRAW		2U	/* what the frame shows of it changed */
+
 /* The most cells remembered from a frame, and months shown. */
 #define CAL_CELLS_MAX		512U
 #define CAL_MONTHS		13
@@ -133,9 +137,14 @@ struct cal_drag_source {
  * The view of the middle (CAL_MODE_*), and an event being edited: whether
  * the editor shows (in the panel), the store's index of the item (-1 for a
  * new event), the item as it is being edited (its day, calendar, whether
- * all day; a memo is only deleted), the fields of its title and times,
- * and the editor's widget that takes the keyboard when it is next drawn
- * (0 for none).
+ * all day; a memo is only deleted), the fields of its title, date and
+ * times, the area of its details, whether the details were typed in and how
+ * much of the kept words come after those shown (0: all are shown), whether
+ * anything was changed, the card of the editor drawn over the months (no
+ * width when there is none), and the editor's widget that takes the keyboard
+ * when it is next drawn (0 for none).
+ *
+ * A text dragged over the window: whether one is, and where.
  *
  * The cells of the last frame, where today's cell was last logged, the notice shown at the
  * bottom until a time (empty for none), whether the window stands on glass, whether
@@ -194,7 +203,17 @@ struct cal_view {
 	struct kl_field edit_title;
 	struct kl_field edit_start;
 	struct kl_field edit_end;
+	struct kl_field edit_date;
+	struct kl_text_area edit_text;
+	int edit_text_changed;
+	size_t edit_text_rest;
+	int edit_changed;
+	struct kl_rect edit_card;
 	uint32_t edit_focus;
+
+	int text_over;
+	double text_x;
+	double text_y;
 
 	struct cal_cell cells[CAL_CELLS_MAX];
 	size_t cell_count;
@@ -258,6 +277,10 @@ int cal_view_drag_begin(struct cal_view *view, double x, double y);
 int cal_view_drag_move(struct cal_view *view, double x, double y);
 int cal_view_drag_end(struct cal_view *view, double x, double y, uint64_t now_us, int cancel);
 void cal_view_draw_desk(struct cal_view *view, const struct kl_style *style, uint64_t now_us);
+unsigned cal_view_text_over(struct cal_view *view, double x, double y);
+void cal_view_text_leave(struct cal_view *view);
+int cal_view_text_drop(struct cal_view *view, const char *text, size_t length, const struct cal_date *today, int day_first, uint64_t now_us);
+void cal_view_text_failed(struct cal_view *view, uint64_t now_us);
 
 /* The log for the tests (main.c, and the host tests' own). */
 void cal_log(const char *format, ...);

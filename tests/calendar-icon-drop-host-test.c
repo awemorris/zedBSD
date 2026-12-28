@@ -38,7 +38,7 @@
 #define TEST_SAVE_X		1226
 #define TEST_CANCEL_X		(TEST_SAVE_X - 78)
 #define TEST_DELETE_X		(TEST_CANCEL_X - 78)
-#define TEST_BUTTON_Y		274
+#define TEST_BUTTON_Y		360
 #define TEST_SWITCH_X		1230
 #define TEST_SWITCH_Y		126
 

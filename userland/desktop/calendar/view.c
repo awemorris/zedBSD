@@ -41,6 +41,9 @@
  */
 
 #include "calendar.h"
+#include "event-text.h"
+
+#include "userland/desktop/typed-log.h"
 
 #include <errno.h>
 #include <math.h>
@@ -136,6 +139,17 @@
 #define CAL_ID_LIST_ITEM	25U
 #define CAL_ID_EDIT_VEIL	26U
 #define CAL_ID_DAY_BLANK	27U
+#define CAL_ID_EDIT_DATE	28U
+#define CAL_ID_EDIT_TEXT	29U
+
+/* The editor's date field, and what it places from the bottom of the editor: the calendars and the buttons. */
+#define CAL_DATE_WIDTH		112
+#define CAL_EDIT_LISTS		98
+#define CAL_EDIT_BUTTONS	32
+
+/* The years a date written in the editor may be in. */
+#define CAL_EDIT_YEAR_FIRST	1900
+#define CAL_EDIT_YEAR_LAST	2999
 
 /* What is under a point in a month's cell: no item, an item's pill, or "+N more". */
 #define VIEW_PILL_NONE		0
@@ -238,6 +252,11 @@ static void view_show(struct cal_view *view, const struct cal_date *date, uint64
 static void view_drop(struct cal_view *view, enum cal_list list, const struct cal_date *date, uint64_t now_us);
 static int view_add(struct cal_view *view, const struct cal_item *item, uint64_t now_us, long *kept);
 static void view_unsaved(struct cal_view *view, const struct cal_item *item);
+static void view_edit_details(struct cal_view *view, const struct cal_date *date, const char *text);
+static int view_parse_date(const char *text, struct cal_date *date);
+static enum cal_list view_first_list(const struct cal_view *view);
+static const struct cal_cell *view_text_target(const struct cal_view *view, double x, double y);
+static int view_under_card(const struct cal_view *view, double x, double y);
 static const struct cal_cell *view_target(const struct cal_view *view, double x, double y);
 static void view_target_mark(const struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *rect);
 static void view_reveal(struct cal_view *view, const struct cal_date *date);
@@ -551,12 +570,16 @@ cal_view_draw(
 	/* An event being edited with no room for the panel: the editor over the months. */
 	if (view->editing && layout.panel.width == 0)
 		view_editor_over(view, ui, style, &layout.main, now_us);
+	else
+		view->edit_card.width = 0;
 
 	/* A kind of event being dragged, over everything. */
 	view_ghost(view, ui, style);
 
-	/* The notice over the bottom of the months while it shows. */
-	if (view->notice[0] != '\0' && now_us < view->notice_until)
+	/* Over the bottom of the months: while a text is dragged off the days, what a drop there does; else the notice while it shows. */
+	if (view->text_over && view_text_target(view, view->text_x, view->text_y) == NULL)
+		kl_chip(style, layout.main.x + layout.main.width / 2, layout.main.y + layout.main.height - 16, "Drop to use the date in the text");
+	else if (view->notice[0] != '\0' && now_us < view->notice_until)
 		kl_chip(style, layout.main.x + layout.main.width / 2, layout.main.y + layout.main.height - 16, view->notice);
 
 	/*
@@ -1585,12 +1608,16 @@ view_target_mark(
 	double px;
 	double py;
 
-	/* Only a drag that has moved. */
-	if (view->dragging < 0 || !view->drag_moved)
+	/* A text over the window, or a kind or memo dragged that has moved. */
+	if (view->text_over) {
+		/* A part under the editor's card takes no text. */
+		px = view->text_x;
+		py = view->text_y;
+		if (view_under_card(view, px, py))
+			return;
+	} else if (view->dragging < 0 || !view->drag_moved) {
 		return;
-
-	/* The point of the pointer or the active touch. */
-	if (view->touch_drag) {
+	} else if (view->touch_drag) {
 		px = view->drag_x;
 		py = view->drag_y;
 	} else {
@@ -2833,12 +2860,14 @@ view_unsaved(
 {
 	char text[16];
 
-	/* The new event's fields. */
+	/* The new event's fields; unsaved, it counts as changed, so that no text dropped later throws it away. */
 	view->edit = *item;
 	view->edit.memo = 0;
 	view->edit.text = NULL;
 	view->edit_index = -1;
 	view->editing = 1;
+	view_edit_details(view, &item->date, item->text);
+	view->edit_changed = 1;
 	kl_field_set(&view->edit_title, item->title);
 	(void)snprintf(text, sizeof(text), "%02d:%02d", item->start / 60, item->start % 60);
 	kl_field_set(&view->edit_start, text);
@@ -2887,17 +2916,12 @@ view_blank(
 	uint64_t now_us)
 {
 	enum cal_list list;
-	int i;
 
 	/* The log the tests read. */
 	cal_log("BLANK date=%04d-%02d-%02d mode=%s", date->year, date->month, date->day, view_segments[view->mode]);
 
 	/* The first calendar shown. */
-	list = CAL_WORK;
-	for (i = CAL_LISTS - 1; i >= 0; i--) {
-		if ((view->hidden & (1U << i)) == 0U)
-			list = (enum cal_list)i;
-	}
+	list = view_first_list(view);
 
 	/* The day chosen (the same week or day stays in view). */
 	view_select(view, date, now_us);
@@ -2924,6 +2948,7 @@ view_new(
 	view->edit.end = CAL_NEW_END;
 	view->edit_index = -1;
 	view->editing = 1;
+	view_edit_details(view, date, NULL);
 	kl_field_set(&view->edit_title, view_new_titles[list]);
 	kl_field_set(&view->edit_start, "09:00");
 	kl_field_set(&view->edit_end, "10:00");
@@ -2946,8 +2971,6 @@ view_edit(
 	int start;
 	int end;
 
-	UNUSED_PARAMETER(now_us);
-
 	/* An item that is there. */
 	items = cal_items(&count);
 	if (index < 0 || (size_t)index >= count)
@@ -2959,6 +2982,11 @@ view_edit(
 	view->edit_index = index;
 	view->editing = 1;
 	kl_field_set(&view->edit_title, items[index].title);
+
+	/* Its day and its details; a long text's start alone. */
+	view_edit_details(view, &items[index].date, items[index].text);
+	if (view->edit_text_rest != 0U && !items[index].memo)
+		view_notice(view, "Only the start of the details is shown.", now_us);
 
 	/* An event of the whole day shows the hour from 9 for when it is turned off. */
 	start = items[index].start;
@@ -2977,9 +3005,11 @@ view_edit(
 }
 
 /*
- * Draws the editor: its title, the event's title, whether all day, its
- * start and end, its calendar, and Save, Delete and Cancel (a memo kept
- * on a day: its words, Delete and Cancel).
+ * Draws the editor: its title, the event's title, its date and whether all
+ * day, its start and end, its details, its calendar, and Save, Delete and
+ * Cancel (a memo kept on a day: its words, Delete and Cancel).  The
+ * calendars and the buttons stand at the editor's bottom; the details take
+ * what room is left above them.
  */
 static void
 view_editor(
@@ -2991,10 +3021,14 @@ view_editor(
 {
 	struct kl_rect field;
 	struct kl_rect button;
+	struct cal_date date;
 	const char *heading;
 	char line[96];
+	unsigned changes;
 	unsigned hit;
 	int clicked;
+	int error;
+	int lists;
 	int on;
 	int x;
 	int y;
@@ -3004,6 +3038,11 @@ view_editor(
 	if (view->edit_focus == CAL_ID_EDIT_TITLE) {
 		view->edit_title.anchor = 0U;
 		view->edit_title.caret = view->edit_title.length;
+		kl_ui_set_focus(ui, view->edit_focus, 0U);
+		view->edit_focus = 0U;
+	} else if (view->edit_focus == CAL_ID_EDIT_DATE) {
+		view->edit_date.anchor = 0U;
+		view->edit_date.caret = view->edit_date.length;
 		kl_ui_set_focus(ui, view->edit_focus, 0U);
 		view->edit_focus = 0U;
 	}
@@ -3017,7 +3056,14 @@ view_editor(
 	else if (view->edit_index < 0)
 		heading = "New Event";
 	(void)kl_text_draw(style->text, style->canvas, x, y, heading, strlen(heading), 18U, 1, style->theme->text);
-	(void)snprintf(line, sizeof(line), "%s %d %s %d", cal_weekday_name(cal_weekday(&view->edit.date)), view->edit.date.day, cal_month_name(view->edit.date.month), view->edit.date.year);
+	/* The day under it: the date field's while it reads, nothing while it does not. */
+	date = view->edit.date;
+	error = 0;
+	if (!view->edit.memo)
+		error = view_parse_date(view->edit_date.text, &date);
+	line[0] = '\0';
+	if (error == 0)
+		(void)snprintf(line, sizeof(line), "%s %d %s %d", cal_weekday_name(cal_weekday(&date)), date.day, cal_month_name(date.month), date.year);
 	(void)kl_text_draw_fit(style->text, style->canvas, x, y + 20, line, 12U, 0, area->width - 8, style->theme->text_secondary);
 	y += 36;
 
@@ -3031,16 +3077,28 @@ view_editor(
 		field.y = y;
 		field.width = area->width - 8;
 		field.height = 32;
-		(void)kl_field(ui, style, CAL_ID_EDIT_TITLE, &field, &view->edit_title, "Title");
+		changes = kl_field(ui, style, CAL_ID_EDIT_TITLE, &field, &view->edit_title, "Title");
+		if ((changes & KL_FIELD_CHANGED) != 0U)
+			view->edit_changed = 1;
 		y += 42;
 
-		/* All day. */
-		(void)kl_text_draw(style->text, style->canvas, x, y + 18, "All day", strlen("All day"), 13U, 0, style->theme->text);
+		/* The date, and whether all day, on one row. */
+		field.y = y;
+		field.width = CAL_DATE_WIDTH;
+		changes = kl_field(ui, style, CAL_ID_EDIT_DATE, &field, &view->edit_date, "2026-12-31");
+		if ((changes & KL_FIELD_CHANGED) != 0U) {
+			/* The day under the title is drawn again. */
+			view->edit_changed = 1;
+			view->again = 1;
+		}
+		(void)kl_text_draw(style->text, style->canvas, x + CAL_DATE_WIDTH + 12, y + 18, "All day", strlen("All day"), 13U, 0, style->theme->text);
 		on = view->edit.all_day;
 		clicked = kl_switch(ui, style, CAL_ID_EDIT_ALL_DAY, x + area->width - 60, y, &on, 0U);
-		if (clicked)
+		if (clicked) {
 			view->edit.all_day = on;
-		y += 36;
+			view->edit_changed = 1;
+		}
+		y += 42;
 
 		/* The start and the end, while not all day. */
 		if (!view->edit.all_day) {
@@ -3049,24 +3107,40 @@ view_editor(
 			field.y = y;
 			field.width = (area->width - 8 - 44 - 36) / 2;
 			field.height = 32;
-			(void)kl_field(ui, style, CAL_ID_EDIT_START, &field, &view->edit_start, "09:00");
+			changes = kl_field(ui, style, CAL_ID_EDIT_START, &field, &view->edit_start, "09:00");
+			if ((changes & KL_FIELD_CHANGED) != 0U)
+				view->edit_changed = 1;
 			(void)kl_text_draw(style->text, style->canvas, field.x + field.width + 10, y + 21, "to", strlen("to"), 13U, 0, style->theme->text_secondary);
 			field.x += field.width + 36;
-			(void)kl_field(ui, style, CAL_ID_EDIT_END, &field, &view->edit_end, "10:00");
+			changes = kl_field(ui, style, CAL_ID_EDIT_END, &field, &view->edit_end, "10:00");
+			if ((changes & KL_FIELD_CHANGED) != 0U)
+				view->edit_changed = 1;
+			y += 42;
 		}
 
-		/* The calendars under the times. */
-		y += 42;
+		/* The details, in the room left above the calendars. */
+		lists = area->y + area->height - CAL_EDIT_LISTS;
+		field.x = x;
+		field.y = y;
+		field.width = area->width - 8;
+		field.height = lists - 10 - y;
+		changes = kl_text_area(ui, style, CAL_ID_EDIT_TEXT, &field, &view->edit_text, "Details");
+		if ((changes & KL_FIELD_CHANGED) != 0U) {
+			view->edit_text_changed = 1;
+			view->edit_changed = 1;
+		}
 
 		/* The calendar: a dot and name for each, the one chosen ringed. */
 		for (i = 0; i < CAL_LISTS; i++) {
 			button.x = x + (i % 2) * ((area->width - 8) / 2);
-			button.y = y + (i / 2) * 30;
+			button.y = lists + (i / 2) * 30;
 			button.width = (area->width - 8) / 2 - 4;
 			button.height = 26;
 			hit = kl_ui_hit(ui, CAL_ID_EDIT_LIST, (uint32_t)i, &button);
-			if ((hit & KL_HIT_CLICKED) != 0U)
+			if ((hit & KL_HIT_CLICKED) != 0U && view->edit.list != (enum cal_list)i) {
 				view->edit.list = (enum cal_list)i;
+				view->edit_changed = 1;
+			}
 			if ((enum cal_list)i == view->edit.list)
 				kl_canvas_round(style->canvas, (float)button.x, (float)button.y, (float)button.width, (float)button.height, 8.0f, style->theme->selection);
 			else if ((hit & KL_HIT_HOT) != 0U)
@@ -3075,8 +3149,8 @@ view_editor(
 			(void)kl_text_draw(style->text, style->canvas, button.x + 26, button.y + 18, cal_list_name((enum cal_list)i), strlen(cal_list_name((enum cal_list)i)), 12U, 0, style->theme->text);
 		}
 
-		/* The buttons under them. */
-		y += 66;
+		/* The buttons at the bottom. */
+		y = area->y + area->height - CAL_EDIT_BUTTONS;
 	}
 
 	/* Save (an event), Delete (one kept), Cancel. */
@@ -3133,6 +3207,7 @@ view_editor_over(
 	card.x = main->x + main->width - CAL_GAP - card.width;
 	card.y = main->y + CAL_TOPBAR;
 	card.height = 92 + 2 * (CAL_KIND_HEIGHT + 8) + 52 + 14;
+	view->edit_card = card;
 
 	/* Opaque over the months even on glass: the shadow, the card and its edge. */
 	kl_canvas_shadow(style->canvas, (float)card.x, (float)card.y + 2.0f, (float)card.width, (float)card.height, CAL_CARD_RADIUS, 10.0f, style->theme->shadow);
@@ -3147,7 +3222,7 @@ view_editor_over(
 	view_editor(view, ui, style, &editor, now_us);
 }
 
-/* Keeps the event of the editor (its times read from their fields) and closes the editor. */
+/* Keeps the event of the editor (its date and times read from their fields) and closes the editor. */
 static void
 view_edit_save(
 	struct cal_view *view,
@@ -3155,20 +3230,31 @@ view_edit_save(
 {
 	const struct cal_item *items;
 	struct cal_item item;
+	char *kept_words;
+	char *joined;
 	size_t count;
+	size_t shown;
+	size_t rest;
 	long kept;
 	int start;
 	int end;
+	int same;
 	int error;
 
-	/* Its title and times, and the details as they are kept. */
+	/* Its title and day. */
 	item = view->edit;
-	items = cal_items(&count);
-	if (view->edit_index >= 0 && (size_t)view->edit_index < count)
-		item.text = items[view->edit_index].text;
 	view_copy_title(item.title, sizeof(item.title), view->edit_title.text);
 	if (item.title[0] == '\0')
 		(void)snprintf(item.title, sizeof(item.title), "%s", view_new_titles[item.list]);
+	error = view_parse_date(view->edit_date.text, &item.date);
+	if (error != 0) {
+		view_notice(view, "Write the date as 2026-12-31.", now_us);
+		view->edit_focus = CAL_ID_EDIT_DATE;
+		view->again = 1;
+		return;
+	}
+
+	/* Its times. */
 	if (!item.all_day) {
 		error = view_parse_minute(view->edit_start.text, &start);
 		if (error == 0)
@@ -3185,12 +3271,46 @@ view_edit_save(
 		item.end = end;
 	}
 
+	/*
+	 * Its details: the kept words when the area was not typed in; else the
+	 * area's, with the kept words that did not fit after them.
+	 */
+	items = cal_items(&count);
+	kept_words = NULL;
+	if (view->edit_index >= 0 && (size_t)view->edit_index < count)
+		kept_words = items[view->edit_index].text;
+	joined = NULL;
+	if (view->edit_index >= 0 && !view->edit_text_changed) {
+		item.text = kept_words;
+	} else if (view->edit_text_rest == 0U || kept_words == NULL) {
+		item.text = view->edit_text.text;
+	} else {
+		shown = view->edit_text.length;
+		rest = strlen(kept_words + view->edit_text_rest);
+		joined = malloc(shown + rest + 1U);
+		if (joined == NULL) {
+			view_notice(view, "The event could not be kept.", now_us);
+			return;
+		}
+		memcpy(joined, view->edit_text.text, shown);
+		memcpy(joined + shown, kept_words + view->edit_text_rest, rest + 1U);
+		item.text = joined;
+	}
+
 	/* Kept. */
 	error = cal_store_save_event(view->edit_index, &item, &kept);
+	free(joined);
 	cal_log("EVENT saved index=%ld list=%s date=%04d-%02d-%02d all_day=%d start=%d end=%d error=%d", kept, cal_list_name(item.list), item.date.year, item.date.month, item.date.day, item.all_day, item.start, item.end, error);
 	if (error != 0) {
 		view_notice(view, "The event could not be kept.", now_us);
 		return;
+	}
+
+	/* A new day is chosen and brought into view. */
+	same = cal_same_day(&item.date, &view->edit.date);
+	if (!same) {
+		view_select(view, &item.date, now_us);
+		view_reveal(view, &item.date);
 	}
 
 	/* The editor closes. */
@@ -3240,6 +3360,149 @@ view_copy_title(
 	/* The bytes and the NUL. */
 	memcpy(to, from, length);
 	to[length] = '\0';
+}
+
+/* Reads a date "YYYY-MM-DD" of a day there is, in the years the editor takes; EINVAL for anything else. */
+static int
+view_parse_date(
+	const char *text,
+	struct cal_date *date)
+{
+	int year;
+	int month;
+	int day;
+	int days;
+	int i;
+
+	/* Ten characters: digits with a '-' after the year and after the month. */
+	for (i = 0; i < 10; i++) {
+		if (i == 4 || i == 7) {
+			if (text[i] != '-')
+				return EINVAL;
+		} else if (text[i] < '0' || text[i] > '9') {
+			return EINVAL;
+		}
+	}
+	if (text[10] != '\0')
+		return EINVAL;
+
+	/* Their values. */
+	year = (text[0] - '0') * 1000 + (text[1] - '0') * 100 + (text[2] - '0') * 10 + (text[3] - '0');
+	month = (text[5] - '0') * 10 + (text[6] - '0');
+	day = (text[8] - '0') * 10 + (text[9] - '0');
+	if (year < CAL_EDIT_YEAR_FIRST || year > CAL_EDIT_YEAR_LAST || month < 1 || month > 12)
+		return EINVAL;
+	days = cal_days_in_month(year, month);
+	if (day < 1 || day > days)
+		return EINVAL;
+
+	/* Succeeded: the day. */
+	date->year = year;
+	date->month = month;
+	date->day = day;
+	return 0;
+}
+
+/*
+ * Fills the editor's date and details from an event's day and words and
+ * forgets any change.  Words longer than the area holds show their start,
+ * cut before a character (a CR LF stays whole), with where the rest begins
+ * kept for saving.
+ */
+static void
+view_edit_details(
+	struct cal_view *view,
+	const struct cal_date *date,
+	const char *text)
+{
+	char clean[CAL_TEXT_MAX];
+	char line[32];
+	size_t length;
+	size_t back;
+	int cut;
+
+	/* The day. */
+	(void)snprintf(line, sizeof(line), "%04d-%02d-%02d", date->year, date->month, date->day);
+	kl_field_set(&view->edit_date, line);
+
+	/* The words, and where the part not shown begins. */
+	if (text == NULL)
+		text = "";
+	length = strlen(text);
+	view->edit_text_rest = 0U;
+	if (length > CAL_TEXT_MAX - 1U) {
+		length = CAL_TEXT_MAX - 1U;
+		for (back = 0U; back < 3U && ((unsigned char)text[length] & 0xc0U) == 0x80U; back++)
+			length--;
+		if (text[length - 1U] == '\r' && text[length] == '\n')
+			length--;
+		view->edit_text_rest = length;
+	}
+
+	/* The part shown, as the area keeps it. */
+	(void)cal_text_clean(clean, sizeof(clean), text, length, &cut);
+	kl_text_area_set(&view->edit_text, clean);
+	view->edit_text_changed = 0;
+	view->edit_changed = 0;
+}
+
+/* Reports the calendar a new event takes: the first shown (Work when all are hidden). */
+static enum cal_list
+view_first_list(
+	const struct cal_view *view)
+{
+	int i;
+
+	/* The first calendar shown. */
+	for (i = 0; i < CAL_LISTS; i++) {
+		if ((view->hidden & (1U << i)) == 0U)
+			return (enum cal_list)i;
+	}
+
+	/* All hidden. */
+	return CAL_WORK;
+}
+
+/* Reports whether a point is on the editor's card over the months. */
+static int
+view_under_card(
+	const struct cal_view *view,
+	double x,
+	double y)
+{
+	const struct kl_rect *card;
+
+	/* No card. */
+	card = &view->edit_card;
+	if (card->width <= 0)
+		return 0;
+
+	/* Outside it. */
+	if (x < card->x || x >= card->x + card->width)
+		return 0;
+	if (y < card->y || y >= card->y + card->height)
+		return 0;
+
+	/* On it. */
+	return 1;
+}
+
+/* Finds the cell a text dropped at a point goes to; NULL for none, or one under the editor's card. */
+static const struct cal_cell *
+view_text_target(
+	const struct cal_view *view,
+	double x,
+	double y)
+{
+	int under;
+
+	/* The card hides what is under it. */
+	under = view_under_card(view, x, y);
+	if (under)
+		return NULL;
+
+	/* The cell there. */
+	return view_target(view, x, y);
 }
 
 /* Reads a time "H:MM" or "HH:MM" as minutes of the day; EINVAL for anything else. */
@@ -3587,4 +3850,181 @@ cal_view_drag_end(
 	view->drag_moved = 0;
 	view->touch_drag = 0;
 	return 1;
+}
+
+/*
+ * Follows a text dragged over the window to a point: the window takes it
+ * (CAL_TEXT_TAKEN) unless the editor holds changes, and CAL_TEXT_REDRAW
+ * when what the frame shows of the drag changed.
+ */
+unsigned
+cal_view_text_over(
+	struct cal_view *view,
+	double x,
+	double y)
+{
+	const struct cal_cell *before;
+	const struct cal_cell *now;
+	int was;
+
+	/* An editor with changes keeps the window: nothing is taken. */
+	was = view->text_over;
+	if (view->editing && view->edit_changed) {
+		view->text_over = 0;
+		if (was)
+			return CAL_TEXT_REDRAW;
+
+		/* Nothing shows of it. */
+		return 0U;
+	}
+
+	/* The day under it, before and now. */
+	before = NULL;
+	if (was)
+		before = view_text_target(view, view->text_x, view->text_y);
+	view->text_over = 1;
+	view->text_x = x;
+	view->text_y = y;
+	now = view_text_target(view, x, y);
+
+	/* Another mark or words than the last frame's. */
+	if (!was || before != now)
+		return CAL_TEXT_TAKEN | CAL_TEXT_REDRAW;
+
+	/* Taken, as before. */
+	return CAL_TEXT_TAKEN;
+}
+
+/* Forgets a text dragged over the window: it left, or is not taken. */
+void
+cal_view_text_leave(
+	struct cal_view *view)
+{
+	/* No mark and no words of it. */
+	view->text_over = 0;
+}
+
+/*
+ * Makes an event of a text dropped where it was last followed: on a day of
+ * the frame, that day's, else the day the text names, with the time it
+ * names.  The event is kept at once and opened in the editor; with no day
+ * to be found it opens on today, unsaved.  Returns 1 when the text is taken
+ * (kept, or open in the editor), 0 when not.
+ */
+int
+cal_view_text_drop(
+	struct cal_view *view,
+	const char *text,
+	size_t length,
+	const struct cal_date *today,
+	int day_first,
+	uint64_t now_us)
+{
+	const struct cal_cell *cell;
+	struct cal_text_when when;
+	struct cal_item item;
+	struct cal_date date;
+	char clean[CAL_TEXT_MAX];
+	char room[TYPED_LOG_ROOM];
+	long kept;
+	size_t i;
+	int over;
+	int dated;
+	int seen;
+	int same;
+	int cut;
+	int error;
+
+	/* Where it was dropped; the mark and the words of the drag go (no leave follows a drop). */
+	over = view->text_over;
+	cell = NULL;
+	if (over)
+		cell = view_text_target(view, view->text_x, view->text_y);
+	view->text_over = 0;
+
+	/* Nothing to drop it on, or an editor with changes. */
+	if (!over || (view->editing && view->edit_changed))
+		return 0;
+
+	/* The text to keep, its title, and the day and times it names. */
+	(void)cal_text_clean(clean, sizeof(clean), text, length, &cut);
+	memset(&item, 0, sizeof(item));
+	cal_text_title(item.title, sizeof(item.title), clean);
+	if (item.title[0] == '\0') {
+		view_notice(view, "There is no text to add.", now_us);
+		return 0;
+	}
+	error = cal_text_when(clean, today, day_first, &when);
+	if (error != 0) {
+		view_notice(view, "The text could not be read.", now_us);
+		return 0;
+	}
+
+	/* The day: the one dropped on, else the text's. */
+	dated = 1;
+	date = *today;
+	if (cell != NULL)
+		date = cell->date;
+	else if (when.has_date)
+		date = when.date;
+	else
+		dated = 0;
+	cal_log("DND drop%s cell=%d date=%d time=%d cut=%d", typed_log_bytes(room, length), cell != NULL, when.has_date, when.has_time, cut);
+
+	/* The event: the times named, else the whole day (with the hour from 9 for when that is turned off). */
+	item.list = view_first_list(view);
+	item.date = date;
+	item.all_day = 1;
+	item.start = CAL_NEW_START;
+	item.end = CAL_NEW_END;
+	if (when.has_time) {
+		item.all_day = 0;
+		item.start = when.start;
+		item.end = when.end;
+	}
+	item.text = clean;
+
+	/* With no day to be found: on today, unsaved, with the date to write. */
+	if (!dated) {
+		/* A calendar all hidden is shown: what is saved later must be seen. */
+		if ((view->hidden & (1U << item.list)) != 0U) {
+			view->hidden &= ~(1U << item.list);
+			cal_log("LIST %s shown=1", cal_list_name(item.list));
+		}
+		view_select(view, &item.date, now_us);
+		view_unsaved(view, &item);
+		view->edit_focus = CAL_ID_EDIT_DATE;
+		cal_log("EDIT text list=%s", cal_list_name(item.list));
+		view_notice(view, "No date was found in the text. Set the date and save.", now_us);
+		return 1;
+	}
+
+	/* Its month brought into view: always for a day the text named, and for one whose own cell is not drawn. */
+	seen = 0;
+	for (i = 0; i < view->cell_count; i++) {
+		same = cal_same_day(&view->cells[i].date, &item.date);
+		if (same && view->cells[i].inside)
+			seen = 1;
+	}
+	if (cell == NULL || !seen)
+		view_reveal(view, &item.date);
+
+	/* Kept and opened; a failure opens it unsaved. */
+	error = view_add(view, &item, now_us, &kept);
+	if (error == 0 && cut)
+		view_notice(view, "The text was too long; its start was kept.", now_us);
+
+	/* Succeeded: the text is in the event. */
+	return 1;
+}
+
+/* Tells that a text dropped on the window could not be read. */
+void
+cal_view_text_failed(
+	struct cal_view *view,
+	uint64_t now_us)
+{
+	/* The drag is over, and why nothing came of it. */
+	view->text_over = 0;
+	view_notice(view, "The text could not be read.", now_us);
 }
