@@ -15,7 +15,10 @@
  * memory accesses keep their order when either one stores.  Among the
  * instructions whose predecessors have issued, the one with the longest
  * latency-weighted path to the block's end goes first (a list scheduler),
- * the latencies of variable-latency instructions estimated.
+ * the latencies of variable-latency instructions estimated.  The pairs that
+ * depend on each other are found by chaining the block's instructions that
+ * touch the same register, predicate or memory: each is compared with the
+ * few next ones on its chains, not with every other instruction.
  *
  * The marking walks the program once in order.  For every register and
  * predicate it keeps who wrote it last and when (a cycle count from the
@@ -119,6 +122,28 @@
 #define NVRTX_SM75_NO_DEPENDENCE	0xffffffffU
 
 /*
+ * The things the reordering chains a block's instructions by: a general
+ * register is its number, predicate p is NVRTX_SM75_RESOURCE_PREDICATE + p,
+ * and all of memory is one.
+ *
+ * zedBSD's own.
+ */
+#define NVRTX_SM75_RESOURCE_PREDICATE	256U
+#define NVRTX_SM75_RESOURCE_MEMORY	264U
+#define NVRTX_SM75_RESOURCES		265U
+
+/*
+ * The fewest cycles from a register or predicate write to a read of it: the
+ * smallest value of the tables of nvrtx_sm75_raw_turing(),
+ * nvrtx_sm75_raw_ampere() and nvrtx_sm75_predicate_raw() (an IMAD.WIDE's
+ * addend after another IMAD.WIDE).  A smaller value added to them must
+ * lower this one too.
+ *
+ * zedBSD's own.
+ */
+#define NVRTX_SM75_LEAST_RAW		2U
+
+/*
  * What the pass knows of one general register or predicate: whether a
  * fixed-latency write is in flight, its class and its cycle; the
  * scoreboard of a variable-latency write in flight; the scoreboards of the
@@ -151,10 +176,32 @@ struct nvrtx_sm75_scheduler {
 };
 
 /*
+ * One thing one instruction of a block reads or writes, chained to the later
+ * instructions of the block that touch the same thing.  The accesses of a
+ * block are one array, which lives while the block is reordered.
+ */
+struct nvrtx_sm75_access {
+	uint32_t node;
+	uint32_t resource;
+	int writes;
+	struct nvrtx_sm75_access *next;
+	struct nvrtx_sm75_access *next_write;
+};
+
+/*
+ * The first access and the first write of one thing among the instructions
+ * of a block chained so far, which is from its end back.
+ */
+struct nvrtx_sm75_head {
+	struct nvrtx_sm75_access *first;
+	struct nvrtx_sm75_access *first_write;
+};
+
+/*
  * One instruction of a block being reordered: its operands, its opcode, the
  * latency-weighted path to the block's end, the predecessors not yet
- * issued, the earliest cycle they allow, and whether it has issued.  An
- * array of them lives for one call of nvrtx_sm75_reorder().
+ * issued, the earliest cycle they allow, and its accesses.  An array of
+ * them lives for one call of nvrtx_sm75_reorder().
  */
 struct nvrtx_sm75_node {
 	struct nvrtx_sm75_operands operands;
@@ -163,10 +210,30 @@ struct nvrtx_sm75_node {
 	uint32_t priority;
 	uint32_t waiting;
 	uint32_t earliest;
-	int issued;
+	struct nvrtx_sm75_access *accesses;
+	uint32_t access_count;
+};
+
+/*
+ * Where the search for one instruction's successors stands: the access being
+ * followed and the next one on its chain, the accesses taken up so far, the
+ * known path along the chain, and the longest latency the instruction has.
+ */
+struct nvrtx_sm75_walk {
+	const struct nvrtx_sm75_node *node;
+	const struct nvrtx_sm75_access *access;
+	const struct nvrtx_sm75_access *next;
+	uint32_t started;
+	uint32_t reach;
+	uint32_t most;
 };
 
 static int nvrtx_sm75_reorder_block(struct nvrtx_sm75_node *nodes, uint32_t count, uint32_t sm, uint32_t *code);
+static void nvrtx_sm75_link_accesses(struct nvrtx_sm75_node *nodes, uint32_t count, struct nvrtx_sm75_access *accesses, struct nvrtx_sm75_head *heads);
+static uint32_t nvrtx_sm75_list_accesses(const struct nvrtx_sm75_node *node, uint32_t index, struct nvrtx_sm75_access *accesses);
+static uint32_t nvrtx_sm75_add_access(struct nvrtx_sm75_access *accesses, uint32_t count, uint32_t index, uint32_t resource, int writes);
+static void nvrtx_sm75_start_walk(const struct nvrtx_sm75_node *node, struct nvrtx_sm75_walk *walk);
+static int nvrtx_sm75_next_successor(const struct nvrtx_sm75_node *nodes, uint32_t sm, struct nvrtx_sm75_walk *walk, uint32_t *after, uint32_t *latency);
 static uint32_t nvrtx_sm75_dependence(const struct nvrtx_sm75_node *before, const struct nvrtx_sm75_node *after, uint32_t sm);
 static int nvrtx_sm75_memory_kind(uint32_t opcode);
 static uint32_t nvrtx_sm75_guess(const struct nvrtx_sm75_node *node);
@@ -442,7 +509,10 @@ nvrtx_sm75_schedule(
 
 /*
  * Reorders one block by list scheduling and writes it back over its code.
- * Returns 0, or ENOMEM-like 1 when the order cannot be kept.
+ * Only the pairs the chains of accesses give are looked at: a dependent pair
+ * left out is held apart by a chain of others whose latencies add up to as
+ * much, so the order is the one comparing every pair would give.  Returns 0,
+ * or ENOMEM-like 1 when the order cannot be kept.
  */
 static int
 nvrtx_sm75_reorder_block(
@@ -451,28 +521,89 @@ nvrtx_sm75_reorder_block(
 	uint32_t sm,
 	uint32_t *code)
 {
+	struct nvrtx_sm75_walk walk;
+	struct nvrtx_sm75_access *accesses;
+	struct nvrtx_sm75_head *heads;
 	uint32_t *order;
+	uint32_t *ready;
+	uint32_t total;
 	uint32_t before;
 	uint32_t after;
 	uint32_t latency;
 	uint32_t path;
 	uint32_t issued;
+	uint32_t ready_count;
+	uint32_t slot;
 	uint32_t best;
 	uint32_t soonest;
+	uint32_t chosen;
 	uint32_t cycle;
+	int found;
 
 	/* The new order. */
 	order = kern_calloc(count, sizeof(*order));
 	if (order == NULL)
 		return 1;
 
-	/* Each instruction's longest latency-weighted path to the block's end, from the last back. */
+	/* The instructions whose predecessors have all issued. */
+	ready = kern_calloc(count, sizeof(*ready));
+	if (ready == NULL) {
+		kern_free(order);
+		return 1;
+	}
+
+	/* The head of each thing's chain, which the chains are built through. */
+	heads = kern_calloc(NVRTX_SM75_RESOURCES, sizeof(*heads));
+	if (heads == NULL) {
+		kern_free(ready);
+		kern_free(order);
+		return 1;
+	}
+
+	/* How many accesses the block's instructions make together. */
+	total = 0U;
+	for (after = 0U; after < count; after++)
+		total += nvrtx_sm75_list_accesses(&nodes[after], after, NULL);
+
+	/* The accesses, in one array. */
+	accesses = kern_calloc((size_t)total + 1U, sizeof(*accesses));
+	if (accesses == NULL) {
+		kern_free(heads);
+		kern_free(ready);
+		kern_free(order);
+		return 1;
+	}
+
+	/* Chains the instructions that touch the same thing; the heads are done with then. */
+	nvrtx_sm75_link_accesses(nodes, count, accesses, heads);
+	kern_free(heads);
+
+	/* No instruction waits for anything yet. */
+	for (after = 0U; after < count; after++) {
+		nodes[after].waiting = 0U;
+		nodes[after].earliest = 0U;
+	}
+
+	/*
+	 * Each instruction's longest latency-weighted path to the block's end,
+	 * from the last back (its successors' paths are known then), and each
+	 * successor's count of predecessors.
+	 */
 	for (before = count; before > 0U; before--) {
 		path = nvrtx_sm75_guess(&nodes[before - 1U]);
-		for (after = before; after < count; after++) {
-			latency = nvrtx_sm75_dependence(&nodes[before - 1U], &nodes[after], sm);
-			if (latency == NVRTX_SM75_NO_DEPENDENCE)
-				continue;
+
+		/* Looks at each successor the chains give. */
+		nvrtx_sm75_start_walk(&nodes[before - 1U], &walk);
+		for (;;) {
+			/* Takes the next one, until there are no more. */
+			found = nvrtx_sm75_next_successor(nodes, sm, &walk, &after, &latency);
+			if (found == 0)
+				break;
+
+			/* The successor waits for this one. */
+			nodes[after].waiting++;
+
+			/* The path through it may be the longest so far. */
 			if (latency + nodes[after].priority > path)
 				path = latency + nodes[after].priority;
 		}
@@ -481,60 +612,88 @@ nvrtx_sm75_reorder_block(
 		nodes[before - 1U].priority = path;
 	}
 
-	/* Each instruction's predecessors. */
+	/* The instructions with no predecessor are ready at the start. */
+	ready_count = 0U;
 	for (after = 0U; after < count; after++) {
-		nodes[after].waiting = 0U;
-		nodes[after].earliest = 0U;
-		nodes[after].issued = 0;
-		for (before = 0U; before < after; before++) {
-			latency = nvrtx_sm75_dependence(&nodes[before], &nodes[after], sm);
-			if (latency != NVRTX_SM75_NO_DEPENDENCE)
-				nodes[after].waiting++;
-		}
+		/* One with a predecessor becomes ready later. */
+		if (nodes[after].waiting != 0U)
+			continue;
+
+		/* It is listed. */
+		ready[ready_count] = after;
+		ready_count++;
 	}
 
 	/* Issues one instruction at a time: the ready one of the highest priority that can issue now, else the soonest. */
 	cycle = 0U;
 	for (issued = 0U; issued < count; issued++) {
-		best = count;
-		soonest = count;
-		for (after = 0U; after < count; after++) {
-			if (nodes[after].issued != 0 || nodes[after].waiting != 0U)
-				continue;
-
-			/* The soonest ready one, the first in the old order among equals. */
-			if (soonest == count || nodes[after].earliest < nodes[soonest].earliest)
-				soonest = after;
-
-			/* The ready one of the highest priority that can issue at this cycle. */
-			if (nodes[after].earliest > cycle)
-				continue;
-			if (best == count || nodes[after].priority > nodes[best].priority)
-				best = after;
-		}
-
-		/* Nothing can issue now: the soonest one, later. */
-		if (best == count) {
-			best = soonest;
-			cycle = nodes[best].earliest;
-		}
-
 		/* A ready instruction always exists in a block without cycles; none means the dependences are wrong. */
-		if (best == count) {
+		if (ready_count == 0U) {
+			kern_free(accesses);
+			kern_free(ready);
 			kern_free(order);
 			return 1;
 		}
 
-		/* It issues, and its successors may issue after its latency. */
-		order[issued] = best;
-		nodes[best].issued = 1;
-		for (after = best + 1U; after < count; after++) {
-			latency = nvrtx_sm75_dependence(&nodes[best], &nodes[after], sm);
-			if (latency == NVRTX_SM75_NO_DEPENDENCE)
+		/*
+		 * Looks over the ready ones, which are in no order: best and soonest
+		 * are places in the list (ready_count for none yet), and among equals
+		 * the first in the old order wins.
+		 */
+		best = ready_count;
+		soonest = ready_count;
+		for (slot = 0U; slot < ready_count; slot++) {
+			after = ready[slot];
+
+			/* The soonest ready one. */
+			if (soonest == ready_count ||
+			    nodes[after].earliest < nodes[ready[soonest]].earliest ||
+			    (nodes[after].earliest == nodes[ready[soonest]].earliest && after < ready[soonest]))
+				soonest = slot;
+
+			/* The ready one of the highest priority that can issue at this cycle. */
+			if (nodes[after].earliest > cycle)
 				continue;
+
+			/* The higher priority wins. */
+			if (best == ready_count ||
+			    nodes[after].priority > nodes[ready[best]].priority ||
+			    (nodes[after].priority == nodes[ready[best]].priority && after < ready[best]))
+				best = slot;
+		}
+
+		/* Nothing can issue now: the soonest one, later. */
+		if (best == ready_count) {
+			best = soonest;
+			cycle = nodes[ready[best]].earliest;
+		}
+
+		/* It leaves the ready list, the list's last one taking its place. */
+		chosen = ready[best];
+		ready_count--;
+		ready[best] = ready[ready_count];
+
+		/* It issues, and its successors may issue after its latency. */
+		order[issued] = chosen;
+		nvrtx_sm75_start_walk(&nodes[chosen], &walk);
+		for (;;) {
+			/* Takes the next successor, until there are no more. */
+			found = nvrtx_sm75_next_successor(nodes, sm, &walk, &after, &latency);
+			if (found == 0)
+				break;
+
+			/* One predecessor fewer to wait for. */
 			nodes[after].waiting--;
+
+			/* Its latency from this cycle may hold the successor back. */
 			if (cycle + latency > nodes[after].earliest)
 				nodes[after].earliest = cycle + latency;
+
+			/* Its last predecessor has issued. */
+			if (nodes[after].waiting == 0U) {
+				ready[ready_count] = after;
+				ready_count++;
+			}
 		}
 
 		/* The next issues a cycle later at the earliest. */
@@ -545,7 +704,9 @@ nvrtx_sm75_reorder_block(
 	for (issued = 0U; issued < count; issued++)
 		kern_memcpy(code + (size_t)issued * NVRTX_SM75_INSTRUCTION_WORDS, nodes[order[issued]].words, sizeof(nodes[0].words));
 
-	/* The order is only this call's. */
+	/* The accesses, the ready list and the order are only this call's. */
+	kern_free(accesses);
+	kern_free(ready);
 	kern_free(order);
 
 	/* Succeeded: the block is reordered. */
@@ -553,11 +714,222 @@ nvrtx_sm75_reorder_block(
 }
 
 /*
+ * Lists the accesses of a block's instructions into one array and chains
+ * them: each to the next later instruction's access of the same thing, and
+ * to the next one that writes it.  heads starts empty.
+ */
+static void
+nvrtx_sm75_link_accesses(
+	struct nvrtx_sm75_node *nodes,
+	uint32_t count,
+	struct nvrtx_sm75_access *accesses,
+	struct nvrtx_sm75_head *heads)
+{
+	struct nvrtx_sm75_access *access;
+	struct nvrtx_sm75_node *node;
+	uint32_t index;
+	uint32_t i;
+
+	/* Each instruction's accesses, one instruction after another in the array. */
+	access = accesses;
+	for (index = 0U; index < count; index++) {
+		nodes[index].accesses = access;
+		nodes[index].access_count = nvrtx_sm75_list_accesses(&nodes[index], index, access);
+		access += nodes[index].access_count;
+	}
+
+	/* From the last instruction back, so that the heads hold later ones only. */
+	for (index = count; index > 0U; index--) {
+		node = &nodes[index - 1U];
+
+		/* All its accesses point onward before any becomes a head, or it would chain to itself. */
+		for (i = 0U; i < node->access_count; i++) {
+			access = &node->accesses[i];
+			access->next = heads[access->resource].first;
+			access->next_write = heads[access->resource].first_write;
+		}
+
+		/* They are the heads now; a write, listed after a read of the same thing, stays the first. */
+		for (i = 0U; i < node->access_count; i++) {
+			access = &node->accesses[i];
+			heads[access->resource].first = access;
+
+			/* A write is also the first write. */
+			if (access->writes != 0)
+				heads[access->resource].first_write = access;
+		}
+	}
+}
+
+/*
+ * Lists what one instruction touches: the registers and predicates it reads
+ * and the memory it loads from, then the ones it writes and the memory it
+ * stores to.  Writes them into accesses unless that is NULL; returns how
+ * many they are.
+ */
+static uint32_t
+nvrtx_sm75_list_accesses(
+	const struct nvrtx_sm75_node *node,
+	uint32_t index,
+	struct nvrtx_sm75_access *accesses)
+{
+	const struct nvrtx_sm75_operands *operands;
+	uint32_t count;
+	uint32_t i;
+	int memory;
+
+	/* The instruction's operands, and whether it loads or stores. */
+	operands = &node->operands;
+	memory = nvrtx_sm75_memory_kind(node->opcode);
+	count = 0U;
+
+	/* The registers read. */
+	for (i = 0U; i < operands->read_count; i++)
+		count = nvrtx_sm75_add_access(accesses, count, index, operands->reads[i], 0);
+
+	/* The guard. */
+	if (operands->guard != NVRTX_SM75_NO_PREDICATE)
+		count = nvrtx_sm75_add_access(accesses, count, index, NVRTX_SM75_RESOURCE_PREDICATE + operands->guard, 0);
+
+	/* The predicate source. */
+	if (operands->predicate_read != NVRTX_SM75_NO_PREDICATE)
+		count = nvrtx_sm75_add_access(accesses, count, index, NVRTX_SM75_RESOURCE_PREDICATE + operands->predicate_read, 0);
+
+	/* A load from memory. */
+	if (memory == 1)
+		count = nvrtx_sm75_add_access(accesses, count, index, NVRTX_SM75_RESOURCE_MEMORY, 0);
+
+	/* The registers written, after everything read. */
+	for (i = 0U; i < operands->write_count; i++)
+		count = nvrtx_sm75_add_access(accesses, count, index, operands->writes[i], 1);
+
+	/* The predicate written. */
+	if (operands->predicate_write != NVRTX_SM75_NO_PREDICATE)
+		count = nvrtx_sm75_add_access(accesses, count, index, NVRTX_SM75_RESOURCE_PREDICATE + operands->predicate_write, 1);
+
+	/* A store to memory. */
+	if (memory == 2)
+		count = nvrtx_sm75_add_access(accesses, count, index, NVRTX_SM75_RESOURCE_MEMORY, 1);
+
+	/* Succeeded: how many accesses the instruction makes. */
+	return count;
+}
+
+/* Puts one access at its place of a list, unless the list is NULL (they are only counted); returns the count with it. */
+static uint32_t
+nvrtx_sm75_add_access(
+	struct nvrtx_sm75_access *accesses,
+	uint32_t count,
+	uint32_t index,
+	uint32_t resource,
+	int writes)
+{
+	/* The instruction, the thing and how it is touched; the chain is linked later. */
+	if (accesses != NULL) {
+		accesses[count].node = index;
+		accesses[count].resource = resource;
+		accesses[count].writes = writes;
+	}
+
+	/* Succeeded: one more. */
+	return count + 1U;
+}
+
+/* Starts the search for an instruction's successors. */
+static void
+nvrtx_sm75_start_walk(
+	const struct nvrtx_sm75_node *node,
+	struct nvrtx_sm75_walk *walk)
+{
+	/* No access taken up yet. */
+	walk->node = node;
+	walk->access = NULL;
+	walk->next = NULL;
+	walk->started = 0U;
+	walk->reach = 0U;
+
+	/* The longest latency from it: its result's. */
+	walk->most = nvrtx_sm75_guess(node);
+
+	/* A comparison's predicate's may be longer than a fixed-latency register's. */
+	if (node->operands.predicate_write != NVRTX_SM75_NO_PREDICATE)
+		walk->most = nvrtx_sm75_later(walk->most, NVRTX_SM75_WORST_PREDICATE);
+}
+
+/*
+ * Gives the next successor of an instruction and the cycles it must issue
+ * after it; returns 0 when there are no more.  A thing the instruction reads
+ * leads to the next instruction that writes it.  A thing it writes leads to
+ * the instructions that touch it, in order, up to a writer far enough behind
+ * along the chain (reach): what touches the thing after that writer is
+ * NVRTX_SM75_LEAST_RAW cycles behind it at least, and with those the path is
+ * no shorter than any latency from the instruction.  A dependence through
+ * memory asks for one cycle only, so memory's first store ends the search.
+ * A successor may be given twice, through two things.
+ */
+static int
+nvrtx_sm75_next_successor(
+	const struct nvrtx_sm75_node *nodes,
+	uint32_t sm,
+	struct nvrtx_sm75_walk *walk,
+	uint32_t *after,
+	uint32_t *latency)
+{
+	const struct nvrtx_sm75_access *to;
+
+	/* Takes up the instruction's accesses until one leads somewhere. */
+	while (walk->next == NULL) {
+		/* Every access has been followed. */
+		if (walk->started == walk->node->access_count)
+			return 0;
+
+		/* The next access, and nothing of its chain followed yet. */
+		walk->access = &walk->node->accesses[walk->started];
+		walk->started++;
+		walk->reach = 0U;
+
+		/* A write leads to the next access of the thing, a read to its next write. */
+		if (walk->access->writes != 0) {
+			walk->next = walk->access->next;
+		} else {
+			walk->next = walk->access->next_write;
+		}
+	}
+
+	/* The successor the chain leads to, and its latency. */
+	to = walk->next;
+	*after = to->node;
+	*latency = nvrtx_sm75_dependence(walk->node, &nodes[to->node], sm);
+
+	/* Where the search goes after it. */
+	if (walk->access->writes == 0) {
+		/* A read leads to that one write only. */
+		walk->next = NULL;
+	} else if (to->writes == 0) {
+		/* A reader of what was written: more may follow. */
+		walk->reach = nvrtx_sm75_later(walk->reach, *latency);
+		walk->next = to->next;
+	} else {
+		/* A writer: the path to it grows by a cycle at least. */
+		walk->reach = nvrtx_sm75_later(walk->reach + 1U, *latency);
+		walk->next = to->next;
+
+		/* Memory's first store, or a writer that far behind, is the last one. */
+		if (to->resource == NVRTX_SM75_RESOURCE_MEMORY || walk->reach + NVRTX_SM75_LEAST_RAW >= walk->most)
+			walk->next = NULL;
+	}
+
+	/* Succeeded: a successor and its latency. */
+	return 1;
+}
+
+/*
  * Reports the cycles an instruction must issue after an earlier one of its
  * block (an estimate for a variable-latency result), or
  * NVRTX_SM75_NO_DEPENDENCE when the two may swap: a read of a register or
  * predicate the earlier one writes, a write of one it reads or writes, and
- * two memory accesses of which one stores.
+ * two memory accesses of which one stores.  The reordering asks about the
+ * pairs the chains of accesses give (nvrtx_sm75_next_successor()).
  */
 static uint32_t
 nvrtx_sm75_dependence(
