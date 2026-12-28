@@ -250,11 +250,13 @@ shell_window_drop_text(
 	/* Each input, moved up over the texts taken out before it. */
 	kept = 0U;
 	for (index = 0U; index < window->event_count; index++) {
-		/* A text is left out. */
+		/* A text is left out, with what it holds. */
 		from = (window->event_first + index) % SHELL_WINDOW_EVENTS;
 		event = &window->events[from];
-		if (event->type == SHELL_EVENT_TEXT_COMMIT || event->type == SHELL_EVENT_TEXT_PREEDIT || event->type == SHELL_EVENT_TEXT_DELETE)
+		if (event->type == SHELL_EVENT_TEXT_COMMIT || event->type == SHELL_EVENT_TEXT_PREEDIT || event->type == SHELL_EVENT_TEXT_DELETE) {
+			free(event->data);
 			continue;
+		}
 
 		/* Another input moves to its new place. */
 		to = (window->event_first + kept) % SHELL_WINDOW_EVENTS;
@@ -624,11 +626,19 @@ window_text(
 	const struct kl_window_event *input)
 {
 	struct shell_event *event;
+	const char *composed;
 
 	/* The input; a full queue drops it. */
 	event = window_push(window, type);
 	if (event == NULL)
 		return;
+
+	/* A composed text longer than the input's is kept whole aside (without memory it stays cut). */
+	if (type == SHELL_EVENT_TEXT_PREEDIT) {
+		composed = kl_window_preedit_text(window->kui, input);
+		if (composed != NULL && strcmp(composed, input->text) != 0)
+			event->data = strdup(composed);
+	}
 
 	/* The text with its cursor, and the bytes to delete. */
 	memcpy(event->text, input->text, sizeof(event->text));

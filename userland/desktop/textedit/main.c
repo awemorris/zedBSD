@@ -1694,6 +1694,7 @@ main_window_event(
 	int main_dialog_input;
 	char room[TYPED_LOG_ROOM];
 	const char *said;
+	const char *composed;
 
 	/* Every input carries the pointer's place and the modifiers (the same bits as the editor's). */
 	main_window.pointer_x = (int)event->x;
@@ -1777,10 +1778,11 @@ main_window_event(
 		input->button = event->after;
 		break;
 	case KL_WINDOW_TEXT_PREEDIT:
-		/* The text being composed, drawn in the body at the cursor (draw.c), and its segment or caret. */
-		said = typed_log_text(room, event->text);
+		/* The text being composed, all of it, drawn in the body at the cursor (draw.c), and its segment or caret. */
+		composed = kl_window_preedit_text(main_window.kui, event);
+		said = typed_log_text(room, composed);
 		te_log("TEXT input preedit=%s begin=%d end=%d", said, (int)event->begin, (int)event->end);
-		snprintf(main_app.preedit, sizeof(main_app.preedit), "%s", event->text);
+		snprintf(main_app.preedit, sizeof(main_app.preedit), "%s", composed);
 		main_app.preedit_begin = event->begin;
 		main_app.preedit_end = event->end;
 		main_app.dirty = 1;

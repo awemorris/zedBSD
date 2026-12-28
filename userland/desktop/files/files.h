@@ -211,6 +211,11 @@ struct fm_event {
 	uint32_t action;
 	char text[FM_TEXT_INPUT_MAX];
 	uint32_t before;
+
+	/* A composed text's cursor, and the code that names its whole text (kl_window_preedit_text). */
+	int32_t begin;
+	int32_t end;
+	uint32_t code;
 };
 
 /*

@@ -662,6 +662,11 @@ se_fields_input(
 	text.before = event->before;
 	text.begin = -1;
 	text.end = -1;
+	if (event->type == SE_EVENT_PREEDIT) {
+		text.begin = event->begin;
+		text.end = event->end;
+		text.code = event->code;
+	}
 	(void)kl_ui_text(widgets_ui, &text);
 }
 

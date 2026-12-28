@@ -755,7 +755,7 @@ struct terminal_window {
 	 * when there is none); preedit_changed says the main loop has to draw
 	 * it again.
 	 */
-	char preedit[KL_WINDOW_TEXT_MAX];
+	char preedit[KL_WINDOW_PREEDIT_MAX];
 	int32_t preedit_begin;
 	int32_t preedit_end;
 	int preedit_changed;

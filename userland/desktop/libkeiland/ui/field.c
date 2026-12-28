@@ -156,7 +156,7 @@ kl_field(
 	struct keiui_input input;
 	struct kl_rect inside;
 	struct kl_rect caret;
-	char shown[KL_FIELD_MAX * 3U];
+	char shown[KL_FIELD_MAX * 3U + KL_WINDOW_PREEDIT_MAX];
 	unsigned changes;
 	unsigned state;
 	size_t length;

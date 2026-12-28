@@ -529,6 +529,10 @@ kl_window_close(
 	/* The whole texts of field inputs kept for kl_window_control_text. */
 	for (slot = 0U; slot < KEIUI_CONTROL_TEXTS; slot++)
 		free(window->control_texts[slot].text);
+
+	/* The whole composed texts kept for kl_window_preedit_text. */
+	for (slot = 0U; slot < KEIUI_PREEDIT_TEXTS; slot++)
+		free(window->preedit_texts[slot].text);
 	free(window);
 }
 

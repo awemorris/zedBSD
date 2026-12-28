@@ -676,7 +676,7 @@ Then it acts on the flags: first the new size, then one frame. Many inputs make 
   | `KL_WINDOW_MOTION`, `_LEAVE`, `_BUTTON`, `_AXIS` | The pointer, its buttons and the wheel | 2, 4, 6 |
   | `KL_WINDOW_KEY`, `_FOCUS` | The keys and the keyboard focus | 4, 5 |
   | `KL_WINDOW_TOUCH_*` | Fingers | 4 |
-  | `KL_WINDOW_TEXT_*` | Text from an input method | 5 |
+  | `KL_WINDOW_TEXT_*` | Text from an input method (a composed text longer than the input holds is had with `kl_window_preedit_text`) | 5 |
   | `KL_WINDOW_RESIZE`, `_CLOSE` | A new size, the close request | 2 |
   | `KL_WINDOW_ACTION` | An action chosen in the titlebar or a menu | 3, 6 |
 

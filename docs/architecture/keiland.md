@@ -251,6 +251,19 @@ taken, reports the whole text, or `NULL` when it can no longer be had and the
 input is to be left alone (the Windows and Android backends keep no whole
 text and report the input's own).
 
+### The text an input method composes
+
+A `KL_WINDOW_TEXT_PREEDIT` input holds at most `KL_WINDOW_TEXT_MAX` bytes of
+the composed text and is cut there, while the input method may compose up to
+`KL_WINDOW_PREEDIT_MAX` bytes (the protocol's longest string).
+`kl_window_preedit_text` (`KL_VERSION` 131) reports the whole text, with
+`begin` and `end` as byte offsets in it. A program that keeps an input, or
+builds one again from its own queue, carries its `code` along, which names the
+whole text; when it can no longer be had, the input's own cut text is
+reported (the Windows and Android backends keep no whole text). The widgets
+(`kl_ui`) take the whole text, and when the keyboard's focus leaves a widget
+while something is composed in it, they commit all of it there.
+
 ### Clipboard
 
 `kl_window_copy` and `kl_window_paste` deal in text. `kl_window_paste` waits

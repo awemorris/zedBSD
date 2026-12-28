@@ -30,7 +30,8 @@
  * even when it did not change: the input method follows what it gave the
  * field, and learns from that answer when the field did not take it.  A
  * commit longer than one input's text is given as several inputs, all of
- * them or none.
+ * them or none.  A composed text longer than one input's text is kept whole
+ * aside for kl_window_preedit_text, and the input carries its number.
  */
 
 #include "window.h"
@@ -39,6 +40,7 @@
 #include <wayland/text-input-unstable-v3-client-protocol.h>
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 static void text_enter(void *data, struct zwp_text_input_v3 *input, struct wl_surface *surface);
@@ -49,6 +51,7 @@ static void text_delete(void *data, struct zwp_text_input_v3 *input, uint32_t be
 static void text_done(void *data, struct zwp_text_input_v3 *input, uint32_t serial);
 static void text_state(struct kl_window *window);
 static void text_copy(char *out, size_t size, const char *text);
+static void text_preedit_keep(struct kl_window *window, struct kl_window_event *event);
 static size_t text_fit(const char *text, size_t length, size_t size);
 static void text_queue_edit(struct kl_window *window);
 static size_t text_room(const struct kl_window *window);
@@ -152,6 +155,38 @@ kl_window_suppress_keyboard(
 {
 	(void)window;
 	(void)suppress;
+}
+
+/*
+ * Reports the whole composed text of a preedit input (KL_VERSION 131): the
+ * copy kept aside when the input's text was cut, else the input's own text,
+ * which is also what is given when the copy is gone.  NULL for another kind
+ * of input.
+ */
+const char *
+kl_window_preedit_text(
+	const struct kl_window *window,
+	const struct kl_window_event *input)
+{
+	unsigned slot;
+
+	/* A window and one of its composed texts. */
+	if (window == NULL || input == NULL)
+		return NULL;
+	if (input->kind != KL_WINDOW_TEXT_PREEDIT)
+		return NULL;
+
+	/* A text that fitted carries no number. */
+	if (input->code == 0U)
+		return input->text;
+
+	/* The copy of the input's number, when it is still held. */
+	slot = input->code % KEIUI_PREEDIT_TEXTS;
+	if (window->preedit_texts[slot].number != input->code || window->preedit_texts[slot].text == NULL)
+		return input->text;
+
+	/* Reports the whole. */
+	return window->preedit_texts[slot].text;
 }
 
 /*
@@ -389,6 +424,7 @@ text_done(
 {
 	struct kl_window_event *event;
 	struct kl_window *window;
+	size_t length;
 
 	/* The serial is the compositor's count of the window's commits; a text for an older state is still taken. */
 	(void)input;
@@ -402,9 +438,14 @@ text_done(
 	if (window->text_preedit_set && (window->text_preedit[0] != '\0' || window->text_preedit_shown)) {
 		event = keiui_window_push(window, KL_WINDOW_TEXT_PREEDIT);
 		if (event != NULL) {
-			memcpy(event->text, window->text_preedit, sizeof(event->text));
+			text_copy(event->text, sizeof(event->text), window->text_preedit);
 			event->begin = window->text_preedit_begin;
 			event->end = window->text_preedit_end;
+
+			/* One longer than the input's text is kept whole aside. */
+			length = strlen(window->text_preedit);
+			if (length >= sizeof(event->text))
+				text_preedit_keep(window, event);
 		}
 
 		/* Whether one shows now. */
@@ -569,6 +610,37 @@ text_edit_kind(
 		return 1;
 
 	return 0;
+}
+
+/*
+ * Keeps the whole of a long composed text aside and marks its input with the
+ * copy's number.  The oldest copy of the same slot is let go.  Without
+ * memory the input carries no number, and only its cut text is had.
+ */
+static void
+text_preedit_keep(
+	struct kl_window *window,
+	struct kl_window_event *event)
+{
+	char *copy;
+	unsigned slot;
+
+	/* The copy. */
+	copy = strdup(window->text_preedit);
+	if (copy == NULL)
+		return;
+
+	/* The next number, never 0, which says there is no copy. */
+	window->preedit_number++;
+	if (window->preedit_number == 0U)
+		window->preedit_number = 1U;
+
+	/* Its slot, in place of the one there before. */
+	slot = window->preedit_number % KEIUI_PREEDIT_TEXTS;
+	free(window->preedit_texts[slot].text);
+	window->preedit_texts[slot].text = copy;
+	window->preedit_texts[slot].number = window->preedit_number;
+	event->code = window->preedit_number;
 }
 
 /* Gives how many bytes of a text fit a room of size bytes with its end, cut at a character's start. */
@@ -767,7 +839,7 @@ kl_ui_window_text(
 
 	/* The window, for the clipboard, and for the bar of the fingers' selection (ws190-p002). */
 	keiui_ui_set_window(ui, window, kl_window_copy, kl_window_paste);
-	keiui_ui_set_window_extras(ui, kl_window_can_paste, kl_window_keyboard_inset);
+	keiui_ui_set_window_extras(ui, kl_window_can_paste, kl_window_keyboard_inset, kl_window_preedit_text);
 
 	/* A field that takes text, ordinary or secret. */
 	wanted = kl_ui_text_wanted(ui, &caret);
