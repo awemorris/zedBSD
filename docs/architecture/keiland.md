@@ -358,7 +358,8 @@ that closes, lets its pastes go without an answer.
 
 For `ASK_READ` it shows a card in the window that names the page's host and
 asks to allow or block
-([shell/prompt.c](../../userland/desktop/browser/shell/prompt.c)). Only the
+([shell/prompt.c](../../userland/desktop/browser/shell/prompt.c)). A host too
+long for the card is cut at its start, never at its end. Only the
 front tab's page is asked, one question at a time. The card ignores Enter,
 closes on Escape (`ECANCELED`), ignores a press or a tap in its first 500 ms,
 and goes when the view cancels the question, the tab is left or the window is

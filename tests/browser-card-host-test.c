@@ -64,6 +64,8 @@ static int ask_clipboard(void);
 static void click(const struct kl_rect *button);
 static void key(uint32_t code);
 static void test_clipboard(void);
+static void test_clipboard_narrow(void);
+static int title_drawn(void);
 
 /* The view's running task, as the test sets it. */
 int
@@ -654,6 +656,66 @@ test_clipboard(void)
 	view_url = "https://example.invalid/";
 }
 
+/* Whether the card's lines draw the whole of its title (17 px, bold, within the card's padding, as it draws it). */
+static int
+title_drawn(void)
+{
+	size_t done;
+	size_t length;
+	int line;
+
+	done = 0U;
+	for (line = 0; line < prompt.title_lines; line++) {
+		length = kl_text_break(&prompt.text, prompt.title + done, 17U, 1, prompt.width - 40);
+		if (length == 0U)
+			break;
+		done += length;
+		while (prompt.title[done] == ' ')
+			done++;
+	}
+	return prompt.title[done] == '\0';
+}
+
+/* In the narrowest window, in every language, the title is drawn whole and keeps the end of the host, which says whose it is. */
+static void
+test_clipboard_narrow(void)
+{
+	static const char *const languages[] = { "en", "ja", "de", "fr", "es", "zh" };
+	static const char *const urls[] = {
+		"https://accounts.google.com-signin-v2-session-check.evil.invalid/",
+		"https://accounts.google.com.mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm.evil.invalid/",
+		"https://example.invalid/"
+	};
+	size_t language;
+	size_t url;
+	size_t length;
+	int error;
+
+	shell_prompt_resize(&prompt, &render, 200U, TEST_HEIGHT, KL_SCALE_BASE, shell_clock());
+	for (language = 0U; language < sizeof(languages) / sizeof(languages[0]); language++) {
+		kl_tr_close();
+		if (language != 0U) {
+			error = kl_tr_open_directory("userland/desktop/locale", "browser", languages[language]);
+			check(error == 0, "the catalog is read");
+		}
+		for (url = 0U; url < sizeof(urls) / sizeof(urls[0]); url++) {
+			view_url = urls[url];
+			(void)ask_clipboard();
+			length = strlen(prompt.title);
+			printf("card %s width=%d lines=%d title=%s\n", languages[language], prompt.width, prompt.title_lines, prompt.title);
+			check(prompt.shown && prompt.title_lines <= 4 && title_drawn(), "a narrow card draws its whole title");
+			check(length > 8U && strcmp(prompt.title + length - 8U, ".invalid") != 0, "a narrow card still asks its question");
+			check(length != 0U && strstr(prompt.title, ".invalid") != NULL, "a narrow card keeps the end of the host");
+			if (url != 2U)
+				check(strstr(prompt.title, "evil.invalid") != NULL, "a narrow card keeps whose the host is");
+			shell_prompt_dismiss(&prompt, &render);
+		}
+	}
+	kl_tr_close();
+	view_url = "https://example.invalid/";
+	shell_prompt_resize(&prompt, &render, TEST_WIDTH, TEST_HEIGHT, KL_SCALE_BASE, shell_clock());
+}
+
 /* Runs the tests. */
 int
 main(
@@ -673,6 +735,8 @@ main(
 	test_slides();
 	reset(argv[1]);
 	test_clipboard();
+	reset(argv[1]);
+	test_clipboard_narrow();
 	shell_prompt_close(&prompt);
 	shell_touch_close(&touch);
 	if (failures != 0) {

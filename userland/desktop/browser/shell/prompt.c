@@ -79,8 +79,8 @@
 /* The longest page's name the explanation takes, in bytes. */
 #define PROMPT_NAME_MAX		96U
 
-/* The most lines the clipboard card's title takes, which names a host. */
-#define PROMPT_TITLE_LINES	3
+/* The most lines the clipboard card's title takes, which names a host: the narrowest card's words take three in some languages. */
+#define PROMPT_TITLE_LINES	4
 
 /* How long after the clipboard card came a press on it is not taken, in milliseconds. */
 #define PROMPT_ASK_GUARD_MS	500U
@@ -125,6 +125,9 @@ static void prompt_hide(struct shell_prompt *prompt, struct shell_render *render
 static void prompt_answer(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render, enum prompt_choice choice);
 static void prompt_compose(struct shell_prompt *prompt);
 static void prompt_layout(struct shell_prompt *prompt);
+static void prompt_fit_title(struct shell_prompt *prompt, int width);
+static int prompt_title_fits(struct shell_prompt *prompt, int width);
+static size_t prompt_name_end(const char *name, size_t offset, char *end, size_t size);
 static enum prompt_choice prompt_draw(struct shell_prompt *prompt, struct shell_render *render, uint64_t now_ms);
 static void prompt_about_line(const struct shell_prompt *prompt);
 static void prompt_finger(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render, int type, int pressed,
@@ -870,19 +873,8 @@ prompt_layout(
 
 	/* The title is one line, cut where too long, but the clipboard card's, which names a host and takes the lines it needs. */
 	prompt->title_lines = 1;
-	if (prompt->kind == SHELL_PROMPT_CLIPBOARD) {
-		done = 0U;
-		for (lines = 0; prompt->title[done] != '\0' && lines < PROMPT_TITLE_LINES; lines++) {
-			length = kl_text_break(&prompt->text, prompt->title + done, PROMPT_TITLE_PX, 1, width - 2 * PROMPT_PAD);
-			if (length == 0U)
-				break;
-			done += length;
-			while (prompt->title[done] == ' ')
-				done++;
-		}
-		if (lines > 1)
-			prompt->title_lines = lines;
-	}
+	if (prompt->kind == SHELL_PROMPT_CLIPBOARD)
+		prompt_fit_title(prompt, width);
 
 	/* How many lines the explanation takes at that width; the About card's lines under its title are one each. */
 	done = 0U;
@@ -927,6 +919,116 @@ prompt_layout(
 	prompt->stop.height = theme->control_height;
 	prompt->stop.x = prompt->wait.x - PROMPT_BUTTON_GAP - prompt->stop.width;
 	prompt->stop.y = prompt->wait.y;
+}
+
+/*
+ * Words the clipboard card's title for a card of a width: with the whole
+ * host, or, where the title then takes more lines than the card has, with
+ * the host's start cut away, for its end says whose it is.  A card too
+ * narrow for the words shows the host's end alone, on one line.
+ */
+static void
+prompt_fit_title(
+	struct shell_prompt *prompt,
+	int width)
+{
+	char end[PROMPT_NAME_MAX + 4U];
+	const char *name;
+	size_t offset;
+	size_t shortest;
+	size_t length;
+	size_t whole;
+	int lines;
+
+	/* The host the card was asked with ("this page" where it has none). */
+	name = prompt->name;
+	if (name[0] == '\0')
+		name = prompt_tr(PROMPT_TEXT_THIS_PAGE);
+
+	/* The longest end of it that takes a line of its own, the shortest end the title is given. */
+	offset = 0U;
+	for (;;) {
+		shortest = offset;
+		offset = prompt_name_end(name, offset, end, sizeof(end));
+		whole = strlen(end);
+		length = kl_text_break(&prompt->text, end, PROMPT_TITLE_PX, 1, width - 2 * PROMPT_PAD);
+		if (length >= whole || name[offset] == '\0')
+			break;
+	}
+
+	/* The title with the name, or with a shorter end of it, until it takes no more lines than the card has. */
+	for (offset = 0U; offset <= shortest;) {
+		offset = prompt_name_end(name, offset, end, sizeof(end));
+		prompt_fill(prompt->title, sizeof(prompt->title), prompt_tr(PROMPT_TEXT_CLIPBOARD_TITLE), end, "");
+		lines = prompt_title_fits(prompt, width);
+		if (lines > 0) {
+			prompt->title_lines = lines;
+			return;
+		}
+	}
+
+	/* A card too narrow for the words: the name's end alone. */
+	(void)prompt_name_end(name, shortest, end, sizeof(end));
+	(void)snprintf(prompt->title, sizeof(prompt->title), "%s", end);
+	prompt->title_lines = 1;
+}
+
+/* Reports how many lines the title takes in a card of a width, or 0 when it takes more than the card has. */
+static int
+prompt_title_fits(
+	struct shell_prompt *prompt,
+	int width)
+{
+	size_t done;
+	size_t length;
+	int lines;
+
+	/* One line after another, as the card draws them. */
+	done = 0U;
+	for (lines = 0; prompt->title[done] != '\0' && lines < PROMPT_TITLE_LINES; lines++) {
+		length = kl_text_break(&prompt->text, prompt->title + done, PROMPT_TITLE_PX, 1, width - 2 * PROMPT_PAD);
+		if (length == 0U)
+			return 0;
+		done += length;
+		while (prompt->title[done] == ' ')
+			done++;
+	}
+
+	/* Some of it left out. */
+	if (prompt->title[done] != '\0')
+		return 0;
+
+	/* Succeeded: the lines it takes. */
+	return lines;
+}
+
+/*
+ * Writes a name from an offset, at the start of a character, after an
+ * ellipsis where the start is cut; reports the offset of the next character.
+ */
+static size_t
+prompt_name_end(
+	const char *name,
+	size_t offset,
+	char *end,
+	size_t size)
+{
+	const char *mark;
+
+	/* The name, after an ellipsis when its start is left out. */
+	mark = "";
+	if (offset != 0U)
+		mark = "\xe2\x80\xa6";
+	(void)snprintf(end, size, "%s%s", mark, name + offset);
+
+	/* Past the character at the offset. */
+	if (name[offset] != '\0')
+		offset++;
+	while (((unsigned char)name[offset] & 0xc0U) == 0x80U)
+		offset++;
+
+	/* Succeeded: where the next end starts. */
+	return offset;
 }
 
 /*
