@@ -87,6 +87,7 @@ static size_t engine_convert_reading(struct ja_core *core, const char *reading, 
 static size_t engine_convert_units(struct ja_core *core, const char *reading, struct ja_unit *units, struct ja_text *text, struct ja_segment *segment, struct ja_prediction *out, size_t max);
 static bool engine_first_conversion(struct ja_core *core, const char *reading, char *first, size_t size);
 static void engine_word_add(struct ja_prediction *list, size_t *count, size_t max, const char *text, const char *reading);
+static bool engine_reading_allows_clause(const char *reading, size_t length);
 static void engine_touch_model(void *argument);
 
 /*
@@ -999,8 +1000,9 @@ ja_core_resize_focus(
 	core->segment_count = engine_split_from(core, text, core->focus + 1U, new_end);
 	free(text);
 
-	/* Marks only the resized segment in focus as chosen; segments split to its right were not chosen. */
+	/* Marks only the resized segment in focus as chosen and resized; segments split to its right were not chosen. */
 	core->segments[core->focus].chosen = true;
+	core->segments[core->focus].resized = true;
 
 	/* Drops conversion scratch as soon as a secret-field resize finishes. */
 	if (!core->learning)
@@ -1064,12 +1066,17 @@ ja_core_commit_focus(
 	if (count >= core->segment_count) {
 		ja_core_clear(core);
 	} else {
-		/* Keeps the last committed segment's word left of the first remaining segment. */
+		/* Keeps the last committed segment's word and full clause left of the first remaining segment. */
 		ja_convert_left(core, count, &left, left_buffer);
-		if (left.surface != NULL) {
-			ja_engine_set_left(core, left.lexeme, left.surface, strlen(left.surface));
+		if (left.surface != NULL && left.clause != NULL) {
+			ja_engine_set_left(core,
+					   left.lexeme,
+					   left.surface,
+					   strlen(left.surface),
+					   left.clause,
+					   strlen(left.clause));
 		} else {
-			ja_engine_set_left(core, 0U, NULL, 0U);
+			ja_engine_set_left(core, 0U, NULL, 0U, NULL, 0U);
 		}
 
 		/* Moves the remaining segments to the front. */
@@ -1186,9 +1193,10 @@ engine_commit_composition(
 
 /*
  * Teaches the table-mode learning dictionary one explicitly chosen segment:
- * its content word under left<TAB>reading first (unless mark-only, after a
- * reading segment, or the combined key cannot be stored) and then under the
- * reading alone, noting both changes in the undo record when given.
+ * its whole candidate under the clause key first (unless the span contains a
+ * sentence-ending mark, follows a reading segment, or the key cannot be
+ * built or stored) and its content word under the content reading alone,
+ * noting both changes in the undo record when given.
  */
 static bool
 engine_learn_chosen(
@@ -1202,25 +1210,30 @@ engine_learn_chosen(
 	const struct ja_candidate_words *words;
 	struct ja_undo_segment *kept;
 	struct ja_left left;
-	struct ja_user_change left_change;
+	struct ja_user_change clause_change;
 	struct ja_user_change reading_change;
 	struct ja_user_change *change;
 	const struct ja_user_entry *known;
 	const char *candidate;
 	const char *reading;
-	const char *left_surface;
+	const char *clause_reading;
+	const char *left_clause;
+	const char *left_text;
 	const char *tab;
 	char left_buffer[IME_CANDIDATE_MAX];
 	char content_word[IME_CANDIDATE_MAX];
-	char left_key[IME_CANDIDATE_MAX];
+	char tail[JA_CLAUSE_TAIL_MAX];
+	char clause_key[IME_CANDIDATE_MAX];
 	size_t candidate_length;
 	size_t content_bytes;
 	size_t content_units;
 	size_t reading_length;
+	size_t clause_reading_length;
 	size_t left_length;
-	size_t left_key_length;
-	bool all_marks;
-	bool use_left;
+	size_t clause_key_length;
+	bool has_mark;
+	bool use_clause;
+	bool has_clause_key;
 	int error;
 
 	/* Reads the content slice recorded on the selected candidate. */
@@ -1252,33 +1265,51 @@ engine_learn_chosen(
 	memcpy(content_word, candidate, content_bytes);
 	content_word[content_bytes] = '\0';
 
-	/* Mark-only spans and segments after raw readings or empty segments learn under reading alone. */
-	all_marks = ja_convert_range_all_marks(text, segment->start, segment->end);
-	use_left = false;
-	left_surface = "^";
+	/* Spans containing a sentence-ending mark or following a reading/empty segment learn under reading alone. */
+	has_mark = ja_convert_range_has_mark(text, segment->start, segment->end);
+	use_clause = false;
+	left_clause = NULL;
+	left_text = "^";
 	left_length = 1U;
-	if (!all_marks) {
-		use_left = true;
+	if (!has_mark) {
+		use_clause = true;
 		if (index > 0U) {
 			previous = &core->segments[index - 1U];
 			if (previous->reading || previous->candidate_count == 0U)
-				use_left = false;
+				use_clause = false;
 		}
-		if (use_left) {
+		if (use_clause) {
 			ja_convert_left(core, index, &left, left_buffer);
-			if (left.surface != NULL) {
-				left_surface = left.surface;
-				left_length = strlen(left_surface);
+			if (left.surface != NULL && left.clause != NULL) {
+				left_clause = left.clause;
+				left_text = left.clause;
+				left_length = strlen(left_text);
 			}
 		}
 	}
 
-	/* Nothing is written yet. */
-	memset(&left_change, 0, sizeof(left_change));
-	memset(&reading_change, 0, sizeof(reading_change));
-	left_key_length = 0U;
+	/* Builds the clause key and its tail from the whole input text, including uncommitted trailing units. */
+	memset(tail, 0, sizeof(tail));
+	clause_key_length = 0U;
+	has_clause_key = false;
+	if (use_clause) {
+		clause_reading = text->bytes + text->offsets[segment->start];
+		clause_reading_length = text->offsets[segment->end] - text->offsets[segment->start];
+		ja_convert_clause_tail(text, left_clause, segment->end, segment->resized, tail);
+		has_clause_key = ja_convert_clause_key(left_clause,
+						       clause_reading,
+						       clause_reading_length,
+						       segment->resized,
+						       tail,
+						       clause_key,
+						       &clause_key_length);
+	}
 
-	/* A reading already learned is written first: making room for the context key in a full table must not drop it. */
+	/* Nothing is written yet. */
+	memset(&clause_change, 0, sizeof(clause_change));
+	memset(&reading_change, 0, sizeof(reading_change));
+
+	/* A reading already learned is written first: making room for the clause key in a full table must not drop it. */
 	known = ja_user_find(&core->chosen_words, reading, reading_length);
 	if (known != NULL) {
 		error = ja_user_learn(&core->chosen_words, reading, reading_length, content_word, &reading_change);
@@ -1286,45 +1317,38 @@ engine_learn_chosen(
 			return false;
 	}
 
-	/* Writes left<TAB>reading before a new reading so that a full table drops the context key first. */
-	if (use_left && left_length != 0U && left_length + 1U + reading_length < sizeof(left_key)) {
-		tab = memchr(left_surface, '\t', left_length);
-		if (tab == NULL) {
-			memcpy(left_key, left_surface, left_length);
-			left_key[left_length] = '\t';
-			memcpy(left_key + left_length + 1U, reading, reading_length);
-			left_key_length = left_length + 1U + reading_length;
-			(void)ja_user_learn(&core->chosen_words, left_key, left_key_length, content_word, &left_change);
-		}
-	}
+	/* Writes the clause key before a new reading so that a full table drops the clause key first. */
+	if (has_clause_key)
+		(void)ja_user_learn(&core->chosen_words, clause_key, clause_key_length, candidate, &clause_change);
 
-	/* Writes a new reading, or only makes a known one newer than its context key. */
+	/* Writes a new reading, or only makes a known one newer than its clause key. */
 	change = &reading_change;
 	if (known != NULL)
 		change = NULL;
 
-	/* When it fails, reverts any context key so none is left orphaned. */
+	/* When it fails, reverts any clause key so none is left orphaned. */
 	error = ja_user_learn(&core->chosen_words, reading, reading_length, content_word, change);
 	if (error != 0) {
-		if (left_change.learned)
-			ja_user_unlearn(&core->chosen_words, left_key, left_key_length, content_word, &left_change);
+		if (clause_change.learned)
+			ja_user_unlearn(&core->chosen_words, clause_key, clause_key_length, candidate, &clause_change);
 		return false;
 	}
 
-	/* Records both changes and the left-word surface for undo when a record is active. */
+	/* Records both changes, the left-clause text, and the key tail for undo when a record is active. */
 	if (record != NULL && index < record->segment_count) {
 		kept = &record->segments[index];
 		kept->learned_chosen = true;
 		kept->content_bytes = (uint8_t)content_bytes;
 		kept->content_units = (uint8_t)content_units;
 		kept->change = reading_change;
-		if (left_change.learned && record->left_texts_length + left_length + 1U <= sizeof(record->left_texts)) {
+		if (clause_change.learned && record->left_texts_length + left_length + 1U <= sizeof(record->left_texts)) {
 			kept->left_at = (uint16_t)record->left_texts_length;
 			kept->left_length = (uint16_t)left_length;
-			kept->left_change = left_change;
-			memcpy(record->left_texts + record->left_texts_length, left_surface, left_length);
+			kept->left_change = clause_change;
+			memcpy(record->left_texts + record->left_texts_length, left_text, left_length);
 			record->left_texts[record->left_texts_length + left_length] = '\0';
 			record->left_texts_length += left_length + 1U;
+			memcpy(kept->key_tail, tail, sizeof(kept->key_tail));
 		}
 	}
 
@@ -1657,32 +1681,40 @@ ja_engine_remove_unit(
 }
 
 /*
- * Records the word left of the first segment after a partial or single-character
- * commit, or clears it to the start of a sentence when no usable writing fits.
+ * Records the word and whole clause left of the first segment after a partial
+ * or single-character commit, or clears both to the start of a sentence when
+ * either does not fit.
  */
 void
 ja_engine_set_left(
 	struct ja_core *core,
 	uint32_t lexeme,
 	const char *surface,
-	size_t length)
+	size_t length,
+	const char *clause,
+	size_t clause_length)
 {
 	struct ja_core_left next;
 
-	/* Builds into a separate copy so passing core->left.surface as surface stays valid. */
+	/* Builds into a separate copy so passing core->left fields as arguments stays valid. */
 	memset(&next, 0, sizeof(next));
 	if (core->learning &&
 	    lexeme != 0U &&
 	    surface != NULL &&
 	    length != 0U &&
-	    length < sizeof(next.surface)) {
+	    length < sizeof(next.surface) &&
+	    clause != NULL &&
+	    clause_length != 0U &&
+	    clause_length < sizeof(next.clause)) {
 		next.present = true;
 		next.lexeme = lexeme;
 		memcpy(next.surface, surface, length);
 		next.surface[length] = '\0';
+		memcpy(next.clause, clause, clause_length);
+		next.clause[clause_length] = '\0';
 	}
 
-	/* Replaces the kept word as a whole. */
+	/* Replaces the kept context as a whole. */
 	core->left = next;
 }
 
@@ -2496,6 +2528,45 @@ engine_word_add(
 }
 
 /*
+ * Tells whether a keyboard reading is short enough and free of sentence-ending
+ * marks to also be stored as a standalone clause key.
+ */
+static bool
+engine_reading_allows_clause(
+	const char *reading,
+	size_t length)
+{
+	size_t at;
+	size_t used;
+	size_t units;
+	uint32_t code;
+	bool is_mark;
+
+	/* Counts UTF-8 characters and rejects any sentence-ending mark or reading past JA_HEADWORD_MAX. */
+	units = 0U;
+	for (at = 0U; at < length; at += used) {
+		used = ja_utf8_decode(reading + at, length - at, &code);
+		if (used == 0U)
+			return false;
+
+		is_mark = ja_lattice_is_mark(code);
+		if (is_mark)
+			return false;
+
+		units++;
+		if (units > JA_HEADWORD_MAX)
+			return false;
+	}
+
+	/* Rejects an empty reading. */
+	if (units == 0U)
+		return false;
+
+	/* Succeeded: reading is eligible for a standalone clause key. */
+	return true;
+}
+
+/*
  * Learns the word the on-screen keyboard's user chose for a reading, as a
  * choice of the conversion is learned; the file is written
  * with the others' later.
@@ -2511,11 +2582,15 @@ engine_learn(
 	char key[IME_CANDIDATE_MAX];
 	const char *tab;
 	size_t reading_length;
+	size_t key_length;
 	bool composing;
 	bool has_first;
 	bool same_first;
+	bool allows_clause;
+	bool has_clause_key;
 	int differs;
 	int error;
+	int clause_error;
 
 	/* Never learns in a secret field, nor while characters typed in one are composed. */
 	core = engine->state;
@@ -2533,7 +2608,7 @@ engine_learn(
 	if (reading_length == 0U)
 		return;
 
-	/* With an open table, writes chosen_words under reading or prediction-only <TAB>reading. */
+	/* With an open table, writes chosen_words under reading and standalone clause key, or <TAB>reading when unchanged. */
 	if (core->convert != NULL) {
 		if (core->chosen_words.slots == NULL)
 			return;
@@ -2558,12 +2633,33 @@ engine_learn(
 			key[0] = '\t';
 			memcpy(key + 1U, reading, reading_length);
 			error = ja_user_learn(&core->chosen_words, key, 1U + reading_length, word, NULL);
-		} else {
-			error = ja_user_learn(&core->chosen_words, reading, reading_length, word, NULL);
+			if (error == 0)
+				core->user_unsaved = true;
+			return;
 		}
 
-		if (error == 0)
-			core->user_unsaved = true;
+		/* Writes reading first, then the standalone clause key, then refreshes reading so the clause key evicts first. */
+		error = ja_user_learn(&core->chosen_words, reading, reading_length, word, NULL);
+		if (error != 0)
+			return;
+
+		allows_clause = engine_reading_allows_clause(reading, reading_length);
+		if (allows_clause) {
+			has_clause_key = ja_convert_clause_key(NULL,
+							       reading,
+							       reading_length,
+							       false,
+							       "\t",
+							       key,
+							       &key_length);
+			if (has_clause_key) {
+				clause_error = ja_user_learn(&core->chosen_words, key, key_length, word, NULL);
+				if (clause_error == 0)
+					(void)ja_user_learn(&core->chosen_words, reading, reading_length, word, NULL);
+			}
+		}
+
+		core->user_unsaved = true;
 		return;
 	}
 
