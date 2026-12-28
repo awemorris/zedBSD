@@ -185,6 +185,25 @@ se_row_value(
 }
 
 /*
+ * Reports the left edge of the values that se_row_value draws in a card,
+ * for a page that puts a field of its own under such rows.  It follows
+ * kl_row's columns (libkeiland/ui/cards.c).
+ */
+int
+se_row_value_left(
+	int x,
+	int width)
+{
+	int left;
+	int right;
+
+	/* The value starts after the label's share of the row between the card's paddings. */
+	left = x + WIDGETS_CARD_PAD + 2;
+	right = x + width - WIDGETS_CARD_PAD;
+	return left + (int)((float)(right - left) * WIDGETS_LABEL_SHARE);
+}
+
+/*
  * Draws the mark in a square of a size in pixels at (x, y), as opaque
  * as asked (0..1): its seven layers (userland/desktop/artwork/mark.c), each
  * in its colour of the glass look, as the file manager draws it.
