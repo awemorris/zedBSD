@@ -7792,7 +7792,11 @@ tcp_sack_take_locked(
 
 /*
  * Takes the resend marks off every segment in the ring, and with sacked
- * the SACK marks too.  The caller holds the socket lock.
+ * the SACK marks too.  A segment resent and still in flight is an ordinary
+ * one again, so its loss mark goes with the resend mark and the loss
+ * detection may find it again; one marked lost and not yet resent keeps
+ * its mark, and starts the next recovery (tcp_rack_detect_locked).  The
+ * caller holds the socket lock.
  */
 static void
 tcp_sack_clear_locked(
@@ -7805,6 +7809,10 @@ tcp_sack_clear_locked(
 	/* Each entry in the ring. */
 	for (position = 0; position < endpoint->tcp.send_count; position++) {
 		entry = &endpoint->tcp.send_queue[tcp_send_slot(endpoint, position)];
+
+		/* A resend in flight is judged afresh. */
+		if (entry->resent != 0)
+			entry->lost = 0;
 		entry->resent = 0;
 
 		/* The SACK mark and the loss mark go too when asked. */
@@ -19667,8 +19675,10 @@ tcp_rack_note_delivered_locked(
  * delivered into RACK.xmit_ts, RACK.rtt and the least round trip, then
  * marks lost every segment sent before the most recently delivered one
  * whose RACK.rtt and reordering window have passed, and arms the reordering
- * timer for the earliest still to come.  Reports whether it marked any.
- * The caller holds the socket lock.
+ * timer for the earliest still to come.  Reports whether it marked any, or
+ * outside a recovery found one marked lost and not resent (left by the
+ * last recovery), which starts the next one.  The caller holds the socket
+ * lock.
  */
 static int
 tcp_rack_detect_locked(
@@ -19775,9 +19785,12 @@ tcp_rack_detect_locked(
 		if (entry->sacked != 0 || entry->length == 0)
 			continue;
 
-		/* A lost entry that was not resent is already counted. */
-		if (entry->lost != 0 && entry->resent == 0)
+		/* A lost entry that was not resent is already counted; outside a recovery it still asks for one. */
+		if (entry->lost != 0 && entry->resent == 0) {
+			if (endpoint->tcp.recovery == 0)
+				marked = 1;
 			continue;
+		}
 
 		/*
 		 * Only one sent before RACK.xmit_ts (ties by send number).  Outside
