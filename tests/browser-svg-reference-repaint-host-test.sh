@@ -1,0 +1,134 @@
+#!/bin/sh
+# Builds libbrowser for the Linux host (apps/browser/linux/Makefile), writes
+# pages whose inline svgs name definitions elsewhere in the document, and runs
+# tests/browser-svg-reference-repaint-host-test.c against them, from the top of
+# the tree.  Last line: PASS or FAIL.
+#   sh tests/browser-svg-reference-repaint-host-test.sh [BUILD_DIR]
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+cd "$(dirname -- "$0")/.."
+out=${1:-build/tmp/browser-svg-reference-repaint}
+mkdir -p "$out"
+lib=build/browser-linux/lib
+make -f apps/browser/linux/Makefile -j2 CC="${CC:-cc}" browser >"$out/make.log" 2>&1 ||
+	{ echo "FAIL (libbrowser build, see $out/make.log)"; exit 1; }
+${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
+    -Iapps/keiland/include -I. tests/browser-svg-reference-repaint-host-test.c \
+    userland/tests/browser-threads/threads-posix.c -lpthread \
+    -L"$lib" -lbrowser -Wl,-rpath,"$PWD/$lib" -Wl,-rpath-link,"$lib" -o "$out/test" ||
+	{ echo "FAIL (build)"; exit 1; }
+
+# The pages and the list of what to check of each (the colours are what a browser draws).
+/usr/bin/python3 -I - "$out" <<'PY' || { echo "FAIL (pages)"; exit 1; }
+import sys
+
+out = sys.argv[1]
+cases = []
+
+
+def page(name, html, check):
+    with open('%s/%s.html' % (out, name), 'w') as file:
+        file.write(html)
+    cases.append(check)
+
+
+head = ('<!DOCTYPE html><meta charset=utf-8><style>body{margin:0;background:#fff}svg{display:block}'
+        '.k{fill:#00f;stop-color:#00f;flood-color:#00f}.o .k{fill:#f00;stop-color:#f00;flood-color:#f00}%s</style>')
+definitions = {
+    'fill': ('<linearGradient id=p><stop id=c class=k %s /></linearGradient>', 'fill'),
+    'pattern': ('<pattern id=p width=9 height=9 patternUnits=userSpaceOnUse>'
+                '<rect id=c width=9 height=9 class=k %s /></pattern>', 'fill'),
+    'filter': ('<filter id=p x=0 y=0 width=1 height=1><feFlood id=c class=k %s /></filter>', 'filter'),
+    'mask': ('<mask id=p maskUnits=userSpaceOnUse x=0 y=0 width=80 height=80>'
+             '<rect id=c width=80 height=80 %s /></mask>', 'mask'),
+    'clip': ('<clipPath id=p><rect id=c width=80 height=80 %s /></clipPath>', 'clip-path'),
+    'marker': ('<marker id=p markerUnits=userSpaceOnUse markerWidth=80 markerHeight=80 refX=40 refY=40>'
+               '<rect id=c width=80 height=80 class=k %s /></marker>', 'marker-end'),
+    'use': ('<symbol id=p><rect id=c width=80 height=80 class=k %s /></symbol>', 'use'),
+}
+
+# The svg names a definition of another svg (by an attribute or a style sheet), which a script then changes.
+for kind, (definition, prop) in definitions.items():
+    masking = kind in ('mask', 'clip')
+    for how in ('attr', 'sheet'):
+        if kind == 'use' and how == 'sheet':
+            continue
+        for change in ('setattr', 'class', 'child'):
+            css = '.u{%s:url(#p)}' % prop if how == 'sheet' else ''
+            reference = ' class=u' if how == 'sheet' else ' %s="url(#p)"' % prop
+            if masking:
+                css += '#c{fill:#fff}.o #c{fill:#000;%s}' % ('display:none' if kind == 'clip' else '')
+            if kind == 'use':
+                body = '<use href=#p />'
+            elif kind == 'marker':
+                body = '<path d="M0,40L40,40" fill=none stroke=none%s />' % reference
+            else:
+                body = '<rect width=80 height=80%s%s />' % (reference, ' fill=#00f' if kind not in ('fill', 'pattern') else '')
+            if change == 'class':
+                script = 'document.getElementById("w").className="o"'
+            elif change == 'setattr':
+                script = ('document.getElementById("c").setAttribute("style","fill:%s;stop-color:#f00;flood-color:#f00%s")'
+                          % ('#000' if kind == 'mask' else '#f00', ';display:none' if kind == 'clip' else ''))
+            else:
+                script = 'document.getElementById("p").replaceChildren()'
+            if change == 'child' or masking:
+                colour = 'ffffff'
+            elif kind == 'use' and change == 'class':
+                colour = '0000ff'
+            else:
+                colour = 'ff0000'
+            name = '%s-%s-%s' % (kind, how, change)
+            page(name, (head % css) + '<svg width=80 height=80>%s</svg><div id=w><svg width=0 height=0>%s</svg></div>'
+                 '<script>setTimeout(function(){%s},800)</script>' % (body, definition % '', script),
+                 'color %s %s' % (name, colour))
+
+# A box's own mask, a definition in a display:none svg, one taking its stops from another, one that names
+# itself through another, and one that comes later.
+redden = '<script>setTimeout(function(){document.getElementById("w").className="o"},800)</script>'
+page('html-mask-class', (head % '#c{fill:#fff}.o #c{fill:#000}') +
+     '<div style="width:80px;height:80px;background:#00f;mask:url(#p)"></div><div id=w><svg width=0 height=0>%s</svg></div>'
+     % (definitions['mask'][0] % '') + redden, 'color html-mask-class ffffff')
+page('hidden-sheet', (head % '.u{fill:url(#p)}') + '<svg width=80 height=80><rect class=u width=80 height=80 /></svg>'
+     '<div id=w><svg style="display:none">%s</svg></div>' % (definitions['fill'][0] % '') + redden,
+     'color hidden-sheet ff0000')
+page('template', (head % '') + '<svg width=80 height=80><rect fill="url(#p)" width=80 height=80 /></svg>'
+     '<svg width=0 height=0><linearGradient id=p href="#q" /></svg>'
+     '<div id=w><svg width=0 height=0><linearGradient id=q><stop class=k /></linearGradient></svg></div>' + redden,
+     'color template ff0000')
+page('cycle', (head % '') + '<svg width=80 height=80><rect fill="url(#a)" width=80 height=80 /></svg>'
+     '<div id=w><svg width=0 height=0>'
+     '<pattern id=a width=9 height=9 patternUnits=userSpaceOnUse><rect width=9 height=9 fill="url(#b)" /></pattern>'
+     '<pattern id=b width=9 height=9 patternUnits=userSpaceOnUse><rect width=9 height=9 fill="url(#a)" />'
+     '<rect width=9 height=9 class=k /></pattern></svg></div>' + redden, 'color cycle ff0000')
+page('later', (head % '.u{fill:url(#p)}') + '<svg width=80 height=80><rect class=u width=80 height=80 /></svg><div id=w></div>'
+     '<script>setTimeout(function(){document.getElementById("w").innerHTML='
+     '"<svg width=0 height=0><linearGradient id=p><stop stop-color=#f00 /></linearGradient></svg>"},800)</script>',
+     'color later ff0000')
+
+# A change of one circle of a small svg redraws no other picture.
+plain = '<!DOCTYPE html><meta charset=utf-8><style>body{margin:0}</style>'
+ticking = ('<svg width=20 height=20 id=z><circle id=d r=5 cx=5 cy=5 /></svg><script>var n=0;setInterval(function(){n++;'
+           'document.getElementById("d").setAttribute("cx",5+n%9)},100)</script>')
+big = ('<svg width=1000 height=1000><defs><linearGradient id=g><stop stop-color=red /><stop offset=1 stop-color=blue />'
+       '</linearGradient><filter id=f><feGaussianBlur stdDeviation=5 /></filter></defs>'
+       + ''.join('<rect x=%d y=%d width=90 height=90 fill="url(#g)" filter="url(#f)"/>' % (x * 200, y * 200)
+                 for x in range(5) for y in range(5)) + '</svg>')
+icons = ('<svg width=0 height=0>'
+         + ''.join('<symbol id=s%d viewBox="0 0 24 24"><path d="M2 2L20 %dL4 20z"/><path d="M8 8H14V14H8z" fill=red />'
+                   '</symbol>' % (i, i % 20) for i in range(50))
+         + '</svg>' + ''.join('<svg width=24 height=24><use href="#s%d"/></svg>' % (i % 50) for i in range(500)))
+own = ''.join('<svg width=24 height=24><defs><linearGradient id=q%d><stop stop-color=red /><stop offset=1 />'
+              '</linearGradient></defs><rect width=24 height=24 fill="url(#q%d)"/></svg>' % (i, i) for i in range(500))
+for name, body in (('big', big), ('icons', icons), ('own', own)):
+    page('few-' + name, plain + '<div style="height:22px">' + ticking + '</div>' + body, 'few few-%s 400' % name)
+
+# Two svgs name the definition that changes and two name nothing of it.
+named = '<svg width=80 height=80><rect fill="url(#p)" width=80 height=80 /></svg>'
+apart = '<svg width=80 height=80><rect fill="#0f0" width=80 height=80 /></svg>'
+page('half', (head % 'body>svg{float:left}') + named + apart + named + apart +
+     '<div id=w><svg width=0 height=0>%s</svg></div>' % (definitions['fill'][0] % '') + redden, 'half half')
+
+with open(out + '/cases.txt', 'w') as file:
+    file.write('\n'.join(cases) + '\n')
+PY
+timeout 300 "$out/test" "$out"
