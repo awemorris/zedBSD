@@ -10,7 +10,7 @@
 #     sh tests/mp1-fdt-host-test.sh WORKDIR
 #
 # The tree's source and the boot loader's parts that write it are
-# lumiere-gpu's, taken from MP1_LUMIERE_DIR or from the cache of the build.
+# moonphaser-soc's, taken from MP1_SOC_DIR or from the cache of the build.
 # WORKDIR is made if it is missing and nothing is removed from it.  The last
 # line is PASS or FAIL; the status is 77 when a tool or the source is missing.
 # It needs cc and dtc.
@@ -27,18 +27,18 @@ mkdir -p "$1" || exit 2
 work=$(cd "$1" && pwd)
 export TMPDIR="$work"
 
-# lumiere-gpu's source: MP1_LUMIERE_DIR, or the cache of the commit
+# moonphaser-soc's source: MP1_SOC_DIR, or the cache of the commit
 # firmware.mk names (make PLATFORM=mp1 firmware).
-lumiere=${MP1_LUMIERE_DIR:-}
-if [ -z "$lumiere" ]; then
-	revision=$(sed -n 's/^override MP1_LUMIERE_REVISION := //p' "$root/mk/platform-mp1/firmware.mk")
-	lumiere=$root/build/sources/firmware/lumiere-gpu/$revision
+soc=${MP1_SOC_DIR:-}
+if [ -z "$soc" ]; then
+	revision=$(sed -n 's/^override MP1_SOC_REVISION := //p' "$root/mk/platform-mp1/firmware.mk")
+	soc=$root/build/sources/firmware/moonphaser-soc/$revision
 fi
-if [ ! -d "$lumiere/fw/mp1-bootloader" ]; then
-	echo "SKIP: no lumiere-gpu source in $lumiere; run \"make PLATFORM=mp1 firmware\" or set MP1_LUMIERE_DIR"
+if [ ! -d "$soc/fw/mp1-bootloader" ]; then
+	echo "SKIP: no moonphaser-soc source in $soc; run \"make PLATFORM=mp1 firmware\" or set MP1_SOC_DIR"
 	exit 77
 fi
-lumiere=$(cd "$lumiere" && pwd)
+soc=$(cd "$soc" && pwd)
 
 for tool in cc dtc; do
 	if ! command -v "$tool" >/dev/null 2>&1; then
@@ -55,7 +55,7 @@ fail() {
 # The tree as the build makes it, and two copies that differ only in what
 # /soc says of its DMA.
 dts="$work/mp1.pp.dts"
-timeout 60 cc -E -undef -x assembler-with-cpp -P "$lumiere/fw/mp1-bootloader/dts/mp1.dts" -o "$dts" || fail "preprocess"
+timeout 60 cc -E -undef -x assembler-with-cpp -P "$soc/fw/mp1-bootloader/dts/mp1.dts" -o "$dts" || fail "preprocess"
 [ "$(grep -c 'dma-noncoherent;' "$dts")" = 1 ] || fail "one dma-noncoherent in the tree"
 sed 's/dma-noncoherent;/dma-coherent;/' "$dts" >"$work/coherent.pp.dts" || fail "make the coherent tree"
 sed 's/dma-noncoherent;//' "$dts" >"$work/silent.pp.dts" || fail "make the silent tree"
@@ -120,11 +120,11 @@ for source in "$clocks"/*.pp.dts; do
 done
 
 flags="-std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
-includes="-I $root/include -I $root/src -I $root -I $lumiere/fw"
+includes="-I $root/include -I $root/src -I $root -I $soc/fw"
 objects=""
 for source in "$root/src/hal/riscv64/fdt.c" "$root/src/hal/riscv64/bootinfo.c" "$root/src/hal/riscv64/loader.c" \
-	"$root/src/drivers/generic/fdt.c" "$lumiere/fw/mp1-bootloader/fdt-fill.c" \
-	"$lumiere/fw/mp1-common/fdt-walk.c" "$lumiere/fw/mp1-sbi/dtb.c" "$root/tests/mp1-fdt-host-test.c"; do
+	"$root/src/drivers/generic/fdt.c" "$soc/fw/mp1-bootloader/fdt-fill.c" \
+	"$soc/fw/mp1-common/fdt-walk.c" "$soc/fw/mp1-sbi/dtb.c" "$root/tests/mp1-fdt-host-test.c"; do
 	object="$work/$(basename "$(dirname "$source")")-$(basename "$source").o"
 	timeout 300 cc $flags -DHAL_ARCH_RISCV64 -DRISCV64_SYSTEM_WITHOUT_C $includes -c "$source" -o "$object" || fail "compile $source"
 	objects="$objects $object"

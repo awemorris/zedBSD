@@ -14,7 +14,7 @@
       Writes the initial ramdisk's image: a GPT with the root IMG as its one
       partition.
 
-The card itself is written and checked by lumiere-gpu's mp1-card.py.
+The card itself is written and checked by moonphaser-soc's mp1-card.py.
 
 Errors are one line on the standard error and exit status 1, the output is
 left as it was and no half-written file stays.

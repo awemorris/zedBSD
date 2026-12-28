@@ -6,10 +6,10 @@
 #
 # Moonphaser SoC v1 machine-mode firmware and boot loader
 #
-# The firmware is the SBI firmware of lumiere-gpu (fw/mp1-sbi), which the card
-# carries as a file the loader reads.  The loader (fw/mp1-bootloader) is two
+# The firmware is the SBI firmware of moonphaser-soc (fw/mp1-sbi), which the
+# card carries as a file the loader reads.  The loader (fw/mp1-bootloader) is two
 # stages the boot ROM starts from the card's first blocks.  firmware.mk takes
-# their source from one commit of lumiere-gpu.  Both are compiled by the
+# their source from one commit of moonphaser-soc.  Both are compiled by the
 # kernel's compiler, KERNEL_TOOLCHAIN, and linked and flattened by LLVM's tools.
 #
 
@@ -17,7 +17,7 @@ MP1_SBI_DIR    := $(BUILD)/sbi
 MP1_LOADER_DIR := $(BUILD)/mp1-loader
 
 # The firmware file the card carries; another file can be given instead, and
-# then lumiere-gpu's firmware is not built.
+# then moonphaser-soc's firmware is not built.
 MP1_FIRMWARE ?= $(MP1_SBI_DIR)/firmware.bin
 
 # The harts have no compressed instructions, and the images run from fixed
@@ -35,7 +35,7 @@ MP1_FIRMWARE_CC := $(TARGET_CLANG) --target=riscv64-unknown-elf
 MP1_FIRMWARE_CC_DEPENDS :=
 endif
 
-# The sources, by their paths under fw/ of lumiere-gpu.
+# The sources, by their paths under fw/ of moonphaser-soc.
 MP1_SBI_C := \
 	mp1-sbi/main.c \
 	mp1-sbi/trap.c \
@@ -104,36 +104,36 @@ $(MP1_FIRMWARE_FLAGS_STAMP): FORCE_MP1_FIRMWARE_FLAGS
 	@printf '%s\n' '$(MP1_FIRMWARE_CC) $(MP1_FIRMWARE_CFLAGS)' > $@.tmp
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
-$(MP1_FIRMWARE_OBJS): $(MP1_FIRMWARE_FLAGS_STAMP) $(MP1_LUMIERE_STAMP) $(KERNEL_TOOLCHAIN_STAMP) | $(MP1_FIRMWARE_CC_DEPENDS)
+$(MP1_FIRMWARE_OBJS): $(MP1_FIRMWARE_FLAGS_STAMP) $(MP1_SOC_STAMP) $(KERNEL_TOOLCHAIN_STAMP) | $(MP1_FIRMWARE_CC_DEPENDS)
 
 # The sources include their headers relative to themselves.
-$(MP1_SBI_DIR)/%.o: $(MP1_LUMIERE_DIR)/fw/%.c
+$(MP1_SBI_DIR)/%.o: $(MP1_SOC_DIR)/fw/%.c
 	@echo "  CC      $<"
 	@mkdir -p $(dir $@)
 	@$(MP1_FIRMWARE_CC) $(MP1_FIRMWARE_CFLAGS) -MMD -MP -c $< -o $@
 
-$(MP1_SBI_DIR)/%.S.o: $(MP1_LUMIERE_DIR)/fw/%.S
+$(MP1_SBI_DIR)/%.S.o: $(MP1_SOC_DIR)/fw/%.S
 	@echo "  AS      $<"
 	@mkdir -p $(dir $@)
 	@$(MP1_FIRMWARE_CC) $(MP1_FIRMWARE_CFLAGS) -MMD -MP -c $< -o $@
 
-$(MP1_LOADER_DIR)/%.o: $(MP1_LUMIERE_DIR)/fw/%.c
+$(MP1_LOADER_DIR)/%.o: $(MP1_SOC_DIR)/fw/%.c
 	@echo "  CC      $<"
 	@mkdir -p $(dir $@)
 	@$(MP1_FIRMWARE_CC) $(MP1_FIRMWARE_CFLAGS) -MMD -MP -c $< -o $@
 
-$(MP1_LOADER_DIR)/%.S.o: $(MP1_LUMIERE_DIR)/fw/%.S
+$(MP1_LOADER_DIR)/%.S.o: $(MP1_SOC_DIR)/fw/%.S
 	@echo "  AS      $<"
 	@mkdir -p $(dir $@)
 	@$(MP1_FIRMWARE_CC) $(MP1_FIRMWARE_CFLAGS) -MMD -MP -c $< -o $@
 
 -include $(MP1_FIRMWARE_OBJS:.o=.d)
 
-override MP1_SBI_LD := $(MP1_LUMIERE_DIR)/fw/mp1-sbi/link.ld
-override MP1_STAGE1_LD := $(MP1_LUMIERE_DIR)/fw/mp1-bootloader/stage1.ld
-override MP1_STAGE2_LD := $(MP1_LUMIERE_DIR)/fw/mp1-bootloader/stage2.ld
+override MP1_SBI_LD := $(MP1_SOC_DIR)/fw/mp1-sbi/link.ld
+override MP1_STAGE1_LD := $(MP1_SOC_DIR)/fw/mp1-bootloader/stage1.ld
+override MP1_STAGE2_LD := $(MP1_SOC_DIR)/fw/mp1-bootloader/stage2.ld
 
-$(MP1_SBI_DIR)/firmware.elf: $(MP1_SBI_OBJS) $(MP1_SBI_LD) $(MP1_LUMIERE_STAMP)
+$(MP1_SBI_DIR)/firmware.elf: $(MP1_SBI_OBJS) $(MP1_SBI_LD) $(MP1_SOC_STAMP)
 	@echo "  LD      sbi/firmware.elf"
 	@$(LD) -m elf64lriscv --gc-sections --no-relax -nostdlib -T $(MP1_SBI_LD) $(MP1_SBI_OBJS) -o $@.tmp
 	@mv -f $@.tmp $@
@@ -142,7 +142,7 @@ $(MP1_SBI_DIR)/firmware.bin: $(MP1_SBI_DIR)/firmware.elf
 	@$(OBJCOPY) -O binary $< $@.tmp
 	@mv -f $@.tmp $@
 
-$(MP1_LOADER_DIR)/stage1.elf: $(MP1_STAGE1_OBJS) $(MP1_STAGE1_LD) $(MP1_LUMIERE_STAMP)
+$(MP1_LOADER_DIR)/stage1.elf: $(MP1_STAGE1_OBJS) $(MP1_STAGE1_LD) $(MP1_SOC_STAMP)
 	@echo "  LD      mp1-loader/stage1.elf"
 	@$(LD) -m elf64lriscv -T $(MP1_STAGE1_LD) $(MP1_STAGE1_OBJS) -o $@.tmp
 	@mv -f $@.tmp $@
@@ -151,7 +151,7 @@ $(MP1_LOADER_DIR)/stage1.bin: $(MP1_LOADER_DIR)/stage1.elf
 	@$(OBJCOPY) -O binary $< $@.tmp
 	@mv -f $@.tmp $@
 
-$(MP1_LOADER_DIR)/stage2.elf: $(MP1_STAGE2_OBJS) $(MP1_STAGE2_LD) $(MP1_LUMIERE_STAMP)
+$(MP1_LOADER_DIR)/stage2.elf: $(MP1_STAGE2_OBJS) $(MP1_STAGE2_LD) $(MP1_SOC_STAMP)
 	@echo "  LD      mp1-loader/stage2.elf"
 	@$(LD) -m elf64lriscv -T $(MP1_STAGE2_LD) $(MP1_STAGE2_OBJS) -o $@.tmp
 	@mv -f $@.tmp $@
@@ -161,7 +161,7 @@ $(MP1_LOADER_DIR)/stage2.raw: $(MP1_LOADER_DIR)/stage2.elf
 	@$(OBJCOPY) -O binary $< $@.tmp
 	@mv -f $@.tmp $@
 
-$(MP1_LOADER_DIR)/stage2.bin: $(MP1_LOADER_DIR)/stage2.raw $(MP1_STAGE_TOOL) $(MP1_LUMIERE_STAMP)
+$(MP1_LOADER_DIR)/stage2.bin: $(MP1_LOADER_DIR)/stage2.raw $(MP1_STAGE_TOOL) $(MP1_SOC_STAMP)
 	@echo "  SEAL    mp1-loader/stage2.bin"
 	@$(PYTHON) $(MP1_STAGE_TOOL) seal $< $@.tmp
 	@mv -f $@.tmp $@
