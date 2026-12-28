@@ -444,8 +444,8 @@ HOST_WEAK int kl_system_take_phone_event(struct kl_system *s, struct kl_phone_ev
 /*
  * --- Online accounts stand-in ---
  *
- * The accounts of a scene (host_cloud_fake): none, one, three, many (16),
- * long (an address longer than its row), apple (an Apple account, and only
+ * The accounts of a scene (host_cloud_fake): none, one, work (one work
+ * account with every use), three, many (16), long (an address longer than its row), apple (an Apple account, and only
  * Apple to add), unsupported, reading (the list never comes) and unreadable
  * (the list fails).  A change of uses ends as the result named: ok,
  * sign-in, failed, offline or hold (no answer).  Answers are queued at once,
@@ -538,6 +538,8 @@ host_cloud_fake(const char *scene, const char *result)
 		host_cloud_add(KL_ONLINE_SERVICE_APPLE, "hanako@example.org", 0x3U, KL_ONLINE_OK);
 	} else if (strcmp(host_cloud_scene, "one") == 0) {
 		host_cloud_add(KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "hanako@outlook.example", 0x7U, KL_ONLINE_OK);
+	} else if (strcmp(host_cloud_scene, "work") == 0) {
+		host_cloud_add(KL_ONLINE_SERVICE_MICROSOFT_WORK, "hanako@example.co.jp", 0x7U, KL_ONLINE_OK);
 	} else if (strcmp(host_cloud_scene, "many") == 0) {
 		for (index = 0; index < HOST_CLOUD_ACCOUNTS; index++) {
 			snprintf(address, sizeof(address), "account%02d@example.com", index);

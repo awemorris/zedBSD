@@ -12,7 +12,9 @@
  * widths without a text cut short, the order of presses, cancels, answers
  * after the popup closed, pages the browser must not open, long texts cut
  * between characters, and a password gone from the popup once it was sent
- * or the popup closed.  Run by settings-cloud-dialog-host-test.sh.
+ * or the popup closed.  Also the Welcome's Accounts step (welcome.c): its
+ * controls, its dot, the popup over it and leaving it.  Run by
+ * settings-cloud-dialog-host-test.sh.
  */
 
 #include "settings.h"
@@ -46,6 +48,15 @@ const char *host_cloud_launched(void);
 #define ACCOUNT_PARTS	8
 #define PART_DETAILS	3
 #define PART_SIGN_IN	4
+#define MAIL_LINK	310
+
+/* The Welcome's steps (settings/welcome.c). */
+#define STEP_NETWORK	1
+#define STEP_LOOK	2
+#define STEP_CLOUD	8
+
+/* The most controls a walk of the keyboard meets. */
+#define WALK		32
 
 /* The keys typed as a password, and what they give. */
 #define KEY_A		30U
@@ -717,6 +728,163 @@ test_texts(void)
 	context = "";
 }
 
+/* Starts the Welcome on a scene and goes Next to the Accounts step, or to Look where it is left out. */
+static void
+welcome(
+	const char *scene)
+{
+	int presses;
+
+	fresh(scene, "ok");
+	se_welcome_start(&app);
+	draw();
+	for (presses = 0; presses < 6; presses++) {
+		if (app.welcome_step == STEP_CLOUD || app.welcome_step == STEP_LOOK)
+			break;
+		(void)se_welcome_press(&app, SE_WELCOME_NEXT);
+		draw();
+	}
+}
+
+/* Counts the dots of the Welcome's bar: the runs across its middle that are not its ground. */
+static int
+dots(void)
+{
+	const struct kl_rect *panel;
+	uint32_t ground;
+	int inside;
+	int count;
+	int middle;
+	int x;
+	int y;
+
+	panel = &app.layout.page;
+	y = panel->y + panel->height - se_welcome_bar_height() / 2;
+	middle = panel->x + panel->width / 2;
+	ground = pixels[(size_t)y * (size_t)width + (size_t)(middle - 120)];
+	inside = 0;
+	count = 0;
+	for (x = middle - 110; x < middle + 110; x++) {
+		if (pixels[(size_t)y * (size_t)width + (size_t)x] == ground) {
+			inside = 0;
+			continue;
+		}
+		if (!inside)
+			count++;
+		inside = 1;
+	}
+	return count;
+}
+
+/* Walks the page's controls with Tab until the keyboard leaves them; returns how many there were. */
+static unsigned
+walk(
+	int *controls)
+{
+	unsigned count;
+
+	for (count = 0U; count < WALK; count++) {
+		key(SE_KEY_TAB, 0U);
+		if (app.cloud.focus == 0)
+			break;
+		controls[count] = app.cloud.focus;
+	}
+	return count;
+}
+
+/* The Welcome's Accounts step. */
+static void
+test_welcome(void)
+{
+	static const int offered[] = { 100, 101, 102, 301, 302, 303, 304 };
+	static const int offline[] = { 100, 101, 102 };
+	int controls[WALK];
+	unsigned count;
+	unsigned at;
+	int cancels;
+	int service;
+
+	context = "welcome";
+	welcome("work");
+	CHECK(app.welcome_step == STEP_CLOUD);
+	CHECK(dots() == 7);
+	CHECK(!click(ACCOUNT_FIRST + PART_DETAILS));
+	CHECK(!click(MAIL_LINK));
+
+	/* The keyboard goes through the switches and the Add buttons alone. */
+	count = walk(controls);
+	CHECK(count == sizeof(offered) / sizeof(offered[0]));
+	for (at = 0U; at < count && at < sizeof(offered) / sizeof(offered[0]); at++)
+		CHECK(controls[at] == offered[at]);
+
+	/* Alt+Left goes Back even while a control has the keyboard, and the ring does not follow. */
+	key(SE_KEY_TAB, 0U);
+	key(SE_KEY_LEFT, SE_MOD_ALT);
+	CHECK(app.welcome_step == STEP_NETWORK);
+	CHECK(app.cloud.focus == 0);
+
+	/* Add opens the Cloud page's popup, and leaving the step gives the sign-in up. */
+	context = "welcome popup";
+	welcome("work");
+	add_to_wait(KL_ONLINE_SERVICE_GOOGLE);
+	texts_fit();
+	cancels = host_cloud_cancels();
+	(void)se_welcome_press(&app, SE_WELCOME_NEXT);
+	draw();
+	CHECK(app.welcome_step == STEP_LOOK);
+	CHECK(!app.dialog.open);
+	CHECK(app.cloud.popup.step == SE_CLOUD_STEP_NONE);
+	CHECK(host_cloud_cancels() == cancels + 1);
+
+	/* The Welcome started again over a sign-in gives it up too. */
+	welcome("work");
+	add_to_wait(KL_ONLINE_SERVICE_GOOGLE);
+	cancels = host_cloud_cancels();
+	se_welcome_start(&app);
+	draw();
+	CHECK(!app.dialog.open);
+	CHECK(host_cloud_cancels() == cancels + 1);
+
+	/* A sign-in the account asks for is offered on its row. */
+	welcome("three");
+	CHECK(click(ACCOUNT_FIRST + ACCOUNT_PARTS + PART_SIGN_IN));
+	CHECK(app.cloud.popup.step == SE_CLOUD_STEP_WAIT);
+	se_dialog_dismiss(&app);
+	draw();
+
+	/* Without a network no Add is pressed, by the pointer or the keyboard. */
+	context = "welcome offline";
+	welcome("work");
+	host_network_fake(&app, "down");
+	app.dirty = 1;
+	draw();
+	for (service = KL_ONLINE_SERVICE_MICROSOFT_WORK; service <= (int)KL_ONLINE_SERVICE_APPLE; service++)
+		CHECK(!click(ADD_FIRST + service));
+	se_cloud_press(&app, ADD_FIRST + KL_ONLINE_SERVICE_GOOGLE);
+	CHECK(!app.dialog.open);
+	count = walk(controls);
+	CHECK(count == sizeof(offline) / sizeof(offline[0]));
+	for (at = 0U; at < count && at < sizeof(offline) / sizeof(offline[0]); at++)
+		CHECK(controls[at] == offline[at]);
+	host_network_fake(&app, "wifi");
+
+	/* Without the accounts the step and its dot are not there. */
+	context = "welcome unsupported";
+	welcome("unsupported");
+	CHECK(app.welcome_step == STEP_LOOK);
+	CHECK(dots() == 6);
+
+	/* The page has its controls again after the Welcome. */
+	context = "after welcome";
+	fresh("work", "ok");
+	CHECK(app.welcome == 0);
+	CHECK(click(ACCOUNT_FIRST + PART_DETAILS));
+	CHECK(app.cloud.popup.step == SE_CLOUD_STEP_DETAILS);
+	se_dialog_dismiss(&app);
+	draw();
+	context = "";
+}
+
 /* Opens the window at a size and a language. */
 static void
 start(
@@ -798,6 +966,7 @@ main(void)
 	test_order();
 	test_password();
 	test_texts();
+	test_welcome();
 	stop();
 	for (language = 1; language < sizeof(languages) / sizeof(languages[0]); language++) {
 		for (size = 0; size < sizeof(widths) / sizeof(widths[0]); size++) {
@@ -805,6 +974,7 @@ main(void)
 			start(widths[size], languages[language]);
 			test_steps();
 			test_account();
+			test_welcome();
 			stop();
 		}
 	}
