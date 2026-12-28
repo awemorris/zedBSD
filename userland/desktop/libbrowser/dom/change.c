@@ -505,15 +505,21 @@ change_record(
 			document->meta_generation++;
 	}
 
-	/* What an SVG reference by id draws: an SVG element with an id going in or out (a child not known may be one), an SVG element's id changing, or a change under an SVG element with an id. */
+	/*
+	 * What an SVG reference by id draws: an SVG element with an id going in or out (a child not known may be one), an SVG
+	 * element's id changing, or a change under an SVG element with an id.  The first two also change which element an id names.
+	 */
 	if (kind != DOM_CHANGE_SCROLL && kind != DOM_CHANGE_RESOURCE) {
-		if (kind == DOM_CHANGE_CHILDREN && (child == NULL || change_has_svg_id(child, node, 0U)))
+		if (kind == DOM_CHANGE_CHILDREN && (child == NULL || change_has_svg_id(child, node, 0U))) {
+			document->svg_ids_generation++;
 			document->svg_reference_generation++;
-		else if (kind == DOM_CHANGE_ATTRIBUTE && node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_SVG &&
-		    (attribute == NULL || change_name_is(attribute, "id")))
+		} else if (kind == DOM_CHANGE_ATTRIBUTE && node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_SVG &&
+		    (attribute == NULL || change_name_is(attribute, "id"))) {
+			document->svg_ids_generation++;
 			document->svg_reference_generation++;
-		else if (change_svg_named(node))
+		} else if (change_svg_named(node)) {
 			document->svg_reference_generation++;
+		}
 	}
 
 	/* The markup of an inline svg: a change in or under an SVG element, or a subtree with an SVG element going in (it may have changed while it was out). */

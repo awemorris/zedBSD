@@ -168,6 +168,10 @@
 /* The longest paint server id kept (the text of its url() after the #; a space stands for a reference with no id). */
 #define SVG_REF_MAX		64
 
+/* The elements outside a picture its digest folds one by one, and the urls of one computed style besides its filters'. */
+#define SVG_NAMED_MAX		64
+#define SVG_NAMES_URLS		7
+
 /* A fill rule. */
 enum svg_rule {
 	SVG_NONZERO,
@@ -467,6 +471,16 @@ struct svg_run {
 	uint32_t font_scope;
 	/* Set by the style digest when it met a <text>, whose picture follows the fonts. */
 	int has_text;
+	/*
+	 * What the style digest gathers of the ids the picture names (naming set): PAGE_SVG_NAMES_* (names), the subtree
+	 * whose markup the digest has already (counted), and the elements outside it folded so far (so that elements
+	 * naming each other end).
+	 */
+	int naming;
+	int names;
+	const struct dom_node *counted;
+	const struct dom_element *named[SVG_NAMED_MAX];
+	int named_count;
 	/*
 	 * The foreignObject whose cover is drawn (page_svg_cover; NULL: the picture): whether the shapes painted after it are
 	 * being drawn alone in their colors (else it is white and they are black), whether the drawing has reached it, and
@@ -786,6 +800,11 @@ static int svg_has_paint_defs(const struct dom_node *first, int depth);
 static int svg_digest_defs_walk(struct svg_run *run, struct dom_node *first, const struct css_style *parent, struct css_style *scratch, uint64_t *hash, int depth);
 static int svg_digest_walk(struct svg_run *run, struct dom_node *first, const struct css_style *parent, struct css_style *scratch, uint64_t *hash, int depth);
 static int svg_digest_use(struct svg_run *run, const struct dom_element *use, const struct css_style *style, struct css_style *scratch, uint64_t *hash, int depth);
+static void svg_digest_names(struct svg_run *run, const struct dom_element *element, const struct css_style *block, struct css_style *scratch, uint64_t *hash, int depth);
+static void svg_digest_named(struct svg_run *run, const struct dom_element *element, const char *id, struct css_style *scratch, uint64_t *hash, int depth);
+static void svg_digest_unfollowed(struct svg_run *run, const struct dom_element *element, uint64_t *hash);
+static int svg_digest_counted(const struct svg_run *run, const struct dom_element *element);
+static void svg_clip_viewport(const struct dom_element *clip, float *view_width, float *view_height);
 static uint64_t svg_hash_string(uint64_t hash, const struct vm_string *string);
 static uint64_t svg_hash_markup(uint64_t hash, const struct dom_node *node, int depth);
 static int svg_value_references(const struct vm_string *value, int reference);
@@ -8505,13 +8524,19 @@ svg_hash_paint(
  * use's copy of an element whose style it keeps current (svg_css_of; the
  * digest then stays while the engine's css_engine_svg_epoch and the markup do).
  * has_text is set when the picture has a <text>, which is drawn with the fonts.
+ *
+ * The elements outside the svg that the picture names by id (a gradient, a
+ * pattern, a filter, a mask, a clip path, a marker or a use's target) are
+ * folded in too, their markup and styles, so their change gives another
+ * digest; names is set to PAGE_SVG_NAMES_* of what was named.
  */
 uint64_t
 page_svg_style_digest(
 	const struct dom_element *svg,
 	const struct page_svg_paint *paint,
 	int *kept,
-	int *has_text)
+	int *has_text,
+	int *names)
 {
 	struct svg_run run;
 	struct css_style *scratch;
@@ -8522,6 +8547,7 @@ page_svg_style_digest(
 
 	*kept = 0;
 	*has_text = 0;
+	*names = 0;
 	/* Without an engine and the root's style, nothing inside is styled. */
 	if (paint == NULL || paint->css == NULL || paint->style == NULL)
 		return 0;
@@ -8542,6 +8568,7 @@ page_svg_style_digest(
 	run.css = paint->css;
 	run.root_style = paint->style;
 	run.root = svg;
+	run.counted = &svg->node;
 	scratch = malloc(2U * sizeof(*scratch));
 	if (scratch == NULL)
 		return 0;
@@ -8558,16 +8585,90 @@ page_svg_style_digest(
 		/* The root picture itself draws nothing, so its digest stays 0. */
 		return 0;
 	}
+	/* The ids are gathered from the svg's own style, then each element's. */
+	run.naming = 1;
+	svg_digest_names(&run, svg, run.root_style, scratch, &hash, 0);
 	found = svg_digest_walk(&run, svg->node.first_child, run.root_style, scratch, &hash, 0);
 	free(scratch);
 	*kept = !run.computed;
 	*has_text = run.has_text;
-	if (!found)
+	*names = run.names;
+	if (!found && run.names == 0)
 		return 0;
 
 	/* A picture with text is drawn again when the fonts it may pick from change. */
 	if (run.has_text)
 		hash = svg_hash_bytes(hash, &paint->font_serial, sizeof(paint->font_serial));
+
+	/* Succeeded: a digest that is never 0. */
+	return hash | 1U;
+}
+
+/*
+ * Works out a digest of what a definition a box draws (a <mask>) draws: its
+ * markup, the computed styles of it and of its content, and what they name by
+ * id, folded as page_svg_style_digest folds what a picture names, and the
+ * viewport of the svg that holds it.  owner is
+ * the box's element and paint holds its style and engine, as the drawing has
+ * them (page_svg_mask).  0 when there is no engine.  has_text and names are
+ * set as page_svg_style_digest sets them.
+ */
+uint64_t
+page_svg_definition_digest(
+	const struct dom_element *definition,
+	const struct dom_element *owner,
+	const struct page_svg_paint *paint,
+	int *has_text,
+	int *names)
+{
+	struct svg_run run;
+	struct css_style *scratch;
+	struct css_style *copy;
+	const struct css_style *block;
+	const struct css_style *kept;
+	float view[2];
+	uint64_t hash;
+
+	*has_text = 0;
+	*names = 0;
+	if (paint == NULL || paint->css == NULL || paint->style == NULL || owner == NULL)
+		return 0;
+
+	/* The traversal context: only the definition's own markup is folded before its names are followed. */
+	memset(&run, 0, sizeof(run));
+	run.page = paint->page;
+	run.css = paint->css;
+	run.root_style = paint->style;
+	run.root = owner;
+	run.counted = &definition->node;
+	run.naming = 1;
+	scratch = malloc(2U * sizeof(*scratch));
+	if (scratch == NULL)
+		return 0;
+	run.scratch = scratch;
+
+	/* The markup, then the definition's style and what it names, then its content's. */
+	hash = svg_hash_markup(14695981039346656037ULL, &definition->node, 0);
+
+	/* The viewport its content's percentages are of, which the viewBox or size of the svg that holds it gives. */
+	view[0] = 0.0f;
+	view[1] = 0.0f;
+	svg_clip_viewport(definition, &view[0], &view[1]);
+	hash = svg_hash_bytes(hash, view, sizeof(view));
+	copy = NULL;
+	block = svg_css_of(&run, definition, NULL, &copy, &kept);
+	if (block != NULL)
+		hash = svg_hash_paint(hash, block);
+	svg_digest_names(&run, definition, block, scratch, &hash, 0);
+	(void)svg_digest_walk(&run, definition->node.first_child, kept, scratch, &hash, 0);
+	free(copy);
+	free(scratch);
+
+	/* Text is drawn again when the fonts it may pick from change. */
+	if (run.has_text)
+		hash = svg_hash_bytes(hash, &paint->font_serial, sizeof(paint->font_serial));
+	*has_text = run.has_text;
+	*names = run.names;
 
 	/* Succeeded: a digest that is never 0. */
 	return hash | 1U;
@@ -8593,6 +8694,8 @@ page_svg_markup_digest(
  * url(#id) in it.  The element named may be outside the svg, so its change
  * is not one of the svg's markup.  Of an svg that draws nothing only its own
  * attributes count: what the elements inside name is drawn by none of them.
+ * A picture styled by no engine is drawn again by this; one with an engine
+ * has what it names in its style digest.
  */
 int
 page_svg_has_references(
@@ -8954,9 +9057,11 @@ svg_digest_walk(
 			*hash = svg_hash_paint(*hash, block);
 			found = 1;
 		}
+		svg_digest_names(run, (struct dom_element *)child, block, scratch, hash, depth);
 
 		/* A use: the copy it draws of the element it names, styled from the use's style. */
-		if (svg_name_is((struct dom_element *)child, "use") && kept != NULL && svg_digest_use(run, (struct dom_element *)child, kept, scratch, hash, depth))
+		if (svg_name_is((struct dom_element *)child, "use") && (kept != NULL || run->naming) &&
+		    svg_digest_use(run, (struct dom_element *)child, kept, scratch, hash, depth))
 			found = 1;
 
 		/* Any other element: what is below it. */
@@ -8985,10 +9090,43 @@ svg_digest_use(
 	const struct css_style *block;
 	const struct css_style *kept;
 	struct css_style *copy;
+	struct wb_buffer buffer;
+	const char *text;
+	const char *mark;
+	int counted;
+	int circular;
 	int found;
 
 	/* The target, as svg_draw_use finds it. */
 	target = svg_use_target(run, use, depth);
+
+	/* What the use names outside the picture: nothing found yet, an element elsewhere, or one of another document. */
+	if (run->naming) {
+		wb_buffer_init(&buffer);
+		text = svg_href(use, &buffer);
+		mark = text != NULL ? strchr(text, '#') : NULL;
+		if (mark != NULL && mark != text)
+			run->names |= PAGE_SVG_NAMES_OUTSIDE | PAGE_SVG_NAMES_PICTURE;
+		wb_buffer_release(&buffer);
+		if (target == NULL) {
+			/* An HTML element may have the id first, and its going moves nothing a digest is kept under. */
+			run->computed = 1;
+			run->names |= PAGE_SVG_NAMES_OUTSIDE;
+			*hash = svg_hash_bytes(*hash, "", 1);
+		} else {
+			counted = svg_digest_counted(run, target);
+			if (counted) {
+				run->names |= PAGE_SVG_NAMES_INSIDE;
+			} else {
+				run->names |= PAGE_SVG_NAMES_OUTSIDE;
+
+				/* One being drawn is folded already: many uses inside it would fold it each time. */
+				circular = svg_use_circular(run, use, target);
+				if (!circular)
+					*hash = svg_hash_markup(*hash, &target->node, 0);
+			}
+		}
+	}
 	if (target == NULL)
 		return 0;
 	if (run->use_count >= SVG_USE_DEPTH || svg_use_circular(run, use, target))
@@ -9007,11 +9145,204 @@ svg_digest_use(
 		*hash = svg_hash_paint(*hash, block);
 		found = 1;
 	}
+	svg_digest_names(run, target, block, scratch, hash, depth);
 	if (kept != NULL && svg_digest_walk(run, target->node.first_child, kept, scratch, hash, depth + 1))
 		found = 1;
 	free(copy);
 	run->use_count--;
 	return found;
+}
+
+/*
+ * Folds into the hash what one SVG element of the picture names by id: the
+ * urls of its computed style (block; NULL when it has none) and the href of
+ * a gradient, a pattern or a textPath (a use's href is svg_digest_use's).
+ */
+static void
+svg_digest_names(
+	struct svg_run *run,
+	const struct dom_element *element,
+	const struct css_style *block,
+	struct css_style *scratch,
+	uint64_t *hash,
+	int depth)
+{
+	char ids[SVG_NAMES_URLS + CSS_FILTERS][SVG_REF_MAX];
+	const struct vm_string *urls[SVG_NAMES_URLS + CSS_FILTERS];
+	struct wb_buffer buffer;
+	const char *text;
+	int count;
+	int index;
+	int filters;
+	int other;
+	int linked;
+	int referring;
+
+	/* Only the digest that gathers names looks. */
+	if (!run->naming)
+		return;
+
+	/* An <image> draws a picture, which may come later. */
+	if (svg_name_is(element, "image"))
+		run->names |= PAGE_SVG_NAMES_PICTURE;
+
+	/* The urls of the computed style, as text before anything else is styled (the style may be in the scratch). */
+	count = 0;
+	if (block != NULL) {
+		urls[0] = block->fill_url;
+		urls[1] = block->stroke_url;
+		urls[2] = block->marker_start_url;
+		urls[3] = block->marker_mid_url;
+		urls[4] = block->marker_end_url;
+		urls[5] = block->clip_url;
+		urls[6] = block->mask_image;
+		filters = 0;
+		if (block->filters != NULL)
+			filters = block->filter_count < CSS_FILTERS ? block->filter_count : CSS_FILTERS;
+		for (index = 0; index < filters; index++)
+			urls[SVG_NAMES_URLS + index] = block->filters[index].url;
+		for (index = 0; index < SVG_NAMES_URLS + filters; index++) {
+			if (urls[index] == NULL)
+				continue;
+
+			/*
+			 * One the short form does not hold (not ASCII, too long, or of no element of the document) is left as
+			 * a space; the drawing of a clip path, a mask or a filter may still find it, so it is not followed.
+			 */
+			svg_ref_from_atom(ids[count], element->node.document, urls[index]);
+			other = strcmp(ids[count], " ");
+			if (other != 0 && ids[count][0] != '\0')
+				count++;
+			else
+				svg_digest_unfollowed(run, element, hash);
+		}
+	}
+	for (index = 0; index < count; index++)
+		svg_digest_named(run, element, ids[index], scratch, hash, depth);
+
+	/* The template a gradient or a pattern takes from, and the path a textPath follows. */
+	linked = svg_name_is(element, "linearGradient") || svg_name_is(element, "radialGradient") ||
+	    svg_name_is(element, "pattern") || svg_name_is(element, "textPath");
+	if (linked) {
+		wb_buffer_init(&buffer);
+		text = svg_href(element, &buffer);
+		if (text != NULL && text[0] == '#' && text[1] != '\0')
+			svg_digest_named(run, element, text + 1, scratch, hash, depth);
+		wb_buffer_release(&buffer);
+	}
+
+	/* One with no computed style tells nothing of its urls: its attributes' references are not followed. */
+	if (block == NULL) {
+		referring = svg_references_of(element);
+		if (referring)
+			svg_digest_unfollowed(run, element, hash);
+	}
+}
+
+/*
+ * Folds into the hash the element an id names, found as the drawing finds it:
+ * under the outermost element of the naming element's tree.  One inside the
+ * subtree the digest already has is left to it; one outside is folded with
+ * its markup, its computed style and its content's, and what they name.
+ */
+static void
+svg_digest_named(
+	struct svg_run *run,
+	const struct dom_element *element,
+	const char *id,
+	struct css_style *scratch,
+	uint64_t *hash,
+	int depth)
+{
+	const struct dom_node *top;
+	const struct dom_element *target;
+	const struct css_style *block;
+	const struct css_style *kept;
+	struct css_style *copy;
+	int counted;
+	int styled;
+	int index;
+
+	/* The element of that id. */
+	top = &element->node;
+	while (top->parent != NULL && top->parent->type == DOM_ELEMENT)
+		top = top->parent;
+	target = svg_find_id(top, id, 0);
+
+	/* None yet: the id is folded, so the element's coming changes the digest. */
+	if (target == NULL || target->ns != DOM_NS_SVG) {
+		/* An HTML element may have the id first, and its going moves nothing a digest is kept under. */
+		run->computed = 1;
+		run->names |= PAGE_SVG_NAMES_OUTSIDE;
+		*hash = svg_hash_bytes(*hash, id, strlen(id) + 1U);
+		return;
+	}
+
+	/* One whose markup and style the digest already folds. */
+	counted = svg_digest_counted(run, target);
+	if (counted) {
+		run->names |= PAGE_SVG_NAMES_INSIDE;
+		return;
+	}
+
+	/* One folded before is told by its place in the list (this also ends elements naming each other). */
+	run->names |= PAGE_SVG_NAMES_OUTSIDE;
+	for (index = 0; index < run->named_count; index++) {
+		if (run->named[index] == target) {
+			*hash = svg_hash_bytes(*hash, &index, sizeof(index));
+			return;
+		}
+	}
+	if (run->named_count >= SVG_NAMED_MAX || depth > SVG_DEPTH) {
+		svg_digest_unfollowed(run, element, hash);
+		return;
+	}
+	run->named[run->named_count] = target;
+	run->named_count++;
+
+	/* Its markup, then its style and content where they stand, not as a part of a use's copy. */
+	*hash = svg_hash_markup(*hash, &target->node, 0);
+	styled = run->use_styled;
+	run->use_styled = run->use_count;
+	copy = NULL;
+	block = svg_css_of(run, target, NULL, &copy, &kept);
+	if (block != NULL)
+		*hash = svg_hash_paint(*hash, block);
+	svg_digest_names(run, target, block, scratch, hash, depth + 1);
+	(void)svg_digest_walk(run, target->node.first_child, kept, scratch, hash, depth + 1);
+	run->use_styled = styled;
+	free(copy);
+}
+
+/* A reference the digest does not follow: the digest then changes whenever the document's count of changes references can see does. */
+static void
+svg_digest_unfollowed(
+	struct svg_run *run,
+	const struct dom_element *element,
+	uint64_t *hash)
+{
+	uint32_t generation;
+
+	/* The digest is worked out each time, and folds the count. */
+	run->names |= PAGE_SVG_NAMES_OUTSIDE;
+	run->computed = 1;
+	generation = element->node.document->svg_reference_generation;
+	*hash = svg_hash_bytes(*hash, &generation, sizeof(generation));
+}
+
+/* Tells whether an element is in the subtree whose markup the digest has already. */
+static int
+svg_digest_counted(
+	const struct svg_run *run,
+	const struct dom_element *element)
+{
+	const struct dom_node *up;
+
+	for (up = &element->node; up != NULL; up = up->parent) {
+		if (up == run->counted)
+			return 1;
+	}
+	return 0;
 }
 
 /*

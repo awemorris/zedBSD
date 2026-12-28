@@ -232,6 +232,15 @@ struct page_image {
 	uint64_t markup_digest;
 	uint64_t style_digest;
 	uint32_t reference_generation;
+	/*
+	 * An inline svg's: its svg element (only compared, never read), what its picture names by id (PAGE_SVG_NAMES_*, as
+	 * the style digest last found), the document's svg_ids_generation it was last looked at under, and the page's
+	 * svg_pictures_generation its bitmap was drawn at.
+	 */
+	const struct dom_element *svg;
+	int names;
+	uint32_t ids_generation;
+	uint32_t pictures_generation;
 	/* The document and its svg_markup_generation the markup digest was last found right at (the digest is not worked out again while they stay). */
 	const struct dom_document *markup_document;
 	uint32_t markup_generation;
@@ -458,7 +467,7 @@ static int images_svg_base_draw(struct page *page, struct page_image *image, con
 static const struct img_bitmap *images_svg_cover(struct page *page, const struct layout_box *box, const struct img_bitmap *base, int width, int height);
 static int images_names_element(const struct dom_document *document, const struct vm_string *url);
 static const struct img_bitmap *images_svg_mask(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style, int mask_layer);
-static void images_svg_mask_refresh(struct page *page, struct page_image *image, const struct dom_element *element);
+static void images_svg_mask_refresh(struct page *page, struct page_image *image, const struct dom_element *element, const struct dom_element *owner, const struct css_style *style);
 static const struct img_bitmap *images_svg_mask_draw(struct page *page, struct page_image *image, const struct layout_box *box, int width, int height);
 static const struct dom_element *images_svg_mask_names(const struct page_image *image, struct dom_document *document, const struct css_style *style);
 static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode, const struct bind_origin *requester, uint64_t governed);
@@ -3311,8 +3320,10 @@ images_svg_usable(
 	if (image == NULL || image->svg_root == NULL || image->svg_origin != 0 || image->final_url == NULL)
 		return;
 	image->svg_origin = bind_origin_owns_response(&page->origin, image->final_url, image->origin_changes) ? 1 : -1;
-	if (image->svg_origin == 1)
+	if (image->svg_origin == 1) {
 		page->document->svg_reference_generation++;
+		page->svg_pictures_generation++;
+	}
 }
 
 /*
@@ -4414,6 +4425,7 @@ images_note_settled(
 		/* An inline svg that draws it was drawn without it: the count has it drawn again (page_svg_references_mark). */
 		if (image->svg_drawn) {
 			page->document->svg_reference_generation++;
+			page->svg_pictures_generation++;
 			image->arriving = 3;
 		}
 	}
@@ -4516,6 +4528,42 @@ images_svg_paint(
 		if (dom_is_connected(&element->node))
 			paint->css = element->node.document == page->document ? css : bind_style_context_current(element->node.document->view);
 	}
+}
+
+/*
+ * Adds the svg element of each inline svg record of a document whose picture a
+ * change of what ids name may draw otherwise (page_svg_references_mark): one
+ * that names an id besides its own elements, or one that names its own, once
+ * which element an id names may have changed.  The elements are only compared
+ * with the document's nodes, never read.  Returns 0 or ENOMEM.
+ */
+int
+page_images_svg_named(
+	const struct page *page,
+	const struct dom_document *document,
+	struct wb_vector *elements)
+{
+	const struct page_image *image;
+	const struct dom_node *node;
+	size_t index;
+	int error;
+
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image *const *)wb_vector_at(&page->images, index);
+		if (!image->inline_svg || image->mask != NULL || image->names == 0 || image->markup_document != document)
+			continue;
+
+		/* One that names its own elements alone, with no id come, gone or changed since it was looked at. */
+		if (image->names == PAGE_SVG_NAMES_INSIDE && image->ids_generation == document->svg_ids_generation)
+			continue;
+		node = (const struct dom_node *)image->svg;
+		error = wb_vector_push(elements, &node);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the elements are added. */
+	return 0;
 }
 
 /*
@@ -4731,6 +4779,11 @@ images_svg(
 	uint32_t generation;
 	int kept = 0;
 	int has_text = 0;
+	int names = 0;
+	int styled;
+	int referring;
+	int pictures;
+	int current;
 	int error;
 
 	/* The paint the page's style gives the svg. */
@@ -4756,10 +4809,12 @@ images_svg(
 	if (image != NULL && css != NULL && image->style_css == css && image->style_epoch == epoch && image->style_document == document &&
 	    image->style_generation == document->svg_markup_generation && image->style_fonts == paint.font_serial && !css_animation_is_off()) {
 		digest = image->style_digest;
+		names = image->names;
 	} else {
-		digest = page_svg_style_digest(element, &paint, &kept, &has_text);
+		digest = page_svg_style_digest(element, &paint, &kept, &has_text, &names);
 		if (image != NULL) {
 			image->has_text = has_text;
+			image->names = names;
 			image->style_css = kept ? css : NULL;
 			image->style_epoch = epoch;
 			image->style_document = document;
@@ -4772,6 +4827,8 @@ images_svg(
 	else
 		digest_markup = page_svg_markup_digest(element);
 	generation = document->svg_reference_generation;
+	if (image != NULL)
+		image->ids_generation = document->svg_ids_generation;
 
 	/* A picture that came for an svg of a frame's document is counted in the page's (images_note_settled); both only grow. */
 	if (document != page->document)
@@ -4784,9 +4841,28 @@ images_svg(
 		image->markup_document = document;
 		image->markup_generation = document->svg_markup_generation;
 	}
-	if (image != NULL && image->markup_digest == digest_markup && image->reference_generation != generation && !page_svg_has_references(element))
-		image->reference_generation = generation;
-	if (image != NULL && image->markup_digest == digest_markup && image->style_digest == digest && image->reference_generation == generation) {
+	/*
+	 * With an engine the digests tell whether the picture changed, with what it names by id folded in, but for pictures
+	 * that came.  Without one nothing is folded: a picture that names anything is drawn again as the count moves.
+	 */
+	styled = paint.css != NULL && paint.style != NULL;
+	if (!styled) {
+		referring = page_svg_has_references(element);
+		names = referring ? PAGE_SVG_NAMES_OUTSIDE | PAGE_SVG_NAMES_PICTURE : 0;
+		if (image != NULL)
+			image->names = names;
+		if (image != NULL && !referring && image->markup_digest == digest_markup)
+			image->reference_generation = generation;
+	}
+	current = 0;
+	if (image != NULL && image->markup_digest == digest_markup && image->style_digest == digest) {
+		pictures = (image->names & PAGE_SVG_NAMES_PICTURE) != 0 && image->pictures_generation != page->svg_pictures_generation;
+		if (styled)
+			current = !pictures;
+		else
+			current = image->reference_generation == generation;
+	}
+	if (current) {
 		if (image->failed)
 			return NULL;
 		return &image->bitmap;
@@ -4799,6 +4875,7 @@ images_svg(
 		image->markup_generation = document->svg_markup_generation;
 		image->style_digest = digest;
 		image->reference_generation = generation;
+		image->pictures_generation = page->svg_pictures_generation;
 		error = page_svg_measure(element, &paint, &drawn);
 		if (error != 0) {
 			image->failed = 1;
@@ -4839,7 +4916,11 @@ images_svg(
 	image->style_generation = document->svg_markup_generation;
 	image->style_fonts = paint.font_serial;
 	image->reference_generation = generation;
+	image->pictures_generation = page->svg_pictures_generation;
 	image->inline_svg = 1;
+	image->svg = element;
+	image->ids_generation = document->svg_ids_generation;
+	image->names = names;
 	image->has_text = has_text;
 	image->svg_css = css;
 	image->epoch = page->images_epoch;
@@ -4965,29 +5046,34 @@ images_svg_mask(
 	image->svg_css = css;
 	image->epoch = page->images_epoch;
 
-	/* Its drawings are made again when what it draws may have changed since. */
-	images_svg_mask_refresh(page, image, element);
-
 	/* Succeeded: the record's bitmap. */
 	return &image->bitmap;
 }
 
 /*
- * Makes the drawings of a <mask> record stale when what they draw may have changed since: an element an id names went in
- * or out or changed (the reference generation), or the engine's style of an SVG element (its svg epoch) did.
+ * Makes the drawings of a <mask> record stale when what they draw changed since.  An element an id names going in or out
+ * or changing (the reference generation), or the engine's style of an SVG element (its svg epoch), has the mask looked
+ * at again; its digest (styled for the box of owner and style), or a picture that came, tells whether it changed.
  */
 static void
 images_svg_mask_refresh(
 	struct page *page,
 	struct page_image *image,
-	const struct dom_element *element)
+	const struct dom_element *element,
+	const struct dom_element *owner,
+	const struct css_style *style)
 {
 	const struct dom_document *document;
+	struct page_svg_paint paint;
 	uint64_t epoch;
 	uint64_t serial;
+	uint64_t digest;
 	uint32_t generation;
 	size_t index;
 	int fonts;
+	int has_text;
+	int names;
+	int pictures;
 
 	/* A frame's document is counted with the page's (both only grow), as an svg's picture is. */
 	document = element->node.document;
@@ -5008,10 +5094,21 @@ images_svg_mask_refresh(
 	if (generation == image->reference_generation && epoch == image->style_epoch && !fonts)
 		return;
 
-	/* Each drawing is made again where one is asked for. */
+	/* Looked at: what the mask draws and names now. */
 	image->reference_generation = generation;
 	image->style_epoch = epoch;
 	image->style_fonts = serial;
+	images_svg_paint(page, element, &page->text, image->svg_css, style, &paint);
+	digest = page_svg_definition_digest(element, owner, &paint, &has_text, &names);
+	pictures = (names & PAGE_SVG_NAMES_PICTURE) != 0 && image->pictures_generation != page->svg_pictures_generation;
+	image->pictures_generation = page->svg_pictures_generation;
+
+	/* The same drawing: they stand (without an engine nothing tells, and they are made again). */
+	if (digest != 0 && digest == image->style_digest && !pictures)
+		return;
+	image->style_digest = digest;
+
+	/* Each drawing is made again where one is asked for. */
 	for (index = 0; index < image->variant_count; index++)
 		image->variants[index]->stale = 1;
 }
@@ -5085,8 +5182,8 @@ images_svg_mask_draw(
 	if (zoom <= 0.0f)
 		zoom = 1.0f;
 
-	/* One drawn before, of the same place and size: again when the document changed since. */
-	images_svg_mask_refresh(page, image, element);
+	/* One drawn before, of the same place and size: again when what it draws changed since. */
+	images_svg_mask_refresh(page, image, element, named, owner->style);
 	place = NULL;
 	for (index = 0; index < image->variant_count; index++) {
 		variant = image->variants[index];
