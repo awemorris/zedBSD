@@ -591,6 +591,9 @@ bind_frame_install(
 		host.focus = parent->host.focus;
 		host.press_extends = parent->host.press_extends;
 
+		/* The text controls of a frame's document get their values back for an undo as the parent's do. */
+		host.control_restore = parent->host.control_restore;
+
 		/* A frame makes its requests through the page's host: on its own thread where frames have threads, else on the page's. */
 		host.request = parent->host.request;
 		host.request_cancel = parent->host.request_cancel;

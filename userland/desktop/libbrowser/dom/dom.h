@@ -421,6 +421,10 @@ struct dom_control {
 	/* The user edited the value since change was last told of (or not needed), and the value it had before the first such edit. */
 	int edited;
 	struct wb_units unedited;
+	/* Whether the selection has not moved since the user's last edit was recorded for undo, so that the next edit may join it. */
+	int undo_open;
+	/* How many times a script, a reset or a number's step made the value another one; an undo of an edit made before leaves the value. */
+	uint32_t text_serial;
 	size_t caret;
 	size_t anchor;
 	int backward;

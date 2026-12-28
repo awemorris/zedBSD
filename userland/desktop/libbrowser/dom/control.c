@@ -463,6 +463,9 @@ dom_control_select(
 	/* A new selection starts over: where the caret shows at a wrap, and the column the arrows up and down keep. */
 	control->line_end = 0;
 	control->goal_set = 0;
+
+	/* The next edit of the user's is not joined to the one before the selection moved. */
+	control->undo_open = 0;
 }
 
 /* Puts a control's caret at an offset with nothing selected. */
@@ -892,8 +895,12 @@ dom_input_set_value(
 	control->dirty = 1;
 	control->value_initialized = 0;
 	control->user_edited = 0;
-	if (!same)
+	if (!same) {
 		dom_control_collapse(control, control->value.length);
+
+		/* The edits of the value before cannot be undone in the new one. */
+		control->text_serial++;
+	}
 	wb_units_release(&previous);
 
 	/*

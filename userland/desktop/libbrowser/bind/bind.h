@@ -1142,6 +1142,12 @@ struct bind_host {
 	int (*focus)(void *context, struct dom_element *element, int how);
 	/* Whether a press with shift is moving the focus to this node, which keeps the selection where it starts (may be NULL). */
 	int (*press_extends)(void *context, const struct dom_node *node);
+	/*
+	 * Gives a text control back the part of its value an undo or a redo changes: count units at at become text, and the selection
+	 * is set.  Nothing changes for a control that does not take it now, or whose value was made another since the edit (serial).
+	 * 0 or an errno value (NULL: the host has no undo).
+	 */
+	int (*control_restore)(void *context, struct dom_element *element, size_t at, size_t count, const uint16_t *text, size_t length, size_t start, size_t end, int backward, uint32_t serial);
 	/* The frame element of a child window, known from its creation (its scripts may read it at once). */
 	struct dom_element *frame;
 	/*
@@ -1746,6 +1752,9 @@ int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int
 #define BIND_EDIT_WORD_BACKWARD	7
 #define BIND_EDIT_WORD_FORWARD	8
 #define BIND_EDIT_PASTE		9
+/* The edits of a text control alone, which its undo keeps apart (an input method's text, and the bytes it deletes around the caret). */
+#define BIND_EDIT_COMPOSE	10
+#define BIND_EDIT_AROUND	11
 #define BIND_CARET_LEFT		0
 #define BIND_CARET_RIGHT	1
 #define BIND_CARET_HOME		2
@@ -1790,6 +1799,21 @@ int bind_editing_composing_target(struct bind_window *window, struct dom_node *h
 int bind_editing_compose(struct bind_window *window, struct dom_node *host, const uint16_t *data, size_t length, size_t begin, size_t cursor, int over, int *changed);
 int bind_editing_around(struct bind_window *window, struct dom_node *host, uint32_t before, uint32_t after, int composing, struct vm_cell **range);
 int bind_editing_remove_around(struct bind_window *window, struct dom_node *host, uint32_t before, uint32_t after, int composing, int *changed);
+
+/*
+ * The undo of a window's edits, whose history the prelude keeps (editing-undo.js).
+ * bind_undo_note records one edit of a text control: at the units at the offset
+ * at, removed gave way to inserted; start, end and backward are the selection it
+ * found, serial the control's text_serial, and open whether the selection had
+ * not moved since the edit before, which the edit may then join.
+ * bind_undo_next gives the element whose edit the next undo (redo: the next
+ * redo) takes in *element (NULL: none), and bind_undo_apply takes it back or
+ * makes it again, *applied saying whether the history still named element.
+ */
+int bind_undo_note(struct bind_window *window, struct dom_element *element, int kind, size_t at, const uint16_t *removed, size_t removed_length,
+    const uint16_t *inserted, size_t inserted_length, size_t start, size_t end, int backward, uint32_t serial, int open);
+int bind_undo_next(struct bind_window *window, struct dom_document *document, int redo, struct dom_element **element);
+int bind_undo_apply(struct bind_window *window, struct dom_element *element, int redo, int *applied);
 
 /* The composed text of a window's editing host: bind_composition_points gives its start and end, returning 0 without one; bind_composition_clear forgets it. */
 int bind_composition_points(struct bind_window *window, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset);

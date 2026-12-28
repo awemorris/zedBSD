@@ -1086,7 +1086,10 @@ form_reset_control(
 	struct dom_node *node;
 	struct dom_element *option;
 	struct wb_units value;
+	struct wb_units previous;
 	int default_checked;
+	int undo_open;
+	int differs;
 	int kind;
 	int status;
 
@@ -1109,6 +1112,15 @@ form_reset_control(
 	/* The value follows the attribute (or a textarea's text) again; what an input method was composing goes. */
 	control = element->control;
 	if (control != NULL) {
+		/* The value as it is, to tell whether the default is another one. */
+		wb_units_init(&previous);
+		status = dom_control_value(element, &previous);
+		if (status != 0) {
+			wb_units_release(&previous);
+			return status;
+		}
+		undo_open = control->undo_open;
+
 		control->dirty = 0;
 		control->value_initialized = 0;
 		control->user_edited = 0;
@@ -1123,9 +1135,20 @@ form_reset_control(
 		status = dom_control_value(element, &value);
 		if (status == 0)
 			dom_control_collapse(control, value.length);
+		differs = 1;
+		if (status == 0 && value.length == previous.length)
+			differs = value.length != 0 && memcmp(value.data, previous.data, value.length * sizeof(uint16_t)) != 0;
 		wb_units_release(&value);
+		wb_units_release(&previous);
 		if (status != 0)
 			return status;
+
+		/* A reset to the same value keeps the undo of the edits before, and leaves the next edit joined to them as before. */
+		if (differs) {
+			control->text_serial++;
+		} else {
+			control->undo_open = undo_open;
+		}
 	}
 
 	/* A checkbox's or radio button's checkedness follows its checked attribute again (a radio button checked so unchecks the rest of its group). */
