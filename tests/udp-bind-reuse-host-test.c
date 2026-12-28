@@ -16,7 +16,7 @@
  *   cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined \
  *      -I include -I src/kern/net -I . \
  *      tests/udp-bind-reuse-host-test.c src/kern/net/in6.c \
- *      -Wl,--unresolved-symbols=ignore-all \
+ *      -Wl,--unresolved-symbols=ignore-all -no-pie \
  *      -o build/tmp/udp-bind-reuse-host-test
  *
  * The test includes the kernel's inet-socket.c and udp.c as they are,
