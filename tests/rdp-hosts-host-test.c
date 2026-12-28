@@ -21,6 +21,7 @@ static struct rdp_host_list written;
 static struct rdp_host_list read_back;
 
 static int round_trip(size_t first_length);
+static int unended(void);
 static int same_entry(const struct rdp_host_entry *a, const struct rdp_host_entry *b);
 static void fill(char *field, size_t size, char letter);
 
@@ -40,6 +41,10 @@ main(
 		if (round_trip(length) != 0)
 			return 1;
 	}
+
+	/* Fields without an end are cut at their size: the text is that of the longest list. */
+	if (unended() != 0)
+		return 1;
 
 	/* A list that claims more entries than it holds is refused. */
 	written.count = RDP_HOSTS_MAX + 1U;
@@ -103,6 +108,50 @@ round_trip(
 	free(text);
 
 	/* Succeeded: the list survived the trip. */
+	return 0;
+}
+
+/* Writes a list whose fields have no terminating NUL, and reads it back. */
+static int
+unended(
+	void)
+{
+	struct rdp_host_entry *entry;
+	char *text;
+	size_t size;
+	unsigned i;
+
+	/* Every byte of every field is a letter. */
+	for (i = 0U; i < RDP_HOSTS_MAX; i++) {
+		entry = &written.entries[i];
+		memset(entry->name, 'n', sizeof(entry->name));
+		memset(entry->host_name, 'h', sizeof(entry->host_name));
+		memset(entry->user, 'u', sizeof(entry->user));
+		memset(entry->domain, 'd', sizeof(entry->domain));
+	}
+
+	/* The text ends each field one byte before its size. */
+	text = NULL;
+	size = 0U;
+	if (rdp_hosts_format(&written, &text, &size) != 0 ||
+	    rdp_hosts_parse(text, size, 3389U, &read_back) != 0 ||
+	    read_back.count != RDP_HOSTS_MAX) {
+		fprintf(stderr, "rdp-hosts: a list without ends was not written\n");
+		return 1;
+	}
+	free(text);
+	for (i = 0U; i < RDP_HOSTS_MAX; i++) {
+		entry = &read_back.entries[i];
+		if (strlen(entry->name) != sizeof(entry->name) - 1U ||
+		    strlen(entry->host_name) != sizeof(entry->host_name) - 1U ||
+		    strlen(entry->user) != sizeof(entry->user) - 1U ||
+		    strlen(entry->domain) != sizeof(entry->domain) - 1U) {
+			fprintf(stderr, "rdp-hosts: a field without an end was not cut\n");
+			return 1;
+		}
+	}
+
+	/* Succeeded: every field was cut at its size. */
 	return 0;
 }
 
