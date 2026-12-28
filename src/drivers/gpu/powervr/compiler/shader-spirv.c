@@ -39,6 +39,7 @@ static int texture_state_request(const struct powervr_shader_program *program, u
 static int reader_declarations(struct shader_spirv_reader *reader);
 static int reader_declaration(struct shader_spirv_reader *reader, const uint32_t *words, uint32_t length, uint32_t at);
 static int reader_type(struct shader_spirv_reader *reader, const uint32_t *words, uint32_t length);
+static int type_part(struct shader_spirv_reader *reader, struct shader_spirv_id *id, uint32_t part);
 static int reader_global_variable(struct shader_spirv_reader *reader, const uint32_t *words, uint32_t length);
 static void reader_decorate(struct shader_spirv_reader *reader, uint32_t target, uint32_t decoration, uint32_t value);
 static struct powervr_ir_operand divide_unsigned(struct shader_spirv_reader *reader, struct powervr_ir_operand numerator, struct powervr_ir_operand denominator, uint32_t remainder);
@@ -301,7 +302,7 @@ reader_declaration(
 	switch (opcode) {
 	case OP_EXT_INST_IMPORT:
 		/* Only GLSL.std.450 is known; its name starts "GLSL". */
-		if (length < 3 || words[1] >= reader->bound)
+		if (length < 3 || words[1] >= reader->bound || reader->ids[words[1]].kind == ID_TYPE)
 			return EINVAL;
 		reader->ids[words[1]].kind = ID_EXTENSION;
 		if (words[2] == 0x4c534c47U)
@@ -387,7 +388,7 @@ reader_declaration(
 		break;
 	case OP_FUNCTION:
 		/* Where the function starts. */
-		if (length < 5 || words[2] >= reader->bound)
+		if (length < 5 || words[2] >= reader->bound || reader->ids[words[2]].kind == ID_TYPE)
 			return EINVAL;
 		id = &reader->ids[words[2]];
 		id->kind = ID_FUNCTION;
@@ -395,7 +396,7 @@ reader_declaration(
 		break;
 	case OP_LABEL:
 		/* Where the block starts. */
-		if (length < 2 || words[1] >= reader->bound)
+		if (length < 2 || words[1] >= reader->bound || reader->ids[words[1]].kind == ID_TYPE)
 			return EINVAL;
 		id = &reader->ids[words[1]];
 		id->kind = ID_LABEL;
@@ -487,13 +488,15 @@ reader_type(
 	uint32_t index;
 	uint64_t total;
 	uint32_t member_index;
+	int error;
 
-	/* The type's id. */
+	/* The type's id, declared once. */
 	opcode = words[0] & 0xffffU;
 	if (length < 2 || words[1] >= reader->bound)
 		return EINVAL;
 	id = &reader->ids[words[1]];
-	id->kind = ID_TYPE;
+	if (id->kind != ID_NONE)
+		return EINVAL;
 
 	/* Fills in the shape of each kind of type. */
 	switch (opcode) {
@@ -522,8 +525,11 @@ reader_type(
 	case OP_TYPE_VECTOR:
 	case OP_TYPE_MATRIX:
 		/* A vector of scalars, or a matrix of column vectors. */
-		if (length < 4 || words[2] >= reader->bound)
+		if (length < 4)
 			return EINVAL;
+		error = type_part(reader, id, words[2]);
+		if (error != 0)
+			return error;
 		id->type_kind = opcode == OP_TYPE_VECTOR ? TYPE_VECTOR : TYPE_MATRIX;
 		id->type = words[2];
 		id->count = words[3];
@@ -535,8 +541,11 @@ reader_type(
 		break;
 	case OP_TYPE_IMAGE:
 		/* Its sampled type, Dim and whether it is arrayed or multisampled (the image's shape a lookup needs). */
-		if (length < 9 || words[2] >= reader->bound)
+		if (length < 9)
 			return EINVAL;
+		error = type_part(reader, id, words[2]);
+		if (error != 0)
+			return error;
 		id->type_kind = TYPE_IMAGE;
 		id->type = words[2];
 		id->dimension = (uint8_t)(words[3] > 0xffU ? 0xffU : words[3]);
@@ -547,15 +556,21 @@ reader_type(
 		id->type_kind = TYPE_SAMPLER;
 		break;
 	case OP_TYPE_SAMPLED_IMAGE:
-		if (length < 3 || words[2] >= reader->bound)
+		if (length < 3)
 			return EINVAL;
+		error = type_part(reader, id, words[2]);
+		if (error != 0)
+			return error;
 		id->type_kind = TYPE_SAMPLED_IMAGE;
 		id->type = words[2];
 		break;
 	case OP_TYPE_ARRAY:
 		/* An array's length is a constant id. */
-		if (length < 4 || words[2] >= reader->bound || words[3] >= reader->bound)
+		if (length < 4 || words[3] >= reader->bound)
 			return EINVAL;
+		error = type_part(reader, id, words[2]);
+		if (error != 0)
+			return error;
 		if (reader->ids[words[3]].kind != ID_CONSTANT)
 			return ENOTSUP;
 		id->type_kind = TYPE_ARRAY;
@@ -568,8 +583,11 @@ reader_type(
 		id->scalars = (uint32_t)total;
 		break;
 	case OP_TYPE_RUNTIME_ARRAY:
-		if (length < 3 || words[2] >= reader->bound)
+		if (length < 3)
 			return EINVAL;
+		error = type_part(reader, id, words[2]);
+		if (error != 0)
+			return error;
 		id->type_kind = TYPE_RUNTIME_ARRAY;
 		id->type = words[2];
 		break;
@@ -584,8 +602,9 @@ reader_type(
 		for (member_index = 0; member_index < id->count; member_index++) {
 			member = &reader->members[reader->member_count++];
 			member->type = words[2 + member_index];
-			if (member->type >= reader->bound)
-				return EINVAL;
+			error = type_part(reader, id, member->type);
+			if (error != 0)
+				return error;
 			member->scalar_offset = (uint32_t)total;
 			total += reader->ids[member->type].scalars;
 			if (total > UINT32_MAX)
@@ -613,8 +632,11 @@ reader_type(
 		}
 		break;
 	case OP_TYPE_POINTER:
-		if (length < 4 || words[3] >= reader->bound)
+		if (length < 4)
 			return EINVAL;
+		error = type_part(reader, id, words[3]);
+		if (error != 0)
+			return error;
 		id->type_kind = TYPE_POINTER;
 		id->storage = words[2];
 		id->type = words[3];
@@ -627,6 +649,33 @@ reader_type(
 	}
 
 	/* Succeeded: the type is known. */
+	id->kind = ID_TYPE;
+	return 0;
+}
+
+/*
+ * Notes a type another is made of: declared before it, and nesting less
+ * deep than the walks of a type go.  A type is never a part of itself, so
+ * every walk of one ends.
+ */
+static int
+type_part(
+	struct shader_spirv_reader *reader,
+	struct shader_spirv_id *id,
+	uint32_t part)
+{
+	const struct shader_spirv_id *type;
+
+	/* A type declared already. */
+	if (part >= reader->bound || reader->ids[part].kind != ID_TYPE)
+		return EINVAL;
+	type = &reader->ids[part];
+	if (type->type_depth >= SHADER_SPIRV_TYPE_DEPTH)
+		return ENOTSUP;
+
+	/* Succeeded: the type nests a level deeper than its deepest part. */
+	if (id->type_depth <= type->type_depth)
+		id->type_depth = (uint8_t)(type->type_depth + 1U);
 	return 0;
 }
 
@@ -705,7 +754,7 @@ reader_global_variable(
 	/* The variable is a pointer of its type into itself; a global's initializer is outside the subset. */
 	if (length > 4)
 		return ENOTSUP;
-	if (words[1] >= reader->bound || words[2] >= reader->bound)
+	if (words[1] >= reader->bound || words[2] >= reader->bound || reader->ids[words[2]].kind == ID_TYPE)
 		return EINVAL;
 	pointer_type = &reader->ids[words[1]];
 	if (pointer_type->type_kind != TYPE_POINTER)
@@ -771,6 +820,8 @@ shader_spirv_byte_size_layout(
 	if (type >= reader->bound)
 		return 0;
 	id = &reader->ids[type];
+	if (id->kind != ID_TYPE)
+		return 0;
 	if (id->type_kind == TYPE_ARRAY && id->stride != 0)
 		return id->stride * id->count;
 	if (id->type_kind == TYPE_ARRAY)
@@ -1173,8 +1224,8 @@ shader_spirv_result_begin(
 {
 	struct shader_spirv_id *id;
 
-	/* Refuses an id out of range or a pool without room. */
-	if (result >= reader->bound)
+	/* Refuses an id out of range or a type's, or a pool without room. */
+	if (result >= reader->bound || reader->ids[result].kind == ID_TYPE)
 		return EINVAL;
 	if (reader->operand_count + count > SHADER_SPIRV_OPERANDS)
 		return ENOTSUP;
