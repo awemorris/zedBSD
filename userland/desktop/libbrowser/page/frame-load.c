@@ -5,7 +5,14 @@
  * SPDX-License-Identifier: Zlib
  */
 
-/* Same-origin child responses become native tasks, never script inside loader callbacks. */
+/*
+ * Same-origin child responses become native tasks, never script inside loader callbacks.
+ *
+ * A parsed document's load goes in steps (enum frame_step): its parse, which stops at a script that waits and goes
+ * on once that came (a stream a script opened meanwhile is waited for until its close); its deferred scripts and
+ * modules, each as it comes, and its DOMContentLoaded; then its load, once its sheets, images, scripts and frames
+ * are in.  Nothing waits on the page's thread.
+ */
 
 #include "page/page.h"
 #include "base/encoding.h"
@@ -27,6 +34,18 @@
 
 /* What a frame's size under its zoom may fall short of the whole pixels of its box by (the box's size was divided by the zoom). */
 #define FRAME_PIXEL_SLACK	1e-6
+
+/* How far a frame's load is once its document is parsed (frame_load_end). */
+enum frame_step {
+	/* Not there yet, or over. */
+	FRAME_STEP_NONE,
+	/* Its parser waits for a script, or a stream replaced it, or it is parsed and nothing after ran yet. */
+	FRAME_STEP_PARSE,
+	/* Its deferred scripts and parser modules, and then its DOMContentLoaded, are left. */
+	FRAME_STEP_END,
+	/* Only its load is left, which waits for what it names. */
+	FRAME_STEP_LOAD
+};
 
 /* One pending response owns a stable precise root and copied metadata until its task ends. */
 struct frame_load {
@@ -58,8 +77,10 @@ struct frame_load {
 	struct wb_buffer ancestor_origins;
 	/* The load completed the initial about:blank document in place (no pageshow, as in other browsers). */
 	int in_place;
-	/* The document is parsed and its DOMContentLoaded fired; its load waits for its own frames. */
-	int parsed;
+	/* What is left of a parsed document's load; the stream opens its end saw, and whether it fired DOMContentLoaded. */
+	enum frame_step step;
+	unsigned opens;
+	int told;
 	/* The load of a document a script wrote into the frame and closed: nothing is fetched, only its events fire. */
 	int stream;
 	/* The URL of the document its request was sent from (allocated; NULL: none) and the referrer policy it was sent under, which document.referrer reads. */
@@ -71,6 +92,8 @@ struct frame_load {
 	const char *navigation_type;
 	/* The policies a data:, blob: or navigated blank document takes from the document that started its load (bind_csp_carry's lines; NULL: it takes none here). */
 	char *inherited;
+	/* The load whose activation this load's runs inside, while it is in page->frame_activating. */
+	struct frame_load *outer;
 };
 
 /*
@@ -193,6 +216,7 @@ static int frame_load_form_refused(struct frame_load *load);
 static int frame_load_csp(struct dom_element *element, int document, const char *url, const char *asked, int *allowed);
 static int frame_load_url_key(const char *text, size_t length, struct wb_buffer *out, int *valid);
 static int frame_load_current(struct frame_load *load);
+static void frame_load_carry_shown(struct page *page, struct dom_element *element);
 static void frame_load_drop_handover(struct frame_load *load);
 static void frame_load_unshown(const struct frame_load *load, const char *type);
 static int frame_load_object_failed(struct frame_load *load);
@@ -203,6 +227,9 @@ static int frame_load_html(struct bind_window *window, const struct wb_buffer *b
 static int frame_load_inline(void *context, struct dom_element *script, uint32_t line, uint32_t column);
 static int frame_load_script_empty(const struct dom_element *script, const struct vm_string *source);
 static int frame_load_events(struct bind_window *window);
+static int frame_load_end(struct frame_load *load, struct bind_window *window);
+static int frame_load_settle(struct frame_load *load, struct bind_window *window);
+static int frame_load_rewritten(const struct frame_load *load, const struct bind_window *window);
 static int frame_load_tell_element(struct bind_window *owner, struct dom_element *element);
 static void frame_load_stream_quiet(struct bind_window *window, unsigned opens);
 static int frame_load_finish(struct frame_load *load, struct bind_window *window);
@@ -772,6 +799,28 @@ page_frames_release(
 	return;
 }
 
+/* Tells whether a frame's load waits for what runs after its parse, which a stop of its window then ends. */
+int
+page_frame_stop(
+	struct page *page,
+	const struct bind_window *window)
+{
+	struct frame_load *load;
+	struct bind_window *child;
+	size_t index;
+
+	/* The load of the window's iframe, still before its DOMContentLoaded. */
+	for (index = 0; index < page->frame_loads.count; index++) {
+		load = *(struct frame_load **)wb_vector_at(&page->frame_loads, index);
+		if (load == NULL || (load->step != FRAME_STEP_PARSE && load->step != FRAME_STEP_END))
+			continue;
+		child = bind_frame_child(&load->element->node);
+		if (child == window)
+			return 1;
+	}
+	return 0;
+}
+
 /*
  * Starts changed connected sources and drains one finite completed-task snapshot.
  */
@@ -1223,8 +1272,8 @@ frame_load_drain(
 		if (load == NULL)
 			continue;
 
-		/* A parsed document waiting for its frames is finished below; one its frame left is dropped. */
-		if (load->parsed) {
+		/* A parsed document that waits goes on below; one its frame left is dropped. */
+		if (load->step != FRAME_STEP_NONE) {
 			current = frame_load_current(load);
 			if (!current) {
 				*slot = NULL;
@@ -1253,14 +1302,18 @@ frame_load_drain(
 			/* Remove the task's public slot before execution can cause another checkpoint. */
 			*slot = NULL;
 			if (current && error == 0) {
+				/* Its scripts may ask about it while it is out of the list. */
+				load->outer = page->frame_activating;
+				page->frame_activating = load;
 				error = frame_load_activate(load);
+				page->frame_activating = load->outer;
 				if (error != 0) {
 					frame_load_release(load);
 					continue;
 				}
 
-				/* A document whose frames are still loading keeps its task (and the loads above it wait). */
-				if (load->parsed) {
+				/* A document that still waits keeps its task (and the loads above it wait). */
+				if (load->step != FRAME_STEP_NONE) {
 					slot = wb_vector_at(&page->frame_loads, index);
 					*slot = load;
 					continue;
@@ -1777,6 +1830,10 @@ frame_load_send(
 	 */
 	if (script && blank_loaded)
 		element->child_loaded_epoch = element->child_epoch;
+
+	/* Nor does it take the document shown out of the frame: what of it still waits goes on in this attempt. */
+	if (script)
+		frame_load_carry_shown(page, element);
 	allowed = blank || srcdoc || script;
 	if (!blank && !srcdoc && !script) {
 		error = vm_string_to_utf8(source, &raw);
@@ -2742,6 +2799,46 @@ frame_load_form_refused(
 	return 0;
 }
 
+/*
+ * A javascript: URL just moved an iframe to a new generation but leaves the
+ * document shown: that document stays the element's loaded one, and the
+ * loads of it under way (its parse, what runs after it, its load) go on in
+ * the new generation.
+ */
+static void
+frame_load_carry_shown(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct frame_load *load;
+	uint64_t previous;
+	size_t index;
+
+	/* Only what belongs to the generation just left is of the document shown; older records stay superseded. */
+	previous = element->child_epoch - 1U;
+
+	/* Those whose activation runs now are out of the list; only one that has installed its document goes on. */
+	for (load = page->frame_activating; load != NULL; load = load->outer) {
+		if (load->element == element && load->epoch == previous && element->child_loaded_epoch == previous)
+			load->epoch = element->child_epoch;
+	}
+
+	/* Those that wait with a document installed are in the list; one still being fetched (no step) is left behind. */
+	for (index = 0; index < page->frame_loads.count; index++) {
+		load = *(struct frame_load **)wb_vector_at(&page->frame_loads, index);
+		if (load == NULL || load->element != element || load->step == FRAME_STEP_NONE || load->epoch != previous)
+			continue;
+		load->epoch = element->child_epoch;
+	}
+
+	/*
+	 * A written stream has no record: its end is taken only while its document is the element's loaded one.  A frame
+	 * that never loaded one (its first attempt is this) has none.
+	 */
+	if (previous != 0U && element->child_loaded_epoch == previous)
+		element->child_loaded_epoch = element->child_epoch;
+}
+
 /* Validates generation, actual source, active owner and connection without running script. */
 static int
 frame_load_current(
@@ -2752,6 +2849,7 @@ frame_load_current(
 	struct vm_string *source;
 	int connected;
 	int same;
+	int script;
 
 	/* Removal increments generation even when reinsertion happens before completion. */
 	element = load->element;
@@ -2777,14 +2875,24 @@ frame_load_current(
 	/* Absence remains a real distinct source state. */
 	if (source == element->child_attribute)
 		return 1;
-	if (source == NULL || element->child_attribute == NULL)
+	if (source != NULL && element->child_attribute != NULL) {
+		same = vm_string_equal(source, element->child_attribute);
+		if (same)
+			return 1;
+	}
+
+	/*
+	 * A javascript: URL given as the source leaves the document shown, so the loads of one the frame has go on; the
+	 * next scan takes the URL and runs it.
+	 */
+	if (element->tag != DOM_TAG_IFRAME || source == NULL || element->child_loaded_epoch != load->epoch ||
+	    dom_attribute_ascii(element, "srcdoc") != NULL)
 		return 0;
-	same = vm_string_equal(source, element->child_attribute);
-	if (!same)
+	if (frame_source_script(element, source, NULL, &script) != 0)
 		return 0;
 
-	/* Succeeded: the pending task still belongs to the current connected attempt. */
-	return 1;
+	/* Succeeded: it belongs to the current attempt only as a javascript: URL. */
+	return script;
 }
 
 /* A load that ends with no document drops the history its frame's document left for it, unless a later navigation of the frame waits. */
@@ -2971,7 +3079,6 @@ frame_load_activate(
 	unsigned policy;
 	int permitted;
 	int current;
-	int waiting;
 	int told;
 	int nosniff;
 	int attachment;
@@ -2986,7 +3093,6 @@ frame_load_activate(
 	int shown;
 	int image_shown;
 	int image_waiting;
-	int written;
 	int error;
 
 	/* A written document's load fetched nothing: only its events are left to fire. */
@@ -3378,6 +3484,7 @@ frame_load_activate(
 
 		/* Roots the executing child realm before the parser can invoke scripts. */
 		roots[1] = &window->realm->cell;
+		load->opens = window->stream_opens;
 		if (document->content == DOM_CONTENT_HTML) {
 			/* A document of the same origin takes its parent's encoding when it declares none. */
 			parent_encoding = WB_ENCODING_NONE;
@@ -3401,15 +3508,16 @@ frame_load_activate(
 			error = page_xml_scripts_run(window, window->document, frame_load_inline, window);
 		}
 
-		/* Once parsed the document is interactive, and its deferred scripts and modules run before its DOMContentLoaded. */
-		if (error == 0 && !window->detached && !window->parser_aborted)
-			error = bind_window_update_ready_state(window, "interactive");
-		if (error == 0 && !window->detached && !window->parser_aborted)
-			error = page_deferred_run(load->page, window);
-
 		/* A parser or interpreter failure suppresses completion events. */
 		if (error != 0)
 			goto release_roots;
+
+		/* A script the parser stopped at that came already runs now. */
+		if (window->document_parser != NULL && !window->detached) {
+			error = page_scripts_run_ready(load->page);
+			if (error != 0)
+				goto release_roots;
+		}
 	}
 
 	/* Actual completion events require the same current native attempt after all script callbacks. */
@@ -3426,60 +3534,22 @@ frame_load_activate(
 		if (window->parser_aborted)
 			goto release_roots;
 
-		/* A blank document a script wrote into before this load: its events are those of the written one. */
-		written = 0;
-		if (load->in_place) {
-			/* Its stream is still open: the element hears the blank document's load, and the close brings the rest. */
-			if (window->document_parser != NULL) {
-				error = frame_load_tell_element(parent, load->element);
-				goto release_roots;
-			}
-
-			/* Closed: its deferred scripts and modules run before its DOMContentLoaded. */
-			if (window->stream_ended == 2) {
-				written = 1;
-				error = page_deferred_run(load->page, window);
-				if (error != 0)
-					goto release_roots;
-				current = frame_load_current(load);
-				if (!current || window->detached || window->parser_aborted)
-					goto release_roots;
-			}
+		/*
+		 * A blank document a script wrote into before this load, whose stream is still open: the element hears the
+		 * blank document's load, and the close brings the rest.
+		 */
+		if (load->in_place && window->document_parser != NULL) {
+			error = frame_load_tell_element(parent, load->element);
+			goto release_roots;
 		}
 
-		/* The sheets its links name start loading; its load waits for them. */
-		error = page_sheets_frame_start(load->page, window->document);
+		/* The rest of its parse and its end, as far as they can go now, and its load when nothing is on its way. */
+		load->step = FRAME_STEP_PARSE;
+		error = frame_load_end(load, window);
+		if (error == 0 && load->step == FRAME_STEP_LOAD)
+			error = frame_load_settle(load, window);
 		if (error != 0)
 			goto release_roots;
-		error = page_images_frame_start(load->page, window->document);
-		if (error != 0)
-			goto release_roots;
-
-		/* A deferred script that opened the document and left its stream open gets no DOMContentLoaded for it. */
-		if (window->document_parser == NULL) {
-			error = frame_load_events(window);
-			if (error != 0)
-				goto release_roots;
-		}
-
-		/* A loaded document's frames start now; while one is on its way its load waits (an initial blank one's does not). */
-		current = frame_load_current(load);
-		if (current && !window->detached) {
-			waiting = 0;
-			if (!load->blank || written) {
-				error = frame_load_scan(load->page, window, NULL);
-				if (error != 0)
-					goto release_roots;
-				waiting = frame_load_waiting(load->page, load, window);
-			}
-			if (waiting) {
-				load->parsed = 1;
-			} else {
-				error = frame_load_finish(load, window);
-				if (error != 0)
-					goto release_roots;
-			}
-		}
 	}
 
 release_roots:
@@ -3505,8 +3575,6 @@ frame_load_stream(
 {
 	struct bind_window *window;
 	struct vm_cell *root;
-	int current;
-	int waiting;
 	int error;
 
 	/* The frame still shows the window the stream was written into. */
@@ -3525,31 +3593,13 @@ frame_load_stream(
 	if (error == 0)
 		error = page_images_frame_start(load->page, window->document);
 
-	/* Its deferred scripts and modules run before its DOMContentLoaded; one that opens or stops it ends these events. */
-	if (error == 0)
-		error = page_deferred_run(load->page, window);
-
-	/* The document was complete at its close, and only its event is left. */
-	current = frame_load_current(load);
-	if (error == 0 && current && !window->detached && !window->parser_aborted)
-		error = bind_fire_dom_content_loaded(window);
-
-	/* A stream opened in a load listener ends here: a further load would go round for ever. */
-	if (error == 0 && window->stream_quiet)
-		window->stream_ended = 0;
-
-	/* Its frames start now, and its load waits for them and for what else is on its way. */
-	current = frame_load_current(load);
-	if (error == 0 && current && !window->stream_quiet && !window->detached && !window->parser_aborted) {
-		error = frame_load_scan(load->page, window, NULL);
-		if (error == 0) {
-			waiting = frame_load_waiting(load->page, load, window);
-			if (waiting)
-				load->parsed = 1;
-			else
-				error = frame_load_finish(load, window);
-		}
+	/* Its deferred scripts and modules run, its DOMContentLoaded fires and its load comes, as far as they can now. */
+	if (error == 0) {
+		load->step = FRAME_STEP_END;
+		error = frame_load_end(load, window);
 	}
+	if (error == 0 && load->step == FRAME_STEP_LOAD)
+		error = frame_load_settle(load, window);
 
 	/* The scripts are done with the realm. */
 	vm_heap_remove_root(load->page->heap, &root);
@@ -4053,6 +4103,7 @@ frame_load_html(
 	int json;
 	int text_document;
 	int used;
+	int blocked;
 	int error;
 	int active;
 
@@ -4102,9 +4153,21 @@ frame_load_html(
 		goto release_parser;
 
 	/* Processes actual EOF after all fed input succeeds. */
-	error = html_parser_finish(parser);
-	if (error != 0)
-		goto release_parser;
+	blocked = html_parser_blocked(parser);
+	if (!blocked) {
+		error = html_parser_finish(parser);
+		if (error != 0)
+			goto release_parser;
+		blocked = html_parser_blocked(parser);
+	}
+
+	/* A script the parser waits for keeps it in the window: it parses on after that one ran, which ends it. */
+	if (blocked) {
+		window->document_parser_depth--;
+		window->document_parser_close = 1;
+		wb_units_release(&units);
+		return 0;
+	}
 
 release_parser:
 	/* Removes only ownership that this call actually published. */
@@ -4259,6 +4322,9 @@ frame_load_inline(
 	int empty;
 	int failed;
 	int written;
+	int waits;
+	int blocking;
+	int kept;
 	int canceled;
 	int error;
 
@@ -4298,6 +4364,11 @@ frame_load_inline(
 	written = 0;
 	if (window->document_parser != NULL)
 		written = html_parser_written(window->document_parser);
+
+	/* A parser that can stop and go on later does: a stream's, and a load's own where the page fetches beside it. */
+	waits = written;
+	if (!written && window->document_parser != NULL && window->host.context != NULL)
+		waits = ((const struct page *)window->host.context)->loader != NULL;
 
 	/* A type that is neither a classic script nor a module is not run, whatever its src. */
 	if (!page_script_classic(script)) {
@@ -4355,10 +4426,14 @@ frame_load_inline(
 		}
 
 		/*
-		 * A script-written document's parser stops at it until it came and ran: the page's queue fetches it, so that
-		 * the script that wrote it does not wait for the network.
+		 * The parser stops at it until it came and ran: the page's queue fetches it, so that neither the script
+		 * that wrote it nor the page's thread waits for the network.
 		 */
-		if (written) {
+		if (waits) {
+			/* The sheets before it start loading beside it. */
+			error = page_sheets_frame_blocking(page, window->document, &blocking);
+			if (error != 0)
+				return error;
 			error = page_script_prepare_external(page, window, script, source, PAGE_SCRIPT_BLOCKING);
 			if (error == 0)
 				html_parser_block(window->document_parser);
@@ -4389,6 +4464,21 @@ frame_load_inline(
 		if (error == ENOMEM)
 			return error;
 		return 0;
+	}
+
+	/* The parser stops at an inline script while a sheet before it is on its way. */
+	if (waits && window->host.context != NULL && !frame_load_script_empty(script, source)) {
+		error = page_sheets_frame_blocking(window->host.context, window->document, &blocking);
+		if (error != 0)
+			return error;
+		if (blocking) {
+			error = page_script_prepare_inline(window->host.context, window, script, line, column, &kept);
+			if (error != 0)
+				return error;
+			if (kept)
+				html_parser_block(window->document_parser);
+			return 0;
+		}
 	}
 
 	/* The shared hook preserves document.write insertion and ordinary child globals. */
@@ -4504,6 +4594,155 @@ frame_load_stream_quiet(
 		window->stream_ended = 1;
 }
 
+/*
+ * Carries on the end of a frame's document as far as it can go now: once no
+ * parser of it is open, its deferred scripts and parser modules as each
+ * comes, its DOMContentLoaded, then the documents of its own frames.
+ * load->step tells what is left: FRAME_STEP_PARSE or FRAME_STEP_END (it waits
+ * for a parser, a script or a sheet), FRAME_STEP_LOAD (its load) or
+ * FRAME_STEP_NONE (nothing).
+ *
+ * Returns 0, or an error code.
+ */
+static int
+frame_load_end(
+	struct frame_load *load,
+	struct bind_window *window)
+{
+	struct vm_cell *root;
+	unsigned opens;
+	int current;
+	int waiting;
+	int error;
+
+	/* Its realm stays while its scripts run, which may take the frame away. */
+	root = &window->realm->cell;
+	error = vm_heap_add_root(load->page->heap, &root);
+	if (error != 0)
+		return error;
+
+	/* Each turn goes a step further, or ends the document a script wrote meanwhile. */
+	for (;;) {
+		/* One that left the frame, was replaced or was stopped ends here. */
+		current = frame_load_current(load);
+		if (!current || window->detached || window->parser_aborted) {
+			load->step = FRAME_STEP_NONE;
+			break;
+		}
+
+		/* A parser still open is waited for: the load's own, for the script it stopped at, or a stream, for its close. */
+		if (window->document_parser != NULL)
+			break;
+
+		/*
+		 * A parsed document is interactive (one a stream replaced keeps the
+		 * stream's state), and its sheets and images start loading beside its
+		 * deferred scripts.
+		 */
+		if (load->step == FRAME_STEP_PARSE) {
+			load->step = FRAME_STEP_END;
+			if (!load->in_place && window->stream_opens == load->opens)
+				error = bind_window_update_ready_state(window, "interactive");
+			if (error == 0)
+				error = page_sheets_frame_start(load->page, window->document);
+			if (error == 0)
+				error = page_images_frame_start(load->page, window->document);
+			if (error != 0)
+				break;
+			continue;
+		}
+		opens = window->stream_opens;
+		load->told = 0;
+		error = page_deferred_run(load->page, window, &waiting);
+		if (error != 0)
+			break;
+		current = frame_load_current(load);
+		if (!current || window->detached || window->parser_aborted)
+			continue;
+
+		/* Another document was written meanwhile: its end is this one, once it is closed. */
+		if (window->stream_opens != opens)
+			continue;
+		if (waiting)
+			break;
+
+		/* A written document was complete at its close, and only its event is left. */
+		load->told = 1;
+		if (load->stream)
+			error = bind_fire_dom_content_loaded(window);
+		else
+			error = frame_load_events(window);
+		if (error != 0)
+			break;
+		load->opens = opens;
+
+		/* A stream opened in a load listener ends here: a further load would go round for ever. */
+		if (load->stream && window->stream_quiet) {
+			window->stream_ended = 0;
+			load->step = FRAME_STEP_NONE;
+			break;
+		}
+		current = frame_load_current(load);
+		if (!current || window->detached || window->parser_aborted)
+			continue;
+
+		/* Its sheets and images start loading and its frames load (not those of a blank document nothing wrote). */
+		load->step = FRAME_STEP_LOAD;
+		error = page_sheets_frame_start(load->page, window->document);
+		if (error == 0)
+			error = page_images_frame_start(load->page, window->document);
+		if (error == 0 && (!load->blank || window->stream_opens != 0U))
+			error = frame_load_scan(load->page, window, NULL);
+		break;
+	}
+
+	/* The scripts are done with the realm. */
+	vm_heap_remove_root(load->page->heap, &root);
+	return error;
+}
+
+/*
+ * Finishes at once a document whose end is done when nothing of it is on its
+ * way; else its task stays, and frame_load_finish_held finishes it.
+ *
+ * Returns 0, or an error code.
+ */
+static int
+frame_load_settle(
+	struct frame_load *load,
+	struct bind_window *window)
+{
+	int waiting;
+	int rewritten;
+	int error;
+
+	/* An initial blank document nothing wrote waits for nothing. */
+	waiting = 0;
+	if (!load->blank || window->stream_opens != 0U)
+		waiting = frame_load_waiting(load->page, load, window);
+
+	/* One written and closed by its own events ends again first. */
+	rewritten = frame_load_rewritten(load, window);
+	if (waiting || rewritten)
+		return 0;
+
+	/* Nothing is left: its load fires now. */
+	load->step = FRAME_STEP_NONE;
+	error = frame_load_finish(load, window);
+	return error;
+}
+
+/* Tells whether a document was written and closed since the end of the load's document was run. */
+static int
+frame_load_rewritten(
+	const struct frame_load *load,
+	const struct bind_window *window)
+{
+	if (window->stream_ended != 2)
+		return 0;
+	return !load->told || window->stream_opens != load->opens;
+}
+
 /* Completes a child document: its load, then its still-connected embedding element's. */
 static int
 frame_load_finish(
@@ -4516,13 +4755,6 @@ frame_load_finish(
 	int current;
 	int present;
 	int error;
-
-	/* The deferred scripts of a document written while its own load went on run once it is parsed. */
-	if (window->stream_ended == 2) {
-		error = page_deferred_run(load->page, window);
-		if (error != 0)
-			return error;
-	}
 
 	/* This load fires for what was written, so no stream waits for one. */
 	window->stream_ended = 0;
@@ -4696,7 +4928,7 @@ frame_load_finish_held(
 		for (index = page->frame_loads.count; index-- > 0;) {
 			slot = wb_vector_at(&page->frame_loads, index);
 			load = *slot;
-			if (load == NULL || !load->parsed)
+			if (load == NULL || load->step == FRAME_STEP_NONE)
 				continue;
 
 			/* A document still in its frame waits while a frame of its own is loading. */
@@ -4707,6 +4939,41 @@ frame_load_finish_held(
 				if (realm != NULL)
 					window = realm->host;
 				if (window != NULL && !window->detached) {
+					/* A document written and closed while its load waited ends again. */
+					if (load->step == FRAME_STEP_LOAD && frame_load_rewritten(load, window))
+						load->step = FRAME_STEP_END;
+
+					if (load->step != FRAME_STEP_LOAD) {
+						/*
+						 * A parser of it is open, or what runs after its parse waits for a
+						 * script or a sheet.  No other thread is woken meanwhile, or it and
+						 * this one would ring each other for ever.
+						 */
+						waiting = window->document_parser != NULL;
+						if (!waiting && load->step == FRAME_STEP_END)
+							waiting = page_deferred_waiting(page, window);
+						if (waiting && !window->parser_aborted)
+							continue;
+						element_runner = bind_element_runner(load->element);
+						if (element_runner != bind_thread_runner()) {
+							frame_ring(page, element_runner);
+							continue;
+						}
+						error = frame_load_end(load, window);
+						if (error != 0)
+							return error;
+						if (load->step == FRAME_STEP_PARSE || load->step == FRAME_STEP_END)
+							continue;
+
+						/* One that ended without a load only goes (the scripts may have moved the vector's storage). */
+						if (load->step == FRAME_STEP_NONE) {
+							slot = wb_vector_at(&page->frame_loads, index);
+							*slot = NULL;
+							progress = 1;
+							frame_load_release(load);
+							continue;
+						}
+					}
 					waiting = frame_load_waiting(page, load, window);
 					if (waiting) {
 						/* Meanwhile the links whose sheets are in tell it (on its own thread), once all have come. */
@@ -4729,6 +4996,7 @@ frame_load_finish_held(
 			}
 
 			/* The task leaves the vector before its events run; one whose frame left only ends. */
+			slot = wb_vector_at(&page->frame_loads, index);
 			*slot = NULL;
 			progress = 1;
 			error = 0;

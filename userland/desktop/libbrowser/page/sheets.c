@@ -240,6 +240,7 @@ static int sheets_collect_frame_links(struct page *page);
 static int sheets_frame_links_scan(struct page *page, struct dom_document *document);
 static int sheets_add_link_sheet(struct page *page, struct css_engine *engine, struct dom_element *element, struct page_sheet *entry, const struct css_media **chain, struct bind_sheet_waits *waits);
 static int sheets_start_imports(struct page *page, struct page_sheet *entry, size_t depth);
+static int sheets_frame_media_holds(struct dom_document *document, const struct dom_element *element);
 
 /*
  * Starts a page's table of sheets empty.
@@ -3383,6 +3384,7 @@ sheets_start_imports(
 #define SHEETS_FRAME_START	0
 #define SHEETS_FRAME_PENDING	1
 #define SHEETS_FRAME_FIRE	2
+#define SHEETS_FRAME_BLOCKING	3
 
 /*
  * Goes through the links of a frame's document that name a style sheet, and
@@ -3390,6 +3392,9 @@ sheets_start_imports(
  * (SHEETS_FRAME_START), tells whether any is still on its way
  * (SHEETS_FRAME_PENDING, *pending), or fires the load (or error) event of
  * the links whose sheet is in or failed (SHEETS_FRAME_FIRE, in window).
+ * SHEETS_FRAME_BLOCKING starts them too and tells whether one the parser's
+ * scripts wait for is still on its way (*pending): one a parser's link or
+ * style element names or imports, whose media hold.
  */
 static int
 sheets_frame_walk(
@@ -3412,6 +3417,8 @@ sheets_frame_walk(
 	int style;
 	int skipped;
 	int imports;
+	int asked;
+	int on_way;
 	uint32_t generation;
 	int cors;
 	int error;
@@ -3453,7 +3460,7 @@ sheets_frame_walk(
 			error = sheets_link_location(element, wb_buffer_string(&base), &location);
 		if (style && (error != 0 || entry != NULL))
 			imports = 1;
-		if (error == 0 && !style && mode == SHEETS_FRAME_START) {
+		if (error == 0 && !style && (mode == SHEETS_FRAME_START || mode == SHEETS_FRAME_BLOCKING)) {
 			error = sheets_link_external(page, element, wb_buffer_string(&location), sheets_element_window(page, element), 0, &entry);
 			if (error == 0) {
 				entry->frame = 1;
@@ -3475,10 +3482,18 @@ sheets_frame_walk(
 		if (entry == NULL)
 			continue;
 
-		/* Still on its way: itself, or a sheet it imports. */
-		if (mode == SHEETS_FRAME_PENDING) {
+		/* Still on its way: itself, or a sheet it imports.  Only the parser's elements make a script wait, the first found is enough. */
+		asked = mode == SHEETS_FRAME_PENDING;
+		if (mode == SHEETS_FRAME_BLOCKING && !*pending && (element->node.flags & DOM_NODE_PARSER_CREATED) != 0U)
+			asked = 1;
+		if (asked) {
 			failed = 0;
-			if (entry->request != NULL || entry->deferred || entry->waiting_on != NULL || !sheets_imports_settled(page, entry, 1, &failed))
+			on_way = entry->request != NULL || entry->deferred || entry->waiting_on != NULL || !sheets_imports_settled(page, entry, 1, &failed);
+
+			/* A sheet whose media do not hold blocks no script (asking it may free the entry of a style's text, which is not used after). */
+			if (on_way && mode == SHEETS_FRAME_BLOCKING)
+				on_way = sheets_frame_media_holds(document, element);
+			if (on_way)
 				*pending = 1;
 		}
 
@@ -3528,6 +3543,59 @@ page_sheets_frame_pending(
 	/* The links' sheets. */
 	(void)sheets_frame_walk(page, document, NULL, SHEETS_FRAME_PENDING, &pending);
 	return pending;
+}
+
+/*
+ * Tells whether a sheet a script of a frame's document waits for is on its
+ * way (*blocking); the sheets its links name start as page_sheets_frame_start
+ * starts them.
+ *
+ * Returns 0, or ENOMEM.
+ */
+int
+page_sheets_frame_blocking(
+	struct page *page,
+	struct dom_document *document,
+	int *blocking)
+{
+	int error;
+
+	/* The parser's links and styles. */
+	error = sheets_frame_walk(page, document, NULL, SHEETS_FRAME_BLOCKING, blocking);
+	return error;
+}
+
+/*
+ * Tells whether the media of a link or style element of a frame's document
+ * hold in its viewport.  One without a media attribute, and one whose frame
+ * has no styles to ask, holds.
+ */
+static int
+sheets_frame_media_holds(
+	struct dom_document *document,
+	const struct dom_element *element)
+{
+	struct css_engine *engine;
+	const struct css_media *chain[CSS_MEDIA_CHAIN_MAX];
+	int viewport_width;
+	int viewport_height;
+	int error;
+
+	/* No media attribute holds, and the frame's styles are not made for it. */
+	if (dom_attribute_ascii(element, "media") == NULL || document->view == NULL)
+		return 1;
+
+	/* The frame's engine knows its viewport. */
+	engine = NULL;
+	error = bind_window_child_styles(document->view, &engine, &viewport_width, &viewport_height);
+	if (error != 0 || engine == NULL)
+		return 1;
+	error = sheets_element_media(engine, element, chain);
+	if (error != 0)
+		return 1;
+
+	/* The list decides. */
+	return css_engine_media_holds(engine, chain[0]);
 }
 
 /* Fires the load (or error) event of the links of a frame's document whose sheets are in or failed. */
