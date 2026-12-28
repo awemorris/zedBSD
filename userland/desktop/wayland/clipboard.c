@@ -6,9 +6,8 @@
  */
 
 /*
- * The clipboard's history (ws102-p018, plan/ws102/design.md section 2.10):
- * the text of the last KWL_CLIPBOARD_HISTORY selections, newest first, in
- * memory only.
+ * The clipboard's history: the text of the last KWL_CLIPBOARD_HISTORY
+ * selections, newest first, in memory only.
  *
  * When a client sets a selection with a text type, the compositor reads the text
  * from it as any client would (wl_data_source.send into a pipe, read
@@ -34,11 +33,14 @@
  * own, offered as text (data.c) -- and sends the focused window the paste
  * operation (edit.c).  A client that receives that text gets it written
  * into its descriptor without waiting, as much as fits in each pass of the
- * event loop, until it is all written or the reader has taken too long.  The on-screen keyboard's history tab (ws102-p016)
- * lists the items with kwl_clipboard_history_count and _get; until it
- * exists, Super+Alt+H logs the list and Super+Alt+1 ... 0 pastes an item
- * (edit.c).  The log names an item by its length and a checksum, never
- * its text.
+ * event loop, until it is all written or the reader has taken too long.
+ *
+ * The on-screen keyboard's history tab lists the items with
+ * kwl_clipboard_history_count and _get.  Super+Alt+H logs the history and
+ * Super+Alt+1 ... 0 pastes an item (edit.c).  The log says how many items
+ * there are and an item's place among them, and nothing made from a text:
+ * its length and checksum, which narrow down a short secret, are written
+ * only when the environment asks for the typed texts (typed-log.h).
  */
 
 #include "data.h"
@@ -590,8 +592,8 @@ kwl_clipboard_gone(
 }
 
 /*
- * Logs the history, newest first, each item by its length and checksum
- * (Super+Alt+H, edit.c).
+ * Logs how many items the history has (Super+Alt+H, edit.c), and each one's
+ * length and checksum, newest first, when the texts are asked for.
  */
 void
 kwl_clipboard_history_log(
