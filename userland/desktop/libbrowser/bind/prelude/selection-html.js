@@ -235,6 +235,7 @@
     }
 
     // The HTML of the document's selection, '' for none.
+    var ENDS_LINE = /\n$/;
     SELECTION.html = function (doc) {
       var points = SELECTION.points(doc), sn, so, en, eo, common, starts, ends, body, host, wrap, first, stop, job, url, out, found, p;
       if (!points) return '';
@@ -271,6 +272,9 @@
         job.styled = false;
         out = walk(job, first, stop);
       }
-      return out === null ? '' : out;
+      if (out === null || out === '') return '';
+      // A selection that ends where the next paragraph starts takes the break before it, so that a paste ends its line there.
+      if (eo === 0 && sn !== en && REGEXP_TEST(ENDS_LINE, SELECTION.text(doc))) out += '<br class="Apple-interchange-newline">';
+      return out;
     };
   })();

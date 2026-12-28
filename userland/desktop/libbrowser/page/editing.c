@@ -86,10 +86,10 @@ static int editing_told(struct page *page, struct dom_element *host, const struc
 static int editing_before(struct page *page, struct dom_element *host, int edit, const struct wb_units *text, int composing, struct vm_cell *range, int *canceled);
 static int editing_insert(struct page *page, struct dom_element *host, const struct wb_units *text, int composing, int *stopped);
 static int editing_offer(struct page *page, struct dom_element *host, const struct wb_units *text, int *canceled);
-static int editing_change(struct page *page, struct dom_element *host, int edit, const struct wb_units *text, int composing);
+static int editing_change(struct page *page, struct dom_element *host, int edit, const struct wb_units *text, const struct wb_units *html, int composing);
 static int editing_commit_text(struct page *page, struct dom_element *host, const struct wb_units *text, int composing);
 static int editing_target(struct page *page, struct dom_element *host, int edit, struct vm_cell **range);
-static int editing_type(struct page *page, struct dom_element *host, int edit, const struct wb_units *text);
+static int editing_type(struct page *page, struct dom_element *host, int edit, const struct wb_units *text, const struct wb_units *html);
 static int editing_move_of(const char *key, int control);
 static void editing_reveal(struct page *page);
 static const char *editing_input_type(int edit, int composing);
@@ -425,7 +425,7 @@ page_editing_key(
 		else if (enter)
 			error = page_text_units("\n", 1, &typed);
 		if (error == 0)
-			error = editing_type(page, host, edit, &typed);
+			error = editing_type(page, host, edit, &typed, NULL);
 	}
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
 	wb_units_release(&typed);
@@ -874,7 +874,7 @@ page_editing_cut(
 	}
 
 	/* Deletes the selected range and fires input with deleteByCut. */
-	error = editing_change(page, host, BIND_EDIT_CUT, NULL, 0);
+	error = editing_change(page, host, BIND_EDIT_CUT, NULL, NULL, 0);
 	if (error != 0)
 		return error;
 
@@ -883,23 +883,58 @@ page_editing_cut(
 }
 
 /*
- * Pastes a plain text into an editing host that has the focus, as one edit:
+ * Pastes what was copied into an editing host that has the focus, as one edit:
  * beforeinput (which can cancel it), textInput, the DOM and input, with
- * insertFromPaste.  A composition ends first.
+ * insertFromPaste.  A rich host takes the HTML form when there is one (the plain
+ * text when nothing of the HTML can be put in), a plaintext-only one the plain
+ * text.  A composition ends first.
  */
 int
 page_editing_paste(
 	struct page *page,
 	struct dom_element *host,
-	const struct wb_units *text)
+	const struct bind_clipboard_data *data)
 {
+	const struct browser_clipboard_item *plain;
+	const struct browser_clipboard_item *markup;
+	const struct wb_units *pasted;
+	struct wb_units text;
+	struct wb_units html;
 	int takes;
 	int error;
 
+	/* The forms the host can use. */
+	plain = bind_clipboard_data_find(data, bind_clipboard_types[BIND_CLIPBOARD_PLAIN]);
+	markup = NULL;
+	if (!dom_element_editing_plain(host))
+		markup = bind_clipboard_data_find(data, bind_clipboard_types[BIND_CLIPBOARD_HTML]);
+	if (plain == NULL && markup == NULL)
+		return 0;
+
+	/* Their units. */
+	wb_units_init(&text);
+	wb_units_init(&html);
+	error = 0;
+	if (plain != NULL)
+		error = wb_utf8_to_units(plain->data, plain->length, &text);
+	if (error == 0 && markup != NULL)
+		error = wb_utf8_to_units(markup->data, markup->length, &html);
+	if (error != 0) {
+		wb_units_release(&html);
+		wb_units_release(&text);
+		return error;
+	}
+	pasted = NULL;
+	if (html.length != 0U)
+		pasted = &html;
+
 	/* The host is kept alive across the page's listeners. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&host);
-	if (error != 0)
+	if (error != 0) {
+		wb_units_release(&html);
+		wb_units_release(&text);
 		return error;
+	}
 
 	/* What an input method composes ends first. */
 	error = page_editing_end(page, PAGE_EDITING_END);
@@ -911,14 +946,16 @@ page_editing_paste(
 
 	/* The events and the change. */
 	if (takes)
-		error = editing_type(page, host, BIND_EDIT_PASTE, text);
+		error = editing_type(page, host, BIND_EDIT_PASTE, &text, pasted);
 
-	/* The host is let go. */
+	/* The host and the units are let go. */
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
+	wb_units_release(&html);
+	wb_units_release(&text);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the text is pasted, or nothing took it. */
+	/* Succeeded: what was copied is pasted, or nothing took it. */
 	return 0;
 }
 
@@ -1004,7 +1041,7 @@ page_editing_exec_delete(
 
 	/* Applies the deletion and fires input if the DOM changed. */
 	*done = 1;
-	error = editing_change(page, host, edit, NULL, 0);
+	error = editing_change(page, host, edit, NULL, NULL, 0);
 	if (error != 0)
 		return error;
 
@@ -2033,7 +2070,8 @@ editing_type(
 	struct page *page,
 	struct dom_element *host,
 	int edit,
-	const struct wb_units *text)
+	const struct wb_units *text,
+	const struct wb_units *html)
 {
 	const struct wb_units *offered;
 	struct wb_units none;
@@ -2087,7 +2125,7 @@ editing_type(
 	}
 
 	/* The DOM and input. */
-	error = editing_change(page, host, edit, text, 0);
+	error = editing_change(page, host, edit, text, html, 0);
 	if (error != 0)
 		return error;
 
@@ -2206,6 +2244,7 @@ editing_change(
 	struct dom_element *host,
 	int edit,
 	const struct wb_units *text,
+	const struct wb_units *html,
 	int composing)
 {
 	const struct wb_units *told;
@@ -2225,9 +2264,16 @@ editing_change(
 			data = editing_empty;
 	}
 
-	/* The DOM's side of it. */
+	/* The DOM's side of it: the HTML of a paste first, and its text when nothing of the HTML goes in. */
 	window = page_input_window(page, &host->node);
-	error = bind_editing_apply(window, &host->node, edit, data, length, &changed);
+	changed = 0;
+	if (html != NULL) {
+		error = bind_editing_apply(window, &host->node, BIND_EDIT_PASTE_HTML, html->data, html->length, &changed);
+		if (error != 0)
+			return error;
+	}
+	if (!changed && (html == NULL || length != 0U))
+		error = bind_editing_apply(window, &host->node, edit, data, length, &changed);
 	if (error != 0)
 		return error;
 	if (!changed)
@@ -2266,7 +2312,7 @@ editing_commit_text(
 
 	/* Outside a composition it goes in as typed. */
 	if (!composing) {
-		error = editing_change(page, host, BIND_EDIT_INSERT, text, 0);
+		error = editing_change(page, host, BIND_EDIT_INSERT, text, NULL, 0);
 		return error;
 	}
 

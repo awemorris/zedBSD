@@ -456,6 +456,9 @@
       return '';
     }
 
+    // What a paste into an editing host cleans the HTML of the clipboard with (editing-paste.js).
+    EDITING.clean = cleanHtml;
+
     // ---- What clipboard.read and readText give.
     var READ_ORDER = ['text/plain', 'text/html', 'image/png'];
     // Asks for the clipboard's forms (all of them, or the plain text) and gives what take makes of them, by type.

@@ -1786,6 +1786,8 @@ int bind_clipboard_selection(struct bind_window *window, struct bind_clipboard_d
 /* The edits of a text control alone, which its undo keeps apart (an input method's text, and the bytes it deletes around the caret). */
 #define BIND_EDIT_COMPOSE	10
 #define BIND_EDIT_AROUND	11
+/* A paste of the clipboard's HTML into a rich editing host; data is the HTML. */
+#define BIND_EDIT_PASTE_HTML	12
 #define BIND_CARET_LEFT		0
 #define BIND_CARET_RIGHT	1
 #define BIND_CARET_HOME		2

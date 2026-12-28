@@ -369,7 +369,21 @@ started answers its error.
 - **Where a paste goes**: into the focused text control or editing host; with
   neither, the clipboard is read only when the page listens for `paste`. An
   editing host takes it as one edit (one `beforeinput` and one `input`, both
-  `insertFromPaste`), each line becoming a paragraph.
+  `insertFromPaste`, their `data` null in a rich host). A rich host takes
+  the `text/html`, and the `text/plain` (each line a paragraph) when nothing of
+  the HTML can be put in; a `plaintext-only` host, a text control and
+  Ctrl+Shift+V take the text.
+- **HTML pasted into a rich host**
+  ([editing-paste.js](../../userland/desktop/libbrowser/bind/prelude/editing-paste.js)):
+  cleaned as a read cleans it, and more strictly (`data:` URLs of links, frames
+  and forms, style declarations that load a URL or bind a behavior, `style`
+  elements, comments, custom elements and `is` go), then read into a document
+  that runs nothing and moved into the host node by node, never written into
+  its markup. Inline content goes at the caret, out of the formatting around
+  it; blocks split the paragraph, its halves joining the first and the last of
+  them, and in a list item or a cell they join it with line breaks. Styles that
+  change nothing where they arrive are taken off again (not past 10000
+  elements).
 - **What a copy puts**: a copy or a cut that no listener took over puts the
   selection's `text/plain`, and beside it its `text/html`
   ([selection-html.js](../../userland/desktop/libbrowser/bind/prelude/selection-html.js)):
@@ -378,15 +392,17 @@ started answers its error.
   underline, white space and alignment written in their `style`; event
   handlers, `nonce`, scripts, styles, comments and what is not shown are left
   out, and relative URLs are written whole (not in a `file:` document). A
-  text control copies `text/plain` alone, and a password nothing.
+  selection that ends where the next paragraph starts ends with
+  `<br class="Apple-interchange-newline">`, and a paste of it ends its line
+  there. A text control copies `text/plain` alone, and a password nothing.
 - **What a paste reads**: when the page listens for `paste`, `text/html`,
   `image/png`, the web data and `text/plain`; with no listener, and for
   Ctrl+Shift+V, `text/plain` alone. The `DataTransfer` has `text/plain`,
   `text/html`, the types of the web data's `event` and then the picture as a
   `File` named `image.png` (`Files` in its types). The HTML is given as it was
   read, scripts and handlers in it included: a page that puts it into its
-  document filters it. The engine's own paste into a control or an editing
-  host takes the `text/plain` only.
+  document filters it. A rich editing host asks for every form, listener or
+  not.
 - **Layers**: [view/clipboard.c](../../userland/desktop/libbrowser/view/clipboard.c)
   has the keys, the requests, the time they may take and the input held
   meanwhile; `page/clipboard.c` the focused document and its text control;

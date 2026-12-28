@@ -143,8 +143,12 @@ page_clipboard_wants_paste(
 	if (document->view == NULL)
 		return 0;
 	host = clipboard_editing_host(page, document);
-	if (host != NULL)
-		*wanted = PAGE_CLIPBOARD_WANTS_TEXT;
+	if (host != NULL) {
+		/* A rich one takes HTML too, so it asks for every form. */
+		*wanted = PAGE_CLIPBOARD_WANTS_ALL;
+		if (dom_element_editing_plain(host))
+			*wanted = PAGE_CLIPBOARD_WANTS_TEXT;
+	}
 
 	/* Succeeded: *wanted says what the program is to be asked for. */
 	return 0;
@@ -238,10 +242,21 @@ page_clipboard_paste(
 	if (handled || data == NULL)
 		return 0;
 
-	/* The plain text goes into the editing host or the control with the focus now. */
-	plain = bind_clipboard_data_find(data, bind_clipboard_types[BIND_CLIPBOARD_PLAIN]);
+	/* The paste goes into the editing host or the control with the focus now. */
 	focused = page_focused_document(page);
-	if (plain == NULL || focused != document)
+	if (focused != document)
+		return 0;
+
+	/* An editing host takes the forms it can use. */
+	host = clipboard_editing_host(page, document);
+	if (host != NULL) {
+		error = page_editing_paste(page, host, data);
+		return error;
+	}
+
+	/* A control takes the plain text alone. */
+	plain = bind_clipboard_data_find(data, bind_clipboard_types[BIND_CLIPBOARD_PLAIN]);
+	if (plain == NULL)
 		return 0;
 
 	/* Its units. */
@@ -251,18 +266,12 @@ page_clipboard_paste(
 		wb_units_release(&text);
 		return error;
 	}
-
-	/* An editing host takes it, else the control with the focus. */
-	host = clipboard_editing_host(page, document);
-	if (host != NULL)
-		error = page_editing_paste(page, host, &text);
-	else
-		error = page_control_paste(page, document, &text);
+	error = page_control_paste(page, document, &text);
 
 	/* The units are done with, whatever became of them. */
 	wb_units_release(&text);
 
-	/* A failure of either is the caller's. */
+	/* A failure is the caller's. */
 	if (error != 0)
 		return error;
 
