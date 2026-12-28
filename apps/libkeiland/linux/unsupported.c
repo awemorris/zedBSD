@@ -18,6 +18,7 @@
 #include <keiland/keiland.h>
 #include "userland/desktop/libkeiland/desktop-private.h"
 #include "userland/desktop/libkeiland/process.h"
+#include "userland/desktop/libkeiland/ui/internal.h"
 
 #include <errno.h>
 #include <stddef.h>
@@ -233,6 +234,33 @@ kl_glass_set_panels(
 
 	/* Not on Linux. */
 	return ENOTSUP;
+}
+
+/* Not on Linux. */
+struct kl_input_mode *
+kl_input_mode_create(
+	struct wl_display *display,
+	struct zwp_text_input_v3 *text_input,
+	kl_input_mode_fn callback,
+	void *data)
+{
+	(void)display;
+	(void)text_input;
+	(void)callback;
+	(void)data;
+
+	/* Not on Linux. */
+	return NULL;
+}
+
+/* Not on Linux. */
+void
+kl_input_mode_destroy(
+	struct kl_input_mode *mode)
+{
+	(void)mode;
+
+	/* Nothing is done on Linux. */
 }
 
 /* Not on Linux. */

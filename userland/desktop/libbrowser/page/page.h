@@ -2027,6 +2027,7 @@ int page_text_units(const char *text, int lines, struct wb_units *units);
 
 /* An input method in an editing host (editing.c). */
 struct dom_element *page_editing_host(struct page *page);
+int page_process_key(struct page *page, const char *type);
 int page_editing_compose(struct page *page, const char *text, int begin, int cursor);
 int page_editing_delete(struct page *page, uint32_t before, uint32_t after);
 int page_editing_commit(struct page *page, const char *text);

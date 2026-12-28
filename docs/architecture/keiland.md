@@ -149,6 +149,36 @@ late: its answers are still awaited, and are forgotten only when it is gone.
 
 The object is told nothing more once its text input is destroyed.
 
+#### The caret in kana input
+
+While the value is 1 (kana), a caret that would be drawn as a bar is a block
+over the next character instead, so that the user sees before typing that kana
+will come.  The other values keep the bar.  The rules, which every program that
+draws its own caret follows:
+
+- The block is drawn only where a bar would be, with nothing composed and
+  nothing selected, and never in a field that takes no input method (a secret
+  or a plain one).
+- It covers what one press of the Right key moves over, as far as that
+  character is drawn; at the end of the text or of a line it is one full-width
+  character (1 em).  A character of no width keeps the bar.
+- It is filled with the caret's colour, and the character shows in it in the
+  ground's colour.  Its top and height are the bar's.
+
+libkeiland's field and text area draw it (rounded by 1.5 px), from
+`kl_window_text_mode`, and so do:
+
+- Text Editor: over the next character's cells (two at a line's end, two at
+  most over a tab), the character in the current line's ground; its blink
+  starts again when the mode changes.
+- The compositor's own fields, from the mode kept for its drawing: a title
+  bar's field in the ink, the character in the ink's opposite; App Home's
+  search, one full-width block after the text typed.
+- Terminal: the block cursor turns blue and covers the next character, two
+  cells where only blanks follow (one at the right edge).  It stays the
+  ordinary cursor while text is composed, something is selected or the search
+  bar takes the keys.
+
 **These extensions are not an application interface.** An application never
 binds them itself. libkeiland wraps every one of them, and the protocols are
 an internal implementation detail between libkeiland and the compositor: a
@@ -297,6 +327,23 @@ whole text; when it can no longer be had, the input's own cut text is
 reported (the Windows and Android backends keep no whole text). The widgets
 (`kl_ui`) take the whole text, and when the keyboard's focus leaves a widget
 while something is composed in it, they commit all of it there.
+
+### What the keys type
+
+`kl_window_text_mode` (`KL_VERSION` 132) reports what the keys type in the
+window's text input now: `KL_TEXT_MODE_DIRECT`, `_KANA` or `_COMPOSE`, the
+[input mode](#input-mode-of-a-text-input) the compositor told.  It is DIRECT
+while the text input is off, for a window without one and on a system that
+does not tell, so that no old value is seen after a field is left.  A change
+of the value while the text input is on, whether the compositor told it or the
+text input was turned on, queues one empty `KL_WINDOW_TEXT_PREEDIT` (none while
+a text is composed; its end draws again anyway).  So does the keyboard leaving
+the window while the mode was not DIRECT, so that the window draws its caret as
+a bar again.  A composed text that comes once the text input is off is
+dropped.  No new kind of input is added: every program already draws again for that one.  A program does not
+read the value at an input: it reads it once a pass of its loop, after taking
+the inputs and turning its text input on or off and before drawing, and draws
+again when it differs.  The widgets (`kl_ui`) read it as they draw.
 
 ### How composed text looks
 
@@ -1123,6 +1170,11 @@ Each instance is drawn by one of these:
 The renderer is not made without the pipelines of `display`, `shadow` and
 `tile`. A short way whose pipeline cannot be made is not taken, and its
 instances go to the long shader.
+
+An instance carries one rounded box for the clips around it: each corner is that
+of the clip that cuts the instance deepest there, so that rounded clips one inside
+another cut together. Neighbouring corners share an edge of the box; where their
+clips' edges differ, only the deeper corner is cut.
 
 A large rounded rectangle (4096 pixels or more) on whole pixels is staged in
 seven pieces, so that its middle and straight edges take the short way and

@@ -34,7 +34,7 @@ static void undo_compose(struct ja_core *core, const struct ja_undo_record *reco
 static void undo_prepend(struct ja_core *core, const struct ja_undo_record *record);
 static void undo_segment_kana(struct ja_core *core);
 static void undo_convert(struct ja_core *core, const struct ja_undo_record *record, struct ja_text *text, bool restored);
-static void undo_show(struct ja_segment *segment, const struct ja_undo_record *record, const struct ja_undo_segment *kept);
+static void undo_show(struct ja_core *core, const struct ja_text *text, struct ja_segment *segment, const struct ja_undo_record *record, const struct ja_undo_segment *kept);
 
 /*
  * Makes the room for the records; without memory no commit can be taken
@@ -595,7 +595,7 @@ undo_convert(
 		for (i = 0; i < record->segment_count; i++) {
 			kept = &record->segments[i];
 			ja_engine_fill_segment(core, text, i, kept->start, kept->end);
-			undo_show(&core->segments[i], record, kept);
+			undo_show(core, text, &core->segments[i], record, kept);
 		}
 	}
 
@@ -624,6 +624,8 @@ undo_convert(
  */
 static void
 undo_show(
+	struct ja_core *core,
+	const struct ja_text *text,
 	struct ja_segment *segment,
 	const struct ja_undo_record *record,
 	const struct ja_undo_segment *kept)
@@ -645,10 +647,10 @@ undo_show(
 		return;
 
 	/* What was shown is a candidate, in the place of the last one when the list is full. */
-	added = ja_segment_add_candidate(segment, shown, kept->shown_length);
+	added = ja_convert_add_candidate(core, text, segment, shown, kept->shown_length);
 	if (!added && segment->candidate_count != 0U) {
 		segment->candidate_count--;
-		(void)ja_segment_add_candidate(segment, shown, kept->shown_length);
+		(void)ja_convert_add_candidate(core, text, segment, shown, kept->shown_length);
 	}
 
 	/* Chooses it. */

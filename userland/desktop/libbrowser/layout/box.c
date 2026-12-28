@@ -1260,11 +1260,16 @@ layout_is_positioned(
 	return 0;
 }
 
-/* Tells whether a box is the containing block of the boxes out of the flow inside it: a positioned box or one with a transform. */
+/* Tells whether a box is the containing block of the boxes out of the flow inside it: a positioned box (an inline one too) or one with a transform. */
 int
 layout_contains_absolute(
 	const struct layout_box *box)
 {
+	/* An inline box that is positioned, or whose will-change names position. */
+	if (box->kind == LAYOUT_INLINE &&
+	    (box->style->position != CSS_POSITION_STATIC || (box->style->will_change_contains & CSS_WILL_CHANGE_ABSOLUTE) != 0))
+		return 1;
+
 	/* A block whose will-change names position contains them as if it were positioned. */
 	if (box->kind == LAYOUT_BLOCK && (box->style->will_change_contains & CSS_WILL_CHANGE_ABSOLUTE) != 0)
 		return 1;
@@ -1294,11 +1299,18 @@ box_containment_applies(
 	return display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX || display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
 }
 
-/* Tells whether a box is the containing block of the fixed boxes inside it: a block with a transform, a filter, layout or paint containment (css_style_contains_fixed). */
+/* Tells whether a box is the containing block of the fixed boxes inside it: a block with a transform, a filter, layout or paint containment (css_style_contains_fixed), an inline box with a filter. */
 int
 layout_contains_fixed(
 	const struct layout_box *box)
 {
+	/* Transforms and containment do not apply to an inline box: only a filter or a backdrop filter makes one. */
+	if (box->kind == LAYOUT_INLINE) {
+		if (box->style->filter_count != 0 || box->style->backdrop_filter_count != 0)
+			return 1;
+		return 0;
+	}
+
 	/* A block whose style makes one (the root's filter does not), containment only where it applies. */
 	return box->kind == LAYOUT_BLOCK && css_style_contains_fixed(box->style, box->parent == NULL, box_containment_applies(box));
 }
@@ -8550,6 +8562,30 @@ box_static_line(
 		/* A line left in its order keeps the right edge. */
 		pos = line->column_x + block->width;
 		end = 1;
+	}
+
+	/*
+	 * The margin, border and padding at the start of the inline boxes opened around it since that content come before it:
+	 * on the line, or on the next one when what follows them went there.
+	 */
+	for (index = found; inline_level && !after && end == rtl && index < block->line_count && index <= found + 1U; index++) {
+		for (at = 0; at < block->lines[index].fragment_count; at++) {
+			fragment = &block->lines[index].fragments[at];
+			if (fragment->edge != 1 || fragment->box->style->direction != block->style->direction || !box_static_within(child, fragment->box, block))
+				continue;
+
+			/* A box open around that content has its start edge on the next line only as each line repeats it. */
+			if (index != found && mine != NULL) {
+				opened = box_static_within(mine, fragment->box, block);
+				if (opened)
+					continue;
+			}
+			layout_inline_offset(fragment->box, block, &dx, &dy);
+			edge = block->lines[index].left + fragment->x - dx + (rtl ? 0 : fragment->width);
+			if (line != &block->lines[index] || (rtl ? edge < pos : edge > pos))
+				pos = edge;
+			line = &block->lines[index];
+		}
 	}
 
 	/* Across a horizontal line, down a vertical one and up a sideways one. */

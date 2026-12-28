@@ -39,6 +39,7 @@ static unsigned test_failed;
 
 static void test_check(int good, const char *name);
 static void test_kana(char *text, unsigned characters);
+static void test_block(void);
 static const struct test_call *test_focus(void);
 
 int
@@ -83,6 +84,8 @@ main(void)
 	home_draw_search(&test_server, NULL, 1.0f);
 	test_check(test_focus() == NULL && test_count == 2U, "home: the pill and the search only");
 
+	test_block();
+
 	printf("wayland-compose-home: %u checks, %u failures\n", test_checks, test_failed);
 	if (test_failed != 0U) {
 		printf("wayland-compose-home: FAIL\n");
@@ -90,6 +93,50 @@ main(void)
 	}
 	printf("wayland-compose-home: PASS\n");
 	return 0;
+}
+
+/* In kana input the search's cursor is a block after the text typed, the text staying where it was. */
+static void
+test_block(void)
+{
+	static struct kwl_ime ime;
+	const struct test_call *block;
+	unsigned index;
+
+	/* "ab" typed (20 pixels), kana: one 24 pixel character after it, where the composed text's cursor stands. */
+	test_server.ime = &ime;
+	ime.field_mode = KWL_IME_MODE_KANA;
+	test_server.home_query_length = 2U;
+	memcpy(test_server.home_query, "ab", 3U);
+	test_server.home_preedit[0] = '\0';
+	test_count = 0U;
+	home_draw_search(&test_server, NULL, 1.0f);
+	block = NULL;
+	for (index = 0U; index < test_count; index++) {
+		if (test_calls[index].solid && test_calls[index].height == 19)
+			block = &test_calls[index];
+	}
+	test_check(block != NULL && block->width == 24 && block->x == (1280 - 20) / 2 + 20 && block->y == KWL_GLASS_BAR + 44 + 28 - 17, "home: the block after the text");
+	test_check(test_count == 3U && test_calls[0].width == 20 + 24 + 44 && test_calls[1].x == (1280 - 20) / 2, "home: the pill covers it, the text stays");
+
+	/* Direct input, nothing typed, or a composed text: no block. */
+	ime.field_mode = KWL_IME_MODE_DIRECT;
+	test_count = 0U;
+	home_draw_search(&test_server, NULL, 1.0f);
+	test_check(test_count == 2U, "home: direct input draws no block");
+	ime.field_mode = KWL_IME_MODE_KANA;
+	kwl_home_field_input(&test_server, "\xe3\x81\x82", 3, 3, NULL, 0U);
+	test_count = 0U;
+	home_draw_search(&test_server, NULL, 1.0f);
+	for (index = 0U; index < test_count; index++)
+		test_check(!(test_calls[index].solid && test_calls[index].width == 24), "home: composing draws no block");
+	kwl_home_field_input(&test_server, "", 0, 0, NULL, 0U);
+	test_server.home_query_length = 0U;
+	test_server.home_query[0] = '\0';
+	test_count = 0U;
+	home_draw_search(&test_server, NULL, 1.0f);
+	test_check(test_count == 2U, "home: an empty search draws no block");
+	test_server.ime = NULL;
 }
 
 static void

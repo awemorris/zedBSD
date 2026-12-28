@@ -72,10 +72,6 @@
 #define LATTICE_KIND_ATTACHED	4U
 #define LATTICE_KIND_COUNTER	6U
 
-/* The fixed words for a number and a symbol. */
-#define LATTICE_WORD_NUMBER	2U
-#define LATTICE_WORD_SYMBOL	3U
-
 /* The most words one node of the trie is read for. */
 #define LATTICE_NODE_PAIRS_MAX	256U
 
@@ -179,6 +175,9 @@ struct lattice_entry {
 
 	/* A common noun of the user's own, which has no number of its own and no pairs in the table. */
 	uint8_t extra;
+
+	/* A word added from the user's choices that no word of the table or literal had. */
+	uint8_t user_word;
 };
 
 /*
@@ -296,6 +295,7 @@ static int32_t lattice_discount(const struct ja_lattice *lattice, const struct l
 static int32_t lattice_choice(const struct ja_lattice *lattice, const struct lattice_entry *word, const struct ja_user_entry *reading_choices, const struct ja_user_entry *left_choices);
 static int32_t lattice_rank(const struct ja_user_entry *choices, const char *surface, size_t length, int32_t full);
 static const struct ja_user_entry *lattice_left_choices(const struct ja_lattice *lattice, const struct lattice_entry *left, const char *reading, size_t length);
+static bool lattice_is_user_choice(const struct ja_lattice *lattice, const struct lattice_entry *left, const struct lattice_entry *entry);
 static const char *lattice_reading(const struct ja_lattice *lattice, size_t start, size_t end, size_t *length);
 static size_t lattice_units(const struct ja_lattice *lattice, size_t start, size_t end);
 static bool lattice_append(const struct ja_lattice *lattice, const struct lattice_entry *entry, bool flip, char *out, size_t size, size_t *length);
@@ -354,6 +354,32 @@ ja_lattice_free(
 {
 	/* The one allocation holds everything. */
 	free(lattice);
+}
+
+/*
+ * Zeroes all working memory of a lattice while keeping its open table
+ * reference and cached noun cost, so text from one field does not remain.
+ */
+void
+ja_lattice_clear(
+	struct ja_lattice *lattice)
+{
+	const struct ja_model *model;
+	uint32_t noun_cost;
+	bool noun_cost_found;
+
+	/* Nothing to clear without a lattice. */
+	if (lattice == NULL)
+		return;
+
+	/* Preserves the table reference and cached noun cost while wiping all working fields. */
+	model = lattice->model;
+	noun_cost = lattice->noun_cost;
+	noun_cost_found = lattice->noun_cost_found;
+	memset(lattice, 0, sizeof(*lattice));
+	lattice->model = model;
+	lattice->noun_cost = noun_cost;
+	lattice->noun_cost_found = noun_cost_found;
 }
 
 /*
@@ -424,10 +450,9 @@ ja_lattice_split(
 
 		if (mark) {
 			/* The marks stand for themselves, and the next piece begins a sentence. */
+			memset(&spans[*count], 0, sizeof(spans[*count]));
 			spans[*count].start = piece;
 			spans[*count].end = stop;
-			spans[*count].first_lexeme = 0;
-			spans[*count].last_lexeme = 0;
 			(*count)++;
 			before = NULL;
 		} else {
@@ -564,6 +589,7 @@ ja_lattice_describe(
 	words->content_bytes = (uint8_t)length;
 	words->content_units = (uint8_t)(segment->end - segment->start);
 	words->content_known = false;
+	words->user_choice = false;
 
 	/* A range that ends with a mark ends the sentence. */
 	code = lattice_unit_code(text, segment->end - 1U);
@@ -616,12 +642,59 @@ ja_lattice_describe(
 	}
 
 	if (same_type && type == LATTICE_DIGITS) {
-		words->last_lexeme = LATTICE_WORD_NUMBER;
+		words->last_lexeme = JA_MODEL_WORD_NUMBER;
 		words->content_known = true;
 	} else if (same_type && type == LATTICE_OTHER) {
-		words->last_lexeme = LATTICE_WORD_SYMBOL;
+		words->last_lexeme = JA_MODEL_WORD_SYMBOL;
 		words->content_known = true;
 	}
+}
+
+/*
+ * Tells whether a code point is one of the sentence-ending marks in the
+ * table's lattice.
+ */
+bool
+ja_lattice_is_mark(
+	uint32_t code)
+{
+	/* The marks that end a sentence: 、 。 ， ． ！ ？ ! ? */
+	switch (code) {
+	case 0x3001U:
+	case 0x3002U:
+	case 0xff0cU:
+	case 0xff0eU:
+	case 0xff01U:
+	case 0xff1fU:
+	case '!':
+	case '?':
+		return true;
+	default:
+		break;
+	}
+
+	/* Not a sentence-ending mark. */
+	return false;
+}
+
+/*
+ * Tells whether a code point is an ASCII or full-width digit in the
+ * table's lattice.
+ */
+bool
+ja_lattice_is_digit(
+	uint32_t code)
+{
+	/* Narrow ASCII digits. */
+	if (code >= '0' && code <= '9')
+		return true;
+
+	/* Full-width digits. */
+	if (code >= LATTICE_FULL_ZERO && code <= LATTICE_FULL_NINE)
+		return true;
+
+	/* Not a digit. */
+	return false;
 }
 
 /*
@@ -649,6 +722,9 @@ static enum lattice_type
 lattice_type_of(
 	uint32_t code)
 {
+	bool is_digit;
+	bool is_mark;
+
 	/* The kana words are made of. */
 	if (code >= LATTICE_KANA_FIRST && code <= LATTICE_KANA_LAST)
 		return LATTICE_KANA;
@@ -656,25 +732,14 @@ lattice_type_of(
 		return LATTICE_KANA;
 
 	/* The digits, narrow and full width. */
-	if (code >= '0' && code <= '9')
-		return LATTICE_DIGITS;
-	if (code >= LATTICE_FULL_ZERO && code <= LATTICE_FULL_NINE)
+	is_digit = ja_lattice_is_digit(code);
+	if (is_digit)
 		return LATTICE_DIGITS;
 
-	/* The marks that end a sentence: 、 。 ， ． ！ ？ ! ? */
-	switch (code) {
-	case 0x3001U:
-	case 0x3002U:
-	case 0xff0cU:
-	case 0xff0eU:
-	case 0xff01U:
-	case 0xff1fU:
-	case '!':
-	case '?':
+	/* The marks that end a sentence. */
+	is_mark = ja_lattice_is_mark(code);
+	if (is_mark)
 		return LATTICE_MARK;
-	default:
-		break;
-	}
 
 	/* Any other character. */
 	return LATTICE_OTHER;
@@ -911,9 +976,9 @@ lattice_literal_word(
 	uint32_t kind;
 
 	/* The table's numbers for a number and a symbol are fixed. */
-	lexeme = LATTICE_WORD_SYMBOL;
+	lexeme = JA_MODEL_WORD_SYMBOL;
 	if (lattice->token_type[position] == LATTICE_DIGITS)
-		lexeme = LATTICE_WORD_NUMBER;
+		lexeme = JA_MODEL_WORD_NUMBER;
 
 	word = lattice_new_word(lattice, position, position + 1U);
 	word_class = ja_model_lexeme_class(lattice->model, lexeme);
@@ -1145,13 +1210,14 @@ lattice_extra_word(
 	word->entry.surface = surface;
 	word->entry.surface_length = (uint16_t)length;
 	word->entry.form = JA_MODEL_TEXT;
+	word->entry.user_word = 1;
 
 	/* Only a single token of digits or of other characters is a number or a symbol. */
 	type = (enum lattice_type)lattice->token_type[position];
 	if (end == position + 1U && type != LATTICE_KANA) {
-		lexeme = LATTICE_WORD_SYMBOL;
+		lexeme = JA_MODEL_WORD_SYMBOL;
 		if (type == LATTICE_DIGITS)
-			lexeme = LATTICE_WORD_NUMBER;
+			lexeme = JA_MODEL_WORD_NUMBER;
 
 		word_class = ja_model_lexeme_class(lattice->model, lexeme);
 		word->word_cost = ja_model_lexeme_cost(lattice->model, lexeme);
@@ -1894,6 +1960,64 @@ lattice_left_choices(
 }
 
 /*
+ * Tells whether a kept word matches the newest user choice for its left word
+ * and reading, or the newest user choice for its reading alone when it is a
+ * user-only word absent from the table.
+ */
+static bool
+lattice_is_user_choice(
+	const struct ja_lattice *lattice,
+	const struct lattice_entry *left,
+	const struct lattice_entry *entry)
+{
+	const struct ja_user_entry *reading_choices;
+	const struct ja_user_entry *left_choices;
+	const char *reading;
+	char written[IME_CANDIDATE_MAX];
+	size_t reading_length;
+	size_t written_length;
+	size_t choice_length;
+	bool fits;
+	bool same;
+
+	/* Without choices or for an unknown word, no user choice mark applies. */
+	if (lattice->chosen == NULL || entry->kind == LATTICE_KIND_UNKNOWN)
+		return false;
+
+	/* A left-keyed entry is only stored alongside the reading's entry. */
+	reading_choices = lattice_reading_choices(lattice, entry);
+	if (reading_choices == NULL)
+		return false;
+
+	/* Renders the word's surface for comparison with the newest choices. */
+	written_length = 0;
+	fits = lattice_append(lattice, entry, false, written, sizeof(written), &written_length);
+	if (!fits)
+		return false;
+
+	/* Matches the newest candidate keyed with the word before and the reading. */
+	reading = lattice_reading(lattice, entry->start, entry->end, &reading_length);
+	left_choices = lattice_left_choices(lattice, left, reading, reading_length);
+	if (left_choices != NULL && left_choices->candidate_count != 0U) {
+		choice_length = strlen(left_choices->candidates[0]);
+		same = ja_bytes_equal(left_choices->candidates[0], choice_length, written, written_length);
+		if (same)
+			return true;
+	}
+
+	/* Matches the newest reading-only candidate only for a user-only word absent from the table. */
+	if (entry->user_word != 0U && reading_choices->candidate_count != 0U) {
+		choice_length = strlen(reading_choices->candidates[0]);
+		same = ja_bytes_equal(reading_choices->candidates[0], choice_length, written, written_length);
+		if (same)
+			return true;
+	}
+
+	/* Neither newest user choice matched. */
+	return false;
+}
+
+/*
  * Gives the reading of the tokens from start to end as the composition has
  * it.
  */
@@ -2143,6 +2267,8 @@ lattice_clauses(
 	bool noun;
 	bool all_noun;
 	bool join;
+	bool user_choice;
+	bool word_choice;
 
 	words = lattice_best_path(lattice);
 	if (words == 0U)
@@ -2154,6 +2280,7 @@ lattice_clauses(
 	chars = lattice_chars(lattice, first);
 	all_noun = ja_model_class_is_noun(lattice->model, first->word_class);
 	previous_kind = ja_model_class_kind(lattice->model, first->word_class);
+	user_choice = lattice_is_user_choice(lattice, &lattice->entries[first->back], first);
 
 	/* Takes each further word, from the left, into the clause or a new one. */
 	for (at = words - 1U; at > 0U; at--) {
@@ -2161,6 +2288,7 @@ lattice_clauses(
 		kind = ja_model_class_kind(lattice->model, entry->word_class);
 		noun = ja_model_class_is_noun(lattice->model, entry->word_class);
 		more = lattice_chars(lattice, entry);
+		word_choice = lattice_is_user_choice(lattice, &lattice->entries[entry->back], entry);
 
 		join = false;
 		if (kind == LATTICE_KIND_SUFFIX || kind == LATTICE_KIND_ATTACHED || kind == LATTICE_KIND_COUNTER) {
@@ -2182,16 +2310,21 @@ lattice_clauses(
 			chars += more;
 			if (!noun)
 				all_noun = false;
+			if (word_choice)
+				user_choice = true;
 		} else {
 			/* The clause is complete. */
+			memset(&spans[count], 0, sizeof(spans[count]));
 			spans[count].start = lattice->token_unit[first->start];
 			spans[count].end = lattice->token_unit[last->end];
 			spans[count].first_lexeme = first->lexeme;
 			spans[count].last_lexeme = last->lexeme;
+			spans[count].user_choice = user_choice;
 			count++;
 			first = entry;
 			chars = more;
 			all_noun = noun;
+			user_choice = word_choice;
 		}
 
 		last = entry;
@@ -2199,10 +2332,12 @@ lattice_clauses(
 	}
 
 	/* The last clause. */
+	memset(&spans[count], 0, sizeof(spans[count]));
 	spans[count].start = lattice->token_unit[first->start];
 	spans[count].end = lattice->token_unit[last->end];
 	spans[count].first_lexeme = first->lexeme;
 	spans[count].last_lexeme = last->lexeme;
+	spans[count].user_choice = user_choice;
 	count++;
 
 	/* The clauses so far. */
@@ -2453,6 +2588,7 @@ lattice_text(
 	struct ja_candidate_words *words)
 {
 	const struct lattice_entry *entry;
+	const struct lattice_entry *previous;
 	size_t length;
 	size_t word_start;
 	size_t content_bytes;
@@ -2463,8 +2599,11 @@ lattice_text(
 	bool content;
 	bool known;
 	bool content_known;
+	bool chosen_any;
+	bool content_chosen;
+	bool word_choice;
 
-	/* The links run from the leftmost word to the rightmost. */
+	/* The links run from the leftmost word to the rightmost, after the root word. */
 	length = 0;
 	word_start = 0;
 	content_bytes = 0;
@@ -2472,6 +2611,9 @@ lattice_text(
 	content = false;
 	known = false;
 	content_known = false;
+	chosen_any = false;
+	content_chosen = false;
+	previous = &lattice->entries[0];
 	words->last_lexeme = 0;
 	at = link;
 	while (at != LATTICE_NONE) {
@@ -2485,6 +2627,11 @@ lattice_text(
 		if (entry->kind != LATTICE_KIND_UNKNOWN)
 			known = true;
 
+		/* Notes whether this word matches a newest user choice after the preceding word. */
+		word_choice = lattice_is_user_choice(lattice, previous, entry);
+		if (word_choice)
+			chosen_any = true;
+
 		/* The content runs to the last word that is not attached. */
 		kind = ja_model_class_kind(lattice->model, entry->word_class);
 		if (kind != LATTICE_KIND_ATTACHED) {
@@ -2492,9 +2639,11 @@ lattice_text(
 			content_bytes = length;
 			content_units = lattice_units(lattice, 0, entry->end);
 			content_known = known;
+			content_chosen = chosen_any;
 		}
 
 		words->last_lexeme = entry->lexeme;
+		previous = entry;
 		at = lattice->links[at].next;
 	}
 
@@ -2505,12 +2654,14 @@ lattice_text(
 		content_bytes = length;
 		content_units = lattice_units(lattice, 0, lattice->token_count);
 		content_known = true;
+		content_chosen = chosen_any;
 	}
 
 	words->last_start = (uint8_t)word_start;
 	words->content_bytes = (uint8_t)content_bytes;
 	words->content_units = (uint8_t)content_units;
 	words->content_known = content_known;
+	words->user_choice = content_chosen;
 
 	/* Succeeded: the text of the way and its words. */
 	return true;

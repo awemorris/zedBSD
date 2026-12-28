@@ -612,9 +612,9 @@ struct terminal_render_range {
  * A row of the view as it was last drawn: the frame (row_frame) it was in,
  * where its vertices start and how many, and what they depend on besides
  * its cells: its place, the cursor's column on it (-1 for none), whether
- * the whole screen's selection covers it, and the columns of the
- * pointer's range on it (from past to for none).  valid is clear for a
- * row not kept.
+ * that cursor is the block of kana input, whether the whole screen's
+ * selection covers it, and the columns of the pointer's range on it (from
+ * past to for none).  valid is clear for a row not kept.
  */
 struct terminal_render_row {
 	int valid;
@@ -623,6 +623,7 @@ struct terminal_render_row {
 	size_t count;
 	float y;
 	long cursor;
+	int kana;
 	int selected;
 	unsigned long range_from;
 	unsigned long range_to;
@@ -759,6 +760,12 @@ struct terminal_window {
 	int32_t preedit_begin;
 	int32_t preedit_end;
 	int preedit_changed;
+
+	/*
+	 * Whether the keys type kana (kl_window_text_mode, read once a round):
+	 * the cursor is then a blue block over the next character.
+	 */
+	int kana;
 
 	/*
 	 * Whether the active connection reads a secret (run.c tells the text

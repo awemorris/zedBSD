@@ -1109,7 +1109,7 @@ form_reset_control(
 	if (!form_html(element, DOM_TAG_INPUT) && !form_html(element, DOM_TAG_TEXTAREA))
 		return 0;
 
-	/* The value follows the attribute (or a textarea's text) again; what an input method was composing goes. */
+	/* The value follows the attribute (or a textarea's text) again. */
 	control = element->control;
 	if (control != NULL) {
 		/* The value as it is, to tell whether the default is another one. */
@@ -1126,11 +1126,6 @@ form_reset_control(
 		control->user_edited = 0;
 		wb_units_clear(&control->value);
 		control->checked_dirty = 0;
-		if (control->preedit.length != 0)
-			element->node.document->compose_session++;
-		wb_units_clear(&control->preedit);
-		control->preedit_cursor = 0;
-		control->preedit_begin = 0;
 		wb_units_init(&value);
 		status = dom_control_value(element, &value);
 		if (status == 0)
@@ -1146,6 +1141,12 @@ form_reset_control(
 		/* A reset to the same value keeps the undo of the edits before, and leaves the next edit joined to them as before. */
 		if (differs) {
 			control->text_serial++;
+
+			/* Another value ends what an input method was composing, which the input method must drop too. */
+			if (control->compose_length != 0) {
+				element->node.document->compose_session++;
+				control->compose_length = 0;
+			}
 		} else {
 			control->undo_open = undo_open;
 		}

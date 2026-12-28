@@ -74,7 +74,6 @@ static const uint16_t editing_empty[1] = { 0 };
 
 static int editing_takes(struct page *page, const struct dom_element *host);
 static int editing_reachable(struct page *page, const struct dom_element *host);
-static int editing_key(struct page *page, const char *type);
 static int editing_compose(struct page *page, struct dom_element *host, const struct wb_units *composed, size_t begin, size_t cursor);
 static int editing_update(struct page *page, struct dom_element *host, const struct wb_units *composed, int first, size_t begin, size_t cursor);
 static int editing_select(struct page *page, struct dom_element *host);
@@ -209,11 +208,11 @@ page_editing_compose(
 		wb_units_release(&composed);
 		return error;
 	}
-	error = editing_key(page, "keydown");
+	error = page_process_key(page, "keydown");
 	if (error == 0)
 		error = editing_compose(page, host, &composed, from, to);
 	if (error == 0)
-		error = editing_key(page, "keyup");
+		error = page_process_key(page, "keyup");
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
 	wb_units_release(&composed);
 	if (error != 0)
@@ -287,11 +286,11 @@ page_editing_commit(
 		wb_units_release(&committed);
 		return error;
 	}
-	error = editing_key(page, "keydown");
+	error = page_process_key(page, "keydown");
 	if (error == 0)
 		error = editing_commit(page, host, &committed);
 	if (error == 0)
-		error = editing_key(page, "keyup");
+		error = page_process_key(page, "keyup");
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
 	wb_units_release(&committed);
 	if (error != 0)
@@ -1266,6 +1265,32 @@ page_editing_exec_insert_html(
 	return 0;
 }
 
+/*
+ * Fires the keydown or keyup of the key named "Process", of keyCode 229, which
+ * an input method's composition and commit are told between: it types nothing
+ * of its own, and what a listener does to it is not looked at.
+ */
+int
+page_process_key(
+	struct page *page,
+	const char *type)
+{
+	struct bind_key key;
+	int canceled;
+	int error;
+
+	/* The key that types nothing of its own. */
+	memset(&key, 0, sizeof(key));
+	key.key = "Process";
+	key.code = "";
+	error = page_key_event(page, type, &key, &canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard of the key. */
+	return 0;
+}
+
 /* Tells whether the input method's text still goes to a host after the page's listeners ran: it is shown, editable and has the focus. */
 static int
 editing_takes(
@@ -1684,28 +1709,6 @@ editing_paint_text(
 		return error;
 
 	/* Succeeded: the part is highlighted. */
-	return 0;
-}
-
-/* Tells the page of the key an input method takes (keydown or keyup of keyCode 229), at what has the keys now. */
-static int
-editing_key(
-	struct page *page,
-	const char *type)
-{
-	struct bind_key key;
-	int canceled;
-	int error;
-
-	/* The key named "Process", which types nothing of its own. */
-	memset(&key, 0, sizeof(key));
-	key.key = "Process";
-	key.code = "";
-	error = page_key_event(page, type, &key, &canceled);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the page heard of the key. */
 	return 0;
 }
 

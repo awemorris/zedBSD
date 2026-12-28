@@ -87,7 +87,9 @@ What works is what the standard protocols carry:
   Vulkan.
 - The clipboard, drag and drop, and the primary selection (`wl_data_device_manager`,
   `zwp_primary_selection_device_manager_v1`).
-- Text input (`zwp_text_input_v3`) and tablets (`zwp_tablet_manager_v2`).
+- Text input (`zwp_text_input_v3`) and tablets (`zwp_tablet_manager_v2`).  What the keys
+  type (`kl_window_text_mode`) is told only by a Keiland extension, so it answers direct
+  here (and on Windows and Android) and the caret stays a bar.
 - Sound (below).
 
 The security keys (`kl_security_key_*`) are not stubbed on Linux: libkeiland has the
