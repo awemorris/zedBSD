@@ -1148,7 +1148,9 @@ frame_iframe_inserted(
 	 * it away, or put another in its place, which is left alone.
 	 */
 	written = bind_frame_child(&element->node);
-	if (written != NULL && (shown == NULL || written == shown))
+	if (written != NULL &&
+	    (shown == NULL ||
+	     written == shown))
 		written->stream_ended = 0;
 
 	/* Succeeded: the blank document's load was told. */
@@ -1525,7 +1527,9 @@ frame_load_scan(
 			nested = child->host;
 			if (nested != NULL) {
 				/* A script closed the stream of a written document whose load its element has not heard. */
-				if (!starts && nested->stream_ended == 1 && element->child_loaded_epoch == element->child_epoch) {
+				if (!starts &&
+				    nested->stream_ended == 1 &&
+				    element->child_loaded_epoch == element->child_epoch) {
 					error = frame_load_stream_queue(page, element, nested);
 					if (error != 0)
 						return error;

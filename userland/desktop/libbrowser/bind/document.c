@@ -1464,7 +1464,9 @@ document_load_drop(
 	}
 
 	/* Nothing is to replace the document that is shown: its own load goes on. */
-	if (same && element->child_loaded_epoch == element->child_epoch && !reopened)
+	if (same &&
+	    element->child_loaded_epoch == element->child_epoch &&
+	    !reopened)
 		return;
 
 	/*
@@ -1537,7 +1539,10 @@ document_stream_finish(
 	 * A frame's written document whose completion nothing else brings has its load made by the next scan of the
 	 * page's frames.  A load of the document's own under way, or of the blank one the element has not heard, brings it.
 	 */
-	if (window->owned && !window->detached && !window->parser_aborted && window->frame != NULL) {
+	if (window->owned &&
+	    !window->detached &&
+	    !window->parser_aborted &&
+	    window->frame != NULL) {
 		element = window->frame;
 
 		/* The document's own load, or the one its element waits for, would fire it. */
