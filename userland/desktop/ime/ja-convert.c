@@ -53,7 +53,6 @@ static bool convert_code_is_symbol(uint32_t code);
 static uint32_t convert_code_lexeme(uint32_t code);
 static uint32_t convert_unit_code(const struct ja_text *text, size_t unit);
 static bool convert_unit_is_mark(const struct ja_text *text, size_t unit);
-static bool convert_range_all_marks(const struct ja_text *text, size_t start, size_t end);
 static bool convert_range_has_mark(const struct ja_text *text, size_t start, size_t end);
 static uint32_t convert_last_code(const char *text, size_t length);
 static bool convert_has_unique_choice(const struct ja_span *dict_spans, size_t o_from, size_t o_to, const struct ja_span *table_spans, size_t n_from, size_t n_to);
@@ -335,7 +334,7 @@ ja_convert_choose_spans(
 		range_end = o_end;
 
 		/* A span made solely of sentence-ending marks stays on the dictionary path. */
-		range_marks = convert_range_all_marks(text, range_start, range_end);
+		range_marks = ja_convert_range_all_marks(text, range_start, range_end);
 		if (o_to - o_from == 1U && n_to - n_from == 1U && range_marks) {
 			/* Stops when the caller's span array has no room left. */
 			if (out_count >= max) {
@@ -413,7 +412,7 @@ ja_convert_choose_spans(
 				chosen.first_lexeme = 0;
 				chosen.last_lexeme = 0;
 				chosen.user_choice = false;
-				span_marks = convert_range_all_marks(text, chosen.start, chosen.end);
+				span_marks = ja_convert_range_all_marks(text, chosen.start, chosen.end);
 				if (span_marks) {
 					chosen.source = JA_SPAN_DICTIONARY;
 				} else {
@@ -432,7 +431,7 @@ ja_convert_choose_spans(
 
 				chosen = table_spans[j];
 				chosen.everyday = false;
-				span_marks = convert_range_all_marks(text, chosen.start, chosen.end);
+				span_marks = ja_convert_range_all_marks(text, chosen.start, chosen.end);
 				if (span_marks) {
 					chosen.first_lexeme = 0;
 					chosen.last_lexeme = 0;
@@ -458,7 +457,7 @@ ja_convert_choose_spans(
 		spans[out_count - 1U].last_lexeme = 0;
 		spans[out_count - 1U].everyday = false;
 		spans[out_count - 1U].user_choice = false;
-		span_marks = convert_range_all_marks(text, spans[out_count - 1U].start, spans[out_count - 1U].end);
+		span_marks = ja_convert_range_all_marks(text, spans[out_count - 1U].start, spans[out_count - 1U].end);
 		if (span_marks) {
 			spans[out_count - 1U].source = JA_SPAN_DICTIONARY;
 		} else {
@@ -854,7 +853,7 @@ ja_convert_span_source(
 		return JA_SPAN_DICTIONARY;
 
 	/* A span made solely of sentence-ending marks uses the dictionary path. */
-	all_marks = convert_range_all_marks(text, start, end);
+	all_marks = ja_convert_range_all_marks(text, start, end);
 	if (all_marks)
 		return JA_SPAN_DICTIONARY;
 
@@ -1152,6 +1151,34 @@ ja_convert_text_lexeme(
 }
 
 /*
+ * Tells whether every unit in [start, end) is a sentence-ending mark in the
+ * table's lattice.
+ */
+bool
+ja_convert_range_all_marks(
+	const struct ja_text *text,
+	size_t start,
+	size_t end)
+{
+	size_t unit;
+	bool is_mark;
+
+	/* An empty range or one past the composition has no marks. */
+	if (start >= end || end > text->unit_count)
+		return false;
+
+	/* Checks each unit in the range. */
+	for (unit = start; unit < end; unit++) {
+		is_mark = convert_unit_is_mark(text, unit);
+		if (!is_mark)
+			return false;
+	}
+
+	/* Succeeded: every unit in the range is a sentence-ending mark. */
+	return true;
+}
+
+/*
  * Tells whether a non-mark, non-digit code point is a symbol or a letter of
  * another script rather than Japanese kana or kanji.
  */
@@ -1260,33 +1287,6 @@ convert_unit_is_mark(
 
 	/* Not a sentence-ending mark. */
 	return false;
-}
-
-/*
- * Tells whether every unit in [start, end) is a sentence-ending mark.
- */
-static bool
-convert_range_all_marks(
-	const struct ja_text *text,
-	size_t start,
-	size_t end)
-{
-	size_t unit;
-	bool is_mark;
-
-	/* An empty range has no marks. */
-	if (start >= end)
-		return false;
-
-	/* Checks each unit in the range. */
-	for (unit = start; unit < end; unit++) {
-		is_mark = convert_unit_is_mark(text, unit);
-		if (!is_mark)
-			return false;
-	}
-
-	/* Every unit in the range is a sentence-ending mark. */
-	return true;
 }
 
 /*
