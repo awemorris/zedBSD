@@ -76,15 +76,14 @@ has the root port.
 Something holds the card's reset line low.
 .TP
 .B mp1-pcie: no link: no reference clock
-The root port does not leave its reset, as it does once its 100 MHz clock
-runs.
+The root port's 100 MHz clock does not run.
 .TP
 .B mp1-pcie: no link: the reference clock runs, but no card is detected
 Nothing answers at the other end of the lanes: no card, a card without power,
 or lanes that are not crossed.
 .TP
 .B mp1-pcie: no link: a card is detected, but the training stops at state %02x
-The furthest state of the hard block's training within a tenth of a second.
+The highest state the hard block's training reached since its last reset.
 .TP
 .B mp1-pcie: no root port (id %08x)
 The control registers did not identify the root port.

@@ -531,7 +531,7 @@ model_read(
 	}
 	if (at >= csr_window && at < csr_window + CSR_MAP) {
 		csr_accesses++;
-		if (!link_seen && (sysregs_state & 0x400U) == 0U)
+		if (!link_seen)
 			violation("a control register read before the link showed up");
 		if (width != 4U)
 			violation("a control register read that is not 32 bits");
@@ -1282,7 +1282,7 @@ no_link_with(
 	error = init_board();
 	check(error == ENODEV, "a link that stays down reports ENODEV");
 	check(logged(text) == 1U && log_lines == 1U, "one line says why");
-	check(ecam_accesses == 0 && bar_accesses == 0, "neither the configuration space nor the window is touched");
+	check(csr_accesses == 0 && ecam_accesses == 0 && bar_accesses == 0, "nothing of the root port is touched");
 	check(maps == unmaps, "every mapping was given back");
 }
 
@@ -1291,7 +1291,6 @@ scenario_no_link_reset(
 	void)
 {
 	no_link_with(0x100U, "mp1-pcie: no link: PERST# is held low");
-	check(csr_accesses == 0, "the control registers are not touched");
 }
 
 static void
@@ -1299,23 +1298,20 @@ scenario_no_link_clock(
 	void)
 {
 	no_link_with(0x300U, "mp1-pcie: no link: no reference clock");
-	check(csr_accesses == 0, "the control registers are not touched");
 }
 
 static void
 scenario_no_link_card(
 	void)
 {
-	csr.link_status = 1U << 1;
-	no_link_with(0x700U, "mp1-pcie: no link: the reference clock runs, but no card is detected");
+	no_link_with(0x700U | (1U << 11), "mp1-pcie: no link: the reference clock runs, but no card is detected");
 }
 
 static void
 scenario_no_link_training(
 	void)
 {
-	csr.link_status = 4U << 1;
-	no_link_with(0x700U, "mp1-pcie: no link: a card is detected, but the training stops at state 04");
+	no_link_with(0x700U | (4U << 11), "mp1-pcie: no link: a card is detected, but the training stops at state 04");
 }
 
 static void
