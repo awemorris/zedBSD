@@ -18,6 +18,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+/*
+ * The most bytes one Host block takes: every string field at its full size,
+ * and the keywords, indents and numbers around them (about 100 bytes).
+ */
+#define RDP_HOST_BLOCK_MAX	(sizeof(struct rdp_host_entry) + 256U)
+
 static int eq_ci(const char *a, const char *b);
 static void trim_span(const char *line, size_t len, const char **start, const char **end);
 static void copy_field(char *dst, size_t dst_sz, const char *src, size_t src_len);
@@ -156,7 +162,8 @@ rdp_hosts_format(
 	unsigned i;
 	int n;
 	const struct rdp_host_entry *e;
-	if (list == NULL || out == NULL || out_size == NULL)
+	if (list == NULL || out == NULL || out_size == NULL ||
+	    list->count > RDP_HOSTS_MAX)
 		return EINVAL;
 	cap = 4096U;
 	buf = (char *)malloc(cap);
@@ -168,7 +175,9 @@ rdp_hosts_format(
 	/* Appends each Host block with its non-default settings. */
 	for (i = 0U; i < list->count; i++) {
 		e = &list->entries[i];
-		if (len + 512U >= cap) {
+
+		/* Makes room for the largest block, so that none is cut short. */
+		if (cap - len < RDP_HOST_BLOCK_MAX) {
 			char *grown;
 			cap *= 2U;
 			grown = (char *)realloc(buf, cap);
