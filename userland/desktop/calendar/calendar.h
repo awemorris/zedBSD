@@ -49,8 +49,9 @@ enum cal_list {
  * One event or memo kept (store.c): whether it is a memo kept on a day,
  * its UID, its calendar (an event's), its day, whether it lasts the whole
  * day, its start and end (minutes of the day, for one with times), its
- * title, and a memo's words (allocated by the store, NULL for an event).
- * The store alone sets the last one, the name of its file in its folder.
+ * title, and its words: a memo's, or an event's DESCRIPTION (NULL or empty
+ * for none).  A kept item's words are the store's own copy.  The store
+ * alone sets the last field, the name of its file in its folder.
  */
 struct cal_item {
 	int memo;

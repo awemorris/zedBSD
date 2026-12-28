@@ -154,8 +154,8 @@ test_find(
 
 /*
  * Saves an item under a title, a calendar and times (minutes of the day; -1
- * keeps its own), as the editor does: an end before the start is the start.
- * Returns the store's answer.
+ * keeps its own), as the editor does: its words as they are kept, an end
+ * before the start is the start.  Returns the store's answer.
  */
 static int
 test_change(
@@ -174,7 +174,6 @@ test_change(
 	if (index < 0 || (size_t)index >= count)
 		return -1;
 	item = items[index];
-	item.text = NULL;
 	item.list = list;
 	(void)snprintf(item.title, sizeof(item.title), "%s", title);
 	if (start >= 0)

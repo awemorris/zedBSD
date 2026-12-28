@@ -128,7 +128,6 @@ static void store_parse_line(char *line, struct cal_item *item, int *inside, int
 static int store_parse_time(const char *name, const char *value, struct cal_date *date, int *minute, int *all_day);
 static int store_write(const struct cal_item *item);
 static int store_read(const char *path, char *text, size_t *length);
-static int store_holds_words(const struct cal_item *item);
 static void store_compare(const struct cal_item *old, const struct cal_item *made, struct store_change *change);
 static int store_rewrite(const struct cal_item *old, const struct cal_item *made, const struct store_change *change, const char *from, const char *to);
 static int store_remove(const struct cal_item *item, const char *path);
@@ -148,6 +147,8 @@ static int store_copy(char *out, size_t *at, const char *from, size_t length);
 static size_t store_put(char *text, size_t at, size_t size, const char *line);
 static size_t store_put_escaped(char *text, size_t at, size_t size, const char *name, const char *value);
 static void store_unescape(char *value);
+static int store_words_copy(const char *words, char **copy);
+static int store_reserve(void);
 static int store_append(const struct cal_item *item);
 static void store_free_item(struct cal_item *item);
 static void store_path(const struct cal_item *item, char *path, size_t size);
@@ -240,7 +241,10 @@ cal_items(
 /*
  * Keeps an event: a new one (index -1) gets a UID and is added, an old
  * one is written again (moved to its calendar's folder when its calendar
- * changed).  *kept is its index.  Returns 0 or an errno value.
+ * changed).  item->text is the event's DESCRIPTION (NULL or empty for
+ * none; it may be the kept item's own), copied before anything is written;
+ * a memo's words stay as kept.  *kept is its index.  Returns 0 or an errno
+ * value; on an error the file and the kept item are as they were.
  */
 int
 cal_store_save_event(
@@ -254,7 +258,7 @@ cal_store_save_event(
 	struct stat found;
 	char old_path[STORE_PATH_MAX];
 	char new_path[STORE_PATH_MAX];
-	char *text;
+	char *words;
 	int moved;
 	int status;
 	int error;
@@ -262,20 +266,33 @@ cal_store_save_event(
 	/* The index asked about, until the event is kept. */
 	*kept = index;
 
-	/* A new event: a UID, then added and written. */
+	/* A new event: its words and its place made first (a failure after the file is written would keep it twice), then written and added. */
 	if (index < 0) {
 		made = *item;
 		made.memo = 0;
-		made.text = NULL;
+		error = store_words_copy(item->text, &words);
+		if (error != 0)
+			return error;
+		made.text = words;
+		error = store_reserve();
+		if (error != 0) {
+			free(words);
+			return error;
+		}
+
+		/* Its UID and its file's name. */
 		store_serial++;
 		(void)snprintf(made.uid, sizeof(made.uid), "%lld-%lu-%ld@keiland", (long long)time(NULL), store_serial, (long)getpid());
 		(void)snprintf(made.file, sizeof(made.file), "%s.ics", made.uid);
 		error = store_write(&made);
-		if (error != 0)
+		if (error != 0) {
+			free(words);
 			return error;
-		error = store_append(&made);
-		if (error != 0)
-			return error;
+		}
+
+		/* Succeeded: the event is kept, with its words. */
+		store_items[store_count] = made;
+		store_count++;
 		*kept = (long)store_count - 1L;
 		return 0;
 	}
@@ -286,13 +303,21 @@ cal_store_save_event(
 	old = &store_items[index];
 	store_path(old, old_path, sizeof(old_path));
 
-	/* Its new fields (its UID, memo's words and file stay). */
-	text = old->text;
+	/* Its new fields (its UID and file stay; a memo's words too). */
 	made = *item;
 	(void)snprintf(made.uid, sizeof(made.uid), "%s", old->uid);
 	made.memo = old->memo;
-	made.text = text;
 	(void)snprintf(made.file, sizeof(made.file), "%s", old->file);
+
+	/* An event's words are copied before anything is written: they may be the kept ones. */
+	words = NULL;
+	made.text = old->text;
+	if (!old->memo) {
+		error = store_words_copy(item->text, &words);
+		if (error != 0)
+			return error;
+		made.text = words;
+	}
 
 	/* What changed from what was read; times not changed stay as they were read. */
 	store_compare(old, &made, &change);
@@ -317,8 +342,10 @@ cal_store_save_event(
 	/* The file written again; a failure leaves the old file and the kept item as they were. */
 	store_path(&made, new_path, sizeof(new_path));
 	error = store_rewrite(old, &made, &change, old_path, new_path);
-	if (error != 0)
+	if (error != 0) {
+		free(words);
 		return error;
+	}
 
 	/* A calendar changed: the file in the old folder goes (a file already gone does not matter). */
 	if (moved) {
@@ -327,7 +354,9 @@ cal_store_save_event(
 			(void)status;
 	}
 
-	/* The kept item takes the new fields. */
+	/* The kept item takes the new fields, and an event its new words. */
+	if (!old->memo)
+		free(old->text);
 	*old = made;
 
 	/* Succeeded: the event is kept. */
@@ -727,7 +756,7 @@ store_parse_line(
 		return;
 	}
 
-	/* A memo's words. */
+	/* Its words. */
 	same = strcmp(line, "DESCRIPTION");
 	if (same == 0) {
 		store_unescape(colon);
@@ -856,11 +885,11 @@ store_write(
 	(void)snprintf(line, sizeof(line), "UID:%s", item->uid);
 	length = store_put(text, length, STORE_FILE_MAX, line);
 
-	/* Every value of the item: an event has a calendar, a memo its words. */
+	/* Every value of the item: a memo has no calendar. */
 	change.time = 1;
 	change.title = 1;
 	change.list = !item->memo;
-	change.words = store_holds_words(item);
+	change.words = 1;
 	length = store_put_fields(text, length, STORE_FILE_MAX, item, &change, NULL);
 
 	/* The ends. */
@@ -920,18 +949,6 @@ store_read(
 	return 0;
 }
 
-/*
- * Reports whether an item's words (DESCRIPTION) are the store's to write: a
- * memo's are; an event's line stays in its file as it is.
- */
-static int
-store_holds_words(
-	const struct cal_item *item)
-{
-	/* A memo's only. */
-	return item->memo;
-}
-
 /* Finds which values of an item differ from what was read. */
 static void
 store_compare(
@@ -970,11 +987,11 @@ store_compare(
 	if (!made->memo && old->list != made->list)
 		change->list = 1;
 
-	/* The words, when the store holds this item's. */
+	/* The words. */
 	old_words = old->text != NULL ? old->text : "";
 	words = made->text != NULL ? made->text : "";
 	same = strcmp(old_words, words);
-	if (store_holds_words(made) && same != 0)
+	if (same != 0)
 		change->words = 1;
 }
 
@@ -1756,7 +1773,9 @@ store_put_fields(
 	/* Its title and words. */
 	if (change->title)
 		at = store_put_escaped(text, at, size, "SUMMARY", item->title);
-	if (change->words && item->text != NULL)
+	if (change->words &&
+	    item->text != NULL &&
+	    (item->memo || item->text[0] != '\0'))
 		at = store_put_escaped(text, at, size, "DESCRIPTION", item->text);
 
 	/* Its calendar. */
@@ -1872,7 +1891,10 @@ store_put(
 	return at + 2U;
 }
 
-/* Appends a property with its text escaped (backslash, semicolon, comma, line ends). */
+/*
+ * Appends a property with its text escaped (backslash, semicolon, comma,
+ * line ends), however long; size (no room) when it cannot be made.
+ */
 static size_t
 store_put_escaped(
 	char *text,
@@ -1881,13 +1903,21 @@ store_put_escaped(
 	const char *name,
 	const char *value)
 {
-	char line[STORE_LINE_MAX];
+	char *line;
 	size_t length;
 	size_t index;
 
-	/* The name and the escaped value. */
-	length = (size_t)snprintf(line, sizeof(line), "%s:", name);
-	for (index = 0; value[index] != '\0' && length + 3U < sizeof(line); index++) {
+	/* Room for the name, the colon, every byte escaped and the NUL. */
+	line = malloc(strlen(value) * 2U + strlen(name) + 2U);
+	if (line == NULL)
+		return size;
+
+	/* The name, then the escaped value. */
+	length = strlen(name);
+	memcpy(line, name, length);
+	line[length] = ':';
+	length++;
+	for (index = 0; value[index] != '\0'; index++) {
 		/* A line end as \n. */
 		if (value[index] == '\n') {
 			line[length] = '\\';
@@ -1914,8 +1944,10 @@ store_put_escaped(
 	/* The line's end. */
 	line[length] = '\0';
 
-	/* The line. */
-	return store_put(text, at, size, line);
+	/* The line, folded into the file's text. */
+	at = store_put(text, at, size, line);
+	free(line);
+	return at;
 }
 
 /* Takes the escapes of an iCalendar text away in place. */
@@ -1948,36 +1980,79 @@ store_unescape(
 	value[write_at] = '\0';
 }
 
-/* Appends an item (a memo's words copied). */
+/* Copies an event's words for the store: NULL for none; ENOMEM. */
+static int
+store_words_copy(
+	const char *words,
+	char **copy)
+{
+	size_t size;
+
+	/* No words. */
+	*copy = NULL;
+	if (words == NULL || words[0] == '\0')
+		return 0;
+
+	/* A copy of them. */
+	size = strlen(words) + 1U;
+	*copy = malloc(size);
+	if (*copy == NULL)
+		return ENOMEM;
+	memcpy(*copy, words, size);
+
+	/* Succeeded: the copy is the store's. */
+	return 0;
+}
+
+/* Makes room in the array for one item more; ENOMEM. */
+static int
+store_reserve(void)
+{
+	struct cal_item *grown;
+	size_t capacity;
+
+	/* Room already. */
+	if (store_count < store_capacity)
+		return 0;
+
+	/* Twice as many. */
+	capacity = store_capacity * 2U;
+	if (capacity == 0U)
+		capacity = 64U;
+	grown = realloc(store_items, capacity * sizeof(grown[0]));
+	if (grown == NULL)
+		return ENOMEM;
+	store_items = grown;
+	store_capacity = capacity;
+
+	/* Succeeded: one more fits. */
+	return 0;
+}
+
+/* Appends an item (its words copied). */
 static int
 store_append(
 	const struct cal_item *item)
 {
-	struct cal_item *grown;
 	struct cal_item *kept;
-	size_t capacity;
+	size_t length;
+	int error;
 
 	/* Room for one more. */
-	if (store_count == store_capacity) {
-		capacity = store_capacity * 2U;
-		if (capacity == 0U)
-			capacity = 64U;
-		grown = realloc(store_items, capacity * sizeof(grown[0]));
-		if (grown == NULL)
-			return ENOMEM;
-		store_items = grown;
-		store_capacity = capacity;
-	}
+	error = store_reserve();
+	if (error != 0)
+		return error;
 
 	/* The item, its words of its own. */
 	kept = &store_items[store_count];
 	*kept = *item;
 	kept->text = NULL;
 	if (item->text != NULL) {
-		kept->text = malloc(strlen(item->text) + 1U);
+		length = strlen(item->text) + 1U;
+		kept->text = malloc(length);
 		if (kept->text == NULL)
 			return ENOMEM;
-		memcpy(kept->text, item->text, strlen(item->text) + 1U);
+		memcpy(kept->text, item->text, length);
 	}
 
 	/* Succeeded: one more item. */
@@ -1990,7 +2065,7 @@ static void
 store_free_item(
 	struct cal_item *item)
 {
-	/* A memo's words. */
+	/* Its words. */
 	free(item->text);
 	item->text = NULL;
 }

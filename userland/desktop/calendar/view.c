@@ -3153,14 +3153,19 @@ view_edit_save(
 	struct cal_view *view,
 	uint64_t now_us)
 {
+	const struct cal_item *items;
 	struct cal_item item;
+	size_t count;
 	long kept;
 	int start;
 	int end;
 	int error;
 
-	/* Its title and times. */
+	/* Its title and times, and the details as they are kept. */
 	item = view->edit;
+	items = cal_items(&count);
+	if (view->edit_index >= 0 && (size_t)view->edit_index < count)
+		item.text = items[view->edit_index].text;
 	view_copy_title(item.title, sizeof(item.title), view->edit_title.text);
 	if (item.title[0] == '\0')
 		(void)snprintf(item.title, sizeof(item.title), "%s", view_new_titles[item.list]);
