@@ -1339,6 +1339,7 @@ static int tcp_persist_applies_locked(const struct tcp_endpoint *endpoint);
 static uint64_t tcp_persist_interval_locked(const struct tcp_endpoint *endpoint);
 static int tcp_persist_given_up_locked(const struct tcp_endpoint *endpoint, uint64_t now);
 static int tcp_maxunack_expired_locked(const struct tcp_endpoint *endpoint, uint64_t now);
+static int tcp_timer_due_locked(const struct tcp_endpoint *endpoint, uint64_t now);
 static void tcp_persist_leave_locked(struct tcp_endpoint *endpoint);
 static int tcp_oldest_fits_window_locked(const struct tcp_endpoint *endpoint);
 static uint32_t tcp_syn_offered_mss(const struct tcp_wire *tcp, size_t header_length);
@@ -2152,7 +2153,8 @@ tcp_timer_pass_wanted(
  *
  * Each pass also sends what the device or the packet pool refused before,
  * once its retry is due; the network worker runs a pass after
- * each device's transmit completion as well as at its deadlines.
+ * each device's transmit completion as well as at its deadlines.  A
+ * connection with nothing due (tcp_timer_due_locked) is only looked at.
  */
 void
 tcp_timer_run(
@@ -2162,12 +2164,14 @@ tcp_timer_run(
 	struct tcp_endpoint *stack_snapshot[TCP_TIMER_STACK_SNAPSHOT];
 	struct tcp_endpoint **snapshot;
 	struct tcp_endpoint **allocated;
-	unsigned registered;
+	unsigned due_count;
 	unsigned capacity;
 	unsigned count;
 	unsigned index;
 	int referenced;
+	int due;
 	unsigned long irq;
+	unsigned long socket_irq;
 	uint64_t now;
 	struct socket *socket;
 	struct tcp_discard discard;
@@ -2204,7 +2208,7 @@ tcp_timer_run(
 	size_t taken;
 
 	count = 0;
-	registered = 0;
+	due_count = 0;
 	payload = tcp_timer_payload;
 	now = sched_ticks();
 
@@ -2217,36 +2221,46 @@ tcp_timer_run(
 	/* Closed connections whose devices gave every byte back are freed. */
 	tcp_tsq_reap();
 
-	/* Holds the registry still while its sockets are counted. */
+	/* Counts the sockets with something due, which sizes the snapshot. */
 	irq = spin_lock_irqsave(&tcp_registry_lock);
 
-	/* Counts the registered sockets, which sizes the snapshot. */
-	for (endpoint = tcp_sockets; endpoint != NULL; endpoint = endpoint->next)
-		registered++;
+	for (endpoint = tcp_sockets; endpoint != NULL; endpoint = endpoint->next) {
+		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
-	/* Lets sockets be created and closed again while the snapshot is sized. */
+		due = tcp_timer_due_locked(endpoint, now);
+
+		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+
+		if (due)
+			due_count++;
+	}
+
 	spin_unlock_irqrestore(&tcp_registry_lock, irq);
+
+	/* Most passes have nothing due. */
+	if (due_count == 0)
+		return;
 
 	/*
 	 * Uses the stack snapshot, or an allocated one when there are more
-	 * sockets than it holds.  Without memory the stack snapshot serves
+	 * due than it holds.  Without memory the stack snapshot serves
 	 * the first sockets now and the others on a later pass.
 	 */
 	snapshot = stack_snapshot;
 	capacity = TCP_TIMER_STACK_SNAPSHOT;
 	allocated = NULL;
-	if (registered > TCP_TIMER_STACK_SNAPSHOT)
-		allocated = kern_calloc(registered, sizeof(*allocated));
+	if (due_count > TCP_TIMER_STACK_SNAPSHOT)
+		allocated = kern_calloc(due_count, sizeof(*allocated));
 
 	/* Switches to the allocated snapshot when there is one. */
 	if (allocated != NULL) {
 		snapshot = allocated;
-		capacity = registered;
+		capacity = due_count;
 	}
 
 	/*
 	 * Snapshots the referenced sockets so no registry lock is held during
-	 * I/O.  A socket created since the count waits for the next pass.
+	 * I/O.  One past the count, due only since, waits for the next pass.
 	 */
 	irq = spin_lock_irqsave(&tcp_registry_lock);
 
@@ -2254,6 +2268,16 @@ tcp_timer_run(
 		/* Leaves a socket past the snapshot for the next pass. */
 		if (count >= capacity)
 			break;
+
+		/* Skips a socket with nothing due. */
+		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+
+		due = tcp_timer_due_locked(endpoint, now);
+
+		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+
+		if (!due)
+			continue;
 
 		/* Skips a socket whose closing has begun. */
 		referenced = socket_tryref(&endpoint->tcp.inet.socket);
@@ -6950,6 +6974,57 @@ tcp_maxunack_expired_locked(
 }
 
 /*
+ * Tells whether a pass of the timer has anything to do for a connection
+ * (the lock held): one of its deadlines has come, an output retry is set
+ * (which the pass also clears when nothing waits for it any more), or it is
+ * orphaned and has closed.  Whatever tcp_timer_next_deadline gives as passed
+ * is due here, or the worker would neither do it nor sleep.
+ */
+static int
+tcp_timer_due_locked(
+	const struct tcp_endpoint *endpoint,
+	uint64_t now)
+{
+	unsigned sent;
+	int expired;
+
+	/* The end of TIME_WAIT or of an orphaned connection's wait. */
+	if (endpoint->close_deadline != 0 && endpoint->close_deadline <= now)
+		return 1;
+
+	/* An orphaned connection that has closed drops its own reference. */
+	if (endpoint->orphaned != 0 && endpoint->tcp.state == TCP_CLOSED)
+		return 1;
+
+	/* An output retry. */
+	if (endpoint->tcp.output_retry_on_pass != 0 || endpoint->tcp.output_retry_deadline != 0)
+		return 1;
+
+	/* No progress for TCP_MAXUNACKTIME. */
+	expired = tcp_maxunack_expired_locked(endpoint, now);
+	if (expired)
+		return 1;
+
+	/* The tail loss probe or RACK's reordering timer. */
+	if (endpoint->tcp.loss_deadline != 0 && endpoint->tcp.loss_deadline <= now)
+		return 1;
+
+	/* The retransmission of the oldest segment sent, or a probe of the window. */
+	sent = tcp_sent_count_locked(endpoint);
+	if (sent != 0 && endpoint->tcp.retransmit_deadline <= now)
+		return 1;
+
+	/* The idle probe. */
+	if (endpoint->tcp.send_count == 0 &&
+	    endpoint->tcp.keepalive_deadline != 0 &&
+	    endpoint->tcp.keepalive_deadline <= now)
+		return 1;
+
+	/* Nothing is due. */
+	return 0;
+}
+
+/*
  * Leaves the persist state, under the socket lock: the window has opened,
  * the probe was answered, or the timer resends a segment the window takes.
  * The backoff of a step starts over the next time (FreeBSD's t_rxtshift).
@@ -9828,6 +9903,11 @@ tcp_ack_flush(
 	struct socket *socket;
 	unsigned long irq;
 	unsigned owed;
+
+	/* Nothing is owed: the worker, which flushes, is also the one that lists. */
+	list = __atomic_load_n(&tcp_ack_head, __ATOMIC_RELAXED);
+	if (list == NULL)
+		return;
 
 	/* Takes the whole list. */
 	irq = spin_lock_irqsave(&tcp_ack_lock);
