@@ -3300,7 +3300,7 @@ page_layout_run(
 	/* The inline svg elements that name an element by id, drawn again (laid out when the picture's size changes), and the boxes of masks laid out again, when such an element may have changed. */
 	marked_fonts = 0;
 	if (page->document != NULL) {
-		page_svg_references_mark(page->document, &page->svg_reference_seen, page->previous_laid_out ? &page->previous_layout : NULL);
+		page_svg_references_mark(page, page->document, &page->svg_reference_seen, page->previous_laid_out ? &page->previous_layout : NULL);
 		marked_fonts = page_fonts_mark_changed(page, page->previous_laid_out ? &page->previous_layout : NULL);
 	}
 
@@ -3316,7 +3316,7 @@ page_layout_run(
 
 	/* Marks referencing SVGs and masked boxes when restyling changed a paint definition's style. */
 	if (page->document != NULL)
-		page_svg_references_mark(page->document, &page->svg_reference_seen, page->previous_laid_out ? &page->previous_layout : NULL);
+		page_svg_references_mark(page, page->document, &page->svg_reference_seen, page->previous_laid_out ? &page->previous_layout : NULL);
 
 	/*
 	 * Nothing the boxes are made of changed since the last layout: the
@@ -4540,10 +4540,10 @@ page_layout_previous(
 }
 
 /*
- * Marks every inline svg element whose picture names an element by id
- * (page_svg_has_references) for its picture to be drawn again, when what such
- * a reference draws may have changed since the last marking (*seen, the
- * document's svg_reference_generation then).  The mark is a paint one (dom_changes_mark_paint):
+ * Marks every inline svg element whose picture names an id besides its own
+ * elements (page_images_svg_named) for its picture to be looked at again,
+ * when what such a reference draws may have changed since the last marking
+ * (*seen, the document's svg_reference_generation then).  The mark is a paint one (dom_changes_mark_paint):
  * the box in the tree that stands draws its picture again (images.c) when the
  * layout may stand, and the page is laid out only when the picture comes out
  * of another size (page_paint_patch_box); a layout made for another reason
@@ -4557,15 +4557,16 @@ page_layout_previous(
  */
 void
 page_svg_references_mark(
+	struct page *page,
 	struct dom_document *document,
 	uint32_t *seen,
 	const struct layout_tree *tree)
 {
 	struct dom_node *walk;
-	const struct dom_element *element;
 	struct wb_vector masked;
+	struct wb_vector named;
 	int owns;
-	int svg;
+	int names;
 	int error;
 
 	/* Nothing a reference draws changed since the last marking. */
@@ -4579,19 +4580,34 @@ page_svg_references_mark(
 		wb_vector_release(&masked);
 		return;
 	}
+
+	/* The inline svgs whose pictures name elements besides their own. */
+	wb_vector_init(&named, sizeof(const struct dom_node *));
+	error = page_images_svg_named(page, document, &named);
+	if (error != 0) {
+		wb_vector_release(&masked);
+		wb_vector_release(&named);
+		return;
+	}
+	if (named.count != 0)
+		qsort(named.items, named.count, named.item_size, page_mask_owner_order);
 	*seen = document->svg_reference_generation;
+
+	/* With neither there is nothing to mark. */
+	if (masked.count == 0 && named.count == 0) {
+		wb_vector_release(&masked);
+		wb_vector_release(&named);
+		return;
+	}
 
 	/* Each element of the document, those in shadow trees too. */
 	for (walk = document->node.first_child; walk != NULL; walk = dom_shadow_following(walk, &document->node)) {
 		if (walk->type != DOM_ELEMENT)
 			continue;
 
-		/* An inline svg that names an element by id draws its picture again. */
-		element = (const struct dom_element *)walk;
-		svg = 0;
-		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
-			svg = 1;
-		if (svg && page_svg_has_references(element))
+		/* An inline svg that names an element besides its own looks at its picture again. */
+		names = page_mask_owner(&named, walk);
+		if (names)
 			dom_changes_mark_paint(walk);
 
 		/* The box finds what it names anew. */
@@ -4600,6 +4616,7 @@ page_svg_references_mark(
 			dom_changes_mark_layout(walk);
 	}
 	wb_vector_release(&masked);
+	wb_vector_release(&named);
 }
 
 /*
@@ -8805,7 +8822,7 @@ page_styles_settle(
 	page->retired_css = NULL;
 }
 
-/* Reports whether an SVG element is inside a mask, gradient, pattern, filter (1) or clipPath (2) definition. */
+/* Reports whether an SVG element is inside a mask, gradient, pattern, marker, filter (1) or clipPath (2) definition. */
 static int
 page_svg_paint_def_kind(
 	const struct dom_element *element)
@@ -8831,6 +8848,7 @@ page_svg_paint_def_kind(
 			    vm_string_equal_ascii(current->local_name, "linearGradient") ||
 			    vm_string_equal_ascii(current->local_name, "radialGradient") ||
 			    vm_string_equal_ascii(current->local_name, "pattern") ||
+			    vm_string_equal_ascii(current->local_name, "marker") ||
 			    vm_string_equal_ascii(current->local_name, "filter"))
 				return 1;
 		}
@@ -8848,7 +8866,7 @@ page_svg_paint_def_changed(
 {
 	int kind;
 
-	/* Checks whether the element belongs to a mask, clipPath, gradient, pattern, or filter. */
+	/* Checks whether the element belongs to a mask, clipPath, gradient, pattern, marker, or filter. */
 	if (element->ns != DOM_NS_SVG || element->node.document == NULL)
 		return;
 	kind = page_svg_paint_def_kind(element);

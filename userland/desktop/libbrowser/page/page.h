@@ -1044,6 +1044,8 @@ struct page {
 	uint32_t laid_out_images_whole;
 	/* The document's svg_reference_generation the inline svg elements were last marked at (page_svg_references_mark). */
 	uint32_t svg_reference_seen;
+	/* How many times a picture an inline svg may draw, or an SVG document it may name, came (images.c). */
+	uint32_t svg_pictures_generation;
 	struct wb_vector sheets;
 	struct wb_vector link_events;
 	uint32_t sheets_generation;
@@ -1548,7 +1550,9 @@ int page_lend_layout(struct page *page, struct layout_tree *tree, struct css_eng
 int page_lend_child_restyle(struct page *page, struct css_engine *engine, struct dom_document *document);
 /* Gives an engine the measure of the digit 0 and forgets its styles when a width it kept changed (1; else 0).  context is the page. */
 int page_zero_refresh(void *context, struct css_engine *engine, struct dom_document *document);
-void page_svg_references_mark(struct dom_document *document, uint32_t *seen, const struct layout_tree *tree);
+void page_svg_references_mark(struct page *page, struct dom_document *document, uint32_t *seen, const struct layout_tree *tree);
+/* Adds the inline svg elements of a document whose pictures name ids besides their own elements (images.c). */
+int page_images_svg_named(const struct page *page, const struct dom_document *document, struct wb_vector *elements);
 int page_lend_paint(struct page *page, struct paint_list *list, const struct layout_tree *tree);
 int page_update_styles(struct page *page);
 uint32_t page_generation(const struct page *page);
@@ -2340,7 +2344,10 @@ struct page_svg_paint {
 	/* The page whose SVG documents a <use> may name by URL (page_svg_resource; NULL: a use names an element of its own tree only). */
 	struct page *page;
 };
-uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint, int *kept, int *has_text);
+/* What the picture of an inline svg names by id besides its own elements (page_svg_style_digest). */
+#define PAGE_SVG_NAMES_OUTSIDE	1	/* an id that no element of the svg answers to first */
+#define PAGE_SVG_NAMES_PICTURE	2	/* an <image>'s picture, or an element of another document */
+uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint, int *kept, int *has_text, int *names);
 uint64_t page_svg_markup_digest(const struct dom_element *svg);
 int page_svg_has_references(const struct dom_element *svg);
 int page_svg_clip_shape(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
