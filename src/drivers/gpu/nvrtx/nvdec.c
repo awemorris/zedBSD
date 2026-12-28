@@ -175,6 +175,7 @@ static int nvdec_submit(struct nvrtx_gpu *gpu, struct nvrtx_nvdec_state *nvdec, 
 static int nvdec_ring_put(struct nvrtx_gpu *gpu, struct nvrtx_nvdec_channel *channel, uint64_t va, size_t length);
 static int nvdec_wait(const struct nvrtx_nvdec_state *nvdec, struct nvrtx_nvdec_channel *channel, uint32_t fence, uint32_t timeout_us);
 static bool nvdec_reported(const struct nvrtx_nvdec_state *nvdec, const struct nvrtx_nvdec_channel *channel);
+static void nvdec_stop_probe(struct nvrtx_gpu *gpu, const struct nvrtx_nvdec_channel *channel);
 static uint32_t nvdec_semaphore(const struct nvrtx_nvdec_channel *channel);
 static uint64_t nvdec_round(uint64_t value, uint64_t boundary);
 
@@ -182,7 +183,7 @@ static uint64_t nvdec_round(uint64_t value, uint64_t boundary);
  * Runs nvdec-channel: finds the decoder, then makes the driver's channel on
  * it in the work space and runs its first fence.  With spaces of the
  * sessions' own that channel is made as theirs are, only to see that the
- * decoder runs one, and closed again.
+ * decoder runs one, and closed again after one stop whose answer is logged.
  *
  * Needs the work channel.  A failure is returned and leaves the GPU
  * without a decoder; the stop and the release free whatever was made.
@@ -243,6 +244,10 @@ nvrtx_nvdec_start(
 		/* Succeeded: the decoder takes pictures. */
 		return 0;
 	}
+
+	/* The stop a channel of this kind would get is tried once, while it runs nothing. */
+	if (error == 0 && nvdec->driver.kept == 0)
+		nvdec_stop_probe(gpu, &nvdec->driver);
 
 	/* A channel of this kind is closed again; its number is then the first session's. */
 	closed = EBUSY;
@@ -610,6 +615,7 @@ nvrtx_nvdec_channel_run(
 	struct nvrtx_nvdec_state *nvdec;
 	uint32_t fence;
 	uint32_t seen;
+	bool reported;
 	int ready;
 	int error;
 
@@ -632,7 +638,8 @@ nvrtx_nvdec_channel_run(
 	error = ENODEV;
 
 	/* A channel the GSP reported takes no more pictures. */
-	if (nvdec_reported(nvdec, channel))
+	reported = nvdec_reported(nvdec, channel);
+	if (reported)
 		channel->dead = 1;
 
 	/* Submits only to a decoder in use, on a channel that takes pictures. */
@@ -1294,6 +1301,7 @@ nvdec_halt(
 	const uint8_t *reply;
 	size_t reply_length;
 	size_t length;
+	bool reported;
 	int error;
 
 	/* What the channel's picture left in memory is not to be relied on. */
@@ -1314,7 +1322,10 @@ nvdec_halt(
 	}
 
 	/* One the GSP reported it took off itself, so the refused stop changes nothing. */
-	if (channel->guarded != 0 && nvdec_reported(nvdec, channel)) {
+	reported = false;
+	if (channel->guarded != 0)
+		reported = nvdec_reported(nvdec, channel);
+	if (reported) {
 		nvrtx_stage_mark("nvdec: channel %u: off the decoder after its fault (stop %d)", (unsigned)channel->chid, error);
 		return;
 	}
@@ -1421,6 +1432,7 @@ nvdec_wait(
 	uint64_t spent;
 	uint32_t seen;
 	bool passed;
+	bool reported;
 
 	/* Looks until the fence has passed or the time, measured, is spent. */
 	start = nvrtx_now_us();
@@ -1431,7 +1443,10 @@ nvdec_wait(
 			break;
 
 		/* A reported channel was taken off the decoder. */
-		if (channel->guarded != 0 && nvdec_reported(nvdec, channel))
+		reported = false;
+		if (channel->guarded != 0)
+			reported = nvdec_reported(nvdec, channel);
+		if (reported)
 			return ETIMEDOUT;
 
 		/* Gives up on a segment that has taken longer than the caller allows. */
@@ -1477,6 +1492,32 @@ nvdec_reported(
 
 	/* Succeeded: the GSP reported it. */
 	return true;
+}
+
+/*
+ * Asks the resource manager once to stop the boot check's channel, which runs
+ * nothing, before its free, and logs the answer: a session's picture that
+ * does not finish is ended by the same call.  The answer changes nothing of
+ * the check.
+ */
+static void
+nvdec_stop_probe(
+	struct nvrtx_gpu *gpu,
+	const struct nvrtx_nvdec_channel *channel)
+{
+	uint8_t params[4];
+	const uint8_t *reply;
+	size_t reply_length;
+	size_t length;
+	int answer;
+
+	/* The stop a halt sends. */
+	kern_memset(params, 0, sizeof(params));
+	length = nvrtx_recover_stop_params(params);
+	answer = nvrtx_rm_control(gpu, NVRTX_HANDLE_CLIENT, channel->handle_channel, NVRTX_CTL_STOP_CHANNEL, params, length, &reply, &reply_length);
+
+	/* The answer, for the log. */
+	nvrtx_stage_mark("nvdec-channel: stop of the idle channel %u answered %d", (unsigned)channel->chid, answer);
 }
 
 /* Rounds a value up to a boundary that is a power of two. */

@@ -598,8 +598,8 @@ nvrtx_runtime_decoder_open(
 }
 
 /*
- * Ends a session's decoding after a picture of its did not finish: its
- * decoder channel, taken off the decoder, is closed, unless the session is
+ * Ends a session's decoding after a picture of its did not finish, or once
+ * its channel takes no more: the decoder channel is closed, unless the session is
  * isolated or the GSP is about to stop.  The caller is the session's
  * executor and does not hold the node's lock.
  *

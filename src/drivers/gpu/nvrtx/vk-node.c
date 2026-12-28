@@ -1620,8 +1620,8 @@ nvrtx_vk_video_decode(
 	else
 		error = nvrtx_nvdec_channel_run(node->gpu, decoder, va, bytes, NVRTX_NODE_DECODE_US, may_stop);
 
-	/* A session's channel that did not finish and is closed reaches nothing of the picture any more. */
-	if (decoder != NULL && error == ETIMEDOUT) {
+	/* A session's channel that did not finish, or takes no more pictures, is closed; then nothing reaches the picture. */
+	if (decoder != NULL && (error == ETIMEDOUT || error == ENODEV)) {
 		closed = nvrtx_runtime_decoder_lost(node, session);
 		if (closed == 0)
 			error = EIO;
