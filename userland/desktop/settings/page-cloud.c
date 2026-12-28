@@ -108,7 +108,6 @@ static void cloud_tile(struct se_app *app, struct kl_canvas *canvas, unsigned se
 static int cloud_lines(struct se_app *app, struct kl_canvas *canvas, const char *text, int x, int top, int width, kl_color color);
 static void cloud_badge(struct se_app *app, struct kl_canvas *canvas, unsigned service, int x, int y, int side);
 static void cloud_ring(struct se_app *app, struct kl_canvas *canvas, int index, int x, int y, int width, int height, float radius);
-static const char *cloud_service_name(unsigned service);
 static const char *cloud_use_name(unsigned part);
 static const char *cloud_use_words(const struct se_cloud_account *account, unsigned part);
 static unsigned cloud_controls(const struct se_app *app, int *controls);
@@ -170,6 +169,7 @@ se_cloud_press(
 {
 	unsigned account;
 	unsigned part;
+	unsigned service;
 
 	/* The link to Mail. */
 	if (index == CLOUD_MAIL) {
@@ -177,9 +177,12 @@ se_cloud_press(
 		return;
 	}
 
-	/* A tile of a service (its wizard comes with the dialogs). */
+	/* A tile of a service that can be added. */
 	if (index > CLOUD_ADD_FIRST && index <= CLOUD_ADD_FIRST + (int)KL_ONLINE_SERVICE_APPLE) {
-		se_log("CLOUD add service=%d", index - CLOUD_ADD_FIRST);
+		service = (unsigned)(index - CLOUD_ADD_FIRST);
+		se_log("CLOUD add service=%u", service);
+		if ((app->cloud.services & (1U << service)) != 0U)
+			se_cloud_dialog_add(app, service);
 		return;
 	}
 
@@ -191,15 +194,17 @@ se_cloud_press(
 	if (account >= app->cloud.count)
 		return;
 
-	/* A switch turns its use over; Details and Sign in open their dialogs when they come. */
+	/* A switch turns its use over; Details and Sign in open the popup. */
 	if (part < CLOUD_USES) {
 		se_cloud_set_use(app, account, 1U << part);
 		return;
 	}
-	if (part == CLOUD_PART_DETAILS)
-		se_log("CLOUD details account=%u", account);
+	if (part == CLOUD_PART_DETAILS) {
+		se_cloud_dialog_details(app, account);
+		return;
+	}
 	if (part == CLOUD_PART_SIGN_IN)
-		se_log("CLOUD sign-in account=%u", account);
+		se_cloud_dialog_sign_in(app, account);
 }
 
 /*
@@ -400,7 +405,7 @@ cloud_account(
 	se_dot_draw(canvas, (float)left + 4.5f, (float)top + 40.0f, dot);
 	wraps = cloud_state_wraps(app, account, width);
 	if (wraps != 0) {
-		(void)snprintf(state, sizeof(state), "%s", cloud_service_name(account->service));
+		(void)snprintf(state, sizeof(state), "%s", se_cloud_service_name(account->service));
 	} else {
 		(void)cloud_state_text(account, state, sizeof(state));
 	}
@@ -467,12 +472,12 @@ cloud_state_text(
 {
 	/* The service alone, when all is well. */
 	if (account->state != KL_ONLINE_SIGN_IN) {
-		(void)snprintf(text, size, "%s", cloud_service_name(account->service));
+		(void)snprintf(text, size, "%s", se_cloud_service_name(account->service));
 		return 0;
 	}
 
 	/* The service, a dash, and what is wanted. */
-	(void)snprintf(text, size, "%s \xe2\x80\x94 %s", cloud_service_name(account->service), kl_tr("Sign in again. Syncing has stopped."));
+	(void)snprintf(text, size, "%s \xe2\x80\x94 %s", se_cloud_service_name(account->service), kl_tr("Sign in again. Syncing has stopped."));
 
 	/* Succeeded: it asks. */
 	return 1;
@@ -771,7 +776,7 @@ cloud_about(
 
 	/* A service this system has no way to add. */
 	if ((app->cloud.services & (1U << service)) == 0U) {
-		name = cloud_service_name(service);
+		name = se_cloud_service_name(service);
 		(void)kl_tr_format(words, size, kl_tr("This version is not set up for {1}."), name, (const char *)NULL);
 		return words;
 	}
@@ -834,7 +839,7 @@ cloud_tile(
 	cloud_badge(app, canvas, service, rect->x + 12, rect->y + 14, CLOUD_TILE_BADGE);
 	left = rect->x + CLOUD_TILE_LEFT;
 	room = rect->x + rect->width - 8 - left;
-	name = cloud_service_name(service);
+	name = se_cloud_service_name(service);
 	kl_text_metrics(app->text, CLOUD_TEXT, &line);
 	(void)kl_text_draw_fit(app->text, canvas, left, rect->y + 11 + line.ascent, name, CLOUD_TEXT, 1, room, ink);
 	about = cloud_about(app, service, words, sizeof(words));
@@ -907,8 +912,8 @@ cloud_ring(
 }
 
 /* Gives a service's name. */
-static const char *
-cloud_service_name(
+const char *
+se_cloud_service_name(
 	unsigned service)
 {
 	/* Each service this version knows. */

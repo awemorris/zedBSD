@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define HOST_WEAK __attribute__((weak))
 
@@ -448,13 +449,22 @@ HOST_WEAK int kl_system_take_phone_event(struct kl_system *s, struct kl_phone_ev
  * Apple to add), unsupported, reading (the list never comes) and unreadable
  * (the list fails).  A change of uses ends as the result named: ok,
  * sign-in, failed, offline or hold (no answer).  Answers are queued at once,
- * for the next take.
+ * for the next take.  A sign-in and a removal end when host_cloud_event
+ * names how: open, open-http, ok, partial (the calendar not allowed), admin,
+ * policy, policy50105, declined, bad, expired, offline, server, other,
+ * notsetup, full, gone, failed, cancelled, lost, removed or remove-failed.
+ * The clipboard and the programs launched are kept for a test to read.
  */
 
 #define HOST_CLOUD_ACCOUNTS	16
 #define HOST_CLOUD_QUEUE	32
 
 void host_cloud_fake(const char *scene, const char *result);
+void host_cloud_event(const char *name);
+void host_cloud_sign_in_last(unsigned *service, char *id, unsigned *uses, char *address, char *password);
+int host_cloud_cancels(void);
+const char *host_cloud_copied(void);
+const char *host_cloud_launched(void);
 
 struct kl_online_accounts {
 	int opened;
@@ -476,6 +486,17 @@ static const char *host_cloud_result = "ok";
 static struct host_cloud_block *host_cloud_queue[HOST_CLOUD_QUEUE];
 static unsigned host_cloud_queued;
 static uint32_t host_cloud_number;
+static uint32_t host_cloud_sign_in_request;
+static uint32_t host_cloud_remove_request;
+static unsigned host_cloud_sign_in_service;
+static char host_cloud_sign_in_id[33];
+static unsigned host_cloud_sign_in_uses;
+static char host_cloud_sign_in_address[256];
+static char host_cloud_sign_in_password[256];
+static char host_cloud_remove_id[33];
+static int host_cloud_cancel_count;
+static char host_cloud_clipboard[20000];
+static char host_cloud_program[20000];
 
 /* Adds one account to the fake's list. */
 static void
@@ -495,6 +516,7 @@ host_cloud_add(unsigned service, const char *address, unsigned uses, unsigned st
 	account->state = state;
 	account->address = host_cloud_addresses[host_cloud_count];
 	account->name = "Hanako";
+	account->used = (int64_t)time(NULL) - 600;
 	host_cloud_count++;
 }
 
@@ -641,4 +663,222 @@ kl_online_answer_free(struct kl_online_answer *answer)
 }
 
 HOST_WEAK int kl_app_post(struct kl_app *app, uint32_t code, void *data) { (void)app; (void)code; (void)data; return 0; }
-HOST_WEAK int kl_launch(struct kl_app *app, const struct kl_launch_options *options) { (void)app; printf("CLOUD-FAKE launch %s\n", options->argv[0]); return 0; }
+HOST_WEAK int
+kl_launch(struct kl_app *app, const struct kl_launch_options *options)
+{
+	const char *page;
+
+	(void)app;
+	page = "";
+	if (options->argv[1] != NULL)
+		page = options->argv[1];
+	snprintf(host_cloud_program, sizeof(host_cloud_program), "%s %s", options->argv[0], page);
+	printf("CLOUD-FAKE launch %s %s\n", options->argv[0], page);
+	return 0;
+}
+
+HOST_WEAK void
+kl_window_copy(struct kl_window *window, const char *text, size_t length)
+{
+	(void)window;
+	if (length >= sizeof(host_cloud_clipboard))
+		length = sizeof(host_cloud_clipboard) - 1U;
+	memcpy(host_cloud_clipboard, text, length);
+	host_cloud_clipboard[length] = '\0';
+}
+
+HOST_WEAK int
+kl_online_accounts_sign_in(struct kl_online_accounts *accounts, const struct kl_online_sign_in *sign_in, uint32_t *request)
+{
+	(void)accounts;
+	*request = ++host_cloud_number;
+	host_cloud_sign_in_request = *request;
+	host_cloud_sign_in_service = sign_in->service;
+	host_cloud_sign_in_uses = sign_in->uses;
+	snprintf(host_cloud_sign_in_id, sizeof(host_cloud_sign_in_id), "%s", sign_in->id != NULL ? sign_in->id : "");
+	snprintf(host_cloud_sign_in_address, sizeof(host_cloud_sign_in_address), "%s", sign_in->address != NULL ? sign_in->address : "");
+	snprintf(host_cloud_sign_in_password, sizeof(host_cloud_sign_in_password), "%s", sign_in->password != NULL ? sign_in->password : "");
+	printf("CLOUD-FAKE sign_in service=%u uses=0x%x page=%zu\n", sign_in->service, sign_in->uses, sign_in->page != NULL ? strlen(sign_in->page) : 0U);
+	return 0;
+}
+
+HOST_WEAK int
+kl_online_accounts_cancel(struct kl_online_accounts *accounts, uint32_t request)
+{
+	(void)accounts;
+	(void)request;
+	host_cloud_cancel_count++;
+	printf("CLOUD-FAKE cancel\n");
+	return 0;
+}
+
+HOST_WEAK int
+kl_online_accounts_remove(struct kl_online_accounts *accounts, const char *id, uint32_t *request)
+{
+	(void)accounts;
+	*request = ++host_cloud_number;
+	host_cloud_remove_request = *request;
+	snprintf(host_cloud_remove_id, sizeof(host_cloud_remove_id), "%s", id);
+	printf("CLOUD-FAKE remove\n");
+	return 0;
+}
+
+void
+host_cloud_sign_in_last(unsigned *service, char *id, unsigned *uses, char *address, char *password)
+{
+	*service = host_cloud_sign_in_service;
+	*uses = host_cloud_sign_in_uses;
+	strcpy(id, host_cloud_sign_in_id);
+	strcpy(address, host_cloud_sign_in_address);
+	strcpy(password, host_cloud_sign_in_password);
+}
+
+int
+host_cloud_cancels(void)
+{
+	return host_cloud_cancel_count;
+}
+
+const char *
+host_cloud_copied(void)
+{
+	return host_cloud_clipboard;
+}
+
+const char *
+host_cloud_launched(void)
+{
+	return host_cloud_program;
+}
+
+/* Ends the last sign-in with a result (and, when it was done, the account). */
+static void
+host_cloud_finish(unsigned result, unsigned allowed, const char *detail, const char *admin_url)
+{
+	static char id[33];
+	struct host_cloud_block *block;
+	size_t index;
+
+	id[0] = '\0';
+	if (result == KL_ONLINE_OK) {
+		for (index = 0; index < host_cloud_count; index++) {
+			if (strcmp(host_cloud_accounts[index].id, host_cloud_sign_in_id) == 0)
+				break;
+		}
+		if (index == host_cloud_count && host_cloud_count < HOST_CLOUD_ACCOUNTS)
+			host_cloud_add(host_cloud_sign_in_service, host_cloud_sign_in_address[0] != '\0' ? host_cloud_sign_in_address : "new@example.com", 0U, KL_ONLINE_OK);
+		host_cloud_accounts[index].uses = host_cloud_sign_in_uses & allowed;
+		host_cloud_accounts[index].state = KL_ONLINE_OK;
+		snprintf(id, sizeof(id), "%s", host_cloud_accounts[index].id);
+	}
+	block = host_cloud_push(host_cloud_sign_in_request, KL_ONLINE_ANSWER_END, result);
+	if (block == NULL)
+		return;
+	block->answer.detail = detail;
+	block->answer.admin_url = admin_url;
+	if (result == KL_ONLINE_OK) {
+		block->answer.id = id;
+		(void)host_cloud_push(0U, KL_ONLINE_ANSWER_CHANGED, KL_ONLINE_OK);
+	}
+}
+
+/* Gives the sign-in's page to open. */
+static void
+host_cloud_open_page(const char *url)
+{
+	struct host_cloud_block *block;
+
+	block = host_cloud_push(host_cloud_sign_in_request, KL_ONLINE_ANSWER_OPEN, KL_ONLINE_OK);
+	if (block == NULL)
+		return;
+	block->answer.url = url;
+	if (host_cloud_sign_in_service == KL_ONLINE_SERVICE_MICROSOFT_WORK)
+		block->answer.admin_url = "https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=00000000-0000-0000-0000-000000000000&scope=https%3A%2F%2Fgraph.microsoft.com%2FMail.ReadWrite&redirect_uri=http%3A%2F%2Flocalhost%2Fmicrosoft%2Fadmin&state=0";
+}
+
+/* Ends the last removal. */
+static void
+host_cloud_removed(unsigned result)
+{
+	size_t index;
+
+	if (result == KL_ONLINE_OK) {
+		for (index = 0; index < host_cloud_count; index++) {
+			if (strcmp(host_cloud_accounts[index].id, host_cloud_remove_id) == 0)
+				break;
+		}
+		if (index < host_cloud_count) {
+			memmove(&host_cloud_accounts[index], &host_cloud_accounts[index + 1U], (host_cloud_count - index - 1U) * sizeof(host_cloud_accounts[0]));
+			host_cloud_count--;
+		}
+	}
+	(void)host_cloud_push(host_cloud_remove_request, KL_ONLINE_ANSWER_END, result);
+	if (result == KL_ONLINE_OK)
+		(void)host_cloud_push(0U, KL_ONLINE_ANSWER_CHANGED, KL_ONLINE_OK);
+}
+
+void
+host_cloud_event(const char *name)
+{
+	static const struct {
+		const char *name;
+		unsigned result;
+	} ends[] = {
+		{ "declined", KL_ONLINE_DECLINED }, { "bad", KL_ONLINE_BAD_PASSWORD },
+		{ "expired", KL_ONLINE_EXPIRED }, { "offline", KL_ONLINE_OFFLINE },
+		{ "server", KL_ONLINE_SERVER }, { "other", KL_ONLINE_OTHER_ACCOUNT },
+		{ "notsetup", KL_ONLINE_NOT_SET_UP }, { "full", KL_ONLINE_FULL },
+		{ "gone", KL_ONLINE_GONE }, { "failed", KL_ONLINE_FAILED },
+		{ "cancelled", KL_ONLINE_CANCELLED }
+	};
+	static const char *const admin = "https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=00000000-0000-0000-0000-000000000000&redirect_uri=http%3A%2F%2Flocalhost%2Fmicrosoft%2Fadmin&state=1";
+	size_t index;
+
+	if (strcmp(name, "open") == 0) {
+		host_cloud_open_page("https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize?client_id=0&state=0");
+		return;
+	}
+	if (strcmp(name, "open-http") == 0) {
+		host_cloud_open_page("http://example.invalid/sign-in");
+		return;
+	}
+	if (strcmp(name, "ok") == 0) {
+		host_cloud_finish(KL_ONLINE_OK, 0x7U, NULL, NULL);
+		return;
+	}
+	if (strcmp(name, "partial") == 0) {
+		host_cloud_finish(KL_ONLINE_OK, 0x7U & ~KL_ONLINE_USE_CALENDAR, NULL, NULL);
+		return;
+	}
+	if (strcmp(name, "admin") == 0) {
+		host_cloud_finish(KL_ONLINE_ADMIN, 0U, NULL, admin);
+		return;
+	}
+	if (strcmp(name, "policy") == 0) {
+		host_cloud_finish(KL_ONLINE_POLICY, 0U, "AADSTS53003", NULL);
+		return;
+	}
+	if (strcmp(name, "policy50105") == 0) {
+		host_cloud_finish(KL_ONLINE_POLICY, 0U, "AADSTS50105", NULL);
+		return;
+	}
+	if (strcmp(name, "lost") == 0) {
+		(void)host_cloud_push(0U, KL_ONLINE_ANSWER_LOST, KL_ONLINE_OK);
+		return;
+	}
+	if (strcmp(name, "removed") == 0) {
+		host_cloud_removed(KL_ONLINE_OK);
+		return;
+	}
+	if (strcmp(name, "remove-failed") == 0) {
+		host_cloud_removed(KL_ONLINE_FAILED);
+		return;
+	}
+	for (index = 0; index < sizeof(ends) / sizeof(ends[0]); index++) {
+		if (strcmp(name, ends[index].name) == 0) {
+			host_cloud_finish(ends[index].result, 0U, NULL, NULL);
+			return;
+		}
+	}
+	printf("CLOUD-FAKE unknown event %s\n", name);
+}

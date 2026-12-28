@@ -35,6 +35,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct kl_online_answer;
+
 /* The window's size when the compositor leaves it to the program. */
 #define SE_WIDTH		1180
 #define SE_HEIGHT		800
@@ -587,10 +589,45 @@ enum se_cloud_listing {
 	SE_CLOUD_UNREADABLE
 };
 
-/* What the Cloud page has to ask the user about next. */
-enum se_cloud_dialog {
-	SE_CLOUD_DIALOG_NONE,
-	SE_CLOUD_DIALOG_CONSENT
+/* The step of the Cloud page's popup (cloud-dialog.c). */
+enum se_cloud_step {
+	SE_CLOUD_STEP_NONE,
+	SE_CLOUD_STEP_USES,
+	SE_CLOUD_STEP_WAIT,
+	SE_CLOUD_STEP_ADMIN,
+	SE_CLOUD_STEP_POLICY,
+	SE_CLOUD_STEP_PASSWORD,
+	SE_CLOUD_STEP_RESULT,
+	SE_CLOUD_STEP_DETAILS,
+	SE_CLOUD_STEP_CONFIRM,
+	SE_CLOUD_STEP_MORE
+};
+
+/* The most bytes of a sign-in's page (and its end), and of a service's code. */
+#define SE_CLOUD_URL		16385U
+#define SE_CLOUD_DETAIL		128U
+
+/*
+ * The Cloud page's popup: its step, the service and the account it is for
+ * (no identity: a new one), its address and the uses asked, the sign-in,
+ * the list after it and the removal that wait (0: none), when the sign-in
+ * started, until when a link says Copied (0: it does not), the sign-in's
+ * page and the administrator's, and the service's code of a refusal.
+ */
+struct se_cloud_popup {
+	unsigned step;
+	unsigned service;
+	char id[SE_CLOUD_ID];
+	char address[SE_CLOUD_ADDRESS];
+	unsigned uses;
+	uint32_t request;
+	uint32_t listing;
+	uint32_t removing;
+	uint64_t started;
+	uint64_t copied;
+	char url[SE_CLOUD_URL];
+	char admin_url[SE_CLOUD_URL];
+	char detail[SE_CLOUD_DETAIL];
 };
 
 /*
@@ -607,6 +644,7 @@ struct se_cloud_account {
 	unsigned uses;
 	unsigned offered;
 	unsigned state;
+	int64_t used;
 	uint32_t request;
 	unsigned wanted;
 	unsigned note;
@@ -616,8 +654,8 @@ struct se_cloud_account {
  * The Cloud page's online accounts (cloud.c): the connection (opened when
  * the page is first shown, NULL before and where it cannot be), the
  * accounts listed, the services that can be added (bits 1 << service), the
- * list asked for (0: none), the consent to ask for and for which account
- * and uses, and the control the keyboard is on (0: none).
+ * list asked for (0: none), the popup's state, and the control the keyboard
+ * is on (0: none).
  */
 struct se_cloud {
 	struct kl_online_accounts *handle;
@@ -626,9 +664,7 @@ struct se_cloud {
 	unsigned count;
 	unsigned services;
 	uint32_t list_request;
-	unsigned dialog;
-	char dialog_id[SE_CLOUD_ID];
-	unsigned dialog_uses;
+	struct se_cloud_popup popup;
 	int focus;
 };
 
@@ -950,6 +986,7 @@ struct se_users {
 #define SE_DIALOG_SWITCHES	3
 
 /* The most bytes of a step's texts, each cut at a character when longer. */
+#define SE_DIALOG_TITLE_BYTES	320
 #define SE_DIALOG_BODY_BYTES	1024
 #define SE_DIALOG_ERROR_BYTES	512
 #define SE_DIALOG_SHOWN_BYTES	1024
@@ -965,7 +1002,7 @@ enum se_dialog_action {
 };
 struct se_dialog {
 	int open;
-	char title[64];
+	char title[SE_DIALOG_TITLE_BYTES];
 	unsigned step;
 	unsigned steps;
 	char body[SE_DIALOG_BODY_BYTES];
@@ -1821,6 +1858,14 @@ int se_cloud_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, 
 void se_cloud_press(struct se_app *app, int index);
 int se_cloud_key(struct se_app *app, const struct se_event *event);
 const struct se_page *se_cloud_header(void);
+const char *se_cloud_service_name(unsigned service);
+void se_cloud_dialog_add(struct se_app *app, unsigned service);
+void se_cloud_dialog_sign_in(struct se_app *app, unsigned index);
+void se_cloud_dialog_details(struct se_app *app, unsigned index);
+void se_cloud_dialog_more(struct se_app *app, unsigned index, unsigned uses);
+void se_cloud_dialog_answer(struct se_app *app, const struct kl_online_answer *answer);
+void se_cloud_dialog_lost(struct se_app *app);
+void se_cloud_dialog_end(struct se_app *app);
 void se_sharing_press(struct se_app *app, int index);
 int se_languages_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_languages_display_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int base_index);

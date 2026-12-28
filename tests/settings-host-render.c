@@ -24,7 +24,7 @@
  *
  * Actions:
  *   move=X,Y  click=X,Y  scroll=PIXELS  key=CODE[:MODS]  control=N
- *   action=N  draw=PATH  hits  state
+ *   action=N  draw=PATH  hits  state  cloud=EVENT (settings-host-stubs.c)
  */
 
 #include "settings.h"
@@ -38,6 +38,7 @@
 void host_network_fake(struct se_app *app, const char *scenario);
 void host_set_appearance(unsigned mode);
 void host_cloud_fake(const char *scene, const char *result);
+void host_cloud_event(const char *name);
 
 static void
 host_event(
@@ -266,6 +267,9 @@ main(int argc, char **argv)
 					app.hits[x].kind, app.hits[x].index,
 					app.hits[x].rect.x, app.hits[x].rect.y,
 					app.hits[x].rect.width, app.hits[x].rect.height);
+		} else if (strncmp(argv[index], "cloud=", 6) == 0) {
+			host_cloud_event(argv[index] + 6);
+			se_cloud_poll(&app);
 		} else if (strcmp(argv[index], "state") == 0) {
 			se_ui_titlebar_state(&app, &titlebar);
 			se_ui_menu_state(&app, &menu);

@@ -40,6 +40,7 @@ KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/settings/page-sharing.c \
 	userland/desktop/settings/page-cloud.c \
 	userland/desktop/settings/cloud.c \
+	userland/desktop/settings/cloud-dialog.c \
 	userland/desktop/settings/page-remote-desktop.c \
 	userland/desktop/settings/page-printers.c \
 	userland/desktop/settings/page-bluetooth.c \

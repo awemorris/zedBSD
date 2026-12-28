@@ -34,7 +34,7 @@ static void cloud_list(struct se_app *app);
 static void cloud_apply(struct se_app *app, const struct kl_online_answer *answer);
 static void cloud_take_list(struct se_cloud *cloud, const struct kl_online_answer *answer);
 static void cloud_copy(struct se_cloud_account *account, const struct kl_online_account *from);
-static void cloud_end(struct se_cloud *cloud, const struct kl_online_answer *answer);
+static void cloud_end(struct se_app *app, const struct kl_online_answer *answer);
 static void cloud_lost(struct se_cloud *cloud);
 
 /*
@@ -102,12 +102,15 @@ se_cloud_poll(
 }
 
 /*
- * Closes the connection (before the application it wakes).
+ * Closes the popup and the connection (before the application it wakes).
  */
 void
 se_cloud_close(
 	struct se_app *app)
 {
+	/* A sign-in that waits is given up. */
+	se_cloud_dialog_end(app);
+
 	/* The library's thread ends here. */
 	if (app->cloud.handle == NULL)
 		return;
@@ -202,15 +205,21 @@ cloud_apply(
 	case KL_ONLINE_ANSWER_ACCOUNTS:
 		if (answer->request == cloud->list_request)
 			cloud_take_list(cloud, answer);
+		se_cloud_dialog_answer(app, answer);
+		break;
+	case KL_ONLINE_ANSWER_OPEN:
+		se_cloud_dialog_answer(app, answer);
 		break;
 	case KL_ONLINE_ANSWER_END:
-		cloud_end(cloud, answer);
+		cloud_end(app, answer);
+		se_cloud_dialog_answer(app, answer);
 		break;
 	case KL_ONLINE_ANSWER_CHANGED:
 		cloud_list(app);
 		break;
 	case KL_ONLINE_ANSWER_LOST:
 		cloud_lost(cloud);
+		se_cloud_dialog_lost(app);
 		break;
 	default:
 		break;
@@ -292,18 +301,21 @@ cloud_copy(
 	account->uses = from->uses;
 	account->offered = from->offered;
 	account->state = from->state;
+	account->used = from->used;
 }
 
 /* Takes the end of a change of an account's uses. */
 static void
 cloud_end(
-	struct se_cloud *cloud,
+	struct se_app *app,
 	const struct kl_online_answer *answer)
 {
+	struct se_cloud *cloud;
 	struct se_cloud_account *account;
 	unsigned index;
 
 	/* The account whose change this ends. */
+	cloud = &app->cloud;
 	for (index = 0U; index < cloud->count; index++) {
 		if (cloud->accounts[index].request == answer->request)
 			break;
@@ -324,9 +336,7 @@ cloud_end(
 
 	/* The service wants the user's consent first: it is asked about. */
 	if (answer->result == KL_ONLINE_SIGN_IN) {
-		cloud->dialog = SE_CLOUD_DIALOG_CONSENT;
-		(void)snprintf(cloud->dialog_id, sizeof(cloud->dialog_id), "%s", account->id);
-		cloud->dialog_uses = account->wanted;
+		se_cloud_dialog_more(app, index, account->wanted);
 		return;
 	}
 
