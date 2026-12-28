@@ -291,7 +291,7 @@ static void gpu_range_draw(struct paint_gpu *gpu, VkCommandBuffer commands, cons
 static int gpu_range_way(const struct paint_gpu *gpu, size_t index, size_t end, int previous, unsigned switches);
 static int gpu_glyph_run(const struct paint_gpu *gpu, size_t index, size_t end);
 static int gpu_instance_plain(const struct gpu_instance *instance);
-static int gpu_stage_rounded(struct paint_gpu *gpu, const struct gpu_instance *whole, const struct paint_clip_round *round);
+static int gpu_stage_rounded(struct paint_gpu *gpu, const struct gpu_instance *whole, const struct paint_clip *clip);
 static VkResult gpu_item_pipeline(struct paint_gpu *gpu, const uint32_t *vertex_code, size_t vertex_size, const uint32_t *fragment_code, size_t fragment_size, int blend, VkPipeline *pipeline);
 static VkPipeline gpu_way_pipeline(const struct paint_gpu *gpu, int way);
 static int gpu_image_splits(const struct paint_gpu *gpu, size_t index, VkExtent2D extent, unsigned switches, struct gpu_image_pieces *pieces);
@@ -364,7 +364,10 @@ static int gpu_stage_again(struct paint_gpu *gpu, const struct paint_list *list,
 static void gpu_atlas_reset(struct paint_gpu *gpu);
 static int gpu_atlas_empty(const struct paint_gpu *gpu);
 static void gpu_color(uint32_t color, float *out);
-static const struct paint_clip_round *gpu_round(struct gpu_instance *instance, const struct paint_clip *clip);
+static int gpu_round(struct gpu_instance *instance, const struct paint_clip *clip);
+static int gpu_round_take(struct gpu_instance *instance, const struct paint_clip *clip, float depth[PAINT_CLIP_ROUNDS][4], int *given);
+static float gpu_round_depth(const float *rect, const struct paint_clip_round *round, int corner);
+static void gpu_round_sides(int corner, int *across, int *down);
 static float gpu_round_reach(const float *rect, const struct paint_clip_round *round);
 static void gpu_record(struct paint_gpu *gpu, VkCommandBuffer commands, VkFramebuffer framebuffer, VkExtent2D extent, uint32_t canvas);
 static VkResult gpu_submit_commands(VkDevice device, VkQueue queue, VkCommandBuffer command, VkFence fence, VkSemaphore wait, VkSemaphore signal, int *submitted, const char **operation);
@@ -5003,7 +5006,6 @@ gpu_stage_planes(
 	struct paint_video_quad quad;
 	struct gpu_instance instance;
 	struct gpu_image_box box;
-	const struct paint_clip_round *round;
 	size_t entry;
 	size_t number;
 	size_t index;
@@ -5037,8 +5039,7 @@ gpu_stage_planes(
 	instance.texels[1] = (float)planes.height;
 	instance.color[3] = (float)(item->color >> 24) / 255.0f;
 	instance.atlas[2] = GPU_KIND_IMAGE;
-	round = gpu_round(&instance, clip);
-	rounded = round != NULL;
+	rounded = gpu_round(&instance, clip);
 
 	/* The video shaders cut circular corners only. */
 	for (corner = 0; corner < 4; corner++) {
@@ -5090,7 +5091,6 @@ gpu_stage_rect(
 	VkExtent2D extent,
 	const struct paint_clip *clip)
 {
-	const struct paint_clip_round *round;
 	struct gpu_instance instance;
 	struct vec_rrect shadow;
 	int corner;
@@ -5144,11 +5144,11 @@ gpu_stage_rect(
 	/* Its color, kind and rounded clip. */
 	gpu_color(item->color, instance.color);
 	instance.atlas[2] = item->shadow != NULL ? GPU_KIND_SHADOW : item->rounded ? GPU_KIND_ROUND_RECT : GPU_KIND_RECT;
-	round = gpu_round(&instance, clip);
+	gpu_round(&instance, clip);
 
 	/* Adds it: a rounded rectangle in pieces when that lets its middle take the short way. */
 	if (instance.atlas[2] == GPU_KIND_ROUND_RECT && gpu->draw_mode != PAINT_DRAW_LONG)
-		error = gpu_stage_rounded(gpu, &instance, round);
+		error = gpu_stage_rounded(gpu, &instance, clip);
 	else
 		error = wb_vector_push(&gpu->staged, &instance);
 	if (error != 0)
@@ -5162,19 +5162,18 @@ gpu_stage_rect(
  * Stages a rounded rectangle already cut to its clip and on whole pixels: a large one as seven pieces that do not
  * overlap, its middle band and the parts above and below between the corners as plain rectangles, and the four
  * corners as rounded ones with the whole shape and radii.  The pixels of the plain pieces lie outside every corner's
- * box, where the rounded shader would cover them whole, and each piece keeps the rounded clip that cuts the whole
- * one (round, or NULL) unless it reaches none of its corners, so the picture is the same.  Any other is staged whole.
+ * box, where the rounded shader would cover them whole, and each piece is cut by the corners of the clips around it
+ * that cut its own pixels.  Any other is staged whole.
  */
 static int
 gpu_stage_rounded(
 	struct paint_gpu *gpu,
 	const struct gpu_instance *whole,
-	const struct paint_clip_round *round)
+	const struct paint_clip *clip)
 {
 	struct gpu_instance piece;
 	float boxes[GPU_SPLIT_PIECES][4];
 	float area;
-	float reach;
 	int edge;
 	int index;
 	int error;
@@ -5230,15 +5229,8 @@ gpu_stage_rounded(
 			memset(piece.shape, 0, sizeof(piece.shape));
 		}
 
-		/* A piece the clip's corners do not reach is not cut by them. */
-		reach = 0.0f;
-		if (round != NULL)
-			reach = gpu_round_reach(piece.rect, round);
-		if (reach <= 0.0f) {
-			memset(piece.clip, 0, sizeof(piece.clip));
-			memset(piece.radius_x, 0, sizeof(piece.radius_x));
-			memset(piece.radius_y, 0, sizeof(piece.radius_y));
-		}
+		/* The clips' corners that cut this piece, not those that cut the whole. */
+		gpu_round(&piece, clip);
 
 		/* Adds it. */
 		error = wb_vector_push(&gpu->staged, &piece);
@@ -6629,56 +6621,226 @@ gpu_atlas_empty(
 }
 
 /*
- * Gives an instance the rounded clip that cuts it: of the clips' rounded
- * corners whose corner squares its rectangle reaches, those of the clip
- * whose reached corners are the largest (the innermost of equals), which
- * for corners at the same place cut what the smaller ones cut (the fragment
- * shader cuts by one; the others' corners it reaches are not cut).  Returns
- * that clip's rounded corners, or NULL when none reaches.
+ * Gives an instance the one rounded box the fragment shader cuts it by, made
+ * of the corners of the clips around it that cut its pixels: each corner of
+ * the box is that of the clip that cuts deepest there, so that clips one
+ * inside another cut together.  Two neighbouring corners share an edge of the
+ * box, so a corner of a clip that has that edge elsewhere is not taken, and
+ * where two clips cut the same corner the deeper alone does.  An edge no
+ * corner needs is the instance's own, outward to whole pixels.  Returns 1
+ * when a corner cuts the instance, 0 (the box and the radii all 0) when none
+ * does.
  */
-static const struct paint_clip_round *
+static int
 gpu_round(
 	struct gpu_instance *instance,
 	const struct paint_clip *clip)
 {
-	const struct paint_clip_round *round;
-	float area;
-	float best_area;
-	int best;
+	float depth[PAINT_CLIP_ROUNDS][4];
+	float seen[4];
+	int given[4];
 	int index;
 	int corner;
+	int taken;
+	int cut;
 
 	/* None by default. */
 	memset(instance->clip, 0, sizeof(instance->clip));
 	memset(instance->radius_x, 0, sizeof(instance->radius_x));
 	memset(instance->radius_y, 0, sizeof(instance->radius_y));
+	if (clip->round_count == 0)
+		return 0;
 
-	/* The one whose corner squares the rectangle overlaps are the largest, the innermost first. */
+	/* The part of the instance inside the clips' rectangle: a corner cuts nothing that shows outside it. */
+	seen[0] = fmaxf(instance->rect[0], clip->left);
+	seen[1] = fmaxf(instance->rect[1], clip->top);
+	seen[2] = fminf(instance->rect[2], clip->right);
+	seen[3] = fminf(instance->rect[3], clip->bottom);
+	if (seen[0] >= seen[2] || seen[1] >= seen[3])
+		return 0;
+
+	/* How deep each corner of each clip cuts that part. */
+	for (index = 0; index < clip->round_count; index++) {
+		for (corner = 0; corner < 4; corner++)
+			depth[index][corner] = gpu_round_depth(seen, &clip->round[index], corner);
+	}
+
+	/* The box starts as the part's own whole pixels; each corner taken brings its two edges. */
+	gpu_box(instance->clip, floorf(seen[0]), floorf(seen[1]), ceilf(seen[2]), ceilf(seen[3]));
+	memset(given, 0, sizeof(given));
+
+	/* Takes corners, the deepest first, until the box can have no other (at most four). */
+	cut = 0;
+	for (;;) {
+		taken = gpu_round_take(instance, clip, depth, given);
+		if (!taken)
+			break;
+		cut = 1;
+	}
+
+	/* No corner cuts it: no box. */
+	if (!cut) {
+		memset(instance->clip, 0, sizeof(instance->clip));
+		return 0;
+	}
+
+	/* Succeeded: a corner cuts it. */
+	return 1;
+}
+
+/*
+ * Puts into an instance's rounded box the clips' corner that cuts deepest of
+ * those it can still have: one at a corner the box has not taken, whose two
+ * edges are the box's where another corner gave them (given, by edge); of
+ * equals the innermost clip's.  Returns 0 when there is none.
+ */
+static int
+gpu_round_take(
+	struct gpu_instance *instance,
+	const struct paint_clip *clip,
+	float depth[PAINT_CLIP_ROUNDS][4],
+	int *given)
+{
+	const struct paint_clip_round *round;
+	float edges[4];
+	float deepest;
+	int across;
+	int down;
+	int best;
+	int best_corner;
+	int index;
+	int corner;
+
+	/* The deepest corner that fits the box, the innermost clip's first. */
 	best = -1;
-	best_area = 0.0f;
+	best_corner = 0;
+	deepest = 0.0f;
 	for (index = clip->round_count - 1; index >= 0; index--) {
-		area = gpu_round_reach(instance->rect, &clip->round[index]);
-		if (area > best_area) {
+		round = &clip->round[index];
+		gpu_box(edges, round->left, round->top, round->right, round->bottom);
+		for (corner = 0; corner < 4; corner++) {
+			/* One whose corner of the box is taken, or that cuts no deeper. */
+			if (instance->radius_x[corner] > 0.0f || depth[index][corner] <= deepest)
+				continue;
+
+			/* Its two edges must be the ones other corners gave the box. */
+			gpu_round_sides(corner, &across, &down);
+			if (given[across] && instance->clip[across] != edges[across])
+				continue;
+			if (given[down] && instance->clip[down] != edges[down])
+				continue;
+
+			/* The best so far. */
 			best = index;
-			best_area = area;
+			best_corner = corner;
+			deepest = depth[index][corner];
 		}
 	}
 	if (best < 0)
-		return NULL;
-	round = &clip->round[best];
+		return 0;
 
-	/* Its rectangle and radii, clockwise from the top left. */
-	instance->clip[0] = round->left;
-	instance->clip[1] = round->top;
-	instance->clip[2] = round->right;
-	instance->clip[3] = round->bottom;
-	for (corner = 0; corner < 4; corner++) {
-		instance->radius_x[corner] = round->radius[corner][0];
-		instance->radius_y[corner] = round->radius[corner][1];
+	/* Its two edges are the box's. */
+	round = &clip->round[best];
+	gpu_box(edges, round->left, round->top, round->right, round->bottom);
+	gpu_round_sides(best_corner, &across, &down);
+	instance->clip[across] = edges[across];
+	instance->clip[down] = edges[down];
+	given[across] = 1;
+	given[down] = 1;
+
+	/* And its radii that corner's. */
+	instance->radius_x[best_corner] = round->radius[best_corner][0];
+	instance->radius_y[best_corner] = round->radius[best_corner][1];
+
+	/* Succeeded: a corner is taken. */
+	return 1;
+}
+
+/*
+ * Tells how deep a corner of a rounded clip cuts a rectangle (left, top,
+ * right, bottom), in pixels: how far past the start of the shader's ramp
+ * (half a pixel inside the curve) the centre of the rectangle's pixel nearest
+ * that corner lies, by the distance the fragment shader computes.  0 when the
+ * corner leaves that pixel, and so every pixel of the rectangle, whole.
+ */
+static float
+gpu_round_depth(
+	const float *rect,
+	const struct paint_clip_round *round,
+	int corner)
+{
+	float radius_x;
+	float radius_y;
+	float out_x;
+	float out_y;
+	float u;
+	float v;
+	float length;
+	float depth;
+	int across;
+	int down;
+
+	/* A square corner cuts nothing. */
+	radius_x = round->radius[corner][0];
+	radius_y = round->radius[corner][1];
+	if (!(radius_x > 0.0f) || !(radius_y > 0.0f))
+		return 0.0f;
+	gpu_round_sides(corner, &across, &down);
+
+	/* How far the pixel's centre is outwards of the ellipse's centre; a corner's box is only on that side. */
+	if (across == 0) {
+		out_x = round->left + radius_x - (floorf(rect[0]) + 0.5f);
+		if (out_x <= 0.0f)
+			return 0.0f;
+	} else {
+		out_x = ceilf(rect[2]) - 0.5f - (round->right - radius_x);
+		if (out_x < 0.0f)
+			return 0.0f;
 	}
 
-	/* Succeeded: the clip that cuts it. */
-	return round;
+	/* The same downwards or upwards. */
+	if (down == 1) {
+		out_y = round->top + radius_y - (floorf(rect[1]) + 0.5f);
+		if (out_y <= 0.0f)
+			return 0.0f;
+	} else {
+		out_y = ceilf(rect[3]) - 0.5f - (round->bottom - radius_y);
+		if (out_y < 0.0f)
+			return 0.0f;
+	}
+
+	/* The gradient's length there; at the ellipse's very centre nothing is cut. */
+	u = out_x / radius_x;
+	v = out_y / radius_y;
+	length = sqrtf(u * u / (radius_x * radius_x) + v * v / (radius_y * radius_y));
+	if (!(length > 0.0f))
+		return 0.0f;
+
+	/* The distance past the curve, counted from where the ramp starts. */
+	depth = (u * u + v * v - 1.0f) / (2.0f * length) + 0.5f;
+	if (depth <= 0.0f)
+		return 0.0f;
+
+	/* Succeeded: how deep the corner cuts. */
+	return depth;
+}
+
+/* Tells which edges of a box (left 0, top 1, right 2, bottom 3) one of its corners lies on. */
+static void
+gpu_round_sides(
+	int corner,
+	int *across,
+	int *down)
+{
+	/* The left corners are on the left edge, the others on the right. */
+	*across = 2;
+	if (corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT)
+		*across = 0;
+
+	/* The top corners are on the top edge, the others on the bottom. */
+	*down = 3;
+	if (corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT)
+		*down = 1;
 }
 
 /*
