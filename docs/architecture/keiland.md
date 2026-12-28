@@ -454,7 +454,10 @@ which would say that the person had refused or closed the question.
   it; blocks split the paragraph, its halves joining the first and the last of
   them, and in a list item or a cell they join it with line breaks. Styles that
   change nothing where they arrive are taken off again (not past 10000
-  elements).
+  elements). Small HTML may not ask for more than a paste can do: a `style`
+  attribute past 8192 characters is dropped, and where taking the blocks out
+  of the inline elements around them would copy those past 20000 times, or
+  write past a million characters of attributes, the blocks stay inside them.
 - **What a copy puts**: a copy or a cut that no listener took over puts the
   selection's `text/plain`, and beside it its `text/html`
   ([selection-html.js](../../userland/desktop/libbrowser/bind/prelude/selection-html.js)):

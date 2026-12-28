@@ -73,6 +73,17 @@ struct paste_case {
 	const char *report;
 };
 
+/* A case of HTML made of repeated pieces: the pieces, and the field's text length after. */
+struct piece {
+	const char *text;
+	size_t count;
+};
+struct amplifying_case {
+	const char *label;
+	struct piece pieces[5];
+	const char *length;
+};
+
 /* One dangerous HTML: nothing of it may run, and nothing that could is left. */
 struct safety_case {
 	const char *label;
@@ -116,6 +127,8 @@ static void run_safety_case(struct browser_view *view, const struct safety_case 
 static void run_round_trip(struct browser_view *view);
 static void run_large_case(struct browser_view *view, const char *label, const char *html, double limit);
 static char *paragraphs(size_t count);
+static char *repeated(const struct piece *pieces, size_t count);
+static void run_amplifying_case(struct browser_view *view, const struct amplifying_case *wanted);
 static char *nested(size_t depth);
 
 /*
@@ -202,6 +215,7 @@ static const char paste_page_html[] =
 	"addEventListener('keydown',function(e){"
 	"  if(e.key==='F5'){e.preventDefault();console.log(report());}"
 	"  else if(e.key==='F9'){e.preventDefault();console.log(events.join(' '));}"
+	"  else if(e.key==='F4'){e.preventDefault();console.log(dst.textContent.length);}"
 	"  else if(e.key==='F7'){e.preventDefault();console.log(transfers());}"
 	"  else if(e.key==='F8'){e.preventDefault();var found=audit(dst,[]);audit(new DOMParser().parseFromString(dst.innerHTML,'text/html').body,found);"
 	"    console.log('marked='+marked+' bad='+found.join(','));}"
@@ -246,7 +260,24 @@ static const struct paste_case paste_cases[] = {
 	{ "without-format", "mid", "<b>x</b>", 0U, "y", 1, "<div id=\"a\">abycd</div>" RICH_EVENTS },
 	{ "nothing-left", "mid", "<script>marked=1</script>", 0U, "plain", 0, "<div id=\"a\">abplaincd</div>" RICH_EVENTS },
 	{ "empty-elements", "mid", "<p></p>", 0U, "plain", 0, "<div id=\"a\">abplaincd</div>" RICH_EVENTS },
-	{ "text-only", "mid", NULL, 0U, "y", 0, "<div id=\"a\">abycd</div>" RICH_EVENTS }
+	{ "text-only", "mid", NULL, 0U, "y", 0, "<div id=\"a\">abycd</div>" RICH_EVENTS },
+	{ "nested-wrappers", "mid", "<div style=\"color: red;\"><div style=\"color: blue;\"><p>x</p></div></div><p>y</p>", 0U, "x\ny", 0,
+	  "<div id=\"a\">ab<span style=\"color: blue;\">x</span></div><div id=\"a\">ycd</div>" RICH_EVENTS }
+};
+
+/*
+ * Small HTML that asks for very much work if the formatting around blocks is
+ * copied into each of them, and attributes that would cost as much to copy:
+ * each is pasted in time and keeps all its text (the field's four letters and
+ * the pasted ones).
+ */
+static const struct amplifying_case amplifying_cases[] = {
+	{ "inline-blocks", { { "<b><i>", 50U }, { "<div>x</div>", 1000U }, { "</i></b>", 50U } }, "1004" },
+	{ "inline-blocks-deep", { { "<b><i>", 200U }, { "<div>x</div>", 5000U }, { "</i></b>", 200U } }, "5004" },
+	{ "styled-nest", { { "<div style=\"color:rgb(1,2,3)\">t", 150U }, { "<div style=\"color:rgb(4,5,6);font-weight:bold\">t", 150U },
+	    { "<p>x</p>", 3000U } }, "3304" },
+	{ "long-attribute", { { "<b title=\"", 1U }, { "A", 20000U }, { "\">", 1U }, { "<div>x</div>", 2000U }, { "</b>", 1U } }, "2004" },
+	{ "long-style", { { "<p style=\"", 1U }, { "color:red;", 100000U }, { "\">x</p>", 1U } }, "5" }
 };
 
 /*
@@ -398,6 +429,8 @@ main(
 	if (large != NULL)
 		run_large_case(view, "huge", large, HUGE_LIMIT_MS);
 	free(large);
+	for (index = 0; index < sizeof(amplifying_cases) / sizeof(amplifying_cases[0]); index++)
+		run_amplifying_case(view, &amplifying_cases[index]);
 	large = nested(NESTED_DEPTH);
 	if (large != NULL)
 		run_large_case(view, "nested", large, HUGE_LIMIT_MS);
@@ -992,6 +1025,65 @@ paragraphs(
 
 	/* Succeeded: the caller frees it. */
 	return text;
+}
+
+/* The pieces, each repeated its count, one after another; NULL when there is no memory. */
+static char *
+repeated(
+	const struct piece *pieces,
+	size_t count)
+{
+	char *text;
+	size_t length;
+	size_t used;
+	size_t index;
+	size_t copy;
+	size_t size;
+
+	/* The room for all of them. */
+	length = 0U;
+	for (index = 0; index < count && pieces[index].text != NULL; index++)
+		length += strlen(pieces[index].text) * pieces[index].count;
+	text = malloc(length + 1U);
+	if (text == NULL)
+		return NULL;
+
+	/* One copy after another. */
+	used = 0U;
+	for (index = 0; index < count && pieces[index].text != NULL; index++) {
+		size = strlen(pieces[index].text);
+		for (copy = 0; copy < pieces[index].count; copy++) {
+			memcpy(text + used, pieces[index].text, size);
+			used += size;
+		}
+	}
+	text[used] = '\0';
+
+	/* Succeeded: the caller frees it. */
+	return text;
+}
+
+/* Pastes HTML made of pieces, within the time of a large paste, and checks that all its text arrived. */
+static void
+run_amplifying_case(
+	struct browser_view *view,
+	const struct amplifying_case *wanted)
+{
+	char name[64];
+	char *html;
+
+	/* The HTML. */
+	html = repeated(wanted->pieces, sizeof(wanted->pieces) / sizeof(wanted->pieces[0]));
+	if (html == NULL)
+		return;
+
+	/* The paste, timed, then the text the field holds. */
+	run_large_case(view, wanted->label, html, LARGE_LIMIT_MS);
+	free(html);
+	reset_capture();
+	(void)send_key(view, "F4", "F4", NULL, 0U);
+	snprintf(name, sizeof(name), "%s-text", wanted->label);
+	expect_str(name, output, wanted->length);
 }
 
 /* Divs nested depth deep around a letter; NULL when there is no memory. */

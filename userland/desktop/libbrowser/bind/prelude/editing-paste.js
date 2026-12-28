@@ -57,6 +57,13 @@
     var CHECKED = nodeArray(), INHERITED = { __proto__: null }, CAMEL = { __proto__: null };
     // The most elements of a paste whose styles are tidied.
     var TIDY_LIMIT = 10000;
+    // A longer style attribute is taken off: reading its properties costs the square of its declarations.
+    var STYLE_LIMIT = 8192;
+    // Taking blocks out of the formatting around them copies that formatting into each of them, and taking a wrapper off writes its
+    // text style into each of its children, so that small HTML can ask for millions of elements or characters.  Where the copies and
+    // the blocks they go into would be more than WORK_LIMIT, the formatting stays around the blocks; past WRITTEN_LIMIT characters
+    // of attributes, the formatting or the wrapper stays.
+    var WORK_LIMIT = 20000, WRITTEN_LIMIT = 1048576;
 
     function camel(name) {
       var out = '', i, up = false;
@@ -166,7 +173,11 @@
         lower = STRING_TO_LOWER_CASE(attribute);
         if (STRING_SLICE(lower, 0, 2) === 'on' || lower === 'is') { REMOVE_ATTRIBUTE(element, attribute); continue; }
         value = GET_ATTRIBUTE(element, attribute);
-        if (lower === 'style') { safeStyle(element, value); continue; }
+        if (lower === 'style') {
+          if (value.length > STYLE_LIMIT) REMOVE_ATTRIBUTE(element, attribute);
+          else safeStyle(element, value);
+          continue;
+        }
         if (lower === 'href' || lower === 'xlink:href' || lower === 'action' || lower === 'formaction' ||
             (lower === 'src' && (name === 'iframe' || name === 'frame'))) {
           start = packed(value);
@@ -278,44 +289,116 @@
         else setText(node, data);
       }
     }
-    // The style declarations of an element's text, as an attribute's value.
-    function textStyle(element) {
-      var out = '', declared, value, i;
-      if (!isHtml(element)) return '';
+    // The style declarations of an element's text: {name, text, important}.
+    function textDeclarations(element) {
+      var out = nodeArray(), declared, value, important, i;
+      if (!isHtml(element)) return out;
       declared = HTML_STYLE(element);
       for (i = 0; i < TEXT_STYLE.length; i++) {
         value = VALUE(declared, TEXT_STYLE[i]);
-        if (value !== '') out += (out === '' ? '' : ' ') + TEXT_STYLE[i] + ': ' + value + (PRIORITY(declared, TEXT_STYLE[i]) !== '' ? ' !important' : '') + ';';
+        if (value === '') continue;
+        important = PRIORITY(declared, TEXT_STYLE[i]) !== '';
+        out[out.length] = { __proto__: null, name: TEXT_STYLE[i], important: important,
+                            text: TEXT_STYLE[i] + ': ' + value + (important ? ' !important' : '') + ';' };
       }
       return out;
     }
+    function joined(list) {
+      var out = '', i;
+      for (i = 0; i < list.length; i++) out += (out === '' ? '' : ' ') + list[i].text;
+      return out;
+    }
+    // The style declarations of an element's text, as an attribute's value.
+    function textStyle(element) { return joined(textDeclarations(element)); }
     function span(document, text) {
       var made = NATIVE_CREATE_ELEMENT(document, 'span');
       SET_ATTRIBUTE(made, 'style', text);
       return made;
     }
-    // Carries an element's text style into its children, so that it can be taken off.
-    function carryStyle(element) {
-      var given = textStyle(element), kids, own, wrap, i, c;
-      if (given === '') return;
+    // Carries an element's text style into its children, so that it can be taken off.  A child keeps what it declares itself, so
+    // that nesting does not repeat a declaration.  False past the characters that may be written; what was carried stays, and the
+    // element is not to be taken off.
+    function carryStyle(element, budget) {
+      var given = textDeclarations(element), all, kids, own, declared, prefix, wrap, i, j, c;
+      if (given.length === 0) return true;
+      all = joined(given);
       kids = childrenOf(element);
       for (i = 0; i < kids.length; i++) {
         c = kids[i];
         if (isElement(c)) {
           if (!isHtml(c)) continue;
+          declared = HTML_STYLE(c);
+          prefix = '';
+          for (j = 0; j < given.length; j++) {
+            if (VALUE(declared, given[j].name) !== '' && (!given[j].important || PRIORITY(declared, given[j].name) !== '')) continue;
+            prefix += (prefix === '' ? '' : ' ') + given[j].text;
+          }
+          if (prefix === '') continue;
+          budget.written += prefix.length;
+          if (budget.written > WRITTEN_LIMIT) return false;
           own = GET_ATTRIBUTE(c, 'style');
-          SET_ATTRIBUTE(c, 'style', own === null ? given : given + ' ' + own);
+          SET_ATTRIBUTE(c, 'style', own === null ? prefix : prefix + ' ' + own);
         } else if (isText(c) && !blank(DATA(c))) {
-          wrap = span(OWNER(element), given);
+          budget.written += all.length;
+          if (budget.written > WRITTEN_LIMIT) return false;
+          wrap = span(OWNER(element), all);
           put(element, wrap, c);
           put(wrap, c, null);
         }
       }
+      return true;
     }
     function hasBlockChild(element) {
       var c;
       for (c = FIRST(element); c; c = NEXT(c)) if (blockish(c)) return true;
       return false;
+    }
+    // Whether an element is an inline one that blocks are taken out of when one is in it.
+    function inlineAround(element) { return !blockish(element) && UNITS[NAME(element)] !== 1 && isHtml(element); }
+    // The characters of an element's attributes, which each copy of it takes.
+    function attributeSize(element) {
+      var names = ATTRIBUTE_NAMES(element), size = 0, i;
+      for (i = 0; i < names.length; i++) size += names[i].length + GET_ATTRIBUTE(element, names[i]).length;
+      return size;
+    }
+    // Whether taking the blocks of list (the body's elements, in order) out of the inline elements around them stays within the
+    // limits, counted before anything is moved: how many copies each run of inline nodes gets, and how many blocks are walked.
+    function affordable(body, list, budget) {
+      var holds = new SAFE_WEAK_MAP(), depth = new SAFE_WEAK_MAP(), size = new SAFE_WEAK_MAP(),
+          work = 0, written = 0, e, c, i, levels, chars, runs, inRun, outer, apart;
+      // Which elements will hold a block once what is inside them is taken apart.
+      for (i = list.length - 1; i >= 0; i--) {
+        e = list[i];
+        for (c = FIRST(e); c; c = NEXT(c)) {
+          if (!blockish(c) && !(isElement(c) && inlineAround(c) && WEAK_MAP_GET(holds, c) === true)) continue;
+          WEAK_MAP_SET(holds, e, true);
+          break;
+        }
+      }
+      WEAK_MAP_SET(depth, body, 0);
+      WEAK_MAP_SET(size, body, 0);
+      for (i = 0; i < list.length; i++) {
+        e = list[i];
+        outer = PARENT(e);
+        apart = inlineAround(e) && WEAK_MAP_GET(holds, e) === true;
+        levels = WEAK_MAP_GET(depth, outer) + (apart ? 1 : 0);
+        chars = WEAK_MAP_GET(size, outer) + (apart ? attributeSize(e) : 0);
+        WEAK_MAP_SET(depth, e, levels);
+        WEAK_MAP_SET(size, e, chars);
+        if (levels === 0 || !(apart || blockish(e))) continue;
+        runs = 0;
+        inRun = false;
+        for (c = FIRST(e); c; c = NEXT(c)) {
+          if (blockish(c) || (isElement(c) && inlineAround(c) && WEAK_MAP_GET(holds, c) === true)) { inRun = false; continue; }
+          if (!inRun) runs++;
+          inRun = true;
+        }
+        work += levels * (runs + (apart ? 0 : 1));
+        written += chars * runs;
+        if (work > WORK_LIMIT || written > WRITTEN_LIMIT) return false;
+      }
+      budget.written += written;
+      return true;
     }
     // Moves an inline element's copy around what is inside a block, instead of around the block.
     function wrapInside(inline, block, used) {
@@ -375,8 +458,8 @@
     function wraps(element) {
       return isHtml(element) && WRAPPERS[NAME(element)] === 1 && GET_ATTRIBUTE(element, 'contenteditable') === null;
     }
-    // Takes off the wrapper around the whole, and the next one inside it.
-    function unwrapWhole(body) {
+    // Takes off the wrapper around the whole, and the next one inside it, while its style may be carried.
+    function unwrapWhole(body, budget) {
       var only, c, count, name, weight;
       for (;;) {
         only = null;
@@ -391,24 +474,32 @@
         weight = VALUE(HTML_STYLE(only), 'font-weight');
         // A span of text alone is its own style's holder; taking it off would only make another.
         if (name === 'span' ? !holdsElement(only) : !(wraps(only) || (name === 'b' && (weight === 'normal' || weight === '400')))) return;
-        carryStyle(only);
+        if (!carryStyle(only, budget)) return;
         unwrap(only);
       }
     }
     // The wrapper around the whole goes; blocks come out of inline elements and of the elements that only wrap them, and
-    // attribute-less spans go.
+    // attribute-less spans go.  What would cost too much stays as it is.
     function flatten(body) {
-      var list, e, i;
-      unwrapWhole(body);
+      var budget = { __proto__: null, written: 0 }, list, e, i, apart;
+      unwrapWhole(body, budget);
       list = elementsUnder(body);
+      apart = affordable(body, list, budget);
+      // Inline elements first, the innermost first.
       for (i = list.length - 1; i >= 0; i--) {
         e = list[i];
         if (!PARENT(e)) continue;
-        if (!blockish(e) && UNITS[NAME(e)] !== 1 && isHtml(e) && hasBlockChild(e)) distribute(e);
+        if (apart && inlineAround(e) && hasBlockChild(e)) distribute(e);
         else if (bareSpan(e)) unwrap(e);
-        else if (wraps(e) && hasBlockChild(e)) { carryStyle(e); unwrap(e); }
       }
-      unwrapWhole(body);
+      // Then the wrappers, the outermost first, so that what is in them moves once however deep they are.
+      for (i = 0; i < list.length; i++) {
+        e = list[i];
+        if (!PARENT(e) || !wraps(e) || !hasBlockChild(e)) continue;
+        if (!carryStyle(e, budget)) break;
+        unwrap(e);
+      }
+      unwrapWhole(body, budget);
     }
     // Puts the list items that stand alone in the body into a list.
     function listItems(body) {
