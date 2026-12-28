@@ -28,7 +28,8 @@
     var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, CUT = 5, INSERT_HTML = 6, WORD_BACKWARD = 7, WORD_FORWARD = 8, PASTE = 9;
     // How Selection.modify() is asked for each move, in the order of BIND_CARET_*.
     var MOVES = [['left', 'character'], ['right', 'character'], ['backward', 'lineboundary'], ['forward', 'lineboundary'], ['backward', 'line'], ['forward', 'line'],
-                 ['left', 'word'], ['right', 'word'], ['backward', 'documentboundary'], ['forward', 'documentboundary']];
+                 ['left', 'word'], ['right', 'word'], ['backward', 'documentboundary'], ['forward', 'documentboundary'],
+                 ['backward', 'paragraph'], ['forward', 'paragraph'], ['backward', 'page'], ['forward', 'page']];
     var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6, RANGE_START = 7;
     // What a range a deletion takes is, in its fifth place (editing-blocks holds the same numbers): the empty paragraph after a
     // table, or one thing taken whole, the caret then staying where the sixth and seventh places say.
@@ -1089,7 +1090,7 @@
       return true;
     }
 
-    // Moves the caret (or with extend the selection's focus) as an arrow, Home or End does, alone or with Control; false when the selection is not the host's.
+    // Moves the caret (or with extend the selection's focus) as an arrow, Home, End or a page key does, alone or with Control; false when the selection is not the host's.
     function move(host, kind, extend) {
       var points = SELECTION.points(g.document);
       if (!points || !editableAt(host, points[0]) || !editableAt(host, points[2])) return false;
