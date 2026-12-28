@@ -164,7 +164,13 @@ struct kwl_ime {
 	unsigned composing;
 	struct kwl_text_input *active;
 	unsigned activated;
+	/*
+	 * The dones sent to the input method, and which of them told it the
+	 * text input it serves now: a commit that names an earlier one was
+	 * made for the text input before.
+	 */
 	uint32_t done_count;
+	uint32_t activated_done;
 	char *pending_commit;
 	char *pending_preedit;
 	int32_t pending_begin;
