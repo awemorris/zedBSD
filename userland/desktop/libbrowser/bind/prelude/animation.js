@@ -281,7 +281,11 @@
         }
         return this._ready.promise;
       }
-      get finished() { cssAnimToldRun(); return this._finished.promise; }
+      get finished() {
+        cssAnimToldRun();
+        if (this._cssKind >= 0 && this._cssState === 'finished') cssAnimSyncIfNeeded(this);
+        return this._finished.promise;
+      }
       get startTime() {
         if (this._cssKind >= 0) return cssAnimStartTime(this);
         return this._state === 'idle' ? null : this._start;
@@ -710,6 +714,12 @@
       }
     }
     var cssSyncing = false;
+    // Replaces a settled finished promise and re-registers the wrapper when an animation leaves finished.
+    function cssAnimLeaveFinished(self) {
+      self._finished = deferred();
+      PROMISE_THEN(self._finished.promise, undefined, function () {});
+      if (self._serial !== 0) cssAnimRegister(self._cssTarget, self._serial, self);
+    }
     function cssAnimApplyState(obj, ct, st, ps, pend, del, dur, isNew) {
       var wasPending = !isNew && obj._cssPending, wasFinished = !isNew && obj._cssState === 'finished';
       obj._cssCurrentTime = ct;
@@ -721,11 +731,7 @@
         if (!wasFinished) cssAnimSettleFinish(obj);
         return;
       }
-      if (wasFinished) {
-        obj._finished = deferred();
-        PROMISE_THEN(obj._finished.promise, undefined, function () {});
-        if (obj._serial !== 0) cssAnimRegister(obj._cssTarget, obj._serial, obj);
-      }
+      if (wasFinished) cssAnimLeaveFinished(obj);
       obj._cssState = CSS_STATE_NAMES[ps] || 'running';
       if (obj._cssPending && (isNew || !wasPending)) {
         obj._ready = deferred();
@@ -754,6 +760,7 @@
           cssAnimSettleGone(self);
           return;
         }
+        if (res.length > 9) self._cssIndex = res[9];
         cssAnimApplyState(self, res[3], res[4], res[5], res[6], res[7], res[8], false);
       } finally {
         cssSyncing = false;
@@ -820,10 +827,13 @@
     function cssAnimClearTimer(self) {
       if (self._cssEndTimer) { CLEAR_TIMEOUT(self._cssEndTimer); self._cssEndTimer = 0; }
     }
-    function cssAnimTotal(self) {
-      var t = cssAnimEffect(self) ? self._cssEffect.getTiming() : NO_TIMING, d = t.duration === 'auto' ? 0 : +t.duration;
+    function cssAnimTotalFromTiming(t) {
+      var d = t.duration === 'auto' ? 0 : +t.duration;
       if (d <= 0) return MATH_MAX(0, t.delay);
       return t.iterations === Infinity ? Infinity : MATH_MAX(0, t.delay + d * t.iterations);
+    }
+    function cssAnimTotal(self) {
+      return cssAnimTotalFromTiming(cssAnimEffect(self) ? self._cssEffect.getTiming() : NO_TIMING);
     }
     function cssAnimDisplayed(el) {
       var cur = el, cs;
@@ -924,8 +934,10 @@
       cssAnimToldRun();
       if (v === null || v === undefined) {
         if (self._cssState === 'idle') return;
+        r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._serial, 6, 0) : 0;
+        if (r < 0) return;
         cssAnimClearTimer(self);
-        if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') native.cssAnimationControl(self._serial, 6, 0);
+        if (self._cssState === 'finished') cssAnimLeaveFinished(self);
         self._cssState = 'paused';
         self._cssStartTime = null;
         self._cssSyncRev = 0;
@@ -943,9 +955,7 @@
       wasFinished = self._cssState === 'finished';
       total = cssAnimTotal(self);
       if (self._cssState === 'idle' || (wasFinished && (!NUMBER_IS_FINITE(total) || ct < total))) {
-        self._finished = deferred();
-        PROMISE_THEN(self._finished.promise, undefined, function () {});
-        if (self._serial !== 0) cssAnimRegister(self._cssTarget, self._serial, self);
+        cssAnimLeaveFinished(self);
       }
       self._cssStartTime = v;
       self._cssCurrentTime = ct;
@@ -996,9 +1006,7 @@
       } else if (self._cssState === 'finished') {
         total = cssAnimTotal(self);
         if (!NUMBER_IS_FINITE(total) || v < total) {
-          self._finished = deferred();
-          PROMISE_THEN(self._finished.promise, undefined, function () {});
-          if (self._serial !== 0) cssAnimRegister(self._cssTarget, self._serial, self);
+          cssAnimLeaveFinished(self);
           self._cssState = 'running';
           self._cssStartTime = timelineNow() - v;
           cssAnimArm(self);
@@ -1024,6 +1032,7 @@
       r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._serial, 1, 0) : 0;
       if (r < 0) return;
       self._cssSyncRev = 0;
+      if (self._cssState === 'finished') cssAnimLeaveFinished(self);
       if (!self._cssPending) {
         self._ready = deferred();
         PROMISE_THEN(self._ready.promise, undefined, function () {});
@@ -1043,11 +1052,9 @@
       if (r < 0) return;
       self._cssSyncRev = 0;
       if (wasEnded) {
-        self._finished = deferred();
-        PROMISE_THEN(self._finished.promise, undefined, function () {});
+        cssAnimLeaveFinished(self);
         self._cssCurrentTime = 0;
         self._cssStartTime = null;
-        if (self._serial !== 0) cssAnimRegister(self._cssTarget, self._serial, self);
       }
       if (!self._cssPending) {
         self._ready = deferred();
@@ -1067,7 +1074,7 @@
       r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._serial, 4, 0) : 0;
       if (r === -2) throw new SAFE_DOM_EXCEPTION('The animation has no end to finish at', 'InvalidStateError');
       t = cssAnimEffect(self) ? self._cssEffect.getTiming() : NO_TIMING;
-      total = MATH_MAX(0, t.delay + (t.duration === 'auto' ? 0 : +t.duration) * t.iterations);
+      total = cssAnimTotalFromTiming(t);
       self._cssCurrentTime = total;
       self._cssStartTime = timelineNow() - total;
       self._cssState = 'finished';
@@ -1141,7 +1148,7 @@
       cssAnimCaptureEndpoints(self);
       cssAnimClearTimer(self);
       t = cssAnimEffect(self) ? self._cssEffect.getTiming() : NO_TIMING;
-      total = MATH_MAX(0, t.delay + (t.duration === 'auto' ? 0 : +t.duration) * t.iterations);
+      total = cssAnimTotalFromTiming(t);
       self._cssCurrentTime = NUMBER_IS_FINITE(total) ? total : self._cssCurrentTime;
       self._cssState = 'finished';
       self._cssPending = false;

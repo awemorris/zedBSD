@@ -3738,8 +3738,13 @@ motion_channel_apply(
 	}
 	if (animated || channel->animated) {
 		/* The animation's value is the style's: it is no change of the cascade's, and no transition runs from or to it. */
-		motion_run_free(channel->run);
-		channel->run = NULL;
+		if (channel->run != NULL) {
+			motion_run_free(channel->run);
+			channel->run = NULL;
+			motion_bump_revision(motions);
+		}
+
+		/* Records the animation's value as the channel's latest baseline. */
 		error = motion_keep(&channel->last, &base, holder);
 		if (error != 0)
 			return error;
@@ -4617,9 +4622,17 @@ motion_moves_only(
 	if (record->scripted_count != 0 || record->anim_unfollowed)
 		return 0;
 
-	/* Each channel a transition or an animation moves (none: a transition only declared, or one that ended). */
+	/* Each channel a transition or an animation moves (none: a transition only declared, cancelled, or ended). */
 	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 		runs = motion_mask_has(&record->runs, kind);
+		if (runs) {
+			if (record->channel == NULL ||
+			    record->channel[kind].run == NULL ||
+			    record->channel[kind].run->cancelled)
+				runs = 0;
+		}
+
+		/* Checks whether the channel is driven by a running transition or an animation. */
 		given = motion_mask_has(&record->anim_mask, kind);
 		if (!runs && !given)
 			continue;
@@ -5531,6 +5544,11 @@ css_motions_animation_names(
 		if (found >= 0) {
 			fresh[at] = record->anim[found];
 			taken[found] = 1;
+
+			/* Marks the table changed when an animation moved to a different list position. */
+			if (found != at)
+				changed = 1;
+
 			continue;
 		}
 

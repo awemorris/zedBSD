@@ -303,6 +303,8 @@ struct bind_motions {
 	int active;
 	/* The transitions cancelled at the last telling of the events (css_motions_cancels). */
 	uint32_t cancels;
+	/* The document generation at which the transition generation was last advanced. */
+	uint32_t doc_generation;
 	/* The time of the animations' clock the table was last brought to. */
 	double now;
 };

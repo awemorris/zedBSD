@@ -9167,7 +9167,7 @@ prelude_css_animation_control(
  * When serial is 0, returns [revision, motionTime] when clean or null when dirty.
  * When serial is non-zero, returns true when style and motion state are unchanged since
  * (lastRevision, lastTime), [revision, motionTime, 0] when gone, or
- * [revision, motionTime, 1, currentTimeMs, startTimeMs, playState, pending, delayMs, durationMs].
+ * [revision, motionTime, 1, currentTimeMs, startTimeMs, playState, pending, delayMs, durationMs, index].
  */
 static int
 prelude_css_animation_sync(
@@ -9180,7 +9180,7 @@ prelude_css_animation_sync(
 	struct bind_window *window;
 	struct dom_node *root;
 	struct css_motion_listed item;
-	vm_value parts[9];
+	vm_value parts[10];
 	uint32_t serial;
 	uint32_t revision;
 	double motion_time;
@@ -9197,9 +9197,9 @@ prelude_css_animation_sync(
 		return 0;
 
 	/* Initializes and pins the output slots before allocating any array. */
-	for (part_index = 0U; part_index < 9U; part_index++)
+	for (part_index = 0U; part_index < 10U; part_index++)
 		parts[part_index] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(realm->heap, parts, 9U);
+	vm_pin_local_values(realm->heap, parts, 10U);
 
 	/* Parses serial and optional previous sync stamp arguments. */
 	status = vm_to_uint32(realm, args[1], &serial);
@@ -9268,7 +9268,7 @@ prelude_css_animation_sync(
 		return 0;
 	}
 
-	/* Packs the synced entry fields into the 9-element response array. */
+	/* Packs the synced entry fields into the 10-element response array. */
 	play_state = 0;
 	if (item.paused)
 		play_state = 1;
@@ -9283,7 +9283,8 @@ prelude_css_animation_sync(
 	parts[6] = item.pending ? VM_VALUE_TRUE : VM_VALUE_FALSE;
 	parts[7] = vm_value_number(item.delay * 1000.0);
 	parts[8] = vm_value_number(item.duration * 1000.0);
-	status = js_builtin_array(realm, parts, 9U, result);
+	parts[9] = vm_value_int32(item.index);
+	status = js_builtin_array(realm, parts, 10U, result);
 	if (status != 0)
 		return status;
 
@@ -9386,12 +9387,62 @@ prelude_css_transition_endpoints(
 		return ENOMEM;
 	}
 
-	/* Initializes the output buffers before querying the page or frame style context. */
+	/* Initializes the output buffers and probes which property the active transition targets. */
 	wb_units_init(&from_units);
 	wb_units_init(&to_units);
 	status = 0;
+	memset(from, 0, sizeof(*from));
+	memset(to, 0, sizeof(*to));
+	property_name = NULL;
+	error = window->host.css_transition_endpoints(window->host.context,
+						      window->document,
+						      serial,
+						      from,
+						      to,
+						      &property_name);
+	if (error != 0 || property_name == NULL)
+		goto cleanup;
 
-	/* Seeds both endpoint styles from the target's computed style, supporting child frame style contexts too. */
+	/* Maps the property name to a computed-style property identifier. */
+	property = bind_computed_property(property_name, NULL);
+	if (property <= 0)
+		goto cleanup;
+
+	/* Fetches the layout box before borrowing endpoint pointers, because layout may free the transition run. */
+	box_ptr = NULL;
+	needs_box = 0;
+	error = strcmp(property_name, "transform");
+	if (error == 0) {
+		needs_box = 1;
+	} else {
+		error = strcmp(property_name, "transform-origin");
+		if (error == 0) {
+			needs_box = 1;
+		} else {
+			error = strcmp(property_name, "perspective-origin");
+			if (error == 0)
+				needs_box = 1;
+		}
+	}
+
+	/* Queries the target's layout box only when the transitioned property resolves against box size. */
+	if (needs_box && element != NULL) {
+		memset(&box, 0, sizeof(box));
+		has_box = 0;
+		if (pseudo != CSS_PSEUDO_ELEMENT_NONE && window->host.pseudo_box != NULL)
+			has_box = window->host.pseudo_box(window->host.context, &element->node, pseudo, &box);
+		else if (pseudo == CSS_PSEUDO_ELEMENT_NONE && window->host.node_box != NULL)
+			has_box = window->host.node_box(window->host.context, &element->node, &box);
+		if (has_box)
+			box_ptr = &box;
+	}
+
+	/* Stops when layout detached the owning window. */
+	if (window->detached)
+		goto cleanup;
+
+	/* Seeds both endpoint styles from the target's computed style after any layout has settled. */
+	memset(from, 0, sizeof(*from));
 	styled = 0;
 	if (element != NULL && pseudo == CSS_PSEUDO_ELEMENT_NONE) {
 		if (window->host.computed_style != NULL)
@@ -9414,9 +9465,11 @@ prelude_css_transition_endpoints(
 		memset(from, 0, sizeof(*from));
 		from->zoom_eff = 1.0f;
 	}
+
+	/* Copies the resolved baseline style to the destination endpoint before filling endpoints. */
 	*to = *from;
 
-	/* Retrieves the transition start and end styles and property name from the page. */
+	/* Fetches live transition endpoints immediately before serialization so no layout can invalidate borrowed lists. */
 	property_name = NULL;
 	error = window->host.css_transition_endpoints(window->host.context,
 						      window->document,
@@ -9427,37 +9480,10 @@ prelude_css_transition_endpoints(
 	if (error != 0 || property_name == NULL)
 		goto cleanup;
 
-	/* Maps the property name to a computed-style property identifier. */
+	/* Confirms the resolved property identifier for the live transition entry. */
 	property = bind_computed_property(property_name, NULL);
 	if (property <= 0)
 		goto cleanup;
-
-	/* Fetches the layout box only for transform and origin properties whose matrices or percentages need box size. */
-	box_ptr = NULL;
-	needs_box = 0;
-	error = strcmp(property_name, "transform");
-	if (error == 0) {
-		needs_box = 1;
-	} else {
-		error = strcmp(property_name, "transform-origin");
-		if (error == 0) {
-			needs_box = 1;
-		} else {
-			error = strcmp(property_name, "perspective-origin");
-			if (error == 0)
-				needs_box = 1;
-		}
-	}
-	if (needs_box && element != NULL) {
-		memset(&box, 0, sizeof(box));
-		has_box = 0;
-		if (pseudo != CSS_PSEUDO_ELEMENT_NONE && window->host.pseudo_box != NULL)
-			has_box = window->host.pseudo_box(window->host.context, &element->node, pseudo, &box);
-		else if (pseudo == CSS_PSEUDO_ELEMENT_NONE && window->host.node_box != NULL)
-			has_box = window->host.node_box(window->host.context, &element->node, &box);
-		if (has_box)
-			box_ptr = &box;
-	}
 
 	/* Serializes the start endpoint first and stops early on failure. */
 	written_from = bind_computed_property_text(from, box_ptr, property, &from_units);

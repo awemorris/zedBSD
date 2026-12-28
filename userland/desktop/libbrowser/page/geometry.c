@@ -2379,6 +2379,7 @@ page_css_animation_sync(
 	struct bind_window *window;
 	struct bind_box box;
 	struct page *page;
+	struct css_motions *motions;
 	struct css_style *style;
 	uint32_t cur_revision;
 	double cur_time;
@@ -2403,7 +2404,7 @@ page_css_animation_sync(
 	if (serial != 0U)
 		(void)page_animation_time(page);
 
-	/* Handles documents owned by a child frame through the frame window's motions table. */
+	/* Selects the owning frame window's motions table or the main page's table. */
 	window = NULL;
 	if (root != NULL)
 		window = page_frame_window(root->document);
@@ -2412,46 +2413,55 @@ page_css_animation_sync(
 		if (window->detached)
 			return -1;
 
-		/* Checks whether the child frame layout and motion state are unchanged. */
+		/* Brings the child frame motions clock up to the page's animation time before checking state. */
+		if (serial != 0U && window->motions_state != NULL)
+			page_child_motions_clock(page, window->motions_state);
+
+		/* Reads the child frame's dirty state and motions table. */
 		dirty = page_needs_layout(page);
-		if (!dirty &&
-		    window->motions_state != NULL &&
-		    window->motions_state->motions != NULL) {
-			cur_revision = css_motions_revision(window->motions_state->motions);
-			cur_time = window->motions_state->now;
-			if (serial == 0U) {
-				*revision = cur_revision;
-				*motion_time = cur_time;
+		motions = NULL;
+		if (window->motions_state != NULL)
+			motions = window->motions_state->motions;
+	} else {
+		dirty = page_needs_layout_boxes(page);
+		motions = page->motions;
+	}
 
-				/* Succeeded: reported current child frame stamp. */
-				return 0;
-			}
-			if (*revision != 0U &&
-			    *revision == cur_revision &&
-			    *motion_time == cur_time) {
-				/* Succeeded: child frame style and motion state unchanged. */
-				return 0;
-			}
-		} else if (serial == 0U) {
-			*revision = 0U;
-			*motion_time = 0.0;
+	/* Reports or compares the clean (revision, motion_time) stamp without laying out or scanning. */
+	if (!dirty && motions != NULL) {
+		cur_revision = css_motions_revision(motions);
+		cur_time = page->motion_time;
+		if (serial == 0U) {
+			*revision = cur_revision;
+			*motion_time = cur_time;
 
-			/* Succeeded: child frame is dirty or has no motions table yet. */
+			/* Succeeded: reported current clean stamp. */
 			return 0;
 		}
+		if (*revision != 0U &&
+		    *revision == cur_revision &&
+		    *motion_time == cur_time) {
+			/* Succeeded: style and motion state unchanged. */
+			return 0;
+		}
+	} else if (serial == 0U) {
+		*revision = 0U;
+		*motion_time = 0.0;
 
-		/* Brings the child frame layout and motions table up to date before querying serial. */
+		/* Succeeded: dirty or no motions table yet. */
+		return 0;
+	}
+
+	/* Flushes dirty style and layout for the owning child frame or main page. */
+	if (window != NULL) {
 		if (dirty || window->motions_state == NULL) {
 			shown = geometry_child_tree(page, window, &lease, &width, &height, &zoom);
 			if (shown)
 				geometry_child_return(page, &lease);
 		}
 
-		/* Stops when the child frame was detached or has no motions table. */
-		if (window->detached ||
-		    window->motions_state == NULL ||
-		    window->motions_state->motions == NULL ||
-		    window->frame == NULL) {
+		/* Stops when the child frame was detached or has no embedding frame element. */
+		if (window->detached || window->frame == NULL) {
 			*revision = 0U;
 			*motion_time = 0.0;
 			return -1;
@@ -2465,77 +2475,55 @@ page_css_animation_sync(
 			return -1;
 		}
 
-		/* Records the updated child frame stamp and queries serial. */
-		dirty = page_needs_layout(page);
-		cur_revision = css_motions_revision(window->motions_state->motions);
-		*revision = dirty ? 0U : cur_revision;
-		*motion_time = window->motions_state->now;
-		found = css_motions_query(window->motions_state->motions, serial, out);
-		if (!found)
+		/* Stops when the child frame has no active motions table after layout. */
+		if (window->detached ||
+		    window->motions_state == NULL ||
+		    window->motions_state->motions == NULL) {
+			*revision = 0U;
+			*motion_time = 0.0;
 			return -1;
-
-		/* Succeeded: child frame animation state synced. */
-		return 1;
-	}
-
-	/* Checks whether the main page is clean and unchanged since the caller's last sync. */
-	dirty = page_needs_layout_boxes(page);
-	if (!dirty && page->motions != NULL) {
-		cur_revision = css_motions_revision(page->motions);
-		cur_time = page->motion_time;
-		if (serial == 0U) {
-			*revision = cur_revision;
-			*motion_time = cur_time;
-
-			/* Succeeded: reported current page stamp. */
-			return 0;
 		}
-		if (*revision != 0U &&
-		    *revision == cur_revision &&
-		    *motion_time == cur_time) {
-			/* Succeeded: page style and motion state unchanged. */
-			return 0;
-		}
-	} else if (serial == 0U) {
-		*revision = 0U;
-		*motion_time = 0.0;
 
-		/* Succeeded: page is dirty or has no motions table yet. */
-		return 0;
-	}
-
-	/* Flushes style and layout only when dirty, cascading only root if full layout is unavailable. */
-	if (dirty) {
-		laid_out = geometry_layout(page);
-		if (!laid_out && root != NULL) {
-			style = malloc(sizeof(*style));
-			if (style != NULL) {
-				if (root->type == DOM_ELEMENT)
-					(void)geometry_cascade(page, (struct dom_element *)root, style, NULL);
-				else
-					geometry_cascade_subtree(page, root, style);
-				free(style);
+		/* Ensures the child frame clock matches the page's animation time before querying serial. */
+		page_child_motions_clock(page, window->motions_state);
+		motions = window->motions_state->motions;
+		dirty = page_needs_layout(page);
+	} else {
+		if (dirty) {
+			laid_out = geometry_layout(page);
+			if (!laid_out && root != NULL) {
+				style = malloc(sizeof(*style));
+				if (style != NULL) {
+					if (root->type == DOM_ELEMENT)
+						(void)geometry_cascade(page, (struct dom_element *)root, style, NULL);
+					else
+						geometry_cascade_subtree(page, root, style);
+					free(style);
+				}
 			}
 		}
+
+		/* Reads the main page's motions table and post-flush dirty state. */
+		motions = page->motions;
+		dirty = page_needs_layout_boxes(page);
 	}
 
-	/* Stops when the page still has no motions table. */
-	if (page->motions == NULL) {
+	/* Stops when no motions table exists after flushing. */
+	if (motions == NULL) {
 		*revision = 0U;
 		*motion_time = 0.0;
 		return -1;
 	}
 
-	/* Records the updated page stamp and queries serial. */
-	dirty = page_needs_layout_boxes(page);
-	cur_revision = css_motions_revision(page->motions);
+	/* Records the updated stamp using the page's animation clock and queries serial. */
+	cur_revision = css_motions_revision(motions);
 	*revision = dirty ? 0U : cur_revision;
 	*motion_time = page->motion_time;
-	found = css_motions_query(page->motions, serial, out);
+	found = css_motions_query(motions, serial, out);
 	if (!found)
 		return -1;
 
-	/* Succeeded: main page animation state synced. */
+	/* Succeeded: animation state synced. */
 	return 1;
 }
 
@@ -4500,8 +4488,10 @@ geometry_child_make(
 	}
 
 	/* The animations made while it is computed are of this layout. */
-	if (window != NULL && window->motions_state != NULL)
+	if (window != NULL && window->motions_state != NULL) {
 		css_motions_layout_begin(window->motions_state->motions);
+		window->motions_state->doc_generation = document->generation - document->quiet_generation;
+	}
 
 	/* Its nodes are all alive from now on when the document keeps what is taken out of it. */
 	readable = record->readable;

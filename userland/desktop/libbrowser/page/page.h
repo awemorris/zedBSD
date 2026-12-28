@@ -2266,6 +2266,7 @@ void page_child_motions(void *context, struct bind_window *window, struct css_en
 void page_child_rendering(void *context, struct bind_window *window);
 void page_child_animations_sync(struct bind_motions *state, struct css_engine *engine, const struct layout_tree *layout);
 void page_child_animations_hidden(struct bind_motions *state);
+void page_child_motions_clock(struct page *page, struct bind_motions *state);
 int page_child_animation_tick(void *context, struct bind_window *window, int *rest);
 void page_child_animation_catch_up(void *context, struct bind_window *window);
 void page_child_node_removed(void *context, struct bind_window *window, struct dom_node *node);
