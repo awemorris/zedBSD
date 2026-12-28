@@ -5987,7 +5987,7 @@ frame_make_held(
 		has_content = page_paint_list_has_content(&frame->list, frame->scroll_x, frame->scroll_y, width, height);
 		if (!page->gate_verifying) {
 			if (has_content) {
-				if (window->hidden) {
+				if (window->hidden || (page->frame_seen_given && !page->frame_seen_any)) {
 					page->frame_paint_skipped_hidden = 1;
 				} else if (!window->paint_pending) {
 					window->paint_pending = 1;
@@ -6085,7 +6085,7 @@ frame_cache_see(
 					window = bind_frame_child(&entry->element->node);
 					if (window != NULL && !window->detached && !window->paint_recorded) {
 						if (entry->has_content) {
-							if (window->hidden) {
+							if (window->hidden || (page->frame_seen_given && !page->frame_seen_any)) {
 								page->frame_paint_skipped_hidden = 1;
 							} else if (!window->paint_pending) {
 								window->paint_pending = 1;
@@ -6191,7 +6191,7 @@ page_frame_paint(
 			entry->seen = 1;
 			if (!page->gate_verifying && !window->paint_recorded) {
 				if (entry->has_content) {
-					if (window->hidden) {
+					if (window->hidden || (page->frame_seen_given && !page->frame_seen_any)) {
 						page->frame_paint_skipped_hidden = 1;
 					} else if (!window->paint_pending) {
 						window->paint_pending = 1;
@@ -6293,7 +6293,7 @@ frame_collect_hidden_frame(
 		if (entry->has_content && entry->element != NULL) {
 			window = bind_frame_child(&entry->element->node);
 			if (window != NULL && !window->detached && !window->paint_recorded) {
-				if (window->hidden) {
+				if (window->hidden || (page->frame_seen_given && !page->frame_seen_any)) {
 					*still_hidden = 1;
 				} else if (!window->paint_pending) {
 					window->paint_pending = 1;
@@ -6422,7 +6422,7 @@ frame_check_slot_pixels(
 			    window->document == entry->document &&
 			    !window->paint_recorded) {
 				if (entry->has_content) {
-					if (window->hidden) {
+					if (window->hidden || (page->frame_seen_given && !page->frame_seen_any)) {
 						page->frame_paint_skipped_hidden = 1;
 					} else if (!window->paint_pending) {
 						window->paint_pending = 1;
@@ -6459,7 +6459,7 @@ frame_check_slot_pixels(
 										       slot_base + canvas_offset);
 					if (has_content) {
 						entry->has_content = 1;
-						if (window->hidden) {
+						if (window->hidden || (page->frame_seen_given && !page->frame_seen_any)) {
 							page->frame_paint_skipped_hidden = 1;
 						} else if (!window->paint_pending) {
 							window->paint_pending = 1;

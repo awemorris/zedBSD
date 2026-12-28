@@ -41,7 +41,7 @@
     var PERF_BY_NAME = perfProto && perfProto.getEntriesByName ? UNCURRY(perfProto.getEntriesByName) : null;
     var PERF = g.performance;
     var ORIG_START_TIME = null;
-    var buffer = [], observers = new SAFE_SET(), largest = 0, active = false, scheduled = false, visObserver = null;
+    var buffer = [], observers = new SAFE_SET(), largest = 0, active = false, scheduled = false, visObserver = null, paintObserver = null;
     var startedAt = 0, hadBuffered = false;
     // An input of the person (a trusted keydown, mousedown or pointerdown) ends the entries of the type (Event Timing's has
     // dispatched input event): no candidate is looked for after it.
@@ -291,11 +291,26 @@
       visObserver = new Native(onVisible);
       NATIVE_OBSERVE(visObserver, { type: 'visibility-state' });
     }
+    function onPaint() {
+      if (PERF_BY_NAME && PERF && PERF_BY_NAME(PERF, 'first-contentful-paint', 'paint').length === 0) return;
+      if (paintObserver) { NATIVE_DISCONNECT(paintObserver); paintObserver = null; }
+      schedule();
+    }
+    function watchPaint() {
+      if (paintObserver || !active || ended) return;
+      paintObserver = new Native(onPaint);
+      NATIVE_OBSERVE(paintObserver, { type: 'paint', buffered: true });
+    }
     function scan() {
       scheduled = false;
       if (ended) return;
       if (DOCUMENT_HIDDEN(document)) {
         watchVisible();
+        return;
+      }
+      var preFcps = buffer.length === 0 && PERF_BY_NAME && PERF ? PERF_BY_NAME(PERF, 'first-contentful-paint', 'paint') : null;
+      if (preFcps && preFcps.length === 0) {
+        watchPaint();
         return;
       }
       var began = PERFORMANCE_NOW();
@@ -324,12 +339,16 @@
       if (best && !ended) {
         largest = best.size;
         var renderTime = now;
-        if (buffer.length === 0 && fcpUnchanged && PERF_BY_NAME && PERF && ORIG_START_TIME) {
+        if (buffer.length === 0 && PERF_BY_NAME && PERF && ORIG_START_TIME) {
           var fcps = PERF_BY_NAME(PERF, 'first-contentful-paint', 'paint');
           if (fcps.length > 0) {
             var fcpTime = REFLECT_APPLY(ORIG_START_TIME, fcps[0], []);
-            if (fcpTime >= 0 && fcpTime <= now && (hadBuffered || fcpTime >= startedAt))
-              renderTime = fcpTime;
+            if (fcpTime >= 0) {
+              if (fcpUnchanged && fcpTime <= now && (hadBuffered || fcpTime >= startedAt))
+                renderTime = fcpTime;
+              else if (renderTime < fcpTime)
+                renderTime = fcpTime;
+            }
           }
         }
         var e = new LargestContentfulPaint(KEY);
@@ -385,6 +404,7 @@
       if (event.isTrusted) {
         ended = true;
         if (visObserver) { NATIVE_DISCONNECT(visObserver); visObserver = null; }
+        if (paintObserver) { NATIVE_DISCONNECT(paintObserver); paintObserver = null; }
       }
     }
     function onMutation() { schedule(); }

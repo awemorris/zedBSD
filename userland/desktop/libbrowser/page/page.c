@@ -304,6 +304,9 @@ struct page_paint_scan_range {
 static int page_paint_list_scan(const struct paint_list *list, const struct page_paint_scan_range *range, layout_unit scroll_x, layout_unit scroll_y, layout_unit viewport_width, layout_unit viewport_height, int *has_candidate);
 static int page_paint_filter_invisible(const struct paint_item *group);
 static int page_paint_mask_empty(const struct paint_list *list, size_t start, size_t item_count);
+static int64_t page_paint_clamp_coord(int64_t value);
+static int64_t page_paint_clamp_pad(double value);
+static int64_t page_paint_clamp_bound(double value, int upper);
 static void page_paint_filter_expand(const struct paint_item *group, int64_t *left, int64_t *top, int64_t *right, int64_t *bottom);
 static void page_paint_transform_bounds(const struct page_paint_transform *tx, int64_t left, int64_t top, int64_t right, int64_t bottom, int64_t *out_left, int64_t *out_top, int64_t *out_right, int64_t *out_bottom);
 static int page_paint_item_bounds(const struct paint_item *item, int64_t *left, int64_t *top, int64_t *right, int64_t *bottom);
@@ -8535,6 +8538,73 @@ page_paint_mask_empty(
 	return 1;
 }
 
+/* Clamps an int64_t coordinate to the paint scan reach range to prevent signed overflow. */
+static int64_t
+page_paint_clamp_coord(
+	int64_t value)
+{
+	/* Bounds extreme lower and upper values identically to the clip reach limits. */
+	if (value < PAGE_PAINT_CLIP_MIN)
+		return PAGE_PAINT_CLIP_MIN;
+	if (value > PAGE_PAINT_CLIP_MAX)
+		return PAGE_PAINT_CLIP_MAX;
+
+	/* Keeps in-range coordinates unchanged. */
+	return value;
+}
+
+/* Converts a non-negative double reach or size to int64_t, clamping extremes and NaN safely. */
+static int64_t
+page_paint_clamp_pad(
+	double value)
+{
+	double rounded;
+
+	/* Rejects NaN and non-positive values without undefined float-to-integer conversion. */
+	if (!(value > 0.0))
+		return 0;
+	if (value >= (double)PAGE_PAINT_CLIP_MAX)
+		return PAGE_PAINT_CLIP_MAX;
+
+	/* Rounds outward and bounds the integer result. */
+	rounded = ceil(value);
+	if (!(rounded < (double)PAGE_PAINT_CLIP_MAX))
+		return PAGE_PAINT_CLIP_MAX;
+
+	/* Returns the clamped non-negative reach in layout units. */
+	return (int64_t)rounded;
+}
+
+/* Converts a transformed double bound to int64_t, clamping extremes and mapping NaN outward. */
+static int64_t
+page_paint_clamp_bound(
+	double value,
+	int upper)
+{
+	double rounded;
+
+	/* Maps NaN outward so extreme transform overflow never falsely culls visible content. */
+	if (!(value == value))
+		return upper ? PAGE_PAINT_CLIP_MAX : PAGE_PAINT_CLIP_MIN;
+	if (value <= (double)PAGE_PAINT_CLIP_MIN)
+		return PAGE_PAINT_CLIP_MIN;
+	if (value >= (double)PAGE_PAINT_CLIP_MAX)
+		return PAGE_PAINT_CLIP_MAX;
+
+	/* Rounds outward and bounds the integer result. */
+	if (upper)
+		rounded = ceil(value);
+	else
+		rounded = floor(value);
+	if (rounded <= (double)PAGE_PAINT_CLIP_MIN)
+		return PAGE_PAINT_CLIP_MIN;
+	if (rounded >= (double)PAGE_PAINT_CLIP_MAX)
+		return PAGE_PAINT_CLIP_MAX;
+
+	/* Returns the clamped transformed bound in layout units. */
+	return (int64_t)rounded;
+}
+
 /* Expands a group's local bounds by the reach of blur and drop-shadow filters. */
 static void
 page_paint_filter_expand(
@@ -8554,21 +8624,21 @@ page_paint_filter_expand(
 	for (index = 0; index < group->filter_count; index++) {
 		filter = &group->filters[index];
 		if (filter->kind == CSS_FILTER_BLUR && filter->amount > 0.0f) {
-			pad = (int64_t)ceil((double)filter->amount * 3.0 * (double)LAYOUT_UNIT);
-			*left -= pad;
-			*top -= pad;
-			*right += pad;
-			*bottom += pad;
+			pad = page_paint_clamp_pad((double)filter->amount * 3.0 * (double)LAYOUT_UNIT);
+			*left = page_paint_clamp_coord(*left - pad);
+			*top = page_paint_clamp_coord(*top - pad);
+			*right = page_paint_clamp_coord(*right + pad);
+			*bottom = page_paint_clamp_coord(*bottom + pad);
 		} else if (filter->kind == CSS_FILTER_DROP_SHADOW) {
 			pad = 0;
 			if (filter->blur > 0.0f)
-				pad = (int64_t)ceil((double)filter->blur * 3.0 * (double)LAYOUT_UNIT);
-			dx = (int64_t)ceil(fabs((double)filter->dx) * (double)LAYOUT_UNIT) + pad;
-			dy = (int64_t)ceil(fabs((double)filter->dy) * (double)LAYOUT_UNIT) + pad;
-			*left -= dx;
-			*top -= dy;
-			*right += dx;
-			*bottom += dy;
+				pad = page_paint_clamp_pad((double)filter->blur * 3.0 * (double)LAYOUT_UNIT);
+			dx = page_paint_clamp_pad(fabs((double)filter->dx) * (double)LAYOUT_UNIT) + pad;
+			dy = page_paint_clamp_pad(fabs((double)filter->dy) * (double)LAYOUT_UNIT) + pad;
+			*left = page_paint_clamp_coord(*left - dx);
+			*top = page_paint_clamp_coord(*top - dy);
+			*right = page_paint_clamp_coord(*right + dx);
+			*bottom = page_paint_clamp_coord(*bottom + dy);
 		}
 	}
 }
@@ -8594,9 +8664,13 @@ page_paint_transform_bounds(
 	double min_y;
 	double max_x;
 	double max_y;
+	int has_x;
+	int has_y;
+	int nan_x;
+	int nan_y;
 	int corner;
 
-	/* Evaluates all four corners and tracks their viewport-space extrema. */
+	/* Evaluates all four corners and tracks their finite viewport-space extrema and NaN flags. */
 	cx[0] = (double)left;
 	cy[0] = (double)top;
 	cx[1] = (double)right;
@@ -8609,24 +8683,50 @@ page_paint_transform_bounds(
 	min_y = 0.0;
 	max_x = 0.0;
 	max_y = 0.0;
+	has_x = 0;
+	has_y = 0;
+	nan_x = 0;
+	nan_y = 0;
 	for (corner = 0; corner < 4; corner++) {
 		mx = tx->a * cx[corner] + tx->c * cy[corner] + tx->tx;
 		my = tx->b * cx[corner] + tx->d * cy[corner] + tx->ty;
-		if (corner == 0 || mx < min_x)
-			min_x = mx;
-		if (corner == 0 || mx > max_x)
-			max_x = mx;
-		if (corner == 0 || my < min_y)
-			min_y = my;
-		if (corner == 0 || my > max_y)
-			max_y = my;
+		if (!(mx == mx)) {
+			nan_x = 1;
+		} else {
+			if (!has_x || mx < min_x)
+				min_x = mx;
+			if (!has_x || mx > max_x)
+				max_x = mx;
+			has_x = 1;
+		}
+		if (!(my == my)) {
+			nan_y = 1;
+		} else {
+			if (!has_y || my < min_y)
+				min_y = my;
+			if (!has_y || my > max_y)
+				max_y = my;
+			has_y = 1;
+		}
 	}
 
-	/* Rounds outward so partial pixels at the boundary are never dropped. */
-	*out_left = (int64_t)floor(min_x);
-	*out_top = (int64_t)floor(min_y);
-	*out_right = (int64_t)ceil(max_x);
-	*out_bottom = (int64_t)ceil(max_y);
+	/* Rounds horizontal bounds outward and clamps them to the paint scan reach range. */
+	if (nan_x || !has_x) {
+		*out_left = PAGE_PAINT_CLIP_MIN;
+		*out_right = PAGE_PAINT_CLIP_MAX;
+	} else {
+		*out_left = page_paint_clamp_bound(min_x, 0);
+		*out_right = page_paint_clamp_bound(max_x, 1);
+	}
+
+	/* Rounds vertical bounds outward and clamps them to the paint scan reach range. */
+	if (nan_y || !has_y) {
+		*out_top = PAGE_PAINT_CLIP_MIN;
+		*out_bottom = PAGE_PAINT_CLIP_MAX;
+	} else {
+		*out_top = page_paint_clamp_bound(min_y, 0);
+		*out_bottom = page_paint_clamp_bound(max_y, 1);
+	}
 }
 
 /* Computes a text, image, or video display item's document-space bounding box. */
@@ -8642,7 +8742,7 @@ page_paint_item_bounds(
 
 	/* Computes the bounding box in document layout units. */
 	if (item->kind == PAINT_TEXT) {
-		size = (int64_t)(item->font.size * (float)LAYOUT_UNIT);
+		size = page_paint_clamp_pad((double)item->font.size * (double)LAYOUT_UNIT);
 		if (size <= 0)
 			return 0;
 		if (item->vertical == 0) {
@@ -8693,6 +8793,7 @@ page_paint_timing_record(
 	double now;
 	int main_needed;
 	int frames_pixels_needed;
+	int frame_hidden;
 	int blocking;
 	int same_state;
 	int has_content;
@@ -8701,6 +8802,9 @@ page_paint_timing_record(
 	/* Fast path: exits immediately once the main document and child frames need nothing. */
 	if (page == NULL)
 		return;
+	frame_hidden = 0;
+	if (page->frame_seen_given && !page->frame_seen_any)
+		frame_hidden = 1;
 	main_needed = 0;
 	if (page->window != NULL && !page->window->detached && !page->window->paint_recorded)
 		main_needed = 1;
@@ -8729,7 +8833,7 @@ page_paint_timing_record(
 
 	/* Checks the page's own display list once when still unrecorded and not already verified empty. */
 	if (main_needed && list != NULL) {
-		if (page->window->hidden) {
+		if (page->window->hidden || frame_hidden) {
 			/* Remembers that a display list exists so becoming visible can check it once. */
 			page->paint_skipped_hidden = 1;
 		} else {
@@ -8809,8 +8913,12 @@ page_paint_timing_record(
 			if (!window->paint_pending)
 				continue;
 			window->paint_pending = 0;
-			if (window == page->window || window->detached || window->hidden || window->paint_recorded)
+			if (window == page->window || window->detached || window->paint_recorded)
 				continue;
+			if (window->hidden || frame_hidden) {
+				page->frame_paint_skipped_hidden = 1;
+				continue;
+			}
 			now = bind_window_current_time(window);
 			(void)bind_performance_paint(window, now);
 		}
@@ -8831,6 +8939,8 @@ page_paint_timing_waiting(
 
 	/* Checks the top-level window and pending flags first for the common case. */
 	if (page == NULL)
+		return 0;
+	if (page->frame_seen_given && !page->frame_seen_any)
 		return 0;
 	if (page->window != NULL && !page->window->detached && !page->window->hidden && !page->window->paint_recorded)
 		return 1;
