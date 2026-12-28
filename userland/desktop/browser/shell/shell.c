@@ -3041,7 +3041,7 @@ shell_show_titlebar(
 	can_forward = browser_view_can_go(tab->view, 1);
 	state->history_back = can_back;
 	state->history_forward = can_forward;
-	error = shell_titlebar_show(&state->titlebar, can_back, can_forward, url);
+	error = shell_titlebar_show(&state->titlebar, can_back, can_forward, url, NULL);
 	if (error != 0) {
 		printf("ZBROWSER ERROR titlebar-state error=%d\n", error);
 		fflush(stdout);
@@ -3713,6 +3713,10 @@ shell_titlebar_input(
 	const struct shell_titlebar_event *event)
 {
 	int error;
+
+	/* A change of the field's text alone asks for nothing. */
+	if (event->kind == SHELL_TITLEBAR_TYPED)
+		return;
 
 	/* The location's editing ended: Enter opens the URL typed; Esc and leaving change nothing. */
 	if (event->kind == SHELL_TITLEBAR_DONE) {

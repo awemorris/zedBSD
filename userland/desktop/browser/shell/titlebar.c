@@ -19,6 +19,11 @@
  * titlebar leaves the window with the compositor's plain titlebar and the
  * keyboard's shortcuts.
  *
+ * What is typed into the location's field and left there, not opened, is
+ * kept for its tab (struct shell_typed) and stands in the field in the URL's
+ * place; Enter, Esc, a history button, a reload or another location shown
+ * drops it.  It may be secret and goes into no line.
+ *
  * WS169 p005: while a sign-in code that came by mail is offered, a fifth
  * control at the front, "Code 482913", types it into the page.
  */
@@ -55,7 +60,7 @@ static const struct kl_control_entry titlebar_controls[] = {
 #define TITLEBAR_CONTROLS_MAX	5U
 
 static void titlebar_queue(struct shell_titlebar *titlebar, int kind, uint32_t id, uint32_t detail, const char *text);
-static int titlebar_state(struct shell_titlebar *titlebar, int can_back, int can_forward, const char *path);
+static int titlebar_state(struct shell_titlebar *titlebar, int can_back, int can_forward, const char *path, const char *typed);
 static int titlebar_location(const char *path, char **url);
 static int titlebar_show_url(struct shell_titlebar *titlebar, const char *url);
 static char *titlebar_cut(const char *url, size_t most);
@@ -94,14 +99,16 @@ shell_titlebar_open(
 
 /*
  * Shows the browser's state: whether the history goes back and forward,
- * and the path of the page shown.
+ * the path of the page shown, and what was typed into the field and left
+ * there (NULL for none), which takes the URL's place in it.
  */
 int
 shell_titlebar_show(
 	struct shell_titlebar *titlebar,
 	int can_back,
 	int can_forward,
-	const char *path)
+	const char *path,
+	const char *typed)
 {
 	int error;
 	char url_room[SHELL_LOG_URL_ROOM];
@@ -112,7 +119,7 @@ shell_titlebar_show(
 		return 0;
 
 	/* The state. */
-	error = titlebar_state(titlebar, can_back, can_forward, path);
+	error = titlebar_state(titlebar, can_back, can_forward, path, typed);
 	if (error != 0)
 		return error;
 
@@ -250,9 +257,193 @@ shell_titlebar_take(
 }
 
 /*
+ * Takes the oldest thing done with the titlebar when it is the location
+ * field's (its text changed, or its editing ended), before the page's inputs
+ * are carried out; returns 1, or 0 when the queue is empty or starts with a
+ * control chosen.  The event's text is the caller's to free.
+ */
+int
+shell_titlebar_take_field(
+	struct shell_titlebar *titlebar,
+	struct shell_titlebar_event *event)
+{
+	int taken;
+
+	/* Nothing waits, or a control chosen is first: it waits for the page's inputs. */
+	if (titlebar->event_count == 0U)
+		return 0;
+	if (titlebar->events[0].kind == SHELL_TITLEBAR_ACTIVATED)
+		return 0;
+
+	/* The field's event leaves the queue. */
+	taken = shell_titlebar_take(titlebar, event);
+
+	/* Succeeded: whether there was one. */
+	return taken;
+}
+
+/*
+ * Notes that the field's text changed while a tab was in front: the first
+ * change of an editing names the tab the editing's end belongs to.
+ */
+void
+shell_titlebar_typing(
+	struct shell_titlebar *titlebar,
+	struct shell_tab *tab)
+{
+	/* A later change of the same editing keeps the tab it began on. */
+	if (titlebar->typing)
+		return;
+
+	/* The editing is under way, on this tab. */
+	titlebar->typing = 1;
+	titlebar->typing_tab = tab;
+}
+
+/*
+ * Ends the note of the editing under way and returns the tab it belongs to:
+ * the one its text first changed on (NULL once that tab is closed), or
+ * front when the text never changed.
+ */
+struct shell_tab *
+shell_titlebar_typing_end(
+	struct shell_titlebar *titlebar,
+	struct shell_tab *front)
+{
+	struct shell_tab *tab;
+
+	/* A text that never changed belongs to the tab in front. */
+	tab = front;
+	if (titlebar->typing)
+		tab = titlebar->typing_tab;
+
+	/* No editing is under way any more. */
+	titlebar->typing = 0;
+	titlebar->typing_tab = NULL;
+
+	/* Succeeded: the editing's tab. */
+	return tab;
+}
+
+/*
+ * Forgets a tab that closes: an editing that began on it stays under way,
+ * so that the text its end brings goes to no other tab.
+ */
+void
+shell_titlebar_tab_gone(
+	struct shell_titlebar *titlebar,
+	const struct shell_tab *tab)
+{
+	/* Another tab's editing is left alone. */
+	if (titlebar->typing_tab != tab)
+		return;
+
+	/* The editing has no tab to give its text to. */
+	titlebar->typing_tab = NULL;
+}
+
+/*
+ * Keeps what was typed into the location's field and left there, over the
+ * location it was typed over; what was held before is dropped.  Nothing is
+ * held for a NULL text, for the very URL the field shows for that location,
+ * or without memory.
+ *
+ * Returns 1 when what the field shows may have changed (something was held
+ * before or is now), else 0.
+ */
+int
+shell_typed_keep(
+	struct shell_typed *typed,
+	const char *location,
+	const char *text)
+{
+	char *url;
+	int held;
+	int differs;
+	int error;
+
+	/* What was held goes first; whether there was anything is told. */
+	held = 0;
+	if (typed->text != NULL)
+		held = 1;
+	shell_typed_drop(typed);
+
+	/* Nothing to keep. */
+	if (text == NULL)
+		return held;
+
+	/* The URL the field shows for the location; without memory nothing is held. */
+	error = titlebar_location(location, &url);
+	if (error != 0)
+		return held;
+
+	/* The very URL is not a text of the user's own. */
+	differs = strcmp(text, url);
+	free(url);
+	if (differs == 0)
+		return held;
+
+	/* Copies of the text and of the location it was typed over. */
+	typed->text = strdup(text);
+	if (typed->text == NULL)
+		return held;
+	typed->location = strdup(location);
+	if (typed->location == NULL) {
+		shell_typed_drop(typed);
+		return held;
+	}
+
+	/* Succeeded: the text is held, so the field shows it. */
+	return 1;
+}
+
+/*
+ * Returns the text to show in the field of a tab at a location: what is
+ * held when it was typed over that location, else NULL, and a text typed
+ * over another location is dropped.  The text is lent until the tab's
+ * struct shell_typed is changed.
+ */
+const char *
+shell_typed_shown(
+	struct shell_typed *typed,
+	const char *location)
+{
+	int differs;
+
+	/* Nothing is held. */
+	if (typed->text == NULL)
+		return NULL;
+
+	/* A page that moved on leaves what was typed over it behind. */
+	differs = strcmp(typed->location, location);
+	if (differs != 0) {
+		shell_typed_drop(typed);
+		return NULL;
+	}
+
+	/* Succeeded: the held text. */
+	return typed->text;
+}
+
+/*
+ * Frees what was typed and left, and leaves nothing held.
+ */
+void
+shell_typed_drop(
+	struct shell_typed *typed)
+{
+	/* The copies go; none is left to free again. */
+	free(typed->text);
+	free(typed->location);
+	typed->text = NULL;
+	typed->location = NULL;
+}
+
+/*
  * Queues what the window heard from the titlebar: a control chosen (its
- * action, with a breadcrumb's part in begin), or the end of the location's
- * editing (how in code, with its text).
+ * action, with a breadcrumb's part in begin), a change of the location
+ * field's text, or the end of the location's editing (how in code, with its
+ * text).
  */
 void
 shell_titlebar_post(
@@ -260,12 +451,28 @@ shell_titlebar_post(
 	const struct kl_window_event *event)
 {
 	const char *text;
+	const struct shell_titlebar_event *last;
+	uint32_t detail;
 
 	/* A control chosen: its ID from its action. */
 	if (event->kind == KL_WINDOW_ACTION) {
 		if (event->code <= SHELL_TITLEBAR_ACTION)
 			return;
 		titlebar_queue(titlebar, SHELL_TITLEBAR_ACTIVATED, event->code - SHELL_TITLEBAR_ACTION, (uint32_t)event->begin, "");
+		return;
+	}
+
+	/* The field's text changed: only that it did is queued (the text comes when the editing ends). */
+	if (event->kind == KL_WINDOW_CONTROL_TEXT) {
+		/* One waiting at the end says it already: keys typed do not fill the queue. */
+		if (titlebar->event_count != 0U) {
+			last = &titlebar->events[titlebar->event_count - 1U];
+			if (last->kind == SHELL_TITLEBAR_TYPED && last->id == (uint32_t)event->id)
+				return;
+		}
+
+		/* Queued with no text. */
+		titlebar_queue(titlebar, SHELL_TITLEBAR_TYPED, (uint32_t)event->id, 0U, "");
 		return;
 	}
 
@@ -279,12 +486,13 @@ shell_titlebar_post(
 			return;
 		}
 
-		/* The cut URL left as it was shown opens nothing: it is not the page's URL. */
+		/* The cut URL left as it was shown opens nothing (it is not the page's URL): its end is told as one given up. */
+		detail = event->code;
 		if (titlebar->cut != NULL && strcmp(text, titlebar->cut) == 0)
-			return;
+			detail = KL_TEXT_CANCELLED;
 
 		/* The event with the text. */
-		titlebar_queue(titlebar, SHELL_TITLEBAR_DONE, (uint32_t)event->id, event->code, text);
+		titlebar_queue(titlebar, SHELL_TITLEBAR_DONE, (uint32_t)event->id, detail, text);
 	}
 }
 
@@ -347,9 +555,11 @@ titlebar_state(
 	struct shell_titlebar *titlebar,
 	int can_back,
 	int can_forward,
-	const char *path)
+	const char *path,
+	const char *typed)
 {
 	const char *parts[TITLEBAR_PARTS];
+	const char *shown;
 	char copy[SHELL_TITLEBAR_PARTS_TEXT];
 	char *url;
 	size_t scheme_length;
@@ -421,11 +631,16 @@ titlebar_state(
 	if (error == 0)
 		error = kl_window_set_action_state(titlebar->kui, SHELL_TITLEBAR_ACTION + SHELL_CONTROL_FORWARD, forward);
 
-	/* The location's parts and its URL. */
+	/* The field takes the URL, or what was typed and left in its place. */
+	shown = url;
+	if (typed != NULL)
+		shown = typed;
+
+	/* The location's parts and the field's text. */
 	if (error == 0)
 		error = kl_window_set_control_parts(titlebar->kui, SHELL_CONTROL_LOCATION, parts, count);
 	if (error == 0)
-		error = titlebar_show_url(titlebar, url);
+		error = titlebar_show_url(titlebar, shown);
 	free(url);
 	if (error != 0)
 		return error;
