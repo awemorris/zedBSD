@@ -18,6 +18,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+/*
+ * The most bytes one Host block takes: every string field at its full size,
+ * and the keywords, indents and numbers around them (about 100 bytes).
+ */
+#define RDP_HOST_BLOCK_MAX	(sizeof(struct rdp_host_entry) + 256U)
+
+/* The most characters a string field gives, as the precision of a "%.*s". */
+#define RDP_FIELD_LENGTH(field)	((int)(sizeof(field) - 1U))
+
 static int eq_ci(const char *a, const char *b);
 static void trim_span(const char *line, size_t len, const char **start, const char **end);
 static void copy_field(char *dst, size_t dst_sz, const char *src, size_t src_len);
@@ -156,7 +165,8 @@ rdp_hosts_format(
 	unsigned i;
 	int n;
 	const struct rdp_host_entry *e;
-	if (list == NULL || out == NULL || out_size == NULL)
+	if (list == NULL || out == NULL || out_size == NULL ||
+	    list->count > RDP_HOSTS_MAX)
 		return EINVAL;
 	cap = 4096U;
 	buf = (char *)malloc(cap);
@@ -168,7 +178,9 @@ rdp_hosts_format(
 	/* Appends each Host block with its non-default settings. */
 	for (i = 0U; i < list->count; i++) {
 		e = &list->entries[i];
-		if (len + 512U >= cap) {
+
+		/* Makes room for the largest block, so that none is cut short. */
+		if (cap - len < RDP_HOST_BLOCK_MAX) {
 			char *grown;
 			cap *= 2U;
 			grown = (char *)realloc(buf, cap);
@@ -178,12 +190,13 @@ rdp_hosts_format(
 			}
 			buf = grown;
 		}
-		n = snprintf(buf + len, cap - len, "Host %s\n", e->name);
+		n = snprintf(buf + len, cap - len, "Host %.*s\n",
+			     RDP_FIELD_LENGTH(e->name), e->name);
 		if (n > 0)
 			len += (size_t)n;
 		if (e->host_name[0] != '\0') {
-			n = snprintf(buf + len, cap - len, "    HostName %s\n",
-				     e->host_name);
+			n = snprintf(buf + len, cap - len, "    HostName %.*s\n",
+				     RDP_FIELD_LENGTH(e->host_name), e->host_name);
 			if (n > 0)
 				len += (size_t)n;
 		}
@@ -194,14 +207,14 @@ rdp_hosts_format(
 				len += (size_t)n;
 		}
 		if (e->user[0] != '\0') {
-			n = snprintf(buf + len, cap - len, "    User %s\n",
-				     e->user);
+			n = snprintf(buf + len, cap - len, "    User %.*s\n",
+				     RDP_FIELD_LENGTH(e->user), e->user);
 			if (n > 0)
 				len += (size_t)n;
 		}
 		if (e->domain[0] != '\0') {
-			n = snprintf(buf + len, cap - len, "    Domain %s\n",
-				     e->domain);
+			n = snprintf(buf + len, cap - len, "    Domain %.*s\n",
+				     RDP_FIELD_LENGTH(e->domain), e->domain);
 			if (n > 0)
 				len += (size_t)n;
 		}
