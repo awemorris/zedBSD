@@ -59,7 +59,7 @@ static int recover_overdue(const struct nvrtx_recover_view *view, uint64_t now_u
  */
 int
 nvrtx_recover_chid_next(
-	uint32_t used,
+	uint64_t used,
 	uint32_t last,
 	uint32_t count)
 {
@@ -67,13 +67,13 @@ nvrtx_recover_chid_next(
 	uint32_t number;
 
 	/* No more numbers than the bits hold. */
-	if (count == 0U || count > 32U)
+	if (count == 0U || count > 64U)
 		return -1;
 
 	/* Each number after the last one, wrapping, the last one itself at the end. */
 	for (step = 1U; step <= count; step++) {
 		number = (last + step) % count;
-		if ((used & (1U << number)) == 0U)
+		if ((used & ((uint64_t)1U << number)) == 0U)
 			return (int)number;
 	}
 

@@ -187,6 +187,14 @@
 #define WORK_TEST_HANDLE_COMPUTE	0xc5c000e0U
 #define WORK_TEST_HANDLE_COPY		0xc5b500e0U
 
+/* No two channels of the graphics runlist share a handle or the test's number. */
+_Static_assert(WORK_SESSION_HANDLE_CHANNEL + NVRTX_WORK_SESSION_CHANNELS <= NVRTX_WORK_DECODER_HANDLE_CHANNEL,
+    "the sessions' handles end below the decoder's");
+_Static_assert(NVRTX_WORK_DECODER_HANDLE_CHANNEL + NVRTX_WORK_SESSION_CHANNELS <= NVRTX_WORK_ENCODER_HANDLE_CHANNEL,
+    "the decoder's handles end below the encoder's");
+_Static_assert(NVRTX_WORK_ENCODER_HANDLE_CHANNEL < WORK_TEST_HANDLE_CHANNEL, "the encoder's handle is below the test's");
+_Static_assert(WORK_TEST_CHID < NVRTX_WORK_SESSION_CHID_FIRST, "the test's number is below the sessions'");
+
 /* How long the first fence and a free ring entry are waited for, and how often the CPU looks. */
 #define WORK_FIRST_FENCE_US		2000000U
 #define WORK_ENTRY_WAIT_US		2000000U

@@ -51,18 +51,17 @@
 #include "drivers/gpu/nvrtx/nvrtx-nvenc.h"
 
 /*
- * The channel's handles: the channel in the channel family with its
- * number, the encoder's object in the encoder's family.
+ * The channel's handles: the channel in the channel family, the encoder's
+ * object in the encoder's family.
  */
-#define NVENC_HANDLE_CHANNEL		0xf1f00031U
-#define NVENC_HANDLE_OBJECT		0xc4b70031U
+#define NVENC_HANDLE_CHANNEL		NVRTX_WORK_ENCODER_HANDLE_CHANNEL
+#define NVENC_HANDLE_OBJECT		0xc4b700c0U
 
 /*
- * The channel's number, after the driver's channels (the graphics ones 1
- * to 4, the copy channel 8), the sessions' (NVRTX_WORK_SESSION_CHID_FIRST
- * onward) and the video decoder's (the one after the sessions').
+ * The channel's number, above the driver's channels (the graphics ones 1
+ * to 4, the copy channel 8), the sessions' and the video decoder's.
  */
-#define NVENC_CHID			(NVRTX_WORK_SESSION_CHID_FIRST + NVRTX_WORK_SESSION_CHANNELS + 1U)
+#define NVENC_CHID			NVRTX_WORK_ENCODER_CHID
 
 /* The VRAM block: the instance block, then USERD; its size and alignment. */
 #define NVENC_BLOCK_BYTES		0x10000ULL
