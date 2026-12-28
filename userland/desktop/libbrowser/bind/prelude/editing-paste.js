@@ -7,7 +7,7 @@
   // markup is ever written into the page's own document, so nothing of it loads or runs before it is clean.  Inline content goes at
   // the caret; blocks split the paragraph the caret is in, their ends joining its two halves; and the styles a copy writes that
   // change nothing where they arrive are taken off again.  pasteHtml answers false only when nothing was changed yet, so that the
-  // caller can paste the plain text instead.
+  // caller can paste the plain text instead: so it does for HTML past the limits of length, elements, nesting and attributes.
   if (EDITING.put && EDITING.divide && typeof g.HTMLElement === 'function' && typeof g.CSSStyleDeclaration === 'function') (function () {
     var isText = EDITING.isText, isElement = EDITING.isElement, isBreak = EDITING.isBreak, index = EDITING.index,
         childAt = EDITING.childAt, within = EDITING.within, style = EDITING.style, length = EDITING.length, adjacent = EDITING.adjacent,
@@ -66,6 +66,12 @@
     // the blocks they go into would be more than WORK_LIMIT, the formatting stays around the blocks; past WRITTEN_LIMIT characters
     // of attributes, the formatting or the wrapper stays.
     var WORK_LIMIT = 3000, WRITTEN_LIMIT = 204800;
+    // HTML past any of these is not pasted with its form: the plain text goes instead.  The length and the start tags are counted
+    // before the HTML is parsed, for a parser takes the square of the depth of the elements it opens; the nesting, the elements
+    // and the attributes after one parse, before anything is made of them.  Each is several times that of a few pages of an
+    // ordinary document.
+    var LENGTH_LIMIT = 393216, ELEMENT_LIMIT = 6000, DEPTH_LIMIT = 128, ATTRIBUTE_LIMIT = 20000, OWN_ATTRIBUTE_LIMIT = 256,
+        START_TAG = /<[a-zA-Z]/g;
 
     function camel(name) {
       var out = '', i, up = false;
@@ -895,11 +901,36 @@
       while ((c = FIRST(body))) if (!put(box, c, null)) break;
       return box;
     }
+    // Whether the HTML of a paste is past the limits above; nothing is walked further once it is.
+    function tooMuch(html) {
+      var made, body, node, depth = 0, tags = 0, elements = 0, attributes = 0, own;
+      if (html.length > LENGTH_LIMIT) return true;
+      START_TAG.lastIndex = 0;
+      while (REGEXP_EXEC(START_TAG, html) !== null) if (++tags > ELEMENT_LIMIT) return true;
+      // Everything is read into the body, so that all of it is counted.
+      made = native.parseDocument('<body>' + html, 'text/html', false);
+      body = made === null ? null : DOCUMENT_BODY(made);
+      if (body === null) return false;
+      for (node = body; ;) {
+        if (FIRST(node)) { node = FIRST(node); depth++; }
+        else {
+          while (node !== body && !NEXT(node)) { node = PARENT(node); depth--; }
+          if (node === body) return false;
+          node = NEXT(node);
+        }
+        if (!isElement(node)) continue;
+        own = ATTRIBUTE_NAMES(node).length;
+        attributes += own;
+        // What is done with one element's attributes takes the square of their number.
+        if (++elements > ELEMENT_LIMIT || depth > DEPTH_LIMIT || attributes > ATTRIBUTE_LIMIT || own > OWN_ATTRIBUTE_LIMIT) return true;
+      }
+    }
     // Reads the HTML into a document that runs nothing, cleaned and made ready to move; {body, ends}, the body being null when
-    // nothing is to be put in and ends saying that a paragraph ends after it; null when there is nothing at all.
+    // nothing is to be put in and ends saying that a paragraph ends after it; null when there is nothing at all, or too much.
     function prepare(html) {
       var clean, made, body, ends;
       if (!EDITING.clean) return null;
+      if (tooMuch(html)) return null;
       // A fragment is parsed as the body of a document, so that white space at its start stays.
       if (!REGEXP_TEST(DOCUMENT_START, html)) html = '<body>' + html;
       clean = EDITING.clean(html);

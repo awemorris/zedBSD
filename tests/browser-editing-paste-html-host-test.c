@@ -126,7 +126,10 @@ static void run_paste_case(struct browser_view *view, const struct paste_case *w
 static void run_transfer_case(struct browser_view *view, const struct paste_case *wanted);
 static void run_safety_case(struct browser_view *view, const struct safety_case *wanted);
 static void run_round_trip(struct browser_view *view);
-static void run_large_case(struct browser_view *view, const char *label, const char *html, const char *elements);
+static void run_large_case(struct browser_view *view, const char *label, const char *html, const char *length, const char *elements);
+static void run_attributed_case(struct browser_view *view, const char *label, size_t elements, size_t attributes, size_t last,
+    const char *length, const char *counts);
+static void run_refused_case(struct browser_view *view);
 static char *paragraphs(size_t count);
 static char *repeated(const struct piece *pieces, size_t count);
 static void run_amplifying_case(struct browser_view *view, const struct amplifying_case *wanted);
@@ -222,7 +225,7 @@ static const char paste_page_html[] =
 	"  if(e.key==='F5'){e.preventDefault();console.log(report());}"
 	"  else if(e.key==='F9'){e.preventDefault();console.log(events.join(' '));}"
 	"  else if(e.key==='F4'){e.preventDefault();console.log(dst.textContent.length);}"
-	"  else if(e.key==='count'){e.preventDefault();console.log([['b','b'],['i','i'],['p','p'],['div','div'],['span','span'],['b-div',':scope b div'],['div-p',':scope div p'],['styled','[style]']]"
+	"  else if(e.key==='count'){e.preventDefault();console.log([['b','b'],['i','i'],['p','p'],['div','div'],['span','span'],['b-div',':scope b div'],['div-p',':scope div p'],['styled','[style]'],['h2','h2'],['li','li'],['td','td']]"
 	"    .map(function(n){return n[0]+'='+dst.querySelectorAll(n[1]).length;}).join(' '));}"
 	"  else if(e.key==='F7'){e.preventDefault();console.log(transfers());}"
 	"  else if(e.key==='F8'){e.preventDefault();var found=audit(dst,[]);audit(new DOMParser().parseFromString(dst.innerHTML,'text/html').body,found);"
@@ -287,28 +290,48 @@ static const struct paste_case paste_cases[] = {
  * formatting or the wrapper is still around the blocks, once; where it is not,
  * it has been taken off.  The small inline blocks are within the limit on
  * copies, and the two wrappers are one on each side of the limit on characters.
+ *
+ * Past the limits on the HTML itself (its length, its start tags and elements,
+ * the depth of its nesting, its attributes) it is not pasted and the plain
+ * text ("zz") goes in instead; each limit is met at it and one past it.  The
+ * sample document is well within them and keeps its form: its thirty spans,
+ * and its headings, which take the normal weight of the wrapper around them
+ * (the paragraphs have it anyway and drop it).
  * The first and the last paragraph pasted join the halves of the field's.
  */
+/* The elements of a field that took the plain text alone. */
+#define PLAIN_ONLY	"b=0 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0 h2=0 li=0 td=0"
+
 static const struct amplifying_case amplifying_cases[] = {
 	{ "inline-blocks", { { "<b><i>", 50U }, { "<div>x</div>", 1000U }, { "</i></b>", 50U } }, "1004",
-	  "b=50 i=50 p=0 div=1001 span=0 b-div=1000 div-p=0 styled=0" },
-	{ "inline-blocks-deep", { { "<b><i>", 200U }, { "<div>x</div>", 5000U }, { "</i></b>", 200U } }, "5004",
-	  "b=200 i=200 p=0 div=5001 span=0 b-div=5000 div-p=0 styled=0" },
+	  "b=50 i=50 p=0 div=1001 span=0 b-div=1000 div-p=0 styled=0 h2=0 li=0 td=0" },
+	{ "inline-blocks-deep", { { "<b><i>", 200U }, { "<div>x</div>", 5000U }, { "</i></b>", 200U } }, "6", PLAIN_ONLY },
 	{ "styled-nest", { { "<div style=\"color:rgb(1,2,3)\">t", 150U }, { "<div style=\"color:rgb(4,5,6);font-weight:bold\">t", 150U },
-	    { "<p>x</p>", 3000U } }, "3304",
-	  "b=0 i=0 p=2999 div=2 span=301 b-div=0 div-p=0 styled=3300" },
+	    { "<p>x</p>", 3000U } }, "6", PLAIN_ONLY },
 	{ "long-attribute", { { "<b title=\"", 1U }, { "A", 20000U }, { "\">", 1U }, { "<div>x</div>", 2000U }, { "</b>", 1U } }, "2004",
-	  "b=1 i=0 p=0 div=2001 span=0 b-div=2000 div-p=0 styled=0" },
-	{ "long-style", { { "<p style=\"", 1U }, { "color:red;", 100000U }, { "\">x</p>", 1U } }, "5",
-	  "b=0 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0" },
+	  "b=1 i=0 p=0 div=2001 span=0 b-div=2000 div-p=0 styled=0 h2=0 li=0 td=0" },
+	{ "long-style", { { "<p style=\"", 1U }, { "color:red;", 30000U }, { "\">x</p>", 1U } }, "5",
+	  "b=0 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0 h2=0 li=0 td=0" },
 	{ "inline-blocks-small", { { "<b><i>", 2U }, { "<div>x</div>", 100U }, { "</i></b>", 2U } }, "104",
-	  "b=200 i=200 p=0 div=100 span=0 b-div=0 div-p=0 styled=0" },
+	  "b=200 i=200 p=0 div=100 span=0 b-div=0 div-p=0 styled=0 h2=0 li=0 td=0" },
 	{ "wrapper-small", { { "<p>a</p><div style=\"font-family:'", 1U }, { "A", 100U }, { "'\">", 1U }, { "<p>x</p>", 300U },
 	    { "</div><p>b</p>", 1U } }, "306",
-	  "b=0 i=0 p=300 div=2 span=0 b-div=0 div-p=0 styled=300" },
+	  "b=0 i=0 p=300 div=2 span=0 b-div=0 div-p=0 styled=300 h2=0 li=0 td=0" },
 	{ "wrapper-long", { { "<p>a</p><div style=\"font-family:'", 1U }, { "A", 2000U }, { "'\">", 1U }, { "<p>x</p>", 300U },
 	    { "</div><p>b</p>", 1U } }, "306",
-	  "b=0 i=0 p=300 div=3 span=0 b-div=0 div-p=300 styled=1" }
+	  "b=0 i=0 p=300 div=3 span=0 b-div=0 div-p=300 styled=1 h2=0 li=0 td=0" },
+	{ "depth-at-limit", { { "<b>", 128U }, { "x", 1U } }, "5", "b=128 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0 h2=0 li=0 td=0" },
+	{ "depth-over", { { "<b>", 129U }, { "x", 1U } }, "6", PLAIN_ONLY },
+	{ "elements-at-limit", { { "<b>x</b>", 6000U } }, "6004", "b=6000 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0 h2=0 li=0 td=0" },
+	{ "elements-over", { { "<b>x</b>", 6001U } }, "6", PLAIN_ONLY },
+	{ "length-at-limit", { { "<p title=\"", 1U }, { "A", 393199U }, { "\">x</p>", 1U } }, "5", "b=0 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0 h2=0 li=0 td=0" },
+	{ "length-over", { { "<p title=\"", 1U }, { "A", 393200U }, { "\">x</p>", 1U } }, "6", PLAIN_ONLY },
+	{ "sample-document", { { "<b style=\"font-weight:normal\">", 1U },
+	    { "<h2><span style=\"font-size:16pt\">h</span></h2><p><span style=\"color:rgb(1,0,0)\">a</span><span style=\"font-weight:700\">b</span></p>"
+	      "<ul><li><p><span style=\"font-style:italic\">c</span></p></li></ul>"
+	      "<div><table><tbody><tr><td><p><span style=\"color:rgb(0,0,1)\">d</span></p></td></tr></tbody></table></div>", 6U },
+	    { "</b>", 1U } }, "34",
+	  "b=0 i=0 p=18 div=2 span=30 b-div=0 div-p=0 styled=36 h2=6 li=6 td=6" }
 };
 
 /*
@@ -460,17 +483,24 @@ main(
 	/* Large pastes: five thousand elements, a hundred thousand and a deep nesting, each element once. */
 	large = paragraphs(LARGE_PARAGRAPHS);
 	if (large != NULL)
-		run_large_case(view, "large", large, "b=1250 i=1250 p=1248 div=2 span=1250 b-div=0 div-p=0 styled=1250");
+		run_large_case(view, "large", large, "3754", "b=1250 i=1250 p=1248 div=2 span=1250 b-div=0 div-p=0 styled=1250 h2=0 li=0 td=0");
 	free(large);
 	large = paragraphs(HUGE_PARAGRAPHS);
 	if (large != NULL)
-		run_large_case(view, "huge", large, "b=25000 i=25000 p=24998 div=2 span=25000 b-div=0 div-p=0 styled=25000");
+		run_large_case(view, "huge", large, "6", PLAIN_ONLY);
 	free(large);
 	for (index = 0; index < sizeof(amplifying_cases) / sizeof(amplifying_cases[0]); index++)
 		run_amplifying_case(view, &amplifying_cases[index]);
+	run_attributed_case(view, "attributes-own-at-limit", 1U, 256U, 256U, "5",
+	    "b=1 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0 h2=0 li=0 td=0");
+	run_attributed_case(view, "attributes-own-over", 1U, 257U, 257U, "6", PLAIN_ONLY);
+	run_attributed_case(view, "attributes-at-limit", 79U, 256U, 32U, "83",
+	    "b=79 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0 h2=0 li=0 td=0");
+	run_attributed_case(view, "attributes-over", 79U, 256U, 33U, "6", PLAIN_ONLY);
+	run_refused_case(view);
 	large = nested(NESTED_DEPTH);
 	if (large != NULL)
-		run_large_case(view, "nested", large, "b=0 i=0 p=0 div=1 span=0 b-div=0 div-p=0 styled=0");
+		run_large_case(view, "nested", large, "6", PLAIN_ONLY);
 	free(large);
 
 	/* The view goes before the summary. */
@@ -1004,12 +1034,13 @@ run_round_trip(
 	expect_str("round-trip", output, "foo<b>bar</b>foo<b>bar</b>");
 }
 
-/* Pastes a large HTML and checks that it arrives, leaving the elements told; its time is printed. */
+/* Pastes a large HTML beside the plain text "zz" and checks the text's length and the elements the field holds; its time is printed. */
 static void
 run_large_case(
 	struct browser_view *view,
 	const char *label,
 	const char *html,
+	const char *length,
 	const char *elements)
 {
 	struct timespec before;
@@ -1023,7 +1054,7 @@ run_large_case(
 	if (error != 0)
 		return;
 	(void)send_key(view, "mid", "mid", NULL, 0U);
-	error = put_clipboard(html, 0U, NULL);
+	error = put_clipboard(html, 0U, "zz");
 	if (error != 0)
 		return;
 
@@ -1039,6 +1070,12 @@ run_large_case(
 	(void)send_key(view, "F9", "F9", NULL, 0U);
 	snprintf(name, sizeof(name), "%s-pasted", label);
 	expect_true(name, strstr(output, "I:insertFromPaste") != NULL, "no input");
+
+	/* All the text of what was pasted, the HTML's or the plain one. */
+	reset_capture();
+	(void)send_key(view, "F4", "F4", NULL, 0U);
+	snprintf(name, sizeof(name), "%s-text", label);
+	expect_str(name, output, length);
 
 	/* What the field holds: a copy or a wrapper too many shows in the counts. */
 	reset_capture();
@@ -1110,7 +1147,6 @@ run_amplifying_case(
 	struct browser_view *view,
 	const struct amplifying_case *wanted)
 {
-	char name[64];
 	char *html;
 
 	/* The HTML. */
@@ -1118,13 +1154,81 @@ run_amplifying_case(
 	if (html == NULL)
 		return;
 
-	/* The paste, then the text the field holds. */
-	run_large_case(view, wanted->label, html, wanted->elements);
+	/* The paste, and what the field holds then. */
+	run_large_case(view, wanted->label, html, wanted->length, wanted->elements);
 	free(html);
+}
+
+/*
+ * Pastes a number of b elements, each with attributes of its own names (the
+ * last with another number of them), and checks what the field holds.
+ */
+static void
+run_attributed_case(
+	struct browser_view *view,
+	const char *label,
+	size_t elements,
+	size_t attributes,
+	size_t last,
+	const char *length,
+	const char *counts)
+{
+	char *html;
+	size_t used;
+	size_t room;
+	size_t index;
+	size_t name;
+	size_t count;
+
+	/* Room for each element's tags and its attributes. */
+	room = elements * ((attributes > last ? attributes : last) * 8U + 16U) + 1U;
+	html = malloc(room);
+	if (html == NULL)
+		return;
+
+	/* One element after another. */
+	used = 0U;
+	for (index = 0; index < elements; index++) {
+		count = index + 1U == elements ? last : attributes;
+		used += (size_t)snprintf(html + used, room - used, "<b");
+		for (name = 0; name < count; name++)
+			used += (size_t)snprintf(html + used, room - used, " a%zu", name);
+		used += (size_t)snprintf(html + used, room - used, ">x</b>");
+	}
+
+	/* The paste. */
+	run_large_case(view, label, html, length, counts);
+	free(html);
+}
+
+/* Pastes HTML past a limit with no plain text beside it: nothing goes in, and there is no input event. */
+static void
+run_refused_case(
+	struct browser_view *view)
+{
+	static const struct piece pieces[] = { { "<b>", 129U }, { "x", 1U } };
+	char *html;
+	int error;
+
+	/* The HTML, nested one level past the limit. */
+	html = repeated(pieces, sizeof(pieces) / sizeof(pieces[0]));
+	if (html == NULL)
+		return;
+
+	/* A fresh page and the paste. */
+	error = load_page(view, getenv("XDG_DATA_HOME"), "large.html", paste_page_html);
+	if (error == 0)
+		error = put_clipboard(html, 0U, NULL);
+	free(html);
+	if (error != 0)
+		return;
+	(void)send_key(view, "mid", "mid", NULL, 0U);
+	(void)send_key(view, "v", "KeyV", NULL, BROWSER_MOD_CTRL);
+
+	/* The field as it was. */
 	reset_capture();
-	(void)send_key(view, "F4", "F4", NULL, 0U);
-	snprintf(name, sizeof(name), "%s-text", wanted->label);
-	expect_str(name, output, wanted->length);
+	(void)send_key(view, "F5", "F5", NULL, 0U);
+	expect_str("over-limit-no-text", output, "<div id=\"a\">abcd</div> ~ B:insertFromPaste:null");
 }
 
 /* Divs nested depth deep around a letter; NULL when there is no memory. */
