@@ -30,10 +30,6 @@
 #include <string.h>
 
 /* Printable ASCII and full-width ASCII ranges used to classify literal symbols. */
-#define CONVERT_ASCII_FIRST	0x20U
-#define CONVERT_ASCII_LAST	0x7eU
-#define CONVERT_FULL_FIRST	0xff01U
-#define CONVERT_FULL_LAST	0xff5eU
 
 /* The three tail fallback forms kept at the end of a candidate list: hiragana, katakana, half-width. */
 #define CONVERT_TAILS_MAX	3U
@@ -497,11 +493,14 @@ ja_convert_candidates(
 	const char *candidate;
 	char tails[CONVERT_TAILS_MAX][IME_CANDIDATE_MAX];
 	char half[IME_CANDIDATE_MAX];
+	char flipped[IME_CANDIDATE_MAX];
+	struct ja_candidate_words flipped_words;
 	size_t tail_lengths[CONVERT_TAILS_MAX];
 	size_t tail_count;
 	size_t span_length;
 	size_t half_length;
 	size_t candidate_length;
+	size_t flipped_length;
 	size_t first_length;
 	size_t target_pos;
 	size_t before;
@@ -565,6 +564,21 @@ ja_convert_candidates(
 	     (source == JA_SPAN_EVERYDAY && segment->words[0].user_choice)))
 		return;
 
+	/* Keeps the lattice's second candidate when it writes the first's unknown word in the other kana. */
+	flipped_length = 0;
+	if (segment->candidate_count > 1U &&
+	    !segment->words[0].content_known &&
+	    !segment->words[1].content_known) {
+		candidate = segment->candidates[1];
+		candidate_length = strlen(candidate);
+		kana_copy = convert_is_kana_copy(text, segment->start, segment->end, candidate, candidate_length);
+		if (kana_copy) {
+			memcpy(flipped, candidate, candidate_length + 1U);
+			flipped_words = segment->words[1];
+			flipped_length = candidate_length;
+		}
+	}
+
 	/* Lists the dictionary's candidates without the user dictionary into scratch. */
 	dict_lexicon = core->lexicon;
 	dict_lexicon.user = NULL;
@@ -601,7 +615,11 @@ ja_convert_candidates(
 		return;
 	}
 
-	/* Defers unknown-word kana fallbacks emitted by the lattice behind dictionary and user entries. */
+	/*
+	 * Takes the lattice's unknown-word kana forms out from behind candidate 0:
+	 * the kept other form and the tails come back after the dictionary and user
+	 * entries, and the remaining mixtures of the two kana are not offered.
+	 */
 	if (segment->candidate_count > 1U) {
 		/* Compacts the kept lattice entries after candidate 0. */
 		kept = 1U;
@@ -712,6 +730,24 @@ ja_convert_candidates(
 			added = ja_segment_add_candidate(segment, tails[0], tail_lengths[0]);
 			if (added && segment->candidate_count > before)
 				ja_lattice_describe(convert->lattice, text, segment, before);
+		}
+	}
+
+	/* Appends the kept other form of an unknown word (katakana with its hiragana ending) with its own words. */
+	if (flipped_length != 0U) {
+		is_tail = convert_matches_tail(flipped, flipped_length, tails, tail_lengths, tail_count);
+		if (!is_tail) {
+			before = segment->candidate_count;
+			convert_append_body(convert->lattice,
+					    text,
+					    segment,
+					    flipped,
+					    flipped_length,
+					    tails,
+					    tail_lengths,
+					    tail_count);
+			if (segment->candidate_count > before)
+				segment->words[before] = flipped_words;
 		}
 	}
 
@@ -1078,33 +1114,43 @@ ja_convert_text_lexeme(
 }
 
 /*
- * Tells whether a non-mark, non-digit code point is a literal symbol or Latin
- * letter rather than Japanese kana or kanji.
+ * Tells whether a non-mark, non-digit code point is a symbol or a letter of
+ * another script rather than Japanese kana or kanji.
  */
 static bool
 convert_code_is_symbol(
 	uint32_t code)
 {
-	/* Printable ASCII characters (marks and digits were handled earlier). */
-	if (code >= CONVERT_ASCII_FIRST && code <= CONVERT_ASCII_LAST)
+	/* Bytes that are no character stand as an unknown word. */
+	if (code == 0U)
+		return false;
+
+	/* The middle dot stands among the katakana but is a symbol. */
+	if (code == 0x30fbU)
 		return true;
 
-	/* Full-width ASCII characters (marks and digits were handled earlier). */
-	if (code >= CONVERT_FULL_FIRST && code <= CONVERT_FULL_LAST)
-		return true;
+	/* Iteration and closing marks that stand for kanji. */
+	if (code >= 0x3005U && code <= 0x3007U)
+		return false;
 
-	/* Japanese spaces, brackets, and middle dot typed as literals. */
-	if (code == 0x3000U || code == 0x30fbU)
-		return true;
-	if (code >= 0x3008U && code <= 0x303fU)
-		return true;
+	/* Hiragana and katakana with their extensions. */
+	if (code >= 0x3041U && code <= 0x30ffU)
+		return false;
+	if (code >= 0x31f0U && code <= 0x31ffU)
+		return false;
+	if (code >= 0xff66U && code <= 0xff9fU)
+		return false;
 
-	/* Half-width Japanese punctuation. */
-	if (code >= 0xff61U && code <= 0xff65U)
-		return true;
+	/* Kanji with their extensions and compatibility forms. */
+	if (code >= 0x3400U && code <= 0x9fffU)
+		return false;
+	if (code >= 0xf900U && code <= 0xfaffU)
+		return false;
+	if (code >= 0x20000U && code <= 0x3ffffU)
+		return false;
 
-	/* Kana, kanji, and other script characters remain unknown words. */
-	return false;
+	/* Everything else is a symbol to the table. */
+	return true;
 }
 
 /*
