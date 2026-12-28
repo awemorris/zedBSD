@@ -1703,6 +1703,14 @@ text_clock_at(
 
 		/* What stands after it in the text. */
 		passes = text_after_passes(reader->plain, position + read.end);
+		if (!passes &&
+		    rule == TEXT_COLON_TIME &&
+		    groups[5].rm_so >= 0) {
+			/* The "am" or "pm" was the start of a word ("10:00 amount"): the time without it, by the same test of what follows. */
+			read.end = offset + (size_t)groups[5].rm_so;
+			groups[6].rm_so = -1;
+			passes = text_after_passes(reader->plain, position + read.end);
+		}
 		if (!passes)
 			continue;
 
