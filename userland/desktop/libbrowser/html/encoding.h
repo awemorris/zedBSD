@@ -75,8 +75,8 @@ int html_encoding_determine_text(const unsigned char *bytes, size_t length,
 
 /*
  * Determines the encoding of an XML document: the byte order mark, the
- * Content-Type's charset, the XML declaration's encoding, then a guess from
- * the bytes; never WB_ENCODING_NONE.
+ * Content-Type's charset, the XML declaration's encoding, and UTF-8 when
+ * none of them names one; never WB_ENCODING_NONE.
  */
 int html_encoding_determine_xml(const unsigned char *bytes, size_t length,
     const char *content_type, size_t content_type_length);
