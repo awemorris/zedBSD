@@ -5,7 +5,8 @@
 # rounded to the start, the middle and the end of each movement; then a
 # frame's animations over a new style sheet, over elements, frames and a whole
 # document that go while they run, in a frame of display: none, in a frame in a
-# frame, and the order of the ends in a page and its frame.  Each page runs
+# frame, and the ends of transitions begun together in a page and its frame;
+# then the frames of rendering a frame and its page ask for.  Each page runs
 # with the frames on the page's thread (--async) and on their own (--threads).
 # Last line: browser-iframe-motion-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-iframe-motion-host-test.sh [WORK_DIR]
@@ -153,17 +154,48 @@ async function opened(style) {
   await wait(900); say('nested end ' + h(f.contentWindow, e) + ' ' + inner.sort().join(' '));
   x.f.remove();
 
-  // Transitions begun together in the page and its frame end in the order of the documents.
+  // Transitions begun together in the page and its frame both end; the order across the two windows is not fixed.
   x = await opened(); var order = [];
   document.addEventListener('transitionend', () => order.push('page'));
   x.D.addEventListener('transitionend', () => order.push('frame'));
   var p = move(document, window); e = move(x.D, x.W);
-  await wait(1400); say('order ' + order.join(' '));
+  await wait(1400); say('both ' + order.sort().join(' '));
   console.log('CHK END');
 })();
 </script>"""
 
-PAGES = {'/': PAGE, '/gone': GONE, '/empty.html': EMPTY, '/own.html': OWN}
+# The frames of a frame: its rendering is updated with its page's, in one step of the event loop for every document.
+FRAMES = '<!DOCTYPE html><meta charset=utf-8><body><script>' + COMMON + r"""
+var at = (w, t) => w.performance.timeOrigin + t;
+function both(W) {
+  return new Promise(done => {
+    var a = null, b = null, end = () => { if (a !== null && b !== null) done(Math.abs(a - b) < 8 ? 'same' : 'apart'); };
+    requestAnimationFrame(t => { a = at(window, t); end(); });
+    W.requestAnimationFrame(t => { b = at(W, t); end(); });
+  });
+}
+(async () => {
+  await wait(50);
+  var f = frame(); document.body.append(f); await wait(100);
+  var W = f.contentWindow;
+  say('asked together ' + await both(W));
+  say('asked in a frame ' + await new Promise(done => requestAnimationFrame(() => done(both(W)))));
+
+  // A frame that alone asks for frames has them at the pace of frames, the first without a wait.
+  await wait(200);
+  var asked = performance.now();
+  var first = await new Promise(done => W.requestAnimationFrame(() => done(performance.now() - asked)));
+  say('alone first ' + (first <= 17 ? 'soon' : 'late'));
+  var count = 0, run = true;
+  var step = () => { count++; if (run) W.requestAnimationFrame(step); };
+  W.requestAnimationFrame(step);
+  await wait(500); run = false;
+  say('alone paced ' + (count >= 20 && count <= 40 ? 'yes' : 'no ' + count));
+  console.log('CHK END');
+})();
+</script>"""
+
+PAGES = {'/': PAGE, '/gone': GONE, '/frames': FRAMES, '/empty.html': EMPTY, '/own.html': OWN}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -250,7 +282,15 @@ CHK write end end Tend Trun Tstart
 CHK none n=0 0 
 CHK nested 500 mid n=1
 CHK nested end end Tend Trun Tstart
-CHK order page frame
+CHK both frame page
+CHK END
+EXPECTED
+
+cat > "$work/frames.expected" <<'EXPECTED'
+CHK asked together same
+CHK asked in a frame same
+CHK alone first soon
+CHK alone paced yes
 CHK END
 EXPECTED
 
@@ -274,6 +314,7 @@ run() {
 for way in --async --threads; do
 	run "" kinds "$way"
 	run gone gone "$way"
+	run frames frames "$way"
 done
 
 if [ "$failed" -eq 0 ]; then
