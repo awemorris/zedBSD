@@ -746,6 +746,11 @@ logical_unflip(
 
 	/* Each child: one of the domain wholly, another domain's root (already physical inside) as one box. */
 	for (child = box->first_child; child != NULL; child = child->next) {
+		/* A child out of the flow is placed later: the place an earlier layout left it is not turned again. */
+		if (child->out_of_flow) {
+			child->x = 0;
+			child->y = 0;
+		}
 		if (child->physical_style != NULL) {
 			logical_unflip(child, own, inner_width, inner_height, 0);
 		} else if (!child->out_of_flow) {

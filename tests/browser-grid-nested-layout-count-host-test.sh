@@ -2,8 +2,8 @@
 # Checks that grids nested in each other are laid out a number of times that
 # does not double with each level: the layouts of the innermost grid, counted
 # in the layout profile, of 14 levels are no more than a few over those of 10,
-# for items that stretch, that have a percentage height, and that have a
-# percentage maximum height; and that the sizes of such nests are right, also
+# for items that stretch, that have a percentage height, that have a
+# percentage maximum height, and that hold a vertical box each; and that the sizes of such nests are right, also
 # with the kept layouts checked against new ones.
 # Last line: browser-grid-nested-layout-count-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-grid-nested-layout-count-host-test.sh [WORK_DIR]
@@ -23,26 +23,36 @@ fi
 : > "$work/actual"
 
 # Writes a page of grids nested to a number of levels, each with a line of text
-# before the next one; the script tells the sizes of the outermost and the innermost.
+# before the next one; the script tells the sizes of the two outermost and the
+# innermost.  The style "vertical" has a sized box and the next grid in a
+# vertical box, and tells the innermost alone.
 page() {
 	style=$1
 	levels=$2
 	nest=
 	ends=
+	last=z
+	[ "$style" = vertical ] && last='<p></p>'
 	level=0
 	while [ "$level" -lt "$levels" ]; do
-		nest="$nest<div class=\"g\" style=\"$style\"><p>x</p>"
-		ends="$ends</div>"
+		if [ "$style" = vertical ]; then
+			nest="$nest<div class=\"g\"><div class=\"v\"><p></p>"
+			ends="$ends</div></div>"
+		else
+			nest="$nest<div class=\"g\" style=\"$style\"><p>x</p>"
+			ends="$ends</div>"
+		fi
 		level=$((level + 1))
 	done
 	cat <<PAGE
 <!DOCTYPE html><meta charset="utf-8"><title>grid-nested-count</title>
-<style>body{margin:0;font:16px/20px monospace}.g{display:grid}p{margin:0}</style>
-${nest}z$ends
+<style>body{margin:0;font:16px/20px monospace}.g{display:grid;writing-mode:horizontal-tb}.v{writing-mode:vertical-rl}p{margin:0}.v p{width:20px;height:10px}</style>
+$nest$last$ends
 <script>
 const all = document.querySelectorAll('.g');
 const of = e => e.getBoundingClientRect().width.toFixed(1) + ',' + e.getBoundingClientRect().height.toFixed(1);
-console.log('NEST ' + of(all[0]) + ' ' + of(all[1]) + ' ' + of(all[all.length - 1]));
+const told = document.querySelector('.v') ? [] : [all[0], all[1]];
+console.log('NEST ' + [...told, all[all.length - 1]].map(of).join(' '));
 </script>
 PAGE
 }
@@ -75,6 +85,7 @@ shape() {
 shape stretch ''
 shape height 'height:90%'
 shape maximum 'max-height:90%'
+shape vertical vertical
 
 cat > "$work/expected" <<'EXPECTED'
 stretch count ok
@@ -86,6 +97,9 @@ height 1 NEST 400.0,100.0 400.0,72.0 400.0,36.0
 maximum count ok
 maximum 0 NEST 400.0,100.0 400.0,72.0 400.0,36.0
 maximum 1 NEST 400.0,100.0 400.0,72.0 400.0,36.0
+vertical count ok
+vertical 0 NEST 40.0,10.0
+vertical 1 NEST 40.0,10.0
 EXPECTED
 if diff -u "$work/expected" "$work/actual"; then
 	echo "browser-grid-nested-layout-count-host-test: PASS"

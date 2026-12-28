@@ -390,6 +390,7 @@ flex_memo_context(
 	context = FLEX_MEMO_SEED;
 	context = flex_hash(context, &shrink, sizeof(shrink));
 	context = flex_hash(context, &room, sizeof(room));
+	context = flex_hash(context, &tree->logical_mode, sizeof(tree->logical_mode));
 
 	/* Of the depth of the measurements a layout reads only what these say, so the same layout at another depth keys alike. */
 	measuring = tree->measuring != 0;
@@ -417,26 +418,49 @@ flex_memo_context(
 		context = flex_hash(context, &limit_basis, sizeof(limit_basis));
 	}
 
-	/* The repeated tracks of a grid read its percentage limits of the width of the box it is in, which may not be the room. */
-	if (child->parent != NULL && (css_length_relative(&child->style->min_width) || css_length_relative(&child->style->max_width)))
+	/*
+	 * The repeated tracks of a grid read its percentage limits of the width of the box it is in, which may not be the
+	 * room.  The limits of a vertical item's height are the ones of its width once it has its logical style.
+	 */
+	limit_found = css_length_relative(&child->style->min_width) || css_length_relative(&child->style->max_width);
+	if (child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
+	    (css_length_relative(&child->style->min_height) || css_length_relative(&child->style->max_height)))
+		limit_found = 1;
+	if (child->parent != NULL && limit_found)
 		context = flex_hash(context, &child->parent->width, sizeof(child->parent->width));
 	free_widths = tree->max_content_level != 0 && tree->measuring == tree->max_content_level;
 	return flex_hash(context, &free_widths, sizeof(free_widths));
 }
 
-/* Tells whether an item may be remembered: a block laid out in the plain horizontal flow of the pass. */
+/*
+ * Tells whether an item may be remembered: a block laid out in the plain horizontal flow of the pass, or a grid's
+ * block item in any flow (the root of a vertical one too), as grids in grids are laid out over and over.
+ */
 static int
 flex_memo_usable(
 	const struct layout_tree *tree,
 	const struct layout_box *child)
 {
-	if (!tree->memo_on || tree->vertical_seen || tree->logical_mode != CSS_WRITING_HORIZONTAL_TB)
+	int display;
+	int any_flow;
+
+	/* The block items of a grid are remembered in vertical flows as well. */
+	any_flow = 0;
+	if (child->parent != NULL && child->kind == LAYOUT_BLOCK) {
+		display = child->parent->style->display;
+		any_flow = display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
+	}
+
+	/* Any other item only where nothing is vertical. */
+	if (!tree->memo_on)
+		return 0;
+	if (!any_flow && (tree->vertical_seen || tree->logical_mode != CSS_WRITING_HORIZONTAL_TB))
 		return 0;
 	if (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK)
 		return 0;
 	if (child->replaced || child->control != 0 || child->out_of_flow || child->logical_root || child->physical_style != NULL)
 		return 0;
-	if (child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+	if (!any_flow && child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 	if (child->vt_tree != 0 || child->vt_old != NULL || child->vt_new != NULL)
 		return 0;
