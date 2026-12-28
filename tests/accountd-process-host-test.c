@@ -871,6 +871,13 @@ daemon_life(
 		}
 		status = wait_exit(process);
 		CHECK(status >= 0 && WIFEXITED(status));
+
+		/* Nothing stays behind a failed run. */
+		if (status < 0) {
+			(void)kill(process, SIGTERM);
+			(void)wait_exit(process);
+			return;
+		}
 		if (round < 2)
 			CHECK(WEXITSTATUS(status) != 0);
 		else
