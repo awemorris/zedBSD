@@ -56,6 +56,7 @@ static void case_typing(void);
 static void case_secret(void);
 static void case_focus(void);
 static void case_wrap(void);
+static void case_other_compositor(void);
 
 /* The text input protocol's requests: only the commits count. */
 void
@@ -167,6 +168,7 @@ main(void)
 	case_secret();
 	case_focus();
 	case_wrap();
+	case_other_compositor();
 
 	/* Reports the counts and the exit status. */
 	printf("libkeiland-text-late-host-test: %u checks, %u failed\n", checks, failures);
@@ -187,6 +189,9 @@ start(
 	window.surface = (struct wl_surface *)&surface_object;
 	window.seat = (struct wl_seat *)&window;
 	window.text_manager = (struct zwp_text_input_manager_v3 *)&window;
+
+	/* Keiland's own compositor, told by its input mode. */
+	window.input_mode = (void *)&window;
 	window.text_commits = commits;
 	sent = commits;
 	keiui_text_input_start(&window);
@@ -430,4 +435,24 @@ case_wrap(void)
 	seen = sent;
 	commit("n");
 	gives("commit(n)", "a commit of the new field, the count gone round");
+}
+
+/* Another compositor, which does not count what a window commits after it lost the keyboard: its texts are still taken. */
+static void
+case_other_compositor(void)
+{
+	start(0U);
+	window.input_mode = NULL;
+	listener->leave(&window, NULL, window.surface);
+
+	/* The commits made at the leave are never counted. */
+	seen = sent;
+	if (seen > 0U)
+		seen--;
+	gives("", "nothing composed when the window lost the keyboard");
+	listener->enter(&window, NULL, window.surface);
+	compose("n");
+	gives("compose(n)", "a composed text on a compositor that counts fewer commits");
+	commit("N");
+	gives("commit(N)compose()", "a commit on a compositor that counts fewer commits");
 }

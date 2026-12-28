@@ -32,7 +32,8 @@
  * done that answers a state older than the last time the text input came on,
  * or went between an ordinary and a secret field, was made for the field
  * before: that one kept what was composed in it, so all of the done is
- * dropped; one that is late within the same field is taken.  A
+ * dropped (on Keiland's own compositor, whose count can be relied on); one
+ * that is late within the same field is taken.  A
  * commit longer than one input's text is given as several inputs, all of
  * them or none.  A composed text longer than one input's text is kept whole
  * aside for kl_window_preedit_text, and the input carries its number.
@@ -496,10 +497,15 @@ text_done(
 	size_t length;
 	int late;
 
-	/* The serial is the compositor's count of the window's commits: one from before the text input came on is another field's. */
+	/*
+	 * The serial is the compositor's count of the window's commits: one from
+	 * before the text input came on is another field's.  Only Keiland's own
+	 * compositor is known to count the commits made after a leave, so another
+	 * one's serial, which may stay behind for good, drops nothing.
+	 */
 	(void)input;
 	window = data;
-	late = (int32_t)(serial - window->text_since) < 0;
+	late = window->input_mode != NULL && (int32_t)(serial - window->text_since) < 0;
 
 	/* The bytes to delete around the caret, then the text to commit. */
 	if (!late)
