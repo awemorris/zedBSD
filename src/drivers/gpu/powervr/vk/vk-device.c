@@ -520,7 +520,7 @@ limits(
 	limit->maxImageDimensionCube = 4096;
 	limit->maxImageArrayLayers = POWERVR_VK_IMAGE_LAYERS;
 	limit->maxTexelBufferElements = 65536;
-	limit->maxUniformBufferRange = 16384;
+	limit->maxUniformBufferRange = POWERVR_SHADER_UNIFORM_RANGE;
 	limit->maxStorageBufferRange = 1U << 27;
 	limit->maxPushConstantsSize = 128;
 	limit->maxMemoryAllocationCount = 4096;

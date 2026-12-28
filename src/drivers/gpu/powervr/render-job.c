@@ -392,6 +392,9 @@ static const uint32_t load_draw_vertices[LOAD_DRAW_VERTICES * 4U] = {
 	0xbf800000U, 0x3f800000U, 0x00000000U, 0x3f800000U,
 };
 
+/* A draw left out for a short uniform buffer is logged once. */
+static bool draw_short_said;
+
 static void job_visibility_report(struct powervr_job_done *done, int lost);
 static void zero_words(struct powervr_buffer *buffer, uint32_t offset, unsigned count);
 static int job_check(const struct powervr_render_job *job, struct job_outputs *outputs);
@@ -455,6 +458,7 @@ static int job_background_tiles(const struct powervr_render_job *job, const stru
 static int job_draws(struct powervr_render *render, struct powervr_session *session, const struct powervr_render_job *job, const struct powervr_render_draw *prefix, uint32_t prefix_count, struct job_memory *memory, uint32_t *stream_words, uint32_t *vertex_shareds);
 static int draw_place(const struct powervr_render_job *job, const struct powervr_render_draw *draw, uint32_t index, struct job_memory *memory, uint64_t sets_place, uint64_t usc_place, uint32_t stream_at, uint32_t *words);
 static int draw_set_offsets(const struct powervr_render_draw *draw, const struct powervr_vk_descriptor_set *set, struct job_memory *memory, uint32_t at, uint32_t *taken);
+static int draw_reaches(const struct powervr_shader_program *program, const struct powervr_render_draw *draw, const uint32_t dynamic_first[POWERVR_DRAW_SETS], bool *reached);
 static int draw_depth_bias(const struct powervr_render_job *job, const struct powervr_vk_graphics *graphics, const struct powervr_render_draw *draw, struct job_memory *memory, uint32_t *index);
 static bool format_has_stencil(uint32_t vk_format);
 static uint32_t float_scaled_down(uint32_t bits, uint32_t power);
@@ -2911,8 +2915,11 @@ draw_place(
 	uint32_t ppp_words;
 	uint32_t dma_count;
 	uint32_t dynamic_taken;
+	uint32_t dynamic_first[POWERVR_DRAW_SETS];
 	uint32_t slot;
 	uint32_t at;
+	bool vertex_reached;
+	bool fragment_reached;
 	int error;
 
 	/* Where the draw's parts go. */
@@ -2938,12 +2945,32 @@ draw_place(
 		if (set == NULL)
 			continue;
 		put_bytes(memory->draw_general->buffer, at, set->bytes, set->layout.bytes);
+		dynamic_first[slot] = dynamic_taken;
 		error = draw_set_offsets(draw, set, memory, at, &dynamic_taken);
 		if (error != 0)
 			return error;
 		state.layouts[slot] = &set->layout;
 		state.set_addresses[slot] = memory->draw_general->address + at;
 		at += (set->layout.bytes + 15U) & ~15U;
+	}
+
+	/*
+	 * A uniform buffer too small for what the shaders read unchecked: the
+	 * draw is left out of the stream (the device does not report
+	 * robustBufferAccess, so its result is undefined).
+	 */
+	error = draw_reaches(&graphics->vertex, draw, dynamic_first, &vertex_reached);
+	if (error != 0)
+		return error;
+	error = draw_reaches(&graphics->fragment, draw, dynamic_first, &fragment_reached);
+	if (error != 0)
+		return error;
+	if (!vertex_reached || !fragment_reached) {
+		if (!draw_short_said)
+			kern_logf("powervr: render job: a draw left out: a uniform buffer holds less than its shader reads\n");
+		draw_short_said = true;
+		*words = 0;
+		return 0;
 	}
 
 	/* The push constants, and the blend constants: the command buffer's when the pipeline made them dynamic, else the pipeline's. */
@@ -3164,12 +3191,11 @@ draw_set_offsets(
 	uint32_t at,
 	uint32_t *taken)
 {
-	uint8_t moved[8];
-	uint64_t address;
+	const struct powervr_set_binding *entry;
+	uint32_t words[4];
 	uint32_t count;
-	uint32_t index;
-	uint32_t place;
-	uint32_t byte;
+	uint32_t number;
+	uint32_t element;
 	int error;
 
 	/* The set's dynamic descriptors, each with an offset of the draw's. */
@@ -3177,23 +3203,61 @@ draw_set_offsets(
 	if (*taken + count > draw->dynamic_offset_count)
 		return EINVAL;
 
-	/* Each one's address, read from the set, moved on and written into the copy. */
-	for (index = 0; index < count; index++) {
-		error = powervr_set_dynamic_place(&set->layout, index, &place);
-		if (error != 0)
-			return error;
-
-		address = 0;
-		for (byte = 0; byte < 8U; byte++)
-			address |= (uint64_t)set->bytes[place + byte] << (byte * 8U);
-		address += draw->dynamic_offsets[*taken + index];
-		for (byte = 0; byte < 8U; byte++)
-			moved[byte] = (uint8_t)(address >> (byte * 8U));
-		put_bytes(memory->draw_general->buffer, at + place, moved, sizeof(moved));
+	/* Each one's four words, read from the set, moved on and written into the copy. */
+	for (number = 0; number < POWERVR_SET_BINDINGS_MAX; number++) {
+		entry = &set->layout.bindings[number];
+		if (entry->type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
+			continue;
+		for (element = 0; element < entry->count; element++) {
+			error = powervr_set_buffer_words(&set->layout, set->bytes, number, element, &draw->dynamic_offsets[*taken], count, words);
+			if (error != 0)
+				return error;
+			put_words(memory->draw_general->buffer, at + entry->offset + element * entry->stride, words, 4U);
+		}
 	}
 
 	/* Succeeded: the offsets are used. */
 	*taken += count;
+	return 0;
+}
+
+/*
+ * Whether each buffer a program reads unchecked (a request's reach) holds
+ * the bytes it reads, by the draw's bound sets and dynamic offsets
+ * (dynamic_first: where each set's offsets start).  EINVAL for a request
+ * of a set the draw did not bind.
+ */
+static int
+draw_reaches(
+	const struct powervr_shader_program *program,
+	const struct powervr_render_draw *draw,
+	const uint32_t dynamic_first[POWERVR_DRAW_SETS],
+	bool *reached)
+{
+	const struct powervr_vk_descriptor_set *set;
+	const struct powervr_shader_request *request;
+	uint32_t words[4];
+	uint32_t index;
+	int error;
+
+	/* Each request that reads unchecked, until one buffer is too small. */
+	*reached = true;
+	for (index = 0; index < program->request_count; index++) {
+		request = &program->requests[index];
+		if (request->reach == 0)
+			continue;
+		if (request->set >= POWERVR_DRAW_SETS || draw->sets[request->set] == NULL)
+			return EINVAL;
+		set = draw->sets[request->set];
+		error = powervr_set_buffer_words(&set->layout, set->bytes, request->binding, request->array_index,
+		    &draw->dynamic_offsets[dynamic_first[request->set]], powervr_set_dynamic_count(&set->layout), words);
+		if (error != 0)
+			return error;
+		if (!powervr_buffer_words_reach(words, request->reach))
+			*reached = false;
+	}
+
+	/* Succeeded: whether every one reaches. */
 	return 0;
 }
 

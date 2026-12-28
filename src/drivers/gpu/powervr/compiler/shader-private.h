@@ -93,6 +93,9 @@ struct shader_spirv_id {
 	uint8_t arrayed;
 	uint8_t multisampled;
 	uint8_t row_major;
+
+	/* A structure type's Block and BufferBlock decorations (SHADER_SPIRV_BLOCK). */
+	uint8_t block;
 	uint32_t type;
 	uint32_t count;
 	uint32_t first;

@@ -157,6 +157,12 @@
 #define COMPILED_OFFSET		0x1c0000U
 
 /*
+ * The buffer the compiled fill is given, from its words up to the
+ * register dumps; the widest sweep writes half of it.
+ */
+#define COMPILED_BYTES		0x8000U
+
+/*
  * What the check reports by default: the hand-written kernel, the
  * coherency rounds, the temporaries and the compiled fill over 1, 4 and
  * 128 workgroups.  With POWERVR_DIAGNOSTICS also the probes (the integer
@@ -170,6 +176,8 @@
 #define CHECK_LOCKUP		(POWERVR_DIAGNOSTICS && POWERVR_COMPUTE_LOCKUP_PROBES)
 #define COMPILED_GROUPS		4U
 #define COMPILED_VK_GROUPS	128U
+
+_Static_assert(COMPILED_VK_GROUPS * POWERVR_COMPUTE_INSTANCES * 4U <= COMPILED_BYTES, "the compiled fill's sweep stays within its buffer");
 
 /*
  * The room for the compiled fill and its dump programs (to the end of
@@ -1141,6 +1149,12 @@ compile_fill(
 		if (request->kind == POWERVR_SHADER_REQUEST_DESCRIPTOR) {
 			values[request->shared] = (uint32_t)address;
 			values[request->shared + 1U] = (uint32_t)(address >> 32);
+
+			/* The buffer's range and limit, where the program keeps its offsets within them. */
+			if (request->words >= 4U) {
+				values[request->shared + 2U] = COMPILED_BYTES;
+				values[request->shared + 3U] = COMPILED_BYTES - 4U;
+			}
 		}
 	}
 

@@ -58,8 +58,9 @@
 /* Where a storage image descriptor keeps its view's shape (powervr_descriptor_storage_image). */
 #define STORAGE_SHAPE_OFFSET		POWERVR_DESCRIPTOR_BUFFER_BYTES
 
-/* Where a buffer descriptor keeps its range (powervr_descriptor_buffer). */
+/* Where a buffer descriptor keeps its range and its limit (powervr_descriptor_buffer). */
 #define BUFFER_RANGE_OFFSET		8U
+#define BUFFER_LIMIT_OFFSET		12U
 
 /* Where a sampler descriptor keeps its comparison (powervr_descriptor_sampler). */
 #define SAMPLER_COMPARE_OFFSET		16U
@@ -75,6 +76,7 @@
 #define SAMPLER_GATHER_FILTER		(((uint64_t)1U << 36) | ((uint64_t)1U << 38))
 
 static uint32_t descriptor_stride(uint32_t type);
+static uint32_t load32(const uint8_t *bytes);
 static void store32(uint8_t *bytes, uint32_t value);
 static void store64(uint8_t *bytes, uint64_t value);
 
@@ -424,13 +426,15 @@ powervr_pack_info(
 
 /*
  * Writes a buffer descriptor: the address of the range's first byte, the
- * range's size and a zero offset.
+ * range's size and the limit, the offset of the range's last whole word,
+ * which a shader keeps its accesses within.  A range of no whole word has
+ * the address 0 and the limit 0.
  *
  * Procedure referenced:
  * Mesa 26.2.5 src/imagination/vulkan/pvr_arch_descriptor_set.c
- * (write_buffer: addr, size, the offset left zero) and
- * src/imagination/vulkan/pvr_common.h (struct pvr_buffer_descriptor:
- * addr 64 bits, size 32, offset 32).
+ * (write_buffer: addr, size) and src/imagination/vulkan/pvr_common.h
+ * (struct pvr_buffer_descriptor: addr 64 bits, size 32, offset 32; the
+ * limit is in that last word).
  */
 void
 powervr_descriptor_buffer(
@@ -438,10 +442,127 @@ powervr_descriptor_buffer(
 	uint64_t address,
 	uint32_t range)
 {
-	/* The address, the size, then the offset. */
+	uint32_t limit;
+
+	/* A range of no whole word names no memory. */
+	limit = 0;
+	if (range < 4U)
+		address = 0;
+	else
+		limit = (range & ~(uint32_t)3U) - 4U;
+
+	/* The address, the size, then the limit. */
 	store64(&bytes[0], address);
 	store32(&bytes[BUFFER_RANGE_OFFSET], range);
-	store32(&bytes[12], 0);
+	store32(&bytes[BUFFER_LIMIT_OFFSET], limit);
+}
+
+/*
+ * Replaces the limit of a dynamic uniform buffer's descriptor in a set
+ * with the bytes its buffer holds from the address on: the offset a bind
+ * gives moves the range, so powervr_set_buffer_words works out the limit
+ * then.
+ */
+void
+powervr_descriptor_buffer_rest(
+	uint8_t bytes[POWERVR_DESCRIPTOR_BUFFER_BYTES],
+	uint32_t rest)
+{
+	/* The word the limit is in. */
+	store32(&bytes[BUFFER_LIMIT_OFFSET], rest);
+}
+
+/*
+ * Reads the four words of a set's buffer descriptor (a uniform, storage or
+ * dynamic uniform buffer's, or a storage image's texels): the address, the
+ * range and the limit.  A dynamic uniform buffer's address is moved on by
+ * the bind's offset of the descriptor, offsets being the set's dynamic
+ * offsets in the order powervr_set_dynamic_place numbers them; its range
+ * is cut to what the buffer still holds past the offset, none past its end.
+ * EINVAL for a descriptor the set does not have, or a dynamic one the
+ * offsets do not reach.
+ */
+int
+powervr_set_buffer_words(
+	const struct powervr_set_layout *layout,
+	const uint8_t *bytes,
+	uint32_t binding,
+	uint32_t element,
+	const uint32_t *offsets,
+	uint32_t offset_count,
+	uint32_t words[4])
+{
+	uint8_t moved[POWERVR_DESCRIPTOR_BUFFER_BYTES];
+	uint64_t address;
+	uint32_t range;
+	uint32_t rest;
+	uint32_t place;
+	uint32_t index;
+	uint32_t number;
+	uint32_t word;
+	int error;
+
+	/* The descriptor's place in the set's memory, as written. */
+	error = powervr_set_descriptor_offset(layout, binding, element, POWERVR_SHADER_PART_BUFFER_ADDRESS, &place);
+	if (error != 0)
+		return error;
+	if (place + POWERVR_DESCRIPTOR_BUFFER_BYTES > layout->bytes)
+		return EINVAL;
+	for (word = 0; word < 4U; word++)
+		words[word] = load32(&bytes[place + word * 4U]);
+	if (layout->bindings[binding].type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
+		return 0;
+
+	/* A dynamic one's offset of the bind, numbered by binding then element. */
+	index = element;
+	for (number = 0; number < binding; number++) {
+		if (layout->bindings[number].type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
+			index += layout->bindings[number].count;
+	}
+	if (index >= offset_count)
+		return EINVAL;
+
+	/* The range moved on by the offset, within the buffer's rest. */
+	address = (uint64_t)words[0] | (uint64_t)words[1] << 32;
+	range = words[2];
+	rest = words[3];
+	if (offsets[index] >= rest) {
+		range = 0;
+	} else {
+		if (range > rest - offsets[index])
+			range = rest - offsets[index];
+		address += offsets[index];
+	}
+
+	/* The descriptor as a buffer's is written. */
+	powervr_descriptor_buffer(moved, address, range);
+	for (word = 0; word < 4U; word++)
+		words[word] = load32(&moved[word * 4U]);
+
+	/* Succeeded: the four words. */
+	return 0;
+}
+
+/*
+ * Whether a buffer descriptor's words hold the bytes a shader reads
+ * without keeping each offset within the limit (a request's reach): a
+ * buffer bound, whose last word's offset plus 4 is at or past the reach.
+ */
+bool
+powervr_buffer_words_reach(
+	const uint32_t words[4],
+	uint32_t reach)
+{
+	/* Nothing read unchecked. */
+	if (reach == 0)
+		return true;
+
+	/* No address: a range of less than a word. */
+	if (words[0] == 0 && words[1] == 0)
+		return false;
+
+	/* The limit is the offset of the last whole word. */
+	return words[3] + 4U >= reach;
 }
 
 /*
@@ -564,6 +685,15 @@ descriptor_stride(
 
 	/* Not a type the executor takes. */
 	return 0;
+}
+
+/* Reads a 32-bit word stored in little-endian order. */
+static uint32_t
+load32(
+	const uint8_t *bytes)
+{
+	/* Each byte, lowest first. */
+	return (uint32_t)bytes[0] | (uint32_t)bytes[1] << 8 | (uint32_t)bytes[2] << 16 | (uint32_t)bytes[3] << 24;
 }
 
 /* Stores a 32-bit word in little-endian order. */

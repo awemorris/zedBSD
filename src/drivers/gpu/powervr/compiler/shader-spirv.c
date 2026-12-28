@@ -438,6 +438,12 @@ reader_decorate(
 	/* Records the decorations the compiler uses; the others do not change the code. */
 	id = &reader->ids[target];
 	switch (decoration) {
+	case DECORATION_BLOCK:
+		id->block |= SHADER_SPIRV_BLOCK;
+		break;
+	case DECORATION_BUFFER_BLOCK:
+		id->block |= SHADER_SPIRV_BUFFER_BLOCK;
+		break;
 	case DECORATION_ARRAY_STRIDE:
 		id->stride = value;
 		id->flags |= FLAG_STRIDE;
@@ -1209,6 +1215,7 @@ shader_spirv_request_element(
 	request->array_index = element;
 	request->offset = 0;
 	request->literal = 0;
+	request->reach = 0;
 	*index = program->request_count++;
 	return 0;
 }

@@ -38,10 +38,14 @@ static const uint32_t sine_coefficients[8] = {
 	0x3f800000U	/* 1 */
 };
 
+struct reader_memory_place;
+
 static int reader_access_chain(struct shader_spirv_reader *reader, const uint32_t *words, uint32_t length);
 static int reader_load(struct shader_spirv_reader *reader, uint32_t type, uint32_t result, uint32_t pointer);
 static int reader_store(struct shader_spirv_reader *reader, uint32_t pointer, uint32_t object);
-static int reader_memory_address(struct shader_spirv_reader *reader, const struct shader_spirv_id *pointer, struct powervr_ir_operand address[3]);
+static int reader_memory_address(struct shader_spirv_reader *reader, const struct shader_spirv_id *pointer, uint32_t reach, struct reader_memory_place *place);
+static uint32_t reader_uniform_reach(const struct shader_spirv_reader *reader, const struct shader_spirv_id *pointer, const uint32_t *byte_offsets, uint32_t count);
+static struct powervr_ir_operand memory_offset(struct shader_spirv_reader *reader, const struct reader_memory_place *place, uint32_t byte_offset);
 static int reader_shape_load(struct shader_spirv_reader *reader, const struct shader_spirv_id *pointer, uint32_t count, struct powervr_ir_operand *operands);
 static int reader_array_length(struct shader_spirv_reader *reader, const uint32_t *words, uint32_t length);
 static int reader_arithmetic(struct shader_spirv_reader *reader, const uint32_t *words, uint32_t length, uint32_t *handled);
@@ -90,6 +94,25 @@ static struct powervr_ir_operand register_index_test(struct shader_spirv_reader 
  * STRIDE 4).
  */
 #define TEXTURE_TYPE_STRIDE		4U
+
+/*
+ * What a buffer or workgroup access's address is made from
+ * (reader_memory_address): the buffer's address words (workgroup memory's
+ * the dispatch's), the workgroup's slice (none for a buffer), the index
+ * times its stride (none without a run-time index), the constant part of
+ * the offset, and the limit the offset is kept within, the offset of the
+ * last whole word, a shared word or a constant (limit_constant).  No limit
+ * for the words of a uniform block the draw or dispatch checks instead
+ * (reader_uniform_reach), whose index is already kept within it.
+ */
+struct reader_memory_place {
+	struct powervr_ir_operand address[2];
+	struct powervr_ir_operand slice;
+	struct powervr_ir_operand index;
+	struct powervr_ir_operand limit;
+	uint32_t constant;
+	uint32_t limit_constant;
+};
 
 /* The shape of a lookup's image: its coordinates, whether it is a cube, arrayed or multisampled, and whether its texels are integers. */
 struct texture_shape {
@@ -694,7 +717,7 @@ reader_load(
 	uint32_t result,
 	uint32_t pointer)
 {
-	struct powervr_ir_operand address[3];
+	struct reader_memory_place place;
 	struct powervr_ir_operand offset;
 	struct powervr_ir_operand word;
 	struct powervr_ir_operand *operands;
@@ -708,6 +731,7 @@ reader_load(
 	uint32_t element;
 	uint32_t request;
 	uint32_t flags;
+	uint32_t reach;
 	int error;
 
 	/* The pointer and the words to read. */
@@ -800,19 +824,16 @@ reader_load(
 			if (error != 0 || written != count)
 				return error != 0 ? error : EINVAL;
 		}
-		error = reader_memory_address(reader, source, address);
+		reach = reader_uniform_reach(reader, source, byte_offsets, count);
+		error = reader_memory_address(reader, source, reach, &place);
 		if (error != 0)
 			return error;
 		flags = 0;
 		if (source->storage == STORAGE_WORKGROUP)
 			flags = POWERVR_IR_BYPASS;
 		for (index = 0; index < count; index++) {
-			offset = address[2];
-			if (byte_offsets[index] != 0) {
-				word = shader_spirv_constant_operand(byte_offsets[index]);
-				offset = shader_spirv_emit_value(reader, POWERVR_IR_INTEGER_ADD, &address[2], &word, NULL);
-			}
-			operands[index] = memory_load(reader, address, &offset, flags);
+			offset = memory_offset(reader, &place, byte_offsets[index]);
+			operands[index] = memory_load(reader, place.address, &offset, flags);
 		}
 		break;
 	default:
@@ -854,7 +875,7 @@ store_words(
 	const struct powervr_ir_operand *operands,
 	uint32_t count)
 {
-	struct powervr_ir_operand address[3];
+	struct reader_memory_place place;
 	struct powervr_ir_operand offset;
 	struct powervr_ir_operand word;
 	struct powervr_ir_operand old;
@@ -910,17 +931,13 @@ store_words(
 			if (error != 0 || written != count)
 				return error != 0 ? error : EINVAL;
 		}
-		error = reader_memory_address(reader, target, address);
+		error = reader_memory_address(reader, target, 0, &place);
 		if (error != 0)
 			return error;
 		reader->program->stores = 1;
 		for (index = 0; index < count; index++) {
-			offset = address[2];
-			if (byte_offsets[index] != 0) {
-				word = shader_spirv_constant_operand(byte_offsets[index]);
-				offset = shader_spirv_emit_value(reader, POWERVR_IR_INTEGER_ADD, &address[2], &word, NULL);
-			}
-			memory_store(reader, address, &offset, operands[index]);
+			offset = memory_offset(reader, &place, byte_offsets[index]);
+			memory_store(reader, place.address, &offset, operands[index]);
 		}
 		break;
 	default:
@@ -945,19 +962,85 @@ register_index_test(
 }
 
 /*
- * Works out a buffer pointer's address: the binding's address words
- * from its descriptor request, and the byte offset as an operand.
+ * The reach of a uniform block's read whose offsets the draw or dispatch
+ * checks instead of the shader keeping each word within the limit: the
+ * byte past the largest of its words' constant offsets, when the storage
+ * is Uniform, the block's structure is decorated Block and not
+ * BufferBlock and ends in no runtime array, and every word lies within the
+ * device's uniform range.  0 to keep each word within the limit.
+ */
+static uint32_t
+reader_uniform_reach(
+	const struct shader_spirv_reader *reader,
+	const struct shader_spirv_id *pointer,
+	const uint32_t *byte_offsets,
+	uint32_t count)
+{
+	const struct shader_spirv_id *type;
+	const struct shader_spirv_member *member;
+	uint64_t end;
+	uint64_t largest;
+	uint32_t type_id;
+	uint32_t index;
+
+	/* A uniform variable's block, or one of an array of blocks. */
+	if (pointer->storage != STORAGE_UNIFORM)
+		return 0;
+	type_id = reader->ids[pointer->variable].type;
+	if (type_id >= reader->bound)
+		return 0;
+	type = &reader->ids[type_id];
+	if (type->type_kind == TYPE_ARRAY) {
+		if (type->type >= reader->bound)
+			return 0;
+		type = &reader->ids[type->type];
+	}
+
+	/* Block alone, and no runtime array at its end. */
+	if (type->type_kind != TYPE_STRUCT || type->block != SHADER_SPIRV_BLOCK || type->count == 0)
+		return 0;
+	member = &reader->members[type->first + type->count - 1U];
+	if (member->type >= reader->bound || reader->ids[member->type].type_kind == TYPE_RUNTIME_ARRAY)
+		return 0;
+
+	/* The largest end of the words, each within the uniform range (64 bits, so no sum wraps). */
+	largest = 0;
+	for (index = 0; index < count; index++) {
+		end = (uint64_t)pointer->offset + byte_offsets[index] + 4U;
+		if (end > POWERVR_SHADER_UNIFORM_RANGE)
+			return 0;
+		if (end > largest)
+			largest = end;
+	}
+
+	/* Succeeded: the bytes the buffer must hold. */
+	return (uint32_t)largest;
+}
+
+/*
+ * Works out what a buffer or workgroup pointer's address is made from: the
+ * binding's address words from its descriptor request (and the limit, the
+ * descriptor's fourth word), or the dispatch's workgroup memory with the
+ * workgroup's slice; the constant part of the byte offset and, at a
+ * run-time index, the index times its stride.  A workgroup's limit is the
+ * last word of its variables, the words a barrier keeps left out.
+ *
+ * A non-zero reach (reader_uniform_reach) keeps no limit for each word:
+ * the buffer's request records the reach for the draw or dispatch to
+ * check, and an index is kept once within the limit less the constant and
+ * the largest word's offset.
  */
 static int
 reader_memory_address(
 	struct shader_spirv_reader *reader,
 	const struct shader_spirv_id *pointer,
-	struct powervr_ir_operand address[3])
+	uint32_t reach,
+	struct reader_memory_place *place)
 {
 	struct powervr_ir_operand stride;
-	struct powervr_ir_operand scaled;
-	struct powervr_ir_operand offset;
+	struct powervr_ir_operand bound;
 	const struct shader_spirv_id *variable;
+	uint32_t bytes;
 	uint32_t request;
 	int error;
 
@@ -970,22 +1053,90 @@ reader_memory_address(
 	}
 	if (error != 0)
 		return error;
-	address[0] = shader_spirv_shared_word(reader, request, 0);
-	address[1] = shader_spirv_shared_word(reader, request, 1);
+	place->address[0] = shader_spirv_shared_word(reader, request, 0);
+	place->address[1] = shader_spirv_shared_word(reader, request, 1);
 
-	/* The byte offset: the constant part (in the workgroup's slice), plus the index times its stride. */
-	offset = shader_spirv_constant_operand(pointer->offset);
-	if (variable->storage == STORAGE_WORKGROUP)
-		offset = shader_spirv_emit_value(reader, POWERVR_IR_INTEGER_ADD, &reader->shared_slice, &offset, NULL);
+	/* The limit: the workgroup's last word as a constant, a buffer's from its descriptor. */
+	if (variable->storage == STORAGE_WORKGROUP) {
+		bytes = reader->barrier_offset != 0 ? reader->barrier_offset : reader->program->shared_bytes;
+		place->limit_constant = bytes - 4U;
+		place->limit = shader_spirv_constant_operand(place->limit_constant);
+		place->slice = reader->shared_slice;
+	} else {
+		place->limit_constant = 0;
+		place->limit.kind = POWERVR_IR_OPERAND_NONE;
+		place->slice.kind = POWERVR_IR_OPERAND_NONE;
+		if (reach > reader->program->requests[request].reach)
+			reader->program->requests[request].reach = reach;
+		if (reach == 0 || (pointer->flags & FLAG_HAS_INDEX) != 0) {
+			reader->program->requests[request].words = 4;
+			place->limit = shader_spirv_shared_word(reader, request, 3);
+		}
+	}
+
+	/* The byte offset's constant part, and the index times its stride. */
+	place->constant = pointer->offset;
+	place->index.kind = POWERVR_IR_OPERAND_NONE;
 	if ((pointer->flags & FLAG_HAS_INDEX) != 0) {
 		stride = shader_spirv_constant_operand(pointer->index_stride);
-		scaled = shader_spirv_emit_value(reader, POWERVR_IR_INTEGER_MULTIPLY, &pointer->index, &stride, NULL);
-		offset = shader_spirv_emit_value(reader, POWERVR_IR_INTEGER_ADD, &scaled, &offset, NULL);
+		place->index = shader_spirv_emit_value(reader, POWERVR_IR_INTEGER_MULTIPLY, &pointer->index, &stride, NULL);
 	}
-	address[2] = offset;
+
+	/* The index of checked words, once: within the limit less what every word adds to it (the reach less its last word). */
+	if (reach != 0 && place->index.kind != POWERVR_IR_OPERAND_NONE) {
+		bound = place->limit;
+		if (reach != 4U) {
+			stride = shader_spirv_constant_operand(0U - (reach - 4U));
+			bound = shader_spirv_emit_value(reader, POWERVR_IR_INTEGER_ADD, &place->limit, &stride, NULL);
+		}
+		place->index = shader_spirv_emit_value(reader, POWERVR_IR_UNSIGNED_MINIMUM, &place->index, &bound, NULL);
+		place->limit.kind = POWERVR_IR_OPERAND_NONE;
+	}
 
 	/* Reports what the address came to. */
 	return reader->error;
+}
+
+/*
+ * The byte offset of one word of an access, kept at or below the limit:
+ * the constant part and the word's, plus the index, then the lesser of
+ * that and the limit; a workgroup's slice is added after.  Without a limit
+ * (a checked uniform block's words) the sum as it is.
+ */
+static struct powervr_ir_operand
+memory_offset(
+	struct shader_spirv_reader *reader,
+	const struct reader_memory_place *place,
+	uint32_t byte_offset)
+{
+	struct powervr_ir_operand constant;
+	struct powervr_ir_operand offset;
+	uint32_t whole;
+
+	/* The constant part, then the index's; a sum that wraps is kept within the limit too. */
+	whole = place->constant + byte_offset;
+	constant = shader_spirv_constant_operand(whole);
+	if (place->index.kind != POWERVR_IR_OPERAND_NONE) {
+		offset = place->index;
+		if (whole != 0)
+			offset = shader_spirv_emit_value(reader, POWERVR_IR_INTEGER_ADD, &place->index, &constant, NULL);
+		if (place->limit.kind != POWERVR_IR_OPERAND_NONE)
+			offset = shader_spirv_emit_value(reader, POWERVR_IR_UNSIGNED_MINIMUM, &offset, &place->limit, NULL);
+	} else if (place->limit.kind == POWERVR_IR_OPERAND_NONE) {
+		offset = constant;
+	} else if (place->limit.kind == POWERVR_IR_OPERAND_CONSTANT) {
+		/* Both constant: kept within the limit here. */
+		offset = shader_spirv_constant_operand(whole < place->limit_constant ? whole : place->limit_constant);
+	} else {
+		offset = shader_spirv_emit_value(reader, POWERVR_IR_UNSIGNED_MINIMUM, &place->limit, &constant, NULL);
+	}
+
+	/* The workgroup's slice. */
+	if (place->slice.kind != POWERVR_IR_OPERAND_NONE)
+		offset = shader_spirv_emit_value(reader, POWERVR_IR_INTEGER_ADD, &place->slice, &offset, NULL);
+
+	/* The word's offset. */
+	return offset;
 }
 
 /*
@@ -4555,6 +4706,7 @@ reader_atomic(
 	const uint32_t *words,
 	uint32_t length)
 {
+	struct reader_memory_place place;
 	struct powervr_ir_operand address[3];
 	struct powervr_ir_operand *result;
 	struct powervr_ir_operand *values;
@@ -4580,9 +4732,12 @@ reader_atomic(
 		return ENOTSUP;
 	if (shader_spirv_scalar_count(reader, pointer->type) != 1)
 		return ENOTSUP;
-	error = reader_memory_address(reader, pointer, address);
+	error = reader_memory_address(reader, pointer, 0, &place);
 	if (error != 0)
 		return error;
+	address[0] = place.address[0];
+	address[1] = place.address[1];
+	address[2] = memory_offset(reader, &place, 0);
 	reader->program->stores = 1;
 
 	/* A store: the value, the fourth word. */
