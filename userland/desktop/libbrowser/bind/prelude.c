@@ -967,6 +967,17 @@ bind_window_history_own(
 	return window->history_own;
 }
 
+/* Tells which of the document's entries in the session history is its current one, from 1, its frames' steps done among them. */
+uint32_t
+bind_window_history_at(
+	const struct bind_window *window)
+{
+	/* A document that told nothing is at its first. */
+	if (window->history_at == 0)
+		return 1;
+	return window->history_at;
+}
+
 /* Takes whether the window's document pushed an entry since the last look (1), else 0. */
 int
 bind_take_history_pushed(
@@ -4932,8 +4943,8 @@ prelude_history_around(
 }
 
 /*
- * historyNote(own, pushed): a top-level window's document has own entries in the session history now, and pushed says
- * one was pushed, which leaves nothing after the document.
+ * historyNote(own, pushed, at): a top-level window's document has own entries in the session history now, at says which
+ * of them is the current one (from 1), and pushed says one was pushed, which leaves nothing after the document.
  */
 static int
 prelude_history_note(
@@ -4945,6 +4956,7 @@ prelude_history_note(
 {
 	struct bind_window *window;
 	uint32_t own;
+	uint32_t at;
 
 	UNUSED_PARAMETER(this_value);
 
@@ -4953,7 +4965,12 @@ prelude_history_note(
 	if (window == NULL || !prelude_joint_number(js_argument(args, count, 0), &own))
 		return 0;
 
+	/* A current entry that cannot be read is the first. */
+	if (!prelude_joint_number(js_argument(args, count, 2), &at))
+		at = 1;
+
 	window->history_own = own;
+	window->history_at = at;
 	if (vm_to_boolean(js_argument(args, count, 1))) {
 		window->history_pushed = 1;
 		window->history_after = 0;
@@ -12616,7 +12633,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "historyAround", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "historyNote", 2, prelude_history_note, NULL, &function);
+		status = js_builtin_function(realm, "historyNote", 3, prelude_history_note, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "historyNote", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)

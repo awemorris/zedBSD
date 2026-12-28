@@ -134,6 +134,20 @@ struct view_place {
 };
 
 /*
+ * How far the session history reaches from the entry shown: the entries before
+ * and after it in the whole history, and those of them that are the shown
+ * document's own (own_before and own_after), which a traversal reaches without
+ * loading anything.  A page whose scripts were stopped has none of its own, and
+ * moves between documents only.
+ */
+struct view_reach {
+	uint32_t before;
+	uint32_t after;
+	uint32_t own_before;
+	uint32_t own_after;
+};
+
+/*
  * The state of a view the script thread publishes for the program's
  * getters: the page's location and title (NULL before the first page; the
  * title is the location when the page has none), the history's step shown
@@ -157,6 +171,8 @@ struct view_snapshot {
 	char *title;
 	size_t history_index;
 	size_t history_count;
+	/* How far the history reaches from the entry shown. */
+	struct view_reach reach;
 	int progress;
 	double scroll_y;
 	double scroll_held;
@@ -286,6 +302,8 @@ struct page *view_page_shown(struct browser_view *view);
 int view_page_loading(const struct browser_view *view, uint32_t *serial);
 void view_front_watched(const struct browser_view *view, int64_t *still_ms, int64_t *play_ms);
 void view_close_page(struct browser_view *view);
+/* Tells whether a step of the history stays among the shown document's own entries. */
+int view_reach_within(const struct view_reach *reach, int steps);
 int view_fill_snapshot(struct browser_view *view, struct view_snapshot *snapshot);
 void view_fill_answers(const struct browser_view *view, struct view_snapshot *snapshot);
 int view_commit_scene(struct browser_view *view, struct paint_scene **scene, struct view_place *place);
