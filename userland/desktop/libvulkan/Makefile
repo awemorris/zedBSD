@@ -31,6 +31,7 @@ LIBVULKAN_SOURCES := \
 	userland/desktop/libvulkan/sync.c \
 	userland/desktop/libvulkan/sync2.c \
 	userland/desktop/libvulkan/video.c \
+	userland/desktop/libvulkan/native-compute.c \
 	userland/desktop/libvulkan/queue.c \
 	userland/desktop/libvulkan/query.c \
 	userland/desktop/libvulkan/wsi.c \
