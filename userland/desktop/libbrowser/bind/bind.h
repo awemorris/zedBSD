@@ -1095,6 +1095,8 @@ struct bind_host {
 	int (*css_animations)(void *context, const struct dom_node *root, struct wb_vector *out);
 	/* Controls a CSS animation or transition by serial: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel. 0, ENOENT or EINVAL (may be NULL). */
 	int (*css_animation_control)(void *context, struct dom_document *document, uint32_t serial, int operation, double time, double *elapsed);
+	/* Populates from and to styles with the start and end values of the active CSS transition identified by serial, and reports its property name. 0 or ENOENT (may be NULL). */
+	int (*css_transition_endpoints)(void *context, struct dom_document *document, uint32_t serial, struct css_style *from, struct css_style *to, const char **property);
 	/*
 	 * Sets an element's animation a script gave it (Element.animate) of a number: its keyframes (the text of an @keyframes rule's
 	 * block), its timing (no name, no timing function), the easing of its whole iteration, and the time it is at (seconds), which runs

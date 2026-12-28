@@ -3107,6 +3107,7 @@ struct css_motion_listed {
 	size_t name_length;
 	const char *timing;
 	uint32_t serial;
+	uint32_t generation;
 	double start;
 	double held;
 	double delay;
@@ -3120,6 +3121,8 @@ struct css_motion_listed {
 int css_motions_list(const struct css_motions *motions, const struct dom_node *root, struct wb_vector *out);
 /* Controls a CSS animation or transition by serial: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel. */
 int css_motions_animation_control(struct css_motions *motions, uint32_t serial, int operation, double time, double *elapsed);
+/* Populates from and to styles with the start and end values of a transition identified by serial, and reports its property name. */
+int css_motions_transition_endpoints(const struct css_motions *motions, uint32_t serial, struct css_style *from, struct css_style *to, const char **property);
 /* How many properties the page's script moves have their changes kept by the motions (numbered by the caller, from 0). */
 #define CSS_MOTION_SCRIPTS 8
 /* Notes a change of the cascade's value of such a property: the value before it (units, copied) and how long its transition lasts from its start (delay and duration, in seconds). */

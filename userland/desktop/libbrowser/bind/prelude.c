@@ -290,6 +290,7 @@ static int prelude_register_property(struct vm_realm *realm, vm_value this_value
 static int prelude_script_animation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animations(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_control(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_css_transition_endpoints(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_mark(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fonts_declare(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -9124,6 +9125,232 @@ prelude_css_animation_control(
 }
 
 /*
+ * cssTransitionEndpoints(element, pseudo, serial): returns a two-element array [from, to]
+ * holding the computed endpoint strings of the active CSS transition identified by serial,
+ * or null when no matching transition is active or its property cannot be serialized.
+ */
+static int
+prelude_css_transition_endpoints(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct dom_element *element;
+	struct css_style *from;
+	struct css_style *to;
+	struct vm_string *pseudo_string;
+	struct vm_string *from_string;
+	struct vm_string *to_string;
+	struct wb_units from_units;
+	struct wb_units to_units;
+	const char *property_name;
+	struct vm_cell *roots[2];
+	vm_value array;
+	vm_value value;
+	uint32_t serial;
+	int pseudo;
+	int matched;
+	int property;
+	int styled;
+	int written_from;
+	int written_to;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Defaults to null when the transition cannot be resolved. */
+	*result = VM_VALUE_NULL;
+	if (count < 3U)
+		return 0;
+
+	/* Pins local values across allocations that may trigger garbage collection. */
+	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &value);
+
+	/* Reads the transition serial argument. */
+	status = vm_to_uint32(realm, args[2], &serial);
+	if (status != 0)
+		return status;
+
+	/* Rejects a zero serial, which never names an active transition. */
+	if (serial == 0U)
+		return 0;
+
+	/* Resolves the optional pseudo-element argument before inspecting the target element. */
+	pseudo = CSS_PSEUDO_ELEMENT_NONE;
+	if (args[1] != VM_VALUE_NULL && args[1] != VM_VALUE_UNDEFINED) {
+		status = vm_to_string(realm, args[1], &pseudo_string);
+		if (status != 0)
+			return status;
+
+		/* Matches the pseudo-element selector string against supported motion pseudo-elements. */
+		matched = vm_string_equal_ascii(pseudo_string, "::before");
+		if (matched) {
+			pseudo = CSS_PSEUDO_ELEMENT_BEFORE;
+		} else {
+			matched = vm_string_equal_ascii(pseudo_string, "::after");
+			if (matched) {
+				pseudo = CSS_PSEUDO_ELEMENT_AFTER;
+			} else {
+				matched = vm_string_equal_ascii(pseudo_string, "::backdrop");
+				if (matched)
+					pseudo = CSS_PSEUDO_ELEMENT_BACKDROP;
+			}
+		}
+	}
+
+	/* Resolves the target element and its owning window. */
+	node = bind_node_of(args[0]);
+	element = NULL;
+	if (node != NULL && node->type == DOM_ELEMENT)
+		element = (struct dom_element *)node;
+	window = bind_window_of(realm);
+	if (node != NULL &&
+	    node->document != NULL &&
+	    node->document->view != NULL)
+		window = node->document->view;
+
+	/* Stops when no active page host can answer transition endpoint queries. */
+	if (window == NULL ||
+	    window->host.css_transition_endpoints == NULL ||
+	    window->detached)
+		return 0;
+
+	/* Allocates the start endpoint style separately so each allocation is checked individually. */
+	from = malloc(sizeof(*from));
+	if (from == NULL)
+		return ENOMEM;
+
+	/* Allocates the end endpoint style separately. */
+	to = malloc(sizeof(*to));
+	if (to == NULL) {
+		free(from);
+		return ENOMEM;
+	}
+
+	/* Initializes the buffers and GC roots before querying the page. */
+	wb_units_init(&from_units);
+	wb_units_init(&to_units);
+	roots[0] = NULL;
+	roots[1] = NULL;
+	status = vm_heap_add_root(realm->heap, &roots[0]);
+	if (status != 0) {
+		free(to);
+		free(from);
+		return status;
+	}
+	status = vm_heap_add_root(realm->heap, &roots[1]);
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &roots[0]);
+		free(to);
+		free(from);
+		return status;
+	}
+
+	/* Seeds both endpoint styles from the target's computed style so zoom and currentcolor match. */
+	styled = 0;
+	if (element != NULL &&
+	    pseudo == CSS_PSEUDO_ELEMENT_NONE &&
+	    window->host.computed_style != NULL) {
+		error = window->host.computed_style(window->host.context, element, from);
+		if (error == 0)
+			styled = 1;
+	} else if (element != NULL &&
+		   pseudo != CSS_PSEUDO_ELEMENT_NONE &&
+		   window->host.vt_pseudo_style != NULL) {
+		error = window->host.vt_pseudo_style(window->host.context, element, pseudo, NULL, from);
+		if (error == 0)
+			styled = 1;
+	}
+
+	/* Falls back to a zeroed unit-zoom style when the element has no computed style available. */
+	if (!styled) {
+		memset(from, 0, sizeof(*from));
+		from->zoom_eff = 1.0f;
+	}
+	*to = *from;
+
+	/* Retrieves the transition start and end styles and property name from the page. */
+	property_name = NULL;
+	error = window->host.css_transition_endpoints(window->host.context,
+						      window->document,
+						      serial,
+						      from,
+						      to,
+						      &property_name);
+	if (error != 0 || property_name == NULL)
+		goto cleanup;
+
+	/* Maps the property name to a computed-style property identifier. */
+	property = bind_computed_property(property_name, NULL);
+	if (property <= 0)
+		goto cleanup;
+
+	/* Serializes both start and end computed endpoint values. */
+	written_from = bind_computed_property_text(from, property, &from_units);
+	written_to = bind_computed_property_text(to, property, &to_units);
+	if (!written_from || !written_to)
+		goto cleanup;
+
+	/* Allocates the two-element JavaScript result array. */
+	array = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (array == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	roots[0] = vm_value_as_cell(array);
+
+	/* Stores the starting endpoint string at index 0. */
+	from_string = vm_string_from_units(realm->heap, from_units.data, from_units.length);
+	if (from_string == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	value = vm_value_cell(&from_string->cell);
+	roots[1] = vm_value_as_cell(value);
+	status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(0), value, VM_PROPERTY_DEFAULT);
+	roots[1] = NULL;
+	if (status != 0)
+		goto cleanup;
+
+	/* Stores the ending endpoint string at index 1. */
+	to_string = vm_string_from_units(realm->heap, to_units.data, to_units.length);
+	if (to_string == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	value = vm_value_cell(&to_string->cell);
+	roots[1] = vm_value_as_cell(value);
+	status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(1), value, VM_PROPERTY_DEFAULT);
+	roots[1] = NULL;
+	if (status != 0)
+		goto cleanup;
+
+	/* Publishes the completed array to the caller. */
+	*result = vm_value_cell(&vm_object_now(vm_object_of(array))->cell);
+
+cleanup:
+	wb_units_release(&to_units);
+	wb_units_release(&from_units);
+	vm_heap_remove_root(realm->heap, &roots[1]);
+	vm_heap_remove_root(realm->heap, &roots[0]);
+	free(to);
+	free(from);
+
+	/* Propagates any allocation or property-definition error. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: result holds either [from, to] or null. */
+	return 0;
+}
+
+/*
  * transitionChange(declaration, name, out): the last change the page's styles saw of a property the prelude moves (by its CSS name) of
  * a computed declaration's element: its value before the change, with its number and the seconds its transition has run in out[0]
  * and out[1]; null when none was seen; undefined when the page cannot tell.
@@ -12693,6 +12920,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "cssAnimationControl", 3, prelude_css_animation_control, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "cssAnimationControl", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cssTransitionEndpoints", 3, prelude_css_transition_endpoints, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cssTransitionEndpoints", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "transitionChange", 3, prelude_transition_change, NULL, &function);
 	if (status == 0)

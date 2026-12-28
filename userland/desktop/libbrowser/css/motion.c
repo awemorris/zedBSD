@@ -507,6 +507,7 @@ struct motion_run {
 	double held;
 	double ahead;
 	uint32_t serial;
+	uint32_t generation;
 	int pending;
 	int discrete;
 	int cancelled;
@@ -555,6 +556,7 @@ struct motion_clock {
 	int forwards;
 	int has_progress;
 	int cancelled;
+	int seeked;
 	int play_override;
 	int last_css_paused;
 	int begun;
@@ -3655,6 +3657,7 @@ motion_channel_apply(
 			if (motions->serial == 0U)
 				motions->serial = 1U;
 			fresh->serial = motions->serial;
+			fresh->generation = motions->epoch;
 			fresh->pending = 1;
 			fresh->duration = item->duration * fresh->shorten;
 			fresh->delay = item->delay < 0.0 ? item->delay * fresh->shorten : item->delay;
@@ -5411,8 +5414,10 @@ css_motions_animation_progress(
 	if (clock->pending && clock->held < 0.0)
 		clock->start = now - clock->ahead;
 	if (paused) {
-		if (clock->held < 0.0)
+		if (clock->held < 0.0) {
 			clock->held = now - clock->start;
+			clock->pending = 1;
+		}
 	} else if (clock->held >= 0.0) {
 		/* It goes on from there at the next frame. */
 		clock->ahead = clock->held;
@@ -5538,6 +5543,8 @@ motion_node_order(
 	const struct dom_node *sibling;
 	int da;
 	int db;
+	int orig_da;
+	int orig_db;
 
 	if (a == b)
 		return 0;
@@ -5549,6 +5556,10 @@ motion_node_order(
 	db = 0;
 	for (pb = b; pb != NULL; pb = pb->parent)
 		db++;
+
+	/* Remembers the initial depths before equalizing them for ancestor checks. */
+	orig_da = da;
+	orig_db = db;
 
 	/* Brings both pointers to the same depth. */
 	pa = a;
@@ -5562,23 +5573,33 @@ motion_node_order(
 		db--;
 	}
 
-	/* One is an ancestor of the other. */
-	if (pa == pb)
-		return da < db ? -1 : 1;
+	/* One is an ancestor of the other: the shallower node precedes the deeper one. */
+	if (pa == pb) {
+		if (orig_da < orig_db)
+			return -1;
+
+		return 1;
+	}
 
 	/* Walks up to the children of the lowest common ancestor. */
 	while (pa != NULL && pb != NULL && pa->parent != pb->parent) {
 		pa = pa->parent;
 		pb = pb->parent;
 	}
-	if (pa == NULL || pb == NULL)
-		return a < b ? -1 : 1;
+	if (pa == NULL || pb == NULL) {
+		if (a < b)
+			return -1;
+
+		return 1;
+	}
 
 	/* Orders siblings by next traversal. */
 	for (sibling = pa->next; sibling != NULL; sibling = sibling->next) {
 		if (sibling == pb)
 			return -1;
 	}
+
+	/* Succeeded: b precedes a among siblings. */
 	return 1;
 }
 
@@ -5610,24 +5631,56 @@ motion_listed_compare(
 
 	a = left;
 	b = right;
-	if (a->transition != b->transition)
-		return a->transition ? -1 : 1;
+
+	/* Transitions precede CSS animations in composite order. */
+	if (a->transition != b->transition) {
+		if (a->transition)
+			return -1;
+
+		return 1;
+	}
+
+	/* Transitions sort by generation, start time, target tree order, pseudo rank, property name, and serial. */
 	if (a->transition) {
+		if (a->generation < b->generation)
+			return -1;
+		if (a->generation > b->generation)
+			return 1;
 		if (a->start < b->start)
 			return -1;
 		if (a->start > b->start)
 			return 1;
+
+		/* Transitions started in the same style change event order by owning element and pseudo-element. */
+		order = motion_node_order(&a->element->node, &b->element->node);
+		if (order != 0)
+			return order;
+		order = motion_pseudo_rank(a->pseudo) - motion_pseudo_rank(b->pseudo);
+		if (order != 0)
+			return order;
+
+		/* Transitions on the same target and generation order lexicographically by property name. */
 		order = strcmp(a->property, b->property);
 		if (order != 0)
 			return order;
-		return a->serial < b->serial ? -1 : (a->serial > b->serial ? 1 : 0);
+		if (a->serial < b->serial)
+			return -1;
+		if (a->serial > b->serial)
+			return 1;
+
+		/* Equal transition entries. */
+		return 0;
 	}
+
+	/* CSS animations order by element tree order, pseudo-element rank, and animation-name list index. */
 	order = motion_node_order(&a->element->node, &b->element->node);
 	if (order != 0)
 		return order;
 	order = motion_pseudo_rank(a->pseudo) - motion_pseudo_rank(b->pseudo);
 	if (order != 0)
 		return order;
+
+	/* Succeeded: same target element and pseudo-element order by animation-name position. */
 	return a->index - b->index;
 }
 
@@ -5691,6 +5744,7 @@ css_motions_list(
 				item.property = motion_name(kind);
 				item.timing = run->timing;
 				item.serial = run->serial;
+				item.generation = run->generation;
 				item.start = run->start;
 				item.held = run->held;
 				item.delay = run->delay;
@@ -5720,6 +5774,11 @@ css_motions_list(
 			ended = clock->has_progress && (elapsed - clock->delay >= span - MOTION_SLACK);
 			if (ended && !clock->forwards)
 				continue;
+
+			/* A naturally finished animation holds its current time at its end time unless explicitly seeked past it. */
+			if (ended && clock->held < 0.0 && !clock->pending && !clock->seeked && isfinite(span) &&
+			    clock->delay + span >= 0.0 && elapsed > clock->delay + span)
+				elapsed = clock->delay + span;
 			memset(&item, 0, sizeof(item));
 			item.element = record->element;
 			item.pseudo = record->pseudo;
@@ -5770,6 +5829,7 @@ css_motions_animation_control(
 	double current;
 	size_t index;
 	int kind;
+	int was_cancelled;
 
 	if (motions == NULL || serial == 0U)
 		return ENOENT;
@@ -5794,30 +5854,47 @@ css_motions_animation_control(
 					current = clock->ahead;
 				else
 					current = now - clock->start;
+
+				/* Holds the elapsed time of a naturally finished animation at its end time. */
+				if (clock->held < 0.0 && !clock->pending && !clock->seeked && clock->has_progress &&
+				    isfinite(span) && clock->delay + span >= 0.0 && current > clock->delay + span)
+					current = clock->delay + span;
 				if (elapsed != NULL)
 					*elapsed = current;
+
+				/* Succeeded: reported current elapsed time. */
 				return 0;
 			}
 			if (operation == 1) {
-				if (clock->held < 0.0)
+				if (clock->held < 0.0) {
 					clock->held = clock->pending ? clock->ahead : (now - clock->start);
-				clock->pending = 0;
+					clock->pending = 1;
+				}
 				clock->timed = 0;
 				clock->live = 0;
 				clock->still = 0;
 				clock->play_override = 1;
 				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 				dom_changes_mark_layout(&record->element->node);
+
+				/* Succeeded: animation paused. */
 				return 0;
 			}
 			if (operation == 2) {
+				was_cancelled = clock->cancelled;
 				clock->cancelled = 0;
-				if (clock->held >= 0.0) {
+				clock->seeked = 0;
+				if (was_cancelled) {
+					clock->ahead = 0.0;
+					clock->start = now;
+					clock->held = -1.0;
+					clock->pending = 1;
+				} else if (clock->held >= 0.0) {
 					clock->ahead = clock->held;
 					clock->start = now - clock->ahead;
 					clock->held = -1.0;
 					clock->pending = 1;
-				} else if (clock->has_progress && (now - clock->start) >= clock->delay + span - MOTION_SLACK) {
+				} else if (clock->has_progress && isfinite(span) && (now - clock->start) >= clock->delay + span - MOTION_SLACK) {
 					clock->ahead = 0.0;
 					clock->start = now;
 					clock->held = -1.0;
@@ -5829,12 +5906,26 @@ css_motions_animation_control(
 				clock->play_override = 2;
 				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 				dom_changes_mark_layout(&record->element->node);
+
+				/* Succeeded: animation playing. */
 				return 0;
 			}
 			if (operation == 3) {
+				was_cancelled = clock->cancelled;
 				clock->cancelled = 0;
-				if (clock->held >= 0.0) {
+				clock->seeked = 0;
+				if (clock->has_progress && isfinite(span) && time > clock->delay + span)
+					clock->seeked = 1;
+				if (was_cancelled) {
 					clock->held = time;
+					clock->ahead = time;
+					clock->pending = 0;
+					clock->timed = 0;
+					clock->live = 0;
+					clock->play_override = 1;
+				} else if (clock->held >= 0.0) {
+					clock->held = time;
+					clock->pending = 0;
 				} else {
 					clock->start = now - time;
 					clock->ahead = time;
@@ -5843,6 +5934,8 @@ css_motions_animation_control(
 				clock->still = 0;
 				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 				dom_changes_mark_layout(&record->element->node);
+
+				/* Succeeded: animation currentTime updated. */
 				return 0;
 			}
 			if (operation == 4) {
@@ -5850,28 +5943,34 @@ css_motions_animation_control(
 				if (!isfinite(total))
 					return EINVAL;
 				clock->cancelled = 0;
-				if (clock->held >= 0.0) {
-					clock->held = total;
-				} else {
-					clock->start = now - total;
-					clock->ahead = total;
-					clock->pending = 0;
-				}
+				clock->seeked = 0;
+				clock->held = -1.0;
+				clock->start = now - total;
+				clock->ahead = total;
+				clock->pending = 0;
 				clock->still = 0;
 				clock->timed = 0;
 				clock->live = 0;
+				clock->play_override = 2;
 				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 				dom_changes_mark_layout(&record->element->node);
+
+				/* Succeeded: animation finished. */
 				return 0;
 			}
 			if (operation == 5) {
 				clock->cancelled = 1;
+				clock->seeked = 0;
+				clock->held = -1.0;
+				clock->ahead = 0.0;
 				clock->timed = 0;
 				clock->live = 0;
 				clock->still = 0;
 				clock->pending = 0;
 				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 				dom_changes_mark_layout(&record->element->node);
+
+				/* Succeeded: animation cancelled. */
 				return 0;
 			}
 			return EINVAL;
@@ -5895,19 +5994,30 @@ css_motions_animation_control(
 					current = now - run->start;
 				if (elapsed != NULL)
 					*elapsed = current;
+
+				/* Succeeded: reported transition elapsed time. */
 				return 0;
 			}
 			if (operation == 1) {
-				if (run->held < 0.0)
+				if (run->held < 0.0) {
 					run->held = run->pending ? run->ahead : (now - run->start);
-				run->pending = 0;
+					run->pending = 1;
+				}
 				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 				dom_changes_mark_layout(&record->element->node);
+
+				/* Succeeded: transition paused. */
 				return 0;
 			}
 			if (operation == 2) {
+				was_cancelled = run->cancelled;
 				run->cancelled = 0;
-				if (run->held >= 0.0) {
+				if (was_cancelled) {
+					run->ahead = 0.0;
+					run->start = now;
+					run->held = -1.0;
+					run->pending = 1;
+				} else if (run->held >= 0.0) {
 					run->ahead = run->held;
 					run->start = now - run->ahead;
 					run->held = -1.0;
@@ -5915,12 +6025,20 @@ css_motions_animation_control(
 				}
 				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 				dom_changes_mark_layout(&record->element->node);
+
+				/* Succeeded: transition playing. */
 				return 0;
 			}
 			if (operation == 3) {
+				was_cancelled = run->cancelled;
 				run->cancelled = 0;
-				if (run->held >= 0.0) {
+				if (was_cancelled) {
 					run->held = time;
+					run->ahead = time;
+					run->pending = 0;
+				} else if (run->held >= 0.0) {
+					run->held = time;
+					run->pending = 0;
 				} else {
 					run->start = now - time;
 					run->ahead = time;
@@ -5928,31 +6046,108 @@ css_motions_animation_control(
 				}
 				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 				dom_changes_mark_layout(&record->element->node);
+
+				/* Succeeded: transition currentTime updated. */
 				return 0;
 			}
 			if (operation == 4) {
 				total = run->delay + run->duration;
 				run->cancelled = 0;
-				if (run->held >= 0.0) {
-					run->held = total;
-				} else {
-					run->start = now - total;
-					run->ahead = total;
-					run->pending = 0;
-				}
+				run->held = -1.0;
+				run->start = now - total;
+				run->ahead = total;
+				run->pending = 0;
 				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 				dom_changes_mark_layout(&record->element->node);
+
+				/* Succeeded: transition finished. */
 				return 0;
 			}
 			if (operation == 5) {
 				run->cancelled = 1;
+				run->held = -1.0;
+				run->ahead = 0.0;
+				run->pending = 0;
 				dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 				dom_changes_mark_layout(&record->element->node);
+
+				/* Succeeded: transition cancelled. */
 				return 0;
 			}
 			return EINVAL;
 		}
 	}
+	return ENOENT;
+}
+
+/*
+ * Populates from and to styles with the start and end values of the active transition
+ * identified by serial, and writes its property name into *property.
+ *
+ * The caller supplies baseline styles (typically the element's current computed style)
+ * so zoom, currentcolor, and border/outline styles match the element.
+ */
+int
+css_motions_transition_endpoints(
+	const struct css_motions *motions,
+	uint32_t serial,
+	struct css_style *from,
+	struct css_style *to,
+	const char **property)
+{
+	const struct motion_record *record;
+	const struct motion_run *run;
+	size_t index;
+	int kind;
+	int error;
+
+	/* Rejects an empty table, an invalid serial, or missing outputs. */
+	if (motions == NULL ||
+	    serial == 0U ||
+	    from == NULL ||
+	    to == NULL ||
+	    property == NULL)
+		return ENOENT;
+
+	/* Searches every active transition for the matching serial. */
+	for (index = 0; index < motions->capacity; index++) {
+		record = motions->slots[index];
+		if (record == NULL || record->channel == NULL)
+			continue;
+
+		/* Scans the running channels of this element record. */
+		for (kind = motion_mask_next(&record->runs, 0);
+		     kind < MOTION_CHANNELS_ALL;
+		     kind = motion_mask_next(&record->runs, kind + 1)) {
+			run = record->channel[kind].run;
+			if (run == NULL ||
+			    run->cancelled ||
+			    run->serial != serial)
+				continue;
+
+			/* Ensures both styles carry the element's zoom when the caller passed zeroed styles. */
+			if (from->zoom_eff <= 0.0f)
+				from->zoom_eff = record->zoom > 0.0f ? record->zoom : 1.0f;
+			if (to->zoom_eff <= 0.0f)
+				to->zoom_eff = record->zoom > 0.0f ? record->zoom : 1.0f;
+
+			/* Writes the starting endpoint value into from. */
+			error = motion_put(NULL, from, kind, &run->from);
+			if (error != 0)
+				return error;
+
+			/* Writes the ending endpoint value into to. */
+			error = motion_put(NULL, to, kind, &run->to);
+			if (error != 0)
+				return error;
+
+			/* Succeeded: reports the transitioned property name and populated endpoints. */
+			*property = motion_name(kind);
+			return 0;
+		}
+	}
+
+	/* No active transition matches serial. */
 	return ENOENT;
 }
 

@@ -2414,6 +2414,66 @@ page_css_animation_control(
 	return 0;
 }
 
+/*
+ * Populates from and to styles with the start and end values of the active transition
+ * identified by serial on the page or child frame owning document.
+ */
+int
+page_css_transition_endpoints(
+	void *context,
+	struct dom_document *document,
+	uint32_t serial,
+	struct css_style *from,
+	struct css_style *to,
+	const char **property)
+{
+	struct bind_window *window;
+	struct page *page;
+	int error;
+
+	/* Reads the child frame's motions table when document belongs to a subframe. */
+	window = page_frame_window(document);
+	if (window != NULL) {
+		/* Stops when the child frame has no motions table. */
+		if (window->motions_state == NULL)
+			return ENOENT;
+
+		/* Reads the transition endpoints from the child frame's motions table. */
+		error = css_motions_transition_endpoints(window->motions_state->motions,
+							 serial,
+							 from,
+							 to,
+							 property);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: child frame transition endpoints populated. */
+		return 0;
+	}
+
+	/* Resolves the page that owns document. */
+	if (document != NULL)
+		page = page_of_document(context, document);
+	else
+		page = context;
+
+	/* Stops when no page or motions table owns document. */
+	if (page == NULL || page->motions == NULL)
+		return ENOENT;
+
+	/* Reads the transition endpoints from the page's motions table. */
+	error = css_motions_transition_endpoints(page->motions,
+						 serial,
+						 from,
+						 to,
+						 property);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: page transition endpoints populated. */
+	return 0;
+}
+
 /* Computes the style of an element of the page's document as page_computed_style does: its box's, or else the cascade's. */
 static int
 geometry_computed_style(

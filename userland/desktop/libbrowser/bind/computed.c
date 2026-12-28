@@ -4503,6 +4503,30 @@ bind_computed_style_text(
 	return computed_write_used(style, &box, 0, property, out) == 0;
 }
 
+/*
+ * Writes the computed value of a property (a number bind_computed_property gave) of a style
+ * without consulting a layout box, for serializing CSS transition endpoint values.
+ */
+int
+bind_computed_property_text(
+	const struct css_style *style,
+	int property,
+	struct wb_units *out)
+{
+	struct bind_box box;
+	int error;
+
+	/* Serializes the property using computed values alone (no used layout box). */
+	memset(&box, 0, sizeof(box));
+	computed_zoom = style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f;
+	error = computed_write_used(style, &box, 0, property, out);
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: out holds the serialized computed value. */
+	return 1;
+}
+
 _Static_assert(CSS_SHADOWS <= 8 && CSS_FILTERS <= 8, "a list's kind has four bits for each item");
 _Static_assert(CSS_FILTER_URL + 2 <= 15, "a filter function's sort fits in four bits");
 
