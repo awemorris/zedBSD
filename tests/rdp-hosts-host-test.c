@@ -6,8 +6,8 @@
  */
 
 /*
- * Host test of the RDP host list's text form: a full list with every field
- * at its longest is written whole and reads back the same.
+ * Host test of the RDP host list's text form: a full list of long fields is
+ * written whole and reads back the same.
  */
 
 #include "apps/terminal/common/rdp-hosts.h"
@@ -20,14 +20,42 @@
 static struct rdp_host_list written;
 static struct rdp_host_list read_back;
 
+static int round_trip(size_t first_length);
 static void fill(char *field, size_t size, char letter);
 
 /*
- * Writes the longest list, reads it back and compares the two.
+ * Writes long lists of many total sizes, and one that is refused.
  */
 int
 main(
 	void)
+{
+	size_t length;
+	char *text;
+	size_t size;
+
+	/* Each length of the first host name shifts where the later blocks start. */
+	for (length = 1U; length < sizeof(written.entries[0].host_name); length++) {
+		if (round_trip(length) != 0)
+			return 1;
+	}
+
+	/* A list that claims more entries than it holds is refused. */
+	written.count = RDP_HOSTS_MAX + 1U;
+	if (rdp_hosts_format(&written, &text, &size) != EINVAL) {
+		fprintf(stderr, "rdp-hosts: an impossible count was taken\n");
+		return 1;
+	}
+
+	/* Succeeded: every check passed. */
+	printf("rdp-hosts: PASS\n");
+	return 0;
+}
+
+/* Writes a full list whose first host name has the length, and reads it back. */
+static int
+round_trip(
+	size_t first_length)
 {
 	struct rdp_host_entry *entry;
 	char *text;
@@ -35,6 +63,7 @@ main(
 	unsigned i;
 
 	/* Fills every entry with its longest values. */
+	memset(&written, 0, sizeof(written));
 	written.count = RDP_HOSTS_MAX;
 	for (i = 0U; i < RDP_HOSTS_MAX; i++) {
 		entry = &written.entries[i];
@@ -46,6 +75,8 @@ main(
 		entry->width = 7680U;
 		entry->height = 4320U;
 	}
+	memset(written.entries[0].host_name + first_length, 0,
+	       sizeof(written.entries[0].host_name) - first_length);
 
 	/* Writes the list; the size is that of the text. */
 	text = NULL;
@@ -64,15 +95,7 @@ main(
 	}
 	free(text);
 
-	/* A list that claims more entries than it holds is refused. */
-	written.count = RDP_HOSTS_MAX + 1U;
-	if (rdp_hosts_format(&written, &text, &size) != EINVAL) {
-		fprintf(stderr, "rdp-hosts: an impossible count was taken\n");
-		return 1;
-	}
-
-	/* Succeeded: every check passed. */
-	printf("rdp-hosts: PASS\n");
+	/* Succeeded: the list survived the trip. */
 	return 0;
 }
 
