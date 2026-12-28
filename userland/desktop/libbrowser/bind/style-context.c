@@ -1601,20 +1601,22 @@ style_context_element(
 		css = bind_style_type_css(element);
 		if (!css)
 			return 0;
-
-		/* Collects the element's sheet. */
-		error = style_context_add(gathering, element, NULL);
-		return error;
+	} else {
+		/* A tree with a link is not taken in or out alone: the sheet may not be there yet, or never come. */
+		style_context_note_wide(gathering, CSS_SHEET_WIDE_LINK);
 	}
 
-	/* A tree with a link is not taken in or out alone: the sheet may not be there yet, or never come. */
-	style_context_note_wide(gathering, CSS_SHEET_WIDE_LINK);
+	/* The host puts in a new cascade the linked sheet, or the style element's when that imports others (ENOENT: it does not). */
 	window = gathering->window;
-	if (gathering->before != NULL || window->host.link_sheet == NULL || gathering->context->base_text.length == 0)
-		return 0;
+	error = style ? ENOENT : 0;
+	if (gathering->before == NULL && window->host.link_sheet != NULL && gathering->context->base_text.length != 0)
+		error = window->host.link_sheet(window->host.context, gathering->context->engine, element, wb_buffer_string(&gathering->context->base_text), &gathering->context->waits);
 
-	/* The host puts the linked sheet in the new cascade. */
-	error = window->host.link_sheet(window->host.context, gathering->context->engine, element, wb_buffer_string(&gathering->context->base_text), &gathering->context->waits);
+	/* Any other style element's sheet is collected here; a tree with imports is not taken in or out alone, as one with a link. */
+	if (style && error == ENOENT)
+		error = style_context_add(gathering, element, NULL);
+	else if (style && error == 0)
+		style_context_note_wide(gathering, CSS_SHEET_WIDE_IMPORT);
 	return error;
 }
 
