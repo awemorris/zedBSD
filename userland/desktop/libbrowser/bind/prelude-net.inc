@@ -498,11 +498,15 @@ static const char prelude_net_source_1[] =
 	"  }\n"
 	"  // An entry, added at the end of a list without the methods of Array.prototype.\n"
 	"  function add(list, name, value) { list[list.length] = [name, value]; }\n"
-	"  // The entries an image button adds when it submits: its name as a prefix, and the position of a click at the origin.\n"
+	"  // Where each image button was last clicked, [x, y] from its padding edge (none: at the origin).\n"
+	"  var imagePlaces = new WeakMap();\n"
+	"  native.shared.imageClicked = function (image, x, y) { WEAK_MAP_SET(imagePlaces, image, [x, y]); };\n"
+	"  // The entries an image button adds when it submits: its name as a prefix, and the place of its last click.\n"
 	"  function imageEntries(list, image) {\n"
 	"    var name = GET_ATTRIBUTE(image, 'name'), prefix = name === null || name === '' ? '' : name + '.';\n"
-	"    add(list, prefix + 'x', '0');\n"
-	"    add(list, prefix + 'y', '0');\n"
+	"    var place = WEAK_MAP_GET(imagePlaces, image) || [0, 0];\n"
+	"    add(list, prefix + 'x', SAFE_STRING(place[0]));\n"
+	"    add(list, prefix + 'y', SAFE_STRING(place[1]));\n"
 	"  }\n"
 	"  // The File of a file control with no file chosen: empty, without a name, of type application/octet-stream.\n"
 	"  function emptyFile() {\n"
@@ -515,13 +519,13 @@ static const char prelude_net_source_1[] =
 	"  }\n"
 	"  // The FormData objects made here (a brand the page cannot give another object).\n"
 	"  var formDatas = new SAFE_WEAK_SET();\n"
-	"  function isFormData(v) { return v !== null && (typeof v === 'object' || typeof v === 'function') && WEAK_SET_HAS(formDatas, v); }\n"
+	"  function isFormData(v) { return v !== null && (typeof v === 'object' || typeof v === 'function') && WEAK_SET_HAS(formDatas, v); }\n";
+static const char prelude_net_source_2[] =
 	"  // A FormData over a list of entries (taken as they are).\n"
 	"  function formDataOf(list) { var fd = new FormData(); fd._entries = list; return fd; }\n"
 	"  // A copy of the entries a FormData holds after its formdata listeners, each [string, string or File].\n"
 	"  function copyEntries(entries) {\n"
-	"    var out = [], i, n, e, v;\n";
-static const char prelude_net_source_2[] =
+	"    var out = [], i, n, e, v;\n"
 	"    if (entries === null || typeof entries !== 'object') return out;\n"
 	"    n = entries.length;\n"
 	"    for (i = 0; i < n; i++) {\n"
@@ -808,15 +812,15 @@ static const char prelude_net_source_2[] =
 	"      get: function () {\n"
 	"        if (this._body === null) return null;\n"
 	"        if (!this._stream) {\n"
-	"          hidden(this, '_stream', bodyStream(this));\n"
+	"          hidden(this, '_stream', bodyStream(this));\n";
+static const char prelude_net_source_3[] =
 	"          if (this._used) { this._stream.getReader(); this._stream._disturbed = true; }\n"
 	"        }\n"
 	"        return this._stream;\n"
 	"      },\n"
 	"      configurable: true\n"
 	"    });\n"
-	"    def(P, 'text', function text() { return PROMISE_THEN(consume(this), bodyText); });\n";
-static const char prelude_net_source_3[] =
+	"    def(P, 'text', function text() { return PROMISE_THEN(consume(this), bodyText); });\n"
 	"    def(P, 'json', function json() { return PROMISE_THEN(consume(this), function (src) { return JSON.parse(bodyText(src)); }); });\n"
 	"    def(P, 'arrayBuffer', function arrayBuffer() { return PROMISE_THEN(consume(this), function (src) { return bodyBytes(src).buffer; }); });\n"
 	"    def(P, 'bytes', function bytes() { return PROMISE_THEN(consume(this), bodyBytes); });\n"
@@ -1063,14 +1067,14 @@ static const char prelude_net_source_3[] =
 	"    }\n"
 	"    get url() { return this._url; }\n"
 	"    get method() { return this._method; }\n"
-	"    get headers() { return this._headers; }\n"
+	"    get headers() { return this._headers; }\n";
+static const char prelude_net_source_4[] =
 	"    get credentials() { return this._credentials; }\n"
 	"    get mode() { return this._mode; }\n"
 	"    get cache() { return this._cache; }\n"
 	"    get redirect() { return this._redirect; }\n"
 	"    get referrer() { return this._referrer; }\n"
-	"    get referrerPolicy() { return this._referrerPolicy; }\n";
-static const char prelude_net_source_4[] =
+	"    get referrerPolicy() { return this._referrerPolicy; }\n"
 	"    get signal() { return this._signal; }\n"
 	"    get keepalive() { return this._keepalive; }\n"
 	"    get duplex() { return 'half'; }\n"
@@ -1356,14 +1360,14 @@ static const char prelude_net_source_4[] =
 	"      if (this._state === 1) throw new DOMException(\"Failed to execute 'read' on 'FileReader': The object is already busy reading Blobs.\", 'InvalidStateError');\n"
 	"      this._state = 1; this._result = null; this._error = null;\n"
 	"      run = ++this._run;\n"
-	"      SET_TIMEOUT(function () {\n"
+	"      SET_TIMEOUT(function () {\n";
+static const char prelude_net_source_5[] =
 	"        var bytes = blob._bytes, n = bytes.length, result;\n"
 	"        if (self._run !== run) return;\n"
 	"        fire(self, 'loadstart', 0);\n"
 	"        if (self._run !== run) return;\n"
 	"        switch (kind) {\n"
-	"          case 'buffer': result = copyBytes(bytes).buffer; break;\n";
-static const char prelude_net_source_5[] =
+	"          case 'buffer': result = copyBytes(bytes).buffer; break;\n"
 	"          case 'binary': result = latin1(bytes); break;\n"
 	"          case 'url': result = 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + g.btoa(latin1(bytes)); break;\n"
 	"          default: result = native.decodeText(bytes, label === undefined ? null : String(label), 0)[0]; break;\n"
@@ -1671,7 +1675,8 @@ static const char prelude_net_source_5[] =
 	"        setState(this, 3);\n"
 	"        if (this._id !== id) return;\n"
 	"      }\n"
-	"      now = DATE_NOW();\n"
+	"      now = DATE_NOW();\n";
+static const char prelude_net_source_6[] =
 	"      if (!loading && now - this._lastBeat < 50) return;\n"
 	"      this._lastBeat = now;\n"
 	"      if (!loading) {\n"
@@ -1680,8 +1685,7 @@ static const char prelude_net_source_5[] =
 	"      }\n"
 	"      this._told = this._received;\n"
 	"      fire(this, 'progress', this._received, this._contentLength);\n"
-	"    }\n";
-static const char prelude_net_source_6[] =
+	"    }\n"
 	"    _finish(error, status, finalUrl, lines, buffer) {\n"
 	"      var length, id = this._id;\n"
 	"      // A response whose head did not come before its end tells of the body's being sent first (a handler may end the request).\n"
