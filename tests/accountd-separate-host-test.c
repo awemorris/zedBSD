@@ -117,7 +117,7 @@ connect_daemon(
 	return descriptor;
 }
 
-/* Asks for a list and checks that an END frame comes back. */
+/* Asks for a list and checks that the accounts come back. */
 static int
 ask_list(
 	const char *path)
@@ -140,7 +140,7 @@ ask_list(
 	if (got < (ssize_t)ACP_HEADER_SIZE || acp_header_read(frame, &header) != 0)
 		return 1;
 	(void)close(descriptor);
-	return header.op == ACP_OP_END && header.request == 5U ? 0 : 1;
+	return header.op == ACP_OP_ACCOUNTS && header.request == 5U ? 0 : 1;
 }
 
 /* Runs one mode. */

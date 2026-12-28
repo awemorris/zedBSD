@@ -34,9 +34,14 @@ else
 	A="$ROOT/userland/desktop/accountd"
 	FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
 	INCLUDES="-I$ROOT -I$OUT/shim -idirafter $ROOT/include/libc"
+	# The peer of a socket is asked with SO_PEERCRED on the host, which needs _GNU_SOURCE.
 	# shellcheck disable=SC2086
-	"$CC" $FLAGS $INCLUDES "$A/main.c" "$A/privsep.c" "$A/store.c" "$A/worker.c" "$A/records.c" "$A/vault.c" \
-		"$A/key.c" "$A/protocol.c" "$ROOT/userland/base/libpasskey/crypto-openssl.c" -o "$OUT/accountd" -lcrypto ||
+	"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -c "$A/store.c" -o "$OUT/store.o" ||
+		{ echo "accountd-separate: FAIL (build)"; exit 1; }
+	# shellcheck disable=SC2086
+	"$CC" $FLAGS $INCLUDES "$A/main.c" "$A/privsep.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/worker.c" \
+		"$A/records.c" "$A/vault.c" "$A/key.c" "$A/protocol.c" "$ROOT/userland/base/libpasskey/crypto-openssl.c" \
+		-o "$OUT/accountd" -lcrypto ||
 		{ echo "accountd-separate: FAIL (build)"; exit 1; }
 	# shellcheck disable=SC2086
 	"$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-separate-host-test.c" "$A/privsep.c" "$A/protocol.c" \

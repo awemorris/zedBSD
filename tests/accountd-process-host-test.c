@@ -14,8 +14,9 @@
  * (modes "ids", "job", "client", "daemon"), and with SLEEPING_WORKER, where a
  * worker only sleeps (mode "limits").  The expected values are worked out from
  * the design: a request the daemon does not serve yet ends with result 6
- * (failed), a request for a named secret also with protocol error 4; at most
- * 8 workers run at once, and a worker past its limit is killed.
+ * (failed), a token of an account that does not exist with 5 (gone), a named
+ * secret that was saved and erased with result 0 and protocol error 0; at
+ * most 8 workers run at once, and a worker past its limit is killed.
  */
 
 #include "userland/desktop/accountd/privsep.h"
@@ -400,14 +401,28 @@ closed_after(
 	return got == 0 || (got < 0 && errno == ECONNRESET);
 }
 
-/* Every request is answered as not served, and a broken one closes its connection. */
+/* Every request is answered as the daemon serves it, and a broken one closes its connection. */
 static void
 client_requests(
 	const char *path)
 {
-	static const uint16_t ops[] = {
-		ACP_OP_LIST, ACP_OP_TOKEN, ACP_OP_SIGN_IN, ACP_OP_CANCEL, ACP_OP_SET_USES,
-		ACP_OP_REMOVE, ACP_OP_SECRET_SAVE, ACP_OP_SECRET_LOAD, ACP_OP_SECRET_ERASE, 100U,
+	/* In this order: the secret is saved, loaded and erased again. */
+	static const struct {
+		uint16_t op;
+		uint16_t answer;
+		long result;
+		long number;
+	} rows[] = {
+		{ ACP_OP_LIST, ACP_OP_ACCOUNTS, 0, -1 },
+		{ ACP_OP_TOKEN, ACP_OP_END, 5, -1 },
+		{ ACP_OP_SIGN_IN, ACP_OP_END, 6, -1 },
+		{ ACP_OP_SET_USES, ACP_OP_END, 6, -1 },
+		{ ACP_OP_REMOVE, ACP_OP_END, 6, -1 },
+		{ ACP_OP_SECRET_SAVE, ACP_OP_END, 0, 0 },
+		{ ACP_OP_SECRET_LOAD, ACP_OP_SECRET, -1, 0 },
+		{ ACP_OP_SECRET_ERASE, ACP_OP_END, 0, 0 },
+		{ ACP_OP_SECRET_LOAD, ACP_OP_END, 6, 1 },
+		{ 100U, ACP_OP_END, 6, -1 },
 	};
 	unsigned char frame[512];
 	unsigned char two[1024];
@@ -418,19 +433,25 @@ client_requests(
 	size_t i;
 	size_t j;
 	int descriptor;
-	int secret;
 
 	descriptor = connect_daemon(path);
 	CHECK(descriptor >= 0);
-	for (i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
-		length = make_request(frame, sizeof(frame), ops[i], (uint32_t)(1000U + i));
+	for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+		length = make_request(frame, sizeof(frame), rows[i].op, (uint32_t)(1000U + i));
 		CHECK(length != 0);
 		CHECK(send(descriptor, frame, length, MSG_NOSIGNAL) == (ssize_t)length);
 		CHECK(read_answer(descriptor, &header, &result, &number) == 0);
-		CHECK(header.op == ACP_OP_END && header.request == 1000U + i && result == 6);
-		secret = ops[i] == ACP_OP_SECRET_SAVE || ops[i] == ACP_OP_SECRET_LOAD || ops[i] == ACP_OP_SECRET_ERASE;
-		CHECK(number == (secret ? 4 : -1));
+		CHECK(header.op == rows[i].answer && header.request == 1000U + i);
+		CHECK(result == rows[i].result && number == rows[i].number);
 	}
+
+	/* A cancel of a request that waits for nothing is not answered: the next answer is the list's. */
+	length = make_request(frame, sizeof(frame), ACP_OP_CANCEL, 2000U);
+	CHECK(send(descriptor, frame, length, MSG_NOSIGNAL) == (ssize_t)length);
+	length = make_request(frame, sizeof(frame), ACP_OP_LIST, 2001U);
+	CHECK(send(descriptor, frame, length, MSG_NOSIGNAL) == (ssize_t)length);
+	CHECK(read_answer(descriptor, &header, &result, &number) == 0);
+	CHECK(header.op == ACP_OP_ACCOUNTS && header.request == 2001U);
 
 	/* A frame a byte at a time, and two frames in one write. */
 	length = make_request(frame, sizeof(frame), ACP_OP_LIST, 7U);
@@ -442,8 +463,8 @@ client_requests(
 	memcpy(two, frame, length);
 	memcpy(two + length, frame, length);
 	CHECK(send(descriptor, two, 2U * length, MSG_NOSIGNAL) == (ssize_t)(2U * length));
-	CHECK(read_answer(descriptor, &header, &result, &number) == 0 && result == 6);
-	CHECK(read_answer(descriptor, &header, &result, &number) == 0 && result == 6);
+	CHECK(read_answer(descriptor, &header, &result, &number) == 0 && result == 0);
+	CHECK(read_answer(descriptor, &header, &result, &number) == 0 && result == 0);
 
 	/* Another version, a length out of range, and a request missing its item. */
 	length = make_request(frame, sizeof(frame), ACP_OP_LIST, 8U);
@@ -461,7 +482,7 @@ client_requests(
 	CHECK(closed_after(path, frame, length));
 
 	/* The earlier connection still works. */
-	length = make_request(frame, sizeof(frame), ACP_OP_CANCEL, 10U);
+	length = make_request(frame, sizeof(frame), ACP_OP_LIST, 10U);
 	CHECK(send(descriptor, frame, length, MSG_NOSIGNAL) == (ssize_t)length);
 	CHECK(read_answer(descriptor, &header, &result, &number) == 0 && header.request == 10U);
 	(void)close(descriptor);

@@ -11,6 +11,8 @@ ACCOUNTD_SOURCES := \
 	userland/desktop/accountd/main.c \
 	userland/desktop/accountd/privsep.c \
 	userland/desktop/accountd/store.c \
+	userland/desktop/accountd/state.c \
+	userland/desktop/accountd/ops.c \
 	userland/desktop/accountd/worker.c \
 	userland/desktop/accountd/records.c \
 	userland/desktop/accountd/vault.c \

@@ -6,19 +6,22 @@
  */
 
 /*
- * accountd's store (store.h).
+ * accountd's store (store.h): its clients.
  *
- * The daemon does not yet answer any request: each well-formed request ends
- * with ACP_OP_END and the result "failed", a request for a named secret also
- * with the protocol's error number of an input or output failure.  A client
- * that sends a malformed frame, or does not take its answers, is closed.
+ * Who is at the other end of a connection is taken once, when it connects:
+ * root and users from 1000 up are served, others are closed, and each request
+ * works on that user's state alone.  One poll loop serves every client.  At
+ * most one frame is read from each connection in a round, every socket is
+ * non-blocking, and an answer a client does not take is kept for it until it
+ * grows too large, so that no client makes the others wait.
  *
- * One frame at a time is read from each connection, and every socket is
- * non-blocking, so that no client can make the others wait.
+ * A client that sends a malformed frame is closed, and only its uid is logged.
  */
 
 #include "store.h"
+#include "ops.h"
 #include "protocol.h"
+#include "state.h"
 #include "userland/base/libpasskey/crypto.h"
 
 #include <errno.h>
@@ -27,44 +30,28 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/types.h>
 #include <syslog.h>
+#include <time.h>
 #include <unistd.h>
 
-#include <keiland/keiland_online_account.h>
+/* The first uid of people; the accounts below it, but root, are not served. */
+#define AC_PEOPLE_UID	1000
 
-/* The most clients served at once. */
-#define AC_CONNECTIONS_MAX	64U
-
-/* The room of an END frame: the header and two numbers. */
-#define AC_END_ROOM		(ACP_HEADER_SIZE + 2U * (ACP_ITEM_HEADER_SIZE + 4U))
-
-/*
- * One client: its socket and the frame being received.  have counts the bytes
- * of the frame in input; the slot is free while descriptor is -1.  input
- * holds what clients send, secrets too, and is wiped after each frame.
- */
-struct ac_connection {
-	int descriptor;
-	size_t have;
-	unsigned char *input;
-};
-
-/* The daemon's side of the store: the descriptors it keeps and its clients. */
-struct ac_store {
-	int listener;
-	int channel;
-	int users;
-	const unsigned char *key;
-	struct ac_connection connections[AC_CONNECTIONS_MAX];
-};
-
+static void set_flags(int descriptor);
+static int peer_uid(int descriptor, uid_t *uid);
 static void accept_client(struct ac_store *store);
 static void close_client(struct ac_connection *connection);
-static void read_client(struct ac_connection *connection);
-static int answer(struct ac_connection *connection, const struct acp_header *header);
+static void close_broken(struct ac_store *store);
+static void read_client(struct ac_store *store, struct ac_connection *connection);
+static void flush_client(struct ac_connection *connection);
+static void refuse_frame(struct ac_connection *connection);
 
 /*
- * Serves the clients of the listening socket until the process ends.
+ * Serves the clients of the listening socket until the process is told to
+ * end.  channel leads to the parent of the network workers, users is the
+ * directory of the users' files, key the 32 bytes of the machine key, which
+ * the caller keeps while the store runs.
  */
 void
 ac_store_run(
@@ -74,39 +61,62 @@ ac_store_run(
 	const unsigned char *key)
 {
 	static struct ac_store store;
+	struct ac_connection *connection;
 	struct pollfd watched[AC_CONNECTIONS_MAX + 1U];
 	size_t owner[AC_CONNECTIONS_MAX + 1U];
+	struct timespec now;
 	size_t count;
 	size_t i;
+	int timeout;
 	int status;
+	int error;
 
-	/* The store's state: no client yet. */
+	/* The store's state: no client and no user yet. */
 	store.listener = listener;
 	store.channel = channel;
 	store.users = users;
 	store.key = key;
+	store.lives = NULL;
 	for (i = 0; i < AC_CONNECTIONS_MAX; i++)
 		store.connections[i].descriptor = -1;
-	(void)fcntl(listener, F_SETFL, O_NONBLOCK);
+	set_flags(listener);
+	set_flags(channel);
+	(void)fcntl(users, F_SETFD, FD_CLOEXEC);
+
+	/* The serials start at random, so that a restart does not repeat them. */
+	error = pk_crypto_random((uint8_t *)&store.serial, sizeof(store.serial));
+	if (error != 0) {
+		syslog(LOG_ERR, "the store has no random bytes");
+		return;
+	}
 
 	/* One round for each event. */
 	for (;;) {
-		/* The listener and every client. */
+		/* Forgets the users gone long enough, and waits no longer than the next one. */
+		status = clock_gettime(CLOCK_MONOTONIC, &now);
+		timeout = -1;
+		if (status == 0)
+			timeout = ac_live_expire(&store, &now);
+
+		/* The listener and every client, those owed answers also for room. */
 		watched[0].fd = store.listener;
 		watched[0].events = POLLIN;
 		watched[0].revents = 0;
 		count = 1;
 		for (i = 0; i < AC_CONNECTIONS_MAX; i++) {
-			if (store.connections[i].descriptor < 0)
+			connection = &store.connections[i];
+			if (connection->descriptor < 0)
 				continue;
-			watched[count].fd = store.connections[i].descriptor;
+			watched[count].fd = connection->descriptor;
 			watched[count].events = POLLIN;
+			if (connection->queued != 0)
+				watched[count].events |= POLLOUT;
 			watched[count].revents = 0;
 			owner[count] = i;
 			count++;
 		}
 
-		status = poll(watched, (nfds_t)count, -1);
+		status = poll(watched, (nfds_t)count, timeout);
 		if (status < 0) {
 			if (errno == EINTR)
 				continue;
@@ -114,24 +124,170 @@ ac_store_run(
 			return;
 		}
 
-		/* The clients first, then a new one, which may take a slot just freed. */
+		/* The clients first: what they can take, then what they send. */
 		for (i = 1; i < count; i++) {
-			if (watched[i].revents != 0)
-				read_client(&store.connections[owner[i]]);
+			connection = &store.connections[owner[i]];
+			if ((watched[i].revents & POLLOUT) != 0 && !connection->broken)
+				flush_client(connection);
+			if ((watched[i].revents & (POLLIN | POLLHUP | POLLERR)) != 0 && !connection->broken)
+				read_client(&store, connection);
 		}
+		close_broken(&store);
+
+		/* Then a new one, which may take a slot just freed. */
 		if (watched[0].revents != 0)
 			accept_client(&store);
 	}
 }
 
-/* Takes one new client into a free slot. */
+/*
+ * Sends a whole frame to a client, keeping what the socket does not take for
+ * later.  A client whose answers would pass AC_OUTPUT_MAX, or whose socket
+ * fails, is marked broken.
+ */
+void
+ac_connection_send(
+	struct ac_connection *connection,
+	const void *frame,
+	size_t length)
+{
+	const unsigned char *bytes;
+	ssize_t sent;
+
+	/* Nothing more goes to a client being closed. */
+	if (connection->broken)
+		return;
+
+	/* While nothing waits, as much as the socket takes goes at once. */
+	bytes = frame;
+	if (connection->queued == 0) {
+		sent = send(connection->descriptor, bytes, length, MSG_DONTWAIT | MSG_NOSIGNAL);
+		if (sent < 0) {
+			if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+				connection->broken = 1;
+				return;
+			}
+			sent = 0;
+		}
+		bytes += sent;
+		length -= (size_t)sent;
+		if (length == 0)
+			return;
+	}
+
+	/* The rest waits, up to the limit. */
+	if (length > AC_OUTPUT_MAX - connection->queued) {
+		connection->broken = 1;
+		return;
+	}
+	if (connection->output == NULL) {
+		connection->output = malloc(AC_OUTPUT_MAX);
+		if (connection->output == NULL) {
+			connection->broken = 1;
+			return;
+		}
+	}
+	memcpy(connection->output + connection->queued, bytes, length);
+	connection->queued += length;
+}
+
+/*
+ * Notes a request whose answer is to come.
+ *
+ * Returns 0, or EBUSY when the client has AC_WAITING_MAX waiting already.
+ */
+int
+ac_connection_wait(
+	struct ac_connection *connection,
+	uint32_t request)
+{
+	/* Refuses one more than the room. */
+	if (connection->waiting_count >= AC_WAITING_MAX)
+		return EBUSY;
+
+	/* Succeeded: the request waits. */
+	connection->waiting[connection->waiting_count] = request;
+	connection->waiting_count++;
+	return 0;
+}
+
+/*
+ * Forgets a waiting request.
+ *
+ * Returns 1 when the request was waiting, else 0.
+ */
+int
+ac_connection_done(
+	struct ac_connection *connection,
+	uint32_t request)
+{
+	size_t i;
+
+	/* The first one of the number, the last one taking its place. */
+	for (i = 0; i < connection->waiting_count; i++) {
+		if (connection->waiting[i] != request)
+			continue;
+		connection->waiting_count--;
+		connection->waiting[i] = connection->waiting[connection->waiting_count];
+		return 1;
+	}
+
+	/* Reports that nothing waited under the number. */
+	return 0;
+}
+
+/* Makes a descriptor of the store non-blocking and closed across an exec. */
+static void
+set_flags(
+	int descriptor)
+{
+	(void)fcntl(descriptor, F_SETFL, O_NONBLOCK);
+	(void)fcntl(descriptor, F_SETFD, FD_CLOEXEC);
+}
+
+/* Tells the effective user at the other end of a connection; 0 or an errno value. */
+static int
+peer_uid(
+	int descriptor,
+	uid_t *uid)
+{
+#ifdef __linux__
+	struct ucred credentials;
+	socklen_t size;
+	int status;
+
+	/* Linux (the host tests): SO_PEERCRED. */
+	size = sizeof(credentials);
+	status = getsockopt(descriptor, SOL_SOCKET, SO_PEERCRED, &credentials, &size);
+	if (status != 0)
+		return errno;
+	*uid = credentials.uid;
+	return 0;
+#else
+	gid_t gid;
+	int status;
+
+	/* The peer's effective user, as the kernel recorded it. */
+	status = getpeereid(descriptor, uid, &gid);
+	if (status != 0)
+		return errno;
+
+	/* Succeeded: the user. */
+	return 0;
+#endif
+}
+
+/* Takes one new client into a free slot, or closes it at once. */
 static void
 accept_client(
 	struct ac_store *store)
 {
 	struct ac_connection *connection;
+	unsigned same;
+	uid_t uid;
 	int descriptor;
 	int status;
+	int error;
 	size_t i;
 
 	/* The client that waits. */
@@ -139,20 +295,32 @@ accept_client(
 	if (descriptor < 0)
 		return;
 
-	/* A free slot, and a full table turns the client away. */
+	/* Root and people are served; services' accounts are not. */
+	error = peer_uid(descriptor, &uid);
+	if (error != 0 || (uid != 0 && uid < AC_PEOPLE_UID)) {
+		(void)close(descriptor);
+		return;
+	}
+
+	/* A free slot, within the user's share; a full table turns the client away. */
 	connection = NULL;
+	same = 0;
 	for (i = 0; i < AC_CONNECTIONS_MAX; i++) {
 		if (store->connections[i].descriptor < 0) {
-			connection = &store->connections[i];
-			break;
+			if (connection == NULL)
+				connection = &store->connections[i];
+		} else if (store->connections[i].uid == uid) {
+			same++;
 		}
 	}
-	if (connection == NULL) {
+	if (connection == NULL || same >= AC_CONNECTIONS_USER_MAX) {
 		(void)close(descriptor);
 		return;
 	}
 
 	/* The room of its frames. */
+	memset(connection, 0, sizeof(*connection));
+	connection->descriptor = -1;
 	connection->input = malloc(ACP_FRAME_MAX);
 	if (connection->input == NULL) {
 		(void)close(descriptor);
@@ -165,14 +333,17 @@ accept_client(
 		status = fcntl(descriptor, F_SETFD, FD_CLOEXEC);
 	if (status != 0) {
 		free(connection->input);
+		connection->input = NULL;
 		(void)close(descriptor);
 		return;
 	}
+
+	/* The client is served from the next round. */
+	connection->uid = uid;
 	connection->descriptor = descriptor;
-	connection->have = 0;
 }
 
-/* Closes a client and wipes what it sent. */
+/* Closes a client, forgets its waiting requests and wipes what went to and from it. */
 static void
 close_client(
 	struct ac_connection *connection)
@@ -180,14 +351,39 @@ close_client(
 	pk_crypto_wipe(connection->input, ACP_FRAME_MAX);
 	free(connection->input);
 	connection->input = NULL;
+	if (connection->output != NULL) {
+		pk_crypto_wipe(connection->output, AC_OUTPUT_MAX);
+		free(connection->output);
+		connection->output = NULL;
+	}
 	(void)close(connection->descriptor);
 	connection->descriptor = -1;
 	connection->have = 0;
+	connection->queued = 0;
+	connection->waiting_count = 0;
+	connection->listed = 0;
+	connection->told = 0;
+	connection->broken = 0;
 }
 
-/* Receives from a client up to the end of its current frame, and answers a whole one. */
+/* Closes the clients marked broken. */
+static void
+close_broken(
+	struct ac_store *store)
+{
+	size_t i;
+
+	/* Every client in use. */
+	for (i = 0; i < AC_CONNECTIONS_MAX; i++) {
+		if (store->connections[i].descriptor >= 0 && store->connections[i].broken)
+			close_client(&store->connections[i]);
+	}
+}
+
+/* Receives from a client up to the end of its current frame, and runs a whole one. */
 static void
 read_client(
+	struct ac_store *store,
 	struct ac_connection *connection)
 {
 	struct acp_header header;
@@ -200,7 +396,7 @@ read_client(
 	if (connection->have >= ACP_HEADER_SIZE) {
 		error = acp_header_read(connection->input, &header);
 		if (error != 0) {
-			close_client(connection);
+			refuse_frame(connection);
 			return;
 		}
 		wanted = header.length;
@@ -209,7 +405,7 @@ read_client(
 	if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
 		return;
 	if (got <= 0) {
-		close_client(connection);
+		connection->broken = 1;
 		return;
 	}
 	connection->have += (size_t)got;
@@ -219,53 +415,55 @@ read_client(
 	/* A header that breaks the protocol closes the client. */
 	error = acp_header_read(connection->input, &header);
 	if (error != 0) {
-		close_client(connection);
+		refuse_frame(connection);
 		return;
 	}
 	if (connection->have < header.length)
 		return;
 
-	/* A whole frame: answered, wiped, and the next one starts. */
-	error = answer(connection, &header);
+	/* A whole frame: checked, run, wiped, and the next one starts. */
+	error = acp_check(header.op, connection->input + ACP_HEADER_SIZE, header.length - ACP_HEADER_SIZE);
+	if (error != 0) {
+		refuse_frame(connection);
+		return;
+	}
+	op_run(store, connection, &header, connection->input + ACP_HEADER_SIZE, header.length - ACP_HEADER_SIZE);
 	pk_crypto_wipe(connection->input, header.length);
 	connection->have = 0;
-	if (error != 0)
-		close_client(connection);
 }
 
-/* Answers one whole frame; a nonzero result closes the client. */
-static int
-answer(
-	struct ac_connection *connection,
-	const struct acp_header *header)
+/* Sends what waits for a client, as much as the socket takes. */
+static void
+flush_client(
+	struct ac_connection *connection)
 {
-	struct acp_writer writer;
-	unsigned char frame[AC_END_ROOM];
-	size_t length;
 	ssize_t sent;
-	int error;
+	size_t left;
 
-	/* A frame that breaks the protocol is not answered. */
-	error = acp_check(header->op, connection->input + ACP_HEADER_SIZE, header->length - ACP_HEADER_SIZE);
-	if (error != 0)
-		return error;
+	/* Nothing waits. */
+	if (connection->queued == 0)
+		return;
 
-	/* The end of the request, failed; a request for a named secret says why in the protocol's numbers. */
-	acp_begin(&writer, frame, sizeof(frame), ACP_OP_END, header->request);
-	acp_put_u32(&writer, ACP_TAG_RESULT, KL_ONLINE_FAILED);
-	if (header->op == ACP_OP_SECRET_SAVE ||
-	    header->op == ACP_OP_SECRET_LOAD ||
-	    header->op == ACP_OP_SECRET_ERASE)
-		acp_put_u32(&writer, ACP_TAG_ERRNO, ACP_ERR_EIO);
-	length = acp_end(&writer);
-	if (length == 0)
-		return EIO;
+	/* As much as there is room for now. */
+	sent = send(connection->descriptor, connection->output, connection->queued, MSG_DONTWAIT | MSG_NOSIGNAL);
+	if (sent < 0) {
+		if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+			connection->broken = 1;
+		return;
+	}
 
-	/* A client that does not take its answers is closed. */
-	sent = send(connection->descriptor, frame, length, MSG_DONTWAIT | MSG_NOSIGNAL);
-	if (sent != (ssize_t)length)
-		return EPIPE;
+	/* The rest moves to the front, and what went is wiped. */
+	left = connection->queued - (size_t)sent;
+	memmove(connection->output, connection->output + sent, left);
+	pk_crypto_wipe(connection->output + left, (size_t)sent);
+	connection->queued = left;
+}
 
-	/* Succeeded: the request is answered. */
-	return 0;
+/* Closes a client whose frame broke the protocol, saying only whose it was. */
+static void
+refuse_frame(
+	struct ac_connection *connection)
+{
+	syslog(LOG_WARNING, "a request of user %lu broke the protocol", (unsigned long)connection->uid);
+	connection->broken = 1;
 }
