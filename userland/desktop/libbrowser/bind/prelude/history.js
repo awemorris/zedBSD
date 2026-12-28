@@ -511,6 +511,7 @@
       leave(old);
       current = entryIndex(entry);
       jointSync();
+      noteHistory(false);
       native.setURL(entry.url);
       classicState = entry.classic ? deserialize(entry.classic) : null;
       entriesChanged(from, 'traverse', []);
@@ -1111,11 +1112,11 @@
       for (i = 0; i < jointLength; i++) if (jointSteps[i].frame !== null) n++;
       return n;
     }
-    // Tells the program how many entries of the session history are this document's (its frames' steps among them), and
-    // whether one was pushed, which drops the other documents' steps after this document's.  Only the top-level page's
-    // count is told: a frame's entries are steps of its page.
+    // Tells the program how many entries of the session history are this document's (its frames' steps among them), where
+    // among them it is (from 1), and whether one was pushed, which drops the other documents' steps after this document's.
+    // Only the top-level page's count is told: a frame's entries are steps of its page.
     function noteHistory(pushed) {
-      if (!framed) native.historyNote(entries.length + jointFrames(), pushed);
+      if (!framed) native.historyNote(entries.length + jointFrames(), pushed, current + jointDone(true) + 1);
     }
     // The length of the session history: this document's entries, its frames' steps, and the program's entries of the
     // other documents before and after, but no more than the standard's browsers report.
@@ -1174,6 +1175,8 @@
       jointPos = pos;
       for (i = 0; i < n; i++) jointTraverseLater(frames[i], keys[i]);
       if (own !== 0) traverse(function () { return entries[current + own] || null; });
+      // The frames' steps moved now, before the frames reach their entries.
+      if (n !== 0) noteHistory(false);
     }
     // The frame of another agent's window takes the history once the frame has attached it (the embedder calls the joint hook (3)): its
     // entries as the document sees them, the step the frame of another agent left for a push (recorded here, where it can reach the top).

@@ -3635,6 +3635,7 @@ static const char prelude_source_12[] =
 	"      leave(old);\n"
 	"      current = entryIndex(entry);\n"
 	"      jointSync();\n"
+	"      noteHistory(false);\n"
 	"      native.setURL(entry.url);\n"
 	"      classicState = entry.classic ? deserialize(entry.classic) : null;\n"
 	"      entriesChanged(from, 'traverse', []);\n"
@@ -3861,9 +3862,9 @@ static const char prelude_source_12[] =
 	"        if (ongoingEvent === event) ongoingEvent = null;\n"
 	"        finish(event, true);\n"
 	"        fire(navigation, new SAFE_EVENT('navigatesuccess'), 'navigatesuccess');\n"
-	"        if (t) resolveFinished(t);\n"
-	"        if (transition) { transition._f.resolve(); transition = null; }\n";
+	"        if (t) resolveFinished(t);\n";
 static const char prelude_source_13[] =
+	"        if (transition) { transition._f.resolve(); transition = null; }\n"
 	"      }, function (reason) {\n"
 	"        if (controller.signal.aborted) return;\n"
 	"        if (ongoingEvent === event) ongoingEvent = null;\n"
@@ -4237,11 +4238,11 @@ static const char prelude_source_14[] =
 	"      for (i = 0; i < jointLength; i++) if (jointSteps[i].frame !== null) n++;\n"
 	"      return n;\n"
 	"    }\n"
-	"    // Tells the program how many entries of the session history are this document's (its frames' steps among them), and\n"
-	"    // whether one was pushed, which drops the other documents' steps after this document's.  Only the top-level page's\n"
-	"    // count is told: a frame's entries are steps of its page.\n"
+	"    // Tells the program how many entries of the session history are this document's (its frames' steps among them), where\n"
+	"    // among them it is (from 1), and whether one was pushed, which drops the other documents' steps after this document's.\n"
+	"    // Only the top-level page's count is told: a frame's entries are steps of its page.\n"
 	"    function noteHistory(pushed) {\n"
-	"      if (!framed) native.historyNote(entries.length + jointFrames(), pushed);\n"
+	"      if (!framed) native.historyNote(entries.length + jointFrames(), pushed, current + jointDone(true) + 1);\n"
 	"    }\n"
 	"    // The length of the session history: this document's entries, its frames' steps, and the program's entries of the\n"
 	"    // other documents before and after, but no more than the standard's browsers report.\n"
@@ -4300,6 +4301,8 @@ static const char prelude_source_14[] =
 	"      jointPos = pos;\n"
 	"      for (i = 0; i < n; i++) jointTraverseLater(frames[i], keys[i]);\n"
 	"      if (own !== 0) traverse(function () { return entries[current + own] || null; });\n"
+	"      // The frames' steps moved now, before the frames reach their entries.\n"
+	"      if (n !== 0) noteHistory(false);\n"
 	"    }\n"
 	"    // The frame of another agent's window takes the history once the frame has attached it (the embedder calls the joint hook (3)): its\n"
 	"    // entries as the document sees them, the step the frame of another agent left for a push (recorded here, where it can reach the top).\n"
@@ -4412,10 +4415,10 @@ static const char prelude_source_14[] =
 	"        takeHistory(a, b === true ? 'traverse' : 'reload', c === true);\n"
 	"        return;\n"
 	"      }\n"
-	"      e = findHandle(a);\n"
-	"      if (e && native.fullyActive()) traverse(function () { return findHandle(a); });\n"
-	"    });\n";
+	"      e = findHandle(a);\n";
 static const char prelude_source_15[] =
+	"      if (e && native.fullyActive()) traverse(function () { return findHandle(a); });\n"
+	"    });\n"
 	"    // History's steps over this window's session history.  A History object keeps its window's steps, so that a method of another\n"
 	"    // window's realm (the same class in form) called on it works on its document, as the standard's \"this's associated Document\" says.\n"
 	"    function notActive(what) {\n"
@@ -4673,9 +4676,9 @@ static const char prelude_source_15[] =
 	"      return true;\n"
 	"    }\n"
 	"    (function () {\n"
-	"      var nativeOpen = g.open;\n"
-	"      def(g, 'open', function open() {\n";
+	"      var nativeOpen = g.open;\n";
 static const char prelude_source_16[] =
+	"      def(g, 'open', function open() {\n"
 	"        var url = arguments[0], name = arguments[1], features = arguments[2];\n"
 	"        var w, u, out = { navigated: false };\n"
 	"        // The window itself: a navigation of this one (none with no URL).\n"

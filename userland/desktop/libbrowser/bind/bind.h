@@ -1655,6 +1655,7 @@ int bind_navigation_pending(const struct bind_window *window);
 struct bind_history_copy;
 void bind_window_set_history(struct bind_window *window, uint32_t before, uint32_t after);
 uint32_t bind_window_history_own(const struct bind_window *window);
+uint32_t bind_window_history_at(const struct bind_window *window);
 int bind_take_history_pushed(struct bind_window *window);
 int bind_take_history_go(struct bind_window *window);
 int bind_window_history_land(struct bind_window *window, uint32_t entry);
