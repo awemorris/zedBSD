@@ -11453,6 +11453,7 @@ page_svg_clip_shape(
 	struct svg_matrix matrix;
 	struct svg_shape shape;
 	const struct dom_node *top;
+	const struct dom_node *up;
 	const struct dom_node *child;
 	const struct dom_element *clip;
 	struct dom_element *found_any;
@@ -11496,6 +11497,13 @@ page_svg_clip_shape(
 		css = page->css;
 	else if (clip->node.document != NULL)
 		css = bind_style_context_current(clip->node.document->view);
+
+	/* One that is under display: none, or has it itself, clips nothing. */
+	for (up = &clip->node; css != NULL && up != NULL && up->type == DOM_ELEMENT; up = up->parent) {
+		kept = css_engine_kept_style(css, (const struct dom_element *)up);
+		if (kept != NULL && kept->display == CSS_DISPLAY_NONE)
+			return 0;
+	}
 
 	/* Its user space: the border box's, or the box itself as the unit square, then its transform. */
 	memset(&base, 0, sizeof(base));
@@ -11543,6 +11551,19 @@ page_svg_clip_shape(
 			continue;
 		element_child = (const struct dom_element *)child;
 
+		/* The lengths of its computed style, when the page styles it; one that is not shown clips with nothing. */
+		memset(&plain, 0, sizeof(plain));
+		plain.font_size = 16.0f;
+		hidden = 0;
+		svg_style_read(element_child, &plain, &hidden, 0);
+		kept = NULL;
+		if (css != NULL)
+			kept = css_engine_kept_style(css, element_child);
+		if (kept != NULL)
+			svg_css_apply(&plain, element_child->node.document, kept, &hidden);
+		if (hidden || plain.invisible)
+			continue;
+
 		/* Text and a use are not outlined here: they leave the box whole. */
 		if (svg_name_is(element_child, "text") || svg_name_is(element_child, "use")) {
 			whole = 1;
@@ -11553,17 +11574,8 @@ page_svg_clip_shape(
 		    !svg_name_is(element_child, "line"))
 			continue;
 		matrix = base;
-		kept = NULL;
-		if (css != NULL)
-			kept = css_engine_kept_style(css, element_child);
 		if (svg_transform_of(element_child, kept, 16.0f, &local))
 			svg_matrix_multiply(&matrix, &base, &local);
-		/* The lengths of its computed style, when the page styles it. */
-		memset(&plain, 0, sizeof(plain));
-		plain.font_size = 16.0f;
-		hidden = 0;
-		if (kept != NULL)
-			svg_css_apply(&plain, element_child->node.document, kept, &hidden);
 		memset(&shape, 0, sizeof(shape));
 		error = svg_outline_of(element_child, &matrix, &plain, &shape);
 		for (index = 0; index < shape.count; index++) {
