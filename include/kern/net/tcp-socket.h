@@ -610,7 +610,8 @@ struct tcp_socket {
 	 * Nagle's algorithm as Minshall changed it (and Linux has it): the
 	 * end of the last data segment shorter than send_mss handed to the
 	 * device, while send_small_outstanding says it is not yet
-	 * acknowledged.  Only then is a short last entry held back.
+	 * acknowledged or reported held.  Only then is a short last entry
+	 * held back.
 	 */
 	uint32_t send_small_end;
 	unsigned send_small_outstanding;
@@ -819,7 +820,9 @@ struct tcp_socket {
 	 * with SACK (prr_on): the flight when it started (RecoverFS), the
 	 * bytes the peer has delivered since and the bytes sent since, and
 	 * prr_pipe, the bytes in the network after the last acknowledgement
-	 * plus what went since (the window the output compares against).
+	 * plus what went since (the window the output compares against).  cwnd
+	 * less prr_pipe is what was allowed and has not gone, which the next
+	 * acknowledgement keeps.
 	 */
 	unsigned prr_on;
 	/* The bytes of the segments sent that the peer has SACKed (kept with the marks). */
@@ -879,8 +882,8 @@ struct tcp_socket {
 	 * only while the oldest segment fits the window (review-1 G1): the
 	 * answers to a closed window are not losses.  The loss marks a timeout
 	 * clears are set again only for the resends it made lost, so the loss
-	 * resends (the oldest by the timer, the others by tcp_sack_resend) run
-	 * in that recovery as in a fast one.
+	 * resends (by tcp_sack_resend with SACK, else by the timer) run in
+	 * that recovery as in a fast one.
 	 */
 	unsigned duplicate_acks;
 	uint32_t recover;
@@ -888,6 +891,13 @@ struct tcp_socket {
 	unsigned recovery_by_timeout;
 	unsigned dupack_guard;
 	uint32_t dupack_guard_sequence;
+	/*
+	 * Whether new data waits for holes of the recovery not yet resent: 0
+	 * for none, else what they wait for, the congestion window or a
+	 * device (TCP_RESEND_WAITS_* in tcp.c), which tcp_sack_resend sets.
+	 * Guarded by the socket lock.
+	 */
+	uint8_t resend_waits;
 	/*
 	 * Each resend by the timer takes the next number, which no
 	 * acknowledgement sets back: a refused resend is still the last one

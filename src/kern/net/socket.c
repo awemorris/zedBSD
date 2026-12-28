@@ -43,6 +43,7 @@ static atomic_uint_t socket_datagram_jumbo;
 
 static void socket_wake_queue(struct socket *socket, struct wait_queue *queue);
 static size_t socket_stream_tail_room_locked(const struct socket *socket);
+static size_t socket_stream_tail_settle_locked(struct socket *socket);
 static unsigned socket_datagram_packet_limit(const struct socket *socket);
 static unsigned socket_jumbo_limit(void);
 static int socket_jumbo_take(unsigned limit);
@@ -814,11 +815,12 @@ socket_enqueue_packet(
  * pool the whole stack shares, so small segments are gathered into the room
  * left at the end of the packet already waiting rather than each holding a
  * packet of its own.  A packet that does not fit is queued as it is, after
- * the waiting one is filled with its first bytes while that holds fewer
- * than SOCKET_STREAM_PACKET_BYTES: every packet but the last then holds at
- * least that many, which a window counted in bytes relies on (a full-size
- * segment, larger than that, is never copied).  Nothing is taken unless all
- * of it is.  The packet is consumed either way; the result is that of the
+ * its first bytes brought a waiting one that holds fewer up to
+ * SOCKET_STREAM_PACKET_BYTES: every packet but the last then holds at least
+ * that many, which a window counted in bytes relies on.  No more than that
+ * is copied, so a run of full-size segments, larger than that, soon goes in
+ * uncopied whatever waited before it.  Nothing is taken unless all of it
+ * is.  The packet is consumed either way; the result is that of the
  * queueing.
  */
 int
@@ -925,6 +927,8 @@ socket_enqueue_stream_locked(
 	/* All of it fits at the end of the waiting packet. */
 	tail = socket->receive_tail;
 	room = socket_stream_tail_room_locked(socket);
+	if (packet->length > room)
+		room = socket_stream_tail_settle_locked(socket);
 	if (packet->length <= room) {
 		kern_memcpy(tail->data + tail->length, packet->data,
 		    packet->length);
@@ -946,9 +950,11 @@ socket_enqueue_stream_locked(
 	    socket->receive_packets >= socket->receive_packet_limit)
 		return ENOBUFS;
 
-	/* The waiting packet filled first while it holds too few bytes. */
+	/* The waiting packet, while it holds too few bytes, brought up to enough of them first. */
 	fill = 0;
 	if (room != 0 && tail->length < SOCKET_STREAM_PACKET_BYTES)
+		fill = SOCKET_STREAM_PACKET_BYTES - tail->length;
+	if (fill > room)
 		fill = room;
 	if (fill != 0) {
 		kern_memcpy(tail->data + tail->length, packet->data, fill);
@@ -1489,6 +1495,45 @@ socket_stream_tail_room_locked(
 
 	/* Succeeded: the bytes that fit. */
 	return limit - used;
+}
+
+/*
+ * Moves the bytes of a stream's last queued packet to the start of its
+ * storage when they lie too near its end for it to come to hold
+ * SOCKET_STREAM_PACKET_BYTES (those before them went to the packet before,
+ * or were read), and reports the bytes more it takes then.  The headers
+ * there are lost; no one reads them now.  The caller holds the socket lock,
+ * and a reader takes a packet off the queue before it looks at its bytes,
+ * so no one sees them move.
+ */
+static size_t
+socket_stream_tail_settle_locked(
+	struct socket *socket)
+{
+	struct packet_buf *tail;
+	size_t room;
+	unsigned references;
+
+	/* The room as it is. */
+	tail = socket->receive_tail;
+	room = socket_stream_tail_room_locked(socket);
+
+	/* None waits, or it can hold enough where its bytes are. */
+	if (tail == NULL || tail->length + room >= SOCKET_STREAM_PACKET_BYTES)
+		return room;
+
+	/* One shared with another owner is not written to. */
+	references = refcount_load(&tail->refcount);
+	if (references != 1U)
+		return room;
+
+	/* The bytes, fewer than a packet's least, go to the start of the storage. */
+	kern_memmove(tail->storage, tail->data, tail->length);
+	tail->data = tail->storage;
+
+	/* Succeeded: the storage past them is room now. */
+	room = socket_stream_tail_room_locked(socket);
+	return room;
 }
 
 /*
