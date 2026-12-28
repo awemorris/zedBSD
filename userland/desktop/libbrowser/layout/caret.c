@@ -908,6 +908,8 @@ layout_line_above_reach(
 	middle = rect->y + rect->height / 2;
 	for (index = 1; index < block->line_count; index++) {
 		line = &block->lines[index];
+
+		/* The bands follow one another without overlap. */
 		if (middle >= top + line->y && middle < top + line->y + line->height)
 			break;
 	}
@@ -921,9 +923,13 @@ layout_line_above_reach(
 	found = 0;
 	for (item = 0; item < line->fragment_count; item++) {
 		fragment = &line->fragments[item];
+
+		/* Only text has glyphs. */
 		text = caret_is_text(fragment);
 		if (!text)
 			continue;
+
+		/* The lowest of them so far. */
 		bottom = top + line->y + line->baseline + fragment->shift + fragment->descent;
 		if (!found || bottom > *reach)
 			*reach = bottom;

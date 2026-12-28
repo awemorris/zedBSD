@@ -755,6 +755,8 @@ page_compose_marks(
 		middle = rects[index].y + rects[index].height / 2;
 		if (reach > middle)
 			reach = middle;
+
+		/* Its ground starts where the glyphs above end, when they reach into it. */
 		if (reach <= rects[index].y)
 			continue;
 		rects[index].height -= reach - rects[index].y;
