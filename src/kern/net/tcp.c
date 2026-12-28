@@ -12883,7 +12883,8 @@ tcp_send_bytes(
 		 * The next segment: the connection's size, or what is left; one
 		 * a standard packet holds once the pool had no jumbo packet for
 		 * a copy (smaller than the segment size is always allowed); or
-		 * what the short last segment still takes, which fills it.
+		 * what the short last segment still takes, which fills it.  Its
+		 * size and the room for it are found in one hold of the lock.
 		 */
 		irq = spin_lock_irqsave(&socket->lock);
 
@@ -12891,8 +12892,6 @@ tcp_send_bytes(
 		tail = tcp_tail_room_locked(endpoint);
 		if (tail != 0)
 			chunk = tail;
-
-		spin_unlock_irqrestore(&socket->lock, irq);
 
 		/* Keeps the piece within what a standard packet carries after a jumbo copy failed, and within the write. */
 		if (standard_only && chunk > TCP_SEGMENT_MAX)
@@ -12910,16 +12909,13 @@ tcp_send_bytes(
 		 */
 		grow_tried = 0;
 		for (;;) {
-			irq = spin_lock_irqsave(&socket->lock);
 			room = endpoint->tcp.send_count < endpoint->tcp.send_capacity &&
 			    tcp_send_room_locked(endpoint, chunk) &&
 			    tcp_send_buffer_room_locked(endpoint, chunk) &&
 			    (chunk <= TCP_SEGMENT_MAX ||
 			    endpoint->tcp.send_jumbo < TCP_SEND_JUMBO_MAX);
-			if (room) {
-				spin_unlock_irqrestore(&socket->lock, irq);
+			if (room)
 				break;
-			}
 
 			/* A ring that alone holds the segment back grows, and the room is looked at again. */
 			grow = !grow_tried && tcp_send_ring_wants_locked(endpoint, chunk);
@@ -12927,6 +12923,7 @@ tcp_send_bytes(
 				spin_unlock_irqrestore(&socket->lock, irq);
 				grow_tried = 1;
 				(void)tcp_send_ring_grow(endpoint);
+				irq = spin_lock_irqsave(&socket->lock);
 				continue;
 			}
 
@@ -12951,21 +12948,23 @@ tcp_send_bytes(
 				return -error;
 			}
 
-			spin_unlock_irqrestore(&socket->lock, irq);
-			if (error == EINTR)
+			/* A signal ends the wait. */
+			if (error == EINTR) {
+				spin_unlock_irqrestore(&socket->lock, irq);
 				return -EINTR;
+			}
 
 			/* Woken: a ring still full may grow again. */
 			grow_tried = 0;
 		}
 
 		/* Our own traffic also restarts the idle period. */
-		irq = spin_lock_irqsave(&socket->lock);
 		if (endpoint->tcp.state == TCP_ESTABLISHED && socket->keepalive != 0) {
 			endpoint->tcp.keepalive_probes = 0;
 			endpoint->tcp.keepalive_deadline =
 			    sched_ticks() + endpoint->tcp.keepalive_idle;
 		}
+
 		spin_unlock_irqrestore(&socket->lock, irq);
 
 		/* Queues the segment and sends it, or leaves it to the output retry; the write's last one is pushed. */
