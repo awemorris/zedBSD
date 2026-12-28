@@ -219,6 +219,9 @@ html_parser_begin_text(
 	size_t index;
 	int error;
 
+	/* The markup is the browser's own, so the page's policy is not asked of its style attribute. */
+	p->document->style_admitted = NULL;
+
 	/* The element, with the line feed that is dropped after its tag (so that the text's own first one is kept). */
 	for (index = 0; index < sizeof(units) / sizeof(units[0]); index++)
 		units[index] = (unsigned char)opening[index];
@@ -1536,6 +1539,11 @@ tb_create_element(
 		break;
 	}
 
+	/* The document's policy is asked of the style attribute, now that every attribute is on. */
+	error = dom_element_style_made(element);
+	if (error != 0)
+		parser_nomem(p);
+
 cleanup:
 	/* The caller takes the detached element; an attempted parse failure stays recorded. */
 	vm_heap_remove_root(p->heap, &element_root);
@@ -1756,6 +1764,8 @@ tb_add_missing_attributes(
 	struct vm_string *name;
 	struct vm_string *value;
 	size_t index;
+	int styled;
+	int is_style;
 	int error;
 
 	/* A tag the parser made has no attributes. */
@@ -1763,6 +1773,7 @@ tb_add_missing_attributes(
 		return;
 
 	/* Adds each attribute the element lacks. */
+	styled = 0;
 	for (index = 0; index < token->raw->attribute_count; index++) {
 		attribute = &token->raw->attributes[index];
 		if (attribute->dropped)
@@ -1793,6 +1804,18 @@ tb_add_missing_attributes(
 			parser_nomem(p);
 			return;
 		}
+
+		/* A style attribute the element did not have is one to ask the policy about. */
+		is_style = vm_string_equal_ascii(name, "style");
+		if (is_style)
+			styled = 1;
+	}
+
+	/* Asks the document's policy about a style attribute this tag gave; one the element had is not asked again. */
+	if (styled) {
+		error = dom_element_style_made(element);
+		if (error != 0)
+			parser_nomem(p);
 	}
 }
 
@@ -2935,6 +2958,7 @@ parser_clone_element(
 	const struct dom_element *element)
 {
 	struct dom_element *clone;
+	struct vm_cell *clone_root;
 	size_t index;
 	int error;
 
@@ -2947,19 +2971,37 @@ parser_clone_element(
 	if (p->context == NULL)
 		clone->node.flags |= DOM_NODE_PARSER_CREATED;
 
+	/* The clone is detached while its attributes are copied and the policy is asked. */
+	clone_root = &clone->node.cell;
+	error = vm_heap_add_root(p->heap, &clone_root);
+	if (error != 0) {
+		parser_nomem(p);
+		return NULL;
+	}
+
 	/* Copies the attributes. */
 	for (index = 0; index < element->attribute_count; index++) {
 		error = dom_element_add_attribute(clone, element->attributes[index].ns, element->attributes[index].prefix,
 		    element->attributes[index].name, element->attributes[index].value);
 		if (error != 0) {
 			parser_nomem(p);
-			return NULL;
+			clone = NULL;
+			goto cleanup;
 		}
 
 		/* Attribute namespace identity survives copying before another parser allocation. */
 		clone->attributes[index].namespace_uri = element->attributes[index].namespace_uri;
 		dom_node_barrier(&clone->node, clone->attributes[index].namespace_uri);
 	}
+
+	/* The copy asks the document's policy about its style attribute again. */
+	error = dom_element_style_made(clone);
+	if (error != 0)
+		parser_nomem(p);
+
+cleanup:
+	/* The caller takes the detached clone; a failure stays recorded. */
+	vm_heap_remove_root(p->heap, &clone_root);
 
 	/* Succeeded: the clone is detached. */
 	return clone;

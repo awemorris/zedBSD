@@ -61,6 +61,7 @@ static struct dom_node *character_data_create(struct dom_document *document, int
 static int node_set_attribute(struct dom_element *element, struct vm_string *name, struct vm_string *value, int *committed);
 static int node_attribute_notify(struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 static void node_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name, const struct vm_string *old_value);
+static int node_style_judge(struct dom_element *element);
 static void node_note_url(struct dom_element *element, const struct vm_string *name);
 static void node_keep(struct dom_document *document, const struct dom_node *parent, struct dom_node *child);
 
@@ -343,6 +344,7 @@ dom_document_hooks_follow(
 		return;
 	owner->binding_prototypes = document->binding_prototypes;
 	owner->attribute_changed = document->attribute_changed;
+	owner->style_admitted = document->style_admitted;
 	owner->slot_changed = document->slot_changed;
 	owner->context = document->context;
 	owner->template_view = document->view;
@@ -1224,6 +1226,79 @@ dom_element_attribute_made(
 	struct dom_attribute *record)
 {
 	return node_attribute_notify(element, record->name, record->ns, record->namespace_uri, NULL);
+}
+
+/*
+ * Asks the policy of an element's document about the style attribute it was
+ * made with: a parser calls it once the element has all its attributes.  A
+ * document under no policy, and an element with no style attribute, ask
+ * nothing.
+ */
+int
+dom_element_style_made(
+	struct dom_element *element)
+{
+	struct vm_string *name;
+	struct dom_attribute *attribute;
+	struct vm_cell *element_root;
+	int error;
+
+	/* A document under no policy gives every style attribute its declarations. */
+	if (element->node.document->style_admitted == NULL)
+		return 0;
+
+	/* The element is detached while the key is made and the policy is asked. */
+	element_root = &element->node.cell;
+	error = vm_heap_add_root(element->node.document->heap, &element_root);
+	if (error != 0)
+		return error;
+
+	/* Only an element that has the attribute is judged. */
+	name = vm_atom_from_ascii(element->node.document->heap, "style");
+	if (name == NULL) {
+		error = ENOMEM;
+	} else {
+		attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
+		if (attribute != NULL)
+			error = node_style_judge(element);
+	}
+	vm_heap_remove_root(element->node.document->heap, &element_root);
+
+	/* Reports a failure (memory). */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the declarations are what the policy let the element have. */
+	return 0;
+}
+
+/*
+ * Reports the text of an element's style declarations: what a refusal or a
+ * script's own style change kept apart from the attribute, or the attribute's
+ * value, or NULL when it has neither.
+ */
+const struct vm_string *
+dom_element_style_text(
+	const struct dom_element *element)
+{
+	size_t index;
+	int is_style;
+
+	/* The declarations kept apart from the attribute come first. */
+	if (element->inline_style_source != NULL)
+		return element->inline_style_source;
+
+	/* Otherwise the attribute's text is the declarations. */
+	for (index = 0; index < element->attribute_count; index++) {
+		if (element->attributes[index].ns != DOM_NS_NONE)
+			continue;
+		is_style = vm_string_equal_ascii(element->attributes[index].name, "style");
+		if (is_style)
+			return element->attributes[index].value;
+	}
+
+	/* None: the element declares nothing of its own. */
+	return NULL;
 }
 
 /*
@@ -2514,32 +2589,144 @@ node_attribute_notify(
 	struct vm_string *old_value)
 {
 	struct dom_document *document;
+	struct dom_attribute *attribute;
+	struct vm_cell *element_root;
 	int error;
 	int is_style;
+	int same;
+	int judge;
 
 	/* External style changes reparse even when the exact serialized string object is assigned again. */
 	is_style = 0;
 	if (ns == DOM_NS_NONE)
 		is_style = vm_string_equal_ascii(name, "style");
+
+	/* A document under a policy keeps the declarations of before until the policy has been asked about the new text. */
+	document = element->node.document;
+	judge = 0;
 	if (is_style &&
-	    !element->inline_style_updating)
-		element->inline_style_source = NULL;
+	    !element->inline_style_updating) {
+		if (document->style_admitted == NULL) {
+			element->inline_style_source = NULL;
+		} else {
+			attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
+			same = 0;
+			if (attribute != NULL && old_value != NULL)
+				same = vm_string_equal(old_value, attribute->value);
+
+			/* A removal takes the declarations with it; the same text again is not asked about. */
+			if (attribute == NULL) {
+				element->inline_style_source = NULL;
+			} else if (!same) {
+				if (element->inline_style_source == NULL && old_value != NULL) {
+					element->inline_style_source = old_value;
+					dom_node_barrier(&element->node, old_value);
+				}
+				judge = 1;
+			}
+		}
+	}
 
 	/* A source URL the element names is resolved against the base URL of now. */
 	if (ns == DOM_NS_NONE)
 		node_note_url(element, name);
 
-	/* Parser and standalone Documents have no attached notification owner. */
-	document = element->node.document;
-	if (document->attribute_changed == NULL)
-		return 0;
+	/* The element is used after the hook and after the policy is asked, whoever holds it. */
+	element_root = &element->node.cell;
+	if (judge) {
+		error = vm_heap_add_root(document->heap, &element_root);
+		if (error != 0)
+			return error;
+	}
 
-	/* The hook must root every borrowed snapshot before performing a VM allocation. */
-	error = document->attribute_changed(document, element, name, ns, namespace_uri, old_value);
+	/* Parser and standalone Documents have no attached notification owner.  The hook must root every borrowed snapshot before performing a VM allocation. */
+	error = 0;
+	if (document->attribute_changed != NULL)
+		error = document->attribute_changed(document, element, name, ns, namespace_uri, old_value);
+
+	/* The policy is asked last: it makes VM cells, and the borrowed snapshots are no longer needed. */
+	if (judge) {
+		if (error == 0)
+			error = node_style_judge(element);
+		vm_heap_remove_root(document->heap, &element_root);
+	}
 	if (error != 0)
 		return error;
 
 	/* Succeeded: all interested owner registrations accepted this change. */
+	return 0;
+}
+
+/*
+ * Asks the policy of the element's document about the text of its style
+ * attribute, which it has: admitted, the declarations follow the attribute;
+ * refused, they stay what they were, or nothing when there were none.
+ */
+static int
+node_style_judge(
+	struct dom_element *element)
+{
+	struct dom_document *document;
+	struct dom_attribute *attribute;
+	struct vm_string *name;
+	struct vm_string *empty;
+	struct vm_cell *element_root;
+	int admitted;
+	int error;
+
+	/* A document that left its policy asks nothing (the hook may have changed it). */
+	document = element->node.document;
+	if (document->style_admitted == NULL) {
+		element->inline_style_source = NULL;
+		return 0;
+	}
+
+	/* The parser's copies and foreign elements are not held by their callers. */
+	element_root = &element->node.cell;
+	error = vm_heap_add_root(document->heap, &element_root);
+	if (error != 0)
+		return error;
+
+	/* The attribute's text is what is asked about (its record holds the string). */
+	error = 0;
+	admitted = 1;
+	name = vm_atom_from_ascii(document->heap, "style");
+	if (name == NULL) {
+		error = ENOMEM;
+		goto cleanup;
+	}
+	attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
+	if (attribute == NULL)
+		goto cleanup;
+	error = document->style_admitted(document, element, attribute->value, &admitted);
+	if (error != 0)
+		goto cleanup;
+
+	/* Admitted, the attribute's text is the declarations. */
+	if (admitted) {
+		element->inline_style_source = NULL;
+		goto cleanup;
+	}
+
+	/* Refused with nothing declared before: the element declares nothing. */
+	if (element->inline_style_source == NULL) {
+		empty = vm_atom_from_ascii(document->heap, "");
+		if (empty == NULL) {
+			error = ENOMEM;
+			goto cleanup;
+		}
+		element->inline_style_source = empty;
+		dom_node_barrier(&element->node, empty);
+	}
+
+cleanup:
+	vm_heap_remove_root(document->heap, &element_root);
+
+	/* Reports a failure (memory). */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the declarations are settled. */
 	return 0;
 }
 

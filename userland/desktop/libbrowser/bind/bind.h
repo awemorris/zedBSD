@@ -1437,6 +1437,9 @@ int bind_csp_take(struct bind_window *to, const char *carried);
 int bind_csp_meta(struct bind_window *window, struct dom_element *meta);
 int bind_csp_meta_parsed(void *context, struct dom_element *meta);
 void bind_csp_release(struct bind_window *window);
+/* A document's style_admitted hook, and the asking of a tree that was made without a parser that asks. */
+int bind_csp_style_attribute(struct dom_document *document, struct dom_element *element, const struct vm_string *text, int *admitted);
+int bind_csp_styles_made(struct dom_node *node);
 int bind_refresh(struct bind_window *window, const char *content, size_t length);
 int bind_csp_list_matches(const char *list, size_t length, const struct net_url *url, const struct net_url *self, int redirected);
 /* The window's number when a policy of it has a directive for the kind (a reporting one too), else 0 (also for NULL). */

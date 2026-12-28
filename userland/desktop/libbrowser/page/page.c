@@ -78,8 +78,8 @@
 
 /*
  * The markup of the document made around a picture or a media, before the title's text, after it, and around the
- * element: it stands in the middle of the window, made no larger than it, on a dark ground.  Its style is inline: were
- * style-src to govern inline styles here, this markup (as a text document's <pre style>) would be left out of it.
+ * element: it stands in the middle of the window, made no larger than it, on a dark ground.  Its style is inline, and
+ * the document is taken off the page's style-src (as a text document's <pre style> is), being the browser's own markup.
  */
 static const char page_media_head[] = "<head><meta name=\"viewport\" content=\"width=device-width\"><title>";
 static const char page_media_body[] = "</title></head><body style=\"margin:0;height:100vh;background:#0e0e0e;color:#ccc;"
@@ -1040,6 +1040,9 @@ page_load_pdf(
 	error = page_note_location(page, location);
 	if (error != 0)
 		return error;
+
+	/* The viewer's styles are the browser's own, so no policy is asked about them. */
+	page->document->style_admitted = NULL;
 	error = pdf_view_attach(page->window, page->document, body, location, &page->pdfs, page, page_pdf_wake, page);
 	page->origin = *bind_window_origin(page->window);
 	if (error != 0)
@@ -1376,8 +1379,9 @@ page_parse_media(
 	wb_buffer_release(&url);
 	wb_buffer_release(&location);
 
-	/* Reads the markup, as HTML in UTF-8. */
+	/* Reads the markup, as HTML in UTF-8, whose inline styles the page's policy is not asked about. */
 	if (error == 0) {
+		page->document->style_admitted = NULL;
 		page_document_choose(declared, sizeof(declared) - 1U, 0, markup.data, markup.length, &markup_choice);
 		error = page_parse_start(page, markup.data, markup.length, &markup_choice, &pieces);
 	}
@@ -2521,7 +2525,13 @@ page_xml_scripts_run(
 	int source;
 	int connected;
 	int inert;
+	int governed;
 	int error;
+
+	/* The XML parser asked no policy: the style attributes of the tree are asked first, scripts or none. */
+	error = bind_csp_styles_made(&document->node);
+	if (error != 0)
+		return error;
 
 	/* Snapshot collection uses only native allocation while the active Document owns its tree. */
 	wb_vector_init(&scripts, sizeof(struct dom_node *));
@@ -2640,9 +2650,19 @@ page_xml_scripts_run(
 				if (((*entry)->flags & DOM_NODE_META_PENDING) == 0U)
 					continue;
 				(*entry)->flags &= ~(uint32_t)DOM_NODE_META_PENDING;
+				governed = 0;
+				if (document->style_admitted != NULL)
+					governed = 1;
 				error = bind_csp_meta(window, (struct dom_element *)*entry);
 				if (error != 0)
 					break;
+
+				/* The first policy a meta brings governs the elements after it, whose styles the parser did not ask about. */
+				if (!governed && document->style_admitted != NULL) {
+					error = bind_csp_styles_made(*entry);
+					if (error != 0)
+						break;
+				}
 				continue;
 			}
 

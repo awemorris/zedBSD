@@ -315,7 +315,9 @@ tb_insert_foreign(
 {
 	struct dom_element *element;
 	struct vm_string *local_name;
+	struct vm_cell *element_root;
 	const char *renamed;
+	int error;
 
 	/* SVG element names get their capitals back. */
 	renamed = NULL;
@@ -342,11 +344,20 @@ tb_insert_foreign(
 	if (p->context == NULL)
 		element->node.flags |= DOM_NODE_PARSER_CREATED;
 
+	/* The element is detached while its attributes are made and the policy is asked. */
+	element_root = &element->node.cell;
+	error = vm_heap_add_root(p->heap, &element_root);
+	if (error != 0) {
+		p->failed = 1;
+		return;
+	}
+
 	/* Gives it the adjusted attributes. */
 	foreign_add_attributes(p, element, token, ns);
 
-	/* Inserts it; a self-closing tag is closed at once. */
+	/* Inserts it; a self-closing tag is closed at once.  The tree holds it from here. */
 	tb_insert_node(p, &element->node, NULL);
+	vm_heap_remove_root(p->heap, &element_root);
 	if (ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE)
 		tb_image_inserted(p, element);
 	tb_push(p, element);
@@ -695,6 +706,13 @@ foreign_add_attributes(
 			p->failed = 1;
 			return 1;
 		}
+	}
+
+	/* The document's policy is asked of the style attribute, now that every attribute is on. */
+	error = dom_element_style_made(element);
+	if (error != 0) {
+		p->failed = 1;
+		return 1;
 	}
 
 	/* Succeeded: the attributes are on the element. */

@@ -1,0 +1,69 @@
+<!DOCTYPE html><html><head>@META@</head><body>
+<p id=p1 style="color:rgb(1, 0, 1)">x</p>
+<svg><rect id=p2 style="fill:rgb(2, 0, 1)"/><linearGradient><stop id=p2b style="stop-color:rgb(2, 0, 2)"/></linearGradient></svg>
+<math><mi id=p3 style="color:rgb(3, 0, 1)">x</mi></math>
+<div><p><b id=p5 style="color:rgb(5, 0, 1)">x<p id=p5b>y</b></p></div>
+<template id=t><i id=p30 style="color:rgb(30, 0, 1)">t</i><i id=p31 style="color:rgb(31, 0, 1)">t</i></template>
+<div id=host><template shadowrootmode=open><u id=p28 style="color:rgb(28, 0, 1)">s</u></template></div>
+<body style="background-color:rgb(4, 0, 1)">
+<div id=w></div>
+<script>
+var log=[],viol=[];
+document.addEventListener('securitypolicyviolation',function(e){viol.push(e.sample+'|'+(e.target.id||e.target.nodeName)+'|'+e.disposition+'|'+e.effectiveDirective+'|'+e.blockedURI)});
+function st(n,el){log.push(n+': '+(el?('len='+el.style.length+' decl='+el.style.cssText+' attr='+el.getAttribute('style')+(el.isConnected&&el.ownerDocument.defaultView?(' comp='+getComputedStyle(el).color+'/'+getComputedStyle(el).fill):'')):'null'))}
+function mk(id,ns,tag){var e=ns?document.createElementNS(ns,tag||'g'):document.createElement(tag||'p');e.id=id;return e}
+function T(n,f){try{f()}catch(x){log.push(n+' THROW '+x)}}
+var w=document.getElementById('w'),$=function(i){return document.getElementById(i)};
+T('p',function(){st('1 parser html',$('p1'));st('2 parser svg',$('p2'));st('2b stop',$('p2b'));log.push('2b comp '+getComputedStyle($('p2b')).stopColor);st('3 math',$('p3'));log.push('4 second body '+getComputedStyle(document.body).backgroundColor+' '+document.body.getAttribute('style'));
+ st('5 b',$('p5'));document.querySelectorAll('b').forEach(function(b,i){st('5 b'+i,b)});});
+T('10',function(){var e=mk('a10');e.setAttribute('style','color:rgb(10, 0, 1)');st('10 setAttribute detached',e);w.appendChild(e);st('10 then append',e)});
+T('11',function(){var e=mk('a11');w.appendChild(e);e.setAttributeNS(null,'style','color:rgb(11, 0, 1)');st('11 setAttributeNS',e)});
+T('12',function(){var e=mk('a12');w.appendChild(e);var a=document.createAttribute('style');a.value='color:rgb(12, 0, 1)';e.setAttributeNode(a);st('12 setAttributeNode',e);a.value='color:rgb(12, 0, 2)';st('12b attr.value',e);a.nodeValue='color:rgb(12, 0, 3)';st('12c nodeValue',e);a.textContent='color:rgb(12, 0, 4)';st('12d textContent',e)});
+T('15',function(){var e=mk('a15','http://www.w3.org/2000/svg','rect');w.appendChild(e);e.setAttribute('style','fill:rgb(15, 0, 1)');st('15 svg setAttribute',e)});
+T('16',function(){var e=mk('a16','http://www.w3.org/1998/Math/MathML','mi');w.appendChild(e);e.setAttribute('style','color:rgb(16, 0, 1)');st('16 math setAttribute',e)});
+T('17',function(){var e=mk('a17');w.appendChild(e);e.setAttributeNS('urn:x','x:style','color:rgb(17, 0, 1)');log.push('17 '+e.style.length)});
+T('18',function(){var e=mk('a18','urn:x','q');w.appendChild(e);e.setAttribute('style','color:rgb(18, 0, 1)');log.push('18 xml '+getComputedStyle(e).color)});
+T('20',function(){var d=mk('d20','','div');w.appendChild(d);d.innerHTML='<i style="color:rgb(20, 0, 1)">x</i>';st('20 innerHTML',d.firstChild);
+ d.insertAdjacentHTML('beforeend','<i style="color:rgb(20, 0, 2)">x</i>');st('20b insertAdjacentHTML',d.lastChild);d.lastChild.outerHTML='<i style="color:rgb(20, 0, 3)">x</i>';st('20c outerHTML',d.lastChild);
+ var f=document.createRange().createContextualFragment('<i style="color:rgb(20, 0, 4)">x</i>');st('20d ctxfrag before',f.firstChild);d.appendChild(f);st('20d after',d.lastChild);
+ var z=document.createElement('div');z.innerHTML='<i style="color:rgb(20, 0, 5)">x</i>';st('20e detached innerHTML',z.firstChild);d.appendChild(z);st('20e after',z.firstChild);
+ d.innerHTML='<svg><rect style="fill:rgb(20, 0, 6)"/></svg>';st('20f innerHTML svg',d.querySelector('rect'));
+ if(d.setHTMLUnsafe){d.setHTMLUnsafe('<i style="color:rgb(20, 0, 7)">x</i>');st('20g setHTMLUnsafe',d.firstChild)}
+ var s=mk('h27','','div');w.appendChild(s);var r=s.attachShadow({mode:'open'});r.innerHTML='<i style="color:rgb(27, 0, 1)">x</i>';st('27 shadow innerHTML',r.firstChild)});
+T('28',function(){var r=$('host').shadowRoot;st('28 decl shadow',r&&r.firstChild)});
+T('30',function(){var t=$('t');st('30 in template',t.content.firstChild);var i=document.importNode(t.content,true);st('30 importNode',i.firstChild);w.appendChild(i);st('30 importNode appended',w.lastElementChild.previousElementSibling);
+ var c=t.content.cloneNode(true);w.appendChild(c);st('30b clone appended',w.lastElementChild);
+ w.appendChild(t.content);st('30c content appended',w.lastElementChild);
+ var u=document.createElement('template');u.innerHTML='<i style="color:rgb(32, 0, 1)">x</i>';st('32 template.innerHTML',u.content.firstChild);w.appendChild(u.content);st('32 appended',w.lastElementChild);
+ var e=u.content.ownerDocument.createElement('i');e.setAttribute('style','color:rgb(33, 0, 1)');st('33 setAttribute in template doc',e);w.appendChild(e);st('33 appended',e)});
+T('40',function(){var d=new DOMParser().parseFromString('<p style="color:rgb(40, 0, 1)">a</p><p style="color:rgb(40, 0, 2)">a</p><p style="color:rgb(40, 0, 3)">a</p><p style="color:rgb(40, 0, 6)">a</p>','text/html');
+ var q=d.querySelectorAll('p');var n=document.adoptNode(q[0]);st('40 adopt, not read before',n);w.appendChild(n);st('40 appended',n);
+ st('40b in inert doc',q[1]);w.appendChild(q[1]);st('40b append (read before)',q[1]);var m=document.importNode(q[2],true);w.appendChild(m);st('40c import',m);
+ q[3].style.setProperty('top','1px');w.appendChild(q[3]);st('40d cssom in inert',q[3]);
+ var h=document.implementation.createHTMLDocument('');h.body.innerHTML='<p style="color:rgb(41, 0, 1)">x</p>';var k=h.body.firstChild;w.appendChild(k);st('41 createHTMLDocument innerHTML',k);
+ var s=h.createElement('p');s.setAttribute('style','color:rgb(41, 0, 2)');w.appendChild(s);st('41b setAttribute in inert',s);
+ var x=new DOMParser().parseFromString('<p xmlns="http://www.w3.org/1999/xhtml" style="color:rgb(42, 0, 1)">a</p>','text/xml');k=x.documentElement;w.appendChild(k);st('42 xml',k)});
+T('60',function(){var e=mk('a60');w.appendChild(e);e.setAttribute('style','color:rgb(60, 0, 1)');var c=e.cloneNode(true);c.id='c60';st('60 clone detached',c);w.appendChild(c);st('60 clone',c);st('60 source',e);
+ var c2=e.cloneNode(false);st('60b second clone',c2);
+ var g=mk('a61');w.appendChild(g);g.style.color='rgb(61, 0, 1)';c=g.cloneNode(true);st('61 clone of cssom',c);
+ var r=mk('a62','','div');w.appendChild(r);r.innerHTML='<b style="color:rgb(62, 0, 1)">ab</b>';var R=document.createRange();R.setStart(r.firstChild.firstChild,1);R.setEnd(r,1);var f=R.cloneContents();st('62 cloneContents',f.firstChild);f=R.extractContents();st('62b extract',f.firstChild);});
+T('70',function(){var e=mk('a70');w.appendChild(e);e.style.color='rgb(70, 0, 1)';e.setAttribute('style','color:rgb(70, 0, 2)');st('70 cssom then refused',e);e.style.top='1px';st('70b then cssom',e);
+ e=mk('a71');w.appendChild(e);e.setAttribute('style','color:rgb(71, 0, 1)');e.style.top='1px';st('71 refused then cssom',e);
+ e=mk('a72');w.appendChild(e);e.style.color='rgb(72, 0, 1)';e.setAttribute('style','color:rgb(72, 0, 2)');e.removeAttribute('style');st('72 removed',e);
+ e=mk('a73');w.appendChild(e);e.setAttribute('style','');e.setAttribute('style','color:rgb(73, 0, 1)');e.setAttribute('style','color:rgb(73, 0, 1)');st('73 empty, twice same',e);
+ e=mk('a74');w.appendChild(e);e.style='color:rgb(74, 0, 1)';st('74 style=',e);
+ e=mk('a75');w.appendChild(e);e.style.color='rgb(75, 0, 1)';var v=e.getAttribute('style');e.setAttribute('style',v);st('75 same text as cssom',e);
+ e=mk('a76');w.appendChild(e);e.toggleAttribute('style');st('76 toggle',e);
+ if(e.attributeStyleMap){e.attributeStyleMap.set('color','rgb(77, 0, 1)');st('77 attributeStyleMap',e)}});
+T('80',function(){var f=document.createElement('iframe');f.id='f80';w.appendChild(f);var d=f.contentDocument,e=d.createElement('p');e.setAttribute('style','color:rgb(80, 0, 1)');d.body.appendChild(e);st('80 blank iframe',e);
+ d.addEventListener('securitypolicyviolation',function(v){viol.push('IN80 '+v.sample)});
+ e=d.createElement('p');e.setAttribute('style','color:rgb(80, 0, 2)');w.appendChild(e);st('80b moved from blank iframe',e)});
+T('90',function(){document.write('<i id=p90 style="color:rgb(90, 0, 1)">w</i>');st('90 document.write',$('p90'))});
+T('19',function(){var e=mk('a19');w.appendChild(e);e.setAttribute('style','color:rgb(19, 0, 1)');var mo=new MutationObserver(function(){});mo.observe(e,{attributes:true,attributeOldValue:true});e.setAttribute('style','color:rgb(19, 0, 2)');var r=mo.takeRecords();log.push('19 observer n='+r.length+' old='+r[0].oldValue+' now='+e.getAttribute('style'))});
+customElements.define('x-nest',class extends HTMLElement{static get observedAttributes(){return['style']}attributeChangedCallback(n,o,v){if(v==='color:rgb(91, 0, 2)')this.style.top='1px';if(v==='color:rgb(92, 0, 2)')this.setAttribute('style','color:rgb(92, 0, 3)')}});
+T('91',function(){var e=mk('a91','','x-nest');w.appendChild(e);e.style.color='rgb(91, 0, 1)';e.setAttribute('style','color:rgb(91, 0, 2)');st('91 reaction changes',e);
+ e=mk('a92','','x-nest');w.appendChild(e);e.style.color='rgb(92, 0, 1)';e.setAttribute('style','color:rgb(92, 0, 2)');st('92 reaction sets again',e)});
+T('93',function(){var d=Document.parseHTMLUnsafe('<div id=h93><template shadowrootmode=open><p style="color:rgb(93, 0, 1)">s</p></template></div>');st('93 parsed declarative shadow',d.getElementById('h93').shadowRoot.firstChild)});
+@EXTRA@
+setTimeout(function(){var o=document.createElement('pre');o.id='OUT';o.textContent=log.join('\n')+'\n--viol\n'+viol.join('\n');document.body.appendChild(o);document.title='done';o.textContent.split('\n').forEach(function(l){console.log('OUT '+l)})},900);
+</script></body></html>

@@ -710,6 +710,7 @@ static const char *const svg_box_properties[] = {
 };
 
 static const char *svg_attribute(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
+static const char *svg_style_text(const struct dom_element *element, struct wb_buffer *buffer);
 static int svg_name_is(const struct dom_element *element, const char *name);
 static int svg_same_name(const struct vm_string *string, const char *name);
 static int svg_number(const char **cursor, float *value);
@@ -5377,6 +5378,35 @@ svg_attribute(
 	return NULL;
 }
 
+/*
+ * Reads the text of an element's style declarations as UTF-8 in the buffer
+ * (NULL for none): what a policy's refusal or a script's own change of them
+ * kept apart from the style attribute, or else the attribute's value.
+ */
+static const char *
+svg_style_text(
+	const struct dom_element *element,
+	struct wb_buffer *buffer)
+{
+	const struct vm_string *declarations;
+	const char *text;
+	int error;
+
+	/* The declarations the element has. */
+	declarations = dom_element_style_text(element);
+	if (declarations == NULL)
+		return NULL;
+
+	/* The string's characters. */
+	error = vm_string_to_utf8(declarations, buffer);
+	if (error != 0)
+		return NULL;
+
+	/* Succeeded: the text. */
+	text = wb_buffer_string(buffer);
+	return text;
+}
+
 /* Compares a string with an ASCII name ignoring case. */
 static int
 svg_same_name(
@@ -6332,7 +6362,7 @@ svg_style_read(
 
 	/* The style attribute's declarations override. */
 	wb_buffer_init(&buffer);
-	text = svg_attribute(element, "style", &buffer);
+	text = svg_style_text(element, &buffer);
 	if (text == NULL) {
 		wb_buffer_release(&buffer);
 		return;
@@ -11484,7 +11514,7 @@ svg_style_declaration(
 
 	/* The attribute's text. */
 	wb_buffer_init(&declarations);
-	cursor = svg_attribute(element, "style", &declarations);
+	cursor = svg_style_text(element, &declarations);
 	if (cursor == NULL) {
 		wb_buffer_release(&declarations);
 		return NULL;
@@ -14410,7 +14440,7 @@ svg_overflow_clips(
 	value = NULL;
 	clips = -1;
 	wb_buffer_init(&buffer);
-	text = svg_attribute(element, "style", &buffer);
+	text = svg_style_text(element, &buffer);
 	while (text != NULL && (text = strstr(text, "overflow")) != NULL) {
 		text += 8;
 		while (*text == ' ')
