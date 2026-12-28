@@ -2,16 +2,15 @@
 # Checks on the Linux host that the scripts of an iframe's document wait for the
 # style sheets before them, without stopping the page's thread, with the frames
 # on the page's thread and on their own (--threads).  The frames are written
-# into with document.write; the ones of deferred scripts and modules also load
-# from srcdoc and src, and their deferred scripts and parser modules run in
-# order as each comes, then DOMContentLoaded and the load.  A parser-inserted classic script runs once the
-# sheets of the parser's link and style elements before it are in (not those of
-# other media, alternate ones or ones a script linked); what the parent does
-# meanwhile (write, open, close, stop, removing the sheet, the script or the
-# frame) acts as on the parser's own wait.  A stream the parent opens while a
-# frame's load waits keeps the load until it is closed, removed or navigated
-# away.  The lines follow Chromium 156 and
-# the HTML standard, leaving out the times and the order of DOMContentLoaded
+# into with document.write, and loaded from srcdoc and src.  A parser-inserted
+# classic script runs once the sheets of the parser's link and style elements
+# before it are in (not those of other media, alternate ones or ones a script
+# linked); deferred scripts and parser modules run in order as each comes, then
+# DOMContentLoaded and the load.  What the parent does meanwhile (write, open,
+# close, stop, removing the sheet, the script or the frame, navigating it) acts
+# as on the parser's own wait, and a stream it opens keeps the frame's load
+# until it is closed, removed or navigated away.  The lines follow Chromium 156
+# and the HTML standard, leaving out the times and the order of DOMContentLoaded
 # against document.close() in a written document, and telling only loading (l)
 # from parsed (p) for the readyState.  /blocked tells that close() returned with
 # the document still loading; STALL (checked with --threads) that a 10 ms timer
