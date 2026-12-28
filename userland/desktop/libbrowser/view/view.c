@@ -242,13 +242,16 @@ struct view_kept {
  * worth handing over) and where it was scrolled, in CSS pixels, as the view's
  * scale may change meanwhile.  url is the location that document was at, which
  * a redirect may have made another than the step's.  It lasts until the step's
- * page is shown or the step goes.
+ * page is shown or the step goes.  A document not shown yet that reloads itself
+ * hands its own on the same way, and reloaded says whether it had taken those
+ * of the document shown.
  */
 struct view_left {
 	char *url;
 	struct bind_history_copy *copy;
 	double scroll_x;
 	double scroll_y;
+	int reloaded;
 	int valid;
 };
 
@@ -442,6 +445,12 @@ struct browser_view {
 	int pending_referrer_policy;
 	/* What the load in flight posts, which the step its page joins takes (nothing held for a GET). */
 	struct view_post pending_post;
+	/*
+	 * What a document not shown yet that reloads itself hands on, held while the reload is started, and by the load
+	 * it becomes until that load's page takes it (valid 0: none).
+	 */
+	struct view_left navigation_left;
+	struct view_left pending_left;
 	/* Whether the navigation being started is one a script asked for without a user's activation (its request carries no Sec-Fetch-User). */
 	int navigation_scripted;
 	/* Whether it is one that asks the server again rather than taking the kept response (a reload, or a refresh of the location itself). */
@@ -738,6 +747,8 @@ static void view_restore_give(struct browser_view *view, struct page *page, int 
 static void view_left_give(struct browser_view *view, struct page *page, const char *url, int step, size_t history_index, int whole, int entry);
 static void view_left_hold(struct browser_view *view, struct page *page, size_t index);
 static void view_left_release(struct browser_view *view, size_t index);
+static void view_left_fill(struct browser_view *view, struct page *page, struct view_left *left);
+static void view_left_drop(struct view_left *left);
 static void view_post_hold(struct browser_view *view, const char *initiator, const char *referrer, int policy, const char *content_type, const unsigned char *body, size_t length);
 static void view_post_release(struct view_post *held);
 static int view_same_location(const char *first, const char *second);
@@ -7569,9 +7580,29 @@ view_restore_give(
 	int whole,
 	int entry)
 {
+	struct view_left *given;
 	struct bind_history_copy *copy;
 	int same;
 	int error;
+
+	/*
+	 * A document not shown yet that reloaded itself handed on its entries, which its place takes (no scroll: it was
+	 * not shown).  The reload is the load's, or the page read at once.
+	 */
+	given = &view->pending_left;
+	if (!given->valid)
+		given = &view->navigation_left;
+	if (given->valid) {
+		same = view_same_location(given->url, url);
+		if (same) {
+			page->history_reloaded = given->reloaded;
+			error = bind_window_history_adopt(page->window, given->copy, 0, whole, -1);
+			if (error != 0 && view->callbacks.script_error != NULL)
+				view->callbacks.script_error(view->callbacks.context, view, error);
+			view_left_drop(given);
+			return;
+		}
+	}
 
 	/* A step gone back or forward to, whose document has to be loaded again, takes what that step left. */
 	if (!reload) {
@@ -7683,16 +7714,25 @@ view_left_hold(
 	struct page *page,
 	size_t index)
 {
-	struct view_left *left;
+	/* The step's record. */
+	view_left_fill(view, page, &view->history_left[index]);
+}
+
+/* Fills left with what a document loaded in page's place takes: where it was, its entries and its scroll. */
+static void
+view_left_fill(
+	struct browser_view *view,
+	struct page *page,
+	struct view_left *left)
+{
 	int error;
 
-	/* What an earlier leaving held for the step goes. */
-	view_left_release(view, index);
+	/* What it held before goes. */
+	view_left_drop(left);
 
 	/* Where the document was; one that cannot be told apart later leaves nothing. */
 	if (page->base == NULL)
 		return;
-	left = &view->history_left[index];
 	left->url = strdup(page->base);
 	if (left->url == NULL)
 		return;
@@ -7705,6 +7745,7 @@ view_left_hold(
 	/* The place it is scrolled to. */
 	left->scroll_x = page->scroll_x / view->device_scale;
 	left->scroll_y = page->scroll_y / view->device_scale;
+	left->reloaded = page->history_reloaded;
 	left->valid = 1;
 }
 
@@ -7760,10 +7801,19 @@ view_left_release(
 	struct browser_view *view,
 	size_t index)
 {
+	/* The step's record. */
+	view_left_drop(&view->history_left[index]);
+}
+
+/* Lets go of what a record of a document left holds, which leaves it holding nothing. */
+static void
+view_left_drop(
+	struct view_left *left)
+{
 	/* The copy and the location, then the record. */
-	bind_history_copy_release(view->history_left[index].copy);
-	free(view->history_left[index].url);
-	memset(&view->history_left[index], 0, sizeof(view->history_left[index]));
+	bind_history_copy_release(left->copy);
+	free(left->url);
+	memset(left, 0, sizeof(*left));
 }
 
 /* Whether two URLs are the same but for their fragments. */
@@ -8152,6 +8202,11 @@ view_start_request(
 		free(copy);
 		return error;
 	}
+
+	/* What a document not shown yet handed on goes with the load that takes its place. */
+	view_left_drop(&view->pending_left);
+	view->pending_left = view->navigation_left;
+	memset(&view->navigation_left, 0, sizeof(view->navigation_left));
 
 	/* What it posts is held for the step its page joins; a load that posts nothing holds nothing. */
 	view_post_release(&view->pending_post);
@@ -10133,6 +10188,9 @@ view_stop_load(
 	struct browser_view *view,
 	int report)
 {
+	/* What was handed on to a load goes with it. */
+	view_left_drop(&view->pending_left);
+
 	/* The headers of a document that arrived are no longer wanted, nor what came of one still coming. */
 	free(view->arrived_headers);
 	view->arrived_headers = NULL;
@@ -12402,11 +12460,14 @@ view_script_navigation_of(
 			view->navigation_rules = rules;
 			view->navigation_revalidate = replace == BIND_NAVIGATION_REVALIDATE;
 			view->navigation_reload = page == view->page && replace == BIND_NAVIGATION_REVALIDATE;
+			if (page != view->page && replace == BIND_NAVIGATION_REVALIDATE)
+				view_left_fill(view, page, &view->navigation_left);
 			if (held != NULL) {
 				(void)view_navigate(view, wb_buffer_string(&path), step, history_index, held->referrer, held->policy, held->initiator, held->post);
 			} else {
 				(void)view_navigate(view, wb_buffer_string(&path), step, history_index, referer, referrer_policy, started, post);
 			}
+			view_left_drop(&view->navigation_left);
 			view->navigation_revalidate = 0;
 			view->navigation_reload = 0;
 			view->navigation_rules = NULL;

@@ -33,7 +33,7 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -Iapps/keiland/i
 # second page it goes to, "nssecond"), "tall", and "turn" and "away", whose second load is redirected (to "stay" of the
 # same origin, and to a page of another).
 cat > "$work/server.py" <<'PY'
-import http.server, sys, threading
+import http.server, sys, threading, time
 
 FULL = """<!DOCTYPE html><meta charset="utf-8"><title>%(name)s</title><style>%(style)s</style><script>
 function say(what) {
@@ -133,8 +133,14 @@ try { top.location.reload(); } catch (e) { console.log('frame ' + e.name); }
 def full(name, next='/second', tall=False):
     return FULL % {'name': name, 'next': next, 'tall': tall, 'style': 'body { margin: 0; height: 6000px }' if tall else ''}
 
+# What a page that reloads itself while it waits for a style sheet, before it is shown, runs after its own script.
+EARLY = """<script>%s
+document.write('<link rel="stylesheet" href="/slow.css">');
+setTimeout(function () { location.reload(); }, 50);
+</script>"""
+
 # Each path's page, and whether it is sent with no-store.
-PAGES = {'/first': (full('first'), False), '/second': (full('second'), False), '/third': (full('third'), False),
+PAGES = {'/first': (full('first'), False), '/second': (full('second'), False), '/third': (full('third'), False), '/first-early': (full('first', '/early'), False),
          '/nsfirst': (full('first'), True), '/nsboth': (full('first', '/nssecond'), True), '/nssecond': (full('second'), True),
          '/turn': (full('first'), True), '/stay': (full('stay'), False), '/away': (full('first'), True),
          '/tall': (full('tall', tall=True), True), '/other': (OTHER, False),
@@ -179,6 +185,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if path.startswith('/posted'):
             self.posted('')
+            return
+        if path == '/slow.css':
+            time.sleep(0.6)
+            self.answer('')
+            return
+        # "/early" does so on its first load, keeping a state first; "/twice" on its second.
+        if path == '/early' or path == '/twice':
+            page = full(path[1:])
+            if path == '/early' and visits[path] == 1:
+                page += EARLY % "history.replaceState({ p: 'early' }, '');"
+            if path == '/twice' and visits[path] == 2:
+                page += EARLY % ''
+            self.answer(page)
             return
         if path == '/reloader':
             self.answer(RELOADER)
@@ -286,6 +305,11 @@ check replace_mid n,p,q,b,z,c,z,f,z,h,z "$read1,second script null - 2,second po
 check replace_first p,b,z,c,z,f,z "$read1,first popstate null - 2,third script null - 2,first script one ?one 2"
 check replace_one n,c,z,b,z "$read1,second script null - 2,third script null - 2,first shown null - 2"
 check reload_entries p,r,z,b,z "$read1,first script one ?one 2,first popstate null - 2"
+# A document that reloads itself before it is shown hands its entries on, and one that took those of the page shown
+# (a reload of it) still splits none of them off.
+check early n,z "$read1,early script null - 2,early script early - 2" /first-early
+check early_first z "early script null - 1,early script early - 1" /early
+check early_reload p,ctrl+r,z,b,z "twice script null - 1,twice script one ?one 2,twice script one ?one 2,twice popstate null - 2" /twice
 # A reload a page's script asks for posts again what brought the page, from where it was posted first: the other site's
 # page's POST does not send the Strict cookie the second time either, and the site's own page's does.
 other='posted POST v=1 cookie=- origin=http://127.0.0.1:A referer=http://127.0.0.1:A/'
