@@ -235,6 +235,12 @@ struct paint_gpu {
 	struct wb_vector replay_images;
 	/* What the frame's url() programs cost on the CPU, for the groups it draws there (paint_budget). */
 	struct paint_budget budget;
+	/*
+	 * The url() programs the frame staged last left out because the GPU had no room for their pictures and the CPU no
+	 * budget (a later frame may draw them), and whether the group being staged found no room.
+	 */
+	size_t filters_left;
+	int layer_short;
 	struct wb_vector replay_dirty;
 	int replayed;
 	int vertices_current;
@@ -305,6 +311,7 @@ void paint_gpu_record(struct paint_gpu *gpu, VkCommandBuffer commands, const str
 VkResult paint_gpu_draw(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, layout_unit scroll_y, VkFramebuffer framebuffer, VkExtent2D extent, VkSemaphore wait, VkSemaphore signal, struct paint_video_state *video);
 void paint_gpu_forget_glyphs(struct paint_gpu *gpu);
 void paint_gpu_forget_layers(struct paint_gpu *gpu);
+size_t paint_gpu_filters_left(const struct paint_gpu *gpu);
 void paint_gpu_frame_done(struct paint_gpu *gpu, int submitted);
 
 /* What paint_gpu_frame_done is told when the caller did not say whether the frame was submitted. */

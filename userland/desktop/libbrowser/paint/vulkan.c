@@ -321,6 +321,7 @@ static uint64_t gpu_group_hash(const uint32_t *pixels, size_t count);
 static uint64_t gpu_group_key(const struct paint_list *list, size_t start, size_t end, const struct paint_scroll *scroll, VkExtent2D extent, const struct paint_clip *clip, struct paint_group_picture *place);
 static int gpu_draws_program(void *context, const struct paint_item *group);
 static int gpu_group_held(struct paint_gpu *gpu, const struct img_bitmap *image);
+static int gpu_group_find(struct paint_gpu *gpu, const struct paint_list *list, size_t start, size_t end, const struct paint_scroll *scroll, VkExtent2D extent, const struct paint_clip *clip, struct paint_group_picture *place, uint64_t *key, uint32_t *unread, struct img_bitmap *image);
 static VkResult gpu_commands(struct paint_gpu *gpu);
 static void gpu_prefetch_textures(struct paint_gpu *gpu, const struct paint_list *list, const struct paint_scroll *scroll, VkExtent2D extent);
 static size_t gpu_stage_cover(const struct paint_list *list, const struct paint_scroll *scroll, VkExtent2D extent);
@@ -1283,6 +1284,18 @@ paint_gpu_forget_layers(
 {
 	layer_forget_all(gpu);
 	wb_vector_clear(&gpu->groups);
+}
+
+/*
+ * Tells how many url() programs the frame staged last left out for lack of
+ * room on the GPU and of budget on the CPU: a later drawing of the same frame
+ * may draw them.
+ */
+size_t
+paint_gpu_filters_left(
+	const struct paint_gpu *gpu)
+{
+	return gpu->filters_left;
 }
 
 /*
@@ -3209,6 +3222,8 @@ retry:
 			goto retry;
 
 		/* No picture is to be had (none room, or pictures are off): the group is drawn as it is, or (its filters would be lost) apart.  The frame is not drawn again from its record, as a later frame may have the room. */
+		if (error == ENOMEM)
+			gpu->layer_short = 1;
 		gpu->replay_blocked = 1;
 		gpu_layer_fallback(keep, outcome);
 
@@ -3274,7 +3289,10 @@ retry:
 	 */
 	job.blend = group->blend;
 	if (group->blend > PAINT_BLEND_PLUS_LIGHTER && stager->depth == 0) {
-		if (layer_take_temp(gpu, (uint32_t)(bounds_right - bounds_x), (uint32_t)(bounds_bottom - bounds_y), &job.under) != 0) {
+		error = layer_take_temp(gpu, (uint32_t)(bounds_right - bounds_x), (uint32_t)(bounds_bottom - bounds_y), &job.under);
+		if (error != 0) {
+			if (error == ENOMEM)
+				gpu->layer_short = 1;
 			layer_job_release(&job);
 			layer_give_back(gpu, layer);
 			gpu->replay_blocked = 1;
@@ -3303,6 +3321,8 @@ retry:
 			/* A smaller picture leaves more room for the passes, and its shadow's fits the largest picture. */
 			if ((error == ENOMEM || error == EINVAL) && gpu_layer_smaller(gpu, filtered, limit, &cut, &scale))
 				goto retry;
+			if (error == ENOMEM)
+				gpu->layer_short = 1;
 			gpu_layer_fallback(keep, outcome);
 			return 0;
 		}
@@ -3870,6 +3890,7 @@ gpu_stage(
 	/* The url() programs the CPU will draw are counted in the frame's budget, started anew for each staging, on the frame's own copy of the list. */
 	paint_budget_release(&gpu->budget);
 	paint_budget_init(&gpu->budget);
+	gpu->filters_left = 0U;
 	budgeted = *list;
 	budgeted.budget = &gpu->budget;
 	list = &budgeted;
@@ -3993,6 +4014,7 @@ gpu_stage(
 				end = list->items.count;
 			if (paint_group_shows_layer(list, index, end, level->video))
 				continue;
+			gpu->layer_short = 0;
 			if (!apart) {
 				status = gpu_stage_layer(&stager, index, end, used, item_scroll, &outcome);
 				if (status != 0)
@@ -4014,6 +4036,10 @@ gpu_stage(
 				status = gpu_stage_group(gpu, level, list, text, scroll, index, whole, extent, paint_clips_top(&level->clips), video, &skipped);
 			if (status != 0)
 				goto failed;
+
+			/* A group left without its filter for lack of room on the GPU and budget on the CPU may be drawn by a later frame. */
+			if (gpu->layer_short && gpu->budget.refused > refused)
+				gpu->filters_left += gpu->budget.refused - refused;
 
 			/* In a picture, a group drawn without its filter (no memory to draw it apart, or past the budget) or its blend leaves the pictures around it not to be kept. */
 			if (stager.depth > 0 && (skipped || used->blend != 0 || gpu->budget.refused > refused)) {
@@ -4573,6 +4599,55 @@ gpu_group_held(
 }
 
 /*
+ * Looks for the picture the CPU renderer drew of a group in an earlier frame,
+ * of the key the group has now, that the GPU still holds: 1 with image a
+ * bitmap that stands for it (staging it asks only that it has pixels, at
+ * unread, and reads none of them).  place and key are the group's either way
+ * (a key of 0 names nothing).
+ */
+static int
+gpu_group_find(
+	struct paint_gpu *gpu,
+	const struct paint_list *list,
+	size_t start,
+	size_t end,
+	const struct paint_scroll *scroll,
+	VkExtent2D extent,
+	const struct paint_clip *clip,
+	struct paint_group_picture *place,
+	uint64_t *key,
+	uint32_t *unread,
+	struct img_bitmap *image)
+{
+	const struct paint_gpu_group *known;
+	size_t index;
+	int held;
+
+	memset(place, 0, sizeof(*place));
+	*key = gpu_group_key(list, start, end, scroll, extent, clip, place);
+	for (index = 0; *key != 0U && index < gpu->groups.count; index++) {
+		known = wb_vector_at(&gpu->groups, index);
+
+		/* Another group's picture. */
+		if (known->key != *key ||
+		    known->width != place->width ||
+		    known->height != place->height)
+			continue;
+
+		/* The atlas or the texture it was in may have been given up since. */
+		*unread = 0U;
+		memset(image, 0, sizeof(*image));
+		image->serial = known->serial;
+		image->pixels = unread;
+		image->width = known->width;
+		image->height = known->height;
+		held = gpu_group_held(gpu, image);
+		return held;
+	}
+	return 0;
+}
+
+/*
  * Stages a group drawn apart by the CPU renderer (one of the page that holds a backdrop filter, which works on the
  * pixels drawn before it; a masked group; one whose picture cannot be had) and puts it, on the page or in a
  * picture, as an image over the group's rectangle.  A backdrop item (start is end) is staged the same way: the
@@ -4601,6 +4676,7 @@ gpu_stage_group(
 	struct paint_gpu_group *known;
 	struct paint_gpu_group entry;
 	struct img_bitmap image;
+	size_t refused;
 	layout_unit group_scroll;
 	uint32_t unread;
 	uint64_t key;
@@ -4628,36 +4704,25 @@ gpu_stage_group(
 		paint_budget_count(list, list->budget->counted, start, scroll, (int)extent.width, (int)extent.height, video, NULL, NULL);
 		list->budget->counted = start;
 	}
-	paint_budget_group(list, start, end, scroll, (int)extent.width, (int)extent.height, clip, video);
 
-	/* A picture of the same key that the GPU still holds is staged as it is: its pixels are not drawn or read again. */
-	memset(&place, 0, sizeof(place));
+	/*
+	 * A picture of the same key that the GPU still holds is staged as it is: its pixels are not drawn or read again,
+	 * and its filters cost nothing, so the frame's budget goes to the groups not drawn yet.  Another group is counted;
+	 * one the count refuses has the key of a picture without its filter, which the GPU may hold.  (A blend or a
+	 * backdrop reads what is under it, so its key names nothing.)
+	 */
 	group_scroll = paint_item_scroll(scroll, group);
-	key = gpu_group_key(list, start, end, scroll, extent, clip, &place);
-	for (index = 0; key != 0U && index < gpu->groups.count; index++) {
-		known = wb_vector_at(&gpu->groups, index);
-
-		/* Another group's picture. */
-		if (known->key != key ||
-		    known->width != place.width ||
-		    known->height != place.height)
-			continue;
-
-		/* A bitmap that stands for the picture: staging it asks only that it has pixels, and reads none of them. */
-		unread = 0U;
-		image.serial = known->serial;
-		image.pixels = &unread;
-		image.width = known->width;
-		image.height = known->height;
-
-		/* The atlas or the texture it was in may have been given up since. */
-		held = gpu_group_held(gpu, &image);
-		if (held) {
-			status = gpu_stage_picture(gpu, level, &image, place.x, place.y, group_scroll, extent, clip);
-			wb_stats_add(WB_STAT_GPU_GROUP_US, wb_stats_now_us() - started);
-			return status;
-		}
-		break;
+	held = gpu_group_find(gpu, list, start, end, scroll, extent, clip, &place, &key, &unread, &image);
+	if (!held) {
+		refused = list->budget != NULL ? list->budget->refused : 0U;
+		paint_budget_group(list, start, end, scroll, (int)extent.width, (int)extent.height, clip, video);
+		if (list->budget != NULL && list->budget->refused > refused)
+			held = gpu_group_find(gpu, list, start, end, scroll, extent, clip, &place, &key, &unread, &image);
+	}
+	if (held) {
+		status = gpu_stage_picture(gpu, level, &image, place.x, place.y, group_scroll, extent, clip);
+		wb_stats_add(WB_STAT_GPU_GROUP_US, wb_stats_now_us() - started);
+		return status;
 	}
 
 	/* Otherwise the CPU draws it. */

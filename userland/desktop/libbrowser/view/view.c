@@ -493,6 +493,14 @@ struct browser_view {
 	/* What the drawing of drawn resolved of its frames of other agents (kept with it). */
 	struct paint_drawing drawn_frames;
 	int drawn_frames_set;
+	/*
+	 * The filtered boxes the last drawing on the GPU left out for lack of room (paint_gpu_filters_left), and what it
+	 * drew: the frame, the scroll and the target's size.
+	 */
+	size_t filters_left;
+	uint64_t filters_frame;
+	layout_unit filters_scroll;
+	VkExtent2D filters_extent;
 	/* The picture the CPU drew last of a scene that may be drawn again in part, the scene (held) and the scroll it was drawn at. */
 	struct paint_bitmap cpu_kept;
 	struct paint_scene *cpu_kept_scene;
@@ -780,6 +788,7 @@ static void view_render_counted(struct browser_view *view, const struct view_com
 static void view_gpu_glyphs(struct browser_view *view, const struct text_system *text);
 static int view_turn_list(const struct paint_list *list, float degrees, struct paint_list *copy, const struct paint_list **used);
 static void view_gpu_frame_done(struct browser_view *view);
+static void view_gpu_filters_again(struct browser_view *view, uint64_t frame, layout_unit scroll_y, VkExtent2D extent);
 static void view_trim_page_text(struct browser_view *view);
 static int view_trim_glyphs(struct view_glyph_budget *budget, struct text_system *system, uint32_t page_serial);
 static void view_render_frames(struct browser_view *view, const struct paint_scene *scene, struct paint_drawing *drawing);
@@ -5042,6 +5051,7 @@ browser_view_record(
 	paint_gpu_record(&view->gpu, commands, used, framebuffer, extent);
 	if (used == &turned)
 		wb_vector_release(&turned.items);
+	view_gpu_filters_again(view, view->page->paint_generation, view_drawn_scroll(view), extent);
 
 	/* Succeeded: the caller's commands draw the page. */
 	return 0;
@@ -5593,6 +5603,7 @@ view_render_gpu(
 
 	/* The frame the drawing thread drew last, which its present is for, and the scroll it drew it at. */
 	view_front_drawn(view, commit, scroll.scroll_y, placed > 0 && draw.y_place > commit->place_done ? draw.y_place_us : 0);
+	view_gpu_filters_again(view, commit->serial, scroll.scroll_y, extent);
 
 	/* Succeeded: the caller's commands draw the frame. */
 	return 0;
@@ -10465,6 +10476,48 @@ view_user_scroll(
 	if (view->page == NULL || view_update(view) != 0 || !view_user_scrolls(view))
 		return;
 	view_scroll(view, distance);
+}
+
+/*
+ * Asks for the view to be drawn again when the drawing just recorded left
+ * filtered boxes out for lack of room on the GPU (a later drawing keeps the
+ * ones drawn and draws more): the first time a frame (its number, scroll and
+ * size) is drawn so, and after that only while each drawing of it leaves
+ * fewer, so that the asking ends.
+ */
+static void
+view_gpu_filters_again(
+	struct browser_view *view,
+	uint64_t frame,
+	layout_unit scroll_y,
+	VkExtent2D extent)
+{
+	size_t before;
+	size_t left;
+	int same;
+
+	left = paint_gpu_filters_left(&view->gpu);
+	same = view->filters_frame == frame &&
+	    view->filters_scroll == scroll_y &&
+	    view->filters_extent.width == extent.width &&
+	    view->filters_extent.height == extent.height;
+	before = view->filters_left;
+	view->filters_left = left;
+	view->filters_frame = frame;
+	view->filters_scroll = scroll_y;
+	view->filters_extent = extent;
+	if (left == 0U)
+		return;
+
+	/* The same frame again, leaving no fewer: another drawing would leave as many. */
+	if (same && before != 0U && left >= before)
+		return;
+
+	/* The drawing thread of a view of its own threads draws the frame again; else the caller is asked to. */
+	if (view->front != NULL)
+		view_front_wake_drawing(view->front);
+	else
+		view_redraw(view);
 }
 
 /* Asks the caller to draw the view again. */

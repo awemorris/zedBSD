@@ -6,8 +6,8 @@
 # lists of functions and urls, the color spaces, a replaced box, a frame, a
 # nested filter, a repeated drawing, a view transition's old image, two boxes of
 # one filter at different places, a huge scale, the CPU's budget of a frame and
-# the pipelines made only when a program needs them, a screen of shadowed boxes
-# and the passes that share pictures.  The
+# the pipelines made only when a program needs them, a screen of shadowed boxes,
+# the passes that share pictures and boxes filled over several frames.  The
 # GPU renderer draws the filters itself (no group drawn apart), and every
 # primitive looks as the CPU renderer draws it (a few pixels may differ by
 # the eight bits of the pictures between the GPU's passes).
@@ -600,6 +600,41 @@ for index in range(count):
         print('share: cell %d is blank' % index)
         wrong += 1
 sys.exit(1 if wrong else 0)
+PY
+
+# A screen of boxes whose filters are of more passes than one frame takes: the next frames give the rest their
+# filters (keeping the ones drawn), none loses its own, and once all have theirs the frames are the same.
+/usr/bin/python3 -I - "$work" <<'PY' || status=1
+import sys
+steps = ''.join('<feOffset dx="1" dy="0"/>' for step in range(28))
+page = ('<!DOCTYPE html>\n<meta charset="utf-8">\n<style>body { margin: 0; background: #fff; overflow: hidden; } '
+        '.f { position: absolute; width: 248px; height: 240px; background: #c22; filter: url(#f); } '
+        '.f i { display: block; height: 30px; margin: 20px; }</style>\n'
+        '<svg width="0" height="0" style="position:absolute"><filter id="f">%s</filter></svg>\n') % steps
+page += ''.join('<div class="f" style="left:%dpx;top:%dpx"><i style="background:rgb(%d,%d,%d)"></i></div>\n'
+                % (20 + 288 * (i % 10), 20 + 280 * (i // 10), (i * 67) % 256, (i * 131) % 256, (i * 29) % 256) for i in range(60))
+open(sys.argv[1] + '/long.html', 'w').write(page)
+PY
+for frames in 1 2 3 4; do
+	timeout 120 "$browser" --render-gpu --render-frames=$frames --output="$work/long-$frames.ppm" --width=2880 --height=1800 "$work/long.html" > "$work/long-$frames.log" 2>&1 ||
+		{ echo "FAIL long $frames (no picture)"; status=1; }
+done
+/usr/bin/python3 -I - "$work" <<'PY' || { echo "FAIL long"; status=1; }
+import sys
+from PIL import Image, ImageChops
+pictures = [Image.open('%s/long-%d.ppm' % (sys.argv[1], frames)).convert('RGB') for frames in range(1, 5)]
+counts = []
+for picture in pictures:
+    # A filtered box is moved 28 pixels to the right: its left edge is white, and the box goes past its right edge.
+    filtered = 0
+    for i in range(60):
+        x, y = 20 + 288 * (i % 10), 20 + 280 * (i // 10)
+        if picture.getpixel((x + 10, y + 100)) == (255, 255, 255) and picture.getpixel((x + 258, y + 100)) == (204, 34, 34):
+            filtered += 1
+    counts.append(filtered)
+print('long filters: %s boxes filtered at the frames 1 to 4' % counts)
+same = ImageChops.difference(pictures[2], pictures[3]).getbbox() is None
+sys.exit(0 if counts == sorted(counts) and counts[0] < 60 and counts[2] == 60 and same else 1)
 PY
 
 if [ $status -eq 0 ]; then echo "$name: PASS"; else echo "$name: FAIL"; fi
