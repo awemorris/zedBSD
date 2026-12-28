@@ -1990,6 +1990,7 @@ vm_heap_visit_value(
  * replaced one), a value (VALUE), and a value marked as a word (WORD).  In the
  * programs of the test of moving (VM_GC_TEST_STACK) it is a visit instead, so
  * that a pin does not hide who else kept the cell's old address.
+ * A field that is NULL refers to nothing.
  */
 #if VM_GC_TEST_STACK
 #define VM_HEAP_TRACE_FIELD(heap, field)	VM_HEAP_VISIT_FIELD(heap, field)
@@ -1998,7 +1999,9 @@ vm_heap_visit_value(
 #else
 #define VM_HEAP_TRACE_FIELD(heap, field)					\
 	do {									\
-		struct vm_cell *vm_traced_ = vm_value_as_cell(vm_value_newest(vm_value_cell(field)));	\
+		struct vm_cell *vm_traced_ = (struct vm_cell *)(void *)(field);	\
+		if (vm_traced_ != NULL)						\
+			vm_traced_ = vm_value_as_cell(vm_value_newest(vm_value_cell(vm_traced_)));	\
 		vm_heap_mark((heap), vm_traced_);				\
 		if (vm_traced_ != (struct vm_cell *)(void *)(field))		\
 			(field) = (void *)vm_traced_;				\
