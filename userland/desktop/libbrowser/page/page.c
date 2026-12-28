@@ -278,6 +278,7 @@ static void page_child_motions_clock(struct page *page, struct bind_motions *sta
 static void page_child_motion_scope(struct bind_motions *state, struct css_engine *engine, const struct layout_tree *layout, int *none, struct page_motion_scope *scope);
 static void page_child_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
 static int page_child_motion_was_shown(void *context, const struct dom_element *element);
+static int page_motion_none_shown(void *context, const struct dom_element *element);
 static void page_transitions_drop_tree(struct dom_node *root, unsigned depth, uint32_t unloaded);
 static int page_control_validity(void *context, struct dom_element *element);
 static const char *page_styles_refusal(const struct page *page);
@@ -7192,6 +7193,58 @@ page_child_motion_was_shown(
 	if (engine == NULL)
 		return element->transition_box_pass == pass.number;
 	return page_motion_shown(&pass, element);
+}
+
+/*
+ * Starts and stops the animation and transition events for the elements a frame's layout shows animated, and starts the
+ * clocks of the ones made since (page_animations_sync for a frame's document).
+ */
+void
+page_child_animations_sync(
+	struct bind_motions *state,
+	struct css_engine *engine,
+	const struct layout_tree *layout)
+{
+	struct page_motion_scope scope;
+	int none;
+
+	page_child_motion_scope(state, engine, layout, &none, &scope);
+	page_animations_sync(&scope);
+	css_motions_start_pending(state->motions);
+}
+
+/* Ends the animations and transitions of a frame that is not shown (display: none, or below one that is), and tells their events. */
+void
+page_child_animations_hidden(
+	struct bind_motions *state)
+{
+	struct bind_window *window;
+
+	/* Nothing of it is shown: every record goes. */
+	window = state->window;
+	state->syncing = 1;
+	state->cancels = css_motions_cancels(state->motions);
+	css_motions_forget_unshown(state->motions, page_motion_none_shown, NULL);
+
+	/* The events of the ones that went, as a layout showing none of them tells them. */
+	bind_animation_sync(window, 0, NULL, NULL, 0.0, 0.0, 0.0);
+	bind_animation_sync(window, 2, NULL, NULL, 0.0, 0.0, 0.0);
+	if (bind_transition_enabled(window)) {
+		(void)bind_transition_begin(window);
+		bind_transition_end(window);
+	}
+	state->syncing = 0;
+}
+
+/* The shown test of a frame that shows nothing (css_motions_forget_unshown). */
+static int
+page_motion_none_shown(
+	void *context,
+	const struct dom_element *element)
+{
+	UNUSED_PARAMETER(context);
+	UNUSED_PARAMETER(element);
+	return 0;
 }
 
 /*

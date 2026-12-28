@@ -1701,6 +1701,13 @@ timer_run_frame(
 		bind_unit_end(unit);
 	}
 
+	/* A frame's window tells the events of its transitions and animations as its layout shows them now. */
+	if (!window->detached && window->context_depth != 0 && window->host.child_rendering != NULL) {
+		unit = bind_unit_begin(window, 0);
+		window->host.child_rendering(window->host.context, window);
+		bind_unit_end(unit);
+	}
+
 	/* Then the observers, in a unit of work of their own. */
 	if (status == 0 && !window->detached) {
 		unit = bind_unit_begin(window, 0);

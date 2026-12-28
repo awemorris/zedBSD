@@ -1320,6 +1320,9 @@ style_context_compute_once(
 	if (error != 0)
 		return error;
 
+	/* A change the computation found has its events told by the next rendering update. */
+	bind_window_motions_wake(window);
+
 	/* Succeeded: style pointers remain backed by the Window's current engine. */
 	return 0;
 }

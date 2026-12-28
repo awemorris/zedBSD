@@ -2062,6 +2062,7 @@ page_start_scripts(
 	host.zero_refresh = page_zero_refresh;
 	host.child_scroll_to = page_child_scroll_to;
 	host.child_motions = page_child_motions;
+	host.child_rendering = page_child_rendering;
 	host.child_animation_tick = page_child_animation_tick;
 	host.child_animation_catch_up = page_child_animation_catch_up;
 	host.child_node_removed = page_child_node_removed;

@@ -2746,6 +2746,78 @@ page_scroll_clamp(
 }
 
 /*
+ * Tells the events of the transitions and animations of a frame's document after a rendering update of its window, as the
+ * frame shows it now (bind_host.child_rendering): those of a shown frame from its layout, those of one not shown end.
+ */
+void
+page_child_rendering(
+	void *context,
+	struct bind_window *window)
+{
+	struct page *page;
+	struct dom_document *document;
+	struct css_engine *engine;
+	struct bind_style_context *styles;
+	struct bind_motions *state;
+	struct geometry_child_lease lease;
+	struct bind_box box;
+	struct vm_cell *root;
+	double zoom;
+	int width;
+	int height;
+	int shown;
+	int status;
+
+	/* A window with a table and a cascade, after the page's own layout (which sizes the frame). */
+	page = context;
+	document = bind_window_child_document(window);
+	if (window->motions_state == NULL || document == NULL || !geometry_layout(page))
+		return;
+	status = bind_window_child_styles(window, &engine, &width, &height);
+	if (status != 0 || engine == NULL || bind_window_child_document(window) != document)
+		return;
+
+	/* The table stays while it is used, even when the window lets it go meanwhile. */
+	state = bind_window_motions_hold(window);
+	if (state == NULL)
+		return;
+
+	/* A frame of no box (display: none, or below one) shows nothing of its document. */
+	shown = window->frame != NULL && page_node_box(page, &window->frame->node, &box);
+	if (!shown) {
+		page_child_animations_hidden(state);
+		bind_window_motions_let_go(state);
+		return;
+	}
+
+	/* The document laid out in the pixels of its zoom, at a viewport of no width or height too. */
+	zoom = (double)css_engine_base_zoom(engine);
+	if (width < 0 || height < 0 || !geometry_child_size(window, zoom, &width, &height)) {
+		bind_window_motions_let_go(state);
+		return;
+	}
+	root = &document->node.cell;
+	status = vm_heap_add_root(page->heap, &root);
+	if (status != 0) {
+		bind_window_motions_let_go(state);
+		return;
+	}
+
+	/* The events of what the layout shows. */
+	styles = bind_window_child_styles_hold(window, engine);
+	if (styles != NULL) {
+		status = geometry_child_lend(page, document, engine, width, height, zoom, &lease);
+		if (status == 0) {
+			page_child_animations_sync(state, engine, lease.tree);
+			geometry_child_return(page, &lease);
+		}
+		bind_window_child_styles_discard(styles);
+	}
+	vm_heap_remove_root(page->heap, &root);
+	bind_window_motions_let_go(state);
+}
+
+/*
  * Gives a frame's cascade the sizes of its document's query containers, from a
  * layout of it as it is now (one kept of it serves), and retires the styles
  * made with other sizes (bind_host.child_containers_sync).  A frame of no
@@ -4059,9 +4131,11 @@ page_child_tree_make(
 	if (status != 0)
 		return status;
 
-	/* The styles the engine's changed from are of no use once a layout shows the new ones. */
-	if (document->view != NULL)
+	/* The styles the engine's changed from are of no use once a layout shows the new ones, and what changed is told next frame. */
+	if (document->view != NULL) {
 		bind_window_child_styles_settle(document->view, engine);
+		bind_window_motions_wake(document->view);
+	}
 
 	/* Succeeded: the caller has the reference. */
 	return 0;
