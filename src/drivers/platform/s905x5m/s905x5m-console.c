@@ -206,8 +206,8 @@ map_screen(
 }
 
 /*
- * Writes one byte to the UART, a carriage return before a newline; a byte
- * the transmitter never takes is dropped.
+ * Writes one byte to the UART as it is (the console has added whatever
+ * carriage return it needs); a byte the transmitter never takes is dropped.
  */
 static void
 serial_write(
@@ -219,10 +219,6 @@ serial_write(
 	/* Nothing to write without the serial console's port. */
 	if (uart_registers == NULL)
 		return;
-
-	/* A terminal needs the carriage return to start the next line at its left. */
-	if (character == '\n')
-		serial_write('\r');
 
 	/* Waits for room in the transmit FIFO. */
 	for (spins = 0; spins < S905X5M_UART_SPIN_LIMIT; spins++) {

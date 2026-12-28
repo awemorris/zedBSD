@@ -72,6 +72,15 @@
 static int serial_ready;
 static int serial_input_ready;
 
+/*
+ * The last byte sent on the port, or 0 before any: the kernel's own newline
+ * gets a carriage return only when this is not one already.  The console's
+ * text lock serializes the writers that keep it; the paths that write
+ * without the lock (a fault inside the console, a panic) may leave it stale
+ * by one byte.
+ */
+static int serial_previous;
+
 /* Supports the serial out operation. */
 static void
 serial_out(
@@ -240,18 +249,27 @@ void
 drv_pcat_serial_mirror(
 	int character)
 {
-	static int previous;
-
 	/*
-	 * A terminal needs a carriage return before a line feed.  The console
-	 * discipline already sends one for terminal output, so it is only
-	 * supplied here when the stream did not carry it -- the kernel log
-	 * writes bare line feeds.
+	 * A terminal needs a carriage return before a line feed.  The kernel
+	 * log writes bare line feeds, so one is supplied here unless the
+	 * stream already carried it.
 	 */
-	if (character == '\n' && previous != '\r')
+	if (character == '\n' && serial_previous != '\r')
 		serial_put((uint8_t)'\r');
 	serial_put((uint8_t)character);
-	previous = character;
+	serial_previous = character;
+}
+
+/*
+ * Sends one byte of terminal output on the serial port as it is.
+ */
+void
+drv_pcat_serial_mirror_as_is(
+	int byte)
+{
+	/* The terminal's output processing has applied: nothing is added. */
+	serial_put((uint8_t)byte);
+	serial_previous = byte;
 }
 
 #else
@@ -264,6 +282,16 @@ drv_pcat_serial_mirror(
 	int character)
 {
 	(void)character;
+}
+
+/*
+ * Sends one byte of terminal output on the serial port as it is.
+ */
+void
+drv_pcat_serial_mirror_as_is(
+	int byte)
+{
+	(void)byte;
 }
 
 /*

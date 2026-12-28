@@ -37,9 +37,21 @@ terminal that understands them.
 A carriage return that arrives is changed to a newline, and the delete byte
 (0x7f) is changed to backspace, because the line discipline expects a newline
 for the end of a line and a backspace for erasing.
-On output a newline is sent as a carriage return and a newline; on the x86
-platforms the carriage return is added only when the stream does not already
-carry one.
+What a program writes to the console reaches the line byte for byte as the
+output flags of
+.BR tty (4)
+leave it.
+With
+.B onlcr
+set, as it is by default, a newline is sent as a carriage return and a
+newline; with
+.B onlcr
+or
+.B opost
+cleared, no carriage return is added.
+A newline of the kernel's own log messages is sent as a carriage return and a
+newline; on the x86 platforms the carriage return is added only when the byte
+sent before it is not one.
 .PP
 Every wait for the transmitter is bounded.
 A byte that the transmitter does not take in time is dropped, so a line with

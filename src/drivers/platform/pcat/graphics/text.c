@@ -189,6 +189,9 @@ static void draw_cell_locked(unsigned row, unsigned column, int cursor);
 static void redraw_locked(void);
 static void scroll_locked(void);
 static void putc_locked(int character);
+static void screen_putc_locked(int character);
+static int text_line_write(const char *bytes, size_t length);
+static void text_draw(int character);
 static void text_putc_fatal(int character);
 static int text_try_lock(int character);
 static int text_putc_try(int character);
@@ -485,22 +488,35 @@ scroll_locked(
 }
 
 /*
- * Writes one character at the cursor, advancing and scrolling as needed.
+ * Writes one character on the serial line and at the cursor, advancing and
+ * scrolling as needed.
  */
 static void
 putc_locked(
 	int character)
 {
-	unsigned index;
-	unsigned row;
-	unsigned column;
-
 	/*
 	 * The mirror runs before the readiness test: a host reading the serial
 	 * line should see the same stream whether or not a framebuffer was
 	 * published, and it does not touch the cell array.
 	 */
 	drv_pcat_serial_mirror(character);
+
+	/* Draws the character, and keeps the cells following it. */
+	screen_putc_locked(character);
+}
+
+/*
+ * Writes one character at the cursor of the grid, advancing and scrolling
+ * as needed.
+ */
+static void
+screen_putc_locked(
+	int character)
+{
+	unsigned index;
+	unsigned row;
+	unsigned column;
 
 	/* Ignores output before the framebuffer is published (an ended console keeps its cells). */
 	if (!cells_live_locked())
@@ -580,7 +596,9 @@ static const struct kern_text_ops pcat_text_ops = {
 	.putc_try = text_putc_try,
 	.progress = drv_pcat_text_progress,
 	.end = drv_pcat_text_end,
-	.restart = drv_pcat_text_restart
+	.restart = drv_pcat_text_restart,
+	.line_write = text_line_write,
+	.draw = text_draw
 };
 
 /*
@@ -833,6 +851,50 @@ drv_pcat_text_putc(
 	/* A finished line is pushed out of the write-combining buffers. */
 	if (character == '\n')
 		kern_io_write_barrier();
+	spin_unlock_irqrestore(&text_lock, irq);
+}
+
+/*
+ * Sends terminal output on the serial port as it is, and reports 0: the
+ * screen still has to be drawn.
+ */
+static int
+text_line_write(
+	const char *bytes,
+	size_t length)
+{
+	unsigned long irq;
+	size_t index;
+
+	/* Sends each byte under the lock, which also keeps the mirror's last byte. */
+	for (index = 0; index < length; index++) {
+		irq = spin_lock_irqsave(&text_lock);
+
+		drv_pcat_serial_mirror_as_is((unsigned char)bytes[index]);
+
+		spin_unlock_irqrestore(&text_lock, irq);
+	}
+
+	/* Succeeded: the port has the bytes, and the screen is drawn by text_draw(). */
+	return 0;
+}
+
+/* Draws one character of terminal output, leaving the serial port to text_line_write(). */
+static void
+text_draw(
+	int character)
+{
+	unsigned long irq;
+
+	/* Serializes the drawing with every other text operation. */
+	irq = spin_lock_irqsave(&text_lock);
+
+	screen_putc_locked(character);
+
+	/* A finished line is pushed out of the write-combining buffers. */
+	if (character == '\n')
+		kern_io_write_barrier();
+
 	spin_unlock_irqrestore(&text_lock, irq);
 }
 

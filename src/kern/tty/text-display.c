@@ -167,6 +167,56 @@ kern_text_putc(
 }
 
 /*
+ * Sends terminal output on the console's serial line as it is, and reports
+ * whether the line is the whole console.
+ */
+int
+kern_text_line_write(
+	const char *bytes,
+	size_t length)
+{
+	const struct kern_text_ops *table;
+	int line_only;
+
+	/* A console with no display, or a backend without a line of its own, draws everything itself. */
+	table = ops();
+	if (table == NULL || table->line_write == NULL)
+		return 0;
+
+	/* The backend sends the bytes and says whether there is a screen left to draw. */
+	line_only = table->line_write(bytes, length);
+
+	/* Reports whether the line is the whole console. */
+	return line_only;
+}
+
+/*
+ * Draws one character of terminal output, leaving the serial line to
+ * kern_text_line_write().
+ */
+void
+kern_text_draw(
+	int character)
+{
+	const struct kern_text_ops *table;
+
+	/* Discards output until a display is published. */
+	table = ops();
+	if (table == NULL)
+		return;
+
+	/* A backend without a line of its own draws with the ordinary character path. */
+	if (table->draw != NULL) {
+		table->draw(character);
+	} else {
+		table->putc(character);
+	}
+
+	/* Publishes the drawn character to snapshot consumers. */
+	text_changed();
+}
+
+/*
  * Draws one character of the kernel's own on the console.
  *
  * This is the routine the log draws with (kern_log_console_publish()): it

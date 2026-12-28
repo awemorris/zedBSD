@@ -280,8 +280,8 @@ map_screen(
 }
 
 /*
- * Writes one byte to the UART, a carriage return before a newline; a byte
- * the transmitter never takes is dropped.
+ * Writes one byte to the UART as it is (the console has added whatever
+ * carriage return it needs); a byte the transmitter never takes is dropped.
  *
  * Interrupts stay off and the other processors are kept out for a bounded
  * time, and the function never sleeps, so it may be used from an interrupt
@@ -310,11 +310,7 @@ serial_write(
 	 */
 	owned = uart_output_lock_take(&rpi_uart.output_lock, &rpi_fatal_lockless);
 
-	/* A terminal needs the carriage return to start the next line at its left. */
-	if (character == '\n')
-		serial_write_byte('\r');
-
-	/* The character itself. */
+	/* The byte itself; the console has added whatever carriage return it needs. */
 	serial_write_byte(character);
 
 	/* Lets the other processors write. */

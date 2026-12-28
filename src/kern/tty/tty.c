@@ -4193,7 +4193,7 @@ tty_console_columns(void)
 }
 
 /*
- * Writes a bounded byte run through the console character path.
+ * Draws a bounded byte run on the console's screen.
  */
 static void
 tty_console_puts(
@@ -4202,9 +4202,9 @@ tty_console_puts(
 {
 	unsigned index;
 
-	/* Emits every byte in order. */
+	/* Draws every byte in order; the serial line already has them. */
 	for (index = 0; index < length; index++)
-		kern_text_putc((unsigned char)bytes[index]);
+		kern_text_draw((unsigned char)bytes[index]);
 }
 
 /*
@@ -4389,7 +4389,7 @@ tty_console_attributed_byte(
 	 * rewritten alone in its cell, so it goes through without an attribute.
 	 */
 	if ((unsigned char)byte < 0x20U || (unsigned char)byte > 0x7eU) {
-		kern_text_putc((unsigned char)byte);
+		kern_text_draw((unsigned char)byte);
 		return;
 	}
 
@@ -4401,12 +4401,8 @@ tty_console_attributed_byte(
 	kern_text_get_size(&columns, &rows);
 	kern_text_get_cursor(&before_row, &before_column, &shown);
 
-	/*
-	 * Writes the byte through the character path, which wraps and
-	 * scrolls, and which mirrors the byte to a serial line on a board
-	 * that has one.
-	 */
-	kern_text_putc((unsigned char)byte);
+	/* Draws the byte through the character path, which wraps and scrolls. */
+	kern_text_draw((unsigned char)byte);
 
 	/*
 	 * A byte in the last column wraps the cursor to the next row.  On the
@@ -4452,7 +4448,11 @@ tty_render_is_text(
 	return 1;
 }
 
-/* Renders bytes on the HAL console, reading escape sequences across calls. */
+/*
+ * Renders bytes of terminal output on the console: the serial line takes
+ * them as they are, and a console with a screen also reads the escape
+ * sequences, across calls, and draws.
+ */
 static void
 tty_render(
 	unsigned vt,
@@ -4465,10 +4465,20 @@ tty_render(
 	size_t index;
 	size_t start;
 	int is_text;
+	int line_only;
 	char byte;
 
 	/* Ignores an empty write. */
 	if (length == 0)
+		return;
+
+	/*
+	 * Sends the bytes on the serial line as they are, escape sequences
+	 * included, for the terminal at the other end to read.  A console that
+	 * is the line alone is then done; its escape reader is never fed.
+	 */
+	line_only = kern_text_line_write(bytes, length);
+	if (line_only)
 		return;
 
 	/* Reads text runs and escape sequences in order. */
