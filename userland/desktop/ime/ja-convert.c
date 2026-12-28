@@ -505,6 +505,7 @@ ja_convert_candidates(
 	size_t first_length;
 	size_t target_pos;
 	size_t before;
+	size_t kept;
 	size_t i;
 	bool promote_dict;
 	bool kana_copy;
@@ -598,6 +599,31 @@ ja_convert_candidates(
 	if (limit == 1U && segment->candidate_count != 0U) {
 		segment->candidate_count = 1U;
 		return;
+	}
+
+	/* Defers unknown-word kana fallbacks emitted by the lattice behind dictionary and user entries. */
+	if (segment->candidate_count > 1U) {
+		/* Compacts the kept lattice entries after candidate 0. */
+		kept = 1U;
+		for (i = 1U; i < segment->candidate_count; i++) {
+			candidate = segment->candidates[i];
+			candidate_length = strlen(candidate);
+			kana_copy = false;
+			if (!segment->words[i].content_known)
+				kana_copy = convert_is_kana_copy(text, segment->start, segment->end, candidate, candidate_length);
+			if (kana_copy)
+				continue;
+
+			/* Moves the entry down when an earlier fallback was skipped. */
+			if (kept != i) {
+				memcpy(segment->candidates[kept], segment->candidates[i], sizeof(segment->candidates[kept]));
+				segment->words[kept] = segment->words[i];
+			}
+
+			kept++;
+		}
+
+		segment->candidate_count = kept;
 	}
 
 	/* Looks up the span's reading in the existing user dictionary by key. */
