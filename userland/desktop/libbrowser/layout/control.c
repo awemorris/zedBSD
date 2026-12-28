@@ -2267,6 +2267,7 @@ layout_text_lines_begin(
 	lines->anywhere = lines->break_all || style->word_break == CSS_WORD_BREAK_BREAK_WORD ||
 	    style->overflow_wrap != CSS_OVERFLOW_WRAP_NORMAL || style->line_break == CSS_LINE_BREAK_ANYWHERE;
 	lines->next = 0;
+	lines->hard = 0;
 	lines->done = 0;
 }
 
@@ -2307,11 +2308,15 @@ layout_text_lines_next(
 	if (lines->done)
 		return 0;
 
-	/* The line runs at most to the next line feed. */
+	/* The line runs at most to the next line feed, which the lines wrapped before this one have found already. */
 	start = lines->next;
-	hard = start;
-	while (hard < lines->length && lines->units[hard] != 0x0aU)
-		hard++;
+	hard = lines->hard;
+	if (start == 0 || start > hard) {
+		hard = start;
+		while (hard < lines->length && lines->units[hard] != 0x0aU)
+			hard++;
+		lines->hard = hard;
+	}
 	line->start = start;
 	line->end = hard;
 	line->soft = 0;
