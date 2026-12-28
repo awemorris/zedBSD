@@ -127,6 +127,7 @@ ja_undo_begin(
 		kept->reading = segment->reading;
 		kept->unchosen = segment->unchosen;
 		kept->chosen = segment->chosen;
+		kept->resized = segment->resized;
 		kept->shown_at = record->shown_length;
 		kept->shown_length = length;
 
@@ -447,53 +448,67 @@ undo_unlearn(
 	const struct ja_undo_record *record)
 {
 	const struct ja_undo_segment *kept;
+	const char *left_clause;
 	char reading[JA_SEGMENT_TEXT_MAX];
 	char word[IME_CANDIDATE_MAX];
-	char left_key[IME_CANDIDATE_MAX];
+	char clause_key[IME_CANDIDATE_MAX];
 	size_t length;
-	size_t left_key_length;
+	size_t clause_key_length;
 	size_t i;
 	size_t j;
+	bool has_key;
 
 	/* The newest teaching is taken back first. */
 	for (i = record->segment_count; i > 0U; i--) {
 		kept = &record->segments[i - 1U];
 
-		/* Table-mode choices are unlearned from chosen_words in reverse order: reading alone, then left-keyed. */
+		/* Table-mode choices are unlearned from chosen_words in reverse order: reading alone, then clause key. */
 		if (kept->learned_chosen) {
 			if (!kept->change.learned && !kept->left_change.learned)
 				continue;
 
-			/* Rebuilds the content reading and content word written at commit time. */
-			length = 0;
-			for (j = 0; j < (size_t)kept->content_units && kept->start + j < kept->end; j++)
-				length += ja_utf8_encode(record->units[kept->start + j].code, reading + length);
+			/* Takes back the reading-only key first using the recorded content slice. */
+			if (kept->change.learned &&
+			    (size_t)kept->content_bytes != 0U &&
+			    (size_t)kept->content_bytes <= kept->shown_length &&
+			    (size_t)kept->content_bytes < sizeof(word)) {
+				length = 0;
+				for (j = 0; j < (size_t)kept->content_units && kept->start + j < kept->end; j++)
+					length += ja_utf8_encode(record->units[kept->start + j].code, reading + length);
 
-			if ((size_t)kept->content_bytes == 0U ||
-			    (size_t)kept->content_bytes > kept->shown_length ||
-			    (size_t)kept->content_bytes >= sizeof(word))
-				continue;
-
-			memcpy(word, record->shown + kept->shown_at, (size_t)kept->content_bytes);
-			word[kept->content_bytes] = '\0';
-
-			/* Takes back the reading-only key first. */
-			if (kept->change.learned) {
+				memcpy(word, record->shown + kept->shown_at, (size_t)kept->content_bytes);
+				word[kept->content_bytes] = '\0';
 				ja_user_unlearn(&core->chosen_words, reading, length, word, &kept->change);
 				core->user_unsaved = true;
 			}
 
-			/* Takes back the left-context key second. */
+			/* Takes back the clause key second using the saved left clause, full reading, and tail. */
 			if (kept->left_change.learned &&
 			    kept->left_length != 0U &&
-			    (size_t)kept->left_at + (size_t)kept->left_length <= sizeof(record->left_texts) &&
-			    (size_t)kept->left_length + 1U + length < sizeof(left_key)) {
-				memcpy(left_key, record->left_texts + kept->left_at, kept->left_length);
-				left_key[kept->left_length] = '\t';
-				memcpy(left_key + kept->left_length + 1U, reading, length);
-				left_key_length = (size_t)kept->left_length + 1U + length;
-				ja_user_unlearn(&core->chosen_words, left_key, left_key_length, word, &kept->left_change);
-				core->user_unsaved = true;
+			    (size_t)kept->left_at + (size_t)kept->left_length < sizeof(record->left_texts)) {
+				length = 0;
+				for (j = kept->start; j < kept->end; j++)
+					length += ja_utf8_encode(record->units[j].code, reading + length);
+
+				left_clause = record->left_texts + kept->left_at;
+				if (kept->left_length == 1U && left_clause[0] == '^')
+					left_clause = NULL;
+
+				has_key = ja_convert_clause_key(left_clause,
+								reading,
+								length,
+								kept->resized,
+								kept->key_tail,
+								clause_key,
+								&clause_key_length);
+				if (has_key) {
+					ja_user_unlearn(&core->chosen_words,
+							clause_key,
+							clause_key_length,
+							record->shown + kept->shown_at,
+							&kept->left_change);
+					core->user_unsaved = true;
+				}
 			}
 
 			continue;
@@ -680,11 +695,12 @@ undo_show(
 	bool added;
 	bool same;
 
-	/* How it was shown and whether the user had chosen it. */
+	/* How it was shown and whether the user had chosen or resized it. */
 	segment->form = kept->form;
 	segment->form_count = kept->form_count;
 	segment->unchosen = kept->unchosen;
 	segment->chosen = kept->chosen;
+	segment->resized = kept->resized;
 	segment->reading = kept->reading;
 
 	/* The characters typed show themselves. */
