@@ -1211,18 +1211,20 @@
         listAdd(list, [urlOf(e), e.key, e.id, states ? e.classic : null, states ? e.navState : null, e.scrollMode === 'manual', e.noRef,
           e.rewritten, e.scroll, e.atTarget === true]);
       }
-      return [current - lo, list];
+      return [current - lo, list, lo];
     }
     // Makes this document's entries those the document it is loaded in place of handed over (h is what giveHistory() gave,
-    // read into this window before any of its scripts ran; null: none).  All of them are of this document now, so that a
+    // read into this window before any of its scripts ran; null: none).  at is the entry among them this document is at
+    // (negative: the one handed over as current).  All of them are of this document now, so that a
     // step among them fires popstate and loads nothing.  type is the activation's navigation type: a reload's activation
     // comes from the current entry itself, a traversal's from no entry it knows.  When whole is false, only the scroll
     // restoration mode of the current entry is taken, and the document's entries and activation stay its own.
-    function takeHistory(h, type, whole) {
-      var made = [], i, r, e;
+    function takeHistory(h, type, whole, at) {
+      var made = [], i, r, e, k;
       if (framed) return;
+      k = h === null ? 0 : at >= 0 && at < h[1].length ? at : h[0];
       if (!whole) {
-        if (h !== null && h[1][h[0]][5]) entries[current].scrollMode = 'manual';
+        if (h !== null && h[1][k][5]) entries[current].scrollMode = 'manual';
         return;
       }
       if (h !== null) {
@@ -1240,7 +1242,7 @@
         }
         // All are made before any takes the place of the document's own, whose current one follows its URL.
         entries = made;
-        current = h[0];
+        current = k;
         e = entries[current];
         e.url = null;
         classicState = e.classic ? deserialize(e.classic) : null;
@@ -1256,9 +1258,9 @@
     // shown again from the program's history at its entry of that number, (6) in one left for a new step of it, (7) for
     // the number of its entries up to the current one, (8) for whether its current entry restores the scroll by hand
     // (scrollRestoration 'manual'), (9, states) for what a document loaded in this one's place is handed, (10, handed,
-    // traversed, whole) in that document, to take it (traversed: it is a step of the history gone to, not a reload; whole
-    // false: only its scroll restoration mode).
-    native.setJointHook(function (op, a, b, c) {
+    // traversed, whole, at) in that document, to take it (traversed: it is a step of the history gone to, not a reload;
+    // whole false: only its scroll restoration mode; at: the entry among those handed it is at, or -1).
+    native.setJointHook(function (op, a, b, c, d) {
       var e;
       if (op === 3) {
         adoptRemote();
@@ -1286,7 +1288,7 @@
       if (op === 8) return entries[current].scrollMode === 'manual';
       if (op === 9) return giveHistory(a === true);
       if (op === 10) {
-        takeHistory(a, b === true ? 'traverse' : 'reload', c === true);
+        takeHistory(a, b === true ? 'traverse' : 'reload', c === true, d);
         return;
       }
       e = findHandle(a);
