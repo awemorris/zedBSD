@@ -49,13 +49,13 @@ static void recon_prepare_intra8x8(struct h264sw_slice_ctx *ctx, struct h264sw_m
 static void recon_prepare_intra16x16(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job);
 static void recon_prepare_nonzero(struct h264sw_mb *mb, const struct h264sw_mb_job *job);
 static int recon_prepare_inter(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job);
-static int recon_prepare_refs(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job);
+static int recon_prepare_refs(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job, int known_uniform);
 static int recon_prepare_quadrant(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job, unsigned quadrant, unsigned blocks);
 static int recon_check_ref(struct h264sw_slice_ctx *ctx, unsigned list, int ref_idx);
-static int recon_motion(struct h264sw_slice_ctx *ctx);
+static int recon_motion(struct h264sw_slice_ctx *ctx, int *uniform);
 static int recon_motion_pskip(struct h264sw_slice_ctx *ctx);
-static int recon_motion_direct(struct h264sw_slice_ctx *ctx);
-static int recon_motion_parts(struct h264sw_slice_ctx *ctx);
+static int recon_motion_direct(struct h264sw_slice_ctx *ctx, int *uniform);
+static int recon_motion_parts(struct h264sw_slice_ctx *ctx, int *uniform);
 static int recon_motion_sub(struct h264sw_slice_ctx *ctx);
 static int recon_partition(struct h264sw_slice_ctx *ctx, unsigned pred, unsigned part, unsigned sub, unsigned x, unsigned y, unsigned width, unsigned height);
 static int recon_vector(struct h264sw_slice_ctx *ctx, unsigned list, int ref_idx, const int16_t *mvd, unsigned x, unsigned y, unsigned width, unsigned height);
@@ -440,15 +440,16 @@ recon_prepare_inter(
 	struct h264sw_slice_ctx *ctx,
 	struct h264sw_mb_job *job)
 {
+	int uniform;
 	int error;
 
 	/* Derives the motion vectors and reference indices of every partition. */
-	error = recon_motion(ctx);
+	error = recon_motion(ctx, &uniform);
 	if (error != 0)
 		return error;
 
 	/* Checks and records the references and the weights of the blocks the macroblock is predicted in. */
-	error = recon_prepare_refs(ctx, job);
+	error = recon_prepare_refs(ctx, job, uniform);
 	if (error != 0)
 		return error;
 
@@ -462,34 +463,29 @@ recon_prepare_inter(
  * The squares are visited in the order their samples are predicted:
  * the whole macroblock, or each 8x8 quadrant, or the four 4x4 blocks of
  * a quadrant whose blocks move differently.  Each square checks its
- * references and counts a stand-in, in that order.  A 16x16 partition
- * (P_Skip among them) gives every block the same motion, so it is one
- * square without a look at the blocks; the direct and 8x8 macroblocks and
- * the two partitions of 16x8 and 8x16 are looked at.
+ * references and counts a stand-in, in that order.  When known_uniform
+ * is non-zero the motion derivation already proved all sixteen blocks
+ * share one motion, so the whole-macroblock scan is skipped.
  */
 static int
 recon_prepare_refs(
 	struct h264sw_slice_ctx *ctx,
-	struct h264sw_mb_job *job)
+	struct h264sw_mb_job *job,
+	int known_uniform)
 {
 	struct h264sw_mb *mb;
-	const struct h264sw_mb_type *type;
 	unsigned quadrant;
 	unsigned blocks;
 	int uniform;
 	int error;
 
-	/* Takes the current entry and the type it was parsed as. */
+	/* Takes the current entry. */
 	mb = ctx->n.current;
-	type = &ctx->syntax.type;
 
-	/* A 16x16 partition has one motion; the other macroblocks move as one only when their blocks agree. */
-	if (type->kind == H264SW_MB_P_SKIP ||
-	    ((type->kind == H264SW_MB_P || type->kind == H264SW_MB_B) && type->parts == 1U)) {
-		uniform = 1;
-	} else {
+	/* Skips the block comparison when the motion derivation already proved all sixteen blocks agree. */
+	uniform = known_uniform;
+	if (uniform == 0)
 		uniform = recon_uniform(mb, 0U, 0U, 16U);
-	}
 
 	/* A macroblock that moves as one is predicted as one 16x16 block, with the references of its first quadrant. */
 	if (uniform != 0) {
@@ -617,13 +613,22 @@ recon_check_ref(
 	return 0;
 }
 
-/* Derives the motion of the macroblock by its kind and marks all its 4x4 blocks as derived (8.4.1). */
+/*
+ * Derives the motion of the macroblock by its kind, marks all its 4x4
+ * blocks as derived (8.4.1), and sets *uniform to 1 when the derivation
+ * proved all sixteen blocks share one motion (0 otherwise).
+ */
 static int
 recon_motion(
-	struct h264sw_slice_ctx *ctx)
+	struct h264sw_slice_ctx *ctx,
+	int *uniform)
 {
 	unsigned kind;
+	int known_uniform;
 	int error;
+
+	/* Starts assuming the blocks may differ until a uniform path proves otherwise. */
+	known_uniform = 0;
 
 	/* Takes the kind the derivation is picked by. */
 	kind = ctx->syntax.type.kind;
@@ -631,10 +636,11 @@ recon_motion(
 	/* Picks the derivation the macroblock's kind needs. */
 	if (kind == H264SW_MB_P_SKIP) {
 		error = recon_motion_pskip(ctx);
+		known_uniform = 1;
 	} else if (kind == H264SW_MB_B_SKIP || kind == H264SW_MB_B_DIRECT) {
-		error = recon_motion_direct(ctx);
+		error = recon_motion_direct(ctx, &known_uniform);
 	} else if (kind == H264SW_MB_P || kind == H264SW_MB_B) {
-		error = recon_motion_parts(ctx);
+		error = recon_motion_parts(ctx, &known_uniform);
 	} else {
 		error = recon_motion_sub(ctx);
 	}
@@ -645,6 +651,9 @@ recon_motion(
 
 	/* Every 4x4 block now has its motion. */
 	ctx->decoded_4x4 = RECON_DECODED_ALL;
+
+	/* Reports whether the derivation already proved all sixteen blocks share one motion. */
+	*uniform = known_uniform;
 
 	/* Succeeded: the motion is in the macroblock's entry. */
 	return 0;
@@ -693,12 +702,13 @@ recon_motion_pskip(
 /* Derives the motion of a B_Skip or B_Direct_16x16 macroblock in direct mode (8.4.1.2). */
 static int
 recon_motion_direct(
-	struct h264sw_slice_ctx *ctx)
+	struct h264sw_slice_ctx *ctx,
+	int *uniform)
 {
 	int error;
 
-	/* Derives all four quadrants at once. */
-	error = h264sw_direct_macroblock(ctx, NULL);
+	/* Derives all four quadrants at once and reports whether they share one motion. */
+	error = h264sw_direct_macroblock(ctx, uniform);
 	if (error != 0)
 		return error;
 
@@ -709,7 +719,8 @@ recon_motion_direct(
 /* Derives the motion of a macroblock of one or two macroblock partitions (16x16, 16x8 or 8x16) in mbPartIdx order (8.4.1). */
 static int
 recon_motion_parts(
-	struct h264sw_slice_ctx *ctx)
+	struct h264sw_slice_ctx *ctx,
+	int *uniform)
 {
 	const struct h264sw_mb_syntax *syntax;
 	unsigned part;
@@ -741,7 +752,14 @@ recon_motion_parts(
 			return error;
 	}
 
-	/* Succeeded: both partitions are derived. */
+	/* A single 16x16 partition fills every block with the same motion. */
+	*uniform = 0;
+	if (syntax->type.parts == 1U &&
+	    width == 16U &&
+	    height == 16U)
+		*uniform = 1;
+
+	/* Succeeded: the partitions are derived. */
 	return 0;
 }
 
