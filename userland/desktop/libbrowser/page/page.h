@@ -119,6 +119,7 @@ struct frame_load;
 struct bind_csp_set;
 struct page_box_slot;
 struct page_transition_cache;
+struct bind_motions;
 struct js_prepared;
 struct page_sheet_job;
 struct net_url;
@@ -2250,6 +2251,19 @@ void page_child_document_size(void *context, struct bind_window *window, double 
 void page_child_containers_sync(void *context, struct bind_window *window);
 int page_child_containers_note(struct css_engine *engine, const struct layout_tree *tree);
 void page_child_scroll_to(void *context, struct bind_window *window, double x, double y);
+
+/*
+ * The transitions and animations of a frame's document, kept by its window and run by the page that lays it out (the
+ * bind_host.child_ entries).  page_frame_window gives the frame's window of a document (NULL: the page's own).
+ */
+struct bind_window *page_frame_window(const struct dom_document *document);
+void page_child_motions(void *context, struct bind_window *window, struct css_engine *engine, int verification);
+void page_child_rendering(void *context, struct bind_window *window);
+void page_child_animations_sync(struct bind_motions *state, struct css_engine *engine, const struct layout_tree *layout);
+void page_child_animations_hidden(struct bind_motions *state);
+int page_child_animation_tick(void *context, struct bind_window *window, int *rest);
+void page_child_animation_catch_up(void *context, struct bind_window *window);
+void page_child_node_removed(void *context, struct bind_window *window, struct dom_node *node);
 void page_scroll_limits(const struct layout_tree *tree, double width, double height, double *low_x, double *high_x, double *low_y, double *high_y);
 void page_scroll_clamp(double *value, double low, double high);
 void page_viewport_user_axes(const struct layout_tree *tree, int *user_x, int *user_y);

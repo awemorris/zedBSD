@@ -944,6 +944,12 @@ system variables, `net.tcpstats`, the offloads and the limits) is in
   headers were written.  TCP segmentation offload, GRO and TCP small queues
   are built; TSO and GRO are off by default and a boot token turns each on, and
   TCP small queues are on by default (1.3.9).
+- **Input.**  The next data in order, on an established connection with
+  nothing of its own to send or out, no loss recovery and no ECN, takes a
+  short path (`tcp_input_fast`) in one hold of the socket lock, a packet GRO
+  merged as a whole.  Every other segment, and any whose options are more
+  than the timestamps, goes through all the steps of `tcp_segment_input`;
+  both leave the connection in the same state.
 - **Counters and switches.**  `net.tcpstats` (`struct tcp_stats_entry`,
   [`<uapi/sysctl.h>`](../../include/uapi/sysctl.h), version 4) gives each
   socket's state and counts; `TCP_INFO` gives a connection's own (1.3.8);

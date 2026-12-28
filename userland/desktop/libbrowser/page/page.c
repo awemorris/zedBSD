@@ -253,6 +253,19 @@ static void page_paint_states(struct page *page);
 static int page_gate_verify_work(void *argument);
 static struct layout_tree *page_layout_previous(struct page *page);
 static void page_layout_count(struct page *page);
+/* The document the animations of a pass are of (the page's own, or a frame's), with what the pass reads and marks of it. */
+struct page_motion_scope {
+	struct page *page;
+	struct bind_window *window;
+	struct dom_document *document;
+	struct css_engine *css;
+	const struct layout_tree *layout;
+	struct css_motions *motions;
+	int *none;
+	int *syncing;
+	uint32_t *cancels;
+};
+
 static int page_mask_owners(const struct layout_tree *tree, struct wb_vector *owners);
 static int page_offset_owners(const struct layout_box *root, struct wb_vector *owners);
 static int page_owner_push(const struct layout_box *box, struct wb_vector *owners);
@@ -261,6 +274,13 @@ static int page_mask_owner_order(const void *first, const void *second);
 static int page_family_drawn(const void *family);
 static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void page_change_removed(void *context, struct dom_node *node);
+static struct bind_motions *page_child_motions_make(struct page *page, struct bind_window *window);
+static void page_child_motions_clock(struct page *page, struct bind_motions *state);
+static void page_child_motion_scope(struct bind_motions *state, struct css_engine *engine, const struct layout_tree *layout, int *none, struct page_motion_scope *scope);
+static void page_child_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
+static int page_child_motion_was_shown(void *context, const struct dom_element *element);
+static int page_motion_none_shown(void *context, const struct dom_element *element);
+static void page_transitions_drop_tree(struct dom_node *root, unsigned depth, uint32_t unloaded);
 static int page_control_validity(void *context, struct dom_element *element);
 static const char *page_styles_refusal(const struct page *page);
 static void page_styles_settle(struct page *page);
@@ -300,6 +320,7 @@ static int page_img_patchable(struct page *page, struct layout_tree *tree, const
 static int page_img_length(const struct css_length *length);
 static int page_img_bounded(const struct css_style *style);
 static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
+static void page_restyle_note(const struct page_motion_scope *scope, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
 static int page_svg_paint_def_kind(const struct dom_element *element);
 static void page_svg_paint_def_changed(struct dom_element *element);
 static int page_tree_work(void *argument);
@@ -315,7 +336,8 @@ static unsigned page_bits_count(unsigned bits);
 static int page_list_work(void *argument);
 static int page_paint_work(void *argument);
 static int page_sticky_work(void *argument);
-static void page_animations_sync(struct page *page);
+static void page_motion_scope_of(struct page *page, struct page_motion_scope *scope);
+static void page_animations_sync(const struct page_motion_scope *scope);
 static double page_motion_clock(void *context);
 static void page_turn_measure_begin(struct page *page, int alone, int64_t spent);
 static void page_turn_measure_check(struct page *page);
@@ -3232,6 +3254,7 @@ page_layout_run(
 	uint32_t old_visits;
 	const struct layout_auto *listed;
 	struct page_paint_patch patch;
+	struct page_motion_scope scope;
 	int patched;
 	int gated;
 	int stuck;
@@ -3444,8 +3467,10 @@ page_layout_run(
 		page_frames_fonts_unpainted(page, page->document, &page->layout);
 		page_styles_settle(page);
 		if ((patched && !page->motions_none) || css_motions_running(page->motions) ||
-		    css_motions_cancels(page->motions) != page->motions_cancels)
-			page_animations_sync(page);
+		    css_motions_cancels(page->motions) != page->motions_cancels) {
+			page_motion_scope_of(page, &scope);
+			page_animations_sync(&scope);
+		}
 
 		/*
 		 * A box that a new transform moved moves what an observer watches; a document of a frame that changed moves what
@@ -3504,7 +3529,8 @@ page_layout_run(
 
 	/* A new layout from here on: the indexes made of the old one's boxes are not to be read by what follows. */
 	page->layout_serial++;
-	page_animations_sync(page);
+	page_motion_scope_of(page, &scope);
+	page_animations_sync(&scope);
 	page->laid_out_transition = page->transition_generation;
 	page->laid_out_transition_frame = page->transition_frame;
 	page->laid_out_visits = page->visits_generation;
@@ -5448,7 +5474,7 @@ page_list_work(
  */
 static void
 page_animations_name(
-	struct page *page,
+	const struct page_motion_scope *scope,
 	struct dom_element *element,
 	const struct css_style *style)
 {
@@ -5462,9 +5488,9 @@ page_animations_name(
 	sent = 0;
 	for (index = 0; index < count; index++) {
 		css_animation_at(style, index, &animation);
-		if (animation.name == NULL || animation.duration < 0.0f || !css_engine_has_keyframes(page->css, animation.name))
+		if (animation.name == NULL || animation.duration < 0.0f || !css_engine_has_keyframes(scope->css, animation.name))
 			continue;
-		bind_animation_sync(page->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0), element,
+		bind_animation_sync(scope->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0), element,
 		    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0, (double)animation.iterations);
 		sent = 1;
 	}
@@ -5479,7 +5505,7 @@ page_animations_name(
  */
 static void
 page_animations_svg(
-	struct page *page,
+	const struct page_motion_scope *scope,
 	const struct dom_element *svg,
 	int depth,
 	int *found)
@@ -5496,14 +5522,14 @@ page_animations_svg(
 		element = (struct dom_element *)node;
 		if (element->ns != DOM_NS_SVG || element->tag == DOM_TAG_FOREIGNOBJECT)
 			continue;
-		kept = css_engine_kept_style(page->css, element);
+		kept = css_engine_kept_style(scope->css, element);
 		if (kept == NULL || kept->display == CSS_DISPLAY_NONE)
 			continue;
 		if (element->transition_count != 0U || css_style_animates(kept) || kept->transition_duration != NULL)
 			*found = 1;
 		if (css_style_animates(kept))
-			page_animations_name(page, element, kept);
-		page_animations_svg(page, element, depth + 1, found);
+			page_animations_name(scope, element, kept);
+		page_animations_svg(scope, element, depth + 1, found);
 	}
 }
 
@@ -5513,7 +5539,7 @@ page_animations_svg(
  */
 static void
 page_animations_walk(
-	struct page *page,
+	const struct page_motion_scope *scope,
 	const struct layout_box *box,
 	int depth,
 	int *found)
@@ -5531,11 +5557,11 @@ page_animations_walk(
 		    child->split_of == NULL) {
 			element = (struct dom_element *)child->node;
 			if (css_style_animates(child->style))
-				page_animations_name(page, element, child->style);
+				page_animations_name(scope, element, child->style);
 			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
-				page_animations_svg(page, element, depth + 1, found);
+				page_animations_svg(scope, element, depth + 1, found);
 		}
-		page_animations_walk(page, child->first_child, depth + 1, found);
+		page_animations_walk(scope, child->first_child, depth + 1, found);
 	}
 }
 
@@ -5603,7 +5629,7 @@ struct page_transition_cache {
 
 /* The pass of the layouts being reported, and whether an element of display: contents or inside an svg it reported has a transition (it has no box to tell). */
 struct page_transition_pass {
-	struct page *page;
+	const struct page_motion_scope *scope;
 	uint32_t number;
 	struct page_transition_cache *cache;
 	struct page_transition_bases *bases;
@@ -5620,6 +5646,7 @@ struct page_transition_base {
 /* The bases a walk of the transitions takes, in its order (next: the place after the last one taken). */
 struct page_transition_bases {
 	struct page *page;
+	struct css_engine *css;
 	struct page_transition_base *items;
 	size_t count;
 	size_t capacity;
@@ -6199,7 +6226,7 @@ enum {
  */
 static int
 page_transition_base_make(
-	struct page *page,
+	struct css_engine *css,
 	struct dom_element *element,
 	struct css_style *style)
 {
@@ -6212,13 +6239,13 @@ page_transition_base_make(
 	parent = NULL;
 	up = dom_flat_parent(&element->node);
 	if (up != NULL && up->type == DOM_ELEMENT) {
-		parent = css_engine_kept_style(page->css, (const struct dom_element *)up);
+		parent = css_engine_kept_style(css, (const struct dom_element *)up);
 		if (parent == NULL)
 			return 0;
 	}
 	off = css_animation_is_off();
 	css_animation_off(1);
-	error = css_engine_compute(page->css, element, parent, style);
+	error = css_engine_compute(css, element, parent, style);
 	css_animation_off(off);
 	return error == 0;
 }
@@ -6234,7 +6261,7 @@ page_transition_bases_work(
 	bases = argument;
 	for (index = 0; index < bases->count; index++) {
 		if (bases->items[index].made == 0)
-			bases->items[index].made = page_transition_base_make(bases->page, bases->items[index].element, bases->items[index].style) ? 1 : -1;
+			bases->items[index].made = page_transition_base_make(bases->css, bases->items[index].element, bases->items[index].style) ? 1 : -1;
 	}
 	return 0;
 }
@@ -6400,7 +6427,7 @@ page_transition_bases_collect(
 			memset(animated, 0, sizeof(animated));
 			memset(declared, 0, sizeof(declared));
 			if (page_transition_plan(pass->cache, child->style, &plan) == 0 &&
-			    css_engine_animated_properties(pass->page->css, element, given, animated, declared) &&
+			    css_engine_animated_properties(pass->scope->css, element, given, animated, declared) &&
 			    page_transition_base_wanted(element, given, plan, animated, declared, pass->number) && !page_transition_bases_add(pass->bases, element))
 				return;
 		}
@@ -6461,7 +6488,7 @@ page_transition_report(
 	 */
 	memset(animated, 0, sizeof(animated));
 	memset(declared, 0, sizeof(declared));
-	animating = css_engine_animated_properties(pass->page->css, element, given, animated, declared);
+	animating = css_engine_animated_properties(pass->scope->css, element, given, animated, declared);
 	base = NULL;
 	based = 0;
 	memset(&one, 0, sizeof(one));
@@ -6472,7 +6499,7 @@ page_transition_report(
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
 		if (entry->motion >= 0 && cascaded == NULL)
-			cascaded = css_motions_cascade_style(pass->page->motions, element, given, &unmoved) ? &unmoved : given;
+			cascaded = css_motions_cascade_style(pass->scope->motions, element, given, &unmoved) ? &unmoved : given;
 		style = entry->motion >= 0 ? cascaded : given;
 		if (!bind_computed_key(style, entry->property, &key))
 			continue;
@@ -6501,9 +6528,10 @@ page_transition_report(
 			base = page_transition_bases_take(pass->bases, element, &based);
 			if (based == 0) {
 				/* One the list did not have, made in a lend of its own. */
-				one.page = pass->page;
+				one.page = pass->scope->page;
+				one.css = pass->scope->css;
 				based = -1;
-				if (page_transition_bases_add(&one, element) && page_lend(pass->page, page_transition_bases_work, &one) == 0 && one.items[0].made > 0) {
+				if (page_transition_bases_add(&one, element) && page_lend(one.page, page_transition_bases_work, &one) == 0 && one.items[0].made > 0) {
 					base = one.items[0].style;
 					based = 1;
 				}
@@ -6563,15 +6591,15 @@ page_transition_report(
 		 * which (while one runs) can hold items the value before lacks, so that the new one cannot be reached from it, or can be
 		 * the new one already.  The value jumps (or stays) then, and the transition that ran is cancelled.
 		 */
-		if (changed && shown && entry->motion >= 0 && pass->page->motions != NULL &&
-		    !css_motions_channel_runs(pass->page->motions, element, entry->motion))
+		if (changed && shown && entry->motion >= 0 && pass->scope->motions != NULL &&
+		    !css_motions_channel_runs(pass->scope->motions, element, entry->motion))
 			record->born = pass->number;
 
 		/*
 		 * A value with no record whose transition the motions run: the element's style was computed before any layout showed it
 		 * (a script read it), the motions started the transition from that style, and its events start as the change's would.
 		 */
-		started = added && entry->motion >= 0 && !moving && css_motions_channel_runs(pass->page->motions, element, entry->motion);
+		started = added && entry->motion >= 0 && !moving && css_motions_channel_runs(pass->scope->motions, element, entry->motion);
 		record->key = taken_key;
 		record->smooth = taken == compared ? smooth : bind_computed_smooth(taken, entry->property);
 		record->zoom = taken->zoom_base;
@@ -6583,8 +6611,8 @@ page_transition_report(
 			continue;
 
 		/* One that goes back takes a part of the time, and of a delay that begins it part of the way. */
-		shorten = css_motions_channel_shorten(pass->page->motions, element, entry->motion);
-		status = bind_transition_start(pass->page->window, element, entry->name, entry->property,
+		shorten = css_motions_channel_shorten(pass->scope->motions, element, entry->motion);
+		status = bind_transition_start(pass->scope->window, element, entry->name, entry->property,
 		    entry->delay < 0.0 ? entry->delay * shorten : entry->delay, entry->duration * shorten);
 		if (status != 0)
 			break;
@@ -6634,7 +6662,7 @@ page_script_same(
  */
 static void
 page_script_changes(
-	struct page *page,
+	const struct page_motion_scope *scope,
 	struct dom_element *element,
 	const struct css_style *before,
 	const struct css_style *after)
@@ -6649,14 +6677,14 @@ page_script_changes(
 	int property;
 	int index;
 
-	if (page->motions == NULL)
+	if (scope->motions == NULL)
 		return;
 	if (after->transition_duration == NULL && after->transition_delay == NULL && before->transition_duration == NULL && before->transition_delay == NULL)
 		return;
-	cache = page_transition_cache_of(page);
+	cache = page_transition_cache_of(scope->page);
 	if (cache == NULL || page_transition_plan(cache, after, &plan) != 0)
 		return;
-	css_motions_script_cancel(page->motions, element, ~plan->script_mask & ((1 << CSS_MOTION_SCRIPTS) - 1));
+	css_motions_script_cancel(scope->motions, element, ~plan->script_mask & ((1 << CSS_MOTION_SCRIPTS) - 1));
 	if (plan->script_mask == 0 || before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
 		return;
 
@@ -6679,7 +6707,7 @@ page_script_changes(
 			continue;
 		wb_units_init(&units);
 		if (bind_computed_style_text(before, property, &units))
-			(void)css_motions_script_change(page->motions, element, index, units.data, units.length, plan->script_span[index]);
+			(void)css_motions_script_change(scope->motions, element, index, units.data, units.length, plan->script_span[index]);
 		wb_units_release(&units);
 	}
 }
@@ -6694,8 +6722,8 @@ page_script_changes(
  * the boxes are walked to tell the transitions (the walk writes the records of its pass then).  Runs no script.
  */
 static void
-page_style_restyling(
-	void *context,
+page_restyle_note(
+	const struct page_motion_scope *scope,
 	struct dom_element *element,
 	const struct css_style *before,
 	const struct css_style *after,
@@ -6705,7 +6733,6 @@ page_style_restyling(
 	const struct page_transition_entry *entry;
 	struct dom_transition_record *record;
 	struct page_transition_cache *cache;
-	struct page *page;
 	size_t index;
 	uint32_t pass;
 	double from;
@@ -6714,24 +6741,22 @@ page_style_restyling(
 	int moved;
 	int added;
 
-	page = context;
-
 	/* A change the animations alone made (their own or inherited) starts no transition. */
-	if (page->window != NULL) {
+	if (scope->window != NULL) {
 		if (ticked)
-			element->transition_ticked = page->window->transition_pass;
+			element->transition_ticked = scope->window->transition_pass;
 		else
-			element->transition_touched = page->window->transition_pass;
+			element->transition_touched = scope->window->transition_pass;
 	}
 	if (ticked)
 		return;
-	page_script_changes(page, element, before, after);
+	page_script_changes(scope, element, before, after);
 	if (after->transition_duration == NULL)
 		return;
-	if (page->window == NULL || !bind_transition_enabled(page->window))
+	if (scope->window == NULL || !bind_transition_enabled(scope->window))
 		return;
-	pass = page->window->transition_pass;
-	if ((element->transition_box_pass != pass && element->transition_box_pass != 0U) || page->animations_syncing)
+	pass = scope->window->transition_pass;
+	if ((element->transition_box_pass != pass && element->transition_box_pass != 0U) || *scope->syncing)
 		return;
 	if (before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
 		return;
@@ -6746,14 +6771,14 @@ page_style_restyling(
 	 * there.
 	 */
 	zoomed = before->zoom_base != after->zoom_base;
-	cache = page_transition_cache_of(page);
+	cache = page_transition_cache_of(scope->page);
 	if (cache == NULL || page_transition_plan(cache, after, &plan) != 0)
 		return;
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
 
 		/* A value a running transition moves changed when the cascade's did (the styles have the transition's frames). */
-		moved = entry->motion >= 0 ? css_motions_moved(page->motions, element, entry->motion) : -1;
+		moved = entry->motion >= 0 ? css_motions_moved(scope->motions, element, entry->motion) : -1;
 		if (moved == 0 || !bind_computed_key(before, entry->property, &from))
 			continue;
 		if (zoomed && moved < 0 && (entry->motion >= 0 || !bind_computed_zoomless(entry->property)))
@@ -6772,6 +6797,21 @@ page_style_restyling(
 		record->zoom = after->zoom_base;
 		record->pass = pass;
 	}
+}
+
+/* The page engine's restyling hook (css_engine_set_restyling). */
+static void
+page_style_restyling(
+	void *context,
+	struct dom_element *element,
+	const struct css_style *before,
+	const struct css_style *after,
+	int ticked)
+{
+	struct page_motion_scope scope;
+
+	page_motion_scope_of(context, &scope);
+	page_restyle_note(&scope, element, before, after, ticked);
 }
 
 /*
@@ -6797,7 +6837,7 @@ page_transitions_contents(
 		element = (struct dom_element *)up;
 		if (element->transition_box_pass == pass->number)
 			return 0;
-		kept = css_engine_kept_style(pass->page->css, element);
+		kept = css_engine_kept_style(pass->scope->css, element);
 		if (kept == NULL || kept->display != CSS_DISPLAY_CONTENTS)
 			return 0;
 		element->transition_box_pass = pass->number;
@@ -6842,7 +6882,7 @@ page_transitions_svg(
 		element = (struct dom_element *)node;
 		if (element->ns != DOM_NS_SVG || element->tag == DOM_TAG_FOREIGNOBJECT)
 			continue;
-		kept = css_engine_kept_style(pass->page->css, element);
+		kept = css_engine_kept_style(pass->scope->css, element);
 		if (kept == NULL || kept->display == CSS_DISPLAY_NONE)
 			continue;
 		element->transition_box_pass = pass->number;
@@ -6935,7 +6975,7 @@ page_motion_shown(
 	for (depth = 0; depth <= LAYOUT_DEPTH_MAX; depth++) {
 		if (element->transition_box_pass == pass->number)
 			return 1;
-		kept = css_engine_kept_style(pass->page->css, element);
+		kept = css_engine_kept_style(pass->scope->css, element);
 		up = element->node.parent;
 		if (kept == NULL || up == NULL || up->type != DOM_ELEMENT || ((const struct dom_element *)up)->shadow_root != NULL)
 			return 0;
@@ -6959,71 +6999,390 @@ page_motion_was_shown(
 	const struct dom_element *element)
 {
 	struct page_transition_pass pass;
+	struct page_motion_scope scope;
 
+	page_motion_scope_of(context, &scope);
 	memset(&pass, 0, sizeof(pass));
-	pass.page = context;
-	if (pass.page->window == NULL || !bind_transition_enabled(pass.page->window))
+	pass.scope = &scope;
+	if (scope.window == NULL || !bind_transition_enabled(scope.window))
 		return 1;
-	pass.number = pass.page->window->transition_pass;
+	pass.number = scope.window->transition_pass;
 	return pass.number != 0U && page_motion_shown(&pass, element);
+}
+
+/* The scope of the page's own document. */
+static void
+page_motion_scope_of(
+	struct page *page,
+	struct page_motion_scope *scope)
+{
+	scope->page = page;
+	scope->window = page->window;
+	scope->document = page->document;
+	scope->css = page->css;
+	scope->layout = &page->layout;
+	scope->motions = page->motions;
+	scope->none = &page->motions_none;
+	scope->syncing = &page->animations_syncing;
+	scope->cancels = &page->motions_cancels;
+}
+
+/*
+ * Gives the window of a frame the document belongs to (NULL: it is the page's own, or a document no window shows): its
+ * transitions and animations are the window's.
+ */
+struct bind_window *
+page_frame_window(
+	const struct dom_document *document)
+{
+	struct bind_window *view;
+
+	/* A retired window, or one that shows another document now, has nothing of this one. */
+	if (document == NULL)
+		return NULL;
+	view = document->view;
+	if (view == NULL || view->detached || view->context_depth == 0U || view->document != document)
+		return NULL;
+
+	/* A frame's window. */
+	return view;
+}
+
+/*
+ * Attaches the transitions and animations of a frame's window (made when it has none) to an engine of its cascade, or
+ * without an engine brings them to the time of the clock (bind_host.child_motions).  An engine made to verify takes them but
+ * records no change.
+ */
+void
+page_child_motions(
+	void *context,
+	struct bind_window *window,
+	struct css_engine *engine,
+	int verification)
+{
+	struct bind_motions *state;
+	struct page *page;
+
+	/* Without an engine only a table the window has is brought up to the clock. */
+	page = context;
+	state = window->motions_state;
+	if (engine == NULL) {
+		if (state != NULL)
+			page_child_motions_clock(page, state);
+		return;
+	}
+
+	/* The first cascade of the document makes the table; without memory the frame has no transitions. */
+	if (state == NULL)
+		state = page_child_motions_make(page, window);
+	if (state == NULL)
+		return;
+
+	/* The engine computes styles with them, and tells the changes they start. */
+	css_engine_set_motions(engine, state->motions);
+	if (!verification)
+		css_engine_set_restyling(engine, page_child_restyling, state);
+	page_child_motions_clock(page, state);
+}
+
+/* Makes the table of a frame's window, run by the page's clock (NULL without memory). */
+static struct bind_motions *
+page_child_motions_make(
+	struct page *page,
+	struct bind_window *window)
+{
+	struct bind_motions *state;
+
+	/* The record the window keeps. */
+	state = calloc(1U, sizeof(*state));
+	if (state == NULL)
+		return NULL;
+	if (css_motions_create(&state->motions) != 0) {
+		free(state);
+		return NULL;
+	}
+
+	/* The clock is the page's, and an element is shown as the frame's last layout showed it. */
+	state->window = window;
+	state->context = page;
+	state->now = page->motion_time;
+	css_motions_set_clock(state->motions, page_motion_clock, page);
+	css_motions_set_shown(state->motions, page_child_motion_was_shown, state);
+	window->motions_state = state;
+
+	/* Succeeded: the window keeps it. */
+	return state;
+}
+
+/* Brings the table of a frame's window to the page's animation time, computing its moving elements' styles again. */
+static void
+page_child_motions_clock(
+	struct page *page,
+	struct bind_motions *state)
+{
+	/* The table is at this time already. */
+	if (state->now == page->motion_time)
+		return;
+	state->now = page->motion_time;
+
+	/* What runs or is due to change takes new values. */
+	if (css_motions_running(state->motions) || css_motions_change_due(state->motions))
+		(void)css_motions_mark(state->motions, NULL, NULL);
+}
+
+/* The scope of a frame's document: its window's table and the engine and layout given (either may be NULL). */
+static void
+page_child_motion_scope(
+	struct bind_motions *state,
+	struct css_engine *engine,
+	const struct layout_tree *layout,
+	int *none,
+	struct page_motion_scope *scope)
+{
+	scope->page = state->context;
+	scope->window = state->window;
+	scope->document = state->window->document;
+	scope->css = engine;
+	scope->layout = layout;
+	scope->motions = state->motions;
+	scope->none = none;
+	scope->syncing = &state->syncing;
+	scope->cancels = &state->cancels;
+}
+
+/* The restyling hook of a frame's engine (css_engine_set_restyling): as the page's, and the next rendering update tells it. */
+static void
+page_child_restyling(
+	void *context,
+	struct dom_element *element,
+	const struct css_style *before,
+	const struct css_style *after,
+	int ticked)
+{
+	struct page_motion_scope scope;
+	struct bind_motions *state;
+	int none;
+
+	/* A change with a transition is told by the frame's next rendering update (no script runs here). */
+	state = context;
+	if (!ticked && (before->transition_duration != NULL || after->transition_duration != NULL))
+		state->wake = 1;
+	page_child_motion_scope(state, NULL, NULL, &none, &scope);
+	page_restyle_note(&scope, element, before, after, ticked);
+}
+
+/* Whether the last layout of a frame showed an element (page_motion_was_shown for the frame's window). */
+static int
+page_child_motion_was_shown(
+	void *context,
+	const struct dom_element *element)
+{
+	struct page_transition_pass pass;
+	struct page_motion_scope scope;
+	struct bind_motions *state;
+	struct css_engine *engine;
+	int none;
+
+	/* Without the transition events' walk every element is taken as shown; before the first walk, none is. */
+	state = context;
+	if (!bind_transition_enabled(state->window))
+		return 1;
+	engine = bind_style_context_current(state->window);
+	page_child_motion_scope(state, engine, NULL, &none, &scope);
+	memset(&pass, 0, sizeof(pass));
+	pass.scope = &scope;
+	pass.number = state->window->transition_pass;
+	if (pass.number == 0U)
+		return 0;
+
+	/* Without an engine only the walk's marks tell. */
+	if (engine == NULL)
+		return element->transition_box_pass == pass.number;
+	return page_motion_shown(&pass, element);
+}
+
+/*
+ * Starts and stops the animation and transition events for the elements a frame's layout shows animated, and starts the
+ * clocks of the ones made since (page_animations_sync for a frame's document).
+ */
+void
+page_child_animations_sync(
+	struct bind_motions *state,
+	struct css_engine *engine,
+	const struct layout_tree *layout)
+{
+	struct page_motion_scope scope;
+	int none;
+
+	none = 1;
+	page_child_motion_scope(state, engine, layout, &none, &scope);
+	page_animations_sync(&scope);
+	state->active = !none;
+	css_motions_start_pending(state->motions);
+}
+
+/* Ends the animations and transitions of a frame that is not shown (display: none, or below one that is), and tells their events. */
+void
+page_child_animations_hidden(
+	struct bind_motions *state)
+{
+	struct bind_window *window;
+
+	/* Nothing of it is shown: every record goes. */
+	window = state->window;
+	state->syncing = 1;
+	state->cancels = css_motions_cancels(state->motions);
+	css_motions_forget_unshown(state->motions, page_motion_none_shown, NULL);
+
+	/* The events of the ones that went, as a layout showing none of them tells them. */
+	bind_animation_sync(window, 0, NULL, NULL, 0.0, 0.0, 0.0);
+	bind_animation_sync(window, 2, NULL, NULL, 0.0, 0.0, 0.0);
+	if (bind_transition_enabled(window)) {
+		(void)bind_transition_begin(window);
+		bind_transition_end(window);
+	}
+	state->active = 0;
+	state->syncing = 0;
+}
+
+/* The shown test of a frame that shows nothing (css_motions_forget_unshown). */
+static int
+page_motion_none_shown(
+	void *context,
+	const struct dom_element *element)
+{
+	UNUSED_PARAMETER(context);
+	UNUSED_PARAMETER(element);
+	return 0;
+}
+
+/*
+ * Notes the change of a frame's elements with a running transition, as page_animation_tick does for the page's: gives how
+ * many still run, and *rest the milliseconds until the next step of the ones that only turn (bind_host.child_animation_tick).
+ */
+int
+page_child_animation_tick(
+	void *context,
+	struct bind_window *window,
+	int *rest)
+{
+	struct bind_motions *state;
+	struct page *page;
+	int running;
+	int every;
+
+	/* The frame's time is the page's, which only moves forward. */
+	*rest = 0;
+	page = context;
+	state = window->motions_state;
+	if (state == NULL)
+		return 0;
+	if (page->now > page->motion_time)
+		page->motion_time = page->now;
+	state->now = page->motion_time;
+
+	/* What started since the last layout begins at this frame, and what runs takes its values at it. */
+	css_motions_start_pending(state->motions);
+	running = css_motions_mark(state->motions, NULL, NULL);
+
+	/* The next step of the animations that only turn. */
+	if (running == 0) {
+		*rest = css_motions_turn_rest(state->motions, NULL, NULL);
+		every = css_motions_turn_every_frame(state->motions);
+		if (*rest > 0 && every) {
+			*rest = 0;
+			running = 1;
+		}
+	}
+	return running;
+}
+
+/* Brings a frame's transitions and animations to the page's time between frames (bind_host.child_animation_catch_up). */
+void
+page_child_animation_catch_up(
+	void *context,
+	struct bind_window *window)
+{
+	struct page *page;
+
+	/* The page's own come to the time with them. */
+	page = context;
+	page_animation_catch_up(page);
+	if (window->motions_state != NULL)
+		page_child_motions_clock(page, window->motions_state);
+}
+
+/* Forgets the transitions of a subtree that went out of a frame's document (bind_host.child_node_removed). */
+void
+page_child_node_removed(
+	void *context,
+	struct bind_window *window,
+	struct dom_node *node)
+{
+	UNUSED_PARAMETER(context);
+	if (window->motions_state == NULL)
+		return;
+	css_motions_drop_tree(window->motions_state->motions, node);
+	page_transitions_drop_tree(node, 0U, 0U);
 }
 
 /* Starts and stops the animation and transition events for the elements the layout shows animated. */
 static void
 page_animations_sync(
-	struct page *page)
+	const struct page_motion_scope *scope)
 {
 	struct page_transition_bases bases;
 	struct page_transition_pass pass;
 	int walked;
 	int found;
 
-	page->motions_none = 0;
-	if (page->css == NULL || page->layout.root == NULL)
+	*scope->none = 0;
+	if (scope->css == NULL || scope->layout->root == NULL)
 		return;
-	page->motions_cancels = css_motions_cancels(page->motions);
-	page->animations_syncing = 1;
-	bind_animation_sync(page->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
+	*scope->cancels = css_motions_cancels(scope->motions);
+	*scope->syncing = 1;
+	bind_animation_sync(scope->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
 	found = 0;
-	page_animations_walk(page, page->layout.root, 0, &found);
-	bind_animation_sync(page->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
+	page_animations_walk(scope, scope->layout->root, 0, &found);
+	bind_animation_sync(scope->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
 
-	pass.cache = bind_transition_enabled(page->window) ? page_transition_cache_of(page) : NULL;
+	pass.cache = bind_transition_enabled(scope->window) ? page_transition_cache_of(scope->page) : NULL;
 	if (pass.cache != NULL) {
-		pass.page = page;
-		pass.number = bind_transition_begin(page->window);
+		pass.scope = scope;
+		pass.number = bind_transition_begin(scope->window);
 		pass.contents_found = 0;
 
 		/* The bases the walk will want, made in one lend (a failed lend leaves them for the walk to make). */
 		memset(&bases, 0, sizeof(bases));
-		bases.page = page;
+		bases.page = scope->page;
+		bases.css = scope->css;
 		pass.bases = &bases;
-		page_transition_bases_collect(&pass, page->layout.root, 0);
+		page_transition_bases_collect(&pass, scope->layout->root, 0);
 		if (bases.count != 0U)
-			(void)page_lend(page, page_transition_bases_work, &bases);
-		walked = page_transitions_walk(&pass, page->layout.root, 0);
+			(void)page_lend(scope->page, page_transition_bases_work, &bases);
+		walked = page_transitions_walk(&pass, scope->layout->root, 0);
 		page_transition_bases_clear(&bases);
 		if (walked == 0) {
-			bind_transition_end(page->window);
+			bind_transition_end(scope->window);
 			if (pass.contents_found)
 				found = 1;
 
 			/* An element that is not shown (it is display: none, or below an element that is) has no transition or animation going. */
-			css_motions_forget_unshown(page->motions, page_motion_shown, &pass);
+			css_motions_forget_unshown(scope->motions, page_motion_shown, &pass);
 		} else {
 			found = 1;
 		}
 	}
 
 	/* No box (nor element of display: contents) has an animation or a transition: a tree whose boxes only take new painted values has none to tell either. */
-	page->motions_none = !found;
+	*scope->none = !found;
 
 	/* A transition or animation that runs needs a frame after each one, until it ends; one that only turns, a frame at each step (the frame's tick tells whether it is in sight). */
-	if (css_motions_running(page->motions))
-		bind_animation_sync(page->window, 3, NULL, NULL, 0.0, 0.0, 0.0);
-	else if (css_motions_turn_rest(page->motions, NULL, NULL) != 0)
-		bind_animation_sync(page->window, 5, NULL, NULL, 0.0, 0.0, 0.0);
-	page->animations_syncing = 0;
+	if (css_motions_running(scope->motions))
+		bind_animation_sync(scope->window, 3, NULL, NULL, 0.0, 0.0, 0.0);
+	else if (css_motions_turn_rest(scope->motions, NULL, NULL) != 0)
+		bind_animation_sync(scope->window, 5, NULL, NULL, 0.0, 0.0, 0.0);
+	*scope->syncing = 0;
 }
 
 /*
@@ -7214,8 +7573,8 @@ page_animation_time(
  * The last change of a property the prelude moves (by its CSS name) of an element of the page's document that the page's styles saw
  * (page_script_changes): 1 with its number, the seconds its transition has run by the page's time (a task between frames reads it as
  * at its own time, as getComputedStyle reads the motions' values; 0 until its first frame) and the value before it; 0
- * when none is kept, and for a property the page's motions move (its styles have the transition's value); -1 when the page does not
- * keep them (another document's element, another property).
+ * when none is kept, and for a property the motions move (its styles have the transition's value); -1 when they are not kept
+ * (an element of neither the page's nor a frame's document, another property).
  */
 int
 page_transition_change(
@@ -7228,21 +7587,32 @@ page_transition_change(
 	size_t *length)
 {
 	const struct dom_node *walk;
+	struct dom_document *document;
+	struct css_motions *motions;
+	struct bind_window *window;
 	struct page *page;
 	int index;
 
+	/* A frame's document has its window's table. */
 	page = page_of_document(context, element->node.document);
-	if (page->motions == NULL || page->document == NULL)
+	window = page_frame_window(element->node.document);
+	motions = page->motions;
+	document = page->document;
+	if (window != NULL) {
+		motions = window->motions_state != NULL ? window->motions_state->motions : NULL;
+		document = window->document;
+	}
+	if (motions == NULL || document == NULL)
 		return -1;
 	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
 		continue;
-	if (walk != &page->document->node)
+	if (walk != &document->node)
 		return -1;
 	if (css_motion_channel(name) >= 0)
 		return 0;
 	for (index = 0; index < CSS_MOTION_SCRIPTS; index++) {
 		if (strcmp(page_script_names[index], name) == 0)
-			return css_motions_script_find(page->motions, element, index, page->now / 1000.0, serial, elapsed, from, length);
+			return css_motions_script_find(motions, element, index, page->now / 1000.0, serial, elapsed, from, length);
 	}
 	return -1;
 }
@@ -7255,7 +7625,16 @@ page_animation_elapsed(
 	int index,
 	double *elapsed)
 {
+	struct bind_window *window;
 	struct page *page;
+
+	/* A frame's document has its window's table. */
+	window = page_frame_window(element->node.document);
+	if (window != NULL) {
+		if (window->motions_state == NULL)
+			return 0;
+		return css_motions_animation_elapsed(window->motions_state->motions, element, index, elapsed);
+	}
 
 	page = page_of_document(context, element->node.document);
 	if (page->motions == NULL)
@@ -7265,8 +7644,8 @@ page_animation_elapsed(
 
 /*
  * Sets an element's animation a script gave it (state 1 running, 2 held at current) from the block of an @keyframes rule, or ends it
- * (state 0).  An element of another document has none; one of the page's document out of its tree keeps it (it shows when it comes
- * back).  0 or ENOMEM.
+ * (state 0).  A frame's document keeps them in its window's table; an element of any other document has none; one of its
+ * document out of its tree keeps it (it shows when it comes back).  0 or ENOMEM.
  */
 int
 page_script_animation(
@@ -7281,6 +7660,11 @@ page_script_animation(
 	int state)
 {
 	static const char head[] = "@keyframes a{";
+	struct dom_document *document;
+	struct css_motions *motions;
+	struct bind_window *window;
+	struct bind_window *frames;
+	struct css_engine *engine;
 	struct css_sheet *sheet;
 	struct page *page;
 	uint16_t *units;
@@ -7289,14 +7673,30 @@ page_script_animation(
 	int error;
 
 	page = page_of_document(context, element->node.document);
-	if (page->motions == NULL || page->document == NULL)
+	motions = page->motions;
+	document = page->document;
+	window = page->window;
+
+	/* A frame's document has its window's table, which its cascade makes (made now for an animation given before any style). */
+	frames = page_frame_window(element->node.document);
+	if (frames != NULL) {
+		if (frames->motions_state == NULL && state != 0) {
+			error = bind_style_context_engine(frames, &engine);
+			if (error != 0)
+				return error == ENOMEM ? error : 0;
+		}
+		motions = frames->motions_state != NULL ? frames->motions_state->motions : NULL;
+		document = frames->document;
+		window = frames;
+	}
+	if (motions == NULL || document == NULL)
 		return 0;
 	if (state == 0) {
-		if (css_motions_scripted_remove(page->motions, element, id) && page->window != NULL)
-			return bind_rendering_request(page->window);
+		if (css_motions_scripted_remove(motions, element, id) && window != NULL)
+			return bind_rendering_request(window);
 		return 0;
 	}
-	if (element->node.document != page->document)
+	if (element->node.document != document)
 		return 0;
 
 	/* The keyframes as a sheet of one @keyframes rule. */
@@ -7322,13 +7722,16 @@ page_script_animation(
 		css_sheet_destroy(sheet);
 		return error == ENOMEM ? error : 0;
 	}
-	error = css_motions_scripted_set(page->motions, element, id, sheet, timing, easing, current, state == 1);
+	error = css_motions_scripted_set(motions, element, id, sheet, timing, easing, current, state == 1);
 	if (error != 0)
 		return error;
 
 	/* The next frame lays the page out with it (the clock leaps from timer to timer), and asks for the frames it runs in. */
-	page->motions_none = 0;
-	return page->window != NULL ? bind_rendering_request(page->window) : 0;
+	if (frames != NULL && frames->motions_state != NULL)
+		frames->motions_state->wake = 1;
+	else
+		page->motions_none = 0;
+	return window != NULL ? bind_rendering_request(window) : 0;
 }
 
 /*
@@ -10102,13 +10505,15 @@ page_change_scope(
 /*
  * Forgets what the layouts reported of the transitions of a subtree that went out of the document (the trees of its shadow roots
  * too): an element put back has no value to change from, as one made new (no layout has shown it), and its animation starts anew
- * when a layout names it.  A link or style element put back processes its sheet again, and has its load or error event once more.
- * An open popover, a modal dialog and a fullscreen element are none any more.
+ * when a layout names it.  A link or style element put back processes its sheet again, and has its load or error event once more
+ * (unloaded: the node flags it loses for that; 0 for a frame's, which keeps them).  An open popover, a modal dialog and a
+ * fullscreen element are none any more.
  */
 static void
 page_transitions_drop_tree(
 	struct dom_node *root,
-	unsigned depth)
+	unsigned depth,
+	uint32_t unloaded)
 {
 	struct dom_element *element;
 	struct dom_node *node;
@@ -10123,10 +10528,10 @@ page_transitions_drop_tree(
 			element->transition_capacity = 0U;
 			element->transition_box_pass = 0U;
 			element->animation_left = 1U;
-			element->node.flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
+			element->node.flags &= ~unloaded;
 
 			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
-				page_transitions_drop_tree(element->shadow_root, depth + 1U);
+				page_transitions_drop_tree(element->shadow_root, depth + 1U, unloaded);
 		}
 		if (node->first_child != NULL) {
 			node = node->first_child;
@@ -10156,7 +10561,7 @@ page_change_removed(
 		page_user_sweep(page);
 	if (page->motions != NULL)
 		css_motions_drop_tree(page->motions, node);
-	page_transitions_drop_tree(node, 0U);
+	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED);
 	page_containers_drop(page, node);
 	if (page->css != NULL && node->type == DOM_ELEMENT)
 		css_engine_invalidate(page->css, (struct dom_element *)node, CSS_RESTYLE_SUBTREE | CSS_RESTYLE_DROP);

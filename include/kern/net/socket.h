@@ -250,6 +250,8 @@ void socket_release(struct socket *socket);
 int socket_enqueue_packet(struct socket *socket, struct packet_buf *packet);
 int socket_enqueue_stream(struct socket *socket, struct packet_buf *packet);
 int socket_enqueue_stream_advance(struct socket *socket, struct packet_buf *packet, uint32_t *next);
+int socket_enqueue_stream_locked(struct socket *socket, struct packet_buf *packet, uint32_t *next, int *copied);
+int socket_stream_takes_locked(const struct socket *socket, size_t length, unsigned packets);
 /*
  * The longest datagram a socket sends or receives in one call: for the
  * Internet families what a packet holds up to the 65535 bytes their 16-bit

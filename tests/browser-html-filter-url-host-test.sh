@@ -5,7 +5,8 @@
 # scales, opacity on the box and around it, the cases that leave the box plain,
 # lists of functions and urls, the color spaces, a replaced box, a frame, a
 # nested filter, a repeated drawing, a view transition's old image, two boxes of
-# one filter at different places, a huge scale, the CPU's budget of a frame and
+# one filter at different places, a huge scale, the CPU's budget of a frame
+# (the same at every frame and scroll), a shadow that reaches past its region and
 # the pipelines made only when a program needs them, a screen of shadowed boxes,
 # the passes that share pictures and boxes filled over several frames.  The
 # GPU renderer draws the filters itself (no group drawn apart), and every
@@ -402,8 +403,10 @@ for mode in render render-gpu; do
 		{ echo "FAIL grow $mode (no picture)"; status=1; }
 done
 
-# Past the frame's budget of pixels for url() programs on the CPU, the boxes later in the page are drawn without
-# their filters, the same at every frame.
+# Past the frame's budget of pixels for url() programs on the CPU, boxes are drawn without their filters, the same
+# at every frame.  By hand: a box's program weighs 10 (one gamma transfer) on 600 columns, so a band of scroll
+# positions takes 2^25 / 6000 = 5592 rows; the window is 400 high and the bands 50.  The fullest, rows 50..500,
+# holds 5310 after the first 14 boxes; of the later ones only box 19 (top 228, 272 rows there) is the first to fit.
 /usr/bin/python3 -I - "$work" <<'PY'
 import sys
 page = ('<!DOCTYPE html>\n<meta charset="utf-8">\n<style>body { margin: 0; background: #fff; overflow: hidden; } '
@@ -423,14 +426,116 @@ import sys
 from PIL import Image, ImageChops
 a = Image.open(sys.argv[1]).convert('RGB')
 b = Image.open(sys.argv[2]).convert('RGB')
-# Each box shows a 12 pixel strip: the first is filtered (#888 through the gammas), the last is plain #888, and the
-# filtered strips come before the plain ones.
+# Each box shows a 12 pixel strip: filtered (#888 through the gammas) or plain #888.
 strips = [a.getpixel((100, index * 12 + 4)) for index in range(24)]
-plain = [pixel == (136, 136, 136) for pixel in strips]
-ok = not plain[0] and plain[23] and plain == sorted(plain)
+shown = ''.join('-' if pixel == (136, 136, 136) else '#' for pixel in strips)
+print('budget strips %s' % shown)
+ok = shown == '##############-----#----'
 ok = ok and ImageChops.difference(a, b).getbbox() is None
 sys.exit(0 if ok else 1)
 PY
+
+# Which boxes get their url() programs does not change with a scroll, of the page or of a scroller: 24 cards with a
+# shadow (and a fixed box with one), at scroll 0 to 1200, on the CPU and on the GPU without its blur (as on V3D).
+# Every card in the window shows its shadow or lacks it at every place; the first has it and some lack it.
+/usr/bin/python3 -I - "$work" <<'PY'
+import sys
+work = sys.argv[1]
+head = ('<!DOCTYPE html>\n<meta charset="utf-8">\n<style>body { margin: 0; background: #fff; } '
+        '.b { float: left; margin: 20px; width: 600px; height: 420px; filter: url(#f); background: #fff; '
+        'border: 1px solid #ccc; box-sizing: border-box; } .s { height: 1000px; overflow: auto; } '
+        '.p { position: fixed; left: 625px; top: 500px; width: 30px; height: 60px; background: #fff; filter: url(#f); }</style>\n'
+        '<svg width="0" height="0" style="position:absolute"><filter id="f"><feGaussianBlur in="SourceAlpha" stdDeviation="6"/>'
+        '<feOffset dx="0" dy="6" result="o"/><feComponentTransfer><feFuncA type="linear" slope=".5"/></feComponentTransfer>'
+        '<feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter></svg>\n')
+cards = ''.join('<div class="b">%d</div>\n' % i for i in range(24))
+for offset in range(0, 1300, 100):
+    for kind, body in (('root', cards + '<script>scrollTo(0, %d)</script>\n' % offset),
+                       ('in', '<div class="s" id="s">' + cards + '</div><script>s.scrollTop = %d</script>\n' % offset)):
+        for pinned in ('', 'pin'):
+            extra = '<div class="p"></div>\n' if pinned else ''
+            open('%s/shadow-%s%s-%d.html' % (work, kind, pinned, offset), 'w').write(head + extra + body)
+PY
+for kind in root in rootpin inpin; do
+	for mode in cpu gpu; do
+		for offset in 0 100 200 300 400 500 600 700 800 900 1000 1100 1200; do
+			page=shadow-$kind-$offset
+			if [ $mode = cpu ]; then
+				timeout 120 "$browser" --render --output="$work/$page-$mode.ppm" --width=1920 --height=1080 "$work/$page.html" > "$work/$page-$mode.log" 2>&1
+			else
+				BROWSER_GPU_DRAW=noblur timeout 120 "$browser" --render-gpu --output="$work/$page-$mode.ppm" --width=1920 --height=1080 "$work/$page.html" > "$work/$page-$mode.log" 2>&1
+			fi || { echo "FAIL $page $mode (no picture)"; status=1; }
+		done
+		/usr/bin/python3 -I - "$work" $kind $mode <<'PY' || { echo "FAIL scroll $kind $mode"; status=1; }
+import sys
+from PIL import Image
+work, kind, mode = sys.argv[1:4]
+view = 1000 if kind.startswith('in') else 1080
+seen = {}
+pinned = set()
+wrong = 0
+for offset in range(0, 1300, 100):
+    image = Image.open('%s/shadow-%s-%d-%s.ppm' % (work, kind, offset, mode)).convert('RGB')
+    for index in range(24):
+        # Below the card's bottom edge, in its middle: darker than white where it has its shadow.
+        x = 320 + 640 * (index % 3)
+        y = 460 * (index // 3) + 448 - offset
+        if 0 <= y < view:
+            seen.setdefault(index, set()).add(image.getpixel((x, y))[0] < 250)
+    if kind.endswith('pin'):
+        pinned.add(image.getpixel((640, 568))[0] < 250)
+for index, states in sorted(seen.items()):
+    if len(states) != 1:
+        print('%s %s card %d changes with the scroll' % (kind, mode, index))
+        wrong += 1
+shown = ''.join('#' if True in seen[i] else '-' for i in sorted(seen))
+print('%s %s: %s' % (kind, mode, shown))
+if len(pinned) > 1:
+    print('%s %s: the fixed box changes with the scroll' % (kind, mode))
+    wrong += 1
+if shown[0] != '#' or '-' not in shown:
+    print('%s %s: the budget does not leave some cards out and keep the first' % (kind, mode))
+    wrong += 1
+sys.exit(1 if wrong else 0)
+PY
+	done
+done
+
+# A program computes only on what its region and its shadows' offsets reach: a shadow that blurs past the region and
+# moves back in is drawn as with the whole picture.  By hand: a child at x 190..200 of a box 200 wide, the region the
+# box, a black shadow moved 30 left with deviation 8: at x 170 it casts what a blur of 190..200 reaches at 200,
+# about 0.38 of black over white (gray near 160), and nothing where the child's blur does not reach (x 120).  A blur
+# of 30 of a 100 by 60 box cut to the box: about 0.62 of red over white at its middle (green near 97), 0.27 at its
+# corner (green near 186), white outside.
+cat > "$work/reach.html" <<'HTML'
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>body { margin: 0; background: #fff; } .o { position: absolute; }</style>
+<svg width="0" height="0" style="position:absolute">
+<filter id="back" x="0" y="0" width="1" height="1"><feDropShadow dx="-30" dy="0" stdDeviation="8"/></filter>
+<filter id="blur" x="0" y="0" width="1" height="1"><feGaussianBlur stdDeviation="30"/></filter>
+</svg>
+<div class="o" style="left:100px;top:40px;width:200px;height:60px;filter:url(#back)"><div style="position:absolute;left:190px;top:0;width:10px;height:60px;background:#e00"></div></div>
+<div class="o" style="left:400px;top:40px;width:100px;height:60px;background:#e00;filter:url(#blur)"></div>
+HTML
+for mode in render render-gpu; do
+	if timeout 90 "$browser" --$mode --output="$work/reach-$mode.ppm" --width=600 --height=160 "$work/reach.html" > "$work/reach-$mode.log" 2>&1; then
+		/usr/bin/python3 -I - "$work/reach-$mode.ppm" <<'PY' || { echo "FAIL reach $mode"; status=1; }
+import sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert('RGB')
+gray = image.getpixel((270, 70))[0]
+middle = image.getpixel((450, 70))[1]
+corner = image.getpixel((402, 42))[1]
+white = [image.getpixel(p) for p in ((220, 70), (270, 30), (505, 70), (450, 105))]
+print('reach: shadow %d, blur middle %d, corner %d' % (gray, middle, corner))
+ok = 130 <= gray <= 190 and 85 <= middle <= 110 and 170 <= corner <= 200 and all(p == (255, 255, 255) for p in white)
+sys.exit(0 if ok else 1)
+PY
+	else
+		echo "FAIL reach $mode (no picture)"; status=1
+	fi
+done
 
 # A <filter> program's pipelines are made when a program first needs them, only the ones of its passes: none for a
 # page of no url(), one for a flood, one more for a transfer function.

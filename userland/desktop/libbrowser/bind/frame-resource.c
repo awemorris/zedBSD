@@ -568,6 +568,19 @@ bind_frame_install(
 		host.sheets_came = parent->host.sheets_came;
 		host.keep_styles = parent->host.keep_styles;
 
+		/* Its transitions and animations are run by the page that lays it out, in the window's own table. */
+		host.animation_time = parent->host.animation_time;
+		host.animation_elapsed = parent->host.animation_elapsed;
+		host.css_animations = parent->host.css_animations;
+		host.css_animation_control = parent->host.css_animation_control;
+		host.script_animation = parent->host.script_animation;
+		host.transition_change = parent->host.transition_change;
+		host.child_motions = parent->host.child_motions;
+		host.child_rendering = parent->host.child_rendering;
+		host.child_animation_tick = parent->host.child_animation_tick;
+		host.child_animation_catch_up = parent->host.child_animation_catch_up;
+		host.child_node_removed = parent->host.child_node_removed;
+
 		/* A canvas measures and draws its text with the page's fonts, and the page that lays the frame out shows its changes. */
 		host.text_system = parent->host.text_system;
 		host.canvas_changed = parent->host.canvas_changed;

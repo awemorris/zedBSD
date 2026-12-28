@@ -1207,6 +1207,19 @@ struct bind_host {
 	 * making it again for each (0: made again; the cache of style and layout is off).
 	 */
 	int keep_styles;
+	/*
+	 * The transitions and animations of a frame's document (struct bind_motions).  child_motions attaches the window's (made
+	 * when it has none) to an engine of its cascade, or with no engine brings it to the clock's time; an engine made to verify
+	 * takes them but records no change.  child_rendering tells their events after a rendering update of the frame's window;
+	 * child_animation_tick and child_animation_catch_up are animation_tick and animation_catch_up for that window alone, and
+	 * child_node_removed forgets what is kept of a subtree that went out of the frame's document.  All may be NULL: frames then
+	 * have no transitions or animations.
+	 */
+	void (*child_motions)(void *context, struct bind_window *window, struct css_engine *engine, int verification);
+	void (*child_rendering)(void *context, struct bind_window *window);
+	int (*child_animation_tick)(void *context, struct bind_window *window, int *rest);
+	void (*child_animation_catch_up)(void *context, struct bind_window *window);
+	void (*child_node_removed)(void *context, struct bind_window *window, struct dom_node *node);
 };
 
 /*

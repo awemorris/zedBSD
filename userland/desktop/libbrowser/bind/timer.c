@@ -1631,8 +1631,7 @@ timer_run_frame(
 	}
 
 	/* The animations are brought to the frame's time before any callback (update animations). */
-	if (window->host.animation_tick != NULL)
-		(void)window->host.animation_tick(window->host.context, &rest);
+	(void)bind_window_animation_tick(window, &rest);
 
 	/*
 	 * They leave the queue, and run in the order they were made.  From the last place to the first: one that leaves moves
@@ -1699,6 +1698,13 @@ timer_run_frame(
 	if (!window->detached && window->host.rendering != NULL) {
 		unit = bind_unit_begin(window, 0);
 		window->host.rendering(window->host.context);
+		bind_unit_end(unit);
+	}
+
+	/* A frame's window tells the events of its transitions and animations as its layout shows them now. */
+	if (!window->detached && window->context_depth != 0 && window->host.child_rendering != NULL) {
+		unit = bind_unit_begin(window, 0);
+		window->host.child_rendering(window->host.context, window);
 		bind_unit_end(unit);
 	}
 
