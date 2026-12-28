@@ -706,6 +706,8 @@ struct bind_window {
 	uint32_t history_before;
 	uint32_t history_after;
 	uint32_t history_own;
+	/* The current one of them, counted from 1 (0: none told, the first). */
+	uint32_t history_at;
 	int history_pushed;
 	int history_go;
 	/* What that navigation posts (NULL: it is not a POST), owned until the program takes the navigation. */
@@ -1411,6 +1413,8 @@ void bind_abort_unwatch(struct bind_abort *state, const struct bind_listeners *l
 void bind_abort_listened(struct vm_heap *heap, struct bind_abort *state);
 int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape);
 int bind_remote_write(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape);
+/* The same for a message between windows of one heap, which may be left to go as it is (*kept, the tape empty). */
+int bind_remote_write_or_keep(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape, int *kept);
 int bind_remote_tape_read(struct vm_realm *realm, const struct bind_tape *tape, vm_value *array);
 /* Reads a message's tape into a window's heap: the value and the ports, held by a root slot of the caller's (left empty when the message is dropped, as anything failing on that side drops it). */
 int bind_remote_read(struct bind_window *window, const struct bind_tape *tape, struct vm_cell **holder, vm_value *value, vm_value *ports);

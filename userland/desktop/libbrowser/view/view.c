@@ -414,6 +414,12 @@ struct browser_view {
 	int navigation_revalidate;
 	/* Whether the navigation being started loads the page shown again (the new page takes its scroll), and the load in flight's. */
 	int navigation_reload;
+	/*
+	 * The entry, numbered among its document's own, that a step gone to is loaded for (the new page takes it as its
+	 * current one; -1: the one the step was left at), and the load in flight's.
+	 */
+	int navigation_entry;
+	int pending_entry;
 	int pending_step;
 	int pending_reload;
 	/* Whether the load in flight is a reload for its document's navigation entry (also one a document not shown yet asked of itself). */
@@ -662,6 +668,9 @@ static int view_keeps_page(struct browser_view *view, const struct net_response 
 static int view_follow(struct browser_view *view, const char *target, int from_page, const char *referrer, int policy, const char *initiator, const struct bind_post *post);
 static void view_script_navigation(struct browser_view *view);
 static void view_history_go(struct browser_view *view, int entries);
+static int view_history_find(const struct browser_view *view, int entries, size_t *index, uint32_t *entry);
+static void view_history_reach(const struct browser_view *view, struct view_reach *reach);
+static int view_step_go(struct browser_view *view, size_t index, uint32_t entry);
 static void view_history_give(const struct browser_view *view, struct page *page, int step, size_t history_index);
 static void view_history_truncate(struct browser_view *view);
 static int view_history_take(struct browser_view *view);
@@ -681,8 +690,8 @@ static int view_make_page(struct browser_view *view, int64_t began_us, struct pa
 static int view_open_page(struct browser_view *view, const char *path, int step, size_t history_index, struct page **page);
 static const char *view_navigation_type(int step, int revalidate);
 static int view_load_blob(struct browser_view *view, struct page *page, const char *location);
-static void view_restore_give(struct browser_view *view, struct page *page, int reload, const char *url, int step, size_t history_index, int whole);
-static void view_left_give(struct browser_view *view, struct page *page, const char *url, int step, size_t history_index, int whole);
+static void view_restore_give(struct browser_view *view, struct page *page, int reload, const char *url, int step, size_t history_index, int whole, int entry);
+static void view_left_give(struct browser_view *view, struct page *page, const char *url, int step, size_t history_index, int whole, int entry);
 static void view_left_hold(struct browser_view *view, struct page *page, size_t index);
 static void view_left_release(struct browser_view *view, size_t index);
 static int view_same_location(const char *first, const char *second);
@@ -899,6 +908,8 @@ browser_view_create(
 		return ENOMEM;
 	made->instance = instance;
 	made->gpu_submitted = PAINT_GPU_UNREPORTED;
+	made->navigation_entry = -1;
+	made->pending_entry = -1;
 	wb_vector_init(&made->session_areas, sizeof(void *));
 
 	error = wb_mutex_init(&made->render_lock);
@@ -1305,7 +1316,7 @@ view_follow(
 }
 
 /*
- * Tells whether the history has a step that far from the one shown (0 is the page shown, which can be reloaded).
+ * Tells whether the history has an entry that far from the one shown (0 is the page shown, which can be reloaded).
  */
 int
 browser_view_can_go(
@@ -1313,7 +1324,7 @@ browser_view_can_go(
 	int steps)
 {
 	const struct view_snapshot *shown;
-	size_t history_index;
+	struct view_reach reach;
 	size_t history_count;
 	int windowed;
 
@@ -1321,28 +1332,28 @@ browser_view_can_go(
 	windowed = view_front_window(view);
 	if (windowed) {
 		shown = view_front_snapshot(view);
-		history_index = shown->history_index;
+		reach = shown->reach;
 		history_count = shown->history_count;
 	} else {
-		history_index = view->history_index;
+		view_history_reach(view, &reach);
 		history_count = view->history_count;
 	}
 
 	/* Widens before negation so INT_MIN remains a defined history query. */
 	if (steps < 0) {
-		if (history_index < (size_t)-(int64_t)steps)
+		if ((uint64_t)-(int64_t)steps > reach.before)
 			return 0;
 
-		/* Succeeded: the requested older step exists. */
+		/* Succeeded: the requested older entry exists. */
 		return 1;
 	}
 
 	/* A forward step must stay within the committed history. */
 	if (steps > 0) {
-		if (history_index + (size_t)steps >= history_count)
+		if ((uint32_t)steps > reach.after)
 			return 0;
 
-		/* Succeeded: the requested newer step exists. */
+		/* Succeeded: the requested newer entry exists. */
 		return 1;
 	}
 
@@ -1355,18 +1366,23 @@ browser_view_can_go(
 }
 
 /*
- * Shows the page some steps back (negative), forward (positive), or the
- * same page again (0, a reload); a step outside the history does nothing.
+ * Shows the entry of the history some entries back (negative) or forward
+ * (positive), or the same page again (0, a reload); a step outside the history
+ * does nothing.  An entry of the document shown is gone to by that document,
+ * which loads nothing; another is gone to by showing its step.
  */
 int
 browser_view_go(
 	struct browser_view *view,
 	int steps)
 {
-	static const char resend[] = "The page is the answer to a form that was sent; it is not sent again.";
+	struct view_reach reach;
 	size_t index;
-	size_t slot;
+	uint32_t entry;
+	int outside;
 	int possible;
+	int within;
+	int found;
 	int error;
 	int windowed;
 
@@ -1383,62 +1399,68 @@ browser_view_go(
 	 */
 	(void)view_update_location(view);
 
-	/* No step before the first or after the last. */
+	/* No entry before the first or after the last. */
 	possible = browser_view_can_go(view, steps);
 	if (!possible)
 		return 0;
 
-	/* The step to show. */
-	index = view->history_index;
-	if (steps < 0)
-		index -= (size_t)-(int64_t)steps;
-	else
-		index += (size_t)steps;
+	/* A reload loads the step shown again. */
+	if (steps == 0) {
+		error = view_step_go(view, view->history_index, 0);
+		if (error != 0)
+			return error;
 
-	/* A page a POST brought is not loaded again: it stays as it is, and the console says why. */
-	if (steps == 0 && view->history_posted[index]) {
-		view_console(view, 1, resend, sizeof(resend) - 1U);
+		/* Succeeded: the page is shown again, or loading. */
 		return 0;
 	}
 
-	/* A step whose page is neither kept nor to be asked for again fails at once: the page shown stays, and its refresh with it. */
-	for (slot = 0; slot < view->kept_count; slot++) {
-		if (view->kept[slot].index == index)
-			break;
-	}
-	if (steps != 0 && view->history_posted[index] && slot == view->kept_count) {
-		view_failed(view, view->history[index], ECANCELED, resend);
-		return ECANCELED;
-	}
-
-	/* The page shown hears beforeunload, which may give its step another URL (replaceState) for the reload to go to. */
-	view_drop_refresh(view);
-	view_before_unload(view);
-	(void)view_update_location(view);
-
-	/* A page kept for that step comes back as it was left. */
-	if (steps != 0) {
-		error = view_restore(view, index);
-		if (error != ENOENT)
+	/* An entry of the document shown is its own traversal (held: it stays in the document). */
+	view_history_reach(view, &reach);
+	within = view_reach_within(&reach, steps);
+	if (within) {
+		error = bind_joint_go_own(view->page->window, steps, 1);
+		if (error != 0)
 			return error;
+
+		/* Succeeded: the document goes to the entry. */
+		return 0;
 	}
 
-	/* Nor is one the history kept no page of asked for: the step fails, with nothing sent. */
-	if (view->history_posted[index]) {
-		view_failed(view, view->history[index], ECANCELED, resend);
-		return ECANCELED;
-	}
+	/* The rest of the way is counted from the document's first or last entry. */
+	if (steps < 0)
+		outside = steps + (int)reach.own_before;
+	else
+		outside = steps - (int)reach.own_after;
+	found = view_history_find(view, outside, &index, &entry);
+	if (!found)
+		return 0;
 
-	/* Loads the destination without publishing its history index before success; a reload asks the server again. */
-	view->navigation_revalidate = steps == 0;
-	view->navigation_reload = steps == 0;
-	error = view_navigate(view, view->history[index], VIEW_STEP_KEEP, index, view->history_referrer[index], NET_REFERRER_UNSAFE_URL, NULL, NULL);
-	view->navigation_revalidate = 0;
-	view->navigation_reload = 0;
+	/* The step that holds the entry. */
+	error = view_step_go(view, index, entry);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the page is shown, or loading. */
+	return 0;
+}
+
+/*
+ * Tells whether a step of the history stays among the shown document's own entries.
+ */
+int
+view_reach_within(
+	const struct view_reach *reach,
+	int steps)
+{
+	/* Back among the entries before the current one (widened so that INT_MIN is defined). */
+	if (steps < 0 && (uint64_t)-(int64_t)steps <= reach->own_before)
+		return 1;
+
+	/* Forward among those after it. */
+	if (steps > 0 && (uint32_t)steps <= reach->own_after)
+		return 1;
+
+	/* The step leaves the document, or there is none. */
 	return 0;
 }
 
@@ -6849,6 +6871,7 @@ view_fill_snapshot(
 	/* The history, the load, the scroll and the document. */
 	snapshot->history_index = view->history_index;
 	snapshot->history_count = view->history_count;
+	view_history_reach(view, &snapshot->reach);
 	snapshot->progress = browser_view_load_progress(view);
 	snapshot->scroll_y = browser_view_scroll_y(view);
 	snapshot->scroll_held = view->scroll_held;
@@ -7375,7 +7398,7 @@ view_open_page(
 	view_history_give(view, loaded, step, history_index);
 	/* This way gives before the load, so the origin an http or https redirect ends at is not known yet. */
 	remote = page_net_is_remote(path);
-	view_restore_give(view, loaded, view->navigation_reload, path, step, history_index, !remote);
+	view_restore_give(view, loaded, view->navigation_reload, path, step, history_index, !remote, view->navigation_entry);
 
 	/* The location: an object URL is the page shown's to read, anything else is fetched. */
 	loaded->navigation_type = view_navigation_type(step, view->navigation_revalidate);
@@ -7487,7 +7510,7 @@ view_navigation_type(
  * a reload (reload nonzero, and url the page shown's location but for its
  * fragment) the entries of the page shown's history, with their states, and
  * the place it is scrolled to; on a step gone back or forward to what that
- * step left.  The page puts the place back itself (page_scroll_restore),
+ * step left, at its entry of number entry (-1: the one left at).  The page puts the place back itself (page_scroll_restore),
  * before its load is heard.  whole is zero to give no entries and no states,
  * only the scroll restoration mode and the place.
  */
@@ -7499,7 +7522,8 @@ view_restore_give(
 	const char *url,
 	int step,
 	size_t history_index,
-	int whole)
+	int whole,
+	int entry)
 {
 	struct bind_history_copy *copy;
 	int same;
@@ -7507,7 +7531,7 @@ view_restore_give(
 
 	/* A step gone back or forward to, whose document has to be loaded again, takes what that step left. */
 	if (!reload) {
-		view_left_give(view, page, url, step, history_index, whole);
+		view_left_give(view, page, url, step, history_index, whole, entry);
 		return;
 	}
 
@@ -7528,7 +7552,7 @@ view_restore_give(
 	 */
 	error = bind_window_history_copy(view->page->window, &copy);
 	if (error == 0)
-		error = bind_window_history_adopt(page->window, copy, 0, whole);
+		error = bind_window_history_adopt(page->window, copy, 0, whole, -1);
 	bind_history_copy_release(copy);
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
@@ -7541,9 +7565,10 @@ view_restore_give(
 
 /*
  * Gives a page about to load at url for a step of the history gone to what
- * that step left: its document's entries, before any script runs, and where it
- * was scrolled.  whole is zero to give no entries and no states, only the
- * scroll restoration mode and the place.
+ * that step left: its document's entries, before any script runs, at its
+ * entry of number entry (-1: the one left at), and where it was scrolled when
+ * it goes to the entry left at.  whole is zero to give no entries and no
+ * states, only the scroll restoration mode and the place.
  */
 static void
 view_left_give(
@@ -7552,9 +7577,14 @@ view_left_give(
 	const char *url,
 	int step,
 	size_t history_index,
-	int whole)
+	int whole,
+	int entry)
 {
 	const struct view_left *left;
+	const char *expected;
+	const char *entry_url;
+	int at;
+	int current;
 	int same;
 	int error;
 
@@ -7567,15 +7597,33 @@ view_left_give(
 	if (!left->valid)
 		return;
 
+	/* The URL the document had: that of the entry gone to, when the step holds it, else where it was left. */
+	expected = left->url;
+	at = -1;
+	if (entry >= 0) {
+		entry_url = bind_history_copy_url(left->copy, (uint32_t)entry);
+		if (entry_url != NULL) {
+			expected = entry_url;
+			at = entry;
+		}
+	}
+
 	/* The document left was at the same URL but for its fragment (so of the same origin): one at another starts as a new document. */
-	same = view_same_location(left->url, url);
+	same = view_same_location(expected, url);
 	if (!same)
 		return;
 
 	/* The entries, which the document reads as gone to by a step of the history. */
-	error = bind_window_history_adopt(page->window, left->copy, 1, whole);
+	error = bind_window_history_adopt(page->window, left->copy, 1, whole, at);
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
+
+	/* The place was that of the entry left at: another starts at the top. */
+	if (at >= 0) {
+		current = bind_history_copy_current(left->copy, (uint32_t)at);
+		if (!current)
+			return;
+	}
 
 	/* The place, in the device pixels of the view's scale now, which the new page has. */
 	page->restore_x = left->scroll_x * view->device_scale;
@@ -7719,18 +7767,17 @@ view_show_page(
 	if (step != VIEW_STEP_NEW && (view->history_count == 0 || history_index >= view->history_count))
 		step = VIEW_STEP_NEW;
 
-	/* Reserves the new history entry while every old page and forward step is still owned. */
-	history_copy = NULL;
+	/* Reserves the history's location (where a redirect led) while every old page and forward step is still owned. */
 	referrer_copy = NULL;
-	if (step == VIEW_STEP_NEW || step == VIEW_STEP_REPLACE) {
-		history_copy = strdup(path);
-		if (history_copy == NULL) {
-			free(copy);
-			page_destroy(page);
-			return ENOMEM;
-		}
+	history_copy = strdup(path);
+	if (history_copy == NULL) {
+		free(copy);
+		page_destroy(page);
+		return ENOMEM;
+	}
 
-		/* The step keeps the Referer its page was reached with. */
+	/* A new or replaced step keeps the Referer its page was reached with. */
+	if (step == VIEW_STEP_NEW || step == VIEW_STEP_REPLACE) {
 		wb_buffer_init(&referrer);
 		error = page_referrer_text(page, &referrer);
 		if (error == 0 && referrer.length != 0) {
@@ -7863,7 +7910,9 @@ view_show_page(
 		view->history_referrer[history_index] = referrer_copy;
 		view->history_index = history_index;
 	} else {
-		/* Publishes the destination only after its page has replaced the old one. */
+		/* Publishes the destination only after its page has replaced the old one, at the location it arrived at. */
+		free(view->history[history_index]);
+		view->history[history_index] = history_copy;
 		view->history_index = history_index;
 	}
 
@@ -8010,6 +8059,7 @@ view_start_request(
 	view->pending_step = step;
 	view->pending_index = history_index;
 	view->pending_reload = view->navigation_reload;
+	view->pending_entry = view->navigation_entry;
 	view->pending_revalidate = view->navigation_revalidate;
 	if (view->callbacks.load != NULL)
 		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_STARTED, path, 0, "");
@@ -8626,7 +8676,7 @@ view_commit_document(
 
 		/* A PDF's viewer reads its own fragment, so only a document takes what the one before it kept. */
 		if (pdf == NULL)
-			view_restore_give(view, page, view->pending_reload, url, step, history_index, 1);
+			view_restore_give(view, page, view->pending_reload, url, step, history_index, 1, view->pending_entry);
 		if (error == 0) {
 			page_navigation_timing(page->window, url, view->arrived_status, mime, mime_length, length, &view->arrived_timing,
 			    view_navigation_type(step, view->pending_revalidate));
@@ -9245,7 +9295,7 @@ view_prefetch_page(
 
 		/* The entries around the document in the history, and the Content-Security-Policies its response's headers carry and its referrer, before its first script runs. */
 		view_history_give(view, page, view->pending_step, view->pending_index);
-		view_restore_give(view, page, view->pending_reload, url, view->pending_step, view->pending_index, 1);
+		view_restore_give(view, page, view->pending_reload, url, view->pending_step, view->pending_index, 1, view->pending_entry);
 		error = page_policy_install(page->window, view->arrived_status, view->arrived_headers, view->arrived_headers_length, url);
 		if (error == 0)
 			view_navigation_timing(view, page, url, mime, mime_length, length);
@@ -11570,49 +11620,211 @@ view_history_go(
 	int entries)
 {
 	size_t index;
-	uint32_t left;
 	uint32_t entry;
-	int error;
+	int found;
+
+	/* The history as the page's scripts left it. */
+	(void)view_update_location(view);
+
+	/* The step whose document holds the entry. */
+	found = view_history_find(view, entries, &index, &entry);
+	if (!found)
+		return;
+
+	/* The step, as the program's Back and Forward take it (a failure is reported on the way). */
+	(void)view_step_go(view, index, entry);
+}
+
+/*
+ * Finds the step whose document holds the entry that many entries past the shown document's own (negative: back), and
+ * the entry's number among that document's (from 0); 0 when the history does not reach that far.
+ */
+static int
+view_history_find(
+	const struct browser_view *view,
+	int entries,
+	size_t *index,
+	uint32_t *entry)
+{
+	size_t step;
+	uint32_t left;
 
 	/* The step whose document holds the entry, counted from the one shown. */
-	index = view->history_index;
+	step = view->history_index;
 	if (entries < 0) {
 		left = (uint32_t)-(int64_t)entries;
 		for (;;) {
-			if (index == 0)
-				return;
-			index--;
-			if (left <= view->history_entries[index])
+			if (step == 0)
+				return 0;
+			step--;
+			if (left <= view->history_entries[step])
 				break;
-			left -= view->history_entries[index];
+			left -= view->history_entries[step];
 		}
 
 		/* Counted back from that document's last entry. */
-		entry = view->history_entries[index] - left;
+		*entry = view->history_entries[step] - left;
 	} else {
 		left = (uint32_t)entries;
 		for (;;) {
-			if (index + 1U >= view->history_count)
-				return;
-			index++;
-			if (left <= view->history_entries[index])
+			if (step + 1U >= view->history_count)
+				return 0;
+			step++;
+			if (left <= view->history_entries[step])
 				break;
-			left -= view->history_entries[index];
+			left -= view->history_entries[step];
 		}
 
 		/* Counted on from that document's first entry. */
-		entry = left - 1U;
+		*entry = left - 1U;
 	}
+	*index = step;
 
-	/* The step, as the program's Back and Forward take it (a failure is reported on the way). */
-	error = browser_view_go(view, (int)index - (int)view->history_index);
-	if (error != 0 || view->history_index != index || view->page == NULL)
+	/* Succeeded: the step is found. */
+	return 1;
+}
+
+/* Tells how far the session history reaches from the entry shown, the document's own entries among the steps' (struct view_reach). */
+static void
+view_history_reach(
+	const struct browser_view *view,
+	struct view_reach *reach)
+{
+	const struct page *page;
+	uint32_t own;
+	uint32_t at;
+	size_t index;
+	int stopped;
+
+	/* No history reaches nowhere. */
+	memset(reach, 0, sizeof(*reach));
+	if (view->history_index >= view->history_count)
 		return;
 
-	/* A page kept for the step may have been left at another of its entries; one loaded again has only one. */
-	error = bind_window_history_land(view->page->window, entry);
-	if (error != 0 && view->callbacks.script_error != NULL)
-		view->callbacks.script_error(view->callbacks.context, view, error);
+	/* The document shown counts its entries and where it is among them; one whose scripts were stopped cannot move among them. */
+	stopped = 1;
+	page = view->page;
+	if (page != NULL && page->window != NULL)
+		stopped = bind_window_was_terminated(page->window);
+	if (!stopped) {
+		own = bind_window_history_own(page->window);
+		at = bind_window_history_at(page->window);
+		if (at > own)
+			at = own;
+		reach->own_before = at - 1U;
+		reach->own_after = own - at;
+	}
+
+	/* The steps of the documents before add their entries. */
+	reach->before = reach->own_before;
+	for (index = 0; index < view->history_index; index++)
+		reach->before += view->history_entries[index];
+
+	/* Those of the documents after add theirs. */
+	reach->after = reach->own_after;
+	for (index = view->history_index + 1U; index < view->history_count; index++)
+		reach->after += view->history_entries[index];
+}
+
+/*
+ * Shows the page of a step of the history in place of the one shown, its document at the entry of that number among its
+ * own (from 0); the step shown is loaded again instead (a reload), at no entry in particular.
+ */
+static int
+view_step_go(
+	struct browser_view *view,
+	size_t index,
+	uint32_t entry)
+{
+	static const char resend[] = "The page is the answer to a form that was sent; it is not sent again.";
+	const struct view_left *left;
+	const char *entry_url;
+	const char *url;
+	char *location;
+	size_t slot;
+	int reload;
+	int error;
+
+	/* The step shown is a reload. */
+	reload = 0;
+	if (index == view->history_index)
+		reload = 1;
+
+	/* A page a POST brought is not loaded again: it stays as it is, and the console says why. */
+	if (reload && view->history_posted[index]) {
+		view_console(view, 1, resend, sizeof(resend) - 1U);
+		return 0;
+	}
+
+	/* A step whose page is neither kept nor to be asked for again fails at once: the page shown stays, and its refresh with it. */
+	for (slot = 0; slot < view->kept_count; slot++) {
+		if (view->kept[slot].index == index)
+			break;
+	}
+	if (!reload && view->history_posted[index] && slot == view->kept_count) {
+		view_failed(view, view->history[index], ECANCELED, resend);
+		return ECANCELED;
+	}
+
+	/* The page shown hears beforeunload, which may give its step another URL (replaceState) for the reload to go to. */
+	view_drop_refresh(view);
+	view_before_unload(view);
+	(void)view_update_location(view);
+
+	/* A page kept for that step comes back as it was left. */
+	error = ENOENT;
+	if (!reload)
+		error = view_restore(view, index);
+	if (error != 0 && error != ENOENT)
+		return error;
+
+	/* A kept page may have been left at another of its entries: it goes to the one asked for. */
+	if (error == 0) {
+		if (view->history_index == index && view->page != NULL) {
+			error = bind_window_history_land(view->page->window, entry);
+			if (error != 0 && view->callbacks.script_error != NULL)
+				view->callbacks.script_error(view->callbacks.context, view, error);
+		}
+
+		/* Succeeded: the page is shown again. */
+		return 0;
+	}
+
+	/* Otherwise the step is asked for, with nothing sent for one that held no page and was posted. */
+	if (view->history_posted[index]) {
+		view_failed(view, view->history[index], ECANCELED, resend);
+		return ECANCELED;
+	}
+
+	/* The URL of the entry gone to, when the step holds it: the new document takes that entry as its current one. */
+	url = view->history[index];
+	location = NULL;
+	left = &view->history_left[index];
+	entry_url = NULL;
+	if (!reload && left->valid)
+		entry_url = bind_history_copy_url(left->copy, entry);
+	if (entry_url != NULL) {
+		/* A copy of its own: the step lets go of what it holds once the page is shown. */
+		location = strdup(entry_url);
+		if (location == NULL)
+			return ENOMEM;
+		url = location;
+		view->navigation_entry = (int)entry;
+	}
+
+	/* Loads the destination without publishing its history index before success; a reload asks the server again. */
+	view->navigation_revalidate = reload;
+	view->navigation_reload = reload;
+	error = view_navigate(view, url, VIEW_STEP_KEEP, index, view->history_referrer[index], NET_REFERRER_UNSAFE_URL, NULL, NULL);
+	view->navigation_revalidate = 0;
+	view->navigation_reload = 0;
+	view->navigation_entry = -1;
+	free(location);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page is shown, or loading. */
+	return 0;
 }
 
 /* Gives a page's window the number of entries of the history before and after its document, which joins it at history_index by step. */

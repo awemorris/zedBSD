@@ -203,6 +203,7 @@ pv_find_next(
 	int found;
 	int first;
 	int unreadable;
+	int shown;
 	char room[TYPED_LOG_ROOM];
 	const char *said;
 
@@ -281,16 +282,22 @@ pv_find_next(
 		return;
 	}
 
-	/* Found: the place kept (its keys and its characters), shown, logged and told. */
+	/* Found: the place kept (its keys and its characters), shown and told. */
 	key = find_page_key(app, page);
 	app->find_found = 1;
 	app->find_page = page;
 	app->find_key_at = at;
 	app->find_from = key->origins[at];
 	app->find_length = key->lasts[last] - key->origins[at] + 1U;
+
+	/* Logged, the characters' places only when the texts are asked for: they tell the words. */
 	said = typed_log_text(room, app->find_query);
-	pv_log("FIND found query=\"%s\" page=%lu from=%lu length=%lu", said, (unsigned long)page, (unsigned long)app->find_from,
-	       (unsigned long)app->find_length);
+	shown = typed_log_shown();
+	if (shown)
+		pv_log("FIND found query=\"%s\" page=%lu from=%lu length=%lu", said, (unsigned long)page, (unsigned long)app->find_from,
+		       (unsigned long)app->find_length);
+	else
+		pv_log("FIND found query=\"%s\" page=%lu", said, (unsigned long)page);
 	find_reveal(app);
 	find_announce(app);
 }
@@ -444,6 +451,7 @@ pv_select_button(
 	int distance_y;
 	int inside;
 	int hit;
+	int shown;
 
 	/* The left button, over a document. */
 	if (event->button != PV_BUTTON_LEFT || !app->has_document)
@@ -471,9 +479,13 @@ pv_select_button(
 			return 1;
 		}
 
-		/* Selected (logged). */
-		pv_log("SELECT page=%lu from=%lu to=%lu to-page=%lu", (unsigned long)app->select_page, (unsigned long)app->select_anchor,
-		       (unsigned long)app->select_caret, (unsigned long)app->select_caret_page);
+		/* Selected (logged); the characters' places tell the length, so they are said only when the texts are asked for. */
+		shown = typed_log_shown();
+		if (shown)
+			pv_log("SELECT page=%lu from=%lu to=%lu to-page=%lu", (unsigned long)app->select_page, (unsigned long)app->select_anchor,
+			       (unsigned long)app->select_caret, (unsigned long)app->select_caret_page);
+		else
+			pv_log("SELECT page=%lu to-page=%lu", (unsigned long)app->select_page, (unsigned long)app->select_caret_page);
 		return 1;
 	}
 
@@ -726,6 +738,7 @@ pv_select_handle_move(
 	size_t page;
 	size_t index;
 	int hit;
+	int shown;
 
 	/* The nearest character, for a selection. */
 	if (!app->has_selection)
@@ -743,11 +756,17 @@ pv_select_handle_move(
 		app->select_caret = index;
 	}
 
-	/* The start before the end again, drawn anew (logged). */
+	/* The start before the end again, drawn anew. */
 	find_order(app);
 	app->dirty = 1;
-	pv_log("SELECT handle=%d page=%lu from=%lu to-page=%lu to=%lu", which, (unsigned long)app->select_page,
-	       (unsigned long)app->select_anchor, (unsigned long)app->select_caret_page, (unsigned long)app->select_caret);
+
+	/* Logged, the characters' places only when the texts are asked for. */
+	shown = typed_log_shown();
+	if (shown)
+		pv_log("SELECT handle=%d page=%lu from=%lu to-page=%lu to=%lu", which, (unsigned long)app->select_page,
+		       (unsigned long)app->select_anchor, (unsigned long)app->select_caret_page, (unsigned long)app->select_caret);
+	else
+		pv_log("SELECT handle=%d page=%lu to-page=%lu", which, (unsigned long)app->select_page, (unsigned long)app->select_caret_page);
 }
 
 /*
@@ -1958,6 +1977,8 @@ find_select(
 	size_t to,
 	const char *how)
 {
+	int shown;
+
 	/* The range, done. */
 	app->selecting = 0;
 	app->has_selection = 1;
@@ -1967,7 +1988,13 @@ find_select(
 	app->select_caret_page = page;
 	app->select_caret = to;
 	app->dirty = 1;
-	pv_log("SELECT %s page=%lu from=%lu to=%lu", how, (unsigned long)page, (unsigned long)from, (unsigned long)to);
+
+	/* Logged, the characters' places only when the texts are asked for. */
+	shown = typed_log_shown();
+	if (shown)
+		pv_log("SELECT %s page=%lu from=%lu to=%lu", how, (unsigned long)page, (unsigned long)from, (unsigned long)to);
+	else
+		pv_log("SELECT %s page=%lu", how, (unsigned long)page);
 }
 
 /*

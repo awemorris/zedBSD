@@ -390,6 +390,7 @@ flex_memo_context(
 	context = FLEX_MEMO_SEED;
 	context = flex_hash(context, &shrink, sizeof(shrink));
 	context = flex_hash(context, &room, sizeof(room));
+	context = flex_hash(context, &tree->logical_mode, sizeof(tree->logical_mode));
 
 	/* Of the depth of the measurements a layout reads only what these say, so the same layout at another depth keys alike. */
 	measuring = tree->measuring != 0;
@@ -416,23 +417,50 @@ flex_memo_context(
 		context = flex_hash(context, &limit_found, sizeof(limit_found));
 		context = flex_hash(context, &limit_basis, sizeof(limit_basis));
 	}
+
+	/*
+	 * The repeated tracks of a grid read its percentage limits of the width of the box it is in, which may not be the
+	 * room.  The limits of a vertical item's height are the ones of its width once it has its logical style.
+	 */
+	limit_found = css_length_relative(&child->style->min_width) || css_length_relative(&child->style->max_width);
+	if (child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
+	    (css_length_relative(&child->style->min_height) || css_length_relative(&child->style->max_height)))
+		limit_found = 1;
+	if (child->parent != NULL && limit_found)
+		context = flex_hash(context, &child->parent->width, sizeof(child->parent->width));
 	free_widths = tree->max_content_level != 0 && tree->measuring == tree->max_content_level;
 	return flex_hash(context, &free_widths, sizeof(free_widths));
 }
 
-/* Tells whether an item may be remembered: a block laid out in the plain horizontal flow of the pass. */
+/*
+ * Tells whether an item may be remembered: a block laid out in the plain horizontal flow of the pass, or a grid's
+ * block item in any flow (the root of a vertical one too), as grids in grids are laid out over and over.
+ */
 static int
 flex_memo_usable(
 	const struct layout_tree *tree,
 	const struct layout_box *child)
 {
-	if (!tree->memo_on || tree->vertical_seen || tree->logical_mode != CSS_WRITING_HORIZONTAL_TB)
+	int display;
+	int any_flow;
+
+	/* The block items of a grid are remembered in vertical flows as well. */
+	any_flow = 0;
+	if (child->parent != NULL && child->kind == LAYOUT_BLOCK) {
+		display = child->parent->style->display;
+		any_flow = display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
+	}
+
+	/* Any other item only where nothing is vertical. */
+	if (!tree->memo_on)
+		return 0;
+	if (!any_flow && (tree->vertical_seen || tree->logical_mode != CSS_WRITING_HORIZONTAL_TB))
 		return 0;
 	if (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK)
 		return 0;
 	if (child->replaced || child->control != 0 || child->out_of_flow || child->logical_root || child->physical_style != NULL)
 		return 0;
-	if (child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+	if (!any_flow && child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 	if (child->vt_tree != 0 || child->vt_old != NULL || child->vt_new != NULL)
 		return 0;
@@ -823,6 +851,7 @@ flex_pack_box(
 	struct css_style style_copy;
 	struct layout_line line;
 	const struct layout_box *child;
+	const struct layout_box *containing;
 	size_t index;
 	size_t *starts;
 	const struct layout_box **boxes;
@@ -894,6 +923,24 @@ flex_pack_box(
 	copy.reuse_skipped = 0;
 	copy.replayed = 0;
 	copy.born = 0;
+
+	/* The area a grid gives a box out of the flow is no part of this layout when the grid is not in the item: it is given after it. */
+	if (box->out_of_flow) {
+		containing = layout_containing_box(box);
+		for (child = box->parent; child != NULL && child != containing && child != top; child = child->parent)
+			;
+		if (child == NULL || child != containing) {
+			copy.cb_set = 0;
+			copy.cb_left_auto = 0;
+			copy.cb_right_auto = 0;
+			copy.cb_top_auto = 0;
+			copy.cb_bottom_auto = 0;
+			copy.cb_left = 0;
+			copy.cb_right = 0;
+			copy.cb_top = 0;
+			copy.cb_bottom = 0;
+		}
+	}
 
 	/* What its tries beside floats found is not of the layout it ended with; and the floats kept for another tree are those of the boxes below. */
 	copy.tall = NULL;
@@ -1466,6 +1513,30 @@ flex_item_layout(
 		tree->memo_same++;
 	}
 	return 0;
+}
+
+/* Lays an item of a grid out as a block in the width of its area, through the record of its layouts. */
+int
+layout_grid_item(
+	struct layout_tree *tree,
+	struct layout_box *child,
+	layout_unit width)
+{
+	int error;
+
+	/* A subgrid is laid out by the tracks it is given, which the record does not say. */
+	if (child->subgrid_column_span > 0 || child->subgrid_row_span > 0)
+		return layout_block(tree, child, width);
+
+	/* The record of an earlier tree does not say where the grid placed the item. */
+	if (child->memo != NULL && child->memo->epoch / 4 != tree->serial)
+		layout_memo_clear(child);
+	error = flex_item_layout(tree, child, 0, width, 0, NULL);
+
+	/* The width is kept while the item still has the sizes the grid wrote in its style, which no grid reads it for. */
+	if (error == 0)
+		flex_memo_keep_inner(tree, child);
+	return error;
 }
 
 /*

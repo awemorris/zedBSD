@@ -2258,6 +2258,9 @@ test_log(
 
 	test_check(strstr(content, "MARK") == NULL, "log: no text");
 	test_check(strstr(content, "bytes=") == NULL, "log: no length");
+	test_check(strstr(content, "length=") == NULL, "log: no length of an item");
+	test_check(strstr(content, "sum=") == NULL, "log: no checksum");
+	test_check(strstr(content, "KWL CLIP add count=") != NULL, "log: an item added");
 	test_check(strstr(content, "KWL TITLEBAR paste over limit") != NULL, "log: over limit");
 	test_check(strstr(content, "KWL TITLEBAR paste wait") != NULL, "log: wait");
 	test_check(strstr(content, "KWL TITLEBAR copy\n") != NULL, "log: copy");

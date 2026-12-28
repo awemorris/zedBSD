@@ -742,7 +742,8 @@ import_keys(
 			return status;
 		if (!found || (attributes & VM_PROPERTY_ENUMERABLE) == 0U)
 			continue;
-		*(vm_value *)wb_vector_at(keys, kept) = key;
+		/* Read again: the look at the attributes may have moved the key, and the caller pins the vector alone. */
+		*(vm_value *)wb_vector_at(keys, kept) = *(vm_value *)wb_vector_at(keys, index);
 		kept++;
 	}
 	keys->count = kept;

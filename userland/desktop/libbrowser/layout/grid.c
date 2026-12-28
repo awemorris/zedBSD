@@ -120,6 +120,7 @@ static int grid_subgrid_flipped(const struct layout_box *sub, int columns);
 static int grid_subgrid_prepare(struct layout_tree *tree, struct layout_box *sub, const struct layout_box *parent, int column_first, int row_first);
 static int grid_subgrid_preset(struct layout_tree *tree, struct layout_box *sub, int columns, const layout_unit *sizes, int first, int tracks, layout_unit gap);
 static int grid_holds_grid(const struct layout_box *item);
+static int grid_relays(const struct layout_box *box, const struct layout_box *item);
 static int grid_relay_item(struct layout_tree *tree, struct layout_box *item, layout_unit width, layout_unit height, int align);
 static layout_unit grid_clamp_height(const struct layout_box *item, layout_unit content, layout_unit area, layout_unit frame);
 static layout_unit grid_clamp_unit(int64_t value);
@@ -725,6 +726,7 @@ grid_layout(
 	int ratio_fit;
 	int saved_definite;
 	int handled;
+	int relaid;
 	int error;
 
 	/* Only a final layout can replace a previously published used-track snapshot. */
@@ -971,8 +973,13 @@ grid_layout(
 		if (item->box->grid_orthogonal &&
 		    (item_style->margin[CSS_TOP].unit == CSS_UNIT_AUTO || item_style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO))
 			item_style->align_self = CSS_ALIGN_START;
+
+		/* An item the rows' heights lay out again is only asked for its sizes now, which its record may know: a nest of grids is not laid out twice at each level. */
 		began = layout_profile_start(profile);
+		relaid = grid_relays(box, item->box);
+		tree->sizing += relaid;
 		error = grid_lay_item(tree, item->box, area_width, justify);
+		tree->sizing -= relaid;
 		layout_profile_add(profile, LAYOUT_PROFILE_L, began);
 		item_style->align_self = align;
 		item_style->width = subgrid_width;
@@ -4493,11 +4500,11 @@ grid_lay_item(
 
 	/* An item with a width of its own is laid out in the area as a block is. */
 	if (item->style->width.unit != CSS_UNIT_AUTO) {
-		error = layout_block(tree, item, width);
+		error = layout_grid_item(tree, item, width);
 		return error;
 	}
 	if (item->replaced && justify != CSS_ALIGN_STRETCH) {
-		error = layout_block(tree, item, width);
+		error = layout_grid_item(tree, item, width);
 		return error;
 	}
 	ratio_height = -1;
@@ -4670,7 +4677,7 @@ grid_lay_item(
 				    item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM]);
 		}
 	}
-	error = layout_block(tree, item, width);
+	error = layout_grid_item(tree, item, width);
 	own->height = saved_height;
 	if (error == 0 && (left_auto || right_auto)) {
 		/* Auto margins absorb only the area left after the item's content-sized box. */
@@ -5059,6 +5066,35 @@ grid_size_rows(
 	return 0;
 }
 
+/*
+ * Tells whether an item is sure to be laid out again at its rows' height (grid_relay_item): it has a percentage height,
+ * or an automatic one that is stretched.
+ */
+static int
+grid_relays(
+	const struct layout_box *box,
+	const struct layout_box *item)
+{
+	int align;
+
+	/* Not a subgrid, whose items the rows are sized by, nor in a vertical grid. */
+	if (item->subgrid_column_span > 0 || item->subgrid_row_span > 0 || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+	if (css_length_relative(&item->style->height))
+		return 1;
+	if (item->style->height.unit != CSS_UNIT_AUTO || item->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO ||
+	    item->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
+		return 0;
+
+	/* The alignment that stretches, and no last baseline that takes its place. */
+	align = grid_in_flow_align(item->style->align_self);
+	if (align == CSS_ALIGN_AUTO)
+		align = box->style->align_items;
+	if (align == CSS_ALIGN_NORMAL)
+		align = grid_normal_starts(item, box, 0, 1) ? CSS_ALIGN_START : CSS_ALIGN_STRETCH;
+	return align == CSS_ALIGN_STRETCH && (item->style->last_baselines & 8u) == 0 && (box->style->last_baselines & 4u) == 0;
+}
+
 /* Tells whether a box has a grid container under it (walked without recursion). */
 static int
 grid_holds_grid(
@@ -5442,7 +5478,7 @@ grid_relay_item(
 
 	/* The height found for a table has its captions in it. */
 	item->table_wrapper_height = table;
-	error = layout_block(tree, item, width);
+	error = layout_grid_item(tree, item, width);
 	item->table_wrapper_height = 0;
 
 	/* A height the content did not make taller than the ratio's is laid out again with no minimum. */
@@ -5456,7 +5492,7 @@ grid_relay_item(
 			own->min_height.unit = CSS_UNIT_PX;
 			own->min_height.value = 0;
 			own->min_height.offset = 0;
-			error = layout_block(tree, item, width);
+			error = layout_grid_item(tree, item, width);
 		}
 	}
 	own->box_sizing = saved.box_sizing;

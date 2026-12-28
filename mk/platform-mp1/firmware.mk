@@ -21,7 +21,7 @@
 # the cache, for work on the loader.
 #
 
-override MP1_SOC_REVISION := 9d087deab1e24ae7bcf05b416021957c5b9e740a
+override MP1_SOC_REVISION := eb675740289945e7604b6f4bc069191c175e9616
 
 override MP1_SOC_URL := https://raw.githubusercontent.com/awemorris/moonphaser-soc/$(MP1_SOC_REVISION)
 

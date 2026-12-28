@@ -351,10 +351,10 @@ struct layout_memo_entry {
 };
 
 /* The most layouts of an item a record keeps. */
-#define LAYOUT_MEMO_ENTRIES	4
+#define LAYOUT_MEMO_ENTRIES	12
 
 /*
- * What a flex container remembers of the layouts of one of its items (flex.c), so that measuring the item
+ * What a flex container or a grid remembers of the layouts of one of its items (flex.c), so that measuring the item
  * again under the same things, or laying it out at the size it was measured at, leaves the item as the layout
  * did instead of laying out all below it again.  Within a tree it holds for one pass (epoch): a layout of any
  * box at or below the item ends what it knows of the content (layout_memo_touch), and so does the item being
@@ -2054,6 +2054,7 @@ int layout_reuse_frozen(const struct layout_tree *tree, const struct layout_box 
 int layout_reuse_replayable(const struct layout_tree *tree, const struct layout_box *box);
 unsigned layout_inner_baselines(const struct layout_box *box, layout_unit *first, layout_unit *last);
 layout_unit layout_measured_width(const struct layout_box *box, int narrow);
+int layout_grid_item(struct layout_tree *tree, struct layout_box *child, layout_unit width);
 void layout_flex_memo_check(const struct layout_box *box);
 /* Whether the layouts left out of a flex container are made all the same and compared (BROWSER_LAYOUT_MEMO_VERIFY). */
 int layout_memo_verifying(void);
