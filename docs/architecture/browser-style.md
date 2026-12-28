@@ -82,6 +82,18 @@ The page makes a new engine as before for: the other reasons of the cache
 fails (memory), an engine whose table of shadow trees is not known to be
 right, and `BROWSER_SHEETS=anew`, which asks for the old way at every change.
 
+An engine that a new one replaces is kept until the next layout is built, at
+most three of them (`PAGE_STYLE_RETIRED_MAX`), chained from the newest
+(`page->retired_css`) to the oldest (`css_engine_previous`). Until then the
+boxes of the last layout hold their styles, and a transition starts from what
+the last layout showed: `cascade_style_before` answers with the oldest style of
+the chain. When three are kept already, the engine being replaced is destroyed
+at once and is not joined to the chain, so a script that adds many sheets
+before a layout holds no more. `page_styles_settle` releases the chain once the
+new layout stands, and `page_destroy` releases it with the page; both go
+through `page_styles_retired_release`, the newest first. Nothing else may free
+one of them.
+
 ## Bringing a kept engine up
 
 The owner of an engine keeps a table of the shadow trees whose sheets the
