@@ -517,6 +517,7 @@ link_make_arguments(
 	};
 	unsigned count;
 	unsigned index;
+	const char *slash;
 
 	/* A server program run here takes no arguments. */
 	if (options->server != NULL) {
@@ -559,9 +560,12 @@ link_make_arguments(
 		count++;
 	}
 
-	/* The subsystem is what the host runs. */
-	arguments[count] = "-s";
-	count++;
+	/* The subsystem is what the host runs; a path is a command run there instead. */
+	slash = strchr(options->subsystem, '/');
+	if (slash == NULL) {
+		arguments[count] = "-s";
+		count++;
+	}
 	arguments[count] = "--";
 	count++;
 	arguments[count] = place->host;

@@ -96,6 +96,9 @@ int xfer_entry_name_check(const uint8_t *name, size_t size);
 /* Writes name to stream with every byte that is not printable as \ooo. */
 void xfer_print_name(FILE *stream, const uint8_t *name, size_t size);
 
+/* Returns the columns of a terminal that xfer_print_name fills with the name. */
+size_t xfer_name_width(const uint8_t *name, size_t size);
+
 /* Writes "program: path: reason[: detail]" to stderr; path and detail go through xfer_print_name. */
 void xfer_print_error(const char *program, const char *path, const char *reason, const uint8_t *detail, size_t detail_size);
 

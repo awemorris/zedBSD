@@ -150,6 +150,33 @@ xfer_path_from_home(
 }
 
 /*
+ * Counts the columns a printed name takes.
+ */
+size_t
+xfer_name_width(
+	const uint8_t *name,
+	size_t size)
+{
+	mbstate_t state;
+	char piece[TEXT_PIECE_MAX];
+	size_t columns;
+	size_t total;
+	size_t taken;
+	size_t offset;
+
+	/* Adds up what each character or escape takes. */
+	memset(&state, 0, sizeof(state));
+	total = 0;
+	for (offset = 0; offset < size; offset += taken) {
+		taken = text_escape_next(name + offset, size - offset, &state, piece, &columns);
+		total += columns;
+	}
+
+	/* Succeeded: the columns. */
+	return total;
+}
+
+/*
  * Finds the last name of a path.
  */
 void

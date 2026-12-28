@@ -28,7 +28,8 @@
  * How a connection is made.  ssh is the client program (-S); server, when
  * not NULL, is a server program run directly instead (-D).
  * ssh_arguments are the options of the user, in the order written, and
- * subsystem is "sftp" unless -s of sftp named another.
+ * subsystem is "sftp" unless -s of sftp named another; one with a "/" is a
+ * program the host runs.
  */
 struct xfer_link_options {
 	const char *ssh;

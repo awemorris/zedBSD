@@ -84,6 +84,18 @@ int xfer_remote_fsetstat(struct xfer_link *link, const uint8_t *handle, size_t h
 /* Closes a handle. */
 int xfer_remote_close(struct xfer_link *link, const uint8_t *handle, size_t handle_size);
 
+/* Removes a file of the server. */
+int xfer_remote_remove(struct xfer_link *link, const char *path);
+
+/* Removes an empty directory of the server. */
+int xfer_remote_rmdir(struct xfer_link *link, const char *path);
+
+/* Gives a file or directory of the server a new name. */
+int xfer_remote_rename(struct xfer_link *link, const char *old_path, const char *new_path);
+
+/* Makes a symbolic link on the server at link_path that says target. */
+int xfer_remote_symlink(struct xfer_link *link, const char *target, const char *link_path);
+
 /*
  * Lists every entry of a directory, "." and ".." among them, into an
  * empty list.  Returns 0, E2BIG (too many) or another errno value.

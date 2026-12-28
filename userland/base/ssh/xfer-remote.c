@@ -343,6 +343,108 @@ xfer_remote_close(
 }
 
 /*
+ * Removes a file of the server.
+ */
+int
+xfer_remote_remove(
+	struct xfer_link *link,
+	const char *path)
+{
+	struct sftp_client_reply reply;
+	uint32_t id;
+	int queued;
+	int error;
+
+	/* Sends REMOVE. */
+	queued = sftp_client_remove(xfer_link_client(link), (const uint8_t *)path, strlen(path), &id);
+	error = remote_answer(link, queued, id, SSH_FXP_STATUS, &reply);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file is gone. */
+	return 0;
+}
+
+/*
+ * Removes a directory of the server.
+ */
+int
+xfer_remote_rmdir(
+	struct xfer_link *link,
+	const char *path)
+{
+	struct sftp_client_reply reply;
+	uint32_t id;
+	int queued;
+	int error;
+
+	/* Sends RMDIR. */
+	queued = sftp_client_rmdir(xfer_link_client(link), (const uint8_t *)path, strlen(path), &id);
+	error = remote_answer(link, queued, id, SSH_FXP_STATUS, &reply);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the directory is gone. */
+	return 0;
+}
+
+/*
+ * Renames a path of the server.
+ */
+int
+xfer_remote_rename(
+	struct xfer_link *link,
+	const char *old_path,
+	const char *new_path)
+{
+	struct sftp_client_reply reply;
+	uint32_t id;
+	size_t old_size;
+	size_t new_size;
+	int queued;
+	int error;
+
+	/* Sends RENAME. */
+	old_size = strlen(old_path);
+	new_size = strlen(new_path);
+	queued = sftp_client_rename(xfer_link_client(link), (const uint8_t *)old_path, old_size, (const uint8_t *)new_path, new_size, &id);
+	error = remote_answer(link, queued, id, SSH_FXP_STATUS, &reply);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the new name is there. */
+	return 0;
+}
+
+/*
+ * Makes a symbolic link on the server.
+ */
+int
+xfer_remote_symlink(
+	struct xfer_link *link,
+	const char *target,
+	const char *link_path)
+{
+	struct sftp_client_reply reply;
+	uint32_t id;
+	size_t target_size;
+	size_t link_size;
+	int queued;
+	int error;
+
+	/* Sends SYMLINK; the client puts the two in the order servers read. */
+	target_size = strlen(target);
+	link_size = strlen(link_path);
+	queued = sftp_client_symlink(xfer_link_client(link), (const uint8_t *)target, target_size, (const uint8_t *)link_path, link_size, &id);
+	error = remote_answer(link, queued, id, SSH_FXP_STATUS, &reply);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the link is there. */
+	return 0;
+}
+
+/*
  * Lists a directory of the server.
  */
 int
