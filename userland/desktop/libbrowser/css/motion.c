@@ -690,6 +690,15 @@ struct motion_item {
 	char timing[MOTION_TIMING];
 };
 
+/*
+ * One entry in the temporary open-addressing map used by css_motions_list() to
+ * assign pre-order DOM tree indices to target elements before sorting.
+ */
+struct motion_order_slot {
+	const struct dom_node *node;
+	uint32_t order;
+};
+
 /* The names of the properties, in the order of the channels. */
 static const char *const motion_names[MOTION_LENGTH_FIRST] = {
 	"transform", "translate", "scale", "opacity", "flex-grow", "flex-shrink", "order", "grid-template-columns", "grid-template-rows"
@@ -702,6 +711,13 @@ static double motion_clock_elapsed(const struct motion_clock *clock, double now)
 static double motion_run_elapsed(const struct motion_run *run, double now);
 static void motion_fill_run_listed(const struct motion_record *record, int kind, const struct motion_run *run, double elapsed, struct css_motion_listed *item);
 static void motion_fill_clock_listed(const struct motion_record *record, int kind, const struct motion_clock *clock, double elapsed, int ended, struct css_motion_listed *item);
+static int motion_node_order(const struct dom_node *a, const struct dom_node *b);
+static size_t motion_order_hash(const struct dom_node *node);
+static struct motion_order_slot *motion_order_find(struct motion_order_slot *slots, size_t mask, const struct dom_node *node);
+static void motion_order_walk(const struct dom_node *walk_root, struct motion_order_slot *slots, size_t mask, size_t distinct_count, uint32_t *assigned);
+static int motion_ptr_compare(const void *left, const void *right);
+static void motion_assign_tree_orders(const struct dom_node *root, struct wb_vector *out);
+static int motion_listed_element_order(const struct css_motion_listed *a, const struct css_motion_listed *b);
 
 static const char *
 motion_name(
@@ -5875,6 +5891,267 @@ motion_node_order(
 	return 1;
 }
 
+/* Computes a hash slot index for a DOM node pointer in the tree-order map. */
+static size_t
+motion_order_hash(
+	const struct dom_node *node)
+{
+	uint64_t hash;
+
+	/* Mixes the aligned node pointer into a spread 32-bit hash value. */
+	hash = (uint64_t)((uintptr_t)node >> 4) * 0x9e3779b97f4a7c15ULL;
+
+	/* Returns the upper bits so lower-order power-of-two masking is uniform. */
+	return (size_t)(hash >> 32);
+}
+
+/* Finds the slot for node (or the first empty slot) in the open-addressing map. */
+static struct motion_order_slot *
+motion_order_find(
+	struct motion_order_slot *slots,
+	size_t mask,
+	const struct dom_node *node)
+{
+	size_t slot;
+
+	/* Linearly probes from the node's hashed start slot until a match or empty slot is found. */
+	slot = motion_order_hash(node) & mask;
+	while (slots[slot].node != NULL && slots[slot].node != node)
+		slot = (slot + 1U) & mask;
+
+	/* Returns the matching or insertion slot. */
+	return &slots[slot];
+}
+
+/* Walks walk_root in pre-order DFS and stamps sequential tree-order numbers onto listed elements. */
+static void
+motion_order_walk(
+	const struct dom_node *walk_root,
+	struct motion_order_slot *slots,
+	size_t mask,
+	size_t distinct_count,
+	uint32_t *assigned)
+{
+	const struct dom_node *node;
+	struct motion_order_slot *slot;
+
+	/* Iteratively visits every node in walk_root's tree in pre-order without recursion. */
+	node = walk_root;
+	while (node != NULL && (size_t)*assigned < distinct_count) {
+		/* Stamps listed element nodes with their sequential pre-order rank. */
+		if (node->type == DOM_ELEMENT) {
+			slot = motion_order_find(slots, mask, node);
+
+			/* Assigns the next pre-order rank on the first visit to a listed element. */
+			if (slot->node == node && slot->order == 0U) {
+				*assigned += 1U;
+				slot->order = *assigned;
+
+				/* Stops walking once every distinct target element has an index. */
+				if ((size_t)*assigned >= distinct_count)
+					break;
+			}
+		}
+
+		/* Descends to the first child when present. */
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+
+		/* Ascends until a sibling is available or walk_root is reached again. */
+		while (node != NULL && node != walk_root && node->next == NULL)
+			node = node->parent;
+
+		/* Finishes once the walk returns to walk_root. */
+		if (node == NULL || node == walk_root)
+			break;
+
+		/* Advances to the next sibling subtree. */
+		node = node->next;
+	}
+}
+
+/* Compares two DOM node pointers by address so distinct trees follow motion_node_order(). */
+static int
+motion_ptr_compare(
+	const void *left,
+	const void *right)
+{
+	const struct dom_node *const *a;
+	const struct dom_node *const *b;
+
+	a = left;
+	b = right;
+
+	/* Orders roots strictly by their pointer address. */
+	if ((uintptr_t)*a < (uintptr_t)*b)
+		return -1;
+	if ((uintptr_t)*a > (uintptr_t)*b)
+		return 1;
+
+	/* Identical root pointers. */
+	return 0;
+}
+
+/*
+ * Assigns pre-order DOM tree indices to every entry in out with a single tree
+ * walk so motion_listed_compare() avoids O(N) sibling traversals per comparison.
+ */
+static void
+motion_assign_tree_orders(
+	const struct dom_node *root,
+	struct wb_vector *out)
+{
+	struct css_motion_listed *items;
+	struct motion_order_slot *slots;
+	struct motion_order_slot *slot;
+	const struct dom_element *first;
+	const struct dom_node **roots;
+	const struct dom_node *walk;
+	size_t capacity;
+	size_t mask;
+	size_t distinct_count;
+	size_t root_count;
+	size_t index;
+	uint32_t assigned;
+	int all_same;
+
+	/* Skips indexing when fewer than two entries need sorting. */
+	if (out->count <= 1U)
+		return;
+
+	/* Checks whether every entry targets the same element, which requires no tree walk. */
+	items = out->items;
+	first = items[0].element;
+	all_same = 1;
+	for (index = 1U; index < out->count; index++) {
+		if (items[index].element != first) {
+			all_same = 0;
+			break;
+		}
+	}
+
+	/* Nothing to index when every entry shares a single target element. */
+	if (all_same)
+		return;
+
+	/* Guards against capacity overflow before sizing the open-addressing map. */
+	if (out->count > (SIZE_MAX / 4U) / sizeof(*slots))
+		return;
+
+	/* Chooses a power-of-two map capacity keeping load factor at or below 50 percent. */
+	capacity = 16U;
+	while (capacity < out->count * 2U)
+		capacity <<= 1U;
+
+	/* Allocates the temporary node-to-order map; falls back to pairwise ordering on OOM. */
+	slots = calloc(capacity, sizeof(*slots));
+	if (slots == NULL)
+		return;
+
+	/* Inserts each distinct target element into the map. */
+	mask = capacity - 1U;
+	distinct_count = 0U;
+	for (index = 0U; index < out->count; index++) {
+		slot = motion_order_find(slots, mask, &items[index].element->node);
+
+		/* Records newly seen target elements and counts distinct nodes. */
+		if (slot->node == NULL) {
+			slot->node = &items[index].element->node;
+			distinct_count++;
+		}
+	}
+
+	/* Walks either root or every distinct tree root in address order to assign pre-order indices. */
+	assigned = 0U;
+	if (root != NULL) {
+		motion_order_walk(root, slots, mask, distinct_count, &assigned);
+	} else {
+		/* Allocates a temporary list to collect and sort the distinct tree roots. */
+		roots = malloc(distinct_count * sizeof(*roots));
+		if (roots == NULL) {
+			free(slots);
+			return;
+		}
+
+		/* Resolves each unique element's top-level tree root. */
+		root_count = 0U;
+		for (index = 0U; index < capacity; index++) {
+			if (slots[index].node == NULL)
+				continue;
+
+			/* Climbs parent links to the root of this node's tree. */
+			walk = slots[index].node;
+			while (walk->parent != NULL)
+				walk = walk->parent;
+
+			/* Records the resolved tree root. */
+			roots[root_count] = walk;
+			root_count++;
+		}
+
+		/* Orders roots by ascending address to match motion_node_order(). */
+		if (root_count > 1U)
+			qsort(roots, root_count, sizeof(*roots), motion_ptr_compare);
+
+		/* Walks each unique tree root once in ascending address order. */
+		for (index = 0U; index < root_count; index++) {
+			if (index > 0U && roots[index] == roots[index - 1U])
+				continue;
+
+			/* Stamps target elements in this tree root. */
+			motion_order_walk(roots[index], slots, mask, distinct_count, &assigned);
+
+			/* Stops once every distinct target element has been stamped. */
+			if ((size_t)assigned >= distinct_count)
+				break;
+		}
+
+		/* Releases the temporary root array. */
+		free(roots);
+	}
+
+	/* Copies the precomputed pre-order indices onto each listed item. */
+	for (index = 0U; index < out->count; index++) {
+		slot = motion_order_find(slots, mask, &items[index].element->node);
+
+		/* Stores the stamped rank on the listed item when present. */
+		if (slot->node == &items[index].element->node)
+			items[index].tree_order = slot->order;
+	}
+
+	/* Releases the temporary node-to-order map. */
+	free(slots);
+}
+
+/* Compares two listed items' owning elements using precomputed tree indices, falling back to pairwise walk. */
+static int
+motion_listed_element_order(
+	const struct css_motion_listed *a,
+	const struct css_motion_listed *b)
+{
+	int order;
+
+	/* Identical target elements have equal tree order. */
+	if (a->element == b->element)
+		return 0;
+
+	/* Compares precomputed pre-order indices when available. */
+	if (a->tree_order != 0U && b->tree_order != 0U) {
+		if (a->tree_order < b->tree_order)
+			return -1;
+		if (a->tree_order > b->tree_order)
+			return 1;
+	}
+
+	/* Falls back to pairwise DOM ancestor comparison when indices were not computed. */
+	order = motion_node_order(&a->element->node, &b->element->node);
+
+	/* Reports the fallback comparison order. */
+	return order;
+}
+
 /* Orders pseudo-elements of the same element: element first, then ::before, ::after, ::backdrop, others. */
 static int
 motion_pseudo_rank(
@@ -5915,7 +6192,7 @@ motion_listed_compare(
 	/* Transitions sort by owning element tree order, pseudo rank, transition generation, property name, and serial. */
 	if (a->transition) {
 		/* Orders transitions on different targets by owning element tree order and pseudo-element rank. */
-		order = motion_node_order(&a->element->node, &b->element->node);
+		order = motion_listed_element_order(a, b);
 		if (order != 0)
 			return order;
 		order = motion_pseudo_rank(a->pseudo) - motion_pseudo_rank(b->pseudo);
@@ -5942,7 +6219,7 @@ motion_listed_compare(
 	}
 
 	/* CSS animations order by element tree order, pseudo-element rank, and animation-name list index. */
-	order = motion_node_order(&a->element->node, &b->element->node);
+	order = motion_listed_element_order(a, b);
 	if (order != 0)
 		return order;
 	order = motion_pseudo_rank(a->pseudo) - motion_pseudo_rank(b->pseudo);
@@ -6026,9 +6303,11 @@ css_motions_list(
 		}
 	}
 
-	/* Sorts into composite order. */
-	if (out->count > 1U)
+	/* Precomputes tree-order indices with a single walk and sorts into composite order. */
+	if (out->count > 1U) {
+		motion_assign_tree_orders(root, out);
 		qsort(out->items, out->count, sizeof(struct css_motion_listed), motion_listed_compare);
+	}
 
 	/* Succeeded: all relevant entries are appended in composite order. */
 	return 0;

@@ -3108,6 +3108,7 @@ struct css_motion_listed {
 	const char *timing;
 	uint32_t serial;
 	uint32_t generation;
+	uint32_t tree_order;
 	double start;
 	double held;
 	double delay;

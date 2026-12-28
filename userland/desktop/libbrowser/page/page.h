@@ -641,6 +641,10 @@ struct page_child_tree {
 	int restyled;
 	/* The document's svg_reference_generation its inline svg elements were last marked at (page_svg_references_mark). */
 	uint32_t svg_reference_seen;
+	/* The page's frame_sheets_generation and layout_serial when this child tree was laid out, and whether it met any query container. */
+	uint32_t laid_frame_sheets;
+	uint32_t laid_page_serial;
+	int has_containers;
 	int readable;
 	uint64_t stamp;
 	uint64_t used;
@@ -914,6 +918,13 @@ struct page {
 	double motion_time;
 	/* The document generation at which the transition generation was last advanced. */
 	uint32_t motions_generation;
+	/*
+	 * Whether the only document changes since the last clean layout were CSS
+	 * animation control operations, and the page_generation() right after the
+	 * latest such control.
+	 */
+	int motions_control_clean;
+	uint32_t motions_control_generation;
 	/*
 	 * The update of the last step the animations that only turn took, while it is measured (turn_measured): what its styles, layout
 	 * and painting took so far in microseconds, and whether the step is alone in it, as far as the document's generation and the
@@ -1855,6 +1866,7 @@ int page_settle(struct page *page, double budget);
 double page_settle_limit(struct page *page, double budget);
 int page_needs_layout(struct page *page);
 int page_needs_layout_boxes(struct page *page);
+int page_needs_layout_for_motions(struct page *page);
 void page_child_tree_settle(struct page *page);
 void page_child_tree_release(struct page *page);
 void page_child_tree_mark_images(struct page *page, struct page_image_marks *marks);

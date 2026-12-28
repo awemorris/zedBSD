@@ -162,6 +162,8 @@ static void geometry_child_remove(struct page *page, size_t index);
 static void geometry_child_clear(struct page_child_tree *record);
 static void geometry_child_return(struct page *page, struct geometry_child_lease *lease);
 static int geometry_child_animations(struct page *page, struct bind_window *window, const struct dom_node *root, struct wb_vector *out);
+static int geometry_child_has_containers(const struct css_engine *engine);
+static int geometry_child_needs_layout_for_motions(struct page *page, struct bind_window *window, struct page_child_tree **record_out);
 static const struct layout_tree *geometry_text_tree(struct page *page, struct dom_document *document, struct geometry_child_lease *lease, struct layout_finder *find, double *zoom);
 static const struct layout_box *geometry_lease_lookup(void *context, const struct dom_node *node);
 static const struct layout_box *geometry_lease_box(struct page *page, const struct geometry_child_lease *lease, const struct dom_node *node);
@@ -2360,6 +2362,114 @@ geometry_child_animations(
 	return css_motions_list(window->motions_state->motions, root, out);
 }
 
+/* Tells whether a child frame's style engine observed any query container. */
+static int
+geometry_child_has_containers(
+	const struct css_engine *engine)
+{
+	size_t uses;
+	int missed;
+	int unkept;
+
+	/* Checks whether any style queried a container in this engine. */
+	uses = css_engine_container_uses(engine);
+	if (uses != 0U)
+		return 1;
+
+	/* Checks whether any container query missed a container size. */
+	missed = css_engine_container_missed(engine);
+	if (missed)
+		return 1;
+
+	/* Checks whether any unkept style depended on a container. */
+	unkept = css_engine_container_unkept(engine);
+	if (unkept)
+		return 1;
+
+	/* No query container was observed by this engine. */
+	return 0;
+}
+
+/* Tells whether a child frame needs a layout flush before reading CSS animation state. */
+static int
+geometry_child_needs_layout_for_motions(
+	struct page *page,
+	struct bind_window *window,
+	struct page_child_tree **record_out)
+{
+	struct dom_document *document;
+	struct page_child_tree *record;
+	struct bind_box box;
+	int main_dirty;
+	int has_box;
+
+	/* Clears the optional child tree output before validation. */
+	if (record_out != NULL)
+		*record_out = NULL;
+
+	/* Rejects a detached, unowned, or uninitialized child frame window. */
+	if (window == NULL ||
+	    window->detached ||
+	    window->frame == NULL ||
+	    window->motions_state == NULL ||
+	    window->motions_state->motions == NULL)
+		return 1;
+
+	/* Falls back conservatively for nested iframes whose embedding frame lives in another child document. */
+	if (window->frame->node.document != page->document)
+		return 1;
+
+	/* Resolves the child frame's active document. */
+	document = bind_window_child_document(window);
+	if (document == NULL)
+		return 1;
+
+	/* Any change on the main page may affect the iframe's visibility, size, or media environment. */
+	main_dirty = page_needs_layout_boxes(page);
+	if (main_dirty)
+		return 1;
+
+	/* Confirms that the embedding iframe currently owns a layout box on the clean main page. */
+	has_box = page_node_box(page, &window->frame->node, &box);
+	if (!has_box)
+		return 1;
+
+	/* Requires an active cached child tree for the frame's document. */
+	record = page_child_tree_find(page, document);
+	if (record == NULL || !record->on)
+		return 1;
+
+	/* Checks all non-generation inputs that invalidate the cached child layout. */
+	if (record->laid.images != document->images_generation ||
+	    record->laid.images_whole != page->images_whole_generation ||
+	    record->laid.fonts != page->fonts_generation ||
+	    record->laid.fonts_hidden != page->fonts_hidden_generation ||
+	    record->laid.visits != page->visits_generation ||
+	    record->laid_frame_sheets != page->frame_sheets_generation ||
+	    record->laid_page_serial != page->layout_serial ||
+	    document->change_sheets != 0U ||
+	    document->change_shadow_sheets != 0U)
+		return 1;
+
+	/* Publishes the verified child tree record for callers that want to inspect container state. */
+	if (record_out != NULL)
+		*record_out = record;
+
+	/* Clean when the child document has not changed since the cached child layout. */
+	if (record->laid.generation == document->generation)
+		return 0;
+
+	/* Clean for motion queries when only animation controls ran since that clean child layout. */
+	if (window->motions_state->control_clean &&
+	    record->laid.generation == window->motions_state->control_laid_generation &&
+	    document->generation == window->motions_state->control_generation &&
+	    page->frame_sheets_generation == window->motions_state->control_frame_sheets)
+		return 0;
+
+	/* Succeeded: a non-control change occurred and a child layout flush is needed. */
+	return 1;
+}
+
 /*
  * Syncs a single CSS animation or transition by serial without scanning a subtree when style and
  * motion state are unchanged since (*revision, *motion_time).  When serial is 0, writes the current
@@ -2418,12 +2528,12 @@ page_css_animation_sync(
 			page_child_motions_clock(page, window->motions_state);
 
 		/* Reads the child frame's dirty state and motions table. */
-		dirty = page_needs_layout(page);
+		dirty = geometry_child_needs_layout_for_motions(page, window, NULL);
 		motions = NULL;
 		if (window->motions_state != NULL)
 			motions = window->motions_state->motions;
 	} else {
-		dirty = page_needs_layout_boxes(page);
+		dirty = page_needs_layout_for_motions(page);
 		motions = page->motions;
 	}
 
@@ -2487,7 +2597,7 @@ page_css_animation_sync(
 		/* Ensures the child frame clock matches the page's animation time before querying serial. */
 		page_child_motions_clock(page, window->motions_state);
 		motions = window->motions_state->motions;
-		dirty = page_needs_layout(page);
+		dirty = geometry_child_needs_layout_for_motions(page, window, NULL);
 	} else {
 		if (dirty) {
 			laid_out = geometry_layout(page);
@@ -2505,7 +2615,7 @@ page_css_animation_sync(
 
 		/* Reads the main page's motions table and post-flush dirty state. */
 		motions = page->motions;
-		dirty = page_needs_layout_boxes(page);
+		dirty = page_needs_layout_for_motions(page);
 	}
 
 	/* Stops when no motions table exists after flushing. */
@@ -2541,7 +2651,10 @@ page_css_animation_control(
 	double *elapsed)
 {
 	struct bind_window *window;
+	struct page_child_tree *record;
 	struct page *page;
+	int needs_layout;
+	int was_clean;
 	int error;
 
 	/* A frame's document has its window's table, whose rendering update tells an operation's change. */
@@ -2549,13 +2662,39 @@ page_css_animation_control(
 	if (window != NULL) {
 		if (window->motions_state == NULL)
 			return ENOENT;
+
+		/* Records whether this child frame was already clean (or control-only dirty) without query containers. */
+		page = window->motions_state->context;
+		record = NULL;
+		was_clean = 0;
+		if (operation != 0 && page != NULL) {
+			needs_layout = geometry_child_needs_layout_for_motions(page, window, &record);
+			if (!needs_layout && record != NULL && !record->has_containers)
+				was_clean = 1;
+		}
+
+		/* Applies the query or state transition in the child frame's motions table. */
 		error = css_motions_animation_control(window->motions_state->motions, serial, operation, time, elapsed);
 		if (error != 0)
 			return error;
+
+		/* Preserves the control-only clean state so subsequent syncs avoid redundant child layouts. */
 		if (operation != 0) {
+			if (was_clean && document != NULL) {
+				window->motions_state->control_clean = 1;
+				window->motions_state->control_generation = document->generation;
+				window->motions_state->control_laid_generation = record->laid.generation;
+				window->motions_state->control_frame_sheets = page->frame_sheets_generation;
+			} else {
+				window->motions_state->control_clean = 0;
+			}
+
+			/* Wakes the child frame so the next rendering update reflects the control change. */
 			window->motions_state->wake = 1;
 			(void)bind_rendering_request(window);
 		}
+
+		/* Succeeded: applied the child frame animation control operation. */
 		return 0;
 	}
 
@@ -2567,6 +2706,14 @@ page_css_animation_control(
 	if (page == NULL || page->motions == NULL)
 		return ENOENT;
 
+	/* Records whether the main page was already clean (or control-only dirty) without query containers. */
+	was_clean = 0;
+	if (operation != 0 && page->document != NULL && page->containers.count == 0U) {
+		needs_layout = page_needs_layout_for_motions(page);
+		if (!needs_layout)
+			was_clean = 1;
+	}
+
 	/* Applies the query or state transition in the motions table. */
 	error = css_motions_animation_control(page->motions, serial, operation, time, elapsed);
 	if (error != 0)
@@ -2574,10 +2721,20 @@ page_css_animation_control(
 
 	/* An operation that changed it marked its element for a new style and layout: a rendering update is asked for. */
 	if (operation != 0) {
+		if (was_clean) {
+			page->motions_control_clean = 1;
+			page->motions_control_generation = page_generation(page);
+		} else {
+			page->motions_control_clean = 0;
+		}
+
+		/* Schedules a rendering update for the main page. */
 		page->motions_none = 0;
 		if (page->window != NULL)
 			(void)bind_rendering_request(page->window);
 	}
+
+	/* Succeeded: applied the main page animation control operation. */
 	return 0;
 }
 
@@ -4512,6 +4669,11 @@ geometry_child_make(
 	}
 	record->restyled = restyled;
 	record->laid = laid;
+	record->laid_frame_sheets = page->frame_sheets_generation;
+	record->laid_page_serial = page->layout_serial;
+	record->has_containers = geometry_child_has_containers(engine);
+	if (window != NULL && window->motions_state != NULL)
+		window->motions_state->control_clean = 0;
 	record->used = ++page->child_tree_clock;
 	if (shared)
 		geometry_child_trim(page);
@@ -4651,8 +4813,17 @@ geometry_child_stand(
 	struct dom_document *document,
 	const struct frame_laid *laid)
 {
+	struct bind_window *window;
+
+	/* Clears layout marks and records the standing tree's metadata. */
 	dom_changes_clear_layout(document);
 	record->laid = *laid;
+	record->laid_frame_sheets = page->frame_sheets_generation;
+	record->laid_page_serial = page->layout_serial;
+	record->has_containers = geometry_child_has_containers(engine);
+	window = document->view;
+	if (window != NULL && window->motions_state != NULL)
+		window->motions_state->control_clean = 0;
 	record->refs++;
 	record->used = ++page->child_tree_clock;
 	page->cache.frame_gated++;

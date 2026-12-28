@@ -3267,8 +3267,9 @@ page_layout_run(
 	old_laid_out_fonts = page->laid_out_fonts;
 	old_laid_out_fonts_whole = page->laid_out_fonts_whole;
 
-	/* No layout is the last one again until the gate says so. */
+	/* No layout is the last one again until the gate says so; any control-only fast-path state is superseded. */
 	page->layout_gated = 0;
+	page->motions_control_clean = 0;
 	if (page->motions != NULL) {
 		css_motions_layout_begin(page->motions);
 		page->motions_generation = page_generation(page);

@@ -720,7 +720,7 @@
       PROMISE_THEN(self._finished.promise, undefined, function () {});
       if (self._serial !== 0) cssAnimRegister(self._cssTarget, self._serial, self);
     }
-    function cssAnimApplyState(obj, ct, st, ps, pend, del, dur, isNew) {
+    function cssAnimApplyState(obj, ct, st, ps, pend, del, dur, isNew, skipArm) {
       var wasPending = !isNew && obj._cssPending, wasFinished = !isNew && obj._cssState === 'finished';
       obj._cssCurrentTime = ct;
       obj._cssStartTime = st;
@@ -740,10 +740,10 @@
       } else if (!obj._cssPending && wasPending) {
         obj._ready.resolve(obj);
       }
-      if (obj._cssState === 'running' && (isNew || wasFinished || obj._cssEndTimer === 0)) cssAnimArm(obj);
+      if (obj._cssState === 'running' && !skipArm && (isNew || wasFinished || obj._cssEndTimer === 0)) cssAnimArm(obj);
       else if (obj._cssState === 'paused') cssAnimClearTimer(obj);
     }
-    function cssAnimSyncIfNeeded(self) {
+    function cssAnimSyncIfNeeded(self, skipArm) {
       var res;
       if (cssSyncing) return;
       if (self._cssState === 'idle') return;
@@ -761,7 +761,7 @@
           return;
         }
         if (res.length > 9) self._cssIndex = res[9];
-        cssAnimApplyState(self, res[3], res[4], res[5], res[6], res[7], res[8], false);
+        cssAnimApplyState(self, res[3], res[4], res[5], res[6], res[7], res[8], false, skipArm);
       } finally {
         cssSyncing = false;
       }
@@ -1021,7 +1021,7 @@
     function cssAnimPause(self) {
       var r;
       cssAnimToldRun();
-      cssAnimSyncIfNeeded(self);
+      cssAnimSyncIfNeeded(self, true);
       if (self._cssState === 'idle') return;
       if (self._cssState === 'paused') {
         if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') native.cssAnimationControl(self._serial, 1, 0);
@@ -2100,7 +2100,7 @@
     function firstOf(list) { return String(list).split(',')[0].trim(); }
     // The i-th item of a computed list (repeated as needed); a comma inside parentheses, as in cubic-bezier(), does not separate.
     function nth(list, i) { var items = String(list).split(/,(?![^(]*\))/); return items[i % items.length].trim(); }
-    function seconds(text) { var m = /^(-?[\d.]+(?:e-?\d+)?)(ms|s)$/.exec(text.trim()); return m ? (m[2] === 'ms' ? +m[1] / 1000 : +m[1]) : 0; }
+    function seconds(text) { var m = /^(-?[\d.]+(?:[eE][-+]?\d+)?)(ms|s)$/.exec(text.trim()); return m ? (m[2] === 'ms' ? +m[1] / 1000 : +m[1]) : 0; }
     // The value a blend between two keyframe values gives at an eased progress, with a discrete flip at the halfway when they do not blend.
     var canonCache = new Map();
     // The text the engine serializes for a specified value of a property (a scratch element reads it).
