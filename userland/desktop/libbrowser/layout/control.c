@@ -1105,7 +1105,7 @@ layout_units_width(
 		error = text_glyph(text, font, shaped.code_point, 0, &glyph);
 		if (error != 0)
 			return error;
-		*width += (layout_unit)glyph.advance_units;
+		*width = layout_pen_advance(*width, (layout_unit)glyph.advance_units);
 	}
 
 	/* Succeeded: the run's width. */
@@ -1196,7 +1196,7 @@ layout_units_to(
 			break;
 
 		/* The pen moves past the glyph, which is let go. */
-		walk->pen += walk->advance;
+		walk->pen = layout_pen_advance(walk->pen, walk->advance);
 		walk->held = 0;
 	}
 
@@ -2387,7 +2387,7 @@ layout_text_lines_next(
 				}
 				over = 1;
 			}
-			pen += advance;
+			pen = layout_pen_advance(pen, advance);
 			previous = text_break_previous(previous, code_point);
 			index += used;
 		}

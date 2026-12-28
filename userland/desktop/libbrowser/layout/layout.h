@@ -2240,6 +2240,24 @@ const struct layout_list_row *layout_list_row_find(const struct layout_list_rows
 const struct layout_list_row *layout_list_row_match(const struct layout_list_rows *rows, const struct dom_node *node, size_t *cursor);
 void layout_list_row_font(struct text_system *text, const struct css_style *select_style, const struct text_font *select_font, const struct layout_list_row *row, struct text_font *font);
 void layout_control_select_inset(const struct css_style *style, layout_unit *start, layout_unit *end);
+
+/*
+ * The furthest a pen moves along the text of a control.  A text of millions of characters is wider than a length can tell:
+ * the glyphs past here are all placed here, out of sight, and there is room to add a run's or the text's own place to it.
+ */
+#define LAYOUT_PEN_MAX		(((layout_unit)1 << 30) - ((layout_unit)1 << 24))
+
+/* Moves a pen over a control's text by an advance, no further than LAYOUT_PEN_MAX. */
+static inline layout_unit
+layout_pen_advance(
+	layout_unit pen,
+	layout_unit advance)
+{
+	if (pen > LAYOUT_PEN_MAX - advance)
+		return LAYOUT_PEN_MAX;
+	return pen + advance;
+}
+
 int layout_units_width(struct text_system *text, const struct text_font *font, const uint16_t *units, size_t length, layout_unit *width);
 
 /*

@@ -7419,6 +7419,9 @@ page_animations_sync(
 		}
 	}
 
+	/* The animations that begin start after the transitions that do: of the events of one time, a transition's come before an animation's. */
+	bind_animation_sync(scope->window, 6, NULL, NULL, 0.0, 0.0, 0.0);
+
 	/* No box (nor element of display: contents) has an animation or a transition: a tree whose boxes only take new painted values has none to tell either. */
 	*scope->none = !found;
 

@@ -9908,7 +9908,7 @@ list_text_run(
 		glyphs[count].code_point = shaped.code_point;
 		glyphs[count].x = pen;
 		count++;
-		pen += (layout_unit)glyph.advance_units;
+		pen = layout_pen_advance(pen, (layout_unit)glyph.advance_units);
 		if (ends != NULL)
 			ends[count - 1U] = pen;
 		if (glyph.colored)

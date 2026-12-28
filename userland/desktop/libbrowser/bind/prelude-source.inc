@@ -4847,10 +4847,11 @@ static const char prelude_source_16[] =
 	"      }\n"
 	"      iterate(element, state);\n"
 	"    }\n"
-	"    // An animation named anew in a layout waits in a list of its own (the element with it) until the layout ends, so that what the layout\n"
-	"    // stops is cancelled before it starts.  Then its timers are set: named in a frame's rendering update, from that frame's time, which its\n"
-	"    // style starts at; named in another layout, at once (a start with no delay comes before the next frame, as the frame that starts it\n"
-	"    // sends it) and again from the next frame's time, which its style starts at (its time is pending until then), unless it is held.\n"
+	"    // An animation named anew in a layout waits in a list of its own (the element with it) until the layout and its transitions end, so\n"
+	"    // that what the layout stops is cancelled before it starts, and its transitions start before it.  Then its timers are set: named in a\n"
+	"    // frame's rendering update, from that frame's time, which its style starts at; named in another layout, at once (a start with no delay\n"
+	"    // comes before the next frame, as the frame that starts it sends it) and again from the next frame's time, which its style starts at\n"
+	"    // (its time is pending until then), unless it is held.\n"
 	"    var fresh = null, freshLast = null;\n"
 	"    function begin(element, holder, key, name, delay, duration, iterations, paused) {\n"
 	"      var state = { name: name, key: key, own: holder, pass: pass, start: 0, end: 0, iteration: 0, iter: 0, started: false, ended: false, again: false,\n"
@@ -4974,10 +4975,11 @@ static const char prelude_source_17[] =
 	"        begin(element, holder, key, name, delay, duration, iterations, paused);\n"
 	"        return;\n"
 	"      }\n"
-	"      // The end of a layout: the animations it did not report are gone, and then the ones it named anew start.\n"
+	"      // The transitions of the layout have started, whose events come before an animation's of the same time: the animations it named anew start.\n"
+	"      if (op === 6) { release(); return; }\n"
+	"      // The end of a layout: the animations it did not report are gone.\n"
 	"      MAP_FOR_EACH(active, takeHolder);\n"
 	"      stopTaken();\n"
-	"      release();\n"
 	"    });\n"
 	"  })();\n"
 	"  // CSS transition events (transitionrun, transitionstart, transitionend, transitioncancel): after each layout the page compares, natively, the value of\n"
@@ -5220,11 +5222,11 @@ static const char prelude_source_17[] =
 	"          var b;\n"
 	"          if (typeof v !== 'function' || /^[A-Z]/.test(v.name || '')) return v;\n"
 	"          if (boundWindow !== w) { boundWindow = w; bound = new SAFE_MAP(); }\n"
-	"          b = MAP_GET(bound, v);\n"
+	"          b = MAP_GET(bound, v);\n";
+static const char prelude_source_18[] =
 	"          if (!b) { b = function () { return REFLECT_APPLY(v, w, arguments); }; MAP_SET(bound, v, b); }\n"
 	"          return b;\n"
-	"        }\n";
-static const char prelude_source_18[] =
+	"        }\n"
 	"        // The location of a window it may not reach, or of none (w is null): the same while the window stays the frame's.\n"
 	"        function location(w) { if (locView === null || locWindow !== w) { locWindow = w; locView = viewLocation(w); } return locView; }\n"
 	"        // The postMessage this window gives for a window it may not reach: it posts to whichever window the element shows when it is called.\n"
@@ -5478,10 +5480,10 @@ static const char prelude_source_18[] =
 	"      });\n"
 	"    }\n"
 	"    // reset() fires reset and, unless a listener cancels it, puts the form's controls back to their defaults.\n"
-	"    if (g.HTMLFormElement && !g.HTMLFormElement.prototype.reset)\n"
-	"      def(g.HTMLFormElement.prototype, 'reset', function reset() { native.resetForm(this); });\n"
-	"\n";
+	"    if (g.HTMLFormElement && !g.HTMLFormElement.prototype.reset)\n";
 static const char prelude_source_19[] =
+	"      def(g.HTMLFormElement.prototype, 'reset', function reset() { native.resetForm(this); });\n"
+	"\n"
 	"    // window.stop() aborts the navigation under way, then the loading of the document (its parser).\n"
 	"    def(g, 'stop', function stop() { if (ongoingEvent) abortOngoing(); native.dropRefresh(refreshAccepted); native.stopLoading(); });\n"
 	"\n"
@@ -5761,9 +5763,9 @@ static const char prelude_source_19[] =
 	"    var Plugin = interfaceObject('Plugin', pluginMembers, true);\n"
 	"    var MimeType = interfaceObject('MimeType', {\n"
 	"      get type() { return state(this, 'MimeType').type; },\n"
-	"      get suffixes() { state(this, 'MimeType'); return 'pdf'; },\n"
-	"      get description() { state(this, 'MimeType'); return PDF_DESCRIPTION; },\n";
+	"      get suffixes() { state(this, 'MimeType'); return 'pdf'; },\n";
 static const char prelude_source_20[] =
+	"      get description() { state(this, 'MimeType'); return PDF_DESCRIPTION; },\n"
 	"      get enabledPlugin() { return state(this, 'MimeType').plugin; }\n"
 	"    }, false);\n"
 	"    function mimeType(i, plugin) {\n"
@@ -5984,11 +5986,11 @@ static const char prelude_source_20[] =
 	"      return {\n"
 	"        requestTime: start, startLoadTime: start, commitLoadTime: start, finishDocumentLoadTime: seconds(parsed), finishLoadTime: seconds(loaded),\n"
 	"        firstPaintTime: seconds(parsed), firstPaintAfterLoadTime: 0, navigationType: 'Other', wasFetchedViaSpdy: false,\n"
-	"        wasNpnNegotiated: protocol === 'https:', npnNegotiatedProtocol: protocol === 'https:' ? 'http/1.1' : '',\n"
+	"        wasNpnNegotiated: protocol === 'https:', npnNegotiatedProtocol: protocol === 'https:' ? 'http/1.1' : '',\n";
+static const char prelude_source_21[] =
 	"        wasAlternateProtocolAvailable: false, connectionInfo: web ? 'http/1.1' : 'unknown'\n"
 	"      };\n"
-	"    }][0];\n";
-static const char prelude_source_21[] =
+	"    }][0];\n"
 	"    var csi = [function () {\n"
 	"      return { startE: MATH_ROUND(origin()), onloadT: loaded === 0 ? 0 : MATH_ROUND(origin() + loaded), pageT: MATH_ROUND(now() * 1000) / 1000, tran: 15 };\n"
 	"    }][0];\n"
@@ -6292,9 +6294,9 @@ static const char prelude_source_21[] =
 	"    // encoding reflects the same attribute with accessors of its own (named after encoding).\n"
 	"    if (!('encoding' in P)) enumerated('encoding', 'enctype', ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'], 'application/x-www-form-urlencoded');\n"
 	"    if (!('target' in P)) reflect('target', 'target', '');\n"
-	"    if (!('name' in P)) reflect('name', 'name', '');\n"
-	"    if (!('acceptCharset' in P)) reflect('acceptCharset', 'accept-charset', '');\n";
+	"    if (!('name' in P)) reflect('name', 'name', '');\n";
 static const char prelude_source_22[] =
+	"    if (!('acceptCharset' in P)) reflect('acceptCharset', 'accept-charset', '');\n"
 	"    if (!('autocomplete' in P)) enumerated('autocomplete', 'autocomplete', ['on', 'off'], 'on');\n"
 	"    if (!('noValidate' in P)) {\n"
 	"      OBJECT_DEFINE_PROPERTY(P, 'noValidate', {\n"
