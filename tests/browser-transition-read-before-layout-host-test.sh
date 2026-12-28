@@ -3,10 +3,11 @@
 # layout was made of it (page/page.c, the engines kept for what the styles
 # change from; css/cascade.c, the style before) on the Linux host: a value
 # read in the load event and changed after it moves, whether or not a script
-# of the body read a style first or a sheet came after the read, and what was
-# not displayed, or was taken out of the document and put back, jumps.  Each
-# page is run with and without the style thread and tells whether the value is
-# on its way, and how many transitions ran.
+# of the body read a style first, a sheet came after the read or the change
+# is what gives the element its transition, and what was not displayed, or
+# was taken out of the document and put back, jumps.  Each page is run with
+# and without the style thread and tells whether the value is on its way, and
+# how many transitions ran.
 # Last line: browser-transition-read-before-layout-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-transition-read-before-layout-host-test.sh [WORK_DIR]
 # A browser that finds no font of its own lays no page out: BROWSER_FONT names one for it.
@@ -58,7 +59,10 @@ check body 'moves 1' '<div id=e class=t>x</div><script>getComputedStyle(document
 check sheet 'moves 1' '<div id=e class=t>x</div>' 'read(e);var s=document.createElement("style");s.textContent="@property --q{syntax:\"*\";inherits:false}.t{opacity:.2}";document.head.appendChild(s);'
 check inserted 'moves 1' '<div id=p></div>' 'p.innerHTML="<div id=e class=t>x</div>";read(e);e.className="t x";'
 check shown 'moves 1' '<div id=e class="t n">x</div>' 'read(e);e.className="t";read(e);e.className="t x";'
+check late 'moves 1' '<div id=e class=u>x</div>' 'read(e);e.className="t x";'
+check insertedlate 'moves 1' '<div id=p></div>' 'p.innerHTML="<div id=e class=u>x</div>";read(e);e.className="t x";'
 check hidden 'end 0' '<div id=e class="t n">x</div>' 'read(e);e.className="t x";'
+check hiddenabove 'end 0' '<div id=p class=n><div id=e class=u>x</div></div>' 'read(e);p.className="";e.className="t x";'
 check moved 'end 0' '<div id=q></div><div id=e class=t>x</div>' 'read(e);q.appendChild(e);e.className="t x";'
 
 if [ "$failures" -eq 0 ]; then
