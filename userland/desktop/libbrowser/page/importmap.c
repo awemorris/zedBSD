@@ -291,7 +291,7 @@ page_import_map_integrity_ok(
 	at = import_search(&map->integrity, wb_buffer_string(&serialized), &found);
 	if (found) {
 		rule = wb_vector_at(&map->integrity, at);
-		matches = page_integrity_matches(rule->address, bytes, length);
+		matches = wb_integrity_matches(rule->address, bytes, length);
 	}
 	wb_buffer_release(&serialized);
 

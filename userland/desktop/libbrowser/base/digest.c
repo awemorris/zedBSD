@@ -62,6 +62,14 @@ static const uint64_t digest_h384[8] = {
 	0x67332667ffc00b31ULL, 0x8eb44a8768581511ULL, 0xdb0c2e0d64f98fa7ULL, 0x47b5481dbefa4fa4ULL,
 };
 
+/* The algorithms integrity metadata may name, weakest first, and the length of their digests in bytes. */
+static const char *const digest_integrity_names[3] = { "sha256", "sha384", "sha512" };
+static const size_t digest_integrity_sizes[3] = { 32, 48, 64 };
+
+static int integrity_token(const char **cursor, int *algorithm, const char **value, size_t *value_length);
+static int integrity_value_byte(char byte);
+static int integrity_strongest(const char *metadata);
+
 /* Rotates right. */
 static uint32_t
 digest_rotr32(
@@ -269,4 +277,195 @@ wb_base64(
 		out[made++] = index + 2U < length ? alphabet[group & 63U] : '=';
 	}
 	return made;
+}
+
+/* Tells whether integrity metadata names a supported algorithm in a well formed token, so that bytes have to match it. */
+int
+wb_integrity_named(
+	const char *metadata)
+{
+	int strongest;
+
+	/* A token of any of the algorithms counts. */
+	strongest = integrity_strongest(metadata);
+	return strongest >= 0;
+}
+
+/*
+ * Tells whether bytes match integrity metadata (tokens "algorithm-digest" separated by white space, an option after
+ * '?' ignored): only the strongest of the supported algorithms named counts, and any of its digests matching is enough;
+ * metadata with no supported, well formed token matches anything.
+ */
+int
+wb_integrity_matches(
+	const char *metadata,
+	const unsigned char *data,
+	size_t length)
+{
+	unsigned char digest[64];
+	char encoded[100];
+	const char *cursor;
+	const char *value;
+	size_t value_length;
+	size_t digits;
+	size_t made;
+	size_t at;
+	int strongest;
+	int algorithm;
+	char byte;
+	int more;
+
+	/* Metadata that names no algorithm asks nothing of the bytes. */
+	strongest = integrity_strongest(metadata);
+	if (strongest < 0)
+		return 1;
+
+	/* The digest of the bytes by the strongest algorithm named. */
+	if (strongest == 0)
+		wb_sha256(data, length, digest);
+	else
+		wb_sha512(data, length, strongest == 1, digest);
+	made = wb_base64(digest, digest_integrity_sizes[strongest], encoded);
+
+	/* Its digits, without the padding. */
+	digits = 0;
+	while (digits < made && encoded[digits] != '=')
+		digits++;
+
+	/* Any token of that algorithm with the same digits matches. */
+	cursor = metadata;
+	for (;;) {
+		more = integrity_token(&cursor, &algorithm, &value, &value_length);
+		if (!more)
+			break;
+		if (algorithm != strongest)
+			continue;
+
+		/* The padding of the token is optional. */
+		while (value_length > 0 && value[value_length - 1U] == '=')
+			value_length--;
+		if (value_length != digits)
+			continue;
+
+		/* Either base64 alphabet may be written. */
+		for (at = 0; at < digits; at++) {
+			byte = value[at];
+			if (byte == '-')
+				byte = '+';
+			else if (byte == '_')
+				byte = '/';
+			if (byte != encoded[at])
+				break;
+		}
+		if (at == digits)
+			return 1;
+	}
+
+	/* No digest of the strongest algorithm is that of the bytes. */
+	return 0;
+}
+
+/*
+ * Reads the next token of integrity metadata at *cursor, and moves the cursor past it; returns 0 when none is left.
+ * A token is usable when it is a supported algorithm's name in lower case, '-', and at least one byte of either base64
+ * alphabet or '=', up to its end or a '?'.  algorithm receives its index (-1 for a token that is not usable), value
+ * and value_length the digest of a usable one.
+ */
+static int
+integrity_token(
+	const char **cursor,
+	int *algorithm,
+	const char **value,
+	size_t *value_length)
+{
+	const char *start;
+	const char *end;
+	const char *at;
+	const char *dash;
+	size_t name_length;
+	int index;
+	int usable;
+	int differs;
+
+	/* The white space before the token. */
+	start = *cursor;
+	while (*start == ' ' || *start == '\t' || *start == '\n' || *start == '\r' || *start == '\f')
+		start++;
+
+	/* The token runs to the next white space. */
+	end = start;
+	while (*end != '\0' && *end != ' ' && *end != '\t' && *end != '\n' && *end != '\r' && *end != '\f')
+		end++;
+	*cursor = end;
+	if (end == start)
+		return 0;
+
+	/* Its algorithm is named before the first '-'. */
+	*algorithm = -1;
+	dash = memchr(start, '-', (size_t)(end - start));
+	if (dash == NULL)
+		return 1;
+	name_length = (size_t)(dash - start);
+	for (index = 0; index < 3; index++) {
+		if (strlen(digest_integrity_names[index]) != name_length)
+			continue;
+		differs = strncmp(start, digest_integrity_names[index], name_length);
+		if (differs == 0)
+			break;
+	}
+	if (index == 3)
+		return 1;
+
+	/* The digest runs to the end or to an option. */
+	for (at = dash + 1; at < end && *at != '?'; at++) {
+		usable = integrity_value_byte(*at);
+		if (!usable)
+			return 1;
+	}
+	if (at == dash + 1)
+		return 1;
+
+	/* A usable token. */
+	*algorithm = index;
+	*value = dash + 1;
+	*value_length = (size_t)(at - dash - 1);
+	return 1;
+}
+
+/* Tells whether a byte may be of a digest written in either base64 alphabet, with its padding. */
+static int
+integrity_value_byte(
+	char byte)
+{
+	if (byte >= 'A' && byte <= 'Z')
+		return 1;
+	if (byte >= 'a' && byte <= 'z')
+		return 1;
+	if (byte >= '0' && byte <= '9')
+		return 1;
+	return byte == '+' || byte == '/' || byte == '-' || byte == '_' || byte == '=';
+}
+
+/* Tells the index of the strongest algorithm integrity metadata names in a usable token, or -1 when it names none. */
+static int
+integrity_strongest(
+	const char *metadata)
+{
+	const char *cursor;
+	const char *value;
+	size_t value_length;
+	int algorithm;
+	int strongest;
+	int more;
+
+	strongest = -1;
+	cursor = metadata;
+	for (;;) {
+		more = integrity_token(&cursor, &algorithm, &value, &value_length);
+		if (!more)
+			break;
+		if (algorithm > strongest)
+			strongest = algorithm;
+	}
+	return strongest;
 }

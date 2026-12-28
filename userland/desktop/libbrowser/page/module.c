@@ -1488,7 +1488,7 @@ module_integrity_ok(
 		if (!entry->external || entry->integrity == NULL || strcmp(entry->url, url) != 0)
 			continue;
 		attributed = 1;
-		matches = page_integrity_matches(entry->integrity, bytes, length);
+		matches = wb_integrity_matches(entry->integrity, bytes, length);
 		if (!matches)
 			return 0;
 	}

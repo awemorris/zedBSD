@@ -97,6 +97,9 @@ struct page_script {
 	/* What each redirect of an external classic script's fetch is asked of (bind_csp_script_rules), or NULL. */
 	char *rules;
 
+	/* The integrity attribute its element had when the fetch was prepared (NULL for none). */
+	char *integrity;
+
 	/* The CORS mode its crossorigin attribute asked for (a PAGE_CORS_*), and the origin its request was made from; the response is judged against them. */
 	int cors;
 	char *cors_origin;
@@ -336,7 +339,7 @@ static int script_cookie_url(struct page *page, const char *text, size_t length,
 static int script_cookie_get(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
 static int script_cookie_set(void *context, struct bind_window *window, const char *url, size_t url_length, const char *text, size_t length);
 static int script_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
-static int script_run_file(struct page *page, struct dom_element *element, const struct vm_string *src, int *failed);
+static int script_run_file(struct page *page, struct dom_element *element, const struct vm_string *src, const char *integrity, int *failed);
 static int script_range_equal_folded(const struct vm_string *string, size_t start, size_t end, const char *ascii);
 static int script_kind(const struct dom_element *script);
 static int script_request(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
@@ -347,7 +350,8 @@ static int script_access_keep(struct page *page, struct script_access *access);
 static void script_fetch_leave(struct page_fetch_request *entry);
 static void script_fetch_detach(struct page_fetch_request *entry);
 static void script_fetch_left_drop(struct page_fetch_request *entry);
-static int script_fetch_file(struct page *page, struct dom_element *element, const char *href, const char *rules, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, struct js_prepared **prepared, int *origin_changes);
+static int script_fetch_file(struct page *page, struct dom_element *element, const char *href, const char *integrity, const char *rules, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, struct js_prepared **prepared, int *origin_changes);
+static int script_fetch_judge(struct page *page, const char *integrity, int cors, const struct wb_buffer *final_url, const char *location, int origin_changes, const unsigned char *bytes, size_t length);
 static void script_prefetched_prepare(struct page_prefetched *entry);
 static struct js_prepared *script_prefetched_prepared(struct page_prefetched *entry, const struct dom_element *element);
 static int script_encoding(const struct dom_element *element, const struct dom_document *document, const char *mime, size_t mime_length);
@@ -456,6 +460,7 @@ static int script_stop_parser(void *context, struct bind_window *window);
 static void script_arrived(void *context, struct net_request *request);
 static void script_release(struct page_script *entry);
 static int script_take_ahead(struct page_script *entry, struct page_prefetched *ahead);
+static int script_take_bytes(struct page_script *entry, struct page_prefetched *ahead);
 static int script_judge_redirect(struct page_script *entry, const char *reached, int *refused);
 static void script_waiter_go(struct page_script *waiter, struct page_prefetched *entry);
 static int script_fetch_remote(struct page *page, struct bind_window *window, struct page_script *entry);
@@ -3359,6 +3364,54 @@ page_script_disclosure(
 }
 
 /*
+ * Judges the bytes of a classic script by the integrity its element asked for.
+ * One of a CORS request was judged readable already, and a local, data: or
+ * blob: one is not of another origin; any other one is read only when it is of
+ * its window's origin and no redirect changed origin on the way.
+ * Returns 0, EACCES or ENOMEM.
+ */
+int
+page_script_integrity(
+	struct page *page,
+	struct bind_window *window,
+	const char *metadata,
+	int cors,
+	const char *url,
+	int origin_changes,
+	const unsigned char *data,
+	size_t length)
+{
+	struct wb_buffer origin;
+	int readable;
+	int remote;
+	int error;
+
+	/* A script whose element asked nothing is not looked at. */
+	if (metadata == NULL)
+		return 0;
+	if (window == NULL)
+		window = page->window;
+
+	/* A response of another origin that was not asked for with CORS cannot be read. */
+	readable = 1;
+	remote = net_loader_takes(url);
+	if (cors == PAGE_CORS_NONE && remote) {
+		readable = 0;
+		if (origin_changes == 0) {
+			wb_buffer_init(&origin);
+			error = script_request_origin(page, window, &origin);
+			if (error == 0)
+				readable = page_origin_owns(wb_buffer_string(&origin), url);
+			wb_buffer_release(&origin);
+			if (error != 0)
+				return error;
+		}
+	}
+	error = page_integrity_judge(window, metadata, readable, url, data, length);
+	return error;
+}
+
+/*
  * Fetches the bytes of a CORS classic script a web URL names and waits for them, judging the response as script_cors_check does.
  * The URL they came from goes to final_url and their Content-Type to mime.
  * A redirect the window's policies do not allow is not followed (EPERM, and
@@ -4698,6 +4751,7 @@ page_run_script_element(
 	struct bind_script_scope scope;
 	const char *name;
 	char *owned;
+	char *integrity;
 	int runs;
 	int module;
 	int importmap;
@@ -4768,12 +4822,23 @@ page_run_script_element(
 			return error;
 	}
 
+	/* A parser-blocking one asks for the integrity it has now: a listener that runs in the wait may change the attribute. */
+	integrity = NULL;
+	if (src != NULL && defer == NULL && async == NULL) {
+		error = page_integrity_attribute(script, &integrity);
+		if (error != 0) {
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
+			return error;
+		}
+	}
+
 	/* The style sheets linked before it block a parser-blocking one (a deferred one waits for them after the parse, an async one for none). */
 	if (defer == NULL && async == NULL) {
 		error = page_wait_sheets(page);
 		if (error != 0) {
 			if (src != NULL)
 				vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
+			free(integrity);
 			return error;
 		}
 	}
@@ -4798,17 +4863,19 @@ page_run_script_element(
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
 		if (error != 0) {
 			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
+			free(integrity);
 			return error;
 		}
 		error = bind_window_enter_script(page->window, script, &scope);
 		if (error == 0) {
-			error = script_run_file(page, script, src, &failed);
+			error = script_run_file(page, script, src, integrity, &failed);
 			bind_window_leave_script(page->window, &scope);
 		}
 		if (error == 0 && !page->window->detached)
 			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
+		free(integrity);
 		if (error != 0)
 			return error;
 
@@ -5669,10 +5736,7 @@ script_take_ahead(
 	struct page_script *entry,
 	struct page_prefetched *ahead)
 {
-	char *location_final;
 	int refused;
-	int begun;
-	int done;
 	int error;
 
 	/* One that came is judged by the URL its redirects reached. */
@@ -5701,29 +5765,15 @@ script_take_ahead(
 		entry->failed = 1;
 		entry->fail_error = EACCES;
 	} else {
-		/* The script prepared from the bytes, or one begun from them now, else their text. */
-		entry->prepared = script_prefetched_prepared(ahead, entry->element);
-		if (entry->prepared != NULL) {
-			/* A small one no thread took yet is prepared where it runs, as one that comes now would be. */
-			done = js_prepare_done(entry->prepared);
-			if (!done && ahead->bytes.length < SCRIPT_PREPARE_BUSY_MIN)
-				done = js_prepare_queued(entry->prepared);
-			if (!done)
-				script_preparing_begin(entry);
-		} else {
-			begun = script_prepare_entry(entry, ahead->bytes.data, ahead->bytes.length, wb_buffer_string(&ahead->mime), ahead->mime.length);
-			if (!begun)
-				error = script_decode(entry, ahead->bytes.data, ahead->bytes.length, wb_buffer_string(&ahead->mime), ahead->mime.length);
-		}
-		entry->origin_changes = ahead->origin_changes;
-		if (error == 0 && ahead->final_url != NULL) {
-			location_final = strdup(ahead->final_url);
-			if (location_final == NULL) {
-				error = ENOMEM;
-			} else {
-				free(entry->location);
-				entry->location = location_final;
-			}
+		/* The bytes have to be what the element's integrity asks for. */
+		error = page_script_integrity(entry->page, entry->document->view, entry->integrity, entry->cors,
+		    ahead->final_url != NULL ? ahead->final_url : entry->location, ahead->origin_changes, ahead->bytes.data, ahead->bytes.length);
+		if (error == EACCES) {
+			entry->failed = 1;
+			entry->fail_error = EACCES;
+			error = 0;
+		} else if (error == 0) {
+			error = script_take_bytes(entry, ahead);
 		}
 	}
 
@@ -5732,6 +5782,50 @@ script_take_ahead(
 		script_preparing_end(entry);
 	if (!entry->preparing)
 		entry->ready = 1;
+	return error;
+}
+
+/*
+ * Takes the bytes of a fetch ahead that was accepted: the script prepared from
+ * them or their text, and the URL after the redirects.  Returns 0, or ENOMEM.
+ */
+static int
+script_take_bytes(
+	struct page_script *entry,
+	struct page_prefetched *ahead)
+{
+	char *location_final;
+	int begun;
+	int done;
+	int error;
+
+	/* The script prepared from the bytes, or one begun from them now, else their text. */
+	error = 0;
+	entry->prepared = script_prefetched_prepared(ahead, entry->element);
+	if (entry->prepared != NULL) {
+		/* A small one no thread took yet is prepared where it runs, as one that comes now would be. */
+		done = js_prepare_done(entry->prepared);
+		if (!done && ahead->bytes.length < SCRIPT_PREPARE_BUSY_MIN)
+			done = js_prepare_queued(entry->prepared);
+		if (!done)
+			script_preparing_begin(entry);
+	} else {
+		begun = script_prepare_entry(entry, ahead->bytes.data, ahead->bytes.length, wb_buffer_string(&ahead->mime), ahead->mime.length);
+		if (!begun)
+			error = script_decode(entry, ahead->bytes.data, ahead->bytes.length, wb_buffer_string(&ahead->mime), ahead->mime.length);
+	}
+
+	/* The script is of the URL its redirects reached. */
+	entry->origin_changes = ahead->origin_changes;
+	if (error == 0 && ahead->final_url != NULL) {
+		location_final = strdup(ahead->final_url);
+		if (location_final == NULL) {
+			error = ENOMEM;
+		} else {
+			free(entry->location);
+			entry->location = location_final;
+		}
+	}
 	return error;
 }
 
@@ -5965,7 +6059,10 @@ script_prepare_external(
 	/* Resolves the source before keeping the entry. */
 	memset(&base, 0, sizeof(base));
 	memset(&parsed, 0, sizeof(parsed));
-	error = vm_string_to_utf8(src, &href);
+	/* The integrity asked for is the one the element has now. */
+	error = page_integrity_attribute(script, &entry->integrity);
+	if (error == 0)
+		error = vm_string_to_utf8(src, &href);
 	/* A source that names nothing is fetched from nowhere and fails at the next checkpoint. */
 	blank = error == 0 && page_url_blank(wb_buffer_string(&href));
 	if (blank) {
@@ -6105,6 +6202,9 @@ script_prepare_external(
 			error = EINVAL;
 		if (error == 0 && page_script_mime_blocked(wb_buffer_string(&content_type), content_type.length))
 			error = EACCES;
+		if (error == 0)
+			error = page_script_integrity(page, window, entry->integrity, cors,
+			    final.length != 0 ? wb_buffer_string(&final) : entry->location, entry->origin_changes, bytes.data, bytes.length);
 		if (error == 0)
 			error = script_decode(entry, bytes.data, bytes.length, wb_buffer_string(&content_type), content_type.length);
 
@@ -6803,6 +6903,12 @@ script_arrived(
 		if (sniffed)
 			error = EACCES;
 	}
+
+	/* The bytes have to be what the element's integrity asks for. */
+	if (error == 0)
+		error = page_script_integrity(entry->page, entry->document->view, entry->integrity, entry->cors,
+		    response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location, response->origin_changes,
+		    response->body.data, response->body.length);
 	if (error == 0) {
 		location = strdup(wb_buffer_string(&response->url));
 		if (location == NULL) {
@@ -7098,6 +7204,7 @@ script_release(
 	free(entry->location);
 	free(entry->cors_origin);
 	free(entry->rules);
+	free(entry->integrity);
 	free(entry);
 }
 
@@ -8444,6 +8551,7 @@ script_run_file(
 	struct page *page,
 	struct dom_element *element,
 	const struct vm_string *src,
+	const char *integrity,
 	int *failed)
 {
 	struct wb_buffer href;
@@ -8506,7 +8614,7 @@ script_run_file(
 			error = bind_csp_script_rules(page->window, element, &rules);
 	}
 	if (error == 0 && !blocked)
-		error = script_fetch_file(page, element, wb_buffer_string(&href), wb_buffer_string(&rules), &bytes, &location, &mime, &prepared,
+		error = script_fetch_file(page, element, wb_buffer_string(&href), integrity, wb_buffer_string(&rules), &bytes, &location, &mime, &prepared,
 		    &origin_changes);
 
 	/* A redirect the policies do not allow is a script they refused (only a web one is redirected); one its response fails still tells of its redirect. */
@@ -8632,13 +8740,15 @@ script_location_url(
  * When the script was prepared ahead from the bytes fetched, it goes to prepared (NULL otherwise), which
  * the caller lets go whatever this returns, and bytes stay empty.  origin_changes gets the redirects that
  * changed origin, of a no-cors response (0 otherwise).
- * A response whose status is not ok is EINVAL.
+ * A response whose status is not ok is EINVAL, and one whose bytes do not
+ * match integrity (NULL: none) is EACCES.
  */
 static int
 script_fetch_file(
 	struct page *page,
 	struct dom_element *element,
 	const char *href,
+	const char *integrity,
 	const char *rules,
 	struct wb_buffer *bytes,
 	struct wb_buffer *final_url,
@@ -8684,6 +8794,8 @@ script_fetch_file(
 	/* An object URL names a Blob the script side holds, not a place to fetch from. */
 	if (error == 0 && entry == NULL && strncmp(wb_buffer_string(&location), "blob:", 5U) == 0) {
 		error = page_script_fetch_blob(page, page->window, wb_buffer_string(&location), bytes, final_url, mime, &status);
+		if (error == 0)
+			error = script_fetch_judge(page, integrity, cors, final_url, wb_buffer_string(&location), 0, bytes->data, bytes->length);
 		wb_buffer_release(&location);
 		return error;
 	}
@@ -8691,9 +8803,11 @@ script_fetch_file(
 	/* A crossorigin script not fetched ahead is fetched now as the CORS request it is. */
 	if (error == 0 && entry == NULL && cors != PAGE_CORS_NONE && net_loader_takes(wb_buffer_string(&location))) {
 		error = page_script_fetch_cors_now(page, page->window, element, cors, wb_buffer_string(&location), bytes, final_url, mime, &status);
-		wb_buffer_release(&location);
 		if (error == 0 && !page_status_ok(status))
 			error = EINVAL;
+		if (error == 0)
+			error = script_fetch_judge(page, integrity, cors, final_url, wb_buffer_string(&location), 0, bytes->data, bytes->length);
+		wb_buffer_release(&location);
 		return error;
 	}
 
@@ -8721,6 +8835,11 @@ script_fetch_file(
 		if (refused)
 			return EACCES;
 
+		/* The bytes are judged here: a script prepared from them gives none back to look at. */
+		error = script_fetch_judge(page, integrity, cors, final_url, entry->location, entry->origin_changes, entry->bytes.data, entry->bytes.length);
+		if (error != 0)
+			return error;
+
 		/* The script prepared from its bytes, or the bytes, copied for the caller, and their Content-Type. */
 		*prepared = script_prefetched_prepared(entry, element);
 		if (*prepared == NULL) {
@@ -8735,19 +8854,43 @@ script_fetch_file(
 		/* Succeeded: the bytes fetched ahead. */
 		return 0;
 	}
-	wb_buffer_release(&location);
 
 	/* Any other (a local file, or one the scan did not find) is read now: a web one through the loader, waited for. */
 	error = page_window_fetch_now(page, NULL, href, NET_FETCH_SCRIPT, rules, bytes, final_url, mime, &status, origin_changes);
+	if (error == 0 && !page_status_ok(status))
+		error = EINVAL;
+	if (error == 0 && page_script_mime_blocked(wb_buffer_string(mime), mime->length))
+		error = EACCES;
+	if (error == 0)
+		error = script_fetch_judge(page, integrity, cors, final_url, wb_buffer_string(&location), *origin_changes, bytes->data, bytes->length);
+	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
-	if (!page_status_ok(status))
-		return EINVAL;
-	if (page_script_mime_blocked(wb_buffer_string(mime), mime->length))
-		return EACCES;
 
 	/* Succeeded: the bytes are read. */
 	return 0;
+}
+
+/*
+ * Judges what script_fetch_file read by the integrity asked for, as of the URL
+ * it came from, or else the one it was asked of.  Returns 0, EACCES or ENOMEM.
+ */
+static int
+script_fetch_judge(
+	struct page *page,
+	const char *integrity,
+	int cors,
+	const struct wb_buffer *final_url,
+	const char *location,
+	int origin_changes,
+	const unsigned char *bytes,
+	size_t length)
+{
+	int error;
+
+	error = page_script_integrity(page, page->window, integrity, cors,
+	    final_url->length != 0 ? wb_buffer_string(final_url) : location, origin_changes, bytes, length);
+	return error;
 }
 
 /* Tells whether a script response's MIME type essence is blocked (image, audio, video, or text/csv). */
@@ -9563,6 +9706,8 @@ script_scan_policy(
 struct page_deferred {
 	struct dom_element *element;
 	struct vm_string *src;
+	/* The integrity attribute its element had when the parser reached it (NULL for none). */
+	char *integrity;
 	/* It ran, or a script opened the document before it did: it does not run (again). */
 	int dropped;
 	/* The window's modules queued when the parser reached it: they run before it, as both wait in one list. */
@@ -9625,8 +9770,14 @@ page_script_defer(
 	entry->element = script;
 	entry->src = src;
 	entry->modules_before = m->scripts.count;
+	error = page_integrity_attribute(script, &entry->integrity);
+	if (error != 0) {
+		free(entry);
+		return error;
+	}
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&entry->element);
 	if (error != 0) {
+		free(entry->integrity);
 		free(entry);
 		return error;
 	}
@@ -9670,6 +9821,7 @@ page_script_defer(
 	if (error != 0) {
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&entry->src);
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&entry->element);
+		free(entry->integrity);
 		free(entry);
 		return error;
 	}
@@ -9710,6 +9862,7 @@ script_deferred_prune(
 		}
 		vm_heap_remove_root(m->page->heap, (struct vm_cell **)&entry->src);
 		vm_heap_remove_root(m->page->heap, (struct vm_cell **)&entry->element);
+		free(entry->integrity);
 		free(entry);
 	}
 	m->deferred.count = kept;
@@ -9727,6 +9880,7 @@ page_deferred_release(
 		entry = *(struct page_deferred **)wb_vector_at(&m->deferred, index);
 		vm_heap_remove_root(m->page->heap, (struct vm_cell **)&entry->src);
 		vm_heap_remove_root(m->page->heap, (struct vm_cell **)&entry->element);
+		free(entry->integrity);
 		free(entry);
 	}
 	m->deferred.count = 0;
@@ -9748,6 +9902,7 @@ page_deferred_run(
 	struct page_deferred *entry;
 	struct dom_element *script;
 	struct bind_script_scope scope;
+	char *integrity;
 	unsigned opens;
 	size_t index;
 	int own;
@@ -9784,6 +9939,10 @@ page_deferred_run(
 		if (script->node.document != window->document || script_inert(&script->node))
 			continue;
 
+		/* The attribute's copy is this run's now: the entry may be let go while it runs. */
+		integrity = entry->integrity;
+		entry->integrity = NULL;
+
 		/* document.write is ignored while it runs: the parse is over. */
 		if (own)
 			page->ignore_writes++;
@@ -9792,11 +9951,12 @@ page_deferred_run(
 		error = bind_window_enter_script(window, script, &scope);
 		if (error == 0) {
 			if (own)
-				error = script_run_file(page, script, entry->src, &failed);
+				error = script_run_file(page, script, entry->src, integrity, &failed);
 			else
-				error = page_frame_script_run(page, window, script, entry->src, &failed);
+				error = page_frame_script_run(page, window, script, entry->src, integrity, &failed);
 			bind_window_leave_script(window, &scope);
 		}
+		free(integrity);
 		window->ignore_writes--;
 		if (own)
 			page->ignore_writes--;
