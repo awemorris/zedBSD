@@ -456,8 +456,10 @@
       return '';
     }
 
-    // What a paste into an editing host cleans the HTML of the clipboard with (editing-paste.js).
+    // What a paste into an editing host cleans the HTML of the clipboard with, and the elements it takes out again while it
+    // readies what was cleaned (editing-paste.js).
     EDITING.clean = cleanHtml;
+    EDITING.dropped = DROPPED;
 
     // ---- What clipboard.read and readText give.
     var READ_ORDER = ['text/plain', 'text/html', 'image/png'];

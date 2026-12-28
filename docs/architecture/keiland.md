@@ -448,7 +448,8 @@ which would say that the person had refused or closed the question.
   ([editing-paste.js](../../userland/desktop/libbrowser/bind/prelude/editing-paste.js)):
   cleaned as a read cleans it, and more strictly (`data:` URLs of links, frames
   and forms, style declarations that load a URL or bind a behavior, `style`
-  elements, comments, custom elements and `is` go), then read into a document
+  elements, comments, custom elements, `is` and raw text inside a `select`
+  go), then read into a document
   that runs nothing and moved into the host node by node, never written into
   its markup. Inline content goes at the caret, out of the formatting around
   it; blocks split the paragraph, its halves joining the first and the last of
@@ -464,8 +465,10 @@ which would say that the person had refused or closed the question.
   the selected nodes, inside the formatting elements, headings, lists and
   tables that shape them, with the computed color, background, font,
   underline, white space and alignment written in their `style`; event
-  handlers, `nonce`, scripts, styles, comments and what is not shown are left
-  out, and relative URLs are written whole (not in a `file:` document). A
+  handlers, `nonce`, scripts, styles, comments and what is not shown (a
+  shadow host's child that no slot takes, the fallback of `video`, `audio`
+  and `canvas`) are left out, and relative URLs are written whole (not where
+  the document's URL or base is `file:`). A
   selection that ends where the next paragraph starts ends with
   `<br class="Apple-interchange-newline">`, and a paste of it ends its line
   there. A text control copies `text/plain` alone, and a password nothing.

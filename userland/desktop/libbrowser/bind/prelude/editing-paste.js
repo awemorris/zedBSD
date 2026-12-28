@@ -27,6 +27,8 @@
     var FROM_CODE_POINT = String.fromCodePoint, PARSE_INT = parseInt;
     var HTML_NS = 'http://www.w3.org/1999/xhtml';
     var INSERT = 0, PARAGRAPH = 3;
+    // The elements whose content a parse reads as text.
+    var RAW_TEXT = { __proto__: null, iframe: 1, noembed: 1, noframes: 1, xmp: 1, plaintext: 1 };
 
     // The elements that are blocks on their own; the ones whose only child they are is taken off with its text style; the ones whose
     // children are blocks, which an inline element around them is carried into; the ones a paragraph of the host is not split in.
@@ -216,7 +218,15 @@
       while ((c = FIRST(element))) if (!put(parent, c, element)) break;
       pull(element);
     }
-    // Takes out comments, style elements and what may not be kept of each element; a custom element is its content alone.
+    // Whether an element is inside a select of a tree.
+    function inSelect(root, element) {
+      var e;
+      for (e = PARENT(element); e && e !== root; e = PARENT(e)) if (NAME(e) === 'select') return true;
+      return false;
+    }
+    // Takes out comments, style elements, the elements cleaning takes out and what may not be kept of each element; a custom
+    // element is its content alone.  Text read raw inside a select goes, for a parser that drops the element there would read it
+    // as markup.
     function sweep(body) {
       var node = FIRST(body), next, name;
       while (node) {
@@ -227,7 +237,7 @@
           continue;
         }
         name = STRING_TO_LOWER_CASE(NAME(node));
-        if (name === 'style') {
+        if (name === 'style' || (EDITING.dropped && EDITING.dropped[name] === 1)) {
           next = following(body, node, false);
           pull(node);
         } else if (isHtml(node) && STRING_INDEX_OF(name, '-') >= 0) {
@@ -235,6 +245,7 @@
           unwrap(node);
         } else {
           safeAttributes(node, name);
+          if (RAW_TEXT[name] === 1 && inSelect(body, node)) while (FIRST(node)) pull(FIRST(node));
           next = following(body, node, true);
         }
         node = next;

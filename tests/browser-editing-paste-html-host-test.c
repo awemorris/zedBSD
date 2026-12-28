@@ -140,6 +140,7 @@ static const char copy_page_html[] =
 	"<!doctype html><html><head><meta charset=utf-8>"
 	"<style>body{margin:0;font:16px/20px monospace}</style></head><body>"
 	"<div id=src contenteditable></div>"
+	"<iframe id=fr srcdoc=\"<img src=rel.png>x\"></iframe>"
 	"<script>"
 	"var src=document.getElementById('src');"
 	"function select(a,b,c,d){var s=getSelection(),r=document.createRange();r.setStart(a,b);r.setEnd(c,d);s.removeAllRanges();s.addRange(r);}"
@@ -160,7 +161,11 @@ static const char copy_page_html[] =
 	"  picture:function(){make('<img alt=q src=\"data:image/gif;base64,R0lGODlhAQABAAAAACw=\">');all();},"
 	"  caret:function(){make('abc');select(src.firstChild,1,src.firstChild,1);},"
 	"  cut:function(){make('ab<b>cd</b>ef');select(src.firstChild,1,src.lastChild,1);},"
-	"  lineEnd:function(){make('<p id=a>foo</p><p id=b>bar</p>');select(text('a'),0,text('b'),0);}"
+	"  lineEnd:function(){make('<p id=a>foo</p><p id=b>bar</p>');select(text('a'),0,text('b'),0);},"
+	"  slotted:function(){make('<div id=h>UNSLOTTED<span slot=s>slot1</span></div>');"
+	"    document.getElementById('h').attachShadow({mode:'open'}).innerHTML='<slot name=s></slot>';all();},"
+	"  media:function(){make('a<video>NOVIDEO<source src=\"v.mp4\"></video><canvas>NOCANVAS</canvas><audio controls>NOAUDIO</audio>z');all();},"
+	"  frame:function(){var f=document.getElementById('fr'),d=f.contentDocument;f.contentWindow.focus();d.getSelection().selectAllChildren(d.body);}"
 	"};"
 	"addEventListener('keydown',function(e){"
 	"  if(e.key==='F5'){e.preventDefault();console.log(src.innerHTML);}"
@@ -265,6 +270,8 @@ static const struct paste_case paste_cases[] = {
 	{ "nothing-left", "mid", "<script>marked=1</script>", 0U, "plain", 0, "<div id=\"a\">abplaincd</div>" RICH_EVENTS },
 	{ "empty-elements", "mid", "<p></p>", 0U, "plain", 0, "<div id=\"a\">abplaincd</div>" RICH_EVENTS },
 	{ "text-only", "mid", NULL, 0U, "y", 0, "<div id=\"a\">abycd</div>" RICH_EVENTS },
+	{ "raw-text-in-select", "mid", "<select><iframe></select><img src=x onerror=\"marked=1\"></iframe></select>", 0U, "", 0,
+	  "<div id=\"a\">ab<select><iframe></iframe></select>cd</div>" RICH_EVENTS },
 	{ "nested-wrappers", "mid", "<div style=\"color: red;\"><div style=\"color: blue;\"><p>x</p></div></div><p>y</p>", 0U, "x\ny", 0,
 	  "<div id=\"a\">ab<span style=\"color: blue;\">x</span></div><div id=\"a\">ycd</div>" RICH_EVENTS }
 };
@@ -360,7 +367,13 @@ static const struct copy_case copy_cases[] = {
 	{ "cut", "cut", "x",
 	  { ">b</span><b style=\"", ">cd</b><span style=\"", "\">e</span>" }, { NULL }, "bcde", "af" },
 	{ "line-end", "lineEnd", "c",
-	  { ">foo</p>", "<br class=\"Apple-interchange-newline\">" }, { "bar" }, NULL, NULL }
+	  { ">foo</p>", "<br class=\"Apple-interchange-newline\">" }, { "bar" }, NULL, NULL },
+	{ "unslotted", "slotted", "c",
+	  { "slot1" }, { "UNSLOTTED" }, NULL, NULL },
+	{ "fallback", "media", "c",
+	  { "<video", "<source src=", "<canvas", "<audio" }, { "NOVIDEO", "NOCANVAS", "NOAUDIO" }, NULL, NULL },
+	{ "frame-url", "frame", "c",
+	  { "<img src=\"rel.png\"" }, { "file:" }, NULL, NULL }
 };
 
 int

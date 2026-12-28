@@ -23,6 +23,9 @@
     var VOID = { __proto__: null, area: 1, base: 1, br: 1, col: 1, embed: 1, hr: 1, img: 1, input: 1, keygen: 1, link: 1, meta: 1, param: 1, source: 1, track: 1, wbr: 1 };
     var RAW = { __proto__: null, iframe: 1, noembed: 1, noframes: 1, xmp: 1, plaintext: 1 };
     var NEWLINE = { __proto__: null, pre: 1, listing: 1, textarea: 1 };
+    // The media elements, of whose content only the sources are copied: the rest is shown only where they are not supported.
+    var MEDIA = { __proto__: null, video: 1, audio: 1 };
+    var SOURCES = { __proto__: null, source: 1, track: 1 };
     // What formats what is in it, and so goes along with a part of it.
     var FORMATS = { __proto__: null, b: 1, strong: 1, i: 1, em: 1, u: 1, s: 1, strike: 1, del: 1, ins: 1, code: 1, kbd: 1, samp: 1, 'var': 1, mark: 1, small: 1,
                     big: 1, sub: 1, sup: 1, font: 1, tt: 1, h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1, pre: 1 };
@@ -162,11 +165,15 @@
       return (isElement(before) && BLOCKS[styleOf(before).display] === 1) || (isElement(after) && BLOCKS[styleOf(after).display] === 1);
     }
 
+    // The children of a shadow host that are shown, in its slots; null for what hosts no shadow tree.
+    function slotsOf(node) { return isElement(node) && SELECTION.slotted ? SELECTION.slotted(node) : null; }
+
     // What walk() writes: the range's ends, the chains to them, the base URL, and whether the computed style is written.
     function walk(job, first, stop) {
       var out = '', count = 0, frame, c, stack = nodeArray(), top, cs, parent, values, text, from, to, tag, html, css, child, last;
       var points = job.points, styled = job.styled;
-      top = { __proto__: null, next: first, stop: stop, close: '', element: null, values: null, style: null, newline: false, mark: 0, content: 0, partial: false };
+      top = { __proto__: null, next: first, stop: stop, close: '', element: null, values: null, style: null, newline: false, mark: 0, content: 0, partial: false,
+              slotted: first ? slotsOf(NODE_PARENT(first)) : null, media: false };
       stack[0] = top;
       while (stack.length > 0) {
         frame = stack[stack.length - 1];
@@ -178,6 +185,9 @@
           continue;
         }
         frame.next = NEXT(c);
+        // A light child of a shadow host that no slot shows, and a media element's content that is not a source.
+        if (frame.slotted && !SET_HAS(frame.slotted, c)) continue;
+        if (frame.media && !(isElement(c) && SOURCES[name(c)] === 1)) continue;
         parent = frame.element ? frame.element : NODE_PARENT(c);
         if (isText(c)) {
           cs = frame.style ? frame.style : isElement(parent) ? styleOf(parent) : null;
@@ -219,7 +229,8 @@
         from = out.length;
         out += '<' + tag + attributes(c, css, job.base) + '>';
         if (ELEMENT_NAMESPACE(c) === HTML_NS && VOID[tag] === 1) continue;
-        if (RAW[tag] === 1) {
+        // A canvas's content is shown only where canvas is not supported.
+        if (RAW[tag] === 1 || (tag === 'canvas' && ELEMENT_NAMESPACE(c) === HTML_NS)) {
           out += '</' + tag + '>';
           continue;
         }
@@ -229,7 +240,8 @@
         last = c === points[2] ? childAt(c, points[3]) : last === undefined ? null : NEXT(last);
         stack[stack.length] = { __proto__: null, next: child, stop: last, close: '</' + tag + '>', element: c, values: values, style: cs,
                                 newline: NEWLINE[tag] === 1, mark: from, content: out.length,
-                                partial: c === points[0] || c === points[2] || MAP_GET(job.starts, c) !== undefined || MAP_GET(job.ends, c) !== undefined };
+                                partial: c === points[0] || c === points[2] || MAP_GET(job.starts, c) !== undefined || MAP_GET(job.ends, c) !== undefined,
+                                slotted: slotsOf(c), media: MEDIA[tag] === 1 && ELEMENT_NAMESPACE(c) === HTML_NS };
       }
       return out;
     }
@@ -237,7 +249,7 @@
     // The HTML of the document's selection, '' for none.
     var ENDS_LINE = /\n$/;
     SELECTION.html = function (doc) {
-      var points = SELECTION.points(doc), sn, so, en, eo, common, starts, ends, body, host, wrap, first, stop, job, url, out, found, p;
+      var points = SELECTION.points(doc), sn, so, en, eo, common, starts, ends, body, host, wrap, first, stop, job, url, base, out, found, p;
       if (!points) return '';
       sn = points[0];
       so = points[1];
@@ -265,8 +277,11 @@
         found = MAP_GET(ends, common);
         stop = common === en ? childAt(common, eo) : found === undefined ? null : NEXT(found);
       }
+      // A file: document's paths are not given away, whether its URL or its base names them (a srcdoc frame takes its parent's).
       url = DOCUMENT_URL(doc);
-      job = { __proto__: null, points: points, starts: starts, ends: ends, base: STRING_SLICE(url, 0, 5) === 'file:' ? '' : BASE_URI(doc), styled: true };
+      base = BASE_URI(doc);
+      if (STRING_SLICE(url, 0, 5) === 'file:' || STRING_SLICE(base, 0, 5) === 'file:') base = '';
+      job = { __proto__: null, points: points, starts: starts, ends: ends, base: base, styled: true };
       out = walk(job, first, stop);
       if (out === null) {
         job.styled = false;
