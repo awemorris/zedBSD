@@ -1304,6 +1304,7 @@ test_painting(void)
 	size_t found;
 	size_t index;
 	float first;
+	float top;
 	float second;
 
 	/* One ground as wide as the composed text (9.6px a character), no underline, and the caret after it in the ground's ink. */
@@ -1362,17 +1363,22 @@ test_painting(void)
 	count = paint_rects(rects);
 	first = -1.0f;
 	second = -1.0f;
+	top = -1.0f;
 	found = 0;
 	for (index = 0; index < count; index++) {
 		if (strcmp(rects[index].color, "#ffb6d2f5") != 0)
 			continue;
 		found++;
-		if (found == 1)
-			first = rects[index].y;
-		if (found == 2)
-			second = rects[index].y;
+		if (found == 1) {
+			first = rects[index].y + rects[index].height;
+		} else if (found == 2) {
+			top = rects[index].y;
+			second = rects[index].y + rects[index].height;
+		}
 	}
-	truth("paint-two-lines", found == 2 && second - first > 19.0f && second - first < 21.0f);
+
+	/* The rows are 20px apart, the second's ground starting no higher than the first's ends. */
+	truth("paint-two-lines", found == 2 && second - first > 19.0f && second - first < 21.0f && top > first - 0.1f);
 
 	/* A password field shows no composition. */
 	load("<input class=h type=password style='color:#123456;border:0;padding:0;outline:0;width:300px;height:20px'>", "");

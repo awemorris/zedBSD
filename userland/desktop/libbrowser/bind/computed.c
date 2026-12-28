@@ -250,6 +250,7 @@ enum computed_property {
 	COMPUTED_TEXT_STROKE_COLOR,
 	COMPUTED_TEXT_FILL_COLOR,
 	COMPUTED_ACCENT_COLOR,
+	COMPUTED_CARET_COLOR,
 	COMPUTED_OUTLINE_OFFSET,
 	COMPUTED_BORDER_SPACING,
 	COMPUTED_OBJECT_POSITION,
@@ -588,6 +589,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "-webkit-text-stroke-color", COMPUTED_TEXT_STROKE_COLOR },
 	{ "-webkit-text-fill-color", COMPUTED_TEXT_FILL_COLOR },
 	{ "accent-color", COMPUTED_ACCENT_COLOR },
+	{ "caret-color", COMPUTED_CARET_COLOR },
 	{ "color-scheme", COMPUTED_COLOR_SCHEME },
 	{ "touch-action", COMPUTED_TOUCH_ACTION },
 	{ "fill", COMPUTED_FILL },
@@ -4272,6 +4274,9 @@ computed_hash_fields(
 		value = computed_hash_bytes(value, &style->accent_set, sizeof(style->accent_set));
 		*hash = computed_hash_color(value, style->accent_color, style->accent_color == CSS_CURRENT_COLOR);
 		return 1;
+	case COMPUTED_CARET_COLOR:
+		*hash = computed_hash_color(value, style->caret_color, !style->caret_set || style->caret_color == CSS_CURRENT_COLOR);
+		return 1;
 	case COMPUTED_FILL:
 	case COMPUTED_STROKE:
 		/* none, currentcolor or a color (a paint of a url has its text hashed). */
@@ -4771,6 +4776,7 @@ computed_write_keyword(
 	struct wb_units *out)
 {
 	unsigned dash_index;
+	uint32_t color;
 	int error;
 
 	/* Chooses by the property. */
@@ -4888,6 +4894,11 @@ computed_write_keyword(
 			error = computed_ascii("auto", out);
 		else
 			error = computed_color(style->accent_color != CSS_CURRENT_COLOR ? style->accent_color : style->color, out);
+		break;
+	case COMPUTED_CARET_COLOR:
+		/* auto is the color too, as other browsers report it. */
+		color = css_caret_color(style);
+		error = computed_color(color, out);
 		break;
 	case COMPUTED_STROKE_WIDTH:
 		error = computed_length(&style->stroke_width, out);
