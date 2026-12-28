@@ -500,7 +500,8 @@ enum ir_pass {
 	IR_PASS_DROP_EXTEND = 1 << 8,		/* "drop-extend": extensions that change nothing are removed */
 	IR_PASS_PLACE = 1 << 9,			/* "place": the order of the blocks and which successor is reached by falling through */
 	IR_PASS_ADDRESS = 1 << 10,		/* "address": base, index and scale in one address */
-	IR_PASS_FOLD_LOAD = 1 << 11		/* "fold-load": a load folded into the instruction that uses it */
+	IR_PASS_FOLD_LOAD = 1 << 11,		/* "fold-load": a load folded into the instruction that uses it */
+	IR_PASS_LOOP_TEST = 1 << 12		/* "loop-test": the test of a loop copied to where the loop goes round (ir_rotate.c) */
 };
 
 /*
@@ -1047,6 +1048,14 @@ unsigned ir_inst_operand_count(const struct ir_inst *inst);
 struct ir_operand *ir_inst_operand_at(struct ir_inst *inst, unsigned index);
 
 /*
+ * Tells whether inst is a pure computation, one whose result depends on its
+ * operands alone and that changes nothing else: 1 or 0.  Arithmetic,
+ * comparisons and conversions with a result are; constants and addresses of
+ * symbols and slots are not.
+ */
+int ir_inst_is_pure(const struct ir_inst *inst);
+
+/*
  * Copies src into dst, deeply: a call description (with its argument
  * array), an inline assembly description (with its operand array; the
  * text and the clobber names are shared, they are never changed) and a
@@ -1384,6 +1393,20 @@ uint32_t ir_pass_by_name(const char *name);
  * and the dead code that leaves behind is removed.
  */
 void ir_opt_run(struct ir_module *module, int level);
+
+/*
+ * Copies the test of each loop to the end of the loop, where it goes round,
+ * so that a round takes one conditional branch instead of a branch to the
+ * test and the test's own branch; returns the number of copies made.
+ *
+ * A function whose set of passes lacks IR_PASS_LOOP_TEST, or that calls a
+ * function that returns twice, is left as it is.  Only a test of at most 8
+ * instructions made of pure computations, loads, constants and copies is
+ * copied, at most twice for one loop.  The blocks whose tests were copied
+ * are left in place; ir_opt_simplify_cfg merges them into the block that
+ * enters the loop.
+ */
+unsigned ir_copy_loop_tests(struct ir_func *func);
 
 /*
  * Rewrites the operations the module's target and features cannot do in

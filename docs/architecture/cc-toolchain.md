@@ -162,9 +162,12 @@ set of the function they compile. `-O2` adds `short-branch` (the two-byte forms
 of x86_64 jumps, chosen by the assembler, which always uses them for `.s` and
 `.S` files), `push-saves` (x86_64 saves of the preserved registers by push
 and pop, at the places the moves used), `slot-share` (below), `const-arith`
-(multiplication and division by constants) and `place` (on riscv64, after the
+(multiplication and division by constants), `place` (on riscv64, after the
 frame is laid out, a conditional branch to the following block is inverted so
-that the block is reached by falling through); `-Os` adds these,
+that the block is reached by falling through) and `loop-test` (after the other
+passes on the IR, the test of a loop of at most 8 instructions is copied to the
+end of the loop, at most twice, so that a round takes one conditional branch);
+`-Os` adds these but `loop-test`, which makes the code larger, and also
 `size-inline` (smaller inlining limits) and `no-function-align` (functions not
 padded to 16 bytes). `-O1` runs none of them.
 `userland/base/cc/tests/opt-bisect.sh` uses the range and the single passes to
