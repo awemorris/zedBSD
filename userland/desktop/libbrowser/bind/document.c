@@ -30,6 +30,7 @@ static int document_open(struct vm_realm *realm, vm_value this_value, const vm_v
 static int document_close(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static void document_erase_listeners(struct bind_window *window);
 static int document_stream_open(struct bind_window *window);
+static void document_load_drop(struct bind_window *window);
 static int document_stream_finish(struct bind_window *window);
 static int document_stream_script(void *context, struct dom_element *script, uint32_t line, uint32_t column);
 static int document_stream_image(void *context, struct dom_element *image);
@@ -1399,8 +1400,115 @@ document_stream_open(
 	/* What the frame was about to be navigated to no longer replaces what is written. */
 	bind_frame_navigation_drop(window);
 
+	/* Nor does what its element was loading or was going to load. */
+	document_load_drop(window);
+
 	/* Succeeded: the preserved child Document now owns an empty HTML input stream. */
 	return 0;
+}
+
+/*
+ * Supersedes what a connected iframe was loading, or was going to load, when
+ * its document's open() gives it a written document, so that the load does not
+ * replace what is written.  A load of the document's own (its parse under way,
+ * its completion events) goes on.
+ */
+static void
+document_load_drop(
+	struct bind_window *window)
+{
+	struct dom_element *element;
+	struct vm_string *source;
+	struct vm_string *replacing;
+	struct vm_string *srcdoc;
+	int traversing;
+	int reopened;
+	int same;
+	int equal;
+	int blank;
+
+	/* Only a connected iframe of this agent loads into its window. */
+	if (window->detached || window->frame == NULL)
+		return;
+	element = window->frame;
+	if (element->tag != DOM_TAG_IFRAME || element->ns != DOM_NS_HTML)
+		return;
+
+	/* A step in the history is still taken. */
+	traversing = bind_session_traversing(element);
+	if (traversing)
+		return;
+
+	/* The load of an earlier stream the page holds is taken back with that stream. */
+	reopened = 0;
+	if (window->stream_ended == 2)
+		reopened = 1;
+	window->stream_ended = 0;
+
+	/* What the element's attributes name now, as a scan of the frames reads them. */
+	srcdoc = dom_attribute_ascii(element, "srcdoc");
+	source = srcdoc;
+	if (source == NULL)
+		source = dom_attribute_ascii(element, "src");
+
+	/* The attributes are unchanged when the source is the one the last attempt took. */
+	same = 0;
+	if (element->child_load_seen) {
+		if (source == element->child_attribute) {
+			same = 1;
+		} else if (source != NULL && element->child_attribute != NULL) {
+			equal = vm_string_equal(source, element->child_attribute);
+			if (equal)
+				same = 1;
+		}
+	}
+
+	/* Nothing is to replace the document that is shown: its own load goes on. */
+	if (same &&
+	    element->child_loaded_epoch == element->child_epoch &&
+	    !reopened)
+		return;
+
+	/*
+	 * The blank document a source naming nothing completes where it stands does not replace what is written, and
+	 * its load is the one that fires.
+	 */
+	if (window->document->resource_url == NULL && srcdoc == NULL) {
+		replacing = source;
+		if (same)
+			replacing = element->child_source;
+		blank = 0;
+		if (replacing == NULL || replacing->length == 0)
+			blank = 1;
+		else
+			blank = vm_string_equal_ascii(replacing, "about:blank");
+		if (blank)
+			return;
+	}
+
+	/* A source not yet taken is taken now, with what was going to be navigated to. */
+	if (!same) {
+		element->child_attribute = source;
+		element->child_source = source;
+		dom_node_barrier(&element->node, source);
+		element->child_navigation = NULL;
+		free(element->child_post);
+		element->child_post = NULL;
+	}
+
+	/* A new generation ends the load under way, and counts as loaded by the written document. */
+	element->child_load_seen = 1;
+	element->child_revalidate = 0;
+	element->child_epoch++;
+	element->child_loaded_epoch = element->child_epoch;
+	bind_session_drop_pending(element);
+
+	/* The load of the document shown was superseded with the generation: it is over. */
+	if (window->document->resource_url != NULL && !window->load_ended)
+		bind_window_set_load_ended(window);
+
+	/* Succeeded: nothing the element was loading replaces the written document. */
+	return;
 }
 
 /* Runs EOF under active-parser ownership and releases storage only after return. */
@@ -1408,6 +1516,8 @@ static int
 document_stream_finish(
 	struct bind_window *window)
 {
+	struct dom_element *element;
+	int pending;
 	int status;
 
 	/* Inline EOF scripts observe an active parse and cannot destroy it through close. */
@@ -1424,6 +1534,28 @@ document_stream_finish(
 	window->ready_state = "complete";
 	if (status != 0)
 		return status;
+
+	/*
+	 * A frame's written document whose completion nothing else brings has its load made by the next scan of the
+	 * page's frames.  A load of the document's own under way, or of the blank one the element has not heard, brings it.
+	 */
+	if (window->owned &&
+	    !window->detached &&
+	    !window->parser_aborted &&
+	    window->frame != NULL) {
+		element = window->frame;
+
+		/* The document's own load, or the one its element waits for, would fire it. */
+		pending = 0;
+		if (window->document->resource_url != NULL && !window->load_ended)
+			pending = 1;
+		else if (!element->child_load_seen || element->child_loaded_epoch != element->child_epoch)
+			pending = 1;
+
+		/* Nothing else does: the next scan makes the task. */
+		if (!pending)
+			window->stream_ended = 1;
+	}
 
 	/* Succeeded: both parser storage and its hidden DOM stack references were released. */
 	return 0;
