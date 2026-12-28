@@ -870,8 +870,9 @@ system variables, `net.tcpstats`, the offloads and the limits) is in
   SACK has holes to resend, no new data is queued or sent (RFC 6675's NextSeg
   resends lost segments before new data; 1.3.4).  A writer waiting for room
   is woken at a low-water mark (half the ring, half the send buffer and a
-  quarter of the window free), or, while PRR runs, as soon as one full segment
-  would be taken; it is checked again after a recovery has resent the holes.
+  quarter of the window free), or, while PRR runs, as soon as what it asks
+  next would be taken (a full segment, or what a short last entry still
+  takes); it is checked again after a recovery has resent the holes.
 - **One worker, deadlines.**  All timers run in the network worker
   ([`core.c`](../../src/kern/net/core.c)): each pass runs `tcp_timer_run()`,
   polls the devices, takes input, and flushes the delayed acknowledgements;

@@ -9154,10 +9154,10 @@ tcp_tail_room_locked(
  * queues many segments rather than the one or two an acknowledgement
  * frees, and the system call's 64 KB pieces of a write are taken whole
  * rather than copied in for a part of them.  While PRR reduces the window
- * it wakes as soon as one full segment would be taken, since PRR frees
- * about one segment for each acknowledgement and the low-water mark would
- * not be reached before the recovery ends.  The caller holds the socket
- * lock.
+ * it wakes as soon as what the writer asks next would be taken (a full
+ * segment, or what a short last entry still takes), since PRR frees about
+ * one segment for each acknowledgement and the low-water mark would not be
+ * reached before the recovery ends.  The caller holds the socket lock.
  */
 static int
 tcp_send_wake_due_locked(
@@ -9165,7 +9165,8 @@ tcp_send_wake_due_locked(
 {
 	uint32_t in_flight;
 	uint32_t limit;
-	uint32_t mss;
+	size_t chunk;
+	size_t tail;
 	size_t buffer;
 	unsigned ring_free;
 
@@ -9173,17 +9174,21 @@ tcp_send_wake_due_locked(
 	if (endpoint->tcp.send_count == 0)
 		return 1;
 
-	/* While PRR reduces the window: when the writer's own test would take one full segment. */
+	/* While PRR reduces the window: when the writer's own test would take its next piece. */
 	if (endpoint->tcp.prr_on != 0) {
-		mss = tcp_segment_size_locked(endpoint);
+		chunk = tcp_segment_size_locked(endpoint);
+		tail = tcp_tail_room_locked(endpoint);
+		if (tail != 0)
+			chunk = tail;
+
 		if (endpoint->tcp.send_count >= endpoint->tcp.send_capacity)
 			return 0;
-		if (!tcp_send_buffer_room_locked(endpoint, mss))
+		if (!tcp_send_buffer_room_locked(endpoint, chunk))
 			return 0;
-		if (!tcp_send_room_locked(endpoint, mss))
+		if (!tcp_send_room_locked(endpoint, chunk))
 			return 0;
 
-		/* Succeeded: one segment goes in. */
+		/* Succeeded: that piece goes in. */
 		return 1;
 	}
 
@@ -17107,7 +17112,10 @@ tcp_segment_input(
 		if ((flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK) &&
 		    endpoint->tcp.active_connect_generation != 0 &&
 		    (acknowledgement == endpoint->tcp.send_next || syn_only)) {
-			/* ECN as the SYN-ACK answers, before the handshake forgets that the SYN was resent. */
+			/*
+			 * ECN as the SYN-ACK answers, before the handshake forgets that the SYN was resent.
+			 * The window is set already (tcp_start_sending) but SACK not yet, so a cut here starts no PRR.
+			 */
 			tcp_ecn_syn_ack_locked(endpoint, flags, (ace & TCP_ACE_AE) != 0, packet->ecn);
 			if (accecn_have != 0)
 				endpoint->tcp.ecn_option_seen = 1;
