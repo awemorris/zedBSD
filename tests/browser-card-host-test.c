@@ -41,9 +41,14 @@ static uint32_t view_ran;
 static int view_waits;
 static int view_stops;
 static unsigned overlays;
+static int card_given;
+static int card_late;
+static uint64_t card_us;
 static const char *view_url = "https://example.invalid/";
 static int asked_count;
 static int asked_error;
+static int asked_again;
+static int asked_again_error;
 static uint64_t now_us;
 static int failures;
 
@@ -65,6 +70,8 @@ static void click(const struct kl_rect *button);
 static void key(uint32_t code);
 static void test_clipboard(void);
 static void test_clipboard_narrow(void);
+static void test_low(void);
+static void check_buttons(const char *what);
 static int title_drawn(void);
 
 /* The view's running task, as the test sets it. */
@@ -121,7 +128,7 @@ browser_view_url(
 	return view_url;
 }
 
-/* The card's copy to the drawing thread: counted. */
+/* The card's copy to the drawing thread: counted.  A card after none is in the window at once, unless the test keeps its frame back. */
 void
 shell_render_overlay(
 	struct shell_render *target,
@@ -130,10 +137,21 @@ shell_render_overlay(
 	uint32_t height)
 {
 	(void)target;
-	(void)pixels;
 	(void)width;
 	(void)height;
 	overlays++;
+	if (pixels != NULL && !card_given)
+		card_us = card_late ? 0U : now_us;
+	card_given = pixels != NULL;
+}
+
+/* When the first frame with the card was shown. */
+uint64_t
+shell_render_card_us(
+	struct shell_render *target)
+{
+	(void)target;
+	return card_us;
 }
 
 /* The shell's clock, the test's time. */
@@ -511,7 +529,7 @@ test_slides(void)
 	check(page_events(kinds, 32U) == 0U, "no slide reaches the page");
 }
 
-/* Records the clipboard card's answer. */
+/* Records the clipboard card's answer, and asks again from inside it when the test says so. */
 static void
 asked(
 	void *context,
@@ -520,6 +538,10 @@ asked(
 	(void)context;
 	asked_count++;
 	asked_error = error;
+	if (asked_again) {
+		asked_again = 0;
+		asked_again_error = shell_prompt_clipboard(&prompt, NULL, &render, asked, NULL, shell_clock());
+	}
 }
 
 /* Asks the clipboard's question, with no answer taken yet. */
@@ -590,6 +612,21 @@ test_clipboard(void)
 	click(&prompt.wait);
 	check(!prompt.shown && asked_count == 1 && asked_error == 0, "Allow answers 0");
 
+	/* A page whose frame takes a second: the half second starts with the card's first frame. */
+	card_late = 1;
+	(void)ask_clipboard();
+	card_late = 0;
+	now_us += 1000000U;
+	click(&prompt.wait);
+	check(prompt.shown && asked_count == 0, "a press on a card not in the window yet is not taken");
+	card_us = now_us;
+	now_us += 400000U;
+	click(&prompt.wait);
+	check(prompt.shown && asked_count == 0, "nor one just after it is");
+	now_us += 200000U;
+	click(&prompt.wait);
+	check(!prompt.shown && asked_count == 1 && asked_error == 0, "and one half a second later is");
+
 	/* Block refuses. */
 	(void)ask_clipboard();
 	now_us += 600000U;
@@ -605,10 +642,21 @@ test_clipboard(void)
 	(void)ask_clipboard();
 	shell_prompt_dismiss(&prompt, &render);
 	shell_prompt_dismiss(&prompt, &render);
-	check(!prompt.shown && asked_count == 1 && asked_error == ECANCELED, "a dismissed card answers once");
+	check(!prompt.shown && asked_count == 1 && asked_error == EPERM, "a dismissed card answers once");
 	(void)ask_clipboard();
 	shell_prompt_switch(&prompt, &render);
-	check(!prompt.shown && asked_count == 1 && asked_error == ECANCELED, "another page takes it away");
+	check(!prompt.shown && asked_count == 1 && asked_error == EPERM, "another tab takes it away, which is not closing it");
+
+	/* A read asked from the answer: refused when the card gives way, asked when the person answered. */
+	(void)ask_clipboard();
+	asked_again = 1;
+	shell_prompt_switch(&prompt, &render);
+	check(!prompt.shown && asked_again_error == EPERM, "nothing is asked while the tab leaves");
+	(void)ask_clipboard();
+	asked_again = 1;
+	key(KL_KEY_ESC);
+	check(prompt.shown && asked_error == ECANCELED && asked_again_error == 0, "a closed card's answer may ask");
+	key(KL_KEY_ESC);
 
 	/* About gives its place; a second question and About do not take its. */
 	shell_prompt_about(&prompt, &render, shell_clock());
@@ -623,7 +671,7 @@ test_clipboard(void)
 	now_us += 1000000U;
 	ask();
 	check(prompt.shown && prompt.kind == SHELL_PROMPT_PAGE, "the question about the page replaces it");
-	check(asked_count == 1 && asked_error == ECANCELED, "and it answers ECANCELED");
+	check(asked_count == 1 && asked_error == EPERM, "and the person closed nothing");
 	error = ask_clipboard();
 	check(error == EPERM && asked_count == 0, "nothing asked over the question");
 	shell_prompt_dismiss(&prompt, &render);
@@ -716,6 +764,92 @@ test_clipboard_narrow(void)
 	shell_prompt_resize(&prompt, &render, TEST_WIDTH, TEST_HEIGHT, KL_SCALE_BASE, shell_clock());
 }
 
+/* Checks that the card and its buttons are in the window, and that its title and its explanation do not reach into the buttons. */
+static void
+check_buttons(
+	const char *what)
+{
+	struct kl_text_line title;
+	int bottom;
+	int inside;
+
+	inside = prompt.x >= 0 && prompt.y >= 0 && prompt.x + prompt.pixel_width <= (int)prompt.window_width &&
+	    prompt.y + prompt.pixel_height <= (int)prompt.window_height;
+	check(inside, what);
+	inside = prompt.wait.x >= 0 && prompt.wait.x + prompt.wait.width <= prompt.width && prompt.wait.y + prompt.wait.height <= prompt.height;
+	if (prompt.kind != SHELL_PROMPT_ABOUT && (prompt.stop.x < 0 || prompt.stop.x + prompt.stop.width > prompt.wait.x))
+		inside = 0;
+	check(inside, what);
+	kl_text_metrics(&prompt.text, 17U, &title);
+	bottom = prompt.pad + prompt.title_lines * title.height;
+	if (prompt.lines > 0)
+		bottom += prompt.gap + prompt.lines * 20;
+	check(bottom <= prompt.wait.y, what);
+}
+
+/* Every card in windows as low and narrow as a popup may be, in every language: the buttons are in them, and a press on one is taken. */
+static void
+test_low(void)
+{
+	static const char *const languages[] = { "en", "ja", "de", "fr", "es", "zh" };
+	static const char *const urls[] = {
+		"https://accounts.google.com-signin-v2-session-check.evil.invalid/",
+		"https://example.invalid/"
+	};
+	static const uint32_t sizes[][2] = { { 200U, 150U }, { 200U, 100U }, { 240U, 180U }, { 400U, 150U }, { 800U, 90U }, { 300U, 225U } };
+	size_t language;
+	size_t size;
+	size_t url;
+	int error;
+
+	for (language = 0U; language < sizeof(languages) / sizeof(languages[0]); language++) {
+		kl_tr_close();
+		if (language != 0U) {
+			error = kl_tr_open_directory("userland/desktop/locale", "browser", languages[language]);
+			check(error == 0, "the catalog is read");
+		}
+		for (size = 0U; size < sizeof(sizes) / sizeof(sizes[0]); size++) {
+			shell_prompt_resize(&prompt, &render, sizes[size][0], sizes[size][1], KL_SCALE_BASE, shell_clock());
+			for (url = 0U; url < sizeof(urls) / sizeof(urls[0]); url++) {
+				view_url = urls[url];
+				(void)ask_clipboard();
+				printf("low %s %ux%u card=%dx%d lines=%d+%d title=%s\n", languages[language], (unsigned)sizes[size][0],
+				    (unsigned)sizes[size][1], prompt.width, prompt.height, prompt.title_lines, prompt.lines, prompt.title);
+				check_buttons("the clipboard card in a low window");
+				check(strstr(prompt.title, ".invalid") != NULL && title_drawn(), "a low card names the host");
+				now_us += 600000U;
+				click(&prompt.stop);
+				check(!prompt.shown && asked_error == EACCES, "Block in a low window");
+			}
+
+			/* The question about the page, and About. */
+			now_us += 1000000U;
+			ask();
+			check(prompt.shown && prompt.kind == SHELL_PROMPT_PAGE, "the question in a low window");
+			check_buttons("the question's card in a low window");
+			view_busy = 0;
+			view_waits = 0;
+			(void)shell_prompt_round(&prompt, NULL, &render, shell_clock());
+			shell_prompt_about(&prompt, &render, shell_clock());
+			check_buttons("the About card in a low window");
+			click(&prompt.wait);
+			check(!prompt.shown, "OK in a low window");
+		}
+	}
+	kl_tr_close();
+	view_url = "https://example.invalid/";
+
+	/* A twice as dense screen has the same room; a window that grows gives the explanation back. */
+	shell_prompt_resize(&prompt, &render, 400U, 300U, KL_SCALE_BASE * 2U, shell_clock());
+	(void)ask_clipboard();
+	check_buttons("a low window of a dense screen");
+	check(prompt.lines == 0, "a low card has no explanation");
+	shell_prompt_resize(&prompt, &render, TEST_WIDTH, TEST_HEIGHT, KL_SCALE_BASE, shell_clock());
+	check(prompt.lines > 0 && prompt.pad == 20 && prompt.gap == 10, "a high window has the whole card");
+	check_buttons("the card in a high window");
+	shell_prompt_dismiss(&prompt, &render);
+}
+
 /* Runs the tests. */
 int
 main(
@@ -737,6 +871,8 @@ main(
 	test_clipboard();
 	reset(argv[1]);
 	test_clipboard_narrow();
+	reset(argv[1]);
+	test_low();
 	shell_prompt_close(&prompt);
 	shell_touch_close(&touch);
 	if (failures != 0) {

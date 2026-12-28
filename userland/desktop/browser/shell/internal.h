@@ -365,7 +365,8 @@ struct shell_cpu {
  * One frame of the CPU's way (render.c): the memory the drawing thread
  * drew the page into (0xAARRGGBB words, width by height, packed rows), its
  * size, and the scroll it drew the page at (drawn, in pixels) with the time
- * it was drawn (drawn_us, by the clock of libkeiland).
+ * it was drawn (drawn_us, by the clock of libkeiland) and the number of the
+ * card copied over it (struct shell_render's; 0 for none).
  */
 struct shell_cpu_frame {
 	uint32_t *pixels;
@@ -373,6 +374,7 @@ struct shell_cpu_frame {
 	uint32_t height;
 	double drawn;
 	uint64_t drawn_us;
+	unsigned long card;
 	struct shell_video_frame video;
 };
 
@@ -416,6 +418,10 @@ struct shell_cpu_frame {
  *   copy over every frame (shell_render_overlay; width 0: none), and
  *   whether it changed since the drawing thread took it; the drawing
  *   thread copies it into drawn_overlay, its own, before it draws.
+ * - card, drawn_card and card_us: the number of the card the overlay is a
+ *   picture of (one more for each that came after none), the one the drawing
+ *   thread has in drawn_overlay (0 for none), and when the first frame with
+ *   the card was presented (0: none was yet, by the clock of libkeiland).
  *
  * - strip, strip_changed and drawn_strip: the row of tabs, the same way
  *   (shell_render_strip; width 0: none).  The page is drawn below its rows.
@@ -486,6 +492,9 @@ struct shell_render {
 	struct shell_overlay overlay;
 	int overlay_changed;
 	struct shell_overlay drawn_overlay;
+	unsigned long card;
+	unsigned long drawn_card;
+	uint64_t card_us;
 	struct shell_overlay strip;
 	int strip_changed;
 	struct shell_overlay drawn_strip;
@@ -520,8 +529,9 @@ struct shell_render {
  * page's name and the card's words, the card's memory (pixel_count words)
  * and its size in units (width, height; laid out in them and drawn at the
  * scale, 96ths) and in pixels, and its place in the window's pixels (whose
- * size it was laid out in), the lines of its explanation, its buttons in the
- * card (units), and whether they still move (drawn again soon).
+ * size it was laid out in), the lines of its explanation, the room above and
+ * below its parts and between them (pad, gap; less in a low window), its
+ * buttons in the card (units), and whether they still move (drawn again soon).
  *
  * The same card is the About card (kind SHELL_PROMPT_ABOUT, while it shows):
  * the lines about the program (about.c) with one button, OK.  The question
@@ -530,9 +540,10 @@ struct shell_render {
  * The same card asks whether a page may read the clipboard (kind
  * SHELL_PROMPT_CLIPBOARD), with Allow (wait) and Block (stop).  asked is
  * called exactly once with the answer as the card goes, with asked_context:
- * 0 allowed, EACCES refused, ECANCELED (asked_error's first value) when it
- * went without one.  shown_ms is when the card came: a press sooner than a
- * short while after it is not taken.
+ * 0 allowed, EACCES refused, ECANCELED closed by the person, EPERM
+ * (asked_error's first value) when it went for another reason.  giving_way
+ * is set while such an answer is told: nothing is asked meanwhile.  A press before
+ * the card was in the window for a short while is not taken.
  *
  * finger_down says a finger presses the card as the pointer's button does:
  * finger is its wl_touch id, finger_x and finger_y (window pixels) where it
@@ -571,6 +582,8 @@ struct shell_prompt {
 	uint32_t window_height;
 	unsigned scale;
 	int lines;
+	int pad;
+	int gap;
 	struct kl_rect wait;
 	struct kl_rect stop;
 	int moving;
@@ -578,7 +591,7 @@ struct shell_prompt {
 	void (*asked)(void *context, int error);
 	void *asked_context;
 	int asked_error;
-	uint64_t shown_ms;
+	int giving_way;
 	int title_lines;
 	char about_lines[SHELL_ABOUT_LINES][SHELL_ABOUT_LINE];
 	unsigned about_count;
@@ -938,11 +951,12 @@ struct shell_clipboard_part {
  * its request's number, and libkeiland's paste of each type that carries it
  * out.  It is answered once every paste is over.  While asking is set, no
  * paste has started: the types wait (WANTED, of at most limit bytes) for the
- * person to say whether the page may read.
+ * person to say whether the page may read; allowed is set once they said so.
  */
 struct shell_clipboard_read {
 	int used;
 	int asking;
+	int allowed;
 	size_t limit;
 	uint64_t id;
 	struct browser_view *view;
@@ -1073,6 +1087,7 @@ void shell_render_ack(struct shell_render *render);
 struct shell_cpu_frame *shell_render_cpu_frame(struct shell_render *render, int *fresh);
 int shell_render_status(struct shell_render *render, unsigned long *shown, uint32_t *width, uint32_t *height, double *drawn, uint64_t *shown_us);
 void shell_render_overlay(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height);
+uint64_t shell_render_card_us(struct shell_render *render);
 void shell_render_place_overlay(const struct shell_overlay *overlay, uint32_t width, uint32_t height, struct kl_rect *place);
 void shell_render_strip(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height);
 void shell_render_stop(struct shell_render *render, void (*pump)(void *context), void *context);

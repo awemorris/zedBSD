@@ -39,8 +39,10 @@
  * (shell_prompt_clipboard), with Allow (the main button) and Block.  It
  * names the page's host and not its title, which the page chooses.  Enter
  * chooses nothing on it, so that one typed at the page does not allow; Esc
- * closes it with no answer; a press in the first half second is not taken.
- * The answer is told exactly once as the card goes, however it goes.
+ * closes it with no answer; a press before the card was in the window for
+ * half a second is not taken.
+ * The answer is told exactly once as the card goes, however it goes; one that
+ * goes for another tab, question or window was not closed by the person.
  */
 
 #include "shell/internal.h"
@@ -63,6 +65,10 @@
 #define PROMPT_GAP		10
 #define PROMPT_BUTTON_GAP	8
 
+/* The same padding, above and below, and gap in a window too low for them. */
+#define PROMPT_LOW_PAD		8
+#define PROMPT_LOW_GAP		2
+
 /* The title's and the explanation's sizes, the explanation's line and its most lines. */
 #define PROMPT_TITLE_PX		17U
 #define PROMPT_BODY_PX		14U
@@ -82,7 +88,7 @@
 /* The most lines the clipboard card's title takes, which names a host: the narrowest card's words take three in some languages. */
 #define PROMPT_TITLE_LINES	4
 
-/* How long after the clipboard card came a press on it is not taken, in milliseconds. */
+/* How long after the first frame with the clipboard card a press on it is not taken, in milliseconds. */
 #define PROMPT_ASK_GUARD_MS	500U
 
 /* The texts of the card, in English, which are the translations' keys (locale/browser.keys lists them). */
@@ -125,8 +131,9 @@ static void prompt_hide(struct shell_prompt *prompt, struct shell_render *render
 static void prompt_answer(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render, enum prompt_choice choice);
 static void prompt_compose(struct shell_prompt *prompt);
 static void prompt_layout(struct shell_prompt *prompt);
-static void prompt_fit_title(struct shell_prompt *prompt, int width);
-static int prompt_title_fits(struct shell_prompt *prompt, int width);
+static int prompt_fit_low(struct shell_prompt *prompt, int title_height, int window_height);
+static void prompt_fit_title(struct shell_prompt *prompt, int width, int most);
+static int prompt_title_fits(struct shell_prompt *prompt, int width, int most);
 static size_t prompt_name_end(const char *name, size_t offset, char *end, size_t size);
 static enum prompt_choice prompt_draw(struct shell_prompt *prompt, struct shell_render *render, uint64_t now_ms);
 static void prompt_about_line(const struct shell_prompt *prompt);
@@ -259,9 +266,8 @@ shell_prompt_round(
 	if (change == SHELL_UNRESPONSIVE_HIDE_INPUT && prompt->kind == SHELL_PROMPT_PAGE)
 		prompt_hide(prompt, render, "input-answered");
 	if (change == SHELL_UNRESPONSIVE_SHOW) {
-		/* The question takes the place of the card that shows: an older task's, the About card, or the clipboard card (which its answer may bring back once). */
-		while (prompt->shown)
-			prompt_hide(prompt, render, "ended");
+		/* The question takes the place of the card that shows: an older task's, the About card, or the clipboard card. */
+		prompt_hide(prompt, render, "ended");
 		prompt->task = task;
 		prompt_show(prompt, view, render, milliseconds, waited, now_ms);
 	}
@@ -297,6 +303,7 @@ shell_prompt_input(
 	uint64_t now_ms)
 {
 	enum prompt_choice choice;
+	uint64_t shown_us;
 	int changed;
 	int pressed;
 	int inside;
@@ -322,9 +329,13 @@ shell_prompt_input(
 
 		/* A left button over the card presses or lets go of what is under it. */
 		if (event->type == SHELL_EVENT_BUTTON && inside && event->button == SHELL_BUTTON_LEFT) {
-			/* A press just after the clipboard card came may be one meant for the page. */
-			if (prompt->kind == SHELL_PROMPT_CLIPBOARD && event->pressed && now_ms - prompt->shown_ms < PROMPT_ASK_GUARD_MS)
+			/* A press before the clipboard card was seen, or just after, may be one meant for the page. */
+			shown_us = shell_render_card_us(render);
+			if (prompt->kind == SHELL_PROMPT_CLIPBOARD && event->pressed &&
+			    (shown_us == 0U || now_ms < shown_us / 1000U + PROMPT_ASK_GUARD_MS))
 				break;
+
+			/* The widgets' press or release. */
 			pressed = kl_ui_pointer_button(prompt->ui, event->pressed, now_ms * 1000U);
 			if (pressed)
 				changed = 1;
@@ -346,8 +357,10 @@ shell_prompt_input(
 			return 0;
 		if (prompt->kind == SHELL_PROMPT_CLIPBOARD) {
 			/* Enter chooses nothing; Esc closes with no answer. */
-			if (event->key == KL_KEY_ESC && event->pressed)
+			if (event->key == KL_KEY_ESC && event->pressed) {
+				prompt->asked_error = ECANCELED;
 				prompt_hide(prompt, render, "closed");
+			}
 			break;
 		}
 		if (event->pressed)
@@ -504,8 +517,9 @@ shell_prompt_about(
  * its host.  The About card gives its place; while the question about a page
  * that does not respond (or an earlier such card) shows, or without a font,
  * nothing is asked and EPERM is returned.  asked is called exactly once, with
- * context: 0 allowed, EACCES refused, ECANCELED when the card went without
- * an answer.
+ * context: 0 allowed, EACCES refused, ECANCELED when the person closed the
+ * card, EPERM when it went for another reason (another tab came to the front,
+ * say), which is no answer of theirs.
  *
  * Returns 0 when the card shows, or EPERM.
  */
@@ -529,15 +543,18 @@ shell_prompt_clipboard(
 	if (prompt->shown && prompt->kind != SHELL_PROMPT_ABOUT)
 		return EPERM;
 
+	/* A card that goes for something else is not followed by one its answer asks for. */
+	if (prompt->giving_way)
+		return EPERM;
+
 	/* The About card gives its place. */
 	prompt_hide(prompt, render, "replaced");
 
-	/* Who waits for the answer, which is "none" until a button is chosen. */
+	/* Who waits for the answer, which is that nobody answered until a button is chosen or the card is closed. */
 	prompt->kind = SHELL_PROMPT_CLIPBOARD;
 	prompt->asked = asked;
 	prompt->asked_context = context;
-	prompt->asked_error = ECANCELED;
-	prompt->shown_ms = now_ms;
+	prompt->asked_error = EPERM;
 
 	/* The host, the card's words and its place. */
 	prompt_host_name(view, prompt->name, sizeof(prompt->name));
@@ -753,8 +770,11 @@ prompt_hide(
 		error = prompt->asked_error;
 		prompt->asked = NULL;
 		prompt->asked_context = NULL;
+		if (error == EPERM)
+			prompt->giving_way = 1;
 		if (asked != NULL)
 			asked(context, error);
+		prompt->giving_way = 0;
 		return;
 	}
 
@@ -844,9 +864,9 @@ prompt_compose(
 }
 
 /*
- * Lays the card out in the window: its size (in units) by its words, its
- * place in the middle (in the window's pixels), its buttons at its bottom
- * right (in units).
+ * Lays the card out in the window: its size (in units) by its words, less of
+ * them in a low window so that its buttons are in it, its place in the middle
+ * (in the window's pixels), its buttons at its bottom right (in units).
  */
 static void
 prompt_layout(
@@ -858,11 +878,15 @@ prompt_layout(
 	size_t done;
 	size_t length;
 	int window_width;
+	int window_height;
 	int lines;
 	int width;
+	int side;
+	int spare;
 
-	/* The window's width in units. */
+	/* The window's size in units. */
 	window_width = (int)(((uint64_t)prompt->window_width * KL_SCALE_BASE) / prompt->scale);
+	window_height = (int)(((uint64_t)prompt->window_height * KL_SCALE_BASE) / prompt->scale);
 
 	/* The width: the most, within the window's sides. */
 	width = PROMPT_WIDTH_MAX;
@@ -874,7 +898,7 @@ prompt_layout(
 	/* The title is one line, cut where too long, but the clipboard card's, which names a host and takes the lines it needs. */
 	prompt->title_lines = 1;
 	if (prompt->kind == SHELL_PROMPT_CLIPBOARD)
-		prompt_fit_title(prompt, width);
+		prompt_fit_title(prompt, width, PROMPT_TITLE_LINES);
 
 	/* How many lines the explanation takes at that width; the About card's lines under its title are one each. */
 	done = 0U;
@@ -890,12 +914,13 @@ prompt_layout(
 		lines = (int)prompt->about_count - 1;
 	prompt->lines = lines;
 
-	/* The height: the title, the lines and the buttons, padded. */
+	/* The height: the title, the lines and the buttons, padded, or what of them a low window holds. */
 	theme = kl_theme_default();
 	kl_text_metrics(&prompt->text, PROMPT_TITLE_PX, &title);
 	prompt->width = width;
-	prompt->height = PROMPT_PAD + prompt->title_lines * title.height + PROMPT_GAP + lines * PROMPT_BODY_LINE + 2 * PROMPT_GAP +
-	    theme->control_height + PROMPT_PAD;
+	prompt->pad = PROMPT_PAD;
+	prompt->gap = PROMPT_GAP;
+	prompt->height = prompt_fit_low(prompt, title.height, window_height);
 
 	/* Its size in pixels, and its place in the middle of the window (the drawing thread puts it there in its frame too). */
 	prompt->pixel_width = prompt_pixels(prompt, prompt->width);
@@ -913,24 +938,82 @@ prompt_layout(
 	style.theme = theme;
 	prompt->wait.width = kl_button_width(&style, prompt->wait_label);
 	prompt->wait.height = theme->control_height;
-	prompt->wait.x = prompt->width - PROMPT_PAD - prompt->wait.width;
-	prompt->wait.y = prompt->height - PROMPT_PAD - prompt->wait.height;
 	prompt->stop.width = kl_button_width(&style, prompt->stop_label);
 	prompt->stop.height = theme->control_height;
+
+	/* The room beside them, less where a narrow card's two buttons leave less, and the second cut where they leave none. */
+	side = PROMPT_PAD;
+	spare = prompt->width - prompt->wait.width - PROMPT_BUTTON_GAP - prompt->stop.width;
+	if (spare < 0) {
+		prompt->stop.width += spare;
+		spare = 0;
+	}
+
+	/* About has the first alone. */
+	if (prompt->kind != SHELL_PROMPT_ABOUT && spare < 2 * side)
+		side = spare / 2;
+
+	/* Their places. */
+	prompt->wait.x = prompt->width - side - prompt->wait.width;
+	prompt->wait.y = prompt->height - prompt->pad - prompt->wait.height;
 	prompt->stop.x = prompt->wait.x - PROMPT_BUTTON_GAP - prompt->stop.width;
 	prompt->stop.y = prompt->wait.y;
 }
 
 /*
+ * Leaves out of a card what a window of a height (units) has no room for,
+ * and reports the card's height: the explanation goes first, whole, for a
+ * part of a sentence says nothing (the About card's last lines, each one of
+ * its own), then some of the room around the parts, then lines of the
+ * clipboard card's title, which still names the host's end.
+ */
+static int
+prompt_fit_low(
+	struct shell_prompt *prompt,
+	int title_height,
+	int window_height)
+{
+	const struct kl_theme *theme;
+	int height;
+
+	/* The title, the explanation and the buttons, padded, with less at each turn until the window holds them. */
+	theme = kl_theme_default();
+	for (;;) {
+		height = 2 * prompt->pad + prompt->title_lines * title_height + 3 * prompt->gap + prompt->lines * PROMPT_BODY_LINE +
+		    theme->control_height;
+		if (height <= window_height)
+			break;
+
+		/* The next thing to leave out, or nothing more. */
+		if (prompt->lines > 0 && prompt->kind == SHELL_PROMPT_ABOUT) {
+			prompt->lines--;
+		} else if (prompt->lines > 0) {
+			prompt->lines = 0;
+		} else if (prompt->pad != PROMPT_LOW_PAD) {
+			prompt->pad = PROMPT_LOW_PAD;
+			prompt->gap = PROMPT_LOW_GAP;
+		} else if (prompt->title_lines > 1) {
+			prompt_fit_title(prompt, prompt->width, prompt->title_lines - 1);
+		} else {
+			break;
+		}
+	}
+
+	/* Succeeded: the height it takes. */
+	return height;
+}
+
+/*
  * Words the clipboard card's title for a card of a width: with the whole
- * host, or, where the title then takes more lines than the card has, with
+ * host, or, where the title then takes more lines than it may (most), with
  * the host's start cut away, for its end says whose it is.  A card too
  * narrow for the words shows the host's end alone, on one line.
  */
 static void
 prompt_fit_title(
 	struct shell_prompt *prompt,
-	int width)
+	int width,
+	int most)
 {
 	char end[PROMPT_NAME_MAX + 4U];
 	const char *name;
@@ -956,11 +1039,11 @@ prompt_fit_title(
 			break;
 	}
 
-	/* The title with the name, or with a shorter end of it, until it takes no more lines than the card has. */
+	/* The title with the name, or with a shorter end of it, until it takes no more lines than it may. */
 	for (offset = 0U; offset <= shortest;) {
 		offset = prompt_name_end(name, offset, end, sizeof(end));
 		prompt_fill(prompt->title, sizeof(prompt->title), prompt_tr(PROMPT_TEXT_CLIPBOARD_TITLE), end, "");
-		lines = prompt_title_fits(prompt, width);
+		lines = prompt_title_fits(prompt, width, most);
 		if (lines > 0) {
 			prompt->title_lines = lines;
 			return;
@@ -973,11 +1056,12 @@ prompt_fit_title(
 	prompt->title_lines = 1;
 }
 
-/* Reports how many lines the title takes in a card of a width, or 0 when it takes more than the card has. */
+/* Reports how many lines the title takes in a card of a width, or 0 when it takes more than it may. */
 static int
 prompt_title_fits(
 	struct shell_prompt *prompt,
-	int width)
+	int width,
+	int most)
 {
 	size_t done;
 	size_t length;
@@ -985,7 +1069,7 @@ prompt_title_fits(
 
 	/* One line after another, as the card draws them. */
 	done = 0U;
-	for (lines = 0; prompt->title[done] != '\0' && lines < PROMPT_TITLE_LINES; lines++) {
+	for (lines = 0; prompt->title[done] != '\0' && lines < most; lines++) {
 		length = kl_text_break(&prompt->text, prompt->title + done, PROMPT_TITLE_PX, 1, width - 2 * PROMPT_PAD);
 		if (length == 0U)
 			return 0;
@@ -1106,20 +1190,20 @@ prompt_draw(
 			length = kl_text_break(&prompt->text, prompt->title + done, PROMPT_TITLE_PX, 1, prompt->width - 2 * PROMPT_PAD);
 			if (length == 0U)
 				break;
-			(void)kl_text_draw(&prompt->text, &canvas, PROMPT_PAD, PROMPT_PAD + line * title.height + title.ascent, prompt->title + done,
+			(void)kl_text_draw(&prompt->text, &canvas, PROMPT_PAD, prompt->pad + line * title.height + title.ascent, prompt->title + done,
 			    length, PROMPT_TITLE_PX, 1, theme->text);
 			done += length;
 			while (prompt->title[done] == ' ')
 				done++;
 		}
 	} else {
-		(void)kl_text_draw_fit(&prompt->text, &canvas, PROMPT_PAD, PROMPT_PAD + title.ascent, prompt->title, PROMPT_TITLE_PX, 1,
+		(void)kl_text_draw_fit(&prompt->text, &canvas, PROMPT_PAD, prompt->pad + title.ascent, prompt->title, PROMPT_TITLE_PX, 1,
 		    prompt->width - 2 * PROMPT_PAD, theme->text);
 	}
 
 	/* The explanation, broken into its lines under the title; the About card's lines are cut where they are too long. */
 	done = 0U;
-	top = PROMPT_PAD + prompt->title_lines * title.height + PROMPT_GAP;
+	top = prompt->pad + prompt->title_lines * title.height + prompt->gap;
 	for (line = 0; line < prompt->lines; line++) {
 		if (prompt->kind == SHELL_PROMPT_ABOUT) {
 			baseline = top + line * PROMPT_BODY_LINE + (PROMPT_BODY_LINE - body.height) / 2 + body.ascent;

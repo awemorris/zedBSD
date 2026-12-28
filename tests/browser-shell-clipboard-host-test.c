@@ -292,6 +292,30 @@ test_ask_read(
 	shell_clipboard_permit(clipboard, fake_window, 0);
 	check(fake_answers == 1 && fake_last.error == ENOENT && !shell_clipboard_asking(clipboard), "an empty clipboard");
 
+	/* The pastes of an allowed read fail with the errors that are the person's words: told as another, at the start, at the end and with the window. */
+	reset(clipboard);
+	fake_html_start = EACCES;
+	fake_png_start = ENOENT;
+	fake_web_start = ENOENT;
+	fake_plain_start = ENOENT;
+	(void)ask_read(clipboard, fake_view, 12U);
+	shell_clipboard_permit(clipboard, fake_window, 0);
+	check(fake_answers == 1 && fake_last.error == EIO, "a start refused by the system is no refusal of the person's");
+	reset(clipboard);
+	(void)ask_read(clipboard, fake_view, 13U);
+	shell_clipboard_permit(clipboard, fake_window, 0);
+	end(clipboard, "text/html", EACCES, NULL);
+	end(clipboard, "image/png", EACCES, NULL);
+	end(clipboard, "application/x-keiland-web-data", EACCES, NULL);
+	end(clipboard, "text/plain", ECANCELED, NULL);
+	check(fake_answers == 1 && fake_last.error == EIO, "a cancelled paste is no closed question");
+	reset(clipboard);
+	(void)ask_read(clipboard, fake_view, 14U);
+	shell_clipboard_permit(clipboard, fake_window, 0);
+	shell_clipboard_fail(clipboard, fake_window);
+	check(fake_answers == 1 && fake_last.error == EIO, "a replaced window is no closed question");
+	all_let_go("the failed reads' pastes let go");
+
 	/* Given up while it waits: cancelled, the view's, the window's or the window's replaced; no paste is let go. */
 	reset(clipboard);
 	(void)ask_read(clipboard, fake_view, 5U);

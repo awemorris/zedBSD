@@ -390,9 +390,10 @@ keys of the clipboard do nothing and scripts are refused.
 `ASK_READ` is a script's read that the person has not allowed yet: the program
 asks them, and if they allow it, answers with what a read gives. The answer
 tells what they did: `EACCES` they refused; `ECANCELED` the question went away
-without an answer; `0`, `ENOENT`, `EFBIG` and `ETIMEDOUT` they allowed it;
-anything else (`ENOTSUP` from a program that cannot ask, `EPERM`) nobody was
-asked.
+without an answer (the Browser App says so only when the person closed it);
+`0`, `ENOENT`, `EFBIG` and `ETIMEDOUT` they allowed it; anything else
+(`ENOTSUP` from a program that cannot ask, `EPERM`) nobody was asked, and the
+page's next read asks.
 
 The types between the engine and its program are `text/html`, `image/png`,
 `image/svg+xml`, `application/x-keiland-web-data` and `text/plain`, the
@@ -421,10 +422,15 @@ asks to allow or block
 ([shell/prompt.c](../../userland/desktop/browser/shell/prompt.c)). A host too
 long for the card is cut at its start, never at its end. Only the
 front tab's page is asked, one question at a time. The card ignores Enter,
-closes on Escape (`ECANCELED`), ignores a press or a tap in its first 500 ms,
-and goes when the view cancels the question, the tab is left or the window is
-rebuilt or closed. Allowing starts the pastes above; a paste that cannot be
-started answers its error.
+closes on Escape (`ECANCELED`), ignores a press or a tap until 500 ms after
+the first frame with it was presented (`shell_render_card_us`), and goes when
+the view cancels the question, the tab is left, the question about a page that
+does not respond takes its place or the window is rebuilt or closed: those are
+no answer of the person's (`EPERM`). In a low window the card leaves out its
+explanation, then room around its parts, then lines of its title, so that its
+buttons are in the window. Allowing starts the pastes above; a paste that
+cannot be started answers its error, but `EIO` for `EACCES` and `ECANCELED`,
+which would say that the person had refused or closed the question.
 
 - **Where a paste goes**: into the focused text control or editing host; with
   neither, the clipboard is read only when the page listens for `paste`. An

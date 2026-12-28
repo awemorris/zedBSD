@@ -17,6 +17,9 @@
  * window closes, is let go without an answer.  A read a page's script asks
  * before the person has said it may (ASK_READ) starts no paste until
  * shell_clipboard_permit gives the person's answer; one at a time waits so.
+ * To the engine an EACCES or an ECANCELED of such a read is the person's word
+ * (they refused, they closed the question), so once they allowed it a failure
+ * of its pastes with one of those is told as EIO.
  *
  * What is copied and pasted, and how long it is, never goes to the log.
  */
@@ -46,6 +49,7 @@ static int shell_clipboard_take(struct shell_clipboard *clipboard, const struct 
 static int shell_clipboard_start(struct shell_clipboard_read *read, struct kl_window *window);
 static void shell_clipboard_cancel(struct shell_clipboard *clipboard, struct kl_window *window, const struct browser_view *view, uint64_t id);
 static void shell_clipboard_answer(struct shell_clipboard_read *read);
+static int shell_clipboard_reason(const struct shell_clipboard_read *read, int error);
 static void shell_clipboard_release(struct shell_clipboard_read *read, struct kl_window *window);
 static size_t shell_clipboard_type_index(const char *type);
 
@@ -146,12 +150,17 @@ shell_clipboard_permit(
 	if (read == NULL)
 		return;
 
-	/* Allowed: the types asked for are pasted now. */
-	if (error == 0)
-		error = shell_clipboard_start(read, window);
+	/* Allowed: the types asked for are pasted now, and a failure from here on is not the person's answer. */
 	if (error == 0) {
-		read->asking = 0;
-		return;
+		read->allowed = 1;
+		error = shell_clipboard_start(read, window);
+		if (error == 0) {
+			read->asking = 0;
+			return;
+		}
+
+		/* Nothing was started. */
+		error = shell_clipboard_reason(read, error);
 	}
 
 	/* The place is free before the answer, which may make the view ask again. */
@@ -267,6 +276,7 @@ shell_clipboard_fail(
 	struct browser_view *view;
 	uint64_t id;
 	size_t index;
+	int error;
 
 	/* Each read that waits, its place freed before the answer. */
 	for (index = 0U;
@@ -278,8 +288,9 @@ shell_clipboard_fail(
 		/* Its place freed, the window's pastes ended, and the view answered. */
 		view = clipboard->reads[index].view;
 		id = clipboard->reads[index].id;
+		error = shell_clipboard_reason(&clipboard->reads[index], ECANCELED);
 		shell_clipboard_release(&clipboard->reads[index], window);
-		(void)browser_view_clipboard_answer(view, id, ECANCELED, NULL, 0U);
+		(void)browser_view_clipboard_answer(view, id, error, NULL, 0U);
 	}
 }
 
@@ -580,7 +591,22 @@ shell_clipboard_answer(
 	text = shell_clipboard_type_index("text/plain");
 	if (read->parts[text].state == SHELL_CLIPBOARD_DONE)
 		error = read->parts[text].error;
+	error = shell_clipboard_reason(read, error);
 	(void)browser_view_clipboard_answer(read->view, read->id, error, NULL, 0U);
+}
+
+/* Gives a read's failure as the engine is told it: one the person allowed never says that they refused or closed the question. */
+static int
+shell_clipboard_reason(
+	const struct shell_clipboard_read *read,
+	int error)
+{
+	/* The two that are the person's words. */
+	if (read->allowed && (error == EACCES || error == ECANCELED))
+		return EIO;
+
+	/* Succeeded: the failure as it is. */
+	return error;
 }
 
 /* Lets every paste of a read go and frees its place. */
