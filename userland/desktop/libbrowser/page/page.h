@@ -873,6 +873,10 @@ struct page {
 	int fonts_ready_due;
 	/* Set by a layout of a frame's document whose fonts.ready is not resolved: page_set_time looks at the frames' documents. */
 	int frame_fonts_due;
+	/* Set by a frame paint on the style thread when a frame painted contentful items and awaits recording on the script thread. */
+	int frame_paint_due;
+	/* Set when a display list was built while the document was hidden, so visibility changes can check it once. */
+	int paint_skipped_hidden;
 	/* How many works of this page are lent now (the caller of the outermost lend starts the fetches its works met). */
 	int lending;
 	/* Whether its animation frames wait for the presents of a drawing thread (frames_presented), and how many came. */
@@ -1575,6 +1579,10 @@ int page_wait_sheets(struct page *page);
 int page_checkpoint(struct page *page);
 int page_load_waiting(const struct page *page);
 int page_paint(struct page *page);
+int page_paint_list_has_content(const struct paint_list *list, layout_unit scroll_x, layout_unit scroll_y, layout_unit viewport_width, layout_unit viewport_height);
+void page_paint_timing_record(struct page *page, const struct paint_list *list);
+int page_paint_timing_waiting(const struct page *page);
+void page_paint_for_timing(struct page *page);
 int page_title(const struct page *page, struct wb_buffer *out);
 
 /* Whether a response may be shown in a frame (frame-policy.c). */

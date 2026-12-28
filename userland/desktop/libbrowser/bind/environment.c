@@ -4808,23 +4808,6 @@ environment_install_mark_fields(
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 
-	/* PerformancePaintTiming defines its own enumerable toJSON serializer. */
-	prototype = vm_value_cell(window->prototypes[BIND_PERFORMANCE_PAINT_TIMING]);
-	found = vm_object_get_own(realm->heap, vm_object_of(prototype), key, &property);
-	if (found < 0) {
-		status = vm_lookup_status(found);
-		return vm_pin_return(window->realm->heap, mark, status);
-	}
-
-	/* An absent paint serializer indicates incomplete interface setup. */
-	if (found == 0)
-		return vm_pin_return(window->realm->heap, mark, EINVAL);
-
-	/* Preserves writable and configurable flags while exposing toJSON as enumerable. */
-	status = vm_object_define(realm->heap, vm_object_of(prototype), key, *property.value, property.attributes | VM_PROPERTY_ENUMERABLE);
-	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
-
 	/* Tags describe the actual interface prototypes while native invocation still checks private state. */
 	status = environment_install_entry_tag(realm, window->prototypes[BIND_PERFORMANCE_ENTRY], "PerformanceEntry");
 	if (status != 0)
@@ -4832,11 +4815,6 @@ environment_install_mark_fields(
 
 	/* A concrete mark reports its own tag through the inherited native object protocol. */
 	status = environment_install_entry_tag(realm, window->prototypes[BIND_PERFORMANCE_MARK], "PerformanceMark");
-	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
-
-	/* Paint timing entries report their own interface tag. */
-	status = environment_install_entry_tag(realm, window->prototypes[BIND_PERFORMANCE_PAINT_TIMING], "PerformancePaintTiming");
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 
@@ -5601,12 +5579,14 @@ bind_performance_paint(
 	size_t index;
 	size_t mark;
 	int observed;
-	int status;
+	int ensure_status;
+	int queue_status;
 
-	/* Ignores detached, hidden, or uninitialized windows. */
+	/* Ignores detached, hidden, already recorded, or uninitialized windows. */
 	if (window == NULL ||
 	    window->detached ||
 	    window->hidden ||
+	    window->paint_recorded ||
 	    window->performance_timeline == NULL)
 		return 0;
 
@@ -5616,8 +5596,10 @@ bind_performance_paint(
 
 	/* Keeps the first paint moments once per document. */
 	timeline = (struct environment_timeline *)window->performance_timeline;
-	if (timeline->first_paint >= 0.0 && timeline->first_contentful_paint >= 0.0)
+	if (timeline->first_paint >= 0.0 && timeline->first_contentful_paint >= 0.0) {
+		window->paint_recorded = 1;
 		return 0;
+	}
 
 	/* Records first-paint when not yet set. */
 	if (timeline->first_paint < 0.0)
@@ -5626,6 +5608,7 @@ bind_performance_paint(
 	/* Records first-contentful-paint when not yet set. */
 	if (timeline->first_contentful_paint < 0.0)
 		timeline->first_contentful_paint = time;
+	window->paint_recorded = 1;
 
 	/* Defers entry object allocation until something queries the buffer or observes paint. */
 	observed = environment_timeline_observed(timeline, ENVIRONMENT_ENTRY_PAINT);
@@ -5639,16 +5622,21 @@ bind_performance_paint(
 	created_count = 0U;
 
 	/* Builds buffered paint entries for the recorded moments. */
-	status = environment_paint_ensure(timeline, created, &created_count);
-	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
+	ensure_status = environment_paint_ensure(timeline, created, &created_count);
 
-	/* Queues each newly created paint entry to active paint observers. */
+	/* Queues every newly created entry even when a later allocation failed. */
+	queue_status = 0;
 	for (index = 0; index < created_count; index++) {
-		status = environment_performance_queue_entry(window->realm->heap, timeline, created[index], ENVIRONMENT_ENTRY_PAINT);
-		if (status != 0)
-			return vm_pin_return(window->realm->heap, mark, status);
+		queue_status = environment_performance_queue_entry(window->realm->heap, timeline, created[index], ENVIRONMENT_ENTRY_PAINT);
+		if (queue_status != 0)
+			break;
 	}
+
+	/* Reports any allocation or queueing failure after notifying completed entries. */
+	if (ensure_status != 0)
+		return vm_pin_return(window->realm->heap, mark, ensure_status);
+	if (queue_status != 0)
+		return vm_pin_return(window->realm->heap, mark, queue_status);
 
 	/* Succeeded: paint timing entries are recorded and queued for observers. */
 	return vm_pin_return(window->realm->heap, mark, 0);
@@ -5671,10 +5659,9 @@ environment_paint_ensure(
 	struct vm_realm *realm;
 	vm_value prototype;
 	vm_value name;
+	vm_value mark_value;
 	vm_value entry;
 	struct vm_object *object;
-	struct vm_cell *roots[2];
-	unsigned registered;
 	unsigned bit;
 	size_t index;
 	size_t height;
@@ -5696,29 +5683,16 @@ environment_paint_ensure(
 	if (realm == NULL || timeline->paint_prototype == NULL)
 		return 0;
 
-	/* Keeps movable values pinned across allocations. */
+	/* Keeps movable and newborn cells pinned across allocations. */
 	height = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &name);
 	vm_pin_local(realm->heap, &prototype);
+	vm_pin_local(realm->heap, &mark_value);
 	vm_pin_local(realm->heap, &entry);
 	prototype = vm_value_cell(timeline->paint_prototype);
 
-	/* Clears root slots before registering them with the collector. */
-	for (index = 0; index < 2U; index++) {
-		roots[index] = NULL;
-	}
-
-	/* Registers temporary roots for newborn cells until each entry enters the buffer. */
-	registered = 0U;
-	status = 0;
-	for (index = 0; index < 2U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
-
 	/* Creates first-paint and first-contentful-paint in order when recorded. */
+	status = 0;
 	for (index = 0; index < 2U; index++) {
 		/* Skips moments not yet recorded or already materialized. */
 		bit = 1U << index;
@@ -5728,33 +5702,31 @@ environment_paint_ensure(
 		/* Allocates the entry name string. */
 		status = bind_string(realm, names[index], &name);
 		if (status != 0)
-			goto cleanup;
-		roots[0] = vm_value_as_cell(name);
+			break;
 
-		/* Allocates and populates the native paint entry payload. */
-		mark = environment_entry_alloc(realm->heap, (struct vm_string *)vm_value_as_cell(name), ENVIRONMENT_ENTRY_PAINT);
+		/* Allocates the native paint payload before attaching the pinned name. */
+		mark = environment_entry_alloc(realm->heap, NULL, ENVIRONMENT_ENTRY_PAINT);
 		if (mark == NULL) {
 			status = ENOMEM;
-			goto cleanup;
+			break;
 		}
+		mark_value = vm_value_cell(mark);
 		mark->name = (struct vm_string *)vm_value_as_cell(name);
 		vm_heap_barrier(realm->heap, &mark->cell, mark->name);
 		mark->start = times[index];
-		roots[1] = &mark->cell;
 
 		/* Wraps the payload and inserts it into the timeline buffer. */
 		object = environment_entry_wrap(realm->heap, vm_object_of(prototype), mark);
 		if (object == NULL) {
 			status = ENOMEM;
-			goto cleanup;
+			break;
 		}
 		entry = vm_value_cell(object);
-		roots[1] = &object->cell;
 
 		/* Publishes the wrapper into the timeline buffer and marks this moment created. */
 		status = environment_timeline_insert(realm->heap, timeline, entry);
 		if (status != 0)
-			goto cleanup;
+			break;
 		timeline->paint_made |= bit;
 
 		/* Hands the newly made entry back to callers that notify observers. */
@@ -5762,13 +5734,8 @@ environment_paint_ensure(
 			created[*created_count] = entry;
 			(*created_count)++;
 		}
-	}
-
-cleanup:
-	/* Releases temporary roots in reverse order. */
-	while (registered > 0U) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
+		mark_value = VM_VALUE_UNDEFINED;
+		entry = VM_VALUE_UNDEFINED;
 	}
 
 	/* Propagates any allocation failure. */

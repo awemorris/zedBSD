@@ -608,6 +608,10 @@ struct bind_window {
 	int background;
 	/* Set while a frame's document's page is showing: from its pageshow, or its completion in place, to its pagehide. */
 	int showing;
+	/* Set once first-paint and first-contentful-paint have been recorded for this window's document. */
+	int paint_recorded;
+	/* Set by a frame's display list paint when contentful items were drawn and await recording on the script thread. */
+	int paint_pending;
 	struct dom_node *current_script;
 	struct vm_object *location;
 	double time_origin;

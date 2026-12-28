@@ -187,7 +187,6 @@ static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, co
 static int prelude_set_refresh_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_performance_paint(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focused(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_has_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -10576,39 +10575,6 @@ prelude_paint_candidates(
 	return 0;
 }
 
-/* performancePaint(time): records first-paint and first-contentful-paint in the window's timeline when none exist yet. */
-static int
-prelude_performance_paint(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct bind_window *window;
-	vm_value argument;
-	double time;
-	int status;
-
-	UNUSED_PARAMETER(this_value);
-
-	/* Converts the paint timestamp argument to a number. */
-	*result = VM_VALUE_UNDEFINED;
-	argument = js_argument(args, count, 0);
-	status = vm_to_number(realm, argument, &time);
-	if (status != 0)
-		return status;
-
-	/* Records the paint moments in this window's own timeline. */
-	window = bind_window_of(realm);
-	status = bind_performance_paint(window, time);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: paint timing is recorded when the window is visible. */
-	return 0;
-}
-
 /*
  * The names of a request's credentials mode, in the order of the BIND_CREDENTIALS_* values (a name's position is its
  * value).  Read only, for the life of the program.
@@ -12639,10 +12605,6 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "paintCandidates", 1, prelude_paint_candidates, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "paintCandidates", vm_value_cell(function), JS_BUILTIN_METHOD);
-	if (status == 0)
-		status = js_builtin_function(realm, "performancePaint", 1, prelude_performance_paint, NULL, &function);
-	if (status == 0)
-		status = js_builtin_value(realm, vm_object_of(natives), "performancePaint", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "focus", 2, prelude_focus, NULL, &function);
 	if (status == 0)

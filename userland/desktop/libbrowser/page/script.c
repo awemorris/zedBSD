@@ -8097,6 +8097,8 @@ script_settle_rounds(
 			if (error != 0)
 				return error;
 		}
+		if (!page->frames_presented)
+			page_paint_for_timing(page);
 		found = page_next_timer(page, &due);
 
 		/* An image, a style sheet or a web font on its way is waited for within the bound, but does not keep the page unsettled past it. */

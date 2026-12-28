@@ -1556,6 +1556,10 @@ page_rendering(
 	}
 	page->rendering = 0;
 
+	/* Builds the display list once to record paint timing before any animation-frame observers run. */
+	if (laid_out)
+		page_paint_for_timing(page);
+
 	/*
 	 * The animations and transitions this update's styles began start at its frame's time, as the frame that resolved them
 	 * shows them first: not one frame later, at the tick of the next.
@@ -1572,6 +1576,71 @@ page_rendering(
 	/* The autofocus candidates, then the focus leaves an element that can no longer have it (the update's focus fixup; a failure leaves it for the next). */
 	(void)page_autofocus_flush(page, &moved);
 	(void)page_focus_fixup(page, &moved);
+}
+
+/*
+ * Updates the display list once on the script thread when a virtual-clock page
+ * without a drawing thread has changed and still needs first paint timing.
+ * Leaves unchanged documents untouched without queuing any timer or frame.
+ */
+void
+page_paint_for_timing(
+	struct page *page)
+{
+	int waiting;
+	int blocking;
+	int needs_layout;
+	int needs_paint;
+	int laid_out;
+	int error;
+
+	/* Only runs outside active layouts, paints, parsing, and render-blocking sheets. */
+	if (page == NULL || page->window == NULL || page->css == NULL)
+		return;
+	if (page->parser != NULL)
+		return;
+	if (page->gate_verifying || page->painting != 0 || page->laying_out)
+		return;
+	blocking = page_sheets_blocking(page);
+	if (blocking)
+		return;
+
+	/* Exits immediately once every visible window has recorded paint timing. */
+	waiting = page_paint_timing_waiting(page);
+	if (!waiting)
+		return;
+
+	/* Checks an already-painted display list once when a previously hidden document becomes visible. */
+	needs_layout = page_needs_layout(page);
+	needs_paint = page_needs_paint(page);
+	if (!needs_layout && !needs_paint) {
+		if (page->paint_skipped_hidden && page->painted && !page->paint_taken)
+			page_paint_timing_record(page, &page->paint);
+		return;
+	}
+
+	/* Skips layout and painting when no fonts or viewport size are available. */
+	if (page->viewport_width <= 0 || page->viewport_height <= 0)
+		return;
+	if (!page->text_open && page->font_paths == NULL)
+		return;
+
+	/* Lays the page out when the document or a frame changed since the last layout. */
+	if (needs_layout) {
+		if (page->font_paths != NULL) {
+			laid_out = geometry_layout_whole(page);
+		} else {
+			error = page_layout(page, page->viewport_width, page->viewport_height);
+			laid_out = error == 0;
+		}
+		if (!laid_out)
+			return;
+	}
+
+	/* Paints once so page_paint records paint timing from the new display list. */
+	needs_paint = page_needs_paint(page);
+	if (needs_paint)
+		(void)page_paint(page);
 }
 
 /*

@@ -252,6 +252,8 @@ static int page_reframe_regions(struct page *page, const struct paint_scene *old
 static int page_paint_marks_over(struct page *page, const struct layout_box *const *boxes, size_t count);
 static int page_paint_node_inside(const struct page *page, const struct dom_node *node, const struct layout_box *const *boxes, size_t count);
 static void page_paint_states(struct page *page);
+static int page_paint_glyph_space(uint32_t code_point);
+static int page_paint_item_visible(const struct paint_item *item, int64_t vp_left, int64_t vp_top, int64_t vp_right, int64_t vp_bottom);
 static int page_gate_verify_work(void *argument);
 static struct layout_tree *page_layout_previous(struct page *page);
 static void page_layout_count(struct page *page);
@@ -7832,8 +7834,400 @@ page_paint(
 	if (page->frame_calls != NULL && page->frame_calls->remote_layers != NULL)
 		page->frame_calls->remote_layers(page->frame_calls_context, page);
 
+	/* Records first paint timing once for this document and any painted child frames. */
+	page_paint_timing_record(page, &page->paint);
+
 	/* Succeeded: the page has its display list. */
 	return 0;
+}
+
+/*
+ * Tells whether a display list contains at least one contentful item belonging
+ * to its own document (excluding embedded child frame slots, masks, gradients,
+ * blank canvases, whitespace-only text, and items clipped or placed outside
+ * the viewport).
+ */
+int
+page_paint_list_has_content(
+	const struct paint_list *list,
+	layout_unit scroll_x,
+	layout_unit scroll_y,
+	layout_unit viewport_width,
+	layout_unit viewport_height)
+{
+	const struct paint_item *item;
+	const struct paint_frame_slot *slot;
+	uint8_t clip_empty[PAINT_CLIP_DEPTH];
+	uint8_t group_transformed[PAINT_CLIP_DEPTH];
+	int64_t vp_left;
+	int64_t vp_top;
+	int64_t vp_right;
+	int64_t vp_bottom;
+	size_t index;
+	size_t slot_index;
+	size_t glyph;
+	unsigned clip_depth;
+	unsigned empty_clips;
+	unsigned group_depth;
+	unsigned transformed_depth;
+	float det;
+	int skipped;
+	int empty;
+	int blank;
+	int visible;
+	int programmed;
+	int drawn;
+
+	/* Rejects empty lists and zero-sized viewports immediately. */
+	if (list == NULL || list->items.count == 0U)
+		return 0;
+	if (viewport_width <= 0 || viewport_height <= 0)
+		return 0;
+
+	/* Computes the viewport bounds in document layout units. */
+	vp_left = (int64_t)scroll_x;
+	vp_top = (int64_t)scroll_y;
+	vp_right = vp_left + (int64_t)viewport_width;
+	vp_bottom = vp_top + (int64_t)viewport_height;
+
+	/* Walks display items in painting order until the first contentful item is found. */
+	slot_index = 0U;
+	clip_depth = 0U;
+	empty_clips = 0U;
+	group_depth = 0U;
+	transformed_depth = 0U;
+	for (index = 0U; index < list->items.count; index++) {
+		/* Skips item ranges belonging to embedded same-agent child iframes. */
+		skipped = 0;
+		while (slot_index < list->slots.count) {
+			slot = wb_vector_at(&list->slots, slot_index);
+			if (slot->count == 0U || slot->first + slot->count <= index) {
+				slot_index++;
+				continue;
+			}
+			if (index >= slot->first) {
+				index = slot->first + slot->count - 1U;
+				slot_index++;
+				skipped = 1;
+			}
+			break;
+		}
+		if (skipped)
+			continue;
+
+		/* Tracks clips and groups before testing drawable items. */
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_CLIP) {
+			/* Marks clips that leave no drawable area inside the viewport. */
+			empty = 0;
+			if ((item->open & PAINT_CLIP_OPEN_X) == 0U && item->width <= 0)
+				empty = 1;
+			if ((item->open & PAINT_CLIP_OPEN_Y) == 0U && item->height <= 0)
+				empty = 1;
+			if (!empty && transformed_depth == 0U) {
+				if ((item->open & PAINT_CLIP_OPEN_X) == 0U &&
+				    ((int64_t)item->x + (int64_t)item->width <= vp_left ||
+				     (int64_t)item->x >= vp_right)) {
+					empty = 1;
+				}
+				if ((item->open & PAINT_CLIP_OPEN_Y) == 0U &&
+				    ((int64_t)item->y + (int64_t)item->height <= vp_top ||
+				     (int64_t)item->y >= vp_bottom)) {
+					empty = 1;
+				}
+			}
+			if (clip_depth < PAINT_CLIP_DEPTH)
+				clip_empty[clip_depth] = (uint8_t)empty;
+			if (empty)
+				empty_clips++;
+			clip_depth++;
+			continue;
+		}
+		if (item->kind == PAINT_UNCLIP) {
+			/* Pops the innermost clip from the empty-clip tracker. */
+			if (clip_depth > 0U) {
+				clip_depth--;
+				if (clip_depth < PAINT_CLIP_DEPTH && clip_empty[clip_depth] != 0U)
+					empty_clips--;
+			}
+			continue;
+		}
+		if (item->kind == PAINT_GROUP) {
+			/* Skips invisible filtered groups and degenerate transformed groups whole. */
+			programmed = paint_filters_programmed(item->filters, item->filter_count);
+			if (programmed && item->filter_fade <= 0.0f) {
+				index = paint_group_end(list, index, list->items.count);
+				continue;
+			}
+			if (item->transformed) {
+				det = item->map[0] * item->map[3] - item->map[1] * item->map[2];
+				if (det < 0.0f)
+					det = -det;
+				if (det <= 1e-6f) {
+					index = paint_group_end(list, index, list->items.count);
+					continue;
+				}
+				if (group_depth < PAINT_CLIP_DEPTH)
+					group_transformed[group_depth] = 1U;
+				transformed_depth++;
+			} else {
+				if (group_depth < PAINT_CLIP_DEPTH)
+					group_transformed[group_depth] = 0U;
+			}
+			group_depth++;
+			continue;
+		}
+		if (item->kind == PAINT_GROUP_END) {
+			/* Pops the innermost group from the transform tracker. */
+			if (group_depth > 0U) {
+				group_depth--;
+				if (group_depth < PAINT_CLIP_DEPTH && group_transformed[group_depth] != 0U)
+					transformed_depth--;
+			}
+			continue;
+		}
+
+		/* Ignores items hidden by an empty clip or belonging to a mask layer. */
+		if (empty_clips != 0U || item->masking != 0U)
+			continue;
+
+		/* Counts non-whitespace text runs intersecting the viewport as contentful. */
+		if (item->kind == PAINT_TEXT) {
+			if (item->glyph_count == 0U || item->glyphs == NULL || item->width <= 0)
+				continue;
+			if (transformed_depth == 0U) {
+				visible = page_paint_item_visible(item, vp_left, vp_top, vp_right, vp_bottom);
+				if (!visible)
+					continue;
+			}
+
+			/* Exits on the first non-whitespace glyph. */
+			for (glyph = 0U; glyph < item->glyph_count; glyph++) {
+				blank = page_paint_glyph_space(item->glyphs[glyph].code_point);
+				if (!blank)
+					return 1;
+			}
+			continue;
+		}
+
+		/* Counts real drawn images, canvases, vectors, and video stills (excluding CSS gradients). */
+		if (item->kind == PAINT_IMAGE) {
+			if (item->image == NULL || item->width <= 0 || item->height <= 0)
+				continue;
+			if ((item->color >> 24) == 0U)
+				continue;
+			if (item->image->ramp.kind != IMG_RAMP_NONE)
+				continue;
+			drawn = img_bitmap_drawn(item->image);
+			if (!(item->image->lineage != 0U && drawn) && item->image->layer == 0U)
+				continue;
+			if (transformed_depth == 0U) {
+				visible = page_paint_item_visible(item, vp_left, vp_top, vp_right, vp_bottom);
+				if (!visible)
+					continue;
+			}
+			return 1;
+		}
+
+		/* Counts visible video layer placeholders as contentful. */
+		if (item->kind == PAINT_VIDEO) {
+			if (item->width <= 0 || item->height <= 0 || (item->color >> 24) == 0U)
+				continue;
+			if (transformed_depth == 0U) {
+				visible = page_paint_item_visible(item, vp_left, vp_top, vp_right, vp_bottom);
+				if (!visible)
+					continue;
+			}
+			return 1;
+		}
+	}
+
+	/* No contentful item belongs to this document. */
+	return 0;
+}
+
+/*
+ * Records first-paint and first-contentful-paint on the script thread for the
+ * page's document and any child frame documents that painted contentful items.
+ * Documents that already recorded paint exit after a single flag check.
+ */
+void
+page_paint_timing_record(
+	struct page *page,
+	const struct paint_list *list)
+{
+	struct bind_window *window;
+	layout_unit scroll_x;
+	layout_unit scroll_y;
+	double now;
+	int main_needed;
+	int blocking;
+	int has_content;
+
+	/* Fast path: exits immediately once the main document and child frames need nothing. */
+	if (page == NULL)
+		return;
+	main_needed = 0;
+	if (page->window != NULL && !page->window->detached && !page->window->paint_recorded)
+		main_needed = 1;
+	if (!main_needed && !page->frame_paint_due)
+		return;
+
+	/* Defers paint recording while parsing or render-blocking stylesheets are still active. */
+	if (page->parser != NULL)
+		return;
+	blocking = page_sheets_blocking(page);
+	if (blocking)
+		return;
+
+	/* Checks the page's own display list once when still unrecorded. */
+	if (main_needed && list != NULL) {
+		if (page->window->hidden) {
+			/* Remembers that a display list exists so becoming visible can check it once. */
+			page->paint_skipped_hidden = 1;
+		} else {
+			page->paint_skipped_hidden = 0;
+			scroll_x = layout_from_px((float)page->scroll_x);
+			scroll_y = layout_from_px((float)page->scroll_y);
+			has_content = page_paint_list_has_content(list,
+								  scroll_x,
+								  scroll_y,
+								  page->layout.viewport_width,
+								  page->layout.viewport_height);
+			if (has_content) {
+				now = bind_window_current_time(page->window);
+				(void)bind_performance_paint(page->window, now);
+			}
+		}
+	}
+
+	/* Records paint timing for any child iframe windows marked during display list construction. */
+	if (page->frame_paint_due) {
+		page->frame_paint_due = 0;
+		for (window = page->windows; window != NULL; window = window->list_next) {
+			if (!window->paint_pending)
+				continue;
+			window->paint_pending = 0;
+			if (window == page->window || window->detached || window->hidden || window->paint_recorded)
+				continue;
+			now = bind_window_current_time(window);
+			(void)bind_performance_paint(window, now);
+		}
+	}
+}
+
+/*
+ * Tells whether any visible, attached window belonging to the page has not yet
+ * recorded its first paint timing entries.
+ */
+int
+page_paint_timing_waiting(
+	const struct page *page)
+{
+	const struct bind_window *window;
+
+	/* Checks the top-level window first for the common case. */
+	if (page == NULL)
+		return 0;
+	if (page->window != NULL && !page->window->detached && !page->window->hidden && !page->window->paint_recorded)
+		return 1;
+
+	/* Checks child iframe windows on the page's window list. */
+	for (window = page->windows; window != NULL; window = window->list_next) {
+		if (!window->detached && !window->hidden && !window->paint_recorded)
+			return 1;
+	}
+
+	/* Every visible window has already recorded paint timing. */
+	return 0;
+}
+
+/* Tells whether a paint glyph's code point is whitespace (after stripping orientation flags). */
+static int
+page_paint_glyph_space(
+	uint32_t code_point)
+{
+	/* Strips vertical-orientation flags from the glyph code point. */
+	if (TEXT_GLYPH_IS_UPRIGHT(code_point))
+		code_point -= TEXT_GLYPH_UPRIGHT;
+	if (TEXT_GLYPH_IS_PLAIN(code_point))
+		code_point -= TEXT_GLYPH_PLAIN;
+
+	/* Matches ASCII whitespace quickly. */
+	if (code_point <= 0x20U) {
+		if (code_point == 0x20U)
+			return 1;
+		if (code_point >= 0x09U && code_point <= 0x0DU)
+			return 1;
+		return 0;
+	}
+
+	/* Matches Unicode space separators and BOM. */
+	if (code_point == 0xA0U ||
+	    code_point == 0x1680U ||
+	    (code_point >= 0x2000U && code_point <= 0x200AU) ||
+	    code_point == 0x2028U ||
+	    code_point == 0x2029U ||
+	    code_point == 0x202FU ||
+	    code_point == 0x205FU ||
+	    code_point == 0x3000U ||
+	    code_point == 0xFEFFU) {
+		return 1;
+	}
+	return 0;
+}
+
+/* Tells whether a text, image, or video display item intersects the viewport. */
+static int
+page_paint_item_visible(
+	const struct paint_item *item,
+	int64_t vp_left,
+	int64_t vp_top,
+	int64_t vp_right,
+	int64_t vp_bottom)
+{
+	int64_t left;
+	int64_t top;
+	int64_t right;
+	int64_t bottom;
+	int64_t size;
+
+	/* Computes the item's bounding box in document layout units. */
+	if (item->kind == PAINT_TEXT) {
+		size = (int64_t)(item->font.size * (float)LAYOUT_UNIT);
+		if (size <= 0)
+			return 0;
+		if (item->vertical == 0) {
+			left = (int64_t)item->x;
+			right = (int64_t)item->x + (int64_t)item->width;
+			top = (int64_t)item->y - size;
+			bottom = (int64_t)item->y + size / 2;
+		} else {
+			left = (int64_t)item->x - size;
+			right = (int64_t)item->x + size;
+			if (item->vertical == 2) {
+				top = (int64_t)item->y - (int64_t)item->width;
+				bottom = (int64_t)item->y;
+			} else {
+				top = (int64_t)item->y;
+				bottom = (int64_t)item->y + (int64_t)item->width;
+			}
+		}
+	} else {
+		left = (int64_t)item->x;
+		right = (int64_t)item->x + (int64_t)item->width;
+		top = (int64_t)item->y;
+		bottom = (int64_t)item->y + (int64_t)item->height;
+	}
+
+	/* Rejects empty boxes and boxes completely outside the viewport. */
+	if (right <= left || bottom <= top)
+		return 0;
+	if (right <= vp_left || left >= vp_right)
+		return 0;
+	if (bottom <= vp_top || top >= vp_bottom)
+		return 0;
+	return 1;
 }
 
 /* What page_paint_reframe lends: the page, the scene its list went into, and the scene made again. */
@@ -7902,6 +8296,7 @@ page_paint_reframe(
 		page->painted_images_pixels = page->images_pixels_generation;
 	}
 	css_engine_sweep_values(page->css);
+	page_paint_timing_record(page, args.made != NULL ? &args.made->list : &old->list);
 	*out = args.made;
 	return 0;
 }
@@ -8285,6 +8680,7 @@ page_paint_drop(
 	/* The list and the notes about it. */
 	paint_release(&page->paint);
 	page->painted = 0;
+	page->paint_skipped_hidden = 0;
 	page_paint_moved_clear(page);
 }
 

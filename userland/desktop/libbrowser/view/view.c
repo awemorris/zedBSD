@@ -6311,6 +6311,10 @@ view_commit_scene(
 		view->scene_generation = view->page->paint_generation;
 	}
 
+	/* Checks an existing scene once when a previously hidden document is committed while visible. */
+	if (view->page->paint_skipped_hidden && view->scene != NULL)
+		page_paint_timing_record(view->page, &view->scene->list);
+
 	/* Succeeded: the scene, held for the frame, and where the page is. */
 	paint_scene_retain(view->scene);
 	*scene = view->scene;
@@ -10442,6 +10446,7 @@ view_renew_scene(
 	/* No picture changed: the scene stands, under its number. */
 	if (made == NULL) {
 		page_paint_pixels_same(view->page);
+		page_paint_timing_record(view->page, &view->scene->list);
 		return 1;
 	}
 
@@ -10450,6 +10455,7 @@ view_renew_scene(
 	view->scene = made;
 	page_paint_pixels_taken(view->page);
 	view->scene_generation = view->page->paint_generation;
+	page_paint_timing_record(view->page, &view->scene->list);
 	return 1;
 }
 
@@ -10543,6 +10549,7 @@ view_update_content(
 		/* A list not taken into a scene yet points at the records the pixels went into (the videos' pictures did not move: this leaves them). */
 		if (!sticky && page_paint_pixels_follow(view->page)) {
 			page_paint_pixels_same(view->page);
+			page_paint_timing_record(view->page, &view->page->paint);
 			return 0;
 		}
 		if (!sticky && view_renew_scene(view))

@@ -159,6 +159,8 @@ struct frame_cache_entry {
 	/* What the frame kept was painted of, when a painting of the page made it (painting it again gives the same list while it stays). */
 	struct frame_paint_key key;
 	int keyed;
+	/* Whether the cached frame's display list contained contentful items of its own document. */
+	int has_content;
 };
 
 /* An iframe element of the page's own document, and how deep it is in it (the depth the walk of the generations counts from). */
@@ -5925,6 +5927,7 @@ frame_make_held(
 	struct bind_window *window;
 	struct bind_window *window0;
 	uint64_t epoch0;
+	int has_content;
 	int status;
 
 	*out = NULL;
@@ -5976,6 +5979,16 @@ frame_make_held(
 		return status;
 	}
 
+	/* Notes contentful frame paintings once per unrecorded child document for script-thread recording. */
+	has_content = 0;
+	if (!window->paint_recorded) {
+		has_content = page_paint_list_has_content(&frame->list, frame->scroll_x, frame->scroll_y, width, height);
+		if (has_content && !page->gate_verifying && !window->hidden && !window->paint_pending) {
+			window->paint_pending = 1;
+			page->frame_paint_due = 1;
+		}
+	}
+
 	/* The page keeps it too, for as long as the frame's painting may be held. */
 	entry = frame_cache_get(page, element);
 	if (entry != NULL) {
@@ -5983,6 +5996,7 @@ frame_make_held(
 		frame_cache_drop(entry);
 		entry->frame = frame;
 		entry->keyed = 0;
+		entry->has_content = has_content;
 		*old = entry->document;
 		entry->document = document;
 		record->refs++;
@@ -6045,6 +6059,7 @@ frame_cache_see(
 {
 	const struct paint_frame *held;
 	struct frame_cache_entry *entry;
+	struct bind_window *window;
 	size_t index;
 	size_t at;
 
@@ -6056,6 +6071,13 @@ frame_cache_see(
 			entry = frame_cache_at(page, at);
 			if (entry->frame == held) {
 				entry->seen = 1;
+				if (entry->has_content && !page->gate_verifying && entry->element != NULL) {
+					window = bind_frame_child(&entry->element->node);
+					if (window != NULL && !window->detached && !window->hidden && !window->paint_recorded && !window->paint_pending) {
+						window->paint_pending = 1;
+						page->frame_paint_due = 1;
+					}
+				}
 				frame_cache_see(page, held, depth + 1);
 				break;
 			}
@@ -6149,6 +6171,10 @@ page_frame_paint(
 		frame_paint_key_read(page, entry, window, width, height, zoom, &key);
 		if (entry->keyed && frame_cache_tree(page, entry, element) != NULL && memcmp(&key, &entry->key, sizeof(key)) == 0) {
 			entry->seen = 1;
+			if (entry->has_content && !page->gate_verifying && !window->hidden && !window->paint_recorded && !window->paint_pending) {
+				window->paint_pending = 1;
+				page->frame_paint_due = 1;
+			}
 			frame_cache_see(page, entry->frame, 0);
 			portable_atomic_fetch_add(&entry->frame->refs, 1U, PORTABLE_RELAXED);
 			*out = entry->frame;
