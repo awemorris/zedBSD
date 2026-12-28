@@ -31,8 +31,9 @@
  *
  * Locks: the frames' lock (struct view_remotes's) guards the lists of the
  * frames and of the clusters, the queue to the view's agent (up), each
- * frame's attachment, its cluster, the size its parent gives it, its scene
- * and what its proxies read (its frames' count; its parent's and top's); a
+ * frame's attachment, its cluster, the size its parent gives it, its scene,
+ * what the view's text input is told of its field (text), and what its
+ * proxies read (its frames' count; its parent's and top's); a
  * frame's lock guards its inbox (the responses it is to show, the messages
  * and the inputs for it); a cluster's lock guards its members, its wake,
  * the agent and the frame whose task runs, and what a settle reads of it
@@ -123,7 +124,8 @@ enum remote_entry_kind {
 	REMOTE_ENTRY_TOUCH,
 	REMOTE_ENTRY_SCROLL,
 	REMOTE_ENTRY_AUTHENTICATOR,
-	REMOTE_ENTRY_FOCUS
+	REMOTE_ENTRY_FOCUS,
+	REMOTE_ENTRY_TEXT
 };
 
 /*
@@ -137,7 +139,9 @@ enum remote_entry_kind {
  * (touch, a REMOTE_SCROLL_; contact, the gesture's number; pointer), or a beforeunload asked
  * for (its serial), or a traversal to an entry of the frame's history (its handle), or whether the frame has the focus
  * of the view's page and the view its program's (held, focused), and whether Tab goes into the frame (enter: 1 forward,
- * -1 backward), or an authenticator's answer (the request's number in serial).
+ * -1 backward), or an authenticator's answer (the request's number in serial), or an input method's text (op, a
+ * VIEW_TEXT_; text, begin and cursor for a composing, before and after for a commit; the session of the field it was
+ * made for; its number in serial).
  */
 struct remote_entry {
 	int kind;
@@ -196,6 +200,13 @@ struct remote_entry {
 	int held;
 	int focused;
 	int enter;
+	/* An input method's text: what it does (a VIEW_TEXT_), the composing's cursor, what a commit deletes, and the field's session. */
+	int op;
+	int begin;
+	int cursor;
+	uint32_t before;
+	uint32_t after;
+	uint64_t session;
 	/* A finger's input: what it did (PAGE_TOUCH_*, VIEW_REMOTE_TAP_*) and the finger's number; or a scroll gesture's step and number. */
 	int touch;
 	uint32_t contact;
@@ -378,7 +389,10 @@ struct view_cluster {
  * (the size changed since the frame laid out), the scene and its scroll,
  * frames_count, parent_slots, top_slots, parent_number, parent_is_top.  Under its own
  * lock: inbox.  Its home's thread's: own (its page), told
- * (its load was told), epoch_ns, laid (the size it was laid out at).
+ * (its load was told), epoch_ns, laid (the size it was laid out at),
+ * documents (the pages it has shown) and text_done (the last text entry it
+ * ran or dropped).  Under the frames' lock too: text (what the view's text
+ * input is told of its field).  text_sent is the view's agent's holder's.
  * ending is set under the frames' lock (read through portable_atomic).
  * unload_asked is the view's
  * agent's holder's; unload_answered is under its own lock, and answered is
@@ -482,6 +496,13 @@ struct view_remote {
 	int focused;
 	/* The frame's thread's: its last round ran a presented animation frame first (the next runs the timers and images first). */
 	int frame_ran;
+	/* What the view's text input is told of the frame's focused field (the frames' lock; its text is its own). */
+	struct view_text_state text;
+	/* The frame's thread's: the pages it has shown, which the text session counts, and the number of the last text entry it ran or dropped. */
+	uint32_t documents;
+	uint64_t text_done;
+	/* The view's agent's holder's: the number of the last text entry it queued for the frame. */
+	uint64_t text_sent;
 };
 
 /*
@@ -543,6 +564,14 @@ struct view_remotes {
 	uint64_t key_owner;
 	int64_t moved_us;
 	int focused;
+	/*
+	 * The text input's, the holder of the view's agent's: the state taken from the frame that the page's focus is on
+	 * (view_remotes_text; its text is its own), that frame's number (0: none), and how many times the frame or its
+	 * session changed.
+	 */
+	struct view_text_state shown;
+	uint64_t shown_frame;
+	uint32_t text_changes;
 };
 
 static int remote_post(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
@@ -668,6 +697,11 @@ static void remote_menu(struct view_remote *remote, struct page_pointer *pointer
 static void remote_loaded_check(struct view_remote *remote);
 static void remote_script_navigation(struct view_remote *remote);
 static void remote_commit(struct view_remote *remote);
+static int remote_text_tell(struct view_remote *remote);
+static void remote_text(struct view_remote *remote, const struct remote_entry *entry);
+static int remote_text_same(const struct view_text_state *one, const struct view_text_state *other);
+static void remote_text_copy(struct view_text_state *copy, const struct view_text_state *state);
+static uint64_t remote_focused_frame(struct page *page);
 static int remote_reframe_scene(struct view_remote *remote, struct paint_scene **made);
 static int remote_yield(void *context);
 static uint64_t remote_presents(struct view_remote *remote);
@@ -846,6 +880,7 @@ view_remotes_destroy(
 
 	/* Releases the lists, the message ports' registry and the lock. */
 	wb_vector_release(&remotes->up);
+	free(remotes->shown.text);
 	wb_vector_release(&remotes->live);
 	wb_vector_release(&remotes->clusters);
 	view_ports_destroy(remotes->ports);
@@ -2306,6 +2341,155 @@ view_remotes_key(
 	return error;
 }
 
+/* Hands an input method's text to a frame (the page's own thread), in the frame's queue with its keys. */
+int
+view_remotes_send_text(
+	struct view_remotes *remotes,
+	uint64_t frame,
+	int what,
+	const char *text,
+	int begin,
+	int cursor,
+	uint32_t before,
+	uint32_t after,
+	uint64_t session)
+{
+	struct view_remote *remote;
+	struct remote_entry entry;
+	const char *sent;
+	int error;
+
+	/* The entry, with its own copy of the text. */
+	memset(&entry, 0, sizeof(entry));
+	entry.kind = REMOTE_ENTRY_TEXT;
+	entry.op = what;
+	entry.begin = begin;
+	entry.cursor = cursor;
+	entry.before = before;
+	entry.after = after;
+	entry.session = session;
+	sent = "";
+	if (text != NULL)
+		sent = text;
+	entry.text = remote_strdup(sent, strlen(sent));
+	bind_tape_init(&entry.tape);
+	if (entry.text == NULL)
+		return ENOMEM;
+
+	/* To the frame, if it is there; its number counts once it is queued. */
+	error = ENOENT;
+	wb_mutex_lock(&remotes->lock);
+
+	remote = remote_find(remotes, frame);
+	if (remote != NULL) {
+		entry.serial = remote->text_sent + 1U;
+		error = remote_queue(remote, &entry, 1);
+		if (error == 0)
+			remote->text_sent = entry.serial;
+	}
+
+	wb_mutex_unlock(&remotes->lock);
+	if (error != 0)
+		remote_entry_free(&entry);
+
+	/* Reports whether the frame has the text queued. */
+	return error;
+}
+
+/*
+ * Takes the latest state of the field of the frame that shows the page's
+ * focused iframe (the view's agent held); another frame or session than the
+ * last one counts as a change of the text input's session.
+ */
+void
+view_remotes_text(
+	struct view_remotes *remotes,
+	struct page *page)
+{
+	struct view_text_state taken;
+	struct view_remote *remote;
+	uint64_t frame;
+
+	/* The frame's own state, or none (an empty one). */
+	frame = remote_focused_frame(page);
+	memset(&taken, 0, sizeof(taken));
+	if (frame != 0) {
+		wb_mutex_lock(&remotes->lock);
+
+		remote = remote_find(remotes, frame);
+		if (remote != NULL)
+			remote_text_copy(&taken, &remote->text);
+
+		wb_mutex_unlock(&remotes->lock);
+	}
+
+	/* A field of another frame or document: the program's input method starts again. */
+	if (frame != remotes->shown_frame || taken.session != remotes->shown.session)
+		remotes->text_changes++;
+
+	/* The state taken, in place of the last one. */
+	free(remotes->shown.text);
+	remotes->shown = taken;
+	remotes->shown_frame = frame;
+}
+
+/* Reports the state taken last and its frame's number (0: none). */
+const struct view_text_state *
+view_remotes_shown(
+	const struct view_remotes *remotes,
+	uint64_t *frame)
+{
+	/* The one kept. */
+	*frame = remotes->shown_frame;
+	return &remotes->shown;
+}
+
+/* Tells whether the page's focus is on the iframe of the frame the state was taken from. */
+int
+view_remotes_shown_focused(
+	const struct view_remotes *remotes,
+	struct page *page)
+{
+	uint64_t frame;
+
+	/* No state was taken from a frame. */
+	if (remotes->shown_frame == 0)
+		return 0;
+
+	/* Reports whether the focus is still there. */
+	frame = remote_focused_frame(page);
+	return frame == remotes->shown_frame;
+}
+
+/* Tells whether the frame the state was taken from ran or dropped every text sent to it (the view's agent held). */
+int
+view_remotes_shown_answered(
+	struct view_remotes *remotes)
+{
+	struct view_remote *remote;
+	int answered;
+
+	/* A frame that ended answers for itself. */
+	answered = 1;
+	wb_mutex_lock(&remotes->lock);
+
+	remote = remote_find(remotes, remotes->shown_frame);
+	if (remote != NULL && remotes->shown.done < remote->text_sent)
+		answered = 0;
+
+	wb_mutex_unlock(&remotes->lock);
+	return answered;
+}
+
+/* Reports how many times the frame or the session of the text input's field changed. */
+uint32_t
+view_remotes_text_changes(
+	const struct view_remotes *remotes)
+{
+	/* The count. */
+	return remotes->text_changes;
+}
+
 /*
  * Tells the frames which of them has the keys (the view's agent held): the
  * one the page's focused iframe shows.  The frame that had the focus hears that
@@ -2557,6 +2741,14 @@ remote_focus_moved(
 {
 	struct remote_up up;
 	int error;
+
+	/* The state of the old document's field is told of no more (its thread is told not to write it again). */
+	wb_mutex_lock(&remotes->lock);
+
+	free(remote->text.text);
+	memset(&remote->text, 0, sizeof(remote->text));
+
+	wb_mutex_unlock(&remotes->lock);
 
 	/* The keys are another document's from now on. */
 	if (remotes->key_owner == remote->number)
@@ -4242,13 +4434,13 @@ remote_make_room(
 	int pointing;
 	int same;
 
-	/* A press or a release, or a key; a move, a turn of the wheel or a message waits for no room. */
+	/* A press or a release, a key or a text; a move, a turn of the wheel or a message waits for no room. */
 	if (remote_entry_moves(entry))
 		return 0;
 	pointing = 0;
 	if (entry->kind == REMOTE_ENTRY_TOUCH || (entry->kind == REMOTE_ENTRY_POINTER && strcmp(entry->type, "wheel") != 0))
 		pointing = 1;
-	if (!pointing && entry->kind != REMOTE_ENTRY_KEY)
+	if (!pointing && entry->kind != REMOTE_ENTRY_KEY && entry->kind != REMOTE_ENTRY_TEXT)
 		return 0;
 
 	/* The oldest move, or the oldest of the same kind. */
@@ -4932,6 +5124,7 @@ cluster_run(
 	int closing;
 	int later;
 	int waits;
+	int told;
 
 	/* This thread is the cluster's: its requests' client, no runner (its pages are its own), and its heap's stack. */
 	cluster = argument;
@@ -4974,6 +5167,11 @@ cluster_run(
 				continue;
 			remote_commit(remote);
 			remote->unsettled = cluster_unsettled(remote);
+
+			/* What the text input is told of its field, after what was committed; without memory, again a while later. */
+			told = remote_text_tell(remote);
+			if (told != 0)
+				later = 1;
 		}
 		cluster_settle_owed(cluster);
 		cluster_set_current(cluster, NULL, 0);
@@ -5691,6 +5889,10 @@ remote_round_inbox(
 			remote->focused = entry->focused;
 		}
 
+		/* A text is counted as run or dropped either way, so that the view is answered. */
+		if (entry->kind == REMOTE_ENTRY_TEXT)
+			remote->text_done = entry->serial;
+
 		/* A press with no document to take the focus. */
 		if (stays && remote->own == NULL && ((entry->kind == REMOTE_ENTRY_POINTER && strcmp(entry->type, "mousedown") == 0) ||
 		    (entry->kind == REMOTE_ENTRY_TOUCH && entry->touch == VIEW_REMOTE_TAP_PRESS)))
@@ -5727,6 +5929,8 @@ remote_round_inbox(
 			remote_authenticator_deliver(remote, entry);
 		else if (entry->kind == REMOTE_ENTRY_FOCUS)
 			remote_focus_set(remote, entry);
+		else if (entry->kind == REMOTE_ENTRY_TEXT)
+			remote_text(remote, entry);
 		else
 			remote_input(remote, entry);
 		vm_agent_task_end(agent);
@@ -5951,6 +6155,7 @@ remote_show(
 	remote_seen_give(remote, made, 0);
 	remote_layers_give(remote, made, 0);
 	remote->own = made;
+	remote->documents++;
 	remote->told = 0;
 	remote->epoch_ns = wb_os_monotonic_ns();
 	page_advance_time(made, 0.0);
@@ -6660,6 +6865,167 @@ remote_focus_decline(
 	(void)remote_say(remote, REMOTE_UP_FOCUS, REMOTE_FOCUS_DECLINED, serial, 0);
 }
 
+/* An input method's text for the focused field of a frame's page (its task begun); one for another field is dropped. */
+static void
+remote_text(
+	struct view_remote *remote,
+	const struct remote_entry *entry)
+{
+	struct page *page;
+	uint64_t session;
+
+	/* A frame without the focus composes nothing. */
+	page = remote->own;
+	if (!remote->held)
+		return;
+
+	/* The end of the composing is not held to a session: the keys went elsewhere, and what was composed stays. */
+	if (entry->op == VIEW_TEXT_FINISH) {
+		(void)page_compose_commit(page, page_focused_element(page));
+		return;
+	}
+
+	/* The text was made for another field or document than the focus is on now. */
+	session = (uint64_t)remote->documents << 32;
+	session |= page_compose_session(page);
+	if (entry->session != session)
+		return;
+
+	/* The composing, or the commit. */
+	if (entry->op == VIEW_TEXT_COMPOSE) {
+		(void)page_compose(page, entry->text, entry->begin, entry->cursor);
+		return;
+	}
+	(void)page_commit_text(page, entry->text, entry->before, entry->after);
+}
+
+/*
+ * Tells the view, when it changed, what its text input is to know of a
+ * frame's focused field (on the frame's thread, after its commit): nothing
+ * of a frame without a document or the focus, so that no field's value
+ * stays.  Reports 0, or ENOMEM to try again.
+ */
+static int
+remote_text_tell(
+	struct view_remote *remote)
+{
+	struct view_remotes *remotes;
+	struct view_text_state state;
+	struct view_text_state old;
+	struct page *page;
+	char *text;
+	int same;
+
+	/* The state of the field the frame's focus is on. */
+	remotes = remote->remotes;
+	memset(&state, 0, sizeof(state));
+	state.purpose = BROWSER_TEXT_PURPOSE_NORMAL;
+	state.done = remote->text_done;
+	page = remote->own;
+	if (page != NULL && remote->held) {
+		/* The session first: finding the focused document may end a composition. */
+		state.session = (uint64_t)remote->documents << 32;
+		state.session |= page_compose_session(page);
+		view_text_target_of(page, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), &state);
+
+		/* The value around the caret. */
+		text = malloc(VIEW_SNAPSHOT_TEXT_MAX);
+		if (text == NULL)
+			return ENOMEM;
+		state.has_context = view_text_context_of(page, text, VIEW_SNAPSHOT_TEXT_MAX, &state.cursor, &state.purpose, &state.hints);
+		if (state.has_context)
+			state.text = text;
+		else
+			free(text);
+	}
+
+	/* Put in place of the last one when it differs; a frame that ended or is to move writes nothing. */
+	memset(&old, 0, sizeof(old));
+	wb_mutex_lock(&remotes->lock);
+
+	if (!remote->ending && remote->cluster == remote->home) {
+		same = remote_text_same(&remote->text, &state);
+		if (!same) {
+			old = remote->text;
+			remote->text = state;
+			state.text = NULL;
+			view_frames_ring(remotes->frames, NULL);
+		}
+	}
+
+	wb_mutex_unlock(&remotes->lock);
+	free(old.text);
+	free(state.text);
+
+	/* Succeeded: the view has the latest state. */
+	return 0;
+}
+
+/* Tells whether two states of a field say the same. */
+static int
+remote_text_same(
+	const struct view_text_state *one,
+	const struct view_text_state *other)
+{
+	int order;
+
+	/* What the field takes and where its caret is. */
+	if (one->target != other->target || one->placed != other->placed)
+		return 0;
+	if (one->caret.x != other->caret.x || one->caret.y != other->caret.y)
+		return 0;
+	if (one->caret.width != other->caret.width || one->caret.height != other->caret.height)
+		return 0;
+
+	/* The session and the answered text. */
+	if (one->session != other->session || one->done != other->done)
+		return 0;
+
+	/* The value around the caret. */
+	if (one->has_context != other->has_context || one->cursor != other->cursor)
+		return 0;
+	if (one->purpose != other->purpose || one->hints != other->hints)
+		return 0;
+	if (one->text == NULL || other->text == NULL)
+		return one->text == other->text;
+	order = strcmp(one->text, other->text);
+	return order == 0;
+}
+
+/* Copies a field's state with a text of its own; without memory for it, without the value around the caret. */
+static void
+remote_text_copy(
+	struct view_text_state *copy,
+	const struct view_text_state *state)
+{
+	*copy = *state;
+	if (state->text == NULL)
+		return;
+	copy->text = remote_strdup(state->text, strlen(state->text));
+	if (copy->text == NULL)
+		copy->has_context = 0;
+}
+
+/* Reports the number of the frame that the page's focused iframe shows (0: none). */
+static uint64_t
+remote_focused_frame(
+	struct page *page)
+{
+	struct dom_element *element;
+	struct view_remote *remote;
+
+	/* No page has no focus. */
+	if (page == NULL)
+		return 0;
+
+	/* The focused element's frame, if it is an iframe of another agent's. */
+	element = page_focused_element(page);
+	if (element == NULL || element->frame_remote == NULL)
+		return 0;
+	remote = element->frame_remote;
+	return remote->number;
+}
+
 /*
  * Queues an entry of a kind and an op for the view's page's own thread (on the
  * frame's thread), with the press it answers or the count of navigations of its
@@ -7290,6 +7656,7 @@ remote_release(
 
 	/* Releases the table of the entries, the lists of the frames it names, and what it holds of its parent's. */
 	wb_vector_release(&remote->inbox);
+	free(remote->text.text);
 	wb_vector_release(&remote->parent_slots);
 	wb_vector_release(&remote->top_slots);
 	paint_scene_release(remote->scene);
