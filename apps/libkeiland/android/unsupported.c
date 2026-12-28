@@ -1104,6 +1104,159 @@ kl_menu_set_visible(
 }
 
 /* Not on Android. */
+int
+kl_online_accounts_cancel(
+	struct kl_online_accounts *accounts,
+	uint32_t request)
+{
+	(void)accounts;
+	(void)request;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+void
+kl_online_accounts_close(
+	struct kl_online_accounts *accounts)
+{
+	(void)accounts;
+
+	/* Nothing is done on Android. */
+}
+
+/* Not on Android. */
+int
+kl_online_accounts_list(
+	struct kl_online_accounts *accounts,
+	unsigned uses,
+	uint32_t *request)
+{
+	(void)accounts;
+	(void)uses;
+	(void)request;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+int
+kl_online_accounts_open(
+	const struct kl_online_accounts_options *options,
+	struct kl_online_accounts **accounts)
+{
+	(void)options;
+	(void)accounts;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+int
+kl_online_accounts_remove(
+	struct kl_online_accounts *accounts,
+	const char *id,
+	uint32_t *request)
+{
+	(void)accounts;
+	(void)id;
+	(void)request;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+int
+kl_online_accounts_set_uses(
+	struct kl_online_accounts *accounts,
+	const char *id,
+	unsigned uses,
+	uint32_t *request)
+{
+	(void)accounts;
+	(void)id;
+	(void)uses;
+	(void)request;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+int
+kl_online_accounts_sign_in(
+	struct kl_online_accounts *accounts,
+	const struct kl_online_sign_in *sign_in,
+	uint32_t *request)
+{
+	(void)accounts;
+	(void)sign_in;
+	(void)request;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+int
+kl_online_accounts_take(
+	struct kl_online_accounts *accounts,
+	struct kl_online_answer **answer)
+{
+	(void)accounts;
+	(void)answer;
+
+	/* Nothing ever starts here, so there is no answer either. */
+	return 0;
+}
+
+/* Not on Android. */
+int
+kl_online_accounts_token(
+	struct kl_online_accounts *accounts,
+	const char *id,
+	unsigned use,
+	uint64_t rejected,
+	uint32_t *request)
+{
+	(void)accounts;
+	(void)id;
+	(void)use;
+	(void)rejected;
+	(void)request;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+int
+kl_online_accounts_wait(
+	struct kl_online_accounts *accounts,
+	uint32_t timeout_ms)
+{
+	(void)accounts;
+	(void)timeout_ms;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+void
+kl_online_answer_free(
+	struct kl_online_answer *answer)
+{
+	(void)answer;
+
+	/* Nothing is done on Android. */
+}
+
+/* Not on Android. */
 void
 kl_process_close(
 	struct kl_process *process)
@@ -1347,6 +1500,47 @@ kl_recent_stamp(
 	uint64_t *stamp)
 {
 	(void)stamp;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+int
+kl_secret_erase(
+	const char *label)
+{
+	(void)label;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+int
+kl_secret_load(
+	const char *label,
+	void *secret,
+	size_t *size)
+{
+	(void)label;
+	(void)secret;
+	(void)size;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+int
+kl_secret_save(
+	const char *label,
+	const void *secret,
+	size_t size)
+{
+	(void)label;
+	(void)secret;
+	(void)size;
 
 	/* Not on Android. */
 	return ENOTSUP;

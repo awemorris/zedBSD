@@ -642,6 +642,20 @@
 		kl_security_key_result;
 		kl_security_key_cancel;
 		kl_security_key_destroy;
+		kl_secret_save;
+		kl_secret_load;
+		kl_secret_erase;
+		kl_online_accounts_open;
+		kl_online_accounts_close;
+		kl_online_accounts_list;
+		kl_online_accounts_token;
+		kl_online_accounts_take;
+		kl_online_answer_free;
+		kl_online_accounts_wait;
+		kl_online_accounts_sign_in;
+		kl_online_accounts_cancel;
+		kl_online_accounts_set_uses;
+		kl_online_accounts_remove;
 	local:
 		*;
 };

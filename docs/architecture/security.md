@@ -3,6 +3,8 @@
 This document records where zedBSD and Keiland draw their privilege
 boundaries and why. It covers account administration and the authentication
 of the graphical login. Later sections will cover the other privileged paths.
+The secrets of external online accounts and the programs' named secrets are
+held by the account daemon; see [Online accounts](online-accounts.md).
 
 ## Principles
 
