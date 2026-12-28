@@ -117,13 +117,13 @@ setTimeout(function () {
 	String.prototype.slice = origSlice;
 	check('lcp-inherited-fields',
 		lcpEntry !== null && lcpEntry.name === '' && lcpEntry.entryType === 'largest-contentful-paint' &&
-		typeof lcpEntry.startTime === 'number' && lcpEntry.duration === 0 && typeof lcpEntry.presentationTime === 'number',
+		typeof lcpEntry.startTime === 'number' && lcpEntry.duration === 0 && lcpEntry.presentationTime === null,
 		lcpEntry ? [lcpEntry.name, lcpEntry.entryType, lcpEntry.startTime, lcpEntry.duration, lcpEntry.presentationTime].join() : 'null');
 	check('paint-inherited-fields',
 		paintEntry !== null && (paintEntry.name === 'first-paint' || paintEntry.name === 'first-contentful-paint') &&
 		paintEntry.entryType === 'paint' && typeof paintEntry.startTime === 'number' && paintEntry.duration === 0 &&
-		typeof paintEntry.paintTime === 'number' && typeof paintEntry.presentationTime === 'number',
-		paintEntry ? [paintEntry.name, paintEntry.entryType, paintEntry.startTime, paintEntry.duration].join() : 'null');
+		typeof paintEntry.paintTime === 'number' && paintEntry.presentationTime === null,
+		paintEntry ? [paintEntry.name, paintEntry.entryType, paintEntry.startTime, paintEntry.duration, paintEntry.presentationTime].join() : 'null');
 	console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 }, 250);
 </script>

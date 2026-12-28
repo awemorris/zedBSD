@@ -166,6 +166,11 @@ struct img_bitmap {
 	 * other bitmap.
 	 */
 	int waiting;
+	/*
+	 * Set for a bitmap whose pixels are known to hold no visible painted content (an empty vector drawing, an empty
+	 * mask, or a video placeholder before its first frame is drawn).  0 for ordinary decoded images and canvases.
+	 */
+	int blank;
 	/* The record of a canvas's drawing, for a canvas that keeps one in place of pixels (NULL for any other; the canvas's own bitmap only, on the page's thread). */
 	struct canvas_log *record;
 	/* What a canvas showed when the record was last taken for a frame, in place of pixels (NULL for any other; the hold keeps it). */

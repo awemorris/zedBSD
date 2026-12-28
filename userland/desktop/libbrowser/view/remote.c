@@ -7449,6 +7449,7 @@ remote_commit(
 			needs_paint = 0;
 			if (made != NULL) {
 				page_paint_pixels_taken(page);
+				page_paint_timing_record(page, &made->list);
 				changed = 1;
 			} else {
 				page_paint_pixels_same(page);
@@ -7462,9 +7463,18 @@ remote_commit(
 		}
 	}
 
-	/* A scroll alone moves the scene the frame has: nothing is laid out or painted for it. */
+	/* Checks a cached scene when a hidden remote document or child frame becomes visible, or an unrecorded remote scrolls. */
 	scroll_x = layout_from_px((float)page->scroll_x);
 	scroll_y = layout_from_px((float)page->scroll_y);
+	if (!changed && remote->scene != NULL &&
+	    (page->paint_skipped_hidden ||
+	     page->frame_paint_skipped_hidden ||
+	     (page->window != NULL && !page->window->detached && !page->window->paint_recorded &&
+	      (scroll_x != remote->scroll_x || scroll_y != remote->scroll_y)))) {
+		page_paint_timing_record(page, &remote->scene->list);
+	}
+
+	/* A scroll alone moves the scene the frame has: nothing is laid out or painted for it. */
 	if (!changed && remote->scene != NULL && (scroll_x != remote->scroll_x || scroll_y != remote->scroll_y)) {
 		wb_mutex_lock(&remotes->lock);
 
@@ -7553,10 +7563,12 @@ remote_reframe_scene(
 	error = paint_scene_renew(remote->scene, &page->text, made);
 	if (error != 0)
 		return 0;
-	if (*made != NULL)
+	if (*made != NULL) {
 		page_paint_pixels_taken(page);
-	else
+		page_paint_timing_record(page, &(*made)->list);
+	} else {
 		page_paint_pixels_same(page);
+	}
 
 	/* Succeeded: the scene is made, or stands. */
 	return 1;

@@ -2028,5 +2028,7 @@ int bind_performance_navigation(struct bind_window *window, const struct bind_re
 int bind_performance_loaded(struct bind_window *window);
 /* Records a change of the document's visibility, before its event, and tells the observers of it.  Returns 0 or an errno value. */
 int bind_performance_visibility(struct bind_window *window, int hidden);
+/* Records first-paint and first-contentful-paint for the window's document and tells observers of paint entries.  Returns 0 or an errno value. */
+int bind_performance_paint(struct bind_window *window, double time);
 
 #endif

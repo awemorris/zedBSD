@@ -1633,6 +1633,10 @@ page_rendering(
 	}
 	page->rendering = 0;
 
+	/* Builds the display list once in virtual-clock mode to record paint timing before animation-frame observers run. */
+	if (laid_out && !page->frames_presented)
+		page_paint_for_timing(page);
+
 	/*
 	 * The animations and transitions this update's styles began start at its frame's time, as the frame that resolved them
 	 * shows them first: not one frame later, at the tick of the next.
@@ -1649,6 +1653,73 @@ page_rendering(
 	/* The autofocus candidates, then the focus leaves an element that can no longer have it (the update's focus fixup; a failure leaves it for the next). */
 	(void)page_autofocus_flush(page, &moved);
 	(void)page_focus_fixup(page, &moved);
+}
+
+/*
+ * Updates the display list once on the script thread when a virtual-clock page
+ * without a drawing thread has changed and still needs first paint timing.
+ * Leaves unchanged documents untouched without queuing any timer or frame.
+ */
+void
+page_paint_for_timing(
+	struct page *page)
+{
+	int waiting;
+	int blocking;
+	int needs_layout;
+	int needs_paint;
+	int laid_out;
+	int error;
+
+	/* Normal windows with a drawing thread record paint timing on their own frame commits. */
+	if (page == NULL || page->frames_presented || page->window == NULL || page->css == NULL)
+		return;
+	if (page->parser != NULL)
+		return;
+	if (page->gate_verifying || page->painting != 0 || page->laying_out)
+		return;
+	blocking = page_sheets_blocking(page);
+	if (blocking)
+		return;
+
+	/* Exits immediately once every visible window has recorded paint timing or remains unchanged. */
+	waiting = page_paint_timing_waiting(page);
+	if (!waiting)
+		return;
+
+	/* Checks an already-painted display list once when a previously hidden document or child frame becomes visible. */
+	needs_layout = page_needs_layout(page);
+	needs_paint = page_needs_paint(page);
+	if (!needs_layout && !needs_paint) {
+		if ((page->paint_skipped_hidden || page->frame_paint_skipped_hidden) && page->painted && !page->paint_taken)
+			page_paint_timing_record(page, &page->paint);
+		page_paint_timing_mark_checked(page);
+		return;
+	}
+
+	/* Skips layout and painting when no fonts or viewport size are available. */
+	if (page->viewport_width <= 0 || page->viewport_height <= 0)
+		return;
+	if (!page->text_open && page->font_paths == NULL)
+		return;
+
+	/* Lays the page out when the document or a frame changed since the last layout. */
+	if (needs_layout) {
+		if (page->font_paths != NULL) {
+			laid_out = geometry_layout_whole(page);
+		} else {
+			error = page_layout(page, page->viewport_width, page->viewport_height);
+			laid_out = error == 0;
+		}
+		if (!laid_out)
+			return;
+	}
+
+	/* Paints once so page_paint records paint timing from the new display list. */
+	needs_paint = page_needs_paint(page);
+	if (needs_paint)
+		(void)page_paint(page);
+	page_paint_timing_mark_checked(page);
 }
 
 /*
@@ -5626,6 +5697,41 @@ page_node_has_box(
 	return geometry_first_box(page, node) != NULL;
 }
 
+/*
+ * Reports whether an element of the page's document currently has a visible,
+ * non-empty box in the layout and returns its dimensions.
+ */
+void
+page_frame_box_state(
+	struct page *page,
+	const struct dom_node *node,
+	int *visible,
+	layout_unit *width,
+	layout_unit *height)
+{
+	const struct layout_box *box;
+
+	/* Initializes outputs to the hidden empty state. */
+	*visible = 0;
+	*width = 0;
+	*height = 0;
+	if (!page->laid_out || page->laying_out || page->gate_verifying || page->painting != 0)
+		return;
+
+	/* Looks up the element's box in the layout index. */
+	box = geometry_first_box(page, node);
+	if (box == NULL)
+		return;
+
+	/* Records box visibility and dimensions when the box can paint. */
+	*width = box->width;
+	*height = box->height;
+	if (box->width > 0 && box->height > 0 && box->style != NULL &&
+	    box->style->visibility == 0 && box->style->opacity > 0.0f) {
+		*visible = 1;
+	}
+}
+
 /* Tells whether the box a node of the page's own document has in the layout shows a picture at a density (0 when no layout stands to tell). */
 int
 page_node_shows(
@@ -6726,8 +6832,14 @@ page_paint_candidates(
 	paint.largest = largest;
 	geometry_paint_walk(&paint, page->layout.root, NULL, 0);
 
-	/* Succeeded: the list, and whether a background picture is still to come. */
-	*waiting = paint.waiting;
+	/* Succeeded: the list, background picture wait bit (bit 0), and post-FCP image change bit (bit 1). */
+	*waiting = 0;
+	if (paint.waiting != 0)
+		*waiting = 1;
+	if (page->images_generation != page->fcp_images_generation ||
+	    page->images_pixels_generation != page->fcp_images_pixels_generation) {
+		*waiting |= 2;
+	}
 	return paint.error;
 }
 
@@ -6884,8 +6996,10 @@ geometry_paint_replaced(
 {
 	if (box->node == NULL || box->node->type != DOM_ELEMENT || !dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG))
 		return;
-	if (box->image == NULL || box->image->width <= 0 || box->image->height <= 0 || box->style->visibility != 0)
+	if (box->image == NULL || box->image->width <= 0 || box->image->height <= 0 ||
+	    box->style->visibility != 0 || box->style->opacity <= 0.0f) {
 		return;
+	}
 	geometry_paint_picture(paint, box->node, BIND_PAINT_IMAGE, NULL, box->image, x, y,
 	    box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT],
 	    box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM]);
@@ -7009,7 +7123,7 @@ geometry_paint_lines(
 				}
 
 				/* Hidden, or of no colour (and no shadow or outline to show), it paints nothing. */
-				if (piece->style->visibility != 0 || geometry_paint_dimmed(piece, block))
+				if (piece->style->visibility != 0 || piece->style->opacity <= 0.0f || geometry_paint_dimmed(piece, block))
 					continue;
 				if ((fragment->color >> 24) == 0U && piece->style->text_shadow_count == 0 && !(piece->style->text_stroke_width > 0.0f))
 					continue;

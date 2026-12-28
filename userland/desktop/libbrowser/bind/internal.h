@@ -127,6 +127,7 @@ enum bind_interface_index {
 	BIND_HTML_TEXT_AREA_ELEMENT,
 	BIND_PERFORMANCE_ENTRY,
 	BIND_PERFORMANCE_MARK,
+	BIND_PERFORMANCE_PAINT_TIMING,
 	BIND_PERFORMANCE_OBSERVER,
 	BIND_PERFORMANCE_OBSERVER_ENTRY_LIST,
 	BIND_HTML_DIALOG_ELEMENT,
@@ -619,6 +620,36 @@ struct bind_window {
 	int background;
 	/* Set while a frame's document's page is showing: from its pageshow, or its completion in place, to its pagehide. */
 	int showing;
+	/* Set once first-paint and first-contentful-paint have been recorded for this window's document. */
+	int paint_recorded;
+	/* Set by a frame's display list paint when contentful items were drawn and await recording on the script thread. */
+	int paint_pending;
+	/* Document, resource, scroll, and viewport snapshot taken when first-contentful-paint was recorded. */
+	uint32_t paint_doc_generation;
+	uint32_t paint_images_generation;
+	uint64_t paint_sheets_generation;
+	double paint_scroll_x;
+	double paint_scroll_y;
+	int paint_viewport_width;
+	int paint_viewport_height;
+	/* Snapshot of an unrecorded child frame's last no-content check in virtual-clock mode. */
+	int paint_checked;
+	const struct dom_document *paint_checked_document;
+	uint32_t paint_checked_generation;
+	uint32_t paint_checked_images;
+	uint64_t paint_checked_sheets;
+	uint64_t paint_checked_page_images;
+	uint64_t paint_checked_images_pixels;
+	uint64_t paint_checked_canvas;
+	uint64_t paint_checked_media;
+	uint64_t paint_checked_media_picture;
+	uint64_t paint_checked_fonts;
+	uint64_t paint_checked_fonts_hidden;
+	double paint_checked_scroll_x;
+	double paint_checked_scroll_y;
+	int paint_checked_frame_visible;
+	int32_t paint_checked_frame_width;
+	int32_t paint_checked_frame_height;
 	struct dom_node *current_script;
 	struct vm_object *location;
 	double time_origin;
@@ -1284,6 +1315,7 @@ extern const struct bind_interface bind_screen_interface;
 extern const struct bind_interface bind_performance_interface;
 extern const struct bind_interface bind_performance_entry_interface;
 extern const struct bind_interface bind_performance_mark_interface;
+extern const struct bind_interface bind_performance_paint_timing_interface;
 extern const struct bind_interface bind_performance_observer_interface;
 
 /* The observer interfaces (mutation.c, environment.c). */
