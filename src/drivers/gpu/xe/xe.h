@@ -693,7 +693,11 @@ struct xe_recovery {
 	/* Nonzero once the device's start brought its GuCs up: only then is a reset asked for run. */
 	unsigned armed;
 
-	/* How many holds keep the thread from starting a reset, and whether it has taken an ask and not yet finished it. */
+	/*
+	 * How many holds keep resets from starting, and how many resets run:
+	 * the thread's from the taking of an ask, and a device reset, each
+	 * until it is finished.
+	 */
 	unsigned holds;
 	unsigned busy;
 
@@ -1724,7 +1728,7 @@ drv_xe_recovery_arm(
 	struct xe_device *device);
 
 /*
- * Stops a device's recovery thread, waiting for a reset it runs
+ * Stops a device's recovery thread, waiting for the resets that run
  * (recovery.c).
  */
 void
@@ -1732,9 +1736,9 @@ drv_xe_recovery_fini(
 	struct xe_device *device);
 
 /*
- * Keeps the recovery thread from starting a GT reset from a suspend to
- * the end of the resume (recovery.c).  Waits for a reset that runs; a
- * reset asked for meanwhile is kept and runs after
+ * Keeps the recovery thread and drv_xe_device_reset() from starting a
+ * reset from a suspend to the end of the resume (recovery.c).  Waits for
+ * the resets that run; a reset asked for meanwhile is kept and runs after
  * drv_xe_recovery_release().  May sleep; errors: none.
  */
 void
@@ -1788,8 +1792,11 @@ drv_xe_device_fault(
 
 /*
  * Resets both GTs of a device and sets them up again, then lets the
- * device take work (recovery.c).  Returns 0 only once both GTs' GuCs
- * run again; a failure leaves the device failed.
+ * device take work (recovery.c).  Waits until no sleep holds the
+ * recovery, so the caller holds a user of the runtime power management
+ * and is not a thread that takes the device to sleep.  Returns 0 only once
+ * both GTs' GuCs run again, ENODEV for a device that has not started or
+ * stops; a failure leaves the device failed.
  */
 int
 drv_xe_device_reset(

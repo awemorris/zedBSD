@@ -263,7 +263,7 @@ i915_compile_atomic(
 
 	/* The old value is asked for only when a later instruction reads it. */
 	returns = 0;
-	if (state->last_use[inst->dst] > state->index)
+	if (inst->dst < state->ir->value_count && state->last_use[inst->dst] > state->index)
 		returns = 1;
 
 	/* The result gets its register, which the reply fills when the old value is asked for. */
@@ -595,7 +595,7 @@ i915_compile_atomic_shared(
 
 	/* The old value is asked for only when a later instruction reads it. */
 	returns = 0;
-	if (state->last_use[inst->dst] > state->index)
+	if (inst->dst < state->ir->value_count && state->last_use[inst->dst] > state->index)
 		returns = 1;
 
 	/* The result gets its register, which the reply fills when the old value is asked for. */

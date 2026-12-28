@@ -628,6 +628,8 @@ lease holder's first frame.
   reset that fails, or one asked for a device that cannot be woken. A failed
   device refuses new work and fails every context, but keeps every memory
   the GPU may still reach; only a device reset (root's) brings it back.
+  Neither a GT reset nor a device reset starts while the device sleeps, and
+  a sleep waits for one that runs.
 - The driver's reports (`GPU_DIAGNOSE`, laid out in `<uapi/xe.h>`) are the
   device's state (each GT's GuC, transport, submission, resets and contexts
   by state), a GT's GuC log as the GuC wrote it (root's only: it holds the
