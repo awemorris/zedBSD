@@ -1481,7 +1481,8 @@ document_load_drop(
 
 	/*
 	 * The blank document a source naming nothing completes where it stands does not replace what is written, and
-	 * its load is the one that fires.
+	 * its load is the one that fires.  While that first load is still to come, opening again keeps it too; only the
+	 * record of an earlier written document is given up.
 	 */
 	if (window->document->resource_url == NULL && srcdoc == NULL) {
 		replacing = source;
@@ -1492,7 +1493,7 @@ document_load_drop(
 			blank = 1;
 		else
 			blank = vm_string_equal_ascii(replacing, "about:blank");
-		if (blank && !reopened)
+		if (blank && (!reopened || !same || element->child_loaded_epoch != element->child_epoch))
 			return;
 	}
 

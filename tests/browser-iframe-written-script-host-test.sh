@@ -160,6 +160,8 @@ function w(id, i, h) { var d = document.getElementById(id).contentDocument; d.op
 <script>mk('srcdoc onload'); var k8 = 0; function g8(f) { logs[8][1].push('LOAD'); if (k8++ < 6) { var d = f.contentDocument; d.open(); d.write(H(8) + S(8, 'n=8&slow30') + M(8) + '<p>x'); d.close(); } }</script><iframe id=f8 srcdoc="<p>q" onload="g8(this)"></iframe>
 <script>mk('own load');</script><iframe id=f9 srcdoc="<body onload=&quot;parent.logs[9][1].push('own');document.open();document.write(parent.H(9)+parent.S(9,'n=9&slow30')+parent.M(9)+'<p>x');document.close()&quot;>q" onload="logs[9][1].push('LOAD')"></iframe>
 <script>mk('own load inline');</script><iframe id=f10 srcdoc="<body onload=&quot;parent.logs[10][1].push('own');document.open();document.write(parent.H(10)+parent.M(10)+'<p>x');document.close()&quot;>q" onload="logs[10][1].push('LOAD')"></iframe>
+<iframe id=f12 onload="logs[11][1].push('LOAD')"></iframe><script>mk('static closed then open'); w('f12', 11, 'a'); (d => { d.open(); d.write(H(11) + 'b'); })(document.getElementById('f12').contentDocument)</script>
+<iframe id=f13 onload="logs[12][1].push('LOAD')"></iframe><script>mk('static closed twice'); w('f13', 12, 'a'); w('f13', 12, 'b')</script>
 <script>
 // A module written during a srcdoc's parse, and one written by the element's load listener after it.
 var order = [];
@@ -278,6 +280,9 @@ CHK nonce | complete | /ret:loading E1[loading] next DCL load LOAD | a
 CHK source defer opens | complete | Ed1 Ed2open Ea1 LOAD | re
 CHK end
 EOF
+# "static closed then open": Chromium 156 also runs the first written document's DOMContentLoaded and load inside
+# close().  Here they run later, and the second open() takes their listeners first, so only the element's load is
+# seen.
 cat > "$work/expected-parse" <<'EOF'
 CHK PAGE | -
 CHK static ext | E1[loading] onload DCL load LOAD
@@ -290,6 +295,8 @@ CHK onload always inline | LOAD M DCL
 CHK srcdoc onload | LOAD E8[loading] onload M DCL
 CHK own load | own LOAD E9[loading] onload M DCL
 CHK own load inline | own LOAD M DCL
+CHK static closed then open | LOAD
+CHK static closed twice | DCL load LOAD
 CHK written module | first module written during parse classic after open closed written after open | loads 1
 CHK end
 EOF
