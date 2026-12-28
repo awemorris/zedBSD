@@ -757,6 +757,14 @@ test_endings(void)
 	clear();
 	click(340.0f, 220.0f);
 	events("clause-blur", "ce[knj](abknjcd)5,5|ch(abknjcd)5,5|bl(abknjcd)5,5");
+
+	/* A textInput listener that leaves the field and moves the caret keeps the composed text, and the committed one does not go in as well. */
+	load("<input class=h value=ab>",
+	     "h.setSelectionRange(2,2);"
+	     "h.addEventListener('textInput',function(e){if(e.data==='K'){h.blur();h.setSelectionRange(0,0);}});");
+	ime("kn");
+	commit("K");
+	state("offer-blur", "(abkn)0,0");
 }
 
 /* Tests maxlength: a composition may go past it, and the commit cuts it. */

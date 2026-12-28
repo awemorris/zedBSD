@@ -153,9 +153,15 @@ clone_shallow(
 			dom_node_barrier(copy, copy_element->attributes[index].namespace_uri);
 		}
 
-		/* Immutable inline declarations keep their precision; later mutations replace only the owning element's source edge. */
-		copy_element->inline_style_source = element->inline_style_source;
-		dom_node_barrier(copy, copy_element->inline_style_source);
+		/*
+		 * Immutable inline declarations keep their precision; later mutations replace only the owning element's source edge.
+		 * A source with no text is that of a refused style attribute (or an emptied one, whose attribute is empty as well):
+		 * the copy reads its attribute, which its document admits.
+		 */
+		if (element->inline_style_source != NULL && element->inline_style_source->length != 0U) {
+			copy_element->inline_style_source = element->inline_style_source;
+			dom_node_barrier(copy, copy_element->inline_style_source);
+		}
 
 		/* Dirty input text and caret keep their established independent-buffer semantics. */
 		error = dom_input_clone_value(copy_element, element);

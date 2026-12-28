@@ -112,8 +112,42 @@ extensions, for example:
 | `kl_edit_manager_v1` | Editing operations (copy, paste, select all) that the system UI can ask a window to perform |
 | `kl_keyboard_inset_manager_v1` | How much of a window the on-screen keyboard covers, so the window can keep the caret in view |
 | `kl_ime_status_manager_v1` | The input method's state (language, mode) for the system bar's indicator, and the on-screen keyboard's predictions: the compositor asks for the words a reading starts and has the word chosen learned (version 2) |
+| `kl_input_mode_manager_v1` | What the keys type in a text input now (the [input mode](#input-mode-of-a-text-input)), so that the application can show it |
 | `kl_theme_v1` | The desktop's appearance, light or dark, the accent the user chose (version 2) and the theme's colours (version 3): told when a client binds it and again whenever the user changes them, so that applications draw in them and redraw when they change |
 | `kl_security_key_manager_v1` | A sign-in or registration with a security key (WebAuthn): the compositor shows its own dialog and speaks to the key; the application gets only the result |
+
+### Input mode of a text input
+
+`kl_input_mode_manager_v1.get_mode` makes a `kl_input_mode_v1` for one of the
+client's `zwp_text_input_v3` objects. The compositor sends it `mode` when it is
+made (0 included) and then each time the value changes, compared once a pass of
+its main loop. A value a client does not know is to be taken as 0.
+
+| Value | What the keys type |
+| --- | --- |
+| 0, direct | The characters themselves |
+| 1, kana | Kana, which the input method converts |
+| 2, compose | Another language's input method composes |
+
+The value is 0 when there is no input method, it has not started or it is passed
+by, or it does not serve that text input (a secret field, the lock screen, App
+Home, or the compositor's own field having the keyboard). Otherwise the
+language chosen decides:
+
+| Language ID | Value |
+| --- | --- |
+| `direct`, `skk-wide`, `skk-latin` | 0 |
+| `ja`, `skk`, `skk-katakana` | 1 |
+| `zh` and every other | 2 |
+
+The language chosen is the one the compositor last asked the input method for
+(`kl_ime_status_v1.select`) while the answer is awaited, else the one the input
+method told. The input method answers each `select` with exactly one
+`language`, also for an ID it does not have and for the language it has
+already; the compositor relies on this.  An input method passed by is only
+late: its answers are still awaited, and are forgotten only when it is gone.
+
+The object is told nothing more once its text input is destroyed.
 
 **These extensions are not an application interface.** An application never
 binds them itself. libkeiland wraps every one of them, and the protocols are
@@ -264,6 +298,32 @@ reported (the Windows and Android backends keep no whole text). The widgets
 (`kl_ui`) take the whole text, and when the keyboard's focus leaves a widget
 while something is composed in it, they commit all of it there.
 
+### How composed text looks
+
+Every program and the compositor show composed text on a background colour,
+with no underline: one ground for the reading being typed and for the segments
+not being converted, a deeper one for the segment being converted (the range
+between `begin` and `end`; `begin` equal to `end` is the input method's cursor,
+a thin bar, and negative offsets hide it). The ground and the ink of a state
+are always used together, so that a theme's or a page's own text colour never
+stays on them:
+
+| State | Light text: ground / ink | Dark text: ground / ink |
+| --- | --- | --- |
+| Reading, or a segment not converted | `3a5a98` / `dcdfe6` | `b6d2f5` / `1f2328` |
+| Segment being converted | `93c5fd` / `101828` | `2563eb` / `ffffff` |
+
+The set is chosen by the colour of the field's text as it shows on screen
+(a light text takes the first column), not by the appearance. The table, the
+choice and the rule that fits the offsets to the text a program holds (cut to
+its length, moved back to a character's first byte) are the header
+`userland/desktop/artwork/compose.h`, which the compositor, libkeiland, Text
+Editor and Terminal share. The compositor draws its own fields (the title
+bar's text field and Home's search) with `wayland/compose-text.c`, which turns
+the choice over where the dark appearance turns a grey ink over. Terminal's
+high-contrast theme keeps its own colours (the selection's background, the
+segment reversed).
+
 ### Clipboard
 
 `kl_window_copy` and `kl_window_paste` deal in text. `kl_window_paste` waits
@@ -330,9 +390,10 @@ keys of the clipboard do nothing and scripts are refused.
 `ASK_READ` is a script's read that the person has not allowed yet: the program
 asks them, and if they allow it, answers with what a read gives. The answer
 tells what they did: `EACCES` they refused; `ECANCELED` the question went away
-without an answer; `0`, `ENOENT`, `EFBIG` and `ETIMEDOUT` they allowed it;
-anything else (`ENOTSUP` from a program that cannot ask, `EPERM`) nobody was
-asked.
+without an answer (the Browser App says so only when the person closed it);
+`0`, `ENOENT`, `EFBIG` and `ETIMEDOUT` they allowed it; anything else
+(`ENOTSUP` from a program that cannot ask, `EPERM`) nobody was asked, and the
+page's next read asks.
 
 The types between the engine and its program are `text/html`, `image/png`,
 `image/svg+xml`, `application/x-keiland-web-data` and `text/plain`, the
@@ -361,10 +422,15 @@ asks to allow or block
 ([shell/prompt.c](../../userland/desktop/browser/shell/prompt.c)). A host too
 long for the card is cut at its start, never at its end. Only the
 front tab's page is asked, one question at a time. The card ignores Enter,
-closes on Escape (`ECANCELED`), ignores a press or a tap in its first 500 ms,
-and goes when the view cancels the question, the tab is left or the window is
-rebuilt or closed. Allowing starts the pastes above; a paste that cannot be
-started answers its error.
+closes on Escape (`ECANCELED`), ignores a press or a tap until 500 ms after
+the first frame with it was presented (`shell_render_card_us`), and goes when
+the view cancels the question, the tab is left, the question about a page that
+does not respond takes its place or the window is rebuilt or closed: those are
+no answer of the person's (`EPERM`). In a low window the card leaves out its
+explanation, then room around its parts, then lines of its title, so that its
+buttons are in the window. Allowing starts the pastes above; a paste that
+cannot be started answers its error, but `EIO` for `EACCES` and `ECANCELED`,
+which would say that the person had refused or closed the question.
 
 - **Where a paste goes**: into the focused text control or editing host; with
   neither, the clipboard is read only when the page listens for `paste`. An
@@ -1259,6 +1325,15 @@ The titlebar is Keiland's most visible feature.
   merges into the system bar at the top of the screen. The window's menus
   and controls appear in the system bar's application zone, so a small
   screen keeps its full height for the content.
+
+A window without the keyboard is chosen and acted on by the same press: a press
+on a titlebar's text field brings the window forward, gives it the keyboard and
+starts the field at the release (a box's whole text selected), and a button or a
+tab acts. So does a press in the window's body, which the program hears. Bringing
+a window forward always gives it the keyboard, also when it already was the
+window on top and the desktop's icons had it (a press on the desktop leaves the
+windows' order alone). What was being composed where the keyboard was stays
+there, committed once.
 
 The system bar also holds the system's own controls (network, sound, battery,
 input method, virtual desktops). They are driven by the same compositor and

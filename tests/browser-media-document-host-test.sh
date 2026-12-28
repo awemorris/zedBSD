@@ -313,21 +313,30 @@ result $? "a large picture fits the window"
 [ "$(requests GET /big.png)" -eq 1 ]
 result $? "one request for the large picture"
 
-# A frame of another origin on a thread of its own gets the picture's document; one on the page's thread stays empty.
-timeout 60 "$browser" --render --threads --output="$work/frame.ppm" --width=300 --height=200 "$base/frame.html" 2> "$work/frame.err"
-/usr/bin/python3 -I - "$work/frame.ppm" <<'PY'
+# A frame's picture is at the frame's corner in its own size, on what is behind the frame: in one of another origin on a
+# thread of its own, and in one on the page's thread.
+corner() {
+	timeout 60 "$browser" --render --threads --output="$work/$1.ppm" --width=300 --height=200 "$base/$1.html" 2> "$work/$1.err"
+	/usr/bin/python3 -I - "$work/$1.ppm" "$2" <<'PY'
 import sys
 data = open(sys.argv[1], 'rb').read()
+edge = int(sys.argv[2])
 pixels = data[len(data) - 300 * 200 * 3:]
-at = lambda x, y: tuple(pixels[(y * 300 + x) * 3:(y * 300 + x) * 3 + 3])
-sys.exit(0 if at(150, 75) == (255, 0, 0) and at(5, 5) == (14, 14, 14) else 1)
+at = lambda x, y: tuple(pixels[((y + edge) * 300 + x + edge) * 3:((y + edge) * 300 + x + edge) * 3 + 3])
+red = (255, 0, 0)
+white = (255, 255, 255)
+sys.exit(0 if at(1, 1) == red and at(38, 18) == red and at(42, 10) == white and at(150, 75) == white else 1)
 PY
+}
+corner frame 0
 result $? "a frame of another origin shows the picture"
 [ "$(requests GET /remote.png)" -eq 1 ]
 result $? "one request for the frame's picture"
-dump same "$base/same.html"
-! grep -q '<img>$' "$work/same.dom"
-result $? "a frame on the page's thread stays empty"
+before=$(requests GET /pix.png)
+corner same 2
+result $? "a frame on the page's thread shows the picture"
+[ "$(requests GET /pix.png)" -eq $((before + 1)) ]
+result $? "one request for the picture of a frame on the page's thread"
 
 # A sound and a video: each a <video controls> of its own address, asked for once and whole.
 player() {

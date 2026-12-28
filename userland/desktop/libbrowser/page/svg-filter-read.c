@@ -846,14 +846,22 @@ filter_style_interpolation(
 	size_t index;
 	size_t wanted;
 	char letter;
+	const struct vm_string *declarations;
 	int found;
 	int space;
+	int error;
 
-	/* The attribute's text. */
+	/* The declarations the element has, which may stand apart from its style attribute. */
 	found = 0;
 	wanted = sizeof(property) - 1U;
 	wb_buffer_init(&buffer);
-	text = filter_text(element, "style", &buffer);
+	text = NULL;
+	declarations = dom_element_style_text(element);
+	if (declarations != NULL) {
+		error = vm_string_to_utf8(declarations, &buffer);
+		if (error == 0)
+			text = wb_buffer_string(&buffer);
+	}
 
 	/* Each declaration, to the next semicolon. */
 	for (at = text; at != NULL && *at != '\0'; at = end) {

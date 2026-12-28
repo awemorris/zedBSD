@@ -32,7 +32,9 @@ of a shadow tree:
 
 - A change of a set of sheets of the document's tree (a `<style>` or `<link>`
   element, its text or attributes, the document's adopted sheets, a CSSOM edit,
-  a registered property) sets the document's flag. The engine is made again.
+  a registered property) sets the document's flag. The page brings its engine
+  up to the new sheets ("Bringing the page's engine up to its sheets"); a
+  frame's engine is made again.
 - A change of a shadow tree's set of sheets gives the shadow root a new
   **stamp** (a number never used twice in the process), sets a second flag,
   marks the tree's immediate host for its whole subtree to be styled again,
@@ -40,14 +42,55 @@ of a shadow tree:
   takes a new stamp too, so that putting it back is noticed. A move to another
   document gives every shadow root of it a new stamp.
 
+## Bringing the page's engine up to its sheets
+
+When the document's set of sheets changed, or a fetched sheet arrived
+(`page_update_styles`), the page does not make a new engine. The engine of the
+page is kept, so the styles it computed, the layout's boxes and the transitions
+go on with it:
+
+1. `css_engine_sheets_begin` notes the engine's list of sheets and takes the
+   author's sheets out of it. The engine still holds them.
+2. `page_sheets_add` adds the page's sheets as they are now, in the same engine
+   (the same walk as for a new engine, so fetches, load events, fonts and the
+   table of shadow trees are done there too).
+3. `css_engine_sheets_end` compares the two lists. The part between their
+   common start and common end is what differs: a sheet that came, went or was
+   replaced, or one whose element, parent (where an implicit `@scope` starts),
+   tree or media lists changed. It makes old the kept styles that the differing
+   sheets may reach, and tells what they ask.
+
+No step between 1 and 3 may read the engine's list or compute a style.
+
+| The differing sheets have | What happens |
+| --- | --- |
+| nothing a style can see (an empty sheet, a link not there yet, a preload) | No style is made old. |
+| only `@font-face` | The new faces are noted as changed (`page_fonts_note_from`), so the boxes that use their family are laid out again. |
+| style rules | The kept styles whose element has an id, type or class that a rule of them is looked up by are made old. |
+| `@keyframes` | The kept styles that name an animation are made old, and the document's node is marked for layout (a pseudo-element's animation shows only there). |
+| `@property`, `@layer` (also through an `@import`) or `@position-try` | A new engine is made. |
+
+No selector is matched in choosing: an element is chosen by its keys alone. A
+rule under no key (universal, such as `*` or `:hover` on its own) makes every
+kept style old, and so does choosing more than one in eight of them, because a
+few old styles among kept ones cannot share with each other. What the changed
+styles differ in reaches the descendants through the usual comparison of a
+computed style with the kept one.
+
+The page makes a new engine as before for: the other reasons of the cache
+(`BROWSER_LAYOUT_CACHE=off`, visited links, the engine's size), a step that
+fails (memory), an engine whose table of shadow trees is not known to be
+right, and `BROWSER_SHEETS=anew`, which asks for the old way at every change.
+
 ## Bringing a kept engine up
 
 The owner of an engine keeps a table of the shadow trees whose sheets the
 engine has: each root's stamp, and what of its sheets reaches past the tree.
 For a change of a shadow tree's set the owner:
 
-1. makes the engine again for any other reason it has (the document's sheets,
-   the base URL, the size, a sheet that arrived);
+1. makes the engine again for any other reason it has (the base URL, the size;
+   for a frame also the document's sheets and a sheet that arrived; the page
+   takes those in as described above, which includes the shadow trees);
 2. walks the document and its shadow trees once, collecting the sheets of the
    trees whose stamp differs, without touching the engine's list;
 3. decides (`bind_style_trees_compare`);
@@ -89,6 +132,9 @@ that keeps its sheets does not force this.
   of such sheets counts toward the engine's limit.
 - Parsed sheets are shared by their text and base URL, so a tree made again
   from a template is not parsed again.
+- The split of an element's class attribute into the atoms a sheet names is
+  cached, and forgotten each time a sheet is added: a word that no sheet named
+  before may be named by the new one.
 - The engine keeps, for each tree, the numbers of its sheets, and a list of
   distinct sheets, so that an element is matched only against the sheets that
   can reach it. The position of a sheet inside its tree takes part in the sum
@@ -115,9 +161,14 @@ outermost host. Elements elsewhere keep their styles and boxes.
 
 `BROWSER_WATCH=1` writes a line for each engine made (`page engine at=…
 why=…` for the page, `engine at=… why=…` for a frame), where `why` names the
-reason (`shadow:` reasons are those above). `BROWSER_STATS=1` counts the
-engines made for pages and frames, the times shadow trees were swapped in a
-kept engine, and each reason for falling back.
+reason (`shadow:` reasons are those above). It also writes `page sheets at=…
+why=… asks=… retired=… of=…` each time the page's sheets are taken in anew:
+`asks` is what the differing sheets ask (`CSS_SHEET_WIDE_*` and
+`CSS_SHEET_HAS_RULES`), and `retired` of the `of` kept styles were made old; a
+refusal is followed by the line of the new engine. `BROWSER_STATS=1` counts the
+engines made for pages and frames, the times the page's engine was kept
+through a change of its sheets (`style.page.sheets.kept.count`), the times
+shadow trees were swapped in a kept engine, and each reason for falling back.
 
 ## Sheets of @import rules in the CSSOM
 

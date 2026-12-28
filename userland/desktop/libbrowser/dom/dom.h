@@ -36,8 +36,15 @@ struct paint_list;
  */
 #define DOM_NODE_LINK_LOADED 0x0004U
 
-/* Made by a document's parser (not a fragment's) and, for a script, not given up by it: a style sheet it links blocks the parser's scripts, and insertion does not prepare such a script. */
+/*
+ * Made by a document's parser (not a fragment's) and, for a script, not given up by it: a style sheet it links blocks the
+ * parser's scripts, and insertion does not prepare such a script.  A link loses it when its rel, href or media changes, or
+ * when its media did not hold as the first script of a frame asked: the sheet it names from then on blocks none.
+ */
 #define DOM_NODE_PARSER_CREATED 0x0008U
+
+/* A script of a frame's parser waited for the sheet the element names, whose media held then: it waits on, whatever they do later. */
+#define DOM_NODE_SHEET_AWAITED 0x400000U
 
 /* A script moved the node into a template's contents, or took it out of them, whose inert document it stays of until it moves out again: a script element runs no more there. */
 #define DOM_NODE_TEMPLATE_INERT 0x0010U
@@ -1174,6 +1181,13 @@ struct dom_document {
 	/* Ordinary attribute commits lend snapshots until this hook roots them before allocating. */
 	int (*attribute_changed)(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 	/*
+	 * Asks the content security policy of a document whether an element's style attribute may give it declarations:
+	 * *admitted is 0 when it is refused.  NULL says the document is under no policy, which is the only flag there is.
+	 * The binding installs it once its window holds a policy.  It may make VM cells and queues what it tells of a
+	 * violation, but runs no script.
+	 */
+	int (*style_admitted)(struct dom_document *document, struct dom_element *element, const struct vm_string *text, int *admitted);
+	/*
 	 * Told of a slot whose assigned nodes changed (the DOM standard's signal a slot change); NULL: nobody.  It is
 	 * called in the middle of a change of the tree: it may not allocate a VM cell, collect, run a script or change a tree.
 	 */
@@ -1283,6 +1297,10 @@ struct dom_node *dom_fragment_create(struct dom_document *document);
 struct dom_node *dom_template_content_create(struct dom_element *host);
 struct dom_document *dom_template_owner(struct dom_document *document);
 void dom_document_hooks_follow(struct dom_document *document);
+
+/* The style attribute of an element the parser made is asked of the document's policy, and the declarations an element has are read. */
+int dom_element_style_made(struct dom_element *element);
+const struct vm_string *dom_element_style_text(const struct dom_element *element);
 struct dom_element *dom_fragment_host(const struct dom_node *node);
 
 /* The bits of a node's change (change.c): STYLE is the node's own style, SUBTREE its descendants' as well. */

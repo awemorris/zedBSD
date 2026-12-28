@@ -124,6 +124,7 @@ $(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpapers/Birch-Lake.png,userlan
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpapers/Lakeside.png,userland/desktop/wallpapers/Lakeside.png))
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpapers/Tokyo-Dawn.jpg,userland/desktop/wallpapers/Tokyo-Dawn.jpg))
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpapers/Tokyo-Morning.jpg,userland/desktop/wallpapers/Tokyo-Morning.jpg))
+$(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpapers/Tokyo-Night.jpg,userland/desktop/wallpapers/Tokyo-Night.jpg))
 KEILAND_LINUX_ALL += $(KEILAND_LINUX_WALLPAPERS)
 KEILAND_LINUX_INSTALL += $(addprefix share/keiland/wallpapers/,$(addsuffix .png,$(filter-out Dawn,$(KEILAND_LINUX_WALLPAPER_NAMES))))
 

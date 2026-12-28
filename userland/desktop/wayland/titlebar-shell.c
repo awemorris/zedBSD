@@ -73,6 +73,7 @@
 #include "key-ask.h"
 #include "data.h"
 #include "field-text.h"
+#include "compose-text.h"
 
 #include "userland/desktop/typed-log.h"
 
@@ -272,10 +273,10 @@ struct shell_strip {
  * with its cursor and the other end of its selection (byte offsets on
  * character boundaries).  box is where the field was last drawn (on the
  * output, box_known once it was), under which its suggestions drop down.
- * preedit is what the input method composes in it (BUG-177), drawn at the
- * cursor and not part of the text; empty for none.  preedit_caret is the
- * byte offset within it where the input method's cursor is, its length when
- * the input method gives no single cursor.  scroll is the byte
+ * preedit is what the input method composes in it, drawn at the cursor and
+ * not part of the text; empty for none.  preedit_range is where the input
+ * method's cursor or the segment being converted is in it
+ * (artwork/compose.h).  scroll is the byte
  * offset of the first character shown (on a character boundary): a text
  * wider than the field scrolls so that the cursor stays in sight (a long
  * URL).  given is the text the client gave it: while the field still has
@@ -297,7 +298,7 @@ struct shell_field {
 	int32_t box_width;
 	int32_t box_height;
 	char preedit[FIELD_PREEDIT_MAX + 1U];
-	size_t preedit_caret;
+	struct ka_compose_range preedit_range;
 	size_t scroll;
 	char given[KWL_TITLEBAR_TEXT_MAX + 1U];
 };
@@ -710,8 +711,9 @@ kwl_titlebar_button(
 		}
 	}
 
-	/* A press outside the field (on another control) ends its editing too. */
-	if (shell_titlebar.field.surface != NULL && (hit->kind != KIND_FIELD || hit->id != shell_titlebar.field.id))
+	/* A press outside the field (on another control, or on another window's field of the same ID) ends its editing too. */
+	if (shell_titlebar.field.surface != NULL &&
+	    (hit->kind != KIND_FIELD || hit->surface != shell_titlebar.field.surface || hit->id != shell_titlebar.field.id))
 		shell_field_done(server, KWL_TEXT_LEFT);
 
 	/* A press on a window's title bar is the person's press there: a program refused asks again after it (key-ask.c). */
@@ -1375,12 +1377,11 @@ kwl_titlebar_field_state(
 }
 
 /*
- * Applies what the input method made to the field with the keyboard
- * (BUG-177): the text around the cursor deleted (bytes before and after),
- * the committed text in place of the selection, and the preedit shown at
- * the cursor (NULL or empty for none) with its cursor (begin equal to end,
- * else the cursor is after it).  A change of the text goes to the
- * client as typing does.
+ * Applies what the input method made to the field with the keyboard: the
+ * text around the cursor deleted (bytes before and after), the committed
+ * text in place of the selection, and the preedit shown at the cursor (NULL
+ * or empty for none) with its cursor or segment (artwork/compose.h).  A
+ * change of the text goes to the client as typing does.
  */
 void
 kwl_titlebar_field_input(
@@ -1436,14 +1437,9 @@ kwl_titlebar_field_input(
 	if (preedit != NULL)
 		(void)snprintf(field->preedit, sizeof(field->preedit), "%s", preedit);
 
-	/* Its cursor, on a character boundary; a range or none puts it after the preedit. */
-	field->preedit_caret = strlen(field->preedit);
-	if (begin >= 0 &&
-	    begin == end &&
-	    (size_t)begin < field->preedit_caret)
-		field->preedit_caret = (size_t)begin;
-	while (field->preedit_caret > 0U && ((unsigned char)field->preedit[field->preedit_caret] & 0xc0U) == 0x80U)
-		field->preedit_caret--;
+	/* Its cursor or segment, fitted to what was kept (a character the room cut short goes). */
+	length = ka_compose_trim(field->preedit);
+	ka_compose_range_of(field->preedit, length, begin, end, &field->preedit_range);
 	server->dirty = 1;
 
 	/* Logged for the tests: the texts only when asked for, else their lengths. */
@@ -2645,7 +2641,9 @@ shell_draw_crumb_box(
  * Draws the field's text from x on a baseline within a width: the
  * selection's tint, the text and the cursor.  A text wider than the field
  * is drawn from its first character shown (shell_field_scroll), as many
- * whole characters as fit, so that the cursor stays in sight (ws074-p229).
+ * whole characters as fit, so that the cursor stays in sight.  Text being
+ * composed is drawn at the cursor on its ground (compose-text.c), between
+ * the text before it and the text after it.
  */
 static void
 shell_draw_field_text(
@@ -2657,6 +2655,7 @@ shell_draw_field_text(
 	const float *ink,
 	float fade)
 {
+	struct kwl_compose_place place;
 	struct shell_field *field;
 	size_t used;
 	size_t preedit_length;
@@ -2665,7 +2664,6 @@ shell_draw_field_text(
 	size_t at;
 	size_t next;
 	int32_t preedit_width;
-	int32_t caret_width;
 	int32_t shown_width;
 	int32_t character_width;
 	float colour[4];
@@ -2674,6 +2672,7 @@ shell_draw_field_text(
 	int32_t start_x;
 	int32_t end_x;
 	int32_t cursor_x;
+	int32_t after_x;
 	unsigned kept;
 
 	/* The input method's preedit, and the first character shown: the text to the cursor and the preedit fit. */
@@ -2725,11 +2724,29 @@ shell_draw_field_text(
 		kwl_accent_done(server, kept);
 	}
 
-	/* The text shown up to the cursor, with the preedit at the cursor (BUG-177). */
+	/* The text shown up to the cursor. */
 	shown_length = field->cursor - first;
 	memcpy(shell_field_line, field->text + first, shown_length);
-	memcpy(shell_field_line + shown_length, field->preedit, preedit_length);
-	shown_length += preedit_length;
+	shell_colour(colour, ink, fade);
+
+	/* While text is composed: the text before the cursor, then the composed text at the cursor, and the line then holds what follows. */
+	if (preedit_length != 0U) {
+		shell_field_line[shown_length] = '\0';
+		if (shown_length + 1U > used)
+			used = shown_length + 1U;
+		if (shown_length != 0U)
+			glass_draw_text(server, command, SIZE_BAR, x, baseline, shell_field_line, width, colour);
+		place.size = SIZE_BAR;
+		place.x = x + cursor_x;
+		place.baseline = baseline;
+		place.room = width - cursor_x;
+		place.ground_above = 14;
+		place.ground_height = 18;
+		place.caret_above = 13;
+		place.caret_height = 16;
+		(void)kwl_compose_text_draw(server, command, &place, field->preedit, &field->preedit_range, colour);
+		shown_length = 0U;
+	}
 	shown_width = cursor_x + preedit_width;
 
 	/* The characters after the cursor, as many as fit whole (no dots: the cursor may be at the field's end). */
@@ -2746,28 +2763,21 @@ shell_draw_field_text(
 		at = next;
 	}
 
-	/* The text, the preedit underlined; the cursor after it. */
+	/* The whole line (or, while text is composed, what follows it from the composed text's right end). */
 	shell_field_line[shown_length] = '\0';
 	if (shown_length + 1U > used)
 		used = shown_length + 1U;
-	shell_colour(colour, ink, fade);
-	glass_draw_text(server, command, SIZE_BAR, x, baseline, shell_field_line, width, colour);
-	if (preedit_length != 0U && cursor_x <= width)
-		glass_draw_solid(server, command, (float)(x + cursor_x), (float)(baseline + 2), (float)preedit_width, 1.0f, 0.0f, colour);
-
-	/* The cursor, within the preedit where the input method has it. */
-	caret_width = preedit_width;
-	if (field->preedit_caret < preedit_length) {
-		memcpy(shell_field_line, field->preedit, field->preedit_caret);
-		shell_field_line[field->preedit_caret] = '\0';
-		caret_width = glass_text_width(server, SIZE_BAR, shell_field_line);
-	}
+	after_x = 0;
+	if (preedit_length != 0U)
+		after_x = cursor_x + preedit_width;
+	if (preedit_length == 0U || shown_length != 0U)
+		glass_draw_text(server, command, SIZE_BAR, x + after_x, baseline, shell_field_line, width - after_x, colour);
 
 	/* The line drawn holds the text: it does not stay. */
 	shell_wipe(shell_field_line, used);
 
-	cursor_x += caret_width;
-	if (cursor_x <= width)
+	/* The field's cursor (while text is composed, the input method's was drawn with it). */
+	if (preedit_length == 0U && cursor_x <= width)
 		glass_draw_solid(server, command, (float)(x + cursor_x), (float)(baseline - 13), 1.5f, 16.0f, 0.0f, colour);
 }
 

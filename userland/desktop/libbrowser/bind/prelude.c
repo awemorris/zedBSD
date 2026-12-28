@@ -5243,7 +5243,7 @@ prelude_take_navigation(
 	return 0;
 }
 
-/* setStorageHook(function): the function that fires a storage event at this window; it is called as a task with whether the area is the local one, the key, the old and the new value and the URL of the document that made the change. */
+/* setStorageHook(function): the function that fires a storage event at this window; it is called as a task with whether the area is the local one (null: a message for the broadcast channels of the name the key is, the old value), the key, the old and the new value and the URL of the document that made the change. */
 static int
 prelude_set_storage_hook(
 	struct vm_realm *realm,
@@ -8308,6 +8308,7 @@ bind_window_fullscreen_left(
 /*
  * Tells the prelude about the animations of the elements after a layout: op 0 starts a round, 1 names an element that has an
  * animation (its name, and its delay, duration and iteration count in milliseconds and times), 2 ends the round (the elements not named stop),
+ * 6 starts the animations the round named anew (after the layout's transitions, whose events come first),
  * 3 says that a transition runs (the prelude asks for frames, and notes the elements' changes at each of them, until none does), 5 that
  * only animations that turn run (the prelude asks for a frame at each of their steps, as animationTick says), and 4 names
  * an element as 1 does after it went out of the document and came back (an animation it ran is cancelled, and it starts anew).  8 added

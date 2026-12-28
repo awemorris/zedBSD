@@ -18,6 +18,7 @@
 #include "toplevel.h"
 #include "keymap.h"
 #include "ime.h"
+#include "input-mode.h"
 #include "data.h"
 #include "titlebar.h"
 #include "rdp-headless.h"
@@ -1574,6 +1575,9 @@ event_loop(
 
 		/* The input method is looked after: started again, passed by when it does not answer (input-method.c). */
 		kwl_ime_tick(server, now);
+
+		/* The mode each text input is told, after the input method has followed (input-mode.c). */
+		kwl_input_mode_tick(server);
 		server->perf.tick_cycles += kwl_cycles() - part;
 
 		/* Count exactly the poll entries the presently live client and device set needs. */

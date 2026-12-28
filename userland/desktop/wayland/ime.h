@@ -29,6 +29,11 @@
 /* The longest text one message carries (the protocols' 4000 bytes), with its NUL. */
 #define KWL_IME_TEXT_MAX	4001U
 
+/* What the keys type in a text input (kl_input_mode_v1.mode, input-mode.c). */
+#define KWL_IME_MODE_DIRECT	0U
+#define KWL_IME_MODE_KANA	1U
+#define KWL_IME_MODE_COMPOSE	2U
+
 /*
  * Where the press of a key went, so that its release goes there too.
  */
@@ -109,6 +114,13 @@ struct kwl_ime_app {
  * its language.  An application's entry goes when its last connection
  * ends.
  *
+ * A language asked for (a select) is the one chosen until the input method
+ * answers: asked names the last one asked for while answers are awaited and
+ * asked_count counts them (the input method answers each select with one
+ * language), so that what is remembered and what the applications are told
+ * follow the choice, not the answer still to come.  field_mode is the mode
+ * of the compositor's own field, kept for its drawing.
+ *
  * The language's chip in the bars: indicator_shown while it shows,
  * indicator_x where it was last drawn in the system bar (logged when it
  * moves), and indicators where it was drawn on each output's bar (the
@@ -136,6 +148,9 @@ struct kwl_ime {
 	struct kwl_object *status;
 	struct kwl_object *popups[4];
 	char language[16];
+	char asked[16];
+	unsigned asked_count;
+	uint32_t field_mode;
 	char label[16];
 	/*
 	 * The last language chosen that composes (not direct input), which
@@ -187,6 +202,7 @@ struct kwl_ime {
 int kwl_text_input_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 void kwl_text_input_object_gone(struct kwl_object *object);
 void kwl_text_input_focus(struct kwl_server *server, struct kwl_object *previous);
+struct kwl_text_input *kwl_text_input_of(struct kwl_object *object);
 struct kwl_text_input *kwl_text_input_current(struct kwl_server *server);
 uint32_t kwl_text_input_purpose(struct kwl_server *server);
 int kwl_text_input_secret(struct kwl_server *server);
@@ -223,5 +239,7 @@ int kwl_ime_panel_label(struct kwl_server *server, char *label, size_t size);
 void kwl_ime_panel_next(struct kwl_server *server);
 int kwl_ime_choose(struct kwl_server *server, int on);
 int kwl_ime_on(struct kwl_server *server);
+uint32_t kwl_ime_mode(struct kwl_server *server, const struct kwl_text_input *input);
+void kwl_ime_field_mode_tick(struct kwl_server *server);
 
 #endif

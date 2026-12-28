@@ -596,6 +596,7 @@ static void list_control_text(struct list_walk *walk, const struct layout_box *b
 static int list_control_shown(const struct layout_box *box, struct dom_element *element, const struct dom_control *control, struct layout_shown *shown, uint32_t *color, int *hinted);
 static const struct css_style *list_placeholder_style(const struct layout_box *box);
 static uint32_t list_placeholder_color(const struct layout_box *box);
+static uint32_t list_control_color(const struct css_style *style);
 static int list_caret_offset(const struct layout_units_line *line, struct dom_element *element, struct dom_control *control, const struct layout_shown *shown, layout_unit *offset);
 static void list_textarea(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
 static int list_textarea_placeholder(struct dom_element *element, struct wb_units *shown);
@@ -8920,7 +8921,7 @@ list_control_text(
 
 	/* The text shown, and its color. */
 	layout_shown_init(&shown);
-	color = box->style->color;
+	color = list_control_color(box->style);
 	error = list_control_shown(box, element, control, &shown, &color, &hinted);
 
 	/* A placeholder is set in its own style's font and alignment, on the field's line. */
@@ -9173,6 +9174,19 @@ list_placeholder_color(
 	return color;
 }
 
+/* Finds the color a control's own text is filled with: its fill color when one is set, else its color (its caret and its arrow keep the color). */
+static uint32_t
+list_control_color(
+	const struct css_style *style)
+{
+	/* A fill color takes the color's place. */
+	if (style->text_fill_set)
+		return style->text_fill_color;
+
+	/* Succeeded: the text is of the control's color. */
+	return style->color;
+}
+
 /*
  * Measures where a field's caret is from its line's left, by the order its
  * runs show in; 0 while the field is empty.
@@ -9285,7 +9299,7 @@ list_textarea(
 
 	/* An empty textarea shows its placeholder, the caret staying at the start. */
 	tree = walk->source != NULL ? walk->source : walk->tree;
-	color = box->style->color;
+	color = list_control_color(box->style);
 	shown_style = box->style;
 	shown_font = *font;
 	row_line = line;
@@ -9388,7 +9402,7 @@ list_textarea(
 		/* The line's text, with what of the composed text is on it underlined. */
 		list_units_line(walk, &ordered, color, left, y + row_ascent);
 		if (composing)
-			list_preedit_underline(walk, &ordered, control, &shown, left, y + row_ascent, box->style->color);
+			list_preedit_underline(walk, &ordered, control, &shown, left, y + row_ascent, color);
 		layout_units_line_end(&ordered);
 
 		/* The next line below it. */
@@ -9518,7 +9532,7 @@ list_select(
 	if (error != 0) {
 		walk->error = error;
 	} else {
-		list_units_line(walk, &ordered, box->style->color, inner.x, top + ascent);
+		list_units_line(walk, &ordered, list_control_color(box->style), inner.x, top + ascent);
 		layout_units_line_end(&ordered);
 	}
 	list_unclip(walk);
@@ -9607,7 +9621,7 @@ list_list_box(
 		width = inner.width - entry->x - entry->inset;
 		if (width < 0)
 			width = 0;
-		color = box->style->color;
+		color = list_control_color(box->style);
 		if (entry->group) {
 			error = dom_optgroup_label((struct dom_element *)row, &label);
 		} else {
@@ -9857,7 +9871,7 @@ list_text_run(
 		glyphs[count].code_point = shaped.code_point;
 		glyphs[count].x = pen;
 		count++;
-		pen += (layout_unit)glyph.advance_units;
+		pen = layout_pen_advance(pen, (layout_unit)glyph.advance_units);
 		if (ends != NULL)
 			ends[count - 1U] = pen;
 		if (glyph.colored)

@@ -126,6 +126,9 @@ struct html_parser {
 	/* Whether a template with shadowrootmode becomes a shadow root. */
 	int shadow_roots;
 
+	/* Whether the input is markup the browser made itself, whose style attributes the document's policy is not asked about. */
+	int own_markup;
+
 	/* The flags of the standard: scripting, frameset-ok, foster parenting. */
 	int scripting;
 	int frameset_ok;

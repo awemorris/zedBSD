@@ -317,8 +317,39 @@ shell_render_overlay(
 	uint32_t width,
 	uint32_t height)
 {
+	/* A picture after none is a new card's, which no frame has shown yet. */
+	kl_mutex_lock(&render->lock);
+
+	if (pixels != NULL && render->overlay.width == 0U) {
+		render->card++;
+		render->card_us = 0U;
+	}
+
+	kl_mutex_unlock(&render->lock);
+
 	/* The card's picture. */
 	render_picture_give(render, &render->overlay, &render->overlay_changed, pixels, width, height);
+}
+
+/*
+ * Reports when the card given last was first in a frame the window showed,
+ * by the clock of libkeiland, or 0 when none with it was presented yet.
+ */
+uint64_t
+shell_render_card_us(
+	struct shell_render *render)
+{
+	uint64_t shown_us;
+
+	/* The drawing thread's word, or this one's (shell_render_presented). */
+	kl_mutex_lock(&render->lock);
+
+	shown_us = render->card_us;
+
+	kl_mutex_unlock(&render->lock);
+
+	/* Succeeded: since when it shows. */
+	return shown_us;
 }
 
 /*
@@ -559,6 +590,7 @@ shell_render_presented(
 {
 	uint64_t now;
 	uint64_t waited;
+	unsigned long card;
 
 	/* When the frame was presented. */
 	now = kl_clock_us();
@@ -582,6 +614,17 @@ shell_render_presented(
 
 	/* The next frame the view commits starts a wait of its own. */
 	render->wake_us = 0U;
+
+	/* The card this frame shows: the GPU's images may take no copy of one, and the CPU's frame is the one the window took. */
+	card = 0U;
+	if (render->present == NULL)
+		card = render->frames[render->front].card;
+	else if (render->present->copy)
+		card = render->drawn_card;
+
+	/* The first frame of the card given last says since when it shows. */
+	if (card != 0U && card == render->card && render->card_us == 0U)
+		render->card_us = now;
 
 	kl_mutex_unlock(&render->lock);
 }
@@ -1011,9 +1054,10 @@ render_cpu(
 		return 1;
 	}
 
-	/* The scroll the frame was drawn at, and when, for the FRAME line. */
+	/* The scroll the frame was drawn at, and when, for the FRAME line; and the card copied over it below. */
 	frame->drawn = browser_view_drawn_scroll_y(render->view);
 	frame->drawn_us = kl_clock_us();
+	frame->card = render->drawn_card;
 
 	/* The video's layers this frame drew, which the window's thread places as it shows the frame. */
 	if (render->video != NULL) {
@@ -1186,6 +1230,9 @@ render_take_overlay(
 	kl_mutex_lock(&render->lock);
 
 	render_picture_take(&render->drawn_overlay, &render->overlay, &render->overlay_changed);
+	render->drawn_card = 0U;
+	if (render->drawn_overlay.width != 0U)
+		render->drawn_card = render->card;
 	render_picture_take(&render->drawn_strip, &render->strip, &render->strip_changed);
 
 	kl_mutex_unlock(&render->lock);

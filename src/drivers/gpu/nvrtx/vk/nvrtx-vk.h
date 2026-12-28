@@ -88,6 +88,13 @@ struct nvrtx_vk_session {
 	 */
 	struct video_pool *video_open_pool;
 	uint32_t video_open_query;
+	/*
+	 * The blob the running frame's replies go to (the node's record, NULL
+	 * for none) and whether it was destroyed since: the frame then gives it
+	 * back.  Both under the node's lock.
+	 */
+	void *reply_blob;
+	bool reply_gone;
 };
 
 /*
@@ -152,6 +159,13 @@ bool nvrtx_vk_memory_system(struct nvrtx_vk_session *session, uint64_t identity)
  * replies into them.
  */
 int nvrtx_vk_blob(void *owner, uint32_t resource_id, uint8_t **cpu, uint64_t *bytes);
+
+/*
+ * Keeps a blob of the owner's as the one the running frame's replies go
+ * to, in place of the one kept before; 0 keeps none.  Provided by the node;
+ * the caller holds the node's lock.
+ */
+int nvrtx_vk_blob_keep(void *owner, uint32_t resource_id);
 
 /* The owner's GPU: its PCI product, and the bytes of VRAM the CPU's window gives the executor's memory. */
 uint32_t nvrtx_vk_device_id(void *owner);
@@ -281,7 +295,9 @@ void nvrtx_vk_gpu_drawn(void *owner, uint32_t draws, uint32_t quads);
  * out with; nvrtx_vk_video_decode() runs a decoder push buffer of bytes
  * at va (in the executor's memory) and waits for it, returning ETIMEDOUT
  * when the decoder did not finish (it may still write what the push buffer
- * names) and EIO when it is not there or the session's runs are lost.
+ * names), EIO when it is not there or the session's runs are lost, and
+ * ENODEV for a session with an address space of its own, which decodes no
+ * video.
  * nvrtx_vk_video_hevc_dxva() tells whether the boot asked the decoder to
  * parse an H.265 slice header's reference sets itself, and
  * nvrtx_vk_video_hevc_trace() whether it asked for the log of what the

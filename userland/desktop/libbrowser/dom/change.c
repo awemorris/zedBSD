@@ -496,6 +496,11 @@ change_record(
 		}
 	}
 
+	/* A link in the document whose rel, href or media changed names its sheet anew, no more as the parser's: no script waits for that sheet. */
+	if (kind == DOM_CHANGE_ATTRIBUTE && attribute != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_LINK) &&
+	    (change_name_is(attribute, "rel") || change_name_is(attribute, "href") || change_name_is(attribute, "media")))
+		node->flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
+
 	/* The document's referrer policy follows its HTML meta elements in the same way. */
 	if (kind == DOM_CHANGE_CHILDREN) {
 		if (child == NULL || change_has_tag(child, DOM_TAG_META, 0U))

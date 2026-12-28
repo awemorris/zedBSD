@@ -365,6 +365,7 @@ static const char *const stats_names[] = {
 	"style.frame.engines.released.count",
 	"style.frame.sheets.parsed.count",
 	"style.page.engines.count",
+	"style.page.sheets.kept.count",
 	"style.shadow.swaps.count",
 	"style.shadow.fallback.keyframes.count",
 	"style.shadow.fallback.font-face.count",

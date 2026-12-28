@@ -229,6 +229,7 @@ static int frame_load_activate(struct frame_load *load);
 static int frame_load_parse(struct frame_load *load, struct dom_document **document, struct page_document_choice *choice);
 static int frame_load_metadata(struct frame_load *load, struct dom_document *document, const struct page_document_choice *choice);
 static int frame_load_html(struct bind_window *window, const struct wb_buffer *body, const char *content_type, size_t content_type_length, int parent, const struct page_document_choice *choice);
+static int frame_load_picture(struct frame_load *load, struct bind_window *window, const struct page_document_choice *choice);
 static int frame_load_inline(void *context, struct dom_element *script, uint32_t line, uint32_t column);
 static int frame_load_script_empty(const struct dom_element *script, const struct vm_string *source);
 static int frame_load_events(struct bind_window *window);
@@ -3769,7 +3770,10 @@ frame_load_activate(
 				content_type = "text/html;charset=utf-8";
 				content_type_length = strlen(content_type);
 			}
-			error = frame_load_html(window, &load->response.body, content_type, content_type_length, parent_encoding, choice.shown ? &choice : NULL);
+			if (choice.kind == PAGE_DOCUMENT_IMAGE)
+				error = frame_load_picture(load, window, &choice);
+			else
+				error = frame_load_html(window, &load->response.body, content_type, content_type_length, parent_encoding, choice.shown ? &choice : NULL);
 		} else {
 			error = page_xml_scripts_run(window, window->document, frame_load_inline, window);
 		}
@@ -4201,10 +4205,12 @@ frame_load_parse(
 				return ENOTSUP;
 			}
 
-			/* A picture, a sound or a video is not text to write out: no document here shows one. */
-			if (choice->kind == PAGE_DOCUMENT_IMAGE || choice->kind == PAGE_DOCUMENT_MEDIA)
+			/* A sound or a video is not text to write out: no document here shows one, nor a picture without a byte. */
+			if (choice->kind == PAGE_DOCUMENT_MEDIA || (choice->kind == PAGE_DOCUMENT_IMAGE && load->response.body.length == 0))
 				return ENOTSUP;
-			content = choice->kind == PAGE_DOCUMENT_TEXT ? DOM_CONTENT_HTML : choice->content;
+			content = choice->content;
+			if (choice->kind == PAGE_DOCUMENT_TEXT || choice->kind == PAGE_DOCUMENT_IMAGE)
+				content = DOM_CONTENT_HTML;
 		}
 	}
 
@@ -4405,8 +4411,13 @@ frame_load_html(
 	window->document_parser = parser;
 	html_parser_transfer_ownership(parser);
 	html_parser_set_script_hook(parser, frame_load_inline, window);
-	html_parser_set_image_hook(parser, page_image_parsed, window->host.context);
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, window);
+
+	/* The element made around a picture is given the bytes that came, not a fetch, and its markup keeps its own style. */
+	if (choice == NULL || choice->kind != PAGE_DOCUMENT_IMAGE)
+		html_parser_set_image_hook(parser, page_image_parsed, window->host.context);
+	else
+		html_parser_set_own_markup(parser);
 	window->document_parser_depth++;
 	active = 1;
 	if (text_document) {
@@ -4451,6 +4462,64 @@ release_parser:
 		return error;
 
 	/* Succeeded: the real HTML parser has reached EOF in the actual child realm. */
+	return 0;
+}
+
+/*
+ * Makes a frame's document of a picture: the markup made around it, whose <img> is given the bytes that came, so that
+ * nothing is fetched again.  No script runs in it, and as a page of its own it is not quirks, without a DOCTYPE.
+ */
+static int
+frame_load_picture(
+	struct frame_load *load,
+	struct bind_window *window,
+	const struct page_document_choice *choice)
+{
+	static const char declared[] = "text/html;charset=utf-8";
+	struct wb_buffer markup;
+	struct dom_node *image;
+	const char *url;
+	int width;
+	int height;
+	int shown;
+	int ready;
+	int waiting;
+	int error;
+
+	/* A size in the header says it can be shown. */
+	width = 0;
+	height = 0;
+	shown = 0;
+	error = img_probe(load->response.body.data, load->response.body.length, &width, &height);
+	if (error == 0 && width > 0 && height > 0)
+		shown = 1;
+
+	/* The markup around its URL, read as a document's text is. */
+	url = wb_buffer_string(&load->response.url);
+	wb_buffer_init(&markup);
+	error = page_media_markup(url, choice, 1, 0, shown, width, height, &markup);
+	if (error == 0)
+		error = frame_load_html(window, &markup, declared, sizeof(declared) - 1U, WB_ENCODING_NONE, choice);
+	wb_buffer_release(&markup);
+	if (error != 0)
+		return error;
+	window->document->quirks = DOM_NO_QUIRKS;
+
+	/* The element is the last of the markup, unless a line of text says that the picture cannot be shown. */
+	image = &window->document->node;
+	while (image->last_child != NULL)
+		image = image->last_child;
+	if (!dom_element_is(image, DOM_NS_HTML, DOM_TAG_IMG))
+		return 0;
+
+	/* It takes the bytes that came, and is watched for its load event. */
+	error = page_images_object_adopt(load->page, (struct dom_element *)image, url, &load->response, &ready, &waiting);
+	if (error == 0)
+		error = page_image_host(load->page, (struct dom_element *)image, 0, NULL);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the document shows the picture, or will once it is decoded. */
 	return 0;
 }
 

@@ -285,6 +285,7 @@ h264sw_mb_reset(
 	mb->qp = 0;
 	mb->chroma_pred_mode = 0;
 	mb->direct = 0;
+	mb->uniform = 0;
 	mb->coded_flags = 0;
 	mb->nonzero = 0;
 

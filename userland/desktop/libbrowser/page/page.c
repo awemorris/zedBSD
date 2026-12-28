@@ -78,14 +78,17 @@
 
 /*
  * The markup of the document made around a picture or a media, before the title's text, after it, and around the
- * element: it stands in the middle of the window, made no larger than it, on a dark ground.  Its style is inline: were
- * style-src to govern inline styles here, this markup (as a text document's <pre style>) would be left out of it.
+ * element: it stands in the middle of the window, made no larger than it, on a dark ground (a frame's picture is at the
+ * frame's corner in its own size, on what is behind the frame).  Its style is inline, and being the browser's own markup
+ * it is not asked of the page's style-src (as a text document's <pre style> is not).
  */
 static const char page_media_head[] = "<head><meta name=\"viewport\" content=\"width=device-width\"><title>";
 static const char page_media_body[] = "</title></head><body style=\"margin:0;height:100vh;background:#0e0e0e;color:#ccc;"
     "display:grid;place-content:center;justify-items:center\">";
+static const char page_media_frame_body[] = "</title></head><body style=\"margin:0px;height:100%\">";
 static const char page_media_image_open[] = "<img src=\"";
 static const char page_media_image_close[] = "\" style=\"max-width:100vw;max-height:100vh\">";
+static const char page_media_frame_image_close[] = "\" style=\"display:block\">";
 static const char page_media_video_open[] = "<video controls autoplay src=\"";
 static const char page_media_video_close[] = "\" style=\"max-width:100vw;max-height:100vh\"></video>"
     "<p hidden>This file cannot be played: ";
@@ -230,6 +233,8 @@ static void page_pdf_timed(uint64_t began);
 static void page_pdf_look(void *argument);
 static int page_local_pdf(const char *name, int url, const unsigned char *bytes, size_t length);
 static int page_gather_styles(struct page *page, const char *why);
+static const char *page_styles_again(struct page *page, unsigned *asks);
+static int page_sheets_anew(void);
 static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
 static void page_viewport_engine(struct page *page);
@@ -354,7 +359,6 @@ static int page_parse_html(struct page *page, const unsigned char *bytes, size_t
 static int page_parse_media(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_media_url(const struct page *page, struct wb_buffer *url);
 static int page_media_name(const char *url, struct wb_buffer *name);
-static int page_media_markup(const char *url, const struct page_document_choice *choice, int player, int shown, int width, int height, struct wb_buffer *markup);
 static int page_markup_escape(struct wb_buffer *markup, const unsigned char *text, size_t length);
 static int page_given_keep(struct page *page, const char *location, const unsigned char *bytes, size_t length);
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *pieces);
@@ -1040,6 +1044,9 @@ page_load_pdf(
 	error = page_note_location(page, location);
 	if (error != 0)
 		return error;
+
+	/* The viewer's styles are the browser's own, so no policy is asked about them. */
+	page->document->style_admitted = NULL;
 	error = pdf_view_attach(page->window, page->document, body, location, &page->pdfs, page, page_pdf_wake, page);
 	page->origin = *bind_window_origin(page->window);
 	if (error != 0)
@@ -1329,6 +1336,7 @@ page_parse_media(
 	int local;
 	int player;
 	int keep;
+	int framed;
 	int pieces;
 	int error;
 
@@ -1359,13 +1367,18 @@ page_parse_media(
 	if (player && !local)
 		keep = 1;
 
+	/* A picture is laid out otherwise in a frame, whose page has the documents around it above. */
+	framed = 0;
+	if (!media && page->embedder_origins.length != 0)
+		framed = 1;
+
 	/* The markup around the URL the document is at. */
 	wb_buffer_init(&url);
 	wb_buffer_init(&location);
 	wb_buffer_init(&markup);
 	error = page_media_url(page, &url);
 	if (error == 0)
-		error = page_media_markup(wb_buffer_string(&url), choice, player, shown, width, height, &markup);
+		error = page_media_markup(wb_buffer_string(&url), choice, framed, player, shown, width, height, &markup);
 
 	/* The location the element will ask for, resolved as it resolves its source, and the bytes it is to have, before the parser reaches it. */
 	if (error == 0)
@@ -1376,9 +1389,10 @@ page_parse_media(
 	wb_buffer_release(&url);
 	wb_buffer_release(&location);
 
-	/* Reads the markup, as HTML in UTF-8. */
+	/* Reads the markup, as HTML in UTF-8, whose inline styles the page's policy is not asked about. */
 	if (error == 0) {
 		page_document_choose(declared, sizeof(declared) - 1U, 0, markup.data, markup.length, &markup_choice);
+		markup_choice.own_markup = 1;
 		error = page_parse_start(page, markup.data, markup.length, &markup_choice, &pieces);
 	}
 	if (error == 0)
@@ -1467,13 +1481,14 @@ page_media_name(
 }
 
 /*
- * Writes the markup of the document made around a picture or a media.  The URL, the name and the type are the only text
- * from outside that goes into it, and each is escaped.
+ * Writes the markup of the document made around a picture or a media; framed tells a frame's picture.  The URL, the name
+ * and the type are the only text from outside that goes into it, and each is escaped.
  */
-static int
+int
 page_media_markup(
 	const char *url,
 	const struct page_document_choice *choice,
+	int framed,
 	int player,
 	int shown,
 	int width,
@@ -1482,8 +1497,18 @@ page_media_markup(
 {
 	struct wb_buffer name;
 	char size[64];
+	const char *body;
+	const char *close;
 	const char *space;
 	int error;
+
+	/* How the element stands in the window, or in the frame. */
+	body = page_media_body;
+	close = page_media_image_close;
+	if (framed) {
+		body = page_media_frame_body;
+		close = page_media_frame_image_close;
+	}
 
 	/* The name the title and the message give. */
 	wb_buffer_init(&name);
@@ -1502,7 +1527,7 @@ page_media_markup(
 		error = wb_buffer_append_string(markup, size);
 	}
 	if (error == 0)
-		error = wb_buffer_append_string(markup, page_media_body);
+		error = wb_buffer_append_string(markup, body);
 
 	/* The element, or without one the start of the line that says so. */
 	if (error == 0 && player) {
@@ -1516,7 +1541,7 @@ page_media_markup(
 		if (error == 0)
 			error = page_markup_escape(markup, (const unsigned char *)url, strlen(url));
 		if (error == 0)
-			error = wb_buffer_append_string(markup, page_media_image_close);
+			error = wb_buffer_append_string(markup, close);
 	} else if (error == 0 && choice->kind == PAGE_DOCUMENT_MEDIA) {
 		error = wb_buffer_append_string(markup, "<p>This file cannot be played: ");
 	} else if (error == 0) {
@@ -1670,6 +1695,10 @@ page_parse_start(
 	html_parser_set_image_hook(parser, page_image_parsed, page);
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, page->window);
 	page->parser = parser;
+
+	/* The markup the browser made around a picture or a media keeps its own style. */
+	if (choice->own_markup)
+		html_parser_set_own_markup(parser);
 
 	/* No tag is read in a response that is not markup. */
 	error = page_parse_text(page, choice);
@@ -2521,7 +2550,13 @@ page_xml_scripts_run(
 	int source;
 	int connected;
 	int inert;
+	int governed;
 	int error;
+
+	/* The XML parser asked no policy: the style attributes of the tree are asked first, scripts or none. */
+	error = bind_csp_styles_made(&document->node);
+	if (error != 0)
+		return error;
 
 	/* Snapshot collection uses only native allocation while the active Document owns its tree. */
 	wb_vector_init(&scripts, sizeof(struct dom_node *));
@@ -2640,9 +2675,19 @@ page_xml_scripts_run(
 				if (((*entry)->flags & DOM_NODE_META_PENDING) == 0U)
 					continue;
 				(*entry)->flags &= ~(uint32_t)DOM_NODE_META_PENDING;
+				governed = 0;
+				if (document->style_admitted != NULL)
+					governed = 1;
 				error = bind_csp_meta(window, (struct dom_element *)*entry);
 				if (error != 0)
 					break;
+
+				/* The first policy a meta brings governs the elements after it, whose styles the parser did not ask about. */
+				if (!governed && document->style_admitted != NULL) {
+					error = bind_csp_styles_made(*entry);
+					if (error != 0)
+						break;
+				}
 				continue;
 			}
 
@@ -7374,6 +7419,9 @@ page_animations_sync(
 		}
 	}
 
+	/* The animations that begin start after the transitions that do: of the events of one time, a transition's come before an animation's. */
+	bind_animation_sync(scope->window, 6, NULL, NULL, 0.0, 0.0, 0.0);
+
 	/* No box (nor element of display: contents) has an animation or a transition: a tree whose boxes only take new painted values has none to tell either. */
 	*scope->none = !found;
 
@@ -9105,8 +9153,10 @@ page_update_styles(
 	struct page *page)
 {
 	const char *why;
+	unsigned asks;
 	int synced;
 	int pending;
+	int sheets_changed;
 	int error;
 
 	/* What left the page loses the states of the user's doings before anything reads them, and the focus's follow what moved. */
@@ -9120,7 +9170,7 @@ page_update_styles(
 
 	/*
 	 * An engine or a table of transitions that made much of a nearly full table of kept calculations is made again: the
-	 * entries only its old styles hold go with it (not while sheets are on their way, which make the engine again anyway).
+	 * entries only its old styles hold go with it (not while sheets are on their way: it is done once they are in).
 	 * The transitions hold again only what their values have now, and the engine, whose styles hold their mixes too, is
 	 * made again with them.
 	 */
@@ -9146,12 +9196,26 @@ page_update_styles(
 	    page->styled_visits == page->visits_generation && pending)
 		return 0;
 
-	/* The shadow trees whose sets of sheets changed: theirs alone are taken out of the engine and put in anew. */
+	/* Whether a sheet arrived, or else whether the document's own set of sheets may have changed. */
+	sheets_changed = 1;
+	if (page->styled_sheets == page->sheets_generation)
+		sheets_changed = dom_change_needs_every_sheet(page->document);
+
+	/*
+	 * A kept engine is brought up to the sheets as they are now; when only shadow trees' sets of sheets changed, theirs
+	 * alone are taken out of the engine and put in anew.
+	 */
 	synced = 0;
+	asks = 0U;
 	why = page_styles_refusal(page);
-	if (why == NULL && page->document->change_shadow_sheets != 0U) {
+	if (why == NULL && sheets_changed) {
+		why = page_styles_again(page, &asks);
+		if (why == NULL)
+			synced = 1;
+	} else if (why == NULL && page->document->change_shadow_sheets != 0U) {
 		page_sheets_sync(page, &why);
-		synced = why == NULL;
+		if (why == NULL)
+			synced = 1;
 	}
 
 	/* A new engine with the sheets as they are now. */
@@ -9171,6 +9235,13 @@ page_update_styles(
 	/* The kept styles the changes reach go, and any meta color-scheme change is applied to the engine. */
 	page_update_color_scheme(page);
 	css_engine_take_changes(page->css, page->document);
+
+	/*
+	 * An @keyframes that came or went starts and ends animations of styles that come out the same (a pseudo-element's
+	 * among them), which only a layout finds.
+	 */
+	if ((asks & CSS_SHEET_WIDE_KEYFRAMES) != 0U)
+		dom_changes_mark_layout(&page->document->node);
 	page->styled_generation = page_generation(page);
 	if (!synced)
 		return 0;
@@ -9184,10 +9255,136 @@ page_update_styles(
 }
 
 /*
+ * Brings the page's engine up to the document's sheets as they are now: the
+ * author's sheets are taken out and added again, and the kept styles the
+ * differing sheets may reach are made old.  Returns NULL when the engine was
+ * brought up, or why a new engine is to be made instead ("late" for a sheet
+ * that arrived, "sheets" for the document's own set).  *asks gets what the
+ * differing sheets ask (CSS_SHEET_WIDE_*, CSS_SHEET_HAS_RULES).
+ */
+static const char *
+page_styles_again(
+	struct page *page,
+	unsigned *asks)
+{
+	const char *why;
+	struct bind_style_trees now;
+	struct css_ahead_memo empty;
+	int64_t started;
+	size_t fonts;
+	size_t retired;
+	size_t styles;
+	unsigned refused;
+	int anew;
+	int watching;
+	int same;
+	int error;
+
+	/* Why the engine would be made again. */
+	why = "sheets";
+	if (page->styled_sheets != page->sheets_generation)
+		why = "late";
+
+	/* BROWSER_SHEETS=anew asks for a new engine at every change. */
+	anew = page_sheets_anew();
+	if (anew)
+		return why;
+
+	/* An engine not known to have just the noted trees' sheets is made again. */
+	if (page->style_trees_stale)
+		return why;
+
+	/* Takes the author's sheets out; the engine is as it was when this fails. */
+	started = wb_stats_now_us();
+	error = css_engine_sheets_begin(page->css);
+	if (error != 0)
+		return why;
+
+	/* Adds them as they are now; the engine is not known to have the noted trees' sheets until all of it is done. */
+	page->style_trees_stale = 1;
+	memset(&now, 0, sizeof(now));
+	fonts = page->fonts.count;
+	error = page_sheets_add(page, &now);
+
+	/* Makes the kept styles the differing sheets may reach old (also after a failed add, which must be closed too). */
+	*asks = css_engine_sheets_end(page->css, &retired, &styles);
+	watching = wb_watch_on();
+	if (watching)
+		wb_watch_line("page sheets at=%lld why=%s asks=%x retired=%llu of=%llu", (long long)started, why, *asks, (unsigned long long)retired, (unsigned long long)styles);
+
+	/* A rule that registers a property, orders layers or names a place to try reaches further than the engine can take in. */
+	refused = *asks & (CSS_SHEET_WIDE_PROPERTY | CSS_SHEET_WIDE_LAYER | CSS_SHEET_WIDE_POSITION_TRY);
+
+	/*
+	 * The layout learns the time of the styles again when rules differ; a new engine must not take over what was learned
+	 * either, as the sheets that arrived count as styled from here on.
+	 */
+	if (error != 0 || refused != 0U || (*asks & CSS_SHEET_HAS_RULES) != 0U) {
+		memset(&empty, 0, sizeof(empty));
+		*css_engine_ahead_memo(page->css) = empty;
+	}
+
+	/* A new engine is made: the noted trees stay stale until it is. */
+	if (error != 0 || refused != 0U) {
+		bind_style_trees_release(&now);
+		return why;
+	}
+
+	/* The table it was brought up to takes the old one's place. */
+	bind_style_trees_release(&page->style_trees);
+	page->style_trees = now;
+	page->style_trees_stale = 0;
+
+	/* The boxes that use a face that came are laid out again. */
+	page_fonts_note_from(page, fonts);
+
+	/*
+	 * Styles gathered outside a layout ask for one (gathered), and the boxes of the last layout may still be taken over when
+	 * they could be before: the styles that differ are marked one by one.
+	 */
+	same = 0;
+	if (page->reuse_gathered == page->gathered)
+		same = 1;
+	page->gathered++;
+	if (same)
+		page->reuse_gathered = page->gathered;
+	wb_stats_add(WB_STAT_STYLE_PAGE_SHEETS_KEPT_COUNT, 1);
+
+	/* Succeeded: the engine has the sheets as they are now. */
+	return NULL;
+}
+
+/* Tells whether BROWSER_SHEETS=anew asks for a new engine at every change of the sheets (read once for the process). */
+static int
+page_sheets_anew(
+	void)
+{
+	static int anew = -1;
+	const char *value;
+	int differs;
+	int made;
+
+	/* Read once (a race writes the same value). */
+	made = portable_atomic_load(&anew, PORTABLE_RELAXED);
+	if (made >= 0)
+		return made;
+	made = 0;
+	value = getenv("BROWSER_SHEETS");
+	if (value != NULL) {
+		differs = strcmp(value, "anew");
+		if (differs == 0)
+			made = 1;
+	}
+	portable_atomic_store(&anew, made, PORTABLE_RELAXED);
+
+	/* Succeeded: what was asked. */
+	return made;
+}
+
+/*
  * Tells why the engine's kept styles cannot be used after the changes since
  * they were made, the ones the changes reach dropped (NULL when they can: the
- * cache is on, no sheet of the document may have changed, and the engine has
- * not kept too much).
+ * cache is on and the engine has not kept too much).
  */
 static const char *
 page_styles_refusal(
@@ -9204,14 +9401,6 @@ page_styles_refusal(
 	/* Other links are visited. */
 	if (page->styled_visits != page->visits_generation)
 		return "visits";
-
-	/* A fetched sheet arrived. */
-	if (page->styled_sheets != page->sheets_generation)
-		return "late";
-
-	/* The changes since: no sheet of the document may be new or gone (one that asks for every style retires them). */
-	if (dom_change_needs_every_sheet(page->document))
-		return "sheets";
 
 	/* An engine that kept a lot is made again (the values the engine keeps stay until it goes). */
 	if (css_engine_arena_bytes(page->css) > PAGE_STYLE_ARENA_MAX || css_engine_kept_styles(page->css) > PAGE_STYLE_KEPT_MAX)

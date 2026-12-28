@@ -2856,7 +2856,8 @@ form_compose_enter(
 	error = form_compose_fit(element, text, &fit, &start, &end, &found);
 	if (error == 0)
 		error = form_offer(page, element, &fit, &refused);
-	if (error != 0) {
+	goes = form_compose_goes(page, element);
+	if (error != 0 || !goes) {
 		wb_units_release(&fit);
 		return error;
 	}
