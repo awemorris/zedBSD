@@ -41,6 +41,13 @@
  * when the keyboard comes back to it, and starts an application seen for
  * the first time with the desktop's.  A window, field or caret that moves
  * within one application changes nothing.
+ *
+ * What the keys type in the text input served -- the characters themselves,
+ * kana, or another language that composes -- follows from the language
+ * (kwl_ime_mode), which the applications that ask are told (input-mode.c).
+ * A language asked for counts as chosen until the input method answers:
+ * keiland-ime answers every select with one language, also for an ID it
+ * does not know or the one it has already.
  */
 
 #include "ime.h"
@@ -216,6 +223,9 @@ static void ime_release_keyboard(struct kwl_server *server);
 static void ime_send_key(struct kwl_server *server, uint32_t time, uint32_t key, uint32_t state);
 static void ime_select(struct kwl_server *server, const char *id);
 static int ime_is_direct(const struct kwl_ime *ime);
+static const char *ime_chosen_language(const struct kwl_ime *ime);
+static uint32_t ime_language_mode(const char *id);
+static void ime_asked_forget(struct kwl_ime *ime);
 static void ime_emit(struct kwl_object *object, uint32_t opcode, const void *payload, size_t size);
 static size_t ime_put_string(unsigned char *payload, size_t offset, const char *text);
 static int ime_read_string(const unsigned char *bytes, size_t size, size_t offset, char **text, size_t *next);
@@ -1344,6 +1354,63 @@ kwl_ime_on(
 }
 
 /*
+ * Gives what the keys type in a text input now (KWL_IME_MODE_*): direct
+ * input unless the input method serves that text input, is heard and
+ * answers; else by the language chosen, the one asked for while its answer
+ * is awaited.  Reads only what the last kwl_ime_update left, so it may be
+ * asked often.
+ */
+uint32_t
+kwl_ime_mode(
+	struct kwl_server *server,
+	const struct kwl_text_input *input)
+{
+	struct kwl_ime *ime;
+	const char *language;
+	uint32_t mode;
+
+	/* No input method, one not heard yet or one passed by: keys go straight in. */
+	ime = server->ime;
+	if (ime == NULL || ime->status == NULL || ime->bypass)
+		return KWL_IME_MODE_DIRECT;
+
+	/* Only the text input it serves (not a secret field, nor one the compositor took the keyboard from). */
+	if (ime->active != input || !ime->activated)
+		return KWL_IME_MODE_DIRECT;
+
+	/* The language chosen decides. */
+	language = ime_chosen_language(ime);
+	mode = ime_language_mode(language);
+	return mode;
+}
+
+/*
+ * Keeps the mode of the compositor's own field (a title bar's or App Home's
+ * search), and redraws when it changes: the input method passed by or heard
+ * again marks nothing else to redraw.
+ */
+void
+kwl_ime_field_mode_tick(
+	struct kwl_server *server)
+{
+	struct kwl_ime *ime;
+	uint32_t mode;
+
+	/* Without an input method the field stays direct. */
+	ime = server->ime;
+	if (ime == NULL)
+		return;
+
+	mode = kwl_ime_mode(server, &ime_field);
+	if (mode == ime->field_mode)
+		return;
+
+	/* The field is drawn with it. */
+	ime->field_mode = mode;
+	server->dirty = 1;
+}
+
+/*
  * Makes the input method's connection on a socket pair and has the file
  * I/O thread start its program on the other end (ime_started hears its
  * process ID).
@@ -1540,6 +1607,7 @@ ime_lost(
 	kwl_timer_set(server, &ime->answer_timer, UINT64_MAX);
 	ime->bypass = 0;
 	strcpy(ime->language, "direct");
+	ime_asked_forget(ime);
 	ime_set_text(&ime->pending_commit, NULL);
 	ime_set_text(&ime->pending_preedit, NULL);
 	ime_set_text(&ime->preedit_shown, NULL);
@@ -1843,8 +1911,17 @@ ime_status_request(
 			status->client->server->dirty = 1;
 			printf("KWL IME language=%s\n", ime->language);
 
-			/* It is the language of the application (or the desktop) that has the keyboard (ws095-p016). */
-			ime_app_remember(ime);
+			/*
+			 * It may answer a select.  Once no more answers are awaited, it is
+			 * the language of the application (or the desktop) that has the
+			 * keyboard; before, it is one asked for on the way, and is not kept.
+			 */
+			if (ime->asked_count != 0U)
+				ime->asked_count--;
+			if (ime->asked_count == 0U) {
+				ime_asked_forget(ime);
+				ime_app_remember(ime);
+			}
 		}
 
 		free(id);
@@ -2387,6 +2464,10 @@ ime_select(
 	/* select carries the language's ID. */
 	size = ime_put_string(payload, 0, id);
 	ime_emit(server->ime->status, STATUS_SELECT, payload, size);
+
+	/* It counts as chosen until the input method answers. */
+	(void)snprintf(server->ime->asked, sizeof(server->ime->asked), "%s", id);
+	server->ime->asked_count++;
 }
 
 /*
@@ -2469,6 +2550,62 @@ ime_is_direct(
 
 	/* Any other language composes. */
 	return 0;
+}
+
+/* Gives the language chosen: the one asked for while its answer is awaited, else the one the input method told. */
+static const char *
+ime_chosen_language(
+	const struct kwl_ime *ime)
+{
+	/* A select not answered yet. */
+	if (ime->asked[0] != '\0')
+		return ime->asked;
+
+	/* Succeeded: what the input method told. */
+	return ime->language;
+}
+
+/*
+ * Gives what the keys type in a language (KWL_IME_MODE_*).  The wide and the
+ * half-width modes of SKK put in what is typed, as direct input does; the
+ * Japanese ones make kana; any other language composes.
+ */
+static uint32_t
+ime_language_mode(
+	const char *id)
+{
+	static const struct {
+		const char *id;
+		uint32_t mode;
+	} languages[] = {
+		{ "direct", KWL_IME_MODE_DIRECT },
+		{ "ja", KWL_IME_MODE_KANA },
+		{ "skk", KWL_IME_MODE_KANA },
+		{ "skk-katakana", KWL_IME_MODE_KANA },
+		{ "skk-wide", KWL_IME_MODE_DIRECT },
+		{ "skk-latin", KWL_IME_MODE_DIRECT },
+	};
+	size_t index;
+	int differs;
+
+	/* A language listed. */
+	for (index = 0; index < sizeof(languages) / sizeof(languages[0]); index++) {
+		differs = strcmp(languages[index].id, id);
+		if (differs == 0)
+			return languages[index].mode;
+	}
+
+	/* Succeeded: another language that composes. */
+	return KWL_IME_MODE_COMPOSE;
+}
+
+/* Awaits no answer any more: the input method told its language, is passed by or is gone. */
+static void
+ime_asked_forget(
+	struct kwl_ime *ime)
+{
+	ime->asked[0] = '\0';
+	ime->asked_count = 0U;
 }
 
 /*
@@ -2699,7 +2836,7 @@ ime_app_remember(
 
 	/* The desktop's. */
 	if (ime->focus_key[0] == '\0') {
-		(void)snprintf(ime->desktop_language, sizeof(ime->desktop_language), "%s", ime->language);
+		(void)snprintf(ime->desktop_language, sizeof(ime->desktop_language), "%s", ime_chosen_language(ime));
 		ime->desktop_known = 1;
 		return;
 	}
@@ -2708,7 +2845,7 @@ ime_app_remember(
 	app = ime_app_find(ime, ime->focus_key);
 	if (app == NULL)
 		app = ime_app_add(ime, ime->focus_key);
-	(void)snprintf(app->language, sizeof(app->language), "%s", ime->language);
+	(void)snprintf(app->language, sizeof(app->language), "%s", ime_chosen_language(ime));
 }
 
 /*
@@ -2725,6 +2862,7 @@ ime_app_focus(
 	struct kwl_ime *ime;
 	struct kwl_ime_app *app;
 	char key[KWL_IME_APP_KEY];
+	const char *current;
 	const char *wanted;
 	const char *why;
 	int same;
@@ -2741,7 +2879,8 @@ ime_app_focus(
 	(void)snprintf(ime->focus_key, sizeof(ime->focus_key), "%s", key);
 
 	/* The language to choose: the desktop's, an application's own, or the desktop's for a new one. */
-	wanted = ime->language;
+	current = ime_chosen_language(ime);
+	wanted = current;
 	why = "kept";
 	if (key[0] == '\0') {
 		if (ime->desktop_known) {
@@ -2764,8 +2903,8 @@ ime_app_focus(
 	}
 	printf("KWL IME app key=%s language=%s from=%s\n", key[0] != '\0' ? key : "desktop", wanted, why);
 
-	/* Chosen only when it differs from the input method's now (the status then tells the new one). */
-	same = strcmp(wanted, ime->language);
+	/* Chosen only when it differs from the one chosen now (the status then tells the new one). */
+	same = strcmp(wanted, current);
 	if (same == 0 || ime->status == NULL)
 		return;
 	ime_select(server, wanted);
@@ -2810,6 +2949,7 @@ ime_app_forget(
 	struct kwl_client *other;
 	char key[KWL_IME_APP_KEY];
 	const char *app_id;
+	const char *current;
 	const char *wanted;
 	const char *why;
 	unsigned index;
@@ -2867,7 +3007,8 @@ ime_app_forget(
 	 * inherits).
 	 */
 	ime->focus_key[0] = '\0';
-	wanted = ime->language;
+	current = ime_chosen_language(ime);
+	wanted = current;
 	why = "kept";
 	if (ime->desktop_known) {
 		wanted = ime->desktop_language;
@@ -2877,8 +3018,8 @@ ime_app_forget(
 	/* The log line the tests read. */
 	printf("KWL IME app key=desktop language=%s from=%s\n", wanted, why);
 
-	/* Chosen only when it differs from the input method's now. */
-	differs = strcmp(wanted, ime->language);
+	/* Chosen only when it differs from the one chosen now. */
+	differs = strcmp(wanted, current);
 	if (differs == 0 || ime->status == NULL)
 		return;
 	ime_select(server, wanted);
@@ -3047,8 +3188,9 @@ ime_answer_fired(
 	if (ime == NULL || !ime->watching)
 		return;
 
-	/* Passed by from now. */
+	/* Passed by from now; a language asked of it is not awaited either. */
 	ime->watching = 0;
 	ime->bypass = 1;
+	ime_asked_forget(ime);
 	printf("KWL IME bypass after_ms=%u\n", IME_ANSWER_MS);
 }

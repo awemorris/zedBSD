@@ -611,7 +611,11 @@ status_next(
 }
 
 /*
- * Chooses a language by its ID (the Japanese keyboard's keys).
+ * Chooses a language by its ID (the Japanese keyboard's keys, and the
+ * language of the window with the keyboard).  Each select is answered with
+ * exactly one language, also for an ID that is not one of this input
+ * method's and for the language it has already: the compositor awaits the
+ * answer (kl_ime_status_v1).
  */
 static void
 status_select(
@@ -629,28 +633,28 @@ status_select(
 	/* Looks for the language, or an engine that has it as one of its modes (WS154). */
 	program = data;
 	for (i = 0; i < program->engine_count; i++) {
-		/* The engine's own ID. */
+		/* The engine's own ID, or one of its modes. */
 		order = strcmp(program->engines[i].ops->id, id);
-		if (order == 0) {
-			method_choose(program, i);
-			return;
-		}
-
-		/* Asks an engine with modes whether the ID is one of them. */
-		taken = false;
-		if (program->engines[i].ops->select != NULL)
+		taken = order == 0;
+		if (!taken && program->engines[i].ops->select != NULL)
 			taken = program->engines[i].ops->select(&program->engines[i], id);
+		if (!taken)
+			continue;
 
-		/* One of its modes: chosen, then the mode told (method_choose tells only a change of engine). */
-		if (taken) {
+		/* A change of engine tells the language itself (method_choose). */
+		if (i != program->current) {
 			method_choose(program, i);
-			program_announce_language(program);
 			return;
 		}
+
+		/* The engine chosen already: the language, with its mode, is told here. */
+		program_announce_language(program);
+		return;
 	}
 
-	/* An unknown language is ignored. */
+	/* An unknown language changes nothing; the language stays and is told. */
 	printf("ZEDBSD-IME SELECT unknown\n");
+	program_announce_language(program);
 }
 
 /*

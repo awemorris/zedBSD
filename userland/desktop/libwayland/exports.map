@@ -17,6 +17,8 @@
 		kl_ime_status_v1_*;
 		kl_keyboard_inset_manager_v1_*;
 		kl_keyboard_inset_v1_*;
+		kl_input_mode_manager_v1_*;
+		kl_input_mode_v1_*;
 		kl_edit_manager_v1_*;
 		kl_edit_v1_*;
 		kl_theme_v1_*;

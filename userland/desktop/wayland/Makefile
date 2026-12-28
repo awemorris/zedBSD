@@ -191,6 +191,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/input-method.c \
 	userland/desktop/wayland/desktop.c \
 	userland/desktop/wayland/inset.c \
+	userland/desktop/wayland/input-mode.c \
 	userland/desktop/wayland/edit.c \
 	userland/desktop/wayland/clipboard.c \
 	userland/desktop/wayland/rdp-headless.c \
