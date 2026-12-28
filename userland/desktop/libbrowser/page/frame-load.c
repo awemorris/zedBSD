@@ -2823,7 +2823,7 @@ frame_load_carry_shown(
 			load->epoch = element->child_epoch;
 	}
 
-	/* Those that wait are in the list. */
+	/* Those that wait with a document installed are in the list; one still being fetched (no step) is left behind. */
 	for (index = 0; index < page->frame_loads.count; index++) {
 		load = *(struct frame_load **)wb_vector_at(&page->frame_loads, index);
 		if (load == NULL || load->element != element || load->step == FRAME_STEP_NONE || load->epoch != previous)
