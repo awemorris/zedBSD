@@ -17,6 +17,8 @@
 #include "userland/desktop/picture/wallpaper.h"
 #include "userland/desktop/preview/client.h"
 
+#include <keiland/keiland_online_account.h>
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -437,3 +439,206 @@ HOST_WEAK int kl_system_sharing_set_rdp(struct kl_system *s, unsigned on, uint32
 HOST_WEAK int kl_system_sharing_set_ssh(struct kl_system *s, unsigned on, uint32_t *r) { (void)s; (void)on; (void)r; return ENOTSUP; }
 
 HOST_WEAK int kl_system_take_phone_event(struct kl_system *s, struct kl_phone_event *e) { (void)s; (void)e; return 0; }
+
+/*
+ * --- Online accounts stand-in ---
+ *
+ * The accounts of a scene (host_cloud_fake): none, one, three, many (16),
+ * long (an address longer than its row), apple (an Apple account, and only
+ * Apple to add), unsupported, reading (the list never comes) and unreadable
+ * (the list fails).  A change of uses ends as the result named: ok,
+ * sign-in, failed, offline or hold (no answer).  Answers are queued at once,
+ * for the next take.
+ */
+
+#define HOST_CLOUD_ACCOUNTS	16
+#define HOST_CLOUD_QUEUE	32
+
+void host_cloud_fake(const char *scene, const char *result);
+
+struct kl_online_accounts {
+	int opened;
+};
+
+struct host_cloud_block {
+	struct kl_online_answer answer;
+	const struct kl_online_account *pointers[HOST_CLOUD_ACCOUNTS];
+};
+
+static struct kl_online_accounts host_cloud_handle;
+static struct kl_online_account host_cloud_accounts[HOST_CLOUD_ACCOUNTS];
+static char host_cloud_ids[HOST_CLOUD_ACCOUNTS][33];
+static char host_cloud_addresses[HOST_CLOUD_ACCOUNTS][256];
+static size_t host_cloud_count;
+static unsigned host_cloud_services = 0x1eU;
+static const char *host_cloud_scene = "three";
+static const char *host_cloud_result = "ok";
+static struct host_cloud_block *host_cloud_queue[HOST_CLOUD_QUEUE];
+static unsigned host_cloud_queued;
+static uint32_t host_cloud_number;
+
+/* Adds one account to the fake's list. */
+static void
+host_cloud_add(unsigned service, const char *address, unsigned uses, unsigned state)
+{
+	struct kl_online_account *account;
+
+	account = &host_cloud_accounts[host_cloud_count];
+	snprintf(host_cloud_ids[host_cloud_count], sizeof(host_cloud_ids[0]), "%032zx", host_cloud_count + 1U);
+	snprintf(host_cloud_addresses[host_cloud_count], sizeof(host_cloud_addresses[0]), "%s", address);
+	account->id = host_cloud_ids[host_cloud_count];
+	account->service = service;
+	account->uses = uses;
+	account->offered = 0x7U;
+	if (service == KL_ONLINE_SERVICE_APPLE)
+		account->offered = 0x3U;
+	account->state = state;
+	account->address = host_cloud_addresses[host_cloud_count];
+	account->name = "Hanako";
+	host_cloud_count++;
+}
+
+void
+host_cloud_fake(const char *scene, const char *result)
+{
+	char address[256];
+	int index;
+
+	if (scene != NULL)
+		host_cloud_scene = scene;
+	if (result != NULL)
+		host_cloud_result = result;
+	host_cloud_count = 0;
+	host_cloud_services = 0x1eU;
+	if (strcmp(host_cloud_scene, "three") == 0) {
+		host_cloud_add(KL_ONLINE_SERVICE_MICROSOFT_WORK, "hanako@example.co.jp", 0x3U, KL_ONLINE_OK);
+		host_cloud_add(KL_ONLINE_SERVICE_GOOGLE, "hanako@example.com", 0x7U, KL_ONLINE_SIGN_IN);
+		host_cloud_add(KL_ONLINE_SERVICE_APPLE, "hanako@example.org", 0x3U, KL_ONLINE_OK);
+	} else if (strcmp(host_cloud_scene, "one") == 0) {
+		host_cloud_add(KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "hanako@outlook.example", 0x7U, KL_ONLINE_OK);
+	} else if (strcmp(host_cloud_scene, "many") == 0) {
+		for (index = 0; index < HOST_CLOUD_ACCOUNTS; index++) {
+			snprintf(address, sizeof(address), "account%02d@example.com", index);
+			host_cloud_add(1U + (unsigned)index % 4U, address, 0x1U, index == 5 ? KL_ONLINE_SIGN_IN : KL_ONLINE_OK);
+		}
+	} else if (strcmp(host_cloud_scene, "long") == 0) {
+		memset(address, 'a', 230);
+		snprintf(address + 230, sizeof(address) - 230, "%s", "@example.com");
+		host_cloud_add(KL_ONLINE_SERVICE_GOOGLE, address, 0x7U, KL_ONLINE_SIGN_IN);
+	} else if (strcmp(host_cloud_scene, "apple") == 0) {
+		host_cloud_add(KL_ONLINE_SERVICE_APPLE, "hanako@example.org", 0x1U, KL_ONLINE_OK);
+		host_cloud_services = 1U << KL_ONLINE_SERVICE_APPLE;
+	}
+}
+
+/* Queues one answer. */
+static struct host_cloud_block *
+host_cloud_push(uint32_t request, unsigned kind, unsigned result)
+{
+	struct host_cloud_block *block;
+
+	if (host_cloud_queued == HOST_CLOUD_QUEUE)
+		return NULL;
+	block = calloc(1, sizeof(*block));
+	if (block == NULL)
+		return NULL;
+	block->answer.request = request;
+	block->answer.kind = kind;
+	block->answer.result = result;
+	host_cloud_queue[host_cloud_queued++] = block;
+	return block;
+}
+
+HOST_WEAK int
+kl_online_accounts_open(const struct kl_online_accounts_options *options, struct kl_online_accounts **accounts)
+{
+	(void)options;
+	if (strcmp(host_cloud_scene, "unsupported") == 0)
+		return ENOTSUP;
+	*accounts = &host_cloud_handle;
+	return 0;
+}
+
+HOST_WEAK void
+kl_online_accounts_close(struct kl_online_accounts *accounts)
+{
+	(void)accounts;
+}
+
+HOST_WEAK int
+kl_online_accounts_list(struct kl_online_accounts *accounts, unsigned uses, uint32_t *request)
+{
+	struct host_cloud_block *block;
+	size_t index;
+
+	(void)accounts;
+	(void)uses;
+	*request = ++host_cloud_number;
+	if (strcmp(host_cloud_scene, "reading") == 0)
+		return 0;
+	if (strcmp(host_cloud_scene, "unreadable") == 0) {
+		(void)host_cloud_push(*request, KL_ONLINE_ANSWER_ACCOUNTS, KL_ONLINE_FAILED);
+		return 0;
+	}
+	block = host_cloud_push(*request, KL_ONLINE_ANSWER_ACCOUNTS, KL_ONLINE_OK);
+	if (block == NULL)
+		return ENOMEM;
+	for (index = 0; index < host_cloud_count; index++)
+		block->pointers[index] = &host_cloud_accounts[index];
+	block->answer.accounts = block->pointers;
+	block->answer.account_count = host_cloud_count;
+	block->answer.services = host_cloud_services;
+	return 0;
+}
+
+HOST_WEAK int
+kl_online_accounts_set_uses(struct kl_online_accounts *accounts, const char *id, unsigned uses, uint32_t *request)
+{
+	size_t index;
+
+	(void)accounts;
+	*request = ++host_cloud_number;
+	printf("CLOUD-FAKE set_uses id=%s uses=0x%x\n", id, uses);
+	if (strcmp(host_cloud_result, "hold") == 0)
+		return 0;
+	if (strcmp(host_cloud_result, "sign-in") == 0) {
+		(void)host_cloud_push(*request, KL_ONLINE_ANSWER_END, KL_ONLINE_SIGN_IN);
+		return 0;
+	}
+	if (strcmp(host_cloud_result, "failed") == 0) {
+		(void)host_cloud_push(*request, KL_ONLINE_ANSWER_END, KL_ONLINE_FAILED);
+		return 0;
+	}
+	if (strcmp(host_cloud_result, "offline") == 0) {
+		(void)host_cloud_push(*request, KL_ONLINE_ANSWER_END, KL_ONLINE_OFFLINE);
+		return 0;
+	}
+	for (index = 0; index < host_cloud_count; index++) {
+		if (strcmp(host_cloud_accounts[index].id, id) == 0)
+			host_cloud_accounts[index].uses = uses;
+	}
+	(void)host_cloud_push(*request, KL_ONLINE_ANSWER_END, KL_ONLINE_OK);
+	(void)host_cloud_push(0U, KL_ONLINE_ANSWER_CHANGED, KL_ONLINE_OK);
+	return 0;
+}
+
+HOST_WEAK int
+kl_online_accounts_take(struct kl_online_accounts *accounts, struct kl_online_answer **answer)
+{
+	(void)accounts;
+	if (host_cloud_queued == 0U)
+		return 0;
+	*answer = &host_cloud_queue[0]->answer;
+	host_cloud_queued--;
+	memmove(&host_cloud_queue[0], &host_cloud_queue[1], host_cloud_queued * sizeof(host_cloud_queue[0]));
+	return 1;
+}
+
+HOST_WEAK void
+kl_online_answer_free(struct kl_online_answer *answer)
+{
+	free(answer);
+}
+
+HOST_WEAK int kl_app_post(struct kl_app *app, uint32_t code, void *data) { (void)app; (void)code; (void)data; return 0; }
+HOST_WEAK int kl_launch(struct kl_app *app, const struct kl_launch_options *options) { (void)app; printf("CLOUD-FAKE launch %s\n", options->argv[0]); return 0; }

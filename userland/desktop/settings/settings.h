@@ -267,6 +267,7 @@ enum se_page_id {
 	SE_PAGE_REMOTE_DESKTOP,
 	SE_PAGE_DATE_TIME,
 	SE_PAGE_USERS,
+	SE_PAGE_CLOUD,
 	SE_PAGE_SECURITY_KEYS,
 	SE_PAGE_UPDATES,
 	SE_PAGE_ABOUT,
@@ -312,7 +313,8 @@ enum se_glyph {
 	SE_GLYPH_PERSON,
 	SE_GLYPH_REFRESH,
 	SE_GLYPH_INFO,
-	SE_GLYPH_CHEVRON
+	SE_GLYPH_CHEVRON,
+	SE_GLYPH_CLOUD
 };
 
 struct se_app;
@@ -570,6 +572,66 @@ struct se_storage {
  * shown, the request awaited (0 for none), and the last message (red when
  * it tells of a failure).
  */
+/* How much the Cloud page keeps of the online accounts (cloud.c). */
+#define SE_CLOUD_ACCOUNTS	16U
+#define SE_CLOUD_ID		33U
+#define SE_CLOUD_ADDRESS	256U
+#define SE_CLOUD_NAME		129U
+
+/* Where the list of the online accounts is. */
+enum se_cloud_listing {
+	SE_CLOUD_NOT_OPENED,
+	SE_CLOUD_UNSUPPORTED,
+	SE_CLOUD_READING,
+	SE_CLOUD_LISTED,
+	SE_CLOUD_UNREADABLE
+};
+
+/* What the Cloud page has to ask the user about next. */
+enum se_cloud_dialog {
+	SE_CLOUD_DIALOG_NONE,
+	SE_CLOUD_DIALOG_CONSENT
+};
+
+/*
+ * One online account as the Cloud page shows it: what the system last
+ * listed, and the change of its uses that waits for an answer (request 0:
+ * none) with the uses asked, or what the last change ended with when it
+ * failed (note 0: nothing to say).
+ */
+struct se_cloud_account {
+	char id[SE_CLOUD_ID];
+	char address[SE_CLOUD_ADDRESS];
+	char name[SE_CLOUD_NAME];
+	unsigned service;
+	unsigned uses;
+	unsigned offered;
+	unsigned state;
+	uint32_t request;
+	unsigned wanted;
+	unsigned note;
+};
+
+/*
+ * The Cloud page's online accounts (cloud.c): the connection (opened when
+ * the page is first shown, NULL before and where it cannot be), the
+ * accounts listed, the services that can be added (bits 1 << service), the
+ * list asked for (0: none), the consent to ask for and for which account
+ * and uses, and the control the keyboard is on (0: none).
+ */
+struct se_cloud {
+	struct kl_online_accounts *handle;
+	unsigned listing;
+	struct se_cloud_account accounts[SE_CLOUD_ACCOUNTS];
+	unsigned count;
+	unsigned services;
+	uint32_t list_request;
+	unsigned dialog;
+	char dialog_id[SE_CLOUD_ID];
+	unsigned dialog_uses;
+	int focus;
+};
+
 struct se_sharing {
 	struct kl_sharing_state state;
 	int asked;
@@ -1586,6 +1648,10 @@ struct se_app {
 
 	/* The Users page's account and password fields (ws160-p002). */
 	struct se_users users;
+
+	/* The Cloud page's online accounts (cloud.c, page-cloud.c). */
+	struct se_cloud cloud;
+
 	struct se_dialog dialog;
 	struct se_keys keys;
 	struct se_password password;
@@ -1726,6 +1792,14 @@ int se_network_configure_wired(struct se_app *app, const struct kl_network_wired
 void se_wired_edit(struct se_app *app, const struct kl_network_link *link);
 void se_storage_analyze(struct se_app *app, const char *root);
 int se_sharing_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+void se_cloud_open(struct se_app *app);
+void se_cloud_poll(struct se_app *app);
+void se_cloud_close(struct se_app *app);
+void se_cloud_set_use(struct se_app *app, unsigned index, unsigned use);
+int se_cloud_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+void se_cloud_press(struct se_app *app, int index);
+int se_cloud_key(struct se_app *app, const struct se_event *event);
+const struct se_page *se_cloud_header(void);
 void se_sharing_press(struct se_app *app, int index);
 int se_languages_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_languages_display_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int base_index);
