@@ -2554,9 +2554,40 @@ sheets_css_mime_headers(
 }
 
 /*
- * Starts fetching the sheets a sheet that arrived imports (its URLs are
- * resolved already), so that a chain of imports arrives in one wait; a
- * failure only leaves an import for the next styling to try.
+ * Writes the location of a sheet's import, by which the styling and the wait
+ * for the imports find it: resolved against the URL the sheet's are written
+ * against, or as it is for a sheet with none.  EINVAL for an import that
+ * names nothing, or no URL there.
+ */
+static int
+sheets_imported_location(
+	const struct page_sheet *entry,
+	size_t index,
+	struct wb_buffer *location)
+{
+	struct wb_buffer text;
+	const char *base;
+	int error;
+
+	/* What the rule names. */
+	base = sheets_base_url(entry);
+	wb_buffer_init(&text);
+	error = vm_string_to_utf8(css_sheet_import(entry->sheet, index), &text);
+	if (error == 0 && page_url_blank(wb_buffer_string(&text)))
+		error = EINVAL;
+
+	/* Where it is. */
+	if (error == 0 && base != NULL)
+		error = page_resolve_location(base, wb_buffer_string(&text), location);
+	else if (error == 0)
+		error = wb_buffer_append_string(location, wb_buffer_string(&text));
+	wb_buffer_release(&text);
+	return error;
+}
+
+/*
+ * Starts fetching the sheets a sheet that arrived imports, so that a chain of
+ * imports arrives in one wait; a failure only leaves an import for the next styling to try.
  */
 static void
 sheets_fetch_imports(
@@ -2574,14 +2605,12 @@ sheets_fetch_imports(
 	count = css_sheet_import_count(entry->sheet);
 	for (index = 0; index < count; index++) {
 		wb_buffer_init(&location);
-		error = vm_string_to_utf8(css_sheet_import(entry->sheet, index), &location);
-		if (error == 0 && page_url_blank(wb_buffer_string(&location))) {
-			wb_buffer_release(&location);
-			continue;
-		}
+		error = sheets_imported_location(entry, index, &location);
 		if (error == 0)
 			error = sheets_external(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, 0, window, "css", entry->blocking, &imported);
 		wb_buffer_release(&location);
+		if (error == EINVAL)
+			continue;
 		if (error != 0)
 			break;
 		if (entry->blocking)
@@ -3243,15 +3272,11 @@ sheets_start_imports(
 	if (entry->sheet == NULL || depth >= SHEETS_IMPORT_DEPTH)
 		return 0;
 
-	/* Each import (parsed to an absolute location), fetched when it is new. */
+	/* Each import, fetched when it is new (one that names no URL is skipped). */
 	count = css_sheet_import_count(entry->sheet);
 	for (index = 0; index < count; index++) {
 		wb_buffer_init(&location);
-		error = vm_string_to_utf8(css_sheet_import(entry->sheet, index), &location);
-		if (error == 0 && page_url_blank(wb_buffer_string(&location))) {
-			wb_buffer_release(&location);
-			continue;
-		}
+		error = sheets_imported_location(entry, index, &location);
 		imported = NULL;
 		if (error == 0)
 			error = sheets_external(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, 0, NULL, "css", entry->blocking, &imported);
@@ -3302,6 +3327,9 @@ sheets_frame_walk(
 	int failed;
 	int canceled;
 	int style;
+	int skipped;
+	int imports;
+	uint32_t generation;
 	int cors;
 	int error;
 
@@ -3318,10 +3346,15 @@ sheets_frame_walk(
 		return error == ENOMEM ? error : 0;
 	}
 
+	/* The style elements are left out when they have no event here, or none imported and nothing changed the document (or the CSSOM a sheet) since. */
+	generation = document->generation;
+	imports = 0;
+	skipped = mode == SHEETS_FRAME_FIRE || (document->style_imports_none && document->style_imports_generation == generation);
+
 	/* Each link and style element of the connected document, in order. */
 	walk = bind_following(&document->node, &document->node);
 	while (walk != NULL) {
-		style = sheets_is_style_element(walk);
+		style = !skipped && sheets_is_style_element(walk);
 		if (!style && !dom_element_is(walk, DOM_NS_HTML, DOM_TAG_LINK)) {
 			walk = bind_following(walk, &document->node);
 			continue;
@@ -3335,6 +3368,8 @@ sheets_frame_walk(
 			error = sheets_frame_style(page, element, wb_buffer_string(&base), &entry);
 		else
 			error = sheets_link_location(element, wb_buffer_string(&base), &location);
+		if (style && (error != 0 || entry != NULL))
+			imports = 1;
 		cors = sheets_link_mode(page, element, &origin);
 		if (error == 0 && !style && mode == SHEETS_FRAME_START) {
 			error = sheets_external(page, wb_buffer_string(&location), cors, origin, bind_element_referrer_policy(element), sheets_element_window(page, element), "link", 0, &entry);
@@ -3362,7 +3397,7 @@ sheets_frame_walk(
 		}
 
 		/* In, or failed: the link's event, once (the next node is taken first, a handler may change the document). */
-		if (mode == SHEETS_FRAME_FIRE && !style && (element->node.flags & DOM_NODE_LINK_LOADED) == 0U &&
+		if (mode == SHEETS_FRAME_FIRE && (element->node.flags & DOM_NODE_LINK_LOADED) == 0U &&
 		    (entry->sheet != NULL || entry->failed)) {
 			element->node.flags |= DOM_NODE_LINK_LOADED;
 			error = bind_fire_event(window, &element->node, entry->failed ? "error" : "load", 0, &canceled);
@@ -3371,6 +3406,12 @@ sheets_frame_walk(
 				return error;
 			}
 		}
+	}
+
+	/* None of the style elements imports as the document is now. */
+	if (!skipped && !imports) {
+		document->style_imports_none = 1;
+		document->style_imports_generation = generation;
 	}
 
 	/* Succeeded. */
