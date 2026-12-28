@@ -125,6 +125,7 @@ static unsigned csr_accesses;
 static unsigned ecam_accesses;
 static unsigned bar_accesses;
 static unsigned sysregs_reads;
+static uint32_t sysregs_state;
 static unsigned ecam_writes[5];
 static unsigned command_at_first_sizing = 0xffffU;
 static unsigned command_at_scan = 0xffffU;
@@ -521,7 +522,7 @@ model_read(
 		if (width != 4U || at - sysregs_window != 8)
 			violation("a system register read other than the status word");
 		sysregs_reads++;
-		status = 1U | 2U;
+		status = 1U | 2U | sysregs_state;
 		if (link_is_up()) {
 			status |= 0x40U;
 			link_seen = 1;
@@ -530,7 +531,7 @@ model_read(
 	}
 	if (at >= csr_window && at < csr_window + CSR_MAP) {
 		csr_accesses++;
-		if (!link_seen)
+		if (!link_seen && (sysregs_state & 0x400U) == 0U)
 			violation("a control register read before the link showed up");
 		if (width != 4U)
 			violation("a control register read that is not 32 bits");
@@ -1270,6 +1271,54 @@ scenario_no_link(
 }
 
 static void
+no_link_with(
+	uint32_t state,
+	const char *text)
+{
+	int error;
+
+	link_never = 1;
+	sysregs_state = state;
+	error = init_board();
+	check(error == ENODEV, "a link that stays down reports ENODEV");
+	check(logged(text) == 1U && log_lines == 1U, "one line says why");
+	check(ecam_accesses == 0 && bar_accesses == 0, "neither the configuration space nor the window is touched");
+	check(maps == unmaps, "every mapping was given back");
+}
+
+static void
+scenario_no_link_reset(
+	void)
+{
+	no_link_with(0x100U, "mp1-pcie: no link: PERST# is held low");
+	check(csr_accesses == 0, "the control registers are not touched");
+}
+
+static void
+scenario_no_link_clock(
+	void)
+{
+	no_link_with(0x300U, "mp1-pcie: no link: no reference clock");
+	check(csr_accesses == 0, "the control registers are not touched");
+}
+
+static void
+scenario_no_link_card(
+	void)
+{
+	csr.link_status = 1U << 1;
+	no_link_with(0x700U, "mp1-pcie: no link: the reference clock runs, but no card is detected");
+}
+
+static void
+scenario_no_link_training(
+	void)
+{
+	csr.link_status = 4U << 1;
+	no_link_with(0x700U, "mp1-pcie: no link: a card is detected, but the training stops at state 04");
+}
+
+static void
 scenario_csr_ones(
 	void)
 {
@@ -1743,6 +1792,10 @@ static const struct scenario scenarios[] = {
 	{ "node-disabled", scenario_node_disabled },
 	{ "node-incomplete", scenario_node_incomplete },
 	{ "no-link", scenario_no_link },
+	{ "no-link-reset", scenario_no_link_reset },
+	{ "no-link-clock", scenario_no_link_clock },
+	{ "no-link-card", scenario_no_link_card },
+	{ "no-link-training", scenario_no_link_training },
 	{ "csr-ones", scenario_csr_ones },
 	{ "boot", scenario_boot },
 	{ "no-device", scenario_no_device },
