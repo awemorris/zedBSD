@@ -12,6 +12,8 @@
 
 #include "paint/layer-filter.h"
 
+#include "svg/svg-filter-program.h"
+
 #include <math.h>
 
 /* The widest kernel a standard deviation of the most gives: three boxes of the size of the largest, less two. */
@@ -40,12 +42,14 @@ layer_sigma(
 /*
  * Finds how far the filter functions spread a group's pixels past its
  * rectangle, in whole pixels on each side: a blur by three standard
- * deviations, a drop shadow by its offset and its blur's.
+ * deviations, a drop shadow by its offset and its blur's, a url()'s program by
+ * what it grows (programs is nonzero when url()'s programs run).
  */
 void
 layer_filter_outset(
 	const struct css_filter *filters,
 	int count,
+	int programs,
 	int *left,
 	int *top,
 	int *right,
@@ -64,7 +68,13 @@ layer_filter_outset(
 
 	/* Each function adds what it reaches. */
 	for (index = 0; index < count; index++) {
-		if (filters[index].kind == CSS_FILTER_BLUR) {
+		if (filters[index].kind == CSS_FILTER_URL && filters[index].program != NULL && programs) {
+			/* A program's growth is kept within a limit when it is made. */
+			*left += (int)ceilf(filters[index].program->grow[0]);
+			*top += (int)ceilf(filters[index].program->grow[1]);
+			*right += (int)ceilf(filters[index].program->grow[2]);
+			*bottom += (int)ceilf(filters[index].program->grow[3]);
+		} else if (filters[index].kind == CSS_FILTER_BLUR) {
 			reach = ceilf(3.0f * layer_sigma(filters[index].amount));
 			*left += (int)reach;
 			*top += (int)reach;
@@ -156,11 +166,12 @@ layer_filter_lead(
 {
 	int end;
 
-	/* Back from the end past the color functions and the urls. */
+	/* Back from the end past the color functions and the urls without a program. */
 	end = count;
 	if (end > CSS_FILTERS)
 		end = CSS_FILTERS;
-	while (end > 0 && (layer_filter_is_color(&filters[end - 1]) || filters[end - 1].kind == CSS_FILTER_URL))
+	while (end > 0 && (layer_filter_is_color(&filters[end - 1]) ||
+	    (filters[end - 1].kind == CSS_FILTER_URL && filters[end - 1].program == NULL)))
 		end--;
 
 	/* Succeeded: how many lead. */

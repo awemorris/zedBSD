@@ -17,6 +17,7 @@
  */
 
 #include "paint/paint.h"
+#include "svg/svg-filter-program.h"
 
 #include <string.h>
 
@@ -93,6 +94,12 @@ paint_items_differ(
 		return "mask_luminance";
 	else if (first->masked != second->masked)
 		return "masked";
+	else if (first->filter_x != second->filter_x)
+		return "filter_x";
+	else if (first->filter_y != second->filter_y)
+		return "filter_y";
+	else if (first->filter_fade != second->filter_fade)
+		return "filter_fade";
 	else if (first->live != second->live)
 		return "live";
 
@@ -369,6 +376,11 @@ compare_filters(
 			return "filters.color";
 		else if (one->url != other->url)
 			return "filters.url";
+		else if ((one->program == NULL) != (other->program == NULL))
+			return "filters.program";
+		else if (one->program != NULL &&
+		    (one->program->bytes != other->program->bytes || memcmp(one->program, other->program, one->program->bytes) != 0))
+			return "filters.program";
 	}
 
 	/* Succeeded: the same filters. */

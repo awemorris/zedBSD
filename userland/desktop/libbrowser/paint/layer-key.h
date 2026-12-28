@@ -37,7 +37,10 @@
  * which changes from frame to frame.  turned is nonzero for a group the page
  * turns, whose color functions at the end of its filters are drawn into its
  * picture (otherwise they are applied as the picture is composed, and the key
- * leaves them out).
+ * leaves them out).  baked_fade is nonzero when the opacity of a <filter>'s
+ * pixels is drawn into the picture (the CPU's) rather than put on as it is
+ * composed, so that the key holds it.  budget (or NULL) says which url()
+ * programs the frame left out.
  */
 struct layer_key_input {
 	int origin_x;
@@ -49,6 +52,8 @@ struct layer_key_input {
 	uint64_t (*video_serial)(void *context, const struct paint_item *video);
 	void *context;
 	int turned;
+	int baked_fade;
+	const struct paint_budget *budget;
 };
 
 /* The key of the group in list that starts at start and ends at end (layer-key.c). */

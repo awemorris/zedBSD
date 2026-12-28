@@ -22,6 +22,7 @@
 #include "base/stats.h"
 #include "base/watch.h"
 #include "paint/paint.h"
+#include "svg/svg-filter-program.h"
 #include "userland/desktop/portable.h"
 
 #include <stdio.h>
@@ -754,12 +755,24 @@ watch_mix_group(
 	uint64_t hash,
 	const struct paint_item *item)
 {
+	const struct svg_filter_program *program;
 	uint32_t bits;
 	unsigned index;
 
 	/* The fade, the blend and the number of filters. */
 	hash = watch_mix(hash, (uint64_t)item->color | (uint64_t)item->blend << 32);
 	hash = watch_mix(hash, (uint64_t)(unsigned)item->filter_count);
+
+	/* A <filter>'s program, where its lengths are from and the opacity of its pixels. */
+	for (index = 0; index < (unsigned)item->filter_count; index++) {
+		program = item->filters[index].program;
+		if (program == NULL)
+			continue;
+		hash = watch_mix(hash, program->hash);
+		hash = watch_mix(hash, (uint64_t)(uint32_t)item->filter_x | (uint64_t)(uint32_t)item->filter_y << 32);
+		memcpy(&bits, &item->filter_fade, sizeof(bits));
+		hash = watch_mix(hash, (uint64_t)bits);
+	}
 	if (!item->transformed)
 		return hash;
 
