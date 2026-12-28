@@ -1150,6 +1150,8 @@ engine_learn_chosen(
 	struct ja_left left;
 	struct ja_user_change left_change;
 	struct ja_user_change reading_change;
+	struct ja_user_change *change;
+	const struct ja_user_entry *known;
 	const char *candidate;
 	const char *reading;
 	const char *left_surface;
@@ -1217,10 +1219,20 @@ engine_learn_chosen(
 		}
 	}
 
-	/* Writes left<TAB>reading before reading alone so full-table eviction drops the context key first. */
+	/* Nothing is written yet. */
 	memset(&left_change, 0, sizeof(left_change));
 	memset(&reading_change, 0, sizeof(reading_change));
 	left_key_length = 0U;
+
+	/* A reading already learned is written first: making room for the context key in a full table must not drop it. */
+	known = ja_user_find(&core->chosen_words, reading, reading_length);
+	if (known != NULL) {
+		error = ja_user_learn(&core->chosen_words, reading, reading_length, content_word, &reading_change);
+		if (error != 0)
+			return false;
+	}
+
+	/* Writes left<TAB>reading before a new reading so that a full table drops the context key first. */
 	if (use_left && left_length != 0U && left_length + 1U + reading_length < sizeof(left_key)) {
 		tab = memchr(left_surface, '\t', left_length);
 		if (tab == NULL) {
@@ -1232,8 +1244,13 @@ engine_learn_chosen(
 		}
 	}
 
-	/* Writes the reading-only key; if it fails, reverts any context key so none is left orphaned. */
-	error = ja_user_learn(&core->chosen_words, reading, reading_length, content_word, &reading_change);
+	/* Writes a new reading, or only makes a known one newer than its context key. */
+	change = &reading_change;
+	if (known != NULL)
+		change = NULL;
+
+	/* When it fails, reverts any context key so none is left orphaned. */
+	error = ja_user_learn(&core->chosen_words, reading, reading_length, content_word, change);
 	if (error != 0) {
 		if (left_change.learned)
 			ja_user_unlearn(&core->chosen_words, left_key, left_key_length, content_word, &left_change);
