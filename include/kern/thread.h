@@ -73,6 +73,8 @@ enum thread_state {
 	THREAD_DEAD,
 };
 
+struct buf_reserve_use;
+
 /*
  * One thread of execution of a process, or of the kernel itself.
  *
@@ -276,7 +278,9 @@ struct thread {
 	 * What the memory books keep for the thread.
 	 *
 	 * vm_io_commit_depth counts the journal commits the thread is inside
-	 * of; vm_fault_depth counts the page faults the thread is handling;
+	 * of; buf_reserve_use names the reserved buffer lines the thread may
+	 * take, NULL for none (kern/buf.h); vm_fault_depth counts the page
+	 * faults the thread is handling;
 	 * vm_io_token_stack and vm_io_token_depth hold the I/O tokens it
 	 * holds (at most two, the outer one first);
 	 * vm_inflight_frames counts the frames it has taken and not yet handed
@@ -285,6 +289,7 @@ struct thread {
 	 * refused to the thread.  They are zero until used.
 	 */
 	unsigned vm_io_commit_depth;
+	struct buf_reserve_use *buf_reserve_use;
 	unsigned vm_fault_depth;
 	struct vm_io_token *vm_io_token_stack[2];
 	unsigned vm_io_token_depth;

@@ -42,7 +42,12 @@ in order, and
 does the same at
 .IR offset .
 .PP
-The whole source buffer is checked before any data is transferred.
+With enough memory, the whole source buffer is checked before any data is
+transferred.
+When memory is short, a write of more than 2 MiB to a regular file is split
+every 2 MiB: each part is checked before it is transferred, data written by
+others may come between the parts, and a buffer that is not there stops the
+write with the parts before it.
 A regular file or block device opened with
 .B O_SYNC
 or
@@ -105,7 +110,8 @@ An I/O error occurred.
 refers to a directory.
 .TP
 .B ENOMEM
-Memory to lock the buffer could not be allocated.
+Memory to lock the buffer could not be allocated, for a file that is not
+a regular file or is open for direct I/O.
 .TP
 .B EOPNOTSUPP
 The file does not support the operation, including

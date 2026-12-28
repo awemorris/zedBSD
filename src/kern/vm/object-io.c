@@ -536,7 +536,8 @@ vm_object_io_read_pages(
  * The caller holds the inode's I/O lock and owns the pages, which do not
  * change until it returns.
  * EOPNOTSUPP, before any byte is written, means that the file's data does
- * not go through the page cache this way.
+ * not go through the page cache this way, or that there is no memory for
+ * the records of the requests; the caller then writes through the file.
  */
 int
 vm_object_io_write_pages(
@@ -717,7 +718,7 @@ vm_object_io_write_pages(
 /*
  * Opens the queue of one write-back: as many request records as the pages
  * need, up to VM_OBJECT_IO_WRITE_DEPTH, or one when there is no memory for
- * more.
+ * more.  EOPNOTSUPP when there is no memory for any.
  */
 static int
 write_queue_open(
@@ -741,8 +742,10 @@ write_queue_open(
 		slots = 1;
 		queue->ios = kern_malloc(sizeof(*queue->ios));
 	}
+
+	/* Without a record the pages go through the file's write, which needs none. */
 	if (queue->ios == NULL)
-		return ENOMEM;
+		return EOPNOTSUPP;
 	queue->slots = slots;
 
 	/* Succeeded. */
