@@ -22,6 +22,9 @@
  * are changed in the source, and against trees that lack a place for a rate or
  * have one of another size.  Those are in the directory CLOCKS.
  *
+ * The Ethernet address must go into the MAC's node when the place there is all
+ * zeros, change nothing else, and leave an address the tree gives.
+ *
  *   mp1-fdt-host-test mp1.dtb coherent.dtb silent.dtb CLOCKS
  */
 
@@ -71,6 +74,7 @@ static void check_coherence(const unsigned char *blob, size_t size, int board_de
 static int fill_named(const char *directory, const char *name, uint32_t cpu_hz, uint32_t peripheral_hz, unsigned char *blob, struct mp1_fdt_rates *rates, struct mp1_fdt_error *error);
 static void check_rates(const char *directory);
 static void check_rate_overlap(const char *directory);
+static void check_ethernet_address(const char *directory);
 static void check_simple_framebuffer(void);
 
 /* Loads the trees, fills a copy as the loader does and checks them all. */
@@ -86,6 +90,7 @@ main(
 	struct mp1_fdt_values values;
 	struct mp1_fdt_rates rates;
 	struct mp1_fdt_error error;
+	uint32_t address_written;
 	size_t size;
 	size_t coherent_size;
 	size_t silent_size;
@@ -109,8 +114,10 @@ main(
 	values.ramdisk_end = RAMDISK_END;
 	values.cpu_hz = BUILT_CPU_HZ;
 	values.peripheral_hz = BUILT_PERIPHERAL_HZ;
-	status = mp1_fdt_fill(filled, size, &values, &rates, &error);
+	values.ethernet_address = NULL;
+	status = mp1_fdt_fill(filled, size, &values, &rates, &address_written, &error);
 	check(status == MP1_FDT_OK, "the loader fills the tree");
+	check(address_written == 0U, "no Ethernet address is written without one");
 	check(rates.cpu == MP1_FDT_RATE_SAME && rates.peripheral == MP1_FDT_RATE_SAME, "the built rates change nothing");
 
 	/* The firmware adds its reservation before the kernel gets either tree. */
@@ -139,6 +146,9 @@ main(
 	/* The clock rates of other builds of the SoC. */
 	check_rates(argv[4]);
 	check_rate_overlap(argv[4]);
+
+	/* The Ethernet address the loader makes. */
+	check_ethernet_address(argv[4]);
 
 	/* Device tree simple-framebuffer parsing and bootinfo intake. */
 	check_simple_framebuffer();
@@ -511,6 +521,7 @@ fill_named(
 	struct mp1_fdt_error *error)
 {
 	struct mp1_fdt_values values;
+	uint32_t address_written;
 	char path[1024];
 	size_t size;
 
@@ -527,11 +538,12 @@ fill_named(
 	values.ramdisk_end = RAMDISK_END;
 	values.cpu_hz = cpu_hz;
 	values.peripheral_hz = peripheral_hz;
+	values.ethernet_address = NULL;
 
 	/* The loader's filling. */
 	memset(rates, 0xff, sizeof(*rates));
 	error->how = "";
-	return mp1_fdt_fill(blob, size, &values, rates, error);
+	return mp1_fdt_fill(blob, size, &values, rates, &address_written, error);
 }
 
 /*
@@ -638,6 +650,7 @@ check_rate_overlap(
 	struct mp1_fdt_error error;
 	struct zbl_fdt_property found;
 	struct zbl_fdt_path node;
+	uint32_t address_written;
 	char text[64];
 	char path[1024];
 	uint32_t total;
@@ -673,8 +686,76 @@ check_rate_overlap(
 	values.ramdisk_end = 0U;
 	values.cpu_hz = 300000000U;
 	values.peripheral_hz = BUILT_PERIPHERAL_HZ;
-	status = mp1_fdt_fill(blob, size, &values, &rates, &error);
+	values.ethernet_address = NULL;
+	status = mp1_fdt_fill(blob, size, &values, &rates, &address_written, &error);
 	check(status == MP1_FDT_FAILED && strcmp(error.how, "damaged device tree") == 0, "a reservation list over a clock rate");
+}
+
+/*
+ * Checks the writing of the Ethernet address: into a place of zeros, without
+ * another change to the tree, and not over an address the tree gives.
+ */
+static void
+check_ethernet_address(
+	const char *directory)
+{
+	static const uint8_t given[MP1_ETHERNET_ADDRESS_BYTES] = { 0x02U, 0x4dU, 0xd9U, 0x98U, 0xccU, 0x6dU };
+	static const uint8_t own[MP1_ETHERNET_ADDRESS_BYTES] = { 0U, 0U, 0U, 0U, 0U, 0x01U };
+	static const uint8_t zeros[MP1_ETHERNET_ADDRESS_BYTES];
+	static unsigned char plain[TREE_ROOM] __attribute__((aligned(8)));
+	static unsigned char written[TREE_ROOM] __attribute__((aligned(8)));
+	struct mp1_fdt_values values;
+	struct mp1_fdt_rates rates;
+	struct mp1_fdt_error error;
+	struct zbl_fdt_property found;
+	struct zbl_fdt_path node;
+	uint32_t address_written;
+	char text[64];
+	char path[1024];
+	size_t offset;
+	size_t size;
+	int status;
+	int sound;
+
+	/* The tree, and the place of the address, which is built as zeros. */
+	snprintf(path, sizeof(path), "%s/mp1.dtb", directory);
+	size = load_tree(path, plain);
+	memcpy(written, plain, TREE_ROOM);
+	node.text = text;
+	node.bytes = sizeof(text);
+	sound = zbl_fdt_find_property(plain, "/soc/ethernet@10040000", "local-mac-address", &node, &found);
+	check(sound && found.value != NULL && found.length == MP1_ETHERNET_ADDRESS_BYTES, "the Ethernet address's place");
+	if (!sound || found.value == NULL || found.length != MP1_ETHERNET_ADDRESS_BYTES)
+		return;
+	offset = (size_t)(found.value - plain);
+	check(memcmp(plain + offset, zeros, sizeof(zeros)) == 0, "the tree is built with an address of zeros");
+
+	/* The same filling without an address and with one. */
+	values.command_line = COMMAND_LINE;
+	values.command_line_bytes = (uint32_t)strlen(COMMAND_LINE);
+	values.has_ramdisk = 0U;
+	values.ramdisk_start = 0U;
+	values.ramdisk_end = 0U;
+	values.cpu_hz = BUILT_CPU_HZ;
+	values.peripheral_hz = BUILT_PERIPHERAL_HZ;
+	values.ethernet_address = NULL;
+	status = mp1_fdt_fill(plain, size, &values, &rates, &address_written, &error);
+	check(status == MP1_FDT_OK && address_written == 0U, "a filling without an address says so");
+	check(memcmp(plain + offset, zeros, sizeof(zeros)) == 0, "without an address the zeros stay");
+	values.ethernet_address = given;
+	status = mp1_fdt_fill(written, size, &values, &rates, &address_written, &error);
+	check(status == MP1_FDT_OK && address_written == 1U, "a filling with an address says so");
+	check(memcmp(written + offset, given, sizeof(given)) == 0, "the address goes into the place of zeros");
+
+	/* The address is all that differs between the two. */
+	memcpy(plain + offset, given, sizeof(given));
+	check(memcmp(plain, written, TREE_ROOM) == 0, "the address changes nothing else");
+
+	/* An address the tree gives, though only its last byte is not zero, stays. */
+	memcpy(written + offset, own, sizeof(own));
+	status = mp1_fdt_fill(written, size, &values, &rates, &address_written, &error);
+	check(status == MP1_FDT_OK && address_written == 0U, "a tree with its own address is not written");
+	check(memcmp(written + offset, own, sizeof(own)) == 0, "the tree's own address stays");
 }
 
 /* The kernel's string length, which the drivers' reader uses, from the host's. */
