@@ -822,13 +822,15 @@ struct shell_menu {
 /* The kinds of thing done with the titlebar. */
 enum shell_titlebar_kind {
 	SHELL_TITLEBAR_ACTIVATED,
-	SHELL_TITLEBAR_DONE
+	SHELL_TITLEBAR_DONE,
+	SHELL_TITLEBAR_TYPED		/* the field's text changed (the text itself is not carried) */
 };
 
 /*
  * One thing done with the titlebar: a control chosen (detail is a
- * breadcrumb's part), or a text control's editing ended (detail is how,
- * KL_TEXT_*, and text is its whole text).  The text is the event's own: the
+ * breadcrumb's part), a text control's text changed (no text), or its
+ * editing ended (detail is how, KL_TEXT_*, and text is its whole text).
+ * The text is the event's own: the
  * queue holds it until shell_titlebar_take hands it to the taker, who frees
  * it.
  */
@@ -840,11 +842,25 @@ struct shell_titlebar_event {
 };
 
 /*
+ * What was typed into the location's field of a tab and left there, not
+ * opened (titlebar.c): the text (NULL for none; an empty one is a field left
+ * empty) and the location it was typed over, both owned.  The text may be
+ * secret: it goes into no line and no file.
+ */
+struct shell_typed {
+	char *text;
+	char *location;
+};
+
+/*
  * The window's titlebar controls (titlebar.c): the window they are
  * declared on (NULL when the compositor has no titlebar for them) and what
  * the user did with them and the main loop has not yet carried out, oldest
  * first.  cut (owned) is the text the location's field was given when the
- * URL was too long for it and was shown cut, else NULL.
+ * URL was too long for it and was shown cut, else NULL.  typing says the
+ * field's text changed and the editing's end has not come yet, and
+ * typing_tab is the tab that was in front when it changed (borrowed; NULL
+ * once that tab is closed).
  */
 struct shell_titlebar {
 	struct kl_window *kui;
@@ -853,6 +869,8 @@ struct shell_titlebar {
 	/* The load the location's box shows, in thousandths (-1 for none). */
 	int progress;
 	char *cut;
+	int typing;
+	struct shell_tab *typing_tab;
 };
 
 /*
@@ -974,11 +992,18 @@ int shell_key_button(uint32_t button);
 
 /* The titlebar (titlebar.c). */
 int shell_titlebar_open(struct shell_titlebar *titlebar, struct shell_window *window);
-int shell_titlebar_show(struct shell_titlebar *titlebar, int can_back, int can_forward, const char *path);
+int shell_titlebar_show(struct shell_titlebar *titlebar, int can_back, int can_forward, const char *path, const char *typed);
 void shell_titlebar_progress(struct shell_titlebar *titlebar, int progress);
 int shell_titlebar_edit_location(struct shell_titlebar *titlebar);
 int shell_titlebar_offer_code(struct shell_titlebar *titlebar, const char *label);
 int shell_titlebar_take(struct shell_titlebar *titlebar, struct shell_titlebar_event *event);
+int shell_titlebar_take_field(struct shell_titlebar *titlebar, struct shell_titlebar_event *event);
+void shell_titlebar_typing(struct shell_titlebar *titlebar, struct shell_tab *tab);
+struct shell_tab *shell_titlebar_typing_end(struct shell_titlebar *titlebar, struct shell_tab *front);
+void shell_titlebar_tab_gone(struct shell_titlebar *titlebar, const struct shell_tab *tab);
+int shell_typed_keep(struct shell_typed *typed, const char *location, const char *text);
+const char *shell_typed_shown(struct shell_typed *typed, const char *location);
+void shell_typed_drop(struct shell_typed *typed);
 void shell_titlebar_post(struct shell_titlebar *titlebar, const struct kl_window_event *event);
 void shell_titlebar_close(struct shell_titlebar *titlebar);
 

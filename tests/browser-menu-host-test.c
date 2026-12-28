@@ -8,8 +8,10 @@
 /*
  * The browser's menu on the host: shell/menu.c's table, its queue and the
  * check of Full Screen, and shell/window.c's routing of what is chosen to
- * the menu's queue or the titlebar's (shell/titlebar.c), and what the
- * location's field is given for a long URL.  libkeiland and the
+ * the menu's queue or the titlebar's (shell/titlebar.c), what the
+ * location's field is given for a long URL, and how a text typed into it and
+ * left there is kept for its tab (the words typed have a mark, which
+ * browser-menu-host-test.sh looks for in what the test writes).  libkeiland and the
  * parts of the shell these three files call are stubs here, so nothing
  * shows a window: the events a compositor would send are handed to
  * shell_app_dispatch.  Built and run by browser-menu-host-test.sh.
@@ -25,6 +27,9 @@
 
 /* How many events one dispatch of the test hands over at most. */
 #define TEST_EVENTS	32U
+
+/* A text typed into the location's field; its first word is the mark no line may hold. */
+#define TEST_TYPED	"zqsecret words"
 
 /* The window every event is for (only its address is used). */
 static char test_window_storage;
@@ -65,6 +70,12 @@ static void test_routing(void);
 static void test_without_menu(void);
 static void test_long_url(void);
 static int test_field_done(struct shell_titlebar *titlebar, const char *text);
+static int test_field_end(struct shell_titlebar *titlebar, const char *text, uint32_t how, struct shell_titlebar_event *event);
+static void test_post(struct shell_titlebar *titlebar, unsigned kind, uint32_t code);
+static void test_typed(void);
+static void test_typed_field(void);
+static void test_typed_queue(void);
+static void test_typed_tabs(void);
 static void test_composed(void);
 static void test_compose_event(const char *text);
 
@@ -77,6 +88,10 @@ main(void)
 	test_without_menu();
 	test_long_url();
 	test_composed();
+	test_typed();
+	test_typed_field();
+	test_typed_queue();
+	test_typed_tabs();
 
 	/* Succeeded or failed, as the last line. */
 	if (test_failures != 0U) {
@@ -637,14 +652,14 @@ test_long_url(void)
 	memcpy(url, "https://a.example/", 18U);
 	memset(url + 18, 'a', 3000U - 18U);
 	url[3000] = '\0';
-	error = shell_titlebar_show(&titlebar, 0, 0, url);
+	error = shell_titlebar_show(&titlebar, 0, 0, url, NULL);
 	test_check(error == 0 && strcmp(test_text_shown, url) == 0, "long url: whole");
 	test_check(test_field_done(&titlebar, url) == 1, "long url: the whole one opens");
 
 	/* An older compositor's field: the URL cut to 1023 bytes with an ellipsis, which opens nothing. */
 	test_text_most = 1023U;
-	(void)shell_titlebar_show(&titlebar, 0, 0, "https://before.example/");
-	error = shell_titlebar_show(&titlebar, 0, 0, url);
+	(void)shell_titlebar_show(&titlebar, 0, 0, "https://before.example/", NULL);
+	error = shell_titlebar_show(&titlebar, 0, 0, url, NULL);
 	length = strlen(test_text_shown);
 	test_check(error == 0 && length == 1023U && strncmp(test_text_shown, url, 1020U) == 0, "older: cut to 1023");
 	test_check(strcmp(test_text_shown + 1020, "\xe2\x80\xa6") == 0, "older: ends with an ellipsis");
@@ -658,7 +673,7 @@ test_long_url(void)
 	for (index = 18U; index + 3U < sizeof(url); index += 3U)
 		memcpy(url + index, "\xe3\x81\x82", 3U);
 	url[index] = '\0';
-	error = shell_titlebar_show(&titlebar, 0, 0, url);
+	error = shell_titlebar_show(&titlebar, 0, 0, url, NULL);
 	length = strlen(test_text_shown);
 	test_check(error == 0 && length <= 8191U && length >= 8189U, "longest: cut to the field");
 	test_check((length - 3U - 18U) % 3U == 0U && strcmp(test_text_shown + length - 3U, "\xe2\x80\xa6") == 0, "longest: cut between characters");
@@ -666,35 +681,295 @@ test_long_url(void)
 	test_check(test_field_done(&titlebar, cut) == 0, "longest: the cut text opens nothing");
 
 	/* A short URL after it is shown whole, and the text of the cut one is forgotten. */
-	error = shell_titlebar_show(&titlebar, 0, 0, "https://b.example/");
+	error = shell_titlebar_show(&titlebar, 0, 0, "https://b.example/", NULL);
 	test_check(error == 0 && strcmp(test_text_shown, "https://b.example/") == 0 && titlebar.cut == NULL, "short after long");
 	test_check(test_field_done(&titlebar, "https://b.example/") == 1, "short after long: opens");
 
 	shell_titlebar_close(&titlebar);
 }
 
-/* Ends the field's editing with a text, and tells whether the shell got it (and takes it). */
+/* Ends the field's editing with Enter and a text, and tells whether the shell got it to open (and takes it). */
 static int
 test_field_done(
 	struct shell_titlebar *titlebar,
 	const char *text)
 {
-	struct kl_window_event input;
 	struct shell_titlebar_event event;
 	int taken;
 	int same;
 
+	taken = test_field_end(titlebar, text, KL_TEXT_SUBMITTED, &event);
+	if (!taken)
+		return 0;
+	same = strcmp(event.text, text) == 0 && event.detail == KL_TEXT_SUBMITTED;
+	free(event.text);
+	return same;
+}
+
+/* Ends the field's editing with a text in a way, and takes what was queued (1, its text the caller's to free). */
+static int
+test_field_end(
+	struct shell_titlebar *titlebar,
+	const char *text,
+	uint32_t how,
+	struct shell_titlebar_event *event)
+{
+	struct kl_window_event input;
+
 	memset(&input, 0, sizeof(input));
 	input.kind = KL_WINDOW_CONTROL_DONE;
 	input.id = SHELL_CONTROL_LOCATION;
-	input.code = KL_TEXT_SUBMITTED;
+	input.code = how;
 	test_text_done = text;
 	shell_titlebar_post(titlebar, &input);
 	test_text_done = NULL;
-	taken = shell_titlebar_take(titlebar, &event);
-	if (!taken)
-		return 0;
-	same = strcmp(event.text, text) == 0;
-	free(event.text);
-	return same;
+	return shell_titlebar_take(titlebar, event);
+}
+
+/* Posts one input of the titlebar's: a change or an end of the field's text, or a control's action. */
+static void
+test_post(
+	struct shell_titlebar *titlebar,
+	unsigned kind,
+	uint32_t code)
+{
+	struct kl_window_event input;
+
+	memset(&input, 0, sizeof(input));
+	input.kind = kind;
+	input.id = SHELL_CONTROL_LOCATION;
+	input.code = code;
+	if (kind != KL_WINDOW_ACTION)
+		memcpy(input.text, TEST_TYPED, sizeof(TEST_TYPED));
+	shell_titlebar_post(titlebar, &input);
+}
+
+/* What is typed and left is held over its location until another is shown; the URL the field shows is not held. */
+static void
+test_typed(void)
+{
+	static const char page[] = "https://a.example/";
+	static const char file[] = "/home/u/x.html";
+	struct shell_typed typed;
+	const char *shown;
+	int changed;
+
+	memset(&typed, 0, sizeof(typed));
+
+	/* Left there: held and shown; Esc or Enter drops it. */
+	changed = shell_typed_keep(&typed, page, TEST_TYPED);
+	shown = shell_typed_shown(&typed, page);
+	test_check(changed == 1 && shown != NULL && strcmp(shown, TEST_TYPED) == 0, "typed: held");
+	changed = shell_typed_keep(&typed, page, NULL);
+	shown = shell_typed_shown(&typed, page);
+	test_check(changed == 1 && shown == NULL, "typed: dropped");
+	changed = shell_typed_keep(&typed, page, NULL);
+	test_check(changed == 0, "typed: nothing to drop");
+
+	/* Another location shown drops it for good. */
+	(void)shell_typed_keep(&typed, page, TEST_TYPED);
+	shown = shell_typed_shown(&typed, "https://b.example/");
+	test_check(shown == NULL && typed.text == NULL && typed.location == NULL, "typed: another location");
+	shown = shell_typed_shown(&typed, page);
+	test_check(shown == NULL, "typed: not back with the location");
+
+	/* The URL itself is not held, and takes the place of what was. */
+	changed = shell_typed_keep(&typed, page, page);
+	test_check(changed == 0 && typed.text == NULL, "typed: the URL is not held");
+	(void)shell_typed_keep(&typed, page, TEST_TYPED);
+	changed = shell_typed_keep(&typed, page, page);
+	test_check(changed == 1 && typed.text == NULL, "typed: the URL typed back");
+
+	/* A field left empty is held empty. */
+	changed = shell_typed_keep(&typed, page, "");
+	shown = shell_typed_shown(&typed, page);
+	test_check(changed == 1 && shown != NULL && shown[0] == '\0', "typed: left empty");
+
+	/* A file's page is compared with the URL the field shows, not with its path. */
+	changed = shell_typed_keep(&typed, file, "file:///home/u/x.html");
+	test_check(changed == 1 && typed.text == NULL, "typed: a file's URL is not held");
+	changed = shell_typed_keep(&typed, file, file);
+	test_check(changed == 1 && typed.text != NULL && strcmp(typed.text, file) == 0, "typed: a path typed over a file's URL");
+
+	/* A page with no location yet shows an empty field. */
+	shell_typed_drop(&typed);
+	changed = shell_typed_keep(&typed, "", "");
+	test_check(changed == 0 && typed.text == NULL, "typed: nothing over no location");
+	changed = shell_typed_keep(&typed, "", TEST_TYPED);
+	shown = shell_typed_shown(&typed, "");
+	test_check(changed == 1 && shown != NULL && strcmp(shown, TEST_TYPED) == 0, "typed: over no location");
+
+	shell_typed_drop(&typed);
+}
+
+/* The field is given what is held in the URL's place; a cut URL changed is held, and one left as shown is given up. */
+static void
+test_typed_field(void)
+{
+	static const char page[] = "https://a.example/";
+	static char url[3000];
+	static char changed_cut[8192];
+	struct shell_window window;
+	struct shell_titlebar titlebar;
+	struct shell_titlebar_event event;
+	struct shell_typed typed;
+	const char *shown;
+	int error;
+	int taken;
+	int changed;
+
+	memset(&window, 0, sizeof(window));
+	window.kui = (struct kl_window *)&test_window_storage;
+	error = shell_titlebar_open(&titlebar, &window);
+	test_check(error == 0, "typed field: titlebar opens");
+	memset(&typed, 0, sizeof(typed));
+
+	/* What is held stands in the field; with nothing held, the URL does. */
+	(void)shell_typed_keep(&typed, page, TEST_TYPED);
+	shown = shell_typed_shown(&typed, page);
+	error = shell_titlebar_show(&titlebar, 0, 0, page, shown);
+	test_check(error == 0 && strcmp(test_text_shown, TEST_TYPED) == 0, "typed field: the held text");
+	(void)shell_typed_keep(&typed, page, "");
+	shown = shell_typed_shown(&typed, page);
+	error = shell_titlebar_show(&titlebar, 0, 0, page, shown);
+	test_check(error == 0 && test_text_shown[0] == '\0', "typed field: empty");
+	(void)shell_typed_keep(&typed, page, NULL);
+	shown = shell_typed_shown(&typed, page);
+	error = shell_titlebar_show(&titlebar, 0, 0, page, shown);
+	test_check(error == 0 && strcmp(test_text_shown, page) == 0, "typed field: the URL again");
+
+	/* A long URL shown cut: left or entered as shown, its end is one given up. */
+	test_text_most = 1023U;
+	memcpy(url, "https://a.example/", 18U);
+	memset(url + 18, 'a', sizeof(url) - 19U);
+	url[sizeof(url) - 1U] = '\0';
+	error = shell_titlebar_show(&titlebar, 0, 0, url, NULL);
+	test_check(error == 0 && titlebar.cut != NULL, "typed field: cut");
+	(void)snprintf(changed_cut, sizeof(changed_cut), "%s", test_text_shown);
+	taken = test_field_end(&titlebar, changed_cut, KL_TEXT_LEFT, &event);
+	test_check(taken == 1 && event.kind == SHELL_TITLEBAR_DONE && event.detail == KL_TEXT_CANCELLED, "typed field: the cut text left");
+	if (taken == 1)
+		free(event.text);
+	taken = test_field_end(&titlebar, changed_cut, KL_TEXT_SUBMITTED, &event);
+	test_check(taken == 1 && event.detail == KL_TEXT_CANCELLED, "typed field: the cut text entered");
+	if (taken == 1)
+		free(event.text);
+
+	/* Changed, it is left as typed, the ellipsis with it, and held. */
+	changed_cut[0] = 'H';
+	taken = test_field_end(&titlebar, changed_cut, KL_TEXT_LEFT, &event);
+	test_check(taken == 1 && event.detail == KL_TEXT_LEFT && strcmp(event.text, changed_cut) == 0, "typed field: a changed cut text");
+	if (taken == 1) {
+		changed = shell_typed_keep(&typed, url, event.text);
+		shown = shell_typed_shown(&typed, url);
+		test_check(changed == 1 && shown != NULL && strcmp(shown, changed_cut) == 0, "typed field: a changed cut text held");
+		free(event.text);
+	}
+
+	test_text_most = 8191U;
+	shell_typed_drop(&typed);
+	shell_titlebar_close(&titlebar);
+}
+
+/* A change of the field's text is queued once, and the field's events are taken before a control chosen after them. */
+static void
+test_typed_queue(void)
+{
+	struct shell_window window;
+	struct shell_titlebar titlebar;
+	struct shell_titlebar_event event;
+	struct kl_app_event *input;
+	unsigned index;
+	int taken;
+	int error;
+
+	memset(&window, 0, sizeof(window));
+	window.kui = (struct kl_window *)&test_window_storage;
+	error = shell_titlebar_open(&titlebar, &window);
+	test_check(error == 0, "typed queue: titlebar opens");
+
+	/* The window hands a change of the field's text to the titlebar. */
+	input = &test_events[test_event_count];
+	test_event_count++;
+	memset(input, 0, sizeof(*input));
+	input->kind = KL_APP_WINDOW;
+	input->window = (struct kl_window *)&test_window_storage;
+	input->input.kind = KL_WINDOW_CONTROL_TEXT;
+	input->input.id = SHELL_CONTROL_LOCATION;
+	memcpy(input->input.text, TEST_TYPED, sizeof(TEST_TYPED));
+	test_dispatch(&window);
+	taken = shell_titlebar_take_field(&titlebar, &event);
+	test_check(taken == 1 && event.kind == SHELL_TITLEBAR_TYPED && event.id == SHELL_CONTROL_LOCATION && event.text[0] == '\0', "typed queue: a change, with no text");
+	if (taken == 1)
+		free(event.text);
+
+	/* Many keys leave room for the editing's end. */
+	for (index = 0U; index < 40U; index++)
+		test_post(&titlebar, KL_WINDOW_CONTROL_TEXT, 0U);
+	test_post(&titlebar, KL_WINDOW_CONTROL_DONE, KL_TEXT_LEFT);
+	test_check(titlebar.event_count == 2U, "typed queue: one change and the end");
+	taken = shell_titlebar_take_field(&titlebar, &event);
+	test_check(taken == 1 && event.kind == SHELL_TITLEBAR_TYPED, "typed queue: the change first");
+	if (taken == 1)
+		free(event.text);
+	taken = shell_titlebar_take_field(&titlebar, &event);
+	test_check(taken == 1 && event.kind == SHELL_TITLEBAR_DONE && event.detail == KL_TEXT_LEFT && strcmp(event.text, TEST_TYPED) == 0, "typed queue: then the end");
+	if (taken == 1)
+		free(event.text);
+	taken = shell_titlebar_take_field(&titlebar, &event);
+	test_check(taken == 0, "typed queue: nothing more");
+
+	/* An end before a control is taken as the field's, and the control waits. */
+	test_post(&titlebar, KL_WINDOW_CONTROL_DONE, KL_TEXT_LEFT);
+	test_post(&titlebar, KL_WINDOW_ACTION, SHELL_TITLEBAR_ACTION + SHELL_CONTROL_BACK);
+	taken = shell_titlebar_take_field(&titlebar, &event);
+	test_check(taken == 1 && event.kind == SHELL_TITLEBAR_DONE, "typed queue: the end before a control");
+	if (taken == 1)
+		free(event.text);
+	taken = shell_titlebar_take_field(&titlebar, &event);
+	test_check(taken == 0, "typed queue: the control waits");
+	taken = shell_titlebar_take(&titlebar, &event);
+	test_check(taken == 1 && event.kind == SHELL_TITLEBAR_ACTIVATED, "typed queue: the control");
+	if (taken == 1)
+		free(event.text);
+
+	/* A control chosen first is not passed. */
+	test_post(&titlebar, KL_WINDOW_ACTION, SHELL_TITLEBAR_ACTION + SHELL_CONTROL_BACK);
+	test_post(&titlebar, KL_WINDOW_CONTROL_DONE, KL_TEXT_LEFT);
+	taken = shell_titlebar_take_field(&titlebar, &event);
+	test_check(taken == 0, "typed queue: a control first is not passed");
+
+	/* What was not taken is freed with the titlebar. */
+	shell_titlebar_close(&titlebar);
+}
+
+/* The editing's end belongs to the tab its text first changed on, and to none once that tab closed. */
+static void
+test_typed_tabs(void)
+{
+	static char first_storage;
+	static char second_storage;
+	struct shell_titlebar titlebar;
+	struct shell_tab *first;
+	struct shell_tab *second;
+	struct shell_tab *ended;
+
+	memset(&titlebar, 0, sizeof(titlebar));
+	first = (struct shell_tab *)&first_storage;
+	second = (struct shell_tab *)&second_storage;
+
+	/* Another tab came to the front before the end: it is still the first's. */
+	shell_titlebar_typing(&titlebar, first);
+	shell_titlebar_typing(&titlebar, second);
+	ended = shell_titlebar_typing_end(&titlebar, second);
+	test_check(ended == first, "typed tabs: the tab it began on");
+	ended = shell_titlebar_typing_end(&titlebar, second);
+	test_check(ended == second, "typed tabs: no change, the tab in front");
+
+	/* A tab closed while its text waits gives it to no other. */
+	shell_titlebar_typing(&titlebar, first);
+	shell_titlebar_tab_gone(&titlebar, second);
+	shell_titlebar_tab_gone(&titlebar, first);
+	ended = shell_titlebar_typing_end(&titlebar, second);
+	test_check(ended == NULL, "typed tabs: the tab closed");
 }

@@ -421,6 +421,7 @@ window_event(
 			shell_video_caps(window->video);
 		break;
 	case KL_WINDOW_ACTION:
+	case KL_WINDOW_CONTROL_TEXT:
 	case KL_WINDOW_CONTROL_DONE:
 		/* What was chosen in the menu, for the main loop (menu.c): the menu's own actions are above the titlebar's. */
 		if (input->kind == KL_WINDOW_ACTION && input->code >= SHELL_MENU_ACTION) {
@@ -429,7 +430,7 @@ window_event(
 			break;
 		}
 
-		/* A titlebar's control, or an item of the menu that shares its action, for the main loop (titlebar.c). */
+		/* A titlebar's control, an item of the menu that shares its action, or the location field's text and its end, for the main loop (titlebar.c). */
 		if (window->titlebar != NULL)
 			shell_titlebar_post(window->titlebar, input);
 		break;
