@@ -274,6 +274,7 @@ ja_core_apply_form(
 	/* A segment showing the characters typed gives them up for the form, which is a choice. */
 	segment->reading = false;
 	segment->unchosen = false;
+	segment->chosen = true;
 	segment->form = form;
 	segment->form_count = count;
 
@@ -549,6 +550,7 @@ edit_rest_shown(
 	segment->form = JA_FORM_NONE;
 	segment->form_count = 0;
 	segment->unchosen = true;
+	segment->chosen = false;
 	(void)ja_convert_add_candidate(core, NULL, segment, rest, length);
 }
 
