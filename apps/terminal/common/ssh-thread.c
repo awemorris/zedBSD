@@ -1163,6 +1163,7 @@ thread_rdp(
 	char key[LAUNCH_KEY_MAX];
 	char label[LAUNCH_LABEL_MAX];
 	char note[LAUNCH_NOTE_MAX];
+	char address[RDP_HOSTS_ADDRESS_MAX];
 	unsigned event;
 	int taken;
 	struct rdp_host_entry target;
@@ -1216,9 +1217,11 @@ thread_rdp(
 				       choice->rdp_hosts.entries[index].name);
 		}
 
-		(void)snprintf(note, sizeof(note), "(%s:%u)",
-			       choice->rdp_hosts.entries[index].host_name,
-			       (unsigned)choice->rdp_hosts.entries[index].port);
+		/* Shows the server with its port; an IPv6 address is in brackets. */
+		(void)rdp_hosts_address_text(choice->rdp_hosts.entries[index].host_name,
+					     choice->rdp_hosts.entries[index].port,
+					     address, sizeof(address));
+		(void)snprintf(note, sizeof(note), "(%s)", address);
 		(void)launch_add(screen, key, LAUNCH_RDP_HOST, label, note);
 	}
 

@@ -1486,6 +1486,32 @@ With several displays, the picture is of the display the system bar is on. A
 display that mirrors it shows the same picture; a display that extends the
 desktop is not in the screenshot.
 
+## Remote Desktop
+
+`/usr/bin/rdp` ([userland/desktop/rdp](../../userland/desktop/rdp/)) is the desktop's Remote Desktop Protocol client, on `librdp`. It is one process with two kinds of window: the window of the saved connections (`hosts-window.c`, presented with Vulkan like other applications) and up to eight connection windows (`session-window.c`, presented from shared memory: the remote picture, or libkeiland's widgets drawn on cards). `rdp [user@]host` opens a connection window only. The program ends with its last window.
+
+Each connection has a worker thread (`rdp-client.c`) for the name lookup, TCP, TLS, the protocol and H.264 decoding. It talks to the windows with posts only: frames, and last of all the end with its first cause. Closing a window cancels the session, which wakes every wait (only the name lookup cannot be interrupted); the window's record stays until the end has arrived, and only then is the thread joined, so no post can name a freed session. After the last window has gone the program waits up to three seconds for the ends and exits. The interface never waits for the network, and the worker never waits for the user: a question ends the session with its reason, the window shows it as a card, and the answer starts a new session.
+
+The server's certificate is judged after the TLS handshake and before the user's name and password are sent (`librdp/rdp-tls.c`):
+
+1. verified for the name by the system's authorities: accepted, whatever is remembered;
+2. the remembered SHA-256 fingerprint: accepted;
+3. nothing remembered: the card shows the fingerprint, and the user may remember it;
+4. another fingerprint remembered: the card warns, and its default is not to connect.
+
+The files are in `~/.config/keiland/`, mode 0600, each written anew and renamed over the old one: `rdp-hosts` (the saved connections) and `rdp-known-hosts` (a line `host:port sha256:<64 hexadecimal digits>` a server). When `rdp-known-hosts` is there but cannot be used, nothing is sent. `rdpd --fingerprint` shows the server's side of the comparison.
+
+Passwords are not saved: the desktop has no store of secrets for its applications to share yet. A connection window keeps its password only to try again, erases it when the server refuses it and when the window goes, and none is taken on the command line (`--password-stdin`) or written to a log. A server that requires Network Level Authentication cannot be connected to yet.
+
+| Shared part | Where | Used by |
+| --- | --- | --- |
+| The list of saved connections and `[domain\]user@host:port` | `apps/terminal/common/rdp-hosts.c` | `rdp`, the terminal |
+| The remembered certificates' file format, without I/O | `librdp/rdp-known.[ch]` | `rdp` |
+| TLS and the judgement of the certificate | `librdp/rdp-tls.[ch]` | `rdp`, DisplaySync TV |
+| The session thread | `rdp/rdp-client.c` | `rdp`, DisplaySync TV (which does not check: it connects with a user made for that one connection) |
+
+The terminal's RDP tab has its own connection thread and does not check certificates yet. The clients' tables from evdev keys to scancodes (`rdp/input.c`, the terminal's `rdp-tab.c`) are separate and hold the same rows.
+
 ## Login, sessions and the lock screen on zedBSD
 
 On zedBSD the graphical login and the sessions are run by `sessiond`

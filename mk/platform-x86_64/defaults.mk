@@ -337,6 +337,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	photos \
 	preview \
 	printd \
+	rdp \
 	sessiond \
 	settings \
 	terminal \

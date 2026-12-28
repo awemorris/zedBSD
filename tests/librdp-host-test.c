@@ -32,6 +32,7 @@ struct loopback_peer {
 	char auth_user[128];
 	char auth_pass[128];
 	int reject_auth;
+	int hold_auth;
 	struct rdp_server *srv_handle;
 	uint32_t frame_count;
 	uint32_t last_frame_id;
@@ -75,6 +76,15 @@ static void test_wire_codecs(void);
 static void test_loopback_session(int byte_by_byte);
 static void test_auth_rejection(void);
 static void test_frame_ack_flow(void);
+static void test_refusals(void);
+static void refuse_with(uint8_t neg_type, uint32_t value, uint32_t expected_code);
+static void test_error_info(void);
+static void test_error_info_before_connected(void);
+static void test_unicode_logon(void);
+static void test_unicode_info_packet(void);
+static int pump_to_client_error(struct rdp_client *c, struct loopback_peer *cp, struct rdp_server *s, struct loopback_peer *sp);
+static void feed_io(struct rdp_client *c, const struct rdp_buf *io);
+static void feed_error_info(struct rdp_client *c, uint32_t value);
 
 /*
  * Runs all librdp unit and loopback tests.
@@ -95,6 +105,15 @@ main(
 
 	/* Tests frame acknowledgement counting including suspend and resume. */
 	test_frame_ack_flow();
+
+	/* Tests the reasons the client reports for a failed connection. */
+	test_refusals();
+	test_error_info();
+	test_error_info_before_connected();
+
+	/* Tests that names and passwords outside ASCII arrive as typed. */
+	test_unicode_info_packet();
+	test_unicode_logon();
 	printf("librdp-host-test: all tests passed\n");
 
 	/* Succeeded: all tests passed. */
@@ -269,6 +288,11 @@ peer_on_auth(
 	snprintf(p->auth_domain, sizeof(p->auth_domain), "%s", dom);
 	snprintf(p->auth_user, sizeof(p->auth_user), "%s", usr);
 	snprintf(p->auth_pass, sizeof(p->auth_pass), "%s", pwd);
+
+	/* Leaves the client waiting for the answer. */
+	if (p->hold_auth != 0)
+		return;
+
 	if (p->reject_auth != 0)
 		assert(rdp_server_reject_auth(p->srv_handle, 0x00000005U) == RDP_OK);
 	else
@@ -645,6 +669,7 @@ ack_open(
 	ccb.on_tls_required = peer_on_tls;
 	ccb.on_connected = peer_on_connected;
 	ccb.on_avc_frame = peer_on_avc_frame;
+	ccb.on_disconnect = peer_on_disconnect;
 	memset(&scb, 0, sizeof(scb));
 	scb.send_bytes = peer_send_bytes;
 	scb.on_tls_required = peer_on_tls;
@@ -784,4 +809,347 @@ test_frame_ack_flow(void)
 	(void)ack_send(&x);
 	assert(rdp_server_unacked_frames(x.s) == 1U);
 	ack_close(&x);
+}
+
+/*
+ * Answers a connection request with one X.224 Connection Confirm and checks
+ * what the client reports: neg_type 0 stands for no negotiation data.
+ */
+static void
+refuse_with(
+	uint8_t neg_type,
+	uint32_t value,
+	uint32_t expected_code)
+{
+	struct loopback_peer cp;
+	struct rdp_callbacks ccb;
+	struct rdp_client *c;
+	struct rdp_client_config ccfg;
+	uint8_t packet[19];
+	size_t length;
+	uint32_t code;
+
+	memset(&cp, 0, sizeof(cp));
+	rdp_buf_init(&cp.tx);
+	memset(&ccb, 0, sizeof(ccb));
+	ccb.send_bytes = peer_send_bytes;
+	c = rdp_client_create(&ccb, &cp);
+	assert(c != NULL);
+	memset(&ccfg, 0, sizeof(ccfg));
+	ccfg.user_name = "awe";
+	ccfg.password = "pass123";
+	assert(rdp_client_connect(c, &ccfg) == RDP_OK);
+	assert(rdp_client_refusal(c, &code) == 0);
+
+	/* TPKT, the X.224 confirm and, when asked, RDP_NEG_RSP or _FAILURE. */
+	length = neg_type == 0U ? 11U : 19U;
+	memset(packet, 0, sizeof(packet));
+	packet[0] = 3U;
+	packet[3] = (uint8_t)length;
+	packet[4] = (uint8_t)(length - 5U);
+	packet[5] = 0xD0U;
+	if (neg_type != 0U) {
+		packet[11] = neg_type;
+		packet[13] = 8U;
+		packet[15] = (uint8_t)value;
+	}
+
+	assert(rdp_client_feed(c, packet, length) == RDP_ERR_UNSUPPORTED);
+	code = 0xFFFFFFFFU;
+	assert(rdp_client_refusal(c, &code) == 1);
+	assert(code == expected_code);
+	assert(rdp_client_credentials_sent(c) == 0);
+
+	rdp_client_destroy(c);
+	rdp_buf_free(&cp.tx);
+}
+
+/* Tests every kind of refusal of the connection request. */
+static void
+test_refusals(void)
+{
+	/* The failure codes of MS-RDPBCGR 2.2.1.2.2 that the client names. */
+	refuse_with(0x03U, 1U, 1U);
+	refuse_with(0x03U, 2U, 2U);
+	refuse_with(0x03U, 3U, 3U);
+	refuse_with(0x03U, 5U, 5U);
+
+	/* Plain RDP security chosen, and no negotiation data at all. */
+	refuse_with(0x02U, 0U, 0U);
+	refuse_with(0U, 0U, 0U);
+}
+
+/* Hands the client one PDU on the I/O channel. */
+static void
+feed_io(
+	struct rdp_client *c,
+	const struct rdp_buf *io)
+{
+	struct rdp_buf mcs;
+	struct rdp_buf tpkt;
+
+	rdp_buf_init(&mcs);
+	rdp_buf_init(&tpkt);
+	assert(rdp_mcs_encode_send_data_ind(&mcs, RDP_MCS_USER_BASE, RDP_MCS_IO_CHANNEL,
+					    io->data, io->len) == RDP_OK);
+	assert(rdp_x224_encode_dt(&tpkt, mcs.data, mcs.len) == RDP_OK);
+	assert(rdp_client_feed(c, tpkt.data, tpkt.len) == RDP_OK);
+	rdp_buf_free(&mcs);
+	rdp_buf_free(&tpkt);
+}
+
+/* Hands the client a Set Error Info PDU. */
+static void
+feed_error_info(
+	struct rdp_client *c,
+	uint32_t value)
+{
+	struct rdp_buf io;
+
+	rdp_buf_init(&io);
+	assert(rdp_sec_encode_share_data_error_info(&io, 0x000103eaU, RDP_MCS_IO_CHANNEL,
+						    value) == RDP_OK);
+	feed_io(c, &io);
+	rdp_buf_free(&io);
+}
+
+/* Tests that error info 0 changes nothing and another number ends the session. */
+static void
+test_error_info(void)
+{
+	struct ack_ctx x;
+
+	ack_open(&x);
+	x.cp.disconnected = 0;
+	assert(rdp_client_credentials_sent(x.c) == 1);
+
+	feed_error_info(x.c, 0U);
+	assert(x.cp.disconnected == 0);
+	assert(rdp_client_is_connected(x.c) == 1);
+
+	ack_close(&x);
+
+	/* A nonzero number reaches on_disconnect. */
+	ack_open(&x);
+	x.cp.disconnected = 0;
+	assert(rdp_client_is_connected(x.c) == 1);
+	feed_error_info(x.c, 5U);
+	assert(x.cp.disconnected == 1);
+	assert(x.cp.disconnect_err == 5U);
+	assert(rdp_client_is_connected(x.c) == 0);
+	ack_close(&x);
+}
+
+/*
+ * Tests error info 7 after the client sent the user's name and password:
+ * straight away, and after the license when demand active was expected.
+ */
+static void
+test_error_info_before_connected(void)
+{
+	struct loopback_peer cp;
+	struct loopback_peer sp;
+	struct rdp_callbacks ccb;
+	struct rdp_callbacks scb;
+	struct rdp_client *c;
+	struct rdp_server *s;
+	struct rdp_client_config ccfg;
+	struct rdp_buf io;
+	int license;
+
+	for (license = 0; license < 2; license++) {
+		memset(&cp, 0, sizeof(cp));
+		memset(&sp, 0, sizeof(sp));
+		sp.hold_auth = 1;
+		rdp_buf_init(&cp.tx);
+		rdp_buf_init(&sp.tx);
+		memset(&ccb, 0, sizeof(ccb));
+		ccb.send_bytes = peer_send_bytes;
+		ccb.on_disconnect = peer_on_disconnect;
+		memset(&scb, 0, sizeof(scb));
+		scb.send_bytes = peer_send_bytes;
+		scb.on_auth_request = peer_on_auth;
+		s = rdp_server_create(&scb, &sp, NULL);
+		assert(s != NULL);
+		sp.srv_handle = s;
+		c = rdp_client_create(&ccb, &cp);
+		assert(c != NULL);
+		memset(&ccfg, 0, sizeof(ccfg));
+		ccfg.user_name = "awe";
+		ccfg.password = "pass123";
+		assert(rdp_client_connect(c, &ccfg) == RDP_OK);
+		pump_loopback(c, &cp, s, &sp, 0);
+		assert(rdp_server_tls_established(s) == RDP_OK);
+		assert(rdp_client_tls_established(c) == RDP_OK);
+		assert(rdp_client_credentials_sent(c) == 0);
+		pump_loopback(c, &cp, s, &sp, 0);
+		assert(sp.auth_called == 1);
+		assert(strcmp(sp.auth_pass, "pass123") == 0);
+		assert(rdp_client_credentials_sent(c) == 1);
+
+		if (license == 1) {
+			rdp_buf_init(&io);
+			assert(rdp_sec_encode_license_valid(&io) == RDP_OK);
+			feed_io(c, &io);
+			rdp_buf_free(&io);
+		}
+		feed_error_info(c, 7U);
+		assert(cp.disconnected == 1);
+		assert(cp.disconnect_err == 7U);
+
+		rdp_client_destroy(c);
+		rdp_server_destroy(s);
+		rdp_buf_free(&cp.tx);
+		rdp_buf_free(&sp.tx);
+	}
+}
+
+/*
+ * Tests the Client Info PDU's strings: UTF-16LE with a surrogate pair outside
+ * the BMP, lengths counted after the conversion, and the NT hash of a
+ * password outside ASCII.
+ */
+static void
+test_unicode_info_packet(void)
+{
+	/* U+00E9 U+20BB7: the second is the surrogate pair D842 DFB7. */
+	static const uint8_t expected[] = { 0xE9, 0x00, 0x42, 0xD8, 0xB7, 0xDF };
+
+	/* The NT hash of U+30D1 U+30B9 U+30EF U+30FC U+30C9, from openssl md4. */
+	static const uint8_t expected_hash[16] = {
+		0x62, 0xd6, 0xa9, 0xaa, 0x1e, 0xa0, 0x10, 0x22,
+		0x2c, 0x5e, 0x9f, 0xc4, 0x95, 0x63, 0xd6, 0xa8
+	};
+	struct rdp_client_config cfg;
+	struct rdp_sec_info info;
+	struct rdp_buf out;
+	uint8_t hash[16];
+	size_t cb_pass;
+	size_t at;
+	int found;
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.domain = "";
+	cfg.user_name = "a";
+	cfg.password = "\xc3\xa9\xf0\xa0\xae\xb7";
+	rdp_buf_init(&out);
+	assert(rdp_sec_encode_info_pkt(&out, &cfg) == RDP_OK);
+
+	/* cbPassword follows the header, code page, flags, cbDomain and cbUserName. */
+	cb_pass = (size_t)out.data[16] | ((size_t)out.data[17] << 8);
+	assert(cb_pass == sizeof(expected));
+	found = 0;
+	for (at = 0U; at + sizeof(expected) <= out.len; at++) {
+		if (memcmp(out.data + at, expected, sizeof(expected)) == 0)
+			found = 1;
+	}
+	assert(found == 1);
+	assert(rdp_sec_decode_info_pkt(out.data, out.len, &info) == RDP_OK);
+	assert(strcmp(info.password, cfg.password) == 0);
+	rdp_buf_free(&out);
+
+	rdp_ntlm_nt_hash("\xe3\x83\x91\xe3\x82\xb9\xe3\x83\xaf\xe3\x83\xbc\xe3\x83\x89", hash);
+	assert(memcmp(hash, expected_hash, sizeof(hash)) == 0);
+}
+
+/*
+ * Tests a logon with a Japanese user name, domain and password, one of them
+ * holding a character outside the BMP, and text that is not UTF-8.
+ */
+static void
+test_unicode_logon(void)
+{
+	static const char *const passwords[] = {
+		"\xe3\x83\x91\xe3\x82\xb9\xf0\xa0\xae\xb7" "123",
+		"bad\xff",		/* A byte no UTF-8 holds. */
+		"\xc0\xaf",		/* An overlong slash. */
+		"\xed\xa0\x80",		/* A surrogate. */
+		"\xe3\x83"		/* A character cut short. */
+	};
+	struct loopback_peer cp;
+	struct loopback_peer sp;
+	struct rdp_callbacks ccb;
+	struct rdp_callbacks scb;
+	struct rdp_client *c;
+	struct rdp_server *s;
+	struct rdp_client_config ccfg;
+	size_t which;
+
+	for (which = 0U; which < sizeof(passwords) / sizeof(passwords[0]); which++) {
+		memset(&cp, 0, sizeof(cp));
+		memset(&sp, 0, sizeof(sp));
+		rdp_buf_init(&cp.tx);
+		rdp_buf_init(&sp.tx);
+		memset(&ccb, 0, sizeof(ccb));
+		ccb.send_bytes = peer_send_bytes;
+		ccb.on_disconnect = peer_on_disconnect;
+		memset(&scb, 0, sizeof(scb));
+		scb.send_bytes = peer_send_bytes;
+		scb.on_auth_request = peer_on_auth;
+		s = rdp_server_create(&scb, &sp, NULL);
+		assert(s != NULL);
+		sp.srv_handle = s;
+		c = rdp_client_create(&ccb, &cp);
+		assert(c != NULL);
+		memset(&ccfg, 0, sizeof(ccfg));
+		ccfg.domain = "\xe4\xbc\x9a\xe7\xa4\xbe";
+		ccfg.user_name = "\xe5\xb1\xb1\xe7\x94\xb0";
+		ccfg.password = passwords[which];
+		assert(rdp_client_connect(c, &ccfg) == RDP_OK);
+		pump_loopback(c, &cp, s, &sp, 0);
+		assert(rdp_server_tls_established(s) == RDP_OK);
+		assert(rdp_client_tls_established(c) == RDP_OK);
+		/* A password that is not text makes the client fail instead of sending. */
+		if (which == 0U)
+			pump_loopback(c, &cp, s, &sp, 0);
+		else
+			assert(pump_to_client_error(c, &cp, s, &sp) == RDP_ERR_INVAL);
+
+		if (which == 0U) {
+			assert(sp.auth_called == 1);
+			assert(strcmp(sp.auth_domain, ccfg.domain) == 0);
+			assert(strcmp(sp.auth_user, ccfg.user_name) == 0);
+			assert(strcmp(sp.auth_pass, ccfg.password) == 0);
+		} else {
+			/* Nothing with the name or password leaves the client. */
+			assert(sp.auth_called == 0);
+			assert(rdp_client_credentials_sent(c) == 0);
+		}
+
+		rdp_client_destroy(c);
+		rdp_server_destroy(s);
+		rdp_buf_free(&cp.tx);
+		rdp_buf_free(&sp.tx);
+	}
+}
+
+/* Pumps until the client refuses a packet; returns its error, or RDP_OK. */
+static int
+pump_to_client_error(
+	struct rdp_client *c,
+	struct loopback_peer *cp,
+	struct rdp_server *s,
+	struct loopback_peer *sp)
+{
+	struct rdp_buf tmp;
+	int error;
+
+	rdp_buf_init(&tmp);
+	error = RDP_OK;
+	while (cp->tx.len > 0U || sp->tx.len > 0U) {
+		rdp_buf_clear(&tmp);
+		assert(rdp_buf_append(&tmp, cp->tx.data, cp->tx.len) == RDP_OK);
+		rdp_buf_clear(&cp->tx);
+		if (tmp.len > 0U)
+			assert(rdp_server_feed(s, tmp.data, tmp.len) == RDP_OK);
+		rdp_buf_clear(&tmp);
+		assert(rdp_buf_append(&tmp, sp->tx.data, sp->tx.len) == RDP_OK);
+		rdp_buf_clear(&sp->tx);
+		if (tmp.len > 0U)
+			error = rdp_client_feed(c, tmp.data, tmp.len);
+		if (error != RDP_OK)
+			break;
+	}
+	rdp_buf_free(&tmp);
+	return error;
 }

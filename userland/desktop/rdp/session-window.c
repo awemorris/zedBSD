@@ -1,0 +1,707 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * One connection window: it asks for a password when it has none, starts the
+ * session, shows the cards of session-view.c until the server's picture
+ * comes, sends the keyboard and pointer to it, and after it ends shows why,
+ * asks about a certificate or a password, or closes.
+ *
+ * The window keeps one copy of the password, erased when the server refuses
+ * it and when the window goes.  A window closed while its session runs keeps
+ * its record until the session's last post.
+ */
+
+#include "app.h"
+#include "rdp-client.h"
+#include "session-view.h"
+
+#include "userland/desktop/librdp/rdp.h"
+
+#include <crypto/crypto.h>
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+/* The ground where the server's picture does not reach. */
+#define SESSION_GROUND		0xff181c20U
+
+/* The keys held down that are told apart. */
+#define SESSION_HELD_MAX	32U
+
+/* One connection window's record. */
+struct rdp_session_window {
+	struct rdp_app *app;
+	struct kl_window *window;		/* NULL once the user closed it. */
+	struct kl_ui *ui;
+	struct rdp_host_entry target;		/* The one copy of the password. */
+	struct session_view view;
+	struct rdp_app_session *session;	/* NULL while a card asks or tells. */
+	char pin[RDP_KNOWN_FINGERPRINT];	/* The fingerprint remembered at the last connection. */
+	uint32_t *pixels;
+	size_t capacity;
+	uint32_t width;
+	uint32_t height;
+	int picture;				/* The server's picture is shown instead of a card. */
+	int dirty;				/* The window must be drawn. */
+	uint32_t held[SESSION_HELD_MAX];	/* The held keys' scancodes, with their flags above. */
+	unsigned held_count;
+};
+
+static void session_free(struct rdp_session_window *w);
+static void session_close(struct rdp_session_window *w);
+static void session_card(struct rdp_session_window *w, enum session_card card);
+static void session_connect(struct rdp_session_window *w);
+static void session_act(struct rdp_session_window *w, enum session_action action);
+static void session_ended(struct rdp_session_window *w);
+static void session_resize(struct rdp_session_window *w);
+static enum session_action session_draw(struct rdp_session_window *w);
+static void session_key(struct rdp_session_window *w, const struct kl_window_event *event);
+static void session_pointer(struct rdp_session_window *w, const struct kl_window_event *event);
+static void session_release_held(struct rdp_session_window *w);
+static uint64_t session_now_us(void);
+
+/*
+ * Opens a connection window for target; it connects at once, or first asks for
+ * the password the target lacks.
+ */
+int
+rdp_session_window_open(
+	struct rdp_app *app,
+	const struct rdp_host_entry *target)
+{
+	struct rdp_session_window *w;
+	struct kl_window_options options;
+	unsigned slot;
+	int error;
+
+	/* A free place among the windows. */
+	for (slot = 0U; slot < RDP_SESSIONS_MAX; slot++) {
+		if (app->sessions[slot] == NULL)
+			break;
+	}
+	if (slot == RDP_SESSIONS_MAX)
+		return EBUSY;
+
+	w = (struct rdp_session_window *)calloc(1U, sizeof(*w));
+	if (w == NULL)
+		return ENOMEM;
+	w->app = app;
+	w->target = *target;
+	w->ui = kl_ui_create();
+	if (w->ui == NULL) {
+		session_free(w);
+		return ENOMEM;
+	}
+
+	/* The window, named after the computer. */
+	memset(&options, 0, sizeof(options));
+	options.application = "rdp";
+	options.title = w->target.name[0] != '\0' ? w->target.name : w->target.host_name;
+	options.width = w->target.width;
+	options.height = w->target.height;
+	options.present = KL_PRESENT_SHM;
+	errno = 0;
+	w->window = kl_app_window_create(app->app, &options);
+	if (w->window == NULL) {
+		error = errno != 0 ? errno : EIO;
+		session_free(w);
+		return error;
+	}
+	w->width = w->target.width;
+	w->height = w->target.height;
+	session_resize(w);
+	if (w->pixels == NULL) {
+		kl_window_close(w->window);
+		session_free(w);
+		return ENOMEM;
+	}
+	app->sessions[slot] = w;
+
+	/* What the cards show. */
+	w->view.target = &w->target;
+	if (w->target.password[0] == '\0')
+		session_card(w, SESSION_CARD_SIGN_IN);
+	else
+		session_connect(w);
+
+	return 0;
+}
+
+/* Finds the connection window of a kl_window, or NULL. */
+struct rdp_session_window *
+rdp_session_window_of(
+	struct rdp_app *app,
+	const struct kl_window *window)
+{
+	unsigned slot;
+
+	if (window == NULL)
+		return NULL;
+	for (slot = 0U; slot < RDP_SESSIONS_MAX; slot++) {
+		if (app->sessions[slot] != NULL && app->sessions[slot]->window == window)
+			return app->sessions[slot];
+	}
+	return NULL;
+}
+
+/* Takes a post of a session: a new frame, or its end.  A post of no window's session is dropped. */
+void
+rdp_session_window_post(
+	struct rdp_app *app,
+	uint32_t code,
+	const void *session)
+{
+	struct rdp_session_window *w;
+	unsigned slot;
+	int ready;
+
+	/* The window whose session posted. */
+	w = NULL;
+	for (slot = 0U; slot < RDP_SESSIONS_MAX; slot++) {
+		if (app->sessions[slot] != NULL && session != NULL &&
+		    (const void *)app->sessions[slot]->session == session) {
+			w = app->sessions[slot];
+			break;
+		}
+	}
+	if (w == NULL)
+		return;
+
+	if (code == RDP_APP_POST_END) {
+		session_ended(w);
+		return;
+	}
+
+	/* The first frame takes the card's place; the server then takes the keys, not the text input. */
+	if (w->window == NULL)
+		return;
+	if (!w->picture) {
+		ready = rdp_app_session_frame_size(w->session, NULL, NULL);
+		if (!ready)
+			return;
+		w->picture = 1;
+		kl_window_text_input(w->window, 0);
+	}
+	w->dirty = 1;
+}
+
+/* Takes one input of a connection window. */
+void
+rdp_session_window_event(
+	struct rdp_session_window *w,
+	const struct kl_window_event *event)
+{
+	if (event->kind == KL_WINDOW_CLOSE) {
+		session_close(w);
+		return;
+	}
+	if (event->kind == KL_WINDOW_RESIZE) {
+		session_resize(w);
+		if (w->session != NULL)
+			rdp_app_session_request_resize(w->session, w->width, w->height);
+		w->dirty = 1;
+		return;
+	}
+
+	/* A window that loses the keyboard releases what the server holds. */
+	if (event->kind == KL_WINDOW_FOCUS && !event->pressed)
+		session_release_held(w);
+
+	if (event->kind == KL_WINDOW_KEY) {
+		session_key(w, event);
+		return;
+	}
+
+	/* The server's picture takes the pointer; a card's widgets take the input otherwise. */
+	if (w->picture) {
+		session_pointer(w, event);
+		return;
+	}
+	(void)kl_ui_window_input(w->ui, event);
+	w->dirty = 1;
+}
+
+/* Draws the windows that changed, and does what their cards were told. */
+void
+rdp_session_windows_draw(
+	struct rdp_app *app)
+{
+	enum session_action action;
+	unsigned slot;
+	unsigned pass;
+
+	for (slot = 0U; slot < RDP_SESSIONS_MAX; slot++) {
+		/* A choice made in a card may change the card: it is drawn once more. */
+		for (pass = 0U; pass < 2U; pass++) {
+			struct rdp_session_window *w;
+
+			w = app->sessions[slot];
+			if (w == NULL || w->window == NULL || !w->dirty)
+				break;
+			action = session_draw(w);
+			if (action == SESSION_ACTION_NONE)
+				break;
+			session_act(w, action);
+		}
+	}
+}
+
+/* Marks every window to be drawn again (the theme or the language changed). */
+void
+rdp_session_windows_mark(
+	struct rdp_app *app)
+{
+	unsigned slot;
+
+	for (slot = 0U; slot < RDP_SESSIONS_MAX; slot++) {
+		if (app->sessions[slot] != NULL)
+			app->sessions[slot]->dirty = 1;
+	}
+}
+
+/* Counts the records of connection windows, and among them the windows still open. */
+unsigned
+rdp_session_windows_count(
+	const struct rdp_app *app,
+	unsigned *open)
+{
+	unsigned count;
+	unsigned slot;
+
+	count = 0U;
+	*open = 0U;
+	for (slot = 0U; slot < RDP_SESSIONS_MAX; slot++) {
+		if (app->sessions[slot] == NULL)
+			continue;
+		count++;
+		if (app->sessions[slot]->window != NULL)
+			(*open)++;
+	}
+	return count;
+}
+
+/* Erases every password before the program ends without waiting for its sessions. */
+void
+rdp_session_windows_abandon(
+	struct rdp_app *app)
+{
+	unsigned slot;
+
+	for (slot = 0U; slot < RDP_SESSIONS_MAX; slot++) {
+		if (app->sessions[slot] == NULL)
+			continue;
+		OPENSSL_cleanse(app->sessions[slot]->target.password, sizeof(app->sessions[slot]->target.password));
+		session_view_wipe(&app->sessions[slot]->view);
+	}
+}
+
+/* Frees a record with no session and no window, and its password. */
+static void
+session_free(
+	struct rdp_session_window *w)
+{
+	unsigned slot;
+
+	for (slot = 0U; slot < RDP_SESSIONS_MAX; slot++) {
+		if (w->app->sessions[slot] == w)
+			w->app->sessions[slot] = NULL;
+	}
+	OPENSSL_cleanse(w->target.password, sizeof(w->target.password));
+	session_view_wipe(&w->view);
+	if (w->ui != NULL)
+		kl_ui_destroy(w->ui);
+	free(w->pixels);
+	free(w);
+}
+
+/* Closes the window; a running session is told to stop and its record waits for the end. */
+static void
+session_close(
+	struct rdp_session_window *w)
+{
+	session_release_held(w);
+	if (w->session != NULL)
+		rdp_app_session_cancel(w->session);
+	kl_window_close(w->window);
+	w->window = NULL;
+	if (w->session == NULL)
+		session_free(w);
+}
+
+/* Shows a card in place of the picture. */
+static void
+session_card(
+	struct rdp_session_window *w,
+	enum session_card card)
+{
+	session_release_held(w);
+	w->picture = 0;
+	w->dirty = 1;
+	session_view_show(&w->view, w->ui, card, session_now_us());
+}
+
+/*
+ * Starts a session with the window's password, after the certificate
+ * remembered for the server is read; without it nothing is sent.
+ */
+static void
+session_connect(
+	struct rdp_session_window *w)
+{
+	struct rdp_app_target target;
+	const char *user;
+	int error;
+
+	w->view.refused = 0;
+	w->view.connected = 0;
+	w->view.store_error = 0;
+	memset(&w->view.end, 0, sizeof(w->view.end));
+
+	error = rdp_store_known_load(w->app->folder, w->target.host_name, w->target.port, w->pin, sizeof(w->pin));
+	if (error != 0) {
+		w->view.store_error = error;
+		session_card(w, SESSION_CARD_ENDED);
+		return;
+	}
+
+	/* The name is the target's, else what was typed on the sign-in card. */
+	user = w->target.user[0] != '\0' ? w->target.user : w->view.user.text;
+
+	memset(&target, 0, sizeof(target));
+	(void)snprintf(target.host, sizeof(target.host), "%s", w->target.host_name);
+	target.port = w->target.port;
+	(void)snprintf(target.user, sizeof(target.user), "%s", user);
+	(void)snprintf(target.domain, sizeof(target.domain), "%s", w->target.domain);
+	memcpy(target.password, w->target.password, sizeof(target.password));
+	target.password[sizeof(target.password) - 1U] = '\0';
+	target.width = w->width;
+	target.height = w->height;
+	target.verify = RDP_VERIFY_PIN;
+	(void)snprintf(target.pin, sizeof(target.pin), "%s", w->pin);
+
+	session_card(w, SESSION_CARD_CONNECTING);
+	error = rdp_app_session_start(w->app->app, w->window, &target, &w->session);
+	OPENSSL_cleanse(target.password, sizeof(target.password));
+	if (error != 0) {
+		w->session = NULL;
+		w->view.end.reason = RDP_END_MEMORY;
+		session_card(w, SESSION_CARD_ENDED);
+	}
+}
+
+/* Does what a card was told; the record may be freed. */
+static void
+session_act(
+	struct rdp_session_window *w,
+	enum session_action action)
+{
+	size_t length;
+	int error;
+
+	switch (action) {
+	case SESSION_ACTION_CLOSE:
+		session_close(w);
+		return;
+	case SESSION_ACTION_RETRY:
+		/* The password typed on the sign-in card moves to the window's copy. */
+		if (w->view.card == SESSION_CARD_SIGN_IN) {
+			length = w->view.password.length;
+			if (length >= sizeof(w->target.password))
+				length = sizeof(w->target.password) - 1U;
+			OPENSSL_cleanse(w->target.password, sizeof(w->target.password));
+			memcpy(w->target.password, w->view.password.text, length);
+			session_view_wipe(&w->view);
+		}
+		session_connect(w);
+		return;
+	case SESSION_ACTION_TRUST:
+		/* The fingerprint the card showed is the one remembered. */
+		error = rdp_store_known_save(w->app->folder, w->target.host_name, w->target.port, w->view.end.fingerprint);
+		if (error != 0) {
+			w->view.store_error = error;
+			session_card(w, SESSION_CARD_ENDED);
+			return;
+		}
+		session_connect(w);
+		return;
+	case SESSION_ACTION_NONE:
+		break;
+	}
+}
+
+/* Reads why the session ended, joins it, and shows the card that follows. */
+static void
+session_ended(
+	struct rdp_session_window *w)
+{
+	struct rdp_app_end end;
+	int connected;
+	int ended;
+
+	ended = rdp_app_session_end(w->session, &end);
+	if (!ended)
+		return;
+	connected = rdp_app_session_connected(w->session) || w->picture;
+	session_release_held(w);
+	rdp_app_session_stop(w->session);
+	w->session = NULL;
+
+	/* A window already closed only waited for this. */
+	if (w->window == NULL) {
+		session_free(w);
+		return;
+	}
+
+	w->view.end = end;
+	w->view.connected = connected;
+	w->view.refused = 0;
+	w->view.store_error = 0;
+	switch (end.reason) {
+	case RDP_END_CANCELLED:
+		session_close(w);
+		return;
+	case RDP_END_CERT_UNKNOWN:
+		session_card(w, SESSION_CARD_CERT_NEW);
+		return;
+	case RDP_END_CERT_CHANGED:
+		(void)snprintf(w->view.known, sizeof(w->view.known), "%s", w->pin);
+		session_card(w, SESSION_CARD_CERT_CHANGED);
+		return;
+	case RDP_END_AUTH:
+		OPENSSL_cleanse(w->target.password, sizeof(w->target.password));
+		session_view_wipe(&w->view);
+		w->view.refused = 1;
+		session_card(w, SESSION_CARD_SIGN_IN);
+		return;
+	default:
+		session_card(w, SESSION_CARD_ENDED);
+		return;
+	}
+}
+
+/* Takes the window's new size and the pixels for it. */
+static void
+session_resize(
+	struct rdp_session_window *w)
+{
+	uint32_t width;
+	uint32_t height;
+	uint32_t *pixels;
+	size_t need;
+	int error;
+
+	if (w->window == NULL)
+		return;
+	width = w->width;
+	height = w->height;
+	error = kl_window_present_resize(w->window, &width, &height);
+	if (error != 0 || width == 0U || height == 0U) {
+		width = w->width;
+		height = w->height;
+	}
+	need = (size_t)width * (size_t)height;
+	if (need > w->capacity) {
+		pixels = (uint32_t *)realloc(w->pixels, need * sizeof(*pixels));
+		if (pixels == NULL) {
+			/* Nothing is drawn until a size fits: the old pixels are too small for the window's buffer. */
+			free(w->pixels);
+			w->pixels = NULL;
+			w->capacity = 0U;
+			return;
+		}
+		w->pixels = pixels;
+		w->capacity = need;
+	}
+	w->width = width;
+	w->height = height;
+}
+
+/* Draws the picture or the card; returns what the card was told. */
+static enum session_action
+session_draw(
+	struct rdp_session_window *w)
+{
+	struct kl_canvas canvas;
+	struct kl_style style;
+	enum session_action action;
+	size_t total;
+	size_t i;
+	int error;
+
+	w->dirty = 0;
+	action = SESSION_ACTION_NONE;
+	if (w->pixels == NULL)
+		return action;
+	if (w->picture) {
+		/* The server's picture from the top left, the ground around it. */
+		total = (size_t)w->width * (size_t)w->height;
+		for (i = 0U; i < total; i++)
+			w->pixels[i] = SESSION_GROUND;
+		(void)rdp_app_session_copy_frame(w->session, w->pixels, w->width, w->height);
+	} else {
+		error = kl_canvas_init(&canvas, w->pixels, (size_t)w->width, (int)w->width, (int)w->height);
+		if (error != 0)
+			return action;
+		memset(&style, 0, sizeof(style));
+		style.canvas = &canvas;
+		style.text = &w->app->text;
+		style.theme = kl_theme_default();
+		action = session_view_draw(&w->view, w->ui, &style, (int)w->width, (int)w->height, session_now_us());
+		kl_canvas_release(&canvas);
+	}
+
+	/* A buffer still read by the compositor is drawn again after its events. */
+	error = kl_window_present(w->window, w->pixels, (size_t)w->width);
+	if (error == EAGAIN) {
+		session_resize(w);
+		w->dirty = 1;
+	} else if (error == EBUSY) {
+		w->dirty = 1;
+	}
+	if (!w->picture)
+		kl_ui_window_text(w->ui, w->window);
+
+	return action;
+}
+
+/* A key: the server's while its picture shows, else the card's. */
+static void
+session_key(
+	struct rdp_session_window *w,
+	const struct kl_window_event *event)
+{
+	enum session_action action;
+	uint64_t now;
+	uint16_t scan;
+	uint16_t flags;
+	uint32_t held;
+	unsigned i;
+	int mapped;
+	int kept;
+
+	if (w->picture) {
+		mapped = rdp_evdev_to_scancode(event->code, &scan, &flags);
+		if (!mapped)
+			return;
+		held = (uint32_t)scan | ((uint32_t)flags << 16);
+		for (i = 0U; i < w->held_count; i++) {
+			if (w->held[i] == held)
+				break;
+		}
+
+		/* A press the table has no room for is not sent, so no key stays held. */
+		if (event->pressed) {
+			if (i == w->held_count) {
+				if (w->held_count == SESSION_HELD_MAX)
+					return;
+				w->held[w->held_count++] = held;
+			}
+			rdp_app_session_send_key(w->session, scan, flags);
+			return;
+		}
+
+		/* Only a key the server was told of is released. */
+		if (i == w->held_count)
+			return;
+		w->held[i] = w->held[--w->held_count];
+		rdp_app_session_send_key(w->session, scan, (uint16_t)(flags | RDP_KBD_FLAG_RELEASE));
+		return;
+	}
+
+	/* The card: its own keys first, then the widgets for what it lets through. */
+	now = session_now_us();
+	if (event->pressed) {
+		action = session_view_key(&w->view, event->code, event->repeated, now);
+		if (action != SESSION_ACTION_NONE) {
+			session_act(w, action);
+			return;
+		}
+		kept = session_view_holds(&w->view, event->code, event->repeated, now);
+		if (kept)
+			return;
+	}
+	(void)kl_ui_window_input(w->ui, event);
+	w->dirty = 1;
+}
+
+/* The pointer, to the server. */
+static void
+session_pointer(
+	struct rdp_session_window *w,
+	const struct kl_window_event *event)
+{
+	uint16_t flags;
+	uint16_t x;
+	uint16_t y;
+
+	x = 0U;
+	if (event->x > 0.0)
+		x = (uint16_t)event->x;
+	y = 0U;
+	if (event->y > 0.0)
+		y = (uint16_t)event->y;
+
+	if (event->kind == KL_WINDOW_MOTION) {
+		rdp_app_session_send_mouse(w->session, RDP_PTR_FLAG_MOVE, x, y);
+		return;
+	}
+	if (event->kind == KL_WINDOW_BUTTON) {
+		flags = 0U;
+		if (event->code == KL_BUTTON_LEFT)
+			flags = RDP_PTR_FLAG_BUTTON1;
+		else if (event->code == KL_BUTTON_RIGHT)
+			flags = RDP_PTR_FLAG_BUTTON2;
+		else if (event->code == KL_BUTTON_MIDDLE)
+			flags = RDP_PTR_FLAG_BUTTON3;
+		if (flags == 0U)
+			return;
+		if (event->pressed)
+			flags |= RDP_PTR_FLAG_DOWN;
+		rdp_app_session_send_mouse(w->session, flags, x, y);
+		return;
+	}
+	if (event->kind == KL_WINDOW_AXIS) {
+		flags = RDP_PTR_FLAG_WHEEL;
+		if (event->dy > 0.0)
+			flags |= (uint16_t)(120U & 0x01FFU);
+		else
+			flags |= (uint16_t)(RDP_PTR_FLAG_WHEEL_NEGATIVE | ((-120) & 0x00FFU));
+		rdp_app_session_send_mouse(w->session, flags, x, y);
+	}
+}
+
+/* Releases every key the server holds. */
+static void
+session_release_held(
+	struct rdp_session_window *w)
+{
+	uint16_t scan;
+	uint16_t flags;
+
+	while (w->held_count > 0U) {
+		w->held_count--;
+		scan = (uint16_t)(w->held[w->held_count] & 0xffffU);
+		flags = (uint16_t)(w->held[w->held_count] >> 16);
+		if (w->session != NULL)
+			rdp_app_session_send_key(w->session, scan, (uint16_t)(flags | RDP_KBD_FLAG_RELEASE));
+	}
+}
+
+/* The monotonic clock in microseconds, for the card's first half second. */
+static uint64_t
+session_now_us(void)
+{
+	struct timespec now;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+		return 0U;
+	return (uint64_t)now.tv_sec * 1000000U + (uint64_t)now.tv_nsec / 1000U;
+}
