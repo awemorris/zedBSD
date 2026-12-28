@@ -886,6 +886,13 @@ system variables, `net.tcpstats`, the offloads and the limits) is in
   (`tcp_timer_pass_request()`), which the worker takes as work before it
   sleeps, so the resend does not wait for the next tick; the cost is one more
   pass over the connections for each batch of input that asks.
+- **No checksum on the loopback.**  `lo0` says it computes the IPv4 and TCP
+  checksums (`NET_DEVICE_CAP_TX_CSUM_IPV4_TCP`), so TCP leaves them out, and
+  `loopback_transmit()` hands the segment back marked as checked: it never
+  left this host's memory.  A packet socket on `lo0` therefore sees the
+  partial sum in the checksum's field, as it does for a frame sent through an
+  Ethernet device that computes them.  TCP over IPv6 and UDP still carry and
+  check theirs.
 - **IPv6's timers keep the time they are next due.**  A busy worker passes
   thousands of times a second, and most passes have no IPv6 work.
   `ipv6_timer_run()` looks at the devices, the interfaces' records and the
