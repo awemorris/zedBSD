@@ -4274,12 +4274,6 @@ browser_view_text_context(
 	int *purpose,
 	unsigned *hints)
 {
-	struct wb_buffer value;
-	size_t caret;
-	size_t start;
-	size_t length;
-	int page_purpose;
-	unsigned page_hints;
 	int found;
 	int windowed;
 	int taken;
@@ -4301,8 +4295,36 @@ browser_view_text_context(
 		return 0;
 
 	/* The page's control. */
+	found = view_text_context_of(view->page, text, size, cursor, purpose, hints);
+	return found;
+}
+
+/*
+ * Gives the value around the caret of a page's focused control, cut around
+ * the caret to size (which is not 0): 1 with it, the caret's byte offset in
+ * it, its purpose and hints, 0 (nothing written) when the focus takes no
+ * text or there was no memory.
+ */
+int
+view_text_context_of(
+	struct page *page,
+	char *text,
+	size_t size,
+	size_t *cursor,
+	int *purpose,
+	unsigned *hints)
+{
+	struct wb_buffer value;
+	size_t caret;
+	size_t start;
+	size_t length;
+	int page_purpose;
+	unsigned page_hints;
+	int found;
+
+	/* The page's control. */
 	wb_buffer_init(&value);
-	found = page_compose_context(view->page, &value, &caret, &page_purpose, &page_hints);
+	found = page_compose_context(page, &value, &caret, &page_purpose, &page_hints);
 	if (found != 1) {
 		wb_buffer_release(&value);
 		return 0;
@@ -4326,7 +4348,7 @@ browser_view_text_context(
 		length -= start;
 	}
 
-	/* Given to the program. */
+	/* Given to the caller. */
 	if (length != 0U)
 		memcpy(text, value.data + start, length);
 	text[length] = '\0';
@@ -4386,16 +4408,7 @@ browser_view_text_target(
 	struct browser_view *view,
 	float caret[4])
 {
-	struct layout_tree *tree;
-	struct layout_rect rect;
-	struct dom_element *element;
-	struct dom_element *composes;
-	struct dom_control *control;
-	layout_unit frame_top;
-	layout_unit left;
-	layout_unit top;
-	int editing;
-	int placed;
+	struct view_text_state state;
 	int windowed;
 	const struct view_snapshot *shown;
 
@@ -4415,38 +4428,80 @@ browser_view_text_target(
 	if (view->page == NULL)
 		return 0;
 
+	/* The page's focus, its caret below the scroll the page is drawn at. */
+	view_text_target_of(view->page, 0, view_drawn_scroll(view), &state);
+	if (state.placed) {
+		caret[0] = layout_to_px(state.caret.x);
+		caret[1] = layout_to_px(state.caret.y);
+		caret[2] = 1.0f;
+		caret[3] = layout_to_px(state.caret.height);
+	}
+
+	/* Reports whether the focus takes text. */
+	return state.target;
+}
+
+/*
+ * Finds whether a page's focused element takes an input method's text
+ * (state's target) and where its caret stands (placed and caret, with no
+ * width), in the page's viewport for the scroll given.
+ */
+void
+view_text_target_of(
+	struct page *page,
+	layout_unit scroll_x,
+	layout_unit scroll_y,
+	struct view_text_state *state)
+{
+	struct layout_tree *tree;
+	struct layout_rect rect;
+	struct dom_element *element;
+	struct dom_element *composes;
+	struct dom_control *control;
+	layout_unit frame_top;
+	layout_unit left;
+	int editing;
+	int placed;
+
+	/* No target and no caret until they are found. */
+	state->target = 0;
+	state->placed = 0;
+	memset(&state->caret, 0, sizeof(state->caret));
+
 	/* The control that takes an input method's text, if the focus is in one; else an editing host, whose caret is at its start. */
-	element = page_text_element(view->page);
+	element = page_text_element(page);
 	if (element == NULL) {
-		editing = page_editing_caret(view->page, &rect, &placed);
+		editing = page_editing_caret(page, &rect, &placed);
 		if (!editing)
-			return 0;
+			return;
 		if (placed) {
-			caret[0] = layout_to_px(rect.x);
-			caret[1] = layout_to_px(rect.y - view_drawn_scroll(view));
-			caret[2] = 1.0f;
-			caret[3] = layout_to_px(rect.height);
+			state->placed = 1;
+			state->caret.x = rect.x - scroll_x;
+			state->caret.y = rect.y - scroll_y;
+			state->caret.height = rect.height;
 		}
-		return 1;
+		state->target = 1;
+		return;
 	}
 
 	/* Its caret where the display list drew it (an iframe's document is placed on the page apart), below the scroll the page is drawn at. */
 	control = element->control;
-	if (control != NULL && control->drawn && page_frame_tree(view->page, element->node.document, &tree, &left, &frame_top)) {
-		top = frame_top + control->caret_top - view_drawn_scroll(view);
-		caret[0] = layout_to_px(left + control->caret_x);
-		caret[1] = layout_to_px(top);
-		caret[2] = 1.0f;
-		caret[3] = layout_to_px(control->caret_height);
+	if (control != NULL && control->drawn && page_frame_tree(page, element->node.document, &tree, &left, &frame_top)) {
+		state->placed = 1;
+		state->caret.x = left + control->caret_x - scroll_x;
+		state->caret.y = frame_top + control->caret_top - scroll_y;
+		state->caret.height = control->caret_height;
 	}
 
 	/* A field nothing is composed in is a secret one. */
-	composes = page_compose_element(view->page);
-	if (composes != element)
-		return BROWSER_TEXT_TARGET_SECRET;
+	composes = page_compose_element(page);
+	if (composes != element) {
+		state->target = BROWSER_TEXT_TARGET_SECRET;
+		return;
+	}
 
 	/* The focus takes an input method's text. */
-	return 1;
+	state->target = 1;
 }
 
 /*

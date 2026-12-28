@@ -47,6 +47,39 @@ struct dom_element;
 struct bind_remote_calls;
 
 /*
+ * What the program's text input is told of a page that has the keys (see
+ * browser_view_text_target and browser_view_text_context): whether it takes
+ * text (0, 1 or BROWSER_TEXT_TARGET_SECRET), the caret in the page's
+ * viewport in layout units when it has a place, the value around it with
+ * its offset, its purpose and hints, the session, and the number of the
+ * last text entry the frame ran or dropped.  The strings are C's own: a
+ * script never sees any of it.
+ */
+struct view_text_state {
+	int target;
+	int placed;
+	struct layout_rect caret;
+	int has_context;
+	/* Cut to VIEW_SNAPSHOT_TEXT_MAX, NULL for none. */
+	char *text;
+	size_t cursor;
+	int purpose;
+	unsigned hints;
+	/* The documents shown before (upper half) and page_compose_session (lower half). */
+	uint64_t session;
+	uint64_t done;
+};
+
+/*
+ * The text input's view of a page's focus, for the view's own page and for a
+ * frame's (view.c): target, placed and caret of state, the caret in the
+ * page's viewport for the scroll it is drawn at; and the value around the
+ * caret, cut to size (1 with it, 0 when the focus takes no text).
+ */
+void view_text_target_of(struct page *page, layout_unit scroll_x, layout_unit scroll_y, struct view_text_state *state);
+int view_text_context_of(struct page *page, char *text, size_t size, size_t *cursor, int *purpose, unsigned *hints);
+
+/*
  * Makes the frames of other agents of a view's frames (none yet), and
  * tells them the view (made after them).  Reports 0, ENOMEM.
  */
