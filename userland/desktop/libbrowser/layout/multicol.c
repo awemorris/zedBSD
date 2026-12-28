@@ -17,6 +17,13 @@
  * with its first leaf and keeps the height of the part in its first
  * column.  A box with column-span: all breaks the flow into segments,
  * each cut into columns of its own, with the box across all of them.
+ *
+ * A float is not among the leaves: it is cut beside the flow.  It starts
+ * where it stood by the leaf before it, no higher than the float before it
+ * (nor than it was stacked below that one), and may go on into later
+ * columns without the flow following it.  An empty float with a height is
+ * cut where a column ends; another goes to the next column when it does not
+ * fit.
  */
 
 #include "layout/layout.h"
@@ -28,6 +35,19 @@
 
 /* The most layout units a column can be (no limit). */
 #define MULTICOL_UNLIMITED	0x3fffffff
+
+/*
+ * How far the floats of a run have come: the next to put, where the last one
+ * was put and where it ends, and the last column one reaches.
+ */
+struct multicol_floated {
+	size_t next;
+	int column;
+	layout_unit top;
+	int last;
+	int end_column;
+	layout_unit end;
+};
 
 /* A piece of the flow: where it is in the flow, what is forced around it, and where the cut puts it. */
 struct multicol_leaf {
@@ -50,9 +70,33 @@ struct multicol_leaf {
 	size_t piece_count;
 	/* How far down the columns reached before the cut put this leaf (taken back when a break moves above it). */
 	layout_unit deepest_before;
+	/* How far the floats had come then (taken back with it). */
+	struct multicol_floated floated;
 };
 
-/* One part of a leaf cut between columns: its column and where it is in the columns, and its height. */
+/* A float in the flow: its margin box there, the number of leaves before it, and where the cut puts it. */
+struct multicol_float {
+	struct layout_box *box;
+	size_t after;
+	layout_unit top;
+	layout_unit bottom;
+	int splittable;
+	int column;
+	layout_unit target;
+	layout_unit dx;
+	layout_unit dy;
+	/* A float that was cut between columns: its pieces in the pieces' list. */
+	size_t piece_first;
+	size_t piece_count;
+};
+
+/* The flow of a container: its leaves and its floats, each in flow order. */
+struct multicol_flow {
+	struct wb_vector leaves;
+	struct wb_vector floats;
+};
+
+/* One part of a leaf or a float cut between columns: its column and where it is in the columns, and its height. */
 struct multicol_piece {
 	int column;
 	layout_unit top;
@@ -61,20 +105,36 @@ struct multicol_piece {
 	layout_unit abs_top;
 };
 
-/* One run of leaves between column-span: all boxes, and where it lies in the flow and in the result. */
+/* One run of leaves and floats between column-span: all boxes, and where it lies in the flow and in the result. */
 struct multicol_segment {
 	size_t first;
 	size_t count;
+	size_t float_first;
+	size_t float_count;
 	layout_unit flow_top;
 	layout_unit target_top;
 	layout_unit height;
 };
 
-/* Linear scan state tracking whether direct float siblings stand alone before a column-span: all sibling. */
-struct multicol_span_scan {
-	const struct layout_box *next_in_flow;
-	int scanned;
-	int seen_non_span;
+/* What is cut into columns at a time: the leaves and floats of a segment, and the number of leaves before them. */
+struct multicol_run {
+	struct multicol_leaf *leaves;
+	size_t count;
+	size_t first;
+	struct multicol_float *floats;
+	size_t float_count;
+	layout_unit flow_top;
+};
+
+/* What the cut made of the flow, and how far the walk that moves the boxes has come in it. */
+struct multicol_result {
+	const struct multicol_leaf *leaves;
+	size_t count;
+	size_t next;
+	const struct multicol_float *floats;
+	size_t float_count;
+	size_t float_next;
+	const struct multicol_piece *pieces;
 };
 
 static int multicol_leaf_block(const struct layout_box *box);
@@ -82,16 +142,23 @@ static int multicol_forced(int value);
 static int multicol_splittable(const struct layout_box *box);
 static int multicol_avoids(int value);
 static int multicol_in_flow(const struct layout_box *box);
-static int multicol_span_float_step(struct multicol_span_scan *scan, const struct layout_box *child);
+static int multicol_floating(const struct layout_box *box);
+static int multicol_holds_floats(const struct layout_box *box);
 static layout_unit multicol_outer(const struct layout_box *box);
-static int multicol_collect_child(struct layout_box *child, layout_unit origin, int segment, struct wb_vector *leaves, int depth);
-static int multicol_collect(struct layout_box *box, layout_unit origin, int segment, struct wb_vector *leaves, int depth);
+static int multicol_add_float(struct layout_box *box, layout_unit origin, size_t after, struct multicol_flow *flow);
+static int multicol_collect_floats(struct layout_box *node, layout_unit origin, size_t first, size_t after, struct multicol_flow *flow, int depth);
+static int multicol_collect_child(struct layout_box *child, layout_unit origin, int segment, struct multicol_flow *flow, size_t first, int depth);
+static int multicol_collect(struct layout_box *box, layout_unit origin, int segment, struct multicol_flow *flow, size_t first, int depth);
 static size_t multicol_line_break(const struct multicol_leaf *leaves, size_t count, size_t column_first, size_t at, int *broken);
-static int multicol_pack(struct multicol_leaf *leaves, size_t count, size_t first_index, layout_unit limit, layout_unit start_gap, struct wb_vector *pieces, int *columns, layout_unit *extent, int *broken);
-static layout_unit multicol_limit(struct multicol_leaf *leaves, size_t count, layout_unit start_gap, int wanted, layout_unit definite, int balance);
-static void multicol_apply(struct layout_tree *tree, struct layout_box *box, const struct multicol_leaf *leaves, const struct multicol_piece *pieces, size_t count, size_t *next, layout_unit parent_dx, layout_unit parent_dy, layout_unit origin, int container, int depth);
-static void multicol_cut_block(struct layout_tree *tree, struct layout_box *box, const struct multicol_leaf *leaf, const struct multicol_piece *pieces, layout_unit parent_dx, layout_unit parent_dy);
-static void multicol_move_static(struct layout_box *box, const struct multicol_leaf *leaves, const struct multicol_piece *pieces, size_t count, size_t next, int after, layout_unit parent_dx, layout_unit parent_dy);
+static int multicol_split(struct wb_vector *pieces, layout_unit limit, layout_unit top, layout_unit height, int *column, layout_unit *bottom, layout_unit *deepest, size_t *piece_first, size_t *piece_count);
+static int multicol_place_floats(const struct multicol_run *run, size_t index, layout_unit limit, int column, layout_unit bottom, struct wb_vector *pieces, struct multicol_floated *floated, layout_unit *deepest);
+static int multicol_pack(const struct multicol_run *run, layout_unit limit, struct wb_vector *pieces, int *columns, layout_unit *extent, int *broken);
+static layout_unit multicol_limit(const struct multicol_run *run, int wanted, layout_unit definite, int balance);
+static void multicol_apply(struct layout_tree *tree, struct layout_box *box, struct multicol_result *result, layout_unit parent_dx, layout_unit parent_dy, layout_unit origin, int container, int depth);
+static void multicol_apply_float(struct layout_tree *tree, struct layout_box *box, struct multicol_result *result, layout_unit parent_dx, layout_unit parent_dy);
+static void multicol_apply_floats(struct layout_tree *tree, struct layout_box *node, struct multicol_result *result, layout_unit parent_dx, layout_unit parent_dy, int depth);
+static void multicol_cut_block(struct layout_tree *tree, struct layout_box *box, layout_unit flow_top, layout_unit lead, layout_unit trail, const struct multicol_piece *pieces, size_t piece_count, layout_unit parent_dx, layout_unit parent_dy);
+static void multicol_move_static(struct layout_box *box, const struct multicol_result *result, int after, layout_unit parent_dx, layout_unit parent_dy);
 static void multicol_move_line(struct layout_line *line, layout_unit dx, layout_unit dy);
 
 /* Tells whether a block is a multicol container: columns asked for, and a block that lays its content out as a flow. */
@@ -230,60 +297,120 @@ multicol_in_flow(
 	return !box->out_of_flow && box->floating == CSS_FLOAT_NONE && !box->continuation;
 }
 
-/* Advances a linear scan over direct siblings and tells whether child is a span-preceding float. */
+/* Tells whether a box is a float the columns cut beside the flow (not a part made by a cut). */
 static int
-multicol_span_float_step(
-	struct multicol_span_scan *scan,
-	const struct layout_box *child)
+multicol_floating(
+	const struct layout_box *box)
 {
-	const struct layout_box *walk;
-
-	/* Reaching an in-flow sibling clears the cached lookahead and notes non-span flow content. */
-	if (multicol_in_flow(child)) {
-		if (scan->next_in_flow == child) {
-			scan->next_in_flow = NULL;
-			scan->scanned = 0;
-		}
-		if (child->style->multicol_span != 1)
-			scan->seen_non_span = 1;
-		return 0;
-	}
-	if (child->out_of_flow || child->floating == CSS_FLOAT_NONE || child->continuation)
-		return 0;
-	if (scan->seen_non_span)
-		return 0;
-
-	/* Look ahead once per run of consecutive non-flow siblings to find the next in-flow sibling. */
-	if (!scan->scanned) {
-		scan->next_in_flow = NULL;
-		for (walk = child->next; walk != NULL; walk = walk->next) {
-			if (!multicol_in_flow(walk))
-				continue;
-			scan->next_in_flow = walk;
-			break;
-		}
-		scan->scanned = 1;
-	}
-	return scan->next_in_flow != NULL && scan->next_in_flow->style->multicol_span == 1;
+	return !box->out_of_flow && box->floating != CSS_FLOAT_NONE && !box->continuation;
 }
 
-/* Adds the leaves of one child block of a container (flow coordinates are from the container's content box). */
+/*
+ * Tells whether the floats in a block that is a leaf are cut beside it: a
+ * block with nothing in the flow, or no lines, that may be broken and holds
+ * no formatting context of its own (else the floats go with the block).
+ */
+static int
+multicol_holds_floats(
+	const struct layout_box *box)
+{
+	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
+		return 0;
+	if (multicol_avoids(box->style->break_inside) || box->control != 0)
+		return 0;
+	return !layout_owns_context(box);
+}
+
+/* Adds a float to the flow, after a number of leaves (never fewer than the float before it has). */
+static int
+multicol_add_float(
+	struct layout_box *box,
+	layout_unit origin,
+	size_t after,
+	struct multicol_flow *flow)
+{
+	const struct multicol_float *last;
+	struct multicol_float added;
+
+	memset(&added, 0, sizeof(added));
+	added.box = box;
+	added.after = after;
+	added.top = origin + box->y - box->margin[CSS_TOP];
+	added.bottom = origin + box->y + multicol_outer(box) + box->margin[CSS_BOTTOM];
+	if (added.bottom < added.top)
+		added.bottom = added.top;
+	added.splittable = multicol_splittable(box);
+	if (flow->floats.count > 0) {
+		last = wb_vector_at(&flow->floats, flow->floats.count - 1U);
+		if (added.after < last->after)
+			added.after = last->after;
+	}
+	return wb_vector_push(&flow->floats, &added);
+}
+
+/*
+ * Adds the floats among a block's content that is not in the flow: its float
+ * children and those inside its inline boxes, in document order.  origin is
+ * the content box of the block they are placed in, and each comes before the
+ * first leaf from first that reaches below its top (after when none does).
+ */
+static int
+multicol_collect_floats(
+	struct layout_box *node,
+	layout_unit origin,
+	size_t first,
+	size_t after,
+	struct multicol_flow *flow,
+	int depth)
+{
+	const struct multicol_leaf *leaf;
+	struct layout_box *child;
+	layout_unit top;
+	size_t at;
+	int error;
+
+	if (depth > MULTICOL_DEPTH)
+		return 0;
+	at = first;
+	for (child = node->first_child; child != NULL; child = child->next) {
+		error = 0;
+		if (multicol_floating(child)) {
+			top = origin + child->y - child->margin[CSS_TOP];
+			for (; at < after; at++) {
+				leaf = wb_vector_at(&flow->leaves, at);
+				if (leaf->bottom > top)
+					break;
+			}
+			error = multicol_add_float(child, origin, at, flow);
+		} else if (!child->out_of_flow && child->kind == LAYOUT_INLINE) {
+			error = multicol_collect_floats(child, origin, at, after, flow, depth + 1);
+		}
+		if (error != 0)
+			return error;
+	}
+	return 0;
+}
+
+/* Adds the leaves and floats of one child block of a container (flow coordinates are from the container's content box). */
 static int
 multicol_collect_child(
 	struct layout_box *child,
 	layout_unit origin,
 	int segment,
-	struct wb_vector *leaves,
+	struct multicol_flow *flow,
+	size_t first,
 	int depth)
 {
 	struct multicol_leaf leaf;
-	size_t first;
-	size_t count;
+	layout_unit content;
 	layout_unit top;
+	size_t before;
+	size_t count;
 	int error;
 
 	top = origin + child->y;
-	first = leaves->count;
+	content = top + child->border[CSS_TOP] + child->padding[CSS_TOP];
+	before = flow->leaves.count;
 	if (multicol_leaf_block(child)) {
 		memset(&leaf, 0, sizeof(leaf));
 		leaf.box = child;
@@ -291,41 +418,46 @@ multicol_collect_child(
 		leaf.bottom = top + multicol_outer(child);
 		leaf.segment = segment;
 		leaf.splittable = multicol_splittable(child);
-		error = wb_vector_push(leaves, &leaf);
+		error = wb_vector_push(&flow->leaves, &leaf);
+		if (error == 0 && multicol_holds_floats(child))
+			error = multicol_collect_floats(child, content, flow->leaves.count, flow->leaves.count, flow, depth + 1);
 	} else {
-		error = multicol_collect(child, top + child->border[CSS_TOP] + child->padding[CSS_TOP], segment, leaves, depth + 1);
+		error = multicol_collect(child, content, segment, flow, first, depth + 1);
 	}
 	if (error != 0)
 		return error;
-	count = leaves->count - first;
+	count = flow->leaves.count - before;
 	if (count == 0)
 		return 0;
 
 	/* A break asked for before the box is before its first piece, one after it after its last. */
 	if (multicol_forced(child->style->break_before))
-		((struct multicol_leaf *)wb_vector_at(leaves, first))->forced_before = 1;
+		((struct multicol_leaf *)wb_vector_at(&flow->leaves, before))->forced_before = 1;
 	if (multicol_forced(child->style->break_after))
-		((struct multicol_leaf *)wb_vector_at(leaves, first + count - 1U))->forced_after = 1;
+		((struct multicol_leaf *)wb_vector_at(&flow->leaves, before + count - 1U))->forced_after = 1;
 	return 0;
 }
 
-/* Adds the leaves of a block's content, in flow order. */
+/* Adds the leaves and floats of a block's content, in flow order (first is the first leaf of the run). */
 static int
 multicol_collect(
 	struct layout_box *box,
 	layout_unit origin,
 	int segment,
-	struct wb_vector *leaves,
+	struct multicol_flow *flow,
+	size_t first,
 	int depth)
 {
 	struct multicol_leaf leaf;
 	struct layout_box *child;
+	size_t before;
 	size_t index;
 	int error;
 
 	if (depth > MULTICOL_DEPTH)
 		return 0;
 	if (box->children_inline) {
+		before = flow->leaves.count;
 		for (index = 0; index < box->line_count; index++) {
 			memset(&leaf, 0, sizeof(leaf));
 			leaf.box = box;
@@ -333,16 +465,18 @@ multicol_collect(
 			leaf.top = origin + box->lines[index].y;
 			leaf.bottom = leaf.top + box->lines[index].height;
 			leaf.segment = segment;
-			error = wb_vector_push(leaves, &leaf);
+			error = wb_vector_push(&flow->leaves, &leaf);
 			if (error != 0)
 				return error;
 		}
-		return 0;
+		return multicol_collect_floats(box, origin, before, flow->leaves.count, flow, depth);
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (!multicol_in_flow(child))
-			continue;
-		error = multicol_collect_child(child, origin, segment, leaves, depth);
+		error = 0;
+		if (multicol_floating(child))
+			error = multicol_add_float(child, origin, flow->leaves.count, flow);
+		else if (multicol_in_flow(child))
+			error = multicol_collect_child(child, origin, segment, flow, first, depth);
 		if (error != 0)
 			return error;
 	}
@@ -405,37 +539,195 @@ multicol_line_break(
 }
 
 /*
- * Puts leaves into columns of a height, the way the content flows: a leaf
- * that does not fit below the one before it starts the next column (unless
- * it is the first in its column), and a forced break starts one too.  A
- * break between two lines of a block keeps the block's orphans and widows
- * where it can.  A leaf that is empty (splittable) is cut where the column
- * ends instead.  With pieces set the leaves get their column and their
- * place in it (from the top of the columns), and the parts of a cut leaf
- * are added to pieces (first_index is the index of the first leaf in the
- * whole list); the number of columns used and how far down the lowest leaf
- * reaches are returned, and *broken (when given) is set when a block's
- * orphans could not be kept.  Returns 0, or an errno value.
+ * Cuts a height that starts at top in a column and ends below the column's
+ * end at limit: the column and the bottom of its last part are given back,
+ * and with pieces set the parts are added to it (their first and number are
+ * set).  Returns 0, or an errno value.
+ */
+static int
+multicol_split(
+	struct wb_vector *pieces,
+	layout_unit limit,
+	layout_unit top,
+	layout_unit height,
+	int *column,
+	layout_unit *bottom,
+	layout_unit *deepest,
+	size_t *piece_first,
+	size_t *piece_count)
+{
+	struct multicol_piece piece;
+	layout_unit room;
+	layout_unit part;
+	int error;
+
+	*piece_first = pieces != NULL ? pieces->count : 0;
+	*piece_count = 0;
+	room = height;
+	if (pieces == NULL) {
+		/* Only the count of columns matters: the whole columns between are worked out, not walked. */
+		part = limit - top;
+		room -= part;
+		if (top + part > *deepest)
+			*deepest = top + part;
+		*column += 1 + (int)((room - 1) / limit);
+		*bottom = room - ((room - 1) / limit) * limit;
+		if (room > limit && limit > *deepest)
+			*deepest = limit;
+		if (*bottom > *deepest)
+			*deepest = *bottom;
+		return 0;
+	}
+	for (;;) {
+		part = limit - top;
+		if (part > room)
+			part = room;
+		piece.column = *column;
+		piece.top = top;
+		piece.height = part;
+		piece.dx = 0;
+		piece.abs_top = 0;
+		error = wb_vector_push(pieces, &piece);
+		if (error != 0)
+			return error;
+		(*piece_count)++;
+		room -= part;
+		if (top + part > *deepest)
+			*deepest = top + part;
+		if (room <= 0) {
+			*bottom = top + part;
+			break;
+		}
+		(*column)++;
+		top = 0;
+	}
+	return 0;
+}
+
+/*
+ * Puts into the columns the floats of a run that come before the leaf at
+ * index (all left, when index is the count of leaves), after the leaves
+ * before it, which reach bottom in column.  Each starts as far below the
+ * leaf before it as in the flow, no higher than the float before it (and
+ * one stacked below that one in the flow no higher than as far below its
+ * end), and in the next column when the columns end above it.  An empty one is cut where
+ * the column ends, and another that does not fit goes to the next column
+ * unless it stands at a column's top.  Returns 0, or an errno value.
+ */
+static int
+multicol_place_floats(
+	const struct multicol_run *run,
+	size_t index,
+	layout_unit limit,
+	int column,
+	layout_unit bottom,
+	struct wb_vector *pieces,
+	struct multicol_floated *floated,
+	layout_unit *deepest)
+{
+	const struct multicol_float *previous;
+	struct multicol_float *placed;
+	layout_unit height;
+	layout_unit stacked;
+	layout_unit top;
+	layout_unit end;
+	int at;
+	int error;
+
+	while (floated->next < run->float_count && run->floats[floated->next].after <= run->first + index) {
+		placed = &run->floats[floated->next];
+		floated->next++;
+		height = placed->bottom - placed->top;
+
+		/* At the run's start it is measured from where the run starts in the flow. */
+		at = column;
+		if (index == 0) {
+			top = placed->top - run->flow_top;
+			if (top < 0)
+				top = 0;
+		} else {
+			top = bottom + (placed->top - run->leaves[index - 1U].bottom);
+		}
+		if (at < floated->column || (at == floated->column && top < floated->top)) {
+			at = floated->column;
+			top = floated->top;
+		}
+
+		/* One stacked below the float before it in the flow is no higher than that far below where that one ends in the columns. */
+		previous = floated->next > 1U ? &run->floats[floated->next - 2U] : NULL;
+		if (previous != NULL && placed->top >= previous->bottom) {
+			stacked = floated->end + (placed->top - previous->bottom);
+			if (at < floated->end_column || (at == floated->end_column && top < stacked)) {
+				at = floated->end_column;
+				top = stacked;
+			}
+		}
+		if (top > 0 && top >= limit && height > 0) {
+			at++;
+			top = 0;
+		}
+		placed->piece_count = 0;
+		end = top + height;
+		if (end > limit && height > 0 && placed->splittable && limit > 0) {
+			placed->column = at;
+			placed->target = top;
+			error = multicol_split(pieces, limit, top, height, &at, &end, deepest, &placed->piece_first, &placed->piece_count);
+			if (error != 0)
+				return error;
+			floated->column = placed->column;
+			floated->top = placed->target;
+		} else {
+			if (end > limit && top > 0) {
+				at++;
+				top = 0;
+				end = height;
+			}
+			placed->column = at;
+			placed->target = top;
+			floated->column = at;
+			floated->top = top;
+			if (end > *deepest)
+				*deepest = end;
+		}
+		if (at > floated->last)
+			floated->last = at;
+		floated->end_column = at;
+		floated->end = end;
+	}
+	return 0;
+}
+
+/*
+ * Puts the leaves and floats of a run into columns of a height, the way the
+ * content flows: a leaf that does not fit below the one before it starts the
+ * next column (unless it is the first in its column), and a forced break
+ * starts one too.  A break between two lines of a block keeps the block's
+ * orphans and widows where it can.  A leaf that is empty (splittable) is cut
+ * where the column ends instead.  With pieces set the leaves and floats get
+ * their column and their place in it (from the top of the columns), and the
+ * parts of the cut ones are added to pieces; the number of columns used and
+ * how far down the lowest leaf or float reaches are returned, and *broken
+ * (when given) is set when a block's orphans could not be kept.  Returns 0,
+ * or an errno value.
  */
 static int
 multicol_pack(
-	struct multicol_leaf *leaves,
-	size_t count,
-	size_t first_index,
+	const struct multicol_run *run,
 	layout_unit limit,
-	layout_unit start_gap,
 	struct wb_vector *pieces,
 	int *columns,
 	layout_unit *extent,
 	int *broken)
 {
-	struct multicol_piece piece;
+	const struct multicol_piece *part;
+	struct multicol_floated floated;
+	struct multicol_leaf *leaves;
+	layout_unit start_gap;
 	layout_unit bottom;
 	layout_unit top;
 	layout_unit height;
 	layout_unit deepest;
-	layout_unit room;
-	layout_unit part;
+	size_t count;
 	size_t index;
 	size_t column_first;
 	size_t at;
@@ -444,6 +736,12 @@ multicol_pack(
 	int forced;
 	int error;
 
+	leaves = run->leaves;
+	count = run->count;
+	start_gap = count > 0 ? leaves[0].top - run->flow_top : 0;
+	if (start_gap < 0)
+		start_gap = 0;
+	memset(&floated, 0, sizeof(floated));
 	column = 0;
 	bottom = 0;
 	deepest = 0;
@@ -451,10 +749,15 @@ multicol_pack(
 	column_first = 0;
 	if (broken != NULL)
 		*broken = 0;
-	(void)first_index;
-	for (index = 0; index < count; index++) {
+	for (index = 0; ; index++) {
+		error = multicol_place_floats(run, index, limit, column, bottom, pieces, &floated, &deepest);
+		if (error != 0)
+			return error;
+		if (index >= count)
+			break;
 		height = leaves[index].bottom - leaves[index].top;
 		leaves[index].deepest_before = deepest;
+		leaves[index].floated = floated;
 		forced = index > 0 && (leaves[index].forced_before || leaves[index - 1U].forced_after);
 		if (forced && !first) {
 			column++;
@@ -469,58 +772,16 @@ multicol_pack(
 		/* An empty block is cut where the column ends (or at the column's height when it is the first and too tall). */
 		if (leaves[index].splittable && limit < MULTICOL_UNLIMITED && limit > 0 && top + height > limit &&
 		    (first ? height > limit : limit - top > 0)) {
-			leaves[index].piece_first = pieces != NULL ? pieces->count : 0;
-			leaves[index].piece_count = 0;
-			room = height;
-			if (pieces == NULL) {
-				/* Only the count of columns matters: the whole columns between are worked out, not walked. */
-				part = limit - top;
-				room -= part;
-				if (top + part > deepest)
-					deepest = top + part;
-				column += 1 + (int)((room - 1) / limit);
-				column_first = index;
-				bottom = room - ((room - 1) / limit) * limit;
-				if (room > limit && limit > deepest)
-					deepest = limit;
-				if (bottom > deepest)
-					deepest = bottom;
-				first = 0;
-				continue;
-			}
-			for (;;) {
-				part = limit - top;
-				if (part > room)
-					part = room;
-				if (pieces != NULL) {
-					piece.column = column;
-					piece.top = top;
-					piece.height = part;
-					piece.dx = 0;
-					piece.abs_top = 0;
-					error = wb_vector_push(pieces, &piece);
-					if (error != 0)
-						return error;
-					leaves[index].piece_count++;
-				}
-				room -= part;
-				if (top + part > deepest)
-					deepest = top + part;
-				if (room <= 0) {
-					bottom = top + part;
-					break;
-				}
-				column++;
-				column_first = index;
-				top = 0;
-				first = 1;
-			}
-			if (pieces != NULL) {
-				leaves[index].column = column;
-				leaves[index].target = ((struct multicol_piece *)wb_vector_at(pieces, leaves[index].piece_first))->top;
-				leaves[index].column = ((struct multicol_piece *)wb_vector_at(pieces, leaves[index].piece_first))->column;
-			}
+			error = multicol_split(pieces, limit, top, height, &column, &bottom, &deepest, &leaves[index].piece_first, &leaves[index].piece_count);
+			if (error != 0)
+				return error;
+			column_first = index;
 			first = 0;
+			if (pieces != NULL) {
+				part = wb_vector_at(pieces, leaves[index].piece_first);
+				leaves[index].column = part->column;
+				leaves[index].target = part->top;
+			}
 			continue;
 		}
 		if (!first && top + height > limit) {
@@ -529,6 +790,7 @@ multicol_pack(
 			if (at < index) {
 				index = at;
 				deepest = leaves[index].deepest_before;
+				floated = leaves[index].floated;
 				height = leaves[index].bottom - leaves[index].top;
 			}
 			column++;
@@ -546,22 +808,21 @@ multicol_pack(
 		}
 		first = 0;
 	}
-	*columns = column + 1;
+	*columns = (column > floated.last ? column : floated.last) + 1;
 	*extent = deepest;
 	return 0;
 }
 
 /*
- * Works out the column height for a run of leaves: the definite height
- * given, or none (the flow is as tall as it is, cut by forced breaks only)
- * with column-fill: auto; when balanced, the least height that needs no
- * more columns than there are (or the most there is when none will do).
+ * Works out the column height for a run: the definite height given, or none
+ * (the flow is as tall as it is, cut by forced breaks only) with
+ * column-fill: auto; when balanced, the least height that needs no more
+ * columns than there are (or the most there is when none will do), no less
+ * than a float that is not cut.
  */
 static layout_unit
 multicol_limit(
-	struct multicol_leaf *leaves,
-	size_t count,
-	layout_unit start_gap,
+	const struct multicol_run *run,
 	int wanted,
 	layout_unit definite,
 	int balance)
@@ -570,24 +831,40 @@ multicol_limit(
 	layout_unit high;
 	layout_unit middle;
 	layout_unit extent;
+	size_t index;
 	int columns;
 	int broken;
 
 	if (!balance)
 		return definite >= 0 ? definite : MULTICOL_UNLIMITED;
-	multicol_pack(leaves, count, 0, MULTICOL_UNLIMITED, start_gap, NULL, &columns, &extent, NULL);
+	multicol_pack(run, MULTICOL_UNLIMITED, NULL, &columns, &extent, NULL);
 	high = extent;
 	if (definite >= 0 && high > definite)
 		high = definite;
-	multicol_pack(leaves, count, 0, high, start_gap, NULL, &columns, &extent, NULL);
+	multicol_pack(run, high, NULL, &columns, &extent, NULL);
 	if (columns > wanted)
 		return high;
 	low = 0;
+	for (index = 0; index < run->float_count; index++) {
+		if (!run->floats[index].splittable && run->floats[index].bottom - run->floats[index].top > low)
+			low = run->floats[index].bottom - run->floats[index].top;
+	}
+
+	/*
+	 * A column is never balanced lower than the tallest content that is not cut, a leaf beside the floats too: else an empty
+	 * float would be cut lower than that leaf.  A run without floats is balanced as before, its leaves overflowing.
+	 */
+	for (index = 0; run->float_count > 0 && index < run->count; index++) {
+		if (!run->leaves[index].splittable && run->leaves[index].bottom - run->leaves[index].top > low)
+			low = run->leaves[index].bottom - run->leaves[index].top;
+	}
+	if (low > high)
+		low = high;
 	while (low < high) {
 		middle = low + (high - low) / 2;
 
 		/* A height that leaves a block fewer lines than its orphans at the top of a column is too low. */
-		multicol_pack(leaves, count, 0, middle, start_gap, NULL, &columns, &extent, &broken);
+		multicol_pack(run, middle, NULL, &columns, &extent, &broken);
 		if (columns <= wanted && !broken)
 			high = middle;
 		else
@@ -626,10 +903,7 @@ multicol_move_line(
 static void
 multicol_move_static(
 	struct layout_box *box,
-	const struct multicol_leaf *leaves,
-	const struct multicol_piece *pieces,
-	size_t count,
-	size_t next,
+	const struct multicol_result *result,
 	int after,
 	layout_unit parent_dx,
 	layout_unit parent_dy)
@@ -640,19 +914,19 @@ multicol_move_static(
 	layout_unit dy;
 
 	/* A box before it whose content was left out for its depth has no leaf. */
-	if (next == 0)
+	if (result->next == 0)
 		after = 0;
 
 	/* Nothing in the columns to move with. */
-	if (!after && next >= count)
+	if (!after && result->next >= result->count)
 		return;
-	leaf = after ? &leaves[next - 1U] : &leaves[next];
+	leaf = after ? &result->leaves[result->next - 1U] : &result->leaves[result->next];
 	dx = leaf->dx;
 	dy = leaf->dy;
 
 	/* What follows a leaf that was cut stands under its last part. */
 	if (after && leaf->piece_count > 1U) {
-		piece = &pieces[leaf->piece_first + leaf->piece_count - 1U];
+		piece = &result->pieces[leaf->piece_first + leaf->piece_count - 1U];
 		dx = piece->dx;
 		dy = piece->abs_top + piece->height - leaf->bottom;
 	}
@@ -661,17 +935,22 @@ multicol_move_static(
 }
 
 /*
- * Cuts an empty block between the columns its pieces are in: the box stays
- * as the first part and a copy of it (a continuation, with nothing inside)
- * follows for each other part.  The borders and the padding are where the
- * block starts and ends, not at each cut.
+ * Cuts an empty block or float between the columns its pieces are in: the box
+ * stays as the first part and a copy of it (a continuation, with nothing
+ * inside) follows for each other part.  The borders and the padding are where
+ * the box starts and ends, not at each cut.  flow_top is where the cut height
+ * started in the flow, lead and trail the parts of it above and below the
+ * border box (the margins of a float).
  */
 static void
 multicol_cut_block(
 	struct layout_tree *tree,
 	struct layout_box *box,
-	const struct multicol_leaf *leaf,
+	layout_unit flow_top,
+	layout_unit lead,
+	layout_unit trail,
 	const struct multicol_piece *pieces,
+	size_t piece_count,
 	layout_unit parent_dx,
 	layout_unit parent_dy)
 {
@@ -682,16 +961,23 @@ multicol_cut_block(
 	layout_unit old_y;
 	layout_unit top_edge;
 	layout_unit bottom_edge;
+	layout_unit border_bottom;
+	layout_unit padding_bottom;
+	layout_unit margin_bottom;
 	size_t index;
 	int error;
 
+	/* The box as it was: the first part, which is the box itself, gives its bottom edge up below. */
 	old_x = box->x;
 	old_y = box->y;
-	top_edge = box->border[CSS_TOP] + box->padding[CSS_TOP];
-	bottom_edge = box->border[CSS_BOTTOM] + box->padding[CSS_BOTTOM];
+	border_bottom = box->border[CSS_BOTTOM];
+	padding_bottom = box->padding[CSS_BOTTOM];
+	margin_bottom = box->margin[CSS_BOTTOM];
+	top_edge = lead + box->border[CSS_TOP] + box->padding[CSS_TOP];
+	bottom_edge = trail + box->border[CSS_BOTTOM] + box->padding[CSS_BOTTOM];
 	after = box;
-	for (index = 0; index < leaf->piece_count; index++) {
-		piece = &pieces[leaf->piece_first + index];
+	for (index = 0; index < piece_count; index++) {
+		piece = &pieces[index];
 		if (index == 0) {
 			clone = box;
 		} else {
@@ -721,30 +1007,78 @@ multicol_cut_block(
 			clone->border[CSS_TOP] = 0;
 			clone->padding[CSS_TOP] = 0;
 			clone->margin[CSS_TOP] = 0;
-			clone->border[CSS_BOTTOM] = box->border[CSS_BOTTOM];
-			clone->padding[CSS_BOTTOM] = box->padding[CSS_BOTTOM];
+			clone->border[CSS_BOTTOM] = border_bottom;
+			clone->padding[CSS_BOTTOM] = padding_bottom;
+			clone->margin[CSS_BOTTOM] = margin_bottom;
 		}
 		clone->x = old_x + piece->dx - parent_dx;
-		clone->y = old_y + (piece->abs_top - leaf->top) - parent_dy;
+		clone->y = old_y + (piece->abs_top - flow_top) - parent_dy - (index == 0 ? 0 : lead);
 		clone->fragmented = 1;
 
 		/* Where the block goes on in a later part, it has no bottom edge here, and where it comes from, no top edge. */
-		if (index + 1U < leaf->piece_count) {
+		if (index + 1U < piece_count) {
 			clone->border[CSS_BOTTOM] = 0;
 			clone->padding[CSS_BOTTOM] = 0;
 			clone->margin[CSS_BOTTOM] = 0;
 		}
-		clone->height = piece->height - (index == 0 ? top_edge : 0) - (index + 1U == leaf->piece_count ? bottom_edge : 0);
+		clone->height = piece->height - (index == 0 ? top_edge : 0) - (index + 1U == piece_count ? bottom_edge : 0);
 		if (clone->height < 0)
 			clone->height = 0;
 	}
 }
 
+/* Moves the next float to where the cut put it (parent_dx and parent_dy are how far the block it is placed in has moved). */
+static void
+multicol_apply_float(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct multicol_result *result,
+	layout_unit parent_dx,
+	layout_unit parent_dy)
+{
+	const struct multicol_float *moved;
+
+	/* A float left out for its depth is not in the list. */
+	if (result->float_next >= result->float_count || result->floats[result->float_next].box != box)
+		return;
+	moved = &result->floats[result->float_next];
+	result->float_next++;
+	if (moved->piece_count > 1U) {
+		multicol_cut_block(tree, box, moved->top, box->margin[CSS_TOP], box->margin[CSS_BOTTOM],
+		    &result->pieces[moved->piece_first], moved->piece_count, parent_dx, parent_dy);
+		return;
+	}
+	box->x += moved->dx - parent_dx;
+	box->y += moved->dy - parent_dy;
+}
+
+/* Moves the floats among a block's content that is not in the flow (in the order multicol_collect_floats found them). */
+static void
+multicol_apply_floats(
+	struct layout_tree *tree,
+	struct layout_box *node,
+	struct multicol_result *result,
+	layout_unit parent_dx,
+	layout_unit parent_dy,
+	int depth)
+{
+	struct layout_box *child;
+
+	if (depth > MULTICOL_DEPTH)
+		return;
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (multicol_floating(child))
+			multicol_apply_float(tree, child, result, parent_dx, parent_dy);
+		else if (!child->out_of_flow && child->kind == LAYOUT_INLINE)
+			multicol_apply_floats(tree, child, result, parent_dx, parent_dy, depth + 1);
+	}
+}
+
 /*
- * Moves the boxes of a block's content to where the cut put their leaves
- * (the walk visits them in the order they were collected): a leaf by what
- * its place needs; a block that was not a leaf with its first leaf, and its
- * height becomes what its first column holds of it.  parent_dx and
+ * Moves the boxes of a block's content to where the cut put their leaves and
+ * floats (the walk visits them in the order they were collected): a leaf by
+ * what its place needs; a block that was not a leaf with its first leaf, and
+ * its height becomes what its first column holds of it.  parent_dx and
  * parent_dy are how far the block's parent has been moved already, and
  * origin is where the block's content box is in the flow.
  */
@@ -752,78 +1086,81 @@ static void
 multicol_apply(
 	struct layout_tree *tree,
 	struct layout_box *box,
-	const struct multicol_leaf *leaves,
-	const struct multicol_piece *pieces,
-	size_t count,
-	size_t *next,
+	struct multicol_result *result,
 	layout_unit parent_dx,
 	layout_unit parent_dy,
 	layout_unit origin,
 	int container,
 	int depth)
 {
-	struct layout_box *child;
+	const struct multicol_leaf *leaves;
 	const struct multicol_leaf *leaf;
+	struct layout_box *child;
 	layout_unit content;
 	layout_unit reach;
-	struct multicol_span_scan span_scan;
 	size_t index;
 	size_t first;
 	size_t last;
 	int split;
-	int span_float;
 	int after;
 
 	if (depth > MULTICOL_DEPTH)
 		return;
+	leaves = result->leaves;
 	if (box->children_inline) {
-		for (index = 0; index < box->line_count && *next < count; index++) {
-			leaf = &leaves[*next];
-			(*next)++;
+		for (index = 0; index < box->line_count && result->next < result->count; index++) {
+			leaf = &leaves[result->next];
+			result->next++;
 			multicol_move_line(&box->lines[index], leaf->dx - parent_dx, leaf->dy - parent_dy);
 		}
+		multicol_apply_floats(tree, box, result, parent_dx, parent_dy, depth);
 		return;
 	}
-	memset(&span_scan, 0, sizeof(span_scan));
 	after = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow) {
-			multicol_move_static(child, leaves, pieces, count, *next, after, parent_dx, parent_dy);
+			multicol_move_static(child, result, after, parent_dx, parent_dy);
 			continue;
 		}
-		span_float = container ? multicol_span_float_step(&span_scan, child) : 0;
-		if (!multicol_in_flow(child) && !span_float)
+		if (multicol_floating(child)) {
+			multicol_apply_float(tree, child, result, parent_dx, parent_dy);
+			continue;
+		}
+		if (!multicol_in_flow(child))
 			continue;
 		if (container && child->style->multicol_span == 1) {
 			after = 0;
 			continue;
 		}
 		after = 1;
-		first = *next;
-		if (first >= count)
+		first = result->next;
+		if (first >= result->count)
 			return;
 		leaf = &leaves[first];
 		content = origin + child->y + child->border[CSS_TOP] + child->padding[CSS_TOP];
 		if (multicol_leaf_block(child)) {
-			(*next)++;
+			result->next++;
 			if (leaf->piece_count > 1U) {
-				multicol_cut_block(tree, child, leaf, pieces, parent_dx, parent_dy);
+				multicol_cut_block(tree, child, leaf->top, 0, 0, &result->pieces[leaf->piece_first], leaf->piece_count,
+				    parent_dx, parent_dy);
 				continue;
 			}
 			child->x += leaf->dx - parent_dx;
 			child->y += leaf->dy - parent_dy;
 			if (leaf->split)
 				child->fragmented = 1;
+			if (multicol_holds_floats(child))
+				multicol_apply_floats(tree, child, result, leaf->dx, leaf->dy, depth + 1);
 			continue;
 		}
 
 		/* The block moves with its first piece; what is inside it follows, its own pieces by what they need. */
 		child->x += leaf->dx - parent_dx;
 		child->y += leaf->dy - parent_dy;
-		multicol_apply(tree, child, leaves, pieces, count, next, leaf->dx, leaf->dy, content, 0, depth + 1);
-		if (*next == first)
+		multicol_apply(tree, child, result, leaf->dx, leaf->dy, content, 0, depth + 1);
+		if (result->next == first)
 			continue;
-		last = *next - 1U;
+		last = result->next - 1U;
 		split = 0;
 		for (index = first; index <= last; index++) {
 			if (leaves[index].column != leaves[first].column || leaves[index].segment != leaves[first].segment) {
@@ -901,16 +1238,17 @@ layout_multicol_cut(
 	layout_unit column,
 	layout_unit gap)
 {
-	struct multicol_span_scan span_scan;
-	struct wb_vector leaves;
+	struct multicol_flow flow;
 	struct wb_vector segments;
 	struct wb_vector pieces;
-	size_t pieces_before;
 	struct multicol_segment segment;
 	struct multicol_segment *made;
+	struct multicol_result result;
+	struct multicol_run run;
 	struct multicol_leaf *list;
+	struct multicol_float *floats;
+	struct multicol_float *placed;
 	struct layout_box *child;
-	int span_float;
 	layout_unit definite;
 	layout_unit limit;
 	layout_unit cursor;
@@ -918,19 +1256,20 @@ layout_multicol_cut(
 	layout_unit original_y;
 	layout_unit original_outer;
 	layout_unit pitch;
-	layout_unit start_gap;
 	layout_unit saved_x;
 	layout_unit saved_y;
 	size_t index;
 	size_t at;
 	size_t next;
+	size_t piece_at;
 	int used;
 	int balance;
 	int mirror;
 	int spanned;
 	int error;
 
-	wb_vector_init(&leaves, sizeof(struct multicol_leaf));
+	wb_vector_init(&flow.leaves, sizeof(struct multicol_leaf));
+	wb_vector_init(&flow.floats, sizeof(struct multicol_float));
 	wb_vector_init(&segments, sizeof(struct multicol_segment));
 	wb_vector_init(&pieces, sizeof(struct multicol_piece));
 	pitch = column + gap;
@@ -938,35 +1277,43 @@ layout_multicol_cut(
 	definite = tree->containing_height_definite ? tree->containing_height : -1;
 	error = 0;
 
-	/* The leaves, in runs: a box that spans all the columns ends one and starts the next. */
+	/* The leaves and floats, in runs: a box that spans all the columns ends one and starts the next. */
 	memset(&segment, 0, sizeof(segment));
 	if (box->children_inline) {
-		error = multicol_collect(box, 0, 0, &leaves, 0);
-		segment.count = leaves.count;
+		error = multicol_collect(box, 0, 0, &flow, 0, 0);
+		segment.count = flow.leaves.count;
+		segment.float_count = flow.floats.count;
 		if (error == 0)
 			error = wb_vector_push(&segments, &segment);
 	} else {
-		memset(&span_scan, 0, sizeof(span_scan));
 		for (child = box->first_child; child != NULL && error == 0; child = child->next) {
-			span_float = multicol_span_float_step(&span_scan, child);
-			if (!multicol_in_flow(child) && !span_float)
+			if (multicol_floating(child)) {
+				error = multicol_add_float(child, 0, flow.leaves.count, &flow);
+				segment.float_count = flow.floats.count - segment.float_first;
+				continue;
+			}
+			if (!multicol_in_flow(child))
 				continue;
 			if (child->style->multicol_span == 1) {
 				error = wb_vector_push(&segments, &segment);
-				segment.first = leaves.count;
+				segment.first = flow.leaves.count;
 				segment.count = 0;
+				segment.float_first = flow.floats.count;
+				segment.float_count = 0;
 				segment.flow_top = child->y + multicol_outer(child);
 				continue;
 			}
-			error = multicol_collect_child(child, 0, (int)segments.count, &leaves, 0);
-			segment.count = leaves.count - segment.first;
+			error = multicol_collect_child(child, 0, (int)segments.count, &flow, segment.first, 0);
+			segment.count = flow.leaves.count - segment.first;
+			segment.float_count = flow.floats.count - segment.float_first;
 		}
 		if (error == 0)
 			error = wb_vector_push(&segments, &segment);
 	}
 	if (error != 0)
 		goto done;
-	list = leaves.count > 0 ? wb_vector_at(&leaves, 0) : NULL;
+	list = flow.leaves.count > 0 ? wb_vector_at(&flow.leaves, 0) : NULL;
+	floats = flow.floats.count > 0 ? wb_vector_at(&flow.floats, 0) : NULL;
 
 	/* How far each leaf is from the one before it in the flow. */
 	for (index = 0; index < segments.count; index++) {
@@ -981,19 +1328,19 @@ layout_multicol_cut(
 	for (index = 0; index < segments.count; index++) {
 		made = wb_vector_at(&segments, index);
 		made->target_top = cursor;
-		pieces_before = pieces.count;
-		start_gap = made->count > 0 ? list[made->first].top - made->flow_top : 0;
-		if (start_gap < 0)
-			start_gap = 0;
+		run.leaves = made->count > 0 ? list + made->first : NULL;
+		run.count = made->count;
+		run.first = made->first;
+		run.floats = made->float_count > 0 ? floats + made->float_first : NULL;
+		run.float_count = made->float_count;
+		run.flow_top = made->flow_top;
 		balance = box->style->multicol_fill != 1 || index + 1U < segments.count;
-		limit = multicol_limit(list + made->first, made->count, start_gap, columns,
-		    index + 1U == segments.count && definite >= 0 ? definite - cursor : -1, balance);
-		error = multicol_pack(list + made->first, made->count, made->first, limit, start_gap, &pieces, &used, &made->height, NULL);
+		limit = multicol_limit(&run, columns, index + 1U == segments.count && definite >= 0 ? definite - cursor : -1, balance);
+		error = multicol_pack(&run, limit, &pieces, &used, &made->height, NULL);
 		if (error != 0)
 			goto done;
 		for (at = 0; at < made->count; at++) {
 			struct multicol_leaf *leaf = &list[made->first + at];
-			size_t piece_at;
 
 			leaf->dx = (mirror ? (width - column) - (layout_unit)leaf->column * pitch : (layout_unit)leaf->column * pitch);
 			leaf->dy = cursor + leaf->target - leaf->top;
@@ -1004,7 +1351,17 @@ layout_multicol_cut(
 				piece->abs_top = cursor + piece->top;
 			}
 		}
-		(void)pieces_before;
+		for (at = 0; at < made->float_count; at++) {
+			placed = &floats[made->float_first + at];
+			placed->dx = (mirror ? (width - column) - (layout_unit)placed->column * pitch : (layout_unit)placed->column * pitch);
+			placed->dy = cursor + placed->target - placed->top;
+			for (piece_at = 0; piece_at < placed->piece_count; piece_at++) {
+				struct multicol_piece *piece = wb_vector_at(&pieces, placed->piece_first + piece_at);
+
+				piece->dx = (mirror ? (width - column) - (layout_unit)piece->column * pitch : (layout_unit)piece->column * pitch);
+				piece->abs_top = cursor + piece->top;
+			}
+		}
 		cursor += made->height;
 		flow_bottom = made->count > 0 ? list[made->first + made->count - 1U].bottom : made->flow_top;
 
@@ -1037,14 +1394,20 @@ layout_multicol_cut(
 	}
 
 	/* The boxes go where the cut put them. */
-	next = 0;
-	multicol_apply(tree, box, list, (const struct multicol_piece *)(pieces.count > 0 ? wb_vector_at(&pieces, 0) : NULL), leaves.count, &next, 0, 0, 0, 1, 0);
+	memset(&result, 0, sizeof(result));
+	result.leaves = list;
+	result.count = flow.leaves.count;
+	result.floats = floats;
+	result.float_count = flow.floats.count;
+	result.pieces = pieces.count > 0 ? wb_vector_at(&pieces, 0) : NULL;
+	multicol_apply(tree, box, &result, 0, 0, 0, 1, 0);
 	if (definite < 0)
 		box->height = cursor;
 
 done:
 	wb_vector_release(&pieces);
 	wb_vector_release(&segments);
-	wb_vector_release(&leaves);
+	wb_vector_release(&flow.floats);
+	wb_vector_release(&flow.leaves);
 	return error;
 }
