@@ -569,7 +569,7 @@
       native.dropRefresh(refreshAccepted);
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
       if (!framed) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
-          post ? post.body : undefined, post ? post.type : undefined, refreshRevalidates || o.type === 'reload');
+          post ? post.body : undefined, post ? post.type : undefined, refreshRevalidates || o.type === 'reload', o.type === 'reload');
       old = entries[current];
       leave(old);
       censorEntries();
@@ -1197,21 +1197,31 @@
       activation = activated;
       if (s[4]) jointRecord(s[4][0], s[4][1]);
     }
-    // What a document loaded in this one's place is handed: [the current entry's number among them, the entries], or null
-    // when that document would start the same without them (one entry that holds no state and restores the scroll by
-    // itself).  At most LENGTH_MAX entries are handed, the current one among them; states false leaves their states out.
+    // What a document loaded in this one's place is handed: [the current entry's number among them, the entries, the
+    // number of those left out before them], or null when that document would start the same without them (one entry that
+    // holds no state and restores the scroll by itself).  side -1 hands the entries before the current one alone and 1
+    // those after it, for a step of their own (their current one is then the one nearest the entry left, and null is none).
+    // At most LENGTH_MAX entries are handed, the current one (or the one nearest it) among them; states false leaves
+    // their states out.
     // An entry is [url, key, id, classic state, navigation state, manual, noRef, rewritten, scroll, atTarget].
-    function giveHistory(states) {
-      var lo = current >= LENGTH_MAX ? current - (LENGTH_MAX - 1) : 0, list = [], i, e;
+    function giveHistory(states, side) {
+      var from = 0, to = entries.length, list = [], i, e;
       if (framed) return null;
+      if (side < 0) to = current;
+      else if (side > 0) from = current + 1;
       e = entries[current];
-      if (entries.length === 1 && e.classic === null && e.navState === null && e.scrollMode === 'auto') return null;
-      for (i = lo; i < entries.length && i < lo + LENGTH_MAX; i++) {
+      if (!side && entries.length === 1 && e.classic === null && e.navState === null && e.scrollMode === 'auto') return null;
+      if (from >= to) return null;
+      if (side < 0 && to - from > LENGTH_MAX) from = to - LENGTH_MAX;
+      if (!side && current >= LENGTH_MAX) from = current - (LENGTH_MAX - 1);
+      if (to - from > LENGTH_MAX) to = from + LENGTH_MAX;
+      for (i = from; i < to; i++) {
         e = entries[i];
         listAdd(list, [urlOf(e), e.key, e.id, states ? e.classic : null, states ? e.navState : null, e.scrollMode === 'manual', e.noRef,
           e.rewritten, e.scroll, e.atTarget === true]);
       }
-      return [current - lo, list, lo];
+      if (side) return [side < 0 ? list.length - 1 : 0, list, 0];
+      return [current - from, list, from];
     }
     // Makes this document's entries those the document it is loaded in place of handed over (h is what giveHistory() gave,
     // read into this window before any of its scripts ran; null: none).  at is the entry among them this document is at
@@ -1257,7 +1267,8 @@
     // top-level window for a frame's history.go(delta) (held: within this document), (5, number) in a top-level window
     // shown again from the program's history at its entry of that number, (6) in one left for a new step of it, (7) for
     // the number of its entries up to the current one, (8) for whether its current entry restores the scroll by hand
-    // (scrollRestoration 'manual'), (9, states) for what a document loaded in this one's place is handed, (10, handed,
+    // (scrollRestoration 'manual'), (9, states, side) for what a document loaded in this one's place is handed (side: -1 the
+    // entries before the current one, 1 those after it, 0 all), (10, handed,
     // traversed, whole, at) in that document, to take it (traversed: it is a step of the history gone to, not a reload;
     // whole false: only its scroll restoration mode; at: the entry among those handed it is at, or -1).
     native.setJointHook(function (op, a, b, c, d) {
@@ -1286,7 +1297,7 @@
       }
       if (op === 7) return current + jointDone(true) + 1;
       if (op === 8) return entries[current].scrollMode === 'manual';
-      if (op === 9) return giveHistory(a === true);
+      if (op === 9) return giveHistory(a === true, b);
       if (op === 10) {
         takeHistory(a, b === true ? 'traverse' : 'reload', c === true, d);
         return;

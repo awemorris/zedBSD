@@ -128,7 +128,8 @@ struct bind_history_copy {
 static const char *const session_types[] = { "push", "push", "replace", "reload", "traverse" };
 
 static size_t session_tape_bytes(const struct bind_tape *tape);
-static int session_history_write(struct bind_window *window, int states, struct bind_history_copy *copy, int *given, int *has);
+static int session_history_write(struct bind_window *window, int states, int side, struct bind_history_copy *copy, int *given, int *has);
+static int session_history_copy(struct bind_window *window, int side, struct bind_history_copy **copy);
 static int session_history_urls(struct vm_realm *realm, vm_value handed, struct bind_history_copy *copy);
 static void session_history_urls_release(struct bind_history_copy *copy);
 static int session_string_field(struct vm_realm *realm, vm_value item, int index, size_t max, char **out);
@@ -639,11 +640,12 @@ static int
 session_history_write(
 	struct bind_window *window,
 	int states,
+	int side,
 	struct bind_history_copy *copy,
 	int *given,
 	int *has)
 {
-	vm_value arguments[2];
+	vm_value arguments[3];
 	vm_value handed;
 	size_t bytes;
 	size_t index;
@@ -660,7 +662,8 @@ session_history_write(
 	*has = 0;
 	arguments[0] = vm_value_int32(9);
 	arguments[1] = vm_value_boolean(states);
-	status = vm_call(window->realm, vm_value_cell(window->joint_hook), VM_VALUE_UNDEFINED, arguments, 2, &handed);
+	arguments[2] = vm_value_int32(side);
+	status = vm_call(window->realm, vm_value_cell(window->joint_hook), VM_VALUE_UNDEFINED, arguments, 3, &handed);
 	if (status == VM_THROWN)
 		window->realm->exception = VM_VALUE_UNDEFINED;
 	if (status != 0) {
@@ -1886,6 +1889,33 @@ bind_window_history_copy(
 	struct bind_window *window,
 	struct bind_history_copy **copy)
 {
+	/* Every entry. */
+	return session_history_copy(window, 0, copy);
+}
+
+/*
+ * Copies, as bind_window_history_copy does, only the entries of the window's
+ * document before its current one (side -1) or after it (side 1), each set with
+ * the entry nearest the current one as its current one: *copy is NULL when
+ * there are none.
+ */
+int
+bind_window_history_copy_part(
+	struct bind_window *window,
+	int side,
+	struct bind_history_copy **copy)
+{
+	/* The entries of that side. */
+	return session_history_copy(window, side, copy);
+}
+
+/* Makes the copy of the window's entries (side as giveHistory takes it). */
+static int
+session_history_copy(
+	struct bind_window *window,
+	int side,
+	struct bind_history_copy **copy)
+{
 	struct bind_history_copy *made;
 	int given;
 	int has;
@@ -1902,9 +1932,9 @@ bind_window_history_copy(
 		return ENOMEM;
 
 	/* The entries with their states; a copy that fails is made once more without them, which keeps the rest. */
-	status = session_history_write(window, 1, made, &given, &has);
+	status = session_history_write(window, 1, side, made, &given, &has);
 	if (status == 0 && given && !has)
-		status = session_history_write(window, 0, made, &given, &has);
+		status = session_history_write(window, 0, side, made, &given, &has);
 
 	/* Nothing was copied. */
 	if (status != 0 || !has) {
@@ -2007,6 +2037,17 @@ bind_history_copy_url(
 	if (copy == NULL || entry < copy->first || entry - copy->first >= copy->count)
 		return NULL;
 	return copy->urls[entry - copy->first];
+}
+
+/* Gives the number of the entries a copy holds the URLs of (0: none, or no copy). */
+uint32_t
+bind_history_copy_count(
+	const struct bind_history_copy *copy)
+{
+	/* No copy holds none. */
+	if (copy == NULL)
+		return 0;
+	return (uint32_t)copy->count;
 }
 
 /* Tells whether the document the copy was made of was at the entry of that number among its own. */

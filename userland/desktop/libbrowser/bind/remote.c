@@ -1087,6 +1087,7 @@ bind_window_request_navigation(
 	window->top_navigation = copy;
 	window->top_navigation_referrer = from;
 	window->top_navigation_replace = replace;
+	window->top_navigation_reload = 0;
 	window->top_navigation_policy = 0;
 	if (initiator != NULL)
 		window->top_navigation_policy = referrer_policy != 0 ? referrer_policy : NET_REFERRER_STRICT_ORIGIN_WHEN_CROSS_ORIGIN;
@@ -1118,6 +1119,14 @@ bind_navigation_scripted(
 	const struct bind_window *window)
 {
 	return window != NULL && window->top_navigation != NULL && window->top_navigation_scripted;
+}
+
+/* Tells whether the navigation a top-level window has not handed over yet is its document's reload by a script (location.reload()). */
+int
+bind_navigation_reload(
+	const struct bind_window *window)
+{
+	return window != NULL && window->top_navigation != NULL && window->top_navigation_reload;
 }
 
 /* Appends the referrer URL the window whose script asked for a pending navigation gave (1; empty: none), else 0 (the page's own is used). */
