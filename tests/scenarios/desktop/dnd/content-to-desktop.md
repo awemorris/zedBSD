@@ -13,6 +13,7 @@ since: ws189-p003
 desktop に落とすと内容の file ができる（WS189 の決定）: 画像は PNG の file、文字は text の file になり、drop の cell に置かれること。名前が重なれば「 2」が付くこと。
 
 ## 準備
+session は `KL_LOG_TEXT=1` で起こす（下の確認が落とした文字の長さを log で読むため。無いと `bytes=` は出ない）。
 desktop（Files の desktop が動いている）。`~/Desktop` に Image.png・Text Clipping.txt が無い。Notes に画像が 1 つある頁（desktop.dnd.photo-to-notes の後、または Insert Image）と、
 Text Editor に `desk clip` を打った窓。desktop の空いた所が見えるように窓を置く。
 

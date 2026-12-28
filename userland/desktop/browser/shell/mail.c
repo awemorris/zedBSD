@@ -34,11 +34,12 @@
  * taken back on time.
  *
  * The page's drawing and engine are not touched: the code goes in through
- * browser_view_key.  The code is never written to the log, only its
- * length.
+ * browser_view_key.  The code is never written to the log; its length is
+ * written only when the environment asks for the texts (log.c).
  */
 
 #include "shell/internal.h"
+#include "shell/log.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -57,6 +58,7 @@ static void shell_mail_offer(struct shell_mail *mail, const struct kl_mail_event
 static void shell_mail_withdraw(struct shell_mail *mail, struct shell_titlebar *titlebar);
 static int shell_mail_type(const char *code, struct browser_view *view);
 static void shell_mail_copy(struct shell_mail *mail, struct shell_titlebar *titlebar);
+static const char *shell_mail_length(char *room, size_t length);
 
 /*
  * Starts listening to the arrivals of mail through the application's
@@ -261,6 +263,8 @@ shell_mail_fill(
 	char around[16];
 	size_t length;
 	size_t cursor;
+	char length_room[SHELL_LOG_TEXT_ROOM];
+	const char *said_length;
 	unsigned hints;
 	int purpose;
 	int target;
@@ -303,8 +307,9 @@ shell_mail_fill(
 	/* The code typed into the field. */
 	error = shell_mail_type(mail->code, view);
 
-	/* The log the tests read (its length only), and the code forgotten. */
-	printf("ZBROWSER MAIL fill length=%lu error=%d\n", (unsigned long)length, error);
+	/* The log the tests read, and the code forgotten. */
+	said_length = shell_mail_length(length_room, length);
+	printf("ZBROWSER MAIL fill%s error=%d\n", said_length, error);
 	fflush(stdout);
 	shell_mail_withdraw(mail, titlebar);
 }
@@ -323,6 +328,8 @@ shell_mail_field(
 	int error)
 {
 	size_t length;
+	char length_room[SHELL_LOG_TEXT_ROOM];
+	const char *said_length;
 	int typed;
 
 	/* The answer is the asking's; an offer that ran out meanwhile has no code left to type. */
@@ -342,8 +349,9 @@ shell_mail_field(
 	/* The code typed into the field. */
 	typed = shell_mail_type(mail->code, view);
 
-	/* The log the tests read (its length only), and the code forgotten. */
-	printf("ZBROWSER MAIL fill length=%lu error=%d\n", (unsigned long)length, typed);
+	/* The log the tests read, and the code forgotten. */
+	said_length = shell_mail_length(length_room, length);
+	printf("ZBROWSER MAIL fill%s error=%d\n", said_length, typed);
 	fflush(stdout);
 	shell_mail_withdraw(mail, titlebar);
 }
@@ -361,6 +369,8 @@ shell_mail_offer(
 	char title[KL_MAIL_TEXT_MAX + 32U];
 	char body[KL_MAIL_CODE_MAX + SHELL_MAIL_TITLE_MAX + 64U];
 	const char *page;
+	char length_room[SHELL_LOG_TEXT_ROOM];
+	const char *said_length;
 	int shown;
 	int error;
 
@@ -393,7 +403,8 @@ shell_mail_offer(
 	notification.flags = KL_NOTIFY_ACTION;
 	error = kl_system_notify(mail->system, &notification, &mail->request);
 	memset(body, 0, sizeof(body));
-	printf("ZBROWSER MAIL code length=%lu titlebar=%d notified=%d\n", (unsigned long)strlen(mail->code), shown == 0, error == 0);
+	said_length = shell_mail_length(length_room, strlen(mail->code));
+	printf("ZBROWSER MAIL code%s titlebar=%d notified=%d\n", said_length, shown == 0, error == 0);
 	fflush(stdout);
 }
 
@@ -478,6 +489,8 @@ shell_mail_copy(
 	struct kl_notification notification;
 	uint32_t request;
 	size_t length;
+	char length_room[SHELL_LOG_TEXT_ROOM];
+	const char *said_length;
 	int error;
 
 	/* The code on the clipboard, as a copy from the window would put it. */
@@ -494,7 +507,32 @@ shell_mail_copy(
 	notification.body = "No field on the page takes it: click the field and paste with Ctrl+V.";
 	error = kl_system_notify(mail->system, &notification, &request);
 
-	/* The log the tests read (its length only). */
-	printf("ZBROWSER MAIL copied length=%lu clipboard=%d notified=%d\n", (unsigned long)length, titlebar->kui != NULL, error == 0);
+	/* The log the tests read. */
+	said_length = shell_mail_length(length_room, length);
+	printf("ZBROWSER MAIL copied%s clipboard=%d notified=%d\n", said_length, titlebar->kui != NULL, error == 0);
 	fflush(stdout);
+}
+
+/*
+ * Gives what a line says of the code's length: " length=6" written into
+ * room (SHELL_LOG_TEXT_ROOM bytes) when the lines write the texts, else
+ * nothing.
+ */
+static const char *
+shell_mail_length(
+	char *room,
+	size_t length)
+{
+	int shown;
+
+	/* Nothing, unless asked for. */
+	shown = shell_log_shown();
+	if (!shown)
+		return "";
+
+	/* The field, as it stands in the line. */
+	(void)snprintf(room, SHELL_LOG_TEXT_ROOM, " length=%lu", (unsigned long)length);
+
+	/* Succeeded: the field's text. */
+	return room;
 }

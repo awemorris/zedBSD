@@ -132,7 +132,25 @@ int terminal_window_frame_ask(struct terminal_window *w, uint64_t n) { (void)w; 
 void terminal_window_frame_shown(struct terminal_window *w, int a, int e) { (void)w; (void)a; (void)e; }
 void terminal_window_frame_forget(struct terminal_window *w) { (void)w; }
 void kl_window_text_input(struct kl_window *w, int e) { (void)w; snprintf(told + strlen(told), sizeof(told) - strlen(told), "I%d ", e); }
-void kl_window_text_context(struct kl_window *w, const char *t, size_t c, size_t a, unsigned h, unsigned p) { (void)w; (void)t; (void)c; (void)a; snprintf(told + strlen(told), sizeof(told) - strlen(told), "C%u/%x ", p, h); }
+
+/* As the window does, says a context only when it differs from the one before. */
+void
+kl_window_text_context(struct kl_window *w, const char *t, size_t c, size_t a, unsigned h, unsigned p)
+{
+	static char last[512];
+	char context[512];
+
+	(void)w;
+	snprintf(context, sizeof(context), "%u/%x %zu %zu %d%s", p, h, c, a, t != NULL, t != NULL ? t : "");
+	if (strcmp(context, last) == 0)
+		return;
+	strcpy(last, context);
+	snprintf(told + strlen(told), sizeof(told) - strlen(told), "C%u/%x ", p, h);
+}
+
+/* The composed texts here all fit their input. */
+const char *kl_window_preedit_text(const struct kl_window *w, const struct kl_window_event *e) { (void)w; return e->text; }
+
 void kl_window_text_cursor(struct kl_window *w, int x, int y, int width, int height) { (void)w; (void)x; (void)y; (void)width; (void)height; }
 void kl_window_select(struct kl_window *w, const char *t, size_t l) { (void)w; (void)t; (void)l; }
 int kl_window_selecting(const struct kl_window *w) { (void)w; return 0; }

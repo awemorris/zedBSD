@@ -25,6 +25,8 @@
 #include "userland/x11/libX11/Xzed.h"
 #include <X11/keysym.h>
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <poll.h>
 #include <pty.h>
@@ -1280,6 +1282,8 @@ clip_copy(
 	size_t row_end;
 	unsigned row;
 	unsigned column;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* Room for every cell as four bytes and a line break a row. */
 	text = malloc((size_t)terminal->columns * terminal->rows * 4U + terminal->rows + 1U);
@@ -1321,7 +1325,8 @@ clip_copy(
 	terminal->clip = text;
 	terminal->clip_length = used;
 	(void)XSetSelectionOwner(terminal->display, terminal->atom_clipboard, terminal->window, CurrentTime);
-	printf("ZTERM-X COPY bytes=%lu\n", (unsigned long)used);
+	said_length = typed_log_bytes(length_room, used);
+	printf("ZTERM-X COPY%s\n", said_length);
 	fflush(stdout);
 }
 
@@ -1349,9 +1354,11 @@ clip_request(
 	XEvent answer;
 	Atom targets[3];
 	Atom property;
-	unsigned long given;
 	const char *text;
 	size_t length;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
+	int given;
 
 	/* The selection's text: CLIPBOARD's or PRIMARY's; none, or another selection, is refused. */
 	property = request->property;
@@ -1393,11 +1400,14 @@ clip_request(
 	answer.xselection.time = request->time;
 	(void)XSendEvent(terminal->display, request->requestor, False, NoEventMask, &answer);
 
-	/* The log line the tests read (the bytes given, 0 when refused). */
-	given = 0;
-	if (property != None)
-		given = (unsigned long)length;
-	printf("ZTERM-X SELECTION answered requestor=0x%x bytes=%lu\n", (unsigned)request->requestor, given);
+	/* The log line the tests read: whether it was given, and its length (0 when refused) only when the texts are asked for. */
+	given = 1;
+	if (property == None) {
+		given = 0;
+		length = 0;
+	}
+	said_length = typed_log_bytes(length_room, length);
+	printf("ZTERM-X SELECTION answered requestor=0x%x%s given=%d\n", (unsigned)request->requestor, said_length, given);
 	fflush(stdout);
 }
 
@@ -1416,6 +1426,8 @@ clip_notify(
 	unsigned char *data;
 	ssize_t written;
 	Atom type;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 	int format;
 	int failed;
 
@@ -1446,7 +1458,8 @@ clip_notify(
 		count = 0;
 
 	/* The log line the tests read, and the data goes. */
-	printf("ZTERM-X PASTE bytes=%lu\n", count);
+	said_length = typed_log_bytes(length_room, (size_t)count);
+	printf("ZTERM-X PASTE%s\n", said_length);
 	fflush(stdout);
 	XFree(data);
 }
@@ -1508,6 +1521,8 @@ primary_select(
 	unsigned index;
 	size_t used;
 	char *text;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 	int word;
 
 	/* A blank cell selects nothing. */
@@ -1553,7 +1568,8 @@ primary_select(
 	terminal->primary = text;
 	terminal->primary_length = used;
 	(void)XSetSelectionOwner(terminal->display, XA_PRIMARY, terminal->window, CurrentTime);
-	printf("ZTERM-X PRIMARY set bytes=%lu\n", (unsigned long)used);
+	said_length = typed_log_bytes(length_room, used);
+	printf("ZTERM-X PRIMARY set%s\n", said_length);
 	fflush(stdout);
 }
 
