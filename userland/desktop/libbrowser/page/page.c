@@ -7098,7 +7098,6 @@ page_child_motions_make(
 	/* The clock is the page's, and an element is shown as the frame's last layout showed it. */
 	state->window = window;
 	state->context = page;
-	state->wake = 1;
 	state->now = page->motion_time;
 	css_motions_set_clock(state->motions, page_motion_clock, page);
 	css_motions_set_shown(state->motions, page_child_motion_was_shown, state);
@@ -7208,8 +7207,10 @@ page_child_animations_sync(
 	struct page_motion_scope scope;
 	int none;
 
+	none = 1;
 	page_child_motion_scope(state, engine, layout, &none, &scope);
 	page_animations_sync(&scope);
+	state->active = !none;
 	css_motions_start_pending(state->motions);
 }
 
@@ -7233,6 +7234,7 @@ page_child_animations_hidden(
 		(void)bind_transition_begin(window);
 		bind_transition_end(window);
 	}
+	state->active = 0;
 	state->syncing = 0;
 }
 

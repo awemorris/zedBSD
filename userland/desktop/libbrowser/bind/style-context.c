@@ -567,10 +567,21 @@ bind_window_motions_let_go(
 }
 
 /*
- * Asks for a rendering update of the window when its transitions or animations
- * have something to tell: a change was noted, one runs, one is due to change,
- * or one only turns.
+ * Whether a window's transitions and animations have something to tell: a
+ * change was noted, one runs, is due to change, only turns or was cancelled.
  */
+int
+bind_window_motions_due(
+	const struct bind_motions *state)
+{
+	if (state->wake || css_motions_running(state->motions) || css_motions_change_due(state->motions))
+		return 1;
+	if (css_motions_turn_rest(state->motions, NULL, NULL) != 0)
+		return 1;
+	return css_motions_cancels(state->motions) != state->cancels;
+}
+
+/* Asks for a rendering update of the window when its transitions or animations have something to tell. */
 void
 bind_window_motions_wake(
 	struct bind_window *window)
@@ -579,12 +590,8 @@ bind_window_motions_wake(
 
 	/* A use under way (the telling of the events) asks for what follows itself. */
 	state = window->motions_state;
-	if (state == NULL || state->holds != 0U || window->detached)
+	if (state == NULL || state->holds != 0U || window->detached || !bind_window_motions_due(state))
 		return;
-	if (!state->wake && !css_motions_running(state->motions) && !css_motions_change_due(state->motions) &&
-	    css_motions_turn_rest(state->motions, NULL, NULL) == 0)
-		return;
-	state->wake = 0;
 	(void)bind_rendering_request(window);
 }
 

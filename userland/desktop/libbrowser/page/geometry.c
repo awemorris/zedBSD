@@ -2768,10 +2768,15 @@ page_child_rendering(
 	int shown;
 	int status;
 
-	/* A window with a table and a cascade, after the page's own layout (which sizes the frame). */
+	/* A window with something to tell (a frame with nothing moving is not laid out for it). */
 	page = context;
+	state = window->motions_state;
+	if (state == NULL || (!state->active && !bind_window_motions_due(state)))
+		return;
+
+	/* Its document and cascade, after the page's own layout (which sizes the frame). */
 	document = bind_window_child_document(window);
-	if (window->motions_state == NULL || document == NULL || !geometry_layout(page))
+	if (document == NULL || !geometry_layout(page))
 		return;
 	status = bind_window_child_styles(window, &engine, &width, &height);
 	if (status != 0 || engine == NULL || bind_window_child_document(window) != document)
@@ -2781,6 +2786,7 @@ page_child_rendering(
 	state = bind_window_motions_hold(window);
 	if (state == NULL)
 		return;
+	state->wake = 0;
 
 	/* A frame of no box (display: none, or below one) shows nothing of its document. */
 	shown = window->frame != NULL && page_node_box(page, &window->frame->node, &box);

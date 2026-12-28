@@ -299,6 +299,8 @@ struct bind_motions {
 	int released;
 	/* A change was noted that the next rendering update of the window tells. */
 	int wake;
+	/* The last telling of the events found an element with a transition or an animation. */
+	int active;
 	/* The transitions cancelled at the last telling of the events (css_motions_cancels). */
 	uint32_t cancels;
 	/* The time of the animations' clock the table was last brought to. */
@@ -1663,6 +1665,8 @@ void bind_window_motions_release(struct bind_window *window);
 /* Keeps a window's transitions and animations while they are used by code a release may run in (NULL: none), until they are let go. */
 struct bind_motions *bind_window_motions_hold(struct bind_window *window);
 void bind_window_motions_let_go(struct bind_motions *state);
+/* Whether the window's transitions or animations have something to tell. */
+int bind_window_motions_due(const struct bind_motions *state);
 /* Asks for a rendering update of the window when its transitions or animations have something to tell. */
 void bind_window_motions_wake(struct bind_window *window);
 /* Lets go of what a child's engine changed its styles from, once a layout is made of them. */
