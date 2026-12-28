@@ -620,13 +620,14 @@ poll_devices(
 
 	total = 0;
 
-	/* No device asked for a poll: nothing to walk. */
-	wanted = net_device_poll_wanted();
-	if (wanted == 0)
-		return 0;
-
-	/* Polls the devices in registry order until the budget is spent. */
+	/* Polls the devices in registry order until the budget is spent or none waits. */
 	for (index = 0; total < NET_WORK_BUDGET; index++) {
+		/* The devices left have asked for none. */
+		wanted = net_device_poll_wanted();
+		if (wanted == 0)
+			break;
+
+		/* The next device. */
 		device = net_device_at_ref(index);
 		if (device == NULL)
 			break;

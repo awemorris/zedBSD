@@ -663,7 +663,10 @@ net_device_release(
 	struct device_finalizer finalizer;
 	bool enabled;
 
-	kern_memset(&finalizer, 0, sizeof(finalizer));
+	/* Nothing to finalize yet.  Field by field: every packet and pass releases a device. */
+	finalizer.device = NULL;
+	finalizer.release = NULL;
+	finalizer.driver_data = NULL;
 
 	/* Ignores a missing device. */
 	if (device == NULL)
