@@ -28,7 +28,7 @@ static int client_token_value(const struct ssh_client *client, char token, const
 /*
  * Reads the command line of the ssh program.
  *
- * The options are -t, -T, -n, -q, -v, -N and -g without an argument, and
+ * The options are -t, -T, -n, -q, -v, -N, -g and -s without an argument, and
  * -p, -l, -i, -o, -L, -R and -F with one (in the same argument, "-p22",
  * or in the next, "-p 22"); options without an argument may be put
  * together ("-tt", "-vN").  "--" ends the options.  Options after the
@@ -99,6 +99,9 @@ ssh_client_parse_args(
 				break;
 			case 'g':
 				args->gateway_ports = 1;
+				break;
+			case 's':
+				args->subsystem = 1;
 				break;
 			case 'p':
 				takes_value = 1;
@@ -181,6 +184,18 @@ ssh_client_parse_args(
 	/* Keeps the arguments after the destination as the command. */
 	args->command = argv + index + 1;
 	args->command_count = argc - index - 1;
+
+	/* Refuses -s with -N: a subsystem needs the session -N leaves out. */
+	if (args->subsystem && args->no_command) {
+		snprintf(error, capacity, "-s cannot be used with -N");
+		return EINVAL;
+	}
+
+	/* Refuses -s without a name to ask for. */
+	if (args->subsystem && args->command_count == 0) {
+		snprintf(error, capacity, "-s needs a subsystem name after the destination");
+		return EINVAL;
+	}
 
 	/* Refuses -N with a command: there is no session to run it in. */
 	if (args->no_command && args->command_count > 0) {
