@@ -29,7 +29,10 @@
  * the embedder keeps (the tape's head: how many, and their numbers, which the
  * sender's window makes itself of the ends it exported, never the writer's
  * script; the port is no more in the sender's heap) and anything else is a
- * DataCloneError.
+ * DataCloneError.  A message between windows of one heap is written only when
+ * it takes an ArrayBuffer away; one that holds an object HTML clones or
+ * transfers and a tape has no kind for is left to go as it is, with nothing
+ * taken from the sender.
  * The receiver's heap reads the tape back (the ports as ports of its own) as
  * a task of its own thread.
  *
@@ -79,6 +82,7 @@ static int remote_blocked(struct vm_realm *realm, vm_value this_value, const vm_
 static int remote_brand(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct bind_window *remote_local(struct bind_window *window, uint64_t number);
 static struct bind_window *remote_child_owner(struct dom_element *element);
+static int remote_write(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape, int *kept);
 static int remote_make(struct bind_window *window, int kind, uint64_t frame, vm_value owner, vm_value *result);
 static int remote_origin(struct bind_window *window, struct wb_buffer *origin);
 static int remote_utf8(struct vm_realm *realm, vm_value value, struct wb_buffer *out);
@@ -111,13 +115,22 @@ static const char remote_source[] =
 	"    }\n"
 	"    return null;\n"
 	"  }\n"
-	"  function write(value, transfer, source, what) {\n"
-	"    var tape = [], seen = new Map(), next = 0, list = [], ports = [], i, t, kind;\n"
+	"  // The objects HTML clones or transfers that this browser makes and a tape has no kind for.\n"
+	"  var KEPT = {__proto__: null, '[object ImageBitmap]': true, '[object OffscreenCanvas]': true, '[object CryptoKey]': true,\n"
+	"    '[object FileList]': true, '[object ReadableStream]': true, '[object WritableStream]': true, '[object TransformStream]': true};\n"
+	"  // keep: the message may also go as it is, between windows of one heap; null says that it does, and nothing was taken.\n"
+	"  function write(value, transfer, source, what, keep) {\n"
+	"    var tape = [], seen = new Map(), next = 0, list = [], ports = [], kept = false, i, t, kind;\n"
 	"    var pre = \"Failed to execute 'postMessage' on '\" + (what || 'Window') + \"': \";\n"
 	"    if (transfer !== undefined && transfer !== null) {\n"
 	"      if (typeof transfer !== 'object' || typeof transfer[Symbol.iterator] !== 'function')\n"
 	"        throw new TypeError(pre + 'The provided value cannot be converted to a sequence.');\n"
 	"      list = Array.from(transfer);\n"
+	"    }\n"
+	"    // Only a message that takes an ArrayBuffer away is copied there.\n"
+	"    if (keep) {\n"
+	"      for (i = 0; i < list.length && brand(list[i]) !== BUFFER; i++);\n"
+	"      if (i === list.length) return null;\n"
 	"    }\n"
 	"    for (i = 0; i < list.length; i++) {\n"
 	"      t = list[i];\n"
@@ -127,6 +140,11 @@ static const char remote_source[] =
 	"        if (list.indexOf(t) !== i) throw new DOMException(pre + 'Message port at index ' + i + ' is a duplicate of an earlier port.', 'DataCloneError');\n"
 	"        if (kind === 2) throw new DOMException(pre + 'Port at index ' + i + ' is already neutered.', 'DataCloneError');\n"
 	"        ports.push(t);\n"
+	"        continue;\n"
+	"      }\n"
+	"      if (keep && KEPT[Object.prototype.toString.call(t)]) {\n"
+	"        if (list.indexOf(t) !== i) throw new DOMException(pre + 'Value at index ' + i + ' is a duplicate of an earlier value.', 'DataCloneError');\n"
+	"        kept = true;\n"
 	"        continue;\n"
 	"      }\n"
 	"      if (brand(t) !== BUFFER) throw new DOMException(pre + 'Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
@@ -158,6 +176,8 @@ static const char remote_source[] =
 	"      }\n"
 	"      if (seen.has(x)) { tape.push('r', seen.get(x)); return; }\n"
 	"      tag = Object.prototype.toString.call(x);\n"
+	"      // The message goes as it is then; the rest of the value is still judged.\n"
+	"      if (keep && KEPT[tag]) { kept = true; return; }\n"
 	"      if ((typeof x.addEventListener === 'function' && typeof x.dispatchEvent === 'function') || tag === '[object Window]' ||\n"
 	"          (typeof x.preventDefault === 'function' && typeof x.stopPropagation === 'function'))\n"
 	"        throw fail('#<' + (tag.slice(8, -1) || 'Object') + '>');\n"
@@ -217,6 +237,8 @@ static const char remote_source[] =
 	"    put(value);\n"
 	"    for (i = 0; i < ports.length; i++)\n"
 	"      if (native.portKind(ports[i]) === 2) throw new DOMException(pre + 'Port at index ' + i + ' is already neutered.', 'DataCloneError');\n"
+	"    // Nothing has left the sender up to here.\n"
+	"    if (kept) return null;\n"
 	"    for (i = 0; i < ports.length; i++) native.portExport(ports[i]);\n"
 	"    for (i = 0; i < list.length; i++) if (brand(list[i]) === BUFFER) native.detach(list[i]);\n"
 	"    return tape;\n"
@@ -1850,6 +1872,39 @@ bind_remote_write(
 	unsigned count,
 	struct bind_tape *tape)
 {
+	/* Every message written here is a copy. */
+	return remote_write(caller, window, args, count, tape, NULL);
+}
+
+/*
+ * Writes a message between windows of one heap, whose writer's arguments ask it to keep what it may (the fifth is
+ * true): *kept says that the message is to go as it is, with the tape left empty and nothing taken from the sender.
+ * Otherwise as bind_remote_write.
+ */
+int
+bind_remote_write_or_keep(
+	struct vm_realm *caller,
+	struct bind_window *window,
+	const vm_value *args,
+	unsigned count,
+	struct bind_tape *tape,
+	int *kept)
+{
+	/* The writer says which of the two. */
+	*kept = 0;
+	return remote_write(caller, window, args, count, tape, kept);
+}
+
+/* The work of bind_remote_write and, when kept is not NULL, of bind_remote_write_or_keep. */
+static int
+remote_write(
+	struct vm_realm *caller,
+	struct bind_window *window,
+	const vm_value *args,
+	unsigned count,
+	struct bind_tape *tape,
+	int *kept)
+{
 	struct vm_realm *realm;
 	struct bind_tape_item item;
 	struct vm_cell *root;
@@ -1888,6 +1943,13 @@ bind_remote_write(
 		}
 	}
 	window->port_carried.count = mark;
+
+	/* A writer asked to keep answers null for a message that goes as it is, before it carries anything. */
+	if (kept != NULL && status == 0 && written == VM_VALUE_NULL && carried == 0) {
+		*kept = 1;
+		vm_pin_leave(caller->heap, height);
+		return 0;
+	}
 	if (status == 0 && carried > REMOTE_PORTS_MAX)
 		status = bind_throw_dom(caller, "DataCloneError", "Too many message ports to be cloned.");
 	if (status == 0 && !vm_value_is_object(written))

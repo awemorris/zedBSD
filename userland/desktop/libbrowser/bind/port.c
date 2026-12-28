@@ -27,6 +27,10 @@
  * - portClaim(end): makes this window the home of an end and gives the number
  *   of the message it receives first; 0 when the end is closed.
  * - portPost(end, value, transfer, source, what): sends a message from an end.
+ * - portCopy(value, transfer, source): a message as the port's own window
+ *   would receive it, [value, ports]: what the list transfers leaves the
+ *   sender, and the rest is copied; null for a message that is to go as it
+ *   is (the copy cannot carry it), undefined for one that goes nowhere.
  * - portRequeue(end, seq, value, transfer, failed): sends a message again to
  *   an end under its number (an unwritable one as a gap that is filled);
  *   true when it went as written, false when it went as an empty tape.
@@ -45,6 +49,7 @@
 static int port_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int port_claim(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int port_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int port_copy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int port_requeue(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int port_requeue_write(struct vm_realm *realm, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape);
 static int port_move(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -77,6 +82,7 @@ static const struct port_native port_natives[] = {
 	{ "portOpen", 1, port_open },
 	{ "portClaim", 1, port_claim },
 	{ "portPost", 5, port_post },
+	{ "portCopy", 3, port_copy },
 	{ "portRequeue", 5, port_requeue },
 	{ "portMove", 2, port_move },
 	{ "portClose", 1, port_close }
@@ -731,6 +737,72 @@ port_post(
 
 	/* The tape is the registry's from then on. */
 	return window->host.remote->port_send(window->host.remote_context, id, &tape);
+}
+
+/* portCopy(value, transfer, source): a message between two ports of this heap, copied as one that crosses agents is. */
+static int
+port_copy(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_tape tape;
+	struct vm_cell *holder;
+	vm_value arguments[5];
+	vm_value items[2];
+	size_t mark;
+	int kept;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* A window that is gone sends nothing. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window->detached)
+		return 0;
+	status = bind_remote_ready(window);
+	if (status != 0)
+		return status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	arguments[0] = js_argument(args, count, 0);
+	arguments[1] = js_argument(args, count, 1);
+	arguments[2] = js_argument(args, count, 2);
+	arguments[3] = VM_VALUE_UNDEFINED;
+	arguments[4] = VM_VALUE_TRUE;
+	items[0] = VM_VALUE_UNDEFINED;
+	items[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 5U);
+	vm_pin_local_values(realm->heap, items, 2U);
+
+	/* Written with the transfer list and read back at once; a message that cannot be written throws and transfers nothing. */
+	status = js_builtin_string(realm, "MessagePort", &arguments[3]);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	holder = NULL;
+	status = vm_heap_add_root(realm->heap, &holder);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	bind_tape_init(&tape);
+	kept = 0;
+	status = bind_remote_write_or_keep(realm, window, arguments, 5U, &tape, &kept);
+	if (status == 0 && kept)
+		*result = VM_VALUE_NULL;
+	if (status == 0 && !kept) {
+		status = bind_remote_read(window, &tape, &holder, &items[0], &items[1]);
+		bind_tape_release(&tape);
+	}
+
+	/* The pair, unless the message is kept or could not be read (it is dropped then, and the console has been told). */
+	if (status == 0 && holder != NULL)
+		status = js_builtin_array(realm, items, 2U, result);
+	vm_heap_remove_root(realm->heap, &holder);
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /*
