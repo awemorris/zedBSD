@@ -2338,7 +2338,7 @@ motion_decompose(
 	return 1;
 }
 
-/* Whether a function list translates by a percentage (which a matrix cannot keep: it is not known before the layout). */
+/* Whether a function list translates by a percentage or a kept calculation (which a matrix cannot keep: it is not known before the layout). */
 static int
 motion_has_percent(
 	const struct css_transform_op *ops,
@@ -2349,8 +2349,10 @@ motion_has_percent(
 	for (index = 0; index < count; index++) {
 		if (ops[index].kind != CSS_TRANSFORM_TRANSLATE)
 			continue;
-		if ((ops[index].length[0].unit == CSS_UNIT_PERCENT && ops[index].length[0].value != 0.0f) ||
-		    (ops[index].length[1].unit == CSS_UNIT_PERCENT && ops[index].length[1].value != 0.0f))
+
+		/* The number of a kept calculation's entry is never zero. */
+		if ((css_length_relative(&ops[index].length[0]) && ops[index].length[0].value != 0.0f) ||
+		    (css_length_relative(&ops[index].length[1]) && ops[index].length[1].value != 0.0f))
 			return 1;
 	}
 	return 0;

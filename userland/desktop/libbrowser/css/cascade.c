@@ -42,7 +42,7 @@
 #define CASCADE_BASIS_LAYOUT_NONNEGATIVE	(-3.0f)
 
 /* How many lengths of a style cascade_style_hold looks at. */
-#define CASCADE_HOLD_LENGTHS 31
+#define CASCADE_HOLD_LENGTHS 37
 
 /* The font size of the root before any style sets it, in pixels. */
 #define CASCADE_DEFAULT_FONT_SIZE	16.0f
@@ -16050,9 +16050,11 @@ cascade_style_hold(
 	const struct css_style *style)
 {
 	const struct css_length *lengths[CASCADE_HOLD_LENGTHS];
+	const struct css_length *moved;
 	size_t count;
 	size_t index;
 	int side;
+	int op;
 
 	/* The lengths of the properties the cascade keeps a calculation for, and the edges of clip. */
 	count = 0;
@@ -16075,12 +16077,24 @@ cascade_style_hold(
 		lengths[count++] = &style->transform_origin[side];
 		lengths[count++] = &style->perspective_origin[side];
 		lengths[count++] = &style->translate_own[side];
+		lengths[count++] = &style->object_position[side];
+		lengths[count++] = &style->background_position[side];
+		lengths[count++] = &style->mask_position[side];
 	}
 
 	/* The ones that hold an entry. */
 	for (index = 0; index < count; index++) {
 		if (lengths[index]->unit == CSS_UNIT_CALC || lengths[index]->unit == CSS_UNIT_CALC_MIX)
 			css_calc_kept_hold((uint32_t)lengths[index]->value, &engine->home->calc_holder);
+	}
+
+	/* The moves of the transform's functions (a function of another kind has lengths of zero pixels). */
+	for (op = 0; op < style->transform_op_count; op++) {
+		for (side = 0; side < 2; side++) {
+			moved = &style->transform_ops[op].length[side];
+			if (moved->unit == CSS_UNIT_CALC || moved->unit == CSS_UNIT_CALC_MIX)
+				css_calc_kept_hold((uint32_t)moved->value, &engine->home->calc_holder);
+		}
 	}
 }
 
@@ -23972,7 +23986,7 @@ cascade_apply(
 		break;
 	case CSS_PROP_OBJECT_POSITION_X:
 	case CSS_PROP_OBJECT_POSITION_Y:
-		style->object_position[property - CSS_PROP_OBJECT_POSITION_X] = cascade_length(engine, value, style->font_size);
+		style->object_position[property - CSS_PROP_OBJECT_POSITION_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_ASPECT_RATIO:
 		style->aspect_ratio = value->number;
@@ -31277,7 +31291,7 @@ cascade_background_item(
 		break;
 	case CSS_PROP_BACKGROUND_POSITION_X:
 	case CSS_PROP_BACKGROUND_POSITION_Y:
-		style->background_position[property - CSS_PROP_BACKGROUND_POSITION_X] = cascade_length(engine, value, style->font_size);
+		style->background_position[property - CSS_PROP_BACKGROUND_POSITION_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_BACKGROUND_SIZE_WIDTH:
 		/* contain and cover size both sides; otherwise the width. */
@@ -31589,7 +31603,7 @@ cascade_mask_item(
 		break;
 	case CSS_PROP_MASK_POSITION_X:
 	case CSS_PROP_MASK_POSITION_Y:
-		style->mask_position[property - CSS_PROP_MASK_POSITION_X] = cascade_length(engine, value, style->font_size);
+		style->mask_position[property - CSS_PROP_MASK_POSITION_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		break;
 	case CSS_PROP_MASK_SIZE_WIDTH:
 		/* contain and cover size both sides; otherwise the width. */
@@ -33903,8 +33917,8 @@ cascade_transforms(
 		memcpy(built[index].depth, declared->depth, sizeof(built[index].depth));
 		switch (declared->kind) {
 		case CSS_TRANSFORM_TRANSLATE:
-			built[index].length[0] = cascade_length(engine, &declared->length[0], style->font_size);
-			built[index].length[1] = cascade_length(engine, &declared->length[1], style->font_size);
+			built[index].length[0] = cascade_length_on(engine, &declared->length[0], style->font_size, CASCADE_BASIS_LAYOUT);
+			built[index].length[1] = cascade_length_on(engine, &declared->length[1], style->font_size, CASCADE_BASIS_LAYOUT);
 			length = cascade_length_unheld(engine, &declared->length[2], style->font_size);
 			built[index].number[0] = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 			break;
