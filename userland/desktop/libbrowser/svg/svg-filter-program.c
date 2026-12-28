@@ -1,0 +1,463 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * A filter program (svg-filter-program.h): its block, running its steps
+ * with the pixel operations of svg-filter.c, and scaling it.
+ */
+
+#include "svg/svg-filter-program.h"
+
+#include <errno.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const float *program_values(const struct svg_filter_program *program);
+static int program_step(const struct svg_filter_program *program, const struct svg_filter_step *step, struct svg_filter_image *made, const struct svg_filter_image *source, struct svg_filter_image *out);
+static int program_input(const struct svg_filter_program *program, int input, int linear, const struct svg_filter_image *made, const struct svg_filter_image *source, struct svg_filter_image *copy);
+static int program_over(const struct svg_filter_program *program, const struct svg_filter_step *step, struct svg_filter_image *made, const struct svg_filter_image *source, struct svg_filter_image *out);
+static int program_two(const struct svg_filter_program *program, const struct svg_filter_step *step, const struct svg_filter_image *made, const struct svg_filter_image *source, struct svg_filter_image *out);
+static int program_change(const struct svg_filter_program *program, const struct svg_filter_step *step, struct svg_filter_image *image);
+static int program_transfer(const struct svg_filter_program *program, const struct svg_filter_step *step, struct svg_filter_image *image);
+
+/* Makes a program's block of its header, steps and table values. */
+struct svg_filter_program *
+svg_filter_program_make(
+	const struct svg_filter_program *header,
+	const struct svg_filter_step *steps,
+	const float *values)
+{
+	struct svg_filter_program *program;
+	size_t step_bytes;
+	size_t value_bytes;
+	size_t bytes;
+	unsigned char *block;
+
+	/* One block for the three, zeroed so that equal programs have equal bytes. */
+	step_bytes = (size_t)header->step_count * sizeof(*steps);
+	value_bytes = (size_t)header->value_count * sizeof(*values);
+	bytes = sizeof(*program) + step_bytes + value_bytes;
+	block = calloc(1U, bytes);
+	if (block == NULL)
+		return NULL;
+
+	/* The header, its size the block's. */
+	program = (struct svg_filter_program *)block;
+	memcpy(program, header, sizeof(*program));
+	program->bytes = bytes;
+
+	/* The steps and the values after it. */
+	if (step_bytes != 0U)
+		memcpy(block + sizeof(*program), steps, step_bytes);
+	if (value_bytes != 0U)
+		memcpy(block + sizeof(*program) + step_bytes, values, value_bytes);
+
+	/* Succeeded: the program. */
+	return program;
+}
+
+/* The steps follow the header. */
+const struct svg_filter_step *
+svg_filter_program_steps(
+	const struct svg_filter_program *program)
+{
+	return (const struct svg_filter_step *)(program + 1);
+}
+
+/* Runs a program's steps one after another, the last one's result becoming the picture. */
+int
+svg_filter_program_run(
+	const struct svg_filter_program *program,
+	struct svg_filter_image *picture,
+	int origin_x,
+	int origin_y)
+{
+	const struct svg_filter_step *steps;
+	struct svg_filter_image *made;
+	struct svg_filter_image *result;
+	size_t size;
+	int box[4];
+	int index;
+	int error;
+
+	/* A program that is not applied leaves the picture. */
+	if (program->refused)
+		return 0;
+
+	/* A filter with no primitive makes a transparent picture. */
+	size = (size_t)picture->width * (size_t)picture->height;
+	if (program->step_count == 0) {
+		memset(picture->pixels, 0, size * 4U * sizeof(float));
+		return 0;
+	}
+
+	/* Each step's result is kept while the steps run. */
+	steps = svg_filter_program_steps(program);
+	made = calloc((size_t)program->step_count, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+
+	/* The steps in turn, each cut to its box. */
+	error = 0;
+	for (index = 0; index < program->step_count && error == 0; index++) {
+		error = program_step(program, &steps[index], made, picture, &made[index]);
+		if (error == 0 && steps[index].cropped) {
+			box[0] = steps[index].box[0] + origin_x;
+			box[1] = steps[index].box[1] + origin_y;
+			box[2] = steps[index].box[2] + origin_x;
+			box[3] = steps[index].box[3] + origin_y;
+			svg_filter_crop(&made[index], box);
+		}
+	}
+
+	/* The last result, back in sRGB, is the picture. */
+	if (error == 0) {
+		result = &made[program->step_count - 1];
+		if (steps[program->step_count - 1].linear)
+			svg_filter_to_srgb(result);
+		memcpy(picture->pixels, result->pixels, size * 4U * sizeof(float));
+	}
+
+	/* The results go. */
+	for (index = 0; index < program->step_count; index++)
+		svg_filter_image_free(&made[index]);
+	free(made);
+
+	/* Reports what failed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picture is filtered. */
+	return 0;
+}
+
+/* A copy of a program with every length scaled. */
+struct svg_filter_program *
+svg_filter_program_scaled(
+	const struct svg_filter_program *program,
+	float sx,
+	float sy)
+{
+	struct svg_filter_program *copy;
+	struct svg_filter_step *steps;
+	struct svg_filter_step *step;
+	int index;
+	int side;
+
+	/* The whole block, then its lengths scaled in place. */
+	copy = malloc(program->bytes);
+	if (copy == NULL)
+		return NULL;
+	memcpy(copy, program, program->bytes);
+
+	/* The region (x, y, width, height), and the sides (left, top, right, bottom). */
+	for (side = 0; side < 4; side++) {
+		copy->region[side] *= (side & 1) != 0 ? sy : sx;
+		copy->reach[side] *= (side & 1) != 0 ? sy : sx;
+		copy->grow[side] *= (side & 1) != 0 ? sy : sx;
+	}
+	copy->scale[0] *= sx;
+	copy->scale[1] *= sy;
+
+	/* Each step's box, outward to whole pixels, its deviations and its offset. */
+	steps = (struct svg_filter_step *)(copy + 1);
+	for (index = 0; index < copy->step_count; index++) {
+		step = &steps[index];
+		step->box[0] = (int)floorf((float)step->box[0] * sx);
+		step->box[1] = (int)floorf((float)step->box[1] * sy);
+		step->box[2] = (int)ceilf((float)step->box[2] * sx);
+		step->box[3] = (int)ceilf((float)step->box[3] * sy);
+		step->sigma[0] *= sx;
+		step->sigma[1] *= sy;
+		step->shift[0] *= sx;
+		step->shift[1] *= sy;
+	}
+
+	/* Succeeded: the scaled copy. */
+	return copy;
+}
+
+/* The table values follow the steps. */
+static const float *
+program_values(
+	const struct svg_filter_program *program)
+{
+	const struct svg_filter_step *steps;
+
+	steps = svg_filter_program_steps(program);
+	return (const float *)(steps + program->step_count);
+}
+
+/* Makes one step's result (the whole picture's size) into out. */
+static int
+program_step(
+	const struct svg_filter_program *program,
+	const struct svg_filter_step *step,
+	struct svg_filter_image *made,
+	const struct svg_filter_image *source,
+	struct svg_filter_image *out)
+{
+	struct svg_filter_image input;
+	int whole[4];
+	int error;
+
+	/* A transparent picture, and a flood over it. */
+	if (step->kind == SVG_FILTER_STEP_CLEAR || step->kind == SVG_FILTER_STEP_FLOOD) {
+		error = svg_filter_image_make(out, source->width, source->height);
+		if (error == 0 && step->kind == SVG_FILTER_STEP_FLOOD) {
+			whole[0] = 0;
+			whole[1] = 0;
+			whole[2] = out->width;
+			whole[3] = out->height;
+			svg_filter_flood(out, step->color, whole);
+		}
+		return error;
+	}
+
+	/* A merge's next layer, and the steps of two inputs. */
+	if (step->kind == SVG_FILTER_STEP_OVER) {
+		error = program_over(program, step, made, source, out);
+		return error;
+	}
+	if (step->kind == SVG_FILTER_STEP_COMPOSITE || step->kind == SVG_FILTER_STEP_BLEND) {
+		error = program_two(program, step, made, source, out);
+		return error;
+	}
+
+	/* The rest change their one input, which becomes the result. */
+	error = program_input(program, step->in, step->linear, made, source, &input);
+	if (error != 0)
+		return error;
+
+	/* A move goes onto a picture of its own. */
+	if (step->kind == SVG_FILTER_STEP_OFFSET) {
+		error = svg_filter_image_make(out, input.width, input.height);
+		if (error == 0)
+			svg_filter_offset(&input, step->shift[0], step->shift[1], out);
+		svg_filter_image_free(&input);
+		return error;
+	}
+
+	/* The others work in place. */
+	error = program_change(program, step, &input);
+	if (error != 0) {
+		svg_filter_image_free(&input);
+		return error;
+	}
+
+	/* Succeeded: the changed input is the result. */
+	*out = input;
+	return 0;
+}
+
+/* A copy of an input in the space wanted (linear): the source, its alpha or an earlier step's result. */
+static int
+program_input(
+	const struct svg_filter_program *program,
+	int input,
+	int linear,
+	const struct svg_filter_image *made,
+	const struct svg_filter_image *source,
+	struct svg_filter_image *copy)
+{
+	const struct svg_filter_image *from;
+	size_t size;
+	size_t index;
+	int from_linear;
+	int error;
+
+	/* The source is in sRGB; a step's result is in the step's space. */
+	from = source;
+	from_linear = 0;
+	if (input >= 0) {
+		from = &made[input];
+		from_linear = svg_filter_program_steps(program)[input].linear;
+	}
+
+	/* The copy. */
+	error = svg_filter_image_make(copy, source->width, source->height);
+	if (error != 0)
+		return error;
+
+	/* Every pixel of it. */
+	size = (size_t)copy->width * (size_t)copy->height;
+	memcpy(copy->pixels, from->pixels, size * 4U * sizeof(float));
+
+	/* SourceAlpha is the source's coverage alone, its colors black, which no space changes. */
+	if (input == SVG_FILTER_SOURCE_ALPHA) {
+		for (index = 0U; index < size; index++) {
+			copy->pixels[index * 4U] = 0.0f;
+			copy->pixels[index * 4U + 1U] = 0.0f;
+			copy->pixels[index * 4U + 2U] = 0.0f;
+		}
+		return 0;
+	}
+
+	/* The colors into the space wanted. */
+	if (linear && !from_linear) {
+		svg_filter_to_linear(copy);
+	} else if (!linear && from_linear) {
+		svg_filter_to_srgb(copy);
+	}
+
+	/* Succeeded: the input. */
+	return 0;
+}
+
+/* One layer of a feMerge over the ones before, whose picture it takes over. */
+static int
+program_over(
+	const struct svg_filter_program *program,
+	const struct svg_filter_step *step,
+	struct svg_filter_image *made,
+	const struct svg_filter_image *source,
+	struct svg_filter_image *out)
+{
+	struct svg_filter_image input;
+	int error;
+
+	/* The layer. */
+	error = program_input(program, step->in2, step->linear, made, source, &input);
+	if (error != 0)
+		return error;
+
+	/* The ones before, taken over, with the layer over them. */
+	*out = made[step->in];
+	made[step->in].pixels = NULL;
+	svg_filter_over(out, &input);
+	svg_filter_image_free(&input);
+
+	/* Succeeded: the merge so far. */
+	return 0;
+}
+
+/* feComposite and feBlend: in put together with in2. */
+static int
+program_two(
+	const struct svg_filter_program *program,
+	const struct svg_filter_step *step,
+	const struct svg_filter_image *made,
+	const struct svg_filter_image *source,
+	struct svg_filter_image *out)
+{
+	struct svg_filter_image first;
+	struct svg_filter_image second;
+	int error;
+
+	/* The two inputs. */
+	error = program_input(program, step->in, step->linear, made, source, &first);
+	if (error != 0)
+		return error;
+	error = program_input(program, step->in2, step->linear, made, source, &second);
+	if (error != 0) {
+		svg_filter_image_free(&first);
+		return error;
+	}
+
+	/* The picture they make. */
+	error = svg_filter_image_make(out, first.width, first.height);
+	if (error == 0 && step->kind == SVG_FILTER_STEP_COMPOSITE) {
+		svg_filter_composite(&first, &second, (enum svg_filter_composite_kind)step->operation, step->k, out);
+	} else if (error == 0) {
+		svg_filter_blend(&first, &second, (enum svg_filter_blend_kind)step->operation, out);
+	}
+
+	/* The inputs go. */
+	svg_filter_image_free(&first);
+	svg_filter_image_free(&second);
+
+	/* Reports what failed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the two together. */
+	return 0;
+}
+
+/* Changes a step's one input in place; a copy leaves it as it is. */
+static int
+program_change(
+	const struct svg_filter_program *program,
+	const struct svg_filter_step *step,
+	struct svg_filter_image *image)
+{
+	struct css_filter function;
+	int error;
+
+	/* What each step does. */
+	error = 0;
+	switch (step->kind) {
+	case SVG_FILTER_STEP_BLUR:
+		error = svg_filter_blur(image, step->sigma[0], step->sigma[1]);
+		break;
+	case SVG_FILTER_STEP_SHADOW:
+		error = svg_filter_shadow(image, step->color, step->sigma[0], step->sigma[1], step->shift[0], step->shift[1]);
+		break;
+	case SVG_FILTER_STEP_MATRIX:
+		svg_filter_matrix(image, step->matrix);
+		break;
+	case SVG_FILTER_STEP_FUNCTION:
+		memset(&function, 0, sizeof(function));
+		function.kind = step->operation;
+		function.amount = step->amount;
+		svg_filter_function(image, &function);
+		break;
+	case SVG_FILTER_STEP_TRANSFER:
+		error = program_transfer(program, step, image);
+		break;
+	default:
+		break;
+	}
+
+	/* Reports what failed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the input is changed. */
+	return 0;
+}
+
+/* Passes the four channels through a step's transfer functions, their tables from the program's values. */
+static int
+program_transfer(
+	const struct svg_filter_program *program,
+	const struct svg_filter_step *step,
+	struct svg_filter_image *image)
+{
+	struct svg_filter_transfer *functions;
+	const struct svg_filter_step_transfer *kept;
+	const float *values;
+	int channel;
+
+	/* The four functions as svg-filter.c takes them. */
+	functions = calloc(4U, sizeof(*functions));
+	if (functions == NULL)
+		return ENOMEM;
+
+	/* Each channel's kind, numbers and table. */
+	values = program_values(program);
+	for (channel = 0; channel < 4; channel++) {
+		kept = &step->transfer[channel];
+		functions[channel].kind = (enum svg_filter_transfer_kind)kept->kind;
+		functions[channel].count = kept->count;
+		functions[channel].slope = kept->slope;
+		functions[channel].intercept = kept->intercept;
+		functions[channel].amplitude = kept->amplitude;
+		functions[channel].exponent = kept->exponent;
+		functions[channel].offset = kept->offset;
+		if (kept->count > 0)
+			memcpy(functions[channel].values, &values[kept->first], (size_t)kept->count * sizeof(float));
+	}
+
+	/* Every pixel through them. */
+	svg_filter_transfer_channels(image, functions);
+	free(functions);
+
+	/* Succeeded: the channels are mapped. */
+	return 0;
+}

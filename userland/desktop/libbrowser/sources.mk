@@ -417,6 +417,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/vector/vec-rrect.c \
 	$(LIBBROWSER_DIR)/svg/svg-values.c \
 	$(LIBBROWSER_DIR)/svg/svg-filter.c \
+	$(LIBBROWSER_DIR)/svg/svg-filter-program.c \
 	$(LIBBROWSER_DIR)/svg/svg-pathdata.c \
 	$(LIBBROWSER_DIR)/svg/svg-style.c \
 	$(LIBBROWSER_DIR)/svg/svg-shape.c \
