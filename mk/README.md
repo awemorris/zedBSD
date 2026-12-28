@@ -332,7 +332,7 @@ confirms the licenses of the selected firmware packages.
 | `rpi4` | arm64 / rpi4 | The Raspberry Pi firmware (`start4.elf` and others) reads the kernel (the flat binary `vmunix`) from the FAT partition of the SD card. `config.txt`, `cmdline.txt` and the device tree are generated | `make-rpi4-ufs-root-hdd-image.py` (`make-rpi4-hdd-image.py` builds an MBR/FAT32 boot partition, and the UFS root and swap are added) |
 | `rpi5` | arm64 / rpi5 | The EEPROM bootloader reads `config.txt`, the kernel and the device tree from FAT | Same tool as `rpi4` |
 | `vf2` | riscv64 / vf2 | The vendor U-Boot loads `BOOTRISCV64.EFI` from the EFI system partition. `boot.scr`, `uEnv.txt` and the device tree are also placed | `platform-vf2/tools/make-vf2-hdd-image.py` |
-| `mp1` | riscv64 / mp1 | The SoC's boot ROM starts the boot loader of lumiere-gpu (`fw/mp1-bootloader/`) from the first blocks of the SD card; the loader takes the SBI firmware (lumiere-gpu's `fw/mp1-sbi/`), the device tree, the kernel and the initial ramdisk from the card's FAT32 partition (section 4.4) | lumiere-gpu's `mp1-card.py` (GPT; FAT32 boot partition, UFS root, swap) |
+| `mp1` | riscv64 / mp1 | The SoC's boot ROM starts the boot loader of moonphaser-soc (`fw/mp1-bootloader/`) from the first blocks of the SD card; the loader takes the SBI firmware (moonphaser-soc's `fw/mp1-sbi/`), the device tree, the kernel and the initial ramdisk from the card's FAT32 partition (section 4.4) | moonphaser-soc's `mp1-card.py` (GPT; FAT32 boot partition, UFS root, swap) |
 | `macppc32` | ppc32 / mac99 | Open Firmware boots the kernel (`\vmunix`) from the CHRP script (`\ppc\bootinfo.txt`) on the HFS boot partition. No loader is built | `make-macppc32-image.py` (Apple partition map, HFS, UFS, swap) |
 | `macppc64` | ppc64 / macppc64 | Same form as `macppc32`. A 32-bit ELF container (`vmunix.elf32`) is handed to Open Firmware | `make-macppc32-image.py` |
 | `mac68k` | m68k / mac68k | The ROM reads the boot block through the disk driver, and the second stage `zedboot` reads the kernel (`bootloader/mac68k/`) | `make-mac68k-image.py` (Apple partition map, HFS, UFS, swap). It contains no disk driver; the one installed by Apple's tools is used |
@@ -346,7 +346,7 @@ How complete the set of stage files is on each platform:
   `mk/toolchain-gcc/gcc.mk` (`toolchain-platform` is `toolchain-gcc`, and `toolchain-cached-platform` is
   `toolchain-gcc-cached`).
 - `mp1`: has no `zedbsd.cfg` source; `image.mk` writes it from `MP1_BOOTARGS`. `firmware.mk` takes the source of
-  the SBI firmware, the boot loader, the device tree and the card tools from lumiere-gpu into a cache, checking each
+  the SBI firmware, the boot loader, the device tree and the card tools from moonphaser-soc into a cache, checking each
   file's SHA-256 (section 4.4), and compiles the device tree into `$(BUILD)/mp1.dtb`, which needs `dtc` on the host;
   `bootloader.mk` builds the firmware and the two loader stages, and `MP1_FIRMWARE=FILE` puts another firmware file
   on the card instead. `ramdisk-root.list` names what the initial ramdisk's root takes from the full root, and
@@ -358,7 +358,7 @@ How complete the set of stage files is on each platform:
   and SHA-256, and the license confirmation is done (through the mechanism of `userland/firmware/zedbsd-firmware.mk`).
 - Extra files that some platforms have: `config.txt` and `*-boot-firmware.notice` for `rpi4` and `rpi5`,
   `rpi4/tools/make-rpi4-config.py`, `boot.cmd`, `uEnv.txt`, `dtb.LICENSE`, `config.txt` and `tools/` for `vf2`,
-  `x86_64/bootcfg/` (three examples of `zedbsd.cfg`), `lumiere-gpu.sha256` for `mp1`, and `pc9801ns/README.md` (notes
+  `x86_64/bootcfg/` (three examples of `zedbsd.cfg`), `moonphaser-soc.sha256` for `mp1`, and `pc9801ns/README.md` (notes
   about the platform).
 
 ### 4.3 The common shape of `image.mk`
@@ -378,29 +378,29 @@ platform).
 5. The disk image itself, `$(BUILD)/hdd-image.img`: the platform's image tool is given the kernel, the bootloader and
    the images above. The sizes can be changed with variables such as `ROOT_MIB` and `SWAP_MIB`.
 6. `check-disk-image`: checks the image with `mk/tools/check-*-image.py` (present on many platforms; on vf2 the tool is
-   in the platform's `tools/`, and mp1 uses lumiere-gpu's `mp1-card.py check`).
+   in the platform's `tools/`, and mp1 uses moonphaser-soc's `mp1-card.py check`).
 
 ### 4.4 The SD card of mp1
 
-The boot loader and the SBI firmware are part of [lumiere-gpu](https://github.com/awemorris/lumiere-gpu)
+The boot loader and the SBI firmware are part of [moonphaser-soc](https://github.com/awemorris/moonphaser-soc)
 (`fw/mp1-bootloader/`, `fw/mp1-sbi/`, `fw/mp1-common/`), not of this tree. `firmware.mk` takes the files that
-`lumiere-gpu.sha256` lists from one commit of it (`MP1_LUMIERE_REVISION`), checks each file's SHA-256 and keeps them
-in `MP1_LUMIERE_CACHE_ROOT/COMMIT/` (by default under `build/sources/firmware/lumiere-gpu/`), which is
-`MP1_LUMIERE_DIR` below. So a clone of zedBSD alone cannot build the card: the first build needs a network, or
-`MP1_LUMIERE_TREE`; after that it works offline. `make PLATFORM=mp1 firmware` fetches them.
+`moonphaser-soc.sha256` lists from one commit of it (`MP1_SOC_REVISION`), checks each file's SHA-256 and keeps them
+in `MP1_SOC_CACHE_ROOT/COMMIT/` (by default under `build/sources/firmware/moonphaser-soc/`), which is
+`MP1_SOC_DIR` below. So a clone of zedBSD alone cannot build the card: the first build needs a network, or
+`MP1_SOC_TREE`; after that it works offline. `make PLATFORM=mp1 firmware` fetches them.
 
 Every build that uses the files checks the cache again by their contents, not their times: a cache that holds the
 listed contents is left as it is, wherever they came from, and nothing is built again. A file that is missing or
-differs is taken again, from GitHub or from `MP1_LUMIERE_TREE`, before anything is compiled from it. The cache's path
+differs is taken again, from GitHub or from `MP1_SOC_TREE`, before anything is compiled from it. The cache's path
 has no spaces.
 
-- `MP1_LUMIERE_TREE=DIR` takes the files from DIR, a checkout or a copy of lumiere-gpu, instead of GitHub. They are
+- `MP1_SOC_TREE=DIR` takes the files from DIR, a checkout or a copy of moonphaser-soc, instead of GitHub. They are
   checked the same way; a git work tree that holds the commit gives the commit's files, whatever it has checked out.
-- `MP1_LUMIERE_UNVERIFIED=y`, with `MP1_LUMIERE_TREE`, builds from that tree as it is, with no check and no cache,
+- `MP1_SOC_UNVERIFIED=y`, with `MP1_SOC_TREE`, builds from that tree as it is, with no check and no cache,
   for work on the loader; DIR then is a path without spaces.
 
 The card has a GPT: the boot ROM's header is in block 0, its copy in block 64, and the two stages of the loader are
-in blocks 65 to 2015, behind the GPT's entries (lumiere-gpu's `fw/mp1-bootloader/README.md`). Partition 1
+in blocks 65 to 2015, behind the GPT's entries (moonphaser-soc's `fw/mp1-bootloader/README.md`). Partition 1
 (`mp1-boot`) is a FAT32 volume of `MP1_BOOT_MIB` MiB (256 by default, at least 129), partition 2 (`zedBSD-root-sd`)
 the UFS root (`ROOT_MIB`) and partition 3 (`zedBSD-swap`) the swap (`SWAP_MIB`; `0` leaves it out). The first usable
 block is 2048.
@@ -412,7 +412,7 @@ also keep its code, data, stack and heap within that 1 MiB while it runs, as the
 A partition tool that writes block 0 anew (`fdisk` `g` or `o`, `sgdisk -Z`) erases the boot ROM's header, after
 which the card no longer starts; write the loader again with
 
-    $(MP1_LUMIERE_DIR)/fw/mp1-bootloader/tools/mp1-stage.py install --stage1 $(BUILD)/mp1-loader/stage1.bin \
+    $(MP1_SOC_DIR)/fw/mp1-bootloader/tools/mp1-stage.py install --stage1 $(BUILD)/mp1-loader/stage1.bin \
         --stage2 $(BUILD)/mp1-loader/stage2.bin CARD_IMAGE
 
 (it writes regular files only; copy the image back to the card).
@@ -550,7 +550,7 @@ A rule that links or builds an output and then runs a check on it writes to `$@.
 `tools/` directories inside platform directories: `platform-rpi4/tools/make-rpi4-config.py` (generates `config.txt` to
 match the options), `platform-vf2/tools/` (`make-vf2-hdd-image.py`, `check-vf2-hdd-image.py`,
 `make-bootriscv64.py`, `check-bootriscv64.py` and `make-uboot-script.py`), and `platform-mp1/tools/make-mp1-image.py`
-(the small root's tree and the ramdisk's image; lumiere-gpu's `mp1-card.py` writes and checks the card).
+(the small root's tree and the ramdisk's image; moonphaser-soc's `mp1-card.py` writes and checks the card).
 
 ## 6. Adding options and files
 

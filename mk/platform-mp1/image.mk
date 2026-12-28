@@ -32,7 +32,7 @@ ROOT_INODES ?= 16384
 RAMDISK_ROOT_INODES ?= 1024
 SWAP_MIB ?= 64
 
-# The tree and the image of the ramdisk; lumiere-gpu's mp1-card.py
+# The tree and the image of the ramdisk; moonphaser-soc's mp1-card.py
 # (MP1_CARD_TOOL) writes and checks the card.
 MP1_IMAGE_TOOL := mk/platform-mp1/tools/make-mp1-image.py
 
@@ -110,7 +110,7 @@ MP1_CARD_ARGS = \
 
 $(DISK_IMAGE_ARTIFACT): $(MP1_LOADER_DIR)/stage1.bin $(MP1_LOADER_DIR)/stage2.bin $(MP1_FIRMWARE) \
 		$(BUILD)/mp1.dtb $(BUILD)/vmunix $(BUILD)/zedbsd.cfg $(MP1_RAMDISK) $(MP1_ROOT_IMAGE) $(MP1_SWAP) \
-		$(MP1_CARD_TOOL) $(MP1_STAGE_TOOL) $(MP1_LUMIERE_STAMP) $(MP1_IMAGE_CONFIG)
+		$(MP1_CARD_TOOL) $(MP1_STAGE_TOOL) $(MP1_SOC_STAMP) $(MP1_IMAGE_CONFIG)
 	$(PYTHON) $(MP1_CARD_TOOL) disk $(MP1_CARD_ARGS) $@
 
 .PHONY: disk-image check-disk-image image-platform ramdisk-image

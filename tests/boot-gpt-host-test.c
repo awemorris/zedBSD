@@ -6,10 +6,10 @@
  */
 
 /*
- * Host test of the GPT reader of the Moonphaser SoC v1 loader (lumiere-gpu's
- * fw/mp1-bootloader/gpt-read.c), and of its agreement with the kernel's
- * readers (src/drivers/disklabel/{pcat,gpt,mbr}.c), which are linked beside
- * it and read the same disks.
+ * Host test of the GPT reader of the Moonphaser SoC v1 loader
+ * (moonphaser-soc's fw/mp1-bootloader/gpt-read.c), and of its agreement with
+ * the kernel's readers (src/drivers/disklabel/{pcat,gpt,mbr}.c), which are
+ * linked beside it and read the same disks.
  *
  *     boot-gpt-host-test WORKDIR [SGDISK_IMAGE SFDISK_IMAGE]
  *

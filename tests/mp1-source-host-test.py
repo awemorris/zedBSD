@@ -5,7 +5,7 @@
 #
 # SPDX-License-Identifier: Zlib
 
-"""Tests, on the host, what the Moonphaser SoC v1 build takes from lumiere-gpu.
+"""Tests, on the host, what the Moonphaser SoC v1 build takes from moonphaser-soc.
 
     /usr/bin/python3 -I tests/mp1-source-host-test.py WORKDIR BUILDDIR llvm|zcc
 
@@ -13,15 +13,15 @@ It checks that the boot loader's idea of the kernel (where it is linked, the
 boot parameter record, zedbsd.cfg) is zedBSD's, that the SBI firmware and the
 loader BUILDDIR holds (make PLATFORM=mp1 bootloader) are images the machine
 can start (the last argument names the compiler that built them), that the
-build takes only the files of the commit mk/platform-mp1/lumiere-gpu.sha256
+build takes only the files of the commit mk/platform-mp1/moonphaser-soc.sha256
 lists and repairs a cache that has lost them, and that what is built from a
 tree without the check is built again when the build goes back to the commit.
 The last of these needs the toolchain under build/ and is skipped without it.
 
-lumiere-gpu's source is taken from MP1_LUMIERE_DIR, or from the cache of the
-build (make PLATFORM=mp1 firmware).  MP1_LUMIERE_GIT names a clone of
-lumiere-gpu that has the commit, for the case of a git work tree; without it
-MP1_LUMIERE_DIR is used when it is one, and the case is skipped otherwise.
+moonphaser-soc's source is taken from MP1_SOC_DIR, or from the cache of the
+build (make PLATFORM=mp1 firmware).  MP1_SOC_GIT names a clone of
+moonphaser-soc that has the commit, for the case of a git work tree; without it
+MP1_SOC_DIR is used when it is one, and the case is skipped otherwise.
 WORKDIR is made if it is missing and nothing is removed from it: each run
 makes a directory of its own in it.  The last line is PASS or FAIL; the status
 is 77 when a tool or the source is missing.  It needs gcc, git, make, curl and
@@ -41,11 +41,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = "/usr/bin/python3"
 FIRMWARE_MK = (ROOT / "mk/platform-mp1/firmware.mk").read_text()
-REVISION = re.search(r"^override MP1_LUMIERE_REVISION := ([0-9a-f]{40})$", FIRMWARE_MK, re.MULTILINE).group(1)
+REVISION = re.search(r"^override MP1_SOC_REVISION := ([0-9a-f]{40})$", FIRMWARE_MK, re.MULTILINE).group(1)
 LISTED = {name: value for value, name in
-          (line.split() for line in (ROOT / "mk/platform-mp1/lumiere-gpu.sha256").read_text().splitlines())}
-LUMIERE = Path(os.environ.get("MP1_LUMIERE_DIR") or ROOT / "build/sources/firmware/lumiere-gpu" / REVISION).resolve()
-STAGE_TOOL = LUMIERE / "fw/mp1-bootloader/tools/mp1-stage.py"
+          (line.split() for line in (ROOT / "mk/platform-mp1/moonphaser-soc.sha256").read_text().splitlines())}
+SOC = Path(os.environ.get("MP1_SOC_DIR") or ROOT / "build/sources/firmware/moonphaser-soc" / REVISION).resolve()
+STAGE_TOOL = SOC / "fw/mp1-bootloader/tools/mp1-stage.py"
 
 FAILURES = []
 CHECKS = [0]
@@ -120,7 +120,7 @@ int main(void)
 def test_contract(work):
     """The loader's kernel placement and boot parameter record are zedBSD's."""
     loader = compile_program(work, "contract-loader", VALUES % ('"riscv64-kernel-image.h"', '"boot-parameters.h"'),
-                             [LUMIERE / "fw/mp1-bootloader"])
+                             [SOC / "fw/mp1-bootloader"])
     kernel = compile_program(work, "contract-kernel",
                              VALUES % ('"bootloader/include/riscv64-kernel-image.h"', "<kern/boot.h>"),
                              [ROOT / "include", ROOT])
@@ -207,8 +207,8 @@ def config_cases():
 
 def test_config(work):
     """The loader's parser of zedbsd.cfg reads as zedBSD's does."""
-    loader = compile_program(work, "parse-loader", PARSE, [LUMIERE / "fw/mp1-bootloader"],
-                             [LUMIERE / "fw/mp1-bootloader/zedbsd-config.c"])
+    loader = compile_program(work, "parse-loader", PARSE, [SOC / "fw/mp1-bootloader"],
+                             [SOC / "fw/mp1-bootloader/zedbsd-config.c"])
     zedbsd = compile_program(work, "parse-zedbsd", PARSE, [ROOT / "bootloader/uefi", ROOT],
                              [ROOT / "bootloader/uefi/zedbsd-config.c"])
     if loader is None or zedbsd is None:
@@ -268,12 +268,12 @@ def test_images(work, build, toolchain):
     if missing:
         return
     # The harts have no compressed instructions.  An image of llvm's has only
-    # instructions in its executable sections, and lumiere-gpu's
+    # instructions in its executable sections, and moonphaser-soc's
     # no-compressed.py looks at each of them.  zcc puts the tables of its
     # switches there too, so its images are read by the tree's rvcscan, which
     # tells the tables from the instructions by their mapping symbols.
     if toolchain == "llvm":
-        result = run([PYTHON, "-I", LUMIERE / "fw/mp1-common/no-compressed.py", firmware, stage1, stage2], 60)
+        result = run([PYTHON, "-I", SOC / "fw/mp1-common/no-compressed.py", firmware, stage1, stage2], 60)
         check(result.returncode == 0, "images: compressed instructions: %s" % result.stderr.decode(errors="replace"))
     else:
         scanner = work / "rvcscan"
@@ -338,7 +338,7 @@ def test_images(work, build, toolchain):
     check(written[96 * 512:96 * 512 + len(second)] == second, "stages: stage 2 on the card")
 
 
-# What the build takes from lumiere-gpu.
+# What the build takes from moonphaser-soc.
 
 
 def copy_listed(target):
@@ -346,7 +346,7 @@ def copy_listed(target):
     for name in LISTED:
         path = target / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(LUMIERE / name, path)
+        shutil.copyfile(SOC / name, path)
     return target
 
 
@@ -361,7 +361,7 @@ def download(work, name, tree, wrapper=()):
     command = [*wrapper, "make", "-j4", "--no-print-directory", "-C", ROOT, "-f", "mk/platform-mp1/Makefile",
                "download",
                "PLATFORM=mp1", "ZEDBSD_CONFIGMK=%s" % config, "KERNEL_LTO=full",
-               "MP1_LUMIERE_CACHE_ROOT=%s" % cache, "MP1_LUMIERE_TREE=%s" % tree, "BUILD=%s" % (work / name)]
+               "MP1_SOC_CACHE_ROOT=%s" % cache, "MP1_SOC_TREE=%s" % tree, "BUILD=%s" % (work / name)]
     return run(command, 600, environment), cache / REVISION
 
 
@@ -431,9 +431,9 @@ def test_cache(work, tree):
 
 
 def git_source():
-    """Returns a lumiere-gpu clone with the commit, or None."""
-    named = os.environ.get("MP1_LUMIERE_GIT")
-    source = Path(named).resolve() if named else LUMIERE
+    """Returns a moonphaser-soc clone with the commit, or None."""
+    named = os.environ.get("MP1_SOC_GIT")
+    source = Path(named).resolve() if named else SOC
     result = run(["git", "-C", source, "rev-parse", "--show-prefix"], 60)
     if result.returncode != 0 or result.stdout.strip():
         return None
@@ -450,27 +450,27 @@ def test_fetch(work):
     data = path.read_bytes()
     path.write_bytes(bytes([data[0] ^ 1]) + data[1:])
     check_refused(*download(work, "changed-one", changed), "one byte changed",
-                  "mp1: fw/mp1-sbi/main.c is not the one of lumiere-gpu %s. Fetch it with \"make PLATFORM=mp1 "
-                  "firmware\" and a network, or give an MP1_LUMIERE_TREE that has this commit." % REVISION)
+                  "mp1: fw/mp1-sbi/main.c is not the one of moonphaser-soc %s. Fetch it with \"make PLATFORM=mp1 "
+                  "firmware\" and a network, or give an MP1_SOC_TREE that has this commit." % REVISION)
 
     nothing = work / "nothing"
     check_refused(*download(work, "missing", nothing), "no source there",
-                  "mp1: MP1_LUMIERE_TREE=%s has no fw/mp1-bootloader. Give a checkout of lumiere-gpu, or leave "
-                  "MP1_LUMIERE_TREE out to fetch commit %s." % (nothing, REVISION))
+                  "mp1: MP1_SOC_TREE=%s has no fw/mp1-bootloader. Give a checkout of moonphaser-soc, or leave "
+                  "MP1_SOC_TREE out to fetch commit %s." % (nothing, REVISION))
 
     test_cache(work, tree)
 
     if offline() is not None:
         check_refused(*download(work, "offline", "", offline()), "no network",
-                      "mp1: cannot fetch the boot loader's source (lumiere-gpu %s). Run \"make PLATFORM=mp1 "
-                      "firmware\" once with a network, or give MP1_LUMIERE_TREE=/path/to/lumiere-gpu, a clone that "
+                      "mp1: cannot fetch the boot loader's source (moonphaser-soc %s). Run \"make PLATFORM=mp1 "
+                      "firmware\" once with a network, or give MP1_SOC_TREE=/path/to/moonphaser-soc, a clone that "
                       "has this commit." % REVISION)
     else:
         print("skipped: no network: unshare -rn cannot be used")
 
     source = git_source()
     if source is None:
-        print("skipped: a git work tree: no clone with the commit (MP1_LUMIERE_GIT)")
+        print("skipped: a git work tree: no clone with the commit (MP1_SOC_GIT)")
         return
     # A clone that has another branch checked out and a changed file: the
     # commit's files are taken.
@@ -523,8 +523,8 @@ def test_unverified(work, toolchain):
         command = ["make", "-j4", "--no-print-directory", "-C", ROOT, "-f", "mk/platform-mp1/Makefile",
                    "bootloader-platform", "PLATFORM=mp1", "ZEDBSD_CONFIGMK=%s" % config, "BUILD=%s" % build,
                    "HOST_CC=cc", "HOST_CXX=c++", "PYTHON=%s" % PYTHON, "VERSION=1.0.0", "KERNEL_LTO=full",
-                   "TOPLEVEL_BUILD=1", "KERNEL_TOOLCHAIN=%s" % toolchain, "MP1_LUMIERE_CACHE_ROOT=%s" % cache,
-                   "MP1_LUMIERE_TREE=%s" % tree, *more]
+                   "TOPLEVEL_BUILD=1", "KERNEL_TOOLCHAIN=%s" % toolchain, "MP1_SOC_CACHE_ROOT=%s" % cache,
+                   "MP1_SOC_TREE=%s" % tree, *more]
         result = run(command, 1800, environment)
         check(result.returncode == 0, "%s: %s" % (name, result.stderr.decode(errors="replace")))
         if result.returncode != 0:
@@ -536,7 +536,7 @@ def test_unverified(work, toolchain):
     if first is None:
         return
     check(first[0] > 0 and marker not in first[1], "round trip: the first build compiled %d" % first[0])
-    unverified = make("round trip, unverified", other, "MP1_LUMIERE_UNVERIFIED=y")
+    unverified = make("round trip, unverified", other, "MP1_SOC_UNVERIFIED=y")
     if unverified is None:
         return
     check(unverified[0] == first[0] and marker in unverified[1],
@@ -574,8 +574,8 @@ def main():
         if shutil.which(name) is None:
             print("SKIP: no %s" % name)
             return 77
-    if not (LUMIERE / "fw/mp1-bootloader").is_dir():
-        print("SKIP: no lumiere-gpu source in %s; run \"make PLATFORM=mp1 firmware\" or set MP1_LUMIERE_DIR" % LUMIERE)
+    if not (SOC / "fw/mp1-bootloader").is_dir():
+        print("SKIP: no moonphaser-soc source in %s; run \"make PLATFORM=mp1 firmware\" or set MP1_SOC_DIR" % SOC)
         return 77
 
     top = Path(sys.argv[1]).resolve()
