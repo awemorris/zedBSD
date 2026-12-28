@@ -478,7 +478,9 @@ void js_emit_for_in_next(struct js_function_compiler *fc, uint32_t key_register,
 void js_emit_for_of_next(struct js_function_compiler *fc, uint32_t value_register, uint32_t iterator_register, uint32_t label);
 void js_emit_handler(struct js_function_compiler *fc, uint32_t start, uint32_t end, uint32_t label, uint32_t exception_register);
 uint32_t js_constant(struct js_function_compiler *fc, vm_value value);
+uint32_t js_constant_append(struct js_function_compiler *fc, vm_value value);
 uint32_t js_constant_string(struct js_function_compiler *fc, const uint16_t *text, size_t length);
+uint32_t js_constant_append_string(struct js_function_compiler *fc, const uint16_t *text, size_t length);
 uint32_t js_constant_key(struct js_function_compiler *fc, const uint16_t *text, size_t length);
 uint32_t js_constant_number(struct js_function_compiler *fc, double number);
 void js_load_number(struct js_function_compiler *fc, uint32_t target, double number);
