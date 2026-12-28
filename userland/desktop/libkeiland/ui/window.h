@@ -720,7 +720,8 @@ struct kl_window {
 	 * The text input (text-input.c, libkeiui's version 6): the compositor's
 	 * manager and the seat's text input, whether the application asks for
 	 * it and whether the text input is on the window's surface (enabled
-	 * when both), the commits made (the done's serial), the caret's
+	 * when both), the commits made (the done's serial), the one from which
+	 * a done is for the field that has the text input now, the caret's
 	 * rectangle, and what the events before a done carried.
 	 */
 	struct zwp_text_input_manager_v3 *text_manager;
@@ -741,6 +742,7 @@ struct kl_window {
 	uint32_t text_focus_id;
 	uint32_t text_focus_index;
 	uint32_t text_commits;
+	uint32_t text_since;
 	int32_t text_cursor[4];
 	char text_commit[KEIUI_TEXT_COMMIT];
 	/*
