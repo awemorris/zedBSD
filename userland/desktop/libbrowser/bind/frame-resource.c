@@ -27,6 +27,8 @@ struct frame_follow {
 static void frame_follow_prepare(struct bind_window *parent, struct dom_element *element, struct bind_window *retired, struct frame_follow *follow);
 static void frame_follow_finish(struct dom_element *element, const struct frame_follow *follow);
 static void frame_follow_drop(struct frame_follow *follow);
+static struct vm_object *frame_kept_window(const struct dom_element *element);
+static void frame_hand_on(struct bind_window *parent, struct dom_element *element, struct vm_realm *previous, int reached, struct vm_realm *realm);
 static int frame_document_base(struct dom_document *document, struct wb_buffer *out);
 static int frame_referrer_walk(const struct bind_window *window, struct wb_buffer *out, int *policy);
 static int frame_attribute_policy(const struct dom_element *element, const char *name, int form, struct wb_buffer *text);
@@ -432,7 +434,7 @@ bind_frame_install(
 	const char *policies,
 	struct bind_window **window)
 {
-	struct vm_cell *roots[4];
+	struct vm_cell *roots[5];
 	struct vm_heap *heap;
 	struct vm_realm *realm;
 	struct vm_realm *previous;
@@ -443,8 +445,10 @@ bind_frame_install(
 	struct wb_buffer base;
 	const struct bind_frame_blank *kept;
 	struct frame_follow follow;
+	struct vm_object *former;
 	unsigned index;
 	unsigned registered;
+	int reached;
 	int error;
 
 	/* Failed construction never exposes a partially created child owner. */
@@ -462,6 +466,7 @@ bind_frame_install(
 	roots[1] = &element->node.cell;
 	roots[2] = &document->node.cell;
 	roots[3] = NULL;
+	roots[4] = NULL;
 	registered = 0;
 
 	/* Keep inherited blank-base text in independent C storage until ownership is copied. */
@@ -469,7 +474,7 @@ bind_frame_install(
 
 	/* Register each root slot before allocation; registered counts the holds to unwind. */
 	error = 0;
-	for (index = 0; index < 4U; index++) {
+	for (index = 0; index < 5U; index++) {
 		error = vm_heap_add_root(heap, &roots[index]);
 		if (error != 0)
 			break;
@@ -491,6 +496,13 @@ bind_frame_install(
 		error = vm_realm_create_managed(heap, &realm);
 		if (error == 0)
 			roots[3] = &realm->cell;
+	}
+
+	/* The new global takes the identity of the window scripts hold of the frame, which it may stand in for, before anything can hash it. */
+	if (error == 0) {
+		former = frame_kept_window(element);
+		if (former != NULL)
+			vm_object_adopt_identity(heap, realm->global, former);
 	}
 
 	/* Share well-known symbols while allocating independent intrinsic objects. */
@@ -681,6 +693,15 @@ bind_frame_install(
 
 		/* Saved references keep the former Document, but no timer or host callback remains active. */
 		previous = (struct vm_realm *)element->child_context;
+
+		/* The former realm is held over the change: the element lets go of it below, and its window is handed on after. */
+		if (previous != NULL)
+			roots[4] = &previous->cell;
+
+		/* Whether the parent reached the former window is read before that window goes. */
+		reached = 0;
+		if (previous != NULL && previous->host != NULL)
+			reached = bind_window_reachable(parent, previous->host);
 		if (previous != NULL) {
 			retired = previous->host;
 			if (retired != NULL) {
@@ -698,6 +719,10 @@ bind_frame_install(
 
 		/* The window kept of the former document now shows this one, through a proxy. */
 		frame_follow_finish(element, &follow);
+
+		/* A document the parent reaches is the window those scripts hold from now on. */
+		if (bind_window_reachable(parent, made))
+			frame_hand_on(parent, element, previous, reached, realm);
 	}
 
 	/* A window made for a context that is not published is retired while its realm is still held: no window goes before it is detached. */
@@ -812,6 +837,69 @@ frame_follow_finish(
 	/* Succeeded: what held the old window now follows the frame. */
 	element->frame_window = &vm_object_now(follow->realm->shown)->cell;
 	dom_node_barrier(&element->node, element->frame_window);
+}
+
+/* Gives the window scripts hold of a frame: its following proxy, the one its element's scripts were given, or the former document's own (NULL: none). */
+static struct vm_object *
+frame_kept_window(
+	const struct dom_element *element)
+{
+	const struct vm_realm *realm;
+
+	/* The proxy the frame is followed by comes first, then the one the element keeps. */
+	if (element->frame_window != NULL)
+		return (struct vm_object *)element->frame_window;
+	if (element->frame_proxy != NULL)
+		return (struct vm_object *)element->frame_proxy;
+
+	/* Else the window of the document shown now, if the frame shows one. */
+	realm = (const struct vm_realm *)element->child_context;
+	if (realm != NULL)
+		return realm->shown;
+	return NULL;
+}
+
+/*
+ * Hands the window scripts hold of a frame on to the window of the document it
+ * shows from now on, which the parent reaches: only windows of the parent's
+ * origin hold those cells, and they may see the new one.  The proxy of a frame
+ * of another agent is held by windows of other origins and is left alone, and
+ * so is the window of a former document the parent did not reach.  Without
+ * memory the old window stays the retired document's.
+ */
+static void
+frame_hand_on(
+	struct bind_window *parent,
+	struct dom_element *element,
+	struct vm_realm *previous,
+	int reached,
+	struct vm_realm *realm)
+{
+	struct vm_cell *held;
+	int error;
+
+	/* With no proxy, the former document's own window is what scripts hold. */
+	if (element->frame_window == NULL && element->frame_proxy == NULL) {
+		if (previous != NULL && reached)
+			(void)vm_realm_hand_on(previous, realm->global);
+		return;
+	}
+
+	/* The proxy that follows the frame, or else the element's own unless it is of a frame of another agent. */
+	held = element->frame_window;
+	if (held == NULL && element->frame_remote == NULL)
+		held = element->frame_proxy;
+	if (held == NULL)
+		return;
+
+	/* A proxy that cannot be given up goes on as it was. */
+	error = vm_object_stand_for(parent->realm->heap, (struct vm_object *)held, realm->global);
+	if (error != 0)
+		return;
+
+	/* Succeeded: what held the proxy holds the window, and the element keeps neither. */
+	element->frame_window = NULL;
+	element->frame_proxy = NULL;
 }
 
 /* Lets go of what a followed window was held by. */

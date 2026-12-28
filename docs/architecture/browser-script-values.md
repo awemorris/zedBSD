@@ -39,6 +39,39 @@ A variable that never holds a cell (a number, a boolean, `undefined`), or only
 one that does not move and is kept alive otherwise (an atom), needs no
 registration, and its address may be given where a slot is asked for.
 
+## A cell that stands for another
+
+An object's cell can be given up for another one: when its elements or slots
+outgrow it (`vm_object_replace`), and when a window's place is taken by
+another object (`vm_realm_give_over`, `vm_realm_hand_on`,
+`vm_object_stand_for`). The old cell is **stale**: a value that refers to it
+stands for the cell in use, `vm_object_of` and `vm_object_now` report that
+one, `vm_same_object` answers that the two are one, and the collector stores
+the cell in use in the slots it visits.
+
+- Read nothing of a stale cell but what [vm/vm.h](../../userland/desktop/libbrowser/vm/vm.h)
+  lists. Above all, do not follow its internal value or its native
+  operations: the collector no longer visits them.
+- A replaced cell has the type and kind of the cell in use. A cell that a
+  window was handed on by may not: take the object in use before the type or
+  the kind tells a plain object from a Proxy.
+- The identity that hashes an object goes with it to the cell in use.
+
+### A frame's window
+
+A script holds a frame's window as one object while the frame moves from page
+to page. When a frame's new document is published
+([bind/frame-resource.c](../../userland/desktop/libbrowser/bind/frame-resource.c)),
+the engine chooses between two:
+
+- The embedding page can reach the new document: the object that scripts
+  hold becomes stale and stands for the new document's global. That object is
+  the former document's own window where the embedding page could reach that
+  document, or else the Proxy that has been following the frame. The former
+  document's functions see the new window as their `window`.
+- Otherwise the object goes on as a Proxy that follows the frame's window and
+  gives what the embedding page may see of it.
+
 ## Registering
 
 Register a variable at the head of the function, before it is used.

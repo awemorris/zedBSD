@@ -6,9 +6,10 @@
  */
 
 /*
- * The host check of vm_realm_give_over (libbrowser): the cell scripts hold as
- * a realm's global becomes a Proxy, keeping its identity, and a new cell takes
- * everything the global held.
+ * The host check of vm_realm_give_over, vm_realm_hand_on and
+ * vm_object_stand_for (libbrowser): the cell scripts hold as a realm's global
+ * becomes a Proxy or stands for another realm's global, keeping its identity,
+ * and a new cell takes everything the global held.
  *
  *   browser-realm-give-over-host-test
  *
@@ -23,6 +24,7 @@
  */
 
 #include "vm/internal.h"
+#include "js/js.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -40,6 +42,9 @@
 /* The most values a global's cell holds, its structure's own words among them. */
 #define CELL_VALUES	256
 
+/* The most units of a script a case runs. */
+#define SCRIPT_MAX	2048
+
 /* The cells a case holds, each a root of its heap. */
 struct cells {
 	struct vm_cell *target;
@@ -48,6 +53,9 @@ struct cells {
 	struct vm_cell *global;
 	struct vm_cell *fresh;
 	struct vm_cell *realm;
+	struct vm_cell *watcher;
+	struct vm_cell *window;
+	struct vm_cell *third;
 };
 
 static unsigned checks;
@@ -162,6 +170,9 @@ open_realm(
 	error = error != 0 ? error : vm_heap_add_root(*heap, &cells->global);
 	error = error != 0 ? error : vm_heap_add_root(*heap, &cells->fresh);
 	error = error != 0 ? error : vm_heap_add_root(*heap, &cells->realm);
+	error = error != 0 ? error : vm_heap_add_root(*heap, &cells->watcher);
+	error = error != 0 ? error : vm_heap_add_root(*heap, &cells->window);
+	error = error != 0 ? error : vm_heap_add_root(*heap, &cells->third);
 	need(error == 0, "roots");
 	if (managed) {
 		error = vm_realm_create_managed(*heap, realm);
@@ -601,6 +612,344 @@ case_memory(
 	close_realm(heap, realm);
 }
 
+/*
+ * Makes one more realm, a cell of the heap held by the root given, with the
+ * language's builtins when it is to run scripts and with a property "tag" on
+ * its global.
+ */
+static struct vm_realm *
+open_window(
+	struct vm_heap *heap,
+	struct vm_cell **root,
+	const char *tag,
+	int scripts)
+{
+	struct vm_realm *realm;
+	vm_value value;
+	int done;
+	int error;
+
+	error = vm_realm_create_managed(heap, &realm);
+	need(error == 0, "window realm");
+	*root = &realm->cell;
+	if (scripts) {
+		error = js_install_builtins(realm);
+		need(error == 0, "builtins");
+	}
+	error = vm_string_new_latin1(heap, (const unsigned char *)tag, strlen(tag), &value);
+	need(error == 0, "tag string");
+	error = vm_object_set(heap, realm->global, vm_key_from_ascii(heap, "tag"), value, &done);
+	need(error == 0 && done, "tag");
+	return realm;
+}
+
+/*
+ * Gives a script realm a global name for a value.
+ */
+static void
+name_value(
+	struct vm_heap *heap,
+	struct vm_realm *realm,
+	const char *name,
+	vm_value value)
+{
+	int done;
+	int error;
+
+	error = vm_object_set(heap, realm->global, vm_key_from_ascii(heap, name), value, &done);
+	need(error == 0 && done, "named value");
+}
+
+/*
+ * Runs a script in a realm and tells whether its completion is the string
+ * expected; a failing one is printed.
+ */
+static int
+says(
+	struct vm_heap *heap,
+	struct vm_realm *realm,
+	const char *source,
+	const char *expected)
+{
+	static uint16_t units[SCRIPT_MAX];
+	struct js_syntax_error syntax;
+	struct wb_buffer text;
+	vm_value result;
+	size_t length;
+	size_t index;
+	int status;
+	int matches;
+
+	length = strlen(source);
+	need(length <= SCRIPT_MAX, "the script's length");
+	for (index = 0; index < length; index++)
+		units[index] = (uint16_t)(unsigned char)source[index];
+	(void)vm_heap_task_begin(heap);
+	status = js_run_script(realm, units, length, 0, &result, &syntax);
+	vm_heap_task_end(heap);
+	if (status != 0 || !vm_value_is_string(result)) {
+		printf("script status %d\n", status);
+		return 0;
+	}
+	matches = vm_string_equal_ascii((struct vm_string *)vm_value_as_cell(result), expected);
+	if (!matches) {
+		wb_buffer_init(&text);
+		if (vm_string_to_utf8((struct vm_string *)vm_value_as_cell(result), &text) == 0)
+			printf("answered \"%s\", expected \"%s\"\n", wb_buffer_string(&text), expected);
+		wb_buffer_release(&text);
+	}
+	return matches;
+}
+
+/* The script that keeps a window in every way a page can, and warms loops that read and write through it. */
+static const char *const keeping_script =
+    "var m = new Map([[w, 1]]), wm = new WeakMap([[w, 2]]), child = Object.create(w);"
+    "function read() { var s = ''; for (var i = 0; i < 4000; i++) s = w.tag + child.tag; return s; }"
+    "function write(v) { for (var i = 0; i < 4000; i++) w.mark = v; }"
+    "write('before'); read() + ',' + w.mark;";
+
+/*
+ * A window handed on, then handed on again, then turned into a Proxy: what the
+ * scripts kept is the window of the last document each time.
+ */
+static void
+case_hand_on(
+	const void *base)
+{
+	struct vm_heap *heap;
+	struct vm_realm *realm;
+	struct vm_realm *watcher;
+	struct vm_realm *window;
+	struct vm_realm *third;
+	struct cells cells;
+	struct vm_property property;
+	struct vm_object *old;
+	int found;
+	int error;
+
+	open_realm(0U, 0, base, &heap, &realm, &cells);
+	watcher = open_window(heap, &cells.watcher, "watcher", 1);
+	window = open_window(heap, &cells.window, "new", 0);
+	third = open_window(heap, &cells.third, "third", 0);
+	name_value(heap, realm, "tag", vm_value_cell(vm_string_from_utf8(heap, "old", 3U)));
+	name_value(heap, watcher, "w", vm_value_cell(realm->global));
+	check(says(heap, watcher, keeping_script, "oldold,before"), "hand on: before");
+
+	/* The new window takes the identity before any script names it. */
+	vm_object_adopt_identity(heap, window->global, realm->global);
+	old = realm->global;
+	error = vm_realm_hand_on(realm, window->global);
+	check(error == 0, "hand on: reports 0");
+	check(realm->shown == vm_object_now(window->global), "hand on: the realm shows the window");
+	check(realm->global != realm->shown && vm_object_now(old) == realm->shown, "hand on: the old cell stands for the window");
+	name_value(heap, watcher, "n", vm_value_cell(window->global));
+	check(says(heap, watcher,
+	    "[w === n, m.get(n), m.get(w), wm.get(n), wm.get(w), Object.getPrototypeOf(child) === n, read(), (write('after'), n.mark)].join()",
+	    "true,1,1,2,2,true,newnew,after"), "hand on: the window scripts kept is the new one");
+	found = vm_object_get_own_ordinary(realm->global, vm_key_from_ascii(heap, "mark"), &property);
+	check(found && vm_string_equal_ascii((struct vm_string *)vm_value_as_cell(*property.value), "before"), "hand on: the former realm's own global is as it was");
+
+	/* A window handed on once more. */
+	vm_object_adopt_identity(heap, third->global, window->global);
+	error = vm_realm_hand_on(window, third->global);
+	check(error == 0, "hand on twice: reports 0");
+	name_value(heap, watcher, "t", vm_value_cell(third->global));
+	check(says(heap, watcher,
+	    "[w === t, n === t, m.get(t), wm.get(w), read(), (write('again'), t.mark)].join()",
+	    "true,true,1,2,thirdthird,again"), "hand on twice: the last one");
+
+	/* The last window becomes a Proxy, which everything kept follows. */
+	make_proxy(watcher, &cells);
+	error = vm_realm_give_over(third, vm_value_cell(cells.proxy));
+	check(error == 0, "hand on then give over: reports 0");
+	traps = 0U;
+	check(says(heap, watcher, "['anything' in w, m.get(w), w === t, w === n].join()", "true,1,true,true"), "hand on then give over: the Proxy");
+	check(traps != 0U, "hand on then give over: the handler's trap answered");
+	vm_heap_collect(heap);
+	check(says(heap, watcher, "['anything' in w, m.get(w), w === t, wm.get(n)].join()", "true,1,true,2"), "hand on then give over: after a collection");
+	close_realm(heap, realm);
+}
+
+/*
+ * A Proxy handed on to a plain window: the one a realm's window became, and
+ * one made as any Proxy is.
+ */
+static void
+case_stand_proxy(
+	const void *base)
+{
+	struct vm_heap *heap;
+	struct vm_realm *realm;
+	struct vm_realm *watcher;
+	struct vm_realm *window;
+	struct cells cells;
+	int error;
+
+	open_realm(0U, 0, base, &heap, &realm, &cells);
+	watcher = open_window(heap, &cells.watcher, "watcher", 1);
+	window = open_window(heap, &cells.window, "new", 0);
+	make_proxy(watcher, &cells);
+	error = vm_realm_give_over(realm, vm_value_cell(cells.proxy));
+	need(error == 0, "give over");
+	name_value(heap, watcher, "w", vm_value_cell(realm->shown));
+	name_value(heap, watcher, "n", vm_value_cell(window->global));
+	check(says(heap, watcher, "var m = new Map([[w, 1]]); ['anything' in w, m.get(w)].join()", "true,1"), "stand: the Proxy before");
+
+	vm_object_adopt_identity(heap, window->global, realm->shown);
+	error = vm_object_stand_for(heap, realm->shown, window->global);
+	check(error == 0, "stand: reports 0");
+	traps = 0U;
+	check(says(heap, watcher, "[w === n, m.get(n), 'anything' in w, w.tag].join()", "true,1,false,new"), "stand: the window stands for the Proxy");
+	check(traps == 0U, "stand: the handler is gone");
+	vm_heap_collect(heap);
+	check(says(heap, watcher, "[w === n, m.get(w), w.tag].join()", "true,1,new"), "stand: after a collection");
+
+	/* A Proxy nothing was turned into. */
+	make_proxy(watcher, &cells);
+	name_value(heap, watcher, "p", vm_value_cell(cells.proxy));
+	check(says(heap, watcher, "var kept = [p]; String(p === n)", "false"), "stand: two objects before");
+	error = vm_object_stand_for(heap, object_of(cells.proxy), window->global);
+	check(error == 0, "stand: a made Proxy reports 0");
+	check(says(heap, watcher, "[p === n, kept.indexOf(n), kept[0].tag].join()", "true,0,new"), "stand: what kept the Proxy has the window");
+	close_realm(heap, realm);
+}
+
+/*
+ * What is not handed on is left as it was.
+ */
+static void
+case_hand_refusals(
+	const void *base)
+{
+	struct vm_heap *heap;
+	struct vm_realm *realm;
+	struct vm_realm *window;
+	struct vm_object *global;
+	struct vm_object *array;
+	struct cells cells;
+	vm_value value;
+	int error;
+
+	open_realm(0U, 0, base, &heap, &realm, &cells);
+	window = open_window(heap, &cells.window, "new", 0);
+	error = vm_array_new(heap, NULL, &value);
+	need(error == 0, "array");
+	cells.fresh = vm_value_as_cell(value);
+	array = object_of(cells.fresh);
+	global = vm_object_now(realm->global);
+
+	error = vm_realm_hand_on(realm, array);
+	check(error == EINVAL, "hand refusals: an array window is EINVAL");
+	error = vm_realm_hand_on(realm, global);
+	check(error == EINVAL, "hand refusals: the realm's own window is EINVAL");
+	check(vm_object_now(realm->global) == global && vm_object_now(realm->shown) == global, "hand refusals: nothing changed");
+	error = vm_object_stand_for(heap, array, window->global);
+	check(error == EINVAL && (array->cell.gc & VM_GC_STALE) == 0U, "hand refusals: an array stays");
+	error = vm_object_stand_for(heap, global, global);
+	check(error == 0 && (global->cell.gc & VM_GC_STALE) == 0U, "hand refusals: an object stands for itself already");
+
+	make_proxy(realm, &cells);
+	error = vm_realm_give_over(realm, vm_value_cell(cells.proxy));
+	need(error == 0, "give over");
+	error = vm_realm_hand_on(realm, window->global);
+	check(error == EINVAL, "hand refusals: a window given over is EINVAL");
+	check((vm_object_now(realm->shown)->cell.gc & VM_GC_STALE) == 0U, "hand refusals: the Proxy stays");
+	close_realm(heap, realm);
+}
+
+/*
+ * No memory for the new global: nothing changes.
+ */
+static void
+case_hand_memory(
+	const void *base)
+{
+	struct vm_heap *heap;
+	struct vm_realm *realm;
+	struct vm_realm *window;
+	struct cells cells;
+	struct vm_object *global;
+	vm_value value;
+	int count;
+	int error;
+
+	open_realm(SMALL_LIMIT, 0, base, &heap, &realm, &cells);
+	window = open_window(heap, &cells.window, "new", 0);
+	global = vm_object_now(realm->global);
+	cells.global = &global->cell;
+
+	/*
+	 * The stack is not read from here on, so that no cell the fill counted
+	 * as taken comes free later.
+	 */
+	vm_heap_set_stack_base(heap, NULL);
+
+	/* Fills the heap with cells of the new global's size. */
+	for (count = 0; count < FILL_ROOTS; count++) {
+		error = vm_object_new(heap, NULL, &value);
+		if (error != 0)
+			break;
+		fill[count] = vm_value_as_cell(value);
+		error = vm_heap_add_root(heap, &fill[count]);
+		need(error == 0, "fill root");
+	}
+	need(count < FILL_ROOTS, "the heap fills");
+
+	error = vm_realm_hand_on(realm, window->global);
+	check(error == ENOMEM, "hand memory: reports ENOMEM");
+	check(realm->global == object_of(cells.global) && realm->shown == realm->global, "hand memory: the realm keeps its global");
+	check((realm->global->cell.gc & VM_GC_STALE) == 0U, "hand memory: the global is not stale");
+	close_realm(heap, realm);
+}
+
+/*
+ * Young cells that only the former global or the window held live through
+ * minor collections once the window is handed on.
+ */
+static void
+case_hand_young(
+	const void *base)
+{
+	struct vm_heap *heap;
+	struct vm_realm *realm;
+	struct vm_realm *window;
+	struct cells cells;
+	vm_value value;
+	int done;
+	int error;
+
+	open_realm(0U, 1, base, &heap, &realm, &cells);
+	window = open_window(heap, &cells.window, "new", 0);
+
+	/* The global has been through collections, so that it is old among young values. */
+	vm_heap_collect(heap);
+	fill_global(realm, &cells);
+	vm_heap_set_stack_base(heap, NULL);
+
+	error = vm_realm_hand_on(realm, window->global);
+	check(error == 0, "hand young: reports 0");
+	error = vm_object_new(heap, NULL, &value);
+	need(error == 0, "young value");
+	cells.fresh = vm_value_as_cell(value);
+	error = vm_object_set(heap, window->global, vm_key_from_ascii(heap, "mark"), vm_value_int32(7), &done);
+	need(error == 0 && done, "window mark");
+	error = vm_object_set(heap, object_of(cells.fresh), vm_key_from_ascii(heap, "mark"), vm_value_int32(102), &done);
+	need(error == 0 && done, "later mark");
+	error = vm_object_set(heap, vm_object_now(object_of(cells.global)), vm_key_from_ascii(heap, "later"), vm_value_cell(cells.fresh), &done);
+	need(error == 0 && done, "later property");
+	cells.fresh = NULL;
+	vm_heap_minor_collect(heap);
+	vm_heap_minor_collect(heap);
+	check(vm_heap_minor_collections(heap) != 0U, "hand young: minor collections ran");
+	check(marked(heap, realm->global, vm_key_from_ascii(heap, "given"), 100), "hand young: the former global's property lives");
+	check(marked(heap, realm->global, vm_value_int32(3), 101), "hand young: the former global's element lives");
+	check(marked(heap, vm_object_now(object_of(cells.global)), vm_key_from_ascii(heap, "later"), 102), "hand young: what the old cell's holder stored lives");
+	vm_heap_collect(heap);
+	check(marked(heap, vm_object_now(object_of(cells.global)), vm_key_from_ascii(heap, "later"), 102), "hand young: and after a whole collection");
+	check(vm_object_now(object_of(cells.global)) == vm_object_now(window->global), "hand young: the old cell stands for the window");
+	close_realm(heap, realm);
+}
+
 int
 main(void)
 {
@@ -620,6 +969,11 @@ main(void)
 		case_young_restart(base);
 		case_moved(base);
 		case_memory(base);
+		case_hand_on(base);
+		case_stand_proxy(base);
+		case_hand_refusals(base);
+		case_hand_young(base);
+		case_hand_memory(base);
 	}
 	printf("%u checks, %u failed: %s\n", checks, failures, failures == 0U ? "PASS" : "FAIL");
 	return failures == 0U ? 0 : 1;
