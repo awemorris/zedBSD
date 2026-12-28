@@ -478,9 +478,9 @@ struct layout_svg_fo_step {
  * user space to the pixels of the box's border box.
  */
 struct layout_svg_fo {
-	float value[4];
-	unsigned char unit[4];
-	float font_size;
+	/* The rectangle's x, y, width and height from the element's computed style, and the zoom they are under. */
+	struct css_length geometry[4];
+	float zoom;
 	const struct layout_svg_fo_step *step;
 	struct css_transform_op op;
 	int cover;

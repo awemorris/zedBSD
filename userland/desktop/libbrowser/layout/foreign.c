@@ -41,9 +41,6 @@
 #define FOREIGN_DEPTH_MAX	64
 #define FOREIGN_VISITS_MAX	20000
 
-/* The root font size an rem of the svg's lengths is of (the initial one). */
-#define FOREIGN_ROOT_FONT	16.0f
-
 /* What the walk carries. */
 struct foreign_run {
 	struct layout_tree *tree;
@@ -60,7 +57,6 @@ static int foreign_url_attribute(const struct dom_element *element, const char *
 static const char *foreign_attribute(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
 static int foreign_same_name(const struct vm_string *string, const char *name);
 static int foreign_holds(const struct dom_element *element);
-static void foreign_length(const struct dom_element *element, const char *name, float *value, unsigned char *unit);
 static int foreign_near(float value, float wanted);
 static int foreign_exists(const struct dom_node *node, int depth);
 
@@ -310,7 +306,7 @@ foreign_step(
 	return 0;
 }
 
-/* Makes the box of a foreignObject under the svg's: its geometry and transforms kept for the layout of the svg, its HTML built as any. */
+/* Makes the box of a foreignObject under the svg's: its transforms kept for the layout of the svg, its HTML built as any. */
 static int
 foreign_make(
 	struct foreign_run *run,
@@ -324,14 +320,10 @@ foreign_make(
 	struct layout_box *before;
 	int error;
 
-	/* The geometry as written, and the transforms around it. */
+	/* The transforms around it (its rectangle is taken from its style as its box is made). */
 	fo = wb_arena_zalloc(&run->tree->arena, sizeof(*fo));
 	if (fo == NULL)
 		return ENOMEM;
-	foreign_length(element, "x", &fo->value[0], &fo->unit[0]);
-	foreign_length(element, "y", &fo->value[1], &fo->unit[1]);
-	foreign_length(element, "width", &fo->value[2], &fo->unit[2]);
-	foreign_length(element, "height", &fo->value[3], &fo->unit[3]);
 	fo->step = steps;
 	fo->cover = cover;
 	fo->op.kind = CSS_TRANSFORM_MATRIX;
@@ -472,10 +464,12 @@ layout_svg_foreign_style(
 {
 	int side;
 
-	/* The font size the lengths of the foreignObject's rectangle are of, in user units. */
-	fo->font_size = style->font_size;
-	if (style->zoom_eff > 0.0f)
-		fo->font_size = style->font_size / style->zoom_eff;
+	/* The lengths of the foreignObject's rectangle, taken before the width and height are set for the box. */
+	fo->geometry[0] = style->svg_geometry[0];
+	fo->geometry[1] = style->svg_geometry[1];
+	fo->geometry[2] = style->width;
+	fo->geometry[3] = style->height;
+	fo->zoom = style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f;
 
 	/* An absolute block, whose content is cut at its edges (an svg's rule for the element). */
 	style->display = CSS_DISPLAY_BLOCK;
@@ -547,9 +541,8 @@ layout_svg_foreign_fit(
 	const struct dom_element *element;
 	struct css_style *own;
 	struct css_transform_op *ops;
-	struct svg_context context;
-	struct svg_length length;
 	struct svg_aspect aspect;
+	const struct css_length *length;
 	struct vec_rect view_box;
 	struct vec_matrix view;
 	struct vec_matrix local;
@@ -567,11 +560,13 @@ layout_svg_foreign_fit(
 	float content_height;
 	float geometry[4];
 	float viewport[4];
+	float basis;
 	float number[4];
 	float left;
 	float top;
 	int have_view;
 	int identity;
+	int relative;
 	int index;
 	int error;
 
@@ -585,8 +580,10 @@ layout_svg_foreign_fit(
 	/* The viewBox, fitted to the content box; without one a user unit is a pixel, made larger by the zoom. */
 	have_view = 0;
 	vec_matrix_identity(&view);
-	context.viewport_width = content_width / zoom;
-	context.viewport_height = content_height / zoom;
+	viewport[0] = 0.0f;
+	viewport[1] = 0.0f;
+	viewport[2] = content_width / zoom;
+	viewport[3] = content_height / zoom;
 	wb_buffer_init(&buffer);
 	text = foreign_attribute(element, "viewBox", &buffer);
 	if (text != NULL && svg_parse_view_box(text, &view_box) == 0 &&
@@ -602,8 +599,8 @@ layout_svg_foreign_fit(
 		}
 		if (svg_view_box_transform(&view_box, &aspect, 0.0f, 0.0f, content_width, content_height, &view) == 0) {
 			have_view = 1;
-			context.viewport_width = view_box.right - view_box.left;
-			context.viewport_height = view_box.bottom - view_box.top;
+			viewport[2] = view_box.right - view_box.left;
+			viewport[3] = view_box.bottom - view_box.top;
 		}
 	}
 	wb_buffer_release(&buffer);
@@ -613,24 +610,19 @@ layout_svg_foreign_fit(
 		view.d = zoom;
 	}
 
-	/* The rectangle in user units. */
-	context.font_size = fo->font_size;
-	context.root_font_size = FOREIGN_ROOT_FONT;
+	/* The rectangle in user units (x and width are of the viewport's width, y and height of its height; auto is nothing). */
 	for (index = 0; index < 4; index++) {
-		length.value = fo->value[index];
-		length.unit = (enum svg_unit)fo->unit[index];
-		geometry[index] = svg_length_resolve(&length, index % 2 == 0 ? SVG_AXIS_X : SVG_AXIS_Y, &context);
+		length = &fo->geometry[index];
+		basis = viewport[2 + index % 2];
+		relative = css_length_relative(length);
+		geometry[index] = 0.0f;
+		if (length->unit == CSS_UNIT_PX || relative)
+			geometry[index] = css_length_at(length, basis * fo->zoom) / fo->zoom;
 	}
 	if (geometry[2] < 0.0f)
 		geometry[2] = 0.0f;
 	if (geometry[3] < 0.0f)
 		geometry[3] = 0.0f;
-
-	/* The reference box of a transform in the viewport. */
-	viewport[0] = 0.0f;
-	viewport[1] = 0.0f;
-	viewport[2] = context.viewport_width;
-	viewport[3] = context.viewport_height;
 
 	/*
 	 * The transforms from the innermost out (their percentages of the viewport, or of the rectangle for a transform-box
@@ -796,29 +788,6 @@ foreign_holds(
 	wb_buffer_release(&first);
 	wb_buffer_release(&second);
 	return holds;
-}
-
-/* Reads a length attribute as written (a bare number, in user units, when it is absent or not a length). */
-static void
-foreign_length(
-	const struct dom_element *element,
-	const char *name,
-	float *value,
-	unsigned char *unit)
-{
-	struct wb_buffer buffer;
-	struct svg_length length;
-	const char *text;
-
-	*value = 0.0f;
-	*unit = (unsigned char)SVG_UNIT_NUMBER;
-	wb_buffer_init(&buffer);
-	text = foreign_attribute(element, name, &buffer);
-	if (text != NULL && svg_parse_length(text, &length) == 0) {
-		*value = length.value;
-		*unit = (unsigned char)length.unit;
-	}
-	wb_buffer_release(&buffer);
 }
 
 /* Tells whether an svg's subtree has a foreignObject of the SVG namespace (the groups, links and switches are the ones that are looked into; too deep a tree says no). */
