@@ -3,9 +3,9 @@
 # window: a script's location and location.replace, a link's click, an SVG
 # document with a script and a Blob a frame of the page made run at the Blob's
 # URL with their maker's origin, storage and referrer; the maker's Content
-# Security Policy holds there; markup without a type is text; a Blob that is no
-# document, a revoked URL and the URL of another origin's frame leave the page
-# shown.
+# Security Policy holds there; markup without a type is text; a URL revoked
+# just after the page asked for it still opens; a Blob that is no document, a
+# URL revoked before and the URL of another origin's frame leave the page shown.
 # Last line: browser-blob-document-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-blob-document-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -50,6 +50,16 @@ sessionStorage.mark = 'kept';
   untyped: function () { stays(); location = URL.createObjectURL(new Blob([html])); },
   other: function () { stays(); location = url('bytes', 'application/octet-stream'); },
   revoked: function () { var u = url(html); URL.revokeObjectURL(u); stays(); location = u; },
+  departing: function () { var u = url(html); location = u; URL.revokeObjectURL(u); },
+  replaced: function () { var u = url(html); location.replace(u); URL.revokeObjectURL(u); },
+  pressed: function () { var u = url(html), a = document.createElement('a'); a.href = u; document.body.append(a); a.click(); URL.revokeObjectURL(u); },
+  made: function () {
+    frame('empty.html', function (w) {
+      var u = w.URL.createObjectURL(new w.Blob([html], { type: 'text/html' }));
+      location = u;
+      w.URL.revokeObjectURL(u);
+    });
+  },
   foreign: function () {
     onmessage = function (e) { console.log('GOT ' + e.data.slice(0, 5)); stays(); location = e.data; };
     frame('http://localhost:' + location.port + '/maker.html', function () { });
@@ -79,6 +89,10 @@ wanted = {
     'untyped': [],
     'other': ['STAYS'],
     'revoked': ['STAYS'],
+    'departing': html,
+    'replaced': html,
+    'pressed': html,
+    'made': html,
     'foreign': ['GOT blob:', 'STAYS'],
 }
 

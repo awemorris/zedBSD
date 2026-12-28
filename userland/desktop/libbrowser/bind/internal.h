@@ -812,6 +812,14 @@ struct bind_window {
 	struct vm_cell *media_hook;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */
 	struct vm_cell *object_url_reader;
+	/*
+	 * A top-level window's copy of a Blob whose object URL was revoked while the navigation or the new window it
+	 * asked for named it (the URL, NULL for none, and the Blob's bytes and type), until the program has carried
+	 * them out (object-url.c).
+	 */
+	char *object_url_kept;
+	struct wb_buffer object_url_kept_bytes;
+	struct wb_buffer object_url_kept_type;
 	/* The prelude's function that gives a restricted view of another window (postMessage only), for an opaque origin (NULL until the prelude sets it). */
 	struct vm_cell *window_wrapper;
 	/* The prelude's function that gives the one window proxy an <iframe> element has (it follows the element's current document) (NULL until the prelude sets it). */
