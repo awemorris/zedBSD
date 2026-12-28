@@ -1318,6 +1318,13 @@ the reach of the path.  Each step builds and is checked on its own.
   connection at a time grows to it in full; the next ones grow as far as
   the budget has left.  Between two zedBSD machines the window (4 MB) now
   reaches past the starting ring, so the ring grows.
+- **What a packet of the queue holds.**  The window counts
+  `SOCKET_STREAM_PACKET_BYTES` (1024) for each packet the queue may still
+  take, so every packet but the last must come to hold that many.  A
+  segment that does not fit in the last packet gives it only the bytes that
+  are missing to 1024, and the rest is queued uncopied; when the last
+  packet's bytes lie too near its storage's end for that, they are moved to
+  the storage's start first (`socket_stream_tail_settle_locked`).
 
 #### 1.3.8 Path and options
 
