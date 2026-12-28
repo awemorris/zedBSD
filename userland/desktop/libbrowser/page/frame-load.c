@@ -197,6 +197,7 @@ static int frame_load_parse(struct frame_load *load, struct dom_document **docum
 static int frame_load_metadata(struct frame_load *load, struct dom_document *document, const struct page_document_choice *choice);
 static int frame_load_html(struct bind_window *window, const struct wb_buffer *body, const char *content_type, size_t content_type_length, int parent, const struct page_document_choice *choice);
 static int frame_load_inline(void *context, struct dom_element *script, uint32_t line, uint32_t column);
+static int frame_load_script_empty(const struct dom_element *script, const struct vm_string *source);
 static int frame_load_events(struct bind_window *window);
 static int frame_load_finish(struct frame_load *load, struct bind_window *window);
 static int frame_load_waiting(struct page *page, const struct frame_load *load, struct bind_window *window);
@@ -4053,6 +4054,7 @@ frame_load_inline(
 	struct vm_string *defer;
 	struct vm_string *async;
 	struct bind_script_scope scope;
+	int empty;
 	int failed;
 	int canceled;
 	int error;
@@ -4067,21 +4069,25 @@ frame_load_inline(
 	/* A module waits in its window's graph until the document is parsed (a blank src is the graph's error). */
 	source = dom_script_source(script);
 	if (page_script_module(script) && window->host.context != NULL) {
-		struct dom_node *child;
-		int empty;
-
-		empty = source == NULL;
-		for (child = script->node.first_child; empty && child != NULL; child = child->next) {
-			if ((child->type == DOM_TEXT || child->type == DOM_CDATA_SECTION) &&
-			    ((const struct dom_character_data *)child)->data.length != 0)
-				empty = 0;
-		}
+		empty = frame_load_script_empty(script, source);
 		if (empty) {
 			script->node.flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
 			return 0;
 		}
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 		error = page_module_enqueue(window->host.context, window, script);
+		return error == ENOMEM ? error : 0;
+	}
+
+	/* An import map is in force at once in the frame's own module state. */
+	if (page_script_importmap(script) && window->host.context != NULL) {
+		empty = frame_load_script_empty(script, source);
+		if (empty) {
+			script->node.flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
+			return 0;
+		}
+		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+		error = page_import_map_prepare(window->host.context, window, script);
 		return error == ENOMEM ? error : 0;
 	}
 
@@ -4162,6 +4168,26 @@ frame_load_inline(
 
 	/* Succeeded: this inline script completed through the actual interpreter. */
 	return 0;
+}
+
+/* Tells whether a script element has no src and no text, so the parser gives it up. */
+static int
+frame_load_script_empty(
+	const struct dom_element *script,
+	const struct vm_string *source)
+{
+	const struct dom_node *child;
+
+	if (source != NULL)
+		return 0;
+	for (child = script->node.first_child; child != NULL; child = child->next) {
+		if ((child->type == DOM_TEXT || child->type == DOM_CDATA_SECTION) &&
+		    ((const struct dom_character_data *)child)->data.length != 0)
+			return 0;
+	}
+
+	/* Succeeded: there is nothing to run. */
+	return 1;
 }
 
 /* Dispatches a parsed child document's DOMContentLoaded. */
