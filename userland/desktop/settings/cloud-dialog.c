@@ -858,6 +858,7 @@ result_step(
 	if (result == KL_ONLINE_NOT_SET_UP || result == KL_ONLINE_FULL || result == KL_ONLINE_GONE)
 		primary = NULL;
 	se_dialog_step(app, se_cloud_service_name(popup->service), 0U, 0U, words, primary, 0);
+	se_dialog_cancel_word(app, kl_tr("Close"));
 }
 
 /* Writes the words of a sign-in's result. */
@@ -883,7 +884,9 @@ result_words(
 		plain = kl_tr("You did not allow the access, so the account was not added.");
 		break;
 	case KL_ONLINE_OTHER_ACCOUNT:
-		named = kl_tr("You signed in with another account. Sign in as {1}.");
+		/* Only an account signed in again has an address to name. */
+		if (popup->address[0] != '\0')
+			named = kl_tr("You signed in with another account. Sign in as {1}.");
 		name = popup->address;
 		break;
 	case KL_ONLINE_NOT_SET_UP:

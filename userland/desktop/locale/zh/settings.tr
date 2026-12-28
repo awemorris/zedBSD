@@ -47,7 +47,7 @@ msg	Arrange the displays and set their resolution and brightness.	排列显示�
 msg	Languages	语言
 # userland/desktop/locale/settings.keys:26
 msg	The input method and the display language.	输入法和显示语言。
-# userland/desktop/locale/settings.keys:27, userland/desktop/settings/page-cloud.c:821
+# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:522, userland/desktop/settings/page-cloud.c:953
 msg	Storage	存储
 # userland/desktop/locale/settings.keys:28
 msg	How the disks and folders are used, and the Trash.	磁盘和文件夹的使用情况及废纸篓。
@@ -72,7 +72,7 @@ msg	Add and manage printers.	添加和管理打印机。
 # userland/desktop/locale/settings.keys:38
 msg	Sharing	共享
 # userland/desktop/locale/settings.keys:39
-msg	Remote Login and, later, cloud storage.	远程登录及未来的云存储。
+msg	Remote Login.	远程登录。
 # userland/desktop/locale/settings.keys:40
 msg	Date & Time	日期和时间
 # userland/desktop/locale/settings.keys:41
@@ -169,9 +169,9 @@ msg	Yellow	黄色
 msg	Green	绿色
 # userland/desktop/locale/settings.keys:91
 msg	Graphite	石墨色
-# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-cloud.c:813
+# userland/desktop/locale/settings.keys:93, userland/desktop/settings/cloud-dialog.c:511, userland/desktop/settings/page-cloud.c:945
 msg	Mail	邮件
-# userland/desktop/locale/settings.keys:94, userland/desktop/settings/page-cloud.c:815
+# userland/desktop/locale/settings.keys:94, userland/desktop/settings/cloud-dialog.c:512, userland/desktop/settings/page-cloud.c:947
 msg	Calendar	日历
 # userland/desktop/locale/settings.keys:95
 msg	Phone	电话
@@ -241,7 +241,7 @@ msg	Files here	此处的文件
 msg	Other folders	其他文件夹
 # userland/desktop/locale/settings.keys:133
 msg	Address	地址
-# userland/desktop/locale/settings.keys:134, userland/desktop/settings/page-remote-desktop.c:107, userland/desktop/settings/page-sharing.c:100
+# userland/desktop/locale/settings.keys:134, userland/desktop/settings/page-remote-desktop.c:107, userland/desktop/settings/page-sharing.c:102
 msg	Port	端口
 # userland/desktop/locale/settings.keys:135
 msg	Path or queue	路径或队列
@@ -325,11 +325,133 @@ msg	Cairo	开罗
 msg	Johannesburg	约翰内斯堡
 # userland/desktop/locale/settings.keys:180
 msg	UTC	UTC
-# userland/desktop/settings/dialog.c:489, userland/desktop/settings/page-display.c:279, userland/desktop/settings/page-network.c:876
+# userland/desktop/settings/cloud-dialog.c:261, userland/desktop/settings/cloud-dialog.c:1087, userland/desktop/settings/cloud-dialog.c:1236
+msg	The account could not be removed.	无法删除账户。
+# userland/desktop/settings/cloud-dialog.c:504, userland/desktop/settings/cloud-dialog.c:1107
+msg	Sign in with a browser	在浏览器中登录
+# userland/desktop/settings/cloud-dialog.c:506, userland/desktop/settings/cloud-dialog.c:1109, userland/desktop/settings/welcome.c:264
+msg	Next	下一步
+# userland/desktop/settings/cloud-dialog.c:508
+msg	Choose what to use on this computer. Only the permissions for the chosen things are asked for.	选择要在这台计算机上使用的内容。只会请求所选内容的权限。
+# userland/desktop/settings/cloud-dialog.c:606
+msg	You are done in the browser. Close this page and go back to Settings.	浏览器中的操作已完成。请关闭此页面并返回设置。
+# userland/desktop/settings/cloud-dialog.c:619, userland/desktop/settings/cloud-dialog.c:637
+msg	Sign in with the browser	请在浏览器中登录
+# userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/dialog.c:596, userland/desktop/settings/page-display.c:279
 msg	Cancel	取消
-# userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:268
+# userland/desktop/settings/cloud-dialog.c:621
+msg	Getting ready...	正在准备...
+# userland/desktop/settings/cloud-dialog.c:637
+msg	Open the browser again	重新打开浏览器
+# userland/desktop/settings/cloud-dialog.c:641
+msg	Ask an administrator	请求管理员
+# userland/desktop/settings/cloud-dialog.c:658
+msg	The browser is open. This window goes on by itself when you have signed in.	浏览器已打开。登录完成后，此窗口会自动继续。
+# userland/desktop/settings/cloud-dialog.c:660
+msg	If the browser says that you need an administrator's approval, press "Ask an administrator".	如果浏览器提示需要管理员批准，请按“请求管理员”。
+# userland/desktop/settings/cloud-dialog.c:665
+plural	{1} minute left	{1} minutes left	还剩 {1} 分钟
+# userland/desktop/settings/cloud-dialog.c:720
+msg	Your organization asks for an administrator's approval before an application may use mail, calendars or files.	你的组织要求应用在使用邮件、日历或文件之前获得管理员批准。
+# userland/desktop/settings/cloud-dialog.c:723
+msg	Send this link to your administrator, and sign in again after they have approved. The approval is for everyone in the organization. The browser may say that it cannot connect to localhost afterwards; the approval is done all the same.	将此链接发送给管理员，获批后再次登录。批准对组织内所有人有效。之后浏览器可能提示无法连接到 localhost，但批准已经完成。
+# userland/desktop/settings/cloud-dialog.c:724
+msg	An administrator has to approve this	需要管理员批准
+# userland/desktop/settings/cloud-dialog.c:724
+msg	Sign in again	重新登录
+# userland/desktop/settings/cloud-dialog.c:725, userland/desktop/settings/cloud-dialog.c:763, userland/desktop/settings/cloud-dialog.c:861
 msg	Close	关闭
-# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:893
+# userland/desktop/settings/cloud-dialog.c:731, userland/desktop/settings/cloud-dialog.c:1340
+msg	Copy the link	复制链接
+# userland/desktop/settings/cloud-dialog.c:756
+msg	Your organization has not given you access to this application. Ask your administrator to assign it to you.	你的组织尚未授予你使用此应用的权限。请让管理员分配给你。
+# userland/desktop/settings/cloud-dialog.c:759
+msg	Your organization's rules, such as allowing only managed devices, refused the sign-in from this computer.	你的组织的规则（例如只允许受管理的设备）拒绝了从这台计算机登录。
+# userland/desktop/settings/cloud-dialog.c:761
+msg	Your password is not wrong, and nothing on this computer can change this. Tell your administrator the code below.	不是密码错误，在这台计算机上也无法更改。请将下面的代码告诉管理员。
+# userland/desktop/settings/cloud-dialog.c:763
+msg	Your organization does not allow this sign-in	你的组织不允许此次登录
+# userland/desktop/settings/cloud-dialog.c:774, userland/desktop/settings/cloud-dialog.c:1344
+msg	Copy the code	复制代码
+# userland/desktop/settings/cloud-dialog.c:789
+msg	Add	添加
+# userland/desktop/settings/cloud-dialog.c:791, userland/desktop/settings/page-cloud.c:387, userland/desktop/settings/page-cloud.c:390
+msg	Sign in	登录
+# userland/desktop/settings/cloud-dialog.c:793
+msg	Enter an app-specific password made at account.apple.com. Your Apple Account's password cannot be used.	请输入在 account.apple.com 创建的 App 专用密码。不能使用 Apple 账户密码。
+# userland/desktop/settings/cloud-dialog.c:796
+msg	iCloud Mail address	iCloud 邮件地址
+# userland/desktop/settings/cloud-dialog.c:797
+msg	App-specific password	App 专用密码
+# userland/desktop/settings/cloud-dialog.c:801
+msg	Open the page that explains how	打开说明页面
+# userland/desktop/settings/cloud-dialog.c:837
+msg	Checking the account...	正在验证账户...
+# userland/desktop/settings/cloud-dialog.c:857
+msg	Try again	重试
+# userland/desktop/settings/cloud-dialog.c:881
+msg	The sign-in could not be completed.	无法完成登录。
+# userland/desktop/settings/cloud-dialog.c:884
+msg	You did not allow the access, so the account was not added.	你未允许访问，因此没有添加账户。
+# userland/desktop/settings/cloud-dialog.c:889
+msg	You signed in with another account. Sign in as {1}.	你用其他账户登录了。请使用 {1} 登录。
+# userland/desktop/settings/cloud-dialog.c:893, userland/desktop/settings/page-cloud.c:780
+msg	This version is not set up for {1}.	此版本未针对 {1} 进行设置。
+# userland/desktop/settings/cloud-dialog.c:896
+msg	The sign-in was not finished in time.	未在规定时间内完成登录。
+# userland/desktop/settings/cloud-dialog.c:899
+msg	{1} could not be reached. Check the network connection, and that this computer's clock is right.	无法连接到 {1}。请检查网络连接以及这台计算机的时钟。
+# userland/desktop/settings/cloud-dialog.c:902
+msg	{1} is having trouble. Try again later.	{1} 出现问题。请稍后重试。
+# userland/desktop/settings/cloud-dialog.c:905
+msg	The account is no longer there.	该账户已不存在。
+# userland/desktop/settings/cloud-dialog.c:908
+msg	There is no room for another account.	无法再添加账户。
+# userland/desktop/settings/cloud-dialog.c:911
+msg	The sign-in was cancelled.	登录已取消。
+# userland/desktop/settings/cloud-dialog.c:970, userland/desktop/settings/cloud-dialog.c:1070
+msg	Remove Account	删除账户
+# userland/desktop/settings/cloud-dialog.c:973
+msg	Open {1}'s page	打开 {1} 的页面
+# userland/desktop/settings/cloud-dialog.c:997
+msg	Used for	使用内容
+# userland/desktop/settings/cloud-dialog.c:1006, userland/desktop/settings/cloud-dialog.c:1068
+msg	Removing the account erases the sign-in information from this computer. The permission on {1}'s side can be withdrawn on {1}'s page.	删除账户会从这台计算机清除登录信息。{1} 方面的授权可在 {1} 的页面撤销。
+# userland/desktop/settings/cloud-dialog.c:1033
+msg	Not checked yet	尚未验证
+# userland/desktop/settings/cloud-dialog.c:1043
+msg	Last checked: today at {1}	上次验证：今天 {1}
+# userland/desktop/settings/cloud-dialog.c:1049
+msg	Last checked: {1}	上次验证：{1}
+# userland/desktop/settings/cloud-dialog.c:1065
+msg	Remove {1}?	删除 {1}？
+# userland/desktop/settings/cloud-dialog.c:1093
+msg	Removing the account...	正在删除账户...
+# userland/desktop/settings/cloud-dialog.c:1110
+msg	Permission in the browser is needed	需要在浏览器中授权
+# userland/desktop/settings/cloud-dialog.c:1111
+msg	To turn this on, sign in again in the browser and allow it.	要开启此项，请在浏览器中重新登录并允许。
+# userland/desktop/settings/cloud-dialog.c:1158, userland/desktop/settings/page-cloud.c:146
+msg	Reading the accounts...	正在读取账户...
+# userland/desktop/settings/cloud-dialog.c:1172
+msg	Apple did not accept the address or the password. Use an app-specific password, not your Apple Account's.	Apple 未接受该地址或密码。请使用 App 专用密码，而不是 Apple 账户密码。
+# userland/desktop/settings/cloud-dialog.c:1311
+msg	The browser could not be started.	无法启动浏览器。
+# userland/desktop/settings/cloud-dialog.c:1329
+msg	Copied.	已复制。
+# userland/desktop/settings/cloud-dialog.c:1423
+msg	Reading, writing and sending mail	读取、撰写和发送邮件
+# userland/desktop/settings/cloud-dialog.c:1425
+msg	Reading and changing calendars	读取和修改日历
+# userland/desktop/settings/cloud-dialog.c:1426
+msg	Reading and changing files	读取和修改文件
+# userland/desktop/settings/cloud-dialog.c:1436
+msg	Mail was not allowed, so it is off.	邮件未获允许，已关闭。
+# userland/desktop/settings/cloud-dialog.c:1438
+msg	Calendar was not allowed, so it is off.	日历未获允许，已关闭。
+# userland/desktop/settings/cloud-dialog.c:1439
+msg	Storage was not allowed, so it is off.	存储未获允许，已关闭。
+# userland/desktop/settings/dialog.c:610, userland/desktop/settings/dialog.c:611, userland/desktop/settings/page-licenses.c:893
 msg	Back	返回
 # userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1400
 msg	Connecting to {1}...	正在连接到 {1}...
@@ -483,51 +605,45 @@ msg	Messages not connected	消息未连接
 msg	Used as phone (messages while you are signed in here)	用作手机（登录期间同步消息）
 # userland/desktop/settings/page-bluetooth.c:1017
 msg	Used as phone (not connected)	用作手机（未连接）
-# userland/desktop/settings/page-cloud.c:125
+# userland/desktop/settings/page-cloud.c:138
 msg	This version cannot use online accounts.	此版本无法使用在线账户。
-# userland/desktop/settings/page-cloud.c:129
+# userland/desktop/settings/page-cloud.c:142
 msg	The accounts cannot be read.	无法读取账户。
-# userland/desktop/settings/page-cloud.c:133
-msg	Reading the accounts...	正在读取账户...
-# userland/desktop/settings/page-cloud.c:303
+# userland/desktop/settings/page-cloud.c:324
 msg	Accounts	账户
-# userland/desktop/settings/page-cloud.c:361, userland/desktop/settings/page-cloud.c:364, userland/desktop/settings/page-cloud.c:497
+# userland/desktop/settings/page-cloud.c:381, userland/desktop/settings/page-cloud.c:384, userland/desktop/settings/page-cloud.c:523
 msg	Details	详细信息
-# userland/desktop/settings/page-cloud.c:367, userland/desktop/settings/page-cloud.c:370, userland/desktop/settings/page-cloud.c:499
-msg	Sign in	登录
-# userland/desktop/settings/page-cloud.c:398, userland/desktop/settings/page-cloud.c:458
+# userland/desktop/settings/page-cloud.c:418, userland/desktop/settings/page-cloud.c:480
 msg	Sign in again. Syncing has stopped.	需要重新登录。同步已停止。
-# userland/desktop/settings/page-cloud.c:408, userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344
+# userland/desktop/settings/page-cloud.c:428, userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344
 msg	The change could not be made.	无法完成更改。
-# userland/desktop/settings/page-cloud.c:410
+# userland/desktop/settings/page-cloud.c:430
 msg	The service cannot be reached.	无法连接到服务。
-# userland/desktop/settings/page-cloud.c:623
-msg	Add account	添加账户
-# userland/desktop/settings/page-cloud.c:625
+# userland/desktop/settings/page-cloud.c:683
 msg	Microsoft and Google sign in with your browser. The password is not kept on this computer.	Microsoft 和 Google 通过浏览器登录。密码不会保存在此计算机上。
-# userland/desktop/settings/page-cloud.c:641
-msg	Open Mail	打开 Mail
-# userland/desktop/settings/page-cloud.c:643
-msg	Other mail (IMAP) is added in Mail.	其他邮件（IMAP）请在 Mail 中添加。
-# userland/desktop/settings/page-cloud.c:698
-msg	Work or school account	工作或学校账户
-# userland/desktop/settings/page-cloud.c:701
-msg	Personal Microsoft account	个人 Microsoft 账户
+# userland/desktop/settings/page-cloud.c:686
+msg	Add account	添加账户
 # userland/desktop/settings/page-cloud.c:704
+msg	Open Mail	打开 Mail
+# userland/desktop/settings/page-cloud.c:706
+msg	Other mail (IMAP) is added in Mail.	其他邮件（IMAP）请在 Mail 中添加。
+# userland/desktop/settings/page-cloud.c:787
+msg	Work or school account	工作或学校账户
+# userland/desktop/settings/page-cloud.c:789
+msg	Personal Microsoft account	个人 Microsoft 账户
+# userland/desktop/settings/page-cloud.c:791
 msg	Gmail, Google Calendar, Google Drive	Gmail、Google 日历、Google 云端硬盘
-# userland/desktop/settings/page-cloud.c:707
+# userland/desktop/settings/page-cloud.c:797
 msg	iCloud Mail and Calendar	iCloud 邮件和日历
-# userland/desktop/settings/page-cloud.c:711
-msg	This version is not set up for {1}.	此版本未针对 {1} 进行设置。
-# userland/desktop/settings/page-cloud.c:790
+# userland/desktop/settings/page-cloud.c:922
 msg	Microsoft 365 · Exchange Online	Microsoft 365 · Exchange Online
-# userland/desktop/settings/page-cloud.c:792
+# userland/desktop/settings/page-cloud.c:924
 msg	Outlook.com · OneDrive	Outlook.com · OneDrive
-# userland/desktop/settings/page-cloud.c:794
+# userland/desktop/settings/page-cloud.c:926
 msg	Google	Google
-# userland/desktop/settings/page-cloud.c:796
+# userland/desktop/settings/page-cloud.c:928
 msg	Apple Account	Apple Account
-# userland/desktop/settings/page-cloud.c:834
+# userland/desktop/settings/page-cloud.c:966
 msg	Storage is not available	无法使用存储空间
 # userland/desktop/settings/page-date-time.c:219
 msg	The time zone was changed. Programs started from now on use it.	时区已更改。此后启动的程序将使用新时区。
@@ -773,7 +889,7 @@ msg	Not running	未运行
 msg	Not available on this desktop	此桌面不可用
 # userland/desktop/settings/page-input.c:328
 msg	Running, no sound output	运行中，无音频输出
-# userland/desktop/settings/page-input.c:330, userland/desktop/settings/page-remote-desktop.c:97, userland/desktop/settings/page-sharing.c:90
+# userland/desktop/settings/page-input.c:330, userland/desktop/settings/page-remote-desktop.c:97, userland/desktop/settings/page-sharing.c:92
 msg	Running	正在运行
 # userland/desktop/settings/page-input.c:455
 msg	The system bar's volume icon changes the same volume.	系统栏中的音量图标调整同一音量。
@@ -1073,17 +1189,17 @@ msg	Remote Desktop	远程桌面
 msg	Other computers may connect to this desktop with RDP.	其他计算机可通过 RDP 连接到此桌面。
 # userland/desktop/settings/page-remote-desktop.c:82
 msg	Remote Desktop (RDP)	远程桌面 (RDP)
-# userland/desktop/settings/page-remote-desktop.c:83, userland/desktop/settings/page-sharing.c:75
+# userland/desktop/settings/page-remote-desktop.c:83, userland/desktop/settings/page-sharing.c:77
 msg	Turned on, it also starts with the computer.	开启后也会随计算机启动。
 # userland/desktop/settings/page-remote-desktop.c:85
 msg	Remote Desktop is set by this desktop's own tools.	远程桌面由此桌面自身工具设置。
 # userland/desktop/settings/page-remote-desktop.c:87
 msg	The RDP server is not installed on this computer.	此计算机未安装 RDP 服务器。
-# userland/desktop/settings/page-remote-desktop.c:89, userland/desktop/settings/page-sharing.c:81
+# userland/desktop/settings/page-remote-desktop.c:89, userland/desktop/settings/page-sharing.c:83
 msg	Only an administrator (a member of wheel) can change this.	只有管理员（wheel 组成员）才能更改此项。
-# userland/desktop/settings/page-remote-desktop.c:95, userland/desktop/settings/page-sharing.c:88
+# userland/desktop/settings/page-remote-desktop.c:95, userland/desktop/settings/page-sharing.c:90
 msg	Stopped	已停止
-# userland/desktop/settings/page-remote-desktop.c:99, userland/desktop/settings/page-sharing.c:92
+# userland/desktop/settings/page-remote-desktop.c:99, userland/desktop/settings/page-sharing.c:94
 msg	Not installed	未安装
 # userland/desktop/settings/page-remote-desktop.c:108
 msg	Connect to	连接到
@@ -1123,33 +1239,35 @@ msg	Incorrect password.	密码错误。
 msg	This desktop cannot register Remote Desktop users.	此桌面无法注册远程桌面用户。
 # userland/desktop/settings/page-remote-desktop.c:344
 msg	Could not register user for Remote Desktop.	无法为远程桌面注册用户。
-# userland/desktop/settings/page-sharing.c:70
+# userland/desktop/settings/page-sharing.c:72
 msg	Remote Login	远程登录
-# userland/desktop/settings/page-sharing.c:70
+# userland/desktop/settings/page-sharing.c:72
 msg	Other computers may log in here with SSH.	其他电脑可通过 SSH 登录到此电脑。
-# userland/desktop/settings/page-sharing.c:74
+# userland/desktop/settings/page-sharing.c:76
 msg	Remote Login (SSH)	远程登录 (SSH)
-# userland/desktop/settings/page-sharing.c:77
-msg	Remote Login is set by this desktop's own tools.	远程登录由此桌面的自有工具管理。
 # userland/desktop/settings/page-sharing.c:79
+msg	Remote Login is set by this desktop's own tools.	远程登录由此桌面的自有工具管理。
+# userland/desktop/settings/page-sharing.c:81
 msg	The SSH server is not installed on this computer.	此电脑未安装 SSH 服务器。
-# userland/desktop/settings/page-sharing.c:102, userland/desktop/settings/page-sharing.c:104
+# userland/desktop/settings/page-sharing.c:104, userland/desktop/settings/page-sharing.c:106
 msg	Host key	主机密钥
-# userland/desktop/settings/page-sharing.c:104
+# userland/desktop/settings/page-sharing.c:106
 msg	Made when the server first starts	首次启动服务器时生成
-# userland/desktop/settings/page-sharing.c:105
+# userland/desktop/settings/page-sharing.c:107
 msg	Log in with	登录方式
-# userland/desktop/settings/page-sharing.c:119
+# userland/desktop/settings/page-sharing.c:121
 msg	Cloud storage	云存储
 # userland/desktop/settings/page-sharing.c:122
-msg	OneDrive and {1}'s own storage come in a later version of {2}.	OneDrive 和 {1} 自有存储将在后续版本的 {2} 中提供。
-# userland/desktop/settings/page-sharing.c:154, userland/desktop/settings/page-sharing.c:234
+msg	Online accounts are under Cloud.	在线账户位于“云”页面。
+# userland/desktop/settings/page-sharing.c:123
+msg	Open Cloud	打开“云”
+# userland/desktop/settings/page-sharing.c:160, userland/desktop/settings/page-sharing.c:240
 msg	This desktop cannot change Remote Login.	此桌面无法更改远程登录。
-# userland/desktop/settings/page-sharing.c:228
+# userland/desktop/settings/page-sharing.c:234
 msg	Only an administrator (a member of wheel) can change Remote Login.	仅管理员（wheel 组成员）可更改远程登录。
-# userland/desktop/settings/page-sharing.c:237
+# userland/desktop/settings/page-sharing.c:243
 msg	Remote Login could not be changed.	无法更改远程登录。
-# userland/desktop/settings/page-sharing.c:280
+# userland/desktop/settings/page-sharing.c:286
 msg	Not connected to a network	未连接到网络
 # userland/desktop/settings/page-storage.c:178
 msg	Your home folder	主文件夹
@@ -1359,8 +1477,6 @@ msg	Search settings	搜索设置
 msg	Search	搜索
 # userland/desktop/settings/welcome.c:171, userland/desktop/settings/welcome.c:172
 msg	Skip	跳过
-# userland/desktop/settings/welcome.c:264
-msg	Next	下一步
 # userland/desktop/settings/welcome.c:266
 msg	Start using {1}	开始使用 {1}
 # userland/desktop/settings/welcome.c:435
@@ -1393,3 +1509,6 @@ msg	This desktop cannot change the wired settings.	此桌面无法更改有线�
 msg	Another network change is under way. Try again in a moment.	另一项网络更改正在进行中。请稍后重试。
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	无法应用设置。
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	Remote Login and, later, cloud storage.	远程登录及未来的云存储。

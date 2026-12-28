@@ -47,7 +47,7 @@ msg	Arrange the displays and set their resolution and brightness.	Organiser les 
 msg	Languages	Langues
 # userland/desktop/locale/settings.keys:26
 msg	The input method and the display language.	La méthode de saisie et la langue d'affichage.
-# userland/desktop/locale/settings.keys:27, userland/desktop/settings/page-cloud.c:821
+# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:522, userland/desktop/settings/page-cloud.c:953
 msg	Storage	Stockage
 # userland/desktop/locale/settings.keys:28
 msg	How the disks and folders are used, and the Trash.	Utilisation des disques et dossiers, et Corbeille.
@@ -72,7 +72,7 @@ msg	Add and manage printers.	Ajouter et gérer des imprimantes.
 # userland/desktop/locale/settings.keys:38
 msg	Sharing	Partage
 # userland/desktop/locale/settings.keys:39
-msg	Remote Login and, later, cloud storage.	Connexion à distance et, plus tard, stockage cloud.
+msg	Remote Login.	Connexion à distance.
 # userland/desktop/locale/settings.keys:40
 msg	Date & Time	Date et heure
 # userland/desktop/locale/settings.keys:41
@@ -169,9 +169,9 @@ msg	Yellow	Jaune
 msg	Green	Vert
 # userland/desktop/locale/settings.keys:91
 msg	Graphite	Graphite
-# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-cloud.c:813
+# userland/desktop/locale/settings.keys:93, userland/desktop/settings/cloud-dialog.c:511, userland/desktop/settings/page-cloud.c:945
 msg	Mail	Courrier
-# userland/desktop/locale/settings.keys:94, userland/desktop/settings/page-cloud.c:815
+# userland/desktop/locale/settings.keys:94, userland/desktop/settings/cloud-dialog.c:512, userland/desktop/settings/page-cloud.c:947
 msg	Calendar	Calendrier
 # userland/desktop/locale/settings.keys:95
 msg	Phone	Téléphone
@@ -241,7 +241,7 @@ msg	Files here	Fichiers ici
 msg	Other folders	Autres dossiers
 # userland/desktop/locale/settings.keys:133
 msg	Address	Adresse
-# userland/desktop/locale/settings.keys:134, userland/desktop/settings/page-remote-desktop.c:107, userland/desktop/settings/page-sharing.c:100
+# userland/desktop/locale/settings.keys:134, userland/desktop/settings/page-remote-desktop.c:107, userland/desktop/settings/page-sharing.c:102
 msg	Port	Port
 # userland/desktop/locale/settings.keys:135
 msg	Path or queue	Chemin ou file
@@ -325,11 +325,133 @@ msg	Cairo	Le Caire
 msg	Johannesburg	Johannesburg
 # userland/desktop/locale/settings.keys:180
 msg	UTC	UTC
-# userland/desktop/settings/dialog.c:489, userland/desktop/settings/page-display.c:279, userland/desktop/settings/page-network.c:876
+# userland/desktop/settings/cloud-dialog.c:261, userland/desktop/settings/cloud-dialog.c:1087, userland/desktop/settings/cloud-dialog.c:1236
+msg	The account could not be removed.	Impossible de supprimer le compte.
+# userland/desktop/settings/cloud-dialog.c:504, userland/desktop/settings/cloud-dialog.c:1107
+msg	Sign in with a browser	Se connecter dans le navigateur
+# userland/desktop/settings/cloud-dialog.c:506, userland/desktop/settings/cloud-dialog.c:1109, userland/desktop/settings/welcome.c:264
+msg	Next	Suivant
+# userland/desktop/settings/cloud-dialog.c:508
+msg	Choose what to use on this computer. Only the permissions for the chosen things are asked for.	Choisissez ce que cet ordinateur utilisera. Seules les autorisations correspondantes sont demandées.
+# userland/desktop/settings/cloud-dialog.c:606
+msg	You are done in the browser. Close this page and go back to Settings.	C’est terminé dans le navigateur. Fermez cette page et revenez aux Réglages.
+# userland/desktop/settings/cloud-dialog.c:619, userland/desktop/settings/cloud-dialog.c:637
+msg	Sign in with the browser	Connectez-vous dans le navigateur
+# userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/dialog.c:596, userland/desktop/settings/page-display.c:279
 msg	Cancel	Annuler
-# userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:268
+# userland/desktop/settings/cloud-dialog.c:621
+msg	Getting ready...	Préparation...
+# userland/desktop/settings/cloud-dialog.c:637
+msg	Open the browser again	Rouvrir le navigateur
+# userland/desktop/settings/cloud-dialog.c:641
+msg	Ask an administrator	Demander à un administrateur
+# userland/desktop/settings/cloud-dialog.c:658
+msg	The browser is open. This window goes on by itself when you have signed in.	Le navigateur est ouvert. Cette fenêtre continue d’elle-même une fois la connexion faite.
+# userland/desktop/settings/cloud-dialog.c:660
+msg	If the browser says that you need an administrator's approval, press "Ask an administrator".	Si le navigateur indique qu’un administrateur doit approuver, appuyez sur « Demander à un administrateur ».
+# userland/desktop/settings/cloud-dialog.c:665
+plural	{1} minute left	{1} minutes left	Il reste {1} minute	Il reste {1} minutes
+# userland/desktop/settings/cloud-dialog.c:720
+msg	Your organization asks for an administrator's approval before an application may use mail, calendars or files.	Votre organisation exige l’approbation d’un administrateur avant qu’une application puisse utiliser le courrier, les calendriers ou les fichiers.
+# userland/desktop/settings/cloud-dialog.c:723
+msg	Send this link to your administrator, and sign in again after they have approved. The approval is for everyone in the organization. The browser may say that it cannot connect to localhost afterwards; the approval is done all the same.	Envoyez ce lien à votre administrateur, puis reconnectez-vous après son approbation. Elle vaut pour toute l’organisation. Le navigateur peut ensuite indiquer qu’il ne peut pas se connecter à localhost ; l’approbation est tout de même faite.
+# userland/desktop/settings/cloud-dialog.c:724
+msg	An administrator has to approve this	Un administrateur doit approuver ceci
+# userland/desktop/settings/cloud-dialog.c:724
+msg	Sign in again	Se reconnecter
+# userland/desktop/settings/cloud-dialog.c:725, userland/desktop/settings/cloud-dialog.c:763, userland/desktop/settings/cloud-dialog.c:861
 msg	Close	Fermer
-# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:893
+# userland/desktop/settings/cloud-dialog.c:731, userland/desktop/settings/cloud-dialog.c:1340
+msg	Copy the link	Copier le lien
+# userland/desktop/settings/cloud-dialog.c:756
+msg	Your organization has not given you access to this application. Ask your administrator to assign it to you.	Votre organisation ne vous a pas donné accès à cette application. Demandez à votre administrateur de vous l’attribuer.
+# userland/desktop/settings/cloud-dialog.c:759
+msg	Your organization's rules, such as allowing only managed devices, refused the sign-in from this computer.	Les règles de votre organisation (par exemple, seuls les appareils gérés) ont refusé la connexion depuis cet ordinateur.
+# userland/desktop/settings/cloud-dialog.c:761
+msg	Your password is not wrong, and nothing on this computer can change this. Tell your administrator the code below.	Votre mot de passe n’est pas en cause et rien sur cet ordinateur ne peut changer cela. Indiquez le code ci-dessous à votre administrateur.
+# userland/desktop/settings/cloud-dialog.c:763
+msg	Your organization does not allow this sign-in	Votre organisation n’autorise pas cette connexion
+# userland/desktop/settings/cloud-dialog.c:774, userland/desktop/settings/cloud-dialog.c:1344
+msg	Copy the code	Copier le code
+# userland/desktop/settings/cloud-dialog.c:789
+msg	Add	Ajouter
+# userland/desktop/settings/cloud-dialog.c:791, userland/desktop/settings/page-cloud.c:387, userland/desktop/settings/page-cloud.c:390
+msg	Sign in	Se connecter
+# userland/desktop/settings/cloud-dialog.c:793
+msg	Enter an app-specific password made at account.apple.com. Your Apple Account's password cannot be used.	Saisissez un mot de passe pour application créé sur account.apple.com. Le mot de passe de votre compte Apple ne fonctionne pas.
+# userland/desktop/settings/cloud-dialog.c:796
+msg	iCloud Mail address	Adresse iCloud Mail
+# userland/desktop/settings/cloud-dialog.c:797
+msg	App-specific password	Mot de passe pour application
+# userland/desktop/settings/cloud-dialog.c:801
+msg	Open the page that explains how	Ouvrir la page d’explication
+# userland/desktop/settings/cloud-dialog.c:837
+msg	Checking the account...	Vérification du compte...
+# userland/desktop/settings/cloud-dialog.c:857
+msg	Try again	Réessayer
+# userland/desktop/settings/cloud-dialog.c:881
+msg	The sign-in could not be completed.	La connexion n’a pas pu aboutir.
+# userland/desktop/settings/cloud-dialog.c:884
+msg	You did not allow the access, so the account was not added.	Vous n’avez pas autorisé l’accès : le compte n’a pas été ajouté.
+# userland/desktop/settings/cloud-dialog.c:889
+msg	You signed in with another account. Sign in as {1}.	Vous vous êtes connecté avec un autre compte. Connectez-vous en tant que {1}.
+# userland/desktop/settings/cloud-dialog.c:893, userland/desktop/settings/page-cloud.c:780
+msg	This version is not set up for {1}.	Cette version n’est pas configurée pour {1}.
+# userland/desktop/settings/cloud-dialog.c:896
+msg	The sign-in was not finished in time.	La connexion n’a pas été terminée à temps.
+# userland/desktop/settings/cloud-dialog.c:899
+msg	{1} could not be reached. Check the network connection, and that this computer's clock is right.	{1} est injoignable. Vérifiez la connexion au réseau et l’horloge de cet ordinateur.
+# userland/desktop/settings/cloud-dialog.c:902
+msg	{1} is having trouble. Try again later.	{1} rencontre des difficultés. Réessayez plus tard.
+# userland/desktop/settings/cloud-dialog.c:905
+msg	The account is no longer there.	Le compte n’existe plus.
+# userland/desktop/settings/cloud-dialog.c:908
+msg	There is no room for another account.	Il n’est pas possible d’ajouter un autre compte.
+# userland/desktop/settings/cloud-dialog.c:911
+msg	The sign-in was cancelled.	La connexion a été annulée.
+# userland/desktop/settings/cloud-dialog.c:970, userland/desktop/settings/cloud-dialog.c:1070
+msg	Remove Account	Supprimer le compte
+# userland/desktop/settings/cloud-dialog.c:973
+msg	Open {1}'s page	Ouvrir la page de {1}
+# userland/desktop/settings/cloud-dialog.c:997
+msg	Used for	Utilisé pour
+# userland/desktop/settings/cloud-dialog.c:1006, userland/desktop/settings/cloud-dialog.c:1068
+msg	Removing the account erases the sign-in information from this computer. The permission on {1}'s side can be withdrawn on {1}'s page.	La suppression efface les informations de connexion de cet ordinateur. L’autorisation côté {1} se retire sur la page de {1}.
+# userland/desktop/settings/cloud-dialog.c:1033
+msg	Not checked yet	Pas encore vérifié
+# userland/desktop/settings/cloud-dialog.c:1043
+msg	Last checked: today at {1}	Dernière vérification : aujourd’hui à {1}
+# userland/desktop/settings/cloud-dialog.c:1049
+msg	Last checked: {1}	Dernière vérification : {1}
+# userland/desktop/settings/cloud-dialog.c:1065
+msg	Remove {1}?	Supprimer {1} ?
+# userland/desktop/settings/cloud-dialog.c:1093
+msg	Removing the account...	Suppression du compte...
+# userland/desktop/settings/cloud-dialog.c:1110
+msg	Permission in the browser is needed	Autorisation requise dans le navigateur
+# userland/desktop/settings/cloud-dialog.c:1111
+msg	To turn this on, sign in again in the browser and allow it.	Pour l’activer, reconnectez-vous dans le navigateur et autorisez-le.
+# userland/desktop/settings/cloud-dialog.c:1158, userland/desktop/settings/page-cloud.c:146
+msg	Reading the accounts...	Lecture des comptes...
+# userland/desktop/settings/cloud-dialog.c:1172
+msg	Apple did not accept the address or the password. Use an app-specific password, not your Apple Account's.	Apple n’a pas accepté l’adresse ou le mot de passe. Utilisez un mot de passe pour application, pas celui de votre compte Apple.
+# userland/desktop/settings/cloud-dialog.c:1311
+msg	The browser could not be started.	Impossible de lancer le navigateur.
+# userland/desktop/settings/cloud-dialog.c:1329
+msg	Copied.	Copié.
+# userland/desktop/settings/cloud-dialog.c:1423
+msg	Reading, writing and sending mail	Lire, rédiger et envoyer des messages
+# userland/desktop/settings/cloud-dialog.c:1425
+msg	Reading and changing calendars	Lire et modifier les calendriers
+# userland/desktop/settings/cloud-dialog.c:1426
+msg	Reading and changing files	Lire et modifier les fichiers
+# userland/desktop/settings/cloud-dialog.c:1436
+msg	Mail was not allowed, so it is off.	Le courrier n’a pas été autorisé, il est donc désactivé.
+# userland/desktop/settings/cloud-dialog.c:1438
+msg	Calendar was not allowed, so it is off.	Le calendrier n’a pas été autorisé, il est donc désactivé.
+# userland/desktop/settings/cloud-dialog.c:1439
+msg	Storage was not allowed, so it is off.	Le stockage n’a pas été autorisé, il est donc désactivé.
+# userland/desktop/settings/dialog.c:610, userland/desktop/settings/dialog.c:611, userland/desktop/settings/page-licenses.c:893
 msg	Back	Retour
 # userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1400
 msg	Connecting to {1}...	Connexion à {1}...
@@ -483,51 +605,45 @@ msg	Messages not connected	Messages non connectés
 msg	Used as phone (messages while you are signed in here)	Utilisé comme téléphone (messages pendant votre session)
 # userland/desktop/settings/page-bluetooth.c:1017
 msg	Used as phone (not connected)	Utilisé comme téléphone (non connecté)
-# userland/desktop/settings/page-cloud.c:125
+# userland/desktop/settings/page-cloud.c:138
 msg	This version cannot use online accounts.	Cette version ne peut pas utiliser les comptes en ligne.
-# userland/desktop/settings/page-cloud.c:129
+# userland/desktop/settings/page-cloud.c:142
 msg	The accounts cannot be read.	Impossible de lire les comptes.
-# userland/desktop/settings/page-cloud.c:133
-msg	Reading the accounts...	Lecture des comptes...
-# userland/desktop/settings/page-cloud.c:303
+# userland/desktop/settings/page-cloud.c:324
 msg	Accounts	Comptes
-# userland/desktop/settings/page-cloud.c:361, userland/desktop/settings/page-cloud.c:364, userland/desktop/settings/page-cloud.c:497
+# userland/desktop/settings/page-cloud.c:381, userland/desktop/settings/page-cloud.c:384, userland/desktop/settings/page-cloud.c:523
 msg	Details	Détails
-# userland/desktop/settings/page-cloud.c:367, userland/desktop/settings/page-cloud.c:370, userland/desktop/settings/page-cloud.c:499
-msg	Sign in	Se connecter
-# userland/desktop/settings/page-cloud.c:398, userland/desktop/settings/page-cloud.c:458
+# userland/desktop/settings/page-cloud.c:418, userland/desktop/settings/page-cloud.c:480
 msg	Sign in again. Syncing has stopped.	Reconnectez-vous. La synchronisation est arrêtée.
-# userland/desktop/settings/page-cloud.c:408, userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344
+# userland/desktop/settings/page-cloud.c:428, userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344
 msg	The change could not be made.	Le changement n'a pas pu être effectué.
-# userland/desktop/settings/page-cloud.c:410
+# userland/desktop/settings/page-cloud.c:430
 msg	The service cannot be reached.	Le service est injoignable.
-# userland/desktop/settings/page-cloud.c:623
-msg	Add account	Ajouter un compte
-# userland/desktop/settings/page-cloud.c:625
+# userland/desktop/settings/page-cloud.c:683
 msg	Microsoft and Google sign in with your browser. The password is not kept on this computer.	Microsoft et Google vous connectent avec votre navigateur. Le mot de passe n’est pas conservé sur cet ordinateur.
-# userland/desktop/settings/page-cloud.c:641
-msg	Open Mail	Ouvrir Mail
-# userland/desktop/settings/page-cloud.c:643
-msg	Other mail (IMAP) is added in Mail.	Les autres messageries (IMAP) s’ajoutent dans Mail.
-# userland/desktop/settings/page-cloud.c:698
-msg	Work or school account	Compte professionnel ou scolaire
-# userland/desktop/settings/page-cloud.c:701
-msg	Personal Microsoft account	Compte Microsoft personnel
+# userland/desktop/settings/page-cloud.c:686
+msg	Add account	Ajouter un compte
 # userland/desktop/settings/page-cloud.c:704
+msg	Open Mail	Ouvrir Mail
+# userland/desktop/settings/page-cloud.c:706
+msg	Other mail (IMAP) is added in Mail.	Les autres messageries (IMAP) s’ajoutent dans Mail.
+# userland/desktop/settings/page-cloud.c:787
+msg	Work or school account	Compte professionnel ou scolaire
+# userland/desktop/settings/page-cloud.c:789
+msg	Personal Microsoft account	Compte Microsoft personnel
+# userland/desktop/settings/page-cloud.c:791
 msg	Gmail, Google Calendar, Google Drive	Gmail, Google Agenda, Google Drive
-# userland/desktop/settings/page-cloud.c:707
+# userland/desktop/settings/page-cloud.c:797
 msg	iCloud Mail and Calendar	Mail et Calendrier iCloud
-# userland/desktop/settings/page-cloud.c:711
-msg	This version is not set up for {1}.	Cette version n’est pas configurée pour {1}.
-# userland/desktop/settings/page-cloud.c:790
+# userland/desktop/settings/page-cloud.c:922
 msg	Microsoft 365 · Exchange Online	Microsoft 365 · Exchange Online
-# userland/desktop/settings/page-cloud.c:792
+# userland/desktop/settings/page-cloud.c:924
 msg	Outlook.com · OneDrive	Outlook.com · OneDrive
-# userland/desktop/settings/page-cloud.c:794
+# userland/desktop/settings/page-cloud.c:926
 msg	Google	Google
-# userland/desktop/settings/page-cloud.c:796
+# userland/desktop/settings/page-cloud.c:928
 msg	Apple Account	Apple Account
-# userland/desktop/settings/page-cloud.c:834
+# userland/desktop/settings/page-cloud.c:966
 msg	Storage is not available	Le stockage n’est pas disponible
 # userland/desktop/settings/page-date-time.c:219
 msg	The time zone was changed. Programs started from now on use it.	Le fuseau horaire a été modifié. Les programmes lancés à partir de maintenant l'utilisent.
@@ -773,7 +889,7 @@ msg	Not running	Arrêté
 msg	Not available on this desktop	Indisponible sur ce bureau
 # userland/desktop/settings/page-input.c:328
 msg	Running, no sound output	En cours, aucune sortie audio
-# userland/desktop/settings/page-input.c:330, userland/desktop/settings/page-remote-desktop.c:97, userland/desktop/settings/page-sharing.c:90
+# userland/desktop/settings/page-input.c:330, userland/desktop/settings/page-remote-desktop.c:97, userland/desktop/settings/page-sharing.c:92
 msg	Running	En cours d'exécution
 # userland/desktop/settings/page-input.c:455
 msg	The system bar's volume icon changes the same volume.	L'icône de volume de la barre système modifie le même volume.
@@ -1073,17 +1189,17 @@ msg	Remote Desktop	Bureau à distance
 msg	Other computers may connect to this desktop with RDP.	D'autres ordinateurs peuvent se connecter à ce bureau en RDP.
 # userland/desktop/settings/page-remote-desktop.c:82
 msg	Remote Desktop (RDP)	Bureau à distance (RDP)
-# userland/desktop/settings/page-remote-desktop.c:83, userland/desktop/settings/page-sharing.c:75
+# userland/desktop/settings/page-remote-desktop.c:83, userland/desktop/settings/page-sharing.c:77
 msg	Turned on, it also starts with the computer.	Activé, il démarre aussi avec l'ordinateur.
 # userland/desktop/settings/page-remote-desktop.c:85
 msg	Remote Desktop is set by this desktop's own tools.	Le bureau à distance est configuré par les outils de ce bureau.
 # userland/desktop/settings/page-remote-desktop.c:87
 msg	The RDP server is not installed on this computer.	Le serveur RDP n'est pas installé sur cet ordinateur.
-# userland/desktop/settings/page-remote-desktop.c:89, userland/desktop/settings/page-sharing.c:81
+# userland/desktop/settings/page-remote-desktop.c:89, userland/desktop/settings/page-sharing.c:83
 msg	Only an administrator (a member of wheel) can change this.	Seul un administrateur (membre de wheel) peut modifier ceci.
-# userland/desktop/settings/page-remote-desktop.c:95, userland/desktop/settings/page-sharing.c:88
+# userland/desktop/settings/page-remote-desktop.c:95, userland/desktop/settings/page-sharing.c:90
 msg	Stopped	Arrêté
-# userland/desktop/settings/page-remote-desktop.c:99, userland/desktop/settings/page-sharing.c:92
+# userland/desktop/settings/page-remote-desktop.c:99, userland/desktop/settings/page-sharing.c:94
 msg	Not installed	Non installé
 # userland/desktop/settings/page-remote-desktop.c:108
 msg	Connect to	Se connecter à
@@ -1123,33 +1239,35 @@ msg	Incorrect password.	Mot de passe incorrect.
 msg	This desktop cannot register Remote Desktop users.	Ce bureau ne peut pas enregistrer d'utilisateurs Bureau à distance.
 # userland/desktop/settings/page-remote-desktop.c:344
 msg	Could not register user for Remote Desktop.	Impossible d'enregistrer l'utilisateur pour le Bureau à distance.
-# userland/desktop/settings/page-sharing.c:70
+# userland/desktop/settings/page-sharing.c:72
 msg	Remote Login	Connexion à distance
-# userland/desktop/settings/page-sharing.c:70
+# userland/desktop/settings/page-sharing.c:72
 msg	Other computers may log in here with SSH.	D'autres ordinateurs peuvent se connecter ici en SSH.
-# userland/desktop/settings/page-sharing.c:74
+# userland/desktop/settings/page-sharing.c:76
 msg	Remote Login (SSH)	Connexion à distance (SSH)
-# userland/desktop/settings/page-sharing.c:77
-msg	Remote Login is set by this desktop's own tools.	La connexion à distance est gérée par les outils propres à ce bureau.
 # userland/desktop/settings/page-sharing.c:79
+msg	Remote Login is set by this desktop's own tools.	La connexion à distance est gérée par les outils propres à ce bureau.
+# userland/desktop/settings/page-sharing.c:81
 msg	The SSH server is not installed on this computer.	Le serveur SSH n'est pas installé sur cet ordinateur.
-# userland/desktop/settings/page-sharing.c:102, userland/desktop/settings/page-sharing.c:104
+# userland/desktop/settings/page-sharing.c:104, userland/desktop/settings/page-sharing.c:106
 msg	Host key	Clé d'hôte
-# userland/desktop/settings/page-sharing.c:104
+# userland/desktop/settings/page-sharing.c:106
 msg	Made when the server first starts	Générée au premier démarrage du serveur
-# userland/desktop/settings/page-sharing.c:105
+# userland/desktop/settings/page-sharing.c:107
 msg	Log in with	Se connecter avec
-# userland/desktop/settings/page-sharing.c:119
+# userland/desktop/settings/page-sharing.c:121
 msg	Cloud storage	Stockage cloud
 # userland/desktop/settings/page-sharing.c:122
-msg	OneDrive and {1}'s own storage come in a later version of {2}.	OneDrive et le stockage propre à {1} arriveront dans une future version de {2}.
-# userland/desktop/settings/page-sharing.c:154, userland/desktop/settings/page-sharing.c:234
+msg	Online accounts are under Cloud.	Les comptes en ligne se trouvent sous « Cloud ».
+# userland/desktop/settings/page-sharing.c:123
+msg	Open Cloud	Ouvrir Cloud
+# userland/desktop/settings/page-sharing.c:160, userland/desktop/settings/page-sharing.c:240
 msg	This desktop cannot change Remote Login.	Ce bureau ne peut pas modifier la connexion à distance.
-# userland/desktop/settings/page-sharing.c:228
+# userland/desktop/settings/page-sharing.c:234
 msg	Only an administrator (a member of wheel) can change Remote Login.	Seul un administrateur (membre de wheel) peut modifier la connexion à distance.
-# userland/desktop/settings/page-sharing.c:237
+# userland/desktop/settings/page-sharing.c:243
 msg	Remote Login could not be changed.	Impossible de modifier la connexion à distance.
-# userland/desktop/settings/page-sharing.c:280
+# userland/desktop/settings/page-sharing.c:286
 msg	Not connected to a network	Non connecté à un réseau
 # userland/desktop/settings/page-storage.c:178
 msg	Your home folder	Votre dossier personnel
@@ -1359,8 +1477,6 @@ msg	Search settings	Rechercher dans les réglages
 msg	Search	Rechercher
 # userland/desktop/settings/welcome.c:171, userland/desktop/settings/welcome.c:172
 msg	Skip	Ignorer
-# userland/desktop/settings/welcome.c:264
-msg	Next	Suivant
 # userland/desktop/settings/welcome.c:266
 msg	Start using {1}	Commencer à utiliser {1}
 # userland/desktop/settings/welcome.c:435
@@ -1393,3 +1509,6 @@ msg	This desktop cannot change the wired settings.	Ce bureau ne peut pas modifie
 msg	Another network change is under way. Try again in a moment.	Une autre modification réseau est en cours. Réessayez dans un instant.
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	Les paramètres n'ont pas pu être appliqués.
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	Remote Login and, later, cloud storage.	Connexion à distance et, plus tard, stockage cloud.

@@ -47,7 +47,7 @@ msg	Arrange the displays and set their resolution and brightness.	ディスプ�
 msg	Languages	言語
 # userland/desktop/locale/settings.keys:26
 msg	The input method and the display language.	入力方式と表示の言語。
-# userland/desktop/locale/settings.keys:27, userland/desktop/settings/page-cloud.c:821
+# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:522, userland/desktop/settings/page-cloud.c:953
 msg	Storage	ストレージ
 # userland/desktop/locale/settings.keys:28
 msg	How the disks and folders are used, and the Trash.	ディスクとフォルダの使用量、ゴミ箱。
@@ -72,7 +72,7 @@ msg	Add and manage printers.	プリンターを追加して管理します。
 # userland/desktop/locale/settings.keys:38
 msg	Sharing	共有
 # userland/desktop/locale/settings.keys:39
-msg	Remote Login and, later, cloud storage.	リモートログイン（のちにクラウドストレージ）。
+msg	Remote Login.	リモートログイン。
 # userland/desktop/locale/settings.keys:40
 msg	Date & Time	日付と時刻
 # userland/desktop/locale/settings.keys:41
@@ -169,9 +169,9 @@ msg	Yellow	黄
 msg	Green	緑
 # userland/desktop/locale/settings.keys:91
 msg	Graphite	グラファイト
-# userland/desktop/locale/settings.keys:93, userland/desktop/settings/page-cloud.c:813
+# userland/desktop/locale/settings.keys:93, userland/desktop/settings/cloud-dialog.c:511, userland/desktop/settings/page-cloud.c:945
 msg	Mail	メール
-# userland/desktop/locale/settings.keys:94, userland/desktop/settings/page-cloud.c:815
+# userland/desktop/locale/settings.keys:94, userland/desktop/settings/cloud-dialog.c:512, userland/desktop/settings/page-cloud.c:947
 msg	Calendar	カレンダー
 # userland/desktop/locale/settings.keys:95
 msg	Phone	電話
@@ -241,7 +241,7 @@ msg	Files here	このフォルダーのファイル
 msg	Other folders	その他のフォルダー
 # userland/desktop/locale/settings.keys:133
 msg	Address	アドレス
-# userland/desktop/locale/settings.keys:134, userland/desktop/settings/page-remote-desktop.c:107, userland/desktop/settings/page-sharing.c:100
+# userland/desktop/locale/settings.keys:134, userland/desktop/settings/page-remote-desktop.c:107, userland/desktop/settings/page-sharing.c:102
 msg	Port	ポート
 # userland/desktop/locale/settings.keys:135
 msg	Path or queue	パスまたはキュー
@@ -325,11 +325,133 @@ msg	Cairo	カイロ
 msg	Johannesburg	ヨハネスブルグ
 # userland/desktop/locale/settings.keys:180
 msg	UTC	UTC
-# userland/desktop/settings/dialog.c:489, userland/desktop/settings/page-display.c:279, userland/desktop/settings/page-network.c:876
+# userland/desktop/settings/cloud-dialog.c:261, userland/desktop/settings/cloud-dialog.c:1087, userland/desktop/settings/cloud-dialog.c:1236
+msg	The account could not be removed.	アカウントを削除できませんでした。
+# userland/desktop/settings/cloud-dialog.c:504, userland/desktop/settings/cloud-dialog.c:1107
+msg	Sign in with a browser	ブラウザでサインイン
+# userland/desktop/settings/cloud-dialog.c:506, userland/desktop/settings/cloud-dialog.c:1109, userland/desktop/settings/welcome.c:264
+msg	Next	次へ
+# userland/desktop/settings/cloud-dialog.c:508
+msg	Choose what to use on this computer. Only the permissions for the chosen things are asked for.	このコンピュータで使う物を選んでください。選んだ物の許可だけを求めます。
+# userland/desktop/settings/cloud-dialog.c:606
+msg	You are done in the browser. Close this page and go back to Settings.	ブラウザでの操作は終わりました。このページを閉じて、設定に戻ってください。
+# userland/desktop/settings/cloud-dialog.c:619, userland/desktop/settings/cloud-dialog.c:637
+msg	Sign in with the browser	ブラウザでサインインしてください
+# userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/dialog.c:596, userland/desktop/settings/page-display.c:279
 msg	Cancel	キャンセル
-# userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:268
+# userland/desktop/settings/cloud-dialog.c:621
+msg	Getting ready...	準備しています...
+# userland/desktop/settings/cloud-dialog.c:637
+msg	Open the browser again	ブラウザを開き直す
+# userland/desktop/settings/cloud-dialog.c:641
+msg	Ask an administrator	管理者に頼む
+# userland/desktop/settings/cloud-dialog.c:658
+msg	The browser is open. This window goes on by itself when you have signed in.	ブラウザを開きました。サインインが終わると、この画面は自動で進みます。
+# userland/desktop/settings/cloud-dialog.c:660
+msg	If the browser says that you need an administrator's approval, press "Ask an administrator".	ブラウザに「管理者の承認が必要」と出た時は、「管理者に頼む」を押してください。
+# userland/desktop/settings/cloud-dialog.c:665
+plural	{1} minute left	{1} minutes left	残り {1} 分
+# userland/desktop/settings/cloud-dialog.c:720
+msg	Your organization asks for an administrator's approval before an application may use mail, calendars or files.	お使いの組織では、メールやカレンダー、ファイルを使うアプリケーションに管理者の承認が必要です。
+# userland/desktop/settings/cloud-dialog.c:723
+msg	Send this link to your administrator, and sign in again after they have approved. The approval is for everyone in the organization. The browser may say that it cannot connect to localhost afterwards; the approval is done all the same.	次のリンクを管理者に送り、承認された後でもう一度サインインしてください。承認は組織の全員に効きます。承認の後にブラウザが「localhost に接続できません」と出す事がありますが、承認は済んでいます。
+# userland/desktop/settings/cloud-dialog.c:724
+msg	An administrator has to approve this	組織の管理者の承認が必要です
+# userland/desktop/settings/cloud-dialog.c:724
+msg	Sign in again	もう一度サインイン
+# userland/desktop/settings/cloud-dialog.c:725, userland/desktop/settings/cloud-dialog.c:763, userland/desktop/settings/cloud-dialog.c:861
 msg	Close	閉じる
-# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:893
+# userland/desktop/settings/cloud-dialog.c:731, userland/desktop/settings/cloud-dialog.c:1340
+msg	Copy the link	リンクをコピー
+# userland/desktop/settings/cloud-dialog.c:756
+msg	Your organization has not given you access to this application. Ask your administrator to assign it to you.	組織でこのアプリケーションの利用が割り当てられていません。管理者に割り当てを頼んでください。
+# userland/desktop/settings/cloud-dialog.c:759
+msg	Your organization's rules, such as allowing only managed devices, refused the sign-in from this computer.	組織のアクセスの決まり（管理された機器だけを許す、など）により、このコンピュータからのサインインが断られました。
+# userland/desktop/settings/cloud-dialog.c:761
+msg	Your password is not wrong, and nothing on this computer can change this. Tell your administrator the code below.	パスワードの間違いではありません。このコンピュータの側では変えられないので、管理者に下の番号を伝えて相談してください。
+# userland/desktop/settings/cloud-dialog.c:763
+msg	Your organization does not allow this sign-in	組織の方針でサインインできません
+# userland/desktop/settings/cloud-dialog.c:774, userland/desktop/settings/cloud-dialog.c:1344
+msg	Copy the code	番号をコピー
+# userland/desktop/settings/cloud-dialog.c:789
+msg	Add	追加
+# userland/desktop/settings/cloud-dialog.c:791, userland/desktop/settings/page-cloud.c:387, userland/desktop/settings/page-cloud.c:390
+msg	Sign in	サインイン
+# userland/desktop/settings/cloud-dialog.c:793
+msg	Enter an app-specific password made at account.apple.com. Your Apple Account's password cannot be used.	account.apple.com で作った「App 用パスワード」を入れてください。Apple Account のパスワードは使えません。
+# userland/desktop/settings/cloud-dialog.c:796
+msg	iCloud Mail address	iCloud メールのアドレス
+# userland/desktop/settings/cloud-dialog.c:797
+msg	App-specific password	App 用パスワード
+# userland/desktop/settings/cloud-dialog.c:801
+msg	Open the page that explains how	作り方のページを開く
+# userland/desktop/settings/cloud-dialog.c:837
+msg	Checking the account...	アカウントを確かめています...
+# userland/desktop/settings/cloud-dialog.c:857
+msg	Try again	もう一度
+# userland/desktop/settings/cloud-dialog.c:881
+msg	The sign-in could not be completed.	サインインできませんでした。
+# userland/desktop/settings/cloud-dialog.c:884
+msg	You did not allow the access, so the account was not added.	許可されなかったので、アカウントは追加されませんでした。
+# userland/desktop/settings/cloud-dialog.c:889
+msg	You signed in with another account. Sign in as {1}.	別のアカウントでサインインしました。{1} でサインインしてください。
+# userland/desktop/settings/cloud-dialog.c:893, userland/desktop/settings/page-cloud.c:780
+msg	This version is not set up for {1}.	このバージョンは {1} に対応する設定がありません。
+# userland/desktop/settings/cloud-dialog.c:896
+msg	The sign-in was not finished in time.	時間内にサインインが終わりませんでした。
+# userland/desktop/settings/cloud-dialog.c:899
+msg	{1} could not be reached. Check the network connection, and that this computer's clock is right.	{1} に接続できません。ネットワークの接続と、時計が合っているかを確かめてください。
+# userland/desktop/settings/cloud-dialog.c:902
+msg	{1} is having trouble. Try again later.	{1} の側で問題が起きています。しばらくしてからもう一度お試しください。
+# userland/desktop/settings/cloud-dialog.c:905
+msg	The account is no longer there.	このアカウントはもうありません。
+# userland/desktop/settings/cloud-dialog.c:908
+msg	There is no room for another account.	これ以上アカウントを追加できません。
+# userland/desktop/settings/cloud-dialog.c:911
+msg	The sign-in was cancelled.	サインインは取り消されました。
+# userland/desktop/settings/cloud-dialog.c:970, userland/desktop/settings/cloud-dialog.c:1070
+msg	Remove Account	アカウントを削除
+# userland/desktop/settings/cloud-dialog.c:973
+msg	Open {1}'s page	{1} のページを開く
+# userland/desktop/settings/cloud-dialog.c:997
+msg	Used for	使う内容
+# userland/desktop/settings/cloud-dialog.c:1006, userland/desktop/settings/cloud-dialog.c:1068
+msg	Removing the account erases the sign-in information from this computer. The permission on {1}'s side can be withdrawn on {1}'s page.	削除すると、このコンピュータからサインインの情報を消します。{1} 側の許可は、{1} のページで取り消せます。
+# userland/desktop/settings/cloud-dialog.c:1033
+msg	Not checked yet	まだ確かめていません
+# userland/desktop/settings/cloud-dialog.c:1043
+msg	Last checked: today at {1}	最後に確かめた時刻: 今日 {1}
+# userland/desktop/settings/cloud-dialog.c:1049
+msg	Last checked: {1}	最後に確かめた時刻: {1}
+# userland/desktop/settings/cloud-dialog.c:1065
+msg	Remove {1}?	{1} を削除しますか?
+# userland/desktop/settings/cloud-dialog.c:1093
+msg	Removing the account...	アカウントを削除しています...
+# userland/desktop/settings/cloud-dialog.c:1110
+msg	Permission in the browser is needed	ブラウザでの許可が要ります
+# userland/desktop/settings/cloud-dialog.c:1111
+msg	To turn this on, sign in again in the browser and allow it.	これをオンにするには、ブラウザでもう一度サインインして許可してください。
+# userland/desktop/settings/cloud-dialog.c:1158, userland/desktop/settings/page-cloud.c:146
+msg	Reading the accounts...	アカウントを読み込んでいます...
+# userland/desktop/settings/cloud-dialog.c:1172
+msg	Apple did not accept the address or the password. Use an app-specific password, not your Apple Account's.	アドレスかパスワードが受け付けられませんでした。Apple Account のパスワードではなく、App 用パスワードを入れてください。
+# userland/desktop/settings/cloud-dialog.c:1311
+msg	The browser could not be started.	ブラウザを起動できませんでした。
+# userland/desktop/settings/cloud-dialog.c:1329
+msg	Copied.	コピーしました。
+# userland/desktop/settings/cloud-dialog.c:1423
+msg	Reading, writing and sending mail	メールの読み書きと送信
+# userland/desktop/settings/cloud-dialog.c:1425
+msg	Reading and changing calendars	カレンダーの読み書き
+# userland/desktop/settings/cloud-dialog.c:1426
+msg	Reading and changing files	ファイルの読み書き
+# userland/desktop/settings/cloud-dialog.c:1436
+msg	Mail was not allowed, so it is off.	メールは許可されなかったので、オフにしました。
+# userland/desktop/settings/cloud-dialog.c:1438
+msg	Calendar was not allowed, so it is off.	カレンダーは許可されなかったので、オフにしました。
+# userland/desktop/settings/cloud-dialog.c:1439
+msg	Storage was not allowed, so it is off.	ストレージは許可されなかったので、オフにしました。
+# userland/desktop/settings/dialog.c:610, userland/desktop/settings/dialog.c:611, userland/desktop/settings/page-licenses.c:893
 msg	Back	戻る
 # userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1400
 msg	Connecting to {1}...	{1} に接続中...
@@ -483,51 +605,45 @@ msg	Messages not connected	メッセージ未接続
 msg	Used as phone (messages while you are signed in here)	電話として使用中 (サインイン中のメッセージ)
 # userland/desktop/settings/page-bluetooth.c:1017
 msg	Used as phone (not connected)	電話として使用中 (未接続)
-# userland/desktop/settings/page-cloud.c:125
+# userland/desktop/settings/page-cloud.c:138
 msg	This version cannot use online accounts.	このバージョンでは外部アカウントを使えません。
-# userland/desktop/settings/page-cloud.c:129
+# userland/desktop/settings/page-cloud.c:142
 msg	The accounts cannot be read.	アカウントを読み取れません。
-# userland/desktop/settings/page-cloud.c:133
-msg	Reading the accounts...	アカウントを読み込んでいます...
-# userland/desktop/settings/page-cloud.c:303
+# userland/desktop/settings/page-cloud.c:324
 msg	Accounts	アカウント
-# userland/desktop/settings/page-cloud.c:361, userland/desktop/settings/page-cloud.c:364, userland/desktop/settings/page-cloud.c:497
+# userland/desktop/settings/page-cloud.c:381, userland/desktop/settings/page-cloud.c:384, userland/desktop/settings/page-cloud.c:523
 msg	Details	詳細
-# userland/desktop/settings/page-cloud.c:367, userland/desktop/settings/page-cloud.c:370, userland/desktop/settings/page-cloud.c:499
-msg	Sign in	サインイン
-# userland/desktop/settings/page-cloud.c:398, userland/desktop/settings/page-cloud.c:458
+# userland/desktop/settings/page-cloud.c:418, userland/desktop/settings/page-cloud.c:480
 msg	Sign in again. Syncing has stopped.	もう一度サインインが必要です。同期は止まっています。
-# userland/desktop/settings/page-cloud.c:408, userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344
+# userland/desktop/settings/page-cloud.c:428, userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344
 msg	The change could not be made.	変更できませんでした。
-# userland/desktop/settings/page-cloud.c:410
+# userland/desktop/settings/page-cloud.c:430
 msg	The service cannot be reached.	サービスに接続できません。
-# userland/desktop/settings/page-cloud.c:623
-msg	Add account	アカウントを追加
-# userland/desktop/settings/page-cloud.c:625
+# userland/desktop/settings/page-cloud.c:683
 msg	Microsoft and Google sign in with your browser. The password is not kept on this computer.	Microsoft と Google はブラウザでサインインします。パスワードはこのコンピュータに残りません。
-# userland/desktop/settings/page-cloud.c:641
-msg	Open Mail	Mail を開く
-# userland/desktop/settings/page-cloud.c:643
-msg	Other mail (IMAP) is added in Mail.	ほかのメール（IMAP）は Mail で追加します。
-# userland/desktop/settings/page-cloud.c:698
-msg	Work or school account	会社や学校のアカウント
-# userland/desktop/settings/page-cloud.c:701
-msg	Personal Microsoft account	個人の Microsoft アカウント
+# userland/desktop/settings/page-cloud.c:686
+msg	Add account	アカウントを追加
 # userland/desktop/settings/page-cloud.c:704
+msg	Open Mail	Mail を開く
+# userland/desktop/settings/page-cloud.c:706
+msg	Other mail (IMAP) is added in Mail.	ほかのメール（IMAP）は Mail で追加します。
+# userland/desktop/settings/page-cloud.c:787
+msg	Work or school account	会社や学校のアカウント
+# userland/desktop/settings/page-cloud.c:789
+msg	Personal Microsoft account	個人の Microsoft アカウント
+# userland/desktop/settings/page-cloud.c:791
 msg	Gmail, Google Calendar, Google Drive	Gmail、Google カレンダー、Google ドライブ
-# userland/desktop/settings/page-cloud.c:707
+# userland/desktop/settings/page-cloud.c:797
 msg	iCloud Mail and Calendar	iCloud メール、カレンダー
-# userland/desktop/settings/page-cloud.c:711
-msg	This version is not set up for {1}.	このバージョンは {1} に対応する設定がありません。
-# userland/desktop/settings/page-cloud.c:790
+# userland/desktop/settings/page-cloud.c:922
 msg	Microsoft 365 · Exchange Online	Microsoft 365・Exchange Online
-# userland/desktop/settings/page-cloud.c:792
+# userland/desktop/settings/page-cloud.c:924
 msg	Outlook.com · OneDrive	Outlook.com・OneDrive
-# userland/desktop/settings/page-cloud.c:794
+# userland/desktop/settings/page-cloud.c:926
 msg	Google	Google
-# userland/desktop/settings/page-cloud.c:796
+# userland/desktop/settings/page-cloud.c:928
 msg	Apple Account	Apple Account
-# userland/desktop/settings/page-cloud.c:834
+# userland/desktop/settings/page-cloud.c:966
 msg	Storage is not available	ストレージは使えません
 # userland/desktop/settings/page-date-time.c:219
 msg	The time zone was changed. Programs started from now on use it.	時間帯を変更しました。これから起動するプログラムに反映されます。
@@ -773,7 +889,7 @@ msg	Not running	停止中
 msg	Not available on this desktop	このデスクトップでは利用できません
 # userland/desktop/settings/page-input.c:328
 msg	Running, no sound output	実行中（音声出力なし）
-# userland/desktop/settings/page-input.c:330, userland/desktop/settings/page-remote-desktop.c:97, userland/desktop/settings/page-sharing.c:90
+# userland/desktop/settings/page-input.c:330, userland/desktop/settings/page-remote-desktop.c:97, userland/desktop/settings/page-sharing.c:92
 msg	Running	実行中
 # userland/desktop/settings/page-input.c:455
 msg	The system bar's volume icon changes the same volume.	システムバーの音量アイコンも同じ音量を変更します。
@@ -1073,17 +1189,17 @@ msg	Remote Desktop	リモートデスクトップ
 msg	Other computers may connect to this desktop with RDP.	他のコンピュータから RDP でこのデスクトップに接続できます。
 # userland/desktop/settings/page-remote-desktop.c:82
 msg	Remote Desktop (RDP)	リモートデスクトップ (RDP)
-# userland/desktop/settings/page-remote-desktop.c:83, userland/desktop/settings/page-sharing.c:75
+# userland/desktop/settings/page-remote-desktop.c:83, userland/desktop/settings/page-sharing.c:77
 msg	Turned on, it also starts with the computer.	オンにすると、コンピュータの起動時にも開始します。
 # userland/desktop/settings/page-remote-desktop.c:85
 msg	Remote Desktop is set by this desktop's own tools.	リモートデスクトップはこのデスクトップ自身のツールで設定します。
 # userland/desktop/settings/page-remote-desktop.c:87
 msg	The RDP server is not installed on this computer.	RDP サーバがこのコンピュータにインストールされていません。
-# userland/desktop/settings/page-remote-desktop.c:89, userland/desktop/settings/page-sharing.c:81
+# userland/desktop/settings/page-remote-desktop.c:89, userland/desktop/settings/page-sharing.c:83
 msg	Only an administrator (a member of wheel) can change this.	管理者 (wheel グループのメンバー) のみが変更できます。
-# userland/desktop/settings/page-remote-desktop.c:95, userland/desktop/settings/page-sharing.c:88
+# userland/desktop/settings/page-remote-desktop.c:95, userland/desktop/settings/page-sharing.c:90
 msg	Stopped	停止中
-# userland/desktop/settings/page-remote-desktop.c:99, userland/desktop/settings/page-sharing.c:92
+# userland/desktop/settings/page-remote-desktop.c:99, userland/desktop/settings/page-sharing.c:94
 msg	Not installed	未インストール
 # userland/desktop/settings/page-remote-desktop.c:108
 msg	Connect to	接続先
@@ -1123,33 +1239,35 @@ msg	Incorrect password.	パスワードが正しくありません。
 msg	This desktop cannot register Remote Desktop users.	このデスクトップではリモートデスクトップユーザーを登録できません。
 # userland/desktop/settings/page-remote-desktop.c:344
 msg	Could not register user for Remote Desktop.	リモートデスクトップのユーザーを登録できませんでした。
-# userland/desktop/settings/page-sharing.c:70
+# userland/desktop/settings/page-sharing.c:72
 msg	Remote Login	リモートログイン
-# userland/desktop/settings/page-sharing.c:70
+# userland/desktop/settings/page-sharing.c:72
 msg	Other computers may log in here with SSH.	他のコンピューターから SSH でログインできます。
-# userland/desktop/settings/page-sharing.c:74
+# userland/desktop/settings/page-sharing.c:76
 msg	Remote Login (SSH)	リモートログイン (SSH)
-# userland/desktop/settings/page-sharing.c:77
-msg	Remote Login is set by this desktop's own tools.	リモートログインはこのデスクトップ固有のツールで設定されています。
 # userland/desktop/settings/page-sharing.c:79
+msg	Remote Login is set by this desktop's own tools.	リモートログインはこのデスクトップ固有のツールで設定されています。
+# userland/desktop/settings/page-sharing.c:81
 msg	The SSH server is not installed on this computer.	このコンピューターに SSH サーバーがインストールされていません。
-# userland/desktop/settings/page-sharing.c:102, userland/desktop/settings/page-sharing.c:104
+# userland/desktop/settings/page-sharing.c:104, userland/desktop/settings/page-sharing.c:106
 msg	Host key	ホスト鍵
-# userland/desktop/settings/page-sharing.c:104
+# userland/desktop/settings/page-sharing.c:106
 msg	Made when the server first starts	サーバー初回起動時に生成
-# userland/desktop/settings/page-sharing.c:105
+# userland/desktop/settings/page-sharing.c:107
 msg	Log in with	ログイン方法
-# userland/desktop/settings/page-sharing.c:119
+# userland/desktop/settings/page-sharing.c:121
 msg	Cloud storage	クラウドストレージ
 # userland/desktop/settings/page-sharing.c:122
-msg	OneDrive and {1}'s own storage come in a later version of {2}.	OneDrive と {1} 独自のストレージは今後の {2} で対応予定です。
-# userland/desktop/settings/page-sharing.c:154, userland/desktop/settings/page-sharing.c:234
+msg	Online accounts are under Cloud.	外部アカウントは「クラウド」のページにあります。
+# userland/desktop/settings/page-sharing.c:123
+msg	Open Cloud	クラウドを開く
+# userland/desktop/settings/page-sharing.c:160, userland/desktop/settings/page-sharing.c:240
 msg	This desktop cannot change Remote Login.	このデスクトップではリモートログインを変更できません。
-# userland/desktop/settings/page-sharing.c:228
+# userland/desktop/settings/page-sharing.c:234
 msg	Only an administrator (a member of wheel) can change Remote Login.	管理者（wheel グループ）のみがリモートログインを変更できます。
-# userland/desktop/settings/page-sharing.c:237
+# userland/desktop/settings/page-sharing.c:243
 msg	Remote Login could not be changed.	リモートログインを変更できませんでした。
-# userland/desktop/settings/page-sharing.c:280
+# userland/desktop/settings/page-sharing.c:286
 msg	Not connected to a network	ネットワーク未接続
 # userland/desktop/settings/page-storage.c:178
 msg	Your home folder	ホームフォルダー
@@ -1359,8 +1477,6 @@ msg	Search settings	設定を検索
 msg	Search	検索
 # userland/desktop/settings/welcome.c:171, userland/desktop/settings/welcome.c:172
 msg	Skip	スキップ
-# userland/desktop/settings/welcome.c:264
-msg	Next	次へ
 # userland/desktop/settings/welcome.c:266
 msg	Start using {1}	{1} を使い始める
 # userland/desktop/settings/welcome.c:435
@@ -1393,3 +1509,6 @@ msg	This desktop cannot change the wired settings.	このデスクトップで�
 msg	Another network change is under way. Try again in a moment.	別のネットワーク変更が進行中です。しばらくしてからやり直してください。
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	設定を適用できませんでした。
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	Remote Login and, later, cloud storage.	リモートログイン（のちにクラウドストレージ）。
