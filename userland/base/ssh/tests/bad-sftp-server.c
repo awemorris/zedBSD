@@ -59,7 +59,9 @@ static void bad_list(uint32_t id, struct bad_handle *handle, struct ssh_buf *out
 static void bad_read(const struct ssh_sftp_request *request, struct ssh_buf *out);
 static void bad_flush(struct ssh_buf *out);
 
-/* Reads requests and answers them until the input ends. */
+/*
+ * Reads requests and answers them until the input ends.
+ */
 int
 main(
 	int argc,
@@ -139,6 +141,7 @@ bad_answer(
 			handle = &bad_handles[index];
 	}
 
+	/* Answers by the type of the request. */
 	switch (request->type) {
 	case SSH_FXP_INIT:
 		ssh_sftp_put_version(out);

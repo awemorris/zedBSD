@@ -508,6 +508,7 @@ text_set_authority(
 	const char *host;
 	const char *end;
 	const char *port;
+	const char *at_sign;
 	size_t host_size;
 	size_t at;
 	size_t index;
@@ -574,7 +575,8 @@ text_set_authority(
 	/* Refuses no host, one that ssh would take for an option, and an "@" that would split it again. */
 	if (place->host[0] == '\0' || place->host[0] == '-')
 		return EINVAL;
-	if (with_port && strchr(place->host, '@') != NULL)
+	at_sign = strchr(place->host, '@');
+	if (with_port && at_sign != NULL)
 		return EINVAL;
 
 	/* Succeeded: the authority is in place. */
@@ -718,9 +720,9 @@ text_escape_next(
 			/* A broken or cut character is escaped one byte at a time. */
 			memset(state, 0, sizeof(*state));
 			taken = 1U;
-		} else if (character > 0x9f && iswprint((wint_t)character)) {
+		} else if (character > 0x9f) {
 			/* The C1 controls (0x80 to 0x9f) are never printed as they are. */
-			printable = 1;
+			printable = iswprint((wint_t)character) != 0;
 		}
 	}
 

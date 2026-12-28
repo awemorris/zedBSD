@@ -415,6 +415,7 @@ xfer_remote_match(
 	const char *start;
 	const char *slash;
 	const char *rest;
+	const char *backslash;
 	size_t length;
 	int wildcard;
 	int quoted;
@@ -436,7 +437,8 @@ xfer_remote_match(
 	/* A plain path reports its own failure. */
 	wildcard = remote_is_wildcard(pattern);
 	quoted = 0;
-	if (strchr(pattern, '\\') != NULL)
+	backslash = strchr(pattern, '\\');
+	if (backslash != NULL)
 		quoted = 1;
 	if (!wildcard && !quoted)
 		return error;

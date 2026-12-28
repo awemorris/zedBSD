@@ -99,6 +99,7 @@ xfer_link_open(
 	struct xfer_link *made;
 	struct sftp_client_reply reply;
 	unsigned before;
+	unsigned now;
 	int error;
 
 	/* Refuses a host that ssh would take for an option before anything starts. */
@@ -138,7 +139,8 @@ xfer_link_open(
 
 	/* Waits for VERSION; a signal here ends the child at once. */
 	error = xfer_link_step(made, &reply);
-	if (error == 0 && xfer_link_stop_requests() != before)
+	now = xfer_link_stop_requests();
+	if (error == 0 && now != before)
 		error = EINTR;
 	if (error == EINTR && made->child > 0)
 		(void)kill(made->child, SIGTERM);
@@ -205,6 +207,7 @@ xfer_link_step(
 {
 	struct xfer_link *links[1];
 	unsigned before;
+	unsigned now;
 	int error;
 
 	/* A signal that arrives during this call ends it. */
@@ -214,7 +217,8 @@ xfer_link_step(
 		error = xfer_link_next(link, reply);
 		if (error != EAGAIN)
 			return error;
-		if (xfer_link_stop_requests() != before)
+		now = xfer_link_stop_requests();
+		if (now != before)
 			return EINTR;
 		error = xfer_link_poll(links, 1U, LINK_POLL_MS);
 		if (error != 0)
@@ -291,6 +295,7 @@ int
 xfer_link_close(
 	struct xfer_link *link)
 {
+	pid_t waited;
 	int status;
 	int ended;
 
@@ -313,8 +318,9 @@ xfer_link_close(
 		/* A child that ignores SIGTERM is killed, which cannot be refused. */
 		if (!ended) {
 			(void)kill(link->child, SIGKILL);
-			while (waitpid(link->child, &status, 0) < 0 && errno == EINTR)
-				continue;
+			do {
+				waited = waitpid(link->child, &status, 0);
+			} while (waited < 0 && errno == EINTR);
 		}
 	}
 
@@ -746,6 +752,7 @@ link_wait_child(
 {
 	struct pollfd descriptor;
 	char discard[4096];
+	int64_t now;
 	pid_t waited;
 	ssize_t got;
 	int ready;
@@ -761,7 +768,8 @@ link_wait_child(
 		}
 
 		/* Gives up for this round when the time is over. */
-		if (xfer_clock_us() >= until_us)
+		now = xfer_clock_us();
+		if (now >= until_us)
 			return 0;
 
 		/* Sleeps a little, or until there is output to drop. */

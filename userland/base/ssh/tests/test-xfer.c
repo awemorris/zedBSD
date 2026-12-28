@@ -43,6 +43,9 @@ static void test_print(const char *bytes, size_t size, const char *expected);
 static int test_unit(void);
 static int test_exit(int result);
 
+/*
+ * Runs one command of the test program.
+ */
 int
 main(
 	int argc,
@@ -228,6 +231,7 @@ test_check(
 	}
 }
 
+/* Checks one argument against the place it stands for. */
 static void
 test_place(
 	const char *text,
@@ -258,6 +262,7 @@ test_place(
 	xfer_place_free(&place);
 }
 
+/* Checks the path from the starting directory. */
 static void
 test_path(
 	const char *text,
@@ -271,6 +276,7 @@ test_path(
 	test_check(text, got == error && (got != 0 || strcmp(got_path, relative) == 0));
 }
 
+/* Checks the last name of a path. */
 static void
 test_last(
 	const char *text,
@@ -283,6 +289,7 @@ test_last(
 	test_check(text, size == strlen(name) && strncmp(got, name, size) == 0);
 }
 
+/* Checks how one listed name is judged. */
 static void
 test_entry(
 	const char *name,
@@ -292,6 +299,7 @@ test_entry(
 	test_check(name, xfer_entry_name_check((const uint8_t *)name, size) == expected);
 }
 
+/* Checks the printed form of some bytes. */
 static void
 test_print(
 	const char *bytes,
