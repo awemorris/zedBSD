@@ -279,7 +279,7 @@ struct kl_ui {
 	 * focus when it came, which shows it at its caret.  An empty text is
 	 * none; the widget drawn without the focus drops it.
 	 */
-	char preedit[KL_WINDOW_TEXT_MAX];
+	char preedit[KL_WINDOW_PREEDIT_MAX];
 	int32_t preedit_begin;
 	int32_t preedit_end;
 	struct ui_key preedit_target;
@@ -344,6 +344,9 @@ struct kl_ui {
 	 */
 	int (*can_paste)(const struct kl_window *window);
 	void (*keyboard_inset)(const struct kl_window *window, int *right, int *bottom);
+
+	/* Gives a composed input's whole text (keiui_ui_set_window_extras); NULL until the window is tied. */
+	const char *(*preedit_text)(const struct kl_window *window, const struct kl_window_event *input);
 	struct keiui_select select;
 	int select_made;
 	int select_off;
@@ -396,6 +399,8 @@ static void ui_content(const struct kl_ui *ui, double x, double y, double *conte
 static void ui_record(struct kl_ui *ui, enum ui_kind kind, uint32_t id, uint32_t index, unsigned flags, const struct kl_rect *rect, struct kl_scroll *scroll, struct kl_text_touch *touch);
 static void ui_focus_press(struct kl_ui *ui, const struct ui_record *record, double x, double y);
 static void ui_focus_commit_preedit(struct kl_ui *ui, int next_valid, uint32_t next_id, uint32_t next_index);
+static void ui_keep_preedit(struct kl_ui *ui, const struct kl_window_event *event);
+static size_t ui_text_fit(const char *text, size_t length, size_t size);
 static const struct ui_record *ui_focus_owner(const struct ui_key *key, const struct kl_ui *ui, double x, double y);
 static int ui_focus_move(struct kl_ui *ui, int backward);
 static const struct ui_record *ui_find_handle(const struct kl_ui *ui, double x, double y);
@@ -1531,8 +1536,7 @@ kl_ui_text(
 
 	/* The text being composed replaces the one before, for the widget with the focus now. */
 	if (event->kind == KL_WINDOW_TEXT_PREEDIT) {
-		memcpy(ui->preedit, event->text, sizeof(ui->preedit));
-		ui->preedit[sizeof(ui->preedit) - 1U] = '\0';
+		ui_keep_preedit(ui, event);
 		ui->preedit_begin = event->begin;
 		ui->preedit_end = event->end;
 		ui->preedit_target = ui->focus;
@@ -2534,18 +2538,21 @@ keiui_ui_long_pressed(
 }
 
 /*
- * Ties the window's calls the bar asks of it (kl_ui_window_text): whether
- * the clipboard has text to paste, and the on-screen keyboard's inset.
+ * Ties the window's calls the widgets ask of it (kl_ui_window_text): whether
+ * the clipboard has text to paste, the on-screen keyboard's inset, and the
+ * whole of a composed text that did not fit its input.
  */
 void
 keiui_ui_set_window_extras(
 	struct kl_ui *ui,
 	int (*can_paste)(const struct kl_window *),
-	void (*keyboard_inset)(const struct kl_window *, int *, int *))
+	void (*keyboard_inset)(const struct kl_window *, int *, int *),
+	const char *(*preedit_text)(const struct kl_window *, const struct kl_window_event *))
 {
 	/* The calls. */
 	ui->can_paste = can_paste;
 	ui->keyboard_inset = keyboard_inset;
+	ui->preedit_text = preedit_text;
 }
 
 /*
@@ -3474,6 +3481,9 @@ ui_focus_commit_preedit(
 	uint32_t next_index)
 {
 	struct ui_press *press;
+	size_t length;
+	size_t piece;
+	size_t at;
 
 	if (ui->preedit[0] == '\0')
 		return;
@@ -3482,12 +3492,16 @@ ui_focus_commit_preedit(
 	    ui->preedit_target.index == next_index)
 		return;
 
-	if (ui->preedit_target.valid && ui->key_count < UI_KEYS) {
+	/* The text as commits of one input's size each, cut at characters' starts, as many as the queue takes. */
+	length = 0;
+	if (ui->preedit_target.valid)
+		length = strlen(ui->preedit);
+	for (at = 0; at < length && ui->key_count < UI_KEYS; at += piece) {
+		piece = ui_text_fit(ui->preedit + at, length - at, sizeof(press->text));
 		press = &ui->keys[ui->key_count];
 		memset(press, 0, sizeof(*press));
 		press->kind = KEIUI_INPUT_COMMIT;
-		memcpy(press->text, ui->preedit, sizeof(press->text));
-		press->text[sizeof(press->text) - 1U] = '\0';
+		memcpy(press->text, ui->preedit + at, piece);
 		press->target = ui->preedit_target;
 		ui->key_count++;
 	}
@@ -3496,6 +3510,62 @@ ui_focus_commit_preedit(
 	ui->preedit_begin = -1;
 	ui->preedit_end = -1;
 	ui->preedit_target.valid = 0;
+}
+
+/* Keeps the composed text of a preedit input: the whole of one cut to fit its input, else its own. */
+static void
+ui_keep_preedit(
+	struct kl_ui *ui,
+	const struct kl_window_event *event)
+{
+	const char *text;
+	const char *ending;
+	size_t length;
+
+	/* The whole, from the window that queued the input. */
+	text = NULL;
+	if (ui->preedit_text != NULL && ui->window != NULL)
+		text = ui->preedit_text(ui->window, event);
+
+	/* The input's own text ends within the input, whoever made it. */
+	if (text == NULL || text == event->text) {
+		text = event->text;
+		ending = memchr(event->text, '\0', sizeof(event->text));
+		if (ending != NULL) {
+			length = (size_t)(ending - event->text);
+		} else {
+			length = ui_text_fit(event->text, sizeof(event->text), sizeof(event->text));
+		}
+	} else {
+		length = ui_text_fit(text, strlen(text), sizeof(ui->preedit));
+	}
+
+	/* The bytes, ended. */
+	memcpy(ui->preedit, text, length);
+	ui->preedit[length] = '\0';
+}
+
+/* Gives how many bytes of a text fit a room of size bytes with its end, cut at a character's start. */
+static size_t
+ui_text_fit(
+	const char *text,
+	size_t length,
+	size_t size)
+{
+	size_t cut;
+
+	/* All of it fits. */
+	if (length < size)
+		return length;
+
+	/* What fits, back to a character's start (a run of bytes that start none is cut where the room ends). */
+	cut = size - 1U;
+	while (cut > 0U && ((unsigned char)text[cut] & 0xc0U) == 0x80U)
+		cut--;
+	if (cut == 0U)
+		cut = size - 1U;
+
+	return cut;
 }
 
 /* Finds the record that takes the keyboard for a widget pressed at a point: itself, or the one of its id under the point that does; NULL for none. */

@@ -101,9 +101,11 @@ enum shell_event_type {
  * when the window's backend knows it (empty otherwise).  An input method's
  * text (ws090-p025) is the text it commits, the
  * text it composes with its cursor's byte offsets (begin and end, -1 when
- * hidden), or the bytes it deletes before and after the caret.  An open
- * (SHELL_EVENT_OPEN) carries the URLs a later start handed over in data
- * (SHELL_POST_OPEN's list, which the one who takes the event frees).
+ * hidden), or the bytes it deletes before and after the caret.  A composed
+ * text too long for text carries the whole of it in data (NULL when it fits).
+ * An open (SHELL_EVENT_OPEN) carries the URLs a later start handed over in
+ * data (SHELL_POST_OPEN's list).  The one who takes or drops the event frees
+ * data.
  */
 struct shell_event {
 	int type;

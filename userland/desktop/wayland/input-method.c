@@ -780,8 +780,10 @@ kwl_ime_focus(
 	/* The on-screen keyboard's reading and the preedit shown are committed where they were typed. */
 	kwl_keyboard_focus_leaving(server);
 	ime = server->ime;
-	if (ime != NULL && ime->active != NULL && ime->preedit_shown != NULL && ime->preedit_shown[0] != '\0')
+	if (ime != NULL && ime->active != NULL && ime->preedit_shown != NULL && ime->preedit_shown[0] != '\0') {
 		ime_deliver(server, ime->active, NULL, 0, 0, ime->preedit_shown, 0, 0);
+		ime_set_text(&ime->preedit_shown, NULL);
+	}
 
 	/* The keys the virtual keyboard held were the old window's; its leave lets them go. */
 	if (ime != NULL)
@@ -820,6 +822,19 @@ kwl_ime_update(
 
 	/* Another text input (or none): the old one is given up, and the new one taken. */
 	if (current != ime->active || (current != NULL && !ime->activated)) {
+		/*
+		 * The compositor's own field takes over from an application: what
+		 * the application shows composed is committed to it.  An application
+		 * that turned its input off has committed it itself.
+		 */
+		if (current == &ime_field &&
+		    ime->active != NULL &&
+		    ime->active != &ime_field &&
+		    ime->active->enabled &&
+		    ime->preedit_shown != NULL &&
+		    ime->preedit_shown[0] != '\0')
+			ime_deliver(server, ime->active, NULL, 0, 0, ime->preedit_shown, 0, 0);
+
 		if (ime->activated)
 			ime_deactivate(server);
 		if (current != NULL)
