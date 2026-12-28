@@ -122,7 +122,7 @@ static unsigned test_text_done_count;
 static uint32_t test_text_how;
 static char test_text_last[KWL_TITLEBAR_TEXT_MAX + 1U];
 
-/* The text the field drew last, the preedit included. */
+/* The text the field drew since the last clearing, the composed text's characters included. */
 static char test_drawn_text[KWL_TITLEBAR_TEXT_MAX + FIELD_PREEDIT_MAX + 1U];
 static size_t test_drawn_length;
 
@@ -298,7 +298,7 @@ kwl_titlebar_text_max(
 	return KWL_TITLEBAR_TEXT_MAX;
 }
 
-/* The drawing's calls: a character is 7 pixels wide, and the last text drawn is kept. */
+/* The drawing's calls: a character is 7 pixels wide, and the texts drawn are kept one after another. */
 int32_t
 glass_text_width(
 	struct kwl_server *server,
@@ -328,6 +328,8 @@ glass_draw_text(
 	int32_t limit,
 	const float *color)
 {
+	size_t length;
+
 	(void)server;
 	(void)command;
 	(void)size;
@@ -335,8 +337,11 @@ glass_draw_text(
 	(void)baseline;
 	(void)limit;
 	(void)color;
-	(void)snprintf(test_drawn_text, sizeof(test_drawn_text), "%s", text);
-	test_drawn_length = strlen(text);
+	length = strlen(text);
+	if (test_drawn_length + length >= sizeof(test_drawn_text))
+		test_drawn_length = 0U;
+	memcpy(test_drawn_text + test_drawn_length, text, length + 1U);
+	test_drawn_length += length;
 }
 
 void
@@ -1396,19 +1401,22 @@ test_drawn(void)
 	test_field(full);
 	test_cursor(100, 4000);
 	test_fill(shell_titlebar.field.preedit, FIELD_PREEDIT_MAX, 'p');
-	shell_titlebar.field.preedit_caret = 500U;
+	ka_compose_range_of(shell_titlebar.field.preedit, strlen(shell_titlebar.field.preedit), 500, 500, &shell_titlebar.field.preedit_range);
 
+	test_drawn_length = 0U;
 	shell_draw_field_text(&test_server, NULL, 0, 20, 1 << 20, ink, 1.0f);
 	test_check(test_drawn_length == KWL_TITLEBAR_TEXT_MAX + FIELD_PREEDIT_MAX, "drawn: the whole text and the preedit");
 	test_check(test_drawn_text[4000] == 'p' && test_drawn_text[4000U + FIELD_PREEDIT_MAX] == 'a', "drawn: the preedit at the cursor");
 
-	/* A preedit wider than the box: the text before it scrolls away, and none after it is shown. */
+	/* A preedit wider than the box: the text before it scrolls away, and of it only the 100 characters that fit 700 pixels are shown. */
+	test_drawn_length = 0U;
 	shell_draw_field_text(&test_server, NULL, 0, 20, 700, ink, 1.0f);
-	test_check(test_drawn_length == FIELD_PREEDIT_MAX && shell_titlebar.field.scroll == 4000U, "drawn: a narrow box with a long preedit");
+	test_check(test_drawn_length == 100U && test_drawn_text[0] == 'p' && test_drawn_text[99] == 'p' && shell_titlebar.field.scroll == 4000U, "drawn: a narrow box with a long preedit");
 
 	/* A short one: a part of the text around the cursor. */
 	test_fill(shell_titlebar.field.preedit, 20U, 'p');
-	shell_titlebar.field.preedit_caret = 10U;
+	ka_compose_range_of(shell_titlebar.field.preedit, strlen(shell_titlebar.field.preedit), 10, 10, &shell_titlebar.field.preedit_range);
+	test_drawn_length = 0U;
 	shell_draw_field_text(&test_server, NULL, 0, 20, 700, ink, 1.0f);
 	test_check(test_drawn_length < 1200U && shell_titlebar.field.scroll <= 4000U, "drawn: a narrow box shows a part");
 }

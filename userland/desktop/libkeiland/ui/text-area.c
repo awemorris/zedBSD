@@ -18,7 +18,8 @@
  * It takes the text an input method or the on-screen keyboard sends
  * (kl_ui_text): a commit goes in place of the selection (its newlines
  * kept), the bytes around the caret are deleted, and the text being
- * composed shows underlined at the caret until it is committed.  The area
+ * composed shows at the caret on a tinted ground, the segment being
+ * converted on a deeper one, until it is committed (artwork/compose.h).  The area
  * scrolls down just enough to keep the caret in sight.
  *
  * KL_VERSION 67 (ws177-p013): as a field, Ctrl+Z and Ctrl+Shift+Z or
@@ -132,7 +133,9 @@ kl_text_area(
 {
 	static struct area_layout layout;
 	const struct kl_theme *theme;
+	const struct ka_compose_colors *colors;
 	const char *preedit;
+	struct ka_compose_range range;
 	struct keiui_input input;
 	struct kl_rect inside;
 	struct kl_rect caret;
@@ -147,8 +150,8 @@ kl_text_area(
 	size_t from;
 	size_t to;
 	size_t caret_line;
-	int32_t preedit_begin;
-	int32_t preedit_end;
+	size_t focus_line;
+	size_t focus_end;
 	int width;
 	int top;
 	int y;
@@ -202,9 +205,8 @@ kl_text_area(
 	holding = area_select_check(ui, id, area);
 
 	/* The text an input method is composing for it; it ends the fingers' selection. */
-	preedit_begin = -1;
-	preedit_end = -1;
-	preedit = keiui_ui_preedit(ui, id, 0U, focused, &preedit_begin, &preedit_end);
+	memset(&range, 0, sizeof(range));
+	preedit = keiui_ui_preedit(ui, id, 0U, focused, &range);
 	if (preedit != NULL) {
 		owned = keiui_ui_select_owned(ui, id, 0U);
 		if (owned)
@@ -215,8 +217,9 @@ kl_text_area(
 	/*
 	 * The text as shown: the one being composed in it at the caret (no
 	 * selection shows meanwhile, since the commit replaces it), and the
-	 * caret's offset in it: at the composed text's cursor, hidden when the
-	 * input method hides that cursor.
+	 * caret's offset in it: at the composed text's cursor or the start of
+	 * the segment being converted, else at its end.  A bar is drawn only
+	 * where the input method has a cursor.
 	 */
 	memcpy(text, area->text, area->length + 1U);
 	start = area->anchor;
@@ -236,16 +239,27 @@ kl_text_area(
 		memcpy(text + area->caret, preedit, preedit_length);
 		start = area->caret;
 		end = area->caret;
-		if (preedit_begin < 0 || (size_t)preedit_begin > preedit_length) {
-			caret_offset += preedit_length;
+		caret_offset += range.begin;
+		if (!range.caret)
 			caret_shown = 0;
-		} else {
-			caret_offset += (size_t)preedit_begin;
-		}
 	}
 
 	/* Lays out the text with preedit composition for measurement. */
 	area_lay_out(&layout, style, text, area->length + preedit_length, width);
+
+	/* A segment being converted is kept in sight: its end's line first, then its start's (the caret's, below), which wins. */
+	if (!holding && preedit != NULL && range.focused) {
+		focus_end = area->caret + range.end;
+		focus_line = area_line_of(&layout, focus_end);
+
+		/* One that ends at a line's start ends on the line before. */
+		if (focus_line > 0U && layout.starts[focus_line] == focus_end)
+			focus_line--;
+		if ((int)focus_line * AREA_LINE + AREA_LINE + 2 * AREA_TOP - area->scroll > rect->height)
+			area->scroll = (int)focus_line * AREA_LINE + AREA_LINE + 2 * AREA_TOP - rect->height;
+		if ((int)focus_line * AREA_LINE < area->scroll)
+			area->scroll = (int)focus_line * AREA_LINE;
+	}
 
 	/* The area scrolls down or up just enough to keep the caret's line inside (a finger dragging a handle scrolls it itself). */
 	caret_line = area_line_of(&layout, caret_offset);
@@ -275,7 +289,8 @@ kl_text_area(
 		(void)kl_text_draw(style->text, style->canvas, rect->x + AREA_SIDE, baseline, placeholder, strlen(placeholder), AREA_TEXT, 0, theme->text_faint);
 	}
 
-	/* Each line in sight: the selection's part of it, its text, and the text being composed underlined. */
+	/* Each line in sight: the selection's part of it, its text, and the text being composed on its ground. */
+	colors = ka_compose_colors_of(ka_compose_light(theme->text));
 	for (line = 0; line < layout.count; line++) {
 		y = top + (int)line * AREA_LINE;
 		if (y + AREA_LINE < rect->y || y > rect->y + rect->height)
@@ -309,16 +324,29 @@ kl_text_area(
 			to = layout.ends[line];
 		if (from >= to)
 			continue;
-		left_x = area_x_of(&layout, style, line, from);
-		right_x = area_x_of(&layout, style, line, to);
-		kl_canvas_line(style->canvas, (float)(rect->x + AREA_SIDE + left_x), (float)baseline + 3.5f, (float)(rect->x + AREA_SIDE + right_x), (float)baseline + 3.5f, 1.0f, theme->text);
+		keiui_compose_draw(style, layout.shown + layout.starts[line], layout.ends[line] - layout.starts[line], rect->x + AREA_SIDE, baseline,
+		    y + 1, AREA_LINE - 2, from - layout.starts[line], to - layout.starts[line], colors->ground, colors->ink, AREA_TEXT);
+
+		/* The segment being converted, on the deeper ground. */
+		if (!range.focused)
+			continue;
+		from = area->caret + range.begin;
+		to = area->caret + range.end;
+		if (from < layout.starts[line])
+			from = layout.starts[line];
+		if (to > layout.ends[line])
+			to = layout.ends[line];
+		if (from >= to)
+			continue;
+		keiui_compose_draw(style, layout.shown + layout.starts[line], layout.ends[line] - layout.starts[line], rect->x + AREA_SIDE, baseline,
+		    y + 1, AREA_LINE - 2, from - layout.starts[line], to - layout.starts[line], colors->focus_ground, colors->focus_ink, AREA_TEXT);
 	}
 
 	/* The caret, while it has the keyboard and the input method does not hide it. */
 	caret_x = area_x_of(&layout, style, caret_line, caret_offset);
 	y = top + (int)caret_line * AREA_LINE;
 	if (caret_shown)
-		kl_canvas_line(style->canvas, (float)(rect->x + AREA_SIDE + caret_x) + 0.75f, (float)y + 2.0f, (float)(rect->x + AREA_SIDE + caret_x) + 0.75f, (float)(y + AREA_LINE) - 2.0f, 1.5f, theme->accent);
+		kl_canvas_line(style->canvas, (float)(rect->x + AREA_SIDE + caret_x) + 0.75f, (float)y + 2.0f, (float)(rect->x + AREA_SIDE + caret_x) + 0.75f, (float)(y + AREA_LINE) - 2.0f, 1.5f, preedit != NULL ? colors->ink : theme->accent);
 	kl_canvas_clip_pop(style->canvas);
 
 	/* With the keyboard it takes an input method's text at its caret (kl_ui_text_wanted). */
