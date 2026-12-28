@@ -6475,8 +6475,10 @@ geometry_paint_replaced(
 {
 	if (box->node == NULL || box->node->type != DOM_ELEMENT || !dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG))
 		return;
-	if (box->image == NULL || box->image->width <= 0 || box->image->height <= 0 || box->style->visibility != 0)
+	if (box->image == NULL || box->image->width <= 0 || box->image->height <= 0 ||
+	    box->style->visibility != 0 || box->style->opacity <= 0.0f) {
 		return;
+	}
 	geometry_paint_picture(paint, box->node, BIND_PAINT_IMAGE, NULL, box->image, x, y,
 	    box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT],
 	    box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM]);
@@ -6600,7 +6602,7 @@ geometry_paint_lines(
 				}
 
 				/* Hidden, or of no colour (and no shadow or outline to show), it paints nothing. */
-				if (piece->style->visibility != 0 || geometry_paint_dimmed(piece, block))
+				if (piece->style->visibility != 0 || piece->style->opacity <= 0.0f || geometry_paint_dimmed(piece, block))
 					continue;
 				if ((fragment->color >> 24) == 0U && piece->style->text_shadow_count == 0 && !(piece->style->text_stroke_width > 0.0f))
 					continue;

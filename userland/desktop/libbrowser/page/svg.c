@@ -1480,6 +1480,7 @@ svg_render(
 	int pixel_height;
 	int row;
 	int column;
+	int has_ink;
 	int error;
 	size_t index;
 	float root_opacity;
@@ -1505,6 +1506,7 @@ svg_render(
 			return error;
 		bitmap->no_ratio = no_size;
 		bitmap->vector = 1;
+		bitmap->blank = 1;
 		bitmap->has_natural = natural_set;
 		bitmap->natural_width = natural_width;
 		bitmap->natural_height = natural_height;
@@ -1651,6 +1653,7 @@ svg_render(
 	bitmap->natural_height = natural_height;
 	bitmap->view_ratio = frame.view_ratio;
 	/* Only the rows and columns drawn on: the others stay as the new bitmap is, transparent. */
+	has_ink = 0;
 	for (row = canvas.top; row < canvas.bottom; row++) {
 		for (column = canvas.left; column < canvas.right; column++) {
 			float *pixel;
@@ -1680,9 +1683,15 @@ svg_render(
 			if (blue > 255U)
 				blue = 255U;
 			alpha_byte = (uint32_t)(alpha * root_opacity * 255.0f + 0.5f);
+			if (alpha_byte != 0U)
+				has_ink = 1;
 			bitmap->pixels[(size_t)row * (size_t)pixel_width + (size_t)column] = (alpha_byte << 24) | (red << 16) | (green << 8) | blue;
 		}
 	}
+
+	/* Marks vector bitmaps where no pixel received non-zero alpha. */
+	if (!has_ink)
+		bitmap->blank = 1;
 
 	/* Succeeded: the bitmap has the picture. */
 	free(canvas.pixels);
@@ -12598,9 +12607,11 @@ page_svg_mask(
 	float across;
 	float down;
 	float alpha;
+	uint32_t alpha_byte;
 	size_t count;
 	size_t index;
 	int boxed;
+	int has_ink;
 	int error;
 
 	/* An area or a box of no size has nothing to draw. */
@@ -12697,14 +12708,20 @@ page_svg_mask(
 		error = img_bitmap_create(bitmap, width, height);
 	if (error == 0) {
 		count = (size_t)width * (size_t)height;
+		has_ink = 0;
 		for (index = 0; index < count; index++) {
 			alpha = canvas.pixels[index * 4U + 3U];
 			if (alpha < 0.0f)
 				alpha = 0.0f;
 			if (alpha > 1.0f)
 				alpha = 1.0f;
-			bitmap->pixels[index] = ((uint32_t)(alpha * 255.0f + 0.5f) << 24) | 0x00ffffffU;
+			alpha_byte = (uint32_t)(alpha * 255.0f + 0.5f);
+			if (alpha_byte != 0U)
+				has_ink = 1;
+			bitmap->pixels[index] = (alpha_byte << 24) | 0x00ffffffU;
 		}
+		if (!has_ink)
+			bitmap->blank = 1;
 	}
 
 	/* The viewport, the canvas, the tiles and the layers kept for the next one go. */

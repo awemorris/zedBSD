@@ -3312,6 +3312,7 @@ media_follow(
 			error = img_bitmap_create(&media->bitmap, media->status.width, media->status.height);
 			if (error == 0) {
 				media->bitmap.layer = media->layer_id;
+				media->bitmap.blank = 1;
 				media_sized_layout(media);
 				resized = 1;
 			}
@@ -3389,6 +3390,7 @@ media_sound_box(
 
 	/* Its size is not a picture's: a width alone does not give it a height. */
 	media->bitmap.no_ratio = 1;
+	media->bitmap.blank = 1;
 	media_sized_layout(media);
 
 	/* Succeeded: the box is there. */
@@ -3431,6 +3433,8 @@ media_size_follow(
 	if (img_bitmap_create(&made, width, height) != 0)
 		return 0;
 	made.layer = media->layer_id;
+	if (media->pictures == 0U)
+		made.blank = 1;
 	img_bitmap_release(&media->bitmap);
 	media->bitmap = made;
 	media_spares_release(media);
@@ -3487,6 +3491,10 @@ static int
 media_picture_done(
 	struct page_media *media)
 {
+	/* Clears the unrendered marker once a video frame has been drawn into the bitmap. */
+	if (media->pictures != 0U)
+		media->bitmap.blank = 0;
+
 	/* The new serial. */
 	img_bitmap_renew(&media->bitmap);
 
