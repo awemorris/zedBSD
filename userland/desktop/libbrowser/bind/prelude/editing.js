@@ -221,19 +221,20 @@
     // Where a caret at a boundary is edited: at the end of the text before it, when there is one, else at the start of the one
     // after, or in the block beside it.
     function canonical(host, node, offset) {
-      var near;
+      var near, before;
       // White space that is not drawn (the indentation of the markup) holds no caret: the boundary there does.
       if (isText(node) && !drawn(node) && !REGEXP_TEST(KEPT, style(PARENT(node)).whiteSpace)) {
         offset = index(node) + (offset > 0 ? 1 : 0);
         node = PARENT(node);
       }
       if (isText(node) && offset > 0) return [node, offset];
-      near = adjacent(host, node, offset, false);
-      if (near && isText(near)) return [near, length(near)];
+      before = adjacent(host, node, offset, false);
+      if (before && isText(before)) return [before, length(before)];
       if (!isText(node)) {
         near = adjacent(host, node, offset, true);
         if (near && isText(near)) return [near, 0];
-        if (!near) return intoBlock(host, node, offset);
+        // The caret after a picture or a field stays there, not in the block after it.
+        if (!near && (!before || isBreak(before))) return intoBlock(host, node, offset);
       }
       return [node, offset];
     }
@@ -722,6 +723,8 @@
       if (!at) return null;
       rebalance(host, at[0], at[1], at[1]);
       at = holdLine(host, at[0], at[1]);
+      // A line among the blocks of its own block, emptied, keeps its place.
+      if (point && nothing(host, at[0], at[1], false) && nothing(host, at[0], at[1], true)) put(at[0], CREATE_ELEMENT(OWNER(host), 'br'), childAt(at[0], at[1]));
       return canonical(host, at[0], at[1]);
     }
     // Removes <style> elements from a detached parsed fragment so inserted markup cannot inject style rules.
