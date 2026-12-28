@@ -26,16 +26,22 @@
 
 #include "ja.h"
 
+#include <keiland/keiland_thread.h>
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 /* How many candidates one page of the candidate window shows. */
-#define ENGINE_PAGE_SIZE	9U
+#define ENGINE_PAGE_SIZE		9U
 
 /* How many times the next candidate is asked for before the window opens. */
-#define ENGINE_PRESSES_WINDOW	1U
+#define ENGINE_PRESSES_WINDOW		1U
+
+/* How many candidates conversion asks of the table for one segment, and for one segment of a multi-segment keyboard reading. */
+#define ENGINE_CANDIDATES_LIMIT		12U
+#define ENGINE_KEYBOARD_MULTI_LIMIT	1U
 
 /*
  * How many conversions of the whole reading come before the predictions in
@@ -77,6 +83,7 @@ static void engine_learn(struct ime_engine *engine, const char *reading, const c
 static size_t engine_convert_reading(struct ja_core *core, const char *reading, struct ja_prediction *out, size_t max);
 static size_t engine_convert_units(struct ja_core *core, const char *reading, struct ja_unit *units, struct ja_text *text, struct ja_segment *segment, struct ja_prediction *out, size_t max);
 static void engine_word_add(struct ja_prediction *list, size_t *count, size_t max, const char *text, const char *reading);
+static void engine_touch_model(void *argument);
 
 /*
  * The Japanese engine's functions, as the Wayland side calls them.
@@ -126,6 +133,48 @@ ja_engine_create(
 	engine->ops = &engine_ops;
 	engine->state = core;
 	return 0;
+}
+
+/*
+ * Reports the error from opening the optional table of words or its
+ * conversion state (0 when no table was configured or it opened cleanly).
+ */
+int
+ja_engine_model_error(
+	const struct ime_engine *engine)
+{
+	const struct ja_core *core;
+
+	/* Without an engine there is no model error to report. */
+	if (engine == NULL || engine->state == NULL)
+		return 0;
+
+	/* Reports the failure noted when opening the table of words. */
+	core = engine->state;
+	if (core->model_error != 0)
+		return core->model_error;
+
+	/* Succeeded: no error occurred when opening the table of words. */
+	return 0;
+}
+
+/*
+ * Starts touching the open table's pages on a background thread so that the
+ * first conversion need not wait for the file.
+ */
+void
+ja_engine_touch_model(
+	struct ime_engine *engine)
+{
+	struct ja_core *core;
+
+	/* Without an engine there is no table to touch. */
+	if (engine == NULL || engine->state == NULL)
+		return;
+
+	/* Delegates to the core's model-touching thread helper. */
+	core = engine->state;
+	ja_core_touch_model(core);
 }
 
 /*
@@ -204,10 +253,49 @@ ja_core_open(
 		core->lexicon.dict_count++;
 	}
 
+	/* Opens the optional table of words and its conversion state; any failure falls back to the dictionaries. */
+	if (config->model != NULL) {
+		error = ja_model_open(&core->model, config->model);
+		core->model_error = error;
+		if (error == 0) {
+			error = ja_convert_open(&core->convert, &core->model);
+			core->model_error = error;
+			if (error != 0)
+				ja_model_close(&core->model);
+		}
+	}
+
 	/* Succeeded: the engine rests with nothing composed, and learns. */
 	ja_romaji_reset(&core->romaji);
 	core->learning = true;
 	return 0;
+}
+
+/*
+ * Starts a thread that touches every page of the open table once, so that
+ * the first conversion does not wait for the file.  Without an open table,
+ * or when the thread cannot be started, it does nothing.
+ */
+void
+ja_core_touch_model(
+	struct ja_core *core)
+{
+	struct kl_thread_options options;
+	int error;
+
+	/* Nothing to touch without an open table, or if a thread was already started. */
+	if (core->convert == NULL || core->touch_thread != NULL)
+		return;
+
+	/* Starts the low-priority thread to fault in the table's pages once. */
+	memset(&options, 0, sizeof(options));
+	options.name = "ime-model";
+	options.run = engine_touch_model;
+	options.argument = &core->model;
+	options.priority = KL_THREAD_PRIORITY_LOW;
+	error = kl_thread_start(&options, &core->touch_thread);
+	if (error != 0)
+		core->touch_thread = NULL;
 }
 
 /*
@@ -226,7 +314,15 @@ ja_core_close(
 	if (core->user_unsaved)
 		(void)ja_user_save_later(&core->user);
 
-	/* The predictions' indexes, the dictionaries, then the segments. */
+	/* Waits for the page-touching thread before closing the table it reads. */
+	if (core->touch_thread != NULL) {
+		(void)kl_thread_join(core->touch_thread);
+		core->touch_thread = NULL;
+	}
+
+	/* Closes the conversion state before the table it points into, then the dictionaries and segments. */
+	ja_convert_free(core->convert);
+	ja_model_close(&core->model);
 	ja_predict_index_free(&core->indexes[0]);
 	ja_predict_index_free(&core->indexes[1]);
 	ja_user_free(&core->user);
@@ -515,6 +611,7 @@ ja_core_clear(
 	core->literal_latch = false;
 	core->typed = false;
 	core->restored = false;
+	memset(&core->left, 0, sizeof(core->left));
 	ja_romaji_reset(&core->romaji);
 }
 
@@ -823,6 +920,8 @@ ja_core_commit_focus(
 	struct ime_output *out)
 {
 	struct ja_undo_record *record;
+	struct ja_left left;
+	char left_buffer[IME_CANDIDATE_MAX];
 	size_t count;
 	size_t units;
 	size_t start;
@@ -843,6 +942,15 @@ ja_core_commit_focus(
 	if (count >= core->segment_count) {
 		ja_core_clear(core);
 	} else {
+		/* Keeps the last committed segment's word left of the first remaining segment. */
+		ja_convert_left(core, count, &left, left_buffer);
+		if (left.surface != NULL) {
+			ja_engine_set_left(core, left.lexeme, left.surface, strlen(left.surface));
+		} else {
+			ja_engine_set_left(core, 0U, NULL, 0U);
+		}
+
+		/* Moves the remaining segments to the front. */
 		ja_engine_drop_front(core, count, units);
 	}
 
@@ -1219,9 +1327,39 @@ ja_engine_remove_unit(
 	memmove(core->units + at, core->units + at + 1U, (core->unit_count - at - 1U) * sizeof(core->units[0]));
 	core->unit_count--;
 
-	/* An empty composition types kana again. */
-	if (core->unit_count == 0U)
+	/* An empty composition types kana again and drops the word left of it. */
+	if (core->unit_count == 0U) {
 		core->literal_latch = false;
+		memset(&core->left, 0, sizeof(core->left));
+	}
+}
+
+/*
+ * Records the word left of the first segment after a partial or single-character
+ * commit, or clears it to the start of a sentence when no usable writing fits.
+ */
+void
+ja_engine_set_left(
+	struct ja_core *core,
+	uint32_t lexeme,
+	const char *surface,
+	size_t length)
+{
+	/* Clears any prior word so a rejected writing leaves the start of a sentence. */
+	memset(&core->left, 0, sizeof(core->left));
+
+	/* Falls back to the start of a sentence for a boundary, empty text, or text too long to hold. */
+	if (lexeme == 0U ||
+	    surface == NULL ||
+	    length == 0U ||
+	    length >= sizeof(core->left.surface))
+		return;
+
+	/* Keeps the word's number and writing for subsequent conversions. */
+	core->left.present = true;
+	core->left.lexeme = lexeme;
+	memcpy(core->left.surface, surface, length);
+	core->left.surface[length] = '\0';
 }
 
 /*
@@ -1236,6 +1374,8 @@ ja_engine_fill_segment(
 	size_t end)
 {
 	struct ja_segment *segment;
+	struct ja_left left;
+	char left_buffer[IME_CANDIDATE_MAX];
 	char written[IME_CANDIDATE_MAX];
 	size_t length;
 	size_t i;
@@ -1249,7 +1389,8 @@ ja_engine_fill_segment(
 	segment->form = JA_FORM_NONE;
 	segment->form_count = 0;
 	segment->unchosen = false;
-	ja_segment_candidates(&core->lexicon, text, segment);
+	ja_convert_left(core, index, &left, left_buffer);
+	ja_convert_candidates(core, text, JA_SPAN_DICTIONARY, &left, UINT32_MAX, ENGINE_CANDIDATES_LIMIT, segment);
 
 	/* Writes the span with its full-width marks in half width. */
 	length = 0;
@@ -1357,6 +1498,8 @@ engine_split_from(
 	size_t start)
 {
 	struct ja_span spans[JA_UNITS_MAX];
+	struct ja_left left;
+	char left_buffer[IME_CANDIDATE_MAX];
 	size_t count;
 	size_t i;
 
@@ -1365,7 +1508,8 @@ engine_split_from(
 		return first;
 
 	/* Splits the rest and makes each span a segment. */
-	count = ja_segment_split(&core->lexicon, text, start, spans, JA_UNITS_MAX - first);
+	ja_convert_left(core, first, &left, left_buffer);
+	count = ja_convert_split(core, text, start, &left, spans, JA_UNITS_MAX - first);
 	for (i = 0; i < count; i++)
 		ja_engine_fill_segment(core, text, first + i, spans[i].start, spans[i].end);
 
@@ -1710,7 +1854,7 @@ engine_convert_units(
 
 	/* Split as the conversion splits it. */
 	ja_text_build(text, units, unit_count);
-	span_count = ja_segment_split(&core->lexicon, text, 0, spans, JA_UNITS_MAX);
+	span_count = ja_convert_split(core, text, 0, NULL, spans, JA_UNITS_MAX);
 	if (span_count == 0U)
 		return 0;
 
@@ -1719,7 +1863,7 @@ engine_convert_units(
 	if (span_count == 1U) {
 		segment->start = spans[0].start;
 		segment->end = spans[0].end;
-		ja_segment_candidates(&core->lexicon, text, segment);
+		ja_convert_candidates(core, text, (enum ja_span_source)spans[0].source, NULL, 0U, ENGINE_CANDIDATES_LIMIT, segment);
 		for (i = 0; i < segment->candidate_count && count < max; i++) {
 			order = strcmp(segment->candidates[i], reading);
 			if (order == 0)
@@ -1736,7 +1880,7 @@ engine_convert_units(
 	for (i = 0; i < span_count; i++) {
 		segment->start = spans[i].start;
 		segment->end = spans[i].end;
-		ja_segment_candidates(&core->lexicon, text, segment);
+		ja_convert_candidates(core, text, (enum ja_span_source)spans[i].source, NULL, 0U, ENGINE_KEYBOARD_MULTI_LIMIT, segment);
 		first = text->bytes + text->offsets[segment->start];
 		word = text->offsets[segment->end] - text->offsets[segment->start];
 		if (segment->candidate_count != 0U) {
@@ -1826,4 +1970,18 @@ engine_learn(
 	error = ja_user_learn(&core->user, reading, strlen(reading), word, NULL);
 	if (error == 0)
 		core->user_unsaved = true;
+}
+
+/*
+ * Reads one byte of every page of the open table once, on a thread of its own.
+ */
+static void
+engine_touch_model(
+	void *argument)
+{
+	const struct ja_model *model;
+
+	/* Faults in the table's pages without holding up key handling. */
+	model = argument;
+	ja_model_touch(model);
 }

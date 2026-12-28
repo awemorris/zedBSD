@@ -105,6 +105,7 @@ ja_undo_begin(
 		core->undo.count--;
 
 	memset(record, 0, sizeof(*record));
+	record->left = core->left;
 	memcpy(record->units, core->units, unit_count * sizeof(core->units[0]));
 	record->unit_count = unit_count;
 	record->segment_count = segment_count;
@@ -323,6 +324,9 @@ ja_core_undo(
 
 	/* What the commit taught goes first, so that the candidates come as before it. */
 	undo_unlearn(core, record);
+
+	/* Restores the word before the first segment before rebuilding any segments. */
+	core->left = record->left;
 
 	/*
 	 * A composition committed as it is goes back to being composed, in

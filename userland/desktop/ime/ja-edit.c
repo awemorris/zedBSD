@@ -58,13 +58,16 @@ ja_core_commit_char(
 	struct ime_output *out)
 {
 	struct ja_undo_record *record;
+	char committed[IME_CANDIDATE_MAX];
 	char bytes[8];
+	size_t committed_length;
 	size_t used;
 	size_t count;
 	size_t start;
 	size_t i;
 	bool mark;
 	bool complete;
+	bool overflow;
 	int error;
 
 	/* A conversion takes it from the segment in focus. */
@@ -91,13 +94,32 @@ ja_core_commit_char(
 	start = out->commit_length;
 	record = ja_undo_begin(core, 0, count);
 	complete = true;
+	committed_length = 0;
+	overflow = false;
 	for (i = 0; i < count; i++) {
 		used = ja_utf8_encode(core->units[0].code, bytes);
+
+		/* Keeps the committed character's UTF-8 bytes when they fit the left-word buffer. */
+		if (committed_length + used < sizeof(committed)) {
+			memcpy(committed + committed_length, bytes, used);
+			committed_length += used;
+		} else {
+			overflow = true;
+		}
+
+		/* Appends the character to the commit output and removes it from the composition. */
 		error = ime_output_append_commit(out, bytes, used);
 		if (error != 0)
 			complete = false;
 
 		ja_engine_remove_unit(core, 0);
+	}
+
+	/* Keeps the committed character as the word before what remains, or clears it when nothing remains. */
+	if (core->unit_count != 0U && !overflow) {
+		ja_engine_set_left(core, JA_MODEL_WORD_UNKNOWN, committed, committed_length);
+	} else {
+		ja_engine_set_left(core, 0U, NULL, 0U);
 	}
 
 	/* The cursor stays where it was among the rest. */
@@ -178,11 +200,13 @@ ja_core_commit_edge(
 		}
 	}
 
-	/* Commits it alone, and drops the segment. */
+	/* Commits the edge character alone. */
 	error = ime_output_append_commit(out, shown + at, used);
 	if (error != 0)
 		complete = false;
 
+	/* Keeps the committed character as an unknown word before any remaining segments, then drops the segment. */
+	ja_engine_set_left(core, JA_MODEL_WORD_UNKNOWN, shown + at, used);
 	ja_core_delete_focus(core);
 	ja_undo_end(core, record, out, start, 0, complete);
 }
@@ -322,6 +346,9 @@ edit_take_first(
 		error = ime_output_append_commit(out, shown, first);
 		if (error != 0)
 			complete = false;
+
+		/* Keeps the committed character as an unknown word before what remains. */
+		ja_engine_set_left(core, JA_MODEL_WORD_UNKNOWN, shown, first);
 	}
 
 	/* What the segment in focus and those after it hold, for what of the former is left. */
