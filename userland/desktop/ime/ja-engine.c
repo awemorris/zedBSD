@@ -74,6 +74,7 @@ static uint32_t engine_span_right(const struct ja_span *spans, size_t count, siz
 static void engine_fill_segment(struct ja_core *core, const struct ja_text *text, size_t index, size_t start, size_t end, enum ja_span_source source, uint32_t right);
 static size_t engine_split_from(struct ja_core *core, const struct ja_text *text, size_t first, size_t start);
 static bool engine_after_digit(const struct ja_core *core);
+static void engine_forget_secret(struct ja_core *core);
 static void engine_key(struct ime_engine *engine, const struct ime_key *key, struct ime_output *out);
 static void engine_reset(struct ime_engine *engine, bool commit, struct ime_output *out);
 static void engine_surrounding(struct ime_engine *engine, const char *text, uint32_t cursor, uint32_t anchor);
@@ -270,6 +271,7 @@ ja_core_open(
 	/* Succeeded: the engine rests with nothing composed, and learns. */
 	ja_romaji_reset(&core->romaji);
 	core->learning = true;
+	core->field_learning = true;
 	return 0;
 }
 
@@ -319,9 +321,9 @@ ja_core_close(
 		core->touch_thread = NULL;
 	}
 
-	/* Wipes secret-field scratch before freeing the conversion state. */
+	/* Wipes a secret field's characters before freeing what holds them. */
 	if (!core->learning)
-		ja_convert_clear_scratch(core->convert);
+		engine_forget_secret(core);
 
 	/* Closes the conversion state before the table it points into, then the dictionaries and segments. */
 	ja_convert_free(core->convert);
@@ -372,6 +374,12 @@ ja_core_type(
 	const char *number;
 	bool digit;
 	bool appended;
+	bool composing;
+
+	/* A composition started after a secret one is learned as its field allows. */
+	composing = ja_core_composing(core);
+	if (core->learning != core->field_learning && !composing)
+		engine_forget_secret(core);
 
 	/* A commit made before this one can no longer be taken back while converting. */
 	core->typed = true;
@@ -438,6 +446,12 @@ ja_core_type_literal(
 {
 	struct ja_romaji_result result;
 	bool appended;
+	bool composing;
+
+	/* A composition started after a secret one is learned as its field allows. */
+	composing = ja_core_composing(core);
+	if (core->learning != core->field_learning && !composing)
+		engine_forget_secret(core);
 
 	/* As ja_core_type, a character typed keeps a commit from being taken back while converting. */
 	core->typed = true;
@@ -617,9 +631,9 @@ ja_core_clear(
 	memset(&core->left, 0, sizeof(core->left));
 	ja_romaji_reset(&core->romaji);
 
-	/* Drops conversion scratch in a secret field without adding memset overhead to normal fields. */
+	/* Wipes what a secret field's characters left, and learns again as the field allows. */
 	if (!core->learning)
-		ja_convert_clear_scratch(core->convert);
+		engine_forget_secret(core);
 }
 
 /*
@@ -1135,6 +1149,9 @@ engine_output_conversion(
 /*
  * Turns learning the user's choices on or off (off in a field whose text
  * is secret).
+ *
+ * Characters composed while it was off are still not learned after it is
+ * turned on: learning starts again with the next composition.
  */
 void
 ja_core_set_learning(
@@ -1142,6 +1159,19 @@ ja_core_set_learning(
 	bool learning)
 {
 	bool was_learning;
+	bool composing;
+
+	/* A composition made in secret stays so to its end, whatever its field becomes. */
+	core->field_learning = learning;
+	composing = ja_core_composing(core);
+	if (learning && !core->learning && composing) {
+		ja_convert_clear_scratch(core->convert);
+		return;
+	}
+
+	/* What an emptied secret composition left goes before learning starts again. */
+	if (!core->learning && !composing)
+		engine_forget_secret(core);
 
 	/* Read by each commit; clears conversion scratch on entering, staying in, or leaving a secret field. */
 	was_learning = core->learning;
@@ -1706,7 +1736,16 @@ engine_surrounding(
 	uint32_t cursor,
 	uint32_t anchor)
 {
-	ja_undo_surrounding(engine->state, text, cursor, anchor);
+	struct ja_core *core;
+	bool composing;
+
+	/* Once a secret composition is gone, the text is kept as the field allows. */
+	core = engine->state;
+	composing = ja_core_composing(core);
+	if (core->learning != core->field_learning && !composing)
+		engine_forget_secret(core);
+
+	ja_undo_surrounding(core, text, cursor, anchor);
 }
 
 /*
@@ -2068,6 +2107,7 @@ engine_learn(
 	const char *word)
 {
 	struct ja_core *core;
+	bool composing;
 	int error;
 
 	/* Without a user dictionary nothing is learned. */
@@ -2075,10 +2115,35 @@ engine_learn(
 	if (core->lexicon.user == NULL)
 		return;
 
+	/* Nor in a secret field, nor while characters typed in one are composed. */
+	composing = ja_core_composing(core);
+	if (core->learning != core->field_learning && !composing)
+		engine_forget_secret(core);
+	if (!core->learning)
+		return;
+
 	/* The choice first for its reading. */
 	error = ja_user_learn(&core->user, reading, strlen(reading), word, NULL);
 	if (error == 0)
 		core->user_unsaved = true;
+}
+
+/*
+ * Wipes what is left in memory of characters composed in secret, once none
+ * is composed any more, and learns again if the field allows it.
+ */
+static void
+engine_forget_secret(
+	struct ja_core *core)
+{
+	/* The characters, the segments made from them, and the word kept from the last commit. */
+	memset(core->units, 0, sizeof(core->units));
+	memset(core->segments, 0, JA_UNITS_MAX * sizeof(core->segments[0]));
+	memset(&core->left, 0, sizeof(core->left));
+	ja_convert_clear_scratch(core->convert);
+
+	/* The next composition is learned unless the field is secret. */
+	core->learning = core->field_learning;
 }
 
 /*
