@@ -1335,6 +1335,16 @@ struct page {
 	void *focus_claim_context;
 	uint32_t focus_generation;
 	uint32_t painted_focus;
+	/*
+	 * The input method's session (page_compose_session): the count it reports,
+	 * and what it was last made of: the document that had the focus (only
+	 * compared with, never followed) and the counts of the page's document
+	 * and of that one.
+	 */
+	const struct dom_document *compose_document;
+	uint32_t compose_page_count;
+	uint32_t compose_document_count;
+	uint32_t compose_changes;
 	/* The media (media.c): struct page_media *, the pictures that came, and their count when painted. */
 	struct wb_vector media;
 	/* When a media of the page was last heard (microseconds, monotonic), 0 before any was. */
