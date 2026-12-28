@@ -31,6 +31,7 @@ static void implementation_trace(struct vm_visitor *visitor, struct vm_cell *cel
 static int implementation_document(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int implementation_html_document(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int implementation_doctype(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int implementation_has_feature(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int implementation_parse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int implementation_xml_error(struct vm_heap *heap, struct xml_document *partial, const struct xml_error *failure, enum dom_document_content content, struct dom_document **document);
 static int implementation_script_has_source(struct dom_element *script);
@@ -45,6 +46,7 @@ static const struct bind_operation implementation_operations[] = {
     {"createDocument", 2, implementation_document},
     {"createHTMLDocument", 0, implementation_html_document},
     {"createDocumentType", 3, implementation_doctype},
+    {"hasFeature", 0, implementation_has_feature},
     {NULL, 0, NULL}};
 
 /* The interface object has no public constructor and cannot impersonate a Node. */
@@ -403,6 +405,7 @@ implementation_document(
 	roots[1] = &document->node.cell;
 	document->binding_prototypes = state->prototypes;
 	document->attribute_changed = bind_environment_attribute_mutation;
+	document->style_admitted = state->document->style_admitted;
 	document->slot_changed = bind_mutation_slot_changed;
 	document->context = state->document->context;
 	dom_document_hooks_follow(document);
@@ -547,6 +550,7 @@ implementation_html_document(
 	roots[1] = &document->node.cell;
 	document->binding_prototypes = state->prototypes;
 	document->attribute_changed = bind_environment_attribute_mutation;
+	document->style_admitted = state->document->style_admitted;
 	document->slot_changed = bind_mutation_slot_changed;
 	document->context = state->document->context;
 	dom_document_hooks_follow(document);
@@ -609,6 +613,31 @@ cleanup:
 		vm_heap_remove_root(realm->heap, &roots[registered]);
 	}
 	return status;
+}
+
+/* Answers hasFeature, which the DOM keeps for old pages: true whatever is asked, and the arguments are not read. */
+static int
+implementation_has_feature(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct implementation_state *state;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an implementation answers. */
+	status = implementation_this(realm, this_value, &state);
+	if (status != 0)
+		return status;
+
+	/* Succeeded. */
+	*result = VM_VALUE_TRUE;
+	return 0;
 }
 
 /* Creates a branded DocumentType with once-only ordered DOMString conversions. */
@@ -980,9 +1009,15 @@ implementation_parse(
 	/* Prototypes and context follow the page's; the view stays NULL, so scripting is off and defaultView is null. */
 	document->binding_prototypes = state->prototypes;
 	document->attribute_changed = bind_environment_attribute_mutation;
+	document->style_admitted = owner->style_admitted;
 	document->slot_changed = bind_mutation_slot_changed;
 	document->context = owner->context;
 	dom_document_hooks_follow(document);
+
+	/* The parse was done before the document was under the page's policy, so its style attributes are asked now. */
+	status = bind_csp_styles_made(&document->node);
+	if (status != 0)
+		goto cleanup;
 	document->resource_mime = mime != NULL ? mime : type;
 
 	/* The encoding the text was decoded from, when it is told; any other value is ignored. */

@@ -78,14 +78,17 @@
 
 /*
  * The markup of the document made around a picture or a media, before the title's text, after it, and around the
- * element: it stands in the middle of the window, made no larger than it, on a dark ground.  Its style is inline: were
- * style-src to govern inline styles here, this markup (as a text document's <pre style>) would be left out of it.
+ * element: it stands in the middle of the window, made no larger than it, on a dark ground (a frame's picture is at the
+ * frame's corner in its own size, on what is behind the frame).  Its style is inline, and being the browser's own markup
+ * it is not asked of the page's style-src (as a text document's <pre style> is not).
  */
 static const char page_media_head[] = "<head><meta name=\"viewport\" content=\"width=device-width\"><title>";
 static const char page_media_body[] = "</title></head><body style=\"margin:0;height:100vh;background:#0e0e0e;color:#ccc;"
     "display:grid;place-content:center;justify-items:center\">";
+static const char page_media_frame_body[] = "</title></head><body style=\"margin:0px;height:100%\">";
 static const char page_media_image_open[] = "<img src=\"";
 static const char page_media_image_close[] = "\" style=\"max-width:100vw;max-height:100vh\">";
+static const char page_media_frame_image_close[] = "\" style=\"display:block\">";
 static const char page_media_video_open[] = "<video controls autoplay src=\"";
 static const char page_media_video_close[] = "\" style=\"max-width:100vw;max-height:100vh\"></video>"
     "<p hidden>This file cannot be played: ";
@@ -109,6 +112,12 @@ static int page_pdf_found;
 /* The most bytes the values the engine keeps may take in an engine kept across changes, and the most styles it may keep, before it is made again. */
 #define PAGE_STYLE_ARENA_MAX	(32ULL * 1024ULL * 1024ULL)
 #define PAGE_STYLE_KEPT_MAX	100000ULL
+
+/* The pass (transition_box_pass) of an element no layout has shown whose style came from display: none since the last one. */
+#define PAGE_TRANSITION_CAME	UINT32_MAX
+
+/* The engines kept between two layouts for what the styles changed from. */
+#define PAGE_STYLE_RETIRED_MAX	3
 
 /* The slack of the tree of a frame's document (layout_build_reusing's): smaller than the page's own, as every frame the page keeps has its tree. */
 #define PAGE_FRAME_REUSE_SLACK	((size_t)4 << 20)
@@ -340,15 +349,16 @@ static int page_family_drawn(const void *family);
 static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void page_change_removed(void *context, struct dom_node *node);
 static struct bind_motions *page_child_motions_make(struct page *page, struct bind_window *window);
-static void page_child_motions_clock(struct page *page, struct bind_motions *state);
 static void page_child_motion_scope(struct bind_motions *state, struct css_engine *engine, const struct layout_tree *layout, int *none, struct page_motion_scope *scope);
 static void page_child_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
+static int page_motion_unseen(struct css_engine *css, const struct dom_element *element, uint32_t pass);
 static int page_child_motion_was_shown(void *context, const struct dom_element *element);
 static int page_motion_none_shown(void *context, const struct dom_element *element);
 static void page_transitions_drop_tree(struct dom_node *root, unsigned depth, uint32_t unloaded);
 static int page_control_validity(void *context, struct dom_element *element);
 static const char *page_styles_refusal(const struct page *page);
 static void page_styles_settle(struct page *page);
+static void page_styles_retired_release(struct page *page);
 static int page_engine_fresh(struct page *page, struct css_engine **made);
 static void page_style_changed(void *context, struct dom_element *element);
 static void page_style_painted(void *context, struct dom_element *element);
@@ -419,7 +429,6 @@ static int page_parse_html(struct page *page, const unsigned char *bytes, size_t
 static int page_parse_media(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_media_url(const struct page *page, struct wb_buffer *url);
 static int page_media_name(const char *url, struct wb_buffer *name);
-static int page_media_markup(const char *url, const struct page_document_choice *choice, int player, int shown, int width, int height, struct wb_buffer *markup);
 static int page_markup_escape(struct wb_buffer *markup, const unsigned char *text, size_t length);
 static int page_given_keep(struct page *page, const char *location, const unsigned char *bytes, size_t length);
 static int page_parse_start(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *pieces);
@@ -956,7 +965,7 @@ page_destroy(
 		page->document->control_validity = NULL;
 	}
 	css_engine_destroy(page->css);
-	css_engine_destroy(page->retired_css);
+	page_styles_retired_release(page);
 	css_engine_destroy(page->query_css);
 	css_motions_destroy(page->motions);
 	page_box_index_release(page);
@@ -1105,6 +1114,9 @@ page_load_pdf(
 	error = page_note_location(page, location);
 	if (error != 0)
 		return error;
+
+	/* The viewer's styles are the browser's own, so no policy is asked about them. */
+	page->document->style_admitted = NULL;
 	error = pdf_view_attach(page->window, page->document, body, location, &page->pdfs, page, page_pdf_wake, page);
 	page->origin = *bind_window_origin(page->window);
 	if (error != 0)
@@ -1394,6 +1406,7 @@ page_parse_media(
 	int local;
 	int player;
 	int keep;
+	int framed;
 	int pieces;
 	int error;
 
@@ -1424,13 +1437,18 @@ page_parse_media(
 	if (player && !local)
 		keep = 1;
 
+	/* A picture is laid out otherwise in a frame, whose page has the documents around it above. */
+	framed = 0;
+	if (!media && page->embedder_origins.length != 0)
+		framed = 1;
+
 	/* The markup around the URL the document is at. */
 	wb_buffer_init(&url);
 	wb_buffer_init(&location);
 	wb_buffer_init(&markup);
 	error = page_media_url(page, &url);
 	if (error == 0)
-		error = page_media_markup(wb_buffer_string(&url), choice, player, shown, width, height, &markup);
+		error = page_media_markup(wb_buffer_string(&url), choice, framed, player, shown, width, height, &markup);
 
 	/* The location the element will ask for, resolved as it resolves its source, and the bytes it is to have, before the parser reaches it. */
 	if (error == 0)
@@ -1441,9 +1459,10 @@ page_parse_media(
 	wb_buffer_release(&url);
 	wb_buffer_release(&location);
 
-	/* Reads the markup, as HTML in UTF-8. */
+	/* Reads the markup, as HTML in UTF-8, whose inline styles the page's policy is not asked about. */
 	if (error == 0) {
 		page_document_choose(declared, sizeof(declared) - 1U, 0, markup.data, markup.length, &markup_choice);
+		markup_choice.own_markup = 1;
 		error = page_parse_start(page, markup.data, markup.length, &markup_choice, &pieces);
 	}
 	if (error == 0)
@@ -1532,13 +1551,14 @@ page_media_name(
 }
 
 /*
- * Writes the markup of the document made around a picture or a media.  The URL, the name and the type are the only text
- * from outside that goes into it, and each is escaped.
+ * Writes the markup of the document made around a picture or a media; framed tells a frame's picture.  The URL, the name
+ * and the type are the only text from outside that goes into it, and each is escaped.
  */
-static int
+int
 page_media_markup(
 	const char *url,
 	const struct page_document_choice *choice,
+	int framed,
 	int player,
 	int shown,
 	int width,
@@ -1547,8 +1567,18 @@ page_media_markup(
 {
 	struct wb_buffer name;
 	char size[64];
+	const char *body;
+	const char *close;
 	const char *space;
 	int error;
+
+	/* How the element stands in the window, or in the frame. */
+	body = page_media_body;
+	close = page_media_image_close;
+	if (framed) {
+		body = page_media_frame_body;
+		close = page_media_frame_image_close;
+	}
 
 	/* The name the title and the message give. */
 	wb_buffer_init(&name);
@@ -1567,7 +1597,7 @@ page_media_markup(
 		error = wb_buffer_append_string(markup, size);
 	}
 	if (error == 0)
-		error = wb_buffer_append_string(markup, page_media_body);
+		error = wb_buffer_append_string(markup, body);
 
 	/* The element, or without one the start of the line that says so. */
 	if (error == 0 && player) {
@@ -1581,7 +1611,7 @@ page_media_markup(
 		if (error == 0)
 			error = page_markup_escape(markup, (const unsigned char *)url, strlen(url));
 		if (error == 0)
-			error = wb_buffer_append_string(markup, page_media_image_close);
+			error = wb_buffer_append_string(markup, close);
 	} else if (error == 0 && choice->kind == PAGE_DOCUMENT_MEDIA) {
 		error = wb_buffer_append_string(markup, "<p>This file cannot be played: ");
 	} else if (error == 0) {
@@ -1735,6 +1765,10 @@ page_parse_start(
 	html_parser_set_image_hook(parser, page_image_parsed, page);
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, page->window);
 	page->parser = parser;
+
+	/* The markup the browser made around a picture or a media keeps its own style. */
+	if (choice->own_markup)
+		html_parser_set_own_markup(parser);
 
 	/* No tag is read in a response that is not markup. */
 	error = page_parse_text(page, choice);
@@ -2586,7 +2620,13 @@ page_xml_scripts_run(
 	int source;
 	int connected;
 	int inert;
+	int governed;
 	int error;
+
+	/* The XML parser asked no policy: the style attributes of the tree are asked first, scripts or none. */
+	error = bind_csp_styles_made(&document->node);
+	if (error != 0)
+		return error;
 
 	/* Snapshot collection uses only native allocation while the active Document owns its tree. */
 	wb_vector_init(&scripts, sizeof(struct dom_node *));
@@ -2705,9 +2745,19 @@ page_xml_scripts_run(
 				if (((*entry)->flags & DOM_NODE_META_PENDING) == 0U)
 					continue;
 				(*entry)->flags &= ~(uint32_t)DOM_NODE_META_PENDING;
+				governed = 0;
+				if (document->style_admitted != NULL)
+					governed = 1;
 				error = bind_csp_meta(window, (struct dom_element *)*entry);
 				if (error != 0)
 					break;
+
+				/* The first policy a meta brings governs the elements after it, whose styles the parser did not ask about. */
+				if (!governed && document->style_admitted != NULL) {
+					error = bind_csp_styles_made(*entry);
+					if (error != 0)
+						break;
+				}
 				continue;
 			}
 
@@ -3333,10 +3383,13 @@ page_layout_run(
 	old_laid_out_fonts = page->laid_out_fonts;
 	old_laid_out_fonts_whole = page->laid_out_fonts_whole;
 
-	/* No layout is the last one again until the gate says so. */
+	/* No layout is the last one again until the gate says so; any control-only fast-path state is superseded. */
 	page->layout_gated = 0;
-	if (page->motions != NULL)
+	page->motions_control_clean = 0;
+	if (page->motions != NULL) {
 		css_motions_layout_begin(page->motions);
+		page->motions_generation = page_generation(page);
+	}
 
 	/*
 	 * The layout: the old one is kept while the new one is made, for the
@@ -4884,7 +4937,9 @@ page_engine_fresh(
 
 		/* Its shadow trees are noted apart: the page's table says what page->css has, which a verification must not set right. */
 		memset(&trees, 0, sizeof(trees));
+		page->fonts_apart = 1;
 		error = page_sheets_add(page, &trees);
+		page->fonts_apart = 0;
 		bind_style_trees_release(&trees);
 	}
 	*made = page->css;
@@ -6806,6 +6861,10 @@ page_restyle_note(
 	int moved;
 	int added;
 
+	/* What is below an element that begins to be displayed was not, and has no style to change from (page_motion_unseen). */
+	if (element->transition_box_pass == 0U && before->display == CSS_DISPLAY_NONE && after->display != CSS_DISPLAY_NONE)
+		element->transition_box_pass = PAGE_TRANSITION_CAME;
+
 	/* A change the animations alone made (their own or inherited) starts no transition. */
 	if (scope->window != NULL) {
 		if (ticked)
@@ -6821,7 +6880,8 @@ page_restyle_note(
 	if (scope->window == NULL || !bind_transition_enabled(scope->window))
 		return;
 	pass = scope->window->transition_pass;
-	if ((element->transition_box_pass != pass && element->transition_box_pass != 0U) || *scope->syncing)
+	if ((element->transition_box_pass != pass && element->transition_box_pass != 0U && element->transition_box_pass != PAGE_TRANSITION_CAME) ||
+	    *scope->syncing)
 		return;
 	if (before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
 		return;
@@ -7055,8 +7115,41 @@ page_motion_shown(
 }
 
 /*
- * Whether the last layout showed an element (the motions' test of a style to change from): without the transition events' walk,
- * every element is taken as shown; before the first walk, none is.
+ * Whether an element is one no layout has shown yet (pass: the last one's, 0 for none) whose style, computed for a script, is one to
+ * change from: every element above it, up to one the last layout showed or the document, is displayed and was so when that style was
+ * computed.  An element above that has a shadow tree, or a parent that is not an element, gives no answer and counts as not.
+ */
+static int
+page_motion_unseen(
+	struct css_engine *css,
+	const struct dom_element *element,
+	uint32_t pass)
+{
+	const struct css_style *kept;
+	const struct dom_node *up;
+	int depth;
+
+	if (element->transition_box_pass != 0U && element->transition_box_pass != PAGE_TRANSITION_CAME)
+		return 0;
+	for (depth = 0; depth <= LAYOUT_DEPTH_MAX; depth++) {
+		up = element->node.parent;
+		if (up != NULL && up->type == DOM_DOCUMENT)
+			return 1;
+		if (up == NULL || up->type != DOM_ELEMENT || ((const struct dom_element *)up)->shadow_root != NULL)
+			return 0;
+		element = (const struct dom_element *)up;
+		if (pass != 0U && element->transition_box_pass == pass)
+			return 1;
+		kept = css_engine_kept_style(css, element);
+		if (element->transition_box_pass != 0U || kept == NULL || kept->display == CSS_DISPLAY_NONE)
+			return 0;
+	}
+	return 0;
+}
+
+/*
+ * Whether an element has a style to change from (the motions' test): the last layout showed it, or none has yet and a script read its
+ * style (page_motion_unseen).  Without the transition events' walk, every element has.
  */
 static int
 page_motion_was_shown(
@@ -7072,7 +7165,9 @@ page_motion_was_shown(
 	if (scope.window == NULL || !bind_transition_enabled(scope.window))
 		return 1;
 	pass.number = scope.window->transition_pass;
-	return pass.number != 0U && page_motion_shown(&pass, element);
+	if (pass.number != 0U && page_motion_shown(&pass, element))
+		return 1;
+	return page_motion_unseen(scope.css, element, pass.number);
 }
 
 /* The scope of the page's own document. */
@@ -7171,6 +7266,12 @@ page_child_motions_make(
 	state->window = window;
 	state->context = page;
 	state->now = page->motion_time;
+
+	/* Seeds the document generation baseline so standalone child cascades advance transition generation on changes. */
+	if (window->document != NULL)
+		state->doc_generation = window->document->generation - window->document->quiet_generation;
+
+	/* Connects the frame's motions table to the page clock and shown-state callback. */
 	css_motions_set_clock(state->motions, page_motion_clock, page);
 	css_motions_set_shown(state->motions, page_child_motion_was_shown, state);
 	window->motions_state = state;
@@ -7179,8 +7280,12 @@ page_child_motions_make(
 	return state;
 }
 
-/* Brings the table of a frame's window to the page's animation time, computing its moving elements' styles again. */
-static void
+/*
+ * Brings the table of a frame's window to the page's animation time.
+ *
+ * Moving elements and animations due to change take their values at the new time.
+ */
+void
 page_child_motions_clock(
 	struct page *page,
 	struct bind_motions *state)
@@ -7248,7 +7353,7 @@ page_child_motion_was_shown(
 	struct css_engine *engine;
 	int none;
 
-	/* Without the transition events' walk every element is taken as shown; before the first walk, none is. */
+	/* Without the transition events' walk every element is taken as shown. */
 	state = context;
 	if (!bind_transition_enabled(state->window))
 		return 1;
@@ -7257,13 +7362,13 @@ page_child_motion_was_shown(
 	memset(&pass, 0, sizeof(pass));
 	pass.scope = &scope;
 	pass.number = state->window->transition_pass;
-	if (pass.number == 0U)
-		return 0;
 
 	/* Without an engine only the walk's marks tell. */
 	if (engine == NULL)
-		return element->transition_box_pass == pass.number;
-	return page_motion_shown(&pass, element);
+		return pass.number != 0U && element->transition_box_pass == pass.number;
+	if (pass.number != 0U && page_motion_shown(&pass, element))
+		return 1;
+	return page_motion_unseen(engine, element, pass.number);
 }
 
 /*
@@ -7438,6 +7543,9 @@ page_animations_sync(
 			found = 1;
 		}
 	}
+
+	/* The animations that begin start after the transitions that do: of the events of one time, a transition's come before an animation's. */
+	bind_animation_sync(scope->window, 6, NULL, NULL, 0.0, 0.0, 0.0);
 
 	/* No box (nor element of display: contents) has an animation or a transition: a tree whose boxes only take new painted values has none to tell either. */
 	*scope->none = !found;
@@ -9800,7 +9908,7 @@ page_paint_work(
 	return 0;
 }
 
-/* Gives the tree the states of the page the painting reads: the focused element while the view has the focus, and the slider pressed. */
+/* Gives the tree the states of the page the painting reads: the focused element while the view has the focus, the slider pressed and what is composed. */
 static void
 page_paint_states(
 	struct page *page)
@@ -9812,6 +9920,9 @@ page_paint_states(
 
 	/* The slider pressed. */
 	page->layout.range_pressed = page->range_pressed;
+
+	/* What an input method composes in an editing host. */
+	page_compose_marks(page, &page->layout, page->document);
 }
 
 /*
@@ -10681,7 +10792,6 @@ page_styles_again(
 	struct bind_style_trees now;
 	struct css_ahead_memo empty;
 	int64_t started;
-	size_t fonts;
 	size_t retired;
 	size_t styles;
 	unsigned refused;
@@ -10713,7 +10823,6 @@ page_styles_again(
 	/* Adds them as they are now; the engine is not known to have the noted trees' sheets until all of it is done. */
 	page->style_trees_stale = 1;
 	memset(&now, 0, sizeof(now));
-	fonts = page->fonts.count;
 	error = page_sheets_add(page, &now);
 
 	/* Makes the kept styles the differing sheets may reach old (also after a failed add, which must be closed too). */
@@ -10744,9 +10853,6 @@ page_styles_again(
 	bind_style_trees_release(&page->style_trees);
 	page->style_trees = now;
 	page->style_trees_stale = 0;
-
-	/* The boxes that use a face that came are laid out again. */
-	page_fonts_note_from(page, fonts);
 
 	/*
 	 * Styles gathered outside a layout ask for one (gathered), and the boxes of the last layout may still be taken over when
@@ -10827,8 +10933,21 @@ page_styles_settle(
 {
 	if (page->css != NULL)
 		css_engine_settle(page->css);
-	css_engine_destroy(page->retired_css);
-	page->retired_css = NULL;
+	page_styles_retired_release(page);
+}
+
+/* Destroys the engines kept for what the styles changed from, the newest first. */
+static void
+page_styles_retired_release(
+	struct page *page)
+{
+	struct css_engine *previous;
+
+	while (page->retired_css != NULL) {
+		previous = css_engine_previous(page->retired_css);
+		css_engine_destroy(page->retired_css);
+		page->retired_css = previous;
+	}
 }
 
 /* Reports whether an SVG element is inside a mask, gradient, pattern, marker, filter (1) or clipPath (2) definition. */
@@ -12594,9 +12713,11 @@ page_gather_styles(
 	const char *why)
 {
 	struct css_ahead_memo memo;
+	const struct css_engine *retired;
 	uint64_t arena;
 	uint64_t kept;
 	int64_t started;
+	int count;
 	int carried;
 	int error;
 
@@ -12623,8 +12744,14 @@ page_gather_styles(
 
 	/* A new engine with the user agent's sheet. */
 	page_cache_fold(page);
-	if (page->retired_css == NULL && page->css != NULL) {
-		/* The styles of the last layout stay, for what the new ones change from. */
+	count = 0;
+	for (retired = page->retired_css; retired != NULL; retired = css_engine_previous(retired))
+		count++;
+	if (page->css != NULL && count < PAGE_STYLE_RETIRED_MAX) {
+		/*
+		 * The styles of the last layout, and those a script read since of what no layout has shown yet, stay for what the
+		 * new ones change from (the engine goes on naming the one it took the place of).
+		 */
 		css_engine_set_restyling(page->css, NULL, NULL);
 		css_engine_set_marks(page->css, 0);
 		page->retired_css = page->css;

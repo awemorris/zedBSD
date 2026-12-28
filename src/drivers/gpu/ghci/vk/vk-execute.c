@@ -25,6 +25,17 @@
  * binds per session, and another submission of the session may change
  * them.
  *
+ * The conversion keeps a copy of what the packets made so far leave in
+ * the GPU (struct ring_tables: the tables bound and the words of the
+ * constant bank) and places only what differs from it: a table or a word
+ * the GPU already holds is not placed again.  The tables made are also
+ * kept by what they hold (struct table_pool), so that the same bytes
+ * take the same temporary memory and address.  Wherever the GPU's binds
+ * may not be the conversion's (the start of a command buffer, a cut, the
+ * driver's own programs, a render pass or a query that a cut may start
+ * at), the copy is made unknown, and everything a draw or a dispatch
+ * reads is placed again.
+ *
  * What the packets read (tables, descriptions, clear colours, index
  * lists, data) is written to temporary memory of the device's data heap,
  * which goes back once the submission's ticket has passed.  The end of
@@ -123,6 +134,17 @@
 #define TABLE_ALIGN			64U
 #define CLEAR_TABLE_BYTES		(GHCI_COLOR_ATTACHMENTS * 16U)
 
+/*
+ * The most tables, and bytes of them, one command buffer's conversion
+ * remembers to use again (a table is usually 16 to 96 bytes; a resource
+ * table is up to GSI1_ABI_RESOURCE_TABLE_BYTES).
+ */
+#define TABLE_POOL_TABLES		32U
+#define TABLE_POOL_BYTES		8192U
+
+/* The words of the constant bank the driver loads: c0 to the view's word. */
+#define RING_BANK_WORDS			(GSI1_ABI_BANK_VIEW + 1U)
+
 /* The attachments whose clear values a render pass begin keeps. */
 #define CLEAR_VALUES_MAX		32U
 
@@ -204,11 +226,66 @@ enum bind_point {
 	BIND_POINTS
 };
 
+/* The kinds of table BIND_DESCRIPTOR_TABLE binds. */
+enum table_kind {
+	TABLE_TEXTURES = 0,
+	TABLE_SAMPLERS,
+	TABLE_KINDS
+};
+
+/*
+ * One descriptor table as BIND_DESCRIPTOR_TABLE names it: its GPU address
+ * and its size in units.  units 0 means no table, or, in the copy of what
+ * the GPU holds, a table that is not known.
+ */
+struct bound_table {
+	uint64_t va;
+	uint32_t units;
+};
+
+/*
+ * One table the pool holds: the GPU address it was copied to in temporary
+ * memory, and where the pool keeps its bytes.
+ */
+struct table_copy {
+	uint64_t va;
+	uint32_t at;
+	uint32_t bytes;
+};
+
+/*
+ * The tables one command buffer's conversion has made, found by what they
+ * hold.  The bytes are kept here in the processor's memory, because the
+ * temporary memory may be mapped uncached and is only written.  The pool
+ * is emptied when it has no room for one more table.
+ */
+struct table_pool {
+	struct table_copy tables[TABLE_POOL_TABLES];
+	uint32_t count;
+	uint32_t used;
+	uint8_t bytes[TABLE_POOL_BYTES];
+};
+
+/*
+ * What the packets made so far leave in the GPU of one conversion: the
+ * tables latched for each bind point and kind, and the words of the
+ * constant bank, which the two bind points share.  A word is meaningful
+ * only where known is set.  All zero is "not known".
+ */
+struct ring_tables {
+	struct bound_table tables[BIND_POINTS][TABLE_KINDS];
+	uint32_t bank[RING_BANK_WORDS];
+	uint8_t known[RING_BANK_WORDS];
+};
+
 /*
  * What one bind point has bound: the pipeline (its object's identity and
  * record), the descriptor sets by number, and the dynamic offsets by
  * their index in the pipeline layout.  pipeline_dirty says that the
- * pipeline has not been bound in the ring since it changed.
+ * pipeline has not been bound in the ring since it changed.  tables_dirty
+ * says that the pipeline, the sets or the dynamic offsets changed since
+ * the tables were made; tables and resource_va are the tables made of
+ * them (resource_va 0 when the pipeline has no resource table).
  */
 struct bind_state {
 	uint64_t pipeline_id;
@@ -216,6 +293,9 @@ struct bind_state {
 	uint64_t sets[GHCI_VK_SETS];
 	uint32_t dynamic[GHCI_GSI1_DYNAMIC_OFFSETS];
 	int pipeline_dirty;
+	int tables_dirty;
+	struct bound_table tables[TABLE_KINDS];
+	uint64_t resource_va;
 };
 
 /* One vertex buffer binding: its address and the bytes from there to the buffer's end. */
@@ -226,8 +306,9 @@ struct vertex_state {
 
 /*
  * The state one command buffer records and the ring holds for it: the
- * bind points, which of them the tables in the ring belong to (or none,
- * BIND_POINTS), the push constants, the vertex buffers (bound is a bit
+ * bind points, which of them the constants in the bank were last placed
+ * for (placed, or none, BIND_POINTS), the push constants (push_dirty says
+ * that they changed since they were last placed), the vertex buffers (bound is a bit
  * per binding), the index buffer (its address, the bytes from there to
  * the buffer's end, and its type), and the dynamic state (set has a bit
  * per VkDynamicState recorded, dirty a bit per value not yet in the
@@ -236,8 +317,8 @@ struct vertex_state {
  */
 struct buffer_state {
 	struct bind_state binds[BIND_POINTS];
-	uint32_t tables_owner;
-	int tables_dirty;
+	uint32_t placed;
+	int push_dirty;
 	uint8_t push[GSI1_ABI_PUSH_BYTES];
 	struct vertex_state vertex[GHCI_VERTEX_BINDINGS];
 	uint32_t vertex_bound;
@@ -356,7 +437,9 @@ struct event_write {
  * the queries begun outside a render pass and not ended yet (query_at is
  * the dword the first of them begins at), the command buffer's state as
  * a multiview pass began (view_state, which each view starts from), the
- * hardware tables of the bind being made, the events written, and the
+ * hardware tables of the bind being made (only scratch: nothing is read
+ * from them after the call that made them), what the GPU holds (ring) and
+ * the tables made so far (pool), the events written, and the
  * first error, which refuses the submission.  waits_in_pass says that
  * the conversion met a wait for events inside a render pass (or an
  * execute of secondary buffers inside one), and
@@ -382,6 +465,8 @@ struct exec {
 	uint32_t query_at;
 	struct buffer_state view_state;
 	struct ghci_vk_tables tables;
+	struct ring_tables ring;
+	struct table_pool pool;
 	struct event_write events[EVENTS_MAX];
 	uint32_t event_count;
 	int waits_in_pass;
@@ -396,13 +481,12 @@ static int buffer_bake(struct ghci_vk_session *session, struct ghci_vk_command_b
 static void buffer_prepare(struct ghci_vk_session *session, struct ghci_vk_device *device, struct ghci_vk_command_buffer *commands, struct ghci_vk_submission *measured);
 static void buffer_place(struct exec *exec, struct ghci_vk_object *object);
 static int buffer_convert(struct exec *exec, struct ghci_vk_object *object, int secondary);
-static void buffer_state_reset(struct buffer_state *state);
-static void buffer_state_dirty(struct buffer_state *state);
+static void buffer_state_reset(struct exec *exec, struct buffer_state *state);
+static void buffer_state_dirty(struct exec *exec, struct buffer_state *state);
 static void command_convert(struct exec *exec, uint32_t number, struct i915_wire_reader *reader);
 static void skip_command(struct exec *exec, const char *reason);
 static void refuse(struct exec *exec, int error, const char *reason);
 static int meta_error(int error);
-static void table_address(struct exec *exec, uint32_t set, uint64_t va);
 static void put(struct exec *exec, const uint32_t *words, uint32_t count);
 static void cut_mark(struct exec *exec, uint32_t at, const uint64_t *events, uint32_t count);
 static int temp_take(struct exec *exec, uint32_t bytes, uint32_t alignment, uint64_t *va, uint8_t **view);
@@ -422,6 +506,10 @@ static int graphics_state(struct exec *exec, struct ghci_vk_pipeline *pipeline);
 static void dynamic_place(struct exec *exec, struct ghci_vk_pipeline *pipeline, uint32_t which);
 static int vertex_place(struct exec *exec, struct ghci_vk_pipeline *pipeline);
 static int tables_place(struct exec *exec, enum bind_point point);
+static int tables_make(struct exec *exec, enum bind_point point);
+static int table_keep(struct exec *exec, const uint8_t *bytes, uint32_t count, uint64_t *va);
+static void table_bind(struct exec *exec, enum bind_point point, enum table_kind kind);
+static void bank_place(struct exec *exec, uint32_t first, uint32_t count, const uint32_t *words);
 static uint32_t pipeline_sets(const struct ghci_vk_pipeline *pipeline);
 static void draw(struct exec *exec, uint32_t number, struct i915_wire_reader *reader);
 static void draw_fan(struct exec *exec, uint32_t vertices, uint32_t instances, uint32_t first_vertex, uint32_t first_instance);
@@ -620,7 +708,7 @@ ghci_vk_execute_clear(
 		kern_free(exec);
 		return ENOMEM;
 	}
-	buffer_state_reset(state);
+	buffer_state_reset(exec, state);
 	exec->session = session;
 	exec->device = device;
 	exec->submission = submission;
@@ -1019,7 +1107,7 @@ buffer_convert(
 		exec->error = ENOMEM;
 		return exec->error;
 	}
-	buffer_state_reset(state);
+	buffer_state_reset(exec, state);
 	state->secondary = secondary;
 	saved = exec->state;
 	exec->state = state;
@@ -1028,6 +1116,13 @@ buffer_convert(
 		kern_memset(&exec->pass, 0, sizeof(exec->pass));
 		exec->queries = 0U;
 		exec->buffer_waits = commands->waits_in_pass;
+
+		/*
+		 * The pool starts empty, so that the conversion of a submission takes
+		 * the temporary memory the one at the buffer's end took.
+		 */
+		exec->pool.count = 0U;
+		exec->pool.used = 0U;
 	}
 
 	/* Each command: [u32 number][u32 flags][u64 command buffer], then its arguments. */
@@ -1054,32 +1149,46 @@ buffer_convert(
 	exec->state = saved;
 	kern_free(state);
 	if (saved != NULL)
-		buffer_state_dirty(saved);
+		buffer_state_dirty(exec, saved);
 
 	/* Succeeded: the buffer is converted, or the error says why not. */
 	return exec->error;
 }
 
-/* Makes a command buffer's state empty: nothing bound, the tables of no bind point. */
+/* Makes a command buffer's state empty: nothing bound, no table made. */
 static void
 buffer_state_reset(
+	struct exec *exec,
 	struct buffer_state *state)
 {
 	/* Everything zero, then the marks that are not. */
 	kern_memset(state, 0, sizeof(*state));
-	buffer_state_dirty(state);
+	buffer_state_dirty(exec, state);
+
+	/* No table was made for either bind point yet. */
+	state->binds[BIND_GRAPHICS].tables_dirty = 1;
+	state->binds[BIND_COMPUTE].tables_dirty = 1;
 }
 
-/* Marks everything a command buffer has bound as not in the ring (another buffer ran between). */
+/*
+ * Marks everything a command buffer has bound as not in the ring (another
+ * buffer ran between): what the GPU holds is not known any more.  The
+ * tables made stay: they are in temporary memory, and nothing writes them
+ * again.
+ */
 static void
 buffer_state_dirty(
+	struct exec *exec,
 	struct buffer_state *state)
 {
-	/* The pipelines, tables, buffers and dynamic state are placed again before the next use. */
+	/* No table and no bank word of the GPU is known. */
+	kern_memset(&exec->ring, 0, sizeof(exec->ring));
+
+	/* The pipelines, tables, constants, buffers and dynamic state are placed again before the next use. */
 	state->binds[BIND_GRAPHICS].pipeline_dirty = 1;
 	state->binds[BIND_COMPUTE].pipeline_dirty = 1;
-	state->tables_owner = BIND_POINTS;
-	state->tables_dirty = 1;
+	state->placed = BIND_POINTS;
+	state->push_dirty = 1;
 	state->vertex_dirty = 1;
 	state->index_dirty = 1;
 	state->dirty = UINT32_MAX;
@@ -1278,26 +1387,6 @@ refuse(
 }
 
 /*
- * Places the address of a buffer table the programs read from the
- * constant bank (the resource table, or the pipeline's driver table):
- * LOAD_CONST of its low and high words at the set's bank words.
- */
-static void
-table_address(
-	struct exec *exec,
-	uint32_t set,
-	uint64_t va)
-{
-	uint32_t words[3U + 2U];
-	uint32_t address[2];
-
-	/* The low word, then the high word. */
-	address[0] = (uint32_t)va;
-	address[1] = (uint32_t)(va >> 32);
-	put(exec, words, ghci_cmd_load_const(words, GSI1_ABI_BANK_SET(set), 2U, address));
-}
-
-/*
  * Reports the error a transfer program that could not be placed refuses
  * the submission with: no memory (ENOMEM) as it is, anything else a lost
  * session or device (EIO).
@@ -1466,7 +1555,7 @@ cut_mark(
 
 	/* What the command buffer bound may be gone after the cut (inside a pass, its begin made it so). */
 	if (!exec->pass.active)
-		buffer_state_dirty(exec->state);
+		buffer_state_dirty(exec, exec->state);
 
 	/* The events, after the cut's others (the last cut's events are the last of the waits). */
 	if (count == 0U)
@@ -1635,7 +1724,7 @@ bind_pipeline(
 		bind->pipeline_id = identity;
 		bind->pipeline = object->as.pipeline;
 		bind->pipeline_dirty = 1;
-		exec->state->tables_dirty = 1;
+		bind->tables_dirty = 1;
 		exec->state->vertex_dirty = 1;
 	}
 }
@@ -1661,6 +1750,7 @@ bind_sets(
 	uint32_t dynamic_count;
 	uint32_t expected;
 	uint32_t index;
+	uint32_t at;
 	uint64_t wire;
 
 	/* The bind point, the layout and the sets. */
@@ -1712,13 +1802,21 @@ bind_sets(
 		}
 	}
 
-	/* The bind point's sets and offsets; its tables are placed again. */
+	/* The bind point's sets; a set that is not the one bound changes its tables. */
 	bind = &exec->state->binds[point == (uint32_t)VK_PIPELINE_BIND_POINT_COMPUTE ? BIND_COMPUTE : BIND_GRAPHICS];
-	for (index = 0U; index < count; index++)
+	for (index = 0U; index < count; index++) {
+		if (bind->sets[first + index] != sets[index])
+			bind->tables_dirty = 1;
 		bind->sets[first + index] = sets[index];
-	for (index = 0U; index < dynamic_count; index++)
-		bind->dynamic[layout->dynamic_base[first] + index] = offsets[index];
-	exec->state->tables_dirty = 1;
+	}
+
+	/* The dynamic offsets at their places; one that moved changes the tables too. */
+	for (index = 0U; index < dynamic_count; index++) {
+		at = layout->dynamic_base[first] + index;
+		if (bind->dynamic[at] != offsets[index])
+			bind->tables_dirty = 1;
+		bind->dynamic[at] = offsets[index];
+	}
 }
 
 /* vkCmdBindVertexBuffers: [first][count][u64 count][buffers][u64 count][offsets]. */
@@ -1822,9 +1920,9 @@ push_constants(
 		return;
 	}
 
-	/* The bytes; both bind points load their bank again. */
+	/* The bytes; the bank, which both bind points share, is compared and loaded again. */
 	kern_memcpy(exec->state->push + offset, bytes, size);
-	exec->state->tables_dirty = 1;
+	exec->state->push_dirty = 1;
 }
 
 /*
@@ -1970,7 +2068,6 @@ draw_prepare(
 	struct ghci_vk_pipeline *pipeline;
 	struct buffer_state *state;
 	uint32_t words[GHCI_DW_BIND_INDEX_BUFFER];
-	uint32_t view_words[3U + 1U];
 	int error;
 
 	/* Within a render pass, with a graphics pipeline bound. */
@@ -2010,9 +2107,9 @@ draw_prepare(
 	if (error != 0)
 		return error;
 
-	/* The view of a multiview pass, in its bank word (the driver's own programs between draws may load the bank). */
+	/* The view of a multiview pass, in its bank word (the driver's own programs between draws make it unknown). */
 	if (exec->pass.pass->view_mask != 0U)
-		put(exec, view_words, ghci_cmd_load_const(view_words, GSI1_ABI_BANK_VIEW, 1U, &exec->pass.view));
+		bank_place(exec, GSI1_ABI_BANK_VIEW, 1U, &exec->pass.view);
 
 	/* Succeeded: the draw may be placed. */
 	return 0;
@@ -2247,20 +2344,24 @@ pipeline_sets(
 
 /*
  * Places the hardware tables and constant bank words of a bind point's
- * pipeline when they changed or the other bind point's are in the ring
- * (the two share the bank): the texture and the sampler tables in
- * temporary memory, bound to set 0 of the bind point with
- * BIND_DESCRIPTOR_TABLE; the resource table in temporary memory and the
- * pipeline's driver table (when it has one), whose addresses LOAD_CONST
+ * pipeline: the texture and the sampler tables, bound to set 0 of the bind
+ * point with BIND_DESCRIPTOR_TABLE; the addresses of the resource table
+ * and of the pipeline's driver table (when it has one), which LOAD_CONST
  * puts in the bank words the programs read them from (the hardware binds
- * no buffer tables); and LOAD_CONST of c0-c23 and c32 on.  A set the
- * pipeline reads that was never bound refuses the submission; a binding
- * the tables cannot be made of (ENOENT) skips the draw or dispatch.
+ * no buffer tables); and c0-c23 and c32 on.  Only what differs from what
+ * the GPU holds is placed: a table bound already and a word loaded already
+ * stay.  The tables are made again only when the pipeline, the sets or the
+ * dynamic offsets changed.  A set the pipeline reads that was never bound
+ * refuses the submission; a binding the tables cannot be made of (ENOENT)
+ * skips the draw or dispatch.
  *
- * Values referenced: lumiere-gpu 875e54b3 ghci.md (section 8.4: texture
- * and sampler tables latched per bind point, kind and set; buffer table
- * addresses loaded into the constant bank with CMD_LOAD_CONST, which
- * BIND_DESCRIPTOR_TABLE does not write).
+ * Values referenced: lumiere-gpu 8d6104fd spec/ghci-1.0.md (section 8.4:
+ * texture and sampler tables latched per bind point, kind and set; buffer
+ * table addresses loaded into the constant bank with CMD_LOAD_CONST, which
+ * BIND_DESCRIPTOR_TABLE does not write; both persist across draws and
+ * dispatches until rebound or reloaded; section 7.3: LOAD_CONST loads any
+ * part of the bank) and spec/ghci-1.1.md (section 7.3: BIND_PIPELINE keeps
+ * the tables and the bank).
  */
 static int
 tables_place(
@@ -2271,25 +2372,99 @@ tables_place(
 	struct ghci_vk_tables *tables;
 	struct buffer_state *state;
 	struct bind_state *bind;
-	uint32_t words[3U + GHCI_CONST_LOAD_MAX];
-	uint32_t flags;
-	uint32_t used;
-	uint32_t set;
+	uint32_t address[4];
 	uint32_t low;
 	uint32_t at;
-	uint32_t count;
-	uint64_t va;
-	uint8_t *view;
 	int error;
 
-	/* Nothing changed since the bind point's tables were placed. */
+	/* Nothing changed since the bind point's tables and constants were placed. */
 	state = exec->state;
 	bind = &state->binds[point];
 	pipeline = bind->pipeline;
-	if (!state->tables_dirty && state->tables_owner == (uint32_t)point)
+	if (!bind->tables_dirty &&
+	    !state->push_dirty &&
+	    state->placed == (uint32_t)point)
 		return 0;
 
+	/* The tables of the pipeline and the sets, when they changed. */
+	if (bind->tables_dirty) {
+		error = tables_make(exec, point);
+		if (error != 0)
+			return error;
+	}
+
+	/* The textures' and the samplers' tables, bound where the GPU does not hold them. */
+	table_bind(exec, point, TABLE_TEXTURES);
+	table_bind(exec, point, TABLE_SAMPLERS);
+
+	/* The addresses of the resource table and the pipeline's driver table, low word then high word. */
+	address[0] = (uint32_t)bind->resource_va;
+	address[1] = (uint32_t)(bind->resource_va >> 32);
+	address[2] = (uint32_t)pipeline->table_va;
+	address[3] = (uint32_t)(pipeline->table_va >> 32);
+
+	/* Where the programs read them: their words are next to each other, so both go in one load. */
+	if (bind->resource_va != 0U && pipeline->table_va != 0U)
+		bank_place(exec, GSI1_ABI_BANK_SET(GSI1_ABI_SET_RESOURCES), 4U, address);
+	else if (bind->resource_va != 0U)
+		bank_place(exec, GSI1_ABI_BANK_SET(GSI1_ABI_SET_RESOURCES), 2U, address);
+	else if (pipeline->table_va != 0U)
+		bank_place(exec, GSI1_ABI_BANK_SET(GSI1_ABI_SET_DRIVER), 2U, &address[2]);
+
+	/* The words of the push constants and of the dynamic offsets. */
+	tables = &exec->tables;
+	ghci_vk_layout_bank(state->push, GSI1_ABI_PUSH_BYTES, pipeline->dynamic_count, tables);
+
+	/* The push constants of c0-c23, as many as the pipeline reads. */
+	low = (pipeline->push_bytes + 3U) / 4U;
+	if (low > GSI1_ABI_PUSH_LOW_WORDS)
+		low = GSI1_ABI_PUSH_LOW_WORDS;
+	if (low != 0U)
+		bank_place(exec, GSI1_ABI_BANK_PUSH_LOW, low, tables->bank);
+
+	/* Then c32 to the bank's end (push 96-127 and the zero words of the dynamic offsets). */
+	at = GSI1_ABI_BANK_PUSH_HIGH;
+	if (pipeline->push_bytes <= GSI1_ABI_PUSH_LOW_WORDS * 4U)
+		at = GSI1_ABI_BANK_DYNAMIC;
+	if (at < tables->bank_count)
+		bank_place(exec, at, tables->bank_count - at, tables->bank + at);
+
+	/* The bank holds the bind point's constants now. */
+	state->placed = (uint32_t)point;
+	state->push_dirty = 0;
+
+	/* Succeeded: the tables are in the ring. */
+	return exec->error;
+}
+
+/*
+ * Makes the tables of a bind point's pipeline and sets, keeps them in
+ * temporary memory (the same bytes as a table made before take its
+ * memory), and notes their addresses for the bind point.  Returns 0,
+ * ENOENT for a draw or dispatch to skip (the tables stay to be made),
+ * EINVAL (the submission is refused), or the error of the temporary
+ * memory.
+ */
+static int
+tables_make(
+	struct exec *exec,
+	enum bind_point point)
+{
+	struct ghci_vk_pipeline *pipeline;
+	struct ghci_vk_tables *tables;
+	struct buffer_state *state;
+	struct bind_state *bind;
+	struct bound_table *bound;
+	uint32_t used;
+	uint32_t set;
+	uint32_t bytes;
+	uint64_t va;
+	int error;
+
 	/* Every set the pipeline reads is bound. */
+	state = exec->state;
+	bind = &state->binds[point];
+	pipeline = bind->pipeline;
 	used = pipeline_sets(pipeline);
 	for (set = 0U; set < GHCI_VK_SETS; set++) {
 		if ((used & (1U << set)) != 0U && bind->sets[set] == 0U) {
@@ -2298,7 +2473,7 @@ tables_place(
 		}
 	}
 
-	/* The tables and the bank of the bind. */
+	/* The tables of the bind. */
 	tables = &exec->tables;
 	error = ghci_vk_layout_tables(exec->session, exec->device, pipeline, bind->sets, bind->dynamic, pipeline->dynamic_count, state->push, GSI1_ABI_PUSH_BYTES, tables);
 	if (error == ENOENT) {
@@ -2310,67 +2485,197 @@ tables_place(
 		return EINVAL;
 	}
 
-	/* The bind point's tables of textures and samplers. */
-	flags = 0U;
-	if (point == BIND_COMPUTE)
-		flags = GHCI_BIND_TABLE_COMPUTE;
-
 	/* The textures by slot: set 0's texture table, two 16-byte units an entry. */
-	if (tables->texture_count != 0U) {
-		error = temp_take(exec, tables->texture_count * GHCI_TEXTURE_DESC_BYTES, TABLE_ALIGN, &va, &view);
+	bound = &bind->tables[TABLE_TEXTURES];
+	bound->va = 0U;
+	bound->units = 0U;
+	bytes = tables->texture_count * GHCI_TEXTURE_DESC_BYTES;
+	if (bytes != 0U) {
+		error = table_keep(exec, tables->textures, bytes, &va);
 		if (error != 0)
 			return error;
-		kern_memcpy(view, tables->textures, tables->texture_count * GHCI_TEXTURE_DESC_BYTES);
-		put(exec, words, ghci_cmd_bind_descriptor_table(words, flags, GSI1_ABI_SET_TEXTURES, va,
-			tables->texture_count * (GHCI_TEXTURE_DESC_BYTES / GHCI_TABLE_UNIT_BYTES)));
+		bound->va = va;
+		bound->units = tables->texture_count * (GHCI_TEXTURE_DESC_BYTES / GHCI_TABLE_UNIT_BYTES);
 	}
 
 	/* The samplers by slot: set 0's sampler table, one 16-byte unit an entry. */
-	if (tables->sampler_count != 0U) {
-		error = temp_take(exec, tables->sampler_count * GHCI_SAMPLER_DESC_BYTES, TABLE_ALIGN, &va, &view);
+	bound = &bind->tables[TABLE_SAMPLERS];
+	bound->va = 0U;
+	bound->units = 0U;
+	bytes = tables->sampler_count * GHCI_SAMPLER_DESC_BYTES;
+	if (bytes != 0U) {
+		error = table_keep(exec, tables->samplers, bytes, &va);
 		if (error != 0)
 			return error;
-		kern_memcpy(view, tables->samplers, tables->sampler_count * GHCI_SAMPLER_DESC_BYTES);
-		put(exec, words, ghci_cmd_bind_descriptor_table(words, flags | GHCI_BIND_TABLE_SAMPLER, GSI1_ABI_SET_SAMPLERS, va,
-			tables->sampler_count * (GHCI_SAMPLER_DESC_BYTES / GHCI_TABLE_UNIT_BYTES)));
+		bound->va = va;
+		bound->units = tables->sampler_count * (GHCI_SAMPLER_DESC_BYTES / GHCI_TABLE_UNIT_BYTES);
 	}
 
-	/* The resource table, its address where the programs read it. */
+	/* The resource table, whose address the bank holds. */
+	bind->resource_va = 0U;
 	if (tables->resource_bytes != 0U) {
-		error = temp_take(exec, tables->resource_bytes, TABLE_ALIGN, &va, &view);
+		error = table_keep(exec, tables->resources, tables->resource_bytes, &va);
 		if (error != 0)
 			return error;
-		kern_memcpy(view, tables->resources, tables->resource_bytes);
-		table_address(exec, GSI1_ABI_SET_RESOURCES, va);
+		bind->resource_va = va;
 	}
 
-	/* The pipeline's driver table (scratch), its address where the programs read it. */
-	if (pipeline->table_va != 0U)
-		table_address(exec, GSI1_ABI_SET_DRIVER, pipeline->table_va);
+	/* The tables are the ones of the pipeline and the sets. */
+	bind->tables_dirty = 0;
 
-	/* The push constants of c0-c23, then c32 to the bank's end (push 96-127 and the zero words of the dynamic offsets). */
-	low = (pipeline->push_bytes + 3U) / 4U;
-	if (low > GSI1_ABI_PUSH_LOW_WORDS)
-		low = GSI1_ABI_PUSH_LOW_WORDS;
-	if (low != 0U)
-		put(exec, words, ghci_cmd_load_const(words, GSI1_ABI_BANK_PUSH_LOW, low, tables->bank));
-	at = GSI1_ABI_BANK_PUSH_HIGH;
-	if (pipeline->push_bytes <= GSI1_ABI_PUSH_LOW_WORDS * 4U)
-		at = GSI1_ABI_BANK_DYNAMIC;
-	while (at < tables->bank_count) {
-		count = tables->bank_count - at;
-		if (count > GHCI_CONST_LOAD_MAX)
-			count = GHCI_CONST_LOAD_MAX;
-		put(exec, words, ghci_cmd_load_const(words, at, count, tables->bank + at));
-		at += count;
+	/* Succeeded: the tables are made. */
+	return 0;
+}
+
+/*
+ * Gives the GPU address of a table of count bytes: that of a table of the
+ * same bytes the pool holds, or a new copy in temporary memory, which the
+ * pool then holds.  Returns 0, or the error of the temporary memory.
+ */
+static int
+table_keep(
+	struct exec *exec,
+	const uint8_t *bytes,
+	uint32_t count,
+	uint64_t *va)
+{
+	struct table_pool *pool;
+	struct table_copy *copy;
+	uint32_t index;
+	uint8_t *view;
+	int differs;
+	int error;
+
+	/* A table of the same bytes made before is used again. */
+	pool = &exec->pool;
+	for (index = 0U; index < pool->count; index++) {
+		copy = &pool->tables[index];
+		if (copy->bytes != count)
+			continue;
+		differs = kern_memcmp(&pool->bytes[copy->at], bytes, count);
+		if (differs == 0) {
+			*va = copy->va;
+			return 0;
+		}
 	}
 
-	/* The tables are the bind point's. */
-	state->tables_owner = (uint32_t)point;
-	state->tables_dirty = 0;
+	/* A new copy in temporary memory. */
+	error = temp_take(exec, count, TABLE_ALIGN, va, &view);
+	if (error != 0)
+		return error;
+	kern_memcpy(view, bytes, count);
 
-	/* Succeeded: the tables are in the ring. */
-	return exec->error;
+	/* A table larger than the pool is not kept (the largest, a resource table, is half of it). */
+	if (count > TABLE_POOL_BYTES)
+		return 0;
+
+	/* The pool starts again when it has no room for one more. */
+	if (pool->count == TABLE_POOL_TABLES || count > TABLE_POOL_BYTES - pool->used) {
+		pool->count = 0U;
+		pool->used = 0U;
+	}
+
+	/* The bytes are kept here, to be compared without reading the temporary memory. */
+	copy = &pool->tables[pool->count];
+	copy->va = *va;
+	copy->at = pool->used;
+	copy->bytes = count;
+	kern_memcpy(&pool->bytes[pool->used], bytes, count);
+	pool->used += count;
+	pool->count++;
+
+	/* Succeeded: the table is at its address. */
+	return 0;
+}
+
+/*
+ * Binds a bind point's table of one kind, when the pipeline reads one and
+ * the GPU does not hold it already.
+ */
+static void
+table_bind(
+	struct exec *exec,
+	enum bind_point point,
+	enum table_kind kind)
+{
+	const struct bound_table *table;
+	struct bound_table *held;
+	uint32_t words[GHCI_DW_BIND_DESCRIPTOR_TABLE];
+	uint32_t flags;
+	uint32_t set;
+
+	/* A pipeline without a table of this kind reads none. */
+	table = &exec->state->binds[point].tables[kind];
+	if (table->units == 0U)
+		return;
+
+	/* The GPU holds it already. */
+	held = &exec->ring.tables[point][kind];
+	if (held->va == table->va && held->units == table->units)
+		return;
+
+	/* The bind point and the kind name the latch the table goes into. */
+	flags = 0U;
+	if (point == BIND_COMPUTE)
+		flags = GHCI_BIND_TABLE_COMPUTE;
+	set = GSI1_ABI_SET_TEXTURES;
+	if (kind == TABLE_SAMPLERS) {
+		flags |= GHCI_BIND_TABLE_SAMPLER;
+		set = GSI1_ABI_SET_SAMPLERS;
+	}
+	put(exec, words, ghci_cmd_bind_descriptor_table(words, flags, set, table->va, table->units));
+
+	/* The GPU holds the table now. */
+	*held = *table;
+}
+
+/*
+ * Loads the words first to first + count - 1 of the constant bank with the
+ * given ones, as far as the GPU does not hold them already: from the first
+ * word that differs to the last, in packets of at most
+ * GHCI_CONST_LOAD_MAX words (the words between that do not differ are sent
+ * again, which is cheaper than a packet of their own).
+ */
+static void
+bank_place(
+	struct exec *exec,
+	uint32_t first,
+	uint32_t count,
+	const uint32_t *words)
+{
+	struct ring_tables *ring;
+	uint32_t packet[3U + GHCI_CONST_LOAD_MAX];
+	uint32_t index;
+	uint32_t start;
+	uint32_t end;
+	uint32_t at;
+	uint32_t run;
+
+	/* The first and the last word the GPU does not hold as given. */
+	ring = &exec->ring;
+	start = count;
+	end = 0U;
+	for (index = 0U; index < count; index++) {
+		if (ring->known[first + index] != 0U && ring->bank[first + index] == words[index])
+			continue;
+		if (start == count)
+			start = index;
+		end = index + 1U;
+	}
+
+	/* The words from the first to the last that differ (none when the GPU holds them all). */
+	for (at = start; at < end; at += run) {
+		run = end - at;
+		if (run > GHCI_CONST_LOAD_MAX)
+			run = GHCI_CONST_LOAD_MAX;
+		put(exec, packet, ghci_cmd_load_const(packet, first + at, run, words + at));
+	}
+
+	/* The GPU holds them now (a refused packet refuses the whole submission). */
+	for (index = start; index < end; index++) {
+		ring->bank[first + index] = words[index];
+		ring->known[first + index] = 1U;
+	}
 }
 
 /*
@@ -2756,7 +3061,6 @@ dispatch_base(
 	const uint32_t *base)
 {
 	struct ghci_vk_pipeline *pipeline;
-	uint32_t words[3U + 3U];
 
 	/* A pipeline that counts from 0 takes only a first workgroup of 0. */
 	pipeline = exec->state->binds[BIND_COMPUTE].pipeline;
@@ -2769,7 +3073,7 @@ dispatch_base(
 	}
 
 	/* Succeeded: the first workgroup is in its bank words. */
-	put(exec, words, ghci_cmd_load_const(words, GSI1_ABI_BANK_DISPATCH_BASE, 3U, base));
+	bank_place(exec, GSI1_ABI_BANK_DISPATCH_BASE, 3U, base);
 	return 0;
 }
 
@@ -3010,7 +3314,7 @@ begin_pass(
 		return;
 
 	/* The first subpass, with everything bound again; a wait inside the pass cuts the submission where it begins. */
-	buffer_state_dirty(exec->state);
+	buffer_state_dirty(exec, exec->state);
 	exec->pass.active = 1;
 	exec->pass_at = exec->submission->used;
 	exec->pass.pass = pass->as.render_pass;
@@ -3096,7 +3400,7 @@ pass_next_view(
 	logged = exec->state->logged;
 	*exec->state = exec->view_state;
 	exec->state->logged = logged;
-	buffer_state_dirty(exec->state);
+	buffer_state_dirty(exec, exec->state);
 	reader->offset = exec->pass.replay_at;
 
 	/* The first subpass; a wait inside this view cuts the submission where it begins. */
@@ -4819,7 +5123,7 @@ clear_draw(
 	unclipped = rect_unclipped(exec, rect);
 	if (unclipped) {
 		clear_draw_tile(exec, rect, value);
-		buffer_state_dirty(exec->state);
+		buffer_state_dirty(exec, exec->state);
 		return;
 	}
 
@@ -4847,7 +5151,7 @@ clear_draw(
 	}
 
 	/* The command buffer's pipelines, tables, constants and state are placed again before they are used. */
-	buffer_state_dirty(exec->state);
+	buffer_state_dirty(exec, exec->state);
 }
 
 /*
@@ -4970,7 +5274,7 @@ meta_run(
 	}
 
 	/* The command buffer's pipelines, tables, constants and state are placed again before they are used. */
-	buffer_state_dirty(exec->state);
+	buffer_state_dirty(exec, exec->state);
 
 	/* Succeeded: the transfer is placed, or the error says why not. */
 	return exec->error;
@@ -5733,7 +6037,7 @@ meta_draw(
 	put(exec, words, ghci_cmd_end_render_pass(words));
 
 	/* The command buffer's pipelines, tables, constants and state are placed again before they are used. */
-	buffer_state_dirty(exec->state);
+	buffer_state_dirty(exec, exec->state);
 }
 
 /*
@@ -7018,7 +7322,7 @@ query(
 		if (!exec->pass.active && number == GPU_OP_CMD_BEGIN_QUERY) {
 			if (exec->queries == 0U) {
 				exec->query_at = exec->submission->used;
-				buffer_state_dirty(exec->state);
+				buffer_state_dirty(exec, exec->state);
 			}
 			exec->queries++;
 		} else if (!exec->pass.active && exec->queries != 0U) {

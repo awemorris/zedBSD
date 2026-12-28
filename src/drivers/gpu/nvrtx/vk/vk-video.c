@@ -1111,6 +1111,7 @@ video_session_create(
 	uint32_t std_version;
 	const char *std_name;
 	int32_t result;
+	bool available;
 	int different;
 	int error;
 
@@ -1164,8 +1165,12 @@ video_session_create(
 
 	/* Checks the session against what the decoder takes; the first reason is the result. */
 	different = kern_strcmp(name, std_name);
+	available = nvrtx_vk_video_available(session->owner);
 	if (result != 0) {
 		/* The profile's own reason. */
+	} else if (!available) {
+		/* A device that decodes no video for this session takes no session. */
+		result = VIDEO_ERROR_OPERATION;
 	} else if (family != 0U) {
 		result = VK_ERROR_INITIALIZATION_FAILED;
 	} else if (flags != 0U) {
@@ -1186,6 +1191,14 @@ video_session_create(
 	/* Reports a session the decoder cannot run. */
 	if (result != 0) {
 		drv_i915_wire_reply_u32(reply, (uint32_t)result);
+		return 0;
+	}
+
+	/* The decoder channel its pictures go to, made before anything of the video session's. */
+	error = nvrtx_vk_video_open(session->owner);
+	if (error != 0) {
+		kern_logf("nvrtx: vk: video: no decoder channel for a session (%d)\n", error);
+		drv_i915_wire_reply_u32(reply, (uint32_t)VIDEO_ERROR_OPERATION);
 		return 0;
 	}
 

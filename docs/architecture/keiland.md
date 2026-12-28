@@ -112,8 +112,72 @@ extensions, for example:
 | `kl_edit_manager_v1` | Editing operations (copy, paste, select all) that the system UI can ask a window to perform |
 | `kl_keyboard_inset_manager_v1` | How much of a window the on-screen keyboard covers, so the window can keep the caret in view |
 | `kl_ime_status_manager_v1` | The input method's state (language, mode) for the system bar's indicator, and the on-screen keyboard's predictions: the compositor asks for the words a reading starts and has the word chosen learned (version 2) |
+| `kl_input_mode_manager_v1` | What the keys type in a text input now (the [input mode](#input-mode-of-a-text-input)), so that the application can show it |
 | `kl_theme_v1` | The desktop's appearance, light or dark, the accent the user chose (version 2) and the theme's colours (version 3): told when a client binds it and again whenever the user changes them, so that applications draw in them and redraw when they change |
 | `kl_security_key_manager_v1` | A sign-in or registration with a security key (WebAuthn): the compositor shows its own dialog and speaks to the key; the application gets only the result |
+
+### Input mode of a text input
+
+`kl_input_mode_manager_v1.get_mode` makes a `kl_input_mode_v1` for one of the
+client's `zwp_text_input_v3` objects. The compositor sends it `mode` when it is
+made (0 included) and then each time the value changes, compared once a pass of
+its main loop. A value a client does not know is to be taken as 0.
+
+| Value | What the keys type |
+| --- | --- |
+| 0, direct | The characters themselves |
+| 1, kana | Kana, which the input method converts |
+| 2, compose | Another language's input method composes |
+
+The value is 0 when there is no input method, it has not started or it is passed
+by, or it does not serve that text input (a secret field, the lock screen, App
+Home, or the compositor's own field having the keyboard). Otherwise the
+language chosen decides:
+
+| Language ID | Value |
+| --- | --- |
+| `direct`, `skk-wide`, `skk-latin` | 0 |
+| `ja`, `skk`, `skk-katakana` | 1 |
+| `zh` and every other | 2 |
+
+The language chosen is the one the compositor last asked the input method for
+(`kl_ime_status_v1.select`) while the answer is awaited, else the one the input
+method told. The input method answers each `select` with exactly one
+`language`, also for an ID it does not have and for the language it has
+already; the compositor relies on this.  An input method passed by is only
+late: its answers are still awaited, and are forgotten only when it is gone.
+
+The object is told nothing more once its text input is destroyed.
+
+#### The caret in kana input
+
+While the value is 1 (kana), a caret that would be drawn as a bar is a block
+over the next character instead, so that the user sees before typing that kana
+will come.  The other values keep the bar.  The rules, which every program that
+draws its own caret follows:
+
+- The block is drawn only where a bar would be, with nothing composed and
+  nothing selected, and never in a field that takes no input method (a secret
+  or a plain one).
+- It covers what one press of the Right key moves over, as far as that
+  character is drawn; at the end of the text or of a line it is one full-width
+  character (1 em).  A character of no width keeps the bar.
+- It is filled with the caret's colour, and the character shows in it in the
+  ground's colour.  Its top and height are the bar's.
+
+libkeiland's field and text area draw it (rounded by 1.5 px), from
+`kl_window_text_mode`, and so do:
+
+- Text Editor: over the next character's cells (two at a line's end, two at
+  most over a tab), the character in the current line's ground; its blink
+  starts again when the mode changes.
+- The compositor's own fields, from the mode kept for its drawing: a title
+  bar's field in the ink, the character in the ink's opposite; App Home's
+  search, one full-width block after the text typed.
+- Terminal: the block cursor turns blue and covers the next character, two
+  cells where only blanks follow (one at the right edge).  It stays the
+  ordinary cursor while text is composed, something is selected or the search
+  bar takes the keys.
 
 **These extensions are not an application interface.** An application never
 binds them itself. libkeiland wraps every one of them, and the protocols are
@@ -264,6 +328,49 @@ reported (the Windows and Android backends keep no whole text). The widgets
 (`kl_ui`) take the whole text, and when the keyboard's focus leaves a widget
 while something is composed in it, they commit all of it there.
 
+### What the keys type
+
+`kl_window_text_mode` (`KL_VERSION` 132) reports what the keys type in the
+window's text input now: `KL_TEXT_MODE_DIRECT`, `_KANA` or `_COMPOSE`, the
+[input mode](#input-mode-of-a-text-input) the compositor told.  It is DIRECT
+while the text input is off, for a window without one and on a system that
+does not tell, so that no old value is seen after a field is left.  A change
+of the value while the text input is on, whether the compositor told it or the
+text input was turned on, queues one empty `KL_WINDOW_TEXT_PREEDIT` (none while
+a text is composed; its end draws again anyway).  So does the keyboard leaving
+the window while the mode was not DIRECT, so that the window draws its caret as
+a bar again.  A composed text that comes once the text input is off is
+dropped.  No new kind of input is added: every program already draws again for that one.  A program does not
+read the value at an input: it reads it once a pass of its loop, after taking
+the inputs and turning its text input on or off and before drawing, and draws
+again when it differs.  The widgets (`kl_ui`) read it as they draw.
+
+### How composed text looks
+
+Every program and the compositor show composed text on a background colour,
+with no underline: one ground for the reading being typed and for the segments
+not being converted, a deeper one for the segment being converted (the range
+between `begin` and `end`; `begin` equal to `end` is the input method's cursor,
+a thin bar, and negative offsets hide it). The ground and the ink of a state
+are always used together, so that a theme's or a page's own text colour never
+stays on them:
+
+| State | Light text: ground / ink | Dark text: ground / ink |
+| --- | --- | --- |
+| Reading, or a segment not converted | `3a5a98` / `dcdfe6` | `b6d2f5` / `1f2328` |
+| Segment being converted | `93c5fd` / `101828` | `2563eb` / `ffffff` |
+
+The set is chosen by the colour of the field's text as it shows on screen
+(a light text takes the first column), not by the appearance. The table, the
+choice and the rule that fits the offsets to the text a program holds (cut to
+its length, moved back to a character's first byte) are the header
+`userland/desktop/artwork/compose.h`, which the compositor, libkeiland, Text
+Editor and Terminal share. The compositor draws its own fields (the title
+bar's text field and Home's search) with `wayland/compose-text.c`, which turns
+the choice over where the dark appearance turns a grey ink over. Terminal's
+high-contrast theme keeps its own colours (the selection's background, the
+segment reversed).
+
 ### Clipboard
 
 `kl_window_copy` and `kl_window_paste` deal in text. `kl_window_paste` waits
@@ -330,9 +437,10 @@ keys of the clipboard do nothing and scripts are refused.
 `ASK_READ` is a script's read that the person has not allowed yet: the program
 asks them, and if they allow it, answers with what a read gives. The answer
 tells what they did: `EACCES` they refused; `ECANCELED` the question went away
-without an answer; `0`, `ENOENT`, `EFBIG` and `ETIMEDOUT` they allowed it;
-anything else (`ENOTSUP` from a program that cannot ask, `EPERM`) nobody was
-asked.
+without an answer (the Browser App says so only when the person closed it);
+`0`, `ENOENT`, `EFBIG` and `ETIMEDOUT` they allowed it; anything else
+(`ENOTSUP` from a program that cannot ask, `EPERM`) nobody was asked, and the
+page's next read asks.
 
 The types between the engine and its program are `text/html`, `image/png`,
 `image/svg+xml`, `application/x-keiland-web-data` and `text/plain`, the
@@ -361,31 +469,83 @@ asks to allow or block
 ([shell/prompt.c](../../userland/desktop/browser/shell/prompt.c)). A host too
 long for the card is cut at its start, never at its end. Only the
 front tab's page is asked, one question at a time. The card ignores Enter,
-closes on Escape (`ECANCELED`), ignores a press or a tap in its first 500 ms,
-and goes when the view cancels the question, the tab is left or the window is
-rebuilt or closed. Allowing starts the pastes above; a paste that cannot be
-started answers its error.
+closes on Escape (`ECANCELED`), ignores a press or a tap until 500 ms after
+the first frame with it was presented (`shell_render_card_us`), and goes when
+the view cancels the question, the tab is left, the question about a page that
+does not respond takes its place or the window is rebuilt or closed: those are
+no answer of the person's (`EPERM`). In a low window the card leaves out its
+explanation, then room around its parts, then lines of its title, so that its
+buttons are in the window. Allowing starts the pastes above; a paste that
+cannot be started answers its error, but `EIO` for `EACCES` and `ECANCELED`,
+which would say that the person had refused or closed the question.
 
 - **Where a paste goes**: into the focused text control or editing host; with
   neither, the clipboard is read only when the page listens for `paste`. An
   editing host takes it as one edit (one `beforeinput` and one `input`, both
-  `insertFromPaste`), each line becoming a paragraph.
+  `insertFromPaste`, their `data` null in a rich host). A rich host takes
+  the `text/html`, and the `text/plain` (each line a paragraph) when nothing of
+  the HTML can be put in; a `plaintext-only` host, a text control and
+  Ctrl+Shift+V take the text. In a rich host both input events also carry one
+  read-only `DataTransfer` of the forms pasted (`dataTransfer`, the text
+  alone for Ctrl+Shift+V): it is not the `paste` event's `clipboardData`, is
+  not emptied after the events, and is not made when nobody listens to
+  `beforeinput` or `input`. A `plaintext-only` host and a control give the
+  text in `data` and no `dataTransfer`.
+- **HTML pasted into a rich host**
+  ([editing-paste.js](../../userland/desktop/libbrowser/bind/prelude/editing-paste.js)):
+  cleaned as a read cleans it, and more strictly (`data:` URLs of links, frames
+  and forms, style declarations that load a URL or bind a behavior, `style`
+  elements, comments, custom elements, `is` and raw text inside a `select`
+  go), then read into a document
+  that runs nothing and moved into the host node by node, never written into
+  its markup. Inline content goes at the caret, out of the formatting around
+  it; blocks split the paragraph, its halves joining the first and the last of
+  them, and in a list item or a cell they join it with line breaks. Styles that
+  change nothing where they arrive are taken off again (not past 10000
+  elements). HTML past 393216 characters, 10000 start tags or elements, a
+  nesting 128 deep, 40000 attributes, or 256 attributes on one element is not
+  pasted with its form: the plain text goes in, and nothing when there is
+  none (the lengths are told before the HTML is parsed, the rest after one
+  parse). Small HTML may not ask for more than a paste can do: a `style`
+  attribute past 8192 characters is dropped, and where taking the blocks out
+  of the inline elements around them would copy those past 3000 times, or
+  write past 204800 characters of attributes, the blocks stay inside them (a
+  few pages of ordinary text stay well under both).
+- **What a copy puts**: a copy or a cut that no listener took over puts the
+  selection's `text/plain`, and beside it its `text/html`
+  ([selection-html.js](../../userland/desktop/libbrowser/bind/prelude/selection-html.js)):
+  the selected nodes, inside the formatting elements, headings, lists and
+  tables that shape them, with the computed color, background, font,
+  underline, white space and alignment written in their `style`; event
+  handlers, `nonce`, scripts, styles, comments and what is not shown (a
+  shadow host's child that no slot takes, the fallback of `video`, `audio`
+  and `canvas`) are left out, and relative URLs are written whole (not where
+  the document's URL or base is `file:`). A
+  selection that ends where the next paragraph starts ends with
+  `<br class="Apple-interchange-newline">`, and a paste of it ends its line
+  there. A text control copies `text/plain` alone, and a password nothing.
 - **What a paste reads**: when the page listens for `paste`, `text/html`,
   `image/png`, the web data and `text/plain`; with no listener, and for
   Ctrl+Shift+V, `text/plain` alone. The `DataTransfer` has `text/plain`,
   `text/html`, the types of the web data's `event` and then the picture as a
   `File` named `image.png` (`Files` in its types). The HTML is given as it was
   read, scripts and handlers in it included: a page that puts it into its
-  document filters it. The engine's own paste into a control or an editing
-  host takes the `text/plain` only.
+  document filters it. A rich editing host asks for every form, listener or
+  not.
 - **Layers**: [view/clipboard.c](../../userland/desktop/libbrowser/view/clipboard.c)
   has the keys, the requests, the time they may take and the input held
   meanwhile; `page/clipboard.c` the focused document and its text control;
   `bind/clipboard.c` with `bind/prelude/clipboard.js` the events,
   `DataTransfer`, `navigator.clipboard` and `execCommand`.
 - **A paste** reaches scripts through the `clipboardData` of that one trusted
-  `paste` event, which is emptied when the dispatch ends.
+  `paste` event, which is emptied when the dispatch ends, and through the
+  `dataTransfer` of the input events of a rich editing host.
   `execCommand("paste")` does nothing.
+- **Undo and redo** (`execCommand("undo")`, `("redo")`) use the history of
+  the user's edits of the document's text controls, whatever has the focus,
+  and fire `input` but no `beforeinput`. An editing host's edits are not in
+  that history, so they do nothing while the newest edit of the document was
+  in a host (the keys, while a host has the focus).
 - **A script reads** (`read`, `readText`) only when the document has the
   focus, the Permissions Policy feature `clipboard-read` allows its frame
   (the same origin as the top by default, or an `allow` attribute; a frame of
@@ -1015,6 +1175,11 @@ Each instance is drawn by one of these:
 The renderer is not made without the pipelines of `display`, `shadow` and
 `tile`. A short way whose pipeline cannot be made is not taken, and its
 instances go to the long shader.
+
+An instance carries one rounded box for the clips around it: each corner is that
+of the clip that cuts the instance deepest there, so that rounded clips one inside
+another cut together. Neighbouring corners share an edge of the box; where their
+clips' edges differ, only the deeper corner is cut.
 
 A large rounded rectangle (4096 pixels or more) on whole pixels is staged in
 seven pieces, so that its middle and straight edges take the short way and

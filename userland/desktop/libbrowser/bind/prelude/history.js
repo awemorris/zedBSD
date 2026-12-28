@@ -1654,6 +1654,8 @@
       if (!state.ended) {
         if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'cancel');
         SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, seconds); }, 0);
+      } else if (typeof cssAnimLifecycleHook === 'function') {
+        cssAnimLifecycleHook(element, 'gone');
       }
     }
     // The time an animation has run, in milliseconds: it stands still while the animation is paused.
@@ -1717,10 +1719,11 @@
       }
       iterate(element, state);
     }
-    // An animation named anew in a layout waits in a list of its own (the element with it) until the layout ends, so that what the layout
-    // stops is cancelled before it starts.  Then its timers are set: named in a frame's rendering update, from that frame's time, which its
-    // style starts at; named in another layout, at once (a start with no delay comes before the next frame, as the frame that starts it
-    // sends it) and again from the next frame's time, which its style starts at (its time is pending until then), unless it is held.
+    // An animation named anew in a layout waits in a list of its own (the element with it) until the layout and its transitions end, so
+    // that what the layout stops is cancelled before it starts, and its transitions start before it.  Then its timers are set: named in a
+    // frame's rendering update, from that frame's time, which its style starts at; named in another layout, at once (a start with no delay
+    // comes before the next frame, as the frame that starts it sends it) and again from the next frame's time, which its style starts at
+    // (its time is pending until then), unless it is held.
     var fresh = null, freshLast = null;
     function begin(element, holder, key, name, delay, duration, iterations, paused) {
       var state = { name: name, key: key, own: holder, pass: pass, start: 0, end: 0, iteration: 0, iter: 0, started: false, ended: false, again: false,
@@ -1843,10 +1846,11 @@
         begin(element, holder, key, name, delay, duration, iterations, paused);
         return;
       }
-      // The end of a layout: the animations it did not report are gone, and then the ones it named anew start.
+      // The transitions of the layout have started, whose events come before an animation's of the same time: the animations it named anew start.
+      if (op === 6) { release(); return; }
+      // The end of a layout: the animations it did not report are gone.
       MAP_FOR_EACH(active, takeHolder);
       stopTaken();
-      release();
     });
   })();
   // CSS transition events (transitionrun, transitionstart, transitionend, transitioncancel): after each layout the page compares, natively, the value of
@@ -2324,10 +2328,12 @@
       }, 0);
     }
     // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
-    // Without a form it is a clicked button's, whose popover is shown or hidden.
-    native.setFormSubmitter(function (form, submitter, user) {
-      if (form === null) activateInvoker(submitter);
-      else submitForm(form, submitter, user);
+    // Without a form it is a clicked button's: the place an image button was clicked at (user and y), or else its popover is
+    // shown or hidden.
+    native.setFormSubmitter(function (form, submitter, user, y) {
+      if (form !== null) submitForm(form, submitter, user);
+      else if (user === null) activateInvoker(submitter);
+      else if (typeof shared.imageClicked === 'function') shared.imageClicked(submitter, user, y);
     });
     if (g.HTMLFormElement && !g.HTMLFormElement.prototype.submit) {
       def(g.HTMLFormElement.prototype, 'submit', function submit() { submitForm(this, null); });

@@ -45,6 +45,7 @@
 
 #include "page/page.h"
 #include "paint/paint.h"
+#include "userland/desktop/artwork/compose.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -74,7 +75,6 @@ static const uint16_t editing_empty[1] = { 0 };
 
 static int editing_takes(struct page *page, const struct dom_element *host);
 static int editing_reachable(struct page *page, const struct dom_element *host);
-static int editing_key(struct page *page, const char *type);
 static int editing_compose(struct page *page, struct dom_element *host, const struct wb_units *composed, size_t begin, size_t cursor);
 static int editing_update(struct page *page, struct dom_element *host, const struct wb_units *composed, int first, size_t begin, size_t cursor);
 static int editing_select(struct page *page, struct dom_element *host);
@@ -86,10 +86,11 @@ static int editing_told(struct page *page, struct dom_element *host, const struc
 static int editing_before(struct page *page, struct dom_element *host, int edit, const struct wb_units *text, int composing, struct vm_cell *range, int *canceled);
 static int editing_insert(struct page *page, struct dom_element *host, const struct wb_units *text, int composing, int *stopped);
 static int editing_offer(struct page *page, struct dom_element *host, const struct wb_units *text, int *canceled);
-static int editing_change(struct page *page, struct dom_element *host, int edit, const struct wb_units *text, int composing);
+static int editing_change(struct page *page, struct dom_element *host, int edit, const struct wb_units *text, const struct wb_units *html, int composing);
 static int editing_commit_text(struct page *page, struct dom_element *host, const struct wb_units *text, int composing);
 static int editing_target(struct page *page, struct dom_element *host, int edit, struct vm_cell **range);
-static int editing_type(struct page *page, struct dom_element *host, int edit, const struct wb_units *text);
+static int editing_type(struct page *page, struct dom_element *host, int edit, const struct wb_units *text, const struct wb_units *html);
+static int editing_transfer(struct page *page, struct dom_element *host, const struct bind_clipboard_data *data);
 static int editing_move_of(const char *key, int control);
 static void editing_reveal(struct page *page);
 static const char *editing_input_type(int edit, int composing);
@@ -101,7 +102,7 @@ static struct dom_node *editing_next(struct dom_node *node);
 static struct dom_node *editing_child(struct dom_node *node, uint32_t offset);
 static void editing_finder(struct page *page, const struct layout_tree *tree, struct layout_finder *find);
 static void editing_clamp(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_element *host, struct layout_rect *rect);
-static int editing_paint_caret(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, uint32_t offset);
+static int editing_paint_caret(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, uint32_t offset, uint32_t ink);
 static int editing_paint_range(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *start, uint32_t start_offset, struct dom_node *end, uint32_t end_offset, int underline);
 static int editing_paint_text(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, size_t from, size_t to, int underline, int *drawn);
 static const struct layout_box *editing_box_lookup(void *context, const struct dom_node *node);
@@ -164,6 +165,7 @@ page_editing_compose(
 	size_t to;
 	int differs;
 	int same;
+	int caret;
 	int error;
 
 	/* Only an editing host composes. */
@@ -188,6 +190,13 @@ page_editing_compose(
 		return error;
 	}
 
+	/* The input method's cursor shows unless it hides it or a part is chosen; that alone is only drawn. */
+	caret = cursor >= 0 && !(begin >= 0 && from < to);
+	if (page->editing.caret != caret) {
+		page->editing.caret = caret;
+		page->focus_generation++;
+	}
+
 	/* Nothing composed and nothing to compose is no key at all, and neither is the text told already with its cursor where it is. */
 	same = 0;
 	if (page->editing.composing && composed.length == page->editing.composed.length) {
@@ -208,11 +217,11 @@ page_editing_compose(
 		wb_units_release(&composed);
 		return error;
 	}
-	error = editing_key(page, "keydown");
+	error = page_process_key(page, "keydown");
 	if (error == 0)
 		error = editing_compose(page, host, &composed, from, to);
 	if (error == 0)
-		error = editing_key(page, "keyup");
+		error = page_process_key(page, "keyup");
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
 	wb_units_release(&composed);
 	if (error != 0)
@@ -286,11 +295,11 @@ page_editing_commit(
 		wb_units_release(&committed);
 		return error;
 	}
-	error = editing_key(page, "keydown");
+	error = page_process_key(page, "keydown");
 	if (error == 0)
 		error = editing_commit(page, host, &committed);
 	if (error == 0)
-		error = editing_key(page, "keyup");
+		error = page_process_key(page, "keyup");
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
 	wb_units_release(&committed);
 	if (error != 0)
@@ -425,7 +434,7 @@ page_editing_key(
 		else if (enter)
 			error = page_text_units("\n", 1, &typed);
 		if (error == 0)
-			error = editing_type(page, host, edit, &typed);
+			error = editing_type(page, host, edit, &typed, NULL);
 	}
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
 	wb_units_release(&typed);
@@ -642,10 +651,138 @@ page_editing_host_of_node(
 }
 
 /*
+ * Puts in a tree of a document the marks of the text an input method composes
+ * in its editing host: over each of its lines the grounds and ink that suit
+ * the text's colour, then those of the chosen part over that part.  None
+ * while the view has not its program's focus, or when the text is not in one
+ * text node, its colour does not show, or it takes more marks than a tree
+ * keeps; the composed text is then underlined (page_paint_editing).
+ */
+void
+page_compose_marks(
+	struct page *page,
+	struct layout_tree *tree,
+	const struct dom_document *document)
+{
+	struct layout_rect rects[LAYOUT_MARKS + 1];
+	const struct ka_compose_colors *colors;
+	const struct layout_box *box;
+	struct layout_finder find;
+	struct layout_mark *mark;
+	struct bind_window *window;
+	struct dom_node *start;
+	struct dom_node *end;
+	uint32_t start_offset;
+	uint32_t end_offset;
+	layout_unit reach;
+	layout_unit middle;
+	uint32_t color;
+	size_t chosen_from;
+	size_t chosen_to;
+	size_t whole;
+	size_t count;
+	size_t index;
+	int found;
+	int seen;
+	int light;
+
+	/* Nothing marked until the composed text is found. */
+	tree->mark_count = 0;
+	tree->composition_marked = 0;
+	if (!page->window_focused || !page->editing.composing)
+		return;
+
+	/* The composed text of the document's window, in one text node. */
+	window = page->window;
+	if (document != page->document) {
+		if (document == NULL)
+			return;
+		window = document->view;
+	}
+	found = bind_composition_points(window, &start, &start_offset, &end, &end_offset);
+	if (!found ||
+	    start != end ||
+	    start->type != DOM_TEXT ||
+	    start_offset >= end_offset)
+		return;
+
+	/* Its box, whose colour has to show. */
+	editing_finder(page, tree, &find);
+	box = find.lookup(find.context, start);
+	if (box == NULL)
+		return;
+	color = box->style->color;
+
+	/* The fill color takes its place where one is set. */
+	if (box->style->text_fill_set)
+		color = box->style->text_fill_color;
+
+	/* Text that does not show gets no ground, which would show it. */
+	seen = page_box_seen(box);
+	if ((color >> 24) == 0U || !seen)
+		return;
+
+	/* The set that suits the color. */
+	light = ka_compose_light(color);
+	colors = ka_compose_colors_of(light);
+
+	/* Where the whole of it lies, one rectangle a line. */
+	count = layout_text_rects(tree, &find, start, start_offset, end_offset, rects, LAYOUT_MARKS + 1U);
+	whole = count;
+
+	/* And the chosen part, within the composed text. */
+	chosen_from = start_offset + page->editing.cursor_begin;
+	chosen_to = start_offset + page->editing.cursor;
+
+	/* A part that runs past the composed text ends with it. */
+	if (chosen_to > end_offset)
+		chosen_to = end_offset;
+
+	/* Its rectangles go after the whole's. */
+	if (chosen_from < chosen_to)
+		count += layout_text_rects(tree, &find, start, chosen_from, chosen_to, rects + count, LAYOUT_MARKS + 1U - count);
+
+	/* Nothing laid out, or more lines than the tree keeps marks for: the underline is drawn. */
+	if (whole == 0 || count > LAYOUT_MARKS)
+		return;
+
+	/* A line's ground starts no higher than the glyphs of the line above reach, which it would hide. */
+	for (index = 0; index < count; index++) {
+		found = layout_line_above_reach(tree, &find, start, &rects[index], &reach);
+		if (!found)
+			continue;
+
+		/* Nor lower than its middle, so that its baseline stays within it. */
+		middle = rects[index].y + rects[index].height / 2;
+		if (reach > middle)
+			reach = middle;
+
+		/* Its ground starts where the glyphs above end, when they reach into it. */
+		if (reach <= rects[index].y)
+			continue;
+		rects[index].height -= reach - rects[index].y;
+		rects[index].y = reach;
+	}
+
+	/* One mark a rectangle, the chosen part's over the rest's. */
+	for (index = 0; index < count; index++) {
+		mark = &tree->marks[tree->mark_count++];
+		mark->node = start;
+		mark->rect = rects[index];
+		mark->ground = index < whole ? colors->ground : colors->focus_ground;
+		mark->ink = index < whole ? colors->ink : colors->focus_ink;
+	}
+	tree->composition_marked = 1;
+	tree->composition_ink = colors->ink;
+}
+
+/*
  * Adds to a display list just made of a document the line under the text an
  * input method composes in it, and the highlight of its selected text, or the
  * caret of a selection collapsed in the focused editing host, while the view
- * has its program's focus.
+ * has its program's focus.  Composed text the tree marks on its grounds
+ * (page_compose_marks) has no line and no highlight, and its caret takes its
+ * ink, or is left out where the input method shows none.
  */
 int
 page_paint_editing(
@@ -660,6 +797,8 @@ page_paint_editing(
 	uint32_t start_offset;
 	uint32_t end_offset;
 	size_t first;
+	uint32_t ink;
+	int marked;
 	int backward;
 	int found;
 	int error;
@@ -674,8 +813,9 @@ page_paint_editing(
 	if (!page->window_focused)
 		return 0;
 
-	/* The line under what is composed. */
-	if (page->editing.composing) {
+	/* The line under what is composed, unless it shows on its grounds. */
+	marked = tree->composition_marked;
+	if (page->editing.composing && !marked) {
 		found = bind_composition_points(window, &start, &start_offset, &end, &end_offset);
 		if (found) {
 			error = editing_paint_range(page, list, tree, start, start_offset, end, end_offset, 1);
@@ -691,8 +831,14 @@ page_paint_editing(
 
 	/* A caret, or a highlight. */
 	first = list->items.count;
-	if (start == end && start_offset == end_offset) {
-		error = editing_paint_caret(page, list, tree, start, start_offset);
+	error = 0;
+	if (marked) {
+		/* The chosen part shows by its ground; else the input method's cursor, if it shows. */
+		ink = tree->composition_ink;
+		if (start == end && start_offset == end_offset && page->editing.caret)
+			error = editing_paint_caret(page, list, tree, start, start_offset, ink);
+	} else if (start == end && start_offset == end_offset) {
+		error = editing_paint_caret(page, list, tree, start, start_offset, 0);
 	} else {
 		error = editing_paint_range(page, list, tree, start, start_offset, end, end_offset, 0);
 	}
@@ -874,7 +1020,7 @@ page_editing_cut(
 	}
 
 	/* Deletes the selected range and fires input with deleteByCut. */
-	error = editing_change(page, host, BIND_EDIT_CUT, NULL, 0);
+	error = editing_change(page, host, BIND_EDIT_CUT, NULL, NULL, 0);
 	if (error != 0)
 		return error;
 
@@ -883,23 +1029,59 @@ page_editing_cut(
 }
 
 /*
- * Pastes a plain text into an editing host that has the focus, as one edit:
+ * Pastes what was copied into an editing host that has the focus, as one edit:
  * beforeinput (which can cancel it), textInput, the DOM and input, with
- * insertFromPaste.  A composition ends first.
+ * insertFromPaste.  A rich host takes the HTML form when there is one (the plain
+ * text when nothing of the HTML can be put in), a plaintext-only one the plain
+ * text.  The input events of a rich host carry the forms in one DataTransfer.
+ * A composition ends first.
  */
 int
 page_editing_paste(
 	struct page *page,
 	struct dom_element *host,
-	const struct wb_units *text)
+	const struct bind_clipboard_data *data)
 {
+	const struct browser_clipboard_item *plain;
+	const struct browser_clipboard_item *markup;
+	const struct wb_units *pasted;
+	struct wb_units text;
+	struct wb_units html;
 	int takes;
 	int error;
 
+	/* The forms the host can use. */
+	plain = bind_clipboard_data_find(data, bind_clipboard_types[BIND_CLIPBOARD_PLAIN]);
+	markup = NULL;
+	if (!dom_element_editing_plain(host))
+		markup = bind_clipboard_data_find(data, bind_clipboard_types[BIND_CLIPBOARD_HTML]);
+	if (plain == NULL && markup == NULL)
+		return 0;
+
+	/* Their units. */
+	wb_units_init(&text);
+	wb_units_init(&html);
+	error = 0;
+	if (plain != NULL)
+		error = wb_utf8_to_units(plain->data, plain->length, &text);
+	if (error == 0 && markup != NULL)
+		error = wb_utf8_to_units(markup->data, markup->length, &html);
+	if (error != 0) {
+		wb_units_release(&html);
+		wb_units_release(&text);
+		return error;
+	}
+	pasted = NULL;
+	if (html.length != 0U)
+		pasted = &html;
+
 	/* The host is kept alive across the page's listeners. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&host);
-	if (error != 0)
+	if (error != 0) {
+		wb_units_release(&html);
+		wb_units_release(&text);
 		return error;
+	}
 
 	/* What an input method composes ends first. */
 	error = page_editing_end(page, PAGE_EDITING_END);
@@ -909,16 +1091,67 @@ page_editing_paste(
 	if (error == 0)
 		takes = editing_takes(page, host);
 
-	/* The events and the change. */
-	if (takes)
-		error = editing_type(page, host, BIND_EDIT_PASTE, text);
+	/* The DataTransfer of the events, kept across the listeners. */
+	if (takes) {
+		error = vm_heap_add_root(page->heap, &page->paste_transfer);
+		if (error == 0) {
+			error = editing_transfer(page, host, data);
 
-	/* The host is let go. */
+			/* The events and the change. */
+			if (error == 0)
+				error = editing_type(page, host, BIND_EDIT_PASTE, &text, pasted);
+			vm_heap_remove_root(page->heap, &page->paste_transfer);
+			page->paste_transfer = NULL;
+		}
+	}
+
+	/* The host and the units are let go. */
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
+	wb_units_release(&html);
+	wb_units_release(&text);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the text is pasted, or nothing took it. */
+	/* Succeeded: what was copied is pasted, or nothing took it. */
+	return 0;
+}
+
+/*
+ * Makes the DataTransfer that the input events of a paste into rich text
+ * carry, in the page's paste_transfer; it stays NULL for a host of plain
+ * text, which is told the text, and where nobody listens to beforeinput or
+ * input.
+ */
+static int
+editing_transfer(
+	struct page *page,
+	struct dom_element *host,
+	const struct bind_clipboard_data *data)
+{
+	struct bind_window *window;
+	int wanted;
+	int plain;
+	int error;
+
+	/* A host of plain text is told its text alone. */
+	plain = dom_element_editing_plain(host);
+	if (plain)
+		return 0;
+
+	/* Nobody to read it. */
+	window = page_input_window(page, &host->node);
+	wanted = bind_event_wanted(window, &host->node, "beforeinput");
+	if (!wanted)
+		wanted = bind_event_wanted(window, &host->node, "input");
+	if (!wanted)
+		return 0;
+
+	/* The forms pasted. */
+	error = bind_clipboard_transfer(window, data, &page->paste_transfer);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the events have it. */
 	return 0;
 }
 
@@ -1004,7 +1237,7 @@ page_editing_exec_delete(
 
 	/* Applies the deletion and fires input if the DOM changed. */
 	*done = 1;
-	error = editing_change(page, host, edit, NULL, 0);
+	error = editing_change(page, host, edit, NULL, NULL, 0);
 	if (error != 0)
 		return error;
 
@@ -1175,6 +1408,32 @@ page_editing_exec_insert_html(
 		return error;
 
 	/* Succeeded: the HTML insertion completed. */
+	return 0;
+}
+
+/*
+ * Fires the keydown or keyup of the key named "Process", of keyCode 229, which
+ * an input method's composition and commit are told between: it types nothing
+ * of its own, and what a listener does to it is not looked at.
+ */
+int
+page_process_key(
+	struct page *page,
+	const char *type)
+{
+	struct bind_key key;
+	int canceled;
+	int error;
+
+	/* The key that types nothing of its own. */
+	memset(&key, 0, sizeof(key));
+	key.key = "Process";
+	key.code = "";
+	error = page_key_event(page, type, &key, &canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard of the key. */
 	return 0;
 }
 
@@ -1366,14 +1625,19 @@ editing_clamp(
 		rect->x = bounds.x;
 }
 
-/* Draws the caret of a selection collapsed in the focused editing host, a pixel wide in the text's color, cut as its element is. */
+/*
+ * Draws the caret of a selection collapsed in the focused editing host, a
+ * pixel wide in the caret's color (ink when given and that color shows), cut
+ * as its element is.
+ */
 static int
 editing_paint_caret(
 	struct page *page,
 	struct paint_list *list,
 	const struct layout_tree *tree,
 	struct dom_node *node,
-	uint32_t offset)
+	uint32_t offset,
+	uint32_t ink)
 {
 	struct dom_element *element;
 	struct dom_element *host;
@@ -1383,6 +1647,7 @@ editing_paint_caret(
 	struct layout_rect rect;
 	struct paint_around around;
 	size_t first;
+	uint32_t color;
 	uint32_t pin;
 	int found;
 	int error;
@@ -1420,8 +1685,15 @@ editing_paint_caret(
 	error = paint_around_begin(list, tree, box, 1, &around);
 	if (error != 0)
 		return error;
+	color = css_caret_color(box->style);
+
+	/* A caret on a ground takes its ink, unless it does not show at all. */
+	if (ink != 0U && (color >> 24) != 0U)
+		color = ink;
+
+	/* The line itself. */
 	first = list->items.count;
-	error = paint_add_rect(list, rect.x, rect.y, LAYOUT_UNIT, rect.height, box->style->color);
+	error = paint_add_rect(list, rect.x, rect.y, LAYOUT_UNIT, rect.height, color);
 	if (error != 0)
 		return error;
 	pin = layout_pin_of(tree, box);
@@ -1596,28 +1868,6 @@ editing_paint_text(
 		return error;
 
 	/* Succeeded: the part is highlighted. */
-	return 0;
-}
-
-/* Tells the page of the key an input method takes (keydown or keyup of keyCode 229), at what has the keys now. */
-static int
-editing_key(
-	struct page *page,
-	const char *type)
-{
-	struct bind_key key;
-	int canceled;
-	int error;
-
-	/* The key named "Process", which types nothing of its own. */
-	memset(&key, 0, sizeof(key));
-	key.key = "Process";
-	key.code = "";
-	error = page_key_event(page, type, &key, &canceled);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the page heard of the key. */
 	return 0;
 }
 
@@ -2033,7 +2283,8 @@ editing_type(
 	struct page *page,
 	struct dom_element *host,
 	int edit,
-	const struct wb_units *text)
+	const struct wb_units *text,
+	const struct wb_units *html)
 {
 	const struct wb_units *offered;
 	struct wb_units none;
@@ -2087,7 +2338,7 @@ editing_type(
 	}
 
 	/* The DOM and input. */
-	error = editing_change(page, host, edit, text, 0);
+	error = editing_change(page, host, edit, text, html, 0);
 	if (error != 0)
 		return error;
 
@@ -2152,6 +2403,8 @@ editing_before(
 	}
 	input.composing = composing;
 	input.cancelable = !composing;
+	if (edit == BIND_EDIT_PASTE)
+		input.transfer = page->paste_transfer;
 
 	/* A host of plain text is told no range, as the browsers report it. */
 	plain = dom_element_editing_plain(host);
@@ -2206,6 +2459,7 @@ editing_change(
 	struct dom_element *host,
 	int edit,
 	const struct wb_units *text,
+	const struct wb_units *html,
 	int composing)
 {
 	const struct wb_units *told;
@@ -2225,9 +2479,16 @@ editing_change(
 			data = editing_empty;
 	}
 
-	/* The DOM's side of it. */
+	/* The DOM's side of it: the HTML of a paste first, and its text when nothing of the HTML goes in. */
 	window = page_input_window(page, &host->node);
-	error = bind_editing_apply(window, &host->node, edit, data, length, &changed);
+	changed = 0;
+	if (html != NULL) {
+		error = bind_editing_apply(window, &host->node, BIND_EDIT_PASTE_HTML, html->data, html->length, &changed);
+		if (error != 0)
+			return error;
+	}
+	if (!changed && (html == NULL || length != 0U))
+		error = bind_editing_apply(window, &host->node, edit, data, length, &changed);
 	if (error != 0)
 		return error;
 	if (!changed)
@@ -2266,7 +2527,7 @@ editing_commit_text(
 
 	/* Outside a composition it goes in as typed. */
 	if (!composing) {
-		error = editing_change(page, host, BIND_EDIT_INSERT, text, 0);
+		error = editing_change(page, host, BIND_EDIT_INSERT, text, NULL, 0);
 		return error;
 	}
 
@@ -2306,8 +2567,11 @@ editing_input(
 	int skipped;
 	int error;
 
-	/* Nobody to hear it. */
+	/* The host's edit, which the history of the text controls' edits does not hold, is the newest now. */
 	window = page_input_window(page, &host->node);
+	bind_undo_host_edit(window);
+
+	/* Nobody to hear it. */
 	skipped = bind_event_skip(window, &host->node, "input");
 	if (skipped) {
 		error = bind_checkpoint(window);
@@ -2323,6 +2587,8 @@ editing_input(
 	input.data = data;
 	input.length = length;
 	input.composing = composing;
+	if (edit == BIND_EDIT_PASTE)
+		input.transfer = page->paste_transfer;
 	error = bind_fire_input_event(window, &host->node, &input, &canceled);
 	if (error != 0)
 		return error;

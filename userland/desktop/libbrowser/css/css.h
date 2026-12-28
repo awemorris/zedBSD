@@ -2042,6 +2042,9 @@ struct css_style {
 	/* accent-color, what a checked checkbox or radio button and a slider's value are filled with when set (CSS_CURRENT_COLOR: the color; not set: auto, the control's own). */
 	uint32_t accent_color;
 	int accent_set;
+	/* caret-color, what the text caret is drawn in (CSS_CURRENT_COLOR or not set: auto, the color). */
+	uint32_t caret_color;
+	int caret_set;
 	int outline_style;
 	/* Nonzero when outline-style was specified as auto (outline_style stays CSS_BORDER_SOLID for paint). */
 	int outline_style_auto;
@@ -2828,6 +2831,8 @@ int css_media_text_canonical(const uint16_t *units, size_t length, struct wb_uni
  * that drops its rule.  Returns 0, or ENOMEM.
  */
 int css_container_text_canonical(const uint16_t *units, size_t length, struct wb_units *out, struct wb_vector *ends, int *valid);
+/* Parses an @property rule's prelude and body into its CSSOM descriptors; *valid is 0 when the rule is invalid. Returns 0, or ENOMEM. */
+int css_property_rule_parse(struct vm_heap *heap, const uint16_t *prelude, size_t prelude_length, const uint16_t *body, size_t body_length, struct wb_units *name_out, struct wb_units *syntax_out, int *inherits_out, struct wb_units *initial_out, int *has_initial_out, int *valid_out);
 /* Reads a sizes attribute written as text and gives the width in pixels of the source size it names for the environment (0, or ENOMEM). */
 int css_sizes_text_width(const uint16_t *units, size_t length, const struct css_media_env *env, float *width);
 void css_engine_set_viewport(struct css_engine *engine, float width, float height);
@@ -2953,6 +2958,8 @@ int css_style_makes_context(const struct css_style *style, int contained);
  * made of); root: the element is the document's root; pseudo_takes: a pseudo-element of it took a value by an explicit inherit.
  */
 int css_style_paint_only(const struct css_style *kept, const struct css_style *style, int root, int pseudo_takes);
+/* The color a style's text caret is drawn in: caret-color's, or the color for auto and currentcolor. */
+uint32_t css_caret_color(const struct css_style *style);
 /* Tells whether a pseudo-element's box made of kept can take a style that differs from it only by properties that are only painted. */
 int css_style_paint_fits(const struct css_style *kept, const struct css_style *style);
 /* Gives a style another's fill and stroke and the properties that go with them (what an inline svg's picture is drawn of). */
@@ -2982,6 +2989,8 @@ void css_engine_set_motions(struct css_engine *engine, struct css_motions *motio
  * restyling function with the style the previous engine kept for the element as the one before.  The previous engine must stay until then.
  */
 void css_engine_set_previous(struct css_engine *engine, struct css_engine *previous);
+/* The engine set previous (NULL: none), which may have one of its own. */
+struct css_engine *css_engine_previous(const struct css_engine *engine);
 /* Lets go of the styles kept for what the next ones change from (the engine set previous, and the styles of a whole drop): a layout is done. */
 void css_engine_settle(struct css_engine *engine);
 /* Tells whether the engine is to be made again: it made many entries of the table of kept calculations while the table has few free chunks. */
@@ -3120,6 +3129,8 @@ struct css_motion_listed {
 	size_t name_length;
 	const char *timing;
 	uint32_t serial;
+	uint32_t generation;
+	uint32_t tree_order;
 	double start;
 	double held;
 	double delay;
@@ -3129,10 +3140,18 @@ struct css_motion_listed {
 	int finished;
 	int pending;
 };
-/* Lists the CSS transitions and animations the table runs under root (or all when root is NULL), in composite order. */
+/* Lists the CSS transitions and animations the table runs under root (or all when root is NULL), in composite order, appending to out. */
 int css_motions_list(const struct css_motions *motions, const struct dom_node *root, struct wb_vector *out);
-/* Controls a CSS animation or transition by serial: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel. */
+/* Queries the current state of one CSS animation or transition by serial; returns 1 when found, 0 otherwise. */
+int css_motions_query(const struct css_motions *motions, uint32_t serial, struct css_motion_listed *out);
+/* Reports the table's monotonic state revision (never 0 when non-NULL). */
+uint32_t css_motions_revision(const struct css_motions *motions);
+/* Advances the transition generation for a new style change event outside a full layout. */
+void css_motions_generation_advance(struct css_motions *motions);
+/* Controls a CSS animation or transition by serial: 0 query elapsed, 1 pause, 2 play, 3 set currentTime (seconds), 4 finish, 5 cancel, 6 synchronous hold, 7 synchronous start. */
 int css_motions_animation_control(struct css_motions *motions, uint32_t serial, int operation, double time, double *elapsed);
+/* Populates from and to styles with the start and end values of a transition identified by serial, and reports its property name. */
+int css_motions_transition_endpoints(const struct css_motions *motions, uint32_t serial, struct css_style *from, struct css_style *to, const char **property);
 /* How many properties the page's script moves have their changes kept by the motions (numbered by the caller, from 0). */
 #define CSS_MOTION_SCRIPTS 8
 /* Notes a change of the cascade's value of such a property: the value before it (units, copied) and how long its transition lasts from its start (delay and duration, in seconds). */

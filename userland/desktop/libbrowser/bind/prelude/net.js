@@ -499,11 +499,15 @@
   }
   // An entry, added at the end of a list without the methods of Array.prototype.
   function add(list, name, value) { list[list.length] = [name, value]; }
-  // The entries an image button adds when it submits: its name as a prefix, and the position of a click at the origin.
+  // Where each image button was last clicked, [x, y] from its padding edge (none: at the origin).
+  var imagePlaces = new WeakMap();
+  native.shared.imageClicked = function (image, x, y) { WEAK_MAP_SET(imagePlaces, image, [x, y]); };
+  // The entries an image button adds when it submits: its name as a prefix, and the place of its last click.
   function imageEntries(list, image) {
     var name = GET_ATTRIBUTE(image, 'name'), prefix = name === null || name === '' ? '' : name + '.';
-    add(list, prefix + 'x', '0');
-    add(list, prefix + 'y', '0');
+    var place = WEAK_MAP_GET(imagePlaces, image) || [0, 0];
+    add(list, prefix + 'x', SAFE_STRING(place[0]));
+    add(list, prefix + 'y', SAFE_STRING(place[1]));
   }
   // The File of a file control with no file chosen: empty, without a name, of type application/octet-stream.
   function emptyFile() {
@@ -749,6 +753,8 @@
     resp._body = new Uint8Array(0);
     l.sinks.push({ chunk: noop, end: function (rest, whole) { resp._body = whole; resp._owned = true; resp._live = null; }, fail: noop });
   }
+  // Whether the signal of the fetch a body came from was aborted, and its reason: a response shares it with its clones.
+  function newAbort() { return { __proto__: null, aborted: false, reason: undefined }; }
   function bodyMixin(C) {
     var P = C.prototype;
     // The stream of a body: one chunk (the whole body) when it is first read, then the end.  Nothing is pulled before a read.
@@ -777,7 +783,7 @@
       stream = new ReadableStreamClass({
         pull: function (c) {
           var src = self._body;
-          if (self._aborted) { c.error(self._abortReason); return; }
+          if (self._abort.aborted) { c.error(self._abort.reason); return; }
           if (typeof src === 'string') src = utf8Encode(src);
           else if (!self._owned || self._cloned) src = copyBytes(src);
           if (src.length > 0) c.enqueue(src);
@@ -791,6 +797,8 @@
       var live;
       if (self._used) return PROMISE_REJECT(new TypeError('Body has already been consumed.'));
       if (self._stream && (self._stream.locked || self._stream._disturbed)) return PROMISE_REJECT(new TypeError('Body is unusable: Body has already been read'));
+      // A body whose fetch was aborted cannot be read any more, and is not used by the try.
+      if (self._abort.aborted) return PROMISE_REJECT(self._abort.reason);
       if (self._body === STREAM_BODY) { self._used = true; return STREAMS.readAll(self._stream); }
       if (self._body !== null) self._used = true;
       // A body still coming is the whole body once it has come.
@@ -860,8 +868,7 @@
       hidden(this, '_stream', stream);
       hidden(this, '_owned', false);
       hidden(this, '_cloned', false);
-      hidden(this, '_aborted', false);
-      hidden(this, '_abortReason', undefined);
+      hidden(this, '_abort', newAbort());
       hidden(this, '_live', null);
       hidden(this, '_status', status);
       hidden(this, '_statusText', statusText);
@@ -883,6 +890,7 @@
       r = new Response(null, { __proto__: null, status: this._status === 0 ? 200 : this._status, statusText: this._statusText, headers: this._headers });
       this._cloned = r._cloned = true;
       r._headers._guard = this._headers._guard;
+      r._abort = this._abort;
       r._body = this._body; r._url = this._url; r._redirected = this._redirected; r._type = this._type; r._status = this._status;
       // A body made of a stream is split into two streams that each give every chunk.
       if (this._body === STREAM_BODY) {
@@ -1021,8 +1029,7 @@
       hidden(this, '_stream', stream);
       hidden(this, '_owned', false);
       hidden(this, '_cloned', false);
-      hidden(this, '_aborted', false);
-      hidden(this, '_abortReason', undefined);
+      hidden(this, '_abort', newAbort());
       if (src && b.src !== null && givenBody === undefined) this._cloned = true;
       credentials = givenCredentials !== undefined ? givenCredentials : (src ? SAFE_STRING(src._credentials) : 'same-origin');
       hidden(this, '_credentials', credentials);
@@ -1087,8 +1094,7 @@
       hidden(r, '_stream', null);
       hidden(r, '_owned', false);
       hidden(r, '_cloned', this._body !== null);
-      hidden(r, '_aborted', false);
-      hidden(r, '_abortReason', undefined);
+      hidden(r, '_abort', newAbort());
       hidden(r, '_credentials', this._credentials);
       hidden(r, '_mode', this._mode);
       hidden(r, '_cache', this._cache);
@@ -1238,11 +1244,11 @@
         onabort = function () {
           var reason;
           if (finished) {
-            // The response is out; its body stream, if it is not finished, fails with the reason.
-            if (response && response._body !== null && !response._aborted) {
-              response._aborted = true;
-              response._abortReason = abortReason();
-              if (response._stream && response._stream._state === 'readable') response._stream._controller.error(response._abortReason);
+            // The response is out; its body, if it was not read, fails with the reason.
+            if (response && response._body !== null && !response._abort.aborted) {
+              response._abort.aborted = true;
+              response._abort.reason = abortReason();
+              if (response._stream && response._stream._state === 'readable') response._stream._controller.error(response._abort.reason);
             }
             return;
           }
@@ -1252,8 +1258,8 @@
           reason = abortReason();
           // The response is out, its body still coming: the body fails with the reason.
           if (headed) {
-            response._aborted = true;
-            response._abortReason = reason;
+            response._abort.aborted = true;
+            response._abort.reason = reason;
             if (live) liveFail(live, reason);
             return;
           }
@@ -1748,8 +1754,8 @@
         if (this._state !== 1 || !this._sent || this._id !== 0) return;
       }
       if (!this._async) {
-        // A web resource is requested with its method, headers and body, and its status and headers are reported.
-        if (native.syncSend && isWebURL(this._url, g.location.href)) {
+        // A web resource, or an object URL's Blob, is requested with its method, headers and body, and its status and headers are reported.
+        if (native.syncSend && (isWebURL(this._url, g.location.href) || REGEXP_TEST(/^blob:/i, this._url))) {
           got = native.syncSend(this._method, this._url, lines, b.src, this._withCredentials ? 'include' : 'same-origin', 'cors');
           if (got === null) { this._finish(1); throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + this._url + "'.", 'NetworkError'); }
           this._finish(0, got[0], got[1], got[2], got[3]);
@@ -1773,6 +1779,8 @@
         }, this._timeout);
       }
       id = this._id = startRequest(this._method, this._url, lines, b.src, function (error, status, finalUrl, lines, buffer) {
+        // One completed at once tells of its end in a microtask, before which a script may have ended it.
+        if (self._id !== id) return;
         self._finish(error, status, finalUrl, lines, buffer);
       }, this._withCredentials ? 'include' : 'same-origin', 'cors', undefined, undefined, undefined, undefined, function (kind, a, b, c) {
         // A script that ended or began another request in a handler hears no more of this one.

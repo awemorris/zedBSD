@@ -820,7 +820,14 @@ load_texel(
 	uint32_t index;
 	uint32_t shift;
 	uint32_t mark;
+	uint32_t sub;
 	int error;
+
+	/*
+	 * A texel is read with EXEC narrowed to the lanes whose texel is inside
+	 * the image, so the helper lanes read it too (lw.x where the GPU has it).
+	 */
+	sub = gsi1_helper_load_sub(lowering);
 
 	/* Each word of the texel (align sub-word reads down to 4 bytes before lw). */
 	count = (format->bytes + 3U) / 4U;
@@ -835,14 +842,14 @@ load_texel(
 		if (error != 0)
 			return error;
 		gsi1_emit_alu_immediate(lowering, GSI1_F3_AND, aligned, address, -4);
-		gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, words[0], aligned, 0, 0U));
+		gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, words[0], aligned, 0, sub));
 		gsi1_scratch_release(lowering, mark);
 	} else {
 		for (index = 0U; index < count; index++) {
 			error = gsi1_scratch(lowering, &words[index]);
 			if (error != 0)
 				return error;
-			gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, words[index], address, (int32_t)(4U * index), 0U));
+			gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, words[index], address, (int32_t)(4U * index), sub));
 		}
 	}
 

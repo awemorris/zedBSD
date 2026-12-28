@@ -38,6 +38,15 @@
  * EXEC to the workgroup's lanes as well, and its loads of a storage buffer
  * and indirect loads of a uniform block are clamped, so that what those
  * lanes compute neither changes memory nor reads outside the buffers.
+ *
+ * On a GPU with lw.x (load_exec), a plain lw of a fragment program gives
+ * its helper and killed lanes 0, and what they compute can reach a
+ * derivative, an implicit level of detail, an address or a loop's
+ * condition of a live lane.  So lw.x reads the words whose address those
+ * lanes may use too: the resource and the driver's tables, uniform
+ * blocks, storage buffers and images.  A helper lane may compute any
+ * offset, so there every load of a uniform block or a storage buffer at an
+ * offset that is not constant is clamped to the buffer.
  */
 
 #include "gsi1-private.h"
@@ -61,7 +70,7 @@ static void require_range(struct gsi1_lowering *lowering, const struct gsi1_bind
 static int find_dynamic(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_uniform *uniform, uint32_t *dynamic);
 static int reads_texel_buffer(const struct gsi1_lowering *lowering, uint32_t uniform);
 static int read_entry_word(struct gsi1_lowering *lowering, uint32_t reg, uint32_t offset);
-static int emit_load_word_offset(struct gsi1_lowering *lowering, uint32_t dst, uint32_t address, uint32_t offset);
+static int emit_load_word_offset(struct gsi1_lowering *lowering, uint32_t dst, uint32_t address, uint32_t offset, uint32_t sub);
 static int lower_uniform_word(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
 static int lower_storage(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
 static int lower_atomic(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
@@ -176,6 +185,27 @@ gsi1_memory_lower(
 
 	/* Succeeded: the access is lowered. */
 	return 0;
+}
+
+/*
+ * Reports the LOAD sub field of a load whose address the helper lanes may
+ * use as well as the live ones: lw.x in a fragment program on a GPU that
+ * has it, and lw otherwise.
+ */
+uint32_t
+gsi1_helper_load_sub(
+	const struct gsi1_lowering *lowering)
+{
+	/* Only a fragment warp has helper and killed lanes. */
+	if (lowering->ir->stage != DRV_GPU_STAGE_FRAGMENT)
+		return GSI1_LD_PLAIN;
+
+	/* A GPU without CAP_LOAD_EXEC has no lw.x. */
+	if (lowering->options.load_exec == 0U)
+		return GSI1_LD_PLAIN;
+
+	/* Succeeded: the load every lane in EXEC makes. */
+	return GSI1_LD_X;
 }
 
 /*
@@ -310,6 +340,7 @@ gsi1_driver_word(
 {
 	uint32_t table;
 	uint32_t reg;
+	uint32_t sub;
 	int error;
 
 	/* Takes the scratch register of the word. */
@@ -322,8 +353,9 @@ gsi1_driver_word(
 	if (error != 0)
 		return error;
 
-	/* lw from it. */
-	gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, reg, table, (int32_t)offset, 0U));
+	/* lw from it, which the helper lanes make too: they take addresses from it. */
+	sub = gsi1_helper_load_sub(lowering);
+	gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, reg, table, (int32_t)offset, sub));
 
 	/* Succeeded: the word is in the scratch register. */
 	*operand = reg;
@@ -761,7 +793,7 @@ reads_texel_buffer(
 	return 0;
 }
 
-/* Emits lw of a word of the resource table (c28 plus the byte offset) into a register. */
+/* Emits lw (lw.x for the helper lanes) of a word of the resource table (c28 plus the byte offset) into a register. */
 static int
 read_entry_word(
 	struct gsi1_lowering *lowering,
@@ -769,6 +801,7 @@ read_entry_word(
 	uint32_t offset)
 {
 	uint32_t table;
+	uint32_t sub;
 	int error;
 
 	/* The table's address, the low word of its mirror. */
@@ -777,7 +810,8 @@ read_entry_word(
 		return error;
 
 	/* lw from it. */
-	gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, reg, table, (int32_t)offset, 0U));
+	sub = gsi1_helper_load_sub(lowering);
+	gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, reg, table, (int32_t)offset, sub));
 
 	/* Succeeded: the word is in the register. */
 	return 0;
@@ -786,14 +820,16 @@ read_entry_word(
 /*
  * Emits lw dst at a byte offset from an address in a scratch register: the
  * offset in lw's immediate, or, past the immediate's 22 bits, added to the
- * address first (which changes the scratch register).
+ * address first (which changes the scratch register).  `sub` is the load's
+ * sub field (GSI1_LD_PLAIN or GSI1_LD_X).
  */
 static int
 emit_load_word_offset(
 	struct gsi1_lowering *lowering,
 	uint32_t dst,
 	uint32_t address,
-	uint32_t offset)
+	uint32_t offset,
+	uint32_t sub)
 {
 	uint32_t reg;
 	int fits;
@@ -802,7 +838,7 @@ emit_load_word_offset(
 	/* An offset the immediate holds. */
 	fits = gsi1_immediate_fits((int64_t)offset);
 	if (fits != 0) {
-		gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, dst, address, (int32_t)offset, 0U));
+		gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, dst, address, (int32_t)offset, sub));
 		return 0;
 	}
 
@@ -814,7 +850,7 @@ emit_load_word_offset(
 	gsi1_emit_alu(lowering, GSI1_F3_ADD, GSI1_F7_BASE, address, address, reg);
 
 	/* lw from the sum. */
-	gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, dst, address, 0, 0U));
+	gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, dst, address, 0, sub));
 
 	/* Succeeded: the word is in dst. */
 	return 0;
@@ -839,6 +875,7 @@ lower_uniform_word(
 	uint32_t offset;
 	uint32_t address;
 	uint32_t dynamic;
+	uint32_t sub;
 	int clamp;
 	int checked;
 	int fits;
@@ -871,6 +908,9 @@ lower_uniform_word(
 	binding = &lowering->binding[instruction->location];
 	place = instruction->immediate & ~3U;
 
+	/* The load of a word at an offset the helper lanes may use too: a constant or bounded one. */
+	sub = gsi1_helper_load_sub(lowering);
+
 	/*
 	 * Whether the executor's check stands in for the clamp of this word:
 	 * only within the largest range it reports, which is compared before
@@ -888,9 +928,15 @@ lower_uniform_word(
 		if (error != 0)
 			return error;
 
-		/* Clamped with robustBufferAccess, and for the lanes a padded group runs past its workgroup. */
+		/*
+		 * Clamped with robustBufferAccess, for the helper lanes that
+		 * load too, and for the lanes a padded group runs past its
+		 * workgroup.
+		 */
 		clamp = 0;
 		if (lowering->options.robust_buffer_access != 0U)
+			clamp = 1;
+		if (sub != GSI1_LD_PLAIN)
 			clamp = 1;
 		if (lowering->padded_active != GSI1_NO_OPERAND)
 			clamp = 1;
@@ -900,7 +946,7 @@ lower_uniform_word(
 			error = gsi1_buffer_address(lowering, binding, index, 0, &address);
 			if (error != 0)
 				return error;
-			error = emit_load_word_offset(lowering, dst, address, place);
+			error = emit_load_word_offset(lowering, dst, address, place, GSI1_LD_PLAIN);
 			return error;
 		}
 
@@ -925,7 +971,7 @@ lower_uniform_word(
 			error = gsi1_buffer_address(lowering, binding, offset, 0, &address);
 			if (error != 0)
 				return error;
-			error = emit_load_word_offset(lowering, dst, address, place);
+			error = emit_load_word_offset(lowering, dst, address, place, sub);
 			return error;
 		}
 
@@ -945,7 +991,7 @@ lower_uniform_word(
 		error = gsi1_buffer_address(lowering, binding, offset, 1, &address);
 		if (error != 0)
 			return error;
-		gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, dst, address, 0, 0U));
+		gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, dst, address, 0, sub));
 		return 0;
 	}
 
@@ -958,7 +1004,7 @@ lower_uniform_word(
 		error = gsi1_buffer_address(lowering, binding, offset, 1, &address);
 		if (error != 0)
 			return error;
-		gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, dst, address, 0, 0U));
+		gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, dst, address, 0, sub));
 		return 0;
 	}
 
@@ -978,7 +1024,7 @@ lower_uniform_word(
 	}
 
 	/* lw at the word's offset from it (an offset past lw's immediate added first). */
-	error = emit_load_word_offset(lowering, dst, address, place);
+	error = emit_load_word_offset(lowering, dst, address, place, sub);
 	return error;
 }
 
@@ -1000,6 +1046,7 @@ lower_storage(
 	uint32_t bytes;
 	uint32_t predicate;
 	uint32_t save;
+	uint32_t sub;
 	int predicated;
 	int clamp;
 	int error;
@@ -1037,14 +1084,20 @@ lower_storage(
 	/*
 	 * The clamp: always with robustBufferAccess, for a load a graphics
 	 * stage does not predicate (its lanes outside the block may hold any
-	 * offset), and for any load of a padded group that keeps the lanes past
+	 * offset), for any load the helper lanes make too (they may hold any
+	 * offset where the predicate is true), and for any load of a padded group that keeps the lanes past
 	 * its workgroup on (they may hold any offset, predicated or not).
 	 */
 	predicated = 0;
 	if (instruction->component != 0U)
 		predicated = 1;
+	sub = GSI1_LD_PLAIN;
+	if (instruction->op == DRV_GPU_IR_LOAD_STORAGE)
+		sub = gsi1_helper_load_sub(lowering);
 	clamp = 0;
 	if (lowering->options.robust_buffer_access != 0U)
+		clamp = 1;
+	if (sub != GSI1_LD_PLAIN)
 		clamp = 1;
 	if (instruction->op == DRV_GPU_IR_LOAD_STORAGE && predicated == 0 && lowering->ir->stage != DRV_GPU_STAGE_COMPUTE)
 		clamp = 1;
@@ -1082,7 +1135,7 @@ lower_storage(
 
 	/* The access. */
 	if (instruction->op == DRV_GPU_IR_LOAD_STORAGE) {
-		gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, dst, address, 0, 0U));
+		gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, dst, address, 0, sub));
 	} else {
 		gsi1_emit(lowering, gsi1_encode_s(GSI1_OP_STORE, GSI1_F3_SW, address, data, 0));
 	}

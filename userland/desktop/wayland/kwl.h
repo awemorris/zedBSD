@@ -53,6 +53,7 @@
 #include "switcher.h"
 #include "swipe.h"
 #include "power-layout.h"
+#include "../artwork/compose.h"
 #include "lid.h"
 #include "sleep-rules.h"
 #include "super-tap.h"
@@ -410,6 +411,9 @@ enum kwl_kind {
 	/* kl_security_key_manager_v1 and its requests (key-ask-request.c, key-ask.c). */
 	KWL_SECURITY_KEY_MANAGER,
 	KWL_SECURITY_KEY_REQUEST,
+	/* kl_input_mode_manager_v1 and a text input's kl_input_mode_v1 (input-mode.c). */
+	KWL_INPUT_MODE_MANAGER,
+	KWL_INPUT_MODE,
 };
 
 /*
@@ -2223,8 +2227,8 @@ struct kwl_server {
 	char home_query[96];
 	unsigned home_query_length;
 	char home_preedit[96];
-	/* The byte offset in home_preedit of the input method's cursor, or -1 for none drawn. */
-	int32_t home_preedit_caret;
+	/* Where the input method's cursor or segment is in home_preedit (artwork/compose.h). */
+	struct ka_compose_range home_preedit_range;
 	int home_selected;
 	/*
 	 * A press at the bottom edge of the desktop, which may become the swipe

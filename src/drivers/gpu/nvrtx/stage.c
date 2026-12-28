@@ -87,6 +87,11 @@
  *                         spaces with tables of their own (spaces-test):
  *                         64 spaces made and closed, a temporary channel's
  *                         fence in one, and what came back logged
+ *   nvrtx.spaces=1        each session of the renderer gets an address space
+ *                         with tables of its own, and its channel runs in it
+ *                         (off by default); each session that decodes video
+ *                         gets a decoder channel there too, and
+ *                         nvrtx.channels=0 is ignored
  */
 
 #include <stdarg.h>
@@ -147,6 +152,9 @@
 
 /* The whole token that asks for the boot test of the address spaces. */
 #define STAGE_SPACES_TEST_TOKEN		"nvrtx.spaces.test=1"
+
+/* The whole token that gives each session an address space of its own. */
+#define STAGE_SPACES_TOKEN		"nvrtx.spaces=1"
 
 /*
  * The whole token that has the video decoder parse an H.265 slice header's
@@ -607,6 +615,24 @@ nvrtx_stage_channels_wanted(void)
 
 	/* Without it every session gets its own channel. */
 	return true;
+}
+
+/*
+ * Reports whether each session gets an address space of its own
+ * (nvrtx.spaces=1 gives it one; off by default).
+ */
+bool
+nvrtx_stage_spaces_wanted(void)
+{
+	bool present;
+
+	/* Looks for nvrtx.spaces=1 among the boot parameters. */
+	present = stage_token_present(STAGE_SPACES_TOKEN);
+	if (present)
+		return true;
+
+	/* Without it every session's channel runs in the work space. */
+	return false;
 }
 
 /*

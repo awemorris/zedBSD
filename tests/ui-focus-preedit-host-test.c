@@ -5,6 +5,19 @@
  * SPDX-License-Identifier: Zlib
  */
 
+/*
+ * The host check of the composed text of libkeiland's widgets when the
+ * keyboard's focus moves: what was being composed is committed to the widget
+ * it was composed for, and nothing of it follows the focus.
+ *
+ * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
+ *    -Iapps/keiland/include -no-pie -Wl,--unresolved-symbols=ignore-all \
+ *    tests/ui-focus-preedit-host-test.c \
+ *    userland/desktop/libkeiland/ui/ui.c -o <out> -lm && <out>
+ *
+ * (Symbols of libraries that are not linked are never reached by the cases.)
+ */
+
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -63,8 +76,7 @@ main(void)
 	struct kl_window_event event;
 	struct keiui_input input;
 	const char *preedit;
-	int32_t begin;
-	int32_t end;
+	struct ka_compose_range range;
 
 	ui = kl_ui_create();
 	assert(ui != NULL);
@@ -78,11 +90,12 @@ main(void)
 	event.end = 3;
 	assert(kl_ui_text(ui, &event) == 1);
 
-	preedit = keiui_ui_preedit(ui, 1U, 0U, 1, &begin, &end);
+	preedit = keiui_ui_preedit(ui, 1U, 0U, 1, &range);
 	assert(preedit != NULL && strcmp(preedit, "abc") == 0);
+	assert(range.begin == 3U && range.caret == 1 && range.focused == 0);
 
 	kl_ui_set_focus(ui, 2U, 0U);
-	assert(keiui_ui_preedit(ui, 2U, 0U, 1, &begin, &end) == NULL);
+	assert(keiui_ui_preedit(ui, 2U, 0U, 1, &range) == NULL);
 	assert(keiui_ui_take_input(ui, 2U, 0U, want_all_keys, &input) == 0);
 	assert(keiui_ui_take_input(ui, 1U, 0U, want_all_keys, &input) == 1);
 	assert(input.kind == KEIUI_INPUT_COMMIT);
@@ -96,7 +109,7 @@ main(void)
 	event.end = 3;
 	assert(kl_ui_text(ui, &event) == 1);
 	kl_ui_clear_focus(ui);
-	assert(keiui_ui_preedit(ui, 2U, 0U, 1, &begin, &end) == NULL);
+	assert(keiui_ui_preedit(ui, 2U, 0U, 1, &range) == NULL);
 	assert(keiui_ui_take_input(ui, 2U, 0U, want_all_keys, &input) == 1);
 	assert(input.kind == KEIUI_INPUT_COMMIT);
 	assert(strcmp(input.text, "xyz") == 0);

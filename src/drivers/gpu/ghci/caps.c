@@ -354,6 +354,9 @@ ghci_caps_has(
 		/* The transcendental unit is part of every GHCI shader unit. */
 		bit = caps->num_su;
 		break;
+	case GHCI_HAS_LOAD_EXEC:
+		bit = caps->feature2 & GHCI_FEATURE2_LOAD_EXEC;
+		break;
 	default:
 		bit = 0U;
 		break;
@@ -672,6 +675,7 @@ decode_words(
 	caps->block_version_read = words[GHCI_CAPS_WORD_INFO] & GHCI_CAPS_VERSION_MASK;
 	caps->device_caps = words[GHCI_CAPS_WORD_DEVICE_CAPS];
 	caps->feature = words[GHCI_CAPS_WORD_FEATURE];
+	caps->feature2 = words[GHCI_CAPS_WORD_FEATURE2];
 	caps->fmt0 = words[GHCI_CAPS_WORD_FMT0];
 	caps->native_isa = words[GHCI_CAPS_WORD_NATIVE_ISA_ID];
 	caps->gclk_hz = words[GHCI_CAPS_WORD_GCLK_HZ];

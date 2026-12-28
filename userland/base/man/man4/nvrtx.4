@@ -127,6 +127,15 @@ video).
 .B nvrtx.boost=1
 Hold the GPU at its highest performance state.
 .TP
+.B nvrtx.spaces=1
+Give each renderer session a GPU address space of its own, which its channel
+runs in.
+A session that decodes video gets a video decoder channel of its own there
+too.
+.B nvrtx.channels=0
+is ignored with it.
+It is off by default.
+.TP
 .BI nvrtx.stop= stage
 Stop before the named stage and every later one.
 Stage names are those in the driver's log lines, for example

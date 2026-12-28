@@ -8855,6 +8855,11 @@ tcp_unsent_fits_cwnd_locked(
 	if (entry->length == 0)
 		return 1;
 
+	/* With nothing sent outstanding one always goes, whichever window counts. */
+	flight = tcp_sent_end_locked(endpoint) - endpoint->tcp.send_unacknowledged;
+	if (flight == 0)
+		return 1;
+
 	/* In a recovery with PRR, within the window with what is in the network (RFC 6937). */
 	if (endpoint->tcp.prr_on != 0) {
 		if ((uint64_t)endpoint->tcp.prr_pipe + entry->length <= endpoint->tcp.cwnd)
@@ -8864,10 +8869,8 @@ tcp_unsent_fits_cwnd_locked(
 		return 0;
 	}
 
-	/* Within the window, and what Limited Transmit and F-RTO add to it, with what is in flight, or alone. */
-	flight = tcp_sent_end_locked(endpoint) - endpoint->tcp.send_unacknowledged;
-	if (flight == 0 ||
-	    (uint64_t)flight + entry->length <=
+	/* Within the window, and what Limited Transmit and F-RTO add to it, with what is in flight. */
+	if ((uint64_t)flight + entry->length <=
 	    (uint64_t)endpoint->tcp.cwnd + endpoint->tcp.limited_transmit + endpoint->tcp.frto_allow)
 		return 1;
 

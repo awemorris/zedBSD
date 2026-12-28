@@ -58,13 +58,17 @@ ja_core_commit_char(
 	struct ime_output *out)
 {
 	struct ja_undo_record *record;
+	char committed[IME_CANDIDATE_MAX];
 	char bytes[8];
+	size_t committed_length;
 	size_t used;
 	size_t count;
 	size_t start;
 	size_t i;
+	uint32_t lexeme;
 	bool mark;
 	bool complete;
+	bool overflow;
 	int error;
 
 	/* A conversion takes it from the segment in focus. */
@@ -91,13 +95,33 @@ ja_core_commit_char(
 	start = out->commit_length;
 	record = ja_undo_begin(core, 0, count);
 	complete = true;
+	committed_length = 0;
+	overflow = false;
 	for (i = 0; i < count; i++) {
 		used = ja_utf8_encode(core->units[0].code, bytes);
+
+		/* Keeps the committed character's UTF-8 bytes when they fit the left-word buffer. */
+		if (committed_length + used < sizeof(committed)) {
+			memcpy(committed + committed_length, bytes, used);
+			committed_length += used;
+		} else {
+			overflow = true;
+		}
+
+		/* Appends the character to the commit output and removes it from the composition. */
 		error = ime_output_append_commit(out, bytes, used);
 		if (error != 0)
 			complete = false;
 
 		ja_engine_remove_unit(core, 0);
+	}
+
+	/* Keeps the committed character as the word before what remains, or clears it when nothing remains. */
+	if (core->unit_count != 0U && !overflow) {
+		lexeme = ja_convert_text_lexeme(committed, committed_length);
+		ja_engine_set_left(core, lexeme, committed, committed_length);
+	} else {
+		ja_engine_set_left(core, 0U, NULL, 0U);
 	}
 
 	/* The cursor stays where it was among the rest. */
@@ -154,6 +178,7 @@ ja_core_commit_edge(
 	size_t used;
 	size_t at;
 	size_t start;
+	uint32_t lexeme;
 	bool complete;
 	int error;
 
@@ -178,11 +203,14 @@ ja_core_commit_edge(
 		}
 	}
 
-	/* Commits it alone, and drops the segment. */
+	/* Commits the edge character alone. */
 	error = ime_output_append_commit(out, shown + at, used);
 	if (error != 0)
 		complete = false;
 
+	/* Keeps the committed character's class before any remaining segments, then drops the segment. */
+	lexeme = ja_convert_text_lexeme(shown + at, used);
+	ja_engine_set_left(core, lexeme, shown + at, used);
 	ja_core_delete_focus(core);
 	ja_undo_end(core, record, out, start, 0, complete);
 }
@@ -238,14 +266,15 @@ ja_core_apply_form(
 	if (length == 0U)
 		return;
 
-	/* Makes the form one of the candidates. */
-	added = ja_segment_add_candidate(segment, written, length);
+	/* Makes the form one of the candidates and describes it when a table is open. */
+	added = ja_convert_add_candidate(core, NULL, segment, written, length);
 	if (!added)
 		return;
 
 	/* A segment showing the characters typed gives them up for the form, which is a choice. */
 	segment->reading = false;
 	segment->unchosen = false;
+	segment->chosen = true;
 	segment->form = form;
 	segment->form_count = count;
 
@@ -280,6 +309,7 @@ edit_take_first(
 	size_t start;
 	size_t total;
 	size_t focus_end;
+	uint32_t lexeme;
 	bool reading;
 	bool matched;
 	bool complete;
@@ -322,6 +352,10 @@ edit_take_first(
 		error = ime_output_append_commit(out, shown, first);
 		if (error != 0)
 			complete = false;
+
+		/* Keeps the committed character's class before what remains. */
+		lexeme = ja_convert_text_lexeme(shown, first);
+		ja_engine_set_left(core, lexeme, shown, first);
 	}
 
 	/* What the segment in focus and those after it hold, for what of the former is left. */
@@ -446,10 +480,10 @@ edit_rest_kana(
 	}
 
 	/* The rest becomes a candidate, in the place of the last one when the list is full. */
-	added = ja_segment_add_candidate(segment, rest, length);
-	if (!added) {
+	added = ja_convert_add_candidate(core, text, segment, rest, length);
+	if (!added && segment->candidate_count != 0U) {
 		segment->candidate_count--;
-		(void)ja_segment_add_candidate(segment, rest, length);
+		(void)ja_convert_add_candidate(core, text, segment, rest, length);
 	}
 
 	/* Chooses it. */
@@ -516,7 +550,8 @@ edit_rest_shown(
 	segment->form = JA_FORM_NONE;
 	segment->form_count = 0;
 	segment->unchosen = true;
-	(void)ja_segment_add_candidate(segment, rest, length);
+	segment->chosen = false;
+	(void)ja_convert_add_candidate(core, NULL, segment, rest, length);
 }
 
 /*

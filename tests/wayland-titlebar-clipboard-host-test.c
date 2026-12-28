@@ -122,9 +122,18 @@ static unsigned test_text_done_count;
 static uint32_t test_text_how;
 static char test_text_last[KWL_TITLEBAR_TEXT_MAX + 1U];
 
-/* The text the field drew last, the preedit included. */
+/* The text the field drew since the last clearing, the composed text's characters included. */
 static char test_drawn_text[KWL_TITLEBAR_TEXT_MAX + FIELD_PREEDIT_MAX + 1U];
 static size_t test_drawn_length;
+
+/* The rectangles 16 high (the cursor's height) since the last clearing: the last one's place and width, and how many. */
+static int test_cursor_x;
+static int test_cursor_width;
+static unsigned test_cursors;
+
+/* The last text drawn: its place and its first colour part. */
+static int test_text_x;
+static int test_text_white;
 
 /* The checks and the failures. */
 static unsigned test_checks;
@@ -160,6 +169,7 @@ static void test_full(void);
 static void test_told(void);
 static void test_told_one(const char *name, const char *text, size_t cursor, size_t anchor);
 static void test_drawn(void);
+static void test_kana_caret(void);
 static void test_lock(void);
 static void test_locked_selections(void);
 static void test_slow(void);
@@ -298,7 +308,7 @@ kwl_titlebar_text_max(
 	return KWL_TITLEBAR_TEXT_MAX;
 }
 
-/* The drawing's calls: a character is 7 pixels wide, and the last text drawn is kept. */
+/* The drawing's calls: a character is 7 pixels wide, and the texts drawn are kept one after another. */
 int32_t
 glass_text_width(
 	struct kwl_server *server,
@@ -328,15 +338,20 @@ glass_draw_text(
 	int32_t limit,
 	const float *color)
 {
+	size_t length;
+
 	(void)server;
 	(void)command;
 	(void)size;
-	(void)x;
 	(void)baseline;
 	(void)limit;
-	(void)color;
-	(void)snprintf(test_drawn_text, sizeof(test_drawn_text), "%s", text);
-	test_drawn_length = strlen(text);
+	test_text_x = x;
+	test_text_white = color[0] == 1.0f;
+	length = strlen(text);
+	if (test_drawn_length + length >= sizeof(test_drawn_text))
+		test_drawn_length = 0U;
+	memcpy(test_drawn_text + test_drawn_length, text, length + 1U);
+	test_drawn_length += length;
 }
 
 void
@@ -352,12 +367,14 @@ glass_draw_solid(
 {
 	(void)server;
 	(void)command;
-	(void)x;
 	(void)y;
-	(void)width;
-	(void)height;
 	(void)radius;
 	(void)color;
+	if (height != 16.0f)
+		return;
+	test_cursor_x = (int)x;
+	test_cursor_width = width < 2.0f ? 1 : (int)width;
+	test_cursors++;
 }
 
 void
@@ -650,6 +667,7 @@ main(
 	test_full();
 	test_told();
 	test_drawn();
+	test_kana_caret();
 	test_lock();
 	test_locked_selections();
 	test_slow();
@@ -1396,21 +1414,70 @@ test_drawn(void)
 	test_field(full);
 	test_cursor(100, 4000);
 	test_fill(shell_titlebar.field.preedit, FIELD_PREEDIT_MAX, 'p');
-	shell_titlebar.field.preedit_caret = 500U;
+	ka_compose_range_of(shell_titlebar.field.preedit, strlen(shell_titlebar.field.preedit), 500, 500, &shell_titlebar.field.preedit_range);
 
+	test_drawn_length = 0U;
 	shell_draw_field_text(&test_server, NULL, 0, 20, 1 << 20, ink, 1.0f);
 	test_check(test_drawn_length == KWL_TITLEBAR_TEXT_MAX + FIELD_PREEDIT_MAX, "drawn: the whole text and the preedit");
 	test_check(test_drawn_text[4000] == 'p' && test_drawn_text[4000U + FIELD_PREEDIT_MAX] == 'a', "drawn: the preedit at the cursor");
 
-	/* A preedit wider than the box: the text before it scrolls away, and none after it is shown. */
+	/* A preedit wider than the box: the text before it scrolls away, and of it only the 100 characters that fit 700 pixels are shown. */
+	test_drawn_length = 0U;
 	shell_draw_field_text(&test_server, NULL, 0, 20, 700, ink, 1.0f);
-	test_check(test_drawn_length == FIELD_PREEDIT_MAX && shell_titlebar.field.scroll == 4000U, "drawn: a narrow box with a long preedit");
+	test_check(test_drawn_length == 100U && test_drawn_text[0] == 'p' && test_drawn_text[99] == 'p' && shell_titlebar.field.scroll == 4000U, "drawn: a narrow box with a long preedit");
 
 	/* A short one: a part of the text around the cursor. */
 	test_fill(shell_titlebar.field.preedit, 20U, 'p');
-	shell_titlebar.field.preedit_caret = 10U;
+	ka_compose_range_of(shell_titlebar.field.preedit, strlen(shell_titlebar.field.preedit), 10, 10, &shell_titlebar.field.preedit_range);
+	test_drawn_length = 0U;
 	shell_draw_field_text(&test_server, NULL, 0, 20, 700, ink, 1.0f);
 	test_check(test_drawn_length < 1200U && shell_titlebar.field.scroll <= 4000U, "drawn: a narrow box shows a part");
+}
+
+/* In kana input the field's cursor is a block over the next character, or one em at the end; else a bar. */
+static void
+test_kana_caret(void)
+{
+	static struct kwl_ime ime;
+	static const float ink[4] = { 0.1f, 0.1f, 0.1f, 1.0f };
+
+	test_reset();
+	test_field("abc");
+	test_cursor(1U, 1U);
+	ime.field_mode = KWL_IME_MODE_KANA;
+	test_server.ime = &ime;
+
+	/* Before "b": a 7 pixel block at 100 + 7, "b" again inside it in white. */
+	test_cursors = 0U;
+	shell_draw_field_text(&test_server, NULL, 100, 20, 700, ink, 1.0f);
+	test_check(test_cursors == 1U && test_cursor_x == 107 && test_cursor_width == 7, "kana: the block over the next character");
+	test_check(test_text_x == 107 && test_text_white, "kana: the character in the ink's opposite");
+
+	/* At the end: one em (14 pixels), nothing redrawn. */
+	test_cursor(3U, 3U);
+	shell_draw_field_text(&test_server, NULL, 100, 20, 700, ink, 1.0f);
+	test_check(test_cursor_x == 121 && test_cursor_width == 14 && test_text_x == 100, "kana: one em at the end");
+
+	/* A field narrower than the block: the text scrolls so that the block stays within it. */
+	shell_draw_field_text(&test_server, NULL, 100, 20, 10, ink, 1.0f);
+	test_check(test_cursor_x + test_cursor_width <= 110 && test_cursor_width > 1, "kana: within a narrow field");
+
+	/* A selection, a composed text and direct input keep the bar (or the composed text's cursor). */
+	test_cursor(1U, 3U);
+	test_cursors = 0U;
+	shell_draw_field_text(&test_server, NULL, 100, 20, 700, ink, 1.0f);
+	test_check(test_cursors == 1U && test_cursor_width == 1, "kana: a selection keeps the bar");
+	test_cursor(1U, 1U);
+	memcpy(shell_titlebar.field.preedit, "p", 2U);
+	ka_compose_range_of(shell_titlebar.field.preedit, 1U, 1, 1, &shell_titlebar.field.preedit_range);
+	test_cursor_width = 0;
+	shell_draw_field_text(&test_server, NULL, 100, 20, 700, ink, 1.0f);
+	test_check(test_cursor_width != 7, "kana: composing draws no block");
+	shell_titlebar.field.preedit[0] = '\0';
+	ime.field_mode = KWL_IME_MODE_DIRECT;
+	shell_draw_field_text(&test_server, NULL, 100, 20, 700, ink, 1.0f);
+	test_check(test_cursor_x == 107 && test_cursor_width == 1, "kana: direct input keeps the bar");
+	test_server.ime = NULL;
 }
 
 /* The lock screen empties the history but keeps the compositor's selection; Log Out wipes it. */

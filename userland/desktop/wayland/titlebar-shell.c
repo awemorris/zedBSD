@@ -73,6 +73,7 @@
 #include "key-ask.h"
 #include "data.h"
 #include "field-text.h"
+#include "compose-text.h"
 
 #include "userland/desktop/typed-log.h"
 
@@ -95,6 +96,9 @@
 /* Where a field's text starts in it: the search field's (after its magnifier) and the edited breadcrumb's. */
 #define SEARCH_TEXT_INSET	30
 #define CRUMB_TEXT_INSET	10
+
+/* The block caret of kana input past the field's text: one full-width character of its size (SIZE_BAR). */
+#define FIELD_EM		14
 
 /*
  * The search field's width (and the least it shrinks to), the breadcrumb's
@@ -272,10 +276,10 @@ struct shell_strip {
  * with its cursor and the other end of its selection (byte offsets on
  * character boundaries).  box is where the field was last drawn (on the
  * output, box_known once it was), under which its suggestions drop down.
- * preedit is what the input method composes in it (BUG-177), drawn at the
- * cursor and not part of the text; empty for none.  preedit_caret is the
- * byte offset within it where the input method's cursor is, its length when
- * the input method gives no single cursor.  scroll is the byte
+ * preedit is what the input method composes in it, drawn at the cursor and
+ * not part of the text; empty for none.  preedit_range is where the input
+ * method's cursor or the segment being converted is in it
+ * (artwork/compose.h).  scroll is the byte
  * offset of the first character shown (on a character boundary): a text
  * wider than the field scrolls so that the cursor stays in sight (a long
  * URL).  given is the text the client gave it: while the field still has
@@ -297,7 +301,7 @@ struct shell_field {
 	int32_t box_width;
 	int32_t box_height;
 	char preedit[FIELD_PREEDIT_MAX + 1U];
-	size_t preedit_caret;
+	struct ka_compose_range preedit_range;
 	size_t scroll;
 	char given[KWL_TITLEBAR_TEXT_MAX + 1U];
 };
@@ -420,6 +424,8 @@ static void shell_draw_search(struct kwl_server *server, struct kwl_list *comman
 static void shell_draw_crumbs(struct kwl_server *server, struct kwl_list *command, struct kwl_object *surface, unsigned docked, const struct kwl_titlebar_control *control, int32_t x, int32_t y, int32_t width, int32_t size, const float *ink, float fade, unsigned recording);
 static void shell_draw_field_text(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t baseline, int32_t width, const float *ink, float fade);
 static void shell_field_scroll(struct kwl_server *server, int32_t room);
+static int32_t shell_field_block_width(struct kwl_server *server);
+static void shell_draw_field_block(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t baseline, int32_t width, const float *ink);
 static int32_t shell_field_char_width(struct kwl_server *server, size_t at, size_t *next);
 static void shell_draw_progress(struct kwl_server *server, struct kwl_list *command, const struct kwl_titlebar_control *control, int32_t x, int32_t y, int32_t size, float fade);
 static int32_t shell_tab_natural(struct kwl_server *server, const struct kwl_titlebar_tab *tab);
@@ -1376,12 +1382,11 @@ kwl_titlebar_field_state(
 }
 
 /*
- * Applies what the input method made to the field with the keyboard
- * (BUG-177): the text around the cursor deleted (bytes before and after),
- * the committed text in place of the selection, and the preedit shown at
- * the cursor (NULL or empty for none) with its cursor (begin equal to end,
- * else the cursor is after it).  A change of the text goes to the
- * client as typing does.
+ * Applies what the input method made to the field with the keyboard: the
+ * text around the cursor deleted (bytes before and after), the committed
+ * text in place of the selection, and the preedit shown at the cursor (NULL
+ * or empty for none) with its cursor or segment (artwork/compose.h).  A
+ * change of the text goes to the client as typing does.
  */
 void
 kwl_titlebar_field_input(
@@ -1437,14 +1442,9 @@ kwl_titlebar_field_input(
 	if (preedit != NULL)
 		(void)snprintf(field->preedit, sizeof(field->preedit), "%s", preedit);
 
-	/* Its cursor, on a character boundary; a range or none puts it after the preedit. */
-	field->preedit_caret = strlen(field->preedit);
-	if (begin >= 0 &&
-	    begin == end &&
-	    (size_t)begin < field->preedit_caret)
-		field->preedit_caret = (size_t)begin;
-	while (field->preedit_caret > 0U && ((unsigned char)field->preedit[field->preedit_caret] & 0xc0U) == 0x80U)
-		field->preedit_caret--;
+	/* Its cursor or segment, fitted to what was kept (a character the room cut short goes). */
+	length = ka_compose_trim(field->preedit);
+	ka_compose_range_of(field->preedit, length, begin, end, &field->preedit_range);
 	server->dirty = 1;
 
 	/* Logged for the tests: the texts only when asked for, else their lengths. */
@@ -2646,7 +2646,10 @@ shell_draw_crumb_box(
  * Draws the field's text from x on a baseline within a width: the
  * selection's tint, the text and the cursor.  A text wider than the field
  * is drawn from its first character shown (shell_field_scroll), as many
- * whole characters as fit, so that the cursor stays in sight (ws074-p229).
+ * whole characters as fit, so that the cursor stays in sight.  Text being
+ * composed is drawn at the cursor on its ground (compose-text.c), between
+ * the text before it and the text after it.  In kana input the cursor is a
+ * block over the next character, redrawn inside it in the ink's opposite.
  */
 static void
 shell_draw_field_text(
@@ -2658,6 +2661,7 @@ shell_draw_field_text(
 	const float *ink,
 	float fade)
 {
+	struct kwl_compose_place place;
 	struct shell_field *field;
 	size_t used;
 	size_t preedit_length;
@@ -2666,7 +2670,6 @@ shell_draw_field_text(
 	size_t at;
 	size_t next;
 	int32_t preedit_width;
-	int32_t caret_width;
 	int32_t shown_width;
 	int32_t character_width;
 	float colour[4];
@@ -2675,13 +2678,19 @@ shell_draw_field_text(
 	int32_t start_x;
 	int32_t end_x;
 	int32_t cursor_x;
+	int32_t after_x;
+	int32_t cell;
+	int32_t block;
 	unsigned kept;
 
 	/* The input method's preedit, and the first character shown: the text to the cursor and the preedit fit. */
 	field = &shell_titlebar.field;
 	preedit_length = strlen(field->preedit);
 	preedit_width = glass_text_width(server, SIZE_BAR, field->preedit);
-	shell_field_scroll(server, width - preedit_width);
+
+	/* The block of kana input takes room past the cursor, as the preedit does. */
+	cell = shell_field_block_width(server);
+	shell_field_scroll(server, width - preedit_width - cell);
 	first = field->scroll;
 
 	/* The selection's ends in order, an end before the first character shown at it. */
@@ -2726,11 +2735,29 @@ shell_draw_field_text(
 		kwl_accent_done(server, kept);
 	}
 
-	/* The text shown up to the cursor, with the preedit at the cursor (BUG-177). */
+	/* The text shown up to the cursor. */
 	shown_length = field->cursor - first;
 	memcpy(shell_field_line, field->text + first, shown_length);
-	memcpy(shell_field_line + shown_length, field->preedit, preedit_length);
-	shown_length += preedit_length;
+	shell_colour(colour, ink, fade);
+
+	/* While text is composed: the text before the cursor, then the composed text at the cursor, and the line then holds what follows. */
+	if (preedit_length != 0U) {
+		shell_field_line[shown_length] = '\0';
+		if (shown_length + 1U > used)
+			used = shown_length + 1U;
+		if (shown_length != 0U)
+			glass_draw_text(server, command, SIZE_BAR, x, baseline, shell_field_line, width, colour);
+		place.size = SIZE_BAR;
+		place.x = x + cursor_x;
+		place.baseline = baseline;
+		place.room = width - cursor_x;
+		place.ground_above = 14;
+		place.ground_height = 18;
+		place.caret_above = 13;
+		place.caret_height = 16;
+		(void)kwl_compose_text_draw(server, command, &place, field->preedit, &field->preedit_range, colour);
+		shown_length = 0U;
+	}
 	shown_width = cursor_x + preedit_width;
 
 	/* The characters after the cursor, as many as fit whole (no dots: the cursor may be at the field's end). */
@@ -2747,29 +2774,107 @@ shell_draw_field_text(
 		at = next;
 	}
 
-	/* The text, the preedit underlined; the cursor after it. */
+	/* The whole line (or, while text is composed, what follows it from the composed text's right end). */
 	shell_field_line[shown_length] = '\0';
 	if (shown_length + 1U > used)
 		used = shown_length + 1U;
-	shell_colour(colour, ink, fade);
-	glass_draw_text(server, command, SIZE_BAR, x, baseline, shell_field_line, width, colour);
-	if (preedit_length != 0U && cursor_x <= width)
-		glass_draw_solid(server, command, (float)(x + cursor_x), (float)(baseline + 2), (float)preedit_width, 1.0f, 0.0f, colour);
-
-	/* The cursor, within the preedit where the input method has it. */
-	caret_width = preedit_width;
-	if (field->preedit_caret < preedit_length) {
-		memcpy(shell_field_line, field->preedit, field->preedit_caret);
-		shell_field_line[field->preedit_caret] = '\0';
-		caret_width = glass_text_width(server, SIZE_BAR, shell_field_line);
-	}
+	after_x = 0;
+	if (preedit_length != 0U)
+		after_x = cursor_x + preedit_width;
+	if (preedit_length == 0U || shown_length != 0U)
+		glass_draw_text(server, command, SIZE_BAR, x + after_x, baseline, shell_field_line, width - after_x, colour);
 
 	/* The line drawn holds the text: it does not stay. */
 	shell_wipe(shell_field_line, used);
 
-	cursor_x += caret_width;
-	if (cursor_x <= width)
-		glass_draw_solid(server, command, (float)(x + cursor_x), (float)(baseline - 13), 1.5f, 16.0f, 0.0f, colour);
+	/* The field's cursor (while text is composed, the input method's was drawn with it). */
+	if (preedit_length != 0U || cursor_x > width)
+		return;
+
+	/* A block of kana input, within the field; a bar otherwise. */
+	block = cell;
+	if (block > width - cursor_x)
+		block = width - cursor_x;
+	if (block > 0) {
+		shell_draw_field_block(server, command, x + cursor_x, baseline, block, colour);
+		return;
+	}
+
+	glass_draw_solid(server, command, (float)(x + cursor_x), (float)(baseline - 13), 1.5f, 16.0f, 0.0f, colour);
+}
+
+/*
+ * The width of the field's block caret: the next character's, or one em at
+ * the text's end, in kana input with nothing composed or selected; else 0
+ * (the bar), as for a character of no width.
+ */
+static int32_t
+shell_field_block_width(
+	struct kwl_server *server)
+{
+	const struct shell_field *field;
+	size_t next;
+	int32_t width;
+
+	/* Kana input only (the compositor's own field's mode, kept by the input mode's tick). */
+	if (server->ime == NULL || server->ime->field_mode != KWL_IME_MODE_KANA)
+		return 0;
+
+	/* Composed text and a selection keep the bar. */
+	field = &shell_titlebar.field;
+	if (field->preedit[0] != '\0' || field->anchor != field->cursor)
+		return 0;
+
+	/* At the end, one full-width character; else the next character, as the right arrow passes it. */
+	if (field->cursor >= field->length)
+		return FIELD_EM;
+
+	width = shell_field_char_width(server, field->cursor, &next);
+	return width;
+}
+
+/* Draws the block caret at x in the field's ink, and the character under it in the ink's opposite. */
+static void
+shell_draw_field_block(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	int32_t x,
+	int32_t baseline,
+	int32_t width,
+	const float *ink)
+{
+	const struct shell_field *field;
+	float opposite[4];
+	float light;
+	size_t next;
+	size_t length;
+	int32_t character_width;
+
+	/* The block, where the bar would stand. */
+	glass_draw_solid(server, command, (float)x, (float)(baseline - 13), (float)width, 16.0f, 0.0f, ink);
+
+	/* Past the end nothing is under it. */
+	field = &shell_titlebar.field;
+	if (field->cursor >= field->length)
+		return;
+
+	/* A block cut narrower than its character leaves it covered. */
+	character_width = shell_field_char_width(server, field->cursor, &next);
+	if (character_width > width)
+		return;
+
+	/* White on a dark ink, black on a light one. */
+	light = 0.299f * ink[0] + 0.587f * ink[1] + 0.114f * ink[2];
+	opposite[0] = light < 0.5f ? 1.0f : 0.0f;
+	opposite[1] = opposite[0];
+	opposite[2] = opposite[0];
+	opposite[3] = ink[3];
+
+	length = next - field->cursor;
+	memcpy(shell_field_line, field->text + field->cursor, length);
+	shell_field_line[length] = '\0';
+	glass_draw_text(server, command, SIZE_BAR, x, baseline, shell_field_line, width, opposite);
+	shell_wipe(shell_field_line, length);
 }
 
 /*

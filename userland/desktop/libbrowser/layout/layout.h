@@ -985,6 +985,21 @@ struct layout_rect {
 	layout_unit height;
 };
 
+/*
+ * What the painting lays on a part of a text node's glyphs: a ground over
+ * that part of one of its lines, and the glyphs drawn on it again in another
+ * colour (the text an input method composes in an editing host).
+ */
+struct layout_mark {
+	const struct dom_node *node;
+	struct layout_rect rect;
+	uint32_t ground;
+	uint32_t ink;
+};
+
+/* The marks a tree keeps: more would need a line narrower than any field's. */
+#define LAYOUT_MARKS 32
+
 struct paint_snapshot;
 
 /*
@@ -1265,6 +1280,13 @@ struct layout_tree {
 	layout_unit viewport_width;
 	layout_unit viewport_height;
 	layout_unit document_height;
+	/*
+	 * The block whose inline boxes are being placed as containing blocks (NULL: none yet), the line of the last of them,
+	 * and a piece of that line known to come before the boxes still to place (0: the line's first).
+	 */
+	const struct layout_box *inline_block;
+	size_t inline_line;
+	size_t inline_item;
 	/* The lowest bottom of the boxes out of the flow that document_height leaves out, each lying before the side scrolled from. */
 	layout_unit before_start_bottom;
 	struct wb_vector *floats;
@@ -1409,6 +1431,15 @@ struct layout_tree {
 	const struct dom_element *focused;
 	/* The slider the main button is held on (NULL: none), which the painting shows pressed; set with focused. */
 	const struct dom_element *range_pressed;
+	/*
+	 * The marks the painting draws on text, in their painting order, set with
+	 * focused; composition_marked says they show the text composed in an
+	 * editing host, whose caret then takes composition_ink.
+	 */
+	struct layout_mark marks[LAYOUT_MARKS];
+	size_t mark_count;
+	int composition_marked;
+	uint32_t composition_ink;
 };
 
 /*
@@ -2137,6 +2168,7 @@ int layout_point_into(const struct layout_box *box, layout_unit *x, layout_unit 
 int layout_node_bounds(const struct layout_tree *tree, const struct dom_node *node, struct layout_rect *rect);
 int layout_node_bounds_from(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect);
 int layout_inline_split(const struct layout_box *box);
+size_t layout_inline_line_rects(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, size_t *line, size_t *item, struct layout_rect *rects, size_t max);
 size_t layout_node_line_rects(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rects, size_t max);
 const struct layout_box *layout_box_of(const struct layout_tree *tree, const struct dom_node *node);
 void layout_strut(const struct layout_tree *tree, const struct css_style *style, layout_unit *ascent, layout_unit *descent, layout_unit *above);
@@ -2147,6 +2179,7 @@ int layout_caret_rect(const struct layout_tree *tree, const struct layout_finder
 int layout_position_at(const struct layout_tree *tree, const struct dom_node *root, layout_unit x, layout_unit y, struct dom_node **node, size_t *offset);
 size_t layout_text_rects(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max);
 size_t layout_text_rects_in(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max, size_t first_line, size_t end_line);
+int layout_line_above_reach(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, const struct layout_rect *rect, layout_unit *reach);
 layout_unit layout_from_px(float px);
 float layout_to_px(layout_unit value);
 layout_unit layout_percent(layout_unit whole, float percent, float offset);
@@ -2240,6 +2273,24 @@ const struct layout_list_row *layout_list_row_find(const struct layout_list_rows
 const struct layout_list_row *layout_list_row_match(const struct layout_list_rows *rows, const struct dom_node *node, size_t *cursor);
 void layout_list_row_font(struct text_system *text, const struct css_style *select_style, const struct text_font *select_font, const struct layout_list_row *row, struct text_font *font);
 void layout_control_select_inset(const struct css_style *style, layout_unit *start, layout_unit *end);
+
+/*
+ * The furthest a pen moves along the text of a control.  A text of millions of characters is wider than a length can tell:
+ * the glyphs past here are all placed here, out of sight, and there is room to add a run's or the text's own place to it.
+ */
+#define LAYOUT_PEN_MAX		(((layout_unit)1 << 30) - ((layout_unit)1 << 24))
+
+/* Moves a pen over a control's text by an advance, no further than LAYOUT_PEN_MAX. */
+static inline layout_unit
+layout_pen_advance(
+	layout_unit pen,
+	layout_unit advance)
+{
+	if (pen > LAYOUT_PEN_MAX - advance)
+		return LAYOUT_PEN_MAX;
+	return pen + advance;
+}
+
 int layout_units_width(struct text_system *text, const struct text_font *font, const uint16_t *units, size_t length, layout_unit *width);
 
 /*

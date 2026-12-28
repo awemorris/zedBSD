@@ -282,6 +282,9 @@ page_sheets_add(
 	page->styling++;
 	page->styled_sheets = page->sheets_generation;
 
+	/* Starts tracking which @font-face rules this gathering pass meets. */
+	page_fonts_gather_begin(page);
+
 	/* The document's sheets in tree order, then the constructed ones it adopted, those of the shadow trees too. */
 	memset(&gathering, 0, sizeof(gathering));
 	gathering.page = page;
@@ -297,6 +300,9 @@ page_sheets_add(
 	wb_vector_release(&gathering.pending);
 	if (error != 0)
 		return error;
+
+	/* Reconciles the document's active web font list with what this pass met. */
+	(void)page_fonts_gather_end(page, page->document);
 
 	/* The custom properties the page's scripts registered come last: such a registration wins over an @property rule. */
 	if (page->window != NULL && page->window->document == page->document) {
@@ -3482,17 +3488,29 @@ sheets_frame_walk(
 		if (entry == NULL)
 			continue;
 
-		/* Still on its way: itself, or a sheet it imports.  Only the parser's elements make a script wait, the first found is enough. */
+		/*
+		 * Still on its way: itself, or a sheet it imports.  Only the parser's elements make a script wait; the first found is
+		 * enough, but for one whose media no script asked of yet.
+		 */
 		asked = mode == SHEETS_FRAME_PENDING;
-		if (mode == SHEETS_FRAME_BLOCKING && !*pending && (element->node.flags & DOM_NODE_PARSER_CREATED) != 0U)
+		if (mode == SHEETS_FRAME_BLOCKING && (element->node.flags & DOM_NODE_PARSER_CREATED) != 0U &&
+		    (!*pending || (element->node.flags & DOM_NODE_SHEET_AWAITED) == 0U))
 			asked = 1;
 		if (asked) {
 			failed = 0;
 			on_way = entry->request != NULL || entry->deferred || entry->waiting_on != NULL || !sheets_imports_settled(page, entry, 1, &failed);
 
-			/* A sheet whose media do not hold blocks no script (asking it may free the entry of a style's text, which is not used after). */
-			if (on_way && mode == SHEETS_FRAME_BLOCKING)
+			/*
+			 * A sheet whose media do not hold when a script first asks blocks none, then or later, and one whose media held
+			 * blocks until it is in (asking may free the entry of a style's text, which is not used after).
+			 */
+			if (on_way && mode == SHEETS_FRAME_BLOCKING && (element->node.flags & DOM_NODE_SHEET_AWAITED) == 0U) {
 				on_way = sheets_frame_media_holds(document, element);
+				if (on_way)
+					element->node.flags |= DOM_NODE_SHEET_AWAITED;
+				else
+					element->node.flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
+			}
 			if (on_way)
 				*pending = 1;
 		}

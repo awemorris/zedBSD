@@ -35,6 +35,7 @@ $CC $FLAGS \
     "$WORK/clipboard.o" \
     userland/desktop/wayland/data.c \
     userland/desktop/wayland/field-text.c \
+    userland/desktop/wayland/compose-text.c \
     userland/desktop/wayland/edit.c \
     userland/desktop/wayland/primary.c \
     -lm -o "$WORK/titlebar-clipboard"

@@ -33,11 +33,12 @@
  *
  * A session of the GPU device gets a channel of its own the same way
  * (nvrtx_work_channel_open()): an arena of its own for its instance block,
- * USERD and own context buffers, and 2 MiB of the space (its region) where
+ * USERD and own context buffers, and 2 MiB of its space (its region) where
  * those buffers and its ring, semaphore and fences' push buffers are
  * mapped; the global context buffers, the page tables and the users' runs
- * stay the space's.  So work that never ends holds up its own channel only,
- * and the channel can be freed without the others.
+ * stay the space's.  Its space is the work space, or one of the session's
+ * own (nvrtx.spaces=1).  So work that never ends holds up its own channel
+ * only, and the channel can be freed without the others.
  *
  * Asked for with nvrtx.spaces.test=1, a boot test (nvrtx_work_spaces_test())
  * makes address spaces with tables of their own (space.c) and one channel in
@@ -217,6 +218,7 @@ static int work_session_arena(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *
 static int work_session_region(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel);
 static int work_session_pages(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel, const uint64_t *pages);
 static int work_session_make(struct nvrtx_gpu *gpu, struct nvrtx_work_channel *channel);
+static int work_shared_make(struct nvrtx_gpu *gpu);
 static int work_spaces_many(struct nvrtx_gpu *gpu, unsigned *spaces_kept);
 static int work_spaces_channel(struct nvrtx_gpu *gpu, unsigned *spaces_kept, unsigned *channels_kept);
 static void work_spaces_fault(struct nvrtx_gpu *gpu, const struct nvrtx_work_channel *channel, uint32_t notices);
@@ -423,11 +425,12 @@ nvrtx_work_release(
 }
 
 /*
- * Makes a session's own channel in the work space, numbered chid on the
- * graphics runlist (NVRTX_WORK_SESSION_CHID_FIRST onward): its arena and
- * system-memory buffers, its region of the space with its own context
- * buffers and pages mapped there, the channel with both classes, its
- * promote and its first fence.  channel is all zero before the call.
+ * Makes a session's own channel in space (the work space, or the session's
+ * own), numbered chid on the graphics runlist
+ * (NVRTX_WORK_SESSION_CHID_FIRST onward): its arena and system-memory
+ * buffers, its region of the space with its own context buffers and pages
+ * mapped there, the channel with both classes, its promote and its first
+ * fence.  channel is all zero before the call.
  *
  * A failure gives back whatever was made (or keeps it, when the resource
  * manager would not free it) and is returned: EINVAL for a number outside
@@ -439,6 +442,7 @@ nvrtx_work_release(
 int
 nvrtx_work_channel_open(
 	struct nvrtx_gpu *gpu,
+	struct nvrtx_space *space,
 	struct nvrtx_work_channel *channel,
 	uint32_t chid)
 {
@@ -464,7 +468,7 @@ nvrtx_work_channel_open(
 	channel->handle_compute = WORK_SESSION_HANDLE_COMPUTE + number;
 	channel->handle_copy = WORK_SESSION_HANDLE_COPY + number;
 	channel->timed = gpu->work.timed;
-	channel->space = &gpu->work.space;
+	channel->space = space;
 
 	/* The channel with all it holds, up to its first submission. */
 	error = work_session_make(gpu, channel);
@@ -850,11 +854,36 @@ nvrtx_work_clear(
  * 2 MiB of the range, their tables one after another, the buffers privileged
  * at the golden context's addresses (the access map read-only, the
  * unrestricted one left out, as the work space maps them).  They stay until
- * nvrtx_work_release().  Returns ENODEV before the work channel runs, ENOMEM,
- * ERANGE for a buffer outside them, or the VRAM's error.
+ * nvrtx_work_release().  Callers that ask side by side get the same ones.
+ * Returns ENODEV before the work channel runs, ENOMEM, ERANGE for a buffer
+ * outside them, or the VRAM's error.
  */
 int
 nvrtx_work_shared_tables(
+	struct nvrtx_gpu *gpu)
+{
+	int error;
+
+	/* Made once: the check and the making are one step for every caller. */
+	error = 0;
+	mutex_lock(&gpu->work.shared_lock);
+
+	if (gpu->work.shared_made == 0)
+		error = work_shared_make(gpu);
+
+	mutex_unlock(&gpu->work.shared_lock);
+
+	/* Reports tables that could not be made. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the tables are there. */
+	return 0;
+}
+
+/* Makes the shared tables; the caller holds shared_lock and found none made. */
+static int
+work_shared_make(
 	struct nvrtx_gpu *gpu)
 {
 	struct nvrtx_gr_state *gr;
@@ -866,10 +895,6 @@ nvrtx_work_shared_tables(
 	size_t index;
 	size_t at;
 	int error;
-
-	/* Made once. */
-	if (gpu->work.shared_made != 0)
-		return 0;
 
 	/* The context buffers come from the golden context, the space from the work channel. */
 	if (gpu->work.ready == 0)
@@ -2397,9 +2422,14 @@ work_spaces_fault(
 	size_t table;
 	size_t index;
 
-	/* Nothing to show without a report on this channel. */
+	/*
+	 * Nothing to show without a report on this channel; others' reports, or
+	 * one the stop could not read, may still hold the fault.
+	 */
 	if (gpu->rc_notices == notices || gpu->rc_last_chid != channel->chid) {
-		nvrtx_stage_mark("spaces-test (2): no fault reported");
+		nvrtx_stage_mark("spaces-test (2): no report on this channel (%u since it began, last on %u)",
+		    (unsigned)(gpu->rc_notices - notices),
+		    (unsigned)gpu->rc_last_chid);
 		return;
 	}
 

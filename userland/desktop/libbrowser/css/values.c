@@ -397,6 +397,7 @@ static const struct values_name values_names[] = {
 	{ "-webkit-text-fill-color", CSS_PROP_TEXT_FILL_COLOR },
 	{ "-webkit-text-stroke-color", CSS_PROP_TEXT_STROKE_COLOR },
 	{ "accent-color", CSS_PROP_ACCENT_COLOR },
+	{ "caret-color", CSS_PROP_CARET_COLOR },
 	{ "outline-style", CSS_PROP_OUTLINE_STYLE },
 	{ "outline-color", CSS_PROP_OUTLINE_COLOR },
 	{ "outline-offset", CSS_PROP_OUTLINE_OFFSET },
@@ -1759,6 +1760,12 @@ static const struct values_keyword values_units[] = {
 	{ "svh", CSS_DUNIT_VH },
 	{ "lvh", CSS_DUNIT_VH },
 	{ "dvh", CSS_DUNIT_VH },
+	{ "svmin", CSS_DUNIT_VMIN },
+	{ "lvmin", CSS_DUNIT_VMIN },
+	{ "dvmin", CSS_DUNIT_VMIN },
+	{ "svmax", CSS_DUNIT_VMAX },
+	{ "lvmax", CSS_DUNIT_VMAX },
+	{ "dvmax", CSS_DUNIT_VMAX },
 	{ "cqw", CSS_DUNIT_CQW },
 	{ "cqi", CSS_DUNIT_CQI },
 	{ "cqmin", CSS_DUNIT_CQMIN },
@@ -2093,6 +2100,7 @@ static int values_calc_has_percent(const struct css_calc *calc);
 #define VALUES_FIXED_ANGLE 2
 #define VALUES_FIXED_TIME 3
 #define VALUES_FIXED_LENGTH 4
+#define VALUES_FIXED_RESOLUTION 5
 /*
  * The value of such a calculation: its type, and its number (a percentage as its percent, an angle in degrees, a time in
  * seconds).  The number is a double, so that an integer above 2^24 (a z-index or an order) is not rounded.
@@ -2110,8 +2118,8 @@ static int values_fixed_evaluate(const struct css_token *tokens, size_t count, s
 static int values_fixed_math(const struct css_token *tokens, size_t count, struct values_fixed *out);
 static double values_fixed_round(int strategy, double value, double step);
 static int values_fixed_length(const struct css_token *token, double *pixels);
+static int values_resolution_token(const struct css_token *token, double *dppx);
 static int values_math_extended(const struct css_token *token);
-static int values_math_function(const struct css_token *token);
 static int values_nests_too_deeply(const struct css_token *tokens, size_t count);
 static int values_math_fold(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token **folded, size_t *folded_count);
 static size_t values_math_fold_span(const struct css_token *tokens, size_t count, int nested, struct css_token *out, size_t made);
@@ -3950,7 +3958,7 @@ values_color_component(
 		*index += used;
 		return 0;
 	}
-	if (values_math_function(token)) {
+	if (css_is_math_function(token)) {
 		used = values_function_length(tokens + *index, count - *index);
 		if (values_fixed_calc(tokens + *index, used, &fixed) != 0)
 			return EINVAL;
@@ -9198,9 +9206,9 @@ values_single(
 		return 0;
 	}
 
-	/* accent-color takes auto too. */
+	/* accent-color and caret-color take auto too. */
 	is_auto = 0;
-	if (property == CSS_PROP_ACCENT_COLOR && count == 1U)
+	if ((property == CSS_PROP_ACCENT_COLOR || property == CSS_PROP_CARET_COLOR) && count == 1U)
 		is_auto = css_ident_equal(&tokens[0], "auto");
 	if (is_auto) {
 		value->kind = CSS_VALUE_KEYWORD;
@@ -9216,6 +9224,7 @@ values_single(
 	    property == CSS_PROP_TEXT_FILL_COLOR ||
 	    property == CSS_PROP_TEXT_STROKE_COLOR ||
 	    property == CSS_PROP_ACCENT_COLOR ||
+	    property == CSS_PROP_CARET_COLOR ||
 	    property == CSS_PROP_STOP_COLOR ||
 	    property == CSS_PROP_FLOOD_COLOR ||
 	    property == CSS_PROP_LIGHTING_COLOR ||
@@ -11966,7 +11975,7 @@ values_rgb_function(
 		/* A math function stands for the number or the percentage it makes. */
 		type = tokens[index].type;
 		value = tokens[index].number;
-		if (values_math_function(&tokens[index])) {
+		if (css_is_math_function(&tokens[index])) {
 			used = values_function_length(tokens + index, count - index);
 			if (values_fixed_calc(tokens + index, used, &fixed) != 0)
 				return EINVAL;
@@ -12090,7 +12099,7 @@ values_hsl_function(
 			return EINVAL;
 
 		/* A math function stands for the number, the percentage or the angle (in degrees) it makes. */
-		if (values_math_function(&tokens[index])) {
+		if (css_is_math_function(&tokens[index])) {
 			used = values_function_length(tokens + index, count - index);
 			if (values_fixed_calc(tokens + index, used, &fixed) != 0)
 				return EINVAL;
@@ -16838,6 +16847,12 @@ values_fixed_value(
 			(*index)++;
 			return 0;
 		}
+		named = values_resolution_token(token, &out->value);
+		if (named) {
+			out->type = VALUES_FIXED_RESOLUTION;
+			(*index)++;
+			return 0;
+		}
 		if (!values_fixed_length(token, &out->value))
 			return EINVAL;
 		out->type = VALUES_FIXED_LENGTH;
@@ -16965,6 +16980,41 @@ values_fixed_length(
 	}
 }
 
+/* Reads a resolution dimension token into dppx, returning whether it is a resolution unit. */
+static int
+values_resolution_token(
+	const struct css_token *token,
+	double *dppx)
+{
+	int matched;
+
+	/* Requires a dimension token with a resolution unit. */
+	if (token->type != CSS_TOKEN_DIMENSION)
+		return 0;
+
+	/* Converts dppx/x, dpi, and dpcm to canonical dppx. */
+	matched = css_ident_equal(token, "dppx");
+	if (!matched)
+		matched = css_ident_equal(token, "x");
+	if (matched) {
+		*dppx = token->number;
+		return 1;
+	}
+	matched = css_ident_equal(token, "dpi");
+	if (matched) {
+		*dppx = token->number / 96.0;
+		return 1;
+	}
+	matched = css_ident_equal(token, "dpcm");
+	if (matched) {
+		*dppx = token->number * 2.54 / 96.0;
+		return 1;
+	}
+
+	/* Not a resolution dimension. */
+	return 0;
+}
+
 /* The math functions other than calc(), min(), max() and clamp(). */
 static const char *const values_math_names[] = {
 	"round", "mod", "rem", "abs", "sign", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt",
@@ -16987,15 +17037,44 @@ values_math_extended(
 	return 0;
 }
 
-/* Tells whether a token is the name of any math function. */
-static int
-values_math_function(
+/*
+ * Tells whether a token names any CSS math function (calc, -webkit-calc, min,
+ * max, clamp, or any extended math function in values_math_names).
+ */
+int
+css_is_math_function(
 	const struct css_token *token)
 {
+	int matched;
+
+	/* Only a function token can name a math function. */
 	if (token->type != CSS_TOKEN_FUNCTION)
 		return 0;
-	return values_math_extended(token) || css_ident_equal(token, "calc") || css_ident_equal(token, "-webkit-calc") ||
-	    css_ident_equal(token, "min") || css_ident_equal(token, "max") || css_ident_equal(token, "clamp");
+
+	/* Checks the extended math functions shared with value evaluation. */
+	matched = values_math_extended(token);
+	if (matched)
+		return 1;
+
+	/* Checks the core comparison and calculation functions. */
+	matched = css_ident_equal(token, "calc");
+	if (matched)
+		return 1;
+	matched = css_ident_equal(token, "-webkit-calc");
+	if (matched)
+		return 1;
+	matched = css_ident_equal(token, "min");
+	if (matched)
+		return 1;
+	matched = css_ident_equal(token, "max");
+	if (matched)
+		return 1;
+	matched = css_ident_equal(token, "clamp");
+	if (matched)
+		return 1;
+
+	/* Not a recognized math function. */
+	return 0;
 }
 
 /* The rounding strategies of round(). */
@@ -17365,6 +17444,7 @@ values_math_put_constant(
 	static const uint16_t px[] = { 'p', 'x' };
 	static const uint16_t deg[] = { 'd', 'e', 'g' };
 	static const uint16_t seconds[] = { 's' };
+	static const uint16_t dppx[] = { 'd', 'p', 'p', 'x' };
 	struct css_token token;
 
 	token = *base;
@@ -17401,6 +17481,10 @@ values_math_put_constant(
 		token.type = CSS_TOKEN_DIMENSION;
 		token.text = deg;
 		token.length = 3;
+	} else if (fixed->type == VALUES_FIXED_RESOLUTION) {
+		token.type = CSS_TOKEN_DIMENSION;
+		token.text = dppx;
+		token.length = 4;
 	} else {
 		token.type = CSS_TOKEN_DIMENSION;
 		token.text = seconds;
@@ -17428,6 +17512,7 @@ values_math_put(
 	static const uint16_t px[] = { 'p', 'x' };
 	static const uint16_t deg[] = { 'd', 'e', 'g' };
 	static const uint16_t seconds[] = { 's' };
+	static const uint16_t dppx[] = { 'd', 'p', 'p', 'x' };
 	struct css_token base;
 	struct css_token token;
 	int finite;
@@ -17468,6 +17553,10 @@ values_math_put(
 			token.type = CSS_TOKEN_DIMENSION;
 			token.text = deg;
 			token.length = 3;
+		} else if (fixed->type == VALUES_FIXED_RESOLUTION) {
+			token.type = CSS_TOKEN_DIMENSION;
+			token.text = dppx;
+			token.length = 4;
 		} else {
 			token.type = CSS_TOKEN_DIMENSION;
 			token.text = seconds;
@@ -17510,7 +17599,7 @@ values_nests_too_deeply(
 
 			/* The outermost math function open starts the calculation's count. */
 			if (math == 0) {
-				calculation = values_math_function(&tokens[index]);
+				calculation = css_is_math_function(&tokens[index]);
 				if (calculation)
 					math = depth;
 			}
@@ -17584,7 +17673,7 @@ values_math_fold_span(
 			continue;
 		}
 		while (index < end) {
-			if (values_math_function(&span[index]) || span[index].type == CSS_TOKEN_OPEN_PAREN) {
+			if (css_is_math_function(&span[index]) || span[index].type == CSS_TOKEN_OPEN_PAREN) {
 				inner = values_function_length(span + index, end - index);
 				if (inner >= 2U && span[index + inner - 1U].type == CSS_TOKEN_CLOSE_PAREN) {
 					made = values_math_fold_span(span + index, inner, 1, out, made);
@@ -17652,7 +17741,7 @@ values_math_fold(
 	need = 0;
 	for (index = 0; index < count && !need; index += used) {
 		used = values_function_length(tokens + index, count - index);
-		if (values_math_function(&tokens[index]))
+		if (css_is_math_function(&tokens[index]))
 			need = values_math_needs(tokens + index, used);
 		else
 			used = 1;
@@ -17667,7 +17756,7 @@ values_math_fold(
 	made = 0;
 	index = 0;
 	while (index < count) {
-		if (values_math_function(&tokens[index])) {
+		if (css_is_math_function(&tokens[index])) {
 			used = values_function_length(tokens + index, count - index);
 			if (used >= 2U && tokens[index + used - 1U].type == CSS_TOKEN_CLOSE_PAREN) {
 				made = values_math_fold_span(tokens + index, used, 0, out, made);
@@ -17791,22 +17880,51 @@ static const struct values_counter_style_name values_counter_styles[] = {
 	{"none", CSS_COUNTER_STYLE_NONE}
 };
 
-/* The image functions content accepts and does not draw. */
-static const char *const values_content_images[] = {
-	"linear-gradient",
-	"radial-gradient",
-	"conic-gradient",
-	"repeating-linear-gradient",
-	"repeating-radial-gradient",
-	"repeating-conic-gradient",
+/*
+ * Non-gradient CSS <image> functions.
+ *
+ * Gradient functions are recognized via css_gradient_function so the gradient
+ * name table lives in gradient.c alone.
+ */
+static const char *const values_image_functions[] = {
 	"image-set",
 	"-webkit-image-set",
-	"-webkit-linear-gradient",
-	"-webkit-radial-gradient",
-	"-webkit-repeating-linear-gradient",
-	"-webkit-repeating-radial-gradient",
-	"-webkit-gradient"
+	"cross-fade",
+	"-webkit-cross-fade",
+	"image",
+	NULL
 };
+
+/*
+ * Tells whether a token names a CSS <image> function (any gradient function or
+ * non-gradient image function).
+ */
+int
+css_is_image_function(
+	const struct css_token *token)
+{
+	size_t index;
+	int matched;
+
+	/* Only a function token can name an image function. */
+	if (token->type != CSS_TOKEN_FUNCTION)
+		return 0;
+
+	/* Accepts every gradient function known to the gradient parser. */
+	matched = css_gradient_function(token);
+	if (matched)
+		return 1;
+
+	/* Checks the non-gradient image functions. */
+	for (index = 0U; values_image_functions[index] != NULL; index++) {
+		matched = css_ident_equal(token, values_image_functions[index]);
+		if (matched)
+			return 1;
+	}
+
+	/* Not a recognized image function. */
+	return 0;
+}
 
 /* The words that no counter or counter style is named. */
 static const char *const values_content_reserved[] = {
@@ -18012,7 +18130,7 @@ values_content_component(
 {
 	struct css_value url;
 	size_t name;
-	size_t entry;
+	int is_image;
 	int error;
 
 	memset(item, 0, sizeof(*item));
@@ -18081,11 +18199,10 @@ values_content_component(
 
 	/* An image function is valid and draws nothing. */
 	if (!alt) {
-		for (entry = 0; entry < sizeof(values_content_images) / sizeof(values_content_images[0]); entry++) {
-			if (css_ident_equal(&tokens[0], values_content_images[entry])) {
-				*made = 0;
-				return 0;
-			}
+		is_image = css_is_image_function(&tokens[0]);
+		if (is_image) {
+			*made = 0;
+			return 0;
 		}
 	}
 	return EINVAL;
@@ -23059,6 +23176,116 @@ cleanup:
 /* How many arguments a transform function may take (matrix3d's sixteen numbers). */
 #define VALUES_TRANSFORM_ARGUMENTS 16
 
+/* Argument value categories for CSS transform functions. */
+enum values_transform_arg_kind {
+	VALUES_TARG_LENGTH = 0,
+	VALUES_TARG_LENGTH_PERCENT = 1,
+	VALUES_TARG_ANGLE = 2,
+	VALUES_TARG_NUMBER = 3,
+	VALUES_TARG_NUMBER_PERCENT = 4,
+	VALUES_TARG_PERSPECTIVE = 5
+};
+
+/* Identifiers for every CSS transform function in values_transform_specs. */
+enum values_transform_fn_id {
+	VALUES_TFN_TRANSLATE,
+	VALUES_TFN_TRANSLATEX,
+	VALUES_TFN_TRANSLATEY,
+	VALUES_TFN_TRANSLATEZ,
+	VALUES_TFN_TRANSLATE3D,
+	VALUES_TFN_SCALE,
+	VALUES_TFN_SCALEX,
+	VALUES_TFN_SCALEY,
+	VALUES_TFN_SCALEZ,
+	VALUES_TFN_SCALE3D,
+	VALUES_TFN_ROTATE,
+	VALUES_TFN_ROTATEX,
+	VALUES_TFN_ROTATEY,
+	VALUES_TFN_ROTATEZ,
+	VALUES_TFN_ROTATE3D,
+	VALUES_TFN_SKEW,
+	VALUES_TFN_SKEWX,
+	VALUES_TFN_SKEWY,
+	VALUES_TFN_MATRIX,
+	VALUES_TFN_MATRIX3D,
+	VALUES_TFN_PERSPECTIVE
+};
+
+/*
+ * Specification of one CSS transform function: name, argument count bounds,
+ * and argument kinds shared by transform parsing, @property matching, and computed values.
+ */
+struct values_transform_spec {
+	const char *name;
+	enum values_transform_fn_id id;
+	unsigned char min_args;
+	unsigned char max_args;
+	unsigned char arg_kind;
+	unsigned char last_kind;
+};
+
+/* Single table of CSS transform functions and their argument counts and types. */
+static const struct values_transform_spec values_transform_specs[] = {
+	{ "translate",   VALUES_TFN_TRANSLATE,   1U,  2U, VALUES_TARG_LENGTH_PERCENT, VALUES_TARG_LENGTH_PERCENT },
+	{ "translatex",  VALUES_TFN_TRANSLATEX,  1U,  1U, VALUES_TARG_LENGTH_PERCENT, VALUES_TARG_LENGTH_PERCENT },
+	{ "translatey",  VALUES_TFN_TRANSLATEY,  1U,  1U, VALUES_TARG_LENGTH_PERCENT, VALUES_TARG_LENGTH_PERCENT },
+	{ "translatez",  VALUES_TFN_TRANSLATEZ,  1U,  1U, VALUES_TARG_LENGTH,         VALUES_TARG_LENGTH },
+	{ "translate3d", VALUES_TFN_TRANSLATE3D, 3U,  3U, VALUES_TARG_LENGTH_PERCENT, VALUES_TARG_LENGTH },
+	{ "scale",       VALUES_TFN_SCALE,       1U,  2U, VALUES_TARG_NUMBER_PERCENT, VALUES_TARG_NUMBER_PERCENT },
+	{ "scalex",      VALUES_TFN_SCALEX,      1U,  1U, VALUES_TARG_NUMBER_PERCENT, VALUES_TARG_NUMBER_PERCENT },
+	{ "scaley",      VALUES_TFN_SCALEY,      1U,  1U, VALUES_TARG_NUMBER_PERCENT, VALUES_TARG_NUMBER_PERCENT },
+	{ "scalez",      VALUES_TFN_SCALEZ,      1U,  1U, VALUES_TARG_NUMBER_PERCENT, VALUES_TARG_NUMBER_PERCENT },
+	{ "scale3d",     VALUES_TFN_SCALE3D,     3U,  3U, VALUES_TARG_NUMBER_PERCENT, VALUES_TARG_NUMBER_PERCENT },
+	{ "rotate",      VALUES_TFN_ROTATE,      1U,  1U, VALUES_TARG_ANGLE,          VALUES_TARG_ANGLE },
+	{ "rotatex",     VALUES_TFN_ROTATEX,     1U,  1U, VALUES_TARG_ANGLE,          VALUES_TARG_ANGLE },
+	{ "rotatey",     VALUES_TFN_ROTATEY,     1U,  1U, VALUES_TARG_ANGLE,          VALUES_TARG_ANGLE },
+	{ "rotatez",     VALUES_TFN_ROTATEZ,     1U,  1U, VALUES_TARG_ANGLE,          VALUES_TARG_ANGLE },
+	{ "rotate3d",    VALUES_TFN_ROTATE3D,    4U,  4U, VALUES_TARG_NUMBER,         VALUES_TARG_ANGLE },
+	{ "skew",        VALUES_TFN_SKEW,        1U,  2U, VALUES_TARG_ANGLE,          VALUES_TARG_ANGLE },
+	{ "skewx",       VALUES_TFN_SKEWX,       1U,  1U, VALUES_TARG_ANGLE,          VALUES_TARG_ANGLE },
+	{ "skewy",       VALUES_TFN_SKEWY,       1U,  1U, VALUES_TARG_ANGLE,          VALUES_TARG_ANGLE },
+	{ "matrix",      VALUES_TFN_MATRIX,      6U,  6U, VALUES_TARG_NUMBER,         VALUES_TARG_NUMBER },
+	{ "matrix3d",    VALUES_TFN_MATRIX3D,   16U, 16U, VALUES_TARG_NUMBER,         VALUES_TARG_NUMBER },
+	{ "perspective", VALUES_TFN_PERSPECTIVE, 1U,  1U, VALUES_TARG_PERSPECTIVE,    VALUES_TARG_PERSPECTIVE }
+};
+
+static const struct values_transform_spec *values_transform_spec_find(const struct css_token *name);
+static int values_transform_arg_kind_at(const struct values_transform_spec *spec, size_t index, size_t count);
+
+/* Finds the specification entry for a CSS transform function token, or NULL. */
+static const struct values_transform_spec *
+values_transform_spec_find(
+	const struct css_token *name)
+{
+	size_t index;
+	int matched;
+
+	/* Searches the single transform specification table by ASCII case-insensitive name. */
+	for (index = 0U; index < sizeof(values_transform_specs) / sizeof(values_transform_specs[0]); index++) {
+		matched = css_ident_equal(name, values_transform_specs[index].name);
+		if (matched)
+			return &values_transform_specs[index];
+	}
+
+	/* No transform function matches. */
+	return NULL;
+}
+
+/* Reports the argument kind for the index-th argument of a transform function with count arguments. */
+static int
+values_transform_arg_kind_at(
+	const struct values_transform_spec *spec,
+	size_t index,
+	size_t count)
+{
+	/* Functions whose final argument has a distinct type (translate3d, rotate3d) use last_kind there. */
+	if (index + 1U == count)
+		return (int)spec->last_kind;
+
+	/* All earlier arguments use the primary argument kind. */
+	return (int)spec->arg_kind;
+}
+
 /* Splits the arguments of a function into parts: the components, which one comma each separates (whitespace around it is skipped). */
 static int
 values_transform_split(
@@ -23169,6 +23396,7 @@ values_transform_length(
 	int percent,
 	struct css_value *value)
 {
+	int has_percent;
 	int error;
 
 	error = values_position_length(parse, part, value);
@@ -23178,8 +23406,17 @@ values_transform_length(
 	/* A calculation is a length; a lone number (calc(0)) is not. */
 	if (part->count > 1U && value->unit != CSS_DUNIT_CALC)
 		return EINVAL;
-	if (!percent && value->unit == CSS_DUNIT_PERCENT)
-		return EINVAL;
+	if (!percent) {
+		if (value->unit == CSS_DUNIT_PERCENT)
+			return EINVAL;
+		if (value->unit == CSS_DUNIT_CALC) {
+			has_percent = values_calc_has_percent(value->calc);
+			if (has_percent)
+				return EINVAL;
+		}
+	}
+
+	/* Succeeded: the length value is valid for this transform argument. */
 	return 0;
 }
 
@@ -23192,130 +23429,157 @@ values_transform_function(
 	size_t count,
 	struct css_declared_transform *op)
 {
+	const struct values_transform_spec *spec;
 	float matrix[VALUES_TRANSFORM_ARGUMENTS];
 	size_t index;
+	int is_none;
 	int error;
 
+	/* Validates the function name and argument count against the shared transform table. */
+	spec = values_transform_spec_find(name);
+	if (spec == NULL)
+		return EINVAL;
+	if (count < (size_t)spec->min_args || count > (size_t)spec->max_args)
+		return EINVAL;
+
 	/* Each length starts at zero pixels. */
-	for (index = 0; index < 3U; index++) {
+	for (index = 0U; index < 3U; index++) {
 		op->length[index].kind = CSS_VALUE_LENGTH;
 		op->length[index].unit = CSS_DUNIT_PX;
 	}
 
-	/* translate and its relatives. */
-	if (css_ident_equal(name, "translate") || css_ident_equal(name, "translatex") || css_ident_equal(name, "translatey") ||
-	    css_ident_equal(name, "translatez") || css_ident_equal(name, "translate3d")) {
+	/* Dispatches per transform function using the verified specification. */
+	switch (spec->id) {
+	case VALUES_TFN_TRANSLATE:
 		op->kind = CSS_TRANSFORM_TRANSLATE;
-		if (css_ident_equal(name, "translate")) {
-			if (count < 1U || count > 2U)
-				return EINVAL;
-			error = values_transform_length(parse, &parts[0], 1, &op->length[0]);
-			if (error == 0 && count > 1U)
-				error = values_transform_length(parse, &parts[1], 1, &op->length[1]);
+		error = values_transform_length(parse, &parts[0], 1, &op->length[0]);
+		if (error == 0 && count > 1U)
+			error = values_transform_length(parse, &parts[1], 1, &op->length[1]);
+		if (error != 0)
 			return error;
-		}
-		if (css_ident_equal(name, "translate3d")) {
-			if (count != 3U)
-				return EINVAL;
-			error = values_transform_length(parse, &parts[0], 1, &op->length[0]);
-			if (error == 0)
-				error = values_transform_length(parse, &parts[1], 1, &op->length[1]);
-			if (error == 0)
-				error = values_transform_length(parse, &parts[2], 0, &op->length[2]);
-			return error;
-		}
-		if (count != 1U)
-			return EINVAL;
-		if (css_ident_equal(name, "translatex"))
-			return values_transform_length(parse, &parts[0], 1, &op->length[0]);
-		if (css_ident_equal(name, "translatey"))
-			return values_transform_length(parse, &parts[0], 1, &op->length[1]);
-		return values_transform_length(parse, &parts[0], 0, &op->length[2]);
-	}
+		return 0;
 
-	/* scale and its relatives: a number or a percentage each, one is no scale. */
-	if (css_ident_equal(name, "scale") || css_ident_equal(name, "scalex") || css_ident_equal(name, "scaley") ||
-	    css_ident_equal(name, "scalez") || css_ident_equal(name, "scale3d")) {
+	case VALUES_TFN_TRANSLATEX:
+		op->kind = CSS_TRANSFORM_TRANSLATE;
+		error = values_transform_length(parse, &parts[0], 1, &op->length[0]);
+		if (error != 0)
+			return error;
+		return 0;
+
+	case VALUES_TFN_TRANSLATEY:
+		op->kind = CSS_TRANSFORM_TRANSLATE;
+		error = values_transform_length(parse, &parts[0], 1, &op->length[1]);
+		if (error != 0)
+			return error;
+		return 0;
+
+	case VALUES_TFN_TRANSLATEZ:
+		op->kind = CSS_TRANSFORM_TRANSLATE;
+		error = values_transform_length(parse, &parts[0], 0, &op->length[2]);
+		if (error != 0)
+			return error;
+		return 0;
+
+	case VALUES_TFN_TRANSLATE3D:
+		op->kind = CSS_TRANSFORM_TRANSLATE;
+		error = values_transform_length(parse, &parts[0], 1, &op->length[0]);
+		if (error == 0)
+			error = values_transform_length(parse, &parts[1], 1, &op->length[1]);
+		if (error == 0)
+			error = values_transform_length(parse, &parts[2], 0, &op->length[2]);
+		if (error != 0)
+			return error;
+		return 0;
+
+	case VALUES_TFN_SCALE:
 		op->kind = CSS_TRANSFORM_SCALE;
 		op->number[0] = 1.0f;
 		op->number[1] = 1.0f;
 		op->number[2] = 1.0f;
-		if (css_ident_equal(name, "scale")) {
-			if (count < 1U || count > 2U)
-				return EINVAL;
-			error = values_transform_number(&parts[0], 1, &op->number[0]);
-			op->number[1] = op->number[0];
-			if (error == 0 && count > 1U)
-				error = values_transform_number(&parts[1], 1, &op->number[1]);
+		error = values_transform_number(&parts[0], 1, &op->number[0]);
+		op->number[1] = op->number[0];
+		if (error == 0 && count > 1U)
+			error = values_transform_number(&parts[1], 1, &op->number[1]);
+		if (error != 0)
 			return error;
-		}
-		if (css_ident_equal(name, "scale3d")) {
-			if (count != 3U)
-				return EINVAL;
-			for (index = 0; index < 3U; index++) {
-				error = values_transform_number(&parts[index], 1, &op->number[index]);
-				if (error != 0)
-					return error;
-			}
-			return 0;
-		}
-		if (count != 1U)
-			return EINVAL;
-		if (css_ident_equal(name, "scalex"))
-			return values_transform_number(&parts[0], 1, &op->number[0]);
-		if (css_ident_equal(name, "scaley"))
-			return values_transform_number(&parts[0], 1, &op->number[1]);
-		return values_transform_number(&parts[0], 1, &op->number[2]);
-	}
+		return 0;
 
-	/* rotate and its relatives. */
-	if (css_ident_equal(name, "rotate") || css_ident_equal(name, "rotatez")) {
+	case VALUES_TFN_SCALEX:
+	case VALUES_TFN_SCALEY:
+	case VALUES_TFN_SCALEZ:
+		op->kind = CSS_TRANSFORM_SCALE;
+		op->number[0] = 1.0f;
+		op->number[1] = 1.0f;
+		op->number[2] = 1.0f;
+		index = spec->id == VALUES_TFN_SCALEX ? 0U : (spec->id == VALUES_TFN_SCALEY ? 1U : 2U);
+		error = values_transform_number(&parts[0], 1, &op->number[index]);
+		if (error != 0)
+			return error;
+		return 0;
+
+	case VALUES_TFN_SCALE3D:
+		op->kind = CSS_TRANSFORM_SCALE;
+		op->number[0] = 1.0f;
+		op->number[1] = 1.0f;
+		op->number[2] = 1.0f;
+		for (index = 0U; index < 3U; index++) {
+			error = values_transform_number(&parts[index], 1, &op->number[index]);
+			if (error != 0)
+				return error;
+		}
+		return 0;
+
+	case VALUES_TFN_ROTATE:
+	case VALUES_TFN_ROTATEZ:
 		op->kind = CSS_TRANSFORM_ROTATE;
-		if (count != 1U)
-			return EINVAL;
-		return values_transform_angle(&parts[0], &op->number[0]);
-	}
-	if (css_ident_equal(name, "rotatex") || css_ident_equal(name, "rotatey")) {
+		error = values_transform_angle(&parts[0], &op->number[0]);
+		if (error != 0)
+			return error;
+		return 0;
+
+	case VALUES_TFN_ROTATEX:
+	case VALUES_TFN_ROTATEY:
 		op->kind = CSS_TRANSFORM_ROTATE3D;
-		op->number[css_ident_equal(name, "rotatex") ? 0 : 1] = 1.0f;
-		if (count != 1U)
-			return EINVAL;
-		return values_transform_angle(&parts[0], &op->number[3]);
-	}
-	if (css_ident_equal(name, "rotate3d")) {
+		op->number[spec->id == VALUES_TFN_ROTATEX ? 0U : 1U] = 1.0f;
+		error = values_transform_angle(&parts[0], &op->number[3]);
+		if (error != 0)
+			return error;
+		return 0;
+
+	case VALUES_TFN_ROTATE3D:
 		op->kind = CSS_TRANSFORM_ROTATE3D;
-		if (count != 4U)
-			return EINVAL;
-		for (index = 0; index < 3U; index++) {
+		for (index = 0U; index < 3U; index++) {
 			error = values_transform_number(&parts[index], 0, &op->number[index]);
 			if (error != 0)
 				return error;
 		}
-		return values_transform_angle(&parts[3], &op->number[3]);
-	}
-
-	/* skew, skewX and skewY: angles. */
-	if (css_ident_equal(name, "skew") || css_ident_equal(name, "skewx") || css_ident_equal(name, "skewy")) {
-		op->kind = CSS_TRANSFORM_SKEW;
-		if (css_ident_equal(name, "skew")) {
-			if (count < 1U || count > 2U)
-				return EINVAL;
-			error = values_transform_angle(&parts[0], &op->number[0]);
-			if (error == 0 && count > 1U)
-				error = values_transform_angle(&parts[1], &op->number[1]);
+		error = values_transform_angle(&parts[3], &op->number[3]);
+		if (error != 0)
 			return error;
-		}
-		if (count != 1U)
-			return EINVAL;
-		return values_transform_angle(&parts[0], &op->number[css_ident_equal(name, "skewx") ? 0 : 1]);
-	}
+		return 0;
 
-	/* matrix: the six numbers; matrix3d: the sixteen, the plane's six in number and the others (less the identity's) in depth. */
-	if (css_ident_equal(name, "matrix") || css_ident_equal(name, "matrix3d")) {
+	case VALUES_TFN_SKEW:
+		op->kind = CSS_TRANSFORM_SKEW;
+		error = values_transform_angle(&parts[0], &op->number[0]);
+		if (error == 0 && count > 1U)
+			error = values_transform_angle(&parts[1], &op->number[1]);
+		if (error != 0)
+			return error;
+		return 0;
+
+	case VALUES_TFN_SKEWX:
+	case VALUES_TFN_SKEWY:
+		op->kind = CSS_TRANSFORM_SKEW;
+		index = spec->id == VALUES_TFN_SKEWX ? 0U : 1U;
+		error = values_transform_angle(&parts[0], &op->number[index]);
+		if (error != 0)
+			return error;
+		return 0;
+
+	case VALUES_TFN_MATRIX:
+	case VALUES_TFN_MATRIX3D:
 		op->kind = CSS_TRANSFORM_MATRIX;
-		if (count != (css_ident_equal(name, "matrix") ? 6U : 16U))
-			return EINVAL;
-		for (index = 0; index < count; index++) {
+		for (index = 0U; index < count; index++) {
 			error = values_transform_number(&parts[index], 0, &matrix[index]);
 			if (error != 0)
 				return error;
@@ -23341,22 +23605,93 @@ values_transform_function(
 		op->depth[8] = matrix[14];
 		op->depth[9] = matrix[15] - 1.0f;
 		return 0;
-	}
 
-	/* perspective: a length, or none. */
-	if (css_ident_equal(name, "perspective")) {
+	case VALUES_TFN_PERSPECTIVE:
 		op->kind = CSS_TRANSFORM_PERSPECTIVE;
-		if (count != 1U)
-			return EINVAL;
-		if (parts[0].count == 1U && parts[0].tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&parts[0].tokens[0], "none")) {
+		is_none = 0;
+		if (parts[0].count == 1U && parts[0].tokens[0].type == CSS_TOKEN_IDENT)
+			is_none = css_ident_equal(&parts[0].tokens[0], "none");
+		if (is_none) {
 			op->length[0].kind = CSS_VALUE_KEYWORD;
 			return 0;
 		}
-		return values_transform_length(parse, &parts[0], 0, &op->length[0]);
+		error = values_transform_length(parse, &parts[0], 0, &op->length[0]);
+		if (error != 0)
+			return error;
+		/* Rejects negative literal lengths (a calc() is clamped to 0 at computed/used time). */
+		if (parts[0].count == 1U && op->length[0].number < 0.0f)
+			return EINVAL;
+		return 0;
 	}
 
-	/* Any other function is not a transform. */
+	/* Unreachable when every enum value is handled. */
 	return EINVAL;
+}
+
+/*
+ * Tells whether a token span is a syntactically valid single CSS <transform-function>,
+ * using the same splitter and argument parser as the transform property.
+ *
+ * Sets *valid_out to 1 when valid or 0 when syntactically invalid, and returns
+ * ENOMEM on allocation failure rather than misreporting it as invalid syntax.
+ */
+int
+css_transform_fn_valid(
+	const struct css_token *tokens,
+	size_t count,
+	int *valid_out)
+{
+	struct values_part parts[VALUES_TRANSFORM_ARGUMENTS];
+	struct css_declared_transform op;
+	struct css_parse parse;
+	struct wb_arena scratch;
+	size_t span;
+	size_t found;
+	int too_deep;
+	int error;
+
+	*valid_out = 0;
+
+	/* Requires a single complete function call token span. */
+	if (count < 3U || tokens[0].type != CSS_TOKEN_FUNCTION)
+		return 0;
+	span = values_function_length(tokens, count);
+	if (span != count || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+		return 0;
+
+	/* Refuses a value that nests too deeply for the recursive math evaluator. */
+	too_deep = values_nests_too_deeply(tokens, count);
+	if (too_deep)
+		return 0;
+
+	/* Folds round(), abs() and the like into calc(), as every property value is before it is parsed. */
+	wb_arena_init(&scratch, 256U);
+	memset(&parse, 0, sizeof(parse));
+	parse.arena = &scratch;
+	error = values_math_fold(&parse, tokens, count, &tokens, &count);
+
+	/* Splits arguments with the transform property's comma splitter. */
+	found = 0U;
+	if (error == 0)
+		error = values_transform_split(tokens + 1U, count - 2U, parts, &found);
+
+	/* Validates the function name, argument count, and argument values via the transform parser. */
+	memset(&op, 0, sizeof(op));
+	if (error == 0)
+		error = values_transform_function(&parse, &tokens[0], parts, found, &op);
+	wb_arena_release(&scratch);
+
+	/* Propagates allocation failure instead of reporting invalid syntax. */
+	if (error == ENOMEM)
+		return ENOMEM;
+
+	/* Syntax rejection leaves *valid_out zero. */
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: the tokens form a valid <transform-function>. */
+	*valid_out = 1;
+	return 0;
 }
 
 /*
@@ -24578,6 +24913,8 @@ values_transform_origin(
 static const uint16_t values_computed_px[] = { 'p', 'x' };
 static const uint16_t values_computed_deg[] = { 'd', 'e', 'g' };
 static const uint16_t values_computed_s[] = { 's' };
+static const uint16_t values_computed_dppx[] = { 'd', 'p', 'p', 'x' };
+static const uint16_t values_computed_url_fn[] = { 'u', 'r', 'l' };
 static const uint16_t values_computed_rgba[] = { 'r', 'g', 'b', 'a' };
 static const uint16_t values_computed_calc[] = { 'c', 'a', 'l', 'c' };
 static const uint16_t values_computed_currentcolor[] = { 'c', 'u', 'r', 'r', 'e', 'n', 't', 'c', 'o', 'l', 'o', 'r' };
@@ -24585,6 +24922,13 @@ static const uint16_t values_computed_currentcolor[] = { 'c', 'u', 'r', 'r', 'e'
 static double values_computed_zero(const struct css_custom_metrics *metrics);
 static int values_computed_sum(const struct css_calc_sum *sum, const struct css_custom_metrics *metrics, double *px, double *percent, int *has_percent);
 static int values_computed_pick(const struct css_calc *calc, const struct css_custom_metrics *metrics, double *px);
+static int values_computed_resolution(const struct css_token *in, size_t count, struct css_token *out, size_t *out_count);
+static int values_computed_url(const struct css_token *in, size_t count, struct css_token *out, size_t out_cap, size_t *out_count);
+static int values_computed_transform_arg(const struct css_token *arg, size_t arg_count, int mode, const struct css_custom_metrics *metrics, struct wb_arena *arena, struct css_token *out, size_t out_cap, size_t *out_count);
+static int values_computed_transform_fn(const struct css_token *in, size_t count, const struct css_custom_metrics *metrics, struct wb_arena *arena, struct css_token *out, size_t out_cap, size_t *out_count);
+static int values_computed_transform(const struct css_token *in, size_t count, int list, const struct css_custom_metrics *metrics, struct wb_arena *arena, struct css_token *out, size_t out_cap, size_t *out_count);
+static int values_computed_one(int syntax, const struct css_token *in, size_t count, const struct css_custom_metrics *metrics, struct wb_arena *arena, struct css_token *out, size_t out_cap, size_t *out_count);
+static int values_computed_rule_emit(int syntax, const struct css_syntax_component *component, const struct css_token *in, size_t count, const struct css_custom_metrics *metrics, struct wb_arena *calc_arena, struct css_token *out, size_t out_cap, size_t *out_count);
 
 /* Makes a token of a computed value. */
 static void
@@ -24898,7 +25242,7 @@ values_computed_fixed(
 		} else {
 			return 0;
 		}
-	} else if (values_computed_operation(&in[0]) < 0 || values_function_length(in, count) != count ||
+	} else if (!css_is_math_function(&in[0]) || values_function_length(in, count) != count ||
 	    values_fixed_calc(in, count, &fixed) != 0) {
 		return 0;
 	}
@@ -25018,13 +25362,442 @@ values_computed_length(
 	return 1;
 }
 
+/* Computes the canonical dppx value of a <resolution> token or math function. */
+static int
+values_computed_resolution(
+	const struct css_token *in,
+	size_t count,
+	struct css_token *out,
+	size_t *out_count)
+{
+	struct values_fixed fixed;
+	double dppx;
+	size_t span;
+	int matched;
+	int error;
+
+	/* Handles a single non-negative resolution dimension or a math function evaluating to a resolution. */
+	if (count == 1U) {
+		if (in[0].type != CSS_TOKEN_DIMENSION || in[0].number < 0.0)
+			return 0;
+		matched = values_resolution_token(&in[0], &dppx);
+		if (!matched)
+			return 0;
+	} else {
+		matched = css_is_math_function(&in[0]);
+		if (!matched)
+			return 0;
+		span = values_function_length(in, count);
+		if (span != count)
+			return 0;
+		error = values_fixed_calc(in, count, &fixed);
+		if (error != 0 || fixed.type != VALUES_FIXED_RESOLUTION)
+			return 0;
+		dppx = fixed.value;
+		if (dppx < 0.0)
+			dppx = 0.0;
+	}
+
+	/* Emits the computed resolution in canonical dppx units. */
+	values_computed_token(&out[0], CSS_TOKEN_DIMENSION, values_computed_round(dppx), values_computed_dppx, 4U);
+	*out_count = 1U;
+	return 1;
+}
+
+/* Normalizes a <url> token sequence into url("..."); writes into out when non-NULL and always sets *out_count. */
+static int
+values_computed_url(
+	const struct css_token *in,
+	size_t count,
+	struct css_token *out,
+	size_t out_cap,
+	size_t *out_count)
+{
+	const uint16_t *text;
+	size_t length;
+	size_t index;
+	size_t span;
+	int is_url_fn;
+
+	is_url_fn = 0;
+	span = 0U;
+	if (in[0].type == CSS_TOKEN_FUNCTION) {
+		is_url_fn = css_ident_equal(&in[0], "url");
+		if (is_url_fn)
+			span = values_function_length(in, count);
+	}
+	if (count == 1U && in[0].type == CSS_TOKEN_URL) {
+		text = in[0].text;
+		length = in[0].length;
+	} else if (is_url_fn && span == count) {
+		index = 1U;
+		while (index < count && in[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		if (index >= count || in[index].type != CSS_TOKEN_STRING)
+			return 0;
+		text = in[index].text;
+		length = in[index].length;
+		index++;
+		while (index < count && in[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		if (index + 1U != count || in[index].type != CSS_TOKEN_CLOSE_PAREN)
+			return 0;
+	} else {
+		return 0;
+	}
+	if (out != NULL) {
+		if (out_cap < 3U)
+			return 0;
+		values_computed_token(&out[0], CSS_TOKEN_FUNCTION, 0.0, values_computed_url_fn, 3U);
+		values_computed_token(&out[1], CSS_TOKEN_STRING, 0.0, text, length);
+		values_computed_token(&out[2], CSS_TOKEN_CLOSE_PAREN, 0.0, NULL, 0U);
+	}
+	*out_count = 3U;
+	return 1;
+}
+
+/* Computes one argument of a transform function using enum values_transform_arg_kind; out may be NULL to measure length. */
+static int
+values_computed_transform_arg(
+	const struct css_token *arg,
+	size_t arg_count,
+	int mode,
+	const struct css_custom_metrics *metrics,
+	struct wb_arena *arena,
+	struct css_token *out,
+	size_t out_cap,
+	size_t *out_count)
+{
+	struct css_token temp[CSS_CUSTOM_COMPUTED_TOKENS];
+	size_t made;
+	int computed;
+	int is_none;
+
+	while (arg_count > 0U && arg[0].type == CSS_TOKEN_WHITESPACE) {
+		arg++;
+		arg_count--;
+	}
+	while (arg_count > 0U && arg[arg_count - 1U].type == CSS_TOKEN_WHITESPACE)
+		arg_count--;
+	if (arg_count == 0U)
+		return 0;
+
+	/* perspective() accepts the keyword none or a non-negative length (clamping negative calc() to 0px). */
+	is_none = 0;
+	if (mode == VALUES_TARG_PERSPECTIVE && arg_count == 1U && arg[0].type == CSS_TOKEN_IDENT)
+		is_none = css_ident_equal(&arg[0], "none");
+	if (is_none) {
+		if (out != NULL) {
+			if (out_cap < 1U)
+				return 0;
+			out[0] = arg[0];
+		}
+		*out_count = 1U;
+		return 1;
+	}
+	if (mode == VALUES_TARG_PERSPECTIVE && arg_count == 1U && arg[0].type == CSS_TOKEN_DIMENSION && arg[0].number < 0.0)
+		return 0;
+
+	/* Computes the argument according to its shared table kind. */
+	made = 0U;
+	computed = 0;
+	if (mode == VALUES_TARG_LENGTH || mode == VALUES_TARG_PERSPECTIVE) {
+		computed = values_computed_length(CSS_SYNTAX_LENGTH, arg, arg_count, metrics, arena, temp, &made);
+		if (computed && mode == VALUES_TARG_PERSPECTIVE && made == 1U &&
+		    temp[0].type == CSS_TOKEN_DIMENSION && temp[0].number < 0.0)
+			temp[0].number = 0.0;
+	} else if (mode == VALUES_TARG_LENGTH_PERCENT) {
+		computed = values_computed_length(CSS_SYNTAX_LENGTH_PERCENTAGE, arg, arg_count, metrics, arena, temp, &made);
+	} else if (mode == VALUES_TARG_ANGLE) {
+		if (arg_count == 1U && arg[0].type == CSS_TOKEN_NUMBER && arg[0].number == 0.0) {
+			values_computed_token(&temp[0], CSS_TOKEN_DIMENSION, 0.0, values_computed_deg, 3U);
+			made = 1U;
+			computed = 1;
+		} else {
+			computed = values_computed_fixed(CSS_SYNTAX_ANGLE, arg, arg_count, temp, &made);
+		}
+	} else if (mode == VALUES_TARG_NUMBER) {
+		computed = values_computed_fixed(CSS_SYNTAX_NUMBER, arg, arg_count, temp, &made);
+	} else if (mode == VALUES_TARG_NUMBER_PERCENT) {
+		computed = values_computed_fixed(CSS_SYNTAX_NUMBER, arg, arg_count, temp, &made);
+		if (!computed) {
+			computed = values_computed_fixed(CSS_SYNTAX_PERCENTAGE, arg, arg_count, temp, &made);
+			if (computed && made == 1U) {
+				values_computed_token(&temp[0], CSS_TOKEN_NUMBER, values_computed_round(temp[0].number / 100.0), NULL, 0U);
+			}
+		}
+	}
+	if (!computed || made == 0U)
+		return 0;
+	if (out != NULL) {
+		if (made > out_cap)
+			return 0;
+		memcpy(out, temp, made * sizeof(*out));
+	}
+
+	/* Succeeded: reports the token count for this argument. */
+	*out_count = made;
+	return 1;
+}
+
+/* Computes one <transform-function> token span using the shared transform specification table; out may be NULL to measure length. */
+static int
+values_computed_transform_fn(
+	const struct css_token *in,
+	size_t count,
+	const struct css_custom_metrics *metrics,
+	struct wb_arena *arena,
+	struct css_token *out,
+	size_t out_cap,
+	size_t *out_count)
+{
+	struct values_part parts[VALUES_TRANSFORM_ARGUMENTS];
+	const struct values_transform_spec *spec;
+	struct css_token *dest;
+	struct css_parse parse;
+	size_t arg_count;
+	size_t index;
+	size_t made;
+	size_t piece;
+	size_t span;
+	size_t remain;
+	int mode;
+	int too_deep;
+	int split_error;
+	int fold_error;
+	int arg_ok;
+
+	if (count < 3U || in[0].type != CSS_TOKEN_FUNCTION || in[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+		return 0;
+	span = values_function_length(in, count);
+	if (span != count)
+		return 0;
+
+	/* Looks up the function and splits its comma-separated arguments with the transform property's rules. */
+	spec = values_transform_spec_find(&in[0]);
+	if (spec == NULL)
+		return 0;
+
+	/* Folds round(), abs() and the like into calc(), as the check of the value's syntax did. */
+	too_deep = values_nests_too_deeply(in, count);
+	if (too_deep)
+		return 0;
+	memset(&parse, 0, sizeof(parse));
+	parse.arena = arena;
+	fold_error = values_math_fold(&parse, in, count, &in, &count);
+	if (fold_error != 0)
+		return 0;
+	arg_count = 0U;
+	split_error = values_transform_split(in + 1U, count - 2U, parts, &arg_count);
+	if (split_error != 0)
+		return 0;
+	if (arg_count < (size_t)spec->min_args || arg_count > (size_t)spec->max_args)
+		return 0;
+
+	/* Emits or counts the function token, computed arguments, separators, and closing parenthesis. */
+	made = 0U;
+	if (out != NULL) {
+		if (out_cap < 2U)
+			return 0;
+		out[made] = in[0];
+	}
+	made++;
+	for (index = 0U; index < arg_count; index++) {
+		if (index > 0U) {
+			if (out != NULL) {
+				if (made + 2U >= out_cap)
+					return 0;
+				values_computed_token(&out[made], CSS_TOKEN_COMMA, 0.0, NULL, 0U);
+				values_computed_token(&out[made + 1U], CSS_TOKEN_WHITESPACE, 0.0, NULL, 0U);
+			}
+			made += 2U;
+		}
+		mode = values_transform_arg_kind_at(spec, index, arg_count);
+		dest = out != NULL ? out + made : NULL;
+		remain = out != NULL && out_cap > made + 1U ? out_cap - made - 1U : 0U;
+		piece = 0U;
+		arg_ok = values_computed_transform_arg(parts[index].tokens, parts[index].count, mode, metrics, arena, dest, remain, &piece);
+		if (!arg_ok)
+			return 0;
+		made += piece;
+	}
+	if (out != NULL) {
+		if (made >= out_cap)
+			return 0;
+		values_computed_token(&out[made], CSS_TOKEN_CLOSE_PAREN, 0.0, NULL, 0U);
+	}
+	made++;
+
+	/* Succeeded: reports the computed transform function token count. */
+	*out_count = made;
+	return 1;
+}
+
+/* Computes a <transform-function> (list == 0) or <transform-list> (list != 0); out may be NULL to measure length. */
+static int
+values_computed_transform(
+	const struct css_token *in,
+	size_t count,
+	int list,
+	const struct css_custom_metrics *metrics,
+	struct wb_arena *arena,
+	struct css_token *out,
+	size_t out_cap,
+	size_t *out_count)
+{
+	struct css_token *dest;
+	size_t index;
+	size_t span;
+	size_t made;
+	size_t piece;
+	size_t functions;
+	size_t remain;
+	int fn_ok;
+
+	index = 0U;
+	made = 0U;
+	functions = 0U;
+	while (index < count) {
+		if (in[index].type == CSS_TOKEN_WHITESPACE) {
+			index++;
+			continue;
+		}
+		if (in[index].type != CSS_TOKEN_FUNCTION)
+			return 0;
+		if (!list && functions > 0U)
+			return 0;
+		span = values_function_length(in + index, count - index);
+		if (span == 0U || index + span > count)
+			return 0;
+		if (functions > 0U) {
+			if (out != NULL) {
+				if (made >= out_cap)
+					return 0;
+				values_computed_token(&out[made], CSS_TOKEN_WHITESPACE, 0.0, NULL, 0U);
+			}
+			made++;
+		}
+		dest = out != NULL ? out + made : NULL;
+		remain = out != NULL && out_cap > made ? out_cap - made : 0U;
+		piece = 0U;
+		fn_ok = values_computed_transform_fn(in + index, span, metrics, arena, dest, remain, &piece);
+		if (!fn_ok)
+			return 0;
+		made += piece;
+		functions++;
+		index += span;
+	}
+	if (functions == 0U)
+		return 0;
+
+	/* Succeeded: reports the computed transform list token count. */
+	*out_count = made;
+	return 1;
+}
+
+/* Computes one single-component value of a registered custom property syntax kind; out may be NULL to measure length. */
+static int
+values_computed_one(
+	int syntax,
+	const struct css_token *in,
+	size_t count,
+	const struct css_custom_metrics *metrics,
+	struct wb_arena *arena,
+	struct css_token *out,
+	size_t out_cap,
+	size_t *out_count)
+{
+	struct css_token temp[CSS_CUSTOM_COMPUTED_TOKENS];
+	size_t made;
+	int ok;
+
+	*out_count = 0U;
+	while (count > 0U && in[0].type == CSS_TOKEN_WHITESPACE) {
+		in++;
+		count--;
+	}
+	while (count > 0U && in[count - 1U].type == CSS_TOKEN_WHITESPACE)
+		count--;
+	if (count == 0U)
+		return 0;
+
+	/* Each syntax kind computes its single item into out (or measures its length when out is NULL). */
+	made = 0U;
+	ok = 0;
+	switch (syntax) {
+	case CSS_SYNTAX_COLOR:
+		ok = values_computed_color(in, count, temp, &made);
+		break;
+	case CSS_SYNTAX_NUMBER:
+	case CSS_SYNTAX_INTEGER:
+	case CSS_SYNTAX_PERCENTAGE:
+	case CSS_SYNTAX_ANGLE:
+	case CSS_SYNTAX_TIME:
+		ok = values_computed_fixed(syntax, in, count, temp, &made);
+		break;
+	case CSS_SYNTAX_LENGTH:
+	case CSS_SYNTAX_LENGTH_PERCENTAGE:
+		ok = values_computed_length(syntax, in, count, metrics, arena, temp, &made);
+		break;
+	case CSS_SYNTAX_RESOLUTION:
+		ok = values_computed_resolution(in, count, temp, &made);
+		break;
+	case CSS_SYNTAX_URL:
+		ok = values_computed_url(in, count, out, out_cap, out_count);
+		return ok;
+	case CSS_SYNTAX_IMAGE:
+		ok = values_computed_url(in, count, out, out_cap, out_count);
+		if (ok)
+			return 1;
+		if (out != NULL) {
+			if (count > out_cap)
+				return 0;
+			memcpy(out, in, count * sizeof(*out));
+		}
+		*out_count = count;
+		return 1;
+	case CSS_SYNTAX_TRANSFORM_FUNCTION:
+		ok = values_computed_transform(in, count, 0, metrics, arena, out, out_cap, out_count);
+		return ok;
+	case CSS_SYNTAX_TRANSFORM_LIST:
+		ok = values_computed_transform(in, count, 1, metrics, arena, out, out_cap, out_count);
+		return ok;
+	case CSS_SYNTAX_STRING:
+	case CSS_SYNTAX_CUSTOM_IDENT:
+	case CSS_SYNTAX_LITERAL:
+		if (count != 1U)
+			return 0;
+		if (out != NULL) {
+			if (out_cap < 1U)
+				return 0;
+			out[0] = in[0];
+		}
+		*out_count = 1U;
+		return 1;
+	default:
+		return 0;
+	}
+	if (!ok || made == 0U)
+		return 0;
+	if (out != NULL) {
+		if (made > out_cap)
+			return 0;
+		memcpy(out, temp, made * sizeof(*out));
+	}
+
+	/* Succeeded: reports the computed single-component token count. */
+	*out_count = made;
+	return 1;
+}
+
 /*
- * Makes the computed value of a registered custom property's value (whitespace around it allowed) of a syntax (CSS_SYNTAX_*) into out
- * (CSS_CUSTOM_COMPUTED_TOKENS of them; their texts are static): a color as rgb() or rgba() (or currentcolor), a number, a percentage, an
- * angle in degrees or a time in seconds with its math function worked out, an integer rounded, and a length in pixels (a percentage of
- * a length-percentage kept, beside the pixels in calc()).  The lengths relative to the element are measured with the metrics (NULL:
- * those are not computed).  The arena takes what a math function needs while it is read.  Returns 1 when it made the value, 0 when
- * the value is to be kept as it is: a syntax whose values are kept as written, or a value it cannot compute.
+ * Makes the computed value of a registered custom property's single-component value (whitespace around it allowed) of a syntax
+ * (CSS_SYNTAX_*) into out (at most CSS_CUSTOM_COMPUTED_TOKENS tokens; each token's text points into static storage or into in):
+ * a color as rgb() or rgba() (or currentcolor), a number, a percentage, an angle in degrees or a time in seconds with its math
+ * function worked out, an integer rounded, a resolution in dppx, a url() normalized, and a length in pixels (a percentage of a
+ * length-percentage kept, beside the pixels in calc()).  The lengths relative to the element are measured with the metrics
+ * (NULL: those are not computed).  The arena takes what a math function needs while it is read.  Returns 1 when it made the value,
+ * 0 when the value is to be kept as it is: a syntax whose values are kept as written, or a value it cannot compute.
  */
 int
 css_custom_computed(
@@ -25036,33 +25809,215 @@ css_custom_computed(
 	struct css_token *out,
 	size_t *out_count)
 {
-	/* The value without the whitespace around it. */
-	*out_count = 0;
-	while (count > 0 && in[0].type == CSS_TOKEN_WHITESPACE) {
+	int ok;
+
+	/* Computes one component into the caller's fixed buffer. */
+	ok = values_computed_one(syntax, in, count, metrics, arena, out, CSS_CUSTOM_COMPUTED_TOKENS, out_count);
+	return ok;
+}
+
+/* Measures (out == NULL) or emits (out != NULL) the computed tokens for one matched syntax component or bare kind. */
+static int
+values_computed_rule_emit(
+	int syntax,
+	const struct css_syntax_component *component,
+	const struct css_token *in,
+	size_t count,
+	const struct css_custom_metrics *metrics,
+	struct wb_arena *calc_arena,
+	struct css_token *out,
+	size_t out_cap,
+	size_t *out_count)
+{
+	struct css_token *dest;
+	size_t index;
+	size_t start;
+	size_t end;
+	size_t span;
+	size_t made;
+	size_t piece;
+	size_t items;
+	size_t remain;
+	int kind;
+	int item_ok;
+
+	*out_count = 0U;
+	if (component == NULL || component->multiplier == 0) {
+		kind = component != NULL ? component->kind : syntax;
+		item_ok = values_computed_one(kind, in, count, metrics, calc_arena, out, out_cap, out_count);
+		return item_ok;
+	}
+
+	/* Space-separated (+) list of component values. */
+	made = 0U;
+	items = 0U;
+	if (component->multiplier == '+') {
+		index = 0U;
+		while (index < count) {
+			if (in[index].type == CSS_TOKEN_WHITESPACE) {
+				index++;
+				continue;
+			}
+			end = css_skip_block(in, count, index);
+			if (end <= index || end > count)
+				return 0;
+			span = end - index;
+			if (items > 0U) {
+				if (out != NULL) {
+					if (made >= out_cap)
+						return 0;
+					values_computed_token(&out[made], CSS_TOKEN_WHITESPACE, 0.0, NULL, 0U);
+				}
+				made++;
+			}
+			dest = out != NULL ? out + made : NULL;
+			remain = out != NULL && out_cap > made ? out_cap - made : 0U;
+			piece = 0U;
+			item_ok = values_computed_one(component->kind, in + index, span, metrics, calc_arena, dest, remain, &piece);
+			if (!item_ok)
+				return 0;
+			made += piece;
+			items++;
+			index = end;
+		}
+		if (items == 0U)
+			return 0;
+		*out_count = made;
+		return 1;
+	}
+
+	/* Comma-separated (#) list of component values. */
+	start = 0U;
+	index = 0U;
+	while (index <= count) {
+		if (index < count) {
+			if (in[index].type == CSS_TOKEN_FUNCTION || in[index].type == CSS_TOKEN_OPEN_PAREN ||
+			    in[index].type == CSS_TOKEN_OPEN_SQUARE || in[index].type == CSS_TOKEN_OPEN_CURLY) {
+				end = css_skip_block(in, count, index);
+				index = end > index ? end : index + 1U;
+				continue;
+			}
+			if (in[index].type != CSS_TOKEN_COMMA) {
+				index++;
+				continue;
+			}
+		}
+		if (items > 0U) {
+			if (out != NULL) {
+				if (made + 2U > out_cap)
+					return 0;
+				values_computed_token(&out[made], CSS_TOKEN_COMMA, 0.0, NULL, 0U);
+				values_computed_token(&out[made + 1U], CSS_TOKEN_WHITESPACE, 0.0, NULL, 0U);
+			}
+			made += 2U;
+		}
+		dest = out != NULL ? out + made : NULL;
+		remain = out != NULL && out_cap > made ? out_cap - made : 0U;
+		piece = 0U;
+		item_ok = values_computed_one(component->kind, in + start, index - start, metrics, calc_arena, dest, remain, &piece);
+		if (!item_ok)
+			return 0;
+		made += piece;
+		items++;
+		start = index + 1U;
+		index = start;
+	}
+	if (items == 0U)
+		return 0;
+
+	/* Succeeded: reports the computed list token count. */
+	*out_count = made;
+	return 1;
+}
+
+/*
+ * Computes a registered custom property's value against its full parsed syntax rule (handling | unions and + / # multipliers).
+ * Measures the output length first and allocates the exact token array from arena (no fixed token limit); each output token's
+ * text points into static storage or into in.  Returns 0 with *converted_out set to 1 when computed or 0 when unchanged, or ENOMEM.
+ */
+int
+css_custom_computed_rule(
+	const struct css_property_rule *rule,
+	const struct css_token *in,
+	size_t count,
+	const struct css_custom_metrics *metrics,
+	struct wb_arena *arena,
+	struct css_token **out_tokens,
+	size_t *out_count,
+	int *converted_out)
+{
+	const struct css_syntax_component *component;
+	struct css_token *buffer;
+	struct wb_arena calc_scratch;
+	size_t branch;
+	size_t needed;
+	size_t written;
+	int matched;
+	int ok;
+	int error;
+
+	/* Initializes outputs to the unchanged state. */
+	*out_tokens = NULL;
+	*out_count = 0U;
+	*converted_out = 0;
+	if (rule == NULL || rule->syntax == CSS_SYNTAX_ANY)
+		return 0;
+
+	/* Trims surrounding whitespace before syntax branch matching. */
+	while (count > 0U && in[0].type == CSS_TOKEN_WHITESPACE) {
 		in++;
 		count--;
 	}
-	while (count > 0 && in[count - 1U].type == CSS_TOKEN_WHITESPACE)
+	while (count > 0U && in[count - 1U].type == CSS_TOKEN_WHITESPACE)
 		count--;
-	if (count == 0)
+	if (count == 0U)
 		return 0;
 
-	/* Each syntax its own way. */
-	switch (syntax) {
-	case CSS_SYNTAX_COLOR:
-		return values_computed_color(in, count, out, out_count);
-	case CSS_SYNTAX_NUMBER:
-	case CSS_SYNTAX_INTEGER:
-	case CSS_SYNTAX_PERCENTAGE:
-	case CSS_SYNTAX_ANGLE:
-	case CSS_SYNTAX_TIME:
-		return values_computed_fixed(syntax, in, count, out, out_count);
-	case CSS_SYNTAX_LENGTH:
-	case CSS_SYNTAX_LENGTH_PERCENTAGE:
-		return values_computed_length(syntax, in, count, metrics, arena, out, out_count);
-	default:
-		return 0;
+	/* Finds the first |-branch that matches the value when parsed components exist. */
+	component = NULL;
+	if (rule->component_count > 0U) {
+		for (branch = 0U; branch < rule->component_count; branch++) {
+			matched = 0;
+			error = css_syntax_matches_component(&rule->components[branch], in, count, &matched);
+			if (error != 0)
+				return error;
+			if (matched) {
+				component = &rule->components[branch];
+				break;
+			}
+		}
+		if (component == NULL)
+			return 0;
 	}
+
+	/* First pass: measures the exact computed token count without allocating from the caller's arena. */
+	wb_arena_init(&calc_scratch, 0U);
+	needed = 0U;
+	ok = values_computed_rule_emit(rule->syntax, component, in, count, metrics, &calc_scratch, NULL, 0U, &needed);
+	wb_arena_release(&calc_scratch);
+	if (!ok || needed == 0U)
+		return 0;
+
+	/* Allocates the exact output token array from the caller's arena. */
+	if (needed > ((size_t)-1) / sizeof(*buffer))
+		return ENOMEM;
+	buffer = wb_arena_alloc(arena, needed * sizeof(*buffer));
+	if (buffer == NULL)
+		return ENOMEM;
+
+	/* Second pass: writes the computed tokens into the arena buffer. */
+	wb_arena_init(&calc_scratch, 0U);
+	written = 0U;
+	ok = values_computed_rule_emit(rule->syntax, component, in, count, metrics, &calc_scratch, buffer, needed, &written);
+	wb_arena_release(&calc_scratch);
+	if (!ok || written != needed)
+		return 0;
+
+	/* Succeeded: publishes the arena-backed computed token array. */
+	*out_tokens = buffer;
+	*out_count = written;
+	*converted_out = 1;
+	return 0;
 }
 
 /* Reports the quirks rewrite kind for a property: 1 length, 2 clip rect(), 3 color, 0 none. */

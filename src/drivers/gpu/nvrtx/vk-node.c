@@ -7,16 +7,18 @@
 
 /*
  * What the node gives the Vulkan executor: the storage of its memory (a blob's
- * VRAM, mapped in the work channel's space), the executor's own GPU memory, and
- * the running of its push buffers on the work channel.
+ * VRAM, mapped in the session's space: the work space, or with
+ * nvrtx.spaces=1 the session's own), the executor's own GPU memory, and the
+ * running of its push buffers on the session's channel.
  *
  * The executor runs under the session's exec_lock and the node's lock,
  * and so do these, except nvrtx_vk_node_blob_attach(), which the node
  * calls from a blob's creation and which takes both itself, and
  * nvrtx_vk_node_run_wait(), which the renderer's completer calls without
- * them; nvrtx_vk_gpu_wait() lets the node's lock go while it waits.  Every
- * run is mapped once for the work channel: the VA it gets lives as long as
- * the run.
+ * them; nvrtx_vk_gpu_wait() lets the node's lock go while it waits, and,
+ * when each session has a space of its own, so does the wait before a
+ * memory's or a run's storage is given back.  Every run is mapped once in
+ * the session's space: the VA it gets lives as long as the run.
  *
  * A push buffer is put on the session's channel (its own, or the shared
  * work channel) without waiting for it: the session keeps its newest run's
@@ -32,6 +34,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <drivers/kapi/clock.h>
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/kmem.h>
 #include <drivers/kapi/lock.h>
@@ -44,6 +47,12 @@
 
 /* How long each wait past a run's time lasts while the recovery looks for what holds the GPU up. */
 #define VK_NODE_LATE_SLICE_US		50000U
+
+/*
+ * The most a session's frees wait, all together, for the recovery to stop
+ * its channel: shorter than the core's wait for a session's stop.
+ */
+#define VK_NODE_STOP_WAIT_US		8000000U
 
 /*
  * How long before a run is expected to end (as the session's last run
@@ -88,7 +97,11 @@ struct vk_node_run {
 
 static uint8_t *vk_node_backing_view(struct nvrtx_node *node, const struct nvrtx_backing *backing);
 static void vk_node_backing_drop(struct nvrtx_node *node, struct nvrtx_backing *backing);
-static int vk_node_map_system(struct nvrtx_node *node, const struct nvrtx_backing *backing, uint64_t *va);
+static struct nvrtx_space *vk_node_space(struct nvrtx_session *session);
+static int vk_node_free_idle(struct nvrtx_session *session);
+static void vk_node_stop_wait(struct nvrtx_session *session);
+static int vk_node_unmap(struct nvrtx_session *session, uint64_t va, uint64_t bytes);
+static int vk_node_map_system(struct nvrtx_node *node, struct nvrtx_space *space, const struct nvrtx_backing *backing, uint64_t *va);
 static int vk_node_wait(struct nvrtx_session *session, uint32_t fence, uint64_t submitted_us, uint64_t *waited_us);
 static bool vk_node_passed(struct nvrtx_session *session, uint32_t fence);
 static bool vk_node_lost(struct nvrtx_session *session);
@@ -113,16 +126,22 @@ nvrtx_vk_node_blob_attach(
 	struct nvrtx_backing *backing,
 	uint64_t bytes)
 {
+	struct nvrtx_space *space;
 	uint8_t *cpu;
 	uint64_t va;
 	int unmapped;
 	int error;
 
-	/* Maps the run for the work channel: its VRAM, or its RAM's pages. */
+	/* A session with a space of its own maps nothing before it has one. */
+	space = vk_node_space(session);
+	if (space == NULL)
+		return ENODEV;
+
+	/* Maps the run for the session's channel: its VRAM, or its RAM's pages. */
 	if (backing->system != 0)
-		error = vk_node_map_system(node, backing, &va);
+		error = vk_node_map_system(node, space, backing, &va);
 	else
-		error = nvrtx_space_map_vram(node->gpu, &node->gpu->work.space, backing->bo.vram, backing->bo.size, NVRTX_SPACE_WRITE, &va);
+		error = nvrtx_space_map_vram(node->gpu, space, backing->bo.vram, backing->bo.size, NVRTX_SPACE_WRITE, &va);
 	if (error != 0)
 		return error;
 
@@ -142,7 +161,7 @@ nvrtx_vk_node_blob_attach(
 
 	/* A blob no memory takes keeps no mapping; one that stays mapped keeps its storage. */
 	if (error != 0) {
-		unmapped = nvrtx_space_unmap(node->gpu, &node->gpu->work.space, va, nvrtx_node_backing_size(backing));
+		unmapped = nvrtx_space_unmap(node->gpu, space, va, nvrtx_node_backing_size(backing));
 		if (unmapped != 0)
 			return EBUSY;
 		return error;
@@ -175,15 +194,15 @@ nvrtx_vk_memory_detach(
 	held = backing;
 
 	/* Runs that may read it keep the mapping and the reference for good when they do not end (unless their channel was freed). */
-	error = nvrtx_vk_gpu_idle(owner);
+	error = vk_node_free_idle(session);
 	quiet = vk_node_quiet(session);
 	if (error != 0 && !quiet) {
 		nvrtx_stage_mark("executor: a memory's run at %llx stays, its work did not end", (unsigned long long)va);
 		return;
 	}
 
-	/* The work channel no longer reads the run (the session's runs have ended); a run that stays mapped keeps the reference for good. */
-	error = nvrtx_space_unmap(session->node->gpu, &session->node->gpu->work.space, va, nvrtx_node_backing_size(held));
+	/* The session's channel no longer reads the run (its runs have ended); a run that stays mapped keeps the reference for good. */
+	error = vk_node_unmap(session, va, nvrtx_node_backing_size(held));
 	if (error != 0) {
 		nvrtx_stage_mark("executor: a memory's run at %llx stayed mapped (%d)", (unsigned long long)va, error);
 		return;
@@ -210,6 +229,7 @@ nvrtx_vk_memory_kind(
 {
 	struct nvrtx_session *session;
 	struct nvrtx_backing *held;
+	struct nvrtx_space *space;
 	int error;
 
 	session = owner;
@@ -221,8 +241,11 @@ nvrtx_vk_memory_kind(
 	if (offset > held->bo.size || bytes > held->bo.size - offset)
 		return EINVAL;
 
-	/* Its pages again, of the kind. */
-	error = nvrtx_space_remap_vram(session->node->gpu, &session->node->gpu->work.space, va, held->bo.vram + offset, bytes, kind);
+	/* Its pages again, of the kind, in the session's space. */
+	space = vk_node_space(session);
+	if (space == NULL)
+		return ENODEV;
+	error = nvrtx_space_remap_vram(session->node->gpu, space, va, held->bo.vram + offset, bytes, kind);
 	if (error != 0)
 		return error;
 
@@ -303,6 +326,7 @@ nvrtx_vk_memory_import(
 	struct nvrtx_session *session;
 	struct nvrtx_resource *resource;
 	struct nvrtx_backing *held;
+	struct nvrtx_space *space;
 	int error;
 
 	session = owner;
@@ -324,8 +348,11 @@ nvrtx_vk_memory_import(
 	if (held->bo.size < bytes)
 		return EINVAL;
 
-	/* Maps the run for the work channel; a map that could not be undone holds the backing for good. */
-	error = nvrtx_space_map_vram(session->node->gpu, &session->node->gpu->work.space, held->bo.vram, held->bo.size, NVRTX_SPACE_WRITE, va);
+	/* Maps the run for the session's channel; a map that could not be undone holds the backing for good. */
+	space = vk_node_space(session);
+	if (space == NULL)
+		return ENODEV;
+	error = nvrtx_space_map_vram(session->node->gpu, space, held->bo.vram, held->bo.size, NVRTX_SPACE_WRITE, va);
 	if (error == EBUSY)
 		held->refs++;
 	if (error != 0)
@@ -354,9 +381,15 @@ nvrtx_vk_gpu_alloc(
 {
 	struct nvrtx_session *session;
 	struct vk_node_run *run;
+	struct nvrtx_space *space;
 	int error;
 
 	session = owner;
+
+	/* The space the run is read in, before anything is taken for it. */
+	space = vk_node_space(session);
+	if (space == NULL)
+		return ENODEV;
 
 	/* The record. */
 	run = kern_calloc(1U, sizeof(*run));
@@ -382,8 +415,8 @@ nvrtx_vk_gpu_alloc(
 		return error;
 	}
 
-	/* And in the work channel's space; VRAM that may stay mapped there is not given back. */
-	error = nvrtx_space_map_vram(session->node->gpu, &session->node->gpu->work.space, run->bo.vram, run->bo.size, NVRTX_SPACE_WRITE, &run->va);
+	/* And in the session's space; VRAM that may stay mapped there is not given back. */
+	error = nvrtx_space_map_vram(session->node->gpu, space, run->bo.vram, run->bo.size, NVRTX_SPACE_WRITE, &run->va);
 	if (error != 0) {
 		if (error != EBUSY)
 			nvrtx_bo_free(session->node->gpu, &run->bo);
@@ -414,6 +447,7 @@ nvrtx_vk_gpu_alloc_system(
 {
 	struct nvrtx_session *session;
 	struct vk_node_run *run;
+	struct nvrtx_space *space;
 	uint64_t *pages;
 	size_t count;
 	size_t index;
@@ -421,6 +455,11 @@ nvrtx_vk_gpu_alloc_system(
 
 	session = owner;
 	count = (size_t)((bytes + NVRTX_GSP_PAGE_SIZE - 1U) / NVRTX_GSP_PAGE_SIZE);
+
+	/* The space the run is read in, before anything is taken for it. */
+	space = vk_node_space(session);
+	if (space == NULL)
+		return ENODEV;
 
 	/* The record and the list of its pages. */
 	run = kern_calloc(1U, sizeof(*run));
@@ -432,12 +471,12 @@ nvrtx_vk_gpu_alloc_system(
 		return ENOMEM;
 	}
 
-	/* The memory, page by page in the work channel's space; pages that may stay mapped there are not given back. */
+	/* The memory, page by page in the session's space; pages that may stay mapped there are not given back. */
 	error = nvrtx_buffer_alloc(session->node->gpu, count * NVRTX_GSP_PAGE_SIZE, &run->pages);
 	if (error == 0) {
 		for (index = 0U; index < count; index++)
 			pages[index] = run->pages.dma.device_address + (uint64_t)index * NVRTX_GSP_PAGE_SIZE;
-		error = nvrtx_space_map_system(session->node->gpu, &session->node->gpu->work.space, pages, count, NVRTX_SPACE_WRITE, &run->va);
+		error = nvrtx_space_map_system(session->node->gpu, space, pages, count, NVRTX_SPACE_WRITE, &run->va);
 		if (error != 0 && error != EBUSY)
 			nvrtx_buffer_free(session->node->gpu, &run->pages);
 	}
@@ -477,7 +516,7 @@ nvrtx_vk_gpu_free(
 		return;
 
 	/* Runs that may read it keep it when they do not end (unless their channel was freed). */
-	error = nvrtx_vk_gpu_idle(owner);
+	error = vk_node_free_idle(session);
 	quiet = vk_node_quiet(session);
 	if (error != 0 && !quiet) {
 		nvrtx_stage_mark("executor: an executor run at %llx stays, its work did not end", (unsigned long long)run->va);
@@ -486,9 +525,9 @@ nvrtx_vk_gpu_free(
 
 	/* Unmaps it; a run that stays mapped keeps its memory, so nothing else is mapped over it. */
 	if (run->system) {
-		error = nvrtx_space_unmap(session->node->gpu, &session->node->gpu->work.space, run->va, run->pages.dma.size);
+		error = vk_node_unmap(session, run->va, run->pages.dma.size);
 	} else {
-		error = nvrtx_space_unmap(session->node->gpu, &session->node->gpu->work.space, run->va, run->bo.size);
+		error = vk_node_unmap(session, run->va, run->bo.size);
 	}
 	if (error != 0) {
 		nvrtx_stage_mark("executor: an executor run at %llx stayed mapped (%d)", (unsigned long long)run->va, error);
@@ -825,10 +864,11 @@ nvrtx_vk_gpu_last(
 
 /*
  * Waits until the session's runs have ended (its newest one), keeping the
- * node's lock (the waits of a memory's or a run's freeing, a copy by the
- * CPU and vkQueueWaitIdle, whose callers hold what the node's lock guards
- * across them); the wait is counted.  Returns 0, or EIO when it did not end
- * in time or the session's runs are lost.
+ * node's lock where the caller holds it (a copy by the CPU, a memory's kind
+ * change and vkQueueWaitIdle, whose callers hold what the node's lock guards
+ * across them; vk_node_free_idle() lets it go for the freeing of storage
+ * when each session has a space of its own); the wait is counted.  Returns
+ * 0, or EIO when it did not end in time or the session's runs are lost.
  */
 int
 nvrtx_vk_gpu_idle(
@@ -1230,21 +1270,156 @@ vk_node_backing_drop(
 }
 
 /*
- * Maps a system backing's pages for the work channel (coherent, volatile
- * entries: the GPU snoops the CPU's cache and keeps none of its own).
- * Returns 0, ENOMEM, or the mapping's error.
+ * The address space a session's memory is mapped in: the work space, or,
+ * when each session has a space of its own, the session's (NULL before it
+ * is made and once the session's close took it).
+ */
+static struct nvrtx_space *
+vk_node_space(
+	struct nvrtx_session *session)
+{
+	struct nvrtx_space *space;
+
+	/* One space for all. */
+	if (session->node->spaces_wanted == 0)
+		return &session->node->gpu->work.space;
+
+	/* The session's own, published with its channel. */
+	space = __atomic_load_n(&session->space, __ATOMIC_ACQUIRE);
+	return space;
+}
+
+/*
+ * Waits for the session's newest run before storage of its own is unmapped
+ * (nvrtx_vk_gpu_idle()), the caller holding the node's lock.  When each
+ * session has a space of its own, the node's lock is let go while the wait
+ * lasts, as in nvrtx_vk_gpu_wait(): the run and the storage are the
+ * session's, the session's exec_lock keeps its executor meanwhile, and the
+ * caller holds nothing of the node's across it.  A failed wait then also
+ * waits for the recovery to finish with the session's channel, so that a
+ * freed channel is seen before the storage is judged.  Returns as
+ * nvrtx_vk_gpu_idle().
+ */
+static int
+vk_node_free_idle(
+	struct nvrtx_session *session)
+{
+	struct nvrtx_node *node;
+	int held;
+	int error;
+
+	node = session->node;
+
+	/* Lets the node's lock go for the wait. */
+	held = 0;
+	if (node->spaces_wanted != 0)
+		held = mutex_owned(&node->lock);
+	if (held != 0)
+		mutex_unlock(&node->lock);
+
+	/* Waits for the session's runs. */
+	error = nvrtx_vk_gpu_idle(session);
+
+	/* Runs given up while their channel is being stopped: what the stop leaves decides what may go. */
+	if (node->spaces_wanted != 0 && error == EIO)
+		vk_node_stop_wait(session);
+
+	/* Takes the node's lock back for the rest of the caller's work. */
+	if (held != 0)
+		mutex_lock(&node->lock);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the session's runs have ended. */
+	return 0;
+}
+
+/*
+ * Waits, after a wait for the session's runs failed, while the recovery is
+ * still stopping the session's channel: once it is freed the GPU no longer
+ * reaches what the runs read (vk_node_quiet()).  All of a session's waits
+ * here end by one time, set by the first.  The node's lock is not held; the
+ * reaper takes neither it nor the session's executor.
+ */
+static void
+vk_node_stop_wait(
+	struct nvrtx_session *session)
+{
+	uint64_t now;
+	bool stopping;
+
+	/* Nothing to wait for unless the recovery goes on with the channel. */
+	stopping = nvrtx_runtime_channel_stopping(session->node, session);
+	if (!stopping)
+		return;
+
+	/* The first such wait sets the end of all of them. */
+	if (session->stop_wait_end_us == 0U) {
+		now = nvrtx_now_us();
+		session->stop_wait_end_us = now + VK_NODE_STOP_WAIT_US;
+	}
+
+	/* The reaper looks at once; then the channel is looked at a slice at a time. */
+	nvrtx_runtime_reaper_wake(session->node);
+	for (;;) {
+		now = nvrtx_now_us();
+		if (now >= session->stop_wait_end_us)
+			break;
+		kern_usleep_range(VK_NODE_LATE_SLICE_US, VK_NODE_LATE_SLICE_US);
+		stopping = nvrtx_runtime_channel_stopping(session->node, session);
+		if (!stopping)
+			break;
+	}
+}
+
+/*
+ * Unmaps a run of a session's from its space.  Returns the unmap's error, or
+ * ENODEV without a space (the run then stays as it is).
+ */
+static int
+vk_node_unmap(
+	struct nvrtx_session *session,
+	uint64_t va,
+	uint64_t bytes)
+{
+	struct nvrtx_space *space;
+	int error;
+
+	/* The space the run was mapped in. */
+	space = vk_node_space(session);
+	if (space == NULL)
+		return ENODEV;
+	error = nvrtx_space_unmap(session->node->gpu, space, va, bytes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the run is no longer mapped. */
+	return 0;
+}
+
+/*
+ * Maps a system backing's pages in space for a session's channel (coherent,
+ * volatile entries: the GPU snoops the CPU's cache and keeps none of its
+ * own).  Returns 0, ENOMEM, or the mapping's error.
  */
 static int
 vk_node_map_system(
 	struct nvrtx_node *node,
+	struct nvrtx_space *space,
 	const struct nvrtx_backing *backing,
 	uint64_t *va)
 {
 	size_t count;
+	int error;
 
 	/* The run's pages (the node's pages are the GPU's) at the next free addresses. */
 	count = backing->ram.size / NVRTX_GSP_PAGE_SIZE;
-	return nvrtx_space_map_system(node->gpu, &node->gpu->work.space, backing->pages, count, NVRTX_SPACE_WRITE, va);
+	error = nvrtx_space_map_system(node->gpu, space, backing->pages, count, NVRTX_SPACE_WRITE, va);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the pages are mapped. */
+	return 0;
 }
 
 /*
@@ -1287,7 +1462,7 @@ nvrtx_node_video_available(
 {
 	bool ready;
 
-	/* The decoder's channel runs. */
+	/* The decoder takes pictures. */
 	ready = nvrtx_nvdec_ready(node->gpu);
 	if (!ready)
 		return false;
@@ -1302,8 +1477,9 @@ nvrtx_node_video_available(
 
 /*
  * Reports whether the session decodes video: the node's GPU does
- * (nvrtx_node_video_available()), and the channel its runs go to has the
- * copy object too, once it has one.
+ * (nvrtx_node_video_available()), the channel its runs go to has the copy
+ * object too, once it has one, and its own decoder channel has not ended
+ * the session's decoding.
  */
 bool
 nvrtx_vk_video_available(
@@ -1326,18 +1502,70 @@ nvrtx_vk_video_available(
 	if (channel != NULL && channel->copy_made == 0)
 		return false;
 
+	/* A session whose decoding ended decodes no more. */
+	if (session->decoder_error != 0)
+		return false;
+
 	/* Succeeded: the GPU decodes video. */
 	return true;
 }
 
 /*
- * Runs a decoder push buffer for a session and waits for it.  The node's
- * lock, which the executor holds, is let go while the decoder runs, as
- * for the waits of nvrtx_vk_gpu_wait(), so other sessions' frames go on.
- * A session whose runs are lost decodes nothing; a decoder that does not
- * finish loses the session's runs (and is taken out of use by the
- * decoder's channel).  Returns EIO for the first, ETIMEDOUT for the
- * second (the decoder may still write what the push buffer names).
+ * Gives a session with an address space of its own the decoder channel its
+ * pictures go to (once; a session in the work space uses the driver's and
+ * needs none).  The node's lock, which the executor holds, is let go while
+ * the channel is made, since the making calls the GSP; the session's
+ * executor stays its frame's (the session's exec_lock).  Returns 0, or why
+ * the session gets no decoder.
+ */
+int
+nvrtx_vk_video_open(
+	void *owner)
+{
+	struct nvrtx_session *session;
+	struct nvrtx_node *node;
+	int held;
+	int error;
+
+	/* Takes the session and its node. */
+	session = owner;
+	node = session->node;
+
+	/* The driver's channel serves the work space. */
+	if (node->spaces_wanted == 0)
+		return 0;
+
+	/* Lets go of the node's lock, if this thread holds it, while the channel is made. */
+	held = mutex_owned(&node->lock);
+	if (held != 0)
+		mutex_unlock(&node->lock);
+
+	/* The session's channel in its space. */
+	error = nvrtx_runtime_decoder_open(node, session);
+
+	/* Takes the node's lock back if it was let go. */
+	if (held != 0)
+		mutex_lock(&node->lock);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the session has a decoder channel. */
+	return 0;
+}
+
+/*
+ * Runs a decoder push buffer for a session and waits for it, on the
+ * session's decoder channel when it has an address space of its own, else
+ * on the driver's.  The node's lock, which the executor holds, is let go
+ * while the decoder runs, as for the waits of nvrtx_vk_gpu_wait(), so other
+ * sessions' frames go on.  A session whose runs are lost decodes nothing.
+ * A picture that does not finish on the driver's channel loses the
+ * session's runs (the channel is taken out of use); on a session's own
+ * channel, only the session's decoding ends once the channel is closed, and
+ * its runs are lost like the driver's when it stays.  Returns EIO for a
+ * session that decodes nothing more, ETIMEDOUT when the decoder may still
+ * write what the push buffer names, and ENODEV for a session without a
+ * decoder channel.
  */
 int
 nvrtx_vk_video_decode(
@@ -1347,7 +1575,11 @@ nvrtx_vk_video_decode(
 {
 	struct nvrtx_session *session;
 	struct nvrtx_node *node;
+	struct nvrtx_nvdec_channel *decoder;
+	unsigned long enabled;
+	bool may_stop;
 	bool lost;
+	int closed;
 	int held;
 	int error;
 
@@ -1355,10 +1587,27 @@ nvrtx_vk_video_decode(
 	session = owner;
 	node = session->node;
 
+	/* A session with a space of its own decodes only on its own channel, which reads that space. */
+	decoder = NULL;
+	if (node->spaces_wanted != 0) {
+		decoder = session->decoder;
+		if (decoder == NULL || session->decoder_error != 0)
+			return ENODEV;
+	}
+
 	/* A session whose runs are lost (or whose channel the recovery lost) puts nothing more on the GPU. */
 	lost = vk_node_lost(session);
 	if (lost)
 		return EIO;
+
+	/* After the stop for the reboot the GSP is asked to stop no channel. */
+	enabled = spin_lock_irqsave(&node->queue_lock);
+
+	may_stop = true;
+	if (node->reaper_stop != 0)
+		may_stop = false;
+
+	spin_unlock_irqrestore(&node->queue_lock, enabled);
 
 	/* Lets go of the node's lock, if this thread holds it, while the decoder runs. */
 	held = mutex_owned(&node->lock);
@@ -1366,7 +1615,17 @@ nvrtx_vk_video_decode(
 		mutex_unlock(&node->lock);
 
 	/* The decoder runs the push buffer and is waited for. */
-	error = nvrtx_nvdec_run(node->gpu, va, bytes, NVRTX_NODE_DECODE_US);
+	if (decoder == NULL)
+		error = nvrtx_nvdec_run(node->gpu, va, bytes, NVRTX_NODE_DECODE_US);
+	else
+		error = nvrtx_nvdec_channel_run(node->gpu, decoder, va, bytes, NVRTX_NODE_DECODE_US, may_stop);
+
+	/* A session's channel that did not finish, or takes no more pictures, is closed; then nothing reaches the picture. */
+	if (decoder != NULL && (error == ETIMEDOUT || error == ENODEV)) {
+		closed = nvrtx_runtime_decoder_lost(node, session);
+		if (closed == 0)
+			error = EIO;
+	}
 
 	/* Takes the node's lock back if it was let go. */
 	if (held != 0)

@@ -56,7 +56,7 @@ static unsigned index_features(const struct css_sheet *sheet);
 static int index_has_build(struct css_sheet *sheet);
 static int index_has_selector(struct css_sheet *sheet, struct wb_vector *list, const struct css_selector *selector, int special, const struct css_compound *outer, unsigned *features);
 static int index_has_make(struct css_sheet *sheet, struct wb_vector *list, const struct css_compound *anchor, const struct css_compound *outer, const struct css_simple *has, int alone, unsigned *features);
-static int index_has_arguments(const struct css_selector *selector, unsigned *flags, struct wb_vector *names);
+static int index_has_arguments(const struct css_selector *selector, int in_pseudo, unsigned *flags, struct wb_vector *names);
 static int index_has_name(struct wb_vector *names, int kind, struct vm_string *name);
 static void index_positions_build(struct css_sheet *sheet);
 static int index_pseudo_reads_state(int pseudo);
@@ -880,7 +880,7 @@ index_has_make(
 			all_child = 0;
 		else if (selector->count > depth)
 			depth = (unsigned)selector->count;
-		error = index_has_arguments(selector, &flags, &found);
+		error = index_has_arguments(selector, 0, &flags, &found);
 		if (error != 0) {
 			wb_vector_release(&found);
 			return error;
@@ -932,10 +932,11 @@ index_has_make(
 	return 0;
 }
 
-/* Adds to the flags and names what one relative selector of a :has() (or a selector in one) looks at. */
+/* Adds to the flags and names what one relative selector of a :has() (or a selector in one, with in_pseudo nonzero) looks at. */
 static int
 index_has_arguments(
 	const struct css_selector *selector,
+	int in_pseudo,
 	unsigned *flags,
 	struct wb_vector *names)
 {
@@ -946,6 +947,19 @@ index_has_arguments(
 	size_t argument;
 	int named;
 	int error;
+
+	/*
+	 * A complex selector inside :is(), :where(), :not() or :nth-child(of) within :has() can match ancestors
+	 * or earlier siblings of the :has() anchor itself, requiring downward (and forward-sibling) invalidation.
+	 */
+	if (in_pseudo && selector->count > 1U) {
+		*flags |= CSS_HAS_OUTER;
+		for (index = 1U; index < selector->count; index++) {
+			if (selector->compounds[index].combinator == CSS_COMBINATOR_NEXT ||
+			    selector->compounds[index].combinator == CSS_COMBINATOR_SUBSEQUENT)
+				*flags |= CSS_HAS_OUTER_SIBLING;
+		}
+	}
 
 	/* Walks the compounds of the relative selector. */
 	for (index = 0; index < selector->count; index++) {
@@ -989,7 +1003,7 @@ index_has_arguments(
 				case CSS_PSEUDO_IS:
 					/* The selectors in it name what it looks at. */
 					for (argument = 0; argument < simple->argument_count && error == 0; argument++)
-						error = index_has_arguments(&simple->arguments[argument], flags, names);
+						error = index_has_arguments(&simple->arguments[argument], 1, flags, names);
 					break;
 				case CSS_PSEUDO_FIRST_CHILD:
 				case CSS_PSEUDO_LAST_CHILD:
@@ -1008,7 +1022,7 @@ index_has_arguments(
 					if (simple->argument_count != 0)
 						*flags |= CSS_HAS_COUNTED;
 					for (argument = 0; argument < simple->argument_count && error == 0; argument++)
-						error = index_has_arguments(&simple->arguments[argument], flags, names);
+						error = index_has_arguments(&simple->arguments[argument], 1, flags, names);
 					break;
 				case CSS_PSEUDO_EMPTY:
 					*flags |= CSS_HAS_TEXT | CSS_HAS_STRUCT;

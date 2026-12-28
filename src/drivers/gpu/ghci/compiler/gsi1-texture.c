@@ -22,7 +22,8 @@
  * descriptor in set 0 and the sampler slot its sampler's in set 1.  A
  * uniform texel buffer is a 2D image 256 texels wide in its texture slot;
  * a fetch past its element count, which its resource table entry gives,
- * reads zero.
+ * reads zero.  A fetch (texf) of a fragment program is texf.x where the
+ * GPU has it, so that the helper and killed lanes get the texel too.
  */
 
 #include "gsi1-private.h"
@@ -110,6 +111,7 @@ gsi1_texture_lower(
 	uint32_t rs2;
 	uint32_t funct3;
 	uint32_t funct7;
+	uint32_t load_sub;
 	int error;
 
 	/* The image's slot, or the uniform of a storage image a size query reads. */
@@ -176,12 +178,20 @@ gsi1_texture_lower(
 
 	/* A fetch: texf, rs2 the level or a multisampled image's sample. */
 	if (sample.fetch != 0) {
+		/* texf.x where the helper lanes must fetch too: a coordinate outside does not fault. */
+		load_sub = gsi1_helper_load_sub(lowering);
+		if (load_sub == GSI1_LD_X)
+			funct7 |= GSI1_TEX_F7_FETCH_X;
+
+		/* The level or the sample in rs2, zero without one. */
 		rs2 = GSI1_ZERO;
 		if (sample.level != GSI1_NO_VALUE) {
 			error = gsi1_source(lowering, sample.level, &rs2);
 			if (error != 0)
 				return error;
 		}
+
+		/* The fetch. */
 		emit_texture(lowering, GSI1_F3_TEXF, funct7, &sample, dst, block, rs2);
 		return 0;
 	}
@@ -865,6 +875,8 @@ lower_buffer_fetch(
 	uint32_t clamped;
 	uint32_t channel;
 	uint32_t mark;
+	uint32_t load_sub;
+	uint32_t funct7;
 	int error;
 
 	/* The element's index. */
@@ -907,7 +919,13 @@ lower_buffer_fetch(
 	sample->offset[0] = 0;
 	sample->offset[1] = 0;
 	sample->offset[2] = 0;
-	emit_texture(lowering, GSI1_F3_TEXF, 0U, sample, dst, block, GSI1_ZERO);
+
+	/* texf.x where the helper lanes must fetch too: the clamped index is inside the view. */
+	funct7 = 0U;
+	load_sub = gsi1_helper_load_sub(lowering);
+	if (load_sub == GSI1_LD_X)
+		funct7 |= GSI1_TEX_F7_FETCH_X;
+	emit_texture(lowering, GSI1_F3_TEXF, funct7, sample, dst, block, GSI1_ZERO);
 
 	/* Whether the element is inside the buffer: i < count, unsigned. */
 	error = gsi1_scratch(lowering, &inside);

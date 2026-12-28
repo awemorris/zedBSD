@@ -14,7 +14,8 @@
  * knows how verbs and adjectives end; ja-segment.c splits a reading into
  * segments and lists each one's candidates; ja-model.c reads the table of
  * words and of what it costs for one to follow another; ja-lattice.c splits
- * and lists candidates through that table; ja-engine.c holds what is being
+ * and lists candidates through that table; ja-convert.c joins the table and
+ * the dictionaries for the engine; ja-engine.c holds what is being
  * composed and the operations on it, ja-edit.c those on one character or
  * segment and the forms, and ja-undo.c keeps the commits that can be taken
  * back; ja-keys.c binds keys to those operations.  Only ja-keys.c knows
@@ -50,14 +51,18 @@
  */
 #define JA_SEGMENT_TEXT_MAX	(JA_UNITS_MAX * 4U + 1U)
 
-/* How many commits can be taken back. */
+/* How many commits can be taken back, and room for left-word surfaces across one commit. */
 #define JA_UNDO_MAX		8U
+#define JA_UNDO_LEFT_MAX	(IME_TEXT_MAX + IME_CANDIDATE_MAX + JA_UNITS_MAX)
 
 /*
  * The numbers every table of words gives the same meaning: the word that
- * stands for one the table does not have, and that word's class.
+ * stands for one the table does not have, the fixed words for a number and
+ * a symbol, and the unknown word's class.
  */
 #define JA_MODEL_WORD_UNKNOWN	1U
+#define JA_MODEL_WORD_NUMBER	2U
+#define JA_MODEL_WORD_SYMBOL	3U
 #define JA_MODEL_CLASS_UNKNOWN	1U
 
 /* The class of the common noun, which is the first of every table's noun classes. */
@@ -210,7 +215,10 @@ struct ja_user_change {
  *
  * The entries are kept in a table hashed by reading.  The learned
  * choices are written back to the file, which is replaced as a whole,
- * when the engine is told to save and when it closes.
+ * when the engine is told to save and when it closes.  When reading the
+ * existing file failed for a reason other than its absence, load_error
+ * holds that errno and save_refused stays true so that saving never
+ * overwrites the unread file.
  */
 struct ja_user {
 	char path[1024];
@@ -219,17 +227,19 @@ struct ja_user {
 	size_t entry_count;
 	uint64_t stamp;
 	size_t malformed_count;
+	int load_error;
+	bool save_refused;
 };
 
 /* The most predictions offered for a reading (one page of the candidate window), and the longest reading kept with one. */
 #define JA_PREDICT_MAX		9U
 
-/* The most words offered to the on-screen keyboard for a reading (its candidates' tab, ws166-p002). */
+/* The most words offered to the on-screen keyboard for a reading (its candidates' tab). */
 #define JA_PREDICT_KEYBOARD_MAX	12U
 #define JA_PREDICT_READING_MAX	(JA_HEADWORD_MAX * 4U + 1U)
 
 /*
- * One prediction (ws166-p002): a word whose reading starts with what is
+ * One prediction: a word whose reading starts with what is
  * typed, and that reading (so that the choice can be learned).
  */
 struct ja_prediction {
@@ -240,7 +250,7 @@ struct ja_prediction {
 /*
  * A dictionary's headwords without okurigana, in the byte order of their
  * readings, for finding every reading that starts with a prefix by a binary
- * search (ws166-p002).  The entries are the dictionary's own and live as
+ * search.  The entries are the dictionary's own and live as
  * long as it does.
  */
 struct ja_predict_index {
@@ -278,6 +288,9 @@ struct ja_candidate_words {
 
 	/* Whether that part has a word of the table or of the user's own, not only words the table does not know. */
 	bool content_known;
+
+	/* Whether a word in that part matches the newest user choice for its left context or a user-only word. */
+	bool user_choice;
 };
 
 /*
@@ -301,6 +314,19 @@ struct ja_segment {
 	unsigned int form_count;
 	/* What it shows was left by taking a character, not chosen: it is not learned until chosen again. */
 	bool unchosen;
+	/* Whether the user changed this segment's candidate, form, or boundary since it was made. */
+	bool chosen;
+};
+
+/*
+ * How a span of a split was made: from the dictionaries alone, from the
+ * table of words, or from everyday words of the dictionaries kept ahead of
+ * the table.
+ */
+enum ja_span_source {
+	JA_SPAN_DICTIONARY,
+	JA_SPAN_TABLE,
+	JA_SPAN_EVERYDAY
 };
 
 /*
@@ -312,6 +338,9 @@ struct ja_span {
 	size_t end;
 	uint32_t first_lexeme;
 	uint32_t last_lexeme;
+	uint8_t source;
+	bool everyday;
+	bool user_choice;
 };
 
 /*
@@ -324,8 +353,24 @@ struct ja_left {
 	const char *surface;
 };
 
+/*
+ * The word left of the first segment, kept after a part of the composition
+ * was committed and cleared when the composition ends.
+ */
+struct ja_core_left {
+	bool present;
+	uint32_t lexeme;
+	char surface[IME_CANDIDATE_MAX];
+};
+
 /* The lattice of one table of words and its working memory; only ja-lattice.c sees inside. */
 struct ja_lattice;
+
+/* The conversion state over a table of words and its working memory; only ja-convert.c sees inside. */
+struct ja_convert;
+
+/* The thread handle that touches the table's pages away from the keys. */
+struct kl_thread;
 
 /*
  * How a word of the table is written: a string of the table, the reading
@@ -406,7 +451,9 @@ struct ja_model {
 /*
  * One segment of a commit that can be taken back: its characters among the
  * record's, what it showed (in the record's shown text, NUL terminated),
- * how it was shown, and what committing it taught.
+ * how it was shown, whether the user explicitly chose it, and what
+ * committing it taught (one key in user, or reading and optional left key
+ * in chosen_words).
  */
 struct ja_undo_segment {
 	size_t start;
@@ -417,7 +464,14 @@ struct ja_undo_segment {
 	unsigned int form_count;
 	bool reading;
 	bool unchosen;
+	bool chosen;
+	bool learned_chosen;
+	uint8_t content_bytes;
+	uint8_t content_units;
+	uint16_t left_at;
+	uint16_t left_length;
 	struct ja_user_change change;
+	struct ja_user_change left_change;
 };
 
 /*
@@ -428,7 +482,8 @@ struct ja_undo_segment {
  * the commit left of that segment at the front of the composition, which
  * must still be there unchanged for the commit to be taken back.  A
  * composition committed without a conversion has no segments.  given is the
- * text the application was given.
+ * text the application was given.  left is the word before the first
+ * segment before the commit.
  */
 struct ja_undo_record {
 	struct ja_unit units[JA_UNITS_MAX];
@@ -436,11 +491,14 @@ struct ja_undo_record {
 	struct ja_undo_segment segments[JA_UNITS_MAX];
 	char shown[IME_TEXT_MAX];
 	char given[IME_TEXT_MAX];
+	char left_texts[JA_UNDO_LEFT_MAX];
 	size_t unit_count;
 	size_t rest_count;
 	size_t segment_count;
 	size_t shown_length;
 	size_t given_length;
+	size_t left_texts_length;
+	struct ja_core_left left;
 };
 
 /*
@@ -459,8 +517,10 @@ struct ja_undo {
  *
  * It lives for the input method's lifetime.  An empty composition with
  * nothing pending is the resting state between inputs.  user_unsaved
- * says the user dictionary's file is behind its table: set when a commit
- * learns a choice, cleared when ja_core_save hands the text to the writer.
+ * says the active learning dictionary's file (chosen_words when a table of
+ * words is open, else user) is behind its table: set when a choice is
+ * learned or taken back, cleared when ja_core_save hands the text to the
+ * writer.
  */
 struct ja_core {
 	struct ja_unit units[JA_UNITS_MAX];
@@ -479,11 +539,22 @@ struct ja_core {
 	struct ja_dict supplement;
 	bool has_supplement;
 	struct ja_user user;
+	struct ja_user chosen_words;
 	struct ja_lexicon lexicon;
+	struct ja_model model;
+	struct ja_convert *convert;
+	struct kl_thread *touch_thread;
+	struct ja_core_left left;
 	struct ja_predict_index indexes[2];
 	size_t index_count;
 	bool indexed;
+	/*
+	 * Whether what is composed may be learned, and whether the field's text
+	 * may.  They differ while characters typed in a secret field are still
+	 * composed after the field stopped being secret.
+	 */
 	bool learning;
+	bool field_learning;
 	bool user_unsaved;
 	/* The commits that can be taken back, and whether a character was typed since the last commit or undo. */
 	struct ja_undo undo;
@@ -505,6 +576,8 @@ struct ja_core {
 	int system_error;
 	int supplement_error;
 	int user_error;
+	int chosen_error;
+	int model_error;
 };
 
 /* ja-kana.c */
@@ -582,13 +655,31 @@ bool ja_model_follower(const struct ja_model *model, uint32_t index, uint32_t *r
 /* ja-lattice.c: the table stays open while the lattice is used; spans has room for one span per character of the range; limit is 1 to 12 candidates. */
 int ja_lattice_create(struct ja_lattice **lattice, const struct ja_model *model);
 void ja_lattice_free(struct ja_lattice *lattice);
+void ja_lattice_clear(struct ja_lattice *lattice);
 bool ja_lattice_split(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, const struct ja_user *chosen, struct ja_span *spans, size_t *count);
 void ja_lattice_candidates(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, uint32_t right, const struct ja_user *chosen, size_t limit, struct ja_segment *segment);
 void ja_lattice_describe(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, size_t index);
+bool ja_lattice_is_mark(uint32_t code);
+bool ja_lattice_is_digit(uint32_t code);
+
+/* ja-convert.c */
+int ja_convert_open(struct ja_convert **convert, const struct ja_model *model);
+void ja_convert_free(struct ja_convert *convert);
+void ja_convert_clear_scratch(struct ja_convert *convert);
+size_t ja_convert_split(struct ja_core *core, const struct ja_text *text, size_t start, const struct ja_left *left, struct ja_span *spans, size_t max);
+size_t ja_convert_choose_spans(const struct ja_text *text, size_t start, const struct ja_left *left, const struct ja_span *dict_spans, size_t dict_count, const struct ja_span *table_spans, size_t table_count, struct ja_span *spans, size_t max);
+void ja_convert_candidates(struct ja_core *core, const struct ja_text *text, enum ja_span_source source, const struct ja_left *left, uint32_t right, size_t limit, struct ja_segment *segment);
+enum ja_span_source ja_convert_span_source(struct ja_core *core, const struct ja_text *text, size_t start, size_t end);
+bool ja_convert_add_candidate(struct ja_core *core, const struct ja_text *text, struct ja_segment *segment, const char *candidate, size_t length);
+void ja_convert_left(const struct ja_core *core, size_t index, struct ja_left *left, char *buffer);
+void ja_convert_segment_left(const struct ja_text *text, const struct ja_segment *segment, struct ja_left *left, char *buffer);
+uint32_t ja_convert_text_lexeme(const char *text, size_t length);
+bool ja_convert_range_all_marks(const struct ja_text *text, size_t start, size_t end);
 
 /* ja-engine.c */
 int ja_core_open(struct ja_core *core, const struct ja_config *config);
 void ja_core_close(struct ja_core *core);
+void ja_core_touch_model(struct ja_core *core);
 bool ja_core_composing(const struct ja_core *core);
 bool ja_core_type(struct ja_core *core, char letter);
 bool ja_core_type_literal(struct ja_core *core, char letter);
@@ -621,6 +712,7 @@ size_t ja_engine_segment_text(const struct ja_core *core, const struct ja_segmen
 void ja_engine_flush_romaji(struct ja_core *core);
 void ja_engine_remove_unit(struct ja_core *core, size_t at);
 void ja_engine_fill_segment(struct ja_core *core, const struct ja_text *text, size_t index, size_t start, size_t end);
+void ja_engine_set_left(struct ja_core *core, uint32_t lexeme, const char *surface, size_t length);
 uint32_t ja_engine_half_mark(uint32_t code);
 
 /* ja-undo.c: each commit is recorded between ja_undo_begin and ja_undo_end. */
@@ -647,6 +739,6 @@ void ja_keys_handle(struct ja_core *core, const struct ime_key *key, struct ime_
 int ja_predict_index(const struct ja_dict *dict, struct ja_predict_index *index);
 void ja_predict_index_free(struct ja_predict_index *index);
 size_t ja_predict(const struct ja_user *user, const struct ja_predict_index *const *indexes, size_t index_count, const char *reading, size_t length, struct ja_prediction *out, size_t max);
-size_t ja_predict_keyboard(const struct ja_user *user, const struct ja_predict_index *const *indexes, size_t index_count, const char *reading, size_t length, struct ja_prediction *out, size_t max);
+size_t ja_predict_keyboard(const struct ja_user *chosen, const struct ja_user *user, const struct ja_predict_index *const *indexes, size_t index_count, const char *reading, size_t length, struct ja_prediction *out, size_t max);
 
 #endif

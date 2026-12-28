@@ -23,8 +23,10 @@
  * stored right after each place where it was defined (sw.x, which every
  * lane in EXEC makes, helper and killed lanes too), under the EXEC that
  * defined it, so the memory holds what the register held for every lane;
- * every later read loads it into a scratch register for its instruction,
- * and every later definition (a loop variable's MOVE) stores it again.
+ * every later read loads it into a scratch register for its instruction
+ * (lw.x where the GPU has it, so that the helper and killed lanes get
+ * their values back), and every later definition (a loop variable's MOVE)
+ * stores it again.
  *
  * Two values share a scratch word when the first one's life, from its
  * first definition to its last read or write, ends before the second's
@@ -323,7 +325,7 @@ gsi1_spill_is_spilled(
 
 /*
  * Reads a spilled value into a scratch register of the instruction being
- * lowered: lw from its word of the lane's part.
+ * lowered: lw, or lw.x, from its word of the lane's part.
  */
 int
 gsi1_spill_reload(
@@ -332,6 +334,7 @@ gsi1_spill_reload(
 	uint32_t *operand)
 {
 	uint32_t reg;
+	uint32_t sub;
 	int32_t offset;
 	int error;
 
@@ -340,9 +343,18 @@ gsi1_spill_reload(
 	if (error != 0)
 		return error;
 
+	/*
+	 * lw.x where the GPU has it, in every stage: sw.x stored the value of
+	 * every lane in EXEC, and a plain lw would give a helper or killed lane
+	 * 0 in its place.
+	 */
+	sub = GSI1_LD_PLAIN;
+	if (lowering->options.load_exec != 0U)
+		sub = GSI1_LD_X;
+
 	/* lw reg, 128 s(base). */
 	offset = (int32_t)((lowering->spill.slot[value] - 1U) * GSI1_SPILL_SLOT_BYTES);
-	gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, reg, lowering->spill.base, offset, 0U));
+	gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, reg, lowering->spill.base, offset, sub));
 
 	/* Succeeded: the value is in the scratch register. */
 	*operand = reg;

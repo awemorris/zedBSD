@@ -161,10 +161,12 @@
 #define GHCI_VK_COLOR_ATTACHMENTS	8U
 
 /*
- * The constant-bank words a draw or a dispatch loads: push constants in
- * c0-c23 and c32-c39, and from c40 a word for each dynamic offset, which
- * stays zero (the offset is in the buffer's descriptor).  c24-c31 hold the
- * hardware's mirror of the tables and are never loaded.
+ * The constant-bank words of a draw's or a dispatch's push constants and
+ * dynamic offsets: push constants in c0-c23 and c32-c39, and from c40 a
+ * word for each dynamic offset, which stays zero (the offset is in the
+ * buffer's descriptor).  c24-c31 are the words of the buffer tables'
+ * addresses (GSI1_ABI_BANK_SET()): they are zero here, and the executor
+ * loads the resource table's and the driver table's (c28-c31) itself.
  */
 #define GHCI_VK_BANK_WORDS		(40U + GHCI_GSI1_DYNAMIC_OFFSETS)
 
@@ -967,7 +969,8 @@ struct ghci_vk_pipeline {
  * The hardware tables and constant-bank words of one draw or dispatch
  * (compiler/gsi1-abi.h): set 0's texture descriptors and set 1's
  * sampler descriptors by slot, set 2's resource table, and bank words
- * c0 to c(bank_count - 1) (c24-c31 are zero and never loaded).
+ * c0 to c(bank_count - 1) (c24-c31 are zero here; the executor loads the
+ * addresses of the resource and the driver tables at c28-c31).
  */
 struct ghci_vk_tables {
 	uint8_t textures[GHCI_GSI1_TEXTURE_SLOTS * GHCI_TEXTURE_DESC_BYTES];
@@ -1249,6 +1252,7 @@ void ghci_vk_layout_release(struct ghci_vk_session *session, struct ghci_vk_obje
 void ghci_vk_set_layout_hold(struct ghci_vk_set_layout *layout);
 void ghci_vk_set_layout_unhold(struct ghci_vk_set_layout *layout);
 int ghci_vk_layout_tables(struct ghci_vk_session *session, const struct ghci_vk_device *device, const struct ghci_vk_pipeline *pipeline, const uint64_t *sets, const uint32_t *dynamic_offsets, uint32_t dynamic_count, const uint8_t *push, uint32_t push_bytes, struct ghci_vk_tables *tables);
+void ghci_vk_layout_bank(const uint8_t *push, uint32_t push_bytes, uint32_t dynamic_count, struct ghci_vk_tables *tables);
 
 /* vk-pass.c: render passes and framebuffers. */
 int ghci_vk_pass_route(struct ghci_vk_session *session, uint32_t opcode, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply, int *handled);

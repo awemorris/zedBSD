@@ -682,6 +682,7 @@ bind_frames_release(
 	window->document->view = NULL;
 	window->document->removed = NULL;
 	window->document->attribute_changed = NULL;
+	window->document->style_admitted = NULL;
 	window->document->slot_changed = NULL;
 	window->document->select_chosen = NULL;
 	dom_document_hooks_follow(window->document);

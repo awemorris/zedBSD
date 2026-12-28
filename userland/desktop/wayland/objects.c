@@ -24,6 +24,7 @@
 #include "edit.h"
 #include "tablet.h"
 #include "ime.h"
+#include "input-mode.h"
 #include "touch.h"
 #include "key-ask-rules.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
@@ -544,6 +545,10 @@ kwl_object_destroy(
 	    object->kind == KWL_SURFACE ||
 	    object->kind == KWL_TITLEBAR)
 		kwl_data_object_gone(object);
+
+	/* A mode object goes, or the mode objects of a text input that goes name it no more (input-mode.c). */
+	if (object->kind == KWL_INPUT_MODE || object->kind == KWL_TEXT_INPUT)
+		kwl_input_mode_object_gone(object);
 
 	/* The text input and input method objects stop being named (text-input.c, input-method.c). */
 	if (object->kind >= KWL_TEXT_INPUT_MANAGER && object->kind <= KWL_IME_STATUS)

@@ -193,7 +193,8 @@ html_encoding_determine_text(
 
 /*
  * Determines the encoding of an XML document: its byte order mark, then the Content-Type's charset, then the encoding
- * its XML declaration names, then a guess from the bytes (a meta element says nothing in XML).
+ * its XML declaration names, and UTF-8 when none of them does (a meta element says nothing in XML, and no other encoding
+ * is guessed).
  */
 int
 html_encoding_determine_xml(
@@ -220,8 +221,8 @@ html_encoding_determine_xml(
 	if (encoding != WB_ENCODING_NONE)
 		return encoding;
 
-	/* Succeeded: the encoding the bytes themselves suggest. */
-	return detect_guess(bytes, length);
+	/* Succeeded: XML that names no encoding is UTF-8. */
+	return WB_ENCODING_UTF_8;
 }
 
 /* Guesses the encoding of bytes that declare none. */

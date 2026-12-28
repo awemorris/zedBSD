@@ -121,6 +121,19 @@ struct prelude_open_features {
 /* The arguments of the editing hook's note of a text control's edit. */
 #define PRELUDE_EDITING_NOTE_ARGUMENTS	11U
 
+/* Maps motion pseudo-element enum values to and from their CSS selector strings. */
+struct prelude_pseudo_entry {
+	int pseudo;
+	const char *name;
+};
+
+/* Supported motion pseudo-element selector table shared by enumeration and endpoint lookup. */
+static const struct prelude_pseudo_entry prelude_pseudo_entries[] = {
+	{ CSS_PSEUDO_ELEMENT_BEFORE, "::before" },
+	{ CSS_PSEUDO_ELEMENT_AFTER, "::after" },
+	{ CSS_PSEUDO_ELEMENT_BACKDROP, "::backdrop" }
+};
+
 static int prelude_compile(struct bind_window *window, const struct prelude_piece *pieces, size_t count, vm_value *function);
 static long prelude_feature_number(const char *value, size_t length);
 static int prelude_feature_on(const char *value, size_t length);
@@ -288,11 +301,18 @@ static int prelude_view_transition_time(struct vm_realm *realm, vm_value this_va
 static int prelude_view_transition_names(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_register_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_property_rule(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_resolve_property_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
 static int prelude_script_animation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animations(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_css_animation_sync(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_control(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_css_transition_endpoints(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static const char *prelude_pseudo_name(int pseudo);
+static int prelude_pseudo_from_string(const struct vm_string *string);
 static int prelude_sheet_mark(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_sheet_adopted_count(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fonts_declare(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fonts_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fonts_drop(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -5244,7 +5264,7 @@ prelude_take_navigation(
 	return 0;
 }
 
-/* setStorageHook(function): the function that fires a storage event at this window; it is called as a task with whether the area is the local one, the key, the old and the new value and the URL of the document that made the change. */
+/* setStorageHook(function): the function that fires a storage event at this window; it is called as a task with whether the area is the local one (null: a message for the broadcast channels of the name the key is, the old value), the key, the old and the new value and the URL of the document that made the change. */
 static int
 prelude_set_storage_hook(
 	struct vm_realm *realm,
@@ -6771,6 +6791,9 @@ bind_undo_note(
 	if (window == NULL || window->detached || window->editing_hook == NULL)
 		return 0;
 
+	/* This edit is newer than any of an editing host. */
+	window->host_edit_newest = 0;
+
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
 	for (slot = 0; slot < PRELUDE_EDITING_NOTE_ARGUMENTS; slot++)
@@ -6808,6 +6831,33 @@ bind_undo_note(
 
 	/* Succeeded: the history holds the edit. */
 	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/*
+ * Says that an editing host of the window was edited, which the history does
+ * not record.
+ */
+void
+bind_undo_host_edit(
+	struct bind_window *window)
+{
+	/* A window that is gone keeps no history to stand against. */
+	if (window == NULL)
+		return;
+	window->host_edit_newest = 1;
+}
+
+/*
+ * Tells whether the newest edit of a window was in an editing host.
+ */
+int
+bind_undo_host_newest(
+	const struct bind_window *window)
+{
+	/* None without a window. */
+	if (window == NULL)
+		return 0;
+	return window->host_edit_newest;
 }
 
 /*
@@ -8309,6 +8359,7 @@ bind_window_fullscreen_left(
 /*
  * Tells the prelude about the animations of the elements after a layout: op 0 starts a round, 1 names an element that has an
  * animation (its name, and its delay, duration and iteration count in milliseconds and times), 2 ends the round (the elements not named stop),
+ * 6 starts the animations the round named anew (after the layout's transitions, whose events come first),
  * 3 says that a transition runs (the prelude asks for frames, and notes the elements' changes at each of them, until none does), 5 that
  * only animations that turn run (the prelude asks for a frame at each of their steps, as animationTick says), and 4 names
  * an element as 1 does after it went out of the document and came back (an animation it ran is cancelled, and it starts anew).  8 added
@@ -8857,13 +8908,35 @@ static const char *
 prelude_pseudo_name(
 	int pseudo)
 {
-	if (pseudo == CSS_PSEUDO_ELEMENT_BEFORE)
-		return "::before";
-	if (pseudo == CSS_PSEUDO_ELEMENT_AFTER)
-		return "::after";
-	if (pseudo == CSS_PSEUDO_ELEMENT_BACKDROP)
-		return "::backdrop";
+	size_t index;
+
+	/* Looks up the selector string in the shared motion pseudo-element table. */
+	for (index = 0; index < sizeof(prelude_pseudo_entries) / sizeof(prelude_pseudo_entries[0]); index++) {
+		if (prelude_pseudo_entries[index].pseudo == pseudo)
+			return prelude_pseudo_entries[index].name;
+	}
+
+	/* No motion pseudo-element selector corresponds to this value. */
 	return NULL;
+}
+
+/* Converts a pseudo-element CSS selector string to its enum value, or CSS_PSEUDO_ELEMENT_NONE. */
+static int
+prelude_pseudo_from_string(
+	const struct vm_string *string)
+{
+	size_t index;
+	int matched;
+
+	/* Matches string against the shared motion pseudo-element table. */
+	for (index = 0; index < sizeof(prelude_pseudo_entries) / sizeof(prelude_pseudo_entries[0]); index++) {
+		matched = vm_string_equal_ascii(string, prelude_pseudo_entries[index].name);
+		if (matched)
+			return prelude_pseudo_entries[index].pseudo;
+	}
+
+	/* Unrecognized selector maps to the element itself. */
+	return CSS_PSEUDO_ELEMENT_NONE;
 }
 
 /*
@@ -9125,6 +9198,364 @@ prelude_css_animation_control(
 }
 
 /*
+ * cssAnimationSync(root, serial, lastRevision, lastTime):
+ * When serial is 0, returns [revision, motionTime] when clean or null when dirty.
+ * When serial is non-zero, returns true when style and motion state are unchanged since
+ * (lastRevision, lastTime), [revision, motionTime, 0] when gone, or
+ * [revision, motionTime, 1, currentTimeMs, startTimeMs, playState, pending, delayMs, durationMs, index].
+ */
+static int
+prelude_css_animation_sync(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *root;
+	struct css_motion_listed item;
+	vm_value parts[10];
+	uint32_t serial;
+	uint32_t revision;
+	double motion_time;
+	int play_state;
+	int synced;
+	int status;
+	size_t part_index;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Defaults to null when no host sync hook is available. */
+	*result = VM_VALUE_NULL;
+	if (count < 2U)
+		return 0;
+
+	/* Initializes and pins the output slots before allocating any array. */
+	for (part_index = 0U; part_index < 10U; part_index++)
+		parts[part_index] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, parts, 10U);
+
+	/* Parses serial and optional previous sync stamp arguments. */
+	status = vm_to_uint32(realm, args[1], &serial);
+	if (status != 0)
+		return status;
+	revision = 0U;
+	motion_time = 0.0;
+	if (count >= 4U) {
+		status = vm_to_uint32(realm, args[2], &revision);
+		if (status != 0)
+			return status;
+		status = vm_to_number(realm, args[3], &motion_time);
+		if (status != 0)
+			return status;
+	}
+
+	/* Resolves the owning window from root or the caller's realm. */
+	root = bind_node_of(args[0]);
+	window = bind_window_of(realm);
+	if (root != NULL &&
+	    root->document != NULL &&
+	    root->document->view != NULL)
+		window = root->document->view;
+	if (window == NULL ||
+	    window->host.css_animation_sync == NULL ||
+	    window->detached)
+		return 0;
+
+	/* Queries the host for either the current clean stamp or one serial's updated state. */
+	memset(&item, 0, sizeof(item));
+	synced = window->host.css_animation_sync(window->host.context,
+						 root,
+						 serial,
+						 &revision,
+						 &motion_time,
+						 serial != 0U ? &item : NULL);
+	if (serial == 0U) {
+		if (revision == 0U)
+			return 0;
+		parts[0] = vm_value_number((double)revision);
+		parts[1] = vm_value_number(motion_time);
+		status = js_builtin_array(realm, parts, 2U, result);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: returned current clean stamp. */
+		return 0;
+	}
+
+	/* Fast path: style and motion state are unchanged since the caller's last sync. */
+	if (synced == 0) {
+		*result = VM_VALUE_TRUE;
+		return 0;
+	}
+
+	/* Serial is no longer active in the motions table. */
+	if (synced < 0) {
+		parts[0] = vm_value_number((double)revision);
+		parts[1] = vm_value_number(motion_time);
+		parts[2] = vm_value_int32(0);
+		status = js_builtin_array(realm, parts, 3U, result);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: reported missing serial with updated stamp. */
+		return 0;
+	}
+
+	/* Packs the synced entry fields into the 10-element response array. */
+	play_state = 0;
+	if (item.paused)
+		play_state = 1;
+	else if (item.finished)
+		play_state = 2;
+	parts[0] = vm_value_number((double)revision);
+	parts[1] = vm_value_number(motion_time);
+	parts[2] = vm_value_int32(1);
+	parts[3] = vm_value_number(item.elapsed * 1000.0);
+	parts[4] = item.paused || item.pending ? VM_VALUE_NULL : vm_value_number(item.start * 1000.0);
+	parts[5] = vm_value_int32(play_state);
+	parts[6] = item.pending ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+	parts[7] = vm_value_number(item.delay * 1000.0);
+	parts[8] = vm_value_number(item.duration * 1000.0);
+	parts[9] = vm_value_int32(item.index);
+	status = js_builtin_array(realm, parts, 10U, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: returned synced animation state. */
+	return 0;
+}
+
+/*
+ * cssTransitionEndpoints(element, pseudo, serial): returns a two-element array [from, to]
+ * holding the computed endpoint strings of the active CSS transition identified by serial,
+ * or null when no matching transition is active or its property cannot be serialized.
+ */
+static int
+prelude_css_transition_endpoints(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_box box;
+	const struct bind_box *box_ptr;
+	struct dom_node *node;
+	struct dom_element *element;
+	struct css_style *from;
+	struct css_style *to;
+	struct vm_string *pseudo_string;
+	struct wb_units from_units;
+	struct wb_units to_units;
+	const char *property_name;
+	vm_value parts[2];
+	uint32_t serial;
+	int pseudo;
+	int property;
+	int styled;
+	int needs_box;
+	int has_box;
+	int written_from;
+	int written_to;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Defaults to null when the transition cannot be resolved. */
+	*result = VM_VALUE_NULL;
+	if (count < 3U)
+		return 0;
+
+	/* Initializes and pins local string slots across allocations that may trigger garbage collection. */
+	parts[0] = VM_VALUE_UNDEFINED;
+	parts[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, parts, 2U);
+
+	/* Reads the transition serial argument. */
+	status = vm_to_uint32(realm, args[2], &serial);
+	if (status != 0)
+		return status;
+
+	/* Rejects a zero serial, which never names an active transition. */
+	if (serial == 0U)
+		return 0;
+
+	/* Resolves the optional pseudo-element argument via the shared pseudo-element table. */
+	pseudo = CSS_PSEUDO_ELEMENT_NONE;
+	if (args[1] != VM_VALUE_NULL && args[1] != VM_VALUE_UNDEFINED) {
+		status = vm_to_string(realm, args[1], &pseudo_string);
+		if (status != 0)
+			return status;
+		pseudo = prelude_pseudo_from_string(pseudo_string);
+	}
+
+	/* Resolves the target element and its owning window. */
+	node = bind_node_of(args[0]);
+	element = NULL;
+	if (node != NULL && node->type == DOM_ELEMENT)
+		element = (struct dom_element *)node;
+	window = bind_window_of(realm);
+	if (node != NULL &&
+	    node->document != NULL &&
+	    node->document->view != NULL)
+		window = node->document->view;
+
+	/* Stops when no active page host can answer transition endpoint queries. */
+	if (window == NULL ||
+	    window->host.css_transition_endpoints == NULL ||
+	    window->detached)
+		return 0;
+
+	/* Allocates the start endpoint style separately so each allocation is checked individually. */
+	from = malloc(sizeof(*from));
+	if (from == NULL)
+		return ENOMEM;
+
+	/* Allocates the end endpoint style separately. */
+	to = malloc(sizeof(*to));
+	if (to == NULL) {
+		free(from);
+		return ENOMEM;
+	}
+
+	/* Initializes the output buffers and probes which property the active transition targets. */
+	wb_units_init(&from_units);
+	wb_units_init(&to_units);
+	status = 0;
+	memset(from, 0, sizeof(*from));
+	memset(to, 0, sizeof(*to));
+	property_name = NULL;
+	error = window->host.css_transition_endpoints(window->host.context,
+						      window->document,
+						      serial,
+						      from,
+						      to,
+						      &property_name);
+	if (error != 0 || property_name == NULL)
+		goto cleanup;
+
+	/* Maps the property name to a computed-style property identifier. */
+	property = bind_computed_property(property_name, NULL);
+	if (property <= 0)
+		goto cleanup;
+
+	/* Fetches the layout box before borrowing endpoint pointers, because layout may free the transition run. */
+	box_ptr = NULL;
+	needs_box = 0;
+	error = strcmp(property_name, "transform");
+	if (error == 0) {
+		needs_box = 1;
+	} else {
+		error = strcmp(property_name, "transform-origin");
+		if (error == 0) {
+			needs_box = 1;
+		} else {
+			error = strcmp(property_name, "perspective-origin");
+			if (error == 0)
+				needs_box = 1;
+		}
+	}
+
+	/* Queries the target's layout box only when the transitioned property resolves against box size. */
+	if (needs_box && element != NULL) {
+		memset(&box, 0, sizeof(box));
+		has_box = 0;
+		if (pseudo != CSS_PSEUDO_ELEMENT_NONE && window->host.pseudo_box != NULL)
+			has_box = window->host.pseudo_box(window->host.context, &element->node, pseudo, &box);
+		else if (pseudo == CSS_PSEUDO_ELEMENT_NONE && window->host.node_box != NULL)
+			has_box = window->host.node_box(window->host.context, &element->node, &box);
+		if (has_box)
+			box_ptr = &box;
+	}
+
+	/* Stops when layout detached the owning window. */
+	if (window->detached)
+		goto cleanup;
+
+	/* Seeds both endpoint styles from the target's computed style after any layout has settled. */
+	memset(from, 0, sizeof(*from));
+	styled = 0;
+	if (element != NULL && pseudo == CSS_PSEUDO_ELEMENT_NONE) {
+		if (window->host.computed_style != NULL)
+			error = window->host.computed_style(window->host.context, element, from);
+		else
+			error = bind_style_context_compute(window, element, from);
+		if (error == 0)
+			styled = 1;
+	} else if (element != NULL && pseudo != CSS_PSEUDO_ELEMENT_NONE) {
+		if (window->host.vt_pseudo_style != NULL)
+			error = window->host.vt_pseudo_style(window->host.context, element, pseudo, NULL, from);
+		else
+			error = bind_style_context_compute_pseudo(window, element, pseudo, NULL, from);
+		if (error == 0)
+			styled = 1;
+	}
+
+	/* Falls back to a zeroed unit-zoom style when the element has no computed style available. */
+	if (!styled) {
+		memset(from, 0, sizeof(*from));
+		from->zoom_eff = 1.0f;
+	}
+
+	/* Copies the resolved baseline style to the destination endpoint before filling endpoints. */
+	*to = *from;
+
+	/* Fetches live transition endpoints immediately before serialization so no layout can invalidate borrowed lists. */
+	property_name = NULL;
+	error = window->host.css_transition_endpoints(window->host.context,
+						      window->document,
+						      serial,
+						      from,
+						      to,
+						      &property_name);
+	if (error != 0 || property_name == NULL)
+		goto cleanup;
+
+	/* Confirms the resolved property identifier for the live transition entry. */
+	property = bind_computed_property(property_name, NULL);
+	if (property <= 0)
+		goto cleanup;
+
+	/* Serializes the start endpoint first and stops early on failure. */
+	written_from = bind_computed_property_text(from, box_ptr, property, &from_units);
+	if (!written_from)
+		goto cleanup;
+
+	/* Serializes the end endpoint value. */
+	written_to = bind_computed_property_text(to, box_ptr, property, &to_units);
+	if (!written_to)
+		goto cleanup;
+
+	/* Converts both serialized UTF-16 unit buffers into pinned JS strings. */
+	status = bind_units(realm, from_units.data, from_units.length, &parts[0]);
+	if (status != 0)
+		goto cleanup;
+	status = bind_units(realm, to_units.data, to_units.length, &parts[1]);
+	if (status != 0)
+		goto cleanup;
+
+	/* Publishes the two-element array [from, to] to the caller. */
+	status = js_builtin_array(realm, parts, 2U, result);
+
+cleanup:
+	wb_units_release(&to_units);
+	wb_units_release(&from_units);
+	free(to);
+	free(from);
+
+	/* Propagates any allocation or array-construction error. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: result holds either [from, to] or null. */
+	return 0;
+}
+
+/*
  * transitionChange(declaration, name, out): the last change the page's styles saw of a property the prelude moves (by its CSS name) of
  * a computed declaration's element: its value before the change, with its number and the seconds its transition has run in out[0]
  * and out[1]; null when none was seen; undefined when the page cannot tell.
@@ -9330,6 +9761,30 @@ prelude_sheet_adopt(
 	return status;
 }
 
+/* sheetAdoptedCount(root): the number of constructed sheets currently adopted by the document or shadow root. */
+static int
+prelude_sheet_adopted_count(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *root;
+	const struct dom_adopted *adopted;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_int32(0);
+	root = bind_node_of(js_argument(args, count, 0));
+	if (root == NULL)
+		return 0;
+	adopted = dom_adopted_sheets(root);
+	if (adopted != NULL)
+		*result = vm_value_int32((int32_t)adopted->count);
+	return 0;
+}
+
 /*
  * scriptAnimation(element, id, keyframes, duration, delay, iterations, direction, fill, easing, composite, current, state): sets what
  * an animation a script gave an element (Element.animate) of a number shows: the block of an @keyframes rule, its timing
@@ -9457,6 +9912,145 @@ prelude_view_transition_style(
 	return status;
 }
 
+/* Context for resolving relative URLs in a property registered by CSS.registerProperty. */
+struct prelude_property_url_context {
+	struct vm_heap *heap;
+	struct net_url base;
+};
+
+/* Resolves one URL token against the document base URL for CSS.registerProperty. */
+static int
+prelude_resolve_property_url(
+	void *argument,
+	const struct vm_string *url,
+	struct vm_string **resolved)
+{
+	struct prelude_property_url_context *context;
+	int error;
+
+	context = argument;
+	error = bind_resolve_css_url(context->heap, &context->base, url, resolved);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the URL was resolved against the document's base. */
+	return 0;
+}
+
+/*
+ * propertyRule(prelude, body): parses an @property rule into [name, syntax, inherits, initialValue] (initialValue is null
+ * when omitted), or returns null when the rule is invalid.
+ */
+static int
+prelude_property_rule(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value array;
+	vm_value item;
+	struct vm_string *string;
+	struct vm_cell *root;
+	struct wb_units prelude;
+	struct wb_units body;
+	struct wb_units name;
+	struct wb_units syntax;
+	struct wb_units initial;
+	size_t mark;
+	int inherits;
+	int has_initial;
+	int valid;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	wb_units_init(&prelude);
+	wb_units_init(&body);
+	wb_units_init(&name);
+	wb_units_init(&syntax);
+	wb_units_init(&initial);
+	status = vm_to_string(realm, js_argument(args, count, 0), &string);
+	if (status == 0)
+		status = vm_string_append_units(string, &prelude);
+	if (status == 0)
+		status = vm_to_string(realm, js_argument(args, count, 1), &string);
+	if (status == 0)
+		status = vm_string_append_units(string, &body);
+	valid = 0;
+	inherits = 0;
+	has_initial = 0;
+	if (status == 0)
+		status = css_property_rule_parse(realm->heap, prelude.data, prelude.length, body.data, body.length,
+		    &name, &syntax, &inherits, &initial, &has_initial, &valid);
+	wb_units_release(&prelude);
+	wb_units_release(&body);
+	if (status != 0 || !valid) {
+		wb_units_release(&name);
+		wb_units_release(&syntax);
+		wb_units_release(&initial);
+		return status;
+	}
+
+	/* Builds [name, syntax, inherits, initialValue] with GC rooting around allocations. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &array);
+	root = NULL;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0) {
+		wb_units_release(&name);
+		wb_units_release(&syntax);
+		wb_units_release(&initial);
+		return vm_pin_return(realm->heap, mark, status);
+	}
+	array = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (array == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	root = vm_value_as_cell(array);
+	string = vm_string_from_units(realm->heap, name.data, name.length);
+	if (string == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(0), vm_value_cell(&string->cell), VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		goto cleanup;
+	string = vm_string_from_units(realm->heap, syntax.data, syntax.length);
+	if (string == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(1), vm_value_cell(&string->cell), VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		goto cleanup;
+	status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(2), vm_value_boolean(inherits != 0), VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		goto cleanup;
+	if (has_initial) {
+		string = vm_string_from_units(realm->heap, initial.data, initial.length);
+		if (string == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		item = vm_value_cell(&string->cell);
+	} else {
+		item = VM_VALUE_NULL;
+	}
+	status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(3), item, VM_PROPERTY_DEFAULT);
+	if (status == 0)
+		*result = vm_value_cell(&vm_object_now(vm_object_of(array))->cell);
+
+cleanup:
+	vm_heap_remove_root(realm->heap, &root);
+	wb_units_release(&name);
+	wb_units_release(&syntax);
+	wb_units_release(&initial);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
 /*
  * registerProperty(name, syntax, inherits, initial): registers a custom property for the window's cascade (initial undefined:
  * none); false when the registration is not valid (an initial value its syntax does not take, or one that is not
@@ -9471,6 +10065,7 @@ prelude_register_property(
 	vm_value *result)
 {
 	static const uint16_t none[1];
+	struct prelude_property_url_context url_context;
 	struct bind_window *window;
 	struct vm_string *string;
 	struct css_sheet *sheet;
@@ -9512,6 +10107,25 @@ prelude_register_property(
 		return 0;
 	if (status != 0)
 		return status;
+
+	/* Resolves relative <url> / <image> initial values against the document's base URL. */
+	if (window->document != NULL) {
+		memset(&url_context, 0, sizeof(url_context));
+		url_context.heap = realm->heap;
+		status = bind_reflection_base(window->document, &url_context.base);
+		if (status == ENOMEM) {
+			css_sheet_destroy(sheet);
+			return ENOMEM;
+		}
+		if (status == 0) {
+			status = css_sheet_resolve_urls(sheet, prelude_resolve_property_url, &url_context);
+			net_url_release(&url_context.base);
+			if (status != 0) {
+				css_sheet_destroy(sheet);
+				return status;
+			}
+		}
+	}
 
 	/* The window keeps the sheet; the document is styled again with it (its sheets are gathered anew). */
 	status = wb_vector_push(&window->registered_sheets, &sheet);
@@ -12748,9 +13362,17 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "cssAnimations", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "cssAnimationSync", 4, prelude_css_animation_sync, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cssAnimationSync", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "cssAnimationControl", 3, prelude_css_animation_control, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "cssAnimationControl", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cssTransitionEndpoints", 3, prelude_css_transition_endpoints, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cssTransitionEndpoints", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "transitionChange", 3, prelude_transition_change, NULL, &function);
 	if (status == 0)
@@ -12776,6 +13398,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "registerProperty", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "propertyRule", 2, prelude_property_rule, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "propertyRule", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "sheetMark", 1, prelude_sheet_mark, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "sheetMark", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -12783,6 +13409,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "sheetAdopt", 1, prelude_sheet_adopt, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "sheetAdopt", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "sheetAdoptedCount", 1, prelude_sheet_adopted_count, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "sheetAdoptedCount", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fontsLoad", 4, prelude_fonts_load, NULL, &function);
 	if (status == 0)

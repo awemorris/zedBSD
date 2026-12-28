@@ -18,6 +18,8 @@
 
 #include "textedit.h"
 
+#include "../artwork/compose.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -39,9 +41,6 @@
 #define DRAW_MATCH		kl_theme_choose(0xfffde68aU, 0xff6b5a1eU)
 #define DRAW_MATCH_NOW		kl_theme_choose(0xfffbbf24U, 0xffa77b0fU)
 #define DRAW_CURSOR		kl_theme_choose(0xff2563ebU, 0xff60a5faU)
-#define DRAW_PREEDIT_LINE	kl_theme_choose(0xff64748bU, 0xff94a3b8U)
-#define DRAW_PREEDIT_FOCUS	kl_theme_choose(0xffcfe3ffU, 0xff28466eU)
-#define DRAW_PREEDIT_FOCUS_LINE	kl_theme_choose(0xff2563ebU, 0xff60a5faU)
 #define DRAW_SCROLL		kl_theme_choose(0x50334155U, 0x50cbd5e1U)
 #define DRAW_CHIP		kl_theme_follow(0xecffffffU, 0xec2c313bU)
 #define DRAW_CHIP_EDGE		kl_theme_choose(0x1f334155U, 0x1fcbd5e1U)
@@ -76,12 +75,6 @@
 #define DRAW_DROP_REACH		4
 #define DRAW_DROP_GLOW		3
 
-/* The composed text's lines under it: the segment's (thick) and the rest's (thin), and how far above the row's bottom (units). */
-#define DRAW_PREEDIT_FOCUS_THICK	2
-#define DRAW_PREEDIT_FOCUS_ABOVE	3
-#define DRAW_PREEDIT_THICK		1
-#define DRAW_PREEDIT_ABOVE		2
-
 static void draw_rows(struct te_app *app, struct te_canvas *canvas, const struct te_rect *text);
 static void draw_row(struct te_app *app, struct te_canvas *canvas, const struct te_rect *text, size_t row, int top, size_t start, size_t end);
 static void draw_span(struct te_app *app, struct te_canvas *canvas, const struct te_rect *text, int top, size_t row_start, size_t row_end, size_t from, size_t to, int newline, uint32_t color);
@@ -92,6 +85,7 @@ static void draw_glyph(struct te_app *app, struct te_canvas *canvas, int x, int 
 static void draw_numbers(struct te_app *app, struct te_canvas *canvas, const struct te_rect *text);
 static void draw_drop(struct te_app *app, struct te_canvas *canvas, const struct te_rect *text);
 static void draw_cursor(struct te_app *app, struct te_canvas *canvas, const struct te_rect *text);
+static int draw_block(struct te_app *app, struct te_canvas *canvas, int x, int top, size_t row, unsigned column);
 static void draw_scroll(struct te_app *app, struct te_canvas *canvas, const struct te_rect *text);
 static void draw_status(struct te_app *app, struct te_canvas *canvas);
 static void draw_chip(struct te_app *app, struct te_canvas *canvas, int x, int y, const char *text, uint32_t fill, uint32_t color);
@@ -358,8 +352,8 @@ draw_glyphs(
 
 /*
  * Draws the text being composed from a column of a row in the body's cells
- * and size, underlined, its segment being converted on the selection's
- * tint with a thicker line; gives the cells it takes.
+ * and size, on a tinted ground, its segment being converted on a deeper one
+ * (artwork/compose.h); gives the cells it takes.
  */
 static unsigned
 draw_preedit(
@@ -369,21 +363,28 @@ draw_preedit(
 	int top,
 	unsigned column)
 {
+	const struct ka_compose_colors *colors;
+	struct ka_compose_range range;
 	uint32_t codepoint;
+	uint32_t ground;
+	uint32_t ink;
 	size_t length;
 	size_t index;
 	size_t before;
 	unsigned cells;
 	unsigned used;
 	int baseline;
-	int focused;
 	int x;
 
 	/* The baseline in the row. */
 	baseline = top + app->ascent;
 
-	/* Each character of the composed text, in the cells it takes after the ones before it. */
+	/* The segment being converted, and the set that suits the body's text. */
 	length = strlen(app->preedit);
+	ka_compose_range_of(app->preedit, length, app->preedit_begin, app->preedit_end, &range);
+	colors = ka_compose_colors_of(ka_compose_light(DRAW_TEXT));
+
+	/* Each character of the composed text, in the cells it takes after the ones before it. */
 	used = 0;
 	index = 0;
 	while (index < length) {
@@ -392,26 +393,17 @@ draw_preedit(
 		cells = te_layout_cells(codepoint, column + used, app->layout.tab);
 		x = text->x + (int)((double)(column + used) * (double)app->cell - app->scroll_x);
 
-		/* The segment being converted is the bytes from the preedit's cursor's begin to its end. */
-		focused = 0;
-		if (app->preedit_begin >= 0 && app->preedit_begin < app->preedit_end) {
-			if ((int32_t)before >= app->preedit_begin && (int32_t)before < app->preedit_end)
-				focused = 1;
+		/* The ground and the ink: the segment being converted's, or the rest's. */
+		ground = colors->ground;
+		ink = colors->ink;
+		if (range.focused && before >= range.begin && before < range.end) {
+			ground = colors->focus_ground;
+			ink = colors->focus_ink;
 		}
 
-		/* The ground and the line under the composed character. */
-		if (focused) {
-			/* The segment: the selection's tint and a line two pixels thick. */
-			te_canvas_fill(canvas, x, top, (int)cells * app->cell, app->row_height, DRAW_PREEDIT_FOCUS);
-			te_canvas_fill(canvas, x, top + app->row_height - te_app_px(app, DRAW_PREEDIT_FOCUS_ABOVE), (int)cells * app->cell, te_app_px(app, DRAW_PREEDIT_FOCUS_THICK), DRAW_PREEDIT_FOCUS_LINE);
-		} else {
-			/* The rest: the row's ground and a thin line. */
-			te_canvas_fill(canvas, x, top, (int)cells * app->cell, app->row_height, DRAW_ROW_NOW);
-			te_canvas_fill(canvas, x, top + app->row_height - te_app_px(app, DRAW_PREEDIT_ABOVE), (int)cells * app->cell, te_app_px(app, DRAW_PREEDIT_THICK), DRAW_PREEDIT_LINE);
-		}
-
-		/* The character over them, and the cells used. */
-		draw_glyph(app, canvas, x, baseline, codepoint, cells, DRAW_TEXT);
+		/* The character over its ground, and the cells used. */
+		te_canvas_fill(canvas, x, top, (int)cells * app->cell, app->row_height, ground);
+		draw_glyph(app, canvas, x, baseline, codepoint, cells, ink);
 		used += cells;
 	}
 
@@ -497,17 +489,24 @@ draw_numbers(
 	}
 }
 
-/* Draws the cursor (a bar, blinking) when the window has the keyboard; and text being composed. */
+/*
+ * Draws the cursor (blinking) when the window has the keyboard: a block over
+ * the next character in kana input, else a bar.  While text is composed
+ * (drawn with the row, draw_glyphs), the bar is the input method's cursor in
+ * the composed text's ink, and none while a segment is being converted or the
+ * input method hides its cursor.
+ */
 static void
 draw_cursor(
 	struct te_app *app,
 	struct te_canvas *canvas,
 	const struct te_rect *text)
 {
+	struct ka_compose_range range;
 	size_t row;
 	size_t column;
 	size_t length;
-	size_t offset;
+	uint32_t color;
 	uint64_t since;
 	unsigned cells;
 	int reach;
@@ -515,6 +514,7 @@ draw_cursor(
 	int room;
 	int top;
 	int x;
+	int drawn;
 
 	/* No cursor without the keyboard, or under a dialog or the chooser. */
 	if (!app->focused || app->dialog != TE_DIALOG_NONE || app->choosing)
@@ -527,29 +527,80 @@ draw_cursor(
 	top = text->y + (int)((double)row * (double)app->row_height - app->scroll_y);
 	x = text->x + (int)((double)column * (double)app->cell - app->scroll_x);
 
-	/*
-	 * While text is composed (drawn with the row, draw_glyphs), the bar is
-	 * the preedit's caret: none while a segment is being converted, at its
-	 * cursor when it has one, after it when it has none.
-	 */
+	/* While text is composed, the bar is the input method's cursor, in the composed text's ink. */
+	color = DRAW_CURSOR;
 	length = strlen(app->preedit);
 	if (length > 0U) {
-		if (app->preedit_begin >= 0 && app->preedit_begin < app->preedit_end)
+		ka_compose_range_of(app->preedit, length, app->preedit_begin, app->preedit_end, &range);
+		if (!range.caret)
 			return;
-		offset = length;
-		if (app->preedit_begin >= 0 && (size_t)app->preedit_begin < length)
-			offset = (size_t)app->preedit_begin;
-		cells = te_app_preedit_cells(app, (unsigned)column, offset);
+		cells = te_app_preedit_cells(app, (unsigned)column, range.begin);
 		x += (int)cells * app->cell;
+		color = ka_compose_colors_of(ka_compose_light(DRAW_TEXT))->ink;
 	}
 
-	/* The bar, in the shown half of the blink. */
+	/* The cursor, in the shown half of the blink. */
 	since = app->now - app->blink_start;
 	if ((since / DRAW_BLINK_MS) % 2U != 0U)
 		return;
+
+	/* In kana input with nothing composed, a block over the next character. */
+	if (app->kana && length == 0U) {
+		drawn = draw_block(app, canvas, x, top, row, (unsigned)column);
+		if (drawn)
+			return;
+	}
+
 	width = te_app_px(app, DRAW_CURSOR_WIDTH);
 	room = te_app_px(app, DRAW_CURSOR_ROOM);
-	te_canvas_fill(canvas, x - width / 2, top + room, width, app->row_height - 2 * room, DRAW_CURSOR);
+	te_canvas_fill(canvas, x - width / 2, top + room, width, app->row_height - 2 * room, color);
+}
+
+/*
+ * Draws the cursor of kana input as a block at x over the next character of
+ * the row, with the character again inside it in the row's ground colour; two
+ * cells (a full-width character) past the row's end.  Returns 0, drawing
+ * nothing, for a selection (the bar then).
+ */
+static int
+draw_block(
+	struct te_app *app,
+	struct te_canvas *canvas,
+	int x,
+	int top,
+	size_t row,
+	unsigned column)
+{
+	size_t selection_start;
+	size_t selection_end;
+	size_t start;
+	size_t end;
+	size_t next;
+	uint32_t codepoint;
+	unsigned cells;
+	int room;
+
+	/* A selection keeps the bar. */
+	te_edit_selection(app, &selection_start, &selection_end);
+	if (selection_start != selection_end)
+		return 0;
+
+	/* The character the right arrow passes, when the row still has one; a tab counts two cells at most. */
+	codepoint = ' ';
+	cells = 2U;
+	te_layout_row_range(&app->layout, &app->buffer, row, &start, &end);
+	if (app->cursor < end) {
+		codepoint = te_buffer_char(&app->buffer, app->cursor, &next);
+		cells = te_layout_cells(codepoint, column, app->layout.tab);
+		if (codepoint == '\t' && cells > 2U)
+			cells = 2U;
+	}
+
+	/* The block where the bar would stand, the character inside it. */
+	room = te_app_px(app, DRAW_CURSOR_ROOM);
+	te_canvas_fill(canvas, x, top + room, (int)cells * app->cell, app->row_height - 2 * room, DRAW_CURSOR);
+	draw_glyph(app, canvas, x, top + app->ascent, codepoint, cells, DRAW_ROW_NOW);
+	return 1;
 }
 
 /*

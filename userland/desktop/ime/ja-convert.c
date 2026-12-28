@@ -1,0 +1,1799 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Conversion for the Japanese engine: joins the dictionaries and the
+ * optional table of words, and computes the word left of a segment.
+ *
+ * When a table of words is open, splitting runs both the dictionary
+ * segmenter (without the user dictionary) and the table's lattice, then
+ * chooses per aligned range between them so that everyday words and single
+ * short words stay with the dictionary while longer or unfamiliar text uses
+ * the table.  Candidate listing merges the lattice's candidates, the
+ * dictionary's candidates, the existing user dictionary's choices, and the
+ * hiragana, katakana, and half-width fallback forms, describing every
+ * non-lattice candidate through the lattice.  Without an open table, every
+ * split and candidate list goes through the dictionaries alone.
+ *
+ * The table's lattice and the working buffers are allocated once when the
+ * engine opens so that converting allocates nothing.
+ */
+
+#include "ja.h"
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Printable ASCII and full-width ASCII ranges used to classify literal symbols. */
+
+/* The three tail fallback forms kept at the end of a candidate list: hiragana, katakana, half-width. */
+#define CONVERT_TAILS_MAX	3U
+
+/*
+ * The lattice of an open table and the scratch arrays reused across
+ * conversions.
+ *
+ * One instance lives on struct ja_core from ja_core_open until
+ * ja_core_close, which frees it before closing the table it points into.
+ */
+struct ja_convert {
+	struct ja_lattice *lattice;
+	struct ja_span dict_spans[JA_UNITS_MAX];
+	struct ja_span table_spans[JA_UNITS_MAX];
+	struct ja_text part;
+	struct ja_segment work;
+};
+
+static bool convert_code_is_symbol(uint32_t code);
+static uint32_t convert_code_lexeme(uint32_t code);
+static uint32_t convert_unit_code(const struct ja_text *text, size_t unit);
+static bool convert_unit_is_mark(const struct ja_text *text, size_t unit);
+static bool convert_range_has_mark(const struct ja_text *text, size_t start, size_t end);
+static uint32_t convert_last_code(const char *text, size_t length);
+static bool convert_has_unique_choice(const struct ja_span *dict_spans, size_t o_from, size_t o_to, const struct ja_span *table_spans, size_t n_from, size_t n_to);
+static bool convert_is_kana_copy(const struct ja_text *text, size_t start, size_t end, const char *candidate, size_t length);
+static size_t convert_build_katakana(const struct ja_text *text, size_t start, size_t end, char *out, size_t size);
+static size_t convert_build_half(const struct ja_text *text, size_t start, size_t end, char *out, size_t size);
+static size_t convert_collect_tails(const struct ja_text *text, size_t start, size_t end, char tails[CONVERT_TAILS_MAX][IME_CANDIDATE_MAX], size_t lengths[CONVERT_TAILS_MAX]);
+static bool convert_matches_tail(const char *candidate, size_t length, char tails[CONVERT_TAILS_MAX][IME_CANDIDATE_MAX], const size_t lengths[CONVERT_TAILS_MAX], size_t tail_count);
+static bool convert_first_is_choice(const struct ja_user *chosen, const struct ja_text *text, const struct ja_segment *segment, const struct ja_left *left);
+static size_t convert_find_candidate(const struct ja_segment *segment, const char *candidate, size_t length);
+static void convert_move_candidate(struct ja_segment *segment, size_t from, size_t to);
+static void convert_place_candidate(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, const char *candidate, size_t length, size_t target_pos);
+static void convert_append_body(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, const char *candidate, size_t length, char tails[CONVERT_TAILS_MAX][IME_CANDIDATE_MAX], const size_t tail_lengths[CONVERT_TAILS_MAX], size_t tail_count);
+
+/*
+ * Allocates the conversion state and builds the lattice for an open table.
+ *
+ * Returns 0 with *convert set, or an errno value with *convert NULL.
+ */
+int
+ja_convert_open(
+	struct ja_convert **convert,
+	const struct ja_model *model)
+{
+	struct ja_convert *state;
+	int error;
+
+	/* Leaves the caller's pointer NULL until everything succeeds. */
+	*convert = NULL;
+
+	/* Allocates the conversion state and its scratch buffers once. */
+	state = calloc(1, sizeof(*state));
+	if (state == NULL)
+		return ENOMEM;
+
+	/* Builds the table's lattice over the open model. */
+	error = ja_lattice_create(&state->lattice, model);
+	if (error != 0) {
+		free(state);
+		return error;
+	}
+
+	/* Succeeded: the conversion state owns the lattice. */
+	*convert = state;
+	return 0;
+}
+
+/*
+ * Frees a conversion state and its lattice; a NULL state does nothing.
+ */
+void
+ja_convert_free(
+	struct ja_convert *convert)
+{
+	/* Nothing to release when no conversion state was opened. */
+	if (convert == NULL)
+		return;
+
+	/* Releases the lattice before the structure that held it. */
+	ja_lattice_free(convert->lattice);
+	free(convert);
+}
+
+/*
+ * Zeroes the conversion state's scratch buffers and its lattice working
+ * memory so text from one field does not remain after conversion or across
+ * a change in learning mode.
+ */
+void
+ja_convert_clear_scratch(
+	struct ja_convert *convert)
+{
+	/* Nothing to clear when no conversion state is open. */
+	if (convert == NULL)
+		return;
+
+	/* Clears the lattice working memory and all scratch buffers. */
+	ja_lattice_clear(convert->lattice);
+	memset(convert->dict_spans, 0, sizeof(convert->dict_spans));
+	memset(convert->table_spans, 0, sizeof(convert->table_spans));
+	memset(&convert->part, 0, sizeof(convert->part));
+	memset(&convert->work, 0, sizeof(convert->work));
+}
+
+/*
+ * Splits a reading from start to its end into spans.
+ *
+ * Without an open table, delegates directly to ja_segment_split.  With an
+ * open table, splits with both the dictionaries (without the user
+ * dictionary) and the lattice, then merges each aligned range through
+ * ja_convert_choose_spans.  Returns the number of spans written, up to max.
+ */
+size_t
+ja_convert_split(
+	struct ja_core *core,
+	const struct ja_text *text,
+	size_t start,
+	const struct ja_left *left,
+	struct ja_span *spans,
+	size_t max)
+{
+	struct ja_convert *convert;
+	struct ja_lexicon dict_lexicon;
+	const struct ja_user *chosen;
+	size_t dict_count;
+	size_t table_count;
+	size_t count;
+	size_t i;
+	bool split_ok;
+	bool truncated;
+
+	/* Nothing to split when the range is empty or no output room was given. */
+	if (max == 0U || start >= text->unit_count)
+		return 0U;
+
+	/* Without an open table, splits through the dictionaries alone. */
+	convert = core->convert;
+	if (convert == NULL) {
+		count = ja_segment_split(&core->lexicon, text, start, spans, max);
+
+		/* Clears table-specific metadata on each dictionary span. */
+		for (i = 0; i < count; i++) {
+			spans[i].first_lexeme = 0;
+			spans[i].last_lexeme = 0;
+			spans[i].source = JA_SPAN_DICTIONARY;
+			spans[i].user_choice = false;
+		}
+
+		/* Succeeded: dictionary-only spans. */
+		return count;
+	}
+
+	/* Produces the dictionary split without the user dictionary. */
+	dict_lexicon = core->lexicon;
+	dict_lexicon.user = NULL;
+	dict_count = ja_segment_split(&dict_lexicon, text, start, convert->dict_spans, JA_UNITS_MAX);
+
+	/* Uses the table-mode learning dictionary when it is open. */
+	chosen = NULL;
+	if (core->chosen_words.slots != NULL)
+		chosen = &core->chosen_words;
+
+	/* Produces the table split from start to the end of the reading. */
+	table_count = 0;
+	split_ok = ja_lattice_split(convert->lattice,
+				    text,
+				    start,
+				    text->unit_count,
+				    left,
+				    chosen,
+				    convert->table_spans,
+				    &table_count);
+	if (!split_ok || table_count == 0U) {
+		truncated = false;
+		count = dict_count;
+		if (count > max) {
+			count = max;
+			truncated = true;
+		}
+
+		/* Copies the dictionary spans as a fallback. */
+		for (i = 0; i < count; i++) {
+			spans[i] = convert->dict_spans[i];
+			spans[i].first_lexeme = 0;
+			spans[i].last_lexeme = 0;
+			spans[i].source = JA_SPAN_DICTIONARY;
+			spans[i].user_choice = false;
+		}
+
+		/* Extends the last fallback span to the end of the reading and drops everyday when truncated. */
+		if (count != 0U) {
+			spans[count - 1U].end = text->unit_count;
+			if (truncated)
+				spans[count - 1U].everyday = false;
+		}
+
+		/* Succeeded: fell back to dictionary spans when the lattice produced none. */
+		return count;
+	}
+
+	/* Chooses per aligned range between the dictionary split and the table split. */
+	count = ja_convert_choose_spans(text,
+					start,
+					left,
+					convert->dict_spans,
+					dict_count,
+					convert->table_spans,
+					table_count,
+					spans,
+					max);
+
+	/* Succeeded: merged spans covering start through text->unit_count. */
+	return count;
+}
+
+/*
+ * Merges a dictionary split and a table split over [start, text->unit_count)
+ * by selecting, for each smallest aligned range, between the two splits.
+ *
+ * A table range containing a user_choice span whose exact boundary is absent
+ * from the dictionary split stays with the table; otherwise a range whose
+ * dictionary spans are all everyday, or a single dictionary span spanning an
+ * entire piece between sentence-ending marks or edges, stays with the
+ * dictionary; every other range stays with the table.  Spans made solely of
+ * sentence-ending marks always receive JA_SPAN_DICTIONARY.  Returns the
+ * number of spans written, up to max.
+ */
+size_t
+ja_convert_choose_spans(
+	const struct ja_text *text,
+	size_t start,
+	const struct ja_left *left,
+	const struct ja_span *dict_spans,
+	size_t dict_count,
+	const struct ja_span *table_spans,
+	size_t table_count,
+	struct ja_span *spans,
+	size_t max)
+{
+	struct ja_span chosen;
+	size_t out_count;
+	size_t oi;
+	size_t ni;
+	size_t o_from;
+	size_t o_to;
+	size_t n_from;
+	size_t n_to;
+	size_t o_end;
+	size_t n_end;
+	size_t range_start;
+	size_t range_end;
+	size_t i;
+	size_t j;
+	bool range_marks;
+	bool span_marks;
+	bool has_mark;
+	bool unique_choice;
+	bool all_everyday;
+	bool whole_piece;
+	bool at_start;
+	bool at_end;
+	bool use_dict;
+	bool truncated;
+
+	/* Guards against empty inputs or zero output capacity. */
+	if (max == 0U || dict_count == 0U || table_count == 0U)
+		return 0U;
+
+	/* Walks both splits together from left to right, aligning at each shared boundary. */
+	out_count = 0;
+	oi = 0;
+	ni = 0;
+	truncated = false;
+	while (oi < dict_count && ni < table_count) {
+		o_from = oi;
+		n_from = ni;
+		o_end = dict_spans[oi].end;
+		oi++;
+		n_end = table_spans[ni].end;
+		ni++;
+
+		/* Advances whichever split ends earlier until both boundaries match. */
+		while (o_end != n_end) {
+			if (o_end < n_end) {
+				if (oi >= dict_count)
+					break;
+				o_end = dict_spans[oi].end;
+				oi++;
+			} else {
+				if (ni >= table_count)
+					break;
+				n_end = table_spans[ni].end;
+				ni++;
+			}
+		}
+
+		o_to = oi;
+		n_to = ni;
+		range_start = dict_spans[o_from].start;
+		range_end = o_end;
+
+		/* A span made solely of sentence-ending marks stays on the dictionary path. */
+		range_marks = ja_convert_range_all_marks(text, range_start, range_end);
+		if (o_to - o_from == 1U && n_to - n_from == 1U && range_marks) {
+			/* Stops when the caller's span array has no room left. */
+			if (out_count >= max) {
+				truncated = true;
+				break;
+			}
+
+			/* Emits the mark span on the dictionary path with no table word numbers. */
+			chosen = dict_spans[o_from];
+			chosen.first_lexeme = 0;
+			chosen.last_lexeme = 0;
+			chosen.source = JA_SPAN_DICTIONARY;
+			chosen.user_choice = false;
+			spans[out_count] = chosen;
+			out_count++;
+			continue;
+		}
+
+		/* Checks whether a user-chosen table span introduces a boundary absent from the dictionary. */
+		unique_choice = convert_has_unique_choice(dict_spans, o_from, o_to, table_spans, n_from, n_to);
+
+		/* Checks whether every dictionary span in the aligned range is everyday. */
+		all_everyday = true;
+		for (i = o_from; i < o_to; i++) {
+			if (!dict_spans[i].everyday) {
+				all_everyday = false;
+				break;
+			}
+		}
+
+		/* Checks whether one dictionary span covers an unbroken piece between sentence boundaries. */
+		whole_piece = false;
+		if (o_to - o_from == 1U) {
+			has_mark = convert_range_has_mark(text, range_start, range_end);
+
+			/* A range containing a sentence-ending mark is not one unbroken piece. */
+			if (!has_mark) {
+				/* Checks whether the range begins at a sentence boundary. */
+				at_start = false;
+				if (range_start == start) {
+					if (left == NULL || left->surface == NULL)
+						at_start = true;
+				} else {
+					at_start = convert_unit_is_mark(text, range_start - 1U);
+				}
+
+				/* Checks whether the range ends at a sentence boundary. */
+				at_end = false;
+				if (range_end == text->unit_count) {
+					at_end = true;
+				} else {
+					at_end = convert_unit_is_mark(text, range_end);
+				}
+
+				/* Both edges sit at sentence boundaries with no internal mark. */
+				if (at_start && at_end)
+					whole_piece = true;
+			}
+		}
+
+		/* Keeps the dictionary split for everyday ranges and standalone pieces unless a user boundary overrides it. */
+		use_dict = false;
+		if (!unique_choice && (all_everyday || whole_piece))
+			use_dict = true;
+
+		/* Copies the chosen side's spans into the output with their source tags. */
+		if (use_dict) {
+			for (i = o_from; i < o_to; i++) {
+				if (out_count >= max) {
+					truncated = true;
+					break;
+				}
+
+				chosen = dict_spans[i];
+				chosen.first_lexeme = 0;
+				chosen.last_lexeme = 0;
+				chosen.user_choice = false;
+				span_marks = ja_convert_range_all_marks(text, chosen.start, chosen.end);
+				if (span_marks) {
+					chosen.source = JA_SPAN_DICTIONARY;
+				} else {
+					chosen.source = JA_SPAN_EVERYDAY;
+				}
+
+				spans[out_count] = chosen;
+				out_count++;
+			}
+		} else {
+			for (j = n_from; j < n_to; j++) {
+				if (out_count >= max) {
+					truncated = true;
+					break;
+				}
+
+				chosen = table_spans[j];
+				chosen.everyday = false;
+				span_marks = ja_convert_range_all_marks(text, chosen.start, chosen.end);
+				if (span_marks) {
+					chosen.first_lexeme = 0;
+					chosen.last_lexeme = 0;
+					chosen.source = JA_SPAN_DICTIONARY;
+				} else {
+					chosen.source = JA_SPAN_TABLE;
+				}
+
+				spans[out_count] = chosen;
+				out_count++;
+			}
+		}
+
+		/* Stops scanning once the caller's span array is full. */
+		if (truncated)
+			break;
+	}
+
+	/* Extends the last span to the end of the text and updates fields invalidated by truncation. */
+	if (truncated && out_count != 0U) {
+		spans[out_count - 1U].end = text->unit_count;
+		spans[out_count - 1U].first_lexeme = 0;
+		spans[out_count - 1U].last_lexeme = 0;
+		spans[out_count - 1U].everyday = false;
+		spans[out_count - 1U].user_choice = false;
+		span_marks = ja_convert_range_all_marks(text, spans[out_count - 1U].start, spans[out_count - 1U].end);
+		if (span_marks) {
+			spans[out_count - 1U].source = JA_SPAN_DICTIONARY;
+		} else {
+			spans[out_count - 1U].source = JA_SPAN_TABLE;
+		}
+	}
+
+	/* Succeeded: the chosen spans in reading order. */
+	return out_count;
+}
+
+/*
+ * Fills a segment with its candidates over segment->start to segment->end.
+ *
+ * Without an open table, delegates directly to ja_segment_candidates.  With
+ * an open table, merges lattice candidates, dictionary candidates, existing
+ * user-dictionary choices, and the hiragana, katakana, and half-width forms,
+ * reserving the final slots for the fallback forms and describing every
+ * non-lattice candidate through the lattice.  When limit is 1, stops as soon
+ * as candidate 0 and its words are settled so multi-segment keyboard
+ * conversions skip unused trailing candidates.
+ */
+void
+ja_convert_candidates(
+	struct ja_core *core,
+	const struct ja_text *text,
+	enum ja_span_source source,
+	const struct ja_left *left,
+	uint32_t right,
+	size_t limit,
+	struct ja_segment *segment)
+{
+	struct ja_convert *convert;
+	struct ja_lexicon dict_lexicon;
+	struct ja_segment *work;
+	const struct ja_user *chosen;
+	const struct ja_user_entry *learned;
+	const char *span_bytes;
+	const char *candidate;
+	char tails[CONVERT_TAILS_MAX][IME_CANDIDATE_MAX];
+	char half[IME_CANDIDATE_MAX];
+	char flipped[IME_CANDIDATE_MAX];
+	struct ja_candidate_words flipped_words;
+	size_t tail_lengths[CONVERT_TAILS_MAX];
+	size_t tail_count;
+	size_t span_length;
+	size_t half_length;
+	size_t candidate_length;
+	size_t flipped_length;
+	size_t first_length;
+	size_t target_pos;
+	size_t found;
+	size_t before;
+	size_t kept;
+	size_t i;
+	bool promote_dict;
+	bool kana_copy;
+	bool is_tail;
+	bool same;
+	bool added;
+
+	/* Resets the segment's candidate list and selection state. */
+	segment->candidate_count = 0;
+	segment->selected = 0;
+	segment->presses = 0;
+
+	/* Guards against an empty or out-of-range span. */
+	if (segment->start >= segment->end || segment->end > text->unit_count)
+		return;
+
+	/* Without an open table, lists candidates through the dictionaries alone. */
+	convert = core->convert;
+	if (convert == NULL) {
+		ja_segment_candidates(&core->lexicon, text, segment);
+		return;
+	}
+
+	/* Uses the table-mode learning dictionary when it is open. */
+	chosen = NULL;
+	if (core->chosen_words.slots != NULL)
+		chosen = &core->chosen_words;
+
+	/* Mark-only spans stay on the dictionary candidate order, with the newest learned mark first. */
+	if (source == JA_SPAN_DICTIONARY) {
+		ja_segment_candidates(&core->lexicon, text, segment);
+		half_length = convert_build_half(text, segment->start, segment->end, half, sizeof(half));
+		if (half_length != 0U)
+			(void)ja_segment_add_candidate(segment, half, half_length);
+
+		/* Puts the newest choice from the table's learning dictionary first for mark-only spans. */
+		if (chosen != NULL) {
+			span_bytes = text->bytes + text->offsets[segment->start];
+			span_length = text->offsets[segment->end] - text->offsets[segment->start];
+			learned = ja_user_find(chosen, span_bytes, span_length);
+			if (learned != NULL && learned->candidate_count != 0U) {
+				candidate = learned->candidates[0];
+				candidate_length = strlen(candidate);
+				if (candidate_length != 0U && candidate_length < IME_CANDIDATE_MAX) {
+					found = convert_find_candidate(segment, candidate, candidate_length);
+					if (found < segment->candidate_count) {
+						if (found > 0U)
+							convert_move_candidate(segment, found, 0U);
+					} else {
+						if (segment->candidate_count >= IME_CANDIDATES_MAX)
+							segment->candidate_count = IME_CANDIDATES_MAX - 1U;
+						before = segment->candidate_count;
+						added = ja_segment_add_candidate(segment, candidate, candidate_length);
+						if (added && segment->candidate_count > before && before > 0U)
+							convert_move_candidate(segment, before, 0U);
+					}
+				}
+			}
+		}
+
+		/* Keeps only the first candidate when the caller asked for one. */
+		if (limit == 1U && segment->candidate_count > 1U)
+			segment->candidate_count = 1U;
+
+		/* Describes every listed candidate so marks carry sentence-end word metadata. */
+		for (i = 0; i < segment->candidate_count; i++)
+			ja_lattice_describe(convert->lattice, text, segment, i);
+
+		return;
+	}
+
+	/* Lists the lattice's candidates up to limit (which may be zero). */
+	ja_lattice_candidates(convert->lattice,
+			      text,
+			      segment->start,
+			      segment->end,
+			      left,
+			      right,
+			      chosen,
+			      limit,
+			      segment);
+
+	/*
+	 * A choice the table already writes first as several words carries no
+	 * mark of its own: compares candidate 0 with the newest choice here.
+	 */
+	if (source == JA_SPAN_EVERYDAY && segment->candidate_count != 0U && !segment->words[0].user_choice)
+		segment->words[0].user_choice = convert_first_is_choice(chosen, text, segment, left);
+
+	/* Stops early when only candidate 0 is needed and nothing later can displace it. */
+	if (limit == 1U &&
+	    segment->candidate_count != 0U &&
+	    ((source == JA_SPAN_TABLE && segment->words[0].content_known) ||
+	     (source == JA_SPAN_EVERYDAY && segment->words[0].user_choice)))
+		return;
+
+	/* Keeps the lattice's second candidate when it writes the first's unknown word in the other kana. */
+	flipped_length = 0;
+	if (segment->candidate_count > 1U &&
+	    !segment->words[0].content_known &&
+	    !segment->words[1].content_known) {
+		candidate = segment->candidates[1];
+		candidate_length = strlen(candidate);
+		kana_copy = convert_is_kana_copy(text, segment->start, segment->end, candidate, candidate_length);
+		if (kana_copy) {
+			memcpy(flipped, candidate, candidate_length + 1U);
+			flipped_words = segment->words[1];
+			flipped_length = candidate_length;
+		}
+	}
+
+	/* Lists the dictionary's candidates without the user dictionary into scratch. */
+	dict_lexicon = core->lexicon;
+	dict_lexicon.user = NULL;
+	work = &convert->work;
+	work->start = segment->start;
+	work->end = segment->end;
+	ja_segment_candidates(&dict_lexicon, text, work);
+
+	/* Decides whether the dictionary's first candidate belongs at the front. */
+	promote_dict = false;
+	if (work->candidate_count != 0U) {
+		if (source == JA_SPAN_EVERYDAY &&
+		    (segment->candidate_count == 0U || !segment->words[0].user_choice)) {
+			promote_dict = true;
+		} else if (segment->candidate_count == 0U || !segment->words[0].content_known) {
+			candidate = work->candidates[0];
+			candidate_length = strlen(candidate);
+			kana_copy = convert_is_kana_copy(text, segment->start, segment->end, candidate, candidate_length);
+			if (!kana_copy)
+				promote_dict = true;
+		}
+	}
+
+	/* Places the chosen dictionary candidate at index 0 after describing it at the back. */
+	if (promote_dict) {
+		candidate = work->candidates[0];
+		candidate_length = strlen(candidate);
+		convert_place_candidate(convert->lattice, text, segment, candidate, candidate_length, 0U);
+	}
+
+	/* Stops early when only candidate 0 is needed and index 0 is already settled. */
+	if (limit == 1U && segment->candidate_count != 0U) {
+		segment->candidate_count = 1U;
+		return;
+	}
+
+	/*
+	 * Takes the lattice's unknown-word kana forms out from behind candidate 0:
+	 * the kept other form and the tails come back after the dictionary and user
+	 * entries, and the remaining mixtures of the two kana are not offered.
+	 */
+	if (segment->candidate_count > 1U) {
+		/* Compacts the kept lattice entries after candidate 0. */
+		kept = 1U;
+		for (i = 1U; i < segment->candidate_count; i++) {
+			candidate = segment->candidates[i];
+			candidate_length = strlen(candidate);
+			kana_copy = false;
+			if (!segment->words[i].content_known)
+				kana_copy = convert_is_kana_copy(text, segment->start, segment->end, candidate, candidate_length);
+			if (kana_copy)
+				continue;
+
+			/* Moves the entry down when an earlier fallback was skipped. */
+			if (kept != i) {
+				memcpy(segment->candidates[kept], segment->candidates[i], sizeof(segment->candidates[kept]));
+				segment->words[kept] = segment->words[i];
+			}
+
+			kept++;
+		}
+
+		segment->candidate_count = kept;
+	}
+
+	/* Looks up the span's reading in the existing user dictionary by key. */
+	span_bytes = text->bytes + text->offsets[segment->start];
+	span_length = text->offsets[segment->end] - text->offsets[segment->start];
+	learned = NULL;
+	if (core->lexicon.user != NULL)
+		learned = ja_user_find(core->lexicon.user, span_bytes, span_length);
+
+	/* Places the newest differing entry from the existing user dictionary second (or first if empty). */
+	if (learned != NULL) {
+		for (i = 0; i < learned->candidate_count; i++) {
+			candidate = learned->candidates[i];
+			candidate_length = strlen(candidate);
+			if (candidate_length == 0U || candidate_length >= IME_CANDIDATE_MAX)
+				continue;
+
+			if (segment->candidate_count != 0U) {
+				first_length = strlen(segment->candidates[0]);
+				same = ja_bytes_equal(segment->candidates[0], first_length, candidate, candidate_length);
+				if (same)
+					continue;
+			}
+
+			target_pos = 0U;
+			if (segment->candidate_count != 0U)
+				target_pos = 1U;
+
+			convert_place_candidate(convert->lattice, text, segment, candidate, candidate_length, target_pos);
+			break;
+		}
+	}
+
+	/* Stops early when only candidate 0 is needed and the user dictionary supplied it. */
+	if (limit == 1U && segment->candidate_count != 0U) {
+		segment->candidate_count = 1U;
+		return;
+	}
+
+	/* Collects the distinct fallback forms (hiragana, katakana, half-width) whose slots stay reserved. */
+	tail_count = convert_collect_tails(text, segment->start, segment->end, tails, tail_lengths);
+
+	/* Appends the dictionary's non-kana candidates while leaving room for missing tail forms. */
+	for (i = 0; i < work->candidate_count; i++) {
+		candidate = work->candidates[i];
+		candidate_length = strlen(candidate);
+		is_tail = convert_matches_tail(candidate, candidate_length, tails, tail_lengths, tail_count);
+		if (is_tail)
+			continue;
+
+		kana_copy = convert_is_kana_copy(text, segment->start, segment->end, candidate, candidate_length);
+		if (kana_copy)
+			continue;
+
+		convert_append_body(convert->lattice,
+				    text,
+				    segment,
+				    candidate,
+				    candidate_length,
+				    tails,
+				    tail_lengths,
+				    tail_count);
+	}
+
+	/* Appends the remaining choices from the existing user dictionary while leaving room for tail forms. */
+	if (learned != NULL) {
+		for (i = 0; i < learned->candidate_count; i++) {
+			candidate = learned->candidates[i];
+			candidate_length = strlen(candidate);
+			convert_append_body(convert->lattice,
+					    text,
+					    segment,
+					    candidate,
+					    candidate_length,
+					    tails,
+					    tail_lengths,
+					    tail_count);
+		}
+	}
+
+	/* Places the reading-as-typed (hiragana) fallback ahead of partial-katakana forms when collected. */
+	if (tail_count != 0U) {
+		same = ja_bytes_equal(tails[0], tail_lengths[0], span_bytes, span_length);
+		if (same) {
+			before = segment->candidate_count;
+			added = ja_segment_add_candidate(segment, tails[0], tail_lengths[0]);
+			if (added && segment->candidate_count > before)
+				ja_lattice_describe(convert->lattice, text, segment, before);
+		}
+	}
+
+	/* Appends the kept other form of an unknown word (katakana with its hiragana ending) with its own words. */
+	if (flipped_length != 0U) {
+		is_tail = convert_matches_tail(flipped, flipped_length, tails, tail_lengths, tail_count);
+		if (!is_tail) {
+			before = segment->candidate_count;
+			convert_append_body(convert->lattice,
+					    text,
+					    segment,
+					    flipped,
+					    flipped_length,
+					    tails,
+					    tail_lengths,
+					    tail_count);
+			if (segment->candidate_count > before)
+				segment->words[before] = flipped_words;
+		}
+	}
+
+	/* Appends deferred stem-katakana forms with particles while preserving slots for the final tails. */
+	for (i = 0; i < work->candidate_count; i++) {
+		candidate = work->candidates[i];
+		candidate_length = strlen(candidate);
+		is_tail = convert_matches_tail(candidate, candidate_length, tails, tail_lengths, tail_count);
+		if (is_tail)
+			continue;
+
+		kana_copy = convert_is_kana_copy(text, segment->start, segment->end, candidate, candidate_length);
+		if (!kana_copy)
+			continue;
+
+		convert_append_body(convert->lattice,
+				    text,
+				    segment,
+				    candidate,
+				    candidate_length,
+				    tails,
+				    tail_lengths,
+				    tail_count);
+	}
+
+	/* Appends the hiragana, katakana, and half-width fallback forms in the reserved final slots. */
+	for (i = 0; i < tail_count; i++) {
+		before = segment->candidate_count;
+		added = ja_segment_add_candidate(segment, tails[i], tail_lengths[i]);
+		if (added && segment->candidate_count > before)
+			ja_lattice_describe(convert->lattice, text, segment, before);
+	}
+
+	/* Keeps only candidate 0 when the caller asked for a single candidate after a zero-lattice fallback. */
+	if (limit == 1U && segment->candidate_count > 1U)
+		segment->candidate_count = 1U;
+}
+
+/*
+ * Decides the source of a fixed span whose boundaries were not produced by
+ * ja_convert_split (resizing, undo, single-character edits, or forms).
+ *
+ * Splits the isolated span through the dictionary segmenter (without the
+ * user dictionary): a single everyday span becomes JA_SPAN_EVERYDAY, a
+ * mark-only span or missing table becomes JA_SPAN_DICTIONARY, and everything
+ * else becomes JA_SPAN_TABLE.
+ */
+enum ja_span_source
+ja_convert_span_source(
+	struct ja_core *core,
+	const struct ja_text *text,
+	size_t start,
+	size_t end)
+{
+	struct ja_convert *convert;
+	struct ja_text *part;
+	struct ja_lexicon dict_lexicon;
+	size_t base;
+	size_t count;
+	size_t i;
+	bool all_marks;
+
+	/* Without an open table or for an invalid range, stays on the dictionary path. */
+	convert = core->convert;
+	if (convert == NULL || start >= end || end > text->unit_count)
+		return JA_SPAN_DICTIONARY;
+
+	/* A span made solely of sentence-ending marks uses the dictionary path. */
+	all_marks = ja_convert_range_all_marks(text, start, end);
+	if (all_marks)
+		return JA_SPAN_DICTIONARY;
+
+	/* Builds a text view of the isolated span in scratch memory. */
+	part = &convert->part;
+	base = text->offsets[start];
+	part->length = text->offsets[end] - base;
+	memmove(part->bytes, text->bytes + base, part->length);
+	part->bytes[part->length] = '\0';
+	part->unit_count = end - start;
+
+	/* Translates each unit's byte offset and kana flag into the isolated span. */
+	for (i = 0; i < part->unit_count; i++) {
+		part->offsets[i] = text->offsets[start + i] - base;
+		part->kana[i] = text->kana[start + i];
+	}
+
+	part->offsets[part->unit_count] = part->length;
+
+	/* Splits the isolated span without the user dictionary to test whether it is one everyday word. */
+	dict_lexicon = core->lexicon;
+	dict_lexicon.user = NULL;
+	count = ja_segment_split(&dict_lexicon, part, 0U, convert->dict_spans, JA_UNITS_MAX);
+	if (count == 1U && convert->dict_spans[0].everyday)
+		return JA_SPAN_EVERYDAY;
+
+	/* Otherwise uses the table's candidate priority. */
+	return JA_SPAN_TABLE;
+}
+
+/*
+ * Appends a candidate to a segment and, when a table of words is open and
+ * the candidate was newly added, describes its words through the lattice.
+ *
+ * When text is NULL and a table is open, the composition's text is built in
+ * the conversion scratch buffer first.  Returns whether the segment holds
+ * the candidate afterwards.
+ */
+bool
+ja_convert_add_candidate(
+	struct ja_core *core,
+	const struct ja_text *text,
+	struct ja_segment *segment,
+	const char *candidate,
+	size_t length)
+{
+	const struct ja_text *source_text;
+	size_t before;
+	bool added;
+
+	/* Appends the candidate through the segment helper, preserving existing entries. */
+	before = segment->candidate_count;
+	added = ja_segment_add_candidate(segment, candidate, length);
+	if (!added)
+		return false;
+
+	/* Describes a newly added candidate when a table of words is open. */
+	if (segment->candidate_count > before && core->convert != NULL) {
+		source_text = text;
+		if (source_text == NULL) {
+			ja_text_build(&core->convert->part, core->units, core->unit_count);
+			source_text = &core->convert->part;
+		}
+
+		ja_lattice_describe(core->convert->lattice, source_text, segment, before);
+
+		/* Drops scratch text immediately in a secret field. */
+		if (!core->learning)
+			ja_convert_clear_scratch(core->convert);
+	}
+
+	/* Succeeded: the segment contains the candidate with up-to-date word metadata. */
+	return true;
+}
+
+/*
+ * Builds the word left of the segment at index into left, using buffer
+ * (IME_CANDIDATE_MAX bytes) when the left segment's reading must be encoded.
+ *
+ * Gives the start of a sentence (lexeme 0 and NULL surface) when there is no
+ * prior word, when the prior segment ended in a sentence-ending mark, or
+ * when a reading does not fit in buffer.
+ */
+void
+ja_convert_left(
+	const struct ja_core *core,
+	size_t index,
+	struct ja_left *left,
+	char *buffer)
+{
+	const struct ja_segment *segment;
+	const struct ja_candidate_words *words;
+	const char *candidate;
+	char encoded[8];
+	size_t length;
+	size_t used;
+	size_t i;
+	uint32_t last_code;
+	uint32_t lexeme;
+	bool is_mark;
+
+	/* Defaults to the start of a sentence until a prior word is found. */
+	left->lexeme = 0;
+	left->surface = NULL;
+
+	/* At the first segment, takes the word kept from an earlier partial commit. */
+	if (index == 0U) {
+		/* Supplies the kept word only when one is present and non-empty. */
+		if (core->left.present &&
+		    core->left.lexeme != 0U &&
+		    core->left.surface[0] != '\0') {
+			left->lexeme = core->left.lexeme;
+			left->surface = core->left.surface;
+		}
+
+		/* Succeeded: gave the word left of the first segment, or the start of a sentence. */
+		return;
+	}
+
+	/* Without segments there is no segment before index. */
+	if (core->segments == NULL)
+		return;
+
+	/* A segment showing its reading, or with no candidates, classifies from its last character. */
+	segment = &core->segments[index - 1U];
+	if (segment->reading || segment->candidate_count == 0U) {
+		/* An empty segment or one ending in a sentence-ending mark starts a new sentence. */
+		if (segment->start >= segment->end)
+			return;
+
+		last_code = core->units[segment->end - 1U].code;
+		lexeme = convert_code_lexeme(last_code);
+		if (lexeme == 0U)
+			return;
+
+		/* Without a caller buffer the reading cannot be encoded. */
+		if (buffer == NULL)
+			return;
+
+		/* Encodes the reading into buffer; a reading too long falls back to the start of a sentence. */
+		length = 0;
+		for (i = segment->start; i < segment->end; i++) {
+			used = ja_utf8_encode(core->units[i].code, encoded);
+			if (length + used >= IME_CANDIDATE_MAX)
+				return;
+
+			memcpy(buffer + length, encoded, used);
+			length += used;
+		}
+
+		/* An empty reading carries no writing. */
+		if (length == 0U)
+			return;
+
+		/* Succeeded: exposes the encoded reading with its fixed table word class. */
+		buffer[length] = '\0';
+		left->lexeme = lexeme;
+		left->surface = buffer;
+		return;
+	}
+
+	/* Guards against a selection outside the candidate list. */
+	if (segment->selected >= segment->candidate_count)
+		return;
+
+	/* A segment whose last word ended the sentence leaves the start of a sentence. */
+	words = &segment->words[segment->selected];
+	if (words->last_lexeme == 0U)
+		return;
+
+	/* A segment whose reading ended in a sentence-ending mark starts a new sentence even without a table. */
+	if (segment->start < segment->end) {
+		is_mark = ja_lattice_is_mark(core->units[segment->end - 1U].code);
+		if (is_mark)
+			return;
+	}
+
+	/* Extracts the last word's writing from the chosen candidate. */
+	candidate = segment->candidates[segment->selected];
+	length = strlen(candidate);
+	if ((size_t)words->last_start >= length)
+		return;
+
+	/* A candidate whose own writing ends in a sentence-ending mark starts a new sentence. */
+	last_code = convert_last_code(candidate, length);
+	is_mark = ja_lattice_is_mark(last_code);
+	if (is_mark)
+		return;
+
+	/* Succeeded: exposes the last word of the previous segment's chosen candidate. */
+	left->lexeme = words->last_lexeme;
+	left->surface = candidate + words->last_start;
+}
+
+/*
+ * Copies the word left of the next segment from a standalone segment's first
+ * candidate into buffer (IME_CANDIDATE_MAX bytes), for keyboard conversion
+ * where one working segment is reused across spans.
+ */
+void
+ja_convert_segment_left(
+	const struct ja_text *text,
+	const struct ja_segment *segment,
+	struct ja_left *left,
+	char *buffer)
+{
+	const struct ja_candidate_words *words;
+	const char *candidate;
+	const char *reading;
+	size_t length;
+	size_t tail_length;
+	uint32_t last_code;
+	uint32_t lexeme;
+	bool is_mark;
+
+	/* Defaults to the start of a sentence until a usable word is copied. */
+	left->lexeme = 0;
+	left->surface = NULL;
+	if (buffer == NULL)
+		return;
+
+	/* Without candidates, falls back to the segment's reading classified by its last character. */
+	if (segment->candidate_count == 0U) {
+		if (segment->start >= segment->end || segment->end > text->unit_count)
+			return;
+
+		reading = text->bytes + text->offsets[segment->start];
+		length = text->offsets[segment->end] - text->offsets[segment->start];
+		if (length == 0U || length >= IME_CANDIDATE_MAX)
+			return;
+
+		last_code = convert_last_code(reading, length);
+		lexeme = convert_code_lexeme(last_code);
+		if (lexeme == 0U)
+			return;
+
+		memcpy(buffer, reading, length);
+		buffer[length] = '\0';
+		left->lexeme = lexeme;
+		left->surface = buffer;
+		return;
+	}
+
+	/* A candidate whose last word ended the sentence leaves the start of a sentence. */
+	words = &segment->words[0];
+	if (words->last_lexeme == 0U)
+		return;
+
+	/* Copies the last word's writing into the caller's buffer so the segment can be reused. */
+	candidate = segment->candidates[0];
+	length = strlen(candidate);
+	if ((size_t)words->last_start >= length)
+		return;
+
+	last_code = convert_last_code(candidate, length);
+	is_mark = ja_lattice_is_mark(last_code);
+	if (is_mark)
+		return;
+
+	tail_length = length - (size_t)words->last_start;
+	if (tail_length == 0U || tail_length >= IME_CANDIDATE_MAX)
+		return;
+
+	/* Succeeded: exposes the copied last word of candidate 0. */
+	memcpy(buffer, candidate + words->last_start, tail_length);
+	buffer[tail_length] = '\0';
+	left->lexeme = words->last_lexeme;
+	left->surface = buffer;
+}
+
+/*
+ * Gives the fixed table word number for committed raw text based on its last
+ * character: 0 for a sentence-ending mark, JA_MODEL_WORD_NUMBER for a digit,
+ * JA_MODEL_WORD_SYMBOL for a non-mark symbol or ASCII letter, or
+ * JA_MODEL_WORD_UNKNOWN otherwise.
+ */
+uint32_t
+ja_convert_text_lexeme(
+	const char *text,
+	size_t length)
+{
+	uint32_t last_code;
+	uint32_t lexeme;
+
+	/* Empty text carries no word. */
+	if (text == NULL || length == 0U)
+		return 0U;
+
+	/* Classifies by the last code point in the committed text. */
+	last_code = convert_last_code(text, length);
+	lexeme = convert_code_lexeme(last_code);
+
+	/* Succeeded: the word number for the committed text. */
+	return lexeme;
+}
+
+/*
+ * Tells whether every unit in [start, end) is a sentence-ending mark in the
+ * table's lattice.
+ */
+bool
+ja_convert_range_all_marks(
+	const struct ja_text *text,
+	size_t start,
+	size_t end)
+{
+	size_t unit;
+	bool is_mark;
+
+	/* An empty range or one past the composition has no marks. */
+	if (start >= end || end > text->unit_count)
+		return false;
+
+	/* Checks each unit in the range. */
+	for (unit = start; unit < end; unit++) {
+		is_mark = convert_unit_is_mark(text, unit);
+		if (!is_mark)
+			return false;
+	}
+
+	/* Succeeded: every unit in the range is a sentence-ending mark. */
+	return true;
+}
+
+/*
+ * Tells whether a non-mark, non-digit code point is a symbol or a letter of
+ * another script rather than Japanese kana or kanji.
+ */
+static bool
+convert_code_is_symbol(
+	uint32_t code)
+{
+	/* Bytes that are no character stand as an unknown word. */
+	if (code == 0U)
+		return false;
+
+	/* The middle dot stands among the katakana but is a symbol. */
+	if (code == 0x30fbU)
+		return true;
+
+	/* Iteration and closing marks that stand for kanji. */
+	if (code >= 0x3005U && code <= 0x3007U)
+		return false;
+
+	/* Hiragana and katakana with their extensions. */
+	if (code >= 0x3041U && code <= 0x30ffU)
+		return false;
+	if (code >= 0x31f0U && code <= 0x31ffU)
+		return false;
+	if (code >= 0xff66U && code <= 0xff9fU)
+		return false;
+
+	/* Kanji with their extensions and compatibility forms. */
+	if (code >= 0x3400U && code <= 0x9fffU)
+		return false;
+	if (code >= 0xf900U && code <= 0xfaffU)
+		return false;
+	if (code >= 0x20000U && code <= 0x3ffffU)
+		return false;
+
+	/* Everything else is a symbol to the table. */
+	return true;
+}
+
+/*
+ * Maps the trailing character of raw text to its fixed table word number.
+ */
+static uint32_t
+convert_code_lexeme(
+	uint32_t code)
+{
+	bool is_mark;
+	bool is_digit;
+	bool is_symbol;
+
+	/* A sentence-ending mark resets context to the start of a sentence. */
+	is_mark = ja_lattice_is_mark(code);
+	if (is_mark)
+		return 0U;
+
+	/* A digit uses the table's fixed number word. */
+	is_digit = ja_lattice_is_digit(code);
+	if (is_digit)
+		return JA_MODEL_WORD_NUMBER;
+
+	/* A literal symbol or Latin letter uses the table's fixed symbol word. */
+	is_symbol = convert_code_is_symbol(code);
+	if (is_symbol)
+		return JA_MODEL_WORD_SYMBOL;
+
+	/* Any other character (kana, kanji) stands as an unknown word. */
+	return JA_MODEL_WORD_UNKNOWN;
+}
+
+/*
+ * Decodes the code point of one unit in a ja_text.
+ */
+static uint32_t
+convert_unit_code(
+	const struct ja_text *text,
+	size_t unit)
+{
+	uint32_t code;
+
+	/* Decodes the UTF-8 character at unit. */
+	code = 0;
+	(void)ja_utf8_decode(text->bytes + text->offsets[unit],
+			     text->offsets[unit + 1U] - text->offsets[unit],
+			     &code);
+
+	/* Succeeded: the decoded code point. */
+	return code;
+}
+
+/*
+ * Tells whether one unit in a ja_text is a sentence-ending mark.
+ */
+static bool
+convert_unit_is_mark(
+	const struct ja_text *text,
+	size_t unit)
+{
+	uint32_t code;
+	bool is_mark;
+
+	/* Decodes the unit and tests it against the sentence-ending marks. */
+	code = convert_unit_code(text, unit);
+	is_mark = ja_lattice_is_mark(code);
+	if (is_mark)
+		return true;
+
+	/* Not a sentence-ending mark. */
+	return false;
+}
+
+/*
+ * Tells whether any unit in [start, end) is a sentence-ending mark.
+ */
+static bool
+convert_range_has_mark(
+	const struct ja_text *text,
+	size_t start,
+	size_t end)
+{
+	size_t unit;
+	bool is_mark;
+
+	/* Checks each unit in the range for a sentence-ending mark. */
+	for (unit = start; unit < end; unit++) {
+		is_mark = convert_unit_is_mark(text, unit);
+		if (is_mark)
+			return true;
+	}
+
+	/* No unit in the range is a sentence-ending mark. */
+	return false;
+}
+
+/*
+ * Decodes the last UTF-8 code point in a byte range.
+ */
+static uint32_t
+convert_last_code(
+	const char *text,
+	size_t length)
+{
+	size_t position;
+	size_t used;
+	uint32_t code;
+
+	/* Walks forward through the UTF-8 characters to keep the final code point. */
+	code = 0;
+	position = 0;
+	while (position < length) {
+		used = ja_utf8_decode(text + position, length - position, &code);
+		if (used == 0U)
+			break;
+
+		position += used;
+	}
+
+	/* Succeeded: the final code point, or 0 for an empty string. */
+	return code;
+}
+
+/*
+ * Tells whether an aligned table range has a user_choice span whose exact
+ * [start, end) does not appear among the dictionary spans of the same range.
+ */
+static bool
+convert_has_unique_choice(
+	const struct ja_span *dict_spans,
+	size_t o_from,
+	size_t o_to,
+	const struct ja_span *table_spans,
+	size_t n_from,
+	size_t n_to)
+{
+	size_t i;
+	size_t j;
+	bool matched;
+
+	/* Checks each table span marked with user_choice against the dictionary spans. */
+	for (j = n_from; j < n_to; j++) {
+		if (!table_spans[j].user_choice)
+			continue;
+
+		matched = false;
+		for (i = o_from; i < o_to; i++) {
+			if (dict_spans[i].start == table_spans[j].start &&
+			    dict_spans[i].end == table_spans[j].end) {
+				matched = true;
+				break;
+			}
+		}
+
+		if (!matched)
+			return true;
+	}
+
+	/* No table user_choice span introduced a boundary absent from the dictionary split. */
+	return false;
+}
+
+/*
+ * Tells whether a candidate is just the span's reading copied in hiragana or
+ * katakana (character for character).
+ */
+static bool
+convert_is_kana_copy(
+	const struct ja_text *text,
+	size_t start,
+	size_t end,
+	const char *candidate,
+	size_t length)
+{
+	size_t position;
+	size_t used;
+	size_t unit;
+	uint32_t reading_code;
+	uint32_t katakana_code;
+	uint32_t candidate_code;
+
+	/* Compares each unit of the span against the corresponding character in candidate. */
+	position = 0;
+	for (unit = start; unit < end; unit++) {
+		if (position >= length)
+			return false;
+
+		reading_code = convert_unit_code(text, unit);
+		katakana_code = ja_to_katakana(reading_code);
+		candidate_code = 0;
+		used = ja_utf8_decode(candidate + position, length - position, &candidate_code);
+		if (used == 0U)
+			return false;
+
+		if (candidate_code != reading_code && candidate_code != katakana_code)
+			return false;
+
+		position += used;
+	}
+
+	/* Matches only when no extra bytes follow the last unit. */
+	if (position != length)
+		return false;
+
+	/* Every character matches the reading as-is or in katakana. */
+	return true;
+}
+
+/*
+ * Writes a span in katakana into out; returns the byte length, or 0 if it
+ * does not fit.
+ */
+static size_t
+convert_build_katakana(
+	const struct ja_text *text,
+	size_t start,
+	size_t end,
+	char *out,
+	size_t size)
+{
+	char encoded[8];
+	size_t length;
+	size_t unit;
+	size_t used;
+	uint32_t code;
+	uint32_t katakana;
+
+	/* Converts each unit of the span to katakana. */
+	length = 0;
+	for (unit = start; unit < end; unit++) {
+		code = convert_unit_code(text, unit);
+		katakana = ja_to_katakana(code);
+		used = ja_utf8_encode(katakana, encoded);
+		if (length + used >= size)
+			return 0U;
+
+		memcpy(out + length, encoded, used);
+		length += used;
+	}
+
+	/* Terminates and reports the written length. */
+	out[length] = '\0';
+	return length;
+}
+
+/*
+ * Writes a span with full-width ASCII marks converted to half width into out;
+ * returns the byte length, or 0 if it does not fit.
+ */
+static size_t
+convert_build_half(
+	const struct ja_text *text,
+	size_t start,
+	size_t end,
+	char *out,
+	size_t size)
+{
+	char encoded[8];
+	size_t length;
+	size_t unit;
+	size_t used;
+	uint32_t code;
+	uint32_t half;
+
+	/* Converts each full-width ASCII mark in the span to its half-width code point. */
+	length = 0;
+	for (unit = start; unit < end; unit++) {
+		code = convert_unit_code(text, unit);
+		half = ja_engine_half_mark(code);
+		used = ja_utf8_encode(half, encoded);
+		if (length + used >= size)
+			return 0U;
+
+		memcpy(out + length, encoded, used);
+		length += used;
+	}
+
+	/* Terminates and reports the written length. */
+	out[length] = '\0';
+	return length;
+}
+
+/*
+ * Collects the distinct tail fallback forms (hiragana, katakana, half-width)
+ * that fit a candidate slot, returning how many were collected (0 to 3).
+ */
+static size_t
+convert_collect_tails(
+	const struct ja_text *text,
+	size_t start,
+	size_t end,
+	char tails[CONVERT_TAILS_MAX][IME_CANDIDATE_MAX],
+	size_t lengths[CONVERT_TAILS_MAX])
+{
+	const char *reading;
+	char buffer[IME_CANDIDATE_MAX];
+	size_t reading_length;
+	size_t length;
+	size_t count;
+	bool duplicate;
+
+	count = 0;
+
+	/* First tail form: the reading as typed (hiragana). */
+	reading = text->bytes + text->offsets[start];
+	reading_length = text->offsets[end] - text->offsets[start];
+	if (reading_length != 0U && reading_length < IME_CANDIDATE_MAX) {
+		memcpy(tails[count], reading, reading_length);
+		tails[count][reading_length] = '\0';
+		lengths[count] = reading_length;
+		count++;
+	}
+
+	/* Second tail form: the reading in katakana, when distinct from earlier tails. */
+	length = convert_build_katakana(text, start, end, buffer, sizeof(buffer));
+	if (length != 0U) {
+		duplicate = convert_matches_tail(buffer, length, tails, lengths, count);
+		if (!duplicate && count < CONVERT_TAILS_MAX) {
+			memcpy(tails[count], buffer, length + 1U);
+			lengths[count] = length;
+			count++;
+		}
+	}
+
+	/* Third tail form: the reading with full-width marks in half width, when distinct. */
+	length = convert_build_half(text, start, end, buffer, sizeof(buffer));
+	if (length != 0U) {
+		duplicate = convert_matches_tail(buffer, length, tails, lengths, count);
+		if (!duplicate && count < CONVERT_TAILS_MAX) {
+			memcpy(tails[count], buffer, length + 1U);
+			lengths[count] = length;
+			count++;
+		}
+	}
+
+	/* Succeeded: the number of distinct tail forms. */
+	return count;
+}
+
+/*
+ * Tells whether a candidate matches one of the collected tail forms.
+ */
+static bool
+convert_matches_tail(
+	const char *candidate,
+	size_t length,
+	char tails[CONVERT_TAILS_MAX][IME_CANDIDATE_MAX],
+	const size_t lengths[CONVERT_TAILS_MAX],
+	size_t tail_count)
+{
+	size_t i;
+	bool same;
+
+	/* Checks each collected tail form. */
+	for (i = 0; i < tail_count; i++) {
+		same = ja_bytes_equal(tails[i], lengths[i], candidate, length);
+		if (same)
+			return true;
+	}
+
+	/* Does not match any tail form. */
+	return false;
+}
+
+/*
+ * Tells whether the content of candidate 0 is the newest choice learned after
+ * the word on the left, looked up as a commit writes it.
+ */
+static bool
+convert_first_is_choice(
+	const struct ja_user *chosen,
+	const struct ja_text *text,
+	const struct ja_segment *segment,
+	const struct ja_left *left)
+{
+	const struct ja_user_entry *learned;
+	const struct ja_candidate_words *words;
+	const char *surface;
+	const char *reading;
+	char key[IME_CANDIDATE_MAX];
+	size_t surface_length;
+	size_t reading_length;
+	size_t key_length;
+	size_t content_units;
+	bool same;
+
+	/* Nothing is learned, or the content runs past the segment. */
+	words = &segment->words[0];
+	content_units = words->content_units;
+	if (chosen == NULL || content_units == 0U || segment->start + content_units > segment->end)
+		return false;
+
+	/* The word on the left; "^" is the start of a sentence. */
+	surface = "^";
+	if (left != NULL && left->surface != NULL)
+		surface = left->surface;
+
+	/* When the key does not fit, nothing was written under it. */
+	surface_length = strlen(surface);
+	reading = text->bytes + text->offsets[segment->start];
+	reading_length = text->offsets[segment->start + content_units] - text->offsets[segment->start];
+	key_length = surface_length + 1U + reading_length;
+	if (reading_length == 0U || key_length >= sizeof(key))
+		return false;
+
+	/* A choice after a word only counts while the reading has its own entry. */
+	learned = ja_user_find(chosen, reading, reading_length);
+	if (learned == NULL)
+		return false;
+
+	/* The choices learned after the word on the left. */
+	memcpy(key, surface, surface_length);
+	key[surface_length] = '\t';
+	memcpy(key + surface_length + 1U, reading, reading_length);
+	learned = ja_user_find(chosen, key, key_length);
+	if (learned == NULL || learned->candidate_count == 0U)
+		return false;
+
+	/* The newest one against the content of candidate 0. */
+	same = ja_bytes_equal(learned->candidates[0], strlen(learned->candidates[0]), segment->candidates[0], words->content_bytes);
+	return same;
+}
+
+/*
+ * Finds a candidate in a segment by its bytes; returns segment->candidate_count
+ * when not found.
+ */
+static size_t
+convert_find_candidate(
+	const struct ja_segment *segment,
+	const char *candidate,
+	size_t length)
+{
+	size_t existing_length;
+	size_t i;
+	bool same;
+
+	/* Searches the segment's current candidates linearly. */
+	for (i = 0; i < segment->candidate_count; i++) {
+		existing_length = strlen(segment->candidates[i]);
+		same = ja_bytes_equal(segment->candidates[i], existing_length, candidate, length);
+		if (same)
+			return i;
+	}
+
+	/* Not present in the segment. */
+	return segment->candidate_count;
+}
+
+/*
+ * Moves the candidate and its words from index from down to index to,
+ * shifting the entries between them up by one.
+ */
+static void
+convert_move_candidate(
+	struct ja_segment *segment,
+	size_t from,
+	size_t to)
+{
+	char saved_text[IME_CANDIDATE_MAX];
+	struct ja_candidate_words saved_words;
+	size_t i;
+
+	/* Nothing to move unless from lies strictly after to inside the list. */
+	if (from <= to || from >= segment->candidate_count)
+		return;
+
+	/* Saves the moving entry and shifts the preceding entries forward together. */
+	memcpy(saved_text, segment->candidates[from], sizeof(saved_text));
+	saved_words = segment->words[from];
+	for (i = from; i > to; i--) {
+		memcpy(segment->candidates[i], segment->candidates[i - 1U], sizeof(segment->candidates[i]));
+		segment->words[i] = segment->words[i - 1U];
+	}
+
+	/* Writes the saved candidate and its words into to. */
+	memcpy(segment->candidates[to], saved_text, sizeof(segment->candidates[to]));
+	segment->words[to] = saved_words;
+}
+
+/*
+ * Places a candidate at target_pos: moves an existing entry with its words,
+ * or appends at the back, describes it while candidate 0 stays in place,
+ * then moves it to target_pos.
+ */
+static void
+convert_place_candidate(
+	const struct ja_lattice *lattice,
+	const struct ja_text *text,
+	struct ja_segment *segment,
+	const char *candidate,
+	size_t length,
+	size_t target_pos)
+{
+	size_t found;
+	size_t before;
+	bool added;
+
+	/* Rejects empty or oversized candidates. */
+	if (length == 0U || length >= IME_CANDIDATE_MAX)
+		return;
+
+	/* Moves an existing candidate together with its words without re-describing. */
+	found = convert_find_candidate(segment, candidate, length);
+	if (found < segment->candidate_count) {
+		if (found > target_pos)
+			convert_move_candidate(segment, found, target_pos);
+		return;
+	}
+
+	/* Appends at the back, describes before moving, then shifts into target_pos. */
+	before = segment->candidate_count;
+	added = ja_segment_add_candidate(segment, candidate, length);
+	if (!added || segment->candidate_count <= before)
+		return;
+
+	ja_lattice_describe(lattice, text, segment, before);
+	if (before > target_pos)
+		convert_move_candidate(segment, before, target_pos);
+}
+
+/*
+ * Appends a non-tail candidate and describes it, leaving enough slots free
+ * at the end of the segment for every tail form not yet listed.
+ */
+static void
+convert_append_body(
+	const struct ja_lattice *lattice,
+	const struct ja_text *text,
+	struct ja_segment *segment,
+	const char *candidate,
+	size_t length,
+	char tails[CONVERT_TAILS_MAX][IME_CANDIDATE_MAX],
+	const size_t tail_lengths[CONVERT_TAILS_MAX],
+	size_t tail_count)
+{
+	size_t found;
+	size_t missing;
+	size_t before;
+	size_t i;
+	bool same;
+	bool added;
+
+	/* Rejects empty, oversized, or duplicate candidates. */
+	if (length == 0U || length >= IME_CANDIDATE_MAX)
+		return;
+
+	found = convert_find_candidate(segment, candidate, length);
+	if (found < segment->candidate_count)
+		return;
+
+	/* Counts how many tail forms still need slots after this candidate is added. */
+	missing = 0;
+	for (i = 0; i < tail_count; i++) {
+		same = ja_bytes_equal(tails[i], tail_lengths[i], candidate, length);
+		if (same)
+			continue;
+
+		found = convert_find_candidate(segment, tails[i], tail_lengths[i]);
+		if (found >= segment->candidate_count)
+			missing++;
+	}
+
+	/* Leaves the final slots free for any tail forms still missing. */
+	if (segment->candidate_count + 1U + missing > IME_CANDIDATES_MAX)
+		return;
+
+	/* Appends the candidate and describes its words through the lattice. */
+	before = segment->candidate_count;
+	added = ja_segment_add_candidate(segment, candidate, length);
+	if (added && segment->candidate_count > before)
+		ja_lattice_describe(lattice, text, segment, before);
+}

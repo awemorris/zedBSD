@@ -31,8 +31,8 @@
 /* Layout constants. */
 #define RDP_PAD			18
 #define RDP_GAP			16
-#define RDP_FIELD_X		180
 #define RDP_TEXT_TITLE		15U
+#define RDP_TEXT_ROW		14U
 #define RDP_TEXT_SMALL		13U
 
 static void rdp_connect_address(const struct se_app *app, unsigned port, char *text, size_t size);
@@ -66,6 +66,7 @@ se_remote_desktop_draw(
 	int capable;
 	int enabled;
 	int btn_w;
+	int field_left;
 	int height;
 	int y;
 
@@ -127,12 +128,23 @@ se_remote_desktop_draw(
 	y = se_row_value(app, canvas, x, y, width, kl_tr("Account"), user_name, 0);
 	y = se_row_value(app, canvas, x, y, width, kl_tr("NTLM status"), reg_status, 0);
 
-	(void)kl_text_draw_fit(app->text, canvas, x + RDP_PAD + 2, kl_text_center(RDP_TEXT_TITLE, y + 10, 36), kl_tr("Password"), RDP_TEXT_TITLE, 0, RDP_FIELD_X - 24, SE_COLOR_TEXT);
+	/* The password's row: its label and field in the columns of the rows above. */
+	field_left = se_row_value_left(x, width);
+	(void)kl_text_draw_fit(
+		app->text,
+		canvas,
+		x + RDP_PAD + 2,
+		kl_text_center(RDP_TEXT_ROW, y + 10, 36),
+		kl_tr("Password"),
+		RDP_TEXT_ROW,
+		0,
+		field_left - x - RDP_PAD - 14,
+		SE_COLOR_TEXT_SECONDARY);
 	btn_label = state->user_registered ? kl_tr("Update") : kl_tr("Register");
 	btn_w = se_button_width(app, btn_label);
-	box.x = x + RDP_FIELD_X;
+	box.x = field_left;
 	box.y = y + 10;
-	box.width = width - RDP_FIELD_X - RDP_PAD - btn_w - 12;
+	box.width = x + width - RDP_PAD - btn_w - 12 - field_left;
 	if (box.width < 120)
 		box.width = 120;
 	box.height = 36;

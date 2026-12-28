@@ -1220,7 +1220,7 @@ view_front_focus_field(
 	return 0;
 }
 
-/* Queues the text an input method composes. */
+/* Queues the text an input method composes, for the text input's session the program saw. */
 int
 view_front_compose(
 	struct browser_view *view,
@@ -1236,6 +1236,8 @@ view_front_compose(
 	item.kind = FRONT_COMPOSE;
 	item.number = begin;
 	item.other = end;
+	item.checked = 1;
+	item.session = view_front_snapshot(view)->text_session;
 	item.text = front_copy(preedit);
 	if (item.text == NULL)
 		return ENOMEM;
@@ -2762,6 +2764,10 @@ front_execute(
 		(void)front_note(front, &note);
 		break;
 	case FRONT_COMPOSE:
+		/* A composing made for another session than the program saw is dropped. */
+		session = browser_view_text_session(view);
+		if (item->checked && session != item->session)
+			break;
 		error = browser_view_compose(view, item->text, item->number, item->other);
 		break;
 	case FRONT_COMMIT:

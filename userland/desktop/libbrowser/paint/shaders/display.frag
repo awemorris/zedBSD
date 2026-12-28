@@ -10,9 +10,9 @@
 // color of the image under the pixel's centre, the four texels around it mixed by
 // their nearness (a bilinear sampler on texels premultiplied by their alpha; the same steps as the CPU
 // renderer's, in single precision), and its alpha scaled by the item's.  Either is
-// cut by the rounded corners of the clip around it, as the CPU renderer cuts them
-// (one clip's: paint/vulkan.c picks it), each corner's share by area from a
-// formula both renderers evaluate.  A rounded rectangle (kind 5) is also cut by
+// cut by the rounded corners of the clips around it, as the CPU renderer cuts them
+// (one box, each corner one clip's: paint/vulkan.c makes it), each corner's share by
+// area from a formula both renderers evaluate.  A rounded rectangle (kind 5) is also cut by
 // its own corners, from its whole rectangle before the clip cut it.  A shadow
 // without blur (kind 6) covers a pixel by the area its rounded rectangle covers, or
 // for an inset one the share the rectangle leaves.  The color goes out premultiplied (its

@@ -641,6 +641,10 @@ struct page_child_tree {
 	int restyled;
 	/* The document's svg_reference_generation its inline svg elements were last marked at (page_svg_references_mark). */
 	uint32_t svg_reference_seen;
+	/* The page's frame_sheets_generation and layout_serial when this child tree was laid out, and whether it met any query container. */
+	uint32_t laid_frame_sheets;
+	uint32_t laid_page_serial;
+	int has_containers;
 	int readable;
 	uint64_t stamp;
 	uint64_t used;
@@ -725,7 +729,8 @@ struct page_heap {
  * What an input method composes in an editing host (editing.c): the host, set
  * while composing is (the page was told compositionstart and is owed the
  * end), the text last told and its cursor, from cursor_begin to cursor, in
- * units.
+ * units; caret says the input method's cursor shows at cursor (it does not
+ * with a chosen part, and an input method may hide it).
  */
 struct page_editing {
 	struct dom_element *host;
@@ -733,6 +738,7 @@ struct page_editing {
 	struct wb_units composed;
 	size_t cursor_begin;
 	size_t cursor;
+	int caret;
 };
 
 /*
@@ -938,6 +944,15 @@ struct page {
 	double motions_now;
 	/* The time of the last frame's update of the animations (page_animation_tick): the clock the transitions and animations run by. */
 	double motion_time;
+	/* The document generation at which the transition generation was last advanced. */
+	uint32_t motions_generation;
+	/*
+	 * Whether the only document changes since the last clean layout were CSS
+	 * animation control operations, and the page_generation() right after the
+	 * latest such control.
+	 */
+	int motions_control_clean;
+	uint32_t motions_control_generation;
 	/*
 	 * The update of the last step the animations that only turn took, while it is measured (turn_measured): what its styles, layout
 	 * and painting took so far in microseconds, and whether the step is alone in it, as far as the document's generation and the
@@ -1234,6 +1249,14 @@ struct page {
 	int fonts_watched;
 	/* A face's fetch began since the sets were last told (the next turn tells them). */
 	int fonts_start_due;
+	/* The current sheet-gathering pass number, face rank counted in it, and next expected table index. */
+	uint32_t fonts_gathering;
+	uint32_t fonts_met;
+	size_t fonts_expected;
+	/* Set while gathering sheets for a scratch engine so the page's active web font list stays unchanged. */
+	int fonts_apart;
+	/* Set when the listed web faces or their order changed and must be pushed to the text system. */
+	int fonts_reorder;
 	uint32_t styling;
 	page_console console;
 	void *console_context;
@@ -1250,6 +1273,8 @@ struct page {
 	struct dom_node *clipboard_cut_end;
 	uint32_t clipboard_cut_start_offset;
 	uint32_t clipboard_cut_end_offset;
+	/* The DataTransfer the input events of a paste under way carry (NULL: none), a root while a paste runs. */
+	struct vm_cell *paste_transfer;
 	/* Whether the program opens new windows for the page's requests (a request opens in place of the top-level document otherwise). */
 	int window_opener;
 	/* Whether the program can make its window fullscreen for the page's requests. */
@@ -1346,6 +1371,20 @@ struct page {
 	void *focus_claim_context;
 	uint32_t focus_generation;
 	uint32_t painted_focus;
+	/* The last number given to a radio button that got the focus (struct dom_control radio_entered). */
+	uint64_t radio_entered;
+	/* While Tab's order is gathered again, in the tree's order (input.c): the focused element with a negative tabindex (NULL otherwise). */
+	const struct dom_element *tab_start;
+	/*
+	 * The input method's session (page_compose_session): the count it reports,
+	 * and what it was last made of: the document that had the focus (only
+	 * compared with, never followed) and the counts of the page's document
+	 * and of that one.
+	 */
+	const struct dom_document *compose_document;
+	uint32_t compose_page_count;
+	uint32_t compose_document_count;
+	uint32_t compose_changes;
 	/* The media (media.c): struct page_media *, the pictures that came, and their count when painted. */
 	struct wb_vector media;
 	/* When a media of the page was last heard (microseconds, monotonic), 0 before any was. */
@@ -1836,8 +1875,8 @@ void page_sheets_release(struct page *page);
 
 /* Web fonts (fonts.c). */
 void page_fonts_init(struct page *page);
-/* Tells the layout of the faces from number first on in the page's table, which a sheet brought: boxes that use one are laid out again. */
-void page_fonts_note_from(struct page *page, size_t first);
+void page_fonts_gather_begin(struct page *page);
+int page_fonts_gather_end(struct page *page, struct dom_document *document);
 int page_fonts_add_sheet(struct page *page, struct dom_document *document, const struct css_sheet *sheet);
 int page_fonts_add_frame(struct page *page, struct dom_document *document, const struct css_engine *engine);
 int page_fonts_install(struct page *page);
@@ -1887,6 +1926,7 @@ int page_settle(struct page *page, double budget);
 double page_settle_limit(struct page *page, double budget);
 int page_needs_layout(struct page *page);
 int page_needs_layout_boxes(struct page *page);
+int page_needs_layout_for_motions(struct page *page);
 void page_child_tree_settle(struct page *page);
 void page_child_tree_release(struct page *page);
 void page_child_tree_mark_images(struct page *page, struct page_image_marks *marks);
@@ -1971,6 +2011,7 @@ int page_range_touch_move(struct page *page, struct page_pointer_state *state, c
 int page_range_touch_up(struct page *page, struct page_pointer_state *state);
 unsigned page_range_pan(struct page *page, const struct dom_element *element, int x, int y);
 int page_range_key(struct page *page, const char *key, unsigned modifiers, int *handled);
+int page_radio_key(struct page *page, const char *key, unsigned modifiers, int *handled);
 int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_any(struct page *page);
 int page_focus_field(struct page *page, const char *token);
@@ -2057,6 +2098,7 @@ int page_text_units(const char *text, int lines, struct wb_units *units);
 
 /* An input method in an editing host (editing.c). */
 struct dom_element *page_editing_host(struct page *page);
+int page_process_key(struct page *page, const char *type);
 int page_editing_compose(struct page *page, const char *text, int begin, int cursor);
 int page_editing_delete(struct page *page, uint32_t before, uint32_t after);
 int page_editing_commit(struct page *page, const char *text);
@@ -2066,7 +2108,7 @@ int page_editing_press_ends(struct page *page, int x, int y);
 struct dom_element *page_editing_host_of_node(const struct dom_node *node);
 int page_editing_selection(struct page *page, struct dom_element *host, struct wb_units *text, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset);
 int page_editing_cut(struct page *page, struct dom_element *host, int script);
-int page_editing_paste(struct page *page, struct dom_element *host, const struct wb_units *text);
+int page_editing_paste(struct page *page, struct dom_element *host, const struct bind_clipboard_data *data);
 struct dom_element *page_editing_target_host(struct page *page, const struct dom_document *document);
 int page_editing_exec_delete(struct page *page, struct dom_element *host, int edit, int *done);
 int page_editing_exec_insert_text(struct page *page, struct dom_element *host, const struct wb_units *text, int *done);
@@ -2077,6 +2119,7 @@ int page_selecting_press(struct page *page, const struct page_pointer *pointer, 
 int page_selecting_drag(struct page *page, const struct page_pointer *pointer);
 int page_selecting_release(struct page *page, const struct page_pointer *pointer);
 void page_selecting_forget(struct page *page);
+void page_compose_marks(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 void page_selection_changed(void *context);
 
@@ -2234,6 +2277,7 @@ struct dom_document *page_frame_document(struct page *page, const struct dom_ele
 int page_frame_tree(struct page *page, const struct dom_document *document, struct layout_tree **tree, layout_unit *left, layout_unit *top);
 int page_frame_tree_at(struct page *page, const struct dom_document *document, layout_unit x, layout_unit y, struct layout_tree **tree, layout_unit *left, layout_unit *top);
 int page_box_content_origin(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, layout_unit *x, layout_unit *y);
+int page_frame_rect(struct page *page, struct dom_element *element, struct layout_rect *rect);
 int page_frame_view_transition(void *context, struct dom_element *element, int step);
 void page_frame_removed(void *context, struct dom_element *element);
 void page_object_url_leaves(void *context, struct bind_window *window, const char *url);
@@ -2263,7 +2307,9 @@ void page_animation_catch_up(void *context);
 double page_animation_time(void *context);
 int page_animation_elapsed(void *context, struct dom_element *element, int index, double *elapsed);
 int page_css_animations(void *context, const struct dom_node *root, struct wb_vector *out);
+int page_css_animation_sync(void *context, struct dom_node *root, uint32_t serial, uint32_t *revision, double *motion_time, struct css_motion_listed *out);
 int page_css_animation_control(void *context, struct dom_document *document, uint32_t serial, int operation, double time, double *elapsed);
+int page_css_transition_endpoints(void *context, struct dom_document *document, uint32_t serial, struct css_style *from, struct css_style *to, const char **property);
 int page_script_animation(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, int state);
 int page_transition_change(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 void page_view_transition_time_of(void *context, double milliseconds, int pseudo, const struct vm_string *name);
@@ -2300,6 +2346,7 @@ void page_child_motions(void *context, struct bind_window *window, struct css_en
 void page_child_rendering(void *context, struct bind_window *window);
 void page_child_animations_sync(struct bind_motions *state, struct css_engine *engine, const struct layout_tree *layout);
 void page_child_animations_hidden(struct bind_motions *state);
+void page_child_motions_clock(struct page *page, struct bind_motions *state);
 int page_child_animation_tick(void *context, struct bind_window *window, int *rest);
 void page_child_animation_catch_up(void *context, struct bind_window *window);
 void page_child_node_removed(void *context, struct bind_window *window, struct dom_node *node);
@@ -2437,7 +2484,8 @@ int page_control_history_input(struct page *page, struct dom_element *element, c
 int page_control_restore(void *context, struct dom_element *element, size_t at, size_t count, const uint16_t *text, size_t length, size_t start, size_t end, int backward, uint32_t serial);
 
 /* The undo and redo of the user's edits (history-edit.c). */
-int page_history(struct page *page, int redo, int script, int *handled);
+int page_history(struct page *page, struct dom_document *document, int redo, int script, int *handled);
+int page_history_enabled(struct page *page, struct dom_document *document, int redo);
 int page_control_types(const struct dom_element *element);
 void page_set_script_time(struct page *page, page_script_time script_time, void *context);
 const char *page_failure_reason(const struct page *page);
@@ -2847,6 +2895,8 @@ struct page_document_choice {
 	/* The declared value it was read from, for its charset (in the caller's bytes; NULL when there is none). */
 	const char *declared;
 	size_t declared_length;
+	/* Whether the bytes to be parsed are markup the browser made itself (around a picture or a media). */
+	int own_markup;
 };
 
 /* The type a local file's extension declares, or application/octet-stream (link.c). */
@@ -2854,6 +2904,8 @@ const char *page_file_mime(const char *path);
 
 /* Decides how a response becomes a document, from its declared type and first bytes (resource.c). */
 void page_document_choose(const char *mime, size_t mime_length, int nosniff, const unsigned char *bytes, size_t length, struct page_document_choice *choice);
+/* Writes the document made around a picture (framed: in a frame) or a media, whose URL, type and size are given (page.c). */
+int page_media_markup(const char *url, const struct page_document_choice *choice, int framed, int player, int shown, int width, int height, struct wb_buffer *markup);
 /* Tells whether a type, lowercase and with no parameter, is one of JSON. */
 int page_json_type(const char *type);
 

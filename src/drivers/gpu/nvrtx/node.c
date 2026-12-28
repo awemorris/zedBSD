@@ -105,7 +105,7 @@ static void node_close(void *private_data, void *session);
 static int node_get_info(void *private_data, void *session, struct gpu_info *info);
 static int node_resource_create(void *private_data, void *session, const struct gpu_resource_create *request, void **object);
 static void node_resource_destroy(void *private_data, void *session, void *object);
-static void node_blob_unlisted(struct nvrtx_node *node, struct nvrtx_resource *resource);
+static bool node_blob_unlisted(struct nvrtx_node *node, struct nvrtx_resource *resource);
 static int node_blob_create(void *private_data, void *session, const struct gpu_blob_create *request, void **object, uint32_t *resource_id);
 static int node_host_blob(struct nvrtx_node *node, struct nvrtx_session *session, uint64_t bytes, void **object, uint32_t *resource_id);
 static int node_system_backing(struct nvrtx_node *node, uint64_t bytes, struct nvrtx_backing *backing);
@@ -517,6 +517,56 @@ nvrtx_vk_blob(
 }
 
 /*
+ * Keeps a blob of the executor's owner (a node session) by its protocol
+ * number for the replies of its running frame, in place of the one kept
+ * before, whose storage goes now if it was destroyed meanwhile; 0 keeps
+ * none.  The caller holds the node's lock.  Returns ENOENT for a number the
+ * session has no blob for (none is kept then).
+ */
+int
+nvrtx_vk_blob_keep(
+	void *owner,
+	uint32_t resource_id)
+{
+	struct nvrtx_session *session;
+	struct nvrtx_resource *resource;
+
+	session = owner;
+
+	/* Gives back what a destroyed blob left to the frame. */
+	resource = session->vk->reply_blob;
+	if (session->vk->reply_gone) {
+		if (resource->kind == NVRTX_RESOURCE_STORAGE) {
+			(void)kern_pmem_free(&resource->ram);
+		} else {
+			resource->backing->refs--;
+			if (resource->backing->refs == 0U)
+				nvrtx_node_backing_free(session->node, resource->backing);
+		}
+		kern_free(resource);
+	}
+
+	session->vk->reply_blob = NULL;
+	session->vk->reply_gone = false;
+
+	/* None is kept from now on. */
+	if (resource_id == 0U)
+		return 0;
+
+	/* Finds the number among the session's blobs. */
+	for (resource = session->blobs; resource != NULL; resource = resource->next_blob) {
+		if (resource->resource_id == resource_id)
+			break;
+	}
+	if (resource == NULL)
+		return ENOENT;
+	session->vk->reply_blob = resource;
+
+	/* Succeeded: the blob is the frame's until it lets it go. */
+	return 0;
+}
+
+/*
  * Gives the executor's owner's GPU's PCI product.
  */
 uint32_t
@@ -740,7 +790,9 @@ node_resource_create(
 
 /*
  * Destroys a resource of either kind: a blob on the screen is taken off it
- * first; one that could not be is kept (its VRAM is never reused).
+ * first; one that could not be is kept (its VRAM is never reused).  A blob
+ * the session's running frame keeps for its replies goes when the frame
+ * lets it go; the destroy does not wait.
  */
 static void
 node_resource_destroy(
@@ -750,23 +802,26 @@ node_resource_destroy(
 {
 	struct nvrtx_node *node;
 	struct nvrtx_resource *resource;
+	bool kept;
 
 	UNUSED_PARAMETER(session);
 
 	node = private_data;
 	resource = object;
 
-	/* Storage (a blob only the CPU touches leaves its session's list first): its RAM goes back. */
+	/* A blob leaves the screen and its session's list first; one the running frame keeps is the frame's to give back. */
+	if (resource->kind == NVRTX_RESOURCE_BLOB)
+		nvrtx_present_resource_gone(node, resource);
+	kept = node_blob_unlisted(node, resource);
+	if (kept)
+		return;
+
+	/* Storage: its RAM goes back. */
 	if (resource->kind == NVRTX_RESOURCE_STORAGE) {
-		node_blob_unlisted(node, resource);
 		(void)kern_pmem_free(&resource->ram);
 		kern_free(resource);
 		return;
 	}
-
-	/* A blob leaves its session's list and the screen first. */
-	node_blob_unlisted(node, resource);
-	nvrtx_present_resource_gone(node, resource);
 
 	/* Drops its reference to the VRAM; the last one gives it back. */
 	nvrtx_node_backing_put(node, resource->backing);
@@ -1405,18 +1460,28 @@ node_perf_average(
 	return total / count;
 }
 
-/* Takes a blob out of its session's list (a blob never listed is left alone). */
-static void
+/*
+ * Takes a blob out of its session's list (a blob never listed is left
+ * alone).  Returns true when the session's running frame keeps it: the
+ * frame then gives it back.
+ */
+static bool
 node_blob_unlisted(
 	struct nvrtx_node *node,
 	struct nvrtx_resource *resource)
 {
 	struct nvrtx_resource **link;
+	bool kept;
 
 	/* Unlinks it from the session's list. */
+	kept = false;
 	mutex_lock(&node->lock);
 
 	if (resource->session != NULL) {
+		if (resource->session->vk->reply_blob == resource) {
+			resource->session->vk->reply_gone = true;
+			kept = true;
+		}
 		for (link = &resource->session->blobs; *link != NULL; link = &(*link)->next_blob) {
 			if (*link == resource) {
 				*link = resource->next_blob;
@@ -1429,4 +1494,7 @@ node_blob_unlisted(
 	resource->next_blob = NULL;
 
 	mutex_unlock(&node->lock);
+
+	/* Succeeded: whether the blob is the frame's now. */
+	return kept;
 }

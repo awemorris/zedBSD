@@ -32,9 +32,9 @@ static bool undo_rest_matches(const struct ja_core *core, const struct ja_undo_r
 static void undo_unlearn(struct ja_core *core, const struct ja_undo_record *record);
 static void undo_compose(struct ja_core *core, const struct ja_undo_record *record);
 static void undo_prepend(struct ja_core *core, const struct ja_undo_record *record);
-static void undo_segment_kana(struct ja_core *core, struct ja_text *text);
-static void undo_convert(struct ja_core *core, const struct ja_undo_record *record, struct ja_text *text);
-static void undo_show(struct ja_segment *segment, const struct ja_undo_record *record, const struct ja_undo_segment *kept);
+static void undo_segment_kana(struct ja_core *core);
+static void undo_convert(struct ja_core *core, const struct ja_undo_record *record, struct ja_text *text, bool restored);
+static void undo_show(struct ja_core *core, const struct ja_text *text, struct ja_segment *segment, const struct ja_undo_record *record, const struct ja_undo_segment *kept);
 
 /*
  * Makes the room for the records; without memory no commit can be taken
@@ -105,6 +105,7 @@ ja_undo_begin(
 		core->undo.count--;
 
 	memset(record, 0, sizeof(*record));
+	record->left = core->left;
 	memcpy(record->units, core->units, unit_count * sizeof(core->units[0]));
 	record->unit_count = unit_count;
 	record->segment_count = segment_count;
@@ -125,6 +126,7 @@ ja_undo_begin(
 		kept->form_count = segment->form_count;
 		kept->reading = segment->reading;
 		kept->unchosen = segment->unchosen;
+		kept->chosen = segment->chosen;
 		kept->shown_at = record->shown_length;
 		kept->shown_length = length;
 
@@ -284,6 +286,7 @@ ja_core_undo(
 	struct ja_text *text;
 	bool composing;
 	bool matches;
+	bool restored;
 
 	/* There must be a commit to take back. */
 	record = undo_newest(core);
@@ -324,6 +327,9 @@ ja_core_undo(
 	/* What the commit taught goes first, so that the candidates come as before it. */
 	undo_unlearn(core, record);
 
+	/* Restores the word before the first segment before rebuilding any segments. */
+	core->left = record->left;
+
 	/*
 	 * A composition committed as it is goes back to being composed, in
 	 * front of kana already given back; a conversion is converted again,
@@ -334,9 +340,10 @@ ja_core_undo(
 	} else if (record->segment_count == 0U && core->restored) {
 		undo_prepend(core, record);
 	} else {
-		if (core->restored)
-			undo_segment_kana(core, text);
-		undo_convert(core, record, text);
+		restored = core->restored;
+		if (restored)
+			undo_segment_kana(core);
+		undo_convert(core, record, text, restored);
 	}
 
 	free(text);
@@ -441,17 +448,61 @@ undo_unlearn(
 {
 	const struct ja_undo_segment *kept;
 	char reading[JA_SEGMENT_TEXT_MAX];
+	char word[IME_CANDIDATE_MAX];
+	char left_key[IME_CANDIDATE_MAX];
 	size_t length;
+	size_t left_key_length;
 	size_t i;
 	size_t j;
 
 	/* The newest teaching is taken back first. */
 	for (i = record->segment_count; i > 0U; i--) {
 		kept = &record->segments[i - 1U];
+
+		/* Table-mode choices are unlearned from chosen_words in reverse order: reading alone, then left-keyed. */
+		if (kept->learned_chosen) {
+			if (!kept->change.learned && !kept->left_change.learned)
+				continue;
+
+			/* Rebuilds the content reading and content word written at commit time. */
+			length = 0;
+			for (j = 0; j < (size_t)kept->content_units && kept->start + j < kept->end; j++)
+				length += ja_utf8_encode(record->units[kept->start + j].code, reading + length);
+
+			if ((size_t)kept->content_bytes == 0U ||
+			    (size_t)kept->content_bytes > kept->shown_length ||
+			    (size_t)kept->content_bytes >= sizeof(word))
+				continue;
+
+			memcpy(word, record->shown + kept->shown_at, (size_t)kept->content_bytes);
+			word[kept->content_bytes] = '\0';
+
+			/* Takes back the reading-only key first. */
+			if (kept->change.learned) {
+				ja_user_unlearn(&core->chosen_words, reading, length, word, &kept->change);
+				core->user_unsaved = true;
+			}
+
+			/* Takes back the left-context key second. */
+			if (kept->left_change.learned &&
+			    kept->left_length != 0U &&
+			    (size_t)kept->left_at + (size_t)kept->left_length <= sizeof(record->left_texts) &&
+			    (size_t)kept->left_length + 1U + length < sizeof(left_key)) {
+				memcpy(left_key, record->left_texts + kept->left_at, kept->left_length);
+				left_key[kept->left_length] = '\t';
+				memcpy(left_key + kept->left_length + 1U, reading, length);
+				left_key_length = (size_t)kept->left_length + 1U + length;
+				ja_user_unlearn(&core->chosen_words, left_key, left_key_length, word, &kept->left_change);
+				core->user_unsaved = true;
+			}
+
+			continue;
+		}
+
 		if (!kept->change.learned)
 			continue;
 
-		/* The reading the choice was learned under. */
+		/* The reading the choice was learned under in the dictionary-only user table. */
 		length = 0;
 		for (j = kept->start; j < kept->end; j++)
 			length += ja_utf8_encode(record->units[j].code, reading + length);
@@ -495,16 +546,16 @@ undo_prepend(
 }
 
 /*
- * Makes the kana an undo gave back one segment that shows them, so that a
- * conversion can be put in front of them.
+ * Makes the kana an undo gave back one segment without candidates, so that
+ * a conversion can be put in front of them.  Its candidates depend on the
+ * word before it, so undo_convert lists them once that word is back.
  */
 static void
 undo_segment_kana(
-	struct ja_core *core,
-	struct ja_text *text)
+	struct ja_core *core)
 {
-	ja_text_build(text, core->units, core->unit_count);
-	ja_engine_fill_segment(core, text, 0, 0, core->unit_count);
+	memset(&core->segments[0], 0, sizeof(core->segments[0]));
+	core->segments[0].end = core->unit_count;
 	core->segments[0].reading = true;
 	core->segment_count = 1;
 	core->focus = 0;
@@ -516,13 +567,15 @@ undo_segment_kana(
  * Puts a record's characters and segments in front of the conversion, in
  * place of what the commit left, with the focus on the first of them.  A
  * composition committed as it is comes back as one segment showing the
- * characters typed.
+ * characters typed.  With restored, the conversion is the one segment
+ * undo_segment_kana made of kana, whose candidates are still to be listed.
  */
 static void
 undo_convert(
 	struct ja_core *core,
 	const struct ja_undo_record *record,
-	struct ja_text *text)
+	struct ja_text *text,
+	bool restored)
 {
 	struct ja_segment *segment;
 	const struct ja_undo_segment *kept;
@@ -587,7 +640,7 @@ undo_convert(
 		for (i = 0; i < record->segment_count; i++) {
 			kept = &record->segments[i];
 			ja_engine_fill_segment(core, text, i, kept->start, kept->end);
-			undo_show(&core->segments[i], record, kept);
+			undo_show(core, text, &core->segments[i], record, kept);
 		}
 	}
 
@@ -597,6 +650,11 @@ undo_convert(
 		ja_engine_fill_segment(core, text, head, segment->start, segment->end);
 		core->segments[head].unchosen = true;
 		core->segments[head].reading = kana;
+	} else if (restored && head < core->segment_count) {
+		/* Kana kept whole get their candidates after the word now before them, and stay kana. */
+		segment = &core->segments[head];
+		ja_engine_fill_segment(core, text, head, segment->start, segment->end);
+		core->segments[head].reading = true;
 	}
 
 	/* A conversion, with the focus on what came back. */
@@ -611,6 +669,8 @@ undo_convert(
  */
 static void
 undo_show(
+	struct ja_core *core,
+	const struct ja_text *text,
 	struct ja_segment *segment,
 	const struct ja_undo_record *record,
 	const struct ja_undo_segment *kept)
@@ -620,10 +680,11 @@ undo_show(
 	bool added;
 	bool same;
 
-	/* How it was shown. */
+	/* How it was shown and whether the user had chosen it. */
 	segment->form = kept->form;
 	segment->form_count = kept->form_count;
 	segment->unchosen = kept->unchosen;
+	segment->chosen = kept->chosen;
 	segment->reading = kept->reading;
 
 	/* The characters typed show themselves. */
@@ -632,10 +693,10 @@ undo_show(
 		return;
 
 	/* What was shown is a candidate, in the place of the last one when the list is full. */
-	added = ja_segment_add_candidate(segment, shown, kept->shown_length);
+	added = ja_convert_add_candidate(core, text, segment, shown, kept->shown_length);
 	if (!added && segment->candidate_count != 0U) {
 		segment->candidate_count--;
-		(void)ja_segment_add_candidate(segment, shown, kept->shown_length);
+		(void)ja_convert_add_candidate(core, text, segment, shown, kept->shown_length);
 	}
 
 	/* Chooses it. */

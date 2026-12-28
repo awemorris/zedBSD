@@ -351,7 +351,6 @@ ghci_vk_layout_tables(
 	uint32_t index;
 	uint32_t bytes;
 	uint32_t range;
-	uint32_t word;
 	int error;
 
 	/* The dynamic offsets are the pipeline layout's, and the push constants fit the bank. */
@@ -457,7 +456,34 @@ ghci_vk_layout_tables(
 	}
 	tables->resource_bytes = bindings->resource_bytes;
 
-	/* The bank: push-constant bytes 0-95 in c0-c23 and 96-127 in c32-c39 (a last partial word zero-filled). */
+	/* The bank of the push constants and the dynamic offsets. */
+	ghci_vk_layout_bank(push, push_bytes, dynamic_count, tables);
+
+	/* Succeeded: the tables and the bank of the draw. */
+	return 0;
+}
+
+/*
+ * Makes the constant-bank words of a draw's or a dispatch's push constants
+ * (push_bytes of them from push) and dynamic offsets in a set of tables:
+ * the words c0 on, with bank_count one past the last of them.  Every word
+ * of the bank that the constants do not reach is zero.
+ */
+void
+ghci_vk_layout_bank(
+	const uint8_t *push,
+	uint32_t push_bytes,
+	uint32_t dynamic_count,
+	struct ghci_vk_tables *tables)
+{
+	uint32_t index;
+	uint32_t bytes;
+	uint32_t word;
+
+	/* Every word zero first: a word no constant reaches stays zero. */
+	kern_memset(tables->bank, 0, sizeof(tables->bank));
+
+	/* Push-constant bytes 0-95 in c0-c23 and 96-127 in c32-c39 (a last partial word zero-filled). */
 	for (index = 0U; index * 4U < push_bytes; index++) {
 		word = 0U;
 		bytes = push_bytes - index * 4U;
@@ -472,9 +498,6 @@ ghci_vk_layout_tables(
 
 	/* The dynamic offsets' words from c40, one each, stay zero: the offsets are in the descriptors. */
 	tables->bank_count = GSI1_ABI_BANK_DYNAMIC + dynamic_count;
-
-	/* Succeeded: the tables and the bank of the draw. */
-	return 0;
 }
 
 /* vkCreateSampler: the create form with VkSamplerCreateInfo; the sampler descriptor of section 8.3. */

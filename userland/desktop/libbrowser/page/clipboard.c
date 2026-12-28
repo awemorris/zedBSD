@@ -34,6 +34,7 @@ struct page_press_mark {
 static int clipboard_run(struct page *page, struct bind_window *window, int command, int script, const struct wb_units *value, int *done);
 static int clipboard_take(struct page *page, struct dom_element *element, int command, int script, int *done);
 static int clipboard_take_editing(struct page *page, struct dom_element *host, int script, int *done);
+static int clipboard_add_html(struct page *page, struct dom_element *host, struct bind_clipboard_data *copied);
 static int clipboard_put(struct page *page, const struct bind_clipboard_data *data, int writer);
 static int clipboard_selects(struct dom_element *element, const char *text, size_t length, int *same);
 static int clipboard_editing_selects(struct page *page, struct dom_element *host, const struct dom_node *cut_start, uint32_t cut_start_offset, const struct dom_node *cut_end, uint32_t cut_end_offset, const char *text, size_t length, int *same);
@@ -142,8 +143,12 @@ page_clipboard_wants_paste(
 	if (document->view == NULL)
 		return 0;
 	host = clipboard_editing_host(page, document);
-	if (host != NULL)
-		*wanted = PAGE_CLIPBOARD_WANTS_TEXT;
+	if (host != NULL) {
+		/* A rich one takes HTML too, so it asks for every form. */
+		*wanted = PAGE_CLIPBOARD_WANTS_ALL;
+		if (dom_element_editing_plain(host))
+			*wanted = PAGE_CLIPBOARD_WANTS_TEXT;
+	}
 
 	/* Succeeded: *wanted says what the program is to be asked for. */
 	return 0;
@@ -237,10 +242,21 @@ page_clipboard_paste(
 	if (handled || data == NULL)
 		return 0;
 
-	/* The plain text goes into the editing host or the control with the focus now. */
-	plain = bind_clipboard_data_find(data, bind_clipboard_types[BIND_CLIPBOARD_PLAIN]);
+	/* The paste goes into the editing host or the control with the focus now. */
 	focused = page_focused_document(page);
-	if (plain == NULL || focused != document)
+	if (focused != document)
+		return 0;
+
+	/* An editing host takes the forms it can use. */
+	host = clipboard_editing_host(page, document);
+	if (host != NULL) {
+		error = page_editing_paste(page, host, data);
+		return error;
+	}
+
+	/* A control takes the plain text alone. */
+	plain = bind_clipboard_data_find(data, bind_clipboard_types[BIND_CLIPBOARD_PLAIN]);
+	if (plain == NULL)
 		return 0;
 
 	/* Its units. */
@@ -250,18 +266,12 @@ page_clipboard_paste(
 		wb_units_release(&text);
 		return error;
 	}
-
-	/* An editing host takes it, else the control with the focus. */
-	host = clipboard_editing_host(page, document);
-	if (host != NULL)
-		error = page_editing_paste(page, host, &text);
-	else
-		error = page_control_paste(page, document, &text);
+	error = page_control_paste(page, document, &text);
 
 	/* The units are done with, whatever became of them. */
 	wb_units_release(&text);
 
-	/* A failure of either is the caller's. */
+	/* A failure is the caller's. */
 	if (error != 0)
 		return error;
 
@@ -436,7 +446,7 @@ page_press_mark_free(
 	free(mark);
 }
 
-/* Carries out a copy, cut, select-all, or editing command in a window's document; *done is 0 when the command did not run. */
+/* Carries out a copy, cut, select-all, editing, undo or redo command in a window's document; *done is 0 when the command did not run. */
 static int
 clipboard_run(
 	struct page *page,
@@ -471,6 +481,10 @@ clipboard_run(
 		/* Succeeded: the control's text is selected. */
 		return 0;
 	}
+
+	/* The undo and redo of the document's edits have their own history, whatever has the focus. */
+	if (command == BIND_CLIPBOARD_UNDO || command == BIND_CLIPBOARD_REDO)
+		return page_history(page, document, command == BIND_CLIPBOARD_REDO, 1, done);
 
 	/* Script-initiated editing commands bypass clipboard events and work on password fields too. */
 	if (command == BIND_CLIPBOARD_DELETE ||
@@ -692,6 +706,28 @@ clipboard_take_editing(
 	if (error != 0)
 		return error;
 
+	/* The nodes of the ends are kept while the prelude reads the selection for its HTML. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&start);
+	if (error != 0) {
+		bind_clipboard_data_release(&copied);
+		return error;
+	}
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&end);
+	if (error != 0) {
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&start);
+		bind_clipboard_data_release(&copied);
+		return error;
+	}
+
+	/* The HTML goes with the text, as a copy puts it. */
+	error = clipboard_add_html(page, host, &copied);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&end);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&start);
+	if (error != 0) {
+		bind_clipboard_data_release(&copied);
+		return error;
+	}
+
 	/* A user-initiated cut keeps the host and the endpoints until the clipboard answers. */
 	writer = PAGE_CLIPBOARD_CUT;
 	if (script)
@@ -743,6 +779,38 @@ clipboard_take_editing(
 	}
 
 	/* Succeeded: the text is on its way or deleted. */
+	return 0;
+}
+
+/* Adds the HTML of what is selected in an editing host to the forms of a cut; one too long for the clipboard is left out. */
+static int
+clipboard_add_html(
+	struct page *page,
+	struct dom_element *host,
+	struct bind_clipboard_data *copied)
+{
+	struct bind_clipboard_data selection;
+	const struct browser_clipboard_item *html;
+	int error;
+
+	/* The forms of the selection, of which only the HTML is added: the text is the one of the editing host. */
+	error = bind_clipboard_selection(page_input_window(page, &host->node), &selection);
+	if (error != 0) {
+		bind_clipboard_data_release(&selection);
+		return error;
+	}
+	html = bind_clipboard_data_find(&selection, bind_clipboard_types[BIND_CLIPBOARD_HTML]);
+	if (html != NULL)
+		error = bind_clipboard_data_add(copied, bind_clipboard_types[BIND_CLIPBOARD_HTML], html->data, html->length);
+	bind_clipboard_data_release(&selection);
+
+	/* One too long as it is leaves the text alone. */
+	if (error == EFBIG)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the forms have the HTML, if there is one. */
 	return 0;
 }
 
@@ -1033,8 +1101,12 @@ clipboard_selected(
 	int enabled;
 	int error;
 
-	/* Checks editing commands against an editable control or editing host with a selection. */
+	/* Undo and redo ask the document's history of edits. */
 	page = context;
+	if (command == BIND_CLIPBOARD_UNDO || command == BIND_CLIPBOARD_REDO)
+		return page_history_enabled(page, window->document, command == BIND_CLIPBOARD_REDO);
+
+	/* Checks editing commands against an editable control or editing host with a selection. */
 	element = clipboard_control(page, window->document);
 	if (command == BIND_CLIPBOARD_DELETE ||
 	    command == BIND_CLIPBOARD_FORWARD_DELETE ||

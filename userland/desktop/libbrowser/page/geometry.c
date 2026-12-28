@@ -53,6 +53,9 @@
 /* The part of the viewport's size around it that content-visibility auto counts as near, on each side. */
 #define GEOMETRY_AUTO_MARGIN 1.5
 
+/* How far a clip reaches along an axis it leaves open, in pixels. */
+#define GEOMETRY_OPEN 1e6
+
 /*
  * One slot of the page's index of boxes: a node and its first box (an
  * empty slot has no node).  For a text node, first_line and end_line are the
@@ -162,6 +165,8 @@ static void geometry_child_remove(struct page *page, size_t index);
 static void geometry_child_clear(struct page_child_tree *record);
 static void geometry_child_return(struct page *page, struct geometry_child_lease *lease);
 static int geometry_child_animations(struct page *page, struct bind_window *window, const struct dom_node *root, struct wb_vector *out);
+static int geometry_child_has_containers(const struct css_engine *engine);
+static int geometry_child_needs_layout_for_motions(struct page *page, struct bind_window *window, struct page_child_tree **record_out);
 static const struct layout_tree *geometry_text_tree(struct page *page, struct dom_document *document, struct geometry_child_lease *lease, struct layout_finder *find, double *zoom);
 static const struct layout_box *geometry_lease_lookup(void *context, const struct dom_node *node);
 static const struct layout_box *geometry_lease_box(struct page *page, const struct geometry_child_lease *lease, const struct dom_node *node);
@@ -190,6 +195,7 @@ static int geometry_turn_in_view(struct page *page, const struct layout_box *fir
 static void geometry_edges(const struct layout_box *box, layout_unit margin[4], layout_unit padding[4]);
 static layout_unit geometry_side(const struct css_length *length, layout_unit width);
 static void geometry_scale_rect(const struct layout_box *box, struct layout_rect *rect);
+static void geometry_map_rect(const struct layout_box *box, const struct layout_box *end, struct layout_rect *rect);
 static int geometry_svg_box(const struct layout_tree *tree, struct dom_node *node, struct bind_box *box);
 static void geometry_box_moved(const struct layout_box *first, struct bind_box *box);
 static void geometry_box_unzoom(const struct layout_box *first, struct bind_box *box);
@@ -598,6 +604,37 @@ geometry_edges_grow(
 	edges[0] -= amount[3];
 }
 
+/*
+ * Moves a rectangle (left, top, right, bottom, in pixels) of a box's layout to where the transforms of the box and of the boxes
+ * above it, up to end (NULL: the tree's root) and not of it, put it: the bounds of where its corners land.
+ */
+static void
+geometry_edges_map(
+	const struct layout_box *box,
+	const struct layout_box *end,
+	double edges[4])
+{
+	struct layout_paint_map map;
+	struct layout_rect rect;
+
+	/* One that nothing maps stays as it is. */
+	while (box != NULL && box != end && !layout_paint_map(box, &map))
+		box = layout_above(box);
+	if (box == NULL || box == end)
+		return;
+
+	/* In layout units, as the maps are. */
+	rect.x = layout_from_px((float)edges[0]);
+	rect.y = layout_from_px((float)edges[1]);
+	rect.width = layout_from_px((float)edges[2]) - rect.x;
+	rect.height = layout_from_px((float)edges[3]) - rect.y;
+	geometry_map_rect(box, end, &rect);
+	edges[0] = layout_to_px(rect.x);
+	edges[1] = layout_to_px(rect.y);
+	edges[2] = layout_to_px(rect.x + rect.width);
+	edges[3] = layout_to_px(rect.y + rect.height);
+}
+
 /* Cuts a rectangle to what it shares with another (edges that touch share a line); 0 when nothing is shared. */
 static int
 geometry_edges_meet(
@@ -637,7 +674,8 @@ struct geometry_seen {
 /*
  * Cuts clip (the border box of the element of first) by the clipping boxes between it and root_box (NULL: the tree's
  * root), except the ones it escapes (fixed in the viewport: all; absolute or fixed in a box: up to its containing block), each grown by
- * scroll_margins (NULL: not grown; in the document's pixels, enlarged by each box's own zoom).  Reports 0 when nothing is
+ * scroll_margins (NULL: not grown; in the document's pixels, enlarged by each box's own zoom).  With painted nonzero, clip is where
+ * the transforms below root_box put it, and so is what each box cuts it by; else no transform counts.  Reports 0 when nothing is
  * left; *reached is 0 when the element escapes the root.
  */
 static int
@@ -645,6 +683,7 @@ geometry_clip_up(
 	const struct layout_box *first,
 	const struct layout_box *root_box,
 	const struct bind_margins *scroll_margins,
+	int painted,
 	double clip[4],
 	int *reached)
 {
@@ -684,13 +723,15 @@ geometry_clip_up(
 			}
 			/* An axis the box leaves open does not cut. */
 			if ((axes & LAYOUT_CLIP_X) == 0U) {
-				step[0] = clip[0];
-				step[2] = clip[2];
+				step[0] = -GEOMETRY_OPEN;
+				step[2] = GEOMETRY_OPEN;
 			}
 			if ((axes & LAYOUT_CLIP_Y) == 0U) {
-				step[1] = clip[1];
-				step[3] = clip[3];
+				step[1] = -GEOMETRY_OPEN;
+				step[3] = GEOMETRY_OPEN;
 			}
+			if (painted)
+				geometry_edges_map(up, root_box, step);
 			ok = geometry_edges_meet(clip, step);
 		}
 		if (layout_fixed_to_viewport(up))
@@ -768,7 +809,7 @@ geometry_seen_step(
 		edges[2] -= layout_to_px(first->padding[CSS_RIGHT]);
 		edges[3] -= layout_to_px(first->padding[CSS_BOTTOM]);
 		memcpy(clip, edges, sizeof(clip));
-		ok = geometry_clip_up(first, NULL, NULL, clip, &reached);
+		ok = geometry_clip_up(first, NULL, NULL, 0, clip, &reached);
 
 		/* In the document's viewport. */
 		edges[0] -= sx;
@@ -866,6 +907,51 @@ page_frame_seen(
 }
 
 /*
+ * Moves a rectangle in the viewport of the frame of another agent that an
+ * iframe element shows (layout units) to where the page draws it: into the
+ * iframe's content box, under the transforms of the box and what is around
+ * it, and by the place of the iframe's document.  The page is not laid out;
+ * returns 0 (the rectangle untouched) when the box has no place in the last
+ * layout.
+ */
+int
+page_frame_rect(
+	struct page *page,
+	struct dom_element *element,
+	struct layout_rect *rect)
+{
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	layout_unit left;
+	layout_unit top;
+	layout_unit origin_x;
+	layout_unit origin_y;
+	int found;
+	int placed;
+
+	/* The layout of the iframe's document and the iframe's box in it. */
+	found = page_frame_tree(page, element->node.document, &tree, &left, &top);
+	if (!found)
+		return 0;
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL)
+		return 0;
+	placed = page_box_content_origin(tree, box, &element->node, &origin_x, &origin_y);
+	if (!placed)
+		return 0;
+
+	/* The rectangle in the box's content, as the painting maps the box, on the page. */
+	rect->x += origin_x;
+	rect->y += origin_y;
+	geometry_scale_rect(box, rect);
+	rect->x += left;
+	rect->y += top;
+
+	/* Succeeded: the rectangle is in the page's coordinates. */
+	return 1;
+}
+
+/*
  * Finds how an IntersectionObserver's targets meet its root for bind_host.intersections: each target's border
  * box cut by the clipping boxes between it and the root (as the painting clips it), then by the root's rectangle
  * grown by the margins.  Coordinates are those of the document's viewport.
@@ -897,11 +983,8 @@ page_intersections(
 	double rr[4];
 	double frame_rr[4];
 	double clip[4];
-	struct layout_paint_map map;
-	layout_unit mapped[4];
-	int side;
-	int transformed;
 	double inner[4];
+	double place[4];
 	double unit;
 	struct bind_margins grown;
 	struct bind_margins grown_scroll;
@@ -1048,10 +1131,12 @@ page_intersections(
 		if (root_box != NULL)
 			geometry_margins_scale(original, zoom * geometry_own_zoom(root_box), &grown);
 		geometry_edges_grow(rr, margins);
-		root_rect[0] = (rr[0] - scroll_x) / zoom;
-		root_rect[1] = (rr[1] - scroll_y) / zoom;
-		root_rect[2] = (rr[2] - rr[0]) / zoom;
-		root_rect[3] = (rr[3] - rr[1]) / zoom;
+		memcpy(place, rr, sizeof(place));
+		geometry_edges_map(root_box, NULL, place);
+		root_rect[0] = (place[0] - scroll_x) / zoom;
+		root_rect[1] = (place[1] - scroll_y) / zoom;
+		root_rect[2] = (place[2] - place[0]) / zoom;
+		root_rect[3] = (place[3] - place[1]) / zoom;
 	}
 
 	/* Each target, in the order given. */
@@ -1087,25 +1172,15 @@ page_intersections(
 			clip[3] = clip[1] + layout_to_px(bounds.height);
 		}
 
-		/* Where its own transform puts it in what holds it. */
-		transformed = 0;
-		if (select == NULL)
-			transformed = layout_paint_map(first, &map);
-		if (transformed) {
-			/* The rectangle in layout units, as the map takes it. */
-			for (side = 0; side < 4; side++)
-				mapped[side] = layout_from_px((float)clip[side]);
-
-			/* Its corners go where the transform puts them. */
-			layout_map_bounds(&map, mapped);
-			for (side = 0; side < 4; side++)
-				clip[side] = layout_to_px(mapped[side]);
-		}
+		/* Where its transforms and those around it put it in the document, and in the root's own box, where it is cut. */
+		memcpy(place, clip, sizeof(place));
+		geometry_edges_map(first, NULL, place);
+		geometry_edges_map(first, root_box, clip);
 		items[index].found = 1;
-		items[index].target_rect[0] = (clip[0] - scroll_x) / zoom;
-		items[index].target_rect[1] = (clip[1] - scroll_y) / zoom;
-		items[index].target_rect[2] = (clip[2] - clip[0]) / zoom;
-		items[index].target_rect[3] = (clip[3] - clip[1]) / zoom;
+		items[index].target_rect[0] = (place[0] - scroll_x) / zoom;
+		items[index].target_rect[1] = (place[1] - scroll_y) / zoom;
+		items[index].target_rect[2] = (place[2] - place[0]) / zoom;
+		items[index].target_rect[3] = (place[3] - place[1]) / zoom;
 
 		/* The clipping boxes between it and the root cut it: for a row, where its list box draws the rows first (none when that box is the root). */
 		ok = 1;
@@ -1116,10 +1191,11 @@ page_intersections(
 					geometry_margins_scale(scroll_margins, geometry_own_zoom(first), &grown_inner);
 					geometry_edges_grow(inner, &grown_inner);
 				}
+				geometry_edges_map(first, root_box, inner);
 				ok = geometry_edges_meet(clip, inner);
 			}
 			if (ok)
-				ok = geometry_clip_up(first, root_box, scroll_margins, clip, &reached);
+				ok = geometry_clip_up(first, root_box, scroll_margins, 1, clip, &reached);
 		}
 
 		/* Then the root's rectangle. */
@@ -1127,6 +1203,7 @@ page_intersections(
 			ok = geometry_edges_meet(clip, rr);
 		if (!ok || !reached || hidden)
 			continue;
+		geometry_edges_map(root_box, NULL, clip);
 		items[index].intersects = 1;
 		items[index].rect[0] = (clip[0] - scroll_x) / zoom;
 		items[index].rect[1] = (clip[1] - scroll_y) / zoom;
@@ -2431,6 +2508,281 @@ geometry_child_animations(
 	return css_motions_list(window->motions_state->motions, root, out);
 }
 
+/* Tells whether a child frame's style engine observed any query container. */
+static int
+geometry_child_has_containers(
+	const struct css_engine *engine)
+{
+	size_t uses;
+	int missed;
+	int unkept;
+
+	/* Checks whether any style queried a container in this engine. */
+	uses = css_engine_container_uses(engine);
+	if (uses != 0U)
+		return 1;
+
+	/* Checks whether any container query missed a container size. */
+	missed = css_engine_container_missed(engine);
+	if (missed)
+		return 1;
+
+	/* Checks whether any unkept style depended on a container. */
+	unkept = css_engine_container_unkept(engine);
+	if (unkept)
+		return 1;
+
+	/* No query container was observed by this engine. */
+	return 0;
+}
+
+/* Tells whether a child frame needs a layout flush before reading CSS animation state. */
+static int
+geometry_child_needs_layout_for_motions(
+	struct page *page,
+	struct bind_window *window,
+	struct page_child_tree **record_out)
+{
+	struct dom_document *document;
+	struct page_child_tree *record;
+	struct bind_box box;
+	int main_dirty;
+	int has_box;
+
+	/* Clears the optional child tree output before validation. */
+	if (record_out != NULL)
+		*record_out = NULL;
+
+	/* Rejects a detached, unowned, or uninitialized child frame window. */
+	if (window == NULL ||
+	    window->detached ||
+	    window->frame == NULL ||
+	    window->motions_state == NULL ||
+	    window->motions_state->motions == NULL)
+		return 1;
+
+	/* Falls back conservatively for nested iframes whose embedding frame lives in another child document. */
+	if (window->frame->node.document != page->document)
+		return 1;
+
+	/* Resolves the child frame's active document. */
+	document = bind_window_child_document(window);
+	if (document == NULL)
+		return 1;
+
+	/* Any change on the main page may affect the iframe's visibility, size, or media environment. */
+	main_dirty = page_needs_layout_boxes(page);
+	if (main_dirty)
+		return 1;
+
+	/* Confirms that the embedding iframe currently owns a layout box on the clean main page. */
+	has_box = page_node_box(page, &window->frame->node, &box);
+	if (!has_box)
+		return 1;
+
+	/* Requires an active cached child tree for the frame's document. */
+	record = page_child_tree_find(page, document);
+	if (record == NULL || !record->on)
+		return 1;
+
+	/* Checks all non-generation inputs that invalidate the cached child layout. */
+	if (record->laid.images != document->images_generation ||
+	    record->laid.images_whole != page->images_whole_generation ||
+	    record->laid.fonts != page->fonts_generation ||
+	    record->laid.fonts_hidden != page->fonts_hidden_generation ||
+	    record->laid.visits != page->visits_generation ||
+	    record->laid_frame_sheets != page->frame_sheets_generation ||
+	    record->laid_page_serial != page->layout_serial ||
+	    document->change_sheets != 0U ||
+	    document->change_shadow_sheets != 0U)
+		return 1;
+
+	/* Publishes the verified child tree record for callers that want to inspect container state. */
+	if (record_out != NULL)
+		*record_out = record;
+
+	/* Clean when the child document has not changed since the cached child layout. */
+	if (record->laid.generation == document->generation)
+		return 0;
+
+	/* Clean for motion queries when only animation controls ran since that clean child layout. */
+	if (window->motions_state->control_clean &&
+	    record->laid.generation == window->motions_state->control_laid_generation &&
+	    document->generation == window->motions_state->control_generation &&
+	    page->frame_sheets_generation == window->motions_state->control_frame_sheets)
+		return 0;
+
+	/* Succeeded: a non-control change occurred and a child layout flush is needed. */
+	return 1;
+}
+
+/*
+ * Syncs a single CSS animation or transition by serial without scanning a subtree when style and
+ * motion state are unchanged since (*revision, *motion_time).  When serial is 0, writes the current
+ * clean stamp (0 when dirty) and returns 0.  Otherwise returns 0 when unchanged, 1 when *out holds
+ * the updated entry, or -1 when serial is no longer active.
+ */
+int
+page_css_animation_sync(
+	void *context,
+	struct dom_node *root,
+	uint32_t serial,
+	uint32_t *revision,
+	double *motion_time,
+	struct css_motion_listed *out)
+{
+	struct geometry_child_lease lease;
+	struct bind_window *window;
+	struct bind_box box;
+	struct page *page;
+	struct css_motions *motions;
+	struct css_style *style;
+	uint32_t cur_revision;
+	double cur_time;
+	double zoom;
+	int width;
+	int height;
+	int dirty;
+	int shown;
+	int laid_out;
+	int found;
+	int has_box;
+
+	/* Resolves the page owning root's document. */
+	if (root != NULL && root->document != NULL)
+		page = page_of_document(context, root->document);
+	else
+		page = context;
+	if (page == NULL || revision == NULL || motion_time == NULL)
+		return -1;
+
+	/* Advances the frame clock when a long idle gap elapsed since the last frame. */
+	if (serial != 0U)
+		(void)page_animation_time(page);
+
+	/* Selects the owning frame window's motions table or the main page's table. */
+	window = NULL;
+	if (root != NULL)
+		window = page_frame_window(root->document);
+	if (window != NULL) {
+		/* Rejects a detached frame window. */
+		if (window->detached)
+			return -1;
+
+		/* Brings the child frame motions clock up to the page's animation time before checking state. */
+		if (serial != 0U && window->motions_state != NULL)
+			page_child_motions_clock(page, window->motions_state);
+
+		/* Reads the child frame's dirty state and motions table. */
+		dirty = geometry_child_needs_layout_for_motions(page, window, NULL);
+		motions = NULL;
+		if (window->motions_state != NULL)
+			motions = window->motions_state->motions;
+	} else {
+		dirty = page_needs_layout_for_motions(page);
+		motions = page->motions;
+	}
+
+	/* Reports or compares the clean (revision, motion_time) stamp without laying out or scanning. */
+	if (!dirty && motions != NULL) {
+		cur_revision = css_motions_revision(motions);
+		cur_time = page->motion_time;
+		if (serial == 0U) {
+			*revision = cur_revision;
+			*motion_time = cur_time;
+
+			/* Succeeded: reported current clean stamp. */
+			return 0;
+		}
+		if (*revision != 0U &&
+		    *revision == cur_revision &&
+		    *motion_time == cur_time) {
+			/* Succeeded: style and motion state unchanged. */
+			return 0;
+		}
+	} else if (serial == 0U) {
+		*revision = 0U;
+		*motion_time = 0.0;
+
+		/* Succeeded: dirty or no motions table yet. */
+		return 0;
+	}
+
+	/* Flushes dirty style and layout for the owning child frame or main page. */
+	if (window != NULL) {
+		if (dirty || window->motions_state == NULL) {
+			shown = geometry_child_tree(page, window, &lease, &width, &height, &zoom);
+			if (shown)
+				geometry_child_return(page, &lease);
+		}
+
+		/* Stops when the child frame was detached or has no embedding frame element. */
+		if (window->detached || window->frame == NULL) {
+			*revision = 0U;
+			*motion_time = 0.0;
+			return -1;
+		}
+
+		/* Stops when the iframe element has no layout box. */
+		has_box = page_node_box(page, &window->frame->node, &box);
+		if (!has_box) {
+			*revision = 0U;
+			*motion_time = 0.0;
+			return -1;
+		}
+
+		/* Stops when the child frame has no active motions table after layout. */
+		if (window->detached ||
+		    window->motions_state == NULL ||
+		    window->motions_state->motions == NULL) {
+			*revision = 0U;
+			*motion_time = 0.0;
+			return -1;
+		}
+
+		/* Ensures the child frame clock matches the page's animation time before querying serial. */
+		page_child_motions_clock(page, window->motions_state);
+		motions = window->motions_state->motions;
+		dirty = geometry_child_needs_layout_for_motions(page, window, NULL);
+	} else {
+		if (dirty) {
+			laid_out = geometry_layout(page);
+			if (!laid_out && root != NULL) {
+				style = malloc(sizeof(*style));
+				if (style != NULL) {
+					if (root->type == DOM_ELEMENT)
+						(void)geometry_cascade(page, (struct dom_element *)root, style, NULL);
+					else
+						geometry_cascade_subtree(page, root, style);
+					free(style);
+				}
+			}
+		}
+
+		/* Reads the main page's motions table and post-flush dirty state. */
+		motions = page->motions;
+		dirty = page_needs_layout_for_motions(page);
+	}
+
+	/* Stops when no motions table exists after flushing. */
+	if (motions == NULL) {
+		*revision = 0U;
+		*motion_time = 0.0;
+		return -1;
+	}
+
+	/* Records the updated stamp using the page's animation clock and queries serial. */
+	cur_revision = css_motions_revision(motions);
+	*revision = dirty ? 0U : cur_revision;
+	*motion_time = page->motion_time;
+	found = css_motions_query(motions, serial, out);
+	if (!found)
+		return -1;
+
+	/* Succeeded: animation state synced. */
+	return 1;
+}
+
 /*
  * Controls a CSS animation or transition by serial on the page owning document,
  * asking for a rendering update when its clock or state changes.
@@ -2445,7 +2797,10 @@ page_css_animation_control(
 	double *elapsed)
 {
 	struct bind_window *window;
+	struct page_child_tree *record;
 	struct page *page;
+	int needs_layout;
+	int was_clean;
 	int error;
 
 	/* A frame's document has its window's table, whose rendering update tells an operation's change. */
@@ -2453,13 +2808,39 @@ page_css_animation_control(
 	if (window != NULL) {
 		if (window->motions_state == NULL)
 			return ENOENT;
+
+		/* Records whether this child frame was already clean (or control-only dirty) without query containers. */
+		page = window->motions_state->context;
+		record = NULL;
+		was_clean = 0;
+		if (operation != 0 && page != NULL) {
+			needs_layout = geometry_child_needs_layout_for_motions(page, window, &record);
+			if (!needs_layout && record != NULL && !record->has_containers)
+				was_clean = 1;
+		}
+
+		/* Applies the query or state transition in the child frame's motions table. */
 		error = css_motions_animation_control(window->motions_state->motions, serial, operation, time, elapsed);
 		if (error != 0)
 			return error;
+
+		/* Preserves the control-only clean state so subsequent syncs avoid redundant child layouts. */
 		if (operation != 0) {
+			if (was_clean && document != NULL) {
+				window->motions_state->control_clean = 1;
+				window->motions_state->control_generation = document->generation;
+				window->motions_state->control_laid_generation = record->laid.generation;
+				window->motions_state->control_frame_sheets = page->frame_sheets_generation;
+			} else {
+				window->motions_state->control_clean = 0;
+			}
+
+			/* Wakes the child frame so the next rendering update reflects the control change. */
 			window->motions_state->wake = 1;
 			(void)bind_rendering_request(window);
 		}
+
+		/* Succeeded: applied the child frame animation control operation. */
 		return 0;
 	}
 
@@ -2471,6 +2852,14 @@ page_css_animation_control(
 	if (page == NULL || page->motions == NULL)
 		return ENOENT;
 
+	/* Records whether the main page was already clean (or control-only dirty) without query containers. */
+	was_clean = 0;
+	if (operation != 0 && page->document != NULL && page->containers.count == 0U) {
+		needs_layout = page_needs_layout_for_motions(page);
+		if (!needs_layout)
+			was_clean = 1;
+	}
+
 	/* Applies the query or state transition in the motions table. */
 	error = css_motions_animation_control(page->motions, serial, operation, time, elapsed);
 	if (error != 0)
@@ -2478,10 +2867,80 @@ page_css_animation_control(
 
 	/* An operation that changed it marked its element for a new style and layout: a rendering update is asked for. */
 	if (operation != 0) {
+		if (was_clean) {
+			page->motions_control_clean = 1;
+			page->motions_control_generation = page_generation(page);
+		} else {
+			page->motions_control_clean = 0;
+		}
+
+		/* Schedules a rendering update for the main page. */
 		page->motions_none = 0;
 		if (page->window != NULL)
 			(void)bind_rendering_request(page->window);
 	}
+
+	/* Succeeded: applied the main page animation control operation. */
+	return 0;
+}
+
+/*
+ * Populates from and to styles with the start and end values of the active transition
+ * identified by serial on the page or child frame owning document.
+ */
+int
+page_css_transition_endpoints(
+	void *context,
+	struct dom_document *document,
+	uint32_t serial,
+	struct css_style *from,
+	struct css_style *to,
+	const char **property)
+{
+	struct bind_window *window;
+	struct page *page;
+	int error;
+
+	/* Reads the child frame's motions table when document belongs to a subframe. */
+	window = page_frame_window(document);
+	if (window != NULL) {
+		/* Stops when the child frame has no motions table. */
+		if (window->motions_state == NULL)
+			return ENOENT;
+
+		/* Reads the transition endpoints from the child frame's motions table. */
+		error = css_motions_transition_endpoints(window->motions_state->motions,
+							 serial,
+							 from,
+							 to,
+							 property);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: child frame transition endpoints populated. */
+		return 0;
+	}
+
+	/* Resolves the page that owns document. */
+	if (document != NULL)
+		page = page_of_document(context, document);
+	else
+		page = context;
+
+	/* Stops when no page or motions table owns document. */
+	if (page == NULL || page->motions == NULL)
+		return ENOENT;
+
+	/* Reads the transition endpoints from the page's motions table. */
+	error = css_motions_transition_endpoints(page->motions,
+						 serial,
+						 from,
+						 to,
+						 property);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: page transition endpoints populated. */
 	return 0;
 }
 
@@ -4332,8 +4791,10 @@ geometry_child_make(
 	}
 
 	/* The animations made while it is computed are of this layout. */
-	if (window != NULL && window->motions_state != NULL)
+	if (window != NULL && window->motions_state != NULL) {
 		css_motions_layout_begin(window->motions_state->motions);
+		window->motions_state->doc_generation = document->generation - document->quiet_generation;
+	}
 
 	/* Its nodes are all alive from now on when the document keeps what is taken out of it. */
 	readable = record->readable;
@@ -4354,6 +4815,11 @@ geometry_child_make(
 	}
 	record->restyled = restyled;
 	record->laid = laid;
+	record->laid_frame_sheets = page->frame_sheets_generation;
+	record->laid_page_serial = page->layout_serial;
+	record->has_containers = geometry_child_has_containers(engine);
+	if (window != NULL && window->motions_state != NULL)
+		window->motions_state->control_clean = 0;
 	record->used = ++page->child_tree_clock;
 	if (shared)
 		geometry_child_trim(page);
@@ -4493,8 +4959,17 @@ geometry_child_stand(
 	struct dom_document *document,
 	const struct frame_laid *laid)
 {
+	struct bind_window *window;
+
+	/* Clears layout marks and records the standing tree's metadata. */
 	dom_changes_clear_layout(document);
 	record->laid = *laid;
+	record->laid_frame_sheets = page->frame_sheets_generation;
+	record->laid_page_serial = page->layout_serial;
+	record->has_containers = geometry_child_has_containers(engine);
+	window = document->view;
+	if (window != NULL && window->motions_state != NULL)
+		window->motions_state->control_clean = 0;
 	record->refs++;
 	record->used = ++page->child_tree_clock;
 	page->cache.frame_gated++;
@@ -4516,6 +4991,8 @@ geometry_child_stand(
 	if (page_cache_mode() == PAGE_CACHE_VERIFY) {
 		record->tree.focused = NULL;
 		record->tree.range_pressed = NULL;
+		record->tree.mark_count = 0;
+		record->tree.composition_marked = 0;
 		page_child_verify(page, document, engine, &record->tree, laid->width, laid->height, laid->scroll_x, laid->scroll_y);
 	}
 
@@ -5562,6 +6039,16 @@ geometry_scale_rect(
 	const struct layout_box *box,
 	struct layout_rect *rect)
 {
+	geometry_map_rect(box, NULL, rect);
+}
+
+/* The same by the transforms of the boxes from box up to end, and not of end. */
+static void
+geometry_map_rect(
+	const struct layout_box *box,
+	const struct layout_box *end,
+	struct layout_rect *rect)
+{
 	const struct layout_box *up;
 	struct layout_paint_map map;
 	float corner_x[4];
@@ -5570,6 +6057,7 @@ geometry_scale_rect(
 	float top;
 	float right;
 	float bottom;
+	float limit;
 	float dx;
 	float dy;
 	int index;
@@ -5587,7 +6075,7 @@ geometry_scale_rect(
 
 	/* The box, then each ancestor that maps what is inside it. */
 	mapped = 0;
-	for (up = box; up != NULL; up = layout_above(up)) {
+	for (up = box; up != NULL && up != end; up = layout_above(up)) {
 		if (!layout_paint_map(up, &map))
 			continue;
 		mapped = 1;
@@ -5616,6 +6104,13 @@ geometry_scale_rect(
 		if (corner_y[index] > bottom)
 			bottom = corner_y[index];
 	}
+
+	/* A large scale may put an open edge past what a layout unit holds: the edges stop where their differences still fit. */
+	limit = (float)(INT32_MAX / 4);
+	left = fmaxf(-limit, fminf(left, limit));
+	top = fmaxf(-limit, fminf(top, limit));
+	right = fmaxf(-limit, fminf(right, limit));
+	bottom = fmaxf(-limit, fminf(bottom, limit));
 	rect->x = (layout_unit)lroundf(left);
 	rect->y = (layout_unit)lroundf(top);
 	rect->width = (layout_unit)lroundf(right) - rect->x;
@@ -5841,6 +6336,12 @@ geometry_cascade(
 	if (error != 0)
 		return error;
 
+	/* Advances transition generation once per distinct document generation for standalone cascades. */
+	if (page->motions != NULL && page->motions_generation != page_generation(page)) {
+		page->motions_generation = page_generation(page);
+		css_motions_generation_advance(page->motions);
+	}
+
 	/* The cascade, on the style thread. */
 	args.page = page;
 	args.element = element;
@@ -6034,6 +6535,12 @@ geometry_root_flow(
 	int is_body;
 	int error;
 
+	/* Containment on the root element stops writing-mode and direction propagation from the body. */
+	if (style->contain != 0 ||
+	    style->container_type != CSS_CONTAINER_NORMAL ||
+	    style->content_visibility != 0)
+		return 0;
+
 	/* The children's styles (on the heap: they are large). */
 	child_style = malloc(sizeof(*child_style));
 	if (child_style == NULL)
@@ -6058,10 +6565,18 @@ geometry_root_flow(
 			break;
 		}
 
-		/* The first body's flow is the root's. */
-		is_body = vm_string_equal_ascii(element->local_name, "body");
+		/* Only an HTML body child supplies the root's flow. */
+		is_body = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY);
 		if (!is_body)
 			continue;
+
+		/* Containment on the first HTML body stops writing-mode and direction propagation. */
+		if (child_style->contain != 0 ||
+		    child_style->container_type != CSS_CONTAINER_NORMAL ||
+		    child_style->content_visibility != 0)
+			break;
+
+		/* Copies the body's writing mode and direction onto the root style. */
 		style->writing_mode = child_style->writing_mode;
 		style->writing_sideways = child_style->writing_sideways;
 		style->direction = child_style->direction;

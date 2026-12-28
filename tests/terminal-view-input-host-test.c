@@ -132,6 +132,7 @@ int terminal_window_frame_ask(struct terminal_window *w, uint64_t n) { (void)w; 
 void terminal_window_frame_shown(struct terminal_window *w, int a, int e) { (void)w; (void)a; (void)e; }
 void terminal_window_frame_forget(struct terminal_window *w) { (void)w; }
 void kl_window_text_input(struct kl_window *w, int e) { (void)w; snprintf(told + strlen(told), sizeof(told) - strlen(told), "I%d ", e); }
+unsigned kl_window_text_mode(const struct kl_window *w) { (void)w; return KL_TEXT_MODE_DIRECT; }
 
 /* As the window does, says a context only when it differs from the one before. */
 void

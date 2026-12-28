@@ -29,9 +29,17 @@
  * commit or a deletion the text is told once more when it was carried out,
  * even when it did not change: the input method follows what it gave the
  * field, and learns from that answer when the field did not take it.  A
+ * done that answers a state older than the last time the text input came on,
+ * or went between an ordinary and a secret field, was made for the field
+ * before: that one kept what was composed in it, so all of the done is
+ * dropped (on Keiland's own compositor, whose count can be relied on); one
+ * that is late within the same field is taken.  A
  * commit longer than one input's text is given as several inputs, all of
  * them or none.  A composed text longer than one input's text is kept whole
  * aside for kl_window_preedit_text, and the input carries its number.
+ * What the keys type (input-mode.c, heard by the window) is kept for
+ * kl_window_text_mode, DIRECT while the text input is off; a change while it
+ * is on queues an empty composed text, so that the program draws again.
  */
 
 #include "window.h"
@@ -50,6 +58,8 @@ static void text_commit(void *data, struct zwp_text_input_v3 *input, const char 
 static void text_delete(void *data, struct zwp_text_input_v3 *input, uint32_t before, uint32_t after);
 static void text_done(void *data, struct zwp_text_input_v3 *input, uint32_t serial);
 static void text_state(struct kl_window *window);
+static void text_mode_changed(struct kl_window *window, unsigned before);
+static void text_mode_draw(struct kl_window *window);
 static void text_copy(char *out, size_t size, const char *text);
 static void text_preedit_keep(struct kl_window *window, struct kl_window_event *event);
 static size_t text_fit(const char *text, size_t length, size_t size);
@@ -190,6 +200,46 @@ kl_window_preedit_text(
 }
 
 /*
+ * Reports what the keys type in the window's text input now (KL_VERSION
+ * 132): DIRECT while the text input is off (so that no old value is seen
+ * after a field is left), and for a window that has none.
+ */
+unsigned
+kl_window_text_mode(
+	const struct kl_window *window)
+{
+	/* No window, or no text input on: the keys type the characters. */
+	if (window == NULL || !window->text_enabled)
+		return KL_TEXT_MODE_DIRECT;
+
+	/* Reports the value last heard. */
+	return window->text_mode;
+}
+
+/*
+ * Keeps what the compositor says the keys type now in the window's text
+ * input (the input mode's callback, window.c).
+ */
+void
+keiui_text_mode_told(
+	void *data,
+	uint32_t mode)
+{
+	struct kl_window *window;
+	unsigned before;
+
+	/* A value not known is direct input. */
+	window = data;
+	if (mode > KL_TEXT_MODE_COMPOSE)
+		mode = KL_TEXT_MODE_DIRECT;
+
+	/* What was in effect, then the new value. */
+	before = kl_window_text_mode(window);
+	window->text_mode = mode;
+	text_mode_changed(window, before);
+}
+
+/*
  * Tells where the caret is (the window's pixels; the compositor hears it in
  * its logical units), so that a candidate list or a keyboard stays out of
  * its way; sent when it changes.
@@ -249,6 +299,7 @@ kl_window_text_context(
 	size_t start;
 	int same;
 	int secret;
+	int was_secret;
 	int changed;
 	int gone;
 	int owed;
@@ -296,6 +347,9 @@ kl_window_text_context(
 	/* Another kind of content is told by enabling again, as its field is another one. */
 	changed = window->text_hint != hint || window->text_purpose != purpose;
 
+	/* Another field, not the same one told in another way, when only one of the two is secret. */
+	was_secret = text_is_secret(window->text_hint, window->text_purpose);
+
 	/* Whether a text told before is none now. */
 	gone = window->text_context_set && text == NULL;
 
@@ -322,6 +376,10 @@ kl_window_text_context(
 	zwp_text_input_v3_commit(window->text_input);
 	window->text_commits++;
 
+	/* What is still on its way was made for the field before. */
+	if (secret != was_secret)
+		window->text_since = window->text_commits;
+
 	/* The answer is given. */
 	if (owed)
 		window->text_reply_owed = 0;
@@ -345,7 +403,11 @@ text_enter(
 	text_state(window);
 }
 
-/* The text input left a surface: the window's is disabled. */
+/*
+ * The text input left a surface: the window's is disabled.  A caret drawn for
+ * another mode than DIRECT is drawn again (nothing else draws a window that
+ * lost the keyboard).
+ */
 static void
 text_leave(
 	void *data,
@@ -353,14 +415,22 @@ text_leave(
 	struct wl_surface *surface)
 {
 	struct kl_window *window;
+	unsigned before;
+	unsigned now;
 
 	/* Only the window's own surface. */
 	(void)input;
 	window = data;
 	if (surface != window->surface)
 		return;
+	before = kl_window_text_mode(window);
 	window->text_entered = 0;
 	text_state(window);
+
+	/* The mode in effect became DIRECT: one empty composed text (the compositor has ended any composing). */
+	now = kl_window_text_mode(window);
+	if (before != KL_TEXT_MODE_DIRECT && now == KL_TEXT_MODE_DIRECT)
+		text_mode_draw(window);
 }
 
 /* The text being composed, kept for the done. */
@@ -425,17 +495,28 @@ text_done(
 	struct kl_window_event *event;
 	struct kl_window *window;
 	size_t length;
+	int late;
 
-	/* The serial is the compositor's count of the window's commits; a text for an older state is still taken. */
+	/*
+	 * The serial is the compositor's count of the window's commits: one from
+	 * before the text input came on is another field's.  Only Keiland's own
+	 * compositor is known to count the commits made after a leave, so another
+	 * one's serial, which may stay behind for good, drops nothing.
+	 */
 	(void)input;
-	(void)serial;
 	window = data;
+	late = window->input_mode != NULL && (int32_t)(serial - window->text_since) < 0;
 
 	/* The bytes to delete around the caret, then the text to commit. */
-	text_queue_edit(window);
+	if (!late)
+		text_queue_edit(window);
 
-	/* The text being composed, when it came or when one shown goes. */
-	if (window->text_preedit_set && (window->text_preedit[0] != '\0' || window->text_preedit_shown)) {
+	/*
+	 * The text being composed, when it came or when one shown goes; none
+	 * once the text input is off (a done already on its way then would
+	 * leave a composed text that nothing ends).
+	 */
+	if (!late && window->text_enabled && window->text_preedit_set && (window->text_preedit[0] != '\0' || window->text_preedit_shown)) {
 		event = keiui_window_push(window, KL_WINDOW_TEXT_PREEDIT);
 		if (event != NULL) {
 			text_copy(event->text, sizeof(event->text), window->text_preedit);
@@ -465,6 +546,7 @@ static void
 text_state(
 	struct kl_window *window)
 {
+	unsigned before;
 	int enabled;
 
 	/* Nothing to enable. */
@@ -475,7 +557,12 @@ text_state(
 	enabled = window->text_wanted && window->text_entered;
 	if (enabled == window->text_enabled)
 		return;
+	before = kl_window_text_mode(window);
 	window->text_enabled = enabled;
+
+	/* A composed text goes with the text input off, so the next change of the mode is told again. */
+	if (!enabled)
+		window->text_preedit_shown = 0;
 
 	/* Enabled: what the field is (and its text), and where the caret is. */
 	if (enabled) {
@@ -487,6 +574,51 @@ text_state(
 	/* The new state, counted. */
 	zwp_text_input_v3_commit(window->text_input);
 	window->text_commits++;
+
+	/* What answers a state before this one was made for the field before. */
+	if (enabled)
+		window->text_since = window->text_commits;
+
+	/* A mode that was told before the text input came on (or goes with it) counts now. */
+	text_mode_changed(window, before);
+}
+
+/*
+ * Queues an empty composed text when what the keys type has changed from
+ * before, so that the program draws its caret again.  Every program takes a
+ * composed text and draws; one that composes draws when its composing ends.
+ */
+static void
+text_mode_changed(
+	struct kl_window *window,
+	unsigned before)
+{
+	unsigned now;
+
+	/* Nothing changed. */
+	now = kl_window_text_mode(window);
+	if (now == before)
+		return;
+
+	/* Only while the text input is on and nothing is composed. */
+	if (!window->text_enabled || window->text_preedit_shown)
+		return;
+
+	text_mode_draw(window);
+}
+
+/* Queues an empty composed text, its cursor hidden: the program draws again. */
+static void
+text_mode_draw(
+	struct kl_window *window)
+{
+	struct kl_window_event *event;
+
+	event = keiui_window_push(window, KL_WINDOW_TEXT_PREEDIT);
+	if (event != NULL) {
+		event->begin = -1;
+		event->end = -1;
+	}
 }
 
 /*
@@ -839,7 +971,7 @@ kl_ui_window_text(
 
 	/* The window, for the clipboard, and for the bar of the fingers' selection (ws190-p002). */
 	keiui_ui_set_window(ui, window, kl_window_copy, kl_window_paste);
-	keiui_ui_set_window_extras(ui, kl_window_can_paste, kl_window_keyboard_inset, kl_window_preedit_text);
+	keiui_ui_set_window_extras(ui, kl_window_can_paste, kl_window_keyboard_inset, kl_window_preedit_text, kl_window_text_mode);
 
 	/* A field that takes text, ordinary or secret. */
 	wanted = kl_ui_text_wanted(ui, &caret);

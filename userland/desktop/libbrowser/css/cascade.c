@@ -983,7 +983,7 @@ struct css_engine {
 	struct css_motions *motions;
 	/*
 	 * What a style changes from when the engine keeps it again since the last layout (css_engine_settle): the styles kept before all
-	 * were dropped at once, and those of the engine this one took the place of (css_engine_set_previous).
+	 * were dropped at once, and those of the engine this one took the place of (css_engine_set_previous), with that one's own.
 	 */
 	struct cascade_cached *before_table;
 	size_t before_capacity;
@@ -1609,6 +1609,7 @@ static int cascade_has_index_build(struct css_engine *engine);
 struct cascade_has_word;
 static int cascade_name_may_match(struct css_engine *engine, const struct dom_element *element, const struct css_compound *compound, int is_class, const struct cascade_has_word *changed, size_t changed_count);
 static int cascade_has_user_may(struct css_engine *engine, const struct dom_element *element, const struct css_selector *selectors, size_t count, const struct css_compound *outer, unsigned states);
+static int cascade_has_mark_subtree(struct css_engine *engine, const struct css_has_entry *entry, struct dom_node *root, unsigned bits, size_t *budget);
 static int cascade_has_mark(struct css_engine *engine, const struct css_has_entry *entry, struct dom_element *start, int children, struct dom_node *child, unsigned bits, size_t *budget);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_children_mark(struct dom_element *element, struct dom_node *child, unsigned features);
@@ -1630,6 +1631,7 @@ static int cascade_has_look(struct css_engine *engine, struct dom_element *eleme
 static int cascade_has_levels(const struct css_simple *simple);
 static int cascade_has_below(struct css_engine *engine, struct dom_node *node, const struct css_simple *simple, struct dom_element *anchor, int depth, int reach);
 static int cascade_any_relative(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple, struct dom_element *anchor);
+static int cascade_same_element_type(const struct dom_element *left, const struct dom_element *right);
 static int cascade_nth(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static void cascade_children_note(struct css_engine *engine, struct dom_element *element, uint32_t flags);
 static void cascade_children_note_parent(struct css_engine *engine, struct dom_node *parent, uint32_t flags);
@@ -4372,6 +4374,14 @@ css_engine_set_previous(
 	engine->previous = previous;
 }
 
+/* Gives the engine an engine took the place of since the last layout (NULL: none). */
+struct css_engine *
+css_engine_previous(
+	const struct css_engine *engine)
+{
+	return engine->previous;
+}
+
 /* Lets go of what the styles changed from: the layout made of the styles is done (the engine set previous may go now). */
 void
 css_engine_settle(
@@ -5917,6 +5927,8 @@ css_style_paint_only(
 	mixed.text_stroke_set = kept->text_stroke_set;
 	mixed.accent_color = kept->accent_color;
 	mixed.accent_set = kept->accent_set;
+	mixed.caret_color = kept->caret_color;
+	mixed.caret_set = kept->caret_set;
 	memcpy(mixed.text_shadows, kept->text_shadows, sizeof(mixed.text_shadows));
 	mixed.text_shadow_count = kept->text_shadow_count;
 	mixed.shadows = kept->shadows;
@@ -5989,6 +6001,22 @@ cascade_painted_reads_same(
 
 	/* All of it is the same. */
 	return 1;
+}
+
+/*
+ * Gives the color a style's text caret is drawn in: what caret-color sets, or the
+ * color where it is auto or currentcolor.
+ */
+uint32_t
+css_caret_color(
+	const struct css_style *style)
+{
+	/* A color of its own. */
+	if (style->caret_set && style->caret_color != CSS_CURRENT_COLOR)
+		return style->caret_color;
+
+	/* Else the color of the text. */
+	return style->color;
 }
 
 /*
@@ -7692,6 +7720,8 @@ cascade_compute(
 		style->text_stroke_set = parent->text_stroke_set;
 		style->accent_color = parent->accent_color;
 		style->accent_set = parent->accent_set;
+		style->caret_color = parent->caret_color;
+		style->caret_set = parent->caret_set;
 		memcpy(style->text_shadows, parent->text_shadows, sizeof(style->text_shadows));
 		style->text_shadow_count = parent->text_shadow_count;
 		style->custom = parent->custom;
@@ -10396,6 +10426,8 @@ cascade_presentational(
 	size_t index;
 	int dimension;
 	int hint;
+	int dir_state;
+	int input_type;
 	int error;
 
 	/* Classifies the elements that accept each old HTML attribute. */
@@ -10738,6 +10770,16 @@ cascade_presentational(
 	if (error == 0 && cascade_dir_state(element) == CASCADE_DIR_AUTO) {
 		cascade_auto_note(engine);
 		error = cascade_hint_ascii(&units, cascade_auto_direction(element) == CASCADE_DIR_RTL ? "direction:rtl;" : "direction:ltr;");
+	}
+
+	/* An HTML input[type=tel] without a valid dir attribute has LTR directionality per HTML rendering. */
+	if (error == 0 && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT) {
+		dir_state = cascade_dir_state(element);
+		if (dir_state == CASCADE_DIR_NONE) {
+			input_type = dom_input_type(element);
+			if (input_type == DOM_INPUT_TEL)
+				error = cascade_hint_ascii(&units, "direction:ltr;");
+		}
 	}
 
 	/* A MathML element's dir attribute is a presentational hint that sets its direction. */
@@ -13942,6 +13984,7 @@ cascade_customs_make(
 	size_t index;
 	size_t at;
 	int held;
+	int syntax_ok;
 	int error;
 
 	/* The list the element's own properties go on (cascade_customs_start). */
@@ -13988,7 +14031,13 @@ cascade_customs_make(
 
 		/* A reference that cannot be replaced makes the property invalid (a registered one, or one its syntax does not take, unset). */
 		rule = engine->registry.count != 0 ? cascade_registration_find(engine, node->name) : NULL;
-		if (rule != NULL && (error != 0 || !css_syntax_matches(rule->syntax, tokens->items, tokens->count))) {
+		syntax_ok = 1;
+		if (rule != NULL && error == 0) {
+			error = css_syntax_matches_rule(rule, tokens->items, tokens->count, &syntax_ok);
+			if (error == ENOMEM)
+				return error;
+		}
+		if (rule != NULL && (error != 0 || !syntax_ok)) {
 			cascade_custom_unset(engine, rule, inherited, node);
 			continue;
 		}
@@ -14085,7 +14134,7 @@ cascade_customs_computed(
 {
 	const struct css_custom *few[CASCADE_CUSTOMS_COMPUTED];
 	const struct css_custom **nodes;
-	struct css_token computed[CSS_CUSTOM_COMPUTED_TOKENS];
+	struct css_token *computed;
 	struct css_custom_metrics metrics;
 	const struct css_property_rule *rule;
 	const struct css_custom *node;
@@ -14096,6 +14145,7 @@ cascade_customs_computed(
 	size_t made;
 	size_t index;
 	int converted;
+	int alike;
 	int changed;
 	int error;
 
@@ -14130,11 +14180,22 @@ cascade_customs_computed(
 	error = 0;
 	for (index = count; index-- > 0 && error == 0;) {
 		node = nodes[index];
-		rule = node->invalid ? NULL : cascade_registration_find(engine, node->name);
-		made = 0;
-		converted = rule != NULL && rule->syntax != CSS_SYNTAX_ANY && rule->syntax != CSS_SYNTAX_OTHER &&
-		    css_custom_computed(rule->syntax, node->tokens, node->count, &metrics, &arena, computed, &made) &&
-		    !cascade_tokens_alike(computed, made, node->tokens, node->count);
+		rule = NULL;
+		if (!node->invalid)
+			rule = cascade_registration_find(engine, node->name);
+		computed = NULL;
+		made = 0U;
+		converted = 0;
+		if (rule != NULL && rule->syntax != CSS_SYNTAX_ANY) {
+			error = css_custom_computed_rule(rule, node->tokens, node->count, &metrics, &arena, &computed, &made, &converted);
+			if (error != 0)
+				break;
+			if (converted) {
+				alike = cascade_tokens_alike(computed, made, node->tokens, node->count);
+				if (alike)
+					converted = 0;
+			}
+		}
 		if (!converted && !changed) {
 			kept = node;
 			continue;
@@ -15040,8 +15101,11 @@ cascade_substitute_attr(
 
 		/* A value of one of the syntaxes type() names (not one that would substitute again). */
 		matched = 0;
-		for (which = 0; kind == 2 && last > first && !matched && which < syntax_count; which++)
-			matched = css_syntax_matches(syntaxes[which], parsed + first, last - first);
+		for (which = 0; kind == 2 && last > first && !matched && which < syntax_count; which++) {
+			error = css_syntax_matches(syntaxes[which], parsed + first, last - first, &matched);
+			if (error != 0)
+				return error;
+		}
 		if (matched) {
 			for (index = first; index < last; index++) {
 				if (parsed[index].type == CSS_TOKEN_FUNCTION &&
@@ -18894,6 +18958,23 @@ cascade_any_relative(
 	return 0;
 }
 
+/* Tells whether two elements have the same expanded name (local name and namespace) for :*-of-type matching. */
+static int
+cascade_same_element_type(
+	const struct dom_element *left,
+	const struct dom_element *right)
+{
+	if (left->local_name != right->local_name || left->ns != right->ns)
+		return 0;
+	if (left->ns != DOM_NS_OTHER)
+		return 1;
+	if (left->namespace_uri == right->namespace_uri)
+		return 1;
+	if (left->namespace_uri == NULL || right->namespace_uri == NULL)
+		return 0;
+	return vm_string_equal(left->namespace_uri, right->namespace_uri);
+}
+
 /*
  * Tells whether an element's place among its siblings matches an
  * :nth-*() (an+b, counting from 1, of every element or of its type, from
@@ -18913,6 +18994,7 @@ cascade_nth(
 	int place;
 	int after;
 	int step;
+	int same_type;
 
 	/* What is counted, and from which end. */
 	of_type = 0;
@@ -18956,7 +19038,10 @@ cascade_nth(
 		other = (struct dom_element *)node;
 		if (of_selector && !cascade_any_matches(engine, other, simple))
 			continue;
-		if (!of_type || other->local_name == element->local_name)
+		same_type = 1;
+		if (of_type)
+			same_type = cascade_same_element_type(other, element);
+		if (same_type)
 			place++;
 	}
 
@@ -18968,7 +19053,10 @@ cascade_nth(
 		other = (struct dom_element *)node;
 		if (of_selector && !cascade_any_matches(engine, other, simple))
 			continue;
-		if (!of_type || other->local_name == element->local_name)
+		same_type = 1;
+		if (of_type)
+			same_type = cascade_same_element_type(other, element);
+		if (same_type)
 			after++;
 	}
 
@@ -21752,6 +21840,38 @@ cascade_has_lead_may_match(
 	return 0;
 }
 
+/* Marks any :has() anchor in root's subtree (including root itself), bounded by *budget. */
+static int
+cascade_has_mark_subtree(
+	struct css_engine *engine,
+	const struct css_has_entry *entry,
+	struct dom_node *root,
+	unsigned bits,
+	size_t *budget)
+{
+	struct dom_node *walk;
+	int error;
+
+	walk = root;
+	while (walk != NULL) {
+		if (walk->type == DOM_ELEMENT) {
+			error = cascade_has_try(engine, entry, walk, bits, budget);
+			if (error != 0)
+				return error;
+		}
+		if (walk->first_child != NULL) {
+			walk = walk->first_child;
+			continue;
+		}
+		while (walk != root && walk->next == NULL)
+			walk = walk->parent;
+		if (walk == root)
+			break;
+		walk = walk->next;
+	}
+	return 0;
+}
+
 /*
  * Marks for a new style the elements a :has() may be asked of that a change
  * reaches: from start (the element that changed, or the parent of child, the
@@ -21866,6 +21986,25 @@ cascade_has_mark(
 				if (error != 0)
 					return error;
 			}
+		}
+	}
+
+	/*
+	 * When an inner :is(), :where(), :not() or :nth-child(of) inside :has() has a complex selector, the anchor
+	 * can lie on or below start, or (when that complex selector uses + or ~) in or below a following sibling of start.
+	 */
+	if ((entry->flags & CSS_HAS_OUTER) != 0U) {
+		error = cascade_has_mark_subtree(engine, entry, &start->node, bits, budget);
+		if (error != 0)
+			return error;
+	}
+	if ((entry->flags & CSS_HAS_OUTER_SIBLING) != 0U) {
+		for (sibling = start->node.next; sibling != NULL; sibling = sibling->next) {
+			if (sibling->type != DOM_ELEMENT)
+				continue;
+			error = cascade_has_mark_subtree(engine, entry, sibling, bits, budget);
+			if (error != 0)
+				return error;
 		}
 	}
 	return 0;
@@ -24050,6 +24189,7 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_STROKE_WIDTH ||
 		    property == CSS_PROP_TEXT_STROKE_COLOR ||
 		    property == CSS_PROP_ACCENT_COLOR ||
+		    property == CSS_PROP_CARET_COLOR ||
 		    property == CSS_PROP_TEXT_DECORATION_SKIP_INK ||
 		    property == CSS_PROP_TEXT_UNDERLINE_OFFSET ||
 		    property == CSS_PROP_CURSOR ||
@@ -25136,6 +25276,15 @@ cascade_apply(
 			style->accent_color = value->color;
 		}
 		break;
+	case CSS_PROP_CARET_COLOR:
+		/* The same for the caret's. */
+		style->caret_set = 0;
+		style->caret_color = 0U;
+		if (value->kind == CSS_VALUE_COLOR) {
+			style->caret_set = 1;
+			style->caret_color = value->color;
+		}
+		break;
 	case CSS_PROP_OUTLINE_STYLE:
 		style->outline_style = value->keyword == 10 ? CSS_BORDER_SOLID : value->keyword;
 		style->outline_style_auto = value->keyword == 10;
@@ -25532,6 +25681,10 @@ cascade_inherit(
 	case CSS_PROP_ACCENT_COLOR:
 		style->accent_color = parent->accent_color;
 		style->accent_set = parent->accent_set;
+		break;
+	case CSS_PROP_CARET_COLOR:
+		style->caret_color = parent->caret_color;
+		style->caret_set = parent->caret_set;
 		break;
 	case CSS_PROP_TEXT_STROKE_COLOR:
 		style->text_stroke_color = parent->text_stroke_color;
@@ -29094,6 +29247,14 @@ cascade_animation_mix(
 		    to->accent_color != CSS_CURRENT_COLOR ? to->accent_color : style->color, share);
 		style->accent_set = 1;
 		return 1;
+	case CSS_PROP_CARET_COLOR:
+		/* Nor does the caret's auto. */
+		if (!from->caret_set || !to->caret_set)
+			return 0;
+		style->caret_color = cascade_color_mix(from->caret_color != CSS_CURRENT_COLOR ? from->caret_color : style->color,
+		    to->caret_color != CSS_CURRENT_COLOR ? to->caret_color : style->color, share);
+		style->caret_set = 1;
+		return 1;
 	case CSS_PROP_TEXT_STROKE_COLOR:
 		if (!from->text_stroke_set && !to->text_stroke_set)
 			return 0;
@@ -30556,7 +30717,8 @@ cascade_custom_mix(
 	int type;
 	size_t count;
 
-	if (rule->syntax == CSS_SYNTAX_ANY || rule->syntax == CSS_SYNTAX_OTHER)
+	/* Only color and numeric/unit syntaxes support interpolation; discrete syntaxes fall back to keyframe flip. */
+	if (rule->syntax == CSS_SYNTAX_ANY || rule->syntax >= CSS_SYNTAX_OTHER)
 		return 0;
 
 	/* The two values, the element's own for an end without a keyframe. */
@@ -30568,19 +30730,21 @@ cascade_custom_mix(
 	for (end = 0; end < 2; end++) {
 		if ((end == 0 ? from : to) != NULL)
 			continue;
-		if (own == NULL || own->invalid)
+		if (own == NULL || own->invalid) {
+			if (rule->initial != NULL && rule->initial_count != 0) {
+				ends[end] = rule->initial;
+				counts[end] = rule->initial_count;
+				continue;
+			}
 			return 0;
+		}
 		ends[end] = own->tokens;
 		counts[end] = own->count;
 	}
 
-	/* The declaration of the place. */
+	/* Prepares output pointers without modifying the slot until mixing is guaranteed to succeed. */
 	out = &engine->work.anim_mixed[slot];
 	tokens = engine->work.anim_mixed_tokens[slot];
-	memset(out, 0, sizeof(*out));
-	out->property = CSS_PROP_CUSTOM;
-	out->custom_name = name;
-	out->raw = tokens;
 	count = 0;
 
 	/* A color: rgb(r, g, b), or rgba() with its alpha. */
@@ -30589,6 +30753,10 @@ cascade_custom_mix(
 			if (css_parse_color(ends[end], counts[end], &colors[end]) != 0 || colors[end] == CSS_CURRENT_COLOR)
 				return 0;
 		}
+		memset(out, 0, sizeof(*out));
+		out->property = CSS_PROP_CUSTOM;
+		out->custom_name = name;
+		out->raw = tokens;
 		color = cascade_color_mix(colors[0], colors[1], share);
 		cascade_mixed_token(&tokens[count++], CSS_TOKEN_FUNCTION, 0.0, cascade_text_rgba, (color >> 24) == 0xffU ? 3U : 4U);
 		cascade_mixed_token(&tokens[count++], CSS_TOKEN_NUMBER, (double)((color >> 16) & 0xffU), NULL, 0);
@@ -30624,6 +30792,12 @@ cascade_custom_mix(
 	}
 	if (percents[0] != percents[1])
 		return 0;
+
+	/* Both ends are compatible scalars, so write the interpolated declaration into the slot. */
+	memset(out, 0, sizeof(*out));
+	out->property = CSS_PROP_CUSTOM;
+	out->custom_name = name;
+	out->raw = tokens;
 	mixed = values[0] + (values[1] - values[0]) * (double)share;
 	switch (rule->syntax) {
 	case CSS_SYNTAX_INTEGER:
@@ -30666,9 +30840,10 @@ cascade_animation_customs(
 	const struct css_keyframe *frame;
 	const struct css_keyframe *from_frame;
 	const struct css_keyframe *to_frame;
-	const struct css_keyframe *chosen;
 	const struct css_declaration *declaration;
 	const struct css_declaration *earlier;
+	const struct css_declaration *from_decl;
+	const struct css_declaration *to_decl;
 	const struct css_declaration *shown;
 	const struct css_property_rule *registered;
 	float from_offset;
@@ -30679,6 +30854,11 @@ cascade_animation_customs(
 	size_t before;
 	size_t seen;
 	int slot;
+	int move;
+	int mixed;
+	int is_revert;
+	int from_reverted;
+	int to_reverted;
 
 	for (index = 0; index < rule->frame_count; index++) {
 		for (at = 0; at < rule->frames[index].declaration_count; at++) {
@@ -30731,22 +30911,66 @@ cascade_animation_customs(
 			if (slot >= CASCADE_ANIM_CUSTOMS)
 				continue;
 
+			/* A revert or revert-layer in an animation keyframe resolves to the element's non-animated underlying value. */
+			from_decl = NULL;
+			from_reverted = 0;
+			if (from_frame != NULL)
+				from_decl = cascade_keyframe_custom(from_frame, declaration->custom_name);
+			if (from_decl != NULL && from_decl->raw_count == 1U && from_decl->raw[0].type == CSS_TOKEN_IDENT) {
+				is_revert = css_ident_equal(&from_decl->raw[0], "revert");
+				if (!is_revert)
+					is_revert = css_ident_equal(&from_decl->raw[0], "revert-layer");
+				if (is_revert) {
+					from_decl = NULL;
+					from_reverted = 1;
+				}
+			}
+			to_decl = NULL;
+			to_reverted = 0;
+			if (to_frame != NULL)
+				to_decl = cascade_keyframe_custom(to_frame, declaration->custom_name);
+			if (to_decl != NULL && to_decl->raw_count == 1U && to_decl->raw[0].type == CSS_TOKEN_IDENT) {
+				is_revert = css_ident_equal(&to_decl->raw[0], "revert");
+				if (!is_revert)
+					is_revert = css_ident_equal(&to_decl->raw[0], "revert-layer");
+				if (is_revert) {
+					to_decl = NULL;
+					to_reverted = 1;
+				}
+			}
+
 			/* A registered property whose syntax mixes takes the mix of the two values (the element's own where a keyframe has none). */
-			registered = engine->registry.count != 0 ? cascade_registration_find(engine, declaration->custom_name) : NULL;
-			if (registered != NULL && cascade_custom_mix(engine, style, registered, declaration->custom_name,
-			    from_frame != NULL ? cascade_keyframe_custom(from_frame, declaration->custom_name) : NULL,
-			    to_frame != NULL ? cascade_keyframe_custom(to_frame, declaration->custom_name) : NULL, share, slot)) {
+			registered = NULL;
+			if (engine->registry.count != 0)
+				registered = cascade_registration_find(engine, declaration->custom_name);
+			mixed = 0;
+			if (registered != NULL)
+				mixed = cascade_custom_mix(engine, style, registered, declaration->custom_name, from_decl, to_decl, share, slot);
+			if (mixed) {
 				if (slot == engine->work.anim_custom_count)
 					engine->work.anim_custom_count++;
 				engine->work.anim_customs[slot] = &engine->work.anim_mixed[slot];
 				continue;
 			}
 
-			/* Any other takes the value of the nearer keyframe. */
-			chosen = share < 0.5f ? from_frame : to_frame;
-			if (chosen == NULL)
+			/* Any other takes the value of the nearer keyframe (clearing an earlier animation when reverted). */
+			shown = share < 0.5f ? from_decl : to_decl;
+			if (shown == NULL) {
+				is_revert = share < 0.5f ? from_reverted : to_reverted;
+				if (is_revert && slot < engine->work.anim_custom_count) {
+					/* Removes the earlier animation's slot so the non-animated value wins. */
+					for (move = slot; move + 1 < engine->work.anim_custom_count; move++) {
+						engine->work.anim_mixed[move] = engine->work.anim_mixed[move + 1];
+						memcpy(engine->work.anim_mixed_tokens[move], engine->work.anim_mixed_tokens[move + 1],
+						    sizeof(engine->work.anim_mixed_tokens[move]));
+						if (engine->work.anim_mixed[move].raw == engine->work.anim_mixed_tokens[move + 1])
+							engine->work.anim_mixed[move].raw = engine->work.anim_mixed_tokens[move];
+						engine->work.anim_customs[move] = &engine->work.anim_mixed[move];
+					}
+					engine->work.anim_custom_count--;
+				}
 				continue;
-			shown = cascade_keyframe_custom(chosen, declaration->custom_name);
+			}
 			if (slot == engine->work.anim_custom_count)
 				engine->work.anim_custom_count++;
 
@@ -35005,34 +35229,34 @@ cascade_table_find(
 	return NULL;
 }
 
-/* Gives the style an element had at the last layout, of the ones moved aside or kept by the previous engine (the oldest first). */
+/*
+ * Gives the style an element had at the last layout, or the first one kept since when no layout was made of it: the oldest of the
+ * ones moved aside or kept by the engines this one took the place of, one after another.
+ */
 static const struct css_style *
 cascade_style_before(
 	struct css_engine *engine,
 	const struct dom_element *element)
 {
-	struct cascade_cached *found[3];
+	const struct cascade_cached *found;
+	const struct css_engine *at;
 	const struct css_style *result;
-	size_t index;
 
-	/* The oldest table first. */
-	found[0] = NULL;
-	found[1] = NULL;
-	if (engine->previous != NULL) {
-		found[0] = cascade_table_find(engine->previous->before_table, engine->previous->before_capacity, element);
-		found[1] = cascade_table_find(engine->previous->style_table, engine->previous->style_capacity, element);
-	}
-	found[2] = cascade_table_find(engine->before_table, engine->before_capacity, element);
-
-	/* The first style kept after the element last left the document (a mark of that clears what came before it). */
+	/* From the newest table to the oldest; the engine's own styles are not of before. */
 	result = NULL;
-	for (index = 0; index < 3U; index++) {
-		if (found[index] == NULL)
-			continue;
-		if (found[index]->stale == CASCADE_BEFORE_GONE)
-			result = NULL;
-		else if (result == NULL)
-			result = found[index]->style;
+	for (at = engine; at != NULL; at = at->previous) {
+		found = at != engine ? cascade_table_find(at->style_table, at->style_capacity, element) : NULL;
+
+		/* What was kept before the element last left the document (a mark tells) is no style to change from. */
+		if (found != NULL && found->stale == CASCADE_BEFORE_GONE)
+			return result;
+		if (found != NULL)
+			result = found->style;
+		found = cascade_table_find(at->before_table, at->before_capacity, element);
+		if (found != NULL && found->stale == CASCADE_BEFORE_GONE)
+			return result;
+		if (found != NULL)
+			result = found->style;
 	}
 	return result;
 }
@@ -35044,18 +35268,16 @@ cascade_before_drop(
 	const struct dom_element *element)
 {
 	struct cascade_cached *found;
+	struct css_engine *at;
 
-	found = cascade_table_find(engine->before_table, engine->before_capacity, element);
-	if (found != NULL)
-		found->stale = CASCADE_BEFORE_GONE;
-	if (engine->previous == NULL)
-		return;
-	found = cascade_table_find(engine->previous->before_table, engine->previous->before_capacity, element);
-	if (found != NULL)
-		found->stale = CASCADE_BEFORE_GONE;
-	found = cascade_table_find(engine->previous->style_table, engine->previous->style_capacity, element);
-	if (found != NULL)
-		found->stale = CASCADE_BEFORE_GONE;
+	for (at = engine; at != NULL; at = at->previous) {
+		found = cascade_table_find(at->before_table, at->before_capacity, element);
+		if (found != NULL)
+			found->stale = CASCADE_BEFORE_GONE;
+		found = at != engine ? cascade_table_find(at->style_table, at->style_capacity, element) : NULL;
+		if (found != NULL)
+			found->stale = CASCADE_BEFORE_GONE;
+	}
 }
 
 /* Marks every element the tables of styles to change from hold as having none (a tree too deep to search left the document). */
@@ -35063,29 +35285,17 @@ static void
 cascade_before_drop_all(
 	struct css_engine *engine)
 {
-	struct cascade_cached *tables[3];
-	size_t capacities[3];
-	size_t table;
+	struct css_engine *at;
 	size_t index;
 
-	tables[0] = engine->before_table;
-	capacities[0] = engine->before_capacity;
-	tables[1] = NULL;
-	capacities[1] = 0;
-	tables[2] = NULL;
-	capacities[2] = 0;
-	if (engine->previous != NULL) {
-		tables[1] = engine->previous->before_table;
-		capacities[1] = engine->previous->before_capacity;
-		tables[2] = engine->previous->style_table;
-		capacities[2] = engine->previous->style_capacity;
-	}
-	for (table = 0; table < 3U; table++) {
-		if (tables[table] == NULL)
-			continue;
-		for (index = 0; index < capacities[table]; index++) {
-			if (tables[table][index].element != NULL)
-				tables[table][index].stale = CASCADE_BEFORE_GONE;
+	for (at = engine; at != NULL; at = at->previous) {
+		for (index = 0; at->before_table != NULL && index < at->before_capacity; index++) {
+			if (at->before_table[index].element != NULL)
+				at->before_table[index].stale = CASCADE_BEFORE_GONE;
+		}
+		for (index = 0; at != engine && at->style_table != NULL && index < at->style_capacity; index++) {
+			if (at->style_table[index].element != NULL)
+				at->style_table[index].stale = CASCADE_BEFORE_GONE;
 		}
 	}
 }

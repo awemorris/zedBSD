@@ -6,8 +6,7 @@
  */
 
 /*
- * The system's input method, /usr/libexec/keiland-ime (ws095-p004,
- * plan/ws095/design.md section 5).
+ * The system's input method, /usr/libexec/keiland-ime.
  *
  * The compositor starts it on a socket pair named by WAYLAND_SOCKET and starts it
  * again if it dies.  It binds the seat and the three globals only it is
@@ -33,20 +32,23 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* Where the Japanese dictionary is installed (the package ime-dict-ja): one file, the supplement and the system dictionary (ws095-p017). */
+/* Where the Japanese dictionary is installed (the package ime-dict-ja): one file, the supplement and the system dictionary. */
 #define MAIN_DICTIONARY			KEILAND_DATADIR "/keiland/ime/ja/SKK-JISYO.ja"
 
-/* Where the SKK engine's dictionaries are installed (the package ime-dict-skk, WS154): the fuller, then the compact. */
+/* Where the Japanese table of words is installed, beside the dictionary. */
+#define MAIN_MODEL			KEILAND_DATADIR "/keiland/ime/ja/ja.model"
+
+/* Where the SKK engine's dictionaries are installed (the package ime-dict-skk): the fuller, then the compact. */
 #define MAIN_SKK_DICTIONARY		KEILAND_DATADIR "/keiland/ime/skk/SKK-JISYO.X"
 #define MAIN_SKK_COMPACT		KEILAND_DATADIR "/keiland/ime/skk/SKK-JISYO.remacs"
 
-/* The input methods the Languages page offers (ime.method, WS154): none, Japanese, SKK, Chinese Pinyin. */
+/* The input methods the Languages page offers (ime.method): none, Japanese, SKK, Chinese Pinyin. */
 #define MAIN_METHOD_NONE		0
 #define MAIN_METHOD_JA			1
 #define MAIN_METHOD_SKK			2
 #define MAIN_METHOD_ZH			3
 
-/* The version of the compositor's status with the on-screen keyboard's predictions (ws166-p002). */
+/* The version of the compositor's status with the on-screen keyboard's predictions. */
 #define MAIN_STATUS_VERSION		2U
 
 /*
@@ -241,7 +243,7 @@ main_global(
 		return;
 	}
 
-	/* The compositor's status: version 2 for the on-screen keyboard's predictions (ws166-p002) when the compositor has it. */
+	/* The compositor's status: version 2 for the on-screen keyboard's predictions when the compositor has it. */
 	order = strcmp(interface, "kl_ime_status_manager_v1");
 	if (order == 0) {
 		wanted = 1U;
@@ -333,6 +335,9 @@ main_engines(
 	struct skk_config skk;
 	char user[1024];
 	int error;
+	int model_error;
+	int user_error;
+	int chosen_error;
 
 	/* Direct input comes first: the program starts in it. */
 	error = ime_direct_create(&program->engines[0]);
@@ -358,6 +363,11 @@ main_engines(
 		if (error != 0)
 			return -1;
 
+		/* Logs once when the user dictionary exists but could not be read; saving is disabled. */
+		user_error = skk_engine_user_error(&program->engines[1]);
+		if (user_error != 0 && user_error != ENOENT)
+			printf("ZEDBSD-IME USER path=%s errno=%d save=disabled reason=%s\n", user, user_error, strerror(user_error));
+
 		/* Succeeded: direct input and SKK. */
 		program->engine_count = 2;
 		return 0;
@@ -372,20 +382,39 @@ main_engines(
 		return 0;
 	}
 
-	/* Japanese, with its one dictionary (the supplement and the system dictionary, ws095-p017) and the user's. */
+	/* Japanese, with its dictionary, optional table of words, and user dictionary. */
 	main_user_path(user, sizeof(user), "ja-user.dict");
+	memset(&config, 0, sizeof(config));
 	config.system_dictionary = MAIN_DICTIONARY;
 	config.supplement_dictionary = NULL;
 	config.user_dictionary = user;
+	config.model = MAIN_MODEL;
 	error = ja_engine_create(&program->engines[1], &config);
 	if (error != 0)
 		return -1;
+
+	/* Logs once when the table file is present but unusable, and goes on with the dictionaries. */
+	model_error = ja_engine_model_error(&program->engines[1]);
+	if (model_error != 0 && model_error != ENOENT)
+		printf("ZEDBSD-IME MODEL path=%s errno=%d reason=%s\n", MAIN_MODEL, model_error, strerror(model_error));
+
+	/* Logs once when a user dictionary exists but could not be read; saving is disabled for it. */
+	user_error = ja_engine_user_error(&program->engines[1]);
+	if (user_error != 0 && user_error != ENOENT)
+		printf("ZEDBSD-IME USER path=%s errno=%d save=disabled reason=%s\n", user, user_error, strerror(user_error));
+
+	chosen_error = ja_engine_chosen_error(&program->engines[1]);
+	if (chosen_error != 0 && chosen_error != ENOENT)
+		printf("ZEDBSD-IME USER path=%s.words errno=%d save=disabled reason=%s\n", user, chosen_error, strerror(chosen_error));
 
 	/* Direct input and Japanese. */
 	program->engine_count = 2;
 
 	/* A first conversion is made and dropped, so that the first key typed does not wait for the code to be read in. */
 	main_warm(program, &program->engines[1]);
+
+	/* Touches the table's pages on a thread of its own so that the first conversion need not wait for them. */
+	ja_engine_touch_model(&program->engines[1]);
 
 	/* Succeeded: the languages are ready. */
 	return 0;

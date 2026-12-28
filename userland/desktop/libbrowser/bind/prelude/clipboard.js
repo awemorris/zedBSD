@@ -12,7 +12,7 @@
   // each byte), so that a page cannot name a type of the system's own.
   if (g.navigator && typeof g.Document === 'function') (function () {
     var OWN = 0, WRITE = 1, READ = 2, GONE = 3;      // what a script may do with a DataTransfer: its own, a copy's, a paste's, one whose event is over
-    var COPY = 0, CUT = 1, PASTE = 2, SELECT_ALL = 3, DELETE = 4, FORWARD_DELETE = 5, INSERT_TEXT = 6, INSERT_HTML = 7;
+    var COPY = 0, CUT = 1, PASTE = 2, SELECT_ALL = 3, DELETE = 4, FORWARD_DELETE = 5, INSERT_TEXT = 6, INSERT_HTML = 7, HISTORY_UNDO = 8, HISTORY_REDO = 9;
     var TOKEN = {}, TRANSFERS = new SAFE_WEAK_MAP(), LISTS = new SAFE_WEAK_MAP(), ITEMS = new SAFE_WEAK_MAP(), DATA = new SAFE_WEAK_MAP();
     var CLIPS = new SAFE_WEAK_MAP();
     var FREEZE = Object.freeze, SPLICE = UNCURRY(Array.prototype.splice);
@@ -252,7 +252,7 @@
     // DataTransfer, a paste's when null is given and a copy's otherwise, which the browser keeps; a form of a paste for it, its type and
     // what it holds (a string, or a Uint8Array for a picture); the event with it, made without looking at what a page put in the way of
     // the interfaces; the end of the event, which hands what a listener of a copy left there to clipboardLeave and empties the
-    // DataTransfer; and the selection's text.
+    // DataTransfer; and the selection, left through clipboardLeave as its text and its HTML.
     var TARGET = 0, TRANSFER = 1, EVENT = 2, END = 3, TEXT = 4, ALL = 5, SELECTED = 6, ADD = 7;
     // A selection in text right in a shadow root has no element of its own there: the event goes to the root's host.
     var SHADOW_HOST = typeof g.ShadowRoot === 'function' ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.ShadowRoot.prototype, 'host').get) : null;
@@ -279,8 +279,17 @@
       }
       if (step === ALL) SELECTION.all(g.document);
       if (step === SELECTED) return !!SELECTION.focus(g.document);
-      return step === TEXT ? SELECTION.text(g.document) : null;
+      if (step === TEXT) leaveSelection(g.document);
+      return null;
     });
+    // What a copy of the selection puts on the clipboard: its text and its HTML.  A selection that shows no text is copied only for a
+    // picture in it, and one whose text the clipboard does not take gives no HTML either.
+    function leaveSelection(doc) {
+      var text = SELECTION.text(doc), html;
+      if (text !== '' && !native.clipboardLeave('text/plain', text)) return;
+      html = SELECTION.html(doc);
+      if (html !== '' && (text !== '' || STRING_INDEX_OF(html, '<img') >= 0)) native.clipboardLeave('text/html', html);
+    }
 
     // ---- ClipboardItem: what clipboard.write takes.  Its types are kept as they were given, in their order; which of them can be
     // written is write's to say.  A value is a promise of a Blob or of a string.
@@ -446,6 +455,11 @@
       }
       return '';
     }
+
+    // What a paste into an editing host cleans the HTML of the clipboard with, and the elements it takes out again while it
+    // readies what was cleaned (editing-paste.js).
+    EDITING.clean = cleanHtml;
+    EDITING.dropped = DROPPED;
 
     // ---- What clipboard.read and readText give.
     var READ_ORDER = ['text/plain', 'text/html', 'image/png'];
@@ -647,8 +661,8 @@
       configurable: true, enumerable: true
     });
 
-    // execCommand and its queries, of the clipboard's commands, selectAll and editing commands (a script cannot paste).
-    var COMMANDS = { __proto__: null, copy: COPY, cut: CUT, selectall: SELECT_ALL, delete: DELETE, forwarddelete: FORWARD_DELETE, inserttext: INSERT_TEXT, inserthtml: INSERT_HTML }, running = false;
+    // execCommand and its queries, of the clipboard's commands, selectAll, editing commands, undo and redo (a script cannot paste).
+    var COMMANDS = { __proto__: null, copy: COPY, cut: CUT, selectall: SELECT_ALL, delete: DELETE, forwarddelete: FORWARD_DELETE, inserttext: INSERT_TEXT, inserthtml: INSERT_HTML, undo: HISTORY_UNDO, redo: HISTORY_REDO }, running = false;
     function command(name) { return COMMANDS[STRING_TO_LOWER_CASE(`${name}`)]; }
     function method(name, f) { if (!(name in g.Document.prototype)) def(g.Document.prototype, name, f); }
     method('execCommand', { execCommand(name) {

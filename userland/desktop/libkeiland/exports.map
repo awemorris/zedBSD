@@ -481,6 +481,7 @@
 		kl_window_text_input;
 		kl_window_suppress_keyboard;
 		kl_window_text_cursor;
+		kl_window_text_mode;
 		kl_window_text_context;
 		kl_window_select;
 		kl_window_on_keyboard_inset;
@@ -501,9 +502,9 @@
 		kl_window_set_action_state;
 		kl_window_popup_menu;
 		kl_window_set_glass;
-		kl_window_set_control_text;
 		kl_window_control_text;
 		kl_window_preedit_text;
+		kl_window_set_control_text;
 		kl_window_focus_control;
 		kl_window_accept_tablet;
 		kl_window_maximized;

@@ -347,6 +347,9 @@ struct kl_ui {
 
 	/* Gives a composed input's whole text (keiui_ui_set_window_extras); NULL until the window is tied. */
 	const char *(*preedit_text)(const struct kl_window *window, const struct kl_window_event *input);
+
+	/* Gives what the keys type in the window's text input (keiui_ui_set_window_extras); NULL until the window is tied. */
+	unsigned (*text_mode)(const struct kl_window *window);
 	struct keiui_select select;
 	int select_made;
 	int select_off;
@@ -2178,8 +2181,8 @@ keiui_ui_take_input(
 
 /*
  * Reports the text an input method is composing for a widget, with its
- * cursor's byte offsets (-1 when hidden), or NULL when none is composed
- * for it.  A widget drawn without the focus drops what was being composed
+ * cursor or the segment being converted fitted to it (artwork/compose.h),
+ * or NULL when none is composed for it.  A widget drawn without the focus drops what was being composed
  * for it, so that it does not come back with the focus.
  */
 const char *
@@ -2188,8 +2191,7 @@ keiui_ui_preedit(
 	uint32_t id,
 	uint32_t index,
 	int focused,
-	int32_t *begin,
-	int32_t *end)
+	struct ka_compose_range *range)
 {
 	int same;
 
@@ -2208,10 +2210,32 @@ keiui_ui_preedit(
 		return NULL;
 	}
 
-	/* Succeeded: the text and its cursor. */
-	*begin = ui->preedit_begin;
-	*end = ui->preedit_end;
+	/* Succeeded: the text and its cursor's range. */
+	ka_compose_range_of(ui->preedit, strlen(ui->preedit), ui->preedit_begin, ui->preedit_end, range);
 	return ui->preedit;
+}
+
+/*
+ * Tells whether the keys of the window the widgets are on type kana, so that
+ * a text widget draws its caret as a block over the next character.
+ */
+int
+keiui_ui_kana(
+	const struct kl_ui *ui)
+{
+	unsigned mode;
+
+	/* Without a window tied to the input the keys type the characters. */
+	if (ui->text_mode == NULL || ui->window == NULL)
+		return 0;
+
+	/* Kana only: another language's composing keeps the bar. */
+	mode = ui->text_mode(ui->window);
+	if (mode != KL_TEXT_MODE_KANA)
+		return 0;
+
+	/* Reports kana. */
+	return 1;
 }
 
 /*
@@ -2539,20 +2563,22 @@ keiui_ui_long_pressed(
 
 /*
  * Ties the window's calls the widgets ask of it (kl_ui_window_text): whether
- * the clipboard has text to paste, the on-screen keyboard's inset, and the
- * whole of a composed text that did not fit its input.
+ * the clipboard has text to paste, the on-screen keyboard's inset, the whole
+ * of a composed text that did not fit its input, and what the keys type.
  */
 void
 keiui_ui_set_window_extras(
 	struct kl_ui *ui,
 	int (*can_paste)(const struct kl_window *),
 	void (*keyboard_inset)(const struct kl_window *, int *, int *),
-	const char *(*preedit_text)(const struct kl_window *, const struct kl_window_event *))
+	const char *(*preedit_text)(const struct kl_window *, const struct kl_window_event *),
+	unsigned (*text_mode)(const struct kl_window *))
 {
 	/* The calls. */
 	ui->can_paste = can_paste;
 	ui->keyboard_inset = keyboard_inset;
 	ui->preedit_text = preedit_text;
+	ui->text_mode = text_mode;
 }
 
 /*

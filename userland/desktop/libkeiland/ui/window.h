@@ -720,11 +720,16 @@ struct kl_window {
 	 * The text input (text-input.c, libkeiui's version 6): the compositor's
 	 * manager and the seat's text input, whether the application asks for
 	 * it and whether the text input is on the window's surface (enabled
-	 * when both), the commits made (the done's serial), the caret's
+	 * when both), the commits made (the done's serial), the one from which
+	 * a done is for the field that has the text input now, the caret's
 	 * rectangle, and what the events before a done carried.
 	 */
 	struct zwp_text_input_manager_v3 *text_manager;
 	struct zwp_text_input_v3 *text_input;
+
+	/* What the keys type in the text input (input-mode.c; NULL with a compositor without it) and the value last heard, KL_TEXT_MODE_*. */
+	struct kl_input_mode *input_mode;
+	unsigned text_mode;
 	int text_wanted;
 	/* Whether kl_ui_window_text last asked for text in a secret field. */
 	int text_ui_secret;
@@ -737,6 +742,7 @@ struct kl_window {
 	uint32_t text_focus_id;
 	uint32_t text_focus_index;
 	uint32_t text_commits;
+	uint32_t text_since;
 	int32_t text_cursor[4];
 	char text_commit[KEIUI_TEXT_COMMIT];
 	/*
@@ -1010,6 +1016,7 @@ void keiui_window_stamp(struct kl_window_event *event, uint32_t time);
 void keiui_text_input_bind(struct kl_window *window, struct wl_registry *registry, uint32_t name);
 void keiui_text_input_start(struct kl_window *window);
 void keiui_text_input_close(struct kl_window *window);
+void keiui_text_mode_told(void *data, uint32_t mode);
 struct kl_window_event *keiui_window_push(struct kl_window *window, unsigned kind);
 
 /* The editing operations (edit.c): made with the window, the state sent before each wait, a key moved with Shift while selecting, and the end. */

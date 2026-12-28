@@ -36,8 +36,15 @@ struct paint_list;
  */
 #define DOM_NODE_LINK_LOADED 0x0004U
 
-/* Made by a document's parser (not a fragment's) and, for a script, not given up by it: a style sheet it links blocks the parser's scripts, and insertion does not prepare such a script. */
+/*
+ * Made by a document's parser (not a fragment's) and, for a script, not given up by it: a style sheet it links blocks the
+ * parser's scripts, and insertion does not prepare such a script.  A link loses it when its rel, href or media changes, or
+ * when its media did not hold as the first script of a frame asked: the sheet it names from then on blocks none.
+ */
 #define DOM_NODE_PARSER_CREATED 0x0008U
+
+/* A script of a frame's parser waited for the sheet the element names, whose media held then: it waits on, whatever they do later. */
+#define DOM_NODE_SHEET_AWAITED 0x400000U
 
 /* A script moved the node into a template's contents, or took it out of them, whose inert document it stays of until it moves out again: a script element runs no more there. */
 #define DOM_NODE_TEMPLATE_INERT 0x0010U
@@ -402,9 +409,8 @@ struct dom_attr {
  * selection runs between them, none when they are equal; backward says the
  * caret is at its start, as setSelectionRange can ask of an empty one too).  checked is a checkbox's or radio
  * button's checkedness once checked_dirty says it no longer follows the
- * checked attribute.  preedit is the text an input method is composing
- * at the caret (UTF-16, not part of the value; empty when none), drawn
- * underlined there with its own cursor preedit_cursor units into it.
+ * checked attribute.  The text an input method composes stands in the value
+ * (compose_start and compose_length, below), drawn underlined there.
  *
  * The rest is what the display list last drew (drawn says it did), in
  * layout units in the document's coordinates: the text's unscrolled origin
@@ -425,6 +431,8 @@ struct dom_control {
 	int undo_open;
 	/* How many times a script, a reset or a number's step made the value another one; an undo of an edit made before leaves the value. */
 	uint32_t text_serial;
+	/* The number of the last time this radio button had the focus (0: never): a group with nothing checked is entered with Tab where the focus was last. */
+	uint64_t radio_entered;
 	size_t caret;
 	size_t anchor;
 	int backward;
@@ -446,16 +454,27 @@ struct dom_control {
 	/* What the page's validity check keeps of the control (its compiled pattern and its last answers), and how to free it (NULL: nothing). */
 	void *check_cache;
 	void (*check_cache_free)(void *cache);
-	struct wb_units preedit;
-	size_t preedit_cursor;
-	/* Where the composed text's chosen part (an input method's clause) starts, in units; the part runs to preedit_cursor, none when it is not before it. */
-	size_t preedit_begin;
+	/* The text an input method composes stands in the value: compose_length units at compose_start (none: 0), its chosen part from compose_begin to compose_cursor units into it. */
+	size_t compose_start;
+	size_t compose_length;
+	size_t compose_begin;
+	size_t compose_cursor;
+	/* Whether the input method's cursor shows at compose_cursor: it does not with a chosen part, and an input method may hide it. */
+	int compose_caret;
+	/* What it took the place of, with the selection then and whether it may join the edit before: the undo's one entry is made of them when it ends. */
+	struct wb_units compose_replaced;
+	size_t compose_before_start;
+	size_t compose_before_end;
+	int compose_before_backward;
+	int compose_open;
 	/*
 	 * Whether the page was told that an input method composes here (compositionstart) and not yet that it ended, and the
 	 * text it was last told of, which compositionend tells again.
 	 */
 	int composing;
 	struct wb_units composed;
+	/* Whether a commit of the composition is being told to the page, whose listeners may end the composition again (which then commits nothing more). */
+	int compose_ending;
 	int drawn;
 	int32_t scroll_x;
 	int32_t content_x;
@@ -466,6 +485,8 @@ struct dom_control {
 	int32_t caret_top;
 	int32_t caret_height;
 	uint32_t caret_color;
+	/* Set by the painting: no caret is drawn, as composed text on its grounds shows a chosen part or the input method hides its cursor. */
+	int caret_off;
 	/* The SameObject list of the control's labels, made when a script first asks for it. */
 	struct vm_object *labels_collection;
 };
@@ -1166,6 +1187,13 @@ struct dom_document {
 	/* Ordinary attribute commits lend snapshots until this hook roots them before allocating. */
 	int (*attribute_changed)(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 	/*
+	 * Asks the content security policy of a document whether an element's style attribute may give it declarations:
+	 * *admitted is 0 when it is refused.  NULL says the document is under no policy, which is the only flag there is.
+	 * The binding installs it once its window holds a policy.  It may make VM cells and queues what it tells of a
+	 * violation, but runs no script.
+	 */
+	int (*style_admitted)(struct dom_document *document, struct dom_element *element, const struct vm_string *text, int *admitted);
+	/*
 	 * Told of a slot whose assigned nodes changed (the DOM standard's signal a slot change); NULL: nobody.  It is
 	 * called in the middle of a change of the tree: it may not allocate a VM cell, collect, run a script or change a tree.
 	 */
@@ -1275,6 +1303,10 @@ struct dom_node *dom_fragment_create(struct dom_document *document);
 struct dom_node *dom_template_content_create(struct dom_element *host);
 struct dom_document *dom_template_owner(struct dom_document *document);
 void dom_document_hooks_follow(struct dom_document *document);
+
+/* The style attribute of an element the parser made is asked of the document's policy, and the declarations an element has are read. */
+int dom_element_style_made(struct dom_element *element);
+const struct vm_string *dom_element_style_text(const struct dom_element *element);
 struct dom_element *dom_fragment_host(const struct dom_node *node);
 
 /* The bits of a node's change (change.c): STYLE is the node's own style, SUBTREE its descendants' as well. */
@@ -1605,6 +1637,7 @@ void dom_control_select(struct dom_control *control, size_t start, size_t end, i
 void dom_control_collapse(struct dom_control *control, size_t offset);
 void dom_control_clamp(struct dom_control *control, size_t length);
 void dom_control_selection(const struct dom_control *control, size_t length, size_t *start, size_t *end, int *backward);
+int dom_control_composed(const struct dom_control *control, size_t length, size_t *start, size_t *end);
 int dom_control_label(const struct dom_element *element, struct wb_units *out);
 int dom_option_text(const struct dom_element *option, struct wb_units *out);
 struct dom_element *dom_select_chosen(struct dom_element *select);

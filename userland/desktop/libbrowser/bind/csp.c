@@ -203,6 +203,8 @@ static void csp_policy_free(struct bind_csp_policy *policy);
 static int csp_console(struct bind_window *window, int level, const char *first, const char *second, const char *third);
 static int csp_parse(struct bind_window *window, const char *text, size_t length, int report_only, int from_meta, const char *self, struct bind_csp_policy **out);
 static int csp_append(struct bind_csp_policy ***table, size_t *count, struct bind_csp_policy *policy);
+static void csp_govern(struct bind_window *window);
+static int csp_styles_walk(struct dom_node *node);
 static int csp_carry_text(const char *text, struct wb_buffer *out);
 static int csp_add_value(struct bind_window *window, struct bind_csp_policy ***table, size_t *table_count, const char *text, size_t length, int report_only, int from_meta, const char *self);
 static int csp_list_nonce(const char *list, size_t length, const char *nonce, size_t nonce_length);
@@ -252,6 +254,9 @@ bind_csp_add(
 	error = csp_add_value(window, &window->csp, &window->csp_count, text, length, report_only, from_meta, self);
 	if (error != 0)
 		return error;
+
+	/* A document under a policy asks it of its style attributes. */
+	csp_govern(window);
 
 	/* Succeeded: the policies of the value are the window's. */
 	return 0;
@@ -636,6 +641,81 @@ bind_csp_check(
 }
 
 /*
+ * Asks the policies of the document an element belongs to whether its style
+ * attribute may give it declarations (a document's style_admitted hook).
+ *
+ * A document with no view (a factory's, a template's contents) is under the
+ * policies of the window that made it.  A report-only policy admits it and
+ * only tells of it.  Returns 0, or ENOMEM.
+ */
+int
+bind_csp_style_attribute(
+	struct dom_document *document,
+	struct dom_element *element,
+	const struct vm_string *text,
+	int *admitted)
+{
+	struct bind_csp_request request;
+	struct bind_window *window;
+	struct wb_units units;
+	int error;
+
+	/* Without a live window under a policy, nothing refuses. */
+	*admitted = 1;
+	window = bind_document_window(document);
+	if (window == NULL || window->detached || window->csp_count == 0)
+		return 0;
+
+	/* The attribute's text is what a hash would be of. */
+	wb_units_init(&units);
+	error = vm_string_append_units(text, &units);
+	if (error != 0) {
+		wb_units_release(&units);
+		return error;
+	}
+
+	/* Asks the policies, which tell of a violation with the element as its target. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_STYLE_ATTR;
+	request.text = units.data;
+	request.text_length = units.length;
+	request.element = element;
+	error = bind_csp_check(window, &request, admitted, NULL);
+	wb_units_release(&units);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer is in admitted. */
+	return 0;
+}
+
+/*
+ * Asks the policy about the style attributes of an element tree made without a
+ * parser that asks them: the node, then every node after it to the end of its
+ * tree, and the shadow trees and template contents of the elements on the way.
+ * The caller keeps the tree alive (the walk makes VM cells).  A document under
+ * no policy asks nothing.  Returns 0, or ENOMEM.
+ */
+int
+bind_csp_styles_made(
+	struct dom_node *node)
+{
+	int error;
+
+	/* A document under no policy gives every style attribute its declarations. */
+	if (node->document->style_admitted == NULL)
+		return 0;
+
+	/* The nodes of this tree, and the trees inside its elements. */
+	error = csp_styles_walk(node);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every element of the walk has the declarations the policy let it have. */
+	return 0;
+}
+
+/*
  * Asks whether a script element's source (its URL, or its inline text) is allowed by the window's policies.
  *
  * url is the absolute URL of an external script and NULL for an inline one, whose text is given.  element is the
@@ -809,6 +889,9 @@ bind_csp_inherit(
 			return error;
 		}
 	}
+
+	/* A document under a policy asks it of its style attributes. */
+	csp_govern(to);
 
 	/* Succeeded: the frame is under the parent's policies. */
 	return 0;
@@ -992,6 +1075,9 @@ bind_csp_take(
 			return error;
 		}
 	}
+
+	/* A document under a policy asks it of its style attributes. */
+	csp_govern(to);
 
 	/* Succeeded: the window is under the carried policies. */
 	return 0;
@@ -2387,6 +2473,83 @@ csp_append(
 	(*count)++;
 
 	/* Succeeded: the table holds the policy. */
+	return 0;
+}
+
+/* Makes a window's document ask the policies of its style attributes, once one of them has a directive for them. */
+static void
+csp_govern(
+	struct bind_window *window)
+{
+	uint64_t governed;
+
+	/* A window whose policies say nothing of style attributes leaves the document as it was. */
+	governed = bind_csp_governs(window, BIND_CSP_STYLE_ATTR);
+	if (governed == 0U)
+		return;
+
+	/* The hook, which the document of the templates' contents takes as well. */
+	window->document->style_admitted = bind_csp_style_attribute;
+	dom_document_hooks_follow(window->document);
+}
+
+/*
+ * Asks the policy about a node and every node after it in its tree and, before what follows an element, about its shadow
+ * tree or its template's contents.  The walk comes back up by the trees' hosts, so no nesting of them is too deep for it.
+ */
+static int
+csp_styles_walk(
+	struct dom_node *node)
+{
+	struct dom_node *walk;
+	struct dom_node *next;
+	struct dom_node *root;
+	struct dom_node *top;
+	struct dom_node *inner;
+	struct dom_element *element;
+	struct dom_element *host;
+	int error;
+
+	/* Goes through the nodes from the first one asked to the end of the tree. */
+	top = dom_tree_root(node);
+	root = top;
+	walk = node;
+	while (walk != NULL) {
+		/* Asks about an element, and finds the tree inside it. */
+		inner = NULL;
+		if (walk->type == DOM_ELEMENT) {
+			element = (struct dom_element *)walk;
+			error = dom_element_style_made(element);
+			if (error != 0)
+				return error;
+			inner = element->shadow_root;
+			if (inner == NULL)
+				inner = element->content;
+		}
+
+		/* A tree inside an element is not a part of this one: it is walked before what follows the element. */
+		if (inner != NULL) {
+			root = inner;
+			walk = inner;
+			continue;
+		}
+
+		/* At the end of an inner tree, the walk goes on in its host's contents after its shadow tree, or after its host. */
+		next = bind_following(walk, root);
+		while (next == NULL && root != top) {
+			host = dom_fragment_host(root);
+			if (root == host->shadow_root && host->content != NULL) {
+				root = host->content;
+				next = root;
+			} else {
+				root = dom_tree_root(&host->node);
+				next = bind_following(&host->node, root);
+			}
+		}
+		walk = next;
+	}
+
+	/* Succeeded: the trees were asked. */
 	return 0;
 }
 

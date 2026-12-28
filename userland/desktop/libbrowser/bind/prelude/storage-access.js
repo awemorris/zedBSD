@@ -34,13 +34,16 @@
     var SAFE_STORAGE_EVENT = EVENT_INTERFACES.StorageEvent;
     if (localOf && sessionOf) native.setStorageHook(function (local, k, o, n, url) {
       var a;
+      // No area is a message for the channels of a name (k the name, o the message).
+      if (local === null) { channelsFire(channels, channels.length, k, null, o); return; }
       try { a = local ? localOf(g) : sessionOf(g); } catch (e) { return; }
       // A call with no URL is a change this window made through a named property: the other windows are told of it.
       if (url === undefined) { tell(a, k, o, n); return; }
       native.fire(g, new SAFE_STORAGE_EVENT('storage', { __proto__: null, key: k, oldValue: o, newValue: n, url: url, storageArea: a }), 'storage');
     });
-    function tell(area, k, o, n) {
-      var local, url;
+    // Queues a task of every other window of this agent whose document has the same origin: its hook is called with these.
+    function others(local, k, o, n) {
+      var url;
       function each(w) {
         var d, i, list, c;
         try {
@@ -52,11 +55,13 @@
           for (i = 0; i < list.length; i++) { c = native.frameWindowMade(list[i]); if (c) each(c); }
         } catch (e) { return; }
       }
+      if (!topOf || !urlOf) return;
+      url = urlOf(g.document);
+      each(topOf(g));
+    }
+    function tell(area, k, o, n) {
       try {
-        if (!topOf || !urlOf || !localOf || !sessionOf) return;
-        local = area === localOf(g);
-        url = urlOf(g.document);
-        each(topOf(g));
+        if (localOf && sessionOf) others(area === localOf(g), k, o, n);
       } catch (e) { return; }
     }
     function op(name, f) {
@@ -84,4 +89,54 @@
       REFLECT_APPLY(clearAll, this, arguments);
       if (had !== 0) tell(this, null, null, null);
     });
+
+    // ---- BroadcastChannel: a message goes to the open channels of its name in the windows the storage event is told to, and in this one
+    // The open channels of this window in the order they were made, each { name, target: the channel, open }; a channel that closes leaves a new list.
+    var channels = [], BUFFER = ArrayBuffer;
+    // [a message as this window's own copy]; one the copy cannot carry goes as it is, and there is none when the window is gone.
+    // Only a message that takes a buffer away is copied: an empty one is given for that.
+    function channelCopy(data) {
+      var copied = native.portCopy(data, [new BUFFER(0)], null, 'BroadcastChannel');
+      return copied === null ? [data] : copied;
+    }
+    // Fires a message at the first count channels of a list that have the name, each with a copy of its own, but not at the one that sent it.
+    function channelsFire(list, count, name, sender, data) {
+      var i, s, item, type;
+      for (i = 0; i < count; i++) {
+        s = list[i];
+        if (!s.open || s === sender || s.name !== name) continue;
+        type = 'message';
+        try { item = channelCopy(data); } catch (e) { type = 'messageerror'; item = [null]; }
+        if (item) EVENT_TARGET_DISPATCH(s.target, new MESSAGE_EVENT(type, { __proto__: null, data: item[0], origin: SAFE_STRING(native.origin()) }));
+      }
+    }
+    class BroadcastChannel extends EventTarget {
+      #state;
+      constructor(name) {
+        if (arguments.length === 0) throw new TypeError("Failed to construct 'BroadcastChannel': 1 argument required, but only 0 present.");
+        super();
+        this.#state = { name: `${name}`, target: this, open: true };
+        channels.push(this.#state);
+      }
+      get name() { return this.#state.name; }
+      postMessage(message) {
+        var s = this.#state, item, list, count;
+        if (arguments.length === 0) throw new TypeError("Failed to execute 'postMessage' on 'BroadcastChannel': 1 argument required, but only 0 present.");
+        if (!s.open) throw new SAFE_DOM_EXCEPTION("Failed to execute 'postMessage' on 'BroadcastChannel': Channel is closed", 'InvalidStateError');
+        item = channelCopy(message);
+        if (!item) return;
+        try { others(null, s.name, item[0]); } catch (e) { /* the other windows cannot be reached */ }
+        list = channels; count = list.length;
+        SET_TIMEOUT(function () { channelsFire(list, count, s.name, s, item[0]); }, 0);
+      }
+      close() {
+        var s = this.#state;
+        s.open = false;
+        channels = channels.filter(function (each) { return each.open; });
+      }
+    }
+    ownHandler(BroadcastChannel.prototype, 'message');
+    ownHandler(BroadcastChannel.prototype, 'messageerror');
+    tag(BroadcastChannel, 'BroadcastChannel');
+    def(g, 'BroadcastChannel', BroadcastChannel);
   })();

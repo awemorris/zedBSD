@@ -156,11 +156,11 @@ struct ime_output {
  * come for a while), and is NULL for an engine that learns nothing;
  * destroy writes what is still unsaved and frees the
  * engine.  An engine with modes that are languages of their own to the
- * desktop (SKK's kana, katakana, Latin and wide Latin, WS154) gives the ID
+ * desktop (SKK's kana, katakana, Latin and wide Latin) gives the ID
  * and label of the mode it is in (mode), and takes a mode by its ID
  * (select: true when the ID is one of its modes); the others leave both
  * NULL and are one language, id and label.  An engine that predicts words
- * for the on-screen keyboard (the Japanese one, ws166-p002) gives the
+ * for the on-screen keyboard (the Japanese one) gives the
  * words a reading of kana starts as "WORD\tREADING" lines in list
  * (predict: the list's length, 0 for none) and learns the word chosen for
  * a reading (learn); the others leave both NULL.
@@ -192,19 +192,22 @@ struct ime_engine {
 };
 
 /*
- * Where the Japanese engine finds its dictionaries.
+ * Where the Japanese engine finds its dictionaries and its optional table
+ * of words.
  *
  * The user dictionary is read at start and rewritten when the engine is
- * told to save and when it is destroyed, not at each learned choice
- * (BUG-143); the supplement is optional (NULL for none) and is looked in
- * before the system dictionary.  Without one, the system dictionary may be
- * the system's own file of two parts (SKK-JISYO.ja), whose first part is
- * the supplement; the input method gives that one file alone.
+ * told to save and when it is destroyed, not at each learned choice; the
+ * supplement is optional (NULL for none) and is looked in before the system
+ * dictionary.  Without one, the system dictionary may be the system's own
+ * file of two parts (SKK-JISYO.ja), whose first part is the supplement; the
+ * input method gives that one file alone.  model is optional (NULL for
+ * none) and names the table of words.
  */
 struct ja_config {
 	const char *system_dictionary;
 	const char *supplement_dictionary;
 	const char *user_dictionary;
+	const char *model;
 };
 
 void ime_output_clear(struct ime_output *out);
@@ -212,6 +215,10 @@ int ime_output_append_commit(struct ime_output *out, const char *text, size_t le
 
 int ime_direct_create(struct ime_engine *engine);
 int ja_engine_create(struct ime_engine *engine, const struct ja_config *config);
+int ja_engine_model_error(const struct ime_engine *engine);
+int ja_engine_user_error(const struct ime_engine *engine);
+int ja_engine_chosen_error(const struct ime_engine *engine);
+void ja_engine_touch_model(struct ime_engine *engine);
 int zh_engine_create(struct ime_engine *engine);
 
 #endif

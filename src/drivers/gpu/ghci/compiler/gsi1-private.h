@@ -493,6 +493,9 @@ void gsi1_restore_exec(struct gsi1_lowering *lowering, uint32_t save);
 /* Computes a buffer access's address: the descriptor's address, the dynamic offset and the offset, clamped to the buffer when asked. */
 int gsi1_buffer_address(struct gsi1_lowering *lowering, const struct gsi1_binding *binding, uint32_t offset, int clamp, uint32_t *address);
 
+/* gsi1-memory.c: the LOAD sub field of a load whose address the helper lanes may use too (GSI1_LD_X or GSI1_LD_PLAIN). */
+uint32_t gsi1_helper_load_sub(const struct gsi1_lowering *lowering);
+
 /* Reads a constant-bank word as an operand: c0-c31 directly, a later word through a scratch register. */
 int gsi1_bank_operand(struct gsi1_lowering *lowering, uint32_t bank, uint32_t *operand);
 
