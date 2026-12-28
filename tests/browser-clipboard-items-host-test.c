@@ -284,6 +284,14 @@ static const char policy_page_html[] =
 	"navigator.clipboard.readText().then(function(v){console.log('pp OK '+v);},function(e){console.log('pp '+e.name+': '+e.message);});"
 	"</script></body></html>";
 
+/* A page that reads at a key's press while it is shown, and as it is left (pagehide). */
+static const char leaving_page_html[] =
+	PAGE_HEAD
+	"function rt(n){T(n,function(){return navigator.clipboard.readText();});}"
+	"addEventListener('pagehide',function(){rt('gone');});"
+	"addEventListener('keydown',function(e){if(e.key==='1'){e.preventDefault();rt('r1');}},true);"
+	"</script></body></html>";
+
 /* The page of the view of its own threads. */
 static const char thread_page_html[] =
 	PAGE_HEAD
@@ -332,6 +340,7 @@ static void test_read_waits(const char *dir, void *stack_base);
 static void test_read_frames(const char *dir, void *stack_base);
 static void test_read_policy(const char *dir, void *stack_base);
 static void test_read_threads(const char *dir, void *stack_base);
+static void test_read_leaving(const char *dir, void *stack_base, int threaded);
 
 int
 main(
@@ -386,6 +395,8 @@ main(
 	test_read_waits(argv[1], stack_base);
 	test_read_frames(argv[1], stack_base);
 	test_read_policy(argv[1], stack_base);
+	test_read_leaving(argv[1], stack_base, 0);
+	test_read_leaving(argv[1], stack_base, 1);
 
 	/* A view of its own threads. */
 	test_threads(argv[1], stack_base);
@@ -1833,5 +1844,78 @@ test_read_threads(
 	expect_counts("thread-read", 1U, 0U);
 
 	/* The view goes. */
+	browser_view_destroy(view);
+}
+
+/*
+ * A page that reads as it is left asks and reads nothing, and the page shown
+ * after it, or after a load that fails, reads as before: in a view of the
+ * caller's thread or of its own.
+ */
+static void
+test_read_leaving(
+	const char *dir,
+	void *stack_base,
+	int threaded)
+{
+	struct browser_view *view;
+	char url[PATH_MAX_LEN + 32];
+	int error;
+
+	/* The page that reads as it goes. */
+	ask_as(MOCK_ASK_HOLD, 0);
+	reset_capture();
+	error = create_view(threaded, stack_base, &view);
+	if (error == 0)
+		error = load_page(view, dir, "leaving.html", leaving_page_html);
+	expect_uint("leaving-load", (size_t)error, 0U);
+	if (error != 0)
+		return;
+	pump(view, "no line: only the load");
+
+	/* Left: nothing asked. */
+	forms_clear(mock.offered, &mock.offered_count);
+	offer("text/plain", "kept");
+	reset_capture();
+	error = load_page(view, dir, "read.html", read_page_html);
+	expect_uint("leaving-next-load", (size_t)error, 0U);
+	pump(view, "no line: only the load");
+	expect_counts("leaving", 0U, 0U);
+
+	/* The page shown after it asks as any page does. */
+	ask_as(MOCK_ASK_ANSWER, 0);
+	reset_capture();
+	(void)browser_view_key(view, "1", "Digit1", NULL, 1, 0, 0U);
+	(void)browser_view_key(view, "1", "Digit1", NULL, 0, 0, 0U);
+	pump(view, "r1 ");
+	expect_line("leaving-next-read", "r1 OK kept");
+	expect_counts("leaving-next", 1U, 0U);
+
+	/* Back to the page kept, which reads again; left again, although allowed, it reads nothing. */
+	reset_capture();
+	error = browser_view_go(view, -1);
+	expect_uint("leaving-back", (size_t)error, 0U);
+	pump(view, "no line: only the step back");
+	reset_capture();
+	(void)browser_view_key(view, "1", "Digit1", NULL, 1, 0, 0U);
+	(void)browser_view_key(view, "1", "Digit1", NULL, 0, 0, 0U);
+	pump(view, "r1 ");
+	expect_line("leaving-shown-again", "r1 OK kept");
+	expect_counts("leaving-shown-again", 0U, 1U);
+	reset_capture();
+	error = load_page(view, dir, "read.html", read_page_html);
+	expect_uint("leaving-again-load", (size_t)error, 0U);
+	pump(view, "no line: only the load");
+	expect_counts("leaving-again", 0U, 0U);
+
+	/* A load that fails leaves the page shown, which reads still. */
+	snprintf(url, sizeof(url), "file://%s/missing.html", dir);
+	(void)browser_view_load(view, url);
+	pump(view, "no line: only the failure");
+	reset_capture();
+	(void)browser_view_key(view, "1", "Digit1", NULL, 1, 0, 0U);
+	(void)browser_view_key(view, "1", "Digit1", NULL, 0, 0, 0U);
+	pump(view, "r1 ");
+	expect_line("leaving-failed-load", "r1 OK kept");
 	browser_view_destroy(view);
 }

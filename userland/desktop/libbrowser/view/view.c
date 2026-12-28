@@ -7810,6 +7810,7 @@ view_show_page(
 	}
 	view_page_adopt(view, page);
 	view->page = page;
+	view_clipboard_shown(&view->clipboard);
 	view->press_button = -1;
 	view->press_frame = 0;
 	view_page_visible(view, page);
@@ -8869,6 +8870,7 @@ view_restore(
 	(void)page_window_focus(kept.page, view->has_focus);
 	view_page_adopt(view, kept.page);
 	view->page = kept.page;
+	view_clipboard_shown(&view->clipboard);
 	view->press_button = -1;
 	view->press_frame = 0;
 	(void)view_focus_settle(view);

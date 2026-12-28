@@ -320,6 +320,10 @@ view_clipboard_read(
 	if (callbacks->clipboard == NULL)
 		return ENOTSUP;
 
+	/* A page being left asks nobody: what it asked now would be answered for the page shown after it. */
+	if (clipboard->leaving)
+		return EPERM;
+
 	/* The read waits in line. */
 	*id = ++clipboard->last;
 	memset(&promise, 0, sizeof(promise));
@@ -347,6 +351,10 @@ view_clipboard_read_state(
 {
 	const struct bind_origin *origin;
 	int same;
+
+	/* A page being left may not read. */
+	if (clipboard->leaving)
+		return BIND_CLIPBOARD_STATE_DENIED;
 
 	/* An answer for another origin is none for this page. */
 	origin = bind_window_origin(page->window);
@@ -596,7 +604,11 @@ view_clipboard_resume(
 	clipboard_settle_answered(clipboard, page);
 }
 
-/* The page shown is about to be left: the paste or the cut that waits was for it, and so was what is held. */
+/*
+ * The page shown is about to be left: the paste or the cut that waits was for
+ * it, and so was what is held, and it reads no more until another page is
+ * shown (view_clipboard_shown).
+ */
 void
 view_clipboard_abandon(
 	struct view_clipboard *clipboard,
@@ -613,7 +625,8 @@ view_clipboard_abandon(
 		clipboard_held_free(wb_vector_at(&clipboard->held, index), page);
 	clipboard_rest(clipboard);
 
-	/* The scripts' reads, and what the person answered for the page. */
+	/* The scripts' reads, and what the person answered for the page; no more of them until another is shown. */
+	clipboard->leaving = 1;
 	clipboard_read_leave(clipboard, view, page, callbacks);
 
 	/* Nothing waits. */
@@ -631,6 +644,14 @@ view_clipboard_abandon(
 		page_clipboard_drop(page);
 	if (!cutting)
 		clipboard_cancel(view, callbacks, id);
+}
+
+/* Another page is shown: its scripts may read. */
+void
+view_clipboard_shown(
+	struct view_clipboard *clipboard)
+{
+	clipboard->leaving = 0;
 }
 
 /* Copies the forms of the engine's types among an answer's items, and checks the answer (clipboard.h). */
@@ -1128,9 +1149,9 @@ clipboard_read_next(
 	int state;
 	int error;
 
-	/* Without a page or a clipboard there is nothing to ask. */
+	/* Without a page or a clipboard, or while the page is left, there is nothing to ask. */
 	page = view_clipboard_page(view);
-	if (page == NULL || callbacks->clipboard == NULL)
+	if (page == NULL || callbacks->clipboard == NULL || clipboard->leaving)
 		return;
 
 	/* A blocked page's reads are settled here one after another, until one is asked or none waits. */
@@ -1203,8 +1224,17 @@ clipboard_read_answer(
 
 	/* One that was not asked, or is answered already, has no answer to take. */
 	promise = wb_vector_at(&clipboard->promises, index);
-	if (!promise->out || promise->answered || promise->page != page)
+	if (!promise->out || promise->answered)
 		return 0;
+
+	/* One of another page's than the one shown is over without its answer, and the next is asked. */
+	if (promise->page != page) {
+		promise->out = 0;
+		promise->answered = 1;
+		promise->error = ECANCELED;
+		clipboard_read_next(clipboard, view, callbacks);
+		return 0;
+	}
 
 	/* The person's answer to the question. */
 	dismissed = 0;

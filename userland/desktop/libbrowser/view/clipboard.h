@@ -141,6 +141,9 @@ struct view_clipboard {
 	struct bind_origin read_origin;
 	int read_state;
 	int read_dismissed;
+
+	/* The page shown is being left (from view_clipboard_abandon until view_clipboard_shown): it asks and reads nothing. */
+	int leaving;
 };
 
 void view_clipboard_init(struct view_clipboard *clipboard);
@@ -156,6 +159,7 @@ int view_clipboard_timeout(const struct view_clipboard *clipboard);
 void view_clipboard_expire(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks);
 void view_clipboard_resume(struct view_clipboard *clipboard, struct page *page);
 void view_clipboard_abandon(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks);
+void view_clipboard_shown(struct view_clipboard *clipboard);
 
 /* Copies the forms of the engine's types among an answer's items into data, which the caller releases (empty with an error); reports the answer's error, EINVAL for an answer browser.h does not allow, EFBIG for a form over the limit, or ENOMEM. */
 int view_clipboard_accept(int error, const struct browser_clipboard_item *items, size_t count, struct bind_clipboard_data *data);
