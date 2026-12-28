@@ -405,9 +405,12 @@ started answers its error.
   web data, then `text/plain`, `text/html` and `image/png`, each a Blob of its
   type (an empty clipboard: an item with no type); the web data's `event` is
   not given. The HTML is cleaned of what could run (scripts and the elements
-  that load things, `on*` attributes, `javascript:` URLs, `iframe` `srcdoc`;
-  a form leaves its contents), with no style inlining, unless
-  `unsanitized: ['text/html']` asks for it as it was written.
+  that load things, `on*` attributes, `javascript:` URLs, `iframe` `srcdoc`,
+  SVG animations of a link's URL, raw-text elements inside `math` or `svg`
+  that hold `<`; a form leaves its contents), with no style inlining, unless
+  `unsanitized: ['text/html']` asks for it as it was written. What is cleaned
+  is parsed again, as a page's own parse would, and cleaned again until it
+  stays the same (empty when it does not after eight times).
 - **A script writes** (`write`, `writeText`, `execCommand("copy")` and
   `"cut"`) only with the person's activation and the focus, and not from a
   frame of another origin's agent or a sandboxed opaque one. `write` takes one

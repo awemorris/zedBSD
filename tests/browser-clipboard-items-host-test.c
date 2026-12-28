@@ -292,6 +292,36 @@ static const char leaving_page_html[] =
 	"addEventListener('keydown',function(e){if(e.key==='1'){e.preventDefault();rt('r1');}},true);"
 	"</script></body></html>";
 
+/*
+ * A page that parses the HTML it reads in another document, as a page that
+ * inserts it would, and says what of it could run.
+ */
+static const char cleaned_page_html[] =
+	PAGE_HEAD
+	"var other=document.implementation.createHTMLDocument('');"
+	"function found(node){var all=node.querySelectorAll('*'),list=[],i,j,a,v;for(i=0;i<all.length;i++){"
+	" if(all[i].localName==='script')list.push('script');a=all[i].attributes;for(j=0;j<a.length;j++){"
+	"  v=a[j].value.replace(/[\\u0000-\\u0020]/g,'').toLowerCase();"
+	"  if(/^on/i.test(a[j].name)||v.indexOf('javascript:')===0)list.push(all[i].localName+' '+a[j].name);}}return list.join();}"
+	"addEventListener('keydown',function(e){if(e.key!=='1')return;e.preventDefault();"
+	" T('html',function(){return navigator.clipboard.read().then(function(a){return a[0].getType('text/html');})"
+	"  .then(function(b){return b.text();}).then(function(s){other.body.innerHTML=s;L('left','['+found(other.body)+']');L('pre',s);return 'read';});});},true);"
+	"</script></body></html>";
+
+/* HTML whose elements or attributes could run, some only once it is parsed again. */
+static const char *const risky_html[] = {
+	"<iframe src=\"javascript:parent.f()\"></iframe>",
+	"<iframe src=\" java\tscript:parent.f()\"></iframe>",
+	"<svg><a><animate attributeName=href values=\"javascript:f()\"/><set attributeName=xlink:href to=\"javascript:f()\"/></a></svg>",
+	"<math><mtext><form><mglyph><style></math><img src onerror=f()></style></mglyph></form></mtext></math>",
+	"<math><mtext><table><mglyph><style></math><img src onerror=f()></style>",
+	"<math><mtext><table><mglyph><xmp></math><img src onerror=f()></xmp>",
+	"<math><mtext><form><malignmark><noframes></math><img src onerror=f()></noframes></malignmark></form></mtext></math>",
+	"<form><math><mtext></form><form><mglyph><style></math><img src onerror=f()></style></mglyph></form></mtext></math>",
+	"<svg></p><style><a id=\"</style><img src=1 onerror=f()>\">",
+	"<noembed><img title=\"</noembed><img src onerror=f()>\"></noembed>"
+};
+
 /* The page of the view of its own threads. */
 static const char thread_page_html[] =
 	PAGE_HEAD
@@ -341,6 +371,7 @@ static void test_read_frames(const char *dir, void *stack_base);
 static void test_read_policy(const char *dir, void *stack_base);
 static void test_read_threads(const char *dir, void *stack_base);
 static void test_read_leaving(const char *dir, void *stack_base, int threaded);
+static void test_read_cleaned(const char *dir, void *stack_base);
 
 int
 main(
@@ -392,6 +423,7 @@ main(
 	test_read_grant(argv[1], stack_base);
 	test_read_refusals(argv[1], stack_base);
 	test_read_forms(argv[1], stack_base);
+	test_read_cleaned(argv[1], stack_base);
 	test_read_waits(argv[1], stack_base);
 	test_read_frames(argv[1], stack_base);
 	test_read_policy(argv[1], stack_base);
@@ -1917,5 +1949,44 @@ test_read_leaving(
 	(void)browser_view_key(view, "1", "Digit1", NULL, 0, 0, 0U);
 	pump(view, "r1 ");
 	expect_line("leaving-failed-load", "r1 OK kept");
+	browser_view_destroy(view);
+}
+
+/*
+ * The HTML read holds nothing that runs, however a page parses it, and keeps
+ * a newline a parse of its own would drop.
+ */
+static void
+test_read_cleaned(
+	const char *dir,
+	void *stack_base)
+{
+	static const char pre[] = "<pre>\n\ncode</pre>";
+	struct browser_view *view;
+	char label[32];
+	size_t index;
+
+	/* The page that parses what it reads. */
+	view = open_page("cleaned-load", dir, stack_base, "cleaned.html", cleaned_page_html);
+	if (view == NULL)
+		return;
+	ask_as(MOCK_ASK_ANSWER, 0);
+
+	/* Each of them, read and parsed again. */
+	for (index = 0; index < sizeof(risky_html) / sizeof(risky_html[0]); index++) {
+		forms_clear(mock.offered, &mock.offered_count);
+		offer("text/html", risky_html[index]);
+		key_step(view, "1", "Digit1");
+		snprintf(label, sizeof(label), "cleaned-%zu", index);
+		expect_line(label, "left []");
+		snprintf(label, sizeof(label), "cleaned-read-%zu", index);
+		expect_line(label, "html OK read");
+	}
+
+	/* The newline at the start of a preformatted block stays. */
+	forms_clear(mock.offered, &mock.offered_count);
+	offer("text/html", pre);
+	key_step(view, "1", "Digit1");
+	expect_line("cleaned-pre", "pre <pre>\n\ncode</pre>");
 	browser_view_destroy(view);
 }
