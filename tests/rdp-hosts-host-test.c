@@ -21,6 +21,7 @@ static struct rdp_host_list written;
 static struct rdp_host_list read_back;
 
 static int round_trip(size_t first_length);
+static int same_entry(const struct rdp_host_entry *a, const struct rdp_host_entry *b);
 static void fill(char *field, size_t size, char letter);
 
 /*
@@ -89,14 +90,33 @@ round_trip(
 
 	/* The text reads back as the same list. */
 	if (rdp_hosts_parse(text, size, 3389U, &read_back) != 0 ||
-	    memcmp(&written, &read_back, sizeof(written)) != 0) {
-		fprintf(stderr, "rdp-hosts: the list read back differs\n");
+	    read_back.count != written.count) {
+		fprintf(stderr, "rdp-hosts: the list was not read back whole\n");
 		return 1;
+	}
+	for (i = 0U; i < RDP_HOSTS_MAX; i++) {
+		if (!same_entry(&written.entries[i], &read_back.entries[i])) {
+			fprintf(stderr, "rdp-hosts: entry %u read back differs\n", i);
+			return 1;
+		}
 	}
 	free(text);
 
 	/* Succeeded: the list survived the trip. */
 	return 0;
+}
+
+/* Returns whether two entries hold the same settings. */
+static int
+same_entry(
+	const struct rdp_host_entry *a,
+	const struct rdp_host_entry *b)
+{
+	return strcmp(a->name, b->name) == 0 &&
+	       strcmp(a->host_name, b->host_name) == 0 &&
+	       strcmp(a->user, b->user) == 0 &&
+	       strcmp(a->domain, b->domain) == 0 && a->port == b->port &&
+	       a->width == b->width && a->height == b->height;
 }
 
 /* Fills a string field to its full size with one letter. */
