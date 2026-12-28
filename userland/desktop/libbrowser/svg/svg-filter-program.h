@@ -128,7 +128,9 @@ const struct svg_filter_step *svg_filter_program_steps(const struct svg_filter_p
 /*
  * Runs a program on a picture (the SourceGraphic, sRGB), whose pixel (0, 0)
  * is at (-origin_x, -origin_y) from the program's origin; the picture becomes
- * the result, in sRGB.  Returns 0 or ENOMEM (the picture left as it is).
+ * the result, in sRGB, its pixels possibly another block.  Returns 0 or
+ * ENOMEM, the picture's pixels then changed or none (fit only to be given
+ * back).
  */
 int svg_filter_program_run(const struct svg_filter_program *program, struct svg_filter_image *picture, int origin_x, int origin_y);
 

@@ -27,13 +27,22 @@
 /* How far a scaled edge may stand past a whole pixel and still be on it. */
 #define PROGRAM_EDGE_SLACK	0.001f
 
+/* The last step that reads each result and source (svg_filter_program_last_reads), and the step being run. */
+struct program_reads {
+	int *last_read;
+	int source_read;
+	int alpha_read;
+	int index;
+};
+
 static int program_pixel(float value);
 static uint32_t program_converted(const struct svg_filter_step *steps, int input, int linear);
 static const float *program_values(const struct svg_filter_program *program);
-static int program_step(const struct svg_filter_program *program, const struct svg_filter_step *step, struct svg_filter_image *made, const struct svg_filter_image *source, struct svg_filter_image *out);
-static int program_input(const struct svg_filter_program *program, int input, int linear, const struct svg_filter_image *made, const struct svg_filter_image *source, struct svg_filter_image *copy);
-static int program_over(const struct svg_filter_program *program, const struct svg_filter_step *step, struct svg_filter_image *made, const struct svg_filter_image *source, struct svg_filter_image *out);
-static int program_two(const struct svg_filter_program *program, const struct svg_filter_step *step, const struct svg_filter_image *made, const struct svg_filter_image *source, struct svg_filter_image *out);
+static int program_step(const struct svg_filter_program *program, const struct svg_filter_step *step, const struct program_reads *reads, struct svg_filter_image *made, struct svg_filter_image *source, struct svg_filter_image *out);
+static int program_takes(const struct svg_filter_step *step, const struct program_reads *reads, int input);
+static int program_input(const struct svg_filter_program *program, int input, int linear, int take, struct svg_filter_image *made, struct svg_filter_image *source, struct svg_filter_image *copy);
+static int program_over(const struct svg_filter_program *program, const struct svg_filter_step *step, const struct program_reads *reads, struct svg_filter_image *made, struct svg_filter_image *source, struct svg_filter_image *out);
+static int program_two(const struct svg_filter_program *program, const struct svg_filter_step *step, const struct program_reads *reads, struct svg_filter_image *made, struct svg_filter_image *source, struct svg_filter_image *out);
 static int program_change(const struct svg_filter_program *program, const struct svg_filter_step *step, struct svg_filter_image *image);
 static int program_transfer(const struct svg_filter_program *program, const struct svg_filter_step *step, struct svg_filter_image *image);
 
@@ -113,10 +122,9 @@ svg_filter_program_run(
 	const struct svg_filter_step *steps;
 	struct svg_filter_image *made;
 	struct svg_filter_image *result;
-	int *last_read;
+	struct program_reads reads;
+	float *pixels;
 	size_t size;
-	int source_read;
-	int alpha_read;
 	int box[4];
 	int index;
 	int other;
@@ -136,18 +144,19 @@ svg_filter_program_run(
 	/* Each step's result is kept until the last step that reads it has run. */
 	steps = svg_filter_program_steps(program);
 	made = calloc((size_t)program->step_count, sizeof(*made));
-	last_read = calloc((size_t)program->step_count, sizeof(*last_read));
-	if (made == NULL || last_read == NULL) {
+	reads.last_read = calloc((size_t)program->step_count, sizeof(*reads.last_read));
+	if (made == NULL || reads.last_read == NULL) {
 		free(made);
-		free(last_read);
+		free(reads.last_read);
 		return ENOMEM;
 	}
-	svg_filter_program_last_reads(program, last_read, &source_read, &alpha_read);
+	svg_filter_program_last_reads(program, reads.last_read, &reads.source_read, &reads.alpha_read);
 
 	/* The steps in turn, each cut to its box. */
 	error = 0;
 	for (index = 0; index < program->step_count && error == 0; index++) {
-		error = program_step(program, &steps[index], made, picture, &made[index]);
+		reads.index = index;
+		error = program_step(program, &steps[index], &reads, made, picture, &made[index]);
 		if (error == 0 && steps[index].cropped) {
 			box[0] = steps[index].box[0] + origin_x;
 			box[1] = steps[index].box[1] + origin_y;
@@ -158,24 +167,26 @@ svg_filter_program_run(
 
 		/* The results no later step reads go (the last one is the filter's). */
 		for (other = 0; other <= index; other++) {
-			if (other != program->step_count - 1 && last_read[other] <= index)
+			if (other != program->step_count - 1 && reads.last_read[other] <= index)
 				svg_filter_image_free(&made[other]);
 		}
 	}
 
-	/* The last result, back in sRGB, is the picture. */
+	/* The last result, back in sRGB, is the picture: the two, of one size, exchange their pixels. */
 	if (error == 0) {
 		result = &made[program->step_count - 1];
 		if (steps[program->step_count - 1].linear)
 			svg_filter_to_srgb(result);
-		memcpy(picture->pixels, result->pixels, size * 4U * sizeof(float));
+		pixels = picture->pixels;
+		picture->pixels = result->pixels;
+		result->pixels = pixels;
 	}
 
 	/* The results go. */
 	for (index = 0; index < program->step_count; index++)
 		svg_filter_image_free(&made[index]);
 	free(made);
-	free(last_read);
+	free(reads.last_read);
 
 	/* Reports what failed. */
 	if (error != 0)
@@ -463,12 +474,14 @@ static int
 program_step(
 	const struct svg_filter_program *program,
 	const struct svg_filter_step *step,
+	const struct program_reads *reads,
 	struct svg_filter_image *made,
-	const struct svg_filter_image *source,
+	struct svg_filter_image *source,
 	struct svg_filter_image *out)
 {
 	struct svg_filter_image input;
 	int whole[4];
+	int take;
 	int error;
 
 	/* A transparent picture, and a flood over it. */
@@ -486,16 +499,17 @@ program_step(
 
 	/* A merge's next layer, and the steps of two inputs. */
 	if (step->kind == SVG_FILTER_STEP_OVER) {
-		error = program_over(program, step, made, source, out);
+		error = program_over(program, step, reads, made, source, out);
 		return error;
 	}
 	if (step->kind == SVG_FILTER_STEP_COMPOSITE || step->kind == SVG_FILTER_STEP_BLEND) {
-		error = program_two(program, step, made, source, out);
+		error = program_two(program, step, reads, made, source, out);
 		return error;
 	}
 
 	/* The rest change their one input, which becomes the result. */
-	error = program_input(program, step->in, step->linear, made, source, &input);
+	take = program_takes(step, reads, step->in);
+	error = program_input(program, step->in, step->linear, take, made, source, &input);
 	if (error != 0)
 		return error;
 
@@ -520,17 +534,49 @@ program_step(
 	return 0;
 }
 
-/* A copy of an input in the space wanted (linear): the source, its alpha or an earlier step's result. */
+/*
+ * Nonzero when an input of the step being run may be taken from its owner
+ * rather than copied: no later step reads it, and a step of two inputs does
+ * not read one picture as both (the two sources are one, SourceAlpha being
+ * made of the SourceGraphic's pixels).
+ */
+static int
+program_takes(
+	const struct svg_filter_step *step,
+	const struct program_reads *reads,
+	int input)
+{
+	int reads_two;
+
+	/* A step that reads one picture twice keeps it. */
+	reads_two = step->kind == SVG_FILTER_STEP_OVER || step->kind == SVG_FILTER_STEP_COMPOSITE || step->kind == SVG_FILTER_STEP_BLEND;
+	if (reads_two && (step->in == step->in2 || (step->in < 0 && step->in2 < 0)))
+		return 0;
+
+	/* An earlier step's result, last read here. */
+	if (input >= 0)
+		return reads->last_read[input] <= reads->index;
+
+	/* The source, read after this step neither itself nor as its alpha. */
+	return reads->source_read <= reads->index && reads->alpha_read <= reads->index;
+}
+
+/*
+ * An input in the space wanted (linear): the source, its alpha or an earlier
+ * step's result, taken from its owner (which is left with no pixels) when
+ * take is nonzero, and a copy otherwise.
+ */
 static int
 program_input(
 	const struct svg_filter_program *program,
 	int input,
 	int linear,
-	const struct svg_filter_image *made,
-	const struct svg_filter_image *source,
+	int take,
+	struct svg_filter_image *made,
+	struct svg_filter_image *source,
 	struct svg_filter_image *copy)
 {
-	const struct svg_filter_image *from;
+	struct svg_filter_image *from;
 	size_t size;
 	size_t index;
 	int from_linear;
@@ -544,14 +590,17 @@ program_input(
 		from_linear = svg_filter_program_steps(program)[input].linear;
 	}
 
-	/* The copy. */
-	error = svg_filter_image_make(copy, source->width, source->height);
-	if (error != 0)
-		return error;
-
-	/* Every pixel of it. */
-	size = (size_t)copy->width * (size_t)copy->height;
-	memcpy(copy->pixels, from->pixels, size * 4U * sizeof(float));
+	/* The owner's pixels where nothing else reads them, a copy of every one otherwise. */
+	size = (size_t)source->width * (size_t)source->height;
+	if (take) {
+		*copy = *from;
+		from->pixels = NULL;
+	} else {
+		error = svg_filter_image_make(copy, source->width, source->height);
+		if (error != 0)
+			return error;
+		memcpy(copy->pixels, from->pixels, size * 4U * sizeof(float));
+	}
 
 	/* SourceAlpha is the source's coverage alone, its colors black, which no space changes. */
 	if (input == SVG_FILTER_SOURCE_ALPHA) {
@@ -579,15 +628,18 @@ static int
 program_over(
 	const struct svg_filter_program *program,
 	const struct svg_filter_step *step,
+	const struct program_reads *reads,
 	struct svg_filter_image *made,
-	const struct svg_filter_image *source,
+	struct svg_filter_image *source,
 	struct svg_filter_image *out)
 {
 	struct svg_filter_image input;
+	int take;
 	int error;
 
 	/* The layer. */
-	error = program_input(program, step->in2, step->linear, made, source, &input);
+	take = program_takes(step, reads, step->in2);
+	error = program_input(program, step->in2, step->linear, take, made, source, &input);
 	if (error != 0)
 		return error;
 
@@ -606,19 +658,23 @@ static int
 program_two(
 	const struct svg_filter_program *program,
 	const struct svg_filter_step *step,
-	const struct svg_filter_image *made,
-	const struct svg_filter_image *source,
+	const struct program_reads *reads,
+	struct svg_filter_image *made,
+	struct svg_filter_image *source,
 	struct svg_filter_image *out)
 {
 	struct svg_filter_image first;
 	struct svg_filter_image second;
+	int take;
 	int error;
 
 	/* The two inputs. */
-	error = program_input(program, step->in, step->linear, made, source, &first);
+	take = program_takes(step, reads, step->in);
+	error = program_input(program, step->in, step->linear, take, made, source, &first);
 	if (error != 0)
 		return error;
-	error = program_input(program, step->in2, step->linear, made, source, &second);
+	take = program_takes(step, reads, step->in2);
+	error = program_input(program, step->in2, step->linear, take, made, source, &second);
 	if (error != 0) {
 		svg_filter_image_free(&first);
 		return error;

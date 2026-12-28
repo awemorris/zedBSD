@@ -703,6 +703,12 @@ static const char *const svg_css_style_names[] = {
 /* The same for the lengths of a shape, which the svg element itself does not take here. */
 static const char *const svg_css_geometry_names[] = { "x", "y", "width", "height", "cx", "cy", "r", "rx", "ry", "d" };
 
+/* The properties of an svg's own style attribute that place or fade its box, and change nothing its picture is drawn of. */
+static const char *const svg_box_properties[] = {
+	"opacity", "transform", "-webkit-transform", "transform-origin", "translate", "rotate", "scale",
+	"left", "top", "right", "bottom", "z-index", "will-change", "transition", "cursor", "pointer-events"
+};
+
 static const char *svg_attribute(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
 static int svg_name_is(const struct dom_element *element, const char *name);
 static int svg_same_name(const struct vm_string *string, const char *name);
@@ -751,6 +757,7 @@ static const struct svg_filter_use *svg_filter_of(const struct svg_run *run, con
 static int svg_draw_filtered(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, int is_viewport, float inner_width, float inner_height, const struct svg_matrix *matrix, const struct svg_style *style, const struct svg_filter_use *filter, float opacity, int depth);
 static int svg_filter_layer(struct svg_canvas *layer, const struct svg_style *style, const struct svg_filter_use *filter, const struct svg_matrix *matrix);
 static int svg_filter_resize(const float *from, int stride, const int from_box[4], struct svg_filter_image *image, int box[4], const int new_box[4]);
+static int svg_filter_move(const struct svg_canvas *layer, struct svg_filter_image *image, int box[4], const int new_box[4]);
 static int svg_filter_css_function(const struct svg_canvas *layer, const struct svg_filter_use *filter, const struct svg_matrix *matrix, const struct css_filter *function, struct svg_filter_image *image, int box[4]);
 static int svg_filter_reference(const struct svg_canvas *layer, const struct svg_style *style, const struct svg_filter_use *filter, const struct svg_matrix *matrix, const struct css_filter *function, struct svg_filter_image *image, int box[4]);
 static void svg_filter_region_pixels(const struct svg_canvas *layer, const struct svg_matrix *matrix, const float region[4], int box[4]);
@@ -803,6 +810,7 @@ static int svg_digest_counted(const struct svg_run *run, const struct dom_elemen
 static void svg_clip_viewport(const struct dom_element *clip, float *view_width, float *view_height);
 static uint64_t svg_hash_string(uint64_t hash, const struct vm_string *string);
 static uint64_t svg_hash_markup(uint64_t hash, const struct dom_node *node, int depth);
+static uint64_t svg_hash_root_style(uint64_t hash, const struct vm_string *value);
 static int svg_value_references(const struct vm_string *value, int reference);
 static int svg_references_below(const struct dom_node *node, int depth);
 static int svg_references_of(const struct dom_element *element);
@@ -8673,14 +8681,47 @@ page_svg_definition_digest(
  * Works out a digest of the svg's markup: the names and attributes of the
  * element and of every node below it, and the characters of their text, so a
  * script's change of any of them gives another digest.  Elements nested
- * deeper than the picture is drawn are left out.
+ * deeper than the picture is drawn are left out.  So are the svg's own class
+ * (what it styles is in the page's style, page_svg_style_digest's) and what
+ * its style attribute gives its box alone, which move or fade the picture as
+ * it was drawn.
  */
 uint64_t
 page_svg_markup_digest(
 	const struct dom_element *svg)
 {
-	/* The FNV-1a offset basis, then the tree. */
-	return svg_hash_markup(14695981039346656037ULL, &svg->node, 0);
+	const struct dom_node *child;
+	uint64_t hash;
+	size_t index;
+	int same;
+
+	/* The FNV-1a offset basis, then the svg's own attributes (its name never changes). */
+	hash = 14695981039346656037ULL;
+	for (index = 0; index < svg->attribute_count; index++) {
+		same = svg_same_name(svg->attributes[index].name, "class");
+		if (same)
+			continue;
+
+		/* The style attribute's, but for its box's. */
+		same = svg_same_name(svg->attributes[index].name, "style");
+		if (same) {
+			hash = svg_hash_root_style(hash, svg->attributes[index].value);
+			continue;
+		}
+
+		/* Any other is folded whole. */
+		hash = svg_hash_bytes(hash, &svg->attributes[index].ns, sizeof(svg->attributes[index].ns));
+		hash = svg_hash_string(hash, svg->attributes[index].name);
+		hash = svg_hash_string(hash, svg->attributes[index].value);
+	}
+
+	/* The end of them, then the nodes below it. */
+	hash = svg_hash_bytes(hash, "a", 1);
+	for (child = svg->node.first_child; child != NULL; child = child->next)
+		hash = svg_hash_markup(hash, child, 1);
+
+	/* Succeeded: the digest. */
+	return hash;
 }
 
 /*
@@ -8778,6 +8819,65 @@ svg_references_below(
 			return 1;
 	}
 	return 0;
+}
+
+/*
+ * Folds the declarations of an svg's own style attribute into the hash, but
+ * for the ones of its box alone (svg_box_properties): what draws its picture
+ * reads the others from the attribute's text (svg_style_read).
+ */
+static uint64_t
+svg_hash_root_style(
+	uint64_t hash,
+	const struct vm_string *value)
+{
+	struct wb_buffer buffer;
+	const char *text;
+	const char *odd;
+	size_t length;
+	size_t name;
+	size_t index;
+	int error;
+	int differs;
+
+	/* The text; one with a string, a comment or an escape in it, where a semicolon may end nothing, is folded whole. */
+	wb_buffer_init(&buffer);
+	error = EINVAL;
+	if (value != NULL)
+		error = vm_string_to_utf8(value, &buffer);
+	text = wb_buffer_string(&buffer);
+	odd = strpbrk(text, "\"'\\/");
+	if (error != 0 || odd != NULL) {
+		wb_buffer_release(&buffer);
+		return svg_hash_string(hash, value);
+	}
+
+	/* Each declaration, by the name before its colon. */
+	text += strspn(text, " \t\n\f\r;");
+	while (*text != '\0') {
+		length = strcspn(text, ";");
+		name = strcspn(text, ": \t\n\f\r;");
+		differs = 1;
+		for (index = 0; index < sizeof(svg_box_properties) / sizeof(svg_box_properties[0]) && differs != 0; index++) {
+			differs = strncmp(text, svg_box_properties[index], name);
+			if (differs == 0 && svg_box_properties[index][name] != '\0')
+				differs = 1;
+		}
+
+		/* One the picture may be drawn of. */
+		if (differs != 0) {
+			hash = svg_hash_bytes(hash, &length, sizeof(length));
+			hash = svg_hash_bytes(hash, text, length);
+		}
+
+		/* The next one. */
+		text += length;
+		text += strspn(text, " \t\n\f\r;");
+	}
+	wb_buffer_release(&buffer);
+
+	/* Succeeded: the declarations are folded. */
+	return hash;
 }
 
 /* Folds a string's length and characters into the hash (a missing one as a length that no string has). */
@@ -10657,7 +10757,9 @@ svg_draw_filtered(
  * list in order, on a picture of the pixels it works on.  A CSS function's is
  * the pixels of the picture widened by what it spreads them (no other region
  * cuts them), a url()'s is its filter region.  What the last leaves takes the
- * place of what was drawn.
+ * place of what was drawn.  The picture is copied off the layer only when the
+ * first of the list to work on it needs one, so a list that changes nothing
+ * leaves the layer as it is.
  */
 static int
 svg_filter_layer(
@@ -10668,35 +10770,30 @@ svg_filter_layer(
 {
 	const struct css_filter *function;
 	struct svg_filter_image image;
-	int canvas[4];
-	int drawn[4];
 	int box[4];
+	int filled;
 	int index;
 	int row;
 	int error;
 
-	/* The picture of the pixels drawn; none for an element that drew nothing. */
+	/* The box of the pixels drawn, its picture not made yet; none for an element that drew nothing. */
 	memset(&image, 0, sizeof(image));
 	memset(box, 0, sizeof(box));
-	canvas[0] = 0;
-	canvas[1] = 0;
-	canvas[2] = layer->width;
-	canvas[3] = layer->height;
 	error = 0;
 	if (layer->top < layer->bottom && layer->left < layer->right) {
-		drawn[0] = layer->left;
-		drawn[1] = layer->top;
-		drawn[2] = layer->right;
-		drawn[3] = layer->bottom;
-		error = svg_filter_resize(layer->pixels, layer->width, canvas, &image, box, drawn);
+		box[0] = layer->left;
+		box[1] = layer->top;
+		box[2] = layer->right;
+		box[3] = layer->bottom;
 	}
 
 	/* Each of the list on what the ones before left; a CSS function makes nothing of nothing. */
 	for (index = 0; index < filter->count && error == 0; index++) {
 		function = &filter->filters[index];
+		filled = box[0] < box[2] && box[1] < box[3];
 		if (function->kind == CSS_FILTER_URL)
 			error = svg_filter_reference(layer, style, filter, matrix, function, &image, box);
-		else if (image.pixels != NULL)
+		else if (filled)
 			error = svg_filter_css_function(layer, filter, matrix, function, &image, box);
 	}
 
@@ -10705,6 +10802,11 @@ svg_filter_layer(
 		svg_filter_image_free(&image);
 		return error;
 	}
+
+	/* A list that made no picture of the pixels drawn leaves them where they are. */
+	filled = box[0] < box[2] && box[1] < box[3];
+	if (image.pixels == NULL && filled)
+		return 0;
 
 	/* What was drawn goes, and the filtered picture takes its place. */
 	for (row = layer->top; row < layer->bottom && layer->left < layer->right; row++)
@@ -10778,6 +10880,39 @@ svg_filter_resize(
 	return 0;
 }
 
+/*
+ * Makes the picture of a layer cover new_box (svg_filter_resize): one not made
+ * yet (no pixels, a box that is not empty) takes its pixels from the layer,
+ * which holds the box's.
+ */
+static int
+svg_filter_move(
+	const struct svg_canvas *layer,
+	struct svg_filter_image *image,
+	int box[4],
+	const int new_box[4])
+{
+	const float *from;
+	int stride;
+	int filled;
+	int error;
+
+	/* The picture's own pixels, or the layer's from the box's corner. */
+	from = image->pixels;
+	stride = image->width;
+	filled = box[0] < box[2] && box[1] < box[3];
+	if (from == NULL && filled) {
+		from = &layer->pixels[((size_t)box[1] * (size_t)layer->width + (size_t)box[0]) * 4U];
+		stride = layer->width;
+	}
+	error = svg_filter_resize(from, stride, box, image, box, new_box);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picture covers the box. */
+	return 0;
+}
+
 /* Applies one CSS filter function to the picture, widened first by what the function spreads it. */
 static int
 svg_filter_css_function(
@@ -10828,8 +10963,8 @@ svg_filter_css_function(
 	wider[2] = box[2] + grow_right < layer->width ? box[2] + grow_right : layer->width;
 	wider[3] = box[3] + grow_bottom < layer->height ? box[3] + grow_bottom : layer->height;
 	different = memcmp(wider, box, sizeof(wider));
-	if (different != 0) {
-		error = svg_filter_resize(image->pixels, image->width, box, image, box, wider);
+	if (different != 0 || image->pixels == NULL) {
+		error = svg_filter_move(layer, image, box, wider);
 		if (error != 0)
 			return error;
 	}
@@ -10924,13 +11059,13 @@ svg_filter_reference(
 
 		/* An element with no box, or an empty one, is not drawn. */
 		if (!found || !(bbox[2] > 0.0f) || !(bbox[3] > 0.0f))
-			return svg_filter_resize(image->pixels, image->width, box, image, box, pixels);
+			return svg_filter_move(layer, image, box, pixels);
 	}
 
 	/* The filter region's pixels, and the picture moved onto them. */
 	page_svg_filter_region(target, bbox, style->font_size, svg_view_width, svg_view_height, region);
 	svg_filter_region_pixels(layer, matrix, region, pixels);
-	error = svg_filter_resize(image->pixels, image->width, box, image, box, pixels);
+	error = svg_filter_move(layer, image, box, pixels);
 	if (error != 0 || image->pixels == NULL)
 		return error;
 
