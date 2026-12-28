@@ -1375,8 +1375,8 @@ vm_heap_visit_cell(
 	if (cell == NULL)
 		return;
 
-	/* Marking: the cell may move. */
-	if (heap->head.gc_phase == VM_GC_PHASE_MARK) {
+	/* Marking: the cell may move.  The check of the barrier only reads what the slot refers to. */
+	if (heap->head.gc_phase == VM_GC_PHASE_MARK || heap->head.gc_phase == VM_GC_PHASE_CHECK) {
 		heap_mark_cell(heap, cell, HEAP_REACH_PRECISE);
 		return;
 	}
@@ -1396,9 +1396,9 @@ vm_heap_visit_slot_value(
 	struct vm_cell *cell;
 	struct vm_cell *fixed;
 
-	/* Marking: the cell may move. */
+	/* Marking: the cell may move.  The check of the barrier only reads what the slot refers to. */
 	cell = vm_value_as_cell(*slot);
-	if (heap->head.gc_phase == VM_GC_PHASE_MARK) {
+	if (heap->head.gc_phase == VM_GC_PHASE_MARK || heap->head.gc_phase == VM_GC_PHASE_CHECK) {
 		heap_mark_cell(heap, cell, HEAP_REACH_PRECISE);
 		return;
 	}
@@ -1471,8 +1471,8 @@ vm_heap_visit_word(
 	if (cell == NULL)
 		return;
 
-	/* A collection that moves nothing marks it. */
-	if (heap->head.gc_phase == VM_GC_PHASE_NONE) {
+	/* A collection that moves nothing marks it, and the check of the barrier reads it. */
+	if (heap->head.gc_phase == VM_GC_PHASE_NONE || heap->head.gc_phase == VM_GC_PHASE_CHECK) {
 		vm_heap_mark(heap, cell);
 		return;
 	}
@@ -4576,6 +4576,10 @@ heap_verify(
 	if (!heap->verify_armed)
 		goto clean;
 
+	/* A slot keeps what the program wrote: an object replaced since then is new by the store that replaced it, not by the slots that still refer to the old one. */
+	assert(heap->head.gc_phase == VM_GC_PHASE_NONE);
+	heap->head.gc_phase = VM_GC_PHASE_CHECK;
+
 	/* Reads the slots of each small cell the last collection marked (its marks are still there). */
 	visitor.heap = heap;
 	for (block = heap->blocks; block != NULL; block = block->next) {
@@ -4618,6 +4622,7 @@ heap_verify(
 	}
 	heap->verify_owner = NULL;
 	heap->verify_card = NULL;
+	heap->head.gc_phase = VM_GC_PHASE_NONE;
 
 clean:
 	/* The cards start clean for the stores until the next collection. */

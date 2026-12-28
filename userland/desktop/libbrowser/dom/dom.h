@@ -983,6 +983,8 @@ struct dom_document {
 	uint32_t embed_generation;
 	/* Grows when what an SVG reference by id (a <use>, a clip-path, a url(#id) paint) draws may change: an SVG element with an id goes in or out, an SVG element's id changes, or a node under an SVG element with an id changes (change.c). */
 	uint32_t svg_reference_generation;
+	/* Grows when which element an id names may change for an SVG reference: an SVG element with an id goes in or out, or an SVG element's id changes (change.c). */
+	uint32_t svg_ids_generation;
 	/* Grows when the markup an inline svg's picture is drawn from may change: a node in or under an SVG element changes, goes in or out, or a subtree with an SVG element goes into the document (change.c). */
 	uint32_t svg_markup_generation;
 	/* Of a frame's document: grows when a picture one of its elements shows comes or changes (page/images.c); the layout and the painting kept of the document are made again then, and no other. */
@@ -1098,6 +1100,9 @@ struct dom_document {
 	uint32_t font_scope;
 	uint32_t font_sheets;
 	size_t font_sheet_count;
+	/* As a frame's document: no style element of it had an @import rule at the generation style_imports_generation. */
+	int style_imports_none;
+	uint32_t style_imports_generation;
 	/* Whether the page judges which elements with content-visibility auto are near the viewport (else the content of all is shown). */
 	uint8_t auto_judged;
 	/* The summary of the changes recorded since the style and layout last read them (change.c). */
