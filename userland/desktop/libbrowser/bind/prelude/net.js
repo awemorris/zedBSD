@@ -499,11 +499,15 @@
   }
   // An entry, added at the end of a list without the methods of Array.prototype.
   function add(list, name, value) { list[list.length] = [name, value]; }
-  // The entries an image button adds when it submits: its name as a prefix, and the position of a click at the origin.
+  // Where each image button was last clicked, [x, y] from its padding edge (none: at the origin).
+  var imagePlaces = new WeakMap();
+  native.shared.imageClicked = function (image, x, y) { WEAK_MAP_SET(imagePlaces, image, [x, y]); };
+  // The entries an image button adds when it submits: its name as a prefix, and the place of its last click.
   function imageEntries(list, image) {
     var name = GET_ATTRIBUTE(image, 'name'), prefix = name === null || name === '' ? '' : name + '.';
-    add(list, prefix + 'x', '0');
-    add(list, prefix + 'y', '0');
+    var place = WEAK_MAP_GET(imagePlaces, image) || [0, 0];
+    add(list, prefix + 'x', SAFE_STRING(place[0]));
+    add(list, prefix + 'y', SAFE_STRING(place[1]));
   }
   // The File of a file control with no file chosen: empty, without a name, of type application/octet-stream.
   function emptyFile() {

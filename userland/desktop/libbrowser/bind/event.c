@@ -58,7 +58,9 @@ static void listeners_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int event_dispatch_run(struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
 static int event_target_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *event_popover_invoker(const struct bind_event *event, vm_value target);
-static int event_popover_activate(struct bind_window *window, struct dom_element *invoker);
+static int event_popover_activate(struct dom_element *invoker);
+static int event_image_clicked(struct bind_window *window, struct dom_element *image, double client_x, double client_y);
+static int event_button_call(struct dom_element *button, vm_value first, vm_value second);
 static int event_add_listener(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_remove_listener(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_dispatch_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -581,27 +583,88 @@ event_popover_invoker(
 
 /*
  * Shows or hides the popover a button names, after a click that was not
- * canceled: the prelude's function that submits forms is given no form and
- * the button.  The caller keeps the button alive.
+ * canceled.  The caller keeps the button alive.
  */
 static int
 event_popover_activate(
-	struct bind_window *window,
 	struct dom_element *invoker)
 {
+	int status;
+
+	/* The listeners may have taken the button away. */
+	if (dom_attribute_ascii(invoker, "popovertarget") == NULL || !dom_is_connected(&invoker->node))
+		return 0;
+
+	/* The prelude acts on the popover. */
+	status = event_button_call(invoker, VM_VALUE_NULL, VM_VALUE_UNDEFINED);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the popover is shown or hidden. */
+	return 0;
+}
+
+/*
+ * Tells the prelude where an image button was clicked, after a click that
+ * was not canceled: what a form it submits sends of it.  The place is from
+ * the button's padding edge, in whole pixels; a click with no place of its
+ * own (a key's, or click()'s) is at the origin.  The caller keeps the button
+ * alive.
+ */
+static int
+event_image_clicked(
+	struct bind_window *window,
+	struct dom_element *image,
+	double client_x,
+	double client_y)
+{
+	double origin_x;
+	double origin_y;
+	int placed;
+	int status;
+
+	/* From where its padding box starts, the transforms around it undone. */
+	placed = 0;
+	if (client_x != 0.0 || client_y != 0.0)
+		placed = bind_element_padding_origin(window, image, &origin_x, &origin_y);
+	if (placed) {
+		bind_element_layout_point(window, image, &client_x, &client_y);
+		client_x -= origin_x;
+		client_y -= origin_y;
+	}
+
+	/* The prelude keeps it for the form's entries. */
+	status = event_button_call(image, vm_value_number(round(client_x)), vm_value_number(round(client_y)));
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the place is told. */
+	return 0;
+}
+
+/*
+ * Calls the prelude's function that submits forms with no form, a clicked
+ * button and two values (null: the button's popover; else the place an image
+ * button was clicked at).  The caller keeps the button alive.
+ */
+static int
+event_button_call(
+	struct dom_element *button,
+	vm_value first,
+	vm_value second)
+{
+	struct bind_window *window;
 	struct vm_heap *heap;
 	struct vm_cell *root;
-	vm_value arguments[3];
+	vm_value arguments[4];
 	vm_value returned;
 	size_t mark;
 	size_t slot;
 	int status;
 
-	/* The listeners may have taken the button away, or its document out of its window. */
-	if (dom_attribute_ascii(invoker, "popovertarget") == NULL || !dom_is_connected(&invoker->node) || invoker->node.document->view == NULL)
-		return 0;
-	window = invoker->node.document->view;
-	if (window->submit_form == NULL)
+	/* The listeners may have taken its document out of its window. */
+	window = button->node.document->view;
+	if (window == NULL || window->submit_form == NULL)
 		return 0;
 
 	/* The window is freed with a managed realm, which a listener of the popover's events can cut off. */
@@ -615,17 +678,18 @@ event_popover_activate(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(heap);
-	for (slot = 0; slot < 3U; slot++)
+	for (slot = 0; slot < 4U; slot++)
 		arguments[slot] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(heap, arguments, 3U);
+	vm_pin_local_values(heap, arguments, 4U);
 	vm_pin_local(heap, &returned);
 
 	/* A script's exception is the console's, not an error of the click. */
 	arguments[0] = VM_VALUE_NULL;
-	arguments[2] = VM_VALUE_NULL;
-	status = bind_wrap(window, &invoker->node, &arguments[1]);
+	arguments[2] = first;
+	arguments[3] = second;
+	status = bind_wrap(window, &button->node, &arguments[1]);
 	if (status == 0)
-		status = vm_call(window->realm, vm_value_cell(window->submit_form), VM_VALUE_UNDEFINED, arguments, 3, &returned);
+		status = vm_call(window->realm, vm_value_cell(window->submit_form), VM_VALUE_UNDEFINED, arguments, 4, &returned);
 	if (status == VM_THROWN) {
 		bind_report_exception(window, window->realm->exception);
 		window->realm->exception = VM_VALUE_UNDEFINED;
@@ -642,8 +706,8 @@ event_popover_activate(
 /*
  * Dispatches an event at a target (a node's object, the window, or an
  * EventTarget of its own); *canceled says whether a listener canceled it.
- * A click that is not canceled then activates its button's popover,
- * whatever stopped the event on its way.
+ * A click that is not canceled then gives an image button its place and
+ * activates its button's popover, whatever stopped the event on its way.
  */
 int
 bind_dispatch(
@@ -656,6 +720,8 @@ bind_dispatch(
 	struct dom_element *invoker;
 	struct vm_heap *heap;
 	void *unit;
+	double client_x;
+	double client_y;
 	int status;
 
 	/* performance.eventCounts counts what the browser fires. */
@@ -663,10 +729,14 @@ bind_dispatch(
 	if (event != NULL && event->trusted)
 		bind_performance_count_event(window, event->type);
 
-	/* The button whose popover a click activates, chosen before the listeners run and kept through them. */
+	/* The button a click activates, chosen before the listeners run and kept through them, and where the click is. */
 	heap = window->realm->heap;
+	client_x = 0.0;
+	client_y = 0.0;
 	invoker = event_popover_invoker(event, target);
 	if (invoker != NULL) {
+		client_x = event->mouse.client_x;
+		client_y = event->mouse.client_y;
 		status = vm_heap_add_root(heap, (struct vm_cell **)&invoker);
 		if (status != 0)
 			return status;
@@ -675,8 +745,10 @@ bind_dispatch(
 	/* The dispatch is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
 	status = event_dispatch_run(window, target, event_value, canceled);
+	if (status == 0 && invoker != NULL && !*canceled && invoker->tag == DOM_TAG_INPUT && dom_input_type(invoker) == DOM_INPUT_IMAGE)
+		status = event_image_clicked(window, invoker, client_x, client_y);
 	if (status == 0 && invoker != NULL && !*canceled)
-		status = event_popover_activate(window, invoker);
+		status = event_popover_activate(invoker);
 	bind_unit_end(unit);
 	if (invoker != NULL)
 		vm_heap_remove_root(heap, (struct vm_cell **)&invoker);
