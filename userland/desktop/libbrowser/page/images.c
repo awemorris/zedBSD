@@ -419,6 +419,7 @@ static int images_fetch(struct page *page, const char *location, int mode, const
 static void images_origin_record(struct page_image *image, const char *final_url, int origin_changes, int origin_tainted, const char *headers, size_t headers_length);
 static int images_origin_text(const char *url, int *web, struct wb_buffer *origin);
 static void images_svg_paint(struct page *page, const struct dom_element *element, struct text_system *text, struct css_engine *css, const struct css_style *style, struct page_svg_paint *paint);
+static int images_svg_shown(const struct layout_tree *tree, const struct dom_element *element, const struct layout_box **box_out, layout_unit *left, layout_unit *top, struct page_svg_paint *paint);
 static const char *images_header_value(const char *headers, size_t length, const char *name, size_t *value_length);
 static int images_clean(const struct page_image *image, const struct bind_origin *origin);
 static void images_cors_check(struct page *page, struct page_image *image);
@@ -4556,6 +4557,104 @@ page_images_fonts_shown(
 }
 
 /*
+ * Finds the box an inline svg's picture is shown in, its content's origin and
+ * the paint and engine the picture is drawn with.  Tells whether the svg is
+ * shown as a picture.
+ */
+static int
+images_svg_shown(
+	const struct layout_tree *tree,
+	const struct dom_element *element,
+	const struct layout_box **box_out,
+	layout_unit *left,
+	layout_unit *top,
+	struct page_svg_paint *paint)
+{
+	const struct layout_box *box;
+	struct page *page;
+	struct page_image *image;
+	struct css_engine *css;
+	size_t index;
+
+	/* Only a replaced box with a picture and a content box. */
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL || !box->replaced || box->image == NULL || box->width <= 0 || box->height <= 0)
+		return 0;
+	if (!page_box_content_origin(tree, box, &element->node, left, top))
+		return 0;
+
+	/* The engine the picture was drawn with, else none. */
+	page = tree->image_context;
+	css = NULL;
+	for (index = 0; page != NULL && index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (&image->bitmap == box->image && image->inline_svg) {
+			css = image->svg_css;
+			break;
+		}
+	}
+	images_svg_paint(page, element, tree->text, css, box->style, paint);
+	*box_out = box;
+
+	/* Succeeded: the svg is shown. */
+	return 1;
+}
+
+/*
+ * Finds where an SVG element with no box of its own is: the rectangle, in the
+ * layout of tree, that its nearest svg with a box puts it in, with that box and
+ * the element's place in the picture.  Tells whether it has a place.
+ */
+int
+page_svg_element_place(
+	const struct layout_tree *tree,
+	const struct dom_element *element,
+	struct layout_rect *rect,
+	const struct layout_box **svg_box,
+	struct page_svg_place *place)
+{
+	const struct dom_node *up;
+	const struct dom_element *holder;
+	const struct layout_box *box;
+	struct page_svg_paint paint;
+	layout_unit left;
+	layout_unit top;
+	int shown;
+	int placed;
+
+	/* The nearest svg around the element that a box shows (an svg inside another has none). */
+	holder = NULL;
+	for (up = element->node.parent; up != NULL && up->type == DOM_ELEMENT; up = up->parent) {
+		holder = (const struct dom_element *)up;
+		if (holder->ns != DOM_NS_SVG)
+			return 0;
+		if (holder->tag == DOM_TAG_SVG && layout_box_of(tree, up) != NULL)
+			break;
+		holder = NULL;
+	}
+	if (holder == NULL)
+		return 0;
+
+	/* Where the picture puts the element. */
+	shown = images_svg_shown(tree, holder, &box, &left, &top, &paint);
+	if (!shown)
+		return 0;
+	placed = page_svg_place(holder, &paint, (int)(layout_to_px(box->width) + 0.5f), (int)(layout_to_px(box->height) + 0.5f), element, place);
+	if (!placed)
+		return 0;
+
+	/* The picture's pixels, from the content box's origin. */
+	rect->x = left + layout_from_px(place->rect[0]);
+	rect->y = top + layout_from_px(place->rect[1]);
+	rect->width = layout_from_px(place->rect[2]);
+	rect->height = layout_from_px(place->rect[3]);
+	*svg_box = box;
+
+	/* Succeeded: the element is in the svg's box. */
+	return 1;
+}
+
+/*
  * Finds what a point of a layout hits inside an inline svg, when the node
  * hit there is one drawn as a picture: the SVG element drawn topmost at the
  * point (the picture is drawn at the svg's content box size), or the svg
@@ -4572,14 +4671,11 @@ page_hit_svg(
 	const struct dom_element *element;
 	const struct dom_element *hit;
 	struct page_svg_paint paint;
-	struct page *page;
-	struct page_image *image;
-	struct css_engine *css;
-	size_t index;
 	layout_unit left;
 	layout_unit top;
 	float picture_x;
 	float picture_y;
+	int shown;
 
 	/* Only an svg element drawn as a replaced box's picture. */
 	if (node == NULL || node->type != DOM_ELEMENT)
@@ -4587,10 +4683,8 @@ page_hit_svg(
 	element = (const struct dom_element *)node;
 	if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
 		return node;
-	box = layout_box_of(tree, node);
-	if (box == NULL || !box->replaced || box->image == NULL || box->width <= 0 || box->height <= 0)
-		return node;
-	if (!page_box_content_origin(tree, box, node, &left, &top))
+	shown = images_svg_shown(tree, element, &box, &left, &top, &paint);
+	if (!shown)
 		return node;
 
 	/* The point where the box is laid out, the scales it is painted in undone; none is under a box scaled to nothing. */
@@ -4603,17 +4697,7 @@ page_hit_svg(
 	picture_x = layout_to_px(x - left);
 	picture_y = layout_to_px(y - top);
 
-	/* The element drawn there, with the paint and the engine the picture was drawn with, in a viewport of the box's size. */
-	page = tree->image_context;
-	css = NULL;
-	for (index = 0; page != NULL && index < page->images.count; index++) {
-		image = *(struct page_image **)wb_vector_at(&page->images, index);
-		if (&image->bitmap == box->image && image->inline_svg) {
-			css = image->svg_css;
-			break;
-		}
-	}
-	images_svg_paint(page, element, tree->text, css, box->style, &paint);
+	/* The element drawn there, in a viewport of the box's size. */
 	hit = page_svg_hit(element, &paint, (int)(layout_to_px(box->width) + 0.5f), (int)(layout_to_px(box->height) + 0.5f), picture_x, picture_y);
 	if (hit == NULL)
 		return node;

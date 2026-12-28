@@ -3112,6 +3112,8 @@ computed_write(
 	} else if (layout_bound && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LETTER && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LINE &&
 	    computed_pseudo != CSS_PSEUDO_ELEMENT_MARKER && window->host.node_box != NULL) {
 		found = window->host.node_box(window->host.context, &element->node, &box);
+		if (box.svg_known)
+			found = 0;
 	}
 
 	/*

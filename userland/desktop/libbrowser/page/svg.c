@@ -488,6 +488,13 @@ struct svg_run {
 	float hit_y;
 	int hit_covered;
 	const struct dom_element *hit;
+	/*
+	 * A search for where an element is instead of a drawing (find not NULL, with hit_mode): the element, where to put its
+	 * place (svg_find_place), and whether it has one.
+	 */
+	const struct dom_element *find;
+	struct page_svg_place *place;
+	int placed;
 };
 
 struct svg_canvas;
@@ -717,6 +724,8 @@ static int svg_shape_stroke_bbox(const struct svg_shape *shape, const struct svg
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
 static int svg_clip_geometry_element(const struct dom_element *element);
 static int svg_walk(struct svg_canvas *canvas, const struct dom_node *node, const struct svg_matrix *parent, const struct svg_style *inherited, int depth);
+static int svg_find_place(struct svg_canvas *canvas, const struct dom_element *svg, const struct svg_matrix *matrix, const struct svg_style *style);
+static void svg_empty_box(const struct dom_element *element, const struct svg_style *style, float box[4]);
 static const struct dom_node *svg_switch_choice(const struct dom_node *node);
 static int svg_draw_element(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_image_rect(const struct svg_run *run, const struct dom_element *element, const struct svg_style *style, float box[4], const struct img_bitmap **bitmap_out, float natural_out[4]);
@@ -1017,6 +1026,36 @@ page_svg_hit(
 	if (svg_render(svg, NULL, width, height, 0, 0, device_scale, paint, paint != NULL ? paint->text : NULL, &hit) != 0)
 		return NULL;
 	return hit.hit;
+}
+
+/*
+ * Finds where an element inside an svg is in the svg's picture, drawn at a
+ * width and height as page_svg_hit takes them.  Tells whether the element has
+ * a place in the picture; place is filled when it has.
+ */
+int
+page_svg_place(
+	const struct dom_element *svg,
+	const struct page_svg_paint *paint,
+	int width,
+	int height,
+	const struct dom_element *element,
+	struct page_svg_place *place)
+{
+	struct svg_run hit;
+	float device_scale;
+
+	/* The same walk as a hit test's, with no point to find: the element is looked for instead. */
+	memset(&hit, 0, sizeof(hit));
+	hit.hit_mode = 1;
+	hit.find = element;
+	hit.place = place;
+	device_scale = paint != NULL && paint->page != NULL && paint->page->device_scale > 0.0 ? (float)paint->page->device_scale : 1.0f;
+	if (svg_render(svg, NULL, width, height, 0, 0, device_scale, paint, paint != NULL ? paint->text : NULL, &hit) != 0)
+		return 0;
+
+	/* Succeeded: whether the element has a place. */
+	return hit.placed;
 }
 
 /*
@@ -1549,6 +1588,8 @@ svg_render(
 				canvas.sink->drop(&root_layer);
 				canvas.sink->drop(&root_mask);
 			}
+		} else if (run.find != NULL) {
+			error = svg_find_place(&canvas, svg, &matrix, &style);
 		} else {
 			error = svg_walk(&canvas, &svg->node, &matrix, &style, 0);
 		}
@@ -1565,6 +1606,7 @@ svg_render(
 	}
 	if (hit != NULL) {
 		hit->hit = run.hit;
+		hit->placed = run.placed;
 		return error;
 	}
 	if (error != 0) {
@@ -1868,6 +1910,224 @@ svg_walk(
 	/* The children are drawn, or the error. */
 	free(copy);
 	return error;
+}
+
+/*
+ * Finds where an element of a picture is, without drawing: the elements from
+ * the svg down to it are styled and transformed as the picture's walk does,
+ * and its bounding box is mapped to the picture's pixels.  run->placed is set,
+ * with run->place filled, when the element has a place in the picture: one
+ * that is never drawn, one under display: none and one a switch does not
+ * choose have none.
+ */
+static int
+svg_find_place(
+	struct svg_canvas *canvas,
+	const struct dom_element *svg,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style)
+{
+	const struct dom_element *chain[SVG_DEPTH];
+	const struct dom_element *element;
+	const struct dom_element *holder;
+	const struct dom_node *up;
+	const struct dom_node *chosen;
+	const struct css_style *computed;
+	struct css_style *copy;
+	struct svg_run *run;
+	struct svg_style current;
+	struct svg_style next;
+	struct svg_matrix placed;
+	struct svg_matrix step;
+	float rect[4];
+	float box[4];
+	float corner_x;
+	float corner_y;
+	float mapped_x;
+	float mapped_y;
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float saved_width;
+	float saved_height;
+	float inner_width;
+	float inner_height;
+	int count;
+	int index;
+	int corner;
+	int hidden;
+	int found;
+	int skipped;
+	int viewport;
+	int error;
+
+	/* The elements from the one looked for up to the svg, which is not among them. */
+	run = canvas->run;
+	count = 0;
+	for (up = &run->find->node; up != NULL && up != &svg->node; up = up->parent) {
+		if (up->type != DOM_ELEMENT || count >= SVG_DEPTH)
+			return 0;
+		element = (const struct dom_element *)up;
+		if (element->ns != DOM_NS_SVG)
+			return 0;
+		chain[count] = element;
+		count++;
+	}
+	if (up == NULL || count == 0)
+		return 0;
+
+	/* Down from the svg, each element styled and transformed over its parent. */
+	saved_width = svg_view_width;
+	saved_height = svg_view_height;
+	current = *style;
+	placed = *matrix;
+	holder = svg;
+	copy = NULL;
+	for (index = count - 1; index >= 0; index--) {
+		element = chain[index];
+
+		/* Nothing inside what is never drawn has a place; the foreignObject looked for has its own. */
+		skipped = svg_never_drawn(element);
+		if (skipped && !(index == 0 && svg_name_is(element, "foreignObject")))
+			break;
+		if (svg_name_is(holder, "switch")) {
+			chosen = svg_switch_choice(&holder->node);
+			if (chosen != &element->node)
+				break;
+		}
+
+		/* Its style over its parent's, as the picture's walk makes it. */
+		next = current;
+		next.opacity = 1.0f;
+		next.geometry_zoom = 0.0f;
+		hidden = 0;
+		svg_style_read(element, &next, &hidden, 0);
+		computed = svg_css_of(run, element, current.css, &copy, &next.css);
+		if (computed != NULL)
+			svg_css_apply(&next, element->node.document, computed, &hidden);
+		if (hidden)
+			break;
+		if (svg_transform_of(element, computed, next.font_size, &step))
+			svg_matrix_multiply(&placed, &placed, &step);
+		current = next;
+		holder = element;
+
+		/* A nested svg around the element moves it into its own viewport. */
+		if (index > 0 && svg_name_is(element, "svg")) {
+			viewport = svg_viewport_transform(element, NULL, current.font_size, rect, &step, &inner_width, &inner_height);
+			if (!viewport)
+				break;
+			svg_matrix_multiply(&placed, &placed, &step);
+			svg_view_width = inner_width;
+			svg_view_height = inner_height;
+		}
+	}
+
+	/* The element itself was reached: its box in its own space, or a point at its origin with no box. */
+	error = 0;
+	if (index < 0) {
+		element = chain[0];
+		run->place->view[0] = svg_view_width;
+		run->place->view[1] = svg_view_height;
+		found = 0;
+		error = svg_reference_box(run, element, &current, 0, box, &found);
+		if (!found || run->box_unknown) {
+			svg_empty_box(element, &current, box);
+		} else if (svg_name_is(element, "use")) {
+			/* A use's own x and y move what it draws, which its box as asked for leaves out. */
+			box[0] += svg_geometry_of(element, &current, SVG_GEOMETRY_X, 0.0f);
+			box[1] += svg_geometry_of(element, &current, SVG_GEOMETRY_Y, 0.0f);
+		} else if (svg_name_is(element, "svg")) {
+			/* A nested svg's box is in its own inner space. */
+			viewport = svg_viewport_transform(element, NULL, current.font_size, rect, &step, &inner_width, &inner_height);
+			if (viewport)
+				svg_matrix_multiply(&placed, &placed, &step);
+		}
+
+		/* The rectangle around the box's corners in the picture's pixels. */
+		left = 0.0f;
+		top = 0.0f;
+		right = 0.0f;
+		bottom = 0.0f;
+		for (corner = 0; corner < 4; corner++) {
+			corner_x = box[0] + (corner % 2 != 0 ? box[2] : 0.0f);
+			corner_y = box[1] + (corner >= 2 ? box[3] : 0.0f);
+			mapped_x = placed.a * corner_x + placed.c * corner_y + placed.e;
+			mapped_y = placed.b * corner_x + placed.d * corner_y + placed.f;
+			if (corner == 0 || mapped_x < left)
+				left = mapped_x;
+			if (corner == 0 || mapped_y < top)
+				top = mapped_y;
+			if (corner == 0 || mapped_x > right)
+				right = mapped_x;
+			if (corner == 0 || mapped_y > bottom)
+				bottom = mapped_y;
+		}
+		run->place->rect[0] = left;
+		run->place->rect[1] = top;
+		run->place->rect[2] = right - left;
+		run->place->rect[3] = bottom - top;
+		memcpy(run->place->box, box, sizeof(box));
+		run->placed = 1;
+	}
+
+	/* The viewport and the copied style go. */
+	svg_view_width = saved_width;
+	svg_view_height = saved_height;
+	free(copy);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the place was found, or the element has none. */
+	return 0;
+}
+
+/*
+ * Gives the bounding box of an element that draws no outline: a rect, a circle
+ * or an ellipse of no size is where its lengths put it; anything else (an empty
+ * group, an image not come yet) is a point at its origin.
+ */
+static void
+svg_empty_box(
+	const struct dom_element *element,
+	const struct svg_style *style,
+	float box[4])
+{
+	float rx;
+	float ry;
+
+	/* A point at the origin, unless the element is a shape. */
+	box[0] = 0.0f;
+	box[1] = 0.0f;
+	box[2] = 0.0f;
+	box[3] = 0.0f;
+	if (svg_name_is(element, "rect")) {
+		box[0] = svg_geometry_of(element, style, SVG_GEOMETRY_X, 0.0f);
+		box[1] = svg_geometry_of(element, style, SVG_GEOMETRY_Y, 0.0f);
+		box[2] = fmaxf(svg_geometry_of(element, style, SVG_GEOMETRY_WIDTH, 0.0f), 0.0f);
+		box[3] = fmaxf(svg_geometry_of(element, style, SVG_GEOMETRY_HEIGHT, 0.0f), 0.0f);
+		return;
+	}
+	if (svg_name_is(element, "circle")) {
+		rx = fmaxf(svg_geometry_of(element, style, SVG_GEOMETRY_R, 0.0f), 0.0f);
+		ry = rx;
+	} else if (svg_name_is(element, "ellipse")) {
+		rx = svg_geometry_of(element, style, SVG_GEOMETRY_RX, -1.0f);
+		ry = svg_geometry_of(element, style, SVG_GEOMETRY_RY, -1.0f);
+		if (rx < 0.0f)
+			rx = ry;
+		if (ry < 0.0f)
+			ry = rx;
+		rx = fmaxf(rx, 0.0f);
+		ry = fmaxf(ry, 0.0f);
+	} else {
+		return;
+	}
+	box[0] = svg_geometry_of(element, style, SVG_GEOMETRY_CX, 0.0f) - rx;
+	box[1] = svg_geometry_of(element, style, SVG_GEOMETRY_CY, 0.0f) - ry;
+	box[2] = 2.0f * rx;
+	box[3] = 2.0f * ry;
 }
 
 /* Builds the outline of a basic shape or a path (nothing for another element), mapped by the matrix. */
