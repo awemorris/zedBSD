@@ -1686,6 +1686,7 @@ int se_page_header(struct se_app *app, struct kl_canvas *canvas, const struct se
 int se_card_begin(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int height, const char *title, const char *subtitle);
 int se_card_height(int rows, int titled);
 int se_row_value(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const char *label, const char *value, int last);
+int se_row_value_left(int x, int width);
 void se_mark_draw(struct kl_canvas *canvas, int x, int y, unsigned pixels, float opacity);
 void se_toggle_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, int on, int enabled, int index);
 int se_button_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, const char *label, int primary, int enabled, int index);
