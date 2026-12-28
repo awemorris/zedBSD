@@ -285,6 +285,7 @@ int terminal_window_frame_ask(struct terminal_window *w, uint64_t n) { (void)w; 
 void terminal_window_frame_shown(struct terminal_window *w, int a, int e) { (void)w; (void)a; (void)e; }
 void terminal_window_frame_forget(struct terminal_window *w) { (void)w; }
 void kl_window_text_input(struct kl_window *w, int e) { (void)w; (void)e; }
+unsigned kl_window_text_mode(const struct kl_window *w) { (void)w; return KL_TEXT_MODE_DIRECT; }
 void kl_window_text_context(struct kl_window *w, const char *t, size_t c, size_t a, unsigned h, unsigned p) { (void)w; (void)t; (void)c; (void)a; (void)h; (void)p; }
 const char *kl_window_preedit_text(const struct kl_window *w, const struct kl_window_event *e) { (void)w; return e->text; }
 void kl_window_text_cursor(struct kl_window *w, int x, int y, int width, int height) { (void)w; (void)x; (void)y; (void)width; (void)height; }
