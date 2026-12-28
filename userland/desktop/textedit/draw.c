@@ -85,6 +85,7 @@ static void draw_glyph(struct te_app *app, struct te_canvas *canvas, int x, int 
 static void draw_numbers(struct te_app *app, struct te_canvas *canvas, const struct te_rect *text);
 static void draw_drop(struct te_app *app, struct te_canvas *canvas, const struct te_rect *text);
 static void draw_cursor(struct te_app *app, struct te_canvas *canvas, const struct te_rect *text);
+static int draw_block(struct te_app *app, struct te_canvas *canvas, int x, int top, size_t row, unsigned column);
 static void draw_scroll(struct te_app *app, struct te_canvas *canvas, const struct te_rect *text);
 static void draw_status(struct te_app *app, struct te_canvas *canvas);
 static void draw_chip(struct te_app *app, struct te_canvas *canvas, int x, int y, const char *text, uint32_t fill, uint32_t color);
@@ -489,10 +490,11 @@ draw_numbers(
 }
 
 /*
- * Draws the cursor (a bar, blinking) when the window has the keyboard; while
- * text is composed (drawn with the row, draw_glyphs), the bar is the input
- * method's cursor in the composed text's ink, and none while a segment is
- * being converted or the input method hides its cursor.
+ * Draws the cursor (blinking) when the window has the keyboard: a block over
+ * the next character in kana input, else a bar.  While text is composed
+ * (drawn with the row, draw_glyphs), the bar is the input method's cursor in
+ * the composed text's ink, and none while a segment is being converted or the
+ * input method hides its cursor.
  */
 static void
 draw_cursor(
@@ -512,6 +514,7 @@ draw_cursor(
 	int room;
 	int top;
 	int x;
+	int drawn;
 
 	/* No cursor without the keyboard, or under a dialog or the chooser. */
 	if (!app->focused || app->dialog != TE_DIALOG_NONE || app->choosing)
@@ -536,13 +539,68 @@ draw_cursor(
 		color = ka_compose_colors_of(ka_compose_light(DRAW_TEXT))->ink;
 	}
 
-	/* The bar, in the shown half of the blink. */
+	/* The cursor, in the shown half of the blink. */
 	since = app->now - app->blink_start;
 	if ((since / DRAW_BLINK_MS) % 2U != 0U)
 		return;
+
+	/* In kana input with nothing composed, a block over the next character. */
+	if (app->kana && length == 0U) {
+		drawn = draw_block(app, canvas, x, top, row, (unsigned)column);
+		if (drawn)
+			return;
+	}
+
 	width = te_app_px(app, DRAW_CURSOR_WIDTH);
 	room = te_app_px(app, DRAW_CURSOR_ROOM);
 	te_canvas_fill(canvas, x - width / 2, top + room, width, app->row_height - 2 * room, color);
+}
+
+/*
+ * Draws the cursor of kana input as a block at x over the next character of
+ * the row, with the character again inside it in the row's ground colour; two
+ * cells (a full-width character) past the row's end.  Returns 0, drawing
+ * nothing, for a selection (the bar then).
+ */
+static int
+draw_block(
+	struct te_app *app,
+	struct te_canvas *canvas,
+	int x,
+	int top,
+	size_t row,
+	unsigned column)
+{
+	size_t selection_start;
+	size_t selection_end;
+	size_t start;
+	size_t end;
+	size_t next;
+	uint32_t codepoint;
+	unsigned cells;
+	int room;
+
+	/* A selection keeps the bar. */
+	te_edit_selection(app, &selection_start, &selection_end);
+	if (selection_start != selection_end)
+		return 0;
+
+	/* The character the right arrow passes, when the row still has one; a tab counts two cells at most. */
+	codepoint = ' ';
+	cells = 2U;
+	te_layout_row_range(&app->layout, &app->buffer, row, &start, &end);
+	if (app->cursor < end) {
+		codepoint = te_buffer_char(&app->buffer, app->cursor, &next);
+		cells = te_layout_cells(codepoint, column, app->layout.tab);
+		if (codepoint == '\t' && cells > 2U)
+			cells = 2U;
+	}
+
+	/* The block where the bar would stand, the character inside it. */
+	room = te_app_px(app, DRAW_CURSOR_ROOM);
+	te_canvas_fill(canvas, x, top + room, (int)cells * app->cell, app->row_height - 2 * room, DRAW_CURSOR);
+	draw_glyph(app, canvas, x, top + app->ascent, codepoint, cells, DRAW_ROW_NOW);
+	return 1;
 }
 
 /*
