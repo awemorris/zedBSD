@@ -33,5 +33,6 @@ $CC -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     userland/desktop/wayland/input-secret.c \
     userland/desktop/wayland/secret-log.c \
     userland/desktop/wayland/field-text.c \
+    userland/desktop/wayland/super-tap.c \
     -lm -o "$WORK/titlebar-press"
 timeout 120 "$WORK/titlebar-press"
