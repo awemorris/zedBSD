@@ -254,6 +254,7 @@ static int view_add(struct cal_view *view, const struct cal_item *item, uint64_t
 static void view_unsaved(struct cal_view *view, const struct cal_item *item);
 static void view_edit_details(struct cal_view *view, const struct cal_date *date, const char *text);
 static int view_parse_date(const char *text, struct cal_date *date);
+static int view_field_date(const struct cal_view *view, struct cal_date *date);
 static enum cal_list view_first_list(const struct cal_view *view);
 static const struct cal_cell *view_text_target(const struct cal_view *view, double x, double y);
 static int view_under_card(const struct cal_view *view, double x, double y);
@@ -3061,7 +3062,7 @@ view_editor(
 	date = view->edit.date;
 	error = 0;
 	if (!view->edit.memo)
-		error = view_parse_date(view->edit_date.text, &date);
+		error = view_field_date(view, &date);
 	line[0] = '\0';
 	if (error == 0)
 		(void)snprintf(line, sizeof(line), "%s %d %s %d", cal_weekday_name(cal_weekday(&date)), date.day, cal_month_name(date.month), date.year);
@@ -3247,7 +3248,7 @@ view_edit_save(
 	view_copy_title(item.title, sizeof(item.title), view->edit_title.text);
 	if (item.title[0] == '\0')
 		(void)snprintf(item.title, sizeof(item.title), "%s", view_new_titles[item.list]);
-	error = view_parse_date(view->edit_date.text, &item.date);
+	error = view_field_date(view, &item.date);
 	if (error != 0) {
 		view_notice(view, "Write the date as 2026-12-31.", now_us);
 		view->edit_focus = CAL_ID_EDIT_DATE;
@@ -3401,6 +3402,37 @@ view_parse_date(
 	date->year = year;
 	date->month = month;
 	date->day = day;
+	return 0;
+}
+
+/*
+ * Reads the day of the editor's date field: the event's own while the field
+ * is as it was filled (another program's may be outside the years the editor
+ * takes), else the day written, within those years; EINVAL for anything else.
+ */
+static int
+view_field_date(
+	const struct cal_view *view,
+	struct cal_date *date)
+{
+	char filled[32];
+	int same;
+	int error;
+
+	/* Left as it was filled. */
+	(void)snprintf(filled, sizeof(filled), "%04d-%02d-%02d", view->edit.date.year, view->edit.date.month, view->edit.date.day);
+	same = strcmp(view->edit_date.text, filled);
+	if (same == 0) {
+		*date = view->edit.date;
+		return 0;
+	}
+
+	/* A day written over it. */
+	error = view_parse_date(view->edit_date.text, date);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the day written. */
 	return 0;
 }
 

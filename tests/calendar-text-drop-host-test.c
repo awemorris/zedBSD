@@ -118,6 +118,7 @@ static void test_other_program(void);
 static void test_failures_kept(void);
 static void test_odd_texts(void);
 static void test_bad_dates(void);
+static void test_old_day(void);
 static void test_narrow(void);
 
 /*
@@ -185,6 +186,7 @@ main(
 	test_failures_kept();
 	test_odd_texts();
 	test_bad_dates();
+	test_old_day();
 	test_narrow();
 
 	/* Everything goes. */
@@ -1193,6 +1195,46 @@ test_bad_dates(void)
 	kl_field_set(&test_view.edit_date, "2028-02-29");
 	test_click(TEST_SAVE_X, TEST_BUTTON_Y);
 	test_expect("leap", !test_view.editing && test_count() == 1U && test_day_is(&test_item(0)->date, 2028, 2, 29));
+}
+
+/*
+ * An event another program dated before the years the editor takes is saved
+ * with another title while its date field is left as it was; a date written
+ * over it is still held to the years.
+ */
+static void
+test_old_day(void)
+{
+	static const char text[] = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:old\r\nDTSTART;VALUE=DATE:18500312\r\nSUMMARY:Old\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	static char after[4096];
+	const struct cal_item *item;
+	char path[1024];
+
+	test_clear_store();
+	(void)snprintf(path, sizeof(path), "%s/Work/old.ics", test_folder);
+	test_write(path, text, strlen(text));
+	test_reopen();
+	test_open_day(1850, 3, 12);
+	test_expect("old-date", strcmp(test_view.edit_date.text, "1850-03-12") == 0);
+
+	/* Another day outside the years is refused. */
+	kl_field_set(&test_view.edit_date, "1850-03-13");
+	test_click(TEST_SAVE_X, TEST_BUTTON_Y);
+	test_frame();
+	test_expect("old-moved-refused", test_view.editing && strcmp(test_view.notice, "Write the date as 2026-12-31.") == 0);
+
+	/* The date as it was, the title changed: saved, the day kept. */
+	kl_field_set(&test_view.edit_date, "1850-03-12");
+	kl_field_set(&test_view.edit_title, "Older");
+	kl_ui_clear_focus(test_ui);
+	test_click(TEST_SAVE_X, TEST_BUTTON_Y);
+	test_expect("old-saved", !test_view.editing);
+	(void)test_read(path, after, sizeof(after));
+	test_expect("old-title", strstr(after, "SUMMARY:Older\r\n") != NULL);
+	test_expect("old-start", strstr(after, "DTSTART;VALUE=DATE:18500312\r\n") != NULL);
+	item = test_item(0);
+	test_expect("old-item", test_count() == 1U && item != NULL && test_day_is(&item->date, 1850, 3, 12));
+	test_clear_store();
 }
 
 /*
