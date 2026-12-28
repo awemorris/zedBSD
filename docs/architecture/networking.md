@@ -1057,14 +1057,21 @@ the reach of the path.  Each step builds and is checked on its own.
   immediate resend (the fast retransmit, a partial acknowledgement, or the
   oldest found lost in a recovery by whichever detection, at once and
   outside the window, as RFC 6675's step (4.3)), and the SACK resends pass
-  it by.  This holds in the recovery a timeout started as well: a timeout
+  it by.  They wait while that resend is due and has not gone, and follow it
+  in the same pass of the timer, so that the lowest hole always goes first:
+  a receiver whose store of segments ahead of the gap is full drops every
+  hole that comes before the lowest, and with the lowest sent last each
+  round trip would fill one hole only.  This holds in the recovery a timeout started as well: a timeout
   clears the marks, so a mark set after it is a loss of the go-back-N's
   own resend (RFC 8985 section 6.2 step 5, RFC 6675 section 5.1), and the
   entries sent again by the go-back-N are the ones in the sent part of the
   ring (the unsent ones go in order by themselves).  An acknowledgement
   that stops in the middle of an entry the go-back-N had made unsent
   counts the entry as sent, and what is left of it goes at once from
-  `SND.UNA`, as the timer's resend, rather than waiting for the timeout.  With RACK on a partial acknowledgement resends the new oldest only
+  `SND.UNA`, as the timer's resend, rather than waiting for the timeout.  So
+  does what is left of an entry resent in the recovery: one cut to a smaller
+  segment size, whose later piece is lost, is never SACKed whole, and nothing
+  sent after it need show the loss.  With RACK on a partial acknowledgement resends the new oldest only
   when it is marked lost.  SetPipe counts a lost entry as out of the
   network.  Each send also takes the connection's next send number
   (`tx_order`), which breaks RACK's ties between equal send times: a resend
@@ -1320,6 +1327,13 @@ the reach of the path.  Each step builds and is checked on its own.
   connection at a time grows to it in full; the next ones grow as far as
   the budget has left.  Between two zedBSD machines the window (4 MB) now
   reaches past the starting ring, so the ring grows.
+- **What a packet of the queue holds.**  The window counts
+  `SOCKET_STREAM_PACKET_BYTES` (1024) for each packet the queue may still
+  take, so every packet but the last must come to hold that many.  A
+  segment that does not fit in the last packet gives it only the bytes that
+  are missing to 1024, and the rest is queued uncopied; when the last
+  packet's bytes lie too near its storage's end for that, they are moved to
+  the storage's start first (`socket_stream_tail_settle_locked`).
 
 #### 1.3.8 Path and options
 
