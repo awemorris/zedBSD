@@ -282,6 +282,9 @@ struct ja_candidate_words {
 
 	/* Whether that part has a word of the table or of the user's own, not only words the table does not know. */
 	bool content_known;
+
+	/* Whether a word in that part matches the newest user choice for its left context or a user-only word. */
+	bool user_choice;
 };
 
 /*
@@ -328,6 +331,8 @@ struct ja_span {
 	uint32_t first_lexeme;
 	uint32_t last_lexeme;
 	uint8_t source;
+	bool everyday;
+	bool user_choice;
 };
 
 /*

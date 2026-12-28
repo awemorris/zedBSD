@@ -145,9 +145,16 @@ ja_segment_split(
 	size_t position;
 	size_t core_end;
 	size_t end;
+	size_t previous;
 	size_t row;
 	size_t i;
+	unsigned int kana_count;
+	unsigned int seg_unknown;
+	unsigned int seg_single;
+	unsigned int seg_everyday;
+	unsigned int seg_particles;
 	bool better;
+	bool truncated;
 
 	/* Nothing to split. */
 	if (start >= text->unit_count)
@@ -157,6 +164,7 @@ ja_segment_split(
 	particles = segment_particle_table(text, start);
 	if (particles == NULL) {
 		/* Without memory the whole reading is one segment. */
+		memset(&spans[0], 0, sizeof(spans[0]));
 		spans[0].start = start;
 		spans[0].end = text->unit_count;
 		return 1;
@@ -223,25 +231,52 @@ ja_segment_split(
 
 	free(particles);
 
-	/* Walks back from the end along the cheapest way. */
+	/* Walks back from the end along the cheapest way and marks everyday spans. */
 	count = 0;
 	end = text->unit_count;
 	while (end > start && count < JA_UNITS_MAX) {
-		reversed[count].start = costs[end].previous;
+		previous = costs[end].previous;
+		memset(&reversed[count], 0, sizeof(reversed[count]));
+		reversed[count].start = previous;
 		reversed[count].end = end;
+
+		/* Counts the kana in this segment to compare against its everyday and particle kana. */
+		kana_count = 0;
+		for (i = previous; i < end; i++) {
+			if (text->kana[i])
+				kana_count++;
+		}
+
+		/* Marks the span everyday when every kana came from everyday words or particles without doubt. */
+		seg_unknown = costs[end].unknown - costs[previous].unknown;
+		seg_single = costs[end].single - costs[previous].single;
+		seg_everyday = costs[end].everyday - costs[previous].everyday;
+		seg_particles = costs[end].particles - costs[previous].particles;
+		if (seg_unknown == 0U &&
+		    seg_single == 0U &&
+		    seg_everyday + seg_particles == kana_count)
+			reversed[count].everyday = true;
+
 		count++;
-		end = costs[end].previous;
+		end = previous;
 	}
 
 	/* Gives the spans in reading order, as many as fit. */
-	if (count > spans_max)
+	truncated = false;
+	if (count > spans_max) {
 		count = spans_max;
+		truncated = true;
+	}
 
 	for (i = 0; i < count; i++)
 		spans[i] = reversed[count - 1U - i];
 
-	/* The last span that fits reaches the end. */
+	/* The last span that fits reaches the end, and is not everyday when truncated. */
 	spans[count - 1U].end = text->unit_count;
+	if (truncated)
+		spans[count - 1U].everyday = false;
+
+	/* Succeeded: the spans produced in reading order. */
 	return count;
 }
 
@@ -383,6 +418,7 @@ ja_segment_add_candidate(
 	words->content_bytes = (uint8_t)length;
 	words->content_units = (uint8_t)(segment->end - segment->start);
 	words->content_known = false;
+	words->user_choice = false;
 
 	/* Succeeded: the candidate is last in the list. */
 	memcpy(segment->candidates[segment->candidate_count], text, length);
