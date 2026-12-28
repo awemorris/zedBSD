@@ -32,6 +32,8 @@
  * still reads it finds it poisoned.
  */
 
+#if VM_HEAP_NEW
+
 #include "vm/heap-space.h"
 #include "base/os-system.h"
 
@@ -806,3 +808,5 @@ fixed_each_block(
 			each(space, cell, context);
 	}
 }
+
+#endif

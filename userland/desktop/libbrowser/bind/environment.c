@@ -635,7 +635,7 @@ static const struct vm_cell_type environment_resize_entry_type = {
 
 /* A ResizeObserverSize holds two numbers and no other value. */
 static const struct vm_cell_type environment_resize_size_type = {
-	"resize-size", NULL, NULL, VM_CELL_FIXED
+	"resize-size", NULL, NULL, VM_CELL_FIXED | VM_CELL_LEAF
 };
 
 /* Only the object a ResizeObserver's update made carries this operation identity. */

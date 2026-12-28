@@ -38,7 +38,7 @@ struct bn {
 
 /* The cell type of BigInts: they own nothing outside their cell. */
 const struct vm_cell_type vm_bigint_type = {
-	"bigint", NULL, NULL, VM_CELL_SIZED
+	"bigint", NULL, NULL, VM_CELL_SIZED | VM_CELL_LEAF
 };
 
 /*

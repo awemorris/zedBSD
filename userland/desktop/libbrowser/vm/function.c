@@ -33,7 +33,7 @@ static void function_script_source_trace(struct vm_visitor *visitor, struct vm_c
 
 /* The cell type of functions: objects that also hold their realm's objects through the realm's tracer. */
 const struct vm_cell_type vm_function_type = {
-	"function", function_trace, NULL, VM_CELL_SIZED
+	"function", function_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT
 };
 
 /* The cell type of environments: they hold their parent and their slots. */

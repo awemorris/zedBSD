@@ -51,7 +51,7 @@ static int promise_reject_function(struct vm_realm *realm, vm_value this_value, 
 
 /* The cell type of promises: objects that also hold their result and their reactions. */
 const struct vm_cell_type vm_promise_type = {
-	"promise", promise_trace, NULL, VM_CELL_SIZED
+	"promise", promise_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT
 };
 
 /* The cell type of a promise's jobs: they hold their handlers, the promise they settle and the run they resume. */

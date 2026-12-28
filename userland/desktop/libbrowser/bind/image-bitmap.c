@@ -94,7 +94,7 @@ static int image_bitmap_refuse(struct vm_realm *realm, const char *why);
  * The state of an ImageBitmap: it refers to no cell, lets go of its picture at
  * its end, and never moves (a picture source keeps its address while drawing).
  */
-static const struct vm_cell_type image_bitmap_type = { "image-bitmap", NULL, image_bitmap_finalize, VM_CELL_PRETENURE };
+static const struct vm_cell_type image_bitmap_type = { "image-bitmap", NULL, image_bitmap_finalize, VM_CELL_PRETENURE | VM_CELL_LEAF };
 
 /* The attributes of ImageBitmap.  The table is constant for the life of the program. */
 static const struct bind_attribute image_bitmap_attributes[] = {

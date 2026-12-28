@@ -38,6 +38,17 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/heap.c \
 	$(LIBBROWSER_DIR)/vm/heap-check.c \
 	$(LIBBROWSER_DIR)/vm/heap-pin.c \
+	$(LIBBROWSER_DIR)/vm/heap-engine.c \
+	$(LIBBROWSER_DIR)/vm/heap-bridge.c \
+	$(LIBBROWSER_DIR)/vm/heap-space.c \
+	$(LIBBROWSER_DIR)/vm/heap-region.c \
+	$(LIBBROWSER_DIR)/vm/heap-root.c \
+	$(LIBBROWSER_DIR)/vm/heap-fixed.c \
+	$(LIBBROWSER_DIR)/vm/heap-native.c \
+	$(LIBBROWSER_DIR)/vm/heap-copy.c \
+	$(LIBBROWSER_DIR)/vm/heap-old.c \
+	$(LIBBROWSER_DIR)/vm/heap-weak.c \
+	$(LIBBROWSER_DIR)/vm/heap-verify.c \
 	$(LIBBROWSER_DIR)/vm/agent.c \
 	$(LIBBROWSER_DIR)/vm/string.c \
 	$(LIBBROWSER_DIR)/vm/atom.c \

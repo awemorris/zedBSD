@@ -34,7 +34,10 @@
  * of those that were marked tell how much that copy can come to need.
  */
 
+#if VM_HEAP_NEW
+
 #include "vm/heap-space.h"
+#include "base/os-time.h"
 
 #include <assert.h>
 #include <stddef.h>
@@ -44,6 +47,8 @@
 /* Forward declarations. */
 static void old_mark(struct vm_visitor *visitor, struct vm_cell *cell);
 static void old_visit_all(struct vm_visitor *visitor);
+static void old_weak(struct vm_visitor *visitor);
+static void old_weak_end(struct vm_visitor *visitor);
 static void old_visit(struct vm_visitor *visitor, struct vm_cell *cell);
 static void old_visit_native(struct vm_visitor *visitor, struct vm_native *native);
 static void old_find(struct vm_visitor *visitor);
@@ -76,6 +81,8 @@ heap_old(
 	int release)
 {
 	struct vm_visitor visitor;
+	uint64_t began;
+	uint64_t took;
 	int error;
 	int worth;
 
@@ -93,11 +100,15 @@ heap_old(
 	memset(&visitor, 0, sizeof(visitor));
 	visitor.heap = (struct vm_heap *)(void *)space;
 	visitor.phase = HEAP_PHASE_MARK;
+	assert(space->visitor == NULL);
+	space->visitor = &visitor;
 
-	/* What the roots reach, and what the ephemerons hold for that. */
+	/* What the roots reach, and what is held weakly for that. */
 	heap_roots_visit(&visitor);
 	heap_mark_drain(&visitor);
-	heap_weak_marked(&visitor);
+	began = wb_os_monotonic_ns();
+	old_weak(&visitor);
+	took = wb_os_monotonic_ns() - began;
 
 	/* The fixed cells that may still be used, with what they reach. */
 	space->counts.held_count = 0;
@@ -105,10 +116,19 @@ heap_old(
 	if (!release)
 		old_hold(&visitor);
 
-	/* The ephemerons and the weak slots of what is dead go, while the dead can still be asked. */
+	/* What was held weakly and is dead goes, while the dead can still be asked. */
+	began = wb_os_monotonic_ns();
+	old_weak_end(&visitor);
 	heap_weak_settle(space);
 	assert(space->stack.count == 0U && !space->stack_overflowed);
 	assert(space->weak_tables == NULL);
+
+	/* The longest that it took, without what the kept cells hold. */
+	took += wb_os_monotonic_ns() - began;
+	if (took > space->counts.weak_most)
+		space->counts.weak_most = took;
+
+	/* The stack is not needed until the next one. */
 	old_stack_shrink(space);
 
 	/* A copy that comes right after this one comes to the marked cells alone. */
@@ -247,6 +267,55 @@ old_mark(
 	error = heap_list_push(space, &space->stack, cell);
 	if (error != 0)
 		space->stack_overflowed = 1;
+}
+
+/*
+ * Marks what the ephemerons, and the cells of the user that hold others weakly,
+ * hold for what was reached, when all that was marked has been visited; nothing
+ * is left to visit afterwards.
+ */
+static void
+old_weak(
+	struct vm_visitor *visitor)
+{
+	struct heap_space *space;
+	int any;
+
+	/* What one of the two has marked may be what the other waits for. */
+	space = heap_space_of(visitor->heap);
+	do {
+		heap_mark_drain(visitor);
+		heap_weak_marked(visitor);
+
+		/* Most programs have no such cells. */
+		any = 0;
+		if (space->hooks.weak != NULL) {
+			visitor->owner = NULL;
+			any = space->hooks.weak(visitor, space->hooks.context);
+			space->counts.weak_asked++;
+		}
+	} while (any);
+
+	/* It says of all that it marked that it did. */
+	assert(space->stack.count == 0U && !space->stack_overflowed);
+}
+
+/* Has the user drop what it held weakly and nothing reached; no visit comes after this. */
+static void
+old_weak_end(
+	struct vm_visitor *visitor)
+{
+	struct heap_space *space;
+
+	/* It visits the slots of what is left, all of which is marked. */
+	space = heap_space_of(visitor->heap);
+	if (space->hooks.weak_end != NULL) {
+		visitor->owner = NULL;
+		space->hooks.weak_end(visitor, space->hooks.context);
+	}
+
+	/* The walk is over. */
+	space->visitor = NULL;
 }
 
 /* Visits the cells on the stack, and those that are put there meanwhile. */
@@ -432,9 +501,8 @@ old_hold(
 	if (space->counts.held_bytes > space->counts.held_most)
 		space->counts.held_most = space->counts.held_bytes;
 
-	/* What they reach, and what the ephemerons hold for that. */
-	heap_mark_drain(visitor);
-	heap_weak_marked(visitor);
+	/* What they reach, and what is held weakly for that. */
+	old_weak(visitor);
 }
 
 /* Marks and counts a fixed cell that nothing reached, but for an owned body, which dies with its object; context is the visitor. */
@@ -509,15 +577,18 @@ old_finalize_fixed(
 {
 	int marked;
 
-	/* Another fixed cell owns nothing outside the heap. */
+	/* A cell in use keeps what it has. */
 	(void)context;
-	if ((cell->type->flags & VM_CELL_NATIVE) == 0U)
+	marked = heap_is_marked(space, cell);
+	if (marked)
 		return;
 
-	/* A body in use keeps what it has. */
-	marked = heap_is_marked(space, cell);
-	if (!marked)
+	/* A body, or another fixed cell whose type frees something. */
+	if ((cell->type->flags & VM_CELL_NATIVE) != 0U) {
 		heap_native_finalize(space, (struct vm_native *)(void *)cell);
+	} else if (cell->type->finalize != NULL) {
+		cell->type->finalize((struct vm_heap *)(void *)space, cell);
+	}
 }
 
 /* Frees a dead fixed cell. */
@@ -664,3 +735,5 @@ old_stack_shrink(
 	space->stack.items = items;
 	space->stack.capacity = HEAP_STACK_KEPT;
 }
+
+#endif

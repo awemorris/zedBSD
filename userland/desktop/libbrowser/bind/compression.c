@@ -105,7 +105,7 @@ static uint32_t compression_read32(const unsigned char *bytes);
 static void compression_write32(unsigned char *bytes, uint32_t value);
 
 /* The cell type of a stream's state: made old and never moved, since zlib's state keeps the address of the stream. */
-static const struct vm_cell_type compression_type = { "compression-stream", NULL, compression_finalize, VM_CELL_PRETENURE };
+static const struct vm_cell_type compression_type = { "compression-stream", NULL, compression_finalize, VM_CELL_PRETENURE | VM_CELL_LEAF };
 
 /* The natives, put on the prelude's object of natives. */
 static const struct {

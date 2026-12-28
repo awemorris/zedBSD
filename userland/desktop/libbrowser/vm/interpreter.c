@@ -54,6 +54,7 @@
 #include "vm/jit/feedback.h"
 #include "base/stats.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <math.h>
 #include <stdlib.h>
@@ -388,11 +389,17 @@ vm_interpreter_trace_stack(
 		/* The frame's function, whose code gives its size. */
 		frame = &realm->stack[base];
 		function = NULL;
+#if VM_HEAP_NEW
+		/* The slot has the function's place after this visit, whether it moved before or moves now. */
+		vm_heap_visit_value(heap, &frame[FRAME_FUNCTION]);
+#endif
 		is_cell = vm_value_is_cell(frame[FRAME_FUNCTION]);
 		if (is_cell) {
 			cell = vm_value_as_cell(frame[FRAME_FUNCTION]);
+#if !VM_HEAP_NEW
 			if (cell->type == &vm_forwarded_type)
 				cell = ((struct vm_forwarded *)cell)->to;
+#endif
 			if (cell->type == &vm_function_type)
 				function = (struct vm_function *)cell;
 		}
@@ -967,6 +974,10 @@ interpreter_push(
 
 	/* A function's entry: a task asked to end calls nothing more. */
 	realm = run->realm;
+#if VM_HEAP_NEW
+	/* Nothing a collection calls runs a script. */
+	assert(!realm->heap->space.collecting);
+#endif
 	status = vm_termination_poll(realm->heap);
 	if (status != 0)
 		return status;

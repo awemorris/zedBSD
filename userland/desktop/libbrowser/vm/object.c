@@ -77,12 +77,12 @@ static void object_make_stale(struct vm_heap *heap, struct vm_object *old, struc
 
 /* The cell type of plain objects: they hold their shape, prototype, slots and elements. */
 const struct vm_cell_type vm_object_type = {
-	"object", vm_object_trace, NULL, VM_CELL_SIZED
+	"object", vm_object_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT
 };
 
 /* The cell type of arrays: plain objects whose length follows their elements. */
 const struct vm_cell_type vm_array_type = {
-	"array", vm_object_trace, NULL, VM_CELL_SIZED
+	"array", vm_object_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT
 };
 
 /* The cell type of symbols: they hold their description. */
@@ -97,7 +97,7 @@ const struct vm_cell_type vm_accessor_type = {
 
 /* Proxy payloads share ordinary object storage and retain two additional managed edges. */
 static const struct vm_cell_type object_proxy_type = {
-	"proxy", object_proxy_trace, NULL, VM_CELL_SIZED
+	"proxy", object_proxy_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT
 };
 
 static struct object_room object_first_room(uint32_t kind, uint32_t slots, uint32_t elements);

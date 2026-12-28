@@ -58,6 +58,8 @@
  * fills it keeps in each callback comes to an end, too.
  */
 
+#if VM_HEAP_NEW
+
 #include "vm/heap-space.h"
 #include "base/os-time.h"
 
@@ -1018,12 +1020,12 @@ space_finalize(
 {
 	(void)context;
 
-	/* A fixed cell of another type owns nothing outside the heap. */
-	if ((cell->type->flags & VM_CELL_NATIVE) == 0U)
-		return;
-
-	/* The body's class frees what the body owns. */
-	heap_native_finalize(space, (struct vm_native *)(void *)cell);
+	/* The class of a body frees what the body owns, and another type what its cell does. */
+	if ((cell->type->flags & VM_CELL_NATIVE) != 0U) {
+		heap_native_finalize(space, (struct vm_native *)(void *)cell);
+	} else if (cell->type->finalize != NULL) {
+		cell->type->finalize((struct vm_heap *)(void *)space, cell);
+	}
 }
 
 /*
@@ -1319,6 +1321,7 @@ space_collect_counted(
 	int release)
 {
 	uint64_t began;
+	uint64_t took;
 	int error;
 
 	/* The time is that of the collection alone. */
@@ -1330,12 +1333,17 @@ space_collect_counted(
 		space->old_took = space->old_ended - began;
 		space->counts.olds++;
 		space->counts.old_time += space->old_took;
+		if (space->old_took > space->counts.old_most)
+			space->counts.old_most = space->old_took;
 
 		/* A copy may find what it freed. */
 		space->copy_wait = 0;
 	} else {
 		error = heap_copy(space);
-		space->counts.copy_time += wb_os_monotonic_ns() - began;
+		took = wb_os_monotonic_ns() - began;
+		space->counts.copy_time += took;
+		if (took > space->counts.copy_most)
+			space->counts.copy_most = took;
 
 		/* One that did not begin is none, and is not tried again at once. */
 		if (error == 0) {
@@ -1932,3 +1940,5 @@ space_nursery_open(
 	/* All of it may be used without a further look. */
 	space->head.nursery_end = space->nursery_limit;
 }
+
+#endif

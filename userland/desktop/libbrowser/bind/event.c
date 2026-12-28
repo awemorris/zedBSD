@@ -2361,7 +2361,7 @@ event_trace(
 
 	/* A pointer event's kind, when a constructor named one. */
 	if (event->pointer_kind != NULL)
-		vm_heap_mark(visitor->heap, &event->pointer_kind->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, event->pointer_kind);
 }
 
 /* Marks the types and callbacks of a target's listeners. */

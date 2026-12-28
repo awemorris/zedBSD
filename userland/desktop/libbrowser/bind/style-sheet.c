@@ -293,11 +293,11 @@ sheet_trace(
 		vm_visit_fixed(visitor, &child->cell);
 	}
 	if (sheet->href != NULL)
-		vm_heap_mark(visitor->heap, &sheet->href->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, sheet->href);
 	if (sheet->media_text != NULL)
-		vm_heap_mark(visitor->heap, &sheet->media_text->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, sheet->media_text);
 	if (sheet->media_attribute != NULL)
-		vm_heap_mark(visitor->heap, &sheet->media_attribute->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, sheet->media_attribute);
 
 	/* Public wrapper identity belongs to this actual source even after DOM retires it. */
 	if (sheet->wrapper != NULL)

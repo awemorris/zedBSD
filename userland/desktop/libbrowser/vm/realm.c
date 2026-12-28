@@ -65,6 +65,8 @@ static const char *const realm_symbol_names[VM_SYMBOLS] = {
     "Symbol.asyncDispose"};
 
 static int realm_create(struct vm_heap *heap, int managed, struct vm_realm **realm);
+static struct vm_realm *realm_record_make(struct vm_heap *heap);
+static void realm_record_free(struct vm_realm *realm);
 static void realm_release(struct vm_realm *realm);
 static int realm_fill(struct vm_realm *realm);
 static void realm_trace(struct vm_heap *heap, void *context);
@@ -142,7 +144,7 @@ vm_realm_destroy(
 	/* No collection visits it any more, before its C resources and record are freed. */
 	vm_root_remove(realm->heap, realm_visit, realm);
 	realm_release(realm);
-	free(realm);
+	realm_record_free(realm);
 
 	/* Succeeded: only the heap's remaining object references survive. */
 	return;
@@ -938,7 +940,7 @@ realm_create(
 	if (managed) {
 		made = vm_heap_alloc(heap, &realm_type, sizeof(*made));
 	} else {
-		made = calloc(1, sizeof(*made));
+		made = realm_record_make(heap);
 	}
 
 	/* No state has been published if the realm record could not be made. */
@@ -980,7 +982,7 @@ realm_create(
 	}
 	if (error != 0) {
 		if (!managed)
-			free(made);
+			realm_record_free(made);
 		return ENOMEM;
 	}
 	made->stack = memory;
@@ -992,7 +994,7 @@ realm_create(
 		error = vm_root_add(heap, realm_visit, made, 0U);
 		if (error != 0) {
 			realm_release(made);
-			free(made);
+			realm_record_free(made);
 			return error;
 		}
 	}
@@ -1035,6 +1037,50 @@ realm_create(
 	return 0;
 }
 
+/* Makes the record of an explicitly owned realm, all zero, or reports NULL without memory. */
+static struct vm_realm *
+realm_record_make(
+	struct vm_heap *heap)
+{
+#if VM_HEAP_NEW
+	struct vm_realm *made;
+
+	/* Objects have its address in a slot, where the collector takes everything for a cell: so it is one, that its owner ends all the same. */
+	made = vm_heap_alloc(heap, &realm_type, sizeof(*made));
+	if (made == NULL)
+		return NULL;
+
+	/* Succeeded: the heap does not go before it is ended. */
+	heap->realms_owned++;
+	return made;
+#else
+	/* The collector passes over an address that is no cell's. */
+	(void)heap;
+	return calloc(1, sizeof(struct vm_realm));
+#endif
+}
+
+/* Frees the record of an explicitly owned realm, which has nothing left. */
+static void
+realm_record_free(
+	struct vm_realm *realm)
+{
+#if VM_HEAP_NEW
+	struct vm_heap *heap;
+
+	/* A heap that is gone has none. */
+	heap = realm->heap;
+	assert(heap != NULL && heap->realms_owned != 0U);
+	heap->realms_owned--;
+
+	/* What still has its address may be visited once more, and finds nothing in it, not even the heap; a collection takes the cell. */
+	memset((unsigned char *)realm + sizeof(realm->cell), 0, sizeof(*realm) - sizeof(realm->cell));
+#else
+	/* Nobody reads what still has its address. */
+	free(realm);
+#endif
+}
+
 /* Marks a managed realm and the cells retained by its host. */
 static void
 realm_cell_trace(
@@ -1045,6 +1091,11 @@ realm_cell_trace(
 
 	/* Uses the same root walk for explicit and GC ownership. */
 	realm = (struct vm_realm *)cell;
+#if VM_HEAP_NEW
+	/* An explicitly owned one that was ended has nothing, and one that is being made has no heap yet. */
+	if (realm->heap == NULL)
+		return;
+#endif
 	realm_trace(visitor->heap, realm);
 
 	/* Host records are malloc objects whose cells need this owner's trace. */
@@ -1065,6 +1116,11 @@ realm_cell_finalize(
 
 	/* Host cleanup may use the C realm record, so it runs before stack cleanup; the heap stops tracing the realm whole. */
 	realm = (struct vm_realm *)cell;
+#if VM_HEAP_NEW
+	/* Its owner released what an explicitly owned one had. */
+	if (realm->heap == NULL)
+		return;
+#endif
 	vm_heap_scan_always_remove(heap, cell);
 	if (realm->host_release != NULL)
 		realm->host_release(realm->host);
@@ -1103,6 +1159,10 @@ realm_visit(
 {
 	/* The same walk as for a realm that is a cell. */
 	realm_trace(visitor->heap, context);
+#if VM_HEAP_NEW
+	/* Its owner keeps it, whether a cell refers to it or not. */
+	vm_visit_fixed(visitor, context);
+#endif
 }
 
 /* Puts right an object's named properties that have a stale object's value. */

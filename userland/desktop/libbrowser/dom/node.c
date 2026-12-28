@@ -2005,13 +2005,13 @@ element_trace(
 
 	/* Marks the names and the template contents. */
 	element = (struct dom_element *)cell;
-	vm_heap_mark(visitor->heap, &element->local_name->cell);
+	VM_HEAP_TRACE_FIELD(visitor->heap, element->local_name);
 	if (element->prefix != NULL)
-		vm_heap_mark(visitor->heap, &element->prefix->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->prefix);
 
 	/* Arbitrary script namespace URIs remain alive with their element graph. */
 	if (element->namespace_uri != NULL)
-		vm_heap_mark(visitor->heap, &element->namespace_uri->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->namespace_uri);
 
 	/* Template and frame ownership remain independent of namespace identity. */
 	if (element->content != NULL)
@@ -2023,21 +2023,21 @@ element_trace(
 
 	/* Pending source identity is independent of the published child context. */
 	if (element->child_source != NULL)
-		vm_heap_mark(visitor->heap, &element->child_source->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->child_source);
 	if (element->child_attribute != NULL)
-		vm_heap_mark(visitor->heap, &element->child_attribute->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->child_attribute);
 	if (element->object_data != NULL)
-		vm_heap_mark(visitor->heap, &element->object_data->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->object_data);
 	if (element->child_navigation != NULL)
-		vm_heap_mark(visitor->heap, &element->child_navigation->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->child_navigation);
 	if (element->frame_listeners != NULL)
-		vm_heap_mark(visitor->heap, element->frame_listeners);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->frame_listeners);
 	if (element->frame_listeners_origin != NULL)
-		vm_heap_mark(visitor->heap, &element->frame_listeners_origin->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->frame_listeners_origin);
 
 	/* The exact inline source remains live with its Element, independently of the rounded attribute. */
 	if (element->inline_style_source != NULL)
-		vm_heap_mark(visitor->heap, &element->inline_style_source->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->inline_style_source);
 	if (element->inline_style_cache != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->inline_style_cache);
 
@@ -2055,11 +2055,11 @@ element_trace(
 
 	/* A frame element keeps the target name of its browsing context. */
 	if (element->frame_name != NULL)
-		vm_heap_mark(visitor->heap, &element->frame_name->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->frame_name);
 
 	/* An output keeps the default value a script's setting of its value saved. */
 	if (element->output_default != NULL)
-		vm_heap_mark(visitor->heap, &element->output_default->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->output_default);
 
 	/* A frame element keeps the window proxy its scripts were given. */
 	if (element->frame_proxy != NULL)
@@ -2078,7 +2078,7 @@ element_trace(
 	/* A form's past names keep their names and elements. */
 	if (element->past_names != NULL) {
 		for (index = 0; index < element->past_names->count; index++) {
-			vm_heap_mark(visitor->heap, &element->past_names->entries[index].name->cell);
+			VM_HEAP_TRACE_FIELD(visitor->heap, element->past_names->entries[index].name);
 			vm_visit_fixed(visitor, &element->past_names->entries[index].element->node.cell);
 		}
 	}
@@ -2105,12 +2105,12 @@ element_trace(
 
 	/* Marks each attribute's strings. */
 	for (index = 0; index < element->attribute_count; index++) {
-		vm_heap_mark(visitor->heap, &element->attributes[index].name->cell);
-		vm_heap_mark(visitor->heap, &element->attributes[index].value->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->attributes[index].name);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->attributes[index].value);
 		if (element->attributes[index].prefix != NULL)
-			vm_heap_mark(visitor->heap, &element->attributes[index].prefix->cell);
+			VM_HEAP_TRACE_FIELD(visitor->heap, element->attributes[index].prefix);
 		if (element->attributes[index].namespace_uri != NULL)
-			vm_heap_mark(visitor->heap, &element->attributes[index].namespace_uri->cell);
+			VM_HEAP_TRACE_FIELD(visitor->heap, element->attributes[index].namespace_uri);
 
 		/* An Attr a script has seen lives as long as the element does. */
 		if (element->attributes[index].attr != NULL)
@@ -2136,13 +2136,13 @@ attr_trace(
 
 	/* The strings of the Attr's own record. */
 	if (attr->self.name != NULL)
-		vm_heap_mark(visitor->heap, &attr->self.name->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, attr->self.name);
 	if (attr->self.value != NULL)
-		vm_heap_mark(visitor->heap, &attr->self.value->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, attr->self.value);
 	if (attr->self.prefix != NULL)
-		vm_heap_mark(visitor->heap, &attr->self.prefix->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, attr->self.prefix);
 	if (attr->self.namespace_uri != NULL)
-		vm_heap_mark(visitor->heap, &attr->self.namespace_uri->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, attr->self.namespace_uri);
 }
 
 /* Frees the attribute array of a dead element. */
@@ -2187,7 +2187,7 @@ character_data_trace(
 	node_trace(visitor, cell);
 	data = (struct dom_character_data *)cell;
 	if (data->target != NULL)
-		vm_heap_mark(visitor->heap, &data->target->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, data->target);
 
 	/* Succeeded: the target has no independent permanent root. */
 	return;

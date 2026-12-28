@@ -7,11 +7,10 @@
 
 /*
  * The inside of the heap of vm/cell.h: where its cells are, what its
- * collector keeps, and the functions its files give one another.  Only the
- * files of that heap (vm/heap-*.c) include it.
- *
- * The engine does not use this heap yet; its files are compiled and tested by
- * themselves (vm/cell.h).
+ * collector keeps, and the functions its files give one another.  The files of
+ * that heap (vm/heap-*.c) include it, and vm/internal.h, for the heap begins the
+ * engine's own structure; a program that has the older heap does not
+ * (VM_HEAP_NEW, vm/vm.h).
  *
  * The heap has four kinds of places.  The young region is one range of
  * addresses: the nursery, where cells are made, and two halves for the ones a
@@ -150,6 +149,18 @@ struct heap_config {
  * may_release reports whether the next place where the engine looks
  * (heap_due_look) may free fixed cells, as far as the functions that run now
  * tell; without it the heap does not count on that.
+ *
+ * weak and weak_end are for cells that hold others weakly in a way of the
+ * user's own.  They come from a collection of the old cells alone, in which the
+ * program stands still from its beginning to its end.  weak comes when all
+ * that was marked has been visited: it visits what is held for something that
+ * is reached (heap_is_marked), and reports whether any of that was not
+ * reached before; as long as it says so, what it marked is visited and it is
+ * asked again.  weak_end comes once, after the last of them and before any cell
+ * is finalized or freed: it drops what was not reached and visits the slots of
+ * the rest, which marks nothing and gives them the objects in use.  Neither
+ * makes a cell or runs a script.  A copy comes to neither: what may move is
+ * visited in it as if it were held.
  */
 struct heap_hooks {
 	void *context;
@@ -157,6 +168,8 @@ struct heap_hooks {
 	void (*due)(void *context, int raise);
 	int (*pressure)(void *context);
 	int (*may_release)(void *context);
+	int (*weak)(struct vm_visitor *visitor, void *context);
+	void (*weak_end)(struct vm_visitor *visitor, void *context);
 };
 
 /*
@@ -282,9 +295,11 @@ struct heap_counts {
 	uint64_t cells_refused;
 	/* The chunks a copy asked the system for after the last spare one: any at all says that too few were reckoned for it, which is an error of the heap. */
 	uint64_t spare_late;
-	/* How long all of either took, in nanoseconds. */
+	/* How long all of either took, and the longest of each since the user last set that to 0, in nanoseconds. */
 	uint64_t copy_time;
 	uint64_t old_time;
+	uint64_t copy_most;
+	uint64_t old_most;
 	uint64_t copied_bytes;
 	uint64_t promoted_bytes;
 	uint64_t freed_fixed;
@@ -294,6 +309,9 @@ struct heap_counts {
 	size_t held_bytes;
 	size_t held_most;
 	size_t finalized;
+	/* How often a collection asked the hook weak, together, and the most nanoseconds that one of them took for all that is held weakly. */
+	uint64_t weak_asked;
+	uint64_t weak_most;
 	/* What the checks of modes.verify found, and those for which there was no memory. */
 	size_t faults;
 	size_t unchecked;
@@ -377,6 +395,9 @@ struct heap_space {
 	struct heap_list remembered_before;
 	/* A cell could not be listed: the next copy visits every cell that is not young. */
 	int remember_all;
+
+	/* The visitor of the walk that runs, for a function that is given the heap alone; NULL while none does. */
+	struct vm_visitor *visitor;
 
 	/* The tables with ephemerons this collection has reached. */
 	struct vm_cell *weak_tables;
@@ -568,7 +589,9 @@ int heap_copy_drain(struct vm_visitor *visitor);
  * last other cell was visited (heap_weak_marked), and when it keeps fixed
  * cells that nothing reaches it asks again after those: the tables stay linked
  * until heap_weak_settle, which decides by the marks and comes before any cell
- * is freed.
+ * is freed.  Whenever nothing is left to visit after that, the user is asked
+ * for what it holds weakly in its own way (hooks.weak), and then the tables
+ * again if that was anything.
  *
  * heap_mark_value gives a slot that has a stale object the one in use, and
  * remembers the visitor's owner when that is not young and the other is.
@@ -585,8 +608,8 @@ void heap_mark_drain(struct vm_visitor *visitor);
  * (heap_weak_reached), and asks for the ephemerons of all of them after the
  * last other cell was visited: a copy by heap_weak_copied, which also puts a
  * table that is not young and refers to a young cell in the remember set
- * again, and a marking by heap_weak_marked, once or twice, and then by
- * heap_weak_settle.
+ * again, and a marking by heap_weak_marked, again each time the user or the
+ * fixed cells that are kept led to more, and then by heap_weak_settle.
  *
  * The tables that were reached are linked from weak_tables, which is empty
  * whenever no collection runs: heap_weak_copied leaves it so, and so does
