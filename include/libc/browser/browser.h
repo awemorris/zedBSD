@@ -1439,6 +1439,21 @@ int browser_view_key(struct browser_view *view, const char *key, const char *cod
 int browser_view_focus(struct browser_view *view, int focused);
 
 /*
+ * What the keys type now into the view's text input, as the program's input
+ * method tells it: the characters themselves, kana that an input method
+ * converts, or another language's composing (BROWSER_TEXT_MODE_*; a value
+ * not known is the first).  In kana input the caret of what takes text is a
+ * block over the next character.  The page's scripts do not hear of it.
+ * Reports 0, or an errno value as the calls above do.  The view's options and
+ * BROWSER_API_VERSION are unchanged (a call added).
+ */
+#define BROWSER_TEXT_MODE_DIRECT	0U
+#define BROWSER_TEXT_MODE_KANA		1U
+#define BROWSER_TEXT_MODE_COMPOSE	2U
+
+int browser_view_text_mode(struct browser_view *view, unsigned mode);
+
+/*
  * Gives up the press under way of the mouse, or of Space, without a click:
  * the page hears no mouseup and no keyup, a capture and a drag in the page
  * (a slider, a list box, a selection) end, and no button is held.  For a

@@ -369,6 +369,10 @@ struct page_cache_counts {
  * the last to move the focus.  focus_generation counts the
  * changes of the three, and painted_focus is its value when the display
  * list was made, so a change paints the page again without a new layout.
+ * text_mode is what the keys type into the view's text input, as the view
+ * was told (PAGE_TEXT_MODE_KANA or another value): in kana input the caret
+ * of what takes text is a block over the next character (form_caret_block).
+ * No script sees it.
  *
  * The geometry scripts ask for (geometry.c): query_css is the
  * style engine their selectors are matched with (made when first needed,
@@ -1363,6 +1367,7 @@ struct page {
 	/* The editing host a press with shift is moving the focus to, while it moves (NULL otherwise; only compared with, never followed). */
 	const struct dom_node *press_extending;
 	int window_focused;
+	unsigned text_mode;
 	int focus_quiet;
 	int focus_enter;
 	/* Whether the last press left the focus in a document of the origin it was on (0: a listener took it to another's). */
@@ -2016,6 +2021,11 @@ int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_any(struct page *page);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);
+
+/* What the keys type in kana input (BROWSER_TEXT_MODE_KANA), and telling the page of it. */
+#define PAGE_TEXT_MODE_KANA	1U
+void page_text_mode(struct page *page, unsigned mode);
+struct dom_element *form_caret_block(struct page *page);
 /* Before the styles are looked at: the states of the focus follow what left the page or moved in it since they were given. */
 void page_focus_settle(struct page *page);
 void page_focus_node_removed(struct page *page, struct dom_node *node);
@@ -2120,6 +2130,7 @@ int page_selecting_drag(struct page *page, const struct page_pointer *pointer);
 int page_selecting_release(struct page *page, const struct page_pointer *pointer);
 void page_selecting_forget(struct page *page);
 void page_compose_marks(struct page *page, struct layout_tree *tree, const struct dom_document *document);
+void page_caret_block(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 void page_selection_changed(void *context);
 

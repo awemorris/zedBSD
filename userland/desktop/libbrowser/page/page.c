@@ -9908,7 +9908,7 @@ page_paint_work(
 	return 0;
 }
 
-/* Gives the tree the states of the page the painting reads: the focused element while the view has the focus, the slider pressed and what is composed. */
+/* Gives the tree the states of the page the painting reads: the focused element while the view has the focus, the slider pressed, what is composed and a kana input's caret. */
 static void
 page_paint_states(
 	struct page *page)
@@ -9921,8 +9921,9 @@ page_paint_states(
 	/* The slider pressed. */
 	page->layout.range_pressed = page->range_pressed;
 
-	/* What an input method composes in an editing host. */
+	/* What an input method composes in an editing host, and the caret of a kana input. */
 	page_compose_marks(page, &page->layout, page->document);
+	page_caret_block(page, &page->layout, page->document);
 }
 
 /*

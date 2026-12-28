@@ -174,6 +174,12 @@ libkeiland's field and text area draw it (rounded by 1.5 px), from
 - The compositor's own fields, from the mode kept for its drawing: a title
   bar's field in the ink, the character in the ink's opposite; App Home's
   search, one full-width block after the text typed.
+- Browser: a page's text field, text area and editing host.  The block is of
+  the caret's colour (`caret-color`, none when it does not show), the
+  character in black or white, whichever contrasts more, and the line of a
+  field scrolls to show it whole.  A vertical line keeps the bar.  The program
+  tells its view with `browser_view_text_mode`, and no page script hears of
+  it.
 - Terminal: the block cursor turns blue and covers the next character, two
   cells where only blanks follow (one at the right edge).  It stays the
   ordinary cursor while text is composed, something is selected or the search

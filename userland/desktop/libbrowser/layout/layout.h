@@ -988,13 +988,15 @@ struct layout_rect {
 /*
  * What the painting lays on a part of a text node's glyphs: a ground over
  * that part of one of its lines, and the glyphs drawn on it again in another
- * colour (the text an input method composes in an editing host).
+ * colour (the text an input method composes in an editing host, or the
+ * character a kana input's caret covers there, which caret says).
  */
 struct layout_mark {
 	const struct dom_node *node;
 	struct layout_rect rect;
 	uint32_t ground;
 	uint32_t ink;
+	int caret;
 };
 
 /* The marks a tree keeps: more would need a line narrower than any field's. */
@@ -1440,6 +1442,14 @@ struct layout_tree {
 	size_t mark_count;
 	int composition_marked;
 	uint32_t composition_ink;
+	/*
+	 * The caret of a kana input, set with focused: the text control whose
+	 * caret is a block over the next character (NULL: none), and whether the
+	 * editing host's caret stands at its line's end, where it is a block one
+	 * character wide (a block over a character there is a mark).
+	 */
+	const struct dom_element *caret_block_control;
+	int caret_block_end;
 };
 
 /*

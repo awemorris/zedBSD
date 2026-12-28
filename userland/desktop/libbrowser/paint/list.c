@@ -611,6 +611,10 @@ static void list_preedit_underline(struct list_walk *walk, const struct layout_u
 static void list_compose_ground(struct list_walk *walk, const struct layout_units_line *line, const struct dom_control *control, const struct layout_shown *shown, layout_unit text_x, layout_unit baseline, layout_unit pitch, uint32_t color);
 static void list_compose_part(struct list_walk *walk, const struct layout_units_line *line, size_t start, size_t end, layout_unit text_x, layout_unit baseline, const struct list_area *band, uint32_t ground, uint32_t ink);
 static void list_compose_caret(struct dom_control *control, uint32_t color);
+static int list_caret_blocks(const struct list_walk *walk, const struct layout_box *box, const struct dom_element *element);
+static void list_caret_cell(struct list_walk *walk, const struct layout_units_line *line, const struct text_font *font, size_t unit, layout_unit caret, layout_unit *left, layout_unit *right);
+static void list_caret_block(struct list_walk *walk, const struct layout_box *box, const struct layout_units_line *line, const struct text_font *font, layout_unit text_x, layout_unit baseline, layout_unit left, layout_unit right, const struct list_area *clip);
+static double list_linear_channel(uint32_t channel);
 static void list_style_font(struct list_walk *walk, const struct css_style *style, struct text_font *font);
 static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, size_t start, size_t end, layout_unit x, layout_unit baseline, int turned);
 static void list_units_line(struct list_walk *walk, const struct layout_units_line *line, uint32_t color, layout_unit x, layout_unit baseline);
@@ -6617,8 +6621,10 @@ list_fragment_marks(
 		area.width = right - area.x;
 		area.height = mark->rect.height;
 
-		/* The ground, and the glyphs over it unless the fragment's do not show yet. */
+		/* The ground, and the glyphs over it unless the fragment's do not show yet; a kana input's caret drawn so needs no line. */
 		list_rect(walk, area.x, area.y, area.width, area.height, list_faded_color(mark->ground, opacity));
+		if (mark->caret)
+			walk->list->caret_blocked = 1;
 		if (hidden)
 			continue;
 		list_clip_rect(walk, &area);
@@ -8957,8 +8963,12 @@ list_control_text(
 	layout_unit caret_x;
 	uint32_t color;
 	int editable;
+	layout_unit cell_left;
+	layout_unit cell_right;
+	layout_unit reach;
 	int composing;
 	int grounded;
+	int blocked;
 	int hinted;
 	int empty;
 	int rtl;
@@ -9102,10 +9112,31 @@ list_control_text(
 	if (empty)
 		caret_lead = layout_control_lead(box->style, rtl, content.width, indent, 0, 0);
 
+	/* A kana input's caret covers the next character, or a character's width at the line's end and in an empty field. */
+	blocked = list_caret_blocks(walk, box, element);
+	cell_left = 0;
+	cell_right = 0;
+	if (blocked && empty) {
+		cell_left = caret_lead - lead;
+		if (rtl)
+			cell_left -= layout_from_px(font.size);
+		cell_right = cell_left + layout_from_px(font.size);
+	} else if (blocked) {
+		list_caret_cell(walk, &ordered, &font, layout_shown_unit(&shown, control->caret), caret, &cell_left, &cell_right);
+		blocked = cell_right - cell_left >= LAYOUT_UNIT;
+	}
+
 	/* A line that starts at the left of its box keeps a pixel past it for the caret; an aligned or right-to-left one ends at the box. */
 	room = 0;
 	if (!rtl && lead == indent)
 		room = LAYOUT_UNIT;
+
+	/* A left-to-right line keeps the whole of a block in sight. */
+	if (blocked && !rtl) {
+		reach = lead + cell_right - (caret_lead + caret);
+		if (reach > room)
+			room = reach;
+	}
 
 	/* A negative indent is never scrolled into view: a line that runs from the right takes its scroll's range without it. */
 	bound = lead;
@@ -9143,6 +9174,8 @@ list_control_text(
 		list_compose_ground(walk, &ordered, control, &shown, left, top + ascent, 0, color);
 	else if (composing)
 		list_preedit_underline(walk, &ordered, control, &shown, left, top + ascent, color);
+	if (blocked)
+		list_caret_block(walk, box, &ordered, &font, left, top + ascent, cell_left, cell_right, &clip);
 	list_unclip(walk);
 	layout_units_line_end(&ordered);
 	layout_shown_release(&shown);
@@ -9365,12 +9398,15 @@ list_textarea(
 	layout_unit place;
 	layout_unit edge;
 	layout_unit pitch;
+	layout_unit cell_left;
+	layout_unit cell_right;
 	size_t caret;
 	size_t directed;
 	size_t paragraph;
 	uint32_t color;
 	int composing;
 	int grounded;
+	int blocked;
 	int hinted;
 	int found;
 	int rtl;
@@ -9449,6 +9485,11 @@ list_textarea(
 	/* What an input method composes shows on its grounds, unless the text's color does not show. */
 	grounded = composing && (color >> 24) != 0U;
 
+	/* A kana input's caret covers the next character on its line. */
+	blocked = list_caret_blocks(walk, box, element);
+	cell_left = 0;
+	cell_right = 0;
+
 	/* Each line, and the caret on the line it is in. */
 	control->scroll_x = shift_x;
 	caret_x = content->x - shift_x;
@@ -9500,6 +9541,16 @@ list_textarea(
 				caret_x = content->x - shift_x + lead;
 			}
 
+			/* A block is a character's width there, and at a line's end; else it covers the next character of the line. */
+			if (blocked && hinted) {
+				cell_left = caret_x - left;
+				if (rtl)
+					cell_left -= layout_from_px(font->size);
+				cell_right = cell_left + layout_from_px(font->size);
+			} else if (blocked) {
+				list_caret_cell(walk, &ordered, font, caret, place, &cell_left, &cell_right);
+			}
+
 			/* At the right of a placed line, the caret is kept a pixel inside the box, so that it shows. */
 			edge = content->x + content->width - LAYOUT_UNIT;
 			if ((rtl || lead > 0) && (lines.wrap || ordered.width <= content->width) && caret_x > edge)
@@ -9517,6 +9568,8 @@ list_textarea(
 			list_compose_ground(walk, &ordered, control, &shown, left, y + row_ascent, pitch, color);
 		else if (composing)
 			list_preedit_underline(walk, &ordered, control, &shown, left, y + row_ascent, color);
+		if (on && blocked && cell_right - cell_left >= LAYOUT_UNIT)
+			list_caret_block(walk, box, &ordered, font, left, y + row_ascent, cell_left, cell_right, content);
 		layout_units_line_end(&ordered);
 
 		/* The next line below it. */
@@ -10029,6 +10082,182 @@ list_compose_caret(
 	/* The ink of the ground it stands on. */
 	if ((control->caret_color >> 24) != 0U)
 		control->caret_color = colors->ink;
+}
+
+/*
+ * Tells whether a control's caret is a kana input's block: the tree says so,
+ * its line is horizontal and the caret's color shows.
+ */
+static int
+list_caret_blocks(
+	const struct list_walk *walk,
+	const struct layout_box *box,
+	const struct dom_element *element)
+{
+	const struct layout_tree *tree;
+	uint32_t color;
+
+	/* The tree the walk paints says what takes a block. */
+	tree = walk->source != NULL ? walk->source : walk->tree;
+	if (tree->caret_block_control != element)
+		return 0;
+
+	/* A vertical line keeps the usual caret. */
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+
+	/* A caret whose color does not show is drawn by nothing, a block included. */
+	color = css_caret_color(box->style);
+	return (color >> 24) != 0U;
+}
+
+/*
+ * Finds what a block caret covers on a control's line, from the line's left:
+ * the first cluster from the caret's unit that shows with a width (no wider
+ * than a character for a tab), else a character's width past the caret, to
+ * the left of it on a right-to-left line.
+ */
+static void
+list_caret_cell(
+	struct list_walk *walk,
+	const struct layout_units_line *line,
+	const struct text_font *font,
+	size_t unit,
+	layout_unit caret,
+	layout_unit *left,
+	layout_unit *right)
+{
+	layout_unit from;
+	layout_unit to;
+	layout_unit em;
+	size_t next;
+	size_t index;
+	int shown;
+	int error;
+
+	/* A character's width. */
+	em = layout_from_px(font->size);
+
+	/* Each cluster from the caret on, by what its runs show of it. */
+	while (unit < line->end && walk->error == 0) {
+		next = text_cluster_end(line->units, line->end, unit);
+		shown = 0;
+		for (index = 0; index < line->count; index++) {
+			error = layout_units_run_span(line, index, unit, next, &from, &to);
+			if (error != 0) {
+				walk->error = error;
+				return;
+			}
+			if (to <= from)
+				continue;
+			if (!shown || from < *left)
+				*left = from;
+			if (!shown || to > *right)
+				*right = to;
+			shown = 1;
+		}
+
+		/* The first that shows is what the caret covers. */
+		if (shown && *right - *left >= LAYOUT_UNIT) {
+			if (line->units[unit] == 0x09U && *right - *left > em)
+				*right = *left + em;
+			return;
+		}
+		unit = next;
+	}
+
+	/* The line ends at the caret. */
+	*left = caret;
+	if (line->rtl)
+		*left = caret - em;
+	*right = *left + em;
+}
+
+/*
+ * Draws a kana input's caret on a control's line: a block of the caret's color
+ * as tall as the glyphs of the control's font, and the line's text again in
+ * the ink that suits it, cut to the block.  A block that would not show within
+ * the clip is left out, so that the line's caret is drawn.
+ */
+static void
+list_caret_block(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct layout_units_line *line,
+	const struct text_font *font,
+	layout_unit text_x,
+	layout_unit baseline,
+	layout_unit left,
+	layout_unit right,
+	const struct list_area *clip)
+{
+	struct text_metrics metrics;
+	struct list_area area;
+	layout_unit seen_left;
+	layout_unit seen_right;
+	uint32_t ground;
+	int error;
+
+	/* The height the caret's line has. */
+	error = text_font_metrics(walk->text, font, &metrics);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+	area.x = text_x + left;
+	area.width = right - left;
+	area.y = baseline - (layout_unit)metrics.ascent * LAYOUT_UNIT;
+	area.height = (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT;
+
+	/* One that would show less than a pixel of its width is not drawn. */
+	seen_left = area.x > clip->x ? area.x : clip->x;
+	seen_right = area.x + area.width;
+	if (seen_right > clip->x + clip->width)
+		seen_right = clip->x + clip->width;
+	if (seen_right - seen_left < LAYOUT_UNIT)
+		return;
+
+	/* The block, and the text over it. */
+	ground = css_caret_color(box->style);
+	list_rect(walk, area.x, area.y, area.width, area.height, ground);
+	list_clip_rect(walk, &area);
+	list_units_line(walk, line, paint_contrast_ink(ground), text_x, baseline);
+	list_unclip(walk);
+	walk->list->caret_blocked = 1;
+}
+
+/* Gives the ink a character reads in on a ground of a color (0xAARRGGBB): black or white, whichever contrasts more. */
+uint32_t
+paint_contrast_ink(
+	uint32_t ground)
+{
+	double luminance;
+	double lifted;
+
+	/* The ground's relative luminance (sRGB's primaries). */
+	luminance = 0.2126 * list_linear_channel((ground >> 16) & 0xffU) +
+	    0.7152 * list_linear_channel((ground >> 8) & 0xffU) +
+	    0.0722 * list_linear_channel(ground & 0xffU);
+
+	/* Black contrasts more where (L + 0.05) / 0.05 is over 1.05 / (L + 0.05). */
+	lifted = luminance + 0.05;
+	if (lifted * lifted > 0.05 * 1.05)
+		return 0xff000000U;
+	return 0xffffffffU;
+}
+
+/* Gives an sRGB channel's (0 to 255) linear light, 0 to 1. */
+static double
+list_linear_channel(
+	uint32_t channel)
+{
+	double value;
+
+	/* sRGB's transfer function. */
+	value = (double)channel / 255.0;
+	if (value <= 0.04045)
+		return value / 12.92;
+	return pow((value + 0.055) / 1.055, 2.4);
 }
 
 /* Picks the font a style draws text with (as the layout picks it). */

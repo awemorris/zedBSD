@@ -173,7 +173,8 @@ struct shell_state;
  * shown_serial is the view's last snapshot the window's text input
  * followed, text_session the view's text input's session when the window's
  * text input was last asked for (browser_view_text_session), and
- * text_secret says the field asked for then was a password's.
+ * text_secret says the field asked for then was a password's.  text_mode is
+ * what the keys type into the window's text input, as the view was told last.
  *
  * label is the name the row of tabs shows for the page, and marks the
  * marks of its navigation the counters wrote (stats.c).  close_asked says
@@ -198,6 +199,7 @@ struct shell_tab {
 	uint64_t shown_serial;
 	uint64_t text_session;
 	int text_secret;
+	unsigned text_mode;
 	char label[SHELL_TABS_LABEL_MAX];
 	struct shell_marks marks;
 	int close_asked;
@@ -427,6 +429,7 @@ static void shell_drag_image(struct shell_state *state, const struct browser_ima
 static void shell_key(struct shell_state *state, const struct shell_event *event);
 static int shell_text(struct shell_state *state, const struct shell_event *event);
 static void shell_text_input(struct shell_state *state);
+static void shell_text_mode(struct shell_state *state);
 static int shell_shortcut(struct shell_state *state, const struct shell_event *event);
 static void shell_titlebar_input(struct shell_state *state, const struct shell_titlebar_event *event);
 static void shell_menu_input(struct shell_state *state, uint32_t item);
@@ -2293,6 +2296,9 @@ shell_window_after(
 			shell_follow_history(state);
 		}
 	}
+
+	/* What the keys type into the text input, which the view shows at its caret (read once the text input is on or off). */
+	shell_text_mode(state);
 }
 
 /* Takes a closed window down: the offer of codes moves to another, the drawing thread stops, the window and its view go, and the list forgets it. */
@@ -3538,6 +3544,31 @@ shell_text_input(
 
 	/* The text input is on. */
 	kl_window_text_input(state->window.kui, 1);
+}
+
+/*
+ * Tells the front tab's view what the keys type into the window's text input,
+ * when that is not what it was told last (a tab come to the front is told
+ * then).
+ */
+static void
+shell_text_mode(
+	struct shell_state *state)
+{
+	struct shell_tab *tab;
+	unsigned mode;
+	int error;
+
+	/* What libkeiland heard from the compositor (direct while the text input is off). */
+	tab = state->tab;
+	mode = kl_window_text_mode(state->window.kui);
+	if (mode == tab->text_mode)
+		return;
+
+	/* Told again the next round if the view could not take it. */
+	error = browser_view_text_mode(tab->view, mode);
+	if (error == 0)
+		tab->text_mode = mode;
 }
 
 /*
