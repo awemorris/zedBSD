@@ -48,13 +48,13 @@ struct refusal {
 
 /*
  * The fragment shaders the compiler refuses, for which the browser draws the
- * group on the CPU: the loops of the blur, the blend and the mirrored edges,
- * and the pass of a <filter>'s program, which is larger than the compiler
- * takes.
+ * group on the CPU: the loops of the blur, the blend, the mirrored edges, and
+ * a <filter> program's blur and transfer passes.
  */
 static const struct refusal refusals[] = {
 	{"paint_blur_frag", TEST_V3D_42 | TEST_V3D_71},
-	{"paint_filter_frag", TEST_V3D_42 | TEST_V3D_71},
+	{"paint_filter_blur_frag", TEST_V3D_42 | TEST_V3D_71},
+	{"paint_filter_transfer_frag", TEST_V3D_42 | TEST_V3D_71},
 	{"paint_blend_frag", TEST_V3D_42 | TEST_V3D_71},
 	{"paint_mirror_frag", TEST_V3D_42}
 };

@@ -51,6 +51,18 @@
 /* Where the transfer tables' values start in a block (after three vectors a channel), in floats. */
 #define LAYER_TABLE_AT		48
 
+/* The shader of each part of a program's passes, by LAYER_FILTER_*. */
+static const struct {
+	const uint32_t *words;
+	size_t size;
+} layer_filter_shaders[LAYER_FILTER_PARTS] = {
+	{paint_filter_frag, sizeof(paint_filter_frag)},
+	{paint_filter_combine_frag, sizeof(paint_filter_combine_frag)},
+	{paint_filter_transfer_frag, sizeof(paint_filter_transfer_frag)},
+	{paint_filter_blur_frag, sizeof(paint_filter_blur_frag)},
+	{paint_filter_move_frag, sizeof(paint_filter_move_frag)}
+};
+
 static VkResult layer_objects(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
 static VkResult layer_pass(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
 static VkResult layer_sets(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
@@ -81,6 +93,7 @@ static int build_blur(struct layer_build *build, size_t source, uint32_t width, 
 static int build_shadow(struct layer_build *build, const struct css_filter *filter, size_t source, uint32_t width, uint32_t height, int last, size_t *result);
 struct layer_program;
 static int program_ready(const struct paint_gpu_layers *layers, const struct svg_filter_program *program);
+static int layer_filter_part(int mode);
 static int build_program(struct layer_build *build, const struct svg_filter_program *program, size_t source, uint32_t width, uint32_t height, size_t *result);
 static int program_temp(struct layer_program *run, uint32_t width, uint32_t height, size_t *index);
 static void program_release(struct layer_program *run, int step);
@@ -905,6 +918,7 @@ layer_pipelines(
 	VkShaderModule mix;
 	VkShaderModule filter;
 	VkResult error;
+	int part;
 
 	/* The layout: a picture in set 0, the uniform block in set 1, the picture under a blend in set 2, the push constants for both stages. */
 	set_layouts[0] = layers->set_layout;
@@ -962,12 +976,14 @@ layer_pipelines(
 		}
 	}
 
-	/* The <filter> programs' pass, without which a group with one is drawn apart: the pictures stay. */
-	if (error == VK_SUCCESS && paint_gpu_module(gpu, paint_filter_frag, sizeof(paint_filter_frag), &filter) == VK_SUCCESS) {
-		if (layer_pipeline(gpu, layers, vertex, filter, 0, &layers->filter) == VK_SUCCESS)
+	/* The <filter> programs' passes, without which a group with one is drawn apart: the pictures stay. */
+	for (part = 0; error == VK_SUCCESS && part < LAYER_FILTER_PARTS; part++) {
+		if (paint_gpu_module(gpu, layer_filter_shaders[part].words, layer_filter_shaders[part].size, &filter) != VK_SUCCESS)
+			continue;
+		if (layer_pipeline(gpu, layers, vertex, filter, 0, &layers->filter[part]) == VK_SUCCESS)
 			wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
 		else
-			layers->filter = VK_NULL_HANDLE;
+			layers->filter[part] = VK_NULL_HANDLE;
 		vkDestroyShaderModule(gpu->device, filter, NULL);
 	}
 
@@ -1131,6 +1147,8 @@ layer_objects_free(
 	struct paint_gpu *gpu,
 	struct paint_gpu_layers *layers)
 {
+	int part;
+
 	/* The buffers and their memory (the uniform block's set goes with its pool). */
 	if (layers->vertex_buffer != VK_NULL_HANDLE)
 		vkDestroyBuffer(gpu->device, layers->vertex_buffer, NULL);
@@ -1159,8 +1177,11 @@ layer_objects_free(
 		vkDestroyPipeline(gpu->device, layers->plus, NULL);
 	if (layers->mirror != VK_NULL_HANDLE)
 		vkDestroyPipeline(gpu->device, layers->mirror, NULL);
-	if (layers->filter != VK_NULL_HANDLE)
-		vkDestroyPipeline(gpu->device, layers->filter, NULL);
+	for (part = 0; part < LAYER_FILTER_PARTS; part++) {
+		if (layers->filter[part] != VK_NULL_HANDLE)
+			vkDestroyPipeline(gpu->device, layers->filter[part], NULL);
+		layers->filter[part] = VK_NULL_HANDLE;
+	}
 	if (layers->blur != VK_NULL_HANDLE)
 		vkDestroyPipeline(gpu->device, layers->blur, NULL);
 	if (layers->composite != VK_NULL_HANDLE)
@@ -1182,7 +1203,6 @@ layer_objects_free(
 	layers->mix = VK_NULL_HANDLE;
 	layers->plus = VK_NULL_HANDLE;
 	layers->mirror = VK_NULL_HANDLE;
-	layers->filter = VK_NULL_HANDLE;
 	layers->blur = VK_NULL_HANDLE;
 	layers->composite = VK_NULL_HANDLE;
 	layers->layout = VK_NULL_HANDLE;
@@ -2052,9 +2072,14 @@ program_ready(
 	int count;
 	int channel;
 	int index;
+	int part;
 
-	if (layers->filter == VK_NULL_HANDLE || program->refused || program->step_count > LAYER_PROGRAM_STEPS_MAX)
+	if (program->refused || program->step_count > LAYER_PROGRAM_STEPS_MAX)
 		return 0;
+	for (part = 0; part < LAYER_FILTER_PARTS; part++) {
+		if (layers->filter[part] == VK_NULL_HANDLE)
+			return 0;
+	}
 
 	/* Each step. */
 	steps = svg_filter_program_steps(program);
@@ -2267,6 +2292,29 @@ program_whole(
 	const int box[4])
 {
 	return box[0] <= 0 && box[1] <= 0 && box[2] >= (int)run->width && box[3] >= (int)run->height;
+}
+
+/* The part (LAYER_FILTER_*) whose shader draws a program's mode. */
+static int
+layer_filter_part(
+	int mode)
+{
+	switch (mode) {
+	case LAYER_STEP_COMBINE:
+		return LAYER_FILTER_COMBINE;
+	case LAYER_STEP_TRANSFER:
+		return LAYER_FILTER_TRANSFER;
+	case LAYER_STEP_BLUR:
+		return LAYER_FILTER_BLUR;
+	case LAYER_STEP_OFFSET:
+	case LAYER_STEP_UNDER:
+		return LAYER_FILTER_MOVE;
+	default:
+		break;
+	}
+
+	/* A flood, a matrix, a shade, a copy and the coverage alone. */
+	return LAYER_FILTER_POINT;
 }
 
 /* Starts a program's pass of the pictures' size: its mode, the pictures it reads and draws, its space and the box it keeps. */
@@ -3276,6 +3324,7 @@ layer_record_stage(
 	struct paint_gpu_layers *layers;
 	float push[LAYER_PUSH_FLOATS];
 	size_t index;
+	int part;
 
 	/* The target is cleared and drawn over its picture's size. */
 	layers = gpu->layers;
@@ -3312,7 +3361,8 @@ layer_record_stage(
 			push[index] = stage->params[index];
 		push[10] = 1.0f / (float)source->width;
 		push[11] = 1.0f / (float)source->height;
-		layer_draw(gpu, commands, layers->filter, stage->source, wb_vector_at(&layers->table, stage->shade), stage->block, stage->quad, push);
+		part = layer_filter_part((int)stage->params[2]);
+		layer_draw(gpu, commands, layers->filter[part], stage->source, wb_vector_at(&layers->table, stage->shade), stage->block, stage->quad, push);
 	} else if (stage->kind == LAYER_STAGE_BOX) {
 		/* The region's size and the image's, the taps and the first one's offset, and the axis. */
 		source = wb_vector_at(&layers->table, stage->source);

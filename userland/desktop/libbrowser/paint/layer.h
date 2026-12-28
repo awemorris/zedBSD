@@ -129,7 +129,7 @@ struct paint_gpu_command {
  * put as it is at a place and size of another (to reduce, enlarge or pad it),
  * one axis of a blur, a shadow laid under the picture, one box of the blur of a
  * backdrop (its edges mirrored), and one pass of a <filter>'s program
- * (shaders/filter.frag, which reads two pictures).
+ * (shaders/filter.glsl, which reads two pictures).
  */
 #define LAYER_STAGE_COLOR	0
 #define LAYER_STAGE_COPY	1
@@ -138,9 +138,17 @@ struct paint_gpu_command {
 #define LAYER_STAGE_BOX		4
 #define LAYER_STAGE_STEP	5
 
-/* The push constants of a program's pass (the frame's words that shaders/filter.frag reads), and the most steps of a program drawn by the device. */
+/* The push constants of a program's pass (the frame's words that shaders/filter.glsl reads), and the most steps of a program drawn by the device. */
 #define LAYER_STEP_PARAMS	24U
 #define LAYER_PROGRAM_STEPS_MAX	32
+
+/* The parts a program's passes are drawn by, a shader and a pipeline each (filter.glsl's FILTER_PART). */
+#define LAYER_FILTER_POINT	0
+#define LAYER_FILTER_COMBINE	1
+#define LAYER_FILTER_TRANSFER	2
+#define LAYER_FILTER_BLUR	3
+#define LAYER_FILTER_MOVE	4
+#define LAYER_FILTER_PARTS	5
 
 /*
  * One pass of the filters: draws a quad over the part rect (x0, y0, x1, y1, in
@@ -350,8 +358,8 @@ struct paint_gpu_layers {
 	VkPipeline mix;
 	/* One box of a backdrop's blur, mirroring the pixels at the edges of the region (none when it could not be made). */
 	VkPipeline mirror;
-	/* One pass of a <filter>'s program (none when it could not be made). */
-	VkPipeline filter;
+	/* The passes of a <filter>'s program, a part each (none of a part that could not be made). */
+	VkPipeline filter[LAYER_FILTER_PARTS];
 	/* The pictures can be copied into (a backdrop's pixels are). */
 	int transfer;
 
