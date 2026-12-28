@@ -2348,6 +2348,9 @@ struct page_svg_paint {
 #define PAGE_SVG_NAMES_OUTSIDE	1	/* an id that no element of the svg answers to first */
 #define PAGE_SVG_NAMES_PICTURE	2	/* an <image>'s picture, or an element of another document */
 uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint, int *kept, int *has_text, int *names);
+/* A digest of what a <mask> draws and names, styled as under the box's element (owner; paint its style). */
+uint64_t page_svg_definition_digest(const struct dom_element *definition, const struct dom_element *owner, const struct page_svg_paint *paint,
+    int *has_text, int *names);
 uint64_t page_svg_markup_digest(const struct dom_element *svg);
 int page_svg_has_references(const struct dom_element *svg);
 int page_svg_clip_shape(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);

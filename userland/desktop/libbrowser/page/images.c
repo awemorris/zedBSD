@@ -465,7 +465,7 @@ static int images_svg_base_draw(struct page *page, struct page_image *image, con
 static const struct img_bitmap *images_svg_cover(struct page *page, const struct layout_box *box, const struct img_bitmap *base, int width, int height);
 static int images_names_element(const struct dom_document *document, const struct vm_string *url);
 static const struct img_bitmap *images_svg_mask(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style, int mask_layer);
-static void images_svg_mask_refresh(struct page *page, struct page_image *image, const struct dom_element *element);
+static void images_svg_mask_refresh(struct page *page, struct page_image *image, const struct dom_element *element, const struct dom_element *owner, const struct css_style *style);
 static const struct img_bitmap *images_svg_mask_draw(struct page *page, struct page_image *image, const struct layout_box *box, int width, int height);
 static const struct dom_element *images_svg_mask_names(const struct page_image *image, struct dom_document *document, const struct css_style *style);
 static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode, const struct bind_origin *requester, uint64_t governed);
@@ -5036,29 +5036,34 @@ images_svg_mask(
 	image->svg_css = css;
 	image->epoch = page->images_epoch;
 
-	/* Its drawings are made again when what it draws may have changed since. */
-	images_svg_mask_refresh(page, image, element);
-
 	/* Succeeded: the record's bitmap. */
 	return &image->bitmap;
 }
 
 /*
- * Makes the drawings of a <mask> record stale when what they draw may have changed since: an element an id names went in
- * or out or changed (the reference generation), or the engine's style of an SVG element (its svg epoch) did.
+ * Makes the drawings of a <mask> record stale when what they draw changed since.  An element an id names going in or out
+ * or changing (the reference generation), or the engine's style of an SVG element (its svg epoch), has the mask looked
+ * at again; its digest (styled for the box of owner and style), or a picture that came, tells whether it changed.
  */
 static void
 images_svg_mask_refresh(
 	struct page *page,
 	struct page_image *image,
-	const struct dom_element *element)
+	const struct dom_element *element,
+	const struct dom_element *owner,
+	const struct css_style *style)
 {
 	const struct dom_document *document;
+	struct page_svg_paint paint;
 	uint64_t epoch;
 	uint64_t serial;
+	uint64_t digest;
 	uint32_t generation;
 	size_t index;
 	int fonts;
+	int has_text;
+	int names;
+	int pictures;
 
 	/* A frame's document is counted with the page's (both only grow), as an svg's picture is. */
 	document = element->node.document;
@@ -5079,10 +5084,21 @@ images_svg_mask_refresh(
 	if (generation == image->reference_generation && epoch == image->style_epoch && !fonts)
 		return;
 
-	/* Each drawing is made again where one is asked for. */
+	/* Looked at: what the mask draws and names now. */
 	image->reference_generation = generation;
 	image->style_epoch = epoch;
 	image->style_fonts = serial;
+	images_svg_paint(page, element, &page->text, image->svg_css, style, &paint);
+	digest = page_svg_definition_digest(element, owner, &paint, &has_text, &names);
+	pictures = (names & PAGE_SVG_NAMES_PICTURE) != 0 && image->pictures_generation != page->svg_pictures_generation;
+	image->pictures_generation = page->svg_pictures_generation;
+
+	/* The same drawing: they stand (without an engine nothing tells, and they are made again). */
+	if (digest != 0 && digest == image->style_digest && !pictures)
+		return;
+	image->style_digest = digest;
+
+	/* Each drawing is made again where one is asked for. */
 	for (index = 0; index < image->variant_count; index++)
 		image->variants[index]->stale = 1;
 }
@@ -5156,8 +5172,8 @@ images_svg_mask_draw(
 	if (zoom <= 0.0f)
 		zoom = 1.0f;
 
-	/* One drawn before, of the same place and size: again when the document changed since. */
-	images_svg_mask_refresh(page, image, element);
+	/* One drawn before, of the same place and size: again when what it draws changed since. */
+	images_svg_mask_refresh(page, image, element, named, owner->style);
 	place = NULL;
 	for (index = 0; index < image->variant_count; index++) {
 		variant = image->variants[index];

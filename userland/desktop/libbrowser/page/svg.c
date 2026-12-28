@@ -8604,6 +8604,68 @@ page_svg_style_digest(
 }
 
 /*
+ * Works out a digest of what a definition a box draws (a <mask>) draws: its
+ * markup, the computed styles of it and of its content, and what they name by
+ * id, folded as page_svg_style_digest folds what a picture names.  owner is
+ * the box's element and paint holds its style and engine, as the drawing has
+ * them (page_svg_mask).  0 when there is no engine.  has_text and names are
+ * set as page_svg_style_digest sets them.
+ */
+uint64_t
+page_svg_definition_digest(
+	const struct dom_element *definition,
+	const struct dom_element *owner,
+	const struct page_svg_paint *paint,
+	int *has_text,
+	int *names)
+{
+	struct svg_run run;
+	struct css_style *scratch;
+	struct css_style *copy;
+	const struct css_style *block;
+	const struct css_style *kept;
+	uint64_t hash;
+
+	*has_text = 0;
+	*names = 0;
+	if (paint == NULL || paint->css == NULL || paint->style == NULL || owner == NULL)
+		return 0;
+
+	/* The traversal context: only the definition's own markup is folded before its names are followed. */
+	memset(&run, 0, sizeof(run));
+	run.page = paint->page;
+	run.css = paint->css;
+	run.root_style = paint->style;
+	run.root = owner;
+	run.counted = &definition->node;
+	run.naming = 1;
+	scratch = malloc(2U * sizeof(*scratch));
+	if (scratch == NULL)
+		return 0;
+	run.scratch = scratch;
+
+	/* The markup, then the definition's style and what it names, then its content's. */
+	hash = svg_hash_markup(14695981039346656037ULL, &definition->node, 0);
+	copy = NULL;
+	block = svg_css_of(&run, definition, NULL, &copy, &kept);
+	if (block != NULL)
+		hash = svg_hash_paint(hash, block);
+	svg_digest_names(&run, definition, block, scratch, &hash, 0);
+	(void)svg_digest_walk(&run, definition->node.first_child, kept, scratch, &hash, 0);
+	free(copy);
+	free(scratch);
+
+	/* Text is drawn again when the fonts it may pick from change. */
+	if (run.has_text)
+		hash = svg_hash_bytes(hash, &paint->font_serial, sizeof(paint->font_serial));
+	*has_text = run.has_text;
+	*names = run.names;
+
+	/* Succeeded: a digest that is never 0. */
+	return hash | 1U;
+}
+
+/*
  * Works out a digest of the svg's markup: the names and attributes of the
  * element and of every node below it, and the characters of their text, so a
  * script's change of any of them gives another digest.  Elements nested

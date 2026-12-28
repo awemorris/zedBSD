@@ -128,6 +128,25 @@ apart = '<svg width=80 height=80><rect fill="#0f0" width=80 height=80 /></svg>'
 page('half', (head % 'body>svg{float:left}') + named + apart + named + apart +
      '<div id=w><svg width=0 height=0>%s</svg></div>' % (definitions['fill'][0] % '') + redden, 'half half')
 
+# A box's mask taking its paint from outside it, and from a gradient the box itself holds.
+white = '<linearGradient id=g><stop class=s /></linearGradient>'
+shown = ('<mask id=m maskUnits=userSpaceOnUse x=0 y=0 width=80 height=80>'
+         '<rect width=80 height=80 fill="url(#g)" /></mask>')
+stops = '.s{stop-color:#fff}.o .s{stop-color:#000}'
+box = 'width:80px;height:80px;background:#00f;mask:url(#m)'
+page('mask-gradient-outside', (head % stops) + '<div style="%s"></div><svg width=0 height=0>%s</svg>' % (box, shown) +
+     '<div id=w><svg width=0 height=0>%s</svg></div>' % white + redden, 'color mask-gradient-outside ffffff')
+page('mask-gradient-inside', (head % stops) + '<div id=w style="%s"><svg width=0 height=0>%s%s</svg></div>' % (box, shown, white)
+     + redden, 'color mask-gradient-inside ffffff')
+
+# Two boxes with a mask each: a change of one mask draws that one again.
+each = ''.join('<div style="float:left;width:80px;height:80px;background:#00f;mask:url(#m%d)"></div>' % i for i in (1, 2))
+masks = ''.join('<mask id=m%d maskUnits=userSpaceOnUse x=0 y=0 width=80 height=80>'
+                '<rect id=r%d width=80 height=80 fill=#fff /></mask>' % (i, i) for i in (1, 2))
+page('mask-half', (head % '') + each + '<svg width=0 height=0>%s</svg>' % masks +
+     '<script>setTimeout(function(){document.getElementById("r1").setAttribute("fill","#888")},800)</script>',
+     'half mask-half')
+
 with open(out + '/cases.txt', 'w') as file:
     file.write('\n'.join(cases) + '\n')
 PY
