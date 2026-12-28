@@ -104,11 +104,10 @@
  * guarded is set for a channel of a session's own space (and for the one the
  * start checks it with): its ring and push buffers are read-only to its
  * work and its semaphore is a page of its own.  Else they all lie in one
- * written page.  kept is set once a
- * call or an unmap left the channel's memory within the GPU's or the
- * resource manager's reach: nothing of it is given back and its record
- * stays.  dead is set once a picture did not finish: the channel takes no
- * more.
+ * written page.  kept is set once a call or an unmap left the channel's
+ * memory within the GPU's or the resource manager's reach: nothing of it is
+ * given back and its record stays.  dead is set once a picture did not
+ * finish: the channel takes no more.
  */
 struct nvrtx_nvdec_channel {
 	struct nvrtx_space *space;
