@@ -737,7 +737,7 @@ list_time(
 		out[4] = ' ';
 }
 
-/* Writes a size in bytes, or with -h in the largest unit that keeps it under 1024. */
+/* Writes a size in bytes, or with -h in the largest unit that keeps it under 1024, rounded. */
 static void
 list_size(
 	uint64_t size,
@@ -748,6 +748,8 @@ list_size(
 	static const char units[] = "BKMGTPE";
 	char digits[24];
 	uint64_t scaled;
+	uint64_t number;
+	unsigned fraction;
 	unsigned unit;
 
 	/* The count of bytes. */
@@ -760,12 +762,27 @@ list_size(
 		return;
 	}
 
-	/* Divides by 1024 while it is that large, keeping one decimal. */
+	/* Divides by 1024 while it is that large, keeping the rest of the last step. */
 	scaled = size;
 	for (unit = 1U; unit < 6U && scaled / 1024U >= 1024U; unit++)
 		scaled /= 1024U;
-	list_decimal(scaled / 1024U, digits);
-	(void)snprintf(out, capacity, "%s.%u%c", digits, (unsigned)((scaled % 1024U) * 10U / 1024U), units[unit]);
+	number = scaled / 1024U;
+	fraction = (unsigned)((10U * (scaled % 1024U) + 512U) / 1024U);
+	if (fraction == 10U) {
+		number++;
+		fraction = 0;
+	}
+
+	/* From 100 on without the decimal. */
+	if (number >= 100U) {
+		if (fraction >= 5U)
+			number++;
+		list_decimal(number, digits);
+		(void)snprintf(out, capacity, "%s%c", digits, units[unit]);
+		return;
+	}
+	list_decimal(number, digits);
+	(void)snprintf(out, capacity, "%s.%u%c", digits, fraction, units[unit]);
 }
 
 /* Writes a number of 64 bits in decimal into 24 bytes. */

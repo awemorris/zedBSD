@@ -176,6 +176,7 @@ static int command_read_number(const char *text, unsigned base, unsigned long ma
 static int command_shell(const char *command);
 static void command_help(void);
 static void command_print_paths(const char *before, const char *first, const char *between, const char *second);
+static int command_failure(struct sftp_session *session, int error, const char *what, const char *path, const char *second);
 
 /*
  * Splits a line of arguments into words.
@@ -466,34 +467,11 @@ sftp_remote_failure(
 	const char *what,
 	const char *path)
 {
-	const uint8_t *detail;
-	const char *reason;
-	size_t detail_size;
+	int result;
 
-	/* A connection that ended is the end of the session. */
-	if (error == EPIPE) {
-		fprintf(stderr, "Connection closed\n");
-		return SFTP_LOST;
-	}
-
-	/* The server's general failure comes with its words. */
-	detail = xfer_remote_detail(session->link, error, &detail_size);
-	reason = strerror(error);
-	if (error == EIO)
-		reason = "Failure";
-
-	/* What failed, on which path, and why. */
-	fprintf(stderr, "%s \"", what);
-	xfer_print_name(stderr, (const uint8_t *)path, strlen(path));
-	fprintf(stderr, "\": %s", reason);
-	if (detail_size > 0) {
-		fputs(": ", stderr);
-		xfer_print_name(stderr, detail, detail_size);
-	}
-	fputc('\n', stderr);
-
-	/* The command failed. */
-	return SFTP_FAILED;
+	/* The one path of the request. */
+	result = command_failure(session, error, what, path, NULL);
+	return result;
 }
 
 /*
@@ -704,10 +682,23 @@ command_transfer(
 		fprintf(stderr, "%s: -f is not supported\n", name);
 		return SFTP_FAILED;
 	}
+
+	/* The flags add to those of the command line. */
 	options = session->copy;
-	options.append = session->append || id == COMMAND_REGET || id == COMMAND_REPUT || strchr(seen, 'a') != NULL;
-	options.preserve = session->preserve || strchr(seen, 'p') != NULL || strchr(seen, 'P') != NULL;
-	options.recurse = session->recurse || strchr(seen, 'r') != NULL || strchr(seen, 'R') != NULL;
+	options.append = session->append || id == COMMAND_REGET || id == COMMAND_REPUT;
+	found = strchr(seen, 'a');
+	if (found != NULL)
+		options.append = 1;
+	options.preserve = session->preserve;
+	found = strpbrk(seen, "pP");
+	if (found != NULL)
+		options.preserve = 1;
+	options.recurse = session->recurse;
+	found = strpbrk(seen, "rR");
+	if (found != NULL)
+		options.recurse = 1;
+
+	/* What is shown while it copies. */
 	options.quiet = !session->progress;
 	options.entering = NULL;
 	if (!session->quiet) {
@@ -1013,7 +1004,7 @@ command_cd(
 	if (error == 0)
 		error = xfer_remote_stat(session->link, resolved, 1, &attrs);
 	if (error != 0)
-		return sftp_remote_failure(session, error, "stat remote", path);
+		return command_failure(session, error, "stat remote", NULL, NULL);
 	if ((attrs.flags & SSH_FILEXFER_ATTR_PERMISSIONS) == 0 || !S_ISDIR((mode_t)attrs.permissions)) {
 		sftp_print_quoted("Can't change directory: ", resolved, " is not a directory");
 		return SFTP_FAILED;
@@ -1118,11 +1109,11 @@ command_remote_two(
 	if (id == COMMAND_SYMLINK) {
 		error = xfer_remote_symlink(session->link, from, to);
 		if (error != 0)
-			return sftp_remote_failure(session, error, "remote symlink", to);
+			return command_failure(session, error, "remote symlink", from, to);
 	} else {
 		error = xfer_remote_rename(session->link, from, to);
 		if (error != 0)
-			return sftp_remote_failure(session, error, "remote rename", from);
+			return command_failure(session, error, "remote rename", from, to);
 	}
 
 	/* Succeeded: done on the server. */
@@ -1446,4 +1437,63 @@ command_print_paths(
 		xfer_print_name(stdout, (const uint8_t *)second, strlen(second));
 	}
 	fputc('\n', stdout);
+}
+
+/*
+ * Prints "what "path" to "second": reason" for a failed request, leaving
+ * out the paths that are NULL; returns SFTP_LOST for an ended connection,
+ * else SFTP_FAILED.
+ */
+static int
+command_failure(
+	struct sftp_session *session,
+	int error,
+	const char *what,
+	const char *path,
+	const char *second)
+{
+	const uint8_t *detail;
+	const char *reason;
+	size_t detail_size;
+	int same;
+
+	/* A connection that ended is the end of the session. */
+	if (error == EPIPE) {
+		fprintf(stderr, "Connection closed\n");
+		return SFTP_LOST;
+	}
+
+	/* The server's general failure comes with its words. */
+	detail = xfer_remote_detail(session->link, error, &detail_size);
+	reason = strerror(error);
+	if (error == EIO) {
+		reason = "Failure";
+		if (detail_size == 7U) {
+			same = memcmp(detail, reason, detail_size);
+			if (same == 0)
+				detail_size = 0;
+		}
+	}
+
+	/* What failed, on which paths, and why. */
+	fputs(what, stderr);
+	if (path != NULL) {
+		fputs(" \"", stderr);
+		xfer_print_name(stderr, (const uint8_t *)path, strlen(path));
+		fputc('"', stderr);
+	}
+	if (second != NULL) {
+		fputs(" to \"", stderr);
+		xfer_print_name(stderr, (const uint8_t *)second, strlen(second));
+		fputc('"', stderr);
+	}
+	fprintf(stderr, ": %s", reason);
+	if (detail_size > 0) {
+		fputs(": ", stderr);
+		xfer_print_name(stderr, detail, detail_size);
+	}
+	fputc('\n', stderr);
+
+	/* The command failed. */
+	return SFTP_FAILED;
 }

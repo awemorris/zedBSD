@@ -85,7 +85,7 @@ Download the files that \fIremote\fR matches; \fB\-a\fR and \fBreget\fR continue
 \fBput\fR [\fB\-apPrR\fR] \fIlocal\fR [\fIremote\fR], \fBreput\fR
 Upload the files that \fIlocal\fR matches; \fB\-a\fR and \fBreput\fR continue an upload that stopped.
 .PP
-\fBget \-r\fR and \fBput \-r\fR do not follow symbolic links inside a tree.
+\fBget \-r\fR and \fBput \-r\fR do not follow symbolic links inside a tree; links and special files are named and left out, and do not make the command fail.
 .TP
 \fBmkdir\fR \fIpath\fR, \fBrmdir\fR \fIpath\fR
 Make or remove a remote directory.
