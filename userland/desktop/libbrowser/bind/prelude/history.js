@@ -1654,6 +1654,8 @@
       if (!state.ended) {
         if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'cancel');
         SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, seconds); }, 0);
+      } else if (typeof cssAnimLifecycleHook === 'function') {
+        cssAnimLifecycleHook(element, 'gone');
       }
     }
     // The time an animation has run, in milliseconds: it stands still while the animation is paused.

@@ -1261,6 +1261,7 @@ style_context_compute_once(
 	struct dom_node *walk;
 	struct dom_element *ancestor;
 	struct css_style *inherited;
+	uint32_t doc_generation;
 	int error;
 
 	/* A retired or differently owned element has no resolved declaration. */
@@ -1302,6 +1303,15 @@ style_context_compute_once(
 	if (engine == NULL) {
 		wb_vector_release(&ancestors);
 		return ENOENT;
+	}
+
+	/* Advances transition generation once per distinct document generation for standalone child cascades. */
+	if (window->motions_state != NULL && window->motions_state->motions != NULL) {
+		doc_generation = window->document->generation - window->document->quiet_generation;
+		if (window->motions_state->doc_generation != doc_generation) {
+			window->motions_state->doc_generation = doc_generation;
+			css_motions_generation_advance(window->motions_state->motions);
+		}
 	}
 
 	/* Keeps the previous ancestor's computed inheritance in checked C storage. */

@@ -641,6 +641,10 @@ struct page_child_tree {
 	int restyled;
 	/* The document's svg_reference_generation its inline svg elements were last marked at (page_svg_references_mark). */
 	uint32_t svg_reference_seen;
+	/* The page's frame_sheets_generation and layout_serial when this child tree was laid out, and whether it met any query container. */
+	uint32_t laid_frame_sheets;
+	uint32_t laid_page_serial;
+	int has_containers;
 	int readable;
 	uint64_t stamp;
 	uint64_t used;
@@ -914,6 +918,15 @@ struct page {
 	double motions_now;
 	/* The time of the last frame's update of the animations (page_animation_tick): the clock the transitions and animations run by. */
 	double motion_time;
+	/* The document generation at which the transition generation was last advanced. */
+	uint32_t motions_generation;
+	/*
+	 * Whether the only document changes since the last clean layout were CSS
+	 * animation control operations, and the page_generation() right after the
+	 * latest such control.
+	 */
+	int motions_control_clean;
+	uint32_t motions_control_generation;
 	/*
 	 * The update of the last step the animations that only turn took, while it is measured (turn_measured): what its styles, layout
 	 * and painting took so far in microseconds, and whether the step is alone in it, as far as the document's generation and the
@@ -1857,6 +1870,7 @@ int page_settle(struct page *page, double budget);
 double page_settle_limit(struct page *page, double budget);
 int page_needs_layout(struct page *page);
 int page_needs_layout_boxes(struct page *page);
+int page_needs_layout_for_motions(struct page *page);
 void page_child_tree_settle(struct page *page);
 void page_child_tree_release(struct page *page);
 void page_child_tree_mark_images(struct page *page, struct page_image_marks *marks);
@@ -2231,7 +2245,9 @@ void page_animation_catch_up(void *context);
 double page_animation_time(void *context);
 int page_animation_elapsed(void *context, struct dom_element *element, int index, double *elapsed);
 int page_css_animations(void *context, const struct dom_node *root, struct wb_vector *out);
+int page_css_animation_sync(void *context, struct dom_node *root, uint32_t serial, uint32_t *revision, double *motion_time, struct css_motion_listed *out);
 int page_css_animation_control(void *context, struct dom_document *document, uint32_t serial, int operation, double time, double *elapsed);
+int page_css_transition_endpoints(void *context, struct dom_document *document, uint32_t serial, struct css_style *from, struct css_style *to, const char **property);
 int page_script_animation(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, int state);
 int page_transition_change(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 void page_view_transition_time_of(void *context, double milliseconds, int pseudo, const struct vm_string *name);
@@ -2268,6 +2284,7 @@ void page_child_motions(void *context, struct bind_window *window, struct css_en
 void page_child_rendering(void *context, struct bind_window *window);
 void page_child_animations_sync(struct bind_motions *state, struct css_engine *engine, const struct layout_tree *layout);
 void page_child_animations_hidden(struct bind_motions *state);
+void page_child_motions_clock(struct page *page, struct bind_motions *state);
 int page_child_animation_tick(void *context, struct bind_window *window, int *rest);
 void page_child_animation_catch_up(void *context, struct bind_window *window);
 void page_child_node_removed(void *context, struct bind_window *window, struct dom_node *node);

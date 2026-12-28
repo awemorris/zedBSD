@@ -286,7 +286,6 @@ static int page_family_drawn(const void *family);
 static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void page_change_removed(void *context, struct dom_node *node);
 static struct bind_motions *page_child_motions_make(struct page *page, struct bind_window *window);
-static void page_child_motions_clock(struct page *page, struct bind_motions *state);
 static void page_child_motion_scope(struct bind_motions *state, struct css_engine *engine, const struct layout_tree *layout, int *none, struct page_motion_scope *scope);
 static void page_child_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
 static int page_motion_unseen(struct css_engine *css, const struct dom_element *element, uint32_t pass);
@@ -3321,10 +3320,13 @@ page_layout_run(
 	old_laid_out_fonts = page->laid_out_fonts;
 	old_laid_out_fonts_whole = page->laid_out_fonts_whole;
 
-	/* No layout is the last one again until the gate says so. */
+	/* No layout is the last one again until the gate says so; any control-only fast-path state is superseded. */
 	page->layout_gated = 0;
-	if (page->motions != NULL)
+	page->motions_control_clean = 0;
+	if (page->motions != NULL) {
 		css_motions_layout_begin(page->motions);
+		page->motions_generation = page_generation(page);
+	}
 
 	/*
 	 * The layout: the old one is kept while the new one is made, for the
@@ -7199,6 +7201,12 @@ page_child_motions_make(
 	state->window = window;
 	state->context = page;
 	state->now = page->motion_time;
+
+	/* Seeds the document generation baseline so standalone child cascades advance transition generation on changes. */
+	if (window->document != NULL)
+		state->doc_generation = window->document->generation - window->document->quiet_generation;
+
+	/* Connects the frame's motions table to the page clock and shown-state callback. */
 	css_motions_set_clock(state->motions, page_motion_clock, page);
 	css_motions_set_shown(state->motions, page_child_motion_was_shown, state);
 	window->motions_state = state;
@@ -7207,8 +7215,12 @@ page_child_motions_make(
 	return state;
 }
 
-/* Brings the table of a frame's window to the page's animation time, computing its moving elements' styles again. */
-static void
+/*
+ * Brings the table of a frame's window to the page's animation time.
+ *
+ * Moving elements and animations due to change take their values at the new time.
+ */
+void
 page_child_motions_clock(
 	struct page *page,
 	struct bind_motions *state)
