@@ -886,6 +886,20 @@ system variables, `net.tcpstats`, the offloads and the limits) is in
   (`tcp_timer_pass_request()`), which the worker takes as work before it
   sleeps, so the resend does not wait for the next tick; the cost is one more
   pass over the connections for each batch of input that asks.
+- **IPv6's timers keep the time they are next due.**  A busy worker passes
+  thousands of times a second, and most passes have no IPv6 work.
+  `ipv6_timer_run()` looks at the devices, the interfaces' records and the
+  routes only when `ipv6_due_ms` has come, which is never more than a second
+  ahead (the look at the carrier), and `nd6_timer_run()` walks the neighbor
+  cache only when `nd6_due_ms` has come.  Each may be early, never late, so
+  **whatever sets a time must bring it forward**, under the same lock: an
+  address or a route added, a redirect taken and IPv6 turned on set
+  `ipv6_due_ms` to 0; each change of a neighbor's entry calls
+  `nd6_due_lower_locked()`; and a device created or a carrier changed is told
+  with `ipv6_devices_changed()`.  A record without carrier has no due time,
+  since nothing of it moves on until the carrier is back.
+  `tests/ipv6-timer-host-test.sh` checks the times with a worker that passes
+  every millisecond and with one that sleeps until the deadline.
 - **Round trip.**  Every acknowledgement that retires or newly SACKs an
   entry never resent gives a sample in microseconds (1.3.3), and with
   timestamps an echo gives one where Karn's rule leaves none (1.3.7).  The

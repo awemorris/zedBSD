@@ -334,6 +334,7 @@ int ipv6_ioctl_is_query(unsigned long command);
 int ipv6_ioctl_handles(unsigned long command);
 void ipv6_timer_run(void);
 uint64_t ipv6_timer_next_deadline(void);
+void ipv6_devices_changed(void);
 void ipv6_purge_device(struct net_device *device);
 uint64_t ipv6_now_ms(void);
 int icmp6_send(struct net_device *device, const struct in6_addr *source, const struct in6_addr *destination, unsigned hop_limit, struct packet_buf *packet);
