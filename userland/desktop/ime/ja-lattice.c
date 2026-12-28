@@ -361,6 +361,32 @@ ja_lattice_free(
 }
 
 /*
+ * Zeroes all working memory of a lattice while keeping its open table
+ * reference and cached noun cost, so text from one field does not remain.
+ */
+void
+ja_lattice_clear(
+	struct ja_lattice *lattice)
+{
+	const struct ja_model *model;
+	uint32_t noun_cost;
+	bool noun_cost_found;
+
+	/* Nothing to clear without a lattice. */
+	if (lattice == NULL)
+		return;
+
+	/* Preserves the table reference and cached noun cost while wiping all working fields. */
+	model = lattice->model;
+	noun_cost = lattice->noun_cost;
+	noun_cost_found = lattice->noun_cost_found;
+	memset(lattice, 0, sizeof(*lattice));
+	lattice->model = model;
+	lattice->noun_cost = noun_cost;
+	lattice->noun_cost_found = noun_cost_found;
+}
+
+/*
  * Splits a range of a composition into clauses along the cheapest way
  * through the lattice.
  *

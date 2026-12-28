@@ -247,13 +247,14 @@ ja_segment_split(
 				kana_count++;
 		}
 
-		/* Marks the span everyday when every kana came from everyday words or particles without doubt. */
+		/* Marks the span everyday when at least one everyday kana word and only everyday or particle kana make it up. */
 		seg_unknown = costs[end].unknown - costs[previous].unknown;
 		seg_single = costs[end].single - costs[previous].single;
 		seg_everyday = costs[end].everyday - costs[previous].everyday;
 		seg_particles = costs[end].particles - costs[previous].particles;
 		if (seg_unknown == 0U &&
 		    seg_single == 0U &&
+		    seg_everyday > 0U &&
 		    seg_everyday + seg_particles == kana_count)
 			reversed[count].everyday = true;
 

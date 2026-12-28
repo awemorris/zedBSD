@@ -626,6 +626,7 @@ bool ja_model_follower(const struct ja_model *model, uint32_t index, uint32_t *r
 /* ja-lattice.c: the table stays open while the lattice is used; spans has room for one span per character of the range; limit is 1 to 12 candidates. */
 int ja_lattice_create(struct ja_lattice **lattice, const struct ja_model *model);
 void ja_lattice_free(struct ja_lattice *lattice);
+void ja_lattice_clear(struct ja_lattice *lattice);
 bool ja_lattice_split(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, const struct ja_user *chosen, struct ja_span *spans, size_t *count);
 void ja_lattice_candidates(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, uint32_t right, const struct ja_user *chosen, size_t limit, struct ja_segment *segment);
 void ja_lattice_describe(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, size_t index);

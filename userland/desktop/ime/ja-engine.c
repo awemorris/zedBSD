@@ -318,6 +318,10 @@ ja_core_close(
 		core->touch_thread = NULL;
 	}
 
+	/* Wipes secret-field scratch before freeing the conversion state. */
+	if (!core->learning)
+		ja_convert_clear_scratch(core->convert);
+
 	/* Closes the conversion state before the table it points into, then the dictionaries and segments. */
 	ja_convert_free(core->convert);
 	ja_model_close(&core->model);
@@ -611,6 +615,10 @@ ja_core_clear(
 	core->restored = false;
 	memset(&core->left, 0, sizeof(core->left));
 	ja_romaji_reset(&core->romaji);
+
+	/* Drops conversion scratch in a secret field without adding memset overhead to normal fields. */
+	if (!core->learning)
+		ja_convert_clear_scratch(core->convert);
 }
 
 /*
@@ -646,6 +654,10 @@ ja_core_convert(
 	core->segment_count = engine_split_from(core, text, 0, 0);
 	free(text);
 
+	/* Drops conversion scratch as soon as a secret-field conversion finishes. */
+	if (!core->learning)
+		ja_convert_clear_scratch(core->convert);
+
 	/* Succeeded: the conversion shows its first candidates. */
 	core->focus = 0;
 	core->converting = true;
@@ -666,6 +678,10 @@ ja_core_cancel_conversion(
 	core->segment_count = 0;
 	core->focus = 0;
 	core->caret = core->unit_count;
+
+	/* Drops conversion scratch when leaving conversion inside a secret field. */
+	if (!core->learning)
+		ja_convert_clear_scratch(core->convert);
 }
 
 /*
@@ -881,6 +897,10 @@ ja_core_resize_focus(
 	ja_engine_fill_segment(core, text, core->focus, segment->start, new_end);
 	core->segment_count = engine_split_from(core, text, core->focus + 1U, new_end);
 	free(text);
+
+	/* Drops conversion scratch as soon as a secret-field resize finishes. */
+	if (!core->learning)
+		ja_convert_clear_scratch(core->convert);
 
 	/* They show the characters typed until they are converted again. */
 	for (i = core->focus; i < core->segment_count; i++)
@@ -1120,9 +1140,15 @@ ja_core_set_learning(
 	struct ja_core *core,
 	bool learning)
 {
-	/* Read by each commit; nothing kept may outlive a secret field's start or end. */
+	bool was_learning;
+
+	/* Read by each commit; clears conversion scratch on entering, staying in, or leaving a secret field. */
+	was_learning = core->learning;
 	core->learning = learning;
-	ja_convert_clear_scratch(core->convert);
+	if (!was_learning || !learning)
+		ja_convert_clear_scratch(core->convert);
+
+	/* Drops undo history and context when entering a secret field. */
 	if (!learning) {
 		ja_undo_discard(core);
 		memset(&core->left, 0, sizeof(core->left));
@@ -1386,6 +1412,10 @@ ja_engine_fill_segment(
 		right = 0U;
 
 	engine_fill_segment(core, text, index, start, end, source, right);
+
+	/* Drops conversion scratch after rebuilding a segment inside a secret field. */
+	if (!core->learning)
+		ja_convert_clear_scratch(core->convert);
 }
 
 /*
@@ -1837,6 +1867,10 @@ engine_convert_reading(
 	free(segment);
 	free(text);
 	free(units);
+
+	/* Drops conversion scratch after an on-screen keyboard lookup inside a secret field. */
+	if (!core->learning)
+		ja_convert_clear_scratch(core->convert);
 
 	/* Succeeded: the conversions written. */
 	return count;

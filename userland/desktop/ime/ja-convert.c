@@ -57,6 +57,7 @@ static uint32_t convert_code_lexeme(uint32_t code);
 static uint32_t convert_unit_code(const struct ja_text *text, size_t unit);
 static bool convert_unit_is_mark(const struct ja_text *text, size_t unit);
 static bool convert_range_all_marks(const struct ja_text *text, size_t start, size_t end);
+static bool convert_range_has_mark(const struct ja_text *text, size_t start, size_t end);
 static uint32_t convert_last_code(const char *text, size_t length);
 static bool convert_has_unique_choice(const struct ja_span *dict_spans, size_t o_from, size_t o_to, const struct ja_span *table_spans, size_t n_from, size_t n_to);
 static bool convert_is_kana_copy(const struct ja_text *text, size_t start, size_t end, const char *candidate, size_t length);
@@ -119,8 +120,9 @@ ja_convert_free(
 }
 
 /*
- * Zeroes the conversion state's scratch buffers so text from one field does
- * not remain across a change in learning mode.
+ * Zeroes the conversion state's scratch buffers and its lattice working
+ * memory so text from one field does not remain after conversion or across
+ * a change in learning mode.
  */
 void
 ja_convert_clear_scratch(
@@ -130,7 +132,10 @@ ja_convert_clear_scratch(
 	if (convert == NULL)
 		return;
 
-	/* Clears the sub-range text and working segment buffers. */
+	/* Clears the lattice working memory and all scratch buffers. */
+	ja_lattice_clear(convert->lattice);
+	memset(convert->dict_spans, 0, sizeof(convert->dict_spans));
+	memset(convert->table_spans, 0, sizeof(convert->table_spans));
 	memset(&convert->part, 0, sizeof(convert->part));
 	memset(&convert->work, 0, sizeof(convert->work));
 }
@@ -271,6 +276,7 @@ ja_convert_choose_spans(
 	size_t j;
 	bool range_marks;
 	bool span_marks;
+	bool has_mark;
 	bool unique_choice;
 	bool all_everyday;
 	bool whole_piece;
@@ -346,26 +352,34 @@ ja_convert_choose_spans(
 			}
 		}
 
-		/* Checks whether one dictionary span covers an entire piece between sentence boundaries. */
+		/* Checks whether one dictionary span covers an unbroken piece between sentence boundaries. */
 		whole_piece = false;
 		if (o_to - o_from == 1U) {
-			at_start = false;
-			if (range_start == start) {
-				if (left == NULL || left->surface == NULL)
-					at_start = true;
-			} else {
-				at_start = convert_unit_is_mark(text, range_start - 1U);
-			}
+			has_mark = convert_range_has_mark(text, range_start, range_end);
 
-			at_end = false;
-			if (range_end == text->unit_count) {
-				at_end = true;
-			} else {
-				at_end = convert_unit_is_mark(text, range_end);
-			}
+			/* A range containing a sentence-ending mark is not one unbroken piece. */
+			if (!has_mark) {
+				/* Checks whether the range begins at a sentence boundary. */
+				at_start = false;
+				if (range_start == start) {
+					if (left == NULL || left->surface == NULL)
+						at_start = true;
+				} else {
+					at_start = convert_unit_is_mark(text, range_start - 1U);
+				}
 
-			if (at_start && at_end)
-				whole_piece = true;
+				/* Checks whether the range ends at a sentence boundary. */
+				at_end = false;
+				if (range_end == text->unit_count) {
+					at_end = true;
+				} else {
+					at_end = convert_unit_is_mark(text, range_end);
+				}
+
+				/* Both edges sit at sentence boundaries with no internal mark. */
+				if (at_start && at_end)
+					whole_piece = true;
+			}
 		}
 
 		/* Keeps the dictionary split for everyday ranges and standalone pieces unless a user boundary overrides it. */
@@ -464,7 +478,6 @@ ja_convert_candidates(
 	size_t half_length;
 	size_t candidate_length;
 	size_t first_length;
-	size_t work_end;
 	size_t target_pos;
 	size_t before;
 	size_t i;
@@ -579,22 +592,18 @@ ja_convert_candidates(
 	/* Collects the distinct fallback forms (hiragana, katakana, half-width) whose slots stay reserved. */
 	tail_count = convert_collect_tails(text, segment->start, segment->end, tails, tail_lengths);
 
-	/* Defers trailing hiragana/katakana fallback entries from work until after the user dictionary's remaining entries. */
-	work_end = work->candidate_count;
-	while (work_end > 0U) {
-		candidate = work->candidates[work_end - 1U];
-		candidate_length = strlen(candidate);
-		is_tail = convert_matches_tail(candidate, candidate_length, tails, tail_lengths, tail_count);
-		if (!is_tail)
-			break;
-
-		work_end--;
-	}
-
-	/* Appends the dictionary's remaining candidates while leaving room for missing tail forms. */
-	for (i = 0; i < work_end; i++) {
+	/* Appends the dictionary's non-kana candidates while leaving room for missing tail forms. */
+	for (i = 0; i < work->candidate_count; i++) {
 		candidate = work->candidates[i];
 		candidate_length = strlen(candidate);
+		is_tail = convert_matches_tail(candidate, candidate_length, tails, tail_lengths, tail_count);
+		if (is_tail)
+			continue;
+
+		kana_copy = convert_is_kana_copy(text, segment->start, segment->end, candidate, candidate_length);
+		if (kana_copy)
+			continue;
+
 		convert_append_body(convert->lattice,
 				    text,
 				    segment,
@@ -619,6 +628,39 @@ ja_convert_candidates(
 					    tail_lengths,
 					    tail_count);
 		}
+	}
+
+	/* Places the reading-as-typed (hiragana) fallback ahead of partial-katakana forms when collected. */
+	if (tail_count != 0U) {
+		same = ja_bytes_equal(tails[0], tail_lengths[0], span_bytes, span_length);
+		if (same) {
+			before = segment->candidate_count;
+			added = ja_segment_add_candidate(segment, tails[0], tail_lengths[0]);
+			if (added && segment->candidate_count > before)
+				ja_lattice_describe(convert->lattice, text, segment, before);
+		}
+	}
+
+	/* Appends deferred stem-katakana forms with particles while preserving slots for the final tails. */
+	for (i = 0; i < work->candidate_count; i++) {
+		candidate = work->candidates[i];
+		candidate_length = strlen(candidate);
+		is_tail = convert_matches_tail(candidate, candidate_length, tails, tail_lengths, tail_count);
+		if (is_tail)
+			continue;
+
+		kana_copy = convert_is_kana_copy(text, segment->start, segment->end, candidate, candidate_length);
+		if (!kana_copy)
+			continue;
+
+		convert_append_body(convert->lattice,
+				    text,
+				    segment,
+				    candidate,
+				    candidate_length,
+				    tails,
+				    tail_lengths,
+				    tail_count);
 	}
 
 	/* Appends the hiragana, katakana, and half-width fallback forms in the reserved final slots. */
@@ -724,6 +766,10 @@ ja_convert_add_candidate(
 		}
 
 		ja_lattice_describe(core->convert->lattice, source_text, segment, before);
+
+		/* Drops scratch text immediately in a secret field. */
+		if (!core->learning)
+			ja_convert_clear_scratch(core->convert);
 	}
 
 	/* Succeeded: the segment contains the candidate with up-to-date word metadata. */
@@ -1084,6 +1130,29 @@ convert_range_all_marks(
 
 	/* Every unit in the range is a sentence-ending mark. */
 	return true;
+}
+
+/*
+ * Tells whether any unit in [start, end) is a sentence-ending mark.
+ */
+static bool
+convert_range_has_mark(
+	const struct ja_text *text,
+	size_t start,
+	size_t end)
+{
+	size_t unit;
+	bool is_mark;
+
+	/* Checks each unit in the range for a sentence-ending mark. */
+	for (unit = start; unit < end; unit++) {
+		is_mark = convert_unit_is_mark(text, unit);
+		if (is_mark)
+			return true;
+	}
+
+	/* No unit in the range is a sentence-ending mark. */
+	return false;
 }
 
 /*
