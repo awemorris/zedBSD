@@ -171,13 +171,6 @@ kl_online_accounts_list(
 	if (error != 0)
 		return error;
 
-	/* Changes are told from now on. */
-	keiui_lock_take(&accounts->lock);
-
-	accounts->listed = 1;
-
-	keiui_lock_give(&accounts->lock);
-
 	/* Succeeded: the answer comes later. */
 	return 0;
 }
@@ -655,6 +648,10 @@ enqueue(
 	slot->order = accounts->next_order;
 	accounts->next_order++;
 	slot->queued = keiui_online_now();
+
+	/* From a list on, changes are told. */
+	if (op == ACP_OP_LIST)
+		accounts->listed = 1;
 
 	keiui_lock_give(&accounts->lock);
 

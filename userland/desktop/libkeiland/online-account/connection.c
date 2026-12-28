@@ -509,13 +509,7 @@ link_fill_cancel(
 	struct keiui_online_slot *slot;
 	unsigned char *frame;
 	struct acp_writer writer;
-	size_t length;
 	size_t i;
-
-	/* The room of a frame with no items; without it the cancel is tried again. */
-	frame = malloc(ACP_HEADER_SIZE);
-	if (frame == NULL)
-		return;
 
 	/* The first such request. */
 	keiui_lock_take(&accounts->lock);
@@ -524,20 +518,20 @@ link_fill_cancel(
 		slot = &accounts->slots[i];
 		if (slot->number == 0 || !slot->sent || !slot->cancel_wanted || slot->cancel_sent)
 			continue;
+
+		/* A frame with no items; without memory it is tried again later. */
+		frame = malloc(ACP_HEADER_SIZE);
+		if (frame == NULL)
+			break;
 		acp_begin(&writer, frame, ACP_HEADER_SIZE, ACP_OP_CANCEL, slot->number);
-		length = acp_end(&writer);
-		slot->cancel_sent = 1;
 		accounts->output = frame;
-		accounts->output_length = length;
+		accounts->output_length = acp_end(&writer);
 		accounts->output_offset = 0;
+		slot->cancel_sent = 1;
 		break;
 	}
 
 	keiui_lock_give(&accounts->lock);
-
-	/* Nothing to cancel. */
-	if (accounts->output != frame)
-		free(frame);
 }
 
 /* How long the loop may sleep: until the next try or the next request is due. */

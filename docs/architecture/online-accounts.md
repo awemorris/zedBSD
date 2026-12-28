@@ -5,9 +5,9 @@ service (Microsoft, Google and Apple) so that mail, calendar and storage
 programs can use them, and of the per-user store of named secrets.
 
 State of the tree: the public headers, the protocol module
-(`userland/desktop/accountd/protocol.c`) and the library's calls exist. The
-daemon does not exist yet, and every call answers `ENOTSUP`
-(`kl_online_accounts_take` answers 0: there is never an answer).
+(`userland/desktop/accountd/protocol.c`) and the library's side
+(`userland/desktop/libkeiland/online-account/`) exist. The daemon does not
+exist yet, so on a system without it the calls answer `ENOTSUP`.
 
 ## Scope
 
@@ -107,6 +107,25 @@ The protocol between the library and the daemon is private
 (`userland/desktop/accountd/protocol.h`): frames of a 12-byte header and
 tagged items, at most 64 KiB, with every item checked for its type, limit and
 the set each operation takes. A peer of another version is closed.
+
+## The library's side
+
+Each handle has one thread of the library's own that holds the connection. It
+alone queues answers and calls `notify`, so nothing calls `notify` after
+`kl_online_accounts_close` has joined it. A request checks its arguments
+against the protocol's limits, waits in one of 64 slots and is sent when there
+is a connection; one that waits 5 seconds without a connection ends with
+`KL_ONLINE_FAILED`. A lost connection is told once (`KL_ONLINE_ANSWER_LOST`),
+drops every request waiting on it and is made again after 1, 2, 4, ... up to
+60 seconds; after that a program that had listed gets `CHANGED`. A frame that
+is not a possible answer loses the connection. Each answer is one allocation,
+wiped when it is freed.
+
+The named secrets connect for each call and give up after 5 seconds. Without
+the socket and `/usr/sbin/accountd` both calls answer `ENOTSUP`.
+`KL_ACCOUNTD_SOCKET` (an absolute path of 100 bytes at most, ignored when the
+real and effective users differ) names another socket;
+`tests/accountd-fake.c` serves the protocol on one.
 
 ## Handing out a token
 

@@ -288,6 +288,7 @@ load(
 	size_t i;
 	size_t k;
 	FILE *file;
+	char *rest;
 
 	/* What was there, so that a serial does not change by a reload. */
 	memcpy(kept, accounts, sizeof(accounts));
@@ -315,8 +316,6 @@ load(
 		if (strncmp(line, "services ", 9) == 0) {
 			services_bits = (uint32_t)strtoul(line + 9, NULL, 0);
 		} else if (strncmp(line, "signin ", 7) == 0) {
-			char *rest;
-
 			signin_result = (uint32_t)strtoul(line + 7, &rest, 0);
 			if (*rest == ' ')
 				(void)snprintf(signin_detail, sizeof(signin_detail), "%s", rest + 1);
@@ -519,6 +518,7 @@ take_frame(
 	const unsigned char *body)
 {
 	unsigned char frame[64];
+	struct account *account;
 	struct acp_writer writer;
 	struct acp_reader reader;
 	struct acp_item item;
@@ -610,9 +610,7 @@ take_frame(
 		do_sign_in(client, header->request, id);
 		break;
 	case ACP_OP_SET_USES:
-	case ACP_OP_REMOVE: {
-		struct account *account;
-
+	case ACP_OP_REMOVE:
 		account = find_account(id);
 		if (account == NULL) {
 			send_end(client, header->request, KL_ONLINE_GONE);
@@ -629,7 +627,6 @@ take_frame(
 		send_end(client, header->request, KL_ONLINE_OK);
 		send_changed();
 		break;
-	}
 	case ACP_OP_SECRET_SAVE:
 	case ACP_OP_SECRET_LOAD:
 	case ACP_OP_SECRET_ERASE:

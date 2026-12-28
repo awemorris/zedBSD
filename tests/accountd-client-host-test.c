@@ -154,6 +154,7 @@ begin(
 	(void)alarm(60);
 }
 
+/* The monotonic time in milliseconds. */
 static int64_t
 now_ms(void)
 {
@@ -163,6 +164,7 @@ now_ms(void)
 	return (int64_t)time_now.tv_sec * 1000 + time_now.tv_nsec / 1000000;
 }
 
+/* Sleeps. */
 static void
 pause_ms(
 	int milliseconds)
@@ -232,6 +234,7 @@ start_fake(void)
 	exit(2);
 }
 
+/* Kills the stand-in, if it runs. */
 static void
 stop_fake(void)
 {
@@ -252,6 +255,7 @@ reload(
 	pause_ms(100);
 }
 
+/* Counts a wake, and one that came after close. */
 static void
 notify(
 	void *context)
@@ -264,6 +268,7 @@ notify(
 	(void)pthread_mutex_unlock(&test_lock);
 }
 
+/* Opens a handle that wakes through notify. */
 static struct kl_online_accounts *
 open_handle(void)
 {
