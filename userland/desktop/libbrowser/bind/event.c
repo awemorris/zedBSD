@@ -59,7 +59,7 @@ static int event_dispatch_run(struct bind_window *window, vm_value target, vm_va
 static int event_target_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *event_popover_invoker(const struct bind_event *event, vm_value target);
 static int event_popover_activate(struct dom_element *invoker);
-static int event_image_clicked(struct bind_window *window, struct dom_element *image, double client_x, double client_y);
+static int event_image_clicked(struct dom_element *image, double client_x, double client_y);
 static int event_button_call(struct dom_element *button, vm_value first, vm_value second);
 static int event_add_listener(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_remove_listener(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -613,15 +613,20 @@ event_popover_activate(
  */
 static int
 event_image_clicked(
-	struct bind_window *window,
 	struct dom_element *image,
 	double client_x,
 	double client_y)
 {
+	struct bind_window *window;
 	double origin_x;
 	double origin_y;
 	int placed;
 	int status;
+
+	/* The listeners may have taken its document out of its window. */
+	window = image->node.document->view;
+	if (window == NULL)
+		return 0;
 
 	/* From where its padding box starts, the transforms around it undone. */
 	placed = 0;
@@ -746,7 +751,7 @@ bind_dispatch(
 	unit = bind_unit_begin(window, 0);
 	status = event_dispatch_run(window, target, event_value, canceled);
 	if (status == 0 && invoker != NULL && !*canceled && invoker->tag == DOM_TAG_INPUT && dom_input_type(invoker) == DOM_INPUT_IMAGE)
-		status = event_image_clicked(window, invoker, client_x, client_y);
+		status = event_image_clicked(invoker, client_x, client_y);
 	if (status == 0 && invoker != NULL && !*canceled)
 		status = event_popover_activate(invoker);
 	bind_unit_end(unit);
