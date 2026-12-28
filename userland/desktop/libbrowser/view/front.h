@@ -232,6 +232,7 @@ int view_front_touch_tap(struct browser_view *view, uint32_t contact, float x, f
 int view_front_scroll_gesture(struct browser_view *view, int step, uint32_t gesture, float x, float y, float dx, float dy);
 int view_front_key(struct browser_view *view, const char *key, const char *code, const char *text, int pressed, int repeat, uint32_t modifiers);
 int view_front_focus(struct browser_view *view, int focused);
+int view_front_text_mode(struct browser_view *view, unsigned mode);
 int view_front_focus_field(struct browser_view *view, const char *autocomplete);
 int view_front_compose(struct browser_view *view, const char *preedit, int begin, int end);
 int view_front_commit_text(struct browser_view *view, int checked, uint64_t session, const char *text, uint32_t delete_before, uint32_t delete_after);
