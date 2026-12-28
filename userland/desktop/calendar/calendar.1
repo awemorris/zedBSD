@@ -7,6 +7,8 @@ calendar \- calendar of the desktop
 \fBcalendar\fR shows a calendar in a window of the desktop, with views by month, week and day. Events and memos are created and edited in the window; today is the day of the system. An event that has a time is announced as a notification when it starts, while the program runs. The File menu has Quit Calendar (\fBCtrl+Q\fR) and the View menu has Today, Previous Month, Next Month and Reduce Motion.
 .PP
 The data is kept under \fB~/Documents/Calendar\fR in plain files, one for each thing, so that a folder synchronized with the cloud rarely has two machines write the same file: an event is an iCalendar \fBVEVENT\fR in \fB\fIlist\fB/\fIUID\fB.ics\fR, where the list is \fBWork\fR, \fBPersonal\fR, \fBFamily\fR or \fBStudy\fR; a memo kept on a day is a \fBVJOURNAL\fR in \fBMemos/\fIUID\fB.ics\fR; and \fBmemo.txt\fR is the memo of the application. Times are local times without a zone; a time in UTC from another program is read into the local time.
+.PP
+Files of other names that another program puts in these folders are read too, and a change or a deletion is made in that file. A file that holds more than one event, memo or to\-do, or is too long to be read whole, shows its first event or memo only, which cannot be changed or deleted in the window.
 .SH OPTIONS
 .TP
 \fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR

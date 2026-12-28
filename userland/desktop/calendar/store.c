@@ -14,12 +14,14 @@
  *   memo.txt                                 the application's memo
  *
  * One file for each thing, so that a folder synchronized with the cloud
- * rarely has two machines write the same file; a change writes the file
- * beside it and renames it over it, a deletion removes it.  The files are
- * read when the store opens.  Times are the local time without a zone
- * (iCalendar's floating times); a time in UTC ("Z") from another program
- * is read into the local time.  Only the window's thread touches the
- * store.
+ * rarely has two machines write the same file; a change writes a file
+ * beside it and renames it over it, a deletion removes it.  Another program
+ * may put files of any name there: an item is written back to, and removed
+ * from, the file it was read from, and a file that holds more than the one
+ * item read is left as it is.  The files are read when the store opens.
+ * Times are the local time without a zone (iCalendar's floating times); a
+ * time in UTC ("Z") from another program is read into the local time.  Only
+ * the window's thread touches the store.
  */
 
 #include "calendar.h"
@@ -72,7 +74,7 @@ static unsigned long store_serial;
 static int store_load_folder(const char *folder, int memo, enum cal_list list);
 static int store_load_file(const char *path, int memo, enum cal_list list);
 static int store_parse(char *text, struct cal_item *item);
-static void store_parse_line(char *line, struct cal_item *item, int *inside, int *start_set);
+static void store_parse_line(char *line, struct cal_item *item, int *inside, int *nested, int *start_set);
 static int store_parse_time(const char *name, const char *value, struct cal_date *date, int *minute, int *all_day);
 static int store_write(const struct cal_item *item);
 static size_t store_put(char *text, size_t at, size_t size, const char *line);
@@ -180,10 +182,16 @@ cal_store_save_event(
 {
 	struct cal_item made;
 	struct cal_item *old;
+	struct stat found;
 	char old_path[STORE_PATH_MAX];
+	char new_path[STORE_PATH_MAX];
 	char *text;
+	int moved;
 	int status;
 	int error;
+
+	/* The index asked about, until the event is kept. */
+	*kept = index;
 
 	/* A new event: a UID, then added and written. */
 	if (index < 0) {
@@ -192,6 +200,8 @@ cal_store_save_event(
 		made.text = NULL;
 		store_serial++;
 		(void)snprintf(made.uid, sizeof(made.uid), "%lld-%lu-%ld@keiland", (long long)time(NULL), store_serial, (long)getpid());
+		(void)snprintf(made.file, sizeof(made.file), "%s.ics", made.uid);
+		made.unwritable = 0;
 		error = store_write(&made);
 		if (error != 0)
 			return error;
@@ -208,18 +218,37 @@ cal_store_save_event(
 	old = &store_items[index];
 	store_path(old, old_path, sizeof(old_path));
 
-	/* Its new fields (its UID and memo's words stay). */
+	/* Writing a file that holds more than the event would lose the rest. */
+	if (old->unwritable)
+		return ENOTSUP;
+
+	/* Its new fields (its UID, memo's words and file stay). */
 	text = old->text;
 	made = *item;
 	(void)snprintf(made.uid, sizeof(made.uid), "%s", old->uid);
 	made.memo = old->memo;
 	made.text = text;
+	(void)snprintf(made.file, sizeof(made.file), "%s", old->file);
+	made.unwritable = 0;
+
+	/* A calendar changed: the file keeps its name, unless the other folder has something of that name. */
+	moved = made.list != old->list && !made.memo;
+	if (moved) {
+		store_path(&made, new_path, sizeof(new_path));
+		status = lstat(new_path, &found);
+		if (status == 0) {
+			store_serial++;
+			(void)snprintf(made.file, sizeof(made.file), "%lld-%lu-%ld@keiland.ics", (long long)time(NULL), store_serial, (long)getpid());
+		}
+	}
+
+	/* Written; a failure leaves the old file and the kept item as they were. */
 	error = store_write(&made);
 	if (error != 0)
 		return error;
 
 	/* A calendar changed: the file in the old folder goes (a file already gone does not matter). */
-	if (made.list != old->list && !made.memo) {
+	if (moved) {
 		status = unlink(old_path);
 		if (status != 0)
 			(void)status;
@@ -247,6 +276,10 @@ cal_store_delete(
 	/* An item that is there. */
 	if (index < 0 || (size_t)index >= store_count)
 		return EINVAL;
+
+	/* Removing a file that holds more than the item would lose the rest. */
+	if (store_items[index].unwritable)
+		return ENOTSUP;
 
 	/* Its file. */
 	store_path(&store_items[index], path, sizeof(path));
@@ -283,6 +316,7 @@ cal_store_add_memo(
 	made.all_day = 1;
 	store_serial++;
 	(void)snprintf(made.uid, sizeof(made.uid), "%lld-%lu-%ld-memo@keiland", (long long)time(NULL), store_serial, (long)getpid());
+	(void)snprintf(made.file, sizeof(made.file), "%s.ics", made.uid);
 	length = strcspn(text, "\n");
 	if (length >= sizeof(made.title))
 		length = sizeof(made.title) - 1U;
@@ -429,9 +463,13 @@ store_load_file(
 	enum cal_list list)
 {
 	struct cal_item item;
+	const char *name;
 	size_t length;
+	size_t read_as_text;
 	FILE *file;
 	char *text;
+	int past;
+	int failed;
 	int parsed;
 	int error;
 
@@ -447,13 +485,22 @@ store_load_file(
 
 	/* Up to the most a file keeps. */
 	length = fread(text, 1U, STORE_FILE_MAX - 1U, file);
-	fclose(file);
 	text[length] = '\0';
 
-	/* Its event or memo, of the folder's calendar. */
+	/* Whether anything of the file is not in the text: more bytes, a failed read, or what follows a NUL. */
+	past = fgetc(file);
+	failed = ferror(file);
+	fclose(file);
+	read_as_text = strlen(text);
+
+	/* Its event or memo, of the folder's calendar, and its file's name. */
 	memset(&item, 0, sizeof(item));
 	item.memo = memo;
 	item.list = list;
+	name = strrchr(path, '/') + 1;
+	(void)snprintf(item.file, sizeof(item.file), "%s", name);
+	if (past != EOF || failed != 0 || read_as_text != length)
+		item.unwritable = 1;
 	parsed = store_parse(text, &item);
 	if (!parsed) {
 		free(text);
@@ -482,8 +529,11 @@ store_parse(
 	char *write_at;
 	char *line;
 	char *next;
+	int components;
 	int inside;
+	int nested;
 	int start_set;
+	int same;
 
 	/* Unfolded: a line end followed by a space or a tab joins the lines. */
 	read_at = text;
@@ -510,8 +560,10 @@ store_parse(
 	/* The unfolded text's end. */
 	*write_at = '\0';
 
-	/* Each line of the first VEVENT or VJOURNAL. */
+	/* Each line: the first VEVENT or VJOURNAL is read, and all the things kept in the file are counted. */
+	components = 0;
 	inside = 0;
+	nested = 0;
 	start_set = 0;
 	for (line = text; line != NULL && *line != '\0'; line = next) {
 		next = strchr(line, '\n');
@@ -522,10 +574,24 @@ store_parse(
 
 		/* Without its CR. */
 		line[strcspn(line, "\r")] = '\0';
-		store_parse_line(line, item, &inside, &start_set);
-		if (inside < 0)
-			break;
+
+		/* An event, a memo or a to-do begins (an alarm or a time zone is not one). */
+		same = strcmp(line, "BEGIN:VEVENT");
+		if (same != 0)
+			same = strcmp(line, "BEGIN:VJOURNAL");
+		if (same != 0)
+			same = strcmp(line, "BEGIN:VTODO");
+		if (same == 0)
+			components++;
+
+		/* Its fields, until the first one's end. */
+		if (inside >= 0)
+			store_parse_line(line, item, &inside, &nested, &start_set);
 	}
+
+	/* More than the item read, or an item or a part never closed: the file is not to be written again. */
+	if (components > 1 || inside == 1)
+		item->unwritable = 1;
 
 	/* Only an item with a day. */
 	if (!start_set)
@@ -535,12 +601,16 @@ store_parse(
 	return 1;
 }
 
-/* Reads one line of an item: inside is 1 within its VEVENT or VJOURNAL, -1 after its end. */
+/*
+ * Reads one line of an item: inside is 1 within its VEVENT or VJOURNAL, -1
+ * after its end; nested counts the parts (such as an alarm) open within it.
+ */
 static void
 store_parse_line(
 	char *line,
 	struct cal_item *item,
 	int *inside,
+	int *nested,
 	int *start_set)
 {
 	struct cal_date end;
@@ -552,6 +622,23 @@ store_parse_line(
 	int minute;
 	int same;
 	int error;
+
+	/* A part within the item begins: none of its lines, nor of the parts within it, is the item's. */
+	if (*inside == 1) {
+		same = strncmp(line, "BEGIN:", 6U);
+		if (same == 0) {
+			(*nested)++;
+			return;
+		}
+
+		/* The part's lines, to its end. */
+		if (*nested > 0) {
+			same = strncmp(line, "END:", 4U);
+			if (same == 0)
+				(*nested)--;
+			return;
+		}
+	}
 
 	/* The start and the end of the component. */
 	same = strcmp(line, "BEGIN:VEVENT");
@@ -952,56 +1039,66 @@ store_free_item(
 	item->text = NULL;
 }
 
-/* Makes an item's file's path: its calendar's folder (Memos for a memo) and its UID. */
+/* Makes an item's file's path: its calendar's folder (Memos for a memo) and its file's name. */
 static void
 store_path(
 	const struct cal_item *item,
 	char *path,
 	size_t size)
 {
-	char name[sizeof(item->uid)];
-	size_t index;
-
-	/* The UID with the characters a file's name cannot have made "_". */
-	(void)snprintf(name, sizeof(name), "%s", item->uid);
-	for (index = 0; name[index] != '\0'; index++) {
-		if (name[index] == '/' || name[index] == '\\')
-			name[index] = '_';
-	}
-
 	/* The folder and the name. */
 	if (item->memo)
-		(void)snprintf(path, size, "%s/%s/%s.ics", store_root, STORE_MEMOS, name);
+		(void)snprintf(path, size, "%s/%s/%s", store_root, STORE_MEMOS, item->file);
 	else
-		(void)snprintf(path, size, "%s/%s/%s.ics", store_root, store_lists[item->list], name);
+		(void)snprintf(path, size, "%s/%s/%s", store_root, store_lists[item->list], item->file);
 }
 
-/* Writes a file beside its place and renames it over it. */
+/*
+ * Writes a file beside its place, on the disk before it is renamed over it,
+ * so that a failure leaves the file that was there.  The new file's name is
+ * short, as the name it replaces may be as long as a name may be.
+ */
 static int
 store_write_file(
 	const char *path,
 	const char *text,
 	size_t length)
 {
-	char fresh[STORE_PATH_MAX + 8U];
+	char fresh[STORE_PATH_MAX + 32U];
+	const char *slash;
 	size_t written;
 	FILE *file;
+	int closed;
 	int status;
+	int error;
 
-	/* The new file. */
-	(void)snprintf(fresh, sizeof(fresh), "%s.new", path);
+	/* The new file, in the same folder. */
+	slash = strrchr(path, '/');
+	if (slash == NULL)
+		return EINVAL;
+	(void)snprintf(fresh, sizeof(fresh), "%.*s/.calendar-%ld.new", (int)(slash - path), path, (long)getpid());
 	file = fopen(fresh, "w");
 	if (file == NULL)
 		return errno;
+
+	/* Its bytes, onto the disk. */
 	written = fwrite(text, 1U, length, file);
-	status = fclose(file);
-	if (written != length || status != 0)
+	status = fflush(file);
+	if (status == 0)
+		status = fsync(fileno(file));
+	closed = fclose(file);
+	if (written != length || status != 0 || closed != 0) {
+		(void)unlink(fresh);
 		return EIO;
+	}
 
 	/* In place. */
 	status = rename(fresh, path);
-	if (status != 0)
-		return errno;
+	if (status != 0) {
+		error = errno;
+		(void)unlink(fresh);
+		return error;
+	}
 
 	/* Succeeded: the file is written. */
 	return 0;

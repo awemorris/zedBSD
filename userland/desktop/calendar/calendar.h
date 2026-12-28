@@ -56,6 +56,10 @@ struct cal_date {
  * its UID, its calendar (an event's), its day, whether it lasts the whole
  * day, its start and end (minutes of the day, for one with times), its
  * title, and a memo's words (allocated by the store, NULL for an event).
+ * The store alone sets the last two: the name of its file in its folder
+ * ("" for one not kept yet), and whether that file holds more than the
+ * store can write back (another event or to-do, or bytes not read), in
+ * which case the item is neither written over nor removed.
  */
 struct cal_item {
 	int memo;
@@ -67,6 +71,8 @@ struct cal_item {
 	int end;
 	char title[128];
 	char *text;
+	char file[256];
+	int unwritable;
 };
 
 /* The longest memo, with its NUL. */
