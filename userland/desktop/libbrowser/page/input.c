@@ -1643,20 +1643,36 @@ page_document_origin(
 /*
  * The input method's session of the page: it changes when the focus moves
  * or a script ends what was composed, in the page's document or the
- * focused one.
+ * focused one.  It counts the changes seen since the last call: the
+ * documents' own counts would not do, as the focused document's goes away
+ * with the focus and a sum of the two could be what it was before.  A move
+ * of the focus always grows the count of the page's document, so nothing
+ * that happens between two calls is missed.
  */
 uint32_t
 page_compose_session(
 	struct page *page)
 {
-	struct dom_document *document;
-	uint32_t session;
+	const struct dom_document *document;
+	uint32_t page_count;
+	uint32_t document_count;
 
-	session = page->document->compose_session;
+	/* What the session is made of now (finding the focused document may end a composition, so it comes first). */
 	document = input_focus_document(page);
-	if (document != page->document)
-		session += document->compose_session;
-	return session;
+	page_count = page->document->compose_session;
+	document_count = document->compose_session;
+
+	/* As it was. */
+	if (document == page->compose_document && page_count == page->compose_page_count &&
+	    document_count == page->compose_document_count)
+		return page->compose_changes;
+
+	/* Another one. */
+	page->compose_document = document;
+	page->compose_page_count = page_count;
+	page->compose_document_count = document_count;
+	page->compose_changes++;
+	return page->compose_changes;
 }
 
 /*
