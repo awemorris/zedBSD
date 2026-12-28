@@ -614,8 +614,8 @@ layout_block_beside(
 	if (legend != NULL)
 		legend->out_of_flow = 0;
 
-	/* A box its line clamp cut does not grow to hold the floats in it. */
-	if (error == 0 && own_context && !box->clamped) {
+	/* A box its line clamp cut does not grow to hold the floats in it; a box with columns has the columns' height, floats and all. */
+	if (error == 0 && own_context && !box->clamped && !layout_multicol_wanted(box)) {
 		height = layout_floats_bottom(tree);
 		if (height > box->height)
 			box->height = height;
