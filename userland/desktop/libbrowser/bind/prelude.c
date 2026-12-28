@@ -5243,7 +5243,7 @@ prelude_take_navigation(
 	return 0;
 }
 
-/* setStorageHook(function): the function that fires a storage event at this window; it is called as a task with whether the area is the local one, the key, the old and the new value and the URL of the document that made the change. */
+/* setStorageHook(function): the function that fires a storage event at this window; it is called as a task with whether the area is the local one (null: a message for the broadcast channels of the name the key is, the old value), the key, the old and the new value and the URL of the document that made the change. */
 static int
 prelude_set_storage_hook(
 	struct vm_realm *realm,
