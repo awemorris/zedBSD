@@ -217,7 +217,7 @@ version 5 what the devices hold of the connection.
 | `data_bytes_in` | 1 | Payload bytes taken in order. |
 | `retransmit_segments` | 1 | Segments resent by the retransmission path that the device took. |
 | `retransmit_bytes` | 1 | Their bytes. |
-| `immediate_resends` | 1 | Resends made at once rather than at the timeout: scheduled for the oldest segment (a fast retransmit, a partial acknowledgement, a loss found in a fast recovery, a reopened window) or sent for a hole the SACK blocks or RACK show; counted when scheduled. |
+| `immediate_resends` | 1 | Resends made at once rather than at the timeout: the timer's immediate resends of the oldest segment (a reopened window, a FIN alone found lost, and without SACK a fast retransmit or a partial acknowledgement), counted when scheduled; and with SACK the resends of a recovery's holes, counted when the device takes them. |
 | `send_refused` | 1 | The times the device or the packet pool refused a segment, which then waited in the ring to be sent again. |
 | `send_buffer_sleeps` | 1 | The times a writer found no packet for a segment's copy and slept before it tried again. |
 | `segment_send_failures` | 1 | Segments the stack failed to hand to the device (an acknowledgement or a resend lost on the way out). |

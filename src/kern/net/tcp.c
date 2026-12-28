@@ -5318,8 +5318,9 @@ tcp_tsq_limit_locked(
 }
 
 /*
- * Tells whether TCP Small Queues holds the next new data, or the resend
- * of an entry made unsent again, back, under the socket lock: the devices
+ * Tells whether TCP Small Queues holds the next new data, or a resend
+ * (of an entry made unsent again, or of a hole), back, under the socket
+ * lock: the devices
  * hold more of the connection than its limit, and more than one entry is
  * in flight (with one at most, no acknowledgement may come to send it,
  * so it goes).  Holding it marks the connection throttled in the same
@@ -7644,7 +7645,9 @@ tcp_sack_blocks(
  * block, and returns how many it newly marks, or -1 when the segment
  * carries no SACK option.  A block is read modulo 2^32 and cut to what
  * lies between the acknowledgement and the most ever sent; one whose
- * edges are out of order says nothing.  The caller holds the socket lock.
+ * edges are out of order says nothing.  A short segment held no longer
+ * makes Nagle's algorithm wait, and a resend not held while a later one is
+ * makes its segment a hole again.  The caller holds the socket lock.
  */
 static int
 tcp_sack_take_locked(
@@ -9818,10 +9821,10 @@ tcp_pace_wait_us_locked(
 }
 
 /*
- * Holds the unsent entries back for pacing: the output retry sends them
- * once the wait is over, rounded up to a tick, or sooner when it is due
- * sooner.  net.tcpstats counts the hold.  The caller holds the socket
- * lock.
+ * Holds what waits to be sent (the unsent entries, or the holes of a
+ * recovery) back for pacing: the output retry sends it once the wait is
+ * over, rounded up to a tick, or sooner when it is due sooner.
+ * net.tcpstats counts the hold.  The caller holds the socket lock.
  */
 static void
 tcp_pace_hold_locked(

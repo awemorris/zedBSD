@@ -866,12 +866,12 @@ system variables, `net.tcpstats`, the offloads and the limits) is in
   and the congestion window by the measure the sending is held to, which is
   what was queued after `SND.UNA`, or, while PRR reduces the window (a fast
   recovery with SACK, a cut for ECN marks), what is in the network
-  (`prr_pipe`) and the entries queued but not sent; then no new data is queued
-  while a hole the loss detection marked lost waits for its resend (RFC 6675's
-  NextSeg resends lost segments before new data).  A writer waiting for room
+  (`prr_pipe`) and the entries queued but not sent.  While a recovery with
+  SACK has holes to resend, no new data is queued or sent (RFC 6675's NextSeg
+  resends lost segments before new data; 1.3.4).  A writer waiting for room
   is woken at a low-water mark (half the ring, half the send buffer and a
   quarter of the window free), or, while PRR runs, as soon as one full segment
-  would be taken, which a recovery checks after it has resent the holes.
+  would be taken; it is checked again after a recovery has resent the holes.
 - **One worker, deadlines.**  All timers run in the network worker
   ([`core.c`](../../src/kern/net/core.c)): each pass runs `tcp_timer_run()`,
   polls the devices, takes input, and flushes the delayed acknowledgements;
@@ -921,9 +921,8 @@ system variables, `net.tcpstats`, the offloads and the limits) is in
   Eifel, F-RTO; 1.3.5).  A timeout is checked for being spurious (F-RTO) and
   otherwise rewinds every segment after the oldest (go-back-N) and restarts
   in slow start.  The recovery a timeout starts clears every loss mark, so a
-  segment found lost after it is a go-back-N resend lost again: the oldest
-  is resent at once and the others by the SACK resends, as in a fast
-  recovery (1.3.4).
+  segment found lost after it is a go-back-N resend lost again: the holes,
+  the oldest among them, are resent as in a fast recovery (1.3.4).
 - **Congestion control.**  Reno, CUBIC (RFC 9438, the default) and BBR
   (version 3, 1.3.9), chosen per socket (`TCP_CONGESTION`) or by default
   (`net.tcp.congestion`).  For Reno and CUBIC, slow start grows by at most
@@ -1050,33 +1049,55 @@ the reach of the path.  Each step builds and is checked on its own.
 
 #### 1.3.4 Loss detection
 
-- **Marks.**  `struct tcp_pending` gains `lost`.  NextSeg resends entries
-  marked lost, lowest first (RFC 6675 rule 1 becomes "lost and not yet
-  resent in this recovery"; with RACK off an entry IsLost finds counts as
-  lost too), all but the oldest: the oldest entry is resent by the timer's
-  immediate resend (the fast retransmit, a partial acknowledgement, or the
-  oldest found lost in a recovery by whichever detection, at once and
-  outside the window, as RFC 6675's step (4.3)), and the SACK resends pass
-  it by.  They wait while that resend is due and has not gone, and follow it
-  in the same pass of the timer, so that the lowest hole always goes first:
-  a receiver whose store of segments ahead of the gap is full drops every
-  hole that comes before the lowest, and with the lowest sent last each
-  round trip would fill one hole only.  This holds in the recovery a timeout started as well: a timeout
-  clears the marks, so a mark set after it is a loss of the go-back-N's
-  own resend (RFC 8985 section 6.2 step 5, RFC 6675 section 5.1), and the
-  entries sent again by the go-back-N are the ones in the sent part of the
-  ring (the unsent ones go in order by themselves).  An acknowledgement
-  that stops in the middle of an entry the go-back-N had made unsent
-  counts the entry as sent, and what is left of it goes at once from
-  `SND.UNA`, as the timer's resend, rather than waiting for the timeout.  So
-  does what is left of an entry resent in the recovery: one cut to a smaller
-  segment size, whose later piece is lost, is never SACKed whole, and nothing
-  sent after it need show the loss.  With RACK on a partial acknowledgement resends the new oldest only
-  when it is marked lost.  SetPipe counts a lost entry as out of the
-  network.  Each send also takes the connection's next send number
-  (`tx_order`), which breaks RACK's ties between equal send times: a resend
-  sent after a later segment in the same microsecond is not taken for one
-  sent before it.
+- **Marks.**  `struct tcp_pending` gains `lost`.  A hole is an entry with data
+  marked lost that the peer has not SACKed and that was not resent again in
+  this recovery.  With SACK, NextSeg resends the holes, lowest first (RFC 6675
+  rule 1; with RACK off an entry IsLost finds is marked lost too), the oldest
+  like any other: it goes whatever the window allows (RFC 6675's step (4.3)),
+  from `SND.UNA`, and starts the retransmission timeout afresh once the device
+  has taken it.  So the lowest hole always goes first: a receiver whose store
+  of segments ahead of the gap is full drops every hole that comes before the
+  lowest, and with the lowest sent last each round trip would fill one hole
+  only.  The others go while what is in the network (SetPipe, which counts a
+  lost entry as out of it) leaves room in the congestion window, with no count
+  for each acknowledgement, and one goes when nothing is in the network.  The
+  marks are set by RACK; with RACK off by IsLost, a partial acknowledgement
+  and the third duplicate acknowledgement; for a resend found lost (a later
+  one is SACKed and it is not); and for what is left of an entry acknowledged
+  in part (below).  With RACK on the new oldest after a partial
+  acknowledgement goes once RACK marks it.  A FIN alone is never a hole: the
+  timer sends it, as it sends the oldest entry without SACK, a window probe
+  and the timeout's resend.  This holds in the recovery a timeout started as
+  well: a timeout clears the marks, so a mark set after it is a loss of the
+  go-back-N's own resend (RFC 8985 section 6.2 step 5, RFC 6675 section 5.1),
+  and the entries sent again by the go-back-N are the ones in the sent part of
+  the ring (the unsent ones go in order by themselves).  Each send also takes
+  the connection's next send number (`tx_order`), which breaks RACK's ties
+  between equal send times: a resend sent after a later segment in the same
+  microsecond is not taken for one sent before it.
+- **Entries acknowledged in part.**  An acknowledgement that stops in the
+  middle of an entry the go-back-N had made unsent counts the entry as sent,
+  and what is left of it goes at once from `SND.UNA` rather than waiting for
+  the timeout: in a recovery with SACK as a hole, else as the timer's resend.
+  In a recovery with SACK, so does what is left of an entry longer than a
+  segment that was sent again, when the acknowledgement crosses into a further
+  segment of it.
+- **New data behind the holes.**  While holes of a recovery with SACK wait for
+  their resend, neither a writer's new segment nor an unsent entry goes,
+  whether or not PRR runs (`resend_waits`); with nothing sent outstanding one
+  unsent segment still goes.  `tcp_sack_resend` says what the holes wait for:
+  the congestion window (the next acknowledgement or the timeout goes on), or
+  a device.  A hole the device or the pool refuses, or that pacing or TCP
+  Small Queues hold back (the oldest excepted), is resent by the output retry,
+  after a refused tail and before the unsent entries; a refused resend does
+  not restart the timeout, so a device that never takes it ends at R2.  Once
+  no hole is left a pass is asked for what waits unsent, and a writer the
+  holes held back is woken.  Nagle's algorithm holds in a recovery too, but a
+  short segment the peer SACKs no longer counts as one not acknowledged.
+- **The end of a recovery.**  A resend still in flight becomes an ordinary
+  segment again, its loss mark with its resend mark, so that the loss
+  detection can find it again.  An entry marked lost and not yet resent keeps
+  its mark, and the acknowledgement starts the next recovery for it.
 - **IsLost (RFC 6675 section 4), with RACK off.**  An entry with DupThresh
   (3) SACKed entries above it, or more than (DupThresh - 1) x SMSS SACKed
   bytes above it, is lost and is marked so; a recovery starts when the
@@ -1144,7 +1165,13 @@ the reach of the path.  Each step builds and is checked on its own.
   dropping to ssthresh at once.  The window is ssthresh when recovery ends.
   It applies to a fast recovery, whichever detection started it (RACK with
   RACK on; duplicates or IsLost with RACK off), and to one a repaired probe
-  started; not to a timeout.  New data goes within the same allowance once
+  started; not to a timeout.  What an acknowledgement allows and has not gone
+  by the next one (`cwnd` less `prr_pipe`) is kept: the next one counts it as
+  sent and in the network, so that what is allowed does not depend on how the
+  output falls between the acknowledgements.  At the start the window is what
+  is in the network until an acknowledgement's step allows more; a recovery
+  RACK's reordering timer starts, with no acknowledgement to run that step,
+  starts with the window at ssthresh.  New data goes within the same allowance once
   the holes are resent: the writer is admitted by `prr_pipe` and the unsent
   entries against the window PRR sets, and woken for each segment's room, so a
   resend lost again is found by RACK from the segments sent after it (RFC 8985
@@ -1226,8 +1253,9 @@ the reach of the path.  Each step builds and is checked on its own.
   ahead of the TCP clock, the quantum being a millisecond or two segments'
   time, whichever is longer, because the worker wakes on a millisecond
   tick; otherwise it stays unsent and the output retry's deadline is set
-  to when it may go (`pacing_waits`).  The immediate resends of recovery,
-  the timer's resends and the tail loss probe are not paced.
+  to when it may go (`pacing_waits`).  The resends of a recovery's holes wait
+  while pacing holds new data, except the oldest's; the timer's resends and
+  the tail loss probe are not paced.
 
 #### 1.3.7 Timestamps and buffers
 
@@ -1562,7 +1590,7 @@ Each step is checked on its own. The last part of this section lists what each s
   - `usb-rtl815x` gives a packet back once it is copied into a transfer's block, as Linux's `r8152` frees each buffer in `r8152_tx_agg_fill`; the four transfers are the device's own queue.
 - The limit. `max(2 segments, rate >> 10)` bytes (about a millisecond), at most 4 MiB (`tcp_limit_output_bytes`'s default in Linux 7.2), and 4 MiB until a round-trip sample gives a rate (Linux's `sk_pacing_rate` starts at ~0). The rate is Linux's pacing rate, kept for every connection whatever `net.tcp.pacing` says: the window, or the flight when larger, over the smoothed round trip, times 2 while the window is under half the slow start threshold and 1.2 after (`tcp_update_pacing_rate`). BBR uses its own pacing rate. Linux's floor is twice the buffer's size; here it is two segments. A resend of an entry made unsent again may keep twice the limit, as Linux's `tcp_xmit_retransmit_queue` passes `tcp_small_queue_check` a factor of 1.
 - The bound by the device. Linux's limit leaves any excess to the qdisc in front of the driver, and byte queue limits keep the ring itself short. Here the device's own queue is all there is, and the limit can be more than that queue holds: the round trip that divides the rate includes the wait on the ring, so with Q bytes queued the limit settles near sqrt(window × ratio × line rate / 1024). On a 1 Gbit/s Intel controller (255 frames, about 377 KB counted) that passes the ring once window × ratio passes about 1.24 MB, for example a window of 620 KB at ratio 2 after an undo restored an infinite slow start threshold. The ring then stays full, and every worker pass was refused again (up to 170000 refusals for a 1 GiB send). So when a device refuses a counted segment because its queue is full (`ENOBUFS` or `EBUSY`, seen in `tcp_tsq_settle`), the connection takes half of what the devices hold of it at that moment as a bound (`tsq_ceiling`, under the socket lock). The bound grows by one segment per smoothed round trip, as a window grows after it was halved, so it finds again the room that other connections or another route give back, and it stops binding past 4 MiB. The limit is the smaller of Linux's limit and the bound, never under two segments; resends are not doubled past the bound. A refusal while the devices hold nothing of the connection (the queue full of other frames) sets no bound. After a refusal, the next pass is held by TSQ and waits for a completion instead of being refused again. A host model of the controller (`tsq-limit-host`) gives about one refusal per growth cycle (5 in 2 s against 120000 without the bound) at the same rate, and the queue's delay falls from 3.3 ms to 2.6 ms.
-- What it holds. New data, and the resend of entries made unsent again (RACK's losses, a timeout's rewind) at twice the limit: `tcp_send_unsent` before each entry or TSO packet, and the writer's own send of a lone entry. The timer's resend of the oldest segment, the SACK resends of a recovery (at most four for each acknowledgement) and the probes always go. With at most one entry in flight nothing is held, as Linux's `tcp_rtx_queue_empty_or_single_skb` says, since no acknowledgement may come to send it.
+- What it holds. New data, and at twice the limit the resend of entries made unsent again (a timeout's rewind) and the resends of a recovery's holes: `tcp_send_unsent` before each entry or TSO packet, the writer's own send of a lone entry, and `tcp_sack_resend` before each hole but the oldest. The timer's resends, the oldest hole's and the probes always go. With at most one entry in flight nothing is held, as Linux's `tcp_rtx_queue_empty_or_single_skb` says, since no acknowledgement may come to send it.
 - Holding and waking. Holding sets `TCP_TSQ_THROTTLED` in the same compare-and-exchange that read the count, and the output retry on the worker's next pass, with `TCP_SEND_RETRY_MS` (10 ms) as the latest should no completion come. The completion (`tcp_tsq_done`, in the driver's context) subtracts its bytes and clears the flag in one compare-and-exchange on the same word, then wakes the network worker if the flag was set. Count and flag share one word so neither side can miss the other's change.
 - Lifetime, as Linux's `sk_wmem_alloc`. The completion touches the connection only in that one atomic step. `tcp_close` frees the connection at once when no byte is in a device; otherwise it sets `TCP_TSQ_DEAD`, puts the connection on a list, and the network worker frees it on the first pass after the last byte came back (`tcp_tsq_reap`; the completion that takes the count to 0 under `TCP_TSQ_DEAD` wakes it). Everything else the connection held is released at close as before.
 - No counter or sysctl is added; the effect shows as `send_refused` and the device's `tx_dropped` staying near 0.
