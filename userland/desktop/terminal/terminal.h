@@ -632,7 +632,7 @@ struct terminal_render_row {
  * What every row's vertices depend on besides the row's own state: the
  * theme, the font, its face and sizes, how many glyphs its atlas holds
  * (fewer means the atlas started again), the blank's slot, the grid's and
- * the image's sizes.
+ * the image's sizes, and whether the cursor is the block of kana input.
  */
 struct terminal_render_key {
 	const void *theme;
@@ -649,6 +649,7 @@ struct terminal_render_key {
 	unsigned rows;
 	uint32_t width;
 	uint32_t height;
+	int kana;
 };
 
 /*
@@ -759,6 +760,12 @@ struct terminal_window {
 	int32_t preedit_begin;
 	int32_t preedit_end;
 	int preedit_changed;
+
+	/*
+	 * Whether the keys type kana (kl_window_text_mode, read once a round):
+	 * the cursor is then a blue block over the next character.
+	 */
+	int kana;
 
 	/*
 	 * Whether the active connection reads a secret (run.c tells the text

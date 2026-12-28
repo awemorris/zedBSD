@@ -25,7 +25,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int build_rows_usable(struct terminal_build *build, const struct terminal_screen *screen, const struct terminal_font *font, const struct terminal_theme *theme, unsigned blank);
+static int build_rows_usable(struct terminal_build *build, const struct terminal_screen *screen, const struct terminal_font *font, const struct terminal_theme *theme, unsigned blank, int kana);
+static int build_kana_cursor(const struct terminal_screen *screen, const struct terminal_window *window);
+static unsigned build_kana_cells(struct terminal_screen *screen, unsigned long line);
 static void build_row_range(const struct terminal_screen *screen, unsigned long line, struct terminal_render_row *state);
 static int build_row_same(const struct terminal_build *build, const struct terminal_render_row *kept, const struct terminal_render_row *state, const struct terminal_cell *cells, unsigned columns, unsigned index);
 static void build_range_add(struct terminal_build *build, size_t first, size_t count);
@@ -46,6 +48,10 @@ static const struct terminal_theme build_themes[TERMINAL_THEMES] = {
 	{ 0x1f2328U, 0xfafafaU, 0xb6d2f5U, 0xf3e08cU, 0xf0a020U, 0x101010U, 0xe2e6ecU },
 	{ 0xffffffU, 0x000000U, 0x1f5fffU, 0x7a5c00U, 0xffd000U, 0x000000U, 0x303030U }
 };
+
+/* The block cursor of kana input: the accent's blue, the lighter one over a dark theme. */
+#define BUILD_KANA_ON_LIGHT	0x2563ebU
+#define BUILD_KANA_ON_DARK	0x60a5faU
 
 /*
  * Makes the build's memory: the vertices of the largest grid, the rows as
@@ -123,6 +129,8 @@ terminal_build_frame(
 	int selected;
 	int wide;
 	int cursor_here;
+	int kana;
+	unsigned kana_cells;
 	unsigned cells;
 	unsigned slot;
 	unsigned blank;
@@ -155,7 +163,8 @@ terminal_build_frame(
 	 */
 	build->row_frame++;
 	build->range_count = 0U;
-	keep = build_rows_usable(build, screen, font, theme, blank);
+	kana = build_kana_cursor(screen, window);
+	keep = build_rows_usable(build, screen, font, theme, blank, kana);
 	store = 1;
 	if (query_count != 0U ||
 	    (window != NULL &&
@@ -235,6 +244,11 @@ terminal_build_frame(
 
 		/* Where this row's vertices start. */
 		row_start = vertex;
+
+		/* The cells of the kana block cursor past its own: two at the line's end, so that it shows a full width. */
+		kana_cells = 1U;
+		if (kana && screen->cursor_visible && line == cursor_line)
+			kana_cells = build_kana_cells(screen, line);
 
 		/* The cells the search's matches cover on this line. */
 		marked = 0;
@@ -317,15 +331,22 @@ terminal_build_frame(
 			/* Whether the cursor is on this cell, or on the right half of this wide character. */
 			cursor_here = 0;
 			if (screen->cursor_visible && line == cursor_line) {
-				/* The cursor's column is this cell, or the right half drawn with it. */
+				/* The cursor's column is this cell, or the right half drawn with it, or a kana block's second cell. */
 				if (column == screen->cursor_column)
 					cursor_here = 1;
 				else if (wide && column + 1U == screen->cursor_column)
 					cursor_here = 1;
+				else if (kana_cells == 2U && column == screen->cursor_column + 1U)
+					cursor_here = 1;
 			}
 
-			/* The cursor's cell is drawn with its colours swapped: a block cursor. */
-			if (cursor_here) {
+			/* The cursor's cell is drawn with its colours swapped: a block cursor, blue in kana input. */
+			if (cursor_here && kana) {
+				foreground = theme->background;
+				background = BUILD_KANA_ON_DARK;
+				if (theme == &build_themes[TERMINAL_THEME_LIGHT])
+					background = BUILD_KANA_ON_LIGHT;
+			} else if (cursor_here) {
 				foreground = build_color(theme, cell->background);
 				background = build_color(theme, cell->foreground);
 			}
@@ -404,7 +425,8 @@ build_rows_usable(
 	const struct terminal_screen *screen,
 	const struct terminal_font *font,
 	const struct terminal_theme *theme,
-	unsigned blank)
+	unsigned blank,
+	int kana)
 {
 	struct terminal_render_key key;
 	unsigned index;
@@ -426,6 +448,7 @@ build_rows_usable(
 	key.rows = screen->rows;
 	key.width = build->width;
 	key.height = build->height;
+	key.kana = kana;
 	same = 1;
 	if (key.theme != build->row_key.theme ||
 	    key.font != build->row_key.font ||
@@ -440,7 +463,8 @@ build_rows_usable(
 	    key.columns != build->row_key.columns ||
 	    key.rows != build->row_key.rows ||
 	    key.width != build->row_key.width ||
-	    key.height != build->row_key.height)
+	    key.height != build->row_key.height ||
+	    key.kana != build->row_key.kana)
 		same = 0;
 	build->row_key = key;
 
@@ -457,6 +481,65 @@ build_rows_usable(
 
 	/* Reports whether the rows could be kept. */
 	return same;
+}
+
+/*
+ * Whether the cursor is the block of kana input: kana typed, nothing
+ * composed, the grid taking the keys (not the search bar) and nothing
+ * selected (a selection keeps the cursor as it is).
+ */
+static int
+build_kana_cursor(
+	const struct terminal_screen *screen,
+	const struct terminal_window *window)
+{
+	/* The window says what the keys type. */
+	if (window == NULL || !window->kana)
+		return 0;
+
+	/* Composed text and the search bar's typing keep the cursor. */
+	if (window->preedit[0] != '\0' || window->search_open)
+		return 0;
+
+	/* So does a selection. */
+	if (screen->selected || screen->range)
+		return 0;
+
+	/* Succeeded: the kana block. */
+	return 1;
+}
+
+/*
+ * The cells of the kana block cursor on its line: two where nothing but
+ * blanks follows from the cursor to the line's end (a full-width character,
+ * which kana are), one over a character or a blank with text after it, and
+ * one at the grid's right edge.
+ */
+static unsigned
+build_kana_cells(
+	struct terminal_screen *screen,
+	unsigned long line)
+{
+	const struct terminal_cell *cell;
+	unsigned column;
+
+	/* No second cell at the right edge. */
+	if (screen->cursor_column + 1U >= screen->columns)
+		return 1U;
+
+	/* A character from the cursor to the line's end keeps the block on its own cells. */
+	for (column = screen->cursor_column; column < screen->columns; column++) {
+		cell = terminal_screen_line_cell(screen, column, line);
+		if (cell == NULL)
+			continue;
+		if (cell->continuation != 0 || cell->marks != 0U)
+			return 1U;
+		if (cell->codepoint != 0U && cell->codepoint != ' ')
+			return 1U;
+	}
+
+	/* The line's end: a full width. */
+	return 2U;
 }
 
 /*
