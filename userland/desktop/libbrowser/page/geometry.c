@@ -53,6 +53,9 @@
 /* The part of the viewport's size around it that content-visibility auto counts as near, on each side. */
 #define GEOMETRY_AUTO_MARGIN 1.5
 
+/* How far a clip reaches along an axis it leaves open, in pixels. */
+#define GEOMETRY_OPEN 1e6
+
 /*
  * One slot of the page's index of boxes: a node and its first box (an
  * empty slot has no node).  For a text node, first_line and end_line are the
@@ -190,6 +193,7 @@ static int geometry_turn_in_view(struct page *page, const struct layout_box *fir
 static void geometry_edges(const struct layout_box *box, layout_unit margin[4], layout_unit padding[4]);
 static layout_unit geometry_side(const struct css_length *length, layout_unit width);
 static void geometry_scale_rect(const struct layout_box *box, struct layout_rect *rect);
+static void geometry_map_rect(const struct layout_box *box, const struct layout_box *end, struct layout_rect *rect);
 static int geometry_svg_box(const struct layout_tree *tree, struct dom_node *node, struct bind_box *box);
 static void geometry_box_moved(const struct layout_box *first, struct bind_box *box);
 static void geometry_box_unzoom(const struct layout_box *first, struct bind_box *box);
@@ -598,6 +602,37 @@ geometry_edges_grow(
 	edges[0] -= amount[3];
 }
 
+/*
+ * Moves a rectangle (left, top, right, bottom, in pixels) of a box's layout to where the transforms of the box and of the boxes
+ * above it, up to end (NULL: the tree's root) and not of it, put it: the bounds of where its corners land.
+ */
+static void
+geometry_edges_map(
+	const struct layout_box *box,
+	const struct layout_box *end,
+	double edges[4])
+{
+	struct layout_paint_map map;
+	struct layout_rect rect;
+
+	/* One that nothing maps stays as it is. */
+	while (box != NULL && box != end && !layout_paint_map(box, &map))
+		box = layout_above(box);
+	if (box == NULL || box == end)
+		return;
+
+	/* In layout units, as the maps are. */
+	rect.x = layout_from_px((float)edges[0]);
+	rect.y = layout_from_px((float)edges[1]);
+	rect.width = layout_from_px((float)edges[2]) - rect.x;
+	rect.height = layout_from_px((float)edges[3]) - rect.y;
+	geometry_map_rect(box, end, &rect);
+	edges[0] = layout_to_px(rect.x);
+	edges[1] = layout_to_px(rect.y);
+	edges[2] = layout_to_px(rect.x + rect.width);
+	edges[3] = layout_to_px(rect.y + rect.height);
+}
+
 /* Cuts a rectangle to what it shares with another (edges that touch share a line); 0 when nothing is shared. */
 static int
 geometry_edges_meet(
@@ -637,7 +672,8 @@ struct geometry_seen {
 /*
  * Cuts clip (the border box of the element of first) by the clipping boxes between it and root_box (NULL: the tree's
  * root), except the ones it escapes (fixed in the viewport: all; absolute or fixed in a box: up to its containing block), each grown by
- * scroll_margins (NULL: not grown; in the document's pixels, enlarged by each box's own zoom).  Reports 0 when nothing is
+ * scroll_margins (NULL: not grown; in the document's pixels, enlarged by each box's own zoom).  With painted nonzero, clip is where
+ * the transforms below root_box put it, and so is what each box cuts it by; else no transform counts.  Reports 0 when nothing is
  * left; *reached is 0 when the element escapes the root.
  */
 static int
@@ -645,6 +681,7 @@ geometry_clip_up(
 	const struct layout_box *first,
 	const struct layout_box *root_box,
 	const struct bind_margins *scroll_margins,
+	int painted,
 	double clip[4],
 	int *reached)
 {
@@ -684,13 +721,15 @@ geometry_clip_up(
 			}
 			/* An axis the box leaves open does not cut. */
 			if ((axes & LAYOUT_CLIP_X) == 0U) {
-				step[0] = clip[0];
-				step[2] = clip[2];
+				step[0] = -GEOMETRY_OPEN;
+				step[2] = GEOMETRY_OPEN;
 			}
 			if ((axes & LAYOUT_CLIP_Y) == 0U) {
-				step[1] = clip[1];
-				step[3] = clip[3];
+				step[1] = -GEOMETRY_OPEN;
+				step[3] = GEOMETRY_OPEN;
 			}
+			if (painted)
+				geometry_edges_map(up, root_box, step);
 			ok = geometry_edges_meet(clip, step);
 		}
 		if (layout_fixed_to_viewport(up))
@@ -768,7 +807,7 @@ geometry_seen_step(
 		edges[2] -= layout_to_px(first->padding[CSS_RIGHT]);
 		edges[3] -= layout_to_px(first->padding[CSS_BOTTOM]);
 		memcpy(clip, edges, sizeof(clip));
-		ok = geometry_clip_up(first, NULL, NULL, clip, &reached);
+		ok = geometry_clip_up(first, NULL, NULL, 0, clip, &reached);
 
 		/* In the document's viewport. */
 		edges[0] -= sx;
@@ -897,11 +936,8 @@ page_intersections(
 	double rr[4];
 	double frame_rr[4];
 	double clip[4];
-	struct layout_paint_map map;
-	layout_unit mapped[4];
-	int side;
-	int transformed;
 	double inner[4];
+	double place[4];
 	double unit;
 	struct bind_margins grown;
 	struct bind_margins grown_scroll;
@@ -1048,10 +1084,12 @@ page_intersections(
 		if (root_box != NULL)
 			geometry_margins_scale(original, zoom * geometry_own_zoom(root_box), &grown);
 		geometry_edges_grow(rr, margins);
-		root_rect[0] = (rr[0] - scroll_x) / zoom;
-		root_rect[1] = (rr[1] - scroll_y) / zoom;
-		root_rect[2] = (rr[2] - rr[0]) / zoom;
-		root_rect[3] = (rr[3] - rr[1]) / zoom;
+		memcpy(place, rr, sizeof(place));
+		geometry_edges_map(root_box, NULL, place);
+		root_rect[0] = (place[0] - scroll_x) / zoom;
+		root_rect[1] = (place[1] - scroll_y) / zoom;
+		root_rect[2] = (place[2] - place[0]) / zoom;
+		root_rect[3] = (place[3] - place[1]) / zoom;
 	}
 
 	/* Each target, in the order given. */
@@ -1087,25 +1125,15 @@ page_intersections(
 			clip[3] = clip[1] + layout_to_px(bounds.height);
 		}
 
-		/* Where its own transform puts it in what holds it. */
-		transformed = 0;
-		if (select == NULL)
-			transformed = layout_paint_map(first, &map);
-		if (transformed) {
-			/* The rectangle in layout units, as the map takes it. */
-			for (side = 0; side < 4; side++)
-				mapped[side] = layout_from_px((float)clip[side]);
-
-			/* Its corners go where the transform puts them. */
-			layout_map_bounds(&map, mapped);
-			for (side = 0; side < 4; side++)
-				clip[side] = layout_to_px(mapped[side]);
-		}
+		/* Where its transforms and those around it put it in the document, and in the root's own box, where it is cut. */
+		memcpy(place, clip, sizeof(place));
+		geometry_edges_map(first, NULL, place);
+		geometry_edges_map(first, root_box, clip);
 		items[index].found = 1;
-		items[index].target_rect[0] = (clip[0] - scroll_x) / zoom;
-		items[index].target_rect[1] = (clip[1] - scroll_y) / zoom;
-		items[index].target_rect[2] = (clip[2] - clip[0]) / zoom;
-		items[index].target_rect[3] = (clip[3] - clip[1]) / zoom;
+		items[index].target_rect[0] = (place[0] - scroll_x) / zoom;
+		items[index].target_rect[1] = (place[1] - scroll_y) / zoom;
+		items[index].target_rect[2] = (place[2] - place[0]) / zoom;
+		items[index].target_rect[3] = (place[3] - place[1]) / zoom;
 
 		/* The clipping boxes between it and the root cut it: for a row, where its list box draws the rows first (none when that box is the root). */
 		ok = 1;
@@ -1116,10 +1144,11 @@ page_intersections(
 					geometry_margins_scale(scroll_margins, geometry_own_zoom(first), &grown_inner);
 					geometry_edges_grow(inner, &grown_inner);
 				}
+				geometry_edges_map(first, root_box, inner);
 				ok = geometry_edges_meet(clip, inner);
 			}
 			if (ok)
-				ok = geometry_clip_up(first, root_box, scroll_margins, clip, &reached);
+				ok = geometry_clip_up(first, root_box, scroll_margins, 1, clip, &reached);
 		}
 
 		/* Then the root's rectangle. */
@@ -1127,6 +1156,7 @@ page_intersections(
 			ok = geometry_edges_meet(clip, rr);
 		if (!ok || !reached || hidden)
 			continue;
+		geometry_edges_map(root_box, NULL, clip);
 		items[index].intersects = 1;
 		items[index].rect[0] = (clip[0] - scroll_x) / zoom;
 		items[index].rect[1] = (clip[1] - scroll_y) / zoom;
@@ -5456,6 +5486,16 @@ geometry_scale_rect(
 	const struct layout_box *box,
 	struct layout_rect *rect)
 {
+	geometry_map_rect(box, NULL, rect);
+}
+
+/* The same by the transforms of the boxes from box up to end, and not of end. */
+static void
+geometry_map_rect(
+	const struct layout_box *box,
+	const struct layout_box *end,
+	struct layout_rect *rect)
+{
 	const struct layout_box *up;
 	struct layout_paint_map map;
 	float corner_x[4];
@@ -5481,7 +5521,7 @@ geometry_scale_rect(
 
 	/* The box, then each ancestor that maps what is inside it. */
 	mapped = 0;
-	for (up = box; up != NULL; up = layout_above(up)) {
+	for (up = box; up != NULL && up != end; up = layout_above(up)) {
 		if (!layout_paint_map(up, &map))
 			continue;
 		mapped = 1;
