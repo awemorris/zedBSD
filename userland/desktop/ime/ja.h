@@ -56,9 +56,12 @@
 
 /*
  * The numbers every table of words gives the same meaning: the word that
- * stands for one the table does not have, and that word's class.
+ * stands for one the table does not have, the fixed words for a number and
+ * a symbol, and the unknown word's class.
  */
 #define JA_MODEL_WORD_UNKNOWN	1U
+#define JA_MODEL_WORD_NUMBER	2U
+#define JA_MODEL_WORD_SYMBOL	3U
 #define JA_MODEL_CLASS_UNKNOWN	1U
 
 /* The class of the common noun, which is the first of every table's noun classes. */
@@ -625,9 +628,14 @@ void ja_lattice_describe(const struct ja_lattice *lattice, const struct ja_text 
 /* ja-convert.c */
 int ja_convert_open(struct ja_convert **convert, const struct ja_model *model);
 void ja_convert_free(struct ja_convert *convert);
+void ja_convert_clear_scratch(struct ja_convert *convert);
 size_t ja_convert_split(struct ja_core *core, const struct ja_text *text, size_t start, const struct ja_left *left, struct ja_span *spans, size_t max);
 void ja_convert_candidates(struct ja_core *core, const struct ja_text *text, enum ja_span_source source, const struct ja_left *left, uint32_t right, size_t limit, struct ja_segment *segment);
+enum ja_span_source ja_convert_span_source(struct ja_core *core, const struct ja_text *text, size_t start, size_t end);
+bool ja_convert_add_candidate(struct ja_core *core, const struct ja_text *text, struct ja_segment *segment, const char *candidate, size_t length);
 void ja_convert_left(const struct ja_core *core, size_t index, struct ja_left *left, char *buffer);
+void ja_convert_segment_left(const struct ja_text *text, const struct ja_segment *segment, struct ja_left *left, char *buffer);
+uint32_t ja_convert_text_lexeme(const char *text, size_t length);
 
 /* ja-engine.c */
 int ja_core_open(struct ja_core *core, const struct ja_config *config);
