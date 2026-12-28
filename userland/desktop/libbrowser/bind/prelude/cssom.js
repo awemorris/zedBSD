@@ -291,18 +291,21 @@
     // Tells whether s[i..j] begins a custom property declaration (--name:).
     function isCustomDeclStart(s, i, j) {
       var head = trim(withoutComments(STR_SLICE(s, i, j)));
-      return RE_TEST(/^--(?:[-A-Za-z0-9_]|[^\x00-\x7f]|\\[\s\S])*\s*:/, head);
+      return RE_TEST(/^--(?:[-A-Za-z0-9_]|[^\x00-\x7f]|\\[\s\S])*[ \t\n\r\f]*:/, head);
     }
     // Tells whether s[i..j] is a standard property name and ':' whose value is one whole '{...}' block up to ';' or end; returns that end or -1.
     function wholeCurlyDeclEnd(s, i, j) {
-      var head = trim(withoutComments(STR_SLICE(s, i, j))), end, after, m;
-      if (!RE_TEST(/^-?(?:[A-Za-z_]|[^\x00-\x7f]|\\[\s\S])(?:[-A-Za-z0-9_]|[^\x00-\x7f]|\\[\s\S])*\s*:$/, head)) return -1;
+      var head = trim(withoutComments(STR_SLICE(s, i, j))), end, after, impStart, impEnd;
+      if (!RE_TEST(/^-?(?:[A-Za-z_]|[^\x00-\x7f]|\\[\s\S])(?:[-A-Za-z0-9_]|[^\x00-\x7f]|\\[\s\S])*[ \t\n\r\f]*:$/, head)) return -1;
       end = matchBlock(s, j);
       after = end < s.length ? end + 1 : s.length;
       after = skipSpaceAndComments(s, after);
       if (after < s.length && s[after] === '!') {
-        m = RE_EXEC(/^(?:\s|\/\*[\s\S]*?\*\/)*important(?![-A-Za-z0-9_]|[^\x00-\x7f])/i, STR_SLICE(s, after + 1));
-        if (m) after = skipSpaceAndComments(s, after + 1 + m[0].length);
+        impStart = skipSpaceAndComments(s, after + 1);
+        impEnd = impStart + 9;
+        if (impEnd <= s.length && STR_LOWER(STR_SLICE(s, impStart, impEnd)) === 'important' &&
+            (impEnd >= s.length || !RE_TEST(/^(?:[-A-Za-z0-9_\\]|[^\x00-\x7f])/, s[impEnd])))
+          after = skipSpaceAndComments(s, impEnd);
       }
       if (after >= s.length) return s.length;
       if (s[after] === ';') return after;
@@ -454,7 +457,7 @@
     }
     // A selector list in the canonical spacing.
     function selector(s) {
-      var out = '', i = 0, c, prev, atStart, strippedNs = false, afterNs, identEnd;
+      var out = '', i = 0, c, prev, last, atStart, strippedNs = false, afterNs, identEnd;
       s = collapse(withoutComments(s));
       while (i < s.length) {
         c = s[i];
@@ -482,19 +485,22 @@
           while (s[i] === ' ') i++;
           continue;
         }
-        atStart = out === '' || /[\s,(>+~]$/.test(out);
-        if (atStart && !strippedNs && c === '*' && s[i + 1] === '|') {
-          afterNs = i + 2;
-          if ((afterNs < s.length && s[afterNs] === '*' && s[afterNs + 1] !== '|') ||
-              ((identEnd = scanIdentEnd(s, afterNs)) > afterNs && s[identEnd] !== '|')) {
-            strippedNs = true;
-            i += 2;
+        if (c === '*') {
+          last = out.length > 0 ? out[out.length - 1] : '';
+          atStart = last === '' || last === ' ' || last === ',' || last === '(' || last === '>' || last === '+' || last === '~' || RE_TEST(/\s/, last);
+          if (atStart && !strippedNs && s[i + 1] === '|') {
+            afterNs = i + 2;
+            if ((afterNs < s.length && s[afterNs] === '*' && s[afterNs + 1] !== '|') ||
+                ((identEnd = scanIdentEnd(s, afterNs)) > afterNs && s[identEnd] !== '|')) {
+              strippedNs = true;
+              i += 2;
+              continue;
+            }
+          }
+          if (atStart && i + 1 < s.length && (s[i + 1] === ':' || s[i + 1] === '.' || s[i + 1] === '#' || s[i + 1] === '[')) {
+            i++;
             continue;
           }
-        }
-        if (atStart && c === '*' && i + 1 < s.length && (s[i + 1] === ':' || s[i + 1] === '.' || s[i + 1] === '#' || s[i + 1] === '[')) {
-          i++;
-          continue;
         }
         if (c === ' ') strippedNs = false;
         out += c;
@@ -1848,7 +1854,7 @@
     SheetProto.insertRule = function insertRule(rule, index = undefined) {
       var text = String(rule);
       var r = parseRule(text);
-      if ((r.at === 'import' || /^\s*@import\b/i.test(withoutComments(text))) && WEAK_MAP_GET(constructedHolders, this) !== undefined)
+      if (WEAK_MAP_GET(constructedHolders, this) !== undefined && (r.at === 'import' || /^\s*@import\b/i.test(withoutComments(text))))
         throw new DOMException("Failed to execute 'insertRule' on 'CSSStyleSheet': @import rules are not allowed in constructed stylesheets.", 'SyntaxError');
       if (r.at === 'position-try' && !/^--[^\s,{}]+$/.test(r.prelude)) throw new DOMException('The input is not one supported CSS rule.', 'SyntaxError');
       return arguments.length > 1 ? REFLECT_APPLY(nativeInsert, this, [rule, index]) : REFLECT_APPLY(nativeInsert, this, [rule]);
