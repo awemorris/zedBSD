@@ -314,6 +314,8 @@ struct text_family {
 	int used;
 	/* Whether its rule gives no weight (font-weight: auto): a variable font takes the weight asked for. */
 	int weight_auto;
+	/* Whether the face is currently listed in its composite's member chain. */
+	int listed;
 };
 
 /*
@@ -489,9 +491,9 @@ struct text_system {
 	 * places of glyph bitmaps keeps them only while the number is the same.
 	 */
 	uint64_t generation;
-	/* A number no other text system had, taken anew each time what text_select_families picks may change (a face declared, opened or given up). */
+	/* A number no other text system had, taken anew each time what text_select_families picks may change (a face declared, opened, reordered or given up). */
 	uint64_t select_serial;
-	/* A number taken anew when a face is declared, given auto-weight or failed (not when one opens, whose range's boxes are rebuilt and re-prepared). */
+	/* A number taken anew when a face is declared, given auto-weight, reordered or failed (not when one opens, whose range's boxes are rebuilt and re-prepared). */
 	uint64_t prepare_serial;
 	/* The fallback font's path while it is not opened yet (NULL: none, or opened or tried). */
 	char *fallback_path;
@@ -538,6 +540,7 @@ void text_script_face(struct text_system *system, int entry);
 void text_auto_weight(struct text_system *system, int entry);
 int text_face_used(const struct text_system *system, int entry);
 void text_faces_declared(struct text_system *system);
+int text_order_faces(struct text_system *system, const int *entries, size_t count);
 int text_load_face_bytes(struct text_system *system, int entry, struct text_bytes *bytes);
 int text_open_wanted(struct text_system *system, int entry, struct text_bytes *bytes);
 int text_bytes_make(struct wb_buffer *data, struct text_bytes **bytes);
@@ -567,7 +570,7 @@ struct text_glyph_l1 *text_glyph_l1_enter(struct text_glyph_l1 *l1);
 /* What the layout asks of a text system while other threads may change it: how many faces are declared, the number text_select_families' picks hold under, whether a face is open. */
 int text_family_count(const struct text_system *system);
 uint64_t text_select_serial(const struct text_system *system);
-/* Reports the serial under which reused boxes need no font re-preparation (advances on face declare, auto-weight, or fail). */
+/* Reports the serial under which reused boxes need no font re-preparation (advances on face declare, auto-weight, reorder, or fail). */
 uint64_t text_prepare_serial(const struct text_system *system);
 int text_face_open(const struct text_system *system, int face);
 

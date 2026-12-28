@@ -621,6 +621,7 @@ text_declare_face(
 	member->hidden = 0;
 	member->drawn_hidden = 0;
 	member->weight_auto = 0;
+	member->listed = 1;
 	member->adjust = font_unadjusted;
 	*entry = system->family_count;
 	composite->last = system->family_count;
@@ -729,6 +730,75 @@ text_faces_declared(
 
 	/* Nothing to report: the cache is empty. */
 	return;
+}
+
+/*
+ * Rebuilds every composite's member list in the order given by entries:
+ * faces not named in entries are left unlisted, while listed faces are
+ * linked so that later entries win over earlier ones within their composite.
+ * Advances both selection and preparation serials and clears cached glyphs.
+ */
+int
+text_order_faces(
+	struct text_system *system,
+	const int *entries,
+	size_t count)
+{
+	struct text_family *member;
+	struct text_composite *composite;
+	size_t index;
+	int entry;
+
+	/* Refuses a missing entry array when entries were supplied. */
+	if (count > 0U && entries == NULL)
+		return EINVAL;
+
+	/* Validates every entry index before modifying any composite chain. */
+	for (index = 0U; index < count; index++) {
+		entry = entries[index];
+		if (entry < 0 || entry >= system->family_count)
+			return EINVAL;
+	}
+
+	/* Resets every composite to an empty member list with no live faces. */
+	for (index = 0U; index < (size_t)system->composite_count; index++) {
+		system->composites[index].last = -1;
+		system->composites[index].live = 0;
+	}
+
+	/* Marks every declared face unlisted until linked below. */
+	for (index = 0U; index < (size_t)system->family_count; index++) {
+		system->families[index].listed = 0;
+		system->families[index].previous = -1;
+	}
+
+	/* Links listed faces in order so later entries take precedence in each composite. */
+	for (index = 0U; index < count; index++) {
+		entry = entries[index];
+		member = &system->families[entry];
+
+		/* Ignores duplicate entries so a composite chain never forms a cycle. */
+		if (member->listed)
+			continue;
+
+		/* Prepends the face onto its composite's reverse-order member list. */
+		composite = &system->composites[member->composite];
+		member->previous = composite->last;
+		composite->last = entry;
+		member->listed = 1;
+
+		/* Counts non-failed listed members toward composite availability. */
+		if (member->state != TEXT_DECLARED_FAILED)
+			composite->live++;
+	}
+
+	/* Invalidates cached font selections, box font preparation, and glyph bitmaps. */
+	portable_atomic_store(&system->select_serial, font_generation_next(), PORTABLE_RELEASE);
+	portable_atomic_store(&system->prepare_serial, font_generation_next(), PORTABLE_RELEASE);
+	font_cache_clear(system);
+
+	/* Succeeded: composites now reflect the requested face list and order. */
+	return 0;
 }
 
 /*
@@ -1114,7 +1184,10 @@ text_fail_face(
 		system->wanted--;
 	if (member->state == TEXT_DECLARED_UNLOADED)
 		system->unloaded--;
-	system->composites[member->composite].live--;
+
+	/* Only a currently listed face contributes to its composite's live count. */
+	if (member->listed)
+		system->composites[member->composite].live--;
 	member->state = TEXT_DECLARED_FAILED;
 	portable_atomic_store(&system->select_serial, font_generation_next(), PORTABLE_RELEASE);
 	portable_atomic_store(&system->prepare_serial, font_generation_next(), PORTABLE_RELEASE);

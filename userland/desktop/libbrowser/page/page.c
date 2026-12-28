@@ -4864,7 +4864,9 @@ page_engine_fresh(
 
 		/* Its shadow trees are noted apart: the page's table says what page->css has, which a verification must not set right. */
 		memset(&trees, 0, sizeof(trees));
+		page->fonts_apart = 1;
 		error = page_sheets_add(page, &trees);
+		page->fonts_apart = 0;
 		bind_style_trees_release(&trees);
 	}
 	*made = page->css;
@@ -9271,7 +9273,6 @@ page_styles_again(
 	struct bind_style_trees now;
 	struct css_ahead_memo empty;
 	int64_t started;
-	size_t fonts;
 	size_t retired;
 	size_t styles;
 	unsigned refused;
@@ -9303,7 +9304,6 @@ page_styles_again(
 	/* Adds them as they are now; the engine is not known to have the noted trees' sheets until all of it is done. */
 	page->style_trees_stale = 1;
 	memset(&now, 0, sizeof(now));
-	fonts = page->fonts.count;
 	error = page_sheets_add(page, &now);
 
 	/* Makes the kept styles the differing sheets may reach old (also after a failed add, which must be closed too). */
@@ -9334,9 +9334,6 @@ page_styles_again(
 	bind_style_trees_release(&page->style_trees);
 	page->style_trees = now;
 	page->style_trees_stale = 0;
-
-	/* The boxes that use a face that came are laid out again. */
-	page_fonts_note_from(page, fonts);
 
 	/*
 	 * Styles gathered outside a layout ask for one (gathered), and the boxes of the last layout may still be taken over when
