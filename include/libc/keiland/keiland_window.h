@@ -712,7 +712,10 @@ int kl_window_start_drag(struct kl_window *window, const struct kl_drag_data *da
  * kl_window_copy does a text, and tells whether it did: 0, EINVAL, ENOMEM,
  * EBUSY (another program holds the clipboard), or ENOTSUP when the system
  * can offer none of the types; one it cannot offer among others is left
- * out.  An item's data is there at the call (NULL only with length 0:
+ * out.  KL_VERSION 130: on Wayland an item of any type is offered under its
+ * own name ("text/html" and "image/png" as the system's other programs know
+ * them); before it only "text/plain" was.  Two items of a type: the first
+ * counts.  An item's data is there at the call (NULL only with length 0:
  * EINVAL; kl_window_drag_fill is a drag's alone).  0 says the system was
  * given them: a Wayland compositor that will not take them does not say so.
  * The primary selection stays.  KL_COPY_SECRET asks that the clipboard's
@@ -723,7 +726,9 @@ int kl_window_start_drag(struct kl_window *window, const struct kl_drag_data *da
  * bytes (not 0), and gives the paste's number (never 0); a window may have
  * more than one out.  Returns 0, ENOENT when nothing of the type is offered,
  * ENOTSUP for a type or a selection the system has not, EINVAL, or ENOMEM.
- * The end of a paste that was started
+ * KL_VERSION 130: on Wayland any type of the clipboard can be asked for by
+ * its name; the primary selection has "text/plain" only (ENOTSUP for
+ * another).  The end of a paste that was started
  * comes once, as a KL_WINDOW_PASTE input, never from inside the call and
  * never dropped: the number in id, and in code 0, ETIMEDOUT (nothing came
  * for a second, or it took longer than ten), EFBIG (longer than the limit)
