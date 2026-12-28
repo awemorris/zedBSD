@@ -85,6 +85,12 @@ msg	This key cannot be used for this request.	Esta llave no se puede usar para e
 msg	This key has no room for another registration.	Esta llave no tiene espacio para otro registro.
 # userland/desktop/locale/wayland.keys:48
 msg	The security key could not be used.	No se pudo usar la llave de seguridad.
+# userland/desktop/wayland/accounts.c:225
+msg	Sign in to {1} again	Vuelva a iniciar sesión en {1}
+# userland/desktop/wayland/accounts.c:238, userland/desktop/wayland/accounts.c:255
+msg	Synchronizing has stopped.	La sincronización se ha detenido.
+# userland/desktop/wayland/accounts.c:252
+msg	{1} accounts need you to sign in again	{1} cuentas necesitan que inicie sesión de nuevo
 # userland/desktop/wayland/admin-ask.c:920
 msg	Administrator permission	Permiso de administrador
 # userland/desktop/wayland/admin-ask.c:931, userland/desktop/wayland/bluetooth-ask.c:394, userland/desktop/wayland/key-ask-draw.c:344

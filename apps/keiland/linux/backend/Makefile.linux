@@ -25,6 +25,7 @@ KEILAND_LINUX_BACKEND_SOURCES := \
 	apps/keiland/linux/backend/unsupported/account-unsupported.c \
 	apps/keiland/linux/backend/unsupported/backlight-unsupported.c \
 	apps/keiland/linux/backend/unsupported/volume-unsupported.c \
+	apps/keiland/linux/backend/unsupported/accounts-unsupported.c \
 	apps/keiland/linux/backend/bluetooth-linux.c \
 	apps/keiland/linux/backend/unsupported/phone-unsupported.c \
 	apps/keiland/linux/backend/unsupported/sharing-unsupported.c \

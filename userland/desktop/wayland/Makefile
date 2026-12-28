@@ -139,6 +139,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/network.c \
 	userland/desktop/wayland/volume.c \
 	userland/desktop/wayland/media.c \
+	userland/desktop/wayland/accounts.c \
 	userland/desktop/wayland/media-library.c \
 	userland/desktop/wayland/language.c \
 	userland/desktop/wayland/settings.c \

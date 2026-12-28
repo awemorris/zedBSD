@@ -85,6 +85,12 @@ msg	This key cannot be used for this request.	此密钥无法用于此请求。
 msg	This key has no room for another registration.	此密钥没有空间保存新的注册。
 # userland/desktop/locale/wayland.keys:48
 msg	The security key could not be used.	无法使用安全密钥。
+# userland/desktop/wayland/accounts.c:225
+msg	Sign in to {1} again	请重新登录 {1}
+# userland/desktop/wayland/accounts.c:238, userland/desktop/wayland/accounts.c:255
+msg	Synchronizing has stopped.	同步已停止。
+# userland/desktop/wayland/accounts.c:252
+msg	{1} accounts need you to sign in again	有 {1} 个账户需要重新登录
 # userland/desktop/wayland/admin-ask.c:920
 msg	Administrator permission	管理员权限
 # userland/desktop/wayland/admin-ask.c:931, userland/desktop/wayland/bluetooth-ask.c:394, userland/desktop/wayland/key-ask-draw.c:344

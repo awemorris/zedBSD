@@ -3560,6 +3560,9 @@ void kwl_network_key_failed(struct kwl_server *server, const char *ssid, int err
 void kwl_network_saved(struct kwl_server *server, char (*ssids)[KL_BACKEND_NETWORK_SSID_MAX], size_t count);
 void kwl_network_details(struct kwl_server *server, const struct kl_backend_network_link *links, size_t link_count, const char (*dns)[KL_BACKEND_NETWORK_ADDRESS_MAX], size_t dns_count);
 void kwl_network_scan_hold(unsigned on);
+/* The notice that an online account has to be signed in to again (accounts.c). */
+void kwl_accounts_tick(struct kwl_server *server);
+void kwl_accounts_close(void);
 void kwl_volume_tick(struct kwl_server *server);
 void kwl_volume_keep(struct kwl_server *server, const char *why);
 void kwl_volume_close(struct kwl_server *server);

@@ -869,6 +869,51 @@ int kl_backend_volumes_eject(struct kl_backend_volumes *volumes, const char *id,
 int kl_backend_volumes_take_result(struct kl_backend_volumes *volumes, uint32_t *request, int *error, char *user, size_t size);
 
 /*
+ * The user's online accounts (Microsoft, Google, Apple), as far as the
+ * compositor tells of them: which there are and which of them the user has
+ * to sign in to again.  On zedBSD the account daemon lists them; elsewhere
+ * the list stays empty.
+ */
+
+/* The most accounts kept, and the lengths of an account's texts with their NULs. */
+#define KL_BACKEND_ACCOUNTS_MAX		16U
+#define KL_BACKEND_ACCOUNT_ID_MAX	33U
+#define KL_BACKEND_ACCOUNT_ADDRESS_MAX	256U
+
+/* One account: its ID, its address, and whether the user has to sign in again (1). */
+struct kl_backend_online_account {
+	char id[KL_BACKEND_ACCOUNT_ID_MAX];
+	char address[KL_BACKEND_ACCOUNT_ADDRESS_MAX];
+	int sign_in;
+};
+
+struct kl_backend_online_accounts;
+
+/*
+ * Starts following the accounts.  Nothing here waits for the service.
+ * Returns NULL only without memory or without a thread.
+ */
+struct kl_backend_online_accounts *kl_backend_online_accounts_open(void);
+
+/*
+ * Stops following the accounts.
+ */
+void kl_backend_online_accounts_close(struct kl_backend_online_accounts *accounts);
+
+/*
+ * Reads what has arrived without waiting.  *changed is 1 when a list was
+ * read since the last update (a list that was lost and read again is one
+ * too), else 0.  Returns 0, or EINVAL.
+ */
+int kl_backend_online_accounts_update(struct kl_backend_online_accounts *accounts, unsigned *changed);
+
+/*
+ * Copies up to capacity accounts of the last list read and returns how many
+ * were copied.
+ */
+size_t kl_backend_online_accounts_get(const struct kl_backend_online_accounts *accounts, struct kl_backend_online_account *list, size_t capacity);
+
+/*
  * Bluetooth: the
  * controller's state and the user's switch, the devices (paired, seen by
  * a scan, connected), and the requests of the desktop (power, pair,

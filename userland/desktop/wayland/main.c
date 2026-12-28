@@ -2036,10 +2036,11 @@ service_cleanup(
 	/* The system extension's threads end before the backend closes (system.c), with the Bluetooth's and the phone's connections. */
 	kwl_system_close(server);
 
-	/* The daemons' connections the bar follows, each with its thread (network.c, media.c, volume.c). */
+	/* The daemons' connections the bar follows, each with its thread (network.c, media.c, accounts.c, volume.c). */
 	kwl_network_close();
 	kwl_power_menu_close();
 	kwl_media_close();
+	kwl_accounts_close();
 	kwl_volume_close(server);
 
 	/* Returns the OS resources after input and display cleanup. */
