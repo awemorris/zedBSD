@@ -29,6 +29,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <syslog.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -169,6 +170,14 @@ main(
 		return 1;
 	fprintf(stderr, "audiod: %s, %u Hz, %u frames a period, %s\n",
 	    audiod_device.dsp >= 0 ? "/dev/dsp0" : "no device",
+	    audiod_device.rate, audiod_device.period_frames,
+	    audiod_device.map != NULL ? "mmap" : "write");
+
+	/* The system log keeps it too, with the format, which tells how often the device wakes audiod. */
+	openlog("audiod", LOG_PID, LOG_DAEMON);
+	syslog(LOG_INFO, "%s, format 0x%x, %u channels, %u Hz, %u frames a period, %s",
+	    audiod_device.dsp >= 0 ? "/dev/dsp0" : "no device",
+	    (unsigned)audiod_device.format, (unsigned)audiod_device.channels,
 	    audiod_device.rate, audiod_device.period_frames,
 	    audiod_device.map != NULL ? "mmap" : "write");
 
