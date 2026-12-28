@@ -1,7 +1,8 @@
 #!/bin/sh
 # Checks that min(), max() and clamp() with a percentage are measured against the
 # box in transform-origin, translate and perspective-origin (CSS Values 4 section 10),
-# at once, after a change of the box, and in a transition.
+# at once, after a change of the box, in a transition, and added to the value under an
+# animation (composite add and accumulate), in translate and in transform's translate().
 # Last line: browser-transform-origin-minmax-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-transform-origin-minmax-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -51,6 +52,29 @@ b.style.translate = 'max(10%, 60px)';
 c.translate;
 b.getAnimations().forEach(function (a) { a.pause(); a.currentTime = 0; });
 console.log('ROW half ' + b.getBoundingClientRect().x);
+b.getAnimations().forEach(function (a) { a.cancel(); });
+
+/* The sum of the value under an animation and the animation's own, at an end and, with the last pair, halfway; transform's is the same sum as translate's. */
+function sum(property, composite) {
+	var pairs = [['max(10%, 60px)', 'min(10%, 60px)'], ['max(10%, 60px)', '5px'], ['5px', 'max(10%, 60px)'],
+	    ['20%', 'max(10%, 60px)'], ['max(10%, 60px)', '20%'], ['20%', '5px'], ['max(10%, 60px)', 'max(20%, 10px)', '0px']];
+	var out = pairs.map(function (pair) {
+		var values = pair.map(function (value) { return property === 'transform' ? 'translate(' + value + ', 0px)' : value; });
+		var animation, x;
+		b.style.cssText = property + ': ' + values[0];
+		animation = b.animate({ [property]: [values[2] || values[1], values[1]] }, { duration: 1000, composite: composite });
+		animation.pause();
+		animation.currentTime = 500;
+		x = b.getBoundingClientRect().x;
+		animation.cancel();
+		return x;
+	});
+	console.log('ROW ' + property + ' ' + composite + ' ' + out.join(' '));
+}
+sum('translate', 'add');
+sum('translate', 'accumulate');
+sum('transform', 'add');
+sum('transform', 'accumulate');
 </script>
 HTML
 
@@ -69,6 +93,10 @@ ROW 33px 0px|-33|33% 33%|33|33|33px 33px
 ROW 7px 0px|-7|7px 7px|7|7|7px 7px
 ROW wide 100
 ROW half 30
+ROW translate add 70 65 65 80 80 25 70
+ROW translate accumulate 70 65 65 80 80 25 70
+ROW transform add 70 65 65 80 80 25 70
+ROW transform accumulate 70 65 65 80 80 25 70
 WANT
 if ! diff "$work/want.txt" "$work/got.txt"; then
 	echo "$name: FAIL"

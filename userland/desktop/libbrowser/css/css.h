@@ -3147,7 +3147,7 @@ void css_motions_keep_moved(struct css_motions *motions, const struct dom_elemen
 int css_motion_style_mix(int channel, const struct css_style *a, const struct css_style *b, float t, struct css_intern *intern, struct css_calc_holder *holder, struct css_style *out);
 /* Whether a channel has the same value in two styles. */
 int css_motion_style_equal(int channel, const struct css_style *a, const struct css_style *b);
-int css_motion_style_compose(int channel, int accumulate, const struct css_style *under, struct css_intern *intern, struct css_style *value);
+int css_motion_style_compose(int channel, int accumulate, const struct css_style *under, struct css_intern *intern, struct css_calc_holder *holder, struct css_style *value);
 /* The value of a timing function (a transition-timing-function item as text) at a progress from 0 to 1. */
 float css_timing_ease(float progress, const char *text);
 int css_engine_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style);

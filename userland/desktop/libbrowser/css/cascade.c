@@ -33146,7 +33146,7 @@ cascade_motion_style_compose(
 	/* The composition may add to the shared table of values. */
 	cascade_lock_enter(engine);
 
-	error = css_motion_style_compose(channel, accumulate, under, engine->intern, value);
+	error = css_motion_style_compose(channel, accumulate, under, engine->intern, &engine->home->calc_holder, value);
 
 	cascade_lock_leave(engine);
 
