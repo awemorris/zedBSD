@@ -273,6 +273,12 @@ static int page_mask_owner_order(const void *first, const void *second);
 static int page_family_drawn(const void *family);
 static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void page_change_removed(void *context, struct dom_node *node);
+static struct bind_motions *page_child_motions_make(struct page *page, struct bind_window *window);
+static void page_child_motions_clock(struct page *page, struct bind_motions *state);
+static void page_child_motion_scope(struct bind_motions *state, struct css_engine *engine, const struct layout_tree *layout, int *none, struct page_motion_scope *scope);
+static void page_child_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
+static int page_child_motion_was_shown(void *context, const struct dom_element *element);
+static void page_transitions_drop_tree(struct dom_node *root, unsigned depth, uint32_t unloaded);
 static int page_control_validity(void *context, struct dom_element *element);
 static const char *page_styles_refusal(const struct page *page);
 static void page_styles_settle(struct page *page);
@@ -7013,6 +7019,251 @@ page_motion_scope_of(
 	scope->cancels = &page->motions_cancels;
 }
 
+/*
+ * Gives the window of a frame the document belongs to (NULL: it is the page's own, or a document no window shows): its
+ * transitions and animations are the window's.
+ */
+struct bind_window *
+page_frame_window(
+	const struct dom_document *document)
+{
+	struct bind_window *view;
+
+	/* A retired window, or one that shows another document now, has nothing of this one. */
+	if (document == NULL)
+		return NULL;
+	view = document->view;
+	if (view == NULL || view->detached || view->context_depth == 0U || view->document != document)
+		return NULL;
+
+	/* A frame's window. */
+	return view;
+}
+
+/*
+ * Attaches the transitions and animations of a frame's window (made when it has none) to an engine of its cascade, or
+ * without an engine brings them to the time of the clock (bind_host.child_motions).  An engine made to verify takes them but
+ * records no change.
+ */
+void
+page_child_motions(
+	void *context,
+	struct bind_window *window,
+	struct css_engine *engine,
+	int verification)
+{
+	struct bind_motions *state;
+	struct page *page;
+
+	/* Without an engine only a table the window has is brought up to the clock. */
+	page = context;
+	state = window->motions_state;
+	if (engine == NULL) {
+		if (state != NULL)
+			page_child_motions_clock(page, state);
+		return;
+	}
+
+	/* The first cascade of the document makes the table; without memory the frame has no transitions. */
+	if (state == NULL)
+		state = page_child_motions_make(page, window);
+	if (state == NULL)
+		return;
+
+	/* The engine computes styles with them, and tells the changes they start. */
+	css_engine_set_motions(engine, state->motions);
+	if (!verification)
+		css_engine_set_restyling(engine, page_child_restyling, state);
+	page_child_motions_clock(page, state);
+}
+
+/* Makes the table of a frame's window, run by the page's clock (NULL without memory). */
+static struct bind_motions *
+page_child_motions_make(
+	struct page *page,
+	struct bind_window *window)
+{
+	struct bind_motions *state;
+
+	/* The record the window keeps. */
+	state = calloc(1U, sizeof(*state));
+	if (state == NULL)
+		return NULL;
+	if (css_motions_create(&state->motions) != 0) {
+		free(state);
+		return NULL;
+	}
+
+	/* The clock is the page's, and an element is shown as the frame's last layout showed it. */
+	state->window = window;
+	state->context = page;
+	state->wake = 1;
+	state->now = page->motion_time;
+	css_motions_set_clock(state->motions, page_motion_clock, page);
+	css_motions_set_shown(state->motions, page_child_motion_was_shown, state);
+	window->motions_state = state;
+
+	/* Succeeded: the window keeps it. */
+	return state;
+}
+
+/* Brings the table of a frame's window to the page's animation time, computing its moving elements' styles again. */
+static void
+page_child_motions_clock(
+	struct page *page,
+	struct bind_motions *state)
+{
+	/* The table is at this time already. */
+	if (state->now == page->motion_time)
+		return;
+	state->now = page->motion_time;
+
+	/* What runs or is due to change takes new values. */
+	if (css_motions_running(state->motions) || css_motions_change_due(state->motions))
+		(void)css_motions_mark(state->motions, NULL, NULL);
+}
+
+/* The scope of a frame's document: its window's table and the engine and layout given (either may be NULL). */
+static void
+page_child_motion_scope(
+	struct bind_motions *state,
+	struct css_engine *engine,
+	const struct layout_tree *layout,
+	int *none,
+	struct page_motion_scope *scope)
+{
+	scope->page = state->context;
+	scope->window = state->window;
+	scope->document = state->window->document;
+	scope->css = engine;
+	scope->layout = layout;
+	scope->motions = state->motions;
+	scope->none = none;
+	scope->syncing = &state->syncing;
+	scope->cancels = &state->cancels;
+}
+
+/* The restyling hook of a frame's engine (css_engine_set_restyling): as the page's, and the next rendering update tells it. */
+static void
+page_child_restyling(
+	void *context,
+	struct dom_element *element,
+	const struct css_style *before,
+	const struct css_style *after,
+	int ticked)
+{
+	struct page_motion_scope scope;
+	struct bind_motions *state;
+	int none;
+
+	/* A change with a transition is told by the frame's next rendering update (no script runs here). */
+	state = context;
+	if (!ticked && (before->transition_duration != NULL || after->transition_duration != NULL))
+		state->wake = 1;
+	page_child_motion_scope(state, NULL, NULL, &none, &scope);
+	page_restyle_note(&scope, element, before, after, ticked);
+}
+
+/* Whether the last layout of a frame showed an element (page_motion_was_shown for the frame's window). */
+static int
+page_child_motion_was_shown(
+	void *context,
+	const struct dom_element *element)
+{
+	struct page_transition_pass pass;
+	struct page_motion_scope scope;
+	struct bind_motions *state;
+	struct css_engine *engine;
+	int none;
+
+	/* Without the transition events' walk every element is taken as shown; before the first walk, none is. */
+	state = context;
+	if (!bind_transition_enabled(state->window))
+		return 1;
+	engine = bind_style_context_current(state->window);
+	page_child_motion_scope(state, engine, NULL, &none, &scope);
+	memset(&pass, 0, sizeof(pass));
+	pass.scope = &scope;
+	pass.number = state->window->transition_pass;
+	if (pass.number == 0U)
+		return 0;
+
+	/* Without an engine only the walk's marks tell. */
+	if (engine == NULL)
+		return element->transition_box_pass == pass.number;
+	return page_motion_shown(&pass, element);
+}
+
+/*
+ * Notes the change of a frame's elements with a running transition, as page_animation_tick does for the page's: gives how
+ * many still run, and *rest the milliseconds until the next step of the ones that only turn (bind_host.child_animation_tick).
+ */
+int
+page_child_animation_tick(
+	void *context,
+	struct bind_window *window,
+	int *rest)
+{
+	struct bind_motions *state;
+	struct page *page;
+	int running;
+	int every;
+
+	/* The frame's time is the page's, which only moves forward. */
+	*rest = 0;
+	page = context;
+	state = window->motions_state;
+	if (state == NULL)
+		return 0;
+	if (page->now > page->motion_time)
+		page->motion_time = page->now;
+	state->now = page->motion_time;
+
+	/* What started since the last layout begins at this frame, and what runs takes its values at it. */
+	css_motions_start_pending(state->motions);
+	running = css_motions_mark(state->motions, NULL, NULL);
+
+	/* The next step of the animations that only turn. */
+	if (running == 0) {
+		*rest = css_motions_turn_rest(state->motions, NULL, NULL);
+		every = css_motions_turn_every_frame(state->motions);
+		if (*rest > 0 && every) {
+			*rest = 0;
+			running = 1;
+		}
+	}
+	return running;
+}
+
+/* Brings a frame's transitions and animations to the page's time between frames (bind_host.child_animation_catch_up). */
+void
+page_child_animation_catch_up(
+	void *context,
+	struct bind_window *window)
+{
+	struct page *page;
+
+	/* The page's own come to the time with them. */
+	page = context;
+	page_animation_catch_up(page);
+	if (window->motions_state != NULL)
+		page_child_motions_clock(page, window->motions_state);
+}
+
+/* Forgets the transitions of a subtree that went out of a frame's document (bind_host.child_node_removed). */
+void
+page_child_node_removed(
+	void *context,
+	struct bind_window *window,
+	struct dom_node *node)
+{
+	UNUSED_PARAMETER(context);
+	if (window->motions_state == NULL)
+		return;
+	css_motions_drop_tree(window->motions_state->motions, node);
+	page_transitions_drop_tree(node, 0U, 0U);
+}
+
 /* Starts and stops the animation and transition events for the elements the layout shows animated. */
 static void
 page_animations_sync(
@@ -7301,7 +7552,16 @@ page_animation_elapsed(
 	int index,
 	double *elapsed)
 {
+	struct bind_window *window;
 	struct page *page;
+
+	/* A frame's document has its window's table. */
+	window = page_frame_window(element->node.document);
+	if (window != NULL) {
+		if (window->motions_state == NULL)
+			return 0;
+		return css_motions_animation_elapsed(window->motions_state->motions, element, index, elapsed);
+	}
 
 	page = page_of_document(context, element->node.document);
 	if (page->motions == NULL)
@@ -10148,13 +10408,14 @@ page_change_scope(
 /*
  * Forgets what the layouts reported of the transitions of a subtree that went out of the document (the trees of its shadow roots
  * too): an element put back has no value to change from, as one made new (no layout has shown it), and its animation starts anew
- * when a layout names it.  A link or style element put back processes its sheet again, and has its load or error event once more.
- * An open popover, a modal dialog and a fullscreen element are none any more.
+ * when a layout names it.  A link or style element put back processes its sheet again, and has its load or error event once more
+ * (unloaded: the node flags it loses for that; 0 for a frame's, which keeps them).  An open popover, a modal dialog and a fullscreen element are none any more.
  */
 static void
 page_transitions_drop_tree(
 	struct dom_node *root,
-	unsigned depth)
+	unsigned depth,
+	uint32_t unloaded)
 {
 	struct dom_element *element;
 	struct dom_node *node;
@@ -10169,10 +10430,10 @@ page_transitions_drop_tree(
 			element->transition_capacity = 0U;
 			element->transition_box_pass = 0U;
 			element->animation_left = 1U;
-			element->node.flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
+			element->node.flags &= ~unloaded;
 
 			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
-				page_transitions_drop_tree(element->shadow_root, depth + 1U);
+				page_transitions_drop_tree(element->shadow_root, depth + 1U, unloaded);
 		}
 		if (node->first_child != NULL) {
 			node = node->first_child;
@@ -10202,7 +10463,7 @@ page_change_removed(
 		page_user_sweep(page);
 	if (page->motions != NULL)
 		css_motions_drop_tree(page->motions, node);
-	page_transitions_drop_tree(node, 0U);
+	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED);
 	page_containers_drop(page, node);
 	if (page->css != NULL && node->type == DOM_ELEMENT)
 		css_engine_invalidate(page->css, (struct dom_element *)node, CSS_RESTYLE_SUBTREE | CSS_RESTYLE_DROP);

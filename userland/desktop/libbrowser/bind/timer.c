@@ -1631,8 +1631,7 @@ timer_run_frame(
 	}
 
 	/* The animations are brought to the frame's time before any callback (update animations). */
-	if (window->host.animation_tick != NULL)
-		(void)window->host.animation_tick(window->host.context, &rest);
+	(void)bind_window_animation_tick(window, &rest);
 
 	/*
 	 * They leave the queue, and run in the order they were made.  From the last place to the first: one that leaves moves

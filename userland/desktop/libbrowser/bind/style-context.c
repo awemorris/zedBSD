@@ -105,6 +105,8 @@ struct bind_style_context {
 	unsigned holds;
 	/* Set for one counted among the frames' engines made, which is then counted when it is released. */
 	int counted;
+	/* The cascade whose styles this one's changed from, held until a layout is made of this one's (NULL: none). */
+	struct bind_style_context *previous;
 };
 
 /* The growth of all the kept engines of the process's frames (the sum of their contexts' growth). */
@@ -245,6 +247,10 @@ bind_style_context_engine(
 	if (window->detached)
 		return 0;
 
+	/* The window's transitions and animations are brought to the clock's time first, unless a caller reads styles of it. */
+	if (window->style_holds == 0U && window->host.child_motions != NULL)
+		window->host.child_motions(window->host.context, window, NULL, 0);
+
 	/*
 	 * Whether the cache stands (why NULL) or is made again, and what the lines of BROWSER_WATCH say made it so.
 	 * A Document of the same generation keeps it whatever else holds (a caller may hold a style the engine gave
@@ -279,6 +285,29 @@ bind_style_context_engine(
 		old = window->style_context;
 		window->style_context = context;
 		style_context_told(old, why, started);
+
+		/*
+		 * A Document other than the retired one's starts with no transitions or animations.  Otherwise what runs goes on,
+		 * and the new engine's styles change from those the last layout was made of (the retired cascade's, or the one it
+		 * still holds itself), which stay until a layout is made of the new ones.
+		 */
+		if (old != NULL && old->document != window->document) {
+			bind_window_motions_release(window);
+		} else if (old != NULL) {
+			css_engine_set_restyling(old->engine, NULL, NULL);
+			css_engine_set_marks(old->engine, 0);
+			css_engine_set_motions(old->engine, NULL);
+			if (old->previous != NULL) {
+				context->previous = old->previous;
+				old->previous = NULL;
+			} else {
+				bind_window_child_styles_keep(old);
+				context->previous = old;
+			}
+			css_engine_set_previous(context->engine, context->previous->engine);
+		}
+		if (window->host.child_motions != NULL)
+			window->host.child_motions(window->host.context, window, context->engine, 0);
 		if (old != NULL) {
 			old->next = window->style_retired;
 			window->style_retired = old;
@@ -290,6 +319,12 @@ bind_style_context_engine(
 
 		/* The parsed sheets no cascade holds any more go with it (those of a retired one stay until it does). */
 		style_context_shared_trim(window);
+
+		/* What leaves the tree is forgotten by the window's transitions and animations, kept engine or not. */
+		if (window->host.child_node_removed != NULL) {
+			window->document->change_removed = style_context_change_removed;
+			window->document->change_scope_context = window;
+		}
 
 		/* A kept engine is told what each change reaches and what leaves the tree; the marks made before it are of no use to it. */
 		if (window->host.keep_styles) {
@@ -394,6 +429,8 @@ bind_window_child_styles_fresh(
 	if (error != 0)
 		return error;
 	style_context_tell(window, context);
+	if (window->host.child_motions != NULL)
+		window->host.child_motions(window->host.context, window, context->engine, 1);
 
 	/* Succeeded: the engine is the holder's until it is discarded. */
 	*engine = context->engine;
@@ -448,6 +485,140 @@ bind_window_child_styles_keep(
 {
 	/* The hold keeps the engine until it is discarded. */
 	(void)portable_atomic_add_fetch(&holder->holds, 1U, PORTABLE_RELAXED);
+}
+
+/*
+ * Lets go of what a child's engine changed its styles from, once a layout is
+ * made of them (engine: the one of that layout; nothing is done for another).
+ */
+void
+bind_window_child_styles_settle(
+	struct bind_window *window,
+	const struct css_engine *engine)
+{
+	struct bind_style_context *context;
+
+	/* Only the window's cascade of that engine. */
+	context = window->style_context;
+	if (context == NULL || context->engine != engine)
+		return;
+
+	/* What the styles changed from goes, and the cascade it came from. */
+	css_engine_settle(context->engine);
+	style_context_destroy(context->previous);
+	context->previous = NULL;
+}
+
+/* Lets the window's transitions and animations go, and takes them from its engines. */
+void
+bind_window_motions_release(
+	struct bind_window *window)
+{
+	struct bind_style_context *context;
+	struct bind_motions *state;
+
+	/* A window that has none. */
+	state = window->motions_state;
+	if (state == NULL)
+		return;
+	window->motions_state = NULL;
+
+	/* No engine of the window's points at them any more. */
+	context = window->style_context;
+	if (context != NULL) {
+		css_engine_set_motions(context->engine, NULL);
+		css_engine_set_restyling(context->engine, NULL, NULL);
+	}
+
+	/* A use under way frees them when it ends. */
+	state->released = 1;
+	if (state->holds != 0U)
+		return;
+	css_motions_destroy(state->motions);
+	free(state);
+}
+
+/* Keeps a window's transitions and animations (NULL: it has none) until bind_window_motions_let_go. */
+struct bind_motions *
+bind_window_motions_hold(
+	struct bind_window *window)
+{
+	struct bind_motions *state;
+
+	state = window->motions_state;
+	if (state != NULL)
+		state->holds++;
+	return state;
+}
+
+/* Ends a bind_window_motions_hold: a record the window let go meanwhile is freed with the last one. */
+void
+bind_window_motions_let_go(
+	struct bind_motions *state)
+{
+	/* Another use keeps it, or the window does. */
+	state->holds--;
+	if (state->holds != 0U || !state->released)
+		return;
+
+	/* The window let it go. */
+	css_motions_destroy(state->motions);
+	free(state);
+}
+
+/*
+ * Asks for a rendering update of the window when its transitions or animations
+ * have something to tell: a change was noted, one runs, one is due to change,
+ * or one only turns.
+ */
+void
+bind_window_motions_wake(
+	struct bind_window *window)
+{
+	struct bind_motions *state;
+
+	/* A use under way (the telling of the events) asks for what follows itself. */
+	state = window->motions_state;
+	if (state == NULL || state->holds != 0U || window->detached)
+		return;
+	if (!state->wake && !css_motions_running(state->motions) && !css_motions_change_due(state->motions) &&
+	    css_motions_turn_rest(state->motions, NULL, NULL) == 0)
+		return;
+	state->wake = 0;
+	(void)bind_rendering_request(window);
+}
+
+/*
+ * Brings the animations of a window to the time of the frame (bind_host
+ * animation_tick, or for a frame its own): gives how many still run, and *rest
+ * the milliseconds until the next step of those that only turn.
+ */
+int
+bind_window_animation_tick(
+	struct bind_window *window,
+	int *rest)
+{
+	/* A frame's window runs its own. */
+	*rest = 0;
+	if (window->context_depth != 0 && window->host.child_animation_tick != NULL)
+		return window->host.child_animation_tick(window->host.context, window, rest);
+	if (window->host.animation_tick == NULL)
+		return 0;
+	return window->host.animation_tick(window->host.context, rest);
+}
+
+/* Brings the animations of a window to its time between frames (for a frame, its own). */
+void
+bind_window_animation_catch_up(
+	struct bind_window *window)
+{
+	/* A frame's window runs its own. */
+	if (window->context_depth != 0 && window->host.child_animation_catch_up != NULL) {
+		window->host.child_animation_catch_up(window->host.context, window);
+		return;
+	}
+	if (window->host.animation_catch_up != NULL)
+		window->host.animation_catch_up(window->host.context);
 }
 
 /*
@@ -592,6 +763,10 @@ style_context_follow(
 	crowded = css_engine_calc_crowded(context->engine);
 	if (!crowded)
 		crowded = css_engine_calc_short(context->engine);
+	if (window->motions_state != NULL && css_motions_calc_crowded(window->motions_state->motions)) {
+		css_motions_rehold(window->motions_state->motions);
+		crowded = 1;
+	}
 	if (crowded) {
 		*why = "calc";
 		return 0;
@@ -797,10 +972,14 @@ style_context_change_removed(
 	struct bind_window *window;
 	struct bind_style_context *context;
 
-	/* Only an engine that keeps styles, and only elements have them. */
+	/* The window's transitions and animations forget the subtree. */
 	window = argument;
+	if (window->motions_state != NULL && window->host.child_node_removed != NULL)
+		window->host.child_node_removed(window->host.context, window, node);
+
+	/* Only an engine that keeps styles, and only elements have them. */
 	context = window->style_context;
-	if (context == NULL || node->type != DOM_ELEMENT)
+	if (context == NULL || !window->host.keep_styles || node->type != DOM_ELEMENT)
 		return;
 	css_engine_invalidate(context->engine, (struct dom_element *)node, CSS_RESTYLE_SUBTREE | CSS_RESTYLE_DROP);
 }
@@ -1210,6 +1389,9 @@ void
 bind_style_context_release(
 	struct bind_window *window)
 {
+	/* The transitions and animations first: the engines are taken from them. */
+	bind_window_motions_release(window);
+
 	/* No permanent VM roots are registered by the C context; a layout made with its engine may still hold it. */
 	style_context_leave(window->style_context);
 	window->style_context = NULL;
@@ -1303,6 +1485,10 @@ style_context_destroy(
 	left = portable_atomic_sub_fetch(&context->holds, 1U, PORTABLE_ACQ_REL);
 	if (left != 0U)
 		return;
+
+	/* The cascade its styles changed from, which it held. */
+	style_context_destroy(context->previous);
+	context->previous = NULL;
 
 	/* A frame's engine counted when it was made. */
 	if (context->counted)

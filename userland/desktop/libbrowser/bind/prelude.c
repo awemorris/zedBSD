@@ -7283,8 +7283,8 @@ prelude_animation_catch_up(
 	UNUSED_PARAMETER(count);
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
-	if (!window->rendering_active && !window->detached && window->host.animation_catch_up != NULL)
-		window->host.animation_catch_up(window->host.context);
+	if (!window->rendering_active && !window->detached)
+		bind_window_animation_catch_up(window);
 	return 0;
 }
 
@@ -8288,10 +8288,8 @@ prelude_animation_tick(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 	window = bind_window_of(realm);
-	running = 0;
 	rest = 0;
-	if (window->host.animation_tick != NULL)
-		running = window->host.animation_tick(window->host.context, &rest);
+	running = bind_window_animation_tick(window, &rest);
 	window->turns_unseen = running == 0 && rest < 0;
 	*result = running == 0 && rest > 0 ? vm_value_int32(rest) : vm_value_boolean(running != 0);
 	return 0;

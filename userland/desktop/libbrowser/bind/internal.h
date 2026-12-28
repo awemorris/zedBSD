@@ -283,6 +283,29 @@ struct bind_timer {
 struct bind_style_context;
 
 /*
+ * The transitions and animations of a frame's document, which its window keeps as the page keeps its own document's.  The page
+ * that lays the frame out makes them (bind_host.child_motions) and runs them; the window releases them when its document goes or
+ * it retires.
+ */
+struct bind_motions {
+	struct css_motions *motions;
+	struct bind_window *window;
+	/* The host that runs them (the page that lays the frame out). */
+	void *context;
+	/* Set while the events of a layout are told (no restyle is recorded then). */
+	int syncing;
+	/* Uses that keep the record while the window lets it go (bind_window_motions_hold), and set once it did. */
+	unsigned holds;
+	int released;
+	/* A change was noted that the next rendering update of the window tells. */
+	int wake;
+	/* The transitions cancelled at the last telling of the events (css_motions_cancels). */
+	uint32_t cancels;
+	/* The time of the animations' clock the table was last brought to. */
+	double now;
+};
+
+/*
  * The sheet of a <style> element (or an adopted one) of a child Document, parsed once and shared by the window's cascades: the
  * text it was parsed from and its hash, and the base URL its url() values were resolved against (NULL without one).  The table
  * of them holds one holder of each sheet and frees the text and the base.
@@ -406,6 +429,8 @@ struct bind_window {
 	struct bind_host host;
 	/* This child-only C cache owns engine storage without registering VM roots. */
 	struct bind_style_context *style_context;
+	/* This child-only window's transitions and animations (NULL until its first cascade, or without a host that runs them). */
+	struct bind_motions *motions_state;
 	/* The caches it took the place of while a caller held styles of theirs (style_holds of them), destroyed when the last lets go. */
 	struct bind_style_context *style_retired;
 	unsigned style_holds;
@@ -1633,6 +1658,18 @@ int bind_style_context_compute(struct bind_window *window, struct dom_element *e
 int bind_style_context_compute_pseudo(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 unsigned bind_document_color_scheme(const struct dom_document *document);
 void bind_style_context_release(struct bind_window *window);
+/* Lets the window's transitions and animations go, and takes them from its engines. */
+void bind_window_motions_release(struct bind_window *window);
+/* Keeps a window's transitions and animations while they are used by code a release may run in (NULL: none), until they are let go. */
+struct bind_motions *bind_window_motions_hold(struct bind_window *window);
+void bind_window_motions_let_go(struct bind_motions *state);
+/* Asks for a rendering update of the window when its transitions or animations have something to tell. */
+void bind_window_motions_wake(struct bind_window *window);
+/* Lets go of what a child's engine changed its styles from, once a layout is made of them. */
+void bind_window_child_styles_settle(struct bind_window *window, const struct css_engine *engine);
+/* The animations' tick and catch-up of a window: a frame's own, else the page's (bind_host). */
+int bind_window_animation_tick(struct bind_window *window, int *rest);
+void bind_window_animation_catch_up(struct bind_window *window);
 void bind_style_memo_release(struct bind_window *window);
 
 /* Window environment state is traced, disconnected and checkpointed by its owner. */
