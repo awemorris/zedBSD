@@ -712,6 +712,13 @@ model_parse(
 		} else if (type == 103) {
 			/* A @starting-style rule takes no prelude before its block. */
 			valid = model_starting_style_valid(tokens, count, index);
+		} else if (type == 105) {
+			/* An @property rule is kept only when its name, syntax, inherits and initial-value are valid. */
+			status = css_property_text_valid(model->heap, units + start_offset, end_offset - start_offset, &valid);
+			if (status != 0) {
+				wb_arena_release(&arena);
+				return status;
+			}
 		} else if (type != 0) {
 			/* Recognized groups remain top-level sources even when their condition is false. */
 			valid = 1;

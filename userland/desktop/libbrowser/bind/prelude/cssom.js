@@ -366,9 +366,8 @@
         i = m ? m[0].length : 1;
       }
       j = scanTo(src, i, '{;');
-      // An @media or @container prelude is kept as written: a group of it that is no feature is written back as it was.  So is an
-      // @import's, whose URL may hold spaces that count.
-      var keep = at === 'media' || at === 'container' || at === 'import' ? trim : collapse;
+      // An @media, @container, @import, or @property prelude is kept without collapsing whitespace so escapes and spaces stay intact.
+      var keep = at === 'media' || at === 'container' || at === 'import' || at === 'property' ? trim : collapse;
       if (j < 0) return { at: at, prelude: keep(src.slice(i)), body: null };
       if (src[j] === '{') {
         end = matchBlock(src, j);
@@ -826,11 +825,40 @@
       for (i = 0; i + 1 < flat.length; i += 2) out.push([flat[i], flat[i + 1]]);
       return out;
     }
-    // Whether a rule inside another one is no rule: a group without a block, an @container whose condition is not valid, or an @starting-style with a prelude.
+    // Serializes a CSS identifier per CSSOM.
+    function serializeCssIdent(s) {
+      var out = '', i, c, ch;
+      for (i = 0; i < s.length; i++) {
+        c = s.charCodeAt(i);
+        ch = s.charAt(i);
+        if (c === 0) out += '\uFFFD';
+        else if ((c >= 0x01 && c <= 0x1F) || c === 0x7F) out += '\\' + c.toString(16) + ' ';
+        else if ((i === 0 && c >= 0x30 && c <= 0x39) || (i === 1 && c >= 0x30 && c <= 0x39 && s.charCodeAt(0) === 0x2D)) out += '\\' + c.toString(16) + ' ';
+        else if (i === 0 && s.length === 1 && c === 0x2D) out += '\\-';
+        else if (c >= 0x80 || c === 0x2D || c === 0x5F || (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A)) out += ch;
+        else out += '\\' + ch;
+      }
+      return out;
+    }
+    // Serializes a CSS string per CSSOM.
+    function serializeCssString(s) {
+      var out = '"', i, c, ch;
+      for (i = 0; i < s.length; i++) {
+        c = s.charCodeAt(i);
+        ch = s.charAt(i);
+        if (c === 0) out += '\uFFFD';
+        else if ((c >= 0x01 && c <= 0x1F) || c === 0x7F) out += '\\' + c.toString(16) + ' ';
+        else if (c === 0x22 || c === 0x5C) out += '\\' + ch;
+        else out += ch;
+      }
+      return out + '"';
+    }
+    // Whether a rule inside another one is no rule: a group without a block, an @container whose condition is not valid, an @starting-style with a prelude, or an invalid @property.
     function droppedRule(rule) {
       return rule._bare === true ||
         (rule._kind === 'container' && native.containerQueries(rule._prelude) === null) ||
-        (rule._kind === 'starting-style' && trim(withoutComments(rule._prelude)) !== '');
+        (rule._kind === 'starting-style' && trim(withoutComments(rule._prelude)) !== '') ||
+        (rule._kind === 'property' && rule._prop === null);
     }
     class CSSContainerRule extends CSSConditionRule {
       get conditionText() {
@@ -862,10 +890,10 @@
     OBJECT_DEFINE_PROPERTY(CSSFontFaceRule.prototype, 'constructor', { __proto__: null, value: CSSFontFaceRule, writable: true, enumerable: false, configurable: true });
     tag(CSSFontFaceRule, 'CSSFontFaceRule');
     class CSSPropertyRule extends CSSRule {
-      get name() { return this._prelude; }
-      get syntax() { return unquote(findDesc(this, 'syntax')); }
-      get inherits() { return findDesc(this, 'inherits') === 'true'; }
-      get initialValue() { var v = findDesc(this, 'initial-value'); return v === '' ? null : v; }
+      get name() { return this._prop ? this._prop[0] : this._prelude; }
+      get syntax() { return this._prop ? this._prop[1] : unquote(findDesc(this, 'syntax')); }
+      get inherits() { return this._prop ? this._prop[2] : findDesc(this, 'inherits') === 'true'; }
+      get initialValue() { return this._prop ? this._prop[3] : (function (v) { return v === '' ? null : v; }(findDesc(this, 'initial-value'))); }
     }
     tag(CSSPropertyRule, 'CSSPropertyRule');
     class CSSCounterStyleRule extends CSSRule {
@@ -1600,6 +1628,8 @@
         // Kept as written.
       } else if (C === CSSFontFaceRule) {
         hidden(rule, '_rawList', r.body === null ? [] : fontFaceDecls(r.body));
+      } else if (C === CSSPropertyRule) {
+        hidden(rule, '_prop', r.body === null || typeof native.propertyRule !== 'function' ? null : native.propertyRule(r.prelude, r.body));
       } else {
         hidden(rule, '_rawList', r.body === null ? [] : rawDecls(r.body));
       }
@@ -1660,7 +1690,12 @@
           for (i = 0; i < rule._children.length; i++) ARR_PUSH(parts, rule._children[i].cssText);
           inner = parts.join(' ');
           return '@page' + (rule._prelude ? ' ' + rule._prelude : '') + ' { ' + (inner !== '' ? inner + ' ' : '') + '}';
-        case 'font-face': case 'property': case 'counter-style':
+        case 'property':
+          if (rule._prop) {
+            return '@property ' + serializeCssIdent(rule._prop[0]) + ' { syntax: ' + serializeCssString(rule._prop[1]) + '; inherits: ' + (rule._prop[2] ? 'true' : 'false') + ';' + (rule._prop[3] !== null ? ' initial-value: ' + rule._prop[3] + ';' : '') + ' }';
+          }
+          return '@' + kind + (rule._prelude ? ' ' + rule._prelude : '') + ' { }';
+        case 'font-face': case 'counter-style':
           return '@' + kind + (rule._prelude ? ' ' + rule._prelude : '') + ' { ' + (rule._rawList.length ? rawText(rule._rawList) + ' ' : '') + '}';
         case 'layer':
           if (rule._children === undefined) return '@layer ' + rule._prelude.split(',').map(trim).join(', ') + ';';

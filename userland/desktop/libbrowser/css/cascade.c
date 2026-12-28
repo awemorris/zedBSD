@@ -13678,7 +13678,7 @@ cascade_customs_make(
 
 		/* A reference that cannot be replaced makes the property invalid (a registered one, or one its syntax does not take, unset). */
 		rule = engine->registry.count != 0 ? cascade_registration_find(engine, node->name) : NULL;
-		if (rule != NULL && (error != 0 || !css_syntax_matches(rule->syntax, tokens->items, tokens->count))) {
+		if (rule != NULL && (error != 0 || !css_syntax_matches_rule(rule, tokens->items, tokens->count))) {
 			cascade_custom_unset(engine, rule, inherited, node);
 			continue;
 		}
@@ -13822,8 +13822,8 @@ cascade_customs_computed(
 		node = nodes[index];
 		rule = node->invalid ? NULL : cascade_registration_find(engine, node->name);
 		made = 0;
-		converted = rule != NULL && rule->syntax != CSS_SYNTAX_ANY && rule->syntax != CSS_SYNTAX_OTHER &&
-		    css_custom_computed(rule->syntax, node->tokens, node->count, &metrics, &arena, computed, &made) &&
+		converted = rule != NULL && rule->syntax != CSS_SYNTAX_ANY &&
+		    css_custom_computed_rule(rule, node->tokens, node->count, &metrics, &arena, computed, &made) &&
 		    !cascade_tokens_alike(computed, made, node->tokens, node->count);
 		if (!converted && !changed) {
 			kept = node;
@@ -30245,8 +30245,14 @@ cascade_custom_mix(
 	for (end = 0; end < 2; end++) {
 		if ((end == 0 ? from : to) != NULL)
 			continue;
-		if (own == NULL || own->invalid)
+		if (own == NULL || own->invalid) {
+			if (rule->initial != NULL && rule->initial_count != 0) {
+				ends[end] = rule->initial;
+				counts[end] = rule->initial_count;
+				continue;
+			}
 			return 0;
+		}
 		ends[end] = own->tokens;
 		counts[end] = own->count;
 	}
@@ -30343,9 +30349,10 @@ cascade_animation_customs(
 	const struct css_keyframe *frame;
 	const struct css_keyframe *from_frame;
 	const struct css_keyframe *to_frame;
-	const struct css_keyframe *chosen;
 	const struct css_declaration *declaration;
 	const struct css_declaration *earlier;
+	const struct css_declaration *from_decl;
+	const struct css_declaration *to_decl;
 	const struct css_declaration *shown;
 	const struct css_property_rule *registered;
 	float from_offset;
@@ -30356,6 +30363,8 @@ cascade_animation_customs(
 	size_t before;
 	size_t seen;
 	int slot;
+	int mixed;
+	int is_revert;
 
 	for (index = 0; index < rule->frame_count; index++) {
 		for (at = 0; at < rule->frames[index].declaration_count; at++) {
@@ -30408,22 +30417,46 @@ cascade_animation_customs(
 			if (slot >= CASCADE_ANIM_CUSTOMS)
 				continue;
 
+			/* A revert or revert-layer in an animation keyframe resolves to the element's non-animated underlying value. */
+			from_decl = NULL;
+			if (from_frame != NULL)
+				from_decl = cascade_keyframe_custom(from_frame, declaration->custom_name);
+			if (from_decl != NULL && from_decl->raw_count == 1U && from_decl->raw[0].type == CSS_TOKEN_IDENT) {
+				is_revert = css_ident_equal(&from_decl->raw[0], "revert");
+				if (!is_revert)
+					is_revert = css_ident_equal(&from_decl->raw[0], "revert-layer");
+				if (is_revert)
+					from_decl = NULL;
+			}
+			to_decl = NULL;
+			if (to_frame != NULL)
+				to_decl = cascade_keyframe_custom(to_frame, declaration->custom_name);
+			if (to_decl != NULL && to_decl->raw_count == 1U && to_decl->raw[0].type == CSS_TOKEN_IDENT) {
+				is_revert = css_ident_equal(&to_decl->raw[0], "revert");
+				if (!is_revert)
+					is_revert = css_ident_equal(&to_decl->raw[0], "revert-layer");
+				if (is_revert)
+					to_decl = NULL;
+			}
+
 			/* A registered property whose syntax mixes takes the mix of the two values (the element's own where a keyframe has none). */
-			registered = engine->registry.count != 0 ? cascade_registration_find(engine, declaration->custom_name) : NULL;
-			if (registered != NULL && cascade_custom_mix(engine, style, registered, declaration->custom_name,
-			    from_frame != NULL ? cascade_keyframe_custom(from_frame, declaration->custom_name) : NULL,
-			    to_frame != NULL ? cascade_keyframe_custom(to_frame, declaration->custom_name) : NULL, share, slot)) {
+			registered = NULL;
+			if (engine->registry.count != 0)
+				registered = cascade_registration_find(engine, declaration->custom_name);
+			mixed = 0;
+			if (registered != NULL)
+				mixed = cascade_custom_mix(engine, style, registered, declaration->custom_name, from_decl, to_decl, share, slot);
+			if (mixed) {
 				if (slot == engine->work.anim_custom_count)
 					engine->work.anim_custom_count++;
 				engine->work.anim_customs[slot] = &engine->work.anim_mixed[slot];
 				continue;
 			}
 
-			/* Any other takes the value of the nearer keyframe. */
-			chosen = share < 0.5f ? from_frame : to_frame;
-			if (chosen == NULL)
+			/* Any other takes the value of the nearer keyframe (leaving the underlying value when reverted). */
+			shown = share < 0.5f ? from_decl : to_decl;
+			if (shown == NULL)
 				continue;
-			shown = cascade_keyframe_custom(chosen, declaration->custom_name);
 			if (slot == engine->work.anim_custom_count)
 				engine->work.anim_custom_count++;
 

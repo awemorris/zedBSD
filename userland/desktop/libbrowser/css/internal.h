@@ -1309,6 +1309,22 @@ struct css_keyframes_rule {
 #define CSS_SYNTAX_ANGLE		7
 #define CSS_SYNTAX_TIME			8
 #define CSS_SYNTAX_OTHER		9	/* any other valid syntax: its values are taken as written and do not mix */
+#define CSS_SYNTAX_RESOLUTION		10
+#define CSS_SYNTAX_STRING		11
+#define CSS_SYNTAX_URL			12
+#define CSS_SYNTAX_IMAGE		13
+#define CSS_SYNTAX_TRANSFORM_FUNCTION	14
+#define CSS_SYNTAX_TRANSFORM_LIST	15
+#define CSS_SYNTAX_CUSTOM_IDENT		16
+#define CSS_SYNTAX_LITERAL		17
+
+/* One |-separated branch of an @property syntax definition, with its multiplier (0, '+', or '#') and literal ident text if CSS_SYNTAX_LITERAL. */
+struct css_syntax_component {
+	int kind;
+	int multiplier;
+	const uint16_t *ident;
+	size_t ident_length;
+};
 
 /*
  * An @property rule: the custom property it registers (an atom), the kind of value its syntax takes (CSS_SYNTAX_*), whether
@@ -1319,6 +1335,8 @@ struct css_property_rule {
 	struct vm_string *name;
 	int syntax;
 	int inherits;
+	const struct css_syntax_component *components;
+	size_t component_count;
 	const struct css_token *initial;
 	size_t initial_count;
 	const struct css_media *media;
@@ -1502,6 +1520,8 @@ struct css_sheet {
 	size_t keyframe_count;
 	struct css_property_rule *properties;
 	size_t property_count;
+	/* The heap whose atoms the sheet carries (used when resolving URLs in registered initial values). */
+	struct vm_heap *heap;
 	struct css_rule_index index;
 	int origin;
 	/*
@@ -1681,6 +1701,9 @@ int css_parse_filters(struct css_parse *parse, const struct css_token *tokens, s
 int css_system_color(const struct css_token *token, int dark, uint32_t *color);
 
 int css_syntax_matches(int syntax, const struct css_token *tokens, size_t count);
+int css_syntax_matches_component(const struct css_syntax_component *component, const struct css_token *tokens, size_t count);
+int css_syntax_matches_rule(const struct css_property_rule *rule, const struct css_token *tokens, size_t count);
+int css_property_text_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid_out);
 int css_unit_known(const struct css_token *token);
 
 /*
@@ -1701,10 +1724,12 @@ struct css_custom_metrics {
 };
 
 /* The most tokens the computed value of a registered custom property takes (css_custom_computed). */
-#define CSS_CUSTOM_COMPUTED_TOKENS 16
+#define CSS_CUSTOM_COMPUTED_TOKENS 64
 
 int css_custom_computed(int syntax, const struct css_token *in, size_t count, const struct css_custom_metrics *metrics, struct wb_arena *arena,
     struct css_token *out, size_t *out_count);
+int css_custom_computed_rule(const struct css_property_rule *rule, const struct css_token *in, size_t count, const struct css_custom_metrics *metrics,
+    struct wb_arena *arena, struct css_token *out, size_t *out_count);
 
 /* The color spaces a color converts to and from (color-space.c); the rgb ones come first. */
 enum css_color_space {

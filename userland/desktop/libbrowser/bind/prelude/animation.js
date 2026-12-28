@@ -2081,28 +2081,21 @@
     // ---- registered custom properties (CSS.registerProperty): the engine keeps the registrations; the names are noted to refuse a second one.
     var registered = {};
     function domError(message, name) { return new DOMException(message, name); }
-    var SYNTAX_RE = /^\*$|^\s*(<[a-z-]+>[+#]?|[A-Za-z_][\w-]*)(\s*\|\s*(<[a-z-]+>[+#]?|[A-Za-z_][\w-]*))*\s*$/;
-    function independent(text) { return !/anchor\(|anchor-size\(|var\(|[\d.]\s*(em|rem|ex|rex|ch|rch|cap|rcap|ic|ric|lh|rlh)\b/i.test(text); }
     if (!g.CSS) def(g, 'CSS', {});
     if (g.CSS && !g.CSS.registerProperty) {
       def(g.CSS, 'registerProperty', function registerProperty(descriptor) {
         var name, syntax, inherits, initial;
         if (descriptor === null || typeof descriptor !== 'object') throw new TypeError('registerProperty needs a descriptor');
-        name = String(descriptor.name);
-        if (descriptor.syntax === undefined) throw new TypeError('syntax is required');
         if (descriptor.inherits === undefined) throw new TypeError('inherits is required');
-        syntax = String(descriptor.syntax);
         inherits = !!descriptor.inherits;
         initial = descriptor.initialValue === undefined ? null : String(descriptor.initialValue);
-        if (!/^--./.test(name)) throw domError('The property name must start with --', 'SyntaxError');
-        if (!SYNTAX_RE.test(syntax)) throw domError('The syntax is not valid', 'SyntaxError');
-        if (syntax.trim() !== '*') {
-          if (initial === null) throw domError('initialValue is required for a syntax other than *', 'SyntaxError');
-          if (!independent(initial)) throw domError('The initial value is not computationally independent', 'SyntaxError');
-        }
+        if (descriptor.name === undefined) throw new TypeError('name is required');
+        name = String(descriptor.name);
+        syntax = descriptor.syntax === undefined ? '*' : String(descriptor.syntax);
+        if (name.length < 3 || name.charAt(0) !== '-' || name.charAt(1) !== '-') throw domError('The property name must start with --', 'SyntaxError');
         if (OBJECT_HAS_OWN(registered, name)) throw domError('The property is already registered', 'InvalidModificationError');
         if (typeof native.registerProperty === 'function' && !native.registerProperty(name, syntax, inherits, initial === null ? undefined : initial))
-          throw domError('The initial value does not match the syntax', 'SyntaxError');
+          throw domError('The property registration is not valid', 'SyntaxError');
         registered[name] = true;
       });
     }

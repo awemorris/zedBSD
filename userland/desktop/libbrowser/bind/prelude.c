@@ -287,6 +287,8 @@ static int prelude_view_transition_time(struct vm_realm *realm, vm_value this_va
 static int prelude_view_transition_names(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_register_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_property_rule(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_resolve_property_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
 static int prelude_script_animation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animations(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_control(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -9456,6 +9458,177 @@ prelude_view_transition_style(
 	return status;
 }
 
+/* Context for resolving relative URLs in a property registered by CSS.registerProperty. */
+struct prelude_property_url_context {
+	struct vm_heap *heap;
+	struct net_url base;
+};
+
+/* Resolves one URL token against the document base URL for CSS.registerProperty. */
+static int
+prelude_resolve_property_url(
+	void *argument,
+	const struct vm_string *url,
+	struct vm_string **resolved)
+{
+	struct prelude_property_url_context *context;
+	struct wb_buffer text;
+	struct wb_buffer out;
+	struct wb_units units;
+	struct net_url parsed;
+	size_t lead;
+	int error;
+
+	context = argument;
+	*resolved = NULL;
+	wb_buffer_init(&text);
+	wb_buffer_init(&out);
+	wb_units_init(&units);
+	memset(&parsed, 0, sizeof(parsed));
+	error = vm_string_to_utf8(url, &text);
+	if (error == 0 && text.length == 0U)
+		error = EINVAL;
+	if (error == 0) {
+		lead = 0U;
+		while (lead < text.length && (unsigned char)text.data[lead] <= 0x20U)
+			lead++;
+		if (lead < text.length && text.data[lead] == '#')
+			error = EINVAL;
+	}
+	if (error == 0) {
+		error = net_url_parse(wb_buffer_string(&text), text.length, &context->base, &parsed);
+		if (error == 0) {
+			error = net_url_serialize(&parsed, 0, &out);
+			net_url_release(&parsed);
+		}
+	}
+	if (error == 0)
+		error = wb_utf8_to_units((const unsigned char *)out.data, out.length, &units);
+	if (error == 0) {
+		*resolved = vm_atom_from_units(context->heap, units.data, units.length);
+		if (*resolved == NULL)
+			error = ENOMEM;
+	}
+	wb_buffer_release(&text);
+	wb_buffer_release(&out);
+	wb_units_release(&units);
+	return error;
+}
+
+/*
+ * propertyRule(prelude, body): parses an @property rule into [name, syntax, inherits, initialValue] (initialValue is null
+ * when omitted), or returns null when the rule is invalid.
+ */
+static int
+prelude_property_rule(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value array;
+	vm_value item;
+	struct vm_string *string;
+	struct vm_cell *root;
+	struct wb_units prelude;
+	struct wb_units body;
+	struct wb_units name;
+	struct wb_units syntax;
+	struct wb_units initial;
+	size_t mark;
+	int inherits;
+	int has_initial;
+	int valid;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	wb_units_init(&prelude);
+	wb_units_init(&body);
+	wb_units_init(&name);
+	wb_units_init(&syntax);
+	wb_units_init(&initial);
+	status = vm_to_string(realm, js_argument(args, count, 0), &string);
+	if (status == 0)
+		status = vm_string_append_units(string, &prelude);
+	if (status == 0)
+		status = vm_to_string(realm, js_argument(args, count, 1), &string);
+	if (status == 0)
+		status = vm_string_append_units(string, &body);
+	valid = 0;
+	inherits = 0;
+	has_initial = 0;
+	if (status == 0)
+		status = css_property_rule_parse(realm->heap, prelude.data, prelude.length, body.data, body.length,
+		    &name, &syntax, &inherits, &initial, &has_initial, &valid);
+	wb_units_release(&prelude);
+	wb_units_release(&body);
+	if (status != 0 || !valid) {
+		wb_units_release(&name);
+		wb_units_release(&syntax);
+		wb_units_release(&initial);
+		return status;
+	}
+
+	/* Builds [name, syntax, inherits, initialValue] with GC rooting around allocations. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &array);
+	root = NULL;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0) {
+		wb_units_release(&name);
+		wb_units_release(&syntax);
+		wb_units_release(&initial);
+		return vm_pin_return(realm->heap, mark, status);
+	}
+	array = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (array == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	root = vm_value_as_cell(array);
+	string = vm_string_from_units(realm->heap, name.data, name.length);
+	if (string == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(0), vm_value_cell(&string->cell), VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		goto cleanup;
+	string = vm_string_from_units(realm->heap, syntax.data, syntax.length);
+	if (string == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(1), vm_value_cell(&string->cell), VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		goto cleanup;
+	status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(2), vm_value_boolean(inherits != 0), VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		goto cleanup;
+	if (has_initial) {
+		string = vm_string_from_units(realm->heap, initial.data, initial.length);
+		if (string == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		item = vm_value_cell(&string->cell);
+	} else {
+		item = VM_VALUE_NULL;
+	}
+	status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(3), item, VM_PROPERTY_DEFAULT);
+	if (status == 0)
+		*result = vm_value_cell(&vm_object_now(vm_object_of(array))->cell);
+
+cleanup:
+	vm_heap_remove_root(realm->heap, &root);
+	wb_units_release(&name);
+	wb_units_release(&syntax);
+	wb_units_release(&initial);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
 /*
  * registerProperty(name, syntax, inherits, initial): registers a custom property for the window's cascade (initial undefined:
  * none); false when the registration is not valid (an initial value its syntax does not take, or one that is not
@@ -9470,6 +9643,7 @@ prelude_register_property(
 	vm_value *result)
 {
 	static const uint16_t none[1];
+	struct prelude_property_url_context url_context;
 	struct bind_window *window;
 	struct vm_string *string;
 	struct css_sheet *sheet;
@@ -9511,6 +9685,20 @@ prelude_register_property(
 		return 0;
 	if (status != 0)
 		return status;
+
+	/* Resolves relative <url> / <image> initial values against the document's base URL. */
+	if (window->document != NULL) {
+		memset(&url_context, 0, sizeof(url_context));
+		url_context.heap = realm->heap;
+		if (bind_reflection_base(window->document, &url_context.base) == 0) {
+			status = css_sheet_resolve_urls(sheet, prelude_resolve_property_url, &url_context);
+			net_url_release(&url_context.base);
+			if (status != 0) {
+				css_sheet_destroy(sheet);
+				return status;
+			}
+		}
+	}
 
 	/* The window keeps the sheet; the document is styled again with it (its sheets are gathered anew). */
 	status = wb_vector_push(&window->registered_sheets, &sheet);
@@ -12717,6 +12905,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "registerProperty", 4, prelude_register_property, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "registerProperty", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "propertyRule", 2, prelude_property_rule, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "propertyRule", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "sheetMark", 1, prelude_sheet_mark, NULL, &function);
 	if (status == 0)
