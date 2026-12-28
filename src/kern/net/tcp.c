@@ -7753,6 +7753,11 @@ tcp_sack_take_locked(
 		tcp_rack_note_delivered_locked(endpoint, entry);
 		tcp_rate_delivered_locked(endpoint, entry, tcp_now_us());
 
+		/* A short segment the peer holds is no longer one Nagle's algorithm waits on. */
+		if (endpoint->tcp.send_small_outstanding != 0 &&
+		    endpoint->tcp.send_small_end == entry->sequence + entry->advance)
+			endpoint->tcp.send_small_outstanding = 0;
+
 		/* The latest resend the peer now reports held. */
 		if (entry->resent != 0 &&
 		    (!resend_held ||

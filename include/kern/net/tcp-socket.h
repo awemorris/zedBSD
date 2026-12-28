@@ -610,7 +610,8 @@ struct tcp_socket {
 	 * Nagle's algorithm as Minshall changed it (and Linux has it): the
 	 * end of the last data segment shorter than send_mss handed to the
 	 * device, while send_small_outstanding says it is not yet
-	 * acknowledged.  Only then is a short last entry held back.
+	 * acknowledged or reported held.  Only then is a short last entry
+	 * held back.
 	 */
 	uint32_t send_small_end;
 	unsigned send_small_outstanding;
