@@ -232,7 +232,10 @@ shader_spirv_reader_instruction(
 			return EINVAL;
 		at = function->word + (reader->words[function->word] >> 16);
 		for (argument = 4; argument < length; argument++) {
-			if ((reader->words[at] & 0xffffU) != OP_FUNCTION_PARAMETER)
+			/* The next instruction of the module, a parameter with its result id. */
+			if (at >= reader->count)
+				return EINVAL;
+			if ((reader->words[at] & 0xffffU) != OP_FUNCTION_PARAMETER || (reader->words[at] >> 16) < 3U)
 				return EINVAL;
 			parameter = reader->words[at + 2];
 			if (parameter >= reader->bound || words[argument] >= reader->bound || reader->ids[parameter].kind == ID_TYPE)
