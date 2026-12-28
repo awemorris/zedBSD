@@ -305,8 +305,9 @@ page_editing_commit(
  * of what is selected, deletes (Backspace, Delete, a word with Control),
  * splits the paragraph (Enter) or breaks the line (Shift+Enter, or Enter in
  * plain text), or moves the caret or, with Shift, the selection's focus (the
- * arrows, Home, End; with Control the arrows to the sides go by words and
- * Home and End to the host's ends).  The other keys held with Control, those
+ * arrows, Home, End, Page Up, Page Down; with Control the arrows to the sides
+ * go by words, those up and down by paragraphs, and Home and End to the
+ * host's ends).  The other keys held with Control, those
  * held with Alt or Meta and the rest are not the host's.  A composition of the
  * input method ends before the key is carried out, so an Enter that reaches
  * the page during one keeps the composed text and then splits after it (an
@@ -2332,16 +2333,19 @@ editing_input(
 
 /*
  * Gives the move of the selection a key makes (a BIND_CARET_*), or -1 for none.  As in a text control, with Control the
- * arrows to the sides go by words, and Home and End to the host's ends.
+ * arrows to the sides go by words, and Home and End to the host's ends.  Control also takes the arrows up and down by
+ * paragraphs; Page Up and Page Down with it are not the host's.
  */
 static int
 editing_move_of(
 	const char *key,
 	int control)
 {
-	static const char *const keys[] = { "ArrowLeft", "ArrowRight", "Home", "End", "ArrowUp", "ArrowDown" };
-	static const int moves[] = { BIND_CARET_LEFT, BIND_CARET_RIGHT, BIND_CARET_HOME, BIND_CARET_END, BIND_CARET_UP, BIND_CARET_DOWN };
-	static const int controlled[] = { BIND_CARET_WORD_LEFT, BIND_CARET_WORD_RIGHT, BIND_CARET_START, BIND_CARET_FINISH, -1, -1 };
+	static const char *const keys[] = { "ArrowLeft", "ArrowRight", "Home", "End", "ArrowUp", "ArrowDown", "PageUp", "PageDown" };
+	static const int moves[] = { BIND_CARET_LEFT, BIND_CARET_RIGHT, BIND_CARET_HOME, BIND_CARET_END, BIND_CARET_UP, BIND_CARET_DOWN,
+	    BIND_CARET_PAGE_UP, BIND_CARET_PAGE_DOWN };
+	static const int controlled[] = { BIND_CARET_WORD_LEFT, BIND_CARET_WORD_RIGHT, BIND_CARET_START, BIND_CARET_FINISH,
+	    BIND_CARET_PARAGRAPH_UP, BIND_CARET_PARAGRAPH_DOWN, -1, -1 };
 	size_t index;
 	int differs;
 

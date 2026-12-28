@@ -3,7 +3,8 @@
 # goes, at the same word bounds as in a text control (the white space first,
 # an apostrophe and a decimal point inside a word, each script of Japanese a
 # word of its own), a line's join alone at a line's edge, the selection when
-# there is one, and nothing with Shift or past the host's ends.  A word stops
+# there is one, and nothing with Shift or past the host's ends, where only an
+# empty item or a host's one empty block goes.  A word stops
 # at what is no text (a picture, a field, what is not edited, a br) and at a
 # block's edge; white space alone that runs into a picture, a field or what is
 # not edited takes it, and before a kept line break it stops.  A word that
@@ -39,6 +40,8 @@ var contents = {
 	'start': ['<div>alpha</div>', function () { sel.collapse(h.firstChild.firstChild, 0); }],
 	'finish': ['<div>alpha</div>', function () { var t = h.firstChild.firstChild; sel.collapse(t, t.length); }],
 	'shift': ['<div>alpha beta</div>', function () { var t = h.firstChild.firstChild; sel.collapse(t, t.length); }],
+	'markup-empty': ['<h1>one two</h1>', at(0, 0, 7)],
+	'markup-item': ['<ul><li>a</li><li><br></li></ul>', function () { sel.collapse(h.firstChild.lastChild, 0); }],
 	'markup-img': ['<div>foo<img width="9" height="9">bar</div>', at(0, 2, 3)],
 	'markup-input': ['<div>foo<input size="3">bar</div>', at(0, 2, 3)],
 	'markup-img-forward': ['<div>foo<img width="9" height="9">bar</div>', at(0, 0, 0)],
@@ -132,6 +135,14 @@ ctrl+shift+Backspace [alpha beta] none
 ctrl+shift+Delete [alpha beta] none
 TEXT
 
+cat > "$work/markup-empty.expected" <<'TEXT'
+ctrl+Backspace [<h1>one&nbsp;</h1>] deleteWordBackward
+ctrl+Backspace [<h1><br></h1>] deleteWordBackward
+ctrl+Backspace [] deleteWordBackward
+TEXT
+cat > "$work/markup-item.expected" <<'TEXT'
+ctrl+Backspace [<ul><li>a</li></ul>] deleteWordBackward
+TEXT
 cat > "$work/markup-img.expected" <<'TEXT'
 ctrl+Backspace [<div>foo<img width="9" height="9"></div>] deleteWordBackward
 TEXT
@@ -211,7 +222,7 @@ TEXT
 
 # Runs the page from each of its begins with the keys its expected lines name, and compares.
 failed=0
-for label in end lines joined inline japanese number selection start finish shift markup-img markup-input markup-img-forward \
+for label in end lines joined inline japanese number selection start finish shift markup-empty markup-item markup-img markup-input markup-img-forward \
 	markup-img-space markup-chip-space markup-chip-word markup-chip-forward markup-rule markup-fixed-block markup-block-forward \
 	markup-br-forward markup-br-backward markup-pre-forward markup-pre-blank markup-prewrap markup-chip-touch \
 	markup-chip-touch-forward markup-chip-next-forward markup-chip-touch-middle markup-chip-touch-inline markup-chip-apart \

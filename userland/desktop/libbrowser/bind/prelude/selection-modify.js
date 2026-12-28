@@ -11,6 +11,7 @@
     var ROOT = UNCURRY(N.getRootNode), HOST = getter(g.ShadowRoot.prototype, 'host');
     var DATA = getter(g.CharacterData.prototype, 'data'), NAME = getter(g.Element.prototype, 'localName');
     var STYLE = g.getComputedStyle, ABS = Math.abs;
+    var SCROLL_HEIGHT = getter(g.Element.prototype, 'scrollHeight'), CLIENT_HEIGHT = getter(g.Element.prototype, 'clientHeight');
     // The displays whose boxes start and end a paragraph.
     var BLOCKS = { __proto__: null, 'block': 1, 'flex': 1, 'grid': 1, 'list-item': 1, 'table': 1, 'table-caption': 1, 'table-cell': 1, 'table-row': 1, 'flow-root': 1, '-webkit-box': 1 };
     // The elements whose contents have no caret places.
@@ -528,6 +529,33 @@
       }
       return documentEdge(v, p, forward);
     }
+    // What a Page Up or Page Down goes: most of the height seen of the nearest box around a place that scrolls up and
+    // down, else of the window.
+    var PAGE_SHARE = 0.875;
+    function pageHeight(v, node) {
+      var e, overflow;
+      for (e = PARENT(node); e; e = PARENT(e)) {
+        if (KIND(e) === 11) e = HOST(e);
+        if (KIND(e) !== 1) break;
+        overflow = styleOf(v, e).overflowY;
+        if ((overflow === 'auto' || overflow === 'scroll') && SCROLL_HEIGHT(e) > CLIENT_HEIGHT(e)) return CLIENT_HEIGHT(e) * PAGE_SHARE;
+      }
+      return INNER_HEIGHT(g) * PAGE_SHARE;
+    }
+    // The place nearest x on the last line no further than a distance from a place's line, going on in the direction (the
+    // next line at least).  Where no line is beyond that distance, the document's edge, as Chromium does.
+    function paged(v, p, forward, distance, x) {
+      var from = rectOf(p), line = from, n = p, found = null, r;
+      if (!from) return null;
+      while ((n = step(v, n, forward))) {
+        r = rectOf(n);
+        if (!r || sameLine(line, r)) continue;
+        if (found && ABS(r[1] - from[1]) > distance) return nearest(v, found, forward, x);
+        found = n;
+        line = r;
+      }
+      return documentEdge(v, p, forward);
+    }
     // Whether "right" means forward at a place: the direction of the character there, else of its element.
     function forwardRight(v, p, character) {
       var data, unit, element = character ? PARENT(p.n) : blockOf(v, p.n);
@@ -580,7 +608,7 @@
     };
     // Where modify() takes a selection's focus: {forward, anchor, focus, column} (focus is null when it does not move), or
     // null without a place.  The column is the document's x a move by lines or paragraphs keeps: the one given (null: none
-    // is kept), else the focus's.
+    // is kept), else the focus's.  A move by pages is given none.
     SELECTION.modify = function (doc, anchorNode, anchorOffset, focusNode, focusOffset, direction, granularity, column) {
       var v = view(doc, focusNode), p, from, to = null, forward;
       if (!v.root) return null;
@@ -590,10 +618,11 @@
       else forward = forwardRight(v, p, granularity === 'character') === (direction === 'right');
       if (granularity === 'character') to = step(v, p, forward);
       else if (granularity === 'word' || granularity === 'sentence' || granularity === 'sentenceboundary') to = unit(v, p, forward, granularity);
-      else if (granularity === 'line' || granularity === 'paragraph') {
+      else if (granularity === 'line' || granularity === 'paragraph' || granularity === 'page') {
         from = rectOf(p);
         if (column === null && from) column = from[0] + SCROLL_X(g);
-        to = across(v, p, forward, granularity === 'paragraph', column - SCROLL_X(g));
+        if (granularity === 'page') to = paged(v, p, forward, pageHeight(v, p.n), column - SCROLL_X(g));
+        else to = across(v, p, forward, granularity === 'paragraph', column - SCROLL_X(g));
       } else if (granularity === 'lineboundary') to = lineEdge(v, p, forward);
       else if (granularity === 'paragraphboundary') to = paragraphEdge(v, p, forward);
       else to = documentEdge(v, p, forward);

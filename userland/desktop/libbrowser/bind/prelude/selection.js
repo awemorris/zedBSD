@@ -236,18 +236,27 @@
     var DIRECTIONS = { __proto__: null, 'forward': 1, 'backward': 1, 'left': 1, 'right': 1 };
     var GRANULARITIES = { __proto__: null, 'character': 1, 'word': 1, 'sentence': 1, 'line': 1, 'paragraph': 1, 'lineboundary': 1, 'sentenceboundary': 1, 'paragraphboundary': 1, 'documentboundary': 1 };
     function keyword(v) { return v === undefined ? '' : STRING_TO_LOWER_CASE(`${v}`); }
-    var MODIFY = function modify(alter = undefined, direction = undefined, granularity = undefined) {
-      var st = state(this), r, a = keyword(alter), d = keyword(direction), unit = keyword(granularity), move, b, to, at, column = null;
+    def(Selection.prototype, 'modify', function modify(alter = undefined, direction = undefined, granularity = undefined) {
+      var st = state(this), r, a = keyword(alter), d = keyword(direction), unit = keyword(granularity);
       r = live(st);
       if (!ALTERS[a] || !DIRECTIONS[d] || !GRANULARITIES[unit] || !r || !SELECTION.modify) return;
+      moveBy(this, st, r, a, d, unit);
+    });
+    // What modify() does with words it takes, for a selection that holds a range.  The keys of an editing host also move
+    // by 'page', which modify() does not take.
+    function moveBy(selection, st, r, a, d, unit) {
+      var move, b, to, at, column = null;
       at = ends(r, st.backward);
       // The column is kept only while the selection is the one it was left with (a script may have moved the range itself).
-      if (st.column && sameEnds(st.column.ends, at)) column = st.column.x;
+      // A move by pages takes none, and leaves none: it starts from where the caret is, as Chromium does.
+      if (unit !== 'page' && st.column && sameEnds(st.column.ends, at)) column = st.column.x;
+      // A page move of a range goes from its end toward which it moves.
+      if (unit === 'page' && a === 'move') at = d === 'forward' ? [at[0], at[1], END_NODE(r), END_OFFSET(r)] : [at[0], at[1], START_NODE(r), START_OFFSET(r)];
       to = SELECTION.modify(st.doc, at[0], at[1], at[2], at[3], d, unit, column);
       if (!to) return;
       move = a === 'move';
       // Moving a range by a character only collapses it to the end the move goes to.
-      if (move && unit === 'character' && !COLLAPSED(r)) { toEdge(this, !to.forward, 'modify'); return; }
+      if (move && unit === 'character' && !COLLAPSED(r)) { toEdge(selection, !to.forward, 'modify'); return; }
       if (!to.focus) return;
       if (move) {
         set(st, point(st, to.focus[0], to.focus[1]), false);
@@ -256,9 +265,9 @@
         if (!b) return;
         set(st, b[0], b[1]);
       }
-      if ((unit === 'line' || unit === 'paragraph') && st.range) st.column = { x: to.column, ends: ends(st.range, st.backward) };
-    };
-    def(Selection.prototype, 'modify', MODIFY);
+      if (unit === 'page') st.column = null;
+      else if ((unit === 'line' || unit === 'paragraph') && st.range) st.column = { x: to.column, ends: ends(st.range, st.backward) };
+    }
     // containsNode(node, allowPartialContainment): whether the selection holds all of the node (both of its places in its parent lie
     // within the range, or for character data both ends of its characters do), or with allowPartialContainment any of it.
     def(Selection.prototype, 'containsNode', function containsNode(node, allowPartialContainment = false) {
@@ -345,8 +354,8 @@
     var BASE_AND_EXTENT = Selection.prototype.setBaseAndExtent;
     SELECTION.span = function (doc, an, ao, fn, fo) { var s = selectionOf(doc); if (s) REFLECT_APPLY(BASE_AND_EXTENT, s, [an, ao, fn, fo]); };
     SELECTION.move = function (doc, alter, direction, granularity) {
-      var s = selectionOf(doc);
-      if (s) REFLECT_APPLY(MODIFY, s, [alter, direction, granularity]);
+      var s = selectionOf(doc), st = s && state(s), r = st && live(st);
+      if (r && SELECTION.modify) moveBy(s, st, r, alter, direction, granularity);
     };
     SELECTION.focus = function (doc) { var s = selectionOf(doc), st = s && state(s), r = st && live(st); return r ? ends(r, st.backward)[2] : null; };
     SELECTION.anchor = function (doc) { var s = selectionOf(doc), st = s && state(s), r = st && live(st), a = r && ends(r, st.backward); return a ? [a[0], a[1]] : null; };

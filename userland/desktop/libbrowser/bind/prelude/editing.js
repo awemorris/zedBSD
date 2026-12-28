@@ -28,7 +28,8 @@
     var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, CUT = 5, INSERT_HTML = 6, WORD_BACKWARD = 7, WORD_FORWARD = 8, PASTE = 9;
     // How Selection.modify() is asked for each move, in the order of BIND_CARET_*.
     var MOVES = [['left', 'character'], ['right', 'character'], ['backward', 'lineboundary'], ['forward', 'lineboundary'], ['backward', 'line'], ['forward', 'line'],
-                 ['left', 'word'], ['right', 'word'], ['backward', 'documentboundary'], ['forward', 'documentboundary']];
+                 ['left', 'word'], ['right', 'word'], ['backward', 'documentboundary'], ['forward', 'documentboundary'],
+                 ['backward', 'paragraph'], ['forward', 'paragraph'], ['backward', 'page'], ['forward', 'page']];
     var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6, RANGE_START = 7;
     // What a range a deletion takes is, in its fifth place (editing-blocks holds the same numbers): the empty paragraph after a
     // table, or one thing taken whole, the caret then staying where the sixth and seventh places say.
@@ -221,19 +222,20 @@
     // Where a caret at a boundary is edited: at the end of the text before it, when there is one, else at the start of the one
     // after, or in the block beside it.
     function canonical(host, node, offset) {
-      var near;
+      var near, before;
       // White space that is not drawn (the indentation of the markup) holds no caret: the boundary there does.
       if (isText(node) && !drawn(node) && !REGEXP_TEST(KEPT, style(PARENT(node)).whiteSpace)) {
         offset = index(node) + (offset > 0 ? 1 : 0);
         node = PARENT(node);
       }
       if (isText(node) && offset > 0) return [node, offset];
-      near = adjacent(host, node, offset, false);
-      if (near && isText(near)) return [near, length(near)];
+      before = adjacent(host, node, offset, false);
+      if (before && isText(before)) return [before, length(before)];
       if (!isText(node)) {
         near = adjacent(host, node, offset, true);
         if (near && isText(near)) return [near, 0];
-        if (!near) return intoBlock(host, node, offset);
+        // The caret after a picture or a field stays there, not in the block after it.
+        if (!near && (!before || isBreak(before))) return intoBlock(host, node, offset);
       }
       return [node, offset];
     }
@@ -301,9 +303,19 @@
       out = r.lead || r.trail ? '' : ' ';
       if (STRING_SLICE(DATA(node), r.s, r.e) === out) return;
       write(node, r.s, r.e - r.s, out);
-      for (k = 0; k < 4; k += 2) {
+      for (k = 0; k < t.length && k < 4; k += 2) {
         if (t[k] === node && t[k + 1] > r.s) t[k + 1] = t[k + 1] >= r.e ? t[k + 1] - (r.e - r.s) + out.length : r.s + out.length;
       }
+    }
+    // The text a boundary touches on one side when it is another than the boundary's own; null for none.
+    function touched(host, node, offset, forward) {
+      var near = isText(node) && offset !== (forward ? length(node) : 0) ? null : adjacent(host, node, offset, forward);
+      return near && isText(near) ? near : null;
+    }
+    // Squeezes the white space of the text before (after) a boundary, up to the boundary.
+    function squeezeBeside(host, node, offset, forward) {
+      var near = touched(host, node, offset, forward);
+      if (near) squeeze(host, [near, forward ? 0 : length(near)], 0);
     }
     // What Backspace (Delete) takes of a text at an offset: one character, or a run of white space as it is drawn; null when
     // the text has nothing to give on that side.
@@ -600,12 +612,11 @@
     function endsLine(node) {
       return isText(node) && DATA(node)[length(node) - 1] === '\n' && broken(node);
     }
-    // Whether the line at an offset of a text has only just been opened: at the block's start, after a line break, or after a
-    // kept line break.
+    // Whether a boundary is where its line opens: at the block's start, after a line break, or after a kept line break.
     function opened(host, node, offset) {
       var near;
-      if (offset > 0) return DATA(node)[offset - 1] === '\n' && broken(node);
-      near = adjacent(host, node, 0, false);
+      if (isText(node) && offset > 0) return DATA(node)[offset - 1] === '\n' && broken(node);
+      near = adjacent(host, node, offset, false, true);
       return !near || isBreak(near) || endsLine(near);
     }
     // What held an empty line open goes now that the line has the text put up to an offset: the block's last line break, or the
@@ -665,12 +676,15 @@
       var last, end, a, b, cells, front, keep, up, display, what = taken(t);
       squeeze(host, t, 2);
       squeeze(host, t, 0);
+      squeezeBeside(host, t[0], t[1], false);
+      squeezeBeside(host, t[2], t[3], true);
       last = t[2];
       // What is looked at before anything goes: the blocks of the two ends and which of them is to stay.
       a = EDITING.blockOf(host, t[0]);
       b = EDITING.blockOf(host, t[2]);
       cells = what === TABLE || EDITING.cellOf(host, t[0]) === EDITING.cellOf(host, t[2]);
-      front = nothing(host, t[0], t[1], false);
+      // A block inside the start's own, as one after bare lines, is not taken into a line that opened after a line break either.
+      front = nothing(host, t[0], t[1], false) || (within(a, b) && opened(host, t[0], t[1]));
       keep = !within(a, b) && !within(b, a) && !EDITING.marked(host, a, b) && EDITING.marked(host, b, a);
       display = style(a).display;
       if (what === TABLE || CELLS[display] === 1 || display === 'table-caption') keep = false;
@@ -713,15 +727,22 @@
       }
       EDITING.join(host, t, a, b, last);
     }
-    // What a deletion leaves at its boundary: the empty elements gone, the line kept; the caret's boundary, or null when the
-    // page's own code took it out of the host.
+    // What a deletion leaves at its boundary: the empty elements gone, the line and the spaces kept; the caret's boundary, or
+    // null when the page's own code took it out of the host.
     function tidy(host, node, offset) {
-      var point = prune(host, node), at;
+      var point = prune(host, node), at, near;
       if (point) { node = point[0]; offset = point[1]; }
       at = held(host, node, offset);
       if (!at) return null;
+      // The spaces of two texts that meet here are written so that both stay drawn, the later one's first.
+      near = touched(host, at[0], at[1], true);
+      if (near) rebalance(host, near, 0, 0);
+      near = touched(host, at[0], at[1], false);
+      if (near) rebalance(host, near, length(near), length(near));
       rebalance(host, at[0], at[1], at[1]);
       at = holdLine(host, at[0], at[1]);
+      // A line among the blocks of its own block, emptied, keeps its place.
+      if (point && nothing(host, at[0], at[1], false) && nothing(host, at[0], at[1], true)) put(at[0], CREATE_ELEMENT(OWNER(host), 'br'), childAt(at[0], at[1]));
       return canonical(host, at[0], at[1]);
     }
     // Removes <style> elements from a detached parsed fragment so inserted markup cannot inject style rules.
@@ -850,24 +871,26 @@
     // Makes an edit: replaces what is selected (or what the key takes) with the text, or splits the paragraph or breaks the line
     // there (as a pasted line is split when pasted says so), keeps the line and places the caret; false when nothing changed.
     function apply(host, kind, text, pasted) {
-      var t, at, collapsed, split = kind === PARAGRAPH || kind === LINE_BREAK;
+      var t, at, after, collapsed, split = kind === PARAGRAPH || kind === LINE_BREAK;
       if (kind === INSERT_HTML) return insertHtml(host, text);
       if (kind === PASTE) return paste(host, text);
       t = plan(host, kind);
       placed = null;
       if (!t) return false;
       collapsed = t[0] === t[2] && t[1] === t[3];
-      if (collapsed && kind === BACKWARD) {
+      if (collapsed && (kind === BACKWARD || kind === WORD_BACKWARD)) {
         at = EDITING.start(host, t[0], t[1]);
         if (at) SELECTION.put(g.document, at[0], at[1]);
         return at !== undefined;
       }
       if (collapsed && kind !== INSERT && !split) return false;
       if (collapsed && kind === INSERT && text === '') return false;
+      after = taken(t) === UNIT ? childAt(t[5], t[6]) : null;
       if (!collapsed) erase(host, t, kind !== INSERT || text === '');
       if (!collapsed && taken(t) === UNIT) {
-        // The caret stays where it was before the thing taken whole, which may have stood before it in its parent.
-        at = held(host, t[5], t[5] === t[0] && t[6] > t[1] ? t[6] - 1 : t[6]);
+        // The caret stays where it was, before the node that followed it; the thing taken whole may have stood before it.
+        if (after && PARENT(after) === t[5]) at = held(host, t[5], index(after));
+        else at = held(host, t[5], t[5] === t[0] && t[6] > t[1] ? t[6] - 1 : t[6]);
         if (at) SELECTION.put(g.document, at[0], at[1]);
         return true;
       }
@@ -1067,7 +1090,7 @@
       return true;
     }
 
-    // Moves the caret (or with extend the selection's focus) as an arrow, Home or End does, alone or with Control; false when the selection is not the host's.
+    // Moves the caret (or with extend the selection's focus) as an arrow, Home, End or a page key does, alone or with Control; false when the selection is not the host's.
     function move(host, kind, extend) {
       var points = SELECTION.points(g.document);
       if (!points || !editableAt(host, points[0]) || !editableAt(host, points[2])) return false;
