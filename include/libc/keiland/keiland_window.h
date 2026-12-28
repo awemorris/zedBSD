@@ -82,8 +82,9 @@ struct xdg_toplevel;
  * through the text input (text-input-unstable-v3), while the window asks for
  * it (kl_window_text_input): text to insert at the caret in place of the
  * selection (text), the text being composed to show at the caret until it is
- * committed or replaced (text, empty when it goes; begin and end are its
- * cursor's byte offsets, -1 when hidden), and bytes to delete before and
+ * committed or replaced (text, empty when it goes, cut at
+ * KL_WINDOW_TEXT_MAX, kl_window_preedit_text gives the whole; begin and end
+ * are its cursor's byte offsets, -1 when hidden), and bytes to delete before and
  * after the caret first (before, after).  They come in the order of the
  * protocol's done: delete, commit, preedit.
  */
@@ -106,6 +107,12 @@ struct xdg_toplevel;
 
 /* The longest text one input carries, with its NUL (a longer one is cut at a character's start). */
 #define KL_WINDOW_TEXT_MAX	256U
+
+/*
+ * KL_VERSION 131: the longest text an input method composes, with its NUL
+ * (kl_window_preedit_text).
+ */
+#define KL_WINDOW_PREEDIT_MAX	4001U
 
 /* The evdev codes of the pointer's buttons. */
 #define KL_BUTTON_LEFT		0x110U
@@ -535,6 +542,17 @@ int kl_window_set_glass(struct kl_window *window, const struct kl_glass_panel *p
  * is to be left alone.
  */
 const char *kl_window_control_text(const struct kl_window *window, const struct kl_window_event *input);
+
+/*
+ * KL_VERSION 131: the whole text of a KL_WINDOW_TEXT_PREEDIT input, whose
+ * own text is cut at KL_WINDOW_TEXT_MAX; begin and end are byte offsets in
+ * the whole.  An input a program keeps or makes again carries its code
+ * along, which names the text.  The text is the library's and stays until
+ * the next inputs are dispatched.  The input's own text when the whole is
+ * gone (many newer ones came), or on a backend that keeps none; NULL for
+ * another kind of input.
+ */
+const char *kl_window_preedit_text(const struct kl_window *window, const struct kl_window_event *input);
 
 /* Sets a control's text and its placeholder (either may be NULL to leave it), after kl_window_set_controls. */
 int kl_window_set_control_text(struct kl_window *window, uint32_t id, const char *text, const char *placeholder);

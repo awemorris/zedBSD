@@ -5169,7 +5169,10 @@ svg_gradient_at(
 		    (gradient->colors[index + 1U][channel] - gradient->colors[index][channel]) * fraction;
 }
 
-/* Finds the element with an id under a node. */
+/*
+ * Finds the first element with an id under a node, in tree order.  Under a document or its outermost element the
+ * document's table of ids answers (a page has many pictures that each name elements); elsewhere the tree is walked.
+ */
 static const struct dom_element *
 svg_find_id(
 	const struct dom_node *node,
@@ -5180,12 +5183,27 @@ svg_find_id(
 	const struct dom_element *element;
 	const struct dom_element *found;
 	struct wb_buffer buffer;
+	struct dom_element *first;
 	const char *text;
+	size_t index;
 	int same;
+	int error;
 
 	/* Not too deep. */
 	if (depth > SVG_DEPTH * 4)
 		return NULL;
+
+	/* The table is of ASCII names; the outermost element itself is not under the node, so one it names is walked for. */
+	if (depth == 0 && (node->type == DOM_DOCUMENT || (node->parent != NULL && node->parent->type == DOM_DOCUMENT))) {
+		index = 0;
+		while (identifier[index] != '\0' && ((unsigned char)identifier[index] & 0x80U) == 0U)
+			index++;
+		if (identifier[index] == '\0') {
+			error = dom_document_first_id(node->document, identifier, &first);
+			if (error == 0 && (first == NULL || &first->node != node))
+				return first;
+		}
+	}
 
 	for (child = node->first_child; child != NULL; child = child->next) {
 		if (child->type != DOM_ELEMENT)

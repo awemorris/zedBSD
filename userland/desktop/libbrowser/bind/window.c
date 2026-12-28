@@ -569,6 +569,7 @@ static const struct {
 	{ BIND_NAVIGATOR, NULL, "userAgentData" },
 	{ WINDOW_SECURE_SURFACE, "Crypto", "subtle" },
 	{ WINDOW_SECURE_SURFACE, "Crypto", "randomUUID" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "ClipboardItem" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "CryptoKey" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "SubtleCrypto" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "Credential" },

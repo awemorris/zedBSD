@@ -127,19 +127,19 @@ struct view_clipboard {
 void view_clipboard_init(struct view_clipboard *clipboard);
 void view_clipboard_release(struct view_clipboard *clipboard, struct page *page);
 int view_clipboard_key(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks, const char *key, const char *code, int repeat, uint32_t modifiers, int *handled);
-int view_clipboard_put(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks, int writer, struct bind_window *window, const uint16_t *text, size_t length, uint64_t *id);
+int view_clipboard_put(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks, int writer, struct bind_window *window, const struct bind_clipboard_data *data, uint64_t *id);
 void view_clipboard_forget(struct view_clipboard *clipboard, uint64_t id);
 int view_clipboard_hold(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct view_held *input, int *held);
-int view_clipboard_answer(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, uint64_t id, int error, const struct browser_clipboard_item *plain);
+int view_clipboard_answer(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, uint64_t id, int error, const struct bind_clipboard_data *data);
 int view_clipboard_timeout(const struct view_clipboard *clipboard);
 void view_clipboard_expire(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks);
 void view_clipboard_resume(struct view_clipboard *clipboard, struct page *page);
 void view_clipboard_abandon(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks);
 
-/* Finds the plain text among an answer's items (*plain NULL: none); reports the answer's error, EINVAL for an answer browser.h does not allow, or EFBIG for a text over the limit. */
-int view_clipboard_plain(int error, const struct browser_clipboard_item *items, size_t count, const struct browser_clipboard_item **plain);
+/* Copies the forms of the engine's types among an answer's items into data, which the caller releases (empty with an error); reports the answer's error, EINVAL for an answer browser.h does not allow, EFBIG for a form over the limit, or ENOMEM. */
+int view_clipboard_accept(int error, const struct browser_clipboard_item *items, size_t count, struct bind_clipboard_data *data);
 
-/* A request of the callback, copied for the program's thread, with its first item (one allocation, which free lets go). */
+/* A request of the callback, copied for the program's thread, with its items (one allocation, which free lets go). */
 struct browser_clipboard_request *view_clipboard_request_copy(const struct browser_clipboard_request *request);
 
 /* What the clipboard asks of its view (view.c): the clipboard, the page shown, when the input that runs was made (0: it did not wait), and the place of the document a point of the view is over, once the page is laid out. */

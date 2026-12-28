@@ -14,6 +14,9 @@
  * little ahead of the device's frontier; without it, it writes a period at
  * a time and keeps a few periods queued.  Without any device the streams
  * still move, one period per period of time, into nothing.
+ *
+ * Once nothing has needed the device for a while, audiod stops it (it
+ * rests) and waits for the clients only; the next sound starts it again.
  */
 
 #include "userland/base/audiod/audiod.h"
@@ -30,6 +33,12 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+
+/* How long nothing must need the device before it rests (ns). */
+#define DEVICE_REST_NS		5000000000LL
+
+/* How long after a refused start the next one is tried (ns). */
+#define DEVICE_RETRY_NS		100000000LL
 
 /*
  * What a device's formats are looked for in: the sample encodings, the
@@ -66,6 +75,10 @@ static void capture_choose(struct audiod_device *device, int fd, int shared);
 static void streams_follow(struct audiod_device *device);
 static void feedback_track(struct audiod_device *device, uint64_t period_byte);
 static void feedback_played(struct audiod_device *device);
+static int device_busy(const struct audiod_device *device);
+static void device_rest(struct audiod_device *device);
+static int device_wake(struct audiod_device *device, int64_t now_ns);
+static void drains_restart(void);
 
 /*
  * Opens /dev/dsp0 and /dev/mixer0.  A missing device is not an error:
@@ -106,8 +119,9 @@ audiod_device_open(
 	if (error != 0)
 		return -1;
 
-	/* The clock of a device-less run. */
+	/* The clock of a device-less run, and the grace before the first rest. */
 	device->timer_next_ns = audiod_now_ns();
+	device->busy_ns = device->timer_next_ns;
 
 	/* The volume audiod applies itself until the device takes one: full and unmuted. */
 	device->soft_left = 100U;
@@ -469,10 +483,11 @@ audiod_device_fd(
 	 * The mapped ring is ready once its frontier moves.  A written ring
 	 * has room nearly always, so it is waited on only while audiod keeps
 	 * fewer periods queued than it wants; otherwise the timeout wakes it.
+	 * A resting playback has no frontier: only a recording is waited for.
 	 */
 	*events = 0;
 	ahead = (uint64_t)audiod_route_fill_fragments() * device->fragment_bytes;
-	if (device->map != NULL || device->written - device->consumed < ahead)
+	if (!device->resting && (device->map != NULL || device->written - device->consumed < ahead))
 		*events = POLLOUT;
 	if (device->capture_started && device->capture_dsp == device->dsp)
 		*events |= POLLIN;
@@ -497,17 +512,26 @@ audiod_device_capture_fd(
 	return device->capture_dsp;
 }
 
-/* Reports how long poll may wait: forever with a device, a period without. */
+/* Reports how long poll may wait: forever with a device or at rest, a period without. */
 int
 audiod_device_timeout_ms(
 	const struct audiod_device *device)
 {
 	int64_t left;
+	int busy;
 
-	if (device->dsp >= 0 && device->map != NULL)
-		return 1000;
-	if (device->dsp >= 0)
+	/* At rest with nothing to play, only a client wakes audiod; a running device wakes poll itself. */
+	if (device->resting) {
+		busy = device_busy(device);
+		if (!busy)
+			return -1;
+	} else if (device->dsp >= 0) {
+		if (device->map != NULL)
+			return 1000;
 		return (int)((uint64_t)device->period_frames * 1000U / device->rate / 2U) + 1;
+	}
+
+	/* The time left until the next period, or the next start. */
 	left = device->timer_next_ns - audiod_now_ns();
 	if (left <= 0)
 		return 0;
@@ -521,7 +545,39 @@ audiod_device_service(
 	short revents)
 {
 	int64_t period_ns;
+	int64_t now_ns;
+	int busy;
+	int woken;
 
+	/* Notes when the device was last needed. */
+	now_ns = audiod_now_ns();
+	busy = device_busy(device);
+	if (busy)
+		device->busy_ns = now_ns;
+
+	/*
+	 * Long enough with nothing to do: stops it, where it has a clock of its
+	 * own to stop.  A recording begun at rest and not needed since is
+	 * stopped the same way.
+	 */
+	if ((!device->resting || device->capture_started) && now_ns - device->busy_ns >= DEVICE_REST_NS &&
+	    (device->dsp < 0 || device->map != NULL))
+		device_rest(device);
+
+	/* At rest: the playback moves only once something needs it and it starts again. */
+	if (device->resting) {
+		woken = -1;
+		if (busy && now_ns >= device->timer_next_ns)
+			woken = device_wake(device, now_ns);
+		if (woken != 0) {
+			/* A recording runs on its own meanwhile, and what it has is taken. */
+			if (device->capture_started && (revents & POLLIN) != 0)
+				read_capture(device);
+			return;
+		}
+	}
+
+	/* Mixes what is due: on the clock of audiod without a device, else into the device's ring. */
 	if (device->dsp < 0) {
 		/* Without a device each period of time consumes one period. */
 		period_ns = (int64_t)device->period_frames * 1000000000 / device->rate;
@@ -545,6 +601,105 @@ audiod_device_service(
 	if (device->capture_started && (revents & POLLIN) != 0)
 		read_capture(device);
 	finish_drains(device);
+}
+
+/*
+ * Tells whether something needs the device running: the feedback sound
+ * still playing, a running stream that can be played or recorded, or a
+ * call's voice.  A held stream waits for a choice that may take hours,
+ * and a broken one is never touched again.
+ */
+static int
+device_busy(
+	const struct audiod_device *device)
+{
+	struct audiod_client *client;
+	struct audiod_stream *stream;
+	int flows;
+
+	/* The feedback sound's frames still to mix. */
+	if (device->feedback_next < device->feedback_length)
+		return 1;
+
+	/* Each stream of each client, playing and recording. */
+	for (client = audiod_clients; client != NULL; client = client->next) {
+		for (stream = client->streams; stream != NULL; stream = stream->next) {
+			if (stream->running && !stream->broken && !stream->held)
+				return 1;
+		}
+	}
+
+	/* A call. */
+	flows = audiod_route_call_flows();
+	return flows;
+}
+
+/*
+ * Stops the device while nothing needs it: playback and capture stop, the
+ * ring is left silent, and the positions start from zero again.  When the
+ * device refuses, nothing changes and the next period asks again.
+ */
+static void
+device_rest(
+	struct audiod_device *device)
+{
+	int error;
+
+	/* The playback, and a capture that shares its descriptor. */
+	if (device->dsp >= 0) {
+		error = ioctl(device->dsp, KERN_AUDIO_FLUSH);
+		if (error != 0)
+			return;
+	}
+
+	/* A capture on a descriptor of its own. */
+	if (device->capture_dsp >= 0 && device->capture_dsp != device->dsp)
+		(void)ioctl(device->capture_dsp, KERN_AUDIO_FLUSH);
+
+	/* Nothing recording, nothing mixed. */
+	(void)capture_halt(device);
+	device->written = 0;
+	device->consumed = 0;
+	drains_restart();
+	device->timer_next_ns = 0;
+	device->resting = 1;
+}
+
+/*
+ * Starts a resting device.  What the device takes first is mixed before
+ * it starts (some drivers convert the first fragment when they start), and
+ * the very first fragment is silence, which gives the codec time.  Returns
+ * 0, or -1 when the device refuses to start; it is tried again later, and
+ * what was mixed waits in the ring.
+ */
+static int
+device_wake(
+	struct audiod_device *device,
+	int64_t now_ns)
+{
+	uint32_t bits;
+	int error;
+
+	/* A device is filled and started; without one there is only the clock. */
+	if (device->dsp >= 0) {
+		/* A first silent fragment, unless an earlier try has mixed already. */
+		if (device->written == 0)
+			device->written = device->fragment_bytes;
+		fill_mapped(device);
+
+		/* Starts the playback; the capture starts with its first read. */
+		bits = KERN_AUDIO_TRIGGER_OUTPUT;
+		error = ioctl(device->dsp, KERN_AUDIO_SET_TRIGGER, &bits);
+		if (error != 0) {
+			device->timer_next_ns = now_ns + DEVICE_RETRY_NS;
+			return -1;
+		}
+	}
+
+	/* Running: the clock of a device-less run starts now. */
+	device->timer_next_ns = now_ns;
+	device->resting = 0;
+	return 0;
 }
 
 /*
@@ -1301,4 +1456,30 @@ close_output_unit(
 		device->mixer = -1;
 	}
 	device->unit = -1;
+
+	/* What follows runs from now, not from a time before the rest. */
+	device->timer_next_ns = audiod_now_ns();
+	device->resting = 0;
+
+	/* The next device counts its bytes from zero. */
+	drains_restart();
+}
+
+/*
+ * Forgets where each drain was to end, for when the device's byte count
+ * starts over: the next period that finds a draining stream empty says it
+ * again in the new count.
+ */
+static void
+drains_restart(
+	void)
+{
+	struct audiod_client *client;
+	struct audiod_stream *stream;
+
+	/* Each stream of each client; the drain itself goes on. */
+	for (client = audiod_clients; client != NULL; client = client->next) {
+		for (stream = client->streams; stream != NULL; stream = stream->next)
+			stream->drain_target = 0;
+	}
 }

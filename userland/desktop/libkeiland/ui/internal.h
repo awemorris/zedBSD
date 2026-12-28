@@ -484,8 +484,8 @@ void keiui_ui_select_drawn(struct kl_ui *ui, const struct kl_rect *rect, const s
 /* Tells whether the fingers' selection may begin in this window's input (kl_ui_set_text_bar). */
 int keiui_ui_select_enabled(const struct kl_ui *ui);
 
-/* Ties the window's calls the bar asks of it (text-input.c): whether the clipboard has text, and the on-screen keyboard's inset. */
-void keiui_ui_set_window_extras(struct kl_ui *ui, int (*can_paste)(const struct kl_window *), void (*keyboard_inset)(const struct kl_window *, int *, int *));
+/* Ties the window's calls the widgets ask of it (text-input.c): whether the clipboard has text, the on-screen keyboard's inset, and a composed input's whole text. */
+void keiui_ui_set_window_extras(struct kl_ui *ui, int (*can_paste)(const struct kl_window *), void (*keyboard_inset)(const struct kl_window *, int *, int *), const char *(*preedit_text)(const struct kl_window *, const struct kl_window_event *));
 
 /* Gives the part two rectangles share (ui.c); 1 with it, 0 when they share no area. */
 int keiui_rect_intersect(const struct kl_rect *first, const struct kl_rect *second, struct kl_rect *result);

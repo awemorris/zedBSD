@@ -55,6 +55,12 @@
  */
 #define KEIUI_CONTROL_TEXTS	4U
 
+/*
+ * How many whole composed texts a window keeps (text-input.c): the number an
+ * input carries in code names its slot.
+ */
+#define KEIUI_PREEDIT_TEXTS	16U
+
 /* How many pastes and how many copies on their way to other programs a window has at most. */
 #define KEIUI_PASTES		8U
 #define KEIUI_SENDINGS		8U
@@ -740,13 +746,25 @@ struct kl_window {
 	 * not take what it gave).
 	 */
 	int text_reply_owed;
-	char text_preedit[KL_WINDOW_TEXT_MAX];
+	char text_preedit[KL_WINDOW_PREEDIT_MAX];
 	int32_t text_preedit_begin;
 	int32_t text_preedit_end;
 	int text_preedit_set;
 	int text_preedit_shown;
 	uint32_t text_before;
 	uint32_t text_after;
+
+	/*
+	 * The whole texts of the composed-text inputs whose own text was cut
+	 * (KL_VERSION 131, text-input.c, kl_window_preedit_text): each slot's
+	 * text and the number the input carries in code (0 is no text), and the
+	 * last number given.
+	 */
+	struct {
+		uint32_t number;
+		char *text;
+	} preedit_texts[KEIUI_PREEDIT_TEXTS];
+	uint32_t preedit_number;
 
 	/*
 	 * What an input method reads around the caret (KL_VERSION 68,

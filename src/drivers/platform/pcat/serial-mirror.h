@@ -19,8 +19,14 @@
  * are built only when CONFIG_PCAT_SERIAL_MIRROR selects them.
  */
 
-/* Repeats one console character on the port. */
+/*
+ * Repeats one character of the kernel's own on the port, with a carriage
+ * return before a newline that has none.
+ */
 void drv_pcat_serial_mirror(int character);
+
+/* Repeats one byte of terminal output on the port as it is. */
+void drv_pcat_serial_mirror_as_is(int byte);
 
 /*
  * Starts reading the port.

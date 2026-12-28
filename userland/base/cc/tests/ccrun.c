@@ -12,7 +12,7 @@
  *
  * Usage: ccrun [-O0|-O1|-O2|-Os] [-fzcc-pass=NAME]... [-fno-zcc-pass=NAME]... [-std=STD] [-pedantic] [-pedantic-errors] [-nostdinc]
  *              [-I DIR]... [-isystem DIR]... [-D NAME[=VALUE]]... [-U NAME]...
- *              [--target x86_64|arm64|riscv64] [--emit-ir] [--lower] [-fsyntax-only]
+ *              [--target x86_64|arm64|riscv64] [--tune sukuna] [--emit-ir] [--lower] [-fsyntax-only]
  *              [-fopenmp] [-fno-inline] [--omp-team=N] FILE.c [ARG...]
  *
  * -std= takes the names the driver takes for ISO C: c89, c90 and iso9899:1990
@@ -33,7 +33,8 @@
  *
  * -O2 and -Os run the -O1 passes and give the module the passes of that
  * level; -fzcc-pass=NAME and -fno-zcc-pass=NAME add and take out one pass,
- * as under cc.
+ * as under cc.  --tune NAME gives the module the CPU that -mtune=NAME gives
+ * it under cc; only sukuna is taken.
  *
  * The words after the file are the program's arguments; the program sees the
  * file name as argv[0].  What the program wrote comes first, with a newline
@@ -72,6 +73,7 @@ struct command_line {
 	int optimize_size;		/* -Os */
 	uint32_t passes_added;		/* -fzcc-pass= */
 	uint32_t passes_removed;	/* -fno-zcc-pass= */
+	enum zc_tune tune;		/* --tune; ZC_TUNE_NONE when not given */
 	int emit_ir;			/* --emit-ir */
 	int lower;			/* --lower */
 	int syntax_only;		/* -fsyntax-only */
@@ -164,6 +166,7 @@ main(
 	/* Translates the file into a module. */
 	ir_module_init(&module, command.target, &diag);
 	module.openmp = command.openmp;
+	module.tune = command.tune;
 	status = fe_translate(&fe_options, pp, &module, &diag);
 	errors = diag.error_count;
 
@@ -241,7 +244,7 @@ static void
 usage(void)
 {
 	fprintf(stderr, "usage: ccrun [-O0|-O1|-O2|-Os] [-fzcc-pass=NAME]... [-fno-zcc-pass=NAME]... [-std=STD] [-pedantic] [-pedantic-errors] [-nostdinc] [-I DIR]... [-isystem DIR]...\n");
-	fprintf(stderr, "             [-D NAME[=VALUE]]... [-U NAME]... [--target x86_64|arm64|riscv64] [--emit-ir] [-fsyntax-only]\n");
+	fprintf(stderr, "             [-D NAME[=VALUE]]... [-U NAME]... [--target x86_64|arm64|riscv64] [--tune sukuna] [--emit-ir] [-fsyntax-only]\n");
 	fprintf(stderr, "             [-fopenmp] [-fno-inline] [--omp-team=N] FILE.c [ARG...]\n");
 }
 
@@ -398,6 +401,25 @@ parse_arguments(
 			}
 
 			command->strict_ansi = 1;
+			continue;
+		}
+
+		/* The CPU to tune for is the next word. */
+		same = strcmp(word, "--tune");
+		if (same == 0) {
+			if (index + 1 >= argc) {
+				fprintf(stderr, "ccrun: --tune needs an argument\n");
+				return -1;
+			}
+
+			index++;
+			same = strcmp(argv[index], "sukuna");
+			if (same != 0) {
+				fprintf(stderr, "ccrun: unknown CPU %s\n", argv[index]);
+				return -1;
+			}
+
+			command->tune = ZC_TUNE_SUKUNA;
 			continue;
 		}
 

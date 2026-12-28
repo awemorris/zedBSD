@@ -28,9 +28,10 @@ void drv_serial_console_init(void);
  * kernel's characters over from the hardware layer by publishing
  * kernel_putc, unless another console already has.
  *
- * write sends one character to the serial line, a carriage return before
- * a newline; it must never sleep and must take only IRQ-safe locks.  A
- * board calls this once, after its UART driver has mapped the port.
+ * write sends one character to the serial line exactly as it is (the
+ * console adds the carriage return a newline of the kernel's own needs); it
+ * must never sleep and must take only IRQ-safe locks.  A board calls this
+ * once, after its UART driver has mapped the port.
  */
 void drv_serial_console_set_output(void (*write)(int character));
 

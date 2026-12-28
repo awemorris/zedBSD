@@ -54,7 +54,7 @@
  * newline, or where it wrapped).
  */
 struct area_layout {
-	char shown[KL_TEXT_AREA_MAX + KL_WINDOW_TEXT_MAX];
+	char shown[KL_TEXT_AREA_MAX + KL_WINDOW_PREEDIT_MAX];
 	size_t length;
 	size_t starts[AREA_LINES];
 	size_t ends[AREA_LINES];
@@ -136,7 +136,7 @@ kl_text_area(
 	struct keiui_input input;
 	struct kl_rect inside;
 	struct kl_rect caret;
-	char text[KL_TEXT_AREA_MAX + KL_WINDOW_TEXT_MAX];
+	char text[KL_TEXT_AREA_MAX + KL_WINDOW_PREEDIT_MAX];
 	unsigned changes;
 	unsigned state;
 	size_t preedit_length;

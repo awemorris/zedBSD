@@ -13,7 +13,9 @@
  * field to a secret one and back, each move one enable and commit.  While
  * the field is secret the input method hears nothing of it (no activate, no
  * surrounding text, no content type), takes no key, and the input is secret
- * from the commit on, without a moment in between.
+ * from the commit on, without a moment in between.  And what an application
+ * shows composed when the compositor's own field or another window takes
+ * over is committed to it once, not at all when it turned its input off.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland -Iapps/keiland/include -no-pie \
@@ -39,6 +41,10 @@
 #define REQUEST_SET_CURSOR_RECTANGLE	6U
 #define REQUEST_COMMIT			7U
 
+/* The events of zwp_text_input_v3 heard, and its disable request. */
+#define REQUEST_DISABLE			2U
+#define EVENT_COMMIT_STRING		3U
+
 /* The events of zwp_input_method_v2 heard. */
 #define EVENT_ACTIVATE			0U
 #define EVENT_DEACTIVATE		1U
@@ -63,6 +69,14 @@ static struct kwl_object test_method_object;
 static struct kwl_object test_grab_object;
 static struct kwl_ime test_ime;
 
+/* The window that owns the compositor's own field while one is edited, and another window. */
+static struct kwl_object *test_field_surface;
+static struct kwl_object test_other_window;
+static struct kwl_client test_other_client;
+
+/* The texts committed to the application since the count was cleared. */
+static unsigned test_commits;
+
 /* The events the input method heard, and whether the input was secret at each. */
 static unsigned test_opcodes[EVENT_LIMIT];
 static int test_event_secret[EVENT_LIMIT];
@@ -77,7 +91,10 @@ int kwl_system_dialog_showing(void) { return 0; }
 int kwl_network_secret(void) { return 0; }
 int kwl_key_view_draining(struct kwl_server *server) { (void)server; return 0; }
 int kwl_home_field_state(struct kwl_server *server, char *text, size_t size, int32_t *cursor, int32_t *anchor, int32_t *rectangle) { (void)server; (void)text; (void)size; (void)cursor; (void)anchor; (void)rectangle; return 0; }
-struct kwl_object *kwl_titlebar_field_surface(struct kwl_server *server) { (void)server; return NULL; }
+struct kwl_object *kwl_titlebar_field_surface(struct kwl_server *server) { return server->focus == test_field_surface ? test_field_surface : NULL; }
+int kwl_titlebar_field_state(struct kwl_server *server, char *text, size_t size, int32_t *cursor, int32_t *anchor, int32_t *rectangle) { (void)server; (void)size; text[0] = '\0'; *cursor = 0; *anchor = 0; memset(rectangle, 0, 4U * sizeof(*rectangle)); return 1; }
+void kwl_keyboard_focus_leaving(struct kwl_server *server) { (void)server; }
+int kwl_desktop_is(const struct kwl_object *surface) { (void)surface; return 0; }
 uint32_t kwl_next_serial(struct kwl_server *server) { (void)server; return 1U; }
 uint64_t kwl_milliseconds(void) { return 1000U; }
 void kwl_timer_set(struct kwl_server *server, struct kwl_timer *timer, uint64_t when) { (void)server; (void)timer; (void)when; }
@@ -108,6 +125,8 @@ kwl_emit(
 {
 	(void)payload;
 	(void)size;
+	if (client == &test_client && object == test_input_object.id && opcode == EVENT_COMMIT_STRING)
+		test_commits++;
 	if (client != &test_method_client || object != test_method_object.id || test_events >= EVENT_LIMIT)
 		return 0;
 
@@ -278,6 +297,41 @@ case_path(void)
 	check(grabbed == 1, "and takes keys again");
 }
 
+/* A composed text the application shows is committed once when another takes over, not after it turned its input off. */
+static void
+case_composed(void)
+{
+	/* The compositor's own field takes over from the application. */
+	move_to_ordinary();
+	test_ime.preedit_shown = strdup("kana");
+	test_commits = 0U;
+	test_field_surface = &test_window;
+	kwl_ime_field_changed(&test_server);
+	check(test_commits == 1U, "the compositor's field takes over: one commit to the application");
+	check(test_ime.preedit_shown == NULL, "and nothing is left composed");
+	test_field_surface = NULL;
+	kwl_ime_field_changed(&test_server);
+
+	/* The application turns its input off as the compositor's field takes over: it has committed it itself. */
+	move_to_ordinary();
+	test_ime.preedit_shown = strdup("kana");
+	test_commits = 0U;
+	test_field_surface = &test_window;
+	request(REQUEST_DISABLE, NULL, 0U);
+	request(REQUEST_COMMIT, NULL, 0U);
+	check(test_commits == 0U, "an input turned off gets no commit");
+	test_field_surface = NULL;
+	kwl_ime_field_changed(&test_server);
+
+	/* The keyboard goes to another window. */
+	move_to_ordinary();
+	test_ime.preedit_shown = strdup("kana");
+	test_commits = 0U;
+	test_server.focus = &test_other_window;
+	kwl_ime_focus(&test_server, &test_window);
+	check(test_commits == 1U, "the keyboard moves to another window: one commit");
+}
+
 int
 main(void)
 {
@@ -290,6 +344,10 @@ main(void)
 	test_client.number = 1U;
 	test_manager.client = &test_client;
 	test_manager.version = 1U;
+	test_other_window.client = &test_other_client;
+	test_other_window.id = 21U;
+	test_other_client.server = &test_server;
+	test_other_client.number = 3U;
 
 	/* The input method: its method object and keyboard grab, composing Japanese. */
 	test_method_client.server = &test_server;
@@ -303,6 +361,7 @@ main(void)
 	snprintf(test_ime.language, sizeof(test_ime.language), "%s", "ja");
 
 	case_path();
+	case_composed();
 
 	fprintf(stderr, "ime-secret host test: %u checks, %u failures\n", test_checks, test_failures);
 	return test_failures == 0U ? 0 : 1;

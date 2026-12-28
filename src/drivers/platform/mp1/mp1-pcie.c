@@ -55,14 +55,22 @@
 #include <stdbool.h>
 
 /*
- * The system registers the driver reads: the status word and its link bit.
- * The word is read on every SoC, whether or not it has the root port.
+ * The system registers the driver reads: the status word, its link bit, and
+ * what tells why there is no link: the bits that say that the SoC has the
+ * root port, that the card's reset line is released and that the reference
+ * clock runs, and the highest training state since the block's last reset.
+ * The word is read on every SoC, whether or not it has the root port.  Older
+ * builds leave all but the link bit zero.
  *
- * Values referenced: Lumiere GPU c1170156 rtl/soc/mp1/sysregs/mp_sysregs.v
- * (STATUS)
+ * Values referenced: Moonphaser SoC rtl/mp1/sysregs/mp_sysregs.v (STATUS)
  */
 #define MP1_SYSREGS_STATUS		0x008U
 #define MP1_SYSREGS_STATUS_LINK		0x00000040U
+#define MP1_SYSREGS_STATUS_PRESENT	0x00000100U
+#define MP1_SYSREGS_STATUS_RELEASED	0x00000200U
+#define MP1_SYSREGS_STATUS_CLOCK	0x00000400U
+#define MP1_SYSREGS_TRAINING_SHIFT	11U
+#define MP1_SYSREGS_TRAINING_MASK	0x3fU
 #define MP1_SYSREGS_SPAN		0x1000U
 
 /*
@@ -108,6 +116,14 @@
 #define MP1_PCIE_WIDTH_MASK		0x7U
 #define MP1_PCIE_CONTROL_RUN		0x0000010bU
 #define MP1_PCIE_ALL_ONES		0xffffffffU
+
+/*
+ * The training states up to this one look for a receiver at the other end;
+ * every later one has found it.
+ *
+ * Values referenced: PG213 (cfg_ltssm_state)
+ */
+#define MP1_PCIE_TRAINING_DETECT	0x01U
 
 /*
  * How long a completion may take, in the hard block's clock cycles (0.5 ms
@@ -327,6 +343,7 @@ static int describe_window(const struct drv_fdt *fdt, uint32_t node, struct mp1_
 static int describe_interrupts(const struct drv_fdt *fdt, uint32_t node, struct mp1_pcie_node *description);
 static int describe_interrupt(const struct drv_fdt *fdt, uint32_t node, const char *name, const uint8_t *value, uint32_t length, unsigned *irq);
 static int wait_link(const struct mp1_pcie *host);
+static void report_no_link(uint32_t status);
 static int map_csr(struct mp1_pcie *host);
 static int map_config_space(struct mp1_pcie *host);
 static void unmap_registers(struct mp1_pcie *host);
@@ -796,12 +813,52 @@ wait_link(
 
 	/* A link that stays down leaves the root port untouched. */
 	if ((status & MP1_SYSREGS_STATUS_LINK) == 0) {
-		kern_logf("mp1-pcie: no link: no card, no reference clock, or a SoC without the root port\n");
+		report_no_link(status);
 		return ENODEV;
 	}
 
 	/* Succeeded: the root port is there and its link is up. */
 	return 0;
+}
+
+/*
+ * Says in one line why there is no link, as far as the SoC can tell.
+ *
+ * status is the system registers' status word.
+ */
+static void
+report_no_link(
+	uint32_t status)
+{
+	uint32_t training;
+
+	/* A SoC that does not say it has the root port may have it in an older build. */
+	if ((status & MP1_SYSREGS_STATUS_PRESENT) == 0) {
+		kern_logf("mp1-pcie: no link: no card, no reference clock, or a SoC without the root port\n");
+		return;
+	}
+
+	/* The card's reset line is low: nothing beyond it can be told. */
+	if ((status & MP1_SYSREGS_STATUS_RELEASED) == 0) {
+		kern_logf("mp1-pcie: no link: PERST# is held low\n");
+		return;
+	}
+
+	/* Without its clock the block does not train. */
+	if ((status & MP1_SYSREGS_STATUS_CLOCK) == 0) {
+		kern_logf("mp1-pcie: no link: no reference clock\n");
+		return;
+	}
+
+	/* The first states only look for a receiver at the other end. */
+	training = (status >> MP1_SYSREGS_TRAINING_SHIFT) & MP1_SYSREGS_TRAINING_MASK;
+	if (training <= MP1_PCIE_TRAINING_DETECT) {
+		kern_logf("mp1-pcie: no link: the reference clock runs, but no card is detected\n");
+		return;
+	}
+
+	/* A receiver was found, and the training did not come to its end. */
+	kern_logf("mp1-pcie: no link: a card is detected, but the training stops at state %02x\n", training);
 }
 
 /* Maps the control registers. */

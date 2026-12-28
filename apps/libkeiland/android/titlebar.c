@@ -184,6 +184,28 @@ kl_window_control_text(
 	return input->text;
 }
 
+/*
+ * Reports the whole text of a composed input (KL_VERSION 131).  This backend
+ * keeps no whole text aside: the input's own, which may have been cut, is the
+ * one there is.  NULL for another kind of input.
+ */
+const char *
+kl_window_preedit_text(
+	const struct kl_window *window,
+	const struct kl_window_event *input)
+{
+	/* A window and one of its inputs. */
+	if (window == NULL || input == NULL)
+		return NULL;
+
+	/* Only a composed text. */
+	if (input->kind != KL_WINDOW_TEXT_PREEDIT)
+		return NULL;
+
+	/* The input's own. */
+	return input->text;
+}
+
 /* Takes a control's parts; none is shown. */
 int
 kl_window_set_control_parts(

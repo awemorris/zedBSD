@@ -915,17 +915,16 @@ update_write(
 	uint32_t element;
 	uint32_t place_binding;
 	uint32_t place_element;
-	uint32_t type;
 	int error;
 
-	/* The set, the binding, the element and the type behind sType and pNext. */
+	/* The set, the binding and the element behind sType and pNext; the type is the layout's. */
 	(void)drv_i915_wire_read_u32(reader);
 	(void)drv_i915_wire_read_u64(reader);
 	set_id = drv_i915_wire_read_u64(reader);
 	binding = drv_i915_wire_read_u32(reader);
 	element = drv_i915_wire_read_u32(reader);
 	(void)drv_i915_wire_read_u32(reader);
-	type = drv_i915_wire_read_u32(reader);
+	(void)drv_i915_wire_read_u32(reader);
 	count = drv_i915_wire_read_u64(reader);
 	if (reader->error != 0 || count > LAYOUT_ITEMS_MAX)
 		return EINVAL;
@@ -962,7 +961,7 @@ update_write(
 		set_buffer(session, set, place_binding, place_element, &buffer);
 
 		/* Only element 0 of a storage buffer binding is bound; others stay unbound. */
-		if (type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER || place_element != 0)
+		if (set->layout.bindings[place_binding].type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER || place_element != 0)
 			continue;
 
 		/* The binding writes this buffer's range from now on. */
@@ -1016,7 +1015,9 @@ slot_buffer(
 
 /*
  * Writes a buffer descriptor into a set's memory: the range's address
- * and size, or zeros for a null buffer or one not bound to memory.  A
+ * and size, cut to the buffer's end, or zeros for a null buffer or one
+ * not bound to memory; a dynamic uniform buffer's also keeps the bytes
+ * from the address to the buffer's end (powervr_set_buffer_words).  A
  * binding or element the set's layout does not have is left alone, as
  * is a descriptor that is not a buffer's.
  *
@@ -1036,6 +1037,7 @@ set_buffer(
 	const struct powervr_vk_buffer *buffer;
 	uint64_t address;
 	uint64_t range;
+	uint64_t rest;
 	uint32_t offset;
 	int error;
 
@@ -1047,6 +1049,7 @@ set_buffer(
 	/* The buffer's range: VK_WHOLE_SIZE reaches its end. */
 	address = 0;
 	range = 0;
+	rest = 0;
 	buffer = powervr_vk_payload(session, I915_VK_OBJ_BUFFER, (uint64_t)(uintptr_t)info->buffer);
 	if (buffer != NULL && info->offset <= buffer->size) {
 		error = powervr_vk_buffer_address(buffer, &address);
@@ -1054,14 +1057,21 @@ set_buffer(
 			address = 0;
 		} else {
 			address += info->offset;
-			range = info->range == VK_WHOLE_SIZE ? buffer->size - info->offset : info->range;
+			rest = buffer->size - info->offset;
+			range = info->range == VK_WHOLE_SIZE ? rest : info->range;
+			if (range > rest)
+				range = rest;
 			if (range > UINT32_MAX)
 				range = UINT32_MAX;
+			if (rest > UINT32_MAX)
+				rest = UINT32_MAX;
 		}
 	}
 
-	/* The descriptor's bytes. */
+	/* The descriptor's bytes; a dynamic one's limit is worked out at its bind's offset. */
 	powervr_descriptor_buffer(&set->bytes[offset], address, (uint32_t)range);
+	if (set->layout.bindings[binding].type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
+		powervr_descriptor_buffer_rest(&set->bytes[offset], (uint32_t)rest);
 }
 
 /*

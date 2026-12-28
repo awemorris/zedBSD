@@ -211,7 +211,8 @@ const struct cg_target_ops a64_cg_target_ops = {
 	a64_spill_code,
 	a64_finish_frame,
 	a64_emit_body,
-	a64_register_name
+	a64_register_name,
+	NULL
 };
 
 static void a64_init_call_tables(void);

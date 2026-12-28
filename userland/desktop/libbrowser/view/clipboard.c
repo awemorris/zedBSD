@@ -8,7 +8,7 @@
 /*
  * The clipboard of a view (clipboard.h).
  *
- * A copy hands its text to the program and goes on.  A paste asks the
+ * A copy hands its forms to the program and goes on.  A paste asks the
  * program for the clipboard, and a cut asks it to take the text, and both
  * go on when the answer comes: the page's thread does not wait, and an
  * owner of the clipboard that never answers costs the person that paste
@@ -36,15 +36,15 @@
 #define CLIPBOARD_WAIT_US	2000000
 #define CLIPBOARD_HELD_MAX	1024U
 
-/* The type of a plain text. */
-static const char clipboard_plain[] = "text/plain";
+/* The types a paste asks for when a listener of the paste event is there, the one liked most first (the picture of another format is not read). */
+static const int clipboard_reads[] = { BIND_CLIPBOARD_HTML, BIND_CLIPBOARD_PNG, BIND_CLIPBOARD_WEB, BIND_CLIPBOARD_PLAIN };
 
 static int clipboard_command_of(const char *key, const char *code, uint32_t modifiers, int *command);
 static int clipboard_letter(const char *key, const char *code);
 static int clipboard_spent(const struct view_clipboard *clipboard);
 static void clipboard_wait(struct view_clipboard *clipboard, struct page *page, uint64_t id, int cutting);
-static int clipboard_ask(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks);
-static int clipboard_finish(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, int error, const struct browser_clipboard_item *plain);
+static int clipboard_ask(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks, int wanted);
+static int clipboard_finish(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, int error, const struct bind_clipboard_data *data);
 static int clipboard_settle(struct view_clipboard *clipboard, const struct page *page, size_t index, int error);
 static void clipboard_cancel(struct browser_view *view, const struct browser_callbacks *callbacks, uint64_t id);
 static int clipboard_is_down(const struct view_held *input);
@@ -107,6 +107,7 @@ view_clipboard_key(
 	int known;
 	int spent;
 	int wanted;
+	int letter;
 	int error;
 
 	/* The command of the key. */
@@ -141,11 +142,18 @@ view_clipboard_key(
 	error = page_clipboard_wants_paste(page, &wanted);
 	if (error != 0)
 		return error;
-	if (!wanted)
+
+	/* Nobody takes one. */
+	if (wanted == PAGE_CLIPBOARD_WANTS_NOTHING)
 		return 0;
 
-	/* The program is asked first; the page hears of the paste when the text is here. */
-	error = clipboard_ask(clipboard, view, page, callbacks);
+	/* Ctrl+Shift+V pastes the plain text alone. */
+	letter = clipboard_letter(key, code);
+	if (letter == 'v' && (modifiers & BROWSER_MOD_SHIFT) != 0U)
+		wanted = PAGE_CLIPBOARD_WANTS_TEXT;
+
+	/* The program is asked first; the page hears of the paste when what it holds is here. */
+	error = clipboard_ask(clipboard, view, page, callbacks, wanted);
 	if (error != 0)
 		return error;
 
@@ -154,10 +162,10 @@ view_clipboard_key(
 }
 
 /*
- * Hands a text a page copies to the program, for the writer (a
+ * Hands the forms a page copies to the program, for the writer (a
  * PAGE_CLIPBOARD_*): *id is the write's number.  The person's cut goes on
  * when the answer comes (page_clipboard_cut_finish), and so does the promise
- * of a script's writeText in window (bind_clipboard_written); an error here
+ * of a script's write in window (bind_clipboard_written); an error here
  * says that there is nothing to wait for.
  */
 int
@@ -168,33 +176,19 @@ view_clipboard_put(
 	const struct browser_callbacks *callbacks,
 	int writer,
 	struct bind_window *window,
-	const uint16_t *text,
-	size_t length,
+	const struct bind_clipboard_data *data,
 	uint64_t *id)
 {
 	struct browser_clipboard_request request;
-	struct browser_clipboard_item item;
+	const struct browser_clipboard_item *plain;
 	struct view_clipboard_promise promise;
-	struct wb_buffer bytes;
 	int spent;
 	int error;
 
-	/* A program without a clipboard, and a text that is too long whatever its letters are. */
+	/* A program without a clipboard. */
 	*id = 0;
 	if (callbacks->clipboard == NULL)
 		return ENOTSUP;
-	if (length > VIEW_CLIPBOARD_LIMIT)
-		return EFBIG;
-
-	/* The text as UTF-8, up to the limit. */
-	wb_buffer_init(&bytes);
-	error = wb_units_to_utf8(text, length, &bytes);
-	if (error == 0 && bytes.length > VIEW_CLIPBOARD_LIMIT)
-		error = EFBIG;
-	if (error != 0) {
-		wb_buffer_release(&bytes);
-		return error;
-	}
 
 	/* A script's promise is kept until the answer. */
 	*id = ++clipboard->last;
@@ -205,10 +199,8 @@ view_clipboard_put(
 		promise.page = page;
 		promise.due_us = wb_stats_now_us() + CLIPBOARD_WAIT_US;
 		error = wb_vector_push(&clipboard->promises, &promise);
-		if (error != 0) {
-			wb_buffer_release(&bytes);
+		if (error != 0)
 			return error;
-		}
 	}
 
 	/* A cut keeps its text, to find it there still when the answer comes; one made past the time there is takes nothing out. */
@@ -219,27 +211,26 @@ view_clipboard_put(
 			page_clipboard_drop(page);
 		} else {
 			wb_buffer_clear(&clipboard->cut_text);
-			error = wb_buffer_append(&clipboard->cut_text, wb_buffer_string(&bytes), bytes.length);
-			if (error != 0) {
-				wb_buffer_release(&bytes);
+			plain = bind_clipboard_data_find(data, bind_clipboard_types[BIND_CLIPBOARD_PLAIN]);
+			error = 0;
+			if (plain != NULL)
+				error = wb_buffer_append(&clipboard->cut_text, plain->data, plain->length);
+
+			/* A cut without its text is not made. */
+			if (error != 0)
 				return error;
-			}
 			clipboard_wait(clipboard, page, *id, 1);
 		}
 	}
 
-	/* The program's callback takes a copy, and may answer from inside. */
-	item.type = clipboard_plain;
-	item.data = wb_buffer_string(&bytes);
-	item.length = bytes.length;
+	/* The program's callback takes a copy, and may answer from inside; the forms are in the richest first order. */
 	memset(&request, 0, sizeof(request));
 	request.id = *id;
 	request.operation = BROWSER_CLIPBOARD_WRITE;
-	request.items = &item;
-	request.item_count = 1;
+	request.items = data->items;
+	request.item_count = data->count;
 	clipboard->writer = writer;
 	error = callbacks->clipboard(callbacks->context, view, &request);
-	wb_buffer_release(&bytes);
 	if (error == 0)
 		return 0;
 
@@ -363,8 +354,8 @@ view_clipboard_hold(
 }
 
 /*
- * Takes the program's answer to a request: a read's plain text (NULL: there
- * is none) is pasted, a cut's text leaves its field, then what was held is
+ * Takes the program's answer to a request: a read's forms (NULL: there are
+ * none) are pasted, a cut's text leaves its field, then what was held is
  * carried out; or a script's promise is settled.  The answer to a request
  * that is over is dropped.
  */
@@ -375,14 +366,14 @@ view_clipboard_answer(
 	struct page *page,
 	uint64_t id,
 	int error,
-	const struct browser_clipboard_item *plain)
+	const struct bind_clipboard_data *data)
 {
 	const struct view_clipboard_promise *promise;
 	size_t index;
 
 	/* The person's paste or cut. */
 	if (id != 0 && clipboard->waiting == id) {
-		error = clipboard_finish(clipboard, view, page, error, plain);
+		error = clipboard_finish(clipboard, view, page, error, data);
 		if (error == ENOMEM)
 			return ENOMEM;
 		return 0;
@@ -543,19 +534,20 @@ view_clipboard_abandon(
 		clipboard_cancel(view, callbacks, id);
 }
 
-/* Finds the plain text among an answer's items, and checks the answer (clipboard.h). */
+/* Copies the forms of the engine's types among an answer's items, and checks the answer (clipboard.h). */
 int
-view_clipboard_plain(
+view_clipboard_accept(
 	int error,
 	const struct browser_clipboard_item *items,
 	size_t count,
-	const struct browser_clipboard_item **plain)
+	struct bind_clipboard_data *data)
 {
+	const struct browser_clipboard_item *found;
 	size_t index;
-	int same;
+	int added;
 
 	/* An answer with an error has no items, and one that has them says where they are. */
-	*plain = NULL;
+	bind_clipboard_data_init(data);
 	if (error < 0)
 		return EINVAL;
 	if (error != 0 && count != 0)
@@ -565,63 +557,97 @@ view_clipboard_plain(
 	if (items == NULL && count != 0)
 		return EINVAL;
 
-	/* The first plain text; the other types are passed over. */
+	/* Each item says its type and where its bytes are. */
 	for (index = 0; index < count; index++) {
 		if (items[index].type == NULL)
 			return EINVAL;
 		if (items[index].data == NULL && items[index].length != 0)
 			return EINVAL;
-		same = strcmp(items[index].type, clipboard_plain);
-		if (same == 0 && *plain == NULL)
-			*plain = &items[index];
 	}
 
-	/* One that is too long is not cut. */
-	if (*plain != NULL && (*plain)->length > VIEW_CLIPBOARD_LIMIT) {
-		*plain = NULL;
-		return EFBIG;
+	/* The first form of each of the engine's types; other types are passed over. */
+	for (index = 0; index < count; index++) {
+		found = bind_clipboard_data_find(data, items[index].type);
+		if (found != NULL)
+			continue;
+
+		/* A copy of the form. */
+		added = bind_clipboard_data_add(data, items[index].type, items[index].data, items[index].length);
+		if (added != 0 && added != EINVAL) {
+			/* One that is too long is not cut, and there is nothing to paste without memory for all. */
+			bind_clipboard_data_release(data);
+			return added;
+		}
 	}
 
-	/* Succeeded: the text is found, or there is none. */
+	/* Succeeded: data has what there is to paste. */
 	return 0;
 }
 
-/* Copies a request with its first item, for the program's thread. */
+/* Copies a request with its items, for the program's thread. */
 struct browser_clipboard_request *
 view_clipboard_request_copy(
 	const struct browser_clipboard_request *request)
 {
 	struct {
 		struct browser_clipboard_request request;
-		struct browser_clipboard_item item;
+		struct browser_clipboard_item items[BIND_CLIPBOARD_TYPES];
 	} *copy;
-	size_t length;
+	const struct browser_clipboard_item *item;
+	size_t total;
+	size_t count;
+	size_t index;
+	size_t number;
 	char *data;
+	int same;
 
-	/* The record, its item and the item's bytes in one block (the type is a constant). */
-	length = 0;
-	if (request->item_count != 0)
-		length = request->items[0].length;
-	copy = malloc(sizeof(*copy) + length + 1U);
+	/* The record, its items and their bytes (each with a NUL after it) in one block. */
+	total = 0;
+	for (index = 0; index < request->item_count; index++)
+		total += request->items[index].length + 1U;
+
+	/* The block. */
+	copy = malloc(sizeof(*copy) + total);
 	if (copy == NULL)
 		return NULL;
 	copy->request = *request;
 	copy->request.items = NULL;
 	copy->request.item_count = 0;
 
-	/* The item; the type a read asks for has no bytes. */
-	if (request->item_count != 0) {
-		copy->item.type = clipboard_plain;
-		copy->item.data = NULL;
-		copy->item.length = length;
-		if (request->items[0].data != NULL) {
-			data = (char *)(copy + 1);
-			memcpy(data, request->items[0].data, length);
-			data[length] = '\0';
-			copy->item.data = data;
+	/* Each item, whose type is the table's own string; the types a read asks for have no bytes. */
+	data = (char *)(copy + 1);
+	count = 0;
+	for (index = 0; index < request->item_count && count < BIND_CLIPBOARD_TYPES; index++) {
+		item = &request->items[index];
+		for (number = 0; number < BIND_CLIPBOARD_TYPES; number++) {
+			same = strcmp(item->type, bind_clipboard_types[number]);
+			if (same == 0)
+				break;
 		}
-		copy->request.items = &copy->item;
-		copy->request.item_count = 1;
+
+		/* A type the engine does not carry is not asked. */
+		if (number == BIND_CLIPBOARD_TYPES)
+			continue;
+
+		/* Its type and, when it has bytes, where they are copied. */
+		copy->items[count].type = bind_clipboard_types[number];
+		copy->items[count].data = NULL;
+		copy->items[count].length = item->length;
+		if (item->data != NULL) {
+			memcpy(data, item->data, item->length);
+			data[item->length] = '\0';
+			copy->items[count].data = data;
+			data += item->length + 1U;
+		}
+
+		/* One more item of the copy. */
+		count++;
+	}
+
+	/* The items the copy has. */
+	if (count != 0) {
+		copy->request.items = copy->items;
+		copy->request.item_count = count;
 	}
 
 	/* The copy, which free lets go. */
@@ -763,16 +789,19 @@ clipboard_wait(
 		clipboard->due_us = wb_stats_now_us() + CLIPBOARD_WAIT_US;
 }
 
-/* Asks the program for the clipboard, for a paste into the page. */
+/* Asks the program for the clipboard, for a paste into the page that takes what wanted says (a PAGE_CLIPBOARD_WANTS_*). */
 static int
 clipboard_ask(
 	struct view_clipboard *clipboard,
 	struct browser_view *view,
 	struct page *page,
-	const struct browser_callbacks *callbacks)
+	const struct browser_callbacks *callbacks,
+	int wanted)
 {
 	struct browser_clipboard_request request;
-	struct browser_clipboard_item item;
+	struct browser_clipboard_item items[BIND_CLIPBOARD_TYPES];
+	size_t count;
+	size_t index;
 	int error;
 
 	/* The document the paste is for, which the page keeps. */
@@ -783,13 +812,22 @@ clipboard_ask(
 	/* The read under way from now on: the answer may come from inside the callback. */
 	clipboard->last++;
 	clipboard_wait(clipboard, page, clipboard->last, 0);
-	memset(&item, 0, sizeof(item));
-	item.type = clipboard_plain;
+	/* The types it takes, the one it likes most first; the plain text alone without a listener. */
+	memset(items, 0, sizeof(items));
+	count = 1;
+	items[0].type = bind_clipboard_types[BIND_CLIPBOARD_PLAIN];
+	if (wanted == PAGE_CLIPBOARD_WANTS_ALL) {
+		count = sizeof(clipboard_reads) / sizeof(clipboard_reads[0]);
+		for (index = 0; index < count; index++)
+			items[index].type = bind_clipboard_types[clipboard_reads[index]];
+	}
+
+	/* The request, of which the program is told once. */
 	memset(&request, 0, sizeof(request));
 	request.id = clipboard->last;
 	request.operation = BROWSER_CLIPBOARD_READ;
-	request.items = &item;
-	request.item_count = 1;
+	request.items = items;
+	request.item_count = count;
 	request.limit = VIEW_CLIPBOARD_LIMIT;
 	error = ENOTSUP;
 	if (callbacks->clipboard != NULL)
@@ -813,11 +851,10 @@ clipboard_finish(
 	struct browser_view *view,
 	struct page *page,
 	int error,
-	const struct browser_clipboard_item *plain)
+	const struct bind_clipboard_data *data)
 {
 	struct wb_buffer cut;
-	struct wb_units text;
-	const struct wb_units *pasted;
+	const struct bind_clipboard_data *pasted;
 	uint64_t frame;
 	int cutting;
 	int shown;
@@ -835,14 +872,10 @@ clipboard_finish(
 	clipboard->cutting = 0;
 	clipboard->page = NULL;
 
-	/* The text of a read, which may have become too long for the memory. */
-	wb_units_init(&text);
+	/* What a read brought. */
 	pasted = NULL;
-	if (!cutting && error == 0 && plain != NULL) {
-		error = wb_utf8_to_units(plain->data, plain->length, &text);
-		if (error == 0)
-			pasted = &text;
-	}
+	if (!cutting && error == 0 && data != NULL && data->count != 0)
+		pasted = data;
 
 	/*
 	 * The page that asked, when it is shown still and no frame of another
@@ -860,7 +893,6 @@ clipboard_finish(
 	} else if (shown) {
 		page_clipboard_drop(page);
 	}
-	wb_units_release(&text);
 	wb_buffer_release(&cut);
 
 	/* What the person did since. */

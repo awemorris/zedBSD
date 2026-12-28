@@ -62,6 +62,15 @@
 #define POWERVR_RENDER_PENDING		64U
 
 /*
+ * The two windows of the general heap, by offset from its base: the
+ * client's memory from the start (after the fixed area) and the driver's
+ * own at the top, with 4 GiB between them.
+ */
+#define POWERVR_CLIENT_WINDOW_END	0x1d00000000ULL
+#define POWERVR_DRIVER_WINDOW_START	0x1e00000000ULL
+#define POWERVR_DRIVER_WINDOW_BYTES	0x200000000ULL
+
+/*
  * One allocation: a physically contiguous run below the core's DMA limit
  * and its uncached kernel view, the only way the host touches it.
  *
@@ -398,6 +407,7 @@ struct powervr_session {
 	struct powervr_render *render;
 	struct powervr_gpu_mmu mmu;
 	struct powervr_gpu_space space;
+	struct powervr_gpu_space driver_space;
 	struct powervr_gpu_space pds_space;
 	struct powervr_gpu_space usc_space;
 	struct powervr_gpu_space transfer_space;
@@ -710,8 +720,14 @@ void powervr_buffers_release_flushed(struct powervr_render *render, struct power
 /* Frees a list of buffers kept for a reset, linked through next. */
 void powervr_buffers_free(struct powervr_buffer *list);
 
-/* Makes a session's handle on a buffer, mapped at a device address of its own; the handle takes a reference. */
+/*
+ * Makes a session's handle on a buffer of the driver's own, mapped at a
+ * device address in the driver's window; the handle takes a reference.
+ */
 int powervr_resource_make(struct powervr_session *session, struct powervr_buffer *buffer, int mappable, int shareable, struct powervr_resource **result);
+
+/* The same for a client's memory, mapped in the client's window. */
+int powervr_resource_make_client(struct powervr_session *session, struct powervr_buffer *buffer, int mappable, int shareable, struct powervr_resource **result);
 
 /* Undoes a handle: unmaps it and drops its buffer, unless the core may still reach the session. */
 void powervr_resource_unmake(struct powervr_session *session, struct powervr_resource *resource);

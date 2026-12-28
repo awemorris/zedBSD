@@ -8,6 +8,10 @@
 /*
  * A teletype console for a board whose console is a serial line.
  *
+ * Terminal output goes to the board's UART driver exactly as the terminal's
+ * output processing left it (line_write), and a character of the kernel's
+ * own gets a carriage return before a newline on the way.
+ *
  * Each character the console writes goes to the board's UART driver once
  * the board has given its send function to
  * drv_serial_console_set_output(), and that function is also the kernel's
@@ -59,6 +63,7 @@ static void console_clear(void);
 static int console_set_cursor(unsigned row, unsigned column);
 static void console_get_cursor(unsigned *row, unsigned *column, int *visible);
 static void console_show_cursor(int visible);
+static int console_line_write(const char *bytes, size_t length);
 static void console_nothing(void);
 
 /*
@@ -77,7 +82,8 @@ static const struct kern_text_ops serial_console_ops = {
 	.update_cursor = console_nothing,
 	.suspend = console_nothing,
 	.resume = console_nothing,
-	.putc_fatal = console_putc_fatal
+	.putc_fatal = console_putc_fatal,
+	.line_write = console_line_write
 };
 
 /*
@@ -166,7 +172,11 @@ console_get_size(
 		*rows = SERIAL_CONSOLE_ROWS;
 }
 
-/* Sends one character to the board's UART driver, or to the hardware layer's console before it has one. */
+/*
+ * Sends one character of the kernel's own to the board's UART driver, with
+ * a carriage return before a newline, or to the hardware layer's console
+ * (which adds its own) before it has one.
+ */
 static void
 console_putc(
 	int character)
@@ -183,6 +193,11 @@ console_putc(
 	 * and this function would call itself for ever.
 	 */
 	if (output != NULL) {
+		/* A terminal needs the carriage return to start the next line at its left. */
+		if (character == '\n')
+			output('\r');
+
+		/* The character itself. */
 		output(character);
 		return;
 	}
@@ -207,6 +222,32 @@ console_putc_fatal(
 {
 	/* The same polled path as every other character. */
 	console_putc(character);
+}
+
+/*
+ * Sends terminal output to the board's UART driver as it is, and reports 1:
+ * the line is the whole console.  Before the board gives its send function
+ * it reports 0, so that the characters take the ordinary path.
+ */
+static int
+console_line_write(
+	const char *bytes,
+	size_t length)
+{
+	void (*output)(int character);
+	size_t index;
+
+	/* Finds the board's send function, when it has given one. */
+	output = __atomic_load_n(&serial_output, __ATOMIC_ACQUIRE);
+	if (output == NULL)
+		return 0;
+
+	/* Sends each byte, a NUL and a lone newline included. */
+	for (index = 0; index < length; index++)
+		output((unsigned char)bytes[index]);
+
+	/* Succeeded: nothing is left to draw. */
+	return 1;
 }
 
 /* Drops a positioned write, which a teletype cannot place. */

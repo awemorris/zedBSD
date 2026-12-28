@@ -112,10 +112,12 @@
 /*
  * A clear of the VRAM by the copy engine: rows of 32768 words (128 KiB, a
  * fill's rows are kept below 2^17 words), the rest of the words in one row
- * after them, and how long the driver waits for it.
+ * after them, and how long the driver waits for it: the clear may follow
+ * another channel's run on the engine, which is stopped only once it has run
+ * for NVRTX_NODE_RUN_US (2 s), and the stop takes its own time.
  */
 #define WORK_CLEAR_LINE_WORDS		0x8000U
-#define WORK_CLEAR_TIMEOUT_US		2000000U
+#define WORK_CLEAR_TIMEOUT_US		6000000U
 
 /*
  * Where a clear's source pitch lies in its push buffer (the seventh word,
@@ -412,8 +414,10 @@ nvrtx_work_root(
  *
  * A failure gives back whatever was made (or keeps it, when the resource
  * manager would not free it) and is returned: EINVAL for a number outside
- * the sessions' ones, ENODEV before the work channel runs, ENOSPC for a
- * full space or own buffers too large for a region, or the step's error.
+ * the sessions' ones, ENODEV before the work channel runs, once the
+ * resource manager stopped answering or once an invalidate of the space did
+ * not end, ENOSPC for a full space or own buffers too large for a region,
+ * or the step's error.
  */
 int
 nvrtx_work_channel_open(
@@ -428,6 +432,10 @@ nvrtx_work_channel_open(
 	if (chid < NVRTX_WORK_SESSION_CHID_FIRST || chid - NVRTX_WORK_SESSION_CHID_FIRST >= NVRTX_WORK_SESSION_CHANNELS)
 		return EINVAL;
 	if (gpu->work.ready == 0)
+		return ENODEV;
+
+	/* A resource manager that stopped answering makes no channel, so nothing is taken for one. */
+	if (gpu->rpc_unanswered != 0)
 		return ENODEV;
 
 	/* The channel's number, its handles, its lock and whether it times its runs. */
@@ -471,8 +479,9 @@ nvrtx_work_channel_open(
  * region, buffers and arena given back.  The caller has made sure its
  * work has ended, or that the GPU no longer runs it.
  *
- * Returns EBUSY when a free or the region's unmap failed: the GPU may still
- * reach the channel's memory, so what is left stays the device's for good.
+ * Returns EBUSY when a free or the region's unmap failed, or the channel is
+ * kept: the GPU may still reach the channel's memory, so what is left stays
+ * the device's for good.
  */
 int
 nvrtx_work_channel_close(
@@ -485,7 +494,7 @@ nvrtx_work_channel_close(
 	/* The resource manager's objects of the channel. */
 	failures = work_channel_free(gpu, channel);
 	if (failures != 0) {
-		nvrtx_stage_mark("channel %u: %d frees failed; its memory stays", (unsigned)channel->chid, failures);
+		nvrtx_stage_mark("channel %u: not freed (%d); its memory stays", (unsigned)channel->chid, failures);
 		return EBUSY;
 	}
 
@@ -683,7 +692,8 @@ nvrtx_work_channel_free(
  * privileged nor read-only; stale translations are dropped before the
  * call returns.  Returns the address in *va, ENOSPC when the space is
  * full, EINVAL for a run not on page boundaries, or ENODEV before the
- * channel runs.  Returns EBUSY when the entries were not wholly written or
+ * channel runs or once an invalidate of the space did not end (nothing is
+ * written then).  Returns EBUSY when the entries were not wholly written or
  * the drop did not end: the run may be reachable, so its addresses stay
  * taken and its memory must stay taken too, until the GPU is started
  * again.  After any other error the caller may give the memory back.
@@ -718,11 +728,11 @@ nvrtx_work_map_vram(
 
 	nvrtx_mmu_gr_entries_vram(entries, physical, pages);
 
-	/* Takes addresses and writes the entries there. */
+	/* Takes addresses and writes the entries there, while the space's invalidates end. */
 	mutex_lock(&work->lock);
 
 	error = ENODEV;
-	if (work->ready != 0)
+	if (work->ready != 0 && work->stuck == 0)
 		error = nvrtx_heap_alloc(&work->va, size, NVRTX_GSP_PAGE_SIZE, &address);
 	if (error == 0) {
 		error = work_entries_write(gpu, address, entries, pages);
@@ -789,11 +799,11 @@ nvrtx_work_map_system(
 
 	nvrtx_mmu_gr_entries_system(entries, pages, count);
 
-	/* Takes addresses and writes the entries there. */
+	/* Takes addresses and writes the entries there, while the space's invalidates end. */
 	mutex_lock(&work->lock);
 
 	error = ENODEV;
-	if (work->ready != 0)
+	if (work->ready != 0 && work->stuck == 0)
 		error = nvrtx_heap_alloc(&work->va, size, NVRTX_GSP_PAGE_SIZE, &address);
 	if (error == 0) {
 		error = work_entries_write(gpu, address, entries, count);
@@ -920,8 +930,9 @@ nvrtx_work_remap_vram(
  * EBUSY when the fill was submitted but its fence did not come, or the
  * run may have stayed mapped: the GPU may still reach the run, which must
  * then stay taken for good.  A submission, a fill, a map or an unmap that
- * failed so turns the clears off for good, so the CPU clears from then on;
- * the recovery stops the channel when the GPU reports the fill's error.
+ * failed so, of the run or of the push buffer's page, turns the clears off
+ * for good, so the CPU clears from then on; the recovery stops the channel
+ * when the GPU reports the fill's error.
  */
 int
 nvrtx_work_clear(
@@ -982,9 +993,15 @@ nvrtx_work_clear(
 	if (error != 0) {
 		if (error == EBUSY)
 			__atomic_store_n(&gpu->work.clear_off, 1, __ATOMIC_RELEASE);
+
+		/* The page goes back once nothing maps it; one that stays mapped turns the clears off. */
 		unmapped = nvrtx_work_unmap(gpu, push_va, NVRTX_GSP_PAGE_SIZE);
-		if (unmapped == 0)
+		if (unmapped == 0) {
 			nvrtx_buffer_free(gpu, &push);
+		} else {
+			__atomic_store_n(&gpu->work.clear_off, 1, __ATOMIC_RELEASE);
+		}
+
 		return error;
 	}
 
@@ -1037,10 +1054,13 @@ nvrtx_work_clear(
 		error = EBUSY;
 	}
 
-	/* The page. */
+	/* The page goes back once nothing maps it; one that stays mapped turns the clears off. */
 	unmapped = nvrtx_work_unmap(gpu, push_va, NVRTX_GSP_PAGE_SIZE);
-	if (unmapped == 0)
+	if (unmapped == 0) {
 		nvrtx_buffer_free(gpu, &push);
+	} else {
+		__atomic_store_n(&gpu->work.clear_off, 1, __ATOMIC_RELEASE);
+	}
 
 	/* A submission that failed wrote nothing; a run that stayed mapped stays taken. */
 	if (error != 0)
@@ -1646,14 +1666,16 @@ work_session_region(
 	work = &gpu->work;
 	gr = &gpu->gr;
 
-	/* Takes 2 MiB of the space on its own boundary. */
+	/* Takes 2 MiB of the space on its own boundary, while the space's invalidates end. */
 	mutex_lock(&work->lock);
 
-	error = nvrtx_heap_alloc(&work->va, WORK_REGION_BYTES, WORK_REGION_BYTES, &region);
+	error = ENODEV;
+	if (work->stuck == 0)
+		error = nvrtx_heap_alloc(&work->va, WORK_REGION_BYTES, WORK_REGION_BYTES, &region);
 
 	mutex_unlock(&work->lock);
 
-	/* Reports a full space. */
+	/* Reports a full space, or one that takes no new mapping. */
 	if (error != 0)
 		return error;
 
@@ -1765,6 +1787,12 @@ work_channel(
 	nvrtx_channel_params(params, &setup);
 	error = nvrtx_rm_allocate(gpu, NVRTX_HANDLE_DEVICE, channel->handle_channel, gpu->identity.chip.profile->class_channel, params, NVRTX_CHANNEL_PARAMS_BYTES);
 	kern_free(params);
+
+	/* A creation that got no answer may still be carried out, with this memory. */
+	if (error == ETIMEDOUT)
+		channel->kept = 1;
+
+	/* Reports a channel that was not made. */
 	if (error != 0)
 		return error;
 
@@ -1957,6 +1985,8 @@ work_first(
  * objects and the channel itself, each that exists; nothing is submitted to it
  * afterwards.  Returns how many of the resource manager's calls failed
  * (an object whose free failed is taken as gone: the unload removes it).
+ * A failure keeps the channel; a kept channel is not asked about again and
+ * reports one failure.
  *
  * Procedure referenced: Linux v6.19
  * drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/fifo.c (r535_chan_stop)
@@ -1979,6 +2009,10 @@ work_channel_free(
 
 	/* Nothing is submitted from now on. */
 	channel->ready = 0;
+
+	/* What the resource manager may still hold is not asked to be freed again. */
+	if (channel->kept != 0)
+		return 1;
 
 	/* Takes the channel off the scheduler. */
 	if (channel->scheduled != 0) {
@@ -2020,6 +2054,10 @@ work_channel_free(
 			failures++;
 		channel->channel_made = 0;
 	}
+
+	/* A call that failed may have left the object with the resource manager. */
+	if (failures != 0)
+		channel->kept = 1;
 
 	/* Succeeded: the failures, counted. */
 	return failures;
@@ -2092,8 +2130,12 @@ work_entries_write(
 	if (error != 0)
 		return error;
 
-	/* Drops what the GPU may have kept of the old entries. */
+	/* Drops what the GPU may have kept of the old entries; an invalidate that does not end stops new mappings. */
 	error = nvrtx_flush_tlb(gpu, tables);
+	if (error == ETIMEDOUT)
+		work->stuck = 1;
+
+	/* Reports a drop that did not end. */
 	if (error != 0)
 		return error;
 

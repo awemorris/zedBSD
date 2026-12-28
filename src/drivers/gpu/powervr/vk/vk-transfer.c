@@ -116,6 +116,7 @@ static int blit_run(struct powervr_vk_session *session, const struct powervr_vk_
 static int resolve_regions(const struct powervr_vk_record *entry, const struct transfer_data *data);
 static int resolve_run(struct powervr_vk_session *session, const struct powervr_vk_record *entry, const VkImageCopy *region, struct transfer_work *work);
 static int buffer_image_run(struct powervr_vk_session *session, const struct powervr_vk_record *entry, const VkBufferImageCopy *copy, struct transfer_work *work);
+static int buffer_region_inside(const struct powervr_vk_buffer *buffer, const VkBufferImageCopy *copy, uint32_t row_pixels, uint32_t image_rows, uint32_t slice_count, uint32_t texel_bytes);
 static int planar_regions(uint32_t opcode, const struct powervr_vk_record *entry, const struct transfer_data *data);
 static int plane_source(const struct powervr_vk_image *image, uint32_t aspect, struct powervr_view_shape *view);
 static int plane_words(struct powervr_view_shape *view, struct powervr_image_layout *layout, uint32_t *per_word);
@@ -148,6 +149,9 @@ powervr_vk_record_transfer(
 	struct powervr_vk_record *entry)
 {
 	struct transfer_data *data;
+	const struct powervr_vk_buffer *from;
+	const struct powervr_vk_buffer *to;
+	const VkBufferCopy *span;
 	VkImageResolve resolve;
 	enum i915_vk_object_kind source_kind;
 	enum i915_vk_object_kind destination_kind;
@@ -223,10 +227,21 @@ powervr_vk_record_transfer(
 			error = hold(session, entry, I915_VK_OBJ_BUFFER, destination);
 		if (error != 0)
 			return error;
+
+		/* Each span: whole words, inside both buffers. */
+		from = entry->objects[0]->payload;
+		to = entry->objects[1]->payload;
 		for (index = 0; index < count; index++) {
-			if (((data->regions.spans[index].srcOffset | data->regions.spans[index].dstOffset | data->regions.spans[index].size) & 3U) != 0)
+			span = &data->regions.spans[index];
+			if (((span->srcOffset | span->dstOffset | span->size) & 3U) != 0)
 				return ENOTSUP;
+			if (span->srcOffset > from->size || span->size > from->size - span->srcOffset)
+				return EINVAL;
+			if (span->dstOffset > to->size || span->size > to->size - span->dstOffset)
+				return EINVAL;
 		}
+
+		/* Succeeded: the copy is recorded. */
 		return 0;
 	}
 
@@ -790,6 +805,7 @@ buffer_image_run(
 	uint32_t index;
 	uint32_t row;
 	uint32_t height;
+	uint32_t texel_bytes;
 	bool to_image;
 	int error;
 
@@ -824,6 +840,20 @@ buffer_image_run(
 	/* The buffer's rows and the bytes of one layer or slice of them. */
 	row = copy->bufferRowLength != 0 ? copy->bufferRowLength : copy->imageExtent.width;
 	height = copy->bufferImageHeight != 0 ? copy->bufferImageHeight : copy->imageExtent.height;
+
+	/* The bytes of a texel in the buffer: a plane's are its own format's. */
+	texel_bytes = buffer_texels->texel_bytes;
+	if (image->plane_count != 0) {
+		error = plane_source(image, copy->imageSubresource.aspectMask, &work->view);
+		if (error != 0)
+			return error;
+		texel_bytes = work->view.format->texel_bytes;
+	}
+
+	/* The region lies inside the buffer. */
+	error = buffer_region_inside(buffer, copy, row, height, count, texel_bytes);
+	if (error != 0)
+		return error;
 	address += copy->bufferOffset;
 	slice_bytes = (uint64_t)row * height * buffer_texels->texel_bytes;
 
@@ -1633,6 +1663,52 @@ planar_regions(
 	}
 
 	/* Succeeded: a copy of planes to a buffer. */
+	return 0;
+}
+
+/*
+ * Checks that a region of slices of rows lies inside a buffer: slice_count
+ * slices of image_rows rows of row_pixels texels each, of which the last
+ * ends with the extent's last texel.  EINVAL for an empty region, for rows
+ * or slices shorter than the extent, or for one that is not inside.
+ */
+static int
+buffer_region_inside(
+	const struct powervr_vk_buffer *buffer,
+	const VkBufferImageCopy *copy,
+	uint32_t row_pixels,
+	uint32_t image_rows,
+	uint32_t slice_count,
+	uint32_t texel_bytes)
+{
+	uint64_t row_bytes;
+	uint64_t slice_bytes;
+	uint64_t needed;
+
+	/* Not empty, with rows and slices that hold the extent. */
+	if (copy->imageExtent.width == 0 || copy->imageExtent.height == 0 || slice_count == 0 || texel_bytes == 0)
+		return EINVAL;
+	if (row_pixels < copy->imageExtent.width || image_rows < copy->imageExtent.height)
+		return EINVAL;
+
+	/* No more rows or slices than the buffer holds, so that the products below fit 64 bits. */
+	row_bytes = (uint64_t)row_pixels * texel_bytes;
+	if (copy->imageExtent.height - 1U > buffer->size / row_bytes)
+		return EINVAL;
+	if (slice_count > 1U && image_rows > buffer->size / row_bytes)
+		return EINVAL;
+	slice_bytes = 0;
+	if (slice_count > 1U)
+		slice_bytes = image_rows * row_bytes;
+	if (slice_count > 1U && slice_count - 1U > buffer->size / slice_bytes)
+		return EINVAL;
+
+	/* The region's bytes from its offset. */
+	needed = (slice_count - 1U) * slice_bytes + ((uint64_t)(copy->imageExtent.height - 1U) * row_pixels + copy->imageExtent.width) * texel_bytes;
+	if (copy->bufferOffset > buffer->size || needed > buffer->size - copy->bufferOffset)
+		return EINVAL;
+
+	/* Succeeded: the region is inside. */
 	return 0;
 }
 

@@ -69,7 +69,21 @@ so the drivers above keep what the card reads and writes in uncached memory.
 .SH DIAGNOSTICS
 .TP
 .B mp1-pcie: no link: no card, no reference clock, or a SoC without the root port
-The link did not come up within a second.
+The link did not come up within a second, and the SoC does not say that it
+has the root port.
+.TP
+.B mp1-pcie: no link: PERST# is held low
+Something holds the card's reset line low.
+.TP
+.B mp1-pcie: no link: no reference clock
+The root port's 100 MHz clock does not run, or its transceivers do not start.
+.TP
+.B mp1-pcie: no link: the reference clock runs, but no card is detected
+Nothing answers at the other end of the lanes: no card, a card without power,
+or lanes that are not crossed.
+.TP
+.B mp1-pcie: no link: a card is detected, but the training stops at state %02x
+The highest state the hard block's training reached since its last reset.
 .TP
 .B mp1-pcie: no root port (id %08x)
 The control registers did not identify the root port.

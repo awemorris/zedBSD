@@ -255,6 +255,110 @@ void rv_successors(const struct cg_inst *terminator, struct zc_vec *succs);
 void rv_fp_lower(struct rv_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
 
 /*
+ * Instruction order (rv_tune.c, rv_sched.c)
+ */
+
+/* The kinds of instruction the issue model tells apart. */
+enum rv_sched_class {
+	RV_SC_INT,	/* an addition, a logical operation, a comparison or an upper immediate */
+	RV_SC_SHIFT,
+	RV_SC_MUL,
+	RV_SC_DIV,
+	RV_SC_LOAD,	/* integer registers */
+	RV_SC_STORE,
+	RV_SC_FLOAD,
+	RV_SC_FSTORE,
+	RV_SC_FARITH,	/* fadd, fsub, fmul */
+	RV_SC_FDIV_S,
+	RV_SC_FDIV_D,
+	RV_SC_FMOVE,	/* fsgnj family, fmv between the register files */
+	RV_SC_FCMP,
+	RV_SC_ITOF,
+	RV_SC_FTOI,
+	RV_SC_FWIDEN,	/* fcvt.d.s */
+	RV_SC_FNARROW,	/* fcvt.s.d */
+	RV_SC_BRANCH,
+	RV_SC_LIMIT
+};
+
+/* The timing of one class, in cycles. */
+struct rv_class_timing {
+	unsigned char busy;		/* until the next instruction may issue */
+	unsigned char latency;		/* until an instruction that reads the result may issue; 0 when there is no result */
+	unsigned char repeat;		/* until the next instruction of the same class may issue; 0 when busy says it */
+	unsigned char waits_memory;	/* 1 when it does not issue within memory_wait of the last memory instruction */
+};
+
+/* The issue rules of one CPU. */
+struct rv_tune {
+	struct rv_class_timing timing[RV_SC_LIMIT];
+	unsigned char memory_wait;
+	unsigned char memory_hold;	/* a simple integer instruction or a branch issued sooner than this after a memory instruction lets nothing pass before it; 0 when the CPU has no such rule */
+	unsigned char pair[RV_SC_LIMIT][RV_SC_LIMIT];	/* 1 when the older and the younger class may issue together */
+};
+
+/* The most instructions one region that is reordered holds; a longer run is cut. */
+#define RV_SCHED_REGION_LIMIT	64U
+
+/*
+ * Returns the issue rules of the CPU tune names, or NULL when the CPU has no
+ * table.
+ */
+const struct rv_tune *rv_tune_for(enum zc_tune tune);
+
+/*
+ * Orders the instructions inside the blocks of an allocated function for the
+ * CPU tune names; nothing changes for a CPU without issue rules.
+ */
+void rv_schedule(struct cg_func *func, enum zc_tune tune);
+
+/*
+ * Tells whether an instruction stays where it is, with nothing moved across
+ * it: 1 or 0.
+ */
+int rv_sched_is_barrier(const struct cg_inst *inst);
+
+/*
+ * Returns the class of an instruction (enum rv_sched_class), or RV_SC_LIMIT
+ * for an instruction the issue model has no class for.
+ */
+unsigned rv_sched_class(const struct cg_inst *inst);
+
+/*
+ * Returns the registers an instruction of an allocated function reads and
+ * writes, named or not, as one bit per physical register (bit 0 is x0, whose
+ * bit is never set).
+ */
+void rv_sched_regs(const struct cg_inst *inst, uint64_t *uses, uint64_t *defs);
+
+/*
+ * Tells whether order is a valid order of the count instructions of one
+ * region: each of 0 to count - 1 once, with every pair that depends on one
+ * another left as it was, and no barrier among them: 1 or 0.
+ */
+int rv_sched_order_is_valid(const struct cg_inst *insts, uint32_t count, const uint32_t *order);
+
+/*
+ * Stops the compiler with an internal error when order is not a valid order
+ * of the region.
+ */
+void rv_sched_check(const struct cg_inst *insts, uint32_t count, const uint32_t *order);
+
+/*
+ * Returns the cycles the issue model of table takes for one region issued in
+ * order, followed by the conditional branch branch (NULL when none follows).
+ */
+int rv_sched_cost(const struct rv_tune *table, const struct cg_inst *insts, uint32_t count, const uint32_t *order, const struct cg_inst *branch);
+
+/*
+ * Chooses the order of one region, followed by the conditional branch branch
+ * (NULL when none follows), and writes it to order: order[i] is the
+ * instruction that comes i-th.  The original order is kept unless another is
+ * strictly cheaper.
+ */
+void rv_sched_choose(const struct rv_tune *table, const struct cg_inst *insts, uint32_t count, const struct cg_inst *branch, uint32_t *order);
+
+/*
  * Assembly text (rv_emit.c)
  */
 

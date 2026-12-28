@@ -2338,7 +2338,7 @@ motion_decompose(
 	return 1;
 }
 
-/* Whether a function list translates by a percentage (which a matrix cannot keep: it is not known before the layout). */
+/* Whether a function list translates by a percentage or a kept calculation (which a matrix cannot keep: it is not known before the layout). */
 static int
 motion_has_percent(
 	const struct css_transform_op *ops,
@@ -2349,8 +2349,10 @@ motion_has_percent(
 	for (index = 0; index < count; index++) {
 		if (ops[index].kind != CSS_TRANSFORM_TRANSLATE)
 			continue;
-		if ((ops[index].length[0].unit == CSS_UNIT_PERCENT && ops[index].length[0].value != 0.0f) ||
-		    (ops[index].length[1].unit == CSS_UNIT_PERCENT && ops[index].length[1].value != 0.0f))
+
+		/* The number of a kept calculation's entry is never zero. */
+		if ((css_length_relative(&ops[index].length[0]) && ops[index].length[0].value != 0.0f) ||
+		    (css_length_relative(&ops[index].length[1]) && ops[index].length[1].value != 0.0f))
 			return 1;
 	}
 	return 0;
@@ -6364,14 +6366,21 @@ css_motion_style_mix(
 	return error;
 }
 
-/* The sum of two lengths: alike units add their numbers, a pixel length and a percentage give a percentage with the pixels in offset. */
+/* The sum of two lengths: alike units add their numbers, a pixel length and a percentage give a percentage with the pixels in offset, a calculation among them gives a calculation. */
 static struct css_length
 motion_add_length(
 	const struct css_length *a,
-	const struct css_length *b)
+	const struct css_length *b,
+	struct css_calc_holder *holder)
 {
 	struct css_length out;
 
+	if (a->unit == CSS_UNIT_CALC || a->unit == CSS_UNIT_CALC_MIX || b->unit == CSS_UNIT_CALC || b->unit == CSS_UNIT_CALC_MIX) {
+		/* The value of a calculation is its entry, not a number to add: the sum is an entry too.  Where it cannot be kept, the upper length stands alone. */
+		out = *b;
+		(void)css_length_add_kept(a, &out, 1, holder);
+		return out;
+	}
 	if (a->unit == b->unit) {
 		out = *a;
 		out.value = a->value + b->value;
@@ -6393,6 +6402,7 @@ static void
 motion_accumulate_op(
 	const struct css_transform_op *a,
 	const struct css_transform_op *b,
+	struct css_calc_holder *holder,
 	struct css_transform_op *out)
 {
 	int index;
@@ -6400,8 +6410,8 @@ motion_accumulate_op(
 	*out = *a;
 	switch (a->kind) {
 	case CSS_TRANSFORM_TRANSLATE:
-		out->length[0] = motion_add_length(&a->length[0], &b->length[0]);
-		out->length[1] = motion_add_length(&a->length[1], &b->length[1]);
+		out->length[0] = motion_add_length(&a->length[0], &b->length[0], holder);
+		out->length[1] = motion_add_length(&a->length[1], &b->length[1], holder);
 		out->number[0] = a->number[0] + b->number[0];
 		break;
 	case CSS_TRANSFORM_SCALE:
@@ -6433,6 +6443,7 @@ css_motion_style_compose(
 	int accumulate,
 	const struct css_style *under,
 	struct css_intern *intern,
+	struct css_calc_holder *holder,
 	struct css_style *value)
 {
 	struct css_transform_op buffer[CSS_TRANSFORMS];
@@ -6452,7 +6463,7 @@ css_motion_style_compose(
 			matching = motion_op_match(&below.ops[index], &above.ops[index]);
 		if (matching) {
 			for (index = 0; index < below.count; index++)
-				motion_accumulate_op(&below.ops[index], &above.ops[index], &buffer[index]);
+				motion_accumulate_op(&below.ops[index], &above.ops[index], holder, &buffer[index]);
 			out.count = below.count;
 		} else {
 			if (below.count + above.count > CSS_TRANSFORMS)
@@ -6468,8 +6479,8 @@ css_motion_style_compose(
 		break;
 	case CSS_MOTION_TRANSLATE:
 		out.own = below.own | above.own;
-		out.translate[0] = motion_add_length(&below.translate[0], &above.translate[0]);
-		out.translate[1] = motion_add_length(&below.translate[1], &above.translate[1]);
+		out.translate[0] = motion_add_length(&below.translate[0], &above.translate[0], holder);
+		out.translate[1] = motion_add_length(&below.translate[1], &above.translate[1], holder);
 		out.translate_z = below.translate_z + above.translate_z;
 		break;
 	case CSS_MOTION_SCALE:

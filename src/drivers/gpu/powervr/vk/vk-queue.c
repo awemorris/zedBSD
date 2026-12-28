@@ -86,6 +86,12 @@
 #define QUEUE_SHARED_BYTES		0x400000U
 #define QUEUE_SHARED_ALIGN		0x40U
 
+/*
+ * The most shared register words a compute program takes: a buffer's
+ * address request may take four words (its address, range and limit).
+ */
+#define QUEUE_SHARED_WORDS_MAX		192U
+
 _Static_assert(QUEUE_USC_OFFSET == POWERVR_PROGRAM_HEAP_START && QUEUE_USC_BYTES <= POWERVR_EXECUTOR_USC_BYTES, "the executor's programs are in the place the session holds for them");
 _Static_assert(QUEUE_PDS_OFFSET == POWERVR_PROGRAM_HEAP_START && QUEUE_PDS_BYTES <= POWERVR_EXECUTOR_PDS_BYTES, "the executor's programs are in the place the session holds for them");
 
@@ -219,6 +225,9 @@ struct submission {
 	uint32_t base[3];
 };
 
+/* A dispatch left out for a short uniform buffer is logged once. */
+static bool dispatch_short_said;
+
 static int submit(struct powervr_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int read_submit(struct i915_wire_reader *reader, uint64_t *commands, uint32_t *command_count);
 static int read_identities(struct i915_wire_reader *reader, bool stages);
@@ -231,16 +240,16 @@ static int executor_make(struct powervr_vk_session *session);
 static int map_program_buffer(struct powervr_session *owner, uint64_t bytes, uint64_t address, struct powervr_buffer **result);
 static int build_command_buffer(struct submission *build, const struct powervr_vk_command_buffer *command);
 static int build_dispatch(struct submission *build, const uint32_t *groups);
-static int dispatch_kernels(struct submission *build, const struct powervr_vk_pipeline *pipeline, const uint32_t *groups, struct powervr_shader_workspace *workspace, struct powervr_shader_program *program, uint8_t *code);
-static int build_shared(struct submission *build, const struct powervr_shader_program *program, const uint32_t *groups, uint32_t *values);
+static int dispatch_kernels(struct submission *build, const struct powervr_vk_pipeline *pipeline, const uint32_t *groups, struct powervr_shader_workspace *workspace, struct powervr_shader_program *program, uint8_t *code, bool *short_range);
+static int build_shared(struct submission *build, const struct powervr_shader_program *program, const uint32_t *groups, uint32_t *values, bool *short_range);
 static int build_set_words(struct submission *build, const struct powervr_shader_request *request, uint32_t *values);
-static int build_set_buffer(const struct submission *build, const struct powervr_shader_request *request, uint64_t *address);
+static int build_set_buffer(const struct submission *build, const struct powervr_shader_request *request, uint32_t words[4]);
 static void build_bind_sets(struct submission *build, const struct powervr_vk_record *entry);
 static int build_workgroup_memory(struct submission *build, const struct powervr_shader_program *program, const uint32_t *groups, uint64_t *address);
 static int build_kernel(struct submission *build, const uint8_t *code, size_t length, uint32_t temps, uint32_t instances, const uint32_t *workgroups);
 static int build_fence(struct submission *build);
 static int build_shared_kernel(struct submission *build);
-static void put_stream_words(struct submission *build, const uint32_t *words, unsigned count);
+static int put_stream_words(struct submission *build, const uint32_t *words, unsigned count);
 static void put_word(struct powervr_buffer *buffer, uint32_t offset, uint32_t word);
 static int run(struct submission *build);
 static int run_flush(struct submission *build);
@@ -1033,9 +1042,9 @@ build_command_buffer(
  *
  * The executor has no data sequencer program that fills shared
  * registers yet, so the program is compiled with its shared register
- * words (the bound buffers' addresses, the push constants, the
- * workgroup count) as constants.  A shader that reads past its buffers
- * faults on the core's MMU rather than being refused here.
+ * words (the bound buffers' addresses and limits, the push constants,
+ * the workgroup count) as constants.  A shader keeps its offsets within
+ * the limits.
  */
 static int
 build_dispatch(
@@ -1047,6 +1056,7 @@ build_dispatch(
 	const struct powervr_vk_pipeline *pipeline;
 	uint8_t *code;
 	uint32_t kernels;
+	bool short_range;
 	int error;
 
 	/* No workgroup, no work. */
@@ -1104,7 +1114,8 @@ build_dispatch(
 	}
 
 	/* Compiles the shader and adds its kernels. */
-	error = dispatch_kernels(build, pipeline, groups, workspace, program, code);
+	short_range = false;
+	error = dispatch_kernels(build, pipeline, groups, workspace, program, code, &short_range);
 
 	/* The working memory goes, whatever the outcome. */
 	kern_free(code);
@@ -1114,6 +1125,19 @@ build_dispatch(
 	/* Reports a shader that did not compile or kernels that did not fit. */
 	if (error != 0)
 		return error;
+
+	/*
+	 * A uniform buffer too small for what the shader reads unchecked: the
+	 * dispatch is left out, and the stream takes nothing of it, its fence
+	 * neither (the device does not report robustBufferAccess, so its
+	 * result is undefined).
+	 */
+	if (short_range) {
+		if (!dispatch_short_said)
+			kern_logf("powervr: vk: a dispatch left out: a uniform buffer holds less than its shader reads\n");
+		dispatch_short_said = true;
+		return 0;
+	}
 
 	/* The fence: the next dispatch starts after this one's work. */
 	if (POWERVR_EXECUTOR_FENCE_KERNEL) {
@@ -1140,9 +1164,10 @@ dispatch_kernels(
 	const uint32_t *groups,
 	struct powervr_shader_workspace *workspace,
 	struct powervr_shader_program *program,
-	uint8_t *code)
+	uint8_t *code,
+	bool *short_range)
 {
-	uint32_t values[POWERVR_SHADER_REQUESTS * 4U];
+	uint32_t values[QUEUE_SHARED_WORDS_MAX];
 	struct powervr_shader_key key;
 	const struct powervr_shader_key *keyed;
 	struct powervr_ir_shader *shader;
@@ -1151,6 +1176,7 @@ dispatch_kernels(
 	uint32_t kernels;
 	uint32_t invocations;
 	uint32_t instances;
+	uint32_t shared_at;
 	uint32_t group;
 	uint32_t index;
 	int error;
@@ -1184,7 +1210,7 @@ dispatch_kernels(
 	instances = (invocations + POWERVR_SHADER_TASK_INSTANCES - 1U) / POWERVR_SHADER_TASK_INSTANCES * POWERVR_SHADER_TASK_INSTANCES;
 
 	/* Refuses more shared words than the requests hold. */
-	if (program->shareds > POWERVR_SHADER_REQUESTS * 4U)
+	if (program->shareds > QUEUE_SHARED_WORDS_MAX)
 		return ENOTSUP;
 
 	/*
@@ -1201,9 +1227,16 @@ dispatch_kernels(
 	}
 
 	/* The shared register words: the buffers' addresses, the push constants, the workgroup count, the workgroup memory. */
-	error = build_shared(build, program, groups, values);
+	shared_at = build->shared_at;
+	error = build_shared(build, program, groups, values, short_range);
 	if (error != 0)
 		return error;
+
+	/* A dispatch left out takes none of the stream's workgroup memory. */
+	if (*short_range) {
+		build->shared_at = shared_at;
+		return 0;
+	}
 
 	/* The workgroups each kernel runs: all of them in the one kernel, else one. */
 	kernels = groups[0] * groups[1] * groups[2];
@@ -1281,12 +1314,11 @@ build_shared(
 	struct submission *build,
 	const struct powervr_shader_program *program,
 	const uint32_t *groups,
-	uint32_t *values)
+	uint32_t *values,
+	bool *short_range)
 {
 	const struct powervr_shader_request *request;
-	const struct powervr_vk_descriptor_set *set;
-	const struct powervr_vk_descriptor_slot *slot;
-	const struct powervr_vk_buffer *buffer;
+	uint32_t buffer_words[4];
 	uint64_t address;
 	uint32_t index;
 	uint32_t word;
@@ -1301,47 +1333,31 @@ build_shared(
 
 		switch (request->kind) {
 		case POWERVR_SHADER_REQUEST_DESCRIPTOR:
-			/* A storage image's texel address or shape, or a storage buffer's range: the words of its descriptor in the set. */
+			/* A storage image's shape, or a storage buffer's range: the words of its descriptor in the set. */
 			error = build_set_words(build, request, values);
 			if (error == 0)
 				break;
 			if (error != ENOENT)
 				return error;
 
-			/* Only a buffer's address: the bound set's binding, its first byte. */
+			/* A buffer's or a storage image's address: the words of the bound set's descriptor (the address, the range, the limit). */
 			if (request->part != POWERVR_SHADER_PART_BUFFER_ADDRESS)
 				return ENOTSUP;
 			if (request->set >= POWERVR_VK_SETS_MAX || request->binding >= POWERVR_VK_BINDINGS_MAX)
 				return ENOTSUP;
-			set = build->sets[request->set];
-			if (set == NULL)
-				return EINVAL;
-			slot = &set->slots[request->binding];
-
-			/* A uniform buffer, a dynamic one or a later element: its descriptor's address in the set's memory. */
-			if (slot->buffer == NULL || request->array_index != 0) {
-				error = build_set_buffer(build, request, &address);
-				if (error != 0)
-					return error;
-				values[request->shared] = (uint32_t)address;
-				values[request->shared + 1U] = (uint32_t)(address >> 32);
-				break;
-			}
-			buffer = slot->buffer->payload;
-			if (slot->offset > buffer->size)
-				return EINVAL;
-			error = powervr_vk_buffer_address(buffer, &address);
+			error = build_set_buffer(build, request, buffer_words);
 			if (error != 0)
 				return error;
-			address += slot->offset;
+			if (!powervr_buffer_words_reach(buffer_words, request->reach))
+				*short_range = true;
+			for (word = 0; word < request->words && word < 4U; word++)
+				values[request->shared + word] = buffer_words[word];
 			if (POWERVR_DIAGNOSTICS) {
-				kern_logf("powervr: vk: dispatch: set %u binding %u buffer 0x%llx-0x%llx (%llu bytes, offset %llu) in shared words %u-%u\n",
-				  (unsigned)request->set, (unsigned)request->binding, (unsigned long long)address,
-				  (unsigned long long)(address - slot->offset + buffer->size), (unsigned long long)buffer->size,
-				  (unsigned long long)slot->offset, (unsigned)request->shared, (unsigned)(request->shared + 1U));
+				kern_logf("powervr: vk: dispatch: set %u binding %u buffer 0x%llx (%u bytes) in shared words %u-%u\n",
+				  (unsigned)request->set, (unsigned)request->binding,
+				  (unsigned long long)((uint64_t)buffer_words[0] | (uint64_t)buffer_words[1] << 32),
+				  (unsigned)buffer_words[2], (unsigned)request->shared, (unsigned)(request->shared + request->words - 1U));
 			}
-			values[request->shared] = (uint32_t)address;
-			values[request->shared + 1U] = (uint32_t)(address >> 32);
 			break;
 		case POWERVR_SHADER_REQUEST_WORKGROUP_ID:
 			/* Set per workgroup; one deep in y and z. */
@@ -1429,59 +1445,39 @@ build_bind_sets(
 }
 
 /*
- * Reads the address a buffer descriptor of a bound set holds (the first
- * byte its update named), moved on by the bind's dynamic offset for a
- * dynamic uniform buffer: a uniform buffer's, a dynamic one's or a later
- * array element's, which the set's slots do not keep.  EINVAL for a
- * descriptor the set does not have, or a dynamic one the bind gave no
- * offset.
+ * Reads the four words of a buffer descriptor of a bound set, moved on by
+ * the bind's dynamic offset for a dynamic uniform buffer
+ * (powervr_set_buffer_words).  EINVAL for a descriptor the set does not
+ * have, or a dynamic one the bind gave no offset.
  */
 static int
 build_set_buffer(
 	const struct submission *build,
 	const struct powervr_shader_request *request,
-	uint64_t *address)
+	uint32_t words[4])
 {
 	const struct powervr_vk_descriptor_set *set;
-	const struct powervr_set_binding *entry;
-	uint32_t offset;
-	uint32_t number;
-	uint32_t index;
 	int error;
 
-	/* The descriptor's place in the bound set's memory. */
+	/* The descriptor's words in the bound set's memory. */
 	set = build->sets[request->set];
 	if (set == NULL || set->bytes == NULL)
 		return EINVAL;
-	error = powervr_set_descriptor_offset(&set->layout, request->binding, request->array_index, POWERVR_SHADER_PART_BUFFER_ADDRESS, &offset);
-	if (error != 0 || offset + 8U > set->layout.bytes)
+	error = powervr_set_buffer_words(&set->layout, set->bytes, request->binding, request->array_index,
+					 build->set_offsets[request->set], build->set_offset_counts[request->set], words);
+	if (error != 0)
 		return EINVAL;
-	*address = (uint64_t)set->bytes[offset] | (uint64_t)set->bytes[offset + 1U] << 8 | (uint64_t)set->bytes[offset + 2U] << 16 |
-	    (uint64_t)set->bytes[offset + 3U] << 24 | (uint64_t)set->bytes[offset + 4U] << 32 | (uint64_t)set->bytes[offset + 5U] << 40 |
-	    (uint64_t)set->bytes[offset + 6U] << 48 | (uint64_t)set->bytes[offset + 7U] << 56;
 
-	/* A dynamic uniform buffer: its offset is the bind's, numbered by binding then element. */
-	entry = &set->layout.bindings[request->binding];
-	if (entry->type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
-		return 0;
-	index = request->array_index;
-	for (number = 0; number < request->binding; number++) {
-		if (set->layout.bindings[number].type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
-			index += set->layout.bindings[number].count;
-	}
-	if (index >= build->set_offset_counts[request->set])
-		return EINVAL;
-	*address += build->set_offsets[request->set][index];
-
-	/* Succeeded: the buffer's address. */
+	/* Succeeded: the buffer's words. */
 	return 0;
 }
 
 /*
  * Works out the shared words of a request for a descriptor's part that
  * lies in the bound set's memory, where the descriptor update wrote it:
- * a storage image's texel address or shape, or a storage buffer's range.
- * ENOENT for a request that is neither.
+ * a storage image's shape, or a storage buffer's range.  ENOENT for a
+ * request that is neither; an address is the caller's to take from the
+ * descriptor's buffer words.
  */
 static int
 build_set_words(
@@ -1502,6 +1498,10 @@ build_set_words(
 		return ENOENT;
 	set = build->sets[request->set];
 	if (set == NULL)
+		return ENOENT;
+
+	/* An address is read as the descriptor's buffer words. */
+	if (request->part == POWERVR_SHADER_PART_BUFFER_ADDRESS)
 		return ENOENT;
 
 	/* A storage image's part, or a storage buffer's range. */
@@ -1664,7 +1664,9 @@ build_kernel(
 	error = powervr_compute_kernel_words(&kernel, words);
 	if (error != 0)
 		return error;
-	put_stream_words(build, words, POWERVR_COMPUTE_KERNEL_WORDS);
+	error = put_stream_words(build, words, POWERVR_COMPUTE_KERNEL_WORDS);
+	if (error != 0)
+		return error;
 	build->kernels++;
 
 	/* Succeeded: the kernel is in the stream. */
@@ -1683,7 +1685,9 @@ build_shared_kernel(
 	error = powervr_compute_shared_kernel_words(QUEUE_PDS_OFFSET + QUEUE_SHARED_DATA, QUEUE_PDS_OFFSET + QUEUE_SHARED_CODE, words);
 	if (error != 0)
 		return error;
-	put_stream_words(build, words, POWERVR_COMPUTE_KERNEL_WORDS);
+	error = put_stream_words(build, words, POWERVR_COMPUTE_KERNEL_WORDS);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the allocation is in the stream. */
 	return 0;
@@ -1712,14 +1716,19 @@ build_fence(
 	error = powervr_compute_kernel_words(&kernel, words);
 	if (error != 0)
 		return error;
-	put_stream_words(build, words, POWERVR_COMPUTE_KERNEL_WORDS);
+	error = put_stream_words(build, words, POWERVR_COMPUTE_KERNEL_WORDS);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the fence is in the stream. */
 	return 0;
 }
 
-/* Appends words to the stream through the stream buffer's uncached view. */
-static void
+/*
+ * Appends words to the stream through the stream buffer's uncached view.
+ * E2BIG, writing none, for words the stream buffer has no room for.
+ */
+static int
 put_stream_words(
 	struct submission *build,
 	const uint32_t *words,
@@ -1727,11 +1736,18 @@ put_stream_words(
 {
 	unsigned index;
 
+	/* The words must end within the buffer. */
+	if (build->stream_at > QUEUE_STREAM_BYTES || count > (QUEUE_STREAM_BYTES - build->stream_at) / 4U)
+		return E2BIG;
+
 	/* Each word at the stream's end. */
 	for (index = 0; index < count; index++) {
 		put_word(build->executor->stream->buffer, build->stream_at, words[index]);
 		build->stream_at += 4U;
 	}
+
+	/* Succeeded: the words are in the stream. */
+	return 0;
 }
 
 /* Writes one little-endian word into a buffer through its uncached view. */
@@ -1778,7 +1794,9 @@ run(
 
 	/* The end of the stream. */
 	terminate = powervr_compute_terminate_word();
-	put_stream_words(build, &terminate, 1);
+	error = put_stream_words(build, &terminate, 1);
+	if (error != 0)
+		return error;
 
 	/* The command names the stream and the resume area before it. */
 	owner = build->session->owner;

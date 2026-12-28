@@ -47,6 +47,9 @@ static size_t test_text_most = 8191U;
 static char test_text_shown[8192];
 static const char *test_text_done;
 
+/* The whole of the composed text the window keeps aside (NULL: the input's own). */
+static const char *test_composed_whole;
+
 /* The error kl_window_set_menu answers with. */
 static int test_menu_error;
 
@@ -62,6 +65,8 @@ static void test_routing(void);
 static void test_without_menu(void);
 static void test_long_url(void);
 static int test_field_done(struct shell_titlebar *titlebar, const char *text);
+static void test_composed(void);
+static void test_compose_event(const char *text);
 
 int
 main(void)
@@ -71,6 +76,7 @@ main(void)
 	test_routing();
 	test_without_menu();
 	test_long_url();
+	test_composed();
 
 	/* Succeeded or failed, as the last line. */
 	if (test_failures != 0U) {
@@ -79,6 +85,72 @@ main(void)
 	}
 	printf("PASS\n");
 	return 0;
+}
+
+/* A composed text longer than an input's is queued with the whole of it, which goes with the input or is freed when it is dropped. */
+static void
+test_composed(void)
+{
+	static char whole[601];
+	struct shell_window window;
+	struct shell_event event;
+	unsigned index;
+	int taken;
+
+	for (index = 0U; index < 200U; index++)
+		memcpy(whole + 3U * index, "\xe3\x81\x82", 3U);
+	whole[600] = '\0';
+	memset(&window, 0, sizeof(window));
+	window.kui = (struct kl_window *)&test_window_storage;
+
+	/* Longer than the input's text: the whole of it comes along. */
+	test_composed_whole = whole;
+	test_compose_event(whole);
+	test_dispatch(&window);
+	taken = shell_window_take(&window, &event);
+	test_check(taken == 1 && event.type == SHELL_EVENT_TEXT_PREEDIT && event.data != NULL && strcmp(event.data, whole) == 0, "composed: the whole text comes along");
+	if (taken == 1)
+		free(event.data);
+
+	/* One that fits carries none. */
+	test_composed_whole = NULL;
+	test_compose_event("kana");
+	test_dispatch(&window);
+	taken = shell_window_take(&window, &event);
+	test_check(taken == 1 && event.data == NULL && strcmp(event.text, "kana") == 0, "composed: a short one has no more");
+
+	/* Dropped texts are freed (the sanitizer reports one that is not), and the others stay. */
+	test_composed_whole = whole;
+	test_compose_event(whole);
+	test_action(0x201U);
+	test_compose_event(whole);
+	test_dispatch(&window);
+	shell_window_drop_text(&window);
+	test_composed_whole = NULL;
+}
+
+/* Adds a composed text to the events of the next dispatch, its input's text cut as the window cuts it. */
+static void
+test_compose_event(
+	const char *text)
+{
+	struct kl_app_event *event;
+	size_t length;
+
+	length = strlen(text);
+	if (length >= KL_WINDOW_TEXT_MAX) {
+		length = KL_WINDOW_TEXT_MAX - 1U;
+		while (length > 0U && ((unsigned char)text[length] & 0xc0U) == 0x80U)
+			length--;
+	}
+
+	event = &test_events[test_event_count];
+	test_event_count++;
+	memset(event, 0, sizeof(*event));
+	event->kind = KL_APP_WINDOW;
+	event->window = (struct kl_window *)&test_window_storage;
+	event->input.kind = KL_WINDOW_TEXT_PREEDIT;
+	memcpy(event->input.text, text, length);
 }
 
 /* Counts a check that failed, and says which. */
@@ -449,6 +521,17 @@ kl_window_set_control_text(
 		return E2BIG;
 	(void)snprintf(test_text_shown, sizeof(test_text_shown), "%s", text);
 	return 0;
+}
+
+const char *
+kl_window_preedit_text(
+	const struct kl_window *window,
+	const struct kl_window_event *input)
+{
+	(void)window;
+	if (test_composed_whole != NULL)
+		return test_composed_whole;
+	return input->text;
 }
 
 const char *

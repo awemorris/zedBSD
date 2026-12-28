@@ -10,7 +10,7 @@
  * focused text control or editing host, or of the page's selection.
  *
  * The person's commands come from the view (page_clipboard_command, and
- * page_clipboard_paste with the text the program read), a script's from
+ * page_clipboard_paste with the forms the program read), a script's from
  * the binding (page_clipboard_calls), which has made its checks and never
  * asks for a paste.  Each goes to the document with the focus alone: the
  * page fires no event in another frame, and tells none that there was one.
@@ -34,13 +34,13 @@ struct page_press_mark {
 static int clipboard_run(struct page *page, struct bind_window *window, int command, int script, const struct wb_units *value, int *done);
 static int clipboard_take(struct page *page, struct dom_element *element, int command, int script, int *done);
 static int clipboard_take_editing(struct page *page, struct dom_element *host, int script, int *done);
-static int clipboard_put(struct page *page, const struct wb_units *text, int writer);
+static int clipboard_put(struct page *page, const struct bind_clipboard_data *data, int writer);
 static int clipboard_selects(struct dom_element *element, const char *text, size_t length, int *same);
 static int clipboard_editing_selects(struct page *page, struct dom_element *host, const struct dom_node *cut_start, uint32_t cut_start_offset, const struct dom_node *cut_end, uint32_t cut_end_offset, const char *text, size_t length, int *same);
 static struct dom_element *clipboard_control(struct page *page, const struct dom_document *document);
 static struct dom_element *clipboard_editing_host(struct page *page, const struct dom_document *document);
 static int clipboard_focused(void *context, struct bind_window *window);
-static int clipboard_write(void *context, struct bind_window *window, const uint16_t *text, size_t length, uint64_t *id);
+static int clipboard_write(void *context, struct bind_window *window, const struct bind_clipboard_data *data, uint64_t *id);
 static void clipboard_forget(void *context, uint64_t id);
 static int clipboard_script_command(void *context, struct bind_window *window, int command, const struct wb_units *value, int *done);
 static int clipboard_selected(void *context, struct bind_window *window, int command);
@@ -87,7 +87,7 @@ page_clipboard_command(
 	return 0;
 }
 
-/* Tells whether a paste now would reach anybody: a control or an editing host with the focus that takes typing, or a listener of the paste event there. */
+/* Tells what a paste now would reach: a listener of the paste event, a control or an editing host with the focus that takes typing, or nobody. */
 int
 page_clipboard_wants_paste(
 	struct page *page,
@@ -96,37 +96,52 @@ page_clipboard_wants_paste(
 	struct dom_document *document;
 	struct dom_element *element;
 	struct dom_element *host;
+	struct dom_node *target;
 	int types;
+	int heard;
 	int error;
 
-	/* A control takes the text itself. */
-	*wanted = 1;
+	/* Where a paste would go. */
+	*wanted = PAGE_CLIPBOARD_WANTS_NOTHING;
 	document = page_focused_document(page);
 	element = clipboard_control(page, document);
+
+	/* A listener of the paste event reads every type; a page without scripts has no window, so none. */
+	heard = 0;
+	target = NULL;
+	if (element != NULL)
+		target = &element->node;
+
+	/* A window's listeners are asked. */
+	if (document->view != NULL) {
+		error = bind_clipboard_wants_paste(document->view, target, &heard);
+		if (error != 0)
+			return error;
+	}
+
+	/* Somebody hears it. */
+	if (heard) {
+		*wanted = PAGE_CLIPBOARD_WANTS_ALL;
+		return 0;
+	}
+
+	/* A control takes the text itself. */
 	if (element != NULL) {
 		types = page_control_types(element);
-		if (types)
+		if (types) {
+			*wanted = PAGE_CLIPBOARD_WANTS_TEXT;
 			return 0;
+		}
 	}
 
-	/* A page without scripts has no window, so no listener and no editing. */
-	*wanted = 0;
+	/* An editing host takes the text itself; a page without scripts has no editing. */
 	if (document->view == NULL)
 		return 0;
-
-	/* An editing host takes the text itself. */
 	host = clipboard_editing_host(page, document);
-	if (host != NULL) {
-		*wanted = 1;
-		return 0;
-	}
+	if (host != NULL)
+		*wanted = PAGE_CLIPBOARD_WANTS_TEXT;
 
-	/* Somebody hears the event. */
-	error = bind_clipboard_wants_paste(document->view, element != NULL ? &element->node : NULL, wanted);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: *wanted says whether the program is to be asked. */
+	/* Succeeded: *wanted says what the program is to be asked for. */
 	return 0;
 }
 
@@ -178,18 +193,20 @@ page_clipboard_drop(
 	page->clipboard_cut_end_offset = 0U;
 }
 
-/* Pastes the text the program read, when the document it was asked for has the focus still. */
+/* Pastes what the program read, when the document it was asked for has the focus still. */
 int
 page_clipboard_paste(
 	struct page *page,
-	const struct wb_units *text)
+	const struct bind_clipboard_data *data)
 {
 	struct dom_document *document;
 	const struct dom_document *focused;
 	struct dom_element *element;
 	struct dom_element *host;
-	struct wb_units written_text;
-	int written;
+	struct dom_node *target;
+	const struct browser_clipboard_item *plain;
+	struct bind_clipboard_data left;
+	struct wb_units text;
 	int handled;
 	int error;
 
@@ -202,25 +219,43 @@ page_clipboard_paste(
 
 	/* The paste event, at the focused control or at the page's selection. */
 	element = clipboard_control(page, document);
-	wb_units_init(&written_text);
-	error = bind_clipboard_fire(document->view, element != NULL ? &element->node : NULL, BIND_CLIPBOARD_PASTE, text, &written_text, &written, &handled);
-	wb_units_release(&written_text);
+	target = NULL;
+	if (element != NULL)
+		target = &element->node;
+
+	/* The event, at which the listeners read what was pasted. */
+	error = bind_clipboard_fire(document->view, target, BIND_CLIPBOARD_PASTE, data, &left, &handled);
+	bind_clipboard_data_release(&left);
 	if (error != 0)
 		return error;
-	if (handled || text == NULL)
+
+	/* A canceled paste, or one with nothing, puts nothing in. */
+	if (handled || data == NULL)
 		return 0;
 
-	/* The text goes into the editing host or the control with the focus now. */
+	/* The plain text goes into the editing host or the control with the focus now. */
+	plain = bind_clipboard_data_find(data, bind_clipboard_types[BIND_CLIPBOARD_PLAIN]);
 	focused = page_focused_document(page);
-	if (focused != document)
+	if (plain == NULL || focused != document)
 		return 0;
+
+	/* Its units. */
+	wb_units_init(&text);
+	error = wb_utf8_to_units(plain->data, plain->length, &text);
+	if (error != 0) {
+		wb_units_release(&text);
+		return error;
+	}
 
 	/* An editing host takes it, else the control with the focus. */
 	host = clipboard_editing_host(page, document);
 	if (host != NULL)
-		error = page_editing_paste(page, host, text);
+		error = page_editing_paste(page, host, &text);
 	else
-		error = page_control_paste(page, document, text);
+		error = page_control_paste(page, document, &text);
+
+	/* The units are done with, whatever became of them. */
+	wb_units_release(&text);
 
 	/* A failure of either is the caller's. */
 	if (error != 0)
@@ -410,11 +445,11 @@ clipboard_run(
 	struct dom_document *document;
 	struct dom_element *element;
 	struct dom_element *host;
+	struct dom_node *target;
 	struct wb_units selected;
-	struct wb_units text;
+	struct bind_clipboard_data left;
 	int edit;
 	int writer;
-	int written;
 	int handled;
 	int kept;
 	int put;
@@ -485,21 +520,34 @@ clipboard_run(
 		}
 	}
 
-	/* The events: the page may put a text of its own there instead. */
-	wb_units_init(&text);
+	/* The control stays while its events run. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
 		return error;
-	error = bind_clipboard_fire(window, element != NULL ? &element->node : NULL, command, NULL, &text, &written, &handled);
-	if (error == 0 && written) {
+
+	/* Where the events go. */
+	target = NULL;
+	if (element != NULL)
+		target = &element->node;
+
+	/* The events: the page may put forms of its own there instead. */
+	error = bind_clipboard_fire(window, target, command, NULL, &left, &handled);
+	if (error == 0 && left.count != 0) {
 		writer = PAGE_CLIPBOARD_PERSON;
 		if (script)
 			writer = PAGE_CLIPBOARD_SCRIPT;
-		put = clipboard_put(page, &text, writer);
+
+		/* The program's clipboard, which may not take it. */
+		put = clipboard_put(page, &left, writer);
 		if (put != 0)
 			*done = 0;
+	} else if (error == 0 && left.left_out) {
+		/* Everything left was too long for the clipboard. */
+		*done = 0;
 	}
-	wb_units_release(&text);
+
+	/* What was left is the program's copy now. */
+	bind_clipboard_data_release(&left);
 
 	/* The control's own copy or cut, or an editing host's cut. */
 	if (error == 0 && !handled && element != NULL) {
@@ -532,6 +580,7 @@ clipboard_take(
 	int *done)
 {
 	struct wb_units selected;
+	struct bind_clipboard_data copied;
 	int writer;
 	int types;
 	int kept;
@@ -550,6 +599,19 @@ clipboard_take(
 		return error;
 	}
 
+	/* Its plain text; one too long for the clipboard leaves the control as it is. */
+	bind_clipboard_data_init(&copied);
+	error = bind_clipboard_data_add_units(&copied, bind_clipboard_types[BIND_CLIPBOARD_PLAIN], selected.data, selected.length);
+	wb_units_release(&selected);
+	if (error == EFBIG) {
+		*done = 0;
+		return 0;
+	}
+
+	/* The other failure is the memory's. */
+	if (error != 0)
+		return error;
+
 	/* The person's cut waits for the answer, with its control kept. */
 	writer = PAGE_CLIPBOARD_PERSON;
 	if (script)
@@ -561,14 +623,14 @@ clipboard_take(
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&page->clipboard_cut);
 		if (error != 0) {
 			page->clipboard_cut = NULL;
-			wb_units_release(&selected);
+			bind_clipboard_data_release(&copied);
 			return error;
 		}
 	}
 
 	/* The program's clipboard; one that does not take it leaves the control as it is. */
-	put = clipboard_put(page, &selected, writer);
-	wb_units_release(&selected);
+	put = clipboard_put(page, &copied, writer);
+	bind_clipboard_data_release(&copied);
 	if (put != 0) {
 		*done = 0;
 		if (writer == PAGE_CLIPBOARD_CUT)
@@ -596,6 +658,7 @@ clipboard_take_editing(
 	int *done)
 {
 	struct wb_units selected;
+	struct bind_clipboard_data copied;
 	struct dom_node *start;
 	struct dom_node *end;
 	uint32_t start_offset;
@@ -612,6 +675,19 @@ clipboard_take_editing(
 		return error;
 	}
 
+	/* Its plain text; one too long for the clipboard leaves the host as it is. */
+	bind_clipboard_data_init(&copied);
+	error = bind_clipboard_data_add_units(&copied, bind_clipboard_types[BIND_CLIPBOARD_PLAIN], selected.data, selected.length);
+	wb_units_release(&selected);
+	if (error == EFBIG) {
+		*done = 0;
+		return 0;
+	}
+
+	/* The other failure is the memory's. */
+	if (error != 0)
+		return error;
+
 	/* A user-initiated cut keeps the host and the endpoints until the clipboard answers. */
 	writer = PAGE_CLIPBOARD_CUT;
 	if (script)
@@ -622,7 +698,7 @@ clipboard_take_editing(
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&page->clipboard_cut);
 		if (error != 0) {
 			page->clipboard_cut = NULL;
-			wb_units_release(&selected);
+			bind_clipboard_data_release(&copied);
 			return error;
 		}
 		page->clipboard_cut_start = start;
@@ -630,7 +706,7 @@ clipboard_take_editing(
 		if (error != 0) {
 			page->clipboard_cut_start = NULL;
 			page_clipboard_drop(page);
-			wb_units_release(&selected);
+			bind_clipboard_data_release(&copied);
 			return error;
 		}
 		page->clipboard_cut_end = end;
@@ -638,7 +714,7 @@ clipboard_take_editing(
 		if (error != 0) {
 			page->clipboard_cut_end = NULL;
 			page_clipboard_drop(page);
-			wb_units_release(&selected);
+			bind_clipboard_data_release(&copied);
 			return error;
 		}
 		page->clipboard_cut_start_offset = start_offset;
@@ -646,8 +722,8 @@ clipboard_take_editing(
 	}
 
 	/* Writes to the program's clipboard; a failed write never deletes text. */
-	put = clipboard_put(page, &selected, writer);
-	wb_units_release(&selected);
+	put = clipboard_put(page, &copied, writer);
+	bind_clipboard_data_release(&copied);
 	if (put != 0) {
 		*done = 0;
 		if (writer == PAGE_CLIPBOARD_CUT)
@@ -666,11 +742,11 @@ clipboard_take_editing(
 	return 0;
 }
 
-/* Puts a text on the program's clipboard, for a writer other than PAGE_CLIPBOARD_PROMISE; reports why it did not begin, which is no error of the page's. */
+/* Puts forms on the program's clipboard, for a writer other than PAGE_CLIPBOARD_PROMISE; reports why it did not begin, which is no error of the page's. */
 static int
 clipboard_put(
 	struct page *page,
-	const struct wb_units *text,
+	const struct bind_clipboard_data *data,
 	int writer)
 {
 	uint64_t id;
@@ -679,7 +755,9 @@ clipboard_put(
 	/* A page without a clipboard: one of a frame of another agent. */
 	if (page->clipboard == NULL)
 		return ENOTSUP;
-	error = page->clipboard->write(page->clipboard_context, page, writer, NULL, text->data, text->length, &id);
+
+	/* The write. */
+	error = page->clipboard->write(page->clipboard_context, page, writer, NULL, data, &id);
 	if (error != 0)
 		return error;
 
@@ -829,13 +907,12 @@ clipboard_focused(
 	return 0;
 }
 
-/* Puts a text a window's script writes on the program's clipboard; the answer comes to bind_clipboard_written. */
+/* Puts the forms a window's script writes on the program's clipboard; the answer comes to bind_clipboard_written. */
 static int
 clipboard_write(
 	void *context,
 	struct bind_window *window,
-	const uint16_t *text,
-	size_t length,
+	const struct bind_clipboard_data *data,
 	uint64_t *id)
 {
 	struct page *page;
@@ -845,7 +922,9 @@ clipboard_write(
 	page = context;
 	if (page->clipboard == NULL)
 		return ENOTSUP;
-	error = page->clipboard->write(page->clipboard_context, page, PAGE_CLIPBOARD_PROMISE, window, text, length, id);
+
+	/* The write. */
+	error = page->clipboard->write(page->clipboard_context, page, PAGE_CLIPBOARD_PROMISE, window, data, id);
 	if (error != 0)
 		return error;
 

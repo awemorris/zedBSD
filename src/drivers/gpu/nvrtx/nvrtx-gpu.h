@@ -368,6 +368,11 @@ struct nvrtx_bo {
  * semaphore, the fences' push buffers (one slot per ring entry) and the
  * method buffer.  The made flags say which resources exist, so the stop and
  * the close free only those.
+ * kept is set once the resource manager may still hold the channel or one of
+ * its objects (a free that failed, a creation that got no answer, or a
+ * channel nothing took off): it is not freed again, so no handle is freed
+ * twice, and its memory, its number and this record stay the device's.
+ * The node's channel_lock serializes the writers of a session's.
  *
  * lock serializes the submissions: put is the next ring entry, fence the
  * last value a submission asked the semaphore to reach (also read without
@@ -421,6 +426,7 @@ struct nvrtx_work_channel {
 	int scheduled;
 	int ready;
 	int timed;
+	int kept;
 	uint32_t state;
 	uint32_t rc_type;
 	int lost_reason;
@@ -438,9 +444,11 @@ struct nvrtx_work_channel {
  * mapped for users and of the sessions' channels' regions.  ready is set
  * once the driver's channel ran its first fence (the space takes mappings
  * and channels from then on, even after that channel was stopped), and
- * cleared by the stop.  timed is set at the start when the boot asks for the
- * counts (nvrtx.vk.perf=1); every channel made afterwards times its runs as
- * well.
+ * cleared by the stop.  stuck is set, under lock, once a TLB invalidate of
+ * the space did not end: what the GPU holds may no longer match the tables,
+ * so nothing new is mapped from then on.  timed is set at the start when the
+ * boot asks for the counts (nvrtx.vk.perf=1); every channel made afterwards
+ * times its runs as well.
  */
 struct nvrtx_work_state {
 	struct nvrtx_bo arena;
@@ -452,6 +460,7 @@ struct nvrtx_work_state {
 	int space_made;
 	int root_set;
 	int ready;
+	int stuck;
 	int timed;
 	/*
 	 * Whether the driver's channel had its copy object at the start (the

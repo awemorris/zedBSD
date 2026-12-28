@@ -375,7 +375,8 @@ P  SubNote  constructor  op  1  -
 			             "unsigned long table_use(void)\n{\n\treturn sizeof(surface_globals) + sizeof(surface_group_names) + sizeof(surface_members) +\n"
 			             "\t    sizeof(surface_interfaces) + sizeof(surface_svg_tags) + sizeof(surface_order);\n}\n")
 		build = subprocess.run([compiler, "-std=c11", "-fsyntax-only", "-Wall", "-Wextra", "-Werror", "-pedantic", "-I" + ROOT, "-I" + LIBBROWSER,
-		                        "-I" + os.path.join(ROOT, "userland", "desktop", "libmedia"), "-I" + os.path.join(ROOT, "include"), source],
+		                        "-I" + os.path.join(ROOT, "userland", "desktop", "libmedia"), "-I" + os.path.join(ROOT, "include"),
+		                        "-I" + os.path.join(ROOT, "apps", "keiland", "include"), source],
 		                       capture_output=True, text=True, timeout=120)
 		check(build.returncode == 0, "the committed surface.inc does not compile: " + build.stderr.strip()[:2000])
 

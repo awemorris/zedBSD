@@ -1758,18 +1758,14 @@ probe_console_uart(
 }
 
 /*
- * Writes one character of the console to its UART, ending each line with
- * a carriage return as the firmware's console did.  Never sleeps.
+ * Writes one byte of the console to its UART as it is; the console has
+ * added whatever carriage return it needs.  Never sleeps.
  */
 static void
 console_uart_putc(
 	int character)
 {
-	/* A new line returns the carriage first. */
-	if (character == '\n')
-		drv_ns16550_putc_polled(&console_uart, (uint8_t)'\r');
-
-	/* The character itself. */
+	/* The byte itself. */
 	drv_ns16550_putc_polled(&console_uart, (uint8_t)character);
 }
 
