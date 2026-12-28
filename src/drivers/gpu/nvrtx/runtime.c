@@ -1663,8 +1663,12 @@ runtime_kill(
 	enabled = spin_lock_irqsave(&node->queue_lock);
 
 	channel->state = state;
-	if (state == NVRTX_WORK_CHANNEL_STUCK)
+
+	/* A channel nothing took off may still run, so the close must not free it. */
+	if (state == NVRTX_WORK_CHANNEL_STUCK) {
+		channel->kept = 1;
 		node->recovery_stuck = 1;
+	}
 
 	spin_unlock_irqrestore(&node->queue_lock, enabled);
 
@@ -1909,7 +1913,8 @@ runtime_channel(
 	} else if (made != NULL &&
 		   made->arena_made == 0 &&
 		   made->region_made == 0 &&
-		   made->channel_made == 0) {
+		   made->channel_made == 0 &&
+		   made->kept == 0) {
 		/* Nothing of a failed channel stays: its record goes. */
 		kern_free(made);
 		made = NULL;
