@@ -15,7 +15,9 @@
  * and so do these, except nvrtx_vk_node_blob_attach(), which the node
  * calls from a blob's creation and which takes both itself, and
  * nvrtx_vk_node_run_wait(), which the renderer's completer calls without
- * them; nvrtx_vk_gpu_wait() lets the node's lock go while it waits.  Every
+ * them; nvrtx_vk_gpu_wait() lets the node's lock go while it waits, and,
+ * when each session has a space of its own, so does the wait before a
+ * memory's or a run's storage is given back.  Every
  * run is mapped once in the session's space: the VA it gets lives as long as
  * the run.
  *
@@ -90,6 +92,7 @@ struct vk_node_run {
 static uint8_t *vk_node_backing_view(struct nvrtx_node *node, const struct nvrtx_backing *backing);
 static void vk_node_backing_drop(struct nvrtx_node *node, struct nvrtx_backing *backing);
 static struct nvrtx_space *vk_node_space(struct nvrtx_session *session);
+static int vk_node_free_idle(struct nvrtx_session *session);
 static int vk_node_unmap(struct nvrtx_session *session, uint64_t va, uint64_t bytes);
 static int vk_node_map_system(struct nvrtx_node *node, struct nvrtx_space *space, const struct nvrtx_backing *backing, uint64_t *va);
 static int vk_node_wait(struct nvrtx_session *session, uint32_t fence, uint64_t submitted_us, uint64_t *waited_us);
@@ -184,7 +187,7 @@ nvrtx_vk_memory_detach(
 	held = backing;
 
 	/* Runs that may read it keep the mapping and the reference for good when they do not end (unless their channel was freed). */
-	error = nvrtx_vk_gpu_idle(owner);
+	error = vk_node_free_idle(session);
 	quiet = vk_node_quiet(session);
 	if (error != 0 && !quiet) {
 		nvrtx_stage_mark("executor: a memory's run at %llx stays, its work did not end", (unsigned long long)va);
@@ -506,7 +509,7 @@ nvrtx_vk_gpu_free(
 		return;
 
 	/* Runs that may read it keep it when they do not end (unless their channel was freed). */
-	error = nvrtx_vk_gpu_idle(owner);
+	error = vk_node_free_idle(session);
 	quiet = vk_node_quiet(session);
 	if (error != 0 && !quiet) {
 		nvrtx_stage_mark("executor: an executor run at %llx stays, its work did not end", (unsigned long long)run->va);
@@ -854,10 +857,11 @@ nvrtx_vk_gpu_last(
 
 /*
  * Waits until the session's runs have ended (its newest one), keeping the
- * node's lock (the waits of a memory's or a run's freeing, a copy by the
- * CPU and vkQueueWaitIdle, whose callers hold what the node's lock guards
- * across them); the wait is counted.  Returns 0, or EIO when it did not end
- * in time or the session's runs are lost.
+ * node's lock where the caller holds it (a copy by the CPU, a memory's kind
+ * change and vkQueueWaitIdle, whose callers hold what the node's lock guards
+ * across them; vk_node_free_idle() lets it go for the freeing of storage
+ * when each session has a space of its own); the wait is counted.  Returns
+ * 0, or EIO when it did not end in time or the session's runs are lost.
  */
 int
 nvrtx_vk_gpu_idle(
@@ -1276,6 +1280,45 @@ vk_node_space(
 	/* The session's own, published with its channel. */
 	space = __atomic_load_n(&session->space, __ATOMIC_ACQUIRE);
 	return space;
+}
+
+/*
+ * Waits for the session's newest run before storage of its own is unmapped
+ * (nvrtx_vk_gpu_idle()), the caller holding the node's lock.  When each
+ * session has a space of its own, the node's lock is let go while the wait
+ * lasts, as in nvrtx_vk_gpu_wait(): the run and the storage are the
+ * session's, the session's exec_lock keeps its executor meanwhile, and the
+ * caller holds nothing of the node's across it.  Returns as
+ * nvrtx_vk_gpu_idle().
+ */
+static int
+vk_node_free_idle(
+	struct nvrtx_session *session)
+{
+	struct nvrtx_node *node;
+	int held;
+	int error;
+
+	node = session->node;
+
+	/* Lets the node's lock go for the wait. */
+	held = 0;
+	if (node->spaces_wanted != 0)
+		held = mutex_owned(&node->lock);
+	if (held != 0)
+		mutex_unlock(&node->lock);
+
+	/* Waits for the session's runs. */
+	error = nvrtx_vk_gpu_idle(session);
+
+	/* Takes the node's lock back for the rest of the caller's work. */
+	if (held != 0)
+		mutex_lock(&node->lock);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the session's runs have ended. */
+	return 0;
 }
 
 /*
