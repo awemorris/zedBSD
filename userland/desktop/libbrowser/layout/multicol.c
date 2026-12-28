@@ -668,7 +668,7 @@ multicol_place_floats(
 		}
 		placed->piece_count = 0;
 		end = top + height;
-		if (end > limit && placed->splittable && limit > 0) {
+		if (end > limit && height > 0 && placed->splittable && limit > 0) {
 			placed->column = at;
 			placed->target = top;
 			error = multicol_split(pieces, limit, top, height, &at, &end, deepest, &placed->piece_first, &placed->piece_count);
@@ -961,11 +961,18 @@ multicol_cut_block(
 	layout_unit old_y;
 	layout_unit top_edge;
 	layout_unit bottom_edge;
+	layout_unit border_bottom;
+	layout_unit padding_bottom;
+	layout_unit margin_bottom;
 	size_t index;
 	int error;
 
+	/* The box as it was: the first part, which is the box itself, gives its bottom edge up below. */
 	old_x = box->x;
 	old_y = box->y;
+	border_bottom = box->border[CSS_BOTTOM];
+	padding_bottom = box->padding[CSS_BOTTOM];
+	margin_bottom = box->margin[CSS_BOTTOM];
 	top_edge = lead + box->border[CSS_TOP] + box->padding[CSS_TOP];
 	bottom_edge = trail + box->border[CSS_BOTTOM] + box->padding[CSS_BOTTOM];
 	after = box;
@@ -1000,8 +1007,9 @@ multicol_cut_block(
 			clone->border[CSS_TOP] = 0;
 			clone->padding[CSS_TOP] = 0;
 			clone->margin[CSS_TOP] = 0;
-			clone->border[CSS_BOTTOM] = box->border[CSS_BOTTOM];
-			clone->padding[CSS_BOTTOM] = box->padding[CSS_BOTTOM];
+			clone->border[CSS_BOTTOM] = border_bottom;
+			clone->padding[CSS_BOTTOM] = padding_bottom;
+			clone->margin[CSS_BOTTOM] = margin_bottom;
 		}
 		clone->x = old_x + piece->dx - parent_dx;
 		clone->y = old_y + (piece->abs_top - flow_top) - parent_dy - (index == 0 ? 0 : lead);
