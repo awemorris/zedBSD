@@ -294,6 +294,12 @@ line' -dash; do
 		check "$way -r without -p ($number)" $?
 		P="$S/modes/$way/n"
 		check "$way umask on a new file ($number)" $([ "$(mode_of "$P/suid")" = 750 ] && echo 0 || echo 1)
+		# A copy to this machine adds the owner's write bit, one to a server does not.
+		case $way in
+		get) wanted=640 ;;
+		put) wanted=440 ;;
+		esac
+		check "$way mode of a new read-only file ($number)" $([ "$(mode_of "$P/ro")" = $wanted ] && echo 0 || echo 1)
 		check "$way a new read-only directory ($number)" $([ "$(mode_of "$P")" = 500 ] && echo 0 || echo 1)
 		chmod -R u+w "$S/modes/$way"
 	done

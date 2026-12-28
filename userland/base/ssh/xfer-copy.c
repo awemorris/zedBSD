@@ -800,7 +800,10 @@ copy_open_target(
 	int failed;
 	int error;
 
-	/* The mode a new file gets: the source's permission bits under the umask. */
+	/*
+	 * The mode a new file gets: the source's permission bits under the umask,
+	 * and on this machine the owner's write bit too, as scp(1) does.
+	 */
 	mode = 0666U;
 	if ((attrs->flags & SSH_FILEXFER_ATTR_PERMISSIONS) != 0)
 		mode = attrs->permissions & 0777U;
@@ -833,7 +836,7 @@ copy_open_target(
 		}
 	} else {
 		/* Without O_TRUNC, so a file copied onto itself is not emptied. */
-		file->target_fd = open(file->to, O_WRONLY | O_CREAT | O_NOCTTY, (mode_t)mode);
+		file->target_fd = open(file->to, O_WRONLY | O_CREAT | O_NOCTTY, (mode_t)(mode | S_IWUSR));
 		if (file->target_fd < 0) {
 			error = errno;
 			copy_report(context, NULL, file->to, error);
