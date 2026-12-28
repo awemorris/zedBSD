@@ -615,6 +615,10 @@ test_several(void)
 	test_left("open-alarm", "Work/broken.ics",
 		"BEGIN:VEVENT\r\nUID:broken\r\nDTSTART:20270108\r\nBEGIN:VALARM\r\nSUMMARY:Hidden\r\nEND:VEVENT\r\n");
 
+	/* The event read is whole, but what follows it is not: a later one not closed, or the calendar cut. */
+	test_left("open-later", "Work/later.ics", CALENDAR(FIRST_EVENT "BEGIN:VEVENT\r\nUID:two\r\n"));
+	test_left("cut-calendar", "Work/cut.ics", "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" FIRST_EVENT);
+
 	/* A file longer than the store reads. */
 	at = (size_t)snprintf(long_text, sizeof(long_text), "BEGIN:VEVENT\r\nUID:long\r\nDTSTART:20270108\r\nSUMMARY:Long\r\n");
 	while (at < 70000U)
