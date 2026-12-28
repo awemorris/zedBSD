@@ -17,7 +17,9 @@
  * the pictures a frame has, the CPU draws the rest a few in each drawing,
  * keeping the ones it drew before without counting them again.  A box too
  * large for the CPU's budget, past the pictures a frame has, never gets its
- * filter; the asking ends then too.
+ * filter; the asking ends then too.  And a view drawn by the CPU keeps the
+ * same boxes past its budget filtered when a part of it changes (drawn again
+ * alone) and when it is scrolled and back.
  *
  *   browser-view-filter-wake-host-test BUILD_DIR
  *
@@ -49,6 +51,10 @@
 #define SMALL		150U
 #define COSTLY		150U
 #define TRANSFERS	8
+#define SHADOW_WIDTH	1920U
+#define SHADOW_HEIGHT	1080U
+#define SHADOWS		24U
+#define CHANGES		10U
 
 static unsigned checks;
 static unsigned failures;
@@ -221,6 +227,187 @@ write_costly(const char *path)
 		fprintf(file, "<div style=\"left:%upx;top:%upx;background:#%06x\"></div>\n",
 		    20U + 180U * (index % 15U), 10U + 175U * (index / 15U), costly_color(index));
 	return fclose(file) == 0 ? 0 : EIO;
+}
+
+/*
+ * Cards with a drop shadow, more than the CPU's budget takes on one screen,
+ * and between two columns of them a canvas a click fills with another red.
+ */
+static int
+write_shadows(const char *path)
+{
+	FILE *file;
+	unsigned index;
+
+	file = fopen(path, "w");
+	if (file == NULL)
+		return errno;
+	fprintf(file, "<!DOCTYPE html>\n<meta charset=\"utf-8\">\n<style>body { margin: 0; background: #fff; } "
+	    ".b { float: left; margin: 20px; width: 600px; height: 420px; filter: url(#f); background: #fff; "
+	    "border: 1px solid #ccc; box-sizing: border-box; } canvas { position: fixed; left: 625px; top: 500px; }</style>\n"
+	    "<svg width=\"0\" height=\"0\" style=\"position:absolute\"><filter id=\"f\"><feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"6\"/>"
+	    "<feOffset dx=\"0\" dy=\"6\" result=\"o\"/><feComponentTransfer><feFuncA type=\"linear\" slope=\".5\"/></feComponentTransfer>"
+	    "<feMerge><feMergeNode/><feMergeNode in=\"SourceGraphic\"/></feMerge></filter></svg>\n");
+	for (index = 0; index < SHADOWS; index++)
+		fprintf(file, "<div class=\"b\">%u</div>\n", index);
+	fprintf(file, "<canvas id=\"c\" width=\"30\" height=\"60\"></canvas>\n<script>var n = 0; var c = document.getElementById('c'); "
+	    "function fill() { var x = c.getContext('2d'); x.fillStyle = 'rgb(' + n * 20 + ',0,0)'; x.fillRect(0, 0, 30, 60); } "
+	    "c.onclick = function () { n++; fill(); }; fill();</script>\n");
+	return fclose(file) == 0 ? 0 : EIO;
+}
+
+/* How many shadow cards on the screen have their shadow (below their bottom edge, darker than white). */
+static unsigned
+shadows_shown(const uint32_t *picture)
+{
+	unsigned count;
+	unsigned index;
+	unsigned x;
+	unsigned y;
+
+	count = 0;
+	for (index = 0; index < SHADOWS; index++) {
+		x = 320U + 640U * (index % 3U);
+		y = 460U * (index / 3U) + 448U;
+		if (y < SHADOW_HEIGHT && ((picture[(size_t)y * SHADOW_WIDTH + x] >> 16) & 0xffU) < 250U)
+			count++;
+	}
+	return count;
+}
+
+/* Draws a view of its own threads until the canvas shows its color after a number of clicks: 1, or 0 when the time is out. */
+static int
+draw_until_filled(struct browser_view *view, unsigned clicks, uint32_t *pixels)
+{
+	double end;
+	int error;
+
+	end = now_ms() + SHOWN_LIMIT_MS;
+	for (;;) {
+		browser_view_process(view);
+		error = browser_view_render_pixels(view, pixels, SHADOW_WIDTH, SHADOW_HEIGHT, (size_t)SHADOW_WIDTH * sizeof(uint32_t));
+		if (error == 0 && (pixels[(size_t)530 * SHADOW_WIDTH + 640U] & 0xffffffU) == (uint32_t)(clicks * 20U) << 16)
+			return 1;
+		if (now_ms() > end)
+			return 0;
+		usleep(5000);
+	}
+}
+
+/* Draws the view until the page's scroll is past a place (or at it, at the top), and once more: 1, or 0. */
+static int
+draw_at_scroll(struct browser_view *view, int down, uint32_t *pixels)
+{
+	double end;
+	double scroll;
+
+	end = now_ms() + SHOWN_LIMIT_MS;
+	for (;;) {
+		browser_view_process(view);
+		scroll = browser_view_scroll_y(view);
+		if (down ? scroll > 100.0 : scroll == 0.0)
+			break;
+		if (now_ms() > end)
+			return 0;
+		usleep(5000);
+	}
+	return browser_view_render_pixels(view, pixels, SHADOW_WIDTH, SHADOW_HEIGHT, (size_t)SHADOW_WIDTH * sizeof(uint32_t)) == 0;
+}
+
+/* Loads the shadow page into a CPU view of its own threads and shows it: the view, or NULL. */
+static struct browser_view *
+open_shadows(const struct browser_fonts *fonts, const char *path)
+{
+	struct browser_view_options options;
+	struct browser_view *view;
+
+	memset(&options, 0, sizeof(options));
+	options.version = BROWSER_API_VERSION;
+	options.fonts = fonts;
+	options.stack_base = __builtin_frame_address(0);
+	options.width = SHADOW_WIDTH;
+	options.height = SHADOW_HEIGHT;
+	options.fetch = BROWSER_FETCH_AT_ONCE;
+	options.threading = BROWSER_THREADING_OWN;
+	options.frame_wake = frame_wake;
+	if (browser_view_create(&options, &view) != 0)
+		return NULL;
+	if (browser_view_load(view, path) != 0 || !wait_shown(view)) {
+		browser_view_destroy(view);
+		return NULL;
+	}
+	return view;
+}
+
+/* Clicks the canvas of the shadow page once. */
+static void
+click_canvas(struct browser_view *view)
+{
+	browser_view_pointer_move(view, 640.0f, 530.0f, 0);
+	browser_view_pointer_button(view, 640.0f, 530.0f, 0, 1, 0);
+	browser_view_pointer_button(view, 640.0f, 530.0f, 0, 0, 0);
+}
+
+/*
+ * A CPU view past its budget: a change of a small part (drawn again alone)
+ * keeps the boxes outside it as they were, a view made anew draws the same,
+ * and a scroll away and back gives the first picture again.
+ */
+static void
+test_shadows(const struct browser_fonts *fonts, const char *path, uint32_t *first, uint32_t *last, uint32_t *other)
+{
+	struct browser_view *view;
+	char what[256];
+	unsigned click;
+	unsigned shown;
+	unsigned differs;
+	size_t index;
+	unsigned x;
+	unsigned y;
+
+	view = open_shadows(fonts, path);
+	check(view != NULL, "shadows: the page is shown");
+	if (view == NULL)
+		return;
+	check(draw_until_filled(view, 0U, first), "shadows: the page is drawn");
+	shown = shadows_shown(first);
+	printf("shadows: %u cards on the screen have their shadow\n", shown);
+	check(shown >= 1U && shown < 9U, "shadows: the budget leaves some cards out");
+	differs = 0;
+	for (click = 1; click <= CHANGES; click++) {
+		click_canvas(view);
+		if (!draw_until_filled(view, click, last)) {
+			check(0, "shadows: a change is drawn");
+			break;
+		}
+		for (index = 0; index < (size_t)SHADOW_WIDTH * SHADOW_HEIGHT; index++) {
+			x = (unsigned)(index % SHADOW_WIDTH);
+			y = (unsigned)(index / SHADOW_WIDTH);
+			if (!(x >= 625U && x < 655U && y >= 500U && y < 560U) && first[index] != last[index])
+				differs++;
+		}
+	}
+	snprintf(what, sizeof(what), "shadows: a change leaves the rest as it was (%u pixels differ)", differs);
+	check(differs == 0U, what);
+
+	/* Scrolled away and back, it is the same picture. */
+	browser_view_wheel(view, 960.0f, 540.0f, 0.0f, 700.0f, 0);
+	check(draw_at_scroll(view, 1, other), "shadows: the page scrolls");
+	browser_view_wheel(view, 960.0f, 540.0f, 0.0f, -10000.0f, 0);
+	check(draw_at_scroll(view, 0, other), "shadows: the page scrolls back");
+	check(memcmp(other, last, (size_t)SHADOW_WIDTH * SHADOW_HEIGHT * sizeof(uint32_t)) == 0, "shadows: the same picture after scrolling");
+	browser_view_destroy(view);
+
+	/* A view made anew, changed as often and drawn once, draws the same. */
+	view = open_shadows(fonts, path);
+	check(view != NULL, "shadows: the page is shown anew");
+	if (view == NULL)
+		return;
+	for (click = 1; click <= CHANGES; click++)
+		click_canvas(view);
+	check(draw_until_filled(view, CHANGES, other), "shadows: the new view is drawn");
+	check(memcmp(other, last, (size_t)SHADOW_WIDTH * SHADOW_HEIGHT * sizeof(uint32_t)) == 0, "shadows: the view drawn whole is the one drawn in parts");
+	browser_view_destroy(view);
 }
 
 static uint32_t
@@ -514,6 +701,8 @@ main(int argc, char **argv)
 	char cards[1024];
 	char huge[1024];
 	char costly[1024];
+	char shadows[1024];
+	uint32_t *other;
 	uint32_t *first;
 	uint32_t *last;
 	int error;
@@ -531,13 +720,15 @@ main(int argc, char **argv)
 	snprintf(cards, sizeof(cards), "%s/cards.html", argv[1]);
 	snprintf(huge, sizeof(huge), "%s/huge.html", argv[1]);
 	snprintf(costly, sizeof(costly), "%s/costly.html", argv[1]);
-	if (write_cards(cards) != 0 || write_huge(huge) != 0 || write_costly(costly) != 0) {
+	snprintf(shadows, sizeof(shadows), "%s/shadows.html", argv[1]);
+	if (write_cards(cards) != 0 || write_huge(huge) != 0 || write_costly(costly) != 0 || write_shadows(shadows) != 0) {
 		printf("FAIL: the pages were not written\n");
 		return 2;
 	}
 	first = calloc(PIXELS, sizeof(uint32_t));
 	last = calloc(PIXELS, sizeof(uint32_t));
-	if (first == NULL || last == NULL) {
+	other = calloc(PIXELS, sizeof(uint32_t));
+	if (first == NULL || last == NULL || other == NULL) {
 		printf("FAIL: no memory for the pictures\n");
 		return 2;
 	}
@@ -550,9 +741,11 @@ main(int argc, char **argv)
 	test_costly(&fonts, costly, first, last);
 	test_huge(&fonts, huge, first, last);
 	test_cards(&fonts, 0, cards, first, last);
+	test_shadows(&fonts, shadows, first, last, other);
 
 	free(first);
 	free(last);
+	free(other);
 	printf("browser-view-filter-wake-host-test: %u checks, %u failed\n", checks, failures);
 	if (failures != 0) {
 		printf("FAIL\n");
