@@ -5504,6 +5504,7 @@ geometry_map_rect(
 	float top;
 	float right;
 	float bottom;
+	float limit;
 	float dx;
 	float dy;
 	int index;
@@ -5550,6 +5551,13 @@ geometry_map_rect(
 		if (corner_y[index] > bottom)
 			bottom = corner_y[index];
 	}
+
+	/* A large scale may put an open edge past what a layout unit holds: the edges stop where their differences still fit. */
+	limit = (float)(INT32_MAX / 4);
+	left = fmaxf(-limit, fminf(left, limit));
+	top = fmaxf(-limit, fminf(top, limit));
+	right = fmaxf(-limit, fminf(right, limit));
+	bottom = fmaxf(-limit, fminf(bottom, limit));
 	rect->x = (layout_unit)lroundf(left);
 	rect->y = (layout_unit)lroundf(top);
 	rect->width = (layout_unit)lroundf(right) - rect->x;
