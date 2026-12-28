@@ -3003,7 +3003,7 @@ cleanup:
 	/* The caller takes the detached clone; a failure stays recorded. */
 	vm_heap_remove_root(p->heap, &clone_root);
 
-	/* Succeeded: the clone is detached. */
+	/* Succeeded: the clone is detached (NULL after a failed attribute). */
 	return clone;
 }
 
