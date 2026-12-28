@@ -223,8 +223,11 @@ resolving URLs or allocating.
   or back) queue a family-wide change (coalesced per family) so every box
   naming that family is laid out again, including characters outside the
   face's `unicode-range`, because adding or removing a face can change which
-  weight or style composite the family picks. Only a change in the relative
-  order of faces present both before and after triggers a whole layout.
+  weight or style composite the family picks. Among the changes of the page's
+  own active list, only a change in the relative order of faces present both
+  before and after triggers a whole layout. A whole layout also follows when a
+  frame's faces change, when a failed face is told to the text system, and
+  when memory for the marks runs out.
 - **Order and `FontFace`**: Whenever the active list or its order changes,
   `fonts_reorder` sends the full ordered list to `text_order_faces`
   (`text/font.c`): active sheet faces in ascending `place` order first,

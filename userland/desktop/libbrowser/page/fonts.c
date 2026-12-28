@@ -167,6 +167,8 @@ struct page_font {
 	int asked;
 	/* Whether no page text names it (a script's load of a face that is not in document.fonts): the document's set does not wait for it. */
 	int quiet;
+	/* How many times it failed before it was reset to be tried anew: the count of failures a script's set compares never goes down. */
+	int failures;
 	/* Whether text_fail_face has already been notified for this face. */
 	int failed_in_text;
 	/* Whether a settled failed or expired entry was reset and must be reset in the text system on the next open pass. */
@@ -856,22 +858,21 @@ page_fonts_watch(
 	struct page *page;
 	const struct page_font *font;
 	size_t index;
-	int unlisted;
 	int failed;
 
 	/* The page of the document marks the fetches that begin. */
 	page = page_of_document(context, document);
 	page->fonts_watched = 1;
 
-	/* The sheets' faces of the document that no source gave. */
+	/* The failures of the sheets' faces of the document so far: a face that left the sheets still counts, so that a new failure always adds one. */
 	failed = 0;
 	if (document->font_scope == 0)
 		return failed;
 	for (index = 0; index < page->fonts.count; index++) {
 		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
-		unlisted = fonts_unlisted(font);
-		if (font->scope != document->font_scope || font->script_id != 0U || font->dropped || unlisted)
+		if (font->scope != document->font_scope || font->script_id != 0U || font->dropped)
 			continue;
+		failed += font->failures;
 		if (font->state == FONTS_FAILED)
 			failed++;
 	}
@@ -1725,6 +1726,10 @@ static void
 fonts_reset_entry(
 	struct page_font *font)
 {
+	/* A failure that is forgotten here stays counted. */
+	if (font->state == FONTS_FAILED)
+		font->failures++;
+
 	/* Discards any leftover payload and restores initial fetch and display state. */
 	wb_buffer_release(&font->data);
 	text_bytes_release(font->bytes);
@@ -1774,11 +1779,8 @@ fonts_matches_fast(
 	int readable;
 	int same;
 
-	/* Only a reusable sheet face of the same document with cached source atoms matches. */
+	/* Only a sheet face of the same document matches. */
 	if (candidate->scope != scope || candidate->script_id != 0U)
-		return 0;
-	reusable = fonts_reusable(page, candidate);
-	if (!reusable)
 		return 0;
 
 	/* Requires cached source atoms matching the rule's source count. */
@@ -1819,6 +1821,11 @@ fonts_matches_fast(
 		if (candidate->ranges[index].last != face->ranges[index].last)
 			return 0;
 	}
+
+	/* The same face is met only when its entry may be used again (last, as it may look at every face). */
+	reusable = fonts_reusable(page, candidate);
+	if (!reusable)
+		return 0;
 
 	/* Succeeded: candidate is the exact same face. */
 	return 1;
@@ -2132,11 +2139,11 @@ fonts_add_face(
 		other = *(struct page_font **)wb_vector_at(&page->fonts, index);
 		if (other->script_id != 0U)
 			continue;
-		reusable = fonts_reusable(page, other);
-		if (!reusable)
-			continue;
 		same = fonts_same(other, font);
-		if (same) {
+		if (!same)
+			continue;
+		reusable = fonts_reusable(page, other);
+		if (reusable) {
 			fonts_meet(page, other, index);
 			fonts_free(font);
 			return 0;

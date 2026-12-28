@@ -268,6 +268,22 @@ PAGES = {
         ["init 950", "add 400", "rm 950", "back 400", "later 400", "END"],
         {"/now.ttf?rwr": 1, "/two.ttf?rwr": 0},
     ),
+    "failure-events": (
+        later(
+            "var n = []; ['loading', 'loadingdone', 'loadingerror'].forEach(function (e) {"
+            " document.fonts.addEventListener(e, function () { n.push(e); }); });"
+            "t.style.fontFamily = 'F,B';"
+            "function told(s) { L(s + ' ' + n.join(' ')); n = []; }"
+            "var s = CSS('@font-face{font-family:F;src:url(none.ttf?fe1)}'); W(); await wait(250); told('first');"
+            "s.textContent = '@font-face{font-family:F;src:url(none.ttf?fe2)}'; W(); await wait(250); told('rewritten');"
+            "s.remove(); W(); await wait(100); told('removed');"
+            "document.head.appendChild(s); W(); await wait(250); told('back');"
+        ),
+        "",
+        ["first loading loadingdone loadingerror", "rewritten loading loadingdone loadingerror", "removed ",
+         "back loading loadingdone loadingerror", "END"],
+        {"/none.ttf?fe1": 1, "/none.ttf?fe2": 2},
+    ),
     "load-after-add": (
         later(
             "document.body.appendChild(document.createElement('p')).textContent = 'zz';"
