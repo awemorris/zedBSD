@@ -639,6 +639,10 @@ multicol_move_static(
 	layout_unit dx;
 	layout_unit dy;
 
+	/* A box before it whose content was left out for its depth has no leaf. */
+	if (next == 0)
+		after = 0;
+
 	/* Nothing in the columns to move with. */
 	if (!after && next >= count)
 		return;
