@@ -39,7 +39,7 @@ struct ja_convert {
 /*
  * Allocates the conversion state and builds the lattice for an open table.
  *
- * Returns 0 with *convert set, or ENOMEM (leaving *convert NULL).
+ * Returns 0 with *convert set, or an errno value with *convert NULL.
  */
 int
 ja_convert_open(

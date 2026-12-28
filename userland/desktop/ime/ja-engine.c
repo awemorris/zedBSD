@@ -1126,6 +1126,7 @@ ja_core_set_learning(
 	core->learning = learning;
 	if (!learning) {
 		ja_undo_discard(core);
+		memset(&core->left, 0, sizeof(core->left));
 		memset(core->before, 0, sizeof(core->before));
 		core->before_length = 0;
 		core->before_known = false;
@@ -1348,8 +1349,9 @@ ja_engine_set_left(
 	/* Clears any prior word so a rejected writing leaves the start of a sentence. */
 	memset(&core->left, 0, sizeof(core->left));
 
-	/* Falls back to the start of a sentence for a boundary, empty text, or text too long to hold. */
-	if (lexeme == 0U ||
+	/* Falls back to the start of a sentence for secret text, a boundary, empty text, or text too long to hold. */
+	if (!core->learning ||
+	    lexeme == 0U ||
 	    surface == NULL ||
 	    length == 0U ||
 	    length >= sizeof(core->left.surface))

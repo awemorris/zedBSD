@@ -32,8 +32,8 @@ static bool undo_rest_matches(const struct ja_core *core, const struct ja_undo_r
 static void undo_unlearn(struct ja_core *core, const struct ja_undo_record *record);
 static void undo_compose(struct ja_core *core, const struct ja_undo_record *record);
 static void undo_prepend(struct ja_core *core, const struct ja_undo_record *record);
-static void undo_segment_kana(struct ja_core *core, struct ja_text *text);
-static void undo_convert(struct ja_core *core, const struct ja_undo_record *record, struct ja_text *text);
+static void undo_segment_kana(struct ja_core *core);
+static void undo_convert(struct ja_core *core, const struct ja_undo_record *record, struct ja_text *text, bool restored);
 static void undo_show(struct ja_segment *segment, const struct ja_undo_record *record, const struct ja_undo_segment *kept);
 
 /*
@@ -285,6 +285,7 @@ ja_core_undo(
 	struct ja_text *text;
 	bool composing;
 	bool matches;
+	bool restored;
 
 	/* There must be a commit to take back. */
 	record = undo_newest(core);
@@ -338,9 +339,10 @@ ja_core_undo(
 	} else if (record->segment_count == 0U && core->restored) {
 		undo_prepend(core, record);
 	} else {
-		if (core->restored)
-			undo_segment_kana(core, text);
-		undo_convert(core, record, text);
+		restored = core->restored;
+		if (restored)
+			undo_segment_kana(core);
+		undo_convert(core, record, text, restored);
 	}
 
 	free(text);
@@ -499,16 +501,16 @@ undo_prepend(
 }
 
 /*
- * Makes the kana an undo gave back one segment that shows them, so that a
- * conversion can be put in front of them.
+ * Makes the kana an undo gave back one segment without candidates, so that
+ * a conversion can be put in front of them.  Its candidates depend on the
+ * word before it, so undo_convert lists them once that word is back.
  */
 static void
 undo_segment_kana(
-	struct ja_core *core,
-	struct ja_text *text)
+	struct ja_core *core)
 {
-	ja_text_build(text, core->units, core->unit_count);
-	ja_engine_fill_segment(core, text, 0, 0, core->unit_count);
+	memset(&core->segments[0], 0, sizeof(core->segments[0]));
+	core->segments[0].end = core->unit_count;
 	core->segments[0].reading = true;
 	core->segment_count = 1;
 	core->focus = 0;
@@ -520,13 +522,15 @@ undo_segment_kana(
  * Puts a record's characters and segments in front of the conversion, in
  * place of what the commit left, with the focus on the first of them.  A
  * composition committed as it is comes back as one segment showing the
- * characters typed.
+ * characters typed.  With restored, the conversion is the one segment
+ * undo_segment_kana made of kana, whose candidates are still to be listed.
  */
 static void
 undo_convert(
 	struct ja_core *core,
 	const struct ja_undo_record *record,
-	struct ja_text *text)
+	struct ja_text *text,
+	bool restored)
 {
 	struct ja_segment *segment;
 	const struct ja_undo_segment *kept;
@@ -601,6 +605,11 @@ undo_convert(
 		ja_engine_fill_segment(core, text, head, segment->start, segment->end);
 		core->segments[head].unchosen = true;
 		core->segments[head].reading = kana;
+	} else if (restored && head < core->segment_count) {
+		/* Kana kept whole get their candidates after the word now before them, and stay kana. */
+		segment = &core->segments[head];
+		ja_engine_fill_segment(core, text, head, segment->start, segment->end);
+		core->segments[head].reading = true;
 	}
 
 	/* A conversion, with the focus on what came back. */
