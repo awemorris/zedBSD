@@ -710,8 +710,9 @@ kwl_titlebar_button(
 		}
 	}
 
-	/* A press outside the field (on another control) ends its editing too. */
-	if (shell_titlebar.field.surface != NULL && (hit->kind != KIND_FIELD || hit->id != shell_titlebar.field.id))
+	/* A press outside the field (on another control, or on another window's field of the same ID) ends its editing too. */
+	if (shell_titlebar.field.surface != NULL &&
+	    (hit->kind != KIND_FIELD || hit->surface != shell_titlebar.field.surface || hit->id != shell_titlebar.field.id))
 		shell_field_done(server, KWL_TEXT_LEFT);
 
 	/* A press on a window's title bar is the person's press there: a program refused asks again after it (key-ask.c). */

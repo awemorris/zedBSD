@@ -1260,6 +1260,15 @@ The titlebar is Keiland's most visible feature.
   and controls appear in the system bar's application zone, so a small
   screen keeps its full height for the content.
 
+A window without the keyboard is chosen and acted on by the same press: a press
+on a titlebar's text field brings the window forward, gives it the keyboard and
+starts the field at the release (a box's whole text selected), and a button or a
+tab acts. So does a press in the window's body, which the program hears. Bringing
+a window forward always gives it the keyboard, also when it already was the
+window on top and the desktop's icons had it (a press on the desktop leaves the
+windows' order alone). What was being composed where the keyboard was stays
+there, committed once.
+
 The system bar also holds the system's own controls (network, sound, battery,
 input method, virtual desktops). They are driven by the same compositor and
 reached by applications such as Settings through libkeiland.

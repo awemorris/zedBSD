@@ -586,7 +586,7 @@ kwl_desktop_press(
 
 /*
  * Gives the keyboard back to the top window when the desktop has it (a
- * window was pressed).
+ * window was pressed, or the top window was brought forward again).
  */
 void
 kwl_desktop_unfocus(

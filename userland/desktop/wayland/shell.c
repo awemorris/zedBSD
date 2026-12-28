@@ -6404,10 +6404,12 @@ window_raise(
 		sheet = kwl_sheet_of(surface);
 	}
 
-	/* Already on top. */
+	/* Already on top: only the desktop's icons, pressed last, can keep the keyboard from it, and they give it back. */
 	top = kwl_top_window(server);
-	if (surface == top || (sheet != NULL && sheet == top))
+	if (surface == top || (sheet != NULL && sheet == top)) {
+		kwl_desktop_unfocus(server);
 		return;
+	}
 
 	/* The highest map order (the sheet's above its parent's), and the focus follows. */
 	server->map_order++;
