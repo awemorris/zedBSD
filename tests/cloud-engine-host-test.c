@@ -613,6 +613,16 @@ env_bypass_debounce_and_send_wall(struct test_env *env, int64_t wall_sec)
 	} while (again != 0);
 }
 
+/* Lets the queue's wait run out, as if that long had passed on its clock. */
+static void
+env_queue_wait_passes(struct test_env *env)
+{
+	ol_queue_lock(env->queue);
+	if (env->queue->session_wait_until > 0)
+		env->queue->session_wait_until = ol_queue_mono_now() - 1;
+	ol_queue_unlock(env->queue);
+}
+
 static void
 env_bypass_debounce_and_send(struct test_env *env)
 {
@@ -1564,6 +1574,20 @@ test_group7_classifications_and_debounce(const char *base)
 	ol_queue_counts(env.queue, &w, &b);
 	CHECK(w == 0U && b == 0U);
 	CHECK(cl_model_count_live(&model, "R1", "w.txt") == 1U);
+
+	/* A wait that names no time passes by itself; no wake is needed. */
+	flt.outcome_kind = OL_WAIT;
+	cl_model_add_fault(&model, &flt);
+	env_create_and_finish(&env, "new-w2", "R1", "w2.txt", "again", 5U, 101);
+	env_bypass_debounce_and_send(&env);
+	env_bypass_debounce_and_send(&env);
+	ol_queue_counts(env.queue, &w, &b);
+	CHECK(w == 1U && b == 0U);
+	env_queue_wait_passes(&env);
+	env_bypass_debounce_and_send(&env);
+	ol_queue_counts(env.queue, &w, &b);
+	CHECK(w == 0U && b == 0U);
+	CHECK(cl_model_count_live(&model, "R1", "w2.txt") == 1U);
 
 	/* 10s debounce cap: keep adding every 500ms -> at 10s wait_sender returns! */
 	for (i = 0; i < 20; i++) {
