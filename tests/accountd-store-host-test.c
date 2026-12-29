@@ -506,6 +506,8 @@ struct daemon {
 	char log[1100];
 };
 
+static pid_t wait_store_of(const struct daemon *daemon, int timeout_ms);
+
 /* Connects to the daemon's socket, or -1. */
 static int
 connect_daemon(
@@ -1254,6 +1256,56 @@ store_of(
 	return found;
 }
 
+/* Waits up to timeout_ms milliseconds for the store child process to open the users directory. */
+static pid_t
+wait_store_of(
+	const struct daemon *daemon,
+	int timeout_ms)
+{
+	struct timespec now;
+	int64_t deadline;
+	int64_t current;
+	pid_t found;
+	int status;
+
+	/* Reads the starting monotonic timestamp. */
+	status = clock_gettime(CLOCK_MONOTONIC, &now);
+	if (status != 0)
+		return -1;
+
+	/* Adds the wait limit in milliseconds to the starting timestamp. */
+	deadline = (int64_t)now.tv_sec * 1000 + (int64_t)(now.tv_nsec / 1000000L) + timeout_ms;
+
+	/* Polls /proc until the store child is visible or the deadline passes. */
+	found = -1;
+	for (;;) {
+		/* Checks whether the store child has opened the users directory. */
+		found = store_of(daemon);
+		if (found > 0)
+			break;
+
+		/* Reads the current monotonic timestamp. */
+		status = clock_gettime(CLOCK_MONOTONIC, &now);
+		if (status != 0)
+			break;
+
+		/* Stops when the monotonic clock has reached the deadline. */
+		current = (int64_t)now.tv_sec * 1000 + (int64_t)(now.tv_nsec / 1000000L);
+		if (current >= deadline)
+			break;
+
+		/* Sleeps briefly before polling /proc again. */
+		sleep_milliseconds(10);
+	}
+
+	/* Reports failure when the store child did not appear in time. */
+	if (found <= 0)
+		return -1;
+
+	/* Succeeded: reports the store child's process id. */
+	return found;
+}
+
 /* 100000 frames of a fixed random run: the daemon stays, answers and does not grow. */
 static void
 fuzz(
@@ -1276,7 +1328,9 @@ fuzz(
 
 	if (start_daemon(&daemon, program, base) != 0)
 		return;
-	store = store_of(&daemon);
+
+	/* Waits up to five seconds for the store child to open the users directory. */
+	store = wait_store_of(&daemon, 5000);
 	CHECK(store > 0);
 	descriptor = connect_daemon(daemon.socket);
 	early = -1;
