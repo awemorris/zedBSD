@@ -6068,12 +6068,12 @@ geometry_map_rect(
 	/* The corners. */
 	corner_x[0] = (float)rect->x;
 	corner_y[0] = (float)rect->y;
-	corner_x[1] = (float)(rect->x + rect->width);
+	corner_x[1] = (float)((int64_t)rect->x + (int64_t)rect->width);
 	corner_y[1] = (float)rect->y;
 	corner_x[2] = (float)rect->x;
-	corner_y[2] = (float)(rect->y + rect->height);
-	corner_x[3] = (float)(rect->x + rect->width);
-	corner_y[3] = (float)(rect->y + rect->height);
+	corner_y[2] = (float)((int64_t)rect->y + (int64_t)rect->height);
+	corner_x[3] = (float)((int64_t)rect->x + (int64_t)rect->width);
+	corner_y[3] = (float)((int64_t)rect->y + (int64_t)rect->height);
 
 	/* The box, then each ancestor that maps what is inside it. */
 	mapped = 0;

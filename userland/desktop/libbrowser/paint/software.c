@@ -75,6 +75,9 @@
 #define SOFTWARE_BUDGET_RUNS		1
 #define SOFTWARE_BUDGET_REFUSED		2
 
+/* The largest pixel coordinate clamped float-to-int conversions produce, past any layout coordinate yet safe to add. */
+#define SOFTWARE_PIXEL_LIMIT	(1 << 28)
+
 /* The turns in a radian, for a conic ramp's place (as the gradient shader's). */
 #define SOFTWARE_TURNS_PER_RADIAN	0.15915494309189535f
 
@@ -231,6 +234,9 @@ static void software_box_row(const float *in, float *out, float *ext, int count,
 static void software_box_columns(const float *in, float *out, double *sums, int rows, int length, int left, int right, int mirror);
 static int software_mirror(int at, int count);
 static int software_drop_shadow(float *pixels, float *alpha, int width, int height, const struct css_filter *filter);
+static float software_units_to_px(int64_t units);
+static int software_floor_int(float value);
+static int software_ceil_int(float value);
 static int software_region(const struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, int *first_x, int *first_y, int *width, int *height);
 static int software_region_touched(const struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, int *first_x, int *first_y, int *width, int *height);
 static void software_blend(struct paint_bitmap *bitmap, int x, int y, uint32_t color, float coverage, int nearest);
@@ -595,6 +601,56 @@ paint_write_ppm(
  * is left.  None left gives a width and a height of 0 (a rectangle past the clip or the bitmap on both axes would
  * otherwise give two negative sizes, whose product looks like a count of pixels).
  */
+/* Converts a 64-bit sum of layout units to pixels without signed 32-bit overflow. */
+static float
+software_units_to_px(
+	int64_t units)
+{
+	return (float)units / (float)LAYOUT_UNIT;
+}
+
+/* Converts a pixel coordinate to int with floorf, clamped before the cast to avoid overflow. */
+static int
+software_floor_int(
+	float value)
+{
+	float floored;
+
+	if (value != value)
+		return 0;
+	if (value >= (float)SOFTWARE_PIXEL_LIMIT)
+		return SOFTWARE_PIXEL_LIMIT;
+	if (value <= -(float)SOFTWARE_PIXEL_LIMIT)
+		return -SOFTWARE_PIXEL_LIMIT;
+	floored = floorf(value);
+	if (floored >= (float)SOFTWARE_PIXEL_LIMIT)
+		return SOFTWARE_PIXEL_LIMIT;
+	if (floored <= -(float)SOFTWARE_PIXEL_LIMIT)
+		return -SOFTWARE_PIXEL_LIMIT;
+	return (int)floored;
+}
+
+/* Converts a pixel coordinate to int with ceilf, clamped before the cast to avoid overflow. */
+static int
+software_ceil_int(
+	float value)
+{
+	float ceiled;
+
+	if (value != value)
+		return 0;
+	if (value >= (float)SOFTWARE_PIXEL_LIMIT)
+		return SOFTWARE_PIXEL_LIMIT;
+	if (value <= -(float)SOFTWARE_PIXEL_LIMIT)
+		return -SOFTWARE_PIXEL_LIMIT;
+	ceiled = ceilf(value);
+	if (ceiled >= (float)SOFTWARE_PIXEL_LIMIT)
+		return SOFTWARE_PIXEL_LIMIT;
+	if (ceiled <= -(float)SOFTWARE_PIXEL_LIMIT)
+		return -SOFTWARE_PIXEL_LIMIT;
+	return (int)ceiled;
+}
+
 static int
 software_region(
 	const struct paint_bitmap *bitmap,
@@ -614,9 +670,9 @@ software_region(
 	int last_y;
 
 	left = layout_to_px(item->x);
-	top = layout_to_px(item->y - scroll_y);
-	right = layout_to_px(item->x + item->width);
-	bottom = layout_to_px(item->y - scroll_y + item->height);
+	top = software_units_to_px((int64_t)item->y - (int64_t)scroll_y);
+	right = software_units_to_px((int64_t)item->x + (int64_t)item->width);
+	bottom = software_units_to_px((int64_t)item->y - (int64_t)scroll_y + (int64_t)item->height);
 	if (left < clip->left)
 		left = clip->left;
 	if (top < clip->top)
@@ -625,10 +681,10 @@ software_region(
 		right = clip->right;
 	if (bottom > clip->bottom)
 		bottom = clip->bottom;
-	*first_x = (int)floorf(left + 0.5f);
-	*first_y = (int)floorf(top + 0.5f);
-	last_x = (int)floorf(right + 0.5f);
-	last_y = (int)floorf(bottom + 0.5f);
+	*first_x = software_floor_int(left + 0.5f);
+	*first_y = software_floor_int(top + 0.5f);
+	last_x = software_floor_int(right + 0.5f);
+	last_y = software_floor_int(bottom + 0.5f);
 	if (*first_x < 0)
 		*first_x = 0;
 	if (*first_y < 0)
@@ -670,9 +726,9 @@ software_region_touched(
 	int last_y;
 
 	left = layout_to_px(item->x);
-	top = layout_to_px(item->y - scroll_y);
-	right = layout_to_px(item->x + item->width);
-	bottom = layout_to_px(item->y - scroll_y + item->height);
+	top = software_units_to_px((int64_t)item->y - (int64_t)scroll_y);
+	right = software_units_to_px((int64_t)item->x + (int64_t)item->width);
+	bottom = software_units_to_px((int64_t)item->y - (int64_t)scroll_y + (int64_t)item->height);
 	if (left < clip->left)
 		left = clip->left;
 	if (top < clip->top)
@@ -681,10 +737,10 @@ software_region_touched(
 		right = clip->right;
 	if (bottom > clip->bottom)
 		bottom = clip->bottom;
-	*first_x = (int)floorf(left);
-	*first_y = (int)floorf(top);
-	last_x = (int)ceilf(right);
-	last_y = (int)ceilf(bottom);
+	*first_x = software_floor_int(left);
+	*first_y = software_floor_int(top);
+	last_x = software_ceil_int(right);
+	last_y = software_ceil_int(bottom);
 	if (*first_x < 0)
 		*first_x = 0;
 	if (*first_y < 0)
@@ -1824,9 +1880,9 @@ software_backdrop(
 
 	/* The item's own shape, its edges snapped to pixels as a rectangle's are (a square one when it is not rounded). */
 	shape.rect.left = floorf(layout_to_px(item->x) + 0.5f);
-	shape.rect.top = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
-	shape.rect.right = floorf(layout_to_px(item->x + item->width) + 0.5f);
-	shape.rect.bottom = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+	shape.rect.top = floorf(software_units_to_px((int64_t)item->y - (int64_t)scroll_y) + 0.5f);
+	shape.rect.right = floorf(software_units_to_px((int64_t)item->x + (int64_t)item->width) + 0.5f);
+	shape.rect.bottom = floorf(software_units_to_px((int64_t)item->y - (int64_t)scroll_y + (int64_t)item->height) + 0.5f);
 	for (corner = 0; corner < 4; corner++) {
 		shape.radii[corner][0] = item->rounded ? layout_to_px(item->radius[corner][0]) : 0.0f;
 		shape.radii[corner][1] = item->rounded ? layout_to_px(item->radius[corner][1]) : 0.0f;
@@ -2833,10 +2889,10 @@ software_place_at(
 	 * toward the other, as a drop shadow comes from away from its offset), cut to the rectangle only.  One too large
 	 * to draw is the result's.
 	 */
-	source_x = (int)floorf(layout_to_px(grown.x));
-	source_y = (int)floorf(layout_to_px(grown.y - group_scroll));
-	source_right = (int)ceilf(layout_to_px(grown.x + grown.width));
-	source_bottom = (int)ceilf(layout_to_px(grown.y - group_scroll + grown.height));
+	source_x = software_floor_int(layout_to_px(grown.x));
+	source_y = software_floor_int(software_units_to_px((int64_t)grown.y - (int64_t)group_scroll));
+	source_right = software_ceil_int(software_units_to_px((int64_t)grown.x + (int64_t)grown.width));
+	source_bottom = software_ceil_int(software_units_to_px((int64_t)grown.y - (int64_t)group_scroll + (int64_t)grown.height));
 	if (source_x < place->first_x - right)
 		source_x = place->first_x - right;
 	if (source_y < place->first_y - bottom)
@@ -2917,9 +2973,9 @@ software_place_turned(
 
 	/* The group's rectangle, and the bounds of where it is drawn, cut to the clip and the target. */
 	rect_left = layout_to_px(group->x);
-	rect_top = layout_to_px(group->y - group_scroll);
-	rect_right = layout_to_px(group->x + group->width);
-	rect_bottom = layout_to_px(group->y - group_scroll + group->height);
+	rect_top = software_units_to_px((int64_t)group->y - (int64_t)group_scroll);
+	rect_right = software_units_to_px((int64_t)group->x + (int64_t)group->width);
+	rect_bottom = software_units_to_px((int64_t)group->y - (int64_t)group_scroll + (int64_t)group->height);
 
 	/* The filters spread the pixels past the rectangle: it grows by how far, before it is mapped. */
 	software_filter_outset(group->filters, group->filter_count, run, &grow_left, &grow_top, &grow_right, &grow_bottom);
@@ -2947,18 +3003,18 @@ software_place_turned(
 		if (k == 0 || mapped_y > bottom)
 			bottom = mapped_y;
 	}
-	bounds_x = (int)floorf(left);
-	bounds_y = (int)floorf(top);
-	bounds_right = (int)ceilf(right);
-	bounds_bottom = (int)ceilf(bottom);
-	if (bounds_x < (int)floorf(clip->left))
-		bounds_x = (int)floorf(clip->left);
-	if (bounds_y < (int)floorf(clip->top))
-		bounds_y = (int)floorf(clip->top);
-	if (bounds_right > (int)ceilf(clip->right))
-		bounds_right = (int)ceilf(clip->right);
-	if (bounds_bottom > (int)ceilf(clip->bottom))
-		bounds_bottom = (int)ceilf(clip->bottom);
+	bounds_x = software_floor_int(left);
+	bounds_y = software_floor_int(top);
+	bounds_right = software_ceil_int(right);
+	bounds_bottom = software_ceil_int(bottom);
+	if (bounds_x < software_floor_int(clip->left))
+		bounds_x = software_floor_int(clip->left);
+	if (bounds_y < software_floor_int(clip->top))
+		bounds_y = software_floor_int(clip->top);
+	if (bounds_right > software_ceil_int(clip->right))
+		bounds_right = software_ceil_int(clip->right);
+	if (bounds_bottom > software_ceil_int(clip->bottom))
+		bounds_bottom = software_ceil_int(clip->bottom);
 	if (bounds_x < 0)
 		bounds_x = 0;
 	if (bounds_y < 0)
@@ -4243,9 +4299,9 @@ software_rect(
 
 	/* The rectangle in pixels, scrolled, and cut to the clip. */
 	left = floorf(layout_to_px(item->x) + 0.5f);
-	top = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
-	right = floorf(layout_to_px(item->x + item->width) + 0.5f);
-	bottom = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+	top = floorf(software_units_to_px((int64_t)item->y - (int64_t)scroll_y) + 0.5f);
+	right = floorf(software_units_to_px((int64_t)item->x + (int64_t)item->width) + 0.5f);
+	bottom = floorf(software_units_to_px((int64_t)item->y - (int64_t)scroll_y + (int64_t)item->height) + 0.5f);
 	shape.rect.left = left;
 	shape.rect.top = top;
 	shape.rect.right = right;
@@ -4266,10 +4322,10 @@ software_rect(
 		return;
 
 	/* The pixels it touches, within the bitmap. */
-	first_x = (int)floorf(left);
-	last_x = (int)ceilf(right);
-	first_y = (int)floorf(top);
-	last_y = (int)ceilf(bottom);
+	first_x = software_floor_int(left);
+	last_x = software_ceil_int(right);
+	first_y = software_floor_int(top);
+	last_y = software_ceil_int(bottom);
 	if (first_x < 0)
 		first_x = 0;
 	if (first_y < 0)
@@ -4387,9 +4443,9 @@ software_shadow_rect(
 
 	/* The rectangle in pixels, scrolled, and cut to the clip. */
 	left = floorf(layout_to_px(item->x) + 0.5f);
-	top = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
-	right = floorf(layout_to_px(item->x + item->width) + 0.5f);
-	bottom = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+	top = floorf(software_units_to_px((int64_t)item->y - (int64_t)scroll_y) + 0.5f);
+	right = floorf(software_units_to_px((int64_t)item->x + (int64_t)item->width) + 0.5f);
+	bottom = floorf(software_units_to_px((int64_t)item->y - (int64_t)scroll_y + (int64_t)item->height) + 0.5f);
 	if (left < clip->left)
 		left = clip->left;
 	if (top < clip->top)
@@ -4402,10 +4458,10 @@ software_shadow_rect(
 		return;
 
 	/* The pixels it touches, within the bitmap. */
-	first_x = (int)floorf(left);
-	last_x = (int)ceilf(right);
-	first_y = (int)floorf(top);
-	last_y = (int)ceilf(bottom);
+	first_x = software_floor_int(left);
+	last_x = software_ceil_int(right);
+	first_y = software_floor_int(top);
+	last_y = software_ceil_int(bottom);
 	if (first_x < 0)
 		first_x = 0;
 	if (first_y < 0)
@@ -4829,9 +4885,9 @@ software_image(
 
 	/* The image's place and its texels to a pixel. */
 	origin_x = floorf(layout_to_px(item->x) + 0.5f);
-	origin_y = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
-	right = floorf(layout_to_px(item->x + item->width) + 0.5f);
-	bottom = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+	origin_y = floorf(software_units_to_px((int64_t)item->y - (int64_t)scroll_y) + 0.5f);
+	right = floorf(software_units_to_px((int64_t)item->x + (int64_t)item->width) + 0.5f);
+	bottom = floorf(software_units_to_px((int64_t)item->y - (int64_t)scroll_y + (int64_t)item->height) + 0.5f);
 	box_width = right - origin_x;
 	box_height = bottom - origin_y;
 	scale_x = box_width > 0.0f ? (float)texel_width / box_width : 0.0f;
@@ -4852,10 +4908,10 @@ software_image(
 		return;
 
 	/* The pixels it touches, within the bitmap. */
-	first_x = (int)floorf(left);
-	last_x = (int)ceilf(right);
-	first_y = (int)floorf(top);
-	last_y = (int)ceilf(bottom);
+	first_x = software_floor_int(left);
+	last_x = software_ceil_int(right);
+	first_y = software_floor_int(top);
+	last_y = software_ceil_int(bottom);
 	if (first_x < 0)
 		first_x = 0;
 	if (first_y < 0)
@@ -5109,9 +5165,9 @@ software_ramp(
 	/* The item's whole pixels, as an image's, and what places the ramp on them. */
 	image = item->image;
 	origin_x = floorf(layout_to_px(item->x) + 0.5f);
-	origin_y = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
-	right = floorf(layout_to_px(item->x + item->width) + 0.5f);
-	bottom = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+	origin_y = floorf(software_units_to_px((int64_t)item->y - (int64_t)scroll_y) + 0.5f);
+	right = floorf(software_units_to_px((int64_t)item->x + (int64_t)item->width) + 0.5f);
+	bottom = floorf(software_units_to_px((int64_t)item->y - (int64_t)scroll_y + (int64_t)item->height) + 0.5f);
 	if (right <= origin_x || bottom <= origin_y)
 		return;
 	img_ramp_place(&image->ramp, origin_x, origin_y, right - origin_x, bottom - origin_y, place);
@@ -5129,10 +5185,10 @@ software_ramp(
 		bottom = clip->bottom;
 	if (right <= left || bottom <= top)
 		return;
-	first_x = (int)floorf(left);
-	last_x = (int)ceilf(right);
-	first_y = (int)floorf(top);
-	last_y = (int)ceilf(bottom);
+	first_x = software_floor_int(left);
+	last_x = software_ceil_int(right);
+	first_y = software_floor_int(top);
+	last_y = software_ceil_int(bottom);
 	if (first_x < 0)
 		first_x = 0;
 	if (first_y < 0)
@@ -5296,9 +5352,9 @@ paint_video_hole(
 
 	/* The rectangle's edges on whole pixels, as an image's are. */
 	origin_x = floorf(layout_to_px(item->x) + 0.5f);
-	origin_y = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
-	far_x = floorf(layout_to_px(item->x + item->width) + 0.5f);
-	far_y = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+	origin_y = floorf(software_units_to_px((int64_t)item->y - (int64_t)scroll_y) + 0.5f);
+	far_x = floorf(software_units_to_px((int64_t)item->x + (int64_t)item->width) + 0.5f);
+	far_y = floorf(software_units_to_px((int64_t)item->y - (int64_t)scroll_y + (int64_t)item->height) + 0.5f);
 	if (far_x <= origin_x || far_y <= origin_y)
 		return 0;
 
@@ -5315,10 +5371,10 @@ paint_video_hole(
 		right = clip->right;
 	if (bottom > clip->bottom)
 		bottom = clip->bottom;
-	*first_x = (int)ceilf(left);
-	*first_y = (int)ceilf(top);
-	*last_x = (int)floorf(right);
-	*last_y = (int)floorf(bottom);
+	*first_x = software_ceil_int(left);
+	*first_y = software_ceil_int(top);
+	*last_x = software_floor_int(right);
+	*last_y = software_floor_int(bottom);
 	if (*last_x <= *first_x || *last_y <= *first_y)
 		return 0;
 
@@ -5363,9 +5419,9 @@ paint_video_hole_meets(
 
 	/* The item's edges on whole pixels. */
 	left = floorf(layout_to_px(item->x) + 0.5f);
-	top = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
-	right = floorf(layout_to_px(item->x + item->width) + 0.5f);
-	bottom = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+	top = floorf(software_units_to_px((int64_t)item->y - (int64_t)scroll_y) + 0.5f);
+	right = floorf(software_units_to_px((int64_t)item->x + (int64_t)item->width) + 0.5f);
+	bottom = floorf(software_units_to_px((int64_t)item->y - (int64_t)scroll_y + (int64_t)item->height) + 0.5f);
 
 	/* Its rectangle against each hole's. */
 	for (index = 0; index < video->count; index++) {
@@ -5437,13 +5493,13 @@ paint_video_picture(
 
 	/* The rectangle's edges on whole pixels, as an image's are. */
 	origin_x = floorf(layout_to_px(item->x) + 0.5f);
-	origin_y = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
-	far_x = floorf(layout_to_px(item->x + item->width) + 0.5f);
-	far_y = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+	origin_y = floorf(software_units_to_px((int64_t)item->y - (int64_t)scroll_y) + 0.5f);
+	far_x = floorf(software_units_to_px((int64_t)item->x + (int64_t)item->width) + 0.5f);
+	far_y = floorf(software_units_to_px((int64_t)item->y - (int64_t)scroll_y + (int64_t)item->height) + 0.5f);
 	if (far_x <= origin_x || far_y <= origin_y)
 		return NULL;
-	width = (int)(far_x - origin_x);
-	height = (int)(far_y - origin_y);
+	width = software_floor_int(far_x - origin_x);
+	height = software_floor_int(far_y - origin_y);
 
 	/* No larger than the video: more pixels would add nothing. */
 	if (item->video_width > 0 && width > item->video_width)
@@ -5560,11 +5616,12 @@ software_text(
 	int painted;
 	int u;
 	int v;
+	layout_unit face_units;
 	size_t index;
 	int error;
 
 	/* The baseline, on a whole pixel. */
-	baseline = (int)floorf(layout_to_px(item->y - scroll_y) + 0.5f);
+	baseline = software_floor_int(software_units_to_px((int64_t)item->y - (int64_t)scroll_y) + 0.5f);
 
 	/*
 	 * A run whose line is far outside the clip draws nothing, and its glyphs are not looked up: no glyph reaches past
@@ -5585,8 +5642,8 @@ software_text(
 	if (fill != NULL) {
 		if (fill->pixels == NULL || fill->width <= 0 || fill->height <= 0)
 			return 0;
-		fill_x = floorf(layout_to_px(item->x + item->fill_x) + 0.5f);
-		fill_y = floorf(layout_to_px(item->y - scroll_y + item->fill_y) + 0.5f);
+		fill_x = floorf(software_units_to_px((int64_t)item->x + (int64_t)item->fill_x) + 0.5f);
+		fill_y = floorf(software_units_to_px((int64_t)item->y - (int64_t)scroll_y + (int64_t)item->fill_y) + 0.5f);
 		period_x = layout_to_px(item->fill_width);
 		period_y = layout_to_px(item->fill_height);
 		scale_x = period_x > 0.0f ? (float)fill->width / period_x : 0.0f;
@@ -5606,19 +5663,20 @@ software_text(
 		/* The box's top left, from the pen and the baseline; an upright glyph is centred on the em box's middle, its em box in the middle of its advance. */
 		turned = item->vertical == 2 || (item->vertical == 1 && !TEXT_GLYPH_STANDS(item->glyphs[index].code_point));
 		if (item->vertical == 1 && !turned) {
-			origin_x = (int)floorf(layout_to_px(item->x + item->middle - glyph.advance_units / 2) + 0.5f) + glyph.left;
-			origin_y = (int)floorf(layout_to_px(item->y - scroll_y + item->glyphs[index].x +
-			    (glyph.advance_units - (layout_unit)(text_face_size(text, glyph.face, &item->font) * 64.0f + 0.5f)) / 2 +
-			    text_upright_top(text, &item->font, glyph.face)) + 0.5f) - glyph.top;
+			face_units = layout_from_px(text_face_size(text, glyph.face, &item->font));
+			origin_x = software_floor_int(software_units_to_px((int64_t)item->x + (int64_t)item->middle - (int64_t)(glyph.advance_units / 2)) + 0.5f) + glyph.left;
+			origin_y = software_floor_int(software_units_to_px((int64_t)item->y - (int64_t)scroll_y + (int64_t)item->glyphs[index].x +
+			    ((int64_t)glyph.advance_units - (int64_t)face_units) / 2 +
+			    (int64_t)text_upright_top(text, &item->font, glyph.face)) + 0.5f) - glyph.top;
 		} else if (item->vertical == 2) {
-			origin_x = (int)floorf(layout_to_px(item->x) + 0.5f) - glyph.top;
-			origin_y = (int)floorf(layout_to_px(item->y - scroll_y - item->glyphs[index].x) + 0.5f) - glyph.left - glyph.width;
+			origin_x = software_floor_int(layout_to_px(item->x) + 0.5f) - glyph.top;
+			origin_y = software_floor_int(software_units_to_px((int64_t)item->y - (int64_t)scroll_y - (int64_t)item->glyphs[index].x) + 0.5f) - glyph.left - glyph.width;
 		} else if (item->vertical) {
-			origin_x = (int)floorf(layout_to_px(item->x) + 0.5f) + glyph.top - glyph.height;
+			origin_x = software_floor_int(layout_to_px(item->x) + 0.5f) + glyph.top - glyph.height;
 			/* The pen runs down from the run's start, rounded once as a horizontal run's is. */
-			origin_y = (int)floorf(layout_to_px(item->y - scroll_y + item->glyphs[index].x) + 0.5f) + glyph.left;
+			origin_y = software_floor_int(software_units_to_px((int64_t)item->y - (int64_t)scroll_y + (int64_t)item->glyphs[index].x) + 0.5f) + glyph.left;
 		} else {
-			origin_x = (int)floorf(layout_to_px(item->x + item->glyphs[index].x) + 0.5f) + glyph.left;
+			origin_x = software_floor_int(software_units_to_px((int64_t)item->x + (int64_t)item->glyphs[index].x) + 0.5f) + glyph.left;
 			origin_y = baseline - glyph.top;
 		}
 
