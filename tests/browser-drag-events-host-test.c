@@ -546,7 +546,7 @@ cases_source_gone(
 	(void)value_of(view, "V.length=0");
 	over(view, 20, 70, 0);
 	expect_value(view, "the next over enters anew", "s()", "drag:card dragenter:zone dragover:zone");
-	expect_value(view, "with no related target", "V[1]", "dragenter|all|move|1|true|null|" TYPES "|");
+	expect_value(view, "with no related target", "V[1]", "dragenter|move|move|1|true|null|" TYPES "|");
 	end(view);
 }
 
