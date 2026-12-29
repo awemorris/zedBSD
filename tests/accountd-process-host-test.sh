@@ -32,7 +32,7 @@ A="$ROOT/userland/desktop/accountd"
 FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
 # -idirafter: the tree's headers only for <keiland/...>, the host's own for the rest.
 INCLUDES="-I$ROOT -I$OUT/shim -idirafter $ROOT/include/libc"
-OAUTH="$A/refresh.c $A/https.c $A/provider.c $A/provider-table.c $A/oauth.c $A/authorize.c $A/identity.c $A/loopback.c $A/apple.c $ROOT/userland/desktop/mediastorage/json.c"
+OAUTH="$A/refresh.c $A/keep.c $A/https.c $A/provider.c $A/provider-table.c $A/oauth.c $A/authorize.c $A/identity.c $A/loopback.c $A/apple.c $ROOT/userland/desktop/mediastorage/json.c"
 
 # The peer of a socket is asked with SO_PEERCRED on the host, which needs _GNU_SOURCE.
 # shellcheck disable=SC2086

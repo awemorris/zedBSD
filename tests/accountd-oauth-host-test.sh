@@ -154,14 +154,14 @@ COMMON="$A/https.c $A/provider.c $A/oauth.c $A/authorize.c $A/identity.c $A/loop
 
 # Build test-table-linked accountd, the main OAuth host test binary, and the save-order binary.
 # shellcheck disable=SC2086
-"$CC" $FLAGS $INCLUDES "$A/main.c" "$A/privsep.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/refresh.c" "$A/worker.c" \
+"$CC" $FLAGS $INCLUDES "$A/main.c" "$A/privsep.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/refresh.c" "$A/keep.c" "$A/worker.c" \
 	"$RUN/test-table.o" "$A/vault.c" $COMMON -o "$RUN/accountd-test" -lssl -lcrypto
 # shellcheck disable=SC2086
-"$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-oauth-host-test.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/refresh.c" \
+"$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-oauth-host-test.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/refresh.c" "$A/keep.c" \
 	"$A/privsep.c" "$A/worker.c" "$RUN/test-table.o" "$A/vault.c" $COMMON -o "$RUN/accountd-oauth-host-test" -lssl -lcrypto
 # shellcheck disable=SC2086
 "$CC" $FLAGS -DAC_ORDER_WRAP $INCLUDES "$ROOT/tests/accountd-oauth-host-test.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" \
-	"$A/refresh.c" "$A/privsep.c" "$A/worker.c" "$RUN/test-table.o" $COMMON -o "$RUN/accountd-order-host-test" -lssl -lcrypto
+	"$A/refresh.c" "$A/keep.c" "$A/privsep.c" "$A/worker.c" "$RUN/test-table.o" $COMMON -o "$RUN/accountd-order-host-test" -lssl -lcrypto
 
 failed=0
 scenario() {
