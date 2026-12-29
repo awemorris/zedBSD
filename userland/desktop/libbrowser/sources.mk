@@ -198,6 +198,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/surface-event.c \
 	$(LIBBROWSER_DIR)/bind/surface-group.c \
 	$(LIBBROWSER_DIR)/bind/surface-geometry.c \
+	$(LIBBROWSER_DIR)/bind/highlight.c \
 	$(LIBBROWSER_DIR)/bind/frame.c \
 	$(LIBBROWSER_DIR)/bind/frame-resource.c \
 	$(LIBBROWSER_DIR)/bind/csp.c \

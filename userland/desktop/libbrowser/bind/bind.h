@@ -2007,6 +2007,31 @@ void bind_composition_clear(struct bind_window *window);
 #define BIND_SELECT_KEPT	2
 
 int bind_selection_points(struct bind_window *window, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset, int *backward);
+
+/*
+ * The custom highlights of a window's document (highlight.c): each registered name with its priority, its type (0 highlight,
+ * 1 spelling-error, 2 grammar-error) and the count of its ranges, in the order the names were registered.  The name is NULL for
+ * one too long to be matched.  bind_highlights_count brings the copy up to date (0 when there is none); what bind_highlights_at
+ * and bind_highlights_range give is good until a script or the document changes.  The last two return 0 past the end.
+ */
+struct bind_highlight {
+	const struct vm_string *name;
+	int priority;
+	int type;
+	size_t ranges;
+};
+
+struct bind_highlight_range {
+	struct dom_node *start;
+	struct dom_node *end;
+	uint32_t start_offset;
+	uint32_t end_offset;
+};
+
+int bind_highlights_refresh(struct bind_window *window);
+int bind_highlights_count(struct bind_window *window);
+int bind_highlights_at(struct bind_window *window, int index, struct bind_highlight *out);
+int bind_highlights_range(struct bind_window *window, int index, size_t at, struct bind_highlight_range *out);
 int bind_selection_place(struct bind_window *window, struct dom_node *node, uint32_t offset);
 int bind_selection_focused(struct bind_window *window, struct dom_node *node);
 int bind_selection_text(struct bind_window *window, struct wb_units *text);

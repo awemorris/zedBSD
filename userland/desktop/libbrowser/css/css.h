@@ -136,6 +136,15 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_PLACEHOLDER 24
 /* The indicator of a date or time input, which opens its picker. */
 #define CSS_PSEUDO_ELEMENT_CALENDAR_PICKER 25
+/* The custom highlight of a name (::highlight()), which makes no box: a paint asks for its style. */
+#define CSS_PSEUDO_ELEMENT_HIGHLIGHT 26
+/* What a highlight's style was given by its rules (css_style.highlight_declared). */
+#define CSS_HIGHLIGHT_COLOR 0x01u
+#define CSS_HIGHLIGHT_BACKGROUND 0x02u
+#define CSS_HIGHLIGHT_DECORATION 0x04u
+#define CSS_HIGHLIGHT_SHADOW 0x08u
+#define CSS_HIGHLIGHT_STROKE 0x10u
+#define CSS_HIGHLIGHT_FILL 0x20u
 /* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
@@ -2413,6 +2422,8 @@ struct css_style {
 	const struct css_counter_list *counter_increment;
 	const struct css_counter_list *counter_set;
 	int pseudo_elements;
+	/* A highlight's style: what its rules and those of the highlights above it gave (CSS_HIGHLIGHT_*); the rest is the text's own. */
+	uint32_t highlight_declared;
 	/*
 	 * For an element: a sum that tells which rules for its pseudo-elements match it (it differs
 	 * when the set differs, and on a page with shadow trees when the order of their sheets in a
@@ -3472,6 +3483,12 @@ int css_engine_compute_copy(struct css_engine *engine, struct dom_element *eleme
 int css_engine_compute_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct css_style *element_style, struct css_style *style);
 /* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end, and no box takes a value of the element's through it. */
 void css_engine_forget_pseudo(struct css_engine *engine, const struct dom_element *element, int pseudo);
+/*
+ * Computes the style of an element's ::highlight() of a name from the rules for it.  It inherits from the same highlight of the
+ * element above (parent_highlight, NULL for none); custom properties are the element's.  Only the properties a highlight takes
+ * apply, and highlight_declared tells which the style was given.  0, ENOMEM or another error of the cascade.
+ */
+int css_engine_compute_highlight(struct css_engine *engine, struct dom_element *element, const struct vm_string *name, const struct css_style *element_style, const struct css_style *parent_highlight, struct css_style *style);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);

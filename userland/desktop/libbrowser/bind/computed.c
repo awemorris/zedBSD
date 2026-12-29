@@ -1217,8 +1217,28 @@ computed_pseudo_of(
 		return -1;
 	}
 
+	/* A custom highlight's, with one name in its parentheses. */
+	if (strcmp(word, "highlight") == 0) {
+		if (length < index + 3U || units[index] != '(' || units[length - 1U] != ')')
+			return -1;
+		index++;
+		while (index < length - 1U && units[index] == ' ')
+			index++;
+		start = index;
+		while (index < length - 1U && units[index] != ' ' && units[index] != '(' && units[index] != ':')
+			index++;
+		if (index == start)
+			return -1;
+		*name = vm_atom_from_units(realm->heap, units + start, index - start);
+		while (index < length - 1U && units[index] == ' ')
+			index++;
+		if (*name == NULL || index != length - 1U)
+			return -1;
+		return CSS_PSEUDO_ELEMENT_HIGHLIGHT;
+	}
+
 	/* The functional ones known but not told apart here, with something in their parentheses. */
-	if (strcmp(word, "highlight") == 0 || strcmp(word, "picker") == 0 || strcmp(word, "scroll-button") == 0) {
+	if (strcmp(word, "picker") == 0 || strcmp(word, "scroll-button") == 0) {
 		if (length < index + 3U || units[index] != '(' || units[length - 1U] != ')')
 			return -1;
 		return 0;
@@ -3203,6 +3223,7 @@ computed_write(
 		if (window->host.pseudo_box != NULL)
 			found = window->host.pseudo_box(window->host.context, &element->node, computed_pseudo, &box);
 	} else if (layout_bound && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LETTER && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LINE &&
+	    computed_pseudo != CSS_PSEUDO_ELEMENT_HIGHLIGHT &&
 	    computed_pseudo != CSS_PSEUDO_ELEMENT_MARKER && window->host.node_box != NULL) {
 		found = window->host.node_box(window->host.context, &element->node, &box);
 	}
