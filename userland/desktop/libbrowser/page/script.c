@@ -10693,6 +10693,9 @@ page_deferred_run(
 	m->busy++;
 
 	/* Each runs the file its src named when the parser reached it, even if the attribute was changed or removed since. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &kept_realm);
+	vm_pin_local(window->realm->heap, &kept_script);
 	own = window == page->window;
 	opens = window->stream_opens;
 	waits = 0;
@@ -10757,22 +10760,23 @@ page_deferred_run(
 		if (window->stream_opens != opens)
 			break;
 		if (error == 0 && !window->detached) {
-			mark = vm_pin_enter(window->realm->heap);
-			vm_pin_local(window->realm->heap, &kept_realm);
-			vm_pin_local(window->realm->heap, &kept_script);
+			kept_realm = VM_VALUE_UNDEFINED;
+			kept_script = VM_VALUE_UNDEFINED;
 			vm_keep(&kept_script, script);
 			if (window->realm->managed)
 				vm_keep(&kept_realm, window->realm);
 			cover = vm_cover_task_begin(window->realm->heap);
 			error = bind_fire_event_covered(cover, window, &script->node, failed ? "error" : "load", 0, &canceled);
 			vm_cover_task_end(window->realm->heap, cover);
-			vm_pin_leave(window->realm->heap, mark);
+			kept_realm = VM_VALUE_UNDEFINED;
+			kept_script = VM_VALUE_UNDEFINED;
 		}
 
 		/* A frame's script that fails is only that script's failure. */
 		if (!own && error != ENOMEM)
 			error = 0;
 	}
+	vm_pin_leave(window->realm->heap, mark);
 
 	/* The modules the parser queued after the last of them. */
 	if (error == 0 && !waits && !window->detached && window->stream_opens == opens) {

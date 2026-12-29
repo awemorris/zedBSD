@@ -6145,6 +6145,8 @@ page_images_checkpoint(
 	page_pdf_process(page);
 
 	/* Each watched element whose image is done, taken off the list before its listeners run. */
+	mark = vm_pin_enter(page->heap);
+	vm_pin_local(page->heap, &kept_realm);
 	index = 0;
 	framed = 0;
 	while (index < page->image_watches.count) {
@@ -6164,7 +6166,7 @@ page_images_checkpoint(
 		root = &element->node.cell;
 		error = vm_heap_add_root(page->heap, &root);
 		if (error != 0)
-			return error;
+			return vm_pin_return(page->heap, mark, error);
 		images_unwatch(page, watch);
 		error = 0;
 		window = element->node.document->view;
@@ -6172,19 +6174,19 @@ page_images_checkpoint(
 			framed = 1;
 		if (window != NULL && !window->detached &&
 		    (!images_is_object(element) || (dom_is_connected(&element->node) && object_epoch == element->child_epoch))) {
-			mark = vm_pin_enter(page->heap);
-			vm_pin_local(page->heap, &kept_realm);
+			kept_realm = VM_VALUE_UNDEFINED;
 			if (window->realm->managed)
 				vm_keep(&kept_realm, window->realm);
 			cover = vm_cover_task_begin(page->heap);
 			error = bind_fire_event_covered(cover, window, &element->node, type, 0U, &canceled);
 			vm_cover_task_end(page->heap, cover);
-			vm_pin_leave(page->heap, mark);
+			kept_realm = VM_VALUE_UNDEFINED;
 		}
 		vm_heap_remove_root(page->heap, &root);
 		if (error == ENOMEM)
-			return error;
+			return vm_pin_return(page->heap, mark, error);
 	}
+	vm_pin_leave(page->heap, mark);
 
 	/* A frame's document that waited for its images completes now (its load, then its element's). */
 	if (framed) {
