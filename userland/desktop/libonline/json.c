@@ -11,7 +11,10 @@
  * Builds on userland/desktop/mediastorage/json.[ch] via fmemopen and
  * open_memstream.  Before parsing, a non-recursive single pass verifies that
  * the input is valid UTF-8 with no NUL bytes, stays within the depth and
- * value-count limits, and has no trailing tokens.
+ * value-count limits, and has no trailing tokens, replacing escaped lone
+ * surrogates and \u0000 with \ufffd in a private copy when needed.  Writing
+ * runs the same pre-check on the serialized output so 0 guarantees parseable
+ * JSON.
  */
 
 #include "userland/desktop/libonline/json.h"
@@ -33,10 +36,13 @@ enum json_scan_expect {
 };
 
 static int json_is_space(unsigned char byte);
-static int json_is_hex(unsigned char byte);
-static int json_scan_string(const unsigned char *data, size_t length, size_t *pos_ptr);
+static int json_hex_value(unsigned char byte);
+static int json_parse_u16_hex(const unsigned char *bytes, uint32_t *code_out);
+static int json_utf8_step(const unsigned char *data, size_t length, size_t *step_out);
+static int json_is_valid_utf8(const char *text);
+static int json_scan_string(const unsigned char *data, size_t length, size_t *pos_ptr, unsigned char *rewrite, int *needs_rewrite);
 static int json_scan_number(const unsigned char *data, size_t length, size_t *pos_ptr);
-static int json_prescan(const unsigned char *data, size_t length);
+static int json_prescan(const unsigned char *data, size_t length, unsigned char *rewrite, int *needs_rewrite);
 static int json_parse_int64(const char *text, int64_t *number);
 static int json_parse_digits(const char *text, size_t count, int *out);
 static int json_days_in_month(int year, int month);
@@ -46,7 +52,9 @@ static int json_days_in_month(int year, int month);
  *
  * Skips one leading UTF-8 BOM, validates UTF-8, NUL absence, nesting depth
  * (at most 32), total value count (at most 200,000) and trailing bytes in a
- * single pass before calling mj_read through fmemopen.
+ * single pass before calling mj_read through fmemopen.  Escaped lone UTF-16
+ * surrogates and \u0000 in keys or string values are replaced with \ufffd in a
+ * private copy so the caller's bytes are never modified.
  */
 int
 ol_json_parse(
@@ -55,7 +63,10 @@ ol_json_parse(
 	struct mj_value **value)
 {
 	const unsigned char *data;
+	unsigned char *copy;
+	const void *parse_buf;
 	FILE *stream;
+	int needs_rewrite;
 	int error;
 
 	/* Validates arguments and clears output before reading. */
@@ -77,14 +88,33 @@ ol_json_parse(
 		return EINVAL;
 
 	/* Validates UTF-8, NUL absence, depth, value count and syntax in one pass. */
-	error = json_prescan(data, length);
+	needs_rewrite = 0;
+	error = json_prescan(data, length, NULL, &needs_rewrite);
 	if (error != 0)
 		return error;
 
+	/* Allocates a private copy only when lone surrogates or \u0000 need replacement. */
+	copy = NULL;
+	parse_buf = data;
+	if (needs_rewrite != 0) {
+		copy = malloc(length);
+		if (copy == NULL)
+			return ENOMEM;
+		memcpy(copy, data, length);
+		error = json_prescan(copy, length, copy, NULL);
+		if (error != 0) {
+			free(copy);
+			return error;
+		}
+		parse_buf = copy;
+	}
+
 	/* Opens a read-only memory stream over the validated buffer. */
-	stream = fmemopen((void *)data, length, "rb");
+	stream = fmemopen((void *)parse_buf, length, "rb");
 	if (stream == NULL) {
-		if (errno == ENOMEM)
+		error = errno;
+		free(copy);
+		if (error == ENOMEM)
 			return ENOMEM;
 		return EINVAL;
 	}
@@ -92,6 +122,7 @@ ol_json_parse(
 	/* Parses the document into an owned mj_value tree. */
 	error = mj_read(stream, value);
 	(void)fclose(stream);
+	free(copy);
 	if (error == EFBIG)
 		return EMSGSIZE;
 	if (error != 0)
@@ -103,6 +134,9 @@ ol_json_parse(
 
 /*
  * Serializes an mj_value tree into a freshly allocated NUL-terminated buffer.
+ *
+ * Runs the same bounded pre-check as ol_json_parse on the serialized text, so
+ * returning 0 guarantees the output can be parsed back cleanly.
  */
 int
 ol_json_write(
@@ -116,6 +150,7 @@ ol_json_write(
 	int write_error;
 	int close_result;
 	int close_error;
+	int check_error;
 
 	/* Validates arguments and clears outputs before allocating. */
 	if (text != NULL)
@@ -156,6 +191,21 @@ ol_json_write(
 	}
 	if (buf == NULL)
 		return ENOMEM;
+
+	/* Verifies the serialized text passes ol_json_parse's size and pre-scan rules. */
+	if (len == 0U) {
+		free(buf);
+		return EINVAL;
+	}
+	if (len > OL_JSON_BYTES_MAX) {
+		free(buf);
+		return EMSGSIZE;
+	}
+	check_error = json_prescan((const unsigned char *)buf, len, NULL, NULL);
+	if (check_error != 0) {
+		free(buf);
+		return check_error;
+	}
 
 	/* Publishes the owned serialized buffer and its byte length. */
 	*text = buf;
@@ -484,6 +534,8 @@ ol_json_time(
 
 /*
  * Sets a string field on a JSON object, replacing any previous value for key.
+ *
+ * Refuses invalid UTF-8 in key or text with EINVAL without modifying object.
  */
 int
 ol_json_set_text(
@@ -491,10 +543,19 @@ ol_json_set_text(
 	const char *key,
 	const char *text)
 {
+	int valid;
 	int error;
 
 	/* Validates arguments and requires an object container. */
 	if (object == NULL || object->type != MJ_OBJECT || key == NULL || text == NULL)
+		return EINVAL;
+
+	/* Rejects non-UTF-8 keys or values before mutating object. */
+	valid = json_is_valid_utf8(key);
+	if (valid == 0)
+		return EINVAL;
+	valid = json_is_valid_utf8(text);
+	if (valid == 0)
 		return EINVAL;
 
 	/* Delegates string storage to mj_set. */
@@ -573,37 +634,154 @@ json_is_space(
 	return 0;
 }
 
-/* Tells whether byte is an ASCII hexadecimal digit. */
+/* Decodes one ASCII hexadecimal digit to 0..15, or returns -1 if invalid. */
 static int
-json_is_hex(
+json_hex_value(
 	unsigned char byte)
 {
 	/* Accepts decimal digits and upper- or lower-case A through F. */
 	if (byte >= '0' && byte <= '9')
-		return 1;
+		return (int)(byte - '0');
 	if (byte >= 'a' && byte <= 'f')
-		return 1;
+		return (int)(byte - 'a') + 10;
 	if (byte >= 'A' && byte <= 'F')
-		return 1;
+		return (int)(byte - 'A') + 10;
 
 	/* Not a hex digit. */
-	return 0;
+	return -1;
 }
 
-/* Scans one JSON string literal, verifying UTF-8 validity, NUL absence and escapes. */
+/* Parses four ASCII hex digits into a 16-bit code unit, returning 1 on success. */
 static int
-json_scan_string(
+json_parse_u16_hex(
+	const unsigned char *bytes,
+	uint32_t *code_out)
+{
+	uint32_t code;
+	size_t k;
+	int digit;
+
+	/* Accumulates four hex nibbles. */
+	code = 0U;
+	for (k = 0U; k < 4U; k++) {
+		digit = json_hex_value(bytes[k]);
+		if (digit < 0)
+			return 0;
+		code = (code << 4U) | (uint32_t)digit;
+	}
+	*code_out = code;
+
+	/* Succeeded: *code_out holds the 16-bit value. */
+	return 1;
+}
+
+/* Validates one UTF-8 scalar sequence at data[0], writing its byte length to *step_out. */
+static int
+json_utf8_step(
 	const unsigned char *data,
 	size_t length,
-	size_t *pos_ptr)
+	size_t *step_out)
 {
-	size_t pos;
 	size_t need;
 	size_t k;
 	uint32_t code;
 	uint32_t smallest;
 	unsigned char byte;
-	int is_hex;
+
+	/* Accepts single-byte ASCII directly. */
+	if (length == 0U)
+		return 0;
+	byte = data[0];
+	if (byte < 0x80U) {
+		*step_out = 1U;
+		return 1;
+	}
+
+	/* Determines expected continuation length and minimum scalar from the lead byte. */
+	if (byte >= 0xc2U && byte <= 0xdfU) {
+		need = 1U;
+		code = (uint32_t)(byte & 0x1fU);
+		smallest = 0x80U;
+	} else if (byte >= 0xe0U && byte <= 0xefU) {
+		need = 2U;
+		code = (uint32_t)(byte & 0x0fU);
+		smallest = 0x800U;
+	} else if (byte >= 0xf0U && byte <= 0xf4U) {
+		need = 3U;
+		code = (uint32_t)(byte & 0x07U);
+		smallest = 0x10000U;
+	} else {
+		return 0;
+	}
+
+	/* Requires all continuation bytes to be present and well-formed. */
+	if (need > length - 1U)
+		return 0;
+	for (k = 1U; k <= need; k++) {
+		byte = data[k];
+		if ((byte & 0xc0U) != 0x80U)
+			return 0;
+		code = (code << 6U) | (uint32_t)(byte & 0x3fU);
+	}
+
+	/* Rejects overlong forms, UTF-16 surrogates and values past U+10FFFF. */
+	if (code < smallest || code > 0x10ffffU)
+		return 0;
+	if (code >= 0xd800U && code <= 0xdfffU)
+		return 0;
+
+	*step_out = need + 1U;
+
+	/* Succeeded: data[0..*step_out-1] is one valid UTF-8 scalar. */
+	return 1;
+}
+
+/* Tells whether a NUL-terminated C string consists solely of valid UTF-8 scalars. */
+static int
+json_is_valid_utf8(
+	const char *text)
+{
+	const unsigned char *bytes;
+	size_t length;
+	size_t pos;
+	size_t step;
+	int ok;
+
+	/* Walks every UTF-8 sequence in text using the shared validator. */
+	bytes = (const unsigned char *)text;
+	length = strlen(text);
+	pos = 0U;
+	while (pos < length) {
+		ok = json_utf8_step(bytes + pos, length - pos, &step);
+		if (ok == 0)
+			return 0;
+		pos += step;
+	}
+
+	/* Succeeded: every byte sequence is valid UTF-8. */
+	return 1;
+}
+
+/*
+ * Scans one JSON string literal, verifying UTF-8 validity, NUL absence and
+ * escapes, and noting or replacing escaped lone surrogates and \u0000.
+ */
+static int
+json_scan_string(
+	const unsigned char *data,
+	size_t length,
+	size_t *pos_ptr,
+	unsigned char *rewrite,
+	int *needs_rewrite)
+{
+	size_t pos;
+	size_t esc_pos;
+	size_t step;
+	uint32_t code1;
+	uint32_t code2;
+	unsigned char byte;
+	int paired;
+	int ok;
 
 	/* Requires an opening double quote. */
 	pos = *pos_ptr;
@@ -623,8 +801,9 @@ json_scan_string(
 		if (byte < 0x20U)
 			return EINVAL;
 
-		/* Validates backslash escape sequences. */
+		/* Validates backslash escape sequences and handles \u escapes. */
 		if (byte == '\\') {
+			esc_pos = pos;
 			pos++;
 			if (pos >= length)
 				return EINVAL;
@@ -639,12 +818,49 @@ json_scan_string(
 				pos++;
 				if (length - pos < 4U)
 					return EINVAL;
-				for (k = 0U; k < 4U; k++) {
-					is_hex = json_is_hex(data[pos + k]);
-					if (is_hex == 0)
-						return EINVAL;
-				}
+				ok = json_parse_u16_hex(data + pos, &code1);
+				if (ok == 0)
+					return EINVAL;
 				pos += 4U;
+
+				/* Replaces \u0000 with \ufffd so strings never embed NUL. */
+				if (code1 == 0U) {
+					if (needs_rewrite != NULL)
+						*needs_rewrite = 1;
+					if (rewrite != NULL)
+						memcpy(rewrite + esc_pos, "\\ufffd", 6U);
+					continue;
+				}
+
+				/* Keeps valid surrogate pairs; replaces unpaired high surrogates. */
+				if (code1 >= 0xd800U && code1 <= 0xdbffU) {
+					paired = 0;
+					if (length - pos >= 6U &&
+					    data[pos] == '\\' &&
+					    data[pos + 1U] == 'u') {
+						ok = json_parse_u16_hex(data + pos + 2U, &code2);
+						if (ok != 0 && code2 >= 0xdc00U && code2 <= 0xdfffU)
+							paired = 1;
+					}
+					if (paired != 0) {
+						pos += 6U;
+					} else {
+						if (needs_rewrite != NULL)
+							*needs_rewrite = 1;
+						if (rewrite != NULL)
+							memcpy(rewrite + esc_pos, "\\ufffd", 6U);
+					}
+					continue;
+				}
+
+				/* Replaces any lone low surrogate with \ufffd. */
+				if (code1 >= 0xdc00U && code1 <= 0xdfffU) {
+					if (needs_rewrite != NULL)
+						*needs_rewrite = 1;
+					if (rewrite != NULL)
+						memcpy(rewrite + esc_pos, "\\ufffd", 6U);
+					continue;
+				}
 				continue;
 			}
 			return EINVAL;
@@ -656,38 +872,11 @@ json_scan_string(
 			continue;
 		}
 
-		/* Decodes and validates multi-byte UTF-8 sequences. */
-		if (byte >= 0xc2U && byte <= 0xdfU) {
-			need = 1U;
-			code = (uint32_t)(byte & 0x1fU);
-			smallest = 0x80U;
-		} else if (byte >= 0xe0U && byte <= 0xefU) {
-			need = 2U;
-			code = (uint32_t)(byte & 0x0fU);
-			smallest = 0x800U;
-		} else if (byte >= 0xf0U && byte <= 0xf4U) {
-			need = 3U;
-			code = (uint32_t)(byte & 0x07U);
-			smallest = 0x10000U;
-		} else {
+		/* Validates multi-byte UTF-8 sequences via the shared helper. */
+		ok = json_utf8_step(data + pos, length - pos, &step);
+		if (ok == 0)
 			return EINVAL;
-		}
-		if (need > length - pos - 1U)
-			return EINVAL;
-		for (k = 1U; k <= need; k++) {
-			byte = data[pos + k];
-			if ((byte & 0xc0U) != 0x80U)
-				return EINVAL;
-			code = (code << 6U) | (uint32_t)(byte & 0x3fU);
-		}
-
-		/* Rejects overlong sequences, UTF-16 surrogates and values past U+10FFFF. */
-		if (code < smallest || code > 0x10ffffU)
-			return EINVAL;
-		if (code >= 0xd800U && code <= 0xdfffU)
-			return EINVAL;
-
-		pos += need + 1U;
+		pos += step;
 	}
 
 	/* Reached end of buffer before the closing quote. */
@@ -755,7 +944,9 @@ json_scan_number(
 static int
 json_prescan(
 	const unsigned char *data,
-	size_t length)
+	size_t length,
+	unsigned char *rewrite,
+	int *needs_rewrite)
 {
 	unsigned char stack[OL_JSON_DEPTH_MAX];
 	enum json_scan_expect expect;
@@ -768,6 +959,8 @@ json_prescan(
 	int error;
 
 	/* Walks the entire input buffer once without recursion. */
+	if (needs_rewrite != NULL)
+		*needs_rewrite = 0;
 	pos = 0U;
 	depth = 0U;
 	values = 0U;
@@ -795,7 +988,7 @@ json_prescan(
 			}
 			if (byte != '"')
 				return EINVAL;
-			error = json_scan_string(data, length, &pos);
+			error = json_scan_string(data, length, &pos, rewrite, needs_rewrite);
 			if (error != 0)
 				return error;
 			expect = JSON_EXPECT_OBJ_COLON;
@@ -804,7 +997,7 @@ json_prescan(
 		if (expect == JSON_EXPECT_OBJ_KEY) {
 			if (byte != '"')
 				return EINVAL;
-			error = json_scan_string(data, length, &pos);
+			error = json_scan_string(data, length, &pos, rewrite, needs_rewrite);
 			if (error != 0)
 				return error;
 			expect = JSON_EXPECT_OBJ_COLON;
@@ -873,7 +1066,7 @@ json_prescan(
 			pos++;
 			expect = JSON_EXPECT_ARR_FIRST;
 		} else if (byte == '"') {
-			error = json_scan_string(data, length, &pos);
+			error = json_scan_string(data, length, &pos, rewrite, needs_rewrite);
 			if (error != 0)
 				return error;
 			expect = JSON_EXPECT_AFTER_VALUE;
