@@ -63,6 +63,14 @@ static void timer_replace(struct bind_window *window, size_t index);
 static double timer_effective_due(const struct bind_window *window, const struct bind_timer *timer);
 static void timer_first(const struct bind_window *window, size_t index, double until, uint64_t limit, size_t *first);
 static void timer_remove(struct bind_window *window, size_t index);
+/* The two places a timer takes a string of code, so a document may ask them for TrustedScript. */
+static const struct bind_trusted_sink timer_timeout_script = {
+	BIND_TRUSTED_SCRIPT, "Failed to execute 'setTimeout' on 'Window'", "Window setTimeout", 0
+};
+static const struct bind_trusted_sink timer_interval_script = {
+	BIND_TRUSTED_SCRIPT, "Failed to execute 'setInterval' on 'Window'", "Window setInterval", 0
+};
+
 static int timer_string_allowed(struct bind_window *window, vm_value code, int *allowed);
 static int timer_add(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned flags, vm_value *result);
 static int timer_queue(struct vm_realm *realm, vm_value callback, vm_value arguments, double delay, unsigned flags, uint32_t *id);
@@ -861,6 +869,10 @@ bind_set_timeout(
 
 	UNUSED_PARAMETER(this_value);
 
+	/* The handler is required. */
+	if (count < 1U)
+		return vm_throw_type_error(realm, "Failed to execute 'setTimeout' on 'Window': 1 argument required, but only 0 present.");
+
 	/* A timer that runs once. */
 	status = timer_add(realm, args, count, 0U, result);
 	if (status != 0)
@@ -885,6 +897,10 @@ bind_set_interval(
 	int status;
 
 	UNUSED_PARAMETER(this_value);
+
+	/* The handler is required. */
+	if (count < 1U)
+		return vm_throw_type_error(realm, "Failed to execute 'setInterval' on 'Window': 1 argument required, but only 0 present.");
 
 	/* A timer that repeats. */
 	status = timer_add(realm, args, count, BIND_TIMER_REPEAT, result);
@@ -1358,6 +1374,7 @@ timer_add(
 	unsigned flags,
 	vm_value *result)
 {
+	const struct bind_trusted_sink *sink;
 	struct bind_window *window;
 	vm_value callback;
 	vm_value arguments;
@@ -1381,6 +1398,19 @@ timer_add(
 	callback = js_argument(args, count, 0);
 	callable = vm_value_is_callable(callback);
 	if (!callable) {
+		/* A document that requires TrustedScript judges the string first; its default policy may run script. */
+		sink = &timer_timeout_script;
+		if ((flags & BIND_TIMER_REPEAT) != 0U)
+			sink = &timer_interval_script;
+		status = bind_trusted_apply(realm, window->document, sink, &callback);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+		window = bind_window_of(realm);
+		if (window == NULL) {
+			*result = vm_value_number(0.0);
+			return vm_pin_return(realm->heap, mark, 0);
+		}
+
 		/* A TrustedScript gives its code as it is; anything else is converted. */
 		code_value = VM_VALUE_UNDEFINED;
 		is_code = bind_trusted_code(realm, callback, &code_value);

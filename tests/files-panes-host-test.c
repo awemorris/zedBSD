@@ -630,6 +630,7 @@ void fm_picture_cancel(unsigned w) { UNUSED_PARAMETER(w); }
 int fm_picture_busy(void) { return 0; }
 void fm_image_fit(int w, int h, int bw, int bh, int *fw, int *fh) { UNUSED_PARAMETER(w); UNUSED_PARAMETER(h); *fw = bw; *fh = bh; }
 void fm_peek_read(struct fm_peek *pk, const struct fm_entry *e) { memset(pk, 0, sizeof(*pk)); pk->mime = e->mime; }
+void fm_peek_read_entry(struct fm_peek *pk, const struct fm_entry *e, int sniff) { UNUSED_PARAMETER(sniff); memset(pk, 0, sizeof(*pk)); pk->mime = e->mime; }
 void fm_peek_picture(struct fm_peek *pk, int s) { UNUSED_PARAMETER(pk); UNUSED_PARAMETER(s); }
 int fm_peek_tick(struct fm_peek *pk) { UNUSED_PARAMETER(pk); return 0; }
 void fm_peek_release(struct fm_peek *pk) { UNUSED_PARAMETER(pk); }
@@ -637,6 +638,7 @@ int fm_apps_for(const char *p, const struct fm_mime *m, mode_t md, struct fm_ope
 int fm_apps_is_quicklook(const struct fm_opener *o) { UNUSED_PARAMETER(o); return 0; }
 int fm_apps_launch(const struct fm_opener *o, const char *p) { UNUSED_PARAMETER(o); UNUSED_PARAMETER(p); return 0; }
 int fm_info_gather(struct fm_info *in, const char *p) { memset(in, 0, sizeof(*in)); in->checksum_descriptor = -1; in->mime = fm_mime_guess(p, S_IFREG); snprintf(in->path, sizeof(in->path), "%s", p); return 0; }
+int fm_info_gather_path(struct fm_info *in, const char *p, int sniff) { UNUSED_PARAMETER(sniff); return fm_info_gather(in, p); }
 int fm_info_checksum_start(struct fm_info *in) { UNUSED_PARAMETER(in); return 0; }
 int fm_info_checksum_step(struct fm_info *in, uint64_t b) { UNUSED_PARAMETER(in); UNUSED_PARAMETER(b); return 0; }
 void fm_info_release(struct fm_info *in) { UNUSED_PARAMETER(in); }

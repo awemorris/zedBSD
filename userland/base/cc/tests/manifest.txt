@@ -441,6 +441,7 @@ tests/run-diff.sh
 tests/run-divide.sh
 tests/run-host.sh
 tests/run-omp.sh
+tests/run-ppc64.sh
 tests/run-prog.sh
 tests/run-rvc.sh
 tests/run-sched.sh

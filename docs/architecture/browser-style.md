@@ -123,7 +123,7 @@ tree that goes or comes has one of these, the engine is made again:
 
 | What | Why |
 | --- | --- |
-| `@keyframes` | The name is looked up in the whole engine; the last one wins. |
+| `@keyframes` | The name is looked up in the sheets of one tree, for styles anywhere in it; the last one whose media hold wins. |
 | `@font-face` | The fonts read every sheet of the engine. |
 | `@property` | The registration is for the whole engine. |
 | `@layer` in the sheet itself | Its layers have places in the engine's list. |

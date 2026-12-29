@@ -175,6 +175,9 @@ fm_app_init(
 	if (home == NULL || home[0] == '\0' || fm_path_copy(app->home, sizeof(app->home), home) != 0)
 		(void)fm_path_copy(app->home, sizeof(app->home), "/");
 
+	/* The cloud sync daemon watcher (non-blocking if absent). */
+	(void)fm_cloud_begin(app);
+
 	/* The sidebar. */
 	fm_places_init(&app->places, app->home);
 
@@ -217,6 +220,7 @@ fm_app_release(
 	int index;
 
 	/* The operations, stopped and let go, the widgets' input, the hero's pictures, the thumbnails and what the preview read. */
+	fm_cloud_end(app);
 	fm_actions_release(app);
 	fm_widgets_release(app);
 	if (app->hero_pending != 0)
@@ -324,6 +328,7 @@ fm_ui_tick(
 	app->wall = time(NULL);
 
 	/* The tasks and the search move on. */
+	fm_cloud_tick(app);
 	(void)fm_actions_tick(app);
 	fm_search_tick(app);
 
@@ -836,6 +841,7 @@ fm_ui_due(
 	struct fm_tab *tab;
 	uint64_t earliest;
 	uint64_t check;
+	int cloud_wait;
 
 	/* Nothing timed yet. */
 	earliest = UINT64_MAX;
@@ -843,6 +849,14 @@ fm_ui_due(
 	/* The message shown, until it runs out. */
 	if (app->message[0] != '\0')
 		earliest = app->message_until;
+
+	/* Cloud marks retry and FRONT keepalive timers. */
+	cloud_wait = fm_cloud_due(app, now);
+	if (cloud_wait >= 0) {
+		check = now + (uint64_t)cloud_wait;
+		if (check < earliest)
+			earliest = check;
+	}
 
 	/* The folder shown, checked two seconds after the last check. */
 	tab = fm_ui_tab(app);
@@ -1286,6 +1300,9 @@ ui_draw_sidebar(
 	const struct fm_place *place;
 	struct kl_rect row;
 	struct kl_rect remove;
+	enum kl_icon place_icon;
+	kl_color cloud_ink;
+	const char *place_label;
 	unsigned section;
 	unsigned flags;
 	int current;
@@ -1346,7 +1363,19 @@ ui_draw_sidebar(
 			flags = KL_PLACE_QUIET;
 		if (place->missing != 0)
 			flags = KL_PLACE_FAINT;
-		(void)kl_sidebar_place(app->ui, &style, UI_WIDGET_PLACE, (uint32_t)index, &row, (enum kl_icon)place->icon, kl_tr(place->label), current, flags);
+		place_icon = (enum kl_icon)place->icon;
+		place_label = kl_tr(place->label);
+		if (place->cloud != 0) {
+			place_icon = (enum kl_icon)1000;
+			place_label = place->label;
+		}
+		(void)kl_sidebar_place(app->ui, &style, UI_WIDGET_PLACE, (uint32_t)index, &row, place_icon, place_label, current, flags);
+		if (place->cloud != 0) {
+			cloud_ink = style.theme->text;
+			if (current != 0)
+				cloud_ink = style.theme->accent_text;
+			fm_cloud_draw_icon(canvas, (float)row.x + 8.0f, (float)row.y + ((float)row.height - 18.0f) * 0.5f, 18.0f, cloud_ink);
+		}
 		fm_ui_hit(app, &row, FM_HIT_PLACE, index);
 
 		/* A favorite folder under the pointer offers a small button that takes it off the sidebar. */
@@ -1683,6 +1712,7 @@ ui_listing_digest(
 		if (entry->name != NULL)
 			digest = ui_digest_bytes(digest, entry->name, strlen(entry->name) + 1U);
 		digest = ui_digest_bytes(digest, &entry->size, sizeof(entry->size));
+		digest = ui_digest_bytes(digest, &entry->blocks, sizeof(entry->blocks));
 		digest = ui_digest_bytes(digest, &entry->mode, sizeof(entry->mode));
 		digest = ui_digest_bytes(digest, &entry->modified, sizeof(entry->modified));
 		digest = ui_digest_bytes(digest, &entry->changed, sizeof(entry->changed));

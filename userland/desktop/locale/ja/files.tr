@@ -1,7 +1,7 @@
 # Files' texts in Japanese (domain files, WS158 p004). mk/tools/tr.py update keeps the translations.
 # userland/desktop/locale/files.keys:3
 msg	Today	今日
-# userland/desktop/locale/files.keys:4, userland/desktop/files/ui.c:710
+# userland/desktop/locale/files.keys:4, userland/desktop/files/ui.c:975
 msg	Home	ホーム
 # userland/desktop/locale/files.keys:5
 msg	Desktop	デスクトップ
@@ -19,7 +19,7 @@ msg	Movies	ムービー
 msg	Recents	最近使った項目
 # userland/desktop/locale/files.keys:12
 msg	Trash	ゴミ箱
-# userland/desktop/locale/files.keys:13, userland/desktop/files/ui.c:714
+# userland/desktop/locale/files.keys:13, userland/desktop/files/ui.c:979
 msg	Computer	コンピューター
 # userland/desktop/locale/files.keys:15
 msg	Favorites	よく使う項目
@@ -27,62 +27,111 @@ msg	Favorites	よく使う項目
 msg	Locations	場所
 # userland/desktop/locale/files.keys:17
 msg	Devices	デバイス
-# userland/desktop/files/dir.c:355
+# userland/desktop/locale/files.keys:19
+msg	Not on this computer yet	まだ手元にありません
+# userland/desktop/locale/files.keys:20
+msg	Syncing	同期中
+# userland/desktop/locale/files.keys:21
+msg	Could not be synced	同期できません
+# userland/desktop/locale/files.keys:22, userland/desktop/files/ui-preview.c:445
+msg	This file is not on this computer yet. Opening it will download it from the cloud.	このファイルはまだ手元にありません。開くとクラウドから取ります。
+# userland/desktop/locale/files.keys:23, userland/desktop/files/ui-context.c:338, userland/desktop/files/ui-preview.c:446
+msg	Download Now	今すぐダウンロード
+# userland/desktop/locale/files.keys:24, userland/desktop/files/cloud.c:570, userland/desktop/files/cloud.c:596
+msg	Could not download this file.	このファイルをダウンロードできませんでした。
+# userland/desktop/locale/files.keys:25
+msg	Cloud documents cannot be moved. Open them from the cloud website.	クラウドの文書は移せません。クラウドの画面で開いてください
+# userland/desktop/files/cloud.c:348, userland/desktop/files/cloud.c:628, userland/desktop/files/cloud.c:653
+msg	You are offline.	オフラインです
+# userland/desktop/files/cloud.c:1403, userland/desktop/files/cloud.c:1450
+msg	Not enough free space on this computer.	このコンピューターの空きが足りません
+# userland/desktop/files/cloud.c:1438
+msg	Could not free up space.	容量を空けられませんでした
+# userland/desktop/files/cloud.c:1446
+msg	This file is in use and cannot be freed.	使っているファイルなので、空けられません
+# userland/desktop/files/cloud.c:1498, userland/desktop/files/cloud.c:1562
+msg	Please delete this item from the cloud website.	この項目は、クラウドの画面で消してください
+# userland/desktop/files/cloud.c:1548
+msg	Moved to {1} Trash	{1} のごみ箱に入れました
+# userland/desktop/files/cloud.c:1550
+msg	Moved to the Trash	ごみ箱に入れました
+# userland/desktop/files/dir.c:357
 plural	{1} item	{1} items	{1} 項目
-# userland/desktop/files/titlebar.c:400
+# userland/desktop/files/dnd.c:171
+msg	Image	
+# userland/desktop/files/dnd.c:174
+msg	Text Clipping	
+# userland/desktop/files/titlebar.c:313
 msg	Go to folder	フォルダへ移動
-# userland/desktop/files/titlebar.c:404
+# userland/desktop/files/titlebar.c:317
 msg	Search	検索
-# userland/desktop/files/ui-grid.c:103
+# userland/desktop/files/ui-context.c:340
+msg	Free Up Space on This Computer	このコンピューターの容量を空ける
+# userland/desktop/files/ui-context.c:342
+msg	Sync Details...	同期の詳細…
+# userland/desktop/files/ui-grid.c:102
 msg	This folder can't be opened.	このフォルダは開けません。
-# userland/desktop/files/ui-grid.c:110
+# userland/desktop/files/ui-grid.c:111
+msg	Recent items are not kept	
+# userland/desktop/files/ui-grid.c:111
+msg	Turn on Keep recent items in Settings > Storage.	
+# userland/desktop/files/ui-grid.c:117
 msg	Nothing here	何もありません
-# userland/desktop/files/ui-home.c:214
-msg	Good morning	おはようございます
-# userland/desktop/files/ui-home.c:215
-msg	Good morning, {1}	{1} さん、おはようございます
-# userland/desktop/files/ui-home.c:217
-msg	Good afternoon	こんにちは
-# userland/desktop/files/ui-home.c:218
-msg	Good afternoon, {1}	{1} さん、こんにちは
+# userland/desktop/files/ui-grid.c:423, userland/desktop/files/ui-list.c:589, userland/desktop/files/ui-preview.c:699
+msg	Open in cloud	クラウドで開く
 # userland/desktop/files/ui-home.c:220
-msg	Good evening	こんばんは
+msg	Good morning	おはようございます
 # userland/desktop/files/ui-home.c:221
+msg	Good morning, {1}	{1} さん、おはようございます
+# userland/desktop/files/ui-home.c:223
+msg	Good afternoon	こんにちは
+# userland/desktop/files/ui-home.c:224
+msg	Good afternoon, {1}	{1} さん、こんにちは
+# userland/desktop/files/ui-home.c:226
+msg	Good evening	こんばんは
+# userland/desktop/files/ui-home.c:227
 msg	Good evening, {1}	{1} さん、こんばんは
-# userland/desktop/files/ui-home.c:233
+# userland/desktop/files/ui-home.c:263
 plural	{1} file opened today	{1} files opened today	今日開いたファイル {1} 件
-# userland/desktop/files/ui-home.c:235
+# userland/desktop/files/ui-home.c:271
 msg	{1} free	空き {1}
-# userland/desktop/files/ui-home.c:325
+# userland/desktop/files/ui-home.c:361
 msg	Folders	フォルダ
-# userland/desktop/files/ui-home.c:329
+# userland/desktop/files/ui-home.c:365
 msg	Recent Files	最近使ったファイル
-# userland/desktop/files/ui-home.c:334
+# userland/desktop/files/ui-home.c:370
 msg	Recent Folders	最近使ったフォルダ
-# userland/desktop/files/ui-home.c:645
+# userland/desktop/files/ui-home.c:736
 msg	Show all →	すべて表示 →
-# userland/desktop/files/ui-home.c:798
+# userland/desktop/files/ui-home.c:889
 msg	Files you open appear here.	開いたファイルがここに表示されます。
-# userland/desktop/files/ui-list.c:631
+# userland/desktop/files/ui-list.c:622
 msg	Name	名前
-# userland/desktop/files/ui-list.c:633
+# userland/desktop/files/ui-list.c:624
 msg	Kind	種類
-# userland/desktop/files/ui-list.c:635
+# userland/desktop/files/ui-list.c:626
 msg	Size	サイズ
-# userland/desktop/files/ui-list.c:637
+# userland/desktop/files/ui-list.c:628
 msg	Date Modified	変更日
-# userland/desktop/files/ui-list.c:639
+# userland/desktop/files/ui-list.c:630
 msg	Date Changed	属性変更日
-# userland/desktop/files/ui-list.c:641
+# userland/desktop/files/ui-list.c:632
 msg	Owner	所有者
-# userland/desktop/files/ui-list.c:643
+# userland/desktop/files/ui-list.c:634
 msg	Location	場所
-# userland/desktop/files/ui-list.c:645
+# userland/desktop/files/ui-list.c:636
 msg	Date Deleted	削除日
-
+# userland/desktop/files/ui-overlay.c:290
 msg	"{1}" can't be moved to the Trash	「{1}」をゴミ箱に移動できません
+# userland/desktop/files/ui-overlay.c:291
 msg	The disk it is on has no Trash. Replacing it deletes it now.	このディスクにはゴミ箱がありません。置き換えると直ちに削除されます。
+# userland/desktop/files/ui-overlay.c:292
 msg	This can't be undone.	この操作は取り消せません。
+# userland/desktop/files/ui-overlay.c:337
 msg	Delete and Replace	削除して置き換える
+# userland/desktop/files/ui-overlay.c:343
 msg	Keep Both	両方残す
+# userland/desktop/files/ui-overlay.c:345
 msg	Skip	スキップ
+# userland/desktop/files/ui-overlay.c:424
+msg	Fetching from the cloud...	クラウドから取っています

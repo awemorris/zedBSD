@@ -236,7 +236,7 @@ run(
 	if (options->output_format != NULL) {
 		efi = is_efi_format(options->output_format);
 		status = strcmp(options->output_format, "binary");
-		if (status != 0 && !efi) {
+		if (status != 0 && !efi && strcmp(options->output_format, "elf32-powerpc") != 0) {
 			fprintf(stderr, "%s: unsupported output format '%s'\n", program, options->output_format);
 			return 1;
 		}
@@ -348,6 +348,7 @@ usage(
 	fprintf(stderr, "usage: %s [-O binary] [-j section] [-R section] [-S] [-g]\n", program);
 	fprintf(stderr, "       %*s [--redefine-sym old=new] [--redefine-syms file] input [output]\n", (int)strlen(program), "");
 	fprintf(stderr, "       %s -O efi-app-x86_64|efi-app-aarch64|efi-app-riscv64 [--no-base-relocations] input output\n", program);
+	fprintf(stderr, "       %s -O elf32-powerpc input [output]\n", program);
 }
 
 /* Writes one diagnostic about a file. */
@@ -698,6 +699,8 @@ convert(
 		error = objcopy_rewrite_elf(&file, options, out, out_size);
 	else if (is_efi_format(options->output_format))
 		error = objcopy_write_efi(&file, options, out, out_size);
+	else if (strcmp(options->output_format, "elf32-powerpc") == 0)
+		error = objcopy_write_elf32(&file, options, out, out_size);
 	else
 		error = objcopy_write_binary(&file, options, out, out_size);
 	elf_file_close(&file);

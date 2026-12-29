@@ -34,10 +34,10 @@
  * takes for the LOW24 and LOW14 fields.  #lo and the #higher family never
  * fail.
  *
- * Three points are decided outside the table.  R_PPC64_REL24 goes to the
- * local entry point of its symbol, so the symbol's local entry offset is
- * added to S (the caller gives 0 for a symbol that has none).  R_PPC64_TOC
- * adds the addend to the TOC base, as the GNU and LLVM linkers do (the table
+ * Three points are decided outside the table.  R_PPC64_REL24 and
+ * R_PPC64_REL14 go to the local entry point of their symbol, so the symbol's
+ * local entry offset is added to S (the caller gives 0 for a symbol that has
+ * none).  R_PPC64_TOC adds the addend to the TOC base, as the GNU and LLVM linkers do (the table
  * lists only .TOC., which is the same for the addend 0 every producer
  * writes).  The types of the GOT family take G as the address of the slot of
  * the symbol and the addend together, so they are G - .TOC. with no addend,
@@ -375,8 +375,8 @@ p64_reloc_compute(
 		break;
 
 	case ZC_R_PPC64_REL14:
-		/* Low14*, (S + A - P) >> 2. */
-		bits = in->S + (uint64_t)in->A - in->P;
+		/* Low14*, (S + A - P) >> 2, to the local entry point of a symbol that has one. */
+		bits = in->S + (uint64_t)in->local_entry_offset + (uint64_t)in->A - in->P;
 		form = P64_FORM_LOW14;
 		shape = PPC_FIELD_LOW14;
 		break;
@@ -1559,7 +1559,7 @@ p64_lk_apply(
 	}
 
 	/* A branch goes to the local entry point of a function that has one. */
-	if (site->reloc->type == ZC_R_PPC64_REL24 && call_stub == 0) {
+	if ((site->reloc->type == ZC_R_PPC64_REL24 || site->reloc->type == ZC_R_PPC64_REL14) && call_stub == 0) {
 		status = p64_local_entry_offset(site->symbol, &local_entry);
 		if (status != 0)
 			return lk_reloc_error(ctx, site, "the symbol `%s' has a reserved local entry point offset", lk_symbol_name(site->symbol));

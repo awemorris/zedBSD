@@ -1451,16 +1451,18 @@ dom_input_file_button(
 	const struct control_file_words *words;
 	const char *button;
 	struct vm_string *multiple;
+	struct vm_string *folder;
 	int error;
 
 	/* The words of the user's language. */
 	wb_units_clear(out);
 	words = control_words();
 
-	/* The label for one file or several. */
+	/* The label for one file or several (a folder gives several). */
 	button = words->button;
 	multiple = dom_attribute_ascii(element, "multiple");
-	if (multiple != NULL)
+	folder = dom_attribute_ascii(element, "webkitdirectory");
+	if (multiple != NULL || folder != NULL)
 		button = words->button_several;
 	error = control_utf8(button, out);
 	if (error != 0)
