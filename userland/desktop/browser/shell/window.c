@@ -128,8 +128,12 @@ shell_window_open(
 	 */
 	(void)kl_window_follow_scale(window->kui);
 
-	/* Text dragged over the page may be dropped into it (a system without drops refuses every drag). */
-	(void)kl_window_accept_drops(window->kui, KL_DROP_TEXT);
+	/*
+	 * A page's own drag may hold only types of its own, so the window hears a
+	 * drag of any type; the drags no page takes are refused (a system without
+	 * drops refuses every drag).
+	 */
+	(void)kl_window_accept_drops(window->kui, KL_DROP_ANY | KL_DROP_TEXT);
 
 	/* The window's size as the first configure left it, and its scale. */
 	kl_window_size(window->kui, &window->width, &window->height);
@@ -780,11 +784,13 @@ window_drag(
 	if (event == NULL)
 		return;
 
-	/* Whether the drag is the window's own, or whether it was dropped. */
+	/* Whether the drag is the window's own, or whether it was dropped and as what. */
 	if (type == SHELL_EVENT_DRAG_ENTER)
 		event->pressed = input->pressed;
-	if (type == SHELL_EVENT_DRAG_DONE)
+	if (type == SHELL_EVENT_DRAG_DONE) {
 		event->pressed = input->code != 0U;
+		event->begin = input->begin;
+	}
 }
 
 /*
