@@ -63,6 +63,13 @@ int pdf_view_apply(struct page_pdf *first);
  */
 int pdf_view_step(struct page_pdf *first, int (*seen)(void *context, const struct dom_element *frame), void *context);
 
+/*
+ * Whether a viewer's window has a size or scale other than the one its pages
+ * were arranged for (a frame's box after its parent's layout): 1 or 0.  The
+ * next pdf_view_process arranges them anew.
+ */
+int pdf_view_resized(const struct page_pdf *first);
+
 /* Whether a tile that came waits to be put into its record. */
 int pdf_view_waiting(const struct page_pdf *first);
 
@@ -70,8 +77,8 @@ int pdf_view_waiting(const struct page_pdf *first);
 void pdf_view_suspend(struct page_pdf *first);
 
 /*
- * Whether a document of the page lost its bytes for other documents (or found no room for them), so that the page
- * has to be loaded again: 1 or 0.
+ * Whether the page's own document lost its bytes for other documents (or found no room for them), so that the page
+ * has to be loaded again: 1 or 0.  A frame's that lost its bytes says so in its viewer and keeps the page's.
  */
 int pdf_view_lost(const struct page_pdf *first);
 

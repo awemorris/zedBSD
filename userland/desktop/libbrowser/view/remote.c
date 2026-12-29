@@ -7639,6 +7639,9 @@ remote_commit(
 
 	wb_mutex_unlock(&remotes->lock);
 
+	/* The PDF viewers of its frames first, the page as it was. */
+	page_pdf_frame(page);
+
 	/* Laid out again when the page or its size changed, painted again when it shows otherwise (or its scene renewed). */
 	made = NULL;
 	changed = width != remote->laid_width || height != remote->laid_height || zoom != remote->laid_zoom ||
@@ -7734,6 +7737,9 @@ remote_commit(
 			changed = 1;
 		}
 	}
+
+	/* The PDF viewers again, over what was painted: the tiles of a new list are asked. */
+	page_pdf_frame(page);
 
 	/* Checks a cached scene when a hidden remote document or child frame becomes visible, or an unrecorded remote scrolls. */
 	scroll_x = layout_from_px((float)page->scroll_x);
