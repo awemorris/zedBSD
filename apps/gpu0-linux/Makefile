@@ -56,9 +56,13 @@ GPU0_LINUX_ALL_OBJS := \
 	$(GPU0_LINUX_VKQUAD_OBJS) \
 	$(GPU0_LINUX_VKCOMPUTE_OBJS)
 
+GPU0_LINUX_MVIEW_AURORA_TEXTURES := $(sort $(wildcard userland/tests/mview/models/aurora/tex/*.pam))
 GPU0_LINUX_MVIEW_TEXTURES := $(sort $(wildcard userland/tests/mview/models/qs40/tex/*.pam))
 GPU0_LINUX_MVIEW_LITE_TEXTURES := $(sort $(wildcard userland/tests/mview/models/qs40-lite/tex/*.pam))
 GPU0_LINUX_MVIEW_DATA_REL := \
+	share/mview/aurora/model.txt \
+	share/mview/aurora/rig.txt \
+	$(patsubst userland/tests/mview/models/aurora/tex/%,share/mview/aurora/tex/%,$(GPU0_LINUX_MVIEW_AURORA_TEXTURES)) \
 	share/mview/qs40/model.txt \
 	share/mview/qs40/rig.txt \
 	$(patsubst userland/tests/mview/models/qs40/tex/%,share/mview/qs40/tex/%,$(GPU0_LINUX_MVIEW_TEXTURES)) \
@@ -124,6 +128,18 @@ $(GPU0_LINUX_VKQUAD): $(GPU0_LINUX_VKQUAD_OBJS) $(GPU0_LINUX_LIBVULKAN) $(GPU0_L
 $(GPU0_LINUX_VKCOMPUTE): $(GPU0_LINUX_VKCOMPUTE_OBJS) $(GPU0_LINUX_LIBVULKAN) $(GPU0_LINUX_LIBWAYLAND)
 	@mkdir -p $(dir $@)
 	$(GPU0_LINUX_CC) -static $(GPU0_LINUX_PROGRAM_LDFLAGS) $(GPU0_LINUX_VKCOMPUTE_OBJS) $(GPU0_LINUX_LIBVULKAN) $(GPU0_LINUX_LIBWAYLAND) -lm -o $@
+
+$(GPU0_LINUX_BUILD)/share/mview/aurora/model.txt: userland/tests/mview/models/aurora/model.txt
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(GPU0_LINUX_BUILD)/share/mview/aurora/rig.txt: userland/tests/mview/models/aurora/rig.txt
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(GPU0_LINUX_BUILD)/share/mview/aurora/tex/%: userland/tests/mview/models/aurora/tex/%
+	@mkdir -p $(dir $@)
+	cp $< $@
 
 $(GPU0_LINUX_BUILD)/share/mview/qs40/model.txt: userland/tests/mview/models/qs40/model.txt
 	@mkdir -p $(dir $@)
