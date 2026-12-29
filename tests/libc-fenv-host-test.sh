@@ -33,9 +33,9 @@ for name in $names; do
 	zedg_defs="$zedg_defs -D$name=zedg_$name"
 done
 
-# The build under test turns the directed rounding modes on; the second keeps the default.
-$CC $LIB_CFLAGS -DFENV_DIRECTED_ROUNDING=1 $zed_defs -c "$FENV_C" -o "$WORK/fenv.o" || exit 2
-$CC $LIB_CFLAGS $zedg_defs -c "$FENV_C" -o "$WORK/fenv-gate.o" || exit 2
+# The default build enables directed rounding; the second keeps the gate closed.
+$CC $LIB_CFLAGS $zed_defs -c "$FENV_C" -o "$WORK/fenv.o" || exit 2
+$CC $LIB_CFLAGS -DFENV_DIRECTED_ROUNDING=0 $zedg_defs -c "$FENV_C" -o "$WORK/fenv-gate.o" || exit 2
 
 # The test names the library's functions by their prefixed names and uses the host's stdio.
 $CC -std=gnu11 -O1 -g -Wall -Wextra -Werror -frounding-math -fno-builtin -I"$ROOT" $zed_defs \
