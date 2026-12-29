@@ -1956,6 +1956,8 @@ int bind_matches(struct vm_realm *realm, vm_value this_value, const vm_value *ar
 int bind_closest(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_class_list(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_class_list_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_part_list_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_part_list_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_sandbox_list_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_sandbox_list_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_link_rel_list_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2266,6 +2268,8 @@ int bind_xml_serialize(struct vm_realm *realm, vm_value this_value, const vm_val
 /* Adds the natives that make a DOMParser's document (parseDocument) and write a node as XML (serializeXml) to the object the prelude is given (implementation.c). */
 int bind_implementation_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_get_html(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_aria_elements(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_aria_set_elements(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_array_push_node(struct bind_window *window, struct vm_object *array, struct dom_node *node);
 int bind_throw_dom(struct vm_realm *realm, const char *name, const char *message);
 /* Makes a DOMException of a name with a message, as new DOMException does, in a window that has the interface (exception.c). */

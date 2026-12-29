@@ -59,7 +59,8 @@ struct token_list_kind {
 #define TOKEN_LIST_REL_ANCHOR	3U
 #define TOKEN_LIST_HTML_FOR	4U
 #define TOKEN_LIST_BLOCKING	5U
-#define TOKEN_LIST_KINDS	6U
+#define TOKEN_LIST_PART		6U
+#define TOKEN_LIST_KINDS	7U
 
 /* The sandboxing tokens an iframe's sandbox list supports. */
 static const char *const token_list_sandbox_tokens[] = {
@@ -92,7 +93,8 @@ static const struct token_list_kind token_list_kinds[TOKEN_LIST_KINDS] = {
 	{ "rel", token_list_link_tokens },
 	{ "rel", token_list_anchor_tokens },
 	{ "for", NULL },
-	{ "blocking", token_list_blocking_tokens }
+	{ "blocking", token_list_blocking_tokens },
+	{ "part", NULL }
 };
 
 static int token_list_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -388,6 +390,7 @@ token_list_element_this(
 	allowed = 0;
 	switch (kind) {
 	case TOKEN_LIST_CLASS:
+	case TOKEN_LIST_PART:
 		allowed = 1;
 		break;
 	case TOKEN_LIST_SANDBOX:
@@ -514,6 +517,59 @@ bind_class_list_set(
 
 	/* The class attribute takes the string as it is. */
 	return token_list_assign(realm, element, &token_list_kinds[TOKEN_LIST_CLASS], args, count);
+}
+
+/*
+ * Reports the DOMTokenList of an element's part attribute (part), the same
+ * object each time.
+ */
+int
+bind_part_list_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	status = token_list_element_this(realm, this_value, TOKEN_LIST_PART, &element);
+	if (status != 0)
+		return status;
+	if (element->part_list != NULL) {
+		*result = vm_value_cell(element->part_list);
+		return 0;
+	}
+	status = token_list_make(realm, this_value, TOKEN_LIST_PART, result);
+	if (status != 0)
+		return status;
+	element->part_list = vm_object_of(*result);
+	dom_node_barrier(&element->node, element->part_list);
+
+	/* Succeeded: the list, kept by the element. */
+	return 0;
+}
+
+/* Sets an element's part attribute to a value's string (part is PutForwards=value). */
+int
+bind_part_list_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int status;
+
+	*result = VM_VALUE_UNDEFINED;
+	status = token_list_element_this(realm, this_value, TOKEN_LIST_PART, &element);
+	if (status != 0)
+		return status;
+	return token_list_assign(realm, element, &token_list_kinds[TOKEN_LIST_PART], args, count);
 }
 
 /*

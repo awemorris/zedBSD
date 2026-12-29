@@ -2049,6 +2049,7 @@ element_trace(
 	struct vm_cell *cell)
 {
 	struct dom_element *element;
+	const struct dom_aria_reference *reference;
 	size_t index;
 
 	/* Marks the links every node has. */
@@ -2117,6 +2118,16 @@ element_trace(
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->frame_proxy);
 	if (element->frame_window != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->frame_window);
+
+	/* The elements a script set for ARIA attributes. */
+	for (reference = element->aria_references; reference != NULL; reference = reference->next) {
+		for (index = 0; index < reference->count; index++)
+			vm_visit_fixed(visitor, &reference->elements[index]->node.cell);
+	}
+
+	/* The part list a script asked for. */
+	if (element->part_list != NULL)
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->part_list);
 
 	/* A slot keeps the nodes assign() gave it, and an element the slot it was given to. */
 	for (index = 0; index < element->manual_count; index++)
@@ -2209,6 +2220,7 @@ element_finalize(
 	struct vm_cell *cell)
 {
 	struct dom_element *element;
+	unsigned index;
 
 	UNUSED_PARAMETER(heap);
 
@@ -2227,6 +2239,8 @@ element_finalize(
 	free(element->transitions);
 	free(element->slot_nodes);
 	free(element->manual_nodes);
+	for (index = 0; index < DOM_ARIA_REFERENCE_COUNT; index++)
+		dom_aria_reference_drop(element, index);
 	if (element->past_names != NULL) {
 		free(element->past_names->entries);
 		free(element->past_names);
@@ -2838,6 +2852,9 @@ node_attribute_changed(
 
 	/* A slot attribute moves its element to another slot; a slot's name takes other nodes. */
 	dom_slots_attribute_changed(element, ns, name);
+
+	/* An ARIA attribute written again drops the elements set for it. */
+	dom_aria_attribute_changed(element, ns, name);
 
 	/* Only a data-* attribute of no namespace on a page that can tell can be quiet. */
 	document = element->node.document;

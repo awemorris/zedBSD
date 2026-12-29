@@ -709,3 +709,146 @@ slot_append_node(
 		return 0;
 	return bind_array_push_node(window, array, node);
 }
+
+/*
+ * The native ariaElements() of the prelude: an element and the number of an
+ * ARIA reflection.  Gives the elements its attribute names, or those a script
+ * set that may be seen: an element or null for aria-activedescendant, an
+ * array or null (no attribute) for the others.
+ * https://html.spec.whatwg.org/multipage/common-dom-interfaces.html#reflecting-content-attributes-in-idl-attributes:element
+ */
+int
+bind_aria_elements(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct dom_aria_reference *reference;
+	const struct vm_string *value;
+	struct bind_window *window;
+	struct dom_element *element;
+	struct dom_element *found;
+	struct dom_node *node;
+	struct dom_node *root;
+	struct vm_object *array;
+	struct vm_cell *array_root;
+	uint32_t kind;
+	size_t start;
+	size_t end;
+	size_t index;
+	uint16_t unit;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	node = bind_node_of(js_argument(args, count, 0));
+	kind = vm_value_is_int32(js_argument(args, count, 1)) ? (uint32_t)vm_value_as_int32(js_argument(args, count, 1)) : DOM_ARIA_REFERENCE_COUNT;
+	if (node == NULL || node->type != DOM_ELEMENT || kind >= DOM_ARIA_REFERENCE_COUNT)
+		return bind_throw_illegal(realm);
+	element = (struct dom_element *)node;
+	window = bind_window_of(realm);
+	reference = dom_aria_reference_of(element, kind);
+	value = dom_attribute_ascii(element, dom_aria_attribute(kind));
+	root = dom_tree_root(node);
+
+	/* The one element of aria-activedescendant. */
+	if (kind == 0U) {
+		found = NULL;
+		if (reference != NULL) {
+			if (reference->count != 0 && dom_aria_visible(element, reference->elements[0]))
+				found = reference->elements[0];
+		} else if (value != NULL) {
+			found = dom_tree_element_by_id(root, value, 0, value->length);
+		}
+		return bind_wrap_or_null(window, found != NULL ? &found->node : NULL, result);
+	}
+	if (reference == NULL && value == NULL) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+
+	/* The array, held while the elements' objects are made. */
+	status = bind_array_create(realm, &array);
+	if (status != 0)
+		return status;
+	array_root = &array->cell;
+	status = vm_heap_add_root(realm->heap, &array_root);
+	if (status != 0)
+		return status;
+	if (reference != NULL) {
+		/* Those set, in their order. */
+		for (index = 0; status == 0 && index < reference->count; index++) {
+			if (dom_aria_visible(element, reference->elements[index]))
+				status = bind_array_push_node(window, (struct vm_object *)array_root, &reference->elements[index]->node);
+		}
+	} else {
+		/* Those the attribute's IDs, separated by ASCII white space, name in the element's tree. */
+		for (start = 0; status == 0 && start < value->length; start = end + 1U) {
+			for (end = start; end < value->length; end++) {
+				unit = vm_string_at(value, end);
+				if (unit == ' ' || unit == '\t' || unit == '\n' || unit == '\f' || unit == '\r')
+					break;
+			}
+			found = dom_tree_element_by_id(root, value, start, end);
+			if (found != NULL)
+				status = bind_array_push_node(window, (struct vm_object *)array_root, &found->node);
+		}
+	}
+	if (status == 0)
+		*result = vm_value_cell(array_root);
+	vm_heap_remove_root(realm->heap, &array_root);
+	return status;
+}
+
+/*
+ * The native ariaSetElements() of the prelude: an element, the number of an
+ * ARIA reflection, whether elements are set (dropped when not), and the
+ * elements.
+ */
+int
+bind_aria_set_elements(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element **elements;
+	struct dom_node *node;
+	struct dom_node *given;
+	uint32_t kind;
+	unsigned total;
+	unsigned index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	node = bind_node_of(js_argument(args, count, 0));
+	kind = vm_value_is_int32(js_argument(args, count, 1)) ? (uint32_t)vm_value_as_int32(js_argument(args, count, 1)) : DOM_ARIA_REFERENCE_COUNT;
+	if (node == NULL || node->type != DOM_ELEMENT || kind >= DOM_ARIA_REFERENCE_COUNT)
+		return bind_throw_illegal(realm);
+	if (!vm_to_boolean(js_argument(args, count, 2))) {
+		dom_aria_reference_drop((struct dom_element *)node, kind);
+		return 0;
+	}
+
+	total = count > 3U ? count - 3U : 0U;
+	elements = NULL;
+	if (total != 0) {
+		elements = malloc(total * sizeof(*elements));
+		if (elements == NULL)
+			return ENOMEM;
+	}
+	for (index = 0; index < total; index++) {
+		given = bind_node_of(args[index + 3U]);
+		if (given == NULL || given->type != DOM_ELEMENT) {
+			free(elements);
+			return bind_throw_illegal(realm);
+		}
+		elements[index] = (struct dom_element *)given;
+	}
+	status = dom_aria_reference_set((struct dom_element *)node, kind, elements, total);
+	free(elements);
+	return status;
+}

@@ -923,3 +923,177 @@ shadow_modal_walk(
 		node = node == root ? NULL : node->next;
 	}
 }
+
+/* The attributes of the ARIA element reflections, numbered as the references are. */
+const char *
+dom_aria_attribute(
+	unsigned kind)
+{
+	static const char *const names[DOM_ARIA_REFERENCE_COUNT] = {
+		"aria-activedescendant", "aria-controls", "aria-describedby", "aria-details",
+		"aria-errormessage", "aria-flowto", "aria-labelledby", "aria-actions"
+	};
+
+	return names[kind];
+}
+
+/* The elements a script set for an ARIA attribute of an element, or NULL when it set none since the attribute was last written. */
+const struct dom_aria_reference *
+dom_aria_reference_of(
+	const struct dom_element *element,
+	unsigned kind)
+{
+	const struct dom_aria_reference *reference;
+
+	for (reference = element->aria_references; reference != NULL; reference = reference->next) {
+		if (reference->kind == kind)
+			return reference;
+	}
+	return NULL;
+}
+
+/* Keeps the elements set for an ARIA attribute, in place of those kept before.  Returns zero or ENOMEM. */
+int
+dom_aria_reference_set(
+	struct dom_element *element,
+	unsigned kind,
+	struct dom_element *const *elements,
+	size_t count)
+{
+	struct dom_aria_reference *reference;
+	size_t index;
+
+	/* The new record first, so that nothing changes when there is no memory. */
+	reference = calloc(1, sizeof(*reference));
+	if (reference == NULL)
+		return ENOMEM;
+	reference->kind = kind;
+	if (count != 0) {
+		reference->elements = malloc(count * sizeof(*reference->elements));
+		if (reference->elements == NULL) {
+			free(reference);
+			return ENOMEM;
+		}
+		memcpy(reference->elements, elements, count * sizeof(*reference->elements));
+		reference->count = count;
+	}
+
+	dom_aria_reference_drop(element, kind);
+	reference->next = element->aria_references;
+	element->aria_references = reference;
+	for (index = 0; index < count; index++)
+		dom_node_barrier(&element->node, elements[index]);
+
+	/* Succeeded: the elements are kept. */
+	return 0;
+}
+
+/* Drops the elements kept for an ARIA attribute. */
+void
+dom_aria_reference_drop(
+	struct dom_element *element,
+	unsigned kind)
+{
+	struct dom_aria_reference **link;
+	struct dom_aria_reference *reference;
+
+	for (link = &element->aria_references; *link != NULL; link = &(*link)->next) {
+		reference = *link;
+		if (reference->kind != kind)
+			continue;
+		*link = reference->next;
+		free(reference->elements);
+		free(reference);
+		return;
+	}
+}
+
+/* Drops the elements set for an ARIA attribute that was written or removed. */
+void
+dom_aria_attribute_changed(
+	struct dom_element *element,
+	int ns,
+	const struct vm_string *name)
+{
+	unsigned kind;
+
+	if (ns != DOM_NS_NONE || element->aria_references == NULL)
+		return;
+	for (kind = 0; kind < DOM_ARIA_REFERENCE_COUNT; kind++) {
+		if (vm_string_equal_ascii(name, dom_aria_attribute(kind))) {
+			dom_aria_reference_drop(element, kind);
+			return;
+		}
+	}
+}
+
+/*
+ * Tells whether an element set for an ARIA attribute may be given back: it is below one of the element's
+ * shadow-including ancestors, so that no element of a deeper shadow tree shows.
+ * https://html.spec.whatwg.org/multipage/common-dom-interfaces.html#attr-associated-element
+ */
+int
+dom_aria_visible(
+	const struct dom_element *element,
+	const struct dom_element *target)
+{
+	const struct dom_node *target_root;
+	const struct dom_node *node;
+	const struct dom_node *root;
+	const struct dom_element *host;
+
+	target_root = dom_tree_root(&target->node);
+	node = &element->node;
+	for (;;) {
+		root = dom_tree_root(node);
+		if (root == target_root && root != &element->node && &target->node != root)
+			return 1;
+		host = dom_shadow_host(root);
+		if (host == NULL)
+			return 0;
+		node = &host->node;
+	}
+}
+
+/*
+ * The first element of a tree (root included), in tree order, whose ID is the characters start to end of a value,
+ * or NULL; an empty ID is no element's.
+ */
+struct dom_element *
+dom_tree_element_by_id(
+	const struct dom_node *root,
+	const struct vm_string *value,
+	size_t start,
+	size_t end)
+{
+	const struct dom_node *node;
+	const struct vm_string *id;
+	size_t index;
+
+	if (start >= end)
+		return NULL;
+	node = root;
+	while (node != NULL) {
+		if (node->type == DOM_ELEMENT) {
+			id = dom_attribute_ascii((const struct dom_element *)node, "id");
+			if (id != NULL && id->length == end - start) {
+				for (index = 0; index < id->length; index++) {
+					if (vm_string_at(id, index) != vm_string_at(value, start + index))
+						break;
+				}
+				if (index == id->length)
+					return (struct dom_element *)node;
+			}
+		}
+
+		/* The next node in tree order, without leaving the tree. */
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		node = node == root ? NULL : node->next;
+	}
+	return NULL;
+}
