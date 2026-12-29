@@ -322,8 +322,9 @@ struct remote_up {
 	int popup;
 	unsigned width;
 	unsigned height;
-	/* Clipboard forms for a write queued to the view (NULL: none). */
+	/* Clipboard forms for a write queued to the view (NULL: none), and the shared deadline for a read. */
 	struct bind_clipboard_data *data;
+	int64_t due_us;
 };
 
 /*
@@ -525,12 +526,13 @@ struct view_remote {
 	/* The view's agent's holder's: the number of the last text entry it queued for the frame, and how many documents of another agent the iframe was given. */
 	uint64_t text_sent;
 	uint32_t moves;
-	/* The frame's thread's: pending paste serial (0: none), last issued serial, timeout deadline, held input entries, and drain guard. */
+	/* The frame's thread's: pending paste serial (0: none), last issued serial, shared timeout deadline, held input entries, drain guard, and timeout-lost flag. */
 	uint64_t paste_serial;
 	uint64_t paste_last;
 	int64_t paste_due_us;
 	struct wb_vector paste_held;
 	int paste_draining;
+	int paste_lost;
 };
 
 /*
@@ -758,6 +760,8 @@ static void remote_authenticator_deliver(struct view_remote *remote, const struc
 static int remote_clipboard_data_copy(const struct bind_clipboard_data *data, struct bind_clipboard_data **copy);
 static int remote_up_clipboard_write(struct view_remote *remote, struct remote_up *up);
 static void remote_clipboard_key(struct view_remote *remote, const struct remote_entry *entry, int command, uint32_t modifiers);
+static int remote_paste_spent(const struct view_remote *remote);
+static void remote_paste_wait(struct view_remote *remote, uint64_t serial, int64_t due_us);
 static int remote_entry_is_press(const struct remote_entry *entry);
 static int remote_paste_holds(const struct remote_entry *entry);
 static int remote_paste_hold_entry(struct view_remote *remote, struct remote_entry *entry, int *dropped);
@@ -1946,7 +1950,8 @@ view_remotes_deliver(
 									   remote->page,
 									   remote->number,
 									   up->serial,
-									   (int)up->a);
+									   (int)up->a,
+									   up->due_us);
 				} else {
 					(void)view_remotes_clipboard_answer(remotes, remote->number, up->serial, ECANCELED, NULL);
 				}
@@ -6159,6 +6164,7 @@ remote_round_inbox(
 	if (stays && remote->own != NULL && remote->paste_serial != 0) {
 		now_us = wb_stats_now_us();
 		if (now_us >= remote->paste_due_us) {
+			remote->paste_lost = 1;
 			remote_paste_drop(remote);
 			remote_paste_drain(remote);
 		}
@@ -8188,9 +8194,15 @@ remote_clipboard_key(
 {
 	struct remote_up up;
 	uint64_t serial;
+	int64_t due_us;
+	int spent;
 	int wanted;
 	int letter;
 	int error;
+
+	/* A key pressed anew outside a drain asks again after an unanswered paste. */
+	if (!entry->repeat && !remote->paste_draining)
+		remote->paste_lost = 0;
 
 	/* Select-all, copy, and cut are carried out through the page's clipboard command path. */
 	if (command != BIND_CLIPBOARD_PASTE) {
@@ -8198,8 +8210,11 @@ remote_clipboard_key(
 		return;
 	}
 
-	/* Drops key repeats while a paste is pending or draining held inputs. */
-	if (entry->repeat && (remote->paste_serial != 0 || remote->paste_draining))
+	/* Drops key repeats once a paste waited or timed out, and drops pastes past the shared deadline. */
+	if (entry->repeat && (remote->paste_serial != 0 || remote->paste_draining || remote->paste_lost))
+		return;
+	spent = remote_paste_spent(remote);
+	if (spent)
 		return;
 
 	/* Reads the clipboard only when a listener, control, or editing host accepts a paste. */
@@ -8218,6 +8233,11 @@ remote_clipboard_key(
 	if (error != 0)
 		return;
 
+	/* Reuses the first paste's deadline while draining held inputs, or starts one wait window anew. */
+	due_us = remote->paste_due_us;
+	if (!remote->paste_draining)
+		due_us = wb_stats_now_us() + CLIPBOARD_WAIT_US;
+
 	/* Assigns a non-zero paste serial and asks the view's thread to read the clipboard. */
 	serial = ++remote->paste_last;
 	if (serial == 0)
@@ -8229,6 +8249,7 @@ remote_clipboard_key(
 	up.cluster = remote->home->number;
 	up.serial = serial;
 	up.a = (uint32_t)wanted;
+	up.due_us = due_us;
 	bind_tape_init(&up.tape);
 	error = remote_up(remote, &up);
 	if (error != 0) {
@@ -8237,8 +8258,44 @@ remote_clipboard_key(
 	}
 
 	/* Marks the paste as waiting so subsequent user inputs are held in order until it finishes. */
+	remote_paste_wait(remote, serial, due_us);
+}
+
+/* Reports whether held inputs have used up their shared paste wait window. */
+static int
+remote_paste_spent(
+	const struct view_remote *remote)
+{
+	int64_t now_us;
+
+	/* Only pastes started while draining held inputs share the earlier deadline. */
+	if (!remote->paste_draining)
+		return 0;
+
+	/* Once an answer timed out, no further held paste asks the program again. */
+	if (remote->paste_lost)
+		return 1;
+
+	/* Checks whether the first paste's deadline has already elapsed. */
+	now_us = wb_stats_now_us();
+	if (now_us >= remote->paste_due_us)
+		return 1;
+
+	/* Time remains in the shared wait window. */
+	return 0;
+}
+
+/* Marks a paste as waiting, preserving the first deadline when started during a drain. */
+static void
+remote_paste_wait(
+	struct view_remote *remote,
+	uint64_t serial,
+	int64_t due_us)
+{
+	/* Stores the active serial and refreshes the deadline only outside a drain. */
 	remote->paste_serial = serial;
-	remote->paste_due_us = wb_stats_now_us() + CLIPBOARD_WAIT_US;
+	if (!remote->paste_draining)
+		remote->paste_due_us = due_us;
 }
 
 /* Reports whether an inbox entry is a mouse or tap press that expects a focus response when dropped. */
@@ -8354,14 +8411,13 @@ remote_paste_hold_entry(
 	return 0;
 }
 
-/* Cancels a pending paste on the frame's thread without discarding held inputs. */
+/* Cancels a pending paste on the frame's thread without discarding held inputs or the shared deadline. */
 static void
 remote_paste_drop(
 	struct view_remote *remote)
 {
 	/* Clears the pending serial and releases the page's pinned paste target. */
 	remote->paste_serial = 0;
-	remote->paste_due_us = 0;
 	if (remote->own != NULL)
 		page_clipboard_drop(remote->own);
 }
@@ -8376,8 +8432,9 @@ remote_paste_discard(
 	int stays;
 	int is_press;
 
-	/* Clears the paste wait state first. */
+	/* Clears the paste wait state and shared deadline first. */
 	remote_paste_drop(remote);
+	remote->paste_due_us = 0;
 	if (remote->paste_held.count == 0)
 		return;
 
@@ -8488,10 +8545,17 @@ remote_paste_answer(
 	if (entry->serial != remote->paste_serial)
 		return 0;
 
-	/* Clears the waiting state and selects the forms to paste (NULL on error or empty clipboard). */
+	/* Clears the waiting serial while preserving the shared deadline for any paste started during drain. */
 	cluster = remote->home;
 	remote->paste_serial = 0;
-	remote->paste_due_us = 0;
+	if (entry->error == ETIMEDOUT) {
+		/* A timed-out paste marks the wait lost and leaves the page without a paste event. */
+		remote->paste_lost = 1;
+		page_clipboard_drop(remote->own);
+		return 1;
+	}
+
+	/* Selects the returned forms to paste (NULL on error or empty clipboard). */
 	pasted = NULL;
 	if (entry->error == 0 && entry->clipboard != NULL && entry->clipboard->count != 0)
 		pasted = entry->clipboard;

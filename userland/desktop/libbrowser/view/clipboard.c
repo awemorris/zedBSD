@@ -384,11 +384,14 @@ view_clipboard_frame_read(
 	const struct browser_callbacks *callbacks,
 	uint64_t frame,
 	uint64_t serial,
-	int wanted)
+	int wanted,
+	int64_t due_us)
 {
 	struct view_clipboard_frame entry;
 	struct browser_clipboard_request request;
 	struct browser_clipboard_item items[BIND_CLIPBOARD_TYPES];
+	int64_t now_us;
+	int64_t limit_us;
 	size_t count;
 	int all;
 	int error;
@@ -411,13 +414,23 @@ view_clipboard_frame_read(
 		return 0;
 	}
 
+	/* Uses the frame's shared deadline, bounded to one wait window, and rejects one already expired. */
+	now_us = wb_stats_now_us();
+	limit_us = now_us + CLIPBOARD_WAIT_US;
+	if (due_us <= 0 || due_us > limit_us)
+		due_us = limit_us;
+	if (now_us >= due_us) {
+		(void)view_clipboard_frame_reply(view, frame, serial, ETIMEDOUT, NULL);
+		return 0;
+	}
+
 	/* Allocates a request id and records the frame read before invoking the callback. */
 	clipboard->last++;
 	memset(&entry, 0, sizeof(entry));
 	entry.id = clipboard->last;
 	entry.frame = frame;
 	entry.serial = serial;
-	entry.due_us = wb_stats_now_us() + CLIPBOARD_WAIT_US;
+	entry.due_us = due_us;
 	error = wb_vector_push(&clipboard->frames, &entry);
 	if (error != 0) {
 		(void)view_clipboard_frame_reply(view, frame, serial, error, NULL);

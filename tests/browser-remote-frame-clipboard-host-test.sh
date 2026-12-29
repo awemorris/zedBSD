@@ -123,6 +123,12 @@ pbox.addEventListener('paste', function (e) {
 	console.log('F PASTE_PREVENT plain=' + JSON.stringify(e.clipboardData.getData('text/plain')));
 	e.preventDefault();
 });
+inp.addEventListener('input', function () {
+	if (inp.value === '!')
+		console.log('F GOT_BANG');
+	if (inp.value === 'ONE!')
+		console.log('F GOT_ONE_BANG');
+});
 rd.addEventListener('click', function () {
 	if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
 		console.log('F READTEXT_REJECTED unavailable');
@@ -212,6 +218,10 @@ addEventListener('keydown', function (e) {
 		console.log('T STATE topinp=' + JSON.stringify(topinp.value) + ' sel=' + JSON.stringify(s));
 	}
 }, true);
+topinp.addEventListener('input', function () {
+	if (topinp.value === '!')
+		console.log('T GOT_BANG');
+});
 console.log('T READY');
 </script>
 """ % (url(frame_port, 'frame.html'),

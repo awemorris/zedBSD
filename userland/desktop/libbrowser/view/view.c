@@ -11658,7 +11658,8 @@ view_remote_clipboard_read(
 	struct page *page,
 	uint64_t frame,
 	uint64_t serial,
-	int wanted)
+	int wanted,
+	int64_t due_us)
 {
 	int error;
 
@@ -11669,7 +11670,7 @@ view_remote_clipboard_read(
 	}
 
 	/* Submits the read through the view's clipboard without blocking main-page input. */
-	error = view_clipboard_frame_read(&view->clipboard, view, &view->callbacks, frame, serial, wanted);
+	error = view_clipboard_frame_read(&view->clipboard, view, &view->callbacks, frame, serial, wanted, due_us);
 	if (error != 0)
 		return error;
 

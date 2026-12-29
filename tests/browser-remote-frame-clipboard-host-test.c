@@ -981,16 +981,26 @@ test_paste_deferred(void)
 	mock.mode = MOCK_READ_IMMEDIATE;
 }
 
-/* Suite 6: Silent program causes timeout cancellation and flushes held keys afterward. */
+/* Suite 6: Silent program causes timeout cancellation, shares the deadline across held pastes, and drops repeats until a fresh press. */
 static void
 test_paste_timeout(void)
 {
 	size_t mark;
 	double started;
+	double main_started;
+	double main_elapsed;
+	double frame_started;
+	double frame_elapsed;
+	double shared_started;
+	double shared_elapsed;
 	unsigned reads_before;
 	unsigned cancels_before;
+	int index;
 	int got_read;
 	int got_cancel;
+	int main_got;
+	int frame_got;
+	int shared_got;
 
 	/* Configures silent mode where reads are never answered. */
 	mock.mode = MOCK_READ_SILENT;
@@ -1012,6 +1022,91 @@ test_paste_timeout(void)
 	pump(REST_MS);
 	probe_frame(&mark);
 	check("s6-silent-keys-flushed", strstr(console_log + mark, "inp=\"ab\"") != NULL);
+
+	/* Measures 5x Ctrl+V + '!' on the main page under a silent program as the reference wait time. */
+	click(40.0f, 20.0f);
+	send_key("a", "KeyA", NULL, BROWSER_MOD_CTRL);
+	send_key("Backspace", "Backspace", NULL, 0U);
+	reads_before = mock.reads;
+	cancels_before = mock.cancels;
+	mark = console_used;
+	main_started = now_ms();
+	for (index = 0; index < 5; index++)
+		send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	send_key_no_pump("!", "Digit1", "!", 0U);
+	main_got = wait_log(mark, "T GOT_BANG", 12000.0);
+	main_elapsed = now_ms() - main_started;
+	got_cancel = wait_cancels(cancels_before + 1U, 1500.0);
+	pump(REST_MS);
+	check("s6-main-5paste-delivered", main_got);
+	check("s6-main-5paste-one-read", mock.reads == reads_before + 1U);
+	check("s6-main-5paste-one-cancel", got_cancel && mock.cancels == cancels_before + 1U);
+	check("s6-main-5paste-elapsed", main_elapsed >= 1500.0 && main_elapsed < 4500.0);
+
+	/* Verifies 5x Ctrl+V + '!' in the cross-origin frame finishes in one wait window like the main page. */
+	clear_frame();
+	click(40.0f, 90.0f);
+	reads_before = mock.reads;
+	cancels_before = mock.cancels;
+	mark = console_used;
+	frame_started = now_ms();
+	for (index = 0; index < 5; index++)
+		send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	send_key_no_pump("!", "Digit1", "!", 0U);
+	frame_got = wait_log(mark, "F GOT_BANG", 12500.0);
+	frame_elapsed = now_ms() - frame_started;
+	got_cancel = wait_cancels(cancels_before + 1U, 1500.0);
+	pump(REST_MS);
+	check("s6-frame-5paste-delivered", frame_got);
+	check("s6-frame-5paste-one-read", mock.reads == reads_before + 1U);
+	check("s6-frame-5paste-one-cancel", got_cancel && mock.cancels == cancels_before + 1U);
+	check("s6-frame-5paste-comparable-time",
+	      frame_elapsed >= 1500.0 && frame_elapsed < 4500.0 && frame_elapsed <= main_elapsed + 1500.0);
+
+	/* Verifies a key repeat after timeout does not ask the program again. */
+	reads_before = mock.reads;
+	(void)browser_view_key(view, "v", "KeyV", NULL, 1, 1, BROWSER_MOD_CTRL);
+	(void)browser_view_key(view, "v", "KeyV", NULL, 0, 0, BROWSER_MOD_CTRL);
+	pump(REST_MS);
+	check("s6-frame-repeat-after-lost-dropped", mock.reads == reads_before);
+
+	/* Verifies a fresh non-repeat press outside a drain clears lost and resumes pasting. */
+	mock.mode = MOCK_READ_IMMEDIATE;
+	mock_offer_clear();
+	mock_offer_add("text/plain", "RECOVER");
+	reads_before = mock.reads;
+	send_key("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	got_read = wait_reads(reads_before + 1U, CLIP_WAIT_MS);
+	check("s6-frame-fresh-press-recovers-read", got_read);
+	probe_frame(&mark);
+	check("s6-frame-fresh-press-recovers-value", strstr(console_log + mark, "inp=\"!RECOVER\"") != NULL);
+
+	/* Verifies a second paste started during drain reuses the first paste's remaining deadline. */
+	clear_frame();
+	click(40.0f, 90.0f);
+	mock.mode = MOCK_READ_DEFERRED;
+	mock_offer_clear();
+	mock_offer_add("text/plain", "ONE");
+	reads_before = mock.reads;
+	cancels_before = mock.cancels;
+	mark = console_used;
+	shared_started = now_ms();
+	send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	send_key_no_pump("!", "Digit1", "!", 0U);
+	got_read = wait_reads(reads_before + 1U, CLIP_WAIT_MS);
+	check("s6-shared-first-read", got_read);
+	pump(1000.0);
+	mock.mode = MOCK_READ_SILENT;
+	mock_answer_pending(0);
+	got_read = wait_reads(reads_before + 2U, CLIP_WAIT_MS);
+	check("s6-shared-second-read", got_read);
+	shared_got = wait_log(mark, "F GOT_ONE_BANG", 4500.0);
+	shared_elapsed = now_ms() - shared_started;
+	got_cancel = wait_cancels(cancels_before + 1U, 1500.0);
+	check("s6-shared-delivered", shared_got);
+	check("s6-shared-reused-deadline", shared_elapsed >= 1500.0 && shared_elapsed < 2800.0);
+	check("s6-shared-second-canceled", got_cancel);
 
 	/* Restores immediate mode. */
 	mock.mode = MOCK_READ_IMMEDIATE;
