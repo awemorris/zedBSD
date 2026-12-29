@@ -291,6 +291,9 @@ struct page_cache_counts {
 	uint64_t restyle_hits;
 	/* The layouts the last tree stood for (nothing the boxes are made of had changed). */
 	uint64_t gated;
+	/* The questions of a size the tree that stands answered with no new layout, and the ones that asked for it and got a layout. */
+	uint64_t sizes_kept;
+	uint64_t sizes_laid;
 	/* The layouts compared with one made on one thread (BROWSER_LAYOUT_PARALLEL=verify), and the differences found. */
 	uint64_t parallel_verified;
 	uint64_t parallel_differ;
@@ -1229,6 +1232,10 @@ struct page {
 	int reuse_valid;
 	/* Whether the styles of the whole document were made current for the layout being made (page_restyle_work): only then may it take boxes of the previous one. */
 	int restyled;
+	/* Whether an element with a transition or an animation was given another style since the last layout, which tells its events: no size is answered without one then (page_style_timed). */
+	int timed_changes;
+	/* The element whose change of style page_style_restyling was told of last (only its address is compared). */
+	const struct dom_element *restyling_last;
 	struct wb_vector scripts;
 	/* The page's own module scripts and their retained URL graph, and those of its in-process frames (struct page_modules *). */
 	struct page_modules modules;
@@ -2413,6 +2420,7 @@ struct css_engine *page_selector_engine(void *context);
 void page_user_states_settle(void *context);
 int page_grid_tracks(void *context, struct dom_node *node, int columns, struct wb_vector *sizes, int *leading, int *repeats, int *found);
 int page_node_box(void *context, struct dom_node *node, struct bind_box *box);
+int page_node_size(void *context, struct dom_node *node, unsigned axes, struct bind_box *box);
 int page_node_scroll_box(void *context, struct dom_node *node, struct bind_box *box);
 int page_node_local_point(void *context, struct dom_node *node, double *x, double *y);
 int page_intersections(void *context, struct dom_document *document, struct dom_node *root, const struct bind_margins *margins, const struct bind_margins *scroll_margins, double root_rect[4], int *root_given, struct bind_intersection *items, size_t count);
@@ -2516,6 +2524,8 @@ void page_scroll_to(void *context, double x, double y);
 int page_scroll_restore(struct page *page, int last);
 void page_rendering(void *context);
 int page_layout_current(struct page *page);
+int page_restyle_standing(struct page *page);
+int page_verify_size(struct page *page, const struct dom_node *node, layout_unit width, layout_unit height, unsigned axes);
 int page_textarea_wrapped_value(void *context, struct dom_element *element, struct wb_units *out, int *wrapped);
 const struct layout_box *page_first_box(struct page *page, const struct dom_node *node);
 void page_text_lines(struct page *page, const struct dom_node *node, size_t *first, size_t *end);

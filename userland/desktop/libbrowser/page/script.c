@@ -2036,6 +2036,7 @@ page_start_scripts(
 	host.selector_engine = page_selector_engine;
 	host.user_states_settle = page_user_states_settle;
 	host.node_box = page_node_box;
+	host.node_size = page_node_size;
 	host.node_scroll_box = page_node_scroll_box;
 	host.node_local_point = page_node_local_point;
 	host.intersections = page_intersections;

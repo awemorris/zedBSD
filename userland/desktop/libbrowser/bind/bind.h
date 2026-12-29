@@ -155,6 +155,10 @@ struct bind_paint_candidate {
 	const struct vm_string *url;
 };
 
+/* The axes bind_host.node_size is asked for. */
+#define BIND_SIZE_WIDTH		0x1U
+#define BIND_SIZE_HEIGHT	0x2U
+
 struct bind_box {
 	double x;
 	double y;
@@ -905,6 +909,12 @@ struct bind_host {
 	int (*program_fullscreen)(void *context);
 	/* May copy no_generated_box proof even when the ordinary bounds query returns zero. */
 	int (*node_box)(void *context, struct dom_node *node, struct bind_box *box);
+	/*
+	 * The size of an element's box for the measures that tell nothing of its place (clientWidth, offsetHeight): axes says
+	 * which (BIND_SIZE_WIDTH, BIND_SIZE_HEIGHT; none for the root's client area), and only those sizes, the borders, the
+	 * zoom and block are given.  The host may answer without laying the page out when the size cannot have changed.  NULL: node_box.
+	 */
+	int (*node_size)(void *context, struct dom_node *node, unsigned axes, struct bind_box *box);
 	/* The same with what a block scrolls over (scroll_width, scroll_height, scroll_flip_x and _y, scroll_vertical), which node_box leaves zero: it walks the boxes inside the block. */
 	int (*node_scroll_box)(void *context, struct dom_node *node, struct bind_box *box);
 	/*
