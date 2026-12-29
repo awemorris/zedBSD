@@ -89,7 +89,8 @@ if ! run_test unmutated close-discards-ranges left-slow left-timeout left-nomem 
     line-discard-edge-both line-discard-keep-count line-discard-neighbours \
     range-discard-edge range-discard-lines range-discard-inside \
     range-discard-busy range-discard-bad-read range-discard-gone \
-    range-discard-journal range-discard-journal-read; then
+    range-discard-journal range-discard-journal-read \
+    drop-range drop-range-wide drop-range-many; then
 	echo "the unmutated copy does not pass (see $WORK/unmutated.log)"
 	exit 1
 fi
@@ -285,6 +286,25 @@ mutate journal-lines-lost $U 's/\Qbuf_discard_range(mountp->m_disk, block, block
 # Each call of the journal's discard has a record of its own.
 mutate journal-reads-again $U 's/\Qerror = buf_discard_range(\E/kern_memset(&left, 0, sizeof(left));\n\t\t\terror = buf_discard_range(/g' \
     range-discard-journal-read
+
+# A range's walk by address does not begin at the head of its first line.
+mutate drop-lines-no-head $B 's/\Qline_start = start - start % line_blocks;\E(\n\twhile \(line_start < end\) \{\n\t\tirq)/line_start = start;$1/' \
+    drop-range
+# A line in use ends the walk by address.
+mutate drop-lines-busy-ends $B 's/(static int\ndrop_lines\(.*?)error = EBUSY;/$1\{ error = EBUSY; line_start = end; break; \}/s' \
+    drop-range
+# A line the walk by address left is not reported.
+mutate drop-lines-busy-silent $B 's/(static int\ndrop_lines\(.*?)error = EBUSY;/$1;/s' \
+    drop-range
+# A bucket a line was taken from is not looked at again.
+mutate drop-buckets-once $B 's/\Q(*dropped)++;\E\n\t\t\tcontinue;\n/(*dropped)++;\n/' \
+    drop-range-many
+# The walk of the table takes lines before the range.
+mutate drop-buckets-before $B 's/(static int\ndrop_buckets\(.*?)\Qbuffer->b_block + buffer->b_block_count <= start)\E/$1buffer->b_block + buffer->b_block_count + 64U <= start)/s' \
+    drop-range-wide
+# A line the walk of the table left is not reported.
+mutate drop-buckets-busy-silent $B 's/(static int\ndrop_buckets\(.*?)error = EBUSY;/$1;/s' \
+    drop-range-wide
 
 echo "$n mutations, $survived survived"
 [ "$survived" -eq 0 ]
