@@ -47,6 +47,7 @@
 #define PROBE_USERADD_PATH	"/usr/sbin/useradd"
 #define PROBE_USERDEL_PATH	"/usr/sbin/userdel"
 #define PROBE_SLEEP_PATH	"/bin/sleep"
+#define PROBE_SYSTEM_DEV	"/dev/system"
 #define PROBE_RUN_DIR		"/run"
 #define PROBE_PRIVATE_SOCK	"/run/account-probe.sock"
 #define PROBE_PEER_SOCK		"/run/account-probe-peer.sock"
@@ -100,6 +101,25 @@ enum probe_account_state {
 };
 
 /*
+ * One process entry copied from /dev/system for locating accountd processes.
+ */
+struct probe_proc {
+	pid_t pid;
+	pid_t ppid;
+	uid_t uid;
+	char command[KERN_SYSTEM_PROCESS_COMMAND_MAX];
+};
+
+/*
+ * Dynamically sized process table snapshot returned by /dev/system.
+ */
+struct probe_proc_list {
+	struct probe_proc *items;
+	size_t count;
+	size_t capacity;
+};
+
+/*
  * Full runtime state of one probe invocation, tracking everything created so
  * that the single cleanup pass can tear down only what this run owns.
  */
@@ -122,6 +142,8 @@ struct probe_state {
 	uid_t known_uids[PROBE_KNOWN_UID_MAX];
 	size_t known_uid_count;
 	pid_t daemon_pid;
+	pid_t store_pid;
+	pid_t net_pid;
 	char secret1[PROBE_SECRET_LEN + 1U];
 	char secret2[PROBE_SECRET_LEN + 1U];
 };
@@ -174,6 +196,13 @@ static int probe_peer_case(const struct probe_state *state, int listen_fd, uid_t
 static void probe_check_daemon_isolation(struct probe_state *state, const char *sock_path, const char *prefix, int is_system);
 static void probe_check_kernel_getpeereid(struct probe_state *state);
 static void probe_check_user_separation(struct probe_state *state);
+static void probe_proc_list_free(struct probe_proc_list *list);
+static int probe_proc_list_take(struct probe_proc_list *list);
+static int probe_find_private_children(const struct probe_proc_list *list, pid_t daemon_pid, uid_t store_uid, uid_t net_uid, pid_t *store_pid, pid_t *net_pid);
+static int probe_wait_stopped(pid_t pid, int timeout_ms);
+static int probe_try_attach_denied(const struct probe_state *state, uid_t as_uid, gid_t as_gid, pid_t target_pid, char *reason, size_t reason_size);
+static int probe_try_attach_control(const struct probe_state *state, char *reason, size_t reason_size);
+static void probe_check_trace(struct probe_state *state);
 static int probe_start_daemon(struct probe_state *state);
 static int probe_stop_daemon(struct probe_state *state, int expect_zero, int *exit_code);
 static void probe_resolve_service_ids(struct probe_state *state);
@@ -200,6 +229,8 @@ main(
 	/* Initializes the run state before inspecting arguments or environment. */
 	memset(&state, 0, sizeof(state));
 	state.daemon_pid = -1;
+	state.store_pid = -1;
+	state.net_pid = -1;
 
 	/* Parses the optional --service flag and rejects unknown arguments. */
 	if (argc == 2 && strcmp(argv[1], "--service") == 0) {
@@ -245,6 +276,8 @@ main(
 		probe_check_permissions(&state);
 	if (prep_result == 0 && !probe_aborted(&state))
 		probe_check_user_separation(&state);
+	if (prep_result == 0 && !probe_aborted(&state))
+		probe_check_trace(&state);
 
 	/* Records a timeout or signal interruption that ended the run early. */
 	if (prep_result == 0 && probe_aborted(&state))
@@ -2163,6 +2196,512 @@ probe_check_user_separation(
 	/* Verifies kernel getpeereid semantics independently of accountd. */
 	if (!probe_aborted(state))
 		probe_check_kernel_getpeereid(state);
+}
+
+/* Releases storage held by a process table snapshot. */
+static void
+probe_proc_list_free(
+	struct probe_proc_list *list)
+{
+	/* Frees the item array and clears counts. */
+	free(list->items);
+	list->items = NULL;
+	list->count = 0U;
+	list->capacity = 0U;
+}
+
+/* Takes a complete snapshot of running processes via /dev/system. */
+static int
+probe_proc_list_take(
+	struct probe_proc_list *list)
+{
+	struct process_info info;
+	struct probe_proc *grown;
+	struct probe_proc *slot;
+	size_t next_cap;
+	int32_t cursor;
+	int fd;
+	int status;
+	int error;
+
+	/* Starts with an empty snapshot. */
+	list->items = NULL;
+	list->count = 0U;
+	list->capacity = 0U;
+
+	/* Opens /dev/system to enumerate kernel process records. */
+	fd = open(PROBE_SYSTEM_DEV, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return errno;
+
+	/* Walks every process in ascending PID order until ENOENT. */
+	cursor = -1;
+	for (;;) {
+		memset(&info, 0, sizeof(info));
+		info.pid = cursor;
+		status = ioctl(fd, KERN_SYSTEM_GET_PROCESS, &info);
+		if (status != 0) {
+			error = errno;
+			if (error == ENOENT)
+				break;
+			(void)close(fd);
+			probe_proc_list_free(list);
+			return error;
+		}
+		if (info.version != KERN_SYSTEM_PROCESS_INFO_VERSION ||
+		    info.struct_size != sizeof(info)) {
+			(void)close(fd);
+			probe_proc_list_free(list);
+			return EINVAL;
+		}
+
+		/* Grows the snapshot array when full. */
+		if (list->count == list->capacity) {
+			if (list->capacity == 0U) {
+				next_cap = 256U;
+			} else {
+				if (list->capacity > SIZE_MAX / 2U) {
+					(void)close(fd);
+					probe_proc_list_free(list);
+					return EOVERFLOW;
+				}
+				next_cap = list->capacity * 2U;
+			}
+			if (next_cap > SIZE_MAX / sizeof(*grown)) {
+				(void)close(fd);
+				probe_proc_list_free(list);
+				return EOVERFLOW;
+			}
+			grown = realloc(list->items, next_cap * sizeof(*grown));
+			if (grown == NULL) {
+				(void)close(fd);
+				probe_proc_list_free(list);
+				return ENOMEM;
+			}
+			list->items = grown;
+			list->capacity = next_cap;
+		}
+
+		/* Stores the process identity and command name. */
+		slot = &list->items[list->count];
+		slot->pid = (pid_t)info.pid;
+		slot->ppid = (pid_t)info.ppid;
+		slot->uid = (uid_t)info.uid;
+		memcpy(slot->command, info.command, sizeof(slot->command));
+		slot->command[sizeof(slot->command) - 1U] = '\0';
+		list->count++;
+		cursor = info.pid;
+	}
+
+	/* Closes /dev/system after capturing the whole table. */
+	(void)close(fd);
+
+	/* Succeeded: snapshot holds all processes. */
+	return 0;
+}
+
+/* Finds the private daemon's store and network-parent children and verifies all three UIDs. */
+static int
+probe_find_private_children(
+	const struct probe_proc_list *list,
+	pid_t daemon_pid,
+	uid_t store_uid,
+	uid_t net_uid,
+	pid_t *store_pid,
+	pid_t *net_pid)
+{
+	const struct probe_proc *proc;
+	pid_t found_store;
+	pid_t found_net;
+	int daemon_ok;
+	int store_count;
+	int net_count;
+	size_t i;
+
+	/* Scans the snapshot for the supervisor and its two separated children. */
+	daemon_ok = 0;
+	found_store = -1;
+	found_net = -1;
+	store_count = 0;
+	net_count = 0;
+	for (i = 0U; i < list->count; i++) {
+		proc = &list->items[i];
+		if (proc->pid == daemon_pid && proc->uid == 0)
+			daemon_ok = 1;
+		if (proc->ppid != daemon_pid)
+			continue;
+		if (proc->uid == store_uid) {
+			found_store = proc->pid;
+			store_count++;
+		} else if (proc->uid == net_uid) {
+			found_net = proc->pid;
+			net_count++;
+		}
+	}
+
+	/* Requires the root supervisor plus exactly one store and one network parent. */
+	if (!daemon_ok || store_count != 1 || net_count != 1)
+		return ENOENT;
+	*store_pid = found_store;
+	*net_pid = found_net;
+
+	/* Succeeded: all three processes matched expected UIDs. */
+	return 0;
+}
+
+/* Polls waitpid until a traced process stops for SIGSTOP or timeout_ms expires. */
+static int
+probe_wait_stopped(
+	pid_t pid,
+	int timeout_ms)
+{
+	int64_t deadline;
+	pid_t waited;
+	int status;
+
+	/* Waits in short non-blocking steps for a ptrace stop. */
+	deadline = probe_clock_ms() + timeout_ms;
+	for (;;) {
+		status = 0;
+		waited = waitpid(pid, &status, WUNTRACED | WNOHANG);
+		if (waited == pid) {
+			if (WIFSTOPPED(status))
+				return 0;
+			return ECHILD;
+		}
+		if (waited < 0) {
+			if (errno == EINTR)
+				continue;
+			return errno;
+		}
+		if (probe_clock_ms() >= deadline)
+			return ETIMEDOUT;
+		probe_sleep_ms(PROBE_POLL_STEP_MS);
+	}
+}
+
+/* Attempts PT_ATTACH to target_pid as as_uid:as_gid and expects EPERM; detaches immediately if attached. */
+static int
+probe_try_attach_denied(
+	const struct probe_state *state,
+	uid_t as_uid,
+	gid_t as_gid,
+	pid_t target_pid,
+	char *reason,
+	size_t reason_size)
+{
+	pid_t child;
+	int ptrace_result;
+	int saved_errno;
+	int status;
+	int error;
+	int code;
+
+	/* Forks a child to drop to as_uid:as_gid before attempting PT_ATTACH. */
+	(void)fflush(stdout);
+	child = fork();
+	if (child < 0) {
+		(void)snprintf(reason, reason_size, "fork failed");
+		return errno;
+	}
+	if (child == 0) {
+		probe_reset_child_signals();
+		error = probe_drop_ids(as_uid, as_gid);
+		if (error != 0)
+			_exit(1);
+
+		/* Attempts to attach; if attach unexpectedly succeeds, immediately detaches. */
+		errno = 0;
+		ptrace_result = ptrace(PT_ATTACH, target_pid, NULL, 0);
+		if (ptrace_result == 0) {
+			(void)probe_wait_stopped(target_pid, 2000);
+			(void)ptrace(PT_DETACH, target_pid, NULL, 0);
+			_exit(2);
+		}
+		saved_errno = errno;
+		if (saved_errno == EPERM)
+			_exit(0);
+		_exit(3);
+	}
+
+	/* Evaluates the child's report within the 5-second wait limit. */
+	status = 0;
+	error = probe_wait_child(state, child, PROBE_WAIT_MS, &status);
+	if (error != 0) {
+		(void)snprintf(reason, reason_size, "wait failed: %s", strerror(error));
+		return error;
+	}
+	if (!WIFEXITED(status)) {
+		(void)snprintf(reason, reason_size, "child terminated abnormally");
+		return ECHILD;
+	}
+	code = WEXITSTATUS(status);
+	if (code == 0)
+		return 0;
+	if (code == 1)
+		(void)snprintf(reason, reason_size, "privilege drop failed");
+	else if (code == 2)
+		(void)snprintf(reason, reason_size, "PT_ATTACH succeeded unexpectedly (detached)");
+	else if (code == 3)
+		(void)snprintf(reason, reason_size, "PT_ATTACH failed with errno other than EPERM");
+	else
+		(void)snprintf(reason, reason_size, "unexpected child status %d", code);
+
+	/* Reports that the attach was not refused with EPERM. */
+	return EPERM;
+}
+
+/* Verifies as a positive control that user 1 can PT_ATTACH and PT_DETACH its own sleeping child. */
+static int
+probe_try_attach_control(
+	const struct probe_state *state,
+	char *reason,
+	size_t reason_size)
+{
+	char *sleep_argv[3];
+	unsigned char pid_bytes[sizeof(pid_t)];
+	unsigned char byte;
+	size_t need;
+	int pid_pipe[2];
+	int ready_pipe[2];
+	pid_t tracer;
+	pid_t sleeper;
+	pid_t reported_sleeper;
+	ssize_t got;
+	int devnull;
+	int status;
+	int ptrace_result;
+	int poll_err;
+	int error;
+	int code;
+
+	/* Creates a pipe so the parent learns sleeper's PID in case tracer times out. */
+	status = pipe(pid_pipe);
+	if (status != 0) {
+		(void)snprintf(reason, reason_size, "pipe failed");
+		return errno;
+	}
+	(void)fcntl(pid_pipe[0], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(pid_pipe[1], F_SETFD, FD_CLOEXEC);
+
+	/* Forks the user-1 tracer process. */
+	(void)fflush(stdout);
+	tracer = fork();
+	if (tracer < 0) {
+		error = errno;
+		(void)close(pid_pipe[0]);
+		(void)close(pid_pipe[1]);
+		(void)snprintf(reason, reason_size, "fork failed");
+		return error;
+	}
+	if (tracer == 0) {
+		probe_reset_child_signals();
+		(void)close(pid_pipe[0]);
+		error = probe_drop_ids(state->uid1, state->gid1);
+		if (error != 0)
+			_exit(1);
+
+		/* Creates a close-on-exec pipe to observe completion of exec("/bin/sleep"). */
+		status = pipe(ready_pipe);
+		if (status != 0)
+			_exit(2);
+		(void)fcntl(ready_pipe[0], F_SETFD, FD_CLOEXEC);
+		(void)fcntl(ready_pipe[1], F_SETFD, FD_CLOEXEC);
+
+		/* Forks the sleeper grandchild, which execs /bin/sleep to clear set_id. */
+		sleeper = fork();
+		if (sleeper < 0)
+			_exit(3);
+		if (sleeper == 0) {
+			probe_reset_child_signals();
+			(void)close(pid_pipe[1]);
+			(void)close(ready_pipe[0]);
+			devnull = open("/dev/null", O_RDWR);
+			if (devnull >= 0) {
+				(void)dup2(devnull, 0);
+				(void)dup2(devnull, 1);
+				(void)dup2(devnull, 2);
+				if (devnull > 2)
+					(void)close(devnull);
+			}
+			sleep_argv[0] = PROBE_SLEEP_PATH;
+			sleep_argv[1] = "30";
+			sleep_argv[2] = NULL;
+			(void)execv(PROBE_SLEEP_PATH, sleep_argv);
+			byte = 'E';
+			(void)write(ready_pipe[1], &byte, 1U);
+			_exit(127);
+		}
+
+		/* Reports sleeper's PID to parent, then waits for sleeper's exec to complete. */
+		(void)write(pid_pipe[1], &sleeper, sizeof(sleeper));
+		(void)close(pid_pipe[1]);
+		(void)close(ready_pipe[1]);
+		error = probe_poll_read_byte(NULL, ready_pipe[0], &byte, PROBE_WAIT_MS);
+		(void)close(ready_pipe[0]);
+		if (error != EPIPE) {
+			(void)kill(sleeper, SIGKILL);
+			(void)probe_wait_child(NULL, sleeper, PROBE_WAIT_MS, NULL);
+			_exit(4);
+		}
+
+		/* Attaches to the sleeping child, waits for SIGSTOP, then detaches. */
+		ptrace_result = ptrace(PT_ATTACH, sleeper, NULL, 0);
+		if (ptrace_result != 0) {
+			(void)kill(sleeper, SIGKILL);
+			(void)probe_wait_child(NULL, sleeper, PROBE_WAIT_MS, NULL);
+			_exit(5);
+		}
+		error = probe_wait_stopped(sleeper, PROBE_WAIT_MS);
+		if (error != 0) {
+			(void)ptrace(PT_DETACH, sleeper, NULL, 0);
+			(void)kill(sleeper, SIGKILL);
+			(void)probe_wait_child(NULL, sleeper, PROBE_WAIT_MS, NULL);
+			_exit(6);
+		}
+		ptrace_result = ptrace(PT_DETACH, sleeper, NULL, 0);
+		(void)kill(sleeper, SIGKILL);
+		(void)probe_wait_child(NULL, sleeper, PROBE_WAIT_MS, NULL);
+		if (ptrace_result != 0)
+			_exit(7);
+		_exit(0);
+	}
+
+	/* Reads sleeper's PID with a bounded poll and waits for tracer to finish. */
+	(void)close(pid_pipe[1]);
+	reported_sleeper = -1;
+	poll_err = probe_poll_read_byte(state, pid_pipe[0], &byte, PROBE_WAIT_MS);
+	if (poll_err == 0) {
+		pid_bytes[0] = byte;
+		need = sizeof(pid_bytes) - 1U;
+		got = (ssize_t)sizeof(pid_bytes);
+		if (need > 0U) {
+			got = read(pid_pipe[0], pid_bytes + 1U, need);
+			if (got == (ssize_t)need)
+				got = (ssize_t)sizeof(pid_bytes);
+		}
+		if (got == (ssize_t)sizeof(pid_bytes))
+			memcpy(&reported_sleeper, pid_bytes, sizeof(reported_sleeper));
+	}
+	(void)close(pid_pipe[0]);
+	status = 0;
+	error = probe_wait_child(state, tracer, PROBE_WAIT_MS, &status);
+
+	/* Ensures no grandchild sleeper can outlive a timed-out tracer before userdel. */
+	if (reported_sleeper > 0) {
+		status = kill(reported_sleeper, 0);
+		if (status == 0) {
+			(void)kill(reported_sleeper, SIGKILL);
+			probe_sleep_ms(50);
+		}
+	}
+	if (error != 0) {
+		(void)snprintf(reason, reason_size, "control tracer wait failed: %s", strerror(error));
+		return error;
+	}
+	if (!WIFEXITED(status)) {
+		(void)snprintf(reason, reason_size, "control tracer terminated abnormally");
+		return ECHILD;
+	}
+	code = WEXITSTATUS(status);
+	if (code == 0)
+		return 0;
+	if (code == 4)
+		(void)snprintf(reason, reason_size, "sleeper exec failed");
+	else if (code == 5)
+		(void)snprintf(reason, reason_size, "user 1 PT_ATTACH to own child failed");
+	else if (code == 6)
+		(void)snprintf(reason, reason_size, "attached child did not stop");
+	else if (code == 7)
+		(void)snprintf(reason, reason_size, "user 1 PT_DETACH failed");
+	else
+		(void)snprintf(reason, reason_size, "control tracer failed with status %d", code);
+
+	/* Reports control attach failure. */
+	return EIO;
+}
+
+/* Verifies ptrace isolation for all three private accountd processes plus a positive control. */
+static void
+probe_check_trace(
+	struct probe_state *state)
+{
+	struct probe_proc_list list;
+	char reason[192];
+	int64_t deadline;
+	pid_t store_pid;
+	pid_t net_pid;
+	int remaining;
+	int found;
+	int error;
+
+	/* Polls /dev/system until store (uid 82/_account) and net (uid 83/_accountnet) appear. */
+	found = 0;
+	store_pid = -1;
+	net_pid = -1;
+	deadline = probe_clock_ms() + PROBE_WAIT_MS;
+	for (;;) {
+		error = probe_proc_list_take(&list);
+		if (error == 0) {
+			error = probe_find_private_children(&list,
+							    state->daemon_pid,
+							    state->store_uid,
+							    state->net_uid,
+							    &store_pid,
+							    &net_pid);
+			probe_proc_list_free(&list);
+			if (error == 0) {
+				found = 1;
+				break;
+			}
+		}
+		remaining = probe_time_left_ms(state, deadline);
+		if (remaining <= 0)
+			break;
+		if (remaining > PROBE_POLL_STEP_MS)
+			remaining = PROBE_POLL_STEP_MS;
+		probe_sleep_ms(remaining);
+	}
+	if (!found) {
+		probe_report(state, "trace-pids", 0, "could not locate store and net children with expected UIDs");
+		return;
+	}
+	state->store_pid = store_pid;
+	state->net_pid = net_pid;
+	probe_report(state, "trace-pids", 1, NULL);
+
+	/* Checks user 1 cannot PT_ATTACH to the starting daemon, store or network parent. */
+	if (probe_aborted(state))
+		return;
+	reason[0] = '\0';
+	error = probe_try_attach_denied(state, state->uid1, state->gid1, state->daemon_pid, reason, sizeof(reason));
+	probe_report(state, "trace-deny-daemon", error == 0, reason);
+
+	if (probe_aborted(state))
+		return;
+	reason[0] = '\0';
+	error = probe_try_attach_denied(state, state->uid1, state->gid1, state->store_pid, reason, sizeof(reason));
+	probe_report(state, "trace-deny-store", error == 0, reason);
+
+	if (probe_aborted(state))
+		return;
+	reason[0] = '\0';
+	error = probe_try_attach_denied(state, state->uid1, state->gid1, state->net_pid, reason, sizeof(reason));
+	probe_report(state, "trace-deny-net", error == 0, reason);
+
+	/* Checks another process of store's UID (82) also gets EPERM attaching to store. */
+	if (probe_aborted(state))
+		return;
+	reason[0] = '\0';
+	error = probe_try_attach_denied(state, state->store_uid, state->store_gid, state->store_pid, reason, sizeof(reason));
+	probe_report(state, "trace-deny-same-uid", error == 0, reason);
+
+	/* Checks as a positive control that user 1 can attach and detach its own child. */
+	if (probe_aborted(state))
+		return;
+	reason[0] = '\0';
+	error = probe_try_attach_control(state, reason, sizeof(reason));
+	probe_report(state, "trace-control", error == 0, reason);
 }
 
 /* Starts the probe's private accountd child and waits up to 5 seconds for it to answer. */
