@@ -117,6 +117,76 @@ static const struct layout_box *editing_box_lookup(void *context, const struct d
 static const struct layout_box *editing_page_lookup(void *context, const struct dom_node *node);
 
 /*
+ * Tells a host's page that an undo or a redo is about to change it
+ * (beforeinput); *canceled says that a listener refused it.
+ */
+int
+page_editing_history_before(
+	struct page *page,
+	struct dom_element *host,
+	const char *input_type,
+	int *canceled)
+{
+	struct bind_input input;
+	struct bind_window *window;
+	int skipped;
+	int error;
+
+	/* Nobody to hear it is nobody to refuse it. */
+	*canceled = 0;
+	window = page_input_window(page, &host->node);
+	skipped = bind_event_skip(window, &host->node, "beforeinput");
+	if (skipped)
+		return 0;
+
+	/* The event, which carries no data and no range. */
+	memset(&input, 0, sizeof(input));
+	input.type = "beforeinput";
+	input.input_type = input_type;
+	input.cancelable = 1;
+	error = bind_fire_input_event(window, &host->node, &input, canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard of the change to come. */
+	return 0;
+}
+
+/* Tells a host's page of an undo or a redo made (input), and shows the caret it put back. */
+int
+page_editing_history_input(
+	struct page *page,
+	struct dom_element *host,
+	const char *input_type)
+{
+	struct bind_input input;
+	struct bind_window *window;
+	int canceled;
+	int skipped;
+	int error;
+
+	/* The event, or the jobs the change left when nobody hears it. */
+	window = page_input_window(page, &host->node);
+	skipped = bind_event_skip(window, &host->node, "input");
+	if (skipped) {
+		error = bind_checkpoint(window);
+		if (error != 0)
+			return error;
+	} else {
+		memset(&input, 0, sizeof(input));
+		input.type = "input";
+		input.input_type = input_type;
+		error = bind_fire_input_event(window, &host->node, &input, &canceled);
+		if (error != 0)
+			return error;
+	}
+	editing_reveal(page);
+
+	/* Succeeded: the page heard of the change. */
+	return 0;
+}
+
+/*
  * Finds the editing host that takes an input method's text: the host of the
  * focused element (itself when it is one), or the body of the focused
  * document when nothing has the focus and it is a host; NULL for none.
@@ -2846,11 +2916,8 @@ editing_input(
 	int skipped;
 	int error;
 
-	/* The host's edit, which the history of the text controls' edits does not hold, is the newest now. */
-	window = page_input_window(page, &host->node);
-	bind_undo_host_edit(window);
-
 	/* Nobody to hear it. */
+	window = page_input_window(page, &host->node);
 	skipped = bind_event_skip(window, &host->node, "input");
 	if (skipped) {
 		error = bind_checkpoint(window);
