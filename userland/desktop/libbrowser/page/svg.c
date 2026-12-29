@@ -251,6 +251,8 @@ struct svg_style {
 	int font_weight;
 	int monospace;
 	int anchor;
+	/* The css_language its own or an ancestor's lang declares, which a picture with no computed style picks its glyph forms by. */
+	int language;
 	/* The baseline its text's y is on: dominant-baseline (inherited) unless its own alignment-baseline names one. */
 	enum svg_baseline baseline;
 	enum svg_baseline align;
@@ -732,6 +734,7 @@ static size_t svg_without_important(const char *text, size_t length);
 static int svg_parse_color(const char *text, uint32_t *color, int *none, int *current);
 static void svg_style_apply(struct svg_style *style, struct dom_document *document, const char *name, const char *value);
 static void svg_style_read(const struct dom_element *element, struct svg_style *style, int *hidden, int root);
+static void svg_style_language(const struct dom_element *element, struct svg_style *style);
 static int svg_root_skips(const char *name);
 static void svg_style_clip(const struct svg_run *run, struct svg_style *style);
 static void svg_family_parse(const char *value, int *monospace);
@@ -1456,6 +1459,7 @@ svg_style_start(
 	style->fill_fallback = 0;
 	style->stroke_fallback = 0;
 	style->css = run->scratch != NULL ? run->root_style : NULL;
+	style->language = CSS_LANGUAGE_DEFAULT;
 
 	/* The page's CSS has settled the root's color, fill and stroke; the rest of its presentation attributes are read here. */
 	if (paint != NULL) {
@@ -3417,11 +3421,19 @@ svg_text_font(
 	const void *families[CSS_FAMILIES_MAX];
 	const struct css_style *computed;
 	uint64_t serial;
+	int language;
 	int count;
 	int index;
 
 	/* The default face of the style's size and weight. */
 	text_select_font(run->text, style->monospace, style->font_size, style->font_weight, font);
+
+	/* The language picks the forms of the kanji: the computed style's (it inherits from the page), else the picture's own. */
+	language = style->language;
+	if (style->css != NULL)
+		language = style->css->language;
+	if (language != CSS_LANGUAGE_DEFAULT)
+		font->japanese = language == CSS_LANGUAGE_JAPANESE;
 
 	/* Without a computed style or a declared face there is no web font to pick. */
 	computed = style->css;
@@ -6639,6 +6651,9 @@ svg_style_read(
 	/* alignment-baseline is the element's own, not inherited. */
 	style->align = SVG_BASELINE_AUTO;
 
+	/* The language is inherited unless the element declares its own. */
+	svg_style_language(element, style);
+
 	/* The attributes. */
 	for (index = 0; index < sizeof(svg_fast_style_names) / sizeof(svg_fast_style_names[0]); index++) {
 		if (root && svg_root_skips(svg_fast_style_names[index]))
@@ -6779,6 +6794,33 @@ svg_style_read(
 			}
 		}
 	}
+}
+
+/* Reads the element's own language: an XML lang before the lang attribute. */
+static void
+svg_style_language(
+	const struct dom_element *element,
+	struct svg_style *style)
+{
+	const struct dom_attribute *attribute;
+	struct vm_string *language;
+	size_t index;
+
+	/* An xml:lang takes precedence. */
+	language = NULL;
+	for (index = 0; index < element->attribute_count && language == NULL; index++) {
+		attribute = &element->attributes[index];
+		if (attribute->ns == DOM_NS_XML && svg_same_name(attribute->name, "lang"))
+			language = attribute->value;
+	}
+
+	/* Else the plain lang attribute. */
+	if (language == NULL)
+		language = dom_attribute_ascii(element, "lang");
+
+	/* A declared language replaces the inherited one. */
+	if (language != NULL)
+		style->language = css_language_kind(language);
 }
 
 /* result = left * right (the right is applied first). */

@@ -256,9 +256,12 @@ struct text_face {
 	unsigned ligature_first_most;
 	uint32_t ligature_tables[TEXT_LIGATURE_TABLES];
 	uint16_t ligature_table_lookups[TEXT_LIGATURE_TABLES];
+	/* Whether each ligature subtable's lookup is only of an optional feature ('liga'). */
+	uint8_t ligature_table_optional[TEXT_LIGATURE_TABLES];
 	unsigned ligature_count;
 	uint32_t ligature_singles[TEXT_LIGATURE_TABLES];
 	uint16_t ligature_single_lookups[TEXT_LIGATURE_TABLES];
+	uint8_t ligature_single_optional[TEXT_LIGATURE_TABLES];
 	unsigned ligature_single_count;
 	/*
 	 * The single substitution subtables of its 'vert' (else 'vrt2')
@@ -608,7 +611,7 @@ int text_glyph_outline(struct text_system *system, const struct text_font *font,
 int text_font_char_widths(struct text_system *system, const struct text_font *font, int *average, int *maximum);
 unsigned text_vertical_index(struct text_system *system, int face, unsigned index);
 int32_t text_upright_top(struct text_system *system, const struct text_font *font, int face);
-int text_ligature(struct text_system *system, const struct text_font *font, const uint16_t *text, size_t length, size_t offset, uint32_t *glyph, size_t *units);
+int text_ligature(struct text_system *system, const struct text_font *font, const uint16_t *text, size_t length, size_t offset, int required_only, uint32_t *glyph, size_t *units);
 int text_emoji_ligature(struct text_system *system, const uint16_t *text, size_t length, size_t offset, uint32_t *glyph, size_t *units);
 unsigned text_emoji_index(struct text_system *system, uint32_t code_point);
 int text_emoji_draws(struct text_system *system, const struct text_font *font, uint32_t code_point, int selected);
@@ -730,6 +733,13 @@ struct text_shaped {
 #define TEXT_SHAPE_NO_LIGATURES	0x200U
 
 /*
+ * A bit of text_shape_begin's joins: the face's optional ligatures ('liga') are
+ * not formed; its required ones ('rlig', 'rclt') and the composition of emoji
+ * still are (CSS text with a letter-spacing).
+ */
+#define TEXT_SHAPE_NO_OPTIONAL_LIGATURES	0x400U
+
+/*
  * A walk over a range of a text, one glyph at a time (text_shape_begin): it
  * is the caller's, on its stack, and holds the text, font and text system by
  * their pointers.
@@ -759,6 +769,8 @@ struct text_shape_walk {
 	int no_emoji;
 	/* Whether no ligature is formed (TEXT_SHAPE_NO_LIGATURES). */
 	int no_ligatures;
+	/* Whether only the face's required ligatures are formed (TEXT_SHAPE_NO_OPTIONAL_LIGATURES). */
+	int required_only;
 	/* The glyphs of a reordered syllable still to give: their characters, how many, the next one, and how many characters they stand for. */
 	uint32_t order[TRUETYPE_INDIC_GLYPHS];
 	unsigned order_count;

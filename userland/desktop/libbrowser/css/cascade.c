@@ -1694,7 +1694,6 @@ static int cascade_selector_test(struct css_engine *engine, struct dom_element *
 static int cascade_anchored(struct dom_element *element, int combinator, struct dom_element *anchor);
 static int cascade_language(struct dom_element *element, const struct vm_string *range);
 static struct vm_string *cascade_language_declared(struct dom_element *element);
-static int cascade_language_kind(const struct vm_string *language);
 static int cascade_language_matches(const struct vm_string *language, const struct vm_string *range);
 static int cascade_places_free(const struct css_selector *selectors, size_t count);
 static int cascade_pseudo_class(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
@@ -8059,7 +8058,7 @@ cascade_compute(
 	if (element != NULL) {
 		language = cascade_language_declared(element);
 		if (language != NULL)
-			style->language = cascade_language_kind(language);
+			style->language = css_language_kind(language);
 	}
 
 	/* Gathers the declarations that apply, in cascade order, noting the pseudo-elements some rule gives the element. */
@@ -18738,63 +18737,10 @@ cascade_language_declared(
 			return attribute->value;
 	}
 
-	/* HTML elements may declare language in their ordinary lang attribute. */
-	if (element->ns == DOM_NS_HTML)
+	/* HTML and SVG elements may declare language in their ordinary lang attribute. */
+	if (element->ns == DOM_NS_HTML || element->ns == DOM_NS_SVG)
 		return dom_attribute_ascii(element, "lang");
 	return NULL;
-}
-
-/*
- * Tells which css_language a declared language is, by its primary subtag (ASCII folded): ja, ko, and zh or zho, which may
- * also end at an underscore.
- */
-static int
-cascade_language_kind(
-	const struct vm_string *language)
-{
-	uint16_t first;
-	uint16_t second;
-	uint16_t third;
-	uint16_t boundary;
-	size_t end;
-
-	/* Only these two- and three-letter primary subtags name a language that matters here. */
-	if (language->length < 2)
-		return CSS_LANGUAGE_DEFAULT;
-	first = vm_string_at(language, 0);
-	second = vm_string_at(language, 1);
-	if (first >= 'A' && first <= 'Z')
-		first += 'a' - 'A';
-	if (second >= 'A' && second <= 'Z')
-		second += 'a' - 'A';
-
-	/* Chinese: zh or zho, up to the end, a hyphen or an underscore. */
-	if (first == 'z' && second == 'h') {
-		end = 2;
-		if (language->length > 2) {
-			third = vm_string_at(language, 2);
-			if (third == 'o' || third == 'O')
-				end = 3;
-		}
-		if (language->length > end) {
-			boundary = vm_string_at(language, end);
-			if (boundary != '-' && boundary != '_')
-				return CSS_LANGUAGE_DEFAULT;
-		}
-		return CSS_LANGUAGE_CHINESE;
-	}
-
-	/* Japanese and Korean: the two letters, up to the end or a hyphen. */
-	if (language->length > 2) {
-		boundary = vm_string_at(language, 2);
-		if (boundary != '-')
-			return CSS_LANGUAGE_DEFAULT;
-	}
-	if (first == 'j' && second == 'a')
-		return CSS_LANGUAGE_JAPANESE;
-	if (first == 'k' && second == 'o')
-		return CSS_LANGUAGE_KOREAN;
-	return CSS_LANGUAGE_DEFAULT;
 }
 
 /* Compares a language with a single range using ASCII folding and a hyphen boundary. */
@@ -35657,6 +35603,59 @@ cascade_generic_is(
 
 	/* Every unit agrees. */
 	return 1;
+}
+
+/*
+ * Tells which css_language a declared language is, by its primary subtag (ASCII folded): ja, ko, and zh or zho, which may
+ * also end at an underscore.
+ */
+int
+css_language_kind(
+	const struct vm_string *language)
+{
+	uint16_t first;
+	uint16_t second;
+	uint16_t third;
+	uint16_t boundary;
+	size_t end;
+
+	/* Only these two- and three-letter primary subtags name a language that matters here. */
+	if (language->length < 2)
+		return CSS_LANGUAGE_DEFAULT;
+	first = vm_string_at(language, 0);
+	second = vm_string_at(language, 1);
+	if (first >= 'A' && first <= 'Z')
+		first += 'a' - 'A';
+	if (second >= 'A' && second <= 'Z')
+		second += 'a' - 'A';
+
+	/* Chinese: zh or zho, up to the end, a hyphen or an underscore. */
+	if (first == 'z' && second == 'h') {
+		end = 2;
+		if (language->length > 2) {
+			third = vm_string_at(language, 2);
+			if (third == 'o' || third == 'O')
+				end = 3;
+		}
+		if (language->length > end) {
+			boundary = vm_string_at(language, end);
+			if (boundary != '-' && boundary != '_')
+				return CSS_LANGUAGE_DEFAULT;
+		}
+		return CSS_LANGUAGE_CHINESE;
+	}
+
+	/* Japanese and Korean: the two letters, up to the end or a hyphen. */
+	if (language->length > 2) {
+		boundary = vm_string_at(language, 2);
+		if (boundary != '-')
+			return CSS_LANGUAGE_DEFAULT;
+	}
+	if (first == 'j' && second == 'a')
+		return CSS_LANGUAGE_JAPANESE;
+	if (first == 'k' && second == 'o')
+		return CSS_LANGUAGE_KOREAN;
+	return CSS_LANGUAGE_DEFAULT;
 }
 
 /* Finds the generic family's keyword a font-family name is, which matches in any ASCII case: the keyword in small letters, or NULL. */
