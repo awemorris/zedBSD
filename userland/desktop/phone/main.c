@@ -252,6 +252,7 @@ static int ph_pixel(int units, unsigned scale);
 static void ph_logical_size(struct ph_window *phone);
 static void ph_part_pixels(const struct ph_window *phone, const struct kl_rect *logical, unsigned count, struct kl_rect *pixels);
 static void ph_draw(struct ph_window *phone, uint64_t now_us);
+static void ph_pane_finish(struct ph_window *phone, uint64_t now_us, int save_all);
 static int ph_wait(const struct ph_window *phone, uint64_t now_us);
 static void ph_store_start(void);
 static void ph_phone_round(struct ph_window *phone);
@@ -330,13 +331,14 @@ main(
 	if (error != 0)
 		ph_log("FONT missing error=%d", error);
 
-	/* The contacts and their timelines, then the view's state (the latest contact shown). */
+	/* The contacts and their timelines, then the view's state with any saved column width loaded. */
 	ph_store_start();
 	error = ph_view_init(&phone.view);
 	if (error != 0) {
 		ph_log("FAILED operation=view error=%d", error);
 		return 1;
 	}
+	pn_keep_load(&phone.view.panes, "phone");
 
 	/* A number asked (a notification's click, ws197-p004 section 7): its conversation shown. */
 	if (peer != NULL) {
@@ -416,8 +418,9 @@ main(
 	/* The log the tests read. */
 	ph_log("SYSTEM phone=%d sync=%d", phone.system != NULL, phone.phone_sync);
 
-	/* The loop until the window closes. */
+	/* The loop until the window closes, flushing any deferred pane width save on exit. */
 	status = ph_loop(&phone, timeout);
+	ph_pane_finish(&phone, kl_clock_us(), 1);
 
 	/* The selector must stop using its parent connection before the application closes. */
 	kl_file_chooser_destroy(phone.chooser);
@@ -538,6 +541,7 @@ ph_loop(
 	uint64_t started;
 	uint64_t now;
 	uint64_t second;
+	unsigned pane_flags;
 	int changed;
 	int status;
 	int taken;
@@ -637,8 +641,16 @@ ph_loop(
 			}
 		}
 
-		/* A frame, then what its buttons asked. */
+		/* Advances pane timers (delayed keyboard saves and reset redraws). */
+		pane_flags = pn_tick(&phone->view.panes, phone->ui, now);
+		if ((pane_flags & PN_WHOLE) != 0U)
+			phone->dirty = 1;
+		if ((pane_flags & PN_PART) != 0U)
+			phone->lit_changed = 1;
+
+		/* A frame, any due pane save or drag report, then what its buttons asked. */
 		ph_draw(phone, now);
+		ph_pane_finish(phone, now, 0);
 		ph_requests(phone);
 	}
 }
@@ -652,8 +664,31 @@ ph_input(
 	struct ph_window *phone,
 	const struct kl_window_event *event)
 {
+	unsigned pane_flags;
 	int redraw;
 	int taken;
+
+	/* Ctrl+Q quits even while a divider drag is active. */
+	if (event->kind == KL_WINDOW_KEY &&
+	    event->pressed &&
+	    (event->modifiers & KL_MOD_CTRL) != 0U &&
+	    event->code == PH_KEY_Q) {
+		phone->view.quit = 1;
+		return;
+	}
+
+	/* Lets go of pane dragging while an active call card covers the window, otherwise feeds the pane divider first. */
+	if (phone->view.call_count != 0U) {
+		pane_flags = pn_let_go(&phone->view.panes, phone->ui);
+	} else {
+		pane_flags = pn_input(&phone->view.panes, phone->ui, event, phone->scale);
+	}
+	if ((pane_flags & PN_WHOLE) != 0U)
+		phone->dirty = 1;
+	if ((pane_flags & PN_PART) != 0U)
+		phone->lit_changed = 1;
+	if ((pane_flags & PN_TOOK) != 0U)
+		return;
 
 	/*
 	 * Any input may change the view, but a motion of the pointer only when
@@ -833,9 +868,13 @@ ph_draw(
 	struct kl_glass_panel panels[PH_PANELS_MAX];
 	struct kl_event event;
 	struct kl_rect parts[KL_FRAME_PARTS_MAX];
+	uint64_t started_us;
+	uint64_t ended_us;
+	unsigned pane_flags;
 	unsigned part_count;
 	unsigned index;
 	size_t count;
+	int whole;
 	int status;
 	int error;
 	int taken;
@@ -873,6 +912,12 @@ ph_draw(
 			part_count = 0;
 	}
 	phone->lit_changed = 0;
+
+	/* Records the frame start time and whether the whole window is being drawn. */
+	started_us = kl_clock_us();
+	whole = 0;
+	if (part_count == 0U)
+		whole = 1;
 
 	/* The view, all of it. */
 	phone->dirty = 0;
@@ -934,18 +979,61 @@ ph_draw(
 	if (phone->present_busy)
 		phone->dirty = 1;
 
-	/* The keys no widget took, and the input that met no widget. */
+	/* Reports the completed frame duration for live/guide drag mode selection. */
+	ended_us = kl_clock_us();
+	pn_drawn(&phone->view.panes, started_us, ended_us, whole);
+
+	/* The keys no widget took go to the focused pane divider first when no call card is open, then the view. */
 	for (;;) {
 		taken = kl_ui_take(phone->ui, &event);
 		if (!taken)
 			break;
 
-		/* A key is the view's; it draws again. */
+		/* A key is the pane divider's when focused, otherwise the view's. */
 		if (event.kind == KL_EVENT_KEY) {
+			if (phone->view.call_count == 0U) {
+				pane_flags = pn_key(&phone->view.panes, phone->ui, &event, now_us);
+				if ((pane_flags & PN_WHOLE) != 0U)
+					phone->dirty = 1;
+				if ((pane_flags & PN_PART) != 0U)
+					phone->lit_changed = 1;
+				if ((pane_flags & PN_TOOK) != 0U)
+					continue;
+			}
 			ph_view_key(&phone->view, event.code, event.modifiers, now_us);
 			phone->dirty = 1;
 		}
 	}
+}
+
+/* Logs any completed pane drag report and persists due pane width changes. */
+static void
+ph_pane_finish(
+	struct ph_window *phone,
+	uint64_t now_us,
+	int save_all)
+{
+	struct pn_report report;
+	int has_report;
+	int error;
+
+	/* Emits one log line when a pointer or touch drag finished. */
+	has_report = pn_take_report(&phone->view.panes, &report);
+	if (has_report) {
+		ph_log("PANE index=%u from=%d to=%d way=%s frames=%u longest_us=%llu whole_us=%llu",
+		       report.index,
+		       report.from,
+		       report.to,
+		       report.way,
+		       report.frames,
+		       (unsigned long long)report.longest_us,
+		       (unsigned long long)report.whole_us);
+	}
+
+	/* Writes due width changes (or all pending widths at exit) and logs any write error once. */
+	error = pn_keep_save(&phone->view.panes, "phone", now_us, save_all);
+	if (error != 0)
+		ph_log("PANE save error=%d", error);
 }
 
 /*
@@ -960,7 +1048,13 @@ ph_wait(
 {
 	int busy;
 	int pace;
+	int pane_wait;
 	int wait;
+
+	/* Wakes at once when a pane reset redraw or delayed settings save is due. */
+	pane_wait = pn_wait(&phone->view.panes, now_us);
+	if (pane_wait == 0)
+		return 0;
 
 	/* A frame wanted: whether it may be drawn now, or how long the compositor's answer is waited for at most (-1: until it comes, ws210-p014 F2.6). */
 	pace = -1;
@@ -986,6 +1080,10 @@ ph_wait(
 	wait = ph_view_wait(&phone->view, now_us);
 	if (wait < 0 || wait > PH_IDLE_MS)
 		wait = PH_IDLE_MS;
+
+	/* Caps the wait by the next delayed pane width save if sooner. */
+	if (pane_wait > 0 && pane_wait < wait)
+		wait = pane_wait;
 
 	/* The compositor's answer, waited for at most so long. */
 	if (pace > 0 && pace < wait)
