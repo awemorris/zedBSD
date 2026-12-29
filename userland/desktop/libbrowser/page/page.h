@@ -1119,14 +1119,16 @@ struct page_file_job;
 
 /*
  * The request for files of a page: the input that asked (rooted; NULL:
- * none), its number, whether the answer came, the reading of its paths (NULL:
- * none) and why they are not read at all (0 when they are).
+ * none), its number, whether a folder was asked for, whether the answer came,
+ * the reading of its paths (NULL: none) and why they are not read at all (0
+ * when they are).
  */
 struct page_files {
 	const struct page_file_calls *calls;
 	void *context;
 	struct dom_element *element;
 	uint64_t id;
+	int folder;
 	int answered;
 	struct page_file_job *job;
 	int error;

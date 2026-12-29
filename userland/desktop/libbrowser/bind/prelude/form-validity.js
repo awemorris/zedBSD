@@ -347,6 +347,7 @@
     if (g.HTMLInputElement) {
       var I = g.HTMLInputElement.prototype;
       bool(I, 'required', 'required'); bool(I, 'readOnly', 'readonly'); bool(I, 'multiple', 'multiple');
+      bool(I, 'webkitdirectory', 'webkitdirectory');
       str(I, 'pattern', 'pattern'); str(I, 'min', 'min'); str(I, 'max', 'max'); str(I, 'step', 'step');
       len(I, 'maxLength', 'maxlength', 'HTMLInputElement'); len(I, 'minLength', 'minlength', 'HTMLInputElement');
     }

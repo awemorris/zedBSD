@@ -5282,7 +5282,7 @@ shell_choose_file(
 	front = shell_tab_shown(tab);
 	display = NULL;
 	parent = NULL;
-	if (front && request->operation == BROWSER_FILE_OPEN) {
+	if (front && request->operation != BROWSER_FILE_CANCEL) {
 		/* The release of the press that asked does not come to the page, so what it holds is let go first. */
 		shell_page_release(state);
 		shell_touch_end(state);

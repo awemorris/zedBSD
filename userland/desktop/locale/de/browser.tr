@@ -22,10 +22,12 @@ msg	Press Esc to leave full screen	Zum Beenden des Vollbilds Esc drücken
 # userland/desktop/locale/browser.keys:16
 msg	Swipe up from the bottom edge to leave full screen	Zum Beenden des Vollbilds vom unteren Rand nach oben wischen
 # userland/desktop/browser/shell/files.c:71
+msg	Choose Folder	Ordner auswählen
+# userland/desktop/browser/shell/files.c:76
 msg	Choose File	Datei auswählen
-# userland/desktop/browser/shell/files.c:79
+# userland/desktop/browser/shell/files.c:85
 msg	Files for this page	Dateien für diese Seite
-# userland/desktop/browser/shell/files.c:83
+# userland/desktop/browser/shell/files.c:89
 msg	All files	Alle Dateien
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	Neuer Tab

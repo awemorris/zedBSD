@@ -8,7 +8,7 @@
 /*
  * The page's requests for files (<input type=file>): the engine's
  * choose_file callback opens the desktop's file chooser over the window, for
- * one request at a time, and the chooser's answer, taken in the main loop,
+ * a file or a folder, one request at a time, and the chooser's answer, taken in the main loop,
  * goes back to the view (browser_view_files_answer is called on the thread
  * that runs the view).  No path or file name is written to the log.
  */
@@ -22,7 +22,7 @@
 #include <string.h>
 
 /*
- * The folder of the file chosen last, where the next chooser starts, for as
+ * The folder that held what was chosen last, where the next chooser starts, for as
  * long as the program runs (NULL: none).  Only the main thread, which runs
  * every window, reads and writes it.
  */
@@ -35,8 +35,8 @@ static void files_close(struct shell_files *files);
 
 /*
  * Opens the chooser for a request, or ends one the page gave up.  What cannot
- * be chosen now is answered with nothing: a tab not in front (parent NULL), a
- * folder, and a request while a chooser is open.
+ * be chosen now is answered with nothing: a tab not in front (parent NULL) and
+ * a request while a chooser is open.
  */
 void
 shell_files_start(
@@ -57,20 +57,26 @@ shell_files_start(
 		return;
 	}
 
-	/* Only a file, over a window whose tab asks, one chooser at a time. */
-	if (request->operation != BROWSER_FILE_OPEN ||
-	    parent == NULL ||
+	/* Over a window whose tab asks, one chooser at a time. */
+	if (parent == NULL ||
 	    files->chooser != NULL) {
 		files_answer(view, request->id, NULL);
 		return;
 	}
 
-	/* A file to open, in the folder of the one chosen last. */
+	/* A file to open or a whole folder, from the folder that held the last choice. */
 	memset(&options, 0, sizeof(options));
-	options.mode = KL_FILE_CHOOSER_OPEN;
-	options.title = kl_tr("Choose File");
-	if (options.title == NULL)
-		options.title = "Choose File";
+	if (request->operation == BROWSER_FILE_FOLDER) {
+		options.mode = KL_FILE_CHOOSER_FOLDER;
+		options.title = kl_tr("Choose Folder");
+		if (options.title == NULL)
+			options.title = "Choose Folder";
+	} else {
+		options.mode = KL_FILE_CHOOSER_OPEN;
+		options.title = kl_tr("Choose File");
+		if (options.title == NULL)
+			options.title = "Choose File";
+	}
 	options.application = "browser";
 	options.folder = files_folder;
 
