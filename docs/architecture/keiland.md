@@ -1660,6 +1660,16 @@ A view has at most 64 workers at once. A worker's heap has a limit of its own
 (512 MiB). `BROWSER_WORKER_LOG=1` says on standard error when each worker
 starts and ends.
 
+The root script of a module worker (`type: 'module'`) is fetched by its owner,
+as a classic one's is, and what it imports by the worker's own thread, through
+the module graph of its page (`page_run_worker_module` in `page/module.c`,
+with the `credentials` of the options). The pair of ports opens when the call
+that evaluates the root returns, so a top-level `await` does not hold the
+messages back. A graph that does not load (a type that is not JavaScript, a
+syntax error, an import that fails) runs nothing and ends the worker with the
+failed note, which its owner hears as an `error` event; the reason is written
+to the console only. A page kept for Back keeps its workers running.
+
 ## Terminal: the grid of characters
 
 The terminal keeps a grid of cells, one character with its colours in each; a
