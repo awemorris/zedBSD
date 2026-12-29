@@ -1,9 +1,9 @@
 # Settings' texts in Japanese (domain settings, WS158 p004). mk/tools/tr.py update keeps the translations.
-# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:597
+# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:604
 msg	Settings	設定
 # userland/desktop/locale/settings.keys:4
 msg	Change how {1} looks and works.	{1} の見た目と動きを変えます。
-# userland/desktop/locale/settings.keys:5, userland/desktop/settings/page-network.c:176, userland/desktop/settings/page-network.c:416
+# userland/desktop/locale/settings.keys:5, userland/desktop/settings/page-network.c:176, userland/desktop/settings/page-network.c:424
 msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/settings.keys:6
 msg	Join wireless networks and turn the radio on or off.	無線のネットワークに接続し、電波を入れたり切ったりします。
@@ -47,7 +47,7 @@ msg	Arrange the displays and set their resolution and brightness.	ディスプ�
 msg	Languages	言語
 # userland/desktop/locale/settings.keys:26
 msg	The input method and the display language.	入力方式と表示の言語。
-# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:522, userland/desktop/settings/page-cloud.c:1172
+# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:522, userland/desktop/settings/page-cloud.c:1496
 msg	Storage	ストレージ
 # userland/desktop/locale/settings.keys:28
 msg	How the disks and folders are used, and the Trash.	ディスクとフォルダの使用量、ゴミ箱。
@@ -173,9 +173,9 @@ msg	Yellow	黄
 msg	Green	緑
 # userland/desktop/locale/settings.keys:93
 msg	Graphite	グラファイト
-# userland/desktop/locale/settings.keys:95, userland/desktop/settings/cloud-dialog.c:511, userland/desktop/settings/page-cloud.c:1164
+# userland/desktop/locale/settings.keys:95, userland/desktop/settings/cloud-dialog.c:511, userland/desktop/settings/cloud.c:413
 msg	Mail	メール
-# userland/desktop/locale/settings.keys:96, userland/desktop/settings/cloud-dialog.c:512, userland/desktop/settings/page-cloud.c:1166
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/cloud-dialog.c:512, userland/desktop/settings/cloud.c:415
 msg	Calendar	カレンダー
 # userland/desktop/locale/settings.keys:97
 msg	Phone	電話
@@ -219,7 +219,7 @@ msg	Short	短い
 msg	Long	長い
 # userland/desktop/locale/settings.keys:120
 msg	Acceleration	加速度
-# userland/desktop/locale/settings.keys:121, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
+# userland/desktop/locale/settings.keys:121, userland/desktop/settings/page-network.c:428, userland/desktop/settings/page-network.c:1015
 msg	None	なし
 # userland/desktop/locale/settings.keys:122
 msg	Mild	弱
@@ -255,9 +255,9 @@ msg	Name	名前
 msg	Audio	オーディオ
 # userland/desktop/locale/settings.keys:143
 msg	Computer	コンピューター
-# userland/desktop/locale/settings.keys:145, userland/desktop/settings/page-network.c:1179
+# userland/desktop/locale/settings.keys:145, userland/desktop/settings/page-network.c:1187
 msg	IPv4 address	IPv4 アドレス
-# userland/desktop/locale/settings.keys:146, userland/desktop/settings/page-network.c:1180
+# userland/desktop/locale/settings.keys:146, userland/desktop/settings/page-network.c:1188
 msg	Subnet mask	サブネットマスク
 # userland/desktop/locale/settings.keys:147, userland/desktop/settings/page-wired.c:100
 msg	IPv4 router	IPv4 ルーター
@@ -329,6 +329,16 @@ msg	Cairo	カイロ
 msg	Johannesburg	ヨハネスブルグ
 # userland/desktop/locale/settings.keys:182
 msg	UTC	UTC
+# userland/desktop/locale/settings.keys:184
+msg	This record was created by a newer version and cannot sync here.	新しい版で作られた記録のため、この版では同期できません。
+# userland/desktop/locale/settings.keys:185
+msg	Update the system to continue. Nothing was erased.	システムを更新すると続きます（何も消えていません）。
+# userland/desktop/locale/settings.keys:186
+msg	A folder cannot be created in this location.	この場所にフォルダを作れません。
+# userland/desktop/locale/settings.keys:187
+msg	Check Settings.	Settings で確かめてください。
+# userland/desktop/locale/settings.keys:188
+msg	There are too many files, so only some are shown.	ファイルが多すぎて、一部だけを見せています。
 # userland/desktop/settings/cloud-dialog.c:261, userland/desktop/settings/cloud-dialog.c:1087, userland/desktop/settings/cloud-dialog.c:1236
 msg	The account could not be removed.	アカウントを削除できませんでした。
 # userland/desktop/settings/cloud-dialog.c:504, userland/desktop/settings/cloud-dialog.c:1107
@@ -341,7 +351,7 @@ msg	Choose what to use on this computer. Only the permissions for the chosen thi
 msg	You are done in the browser. Close this page and go back to Settings.	ブラウザでの操作は終わりました。このページを閉じて、設定に戻ってください。
 # userland/desktop/settings/cloud-dialog.c:619, userland/desktop/settings/cloud-dialog.c:637
 msg	Sign in with the browser	ブラウザでサインインしてください
-# userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/dialog.c:596, userland/desktop/settings/page-display.c:279
+# userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/dialog.c:602, userland/desktop/settings/page-display.c:279
 msg	Cancel	キャンセル
 # userland/desktop/settings/cloud-dialog.c:621
 msg	Getting ready...	準備しています...
@@ -377,9 +387,9 @@ msg	Your password is not wrong, and nothing on this computer can change this. Te
 msg	Your organization does not allow this sign-in	組織の方針でサインインできません
 # userland/desktop/settings/cloud-dialog.c:774, userland/desktop/settings/cloud-dialog.c:1344
 msg	Copy the code	番号をコピー
-# userland/desktop/settings/cloud-dialog.c:789, userland/desktop/settings/page-cloud.c:879, userland/desktop/settings/page-cloud.c:883
+# userland/desktop/settings/cloud-dialog.c:789, userland/desktop/settings/page-cloud.c:1203, userland/desktop/settings/page-cloud.c:1207
 msg	Add	追加
-# userland/desktop/settings/cloud-dialog.c:791, userland/desktop/settings/page-cloud.c:440, userland/desktop/settings/page-cloud.c:443
+# userland/desktop/settings/cloud-dialog.c:791, userland/desktop/settings/page-cloud.c:469, userland/desktop/settings/page-cloud.c:472
 msg	Sign in	サインイン
 # userland/desktop/settings/cloud-dialog.c:793
 msg	Enter an app-specific password made at account.apple.com. Your Apple Account's password cannot be used.	account.apple.com で作った「App 用パスワード」を入れてください。Apple Account のパスワードは使えません。
@@ -399,7 +409,7 @@ msg	The sign-in could not be completed.	サインインできませんでした�
 msg	You did not allow the access, so the account was not added.	許可されなかったので、アカウントは追加されませんでした。
 # userland/desktop/settings/cloud-dialog.c:889
 msg	You signed in with another account. Sign in as {1}.	別のアカウントでサインインしました。{1} でサインインしてください。
-# userland/desktop/settings/cloud-dialog.c:893, userland/desktop/settings/page-cloud.c:999
+# userland/desktop/settings/cloud-dialog.c:893, userland/desktop/settings/page-cloud.c:1323
 msg	This version is not set up for {1}.	このバージョンは {1} に対応する設定がありません。
 # userland/desktop/settings/cloud-dialog.c:896
 msg	The sign-in was not finished in time.	時間内にサインインが終わりませんでした。
@@ -435,7 +445,7 @@ msg	Removing the account...	アカウントを削除しています...
 msg	Permission in the browser is needed	ブラウザでの許可が要ります
 # userland/desktop/settings/cloud-dialog.c:1111
 msg	To turn this on, sign in again in the browser and allow it.	これをオンにするには、ブラウザでもう一度サインインして許可してください。
-# userland/desktop/settings/cloud-dialog.c:1158, userland/desktop/settings/page-cloud.c:159
+# userland/desktop/settings/cloud-dialog.c:1158, userland/desktop/settings/page-cloud.c:180
 msg	Reading the accounts...	アカウントを読み込んでいます...
 # userland/desktop/settings/cloud-dialog.c:1172
 msg	Apple did not accept the address or the password. Use an app-specific password, not your Apple Account's.	アドレスかパスワードが受け付けられませんでした。Apple Account のパスワードではなく、App 用パスワードを入れてください。
@@ -455,9 +465,43 @@ msg	Mail was not allowed, so it is off.	メールは許可されなかったの�
 msg	Calendar was not allowed, so it is off.	カレンダーは許可されなかったので、オフにしました。
 # userland/desktop/settings/cloud-dialog.c:1439
 msg	Storage was not allowed, so it is off.	ストレージは許可されなかったので、オフにしました。
-# userland/desktop/settings/dialog.c:610, userland/desktop/settings/dialog.c:611, userland/desktop/settings/page-licenses.c:893
+# userland/desktop/settings/cloud.c:377
+msg	Syncing is not running	同期は動いていません
+# userland/desktop/settings/cloud.c:392
+msg	Getting ready to remove	取り除く用意をしています
+# userland/desktop/settings/cloud.c:402, userland/desktop/settings/page-display.c:1019
+msg	Off	オフ
+# userland/desktop/settings/cloud.c:406
+plural	Off · {1} change kept	Off · {1} changes kept	オフ・{1} 件の変更をためています
+# userland/desktop/settings/cloud.c:417
+msg	Files	ファイル
+# userland/desktop/settings/cloud.c:418
+plural	{1} change could not be saved. Open {2} to check it.	{1} changes could not be saved. Open {2} to check them.	{1} 件の変更を反映できませんでした。{2} を開いて確かめてください
+# userland/desktop/settings/cloud.c:428
+msg	This cannot be used with this account.	このアカウントでは使えません
+# userland/desktop/settings/cloud.c:437
+msg	The service is out of storage.	サービスの容量がいっぱいです
+# userland/desktop/settings/cloud.c:444
+msg	The record on this computer was damaged, so it is being fetched again.	手元の記録が傷んでいたため、取り直しています
+# userland/desktop/settings/cloud.c:456
+msg	It cannot be saved on this computer. Check the free space.	このコンピューターに保存できません（容量を確かめてください）
+# userland/desktop/settings/cloud.c:477
+msg	Offline	オフライン
+# userland/desktop/settings/cloud.c:482
+msg	Offline (last synced {1})	オフライン（最後の同期 {1}）
+# userland/desktop/settings/cloud.c:500
+msg	Syncing ({1} of {2})	同期しています（{1} / {2}）
+# userland/desktop/settings/cloud.c:504
+plural	Sending {1} change	Sending {1} changes	{1} 件を送信中
+# userland/desktop/settings/cloud.c:509
+msg	Syncing	同期しています
+# userland/desktop/settings/cloud.c:515
+msg	Not synced yet	まだ同期していません
+# userland/desktop/settings/cloud.c:519
+msg	Last synced {1}	最後の同期 {1}
+# userland/desktop/settings/dialog.c:616, userland/desktop/settings/dialog.c:617, userland/desktop/settings/page-licenses.c:893
 msg	Back	戻る
-# userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1400
+# userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1408
 msg	Connecting to {1}...	{1} に接続中...
 # userland/desktop/settings/network.c:407, userland/desktop/settings/network.c:723
 msg	The key of {1} must be 8 to 63 characters.	{1} のキーは 8〜63 文字である必要があります。
@@ -609,79 +653,87 @@ msg	Messages not connected	メッセージ未接続
 msg	Used as phone (messages while you are signed in here)	電話として使用中 (サインイン中のメッセージ)
 # userland/desktop/settings/page-bluetooth.c:1017
 msg	Used as phone (not connected)	電話として使用中 (未接続)
-# userland/desktop/settings/page-cloud.c:151
+# userland/desktop/settings/page-cloud.c:172
 msg	This version cannot use online accounts.	このバージョンでは外部アカウントを使えません。
-# userland/desktop/settings/page-cloud.c:155
+# userland/desktop/settings/page-cloud.c:176
 msg	The accounts cannot be read.	アカウントを読み取れません。
-# userland/desktop/settings/page-cloud.c:166
+# userland/desktop/settings/page-cloud.c:187
 msg	Accounts	アカウント
-# userland/desktop/settings/page-cloud.c:193
+# userland/desktop/settings/page-cloud.c:214
 msg	Added accounts	追加したアカウント
-# userland/desktop/settings/page-cloud.c:432, userland/desktop/settings/page-cloud.c:435, userland/desktop/settings/page-cloud.c:578
+# userland/desktop/settings/page-cloud.c:461, userland/desktop/settings/page-cloud.c:464, userland/desktop/settings/page-cloud.c:625
 msg	Details	詳細
-# userland/desktop/settings/page-cloud.c:471, userland/desktop/settings/page-cloud.c:533
+# userland/desktop/settings/page-cloud.c:500, userland/desktop/settings/page-cloud.c:580
 msg	Sign in again. Syncing has stopped.	もう一度サインインが必要です。同期は止まっています。
-# userland/desktop/settings/page-cloud.c:481, userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344
+# userland/desktop/settings/page-cloud.c:512, userland/desktop/settings/page-date-time.c:667, userland/desktop/settings/page-languages.c:344
 msg	The change could not be made.	変更できませんでした。
-# userland/desktop/settings/page-cloud.c:483
+# userland/desktop/settings/page-cloud.c:514
 msg	The service cannot be reached.	サービスに接続できません。
-# userland/desktop/settings/page-cloud.c:740, userland/desktop/settings/page-cloud.c:802
+# userland/desktop/settings/page-cloud.c:928, userland/desktop/settings/page-cloud.c:977
+msg	Sync Now	今すぐ同期
+# userland/desktop/settings/page-cloud.c:950, userland/desktop/settings/page-cloud.c:991
+msg	It could not be done.	できませんでした
+# userland/desktop/settings/page-cloud.c:1012
+msg	Start Syncing	同期を始める
+# userland/desktop/settings/page-cloud.c:1013
+msg	Stop Syncing	同期を止める
+# userland/desktop/settings/page-cloud.c:1064, userland/desktop/settings/page-cloud.c:1126
 msg	Microsoft and Google sign in with your browser. The password is not kept on this computer.	Microsoft と Google はブラウザでサインインします。パスワードはこのコンピュータに残りません。
-# userland/desktop/settings/page-cloud.c:743
+# userland/desktop/settings/page-cloud.c:1067
 msg	Add account	アカウントを追加
-# userland/desktop/settings/page-cloud.c:761
+# userland/desktop/settings/page-cloud.c:1085
 msg	Open Mail	Mail を開く
-# userland/desktop/settings/page-cloud.c:763
+# userland/desktop/settings/page-cloud.c:1087
 msg	Other mail (IMAP) is added in Mail.	ほかのメール（IMAP）は Mail で追加します。
-# userland/desktop/settings/page-cloud.c:813
+# userland/desktop/settings/page-cloud.c:1137
 msg	Choose a service	サービスを選ぶ
-# userland/desktop/settings/page-cloud.c:898
+# userland/desktop/settings/page-cloud.c:1222
 msg	iCloud Mail and Calendar (with an app-specific password)	iCloud メール、カレンダー（App 用パスワードを使います）
-# userland/desktop/settings/page-cloud.c:1006
+# userland/desktop/settings/page-cloud.c:1330
 msg	Work or school account	会社や学校のアカウント
-# userland/desktop/settings/page-cloud.c:1008
+# userland/desktop/settings/page-cloud.c:1332
 msg	Personal Microsoft account	個人の Microsoft アカウント
-# userland/desktop/settings/page-cloud.c:1010
+# userland/desktop/settings/page-cloud.c:1334
 msg	Gmail, Google Calendar, Google Drive	Gmail、Google カレンダー、Google ドライブ
-# userland/desktop/settings/page-cloud.c:1016
+# userland/desktop/settings/page-cloud.c:1340
 msg	iCloud Mail and Calendar	iCloud メール、カレンダー
-# userland/desktop/settings/page-cloud.c:1141
+# userland/desktop/settings/page-cloud.c:1465
 msg	Microsoft 365 · Exchange Online	Microsoft 365・Exchange Online
-# userland/desktop/settings/page-cloud.c:1143
+# userland/desktop/settings/page-cloud.c:1467
 msg	Outlook.com · OneDrive	Outlook.com・OneDrive
-# userland/desktop/settings/page-cloud.c:1145
+# userland/desktop/settings/page-cloud.c:1469
 msg	Google	Google
-# userland/desktop/settings/page-cloud.c:1147
+# userland/desktop/settings/page-cloud.c:1471
 msg	Apple Account	Apple Account
-# userland/desktop/settings/page-cloud.c:1185
+# userland/desktop/settings/page-cloud.c:1509
 msg	Storage is not available	ストレージは使えません
-# userland/desktop/settings/page-date-time.c:219
+# userland/desktop/settings/page-date-time.c:221
 msg	The time zone was changed. Programs started from now on use it.	時間帯を変更しました。これから起動するプログラムに反映されます。
-# userland/desktop/settings/page-date-time.c:298
+# userland/desktop/settings/page-date-time.c:333
 msg	Time zone	時間帯
-# userland/desktop/settings/page-date-time.c:298
+# userland/desktop/settings/page-date-time.c:333
 msg	The time zone of this computer, for everyone who uses it.	このコンピューターの時間帯。使う全員に共通です。
-# userland/desktop/settings/page-date-time.c:302, userland/desktop/settings/page-languages.c:205
+# userland/desktop/settings/page-date-time.c:337, userland/desktop/settings/page-languages.c:205
 msg	Now	現在
-# userland/desktop/settings/page-date-time.c:308, userland/desktop/settings/page-date-time.c:611
+# userland/desktop/settings/page-date-time.c:343, userland/desktop/settings/page-date-time.c:664
 msg	Only an administrator can change the time zone.	時間帯を変更できるのは管理者だけです。
-# userland/desktop/settings/page-date-time.c:331, userland/desktop/settings/page-date-time.c:332, userland/desktop/settings/page-display.c:870
+# userland/desktop/settings/page-date-time.c:366, userland/desktop/settings/page-date-time.c:367, userland/desktop/settings/page-display.c:870
 msg	Apply	適用
-# userland/desktop/settings/page-date-time.c:419
+# userland/desktop/settings/page-date-time.c:454
 msg	Asia	アジア
-# userland/desktop/settings/page-date-time.c:421
+# userland/desktop/settings/page-date-time.c:456
 msg	Europe	ヨーロッパ
-# userland/desktop/settings/page-date-time.c:423
+# userland/desktop/settings/page-date-time.c:458
 msg	Americas	アメリカ
-# userland/desktop/settings/page-date-time.c:425
+# userland/desktop/settings/page-date-time.c:460
 msg	Oceania	オセアニア
-# userland/desktop/settings/page-date-time.c:427
+# userland/desktop/settings/page-date-time.c:462
 msg	Africa	アフリカ
-# userland/desktop/settings/page-date-time.c:495
+# userland/desktop/settings/page-date-time.c:548
 msg	Not set (UTC)	未設定（UTC）
-# userland/desktop/settings/page-date-time.c:576, userland/desktop/settings/page-languages.c:472
+# userland/desktop/settings/page-date-time.c:629, userland/desktop/settings/page-languages.c:472
 msg	The change could not be asked.	変更を依頼できませんでした。
-# userland/desktop/settings/page-date-time.c:590, userland/desktop/settings/page-languages.c:484, userland/desktop/settings/page-remote-desktop.c:101
+# userland/desktop/settings/page-date-time.c:643, userland/desktop/settings/page-languages.c:484, userland/desktop/settings/page-remote-desktop.c:101
 msg	Changing...	変更しています...
 # userland/desktop/settings/page-display.c:255
 msg	Connect Network Display	ネットワークディスプレイに接続
@@ -691,7 +743,7 @@ msg	Network Displays	ネットワークディスプレイ
 msg	Connect to a device running DisplaySync TV on the local network.	ローカルネットワーク上の DisplaySync TV 端末に接続します。
 # userland/desktop/settings/page-display.c:291
 msg	No network displays found.	ネットワークディスプレイが見つかりません。
-# userland/desktop/settings/page-display.c:312, userland/desktop/settings/page-network.c:778, userland/desktop/settings/page-network.c:1399
+# userland/desktop/settings/page-display.c:312, userland/desktop/settings/page-network.c:786, userland/desktop/settings/page-network.c:1407
 msg	Connecting...	接続中...
 # userland/desktop/settings/page-display.c:660, userland/desktop/settings/page-display.c:1390
 msg	The brightness could not be changed.	明るさを変えられませんでした。
@@ -739,8 +791,6 @@ msg	Revert	元に戻す
 msg	built in	内蔵
 # userland/desktop/settings/page-display.c:1017
 msg	Not shown: the computer shows no more displays at once	表示されていません: このコンピューターが同時に映せるディスプレイの数を超えています
-# userland/desktop/settings/page-display.c:1019
-msg	Off	オフ
 # userland/desktop/settings/page-display.c:1058
 msg	Brightness	明るさ
 # userland/desktop/settings/page-display.c:1443
@@ -895,7 +945,7 @@ msg	Mute	消音
 msg	No sound plays while it is on.	オンの間は音声が再生されません。
 # userland/desktop/settings/page-input.c:324
 msg	Not running	停止中
-# userland/desktop/settings/page-input.c:326, userland/desktop/settings/page-network.c:402
+# userland/desktop/settings/page-input.c:326, userland/desktop/settings/page-network.c:410
 msg	Not available on this desktop	このデスクトップでは利用できません
 # userland/desktop/settings/page-input.c:328
 msg	Running, no sound output	実行中（音声出力なし）
@@ -937,7 +987,7 @@ msg	The login screen's language was changed.	ログイン画面の言語を変�
 msg	Only an administrator can change the login screen's language.	ログイン画面の言語は管理者だけが変更できます。
 # userland/desktop/settings/page-languages.c:557
 msg	Your password is wrong.	パスワードが違います。
-# userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:309, userland/desktop/settings/page-remote-desktop.c:336
+# userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:314, userland/desktop/settings/page-remote-desktop.c:341
 msg	Another change is under way. Try again in a moment.	ほかの変更が進行中です。少し待ってからやり直してください。
 # userland/desktop/settings/page-licenses.c:700
 msg	Added packages	追加したパッケージ
@@ -991,113 +1041,113 @@ msg	Keys are kept in your account and used again when a network is in reach.	キ
 msg	No wired interface	有線インターフェイスなし
 # userland/desktop/settings/page-network.c:230
 msg	This computer has no Ethernet port, or its driver is not there.	このコンピューターにはイーサネットポートがないか、ドライバーがありません。
-# userland/desktop/settings/page-network.c:398
-msg	Connection Status	接続状態
-# userland/desktop/settings/page-network.c:402, userland/desktop/settings/page-network.c:404, userland/desktop/settings/page-network.c:406
-msg	Internet	インターネット
-# userland/desktop/settings/page-network.c:402, userland/desktop/settings/page-network.c:404
-msg	Unknown	不明
-# userland/desktop/settings/page-network.c:404
-msg	The network service is not running	ネットワークサービスが動いていません
-# userland/desktop/settings/page-network.c:406, userland/desktop/settings/page-network.c:448, userland/desktop/settings/page-network.c:780
-msg	Connected	接続済み
 # userland/desktop/settings/page-network.c:406
+msg	Connection Status	接続状態
+# userland/desktop/settings/page-network.c:410, userland/desktop/settings/page-network.c:412, userland/desktop/settings/page-network.c:414
+msg	Internet	インターネット
+# userland/desktop/settings/page-network.c:410, userland/desktop/settings/page-network.c:412
+msg	Unknown	不明
+# userland/desktop/settings/page-network.c:412
+msg	The network service is not running	ネットワークサービスが動いていません
+# userland/desktop/settings/page-network.c:414, userland/desktop/settings/page-network.c:456, userland/desktop/settings/page-network.c:788
+msg	Connected	接続済み
+# userland/desktop/settings/page-network.c:414
 msg	Online	オンライン
-# userland/desktop/settings/page-network.c:408, userland/desktop/settings/page-network.c:450, userland/desktop/settings/page-network.c:950
+# userland/desktop/settings/page-network.c:416, userland/desktop/settings/page-network.c:458, userland/desktop/settings/page-network.c:958
 msg	Not connected	未接続
-# userland/desktop/settings/page-network.c:408
+# userland/desktop/settings/page-network.c:416
 msg	No network in use	使用中のネットワークなし
-# userland/desktop/settings/page-network.c:416, userland/desktop/settings/page-network.c:418, userland/desktop/settings/page-network.c:420
+# userland/desktop/settings/page-network.c:424, userland/desktop/settings/page-network.c:426, userland/desktop/settings/page-network.c:428
 msg	Active network	使用中のネットワーク
-# userland/desktop/settings/page-network.c:418, userland/desktop/settings/page-network.c:448, userland/desktop/settings/page-network.c:450
+# userland/desktop/settings/page-network.c:426, userland/desktop/settings/page-network.c:456, userland/desktop/settings/page-network.c:458
 msg	Wired	有線
-# userland/desktop/settings/page-network.c:431, userland/desktop/settings/page-network.c:960, userland/desktop/settings/page-network.c:1161
+# userland/desktop/settings/page-network.c:439, userland/desktop/settings/page-network.c:968, userland/desktop/settings/page-network.c:1169
 msg	No address	アドレスなし
-# userland/desktop/settings/page-network.c:443
+# userland/desktop/settings/page-network.c:451
 msg	IP address	IP アドレス
-# userland/desktop/settings/page-network.c:574
+# userland/desktop/settings/page-network.c:582
 msg	Networks	ネットワーク
-# userland/desktop/settings/page-network.c:576
+# userland/desktop/settings/page-network.c:584
 msg	Wi-Fi Networks	Wi-Fi ネットワーク
-# userland/desktop/settings/page-network.c:577
+# userland/desktop/settings/page-network.c:585
 msg	Connect to available wireless networks.	利用可能な無線ネットワークに接続します。
-# userland/desktop/settings/page-network.c:579
+# userland/desktop/settings/page-network.c:587
 msg	Searching...	検索中...
-# userland/desktop/settings/page-network.c:588, userland/desktop/settings/page-network.c:1392
+# userland/desktop/settings/page-network.c:596, userland/desktop/settings/page-network.c:1400
 msg	This computer has no Wi-Fi radio.	このコンピューターには Wi-Fi がありません。
-# userland/desktop/settings/page-network.c:591, userland/desktop/settings/page-network.c:1394
+# userland/desktop/settings/page-network.c:599, userland/desktop/settings/page-network.c:1402
 msg	Wi-Fi is off.	Wi-Fi はオフです。
-# userland/desktop/settings/page-network.c:595
+# userland/desktop/settings/page-network.c:603
 msg	No networks in reach.	圏内にネットワークがありません。
-# userland/desktop/settings/page-network.c:598
+# userland/desktop/settings/page-network.c:606
 msg	No networks found yet.	ネットワークはまだ見つかっていません。
-# userland/desktop/settings/page-network.c:628, userland/desktop/settings/page-network.c:628
+# userland/desktop/settings/page-network.c:636, userland/desktop/settings/page-network.c:636
 msg	All Wi-Fi networks	すべての Wi-Fi ネットワーク
-# userland/desktop/settings/page-network.c:772
+# userland/desktop/settings/page-network.c:780
 msg	Open	オープン
-# userland/desktop/settings/page-network.c:774
+# userland/desktop/settings/page-network.c:782
 msg	Secured	保護済み
-# userland/desktop/settings/page-network.c:776
+# userland/desktop/settings/page-network.c:784
 msg	Saved	保存済み
-# userland/desktop/settings/page-network.c:873
+# userland/desktop/settings/page-network.c:881
 msg	Show	表示
-# userland/desktop/settings/page-network.c:875
+# userland/desktop/settings/page-network.c:883
 msg	Hide	隠す
-# userland/desktop/settings/page-network.c:877, userland/desktop/settings/page-network.c:880
+# userland/desktop/settings/page-network.c:885, userland/desktop/settings/page-network.c:888
 msg	Join	接続
-# userland/desktop/settings/page-network.c:894
+# userland/desktop/settings/page-network.c:902
 msg	Key (8 to 63 characters)	キー (8〜63 文字)
-# userland/desktop/settings/page-network.c:933
+# userland/desktop/settings/page-network.c:941
 msg	Ethernet / LAN	イーサネット / LAN
-# userland/desktop/settings/page-network.c:933
+# userland/desktop/settings/page-network.c:941
 msg	Wired network connection.	有線ネットワーク接続。
-# userland/desktop/settings/page-network.c:937
+# userland/desktop/settings/page-network.c:945
 msg	No wired interface.	有線インターフェイスがありません。
-# userland/desktop/settings/page-network.c:966, userland/desktop/settings/page-network.c:1149
+# userland/desktop/settings/page-network.c:974, userland/desktop/settings/page-network.c:1157
 msg	Ethernet ({1})	Ethernet ({1})
-# userland/desktop/settings/page-network.c:1003
+# userland/desktop/settings/page-network.c:1011
 msg	DNS	DNS
-# userland/desktop/settings/page-network.c:1003
+# userland/desktop/settings/page-network.c:1011
 msg	The servers that find names on the internet.	インターネット上の名前を解決するサーバー。
-# userland/desktop/settings/page-network.c:1007
-msg	Servers	サーバー
 # userland/desktop/settings/page-network.c:1015
+msg	Servers	サーバー
+# userland/desktop/settings/page-network.c:1023
 msg	Server {1}	サーバー {1}
-# userland/desktop/settings/page-network.c:1041
+# userland/desktop/settings/page-network.c:1049
 msg	Network Activity	ネットワーク通信量
-# userland/desktop/settings/page-network.c:1041
+# userland/desktop/settings/page-network.c:1049
 msg	The graph shows every interface's traffic since this window opened.	このウィンドウを開いてからの全インターフェイスの通信量です。
-# userland/desktop/settings/page-network.c:1046, userland/desktop/settings/page-network.c:1046
+# userland/desktop/settings/page-network.c:1054, userland/desktop/settings/page-network.c:1054
 msg	Download	受信
-# userland/desktop/settings/page-network.c:1050, userland/desktop/settings/page-network.c:1050
+# userland/desktop/settings/page-network.c:1058, userland/desktop/settings/page-network.c:1058
 msg	Upload	送信
-# userland/desktop/settings/page-network.c:1053
+# userland/desktop/settings/page-network.c:1061
 msg	Since the computer started	起動以降の合計
-# userland/desktop/settings/page-network.c:1159, userland/desktop/settings/page-network.c:1161, userland/desktop/settings/page-network.c:1163
+# userland/desktop/settings/page-network.c:1167, userland/desktop/settings/page-network.c:1169, userland/desktop/settings/page-network.c:1171
 msg	Status	状態
-# userland/desktop/settings/page-network.c:1163
+# userland/desktop/settings/page-network.c:1171
 msg	No cable	ケーブル未接続
-# userland/desktop/settings/page-network.c:1165
+# userland/desktop/settings/page-network.c:1173
 msg	Down	停止
-# userland/desktop/settings/page-network.c:1170
+# userland/desktop/settings/page-network.c:1178
 msg	Link speed	リンク速度
-# userland/desktop/settings/page-network.c:1181
-msg	Hardware address	ハードウェアアドレス
-# userland/desktop/settings/page-network.c:1185
-msg	MTU	MTU
-# userland/desktop/settings/page-network.c:1187
-msg	Received	受信済み
 # userland/desktop/settings/page-network.c:1189
+msg	Hardware address	ハードウェアアドレス
+# userland/desktop/settings/page-network.c:1193
+msg	MTU	MTU
+# userland/desktop/settings/page-network.c:1195
+msg	Received	受信済み
+# userland/desktop/settings/page-network.c:1197
 msg	Sent	送信済み
-# userland/desktop/settings/page-network.c:1385
+# userland/desktop/settings/page-network.c:1393
 msg	Wi-Fi settings are not available on this desktop.	このデスクトップでは Wi-Fi 設定を利用できません。
-# userland/desktop/settings/page-network.c:1387, userland/desktop/settings/wired.c:264
+# userland/desktop/settings/page-network.c:1395, userland/desktop/settings/wired.c:264
 msg	The network service is not running.	ネットワークサービスが動いていません。
-# userland/desktop/settings/page-network.c:1396
+# userland/desktop/settings/page-network.c:1404
 msg	Looking for a saved network.	保存済みネットワークを検索中です。
-# userland/desktop/settings/page-network.c:1403
+# userland/desktop/settings/page-network.c:1411
 msg	Connected.	接続済み。
-# userland/desktop/settings/page-network.c:1409
+# userland/desktop/settings/page-network.c:1417
 msg	On, and not connected.	オン（未接続）。
 # userland/desktop/settings/page-notifications.c:84
 msg	Applications	アプリケーション
@@ -1235,19 +1285,19 @@ msg	Update	更新
 msg	Register	登録
 # userland/desktop/settings/page-remote-desktop.c:152
 msg	Account password	アカウントのパスワード
-# userland/desktop/settings/page-remote-desktop.c:306
+# userland/desktop/settings/page-remote-desktop.c:311
 msg	Only an administrator (a member of wheel) can change Remote Desktop.	管理者（wheel グループ）のみがリモートデスクトップを変更できます。
-# userland/desktop/settings/page-remote-desktop.c:312
+# userland/desktop/settings/page-remote-desktop.c:317
 msg	This desktop cannot change Remote Desktop.	このデスクトップではリモートデスクトップを変更できません。
-# userland/desktop/settings/page-remote-desktop.c:315
+# userland/desktop/settings/page-remote-desktop.c:320
 msg	Remote Desktop could not be changed.	リモートデスクトップを変更できませんでした。
-# userland/desktop/settings/page-remote-desktop.c:328
+# userland/desktop/settings/page-remote-desktop.c:333
 msg	User registered for Remote Desktop.	リモートデスクトップのユーザーを登録しました。
-# userland/desktop/settings/page-remote-desktop.c:332
+# userland/desktop/settings/page-remote-desktop.c:337
 msg	Incorrect password.	パスワードが正しくありません。
-# userland/desktop/settings/page-remote-desktop.c:340
+# userland/desktop/settings/page-remote-desktop.c:345
 msg	This desktop cannot register Remote Desktop users.	このデスクトップではリモートデスクトップユーザーを登録できません。
-# userland/desktop/settings/page-remote-desktop.c:344
+# userland/desktop/settings/page-remote-desktop.c:349
 msg	Could not register user for Remote Desktop.	リモートデスクトップのユーザーを登録できませんでした。
 # userland/desktop/settings/page-sharing.c:72
 msg	Remote Login	リモートログイン
@@ -1325,63 +1375,63 @@ msg	The files applications opened lately, shown in Files' Recents.	最近アプ�
 msg	Keep recent items	最近の項目を記録する
 # userland/desktop/settings/page-storage.c:382
 msg	Turning this off clears the list.	オフにすると一覧が消去されます。
-# userland/desktop/settings/page-updates.c:70
+# userland/desktop/settings/page-updates.c:62
 msg	Not checked yet.	まだ確認していません。
-# userland/desktop/settings/page-updates.c:105
+# userland/desktop/settings/page-updates.c:97
 msg	Could not start update action.	アップデート処理を開始できませんでした。
-# userland/desktop/settings/page-updates.c:119
+# userland/desktop/settings/page-updates.c:111
 msg	Checking for updates...	アップデートを確認中...
-# userland/desktop/settings/page-updates.c:122
+# userland/desktop/settings/page-updates.c:114
 msg	Starting update...	アップデートを開始中...
-# userland/desktop/settings/page-updates.c:147
+# userland/desktop/settings/page-updates.c:142
 msg	Checking release...	リリースを確認中...
-# userland/desktop/settings/page-updates.c:150
+# userland/desktop/settings/page-updates.c:145
 msg	Downloading {1}...	{1} をダウンロード中...
-# userland/desktop/settings/page-updates.c:153
+# userland/desktop/settings/page-updates.c:148
 msg	Staging update...	アップデートを準備中...
-# userland/desktop/settings/page-updates.c:156
+# userland/desktop/settings/page-updates.c:151
 msg	Applying update...	アップデートを適用中...
-# userland/desktop/settings/page-updates.c:159
+# userland/desktop/settings/page-updates.c:154
 msg	Installing kernel...	カーネルをインストール中...
-# userland/desktop/settings/page-updates.c:162
+# userland/desktop/settings/page-updates.c:157
 msg	Removing old files...	古いファイルを削除中...
-# userland/desktop/settings/page-updates.c:165
+# userland/desktop/settings/page-updates.c:160
 msg	Installing default packages...	既定のパッケージをインストール中...
-# userland/desktop/settings/page-updates.c:168
+# userland/desktop/settings/page-updates.c:163
 msg	Updating packages...	パッケージを更新中...
-# userland/desktop/settings/page-updates.c:180, userland/desktop/settings/page-updates.c:226
+# userland/desktop/settings/page-updates.c:175, userland/desktop/settings/page-updates.c:221
 msg	System is up to date.	システムは最新です。
-# userland/desktop/settings/page-updates.c:187
+# userland/desktop/settings/page-updates.c:182
 msg	Updated.	アップデートしました。
-# userland/desktop/settings/page-updates.c:193, userland/desktop/settings/page-updates.c:282
+# userland/desktop/settings/page-updates.c:188, userland/desktop/settings/page-updates.c:281
 msg	Update installed. Restart to finish.	アップデートをインストールしました。完了するには再起動してください。
-# userland/desktop/settings/page-updates.c:213, userland/desktop/settings/page-updates.c:219
+# userland/desktop/settings/page-updates.c:208, userland/desktop/settings/page-updates.c:214
 msg	Could not check for updates.	アップデートを確認できませんでした。
-# userland/desktop/settings/page-updates.c:234
+# userland/desktop/settings/page-updates.c:229
 plural	{1} package	{1} packages	{1} 個のパッケージ
-# userland/desktop/settings/page-updates.c:239
+# userland/desktop/settings/page-updates.c:234
 msg	{1} and {2}	{1} と {2}
-# userland/desktop/settings/page-updates.c:248
+# userland/desktop/settings/page-updates.c:243
 msg	Update available: {1}	アップデートあり: {1}
-# userland/desktop/settings/page-updates.c:257
+# userland/desktop/settings/page-updates.c:256
 msg	Update action was cancelled or failed.	アップデート処理がキャンセルされたか失敗しました。
-# userland/desktop/settings/page-updates.c:266
+# userland/desktop/settings/page-updates.c:265
 msg	Update installed with warnings. Restart to finish.	警告付きでアップデートをインストールしました。完了するには再起動してください。
-# userland/desktop/settings/page-updates.c:273
+# userland/desktop/settings/page-updates.c:272
 msg	Update action failed.	アップデート処理に失敗しました。
-# userland/desktop/settings/page-updates.c:370
+# userland/desktop/settings/page-updates.c:388
 msg	System Update	システムアップデート
-# userland/desktop/settings/page-updates.c:371
+# userland/desktop/settings/page-updates.c:389
 msg	Check for and install system and package updates.	システムとパッケージのアップデートを確認してインストールします。
-# userland/desktop/settings/page-updates.c:372
+# userland/desktop/settings/page-updates.c:390
 msg	Package	パッケージ
-# userland/desktop/settings/page-updates.c:373
+# userland/desktop/settings/page-updates.c:391
 msg	Installed	インストール済み
-# userland/desktop/settings/page-updates.c:381, userland/desktop/settings/page-updates.c:383
+# userland/desktop/settings/page-updates.c:399, userland/desktop/settings/page-updates.c:401
 msg	Restart Now	今すぐ再起動
-# userland/desktop/settings/page-updates.c:385, userland/desktop/settings/page-updates.c:388
+# userland/desktop/settings/page-updates.c:403, userland/desktop/settings/page-updates.c:406
 msg	Install Update	アップデートをインストール
-# userland/desktop/settings/page-updates.c:386, userland/desktop/settings/page-updates.c:390, userland/desktop/settings/page-updates.c:392
+# userland/desktop/settings/page-updates.c:404, userland/desktop/settings/page-updates.c:408, userland/desktop/settings/page-updates.c:410
 msg	Check for Updates	アップデートを確認
 # userland/desktop/settings/page-users-admin.c:160
 msg	Manage users	ユーザーの管理
@@ -1483,7 +1533,7 @@ msg	The Trash could not be emptied ({1}).	ゴミ箱を空にできませんで�
 msg	Some items could not be removed from the Trash ({1}).	ゴミ箱から一部の項目を削除できませんでした ({1})。
 # userland/desktop/settings/titlebar.c:231
 msg	Search settings	設定を検索
-# userland/desktop/settings/ui.c:600
+# userland/desktop/settings/ui.c:607
 msg	Search	検索
 # userland/desktop/settings/welcome.c:180, userland/desktop/settings/welcome.c:181
 msg	Skip	スキップ

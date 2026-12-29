@@ -30,6 +30,8 @@
 #include "timezone.h"
 #include "licenses-load.h"
 
+#include "userland/desktop/libonline/control.h"
+
 #include <keiland/keiland.h>
 
 #include <stddef.h>
@@ -580,6 +582,18 @@ struct se_storage {
 #define SE_CLOUD_ADDRESS	256U
 #define SE_CLOUD_NAME		129U
 
+/* The sync daemons the Cloud page follows (mail, calendar, cloud), in the order of an account's uses. */
+#define SE_CLOUD_KINDS		3U
+
+/* The most requests to the daemons the page awaits, and how long it says that one failed. */
+#define SE_CLOUD_SENT		8U
+#define SE_CLOUD_FAILED_MS	5000U
+
+/* How an account's sync line is drawn (se_cloud_sync_line). */
+#define SE_CLOUD_LINE_NONE	0
+#define SE_CLOUD_LINE_PLAIN	1
+#define SE_CLOUD_LINE_BAD	2
+
 /* Where the list of the online accounts is. */
 enum se_cloud_listing {
 	SE_CLOUD_NOT_OPENED,
@@ -634,7 +648,8 @@ struct se_cloud_popup {
  * One online account as the Cloud page shows it: what the system last
  * listed, and the change of its uses that waits for an answer (request 0:
  * none) with the uses asked, or what the last change ended with when it
- * failed (note 0: nothing to say).
+ * failed (note 0: nothing to say); and until when the card says that a
+ * request to the sync daemons failed (0: it does not).
  */
 struct se_cloud_account {
 	char id[SE_CLOUD_ID];
@@ -648,14 +663,40 @@ struct se_cloud_account {
 	uint32_t request;
 	unsigned wanted;
 	unsigned note;
+	uint64_t failed_until;
+};
+
+/* One request to a sync daemon that is awaited: its number and the account it is for. */
+struct se_cloud_sent {
+	uint32_t request;
+	char id[SE_CLOUD_ID];
+};
+
+/*
+ * What the Cloud page follows of the sync daemons (cloud-sync.c): the watcher of
+ * the daemons installed (NULL before the page is first shown, and where none
+ * is installed or it cannot be opened), which uses have their daemon (bits
+ * by use), the use of each slot of the watcher, each use's last status (not
+ * running until a daemon answers) and the requests awaited, the oldest
+ * overwritten.
+ */
+struct se_cloud_sync {
+	struct ol_watch *watch;
+	unsigned opened;
+	unsigned installed;
+	unsigned count;
+	unsigned parts[SE_CLOUD_KINDS];
+	struct ol_status status[SE_CLOUD_KINDS];
+	struct se_cloud_sent sent[SE_CLOUD_SENT];
+	unsigned next;
 };
 
 /*
  * The Cloud page's online accounts (cloud.c): the connection (opened when
  * the page is first shown, NULL before and where it cannot be), the
  * accounts listed, the services that can be added (bits 1 << service), the
- * list asked for (0: none), the popup's state, and the control the keyboard
- * is on (0: none).
+ * list asked for (0: none), the popup's state, the control the keyboard is
+ * on (0: none) and the sync daemons followed.
  */
 struct se_cloud {
 	struct kl_online_accounts *handle;
@@ -666,6 +707,7 @@ struct se_cloud {
 	uint32_t list_request;
 	struct se_cloud_popup popup;
 	int focus;
+	struct se_cloud_sync sync;
 };
 
 struct se_sharing {
@@ -1856,6 +1898,16 @@ void se_cloud_open(struct se_app *app);
 void se_cloud_poll(struct se_app *app);
 void se_cloud_close(struct se_app *app);
 void se_cloud_set_use(struct se_app *app, unsigned index, unsigned use);
+void se_cloud_sync_open(struct se_app *app);
+void se_cloud_sync_poll(struct se_app *app);
+void se_cloud_sync_close(struct se_app *app);
+void se_cloud_sync_now(struct se_app *app, unsigned index);
+void se_cloud_sync_pause(struct se_app *app, unsigned index);
+int se_cloud_sync_running(const struct se_app *app, const struct se_cloud_account *account);
+int se_cloud_sync_paused(const struct se_app *app, const struct se_cloud_account *account);
+int se_cloud_sync_line(const struct se_cloud_account *account, unsigned part, const struct ol_status *status, int64_t now, char *text, size_t size);
+void se_cloud_tick(struct se_app *app, uint64_t now);
+int se_cloud_wait(const struct se_app *app, uint64_t now);
 int se_cloud_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_cloud_press(struct se_app *app, int index);
 int se_cloud_key(struct se_app *app, const struct se_event *event);

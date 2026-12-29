@@ -1,9 +1,9 @@
 # The settings domain's texts in es (mk/tools/tr.py update).
-# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:597
+# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:604
 msg	Settings	Ajustes
 # userland/desktop/locale/settings.keys:4
 msg	Change how {1} looks and works.	Cambiar el aspecto y el funcionamiento de {1}.
-# userland/desktop/locale/settings.keys:5, userland/desktop/settings/page-network.c:176, userland/desktop/settings/page-network.c:416
+# userland/desktop/locale/settings.keys:5, userland/desktop/settings/page-network.c:176, userland/desktop/settings/page-network.c:424
 msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/settings.keys:6
 msg	Join wireless networks and turn the radio on or off.	Unirse a redes inalámbricas y activar o desactivar la radio.
@@ -47,7 +47,7 @@ msg	Arrange the displays and set their resolution and brightness.	Organizar las 
 msg	Languages	Idiomas
 # userland/desktop/locale/settings.keys:26
 msg	The input method and the display language.	El método de entrada y el idioma de pantalla.
-# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:522, userland/desktop/settings/page-cloud.c:1172
+# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:522, userland/desktop/settings/page-cloud.c:1496
 msg	Storage	Almacenamiento
 # userland/desktop/locale/settings.keys:28
 msg	How the disks and folders are used, and the Trash.	Uso de discos y carpetas, y la Papelera.
@@ -173,9 +173,9 @@ msg	Yellow	Amarillo
 msg	Green	Verde
 # userland/desktop/locale/settings.keys:93
 msg	Graphite	Grafito
-# userland/desktop/locale/settings.keys:95, userland/desktop/settings/cloud-dialog.c:511, userland/desktop/settings/page-cloud.c:1164
+# userland/desktop/locale/settings.keys:95, userland/desktop/settings/cloud-dialog.c:511, userland/desktop/settings/cloud.c:413
 msg	Mail	Correo
-# userland/desktop/locale/settings.keys:96, userland/desktop/settings/cloud-dialog.c:512, userland/desktop/settings/page-cloud.c:1166
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/cloud-dialog.c:512, userland/desktop/settings/cloud.c:415
 msg	Calendar	Calendario
 # userland/desktop/locale/settings.keys:97
 msg	Phone	Teléfono
@@ -219,7 +219,7 @@ msg	Short	Corto
 msg	Long	Largo
 # userland/desktop/locale/settings.keys:120
 msg	Acceleration	Aceleración
-# userland/desktop/locale/settings.keys:121, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
+# userland/desktop/locale/settings.keys:121, userland/desktop/settings/page-network.c:428, userland/desktop/settings/page-network.c:1015
 msg	None	Ninguno
 # userland/desktop/locale/settings.keys:122
 msg	Mild	Suave
@@ -255,9 +255,9 @@ msg	Name	Nombre
 msg	Audio	Audio
 # userland/desktop/locale/settings.keys:143
 msg	Computer	Ordenador
-# userland/desktop/locale/settings.keys:145, userland/desktop/settings/page-network.c:1179
+# userland/desktop/locale/settings.keys:145, userland/desktop/settings/page-network.c:1187
 msg	IPv4 address	Dirección IPv4
-# userland/desktop/locale/settings.keys:146, userland/desktop/settings/page-network.c:1180
+# userland/desktop/locale/settings.keys:146, userland/desktop/settings/page-network.c:1188
 msg	Subnet mask	Máscara de subred
 # userland/desktop/locale/settings.keys:147, userland/desktop/settings/page-wired.c:100
 msg	IPv4 router	Router IPv4
@@ -329,6 +329,16 @@ msg	Cairo	El Cairo
 msg	Johannesburg	Johannesburgo
 # userland/desktop/locale/settings.keys:182
 msg	UTC	UTC
+# userland/desktop/locale/settings.keys:184
+msg	This record was created by a newer version and cannot sync here.	Este registro se creó con una versión más reciente y no se puede sincronizar aquí.
+# userland/desktop/locale/settings.keys:185
+msg	Update the system to continue. Nothing was erased.	Actualice el sistema para continuar. No se ha borrado nada.
+# userland/desktop/locale/settings.keys:186
+msg	A folder cannot be created in this location.	No se puede crear una carpeta en esta ubicación.
+# userland/desktop/locale/settings.keys:187
+msg	Check Settings.	Compruébelo en Ajustes.
+# userland/desktop/locale/settings.keys:188
+msg	There are too many files, so only some are shown.	Hay demasiados archivos; solo se muestran algunos.
 # userland/desktop/settings/cloud-dialog.c:261, userland/desktop/settings/cloud-dialog.c:1087, userland/desktop/settings/cloud-dialog.c:1236
 msg	The account could not be removed.	No se ha podido eliminar la cuenta.
 # userland/desktop/settings/cloud-dialog.c:504, userland/desktop/settings/cloud-dialog.c:1107
@@ -341,7 +351,7 @@ msg	Choose what to use on this computer. Only the permissions for the chosen thi
 msg	You are done in the browser. Close this page and go back to Settings.	Ha terminado en el navegador. Cierre esta página y vuelva a Ajustes.
 # userland/desktop/settings/cloud-dialog.c:619, userland/desktop/settings/cloud-dialog.c:637
 msg	Sign in with the browser	Inicie sesión en el navegador
-# userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/dialog.c:596, userland/desktop/settings/page-display.c:279
+# userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/dialog.c:602, userland/desktop/settings/page-display.c:279
 msg	Cancel	Cancelar
 # userland/desktop/settings/cloud-dialog.c:621
 msg	Getting ready...	Preparando...
@@ -377,9 +387,9 @@ msg	Your password is not wrong, and nothing on this computer can change this. Te
 msg	Your organization does not allow this sign-in	Su organización no permite este inicio de sesión
 # userland/desktop/settings/cloud-dialog.c:774, userland/desktop/settings/cloud-dialog.c:1344
 msg	Copy the code	Copiar el código
-# userland/desktop/settings/cloud-dialog.c:789, userland/desktop/settings/page-cloud.c:879, userland/desktop/settings/page-cloud.c:883
+# userland/desktop/settings/cloud-dialog.c:789, userland/desktop/settings/page-cloud.c:1203, userland/desktop/settings/page-cloud.c:1207
 msg	Add	Añadir
-# userland/desktop/settings/cloud-dialog.c:791, userland/desktop/settings/page-cloud.c:440, userland/desktop/settings/page-cloud.c:443
+# userland/desktop/settings/cloud-dialog.c:791, userland/desktop/settings/page-cloud.c:469, userland/desktop/settings/page-cloud.c:472
 msg	Sign in	Iniciar sesión
 # userland/desktop/settings/cloud-dialog.c:793
 msg	Enter an app-specific password made at account.apple.com. Your Apple Account's password cannot be used.	Introduzca una contraseña específica de app creada en account.apple.com. La contraseña de su cuenta de Apple no sirve.
@@ -399,7 +409,7 @@ msg	The sign-in could not be completed.	No se ha podido completar el inicio de s
 msg	You did not allow the access, so the account was not added.	No ha permitido el acceso, así que la cuenta no se ha añadido.
 # userland/desktop/settings/cloud-dialog.c:889
 msg	You signed in with another account. Sign in as {1}.	Ha iniciado sesión con otra cuenta. Inicie sesión como {1}.
-# userland/desktop/settings/cloud-dialog.c:893, userland/desktop/settings/page-cloud.c:999
+# userland/desktop/settings/cloud-dialog.c:893, userland/desktop/settings/page-cloud.c:1323
 msg	This version is not set up for {1}.	Esta versión no está configurada para {1}.
 # userland/desktop/settings/cloud-dialog.c:896
 msg	The sign-in was not finished in time.	No se terminó el inicio de sesión a tiempo.
@@ -435,7 +445,7 @@ msg	Removing the account...	Eliminando la cuenta...
 msg	Permission in the browser is needed	Se necesita permiso en el navegador
 # userland/desktop/settings/cloud-dialog.c:1111
 msg	To turn this on, sign in again in the browser and allow it.	Para activarlo, inicie sesión de nuevo en el navegador y permítalo.
-# userland/desktop/settings/cloud-dialog.c:1158, userland/desktop/settings/page-cloud.c:159
+# userland/desktop/settings/cloud-dialog.c:1158, userland/desktop/settings/page-cloud.c:180
 msg	Reading the accounts...	Leyendo las cuentas...
 # userland/desktop/settings/cloud-dialog.c:1172
 msg	Apple did not accept the address or the password. Use an app-specific password, not your Apple Account's.	Apple no ha aceptado la dirección o la contraseña. Use una contraseña específica de app, no la de su cuenta de Apple.
@@ -455,9 +465,43 @@ msg	Mail was not allowed, so it is off.	No se permitió el correo, así que est�
 msg	Calendar was not allowed, so it is off.	No se permitió el calendario, así que está desactivado.
 # userland/desktop/settings/cloud-dialog.c:1439
 msg	Storage was not allowed, so it is off.	No se permitió el almacenamiento, así que está desactivado.
-# userland/desktop/settings/dialog.c:610, userland/desktop/settings/dialog.c:611, userland/desktop/settings/page-licenses.c:893
+# userland/desktop/settings/cloud.c:377
+msg	Syncing is not running	La sincronización no se está ejecutando
+# userland/desktop/settings/cloud.c:392
+msg	Getting ready to remove	Preparando la eliminación
+# userland/desktop/settings/cloud.c:402, userland/desktop/settings/page-display.c:1019
+msg	Off	Desactivado
+# userland/desktop/settings/cloud.c:406
+plural	Off · {1} change kept	Off · {1} changes kept	Desactivado · {1} cambio pendiente	Desactivado · {1} cambios pendientes
+# userland/desktop/settings/cloud.c:417
+msg	Files	Archivos
+# userland/desktop/settings/cloud.c:418
+plural	{1} change could not be saved. Open {2} to check it.	{1} changes could not be saved. Open {2} to check them.	No se pudo guardar {1} cambio. Abra {2} para revisarlo.	No se pudieron guardar {1} cambios. Abra {2} para revisarlos.
+# userland/desktop/settings/cloud.c:428
+msg	This cannot be used with this account.	No se puede usar con esta cuenta
+# userland/desktop/settings/cloud.c:437
+msg	The service is out of storage.	El servicio no tiene espacio libre
+# userland/desktop/settings/cloud.c:444
+msg	The record on this computer was damaged, so it is being fetched again.	El registro local estaba dañado; se está obteniendo de nuevo
+# userland/desktop/settings/cloud.c:456
+msg	It cannot be saved on this computer. Check the free space.	No se puede guardar en este equipo. Compruebe el espacio libre.
+# userland/desktop/settings/cloud.c:477
+msg	Offline	Sin conexión
+# userland/desktop/settings/cloud.c:482
+msg	Offline (last synced {1})	Sin conexión (última sincronización: {1})
+# userland/desktop/settings/cloud.c:500
+msg	Syncing ({1} of {2})	Sincronizando ({1} de {2})
+# userland/desktop/settings/cloud.c:504
+plural	Sending {1} change	Sending {1} changes	Enviando {1} cambio	Enviando {1} cambios
+# userland/desktop/settings/cloud.c:509
+msg	Syncing	Sincronizando
+# userland/desktop/settings/cloud.c:515
+msg	Not synced yet	Aún sin sincronizar
+# userland/desktop/settings/cloud.c:519
+msg	Last synced {1}	Última sincronización: {1}
+# userland/desktop/settings/dialog.c:616, userland/desktop/settings/dialog.c:617, userland/desktop/settings/page-licenses.c:893
 msg	Back	Atrás
-# userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1400
+# userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1408
 msg	Connecting to {1}...	Conectando a {1}...
 # userland/desktop/settings/network.c:407, userland/desktop/settings/network.c:723
 msg	The key of {1} must be 8 to 63 characters.	La clave de {1} debe tener entre 8 y 63 caracteres.
@@ -609,79 +653,87 @@ msg	Messages not connected	Mensajes no conectados
 msg	Used as phone (messages while you are signed in here)	Usado como teléfono (mensajes mientras está conectado)
 # userland/desktop/settings/page-bluetooth.c:1017
 msg	Used as phone (not connected)	Usado como teléfono (no conectado)
-# userland/desktop/settings/page-cloud.c:151
+# userland/desktop/settings/page-cloud.c:172
 msg	This version cannot use online accounts.	Esta versión no puede usar cuentas en línea.
-# userland/desktop/settings/page-cloud.c:155
+# userland/desktop/settings/page-cloud.c:176
 msg	The accounts cannot be read.	No se pueden leer las cuentas.
-# userland/desktop/settings/page-cloud.c:166
+# userland/desktop/settings/page-cloud.c:187
 msg	Accounts	Cuentas
-# userland/desktop/settings/page-cloud.c:193
+# userland/desktop/settings/page-cloud.c:214
 msg	Added accounts	Cuentas añadidas
-# userland/desktop/settings/page-cloud.c:432, userland/desktop/settings/page-cloud.c:435, userland/desktop/settings/page-cloud.c:578
+# userland/desktop/settings/page-cloud.c:461, userland/desktop/settings/page-cloud.c:464, userland/desktop/settings/page-cloud.c:625
 msg	Details	Detalles
-# userland/desktop/settings/page-cloud.c:471, userland/desktop/settings/page-cloud.c:533
+# userland/desktop/settings/page-cloud.c:500, userland/desktop/settings/page-cloud.c:580
 msg	Sign in again. Syncing has stopped.	Vuelva a iniciar sesión. La sincronización se ha detenido.
-# userland/desktop/settings/page-cloud.c:481, userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344
+# userland/desktop/settings/page-cloud.c:512, userland/desktop/settings/page-date-time.c:667, userland/desktop/settings/page-languages.c:344
 msg	The change could not be made.	No se pudo realizar el cambio.
-# userland/desktop/settings/page-cloud.c:483
+# userland/desktop/settings/page-cloud.c:514
 msg	The service cannot be reached.	No se puede acceder al servicio.
-# userland/desktop/settings/page-cloud.c:740, userland/desktop/settings/page-cloud.c:802
+# userland/desktop/settings/page-cloud.c:928, userland/desktop/settings/page-cloud.c:977
+msg	Sync Now	Sincronizar ahora
+# userland/desktop/settings/page-cloud.c:950, userland/desktop/settings/page-cloud.c:991
+msg	It could not be done.	No se pudo hacer
+# userland/desktop/settings/page-cloud.c:1012
+msg	Start Syncing	Reanudar
+# userland/desktop/settings/page-cloud.c:1013
+msg	Stop Syncing	Detener
+# userland/desktop/settings/page-cloud.c:1064, userland/desktop/settings/page-cloud.c:1126
 msg	Microsoft and Google sign in with your browser. The password is not kept on this computer.	Microsoft y Google inician sesión en el navegador. La contraseña no se guarda en este equipo.
-# userland/desktop/settings/page-cloud.c:743
+# userland/desktop/settings/page-cloud.c:1067
 msg	Add account	Añadir cuenta
-# userland/desktop/settings/page-cloud.c:761
+# userland/desktop/settings/page-cloud.c:1085
 msg	Open Mail	Abrir Mail
-# userland/desktop/settings/page-cloud.c:763
+# userland/desktop/settings/page-cloud.c:1087
 msg	Other mail (IMAP) is added in Mail.	Otros correos (IMAP) se añaden en Mail.
-# userland/desktop/settings/page-cloud.c:813
+# userland/desktop/settings/page-cloud.c:1137
 msg	Choose a service	Elija un servicio
-# userland/desktop/settings/page-cloud.c:898
+# userland/desktop/settings/page-cloud.c:1222
 msg	iCloud Mail and Calendar (with an app-specific password)	Correo y Calendario de iCloud (con una contraseña de app)
-# userland/desktop/settings/page-cloud.c:1006
+# userland/desktop/settings/page-cloud.c:1330
 msg	Work or school account	Cuenta profesional o educativa
-# userland/desktop/settings/page-cloud.c:1008
+# userland/desktop/settings/page-cloud.c:1332
 msg	Personal Microsoft account	Cuenta Microsoft personal
-# userland/desktop/settings/page-cloud.c:1010
+# userland/desktop/settings/page-cloud.c:1334
 msg	Gmail, Google Calendar, Google Drive	Gmail, Google Calendar, Google Drive
-# userland/desktop/settings/page-cloud.c:1016
+# userland/desktop/settings/page-cloud.c:1340
 msg	iCloud Mail and Calendar	Correo y Calendario de iCloud
-# userland/desktop/settings/page-cloud.c:1141
+# userland/desktop/settings/page-cloud.c:1465
 msg	Microsoft 365 · Exchange Online	Microsoft 365 · Exchange Online
-# userland/desktop/settings/page-cloud.c:1143
+# userland/desktop/settings/page-cloud.c:1467
 msg	Outlook.com · OneDrive	Outlook.com · OneDrive
-# userland/desktop/settings/page-cloud.c:1145
+# userland/desktop/settings/page-cloud.c:1469
 msg	Google	Google
-# userland/desktop/settings/page-cloud.c:1147
+# userland/desktop/settings/page-cloud.c:1471
 msg	Apple Account	Apple Account
-# userland/desktop/settings/page-cloud.c:1185
+# userland/desktop/settings/page-cloud.c:1509
 msg	Storage is not available	El almacenamiento no está disponible
-# userland/desktop/settings/page-date-time.c:219
+# userland/desktop/settings/page-date-time.c:221
 msg	The time zone was changed. Programs started from now on use it.	La zona horaria se ha cambiado. Los programas que se inicien a partir de ahora la usarán.
-# userland/desktop/settings/page-date-time.c:298
+# userland/desktop/settings/page-date-time.c:333
 msg	Time zone	Zona horaria
-# userland/desktop/settings/page-date-time.c:298
+# userland/desktop/settings/page-date-time.c:333
 msg	The time zone of this computer, for everyone who uses it.	La zona horaria de este equipo, para todos los que lo usan.
-# userland/desktop/settings/page-date-time.c:302, userland/desktop/settings/page-languages.c:205
+# userland/desktop/settings/page-date-time.c:337, userland/desktop/settings/page-languages.c:205
 msg	Now	Actual
-# userland/desktop/settings/page-date-time.c:308, userland/desktop/settings/page-date-time.c:611
+# userland/desktop/settings/page-date-time.c:343, userland/desktop/settings/page-date-time.c:664
 msg	Only an administrator can change the time zone.	Solo un administrador puede cambiar la zona horaria.
-# userland/desktop/settings/page-date-time.c:331, userland/desktop/settings/page-date-time.c:332, userland/desktop/settings/page-display.c:870
+# userland/desktop/settings/page-date-time.c:366, userland/desktop/settings/page-date-time.c:367, userland/desktop/settings/page-display.c:870
 msg	Apply	Aplicar
-# userland/desktop/settings/page-date-time.c:419
+# userland/desktop/settings/page-date-time.c:454
 msg	Asia	Asia
-# userland/desktop/settings/page-date-time.c:421
+# userland/desktop/settings/page-date-time.c:456
 msg	Europe	Europa
-# userland/desktop/settings/page-date-time.c:423
+# userland/desktop/settings/page-date-time.c:458
 msg	Americas	América
-# userland/desktop/settings/page-date-time.c:425
+# userland/desktop/settings/page-date-time.c:460
 msg	Oceania	Oceanía
-# userland/desktop/settings/page-date-time.c:427
+# userland/desktop/settings/page-date-time.c:462
 msg	Africa	África
-# userland/desktop/settings/page-date-time.c:495
+# userland/desktop/settings/page-date-time.c:548
 msg	Not set (UTC)	Sin definir (UTC)
-# userland/desktop/settings/page-date-time.c:576, userland/desktop/settings/page-languages.c:472
+# userland/desktop/settings/page-date-time.c:629, userland/desktop/settings/page-languages.c:472
 msg	The change could not be asked.	No se pudo solicitar el cambio.
-# userland/desktop/settings/page-date-time.c:590, userland/desktop/settings/page-languages.c:484, userland/desktop/settings/page-remote-desktop.c:101
+# userland/desktop/settings/page-date-time.c:643, userland/desktop/settings/page-languages.c:484, userland/desktop/settings/page-remote-desktop.c:101
 msg	Changing...	Cambiando...
 # userland/desktop/settings/page-display.c:255
 msg	Connect Network Display	Conectar pantalla de red
@@ -691,7 +743,7 @@ msg	Network Displays	Pantallas de red
 msg	Connect to a device running DisplaySync TV on the local network.	Conectarse a un dispositivo con DisplaySync TV en la red local.
 # userland/desktop/settings/page-display.c:291
 msg	No network displays found.	No se encontraron pantallas de red.
-# userland/desktop/settings/page-display.c:312, userland/desktop/settings/page-network.c:778, userland/desktop/settings/page-network.c:1399
+# userland/desktop/settings/page-display.c:312, userland/desktop/settings/page-network.c:786, userland/desktop/settings/page-network.c:1407
 msg	Connecting...	Conectando...
 # userland/desktop/settings/page-display.c:660, userland/desktop/settings/page-display.c:1390
 msg	The brightness could not be changed.	No se pudo cambiar el brillo.
@@ -739,8 +791,6 @@ msg	Revert	Revertir
 msg	built in	integrada
 # userland/desktop/settings/page-display.c:1017
 msg	Not shown: the computer shows no more displays at once	No mostrado: el equipo no muestra más pantallas a la vez
-# userland/desktop/settings/page-display.c:1019
-msg	Off	Desactivado
 # userland/desktop/settings/page-display.c:1058
 msg	Brightness	Brillo
 # userland/desktop/settings/page-display.c:1443
@@ -895,7 +945,7 @@ msg	Mute	Silenciar
 msg	No sound plays while it is on.	No se reproduce sonido mientras está activado.
 # userland/desktop/settings/page-input.c:324
 msg	Not running	Detenido
-# userland/desktop/settings/page-input.c:326, userland/desktop/settings/page-network.c:402
+# userland/desktop/settings/page-input.c:326, userland/desktop/settings/page-network.c:410
 msg	Not available on this desktop	No disponible en este escritorio
 # userland/desktop/settings/page-input.c:328
 msg	Running, no sound output	En ejecución, sin salida de audio
@@ -937,7 +987,7 @@ msg	The login screen's language was changed.	Se cambió el idioma de la pantalla
 msg	Only an administrator can change the login screen's language.	Solo un administrador puede cambiar el idioma de la pantalla de inicio.
 # userland/desktop/settings/page-languages.c:557
 msg	Your password is wrong.	Su contraseña es incorrecta.
-# userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:309, userland/desktop/settings/page-remote-desktop.c:336
+# userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:314, userland/desktop/settings/page-remote-desktop.c:341
 msg	Another change is under way. Try again in a moment.	Hay otro cambio en curso. Inténtelo en un momento.
 # userland/desktop/settings/page-licenses.c:700
 msg	Added packages	Paquetes añadidos
@@ -991,113 +1041,113 @@ msg	Keys are kept in your account and used again when a network is in reach.	Las
 msg	No wired interface	Sin interfaz cableada
 # userland/desktop/settings/page-network.c:230
 msg	This computer has no Ethernet port, or its driver is not there.	Este equipo no tiene puerto Ethernet o falta su controlador.
-# userland/desktop/settings/page-network.c:398
-msg	Connection Status	Estado de la conexión
-# userland/desktop/settings/page-network.c:402, userland/desktop/settings/page-network.c:404, userland/desktop/settings/page-network.c:406
-msg	Internet	Internet
-# userland/desktop/settings/page-network.c:402, userland/desktop/settings/page-network.c:404
-msg	Unknown	Desconocido
-# userland/desktop/settings/page-network.c:404
-msg	The network service is not running	El servicio de red no está en ejecución
-# userland/desktop/settings/page-network.c:406, userland/desktop/settings/page-network.c:448, userland/desktop/settings/page-network.c:780
-msg	Connected	Conectado
 # userland/desktop/settings/page-network.c:406
+msg	Connection Status	Estado de la conexión
+# userland/desktop/settings/page-network.c:410, userland/desktop/settings/page-network.c:412, userland/desktop/settings/page-network.c:414
+msg	Internet	Internet
+# userland/desktop/settings/page-network.c:410, userland/desktop/settings/page-network.c:412
+msg	Unknown	Desconocido
+# userland/desktop/settings/page-network.c:412
+msg	The network service is not running	El servicio de red no está en ejecución
+# userland/desktop/settings/page-network.c:414, userland/desktop/settings/page-network.c:456, userland/desktop/settings/page-network.c:788
+msg	Connected	Conectado
+# userland/desktop/settings/page-network.c:414
 msg	Online	En línea
-# userland/desktop/settings/page-network.c:408, userland/desktop/settings/page-network.c:450, userland/desktop/settings/page-network.c:950
+# userland/desktop/settings/page-network.c:416, userland/desktop/settings/page-network.c:458, userland/desktop/settings/page-network.c:958
 msg	Not connected	No conectado
-# userland/desktop/settings/page-network.c:408
+# userland/desktop/settings/page-network.c:416
 msg	No network in use	Sin red en uso
-# userland/desktop/settings/page-network.c:416, userland/desktop/settings/page-network.c:418, userland/desktop/settings/page-network.c:420
+# userland/desktop/settings/page-network.c:424, userland/desktop/settings/page-network.c:426, userland/desktop/settings/page-network.c:428
 msg	Active network	Red activa
-# userland/desktop/settings/page-network.c:418, userland/desktop/settings/page-network.c:448, userland/desktop/settings/page-network.c:450
+# userland/desktop/settings/page-network.c:426, userland/desktop/settings/page-network.c:456, userland/desktop/settings/page-network.c:458
 msg	Wired	Cableado
-# userland/desktop/settings/page-network.c:431, userland/desktop/settings/page-network.c:960, userland/desktop/settings/page-network.c:1161
+# userland/desktop/settings/page-network.c:439, userland/desktop/settings/page-network.c:968, userland/desktop/settings/page-network.c:1169
 msg	No address	Sin dirección
-# userland/desktop/settings/page-network.c:443
+# userland/desktop/settings/page-network.c:451
 msg	IP address	Dirección IP
-# userland/desktop/settings/page-network.c:574
+# userland/desktop/settings/page-network.c:582
 msg	Networks	Redes
-# userland/desktop/settings/page-network.c:576
+# userland/desktop/settings/page-network.c:584
 msg	Wi-Fi Networks	Redes Wi-Fi
-# userland/desktop/settings/page-network.c:577
+# userland/desktop/settings/page-network.c:585
 msg	Connect to available wireless networks.	Conectar a redes inalámbricas disponibles.
-# userland/desktop/settings/page-network.c:579
+# userland/desktop/settings/page-network.c:587
 msg	Searching...	Buscando...
-# userland/desktop/settings/page-network.c:588, userland/desktop/settings/page-network.c:1392
+# userland/desktop/settings/page-network.c:596, userland/desktop/settings/page-network.c:1400
 msg	This computer has no Wi-Fi radio.	Este equipo no tiene radio Wi-Fi.
-# userland/desktop/settings/page-network.c:591, userland/desktop/settings/page-network.c:1394
+# userland/desktop/settings/page-network.c:599, userland/desktop/settings/page-network.c:1402
 msg	Wi-Fi is off.	El Wi-Fi está desactivado.
-# userland/desktop/settings/page-network.c:595
+# userland/desktop/settings/page-network.c:603
 msg	No networks in reach.	No hay redes al alcance.
-# userland/desktop/settings/page-network.c:598
+# userland/desktop/settings/page-network.c:606
 msg	No networks found yet.	Aún no se encontraron redes.
-# userland/desktop/settings/page-network.c:628, userland/desktop/settings/page-network.c:628
+# userland/desktop/settings/page-network.c:636, userland/desktop/settings/page-network.c:636
 msg	All Wi-Fi networks	Todas las redes Wi-Fi
-# userland/desktop/settings/page-network.c:772
+# userland/desktop/settings/page-network.c:780
 msg	Open	Abierta
-# userland/desktop/settings/page-network.c:774
+# userland/desktop/settings/page-network.c:782
 msg	Secured	Segura
-# userland/desktop/settings/page-network.c:776
+# userland/desktop/settings/page-network.c:784
 msg	Saved	Guardada
-# userland/desktop/settings/page-network.c:873
+# userland/desktop/settings/page-network.c:881
 msg	Show	Mostrar
-# userland/desktop/settings/page-network.c:875
+# userland/desktop/settings/page-network.c:883
 msg	Hide	Ocultar
-# userland/desktop/settings/page-network.c:877, userland/desktop/settings/page-network.c:880
+# userland/desktop/settings/page-network.c:885, userland/desktop/settings/page-network.c:888
 msg	Join	Unirse
-# userland/desktop/settings/page-network.c:894
+# userland/desktop/settings/page-network.c:902
 msg	Key (8 to 63 characters)	Clave (8 a 63 caracteres)
-# userland/desktop/settings/page-network.c:933
+# userland/desktop/settings/page-network.c:941
 msg	Ethernet / LAN	Ethernet / LAN
-# userland/desktop/settings/page-network.c:933
+# userland/desktop/settings/page-network.c:941
 msg	Wired network connection.	Conexión de red cableada.
-# userland/desktop/settings/page-network.c:937
+# userland/desktop/settings/page-network.c:945
 msg	No wired interface.	No hay interfaz cableada.
-# userland/desktop/settings/page-network.c:966, userland/desktop/settings/page-network.c:1149
+# userland/desktop/settings/page-network.c:974, userland/desktop/settings/page-network.c:1157
 msg	Ethernet ({1})	Ethernet ({1})
-# userland/desktop/settings/page-network.c:1003
+# userland/desktop/settings/page-network.c:1011
 msg	DNS	DNS
-# userland/desktop/settings/page-network.c:1003
+# userland/desktop/settings/page-network.c:1011
 msg	The servers that find names on the internet.	Los servidores que resuelven nombres en Internet.
-# userland/desktop/settings/page-network.c:1007
-msg	Servers	Servidores
 # userland/desktop/settings/page-network.c:1015
+msg	Servers	Servidores
+# userland/desktop/settings/page-network.c:1023
 msg	Server {1}	Servidor {1}
-# userland/desktop/settings/page-network.c:1041
+# userland/desktop/settings/page-network.c:1049
 msg	Network Activity	Actividad de red
-# userland/desktop/settings/page-network.c:1041
+# userland/desktop/settings/page-network.c:1049
 msg	The graph shows every interface's traffic since this window opened.	El gráfico muestra el tráfico de cada interfaz desde que se abrió esta ventana.
-# userland/desktop/settings/page-network.c:1046, userland/desktop/settings/page-network.c:1046
+# userland/desktop/settings/page-network.c:1054, userland/desktop/settings/page-network.c:1054
 msg	Download	Descarga
-# userland/desktop/settings/page-network.c:1050, userland/desktop/settings/page-network.c:1050
+# userland/desktop/settings/page-network.c:1058, userland/desktop/settings/page-network.c:1058
 msg	Upload	Subida
-# userland/desktop/settings/page-network.c:1053
+# userland/desktop/settings/page-network.c:1061
 msg	Since the computer started	Desde el inicio
-# userland/desktop/settings/page-network.c:1159, userland/desktop/settings/page-network.c:1161, userland/desktop/settings/page-network.c:1163
+# userland/desktop/settings/page-network.c:1167, userland/desktop/settings/page-network.c:1169, userland/desktop/settings/page-network.c:1171
 msg	Status	Estado
-# userland/desktop/settings/page-network.c:1163
+# userland/desktop/settings/page-network.c:1171
 msg	No cable	Sin cable
-# userland/desktop/settings/page-network.c:1165
+# userland/desktop/settings/page-network.c:1173
 msg	Down	Inactivo
-# userland/desktop/settings/page-network.c:1170
+# userland/desktop/settings/page-network.c:1178
 msg	Link speed	Velocidad de enlace
-# userland/desktop/settings/page-network.c:1181
-msg	Hardware address	Dirección física
-# userland/desktop/settings/page-network.c:1185
-msg	MTU	MTU
-# userland/desktop/settings/page-network.c:1187
-msg	Received	Recibidos
 # userland/desktop/settings/page-network.c:1189
+msg	Hardware address	Dirección física
+# userland/desktop/settings/page-network.c:1193
+msg	MTU	MTU
+# userland/desktop/settings/page-network.c:1195
+msg	Received	Recibidos
+# userland/desktop/settings/page-network.c:1197
 msg	Sent	Enviados
-# userland/desktop/settings/page-network.c:1385
+# userland/desktop/settings/page-network.c:1393
 msg	Wi-Fi settings are not available on this desktop.	Los ajustes de Wi-Fi no están disponibles en este escritorio.
-# userland/desktop/settings/page-network.c:1387, userland/desktop/settings/wired.c:264
+# userland/desktop/settings/page-network.c:1395, userland/desktop/settings/wired.c:264
 msg	The network service is not running.	El servicio de red no está en ejecución.
-# userland/desktop/settings/page-network.c:1396
+# userland/desktop/settings/page-network.c:1404
 msg	Looking for a saved network.	Buscando una red guardada.
-# userland/desktop/settings/page-network.c:1403
+# userland/desktop/settings/page-network.c:1411
 msg	Connected.	Conectado.
-# userland/desktop/settings/page-network.c:1409
+# userland/desktop/settings/page-network.c:1417
 msg	On, and not connected.	Activado, sin conexión.
 # userland/desktop/settings/page-notifications.c:84
 msg	Applications	Aplicaciones
@@ -1235,19 +1285,19 @@ msg	Update	Actualizar
 msg	Register	Registrar
 # userland/desktop/settings/page-remote-desktop.c:152
 msg	Account password	Contraseña de la cuenta
-# userland/desktop/settings/page-remote-desktop.c:306
+# userland/desktop/settings/page-remote-desktop.c:311
 msg	Only an administrator (a member of wheel) can change Remote Desktop.	Solo un administrador (miembro de wheel) puede cambiar el Escritorio remoto.
-# userland/desktop/settings/page-remote-desktop.c:312
+# userland/desktop/settings/page-remote-desktop.c:317
 msg	This desktop cannot change Remote Desktop.	Este escritorio no puede cambiar el Escritorio remoto.
-# userland/desktop/settings/page-remote-desktop.c:315
+# userland/desktop/settings/page-remote-desktop.c:320
 msg	Remote Desktop could not be changed.	No se pudo cambiar el Escritorio remoto.
-# userland/desktop/settings/page-remote-desktop.c:328
+# userland/desktop/settings/page-remote-desktop.c:333
 msg	User registered for Remote Desktop.	Usuario registrado para Escritorio remoto.
-# userland/desktop/settings/page-remote-desktop.c:332
+# userland/desktop/settings/page-remote-desktop.c:337
 msg	Incorrect password.	Contraseña incorrecta.
-# userland/desktop/settings/page-remote-desktop.c:340
+# userland/desktop/settings/page-remote-desktop.c:345
 msg	This desktop cannot register Remote Desktop users.	Este escritorio no puede registrar usuarios de Escritorio remoto.
-# userland/desktop/settings/page-remote-desktop.c:344
+# userland/desktop/settings/page-remote-desktop.c:349
 msg	Could not register user for Remote Desktop.	No se pudo registrar al usuario para Escritorio remoto.
 # userland/desktop/settings/page-sharing.c:72
 msg	Remote Login	Inicio de sesión remoto
@@ -1325,63 +1375,63 @@ msg	The files applications opened lately, shown in Files' Recents.	Archivos abie
 msg	Keep recent items	Guardar elementos recientes
 # userland/desktop/settings/page-storage.c:382
 msg	Turning this off clears the list.	Al desactivarlo se borra la lista.
-# userland/desktop/settings/page-updates.c:70
+# userland/desktop/settings/page-updates.c:62
 msg	Not checked yet.	Aún no comprobado.
-# userland/desktop/settings/page-updates.c:105
+# userland/desktop/settings/page-updates.c:97
 msg	Could not start update action.	No se pudo iniciar la actualización.
-# userland/desktop/settings/page-updates.c:119
+# userland/desktop/settings/page-updates.c:111
 msg	Checking for updates...	Buscando actualizaciones...
-# userland/desktop/settings/page-updates.c:122
+# userland/desktop/settings/page-updates.c:114
 msg	Starting update...	Iniciando actualización...
-# userland/desktop/settings/page-updates.c:147
+# userland/desktop/settings/page-updates.c:142
 msg	Checking release...	Comprobando versión...
-# userland/desktop/settings/page-updates.c:150
+# userland/desktop/settings/page-updates.c:145
 msg	Downloading {1}...	Descargando {1}...
-# userland/desktop/settings/page-updates.c:153
+# userland/desktop/settings/page-updates.c:148
 msg	Staging update...	Preparando actualización...
-# userland/desktop/settings/page-updates.c:156
+# userland/desktop/settings/page-updates.c:151
 msg	Applying update...	Aplicando actualización...
-# userland/desktop/settings/page-updates.c:159
+# userland/desktop/settings/page-updates.c:154
 msg	Installing kernel...	Instalando el kernel...
-# userland/desktop/settings/page-updates.c:162
+# userland/desktop/settings/page-updates.c:157
 msg	Removing old files...	Eliminando archivos antiguos...
-# userland/desktop/settings/page-updates.c:165
+# userland/desktop/settings/page-updates.c:160
 msg	Installing default packages...	Instalando los paquetes predeterminados...
-# userland/desktop/settings/page-updates.c:168
+# userland/desktop/settings/page-updates.c:163
 msg	Updating packages...	Actualizando paquetes...
-# userland/desktop/settings/page-updates.c:180, userland/desktop/settings/page-updates.c:226
+# userland/desktop/settings/page-updates.c:175, userland/desktop/settings/page-updates.c:221
 msg	System is up to date.	El sistema está actualizado.
-# userland/desktop/settings/page-updates.c:187
+# userland/desktop/settings/page-updates.c:182
 msg	Updated.	Actualizado.
-# userland/desktop/settings/page-updates.c:193, userland/desktop/settings/page-updates.c:282
+# userland/desktop/settings/page-updates.c:188, userland/desktop/settings/page-updates.c:281
 msg	Update installed. Restart to finish.	Actualización instalada. Reinicie para finalizar.
-# userland/desktop/settings/page-updates.c:213, userland/desktop/settings/page-updates.c:219
+# userland/desktop/settings/page-updates.c:208, userland/desktop/settings/page-updates.c:214
 msg	Could not check for updates.	No se pudo buscar actualizaciones.
-# userland/desktop/settings/page-updates.c:234
+# userland/desktop/settings/page-updates.c:229
 plural	{1} package	{1} packages	{1} paquete	{1} paquetes
-# userland/desktop/settings/page-updates.c:239
+# userland/desktop/settings/page-updates.c:234
 msg	{1} and {2}	{1} y {2}
-# userland/desktop/settings/page-updates.c:248
+# userland/desktop/settings/page-updates.c:243
 msg	Update available: {1}	Actualización disponible: {1}
-# userland/desktop/settings/page-updates.c:257
+# userland/desktop/settings/page-updates.c:256
 msg	Update action was cancelled or failed.	La actualización se canceló o falló.
-# userland/desktop/settings/page-updates.c:266
+# userland/desktop/settings/page-updates.c:265
 msg	Update installed with warnings. Restart to finish.	Actualización instalada con advertencias. Reinicie para finalizar.
-# userland/desktop/settings/page-updates.c:273
+# userland/desktop/settings/page-updates.c:272
 msg	Update action failed.	La actualización falló.
-# userland/desktop/settings/page-updates.c:370
+# userland/desktop/settings/page-updates.c:388
 msg	System Update	Actualización del sistema
-# userland/desktop/settings/page-updates.c:371
+# userland/desktop/settings/page-updates.c:389
 msg	Check for and install system and package updates.	Buscar e instalar actualizaciones del sistema y de los paquetes.
-# userland/desktop/settings/page-updates.c:372
+# userland/desktop/settings/page-updates.c:390
 msg	Package	Paquete
-# userland/desktop/settings/page-updates.c:373
+# userland/desktop/settings/page-updates.c:391
 msg	Installed	Instalado
-# userland/desktop/settings/page-updates.c:381, userland/desktop/settings/page-updates.c:383
+# userland/desktop/settings/page-updates.c:399, userland/desktop/settings/page-updates.c:401
 msg	Restart Now	Reiniciar ahora
-# userland/desktop/settings/page-updates.c:385, userland/desktop/settings/page-updates.c:388
+# userland/desktop/settings/page-updates.c:403, userland/desktop/settings/page-updates.c:406
 msg	Install Update	Instalar actualización
-# userland/desktop/settings/page-updates.c:386, userland/desktop/settings/page-updates.c:390, userland/desktop/settings/page-updates.c:392
+# userland/desktop/settings/page-updates.c:404, userland/desktop/settings/page-updates.c:408, userland/desktop/settings/page-updates.c:410
 msg	Check for Updates	Buscar actualizaciones
 # userland/desktop/settings/page-users-admin.c:160
 msg	Manage users	Administrar usuarios
@@ -1483,7 +1533,7 @@ msg	The Trash could not be emptied ({1}).	No se pudo vaciar la papelera ({1}).
 msg	Some items could not be removed from the Trash ({1}).	Algunos elementos no se pudieron eliminar de la papelera ({1}).
 # userland/desktop/settings/titlebar.c:231
 msg	Search settings	Buscar en ajustes
-# userland/desktop/settings/ui.c:600
+# userland/desktop/settings/ui.c:607
 msg	Search	Buscar
 # userland/desktop/settings/welcome.c:180, userland/desktop/settings/welcome.c:181
 msg	Skip	Omitir

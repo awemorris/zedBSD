@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: Zlib
 
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
+include $(REPO_ROOT)/userland/desktop/libonline/sources.mk
 
 KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/settings/main.c \
@@ -40,6 +41,7 @@ KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/settings/page-sharing.c \
 	userland/desktop/settings/page-cloud.c \
 	userland/desktop/settings/cloud.c \
+	userland/desktop/settings/cloud-sync.c \
 	userland/desktop/settings/cloud-dialog.c \
 	userland/desktop/settings/page-remote-desktop.c \
 	userland/desktop/settings/page-printers.c \
@@ -67,6 +69,7 @@ KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/settings/updates-check.c \
 	userland/desktop/artwork/mark.c \
 	userland/desktop/preview/client.c \
-	userland/desktop/preview/zedbsd/spawn.c
+	userland/desktop/preview/zedbsd/spawn.c \
+	$(LIBONLINE_CORE_SOURCES)
 
 $(eval $(call USERLAND_PACKAGE,settings,settings - Settings,x86_64,y,basic,$(KEILAND_SETTINGS_SOURCES),y,desktop,desktop/settings,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype desktop/preview,0755,program,,,usr/bin))
