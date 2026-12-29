@@ -9,9 +9,10 @@
  * Host test of the kana-kanji conversion with a small table of words: the
  * number of the word before the last one, as the candidates of the lattice,
  * the candidates written from outside it and the context kept after a
- * partial commit carry it, and the clauses a reading is split into and the
- * order of its candidates when a particle's costs depend on the word before
- * it.  The words and their
+ * partial commit carry it, the clauses a reading is split into and the order
+ * of its candidates when a particle's costs depend on the word before it,
+ * and that order against an everyday word of the supplement dictionary.
+ * The words and their
  * numbers are those of tests/ime-across-model.txt; the runner builds it as
  * written (v2.model) and without its particle and across lines (v1.model)
  * in the working directory.
@@ -55,6 +56,18 @@
 #define WORD_LUCK_MO_CUT	"\xe7\xa6\x8f\xe3\x82\x82" WORD_CUT
 #define WORD_PAPER_WO_CUT	"\xe7\xb4\x99\xe3\x82\x92" WORD_CUT
 #define WORD_LUCK_NI_CUT	"\xe7\xa6\x8f\xe3\x81\xab" WORD_CUT
+
+/* The writings of the everyday words' cases. */
+#define WORD_SHOE_WO		"\xe9\x9d\xb4\xe3\x82\x92"
+#define WORD_KNOW		"\xe7\x9f\xa5\xe3\x82\x8b"
+#define WORD_SOUP		"\xe6\xb1\x81"
+#define WORD_ARU			"\xe3\x81\x82\xe3\x82\x8b"
+#define WORD_BE			"\xe6\x9c\x89\xe3\x82\x8b"
+#define WORD_RUN		"\xe9\xa7\x86\xe3\x81\x91\xe3\x82\x8b"
+#define WORD_HANG		"\xe6\x8e\x9b\xe3\x81\x91\xe3\x82\x8b"
+#define WORD_WEAR_LOAD		"\xe7\x9d\x80\xe3\x82\x8b\xe8\x8d\xb7"
+#define WORD_WEAR_NI		"\xe7\x9d\x80\xe3\x82\x8b\xe3\x81\xab"
+#define WORD_CUT_NI		"\xe5\x88\x87\xe3\x82\x8b\xe3\x81\xab"
 
 /* The most candidates a case of their order looks at. */
 #define ORDER_MAX		4U
@@ -166,6 +179,31 @@ static const struct order_case order_cases[] = {
 	  { WORD_LUCK_NI_CUT } }
 };
 
+/*
+ * Letters converted with the supplement dictionary: the first clause, and the
+ * first two writings of the second, for each version of the table.
+ */
+struct everyday_case {
+	const char *what;
+	const char *letters;
+	const char *left;
+	const char *plain[2];
+	const char *across[2];
+};
+
+/* The cases of the everyday words. */
+static const struct everyday_case everyday_cases[] = {
+	{ "D1 wear shoes", "kutuwokiru", WORD_SHOE_WO, { WORD_CUT, WORD_WEAR }, { WORD_WEAR, WORD_CUT } },
+	{ "D2 a shorter dictionary word", "kutuwosiru", WORD_SHOE_WO, { WORD_SOUP, WORD_KNOW }, { WORD_KNOW, WORD_SOUP } },
+	{ "D3 a word written in kana", "kutuwoaru", WORD_SHOE_WO, { WORD_ARU, WORD_BE }, { WORD_ARU, WORD_BE } },
+	{ "D4 costs as usual", "kutuwokakeru", WORD_SHOE_WO, { WORD_RUN, WORD_HANG }, { WORD_RUN, WORD_HANG } },
+	{ "D5 the same start", "kutuwokiruni", WORD_SHOE_WO, { WORD_WEAR_LOAD, WORD_CUT_NI }, { WORD_WEAR_LOAD, WORD_WEAR_NI } },
+	{ "D6 no cost across", "fukuwokiru", WORD_LUCK_WO, { WORD_CUT, WORD_WEAR }, { WORD_CUT, WORD_WEAR } }
+};
+
+/* Whether the engine's cases open the supplement dictionary of the working directory. */
+static bool test_supplemented;
+
 /* The table the engine's cases open, in the working directory. */
 static const char *test_table = "v1.model";
 
@@ -191,6 +229,10 @@ static void case_splits(struct ja_lattice *lattice, bool across);
 static void case_orders(struct ja_lattice *lattice, bool across);
 static void case_engine_across(const char *user_name, const char *first, const char *second, uint32_t before);
 static void case_engine_across_character(void);
+static void case_everyday(bool across);
+static void case_everyday_alone(const char *user_name, const char *letters, const char *expected);
+static void case_everyday_chosen(void);
+static void case_everyday_kept(void);
 static bool open_core(struct ja_core *core, const char *user_name, bool learning);
 static bool convert_typed(struct ja_core *core, const char *letters);
 static bool choose(struct ja_core *core, const char *written);
@@ -287,6 +329,17 @@ main(
 	test_table = "v2.model";
 	case_engine_across("user-across", WORD_CLOTHES_WO, WORD_WEAR, LEXEME_FUKU_CLOTHES);
 	case_engine_across_character();
+
+	/* The everyday words of the supplement dictionary, against both tables. */
+	test_supplemented = true;
+	test_table = "v1.model";
+	case_everyday(false);
+	test_table = "v2.model";
+	case_everyday(true);
+	case_everyday_alone("user-kiru", "kiru", WORD_CUT);
+	case_everyday_alone("user-siru", "siru", WORD_SOUP);
+	case_everyday_chosen();
+	case_everyday_kept();
 
 	/* Says how the run went. */
 	printf("%u checks, %u failed\n", test_checks, test_failures);
@@ -720,6 +773,162 @@ case_engine_across_character(void)
 	ja_core_close(&core);
 }
 
+/* The first clause and the first two writings of the second, for every everyday case. */
+static void
+case_everyday(
+	bool across)
+{
+	static struct ja_core core;
+	const struct everyday_case *one;
+	const char *const *expected;
+	const struct ja_segment *segment;
+	char user_name[64];
+	size_t index;
+	bool ready;
+	bool same;
+	int differs;
+
+	/* Each case with a user dictionary of its own. */
+	for (index = 0; index < sizeof(everyday_cases) / sizeof(everyday_cases[0]); index++) {
+		one = &everyday_cases[index];
+		expected = one->plain;
+		if (across)
+			expected = one->across;
+
+		(void)snprintf(user_name, sizeof(user_name), "user-everyday-%d-%zu", (int)across, index);
+		ready = open_core(&core, user_name, true);
+		check(ready, one->what);
+		if (!ready)
+			continue;
+		ready = convert_typed(&core, one->letters);
+		same = ready && core.segment_count == 2U;
+
+		/* The clauses as expected. */
+		if (same) {
+			segment = &core.segments[0];
+			differs = strcmp(segment->candidates[segment->selected], one->left);
+			if (differs != 0)
+				same = false;
+			segment = &core.segments[1];
+			differs = strcmp(segment->candidates[0], expected[0]);
+			if (differs != 0)
+				same = false;
+			differs = strcmp(segment->candidates[1], expected[1]);
+			if (differs != 0)
+				same = false;
+			if (!same)
+				fprintf(stderr, "  %s | %s %s\n", core.segments[0].candidates[core.segments[0].selected],
+					segment->candidates[0], segment->candidates[1]);
+		}
+		if (!same)
+			fprintf(stderr, "%s with across costs: %d\n", one->what, (int)across);
+		check(same, one->what);
+		ja_core_close(&core);
+	}
+}
+
+/* A word converted alone keeps the dictionary's first writing. */
+static void
+case_everyday_alone(
+	const char *user_name,
+	const char *letters,
+	const char *expected)
+{
+	static struct ja_core core;
+	const struct ja_segment *segment;
+	bool ready;
+	int differs;
+
+	ready = open_core(&core, user_name, true);
+	check(ready, "alone: open");
+	if (!ready)
+		return;
+	ready = convert_typed(&core, letters);
+	check(ready && core.segment_count == 1U, "alone: one clause");
+	if (ready && core.segment_count == 1U) {
+		segment = &core.segments[0];
+		differs = strcmp(segment->candidates[segment->selected], expected);
+		if (differs != 0)
+			fprintf(stderr, "%s: %s\n", letters, segment->candidates[segment->selected]);
+		check(differs == 0, "alone: the dictionary's word");
+	}
+
+	ja_core_close(&core);
+}
+
+/* A writing the user chose comes first the next time. */
+static void
+case_everyday_chosen(void)
+{
+	static struct ja_core core;
+	static struct ime_output out;
+	const struct ja_segment *segment;
+	bool ready;
+	int differs;
+
+	/* Chooses the other writing and commits. */
+	ready = open_core(&core, "user-chosen", true);
+	check(ready, "chosen: open");
+	if (!ready)
+		return;
+	ready = convert_typed(&core, "kutuwokiru");
+	ready = ready && core.segment_count == 2U;
+	if (ready) {
+		ja_core_move_focus(&core, 1);
+		ready = choose(&core, WORD_CUT);
+	}
+	check(ready, "chosen: choose the writing");
+	if (ready) {
+		ime_output_clear(&out);
+		ja_core_commit(&core, &out);
+
+		/* The same letters again. */
+		ready = convert_typed(&core, "kutuwokiru");
+		check(ready && core.segment_count == 2U, "chosen: converted again");
+		if (ready && core.segment_count == 2U) {
+			segment = &core.segments[1];
+			differs = strcmp(segment->candidates[segment->selected], WORD_CUT);
+			check(differs == 0, "chosen: the chosen writing is first");
+		}
+	}
+
+	ja_core_close(&core);
+}
+
+/* The word kept after a partial commit still puts the table's word first. */
+static void
+case_everyday_kept(void)
+{
+	static struct ja_core core;
+	static struct ime_output out;
+	const struct ja_segment *segment;
+	bool ready;
+	int differs;
+
+	ready = open_core(&core, "user-kept", true);
+	check(ready, "kept: open");
+	if (!ready)
+		return;
+	ready = convert_typed(&core, "kutuwokiru");
+	check(ready && core.segment_count == 2U, "kept: two clauses");
+	if (ready && core.segment_count == 2U) {
+		ime_output_clear(&out);
+		ja_core_commit_focus(&core, &out);
+		ja_core_cancel_conversion(&core);
+		ready = ja_core_convert(&core);
+		check(ready && core.segment_count == 1U, "kept: converted again");
+		if (ready && core.segment_count == 1U) {
+			segment = &core.segments[0];
+			differs = strcmp(segment->candidates[segment->selected], WORD_WEAR);
+			if (differs != 0)
+				fprintf(stderr, "kept: %s\n", segment->candidates[segment->selected]);
+			check(differs == 0, "kept: the verb of the shoes");
+		}
+	}
+
+	ja_core_close(&core);
+}
+
 /* Opens a core over the table and the dictionary, with a user dictionary of its own. */
 static bool
 open_core(
@@ -730,6 +939,7 @@ open_core(
 	static char dictionary[TEST_PATH_MAX];
 	static char user[TEST_PATH_MAX];
 	static char table[TEST_PATH_MAX];
+	static char supplement[TEST_PATH_MAX];
 	struct ja_config config;
 	int error;
 
@@ -742,6 +952,10 @@ open_core(
 	config.system_dictionary = dictionary;
 	config.user_dictionary = user;
 	config.model = table;
+	if (test_supplemented) {
+		(void)snprintf(supplement, sizeof(supplement), "%s/supplement.skk", test_workdir);
+		config.supplement_dictionary = supplement;
+	}
 	memset(core, 0, sizeof(*core));
 	error = ja_core_open(core, &config);
 	if (error != 0)
