@@ -13,10 +13,35 @@
 #define FLT_RADIX 2
 
 /*
- * Rounding is always to nearest: fesetround accepts only FE_TONEAREST, so
- * the mode cannot change and a constant meets C90 and C99 5.2.4.2.2.
+ * The rounding direction in force.  On an architecture whose FPU is driven by
+ * fesetround the value follows the hardware: 0 toward zero, 1 to nearest, 2
+ * toward positive infinity, 3 toward negative infinity, and 4 for the RISC-V
+ * round-to-nearest-ties-to-max-magnitude mode.  A compiler that knows the
+ * direction itself supplies it; otherwise __flt_rounds reads it from libc.
+ * Every other architecture rounds to nearest only.
  */
+#if defined(__x86_64__) || defined(__aarch64__) || \
+    (defined(__riscv) && defined(__riscv_xlen) && __riscv_xlen == 64)
+#ifdef __cplusplus
+extern "C" {
+#endif
+int __flt_rounds(void);
+#ifdef __cplusplus
+}
+#endif
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_flt_rounds)
+#define __ZED_FLT_ROUNDS_BUILTIN 1
+#endif
+#endif
+#ifdef __ZED_FLT_ROUNDS_BUILTIN
+#define FLT_ROUNDS (__builtin_flt_rounds())
+#else
+#define FLT_ROUNDS (__flt_rounds())
+#endif
+#else
 #define FLT_ROUNDS 1
+#endif
 
 #define FLT_MANT_DIG 24
 #define FLT_MIN_EXP (-125)
