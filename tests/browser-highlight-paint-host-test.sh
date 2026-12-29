@@ -1,6 +1,7 @@
 #!/bin/sh
 # Checks the painting of ::highlight() ranges' backgrounds (CSS Custom
-# Highlight API): the ranges' order and priority, fragments of several boxes
+# Highlight API): the ranges' order and priority, the styles inherited from
+# the elements above, ligatures' parts, fragments of several boxes
 # and lines, justified, right-to-left and vertical text, what paints nothing,
 # and the time of many ranges.
 # Last line: browser-highlight-paint-host-test: PASS or FAIL.
@@ -219,6 +220,45 @@ check("18 shadow without highlight", shadowed(plain) > 0, "no shadow to cover")
 check("18 over the shadow", shadowed(data) == 0, "%d shadow pixels left" % shadowed(data))
 check("18 under the text", inked(data) > 0, "no glyph seen")
 at("18 ground", data, [cell(8, YELLOW), cell(9, YELLOW), cell(10, WHITE)])
+
+# Inherited from the elements above: the nearest rule of a property wins, and a property none gives stays.
+GREEN = (0, 255, 0)
+LIGHT_GREEN = (136, 255, 136)
+ORANGE = (255, 204, 136)
+nested = '<div><p id="t">XXXXX</p></div>'
+n5 = "H('n',R(t('t'),0,t('t'),5));"
+for case, rules, color in (("inherit-1", "div::highlight(n){background:#0f0}", GREEN),
+                           ("inherit-2", "div::highlight(n){background:#0f0}p::highlight(n){background:#8f8}", LIGHT_GREEN),
+                           ("inherit-3", "div::highlight(n){background:#0f0}p::highlight(n){color:red}", GREEN),
+                           ("inherit-4", "p{--x:#fc8}p::highlight(n){background-color:var(--x)}", ORANGE)):
+    at(case, render(case, nested, n5, rules), [cell(i, color) for i in range(5)])
+
+# A text slotted into a shadow tree inherits from its element in the light tree.
+at("inherit-5 slot", render("inherit5", '<div id="t">XXXXX</div>',
+                            "document.getElementById('t').attachShadow({mode:'open'}).innerHTML='<slot></slot>';" + n5,
+                            "div::highlight(n){background:#0f0}"),
+   [cell(i, GREEN) for i in range(5)])
+
+# The parts of a ligature are cut evenly between its characters.
+colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (0, 255, 255), (255, 0, 255), (255, 128, 0),
+          (128, 0, 255), (0, 128, 255), (128, 255, 0), (255, 0, 128), (0, 255, 128), (128, 128, 0)]
+rules = ''.join('::highlight(c%d){background-color:rgb(%d,%d,%d)}' % ((i,) + c) for i, c in enumerate(colors))
+data = render("inherit6", '<p id="t" style="font-family:sans-serif">office affine</p>',
+              "for(var i=0;i<13;i++)H('c'+i,R(t('t'),i,t('t'),i+1));", rules)
+row = [pixel(data, x, top + 36) for x in range(W)]
+extents = []
+for color in colors:
+    xs = [x for x in range(W) if near(row[x], color)]
+    extents.append((min(xs), max(xs) + 1) if xs else None)
+check("inherit-6 widths", all(e is not None and e[1] - e[0] >= 1 for e in extents), "%r" % (extents,))
+check("inherit-6 neighbours", all(a is not None and b is not None and abs(b[0] - a[1]) <= 1
+                                  for a, b in zip(extents, extents[1:])), "%r" % (extents,))
+
+# A rule of an element three thousand levels up reaches the text.
+script = ("var e=document.getElementById('o');for(var k=0;k<3000;k++){var d=document.createElement('div');"
+          "e.appendChild(d);e=d;}e.textContent='XXXXX';H('n',R(e.firstChild,0,e.firstChild,5));")
+at("inherit-7 deep", render("inherit7", '<div id="o"></div>', script, "#o::highlight(n){background:#0f0}"),
+   [cell(i, GREEN) for i in range(5)])
 
 # 19. The painting's time grows about as the highlights do: twice the paragraphs and ranges take at most three times as long.
 def paint_time(case, paragraphs):
