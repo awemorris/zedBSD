@@ -55,6 +55,7 @@ extern void *io_pool_borrow(size_t, size_t *) __attribute__((weak));
 extern void io_pool_release(void *) __attribute__((weak));
 extern int vmspace_object_page_revoke(struct vm_object_page *, uint32_t *) __attribute__((weak));
 extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
+extern int io_error_passes(int) __attribute__((weak));
 extern void cache_memory_get_stats(struct cache_memory_stats *) __attribute__((weak));
 
 /*
@@ -1697,6 +1698,8 @@ vm_object_sync_range_buffer(
 	int recorded;
 	int unrecorded;
 	int background;
+	int passes;
+	int recorded_error;
 	int given_up;
 	int durable;
 	int lean;
@@ -2200,17 +2203,6 @@ vm_object_sync_range_buffer(
 	/* Releases the pages, orphaning or retiring the ones a caller asked for. */
 	irq = spin_lock_irqsave(&object->lock);
 
-	/*
-	 * Records the failure, except a lack of memory in a write-back nobody
-	 * waits for.  Such a failure leaves every page it did not write, or
-	 * could not make durable, dirty, to be written and waited for again.
-	 */
-	unrecorded = 0;
-	if (background && first_error == ENOMEM)
-		unrecorded = 1;
-	if (first_error != 0 && !unrecorded)
-		vm_object_record_writeback_error_locked(object, first_error);
-
 	/* A barrier that went well covers what had gone clean before it. */
 	if (durable && object->settled < settling)
 		object->settled = settling;
@@ -2373,9 +2365,32 @@ vm_object_sync_range_buffer(
 		}
 	}
 
+	/*
+	 * Records the failure once page retirement has run, so the outcome is
+	 * strictly either: every unwritten page stayed dirty (a passing error
+	 * or background shortage is not recorded against the file or mount),
+	 * or dirty pages were given up (recorded as EIO if the error itself
+	 * would otherwise pass or go unrecorded, so the loss is never silent).
+	 */
+	unrecorded = 0;
+	if (background && first_error == ENOMEM)
+		unrecorded = 1;
+	recorded_error = first_error;
+	if (dropped != 0) {
+		passes = 0;
+		if (io_error_passes != NULL)
+			passes = io_error_passes(first_error);
+		if (first_error == 0 || passes || unrecorded) {
+			recorded_error = EIO;
+			unrecorded = 0;
+		}
+	}
+	if (recorded_error != 0 && !unrecorded)
+		vm_object_record_writeback_error_locked(object, recorded_error);
+
 	/* Keeps the loss for the msync() of a mapping, which reads no record. */
 	if (dropped != 0 && object->store_mapped != 0)
-		object->lost_error = first_error;
+		object->lost_error = recorded_error;
 
 	/* An object with nothing left to write starts its count of failed writes again. */
 	if (object->dirty_pages == NULL)
@@ -3193,6 +3208,15 @@ record_failure(
 	struct vm_object *object,
 	int error)
 {
+	int passes;
+
+	/* A passing error says nothing was lost, so it does not overwrite an earlier failure. */
+	passes = 0;
+	if (io_error_passes != NULL)
+		passes = io_error_passes(error);
+	if (passes)
+		return;
+
 	/* A kernel without the records, or an object without a file, has nowhere to put it. */
 	if (object->inode != NULL && io_error_record != NULL) {
 		/* Records the failure against the file itself. */

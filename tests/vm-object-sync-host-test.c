@@ -65,6 +65,7 @@
 
 #include "../src/kern/vm/object-sync.c"
 #include "../src/kern/vm/object-content.c"
+#include "io-error-passes.inc"
 
 int printf(const char *, ...);
 void abort(void);
@@ -2553,22 +2554,74 @@ test_background_barrier_again(void)
 	CHECK(object.writeback_error == 0);
 }
 
-/* A sync somebody waits for records a lack of memory as any failure. */
+/*
+ * A foreground sync that hits a passing error still remembers it on the
+ * object (unlike background ENOMEM), but does not record it against the file
+ * or mount so an unacknowledged EIO is never overwritten; if a pass actually
+ * drops dirty pages under a passing error, EIO is recorded instead.
+ */
 static void
 test_waited_short(void)
 {
+	static const int passing[] = { ENOMEM, EINTR, EBUSY, EAGAIN };
+	unsigned index;
+
 	setup(0);
 	write_error = ENOMEM;
 	CHECK(sync_mount() == ENOMEM);
-	CHECK(file_failures != 0);
-	CHECK(mount_failures != 0);
+	CHECK(file_failures == 0);
+	CHECK(mount_failures == 0);
 	CHECK(object.writeback_error == ENOMEM);
 
 	setup(0);
 	write_error = ENOMEM;
 	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == ENOMEM);
-	CHECK(file_failures != 0);
-	CHECK(last_failure == ENOMEM);
+	CHECK(file_failures == 0);
+	CHECK(mount_failures == 0);
+	CHECK(object.writeback_error == ENOMEM);
+
+	/* EIO followed by each passing error preserves EIO on file and mount. */
+	for (index = 0; index < sizeof(passing) / sizeof(passing[0]); index++) {
+		setup(0);
+		write_error = EIO;
+		CHECK(sync_mount() == EIO);
+		CHECK(file_failures == 1);
+		CHECK(mount_failures == 1);
+		CHECK(last_failure == EIO);
+
+		write_error = passing[index];
+		CHECK(sync_mount() == passing[index]);
+		CHECK(file_failures == 1);
+		CHECK(mount_failures == 1);
+		CHECK(last_failure == EIO);
+
+		/* Also on settle_written() barrier via msync(). */
+		setup(0);
+		CHECK(write_behind() == 0);
+		barrier_error = EIO;
+		CHECK(msync_page() == EIO);
+		CHECK(file_failures == 1);
+		CHECK(mount_failures == 1);
+		CHECK(last_failure == EIO);
+		barrier_error = passing[index];
+		CHECK(msync_page() == passing[index]);
+		CHECK(file_failures == 1);
+		CHECK(mount_failures == 1);
+		CHECK(last_failure == EIO);
+
+		/* Giving up a dirty page during a passing-error pass records EIO. */
+		setup(0);
+		object.store_mapped = 1;
+		pages[0].flags |= VM_OBJECT_PAGE_WRITE_FAILED;
+		pages[0].write_failures = VM_OBJECT_WRITE_FAILURES_MAX - 1U;
+		write_error = passing[index];
+		CHECK(sync_mount() == passing[index]);
+		CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES - 1U);
+		CHECK(file_failures == 1);
+		CHECK(mount_failures == 1);
+		CHECK(last_failure == EIO);
+		CHECK(object.lost_error == EIO);
+	}
 }
 
 /* A wait that gives up before the first byte reports the shortage. */
