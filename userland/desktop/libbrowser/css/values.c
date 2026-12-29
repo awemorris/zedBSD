@@ -2029,6 +2029,9 @@ static int values_filter_argument(struct css_parse *parse, const struct css_toke
 static int values_filters(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_url(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_image_set(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_image_set_option(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_image_option *option);
+static int values_image_set_type(struct css_parse *parse, const struct css_token *tokens, size_t count, struct vm_string **type);
+static int values_is_image_set_function(const struct css_token *token);
 static int values_view_transition_class(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_stroke_dasharray(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_effect_list(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
@@ -9266,8 +9269,8 @@ values_single(
 			return 0;
 		}
 
-		/* image-set(): the first image with its resolution. */
-		if (count > 0 && tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "image-set"))
+		/* image-set() and -webkit-image-set(): all candidates with resolutions and types. */
+		if (count > 0 && values_is_image_set_function(&tokens[0]))
 			return values_image_set(parse, tokens, count, value);
 
 		/* Parse the selected component with its established native grammar. */
@@ -12986,8 +12989,8 @@ values_layer_of(
 			continue;
 		}
 
-		/* An image-set() is an image: its first candidate. */
-		if (tokens[index].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[index], "image-set")) {
+		/* An image-set() or -webkit-image-set() is an image: all its candidates. */
+		if (values_is_image_set_function(&tokens[index])) {
 			if (image_seen)
 				return EINVAL;
 			error = values_image_set(parse, tokens + index, rest, &layer->image);
@@ -14278,9 +14281,161 @@ values_view_transition_class(
 	return error;
 }
 
+/* Tells whether a token names image-set() or -webkit-image-set(). */
+static int
+values_is_image_set_function(
+	const struct css_token *token)
+{
+	if (token->type != CSS_TOKEN_FUNCTION)
+		return 0;
+	if (css_ident_equal(token, "image-set"))
+		return 1;
+	if (css_ident_equal(token, "-webkit-image-set"))
+		return 1;
+	return 0;
+}
+
+/* Parses type(<string>) inside an image-set() option. */
+static int
+values_image_set_type(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct vm_string **type)
+{
+	size_t index;
+	size_t text;
+
+	/* Requires type( "mime" ) with a closing parenthesis. */
+	if (count < 3U || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+		return EINVAL;
+	index = values_skip_space(tokens, count - 1U, 1U);
+	if (index >= count - 1U || tokens[index].type != CSS_TOKEN_STRING)
+		return EINVAL;
+	text = index;
+	index = values_skip_space(tokens, count - 1U, index + 1U);
+	if (index != count - 1U)
+		return EINVAL;
+
+	/* Interns the MIME type string as an atom. */
+	*type = css_atom_from_units(parse->heap, tokens[text].text, tokens[text].length);
+	if (*type == NULL)
+		return ENOMEM;
+	return 0;
+}
+
+/* Parses one option of image-set(): [<url> | <string> | <gradient>] [ <resolution> || type(<string>) ]. */
+static int
+values_image_set_option(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_image_option *option)
+{
+	struct css_value url;
+	struct values_fixed fixed;
+	double dppx;
+	size_t index;
+	size_t used;
+	int seen_resolution;
+	int seen_type;
+	int is_url;
+	int is_gradient;
+	int error;
+
+	/* Trims surrounding whitespace; an empty option is invalid. */
+	while (count > 0U && tokens[0].type == CSS_TOKEN_WHITESPACE) {
+		tokens++;
+		count--;
+	}
+	while (count > 0U && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
+		count--;
+	if (count == 0U)
+		return EINVAL;
+
+	/* Defaults resolution to 1dppx and type to absent. */
+	memset(option, 0, sizeof(*option));
+	option->resolution = 1.0f;
+
+	/* The first component must be a string, url, or gradient. */
+	used = values_function_length(tokens, count);
+	if (tokens[0].type == CSS_TOKEN_STRING) {
+		option->url = css_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
+		if (option->url == NULL)
+			return ENOMEM;
+		used = 1U;
+	} else {
+		is_url = tokens[0].type == CSS_TOKEN_URL ||
+		    (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "url"));
+		is_gradient = css_gradient_function(&tokens[0]);
+		if (is_url) {
+			error = values_url(parse, tokens, used, &url);
+			if (error != 0)
+				return error;
+			if (url.kind != CSS_VALUE_URL || url.url == NULL)
+				return EINVAL;
+			option->url = url.url;
+		} else if (is_gradient) {
+			error = css_gradient_parse(parse, tokens, used, &option->gradient);
+			if (error != 0)
+				return error;
+		} else {
+			return EINVAL;
+		}
+	}
+
+	/* Parses optional resolution and type() in either order, at most once each. */
+	seen_resolution = 0;
+	seen_type = 0;
+	index = used;
+	while (index < count) {
+		index = values_skip_space(tokens, count, index);
+		if (index >= count)
+			break;
+		used = values_function_length(tokens + index, count - index);
+		if (tokens[index].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[index], "type")) {
+			if (seen_type)
+				return EINVAL;
+			error = values_image_set_type(parse, tokens + index, used, &option->type);
+			if (error != 0)
+				return error;
+			seen_type = 1;
+		} else if (tokens[index].type == CSS_TOKEN_DIMENSION && used == 1U) {
+			if (seen_resolution || tokens[index].number < 0.0)
+				return EINVAL;
+			error = css_resolution_unit(&tokens[index], &dppx);
+			if (error != 0)
+				return EINVAL;
+			if (dppx <= 0.0)
+				dppx = 0.0;
+			if (dppx > (double)FLT_MAX)
+				dppx = (double)FLT_MAX;
+			option->resolution = (float)dppx;
+			seen_resolution = 1;
+		} else if (css_is_math_function(&tokens[index])) {
+			if (seen_resolution || used < 2U || tokens[index + used - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+				return EINVAL;
+			error = values_fixed_calc(tokens + index, used, &fixed);
+			if (error != 0 || fixed.type != VALUES_FIXED_RESOLUTION)
+				return EINVAL;
+			dppx = fixed.value;
+			if (dppx <= 0.0)
+				dppx = 0.0;
+			option->resolution = (float)dppx;
+			seen_resolution = 1;
+		} else {
+			return EINVAL;
+		}
+		index += used;
+	}
+
+	/* Succeeded: option has an image, resolution, and optional type. */
+	return 0;
+}
+
 /*
- * Parses image-set(url("..") 2x, ...) into the URL of its first image and that image's resolution
- * (the number of the value: image pixels per CSS pixel).
+ * Parses image-set(...) or -webkit-image-set(...) into all of its candidate
+ * options in the parse's arena.
  */
 static int
 values_image_set(
@@ -14289,51 +14444,67 @@ values_image_set(
 	size_t count,
 	struct css_value *value)
 {
+	struct css_image_option options[CSS_IMAGE_SET_OPTIONS];
+	struct css_image_option option;
+	struct css_image_set *set;
 	size_t index;
 	size_t end;
-	size_t unit;
-	float density;
+	size_t comma;
+	size_t kept;
+	int depth;
 	int error;
 
-	/* The first candidate: skips the function and its whitespace; a url token, or url( string ). */
+	/* Requires a closed image-set() or -webkit-image-set() function with at least one argument. */
 	memset(value, 0, sizeof(*value));
-	index = 1;
-	while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
-		index++;
-	if (index >= count)
+	if (count < 3U || !values_is_image_set_function(&tokens[0]) ||
+	    tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
 		return EINVAL;
-	end = index + 1;
-	if (tokens[index].type == CSS_TOKEN_FUNCTION) {
-		while (end < count && tokens[end].type != CSS_TOKEN_CLOSE_PAREN)
-			end++;
-		if (end >= count)
-			return EINVAL;
-		end++;
-	} else if (tokens[index].type != CSS_TOKEN_STRING && tokens[index].type != CSS_TOKEN_URL) {
-		return EINVAL;
-	}
-	if (tokens[index].type == CSS_TOKEN_STRING) {
-		value->url = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
-		if (value->url == NULL)
-			return ENOMEM;
-		value->kind = CSS_VALUE_URL;
-	} else {
-		error = values_url(parse, tokens + index, end - index, value);
+
+	/* Parses each top-level comma-separated option. */
+	kept = 0U;
+	index = 1U;
+	end = count - 1U;
+	while (index < end) {
+		depth = 0;
+		for (comma = index; comma < end; comma++) {
+			if (tokens[comma].type == CSS_TOKEN_FUNCTION ||
+			    tokens[comma].type == CSS_TOKEN_OPEN_PAREN ||
+			    tokens[comma].type == CSS_TOKEN_OPEN_SQUARE ||
+			    tokens[comma].type == CSS_TOKEN_OPEN_CURLY) {
+				depth++;
+			} else if (tokens[comma].type == CSS_TOKEN_CLOSE_PAREN ||
+			    tokens[comma].type == CSS_TOKEN_CLOSE_SQUARE ||
+			    tokens[comma].type == CSS_TOKEN_CLOSE_CURLY) {
+				if (depth > 0)
+					depth--;
+			} else if (tokens[comma].type == CSS_TOKEN_COMMA && depth == 0) {
+				break;
+			}
+		}
+
+		/* Validates the option; stores up to CSS_IMAGE_SET_OPTIONS candidates. */
+		error = values_image_set_option(parse, tokens + index, comma - index, &option);
 		if (error != 0)
 			return error;
+		if (kept < CSS_IMAGE_SET_OPTIONS)
+			options[kept++] = option;
+		if (comma >= end)
+			break;
+		index = comma + 1U;
+		if (index >= end)
+			return EINVAL;
 	}
+	if (kept == 0U)
+		return EINVAL;
 
-	/* Its resolution: a number and x (or dppx), 1x when none is given. */
-	density = 1.0f;
-	unit = end;
-	while (unit < count && tokens[unit].type == CSS_TOKEN_WHITESPACE)
-		unit++;
-	if (unit < count && tokens[unit].type == CSS_TOKEN_DIMENSION &&
-	    (css_ident_equal(&tokens[unit], "x") || css_ident_equal(&tokens[unit], "dppx")))
-		density = (float)tokens[unit].number;
-	if (density <= 0.0f)
-		density = 1.0f;
-	value->number = density;
+	/* Stores the candidate list in the parse's arena. */
+	set = wb_arena_zalloc(parse->arena, sizeof(*set) + kept * sizeof(set->options[0]));
+	if (set == NULL)
+		return ENOMEM;
+	set->count = kept;
+	memcpy(set->options, options, kept * sizeof(set->options[0]));
+	value->kind = CSS_VALUE_IMAGE_SET;
+	value->image_set = set;
 	return 0;
 }
 
@@ -15236,8 +15407,8 @@ values_mask_word(
 
 /*
  * Tells whether a component of a mask's image is a function that makes an image, is written as one and is not read here:
- * -webkit-image-set(), -webkit-cross-fade(), paint(), light-dark(), image() and an image-set() that offers a gradient.
- * A gradient is read here, so a wrong one is not of this kind.  Reports 0 when it is, EINVAL when it is not, or ENOMEM.
+ * -webkit-cross-fade(), paint(), light-dark() and image().
+ * Returns 0 when it is, EINVAL when it is not, or ENOMEM.
  */
 static int
 values_mask_unread_image(
@@ -15245,7 +15416,7 @@ values_mask_unread_image(
 	const struct css_token *tokens,
 	size_t count)
 {
-	static const char *const names[] = { "image-set", "-webkit-image-set", "-webkit-cross-fade", "paint", "light-dark", "image" };
+	static const char *const names[] = { "-webkit-cross-fade", "paint", "light-dark", "image" };
 	const struct css_gradient *gradient;
 	size_t name;
 	size_t at;
@@ -15301,10 +15472,6 @@ values_mask_unread_image(
 			return error;
 		return 0;
 	}
-
-	/* image-set() with an address is read here, and so is not of this kind. */
-	if (css_ident_equal(&tokens[0], "image-set"))
-		return EINVAL;
 
 	/* An address: a URL token, a string or url(). */
 	is_url = 0;
@@ -17020,33 +17187,11 @@ values_resolution_token(
 	const struct css_token *token,
 	double *dppx)
 {
-	int matched;
+	int error;
 
-	/* Requires a dimension token with a resolution unit. */
-	if (token->type != CSS_TOKEN_DIMENSION)
-		return 0;
-
-	/* Converts dppx/x, dpi, and dpcm to canonical dppx. */
-	matched = css_ident_equal(token, "dppx");
-	if (!matched)
-		matched = css_ident_equal(token, "x");
-	if (matched) {
-		*dppx = token->number;
-		return 1;
-	}
-	matched = css_ident_equal(token, "dpi");
-	if (matched) {
-		*dppx = token->number / 96.0;
-		return 1;
-	}
-	matched = css_ident_equal(token, "dpcm");
-	if (matched) {
-		*dppx = token->number * 2.54 / 96.0;
-		return 1;
-	}
-
-	/* Not a resolution dimension. */
-	return 0;
+	/* Converts the resolution token via the shared CSS resolution helper. */
+	error = css_resolution_unit(token, dppx);
+	return error == 0;
 }
 
 /* The math functions other than calc(), min(), max() and clamp(). */
@@ -18229,6 +18374,17 @@ values_content_component(
 	if (css_ident_equal(&tokens[0], "counters")) {
 		item->kind = CSS_CONTENT_ITEM_COUNTERS;
 		return values_content_counter(parse, tokens, used, 1, item);
+	}
+
+	/* image-set() and -webkit-image-set() keep all options; cascade picks the candidate. */
+	if (!alt && values_is_image_set_function(&tokens[0])) {
+		error = values_image_set(parse, tokens, used, &url);
+		if (error != 0)
+			return error;
+		item->kind = CSS_CONTENT_ITEM_URL;
+		item->density = 1.0f;
+		item->image_set = url.image_set;
+		return 0;
 	}
 
 	/* An image function is valid and draws nothing. */
