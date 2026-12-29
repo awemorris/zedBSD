@@ -5204,7 +5204,7 @@ daemon_evaluate_leaves(
 		lreq.acct_id = w->account.id;
 		lreq.acct_dir = w->dir;
 		lreq.db_ready = (w->db != NULL && w->broken == 0 && w->newer == 0) ? 1 : 0;
-		lreq.queue = w->queue;
+		lreq.queue_ref = &w->queue;
 		lreq.list_known = (w->is_extra != 0) ? 1 : known;
 		lreq.in_list_for_use = in_use;
 		lreq.in_list_any_use = in_any;

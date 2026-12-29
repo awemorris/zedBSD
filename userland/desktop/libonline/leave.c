@@ -470,7 +470,7 @@ ol_leave_decide_and_purge(
 	*req->has_forget = 1;
 
 	/* Never deletes while the database could not be opened (ENOTSUP/ENOSPC/EIO). */
-	if (req->db_ready == 0 || req->queue == NULL)
+	if (req->db_ready == 0 || req->queue_ref == NULL || *req->queue_ref == NULL)
 		return OL_LEAVE_RETRY_LATER;
 
 	/* Condition 2: requires a known account snapshot where account/use is absent. */
@@ -501,7 +501,7 @@ ol_leave_decide_and_purge(
 		if (req->now_ms - *req->grace_since_mono < req->grace_ms)
 			return OL_LEAVE_RETRY_LATER;
 
-		hold_err = ol_queue_hold(req->queue, "returned");
+		hold_err = ol_queue_hold(*req->queue_ref, "returned");
 		if (hold_err != 0) {
 			*req->retry_mono = req->now_ms + req->enospc_retry_ms;
 			return OL_LEAVE_RETRY_LATER;
@@ -517,9 +517,9 @@ ol_leave_decide_and_purge(
 
 	/* Condition 3: checks for changes beyond through (taking incoming/ first). */
 	beyond = 1;
-	beyond_err = ol_queue_beyond(req->queue, mark.through, &beyond);
+	beyond_err = ol_queue_beyond(*req->queue_ref, mark.through, &beyond);
 	if (cond1_token == 0 || beyond_err != 0 || beyond != 0) {
-		hold_err = ol_queue_hold(req->queue, "returned");
+		hold_err = ol_queue_hold(*req->queue_ref, "returned");
 		if (hold_err != 0) {
 			*req->retry_mono = req->now_ms + req->enospc_retry_ms;
 			return OL_LEAVE_RETRY_LATER;
@@ -551,7 +551,7 @@ ol_leave_decide_and_purge(
 		return OL_LEAVE_RETRY_LATER;
 	}
 	if (kind_rc != 0) {
-		hold_err = ol_queue_hold(req->queue, "returned");
+		hold_err = ol_queue_hold(*req->queue_ref, "returned");
 		if (hold_err != 0) {
 			*req->retry_mono = req->now_ms + req->enospc_retry_ms;
 			return OL_LEAVE_RETRY_LATER;
@@ -603,7 +603,11 @@ ol_leave_decide_and_purge(
 			*req->retry_mono = req->now_ms + req->enospc_retry_ms;
 			return OL_LEAVE_RETRY_LATER;
 		}
-		hold_err = ol_queue_hold(req->queue, "returned");
+		if (*req->queue_ref == NULL) {
+			*req->retry_mono = req->now_ms + req->enospc_retry_ms;
+			return OL_LEAVE_RETRY_LATER;
+		}
+		hold_err = ol_queue_hold(*req->queue_ref, "returned");
 		if (hold_err != 0) {
 			*req->retry_mono = req->now_ms + req->enospc_retry_ms;
 			return OL_LEAVE_RETRY_LATER;

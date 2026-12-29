@@ -47,7 +47,7 @@ struct ol_leave_request {
 	const char *acct_id;
 	const char *acct_dir;
 	int db_ready;
-	struct ol_queue *queue;
+	struct ol_queue **queue_ref;
 	int list_known;
 	int in_list_for_use;
 	int in_list_any_use;
