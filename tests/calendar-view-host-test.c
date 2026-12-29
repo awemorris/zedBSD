@@ -17,7 +17,9 @@
  * month, a calendar hidden, the motion reduced, the cards on glass, and a
  * weekly and a three day event: a turn of the series opened, its title and
  * time saved on every turn, and Delete asking first.  The
- * "CALENDAR" lines the view logs are checked.
+ * "CALENDAR" lines the view logs are checked.  The months, the editor, the
+ * week and the day are drawn in Japanese and in German too, and no text of
+ * the program may be cut there.
  *
  *     calendar-view-host-test FONT FALLBACK PREFIX FOLDER
  *
@@ -67,6 +69,14 @@
 #define TEST_LIST_Y		90
 #define TEST_WEEK_COLUMN	(744 / 7)
 
+/* A new event's cell in the window's months: Saturday 24 October, low in its cell where it has no item. */
+#define TEST_BLANK_X		(TEST_GRID_X + 6 * TEST_COLUMN + TEST_COLUMN / 2)
+#define TEST_BLANK_Y		(TEST_GRID_Y + 3 * TEST_ROW + TEST_ROW - 12)
+
+/* The program's texts cut while a language is drawn. */
+static int test_watch_cuts;
+static int test_cuts;
+
 /* The log the view wrote, for the checks. */
 static char test_log[32768];
 static size_t test_log_length;
@@ -81,6 +91,12 @@ static uint64_t test_now = 1000000000U;
 static int test_width = TEST_WIDTH;
 
 int main(int argc, char **argv);
+int __real_kl_text_draw_fit(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, unsigned pixels, int bold, int width, kl_color color);
+int __wrap_kl_text_draw_fit(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, unsigned pixels, int bold, int width, kl_color color);
+size_t __real_kl_text_fit(struct kl_text *text, const char *string, unsigned pixels, int bold, int width, char *out, size_t size);
+size_t __wrap_kl_text_fit(struct kl_text *text, const char *string, unsigned pixels, int bold, int width, char *out, size_t size);
+static void test_language(const struct kl_style *style, const struct cal_date *today, const char *prefix, const char *language);
+static void test_cut(struct kl_text *text, const char *string, unsigned pixels, int bold, int width);
 static int test_calendar_data_load(const char *folder, const struct cal_date *today);
 static void test_repeats(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const char *prefix, const char *folder);
 static void test_put(const char *folder, const char *name, const char *lines);
@@ -392,12 +408,19 @@ main(
 	test_frame(&view, ui, &style);
 	(void)test_save(&view, &canvas, argv[3], "glass", 1);
 
+	/* The same views in other languages. */
+	cal_view_release(&view);
+	style.glass = 0;
+	test_language(&style, &today, argv[3], "ja");
+	test_language(&style, &today, argv[3], "de");
+	test_language(&style, &today, argv[3], "es");
+	test_language(&style, &today, argv[3], "fr");
+	test_language(&style, &today, argv[3], "zh");
+
 	/* A repeating and a long event. */
 	test_log_length = 0;
 	test_log[0] = '\0';
-	cal_view_release(&view);
 	view.glass = 0;
-	style.glass = 0;
 	test_repeats(&view, ui, &style, argv[3], argv[4]);
 
 	/* Everything goes. */
@@ -471,6 +494,165 @@ static const struct cal_event data_events[] = {
 	{ 2, 24, CAL_FAMILY, "Christmas Eve", NULL },
 	{ 2, 31, CAL_PERSONAL, "New Year's Eve", NULL }
 };
+
+/*
+ * Draws the months, the editor of a new event, the week and the day in a
+ * language, and checks that no text of the program is cut in them.
+ */
+static void
+test_language(
+	const struct kl_style *style,
+	const struct cal_date *today,
+	const char *prefix,
+	const char *language)
+{
+	struct cal_view view;
+	struct kl_ui *ui;
+	char name[64];
+	int error;
+
+	/* The catalog of the language, and a view and an input state of its own. */
+	ui = kl_ui_create();
+	if (ui == NULL) {
+		test_expect("language-ui", 0);
+		return;
+	}
+	error = kl_tr_open_directory("userland/desktop/locale", "calendar", language);
+	if (error == 0)
+		error = cal_view_init(&view, today, test_now);
+	if (error != 0) {
+		printf("FAIL %s-open error=%d\n", language, error);
+		test_failures++;
+		kl_tr_close();
+		kl_ui_destroy(ui);
+		return;
+	}
+	test_cuts = 0;
+	test_watch_cuts = 1;
+
+	/* The months. */
+	test_now += 1000000U;
+	test_frame(&view, ui, style);
+	test_frame(&view, ui, style);
+	(void)snprintf(name, sizeof(name), "%s-month", language);
+	(void)test_save(&view, style->canvas, prefix, name, 0);
+
+	/* A new event's editor. */
+	test_click(&view, ui, style, TEST_BLANK_X, TEST_BLANK_Y);
+	test_now += 1000000U;
+	test_frame(&view, ui, style);
+	(void)snprintf(name, sizeof(name), "%s-editor", language);
+	(void)test_save(&view, style->canvas, prefix, name, 0);
+	(void)snprintf(name, sizeof(name), "%s-new", language);
+	test_expect(name, view.editing);
+	cal_view_key(&view, KL_KEY_ESC, 0U, test_now);
+
+	/* The week and the day. */
+	view.mode = CAL_MODE_WEEK;
+	test_now += 1000000U;
+	test_frame(&view, ui, style);
+	test_frame(&view, ui, style);
+	(void)snprintf(name, sizeof(name), "%s-week", language);
+	(void)test_save(&view, style->canvas, prefix, name, 0);
+	view.mode = CAL_MODE_DAY;
+	test_now += 1000000U;
+	test_frame(&view, ui, style);
+	test_frame(&view, ui, style);
+	(void)snprintf(name, sizeof(name), "%s-day", language);
+	(void)test_save(&view, style->canvas, prefix, name, 0);
+
+	/* Nothing of the program's was cut. */
+	test_watch_cuts = 0;
+	(void)snprintf(name, sizeof(name), "%s-fits", language);
+	test_expect(name, test_cuts == 0);
+
+	/* English again. */
+	cal_view_release(&view);
+	kl_ui_destroy(ui);
+	kl_tr_close();
+	test_log_length = 0;
+	test_log[0] = '\0';
+}
+
+/* Notes a text wider than its place while a language is drawn, unless it holds a title the person wrote. */
+static void
+test_cut(
+	struct kl_text *text,
+	const char *string,
+	unsigned pixels,
+	int bold,
+	int width)
+{
+	const char *found;
+	size_t count;
+	size_t i;
+	int whole;
+
+	/* Watched only while a language is drawn. */
+	if (!test_watch_cuts)
+		return;
+
+	/* One that fits is whole. */
+	whole = kl_text_width(text, string, strlen(string), pixels, bold);
+	if (whole <= width)
+		return;
+
+	/* An event's or a memo's title may be cut where it is shown, with or without its time. */
+	found = strstr(string, "New Work Event");
+	if (found == NULL)
+		found = strstr(string, "Ideas for the weekend");
+	count = sizeof(data_events) / sizeof(data_events[0]);
+	for (i = 0; i < count && found == NULL; i++)
+		found = strstr(string, data_events[i].title);
+	if (found != NULL)
+		return;
+
+	/* A text of the program that does not fit. */
+	printf("  cut \"%s\" %d over %d\n", string, whole, width);
+	test_cuts++;
+}
+
+/* kl_text_draw_fit, watched. */
+int
+__wrap_kl_text_draw_fit(
+	struct kl_text *text,
+	struct kl_canvas *canvas,
+	int x,
+	int baseline,
+	const char *string,
+	unsigned pixels,
+	int bold,
+	int width,
+	kl_color color)
+{
+	int drawn;
+
+	test_cut(text, string, pixels, bold, width);
+	drawn = __real_kl_text_draw_fit(text, canvas, x, baseline, string, pixels, bold, width, color);
+
+	/* The width drawn. */
+	return drawn;
+}
+
+/* kl_text_fit, watched. */
+size_t
+__wrap_kl_text_fit(
+	struct kl_text *text,
+	const char *string,
+	unsigned pixels,
+	int bold,
+	int width,
+	char *out,
+	size_t size)
+{
+	size_t length;
+
+	test_cut(text, string, pixels, bold, width);
+	length = __real_kl_text_fit(text, string, pixels, bold, width, out, size);
+
+	/* The bytes kept. */
+	return length;
+}
 
 /*
  * Opens Calendar's store in a folder and keeps the test data's events in

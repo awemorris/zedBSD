@@ -319,3 +319,17 @@ rather than cut, because a cut one would name something else.  The stream is
 not written, because it follows from the id.
 
 Host test: `tests/calendar-record-host-test.sh`.
+
+## Languages
+
+Every text on the screen and in notifications comes from the `calendar`
+catalogs (`userland/desktop/locale/{ja,de,es,fr,zh}/calendar.tr`), with the
+texts not seen as literals listed in `userland/desktop/locale/calendar.keys`.
+The window reads the catalog of the application's language at its start and
+again when the language changes.  Dates are whole patterns (`{1}` places) so
+that each language orders them; month, weekday and calendar names shown are
+translated, while the logs, the files and the folder names stay English.  The
+date fields stay `2027-01-05` and the times 24-hour.
+
+`tests/calendar-view-host-test.sh` draws the months, the editor, the week and
+the day in the five languages and checks that no text of the program is cut.
