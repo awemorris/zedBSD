@@ -1158,6 +1158,12 @@ struct bind_host {
 	/* Makes a request and waits for it: done is called once before it returns (may be NULL: no synchronous requests). */
 	int (*request_sync)(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
 	/*
+	 * Reads a script a worker imports, waited for: its bytes, the URL it came from, its Content-Type and status, and in
+	 * *disclosure (a BIND_SCRIPT_*) what may be told of its errors (may be NULL: none can be read).  0 or an errno value.
+	 */
+	int (*import_script)(void *context, struct bind_window *window, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url,
+	    struct wb_buffer *mime, int *status, int *disclosure);
+	/*
 	 * The elements at a point of the viewport, from the top (struct dom_node *, as layout_hit_elements lists them, not
 	 * retargeted), and in *target the element a click there targets (NULL when none).  ENOENT when the point is outside the viewport or the page has no layout (nothing is there, not even the
 	 * root element); another error when the list cannot be made.  Unless all is set, only the first element and the target
@@ -1993,6 +1999,11 @@ int bind_run_script_external_covered(struct vm_cover cover, struct bind_window *
 /* Runs one prepared ahead (js/prepare.h; borrowed, the caller lets it go) as bind_run_script_external does. */
 int bind_run_script_prepared(struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted, int disclosure);
 int bind_run_script_prepared_covered(struct vm_cover cover, struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted, int disclosure);
+/*
+ * Runs a classic script a worker imports from url, as part of the task of the script that imports it: an error is the
+ * caller's (VM_THROWN), not reported.  *muted says whether its errors are hidden from the worker.
+ */
+int bind_run_script_import(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int disclosure, int *muted);
 int bind_checkpoint(struct bind_window *window);
 int bind_checkpoint_covered(struct vm_cover cover, struct bind_window *window);
 

@@ -31,6 +31,9 @@
  *   script could not delete.
  * - scopeBase(): a worker's script's URL, or null in a window that is no
  *   worker's.
+ * - workerImport(url): reads a script a worker imports from url and runs it;
+ *   true when it ran, null when it could not be read or threw an error that
+ *   is hidden from the worker.
  * - workerHooks(hooks): the prelude's functions scope(end, name), open() and
  *   error(message, filename, lineno, colno) of a worker's window.
  */
@@ -50,6 +53,7 @@ static int worker_closing(struct vm_realm *realm, vm_value this_value, const vm_
 static int worker_report(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int worker_strip(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int worker_scope_base(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int worker_import(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int worker_hooks(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int worker_number(struct vm_realm *realm, const vm_value *args, unsigned count, uint64_t *number);
 static int worker_start_bytes(struct bind_window *window, uint64_t number, const char *url, const char *name, const unsigned char *bytes, size_t length,
@@ -73,6 +77,7 @@ static const struct worker_native worker_natives[] = {
 	{ "workerReport", 1, worker_report },
 	{ "workerStrip", 1, worker_strip },
 	{ "scopeBase", 0, worker_scope_base },
+	{ "workerImport", 1, worker_import },
 	{ "workerHooks", 1, worker_hooks }
 };
 
@@ -713,6 +718,88 @@ worker_scope_base(
 		return ENOMEM;
 	*result = vm_value_cell(string);
 	return 0;
+}
+
+/*
+ * workerImport(url): reads a script a worker imports from url, waited for,
+ * and runs it.  True when it ran; null when it could not be read or when it
+ * threw an error that is hidden from the worker.  Its other errors are the
+ * caller's.
+ */
+static int
+worker_import(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *string;
+	struct wb_buffer href;
+	struct wb_buffer bytes;
+	struct wb_buffer final_url;
+	struct wb_buffer mime;
+	struct wb_units units;
+	int http_status;
+	int disclosure;
+	int muted;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a worker reads scripts this way. */
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (!window->worker || window->host.import_script == NULL)
+		return 0;
+
+	/* The URL, copied out of the heap at once. */
+	status = bind_to_string(realm, js_argument(args, count, 0), &string);
+	if (status != 0)
+		return status;
+	wb_buffer_init(&href);
+	status = vm_string_to_utf8(string, &href);
+	if (status != 0) {
+		wb_buffer_release(&href);
+		return status;
+	}
+
+	/* The script, read and waited for. */
+	wb_buffer_init(&bytes);
+	wb_buffer_init(&final_url);
+	wb_buffer_init(&mime);
+	wb_units_init(&units);
+	http_status = 0;
+	disclosure = BIND_SCRIPT_BY_URL;
+	error = window->host.import_script(window->host.context, window, wb_buffer_string(&href), &bytes, &final_url, &mime,
+	    &http_status, &disclosure);
+	if (error == ENOMEM)
+		status = ENOMEM;
+
+	/* One that was read runs, its errors the caller's unless they are hidden. */
+	if (error == 0 && http_status >= 200 && http_status <= 299) {
+		status = bind_worker_script_units(bytes.data, bytes.length, &units);
+		if (status == 0) {
+			muted = 0;
+			status = bind_run_script_import(window, units.data, units.length, wb_buffer_string(&final_url), disclosure, &muted);
+			if (status == VM_THROWN && muted) {
+				realm->exception = VM_VALUE_UNDEFINED;
+				status = 0;
+			} else if (status == 0) {
+				*result = VM_VALUE_TRUE;
+			}
+		}
+	}
+
+	/* Gives the buffers back. */
+	wb_units_release(&units);
+	wb_buffer_release(&mime);
+	wb_buffer_release(&final_url);
+	wb_buffer_release(&bytes);
+	wb_buffer_release(&href);
+	return status;
 }
 
 /* workerHooks(hooks): the prelude's functions of a worker's window. */

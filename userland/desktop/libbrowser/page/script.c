@@ -412,6 +412,8 @@ static struct page_prefetched *script_prefetched_find(const struct page *page, c
 static int script_fetch_sync(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 static void script_fetch_sync_done(void *context, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
+static int script_import(void *context, struct bind_window *window, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url,
+    struct wb_buffer *mime, int *status, int *disclosure);
 static int script_local_headers(const char *url, const char *mime, struct wb_buffer *out);
 static int script_blob_range(const char *value, size_t length, size_t *first, size_t *count);
 static int script_request_blob(const struct bind_request *request, const char *location, bind_request_done done, void *done_context);
@@ -2139,6 +2141,7 @@ page_start_scripts(
 	host.request_leave = script_request_leave;
 	host.fetch_sync = script_fetch_sync;
 	host.request_sync = script_request_sync;
+	host.import_script = script_import;
 	host.focused = page_focused_host;
 	host.focus = page_focus_host;
 	host.open_picker = script_open_picker;
@@ -4776,6 +4779,88 @@ script_request(
 	    BIND_RESPONSE_BASIC);
 	net_response_release(&local_response);
 	wb_buffer_release(&location);
+	return 0;
+}
+
+/*
+ * Reads a script a worker imports (bind_host.import_script; the context is the
+ * worker's page): no CORS, a web one with cookies through the loader, waited
+ * for.  A web response must be a JavaScript one.  EACCES for a window with a
+ * policy (not judged here) and for what may not be read.
+ */
+static int
+script_import(
+	void *context,
+	struct bind_window *window,
+	const char *href,
+	struct wb_buffer *bytes,
+	struct wb_buffer *final_url,
+	struct wb_buffer *mime,
+	int *status,
+	int *disclosure)
+{
+	struct page *page;
+	struct wb_buffer location;
+	size_t start;
+	size_t end;
+	int origin_changes;
+	int blob;
+	int remote;
+	int allowed;
+	int javascript;
+	int error;
+
+	/* A policy of the worker is not judged here, so nothing is read under one. */
+	page = context;
+	*status = 0;
+	*disclosure = BIND_SCRIPT_BY_URL;
+	if (window->csp_count != 0)
+		return EACCES;
+	if (page->base == NULL)
+		return EINVAL;
+
+	/* An object URL names a Blob the script side holds. */
+	blob = strncmp(href, "blob:", 5U);
+	if (blob == 0) {
+		error = page_script_fetch_blob(page, window, href, bytes, final_url, mime, status);
+		return error;
+	}
+
+	/* A local file is read only by what may open it. */
+	wb_buffer_init(&location);
+	error = page_resolve_href(page, href, &location);
+	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
+	wb_buffer_release(&location);
+	if (error != 0)
+		return error;
+	allowed = remote || page_may_open(page->base, href);
+	if (!allowed)
+		return EACCES;
+
+	/* The bytes, the URL they came from, their type and status. */
+	origin_changes = 0;
+	error = page_window_fetch_now(page, NULL, href, NET_FETCH_SCRIPT, NULL, bytes, final_url, mime, status, &origin_changes);
+	if (error != 0)
+		return error;
+
+	/* A local or data: one has no other URL than the one asked for. */
+	if (final_url->length == 0) {
+		error = wb_buffer_append_string(final_url, href);
+		if (error != 0)
+			return error;
+	}
+	*disclosure = page_script_disclosure(PAGE_CORS_NONE, wb_buffer_string(final_url), origin_changes);
+
+	/* A web response of another type than JavaScript's is not run. */
+	if (remote) {
+		javascript = 0;
+		if (mime->length != 0 && page_mime_essence(wb_buffer_string(mime), mime->length, &start, &end) == 0)
+			javascript = page_script_mime_javascript(wb_buffer_string(mime) + start, end - start);
+		if (!javascript)
+			return EACCES;
+	}
+
+	/* Succeeded: the script is read. */
 	return 0;
 }
 

@@ -120,6 +120,24 @@
     REFLECT_DEFINE_PROPERTY(WorkerLocation.prototype, part, { __proto__: null, enumerable: true, configurable: true,
       get: function () { return get(workerLocationURL(this)); } });
   }
+  // Reads and runs each script a worker imports, in turn; every URL is read against the script's before any is fetched.  A script's
+  // own error is thrown as it is, unless it is hidden from the worker, which then is told only that the script failed to load.
+  function importScripts() {
+    var hrefs = OBJECT_CREATE(null), texts = OBJECT_CREATE(null), count = arguments.length, i, base;
+    for (i = 0; i < count; i++) texts[i] = '' + arguments[i];
+    base = native.scopeBase();
+    for (i = 0; i < count; i++) {
+      try {
+        hrefs[i] = WORKER_URL_HREF(new WORKER_URL(texts[i], base));
+      } catch (e) {
+        throw new SAFE_DOM_EXCEPTION("Failed to execute 'importScripts' on 'WorkerGlobalScope': The URL '" + texts[i] + "' is invalid.", 'SyntaxError');
+      }
+    }
+    for (i = 0; i < count; i++)
+      if (native.workerImport(hrefs[i]) === null)
+        throw new SAFE_DOM_EXCEPTION("Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '" + hrefs[i] + "' failed to load.",
+          'NetworkError');
+  }
   // Makes the worker's global: its interfaces, its location and navigator, and its name.
   function makeWorkerScope(name) {
     var pageNavigator = g.navigator, names = STRING_SPLIT(WORKER_NAVIGATOR_NAMES, ' '), i, navigatorValue, locationValue;
@@ -149,6 +167,7 @@
     def(g, 'DedicatedWorkerGlobalScope', DedicatedWorkerGlobalScope);
     def(g, 'WorkerNavigator', WorkerNavigator);
     def(g, 'WorkerLocation', WorkerLocation);
+    def(g, 'importScripts', importScripts);
     OBJECT_DEFINE_PROPERTY(g, 'name', { __proto__: null, value: name, writable: true, enumerable: true, configurable: true });
     publishMembers();
   }
