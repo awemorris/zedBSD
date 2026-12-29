@@ -37,6 +37,35 @@
 #define RDP_NEG_PROTO_RDP		0x00000000U
 #define RDP_NEG_PROTO_SSL		0x00000001U
 #define RDP_NEG_PROTO_HYBRID		0x00000002U
+#define RDP_NEG_PROTO_HYBRID_EX		0x00000008U
+
+/* Client security policy modes for rdp_client_config.security. */
+#define RDP_SECURITY_TLS		0U	/* TLS alone, as before */
+#define RDP_SECURITY_NLA_OR_TLS		1U	/* network level authentication when the server has it */
+#define RDP_SECURITY_NLA		2U	/* network level authentication only */
+
+/*
+ * High-level protocol failure categories reported by rdp_client_failure().
+ */
+enum rdp_failure_kind {
+	RDP_FAIL_NONE,
+	RDP_FAIL_NEGOTIATION,
+	RDP_FAIL_CREDSSP_VERSION,
+	RDP_FAIL_SERVER_KEY,
+	RDP_FAIL_SIGN_IN,
+	RDP_FAIL_ACCESS,
+	RDP_FAIL_LICENSE,
+	RDP_FAIL_GRAPHICS,
+	RDP_FAIL_PROTOCOL
+};
+
+/*
+ * First protocol failure recorded by the client, together with its wire code.
+ */
+struct rdp_failure {
+	enum rdp_failure_kind kind;
+	uint32_t code;
+};
 
 /* Graphics pipeline codec identifiers from MS-RDPEGFX. */
 #define RDP_GFX_CODEC_AVC420		0x000BU

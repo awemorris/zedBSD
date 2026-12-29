@@ -61,5 +61,7 @@ int rdp_ts_credentials_encode(const char *domain, const char *user,
 			      const char *password, struct rdp_buf *out);
 int rdp_credssp_binding(int from_server, const uint8_t nonce[32],
 			const uint8_t *key, size_t key_len, uint8_t out[32]);
+int rdp_credssp_channel_binding(const uint8_t *certificate, size_t len,
+				uint8_t out[16]);
 
 #endif

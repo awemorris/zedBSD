@@ -15,6 +15,7 @@
 #include "rdp.h"
 #include "ntlm.h"
 #include "credssp-wire.h"
+#include "credssp-client.h"
 
 #define UNUSED_PARAMETER(x)	((void)(x))
 
