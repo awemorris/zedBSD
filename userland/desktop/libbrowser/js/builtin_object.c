@@ -23,6 +23,25 @@
 #define OBJECT_FROZEN		2
 
 /*
+ * The built-in tag kinds Object.prototype.toString reports before consulting
+ * Symbol.toStringTag; each indexes object_tag_names.
+ */
+enum object_tag_kind {
+	OBJECT_TAG_UNDEFINED,
+	OBJECT_TAG_NULL,
+	OBJECT_TAG_OBJECT,
+	OBJECT_TAG_ARRAY,
+	OBJECT_TAG_FUNCTION,
+	OBJECT_TAG_ARGUMENTS,
+	OBJECT_TAG_ERROR,
+	OBJECT_TAG_BOOLEAN,
+	OBJECT_TAG_NUMBER,
+	OBJECT_TAG_STRING,
+	OBJECT_TAG_DATE,
+	OBJECT_TAG_REGEXP
+};
+
+/*
  * One built-in function of this group: its name, its length and what it
  * does.  The tables are constant for the life of the program.
  */
@@ -72,7 +91,7 @@ static int object_require(struct vm_realm *realm, vm_value value, const char *me
 static int object_define_or_throw(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor);
 static int object_key_value(struct vm_realm *realm, vm_value key, vm_value *value);
 static int object_accessor_half(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int setter, vm_value *result);
-static const char *object_tag(vm_value value, const struct vm_object *object);
+static enum object_tag_kind object_tag(vm_value value, const struct vm_object *object);
 static void object_trace_values(struct vm_heap *heap, void *context);
 
 /*
@@ -129,6 +148,25 @@ static const struct object_entry object_methods[] = {
 	{ "__lookupGetter__", 1, object_lookup_getter },
 	{ "__lookupSetter__", 1, object_lookup_setter },
 	{ NULL, 0, NULL }
+};
+
+/*
+ * The built-in tag names for Object.prototype.toString, indexed by
+ * enum object_tag_kind.  The table is constant for the life of the program.
+ */
+static const char *const object_tag_names[] = {
+	"Undefined",
+	"Null",
+	"Object",
+	"Array",
+	"Function",
+	"Arguments",
+	"Error",
+	"Boolean",
+	"Number",
+	"String",
+	"Date",
+	"RegExp"
 };
 
 /* What object_list lists: keys, values or [key, value] entries. */
@@ -1590,15 +1628,12 @@ object_to_string(
 	unsigned count,
 	vm_value *result)
 {
-	vm_value object;
-	struct vm_string *text_string;
-	struct vm_cell *roots[4];
 	vm_value value;
 	vm_value named;
 	vm_value prefix;
+	vm_value joined;
 	char text[64];
-	const char *tag;
-	unsigned registered;
+	enum object_tag_kind tag_kind;
 	int is_array;
 	int is_string;
 	int status;
@@ -1607,87 +1642,58 @@ object_to_string(
 	UNUSED_PARAMETER(count);
 
 	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &joined);
 	vm_pin_local(realm->heap, &named);
-	vm_pin_local(realm->heap, &object);
 	vm_pin_local(realm->heap, &prefix);
 	vm_pin_local(realm->heap, &value);
 
 	/* undefined and null have their own tags. */
-	object = VM_VALUE_EMPTY;
-	registered = 0;
 	if (this_value == VM_VALUE_UNDEFINED) {
-		tag = "Undefined";
+		tag_kind = OBJECT_TAG_UNDEFINED;
 	} else if (this_value == VM_VALUE_NULL) {
-		tag = "Null";
+		tag_kind = OBJECT_TAG_NULL;
 	} else {
 		status = vm_to_object(realm, this_value, &value);
 		if (status != 0)
 			return status;
-		object = vm_value_cell(vm_object_of(value));
-		roots[0] = vm_value_as_cell(object);
-		roots[1] = NULL;
-		roots[2] = NULL;
-		roots[3] = NULL;
-		registered = 0;
-		while (registered < 4U) {
-			status = vm_heap_add_root(realm->heap, &roots[registered]);
-			if (status != 0)
-				goto cleanup;
-			registered++;
-		}
 
 		/* Actual array identity is determined before observing a custom tag, including revoked Proxy errors. */
 		status = vm_is_array(realm, value, &is_array);
 		if (status != 0)
-			goto cleanup;
+			return status;
 		if (is_array)
-			tag = "Array";
+			tag_kind = OBJECT_TAG_ARRAY;
 		else
-			tag = object_tag(value, vm_object_of(object));
+			tag_kind = object_tag(value, vm_object_of(value));
 
 		/* A string Symbol.toStringTag names it instead. */
 		status = vm_get(realm, value, vm_symbol_key(realm, VM_SYMBOL_TO_STRING_TAG), &named);
 		if (status != 0)
-			goto cleanup;
+			return status;
 		is_string = vm_value_is_string(named);
 		if (is_string) {
-			roots[1] = vm_value_as_cell(named);
-			status = js_builtin_string(realm, "[object ", &prefix);
+			status = vm_string_new_utf8(realm->heap, "[object ", 8, &prefix);
 			if (status != 0)
-				goto cleanup;
-			roots[2] = vm_value_as_cell(prefix);
-			status = vm_concat(realm, (struct vm_string *)vm_value_as_cell(prefix), (struct vm_string *)vm_value_as_cell(named), &text_string);
+				return status;
+			status = vm_value_concat(realm, prefix, named, &joined);
 			if (status != 0)
-				goto cleanup;
+				return status;
+			status = vm_string_new_utf8(realm->heap, "]", 1, &prefix);
+			if (status != 0)
+				return status;
+			status = vm_value_concat(realm, joined, prefix, &joined);
+			if (status != 0)
+				return status;
 
-			/* The first concatenation must survive suffix allocation. */
-			roots[3] = &text_string->cell;
-			status = js_builtin_string(realm, "]", &prefix);
-			if (status != 0)
-				goto cleanup;
-			roots[2] = vm_value_as_cell(prefix);
-			status = vm_concat(realm, text_string, (struct vm_string *)vm_value_as_cell(prefix), &text_string);
-			if (status != 0)
-				goto cleanup;
-
-			/* The custom tag is the result after roots are released. */
-			*result = vm_value_cell(text_string);
-			goto cleanup;
+			/* Succeeded: the custom tag string is published. */
+			*result = joined;
+			return 0;
 		}
 	}
 
-	/* Succeeded: the text. */
-	snprintf(text, sizeof(text), "[object %s]", tag);
+	/* Formats and allocates the built-in object tag string. */
+	snprintf(text, sizeof(text), "[object %s]", object_tag_names[tag_kind]);
 	status = js_builtin_string(realm, text, result);
-
-cleanup:
-	/* Any wrapper and transient tag strings leave the root set. */
-	while (registered != 0U) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* Conversion or string allocation failure has no usable result. */
 	if (status != 0)
 		return status;
 
@@ -2524,8 +2530,8 @@ object_lookup_half(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
-/* Reports Object.prototype.toString's tag of an object by its kind. */
-static const char *
+/* Reports Object.prototype.toString's tag kind of an object by its kind. */
+static enum object_tag_kind
 object_tag(
 	vm_value value,
 	const struct vm_object *object)
@@ -2538,30 +2544,30 @@ object_tag(
 	/* A function by being callable. */
 	callable = vm_value_is_callable(value);
 	if (callable)
-		return "Function";
+		return OBJECT_TAG_FUNCTION;
 
 	/* The others by their kind. */
 	switch (object->kind) {
 	case VM_KIND_ARRAY:
-		return "Array";
+		return OBJECT_TAG_ARRAY;
 	case VM_KIND_ARGUMENTS:
-		return "Arguments";
+		return OBJECT_TAG_ARGUMENTS;
 	case VM_KIND_ERROR:
-		return "Error";
+		return OBJECT_TAG_ERROR;
 	case VM_KIND_BOOLEAN:
-		return "Boolean";
+		return OBJECT_TAG_BOOLEAN;
 	case VM_KIND_NUMBER:
-		return "Number";
+		return OBJECT_TAG_NUMBER;
 	case VM_KIND_STRING:
-		return "String";
+		return OBJECT_TAG_STRING;
 	case VM_KIND_DATE:
-		return "Date";
+		return OBJECT_TAG_DATE;
 	case VM_KIND_REGEXP:
-		return "RegExp";
+		return OBJECT_TAG_REGEXP;
 	default:
 		break;
 	}
 
 	/* An ordinary object. */
-	return "Object";
+	return OBJECT_TAG_OBJECT;
 }

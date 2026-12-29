@@ -511,8 +511,12 @@ click_toggle(
 	if (dom_attribute_ascii(details, "open") != NULL) {
 		status = dom_element_remove_attribute(details, name);
 	} else {
-		value = vm_string_from_utf8(window->realm->heap, "", 0U);
-		status = value == NULL ? ENOMEM : dom_element_set_attribute(details, name, value);
+		value = vm_string_fixed_utf8(window->realm->heap, "", 0U);
+		if (value == NULL) {
+			status = ENOMEM;
+		} else {
+			status = dom_element_set_attribute(details, name, value);
+		}
 	}
 	if (status == 0)
 		status = bind_details_queue_toggle(window, details);

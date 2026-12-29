@@ -75,7 +75,6 @@ static int exception_surface_prototype(struct bind_window *window, const char *n
 static struct exception_state *exception_state_of(vm_value value);
 static int exception_quota_option(struct vm_realm *realm, vm_value options, const char *name, int *present, double *number);
 static int exception_quota_get(struct vm_realm *realm, vm_value this_value, int requested, vm_value *result);
-static int exception_error_string(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct vm_string **string);
 static int exception_error_get(struct vm_realm *realm, vm_value this_value, int message, vm_value *result);
 static int exception_code_of(const struct vm_string *name);
 static int exception_of(struct vm_realm *realm, vm_value value, struct exception_state **state);
@@ -206,7 +205,7 @@ bind_throw_dom(
 	name_string = vm_atom_from_ascii(realm->heap, name);
 	if (name_string == NULL)
 		return ENOMEM;
-	message_string = vm_string_from_utf8(realm->heap, message, strlen(message));
+	message_string = vm_string_fixed_utf8(realm->heap, message, strlen(message));
 	if (message_string == NULL)
 		return ENOMEM;
 
@@ -381,19 +380,27 @@ bind_dom_error_construct(
 	struct vm_object *object;
 	struct vm_string *name;
 	struct vm_string *message;
+	vm_value given;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
-	/* The name is required. */
+	/* The name is required; the message is empty when omitted or undefined. */
 	if (count < 1U)
 		return vm_throw_type_error(realm, "Failed to construct 'DOMError': 1 argument required, but only 0 present.");
-	status = exception_error_string(realm, args, count, 0U, &name);
+	status = bind_to_string(realm, args[0], &name);
 	if (status != 0)
 		return status;
-	status = exception_error_string(realm, args, count, 1U, &message);
-	if (status != 0)
-		return status;
+	given = js_argument(args, count, 1);
+	if (given == VM_VALUE_UNDEFINED) {
+		message = vm_atom_from_ascii(realm->heap, "");
+		if (message == NULL)
+			return ENOMEM;
+	} else {
+		status = bind_to_string(realm, given, &message);
+		if (status != 0)
+			return status;
+	}
 
 	/* The prototype. */
 	window = bind_window_of(realm);
@@ -879,35 +886,6 @@ exception_quota_get(
 		*result = VM_VALUE_NULL;
 	else
 		*result = vm_value_number(requested ? state->requested : state->quota);
-	return 0;
-}
-
-/* Reads a DOMString argument of DOMError's constructor, the empty string when not given. */
-static int
-exception_error_string(
-	struct vm_realm *realm,
-	const vm_value *args,
-	unsigned count,
-	unsigned index,
-	struct vm_string **string)
-{
-	vm_value given;
-	int status;
-
-	/* The empty string when not given. */
-	given = js_argument(args, count, index);
-	*string = vm_atom_from_ascii(realm->heap, "");
-	if (*string == NULL)
-		return ENOMEM;
-	if (given == VM_VALUE_UNDEFINED && index > 0U)
-		return 0;
-
-	/* The argument as a string. */
-	status = bind_to_string(realm, given, string);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the string is read. */
 	return 0;
 }
 

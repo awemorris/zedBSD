@@ -3034,6 +3034,9 @@ document_create_element(
 	status = bind_to_atom(realm, js_argument(args, count, 0), lower, &name);
 	if (status != 0)
 		return status;
+	name = vm_string_fix(realm->heap, vm_value_cell(name));
+	if (name == NULL)
+		return ENOMEM;
 
 	/* Rejects malformed local names before allocating or publishing any node. */
 	valid = document_element_name_valid(name);
@@ -3262,9 +3265,14 @@ document_create_element_ns(
 	if (status != 0)
 		return status;
 	status = bind_to_atom(realm, args[1], 0, &qualified);
-	vm_heap_remove_root(realm->heap, &uri_root);
-	if (status != 0)
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &uri_root);
 		return status;
+	}
+	qualified = vm_string_fix(realm->heap, vm_value_cell(qualified));
+	vm_heap_remove_root(realm->heap, &uri_root);
+	if (qualified == NULL)
+		return ENOMEM;
 
 	/* The factory and this API share all validation and reserved namespace rules. */
 	status = bind_create_element_ns(realm, document, uri, qualified, &element);
@@ -3299,8 +3307,8 @@ document_create_attribute(
 	struct vm_string *name;
 	struct vm_string *value;
 	struct vm_cell *name_root;
+	struct vm_cell *value_root;
 	struct vm_cell *attr_root;
-	vm_value empty;
 	int lower;
 	int valid;
 	int status;
@@ -3321,6 +3329,9 @@ document_create_attribute(
 	status = bind_to_atom(realm, args[0], lower, &name);
 	if (status != 0)
 		return status;
+	name = vm_string_fix(realm->heap, vm_value_cell(name));
+	if (name == NULL)
+		return ENOMEM;
 
 	/* A name the syntax cannot carry makes no attribute. */
 	valid = bind_attribute_local_name_valid(name);
@@ -3328,21 +3339,24 @@ document_create_attribute(
 		return document_refuse_data(realm, "createAttribute",
 		    "The localName provided ('", name, "') contains an invalid character.");
 
-	/* Keeps in slots what is read after a call that may collect. */
-	vm_pin_local(realm->heap, &empty);
-
 	/* The new Attr starts with the empty value. */
 	name_root = &name->cell;
 	status = vm_heap_add_root(document->heap, &name_root);
 	if (status != 0)
 		return status;
-	status = bind_string(realm, "", &empty);
+	value = vm_string_fixed_latin1(document->heap, (const unsigned char *)"", 0U);
+	if (value == NULL) {
+		vm_heap_remove_root(document->heap, &name_root);
+		return ENOMEM;
+	}
+	value_root = &value->cell;
+	status = vm_heap_add_root(document->heap, &value_root);
 	if (status != 0) {
 		vm_heap_remove_root(document->heap, &name_root);
 		return status;
 	}
-	value = (struct vm_string *)vm_value_as_cell(empty);
 	attr = dom_attr_create(document, DOM_NS_NONE, NULL, NULL, name, value);
+	vm_heap_remove_root(document->heap, &value_root);
 	vm_heap_remove_root(document->heap, &name_root);
 	if (attr == NULL)
 		return ENOMEM;
@@ -3379,7 +3393,6 @@ document_create_attribute_ns(
 	struct vm_string *value;
 	struct vm_cell *roots[5];
 	vm_value given;
-	vm_value empty;
 	unsigned registered;
 	int ns;
 	int status;
@@ -3403,9 +3416,6 @@ document_create_attribute_ns(
 		if (uri->length == 0)
 			uri = NULL;
 	}
-
-	/* Keeps in slots what is read after a call that may collect. */
-	vm_pin_local(realm->heap, &empty);
 
 	/* Every value the creation needs is retained until the Attr holds it. */
 	roots[0] = NULL;
@@ -3434,15 +3444,31 @@ document_create_attribute_ns(
 	if (status != 0)
 		goto cleanup;
 	roots[2] = NULL;
-	if (prefix != NULL)
+	if (prefix != NULL) {
 		roots[2] = &prefix->cell;
+		prefix = vm_string_fix(realm->heap, vm_value_cell(prefix));
+		if (prefix == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		roots[2] = &prefix->cell;
+	} else {
+		prefix = NULL;
+	}
+	roots[3] = &local->cell;
+	local = vm_string_fix(realm->heap, vm_value_cell(local));
+	if (local == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
 	roots[3] = &local->cell;
 
 	/* The new Attr starts with the empty value. */
-	status = bind_string(realm, "", &empty);
-	if (status != 0)
+	value = vm_string_fixed_latin1(document->heap, (const unsigned char *)"", 0U);
+	if (value == NULL) {
+		status = ENOMEM;
 		goto cleanup;
-	value = (struct vm_string *)vm_value_as_cell(empty);
+	}
 	roots[4] = &value->cell;
 	ns = document_namespace_id(uri);
 	attr = dom_attr_create(document, ns, uri, prefix, local, value);

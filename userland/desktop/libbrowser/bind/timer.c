@@ -63,7 +63,7 @@ static void timer_replace(struct bind_window *window, size_t index);
 static double timer_effective_due(const struct bind_window *window, const struct bind_timer *timer);
 static void timer_first(const struct bind_window *window, size_t index, double until, uint64_t limit, size_t *first);
 static void timer_remove(struct bind_window *window, size_t index);
-static int timer_string_allowed(struct bind_window *window, struct vm_string *code, int *allowed);
+static int timer_string_allowed(struct bind_window *window, vm_value code, int *allowed);
 static int timer_add(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned flags, vm_value *result);
 static int timer_queue(struct vm_realm *realm, vm_value callback, vm_value arguments, double delay, unsigned flags, uint32_t *id);
 static int timer_clear(struct vm_realm *realm, const vm_value *args, unsigned count, int own, int animation);
@@ -1195,7 +1195,7 @@ bind_rendering_request_prompt(
 static int
 timer_string_allowed(
 	struct bind_window *window,
-	struct vm_string *code,
+	vm_value code,
 	int *allowed)
 {
 	struct bind_csp_request request;
@@ -1204,7 +1204,7 @@ timer_string_allowed(
 
 	/* The string's text is what the report quotes. */
 	wb_units_init(&source);
-	status = vm_string_append_units(code, &source);
+	status = vm_text_append_units(vm_text_of(code), &source);
 	if (status != 0) {
 		wb_units_release(&source);
 		return status;
@@ -1233,7 +1233,6 @@ timer_add(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct vm_string *code;
 	vm_value callback;
 	vm_value arguments;
 	vm_value delay_argument;
@@ -1254,13 +1253,12 @@ timer_add(
 	callback = js_argument(args, count, 0);
 	callable = vm_value_is_callable(callback);
 	if (!callable) {
-		status = vm_to_string(realm, callback, &code);
+		status = vm_value_to_string(realm, callback, &callback);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
-		callback = vm_value_cell(code);
 
 		/* A policy that does not allow 'unsafe-eval' keeps a string from becoming a timer: its number is given, and nothing is queued. */
-		status = timer_string_allowed(window, code, &allowed);
+		status = timer_string_allowed(window, callback, &allowed);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 		if (!allowed) {

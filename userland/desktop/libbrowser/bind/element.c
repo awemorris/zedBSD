@@ -2188,6 +2188,11 @@ element_attribute_put(
 	status = element_attribute_name(realm, element, name, &atom);
 	if (status != 0)
 		goto cleanup;
+	atom = vm_string_fix(realm->heap, vm_value_cell(atom));
+	if (atom == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
 	name = vm_value_cell(atom);
 	status = bind_to_string(realm, value, &text);
 	if (status != 0)
@@ -2553,6 +2558,7 @@ element_find_ns(
 	struct dom_element *element;
 	struct vm_string *uri;
 	struct vm_string *name;
+	struct vm_cell *name_root;
 	vm_value space;
 	int status;
 
@@ -2564,16 +2570,26 @@ element_find_ns(
 	status = bind_to_atom(realm, js_argument(args, count, 1), 0, &name);
 	if (status != 0)
 		return status;
+	name = vm_string_fix(realm->heap, vm_value_cell(name));
+	if (name == NULL)
+		return ENOMEM;
+	name_root = &name->cell;
+	status = vm_heap_add_root(realm->heap, &name_root);
+	if (status != 0)
+		return status;
 	uri = NULL;
 	space = js_argument(args, count, 0);
 	if (space != VM_VALUE_NULL && space != VM_VALUE_UNDEFINED) {
 		status = bind_to_string(realm, space, &uri);
-		if (status != 0)
+		if (status != 0) {
+			vm_heap_remove_root(realm->heap, &name_root);
 			return status;
+		}
 	}
 
 	/* Succeeded: the attribute, or NULL. */
 	*attribute = dom_element_find_attribute_uri(element, uri, name);
+	vm_heap_remove_root(realm->heap, &name_root);
 	return 0;
 }
 

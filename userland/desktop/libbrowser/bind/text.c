@@ -656,7 +656,7 @@ bind_character_data_replace(
 	old_value = NULL;
 	if (interest == 2) {
 		text = (struct dom_character_data *)node;
-		old_value = vm_string_from_units(node->document->heap, text->data.data, text->data.length);
+		old_value = vm_string_fixed_units(node->document->heap, text->data.data, text->data.length);
 		if (old_value == NULL)
 			return ENOMEM;
 	}

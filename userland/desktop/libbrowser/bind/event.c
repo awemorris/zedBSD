@@ -1789,6 +1789,9 @@ bind_event_construct_prototype(
 	status = bind_to_atom(realm, args[0], 0, &type);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
+	type = vm_string_fix(realm->heap, vm_value_cell(type));
+	if (type == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 
 	/* The init is a dictionary: an object, or null or undefined for none. */
 	init = js_argument(args, count, 1);
@@ -2621,6 +2624,9 @@ event_add_listener(
 	status = bind_to_atom(realm, js_argument(args, count, 0), 0, &type);
 	if (status != 0)
 		return status;
+	type = vm_string_fix(realm->heap, vm_value_cell(type));
+	if (type == NULL)
+		return ENOMEM;
 	callback = js_argument(args, count, 1);
 	status = event_listener_options(realm, js_argument(args, count, 2), &capture, &once, &passive);
 	if (status != 0)
@@ -2706,6 +2712,9 @@ event_remove_listener(
 	status = bind_to_atom(realm, js_argument(args, count, 0), 0, &type);
 	if (status != 0)
 		return status;
+	type = vm_string_fix(realm->heap, vm_value_cell(type));
+	if (type == NULL)
+		return ENOMEM;
 	status = event_listener_capture(realm, js_argument(args, count, 2), &capture);
 	if (status != 0)
 		return status;
@@ -3237,6 +3246,9 @@ event_construct_error(
 	status = bind_to_atom(realm, args[0], 0, &type);
 	if (status != 0)
 		return status;
+	type = vm_string_fix(realm->heap, vm_value_cell(type));
+	if (type == NULL)
+		return ENOMEM;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &init);
@@ -4551,6 +4563,9 @@ event_init_ui(
 	error = bind_to_atom(realm, args[0], 0, &type);
 	if (error != 0)
 		return error;
+	type = vm_string_fix(realm->heap, vm_value_cell(type));
+	if (type == NULL)
+		return ENOMEM;
 
 	/* Boolean flags never invoke script conversion hooks. */
 	bubbles = vm_to_boolean(js_argument(args, count, 1));
@@ -4698,6 +4713,9 @@ event_init_mouse(
 	error = bind_to_atom(realm, args[0], 0, &type);
 	if (error != 0)
 		return error;
+	type = vm_string_fix(realm->heap, vm_value_cell(type));
+	if (type == NULL)
+		return ENOMEM;
 	bubbles = vm_to_boolean(js_argument(args, count, 1));
 	cancelable = vm_to_boolean(js_argument(args, count, 2));
 	error = bind_event_window_value(realm, js_argument(args, count, 3), &view);
@@ -4836,6 +4854,9 @@ bind_event_init_keyboard(
 	error = bind_to_atom(realm, args[0], 0, &type);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
+	type = vm_string_fix(realm->heap, vm_value_cell(type));
+	if (type == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	bubbles = vm_to_boolean(js_argument(args, count, 1));
 	cancelable = vm_to_boolean(js_argument(args, count, 2));
 	error = bind_event_window_value(realm, js_argument(args, count, 3), &view);

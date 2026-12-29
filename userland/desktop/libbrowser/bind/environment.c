@@ -983,7 +983,7 @@ static int environment_measure_options(struct vm_realm *realm, vm_value options,
 static int environment_measure_mark(struct vm_realm *realm, vm_value value, vm_value *mark);
 static int environment_measure_time(struct vm_realm *realm, const struct environment_timeline *timeline, const struct vm_string *measure, vm_value value, double *time);
 static int environment_measure_legacy(struct vm_realm *realm, const struct environment_timeline *timeline, size_t index, double *time);
-static int environment_measure_throw(struct vm_realm *realm, const char *exception, const char *before, const struct vm_string *name, const char *after);
+static int environment_measure_throw(struct vm_realm *realm, const char *exception, const char *before, vm_value name, const char *after);
 static const char *environment_entry_type_name(int kind);
 static void environment_performance_list_sort(struct wb_vector *buffer);
 static int environment_performance_list_create(struct vm_realm *realm, struct environment_timeline *timeline, struct wb_vector *records, vm_value *result);
@@ -997,7 +997,7 @@ static int environment_timeline_of(struct vm_realm *realm, vm_value receiver, st
 static int environment_timeline_branded(struct vm_realm *realm, vm_value receiver, const struct vm_native_operations *brand, struct environment_timeline **timeline);
 static int environment_event_counts_of(struct vm_realm *realm, vm_value receiver, struct bind_window **window);
 static int environment_event_counts_snapshot(struct vm_realm *realm, vm_value receiver, int part, vm_value *result);
-static int environment_counted_type_index(const struct vm_string *type);
+static int environment_counted_type_index(const struct vm_text *type);
 static uint32_t environment_event_count(const struct bind_window *window, size_t index);
 static int environment_mark_of(struct vm_realm *realm, vm_value receiver, int kinds, struct environment_mark **mark);
 static int environment_entry_json(struct vm_realm *realm, const struct environment_mark *mark, vm_value *result);
@@ -3599,7 +3599,7 @@ environment_mark_create(
 	}
 
 	/* DOMString conversion precedes the dictionary's member reads. */
-	status = vm_to_string(realm, args[0], &name);
+	status = bind_to_string(realm, args[0], &name);
 	if (status != 0)
 		goto cleanup;
 
@@ -4111,14 +4111,12 @@ environment_entries_snapshot(
 	struct environment_mark *mark;
 	vm_value object;
 	struct vm_object *entry;
-	struct vm_string *name;
-	struct vm_string *type;
-	struct vm_cell *roots[3];
+	vm_value name;
+	vm_value type;
 	vm_value *entries;
 	vm_value value;
 	size_t index;
 	uint32_t output;
-	unsigned registered;
 	int matches;
 	size_t height;
 	int status;
@@ -4132,69 +4130,41 @@ environment_entries_snapshot(
 		return status;
 	}
 
-	/* Names and types returned by conversion survive later conversions and allocation. */
-	registered = 0U;
-	for (index = 0; index < 3U; index++) {
-		roots[index] = NULL;
-	}
-
 	/* Keeps in slots what is read after a call that may collect. */
 	height = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &object);
-
-	/* Register every slot before constructing either filter or the output array. */
-	for (index = 0; index < 3U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-
-		/* The unwind count records ownership of each registered slot. */
-		registered++;
-	}
+	vm_pin_local(realm->heap, &name);
+	vm_pin_local(realm->heap, &type);
 
 	/* getEntriesByName converts its required name before its optional type. */
-	name = NULL;
-	type = NULL;
 	if (mode == 2) {
-		status = vm_to_string(realm, args[0], &name);
+		status = bind_value_to_string(realm, args[0], &name);
 		if (status != 0)
-			goto cleanup;
-
-		/* The type getter can collect a newly converted name. */
-		roots[0] = &name->cell;
+			return vm_pin_return(realm->heap, height, status);
 	}
 
 	/* getEntriesByType always converts its first argument, including undefined. */
 	if (mode == 1) {
-		status = vm_to_string(realm, args[0], &type);
+		status = bind_value_to_string(realm, args[0], &type);
 		if (status != 0)
-			goto cleanup;
-
-		/* Keep this filter through snapshot construction. */
-		roots[1] = &type->cell;
+			return vm_pin_return(realm->heap, height, status);
 	}
 
 	/* An omitted or explicitly undefined optional type leaves name matching unfiltered. */
 	if (mode == 2 &&
 	    count > 1U &&
 	    args[1] != VM_VALUE_UNDEFINED) {
-		status = vm_to_string(realm, args[1], &type);
+		status = bind_value_to_string(realm, args[1], &type);
 		if (status != 0)
-			goto cleanup;
-
-		/* A second converted string has independent temporary ownership. */
-		roots[1] = &type->cell;
+			return vm_pin_return(realm->heap, height, status);
 	}
 
 	/* A real array remains rooted until the native snapshot is complete. */
 	object = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
-	if (object == VM_VALUE_EMPTY) {
-		status = ENOMEM;
-		goto cleanup;
-	}
+	if (object == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, height, ENOMEM);
 
 	/* No later snapshot step calls script or keeps a pointer across user conversion. */
-	roots[2] = vm_value_as_cell(object);
 	entries = buffer->items;
 	output = 0U;
 	for (index = 0; index < buffer->count; index++) {
@@ -4203,15 +4173,15 @@ environment_entries_snapshot(
 		mark = (struct environment_mark *)vm_value_as_cell(entry->internal);
 
 		/* A type filter selects the entries of that kind. */
-		if (type != NULL) {
-			matches = vm_string_equal_ascii(type, environment_entry_type_name(mark->kind));
+		if (type != VM_VALUE_UNDEFINED) {
+			matches = vm_text_equal_ascii(vm_text_of(type), environment_entry_type_name(mark->kind));
 			if (!matches)
 				continue;
 		}
 
 		/* Name matching observes complete converted strings rather than object identity. */
-		if (name != NULL) {
-			matches = vm_string_equal(name, mark->name);
+		if (name != VM_VALUE_UNDEFINED) {
+			matches = vm_text_equal(vm_text_of(name), vm_text_of_string(mark->name));
 			if (!matches)
 				continue;
 		}
@@ -4219,28 +4189,14 @@ environment_entries_snapshot(
 		/* Own data definitions cannot invoke an inherited Array index setter. */
 		status = vm_object_define(realm->heap, vm_object_of(object), vm_value_int32((int32_t)output), value, VM_PROPERTY_DEFAULT);
 		if (status != 0)
-			goto cleanup;
+			return vm_pin_return(realm->heap, height, status);
 
 		/* Advance the output only after its current element has been published. */
 		output++;
 	}
 
-	/* The source supplies chronological query storage or raw takeRecords order as appropriate. */
-	*result = object;
-	status = 0;
-
-cleanup:
-	/* Every registered root is released even after a user conversion throws. */
-	while (registered > 0U) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* An incomplete snapshot never becomes a successful result. */
-	if (status != 0)
-		return vm_pin_return(realm->heap, height, status);
-
 	/* Succeeded: the caller owns an independent array of real entry identities. */
+	*result = object;
 	return vm_pin_return(realm->heap, height, 0);
 }
 
@@ -5122,7 +5078,7 @@ bind_performance_resource(
 	}
 
 	/* The URL, and the content type when the origin lets the page see it. */
-	name = vm_string_from_utf8(realm->heap, resource->name, strlen(resource->name));
+	name = vm_string_fixed_utf8(realm->heap, resource->name, strlen(resource->name));
 	if (name == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -5130,7 +5086,7 @@ bind_performance_resource(
 	roots[0] = &name->cell;
 	type = NULL;
 	if (resource->timing_allowed && resource->content_type != NULL && resource->content_type[0] != '\0') {
-		type = vm_string_from_latin1(realm->heap, (const unsigned char *)resource->content_type, strlen(resource->content_type));
+		type = vm_string_fixed_latin1(realm->heap, (const unsigned char *)resource->content_type, strlen(resource->content_type));
 		if (type == NULL) {
 			status = ENOMEM;
 			goto cleanup;
@@ -5866,7 +5822,7 @@ environment_navigation_ensure(
 
 	/* The URL the fetch told of, or else the document's. */
 	if (navigation->given) {
-		name = vm_string_from_utf8(realm->heap, navigation->name, strlen(navigation->name));
+		name = vm_string_fixed_utf8(realm->heap, navigation->name, strlen(navigation->name));
 		if (name == NULL) {
 			status = ENOMEM;
 			goto cleanup;
@@ -5875,14 +5831,18 @@ environment_navigation_ensure(
 		status = bind_location_part(window, BIND_LOCATION_HREF, &location);
 		if (status != 0)
 			goto cleanup;
-		name = (struct vm_string *)vm_value_as_cell(location);
+		name = vm_string_fix(realm->heap, location);
+		if (name == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
 	}
 	roots[0] = &name->cell;
 
 	/* The content type, when the response told one. */
 	type = NULL;
 	if (navigation->content_type[0] != '\0') {
-		type = vm_string_from_latin1(realm->heap, (const unsigned char *)navigation->content_type, strlen(navigation->content_type));
+		type = vm_string_fixed_latin1(realm->heap, (const unsigned char *)navigation->content_type, strlen(navigation->content_type));
 		if (type == NULL) {
 			status = ENOMEM;
 			goto cleanup;
@@ -6429,7 +6389,7 @@ bind_performance_count_event(
 	int index;
 
 	/* Only the listed types are counted. */
-	index = environment_counted_type_index(type);
+	index = environment_counted_type_index(vm_text_of_string(type));
 	if (index < 0)
 		return;
 
@@ -6480,7 +6440,7 @@ bind_event_counts_get(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct vm_string *type;
+	vm_value type;
 	int index;
 	size_t mark;
 	int status;
@@ -6488,6 +6448,7 @@ bind_event_counts_get(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_local(realm->heap, &type);
 
 	/* Only a genuine EventCounts has counts, and the type is required. */
 	status = environment_event_counts_of(realm, this_value, &window);
@@ -6497,7 +6458,7 @@ bind_event_counts_get(
 		status = vm_throw_type_error(realm, "Failed to execute 'get' on 'EventCounts': 1 argument required, but only 0 present.");
 		return vm_pin_return(realm->heap, mark, status);
 	}
-	status = vm_to_string(realm, args[0], &type);
+	status = bind_value_to_string(realm, args[0], &type);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
@@ -6506,7 +6467,7 @@ bind_event_counts_get(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 	*result = VM_VALUE_UNDEFINED;
-	index = environment_counted_type_index(type);
+	index = environment_counted_type_index(vm_text_of(type));
 	if (index >= 0)
 		*result = vm_value_number((double)environment_event_count(window, (size_t)index));
 
@@ -6542,7 +6503,7 @@ bind_event_counts_has(
 
 	/* Listed or not. */
 	*result = VM_VALUE_FALSE;
-	index = environment_counted_type_index(type);
+	index = environment_counted_type_index(vm_text_of_string(type));
 	if (index >= 0)
 		*result = VM_VALUE_TRUE;
 
@@ -6811,22 +6772,22 @@ cleanup:
 /* Gives the index of a type among the counted ones, or -1; the first letter rules out most without comparing. */
 static int
 environment_counted_type_index(
-	const struct vm_string *type)
+	const struct vm_text *type)
 {
 	uint16_t first;
 	size_t index;
 	int equal;
 
 	/* No counted type is empty. */
-	if (type->length == 0U)
+	if (vm_text_length(type) == 0U)
 		return -1;
 
 	/* Compares the ones that start as the type does. */
-	first = vm_string_at(type, 0);
+	first = vm_text_at(type, 0);
 	for (index = 0U; index < ENVIRONMENT_COUNTED_TYPES; index++) {
 		if (first != (unsigned char)environment_counted_types[index][0])
 			continue;
-		equal = vm_string_equal_ascii(type, environment_counted_types[index]);
+		equal = vm_text_equal_ascii(type, environment_counted_types[index]);
 		if (equal)
 			return (int)index;
 	}
@@ -6943,7 +6904,7 @@ environment_performance_measure(
 	}
 
 	/* The name. */
-	status = vm_to_string(realm, args[0], &name);
+	status = bind_to_string(realm, args[0], &name);
 	if (status != 0)
 		goto cleanup;
 	roots[0] = &name->cell;
@@ -7197,7 +7158,7 @@ environment_measure_time(
 {
 	const struct environment_mark *mark;
 	const struct vm_object *object;
-	const struct vm_string *name;
+	const struct vm_text *name;
 	const vm_value *entries;
 	double number;
 	size_t index;
@@ -7210,7 +7171,7 @@ environment_measure_time(
 	if (is_number) {
 		number = vm_value_as_number(value);
 		if (number < 0.0) {
-			status = environment_measure_throw(realm, NULL, "'", measure, "' cannot have a negative time stamp.");
+			status = environment_measure_throw(realm, NULL, "'", vm_value_cell(measure), "' cannot have a negative time stamp.");
 			return status;
 		}
 		*time = number;
@@ -7218,9 +7179,9 @@ environment_measure_time(
 	}
 
 	/* A legacy timing name. */
-	name = (const struct vm_string *)vm_value_as_cell(value);
+	name = vm_text_of(value);
 	for (index = 0; environment_timing_names[index] != NULL; index++) {
-		equal = vm_string_equal_ascii(name, environment_timing_names[index]);
+		equal = vm_text_equal_ascii(name, environment_timing_names[index]);
 		if (equal) {
 			status = environment_measure_legacy(realm, timeline, index, time);
 			return status;
@@ -7234,7 +7195,7 @@ environment_measure_time(
 		mark = (const struct environment_mark *)vm_value_as_cell(object->internal);
 		if (mark->kind != ENVIRONMENT_ENTRY_MARK)
 			continue;
-		equal = vm_string_equal(name, mark->name);
+		equal = vm_text_equal(name, vm_text_of_string(mark->name));
 		if (equal) {
 			*time = mark->start;
 			return 0;
@@ -7242,7 +7203,7 @@ environment_measure_time(
 	}
 
 	/* Failed: no mark of that name. */
-	status = environment_measure_throw(realm, "SyntaxError", "The mark '", name, "' does not exist.");
+	status = environment_measure_throw(realm, "SyntaxError", "The mark '", value, "' does not exist.");
 	return status;
 }
 
@@ -7330,7 +7291,7 @@ environment_measure_throw(
 	struct vm_realm *realm,
 	const char *exception,
 	const char *before,
-	const struct vm_string *name,
+	vm_value name,
 	const char *after)
 {
 	struct wb_buffer message;
@@ -7343,7 +7304,7 @@ environment_measure_throw(
 	if (error == 0)
 		error = wb_buffer_append_string(&message, before);
 	if (error == 0)
-		error = vm_string_to_utf8(name, &message);
+		error = vm_text_to_utf8(vm_text_of(name), &message);
 	if (error == 0)
 		error = wb_buffer_append_string(&message, after);
 	if (error != 0) {
@@ -7505,10 +7466,10 @@ environment_open_details(
 	error = vm_heap_add_root(realm->heap, &root);
 	if (error != 0)
 		return error;
-	value = vm_string_from_utf8(realm->heap, "", 0U);
-	if (value == NULL)
+	value = vm_string_fixed_latin1(realm->heap, (const unsigned char *)"", 0U);
+	if (value == NULL) {
 		error = ENOMEM;
-	else {
+	} else {
 		error = dom_element_set_attribute(element, name, value);
 		if (error == 0)
 			error = bind_details_queue_toggle(bind_window_of(realm), element);

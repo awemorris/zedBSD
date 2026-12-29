@@ -1669,11 +1669,11 @@ module_url_string(
 	struct wb_buffer from_path;
 
 	if (!wb_os_path_is_absolute(url))
-		return vm_string_from_utf8(heap, url, strlen(url));
+		return vm_string_fixed_utf8(heap, url, strlen(url));
 	wb_buffer_init(&from_path);
 	text = NULL;
 	if (net_url_from_file_path(url, &from_path) == 0)
-		text = vm_string_from_utf8(heap, wb_buffer_string(&from_path), from_path.length);
+		text = vm_string_fixed_utf8(heap, wb_buffer_string(&from_path), from_path.length);
 	wb_buffer_release(&from_path);
 	return text;
 }

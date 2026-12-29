@@ -2050,11 +2050,16 @@ prelude_intl_data(
 		memcpy(text + size, entry->pieces[index].text, entry->pieces[index].size);
 		size += entry->pieces[index].size;
 	}
-	source = vm_string_from_utf8(realm->heap, text, size);
+	source = vm_string_fixed_utf8(realm->heap, text, size);
 	free(text);
 	if (source == NULL)
 		return ENOMEM;
-	return js_builtin_evaluate_keep(realm, entry->pieces, source, 0, result);
+	status = js_builtin_evaluate_keep(realm, entry->pieces, source, 0, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the Intl data module is evaluated. */
+	return 0;
 }
 
 /* frameElement(): the frame element this window is in, or null; unlike the window's own property it works while the window is being made. */
@@ -2978,10 +2983,10 @@ prelude_name_accessor(
 {
 	struct vm_function *function;
 	vm_value object;
-	struct vm_string *name;
-	struct vm_string *key_name;
-	struct vm_string *head;
-	struct vm_string *joined;
+	const struct vm_text *name;
+	vm_value key_name;
+	vm_value head;
+	vm_value joined;
 	struct vm_property property;
 	vm_value name_key;
 	int callable;
@@ -2997,6 +3002,9 @@ prelude_name_accessor(
 	vm_pin_argument(realm->heap, &key);
 	vm_pin_local(realm->heap, &name_key);
 	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &key_name);
+	vm_pin_local(realm->heap, &head);
+	vm_pin_local(realm->heap, &joined);
 
 	/* Only a function object is changed (a callable Proxy is left as it is). */
 	callable = vm_value_is_callable(accessor);
@@ -3017,7 +3025,7 @@ prelude_name_accessor(
 	is_index = vm_value_is_int32(key);
 	if (!is_string && !is_index)
 		return vm_pin_return(realm->heap, mark, 0);
-	status = vm_to_string(realm, key, &key_name);
+	status = vm_value_to_string(realm, key, &key_name);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
@@ -3042,23 +3050,23 @@ prelude_name_accessor(
 			return vm_pin_return(realm->heap, mark, 0);
 
 		/* The default names: empty, "get" or "set", or the key. */
-		name = (struct vm_string *)vm_value_as_cell(*property.value);
-		same = vm_string_equal_ascii(name, which);
-		if (name->length != 0U && !same) {
-			same = vm_string_equal(name, key_name);
+		name = vm_text_of(*property.value);
+		same = vm_text_equal_ascii(name, which);
+		if (vm_text_length(name) != 0U && !same) {
+			same = vm_text_equal(name, vm_text_of(key_name));
 			if (!same)
 				return vm_pin_return(realm->heap, mark, 0);
 		}
 	}
 
 	/* The new name is the prefix and the key. */
-	head = vm_string_from_latin1(realm->heap, (const unsigned char *)prefix, strlen(prefix));
-	if (head == NULL)
-		return vm_pin_return(realm->heap, mark, ENOMEM);
-	joined = vm_string_concat(realm->heap, head, key_name);
-	if (joined == NULL)
-		return vm_pin_return(realm->heap, mark, ENOMEM);
-	status = vm_object_define(realm->heap, vm_object_of(object), name_key, vm_value_cell(joined), VM_PROPERTY_CONFIGURABLE);
+	status = vm_string_new_latin1(realm->heap, (const unsigned char *)prefix, strlen(prefix), &head);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = vm_string_new_concat(realm->heap, head, key_name, &joined);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = vm_object_define(realm->heap, vm_object_of(object), name_key, joined, VM_PROPERTY_CONFIGURABLE);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
@@ -9822,6 +9830,7 @@ prelude_script_animation(
 	uint16_t *units;
 	double number[8];
 	uint32_t id;
+	size_t unit_count;
 	size_t index;
 	int present;
 	int status;
@@ -9854,10 +9863,11 @@ prelude_script_animation(
 	status = vm_to_string(realm, args[2], &text);
 	if (status != 0)
 		return status;
-	units = malloc((text->length != 0U ? text->length : 1U) * sizeof(*units));
+	unit_count = text->length;
+	units = malloc((unit_count != 0U ? unit_count : 1U) * sizeof(*units));
 	if (units == NULL)
 		return ENOMEM;
-	for (index = 0; index < text->length; index++)
+	for (index = 0; index < unit_count; index++)
 		units[index] = vm_string_at(text, index);
 
 	/* The numbers of the timing: duration, delay, iterations, direction, fill, (easing), composite, current, state. */
@@ -9878,7 +9888,7 @@ prelude_script_animation(
 	wb_buffer_init(&easing);
 	status = prelude_utf8_argument(args, count, 8U, &easing, &present);
 	if (status == 0)
-		status = window->host.script_animation(window->host.context, element, id, units, text->length, &timing,
+		status = window->host.script_animation(window->host.context, element, id, units, unit_count, &timing,
 		    present ? wb_buffer_string(&easing) : NULL, isfinite(number[6]) ? number[6] / 1000.0 : 0.0, number[7] == 2.0 ? 2 : 1);
 	wb_buffer_release(&easing);
 	free(units);
@@ -12322,7 +12332,6 @@ prelude_sync_send(
 	struct wb_buffer body;
 	struct wb_buffer origin;
 	struct wb_buffer lines;
-	struct vm_string *strings[2];
 	vm_value parts[4];
 	int has_origin;
 	int has_method;
@@ -12399,18 +12408,14 @@ prelude_sync_send(
 
 	/* The response as [status, url, headerLines, body]. */
 	if (status == 0) {
-		strings[0] = vm_string_from_utf8(realm->heap, got.url.data == NULL ? "" : wb_buffer_string(&got.url), got.url.length);
-		strings[1] = vm_string_from_utf8(realm->heap, got.headers.data == NULL ? "" : wb_buffer_string(&got.headers), got.headers.length);
-		if (strings[0] == NULL || strings[1] == NULL) {
-			status = ENOMEM;
-		} else {
-			parts[0] = vm_value_int32(got.status);
-			parts[1] = vm_value_cell(strings[0]);
-			parts[2] = vm_value_cell(strings[1]);
+		parts[0] = vm_value_int32(got.status);
+		status = vm_string_new_utf8(realm->heap, got.url.data == NULL ? "" : wb_buffer_string(&got.url), got.url.length, &parts[1]);
+		if (status == 0)
+			status = vm_string_new_utf8(realm->heap, got.headers.data == NULL ? "" : wb_buffer_string(&got.headers), got.headers.length, &parts[2]);
+		if (status == 0)
 			status = js_typed_buffer_from(realm, got.body.data, got.body.length, &parts[3]);
-			if (status == 0)
-				status = js_builtin_array(realm, parts, 4, result);
-		}
+		if (status == 0)
+			status = js_builtin_array(realm, parts, 4, result);
 	} else if (status != ENOMEM) {
 		/* No response: null, which the script reports as a network error. */
 		status = 0;
@@ -12991,12 +12996,16 @@ prelude_compile(
 
 	/* The source is a function of the natives and the global object. */
 	realm = window->realm;
-	source = vm_string_from_utf8(realm->heap, text, size);
+	source = vm_string_fixed_utf8(realm->heap, text, size);
 	free(text);
 	if (source == NULL)
 		return ENOMEM;
 	status = js_builtin_evaluate_keep(realm, pieces, source, 0, function);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the prelude function is ready. */
+	return 0;
 }
 
 /*

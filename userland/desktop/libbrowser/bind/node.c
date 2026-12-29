@@ -2497,33 +2497,26 @@ node_attr_value_set(
 	vm_value value)
 {
 	struct vm_string *string;
-	vm_value empty;
-	size_t mark;
 	int status;
 
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(realm->heap);
-	vm_pin_local(realm->heap, &empty);
-
-	/* The value as a string. */
+	/* The value as a fixed string. */
 	if (value == VM_VALUE_NULL) {
-		status = bind_string(realm, "", &empty);
-		if (status != 0)
-			return vm_pin_return(realm->heap, mark, status);
-		string = (struct vm_string *)vm_value_as_cell(empty);
+		string = vm_string_fixed_utf8(realm->heap, "", 0U);
+		if (string == NULL)
+			return ENOMEM;
 	} else {
 		status = bind_to_string(realm, value, &string);
 		if (status != 0)
-			return vm_pin_return(realm->heap, mark, status);
+			return status;
 	}
 
 	/* The Attr (and the element it is on) takes it. */
 	status = dom_attr_set_value((struct dom_attr *)node, string);
 	if (status != 0)
-		return vm_pin_return(realm->heap, mark, status);
+		return status;
 
 	/* Succeeded: the value is set. */
-	return vm_pin_return(realm->heap, mark, 0);
+	return 0;
 }
 
 /*

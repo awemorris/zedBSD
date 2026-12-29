@@ -1174,7 +1174,7 @@ view_attribute(
 	key = vm_atom_from_ascii(document->heap, name);
 	if (key == NULL)
 		return;
-	string = vm_string_from_utf8(document->heap, value, strlen(value));
+	string = vm_string_fixed_utf8(document->heap, value, strlen(value));
 	if (string == NULL)
 		return;
 	(void)dom_element_set_attribute(element, key, string);

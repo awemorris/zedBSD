@@ -473,12 +473,10 @@ bind_cssom_insert(
 	struct cssom_state *state;
 	struct vm_heap *heap;
 	struct vm_cell *roots[3];
-	struct vm_string *string;
 	struct wb_units units;
 	uint32_t index;
 	unsigned registered;
 	unsigned slot;
-	size_t offset;
 	int cell;
 	int status;
 
@@ -521,24 +519,15 @@ bind_cssom_insert(
 	index = 0;
 	if (status == 0) {
 		do {
-			/* WebIDL converts the rule before the optional index; retain the actual returned string. */
-			status = vm_to_string(realm, args[0], &string);
+			/* WebIDL converts the rule before the optional index, copying exact UTF-16 units. */
+			status = bind_value_to_units(realm, args[0], &units);
 			if (status != 0)
 				break;
-			roots[1] = &string->cell;
 			if (count > 1U) {
 				status = vm_to_uint32(realm, args[1], &index);
 				if (status != 0)
 					break;
 			}
-
-			/* Copy exact UTF16 independently of whether the native string stores Latin1 or wide units. */
-			status = wb_units_reserve(&units, string->length);
-			if (status != 0)
-				break;
-			for (offset = 0; offset < string->length; offset++)
-				units.data[offset] = vm_string_at(string, offset);
-			units.length = string->length;
 
 			/* Validate before committing to this actual saved source, even if conversion retired its owner. */
 			status = cssom_insert_text(state, units.data, units.length, index);

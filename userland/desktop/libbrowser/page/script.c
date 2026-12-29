@@ -10131,7 +10131,7 @@ page_script_defer(
 				error = net_url_serialize(&parsed, 0, &location);
 		}
 		if (error == 0) {
-			entry->src = vm_string_from_utf8(page->heap, wb_buffer_string(&location), location.length);
+			entry->src = vm_string_fixed_utf8(page->heap, wb_buffer_string(&location), location.length);
 			if (entry->src == NULL)
 				error = ENOMEM;
 		} else if (error != ENOMEM) {

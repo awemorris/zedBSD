@@ -43,7 +43,7 @@ static const char *const error_names[] = {
 
 static int error_create(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int error_to_string(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int error_header(struct vm_realm *realm, vm_value target, struct vm_string *original, vm_value *result);
+static int error_header(struct vm_realm *realm, vm_value target, vm_value original, vm_value *result);
 static int error_throw_type_error(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int error_install_kind(struct vm_realm *realm, int kind, struct vm_function *base, struct vm_function **constructor);
 static int error_throw_type_error_make(struct vm_realm *realm);
@@ -218,8 +218,9 @@ error_create(
 {
 	struct vm_function *constructor;
 	struct vm_object *prototype;
+	struct vm_string *empty;
 	vm_value made;
-	struct vm_string *message;
+	vm_value message;
 	vm_value new_target;
 	vm_value message_value;
 	vm_value options;
@@ -236,6 +237,7 @@ error_create(
 	vm_pin_local(realm->heap, &cause);
 	vm_pin_local(realm->heap, &has_cause);
 	vm_pin_local(realm->heap, &made);
+	vm_pin_local(realm->heap, &message);
 	vm_pin_local(realm->heap, &new_target);
 	vm_pin_local(realm->heap, &options);
 
@@ -263,16 +265,17 @@ error_create(
 	/* The message, when given (without one the stack is headed by the name alone, whatever message is set later). */
 	message_value = js_argument(args, count, 0);
 	if (message_value != VM_VALUE_UNDEFINED) {
-		status = vm_to_string(realm, args[0], &message);
+		status = vm_value_to_string(realm, args[0], &message);
 		if (status != 0)
 			return status;
-		status = js_builtin_value(realm, vm_object_of(made), "message", vm_value_cell(message), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, vm_object_of(made), "message", message, JS_BUILTIN_METHOD);
 		if (status != 0)
 			return status;
 	} else {
-		message = vm_atom_from_ascii(realm->heap, "");
-		if (message == NULL)
+		empty = vm_atom_from_ascii(realm->heap, "");
+		if (empty == NULL)
 			return ENOMEM;
+		message = vm_value_cell(empty);
 	}
 
 	/* The cause, when the options have one. */
@@ -296,7 +299,7 @@ error_create(
 	}
 
 	/* The call stack it was made in, which its stack property tells when read. */
-	status = vm_error_capture(realm, vm_object_of(made), new_target, vm_value_cell(message));
+	status = vm_error_capture(realm, vm_object_of(made), new_target, message);
 	if (status != 0)
 		return status;
 
@@ -328,34 +331,41 @@ error_to_string(
 	}
 
 	/* Its name and its message as they are now. */
-	status = error_header(realm, this_value, NULL, result);
+	status = error_header(realm, this_value, VM_VALUE_EMPTY, result);
 	return status;
 }
 
 /*
  * Writes an object as "Name: message", as Error.prototype.toString does: the
  * name it has now, and the message it was made with when original is not
- * NULL (an error's call stack is headed so, as V8 heads it), else the one it
- * has now.  A getter of either may run, and may throw.
+ * VM_VALUE_EMPTY (an error's call stack is headed so, as V8 heads it), else
+ * the one it has now.  A getter of either may run, and may throw.
  */
 static int
 error_header(
 	struct vm_realm *realm,
 	vm_value target,
-	struct vm_string *original,
+	vm_value original,
 	vm_value *result)
 {
-	struct vm_string *name;
-	struct vm_string *message;
-	struct vm_string *separator;
-	struct vm_string *joined;
+	vm_value name;
+	vm_value message;
+	vm_value separator;
+	vm_value joined;
 	vm_value key;
 	vm_value value;
+	size_t name_length;
+	size_t message_length;
 	size_t mark;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &joined);
+	vm_pin_local(realm->heap, &message);
+	vm_pin_local(realm->heap, &name);
+	vm_pin_argument(realm->heap, &original);
+	vm_pin_local(realm->heap, &separator);
 	vm_pin_argument(realm->heap, &target);
 	vm_pin_local(realm->heap, &value);
 
@@ -371,13 +381,13 @@ error_header(
 	}
 
 	/* As a string. */
-	status = vm_to_string(realm, value, &name);
+	status = vm_value_to_string(realm, value, &name);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
 	/* The message it was made with, else the one it has ("" when undefined), as a string. */
 	message = original;
-	if (message == NULL) {
+	if (message == VM_VALUE_EMPTY) {
 		key = vm_key_from_ascii(realm->heap, "message");
 		if (key == VM_VALUE_EMPTY)
 			return vm_pin_return(realm->heap, mark, ENOMEM);
@@ -389,36 +399,38 @@ error_header(
 			if (status != 0)
 				return vm_pin_return(realm->heap, mark, status);
 		}
-		status = vm_to_string(realm, value, &message);
+		status = vm_value_to_string(realm, value, &message);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* An empty name gives the message; an empty message the name. */
-	if (name->length == 0) {
-		*result = vm_value_cell(message);
+	name_length = vm_text_length(vm_text_of(name));
+	if (name_length == 0) {
+		*result = message;
 		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/* An empty message gives the name. */
-	if (message->length == 0) {
-		*result = vm_value_cell(name);
+	message_length = vm_text_length(vm_text_of(message));
+	if (message_length == 0) {
+		*result = name;
 		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/* Otherwise both with ": " between them. */
-	separator = vm_string_from_utf8(realm->heap, ": ", 2);
-	if (separator == NULL)
-		return vm_pin_return(realm->heap, mark, ENOMEM);
-	status = vm_concat(realm, name, separator, &joined);
+	status = vm_string_new_utf8(realm->heap, ": ", 2, &separator);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
-	status = vm_concat(realm, joined, message, &joined);
+	status = vm_value_concat(realm, name, separator, &joined);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = vm_value_concat(realm, joined, message, &joined);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the text. */
-	*result = vm_value_cell(joined);
+	*result = joined;
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
@@ -687,7 +699,6 @@ error_stack_format(
 	struct vm_string **text)
 {
 	struct wb_units out;
-	struct vm_string *message;
 	vm_value header;
 	uint32_t index;
 	vm_value trace_value;
@@ -701,10 +712,7 @@ error_stack_format(
 	vm_pin_argument(realm->heap, &trace_value);
 
 	/* The first line is what Error.prototype.toString says of the target, with the message an error was made with (it may throw). */
-	message = NULL;
-	if (vm_stack_trace_of(trace_value)->message != VM_VALUE_EMPTY)
-		message = (struct vm_string *)vm_value_as_cell(vm_stack_trace_of(trace_value)->message);
-	status = error_header(realm, target, message, &header);
+	status = error_header(realm, target, vm_stack_trace_of(trace_value)->message, &header);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 

@@ -1122,6 +1122,7 @@ surface_event_legacy_init(
 	struct bind_event *event;
 	struct vm_string *type;
 	struct vm_string *text;
+	struct wb_units type_units;
 	vm_value view;
 	vm_value given;
 	vm_value data;
@@ -1156,9 +1157,16 @@ surface_event_legacy_init(
 	vm_pin_local(realm->heap, &view);
 
 	/* The arguments in their order, each converted once. */
-	status = bind_to_atom(realm, args[0], 0, &type);
-	if (status != 0)
+	wb_units_init(&type_units);
+	status = bind_value_to_units(realm, args[0], &type_units);
+	if (status != 0) {
+		wb_units_release(&type_units);
 		return vm_pin_return(realm->heap, mark, status);
+	}
+	type = vm_atom_from_units(realm->heap, type_units.data, type_units.length);
+	wb_units_release(&type_units);
+	if (type == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
 	bubbles = vm_to_boolean(js_argument(args, count, 1));
 	cancelable = vm_to_boolean(js_argument(args, count, 2));
 	status = bind_event_window_value(realm, js_argument(args, count, 3), &view);

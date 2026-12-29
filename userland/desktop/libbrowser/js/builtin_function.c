@@ -186,17 +186,18 @@ function_call_constructor(
 	struct vm_function *made;
 	struct vm_object *fallback;
 	struct vm_object *prototype;
-	struct vm_string *part;
 	struct vm_string *text;
 	struct vm_string *display_text;
 	struct vm_string *anon_name;
 	vm_value new_target;
+	vm_value part_val;
 	vm_value text_val;
 	vm_value made_val;
 	vm_value display_val;
 	vm_value name_val;
 	vm_value name_key;
 	size_t mark;
+	size_t part_length;
 	size_t params_start;
 	size_t params_end;
 	size_t body_start;
@@ -219,12 +220,9 @@ function_call_constructor(
 	wb_units_init(&source);
 	wb_units_init(&param_check);
 	wb_units_init(&display);
-	text_val = VM_VALUE_UNDEFINED;
-	made_val = VM_VALUE_UNDEFINED;
-	display_val = VM_VALUE_UNDEFINED;
-	name_val = VM_VALUE_UNDEFINED;
 	mark = vm_pin_enter(heap);
 	vm_pin_argument(heap, &new_target);
+	vm_pin_local(heap, &part_val);
 	vm_pin_local(heap, &text_val);
 	vm_pin_local(heap, &made_val);
 	vm_pin_local(heap, &display_val);
@@ -245,13 +243,14 @@ function_call_constructor(
 		}
 
 		/* Each parameter is converted before the next one is observed. */
-		status = vm_to_string(realm, args[index], &part);
+		status = vm_value_to_string(realm, args[index], &part_val);
 		if (status != 0)
 			goto cleanup;
-		status = vm_string_room(realm, source.length, part->length);
+		part_length = vm_text_length(vm_text_of(part_val));
+		status = vm_string_room(realm, source.length, part_length);
 		if (status != 0)
 			goto cleanup;
-		status = vm_string_append_units(part, &source);
+		status = vm_text_append_units(vm_text_of(part_val), &source);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -265,13 +264,14 @@ function_call_constructor(
 
 	/* Appends the function body when provided. */
 	if (count > 0) {
-		status = vm_to_string(realm, args[count - 1U], &part);
+		status = vm_value_to_string(realm, args[count - 1U], &part_val);
 		if (status != 0)
 			goto cleanup;
-		status = vm_string_room(realm, source.length, part->length);
+		part_length = vm_text_length(vm_text_of(part_val));
+		status = vm_string_room(realm, source.length, part_length);
 		if (status != 0)
 			goto cleanup;
-		status = vm_string_append_units(part, &source);
+		status = vm_text_append_units(vm_text_of(part_val), &source);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -281,11 +281,16 @@ function_call_constructor(
 	if (status != 0)
 		goto cleanup;
 
-	/* Builds and pins the UTF-16 source string for evaluation. */
-	status = vm_units_string(realm, source.data, source.length, &text);
+	/* Builds and keeps a fixed UTF-16 source string for evaluation. */
+	status = vm_string_room(realm, source.length, 0);
 	if (status != 0)
 		goto cleanup;
-	text_val = vm_value_cell(text);
+	text = vm_string_fixed_units(heap, source.data, source.length);
+	if (text == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	vm_keep(&text_val, text);
 
 	/* Builds the source under the name "anonymous", which the policy's report and Function.prototype.toString show. */
 	status = function_append_text(&display, function_kind_starts[kind]);
@@ -295,10 +300,15 @@ function_call_constructor(
 		status = wb_units_append(&display, source.data + params_start, source.length - params_start);
 	if (status != 0)
 		goto cleanup;
-	status = vm_units_string(realm, display.data, display.length, &display_text);
+	status = vm_string_room(realm, display.length, 0);
 	if (status != 0)
 		goto cleanup;
-	display_val = vm_value_cell(display_text);
+	display_text = vm_string_fixed_units(heap, display.data, display.length);
+	if (display_text == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	vm_keep(&display_val, display_text);
 
 	/* Checks the host's compile-strings policy once, before parsing parameters and body. */
 	if (realm->compile_strings != NULL) {
@@ -326,7 +336,6 @@ function_call_constructor(
 		goto cleanup;
 
 	/* Evaluates the anonymous function expression in the global scope. */
-	text = (struct vm_string *)vm_value_as_cell(text_val);
 	status = js_builtin_evaluate_dynamic(realm, text, 0, &made_val);
 	if (status != 0)
 		goto cleanup;
@@ -354,7 +363,6 @@ function_call_constructor(
 
 	/* Attaches the display source text, without its outer parentheses, to the function's code unit. */
 	made = vm_function_of(made_val);
-	display_text = (struct vm_string *)vm_value_as_cell(display_val);
 	made->code->source = display_text;
 	made->code->source_start = 1U;
 	made->code->source_end = display_text->length - 1U;
@@ -1047,19 +1055,18 @@ function_bound_name(
 	vm_value target,
 	vm_value *name)
 {
-	struct vm_string *prefix;
-	struct vm_string *joined;
-	struct vm_cell *roots[2];
 	vm_value key;
 	vm_value value;
-	unsigned index;
-	unsigned registered;
+	vm_value prefix;
+	vm_value joined;
 	int is_string;
 	size_t mark;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &joined);
+	vm_pin_local(realm->heap, &prefix);
 	vm_pin_local(realm->heap, &value);
 
 	/* The target's name, or the empty string. */
@@ -1076,48 +1083,16 @@ function_bound_name(
 			return vm_pin_return(realm->heap, mark, status);
 	}
 
-	/* Retain a getter-created target name and unpublished prefix during concat. */
-	roots[0] = vm_value_as_cell(value);
-	roots[1] = NULL;
-	registered = 0;
-	for (index = 0; index < 2U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-
-		/* Only acquired registrations are released below. */
-		registered++;
-	}
-
-	/* With the prefix. */
-	prefix = vm_string_from_utf8(realm->heap, "bound ", 6);
-	if (prefix == NULL) {
-		status = ENOMEM;
-		goto cleanup;
-	}
-
-	/* The prefix stays alive until the joined name owns its characters. */
-	roots[1] = &prefix->cell;
-	status = vm_concat(realm, prefix, (struct vm_string *)vm_value_as_cell(value), &joined);
+	/* Joins the prefix with the target's name. */
+	status = vm_string_new_utf8(realm->heap, "bound ", 6, &prefix);
 	if (status != 0)
-		goto cleanup;
-
-	/* Succeeded: the name. */
-	*name = vm_value_cell(joined);
-	status = 0;
-
-cleanup:
-	/* Neither native root slot survives the function result. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* A failed prefix or concat cannot publish a partial name. */
+		return vm_pin_return(realm->heap, mark, status);
+	status = vm_value_concat(realm, prefix, value, &joined);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the caller receives the completed bound name. */
+	*name = joined;
 	return vm_pin_return(realm->heap, mark, 0);
 }
 

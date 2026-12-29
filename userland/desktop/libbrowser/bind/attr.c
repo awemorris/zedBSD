@@ -396,6 +396,8 @@ bind_set_attribute_ns(
 	struct vm_string *value;
 	struct vm_string *prefix;
 	struct vm_string *local;
+	struct vm_string *fixed_prefix;
+	struct vm_string *fixed_local;
 	struct vm_cell *roots[5];
 	vm_value given;
 	unsigned registered;
@@ -445,12 +447,26 @@ bind_set_attribute_ns(
 	status = bind_validate_and_extract(realm, uri, qualified, 2, &prefix, &local);
 	if (status != 0)
 		goto cleanup;
-	if (prefix != NULL)
-		roots[3] = &prefix->cell;
-	roots[4] = &local->cell;
+
+	/* Keeps the extracted prefix and local name fixed across the DOM mutation. */
+	fixed_prefix = NULL;
+	if (prefix != NULL) {
+		fixed_prefix = vm_string_fix(realm->heap, vm_value_cell(prefix));
+		if (fixed_prefix == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		roots[3] = &fixed_prefix->cell;
+	}
+	fixed_local = vm_string_fix(realm->heap, vm_value_cell(local));
+	if (fixed_local == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	roots[4] = &fixed_local->cell;
 
 	/* The attribute is set, or added with the prefix. */
-	status = dom_element_set_attribute_uri(element, uri, prefix, local, value);
+	status = dom_element_set_attribute_uri(element, uri, fixed_prefix, fixed_local, value);
 
 cleanup:
 	/* No temporary root outlives this call. */
@@ -479,6 +495,8 @@ bind_remove_attribute_ns(
 	struct dom_element *element;
 	struct vm_string *uri;
 	struct vm_string *local;
+	struct vm_string *fixed_uri;
+	struct vm_string *fixed_local;
 	int status;
 
 	/* The element, the namespace and the local name. */
@@ -490,8 +508,19 @@ bind_remove_attribute_ns(
 	if (status != 0)
 		return status;
 
+	/* Ensures both names stay fixed across attribute removal and mutation observers. */
+	fixed_uri = NULL;
+	if (uri != NULL) {
+		fixed_uri = vm_string_fix(realm->heap, vm_value_cell(uri));
+		if (fixed_uri == NULL)
+			return ENOMEM;
+	}
+	fixed_local = vm_string_fix(realm->heap, vm_value_cell(local));
+	if (fixed_local == NULL)
+		return ENOMEM;
+
 	/* The attribute goes, if the element has it. */
-	status = dom_element_remove_attribute_uri(element, uri, local);
+	status = dom_element_remove_attribute_uri(element, fixed_uri, fixed_local);
 	if (status != 0)
 		return status;
 
@@ -831,11 +860,10 @@ attr_qualified(
 	struct vm_string **qualified)
 {
 	struct vm_string *prefix;
-	struct vm_string *colon;
 	struct vm_string *joined;
-	struct vm_cell *roots[2];
+	struct wb_units units;
 	const char *fixed;
-	unsigned registered;
+	size_t index;
 	int status;
 
 	/* The prefix the attribute is written with, if any. */
@@ -847,52 +875,37 @@ attr_qualified(
 		return 0;
 	}
 
-	/* The built-in prefixes are atoms. */
-	if (fixed != NULL) {
-		prefix = vm_atom_from_ascii(heap, fixed);
-		if (prefix == NULL)
-			return ENOMEM;
-	}
-
-	/* The prefix, the colon and the local name are joined. */
-	registered = 0U;
-	roots[0] = &prefix->cell;
-	roots[1] = NULL;
-	status = vm_heap_add_root(heap, &roots[0]);
-	if (status != 0)
-		return status;
-	registered++;
-	colon = vm_atom_from_ascii(heap, ":");
-	if (colon == NULL) {
-		status = ENOMEM;
-		goto cleanup;
-	}
-	roots[1] = &colon->cell;
-	status = vm_heap_add_root(heap, &roots[1]);
-	if (status != 0)
-		goto cleanup;
-	registered++;
-	joined = vm_string_concat(heap, prefix, colon);
-	if (joined == NULL) {
-		status = ENOMEM;
-		goto cleanup;
-	}
-	roots[0] = &joined->cell;
-	joined = vm_string_concat(heap, joined, attribute->name);
-	if (joined == NULL) {
-		status = ENOMEM;
-		goto cleanup;
-	}
-	*qualified = joined;
+	/* Joins the prefix, the colon and the local name in UTF-16 storage. */
+	wb_units_init(&units);
 	status = 0;
-
-cleanup:
-	/* No temporary root outlives this call. */
-	while (registered != 0U) {
-		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
+	if (fixed != NULL) {
+		/* Appends each ASCII byte of the built-in prefix. */
+		for (index = 0; fixed[index] != '\0'; index++) {
+			status = wb_units_append_code_point(&units, (unsigned char)fixed[index]);
+			if (status != 0)
+				break;
+		}
+	} else {
+		status = vm_string_append_units(prefix, &units);
 	}
-	return status;
+	if (status == 0)
+		status = wb_units_append_code_point(&units, ':');
+	if (status == 0)
+		status = vm_string_append_units(attribute->name, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* Allocates a fixed string from the assembled qualified name. */
+	joined = vm_string_fixed_units(heap, units.data, units.length);
+	wb_units_release(&units);
+	if (joined == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the caller receives the qualified name. */
+	*qualified = joined;
+	return 0;
 }
 
 /* Finds the element a method was called on. */

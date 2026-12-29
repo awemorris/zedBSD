@@ -1638,7 +1638,7 @@ bind_inline_source_flagged(
 		wb_buffer_release(&text);
 		return status;
 	}
-	url = vm_string_from_utf8(window->realm->heap, wb_buffer_string(&text), text.length);
+	url = vm_string_fixed_utf8(window->realm->heap, wb_buffer_string(&text), text.length);
 	wb_buffer_release(&text);
 	if (url == NULL)
 		return ENOMEM;
@@ -1650,7 +1650,7 @@ bind_inline_source_flagged(
 		status = vm_heap_add_root(window->realm->heap, &root);
 		if (status != 0)
 			return status;
-		base = vm_string_from_utf8(window->realm->heap, base_text, strlen(base_text));
+		base = vm_string_fixed_utf8(window->realm->heap, base_text, strlen(base_text));
 		vm_heap_remove_root(window->realm->heap, &root);
 		if (base == NULL)
 			return ENOMEM;
@@ -2116,7 +2116,7 @@ bind_report_exception_at(
 		goto leave;
 	if (bind_document_url(window->document, 0, &filename) != 0)
 		goto cleanup;
-	url = vm_string_from_utf8(realm->heap, wb_buffer_string(&filename), filename.length);
+	url = vm_string_fixed_utf8(realm->heap, wb_buffer_string(&filename), filename.length);
 	if (url == NULL)
 		goto cleanup;
 	root = &url->cell;
@@ -2169,7 +2169,7 @@ bind_report_message(
 		goto release;
 	if (bind_document_url(window->document, 0, &filename) != 0)
 		goto cleanup;
-	url = vm_string_from_utf8(realm->heap, wb_buffer_string(&filename), filename.length);
+	url = vm_string_fixed_utf8(realm->heap, wb_buffer_string(&filename), filename.length);
 	if (url == NULL)
 		goto cleanup;
 	root = &url->cell;
@@ -2529,7 +2529,7 @@ window_document_base(
 	}
 
 	/* The string. */
-	*base = vm_string_from_utf8(window->realm->heap, wb_buffer_string(&text), text.length);
+	*base = vm_string_fixed_utf8(window->realm->heap, wb_buffer_string(&text), text.length);
 	wb_buffer_release(&text);
 	if (*base == NULL)
 		return ENOMEM;
@@ -2617,8 +2617,8 @@ window_run_source(
 		if (trusted)
 			flags |= VM_SOURCE_CSP_TRUSTED;
 
-		/* The newborn metadata remains rooted while it is attached; its URL is copied into managed storage first. */
-		filename = vm_string_from_utf8(realm->heap, text, strlen(text));
+		/* The newborn metadata remains rooted while it is attached; its URL is copied into fixed storage first. */
+		filename = vm_string_fixed_utf8(realm->heap, text, strlen(text));
 		if (filename == NULL) {
 			status = ENOMEM;
 			goto cleanup;
@@ -4606,7 +4606,7 @@ bind_window_post(
 		status = 0;
 		goto cleanup;
 	}
-	origin = vm_string_from_utf8(realm->heap, window->origin.text, strlen(window->origin.text));
+	origin = vm_string_fixed_utf8(realm->heap, window->origin.text, strlen(window->origin.text));
 	if (origin == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -4631,7 +4631,7 @@ bind_window_post(
 	/* The event names the sender's origin and its global. */
 	event->origin = origin;
 	if (sender != window) {
-		event->origin = vm_string_from_utf8(realm->heap, sender->origin.text, strlen(sender->origin.text));
+		event->origin = vm_string_fixed_utf8(realm->heap, sender->origin.text, strlen(sender->origin.text));
 		if (event->origin == NULL) {
 			status = ENOMEM;
 			goto cleanup;

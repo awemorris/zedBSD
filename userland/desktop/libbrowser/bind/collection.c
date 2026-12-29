@@ -3534,7 +3534,8 @@ controls_named_item(
 {
 	struct collection_state *state;
 	struct vm_string *name;
-	struct vm_cell *state_root;
+	struct vm_cell *roots[2];
+	unsigned registered;
 	int status;
 
 	/* The more specific brand precedes argument count and every user conversion. */
@@ -3560,23 +3561,31 @@ controls_named_item(
 		return VM_THROWN;
 	}
 
-	/* The native callee retains genuine state through user conversion and result publication. */
-	state_root = &state->cell;
-	status = vm_heap_add_root(realm->heap, &state_root);
-	if (status != 0)
-		return status;
+	/* The native callee retains genuine state and converted name through result publication. */
+	roots[0] = &state->cell;
+	roots[1] = NULL;
+	registered = 0U;
+	for (registered = 0U; registered < 2U; registered++) {
+		status = vm_heap_add_root(realm->heap, &roots[registered]);
+		if (status != 0)
+			goto cleanup;
+	}
 
 	/* Conversion-time DOM changes are observed by the subsequent current-member search. */
-	status = vm_to_string(realm, args[0], &name);
+	status = bind_to_string(realm, args[0], &name);
 	if (status != 0)
 		goto cleanup;
+	roots[1] = &name->cell;
 	status = collection_named_value(state, name, result);
 	if (status != 0)
 		goto cleanup;
 
 cleanup:
 	/* Conversion errors, missing members and complete publication release the same native ownership. */
-	vm_heap_remove_root(realm->heap, &state_root);
+	while (registered != 0U) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
 	if (status != 0)
 		return status;
 

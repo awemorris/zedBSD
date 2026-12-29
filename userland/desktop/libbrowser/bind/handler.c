@@ -115,6 +115,7 @@ _Static_assert(HANDLER_TYPE_COUNT <= 256U, "a handler type's index fits a byte")
 /* The handlers' numbers stay below the reflected members'. */
 _Static_assert(BIND_LAZY_HANDLER + ((unsigned)BIND_INTERFACES << 8) <= BIND_LAZY_REFLECT, "the handlers' numbers stay below the reflected members'");
 
+static int handler_target(struct vm_realm *realm, vm_value this_value, vm_value *target, size_t *type_index);
 static int handler_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int handler_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int handler_define(struct bind_window *window, struct vm_object *prototype, int interface, size_t type_index);
@@ -702,7 +703,7 @@ handler_target(
 	struct vm_realm *realm,
 	vm_value this_value,
 	vm_value *target,
-	struct vm_string **type)
+	size_t *type_index)
 {
 	struct bind_window *window;
 	struct dom_node *node;
@@ -716,9 +717,7 @@ handler_target(
 	window = bind_window_of(realm);
 	data = vm_value_as_int32(js_builtin_callee(realm)->data);
 	interface = (int)(data >> 8);
-	*type = vm_atom_from_ascii(realm->heap, handler_types[data & 0xff].name);
-	if (*type == NULL)
-		return ENOMEM;
+	*type_index = (size_t)(data & 0xff);
 
 	/* The object, which must be of the interface. */
 	*target = this_value;
@@ -780,6 +779,7 @@ handler_get(
 	struct bind_listeners *listeners;
 	struct vm_string *type;
 	vm_value target;
+	size_t type_index;
 	size_t index;
 	int found;
 	int status;
@@ -793,9 +793,12 @@ handler_get(
 	/* The target, which must be of the accessor's interface. */
 	*result = VM_VALUE_NULL;
 	window = bind_window_of(realm);
-	status = handler_target(realm, this_value, &target, &type);
+	status = handler_target(realm, this_value, &target, &type_index);
 	if (status != 0 || target == VM_VALUE_UNDEFINED)
 		return status;
+	type = vm_atom_from_ascii(realm->heap, handler_types[type_index].name);
+	if (type == NULL)
+		return ENOMEM;
 
 	/* A content attribute not compiled yet is compiled now. */
 	status = bind_handler_prepare(window, target, type);
@@ -828,6 +831,7 @@ handler_set(
 	struct vm_string *type;
 	vm_value target;
 	vm_value value;
+	size_t type_index;
 	size_t index;
 	int found;
 	int status;
@@ -837,9 +841,12 @@ handler_set(
 
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
-	status = handler_target(realm, this_value, &target, &type);
+	status = handler_target(realm, this_value, &target, &type_index);
 	if (status != 0 || target == VM_VALUE_UNDEFINED)
 		return status;
+	type = vm_atom_from_ascii(realm->heap, handler_types[type_index].name);
+	if (type == NULL)
+		return ENOMEM;
 
 	value = js_argument(args, count, 0);
 	if (!vm_value_is_object(value))

@@ -134,6 +134,7 @@ submit_construct(
 	struct bind_event *event;
 	struct vm_string *type;
 	struct vm_cell *roots[3];
+	struct wb_units type_units;
 	vm_value init;
 	vm_value submitter;
 	unsigned index;
@@ -175,9 +176,17 @@ submit_construct(
 	}
 
 	/* Type conversion may itself invoke user code and throw before dictionary conversion begins. */
-	error = bind_to_atom(realm, args[0], 0, &type);
+	wb_units_init(&type_units);
+	error = bind_value_to_units(realm, args[0], &type_units);
 	if (error != 0) {
+		wb_units_release(&type_units);
 		error = submit_release(realm->heap, roots, 3U, error);
+		return error;
+	}
+	type = vm_atom_from_units(realm->heap, type_units.data, type_units.length);
+	wb_units_release(&type_units);
+	if (type == NULL) {
+		error = submit_release(realm->heap, roots, 3U, ENOMEM);
 		return error;
 	}
 

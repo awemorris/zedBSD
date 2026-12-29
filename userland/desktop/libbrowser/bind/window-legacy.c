@@ -603,8 +603,8 @@ legacy_style_media_match(
 	if (count < 1U)
 		return vm_throw_type_error(realm, "Failed to execute 'matchMedium' on 'StyleMedia': 1 argument required, but only 0 present.");
 
-	/* The query as a string, tested at the window's viewport and color scheme. */
-	status = vm_to_string(realm, args[0], &text);
+	/* The query as a fixed string, tested at the window's viewport and color scheme. */
+	status = bind_to_string(realm, args[0], &text);
 	if (status != 0)
 		return status;
 	window = bind_window_of(realm);

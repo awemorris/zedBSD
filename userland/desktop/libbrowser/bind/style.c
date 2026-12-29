@@ -345,7 +345,7 @@ static int style_whole_part(struct vm_realm *realm, const struct style_list *lis
 static int style_list_append_declaration(struct vm_realm *realm, struct style_list *list, struct vm_string *name, struct vm_string *value, int important);
 static int style_remove_covered(struct vm_realm *realm, struct style_list *list, const struct style_expansion *expansion, int longhands, int keep_own, int *removed);
 static int style_set_shorthand(struct vm_realm *realm, struct style_list *list, const struct style_expansion *expansion, int important, const struct vm_string *value, int *whole, int *changed, uint32_t *place);
-static int style_property_name(struct vm_realm *realm, vm_value value, struct vm_string **name);
+static int style_property_name(struct vm_realm *realm, struct wb_units *units, struct vm_string **name);
 static int style_standard_name(struct wb_units *name);
 static int style_mask_standard(struct vm_realm *realm, struct vm_string **name, struct vm_string **value);
 static int style_webkit_column_break_standard(struct vm_realm *realm, struct vm_string **name, struct vm_string **value, int *mapped);
@@ -729,7 +729,11 @@ style_css_supports(
 	valid = 0;
 	if (count >= 2U) {
 		/* The two-argument form uses the engine's actual declaration grammar. */
-		status = style_property_name(realm, args[0], &name);
+		wb_units_init(&units);
+		status = bind_value_to_units(realm, args[0], &units);
+		if (status == 0)
+			status = style_property_name(realm, &units, &name);
+		wb_units_release(&units);
 		if (status != 0)
 			return status;
 		name_root = &name->cell;
@@ -1405,7 +1409,7 @@ style_value_close(
 		status = wb_units_append(&units, scan.closers + scan.depth, 1);
 	}
 	if (status == 0 && !stray) {
-		*out = vm_string_from_units(realm->heap, units.data + start, units.length - start);
+		*out = vm_string_fixed_units(realm->heap, units.data + start, units.length - start);
 		if (*out == NULL)
 			status = ENOMEM;
 		else if ((*out)->length != 0U && !style_round_trips(*out, 0))
@@ -1595,7 +1599,7 @@ style_parse_one(
 		return status;
 
 	/* The value as it is written. */
-	value = vm_string_from_units(realm->heap, units + value_start, end - value_start);
+	value = vm_string_fixed_units(realm->heap, units + value_start, end - value_start);
 	if (value == NULL) {
 		vm_heap_remove_root(realm->heap, &name_root);
 		return ENOMEM;
@@ -1970,10 +1974,8 @@ style_write(
 			goto cleanup;
 	}
 
-	/* Both strings are made among the old cells, where the element keeps them by their addresses. */
-	vm_heap_pretenure_begin(realm->heap);
-	source = vm_string_from_units(realm->heap, raw.data, raw.length);
-	vm_heap_pretenure_end(realm->heap);
+	/* Both strings are made fixed in the old cells, where the element keeps them by their addresses. */
+	source = vm_string_fixed_units(realm->heap, raw.data, raw.length);
 	if (source == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -1982,11 +1984,8 @@ style_write(
 	/* The exact source survives the following serialized-string allocation. */
 	roots[0] = &source->cell;
 	text = source;
-	if (factors) {
-		vm_heap_pretenure_begin(realm->heap);
-		text = vm_string_from_units(realm->heap, visible.data, visible.length);
-		vm_heap_pretenure_end(realm->heap);
-	}
+	if (factors)
+		text = vm_string_fixed_units(realm->heap, visible.data, visible.length);
 	if (text == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -2137,8 +2136,18 @@ style_serialize(
 			index = last - 1U;
 			continue;
 		}
-		name = (const struct vm_string *)vm_value_as_cell(vm_object_elements(vm_object_of(list->names))[index]);
-		value = (struct vm_string *)vm_value_as_cell(vm_object_elements(vm_object_of(list->values))[index]);
+
+		/* Fixes the declaration strings before any canonical view is built. */
+		name = vm_string_fix(realm->heap, vm_object_elements(vm_object_of(list->names))[index]);
+		if (name == NULL) {
+			status = ENOMEM;
+			break;
+		}
+		value = vm_string_fix(realm->heap, vm_object_elements(vm_object_of(list->values))[index]);
+		if (value == NULL) {
+			status = ENOMEM;
+			break;
+		}
 		priority = vm_to_boolean(vm_object_elements(vm_object_of(list->priorities))[index]);
 
 		/* Longhands of a shorthand are written together. */
@@ -2689,7 +2698,11 @@ style_remove(
 			break;
 		/* The returned old value uses the same canonical view as its getter. */
 		if (!legacy_break) {
-			value = (struct vm_string *)vm_value_as_cell(vm_object_elements(vm_object_of(list.values))[index]);
+			value = vm_string_fix(realm->heap, vm_object_elements(vm_object_of(list.values))[index]);
+			if (value == NULL) {
+				status = ENOMEM;
+				goto cleanup;
+			}
 			status = style_canonical_factor(realm, name, value, &value);
 			if (status != 0)
 				goto cleanup;
@@ -3133,7 +3146,7 @@ style_canonical_quirks(
 	if (status == 0)
 		status = css_quirks_value_serialize(property.data, property.length, source.data, source.length, &canonical, &handled);
 	if (status == 0 && handled) {
-		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
 			status = ENOMEM;
 	}
@@ -3460,7 +3473,7 @@ style_canonical_factor(
 	if (status != 0)
 		goto cleanup;
 	if (handled) {
-		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL) {
 			status = ENOMEM;
 			goto cleanup;
@@ -3573,7 +3586,7 @@ style_canonical_misc(
 	handled = 0;
 	status = css_value_canonical(name, value, &canonical, &handled);
 	if (status == 0 && handled) {
-		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
 			status = ENOMEM;
 	}
@@ -3703,7 +3716,7 @@ style_canonical_color_url(
 	if (status == 0)
 		status = css_color_url_serialize(source.data, source.length, &canonical, &handled);
 	if (status == 0 && handled) {
-		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
 			status = ENOMEM;
 	}
@@ -3752,7 +3765,7 @@ style_canonical_case(
 	if (status == 0)
 		status = css_case_serialize(property.data, property.length, source.data, source.length, &canonical, &handled);
 	if (status == 0 && handled) {
-		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
 			status = ENOMEM;
 	}
@@ -3897,7 +3910,7 @@ style_canonical_grid_empty_lines(
 		index++;
 	}
 	if (changed) {
-		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
 			status = ENOMEM;
 	}
@@ -3950,7 +3963,7 @@ style_canonical_grid_placement(
 
 	/* The canonical value as a string. */
 	if (handled) {
-		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL) {
 			wb_units_release(&canonical);
 			return ENOMEM;
@@ -4010,7 +4023,7 @@ style_canonical_decoration_line(
 		wb_units_release(&canonical);
 		return status;
 	}
-	*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+	*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 	wb_units_release(&canonical);
 	if (*out == NULL)
 		return ENOMEM;
@@ -4042,7 +4055,7 @@ style_canonical_flex(
 		wb_units_init(&parts[index]);
 	status = css_flex_shorthand_parts(name, value, &canonical, parts, &found);
 	if (status == 0 && found) {
-		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
 			status = ENOMEM;
 	}
@@ -4093,7 +4106,7 @@ style_canonical_overflow(
 		while (index < source.length && style_is_space(source.data[index]))
 			index++;
 		if (source.length - index == split && memcmp(source.data, source.data + index, split * sizeof(uint16_t)) == 0) {
-			*out = vm_string_from_units(realm->heap, source.data, split);
+			*out = vm_string_fixed_units(realm->heap, source.data, split);
 			if (*out == NULL)
 				status = ENOMEM;
 		}
@@ -4198,7 +4211,7 @@ style_canonical_space(
 
 	/* A new string only when the spacing changed. */
 	if (canonical.length != source.length || memcmp(canonical.data, source.data, source.length * sizeof(uint16_t)) != 0) {
-		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
 			status = ENOMEM;
 	}
@@ -4475,7 +4488,7 @@ style_canonical_comments(
 		end = source.length;
 		style_trim_comments(source.data, &start, &end);
 		if (start != 0 || end != source.length) {
-			*out = vm_string_from_units(realm->heap, source.data + start, end - start);
+			*out = vm_string_fixed_units(realm->heap, source.data + start, end - start);
 			if (*out == NULL)
 				status = ENOMEM;
 		}
@@ -4520,7 +4533,7 @@ style_canonical_comments(
 	/* The space the comment left at an end goes. */
 	while (canonical.length != 0U && style_is_space(canonical.data[canonical.length - 1U]))
 		canonical.length--;
-	*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+	*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 	if (*out == NULL)
 		status = ENOMEM;
 
@@ -4564,7 +4577,7 @@ style_canonical_anchor(
 	wb_units_init(&canonical);
 	status = css_anchor_canonical(realm->heap, name, value, &canonical, &handled);
 	if (status == 0 && handled) {
-		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
 			status = ENOMEM;
 	}
@@ -4592,7 +4605,7 @@ style_canonical_contain(
 	wb_units_init(&canonical);
 	status = css_contain_canonical(name, value, &canonical, &handled);
 	if (status == 0 && handled) {
-		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
 			status = ENOMEM;
 	}
@@ -4620,7 +4633,7 @@ style_canonical_filter(
 	wb_units_init(&canonical);
 	status = css_filter_canonical(name, value, &canonical, &handled);
 	if (status == 0 && handled) {
-		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
 			status = ENOMEM;
 	}
@@ -4647,7 +4660,7 @@ style_canonical_shadow(
 	wb_units_init(&canonical);
 	status = css_shadow_canonical(name, value, &canonical, &handled);
 	if (status == 0 && handled) {
-		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
 			status = ENOMEM;
 	}
@@ -4674,7 +4687,7 @@ style_canonical_shape(
 	wb_units_init(&canonical);
 	status = css_shape_canonical(name, value, &canonical, &handled);
 	if (status == 0 && handled) {
-		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
 			status = ENOMEM;
 	}
@@ -4708,7 +4721,7 @@ style_canonical_offset(
 	wb_units_init(&canonical);
 	status = css_offset_canonical(name, value, &canonical, &handled);
 	if (status == 0 && handled) {
-		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
 			status = ENOMEM;
 	}
@@ -4734,7 +4747,7 @@ style_canonical_size(
 	wb_units_init(&canonical);
 	status = css_whole_size(value, &canonical, &handled);
 	if (status == 0 && handled) {
-		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
 			status = ENOMEM;
 	}
@@ -7653,7 +7666,6 @@ style_expansion_get(
 {
 	const struct style_expansion *expansion;
 	struct vm_string *values[STYLE_SPLIT_MAX];
-	struct vm_string *text;
 	struct wb_units joined;
 	size_t start;
 	int important;
@@ -7681,13 +7693,9 @@ style_expansion_get(
 	if (status == 0 && ok)
 		status = style_canonical_numbers(&joined, start, style_integer_name(NULL, expansion->name), style_zero_length_name(NULL, expansion->name));
 	if (status == 0 && ok) {
-		text = vm_string_from_units(realm->heap, joined.data + start, joined.length - start);
-		if (text == NULL) {
-			status = ENOMEM;
-		} else {
-			*result = vm_value_cell(text);
+		status = vm_string_new_units(realm->heap, joined.data + start, joined.length - start, result);
+		if (status == 0)
 			*present = 1;
-		}
 	}
 	wb_units_release(&joined);
 	return status;
@@ -7775,7 +7783,7 @@ style_whole_part(
 		css_whole_release(&whole);
 	}
 	if (status == 0 && found) {
-		text = vm_string_from_units(realm->heap, out.data, out.length);
+		text = vm_string_fixed_units(realm->heap, out.data, out.length);
 		if (text == NULL)
 			status = ENOMEM;
 	}
@@ -7824,7 +7832,7 @@ style_canonical_whole(
 	css_whole_release(&whole);
 	made = NULL;
 	if (status == 0 && found) {
-		made = vm_string_from_units(realm->heap, text.data, text.length);
+		made = vm_string_fixed_units(realm->heap, text.data, text.length);
 		if (made == NULL)
 			status = ENOMEM;
 	}
@@ -7968,7 +7976,7 @@ style_canonical_list_style(
 			status = wb_units_append(&canonical, source.data + starts[order[at]], ends[order[at]] - starts[order[at]]);
 	}
 	if (status == 0 && canonical.length != 0U) {
-		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		*out = vm_string_fixed_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
 			status = ENOMEM;
 	}
@@ -8056,7 +8064,9 @@ style_whole_merge(
 	/* Its value with the longhand's in place (made again only when that is another one). */
 	*merged = 0;
 	*changed = 0;
-	shorthand = (const struct vm_string *)vm_value_as_cell(vm_object_elements(vm_object_of(list->names))[index]);
+	shorthand = vm_string_fix(realm->heap, vm_object_elements(vm_object_of(list->names))[index]);
+	if (shorthand == NULL)
+		return ENOMEM;
 	css_whole_init(&whole);
 	wb_units_init(&text);
 	status = css_whole_split(shorthand, (const struct vm_string *)vm_value_as_cell(vm_object_elements(vm_object_of(list->values))[index]), 0, &whole, &found);
@@ -8070,7 +8080,7 @@ style_whole_merge(
 	/* Leaves a value that says it already, or that cannot. */
 	made = NULL;
 	if (status == 0 && found && *changed) {
-		made = vm_string_from_units(realm->heap, text.data, text.length);
+		made = vm_string_fixed_units(realm->heap, text.data, text.length);
 		if (made == NULL)
 			status = ENOMEM;
 	}
@@ -8106,6 +8116,7 @@ style_whole_gather(
 	struct style_list *list)
 {
 	const struct vm_string *name;
+	const struct vm_string *value;
 	uint32_t index;
 	uint32_t place;
 	int merged;
@@ -8115,16 +8126,21 @@ style_whole_gather(
 	/* Each declaration after the first, against the shorthands before it. */
 	index = 1;
 	while (index < vm_object_of(list->names)->length) {
-		name = (const struct vm_string *)vm_value_as_cell(vm_object_elements(vm_object_of(list->names))[index]);
+		name = vm_string_fix(realm->heap, vm_object_elements(vm_object_of(list->names))[index]);
+		if (name == NULL)
+			return ENOMEM;
 		place = index;
 		if (style_whole_longhand(name))
 			place = style_whole_find(list, name, index);
 		merged = 0;
 		status = 0;
 		if (place != index && (vm_to_boolean(vm_object_elements(vm_object_of(list->priorities))[place]) != 0) ==
-		    (vm_to_boolean(vm_object_elements(vm_object_of(list->priorities))[index]) != 0))
-			status = style_whole_merge(realm, list, place, name,
-			    (const struct vm_string *)vm_value_as_cell(vm_object_elements(vm_object_of(list->values))[index]), &merged, &changed);
+		    (vm_to_boolean(vm_object_elements(vm_object_of(list->priorities))[index]) != 0)) {
+			value = vm_string_fix(realm->heap, vm_object_elements(vm_object_of(list->values))[index]);
+			if (value == NULL)
+				return ENOMEM;
+			status = style_whole_merge(realm, list, place, name, value, &merged, &changed);
+		}
 		if (status == 0 && merged)
 			status = style_list_remove_at(realm, list, index);
 		if (status != 0)
@@ -8252,7 +8268,7 @@ style_whole_break(
 			break;
 		}
 		roots[2] = &longhand->cell;
-		value = vm_string_from_units(realm->heap, taken->data, taken->length);
+		value = vm_string_fixed_units(realm->heap, taken->data, taken->length);
 		if (value == NULL) {
 			status = ENOMEM;
 			break;
@@ -8579,49 +8595,33 @@ style_serialize_at(
 	return 0;
 }
 
-/* Reads a property name argument: lower case, but a custom property's as it is. */
+/* Reads a property name from its UTF-16 units: lower case, but a custom property's as it is. */
 static int
 style_property_name(
 	struct vm_realm *realm,
-	vm_value value,
+	struct wb_units *units,
 	struct vm_string **name)
 {
-	struct vm_string *text;
-	struct wb_units units;
 	size_t index;
 	int custom;
 	int status;
 
-	/* The argument's characters. */
-	status = bind_to_string(realm, value, &text);
-	if (status != 0)
-		return status;
-	wb_units_init(&units);
-	status = vm_string_append_units(text, &units);
-	if (status != 0) {
-		wb_units_release(&units);
-		return status;
-	}
-
 	/* A custom property's name stays as it is; any other goes to lower case. */
 	custom = 0;
-	if (units.length >= 2U && units.data[0] == '-' && units.data[1] == '-')
+	if (units->length >= 2U && units->data[0] == '-' && units->data[1] == '-')
 		custom = 1;
-	for (index = 0; !custom && index < units.length; index++) {
-		if (units.data[index] >= 'A' && units.data[index] <= 'Z')
-			units.data[index] = (uint16_t)(units.data[index] + 0x20U);
+	for (index = 0; !custom && index < units->length; index++) {
+		if (units->data[index] >= 'A' && units->data[index] <= 'Z')
+			units->data[index] = (uint16_t)(units->data[index] + 0x20U);
 	}
 	status = 0;
 	if (!custom)
-		status = style_standard_name(&units);
-	if (status != 0) {
-		wb_units_release(&units);
+		status = style_standard_name(units);
+	if (status != 0)
 		return status;
-	}
 
 	/* The name's atom. */
-	*name = vm_atom_from_units(realm->heap, units.data, units.length);
-	wb_units_release(&units);
+	*name = vm_atom_from_units(realm->heap, units->data, units->length);
 	if (*name == NULL)
 		return ENOMEM;
 
@@ -8690,7 +8690,7 @@ style_mask_standard(
 		status = css_mask_legacy_words(source.data, source.length, &words);
 	made = NULL;
 	if (status == 0) {
-		made = vm_string_from_units(realm->heap, words.data, words.length);
+		made = vm_string_fixed_units(realm->heap, words.data, words.length);
 		if (made == NULL)
 			status = ENOMEM;
 	}
@@ -8960,7 +8960,6 @@ style_css_text_get(
 {
 	struct dom_element *element;
 	struct style_list list;
-	struct vm_string *text;
 	struct wb_units units;
 	int computed;
 	int status;
@@ -9001,13 +9000,12 @@ style_css_text_get(
 	}
 
 	/* As a string. */
-	text = vm_string_from_units(realm->heap, units.data, units.length);
+	status = vm_string_new_units(realm->heap, units.data, units.length, result);
 	wb_units_release(&units);
-	if (text == NULL)
-		return ENOMEM;
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the text. */
-	*result = vm_value_cell(text);
 	return 0;
 }
 
@@ -9068,8 +9066,12 @@ style_css_text_set(
 	if (status != 0)
 		return status;
 	for (index = 0; index < vm_object_of(given.names)->length; index++) {
-		name = (struct vm_string *)vm_value_as_cell(vm_object_elements(vm_object_of(given.names))[index]);
-		value = (struct vm_string *)vm_value_as_cell(vm_object_elements(vm_object_of(given.values))[index]);
+		name = vm_string_fix(realm->heap, vm_object_elements(vm_object_of(given.names))[index]);
+		if (name == NULL)
+			return ENOMEM;
+		value = vm_string_fix(realm->heap, vm_object_elements(vm_object_of(given.values))[index]);
+		if (value == NULL)
+			return ENOMEM;
 		important = vm_to_boolean(vm_object_elements(vm_object_of(given.priorities))[index]);
 		status = style_valid(realm, name, value, style_element_quirks(element), &valid);
 		if (status != 0)
@@ -9203,6 +9205,7 @@ style_get_property_value(
 	struct style_list list;
 	struct vm_string *name;
 	struct vm_string *value;
+	struct wb_units units;
 	vm_value held_name;
 	uint32_t index;
 	int present;
@@ -9213,7 +9216,11 @@ style_get_property_value(
 	/* A computed declaration's value is the element's resolved one. */
 	computed = bind_computed_element(this_value, &element);
 	if (computed) {
-		status = style_property_name(realm, js_argument(args, count, 0), &name);
+		wb_units_init(&units);
+		status = bind_value_to_units(realm, js_argument(args, count, 0), &units);
+		if (status == 0)
+			status = style_property_name(realm, &units, &name);
+		wb_units_release(&units);
 		if (status != 0)
 			return status;
 		vm_pin_local(realm->heap, &held_name);
@@ -9230,7 +9237,11 @@ style_get_property_value(
 	status = style_element(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = style_property_name(realm, js_argument(args, count, 0), &name);
+	wb_units_init(&units);
+	status = bind_value_to_units(realm, js_argument(args, count, 0), &units);
+	if (status == 0)
+		status = style_property_name(realm, &units, &name);
+	wb_units_release(&units);
 	if (status != 0)
 		return status;
 	status = style_mask_standard(realm, &name, NULL);
@@ -9272,7 +9283,9 @@ style_get_property_value(
 	}
 
 	/* A canonical number view does not round the declaration used by later layout or CSSOM writes. */
-	value = (struct vm_string *)vm_value_as_cell(vm_object_elements(vm_object_of(list.values))[index]);
+	value = vm_string_fix(realm->heap, vm_object_elements(vm_object_of(list.values))[index]);
+	if (value == NULL)
+		return ENOMEM;
 	status = style_canonical_factor(realm, name, value, &value);
 	if (status != 0)
 		return status;
@@ -9294,6 +9307,7 @@ style_get_property_priority(
 	struct dom_element *element;
 	struct style_list list;
 	struct vm_string *name;
+	struct wb_units units;
 	vm_value held_name;
 	uint32_t index;
 	int present;
@@ -9312,7 +9326,11 @@ style_get_property_priority(
 	status = style_element(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = style_property_name(realm, js_argument(args, count, 0), &name);
+	wb_units_init(&units);
+	status = bind_value_to_units(realm, js_argument(args, count, 0), &units);
+	if (status == 0)
+		status = style_property_name(realm, &units, &name);
+	wb_units_release(&units);
 	if (status != 0)
 		return status;
 	status = style_mask_standard(realm, &name, NULL);
@@ -9374,6 +9392,7 @@ style_set_property(
 	struct vm_string *value;
 	struct vm_string *priority;
 	struct vm_cell *roots[3];
+	struct wb_units units;
 	vm_value old_value;
 	unsigned registered;
 	int important;
@@ -9399,7 +9418,11 @@ style_set_property(
 	}
 
 	/* Converts each argument while retaining earlier converted strings. */
-	status = style_property_name(realm, js_argument(args, count, 0), &name);
+	wb_units_init(&units);
+	status = bind_value_to_units(realm, js_argument(args, count, 0), &units);
+	if (status == 0)
+		status = style_property_name(realm, &units, &name);
+	wb_units_release(&units);
 	if (status != 0)
 		goto cleanup;
 	roots[0] = &name->cell;
@@ -9460,13 +9483,18 @@ style_remove_property(
 {
 	struct dom_element *element;
 	struct vm_string *name;
+	struct wb_units units;
 	int status;
 
 	/* The element and the name. */
 	status = style_element(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = style_property_name(realm, js_argument(args, count, 0), &name);
+	wb_units_init(&units);
+	status = bind_value_to_units(realm, js_argument(args, count, 0), &units);
+	if (status == 0)
+		status = style_property_name(realm, &units, &name);
+	wb_units_release(&units);
 	if (status != 0)
 		return status;
 
@@ -9721,7 +9749,9 @@ style_member_get(
 
 	/* The property; a computed declaration's value is the element's resolved one. */
 	callee = js_builtin_callee(realm);
-	name = (struct vm_string *)vm_value_as_cell(callee->data);
+	name = vm_string_fix(realm->heap, callee->data);
+	if (name == NULL)
+		return ENOMEM;
 	computed = bind_computed_element(this_value, &element);
 	if (computed) {
 		status = bind_computed_value(realm, element, name, result);
@@ -9773,7 +9803,9 @@ style_member_get(
 	}
 
 	/* A canonical number view does not round the declaration used by later layout or CSSOM writes. */
-	value = (struct vm_string *)vm_value_as_cell(vm_object_elements(vm_object_of(list.values))[index]);
+	value = vm_string_fix(realm->heap, vm_object_elements(vm_object_of(list.values))[index]);
+	if (value == NULL)
+		return ENOMEM;
 	status = style_canonical_factor(realm, name, value, &value);
 	if (status != 0)
 		return status;
@@ -9806,7 +9838,9 @@ style_member_set(
 	if (status != 0)
 		return status;
 	callee = js_builtin_callee(realm);
-	name = (struct vm_string *)vm_value_as_cell(callee->data);
+	name = vm_string_fix(realm->heap, callee->data);
+	if (name == NULL)
+		return ENOMEM;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &old_value);

@@ -1954,8 +1954,8 @@ reflection_scalar(
 		return error;
 	}
 
-	/* The new string owns its characters before the temporary bytes are released. */
-	*scalar = vm_string_from_utf8(realm->heap, wb_buffer_string(&bytes), bytes.length);
+	/* The new fixed string owns its characters before the temporary bytes are released. */
+	*scalar = vm_string_fixed_utf8(realm->heap, wb_buffer_string(&bytes), bytes.length);
 	wb_buffer_release(&bytes);
 	if (*scalar == NULL)
 		return ENOMEM;
