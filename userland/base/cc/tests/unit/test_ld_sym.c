@@ -1312,10 +1312,13 @@ test_undefined_consumed_ok(void)
 static void
 test_hidden_undefined_error(void)
 {
+	unsigned char image[TEXT_MAX];
 	struct fixture fixture;
 	struct zc_obj *object;
 	struct lk_symbol *symbol;
 	char text[TEXT_MAX];
+	char path[64];
+	size_t size;
 	uint32_t index;
 	int status;
 
@@ -1375,6 +1378,30 @@ test_hidden_undefined_error(void)
 	status = lk_symbols_check_undefined(&fixture.ctx);
 	CHECK_I64(status, 0);
 	stop(&fixture);
+	free_object(object);
+
+	/* A shared object's definition does not satisfy a hidden undefined reference. */
+	size = make_shared_image(image, 1);
+	temp_path(0, image, size, path);
+	object = new_object();
+	index = add_reference(object, "puts", ZC_STB_GLOBAL);
+	set_visibility(object, index, ZC_STV_HIDDEN);
+	start(&fixture, LK_OUTPUT_SHARED);
+	status = load_memory(&fixture, object, "a.o");
+	CHECK_I64(status, 0);
+	status = load_file(&fixture, path);
+	CHECK_I64(status, 0);
+	lk_symbols_settle_needed(&fixture.ctx);
+	symbol = lk_symbol_lookup(&fixture.ctx, "puts");
+	CHECK_U64(symbol->state, LK_SYM_UNDEFINED);
+	CHECK_U64(lk_symbol_is_dynamic(&fixture.ctx, symbol), 0);
+	symbol->live_references = 1;
+	status = lk_symbols_check_undefined(&fixture.ctx);
+	CHECK_I64(status, -1);
+	diag_text(&fixture, text, sizeof(text));
+	CHECK(contains(text, "hidden symbol `puts' is not defined"));
+	stop(&fixture);
+	remove(path);
 	free_object(object);
 }
 
