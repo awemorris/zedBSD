@@ -428,8 +428,8 @@ bind_surface_script_construct(
 /*
  * Calls a function of the group that implements an interface of the table (by
  * the interface's name), in the running realm's window, with arguments that are
- * no cells (numbers).  For a member written in C that gives an object of a
- * script group.
+ * no cells (numbers) or that the caller has pinned.  For a member written in C
+ * that gives an object of a script group.
  */
 int
 bind_surface_group_call(
