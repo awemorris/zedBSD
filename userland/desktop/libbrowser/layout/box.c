@@ -5393,11 +5393,15 @@ box_transition_pseudo(
 	if (*error != 0)
 		return NULL;
 
-	/* The UA's isolation is for a name with both snapshots, and its images blend as plus-lighter while their animation runs. */
+	/*
+	 * The UA's isolation is for a name with both snapshots, and its images blend as plus-lighter while the UA's
+	 * own animation of them runs (an author's animation-name takes the blending away with it).
+	 */
 	if (name != NULL && !(name->has_old && name->has_new) && pseudo == CSS_PSEUDO_ELEMENT_VT_PAIR)
 		style->isolation = 0;
 	if (name != NULL && name->has_old && name->has_new && style->animation_name != NULL && style->mix_blend_mode == 0 &&
-	    (pseudo == CSS_PSEUDO_ELEMENT_VT_OLD || pseudo == CSS_PSEUDO_ELEMENT_VT_NEW))
+	    ((pseudo == CSS_PSEUDO_ELEMENT_VT_OLD && vm_string_equal_ascii(style->animation_name, "-ua-view-transition-fade-out")) ||
+	     (pseudo == CSS_PSEUDO_ELEMENT_VT_NEW && vm_string_equal_ascii(style->animation_name, "-ua-view-transition-fade-in"))))
 		style->mix_blend_mode = 1;
 
 	/* A script's animation of the pseudo-element has the last word. */
