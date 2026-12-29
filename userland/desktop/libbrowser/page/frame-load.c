@@ -949,8 +949,7 @@ page_frames_stop(
 		starts = frame_load_due(element, &source, &target, &same);
 		if (!starts)
 			continue;
-		element->child_attribute = source;
-		dom_node_barrier(&element->node, source);
+		dom_embedder_source_take(element, source);
 		element->child_source = source;
 		element->child_load_seen = 1;
 		element->child_navigation = NULL;
@@ -1054,8 +1053,7 @@ page_frame_script(
 	}
 
 	/* Records the javascript: src as consumed by attribute tracking without changing child_source or child_epoch. */
-	element->child_attribute = source;
-	dom_node_barrier(&element->node, source);
+	dom_embedder_source_take(element, source);
 
 	/* Bounds queued javascript: tasks per iframe so a loop cannot grow the queue unboundedly. */
 	queued = 0;
@@ -1531,9 +1529,8 @@ frame_iframe_inserted(
 
 	/* The scan then sees this source as loaded, as after a load of the blank document. */
 	element->child_loaded_epoch = element->child_epoch;
-	element->child_attribute = source;
+	dom_embedder_source_take(element, source);
 	element->child_source = source;
-	dom_node_barrier(&element->node, source);
 	element->child_load_seen = 1;
 	if (child != NULL) {
 		bind_window_set_load_ended(child);
@@ -1951,8 +1948,7 @@ frame_load_due(
 	    dom_attribute_ascii(element, "srcdoc") == NULL) {
 		script = 0;
 		if (frame_source_script(element, attribute, NULL, &script) == 0 && script) {
-			element->child_attribute = attribute;
-			dom_node_barrier(&element->node, attribute);
+			dom_embedder_source_take(element, attribute);
 			*same = 1;
 		}
 	}
@@ -1990,16 +1986,14 @@ frame_load_begin(
 
 	/* A frame a script navigated before its first load starts at that location: its initial about:blank never loads. */
 	if (!element->child_load_seen && element->child_navigation != NULL) {
-		element->child_attribute = source;
-		dom_node_barrier(&element->node, source);
+		dom_embedder_source_take(element, source);
 		error = frame_load_start(page, element, element->child_navigation, frame_load_scripted(element, &unknown));
 		return error;
 	}
 
 	/* A changed attribute replaces where a script in the child navigated it. */
 	if (!element->child_load_seen || !same) {
-		element->child_attribute = source;
-		dom_node_barrier(&element->node, source);
+		dom_embedder_source_take(element, source);
 		element->child_navigation = NULL;
 		free(element->child_post);
 		element->child_post = NULL;
@@ -2289,11 +2283,13 @@ frame_load_fragment(
 	load->fragment_replace = 0;
 	if (!attribute)
 		load->fragment_replace = bind_session_asked_replace(element);
-	if (attribute)
-		element->child_attribute = target;
-	else
+	if (attribute) {
+		dom_embedder_source_take(element, target);
+	} else {
 		element->child_source = target;
-	dom_node_barrier(&element->node, target);
+		dom_node_barrier(&element->node, target);
+	}
+
 	*taken = 1;
 
 done:
@@ -2343,11 +2339,13 @@ frame_load_fragment_ask(
 	}
 
 	/* The source is taken in so that the next scan loads nothing. */
-	if (attribute)
-		element->child_attribute = target;
-	else
+	if (attribute) {
+		dom_embedder_source_take(element, target);
+	} else {
 		element->child_source = target;
-	dom_node_barrier(&element->node, target);
+		dom_node_barrier(&element->node, target);
+	}
+
 	*taken = 1;
 }
 

@@ -1594,9 +1594,8 @@ document_load_drop(
 
 	/* A source not yet taken is taken now, with what was going to be navigated to. */
 	if (!same) {
-		element->child_attribute = source;
+		dom_embedder_source_take(element, source);
 		element->child_source = source;
-		dom_node_barrier(&element->node, source);
 		element->child_navigation = NULL;
 		free(element->child_post);
 		element->child_post = NULL;
