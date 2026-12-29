@@ -195,7 +195,7 @@ opcode_name(
 	uint32_t opcode)
 {
 	static const char *const names[] = {
-		"?", "mov", "li", "add", "sub", "mul", "addt", "ld", "st", "call", "jnz", "br", "cbr", "ret", "out"
+		"?", "mov", "li", "add", "sub", "mul", "addt", "ld", "st", "call", "jnz", "br", "cbr", "ret", "out", "lea"
 	};
 
 	/* An opcode past the table is not one of the machine's. */
@@ -1662,6 +1662,150 @@ test_ra_random_equivalence(void)
 	CHECK(unspilled_functions > 10);
 }
 
+/* Checks three-register memory spill rewriting with two allocatable registers. */
+static void
+test_ra_three_use_address(void)
+{
+	static const cg_reg two_allocatable[] = { 1, 2, CG_REG_NONE };
+	static const cg_reg two_scratch[] = { 5, 6, CG_REG_NONE };
+	static const struct cg_reg_class two_classes[1] = {
+		{ "gpr", 8, two_allocatable, two_scratch, 0 }
+	};
+	struct cg_target_ops addr_ops;
+	struct zc_arena arena;
+	struct cg_func func;
+	struct cg_block *block;
+	struct cg_inst *inst;
+	struct zc_diag diag;
+	cg_reg base;
+	cg_reg idx;
+	cg_reg val;
+	cg_reg check;
+	int64_t args[2];
+	unsigned count_before;
+	unsigned count_after;
+	unsigned count_frame;
+	int status;
+
+	addr_ops = cg_fake_ops;
+	addr_ops.classes = two_classes;
+	addr_ops.address_code = cg_fake_address_code;
+	args[0] = 0;
+	args[1] = 0;
+	zc_diag_init(&diag, "three_use", stderr);
+
+	/* 1. All three spilled across a call: base, index, and stored value. */
+	make_function(&arena, &func);
+	block = cg_block_new(&func);
+	base = cg_vreg_new(&func, 0);
+	idx = cg_vreg_new(&func, 0);
+	val = cg_vreg_new(&func, 0);
+	check = cg_vreg_new(&func, 0);
+	append_li(block, base, 8000);
+	append_li(block, idx, 10);
+	append_li(block, val, 12345);
+	append_call(block);
+	inst = cg_append(block, FAKE_ST, 2, NULL);
+	inst->op[0] = cg_opd_mem(base, idx, 4, 8, 8);
+	inst->op[1] = cg_opd_reg(val, 8);
+	inst = cg_append(block, FAKE_LD, 2, NULL);
+	inst->op[0] = cg_opd_reg(check, 8);
+	inst->op[1] = cg_opd_mem(base, idx, 4, 8, 8);
+	append_out(block, check);
+	append_return(block);
+	CHECK_I64(cg_verify(&func, &addr_ops, 0, &diag), 0);
+	CHECK_I64(cg_fake_run(&func, args, 2, outputs_before, &count_before, RUN_OUTPUT_LIMIT), 0);
+	status = allocate_with(&func, &addr_ops, 0);
+	CHECK_I64(status, 0);
+	CHECK(spill_slot_count(&func) >= 3);
+	CHECK_I64(cg_verify(&func, &addr_ops, 0, &diag), 0);
+	CHECK_I64(cg_fake_run(&func, args, 2, outputs_after, &count_after, RUN_OUTPUT_LIMIT), 0);
+	CHECK_U64(count_before, count_after);
+	CHECK_I64(outputs_after[0], 12345);
+	addr_ops.finish_frame(&func);
+	CHECK_I64(cg_verify(&func, &addr_ops, 1, &diag), 0);
+	CHECK_I64(cg_fake_run(&func, args, 2, outputs_after, &count_frame, RUN_OUTPUT_LIMIT), 0);
+	CHECK_U64(count_before, count_frame);
+	CHECK_I64(outputs_after[0], 12345);
+	drop_function(&arena, &func);
+
+	/* 2. Two spilled, one in a physical register: base and index spilled, value in r1. */
+	make_function(&arena, &func);
+	block = cg_block_new(&func);
+	base = cg_vreg_new(&func, 0);
+	idx = cg_vreg_new(&func, 0);
+	check = cg_vreg_new(&func, 0);
+	append_li(block, base, 9000);
+	append_li(block, idx, 5);
+	append_call(block);
+	append_li(block, 1, 777);
+	inst = cg_append(block, FAKE_ST, 2, NULL);
+	inst->op[0] = cg_opd_mem(base, idx, 8, 16, 8);
+	inst->op[1] = cg_opd_reg(1, 8);
+	inst = cg_append(block, FAKE_LD, 2, NULL);
+	inst->op[0] = cg_opd_reg(check, 8);
+	inst->op[1] = cg_opd_mem(base, idx, 8, 16, 8);
+	append_out(block, check);
+	append_return(block);
+	CHECK_I64(cg_verify(&func, &addr_ops, 0, &diag), 0);
+	CHECK_I64(cg_fake_run(&func, args, 2, outputs_before, &count_before, RUN_OUTPUT_LIMIT), 0);
+	CHECK_I64(allocate_with(&func, &addr_ops, 0), 0);
+	CHECK_I64(cg_fake_run(&func, args, 2, outputs_after, &count_after, RUN_OUTPUT_LIMIT), 0);
+	CHECK_U64(count_before, count_after);
+	CHECK_I64(outputs_after[0], 777);
+	drop_function(&arena, &func);
+
+	/* 3. Index equals base, both spilled alongside spilled value. */
+	make_function(&arena, &func);
+	block = cg_block_new(&func);
+	base = cg_vreg_new(&func, 0);
+	val = cg_vreg_new(&func, 0);
+	check = cg_vreg_new(&func, 0);
+	append_li(block, base, 1000);
+	append_li(block, val, 4242);
+	append_call(block);
+	inst = cg_append(block, FAKE_ST, 2, NULL);
+	inst->op[0] = cg_opd_mem(base, base, 4, 8, 8);
+	inst->op[1] = cg_opd_reg(val, 8);
+	inst = cg_append(block, FAKE_LD, 2, NULL);
+	inst->op[0] = cg_opd_reg(check, 8);
+	inst->op[1] = cg_opd_mem(base, base, 4, 8, 8);
+	append_out(block, check);
+	append_return(block);
+	CHECK_I64(cg_verify(&func, &addr_ops, 0, &diag), 0);
+	CHECK_I64(cg_fake_run(&func, args, 2, outputs_before, &count_before, RUN_OUTPUT_LIMIT), 0);
+	CHECK_I64(allocate_with(&func, &addr_ops, 0), 0);
+	CHECK_I64(cg_fake_run(&func, args, 2, outputs_after, &count_after, RUN_OUTPUT_LIMIT), 0);
+	CHECK_U64(count_before, count_after);
+	CHECK_I64(outputs_after[0], 4242);
+	drop_function(&arena, &func);
+
+	/* 4. Value equals index, both spilled alongside spilled base. */
+	make_function(&arena, &func);
+	block = cg_block_new(&func);
+	base = cg_vreg_new(&func, 0);
+	idx = cg_vreg_new(&func, 0);
+	check = cg_vreg_new(&func, 0);
+	append_li(block, base, 12000);
+	append_li(block, idx, 16);
+	append_call(block);
+	inst = cg_append(block, FAKE_ST, 2, NULL);
+	inst->op[0] = cg_opd_mem(base, idx, 4, 8, 8);
+	inst->op[1] = cg_opd_reg(idx, 8);
+	inst = cg_append(block, FAKE_LD, 2, NULL);
+	inst->op[0] = cg_opd_reg(check, 8);
+	inst->op[1] = cg_opd_mem(base, idx, 4, 8, 8);
+	append_out(block, check);
+	append_return(block);
+	CHECK_I64(cg_verify(&func, &addr_ops, 0, &diag), 0);
+	CHECK_I64(cg_fake_run(&func, args, 2, outputs_before, &count_before, RUN_OUTPUT_LIMIT), 0);
+	CHECK_I64(allocate_with(&func, &addr_ops, 0), 0);
+	CHECK_I64(cg_fake_run(&func, args, 2, outputs_after, &count_after, RUN_OUTPUT_LIMIT), 0);
+	CHECK_U64(count_before, count_after);
+	CHECK_I64(outputs_after[0], 16);
+	drop_function(&arena, &func);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1686,6 +1830,7 @@ main(void)
 	test_ra_loop_weight();
 	test_ra_deterministic();
 	test_ra_random_equivalence();
+	test_ra_three_use_address();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_cg_ra");

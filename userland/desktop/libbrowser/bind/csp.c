@@ -57,6 +57,7 @@ enum csp_directive {
 	CSP_CHILD,
 	CSP_BASE,
 	CSP_FORM,
+	CSP_TRUSTED_TYPES,
 	CSP_COUNT
 };
 
@@ -142,16 +143,17 @@ struct csp_event_values {
 /* The names of the directives a policy keeps, in the order of enum csp_directive. */
 static const char *const csp_names[CSP_COUNT] = {
 	"default-src", "script-src", "script-src-elem", "script-src-attr", "style-src", "style-src-elem", "style-src-attr",
-	"img-src", "font-src", "media-src", "connect-src", "object-src", "frame-src", "child-src", "base-uri", "form-action"
+	"img-src", "font-src", "media-src", "connect-src", "object-src", "frame-src", "child-src", "base-uri", "form-action",
+	"trusted-types"
 };
 
 /*
- * The directives that are known and need nothing here: a report's, the Trusted Types', the upgrades', the ones for
+ * The directives that are known and need nothing here: a report's, require-trusted-types-for, the upgrades', the ones for
  * workers, manifests and the like that this engine has no use for, and frame-ancestors and sandbox, which the
  * navigation reads from the headers itself.
  */
 static const char *const csp_ignored[] = {
-	"report-uri", "report-to", "require-trusted-types-for", "trusted-types", "upgrade-insecure-requests",
+	"report-uri", "report-to", "require-trusted-types-for", "upgrade-insecure-requests",
 	"block-all-mixed-content", "worker-src", "manifest-src", "prefetch-src", "navigate-to", "fenced-frame-src",
 	"plugin-types", "require-sri-for", "webrtc", "frame-ancestors", "sandbox", NULL
 };
@@ -176,7 +178,8 @@ static const struct csp_kind csp_kinds[] = {
 	{ "frame-src", { CSP_FRAME, CSP_CHILD, CSP_DEFAULT, -1 } },
 	{ "base-uri", { CSP_BASE, -1, -1, -1 } },
 	{ "form-action", { CSP_FORM, -1, -1, -1 } },
-	{ "script-src-elem", { CSP_SCRIPT_ELEM, CSP_SCRIPT, CSP_DEFAULT, -1 } }
+	{ "script-src-elem", { CSP_SCRIPT_ELEM, CSP_SCRIPT, CSP_DEFAULT, -1 } },
+	{ "trusted-types", { CSP_TRUSTED_TYPES, -1, -1, -1 } }
 };
 
 static int csp_lower(int c);
@@ -220,6 +223,8 @@ static int csp_nonce_matches(struct csp_check *check, const char *list, size_t l
 static int csp_hash_matches(struct csp_check *check, const char *list, size_t length, int *matches);
 static int csp_policy_decide(struct csp_check *check, const struct bind_csp_policy *policy, const struct csp_entry *entry, int *allowed);
 static int csp_pick(const struct bind_csp_policy *policy, const struct csp_kind *kind, int *position);
+static void csp_policy_name_decide(const struct bind_csp_request *request, const char *list, size_t length, int *allowed);
+static int csp_name_listed(const struct bind_csp_request *request, const char *token, size_t length);
 static int csp_message(struct csp_check *check, const struct bind_csp_policy *policy, const struct csp_kind *kind, int position, struct wb_buffer *message);
 static int csp_blocked_uri(struct csp_check *check, struct wb_buffer *out);
 static int csp_report_uri(struct csp_check *check, struct wb_buffer *out);
@@ -3261,6 +3266,12 @@ csp_policy_decide(
 	    check->request->kind == BIND_CSP_JAVASCRIPT_URL)
 		script = 1;
 
+	/* A Trusted Types policy: its name must be listed. */
+	if (check->request->kind == BIND_CSP_TRUSTED_POLICY) {
+		csp_policy_name_decide(check->request, list, length, allowed);
+		return 0;
+	}
+
 	/* A string made into code needs 'unsafe-eval'. */
 	if (check->request->kind == BIND_CSP_EVAL) {
 		if ((flags & CSP_UNSAFE_EVAL) != 0U)
@@ -3368,6 +3379,88 @@ csp_policy_decide(
 }
 
 /*
+ * Judges the making of a Trusted Types policy by a trusted-types directive's
+ * list: '*' or the policy's name lets it in, 'none' alone lets nothing in, and
+ * a name made before needs 'allow-duplicates'.
+ */
+static void
+csp_policy_name_decide(
+	const struct bind_csp_request *request,
+	const char *list,
+	size_t length,
+	int *allowed)
+{
+	const char *cursor;
+	const char *token;
+	size_t token_length;
+	size_t tokens;
+	int listed;
+	int duplicates;
+	int none;
+	int equal;
+	int more;
+
+	/* What the list says about the name. */
+	cursor = list;
+	tokens = 0;
+	listed = 0;
+	duplicates = 0;
+	none = 0;
+	for (;;) {
+		more = csp_next_token(&cursor, list + length, &token, &token_length);
+		if (!more)
+			break;
+		tokens++;
+		equal = csp_equal(token, token_length, "'none'");
+		if (equal) {
+			none = 1;
+			continue;
+		}
+		equal = csp_equal(token, token_length, "'allow-duplicates'");
+		if (equal) {
+			duplicates = 1;
+			continue;
+		}
+		equal = csp_equal(token, token_length, "*");
+		if (equal) {
+			listed = 1;
+			continue;
+		}
+		equal = csp_name_listed(request, token, token_length);
+		if (equal)
+			listed = 1;
+	}
+
+	/* 'none' counts only when it is alone. */
+	*allowed = listed;
+	if (none && tokens == 1U)
+		*allowed = 0;
+	if (request->duplicate && !duplicates)
+		*allowed = 0;
+}
+
+/* Whether a name a directive lists is the policy's (the letters' case counts). */
+static int
+csp_name_listed(
+	const struct bind_csp_request *request,
+	const char *token,
+	size_t length)
+{
+	size_t index;
+
+	/* The same characters, one for one. */
+	if (length != request->text_length)
+		return 0;
+	for (index = 0; index < length; index++) {
+		if (request->text[index] != (unsigned char)token[index])
+			return 0;
+	}
+
+	/* Succeeded: the name is listed. */
+	return 1;
+}
+
+/*
  * Finds the directive of a policy that answers a kind of action: the first of the kind's chain the policy has.
  *
  * position is its place in the chain.  Returns 0 when the policy has none (it allows the action).
@@ -3434,8 +3527,18 @@ csp_message(
 			ending = " The request has been blocked.";
 	}
 
-	/* A string made into code. */
+	/* A Trusted Types policy, by its name. */
 	error = 0;
+	if (action == BIND_CSP_TRUSTED_POLICY) {
+		error = wb_buffer_append_string(message, "Refused to create a TrustedTypePolicy named '");
+		if (error == 0 && check->request->text != NULL)
+			error = wb_units_to_utf8(check->request->text, check->request->text_length, message);
+		if (error == 0)
+			error = wb_buffer_printf(message, "' because it violates the following Content Security Policy directive: \"%s\".%s", entry->text, ending);
+		return error;
+	}
+
+	/* A string made into code. */
 	if (action == BIND_CSP_EVAL) {
 		error = wb_buffer_printf(message, "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: \"%s\".", entry->text);
 		if (error != 0)
@@ -3564,6 +3667,12 @@ csp_blocked_uri(
 	/* A string made into code. */
 	if (check->request->kind == BIND_CSP_EVAL) {
 		error = wb_buffer_append_string(out, "eval");
+		return error;
+	}
+
+	/* A Trusted Types policy. */
+	if (check->request->kind == BIND_CSP_TRUSTED_POLICY) {
+		error = wb_buffer_append_string(out, "trusted-types-policy");
 		return error;
 	}
 
@@ -3739,6 +3848,7 @@ csp_event_queue(
 	const struct vm_script_source *source;
 	size_t sample_length;
 	size_t position;
+	int sampled;
 	vm_value target;
 	vm_value fields;
 	vm_value arguments;
@@ -3806,11 +3916,14 @@ csp_event_queue(
 	if (error == 0)
 		error = csp_event_string(window, &event, wb_buffer_string(&text), text.length);
 
-	/* The start of the source, when the directive asks for a sample. */
+	/* The start of the source, when the directive asks for a sample; a policy's name is told always. */
 	if (error == 0) {
 		wb_buffer_clear(&text);
 		sample_length = 0;
-		if ((entry->flags & CSP_REPORT_SAMPLE) != 0U && check->request->text != NULL) {
+		sampled = 0;
+		if ((entry->flags & CSP_REPORT_SAMPLE) != 0U || check->request->kind == BIND_CSP_TRUSTED_POLICY)
+			sampled = 1;
+		if (sampled && check->request->text != NULL) {
 			sample_length = check->request->text_length;
 			if (sample_length > CSP_SAMPLE_LENGTH)
 				sample_length = CSP_SAMPLE_LENGTH;
