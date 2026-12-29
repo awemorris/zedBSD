@@ -248,6 +248,57 @@ wb_os_file_read_regular(
 }
 
 /*
+ * Tells what a path names: a symbolic link is followed only to a regular
+ * file, so a walk never leaves its folder through a linked one.
+ */
+int
+wb_os_file_kind(
+	const char *path,
+	int *kind)
+{
+	struct stat status;
+	int result;
+	int linked;
+
+	/* Refuses a call that names no file or has nowhere to answer. */
+	if (path == NULL || kind == NULL)
+		return EINVAL;
+	if (path[0] == '\0')
+		return EINVAL;
+
+	/* The entry itself. */
+	result = lstat(path, &status);
+	if (result != 0)
+		return os_file_error_from_errno(errno);
+
+	/* What a link reaches counts only when it is a regular file. */
+	linked = 0;
+	if ((status.st_mode & S_IFMT) == S_IFLNK) {
+		linked = 1;
+		result = stat(path, &status);
+		if (result != 0 &&
+		    (errno == ENOENT ||
+		     errno == ELOOP ||
+		     errno == ENOTDIR)) {
+			*kind = WB_OS_FILE_OTHER;
+			return 0;
+		}
+		if (result != 0)
+			return os_file_error_from_errno(errno);
+	}
+
+	/* A file, a folder of its own, or something else. */
+	*kind = WB_OS_FILE_OTHER;
+	if ((status.st_mode & S_IFMT) == S_IFREG)
+		*kind = WB_OS_FILE_REGULAR;
+	if ((status.st_mode & S_IFMT) == S_IFDIR && !linked)
+		*kind = WB_OS_FILE_DIRECTORY;
+
+	/* Succeeded: the kind is told. */
+	return 0;
+}
+
+/*
  * Maps a whole regular file for reading.
  */
 int

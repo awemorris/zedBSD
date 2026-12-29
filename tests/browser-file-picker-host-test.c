@@ -969,7 +969,7 @@ folder_cases(
 	chosen[0] = path;
 	pick(view, 460, chosen, 1);
 	check_number("T13 a folder is asked for", last_operation, (long)BROWSER_FILE_FOLDER);
-	check(last_multiple != 0 && last_extensions[0] == '\0', "T13 for every file", last_extensions, "");
+	check(last_multiple != 0 && strcmp(last_extensions, "(null)") == 0, "T13 for every file", last_extensions, "(null)");
 	wait_value(view, "T13 input and change", "L.join()", "click:w1,input:w1:true:false,change:w1:true:false");
 	expect_value(view, "T13 the names and paths", names, trip);
 	expect_value(view, "T13 the type from the name", "w1.files[2].type+':'+w1.files[2].size", "image/png:3");

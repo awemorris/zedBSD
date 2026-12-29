@@ -78,6 +78,18 @@ int wb_os_file_read(const char *path, struct wb_buffer *buffer);
  */
 int wb_os_file_read_regular(const char *path, size_t limit, struct wb_buffer *buffer, int64_t *modified_ms);
 
+/* What a path names: a regular file (through a symbolic link too), a directory itself, or anything else (a link to a directory, a device, a pipe). */
+#define WB_OS_FILE_OTHER	0
+#define WB_OS_FILE_REGULAR	1
+#define WB_OS_FILE_DIRECTORY	2
+
+/*
+ * Tells which it is (a link that reaches nothing is something else).  The path
+ * need not be UTF-8 on POSIX.  Returns 0, EINVAL, ENOENT, EACCES,
+ * ENAMETOOLONG or EIO.  Windows: ENOTSUP.
+ */
+int wb_os_file_kind(const char *path, int *kind);
+
 /*
  * Maps the whole contents of a file for reading, without copying them.
  *

@@ -10,7 +10,9 @@
  * the program one request (page_file_open), the paths the program answers
  * with are read on a parse thread (page_file_answer), and the input gets the
  * files and hears of them in a later turn of the page (page_files_process).
- * A page has one request out at a time.
+ * A page has one request out at a time.  A webkitdirectory input asks for a
+ * folder, which is walked on the parse thread; its files are read with their
+ * paths from the folder.
  */
 
 #include "page/page.h"
@@ -32,26 +34,40 @@
 #define FILE_COUNT_MAX		1000U
 #define FILE_TOTAL_BYTES	(256U * 1024U * 1024U)
 
+/* The most folders deep below a chosen one that are walked. */
+#define FILE_FOLDER_DEPTH	64U
+
 /* The warnings of files that are not put into the input; neither names a file. */
 #define FILE_NOT_READ		"The chosen files could not be read."
 #define FILE_TOO_LARGE		"The chosen files are too large for a page."
 
-/* One path of an answer and, once read, its bytes and when it was changed. */
+/* One path of an answer and, once read, its bytes and when it was changed; relative is its path from a folder chosen (NULL: none). */
 struct page_file_read {
 	char *path;
+	char *relative;
 	struct wb_buffer bytes;
 	int64_t modified_ms;
+};
+
+/* An entry of a folder still to be looked at: its path, its path from the folder chosen, and how deep it is below that. */
+struct page_file_step {
+	char *path;
+	char *relative;
+	unsigned depth;
 };
 
 /*
  * The reading of an answer's paths, done off the page's thread.  queued is
  * set when a parse thread has the job; a job that could not be queued was
- * done on the page's thread.  error is why the reading stopped (0: none).
+ * done on the page's thread.  A folder's job starts with the folder's path
+ * alone and replaces it with the files it finds.  error is why the reading
+ * stopped (0: none).
  */
 struct page_file_job {
 	struct wb_job job;
 	struct page_file_read *files;
 	size_t count;
+	int folder;
 	int queued;
 	int error;
 };
@@ -98,6 +114,15 @@ static void file_job_work(struct wb_job *job);
 static void file_job_free(struct wb_job *job);
 static void file_job_ended(void *context);
 static void file_job_release(struct page_file_job *reading);
+static int file_job_walk(struct page_file_job *reading);
+static int file_walk_list(struct page_file_job *reading, const struct page_file_step *folder, struct wb_vector *steps);
+static int file_walk_keep(struct page_file_step *step, struct wb_vector *found);
+static void file_steps_release(struct wb_vector *steps);
+static void file_reads_free(struct page_file_read *files, size_t count);
+static int file_name_add(void *context, const char *name);
+static int file_name_order(const void *left, const void *right);
+static char *file_copy(const char *text, size_t length);
+static char *file_join(const char *folder, const char *name);
 static int file_choose(struct page *page, struct dom_element *element, const struct page_file_job *reading, int *changed);
 static int file_announce(struct page *page, struct dom_element *element, int changed, int failure);
 static int file_hold(struct page *page, struct dom_element **slot, struct dom_element *element);
@@ -132,6 +157,7 @@ page_file_open(
 	struct browser_file_request request;
 	struct bind_window *window;
 	struct vm_string *multiple;
+	struct vm_string *folder;
 	struct wb_buffer extensions;
 	int input;
 	int type;
@@ -168,15 +194,20 @@ page_file_open(
 		return 0;
 	}
 
+	/* A webkitdirectory input takes a whole folder, whatever its accept says. */
+	folder = dom_attribute_ascii(element, "webkitdirectory");
+
 	/* The extensions the input's accept names, as a hint. */
 	wb_buffer_init(&extensions);
-	error = file_extensions(element, &extensions);
+	error = 0;
+	if (folder == NULL)
+		error = file_extensions(element, &extensions);
 	if (error != 0) {
 		wb_buffer_release(&extensions);
 		return error;
 	}
 
-	/* The request the program hears. */
+	/* The request the program hears, kept in the form it was asked even if the attributes change meanwhile. */
 	memset(&request, 0, sizeof(request));
 	request.operation = BROWSER_FILE_OPEN;
 	multiple = dom_attribute_ascii(element, "multiple");
@@ -184,6 +215,12 @@ page_file_open(
 		request.multiple = 1;
 	if (extensions.length != 0)
 		request.extensions = wb_buffer_string(&extensions);
+	page->files.folder = 0;
+	if (folder != NULL) {
+		page->files.folder = 1;
+		request.operation = BROWSER_FILE_FOLDER;
+		request.multiple = 1;
+	}
 
 	/* The input is kept until its answer; the program may answer from inside the call. */
 	error = file_hold(page, &page->files.element, element);
@@ -227,10 +264,10 @@ page_file_answer(
 	    page->files.answered)
 		return ENOENT;
 
-	/* An input that takes one file takes the first. */
+	/* A folder is one path; an input that takes one file takes the first. */
 	if (count > 1) {
 		multiple = dom_attribute_ascii(page->files.element, "multiple");
-		if (multiple == NULL)
+		if (multiple == NULL || page->files.folder)
 			count = 1;
 	}
 
@@ -430,6 +467,7 @@ file_job_start(
 		return ENOMEM;
 	}
 	reading->count = count;
+	reading->folder = page->files.folder;
 
 	/* Its own copy of each path, which the program may let go. */
 	for (index = 0; index < count; index++) {
@@ -471,6 +509,15 @@ file_job_work(
 	int dropped;
 
 	reading = (struct page_file_job *)job;
+
+	/* A folder is walked first, for the files in it. */
+	if (reading->folder) {
+		reading->error = file_job_walk(reading);
+		if (reading->error != 0)
+			return;
+	}
+
+	/* The files, one after another. */
 	remaining = FILE_TOTAL_BYTES;
 	for (index = 0; index < reading->count; index++) {
 		/* A page that was left wants no more. */
@@ -495,14 +542,9 @@ file_job_free(
 	struct wb_job *job)
 {
 	struct page_file_job *reading;
-	size_t index;
 
 	reading = (struct page_file_job *)job;
-	for (index = 0; index < reading->count; index++) {
-		free(reading->files[index].path);
-		wb_buffer_release(&reading->files[index].bytes);
-	}
-	free(reading->files);
+	file_reads_free(reading->files, reading->count);
 	free(reading);
 }
 
@@ -525,6 +567,294 @@ file_job_release(
 		file_job_free(&reading->job);
 }
 
+/*
+ * Replaces a folder's job's path with the files in it, in the order of their
+ * names, a folder's files where the folder is.  A link to a folder, a pipe
+ * and a device are left out.  Returns 0, EFBIG (too many files or folders too
+ * deep), ECANCELED (the job was dropped) or why something could not be read.
+ */
+static int
+file_job_walk(
+	struct page_file_job *reading)
+{
+	struct wb_vector steps;
+	struct wb_vector found;
+	struct page_file_step step;
+	const char *root;
+	const char *name;
+	size_t length;
+	size_t at;
+	int kind;
+	int error;
+
+	/* The chosen path without the slashes it ends with (the root keeps its one). */
+	root = reading->files[0].path;
+	length = strlen(root);
+	while (length > 1 && root[length - 1] == '/')
+		length--;
+
+	/* The walk starts with the folder, named after its last slash (the root has no name). */
+	wb_vector_init(&steps, sizeof(struct page_file_step));
+	wb_vector_init(&found, sizeof(struct page_file_read));
+	at = length;
+	while (at > 0 && root[at - 1] != '/')
+		at--;
+	name = root + at;
+	memset(&step, 0, sizeof(step));
+	step.path = file_copy(root, length);
+	step.relative = file_copy(name, length - at);
+	if (step.path == NULL || step.relative == NULL) {
+		free(step.path);
+		free(step.relative);
+		return ENOMEM;
+	}
+	error = file_walk_list(reading, &step, &steps);
+	free(step.path);
+	free(step.relative);
+
+	/* The entries left, the next one last. */
+	while (error == 0 && steps.count != 0) {
+		step = *(struct page_file_step *)wb_vector_at(&steps, steps.count - 1);
+		wb_vector_pop(&steps);
+
+		/* What the entry is; a folder's entries are next, and only a file is kept. */
+		error = wb_os_file_kind(step.path, &kind);
+		if (error == 0 && kind == WB_OS_FILE_DIRECTORY) {
+			if (step.depth > FILE_FOLDER_DEPTH)
+				error = EFBIG;
+			else
+				error = file_walk_list(reading, &step, &steps);
+		}
+		if (error == 0 && kind == WB_OS_FILE_REGULAR)
+			error = file_walk_keep(&step, &found);
+		free(step.path);
+		free(step.relative);
+	}
+
+	/* What is left when the walk stops early. */
+	file_steps_release(&steps);
+	if (error != 0) {
+		file_reads_free(found.items, found.count);
+		return error;
+	}
+
+	/* The files found take the folder's place. */
+	file_reads_free(reading->files, reading->count);
+	reading->files = found.items;
+	reading->count = found.count;
+
+	/* Succeeded: the folder's files are to be read. */
+	return 0;
+}
+
+/*
+ * Adds a folder's entries to the steps of a walk, the first name last so that
+ * it is taken first.
+ */
+static int
+file_walk_list(
+	struct page_file_job *reading,
+	const struct page_file_step *folder,
+	struct wb_vector *steps)
+{
+	struct wb_vector names;
+	struct page_file_step step;
+	char *name;
+	size_t index;
+	int dropped;
+	int error;
+
+	/* A page that was left wants no more. */
+	dropped = wb_job_dropped(&reading->job);
+	if (dropped)
+		return ECANCELED;
+
+	/* The folder's names, in the order of their bytes. */
+	wb_vector_init(&names, sizeof(char *));
+	error = wb_os_list(folder->path, file_name_add, &names);
+	if (error == 0 && names.count > 1)
+		qsort(names.items, names.count, sizeof(char *), file_name_order);
+
+	/* A step for each, from the last. */
+	for (index = names.count; error == 0 && index > 0; index--) {
+		name = *(char **)wb_vector_at(&names, index - 1);
+		step.path = file_join(folder->path, name);
+		step.relative = file_join(folder->relative, name);
+		step.depth = folder->depth + 1U;
+		if (step.path == NULL || step.relative == NULL)
+			error = ENOMEM;
+		if (error == 0)
+			error = wb_vector_push(steps, &step);
+		if (error != 0) {
+			free(step.path);
+			free(step.relative);
+		}
+	}
+
+	/* The names are copied into the steps. */
+	for (index = 0; index < names.count; index++)
+		free(*(char **)wb_vector_at(&names, index));
+	wb_vector_release(&names);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the folder's entries are next. */
+	return 0;
+}
+
+/* Keeps a file of a walk, taking its paths; too many end the walk. */
+static int
+file_walk_keep(
+	struct page_file_step *step,
+	struct wb_vector *found)
+{
+	struct page_file_read file;
+	int error;
+
+	/* No more than an answer may hold. */
+	if (found->count >= FILE_COUNT_MAX)
+		return EFBIG;
+
+	/* The file, with its bytes still to be read. */
+	memset(&file, 0, sizeof(file));
+	file.path = step->path;
+	file.relative = step->relative;
+	wb_buffer_init(&file.bytes);
+	error = wb_vector_push(found, &file);
+	if (error != 0)
+		return error;
+
+	/* The paths are the file's now. */
+	step->path = NULL;
+	step->relative = NULL;
+
+	/* Succeeded: the file is to be read. */
+	return 0;
+}
+
+/* Frees the steps a walk did not take. */
+static void
+file_steps_release(
+	struct wb_vector *steps)
+{
+	struct page_file_step *step;
+	size_t index;
+
+	for (index = 0; index < steps->count; index++) {
+		step = wb_vector_at(steps, index);
+		free(step->path);
+		free(step->relative);
+	}
+	wb_vector_release(steps);
+}
+
+/* Frees an array of files with their paths and bytes. */
+static void
+file_reads_free(
+	struct page_file_read *files,
+	size_t count)
+{
+	size_t index;
+
+	for (index = 0; index < count; index++) {
+		free(files[index].path);
+		free(files[index].relative);
+		wb_buffer_release(&files[index].bytes);
+	}
+	free(files);
+}
+
+/* Keeps a copy of a name of a folder. */
+static int
+file_name_add(
+	void *context,
+	const char *name)
+{
+	struct wb_vector *names;
+	char *copy;
+	int error;
+
+	/* The copy. */
+	names = context;
+	copy = file_copy(name, strlen(name));
+	if (copy == NULL)
+		return ENOMEM;
+	error = wb_vector_push(names, &copy);
+	if (error != 0) {
+		free(copy);
+		return error;
+	}
+
+	/* Succeeded: the next name. */
+	return 0;
+}
+
+/* Orders two names by their bytes. */
+static int
+file_name_order(
+	const void *left,
+	const void *right)
+{
+	int order;
+
+	order = strcmp(*(const char *const *)left, *(const char *const *)right);
+
+	/* Succeeded: the order. */
+	return order;
+}
+
+/* Copies length bytes into a string of their own (NULL with no memory). */
+static char *
+file_copy(
+	const char *text,
+	size_t length)
+{
+	char *copy;
+
+	copy = malloc(length + 1U);
+	if (copy == NULL)
+		return NULL;
+	memcpy(copy, text, length);
+	copy[length] = '\0';
+
+	/* Succeeded: the copy. */
+	return copy;
+}
+
+/*
+ * Joins a folder's path and a name with a slash, with none after an empty path
+ * or one that ends in a slash (NULL with no memory).
+ */
+static char *
+file_join(
+	const char *folder,
+	const char *name)
+{
+	char *joined;
+	size_t folder_length;
+	size_t name_length;
+	size_t slash;
+
+	/* Whether a slash goes between them. */
+	folder_length = strlen(folder);
+	name_length = strlen(name);
+	slash = 0;
+	if (folder_length != 0 && folder[folder_length - 1] != '/')
+		slash = 1;
+
+	/* The joined path. */
+	joined = malloc(folder_length + slash + name_length + 1U);
+	if (joined == NULL)
+		return NULL;
+	memcpy(joined, folder, folder_length);
+	if (slash != 0)
+		joined[folder_length] = '/';
+	memcpy(joined + folder_length + slash, name, name_length + 1U);
+
+	/* Succeeded: the path. */
+	return joined;
+}
+
 /* Puts the files a job read into the input, by the name after each path's last slash. */
 static int
 file_choose(
@@ -540,10 +870,13 @@ file_choose(
 	size_t index;
 	int error;
 
-	/* What is told of each file. */
-	files = calloc(reading->count, sizeof(*files));
-	if (files == NULL)
-		return ENOMEM;
+	/* What is told of each file (an empty folder has none). */
+	files = NULL;
+	if (reading->count != 0) {
+		files = calloc(reading->count, sizeof(*files));
+		if (files == NULL)
+			return ENOMEM;
+	}
 	for (index = 0; index < reading->count; index++) {
 		name = reading->files[index].path;
 		slash = strrchr(name, '/');
@@ -554,6 +887,7 @@ file_choose(
 		files[index].modified_ms = reading->files[index].modified_ms;
 		files[index].data = reading->files[index].bytes.data;
 		files[index].length = reading->files[index].bytes.length;
+		files[index].relative = reading->files[index].relative;
 	}
 
 	/* The Files are made in the window of the input's document. */
