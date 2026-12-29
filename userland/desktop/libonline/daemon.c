@@ -11,6 +11,7 @@
  */
 
 #include "userland/desktop/libonline/daemon.h"
+#include "userland/desktop/libonline/leave.h"
 #include "userland/desktop/libonline/queue-internal.h"
 #include "userland/desktop/libonline/words.h"
 
@@ -45,6 +46,9 @@
 #define DAEMON_MISSING_GRACE_MS		60000LL
 #define DAEMON_IDLE_EXIT_MS		60000LL
 #define DAEMON_BROKEN_RETRY_MS		300000LL
+#define DAEMON_HOLD_WAIT_MS		10000LL
+#define DAEMON_EBUSY_FIRST_MS		5000LL
+#define DAEMON_EBUSY_NEXT_MS		60000LL
 #define DAEMON_LOCAL_DEBOUNCE_MS	2000LL
 #define DAEMON_AGAIN_DELAY_MS		5000LL
 #define DAEMON_NET_RECOVER_BASE_MS	5000LL
@@ -69,6 +73,10 @@
 #define DAEMON_JOB_STORE		5U
 #define DAEMON_JOB_WORKER_EXITED	6U
 #define DAEMON_JOB_WORKER_BEGUN		7U
+#define DAEMON_JOB_LEAVE_CHECK		8U
+
+/* Internal worker command opcodes synthesized by the main loop. */
+#define DAEMON_CMD_INTERNAL_RELEASE	0xFFFF0001U
 
 /*
  * Queued IPC command handed to a worker thread when urgent returned ENOTSUP.
@@ -159,6 +167,26 @@ struct ol_worker {
 	int64_t wait_backoff_ms;
 	int64_t good_since_mono;
 	int eio_retried;
+	int held;
+	uint64_t hold_client_id;
+	int hold_use;
+	int hold_used_kind_hold;
+	int hold_ended;
+	int hold_pending;
+	uint64_t hold_pending_client_id;
+	uint32_t hold_pending_req;
+	int hold_pending_use;
+	int64_t hold_deadline_mono;
+	int hold_cancel_sent;
+	int hold_releasing;
+	int keeping;
+	int has_forget;
+	uint64_t forget_client_id;
+	int64_t forget_grace_mono;
+	int64_t leave_retry_mono;
+	int leave_ebusy_seen;
+	int leave_keep_store;
+	int purge_failed_restore;
 	struct daemon_worker_cmd *cmd_head;
 	struct daemon_worker_cmd *cmd_tail;
 };
@@ -271,6 +299,21 @@ static void daemon_worker_reset_streams(struct ol_db *db);
 static void daemon_worker_refresh_counts(struct ol_worker *w);
 static void daemon_worker_map_outcome(struct ol_worker *w, const struct ol_outcome *outcome, int64_t now_ms);
 static void daemon_worker_handle_commands(struct ol_worker *w);
+static void daemon_worker_refresh_cancel(struct ol_worker *w);
+static uint32_t daemon_count_core_damaged(struct ol_worker *w);
+static int daemon_collect_unsent(struct ol_worker *w, uint64_t *through_out, struct ol_unsent *u_out, uint32_t *damaged_out, uint64_t *copy_out, uint64_t *lost_out);
+static int daemon_worker_exec_unsent(struct ol_worker *w, struct mj_value **answer);
+static int daemon_worker_exec_keep(struct ol_worker *w, struct mj_value **answer);
+static int daemon_worker_exec_forget(struct ol_worker *w, uint64_t client_id, struct mj_value *json);
+static int daemon_worker_exec_unforget(struct ol_worker *w);
+static int daemon_worker_exec_release(struct ol_worker *w);
+static void daemon_worker_process_pending_hold(struct ol_worker *w);
+static void daemon_check_hold_timeouts_and_disconnects(struct ol_daemon *d, int64_t now_ms);
+static int daemon_leave_end_cb(void *context);
+static int daemon_leave_forget_cb(void *context);
+static void daemon_leave_close_store_cb(void *context);
+static int daemon_leave_reopen_store_cb(void *context);
+static void daemon_evaluate_leaves(struct ol_daemon *d);
 static int daemon_worker_open_handles(struct ol_worker *w);
 static void daemon_worker_close_handles(struct ol_worker *w);
 static void *daemon_worker_thread(void *arg);
@@ -442,6 +485,9 @@ ol_daemon_main(
 	}
 
 	if (d.stopping == 0) {
+		(void)ol_leave_startup_cleanup(d.kind_dir);
+		if (ol_leave_has_held_entries(d.kind_dir) != 0)
+			(void)daemon_ensure_held(&d);
 		(void)ol_accounts_open(daemon_accounts_cb, &d, &d.accounts);
 		daemon_scan_existing_dirs(&d);
 		daemon_reload_extra(&d);
@@ -469,7 +515,21 @@ ol_daemon_main(
 		}
 
 		daemon_drain_jobs(&d);
+		daemon_check_hold_timeouts_and_disconnects(&d, now_ms);
 		daemon_drain_deferred(&d);
+
+		/* Evaluates pending removal marks whose grace or retry timer expired. */
+		for (i = 0U; i < d.worker_count; i++) {
+			wk = d.workers[i];
+			if (wk->has_forget == 0 || wk->purge_failed_restore != 0)
+				continue;
+			if ((wk->leave_retry_mono > 0 && now_ms >= wk->leave_retry_mono) ||
+			    (wk->forget_grace_mono > 0 &&
+			     now_ms - wk->forget_grace_mono >= daemon_scale_ms(DAEMON_MISSING_GRACE_MS, 50LL))) {
+				daemon_evaluate_leaves(&d);
+				break;
+			}
+		}
 
 		/* Runs the periodic 60-second extra reload, sleep jump check and missing/idle checks. */
 		next_hb_ms = d.last_heartbeat_mono + daemon_scale_ms(DAEMON_HEARTBEAT_MS, 50LL);
@@ -550,6 +610,17 @@ ol_daemon_main(
 			}
 			if (wk->pending_adopt_retry != 0 && wk->broken_retry_mono < wake_ms)
 				wake_ms = wk->broken_retry_mono;
+			if (wk->hold_pending != 0 && wk->hold_cancel_sent == 0 && wk->hold_deadline_mono < wake_ms)
+				wake_ms = wk->hold_deadline_mono;
+			if (wk->has_forget != 0 && wk->purge_failed_restore == 0) {
+				if (wk->leave_retry_mono > 0 && wk->leave_retry_mono < wake_ms)
+					wake_ms = wk->leave_retry_mono;
+				if (wk->forget_grace_mono > 0) {
+					m_due = wk->forget_grace_mono + daemon_scale_ms(DAEMON_MISSING_GRACE_MS, 50LL);
+					if (m_due < wake_ms)
+						wake_ms = m_due;
+				}
+			}
 		}
 		if (kind->tick != NULL && d.next_tick_ms > 0 && d.next_tick_ms < wake_ms)
 			wake_ms = d.next_tick_ms;
@@ -630,6 +701,7 @@ ol_daemon_main(
 						     now_ms,
 						     d.cached_status_json,
 						     d.cached_status_len);
+			daemon_check_hold_timeouts_and_disconnects(&d, now_ms);
 			while (ol_control_server_take(d.control, &req) != 0)
 				daemon_handle_control_request(&d, &req, 1);
 		}
@@ -1216,7 +1288,7 @@ daemon_remove_held_if_empty(
 {
 	char held_path[PATH_MAX];
 
-	if (d->worker_count > 0U)
+	if (d->worker_count > 0U || ol_leave_has_held_entries(d->kind_dir) != 0)
 		return;
 	if (snprintf(held_path, sizeof(held_path), "%s/held", d->kind_dir) >= (int)sizeof(held_path))
 		return;
@@ -1450,7 +1522,7 @@ daemon_apply_pause_state(
 		(void)pthread_mutex_lock(&d->state_lock);
 		old_paused = w->paused;
 		w->paused = new_paused;
-		if (w->missing == 0 && w->broken == 0) {
+		if (w->missing == 0 && w->broken == 0 && w->held == 0 && w->keeping == 0 && w->has_forget == 0) {
 			if (new_paused != 0)
 				(void)snprintf(w->phase, sizeof(w->phase), "paused");
 			else if (old_paused != 0)
@@ -1786,6 +1858,8 @@ daemon_find_adoptable(
 		w = d->workers[i];
 		if (w->is_extra != is_extra)
 			continue;
+		if (w->has_forget != 0 || w->held != 0 || w->hold_pending != 0 || w->purge_failed_restore != 0)
+			continue;
 		if (w->missing == 0 && w->missing_since_mono == 0 && w->pending_adopt_retry == 0)
 			continue;
 		if (strcmp(w->account.id, acct->id) == 0)
@@ -1796,6 +1870,8 @@ daemon_find_adoptable(
 
 		w = d->workers[i];
 		if (w->is_extra != is_extra)
+			continue;
+		if (w->has_forget != 0 || w->held != 0 || w->hold_pending != 0 || w->purge_failed_restore != 0)
 			continue;
 		if (w->missing == 0 && w->missing_since_mono == 0 && w->pending_adopt_retry == 0)
 			continue;
@@ -2096,7 +2172,15 @@ daemon_scan_existing_dirs(
 		(void)snprintf(w->dir, sizeof(w->dir), "%s", sub);
 		w->total = -1;
 		w->paused = daemon_is_account_paused(d, acct.id);
-		(void)snprintf(w->phase, sizeof(w->phase), "%s", w->paused ? "paused" : "waiting");
+		{
+			struct ol_leave_forget_mark fmark;
+			int fpres;
+
+			fpres = 0;
+			if (ol_leave_read_forget(sub, &fmark, &fpres) == 0 && fpres != 0)
+				w->has_forget = 1;
+		}
+		(void)snprintf(w->phase, sizeof(w->phase), "%s", w->has_forget ? "held" : (w->paused ? "paused" : "waiting"));
 		(void)pthread_mutex_init(&w->lock, NULL);
 		daemon_init_mono_cond(&w->cond);
 		d->workers[d->worker_count++] = w;
@@ -2154,6 +2238,18 @@ daemon_reconcile(
 	}
 	d->known = known;
 
+	/* Starts any startup worker holding forget.json so its DB opens before leave evaluation. */
+	for (i = 0U; i < d->worker_count; i++) {
+		struct ol_worker *w;
+
+		w = d->workers[i];
+		if (w->has_forget != 0 && w->thread_running == 0 && w->broken == 0 && w->purge_failed_restore == 0)
+			(void)daemon_start_worker_thread(w);
+	}
+
+	/* Evaluates pending removal marks before adoption so L20 resolves marks first. */
+	daemon_evaluate_leaves(d);
+
 	/* Processes extra accounts regardless of whether accountd is reachable. */
 	for (i = 0U; i < d->extra_count; i++) {
 		const struct ol_extra *ex;
@@ -2162,6 +2258,13 @@ daemon_reconcile(
 		ex = &d->extra_items[i];
 		w = daemon_find_worker(d, ex->account.id);
 		if (w != NULL && w->is_extra != 0) {
+			if (w->has_forget != 0 || w->held != 0 || w->hold_pending != 0 || w->purge_failed_restore != 0) {
+				if (daemon_accounts_equal(&w->account, &ex->account) == 0 ||
+				    daemon_settings_equal(w->settings, ex->settings) == 0) {
+					w->pending_extra_restart = 1;
+				}
+				continue;
+			}
 			if (w->missing != 0 || w->pending_adopt_retry != 0) {
 				int err;
 
@@ -2234,7 +2337,7 @@ daemon_reconcile(
 		}
 		if (found != 0)
 			continue;
-		if (w->missing != 0)
+		if (w->missing != 0 || w->has_forget != 0 || w->held != 0 || w->hold_pending != 0 || w->keeping != 0 || w->purge_failed_restore != 0)
 			continue;
 		if (w->missing_since_mono == 0) {
 			w->missing_since_mono = now_ms;
@@ -2261,6 +2364,11 @@ daemon_reconcile(
 			ta = &target_accts[i];
 			w = daemon_find_worker(d, ta->id);
 			if (w != NULL && w->is_extra == 0) {
+				if (w->has_forget != 0 || w->held != 0 || w->hold_pending != 0 || w->purge_failed_restore != 0) {
+					if (w->thread_running == 0 && w->restarting == 0 && w->purge_failed_restore == 0)
+						(void)daemon_start_worker_thread(w);
+					continue;
+				}
 				if (w->missing != 0 || w->pending_adopt_retry != 0) {
 					int err;
 
@@ -2324,7 +2432,24 @@ daemon_reconcile(
 					(void)snprintf(w->error, sizeof(w->error), "%s", err == ENOTSUP ? "newer" : "");
 				}
 			} else {
-				(void)daemon_create_account_dir(d, ta, 0, NULL, &w);
+				int defer_for_leave;
+
+				defer_for_leave = 0;
+				for (j = 0U; j < d->worker_count; j++) {
+					struct ol_worker *ow;
+
+					ow = d->workers[j];
+					if (ow->is_extra == 0 && ow->has_forget != 0 &&
+					    ow->broken == 0 && ow->newer == 0 &&
+					    ow->account.service == ta->service &&
+					    ta->address[0] != '\0' &&
+					    strcmp(ow->account.address, ta->address) == 0) {
+						defer_for_leave = 1;
+						break;
+					}
+				}
+				if (defer_for_leave == 0)
+					(void)daemon_create_account_dir(d, ta, 0, NULL, &w);
 			}
 		}
 
@@ -2345,7 +2470,7 @@ daemon_reconcile(
 			}
 			if (found != 0)
 				continue;
-			if (w->missing != 0)
+			if (w->missing != 0 || w->has_forget != 0 || w->held != 0 || w->hold_pending != 0 || w->keeping != 0 || w->purge_failed_restore != 0)
 				continue;
 			if (w->missing_since_mono == 0) {
 				w->missing_since_mono = now_ms;
@@ -2950,7 +3075,151 @@ daemon_handle_control_request(
 	case OL_OP_FORGET:
 	case OL_OP_UNFORGET:
 	case OL_OP_RELEASE:
-		(void)ol_control_server_reply_error(d->control, req->client_id, req->request, ENOTSUP);
+		if (acct_id == NULL || acct_id[0] == '\0') {
+			(void)ol_control_server_reply_error(d->control, req->client_id, req->request, EINVAL);
+			break;
+		}
+		if (w == NULL) {
+			(void)ol_control_server_reply_error(d->control, req->client_id, req->request, ENOENT);
+			break;
+		}
+		if (w->purge_failed_restore != 0) {
+			(void)ol_control_server_reply_error(d->control, req->client_id, req->request, EIO);
+			break;
+		}
+		if (req->op == OL_OP_HOLD) {
+			int64_t use_v;
+			int use_err;
+			uint64_t owner_id;
+			int cur_held;
+			int cur_pending;
+			int cur_releasing;
+
+			use_v = 0;
+			use_err = ol_json_integer(root, "use", &use_v);
+			if (use_err != 0 && use_err != ENOENT) {
+				(void)ol_control_server_reply_error(d->control, req->client_id, req->request, EINVAL);
+				break;
+			}
+			if (use_err == 0 && use_v != 0 && use_v != 1) {
+				(void)ol_control_server_reply_error(d->control, req->client_id, req->request, EINVAL);
+				break;
+			}
+			if (w->newer != 0) {
+				(void)ol_control_server_reply_error(d->control, req->client_id, req->request, ENOTSUP);
+				break;
+			}
+			if (w->broken != 0) {
+				(void)ol_control_server_reply_error(d->control, req->client_id, req->request, EIO);
+				break;
+			}
+			(void)pthread_mutex_lock(&w->lock);
+			cur_held = w->held;
+			cur_pending = w->hold_pending;
+			cur_releasing = w->hold_releasing;
+			owner_id = cur_pending != 0 ? w->hold_pending_client_id : w->hold_client_id;
+			if (cur_releasing != 0) {
+				(void)pthread_mutex_unlock(&w->lock);
+				(void)ol_control_server_reply_error(d->control, req->client_id, req->request, EBUSY);
+				break;
+			}
+			if (owner_id != 0 && owner_id != req->client_id &&
+			    ol_control_server_has_client(d->control, owner_id) != 0) {
+				(void)pthread_mutex_unlock(&w->lock);
+				(void)ol_control_server_reply_error(d->control, req->client_id, req->request, EBUSY);
+				break;
+			}
+			if (cur_pending != 0 && owner_id == req->client_id) {
+				(void)pthread_mutex_unlock(&w->lock);
+				(void)ol_control_server_reply_error(d->control, req->client_id, req->request, EBUSY);
+				break;
+			}
+			if (cur_held != 0 && (owner_id == req->client_id || owner_id == 0)) {
+				w->hold_client_id = req->client_id;
+				w->hold_use = (int)use_v;
+				(void)pthread_mutex_unlock(&w->lock);
+				(void)ol_control_server_reply_error(d->control, req->client_id, req->request, 0);
+				break;
+			}
+			w->hold_pending = 1;
+			w->hold_pending_client_id = req->client_id;
+			w->hold_pending_req = req->request;
+			w->hold_pending_use = (int)use_v;
+			w->hold_deadline_mono = ol_clock_ms() + daemon_scale_ms(DAEMON_HOLD_WAIT_MS, 100LL);
+			w->hold_cancel_sent = 0;
+			(void)pthread_cond_broadcast(&w->cond);
+			(void)pthread_mutex_unlock(&w->lock);
+			break;
+		}
+		if (req->op != OL_OP_UNFORGET && req->op != OL_OP_RELEASE) {
+			if (w->newer != 0) {
+				(void)ol_control_server_reply_error(d->control, req->client_id, req->request, ENOTSUP);
+				break;
+			}
+			if (w->broken != 0) {
+				(void)ol_control_server_reply_error(d->control, req->client_id, req->request, EIO);
+				break;
+			}
+		}
+		if (req->op == OL_OP_KEEP || req->op == OL_OP_FORGET) {
+			if (w->held == 0 || w->hold_client_id != req->client_id) {
+				(void)ol_control_server_reply_error(d->control, req->client_id, req->request, EPERM);
+				break;
+			}
+			if (req->op == OL_OP_KEEP && d->kind->keep == NULL) {
+				(void)ol_control_server_reply_error(d->control, req->client_id, req->request, ENOTSUP);
+				break;
+			}
+			if (req->op == OL_OP_FORGET) {
+				int64_t thr_v;
+
+				thr_v = -1;
+				if (ol_json_integer(root, "through", &thr_v) != 0 || thr_v < 0 ||
+				    ol_json_text(root, "stay") == NULL) {
+					(void)ol_control_server_reply_error(d->control, req->client_id, req->request, EINVAL);
+					break;
+				}
+			}
+		} else if (req->op == OL_OP_UNFORGET || req->op == OL_OP_RELEASE) {
+			if (w->held != 0 && w->hold_client_id != 0 && w->hold_client_id != req->client_id) {
+				(void)ol_control_server_reply_error(d->control, req->client_id, req->request, EPERM);
+				break;
+			}
+			if (req->op == OL_OP_RELEASE && w->held == 0 && w->hold_pending == 0) {
+				(void)ol_control_server_reply_error(d->control, req->client_id, req->request, 0);
+				break;
+			}
+			if (req->op == OL_OP_RELEASE && w->keeping != 0) {
+				(void)pthread_mutex_lock(&w->lock);
+				if (w->cancel != NULL)
+					ol_cancel_set(w->cancel);
+				(void)pthread_mutex_unlock(&w->lock);
+			}
+		}
+		{
+			struct daemon_worker_cmd *cmd;
+
+			cmd = calloc(1U, sizeof(*cmd));
+			if (cmd == NULL) {
+				(void)ol_control_server_reply_error(d->control, req->client_id, req->request, ENOMEM);
+				break;
+			}
+			cmd->client_id = req->client_id;
+			cmd->op = req->op;
+			cmd->request = req->request;
+			cmd->json = strdup(req->json != NULL ? req->json : "{}");
+			cmd->length = cmd->json != NULL ? strlen(cmd->json) : 0U;
+			(void)pthread_mutex_lock(&w->lock);
+			if (req->op == OL_OP_KEEP)
+				w->keeping = 1;
+			if (w->cmd_tail != NULL)
+				w->cmd_tail->next = cmd;
+			else
+				w->cmd_head = cmd;
+			w->cmd_tail = cmd;
+			(void)pthread_cond_broadcast(&w->cond);
+			(void)pthread_mutex_unlock(&w->lock);
+		}
 		break;
 	default:
 		if (req->op >= OL_OP_KIND_BASE) {
@@ -3117,12 +3386,18 @@ daemon_drain_jobs(
 				ol_control_server_notify_store(d->control, cur->worker->account.id, cur->serial);
 			break;
 		case DAEMON_JOB_WORKER_BEGUN:
-			if (cur->worker != NULL)
+			if (cur->worker != NULL) {
 				cur->worker->restarting = 0;
+				if (cur->worker->has_forget != 0)
+					daemon_reconcile(d);
+			}
 			d->status_dirty = 1;
 			break;
 		case DAEMON_JOB_WORKER_EXITED:
 			d->status_dirty = 1;
+			break;
+		case DAEMON_JOB_LEAVE_CHECK:
+			daemon_evaluate_leaves(d);
 			break;
 		default:
 			break;
@@ -3395,7 +3670,8 @@ daemon_worker_refresh_counts(
 
 	w->pending = (uint32_t)(waiting + blocked);
 	w->blocked = (uint32_t)blocked;
-	if (w->broken == 0 && w->missing == 0 && w->paused == 0) {
+	if (w->broken == 0 && w->missing == 0 && w->paused == 0 &&
+	    w->held == 0 && w->keeping == 0 && w->has_forget == 0) {
 		if (apart_word[0] != '\0')
 			(void)snprintf(w->error, sizeof(w->error), "%s", apart_word);
 		else if (w->damaged_open != 0)
@@ -3534,6 +3810,19 @@ daemon_worker_handle_commands(
 				  cmd->json != NULL ? cmd->length : 2U,
 				  &json) != 0) {
 			rc = EINVAL;
+		} else if (cmd->op == OL_OP_UNSENT) {
+			rc = daemon_worker_exec_unsent(w, &answer);
+		} else if (cmd->op == OL_OP_KEEP) {
+			rc = daemon_worker_exec_keep(w, &answer);
+			(void)pthread_mutex_lock(&w->lock);
+			w->keeping = 0;
+			(void)pthread_mutex_unlock(&w->lock);
+		} else if (cmd->op == OL_OP_FORGET) {
+			rc = daemon_worker_exec_forget(w, cmd->client_id, json);
+		} else if (cmd->op == OL_OP_UNFORGET) {
+			rc = daemon_worker_exec_unforget(w);
+		} else if (cmd->op == OL_OP_RELEASE || cmd->op == DAEMON_CMD_INTERNAL_RELEASE) {
+			rc = daemon_worker_exec_release(w);
 		} else if (w->daemon->kind->command != NULL) {
 			rc = w->daemon->kind->command(w, cmd->op, json, &answer);
 		} else {
@@ -3541,21 +3830,25 @@ daemon_worker_handle_commands(
 		}
 		mj_free(json);
 
-		job = calloc(1U, sizeof(*job));
-		if (job != NULL) {
-			job->kind = DAEMON_JOB_CMD_REPLY;
-			job->worker = w;
-			job->client_id = cmd->client_id;
-			job->op = cmd->op;
-			job->request = cmd->request;
-			if (rc == 0 && answer != NULL) {
-				if (ol_json_write(answer, &job->reply_json, &job->reply_len) != 0)
-					job->error_code = ENOMEM;
-			} else {
-				job->error_code = rc;
+		if (cmd->client_id != 0U) {
+			job = calloc(1U, sizeof(*job));
+			if (job != NULL) {
+				job->kind = DAEMON_JOB_CMD_REPLY;
+				job->worker = w;
+				job->client_id = cmd->client_id;
+				job->op = cmd->op;
+				job->request = cmd->request;
+				if (rc == 0 && answer != NULL) {
+					if (ol_json_write(answer, &job->reply_json, &job->reply_len) != 0)
+						job->error_code = ENOMEM;
+				} else {
+					job->error_code = rc;
+				}
+				daemon_post_job(w->daemon, job);
 			}
-			daemon_post_job(w->daemon, job);
 		}
+		if (cmd->op == OL_OP_FORGET && rc == 0)
+			daemon_post_simple_job(w->daemon, w, DAEMON_JOB_LEAVE_CHECK, 0U);
 		mj_free(answer);
 		free(cmd->json);
 		free(cmd);
@@ -3575,6 +3868,11 @@ daemon_worker_open_handles(
 	int has_n_begin;
 	const struct ol_service *svc;
 	int error;
+
+	if (w->db != NULL && w->queue != NULL && w->hold_ended != 0) {
+		w->broken = 0;
+		return 0;
+	}
 
 	if (snprintf(db_path, sizeof(db_path), "%s/data.db", w->dir) >= (int)sizeof(db_path))
 		return ENAMETOOLONG;
@@ -3639,6 +3937,12 @@ daemon_worker_open_handles(
 
 	if (w->missing != 0)
 		(void)ol_queue_hold(w->queue, "returned");
+
+	if (w->hold_ended != 0) {
+		w->broken = 0;
+		w->last_notified_serial = ol_db_serial(w->db);
+		return 0;
+	}
 
 	svc = daemon_find_service(w->daemon->kind, w->account.service);
 	error = ol_http_open(svc != NULL ? svc->ca_file : NULL, &w->http);
@@ -3711,9 +4015,12 @@ daemon_worker_close_handles(
 		ol_session_stop(w->session);
 	if (w->cancel != NULL)
 		ol_cancel_set(w->cancel);
-	if (w->daemon->kind->end != NULL && w->missing == 0 && w->db != NULL)
+	if (w->daemon->kind->end != NULL && w->missing == 0 && w->db != NULL && w->hold_ended == 0) {
 		w->daemon->kind->end(w);
-	if (w->queue != NULL) {
+		if (w->leave_keep_store != 0)
+			w->hold_ended = 1;
+	}
+	if (w->leave_keep_store == 0 && w->queue != NULL) {
 		ol_queue_close(w->queue);
 		w->queue = NULL;
 	}
@@ -3725,9 +4032,10 @@ daemon_worker_close_handles(
 		ol_http_close(w->http);
 		w->http = NULL;
 	}
-	if (w->db != NULL) {
+	if (w->leave_keep_store == 0 && w->db != NULL) {
 		ol_db_close(w->db);
 		w->db = NULL;
+		w->hold_ended = 0;
 	}
 }
 
@@ -3752,7 +4060,10 @@ daemon_worker_thread(
 		w->broken_retry_mono = now_ms + daemon_scale_ms(DAEMON_BROKEN_RETRY_MS, 100LL);
 	} else {
 		(void)pthread_mutex_lock(&w->daemon->state_lock);
-		if (w->missing != 0) {
+		if (w->held != 0 || w->has_forget != 0) {
+			(void)snprintf(w->phase, sizeof(w->phase), "held");
+			w->error[0] = '\0';
+		} else if (w->missing != 0) {
 			(void)snprintf(w->phase, sizeof(w->phase), "missing");
 			w->error[0] = '\0';
 		} else if (w->paused != 0) {
@@ -3772,12 +4083,14 @@ daemon_worker_thread(
 		int do_take;
 		int do_local_run;
 		int do_reopen;
+		int sync_blocked;
 		int64_t wake_mono;
 		int64_t q_next;
 		int q_again;
 		int run_err;
 
 		daemon_worker_handle_commands(w);
+		daemon_worker_process_pending_hold(w);
 
 		(void)pthread_mutex_lock(&w->lock);
 		if (w->stop_flag != 0) {
@@ -3785,12 +4098,14 @@ daemon_worker_thread(
 			break;
 		}
 		now_ms = ol_clock_ms();
-		do_sync = w->need_sync;
+		sync_blocked = (w->held != 0 || w->hold_pending != 0 || w->has_forget != 0 || w->hold_ended != 0 ||
+				w->broken != 0 || w->missing != 0 || w->paused != 0 ||
+				(w->is_extra == 0 && w->daemon->known == 0)) ? 1 : 0;
+		do_sync = (sync_blocked == 0) ? w->need_sync : 0;
 		do_take = w->need_take;
-		do_local_run = (w->local_run_mono > 0 && now_ms >= w->local_run_mono) ? 1 : 0;
+		do_local_run = (sync_blocked == 0 && w->local_run_mono > 0 && now_ms >= w->local_run_mono) ? 1 : 0;
 		do_reopen = (w->broken != 0 && now_ms >= w->broken_retry_mono) ? 1 : 0;
-		if (w->broken == 0 && w->missing == 0 && w->paused == 0 &&
-		    (w->is_extra != 0 || w->daemon->known != 0) &&
+		if (sync_blocked == 0 &&
 		    w->next_round_mono > 0 && now_ms >= w->next_round_mono) {
 			do_sync = 1;
 		}
@@ -3799,8 +4114,7 @@ daemon_worker_thread(
 			wake_mono = 0;
 			if (w->broken != 0) {
 				wake_mono = w->broken_retry_mono;
-			} else if (w->missing == 0 && w->paused == 0 &&
-				   (w->is_extra != 0 || w->daemon->known != 0)) {
+			} else if (sync_blocked == 0) {
 				if (w->next_round_mono > 0)
 					wake_mono = w->next_round_mono;
 				if (w->local_run_mono > 0 && (wake_mono == 0 || w->local_run_mono < wake_mono))
@@ -3818,7 +4132,8 @@ daemon_worker_thread(
 			(void)pthread_mutex_unlock(&w->lock);
 			continue;
 		}
-		w->need_sync = 0;
+		if (sync_blocked == 0)
+			w->need_sync = 0;
 		w->need_take = 0;
 		if (do_local_run != 0)
 			w->local_run_mono = 0;
@@ -3875,7 +4190,7 @@ daemon_worker_thread(
 				continue;
 			}
 			daemon_worker_refresh_counts(w);
-			if (taken > 0U && w->paused == 0) {
+			if (taken > 0U && w->paused == 0 && w->held == 0 && w->hold_pending == 0 && w->has_forget == 0) {
 				(void)pthread_mutex_lock(&w->lock);
 				w->local_run_mono = ol_clock_ms() + daemon_scale_ms(DAEMON_LOCAL_DEBOUNCE_MS, 20LL);
 				(void)pthread_cond_broadcast(&w->cond);
@@ -3883,8 +4198,10 @@ daemon_worker_thread(
 			}
 		}
 
-		if (w->paused != 0 || (w->is_extra == 0 && w->daemon->known == 0))
+		if (w->paused != 0 || w->held != 0 || w->hold_pending != 0 || w->has_forget != 0 || w->hold_ended != 0 ||
+		    (w->is_extra == 0 && w->daemon->known == 0)) {
 			continue;
+		}
 
 		/* Handles local queue debounce run without running kind->round. */
 		if (do_local_run != 0 && do_sync == 0) {
@@ -4050,4 +4367,933 @@ daemon_worker_thread(
 	}
 	daemon_post_simple_job(w->daemon, w, DAEMON_JOB_WORKER_EXITED, 0U);
 	return NULL;
+}
+
+/* Replaces a cancelled ol_cancel token on worker w with a fresh unset token. */
+static void
+daemon_worker_refresh_cancel(
+	struct ol_worker *w)
+{
+	struct ol_cancel *fresh_c;
+	struct ol_cancel *old_c;
+
+	if (w->cancel != NULL && ol_cancel_is_set(w->cancel) == 0)
+		return;
+	fresh_c = NULL;
+	if (ol_cancel_new(&fresh_c) != 0)
+		return;
+	(void)pthread_mutex_lock(&w->lock);
+	old_c = w->cancel;
+	w->cancel = fresh_c;
+	(void)pthread_mutex_unlock(&w->lock);
+	ol_cancel_free(old_c);
+}
+
+/* Counts core damaged items: unreadable/damaged queue entries plus incoming .bad files. */
+static uint32_t
+daemon_count_core_damaged(
+	struct ol_worker *w)
+{
+	uint32_t total;
+	char cursor[OL_DB_KEY_MAX + 1U];
+	int has_cursor;
+	char inc_dir[PATH_MAX];
+	DIR *dp;
+	struct dirent *de;
+
+	total = 0U;
+	has_cursor = 0;
+	for (;;) {
+		char qkey[OL_DB_KEY_MAX + 1U];
+		struct ol_change ch;
+		int unreadable;
+		int err;
+
+		err = ol_db_next(w->db, "q/", has_cursor != 0 ? cursor : NULL, qkey, sizeof(qkey));
+		if (err != 0)
+			break;
+		(void)snprintf(cursor, sizeof(cursor), "%s", qkey);
+		has_cursor = 1;
+
+		memset(&ch, 0, sizeof(ch));
+		unreadable = 0;
+		if (ol_queue_db_read_change(w->db, qkey, &ch, &unreadable) != 0)
+			continue;
+		if (unreadable != 0) {
+			total++;
+		} else if (ch.state == OL_CHANGE_BLOCKED &&
+			   (strcmp(ch.error, "unreadable") == 0 || strcmp(ch.error, "damaged") == 0)) {
+			total++;
+		}
+		ol_change_clear(&ch);
+	}
+
+	if (snprintf(inc_dir, sizeof(inc_dir), "%s/incoming", w->dir) < (int)sizeof(inc_dir)) {
+		dp = opendir(inc_dir);
+		if (dp != NULL) {
+			while ((de = readdir(dp)) != NULL) {
+				size_t nlen;
+				struct stat st;
+
+				if (de->d_name[0] == '.')
+					continue;
+				nlen = strlen(de->d_name);
+				if (nlen <= 4U || strcmp(de->d_name + nlen - 4U, ".bad") != 0)
+					continue;
+				if (fstatat(dirfd(dp), de->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+				    S_ISREG(st.st_mode)) {
+					total++;
+				}
+			}
+			(void)closedir(dp);
+		}
+	}
+
+	return total;
+}
+
+/* Imports incoming/, freezes N = ol_queue_last, and aggregates kind->unsent + damaged. */
+static int
+daemon_collect_unsent(
+	struct ol_worker *w,
+	uint64_t *through_out,
+	struct ol_unsent *u_out,
+	uint32_t *damaged_out,
+	uint64_t *copy_out,
+	uint64_t *lost_out)
+{
+	int err;
+	uint64_t n_seq;
+	uint32_t damaged_cnt;
+	uint64_t copy_cnt;
+	uint64_t lost_cnt;
+	size_t i;
+
+	*through_out = 0U;
+	memset(u_out, 0, sizeof(*u_out));
+	*damaged_out = 0U;
+	*copy_out = 0U;
+	*lost_out = 0U;
+
+	if (w->db == NULL || w->queue == NULL)
+		return EIO;
+
+	err = ol_queue_take(w->queue, NULL);
+	if (err != 0)
+		return err;
+
+	n_seq = ol_queue_last(w->queue);
+	if (w->daemon->kind->unsent != NULL) {
+		err = w->daemon->kind->unsent(w, u_out);
+		if (err != 0)
+			return err;
+	}
+	if (u_out->count > 7U)
+		u_out->count = 7U;
+
+	damaged_cnt = daemon_count_core_damaged(w);
+	copy_cnt = 0U;
+	lost_cnt = (uint64_t)damaged_cnt;
+	for (i = 0U; i < u_out->count; i++) {
+		if (w->daemon->kind->keep == NULL)
+			u_out->items[i].copy = 0;
+		if (u_out->items[i].copy != 0)
+			copy_cnt += (uint64_t)u_out->items[i].count;
+		else
+			lost_cnt += (uint64_t)u_out->items[i].count;
+	}
+
+	*through_out = n_seq;
+	*damaged_out = damaged_cnt;
+	*copy_out = copy_cnt;
+	*lost_out = lost_cnt;
+	return 0;
+}
+
+/* Executes OP_UNSENT on the worker thread and builds the JSON reply. */
+static int
+daemon_worker_exec_unsent(
+	struct ol_worker *w,
+	struct mj_value **answer)
+{
+	uint64_t n_seq;
+	struct ol_unsent u;
+	uint32_t damaged_cnt;
+	uint64_t copy_cnt;
+	uint64_t lost_cnt;
+	char stay_tok[65];
+	int stay_present;
+	struct mj_value *root;
+	struct mj_value *arr;
+	size_t i;
+	int err;
+
+	*answer = NULL;
+	if (w->newer != 0)
+		return ENOTSUP;
+	if (w->broken != 0 || w->db == NULL || w->queue == NULL)
+		return EIO;
+
+	err = daemon_collect_unsent(w, &n_seq, &u, &damaged_cnt, &copy_cnt, &lost_cnt);
+	if (err != 0)
+		return err;
+
+	stay_tok[0] = '\0';
+	stay_present = 0;
+	err = ol_leave_read_stay(w->dir, stay_tok, sizeof(stay_tok), &stay_present);
+	if (err != 0)
+		return err;
+
+	root = mj_new(MJ_OBJECT);
+	arr = mj_new(MJ_ARRAY);
+	if (root == NULL || arr == NULL || mj_attach(root, "items", arr) != 0) {
+		mj_free(arr);
+		mj_free(root);
+		return ENOMEM;
+	}
+
+	err = ol_json_set_integer(root, "through", (int64_t)n_seq);
+	if (err == 0)
+		err = ol_json_set_text(root, "stay", stay_tok);
+	if (err == 0)
+		err = ol_json_set_integer(root, "copy", (int64_t)copy_cnt);
+	if (err == 0)
+		err = ol_json_set_integer(root, "bytes", (int64_t)u.bytes);
+	if (err == 0)
+		err = ol_json_set_integer(root, "lost", (int64_t)lost_cnt);
+
+	for (i = 0U; i < u.count && err == 0; i++) {
+		struct mj_value *it;
+
+		it = mj_new(MJ_OBJECT);
+		if (it == NULL) {
+			err = ENOMEM;
+			break;
+		}
+		err = ol_json_set_text(it, "word", u.items[i].word);
+		if (err == 0)
+			err = ol_json_set_integer(it, "count", (int64_t)u.items[i].count);
+		if (err == 0)
+			err = ol_json_set_integer(it, "copy", u.items[i].copy != 0 ? 1 : 0);
+		if (err != 0) {
+			mj_free(it);
+			break;
+		}
+		mj_append(arr, it);
+	}
+
+	if (err == 0 && damaged_cnt > 0U) {
+		struct mj_value *it;
+
+		it = mj_new(MJ_OBJECT);
+		if (it == NULL) {
+			err = ENOMEM;
+		} else {
+			err = ol_json_set_text(it, "word", "damaged");
+			if (err == 0)
+				err = ol_json_set_integer(it, "count", (int64_t)damaged_cnt);
+			if (err == 0)
+				err = ol_json_set_integer(it, "copy", 0);
+			if (err != 0)
+				mj_free(it);
+			else
+				mj_append(arr, it);
+		}
+	}
+
+	if (err != 0) {
+		mj_free(root);
+		return err;
+	}
+	*answer = root;
+	return 0;
+}
+
+/* Executes OP_KEEP on the worker thread, reusing k/keep when unchanged. */
+static int
+daemon_worker_exec_keep(
+	struct ol_worker *w,
+	struct mj_value **answer)
+{
+	uint64_t n_seq;
+	struct ol_unsent u;
+	uint32_t damaged_cnt;
+	uint64_t copy_cnt;
+	uint64_t lost_cnt;
+	char mark_hex[17];
+	void *kval;
+	size_t klen;
+	char reuse_name[256];
+	uint64_t reuse_count;
+	int reused;
+	char parent_buf[PATH_MAX];
+	char name_buf[256];
+	struct mj_value *resp;
+	int err;
+
+	*answer = NULL;
+	if (w->newer != 0 || w->daemon->kind->keep == NULL)
+		return ENOTSUP;
+	if (w->broken != 0 || w->db == NULL || w->queue == NULL)
+		return EIO;
+	if (w->held == 0)
+		return EPERM;
+	if (w->cancel != NULL && ol_cancel_is_set(w->cancel) != 0)
+		return ECANCELED;
+
+	err = daemon_collect_unsent(w, &n_seq, &u, &damaged_cnt, &copy_cnt, &lost_cnt);
+	if (err != 0)
+		return err;
+	(void)snprintf(mark_hex, sizeof(mark_hex), "%016llx", (unsigned long long)u.mark);
+
+	/* Reuses k/keep when both through and mark match and the folder still exists. */
+	reused = 0;
+	reuse_name[0] = '\0';
+	reuse_count = 0U;
+	kval = NULL;
+	klen = 0U;
+	if (ol_db_get(w->db, "k/keep", &kval, &klen) == 0) {
+		struct mj_value *kobj;
+
+		kobj = NULL;
+		if (ol_json_parse(kval, klen, &kobj) == 0) {
+			int64_t k_through;
+			int64_t k_count;
+			const char *k_mark;
+			const char *k_name;
+			const char *k_parent;
+
+			k_through = -1;
+			k_count = 0;
+			k_mark = ol_json_text(kobj, "mark");
+			k_name = ol_json_text(kobj, "name");
+			k_parent = ol_json_text(kobj, "parent");
+			if (ol_json_integer(kobj, "through", &k_through) == 0 &&
+			    ol_json_integer(kobj, "count", &k_count) == 0 &&
+			    (uint64_t)k_through == n_seq &&
+			    k_mark != NULL && strcmp(k_mark, mark_hex) == 0 &&
+			    k_name != NULL && k_parent != NULL) {
+				if (k_name[0] == '\0' && copy_cnt == 0U) {
+					reused = 1;
+					reuse_count = (uint64_t)k_count;
+				} else if (k_name[0] != '\0' && k_parent[0] != '\0') {
+					char full_dir[PATH_MAX * 2];
+					struct stat st;
+
+					if (snprintf(full_dir, sizeof(full_dir), "%s/%s", k_parent, k_name) < (int)sizeof(full_dir) &&
+					    stat(full_dir, &st) == 0 && S_ISDIR(st.st_mode)) {
+						reused = 1;
+						(void)snprintf(reuse_name, sizeof(reuse_name), "%s", k_name);
+						reuse_count = (uint64_t)k_count;
+					}
+				}
+			}
+			mj_free(kobj);
+		}
+		free(kval);
+	}
+
+	if (reused == 0) {
+		parent_buf[0] = '\0';
+		name_buf[0] = '\0';
+
+		(void)pthread_mutex_lock(&w->daemon->state_lock);
+		(void)snprintf(w->phase, sizeof(w->phase), "keeping");
+		w->done = 0;
+		w->total = (int64_t)u.bytes;
+		(void)pthread_mutex_unlock(&w->daemon->state_lock);
+		daemon_post_simple_job(w->daemon, w, DAEMON_JOB_STATUS, 0U);
+
+		err = w->daemon->kind->keep(w, parent_buf, sizeof(parent_buf), name_buf, sizeof(name_buf));
+
+		(void)pthread_mutex_lock(&w->daemon->state_lock);
+		(void)snprintf(w->phase, sizeof(w->phase), "held");
+		w->done = 0;
+		w->total = -1;
+		(void)pthread_mutex_unlock(&w->daemon->state_lock);
+		daemon_post_simple_job(w->daemon, w, DAEMON_JOB_STATUS, 0U);
+
+		if (err != 0)
+			return err;
+
+		/* Persists k/keep so retrying KEEP does not create a duplicate directory. */
+		{
+			struct mj_value *kobj;
+			char *ktxt;
+			size_t ktlen;
+
+			kobj = mj_new(MJ_OBJECT);
+			if (kobj == NULL)
+				return ENOMEM;
+			err = ol_json_set_integer(kobj, "through", (int64_t)n_seq);
+			if (err == 0)
+				err = ol_json_set_text(kobj, "mark", mark_hex);
+			if (err == 0)
+				err = ol_json_set_text(kobj, "name", name_buf);
+			if (err == 0)
+				err = ol_json_set_text(kobj, "parent", parent_buf);
+			if (err == 0)
+				err = ol_json_set_integer(kobj, "count", (int64_t)copy_cnt);
+			ktxt = NULL;
+			ktlen = 0U;
+			if (err == 0)
+				err = ol_json_write(kobj, &ktxt, &ktlen);
+			mj_free(kobj);
+			if (err == 0) {
+				struct ol_batch *kb;
+
+				err = ol_batch_new(&kb);
+				if (err == 0) {
+					err = ol_batch_put(kb, "k/keep", ktxt, ktlen);
+					if (err == 0)
+						err = ol_db_commit(w->db, kb);
+					ol_batch_free(kb);
+				}
+				free(ktxt);
+			}
+			if (err != 0)
+				return err;
+		}
+		(void)snprintf(reuse_name, sizeof(reuse_name), "%s", name_buf);
+		reuse_count = copy_cnt;
+	}
+
+	resp = mj_new(MJ_OBJECT);
+	if (resp == NULL)
+		return ENOMEM;
+	err = ol_json_set_integer(resp, "error", 0);
+	if (err == 0)
+		err = ol_json_set_text(resp, "name", reuse_name);
+	if (err == 0)
+		err = ol_json_set_integer(resp, "count", (int64_t)reuse_count);
+	if (err == 0)
+		err = ol_json_set_integer(resp, "lost", (int64_t)lost_cnt);
+	if (err == 0)
+		err = ol_json_set_integer(resp, "through", (int64_t)n_seq);
+	if (err != 0) {
+		mj_free(resp);
+		return err;
+	}
+	*answer = resp;
+	return 0;
+}
+
+/* Executes OP_FORGET on the worker thread after verifying beyond, stay and kind->forget. */
+static int
+daemon_worker_exec_forget(
+	struct ol_worker *w,
+	uint64_t client_id,
+	struct mj_value *json)
+{
+	int64_t through_v;
+	const char *stay_req;
+	int beyond;
+	char stay_disk[65];
+	int stay_present;
+	struct ol_leave_forget_mark mark;
+	int err;
+
+	if (w->newer != 0)
+		return ENOTSUP;
+	if (w->broken != 0 || w->db == NULL || w->queue == NULL)
+		return EIO;
+	if (w->held == 0)
+		return EPERM;
+
+	through_v = -1;
+	stay_req = ol_json_text(json, "stay");
+	if (ol_json_integer(json, "through", &through_v) != 0 || through_v < 0 || stay_req == NULL)
+		return EINVAL;
+
+	beyond = 1;
+	err = ol_queue_beyond(w->queue, (uint64_t)through_v, &beyond);
+	if (err != 0)
+		return err;
+	if (beyond != 0)
+		return EAGAIN;
+
+	stay_disk[0] = '\0';
+	stay_present = 0;
+	err = ol_leave_read_stay(w->dir, stay_disk, sizeof(stay_disk), &stay_present);
+	if (err != 0)
+		return err;
+	if (strcmp(stay_req, stay_disk) != 0)
+		return ECANCELED;
+
+	memset(&mark, 0, sizeof(mark));
+	mark.use = w->hold_use;
+	mark.through = (uint64_t)through_v;
+	(void)snprintf(mark.stay, sizeof(mark.stay), "%s", stay_disk);
+	mark.time_s = (int64_t)time(NULL);
+	err = ol_leave_write_forget(w->dir, &mark);
+	if (err != 0)
+		return err;
+
+	if (w->daemon->kind->forget != NULL) {
+		err = w->daemon->kind->forget(w);
+		if (err != 0) {
+			(void)ol_leave_remove_forget(w->dir);
+			return err;
+		}
+	}
+
+	w->has_forget = 1;
+	w->forget_client_id = client_id;
+	w->forget_grace_mono = 0;
+	w->leave_retry_mono = 0;
+	w->leave_ebusy_seen = 0;
+	return 0;
+}
+
+/* Executes OP_UNFORGET on the worker thread while preserving HOLD. */
+static int
+daemon_worker_exec_unforget(
+	struct ol_worker *w)
+{
+	int err;
+
+	err = ol_leave_remove_forget(w->dir);
+	if (err != 0)
+		return err;
+
+	w->has_forget = 0;
+	w->forget_client_id = 0;
+	w->forget_grace_mono = 0;
+	w->leave_retry_mono = 0;
+	w->leave_ebusy_seen = 0;
+	return 0;
+}
+
+/* Releases HOLD on the worker thread by calling kind->hold(0) or re-calling kind->begin. */
+static int
+daemon_worker_exec_release(
+	struct ol_worker *w)
+{
+	int err;
+
+	daemon_worker_refresh_cancel(w);
+
+	err = 0;
+	if (w->missing == 0) {
+		if (w->hold_ended != 0) {
+			const struct ol_service *svc;
+
+			svc = daemon_find_service(w->daemon->kind, w->account.service);
+			if (w->http == NULL)
+				err = ol_http_open(svc != NULL ? svc->ca_file : NULL, &w->http);
+			if (err == 0 && w->is_extra == 0 && w->session == NULL &&
+			    w->daemon->accounts != NULL && svc != NULL) {
+				struct ol_session_options opts;
+
+				memset(&opts, 0, sizeof(opts));
+				opts.accounts = w->daemon->accounts;
+				opts.id = w->account.id;
+				opts.use = w->daemon->kind->use;
+				opts.service = svc;
+				opts.parallel = w->daemon->kind->parallel > 0U ? w->daemon->kind->parallel : 1U;
+				opts.budget = w->daemon->kind->budget != NULL ? w->daemon->kind->budget(w->account.service) : 0U;
+				err = ol_session_open(&opts, &w->session);
+			}
+			if (err == 0 && w->daemon->kind->begin != NULL)
+				err = w->daemon->kind->begin(w);
+			if (err == 0)
+				w->hold_ended = 0;
+			else
+				w->broken = 1;
+		} else if (w->hold_used_kind_hold != 0 && w->daemon->kind->hold != NULL) {
+			(void)w->daemon->kind->hold(w, 0);
+			w->hold_used_kind_hold = 0;
+		}
+	}
+
+	(void)pthread_mutex_lock(&w->lock);
+	w->held = 0;
+	w->hold_client_id = 0;
+	w->hold_pending = 0;
+	w->hold_releasing = 0;
+	w->next_round_mono = ol_clock_ms();
+	(void)pthread_cond_broadcast(&w->cond);
+	(void)pthread_mutex_unlock(&w->lock);
+
+	(void)pthread_mutex_lock(&w->daemon->state_lock);
+	if (w->broken != 0) {
+		(void)snprintf(w->phase, sizeof(w->phase), "broken");
+		w->error[0] = '\0';
+	} else if (w->has_forget != 0) {
+		(void)snprintf(w->phase, sizeof(w->phase), "held");
+		w->error[0] = '\0';
+	} else if (w->missing != 0) {
+		(void)snprintf(w->phase, sizeof(w->phase), "missing");
+		w->error[0] = '\0';
+	} else if (w->paused != 0) {
+		(void)snprintf(w->phase, sizeof(w->phase), "paused");
+	} else {
+		(void)snprintf(w->phase, sizeof(w->phase), "waiting");
+	}
+	(void)pthread_mutex_unlock(&w->daemon->state_lock);
+	daemon_post_simple_job(w->daemon, w, DAEMON_JOB_STATUS, 0U);
+	if (w->pending_extra_restart != 0) {
+		w->pending_extra_restart = 0;
+		daemon_post_simple_job(w->daemon, w, DAEMON_JOB_LEAVE_CHECK, 0U);
+	}
+	return err;
+}
+
+/* Transitions worker w into HOLD on the worker thread once active network work stops. */
+static void
+daemon_worker_process_pending_hold(
+	struct ol_worker *w)
+{
+	uint64_t cid;
+	uint32_t req_id;
+	int use_val;
+	int rc;
+	struct daemon_main_job *job;
+
+	(void)pthread_mutex_lock(&w->lock);
+	if (w->hold_pending == 0) {
+		(void)pthread_mutex_unlock(&w->lock);
+		return;
+	}
+	cid = w->hold_pending_client_id;
+	req_id = w->hold_pending_req;
+	use_val = w->hold_pending_use;
+	(void)pthread_mutex_unlock(&w->lock);
+
+	daemon_worker_refresh_cancel(w);
+
+	rc = 0;
+	if (w->missing == 0 && w->hold_ended == 0) {
+		if (w->daemon->kind->hold != NULL) {
+			rc = w->daemon->kind->hold(w, 1);
+			if (rc == 0)
+				w->hold_used_kind_hold = 1;
+		} else if (w->daemon->kind->end != NULL) {
+			w->daemon->kind->end(w);
+			w->hold_ended = 1;
+		}
+	}
+
+	(void)pthread_mutex_lock(&w->lock);
+	w->hold_pending = 0;
+	w->hold_pending_client_id = 0;
+	w->hold_cancel_sent = 0;
+	if (rc == 0) {
+		w->held = 1;
+		w->hold_client_id = cid;
+		w->hold_use = use_val;
+	} else {
+		w->held = 0;
+		w->hold_client_id = 0;
+		w->next_round_mono = ol_clock_ms();
+	}
+	(void)pthread_cond_broadcast(&w->cond);
+	(void)pthread_mutex_unlock(&w->lock);
+
+	if (rc == 0) {
+		(void)pthread_mutex_lock(&w->daemon->state_lock);
+		(void)snprintf(w->phase, sizeof(w->phase), "held");
+		w->error[0] = '\0';
+		(void)pthread_mutex_unlock(&w->daemon->state_lock);
+		daemon_post_simple_job(w->daemon, w, DAEMON_JOB_STATUS, 0U);
+	}
+
+	job = calloc(1U, sizeof(*job));
+	if (job != NULL) {
+		job->kind = DAEMON_JOB_CMD_REPLY;
+		job->worker = w;
+		job->client_id = cid;
+		job->op = OL_OP_HOLD;
+		job->request = req_id;
+		job->error_code = rc;
+		daemon_post_job(w->daemon, job);
+	}
+}
+
+/* Enforces the 10-second HOLD cancellation timeout and auto-releases disconnected HOLD owners. */
+static void
+daemon_check_hold_timeouts_and_disconnects(
+	struct ol_daemon *d,
+	int64_t now_ms)
+{
+	size_t i;
+
+	for (i = 0U; i < d->worker_count; i++) {
+		struct ol_worker *w;
+
+		w = d->workers[i];
+		(void)pthread_mutex_lock(&w->lock);
+		if (w->hold_pending != 0 && w->hold_cancel_sent == 0 && now_ms >= w->hold_deadline_mono) {
+			w->hold_cancel_sent = 1;
+			if (w->cancel != NULL)
+				ol_cancel_set(w->cancel);
+			if (w->session != NULL)
+				ol_session_stop(w->session);
+		}
+		if (w->held != 0 && w->hold_client_id != 0 &&
+		    ol_control_server_has_client(d->control, w->hold_client_id) == 0) {
+			w->hold_client_id = 0;
+			if (w->has_forget == 0 && w->hold_releasing == 0) {
+				struct daemon_worker_cmd *cmd;
+
+				w->hold_releasing = 1;
+				if (w->keeping != 0 && w->cancel != NULL)
+					ol_cancel_set(w->cancel);
+				cmd = calloc(1U, sizeof(*cmd));
+				if (cmd != NULL) {
+					cmd->client_id = 0U;
+					cmd->op = DAEMON_CMD_INTERNAL_RELEASE;
+					cmd->request = 0U;
+					cmd->json = strdup("{}");
+					cmd->length = 2U;
+					if (w->cmd_tail != NULL)
+						w->cmd_tail->next = cmd;
+					else
+						w->cmd_head = cmd;
+					w->cmd_tail = cmd;
+					(void)pthread_cond_broadcast(&w->cond);
+				}
+			}
+		}
+		(void)pthread_mutex_unlock(&w->lock);
+	}
+}
+
+/* Stops worker w and runs kind->end(w) while keeping db and queue open for condition 4. */
+static int
+daemon_leave_end_cb(
+	void *context)
+{
+	struct ol_worker *w;
+
+	w = (struct ol_worker *)context;
+	if (w->thread_running != 0) {
+		w->leave_keep_store = 1;
+		daemon_request_worker_stop(w);
+		daemon_join_worker_thread(w);
+		w->leave_keep_store = 0;
+	}
+	if (w->missing == 0 && w->hold_ended == 0 && w->daemon->kind->end != NULL && w->db != NULL) {
+		w->daemon->kind->end(w);
+		w->hold_ended = 1;
+	}
+	return 0;
+}
+
+/* Invokes kind->forget(w) for leave condition 4. */
+static int
+daemon_leave_forget_cb(
+	void *context)
+{
+	struct ol_worker *w;
+
+	w = (struct ol_worker *)context;
+	if (w->daemon->kind->forget != NULL)
+		return w->daemon->kind->forget(w);
+	return 0;
+}
+
+/* Closes queue and database handles right before renaming <id>/ to purge-<id>/. */
+static void
+daemon_leave_close_store_cb(
+	void *context)
+{
+	struct ol_worker *w;
+
+	w = (struct ol_worker *)context;
+	if (w->queue != NULL) {
+		ol_queue_close(w->queue);
+		w->queue = NULL;
+	}
+	if (w->db != NULL) {
+		ol_db_close(w->db);
+		w->db = NULL;
+	}
+}
+
+/* Reopens database and queue handles if purge step 2 renames purge-<id>/ back to <id>/. */
+static int
+daemon_leave_reopen_store_cb(
+	void *context)
+{
+	struct ol_worker *w;
+	char db_path[PATH_MAX];
+	unsigned damaged;
+	int err;
+
+	w = (struct ol_worker *)context;
+	if (snprintf(db_path, sizeof(db_path), "%s/data.db", w->dir) >= (int)sizeof(db_path))
+		return ENAMETOOLONG;
+	damaged = 0U;
+	err = ol_db_open(db_path, OL_DB_WRITE, &w->db, &damaged);
+	if (err != 0)
+		return err;
+	err = ol_queue_open(w->db, w->dir, damaged, w->daemon->kind->queue, w, &w->queue);
+	if (err != 0) {
+		ol_db_close(w->db);
+		w->db = NULL;
+		return err;
+	}
+	return 0;
+}
+
+/* Evaluates leave marks across all workers and handles purges, EBUSY waits, and returned cancels. */
+static void
+daemon_evaluate_leaves(
+	struct ol_daemon *d)
+{
+	struct ol_account all_accts[DAEMON_WORKERS_MAX];
+	size_t all_count;
+	int known;
+	int64_t now_ms;
+	size_t i;
+
+	now_ms = ol_clock_ms();
+	known = 0;
+	all_count = 0U;
+	if (d->accounts != NULL) {
+		all_count = ol_accounts_copy(d->accounts, 0U, all_accts, DAEMON_WORKERS_MAX, &known);
+		if (all_count > DAEMON_WORKERS_MAX)
+			all_count = DAEMON_WORKERS_MAX;
+	}
+
+	i = 0U;
+	while (i < d->worker_count) {
+		struct ol_worker *w;
+		struct ol_leave_request lreq;
+		int in_any;
+		int in_use;
+		size_t j;
+		unsigned action;
+
+		w = d->workers[i];
+		if (w->has_forget == 0 || w->purge_failed_restore != 0) {
+			i++;
+			continue;
+		}
+		if (w->db == NULL || w->queue == NULL) {
+			if (w->thread_running == 0 && w->broken == 0)
+				(void)daemon_start_worker_thread(w);
+			i++;
+			continue;
+		}
+
+		in_any = 0;
+		in_use = 0;
+		if (w->is_extra == 0) {
+			for (j = 0U; j < all_count; j++) {
+				if (strcmp(all_accts[j].id, w->account.id) == 0) {
+					in_any = 1;
+					if ((all_accts[j].uses & d->kind->use) != 0U)
+						in_use = 1;
+					break;
+				}
+			}
+		} else {
+			for (j = 0U; j < d->extra_count; j++) {
+				if (strcmp(d->extra_items[j].account.id, w->account.id) == 0) {
+					in_any = 1;
+					in_use = 1;
+					break;
+				}
+			}
+		}
+
+		memset(&lreq, 0, sizeof(lreq));
+		lreq.kind_dir = d->kind_dir;
+		lreq.acct_id = w->account.id;
+		lreq.acct_dir = w->dir;
+		lreq.db_ready = (w->db != NULL && w->broken == 0 && w->newer == 0) ? 1 : 0;
+		lreq.queue = w->queue;
+		lreq.list_known = (w->is_extra != 0) ? 1 : known;
+		lreq.in_list_for_use = in_use;
+		lreq.in_list_any_use = in_any;
+		lreq.client_connected = ol_control_server_has_client(d->control, w->forget_client_id);
+		lreq.now_ms = now_ms;
+		lreq.grace_ms = daemon_scale_ms(DAEMON_MISSING_GRACE_MS, 50LL);
+		lreq.ebusy_first_ms = daemon_scale_ms(DAEMON_EBUSY_FIRST_MS, 50LL);
+		lreq.ebusy_next_ms = daemon_scale_ms(DAEMON_EBUSY_NEXT_MS, 50LL);
+		lreq.enospc_retry_ms = daemon_scale_ms(DAEMON_BROKEN_RETRY_MS, 100LL);
+		lreq.end_cb = daemon_leave_end_cb;
+		lreq.forget_cb = daemon_leave_forget_cb;
+		lreq.close_store_cb = daemon_leave_close_store_cb;
+		lreq.reopen_store_cb = daemon_leave_reopen_store_cb;
+		lreq.cb_context = w;
+		lreq.has_forget = &w->has_forget;
+		lreq.grace_since_mono = &w->forget_grace_mono;
+		lreq.retry_mono = &w->leave_retry_mono;
+		lreq.ebusy_seen = &w->leave_ebusy_seen;
+
+		action = ol_leave_decide_and_purge(&lreq);
+		if (action == OL_LEAVE_PURGED) {
+			daemon_request_worker_stop(w);
+			daemon_join_worker_thread(w);
+			free(w->settings);
+			(void)pthread_cond_destroy(&w->cond);
+			(void)pthread_mutex_destroy(&w->lock);
+			free(w);
+			if (i + 1U < d->worker_count)
+				memmove(&d->workers[i], &d->workers[i + 1U], (d->worker_count - i - 1U) * sizeof(d->workers[0]));
+			d->worker_count--;
+			daemon_remove_held_if_empty(d);
+			d->status_dirty = 1;
+			continue;
+		}
+		if (action == OL_LEAVE_PURGE_STUCK) {
+			w->purge_failed_restore = 1;
+			w->broken = 1;
+			(void)pthread_mutex_lock(&d->state_lock);
+			(void)snprintf(w->phase, sizeof(w->phase), "broken");
+			w->error[0] = '\0';
+			(void)pthread_mutex_unlock(&d->state_lock);
+			d->status_dirty = 1;
+			i++;
+			continue;
+		}
+		if (action == OL_LEAVE_RETURNED_SYNC) {
+			if (w->hold_ended != 0 || w->thread_running == 0) {
+				daemon_request_worker_stop(w);
+				daemon_join_worker_thread(w);
+				daemon_leave_close_store_cb(w);
+				w->hold_ended = 0;
+				w->held = 0;
+				w->hold_client_id = 0;
+				w->hold_used_kind_hold = 0;
+				w->missing = 0;
+				(void)daemon_start_worker_thread(w);
+			} else {
+				(void)daemon_worker_exec_release(w);
+			}
+			d->status_dirty = 1;
+			i++;
+			continue;
+		}
+		if (action == OL_LEAVE_RETURNED_MISSING) {
+			daemon_request_worker_stop(w);
+			daemon_join_worker_thread(w);
+			daemon_leave_close_store_cb(w);
+			w->held = 0;
+			w->hold_client_id = 0;
+			w->hold_used_kind_hold = 0;
+			w->missing = 1;
+			(void)pthread_mutex_lock(&d->state_lock);
+			(void)snprintf(w->phase, sizeof(w->phase), "missing");
+			w->error[0] = '\0';
+			(void)pthread_mutex_unlock(&d->state_lock);
+			(void)daemon_start_worker_thread(w);
+			d->status_dirty = 1;
+			i++;
+			continue;
+		}
+		if (action == OL_LEAVE_RETRY_LATER) {
+			if (w->hold_ended != 0 && w->thread_running == 0 && w->db != NULL && w->queue != NULL)
+				(void)daemon_start_worker_thread(w);
+			(void)pthread_mutex_lock(&d->state_lock);
+			if (w->has_forget != 0 && w->broken == 0)
+				(void)snprintf(w->phase, sizeof(w->phase), "held");
+			(void)pthread_mutex_unlock(&d->state_lock);
+			d->status_dirty = 1;
+		}
+		i++;
+	}
 }
