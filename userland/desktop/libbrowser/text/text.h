@@ -646,7 +646,9 @@ enum text_break_flags {
 	TEXT_BREAK_LOOSE = 1 << 2,
 	TEXT_BREAK_NORMAL = 1 << 3,
 	TEXT_BREAK_STRICT = 1 << 4,
-	TEXT_BREAK_ANYWHERE = 1 << 5
+	TEXT_BREAK_ANYWHERE = 1 << 5,
+	/* hyphens: none, which keeps a word whole at its soft hyphens. */
+	TEXT_BREAK_NO_SOFT_HYPHEN = 1 << 6
 };
 
 /*

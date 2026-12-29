@@ -872,6 +872,16 @@ enum css_line_break {
 	CSS_LINE_BREAK_ANYWHERE
 };
 
+/*
+ * The computed keywords of hyphens.  There is no hyphenation dictionary, so
+ * auto breaks a word only where manual does: at its soft hyphens.
+ */
+enum css_hyphens {
+	CSS_HYPHENS_NONE,
+	CSS_HYPHENS_MANUAL,
+	CSS_HYPHENS_AUTO
+};
+
 /* The computed keywords of overflow-wrap (and its alias word-wrap) retained by each native style. */
 enum css_overflow_wrap {
 	CSS_OVERFLOW_WRAP_NORMAL,
@@ -2465,6 +2475,7 @@ struct css_style {
 	int native_look;
 	int word_break;
 	int line_break;
+	int hyphens;
 	int overflow_wrap;
 	int cursor;
 	/* The images before cursor's keyword (in the engine's arena; NULL for none). */
