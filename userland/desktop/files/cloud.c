@@ -982,7 +982,6 @@ cloud_parse_mounts(
 	const char *service;
 	const char *path;
 	int64_t err;
-	size_t index;
 	size_t count;
 	int same;
 
@@ -1007,9 +1006,8 @@ cloud_parse_mounts(
 	}
 	memset(parsed, 0, sizeof(parsed));
 	count = 0U;
-	for (index = 0U; index < arr->size && count < FM_CLOUD_PLACES; index++) {
-		item = arr->items[index];
-		if (item == NULL || item->type != MJ_OBJECT)
+	for (item = arr->child; item != NULL && count < FM_CLOUD_PLACES; item = item->next) {
+		if (item->type != MJ_OBJECT)
 			continue;
 		service = ol_json_text(item, "service");
 		path = ol_json_text(item, "path");
@@ -1123,7 +1121,6 @@ cloud_read_names(
 {
 	struct mj_value *arr;
 	struct mj_value *item;
-	size_t index;
 
 	/* Leaves the array empty when the field is absent. */
 	*out_count = 0U;
@@ -1132,9 +1129,8 @@ cloud_read_names(
 		return;
 
 	/* Stores each non-empty string up to CLOUD_MARKS_MAX. */
-	for (index = 0U; index < arr->size && *out_count < CLOUD_MARKS_MAX; index++) {
-		item = arr->items[index];
-		if (item == NULL || item->type != MJ_STRING || item->text == NULL || item->text[0] == '\0')
+	for (item = arr->child; item != NULL && *out_count < CLOUD_MARKS_MAX; item = item->next) {
+		if (item->type != MJ_STRING || item->text == NULL || item->text[0] == '\0')
 			continue;
 		out[*out_count] = strdup(item->text);
 		if (out[*out_count] == NULL)

@@ -1171,6 +1171,8 @@ enum fm_help {
 	FM_HELP_ABOUT
 };
 
+struct fm_cloud;
+
 /*
  * The file manager of one window: its settings, its tabs, what the last
  * frame drew and what the pointer and the keyboard are doing.
@@ -1575,9 +1577,7 @@ struct fm_app {
 	char menu_openers_path[FM_PATH_MAX];
 	time_t menu_openers_modified;
 
-struct fm_cloud;
-
-/* Whether the user chose the default of that file's type (Always Open With), kept with its ways. */
+	/* Whether the user chose the default of that file's type (Always Open With), kept with its ways. */
 	int menu_user_default;
 
 	/* The cloud sync daemon connection and cached folder marks (cloud.c). */

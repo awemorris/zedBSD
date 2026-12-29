@@ -68,9 +68,12 @@ fm_mounts_set(
 	size_t count)
 {
 	/* As many as the table holds. */
+	if (list == NULL)
+		count = 0U;
 	if (count > KL_MACHINE_MOUNTS_MAX)
 		count = KL_MACHINE_MOUNTS_MAX;
-	memcpy(mounts_known, list, count * sizeof(mounts_known[0]));
+	if (count > 0U)
+		memcpy(mounts_known, list, count * sizeof(mounts_known[0]));
 	mounts_known_count = count;
 	mounts_known_ms = mounts_now();
 }
