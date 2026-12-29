@@ -8,7 +8,10 @@
 /*
  * Google Drive v3 remote adapter implementing root, paginated listing, delta
  * changes, metadata lookup, child search, emptiness check, ranged content
- * reads, and storage quota queries (gdrive.h).
+ * reads, storage quota queries, and the changes sent to the service: new
+ * folders and files under ids taken from the service beforehand, resumable
+ * uploads that continue after a cut, renames and moves, and moves into the
+ * service's trash (gdrive.h).  Nothing here deletes a file for good.
  */
 
 #include "userland/desktop/cloudsync/gdrive.h"
@@ -19,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 
 #include "userland/desktop/cloudsync/item.h"
 #include "userland/desktop/cloudsync/names.h"
@@ -30,6 +34,18 @@
 #define GDRIVE_COST_LIST		100U
 #define GDRIVE_COST_GET			5U
 #define GDRIVE_COST_CONTENT		200U
+#define GDRIVE_COST_WRITE		50U
+
+/* One piece of a resumable upload; a multiple of 256 KiB, as the service asks. */
+#define GDRIVE_CHUNK			(8U * 1024U * 1024U)
+
+/* How many ids are asked for at once. */
+#define GDRIVE_ID_BATCH			100U
+
+/* Bounds that keep one upload call from going round for ever. */
+#define GDRIVE_SESSIONS_MAX		2U
+#define GDRIVE_QUERIES_MAX		3U
+#define GDRIVE_STUCK_MAX		3U
 
 #define GDRIVE_INCOMPLETE_STREAK_MAX	3U
 #define GDRIVE_INCOMPLETE_WAIT_MS	3600000LL
@@ -55,6 +71,33 @@ struct cl_gdrive {
 	pthread_mutex_t lock;
 	unsigned incomplete_streak;
 	int64_t incomplete_wait_until;
+	char *upload_host;		/* host[:port] of base: where an upload's own URL may be when no hosts were given */
+	char *ids[GDRIVE_ID_BATCH];	/* ids taken from the service and not used yet (lock) */
+	size_t id_count;
+};
+
+/*
+ * What an earlier try of one change left behind (the k/send record): the id a
+ * new thing is made under, and the session that holds the bytes already sent.
+ * The session is only continued when everything it was opened with still holds.
+ */
+struct gdrive_state {
+	char *id;			/* NULL: none taken */
+	char *url;			/* the session's own URL, a secret; NULL: none */
+	char *version;			/* of the bytes the session takes */
+	char *target;			/* what the session makes: a file id, or parent/name */
+	uint64_t size;
+	int64_t modified;
+};
+
+/*
+ * One upload: the file that receives the bytes and, for a new file, what it is
+ * called and where it goes.
+ */
+struct gdrive_target {
+	const char *id;			/* the file's id at the service */
+	const struct cl_edit *edit;	/* a new file; NULL: new bytes of an existing one */
+	const struct cl_item *seen;	/* new bytes: what the file was before; NULL for a new file */
 };
 
 static char *gdrive_strdup(const char *src);
@@ -62,6 +105,7 @@ static void gdrive_free_hosts(char **hosts, size_t count);
 static int gdrive_str_contains_ci(const char *haystack, const char *needle);
 static int64_t gdrive_now_mono(const struct cl_gdrive *gd);
 static int gdrive_url_encode(const char *src, char **out);
+static int gdrive_file_url(const struct cl_gdrive *gd, const char *collection, const char *id, const char *query, const char *fields, char **out);
 static int gdrive_query_escape(const char *src, char **out);
 static int gdrive_build_url(const struct cl_gdrive *gd, const char *path_and_query, char **out);
 static int gdrive_normalize_sha256(const char *raw, char out[67]);
@@ -89,9 +133,36 @@ static void gdrive_child(void *remote, struct cl_line *line, const char *parent,
 static void gdrive_empty(void *remote, struct cl_line *line, const char *id, int *empty, struct ol_outcome *outcome);
 static void gdrive_read(void *remote, struct cl_line *line, const char *id, const struct cl_item *item, uint64_t offset, uint64_t length, int (*sink)(void *context, uint64_t offset, const void *bytes, size_t length), void *context, struct ol_outcome *outcome);
 static void gdrive_space(void *remote, struct cl_line *line, uint64_t *total, uint64_t *left, struct ol_outcome *outcome);
+static void gdrive_make(void *remote, struct cl_line *line, const struct cl_edit *edit, struct cl_send *send, char id[1025], struct cl_item *item, struct ol_outcome *outcome);
+static void gdrive_content(void *remote, struct cl_line *line, const char *id, const struct cl_item *seen, struct cl_send *send, struct cl_item *item, struct ol_outcome *outcome);
+static void gdrive_change(void *remote, struct cl_line *line, const char *id, const struct cl_item *seen, const struct cl_edit *edit, struct cl_item *item, struct ol_outcome *outcome);
+static void gdrive_bin(void *remote, struct cl_line *line, const char *id, const struct cl_item *seen, struct ol_outcome *outcome);
+static void gdrive_set_outcome(struct ol_outcome *outcome, unsigned kind, const char *word);
+static void gdrive_write_words(struct ol_outcome *outcome);
+static unsigned gdrive_classify_upload(const struct ol_call *call, const struct ol_reply *reply, const char *word, unsigned kind);
+static void gdrive_send_request(const struct cl_gdrive *gd, struct cl_line *line, const char *method, const char *url, const char *body, size_t body_length, const struct ol_header *headers, size_t header_count, int source, uint64_t offset, uint64_t length, unsigned flags, unsigned (*classify)(const struct ol_call *, const struct ol_reply *, const char *, unsigned), struct ol_outcome *outcome);
+static int gdrive_format_time(int64_t seconds, char out[80]);
+static int gdrive_add_text(struct mj_value *object, const char *key, const char *text);
+static int gdrive_body(const char *id, const char *name, const char *parent, const char *mime, int64_t modified, int trashed, char **out, size_t *length);
+static int gdrive_url_allowed(const struct cl_gdrive *gd, const char *url);
+static int gdrive_state_load(const struct cl_send *send, struct gdrive_state *state);
+static int gdrive_state_save(const struct cl_send *send, const struct gdrive_state *state);
+static void gdrive_state_clear(struct gdrive_state *state);
+static void gdrive_state_drop_session(struct gdrive_state *state);
+static int gdrive_take_id(struct cl_gdrive *gd, struct cl_line *line, char **id_out, struct ol_outcome *outcome);
+static int gdrive_folder_gone(const struct cl_gdrive *gd, struct cl_line *line, const char *id, int *gone, struct ol_outcome *outcome);
+static int gdrive_matches(const struct cl_item *item, int folder, const char *version, uint64_t size);
+static int gdrive_other_bytes(const struct cl_item *item, const char *version);
+static void gdrive_finish(struct cl_gdrive *gd, struct cl_line *line, const char *id, int folder, uint64_t size, struct cl_item *item, struct ol_outcome *outcome);
+static void gdrive_made_before(struct cl_gdrive *gd, struct cl_line *line, const char *id, const struct cl_edit *edit, const struct cl_send *send, struct cl_item *item, struct ol_outcome *outcome);
+static int gdrive_session_lost(struct cl_gdrive *gd, struct cl_line *line, const struct gdrive_target *target, const struct cl_send *send, struct cl_item *item, struct ol_outcome *outcome);
+static void gdrive_session_start(const struct cl_gdrive *gd, struct cl_line *line, const struct gdrive_target *target, const struct cl_send *send, struct gdrive_state *state, struct ol_outcome *outcome);
+static void gdrive_session_put(const struct cl_gdrive *gd, struct cl_line *line, const struct cl_send *send, const char *url, uint64_t from, uint64_t end, int query, struct ol_outcome *outcome);
+static int gdrive_range_next(const char *range, uint64_t *next);
+static void gdrive_upload(struct cl_gdrive *gd, struct cl_line *line, const struct gdrive_target *target, const struct cl_send *send, struct gdrive_state *state, struct cl_item *item, struct ol_outcome *outcome);
 
 /*
- * Static remote vtable for Google Drive read operations.
+ * Static remote vtable for Google Drive.
  */
 static const struct cl_remote gdrive_vtable = {
 	"Google Drive",
@@ -104,10 +175,10 @@ static const struct cl_remote gdrive_vtable = {
 	gdrive_child,
 	gdrive_empty,
 	gdrive_read,
-	NULL,
-	NULL,
-	NULL,
-	NULL,
+	gdrive_make,
+	gdrive_content,
+	gdrive_change,
+	gdrive_bin,
 	gdrive_space
 };
 
@@ -121,7 +192,9 @@ cl_gdrive_open(
 {
 	struct cl_gdrive *gd;
 	const char *base_src;
+	const char *host;
 	size_t base_len;
+	size_t host_len;
 	size_t i;
 	int error;
 
@@ -150,6 +223,18 @@ cl_gdrive_open(
 	if (base_len > 0U)
 		memcpy(gd->base, base_src, base_len);
 	gd->base[base_len] = '\0';
+
+	/* Keeps the base's host[:port] for judging an upload's own URL. */
+	host = strstr(gd->base, "://");
+	host = host != NULL ? host + 3 : gd->base;
+	host_len = strcspn(host, "/");
+	gd->upload_host = malloc(host_len + 1U);
+	if (gd->upload_host == NULL) {
+		cl_gdrive_close(gd);
+		return ENOMEM;
+	}
+	memcpy(gd->upload_host, host, host_len);
+	gd->upload_host[host_len] = '\0';
 
 	/* Copies optional host allowlist overrides. */
 	if (options != NULL && options->hosts != NULL && options->host_count > 0U) {
@@ -193,6 +278,8 @@ void
 cl_gdrive_close(
 	struct cl_gdrive *gdrive)
 {
+	size_t i;
+
 	/* Accepts NULL safely. */
 	if (gdrive == NULL)
 		return;
@@ -200,6 +287,9 @@ cl_gdrive_close(
 	/* Releases synchronization state and owned strings. */
 	(void)pthread_mutex_destroy(&gdrive->lock);
 	gdrive_free_hosts(gdrive->hosts, gdrive->host_count);
+	for (i = 0U; i < gdrive->id_count; i++)
+		free(gdrive->ids[i]);
+	free(gdrive->upload_host);
 	free(gdrive->base);
 	free(gdrive);
 }
@@ -213,7 +303,7 @@ cl_gdrive_remote(
 {
 	(void)gdrive;
 
-	/* Returns the shared read-only Google Drive vtable. */
+	/* Returns the shared Google Drive vtable. */
 	return &gdrive_vtable;
 }
 
@@ -2408,4 +2498,1446 @@ gdrive_space(
 	*left = (usage_val >= limit_val) ? 0ULL : (uint64_t)(limit_val - usage_val);
 	mj_free(root);
 	outcome->kind = OL_DONE;
+}
+
+/*
+ * Changes sent to the service.
+ *
+ * Every change may be sent again after an answer was lost.  A new thing is
+ * made under an id taken from the service and saved before the request that
+ * uses it, so a second try finds the first one instead of making another.  An
+ * upload keeps its session URL and goes on from what the service says it has.
+ * A removal moves the thing into the service's trash.
+ */
+
+/* Replaces an outcome with one judged here, keeping the HTTP status. */
+static void
+gdrive_set_outcome(
+	struct ol_outcome *outcome,
+	unsigned kind,
+	const char *word)
+{
+	int status;
+
+	/* The old reply is released, which also wipes the struct. */
+	status = outcome->status;
+	ol_outcome_clear(outcome);
+
+	outcome->kind = kind;
+	outcome->status = status;
+	outcome->reply.content_start = -1;
+	outcome->reply.content_total = -1;
+	if (word != NULL)
+		(void)snprintf(outcome->word, sizeof(outcome->word), "%s", word);
+}
+
+/* Turns the service's reason words into the words the queue shows. */
+static void
+gdrive_write_words(
+	struct ol_outcome *outcome)
+{
+	/* Only a refusal of this one change carries a word for the user. */
+	if (outcome->kind != OL_REFUSED)
+		return;
+
+	/* A file of another owner may not be changed or trashed. */
+	if (strcasecmp(outcome->word, "insufficientFilePermissions") == 0) {
+		(void)snprintf(outcome->word, sizeof(outcome->word), "read_only");
+		return;
+	}
+
+	if (outcome->status == 413)
+		(void)snprintf(outcome->word, sizeof(outcome->word), "large");
+}
+
+/* Classifies an answer of an upload's own URL, where 308 means "go on". */
+static unsigned
+gdrive_classify_upload(
+	const struct ol_call *call,
+	const struct ol_reply *reply,
+	const char *word,
+	unsigned kind)
+{
+	unsigned mapped;
+
+	if (reply->status == 308)
+		return OL_DONE;
+
+	mapped = gdrive_classify_common(call, reply, word, kind);
+
+	/* A refused session is opened again; it does not stop the account. */
+	if (reply->status == 403 && mapped == OL_DENIED)
+		return OL_REFUSED;
+
+	return mapped;
+}
+
+/* Sends one request of a change, with a body from memory or from the source file. */
+static void
+gdrive_send_request(
+	const struct cl_gdrive *gd,
+	struct cl_line *line,
+	const char *method,
+	const char *url,
+	const char *body,
+	size_t body_length,
+	const struct ol_header *headers,
+	size_t header_count,
+	int source,
+	uint64_t offset,
+	uint64_t length,
+	unsigned flags,
+	unsigned (*classify)(const struct ol_call *, const struct ol_reply *, const char *, unsigned),
+	struct ol_outcome *outcome)
+{
+	struct ol_call call;
+
+	memset(&call, 0, sizeof(call));
+	ol_request_init(&call.request);
+	call.request.method = method;
+	call.request.url = url;
+	call.request.hosts = (const char *const *)gd->hosts;
+	call.request.host_count = gd->host_count;
+	call.request.headers = headers;
+	call.request.header_count = header_count;
+	call.request.cancel = line->cancel;
+	call.flags = flags;
+	call.cost = GDRIVE_COST_WRITE;
+	call.classify = classify;
+
+	if (body != NULL) {
+		call.request.body = body;
+		call.request.body_length = body_length;
+	}
+
+	/* A piece of the file is read from the source as it is sent. */
+	if (source >= 0 && length > 0U) {
+		call.request.body_file = source;
+		call.request.body_offset = (int64_t)offset;
+		call.request.body_file_length = (int64_t)length;
+	}
+
+	/* The call starts from an empty outcome; the last reply is released. */
+	ol_outcome_clear(outcome);
+	ol_session_call(line->session, line->http, &call, outcome);
+}
+
+/* Writes a time of seconds since 1970 as the service reads it (RFC 3339). */
+static int
+gdrive_format_time(
+	int64_t seconds,
+	char out[80])
+{
+	struct tm parts;
+	time_t when;
+
+	when = (time_t)seconds;
+	if (gmtime_r(&when, &parts) == NULL)
+		return EINVAL;
+	if (parts.tm_year < -1900 || parts.tm_year > 8099)
+		return EINVAL;
+
+	(void)snprintf(out, 80U, "%04d-%02d-%02dT%02d:%02d:%02d.000Z",
+		       parts.tm_year + 1900,
+		       parts.tm_mon + 1,
+		       parts.tm_mday,
+		       parts.tm_hour,
+		       parts.tm_min,
+		       parts.tm_sec);
+	return 0;
+}
+
+/* Adds one string member to a JSON object when the string is given. */
+static int
+gdrive_add_text(
+	struct mj_value *object,
+	const char *key,
+	const char *text)
+{
+	if (text == NULL)
+		return 0;
+	return ol_json_set_text(object, key, text);
+}
+
+/* Writes the metadata of a create or update request; absent members are NULL, -1 or 0. */
+static int
+gdrive_body(
+	const char *id,
+	const char *name,
+	const char *parent,
+	const char *mime,
+	int64_t modified,
+	int trashed,
+	char **out,
+	size_t *length)
+{
+	struct mj_value *object;
+	struct mj_value *parents;
+	struct mj_value *entry;
+	char when[80];
+	int error;
+
+	*out = NULL;
+	*length = 0U;
+	object = mj_new(MJ_OBJECT);
+	if (object == NULL)
+		return ENOMEM;
+
+	error = gdrive_add_text(object, "id", id);
+	if (error == 0)
+		error = gdrive_add_text(object, "name", name);
+	if (error == 0)
+		error = gdrive_add_text(object, "mimeType", mime);
+
+	/* One parent, as a one-element array. */
+	if (error == 0 && parent != NULL) {
+		parents = mj_new(MJ_ARRAY);
+		entry = mj_new(MJ_STRING);
+		if (parents == NULL || entry == NULL) {
+			mj_free(parents);
+			mj_free(entry);
+			error = ENOMEM;
+		} else {
+			entry->text = gdrive_strdup(parent);
+			mj_append(parents, entry);
+			if (entry->text == NULL)
+				error = ENOMEM;
+			else
+				error = mj_attach(object, "parents", parents);
+			if (error != 0)
+				mj_free(parents);
+		}
+	}
+
+	if (error == 0 && modified >= 0) {
+		if (gdrive_format_time(modified, when) == 0)
+			error = gdrive_add_text(object, "modifiedTime", when);
+	}
+
+	/* Into the trash, never a permanent delete. */
+	if (error == 0 && trashed != 0)
+		error = ol_json_set_boolean(object, "trashed", 1);
+
+	if (error == 0)
+		error = ol_json_write(object, out, length);
+	mj_free(object);
+	return error;
+}
+
+/* Builds <base><collection>[/<id>]?[<query>&]fields=<fields>. */
+static int
+gdrive_file_url(
+	const struct cl_gdrive *gd,
+	const char *collection,
+	const char *id,
+	const char *query,
+	const char *fields,
+	char **out)
+{
+	char *enc_id;
+	char *enc_fields;
+	char *path;
+	size_t cap;
+	int error;
+
+	*out = NULL;
+	enc_id = NULL;
+	enc_fields = NULL;
+	if (id != NULL) {
+		error = gdrive_url_encode(id, &enc_id);
+		if (error != 0)
+			return error;
+	}
+	error = gdrive_url_encode(fields, &enc_fields);
+	if (error != 0) {
+		free(enc_id);
+		return error;
+	}
+
+	cap = 32U + strlen(collection) + strlen(enc_fields) +
+	      (enc_id != NULL ? strlen(enc_id) : 0U) +
+	      (query != NULL ? strlen(query) : 0U);
+	path = malloc(cap);
+	if (path == NULL) {
+		free(enc_id);
+		free(enc_fields);
+		return ENOMEM;
+	}
+	(void)snprintf(path, cap, "%s%s%s?%s%sfields=%s",
+		       collection,
+		       enc_id != NULL ? "/" : "",
+		       enc_id != NULL ? enc_id : "",
+		       query != NULL ? query : "",
+		       query != NULL ? "&" : "",
+		       enc_fields);
+	free(enc_id);
+	free(enc_fields);
+
+	error = gdrive_build_url(gd, path, out);
+	free(path);
+	return error;
+}
+
+/* Reports 1 when an upload's URL points where this account's uploads may go. */
+static int
+gdrive_url_allowed(
+	const struct cl_gdrive *gd,
+	const char *url)
+{
+	const char *one_host[1];
+
+	if (strlen(url) > CL_URL_MAX)
+		return 0;
+	if (gd->host_count > 0U)
+		return ol_http_host_allowed(url, (const char *const *)gd->hosts, gd->host_count);
+
+	one_host[0] = gd->upload_host;
+	return ol_http_host_allowed(url, one_host, 1U);
+}
+
+/* Reads the k/send record of one change; an absent record leaves state empty. */
+static int
+gdrive_state_load(
+	const struct cl_send *send,
+	struct gdrive_state *state)
+{
+	struct mj_value *root;
+	const char *text;
+	char *saved;
+	int64_t number;
+	int error;
+
+	memset(state, 0, sizeof(*state));
+	state->modified = -1;
+	if (send->saved == NULL)
+		return 0;
+
+	saved = NULL;
+	error = send->saved(send->context, &saved);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+	if (saved == NULL)
+		return 0;
+
+	root = NULL;
+	error = ol_json_parse(saved, strlen(saved), &root);
+	free(saved);
+	if (error == ENOMEM)
+		return ENOMEM;
+
+	/* A record that does not read is as if there were none. */
+	if (error != 0 || root->type != MJ_OBJECT) {
+		mj_free(root);
+		return 0;
+	}
+
+	error = 0;
+	text = ol_json_text(root, "id");
+	if (text != NULL && text[0] != '\0' && strlen(text) <= CL_ID_MAX) {
+		state->id = gdrive_strdup(text);
+		if (state->id == NULL)
+			error = ENOMEM;
+	}
+	text = ol_json_text(root, "url");
+	if (error == 0 && text != NULL && text[0] != '\0') {
+		state->url = gdrive_strdup(text);
+		if (state->url == NULL)
+			error = ENOMEM;
+	}
+	text = ol_json_text(root, "v");
+	if (error == 0 && text != NULL) {
+		state->version = gdrive_strdup(text);
+		if (state->version == NULL)
+			error = ENOMEM;
+	}
+	text = ol_json_text(root, "to");
+	if (error == 0 && text != NULL) {
+		state->target = gdrive_strdup(text);
+		if (state->target == NULL)
+			error = ENOMEM;
+	}
+	if (ol_json_integer(root, "n", &number) == 0 && number >= 0)
+		state->size = (uint64_t)number;
+	if (ol_json_integer(root, "m", &number) == 0)
+		state->modified = number;
+
+	mj_free(root);
+	if (error != 0)
+		gdrive_state_clear(state);
+	return error;
+}
+
+/* Commits the k/send record of one change before anything relies on it. */
+static int
+gdrive_state_save(
+	const struct cl_send *send,
+	const struct gdrive_state *state)
+{
+	struct mj_value *object;
+	char *text;
+	size_t length;
+	int error;
+
+	/* Without a way to keep the record nothing may be made. */
+	if (send->save == NULL)
+		return EINVAL;
+
+	object = mj_new(MJ_OBJECT);
+	if (object == NULL)
+		return ENOMEM;
+
+	error = gdrive_add_text(object, "id", state->id);
+	if (error == 0)
+		error = gdrive_add_text(object, "url", state->url);
+	if (error == 0 && state->url != NULL) {
+		error = gdrive_add_text(object, "v", state->version);
+		if (error == 0)
+			error = gdrive_add_text(object, "to", state->target);
+		if (error == 0)
+			error = ol_json_set_integer(object, "n", (int64_t)state->size);
+		if (error == 0)
+			error = ol_json_set_integer(object, "m", state->modified);
+	}
+
+	text = NULL;
+	length = 0U;
+	if (error == 0)
+		error = ol_json_write(object, &text, &length);
+	mj_free(object);
+	if (error == 0)
+		error = send->save(send->context, text);
+	free(text);
+	return error;
+}
+
+/* Releases the strings of one k/send record. */
+static void
+gdrive_state_clear(
+	struct gdrive_state *state)
+{
+	free(state->id);
+	gdrive_state_drop_session(state);
+	memset(state, 0, sizeof(*state));
+	state->modified = -1;
+}
+
+/* Forgets the session of a record; the id of a new thing stays. */
+static void
+gdrive_state_drop_session(
+	struct gdrive_state *state)
+{
+	free(state->url);
+	free(state->version);
+	free(state->target);
+	state->url = NULL;
+	state->version = NULL;
+	state->target = NULL;
+	state->size = 0ULL;
+}
+
+/* Takes one unused id, asking the service for a batch when none is left. */
+static int
+gdrive_take_id(
+	struct cl_gdrive *gd,
+	struct cl_line *line,
+	char **id_out,
+	struct ol_outcome *outcome)
+{
+	struct mj_value *root;
+	struct mj_value *ids;
+	struct mj_value *entry;
+	char *url;
+	char *copy;
+
+	*id_out = NULL;
+	(void)pthread_mutex_lock(&gd->lock);
+	if (gd->id_count > 0U) {
+		gd->id_count--;
+		*id_out = gd->ids[gd->id_count];
+	}
+	(void)pthread_mutex_unlock(&gd->lock);
+	if (*id_out != NULL)
+		return 0;
+
+	url = NULL;
+	if (gdrive_build_url(gd, "/drive/v3/files/generateIds?count=100&space=drive&type=files&fields=ids", &url) != 0) {
+		gdrive_set_outcome(outcome, OL_FAILED, NULL);
+		return ENOMEM;
+	}
+	ol_outcome_clear(outcome);
+	gdrive_call(gd, line->session, line->http, line->cancel, "GET", url, 0U,
+		    GDRIVE_COST_GET, gdrive_classify_common, -1, -1, 0U, outcome);
+	free(url);
+	if (outcome->kind != OL_DONE)
+		return EIO;
+
+	root = NULL;
+	if (outcome->reply.body == NULL ||
+	    ol_json_parse(outcome->reply.body, outcome->reply.length, &root) != 0 ||
+	    root->type != MJ_OBJECT) {
+		mj_free(root);
+		gdrive_set_outcome(outcome, OL_BROKEN, NULL);
+		return EPROTO;
+	}
+	ids = ol_json_array(root, "ids");
+
+	/* One for this change, the rest into the pool for the next ones. */
+	(void)pthread_mutex_lock(&gd->lock);
+	for (entry = ids != NULL ? ids->child : NULL; entry != NULL; entry = entry->next) {
+		if (entry->type != MJ_STRING || entry->text == NULL || entry->text[0] == '\0')
+			continue;
+		if (strlen(entry->text) > CL_ID_MAX || gdrive_check_id_key(entry->text) != 0)
+			continue;
+		if (*id_out != NULL && gd->id_count >= GDRIVE_ID_BATCH)
+			break;
+		copy = gdrive_strdup(entry->text);
+		if (copy == NULL)
+			break;
+		if (*id_out == NULL)
+			*id_out = copy;
+		else
+			gd->ids[gd->id_count++] = copy;
+	}
+	(void)pthread_mutex_unlock(&gd->lock);
+	mj_free(root);
+
+	if (*id_out == NULL) {
+		gdrive_set_outcome(outcome, OL_BROKEN, NULL);
+		return EPROTO;
+	}
+	return 0;
+}
+
+/*
+ * Looks whether a folder is still one things can be put into.  A trashed
+ * folder reads as gone: what is put there would be deleted with it later.
+ */
+static int
+gdrive_folder_gone(
+	const struct cl_gdrive *gd,
+	struct cl_line *line,
+	const char *id,
+	int *gone,
+	struct ol_outcome *outcome)
+{
+	struct mj_value *root;
+	const char *mime;
+	char *url;
+	int trashed;
+
+	*gone = 0;
+	url = NULL;
+	if (gdrive_file_url(gd, "/drive/v3/files", id, NULL, "id,trashed,mimeType", &url) != 0) {
+		gdrive_set_outcome(outcome, OL_FAILED, NULL);
+		return ENOMEM;
+	}
+	ol_outcome_clear(outcome);
+	gdrive_call(gd, line->session, line->http, line->cancel, "GET", url, 0U,
+		    GDRIVE_COST_GET, gdrive_classify_common, -1, -1, 0U, outcome);
+	free(url);
+	if (outcome->kind == OL_MISSING) {
+		*gone = 1;
+		return 0;
+	}
+	if (outcome->kind != OL_DONE)
+		return EIO;
+
+	root = NULL;
+	trashed = 0;
+	if (outcome->reply.body == NULL ||
+	    ol_json_parse(outcome->reply.body, outcome->reply.length, &root) != 0 ||
+	    root->type != MJ_OBJECT) {
+		mj_free(root);
+		gdrive_set_outcome(outcome, OL_BROKEN, NULL);
+		return EPROTO;
+	}
+	mime = ol_json_text(root, "mimeType");
+	(void)ol_json_boolean(root, "trashed", &trashed);
+	if (trashed != 0 || mime == NULL || strcmp(mime, GDRIVE_FOLDER_MIME) != 0)
+		*gone = 1;
+	mj_free(root);
+	return 0;
+}
+
+/* Reports 1 when a thing found at the service is the one this change makes. */
+static int
+gdrive_matches(
+	const struct cl_item *item,
+	int folder,
+	const char *version,
+	uint64_t size)
+{
+	if (folder != 0)
+		return item->kind == (unsigned)CL_FOLDER ? 1 : 0;
+	if (item->kind == (unsigned)CL_FOLDER)
+		return 0;
+
+	/* Two empty files hold the same bytes, whatever the service calls them. */
+	if (size == 0ULL)
+		return item->size == 0ULL ? 1 : 0;
+
+	if (item->kind != (unsigned)CL_FILE || item->size != size)
+		return 0;
+	return cl_item_same(item, version);
+}
+
+/* Reports 1 when a file's SHA-256 says it holds other bytes than the version sent. */
+static int
+gdrive_other_bytes(
+	const struct cl_item *item,
+	const char *version)
+{
+	if (item->version == NULL || version == NULL)
+		return 0;
+	if (strncmp(item->version, "s:", 2U) != 0 || strncmp(version, "s:", 2U) != 0)
+		return 0;
+	return strcmp(item->version, version) != 0 ? 1 : 0;
+}
+
+/*
+ * Turns the answer of an accepted change into an item.  An answer without the
+ * SHA-256 is asked for once more; when the item cannot be read the change is
+ * of unknown outcome and is checked again later.
+ */
+static void
+gdrive_finish(
+	struct cl_gdrive *gd,
+	struct cl_line *line,
+	const char *id,
+	int folder,
+	uint64_t size,
+	struct cl_item *item,
+	struct ol_outcome *outcome)
+{
+	struct mj_value *root;
+	char parsed_id[1025];
+	int omit;
+	int trashed;
+	int whole;
+
+	root = NULL;
+	whole = 0;
+	omit = 0;
+	trashed = 0;
+	if (outcome->reply.body != NULL &&
+	    ol_json_parse(outcome->reply.body, outcome->reply.length, &root) == 0 &&
+	    gdrive_parse_file(root, parsed_id, item, &omit, &trashed) == 0 &&
+	    omit == 0 && trashed == 0 && strcmp(parsed_id, id) == 0) {
+		if (folder != 0 || size == 0ULL)
+			whole = 1;
+		else if (item->kind == (unsigned)CL_FILE && item->version != NULL && item->version[0] == 's')
+			whole = 1;
+	}
+	mj_free(root);
+	if (whole != 0) {
+		gdrive_set_outcome(outcome, OL_DONE, NULL);
+		return;
+	}
+
+	cl_item_clear(item);
+	ol_outcome_clear(outcome);
+	gdrive_item(gd, line, id, item, outcome);
+	if (outcome->kind != OL_DONE) {
+		cl_item_clear(item);
+		gdrive_set_outcome(outcome, OL_UNKNOWN, NULL);
+	}
+}
+
+/*
+ * Judges the file already at a new thing's id: the same one is done, another
+ * one (changed after it was made) gives the id up and reports the name as
+ * taken, so both contents stay.  OL_MISSING: nothing is there.
+ */
+static void
+gdrive_made_before(
+	struct cl_gdrive *gd,
+	struct cl_line *line,
+	const char *id,
+	const struct cl_edit *edit,
+	const struct cl_send *send,
+	struct cl_item *item,
+	struct ol_outcome *outcome)
+{
+	ol_outcome_clear(outcome);
+	gdrive_item(gd, line, id, item, outcome);
+	if (outcome->kind != OL_DONE)
+		return;
+	if (gdrive_matches(item, edit->folder, send->version, send->size) != 0)
+		return;
+
+	cl_item_clear(item);
+	if (send->save == NULL || send->save(send->context, NULL) != 0) {
+		gdrive_set_outcome(outcome, OL_FAILED, NULL);
+		return;
+	}
+	gdrive_set_outcome(outcome, OL_CONFLICT, "exists");
+}
+
+/*
+ * Looks what became of an upload whose session the service no longer knows.
+ * Returns 0 when a new session is to be opened, 1 when outcome says the end.
+ */
+static int
+gdrive_session_lost(
+	struct cl_gdrive *gd,
+	struct cl_line *line,
+	const struct gdrive_target *target,
+	const struct cl_send *send,
+	struct cl_item *item,
+	struct ol_outcome *outcome)
+{
+	const char *before;
+
+	if (target->edit != NULL) {
+		gdrive_made_before(gd, line, target->id, target->edit, send, item, outcome);
+		return outcome->kind == OL_MISSING ? 0 : 1;
+	}
+
+	ol_outcome_clear(outcome);
+	gdrive_item(gd, line, target->id, item, outcome);
+	if (outcome->kind == OL_MISSING) {
+		gdrive_set_outcome(outcome, OL_CONFLICT, NULL);
+		return 1;
+	}
+	if (outcome->kind != OL_DONE)
+		return 1;
+
+	/*
+	 * The bytes count as arrived only when they can be told apart from the
+	 * ones the file had before.
+	 */
+	before = target->seen != NULL ? target->seen->version : NULL;
+	if (before != NULL && send->version != NULL && strcmp(before, send->version) != 0 &&
+	    gdrive_matches(item, 0, send->version, send->size) != 0)
+		return 1;
+
+	cl_item_clear(item);
+	return 0;
+}
+
+/* Opens a resumable session and saves its URL before any byte is sent to it. */
+static void
+gdrive_session_start(
+	const struct cl_gdrive *gd,
+	struct cl_line *line,
+	const struct gdrive_target *target,
+	const struct cl_send *send,
+	struct gdrive_state *state,
+	struct ol_outcome *outcome)
+{
+	struct ol_header headers[3];
+	const char *method;
+	char length_text[24];
+	char *url;
+	char *body;
+	char *location;
+	char *version;
+	char *key;
+	size_t body_length;
+	size_t key_cap;
+	int error;
+
+	body = NULL;
+	body_length = 0U;
+	url = NULL;
+	if (target->edit != NULL) {
+		method = "POST";
+		error = gdrive_body(target->id, target->edit->name, target->edit->parent, NULL,
+				    send->modified, 0, &body, &body_length);
+		if (error == 0)
+			error = gdrive_file_url(gd, "/upload/drive/v3/files", NULL, "uploadType=resumable",
+						GDRIVE_FILE_FIELDS, &url);
+	} else {
+		method = "PATCH";
+		error = gdrive_body(NULL, NULL, NULL, NULL, send->modified, 0, &body, &body_length);
+		if (error == 0)
+			error = gdrive_file_url(gd, "/upload/drive/v3/files", target->id, "uploadType=resumable",
+						GDRIVE_FILE_FIELDS, &url);
+	}
+	if (error != 0) {
+		free(body);
+		free(url);
+		gdrive_set_outcome(outcome, OL_FAILED, NULL);
+		return;
+	}
+
+	(void)snprintf(length_text, sizeof(length_text), "%llu", (unsigned long long)send->size);
+	headers[0].name = "Content-Type";
+	headers[0].value = "application/json; charset=UTF-8";
+	headers[1].name = "X-Upload-Content-Type";
+	headers[1].value = "application/octet-stream";
+	headers[2].name = "X-Upload-Content-Length";
+	headers[2].value = length_text;
+
+	gdrive_send_request(gd, line, method, url, body, body_length, headers, 3U,
+			    -1, 0U, 0U, OL_CALL_WRITE, gdrive_classify_common, outcome);
+	free(body);
+	free(url);
+	if (outcome->kind != OL_DONE)
+		return;
+
+	/* The session URL is used only when it is one of this account's hosts. */
+	location = outcome->reply.location;
+	if (outcome->status != 200 || location == NULL || gdrive_url_allowed(gd, location) == 0) {
+		gdrive_set_outcome(outcome, OL_BROKEN, NULL);
+		return;
+	}
+
+	/* What the session was opened with, to tell later whether it still fits. */
+	version = gdrive_strdup(send->version != NULL ? send->version : "");
+	key_cap = strlen(target->id) + 1U;
+	if (target->edit != NULL)
+		key_cap = strlen(target->edit->parent) + strlen(target->edit->name) + 2U;
+	key = malloc(key_cap);
+	if (key != NULL) {
+		if (target->edit != NULL)
+			(void)snprintf(key, key_cap, "%s/%s", target->edit->parent, target->edit->name);
+		else
+			(void)snprintf(key, key_cap, "%s", target->id);
+	}
+	gdrive_state_drop_session(state);
+	state->url = gdrive_strdup(location);
+	state->version = version;
+	state->target = key;
+	state->size = send->size;
+	state->modified = send->modified;
+	if (state->url == NULL || state->version == NULL || state->target == NULL ||
+	    gdrive_state_save(send, state) != 0) {
+		gdrive_state_drop_session(state);
+		gdrive_set_outcome(outcome, OL_FAILED, NULL);
+		return;
+	}
+	gdrive_set_outcome(outcome, OL_DONE, NULL);
+}
+
+/* Sends one piece of the file to a session, or asks how much it has (query). */
+static void
+gdrive_session_put(
+	const struct cl_gdrive *gd,
+	struct cl_line *line,
+	const struct cl_send *send,
+	const char *url,
+	uint64_t from,
+	uint64_t end,
+	int query,
+	struct ol_outcome *outcome)
+{
+	struct ol_header header;
+	char range[80];
+	size_t header_count;
+	uint64_t length;
+	unsigned flags;
+	int source;
+
+	header_count = 1U;
+	range[0] = '\0';
+	source = -1;
+	length = 0U;
+	flags = OL_CALL_PLAIN;
+	if (query != 0) {
+		(void)snprintf(range, sizeof(range), "bytes */%llu", (unsigned long long)send->size);
+	} else {
+		flags |= OL_CALL_WRITE;
+		source = send->source;
+		length = end - from;
+
+		/* An empty file is a single request without a range. */
+		if (send->size == 0ULL)
+			header_count = 0U;
+		else
+			(void)snprintf(range, sizeof(range), "bytes %llu-%llu/%llu",
+				       (unsigned long long)from,
+				       (unsigned long long)(end - 1ULL),
+				       (unsigned long long)send->size);
+	}
+	header.name = "Content-Range";
+	header.value = range;
+
+	gdrive_send_request(gd, line, "PUT", url, NULL, 0U, &header, header_count,
+			    source, from, length, flags, gdrive_classify_upload, outcome);
+}
+
+/* Reads "bytes=0-N" of a 308 answer; no Range means nothing was received. */
+static int
+gdrive_range_next(
+	const char *range,
+	uint64_t *next)
+{
+	const char *digit;
+	uint64_t last;
+
+	*next = 0U;
+	if (range[0] == '\0')
+		return 0;
+	if (strncmp(range, "bytes=0-", 8U) != 0)
+		return EINVAL;
+
+	digit = range + 8;
+	if (*digit == '\0')
+		return EINVAL;
+	last = 0U;
+	while (*digit >= '0' && *digit <= '9') {
+		if (last > (UINT64_MAX - 10U) / 10U)
+			return EINVAL;
+		last = last * 10U + (uint64_t)(*digit - '0');
+		digit++;
+	}
+	if (*digit != '\0')
+		return EINVAL;
+
+	*next = last + 1U;
+	return 0;
+}
+
+/*
+ * Sends the bytes of a file through a resumable session, continuing a saved
+ * one.  The place to go on from is always the one the service states.  Before
+ * the last piece the caller's version check runs, so a change made at the
+ * service meanwhile is not overwritten.
+ */
+static void
+gdrive_upload(
+	struct cl_gdrive *gd,
+	struct cl_line *line,
+	const struct gdrive_target *target,
+	const struct cl_send *send,
+	struct gdrive_state *state,
+	struct cl_item *item,
+	struct ol_outcome *outcome)
+{
+	uint64_t position;
+	uint64_t next;
+	uint64_t end;
+	uint64_t round;
+	uint64_t limit;
+	unsigned sessions;
+	unsigned queries;
+	unsigned stuck;
+	int known;
+	int query;
+	int result;
+
+	position = 0U;
+	known = 0;
+	sessions = 0U;
+	queries = 0U;
+	stuck = 0U;
+	limit = send->size / GDRIVE_CHUNK + 64U;
+
+	for (round = 0U; round < limit; round++) {
+		if (state->url == NULL) {
+			/* A second new session is the last: the outcome of the first stands. */
+			if (sessions >= GDRIVE_SESSIONS_MAX) {
+				if (outcome->kind == OL_DONE)
+					gdrive_set_outcome(outcome, OL_UNKNOWN, NULL);
+				return;
+			}
+			sessions++;
+			gdrive_session_start(gd, line, target, send, state, outcome);
+			if (outcome->kind != OL_DONE) {
+				if (target->edit != NULL && outcome->status == 409) {
+					gdrive_made_before(gd, line, target->id, target->edit, send, item, outcome);
+					if (outcome->kind == OL_MISSING) {
+						(void)send->save(send->context, NULL);
+						gdrive_set_outcome(outcome, OL_CONFLICT, "exists");
+					}
+				}
+				return;
+			}
+			position = 0U;
+			known = 1;
+			stuck = 0U;
+		}
+
+		query = known != 0 ? 0 : 1;
+		if (query != 0) {
+			gdrive_session_put(gd, line, send, state->url, 0U, 0U, 1, outcome);
+		} else {
+			end = position + GDRIVE_CHUNK;
+			if (end > send->size)
+				end = send->size;
+
+			/* Looks at the file once more before the piece that replaces it. */
+			if (end == send->size && send->last != NULL) {
+				result = send->last(send->context);
+				if (result == ESTALE) {
+					gdrive_set_outcome(outcome, OL_CONFLICT, NULL);
+					return;
+				}
+				if (result != 0) {
+					gdrive_set_outcome(outcome, OL_FAILED, NULL);
+					return;
+				}
+			}
+			gdrive_session_put(gd, line, send, state->url, position, end, 0, outcome);
+		}
+
+		if (outcome->kind == OL_DONE && outcome->status == 308) {
+			/* The service's Range says where to go on, not what was sent. */
+			if (gdrive_range_next(outcome->reply.range, &next) != 0 || next > send->size) {
+				gdrive_set_outcome(outcome, OL_BROKEN, NULL);
+				return;
+			}
+			if (send->progress != NULL && send->progress(send->context, next) != 0) {
+				gdrive_set_outcome(outcome, OL_FAILED, NULL);
+				return;
+			}
+			if (query == 0) {
+				if (next <= position)
+					stuck++;
+				else
+					stuck = 0U;
+				if (stuck >= GDRIVE_STUCK_MAX) {
+					gdrive_set_outcome(outcome, OL_BROKEN, NULL);
+					return;
+				}
+			}
+			position = next;
+			known = 1;
+
+			/* Every byte is there but the session did not end: ask, then start again. */
+			if (send->size > 0U && position >= send->size) {
+				if (query != 0) {
+					gdrive_state_drop_session(state);
+					if (gdrive_state_save(send, state) != 0) {
+						gdrive_set_outcome(outcome, OL_FAILED, NULL);
+						return;
+					}
+				} else {
+					known = 0;
+				}
+			}
+			continue;
+		}
+
+		if (outcome->kind == OL_DONE) {
+			if (send->progress != NULL)
+				(void)send->progress(send->context, send->size);
+			gdrive_finish(gd, line, target->id, 0, send->size, item, outcome);
+
+			/*
+			 * The service keeps a file's bytes as sent, so other
+			 * bytes in the answer are a later writer's.
+			 */
+			if (outcome->kind == OL_DONE && gdrive_other_bytes(item, send->version) != 0) {
+				cl_item_clear(item);
+				if (target->edit == NULL) {
+					gdrive_set_outcome(outcome, OL_CONFLICT, NULL);
+				} else if (send->save == NULL || send->save(send->context, NULL) != 0) {
+					gdrive_set_outcome(outcome, OL_FAILED, NULL);
+				} else {
+					gdrive_set_outcome(outcome, OL_CONFLICT, "exists");
+				}
+			}
+			return;
+		}
+
+		/* A session the service forgot: the file may have arrived before. */
+		if (outcome->status == 404 || outcome->status == 410) {
+			if (gdrive_session_lost(gd, line, target, send, item, outcome) != 0)
+				return;
+		} else if (target->edit != NULL && outcome->status == 409) {
+			gdrive_made_before(gd, line, target->id, target->edit, send, item, outcome);
+			if (outcome->kind == OL_MISSING) {
+				(void)send->save(send->context, NULL);
+				gdrive_set_outcome(outcome, OL_CONFLICT, "exists");
+			}
+			return;
+		} else if (outcome->kind == OL_REFUSED && outcome->status >= 400 && outcome->status < 500) {
+			/* Any other refusal of the session: a new one, once. */
+		} else if (query == 0 && (outcome->kind == OL_UNKNOWN || outcome->kind == OL_BROKEN)) {
+			/* The answer was lost: ask what arrived before sending more. */
+			queries++;
+			if (queries > GDRIVE_QUERIES_MAX)
+				return;
+			known = 0;
+			continue;
+		} else {
+			return;
+		}
+
+		/* Opens a new session in the next round. */
+		gdrive_state_drop_session(state);
+		if (gdrive_state_save(send, state) != 0) {
+			gdrive_set_outcome(outcome, OL_FAILED, NULL);
+			return;
+		}
+	}
+
+	gdrive_set_outcome(outcome, OL_UNKNOWN, NULL);
+}
+
+/* Makes a new folder or file under an id saved before the first request. */
+static void
+gdrive_make(
+	void *remote,
+	struct cl_line *line,
+	const struct cl_edit *edit,
+	struct cl_send *send,
+	char id[1025],
+	struct cl_item *item,
+	struct ol_outcome *outcome)
+{
+	struct cl_gdrive *gd;
+	struct gdrive_state state;
+	struct gdrive_target target;
+	struct ol_header header;
+	struct cl_item found;
+	char found_id[1025];
+	char *new_id;
+	char *body;
+	char *url;
+	size_t body_length;
+	size_t key_length;
+	int gone;
+	int stale;
+	int error;
+
+	gd = (struct cl_gdrive *)remote;
+	id[0] = '\0';
+	memset(item, 0, sizeof(*item));
+	if (gd == NULL || line == NULL || line->session == NULL || line->http == NULL ||
+	    edit == NULL || send == NULL || edit->parent == NULL || edit->parent[0] == '\0' ||
+	    edit->name == NULL || edit->name[0] == '\0') {
+		gdrive_set_outcome(outcome, OL_FAILED, NULL);
+		return;
+	}
+	if (gdrive_state_load(send, &state) != 0) {
+		gdrive_set_outcome(outcome, OL_FAILED, NULL);
+		return;
+	}
+	ol_outcome_clear(outcome);
+
+	/* An earlier try may have made it already. */
+	if (state.id != NULL) {
+		gdrive_made_before(gd, line, state.id, edit, send, item, outcome);
+		if (outcome->kind != OL_MISSING) {
+			if (outcome->kind == OL_DONE)
+				(void)snprintf(id, 1025U, "%s", state.id);
+			goto done;
+		}
+	}
+
+	if (gdrive_folder_gone(gd, line, edit->parent, &gone, outcome) != 0)
+		goto done;
+	if (gone != 0) {
+		gdrive_set_outcome(outcome, OL_REFUSED, "gone");
+		goto done;
+	}
+
+	/* The service allows two things of one name; the engine decides what they are. */
+	memset(&found, 0, sizeof(found));
+	ol_outcome_clear(outcome);
+	gdrive_child(gd, line, edit->parent, edit->name, found_id, &found, outcome);
+	if (outcome->kind == OL_DONE) {
+		cl_item_clear(&found);
+		gdrive_set_outcome(outcome, OL_CONFLICT, "exists");
+		goto done;
+	}
+	if (outcome->kind != OL_MISSING)
+		goto done;
+
+	/* The id is committed before any request that makes something under it. */
+	if (state.id == NULL) {
+		if (gdrive_take_id(gd, line, &new_id, outcome) != 0)
+			goto done;
+		state.id = new_id;
+		if (gdrive_state_save(send, &state) != 0) {
+			gdrive_set_outcome(outcome, OL_FAILED, NULL);
+			goto done;
+		}
+	}
+
+	if (edit->folder != 0 || send->size == 0ULL) {
+		body = NULL;
+		url = NULL;
+		error = gdrive_body(state.id, edit->name, edit->parent,
+				    edit->folder != 0 ? GDRIVE_FOLDER_MIME : "application/octet-stream",
+				    send->modified, 0, &body, &body_length);
+		if (error == 0)
+			error = gdrive_file_url(gd, "/drive/v3/files", NULL, NULL, GDRIVE_FILE_FIELDS, &url);
+		if (error != 0) {
+			free(body);
+			free(url);
+			gdrive_set_outcome(outcome, OL_FAILED, NULL);
+			goto done;
+		}
+		header.name = "Content-Type";
+		header.value = "application/json; charset=UTF-8";
+		gdrive_send_request(gd, line, "POST", url, body, body_length, &header, 1U,
+				    -1, 0U, 0U, OL_CALL_WRITE, gdrive_classify_common, outcome);
+		free(body);
+		free(url);
+		if (outcome->kind == OL_DONE) {
+			gdrive_finish(gd, line, state.id, edit->folder, 0U, item, outcome);
+		} else if (outcome->status == 409) {
+			gdrive_made_before(gd, line, state.id, edit, send, item, outcome);
+			if (outcome->kind == OL_MISSING) {
+				(void)send->save(send->context, NULL);
+				gdrive_set_outcome(outcome, OL_CONFLICT, "exists");
+			}
+		}
+	} else {
+		/* A saved session is continued only when it makes exactly this file. */
+		key_length = strlen(edit->parent);
+		stale = send->restart != 0 || state.version == NULL || state.target == NULL ||
+			send->version == NULL || strcmp(state.version, send->version) != 0 ||
+			state.size != send->size || state.modified != send->modified ||
+			strncmp(state.target, edit->parent, key_length) != 0 ||
+			state.target[key_length] != '/' || strcmp(state.target + key_length + 1, edit->name) != 0;
+		if (state.url != NULL && stale != 0)
+			gdrive_state_drop_session(&state);
+
+		memset(&target, 0, sizeof(target));
+		target.id = state.id;
+		target.edit = edit;
+		gdrive_upload(gd, line, &target, send, &state, item, outcome);
+	}
+
+	/* A missing folder under the new thing is what the user can act on. */
+	if (outcome->kind == OL_MISSING) {
+		if (gdrive_folder_gone(gd, line, edit->parent, &gone, outcome) != 0)
+			goto done;
+		gdrive_set_outcome(outcome, gone != 0 ? OL_REFUSED : OL_BROKEN, gone != 0 ? "gone" : NULL);
+		goto done;
+	}
+	if (outcome->kind == OL_DONE)
+		(void)snprintf(id, 1025U, "%s", state.id);
+
+done:
+	gdrive_write_words(outcome);
+	gdrive_state_clear(&state);
+}
+
+/* Sends new bytes of an existing file; the version check is the caller's. */
+static void
+gdrive_content(
+	void *remote,
+	struct cl_line *line,
+	const char *id,
+	const struct cl_item *seen,
+	struct cl_send *send,
+	struct cl_item *item,
+	struct ol_outcome *outcome)
+{
+	struct cl_gdrive *gd;
+	struct gdrive_state state;
+	struct gdrive_target target;
+	int stale;
+
+	gd = (struct cl_gdrive *)remote;
+	memset(item, 0, sizeof(*item));
+	if (gd == NULL || line == NULL || line->session == NULL || line->http == NULL ||
+	    id == NULL || id[0] == '\0' || send == NULL) {
+		gdrive_set_outcome(outcome, OL_FAILED, NULL);
+		return;
+	}
+	if (gdrive_state_load(send, &state) != 0) {
+		gdrive_set_outcome(outcome, OL_FAILED, NULL);
+		return;
+	}
+	ol_outcome_clear(outcome);
+
+	/*
+	 * A session is continued only for the same bytes into the same file;
+	 * an empty file always takes a new one.
+	 */
+	stale = send->restart != 0 || send->size == 0ULL || state.version == NULL || state.target == NULL ||
+		send->version == NULL || strcmp(state.version, send->version) != 0 ||
+		state.size != send->size || state.modified != send->modified ||
+		strcmp(state.target, id) != 0;
+	if (state.url != NULL && stale != 0)
+		gdrive_state_drop_session(&state);
+
+	memset(&target, 0, sizeof(target));
+	target.id = id;
+	target.seen = seen;
+	gdrive_upload(gd, line, &target, send, &state, item, outcome);
+
+	/* A file that is gone differs from the one the change began from. */
+	if (outcome->kind == OL_MISSING)
+		gdrive_set_outcome(outcome, OL_CONFLICT, NULL);
+
+	gdrive_write_words(outcome);
+	gdrive_state_clear(&state);
+}
+
+/*
+ * Renames, moves, or sets the time of one thing, sending only what differs.
+ * The service allows two things of one name, so a name already in use is not
+ * refused: both stay.
+ */
+static void
+gdrive_change(
+	void *remote,
+	struct cl_line *line,
+	const char *id,
+	const struct cl_item *seen,
+	const struct cl_edit *edit,
+	struct cl_item *item,
+	struct ol_outcome *outcome)
+{
+	struct cl_gdrive *gd;
+	struct ol_header header;
+	const char *name;
+	char *enc_new;
+	char *enc_old;
+	char *query;
+	char *url;
+	char *body;
+	size_t body_length;
+	size_t cap;
+	int64_t modified;
+	int moves;
+	int gone;
+	int error;
+
+	gd = (struct cl_gdrive *)remote;
+	memset(item, 0, sizeof(*item));
+	if (gd == NULL || line == NULL || line->session == NULL || line->http == NULL ||
+	    id == NULL || id[0] == '\0' || seen == NULL || edit == NULL) {
+		gdrive_set_outcome(outcome, OL_FAILED, NULL);
+		return;
+	}
+	ol_outcome_clear(outcome);
+
+	moves = edit->parent != NULL && edit->parent[0] != '\0' && seen->parent != NULL &&
+		strcmp(edit->parent, seen->parent) != 0;
+	name = NULL;
+	if (edit->name != NULL && edit->name[0] != '\0' &&
+	    (seen->name == NULL || strcmp(edit->name, seen->name) != 0))
+		name = edit->name;
+	modified = -1;
+	if (edit->modified >= 0 && edit->modified != seen->modified)
+		modified = edit->modified;
+
+	if (moves == 0 && name == NULL && modified < 0) {
+		gdrive_item(gd, line, id, item, outcome);
+		return;
+	}
+
+	/* A folder that is gone would take the thing into the trash with it. */
+	if (moves != 0) {
+		if (gdrive_folder_gone(gd, line, edit->parent, &gone, outcome) != 0)
+			goto done;
+		if (gone != 0) {
+			gdrive_set_outcome(outcome, OL_REFUSED, "gone");
+			goto done;
+		}
+	}
+
+	enc_new = NULL;
+	enc_old = NULL;
+	query = NULL;
+	url = NULL;
+	body = NULL;
+	error = 0;
+	if (moves != 0) {
+		error = gdrive_url_encode(edit->parent, &enc_new);
+		if (error == 0)
+			error = gdrive_url_encode(seen->parent, &enc_old);
+		if (error == 0) {
+			cap = 40U + strlen(enc_new) + strlen(enc_old);
+			query = malloc(cap);
+			if (query == NULL)
+				error = ENOMEM;
+			else
+				(void)snprintf(query, cap, "addParents=%s&removeParents=%s", enc_new, enc_old);
+		}
+	}
+	if (error == 0)
+		error = gdrive_file_url(gd, "/drive/v3/files", id, query, GDRIVE_FILE_FIELDS, &url);
+	if (error == 0)
+		error = gdrive_body(NULL, name, NULL, NULL, modified, 0, &body, &body_length);
+	free(enc_new);
+	free(enc_old);
+	free(query);
+	if (error != 0) {
+		free(url);
+		free(body);
+		gdrive_set_outcome(outcome, OL_FAILED, NULL);
+		return;
+	}
+
+	header.name = "Content-Type";
+	header.value = "application/json; charset=UTF-8";
+	gdrive_send_request(gd, line, "PATCH", url, body, body_length, &header, 1U,
+			    -1, 0U, 0U, OL_CALL_WRITE, gdrive_classify_common, outcome);
+	free(url);
+	free(body);
+
+	if (outcome->kind == OL_DONE) {
+		gdrive_finish(gd, line, id, seen->kind == (unsigned)CL_FOLDER ? 1 : 0, seen->size, item, outcome);
+	} else if (outcome->kind == OL_MISSING && moves != 0) {
+		/* Either the thing or the new folder is gone; the folder is looked at. */
+		if (gdrive_folder_gone(gd, line, edit->parent, &gone, outcome) != 0)
+			goto done;
+		gdrive_set_outcome(outcome, gone != 0 ? OL_REFUSED : OL_MISSING, gone != 0 ? "gone" : NULL);
+	}
+
+done:
+	gdrive_write_words(outcome);
+}
+
+/* Moves one thing into the service's trash; the version check is the caller's. */
+static void
+gdrive_bin(
+	void *remote,
+	struct cl_line *line,
+	const char *id,
+	const struct cl_item *seen,
+	struct ol_outcome *outcome)
+{
+	struct cl_gdrive *gd;
+	struct ol_header header;
+	struct mj_value *root;
+	char *url;
+	char *body;
+	size_t body_length;
+	int trashed;
+	int error;
+
+	(void)seen;
+	gd = (struct cl_gdrive *)remote;
+	if (gd == NULL || line == NULL || line->session == NULL || line->http == NULL ||
+	    id == NULL || id[0] == '\0') {
+		gdrive_set_outcome(outcome, OL_FAILED, NULL);
+		return;
+	}
+	ol_outcome_clear(outcome);
+
+	url = NULL;
+	body = NULL;
+	error = gdrive_file_url(gd, "/drive/v3/files", id, NULL, "id,trashed", &url);
+	if (error == 0)
+		error = gdrive_body(NULL, NULL, NULL, NULL, -1, 1, &body, &body_length);
+	if (error != 0) {
+		free(url);
+		free(body);
+		gdrive_set_outcome(outcome, OL_FAILED, NULL);
+		return;
+	}
+
+	header.name = "Content-Type";
+	header.value = "application/json; charset=UTF-8";
+	gdrive_send_request(gd, line, "PATCH", url, body, body_length, &header, 1U,
+			    -1, 0U, 0U, OL_CALL_WRITE, gdrive_classify_common, outcome);
+	free(url);
+	free(body);
+	if (outcome->kind != OL_DONE) {
+		gdrive_write_words(outcome);
+		return;
+	}
+
+	/* Only an answer that says it is in the trash ends the change. */
+	root = NULL;
+	trashed = 0;
+	if (outcome->reply.body != NULL &&
+	    ol_json_parse(outcome->reply.body, outcome->reply.length, &root) == 0 &&
+	    root->type == MJ_OBJECT)
+		(void)ol_json_boolean(root, "trashed", &trashed);
+	mj_free(root);
+	gdrive_set_outcome(outcome, trashed != 0 ? OL_DONE : OL_BROKEN, NULL);
 }
