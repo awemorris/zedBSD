@@ -70,7 +70,9 @@ userfs_check_name(
 		return EIO;
 
 	/* Refuses the synthetic parent directory name "..". */
-	if (length == 2U && name[0] == '.' && name[1] == '.')
+	if (length == 2U &&
+	    name[0] == '.' &&
+	    name[1] == '.')
 		return EIO;
 
 	/* Refuses embedded path separators and NUL bytes. */
