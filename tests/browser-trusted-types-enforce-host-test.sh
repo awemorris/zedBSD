@@ -653,8 +653,14 @@ done
 
 for page in element element-report element-off default default-report frame hostile meta words words2 words3 words4 words5; do
 	log=$work/$page.log
-	(cd "$work" && timeout 120 "$browser" --render --settle-ms=1500 --output="$page.ppm" --width=200 --height=200 "http://127.0.0.1:$port/$page.html" >/dev/null 2>"$log")
-	grep '^console: TT ' "$log" | sed 's/^console: //' > "$work/$page.got"
+	# Only a run with asynchronous loading fetches the src of a frame, and it prints the console without a prefix.
+	if [ "$page" = frame ]; then
+		(cd "$work" && timeout 120 "$browser" --run --async --settle-ms=1500 "http://127.0.0.1:$port/$page.html" >"$log" 2>&1)
+		grep '^TT ' "$log" > "$work/$page.got"
+	else
+		(cd "$work" && timeout 120 "$browser" --render --settle-ms=1500 --output="$page.ppm" --width=200 --height=200 "http://127.0.0.1:$port/$page.html" >/dev/null 2>"$log")
+		grep '^console: TT ' "$log" | sed 's/^console: //' > "$work/$page.got"
+	fi
 	if cmp -s "$work/$page.want" "$work/$page.got"; then
 		echo "ok: $page ($(wc -l < "$work/$page.got") lines)"
 	else
