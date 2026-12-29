@@ -82,6 +82,8 @@ struct machine_job {
 	size_t mount_count;
 	unsigned mounts_skipped;
 	int mounts_error;
+	char time_zone[KL_BACKEND_TIME_ZONE];
+	struct kl_backend_install install;
 	/* The event loop's wake pipe (its write end), written when the job is done. */
 	int wake;
 };
@@ -183,10 +185,12 @@ kwl_machine_request(
 	what = machine_word(bytes, 4U);
 	printf("KWL SYSTEM machine query client=%llu request=%u what=%u\n", (unsigned long long)object->client->number, request, what);
 
-	/* No part, or a part this object's version does not have (the mounts since 22, ws188-p004). */
+	/* No part, or a part this object's version does not have (mounts since 22, time_zone and install since 41). */
 	known = KL_SYSTEM_MACHINE_PARTS_21;
-	if (object->version >= KL_SYSTEM_SINCE_MOUNTS)
+	if (object->version >= KL_SYSTEM_SINCE_MACHINE_INSTALL)
 		known = KL_SYSTEM_MACHINE_PARTS;
+	else if (object->version >= KL_SYSTEM_SINCE_MOUNTS)
+		known = KL_SYSTEM_MACHINE_PARTS_22;
 	if (what == 0U || (what & ~known) != 0U) {
 		machine_result(object->client, object->id, request, KL_SYSTEM_RESULT_INVALID);
 		return 0;
@@ -377,6 +381,14 @@ machine_run(
 	if ((job->what & KL_SYSTEM_MACHINE_MOUNTS) != 0U)
 		job->mounts_error = kl_backend_mounts_read(job->mounts, KL_BACKEND_MOUNTS_MAX, &job->mount_count, &job->mounts_skipped);
 
+	/* The system's time zone. */
+	if ((job->what & KL_SYSTEM_MACHINE_TIME_ZONE) != 0U)
+		(void)kl_backend_time_zone_read(job->time_zone, sizeof(job->time_zone));
+
+	/* The installed release tag and install medium flag. */
+	if ((job->what & KL_SYSTEM_MACHINE_INSTALL) != 0U)
+		(void)kl_backend_install_read(&job->install);
+
 	/* Done; a job given up is this thread's to free. */
 	(void)pthread_mutex_lock(&machine_lock);
 	if (job->given_up) {
@@ -524,6 +536,14 @@ machine_answer_bytes(
 		}
 	}
 
+	/* The system's time zone. */
+	if ((what & KL_SYSTEM_MACHINE_TIME_ZONE) != 0U)
+		bytes += MACHINE_HEADER + machine_string_bytes(job->time_zone);
+
+	/* The installed release tag and install medium flag. */
+	if ((what & KL_SYSTEM_MACHINE_INSTALL) != 0U)
+		bytes += MACHINE_HEADER + machine_string_bytes(job->install.release) + 4U;
+
 	/* Succeeded: the answer's size. */
 	return bytes;
 }
@@ -608,6 +628,23 @@ machine_send(
 		offset = machine_put_string(payload, 0U, job->mounts[index].path);
 		offset = machine_put_string(payload, offset, job->mounts[index].type);
 		error = kwl_emit(client, id, KL_SYSTEM_MACHINE_EVENT_MOUNT, payload, offset);
+		if (error != 0)
+			return error;
+	}
+
+	/* The system's time zone. */
+	if ((what & KL_SYSTEM_MACHINE_TIME_ZONE) != 0U) {
+		offset = machine_put_string(payload, 0U, job->time_zone);
+		error = kwl_emit(client, id, KL_SYSTEM_MACHINE_EVENT_TIME_ZONE, payload, offset);
+		if (error != 0)
+			return error;
+	}
+
+	/* The installed release tag and install medium flag. */
+	if ((what & KL_SYSTEM_MACHINE_INSTALL) != 0U) {
+		offset = machine_put_string(payload, 0U, job->install.release);
+		offset = machine_put_word(payload, offset, job->install.flags);
+		error = kwl_emit(client, id, KL_SYSTEM_MACHINE_EVENT_INSTALL, payload, offset);
 		if (error != 0)
 			return error;
 	}
