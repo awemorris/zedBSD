@@ -380,6 +380,7 @@ box_build_tree(
 	tree->memo_laid = 0;
 	if (error != 0) {
 		layout_par_close(tree);
+		layout_cuts_release(tree);
 		return error;
 	}
 	root->x = root->margin[CSS_LEFT];
@@ -403,6 +404,9 @@ box_build_tree(
 	error = layout_position(tree);
 	tree->memo_on = 0;
 	layout_par_close(tree);
+
+	/* The words kept for the blocks are of this layout alone. */
+	layout_cuts_release(tree);
 	if (error == 0)
 		layout_flex_memo_check(tree->root);
 	second = layout_profile_now();
@@ -888,6 +892,7 @@ box_unskip_within(
 	tree->memo_on = 1;
 	error = layout_block(tree, root, frame_width);
 	tree->memo_on = 0;
+	layout_cuts_release(tree);
 	if (error != 0)
 		return error;
 
@@ -914,6 +919,7 @@ box_unskip_within(
 	tree->memo_on = 1;
 	error = layout_position(tree);
 	tree->memo_on = 0;
+	layout_cuts_release(tree);
 	if (error != 0)
 		return error;
 	layout_flex_memo_check(root);
@@ -946,6 +952,8 @@ box_unskip_within(
 		if (shadow == NULL)
 			return ENOMEM;
 		*shadow = *holder->parent;
+		shadow->cuts = NULL;
+		shadow->cut_serial = 0;
 		shadow->next = NULL;
 		shadow->first_child = root;
 		shadow->last_child = root;
@@ -1019,6 +1027,9 @@ void
 layout_release(
 	struct layout_tree *tree)
 {
+	/* The words kept for blocks are apart from the arena, and end before the boxes that hold them. */
+	layout_cuts_release(tree);
+
 	/* Everything lives in the arena, and the bytes counted for it go. */
 	wb_stats_memory_add(WB_MEMORY_LAYOUT, -(int64_t)tree->stats_bytes);
 	tree->stats_bytes = 0;

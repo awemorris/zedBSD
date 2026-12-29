@@ -37,6 +37,8 @@ struct layout_lane {
 	/* The fonts and the glyphs the lane looked up (NULL: no memory for them, the lane does without). */
 	struct layout_lane_cache *cache;
 	int used;
+	/* The records of words kept that the lane's tasks made (struct layout_cuts), moved to the tree as the layout closes. */
+	struct layout_cuts *cuts;
 };
 
 /* The state of the parallel layout of one build (on the stack of the build). */

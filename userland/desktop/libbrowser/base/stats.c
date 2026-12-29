@@ -196,6 +196,8 @@ static const char *const stats_names[] = {
 	"layout.memo.measured.count",
 	"layout.memo.stretch.count",
 	"layout.memo.laid.count",
+	"layout.cuts.made.count",
+	"layout.cuts.used.count",
 	"layout.fork.groups.count",
 	"layout.fork.tasks.count",
 	"layout.fork.height.max",
