@@ -182,7 +182,10 @@ enum css_calc_operation {
 	CSS_CALC_SUM,
 	CSS_CALC_MIN,
 	CSS_CALC_MAX,
-	CSS_CALC_CLAMP
+	CSS_CALC_CLAMP,
+	CSS_CALC_ROUND,
+	CSS_CALC_MOD,
+	CSS_CALC_REM
 };
 
 /* The kinds of declared value. */
@@ -689,6 +692,7 @@ struct css_token {
 	uint32_t delim;
 	int hash_is_id;
 	int synthesized;
+	int from_attr;
 };
 
 /*
@@ -789,6 +793,7 @@ struct css_calc_sum {
  */
 struct css_calc {
 	int operation;
+	int round_strategy;
 	size_t count;
 	struct css_calc_sum sums[CSS_CALC_ARGUMENTS];
 };
@@ -1728,9 +1733,12 @@ int css_value_nests_too_deeply(const struct css_token *tokens, size_t count);
 int css_syntax_matches(int syntax, const struct css_token *tokens, size_t count, int *matched_out);
 int css_syntax_matches_component(const struct css_syntax_component *component, const struct css_token *tokens, size_t count, int *matched_out);
 int css_syntax_matches_rule(const struct css_property_rule *rule, const struct css_token *tokens, size_t count, int *matched_out);
+int css_syntax_parse_tokens(struct wb_arena *arena, const struct css_token *tokens, size_t count, int *kind_out, const struct css_syntax_component **components_out, size_t *count_out);
 int css_transform_fn_valid(const struct css_token *tokens, size_t count, int *valid_out);
 int css_is_math_function(const struct css_token *token);
 int css_math_fold_constants(struct wb_arena *arena, const struct css_token *in, size_t count, struct css_token **out, size_t *out_count);
+double css_math_round(int strategy, double value, double step);
+double css_math_modulo(int is_mod, double first, double second);
 int css_is_image_function(const struct css_token *token);
 size_t css_skip_block(const struct css_token *tokens, size_t count, size_t index);
 int css_property_text_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid_out);

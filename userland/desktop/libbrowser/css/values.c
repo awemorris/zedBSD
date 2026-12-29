@@ -2122,6 +2122,15 @@ struct values_fixed {
 	int type;
 	double value;
 };
+/* The rounding strategies of round(). */
+#define VALUES_ROUND_NEAREST 0
+#define VALUES_ROUND_UP 1
+#define VALUES_ROUND_DOWN 2
+#define VALUES_ROUND_TO_ZERO 3
+
+static int values_calc_operation(const struct css_token *token);
+static int values_argument_none(const struct css_token *tokens, size_t count, size_t *index);
+static int values_round_strategy(const struct css_token *token, int *strategy);
 static int values_fixed_calc(const struct css_token *tokens, size_t count, struct values_fixed *out);
 static int values_fixed_arguments(const struct css_token *tokens, size_t count, int operation, struct values_fixed *out);
 static int values_fixed_sum(const struct css_token *tokens, size_t count, size_t *index, struct values_fixed *out);
@@ -2129,7 +2138,6 @@ static int values_fixed_product(const struct css_token *tokens, size_t count, si
 static int values_fixed_value(const struct css_token *tokens, size_t count, size_t *index, struct values_fixed *out);
 static int values_fixed_evaluate(const struct css_token *tokens, size_t count, struct values_fixed *out);
 static int values_fixed_math(const struct css_token *tokens, size_t count, struct values_fixed *out);
-static double values_fixed_round(int strategy, double value, double step);
 static int values_fixed_length(const struct css_token *token, double *pixels);
 static int values_resolution_token(const struct css_token *token, double *dppx);
 static int values_math_extended(const struct css_token *token);
@@ -16263,10 +16271,54 @@ values_takes_length(
 	}
 }
 
+/* Returns the CSS_CALC_* operation named by a math function token, or -1. */
+static int
+values_calc_operation(
+	const struct css_token *token)
+{
+	if (token->type != CSS_TOKEN_FUNCTION)
+		return -1;
+	if (css_ident_equal(token, "calc") || css_ident_equal(token, "-webkit-calc"))
+		return CSS_CALC_SUM;
+	if (css_ident_equal(token, "min"))
+		return CSS_CALC_MIN;
+	if (css_ident_equal(token, "max"))
+		return CSS_CALC_MAX;
+	if (css_ident_equal(token, "clamp"))
+		return CSS_CALC_CLAMP;
+	if (css_ident_equal(token, "round"))
+		return CSS_CALC_ROUND;
+	if (css_ident_equal(token, "mod"))
+		return CSS_CALC_MOD;
+	if (css_ident_equal(token, "rem"))
+		return CSS_CALC_REM;
+	return -1;
+}
+
+/* Reads a bare none argument for clamp(), advancing *index when matched. */
+static int
+values_argument_none(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index)
+{
+	size_t at;
+	size_t after;
+
+	at = values_skip_space(tokens, count, *index);
+	if (at >= count || tokens[at].type != CSS_TOKEN_IDENT || !css_ident_equal(&tokens[at], "none"))
+		return 0;
+	after = values_skip_space(tokens, count, at + 1U);
+	if (after < count && tokens[after].type != CSS_TOKEN_COMMA)
+		return 0;
+	*index = after;
+	return 1;
+}
+
 /*
- * Parses calc(), min(), max() or clamp() (the whole value) into a
- * calculation in the parse's arena: a length whose unit is
- * CSS_DUNIT_CALC, or for line-height a plain number.
+ * Parses calc(), min(), max(), clamp(), round(), mod() or rem() (the whole value)
+ * into a calculation in the parse's arena: a length whose unit is CSS_DUNIT_CALC,
+ * or for number properties a plain number.
  */
 static int
 values_calc(
@@ -16282,25 +16334,10 @@ values_calc(
 	size_t used;
 	size_t after;
 	int operation;
-	int same;
 	int error;
 
 	/* The function's name picks what it does. */
-	operation = -1;
-	same = css_ident_equal(&tokens[0], "calc");
-	if (!same)
-		same = css_ident_equal(&tokens[0], "-webkit-calc");
-	if (same)
-		operation = CSS_CALC_SUM;
-	same = css_ident_equal(&tokens[0], "min");
-	if (same)
-		operation = CSS_CALC_MIN;
-	same = css_ident_equal(&tokens[0], "max");
-	if (same)
-		operation = CSS_CALC_MAX;
-	same = css_ident_equal(&tokens[0], "clamp");
-	if (same)
-		operation = CSS_CALC_CLAMP;
+	operation = values_calc_operation(&tokens[0]);
 	if (operation < 0 || count < 2 || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
 		return EINVAL;
 
@@ -16381,8 +16418,10 @@ values_calc(
 /*
  * Reads a calculation's arguments (the tokens inside its parentheses):
  * one sum for calc(), one to three separated by commas for min() and
- * max(), three for clamp().  A calculation of plain numbers leaves count
- * zero with the number in the first sum's px.
+ * max(), three for clamp() (with optional none bounds), and two for
+ * mod(), rem() or round() (with an optional leading rounding strategy).
+ * A calculation of plain numbers leaves count zero with the number in
+ * the first sum's px.
  */
 static int
 values_calc_arguments(
@@ -16396,19 +16435,54 @@ values_calc_arguments(
 	size_t index;
 	size_t made;
 	size_t each;
+	size_t non_none;
+	int is_none[CSS_CALC_ARGUMENTS];
+	int strategy;
 	int numbers;
 	int any_nan;
 	int error;
 
-	/* Each argument in turn. */
+	/* round() may name a rounding strategy before its value and step. */
 	calc->operation = operation;
+	calc->round_strategy = VALUES_ROUND_NEAREST;
 	index = 0;
+	strategy = -1;
+	if (operation == CSS_CALC_ROUND) {
+		index = values_skip_space(tokens, count, index);
+		if (index < count && tokens[index].type == CSS_TOKEN_IDENT &&
+		    values_round_strategy(&tokens[index], &strategy)) {
+			index = values_skip_space(tokens, count, index + 1U);
+			if (index >= count || tokens[index].type != CSS_TOKEN_COMMA)
+				return EINVAL;
+			index++;
+			calc->round_strategy = strategy;
+		}
+	}
+
+	/* Each argument in turn. */
 	made = 0;
+	non_none = 0;
 	numbers = 0;
+	memset(is_none, 0, sizeof(is_none));
 	for (;;) {
 		/* Too many arguments spoil the calculation. */
 		if (made >= CSS_CALC_ARGUMENTS)
 			return EINVAL;
+
+		/* clamp() allows bare none for its lower or upper bound, never for its preferred value. */
+		if (operation == CSS_CALC_CLAMP && (made == 0U || made == 2U) &&
+		    values_argument_none(tokens, count, &index)) {
+			is_none[made] = 1;
+			memset(&calc->sums[made], 0, sizeof(calc->sums[made]));
+			made++;
+			index = values_skip_space(tokens, count, index);
+			if (index >= count)
+				break;
+			if (tokens[index].type != CSS_TOKEN_COMMA)
+				return EINVAL;
+			index++;
+			continue;
+		}
 
 		/* The argument's sum. */
 		error = values_calc_sum(arena, tokens, count, &index, &term);
@@ -16427,7 +16501,8 @@ values_calc_arguments(
 			calc->sums[made] = term.sum;
 		}
 
-		/* One more argument. */
+		/* One more non-none argument. */
+		non_none++;
 		made++;
 
 		/* A comma before the next argument, or the end. */
@@ -16439,31 +16514,79 @@ values_calc_arguments(
 		index++;
 	}
 
-	/* clamp() takes three; numbers and lengths are not mixed. */
-	if (operation == CSS_CALC_CLAMP && made != 3)
+	/* Argument counts per function; numbers and lengths cannot mix. */
+	if (operation == CSS_CALC_CLAMP && (made != 3U || is_none[1]))
 		return EINVAL;
-	if (numbers != 0 && numbers != (int)made)
+	if ((operation == CSS_CALC_MOD || operation == CSS_CALC_REM) && made != 2U)
+		return EINVAL;
+	if (operation == CSS_CALC_ROUND) {
+		if (made == 1U && numbers != 1)
+			return EINVAL;
+		if (made != 1U && made != 2U)
+			return EINVAL;
+	}
+	if (numbers != 0 && numbers != (int)non_none)
 		return EINVAL;
 
-	/* A calculation of numbers alone is reported as its number: the one min(), max() or clamp() picks. */
+	/* A calculation of numbers alone is evaluated directly into the first sum's px. */
 	calc->count = made;
 	if (numbers != 0) {
-		/* A NaN in any argument makes the result NaN: noted before the choice overwrites the first. */
+		if (operation == CSS_CALC_ROUND) {
+			calc->sums[0].px = (float)css_math_round(calc->round_strategy,
+			    calc->sums[0].px, made == 1U ? 1.0 : calc->sums[1].px);
+			calc->count = 0;
+			return 0;
+		}
+		if (operation == CSS_CALC_MOD || operation == CSS_CALC_REM) {
+			calc->sums[0].px = (float)css_math_modulo(operation == CSS_CALC_MOD,
+			    calc->sums[0].px, calc->sums[1].px);
+			calc->count = 0;
+			return 0;
+		}
+
+		/* A NaN in any non-none argument makes the result NaN. */
 		any_nan = 0;
 		for (each = 0; each < made; each++) {
-			if (isnan(calc->sums[each].px))
+			if (!is_none[each] && isnan(calc->sums[each].px))
 				any_nan = 1;
 		}
-		for (each = 1; each < made; each++) {
-			if ((operation == CSS_CALC_MIN && calc->sums[each].px < calc->sums[0].px) ||
-			    (operation == CSS_CALC_MAX && calc->sums[each].px > calc->sums[0].px))
-				calc->sums[0].px = calc->sums[each].px;
+		if (operation == CSS_CALC_MIN || operation == CSS_CALC_MAX) {
+			for (each = 1; each < made; each++) {
+				if ((operation == CSS_CALC_MIN && calc->sums[each].px < calc->sums[0].px) ||
+				    (operation == CSS_CALC_MAX && calc->sums[each].px > calc->sums[0].px))
+					calc->sums[0].px = calc->sums[each].px;
+			}
+		} else if (operation == CSS_CALC_CLAMP) {
+			if (is_none[0] && is_none[2])
+				calc->sums[0].px = calc->sums[1].px;
+			else if (is_none[0])
+				calc->sums[0].px = fminf(calc->sums[1].px, calc->sums[2].px);
+			else if (is_none[2])
+				calc->sums[0].px = fmaxf(calc->sums[0].px, calc->sums[1].px);
+			else
+				calc->sums[0].px = fmaxf(calc->sums[0].px, fminf(calc->sums[1].px, calc->sums[2].px));
 		}
-		if (operation == CSS_CALC_CLAMP)
-			calc->sums[0].px = fmaxf(calc->sums[0].px, fminf(calc->sums[1].px, calc->sums[2].px));
 		if (any_nan)
 			calc->sums[0].px = NAN;
 		calc->count = 0;
+		return 0;
+	}
+
+	/* clamp() with none bounds normalizes to sum(), min() or max() over the active arguments. */
+	if (operation == CSS_CALC_CLAMP) {
+		if (is_none[0] && is_none[2]) {
+			calc->sums[0] = calc->sums[1];
+			calc->operation = CSS_CALC_SUM;
+			calc->count = 1U;
+		} else if (is_none[0]) {
+			calc->sums[0] = calc->sums[1];
+			calc->sums[1] = calc->sums[2];
+			calc->operation = CSS_CALC_MIN;
+			calc->count = 2U;
+		} else if (is_none[2]) {
+			calc->operation = CSS_CALC_MAX;
+			calc->count = 2U;
+		}
 	}
 
 	/* Succeeded: the arguments are read. */
@@ -16691,26 +16814,9 @@ values_calc_value(
 		return 0;
 	}
 
-	/* A min(), max() or clamp() inside the sum: its arguments, kept in the arena, times one. */
-	operation = -1;
-	if (token->type == CSS_TOKEN_FUNCTION) {
-		is_calc = css_ident_equal(token, "min");
-		if (is_calc)
-			operation = CSS_CALC_MIN;
-
-		/* Recognizes a maximum expression independently of the preceding name. */
-		is_calc = css_ident_equal(token, "max");
-		if (is_calc)
-			operation = CSS_CALC_MAX;
-
-		/* Recognizes a three-argument range expression. */
-		is_calc = css_ident_equal(token, "clamp");
-		if (is_calc)
-			operation = CSS_CALC_CLAMP;
-	}
-
-	/* The function's arguments, as a calculation of its own. */
-	if (operation >= 0) {
+	/* A min(), max(), clamp(), round(), mod() or rem() inside the sum: its arguments, kept in the arena, times one. */
+	operation = values_calc_operation(token);
+	if (operation > CSS_CALC_SUM) {
 		used = values_function_length(tokens + *index, count - *index);
 		if (used < 2U || tokens[*index + used - 1U].type != CSS_TOKEN_CLOSE_PAREN)
 			return EINVAL;
@@ -17199,21 +17305,47 @@ values_fixed_arguments(
 	size_t index;
 	size_t made;
 	size_t each;
+	int is_none[CSS_CALC_ARGUMENTS];
+	int have_type;
+	int first_type;
 	double result;
 
 	/* Each argument in turn. */
 	index = 0;
 	made = 0;
+	have_type = 0;
+	first_type = 0;
+	memset(is_none, 0, sizeof(is_none));
 	for (;;) {
 		/* Too many arguments spoil the calculation. */
 		if (made >= CSS_CALC_ARGUMENTS)
 			return EINVAL;
+
+		/* clamp() allows bare none for its lower or upper bound, never for its preferred value. */
+		if (operation == CSS_CALC_CLAMP && (made == 0U || made == 2U) &&
+		    values_argument_none(tokens, count, &index)) {
+			is_none[made] = 1;
+			memset(&argument[made], 0, sizeof(argument[made]));
+			made++;
+			index = values_skip_space(tokens, count, index);
+			if (index >= count)
+				break;
+			if (tokens[index].type != CSS_TOKEN_COMMA)
+				return EINVAL;
+			index++;
+			continue;
+		}
+
 		if (values_fixed_sum(tokens, count, &index, &argument[made]) != 0)
 			return EINVAL;
 
-		/* They all have the type of the first. */
-		if (argument[made].type != argument[0].type)
+		/* Non-none arguments all share one type. */
+		if (!have_type) {
+			first_type = argument[made].type;
+			have_type = 1;
+		} else if (argument[made].type != first_type) {
 			return EINVAL;
+		}
 		made++;
 
 		/* A comma before the next argument, or the end. */
@@ -17225,8 +17357,10 @@ values_fixed_arguments(
 		index++;
 	}
 
-	/* clamp() takes three. */
-	if (operation == CSS_CALC_CLAMP && made != 3U)
+	/* clamp() takes three, with a non-none preferred value. */
+	if (operation == CSS_CALC_CLAMP && (made != 3U || is_none[1]))
+		return EINVAL;
+	if (!have_type)
 		return EINVAL;
 
 	/* The value the function picks. */
@@ -17242,22 +17376,21 @@ values_fixed_arguments(
 				result = argument[each].value;
 		}
 	} else if (operation == CSS_CALC_CLAMP) {
-		/* The middle one, held between the least and the greatest. */
 		result = argument[1].value;
-		if (result > argument[2].value)
+		if (!is_none[2] && result > argument[2].value)
 			result = argument[2].value;
-		if (result < argument[0].value)
+		if (!is_none[0] && result < argument[0].value)
 			result = argument[0].value;
 	}
 
-	/* A NaN in any argument makes the result NaN. */
+	/* A NaN in any non-none argument makes the result NaN. */
 	for (each = 0; each < made; each++) {
-		if (isnan(argument[each].value))
+		if (!is_none[each] && isnan(argument[each].value))
 			result = argument[each].value;
 	}
 
 	/* Succeeded: the arguments are read. */
-	out->type = argument[0].type;
+	out->type = first_type;
 	out->value = result;
 	return 0;
 }
@@ -17641,12 +17774,6 @@ css_is_math_function(
 	return 0;
 }
 
-/* The rounding strategies of round(). */
-#define VALUES_ROUND_NEAREST 0
-#define VALUES_ROUND_UP 1
-#define VALUES_ROUND_DOWN 2
-#define VALUES_ROUND_TO_ZERO 3
-
 /* The value of pi, for the trigonometric functions. */
 #define VALUES_PI 3.14159265358979323846
 
@@ -17660,9 +17787,34 @@ values_signed_zero(
 	return 0.0;
 }
 
+/* Parses a round() strategy keyword (nearest, up, down or to-zero); returns 1 if matched. */
+static int
+values_round_strategy(
+	const struct css_token *token,
+	int *strategy)
+{
+	if (css_ident_equal(token, "nearest")) {
+		*strategy = VALUES_ROUND_NEAREST;
+		return 1;
+	}
+	if (css_ident_equal(token, "up")) {
+		*strategy = VALUES_ROUND_UP;
+		return 1;
+	}
+	if (css_ident_equal(token, "down")) {
+		*strategy = VALUES_ROUND_DOWN;
+		return 1;
+	}
+	if (css_ident_equal(token, "to-zero")) {
+		*strategy = VALUES_ROUND_TO_ZERO;
+		return 1;
+	}
+	return 0;
+}
+
 /* Rounds a value to a multiple of a step as round() does, with its rules for zero, infinities and NaN. */
-static double
-values_fixed_round(
+double
+css_math_round(
 	int strategy,
 	double value,
 	double step)
@@ -17702,6 +17854,29 @@ values_fixed_round(
 	return upper;
 }
 
+/* Evaluates CSS mod() (is_mod nonzero) or rem() (is_mod zero) over two scalars. */
+double
+css_math_modulo(
+	int is_mod,
+	double first,
+	double second)
+{
+	double result;
+
+	if (second == 0.0 || isinf(first) || isnan(first) || isnan(second))
+		return NAN;
+	if (isinf(second)) {
+		/* An infinite divisor leaves the dividend, except that mod() needs the signs to agree. */
+		if (is_mod && (signbit(first) != 0) != (signbit(second) != 0))
+			return NAN;
+		return first;
+	}
+	result = fmod(first, second);
+	if (is_mod && result != 0.0 && (result < 0.0) != (second < 0.0))
+		result += second;
+	return result;
+}
+
 /*
  * Reads what round() may name first (its strategy and a comma) and the arguments of a math function, separated by
  * commas, from after its name to its closing parenthesis.  Returns the number of arguments in made.
@@ -17721,21 +17896,12 @@ values_fixed_math_arguments(
 	end = count - 1U;
 	index = values_skip_space(tokens, end, 1);
 	*strategy = -1;
-	if (css_ident_equal(&tokens[0], "round") && index < end && tokens[index].type == CSS_TOKEN_IDENT) {
-		if (css_ident_equal(&tokens[index], "nearest"))
-			*strategy = VALUES_ROUND_NEAREST;
-		else if (css_ident_equal(&tokens[index], "up"))
-			*strategy = VALUES_ROUND_UP;
-		else if (css_ident_equal(&tokens[index], "down"))
-			*strategy = VALUES_ROUND_DOWN;
-		else if (css_ident_equal(&tokens[index], "to-zero"))
-			*strategy = VALUES_ROUND_TO_ZERO;
-		if (*strategy >= 0) {
-			index = values_skip_space(tokens, end, index + 1U);
-			if (index >= end || tokens[index].type != CSS_TOKEN_COMMA)
-				return EINVAL;
-			index++;
-		}
+	if (css_ident_equal(&tokens[0], "round") && index < end && tokens[index].type == CSS_TOKEN_IDENT &&
+	    values_round_strategy(&tokens[index], strategy)) {
+		index = values_skip_space(tokens, end, index + 1U);
+		if (index >= end || tokens[index].type != CSS_TOKEN_COMMA)
+			return EINVAL;
+		index++;
 	}
 	if (*strategy < 0)
 		*strategy = VALUES_ROUND_NEAREST;
@@ -17766,28 +17932,10 @@ values_fixed_modulo(
 	size_t made,
 	struct values_fixed *out)
 {
-	double first;
-	double second;
-	int modulo;
-
 	if (made != 2U || argument[1].type != argument[0].type)
 		return EINVAL;
-	first = argument[0].value;
-	second = argument[1].value;
-	modulo = css_ident_equal(name, "mod");
 	out->type = argument[0].type;
-	if (second == 0.0 || isinf(first) || isnan(first) || isnan(second)) {
-		out->value = NAN;
-	} else if (isinf(second)) {
-		/* An infinite divisor leaves the dividend, except that mod() needs the signs to agree. */
-		out->value = first;
-		if (modulo && (signbit(first) != 0) != (signbit(second) != 0))
-			out->value = NAN;
-	} else {
-		out->value = fmod(first, second);
-		if (modulo && out->value != 0.0 && (out->value < 0.0) != (second < 0.0))
-			out->value += second;
-	}
+	out->value = css_math_modulo(css_ident_equal(name, "mod"), argument[0].value, argument[1].value);
 	return 0;
 }
 
@@ -17948,9 +18096,9 @@ values_fixed_math(
 	if (css_ident_equal(name, "round")) {
 		out->type = argument[0].type;
 		if (made == 1U && argument[0].type == VALUES_FIXED_NUMBER)
-			out->value = values_fixed_round(strategy, argument[0].value, 1.0);
+			out->value = css_math_round(strategy, argument[0].value, 1.0);
 		else if (made == 2U && argument[1].type == argument[0].type)
-			out->value = values_fixed_round(strategy, argument[0].value, argument[1].value);
+			out->value = css_math_round(strategy, argument[0].value, argument[1].value);
 		else
 			return EINVAL;
 		return 0;
@@ -25788,6 +25936,14 @@ values_computed_pick(
 		if (calc->count != 3U)
 			return 0;
 		result = fmax(values[0], fmin(values[1], values[2]));
+	} else if (calc->operation == CSS_CALC_ROUND) {
+		if (calc->count != 2U)
+			return 0;
+		result = css_math_round(calc->round_strategy, values[0], values[1]);
+	} else if (calc->operation == CSS_CALC_MOD || calc->operation == CSS_CALC_REM) {
+		if (calc->count != 2U)
+			return 0;
+		result = css_math_modulo(calc->operation == CSS_CALC_MOD, values[0], values[1]);
 	}
 	*px = result;
 	return 1;
@@ -25798,17 +25954,7 @@ static int
 values_computed_operation(
 	const struct css_token *token)
 {
-	if (token->type != CSS_TOKEN_FUNCTION)
-		return -1;
-	if (css_ident_equal(token, "calc") || css_ident_equal(token, "-webkit-calc"))
-		return CSS_CALC_SUM;
-	if (css_ident_equal(token, "min"))
-		return CSS_CALC_MIN;
-	if (css_ident_equal(token, "max"))
-		return CSS_CALC_MAX;
-	if (css_ident_equal(token, "clamp"))
-		return CSS_CALC_CLAMP;
-	return -1;
+	return values_calc_operation(token);
 }
 
 /* The computed value of a color: currentcolor, or rgb() (rgba() with an alpha that is not 1). */

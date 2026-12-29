@@ -16657,7 +16657,7 @@ cascade_dynamic_math(
 				error = wb_vector_push(&inner, &items[made]);
 			made = 0;
 			if (error == 0)
-				error = css_parse_property(parse, CSS_PROP_LINE_HEIGHT, inner.items, inner.count, made_declaration, &made);
+				error = css_parse_property(parse, CSS_PROP_STROKE_DASHOFFSET, inner.items, inner.count, made_declaration, &made);
 			wb_vector_release(&inner);
 			if (error != 0 || made == 0)
 				return EINVAL;
@@ -17181,20 +17181,12 @@ cascade_calc(
 			values[index] += cascade_calc_term(percents[index], cascade_calc_percent_scale(engine, basis));
 	}
 
-	/* min() takes the least, max() the greatest. */
-	least = values[0];
-	for (index = 1; index < calc->count; index++) {
-		/* A minimum selects the lowest resolved argument. */
-		if (calc->operation == CSS_CALC_MIN && values[index] < least)
-			least = values[index];
-
-		/* The other nonlinear operations first select the greatest argument. */
-		if (calc->operation != CSS_CALC_MIN && values[index] > least)
-			least = values[index];
-	}
-
-	/* clamp(low, preferred, high) is the preferred one held between the two. */
-	if (calc->operation == CSS_CALC_CLAMP) {
+	/* Combines resolved pixel arguments according to the outer math operation. */
+	if (calc->operation == CSS_CALC_ROUND) {
+		least = (float)css_math_round(calc->round_strategy, values[0], values[1]);
+	} else if (calc->operation == CSS_CALC_MOD || calc->operation == CSS_CALC_REM) {
+		least = (float)css_math_modulo(calc->operation == CSS_CALC_MOD, values[0], values[1]);
+	} else if (calc->operation == CSS_CALC_CLAMP) {
 		least = values[1];
 
 		/* The upper bound limits the preferred length first. */
@@ -17204,6 +17196,17 @@ cascade_calc(
 		/* The lower bound wins when the range is reversed. */
 		if (least < values[0])
 			least = values[0];
+	} else {
+		least = values[0];
+		for (index = 1; index < calc->count; index++) {
+			/* A minimum selects the lowest resolved argument. */
+			if (calc->operation == CSS_CALC_MIN && values[index] < least)
+				least = values[index];
+
+			/* A maximum selects the greatest argument. */
+			if (calc->operation == CSS_CALC_MAX && values[index] > least)
+				least = values[index];
+		}
 	}
 
 	/* A NaN in any argument makes the result NaN. */
@@ -17372,8 +17375,16 @@ cascade_calc_keep(
 		kept.operation = CSS_CALC_KEPT_MAX;
 	if (calc->operation == CSS_CALC_CLAMP)
 		kept.operation = CSS_CALC_KEPT_CLAMP;
+	if (calc->operation == CSS_CALC_ROUND)
+		kept.operation = CSS_CALC_KEPT_ROUND;
+	if (calc->operation == CSS_CALC_MOD)
+		kept.operation = CSS_CALC_KEPT_MOD;
+	if (calc->operation == CSS_CALC_REM)
+		kept.operation = CSS_CALC_KEPT_REM;
 	kept.count = (int)calc->count;
 	kept.nonnegative = nonnegative;
+	if (calc->operation == CSS_CALC_ROUND)
+		kept.round_strategy = calc->round_strategy;
 
 	/* Each argument: its pixels, its percentage, and the calculation nested in it. */
 	for (index = 0; index < calc->count; index++) {
