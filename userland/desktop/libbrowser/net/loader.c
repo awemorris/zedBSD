@@ -1771,6 +1771,7 @@ loader_run(
 	void *argument)
 {
 	struct net_loader *loader;
+	struct net_request *request;
 	size_t count;
 	size_t ready;
 	int timeout;
@@ -1802,6 +1803,12 @@ loader_run(
 		status = wb_os_poll(loader->items, count, timeout, &ready);
 		if (status != 0)
 			count = 0;
+	}
+
+	/* The WebSockets still open say goodbye. */
+	for (request = loader->requests; request != NULL; request = request->next) {
+		if (!request->retired)
+			loader_ws_leave(request);
 	}
 
 	/* The ended requests leave the list; net_loader_destroy frees every request. */
@@ -1965,6 +1972,7 @@ loader_intake(
 			continue;
 		if (request->link != NULL)
 			loader_h2_detach(request, 1);
+		loader_ws_leave(request);
 		loader_close(request);
 		loader_release_place(loader, request->key);
 		loader_release_followers(request, LOADER_FOLLOWERS_AGAIN);

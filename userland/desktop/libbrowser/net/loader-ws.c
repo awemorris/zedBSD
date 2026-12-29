@@ -49,6 +49,9 @@
 /* The most bytes of messages a client may leave untaken before nothing more is read. */
 #define LOADER_WS_NEWS_MAX	(8U * 1024U * 1024U)
 
+/* The close code of a client that goes away. */
+#define LOADER_WS_GOING_AWAY	1001
+
 /* The close code a failure on an over-long message sends. */
 #define LOADER_WS_TOO_BIG	1009
 
@@ -71,6 +74,7 @@ static struct loader_socket_chunk *loader_ws_chunk(int op, const unsigned char *
 static void loader_ws_append(struct loader_socket_chunk **first, struct loader_socket_chunk *chunk);
 static void loader_ws_drop_chunks(struct loader_socket_chunk *chunk);
 static void loader_ws_closing(struct net_request *request);
+static void loader_ws_send_close(struct net_request *request, int code, const unsigned char *reason, size_t length);
 static int loader_ws_queue(struct net_request *request, int op, const unsigned char *bytes, size_t length, size_t payload, int closes);
 
 /*
@@ -837,8 +841,8 @@ loader_ws_close_came(
 
 /*
  * Fails an open WebSocket: the close frame of code and reason (none for code
- * 0) is written once, as far as it goes, unless a frame is half written, and
- * error returned.
+ * 0) is written once, as far as it goes, unless a frame is half written or a
+ * close went, and error returned.
  */
 static int
 loader_ws_fail(
@@ -849,6 +853,25 @@ loader_ws_fail(
 	int error)
 {
 	struct loader_socket *channel;
+
+	/* A frame begun must be ended before another may go. */
+	channel = request->channel;
+	if (channel->wire != NULL || channel->close_sent)
+		return error;
+	loader_ws_send_close(request, code, reason, length);
+
+	/* The failure of the connection. */
+	return error;
+}
+
+/* Writes a close frame of code and reason once, without waiting and whatever comes of it: the connection goes. */
+static void
+loader_ws_send_close(
+	struct net_request *request,
+	int code,
+	const unsigned char *reason,
+	size_t length)
+{
 	struct loader_socket_chunk *chunk;
 	unsigned char payload[125];
 	size_t size;
@@ -856,12 +879,7 @@ loader_ws_fail(
 	unsigned waits;
 	int failed;
 
-	/* A frame begun must be ended before another may go. */
-	channel = request->channel;
-	if (channel->wire != NULL || channel->close_sent)
-		return error;
-
-	/* The close frame, written without waiting; the connection goes either way. */
+	/* The payload: none for code 0, else the code and as much reason as fits. */
 	size = 0;
 	if (code != 0) {
 		payload[0] = (unsigned char)(code >> 8);
@@ -875,7 +893,9 @@ loader_ws_fail(
 	failed = 0;
 	chunk = loader_ws_chunk(WS_CLOSE, payload, size, 0, 1, &failed);
 	if (chunk == NULL)
-		return error;
+		return;
+
+	/* Over TLS or the socket. */
 	sent = 0;
 	waits = 0;
 	if (request->tls != NULL) {
@@ -884,9 +904,6 @@ loader_ws_fail(
 		(void)wb_os_socket_send(request->socket, chunk->bytes.data, chunk->bytes.length, &sent);
 	}
 	loader_ws_drop_chunks(chunk);
-
-	/* The failure of the connection. */
-	return error;
 }
 
 /* Makes one frame to be written; NULL with why in *error. */
@@ -1000,6 +1017,27 @@ loader_ws_queue(
 
 	/* Succeeded: the frame is queued. */
 	return 0;
+}
+
+/*
+ * Says goodbye on an open WebSocket that is about to be closed because its
+ * client goes (a page left, a frame removed, a worker ended): a close of 1001
+ * (RFC 6455 7.4.1), written once without waiting, unless a close went or a
+ * frame is half written.
+ */
+void
+loader_ws_leave(
+	struct net_request *request)
+{
+	struct loader_socket *channel;
+
+	/* Only an open WebSocket has anything to say. */
+	channel = request->channel;
+	if (channel == NULL || request->state != LOADER_CHANNEL || channel->close_sent)
+		return;
+	if (channel->wire != NULL && channel->wire_sent != 0)
+		return;
+	loader_ws_send_close(request, LOADER_WS_GOING_AWAY, NULL, 0);
 }
 
 /* Lets go of the channel of a request, if it has one. */
