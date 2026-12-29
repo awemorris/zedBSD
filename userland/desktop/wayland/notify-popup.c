@@ -691,7 +691,7 @@ popup_draw_icon(
 	unsigned kept;
 	int picture;
 
-	/* The compositor's own: the mark, in its own colours (its pale petals would be black in the dark appearance). */
+	/* The compositor's own: the mark, in its own colours, not turned over for the dark appearance. */
 	if (item->client == 0U) {
 		kept = kwl_accent_as_is(server);
 		glass_draw_mark(server, command, x, y, POPUP_ICON, GLASS_MARK_BAR, opacity);
