@@ -20,6 +20,7 @@
  */
 
 #include "bind/internal.h"
+#include "bind/svg-measure.h"
 #include "bind/svg-reflect.h"
 
 #include <errno.h>
@@ -153,9 +154,22 @@ static const char *const svg_length_suffixes[] = {
 	NULL
 };
 
+/* The attribute of every shape (svg-measure.c). */
+static const struct bind_attribute svg_geometry_attributes[] = {
+	{ "pathLength", bind_svg_path_length_get, NULL },
+	{ NULL, NULL, NULL }
+};
+
+/* The measuring of every shape's path (svg-measure.c). */
+static const struct bind_operation svg_geometry_operations[] = {
+	{ "getTotalLength", 0, bind_svg_get_total_length },
+	{ "getPointAtLength", 1, bind_svg_get_point_at_length },
+	{ NULL, 0, NULL }
+};
+
 /* SVGGeometryElement, between SVGGraphicsElement and the shapes. */
 const struct bind_interface bind_svg_geometry_element_interface = {
-	"SVGGeometryElement", BIND_SVG_GRAPHICS_ELEMENT, 0, NULL, NULL, NULL, NULL
+	"SVGGeometryElement", BIND_SVG_GRAPHICS_ELEMENT, 0, NULL, svg_geometry_attributes, svg_geometry_operations, NULL
 };
 
 /* SVGRectElement, with its lengths. */

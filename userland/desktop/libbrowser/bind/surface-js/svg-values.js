@@ -480,6 +480,11 @@
       return makeMatrix(a, b, c, d, e, f);
     },
 
+    // The point an element's getPointAtLength gives.
+    makePoint: function (x, y) {
+      return make('SVGPoint', { __proto__: null, kind: POINT, x: x, y: y });
+    },
+
     // The list of a wrapper the engine made of a transform attribute, the same Proxy every time.
     transformList: function (wrapper, readonly) {
       var record = call(weakMapGet, records, wrapper);

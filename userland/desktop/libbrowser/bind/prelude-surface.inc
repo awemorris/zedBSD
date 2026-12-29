@@ -3745,6 +3745,11 @@ static const char prelude_group_svg_values_1[] =
 	"      return makeMatrix(a, b, c, d, e, f);\n"
 	"    },\n"
 	"\n"
+	"    // The point an element's getPointAtLength gives.\n"
+	"    makePoint: function (x, y) {\n"
+	"      return make('SVGPoint', { __proto__: null, kind: POINT, x: x, y: y });\n"
+	"    },\n"
+	"\n"
 	"    // The list of a wrapper the engine made of a transform attribute, the same Proxy every time.\n"
 	"    transformList: function (wrapper, readonly) {\n"
 	"      var record = call(weakMapGet, records, wrapper);\n"
@@ -4084,11 +4089,11 @@ static const char prelude_group_svg_values_1[] =
 	"        record.number = fromDegrees(finiteFloat(value, setting('value', 'SVGAngle')), record.unit);\n"
 	"      },\n"
 	"      get_valueInSpecifiedUnits(receiver) { return need(receiver, ANGLE).number; },\n"
-	"      set_valueInSpecifiedUnits(receiver, value) {\n"
+	"      set_valueInSpecifiedUnits(receiver, value) {\n";
+static const char prelude_group_svg_values_2[] =
 	"        var record = need(receiver, ANGLE);\n"
 	"        record.number = finiteFloat(value, setting('valueInSpecifiedUnits', 'SVGAngle'));\n"
-	"      },\n";
-static const char prelude_group_svg_values_2[] =
+	"      },\n"
 	"      get_valueAsString(receiver) { return angleText(need(receiver, ANGLE)); },\n"
 	"      set_valueAsString(receiver, value) {\n"
 	"        var record = need(receiver, ANGLE);\n"
