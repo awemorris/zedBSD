@@ -3827,6 +3827,10 @@ position_place_once(
 	int has_right;
 	int has_top;
 	int has_bottom;
+	int spec_left;
+	int spec_right;
+	int spec_top;
+	int spec_bottom;
 	int justify;
 	int aligned_x;
 	int aligned_y;
@@ -3936,6 +3940,10 @@ position_place_once(
 	has_right = position_offset(&offset[CSS_RIGHT], area_width, &right);
 	has_top = position_offset(&offset[CSS_TOP], area_height, &top);
 	has_bottom = position_offset(&offset[CSS_BOTTOM], area_height, &bottom);
+	spec_left = has_left;
+	spec_right = has_right;
+	spec_top = has_top;
+	spec_bottom = has_bottom;
 
 	/* Under a position-area an inset that is auto is zero when the size is auto: the box fills the area's edges. */
 	if (own->position_area >= 0 && box->cb_set) {
@@ -4389,11 +4397,11 @@ placed_x:
 	box->y = 0;
 	layout_absolute(box, x, y);
 
-	/* Its used insets from the area it was placed in. */
-	box->used_inset[CSS_LEFT] = x - box->margin[CSS_LEFT] - area_left;
-	box->used_inset[CSS_TOP] = y - box->margin[CSS_TOP] - area_top;
-	box->used_inset[CSS_RIGHT] = area_left + area_width - (x + box->width + frame + box->margin[CSS_RIGHT]);
-	box->used_inset[CSS_BOTTOM] = area_top + area_height - (y + position_outer_height(box) + box->margin[CSS_BOTTOM]);
+	/* Its used insets from the area it was placed in; specified sides keep their resolved lengths. */
+	box->used_inset[CSS_LEFT] = spec_left ? left : (x - box->margin[CSS_LEFT] - area_left);
+	box->used_inset[CSS_TOP] = spec_top ? top : (y - box->margin[CSS_TOP] - area_top);
+	box->used_inset[CSS_RIGHT] = spec_right ? right : (area_left + area_width - (x + box->width + frame + box->margin[CSS_RIGHT]));
+	box->used_inset[CSS_BOTTOM] = spec_bottom ? bottom : (area_top + area_height - (y + position_outer_height(box) + box->margin[CSS_BOTTOM]));
 	box->used_inset_known = 1;
 
 	/* A box that scrolls with the document (not a fixed one in the viewport) makes it tall enough to hold it. */
